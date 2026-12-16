@@ -223,10 +223,13 @@ function computePooledUsage(profiles, usageMap) {
     if (!isCooledDown) readyCount += 1;
 
     let rem = null;
-    if (u && typeof u.remainingFraction === "number" && Number.isFinite(u.remainingFraction)) {
-      rem = Math.max(0, Math.min(1, u.remainingFraction));
-    } else if (isCooledDown) {
+    if (isCooledDown) {
       rem = 0;
+    } else if (u && typeof u.remainingFraction === "number" && Number.isFinite(u.remainingFraction)) {
+      rem = Math.max(0, Math.min(1, u.remainingFraction));
+    } else if (u && typeof u.utilization === "number" && Number.isFinite(u.utilization)) {
+      const utilFrac = u.utilization > 1 ? u.utilization / 100 : u.utilization;
+      rem = Math.max(0, Math.min(1, 1 - utilFrac));
     } else {
       rem = 1;
     }

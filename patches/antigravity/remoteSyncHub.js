@@ -542,6 +542,12 @@ class RemoteSyncHubServer {
           sendJson(res, 200, this.accountManager.exportCredentialBundle());
           return;
         }
+        if (method === "POST" && pathname === "/account/bundle") {
+          const body = await readJsonBody(req);
+          const extracted = this.accountManager.applyRemoteCredentialBundle(body || {}, { syncClaude: true });
+          sendJson(res, 200, { ok: true, ...extracted });
+          return;
+        }
         if (method === "GET" && pathname === "/account/models") {
           const provider = url.searchParams.get("provider") || "antigravity";
           const force = url.searchParams.get("force") === "1";
@@ -1263,6 +1269,10 @@ class RemoteSyncClient {
 
   getAccountBundle() {
     return this.requestJson("GET", "/account/bundle");
+  }
+
+  pushAccountBundle(bundle) {
+    return this.requestJson("POST", "/account/bundle", bundle);
   }
 
   callAccount(method, reqPath, body = null) {

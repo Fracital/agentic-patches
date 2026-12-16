@@ -1151,8 +1151,8 @@ test("buildCombinedQuotaResponse preserves native days-until-reset descriptions 
     accounts: [{ name: "a" }, { name: "b" }],
     mergedGroups: [
       {
-        displayName: "Claude and GPT models",
-        description: "Models within this group: Claude",
+        displayName: "Gemini Pro models",
+        description: "Models within this group: Gemini",
         buckets: [
           {
             bucketId: "3p-weekly",
@@ -2007,6 +2007,322 @@ test("listProviderModels wiring, ChatGPT/AI Studio parsers, and live model fetch
     else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
     if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
     else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("getClaudeDesktopBackendConfig reads claude-account pool order, skips cooled-down profiles, and separates enabled from hasToken", () => {
+  const { getClaudeDesktopBackendConfig } = require("../patches/antigravity/accountProxy.js");
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-claude-cfg-test-"));
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  const prevCfg = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  const prevAuthTok = process.env.ANTHROPIC_AUTH_TOKEN;
+  const prevApiKey = process.env.ANTHROPIC_API_KEY;
+  try {
+    const fakeHome = path.join(tmpRoot, "home");
+    const fakeState = path.join(tmpRoot, "agy-state");
+    const fakeClaudeState = path.join(tmpRoot, "claude-state");
+    const fakeCfg = path.join(tmpRoot, "cfg");
+    fs.mkdirSync(fakeHome, { recursive: true });
+    process.env.HOME = fakeHome;
+    process.env.AGY_ACCOUNT_STATE_DIR = fakeState;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = fakeClaudeState;
+    process.env.AGENTIC_PATCHES_CONFIG_DIR = fakeCfg;
+    delete process.env.ANTHROPIC_AUTH_TOKEN;
+    delete process.env.ANTHROPIC_API_KEY;
+
+    // Without any Claude tokens, enabled is still true (default) while hasToken is false.
+    const emptyCfg = getClaudeDesktopBackendConfig();
+    assert.equal(emptyCfg.enabled, true);
+    assert.equal(emptyCfg.hasToken, false);
+    assert.equal(emptyCfg.oauthToken, "");
+    assert.equal(emptyCfg.profileName, null);
+
+    // Add two pool profiles; mark the first one cooled down so the ready second profile is picked.
+    const p1Dir = path.join(fakeClaudeState, "profiles", "acct1");
+    const p2Dir = path.join(fakeClaudeState, "profiles", "acct2");
+    fs.mkdirSync(p1Dir, { recursive: true });
+    fs.mkdirSync(p2Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(p1Dir, "session.json"),
+      JSON.stringify({ name: "acct1", claudeAiOauth: { accessToken: "sk-ant-oat01-cooled" } })
+    );
+    fs.writeFileSync(
+      path.join(p2Dir, "session.json"),
+      JSON.stringify({ name: "acct2", oauth: { accessToken: "sk-ant-oat01-ready" } })
+    );
+    fs.writeFileSync(
+      path.join(fakeClaudeState, "state.json"),
+      JSON.stringify({
+        active: "acct1",
+        order: ["acct1", "acct2"],
+        cooldowns: { acct1: Date.now() + 120_000, acct2: 0 },
+      })
+    );
+
+    const cfg = getClaudeDesktopBackendConfig();
+    assert.equal(cfg.enabled, true);
+    assert.equal(cfg.hasToken, true);
+    assert.equal(cfg.oauthToken, "sk-ant-oat01-ready");
+    assert.equal(cfg.isOAuth, true);
+    assert.equal(cfg.profileName, "acct2");
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    if (prevCfg === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfg;
+    if (prevAuthTok !== undefined) process.env.ANTHROPIC_AUTH_TOKEN = prevAuthTok;
+    if (prevApiKey !== undefined) process.env.ANTHROPIC_API_KEY = prevApiKey;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("handleProxyRequest blocks Claude requests with HTTP 401 when no Claude token exists and never falls back to Google", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-claude-nofallback-"));
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  const prevCfg = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  const prevAuthTok = process.env.ANTHROPIC_AUTH_TOKEN;
+  const prevApiKey = process.env.ANTHROPIC_API_KEY;
+  let googleHits = 0;
+
+  const googleUpstream = http.createServer((_req, res) => {
+    googleHits += 1;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((resolve) => googleUpstream.listen(0, "127.0.0.1", resolve));
+  const upPort = googleUpstream.address().port;
+
+  let proxyServer;
+  try {
+    const fakeHome = path.join(tmpRoot, "home");
+    const fakeState = path.join(tmpRoot, "agy-state");
+    const fakeClaudeState = path.join(tmpRoot, "claude-state");
+    const fakeCfg = path.join(tmpRoot, "cfg");
+    fs.mkdirSync(path.join(fakeState, "profiles", "default"), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeState, "profiles", "default", "oauth_creds.json"),
+      JSON.stringify({ access_token: "ya29.fake-google-token", expiry_date: Date.now() + 3600_000 })
+    );
+    process.env.HOME = fakeHome;
+    process.env.AGY_ACCOUNT_STATE_DIR = fakeState;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = fakeClaudeState;
+    process.env.AGENTIC_PATCHES_CONFIG_DIR = fakeCfg;
+    delete process.env.ANTHROPIC_AUTH_TOKEN;
+    delete process.env.ANTHROPIC_API_KEY;
+
+    const mgr = new AccountProxyManager();
+    proxyServer = http.createServer((req, res) => {
+      void mgr.handleProxyRequest(`http://127.0.0.1:${upPort}`, req, res);
+    });
+    await new Promise((resolve) => proxyServer.listen(0, "127.0.0.1", resolve));
+    const pxPort = proxyServer.address().port;
+
+    for (const modelName of ["claude-sonnet-4-6", "MODEL_CLAUDE_OPUS_4_6"]) {
+      const resp = await fetch(`http://127.0.0.1:${pxPort}/v1internal:streamGenerateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: modelName, request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } }),
+      });
+      assert.equal(resp.status, 401);
+      const body = await resp.json();
+      assert.match(String(body?.error?.message || ""), /blocked fallback to Google Antigravity\/Gemini/i);
+    }
+    assert.equal(googleHits, 0);
+  } finally {
+    if (proxyServer) await new Promise((r) => proxyServer.close(r));
+    await new Promise((r) => googleUpstream.close(r));
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    if (prevCfg === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfg;
+    if (prevAuthTok !== undefined) process.env.ANTHROPIC_AUTH_TOKEN = prevAuthTok;
+    if (prevApiKey !== undefined) process.env.ANTHROPIC_API_KEY = prevApiKey;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("buildLocalCredentialBundle and extractRemoteCredentialBundle round-trip claudePool safely with mode 0600", () => {
+  const {
+    buildLocalCredentialBundle,
+    extractRemoteCredentialBundle,
+  } = require("../patches/antigravity/accountProxy.js");
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-claude-bundle-test-"));
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  try {
+    const srcHome = path.join(tmpRoot, "src-home");
+    const srcState = path.join(tmpRoot, "src-agy");
+    const srcClaudeState = path.join(tmpRoot, "src-claude");
+    const dstHome = path.join(tmpRoot, "dst-home");
+    const dstProfiles = path.join(tmpRoot, "dst-agy", "profiles");
+    const dstClaudeState = path.join(tmpRoot, "dst-claude");
+
+    fs.mkdirSync(path.join(srcClaudeState, "profiles", "work"), { recursive: true });
+    fs.mkdirSync(path.join(srcHome, ".claude"), { recursive: true });
+    fs.writeFileSync(
+      path.join(srcClaudeState, "state.json"),
+      JSON.stringify({ active: "work", order: ["work"], usage: { work: { remainingFraction: 0.65 } } })
+    );
+    fs.writeFileSync(
+      path.join(srcClaudeState, "profiles", "work", "session.json"),
+      JSON.stringify({ name: "work", email: "work@example.com", oauth: { accessToken: "sk-ant-oat01-work" } })
+    );
+    fs.writeFileSync(
+      path.join(srcHome, ".claude", ".credentials.json"),
+      JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-cli" } })
+    );
+
+    process.env.HOME = srcHome;
+    process.env.AGY_ACCOUNT_STATE_DIR = srcState;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = srcClaudeState;
+
+    const bundle = buildLocalCredentialBundle();
+    assert.equal(bundle.claudePool.stateJson.active, "work");
+    assert.equal(bundle.claudePool.profiles.work.email, "work@example.com");
+    assert.equal(bundle.claudePool.claudeCredentialsJson.claudeAiOauth.accessToken, "sk-ant-oat01-cli");
+
+    // Inject a traversal profile name to ensure extraction rejects it.
+    bundle.claudePool.profiles["../escape"] = { sessionKey: "sk-ant-sid01-evil-key" };
+
+    const extracted = extractRemoteCredentialBundle(bundle, dstProfiles, {
+      syncClaude: true,
+      homeDir: dstHome,
+      claudeStateDir: dstClaudeState,
+    });
+    assert.deepEqual(extracted.syncedClaudeProfiles, ["work"]);
+    const dstStatePath = path.join(dstClaudeState, "state.json");
+    const dstSessPath = path.join(dstClaudeState, "profiles", "work", "session.json");
+    const dstCredsPath = path.join(dstHome, ".claude", ".credentials.json");
+    assert.equal(fs.existsSync(dstStatePath), true);
+    assert.equal(fs.existsSync(dstSessPath), true);
+    assert.equal(fs.existsSync(dstCredsPath), true);
+    assert.equal(fs.existsSync(path.join(dstClaudeState, "escape")), false);
+    assert.equal(fs.statSync(dstStatePath).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(dstSessPath).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(dstCredsPath).mode & 0o777, 0o600);
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("mergeAvailableModelsQuota and buildCombinedQuotaResponse always strip Google built-in Claude quota and reflect real Claude pool usage", () => {
+  const {
+    getClaudeDesktopQuotaSnapshot,
+    mergeAvailableModelsQuota,
+    buildCombinedQuotaResponse,
+  } = require("../patches/antigravity/accountProxy.js");
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-claude-pool-quota-"));
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  const prevCfg = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  const prevAuthTok = process.env.ANTHROPIC_AUTH_TOKEN;
+  const prevApiKey = process.env.ANTHROPIC_API_KEY;
+  try {
+    const fakeHome = path.join(tmpRoot, "home");
+    const fakeState = path.join(tmpRoot, "agy-state");
+    const fakeClaudeState = path.join(tmpRoot, "claude-state");
+    const fakeCfg = path.join(tmpRoot, "cfg");
+    fs.mkdirSync(fakeHome, { recursive: true });
+    process.env.HOME = fakeHome;
+    process.env.AGY_ACCOUNT_STATE_DIR = fakeState;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = fakeClaudeState;
+    process.env.AGENTIC_PATCHES_CONFIG_DIR = fakeCfg;
+    delete process.env.ANTHROPIC_AUTH_TOKEN;
+    delete process.env.ANTHROPIC_API_KEY;
+
+    // Case 1: No Claude token at all -> still strips Google's 100% built-in Claude quota and reports 0% / connect prompt.
+    const emptySnap = getClaudeDesktopQuotaSnapshot();
+    assert.equal(emptySnap.frac, 0);
+    assert.equal(emptySnap.totalCount, 0);
+    assert.match(emptySnap.description, /connect\/sync Claude Desktop/i);
+
+    const emptyMerged = mergeAvailableModelsQuota(
+      {
+        models: {
+          "MODEL_CLAUDE_SONNET_4_6": { quotaInfo: { remainingFraction: 0.99, resetTime: "2099-01-01T00:00:00Z" } },
+          "gemini-2.5-pro": { quotaInfo: { remainingFraction: 0.7 } },
+        },
+      },
+      { accounts: [], mergedGroups: [], mergedModels: [] }
+    );
+    assert.equal(emptyMerged.models["MODEL_CLAUDE_SONNET_4_6"].quotaInfo.remainingFraction, 0);
+    assert.equal(emptyMerged.models["MODEL_CLAUDE_SONNET_4_6"].quotaInfo.resetTime, undefined);
+    assert.equal(emptyMerged.models["gemini-2.5-pro"].quotaInfo.remainingFraction, 0.7);
+
+    // Case 2: Real Claude Desktop pool with 2 profiles (1 at 60% remaining, 1 cooled down -> 30% pooled).
+    const resetIso = new Date(Date.now() + 600_000).toISOString();
+    fs.mkdirSync(path.join(fakeClaudeState, "profiles", "a1"), { recursive: true });
+    fs.mkdirSync(path.join(fakeClaudeState, "profiles", "a2"), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeClaudeState, "profiles", "a1", "session.json"),
+      JSON.stringify({ name: "a1", oauth: { accessToken: "sk-ant-oat01-a1" } })
+    );
+    fs.writeFileSync(
+      path.join(fakeClaudeState, "profiles", "a2", "session.json"),
+      JSON.stringify({ name: "a2", oauth: { accessToken: "sk-ant-oat01-a2" } })
+    );
+    fs.writeFileSync(
+      path.join(fakeClaudeState, "state.json"),
+      JSON.stringify({
+        active: "a1",
+        cooldowns: { a2: Date.parse(resetIso) },
+        usage: { a1: { utilization: 40 } },
+      })
+    );
+
+    const poolSnap = getClaudeDesktopQuotaSnapshot();
+    assert.equal(poolSnap.readyCount, 1);
+    assert.equal(poolSnap.totalCount, 2);
+    assert.ok(Math.abs(poolSnap.frac - 0.3) < 1e-6);
+    assert.equal(poolSnap.resetTime, resetIso);
+    assert.equal(poolSnap.description, "Claude Desktop pool: 1/2 ready");
+
+    const combinedSummary = buildCombinedQuotaResponse("summary", {
+      accounts: [{ name: "google-1" }],
+      mergedGroups: [
+        { displayName: "Claude", buckets: [{ bucketId: "google-claude", window: "weekly", combinedRemainingFraction: 1 }] },
+        { displayName: "Gemini", buckets: [{ bucketId: "gemini", window: "weekly", combinedRemainingFraction: 0.9 }] },
+      ],
+      mergedModels: [],
+    });
+    assert.equal(combinedSummary.groups.some((g) => g.displayName === "Claude"), false);
+    const cdGroup = combinedSummary.groups.find((g) => g.displayName === "Claude Desktop");
+    assert.ok(cdGroup);
+    assert.equal(cdGroup.description, "Claude Desktop pool: 1/2 ready");
+    assert.ok(Math.abs(cdGroup.buckets[0].remainingFraction - 0.3) < 1e-6);
+    assert.equal(cdGroup.buckets[0].resetTime, resetIso);
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    if (prevCfg === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfg;
+    if (prevAuthTok !== undefined) process.env.ANTHROPIC_AUTH_TOKEN = prevAuthTok;
+    if (prevApiKey !== undefined) process.env.ANTHROPIC_API_KEY = prevApiKey;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

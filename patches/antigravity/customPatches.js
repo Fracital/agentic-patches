@@ -1326,13 +1326,27 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
         primaryWc.send("agy-account:state-changed", state.accountStatus);
       } catch {}
     }
-    // Automatically mirror the remote host's unified pool (Antigravity OAuth,
-    // Google AI Studio keys, and Claude Desktop credentials) onto the local client.
+    // Automatically sync credentials bidirectionally on SSH connect:
+    // 1) Push local Claude Desktop pool and credentials from client to remote host (e.g. devbox)
+    // 2) Pull remote host's unified pool onto the local client.
+    const localMgr = getProxyManager();
+    if (localMgr && typeof localMgr.exportCredentialBundle === "function") {
+      try {
+        const localBundle = localMgr.exportCredentialBundle();
+        const hasClaudePool =
+          Boolean(localBundle?.claudePool?.stateJson) ||
+          Boolean(localBundle?.claudePool?.claudeCredentialsJson) ||
+          Object.keys(localBundle?.claudePool?.profiles || {}).length > 0;
+        const hasProfiles = Object.keys(localBundle?.profiles || {}).length > 0;
+        if (hasClaudePool || hasProfiles) {
+          void client.pushAccountBundle(localBundle).catch(() => {});
+        }
+      } catch {}
+    }
     void client
       .getAccountBundle()
       .then((bundle) => {
-        if (!bundle || !bundle.profiles) return;
-        const localMgr = getProxyManager();
+        if (!bundle || (!bundle.profiles && !bundle.claudePool)) return;
         if (localMgr && typeof localMgr.applyRemoteCredentialBundle === "function") {
           localMgr.applyRemoteCredentialBundle(bundle, { syncClaude: true });
         }
