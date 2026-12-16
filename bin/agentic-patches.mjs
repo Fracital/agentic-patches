@@ -299,6 +299,10 @@ async function cmdAccounts(argv) {
     return 0;
   }
 
+  if (sub === "proxy") {
+    return runAgyAccount(argv);
+  }
+
   throw new Error(`Unknown accounts subcommand: ${sub}`);
 }
 
