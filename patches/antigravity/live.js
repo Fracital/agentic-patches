@@ -788,8 +788,8 @@
         lHost.textContent = "SSH Host";
         const iHost = document.createElement("input");
         iHost.className = "agy-input";
-        iHost.placeholder = "devbox or wisp.baby";
-        iHost.value = cfg.remoteSync?.host || "wisp.baby";
+        iHost.placeholder = "devbox";
+        iHost.value = cfg.remoteSync?.host || "devbox";
         fHost.appendChild(lHost);
         fHost.appendChild(iHost);
 
@@ -836,7 +836,7 @@
         syncBtn.textContent = "Connect & Sync now";
         syncBtn.addEventListener("click", async () => {
           if (typeof window.agyAccountBridge?.syncRemote !== "function") {
-            statusLine.textContent = "Restart Antigravity once or run: agentic-patches accounts setup --remote " + (iHost.value.trim() || "wisp.baby");
+            statusLine.textContent = "Restart Antigravity once or run: agentic-patches accounts setup --remote " + (iHost.value.trim() || "devbox");
             return;
           }
           syncBtn.disabled = true;
