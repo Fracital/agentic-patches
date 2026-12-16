@@ -125,8 +125,24 @@ export function loadAiStudioConfig(homeDir = os.homedir()) {
       }
     } catch {}
   }
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_AI_STUDIO_API_KEY || fileCfg.apiKey || "").trim();
-  const model = (fileCfg.model || process.env.AI_STUDIO_MODEL || "gemini-2.5-pro").trim();
+  let apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_AI_STUDIO_API_KEY || fileCfg.apiKey || "").trim();
+  let model = (fileCfg.model || process.env.AI_STUDIO_MODEL || "gemini-2.5-pro").trim();
+  if (!apiKey) {
+    const profilesDir = path.join(homeDir, ".local", "state", "agy-account", "profiles");
+    try {
+      for (const ent of fs.readdirSync(profilesDir, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const kf = path.join(profilesDir, ent.name, "aistudio_key.json");
+        if (!fs.existsSync(kf)) continue;
+        const parsed = JSON.parse(fs.readFileSync(kf, "utf8"));
+        if (typeof parsed?.apiKey === "string" && parsed.apiKey.trim()) {
+          apiKey = parsed.apiKey.trim();
+          if (typeof parsed.model === "string" && parsed.model.trim()) model = parsed.model.trim();
+          break;
+        }
+      }
+    } catch {}
+  }
   return { apiKey, model, mode: fileCfg.mode === "always" ? "always" : "fallback", configured: Boolean(apiKey) };
 }
 

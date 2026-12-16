@@ -768,6 +768,49 @@
       rowBtns.appendChild(syncDevboxBtn);
       box.appendChild(labelInput);
       box.appendChild(rowBtns);
+
+      const aiKeyInput = document.createElement("input");
+      aiKeyInput.type = "password";
+      aiKeyInput.className = "agy-input";
+      aiKeyInput.placeholder = "AIza... (add Google AI Studio key to pool)";
+      const addAiBtn = document.createElement("button");
+      addAiBtn.type = "button";
+      addAiBtn.className = "agy-btn-secondary";
+      addAiBtn.textContent = "Add AI Studio key to pool";
+      addAiBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        const key = aiKeyInput.value.trim();
+        if (!key) {
+          menuError = "Paste an AIza... Google AI Studio API key first";
+          renderMenu();
+          return;
+        }
+        const label = labelInput.value.trim() || `aistudio-${(latestStatus?.poolCount || 0) + 1}`;
+        addAiBtn.disabled = true;
+        try {
+          if (typeof window.agyAccountBridge?.saveAiStudioProfile === "function") {
+            const res = await window.agyAccountBridge.saveAiStudioProfile(label, key, "gemini-2.5-pro");
+            latestStatus = res.status;
+          } else if (typeof window.agyAccountBridge?.saveConfig === "function") {
+            await window.agyAccountBridge.saveConfig({
+              aiStudio: { enabled: true, mode: "always", apiKey: key, model: "gemini-2.5-pro" },
+            });
+          }
+          menuAddOpen = false;
+          menuError = null;
+          usageFetchedAt = 0;
+          await refreshStatus();
+          renderMenu();
+          scheduleDomScan();
+        } catch (err) {
+          menuError = err?.message || "Failed to add AI Studio key";
+          renderMenu();
+        } finally {
+          addAiBtn.disabled = false;
+        }
+      });
+      box.appendChild(aiKeyInput);
+      box.appendChild(addAiBtn);
       menu.appendChild(box);
     }
 

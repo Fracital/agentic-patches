@@ -34,6 +34,7 @@ try {
         saveConfig: (partial) => electron_1.ipcRenderer.invoke('agy-account:saveConfig', partial),
         syncRemote: (opts) => electron_1.ipcRenderer.invoke('agy-account:syncRemote', opts),
         saveLocalProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:saveLocalProfile', name),
+        saveAiStudioProfile: (name, apiKey, model) => electron_1.ipcRenderer.invoke('agy-account:saveAiStudioProfile', name, apiKey, model),
         removeProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:removeProfile', name),
         enableProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:enableProfile', name),
         getIdentity: () => electron_1.ipcRenderer.invoke('agy-account:getIdentity'),

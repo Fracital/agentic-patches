@@ -309,6 +309,10 @@ function registerIpcHandlers(mgr) {
         callRemoteOrLocal(event, "POST", "/account/save-local", { name }, () =>
           requireLocalMgr().saveLocalProfile(name)
         ),
+      "agy-account:saveAiStudioProfile": (event, name, apiKey, model) =>
+        callRemoteOrLocal(event, "POST", "/account/save-aistudio", { name, apiKey, model }, () =>
+          requireLocalMgr().saveAiStudioProfile(name, apiKey, model)
+        ),
       "agy-account:removeProfile": (event, name) =>
         callRemoteOrLocal(event, "POST", "/account/remove", { name }, () =>
           requireLocalMgr().removeProfile(name)

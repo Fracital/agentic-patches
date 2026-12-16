@@ -80,6 +80,7 @@ const ALLOWED_CRED_RELPATHS = [
   "oauth_creds.json",
   "google_accounts.json",
   "antigravity/oauth_creds.json",
+  "aistudio_key.json",
 ];
 
 function getStateDir() {
@@ -266,6 +267,22 @@ function inspectTokenMeta(dirPath) {
             const claims = JSON.parse(Buffer.from(p, "base64url").toString("utf8"));
             if (typeof claims?.email === "string") email = email || claims.email;
           }
+        }
+      }
+    } catch {}
+  }
+
+  if (!hasCreds && fs.existsSync(path.join(dirPath, "aistudio_key.json"))) {
+    const aiPath = path.join(dirPath, "aistudio_key.json");
+    try {
+      const st = fs.statSync(aiPath);
+      if (st.isFile()) {
+        const obj = readJsonSafe(aiPath);
+        if (obj && typeof obj.apiKey === "string" && obj.apiKey.trim()) {
+          hasCreds = true;
+          mtimeMs = Math.max(mtimeMs, st.mtimeMs);
+          authMethod = "aistudio";
+          email = (typeof obj.label === "string" && obj.label.trim()) || "Google AI Studio";
         }
       }
     } catch {}
@@ -670,6 +687,48 @@ class AccountProxyManager {
       maskNativeIdentity: cfg.identity?.maskNativeIdentity !== false,
       avatarDataUrl,
     };
+  }
+
+  async saveAiStudioProfile(name, apiKey, model = "gemini-2.5-pro") {
+    const pName = normalizeProfileName(name || "aistudio");
+    const key = String(apiKey || "").trim();
+    if (!key) throw new Error("Google AI Studio API key is required");
+    const snapDir = path.join(getProfilesSnapshotDir(), pName);
+    const payload = {
+      type: "aistudio",
+      apiKey: key,
+      model: String(model || "gemini-2.5-pro").trim() || "gemini-2.5-pro",
+      label: `Google AI Studio (${pName})`,
+      savedAt: new Date().toISOString(),
+    };
+    writeFileAtomic(
+      path.join(snapDir, "aistudio_key.json"),
+      Buffer.from(JSON.stringify(payload, null, 2) + "\n", "utf8"),
+      0o600
+    );
+    if (this.excludedProfiles.has(pName)) {
+      this.excludedProfiles.delete(pName);
+      this.saveState();
+    }
+    this.emitStatus();
+    return { profile: pName, status: this.getStatus() };
+  }
+
+  getAiStudioKeyForProfile(profileName) {
+    const p = this.getDiscovery().profiles.find((x) => x.name === profileName);
+    const dirs = [p?.snapshotDir, p?.profileDir, p?.tokenSourceDir].filter(Boolean);
+    for (const d of dirs) {
+      const obj = readJsonSafe(path.join(d, "aistudio_key.json"));
+      if (obj && typeof obj.apiKey === "string" && obj.apiKey.trim()) {
+        return {
+          enabled: true,
+          mode: "always",
+          apiKey: obj.apiKey.trim(),
+          model: (typeof obj.model === "string" && obj.model.trim()) || "gemini-2.5-pro",
+        };
+      }
+    }
+    return null;
   }
 
   async saveLocalProfile(profileNameRaw) {
@@ -1496,6 +1555,14 @@ class AccountProxyManager {
     for (let idx = 0; idx < candidates.length; idx++) {
       const profileName = candidates[idx];
       const hasMoreCandidates = this.autoSwitch && idx < candidates.length - 1;
+
+      const aiProfileCfg = this.getAiStudioKeyForProfile(profileName);
+      if (aiProfileCfg) {
+        const handled = await forwardToAiStudio(req.url || "/", reqBody, aiProfileCfg, res);
+        if (handled) return;
+        if (hasMoreCandidates) continue;
+        break;
+      }
 
       let accessToken;
       try {
@@ -2992,7 +3059,7 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
 const REMOTE_SYNC_PY_SCRIPT = [
   "import base64, json, os, glob",
   "home = os.path.expanduser('~')",
-  "allowed = ['jetski-standalone-oauth-token', 'oauth_creds.json', 'google_accounts.json', 'antigravity/oauth_creds.json']",
+  "allowed = ['jetski-standalone-oauth-token', 'oauth_creds.json', 'google_accounts.json', 'antigravity/oauth_creds.json', 'aistudio_key.json']",
   "profiles = {}",
   "def collect_dir(name, d):",
   "  bag = {}",
