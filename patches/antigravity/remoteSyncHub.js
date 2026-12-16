@@ -24,6 +24,10 @@ const SYNC_STORAGE_EXACT_KEYS = [
   "pinned_conversations_order",
   "sidebarWidth",
   "auxPaneWidth",
+  "agy.onboarding.welcomeModalSeen",
+  "jetski.onboarding.cloudResourceDisclosureSeen",
+  "agy.workflows.deprecation_banner_dismissed",
+  "ide-install-wizard-shown",
 ];
 
 const DRAFT_TYPING_IDLE_MS = 15_000;

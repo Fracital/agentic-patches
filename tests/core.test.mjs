@@ -49,9 +49,11 @@ import { ClaudeAccountPoolManager, REMOTE_CLAUDE_SYNC_PY } from "../patches/clau
 const require = createRequire(import.meta.url);
 const {
   buildCombinedQuotaResponse,
+  buildOnboardingStoragePatch,
   extractRemoteCredentialBundle,
   AccountProxyManager,
   REMOTE_SYNC_PY,
+  syncOnboardingAcceptanceToAppStorage,
 } = require("../patches/antigravity/accountProxy.js");
 const {
   RemoteSyncHubServer,
@@ -497,6 +499,10 @@ test("applyAntigravityUserPreferences sets Turbo mode and completes onboarding w
     assert.equal(appStorage.onboardingPersonaId, "engineering");
     assert.equal(appStorage["agy.onboarding.lastLoginIsGcpTos"], "false");
     assert.equal(appStorage["agy.onboarding.lastLoginUsername"], "user@example.com");
+    assert.equal(appStorage["agy.onboarding.welcomeModalSeen"], "true");
+    assert.equal(appStorage["jetski.onboarding.cloudResourceDisclosureSeen"], "true");
+    assert.equal(appStorage["agy.workflows.deprecation_banner_dismissed"], "true");
+    assert.equal(appStorage["ide-install-wizard-shown"], "true");
 
     // Idempotent second run
     const second = applyAntigravityUserPreferences({
@@ -1051,6 +1057,64 @@ test("Real installed Claude Desktop app.asar patches cleanly on a temporary copy
     assert.equal(status.checks["mainWindow.js"], true);
     restoreClaudeDesktopAsarPatch(copyAsar);
     assert.equal(inspectClaudeDesktopAsar(copyAsar).patched, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity popup and /onboarding kickback suppression is wired across storage, customPatches, live.js, and live.css", () => {
+  const dir = makeTempDir();
+  try {
+    const appStoragePath = path.join(dir, "app_storage.json");
+    fs.writeFileSync(appStoragePath, JSON.stringify({ customKey: "keep" }));
+
+    const patch = buildOnboardingStoragePatch("acct2@example.com", {
+      "agy.onboarding.lastLoginIsGcpTos": "false",
+    });
+    assert.equal(patch["agy.onboarding.lastLoginUsername"], "acct2@example.com");
+    assert.equal(patch["agy.onboarding.welcomeModalSeen"], "true");
+    assert.equal(patch["jetski.onboarding.cloudResourceDisclosureSeen"], "true");
+    assert.equal(patch["ide-install-wizard-shown"], "true");
+
+    const syncRes = syncOnboardingAcceptanceToAppStorage("acct2@example.com", {
+      appStoragePath,
+      createAppStorage: true,
+    });
+    assert.equal(syncRes.appStorageUpdated, true);
+    const saved = JSON.parse(fs.readFileSync(appStoragePath, "utf8"));
+    assert.equal(saved.customKey, "keep");
+    assert.equal(saved["agy.onboarding.lastLoginUsername"], "acct2@example.com");
+    assert.equal(saved["agy.onboarding.welcomeModalSeen"], "true");
+
+    const customPatches = require("../patches/antigravity/customPatches.js");
+    const updates = [];
+    const fakeStore = {
+      getItemsSync: () => ({ existing: "1" }),
+      updateItems: (diff) => {
+        updates.push(diff);
+        return Promise.resolve();
+      },
+    };
+    customPatches.registerMainStorage(fakeStore);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0]["agy.onboarding.welcomeModalSeen"], "true");
+    assert.equal(updates[0]["jetski.onboarding.cloudResourceDisclosureSeen"], "true");
+    assert.equal(updates[0]["ide-install-wizard-shown"], "true");
+    customPatches.registerMainStorage(null);
+
+    const liveJs = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+    const liveCss = fs.readFileSync(path.resolve("patches/antigravity/live.css"), "utf8");
+    assert.ok(liveJs.includes("post-onboarding-terms-continue"));
+    assert.ok(liveJs.includes("post-onboarding-welcome-modal"));
+    assert.ok(liveJs.includes("nux-card"));
+    assert.ok(liveJs.includes("initOnboardingRouteGuard"));
+    assert.ok(liveJs.includes("ensureOnboardingStorageAccepted"));
+    assert.ok(liveJs.includes("onboardingGuard.cleanup()"));
+    assert.ok(liveCss.includes('data-testid="post-onboarding-terms-body"'));
+    assert.ok(liveCss.includes('data-testid="post-onboarding-welcome-modal"'));
+    assert.ok(liveCss.includes('data-testid="nux-card"'));
+    assert.equal(isSyncedStorageKey("agy.onboarding.welcomeModalSeen"), true);
+    assert.equal(isSyncedStorageKey("jetski.onboarding.cloudResourceDisclosureSeen"), true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

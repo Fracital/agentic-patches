@@ -1795,9 +1795,233 @@
 
   const collabSync = initRemoteCollabSync();
 
+  // ---- Onboarding, Terms ("One more thing"), NUX & Menu-Kickback Suppression ----
+  const dismissedPopupEls = new WeakSet();
+  let lastSyncedStorageEmail = null;
+  let lastStorageSyncAt = 0;
+
+  function hasAuthedProfiles() {
+    if (!latestStatus) return false;
+    if (typeof latestStatus.activeEmail === "string" && latestStatus.activeEmail.trim()) {
+      return true;
+    }
+    const profiles = Array.isArray(latestStatus.profiles) ? latestStatus.profiles : [];
+    return profiles.some((p) => p && p.hasCredentials);
+  }
+
+  function ensureOnboardingStorageAccepted(emailOverride = null) {
+    const ns = window.nativeStorage;
+    if (!ns || typeof ns.getItems !== "function" || typeof ns.updateItems !== "function") {
+      return;
+    }
+    const targetEmail =
+      (typeof emailOverride === "string" && emailOverride.trim()) ||
+      (typeof latestStatus?.activeEmail === "string" && latestStatus.activeEmail.trim()) ||
+      null;
+    const now = Date.now();
+    if (targetEmail === lastSyncedStorageEmail && now - lastStorageSyncAt < 3000) {
+      return;
+    }
+    lastStorageSyncAt = now;
+    void Promise.resolve(ns.getItems())
+      .then((items) => {
+        const cur = items && typeof items === "object" ? items : {};
+        const patch = {};
+        const desired = {
+          "agy.onboarding.welcomeModalSeen": "true",
+          "jetski.onboarding.cloudResourceDisclosureSeen": "true",
+          "agy.workflows.deprecation_banner_dismissed": "true",
+          "ide-install-wizard-shown": "true",
+        };
+        if (cur["agy.onboarding.lastLoginIsGcpTos"] !== "true" && cur["agy.onboarding.lastLoginIsGcpTos"] !== "false") {
+          desired["agy.onboarding.lastLoginIsGcpTos"] = "false";
+        }
+        if (targetEmail) {
+          desired["agy.onboarding.lastLoginUsername"] = targetEmail;
+        }
+        for (const [k, v] of Object.entries(desired)) {
+          if (cur[k] !== v) {
+            patch[k] = v;
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          lastSyncedStorageEmail = targetEmail;
+          return ns.updateItems(patch);
+        }
+        lastSyncedStorageEmail = targetEmail;
+        return undefined;
+      })
+      .catch(() => {});
+  }
+
+  function clickPopupButtonOnce(btn) {
+    if (!(btn instanceof HTMLElement)) return false;
+    if (dismissedPopupEls.has(btn)) return false;
+    dismissedPopupEls.add(btn);
+    try {
+      btn.click();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function isOwnPatchElement(el) {
+    if (!(el instanceof HTMLElement)) return false;
+    return Boolean(
+      el.closest(`#${MENU_ID}`) ||
+        el.closest(`#${ACCOUNTS_VIEW_ID}`) ||
+        el.closest(`#${SETUP_BACKDROP_ID}`) ||
+        el.closest(`#${SETUP_MODAL_ID}`)
+    );
+  }
+
+  function suppressIntrusivePopups() {
+    // 1. Post-onboarding Terms modal ("One more thing to know before you start").
+    const termsContinue = document.querySelector('[data-testid="post-onboarding-terms-continue"]');
+    const termsBody = document.querySelector('[data-testid="post-onboarding-terms-body"]');
+    if (termsContinue || termsBody) {
+      lastStorageSyncAt = 0;
+      ensureOnboardingStorageAccepted();
+      if (termsContinue instanceof HTMLElement) {
+        clickPopupButtonOnce(termsContinue);
+      }
+    }
+
+    // 2. Post-onboarding Welcome modal.
+    const welcomeModal = document.querySelector('[data-testid="post-onboarding-welcome-modal"]');
+    if (welcomeModal instanceof HTMLElement) {
+      lastStorageSyncAt = 0;
+      ensureOnboardingStorageAccepted();
+      const dismissBtn =
+        welcomeModal.querySelector('button[data-autofocus="true"]') ||
+        welcomeModal.querySelector("button:last-of-type");
+      if (dismissBtn instanceof HTMLElement) {
+        clickPopupButtonOnce(dismissBtn);
+      }
+    }
+
+    // 3. Always-mounted Cascade NUX promo modals (never touch inline non-modal cards).
+    const modalNuxCards = document.querySelectorAll(
+      '[data-modal-shell] [data-testid="nux-card"], [role="dialog"] [data-testid="nux-card"]'
+    );
+    for (const card of modalNuxCards) {
+      if (!(card instanceof HTMLElement) || isOwnPatchElement(card)) continue;
+      const closeBtn = card.querySelector('button[type="button"][aria-label], button[aria-label*="close" i]');
+      if (closeBtn instanceof HTMLElement) {
+        clickPopupButtonOnce(closeBtn);
+      }
+    }
+
+    // 4. Text fallback if Antigravity renames the post-onboarding terms data-testid.
+    const dialogs = document.querySelectorAll('[data-modal-shell], [role="dialog"]');
+    for (const dlg of dialogs) {
+      if (!(dlg instanceof HTMLElement) || isOwnPatchElement(dlg) || dismissedPopupEls.has(dlg)) continue;
+      const text = (dlg.textContent || "").toLowerCase();
+      if (
+        (text.includes("one more thing") && text.includes("before you start")) ||
+        (text.includes("terms of use") && text.includes("telemetry") && dlg.querySelector('a[href*="antigravity.google/terms"]'))
+      ) {
+        dismissedPopupEls.add(dlg);
+        lastStorageSyncAt = 0;
+        ensureOnboardingStorageAccepted();
+        const btns = dlg.querySelectorAll("button");
+        for (const b of btns) {
+          if (!(b instanceof HTMLElement)) continue;
+          const label = (b.textContent || "").trim().toLowerCase();
+          if (label === "continue" || label === "accept" || label === "i agree" || label === "got it" || label === "get started") {
+            clickPopupButtonOnce(b);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  function initOnboardingRouteGuard() {
+    let lastWorkspaceRoute =
+      window.location.pathname && window.location.pathname !== "/onboarding"
+        ? `${window.location.pathname}${window.location.search || ""}${window.location.hash || ""}`
+        : "/";
+    let lastRecoveryAt = 0;
+
+    function parseSafeTarget(rawUrl) {
+      try {
+        const u = new URL(String(rawUrl || ""), window.location.origin);
+        return u;
+      } catch {
+        return null;
+      }
+    }
+
+    function resolveRecoveryRoute(onboardingUrl) {
+      const parsed = parseSafeTarget(onboardingUrl);
+      const redir = parsed?.searchParams?.get("redirect");
+      if (redir && redir.startsWith("/") && !redir.startsWith("//") && !redir.startsWith("/onboarding")) {
+        return redir;
+      }
+      return lastWorkspaceRoute && !lastWorkspaceRoute.startsWith("/onboarding") ? lastWorkspaceRoute : "/";
+    }
+
+    const origPushState = window.history.pushState.bind(window.history);
+    const origReplaceState = window.history.replaceState.bind(window.history);
+
+    function guardUrl(url) {
+      if (url == null) return url;
+      const parsed = parseSafeTarget(url);
+      if (!parsed || parsed.origin !== window.location.origin) return url;
+      if (parsed.pathname === "/onboarding") {
+        if (hasAuthedProfiles()) {
+          return resolveRecoveryRoute(parsed.href);
+        }
+        return url;
+      }
+      lastWorkspaceRoute = `${parsed.pathname}${parsed.search || ""}${parsed.hash || ""}`;
+      return url;
+    }
+
+    window.history.pushState = function patchedPushState(state, unused, url) {
+      return origPushState(state, unused, guardUrl(url));
+    };
+    window.history.replaceState = function patchedReplaceState(state, unused, url) {
+      return origReplaceState(state, unused, guardUrl(url));
+    };
+
+    function recoverIfStuck() {
+      if (window.location.pathname !== "/onboarding") {
+        lastWorkspaceRoute = `${window.location.pathname}${window.location.search || ""}${window.location.hash || ""}`;
+        return;
+      }
+      if (!hasAuthedProfiles()) return;
+      const now = Date.now();
+      if (now - lastRecoveryAt < 1500) return;
+      lastRecoveryAt = now;
+      ensureOnboardingStorageAccepted();
+      const target = resolveRecoveryRoute(window.location.href);
+      try {
+        origReplaceState(window.history.state, "", target);
+        window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
+      } catch {}
+    }
+
+    return {
+      recoverIfStuck,
+      cleanup: () => {
+        try {
+          window.history.pushState = origPushState;
+          window.history.replaceState = origReplaceState;
+        } catch {}
+      },
+    };
+  }
+
+  const onboardingGuard = initOnboardingRouteGuard();
+
   function runDomPass() {
     removeLegacyPanels();
     syncThemeClass();
+    suppressIntrusivePopups();
+    onboardingGuard.recoverIfStuck();
     scanStickers();
     const anchor = findNativeAccountAnchor(latestStatus);
     if (anchor) {
@@ -1870,6 +2094,7 @@
     unsubscribeBridge = window.agyAccountBridge.onStateChange((nextState) => {
       latestStatus = nextState;
       usageFetchedAt = 0;
+      ensureOnboardingStorageAccepted(nextState?.activeEmail || null);
       if (menuOpen) renderMenu();
       if (accountsTabActive) renderAccountsViewContent();
       scheduleDomScan();
@@ -1877,10 +2102,12 @@
   }
 
   void Promise.all([refreshStatus(), refreshConfigAndIdentity()]).then(() => {
+    ensureOnboardingStorageAccepted(latestStatus?.activeEmail || null);
     runDomPass();
   });
 
   window.__agyPatchCleanup = () => {
+    onboardingGuard.cleanup();
     collabSync.cleanup();
     observer.disconnect();
     document.removeEventListener("pointerdown", onGlobalPointerDown, true);

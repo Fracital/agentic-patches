@@ -1282,6 +1282,12 @@ class AccountProxyManager {
       }
     }
 
+    // Keep Electron app_storage.json onboarding acceptance aligned with the active
+    // account so the post-onboarding terms modal does not re-trigger on switch.
+    try {
+      syncOnboardingAcceptanceToAppStorage(entry.email || null);
+    } catch {}
+
     this.quotaCache = null;
     this.emitStateChange();
     return this.getStatus();
@@ -1992,6 +1998,57 @@ function getElectronAppStoragePath() {
  * Configure documented Antigravity user preferences in config.json (Turbo preset),
  * antigravity_state.pbtxt (onboarding completion), and app_storage.json without overwriting unrelated keys.
  */
+function buildOnboardingStoragePatch(activeEmail = null, existingStorage = {}) {
+  const cur = existingStorage && typeof existingStorage === "object" ? existingStorage : {};
+  const patch = {
+    onboardingPersonaId: cur.onboardingPersonaId || "engineering",
+    "agy.onboarding.lastLoginIsGcpTos":
+      cur["agy.onboarding.lastLoginIsGcpTos"] === "true" ? "true" : "false",
+    "agy.onboarding.welcomeModalSeen": "true",
+    "jetski.onboarding.cloudResourceDisclosureSeen": "true",
+    "agy.workflows.deprecation_banner_dismissed": "true",
+    "ide-install-wizard-shown": "true",
+  };
+  if (typeof activeEmail === "string" && activeEmail.trim()) {
+    patch["agy.onboarding.lastLoginUsername"] = activeEmail.trim();
+  }
+  return patch;
+}
+
+function syncOnboardingAcceptanceToAppStorage(activeEmail = null, opts = {}) {
+  const appStoragePath = opts.appStoragePath || getElectronAppStoragePath();
+  if (!fs.existsSync(path.dirname(appStoragePath)) && !opts.appStoragePath && !opts.createAppStorage) {
+    return { appStoragePath, appStorageUpdated: false };
+  }
+  const curStorage = readJsonSafe(appStoragePath, {}) || {};
+  let resolvedEmail = activeEmail || null;
+  if (!resolvedEmail) {
+    try {
+      const disc = discoverProfiles();
+      const act = disc.profiles.find((p) => p.diskActive && p.email) || disc.profiles.find((p) => p.email);
+      resolvedEmail = act?.email || null;
+    } catch {}
+  }
+  const patch = buildOnboardingStoragePatch(resolvedEmail, curStorage);
+  let storageChanged = false;
+  for (const [k, v] of Object.entries(patch)) {
+    if (curStorage[k] !== v) {
+      storageChanged = true;
+      break;
+    }
+  }
+  if (storageChanged || !fs.existsSync(appStoragePath)) {
+    if (fs.existsSync(appStoragePath)) {
+      try {
+        fs.copyFileSync(appStoragePath, `${appStoragePath}.bak`);
+      } catch {}
+    }
+    writeJsonAtomic(appStoragePath, { ...curStorage, ...patch }, 0o600);
+    return { appStoragePath, appStorageUpdated: true };
+  }
+  return { appStoragePath, appStorageUpdated: false };
+}
+
 function applyAntigravityPreferencesToDir(geminiDir, opts = {}) {
   const cfgPath = path.join(geminiDir, "config", "config.json");
   const curCfg = readJsonSafe(cfgPath, {}) || {};
@@ -2072,40 +2129,10 @@ function applyAntigravityPreferencesToDir(geminiDir, opts = {}) {
     writeFileAtomic(pbPath, nextPb, 0o600);
   }
 
-  const appStoragePath = opts.appStoragePath || getElectronAppStoragePath();
-  let appStorageUpdated = false;
-  if (fs.existsSync(path.dirname(appStoragePath)) || opts.appStoragePath || opts.createAppStorage) {
-    const curStorage = readJsonSafe(appStoragePath, {}) || {};
-    let resolvedEmail = opts.activeEmail || null;
-    if (!resolvedEmail) {
-      try {
-        const disc = discoverProfiles();
-        const act = disc.profiles.find((p) => p.diskActive && p.email) || disc.profiles.find((p) => p.email);
-        resolvedEmail = act?.email || null;
-      } catch {}
-    }
-    const nextStorage = {
-      ...curStorage,
-      onboardingPersonaId: curStorage.onboardingPersonaId || "engineering",
-      "agy.onboarding.lastLoginIsGcpTos": "false",
-    };
-    if (resolvedEmail) {
-      nextStorage["agy.onboarding.lastLoginUsername"] = resolvedEmail;
-    }
-    const storageChanged =
-      curStorage.onboardingPersonaId !== nextStorage.onboardingPersonaId ||
-      curStorage["agy.onboarding.lastLoginIsGcpTos"] !== nextStorage["agy.onboarding.lastLoginIsGcpTos"] ||
-      (resolvedEmail && curStorage["agy.onboarding.lastLoginUsername"] !== resolvedEmail);
-    if (storageChanged || !fs.existsSync(appStoragePath)) {
-      if (fs.existsSync(appStoragePath)) {
-        try {
-          fs.copyFileSync(appStoragePath, `${appStoragePath}.bak`);
-        } catch {}
-      }
-      writeJsonAtomic(appStoragePath, nextStorage, 0o600);
-      appStorageUpdated = true;
-    }
-  }
+  const { appStoragePath, appStorageUpdated } = syncOnboardingAcceptanceToAppStorage(
+    opts.activeEmail || null,
+    opts
+  );
 
   return {
     configPath: cfgPath,
@@ -2180,7 +2207,9 @@ module.exports = {
   isRateLimitResponse,
   parseCooldownMs,
   buildCombinedQuotaResponse,
+  buildOnboardingStoragePatch,
   extractRemoteCredentialBundle,
   applyAntigravityPreferencesToDir,
+  syncOnboardingAcceptanceToAppStorage,
   REMOTE_SYNC_PY: REMOTE_SYNC_PY_SCRIPT,
 };

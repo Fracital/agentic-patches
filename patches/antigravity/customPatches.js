@@ -137,6 +137,52 @@ function hydrateHostStore(hostId, rawChanges) {
   }
 }
 
+function buildOnboardingSuppressionPatch(activeEmail = null) {
+  const patch = {
+    "agy.onboarding.welcomeModalSeen": "true",
+    "jetski.onboarding.cloudResourceDisclosureSeen": "true",
+    "agy.workflows.deprecation_banner_dismissed": "true",
+    "ide-install-wizard-shown": "true",
+    "agy.onboarding.lastLoginIsGcpTos": "false",
+  };
+  if (typeof activeEmail === "string" && activeEmail.trim()) {
+    patch["agy.onboarding.lastLoginUsername"] = activeEmail.trim();
+  }
+  return patch;
+}
+
+function syncOnboardingStorageToStore(store, activeEmail = null) {
+  if (!store || typeof store.updateItems !== "function") return;
+  try {
+    const patch = buildOnboardingSuppressionPatch(activeEmail);
+    const existing = typeof store.getItemsSync === "function" ? store.getItemsSync() : null;
+    if (existing && typeof existing === "object") {
+      if (existing["agy.onboarding.lastLoginIsGcpTos"] === "true") {
+        patch["agy.onboarding.lastLoginIsGcpTos"] = "true";
+      }
+      const diff = {};
+      for (const [k, v] of Object.entries(patch)) {
+        if (existing[k] !== v) diff[k] = v;
+      }
+      if (Object.keys(diff).length === 0) return;
+      void Promise.resolve(store.updateItems(diff)).catch(() => {});
+      return;
+    }
+    void Promise.resolve(store.updateItems(patch)).catch(() => {});
+  } catch {}
+}
+
+function syncOnboardingStorageEverywhere(activeEmail = null) {
+  syncOnboardingStorageToStore(registeredMainStorage, activeEmail);
+  if (registeredHostStores && typeof registeredHostStores.values === "function") {
+    try {
+      for (const store of registeredHostStores.values()) {
+        syncOnboardingStorageToStore(store, activeEmail);
+      }
+    } catch {}
+  }
+}
+
 function broadcastStateChange(status) {
   for (const entry of [...activeHubs]) {
     const { win, hubContents } = entry;
@@ -311,6 +357,7 @@ function attachMainPatches() {
 
   if (mgr) {
     mgr.onStateChange((status) => {
+      syncOnboardingStorageEverywhere(status?.activeEmail || null);
       broadcastStateChange(status);
       hubServer?.broadcastAccount(status);
     });
@@ -364,6 +411,11 @@ function registerHostStores(hostStores) {
 
 function registerMainStorage(storageManager) {
   registeredMainStorage = storageManager || null;
+  let activeEmail = null;
+  try {
+    activeEmail = getProxyManager()?.getStatus?.()?.activeEmail || null;
+  } catch {}
+  syncOnboardingStorageToStore(registeredMainStorage, activeEmail);
 }
 
 function onHostStoreWrite(hostId, changes) {
@@ -474,6 +526,11 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
     if (state?.storage) {
       hydrateHostStore(hostId, state.storage);
     }
+    const remoteEmail = state?.accountStatus?.activeEmail || null;
+    try {
+      const store = registeredHostStores?.get?.(hostId);
+      syncOnboardingStorageToStore(store, remoteEmail);
+    } catch {}
     if (state?.accountStatus && wc && !wc.isDestroyed?.()) {
       try {
         wc.send("agy-account:state-changed", state.accountStatus);

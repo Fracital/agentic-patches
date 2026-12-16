@@ -705,3 +705,17 @@ body.vscode-dark .agy-collab-typing-pill,
 body[data-theme="dark"] .agy-collab-typing-pill {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
 }
+
+/* Suppress post-onboarding Terms ("One more thing to know before you start"), Welcome, and NUX modal flashes */
+[data-modal-shell]:has([data-testid="post-onboarding-terms-body"]),
+[data-modal-shell]:has([data-testid="post-onboarding-welcome-modal"]),
+[data-modal-shell]:has([data-testid="nux-card"]),
+[data-testid="modal-backdrop"]:has(~ [data-modal-shell] [data-testid="post-onboarding-terms-body"]),
+[data-testid="modal-backdrop"]:has(~ [data-modal-shell] [data-testid="post-onboarding-welcome-modal"]),
+[data-testid="modal-backdrop"]:has(~ [data-modal-shell] [data-testid="nux-card"]),
+[data-testid="post-onboarding-terms-body"],
+[data-testid="post-onboarding-welcome-modal"] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  visibility: hidden !important;
+}
