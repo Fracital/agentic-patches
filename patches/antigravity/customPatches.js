@@ -3,7 +3,13 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.attachHubPatches = attachHubPatches;
 exports.attachMainPatches = attachMainPatches;
 exports.prepareLanguageServerSpawn = prepareLanguageServerSpawn;
+exports.registerHostStores = registerHostStores;
+exports.onHostStoreWrite = onHostStoreWrite;
+exports.onRemoteConnected = onRemoteConnected;
+exports.onRemoteDisconnected = onRemoteDisconnected;
+exports.registerMainStorage = registerMainStorage;
 
+const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -23,18 +29,48 @@ const PATCH_DIR = resolvePatchDir();
 const LIVE_CSS_PATH = path.join(PATCH_DIR, "live.css");
 const LIVE_JS_PATH = path.join(PATCH_DIR, "live.js");
 const ACCOUNT_PROXY_PATH = path.join(PATCH_DIR, "accountProxy.js");
+const REMOTE_SYNC_HUB_PATH = path.join(PATCH_DIR, "remoteSyncHub.js");
+const ECHO_SUPPRESS_TTL_MS = 2500;
 
+const localClientId = `${os.hostname()}-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
 const activeHubs = new Set();
 const cssKeyByContents = new WeakMap();
+const hostIdByContents = new WeakMap();
+const remoteClientsByHostId = new Map();
+const remoteWindowsByHostId = new Map();
+const suppressEchoByHostId = new Map();
+
+let registeredHostStores = null;
+let registeredMainStorage = null;
+let hubServer = null;
 let watcherStarted = false;
 let reloadTimer;
 let mainPatchesPromise = null;
 let proxyModule = null;
+let syncHubModule = null;
+
+function getSyncHubModule() {
+  if (!syncHubModule) {
+    const target = fs.existsSync(REMOTE_SYNC_HUB_PATH)
+      ? REMOTE_SYNC_HUB_PATH
+      : path.join(__dirname, "remoteSyncHub.js");
+    try {
+      syncHubModule = require(target);
+    } catch (err) {
+      console.warn("[CustomPatches] Failed to load remoteSyncHub.js:", err?.message || err);
+      return null;
+    }
+  }
+  return syncHubModule;
+}
 
 function getProxyManager() {
   if (!proxyModule) {
+    const target = fs.existsSync(ACCOUNT_PROXY_PATH)
+      ? ACCOUNT_PROXY_PATH
+      : path.join(__dirname, "accountProxy.js");
     try {
-      proxyModule = require(ACCOUNT_PROXY_PATH);
+      proxyModule = require(target);
     } catch (err) {
       console.warn("[CustomPatches] Failed to load accountProxy.js:", err?.message || err);
       return null;
@@ -48,11 +84,67 @@ function getProxyManager() {
   }
 }
 
+function getRemoteContextForSender(sender) {
+  const hostId = sender ? hostIdByContents.get(sender) || null : null;
+  const client = hostId ? remoteClientsByHostId.get(hostId) || null : null;
+  return { hostId, client };
+}
+
+function sendToLiveRemoteWindows(hostId, channel, payload) {
+  const wcSet = remoteWindowsByHostId.get(hostId);
+  if (!wcSet) return;
+  for (const wc of [...wcSet]) {
+    if (!wc || wc.isDestroyed?.()) {
+      wcSet.delete(wc);
+      continue;
+    }
+    try {
+      wc.send(channel, payload);
+    } catch {}
+  }
+}
+
+function hydrateHostStore(hostId, rawChanges) {
+  if (!hostId || !rawChanges || typeof rawChanges !== "object") return;
+  const mod = getSyncHubModule();
+  if (!mod) return;
+
+  const filtered = {};
+  for (const [k, v] of Object.entries(rawChanges)) {
+    if (mod.isSyncedStorageKey(k)) {
+      filtered[k] = v;
+    }
+  }
+  if (Object.keys(filtered).length === 0) return;
+
+  let suppressMap = suppressEchoByHostId.get(hostId);
+  if (!suppressMap) {
+    suppressMap = new Map();
+    suppressEchoByHostId.set(hostId, suppressMap);
+  }
+  const until = Date.now() + ECHO_SUPPRESS_TTL_MS;
+  for (const [k, v] of Object.entries(filtered)) {
+    suppressMap.set(k, { until, value: v });
+  }
+
+  try {
+    const store = registeredHostStores?.get?.(hostId);
+    if (store && typeof store.updateItems === "function") {
+      store.updateItems(filtered);
+    }
+  } catch (err) {
+    console.warn("[CustomPatches] Failed to hydrate host store:", err?.message || err);
+  }
+}
+
 function broadcastStateChange(status) {
   for (const entry of [...activeHubs]) {
     const { win, hubContents } = entry;
     if (win?.isDestroyed?.() || hubContents?.isDestroyed?.()) {
       activeHubs.delete(entry);
+      continue;
+    }
+    if (hostIdByContents.has(hubContents)) {
       continue;
     }
     try {
@@ -61,50 +153,358 @@ function broadcastStateChange(status) {
   }
 }
 
+function broadcastLocalSyncEvent(eventPayload, excludeSender = null, targetHostId = null) {
+  for (const entry of [...activeHubs]) {
+    const { win, hubContents } = entry;
+    if (win?.isDestroyed?.() || hubContents?.isDestroyed?.()) {
+      activeHubs.delete(entry);
+      continue;
+    }
+    if (excludeSender && hubContents === excludeSender) continue;
+    const entryHostId = hostIdByContents.get(hubContents) || null;
+    if (entryHostId !== (targetHostId || null)) continue;
+    try {
+      hubContents.send("agy-sync:event", eventPayload);
+    } catch {}
+  }
+}
+
+function registerIpcHandlers(mgr) {
+  try {
+    const { ipcMain } = require("electron");
+    if (!ipcMain || typeof ipcMain.handle !== "function") return;
+
+    const requireLocalMgr = () => {
+      if (!mgr) throw new Error("AccountProxyManager unavailable");
+      return mgr;
+    };
+
+    const channels = {
+      "agy-account:status": (event) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (client) return client.callAccount("GET", "/account/status");
+        return requireLocalMgr().getStatus();
+      },
+      "agy-account:usage": (event, opts) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        const force = Boolean(opts?.forceRefresh);
+        if (client) return client.callAccount("GET", `/account/usage?force=${force ? "1" : "0"}`);
+        return requireLocalMgr().getUsageSummary(force);
+      },
+      "agy-account:switch": (event, name, opts) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (client) return client.callAccount("POST", "/account/switch", { name, opts: opts || {} });
+        return requireLocalMgr().switchProfile(name, opts || {});
+      },
+      "agy-account:setAutoSwitch": (event, enabled) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (client) return client.callAccount("POST", "/account/auto-switch", { enabled: Boolean(enabled) });
+        return requireLocalMgr().setAutoSwitch(Boolean(enabled));
+      },
+      "agy-account:getConfig": (event) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (client) return client.callAccount("GET", "/account/config");
+        return requireLocalMgr().getAgenticConfig();
+      },
+      "agy-account:saveConfig": (event, partial) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (client) return client.callAccount("POST", "/account/config", partial || {});
+        return requireLocalMgr().saveAgenticConfig(partial || {});
+      },
+      "agy-account:syncRemote": (event, opts) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (client) return client.callAccount("POST", "/account/sync-remote", opts || {});
+        return requireLocalMgr().syncRemoteProfiles(opts || {});
+      },
+      "agy-account:saveLocalProfile": (event, name) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (client) return client.callAccount("POST", "/account/save-local", { name });
+        return requireLocalMgr().saveLocalProfile(name);
+      },
+      "agy-account:removeProfile": (event, name) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (client) return client.callAccount("POST", "/account/remove", { name });
+        return requireLocalMgr().removeProfile(name);
+      },
+      "agy-account:enableProfile": (event, name) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (client) return client.callAccount("POST", "/account/enable", { name });
+        return requireLocalMgr().enableProfile(name);
+      },
+      "agy-account:getIdentity": (event) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (client) return client.callAccount("GET", "/account/identity");
+        return requireLocalMgr().getIdentity();
+      },
+      "agy-sync:get-state": async (event) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (client) {
+          const state = await client.getState();
+          return {
+            ...state,
+            isRemote: true,
+            hostLabel: state?.hostName || client.destination || client.hostId,
+            clientId: localClientId,
+          };
+        }
+        return {
+          ...(hubServer ? hubServer.getSnapshot() : { storage: {}, drafts: {} }),
+          isRemote: false,
+          hostLabel: os.hostname(),
+          clientId: localClientId,
+        };
+      },
+      "agy-sync:update-draft": async (event, payload) => {
+        const draftPayload = {
+          ...(payload && typeof payload === "object" ? payload : {}),
+          clientId: localClientId,
+          clientLabel: os.hostname(),
+        };
+        const { hostId, client } = getRemoteContextForSender(event?.sender);
+        let res;
+        if (client) {
+          res = await client.updateDraft(draftPayload);
+        } else if (hubServer) {
+          res = hubServer.receiveDraft(draftPayload);
+        } else {
+          res = { ok: false };
+        }
+        const draftEvent = { type: "draft", ...(res?.draft || draftPayload) };
+        broadcastLocalSyncEvent(draftEvent, event?.sender || null, hostId || null);
+        return res;
+      },
+      "agy-sync:push-storage": async (event, payload) => {
+        const changes =
+          payload && typeof payload === "object" && payload.changes && typeof payload.changes === "object"
+            ? payload.changes
+            : payload && typeof payload === "object"
+              ? payload
+              : {};
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (client) {
+          return client.pushStorage(changes, localClientId);
+        }
+        if (hubServer) {
+          return hubServer.applyIncomingStorage(changes, localClientId);
+        }
+        return { ok: false, changes: {} };
+      },
+    };
+
+    for (const [channel, handler] of Object.entries(channels)) {
+      try {
+        ipcMain.removeHandler?.(channel);
+      } catch {}
+      ipcMain.handle(channel, handler);
+    }
+  } catch (err) {
+    console.warn("[CustomPatches] Failed to register IPC handlers:", err?.message || err);
+  }
+}
+
 function attachMainPatches() {
   if (mainPatchesPromise) return mainPatchesPromise;
 
   const mgr = getProxyManager();
-  if (!mgr) {
-    mainPatchesPromise = Promise.resolve();
-    return mainPatchesPromise;
+  const syncMod = getSyncHubModule();
+  registerIpcHandlers(mgr);
+
+  if (mgr) {
+    mgr.onStateChange((status) => {
+      broadcastStateChange(status);
+      hubServer?.broadcastAccount(status);
+    });
+  }
+
+  const tasks = [];
+
+  if (syncMod && !hubServer) {
+    hubServer = new syncMod.RemoteSyncHubServer({
+      accountManager: mgr,
+      onLocalStorageUpdate: (changes) => {
+        if (registeredMainStorage && typeof registeredMainStorage.updateItems === "function") {
+          try {
+            registeredMainStorage.updateItems(changes);
+          } catch (err) {
+            console.warn("[CustomPatches] Failed to update main storage:", err?.message || err);
+          }
+        }
+        broadcastLocalSyncEvent({ type: "storage", changes }, null, null);
+      },
+    });
+    tasks.push(
+      hubServer.start().catch((err) => {
+        console.warn("[CustomPatches] Sync hub failed to start:", err?.message || err);
+      })
+    );
+  }
+
+  if (mgr) {
+    tasks.push(
+      mgr
+        .ensureStarted()
+        .then(() => {
+          if (hubServer && mgr.port) {
+            hubServer.updateProxyPort(mgr.port);
+          }
+        })
+        .catch((err) => {
+          console.warn("[CustomPatches] Account proxy failed to start:", err?.message || err);
+        })
+    );
+  }
+
+  mainPatchesPromise = Promise.all(tasks).then(() => undefined);
+  return mainPatchesPromise;
+}
+
+function registerHostStores(hostStores) {
+  registeredHostStores = hostStores || null;
+}
+
+function registerMainStorage(storageManager) {
+  registeredMainStorage = storageManager || null;
+}
+
+function onHostStoreWrite(hostId, changes) {
+  if (!hostId || !changes || typeof changes !== "object") return;
+  const client = remoteClientsByHostId.get(hostId);
+  if (!client) return;
+  const mod = getSyncHubModule();
+  if (!mod) return;
+
+  const now = Date.now();
+  const suppressMap = suppressEchoByHostId.get(hostId);
+  const filtered = {};
+
+  for (const [k, v] of Object.entries(changes)) {
+    if (!mod.isSyncedStorageKey(k)) continue;
+    if (suppressMap) {
+      const sup = suppressMap.get(k);
+      if (sup) {
+        if (now > sup.until) {
+          suppressMap.delete(k);
+        } else if (mod.deepEqual(v, sup.value)) {
+          continue;
+        }
+      }
+    }
+    filtered[k] = v;
+  }
+
+  if (Object.keys(filtered).length === 0) return;
+  void client.pushStorage(filtered, localClientId).catch((err) => {
+    console.warn("[CustomPatches] Failed to push host store write:", err?.message || err);
+  });
+}
+
+async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo } = {}) {
+  if (!hostId) return;
+  void attachMainPatches();
+
+  const wc = win?.webContents || null;
+  if (wc) {
+    hostIdByContents.set(wc, hostId);
+    let wcSet = remoteWindowsByHostId.get(hostId);
+    if (!wcSet) {
+      wcSet = new Set();
+      remoteWindowsByHostId.set(hostId, wcSet);
+    }
+    wcSet.add(wc);
+    attachHubPatches(win, wc);
+
+    const removeWindowRef = () => {
+      const set = remoteWindowsByHostId.get(hostId);
+      if (set) {
+        set.delete(wc);
+      }
+      hostIdByContents.delete(wc);
+    };
+    win?.once?.("closed", removeWindowRef);
+    wc.once?.("destroyed", removeWindowRef);
+  }
+
+  const mod = getSyncHubModule();
+  if (!mod) return;
+
+  let client = remoteClientsByHostId.get(hostId);
+  const needsNewClient =
+    !client ||
+    (destination && client.destination !== String(destination).trim()) ||
+    (socksPort && client.socksPort !== Number(socksPort));
+
+  if (needsNewClient) {
+    if (client) {
+      client.stop();
+    }
+    client = new mod.RemoteSyncClient({ hostId, destination, socksPort, hubInfo });
+    remoteClientsByHostId.set(hostId, client);
+
+    client.onEvent((evt) => {
+      if (!evt) return;
+      if (evt.type === "storage") {
+        const changes = evt.data?.changes;
+        if (changes) {
+          hydrateHostStore(hostId, changes);
+        }
+        sendToLiveRemoteWindows(hostId, "agy-sync:event", {
+          type: "storage",
+          ...(evt.data && typeof evt.data === "object" ? evt.data : {}),
+        });
+      } else if (evt.type === "draft") {
+        sendToLiveRemoteWindows(hostId, "agy-sync:event", {
+          type: "draft",
+          ...(evt.data && typeof evt.data === "object" ? evt.data : {}),
+        });
+      } else if (evt.type === "account") {
+        sendToLiveRemoteWindows(hostId, "agy-account:state-changed", evt.data);
+      }
+    });
+
+    try {
+      await client.start();
+    } catch (err) {
+      console.warn("[CustomPatches] Remote sync client failed to start:", err?.message || err);
+      return;
+    }
   }
 
   try {
-    const { ipcMain } = require("electron");
-    if (ipcMain && typeof ipcMain.handle === "function") {
-      const channels = {
-        "agy-account:status": () => mgr.getStatus(),
-        "agy-account:usage": (_event, opts) => mgr.getUsageSummary(Boolean(opts?.forceRefresh)),
-        "agy-account:switch": (_event, name, opts) => mgr.switchProfile(name, opts || {}),
-        "agy-account:setAutoSwitch": (_event, enabled) => mgr.setAutoSwitch(Boolean(enabled)),
-        "agy-account:getConfig": () => mgr.getAgenticConfig(),
-        "agy-account:saveConfig": (_event, partial) => mgr.saveAgenticConfig(partial || {}),
-        "agy-account:syncRemote": (_event, opts) => mgr.syncRemoteProfiles(opts || {}),
-        "agy-account:saveLocalProfile": (_event, name) => mgr.saveLocalProfile(name),
-        "agy-account:removeProfile": (_event, name) => mgr.removeProfile(name),
-        "agy-account:enableProfile": (_event, name) => mgr.enableProfile(name),
-        "agy-account:getIdentity": () => mgr.getIdentity(),
-      };
-      for (const [channel, handler] of Object.entries(channels)) {
-        try {
-          ipcMain.removeHandler?.(channel);
-        } catch {}
-        ipcMain.handle(channel, handler);
-      }
+    const state = await client.getState();
+    if (state?.storage) {
+      hydrateHostStore(hostId, state.storage);
+    }
+    if (state?.accountStatus && wc && !wc.isDestroyed?.()) {
+      try {
+        wc.send("agy-account:state-changed", state.accountStatus);
+      } catch {}
     }
   } catch (err) {
-    console.warn("[CustomPatches] Failed to register account IPC handlers:", err?.message || err);
+    console.warn("[CustomPatches] Initial remote state sync failed:", err?.message || err);
+  }
+}
+
+function onRemoteDisconnected(hostId) {
+  if (!hostId) return;
+  const wcSet = remoteWindowsByHostId.get(hostId);
+  if (wcSet) {
+    for (const wc of [...wcSet]) {
+      if (!wc || wc.isDestroyed?.()) {
+        wcSet.delete(wc);
+      }
+    }
+    if (wcSet.size > 0) {
+      return;
+    }
+    remoteWindowsByHostId.delete(hostId);
   }
 
-  mgr.onStateChange((status) => {
-    broadcastStateChange(status);
-  });
-
-  mainPatchesPromise = mgr.ensureStarted().catch((err) => {
-    console.warn("[CustomPatches] Account proxy failed to start:", err?.message || err);
-  });
-  return mainPatchesPromise;
+  const client = remoteClientsByHostId.get(hostId);
+  if (client) {
+    client.stop();
+    remoteClientsByHostId.delete(hostId);
+  }
+  suppressEchoByHostId.delete(hostId);
 }
 
 function prepareLanguageServerSpawn(spawnArgs, _env) {

@@ -1,0 +1,1202 @@
+"use strict";
+
+const crypto = require("crypto");
+const fs = require("fs");
+const http = require("http");
+const net = require("net");
+const os = require("os");
+const path = require("path");
+const { execFile } = require("child_process");
+const { URL } = require("url");
+
+const SYNC_STORAGE_PREFIXES = [
+  "antigravity-multi-conversation-layout-v3-",
+  "aux-pane-",
+  "sidebar_",
+];
+
+const SYNC_STORAGE_EXACT_KEYS = [
+  "projectsOrder",
+  "projectsGroupBy",
+  "lastCreatedProjectId",
+  "new-convo-last-selected-project",
+  "new-convo-magic-workspace-selected",
+  "pinned_conversations_order",
+  "sidebarWidth",
+  "auxPaneWidth",
+];
+
+const DRAFT_TYPING_IDLE_MS = 15_000;
+const DRAFT_EXPIRE_MS = 10 * 60_000;
+const SSE_PING_INTERVAL_MS = 20_000;
+const WATCH_DEBOUNCE_MS = 80;
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const SAFE_DESTINATION_RE = /^[A-Za-z0-9._@:\[\]-]+$/;
+
+/** Return true if a storage key belongs to the synced UI layout/project set. */
+function isSyncedStorageKey(key) {
+  if (typeof key !== "string" || !key) return false;
+  if (SYNC_STORAGE_EXACT_KEYS.includes(key)) return true;
+  return SYNC_STORAGE_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
+function getHome() {
+  return process.env.HOME || process.env.USERPROFILE || os.homedir();
+}
+
+/** Resolve the platform-specific Antigravity app_storage.json path. */
+function resolveAppStoragePath() {
+  if (process.env.AGY_APP_STORAGE_PATH) {
+    return path.resolve(process.env.AGY_APP_STORAGE_PATH);
+  }
+  const home = getHome();
+  if (process.platform === "win32") {
+    return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "Antigravity", "app_storage.json");
+  }
+  if (process.platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "Antigravity", "app_storage.json");
+  }
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "Antigravity", "app_storage.json");
+}
+
+/** Resolve the agy-account state directory. */
+function resolveStateDir() {
+  if (process.env.AGY_ACCOUNT_STATE_DIR) {
+    return path.resolve(process.env.AGY_ACCOUNT_STATE_DIR);
+  }
+  if (process.env.AGY_STATE_DIR) {
+    return path.resolve(process.env.AGY_STATE_DIR);
+  }
+  const home = getHome();
+  if (process.platform === "win32") {
+    return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agy-account");
+  }
+  return path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "agy-account");
+}
+
+function readJsonObjectSafe(filePath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonAtomic(filePath, obj, mode = 0o600) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(obj, null, 2) + "\n", { mode });
+    fs.chmodSync(tmpPath, mode);
+    fs.renameSync(tmpPath, filePath);
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+  }
+}
+
+/** Deep-compare JSON-compatible values to skip duplicate writes and echoes. */
+function deepEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (typeof a === "object") {
+    if (Array.isArray(b)) return false;
+    const keysA = Object.keys(a);
+    const keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) return false;
+    for (const k of keysA) {
+      if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+      if (!deepEqual(a[k], b[k])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function extractSyncedStorage(fullObj) {
+  const out = {};
+  if (!fullObj || typeof fullObj !== "object") return out;
+  for (const [k, v] of Object.entries(fullObj)) {
+    if (isSyncedStorageKey(k)) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function constantTimeTokenMatch(headerValue, expectedToken) {
+  if (typeof headerValue !== "string" || typeof expectedToken !== "string" || !expectedToken) {
+    return false;
+  }
+  const m = /^Bearer\s+(.+)$/i.exec(headerValue.trim());
+  if (!m) return false;
+  const providedBuf = Buffer.from(m[1], "utf8");
+  const expectedBuf = Buffer.from(expectedToken, "utf8");
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(providedBuf, expectedBuf);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        req.destroy();
+        reject(Object.assign(new Error("Request body too large"), { statusCode: 413 }));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(Object.assign(new Error("Invalid JSON body"), { statusCode: 400 }));
+      }
+    });
+    req.on("error", (err) => reject(err));
+  });
+}
+
+function sendJson(res, statusCode, payload) {
+  const body = Buffer.from(JSON.stringify(payload), "utf8");
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": String(body.length),
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+/** Local HTTP + SSE hub exposing storage, draft, and account RPCs on 127.0.0.1. */
+class RemoteSyncHubServer {
+  constructor({
+    accountManager = null,
+    storagePath = resolveAppStoragePath(),
+    stateDir = resolveStateDir(),
+    hostName = os.hostname(),
+    onLocalStorageUpdate = null,
+  } = {}) {
+    this.accountManager = accountManager;
+    this.storagePath = path.resolve(storagePath);
+    this.stateDir = path.resolve(stateDir);
+    this.hostName = hostName || os.hostname();
+    this.onLocalStorageUpdate = typeof onLocalStorageUpdate === "function" ? onLocalStorageUpdate : null;
+
+    this.server = null;
+    this.port = 0;
+    this.token = null;
+    this.proxyPort = accountManager?.port || accountManager?.cloudCodePort || null;
+    this.rev = 0;
+    this.lastSyncedSnapshot = {};
+    this.drafts = new Map();
+    this.draftTypingTimers = new Map();
+    this.sseClients = new Set();
+    this.fsWatcher = null;
+    this.watchDebounceTimer = null;
+    this.pingTimer = null;
+    this.started = false;
+  }
+
+  getHubDiscoveryPath() {
+    return path.join(this.stateDir, "sync-hub.json");
+  }
+
+  writeDiscoveryFile() {
+    if (!this.started || !this.port || !this.token) return;
+    writeJsonAtomic(
+      this.getHubDiscoveryPath(),
+      {
+        pid: process.pid,
+        port: this.port,
+        token: this.token,
+        proxyPort: this.proxyPort || null,
+        hostName: this.hostName,
+        updatedAt: Date.now(),
+      },
+      0o600
+    );
+  }
+
+  updateProxyPort(port) {
+    this.proxyPort = typeof port === "number" && port > 0 ? port : null;
+    if (this.started) {
+      try {
+        this.writeDiscoveryFile();
+      } catch {}
+    }
+  }
+
+  refreshSnapshotFromDisk() {
+    const full = readJsonObjectSafe(this.storagePath);
+    if (full) {
+      this.lastSyncedSnapshot = extractSyncedStorage(full);
+    }
+    return this.lastSyncedSnapshot;
+  }
+
+  getActiveDrafts(now = Date.now()) {
+    const out = {};
+    for (const [convId, entry] of this.drafts.entries()) {
+      const age = now - entry.updatedAt;
+      if (age > DRAFT_EXPIRE_MS || (!entry.text && !entry.typing && age > DRAFT_TYPING_IDLE_MS)) {
+        this.drafts.delete(convId);
+        const t = this.draftTypingTimers.get(convId);
+        if (t) {
+          clearTimeout(t);
+          this.draftTypingTimers.delete(convId);
+        }
+        continue;
+      }
+      out[convId] = {
+        ...entry,
+        typing: entry.typing && age < DRAFT_TYPING_IDLE_MS,
+      };
+    }
+    return out;
+  }
+
+  getSnapshot() {
+    this.refreshSnapshotFromDisk();
+    return {
+      hostName: this.hostName,
+      rev: this.rev,
+      storage: { ...this.lastSyncedSnapshot },
+      drafts: this.getActiveDrafts(),
+      accountStatus: this.accountManager ? this.accountManager.getStatus() : null,
+      proxyPort: this.proxyPort || null,
+    };
+  }
+
+  broadcastSse(eventName, data) {
+    if (this.sseClients.size === 0) return;
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of [...this.sseClients]) {
+      if (res.destroyed || res.writableEnded) {
+        this.sseClients.delete(res);
+        continue;
+      }
+      try {
+        res.write(frame);
+      } catch {
+        this.sseClients.delete(res);
+      }
+    }
+  }
+
+  broadcastAccount(status) {
+    this.broadcastSse("account", status);
+  }
+
+  applyIncomingStorage(changes, clientId = null) {
+    if (!changes || typeof changes !== "object" || Array.isArray(changes)) {
+      throw Object.assign(new Error("Invalid changes object"), { statusCode: 400 });
+    }
+    const filteredChanges = {};
+    for (const [k, v] of Object.entries(changes)) {
+      if (isSyncedStorageKey(k)) {
+        filteredChanges[k] = v;
+      }
+    }
+    if (Object.keys(filteredChanges).length === 0) {
+      return { ok: true, rev: this.rev, changes: {} };
+    }
+
+    const fullObj = readJsonObjectSafe(this.storagePath) || {};
+    for (const [k, v] of Object.entries(filteredChanges)) {
+      if (v === null || v === undefined) {
+        delete fullObj[k];
+      } else {
+        fullObj[k] = v;
+      }
+    }
+
+    // Update snapshot before disk write so our own fs.watch callback sees zero diff.
+    this.lastSyncedSnapshot = extractSyncedStorage(fullObj);
+    writeJsonAtomic(this.storagePath, fullObj, 0o600);
+
+    if (this.onLocalStorageUpdate) {
+      try {
+        this.onLocalStorageUpdate(filteredChanges);
+      } catch {}
+    }
+
+    this.rev += 1;
+    this.broadcastSse("storage", {
+      rev: this.rev,
+      changes: filteredChanges,
+      clientId: clientId || null,
+    });
+    return { ok: true, rev: this.rev, changes: filteredChanges };
+  }
+
+  receiveDraft(payload) {
+    if (!payload || typeof payload !== "object") {
+      throw Object.assign(new Error("Invalid draft payload"), { statusCode: 400 });
+    }
+    const conversationId = typeof payload.conversationId === "string" ? payload.conversationId.trim() : "";
+    if (!conversationId) {
+      throw Object.assign(new Error("conversationId is required"), { statusCode: 400 });
+    }
+
+    const clientId = typeof payload.clientId === "string" ? payload.clientId : null;
+    const seq = typeof payload.seq === "number" && Number.isFinite(payload.seq) ? payload.seq : 0;
+    const existing = this.drafts.get(conversationId);
+    if (existing && existing.clientId === clientId && typeof existing.seq === "number" && seq < existing.seq) {
+      return { ok: true, draft: existing, stale: true };
+    }
+
+    const now = Date.now();
+    const entry = {
+      conversationId,
+      clientId,
+      clientLabel: typeof payload.clientLabel === "string" ? payload.clientLabel : null,
+      text: typeof payload.text === "string" ? payload.text : "",
+      selectionStart: typeof payload.selectionStart === "number" ? payload.selectionStart : null,
+      selectionEnd: typeof payload.selectionEnd === "number" ? payload.selectionEnd : null,
+      typing: Boolean(payload.typing),
+      seq,
+      updatedAt: now,
+    };
+    this.drafts.set(conversationId, entry);
+
+    const prevTimer = this.draftTypingTimers.get(conversationId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      this.draftTypingTimers.delete(conversationId);
+    }
+    if (entry.typing) {
+      const timer = setTimeout(() => {
+        this.draftTypingTimers.delete(conversationId);
+        const cur = this.drafts.get(conversationId);
+        if (cur && cur.updatedAt === entry.updatedAt && cur.typing) {
+          cur.typing = false;
+          this.broadcastSse("draft", { ...cur });
+        }
+      }, DRAFT_TYPING_IDLE_MS);
+      timer.unref?.();
+      this.draftTypingTimers.set(conversationId, timer);
+    }
+
+    this.broadcastSse("draft", { ...entry });
+    return { ok: true, draft: entry };
+  }
+
+  handleDiskStorageChange() {
+    const fullObj = readJsonObjectSafe(this.storagePath);
+    if (!fullObj) return;
+    const nextSynced = extractSyncedStorage(fullObj);
+    const diff = {};
+
+    for (const [k, v] of Object.entries(nextSynced)) {
+      if (!Object.prototype.hasOwnProperty.call(this.lastSyncedSnapshot, k) || !deepEqual(this.lastSyncedSnapshot[k], v)) {
+        diff[k] = v;
+      }
+    }
+    for (const k of Object.keys(this.lastSyncedSnapshot)) {
+      if (!Object.prototype.hasOwnProperty.call(nextSynced, k)) {
+        diff[k] = null;
+      }
+    }
+
+    if (Object.keys(diff).length === 0) return;
+    this.lastSyncedSnapshot = nextSynced;
+    this.rev += 1;
+    this.broadcastSse("storage", {
+      rev: this.rev,
+      changes: diff,
+      clientId: "local-fs",
+    });
+  }
+
+  startStorageWatcher() {
+    const dir = path.dirname(this.storagePath);
+    const baseName = path.basename(this.storagePath);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    this.refreshSnapshotFromDisk();
+
+    try {
+      this.fsWatcher = fs.watch(dir, (_eventType, filename) => {
+        if (filename && filename !== baseName) return;
+        if (this.watchDebounceTimer) clearTimeout(this.watchDebounceTimer);
+        this.watchDebounceTimer = setTimeout(() => {
+          this.watchDebounceTimer = null;
+          this.handleDiskStorageChange();
+        }, WATCH_DEBOUNCE_MS);
+        this.watchDebounceTimer.unref?.();
+      });
+      this.fsWatcher.on("error", () => {});
+    } catch {}
+  }
+
+  async handleRequest(req, res) {
+    if (!constantTimeTokenMatch(req.headers.authorization, this.token)) {
+      sendJson(res, 401, { error: "Unauthorized" });
+      return;
+    }
+
+    let url;
+    try {
+      url = new URL(req.url || "/", "http://127.0.0.1");
+    } catch {
+      sendJson(res, 400, { error: "Invalid URL" });
+      return;
+    }
+
+    const method = req.method || "GET";
+    const pathname = url.pathname;
+
+    try {
+      if (method === "GET" && pathname === "/sync/state") {
+        sendJson(res, 200, this.getSnapshot());
+        return;
+      }
+
+      if (method === "POST" && pathname === "/sync/storage") {
+        const body = await readJsonBody(req);
+        const result = this.applyIncomingStorage(body?.changes, body?.clientId || null);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/sync/draft") {
+        const body = await readJsonBody(req);
+        const result = this.receiveDraft(body);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/sync/events") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        });
+        this.sseClients.add(res);
+        res.write(
+          `event: hello\ndata: ${JSON.stringify({
+            hostName: this.hostName,
+            rev: this.rev,
+            proxyPort: this.proxyPort || null,
+          })}\n\n`
+        );
+        const cleanup = () => {
+          this.sseClients.delete(res);
+        };
+        req.on("close", cleanup);
+        res.on("close", cleanup);
+        res.on("error", cleanup);
+        return;
+      }
+
+      if (pathname.startsWith("/account/")) {
+        if (!this.accountManager) {
+          sendJson(res, 503, { error: "Account manager unavailable" });
+          return;
+        }
+        if (method === "GET" && pathname === "/account/status") {
+          sendJson(res, 200, this.accountManager.getStatus());
+          return;
+        }
+        if (method === "GET" && pathname === "/account/usage") {
+          const force = url.searchParams.get("force") === "1";
+          sendJson(res, 200, await this.accountManager.getUsageSummary(force));
+          return;
+        }
+        if (method === "GET" && pathname === "/account/config") {
+          sendJson(res, 200, this.accountManager.getAgenticConfig());
+          return;
+        }
+        if (method === "GET" && pathname === "/account/identity") {
+          sendJson(res, 200, this.accountManager.getIdentity());
+          return;
+        }
+        if (method === "POST" && pathname === "/account/remove") {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, await this.accountManager.removeProfile(body?.name));
+          return;
+        }
+        if (method === "POST" && pathname === "/account/enable") {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, await this.accountManager.enableProfile(body?.name));
+          return;
+        }
+        if (method === "POST" && pathname === "/account/save-local") {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, await this.accountManager.saveLocalProfile(body?.name));
+          return;
+        }
+        if (method === "POST" && pathname === "/account/sync-remote") {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, await this.accountManager.syncRemoteProfiles(body || {}));
+          return;
+        }
+        if (method === "POST" && pathname === "/account/config") {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, await this.accountManager.saveAgenticConfig(body || {}));
+          return;
+        }
+        if (method === "POST" && pathname === "/account/switch") {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, await this.accountManager.switchProfile(body?.name, body?.opts || {}));
+          return;
+        }
+        if (method === "POST" && pathname === "/account/auto-switch") {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, await this.accountManager.setAutoSwitch(Boolean(body?.enabled)));
+          return;
+        }
+      }
+
+      sendJson(res, 404, { error: "Not found" });
+    } catch (err) {
+      const code = Number(err?.statusCode) || 500;
+      sendJson(res, code, { error: err?.message || "Internal error" });
+    }
+  }
+
+  async start() {
+    if (this.started) {
+      return { port: this.port, token: this.token, hostName: this.hostName };
+    }
+
+    this.token = crypto.randomBytes(32).toString("hex");
+    this.server = http.createServer((req, res) => {
+      void this.handleRequest(req, res);
+    });
+
+    const rawEnvPort = process.env.AGY_SYNC_HUB_PORT;
+    const listenPort =
+      rawEnvPort !== undefined && rawEnvPort !== "" && Number.isInteger(Number(rawEnvPort)) && Number(rawEnvPort) >= 0
+        ? Number(rawEnvPort)
+        : 0;
+
+    await new Promise((resolve, reject) => {
+      this.server.once("error", reject);
+      this.server.listen(listenPort, "127.0.0.1", () => {
+        this.server.off("error", reject);
+        resolve();
+      });
+    });
+
+    this.port = this.server.address().port;
+    this.started = true;
+    this.startStorageWatcher();
+    this.writeDiscoveryFile();
+
+    this.pingTimer = setInterval(() => {
+      if (this.sseClients.size === 0) return;
+      for (const res of [...this.sseClients]) {
+        if (res.destroyed || res.writableEnded) {
+          this.sseClients.delete(res);
+          continue;
+        }
+        try {
+          res.write(": ping\n\n");
+        } catch {
+          this.sseClients.delete(res);
+        }
+      }
+    }, SSE_PING_INTERVAL_MS);
+    this.pingTimer.unref?.();
+
+    return { port: this.port, token: this.token, hostName: this.hostName };
+  }
+
+  async stop() {
+    this.started = false;
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.watchDebounceTimer) {
+      clearTimeout(this.watchDebounceTimer);
+      this.watchDebounceTimer = null;
+    }
+    for (const timer of this.draftTypingTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.draftTypingTimers.clear();
+
+    if (this.fsWatcher) {
+      try {
+        this.fsWatcher.close();
+      } catch {}
+      this.fsWatcher = null;
+    }
+
+    for (const res of [...this.sseClients]) {
+      try {
+        res.end();
+      } catch {}
+      try {
+        res.destroy();
+      } catch {}
+    }
+    this.sseClients.clear();
+
+    if (this.server) {
+      const srv = this.server;
+      this.server = null;
+      await new Promise((resolve) => {
+        srv.close(() => resolve());
+        srv.closeAllConnections?.();
+      });
+    }
+
+    try {
+      const hubPath = this.getHubDiscoveryPath();
+      const existing = readJsonObjectSafe(hubPath);
+      if (existing && existing.pid === process.pid) {
+        fs.unlinkSync(hubPath);
+      }
+    } catch {}
+
+    this.port = 0;
+  }
+}
+
+/** Connect to targetHost:targetPort through an RFC 1928 no-auth SOCKS5 proxy. */
+function socks5Connect({
+  socksHost = "127.0.0.1",
+  socksPort,
+  targetHost = "127.0.0.1",
+  targetPort,
+  timeoutMs = 5000,
+} = {}) {
+  return new Promise((resolve, reject) => {
+    const sPort = Number(socksPort);
+    const tPort = Number(targetPort);
+    if (!Number.isInteger(sPort) || sPort <= 0 || sPort > 65535) {
+      reject(new Error(`Invalid socksPort: ${socksPort}`));
+      return;
+    }
+    if (!Number.isInteger(tPort) || tPort <= 0 || tPort > 65535) {
+      reject(new Error(`Invalid targetPort: ${targetPort}`));
+      return;
+    }
+    if (typeof targetHost !== "string" || !targetHost) {
+      reject(new Error("targetHost is required"));
+      return;
+    }
+
+    const socket = net.createConnection({ host: socksHost, port: sPort });
+    let phase = "greeting";
+    let rxBuf = Buffer.alloc(0);
+    let settled = false;
+
+    const cleanupListeners = () => {
+      socket.removeListener("data", onData);
+      socket.removeListener("error", onError);
+      socket.removeListener("close", onClose);
+      socket.removeListener("timeout", onTimeout);
+      socket.setTimeout(0);
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      try {
+        socket.destroy();
+      } catch {}
+      reject(err);
+    };
+
+    const onTimeout = () => fail(new Error(`SOCKS5 connect timed out after ${timeoutMs}ms`));
+    const onError = (err) => fail(err instanceof Error ? err : new Error(String(err)));
+    const onClose = () => fail(new Error("SOCKS5 socket closed before handshake completed"));
+
+    const sendConnectRequest = () => {
+      let addrBuf;
+      let atyp;
+      const ipv = net.isIP(targetHost);
+      if (ipv === 4) {
+        atyp = 0x01;
+        addrBuf = Buffer.from(targetHost.split(".").map((octet) => Number(octet)));
+      } else if (ipv === 6) {
+        atyp = 0x04;
+        // Expand IPv6 into 16 bytes for RFC 1928 ATYP 0x04.
+        addrBuf = encodeIpv6(targetHost);
+      } else {
+        const hostBytes = Buffer.from(targetHost, "utf8");
+        if (hostBytes.length === 0 || hostBytes.length > 255) {
+          fail(new Error("SOCKS5 domain name out of range"));
+          return;
+        }
+        atyp = 0x03;
+        addrBuf = Buffer.concat([Buffer.from([hostBytes.length]), hostBytes]);
+      }
+
+      const reqBuf = Buffer.alloc(4 + addrBuf.length + 2);
+      reqBuf[0] = 0x05;
+      reqBuf[1] = 0x01;
+      reqBuf[2] = 0x00;
+      reqBuf[3] = atyp;
+      addrBuf.copy(reqBuf, 4);
+      reqBuf.writeUInt16BE(tPort, 4 + addrBuf.length);
+      socket.write(reqBuf);
+    };
+
+    const onData = (chunk) => {
+      rxBuf = Buffer.concat([rxBuf, chunk]);
+
+      if (phase === "greeting") {
+        if (rxBuf.length < 2) return;
+        const ver = rxBuf[0];
+        const method = rxBuf[1];
+        rxBuf = rxBuf.subarray(2);
+        if (ver !== 0x05 || method !== 0x00) {
+          fail(new Error(`SOCKS5 auth rejected (ver=${ver}, method=${method})`));
+          return;
+        }
+        phase = "connect";
+        sendConnectRequest();
+      }
+
+      if (phase === "connect") {
+        if (rxBuf.length < 4) return;
+        const ver = rxBuf[0];
+        const rep = rxBuf[1];
+        const atyp = rxBuf[3];
+        if (ver !== 0x05) {
+          fail(new Error(`Invalid SOCKS5 reply version: ${ver}`));
+          return;
+        }
+
+        let totalLen;
+        if (atyp === 0x01) {
+          totalLen = 4 + 4 + 2;
+        } else if (atyp === 0x04) {
+          totalLen = 4 + 16 + 2;
+        } else if (atyp === 0x03) {
+          if (rxBuf.length < 5) return;
+          totalLen = 4 + 1 + rxBuf[4] + 2;
+        } else {
+          fail(new Error(`Unsupported SOCKS5 ATYP: ${atyp}`));
+          return;
+        }
+
+        if (rxBuf.length < totalLen) return;
+        if (rep !== 0x00) {
+          fail(new Error(`SOCKS5 CONNECT failed with reply code ${rep}`));
+          return;
+        }
+
+        const leftover = rxBuf.subarray(totalLen);
+        settled = true;
+        cleanupListeners();
+        socket.pause();
+        if (leftover.length > 0) {
+          socket.unshift(leftover);
+        }
+        resolve(socket);
+      }
+    };
+
+    socket.setTimeout(timeoutMs);
+    socket.on("timeout", onTimeout);
+    socket.on("error", onError);
+    socket.on("close", onClose);
+    socket.on("data", onData);
+    socket.once("connect", () => {
+      socket.write(Buffer.from([0x05, 0x01, 0x00]));
+    });
+  });
+}
+
+function encodeIpv6(addr) {
+  const clean = addr.replace(/^\[|\]$/g, "").split("%")[0];
+  const parts = clean.split("::");
+  const head = parts[0] ? parts[0].split(":") : [];
+  const tail = parts.length > 1 && parts[1] ? parts[1].split(":") : [];
+  const missing = 8 - (head.length + tail.length);
+  const groups = [...head, ...Array(Math.max(0, missing)).fill("0"), ...tail];
+  const out = Buffer.alloc(16);
+  for (let i = 0; i < 8; i += 1) {
+    out.writeUInt16BE(parseInt(groups[i] || "0", 16) || 0, i * 2);
+  }
+  return out;
+}
+
+function validateSshDestination(destination) {
+  const trimmed = typeof destination === "string" ? destination.trim() : "";
+  if (!trimmed || trimmed.length > 255 || trimmed.startsWith("-") || !SAFE_DESTINATION_RE.test(trimmed)) {
+    throw new Error(`Invalid SSH destination: ${String(destination)}`);
+  }
+  return trimmed;
+}
+
+/** Read ~/.local/state/agy-account/sync-hub.json on a remote host via SSH. */
+function discoverRemoteHub({ destination, socksPort: _socksPort } = {}) {
+  const safeDest = validateSshDestination(destination);
+  return new Promise((resolve, reject) => {
+    execFile(
+      "ssh",
+      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "--", safeDest, "cat ~/.local/state/agy-account/sync-hub.json"],
+      { timeout: 10_000, maxBuffer: 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) {
+          reject(new Error((stderr || err.message || "Failed to discover remote sync hub").trim()));
+          return;
+        }
+        try {
+          const parsed = JSON.parse(String(stdout || "").trim());
+          if (!parsed || typeof parsed !== "object" || !Number(parsed.port) || typeof parsed.token !== "string" || !parsed.token) {
+            reject(new Error("Invalid remote sync-hub.json payload"));
+            return;
+          }
+          resolve({
+            port: Number(parsed.port),
+            token: parsed.token,
+            hostName: parsed.hostName || safeDest,
+            proxyPort: parsed.proxyPort || null,
+          });
+        } catch (parseErr) {
+          reject(new Error(`Failed to parse remote sync-hub.json: ${parseErr.message}`));
+        }
+      }
+    );
+  });
+}
+
+/** Client for a remote host's RemoteSyncHubServer (over SOCKS5 or direct TCP). */
+class RemoteSyncClient {
+  constructor({ destination = null, hostId = null, socksPort = null, hubInfo = null, discoverFn = null } = {}) {
+    this.destination = destination ? String(destination).trim() : null;
+    this.hostId = hostId || this.destination || "remote";
+    this.socksPort = socksPort ? Number(socksPort) : null;
+    this.hubInfo = hubInfo ? { ...hubInfo } : null;
+    this.discoverFn = typeof discoverFn === "function" ? discoverFn : discoverRemoteHub;
+
+    this.listeners = new Set();
+    this.stopped = false;
+    this.started = false;
+    this.sseReq = null;
+    this.sseRes = null;
+    this.reconnectTimer = null;
+    this.backoffMs = 500;
+  }
+
+  async ensureHubInfo(forceRediscover = false) {
+    if (!forceRediscover && this.hubInfo && Number(this.hubInfo.port) > 0 && this.hubInfo.token) {
+      return this.hubInfo;
+    }
+    if (!this.destination) {
+      if (this.hubInfo && Number(this.hubInfo.port) > 0 && this.hubInfo.token) {
+        return this.hubInfo;
+      }
+      throw new Error("Remote destination or hubInfo is required");
+    }
+    this.hubInfo = await this.discoverFn({ destination: this.destination, socksPort: this.socksPort });
+    return this.hubInfo;
+  }
+
+  buildConnectionOption(port, timeoutMs = 5000) {
+    if (!this.socksPort) {
+      return {};
+    }
+    const socksPort = this.socksPort;
+    return {
+      createConnection: (_opts, cb) => {
+        socks5Connect({
+          socksHost: "127.0.0.1",
+          socksPort,
+          targetHost: "127.0.0.1",
+          targetPort: port,
+          timeoutMs,
+        }).then(
+          (sock) => cb(null, sock),
+          (err) => cb(err)
+        );
+      },
+    };
+  }
+
+  async requestJson(method, reqPath, body = null, { retryOnAuth = true, timeoutMs = 15_000 } = {}) {
+    const hub = await this.ensureHubInfo(false);
+    try {
+      return await this.performHttpJson(hub, method, reqPath, body, timeoutMs);
+    } catch (err) {
+      const shouldRetry =
+        retryOnAuth &&
+        this.destination &&
+        (err?.statusCode === 401 || err?.code === "ECONNREFUSED" || err?.code === "ECONNRESET");
+      if (!shouldRetry) throw err;
+      const freshHub = await this.ensureHubInfo(true);
+      return this.performHttpJson(freshHub, method, reqPath, body, timeoutMs);
+    }
+  }
+
+  performHttpJson(hub, method, reqPath, body, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const hasBody = body !== null && body !== undefined && method !== "GET" && method !== "HEAD";
+      const payloadBuf = hasBody ? Buffer.from(JSON.stringify(body), "utf8") : null;
+      const headers = {
+        Authorization: `Bearer ${hub.token}`,
+        Accept: "application/json",
+      };
+      if (payloadBuf) {
+        headers["Content-Type"] = "application/json; charset=utf-8";
+        headers["Content-Length"] = String(payloadBuf.length);
+      }
+
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: hub.port,
+          path: reqPath,
+          method,
+          headers,
+          agent: false,
+          ...this.buildConnectionOption(hub.port, Math.min(timeoutMs, 5000)),
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => {
+            const raw = Buffer.concat(chunks).toString("utf8");
+            let parsed = null;
+            try {
+              parsed = raw ? JSON.parse(raw) : {};
+            } catch {
+              parsed = { raw };
+            }
+            if ((res.statusCode || 0) >= 400) {
+              const err = new Error(parsed?.error || `HTTP ${res.statusCode}`);
+              err.statusCode = res.statusCode;
+              reject(err);
+              return;
+            }
+            resolve(parsed);
+          });
+          res.on("error", reject);
+        }
+      );
+
+      req.setTimeout(timeoutMs, () => {
+        req.destroy(new Error(`Sync request timed out (${method} ${reqPath})`));
+      });
+      req.on("error", reject);
+      if (payloadBuf) req.write(payloadBuf);
+      req.end();
+    });
+  }
+
+  emitEvent(eventName, data) {
+    const evt = { type: eventName, event: eventName, data };
+    for (const cb of [...this.listeners]) {
+      try {
+        cb(evt);
+      } catch {}
+    }
+  }
+
+  scheduleReconnect(forceRediscover = true) {
+    if (this.stopped) return;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    const delay = this.backoffMs;
+    this.backoffMs = Math.min(5000, this.backoffMs * 2);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.connectSse(forceRediscover);
+    }, delay);
+    this.reconnectTimer.unref?.();
+  }
+
+  async connectSse(forceRediscover = false) {
+    if (this.stopped) return;
+    let hub;
+    try {
+      hub = await this.ensureHubInfo(forceRediscover);
+    } catch {
+      this.scheduleReconnect(true);
+      return;
+    }
+    if (this.stopped) return;
+
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: hub.port,
+        path: "/sync/events",
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${hub.token}`,
+          Accept: "text/event-stream",
+        },
+        agent: false,
+        ...this.buildConnectionOption(hub.port, 5000),
+      },
+      (res) => {
+        if ((res.statusCode || 0) >= 400) {
+          res.resume();
+          if (this.sseReq === req) this.sseReq = null;
+          this.scheduleReconnect(true);
+          return;
+        }
+
+        this.sseRes = res;
+        this.backoffMs = 500;
+
+        let buffer = "";
+        let eventName = "message";
+        let dataLines = [];
+
+        const flushFrame = () => {
+          if (dataLines.length === 0) {
+            eventName = "message";
+            return;
+          }
+          const rawData = dataLines.join("\n");
+          let parsed = rawData;
+          try {
+            parsed = JSON.parse(rawData);
+          } catch {}
+          this.emitEvent(eventName, parsed);
+          eventName = "message";
+          dataLines = [];
+        };
+
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          buffer += chunk;
+          let idx;
+          while ((idx = buffer.indexOf("\n")) !== -1) {
+            let line = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 1);
+            if (line.endsWith("\r")) line = line.slice(0, -1);
+
+            if (line === "") {
+              flushFrame();
+              continue;
+            }
+            if (line.startsWith(":")) {
+              continue;
+            }
+            const colonIdx = line.indexOf(":");
+            const field = colonIdx === -1 ? line : line.slice(0, colonIdx);
+            let value = colonIdx === -1 ? "" : line.slice(colonIdx + 1);
+            if (value.startsWith(" ")) value = value.slice(1);
+
+            if (field === "event") {
+              eventName = value || "message";
+            } else if (field === "data") {
+              dataLines.push(value);
+            }
+          }
+        });
+
+        const onStreamDone = () => {
+          if (this.sseRes === res) this.sseRes = null;
+          if (this.sseReq === req) this.sseReq = null;
+          if (!this.stopped) {
+            this.scheduleReconnect(true);
+          }
+        };
+        res.on("end", onStreamDone);
+        res.on("error", onStreamDone);
+      }
+    );
+
+    this.sseReq = req;
+    req.on("error", () => {
+      if (this.sseReq === req) this.sseReq = null;
+      if (!this.stopped) {
+        this.scheduleReconnect(true);
+      }
+    });
+    req.end();
+  }
+
+  async start() {
+    this.stopped = false;
+    this.started = true;
+    this.backoffMs = 500;
+    await this.ensureHubInfo(false);
+    void this.connectSse(false);
+    return this;
+  }
+
+  stop() {
+    this.stopped = true;
+    this.started = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.sseRes) {
+      try {
+        this.sseRes.destroy();
+      } catch {}
+      this.sseRes = null;
+    }
+    if (this.sseReq) {
+      try {
+        this.sseReq.destroy();
+      } catch {}
+      this.sseReq = null;
+    }
+  }
+
+  getState() {
+    return this.requestJson("GET", "/sync/state");
+  }
+
+  pushStorage(changes, clientId = null) {
+    return this.requestJson("POST", "/sync/storage", { changes, clientId });
+  }
+
+  updateDraft(draft) {
+    return this.requestJson("POST", "/sync/draft", draft);
+  }
+
+  callAccount(method, reqPath, body = null) {
+    return this.requestJson(method, reqPath, body);
+  }
+
+  onEvent(cb) {
+    if (typeof cb !== "function") return () => {};
+    this.listeners.add(cb);
+    return () => {
+      this.listeners.delete(cb);
+    };
+  }
+}
+
+module.exports = {
+  SYNC_STORAGE_PREFIXES,
+  SYNC_STORAGE_EXACT_KEYS,
+  isSyncedStorageKey,
+  resolveAppStoragePath,
+  resolveStateDir,
+  RemoteSyncHubServer,
+  socks5Connect,
+  discoverRemoteHub,
+  RemoteSyncClient,
+  deepEqual,
+};

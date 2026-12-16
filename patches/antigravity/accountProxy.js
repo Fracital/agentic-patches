@@ -83,6 +83,9 @@ const ALLOWED_CRED_RELPATHS = [
 ];
 
 function getStateDir() {
+  if (process.env.AGY_ACCOUNT_STATE_DIR) {
+    return path.resolve(process.env.AGY_ACCOUNT_STATE_DIR);
+  }
   if (process.env.AGY_STATE_DIR) {
     return path.resolve(process.env.AGY_STATE_DIR);
   }
@@ -91,6 +94,10 @@ function getStateDir() {
     return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agy-account");
   }
   return path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "agy-account");
+}
+
+function getProxyDiscoveryFile() {
+  return path.join(getStateDir(), "proxy.json");
 }
 
 function getProfilesSnapshotDir() {
@@ -414,6 +421,7 @@ class AccountProxyManager {
     this.startPromise = null;
     this.cloudCodeServer = null;
     this.apiServer = null;
+    this.port = 0;
     this.cloudCodePort = 0;
     this.apiServerPort = 0;
 
@@ -858,6 +866,7 @@ class AccountProxyManager {
   async ensureStarted() {
     if (this.started) {
       return {
+        port: this.port,
         cloudCodePort: this.cloudCodePort,
         apiServerPort: this.apiServerPort,
       };
@@ -893,9 +902,20 @@ class AccountProxyManager {
 
       this.cloudCodePort = this.cloudCodeServer.address().port;
       this.apiServerPort = this.apiServer.address().port;
+      this.port = this.cloudCodePort;
       this.started = true;
+      writeJsonAtomic(
+        getProxyDiscoveryFile(),
+        {
+          pid: process.pid,
+          port: this.port,
+          updatedAt: Date.now(),
+        },
+        0o600
+      );
       this.scheduleRemoteSyncTimer();
       return {
+        port: this.port,
         cloudCodePort: this.cloudCodePort,
         apiServerPort: this.apiServerPort,
       };
@@ -922,10 +942,22 @@ class AccountProxyManager {
     await Promise.all([closeServer(this.cloudCodeServer), closeServer(this.apiServer)]);
     this.cloudCodeServer = null;
     this.apiServer = null;
+    this.port = 0;
     this.cloudCodePort = 0;
     this.apiServerPort = 0;
     this.started = false;
     this.startPromise = null;
+    try {
+      const proxyFile = getProxyDiscoveryFile();
+      const existing = readJsonSafe(proxyFile, null);
+      if (existing && existing.pid === process.pid) {
+        fs.unlinkSync(proxyFile);
+      }
+    } catch {}
+  }
+
+  async close() {
+    return this.stop();
   }
 
   prepareLanguageServerSpawnSync(spawnArgs) {

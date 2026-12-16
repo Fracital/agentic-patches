@@ -1,9 +1,130 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
+import fs from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const { getManager, discoverProfiles } = require("./accountProxy.js");
+const { RemoteSyncHubServer, resolveAppStoragePath, resolveStateDir } = require("./remoteSyncHub.js");
+
+function readJsonIfPidMatches(filePath, pid) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (parsed && parsed.pid === pid && Number(parsed.port) > 0) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function runProxySubcommand(mgr, argv) {
+  const isDaemon = argv.includes("--daemon");
+  const isDaemonChild = argv.includes("--daemon-child");
+  const stateDir = resolveStateDir();
+
+  if (isDaemon) {
+    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    const logPath = path.join(stateDir, "proxy-daemon.log");
+    const logFd = fs.openSync(logPath, "a", 0o600);
+    const entryPath = fileURLToPath(import.meta.url);
+    const child = spawn(process.execPath, [entryPath, "proxy", "--daemon-child"], {
+      detached: true,
+      stdio: ["ignore", logFd, logFd],
+      env: process.env,
+    });
+    fs.closeSync(logFd);
+
+    let exitInfo = null;
+    child.once("exit", (code, signal) => {
+      exitInfo = { code, signal };
+    });
+
+    const proxyPath = path.join(stateDir, "proxy.json");
+    const hubPath = path.join(stateDir, "sync-hub.json");
+    const deadline = Date.now() + 8000;
+    let proxyMeta = null;
+    let hubMeta = null;
+
+    while (Date.now() < deadline) {
+      if (exitInfo) {
+        throw new Error(`Proxy daemon exited early (code=${exitInfo.code}, signal=${exitInfo.signal})`);
+      }
+      proxyMeta = readJsonIfPidMatches(proxyPath, child.pid);
+      hubMeta = readJsonIfPidMatches(hubPath, child.pid);
+      if (proxyMeta && hubMeta) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    if (!proxyMeta || !hubMeta) {
+      try {
+        process.kill(child.pid, "SIGTERM");
+      } catch {}
+      throw new Error("Timed out waiting for proxy daemon startup");
+    }
+
+    child.unref();
+    console.log(
+      JSON.stringify({
+        ok: true,
+        pid: child.pid,
+        proxyPort: proxyMeta.port,
+        hubPort: hubMeta.port,
+      })
+    );
+    return 0;
+  }
+
+  await mgr.ensureStarted();
+  const hub = new RemoteSyncHubServer({
+    accountManager: mgr,
+    storagePath: resolveAppStoragePath(),
+    stateDir,
+    hostName: os.hostname(),
+  });
+  await hub.start();
+  hub.updateProxyPort(mgr.port);
+  const unsub = mgr.onStateChange((status) => {
+    hub.broadcastAccount(status);
+  });
+
+  if (!isDaemonChild) {
+    console.log(
+      JSON.stringify({
+        ok: true,
+        pid: process.pid,
+        proxyPort: mgr.port,
+        hubPort: hub.port,
+      })
+    );
+  }
+
+  await new Promise((resolve) => {
+    let shuttingDown = false;
+    const shutdown = async () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      process.off("SIGINT", onSig);
+      process.off("SIGTERM", onSig);
+      try {
+        unsub();
+      } catch {}
+      await hub.stop().catch(() => {});
+      await mgr.stop().catch(() => {});
+      resolve();
+    };
+    const onSig = () => {
+      void shutdown();
+    };
+    process.on("SIGINT", onSig);
+    process.on("SIGTERM", onSig);
+  });
+  return 0;
+}
 
 export async function runAgyAccount(argv = process.argv.slice(2)) {
   const cmd = argv[0] || "status";
@@ -68,7 +189,11 @@ export async function runAgyAccount(argv = process.argv.slice(2)) {
     return 0;
   }
 
-  console.log("Usage: agy-account <status|list|current|switch <name>|usage|auto-switch <on|off>> [--json]");
+  if (cmd === "proxy") {
+    return runProxySubcommand(mgr, argv);
+  }
+
+  console.log("Usage: agy-account <status|list|current|switch <name>|usage|auto-switch <on|off>|proxy [--daemon]> [--json]");
   return 0;
 }
 

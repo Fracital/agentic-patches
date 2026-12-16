@@ -4,10 +4,25 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { applyAsarPatch, inspectAsarStatus, patchPreloadJs, restoreAsarPatch, sha256Integrity, verifyAsar, writeAsar } from "../core/asar.mjs";
+import {
+  applyAsarPatch,
+  HOST_STORES_MARKER,
+  inspectAsarStatus,
+  patchHostStoresJs,
+  patchPreloadJs,
+  patchRemoteBootstrapJs,
+  patchRemoteManagerJs,
+  REMOTE_BOOTSTRAP_MARKER,
+  REMOTE_MANAGER_MARKER,
+  restoreAsarPatch,
+  sha256Integrity,
+  verifyAsar,
+  writeAsar,
+} from "../core/asar.mjs";
 import { syncPrompts, toAntigravityPrompt, toClaudePrompt } from "../core/prompt-sync.mjs";
 import { auditStickers, ensureSticker, loadManifest } from "../core/stickers.mjs";
 import { applyAntigravityUserPreferences } from "../patches/antigravity/index.mjs";
@@ -20,6 +35,12 @@ const {
   AccountProxyManager,
   REMOTE_SYNC_PY,
 } = require("../patches/antigravity/accountProxy.js");
+const {
+  RemoteSyncHubServer,
+  RemoteSyncClient,
+  socks5Connect,
+  isSyncedStorageKey,
+} = require("../patches/antigravity/remoteSyncHub.js");
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "agentic-patches-test-"));
@@ -572,6 +593,219 @@ test("removeProfile and enableProfile manage pool membership and snapshot remova
     if (prevHome !== undefined) process.env.HOME = prevHome;
     if (prevState !== undefined) process.env.AGY_STATE_DIR = prevState;
     else delete process.env.AGY_STATE_DIR;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("patchRemoteBootstrapJs, patchHostStoresJs, patchRemoteManagerJs, and patchPreloadJs are idempotent", () => {
+  const sampleBootstrap = [
+    "function buildBootstrapScript() { return `",
+    "agy_exec_ls() {",
+    '  exec \\${agy_ss:+"$agy_ss"} \\${agy_nh:+"$agy_nh"} "$agy_bin" "$@"',
+    "}",
+    'if [ -z "$agy_rep_pid" ] && agy_read_disc && agy_is_ls_pid "$agy_dpid"; then',
+    "  echo existing",
+    "fi",
+    "`; }",
+  ].join("\n");
+  const patchedBoot = patchRemoteBootstrapJs(sampleBootstrap);
+  assert.match(patchedBoot, new RegExp(REMOTE_BOOTSTRAP_MARKER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(patchedBoot, /hub_\*\.json/);
+  assert.match(patchedBoot, /--cloud_code_endpoint/);
+  assert.equal(patchRemoteBootstrapJs(patchedBoot), patchedBoot);
+
+  const sampleHostStores = [
+    "exports.MAX_HOST_ENTRY_BYTES = 256 * 1024;",
+    "exports.MAX_HOST_STORE_BYTES = 1024 * 1024;",
+    "exports.STORAGE_CALL_BURST = 20;",
+    "exports.STORAGE_CALLS_PER_SECOND = 10;",
+    "class HostStores {",
+    "  constructor() {",
+    "    this.budgets = new WeakMap();",
+    "  }",
+    "  async updateItems(info, own) {",
+    "    const updates = [];",
+    "    await Promise.all(updates);",
+    "  }",
+    "}",
+  ].join("\n");
+  const patchedStores = patchHostStoresJs(sampleHostStores);
+  assert.match(patchedStores, new RegExp(HOST_STORES_MARKER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(patchedStores, /2 \* 1024 \* 1024/);
+  assert.match(patchedStores, /8 \* 1024 \* 1024/);
+  assert.match(patchedStores, /registerHostStores/);
+  assert.match(patchedStores, /onHostStoreWrite/);
+  assert.equal(patchHostStoresJs(patchedStores), patchedStores);
+
+  const sampleRemoteMgr = [
+    "class RemoteManager {",
+    "  onConnected(entry, sshSession) {",
+    "    for (const win of (0, windowBackends_1.windowsForHost)(entry.hostId)) {",
+    "      void this.loadSession(entry, sshSession, win);",
+    "    }",
+    "  }",
+    "  openWindow(hostId, entry, label, configFile) {",
+    "    const win = createWin();",
+    "    this.deps.onWindowOpened?.(win, { host: label, configFile });",
+    "    return win;",
+    "  }",
+    "  onDisconnected(entry, conn) {",
+    "    entry.connection = undefined;",
+    "    entry.session = undefined;",
+    "    this.trackDisposal(conn.dispose());",
+    "  }",
+    "  disposeHost(entry) {",
+    "    const connection = entry.connection;",
+    "    entry.connection = undefined;",
+    "    entry.session = undefined;",
+    "  }",
+    "}",
+  ].join("\n");
+  const patchedMgr = patchRemoteManagerJs(sampleRemoteMgr);
+  assert.match(patchedMgr, new RegExp(REMOTE_MANAGER_MARKER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(patchedMgr, /onRemoteConnected/);
+  assert.match(patchedMgr, /onRemoteDisconnected/);
+  assert.equal(patchRemoteManagerJs(patchedMgr), patchedMgr);
+
+  const preloaded = patchPreloadJs("electron_1.contextBridge.exposeInMainWorld('x', {});\n");
+  assert.match(preloaded, /agyRemoteSyncBridge/);
+  assert.match(preloaded, /agy-sync:update-draft/);
+});
+
+test("RemoteSyncHubServer + RemoteSyncClient sync storage, live drafts over SSE, and account RPC through SOCKS5", async () => {
+  const dir = makeTempDir();
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_STATE_DIR;
+  process.env.HOME = dir;
+  const stateDir = path.join(dir, "state");
+  process.env.AGY_STATE_DIR = stateDir;
+  const storagePath = path.join(dir, "app_storage.json");
+  fs.mkdirSync(stateDir, { recursive: true });
+  const profDir = path.join(stateDir, "profiles", "primary");
+  fs.mkdirSync(profDir, { recursive: true });
+  fs.writeFileSync(path.join(profDir, "oauth_creds.json"), '{"access_token":"tok"}');
+  fs.writeFileSync(
+    storagePath,
+    JSON.stringify({
+      projectsOrder: '["p1"]',
+      "antigravity-multi-conversation-layout-v3-c1": '{"panes":2}',
+      unrelatedLocalKey: "keep-me-private",
+    })
+  );
+
+  const mgr = new AccountProxyManager({ stateDir });
+  const hub = new RemoteSyncHubServer({
+    accountManager: mgr,
+    storagePath,
+    stateDir,
+    hostName: "test-remote-host",
+  });
+  let socksServer;
+  let client;
+
+  try {
+    assert.equal(isSyncedStorageKey("projectsOrder"), true);
+    assert.equal(isSyncedStorageKey("antigravity-multi-conversation-layout-v3-abc"), true);
+    assert.equal(isSyncedStorageKey("unrelatedLocalKey"), false);
+
+    const started = await hub.start();
+    assert.ok(started.port > 0);
+    assert.ok(started.token);
+    const hubDisc = JSON.parse(fs.readFileSync(path.join(stateDir, "sync-hub.json"), "utf8"));
+    assert.equal(hubDisc.port, started.port);
+
+    // Minimal mock RFC 1928 SOCKS5 server forwarding to hub on loopback
+    socksServer = net.createServer((clientSock) => {
+      let stage = "greeting";
+      let upstream = null;
+      clientSock.on("data", (chunk) => {
+        if (stage === "greeting") {
+          clientSock.write(Buffer.from([0x05, 0x00]));
+          stage = "request";
+          return;
+        }
+        if (stage === "request") {
+          const port = chunk.readUInt16BE(chunk.length - 2);
+          upstream = net.connect(port, "127.0.0.1", () => {
+            clientSock.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+            stage = "pipe";
+            clientSock.pipe(upstream);
+            upstream.pipe(clientSock);
+          });
+          upstream.on("error", () => clientSock.destroy());
+        }
+      });
+      clientSock.on("error", () => upstream?.destroy());
+    });
+    await new Promise((resolve) => socksServer.listen(0, "127.0.0.1", resolve));
+    const socksPort = socksServer.address().port;
+
+    // Direct socks5Connect check
+    const rawSock = await socks5Connect({ socksPort, targetHost: "127.0.0.1", targetPort: started.port });
+    rawSock.destroy();
+
+    const receivedEvents = [];
+    client = new RemoteSyncClient({
+      hostId: "test-host-id",
+      destination: "remote-test",
+      socksPort,
+      hubInfo: { port: started.port, token: started.token, hostName: "test-remote-host" },
+    });
+    client.onEvent((ev) => receivedEvents.push(ev));
+    await client.start();
+
+    const initialState = await client.getState();
+    assert.equal(initialState.storage.projectsOrder, '["p1"]');
+    assert.equal(initialState.storage.unrelatedLocalKey, undefined);
+
+    const status = await client.callAccount("GET", "/account/status");
+    assert.equal(status.poolCount, 1);
+
+    await client.pushStorage({ projectsOrder: '["p1","p2"]' }, "desktop-client");
+    const updatedRaw = JSON.parse(fs.readFileSync(storagePath, "utf8"));
+    assert.equal(updatedRaw.projectsOrder, '["p1","p2"]');
+    assert.equal(updatedRaw.unrelatedLocalKey, "keep-me-private");
+
+    await client.updateDraft({
+      conversationId: "conv-1",
+      clientId: "other-client",
+      clientLabel: "laptop",
+      text: "hello from desktop",
+      selectionStart: 18,
+      selectionEnd: 18,
+      typing: true,
+    });
+
+    await new Promise((r) => setTimeout(r, 150));
+    assert.ok(receivedEvents.some((e) => e.type === "draft" && e.data?.text === "hello from desktop"));
+    assert.ok(receivedEvents.some((e) => e.type === "storage" && e.data?.changes?.projectsOrder === '["p1","p2"]'));
+  } finally {
+    client?.stop();
+    await hub.stop();
+    if (socksServer) await new Promise((resolve) => socksServer.close(resolve));
+    if (prevHome !== undefined) process.env.HOME = prevHome;
+    if (prevState !== undefined) process.env.AGY_STATE_DIR = prevState;
+    else delete process.env.AGY_STATE_DIR;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Real installed Antigravity app.asar patches cleanly on a temporary copy", () => {
+  const realOrig = path.join(os.homedir(), "Applications", "Antigravity-2.0", "resources", "app.asar.orig");
+  if (!fs.existsSync(realOrig)) return;
+  const dir = makeTempDir();
+  try {
+    const copyAsar = path.join(dir, "app.asar");
+    fs.copyFileSync(realOrig, copyAsar);
+    const customPatches = path.resolve("patches/antigravity/customPatches.js");
+    const res = applyAsarPatch(copyAsar, customPatches);
+    assert.equal(res.patched, true);
+    const status = inspectAsarStatus(copyAsar);
+    assert.equal(status.patched, true);
+    for (const val of Object.values(status.checks)) {
+      assert.equal(val, true);
+    }
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

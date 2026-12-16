@@ -1409,6 +1409,392 @@
     }
   }
 
+  function initRemoteCollabSync() {
+    const bridge = window.agyRemoteSyncBridge;
+    if (!bridge) {
+      return { reposition: () => {}, cleanup: () => {} };
+    }
+
+    const COMPOSER_SELECTOR =
+      "textarea, [contenteditable='true'][role='textbox'], .ProseMirror, [data-lexical-editor='true']";
+    const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+    const ATTR_KEYS = ["data-conversation-id", "data-cascade-id", "data-thread-id"];
+
+    let selfClientId = null;
+    let applyingRemoteDraft = false;
+    const lastLocalInputAt = new WeakMap();
+    const pendingSendTimers = new Map();
+    const deferredApplyTimers = new WeakMap();
+    const pillByKey = new Map(); // `${conversationId}:${clientId}` -> { el, composer, fadeTimer, removeTimer }
+
+    function isCollabComposer(el) {
+      if (!(el instanceof HTMLElement)) return false;
+      if (
+        el.closest(`#${MENU_ID}`) ||
+        el.closest(`#${ACCOUNTS_VIEW_ID}`) ||
+        el.closest(`#${SETUP_BACKDROP_ID}`) ||
+        el.closest("[class*='setting' i], [aria-label*='setting' i], .monaco-editor")
+      ) {
+        return false;
+      }
+      if (el.classList.contains("inputarea")) return false;
+      if (!el.matches(COMPOSER_SELECTOR)) return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width >= 120 && rect.height >= 16;
+    }
+
+    function listCollabComposers() {
+      const out = [];
+      for (const el of document.querySelectorAll(COMPOSER_SELECTOR)) {
+        if (isCollabComposer(el)) out.push(el);
+      }
+      return out;
+    }
+
+    function resolveConversationId(el) {
+      let node = el;
+      while (node && node !== document.body && node !== document.documentElement) {
+        for (const attr of ATTR_KEYS) {
+          const val = node.getAttribute?.(attr);
+          if (val && val.trim()) return val.trim();
+        }
+        for (const probe of [node.id, node.getAttribute?.("data-testid")]) {
+          if (!probe) continue;
+          const m = UUID_RE.exec(probe);
+          if (m) return m[1].toLowerCase();
+        }
+        node = node.parentElement;
+      }
+      return "active";
+    }
+
+    function findComposersForConversation(conversationId) {
+      const all = listCollabComposers();
+      if (all.length === 0) return [];
+      const exact = all.filter((el) => resolveConversationId(el) === conversationId);
+      if (exact.length > 0) return exact;
+      if (conversationId === "active") {
+        const focused = all.find((el) => el === document.activeElement || el.contains(document.activeElement));
+        return [focused || all[0]];
+      }
+      return [];
+    }
+
+    function getComposerText(el) {
+      if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+        return el.value || "";
+      }
+      return (el.textContent || "").replace(/\r\n/g, "\n");
+    }
+
+    function getComposerSelection(el) {
+      if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+        return {
+          selectionStart: el.selectionStart ?? 0,
+          selectionEnd: el.selectionEnd ?? 0,
+        };
+      }
+      return { selectionStart: 0, selectionEnd: 0 };
+    }
+
+    function applyComposerText(el, text) {
+      if (getComposerText(el) === text) return;
+      applyingRemoteDraft = true;
+      try {
+        if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+          const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, "value");
+          if (desc && typeof desc.set === "function") {
+            desc.set.call(el, text);
+          } else {
+            el.value = text;
+          }
+        } else {
+          el.textContent = text;
+        }
+        try {
+          el.dispatchEvent(
+            new InputEvent("input", {
+              bubbles: true,
+              cancelable: true,
+              data: text,
+              inputType: "insertReplacementText",
+            })
+          );
+        } catch {
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      } finally {
+        applyingRemoteDraft = false;
+      }
+    }
+
+    function positionPill(pill, composer) {
+      if (!pill || !composer || !document.contains(composer)) {
+        if (pill) pill.style.display = "none";
+        return;
+      }
+      const rect = composer.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 10) {
+        pill.style.display = "none";
+        return;
+      }
+      pill.style.display = "inline-flex";
+      const pRect = pill.getBoundingClientRect();
+      const vw = window.innerWidth || 1280;
+      const left = Math.max(8, Math.min(rect.left, vw - Math.max(pRect.width, 140) - 8));
+      const top = Math.max(8, rect.top - (pRect.height || 24) - 6);
+      pill.style.left = `${Math.round(left)}px`;
+      pill.style.top = `${Math.round(top)}px`;
+    }
+
+    function repositionAllPills() {
+      for (const [key, entry] of pillByKey.entries()) {
+        if (!document.contains(entry.el)) {
+          pillByKey.delete(key);
+          continue;
+        }
+        positionPill(entry.el, entry.composer);
+      }
+    }
+
+    function removePill(key) {
+      const entry = pillByKey.get(key);
+      if (!entry) return;
+      if (entry.fadeTimer) clearTimeout(entry.fadeTimer);
+      if (entry.removeTimer) clearTimeout(entry.removeTimer);
+      entry.el.remove();
+      pillByKey.delete(key);
+    }
+
+    function showTypingPill(composer, conversationId, clientId, clientLabel, previewText) {
+      const key = `${conversationId}:${clientId}`;
+      let entry = pillByKey.get(key);
+      if (!entry || !document.contains(entry.el)) {
+        const el = document.createElement("div");
+        el.className = "agy-collab-typing-pill";
+        const dot = document.createElement("span");
+        dot.className = "agy-collab-typing-dot";
+        const label = document.createElement("span");
+        label.className = "agy-collab-typing-label";
+        const preview = document.createElement("span");
+        preview.className = "agy-collab-typing-preview";
+        el.appendChild(dot);
+        el.appendChild(label);
+        el.appendChild(preview);
+        document.body.appendChild(el);
+        entry = { el, composer, fadeTimer: null, removeTimer: null, labelEl: label, previewEl: preview };
+        pillByKey.set(key, entry);
+      }
+      entry.composer = composer;
+      entry.el.removeAttribute("data-fading");
+      entry.labelEl.textContent = `${clientLabel} is typing...`;
+      if (previewText) {
+        entry.previewEl.textContent = previewText;
+        entry.previewEl.style.display = "";
+      } else {
+        entry.previewEl.textContent = "";
+        entry.previewEl.style.display = "none";
+      }
+      positionPill(entry.el, composer);
+
+      if (entry.fadeTimer) clearTimeout(entry.fadeTimer);
+      if (entry.removeTimer) clearTimeout(entry.removeTimer);
+      entry.fadeTimer = setTimeout(() => {
+        entry.el.setAttribute("data-fading", "true");
+        entry.removeTimer = setTimeout(() => removePill(key), 260);
+      }, 4000);
+    }
+
+    function scheduleDeferredMirror(composer, text) {
+      const prevTimer = deferredApplyTimers.get(composer);
+      if (prevTimer) clearTimeout(prevTimer);
+      const timer = setTimeout(() => {
+        deferredApplyTimers.delete(composer);
+        if (!document.contains(composer)) return;
+        const lastTyped = lastLocalInputAt.get(composer) || 0;
+        if (Date.now() - lastTyped >= 800) {
+          applyComposerText(composer, text);
+        }
+      }, 850);
+      deferredApplyTimers.set(composer, timer);
+    }
+
+    function handleIncomingDraft(event) {
+      if (!event || typeof event !== "object") return;
+      if (selfClientId && event.clientId && event.clientId === selfClientId) return;
+      const conversationId = String(event.conversationId || "active");
+      const clientId = String(event.clientId || "remote");
+      const clientLabel = String(event.clientLabel || event.clientName || "Remote peer");
+      const text = typeof event.text === "string" ? event.text : "";
+      const typing = Boolean(event.typing);
+
+      const targets = findComposersForConversation(conversationId);
+      for (const composer of targets) {
+        const lastTyped = lastLocalInputAt.get(composer) || 0;
+        const isLocallyIdle = Date.now() - lastTyped >= 800;
+        if (typing) {
+          const preview = !isLocallyIdle && text ? `"${text.slice(-40)}"` : "";
+          showTypingPill(composer, conversationId, clientId, clientLabel, preview);
+        } else {
+          removePill(`${conversationId}:${clientId}`);
+        }
+
+        if (isLocallyIdle) {
+          applyComposerText(composer, text);
+        } else {
+          scheduleDeferredMirror(composer, text);
+        }
+      }
+    }
+
+    function handleRemoteEvent(event) {
+      if (!event || typeof event !== "object") return;
+      if (event.type === "draft") {
+        handleIncomingDraft(event);
+      } else if (event.type === "storage") {
+        window.dispatchEvent(new CustomEvent("agy-remote-storage-sync", { detail: event }));
+      }
+    }
+
+    function emitDraftDebounced(composer) {
+      if (applyingRemoteDraft || typeof bridge.updateDraft !== "function") return;
+      const conversationId = resolveConversationId(composer);
+      lastLocalInputAt.set(composer, Date.now());
+
+      const prev = pendingSendTimers.get(conversationId);
+      if (prev) clearTimeout(prev);
+
+      const timer = setTimeout(() => {
+        pendingSendTimers.delete(conversationId);
+        if (!document.contains(composer)) return;
+        const text = getComposerText(composer);
+        const sel = getComposerSelection(composer);
+        void Promise.resolve(
+          bridge.updateDraft({
+            conversationId,
+            text,
+            selectionStart: sel.selectionStart,
+            selectionEnd: sel.selectionEnd,
+            typing: true,
+          })
+        ).catch(() => {});
+      }, 40);
+      pendingSendTimers.set(conversationId, timer);
+    }
+
+    function clearDraftOnSubmit(composer) {
+      if (typeof bridge.updateDraft !== "function") return;
+      const conversationId = resolveConversationId(composer);
+      const prev = pendingSendTimers.get(conversationId);
+      if (prev) {
+        clearTimeout(prev);
+        pendingSendTimers.delete(conversationId);
+      }
+      void Promise.resolve(
+        bridge.updateDraft({
+          conversationId,
+          text: "",
+          selectionStart: 0,
+          selectionEnd: 0,
+          typing: false,
+        })
+      ).catch(() => {});
+    }
+
+    function onDocInputOrKeyup(ev) {
+      if (applyingRemoteDraft) return;
+      const composer = ev.target instanceof Element ? ev.target.closest(COMPOSER_SELECTOR) : null;
+      if (!composer || !isCollabComposer(composer)) return;
+      emitDraftDebounced(composer);
+    }
+
+    function onDocKeyDown(ev) {
+      if (ev.key !== "Enter" || ev.shiftKey || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) {
+        return;
+      }
+      const composer = ev.target instanceof Element ? ev.target.closest(COMPOSER_SELECTOR) : null;
+      if (!composer || !isCollabComposer(composer)) return;
+      clearDraftOnSubmit(composer);
+    }
+
+    function onDocClick(ev) {
+      const btn =
+        ev.target instanceof Element
+          ? ev.target.closest("button[type='submit'], button[aria-label*='send' i], button[aria-label*='submit' i], [data-testid*='send' i]")
+          : null;
+      if (!btn) return;
+      if (btn.closest(`#${MENU_ID}`) || btn.closest(`#${ACCOUNTS_VIEW_ID}`) || btn.closest(`#${SETUP_BACKDROP_ID}`)) {
+        return;
+      }
+      const pane = btn.closest("form, [data-conversation-id], [data-cascade-id], [data-thread-id]") || btn.parentElement?.parentElement;
+      if (!pane) return;
+      const composer = pane.querySelector(COMPOSER_SELECTOR);
+      if (composer && isCollabComposer(composer)) {
+        clearDraftOnSubmit(composer);
+      }
+    }
+
+    document.addEventListener("input", onDocInputOrKeyup, true);
+    document.addEventListener("keyup", onDocInputOrKeyup, true);
+    document.addEventListener("keydown", onDocKeyDown, true);
+    document.addEventListener("click", onDocClick, true);
+    window.addEventListener("resize", repositionAllPills, true);
+    window.addEventListener("scroll", repositionAllPills, true);
+
+    let unsubSync = null;
+    if (typeof bridge.onEvent === "function") {
+      unsubSync = bridge.onEvent((event) => {
+        handleRemoteEvent(event);
+      });
+    }
+
+    if (typeof bridge.getState === "function") {
+      void Promise.resolve(bridge.getState())
+        .then((state) => {
+          if (!state || typeof state !== "object") return;
+          if (state.clientId) selfClientId = state.clientId;
+          const drafts = Array.isArray(state.drafts)
+            ? state.drafts
+            : state.drafts && typeof state.drafts === "object"
+              ? Object.values(state.drafts)
+              : [];
+          for (const d of drafts) {
+            if (d && typeof d === "object") {
+              handleIncomingDraft({ type: "draft", ...d });
+            }
+          }
+        })
+        .catch(() => {});
+    }
+
+    return {
+      reposition: repositionAllPills,
+      cleanup: () => {
+        document.removeEventListener("input", onDocInputOrKeyup, true);
+        document.removeEventListener("keyup", onDocInputOrKeyup, true);
+        document.removeEventListener("keydown", onDocKeyDown, true);
+        document.removeEventListener("click", onDocClick, true);
+        window.removeEventListener("resize", repositionAllPills, true);
+        window.removeEventListener("scroll", repositionAllPills, true);
+        if (unsubSync) {
+          try {
+            unsubSync();
+          } catch {}
+        }
+        for (const timer of pendingSendTimers.values()) {
+          clearTimeout(timer);
+        }
+        pendingSendTimers.clear();
+        for (const key of [...pillByKey.keys()]) {
+          removePill(key);
+        }
+      },
+    };
+  }
+
+  const collabSync = initRemoteCollabSync();
+
   function runDomPass() {
     removeLegacyPanels();
     syncThemeClass();
@@ -1423,6 +1809,7 @@
     ensureSettingsAccountsTab();
     attachChatBarCombinedNote();
     maybeOpenWelcomeSetupModal();
+    collabSync.reposition();
   }
 
   function scheduleDomScan() {
@@ -1457,7 +1844,11 @@
     for (const m of mutations) {
       if (
         m.target instanceof HTMLElement &&
-        (m.target.id === MENU_ID || m.target.id === ACCOUNTS_VIEW_ID || m.target.id === SETUP_MODAL_ID)
+        (m.target.id === MENU_ID ||
+          m.target.id === ACCOUNTS_VIEW_ID ||
+          m.target.id === SETUP_MODAL_ID ||
+          m.target.classList?.contains("agy-collab-typing-pill") ||
+          m.target.closest?.(".agy-collab-typing-pill"))
       ) {
         continue;
       }
@@ -1490,6 +1881,7 @@
   });
 
   window.__agyPatchCleanup = () => {
+    collabSync.cleanup();
     observer.disconnect();
     document.removeEventListener("pointerdown", onGlobalPointerDown, true);
     document.removeEventListener("keydown", onGlobalKeyDown, true);

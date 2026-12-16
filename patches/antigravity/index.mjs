@@ -12,7 +12,16 @@ const { applyAntigravityPreferencesToDir } = require("./accountProxy.js");
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const SRC_DIR = __dirname;
 
-const RUNTIME_ASSETS = ["live.js", "live.css", "accountProxy.js", "customPatches.js", "icon-2.0.png", "avatar.png"];
+const RUNTIME_ASSETS = [
+  "live.js",
+  "live.css",
+  "accountProxy.js",
+  "remoteSyncHub.js",
+  "customPatches.js",
+  "package.json",
+  "icon-2.0.png",
+  "avatar.png",
+];
 
 function copyFileAtomic(src, dst, mode = 0o644) {
   fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -30,7 +39,7 @@ function copyFileAtomic(src, dst, mode = 0o644) {
   }
 }
 
-/** Sync live.js, live.css, accountProxy.js, customPatches.js into runtime AGY_PATCH_DIR. */
+/** Sync live.js, live.css, accountProxy.js, remoteSyncHub.js, customPatches.js into runtime AGY_PATCH_DIR. */
 export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
   const updated = [];
   for (const fname of RUNTIME_ASSETS) {
