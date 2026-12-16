@@ -2498,6 +2498,7 @@ function buildOnboardingStoragePatch(activeEmail = null, existingStorage = {}) {
   const cur = existingStorage && typeof existingStorage === "object" ? existingStorage : {};
   const patch = {
     onboardingPersonaId: cur.onboardingPersonaId || "engineering",
+    runInBackground: cur.runInBackground === "false" ? "false" : "true",
     "agy.onboarding.lastLoginIsGcpTos":
       cur["agy.onboarding.lastLoginIsGcpTos"] === "true" ? "true" : "false",
     "agy.onboarding.welcomeModalSeen": "true",

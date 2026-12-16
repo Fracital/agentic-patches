@@ -1491,7 +1491,10 @@
 
     let selfClientId = null;
     let applyingRemoteDraft = false;
+    let applyingRemoteDraftUntil = 0;
     const lastLocalInputAt = new WeakMap();
+    const lastAppliedRemoteText = new WeakMap();
+    const lastSentDraftByConv = new Map();
     const pendingSendTimers = new Map();
     const deferredApplyTimers = new WeakMap();
     const pillByKey = new Map(); // `${conversationId}:${clientId}` -> { el, composer, fadeTimer, removeTimer }
@@ -1599,8 +1602,13 @@
     }
 
     function applyComposerText(el, text) {
-      if (getComposerText(el) === text) return;
+      if (getComposerText(el) === text) {
+        lastAppliedRemoteText.set(el, text);
+        return;
+      }
       applyingRemoteDraft = true;
+      applyingRemoteDraftUntil = Date.now() + 250;
+      lastAppliedRemoteText.set(el, text);
       try {
         if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
           const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -1623,8 +1631,8 @@
             el.dispatchEvent(new Event("input", { bubbles: true }));
           }
         } else {
-          // Lexical/ProseMirror contenteditable editors ignore raw textContent writes;
-          // use Selection + execCommand so native beforeinput/input hooks update React state.
+          // Lexical/ProseMirror contenteditable editors sync selection asynchronously;
+          // use selectAll + delete before insertText so Lexical never appends duplicates.
           const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           const wasFocusedInside = prevActive && (prevActive === el || el.contains(prevActive));
           const sel = window.getSelection?.();
@@ -1637,15 +1645,16 @@
           let updatedViaExec = false;
           try {
             el.focus({ preventScroll: true });
-            if (sel) {
+            document.execCommand("selectAll", false);
+            document.execCommand("delete", false);
+            if (getComposerText(el) !== "" && sel) {
               const range = document.createRange();
               range.selectNodeContents(el);
               sel.removeAllRanges();
               sel.addRange(range);
-            }
-            if (text === "") {
               document.execCommand("delete", false);
-            } else {
+            }
+            if (text !== "") {
               document.execCommand("insertText", false, text);
             }
             updatedViaExec = getComposerText(el) === text;
@@ -1768,10 +1777,10 @@
         deferredApplyTimers.delete(composer);
         if (!document.contains(composer)) return;
         const lastTyped = lastLocalInputAt.get(composer) || 0;
-        if (Date.now() - lastTyped >= 800) {
+        if (Date.now() - lastTyped >= 250) {
           applyComposerText(composer, text);
         }
-      }, 850);
+      }, 300);
       deferredApplyTimers.set(composer, timer);
     }
 
@@ -1787,7 +1796,7 @@
       const targets = findComposersForConversation(conversationId);
       for (const composer of targets) {
         const lastTyped = lastLocalInputAt.get(composer) || 0;
-        const isLocallyIdle = Date.now() - lastTyped >= 800;
+        const isLocallyIdle = Date.now() - lastTyped >= 250;
         if (typing) {
           const preview = !isLocallyIdle && text ? `"${text.slice(-40)}"` : "";
           showTypingPill(composer, conversationId, clientId, clientLabel, preview);
@@ -1813,7 +1822,13 @@
     }
 
     function emitDraftDebounced(composer) {
-      if (applyingRemoteDraft || typeof bridge.updateDraft !== "function") return;
+      if (applyingRemoteDraft || Date.now() < applyingRemoteDraftUntil || typeof bridge.updateDraft !== "function") {
+        return;
+      }
+      const curText = getComposerText(composer);
+      if (lastAppliedRemoteText.get(composer) === curText) {
+        return;
+      }
       const conversationId = resolveConversationId(composer);
       lastLocalInputAt.set(composer, Date.now());
 
@@ -1824,6 +1839,8 @@
         pendingSendTimers.delete(conversationId);
         if (!document.contains(composer)) return;
         const text = getComposerText(composer);
+        if (lastSentDraftByConv.get(conversationId) === text) return;
+        lastSentDraftByConv.set(conversationId, text);
         const sel = getComposerSelection(composer);
         void Promise.resolve(
           bridge.updateDraft({
@@ -1831,16 +1848,18 @@
             text,
             selectionStart: sel.selectionStart,
             selectionEnd: sel.selectionEnd,
-            typing: true,
+            typing: text.length > 0,
           })
         ).catch(() => {});
-      }, 40);
+      }, 15);
       pendingSendTimers.set(conversationId, timer);
     }
 
     function clearDraftOnSubmit(composer) {
       if (typeof bridge.updateDraft !== "function") return;
       const conversationId = resolveConversationId(composer);
+      lastSentDraftByConv.set(conversationId, "");
+      lastAppliedRemoteText.delete(composer);
       const prev = pendingSendTimers.get(conversationId);
       if (prev) {
         clearTimeout(prev);
@@ -1891,7 +1910,6 @@
     }
 
     document.addEventListener("input", onDocInputOrKeyup, true);
-    document.addEventListener("keyup", onDocInputOrKeyup, true);
     document.addEventListener("keydown", onDocKeyDown, true);
     document.addEventListener("click", onDocClick, true);
     window.addEventListener("resize", repositionAllPills, true);
@@ -1927,7 +1945,6 @@
       reposition: repositionAllPills,
       cleanup: () => {
         document.removeEventListener("input", onDocInputOrKeyup, true);
-        document.removeEventListener("keyup", onDocInputOrKeyup, true);
         document.removeEventListener("keydown", onDocKeyDown, true);
         document.removeEventListener("click", onDocClick, true);
         window.removeEventListener("resize", repositionAllPills, true);

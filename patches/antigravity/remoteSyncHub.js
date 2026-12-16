@@ -903,6 +903,8 @@ class RemoteSyncClient {
     this.sseRes = null;
     this.reconnectTimer = null;
     this.backoffMs = 500;
+    this.rpcAgent = null;
+    this.rpcAgentPort = null;
   }
 
   async ensureHubInfo(forceRediscover = false) {
@@ -919,7 +921,7 @@ class RemoteSyncClient {
     return this.hubInfo;
   }
 
-  buildConnectionOption(port, timeoutMs = 5000) {
+  buildConnectionOption(port, timeoutMs = 5000, { keepAlive = false } = {}) {
     if (!this.socksPort) {
       if (this.destination) {
         const dest = this.destination;
@@ -932,6 +934,35 @@ class RemoteSyncClient {
       return { agent: false };
     }
     const socksPort = this.socksPort;
+    if (keepAlive) {
+      if (this.rpcAgent && this.rpcAgentPort === port) {
+        return { agent: this.rpcAgent };
+      }
+      if (this.rpcAgent) {
+        try {
+          this.rpcAgent.destroy();
+        } catch {}
+      }
+      const poolAgent = new http.Agent({ keepAlive: true, keepAliveMsecs: 10_000, maxSockets: 4 });
+      poolAgent.createConnection = (_opts, cb) => {
+        socks5Connect({
+          socksHost: "127.0.0.1",
+          socksPort,
+          targetHost: "127.0.0.1",
+          targetPort: port,
+          timeoutMs,
+        }).then(
+          (sock) => {
+            cb(null, sock);
+            sock.resume();
+          },
+          (err) => cb(err)
+        );
+      };
+      this.rpcAgent = poolAgent;
+      this.rpcAgentPort = port;
+      return { agent: poolAgent };
+    }
     const socksAgent = new http.Agent({ keepAlive: false });
     socksAgent.createConnection = (_opts, cb) => {
       socks5Connect({
@@ -986,7 +1017,7 @@ class RemoteSyncClient {
           path: reqPath,
           method,
           headers,
-          ...this.buildConnectionOption(hub.port, Math.min(timeoutMs, 5000)),
+          ...this.buildConnectionOption(hub.port, Math.min(timeoutMs, 5000), { keepAlive: true }),
         },
         (res) => {
           const chunks = [];
@@ -1175,6 +1206,13 @@ class RemoteSyncClient {
         this.sseReq.destroy();
       } catch {}
       this.sseReq = null;
+    }
+    if (this.rpcAgent) {
+      try {
+        this.rpcAgent.destroy();
+      } catch {}
+      this.rpcAgent = null;
+      this.rpcAgentPort = null;
     }
   }
 

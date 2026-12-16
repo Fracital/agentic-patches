@@ -176,6 +176,9 @@ function syncOnboardingStorageToStore(store, activeEmail = null) {
       if (existing["agy.onboarding.lastLoginIsGcpTos"] === "true") {
         patch["agy.onboarding.lastLoginIsGcpTos"] = "true";
       }
+      if (existing.runInBackground === undefined) {
+        patch.runInBackground = "true";
+      }
       const diff = {};
       for (const [k, v] of Object.entries(patch)) {
         if (existing[k] !== v) diff[k] = v;
