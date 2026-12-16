@@ -462,7 +462,7 @@ const HARNESS_HTML = `<!DOCTYPE html>
   <div id="root">
     <div class="app-shell">
       <header class="titlebar">
-        <span>Antigravity 2.0 — Session: E2E Visual Check</span>
+        <span>Antigravity 2.0: Session E2E Visual Check</span>
         <span>Connected</span>
       </header>
       <div class="workspace">
