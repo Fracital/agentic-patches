@@ -1047,16 +1047,23 @@ class AccountProxyManager {
         updated.token.refresh_token = tokenResp.refresh_token;
       }
 
-      const targets = new Set([rec.filePath]);
+      const targets = new Set();
       const disc = discoverProfiles();
       const activeName = this.getActiveProfileName(disc);
-      if (profileEntry.name === activeName && !disc.geminiIsSymlink && fs.existsSync(disc.geminiDir)) {
-        targets.add(path.join(disc.geminiDir, "jetski-standalone-oauth-token"));
+      // Never write to ~/.gemini/jetski-standalone-oauth-token while the live proxy is running:
+      // language_server watches that file and cancels every active cascade on auth reload.
+      const geminiLiveToken = path.resolve(path.join(disc.geminiDir, "jetski-standalone-oauth-token"));
+      const recResolved = path.resolve(rec.filePath);
+      if (!this.started || recResolved !== geminiLiveToken) {
+        targets.add(rec.filePath);
+      }
+      if (!this.started && profileEntry.name === activeName && !disc.geminiIsSymlink && fs.existsSync(disc.geminiDir)) {
+        targets.add(geminiLiveToken);
       }
       if (profileEntry.snapshotDir) {
         targets.add(path.join(profileEntry.snapshotDir, "jetski-standalone-oauth-token"));
       }
-      if (profileEntry.profileDir) {
+      if (profileEntry.profileDir && path.resolve(profileEntry.profileDir) !== path.resolve(disc.geminiDir)) {
         targets.add(path.join(profileEntry.profileDir, "jetski-standalone-oauth-token"));
       }
       for (const targetFile of targets) {
@@ -1073,7 +1080,20 @@ class AccountProxyManager {
       if (typeof tokenResp.refresh_token === "string" && tokenResp.refresh_token) {
         updated.refresh_token = tokenResp.refresh_token;
       }
-      writeJsonAtomic(rec.filePath, updated, 0o600);
+      const disc = discoverProfiles();
+      const geminiLiveOauth = path.resolve(path.join(disc.geminiDir, "oauth_creds.json"));
+      const targets = new Set();
+      if (!this.started || path.resolve(rec.filePath) !== geminiLiveOauth) {
+        targets.add(rec.filePath);
+      }
+      if (profileEntry.snapshotDir) {
+        targets.add(path.join(profileEntry.snapshotDir, "oauth_creds.json"));
+      }
+      for (const targetFile of targets) {
+        if (fs.existsSync(path.dirname(targetFile))) {
+          writeJsonAtomic(targetFile, updated, 0o600);
+        }
+      }
     }
   }
 
@@ -1272,14 +1292,31 @@ class AccountProxyManager {
     this.activeProfileOverride = target;
     this.saveProxyState();
 
-    // Sync ~/.gemini credential files when in directory / auth-only mode.
-    try {
-      await this.syncActiveProfileToDisk(target);
-    } catch (err) {
-      // If disk sync fails (e.g. symlink mode), keep proxy override active.
-      if (!disc.geminiIsSymlink) {
-        console.warn("[AccountProxy] Disk credential sync note:", err?.message || err);
+    // While the live proxy is running, never rewrite ~/.gemini/jetski-standalone-oauth-token:
+    // language_server watches that file and cancels every running cascade ("User cancelled
+    // execution") when it detects an auth file change. The proxy already injects the active
+    // profile's Authorization header on every upstream request. Only sync ~/.gemini on disk
+    // when explicitly requested (opts.syncDisk === true) or when the proxy is not running.
+    const shouldSyncDisk = opts.syncDisk === true || (!this.started && opts.syncDisk !== false);
+    if (shouldSyncDisk) {
+      try {
+        await this.syncActiveProfileToDisk(target);
+      } catch (err) {
+        // If disk sync fails (e.g. symlink mode), keep proxy override active.
+        if (!disc.geminiIsSymlink) {
+          console.warn("[AccountProxy] Disk credential sync note:", err?.message || err);
+        }
       }
+    } else {
+      try {
+        const curState = readJsonSafe(getAccountStateFile(), {});
+        writeJsonAtomic(getAccountStateFile(), {
+          ...curState,
+          mode: curState.mode || "auth-only",
+          active_profile: target,
+          updated_at: new Date().toISOString(),
+        });
+      } catch {}
     }
 
     // Keep Electron app_storage.json onboarding acceptance aligned with the active

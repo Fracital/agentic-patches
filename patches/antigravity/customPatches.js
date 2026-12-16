@@ -84,6 +84,22 @@ function getProxyManager() {
   }
 }
 
+function resolveWindowContents(win) {
+  const out = [];
+  if (!win) return out;
+  try {
+    const utils = require("./utils");
+    const hubWc = typeof utils?.getHubWebContents === "function" ? utils.getHubWebContents(win) : null;
+    if (hubWc && !hubWc.isDestroyed?.()) {
+      out.push(hubWc);
+    }
+  } catch {}
+  if (win.webContents && !win.webContents.isDestroyed?.() && !out.includes(win.webContents)) {
+    out.push(win.webContents);
+  }
+  return out;
+}
+
 function getRemoteContextForSender(sender) {
   const hostId = sender ? hostIdByContents.get(sender) || null : null;
   const client = hostId ? remoteClientsByHostId.get(hostId) || null : null;
@@ -463,42 +479,53 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
   if (!hostId) return;
   void attachMainPatches();
 
-  const wc = win?.webContents || null;
-  if (wc) {
-    hostIdByContents.set(wc, hostId);
+  const wcs = resolveWindowContents(win);
+  const primaryWc = wcs[0] || null;
+  if (wcs.length > 0) {
     let wcSet = remoteWindowsByHostId.get(hostId);
     if (!wcSet) {
       wcSet = new Set();
       remoteWindowsByHostId.set(hostId, wcSet);
     }
-    wcSet.add(wc);
-    attachHubPatches(win, wc);
-
-    const removeWindowRef = () => {
-      const set = remoteWindowsByHostId.get(hostId);
-      if (set) {
-        set.delete(wc);
-      }
-      hostIdByContents.delete(wc);
-    };
-    win?.once?.("closed", removeWindowRef);
-    wc.once?.("destroyed", removeWindowRef);
+    for (const wc of wcs) {
+      hostIdByContents.set(wc, hostId);
+      wcSet.add(wc);
+      const removeWindowRef = () => {
+        const set = remoteWindowsByHostId.get(hostId);
+        if (set) {
+          set.delete(wc);
+        }
+        hostIdByContents.delete(wc);
+      };
+      win?.once?.("closed", removeWindowRef);
+      wc.once?.("destroyed", removeWindowRef);
+    }
+    if (primaryWc) {
+      attachHubPatches(win, primaryWc);
+    }
   }
 
   const mod = getSyncHubModule();
   if (!mod) return;
 
+  const validSocksPort = Number(socksPort) > 0 ? Number(socksPort) : null;
+  // Never dial a remote host's loopback port before the SSH SOCKS5 tunnel is up:
+  // without socksPort, RemoteSyncClient would hit local 127.0.0.1 and fail with ECONNREFUSED.
+  if (destination && !validSocksPort && !hubInfo) {
+    return;
+  }
+
   let client = remoteClientsByHostId.get(hostId);
   const needsNewClient =
     !client ||
     (destination && client.destination !== String(destination).trim()) ||
-    (socksPort && client.socksPort !== Number(socksPort));
+    (validSocksPort && client.socksPort !== validSocksPort);
 
   if (needsNewClient) {
     if (client) {
       client.stop();
     }
-    client = new mod.RemoteSyncClient({ hostId, destination, socksPort, hubInfo });
+    client = new mod.RemoteSyncClient({ hostId, destination, socksPort: validSocksPort, hubInfo });
     remoteClientsByHostId.set(hostId, client);
 
     client.onEvent((evt) => {
@@ -540,9 +567,9 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
       const store = registeredHostStores?.get?.(hostId);
       syncOnboardingStorageToStore(store, remoteEmail);
     } catch {}
-    if (state?.accountStatus && wc && !wc.isDestroyed?.()) {
+    if (state?.accountStatus && primaryWc && !primaryWc.isDestroyed?.()) {
       try {
-        wc.send("agy-account:state-changed", state.accountStatus);
+        primaryWc.send("agy-account:state-changed", state.accountStatus);
       } catch {}
     }
   } catch (err) {
@@ -663,6 +690,11 @@ function attachHubPatches(win, hubContents) {
   attachMainPatches();
   if (!hubContents || typeof hubContents.on !== "function") {
     return;
+  }
+  for (const existing of activeHubs) {
+    if (existing.hubContents === hubContents) {
+      return;
+    }
   }
   const entry = { win, hubContents };
   activeHubs.add(entry);

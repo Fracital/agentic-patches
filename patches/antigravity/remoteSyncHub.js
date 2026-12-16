@@ -921,23 +921,34 @@ class RemoteSyncClient {
 
   buildConnectionOption(port, timeoutMs = 5000) {
     if (!this.socksPort) {
-      return {};
+      if (this.destination) {
+        const dest = this.destination;
+        const rejectAgent = new http.Agent({ keepAlive: false });
+        rejectAgent.createConnection = (_opts, cb) => {
+          cb(new Error(`Remote SSH SOCKS5 tunnel not ready for ${dest}`));
+        };
+        return { agent: rejectAgent };
+      }
+      return { agent: false };
     }
     const socksPort = this.socksPort;
-    return {
-      createConnection: (_opts, cb) => {
-        socks5Connect({
-          socksHost: "127.0.0.1",
-          socksPort,
-          targetHost: "127.0.0.1",
-          targetPort: port,
-          timeoutMs,
-        }).then(
-          (sock) => cb(null, sock),
-          (err) => cb(err)
-        );
-      },
+    const socksAgent = new http.Agent({ keepAlive: false });
+    socksAgent.createConnection = (_opts, cb) => {
+      socks5Connect({
+        socksHost: "127.0.0.1",
+        socksPort,
+        targetHost: "127.0.0.1",
+        targetPort: port,
+        timeoutMs,
+      }).then(
+        (sock) => {
+          cb(null, sock);
+          sock.resume();
+        },
+        (err) => cb(err)
+      );
     };
+    return { agent: socksAgent };
   }
 
   async requestJson(method, reqPath, body = null, { retryOnAuth = true, timeoutMs = 15_000 } = {}) {
@@ -975,7 +986,6 @@ class RemoteSyncClient {
           path: reqPath,
           method,
           headers,
-          agent: false,
           ...this.buildConnectionOption(hub.port, Math.min(timeoutMs, 5000)),
         },
         (res) => {
@@ -1055,7 +1065,6 @@ class RemoteSyncClient {
           Authorization: `Bearer ${hub.token}`,
           Accept: "text/event-stream",
         },
-        agent: false,
         ...this.buildConnectionOption(hub.port, 5000),
       },
       (res) => {

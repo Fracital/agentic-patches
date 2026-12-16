@@ -1520,12 +1520,28 @@
       return out;
     }
 
+    function extractUrlConversationIds() {
+      const src = `${window.location.pathname || ""} ${window.location.hash || ""} ${window.location.search || ""}`;
+      const matches = src.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi);
+      if (!matches || matches.length === 0) return [];
+      const seen = new Set();
+      const out = [];
+      for (const raw of matches) {
+        const id = raw.toLowerCase();
+        if (!seen.has(id)) {
+          seen.add(id);
+          out.push(id);
+        }
+      }
+      return out;
+    }
+
     function resolveConversationId(el) {
       let node = el;
       while (node && node !== document.body && node !== document.documentElement) {
         for (const attr of ATTR_KEYS) {
           const val = node.getAttribute?.(attr);
-          if (val && val.trim()) return val.trim();
+          if (val && val.trim()) return val.trim().toLowerCase();
         }
         for (const probe of [node.id, node.getAttribute?.("data-testid")]) {
           if (!probe) continue;
@@ -1533,6 +1549,22 @@
           if (m) return m[1].toLowerCase();
         }
         node = node.parentElement;
+      }
+      const urlIds = extractUrlConversationIds();
+      if (urlIds.length === 1) {
+        return urlIds[0];
+      }
+      if (urlIds.length > 1) {
+        const composers = listCollabComposers().sort((a, b) => {
+          const ra = a.getBoundingClientRect();
+          const rb = b.getBoundingClientRect();
+          if (Math.abs(ra.left - rb.left) > 24) return ra.left - rb.left;
+          return ra.top - rb.top;
+        });
+        const idx = composers.indexOf(el);
+        if (idx >= 0 && idx < urlIds.length) {
+          return urlIds[idx];
+        }
       }
       return "active";
     }
@@ -1578,20 +1610,74 @@
           } else {
             el.value = text;
           }
+          try {
+            el.dispatchEvent(
+              new InputEvent("input", {
+                bubbles: true,
+                cancelable: true,
+                data: text,
+                inputType: "insertReplacementText",
+              })
+            );
+          } catch {
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+          }
         } else {
-          el.textContent = text;
-        }
-        try {
-          el.dispatchEvent(
-            new InputEvent("input", {
-              bubbles: true,
-              cancelable: true,
-              data: text,
-              inputType: "insertReplacementText",
-            })
-          );
-        } catch {
-          el.dispatchEvent(new Event("input", { bubbles: true }));
+          // Lexical/ProseMirror contenteditable editors ignore raw textContent writes;
+          // use Selection + execCommand so native beforeinput/input hooks update React state.
+          const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          const wasFocusedInside = prevActive && (prevActive === el || el.contains(prevActive));
+          const sel = window.getSelection?.();
+          const savedRanges = [];
+          if (!wasFocusedInside && sel && sel.rangeCount > 0) {
+            for (let i = 0; i < sel.rangeCount; i += 1) {
+              savedRanges.push(sel.getRangeAt(i).cloneRange());
+            }
+          }
+          let updatedViaExec = false;
+          try {
+            el.focus({ preventScroll: true });
+            if (sel) {
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+            if (text === "") {
+              document.execCommand("delete", false);
+            } else {
+              document.execCommand("insertText", false, text);
+            }
+            updatedViaExec = getComposerText(el) === text;
+          } catch {}
+          if (!updatedViaExec) {
+            el.textContent = text;
+            try {
+              el.dispatchEvent(
+                new InputEvent("input", {
+                  bubbles: true,
+                  cancelable: true,
+                  data: text,
+                  inputType: "insertReplacementText",
+                })
+              );
+            } catch {
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+          }
+          if (!wasFocusedInside) {
+            try {
+              if (prevActive && document.contains(prevActive)) {
+                prevActive.focus({ preventScroll: true });
+              } else {
+                el.blur();
+              }
+              if (sel && savedRanges.length > 0) {
+                sel.removeAllRanges();
+                for (const r of savedRanges) sel.addRange(r);
+              }
+            } catch {}
+          }
         }
       } finally {
         applyingRemoteDraft = false;

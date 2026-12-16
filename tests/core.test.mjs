@@ -1288,3 +1288,52 @@ test("suspended account detection and Google AI Studio model mapping work cleanl
   assert.ok(liveJs.includes("__agyAllowManualSignIn"));
   assert.ok(liveJs.includes("Google AI Studio fallback"));
 });
+
+test("live proxy switchProfile skips ~/.gemini token rewrite and RemoteSyncClient refuses direct dial without socksPort", async () => {
+  const { AccountProxyManager } = require("../patches/antigravity/accountProxy.js");
+  const { RemoteSyncClient } = require("../patches/antigravity/remoteSyncHub.js");
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "agy-live-switch-"));
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  try {
+    process.env.HOME = tmpHome;
+    process.env.AGY_ACCOUNT_STATE_DIR = path.join(tmpHome, ".local", "state", "agy-account");
+    const geminiDir = path.join(tmpHome, ".gemini");
+    const snapA = path.join(process.env.AGY_ACCOUNT_STATE_DIR, "profiles", "acctA");
+    const snapB = path.join(process.env.AGY_ACCOUNT_STATE_DIR, "profiles", "acctB");
+    fs.mkdirSync(geminiDir, { recursive: true });
+    fs.mkdirSync(snapA, { recursive: true });
+    fs.mkdirSync(snapB, { recursive: true });
+
+    const origToken = JSON.stringify({ token: { access_token: "orig-live-tok", refresh_token: "r0", expiry: "2099-01-01T00:00:00Z" } });
+    const tokA = JSON.stringify({ token: { access_token: "tok-a", refresh_token: "ra", expiry: "2099-01-01T00:00:00Z" } });
+    const tokB = JSON.stringify({ token: { access_token: "tok-b", refresh_token: "rb", expiry: "2099-01-01T00:00:00Z" } });
+    fs.writeFileSync(path.join(geminiDir, "jetski-standalone-oauth-token"), origToken);
+    fs.writeFileSync(path.join(snapA, "jetski-standalone-oauth-token"), tokA);
+    fs.writeFileSync(path.join(snapB, "jetski-standalone-oauth-token"), tokB);
+
+    const mgr = new AccountProxyManager();
+    mgr.started = true;
+    await mgr.switchProfile("acctB");
+
+    assert.equal(mgr.activeProfileOverride, "acctB");
+    assert.equal(fs.readFileSync(path.join(geminiDir, "jetski-standalone-oauth-token"), "utf8"), origToken);
+
+    const client = new RemoteSyncClient({
+      hostId: "test-host",
+      destination: "devbox",
+      socksPort: null,
+      hubInfo: { port: 43445, token: "tok", hostName: "devbox" },
+    });
+    await assert.rejects(
+      () => client.requestJson("GET", "/sync/state", null, { retryOnAuth: false }),
+      /SOCKS5 tunnel not ready/
+    );
+  } finally {
+    process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
