@@ -16,6 +16,7 @@ import {
   patchPreloadJs,
   patchRemoteBootstrapJs,
   patchRemoteManagerJs,
+  patchRemoteProtocolJs,
   REMOTE_BOOTSTRAP_MARKER,
   REMOTE_MANAGER_MARKER,
   restoreAsarPatch,
@@ -1172,4 +1173,51 @@ test("buildCombinedQuotaResponse preserves native days-until-reset descriptions 
   const liveJs = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
   assert.ok(!liveJs.includes("attachChatBarCombinedNote"));
   assert.ok(liveJs.includes("getProfileQuotaLine"));
+});
+
+test("patchRemoteProtocolJs and patchRemoteBootstrapJs handle missing lspPort in hub_*.json and pre-hydrate sideviews before loadSession", () => {
+  const sampleProto = `
+    function intInRange(v, min, max) {
+      return typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : undefined;
+    }
+    function parse(d) {
+      return {
+        lspPort: intInRange(d.lspPort, 0, 65535),
+      };
+    }
+    module.exports = { parse };
+  `;
+  const patchedProto = patchRemoteProtocolJs(sampleProto);
+  assert.equal(patchRemoteProtocolJs(patchedProto), patchedProto);
+  const mod = { exports: {} };
+  new Function("module", "exports", patchedProto)(mod, mod.exports);
+  assert.equal(mod.exports.parse({}).lspPort, 0);
+  assert.equal(mod.exports.parse({ lspPort: 41234 }).lspPort, 41234);
+  assert.equal(mod.exports.parse({ lspPort: -1 }).lspPort, undefined);
+
+  const sampleBoot = [
+    'exec \\${agy_ss:+"$agy_ss"} \\${agy_nh:+"$agy_nh"} "$agy_bin" "$@"',
+    'if [ -z "$agy_rep_pid" ] && agy_read_disc && agy_is_ls_pid "$agy_dpid"; then',
+  ].join("\n");
+  const patchedBoot = patchRemoteBootstrapJs(sampleBoot);
+  assert.ok(patchedBoot.includes('\\"lspPort\\":0'));
+
+  const sampleMgr = [
+    "for (const win of (0, windowBackends_1.windowsForHost)(entry.hostId)) {",
+    "    void this.loadSession(entry, sshSession, win);",
+    "}",
+    "this.deps.onWindowOpened?.(win, { host: label, configFile });",
+    "return win;",
+    "entry.connection = undefined;",
+    "entry.session = undefined;",
+    "this.trackDisposal(conn.dispose());",
+    "const connection = entry.connection;",
+    "entry.connection = undefined;",
+    "entry.session = undefined;",
+  ].join("\n");
+  const patchedMgr = patchRemoteManagerJs(sampleMgr);
+  assert.ok(patchedMgr.includes("Promise.race"));
+  assert.equal(patchRemoteManagerJs(patchedMgr), patchedMgr);
+  assert.equal(isSyncedStorageKey("jetski.browser.history.persist:hub-browser-123"), true);
+  assert.equal(isSyncedStorageKey("zoomLevel"), true);
 });

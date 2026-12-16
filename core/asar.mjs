@@ -9,6 +9,7 @@ export const MAIN_HOOK_MARKER = "/* agy-main-patches */";
 export const MAIN_HOOK_CALL = "await require('./customPatches').attachMainPatches();";
 export const MAIN_STORAGE_MARKER = "/* agy-main-storage */";
 export const REMOTE_BOOTSTRAP_MARKER = "/* AGY_REMOTE_BOOTSTRAP_HOOK */";
+export const REMOTE_PROTOCOL_MARKER = "/* AGY_REMOTE_PROTOCOL_HOOK */";
 export const HOST_STORES_MARKER = "/* AGY_HOST_STORES_HOOK */";
 export const REMOTE_MANAGER_MARKER = "/* AGY_REMOTE_MANAGER_HOOK */";
 export const LS_INIT_MARKER = "/* agy-ls-proxy-init */";
@@ -328,6 +329,10 @@ export function patchRemoteBootstrapJs(src) {
     `${ind2}    ! grep -q -F ANTIGRAVITY_SERVER_CSRF_TOKEN "/proc/$agy_hub_pid/exe" </dev/null >/dev/null 2>&1 ||`,
     `${ind2}      agy_uiboot=1`,
     `${ind2}    agy_emit FEATURES "\\\${agy_uiboot:+ui-bootstrap}"`,
+    `${ind2}    case $agy_hub_json in`,
+    `${ind2}      *'"lspPort"'*) ;;`,
+    `${ind2}      *'}') agy_hub_json="\\\${agy_hub_json%\\}},\\"lspPort\\":0}" ;;`,
+    `${ind2}    esac`,
     `${ind2}    agy_emit READY "$agy_hub_json"`,
     `${ind2}    agy_t=0`,
     `${ind2}    while sleep "$agy_tick" </dev/null 2>/dev/null; do`,
@@ -345,6 +350,19 @@ export function patchRemoteBootstrapJs(src) {
   ].join("\n");
   out = out.slice(0, attachMatch.index) + hubSnippet + "\n" + out.slice(attachMatch.index);
   return `${REMOTE_BOOTSTRAP_MARKER}\n${out}`;
+}
+
+/** Patch dist/remote/bootstrapProtocol.js so missing lspPort in hub_*.json defaults to 0. */
+export function patchRemoteProtocolJs(src) {
+  if (src.includes(REMOTE_PROTOCOL_MARKER)) return src;
+  const pat = /lspPort:\s*intInRange\(d\.lspPort,\s*0,\s*65535\)/;
+  if (!pat.test(src)) {
+    throw new Error("Could not find lspPort validation in dist/remote/bootstrapProtocol.js");
+  }
+  return src.replace(
+    pat,
+    `${REMOTE_PROTOCOL_MARKER} lspPort: intInRange(d.lspPort == null ? 0 : d.lspPort, 0, 65535)`
+  );
 }
 
 /** Patch dist/remote/hostStores.js to raise limits and notify customPatches on store setup/writes. */
@@ -407,8 +425,15 @@ export function patchRemoteManagerJs(src) {
     `${ci}    try { require('../customPatches').onRemoteConnected?.({ hostId: entry.hostId, destination: entry.destination, socksPort: sshSession.socksPort, win: undefined }); } catch {}`,
     `${ci}}`,
     `${ci}for (const win of _agyWins) {`,
-    `${ci}    try { require('../customPatches').onRemoteConnected?.({ hostId: entry.hostId, destination: entry.destination, socksPort: sshSession.socksPort, win }); } catch {}`,
-    `${ci}    void this.loadSession(entry, sshSession, win);`,
+    `${ci}    void (async () => {`,
+    `${ci}        try {`,
+    `${ci}            const _p = require('../customPatches').onRemoteConnected?.({ hostId: entry.hostId, destination: entry.destination, socksPort: sshSession.socksPort, win });`,
+    `${ci}            if (_p && typeof _p.then === 'function') {`,
+    `${ci}                await Promise.race([_p, new Promise((r) => setTimeout(r, 1200))]);`,
+    `${ci}            }`,
+    `${ci}        } catch {}`,
+    `${ci}        void this.loadSession(entry, sshSession, win);`,
+    `${ci}    })();`,
     `${ci}}`,
   ].join("\n");
   out = out.slice(0, onConnectedMatch.index) + connectedHook + out.slice(onConnectedMatch.index + onConnectedMatch[0].length);
@@ -488,6 +513,10 @@ export function rebuildAsar(parsed, customPatchesBuffer, iconBuffer = null) {
         const off = dataOffset + Number(entry.offset);
         const orig = raw.subarray(off, off + Number(entry.size)).toString("utf8");
         payload = Buffer.from(patchRemoteBootstrapJs(orig), "utf8");
+      } else if (rel === "dist/remote/bootstrapProtocol.js") {
+        const off = dataOffset + Number(entry.offset);
+        const orig = raw.subarray(off, off + Number(entry.size)).toString("utf8");
+        payload = Buffer.from(patchRemoteProtocolJs(orig), "utf8");
       } else if (rel === "dist/remote/hostStores.js") {
         const off = dataOffset + Number(entry.offset);
         const orig = raw.subarray(off, off + Number(entry.size)).toString("utf8");

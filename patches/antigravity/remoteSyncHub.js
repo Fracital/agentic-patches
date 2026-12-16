@@ -13,6 +13,7 @@ const SYNC_STORAGE_PREFIXES = [
   "antigravity-multi-conversation-layout-v3-",
   "aux-pane-",
   "sidebar_",
+  "jetski.browser.history.persist:",
 ];
 
 const SYNC_STORAGE_EXACT_KEYS = [
@@ -24,6 +25,7 @@ const SYNC_STORAGE_EXACT_KEYS = [
   "pinned_conversations_order",
   "sidebarWidth",
   "auxPaneWidth",
+  "zoomLevel",
   "agy.onboarding.welcomeModalSeen",
   "jetski.onboarding.cloudResourceDisclosureSeen",
   "agy.workflows.deprecation_banner_dismissed",
