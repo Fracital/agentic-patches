@@ -8,6 +8,7 @@ export const HOOK_CALL = "require('./customPatches').attachHubPatches(win, hubCo
 export const MAIN_HOOK_MARKER = "/* agy-main-patches */";
 export const MAIN_HOOK_CALL = "await require('./customPatches').attachMainPatches();";
 export const MAIN_STORAGE_MARKER = "/* agy-main-storage */";
+export const MAIN_TRAY_TOGGLE_MARKER = "/* agy-tray-toggle */";
 export const REMOTE_BOOTSTRAP_MARKER = "/* AGY_REMOTE_BOOTSTRAP_HOOK */";
 export const REMOTE_PROTOCOL_MARKER = "/* AGY_REMOTE_PROTOCOL_HOOK */";
 export const HOST_STORES_MARKER = "/* AGY_HOST_STORES_HOOK */";
@@ -151,6 +152,35 @@ export function patchMainJs(src) {
       const insertAt = smMatch.index + smMatch[0].length;
       const hook = `\n${smMatch[1]}${MAIN_STORAGE_MARKER} try { require('./customPatches').registerMainStorage?.(storageManager); } catch {}`;
       out = out.slice(0, insertAt) + hook + out.slice(insertAt);
+    }
+  }
+
+  if (!out.includes(MAIN_TRAY_TOGGLE_MARKER)) {
+    const trayPat =
+      /([ \t]*)\(0,\s*tray_1\.createTray\)\(\[\s*\n([\s\S]*?)\{\s*\n[ \t]*label:\s*`Open \$\{electron_1\.app\.getName\(\)\}`,\s*\n[ \t]*click:\s*\(\)\s*=>\s*\(0,\s*utils_1\.showOrCreateWindow\)\(\(0,\s*languageServer_1\.getLsPort\)\(\)\),\s*\n[ \t]*\},([\s\S]*?)\],\s*\(\)\s*=>\s*\{\s*\n[ \t]*\(0,\s*utils_1\.showOrCreateWindow\)\(\(0,\s*languageServer_1\.getLsPort\)\(\)\);\s*\n[ \t]*electron_1\.app\.focus\(\{\s*steal:\s*true\s*\}\);\s*\n[ \t]*\}\);/;
+    const tm = trayPat.exec(out);
+    if (tm) {
+      const ind = tm[1];
+      const replacement = [
+        `${ind}${MAIN_TRAY_TOGGLE_MARKER}`,
+        `${ind}const _agyToggleTray = () => {`,
+        `${ind}    const _wins = (0, utils_1.getHubWindows)().filter((w) => w && !w.isDestroyed?.());`,
+        `${ind}    if (_wins.length > 0) {`,
+        `${ind}        for (const w of _wins) {`,
+        `${ind}            try { w.close(); } catch {}`,
+        `${ind}        }`,
+        `${ind}    } else {`,
+        `${ind}        (0, utils_1.showOrCreateWindow)((0, languageServer_1.getLsPort)());`,
+        `${ind}        electron_1.app.focus({ steal: true });`,
+        `${ind}    }`,
+        `${ind}};`,
+        `${ind}(0, tray_1.createTray)([`,
+        `${tm[2]}{`,
+        `${ind}        label: \`Toggle \${electron_1.app.getName()}\`,`,
+        `${ind}        click: _agyToggleTray,`,
+        `${ind}    },${tm[3]}], _agyToggleTray);`,
+      ].join("\n");
+      out = out.slice(0, tm.index) + replacement + out.slice(tm.index + tm[0].length);
     }
   }
 
