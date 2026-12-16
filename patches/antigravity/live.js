@@ -2014,6 +2014,15 @@
   --agy-m3-border: color-mix(in srgb, ${fg} 16%, transparent);
   --background: ${bg};
   --foreground: ${fg};
+  --bg-primary: ${bg};
+  --bg-secondary: color-mix(in srgb, ${bg} 94%, ${fg});
+  --bg-tertiary: color-mix(in srgb, ${bg} 88%, ${fg});
+  --bg-hover: color-mix(in srgb, ${fg} 8%, ${bg});
+  --bg-input: color-mix(in srgb, ${bg} 90%, ${fg});
+  --text-primary: ${fg};
+  --text-secondary: color-mix(in srgb, ${fg} 78%, ${bg});
+  --text-muted: color-mix(in srgb, ${fg} 62%, ${bg});
+  --accent-hover: color-mix(in srgb, ${accent} 85%, ${fg});
   --card: color-mix(in srgb, ${bg} 94%, ${fg});
   --card-foreground: ${fg};
   --popover: color-mix(in srgb, ${bg} 94%, ${fg});
