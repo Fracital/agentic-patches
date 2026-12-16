@@ -225,63 +225,72 @@ function registerIpcHandlers(mgr) {
       return mgr;
     };
 
+    const callRemoteOrLocal = async (event, method, route, body, localFn) => {
+      const { client } = getRemoteContextForSender(event?.sender);
+      if (client) {
+        try {
+          return await client.callAccount(method, route, body);
+        } catch (err) {
+          const msg = String(err?.message || err || "");
+          if (
+            /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|socket|hub|not connected/i.test(msg) &&
+            mgr
+          ) {
+            return localFn();
+          }
+          throw err;
+        }
+      }
+      return localFn();
+    };
+
     const channels = {
-      "agy-account:status": (event) => {
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (client) return client.callAccount("GET", "/account/status");
-        return requireLocalMgr().getStatus();
-      },
+      "agy-account:status": (event) =>
+        callRemoteOrLocal(event, "GET", "/account/status", undefined, () => requireLocalMgr().getStatus()),
       "agy-account:usage": (event, opts) => {
-        const { client } = getRemoteContextForSender(event?.sender);
         const force = Boolean(opts?.forceRefresh);
-        if (client) return client.callAccount("GET", `/account/usage?force=${force ? "1" : "0"}`);
-        return requireLocalMgr().getUsageSummary(force);
+        return callRemoteOrLocal(
+          event,
+          "GET",
+          `/account/usage?force=${force ? "1" : "0"}`,
+          undefined,
+          () => requireLocalMgr().getUsageSummary(force)
+        );
       },
-      "agy-account:switch": (event, name, opts) => {
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (client) return client.callAccount("POST", "/account/switch", { name, opts: opts || {} });
-        return requireLocalMgr().switchProfile(name, opts || {});
-      },
-      "agy-account:setAutoSwitch": (event, enabled) => {
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (client) return client.callAccount("POST", "/account/auto-switch", { enabled: Boolean(enabled) });
-        return requireLocalMgr().setAutoSwitch(Boolean(enabled));
-      },
-      "agy-account:getConfig": (event) => {
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (client) return client.callAccount("GET", "/account/config");
-        return requireLocalMgr().getAgenticConfig();
-      },
-      "agy-account:saveConfig": (event, partial) => {
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (client) return client.callAccount("POST", "/account/config", partial || {});
-        return requireLocalMgr().saveAgenticConfig(partial || {});
-      },
-      "agy-account:syncRemote": (event, opts) => {
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (client) return client.callAccount("POST", "/account/sync-remote", opts || {});
-        return requireLocalMgr().syncRemoteProfiles(opts || {});
-      },
-      "agy-account:saveLocalProfile": (event, name) => {
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (client) return client.callAccount("POST", "/account/save-local", { name });
-        return requireLocalMgr().saveLocalProfile(name);
-      },
-      "agy-account:removeProfile": (event, name) => {
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (client) return client.callAccount("POST", "/account/remove", { name });
-        return requireLocalMgr().removeProfile(name);
-      },
-      "agy-account:enableProfile": (event, name) => {
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (client) return client.callAccount("POST", "/account/enable", { name });
-        return requireLocalMgr().enableProfile(name);
-      },
-      "agy-account:getIdentity": (event) => {
-        const { client } = getRemoteContextForSender(event?.sender);
-        if (client) return client.callAccount("GET", "/account/identity");
-        return requireLocalMgr().getIdentity();
-      },
+      "agy-account:switch": (event, name, opts) =>
+        callRemoteOrLocal(event, "POST", "/account/switch", { name, opts: opts || {} }, () =>
+          requireLocalMgr().switchProfile(name, opts || {})
+        ),
+      "agy-account:setAutoSwitch": (event, enabled) =>
+        callRemoteOrLocal(event, "POST", "/account/auto-switch", { enabled: Boolean(enabled) }, () =>
+          requireLocalMgr().setAutoSwitch(Boolean(enabled))
+        ),
+      "agy-account:getConfig": (event) =>
+        callRemoteOrLocal(event, "GET", "/account/config", undefined, () =>
+          requireLocalMgr().getAgenticConfig()
+        ),
+      "agy-account:saveConfig": (event, partial) =>
+        callRemoteOrLocal(event, "POST", "/account/config", partial || {}, () =>
+          requireLocalMgr().saveAgenticConfig(partial || {})
+        ),
+      // Remote profile sync always pulls from the configured SSH server onto the local machine.
+      "agy-account:syncRemote": (_event, opts) => requireLocalMgr().syncRemoteProfiles(opts || {}),
+      "agy-account:saveLocalProfile": (event, name) =>
+        callRemoteOrLocal(event, "POST", "/account/save-local", { name }, () =>
+          requireLocalMgr().saveLocalProfile(name)
+        ),
+      "agy-account:removeProfile": (event, name) =>
+        callRemoteOrLocal(event, "POST", "/account/remove", { name }, () =>
+          requireLocalMgr().removeProfile(name)
+        ),
+      "agy-account:enableProfile": (event, name) =>
+        callRemoteOrLocal(event, "POST", "/account/enable", { name }, () =>
+          requireLocalMgr().enableProfile(name)
+        ),
+      "agy-account:getIdentity": (event) =>
+        callRemoteOrLocal(event, "GET", "/account/identity", undefined, () =>
+          requireLocalMgr().getIdentity()
+        ),
       "agy-sync:get-state": async (event) => {
         const { client } = getRemoteContextForSender(event?.sender);
         if (client) {
