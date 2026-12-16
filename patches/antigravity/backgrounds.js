@@ -87,8 +87,8 @@
   const DEFAULT_CONFIG = {
     id: "none",
     tier: "balanced",
-    opacity: 0.92,
-    dim: 0.25,
+    opacity: 1.0,
+    dim: 0.14,
     panelGlass: true,
     panelBlur: 10,
     pauseOnBlur: true,
@@ -560,7 +560,7 @@
         antialias: false,
         depth: false,
         stencil: false,
-        preserveDrawingBuffer: false,
+        preserveDrawingBuffer: true,
         powerPreference: "low-power",
       };
       gl =

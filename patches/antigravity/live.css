@@ -833,12 +833,9 @@ html.agy-bg-active #root > div {
 
 /* Override Antigravity's inline --bg-primary on <html> so the shader canvas shines through the workspace,
    while keeping --bg-secondary, --card, chat bars, title bars, and dialogs solid and native */
-html.agy-bg-active {
-  --background: color-mix(in srgb, var(--agy-theme-bg, #12131a) 35%, transparent) !important;
-  --bg-primary: color-mix(in srgb, var(--agy-theme-bg, #12131a) 35%, transparent) !important;
-}
-
-html.agy-bg-active.agy-bg-glass {
+html.agy-bg-active,
+html.agy-bg-active body,
+html.agy-bg-active [data-theme] {
   --background: transparent !important;
   --bg-primary: transparent !important;
 }
@@ -848,15 +845,23 @@ html.agy-bg-active [role="dialog"],
 html.agy-bg-active [role="alertdialog"],
 html.agy-bg-active [role="menu"],
 html.agy-bg-active [role="listbox"] {
-  --background: var(--agy-theme-bg, #1c1d24) !important;
-  --bg-primary: var(--agy-theme-bg, #1c1d24) !important;
-  --bg-secondary: var(--agy-theme-surface, #242630) !important;
-  --bg-tertiary: var(--agy-theme-raised, #2c2e3a) !important;
-  --card: var(--agy-theme-surface, #242630) !important;
-  --popover: var(--agy-theme-surface, #242630) !important;
-  --sidebar: var(--agy-theme-bg, #1c1d24) !important;
-  background-color: var(--agy-theme-bg, #1c1d24) !important;
+  --background: var(--agy-theme-bg, #14151a) !important;
+  --bg-primary: var(--agy-theme-bg, #14151a) !important;
+  background-color: var(--agy-theme-bg, #14151a) !important;
   backdrop-filter: none !important;
+}
+
+html.agy-bg-active.agy-theme-light [role="dialog"],
+html.agy-bg-active.agy-theme-light [role="alertdialog"],
+html.agy-bg-active.agy-theme-light [role="menu"],
+html.agy-bg-active.agy-theme-light [role="listbox"],
+html.agy-bg-active.light [role="dialog"],
+html.agy-bg-active.light [role="alertdialog"],
+html.agy-bg-active.light [role="menu"],
+html.agy-bg-active.light [role="listbox"] {
+  --background: var(--agy-theme-bg, #ffffff) !important;
+  --bg-primary: var(--agy-theme-bg, #ffffff) !important;
+  background-color: var(--agy-theme-bg, #ffffff) !important;
 }
 
 #agy-appearance-panel {

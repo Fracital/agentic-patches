@@ -58,12 +58,28 @@
 
   function syncThemeClass() {
     try {
-      const bg = getComputedStyle(document.body).backgroundColor;
-      const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-      if (m) {
-        const lum = (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000;
-        document.documentElement.classList.toggle("agy-theme-dark", lum < 128);
+      const root = document.documentElement;
+      if (root.classList.contains("agy-custom-theme-active")) {
+        const isLight = root.classList.contains("agy-custom-theme-light");
+        root.classList.toggle("agy-theme-dark", !isLight);
+        root.classList.toggle("agy-theme-light", isLight);
+        return;
       }
+      const bg = getComputedStyle(document.body).backgroundColor;
+      const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+      if (m) {
+        const alpha = m[4] !== undefined ? Number(m[4]) : 1;
+        if (alpha > 0.05) {
+          const lum = (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000;
+          root.classList.toggle("agy-theme-dark", lum < 128);
+          root.classList.toggle("agy-theme-light", lum >= 128);
+          return;
+        }
+      }
+      const dataTheme = String(root.getAttribute("data-theme") || "").toLowerCase();
+      const isLight = root.classList.contains("light") || dataTheme === "light";
+      root.classList.toggle("agy-theme-dark", !isLight);
+      root.classList.toggle("agy-theme-light", isLight);
     } catch {}
   }
 
@@ -2097,7 +2113,7 @@
     if (legacyEl) legacyEl.remove();
     let styleEl = document.getElementById(THEME_STYLE_ID);
     if (!themeCfg || themeCfg.name === "default") {
-      root.classList.remove("agy-custom-theme-active", "agy-custom-theme-light", "agy-custom-theme-dark");
+      root.classList.remove("agy-custom-theme-active", "agy-custom-theme-light", "agy-custom-theme-dark", "agy-theme-light");
       root.removeAttribute("data-agy-theme");
       if (root.dataset.agyOrigThemeClass !== undefined) {
         root.classList.toggle("dark", root.dataset.agyOrigThemeClass === "dark");
@@ -2165,59 +2181,43 @@
   --agy-m3-surface-subtle: color-mix(in srgb, ${bg} 88%, ${fg}) !important;
   --agy-m3-input-bg: color-mix(in srgb, ${bg} 90%, ${fg}) !important;
   --agy-m3-border: color-mix(in srgb, ${fg} 16%, transparent) !important;
-  --background: ${bg};
+  --background: ${bg} !important;
   --foreground: ${fg} !important;
-  --bg-primary: ${bg};
-  --bg-secondary: color-mix(in srgb, ${bg} 94%, ${fg});
-  --bg-tertiary: color-mix(in srgb, ${bg} 88%, ${fg});
-  --bg-hover: color-mix(in srgb, ${fg} 8%, ${bg});
-  --bg-input: color-mix(in srgb, ${bg} 90%, ${fg});
+  --bg-primary: ${bg} !important;
+  --bg-secondary: color-mix(in srgb, ${bg} 94%, ${fg}) !important;
+  --bg-tertiary: color-mix(in srgb, ${bg} 88%, ${fg}) !important;
+  --bg-hover: color-mix(in srgb, ${fg} 8%, ${bg}) !important;
+  --bg-input: color-mix(in srgb, ${bg} 90%, ${fg}) !important;
   --text-primary: ${fg} !important;
   --text-secondary: color-mix(in srgb, ${fg} 78%, ${bg}) !important;
   --text-muted: color-mix(in srgb, ${fg} 60%, ${bg}) !important;
-  --accent-hover: color-mix(in srgb, ${accent} 85%, ${fg});
-  --card: color-mix(in srgb, ${bg} 94%, ${fg});
+  --accent-hover: color-mix(in srgb, ${accent} 26%, ${bg}) !important;
+  --card: color-mix(in srgb, ${bg} 94%, ${fg}) !important;
   --card-foreground: ${fg} !important;
-  --popover: color-mix(in srgb, ${bg} 94%, ${fg});
+  --popover: color-mix(in srgb, ${bg} 94%, ${fg}) !important;
   --popover-foreground: ${fg} !important;
-  --secondary: color-mix(in srgb, ${bg} 88%, ${fg});
+  --secondary: color-mix(in srgb, ${bg} 88%, ${fg}) !important;
   --secondary-foreground: ${fg} !important;
-  --muted: color-mix(in srgb, ${bg} 90%, ${fg});
+  --muted: color-mix(in srgb, ${bg} 90%, ${fg}) !important;
   --muted-foreground: color-mix(in srgb, ${fg} 60%, ${bg}) !important;
-  --accent: color-mix(in srgb, ${accent} 18%, ${bg});
+  --accent: color-mix(in srgb, ${accent} 18%, ${bg}) !important;
   --accent-foreground: ${fg} !important;
-  --border: color-mix(in srgb, ${fg} 15%, transparent);
-  --input: color-mix(in srgb, ${bg} 90%, ${fg});
-  --ring: ${accent};
-  --sidebar: color-mix(in srgb, ${bg} 96%, ${fg});
+  --border: color-mix(in srgb, ${fg} 15%, transparent) !important;
+  --input: color-mix(in srgb, ${bg} 90%, ${fg}) !important;
+  --ring: ${accent} !important;
+  --sidebar: color-mix(in srgb, ${bg} 96%, ${fg}) !important;
   --sidebar-foreground: ${fg} !important;
-  --sidebar-border: color-mix(in srgb, ${fg} 14%, transparent);
-  --vscode-editor-background: ${bg};
-  --vscode-sideBar-background: color-mix(in srgb, ${bg} 96%, ${fg});
-  --vscode-panel-background: color-mix(in srgb, ${bg} 94%, ${fg});
-  --vscode-titleBar-activeBackground: ${bg};
-  --vscode-menu-background: color-mix(in srgb, ${bg} 94%, ${fg});
-  --vscode-input-background: color-mix(in srgb, ${bg} 90%, ${fg});
-  --vscode-foreground: ${fg};
-  --vscode-descriptionForeground: color-mix(in srgb, ${fg} 60%, ${bg});
-  --vscode-focusBorder: ${accent};
+  --sidebar-border: color-mix(in srgb, ${fg} 14%, transparent) !important;
+  --vscode-editor-background: ${bg} !important;
+  --vscode-sideBar-background: color-mix(in srgb, ${bg} 96%, ${fg}) !important;
+  --vscode-panel-background: color-mix(in srgb, ${bg} 94%, ${fg}) !important;
+  --vscode-titleBar-activeBackground: ${bg} !important;
+  --vscode-menu-background: color-mix(in srgb, ${bg} 94%, ${fg}) !important;
+  --vscode-input-background: color-mix(in srgb, ${bg} 90%, ${fg}) !important;
+  --vscode-foreground: ${fg} !important;
+  --vscode-descriptionForeground: color-mix(in srgb, ${fg} 60%, ${bg}) !important;
+  --vscode-focusBorder: ${accent} !important;
   color-scheme: ${light ? "light" : "dark"};
-}
-html.agy-custom-theme-active.agy-bg-active {
-  --background: color-mix(in srgb, ${bg} 28%, transparent) !important;
-  --bg-primary: color-mix(in srgb, ${bg} 28%, transparent) !important;
-  --bg-secondary: color-mix(in srgb, ${bg} 78%, transparent) !important;
-  --bg-tertiary: color-mix(in srgb, ${bg} 82%, transparent) !important;
-  --card: color-mix(in srgb, ${bg} 80%, transparent) !important;
-  --sidebar: color-mix(in srgb, ${bg} 72%, transparent) !important;
-}
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass {
-  --background: transparent !important;
-  --bg-primary: color-mix(in srgb, ${bg} 22%, transparent) !important;
-  --bg-secondary: color-mix(in srgb, ${bg} 68%, transparent) !important;
-  --bg-tertiary: color-mix(in srgb, ${bg} 74%, transparent) !important;
-  --card: color-mix(in srgb, ${bg} 72%, transparent) !important;
-  --sidebar: color-mix(in srgb, ${bg} 60%, transparent) !important;
 }
 html.agy-custom-theme-active:not(.agy-bg-active) body,
 html.agy-custom-theme-active:not(.agy-bg-active) #root {
@@ -2229,31 +2229,12 @@ html.agy-custom-theme-active.agy-bg-active #root {
   background-color: transparent !important;
   color: ${fg};
 }
-html.agy-custom-theme-light [role="dialog"] {
-  background-color: ${bg} !important;
-  color: ${fg} !important;
-}
-html.agy-custom-theme-light [role="dialog"] :is(h1, h2, h3, h4, p, span, label, div, button) {
-  color: ${fg};
-}
-html.agy-custom-theme-light [role="dialog"] :is(.agy-card-sub, .agy-bg-sub, .agy-bg-active-badge, .agy-bg-check, .agy-m3-sub, .agy-m3-section-label, [class*="text-muted"]) {
-  color: color-mix(in srgb, ${fg} 64%, ${bg}) !important;
-}
-html.agy-custom-theme-light [role="dialog"] :is([class*="text-white"], [class*="text-zinc-1"], [class*="text-zinc-2"], [class*="text-neutral-1"], [class*="text-neutral-2"], [class*="text-slate-1"], [class*="text-slate-2"], [class*="text-gray-1"], [class*="text-gray-2"]) {
-  color: ${fg} !important;
-}
-html.agy-custom-theme-light [role="dialog"] :is([class*="text-zinc-3"], [class*="text-zinc-4"], [class*="text-neutral-3"], [class*="text-neutral-4"], [class*="text-slate-3"], [class*="text-slate-4"], [class*="text-gray-3"], [class*="text-gray-4"]) {
-  color: color-mix(in srgb, ${fg} 64%, ${bg}) !important;
-}
-html.agy-custom-theme-light [role="dialog"] :is(input, select, textarea),
-html.agy-custom-theme-light #agy-appearance-panel input {
+html.agy-custom-theme-active #agy-appearance-panel input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+html.agy-custom-theme-active #agy-settings-accounts-view input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+html.agy-custom-theme-active #agy-add-account-modal input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]) {
   background-color: var(--agy-m3-surface-subtle) !important;
   color: var(--agy-m3-text) !important;
   border-color: var(--agy-m3-border) !important;
-}
-html.agy-custom-theme-dark [role="dialog"] {
-  background-color: ${bg} !important;
-  color: ${fg} !important;
 }
 html.agy-custom-theme-active .agy-btn-primary {
   background-color: ${accent} !important;
@@ -2636,55 +2617,42 @@ html.agy-custom-theme-active .agy-btn-primary {
       renderAppearancePanel(panel);
     });
 
-    const browseBtn = document.createElement("button");
-    browseBtn.type = "button";
-    browseBtn.className = `agy-bg-seg-btn${bgExpanded ? " is-active" : ""}`;
-    browseBtn.textContent = bgExpanded ? "Compact" : `Browse ${engine.OPTIONS.length}`;
-    browseBtn.addEventListener("click", () => {
-      bgExpanded = !bgExpanded;
-      renderAppearancePanel(panel);
-    });
-
     wallActions.appendChild(fileInput);
     wallActions.appendChild(uploadBtn);
     wallActions.appendChild(glassLbl);
     wallActions.appendChild(clearBtn);
-    wallActions.appendChild(browseBtn);
 
     bgHead.appendChild(bgTitleWrap);
     bgHead.appendChild(wallActions);
     panel.appendChild(bgHead);
 
-    let searchInput = null;
-    if (bgExpanded) {
-      const urlRow = document.createElement("div");
-      urlRow.className = "agy-ap-inputs";
-      const urlInput = document.createElement("input");
-      urlInput.type = "text";
-      urlInput.className = "agy-bg-input";
-      urlInput.placeholder = "Wallpaper image/GIF/video URL...";
-      urlInput.value = cfg.customMediaUrl && !cfg.customMediaUrl.startsWith("data:") ? cfg.customMediaUrl : "";
-      urlInput.addEventListener("change", () => {
-        const val = urlInput.value.trim();
-        if (!val) return;
-        const isVid = /\.(mp4|webm|ogg|mov)(\?|$)/i.test(val);
-        engine.setConfig({ id: "custom-wallpaper", customMediaUrl: val, customMediaType: isVid ? "video" : "image" });
-        renderAppearancePanel(panel);
-      });
+    const urlRow = document.createElement("div");
+    urlRow.className = "agy-ap-inputs";
+    const urlInput = document.createElement("input");
+    urlInput.type = "text";
+    urlInput.className = "agy-bg-input";
+    urlInput.placeholder = "Wallpaper image/GIF/video URL...";
+    urlInput.value = cfg.customMediaUrl && !cfg.customMediaUrl.startsWith("data:") ? cfg.customMediaUrl : "";
+    urlInput.addEventListener("change", () => {
+      const val = urlInput.value.trim();
+      if (!val) return;
+      const isVid = /\.(mp4|webm|ogg|mov)(\?|$)/i.test(val);
+      engine.setConfig({ id: "custom-wallpaper", customMediaUrl: val, customMediaType: isVid ? "video" : "image" });
+      renderAppearancePanel(panel);
+    });
 
-      searchInput = document.createElement("input");
-      searchInput.type = "search";
-      searchInput.className = "agy-bg-input";
-      searchInput.placeholder = `Search ${engine.OPTIONS.length} shaders...`;
-      searchInput.value = bgSearchQuery;
+    const searchInput = document.createElement("input");
+    searchInput.type = "search";
+    searchInput.className = "agy-bg-input";
+    searchInput.placeholder = `Search ${engine.OPTIONS.length} shaders...`;
+    searchInput.value = bgSearchQuery;
 
-      urlRow.appendChild(urlInput);
-      urlRow.appendChild(searchInput);
-      panel.appendChild(urlRow);
-    }
+    urlRow.appendChild(urlInput);
+    urlRow.appendChild(searchInput);
+    panel.appendChild(urlRow);
 
     const grid = document.createElement("div");
-    grid.className = bgExpanded ? "agy-bg-grid agy-bg-grid-compact" : "agy-bg-strip";
+    grid.className = "agy-bg-grid agy-bg-grid-compact";
     function populateBgGrid(query) {
       grid.innerHTML = "";
       const q = String(query || "").trim().toLowerCase();
@@ -2724,10 +2692,8 @@ html.agy-custom-theme-active .agy-btn-primary {
         populateBgGrid(bgSearchQuery);
       });
     }
-    populateBgGrid(bgExpanded ? bgSearchQuery : "");
+    populateBgGrid(bgSearchQuery);
     panel.appendChild(grid);
-
-    if (!bgExpanded) return;
 
     // 3. Collapsible "More options" so the main Appearance view stays compact
     const more = document.createElement("details");
@@ -2885,6 +2851,18 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
       cur = parent;
       headerBlock = cur;
+    }
+    const nextDirect = headerBlock.nextElementSibling;
+    if (
+      nextDirect instanceof HTMLElement &&
+      nextDirect.id !== APPEARANCE_PANEL_ID &&
+      nextDirect.id !== MODELS_BROWSER_PANEL_ID &&
+      !nextDirect.querySelector("button, input, select, [role='switch'], [role='radiogroup']") &&
+      (typeof nextDirect.getBoundingClientRect === "function" ? nextDirect.getBoundingClientRect().height : 0) <= 56 &&
+      (nextDirect.textContent || "").trim().length > 0 &&
+      (nextDirect.textContent || "").trim().length < 180
+    ) {
+      headerBlock = nextDirect;
     }
     return headerBlock;
   }

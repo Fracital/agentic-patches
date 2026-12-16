@@ -1,0 +1,954 @@
+#!/usr/bin/env node
+/**
+ * Real headless Brave E2E visual verification for Antigravity 2.0 patches
+ * (live.css, backgrounds.js, live.js) with SwiftShader WebGL.
+ *
+ * Uses ~/.cache/agy-e2e-visual (never /tmp) for browser profile and temp state.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import http from "node:http";
+import zlib from "node:zlib";
+import { spawn } from "node:child_process";
+
+const PATCH_DIR = "/home/dev/src/agentic-patches/patches/antigravity";
+const CACHE_DIR = path.join(os.homedir(), ".cache", "agy-e2e-visual");
+const PROFILE_DIR = path.join(CACHE_DIR, "brave-profile");
+const SCREENSHOT_DIR = "/home/dev/.gemini/antigravity/brain/cc2d7e88-3b3b-467b-84ff-d5587c44944c";
+const DARK_SHOT_PATH = path.join(SCREENSHOT_DIR, "e2e-dark-shader.png");
+const LIGHT_SHOT_PATH = path.join(SCREENSHOT_DIR, "e2e-light-theme.png");
+const BRAVE_BIN = "/usr/local/bin/brave-browser";
+
+fs.mkdirSync(CACHE_DIR, { recursive: true });
+fs.rmSync(PROFILE_DIR, { recursive: true, force: true });
+fs.mkdirSync(PROFILE_DIR, { recursive: true });
+fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+
+// ---- Pure-JS PNG decoder for actual screenshot pixel verification ----
+function decodePng(buf) {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  if (!buf.subarray(0, 8).equals(sig)) throw new Error("Not a valid PNG");
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  const idatChunks = [];
+  while (offset < buf.length) {
+    const len = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString("ascii");
+    const data = buf.subarray(offset + 8, offset + 8 + len);
+    offset += 12 + len;
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+    } else if (type === "IDAT") {
+      idatChunks.push(data);
+    } else if (type === "IEND") {
+      break;
+    }
+  }
+  if (bitDepth !== 8 || (colorType !== 6 && colorType !== 2)) {
+    throw new Error(`Unsupported PNG format: bitDepth=${bitDepth}, colorType=${colorType}`);
+  }
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+  const pixels = Buffer.alloc(width * height * 4);
+
+  function paeth(a, b, c) {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    if (pa <= pb && pa <= pc) return a;
+    if (pb <= pc) return b;
+    return c;
+  }
+
+  let prevRow = Buffer.alloc(stride);
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (stride + 1);
+    const filter = raw[rowStart];
+    const curRow = Buffer.alloc(stride);
+    for (let i = 0; i < stride; i += 1) {
+      const x = raw[rowStart + 1 + i];
+      const a = i >= bpp ? curRow[i - bpp] : 0;
+      const b = prevRow[i];
+      const c = i >= bpp ? prevRow[i - bpp] : 0;
+      let val = x;
+      if (filter === 1) val = (x + a) & 0xff;
+      else if (filter === 2) val = (x + b) & 0xff;
+      else if (filter === 3) val = (x + ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) val = (x + paeth(a, b, c)) & 0xff;
+      curRow[i] = val;
+    }
+    for (let x = 0; x < width; x += 1) {
+      const si = x * bpp;
+      const di = (y * width + x) * 4;
+      pixels[di] = curRow[si];
+      pixels[di + 1] = curRow[si + 1];
+      pixels[di + 2] = curRow[si + 2];
+      pixels[di + 3] = bpp === 4 ? curRow[si + 3] : 255;
+    }
+    prevRow = curRow;
+  }
+  return { width, height, pixels };
+}
+
+function sampleRegionStats(png, x0, y0, x1, y1) {
+  const sx0 = Math.max(0, Math.min(png.width - 1, Math.floor(x0)));
+  const sy0 = Math.max(0, Math.min(png.height - 1, Math.floor(y0)));
+  const sx1 = Math.max(sx0 + 1, Math.min(png.width, Math.floor(x1)));
+  const sy1 = Math.max(sy0 + 1, Math.min(png.height, Math.floor(y1)));
+  let count = 0;
+  let nonBlack = 0;
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let maxLum = 0;
+  const samples = [];
+  const stepX = Math.max(1, Math.floor((sx1 - sx0) / 16));
+  const stepY = Math.max(1, Math.floor((sy1 - sy0) / 16));
+  for (let y = sy0; y < sy1; y += stepY) {
+    for (let x = sx0; x < sx1; x += stepX) {
+      const idx = (y * png.width + x) * 4;
+      const r = png.pixels[idx];
+      const g = png.pixels[idx + 1];
+      const b = png.pixels[idx + 2];
+      const a = png.pixels[idx + 3];
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      if (lum > maxLum) maxLum = lum;
+      if (r > 18 || g > 18 || b > 18) nonBlack += 1;
+      sumR += r;
+      sumG += g;
+      sumB += b;
+      count += 1;
+      if (samples.length < 6) samples.push([r, g, b, a]);
+    }
+  }
+  return {
+    count,
+    nonBlack,
+    nonBlackPct: count ? Math.round((nonBlack / count) * 1000) / 10 : 0,
+    avgRgb: count ? [Math.round(sumR / count), Math.round(sumG / count), Math.round(sumB / count)] : [0, 0, 0],
+    maxLum: Math.round(maxLum * 10) / 10,
+    samples,
+  };
+}
+
+function diffRegions(pngA, pngB, x0, y0, x1, y1) {
+  const sx0 = Math.max(0, Math.floor(x0));
+  const sy0 = Math.max(0, Math.floor(y0));
+  const sx1 = Math.min(pngA.width, pngB.width, Math.floor(x1));
+  const sy1 = Math.min(pngA.height, pngB.height, Math.floor(y1));
+  let total = 0;
+  let changed = 0;
+  let sumDelta = 0;
+  for (let y = sy0; y < sy1; y += 4) {
+    for (let x = sx0; x < sx1; x += 4) {
+      const i = (y * pngA.width + x) * 4;
+      const d =
+        Math.abs(pngA.pixels[i] - pngB.pixels[i]) +
+        Math.abs(pngA.pixels[i + 1] - pngB.pixels[i + 1]) +
+        Math.abs(pngA.pixels[i + 2] - pngB.pixels[i + 2]);
+      total += 1;
+      sumDelta += d;
+      if (d >= 3) changed += 1;
+    }
+  }
+  return {
+    total,
+    changed,
+    changedPct: total ? Math.round((changed / total) * 1000) / 10 : 0,
+    avgDelta: total ? Math.round((sumDelta / total) * 100) / 100 : 0,
+  };
+}
+
+// ---- WCAG 2.1 contrast calculation ----
+function parseCssColor(str) {
+  const s = String(str || "");
+  const rgb = s.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+  if (rgb) {
+    return {
+      r: Number(rgb[1]),
+      g: Number(rgb[2]),
+      b: Number(rgb[3]),
+      a: rgb[4] === undefined ? 1 : Number(rgb[4]),
+    };
+  }
+  const srgb = s.match(/color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)/i);
+  if (srgb) {
+    return {
+      r: Math.round(Number(srgb[1]) * 255),
+      g: Math.round(Number(srgb[2]) * 255),
+      b: Math.round(Number(srgb[3]) * 255),
+      a: srgb[4] === undefined ? 1 : Number(srgb[4]),
+    };
+  }
+  return null;
+}
+
+function relLuminance({ r, g, b }) {
+  const toLin = (c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+}
+
+function wcagContrast(fg, bg) {
+  const l1 = relLuminance(fg);
+  const l2 = relLuminance(bg);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+}
+
+// ---- Realistic Antigravity 2.0 HTML Harness ----
+const HARNESS_HTML = `<!DOCTYPE html>
+<html lang="en" style="--bg-primary:#070708; --bg-secondary:#14151a; --text-primary:#f1f3f5;">
+<head>
+  <meta charset="utf-8" />
+  <title>Antigravity 2.0 E2E Visual Harness</title>
+  <style>
+    :root {
+      --background: var(--bg-primary, #070708);
+      --foreground: var(--text-primary, #f1f3f5);
+      --card: var(--bg-secondary, #14151a);
+      --popover: var(--bg-secondary, #14151a);
+      --border: rgba(255, 255, 255, 0.12);
+      --muted-foreground: #9aa0a6;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+    }
+    #root {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+    }
+    .app-shell {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--bg-primary);
+    }
+    .titlebar {
+      height: 40px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      background: var(--bg-secondary);
+      border-bottom: 1px solid var(--border);
+      color: var(--text-primary);
+      font-size: 13px;
+      font-weight: 600;
+      z-index: 2;
+    }
+    .workspace {
+      flex: 1;
+      display: flex;
+      position: relative;
+      min-height: 0;
+      background: var(--bg-primary);
+    }
+    .workspace-left {
+      width: 220px;
+      padding: 14px;
+      border-right: 1px solid var(--border);
+      background: var(--bg-primary);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .workspace-main {
+      flex: 1;
+      padding: 20px;
+      background: var(--bg-primary);
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      gap: 12px;
+    }
+    .chatbar {
+      height: 62px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 16px;
+      background: var(--bg-secondary);
+      border-top: 1px solid var(--border);
+      z-index: 2;
+    }
+    .chatbar-input {
+      flex: 1;
+      height: 38px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-tertiary, #1d1f26);
+      color: var(--text-primary);
+      padding: 0 12px;
+      font-size: 13px;
+    }
+    .chatbar-send {
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: #2b2d38;
+      color: var(--text-primary);
+      font-size: 13px;
+      cursor: pointer;
+    }
+
+    /* Floating Settings Dialog leaving generous visible workspace margins for shader sampling */
+    .settings-overlay {
+      position: fixed;
+      inset: 52px 0 74px 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 20;
+    }
+    [role="dialog"] {
+      pointer-events: auto;
+      width: 900px;
+      height: 760px;
+      max-width: calc(100vw - 380px);
+      max-height: calc(100vh - 140px);
+      display: flex;
+      flex-direction: row;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background-color: var(--bg-secondary);
+      color: var(--text-primary);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+      overflow: hidden;
+    }
+    .settings-sidebar {
+      width: 228px;
+      flex-shrink: 0;
+      padding: 16px 12px;
+      border-right: 1px solid var(--border);
+      background: var(--bg-secondary);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .settings-search-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      width: 100%;
+    }
+    .settings-search-icon {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 15px;
+      height: 15px;
+      color: var(--muted-foreground);
+      pointer-events: none;
+    }
+    .settings-search-input {
+      width: 100%;
+      height: 34px;
+      padding: 0 10px 0 32px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-tertiary, #1c1e26);
+      color: var(--text-primary);
+      font-size: 13px;
+      line-height: 34px;
+    }
+    .settings-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .settings-nav button {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 13px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .settings-nav button[aria-selected="true"] {
+      background: rgba(255, 255, 255, 0.1);
+      font-weight: 600;
+    }
+    .settings-col {
+      flex: 1;
+      min-width: 0;
+      overflow-y: auto;
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: var(--bg-primary);
+    }
+    .settings-heading {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+    .settings-sub {
+      margin: -4px 0 6px;
+      font-size: 13px;
+      color: var(--muted-foreground);
+    }
+    .native-card {
+      padding: 14px 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 82px;
+    }
+    .native-card-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-primary);
+      margin-bottom: 4px;
+    }
+    .native-card-desc {
+      font-size: 12px;
+      color: var(--muted-foreground);
+    }
+    .native-switch {
+      width: 40px;
+      height: 22px;
+      border-radius: 999px;
+      background: #4f46e5;
+      border: none;
+      cursor: pointer;
+    }
+  </style>
+  <link rel="stylesheet" href="/live.css" />
+</head>
+<body>
+  <div id="root">
+    <div class="app-shell">
+      <header class="titlebar">
+        <span>Antigravity 2.0 — Session: E2E Visual Check</span>
+        <span>Connected</span>
+      </header>
+      <div class="workspace">
+        <aside class="workspace-left">
+          <div style="font-size:12px; opacity:0.75;">Active Workspace</div>
+          <div style="font-size:13px; font-weight:600;">agentic-patches</div>
+        </aside>
+        <main class="workspace-main">
+          <div style="font-size:13px; opacity:0.7;">Workspace backdrop area (shader visibility zone)</div>
+        </main>
+      </div>
+      <footer class="chatbar">
+        <input class="chatbar-input" type="text" placeholder="Ask Antigravity anything..." />
+        <button class="chatbar-send" type="button">Send</button>
+      </footer>
+    </div>
+
+    <div class="settings-overlay">
+      <div role="dialog" aria-label="Settings">
+        <div class="settings-sidebar">
+          <div class="settings-search-wrap">
+            <svg class="settings-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input id="settings-search-input" class="settings-search-input" type="text" placeholder="Search settings" />
+          </div>
+          <nav class="settings-nav" aria-label="Settings navigation">
+            <button type="button" data-tab="general">General</button>
+            <button type="button" data-tab="appearance" aria-selected="true" class="is-active">Appearance</button>
+            <button type="button" data-tab="models">Models</button>
+            <button type="button" data-tab="environment">Environment</button>
+            <button type="button" data-tab="browser">Browser</button>
+          </nav>
+        </div>
+        <div class="settings-col">
+          <h2 class="settings-heading">Appearance</h2>
+          <p class="settings-sub">Customize Antigravity appearance, colors, and editor density.</p>
+          <div class="native-card" id="native-card-1">
+            <div>
+              <div class="native-card-title">Compact Sidebar</div>
+              <div class="native-card-desc">Reduce spacing in the navigation rail for dense workspaces.</div>
+            </div>
+            <button type="button" role="switch" aria-checked="true" class="native-switch"></button>
+          </div>
+          <div class="native-card" id="native-card-2">
+            <div>
+              <div class="native-card-title">Reduced Motion</div>
+              <div class="native-card-desc">Minimize interface transitions across panels and dialogs.</div>
+            </div>
+            <button type="button" role="switch" aria-checked="false" class="native-switch"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/backgrounds.js"></script>
+  <script src="/live.js"></script>
+</body>
+</html>
+`;
+
+// ---- Local HTTP server ----
+function startServer() {
+  const liveCss = fs.readFileSync(path.join(PATCH_DIR, "live.css"), "utf8");
+  const backgroundsJs = fs.readFileSync(path.join(PATCH_DIR, "backgrounds.js"), "utf8");
+  const liveJs = fs.readFileSync(path.join(PATCH_DIR, "live.js"), "utf8");
+
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      if (req.url === "/live.css") {
+        res.writeHead(200, { "Content-Type": "text/css; charset=utf-8" });
+        res.end(liveCss);
+      } else if (req.url === "/backgrounds.js") {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(backgroundsJs);
+      } else if (req.url === "/live.js") {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(liveJs);
+      } else {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(HARNESS_HTML);
+      }
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolve({ server, url: `http://127.0.0.1:${port}/` });
+    });
+  });
+}
+
+// ---- Minimal CDP client using Node 24 built-in WebSocket ----
+class CDPClient {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.ws = null;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.events = [];
+  }
+  async connect() {
+    this.ws = new WebSocket(this.wsUrl);
+    await new Promise((resolve, reject) => {
+      this.ws.addEventListener("open", resolve, { once: true });
+      this.ws.addEventListener("error", reject, { once: true });
+    });
+    this.ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      } else if (msg.method) {
+        this.events.push(msg);
+      }
+    });
+  }
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  async eval(expression) {
+    const res = await this.send("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(`Page eval exception: ${res.exceptionDetails.text || JSON.stringify(res.exceptionDetails)}`);
+    }
+    return res.result?.value;
+  }
+  async screenshotBuffer() {
+    const res = await this.send("Page.captureScreenshot", { format: "png" });
+    return Buffer.from(res.data, "base64");
+  }
+  close() {
+    try {
+      this.ws?.close();
+    } catch {}
+  }
+}
+
+async function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitForDevToolsPort(profileDir, timeoutMs = 15000) {
+  const portFile = path.join(profileDir, "DevToolsActivePort");
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (fs.existsSync(portFile)) {
+      const lines = fs.readFileSync(portFile, "utf8").trim().split(/\r?\n/);
+      const port = Number(lines[0]);
+      if (port > 0) return port;
+    }
+    await sleep(100);
+  }
+  throw new Error("Timed out waiting for DevToolsActivePort");
+}
+
+async function main() {
+  const { server, url } = await startServer();
+  const braveArgs = [
+    "--headless=new",
+    "--no-sandbox",
+    "--disable-gpu-sandbox",
+    "--use-gl=angle",
+    "--use-angle=swiftshader-webgl",
+    "--enable-webgl",
+    "--enable-unsafe-swiftshader",
+    "--ignore-gpu-blocklist",
+    "--disable-dev-shm-usage",
+    "--window-size=1440,960",
+    "--remote-debugging-port=0",
+    `--user-data-dir=${PROFILE_DIR}`,
+    "about:blank",
+  ];
+
+  const brave = spawn(BRAVE_BIN, braveArgs, { stdio: ["ignore", "pipe", "pipe"] });
+  let stderrTail = "";
+  brave.stderr.on("data", (chunk) => {
+    stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4000);
+  });
+
+  const report = {
+    url,
+    consoleErrors: [],
+    pageExceptions: [],
+    checks: {},
+    screenshots: {},
+  };
+
+  let cdp = null;
+  try {
+    const port = await waitForDevToolsPort(PROFILE_DIR);
+    const listRes = await fetch(`http://127.0.0.1:${port}/json/list`);
+    const targets = await listRes.json();
+    const pageTarget = targets.find((t) => t.type === "page") || targets[0];
+    if (!pageTarget?.webSocketDebuggerUrl) {
+      throw new Error(`No page target found: ${JSON.stringify(targets)}`);
+    }
+
+    cdp = new CDPClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.connect();
+    await cdp.send("Page.enable");
+    await cdp.send("Runtime.enable");
+    await cdp.send("Log.enable");
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1440,
+      height: 960,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+
+    await cdp.send("Page.navigate", { url });
+    await sleep(1200);
+
+    // Collect console errors / exceptions
+    for (const ev of cdp.events) {
+      if (ev.method === "Runtime.exceptionThrown") {
+        report.pageExceptions.push(ev.params?.exceptionDetails?.text || JSON.stringify(ev.params));
+      } else if (ev.method === "Runtime.consoleAPICalled" && ev.params?.type === "error") {
+        report.consoleErrors.push((ev.params.args || []).map((a) => a.value ?? a.description).join(" "));
+      }
+    }
+
+    // ---- CHECK 1: Appearance panel mounting & layout ----
+    const check1 = await cdp.eval(`(() => {
+      const panel = document.getElementById("agy-appearance-panel");
+      const col = document.querySelector(".settings-col");
+      const cards = panel ? Array.from(panel.querySelectorAll(".agy-bg-card")) : [];
+      const buttons = panel ? Array.from(panel.querySelectorAll("button")).map((b) => (b.textContent || "").trim()) : [];
+      const hasBrowse65 = buttons.some((t) => /browse\\s*65/i.test(t));
+      const inputs = panel ? Array.from(panel.querySelectorAll("input.agy-bg-input")).map((el) => {
+        const r = el.getBoundingClientRect();
+        return { placeholder: el.placeholder, type: el.type, width: Math.round(r.width), height: Math.round(r.height), visible: r.width > 40 && r.height > 16 };
+      }) : [];
+      const prevEl = panel?.previousElementSibling;
+      const nextEl = panel?.nextElementSibling;
+      const webglOk = (() => {
+        const c = document.createElement("canvas");
+        const gl = c.getContext("webgl2") || c.getContext("webgl");
+        return gl ? { ok: true, renderer: gl.getParameter(gl.RENDERER), version: gl.getParameter(gl.VERSION) } : { ok: false };
+      })();
+      return {
+        mounted: Boolean(panel),
+        insideSettingsCol: Boolean(panel && col && col.contains(panel)),
+        prependedAttr: panel ? panel.getAttribute("data-agy-prepended") : null,
+        prevSiblingTag: prevEl?.tagName || null,
+        prevSiblingText: (prevEl?.textContent || "").trim().slice(0, 60),
+        nextSiblingId: nextEl?.id || null,
+        bgCardCount: cards.length,
+        hasBrowse65,
+        inputs,
+        hasBgEngine: Boolean(window.__agyBgEngine),
+        hasAccountBridge: Boolean(window.agyAccountBridge),
+        documentHidden: document.hidden,
+        webglOk,
+      };
+    })()`);
+    report.checks.check1_mount = check1;
+
+    // ---- CHECK 5 (initial dark mode): Search settings icon alignment ----
+    const searchAlignDark = await cdp.eval(`(() => {
+      const inp = document.getElementById("settings-search-input");
+      const icon = document.querySelector(".settings-search-icon");
+      const ir = inp.getBoundingClientRect();
+      const sr = icon.getBoundingClientRect();
+      const inputCenterY = ir.top + ir.height / 2;
+      const iconCenterY = sr.top + sr.height / 2;
+      const deltaY = Math.round(Math.abs(iconCenterY - inputCenterY) * 100) / 100;
+      return { inputRect: { top: ir.top, height: ir.height }, iconRect: { top: sr.top, height: sr.height }, deltaY, pass: deltaY <= 2 };
+    })()`);
+
+    // ---- CHECK 2: Gradient Blinds & Aurora shader activation + real pixel sampling ----
+    const clickGradientBlinds = await cdp.eval(`(() => {
+      const card = document.querySelector('.agy-bg-card[data-bg-id="gradient-blinds"]');
+      if (!card) return { found: false };
+      card.click();
+      return { found: true, selected: card.classList.contains("is-selected") };
+    })()`);
+    await sleep(700);
+
+    const gbState = await cdp.eval(`(() => {
+      const host = document.getElementById("agy-fx-bg-host");
+      const canvas = host?.querySelector("canvas");
+      const dialog = document.querySelector('[role="dialog"]');
+      const titlebar = document.querySelector(".titlebar");
+      const chatbar = document.querySelector(".chatbar");
+      const workspace = document.querySelector(".workspace");
+      const dr = dialog.getBoundingClientRect();
+      return {
+        htmlClasses: Array.from(document.documentElement.classList),
+        hostPresent: Boolean(host),
+        canvasRect: canvas ? { w: canvas.width, h: canvas.height, cssW: canvas.getBoundingClientRect().width, cssH: canvas.getBoundingClientRect().height } : null,
+        workspaceBg: getComputedStyle(workspace).backgroundColor,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+        dialogBg: getComputedStyle(dialog).backgroundColor,
+        titlebarBg: getComputedStyle(titlebar).backgroundColor,
+        chatbarBg: getComputedStyle(chatbar).backgroundColor,
+        dialogRect: { left: Math.round(dr.left), top: Math.round(dr.top), right: Math.round(dr.right), bottom: Math.round(dr.bottom) },
+      };
+    })()`);
+
+    const gbPngBuf = await cdp.screenshotBuffer();
+    const gbPng = decodePng(gbPngBuf);
+    // Sample left workspace margin outside Settings dialog: x in [10, dialogLeft - 15], y in [80, 860]
+    const sampleX1 = Math.max(40, gbState.dialogRect.left - 15);
+    const gbWorkspacePixels = sampleRegionStats(gbPng, 10, 80, sampleX1, 860);
+    // Also sample right workspace margin outside Settings dialog
+    const gbRightPixels = sampleRegionStats(gbPng, gbState.dialogRect.right + 15, 80, 1430, 860);
+
+    // Now click Aurora
+    const clickAurora = await cdp.eval(`(() => {
+      const card = document.querySelector('.agy-bg-card[data-bg-id="aurora"]');
+      if (!card) return { found: false };
+      card.click();
+      return { found: true, selected: card.classList.contains("is-selected") };
+    })()`);
+    await sleep(700);
+
+    const auroraShot1Buf = await cdp.screenshotBuffer();
+    await sleep(1200);
+    const auroraShot2Buf = await cdp.screenshotBuffer();
+    fs.writeFileSync(DARK_SHOT_PATH, auroraShot2Buf);
+    report.screenshots.darkShader = DARK_SHOT_PATH;
+
+    const auroraPng1 = decodePng(auroraShot1Buf);
+    const auroraPng2 = decodePng(auroraShot2Buf);
+    const auroraWorkspacePixels = sampleRegionStats(auroraPng2, 10, 80, sampleX1, 860);
+    const auroraRightPixels = sampleRegionStats(auroraPng2, gbState.dialogRect.right + 15, 80, 1430, 860);
+    const auroraAnimationDiff = diffRegions(auroraPng1, auroraPng2, gbState.dialogRect.right + 15, 80, 1430, 860);
+    const gbVsAuroraDiff = diffRegions(gbPng, auroraPng2, 10, 80, sampleX1, 860);
+
+    const dialogColor = parseCssColor(gbState.dialogBg);
+    const workspaceColor = parseCssColor(gbState.workspaceBg);
+
+    report.checks.check2_shaders = {
+      clickGradientBlinds,
+      clickAurora,
+      gbState,
+      dialogOpaqueAlpha: dialogColor?.a ?? null,
+      workspaceAlpha: workspaceColor?.a ?? null,
+      gbWorkspacePixels,
+      gbRightPixels,
+      auroraWorkspacePixels,
+      auroraRightPixels,
+      auroraAnimationDiff,
+      gbVsAuroraDiff,
+    };
+
+    // ---- CHECK 3: Nord Light theme + WCAG contrast >= 4.5:1 ----
+    const clickNordLight = await cdp.eval(`(() => {
+      const btn = Array.from(document.querySelectorAll(".agy-theme-card")).find((b) => b.title === "Nord Light" || (b.textContent || "").trim() === "Nord Light");
+      if (!btn) return { found: false };
+      btn.click();
+      return { found: true };
+    })()`);
+    await sleep(400);
+
+    const lightState = await cdp.eval(`(() => {
+      const dialog = document.querySelector('[role="dialog"]');
+      const heading = document.querySelector(".settings-heading");
+      const card = document.getElementById("native-card-1");
+      const cardTitle = card?.querySelector(".native-card-title");
+      const cardDesc = card?.querySelector(".native-card-desc");
+      const panel = document.getElementById("agy-appearance-panel");
+      const panelTitle = panel?.querySelector(".agy-bg-title");
+      const inp = document.getElementById("settings-search-input");
+      const icon = document.querySelector(".settings-search-icon");
+      const ir = inp.getBoundingClientRect();
+      const sr = icon.getBoundingClientRect();
+      return {
+        htmlClasses: Array.from(document.documentElement.classList),
+        themeStyleExists: Boolean(document.getElementById("agy-theme-style")),
+        dialogBg: getComputedStyle(dialog).backgroundColor,
+        headingColor: getComputedStyle(heading).color,
+        cardBg: getComputedStyle(card).backgroundColor,
+        cardTitleColor: getComputedStyle(cardTitle).color,
+        cardDescColor: getComputedStyle(cardDesc).color,
+        panelBg: getComputedStyle(panel).backgroundColor,
+        panelTitleColor: getComputedStyle(panelTitle).color,
+        searchAlignLight: {
+          deltaY: Math.round(Math.abs((sr.top + sr.height / 2) - (ir.top + ir.height / 2)) * 100) / 100,
+        },
+      };
+    })()`);
+
+    const lightShotBuf = await cdp.screenshotBuffer();
+    fs.writeFileSync(LIGHT_SHOT_PATH, lightShotBuf);
+    report.screenshots.lightTheme = LIGHT_SHOT_PATH;
+
+    const cardBgC = parseCssColor(lightState.cardBg);
+    const cardTitleC = parseCssColor(lightState.cardTitleColor);
+    const dialogBgC = parseCssColor(lightState.dialogBg);
+    const headingC = parseCssColor(lightState.headingColor);
+    const panelTitleC = parseCssColor(lightState.panelTitleColor);
+    const cardContrast = cardBgC && cardTitleC ? wcagContrast(cardTitleC, cardBgC) : null;
+    const headingContrast = dialogBgC && headingC ? wcagContrast(headingC, dialogBgC) : null;
+    const panelTitleContrast = dialogBgC && panelTitleC ? wcagContrast(panelTitleC, dialogBgC) : null;
+
+    report.checks.check3_nordLight = {
+      clickNordLight,
+      lightState,
+      contrast: {
+        nativeCardTitleOnCard: cardContrast,
+        headingOnDialog: headingContrast,
+        panelTitleOnDialog: panelTitleContrast,
+        passAllGte45:
+          cardContrast !== null &&
+          cardContrast >= 4.5 &&
+          headingContrast !== null &&
+          headingContrast >= 4.5 &&
+          panelTitleContrast !== null &&
+          panelTitleContrast >= 4.5,
+      },
+    };
+
+    // ---- CHECK 4: Default theme removes #agy-theme-style cleanly ----
+    const clickDefault = await cdp.eval(`(() => {
+      const btn = Array.from(document.querySelectorAll(".agy-theme-card")).find((b) => b.title === "Default" || (b.textContent || "").trim() === "Default");
+      if (!btn) return { found: false };
+      btn.click();
+      return { found: true };
+    })()`);
+    await sleep(300);
+
+    const defaultState = await cdp.eval(`(() => {
+      const html = document.documentElement;
+      return {
+        themeStylePresent: Boolean(document.getElementById("agy-theme-style")),
+        legacyThemeStylePresent: Boolean(document.getElementById("agy-custom-theme-style")),
+        hasCustomThemeClass: html.classList.contains("agy-custom-theme"),
+        hasCustomThemeLightClass: html.classList.contains("agy-custom-theme-light"),
+        htmlStyleAttr: html.getAttribute("style"),
+        storedTheme: localStorage.getItem("agy.customTheme.v1"),
+      };
+    })()`);
+    report.checks.check4_defaultReset = {
+      clickDefault,
+      defaultState,
+      pass:
+        !defaultState.themeStylePresent &&
+        !defaultState.legacyThemeStylePresent &&
+        !defaultState.hasCustomThemeClass &&
+        !defaultState.hasCustomThemeLightClass,
+    };
+
+    // ---- CHECK 5: Search settings icon alignment summary ----
+    report.checks.check5_searchIconAlign = {
+      darkMode: searchAlignDark,
+      lightMode: {
+        deltaY: lightState.searchAlignLight.deltaY,
+        pass: lightState.searchAlignLight.deltaY <= 2,
+      },
+    };
+
+    // Collect any late console errors / exceptions
+    for (const ev of cdp.events) {
+      if (ev.method === "Runtime.exceptionThrown") {
+        const msg = ev.params?.exceptionDetails?.text || JSON.stringify(ev.params);
+        if (!report.pageExceptions.includes(msg)) report.pageExceptions.push(msg);
+      } else if (ev.method === "Runtime.consoleAPICalled" && ev.params?.type === "error") {
+        const msg = (ev.params.args || []).map((a) => a.value ?? a.description).join(" ");
+        if (!report.consoleErrors.includes(msg)) report.consoleErrors.push(msg);
+      }
+    }
+
+    console.log(JSON.stringify(report, null, 2));
+  } finally {
+    cdp?.close();
+    brave.kill("SIGKILL");
+    server.closeAllConnections?.();
+    server.close();
+  }
+  process.exit(0);
+}
+
+main().catch((err) => {
+  console.error("E2E visual check failed:", err);
+  process.exit(1);
+});
