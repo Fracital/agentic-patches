@@ -1311,7 +1311,139 @@
 
   const SETTINGS_BG_TAB_ID = "agy-settings-backgrounds-tab";
   const BG_VIEW_ID = "agy-settings-backgrounds-view";
+  const THEME_STORAGE_KEY = "agy.customTheme.v1";
+  const THEME_STYLE_ID = "agy-custom-theme-style";
   let bgTabActive = false;
+  let bgSearchQuery = "";
+
+  const AGY_THEME_PRESETS = [
+    { name: "default", label: "Antigravity Default", description: "Native IDE colors.", background: "#141418", accent: "#a855f7", fg: "#f2f2f2", native: true },
+    { name: "dark", label: "Dark", description: "Black and white.", background: "#000000", accent: "#ffffff", fg: "#f2f2f2" },
+    { name: "light", label: "Light", description: "Paper white, ink black.", background: "#f5f5f4", accent: "#111111", fg: "#111111" },
+    { name: "blue", label: "Blue", description: "Deep navy, electric accent.", background: "#070b16", accent: "#5b8cff", fg: "#f2f2f2" },
+    { name: "amoled-blue", label: "AMOLED Blue", description: "True black, blue accent.", background: "#000000", accent: "#3b82f6", fg: "#f2f2f2" },
+    { name: "slate", label: "Slate", description: "Cool grey, steel accent.", background: "#0f172a", accent: "#94a3b8", fg: "#e2e8f0" },
+    { name: "midnight", label: "Midnight", description: "Ink blue, soft white.", background: "#0a0f1e", accent: "#c7d2fe", fg: "#e6e9f5" },
+    { name: "ocean", label: "Ocean", description: "Deep sea, cyan accent.", background: "#06141d", accent: "#4cc9f0", fg: "#e3f4fb" },
+    { name: "nord", label: "Nord", description: "Arctic blues.", background: "#2e3440", accent: "#88c0d0", fg: "#eceff4" },
+    { name: "tokyo", label: "Tokyo Night", description: "Night city blues.", background: "#1a1b26", accent: "#7aa2f7", fg: "#c0caf5" },
+    { name: "onedark", label: "One Dark", description: "Atom classic.", background: "#282c34", accent: "#61afef", fg: "#abb2bf" },
+    { name: "palenight", label: "Palenight", description: "Material purple.", background: "#292d3e", accent: "#c792ea", fg: "#a6accd" },
+    { name: "dracula", label: "Dracula", description: "Purple on charcoal.", background: "#282a36", accent: "#bd93f9", fg: "#f8f8f2" },
+    { name: "mocha", label: "Mocha", description: "Catppuccin mocha.", background: "#1e1e2e", accent: "#cba6f7", fg: "#cdd6f4" },
+    { name: "kanagawa", label: "Kanagawa", description: "Wave ink, wisteria.", background: "#1f1f28", accent: "#957fb8", fg: "#dcd7ba" },
+    { name: "everforest", label: "Everforest", description: "Soft woodland greens.", background: "#2d353b", accent: "#a7c080", fg: "#d3c6aa" },
+    { name: "gruvbox", label: "Gruvbox", description: "Warm retro.", background: "#282828", accent: "#fabd2f", fg: "#ebdbb2" },
+    { name: "ayu", label: "Ayu Mirage", description: "Dusk with amber.", background: "#1f2430", accent: "#ffcc66", fg: "#cccac2" },
+    { name: "rosepine", label: "Rose Pine", description: "Soft rose on pine.", background: "#191724", accent: "#ebbcba", fg: "#e0def4" },
+    { name: "solarized", label: "Solarized", description: "Classic dark teal.", background: "#002b36", accent: "#2aa198", fg: "#93a1a1" },
+    { name: "monokai", label: "Monokai", description: "Green on olive.", background: "#272822", accent: "#a6e22e", fg: "#f8f8f2" },
+    { name: "forest", label: "Forest", description: "Deep green, moss accent.", background: "#0b1410", accent: "#7bd389", fg: "#e3efe6" },
+    { name: "terminal", label: "Terminal", description: "Phosphor green on black.", background: "#000000", accent: "#33ff33", fg: "#c8ffc8" },
+    { name: "ember", label: "Ember", description: "Near-black, orange accent.", background: "#120c0a", accent: "#ff7a45", fg: "#f3ece8" },
+    { name: "crimson", label: "Crimson", description: "Dark wine, red accent.", background: "#120508", accent: "#e63946", fg: "#f7e8ea" },
+    { name: "cyberpunk", label: "Cyberpunk", description: "Neon pink on void.", background: "#0b0b14", accent: "#ff2a6d", fg: "#e8e8ff" },
+    { name: "synthwave", label: "Synthwave", description: "Retro violet, hot pink.", background: "#241b3a", accent: "#ff7edb", fg: "#f4ecff" },
+    { name: "coffee", label: "Coffee", description: "Espresso brown, caramel.", background: "#1b1512", accent: "#d4a373", fg: "#f1e9e2" },
+    { name: "sepia", label: "Sepia", description: "Warm paper.", background: "#f3ead8", accent: "#8a5a2b", fg: "#2b2118" },
+    { name: "lavender", label: "Lavender", description: "Light lilac, violet accent.", background: "#f3f0fa", accent: "#6b4fbb", fg: "#221a33" },
+    { name: "mint", label: "Mint", description: "Light mint, green accent.", background: "#eef7f2", accent: "#1f8a5b", fg: "#10261b" },
+    { name: "peach", label: "Peach", description: "Light cream, coral accent.", background: "#fff4ec", accent: "#d9532b", fg: "#33201a" },
+    { name: "nordlight", label: "Nord Light", description: "Snow storm, frost blue.", background: "#eceff4", accent: "#5e81ac", fg: "#2e3440" },
+    { name: "christmas", label: "Christmas", description: "Pine green, berry red.", background: "#0c1f17", accent: "#e23a3a", fg: "#fbf3e4" },
+    { name: "custom", label: "Custom", description: "Pick your own colors.", background: "#0b0b10", accent: "#a855f7", fg: "#f2f2f2" },
+  ];
+
+  function isLightHex(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+    if (!m) return false;
+    const v = parseInt(m[1], 16);
+    const r = ((v >> 16) & 255) / 255;
+    const g = ((v >> 8) & 255) / 255;
+    const b = (v & 255) / 255;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55;
+  }
+
+  function loadCustomTheme() {
+    try {
+      const raw = window.localStorage?.getItem(THEME_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && AGY_THEME_PRESETS.some((t) => t.name === parsed.name)) {
+          return {
+            name: parsed.name,
+            customBg: /^#[0-9a-f]{6}$/i.test(parsed.customBg || "") ? parsed.customBg : "#0b0b10",
+            customAccent: /^#[0-9a-f]{6}$/i.test(parsed.customAccent || "") ? parsed.customAccent : "#a855f7",
+          };
+        }
+      }
+    } catch {}
+    return { name: "default", customBg: "#0b0b10", customAccent: "#a855f7" };
+  }
+
+  function applyCustomTheme(themeCfg) {
+    const root = document.documentElement;
+    let styleEl = document.getElementById(THEME_STYLE_ID);
+    if (!themeCfg || themeCfg.name === "default") {
+      root.classList.remove("agy-custom-theme-active");
+      root.removeAttribute("data-agy-theme");
+      if (styleEl) styleEl.remove();
+      return;
+    }
+    const preset = AGY_THEME_PRESETS.find((t) => t.name === themeCfg.name) || AGY_THEME_PRESETS[0];
+    const bg = preset.name === "custom" ? themeCfg.customBg || preset.background : preset.background;
+    const accent = preset.name === "custom" ? themeCfg.customAccent || preset.accent : preset.accent;
+    const light = isLightHex(bg);
+    const fg = preset.name === "custom" ? (light ? "#111111" : "#f2f2f2") : preset.fg || (light ? "#111111" : "#f2f2f2");
+
+    root.classList.add("agy-custom-theme-active");
+    root.setAttribute("data-agy-theme", preset.name);
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = THEME_STYLE_ID;
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = `
+:root, html.agy-custom-theme-active {
+  --agy-theme-bg: ${bg};
+  --agy-theme-accent: ${accent};
+  --agy-theme-fg: ${fg};
+  --agy-theme-surface: color-mix(in srgb, ${bg} 92%, ${fg});
+  --agy-theme-raised: color-mix(in srgb, ${bg} 86%, ${fg});
+  --agy-theme-border: color-mix(in srgb, ${fg} 14%, transparent);
+  --agy-m3-accent: ${accent};
+  --agy-m3-text: ${fg};
+  --agy-m3-surface: color-mix(in srgb, ${bg} 94%, ${fg});
+  --agy-m3-surface-subtle: color-mix(in srgb, ${bg} 88%, ${fg});
+  --agy-m3-border: color-mix(in srgb, ${fg} 16%, transparent);
+  color-scheme: ${light ? "light" : "dark"};
+}
+html.agy-custom-theme-active:not(.agy-bg-active) body,
+html.agy-custom-theme-active:not(.agy-bg-active) #root {
+  background-color: ${bg} !important;
+  color: ${fg} !important;
+}
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass body,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass #root {
+  background-color: color-mix(in srgb, ${bg} 42%, transparent) !important;
+  color: ${fg} !important;
+}
+html.agy-custom-theme-active [data-agy-theme-accent],
+html.agy-custom-theme-active .agy-btn-primary {
+  background-color: ${accent} !important;
+  color: ${isLightHex(accent) ? "#111111" : "#ffffff"} !important;
+}
+`;
+  }
+
+  function saveAndApplyCustomTheme(next) {
+    try {
+      window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(next));
+    } catch {}
+    applyCustomTheme(next);
+  }
+
+  applyCustomTheme(loadCustomTheme());
 
   function hideBackgroundsView() {
     bgTabActive = false;
@@ -1333,16 +1465,123 @@
     const engine = window.__agyBackgrounds;
     if (!view || !engine) return;
     const cfg = engine.getConfig();
+    const themeCfg = loadCustomTheme();
     view.innerHTML = "";
 
+    // ---- Section 1: Visual Theme Selector (Abstract v2 swatch cards) ----
+    const themeHeader = document.createElement("div");
+    themeHeader.className = "agy-bg-header";
+    const themeTitle = document.createElement("div");
+    themeTitle.className = "agy-bg-title";
+    themeTitle.textContent = "Themes";
+    const themeSub = document.createElement("div");
+    themeSub.className = "agy-bg-sub";
+    themeSub.textContent = "Visual color themes from Abstract v2. Selecting a theme updates the IDE palette and shader accent.";
+    themeHeader.appendChild(themeTitle);
+    themeHeader.appendChild(themeSub);
+    view.appendChild(themeHeader);
+
+    const themeGrid = document.createElement("div");
+    themeGrid.className = "agy-theme-grid";
+    for (const preset of AGY_THEME_PRESETS) {
+      const isSelected = themeCfg.name === preset.name;
+      const swatchBg = preset.name === "custom" ? themeCfg.customBg : preset.background;
+      const swatchAccent = preset.name === "custom" ? themeCfg.customAccent : preset.accent;
+      const swatchFg = preset.name === "custom" ? (isLightHex(swatchBg) ? "#111111" : "#f2f2f2") : preset.fg;
+
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = `agy-theme-card${isSelected ? " is-selected" : ""}`;
+      card.style.setProperty("--swatch-bg", swatchBg);
+      card.style.setProperty("--swatch-accent", swatchAccent);
+      card.style.setProperty("--swatch-fg", swatchFg);
+
+      const preview = document.createElement("div");
+      preview.className = "agy-theme-preview";
+      preview.innerHTML =
+        '<div class="agy-theme-preview-rail"><span></span><span></span><span></span></div>' +
+        '<div class="agy-theme-preview-main"><div class="agy-theme-preview-bar"></div><div class="agy-theme-preview-line"></div><div class="agy-theme-preview-pill"></div></div>';
+
+      const meta = document.createElement("div");
+      meta.className = "agy-theme-meta";
+      const metaTop = document.createElement("div");
+      metaTop.className = "agy-theme-meta-top";
+      const nameEl = document.createElement("span");
+      nameEl.className = "agy-theme-name";
+      nameEl.textContent = preset.label;
+      const radio = document.createElement("span");
+      radio.className = "agy-theme-radio";
+      metaTop.appendChild(nameEl);
+      metaTop.appendChild(radio);
+      const descEl = document.createElement("div");
+      descEl.className = "agy-theme-desc";
+      descEl.textContent = preset.description;
+      meta.appendChild(metaTop);
+      meta.appendChild(descEl);
+
+      card.appendChild(preview);
+      card.appendChild(meta);
+      card.addEventListener("click", () => {
+        const next = { ...themeCfg, name: preset.name };
+        saveAndApplyCustomTheme(next);
+        if (!preset.native) {
+          engine.setConfig({ accent: swatchAccent });
+        }
+        renderBackgroundsViewContent();
+      });
+      themeGrid.appendChild(card);
+    }
+    view.appendChild(themeGrid);
+
+    if (themeCfg.name === "custom") {
+      const customThemeRow = document.createElement("div");
+      customThemeRow.className = "agy-bg-controls";
+      const row = document.createElement("div");
+      row.className = "agy-bg-row";
+      const lbl = document.createElement("span");
+      lbl.textContent = "Custom theme background & accent";
+      const pickers = document.createElement("div");
+      pickers.className = "agy-bg-inline";
+
+      const bgPick = document.createElement("input");
+      bgPick.type = "color";
+      bgPick.className = "agy-bg-color";
+      bgPick.value = themeCfg.customBg;
+      bgPick.title = "Background color";
+      bgPick.addEventListener("input", () => {
+        saveAndApplyCustomTheme({ ...loadCustomTheme(), name: "custom", customBg: bgPick.value });
+      });
+
+      const accPick = document.createElement("input");
+      accPick.type = "color";
+      accPick.className = "agy-bg-color";
+      accPick.value = themeCfg.customAccent;
+      accPick.title = "Accent color";
+      accPick.addEventListener("input", () => {
+        saveAndApplyCustomTheme({ ...loadCustomTheme(), name: "custom", customAccent: accPick.value });
+        engine.setConfig({ accent: accPick.value });
+      });
+
+      pickers.appendChild(document.createTextNode("BG"));
+      pickers.appendChild(bgPick);
+      pickers.appendChild(document.createTextNode("Accent"));
+      pickers.appendChild(accPick);
+      row.appendChild(lbl);
+      row.appendChild(pickers);
+      customThemeRow.appendChild(row);
+      view.appendChild(customThemeRow);
+    }
+
+    // ---- Section 2: Wallpapers & Backgrounds ----
     const header = document.createElement("div");
     header.className = "agy-bg-header";
+    header.style.marginTop = "8px";
     const title = document.createElement("div");
     title.className = "agy-bg-title";
-    title.textContent = "Backgrounds";
+    title.textContent = "Wallpapers & Backgrounds";
     const sub = document.createElement("div");
     sub.className = "agy-bg-sub";
-    sub.textContent = "Abstract v2 WebGL and canvas shaders. Automatically pauses when minimized or in tray.";
+    sub.textContent = "Upload any image, GIF, or video wallpaper, or pick from all 63 Abstract v2 shaders. Zero GPU/CPU render when minimized or in tray.";
     header.appendChild(title);
     header.appendChild(sub);
     view.appendChild(header);
@@ -1350,10 +1589,147 @@
     const controls = document.createElement("div");
     controls.className = "agy-bg-controls";
 
+    // Custom Wallpaper Upload & URL row (always visible so wallpapers are 1 click away!)
+    const wallRow = document.createElement("div");
+    wallRow.className = "agy-bg-wall-box";
+    const wallTop = document.createElement("div");
+    wallTop.className = "agy-bg-row";
+    const wallLbl = document.createElement("span");
+    wallLbl.textContent = "Custom Wallpaper (Image / GIF / Video)";
+    const wallBtns = document.createElement("div");
+    wallBtns.className = "agy-bg-inline";
+
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.accept = "image/*,video/*";
+    fileInput.style.display = "none";
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      const isVideo = String(file.type || "").startsWith("video/");
+      if (isVideo) {
+        const objUrl = URL.createObjectURL(file);
+        engine.setConfig({ id: "custom-wallpaper", customMediaUrl: objUrl, customMediaType: "video" });
+        renderBackgroundsViewContent();
+      } else {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === "string") {
+            engine.setConfig({ id: "custom-wallpaper", customMediaUrl: reader.result, customMediaType: "image" });
+            renderBackgroundsViewContent();
+          }
+        };
+        reader.readAsDataURL(file);
+      }
+    });
+
+    const uploadBtn = document.createElement("button");
+    uploadBtn.type = "button";
+    uploadBtn.className = "agy-bg-seg-btn is-active";
+    uploadBtn.textContent = "Upload file...";
+    uploadBtn.addEventListener("click", () => fileInput.click());
+
+    const clearWallBtn = document.createElement("button");
+    clearWallBtn.type = "button";
+    clearWallBtn.className = "agy-bg-seg-btn";
+    clearWallBtn.textContent = "Clear";
+    clearWallBtn.addEventListener("click", () => {
+      engine.setConfig({ id: "none", customMediaUrl: "", customMediaType: "image" });
+      renderBackgroundsViewContent();
+    });
+
+    wallBtns.appendChild(fileInput);
+    wallBtns.appendChild(uploadBtn);
+    if (cfg.customMediaUrl) wallBtns.appendChild(clearWallBtn);
+    wallTop.appendChild(wallLbl);
+    wallTop.appendChild(wallBtns);
+    wallRow.appendChild(wallTop);
+
+    const urlInput = document.createElement("input");
+    urlInput.type = "text";
+    urlInput.className = "agy-bg-input";
+    urlInput.placeholder = "Paste wallpaper URL (https://... .png/.jpg/.gif/.webp/.mp4/.webm)";
+    urlInput.value = cfg.customMediaUrl && !cfg.customMediaUrl.startsWith("data:") ? cfg.customMediaUrl : "";
+    urlInput.addEventListener("change", () => {
+      const val = urlInput.value.trim();
+      if (!val) return;
+      const isVid = /\.(mp4|webm|ogg|mov)(\?|$)/i.test(val);
+      engine.setConfig({ id: "custom-wallpaper", customMediaUrl: val, customMediaType: isVid ? "video" : "image" });
+      renderBackgroundsViewContent();
+    });
+    wallRow.appendChild(urlInput);
+    controls.appendChild(wallRow);
+
+    // Panel Surface (Clear / Glass vs Solid)
+    const surfRow = document.createElement("div");
+    surfRow.className = "agy-bg-row";
+    const surfLbl = document.createElement("span");
+    surfLbl.textContent = "Panel transparency";
+    const surfBtns = document.createElement("div");
+    surfBtns.className = "agy-bg-seg";
+    for (const [isGlass, label] of [
+      [true, "Clear (Glass)"],
+      [false, "Solid"],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `agy-bg-seg-btn${Boolean(cfg.panelGlass) === isGlass ? " is-active" : ""}`;
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        engine.setConfig({ panelGlass: isGlass });
+        renderBackgroundsViewContent();
+      });
+      surfBtns.appendChild(b);
+    }
+    surfRow.appendChild(surfLbl);
+    surfRow.appendChild(surfBtns);
+    controls.appendChild(surfRow);
+
+    // Panel Blur slider
+    const blurRow = document.createElement("div");
+    blurRow.className = "agy-bg-row";
+    const blurLbl = document.createElement("span");
+    blurLbl.textContent = `Panel blur (${Math.round(cfg.panelBlur)}px)`;
+    const blurRange = document.createElement("input");
+    blurRange.type = "range";
+    blurRange.min = "0";
+    blurRange.max = "24";
+    blurRange.value = String(Math.round(cfg.panelBlur));
+    blurRange.className = "agy-bg-range";
+    blurRange.addEventListener("input", () => {
+      const val = Number(blurRange.value);
+      blurLbl.textContent = `Panel blur (${val}px)`;
+      engine.setConfig({ panelBlur: val });
+    });
+    blurRow.appendChild(blurLbl);
+    blurRow.appendChild(blurRange);
+    controls.appendChild(blurRow);
+
+    // Background Dim slider
+    const dimRow = document.createElement("div");
+    dimRow.className = "agy-bg-row";
+    const dimLbl = document.createElement("span");
+    dimLbl.textContent = `Background dim (${Math.round(cfg.dim * 100)}%)`;
+    const dimRange = document.createElement("input");
+    dimRange.type = "range";
+    dimRange.min = "0";
+    dimRange.max = "90";
+    dimRange.value = String(Math.round(cfg.dim * 100));
+    dimRange.className = "agy-bg-range";
+    dimRange.addEventListener("input", () => {
+      const val = Number(dimRange.value) / 100;
+      dimLbl.textContent = `Background dim (${Math.round(val * 100)}%)`;
+      engine.setConfig({ dim: val });
+    });
+    dimRow.appendChild(dimLbl);
+    dimRow.appendChild(dimRange);
+    controls.appendChild(dimRow);
+
+    // Performance tier
     const tierRow = document.createElement("div");
     tierRow.className = "agy-bg-row";
     const tierLbl = document.createElement("span");
-    tierLbl.textContent = "Performance tier";
+    tierLbl.textContent = "Shader performance";
     const tierBtns = document.createElement("div");
     tierBtns.className = "agy-bg-seg";
     for (const [tierKey, tierMeta] of Object.entries(engine.TIERS)) {
@@ -1371,25 +1747,7 @@
     tierRow.appendChild(tierBtns);
     controls.appendChild(tierRow);
 
-    const opRow = document.createElement("div");
-    opRow.className = "agy-bg-row";
-    const opLbl = document.createElement("span");
-    opLbl.textContent = `Intensity (${Math.round(cfg.opacity * 100)}%)`;
-    const opRange = document.createElement("input");
-    opRange.type = "range";
-    opRange.min = "10";
-    opRange.max = "100";
-    opRange.value = String(Math.round(cfg.opacity * 100));
-    opRange.className = "agy-bg-range";
-    opRange.addEventListener("input", () => {
-      const val = Number(opRange.value) / 100;
-      opLbl.textContent = `Intensity (${Math.round(val * 100)}%)`;
-      engine.setConfig({ opacity: val });
-    });
-    opRow.appendChild(opLbl);
-    opRow.appendChild(opRange);
-    controls.appendChild(opRow);
-
+    // Accent & Pause on blur
     const accentRow = document.createElement("div");
     accentRow.className = "agy-bg-row";
     const accentLbl = document.createElement("span");
@@ -1419,43 +1777,51 @@
     accentRow.appendChild(accentRight);
     controls.appendChild(accentRow);
 
-    if (cfg.id === "custom-image") {
-      const urlRow = document.createElement("div");
-      urlRow.className = "agy-bg-row";
-      const urlInput = document.createElement("input");
-      urlInput.type = "text";
-      urlInput.className = "agy-bg-input";
-      urlInput.placeholder = "https://... or data:image/...";
-      urlInput.value = cfg.customImageUrl || "";
-      urlInput.addEventListener("change", () => {
-        engine.setConfig({ customImageUrl: urlInput.value.trim() });
-      });
-      urlRow.appendChild(urlInput);
-      controls.appendChild(urlRow);
-    }
-
     view.appendChild(controls);
+
+    // Search bar for all 65 backgrounds
+    const searchInput = document.createElement("input");
+    searchInput.type = "search";
+    searchInput.className = "agy-bg-input";
+    searchInput.placeholder = `Search ${engine.OPTIONS.length} backgrounds (aurora, balatro, galaxy, silk, snow, wallpaper...)`;
+    searchInput.value = bgSearchQuery;
 
     const grid = document.createElement("div");
     grid.className = "agy-bg-grid";
-    for (const opt of engine.OPTIONS) {
-      const card = document.createElement("button");
-      card.type = "button";
-      card.className = `agy-bg-card${cfg.id === opt.id ? " is-selected" : ""}`;
-      const nameEl = document.createElement("div");
-      nameEl.className = "agy-bg-card-title";
-      nameEl.textContent = opt.title;
-      const descEl = document.createElement("div");
-      descEl.className = "agy-bg-card-desc";
-      descEl.textContent = opt.description;
-      card.appendChild(nameEl);
-      card.appendChild(descEl);
-      card.addEventListener("click", () => {
-        engine.setConfig({ id: opt.id });
-        renderBackgroundsViewContent();
-      });
-      grid.appendChild(card);
+
+    function populateBgGrid(query) {
+      grid.innerHTML = "";
+      const q = String(query || "").trim().toLowerCase();
+      const curCfg = engine.getConfig();
+      for (const opt of engine.OPTIONS) {
+        if (q && !opt.title.toLowerCase().includes(q) && !opt.description.toLowerCase().includes(q) && !opt.id.includes(q)) {
+          continue;
+        }
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = `agy-bg-card${curCfg.id === opt.id ? " is-selected" : ""}`;
+        const nameEl = document.createElement("div");
+        nameEl.className = "agy-bg-card-title";
+        nameEl.textContent = opt.title;
+        const descEl = document.createElement("div");
+        descEl.className = "agy-bg-card-desc";
+        descEl.textContent = opt.description;
+        card.appendChild(nameEl);
+        card.appendChild(descEl);
+        card.addEventListener("click", () => {
+          engine.setConfig({ id: opt.id });
+          populateBgGrid(bgSearchQuery);
+        });
+        grid.appendChild(card);
+      }
     }
+
+    searchInput.addEventListener("input", () => {
+      bgSearchQuery = searchInput.value;
+      populateBgGrid(bgSearchQuery);
+    });
+    view.appendChild(searchInput);
+    populateBgGrid(bgSearchQuery);
     view.appendChild(grid);
   }
 
@@ -1539,7 +1905,7 @@
         bgTab.id = SETTINGS_BG_TAB_ID;
         bgTab.type = "button";
         bgTab.className = info.inactiveSampleBtn?.className || "";
-        bgTab.textContent = "Backgrounds";
+        bgTab.textContent = "Themes & Backgrounds";
         bgTab.addEventListener("click", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();

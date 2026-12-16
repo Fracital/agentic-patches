@@ -720,7 +720,9 @@ body[data-theme="dark"] .agy-collab-typing-pill {
 }
 
 .agy-fx-bg-canvas,
-.agy-fx-bg-image {
+.agy-fx-bg-image,
+.agy-fx-bg-video,
+#agy-fx-bg-dim {
   position: absolute !important;
   inset: 0 !important;
   width: 100% !important;
@@ -735,15 +737,170 @@ body[data-theme="dark"] .agy-collab-typing-pill {
   background-repeat: no-repeat !important;
 }
 
+.agy-fx-bg-video {
+  object-fit: cover !important;
+}
+
+#agy-fx-bg-dim {
+  background: #000000 !important;
+  z-index: 2 !important;
+}
+
 html.agy-bg-active body > *:not(#agy-fx-bg-host) {
   position: relative;
   z-index: 1;
 }
 
-html.agy-bg-active #root,
-html.agy-bg-active main,
-html.agy-bg-active [class*="bg-"] {
-  --agy-bg-glass: rgba(10, 10, 14, 0.72);
+html.agy-bg-active.agy-bg-glass,
+html.agy-bg-active.agy-bg-glass body,
+html.agy-bg-active.agy-bg-glass #root,
+html.agy-bg-active.agy-bg-glass #root > div {
+  background-color: transparent !important;
+}
+
+html.agy-bg-active.agy-bg-glass main,
+html.agy-bg-active.agy-bg-glass aside,
+html.agy-bg-active.agy-bg-glass nav,
+html.agy-bg-active.agy-bg-glass header {
+  background-color: color-mix(in srgb, var(--agy-theme-bg, #111116) 58%, transparent) !important;
+  backdrop-filter: blur(var(--agy-panel-blur, 10px)) !important;
+}
+
+/* Visual Theme Selector (Abstract v2 swatch cards) */
+.agy-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: 10px;
+}
+
+.agy-theme-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+  padding: 9px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.03);
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 120ms ease, transform 120ms ease, background 120ms ease;
+}
+
+.agy-theme-card:hover {
+  border-color: var(--swatch-accent, #a855f7);
+  transform: translateY(-1px);
+}
+
+.agy-theme-card.is-selected {
+  border-color: var(--swatch-accent, #a855f7);
+  box-shadow: 0 0 0 1px var(--swatch-accent, #a855f7);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.agy-theme-preview {
+  height: 54px;
+  border-radius: 7px;
+  background: var(--swatch-bg, #141418);
+  border: 1px solid color-mix(in srgb, var(--swatch-fg, #ffffff) 16%, transparent);
+  display: flex;
+  overflow: hidden;
+  padding: 6px;
+  gap: 6px;
+  box-sizing: border-box;
+}
+
+.agy-theme-preview-rail {
+  width: 24%;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--swatch-bg, #141418) 84%, var(--swatch-fg, #ffffff));
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.agy-theme-preview-rail span {
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--swatch-fg, #ffffff) 32%, transparent);
+}
+
+.agy-theme-preview-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 2px 0;
+}
+
+.agy-theme-preview-bar {
+  width: 68%;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--swatch-fg, #ffffff);
+  opacity: 0.85;
+}
+
+.agy-theme-preview-line {
+  width: 90%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--swatch-fg, #ffffff);
+  opacity: 0.35;
+}
+
+.agy-theme-preview-pill {
+  width: 44%;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--swatch-accent, #a855f7);
+}
+
+.agy-theme-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agy-theme-meta-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.agy-theme-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.agy-theme-radio {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  flex-shrink: 0;
+}
+
+.agy-theme-card.is-selected .agy-theme-radio {
+  border-color: var(--swatch-accent, #a855f7);
+  background: var(--swatch-accent, #a855f7);
+  box-shadow: inset 0 0 0 2px var(--swatch-bg, #141418);
+}
+
+.agy-theme-desc {
+  font-size: 10.5px;
+  opacity: 0.7;
+  line-height: 1.25;
+}
+
+.agy-bg-wall-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 #agy-settings-backgrounds-tab[data-agy-active="true"] {

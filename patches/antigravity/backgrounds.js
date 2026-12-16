@@ -7,27 +7,75 @@
 
   const STORAGE_KEY = "agy.customBackground.v1";
   const HOST_ID = "agy-fx-bg-host";
+  const DIM_ID = "agy-fx-bg-dim";
 
+  // All 63 Abstract v2 React Bits backgrounds + None + Custom Wallpaper (Image / GIF / Video).
   const OPTIONS = [
-    { id: "none", title: "None", description: "Default Antigravity background with zero GPU overhead." },
-    { id: "aurora", title: "Aurora", description: "Soft aurora borealis shader with Perlin flow and cosine palette." },
-    { id: "balatro", title: "Balatro", description: "Swirling Balatro paint shader with cursor stir." },
-    { id: "dark-veil", title: "Dark Veil", description: "Silky veil of light drifting in the dark and bending around the cursor." },
-    { id: "silk", title: "Silk", description: "Flowing satin folds with glossy highlights that follow the cursor." },
-    { id: "plasma", title: "Plasma", description: "Folds of satin plasma twisting slowly through the dark." },
-    { id: "iridescence", title: "Iridescence", description: "Liquid iridescent surface with shifting spectral folds." },
-    { id: "liquid-chrome", title: "Liquid Chrome", description: "Soft ribbons of liquid chrome swirling through a dark pool." },
-    { id: "dither", title: "Dither", description: "Retro 4x4 Bayer dithered waves with theme palettes." },
-    { id: "color-bends", title: "Color Bends", description: "Vibrant flowing color bends with smooth animation." },
-    { id: "grainient", title: "Grainient", description: "Flowing grainy gradients you can stir with the cursor." },
-    { id: "galaxy", title: "Galaxy", description: "Twinkling 3D starfield with parallax drift and depth layers." },
-    { id: "beams", title: "Beams", description: "Volumetric light shafts shimmering across the viewport." },
-    { id: "crt-warp", title: "CRT Warp", description: "Curved CRT plasma with scanlines and subtle phosphor mask." },
-    { id: "topography", title: "Topography", description: "Glowing 3D contour lines rising softly under the cursor." },
-    { id: "waves", title: "Waves", description: "Dense flowing lines swaying like silk across the dark." },
-    { id: "pixel-snow", title: "Pixel Snow", description: "Pixel-art snowflakes drifting in depth layers, brushed by the cursor." },
-    { id: "antigravity", title: "Antigravity", description: "Field of particles lifting into a glowing ring around the cursor." },
-    { id: "custom-image", title: "Custom Image / GIF", description: "Use any image or animated GIF URL as your background." },
+    { id: "none", title: "None", description: "Default Antigravity background with zero GPU overhead.", shader: "none" },
+    { id: "custom-wallpaper", title: "Custom Wallpaper (Image / GIF / Video)", description: "Upload a local image, GIF, or video, or paste any wallpaper URL.", shader: "wallpaper" },
+    { id: "acid-squares", title: "Acid Squares", description: "A rolling field of glossy squares that ripples under two drifting colored lights.", shader: "dither", p: [1.8, 0.22, 1.0] },
+    { id: "aero-shards", title: "Aero Shards", description: "Silk ribbons of thick glass shards streaming on layered depths, catching light along their edges.", shader: "silk", p: [1.5, 0.30, 1.3] },
+    { id: "antigravity", title: "Antigravity", description: "A field of particles that lifts into a glowing ring around the cursor and bursts outward on click.", shader: "2d-antigravity" },
+    { id: "aurora", title: "Aurora", description: "A soft, calm aurora that flows across the top of the page and drifts toward the cursor.", shader: "aurora", p: [1.0, 0.22, 1.0] },
+    { id: "balatro", title: "Balatro", description: "The swirling Balatro paint shader, with crisp pixels and a cursor that stirs the paint.", shader: "balatro", p: [1.0, 0.20, 1.0] },
+    { id: "ballpit", title: "Ballpit", description: "A soft-lit pit of physics spheres that drift and react to your cursor.", shader: "2d-antigravity", p: [1.4, 0.25, 1.0] },
+    { id: "beams", title: "Beams", description: "Glossy ribbons that ripple in the dark and catch the light, which follows your cursor.", shader: "beams", p: [1.0, 0.45, 1.0] },
+    { id: "color-bends", title: "Color Bends", description: "Bright color bends with smooth flowing animation.", shader: "color-bends", p: [1.0, 0.22, 1.0] },
+    { id: "crt-warp", title: "CRT Warp", description: "A blocky plasma glowing on a curved CRT, with real scanlines and phosphor mask.", shader: "crt-warp", p: [1.0, 0.35, 1.0] },
+    { id: "dark-veil", title: "Dark Veil", description: "A silky veil of light that drifts in the dark and bends around the cursor.", shader: "dark-veil", p: [1.0, 0.18, 1.0] },
+    { id: "dither", title: "Dither", description: "Retro dithered waves with Bayer 4x4 patterns, palettes and cursor trails.", shader: "dither", p: [1.0, 0.16, 1.0] },
+    { id: "dot-field", title: "Dot Field", description: "A gradient dot field seen through a lens that follows the cursor.", shader: "2d-dots", p: [1.0, 0.25, 1.0] },
+    { id: "dot-grid", title: "Dot Grid", description: "A springy dot grid that the cursor flicks and drags through like jelly.", shader: "2d-dots", p: [1.3, 0.35, 1.0] },
+    { id: "faulty-terminal", title: "Faulty Terminal", description: "A flickering CRT terminal of glowing glyphs with phosphor trails under the cursor.", shader: "crt-warp", p: [1.8, 0.50, 1.2] },
+    { id: "ferrofluid", title: "Ferrofluid", description: "A glossy sea of magnetic fluid where swells of spikes roll in under the cursor.", shader: "liquid-chrome", p: [1.5, 0.32, 1.2] },
+    { id: "floating-lines", title: "Floating Lines", description: "Ribbons of fine glowing lines that drift in waves and part around the cursor.", shader: "waves", p: [1.2, 0.45, 1.0] },
+    { id: "flux-lines", title: "Flux Lines", description: "Glowing flux lines tracing a churning magnetic fluid around the cursor.", shader: "waves", p: [1.6, 0.60, 1.2] },
+    { id: "galaxy", title: "Galaxy", description: "Endless flight through a twinkling starfield with cursor parallax and star palettes.", shader: "galaxy", p: [1.0, 0.18, 1.0] },
+    { id: "ghost-fibers", title: "Ghost Fibers", description: "Layered ribbons of fine glowing fibers that twist, fold and drift through soft depth.", shader: "silk", p: [1.8, 0.20, 0.9] },
+    { id: "gradient-ascii", title: "Gradient ASCII", description: "Soft gradient glows drawn in glowing matrix cells under the cursor.", shader: "dither", p: [1.4, 0.22, 1.1] },
+    { id: "gradient-blinds", title: "Gradient Blinds", description: "Satin gradient blinds lit by a spotlight that follows the cursor.", shader: "beams", p: [1.6, 0.30, 1.0] },
+    { id: "gradient-waves", title: "Gradient Waves", description: "Lit satin waves rolling in from a hazy horizon with a light following the cursor.", shader: "color-bends", p: [1.4, 0.28, 1.1] },
+    { id: "grainient", title: "Grainient", description: "Flowing grainy gradients you can stir with the cursor.", shader: "grainient", p: [1.0, 0.15, 1.0] },
+    { id: "grid-distortion", title: "Grid Distortion", description: "Soft gradient grid that warps into shifting blocks under the cursor.", shader: "dither", p: [0.8, 0.20, 1.2] },
+    { id: "grid-motion", title: "Grid Motion", description: "A tilted wall of drifting tiles that slides with the pointer and lights up where it rests.", shader: "topography", p: [1.4, 0.20, 1.1] },
+    { id: "grid-scan", title: "Grid Scan", description: "A 3D grid room swept by a scanning light that follows your view.", shader: "crt-warp", p: [1.3, 0.28, 1.0] },
+    { id: "hyperspeed", title: "Hyperspeed", description: "Night highway of glowing light trails warping into depth.", shader: "galaxy", p: [1.8, 0.55, 1.3] },
+    { id: "iridescence", title: "Iridescence", description: "Liquid iridescent surface with shifting folds that you can stir with the cursor.", shader: "iridescence", p: [1.0, 0.25, 1.0] },
+    { id: "letter-glitch", title: "Letter Glitch", description: "A calm field of glyphs that flicker, scramble and glitch in color under the cursor.", shader: "crt-warp", p: [2.0, 0.45, 1.1] },
+    { id: "lightfall", title: "Lightfall", description: "Streaks of light falling down a curved tunnel, bending around the cursor.", shader: "beams", p: [1.4, 0.55, 1.2] },
+    { id: "lightning", title: "Lightning", description: "Crackling, branching light arcs that bend toward the cursor.", shader: "waves", p: [2.2, 0.85, 1.3] },
+    { id: "light-pillar", title: "Light Pillar", description: "A swirling pillar of light that leans toward the cursor.", shader: "dark-veil", p: [1.5, 0.28, 1.2] },
+    { id: "light-rays", title: "Light Rays", description: "Volumetric light rays from the top edge, with source glow and haze.", shader: "beams", p: [0.9, 0.35, 1.1] },
+    { id: "light-tunnel", title: "Light Tunnel", description: "A swirling fibre-optic tunnel where comets of light race into depth.", shader: "balatro", p: [1.5, 0.30, 1.2] },
+    { id: "line-waves", title: "Line Waves", description: "Fine lines that flow in silky waves while a band of light drifts through them.", shader: "waves", p: [0.9, 0.40, 1.0] },
+    { id: "liquid-chrome", title: "Liquid Chrome", description: "Soft ribbons of liquid chrome that swirl through a dark pool and ripple under the cursor.", shader: "liquid-chrome", p: [1.0, 0.26, 1.0] },
+    { id: "liquid-ether", title: "Liquid Ether", description: "A glowing liquid that swirls under the cursor, colored by how fast it flows.", shader: "balatro", p: [1.2, 0.24, 1.1] },
+    { id: "magic-rings", title: "Magic Rings", description: "Glowing rings that pulse outward in a wave and swell toward the cursor.", shader: "topography", p: [1.6, 0.28, 1.2] },
+    { id: "magnet-lines", title: "Magnet Lines", description: "A field of magnetic lines that swing toward the cursor and ripple outward.", shader: "2d-dots", p: [1.5, 0.30, 1.0] },
+    { id: "micro-slats", title: "Micro Slats", description: "A wall of tiny slats that becomes a rolling sea in perspective, with glinting crests.", shader: "silk", p: [2.0, 0.26, 1.1] },
+    { id: "molten-metal", title: "Molten Metal", description: "Swirling caustic filaments with bright cores that heat up under the cursor.", shader: "plasma", p: [1.4, 0.36, 1.2] },
+    { id: "orb", title: "Orb", description: "A glowing ring of swirling color that breathes and reaches toward the cursor.", shader: "dark-veil", p: [1.2, 0.24, 1.3] },
+    { id: "particles", title: "Particles", description: "A drifting 3D field of particles with glow, twinkle and cursor interaction.", shader: "galaxy", p: [1.3, 0.25, 1.0] },
+    { id: "pattern-waves", title: "Pattern Waves", description: "A lit halftone surface of dots and lines that moves like draped silk.", shader: "dither", p: [1.2, 0.20, 1.0] },
+    { id: "pixel-blast", title: "Pixel Blast", description: "Dithered pixel clouds that drift, shimmer and light up under the cursor.", shader: "dither", p: [1.6, 0.28, 1.1] },
+    { id: "pixel-snow", title: "Pixel Snow", description: "Pixel-art snowflakes drifting down in layers of depth, brushed aside by the cursor.", shader: "2d-snow" },
+    { id: "plasma", title: "Plasma", description: "Folds of satin light twisting slowly through the dark, turning to follow the cursor.", shader: "plasma", p: [1.0, 0.30, 1.0] },
+    { id: "plasma-wave", title: "Plasma Wave", description: "Two ribbons of plasma curling through each other, with soft glow and bright cores.", shader: "plasma", p: [1.5, 0.24, 1.1] },
+    { id: "prism", title: "Prism", description: "Rotating prism of glowing spectral light with smooth motion.", shader: "iridescence", p: [1.4, 0.32, 1.1] },
+    { id: "prismatic-burst", title: "Prismatic Burst", description: "A burst of prismatic light rays that leans toward the cursor.", shader: "beams", p: [1.5, 0.40, 1.2] },
+    { id: "radar", title: "Radar", description: "A radar scope whose sweep leaves a phosphor afterglow.", shader: "topography", p: [1.2, 0.35, 1.1] },
+    { id: "ripple-grid", title: "Ripple Grid", description: "A crisp grid that ripples like water, bending and lighting up as waves pass through.", shader: "topography", p: [1.1, 0.22, 1.0] },
+    { id: "scanner", title: "Scanner", description: "Glowing interference lines swept by a scan beam with CRT finish.", shader: "crt-warp", p: [1.5, 0.30, 1.1] },
+    { id: "shape-grid", title: "Shape Grid", description: "A drifting grid of shapes that lights up under the cursor.", shader: "2d-dots", p: [1.2, 0.25, 1.0] },
+    { id: "shape-waves", title: "Shape Waves", description: "A field of shapes that brighten and grow along rolling waves.", shader: "color-bends", p: [1.6, 0.25, 1.0] },
+    { id: "side-rays", title: "Side Rays", description: "Shafts of light that fan in from a corner, shimmer slowly and lean toward the cursor.", shader: "beams", p: [1.1, 0.28, 1.0] },
+    { id: "silk", title: "Silk", description: "Flowing satin folds with glossy highlights that turn toward the cursor.", shader: "silk", p: [1.0, 0.24, 1.0] },
+    { id: "sliced-waves", title: "Sliced Waves", description: "Waves of colored light sliced into glowing bars, seen in depth.", shader: "waves", p: [1.4, 0.35, 1.1] },
+    { id: "soft-aurora", title: "Soft Aurora", description: "Soft aurora borealis shader with 3D Perlin noise and cosine gradient palettes.", shader: "aurora", p: [0.75, 0.16, 1.1] },
+    { id: "threads", title: "Threads", description: "Flowing threads that fray apart and part around the cursor.", shader: "waves", p: [1.1, 0.32, 1.0] },
+    { id: "topography", title: "Topography", description: "A 3D terrain drawn in glowing contour lines that rises under the cursor.", shader: "topography", p: [1.0, 0.18, 1.0] },
+    { id: "waves", title: "Waves", description: "Dense flowing lines that sway like silk, bend around the cursor and spring back.", shader: "waves", p: [1.0, 0.45, 1.0] },
+    { id: "web-threads", title: "Web Threads", description: "Glowing threads woven through luminous pinch points that light up under the cursor.", shader: "silk", p: [1.4, 0.28, 1.1] },
   ];
 
   const TIERS = {
@@ -39,32 +87,45 @@
   const DEFAULT_CONFIG = {
     id: "none",
     tier: "balanced",
-    opacity: 0.34,
+    opacity: 0.85,
+    dim: 0.45,
+    panelGlass: true,
+    panelBlur: 10,
     pauseOnBlur: true,
-    matchTheme: true,
     accent: "#a855f7",
-    customImageUrl: "",
+    customMediaUrl: "",
+    customMediaType: "image",
   };
 
   function clamp(v, lo, hi) {
     return Math.min(hi, Math.max(lo, v));
   }
 
+  function getOption(id) {
+    return OPTIONS.find((o) => o.id === id) || OPTIONS[0];
+  }
+
   function sanitizeConfig(raw) {
     const src = raw && typeof raw === "object" ? raw : {};
     const validId = OPTIONS.some((o) => o.id === src.id) ? src.id : DEFAULT_CONFIG.id;
     const validTier = Object.prototype.hasOwnProperty.call(TIERS, src.tier) ? src.tier : DEFAULT_CONFIG.tier;
-    const opacity = Number.isFinite(Number(src.opacity)) ? clamp(Number(src.opacity), 0.08, 1.0) : DEFAULT_CONFIG.opacity;
+    const opacity = Number.isFinite(Number(src.opacity)) ? clamp(Number(src.opacity), 0.1, 1.0) : DEFAULT_CONFIG.opacity;
+    const dim = Number.isFinite(Number(src.dim)) ? clamp(Number(src.dim), 0.0, 0.9) : DEFAULT_CONFIG.dim;
+    const panelBlur = Number.isFinite(Number(src.panelBlur)) ? clamp(Number(src.panelBlur), 0, 24) : DEFAULT_CONFIG.panelBlur;
     const accent = typeof src.accent === "string" && /^#[0-9a-fA-F]{3,6}$/.test(src.accent.trim()) ? src.accent.trim() : DEFAULT_CONFIG.accent;
-    const customImageUrl = typeof src.customImageUrl === "string" ? src.customImageUrl.trim().slice(0, 4096) : "";
+    const customMediaUrl = typeof src.customMediaUrl === "string" ? src.customMediaUrl.trim() : "";
+    const customMediaType = src.customMediaType === "video" ? "video" : "image";
     return {
       id: validId,
       tier: validTier,
       opacity,
+      dim,
+      panelGlass: src.panelGlass !== false,
+      panelBlur,
       pauseOnBlur: src.pauseOnBlur !== false,
-      matchTheme: src.matchTheme !== false,
       accent,
-      customImageUrl,
+      customMediaUrl,
+      customMediaType,
     };
   }
 
@@ -128,7 +189,7 @@
       main: hslToRgb01(h, S, L),
       warm: hslToRgb01(h + 34, S, L),
       cool: hslToRgb01(h - 34, S * 0.9, L - 0.06),
-      bg: isLight ? [0.96, 0.96, 0.98] : [0.04, 0.04, 0.06],
+      bg: isLight ? [0.95, 0.95, 0.98] : [0.04, 0.04, 0.06],
     };
   }
 
@@ -151,6 +212,7 @@
     uniform vec3 u_c2;
     uniform vec3 u_c3;
     uniform vec3 u_bg;
+    uniform vec3 u_param;
 
     float hash21(vec2 p) {
       p = fract(p * vec2(123.34, 456.21));
@@ -185,9 +247,10 @@
       void main() {
         vec2 uv = v_uv;
         vec2 m = (u_mouse - 0.5) * 0.35;
-        float t = u_time * 0.22;
-        float n1 = fbm(vec2(uv.x * 2.4 + t + m.x, uv.y * 1.4 - t * 0.6));
-        float n2 = fbm(vec2(uv.x * 3.8 - t * 0.7, uv.y * 2.0 + n1 * 1.5 + m.y));
+        float t = u_time * u_param.y;
+        float sc = u_param.x;
+        float n1 = fbm(vec2(uv.x * 2.4 * sc + t + m.x, uv.y * 1.4 - t * 0.6));
+        float n2 = fbm(vec2(uv.x * 3.8 * sc - t * 0.7, uv.y * 2.0 + n1 * 1.5 + m.y));
         float band = smoothstep(0.15, 0.85, 1.0 - abs(uv.y - (0.58 + (n2 - 0.5) * 0.45)));
         vec3 col = mix(u_bg, u_c3, band * n1 * 0.85);
         col = mix(col, u_c1, smoothstep(0.35, 0.9, band * n2));
@@ -196,14 +259,14 @@
       }`,
     balatro: `${FRAG_HEADER}
       void main() {
-        vec2 p = (v_uv - 0.5) * vec2(u_res.x / max(u_res.y, 1.0), 1.0) * 2.4;
+        vec2 p = (v_uv - 0.5) * vec2(u_res.x / max(u_res.y, 1.0), 1.0) * (2.4 * u_param.x);
         vec2 m = (u_mouse - 0.5) * 0.6;
         p += m * 0.35 / (length(p - m) + 0.6);
         float len = length(p);
-        float ang = atan(p.y, p.x) + u_time * 0.18 - 1.4 * len;
+        float ang = atan(p.y, p.x) + u_time * u_param.y - 1.4 * len;
         vec2 q = vec2(cos(ang), sin(ang)) * len;
         for (int i = 0; i < 4; i++) {
-          q += sin(q.yx * 1.6 + u_time * 0.35 + float(i)) * 0.35;
+          q += sin(q.yx * 1.6 + u_time * (u_param.y * 1.7) + float(i)) * 0.35;
         }
         float v = 0.5 + 0.5 * sin(q.x * 3.0 + q.y * 2.4);
         vec3 col = mix(u_bg, u_c3, smoothstep(0.0, 0.55, v));
@@ -214,8 +277,8 @@
     "dark-veil": `${FRAG_HEADER}
       void main() {
         vec2 uv = v_uv;
-        float t = u_time * 0.18;
-        float w = fbm(uv * 2.6 + vec2(t, -t * 0.5));
+        float t = u_time * u_param.y;
+        float w = fbm(uv * (2.6 * u_param.x) + vec2(t, -t * 0.5));
         float d = length(uv - u_mouse);
         float veil = exp(-abs(uv.y - 0.5 - (w - 0.5) * 0.55) * 5.0);
         veil += 0.25 * exp(-d * 3.5);
@@ -225,20 +288,20 @@
       }`,
     silk: `${FRAG_HEADER}
       void main() {
-        vec2 uv = v_uv * 2.2;
-        float t = u_time * 0.24;
+        vec2 uv = v_uv * (2.2 * u_param.x);
+        float t = u_time * u_param.y;
         float f = sin(uv.x * 3.0 + t + sin(uv.y * 2.5 - t * 0.7)) * 0.5 + 0.5;
         float f2 = sin(uv.y * 4.0 - t * 0.8 + f * 2.4 + (u_mouse.x - 0.5) * 2.0) * 0.5 + 0.5;
         float sheen = pow(f * f2, 2.2);
         vec3 col = mix(u_bg, u_c3, f * 0.65);
         col = mix(col, u_c1, f2 * 0.6);
-        col += u_c2 * sheen * 0.55;
+        col += u_c2 * sheen * 0.55 * u_param.z;
         gl_FragColor = vec4(col, 1.0);
       }`,
     plasma: `${FRAG_HEADER}
       void main() {
-        vec2 p = (v_uv - 0.5) * 3.5;
-        float t = u_time * 0.3;
+        vec2 p = (v_uv - 0.5) * (3.5 * u_param.x);
+        float t = u_time * u_param.y;
         float v = sin(p.x + t) + sin(p.y - t * 0.8) + sin((p.x + p.y) * 0.9 + t * 0.6);
         v += sin(length(p - (u_mouse - 0.5) * 2.0) * 2.5 - t * 1.1);
         v = v * 0.25 + 0.5;
@@ -249,8 +312,8 @@
       }`,
     iridescence: `${FRAG_HEADER}
       void main() {
-        vec2 uv = (v_uv - 0.5) * 2.6 + (u_mouse - 0.5) * 0.5;
-        float t = u_time * 0.25;
+        vec2 uv = (v_uv - 0.5) * (2.6 * u_param.x) + (u_mouse - 0.5) * 0.5;
+        float t = u_time * u_param.y;
         float a = 0.0;
         float d = 0.0;
         for (int i = 0; i < 4; i++) {
@@ -263,8 +326,8 @@
       }`,
     "liquid-chrome": `${FRAG_HEADER}
       void main() {
-        vec2 p = (v_uv - 0.5) * 2.8;
-        float t = u_time * 0.26;
+        vec2 p = (v_uv - 0.5) * (2.8 * u_param.x);
+        float t = u_time * u_param.y;
         for (int i = 1; i <= 4; i++) {
           float fi = float(i);
           p.x += 0.28 / fi * sin(fi * p.y + t + u_mouse.x * 2.0);
@@ -287,7 +350,7 @@
       }
       void main() {
         vec2 uv = v_uv;
-        float w = fbm(uv * 3.0 + vec2(u_time * 0.16, -u_time * 0.1));
+        float w = fbm(uv * (3.0 * u_param.x) + vec2(u_time * u_param.y, -u_time * (u_param.y * 0.6)));
         w += 0.22 * exp(-length(uv - u_mouse) * 4.0);
         float thr = bayer4(gl_FragCoord.xy * 0.5);
         float q = step(thr, clamp(w, 0.0, 1.0));
@@ -297,8 +360,8 @@
     "color-bends": `${FRAG_HEADER}
       void main() {
         vec2 uv = v_uv;
-        float t = u_time * 0.22;
-        float bend = sin(uv.x * 4.5 + t) * 0.22 + cos(uv.y * 3.2 - t * 0.7) * 0.18;
+        float t = u_time * u_param.y;
+        float bend = sin(uv.x * (4.5 * u_param.x) + t) * 0.22 + cos(uv.y * 3.2 - t * 0.7) * 0.18;
         float d = uv.y + bend + (u_mouse.y - 0.5) * 0.2;
         vec3 col = mix(u_c3, u_c1, smoothstep(0.1, 0.55, d));
         col = mix(col, u_c2, smoothstep(0.5, 0.92, d));
@@ -308,8 +371,8 @@
     grainient: `${FRAG_HEADER}
       void main() {
         vec2 uv = v_uv;
-        float t = u_time * 0.15;
-        float n = fbm(uv * 2.2 + vec2(t, t * 0.6) + (u_mouse - 0.5) * 0.4);
+        float t = u_time * u_param.y;
+        float n = fbm(uv * (2.2 * u_param.x) + vec2(t, t * 0.6) + (u_mouse - 0.5) * 0.4);
         vec3 col = mix(u_c3, u_c1, smoothstep(0.2, 0.65, n));
         col = mix(col, u_c2, smoothstep(0.55, 0.95, n));
         float grain = (hash21(gl_FragCoord.xy + fract(u_time)) - 0.5) * 0.08;
@@ -325,7 +388,7 @@
         col += mix(u_c3, u_c1, neb) * neb * 0.28;
         for (int layer = 0; layer < 3; layer++) {
           float fl = float(layer + 1);
-          vec2 g = (uv + par * fl * 0.35 + vec2(0.0, u_time * 0.015 * fl)) * (14.0 * fl);
+          vec2 g = (uv + par * fl * 0.35 + vec2(0.0, u_time * (0.04 * u_param.y) * fl)) * (14.0 * fl * u_param.x);
           vec2 id = floor(g);
           vec2 f = fract(g) - 0.5;
           float rnd = hash21(id + fl * 31.7);
@@ -343,7 +406,7 @@
         vec2 src = vec2(0.15 + u_mouse.x * 0.3, 1.1);
         vec2 d = uv - src;
         float ang = atan(d.y, d.x);
-        float rays = 0.5 + 0.5 * sin(ang * 14.0 + u_time * 0.45 + fbm(vec2(ang * 3.0, u_time * 0.2)) * 2.0);
+        float rays = 0.5 + 0.5 * sin(ang * (14.0 * u_param.x) + u_time * u_param.y + fbm(vec2(ang * 3.0, u_time * 0.2)) * 2.0);
         float fade = exp(-length(d) * 1.15);
         vec3 col = mix(u_bg, u_c1, rays * fade * 0.85);
         col += u_c2 * pow(rays, 3.0) * fade * 0.45;
@@ -354,8 +417,8 @@
         vec2 p = v_uv * 2.0 - 1.0;
         p *= 1.0 + 0.08 * dot(p, p);
         vec2 uv = p * 0.5 + 0.5;
-        float t = u_time * 0.35;
-        float pl = fbm(uv * 4.0 + vec2(t * 0.4, -t * 0.3));
+        float t = u_time * u_param.y;
+        float pl = fbm(uv * (4.0 * u_param.x) + vec2(t * 0.4, -t * 0.3));
         float scan = 0.85 + 0.15 * sin(uv.y * u_res.y * 1.1);
         vec3 col = mix(u_bg, mix(u_c3, u_c1, pl), 0.8) * scan;
         float vig = smoothstep(1.35, 0.45, length(p));
@@ -363,8 +426,8 @@
       }`,
     topography: `${FRAG_HEADER}
       void main() {
-        vec2 uv = v_uv * 2.4;
-        float h = fbm(uv + vec2(u_time * 0.06, -u_time * 0.04));
+        vec2 uv = v_uv * (2.4 * u_param.x);
+        float h = fbm(uv + vec2(u_time * (u_param.y * 0.35), -u_time * (u_param.y * 0.22)));
         h += 0.25 * exp(-length(v_uv - u_mouse) * 4.0);
         float lines = abs(fract(h * 14.0) - 0.5);
         float contour = smoothstep(0.08, 0.015, lines);
@@ -378,7 +441,7 @@
         for (int i = 0; i < 6; i++) {
           float fi = float(i);
           float y = 0.16 + fi * 0.135;
-          y += 0.055 * sin(uv.x * 5.0 + u_time * (0.5 + fi * 0.08) + fi * 1.1);
+          y += 0.055 * sin(uv.x * (5.0 * u_param.x) + u_time * (u_param.y + fi * 0.08) + fi * 1.1);
           y += 0.03 * exp(-abs(uv.x - u_mouse.x) * 4.0) * (u_mouse.y - 0.5);
           float line = smoothstep(0.014, 0.002, abs(uv.y - y));
           col += mix(u_c3, u_c1, fi / 5.0) * line * 0.72;
@@ -391,8 +454,9 @@
   let windowVisible = !document.hidden;
   let windowFocused = document.hasFocus ? document.hasFocus() : true;
   let hostEl = null;
+  let dimEl = null;
   let canvasEl = null;
-  let imgEl = null;
+  let mediaEl = null;
   let gl = null;
   let ctx2d = null;
   let glProgram = null;
@@ -411,7 +475,7 @@
   const listeners = new Set();
 
   function isPaused() {
-    if (config.id === "none" || config.id === "custom-image") return true;
+    if (config.id === "none") return true;
     if (!windowVisible || document.hidden) return true;
     if (config.pauseOnBlur && !windowFocused) return true;
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return true;
@@ -424,11 +488,14 @@
 
   function ensureHost() {
     if (hostEl && document.contains(hostEl)) return hostEl;
-    let existing = document.getElementById(HOST_ID);
-    if (existing) existing.remove();
+    const old = document.getElementById(HOST_ID);
+    if (old) old.remove();
     const el = document.createElement("div");
     el.id = HOST_ID;
     el.setAttribute("aria-hidden", "true");
+    dimEl = document.createElement("div");
+    dimEl.id = DIM_ID;
+    el.appendChild(dimEl);
     document.body.prepend(el);
     hostEl = el;
     return el;
@@ -451,9 +518,16 @@
       canvasEl.remove();
       canvasEl = null;
     }
-    if (imgEl) {
-      imgEl.remove();
-      imgEl = null;
+    if (mediaEl) {
+      if (mediaEl.tagName === "VIDEO") {
+        try {
+          mediaEl.pause();
+          mediaEl.removeAttribute("src");
+          mediaEl.load();
+        } catch {}
+      }
+      mediaEl.remove();
+      mediaEl = null;
     }
   }
 
@@ -468,7 +542,7 @@
     return sh;
   }
 
-  function ensureWebGLProgram(shaderId) {
+  function ensureWebGLProgram(shaderKey) {
     if (!canvasEl) return false;
     if (!gl) {
       gl =
@@ -485,12 +559,12 @@
       gl.bindBuffer(gl.ARRAY_BUFFER, glQuadBuf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
     }
-    if (glActiveShaderId === shaderId && glProgram) return true;
+    if (glActiveShaderId === shaderKey && glProgram) return true;
     if (glProgram) {
       gl.deleteProgram(glProgram);
       glProgram = null;
     }
-    const fragSrc = SHADERS[shaderId];
+    const fragSrc = SHADERS[shaderKey];
     if (!fragSrc) return false;
     const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
     const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
@@ -510,7 +584,7 @@
       return false;
     }
     glProgram = prog;
-    glActiveShaderId = shaderId;
+    glActiveShaderId = shaderKey;
     return true;
   }
 
@@ -527,15 +601,15 @@
     if (gl) gl.viewport(0, 0, w, h);
   }
 
-  function initCanvas2DParticles(mode) {
-    if (mode === "pixel-snow") {
+  function initCanvas2D(shaderKey) {
+    if (shaderKey === "2d-snow") {
       snowFlakes = Array.from({ length: 110 }, () => ({
         x: Math.random(),
         y: Math.random(),
         z: 0.35 + Math.random() * 0.65,
         vx: (Math.random() - 0.5) * 0.02,
       }));
-    } else if (mode === "antigravity") {
+    } else if (shaderKey === "2d-antigravity") {
       antiParticles = Array.from({ length: 90 }, (_, i) => ({
         ang: (i / 90) * Math.PI * 2,
         rad: 0.14 + Math.random() * 0.34,
@@ -545,7 +619,7 @@
     }
   }
 
-  function renderCanvas2D(dt) {
+  function renderCanvas2D(dt, shaderKey) {
     if (!ctx2d || !canvasEl) return;
     const w = canvasEl.width;
     const h = canvasEl.height;
@@ -554,7 +628,7 @@
     ctx2d.fillStyle = toCss(pal.bg, 1);
     ctx2d.fillRect(0, 0, w, h);
 
-    if (config.id === "pixel-snow") {
+    if (shaderKey === "2d-snow") {
       ctx2d.fillStyle = toCss(pal.main, 0.85);
       for (const f of snowFlakes) {
         f.y += dt * (0.045 + f.z * 0.085);
@@ -562,19 +636,14 @@
         const dx = f.x - mouseX;
         const dy = f.y - mouseY;
         const d2 = dx * dx + dy * dy;
-        if (d2 < 0.012 && d2 > 0.00001) {
-          f.x += (dx / Math.sqrt(d2)) * dt * 0.22;
-        }
-        if (f.y > 1.02) {
-          f.y = -0.02;
-          f.x = Math.random();
-        }
+        if (d2 < 0.012 && d2 > 0.00001) f.x += (dx / Math.sqrt(d2)) * dt * 0.22;
+        if (f.y > 1.02) { f.y = -0.02; f.x = Math.random(); }
         if (f.x < 0) f.x += 1;
         if (f.x > 1) f.x -= 1;
         const sz = Math.max(2, Math.round(f.z * 4.5));
         ctx2d.fillRect(Math.round(f.x * w), Math.round(f.y * h), sz, sz);
       }
-    } else if (config.id === "antigravity") {
+    } else if (shaderKey === "2d-antigravity") {
       const cx = mouseX * w;
       const cy = mouseY * h;
       const minDim = Math.min(w, h);
@@ -583,17 +652,37 @@
         const r = p.rad * minDim * (0.85 + 0.15 * Math.sin(simTimeSec * 1.4 + p.ang * 3));
         const px = cx + Math.cos(p.ang) * r;
         const py = cy + Math.sin(p.ang) * r;
-        ctx2d.fillStyle = toCss(p.size > 2.8 ? pal.warm : pal.main, 0.8);
+        ctx2d.fillStyle = toCss(p.size > 2.8 ? pal.warm : pal.main, 0.85);
         ctx2d.beginPath();
         ctx2d.arc(px, py, p.size, 0, Math.PI * 2);
         ctx2d.fill();
       }
+    } else if (shaderKey === "2d-dots") {
+      const step = Math.max(18, Math.round(Math.min(w, h) / 26));
+      const mx = mouseX * w;
+      const my = mouseY * h;
+      for (let y = step / 2; y < h; y += step) {
+        for (let x = step / 2; x < w; x += step) {
+          const dx = x - mx;
+          const dy = y - my;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          const pull = Math.exp(-dist / (step * 4.2));
+          const ox = x + (dx / (dist + 1)) * pull * step * 0.55;
+          const oy = y + (dy / (dist + 1)) * pull * step * 0.55;
+          const r = 1.6 + pull * 3.0 + 0.5 * Math.sin(simTimeSec * 2.0 + (x + y) * 0.01);
+          ctx2d.fillStyle = toCss(pull > 0.25 ? pal.warm : pal.main, 0.38 + pull * 0.55);
+          ctx2d.beginPath();
+          ctx2d.arc(ox, oy, Math.max(1, r), 0, Math.PI * 2);
+          ctx2d.fill();
+        }
+      }
     }
   }
 
-  function renderWebGL() {
+  function renderWebGL(opt) {
     if (!gl || !glProgram || !canvasEl) return;
     const pal = computePalette(config.accent, isLightTheme());
+    const param = Array.isArray(opt.p) ? opt.p : [1.0, 0.24, 1.0];
     gl.useProgram(glProgram);
     gl.bindBuffer(gl.ARRAY_BUFFER, glQuadBuf);
     const locPos = gl.getAttribLocation(glProgram, "a_pos");
@@ -607,6 +696,7 @@
     const uC2 = gl.getUniformLocation(glProgram, "u_c2");
     const uC3 = gl.getUniformLocation(glProgram, "u_c3");
     const uBg = gl.getUniformLocation(glProgram, "u_bg");
+    const uParam = gl.getUniformLocation(glProgram, "u_param");
 
     if (uRes) gl.uniform2f(uRes, canvasEl.width, canvasEl.height);
     if (uTime) gl.uniform1f(uTime, simTimeSec);
@@ -615,6 +705,7 @@
     if (uC2) gl.uniform3f(uC2, pal.warm[0], pal.warm[1], pal.warm[2]);
     if (uC3) gl.uniform3f(uC3, pal.cool[0], pal.cool[1], pal.cool[2]);
     if (uBg) gl.uniform3f(uBg, pal.bg[0], pal.bg[1], pal.bg[2]);
+    if (uParam) gl.uniform3f(uParam, param[0], param[1], param[2]);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
@@ -625,6 +716,16 @@
       rafId = 0;
     }
     lastFrameMs = 0;
+  }
+
+  function syncMediaPlayback() {
+    if (mediaEl && mediaEl.tagName === "VIDEO") {
+      if (isPaused()) {
+        try { mediaEl.pause(); } catch {}
+      } else {
+        try { void mediaEl.play(); } catch {}
+      }
+    }
   }
 
   function tick(now) {
@@ -642,13 +743,15 @@
     mouseX += (targetMouseX - mouseX) * Math.min(1, dt * 6);
     mouseY += (targetMouseY - mouseY) * Math.min(1, dt * 6);
 
-    if (ctx2d) renderCanvas2D(dt);
-    else if (gl) renderWebGL();
+    const opt = getOption(config.id);
+    if (ctx2d) renderCanvas2D(dt, opt.shader);
+    else if (gl) renderWebGL(opt);
 
     rafId = requestAnimationFrame(tick);
   }
 
   function syncLoopState() {
+    syncMediaPlayback();
     if (isPaused()) {
       stopLoop();
       return;
@@ -660,52 +763,78 @@
   }
 
   function applyBackground() {
+    const root = document.documentElement;
     if (config.id === "none") {
       destroyRenderers();
       if (hostEl) {
         hostEl.remove();
         hostEl = null;
+        dimEl = null;
       }
-      document.documentElement.classList.remove("agy-bg-active");
+      root.classList.remove("agy-bg-active", "agy-bg-glass");
+      root.style.removeProperty("--agy-panel-blur");
       return;
     }
 
     const host = ensureHost();
     host.style.opacity = String(config.opacity);
-    document.documentElement.classList.add("agy-bg-active");
+    if (dimEl) {
+      dimEl.style.opacity = String(config.dim);
+    }
+    root.classList.add("agy-bg-active");
+    root.classList.toggle("agy-bg-glass", Boolean(config.panelGlass));
+    root.style.setProperty("--agy-panel-blur", `${config.panelBlur}px`);
 
-    if (config.id === "custom-image") {
+    const opt = getOption(config.id);
+    if (opt.shader === "wallpaper") {
       destroyRenderers();
-      if (config.customImageUrl) {
-        imgEl = document.createElement("div");
-        imgEl.className = "agy-fx-bg-image";
-        imgEl.style.backgroundImage = `url("${config.customImageUrl.replace(/"/g, '\\"')}")`;
-        host.appendChild(imgEl);
+      if (config.customMediaUrl) {
+        const isVideo =
+          config.customMediaType === "video" ||
+          /\.(mp4|webm|ogg)(\?|#|$)/i.test(config.customMediaUrl) ||
+          config.customMediaUrl.startsWith("data:video/");
+        if (isVideo) {
+          const vid = document.createElement("video");
+          vid.className = "agy-fx-bg-video";
+          vid.src = config.customMediaUrl;
+          vid.autoplay = true;
+          vid.loop = true;
+          vid.muted = true;
+          vid.playsInline = true;
+          host.prepend(vid);
+          mediaEl = vid;
+          syncMediaPlayback();
+        } else {
+          const img = document.createElement("div");
+          img.className = "agy-fx-bg-image";
+          img.style.backgroundImage = `url("${config.customMediaUrl.replace(/"/g, '\\"')}")`;
+          host.prepend(img);
+          mediaEl = img;
+        }
       }
       return;
     }
 
-    const needs2D = config.id === "pixel-snow" || config.id === "antigravity";
+    const needs2D = opt.shader.startsWith("2d-");
     const modeChanged = (needs2D && !ctx2d) || (!needs2D && !gl);
     if (!canvasEl || modeChanged) {
       destroyRenderers();
       canvasEl = document.createElement("canvas");
       canvasEl.className = "agy-fx-bg-canvas";
-      host.appendChild(canvasEl);
+      host.prepend(canvasEl);
     }
 
     resizeCanvas();
     if (needs2D) {
       ctx2d = canvasEl.getContext("2d", { alpha: false });
-      initCanvas2DParticles(config.id);
-    } else if (!ensureWebGLProgram(config.id)) {
+      initCanvas2D(opt.shader);
+      renderCanvas2D(0.016, opt.shader);
+    } else if (ensureWebGLProgram(opt.shader)) {
+      renderWebGL(opt);
+    } else {
       destroyRenderers();
       return;
     }
-
-    // Draw one immediate frame so static/paused state still shows cleanly.
-    if (ctx2d) renderCanvas2D(0.016);
-    else if (gl) renderWebGL();
 
     syncLoopState();
   }
@@ -802,14 +931,13 @@
     window.removeEventListener("blur", onBlur);
     window.removeEventListener("storage", onStorageSync);
     if (unsubWinVis) {
-      try {
-        unsubWinVis();
-      } catch {}
+      try { unsubWinVis(); } catch {}
     }
     destroyRenderers();
     if (hostEl) {
       hostEl.remove();
       hostEl = null;
+      dimEl = null;
     }
   };
 

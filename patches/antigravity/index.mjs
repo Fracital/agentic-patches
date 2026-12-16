@@ -41,20 +41,35 @@ function copyFileAtomic(src, dst, mode = 0o644) {
   }
 }
 
-/** Sync live.js, live.css, accountProxy.js, remoteSyncHub.js, customPatches.js into runtime AGY_PATCH_DIR. */
+/** Sync live.js (with backgrounds.js prepended for zero-restart hot reload), live.css, and runtime assets into AGY_PATCH_DIR. */
 export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
   const updated = [];
   for (const fname of RUNTIME_ASSETS) {
     const src = path.join(SRC_DIR, fname);
     if (!fs.existsSync(src)) continue;
     const dst = path.join(patchDir, fname);
-    const srcBuf = fs.readFileSync(src);
+    let srcBuf = fs.readFileSync(src);
+    if (fname === "live.js") {
+      const bgSrc = path.join(SRC_DIR, "backgrounds.js");
+      if (fs.existsSync(bgSrc)) {
+        srcBuf = Buffer.concat([fs.readFileSync(bgSrc), Buffer.from("\n;\n"), srcBuf]);
+      }
+    }
     let same = false;
     try {
       same = fs.readFileSync(dst).equals(srcBuf);
     } catch {}
     if (!same) {
-      copyFileAtomic(src, dst, 0o644);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      const tmp = `${dst}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+      try {
+        fs.writeFileSync(tmp, srcBuf, { mode: 0o644 });
+        fs.renameSync(tmp, dst);
+      } finally {
+        try {
+          if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+        } catch {}
+      }
       updated.push(dst);
     }
   }
