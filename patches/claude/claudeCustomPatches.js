@@ -48,11 +48,16 @@ const attachedContents = new Set();
 const cssKeyByContents = new WeakMap();
 const loginRedirectGuard = new WeakMap();
 const cookieInjectorAttachedSessions = new WeakSet();
+const cookieRejectionWatcherSessions = new WeakSet();
+const relaunchGuardedApps = new WeakSet();
+const rejectedSessionKeys = new Set();
 
 const DEFAULT_REMOTE_SYNC_HOST = "wisp.baby";
 const MAX_ONBOARDING_REDIRECTS = 1;
 const AUTO_EXPORT_DEBOUNCE_MS = 1500;
 const SESSION_CACHE_REFRESH_MS = 2000;
+const RELAUNCH_GUARD_WINDOW_MS = 60_000;
+const MAX_RELAUNCHES_PER_WINDOW = 3;
 
 let mainAttached = false;
 let poolModule = null;
@@ -390,11 +395,152 @@ function mergeCookieHeader(existingHeader, authCookieMap) {
   return parts.join("; ");
 }
 
+function getSessionKeyValue(cookiesOrMap) {
+  if (!cookiesOrMap) return "";
+  if (cookiesOrMap instanceof Map) {
+    const sk = cookiesOrMap.get("sessionKey") || cookiesOrMap.get("sessionKeyV3") || "";
+    return typeof sk === "string" ? sk.trim() : "";
+  }
+  if (Array.isArray(cookiesOrMap)) {
+    for (const name of ["sessionKey", "sessionKeyV3"]) {
+      const hit = cookiesOrMap.find(
+        (c) => c && c.name === name && typeof c.value === "string" && c.value.trim().length > 8
+      );
+      if (hit) return hit.value.trim();
+    }
+  }
+  return "";
+}
+
+function markSessionKeyRejected(sessionKey, reason = "rejected") {
+  let marked = false;
+  const addKey = (val) => {
+    if (typeof val === "string" && val.trim().length > 8) {
+      rejectedSessionKeys.add(val.trim());
+      marked = true;
+    }
+  };
+  addKey(sessionKey);
+  // Also reject the paired sessionKey/sessionKeyV3 in the active cache so neither gets re-injected.
+  if (cachedAuthCookies && cachedAuthCookies.size > 0) {
+    const cachedSk = cachedAuthCookies.get("sessionKey");
+    const cachedV3 = cachedAuthCookies.get("sessionKeyV3");
+    if (!sessionKey || sessionKey === cachedSk || sessionKey === cachedV3) {
+      addKey(cachedSk);
+      addKey(cachedV3);
+    }
+  }
+  if (marked) {
+    console.warn(`[claude-agentic] Session key rejected (${reason}); pausing cookie injection and login redirects.`);
+  }
+  return marked;
+}
+
+function isSessionKeyRejected(sessionKey) {
+  if (typeof sessionKey !== "string") return false;
+  const trimmed = sessionKey.trim();
+  if (!trimmed) return false;
+  return rejectedSessionKeys.has(trimmed);
+}
+
+function clearRejectedSessionKey(sessionKey) {
+  if (!sessionKey) {
+    rejectedSessionKeys.clear();
+    return;
+  }
+  if (typeof sessionKey === "string") {
+    rejectedSessionKeys.delete(sessionKey.trim());
+  }
+}
+
+function isLogoutOrReauthUrl(url) {
+  if (!url || typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url);
+    const pathname = parsed.pathname || "";
+    if (/^\/logout(\/|$)/i.test(pathname)) return true;
+    if (/^\/(sso-callback|magic-link)(\/|$)/i.test(pathname)) return true;
+    const sp = parsed.searchParams;
+    if (sp.get("involuntary") === "1" || sp.get("from") === "logout" || sp.get("reauth") === "1") {
+      return true;
+    }
+    return false;
+  } catch {
+    return /\/logout(\/|\?|$)|[?&](involuntary=1|from=logout|reauth=1)\b/i.test(url);
+  }
+}
+
+function isCookieInjectionExcludedUrl(url) {
+  if (!url || typeof url !== "string") return false;
+  return isLogoutOrReauthUrl(url);
+}
+
+function applyAuthCookieHeadersToRequest(details, requestHeaders, mgr, opts = {}) {
+  const nextHeaders = { ...(requestHeaders || {}) };
+  try {
+    const reqUrl = details && typeof details.url === "string" ? details.url : "";
+    if (reqUrl) {
+      if (!/^https:\/\/([^/]+\.)?claude\.ai(\/|$)/i.test(reqUrl)) {
+        return nextHeaders;
+      }
+      if (isCookieInjectionExcludedUrl(reqUrl)) {
+        return nextHeaders;
+      }
+    }
+    const loaded = loadSyncedAuthSession(mgr, opts);
+    if (loaded && loaded.cookieMap && loaded.cookieMap.size > 0) {
+      const sk = getSessionKeyValue(loaded.cookieMap);
+      if (!sk || isSessionKeyRejected(sk)) {
+        return nextHeaders;
+      }
+      let cookieHeaderKey = "Cookie";
+      let existingCookieVal = "";
+      for (const key of Object.keys(nextHeaders)) {
+        if (key.toLowerCase() === "cookie") {
+          cookieHeaderKey = key;
+          existingCookieVal = Array.isArray(nextHeaders[key])
+            ? nextHeaders[key].join("; ")
+            : String(nextHeaders[key] || "");
+          break;
+        }
+      }
+      const nextCookieHeader = mergeCookieHeader(existingCookieVal, loaded.cookieMap);
+      if (nextCookieHeader) {
+        nextHeaders[cookieHeaderKey] = nextCookieHeader;
+      }
+    }
+  } catch (err) {
+    console.warn("[claude-agentic] onBeforeSendHeaders cookie inject error:", err?.message || err);
+  }
+  return nextHeaders;
+}
+
+function attachSessionRejectionWatcher(ses) {
+  try {
+    if (!ses || !ses.cookies || typeof ses.cookies.on !== "function") return false;
+    if (cookieRejectionWatcherSessions.has(ses)) return true;
+    cookieRejectionWatcherSessions.add(ses);
+    ses.cookies.on("changed", (_event, cookie, cause, removed) => {
+      try {
+        if (!removed || !cookie) return;
+        if (cookie.name !== "sessionKey" && cookie.name !== "sessionKeyV3") return;
+        if (cause === "expired-overwrite" || cause === "explicit") {
+          markSessionKeyRejected(cookie.value || "", `cookie ${cookie.name} removed (${cause})`);
+        }
+      } catch {}
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function attachAuthCookieHeaderInjector(ses, mgr, opts = {}) {
   try {
     if (!ses || !ses.webRequest || typeof ses.webRequest.onBeforeSendHeaders !== "function") {
       return false;
     }
+    attachSessionRejectionWatcher(ses);
     if (cookieInjectorAttachedSessions.has(ses)) {
       return true;
     }
@@ -404,35 +550,109 @@ function attachAuthCookieHeaderInjector(ses, mgr, opts = {}) {
       urls: ["https://claude.ai/*", "https://*.claude.ai/*"],
     };
 
-    ses.webRequest.onBeforeSendHeaders(filter, (details, callback) => {
-      const requestHeaders = { ...(details && details.requestHeaders ? details.requestHeaders : {}) };
-      try {
-        const loaded = loadSyncedAuthSession(mgr, opts);
-        if (loaded && loaded.cookieMap && loaded.cookieMap.size > 0) {
-          let cookieHeaderKey = "Cookie";
-          let existingCookieVal = "";
-          for (const key of Object.keys(requestHeaders)) {
-            if (key.toLowerCase() === "cookie") {
-              cookieHeaderKey = key;
-              existingCookieVal = Array.isArray(requestHeaders[key])
-                ? requestHeaders[key].join("; ")
-                : String(requestHeaders[key] || "");
-              break;
-            }
-          }
-          const nextCookieHeader = mergeCookieHeader(existingCookieVal, loaded.cookieMap);
-          if (nextCookieHeader) {
-            requestHeaders[cookieHeaderKey] = nextCookieHeader;
-          }
-        }
-      } catch (err) {
-        console.warn("[claude-agentic] onBeforeSendHeaders cookie inject error:", err?.message || err);
-      }
+    const origOnBeforeSendHeaders = ses.webRequest.onBeforeSendHeaders.bind(ses.webRequest);
+
+    const ownHandler = (details, callback) => {
+      const requestHeaders = applyAuthCookieHeadersToRequest(
+        details,
+        details && details.requestHeaders ? details.requestHeaders : {},
+        mgr,
+        opts
+      );
       callback({ requestHeaders });
-    });
+    };
+
+    origOnBeforeSendHeaders(filter, ownHandler);
+
+    // Electron only allows a single onBeforeSendHeaders listener per session.
+    // Claude Desktop registers its own defaultSession listener (injecting anthropic-client-app,
+    // anthropic-desktop-topbar, etc.); wrap onBeforeSendHeaders so both listeners chain cleanly
+    // instead of clobbering each other.
+    ses.webRequest.onBeforeSendHeaders = (...args) => {
+      let userFilter = null;
+      let userListener = null;
+      if (args.length === 1) {
+        userListener = args[0];
+      } else if (args.length >= 2) {
+        userFilter = args[0];
+        userListener = args[1];
+      }
+      if (typeof userListener !== "function") {
+        return origOnBeforeSendHeaders(filter, ownHandler);
+      }
+      const chained = (details, callback) => {
+        userListener(details, (res) => {
+          if (res && res.cancel) {
+            callback(res);
+            return;
+          }
+          const baseHeaders =
+            res && res.requestHeaders
+              ? res.requestHeaders
+              : details && details.requestHeaders
+              ? details.requestHeaders
+              : {};
+          const mergedHeaders = applyAuthCookieHeadersToRequest(details, baseHeaders, mgr, opts);
+          callback({ ...(res || {}), requestHeaders: mergedHeaders });
+        });
+      };
+      return userFilter ? origOnBeforeSendHeaders(userFilter, chained) : origOnBeforeSendHeaders(chained);
+    };
+
     return true;
   } catch (err) {
     console.warn("[claude-agentic] Failed to attach auth cookie header injector:", err?.message || err);
+    return false;
+  }
+}
+
+function installRelaunchLoopGuard(app, opts = {}) {
+  try {
+    if (!app || typeof app.relaunch !== "function") return false;
+    if (relaunchGuardedApps.has(app)) return true;
+    relaunchGuardedApps.add(app);
+
+    const guardFile = opts.guardFilePath || path.join(PATCH_DIR, "relaunch-guard.json");
+    const windowMs = typeof opts.windowMs === "number" && opts.windowMs > 0 ? opts.windowMs : RELAUNCH_GUARD_WINDOW_MS;
+    const maxRelaunches =
+      typeof opts.maxRelaunches === "number" && opts.maxRelaunches > 0 ? opts.maxRelaunches : MAX_RELAUNCHES_PER_WINDOW;
+    const nowFn = typeof opts.now === "function" ? opts.now : () => Date.now();
+    const origRelaunch = app.relaunch.bind(app);
+
+    app.relaunch = function guardedRelaunch(options) {
+      const now = nowFn();
+      let timestamps = [];
+      try {
+        if (fs.existsSync(guardFile)) {
+          const parsed = JSON.parse(fs.readFileSync(guardFile, "utf8"));
+          if (Array.isArray(parsed)) {
+            timestamps = parsed.filter((t) => typeof t === "number" && Number.isFinite(t) && now - t >= 0 && now - t <= windowMs);
+          }
+        }
+      } catch {
+        timestamps = [];
+      }
+
+      if (timestamps.length >= maxRelaunches) {
+        console.warn(
+          `[claude-agentic] Blocked rapid app.relaunch() loop (${timestamps.length} relaunches in ${windowMs}ms)`
+        );
+        return false;
+      }
+
+      timestamps.push(now);
+      try {
+        fs.mkdirSync(path.dirname(guardFile), { recursive: true });
+        const tmp = `${guardFile}.tmp.${process.pid}`;
+        fs.writeFileSync(tmp, JSON.stringify(timestamps) + "\n", { mode: 0o600 });
+        fs.renameSync(tmp, guardFile);
+      } catch {}
+
+      return origRelaunch(options);
+    };
+    return true;
+  } catch (err) {
+    console.warn("[claude-agentic] Failed to install relaunch loop guard:", err?.message || err);
     return false;
   }
 }
@@ -566,6 +786,7 @@ function hasSessionCookies(sessionObj) {
 
 function isOnboardingOrLoginUrl(url) {
   if (!url || typeof url !== "string") return false;
+  if (isLogoutOrReauthUrl(url)) return false;
   return (
     /^https?:\/\/(preview\.)?claude\.(ai|com)\/(login|get-started|getting-started|onboarding|welcome)(\/|\?|$)/i.test(
       url
@@ -854,7 +1075,14 @@ async function tryOnboardingDomReadyRedirect(wc, ses, mgr) {
     }
 
     const attempts = loginRedirectGuard.get(wc) || 0;
-    if (!activeSession || !hasSessionKeyCookie(activeSession.cookies) || attempts >= MAX_ONBOARDING_REDIRECTS) {
+    const sk = getSessionKeyValue(activeSession?.cookies);
+    if (
+      !activeSession ||
+      !hasSessionKeyCookie(activeSession.cookies) ||
+      !sk ||
+      isSessionKeyRejected(sk) ||
+      attempts >= MAX_ONBOARDING_REDIRECTS
+    ) {
       return false;
     }
 
@@ -1077,6 +1305,8 @@ function registerIpcHandlers(electron, mgr) {
       const res = mgr.switchProfile(name);
       const ses = getDefaultSessionSafe(session);
       if (res.session && ses) {
+        const nextSk = getSessionKeyValue(res.session.cookies);
+        if (nextSk) clearRejectedSessionKey(nextSk);
         const hydrated = await hydrateSessionCookies(ses, res.session);
         if (hydrated) {
           reloadClaudeWindows();
@@ -1117,11 +1347,17 @@ function registerIpcHandlers(electron, mgr) {
       try {
         const active = mgr ? mgr.getActiveSession() : null;
         if (active && hasSessionKeyCookie(active.cookies)) {
-          event.returnValue = true;
-          return;
+          const sk = getSessionKeyValue(active.cookies);
+          if (sk && !isSessionKeyRejected(sk)) {
+            event.returnValue = true;
+            return;
+          }
         }
         const loaded = loadSyncedAuthSession(mgr);
-        event.returnValue = Boolean(loaded.sessionObj && hasSessionKeyCookie(loaded.cookies));
+        const loadedSk = getSessionKeyValue(loaded.cookies);
+        event.returnValue = Boolean(
+          loaded.sessionObj && hasSessionKeyCookie(loaded.cookies) && loadedSk && !isSessionKeyRejected(loadedSk)
+        );
       } catch {
         event.returnValue = false;
       }
@@ -1141,6 +1377,8 @@ function attachMainPatches() {
   }
   const { app, session } = electron;
   if (!app) return;
+
+  installRelaunchLoopGuard(app);
 
   const mgr = getPoolManager();
   if (mgr) {
@@ -1214,12 +1452,30 @@ function attachMainPatches() {
           } catch {}
         };
 
+        const trackLogoutOrReauth = (navUrl) => {
+          try {
+            if (isLogoutOrReauthUrl(navUrl)) {
+              const loaded = loadSyncedAuthSession(mgr);
+              const sk = getSessionKeyValue(loaded.cookieMap);
+              markSessionKeyRejected(sk, `navigated to ${navUrl}`);
+            }
+          } catch {}
+        };
+
+        wc.on("will-redirect", (_ev, navUrl) => {
+          trackLogoutOrReauth(navUrl);
+        });
+        wc.on("did-navigate", (_ev, navUrl) => {
+          trackLogoutOrReauth(navUrl);
+        });
         wc.on("dom-ready", () => {
+          trackLogoutOrReauth(wc.getURL?.() || "");
           void handleReady();
         });
-        wc.on("did-navigate-in-page", () => {
+        wc.on("did-navigate-in-page", (_ev, navUrl) => {
           try {
-            const url = wc.getURL?.() || "";
+            const url = navUrl || wc.getURL?.() || "";
+            trackLogoutOrReauth(url);
             if (isOnboardingOrLoginUrl(url)) {
               const currentSes = (wc && wc.session) || getDefaultSessionSafe(session);
               if (currentSes) {
@@ -1262,6 +1518,14 @@ module.exports = {
   loadSyncedAuthSession,
   mergeCookieHeader,
   attachAuthCookieHeaderInjector,
+  attachSessionRejectionWatcher,
+  installRelaunchLoopGuard,
+  getSessionKeyValue,
+  markSessionKeyRejected,
+  isSessionKeyRejected,
+  clearRejectedSessionKey,
+  isLogoutOrReauthUrl,
+  isCookieInjectionExcludedUrl,
   hydrateSessionCookies,
   ensureOnboardingConfigFlags,
   extractOAuthFromDesktopConfig,

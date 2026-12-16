@@ -1487,6 +1487,63 @@ html.agy-custom-theme-active [role="dialog"] :has(> input[type="search"]):focus-
   padding: 2px 0;
 }
 
+.agy-accent-row {
+  padding: 2px 0;
+}
+
+.agy-accent-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.agy-accent-swatch {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--agy-m3-border);
+  cursor: pointer;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  transition: transform 110ms ease, box-shadow 110ms ease, border-color 110ms ease;
+}
+
+.agy-accent-swatch:hover {
+  transform: scale(1.14);
+}
+
+.agy-accent-swatch.is-active {
+  border-color: var(--agy-m3-text);
+  box-shadow: 0 0 0 2px var(--agy-m3-surface), 0 0 0 3.5px var(--agy-m3-text);
+}
+
+.agy-accent-picker {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--agy-m3-border);
+  background: transparent;
+  cursor: pointer;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.agy-accent-picker::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.agy-accent-picker::-webkit-color-swatch {
+  border: 0;
+  border-radius: 50%;
+}
+
+.agy-accent-reset {
+  margin-left: 2px;
+}
+
 .agy-bg-pointer-label {
   font-size: 11.5px;
   font-weight: 500;

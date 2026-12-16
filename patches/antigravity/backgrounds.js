@@ -13,6 +13,7 @@
   const OPTIONS = [
     { id: "none", title: "None", description: "Default Antigravity background with zero GPU overhead.", shader: "none" },
     { id: "custom-wallpaper", title: "Custom Wallpaper (Image / GIF / Video)", description: "Upload a local image, GIF, or video, or paste any wallpaper URL.", shader: "wallpaper" },
+    { id: "threads", title: "Threads", description: "Abstract homepage flowing threads that fray apart and part around the cursor.", shader: "threads", p: [1.05, 0.6, 1.0] },
     { id: "acid-squares", title: "Acid Squares", description: "A rolling field of glossy squares that ripples under two drifting colored lights.", shader: "dither", p: [1.8, 0.22, 1.0] },
     { id: "aero-shards", title: "Aero Shards", description: "Silk ribbons of thick glass shards streaming on layered depths, catching light along their edges.", shader: "silk", p: [1.5, 0.30, 1.3] },
     { id: "antigravity", title: "Antigravity", description: "A field of particles that lifts into a glowing ring around the cursor and bursts outward on click.", shader: "2d-antigravity" },
@@ -72,10 +73,9 @@
     { id: "silk", title: "Silk", description: "Flowing satin folds with glossy highlights that turn toward the cursor.", shader: "silk", p: [1.0, 0.24, 1.0] },
     { id: "sliced-waves", title: "Sliced Waves", description: "Waves of colored light sliced into glowing bars, seen in depth.", shader: "waves", p: [1.4, 0.35, 1.1] },
     { id: "soft-aurora", title: "Soft Aurora", description: "Soft aurora borealis shader with 3D Perlin noise and cosine gradient palettes.", shader: "aurora", p: [0.75, 0.16, 1.1] },
-    { id: "threads", title: "Threads", description: "Flowing threads that fray apart and part around the cursor.", shader: "waves", p: [1.1, 0.32, 1.0] },
     { id: "topography", title: "Topography", description: "A 3D terrain drawn in glowing contour lines that rises under the cursor.", shader: "topography", p: [1.0, 0.18, 1.0] },
     { id: "waves", title: "Waves", description: "Dense flowing lines that sway like silk, bend around the cursor and spring back.", shader: "waves", p: [1.0, 0.45, 1.0] },
-    { id: "web-threads", title: "Web Threads", description: "Glowing threads woven through luminous pinch points that light up under the cursor.", shader: "silk", p: [1.4, 0.28, 1.1] },
+    { id: "web-threads", title: "Web Threads", description: "Glowing threads woven through luminous pinch points that light up under the cursor.", shader: "threads", p: [1.35, 0.45, 1.15] },
   ];
 
   const TIERS = {
@@ -101,7 +101,7 @@
     panelGlass: true,
     panelBlur: 10,
     pauseOnBlur: true,
-    accent: "#a855f7",
+    accent: "#f4f5f6",
     customMediaUrl: "",
     customMediaType: "image",
   };
@@ -194,13 +194,30 @@
   function computePalette(accentHex, isLight) {
     const [r, g, b] = hexToRgb01(accentHex);
     const [h, s] = rgbToHsl(r, g, b);
-    const L = isLight ? 0.44 : 0.60;
-    const S = s < 0.12 ? 0.05 : clamp(s * 0.85, 0.35, 0.78);
+    const grey = s < 0.12;
+    const bg = isLight ? [0.961, 0.961, 0.957] : [0.031, 0.031, 0.039];
+    if (grey) {
+      return isLight
+        ? {
+            main: [0.247, 0.247, 0.275],
+            warm: [0.322, 0.322, 0.357],
+            cool: [0.443, 0.443, 0.478],
+            bg,
+          }
+        : {
+            main: [0.957, 0.961, 0.965],
+            warm: [0.831, 0.831, 0.847],
+            cool: [0.545, 0.553, 0.580],
+            bg,
+          };
+    }
+    const L = isLight ? 0.42 : 0.62;
+    const S = clamp(s * 0.85, 0.35, 0.78);
     return {
       main: hslToRgb01(h, S, L),
-      warm: hslToRgb01(h + 34, S, L),
-      cool: hslToRgb01(h - 34, S * 0.9, L - 0.06),
-      bg: isLight ? [0.95, 0.95, 0.98] : [0.04, 0.04, 0.06],
+      warm: hslToRgb01(h + 32, S, L),
+      cool: hslToRgb01(h - 32, S * 0.9, L - 0.06),
+      bg,
     };
   }
 
@@ -454,6 +471,88 @@
         float contour = smoothstep(0.08, 0.015, lines);
         vec3 col = mix(u_bg, mix(u_c3, u_c1, clamp(h, 0.0, 1.0)), contour * 0.85);
         gl_FragColor = vec4(col, 1.0);
+      }`,
+    threads: `${FRAG_HEADER}
+      float Perlin2D(vec2 P) {
+        vec2 Pi = floor(P);
+        vec4 Pf_Pfmin1 = P.xyxy - vec4(Pi, Pi + 1.0);
+        vec4 Pt = vec4(Pi.xy, Pi.xy + 1.0);
+        Pt = Pt - floor(Pt * (1.0 / 71.0)) * 71.0;
+        Pt += vec2(26.0, 161.0).xyxy;
+        Pt *= Pt;
+        Pt = Pt.xzxz * Pt.yyww;
+        vec4 hash_x = fract(Pt * (1.0 / 951.135664));
+        vec4 hash_y = fract(Pt * (1.0 / 642.949883));
+        vec4 grad_x = hash_x - 0.49999;
+        vec4 grad_y = hash_y - 0.49999;
+        vec4 grad_results = inversesqrt(grad_x * grad_x + grad_y * grad_y) * (grad_x * Pf_Pfmin1.xzxz + grad_y * Pf_Pfmin1.yyww);
+        grad_results *= 1.4142135623730950;
+        vec2 blend = Pf_Pfmin1.xy * Pf_Pfmin1.xy * Pf_Pfmin1.xy * (Pf_Pfmin1.xy * (Pf_Pfmin1.xy * 6.0 - 15.0) + 10.0);
+        vec4 blend2 = vec4(blend, vec2(1.0 - blend));
+        return dot(grad_results, blend2.zxzx * blend2.wwyy);
+      }
+      void main() {
+        float aspect = u_res.x / max(u_res.y, 1.0);
+        // Rotate into Abstract v2 Threads' 25-degree tilted coordinate frame.
+        vec2 centered = (v_uv - 0.5) * vec2(aspect, 1.0);
+        float cA = 0.90630779;
+        float sA = 0.42261826;
+        vec2 rot = vec2(centered.x * cA + centered.y * sA, -centered.x * sA + centered.y * cA);
+        vec2 uv = vec2(rot.x / max(aspect, 1.0) + 0.5, rot.y + 0.5);
+
+        vec2 mCent = (u_mouse - 0.5) * vec2(aspect, 1.0);
+        vec2 mRot = vec2(mCent.x * cA + mCent.y * sA, -mCent.x * sA + mCent.y * cA);
+        vec2 mUv = vec2(mRot.x / max(aspect, 1.0) + 0.5, mRot.y + 0.5);
+
+        float waves = max(0.5, u_param.x);
+        float speed = u_param.y;
+        float timeScaled = u_time * speed * 0.1 + (u_mouse.x - 0.5) * (0.45 * u_pointer_strength);
+        float mouseAmp = 1.0 + (u_mouse.y - 0.5) * (0.25 * u_pointer_strength);
+
+        vec3 accum = vec3(0.0);
+        float alphaSum = 0.0;
+        const float COUNT = 32.0;
+
+        for (int i = 0; i < 32; i++) {
+          float perc = float(i) / COUNT;
+          float splitPoint = 0.04 + perc * 0.5;
+          float ampNorm = smoothstep(splitPoint, max(0.7, splitPoint + 0.2), uv.x);
+          float finalAmp = ampNorm * 0.42 * mouseAmp;
+          float xnoise = mix(
+            Perlin2D(vec2(timeScaled * 2.5, (uv.x * waves + perc) * 2.5)),
+            Perlin2D(vec2(timeScaled * 3.5, (uv.x * waves + timeScaled) * 3.5)) / 1.5,
+            clamp(uv.x, 0.0, 1.0) * 0.3
+          );
+          float y = 0.5 + (perc - 0.5) * 0.38 + xnoise * 0.5 * finalAmp;
+          if (u_pointer_strength > 0.01) {
+            vec2 delta = vec2(uv.x - mUv.x, y - mUv.y);
+            float pull = exp(-dot(delta, delta) / 0.025);
+            y += delta.y * pull * 0.16 * u_pointer_strength;
+          }
+          float blur = smoothstep(splitPoint, splitPoint + 0.05, uv.x) * perc;
+          float thickness = mix(0.0042, 0.0012, perc) + 0.0085 * blur;
+          float d = abs(uv.y - y);
+          float lineCov = 1.0 - smoothstep(0.0, thickness, d);
+          float taper = 1.0 - smoothstep(0.0, 1.0, pow(max(perc, 0.0001), 0.3)) * 0.82;
+          float cov = lineCov * taper * 0.48 * u_param.z;
+          vec3 lineCol = mix(u_c1, u_c2, perc);
+          accum += lineCol * cov * (1.0 - alphaSum * 0.65);
+          alphaSum = clamp(alphaSum + cov * (1.0 - alphaSum * 0.5), 0.0, 1.0);
+        }
+
+        // Subtle Abstract homepage starfield dust specks.
+        vec2 starGrid = v_uv * vec2(aspect * 38.0, 38.0);
+        vec2 sid = floor(starGrid);
+        vec2 sf = fract(starGrid) - 0.5;
+        float sr = hash21(sid + 17.3);
+        float dust = 0.0;
+        if (sr > 0.945) {
+          float tw = 0.45 + 0.55 * sin(u_time * (0.9 + sr * 2.0) + sr * 40.0);
+          dust = smoothstep(0.14, 0.0, length(sf)) * tw * 0.24;
+        }
+
+        vec3 col = mix(u_bg, u_bg + accum, 1.0) + mix(u_c1, u_c2, 0.35) * dust;
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
       }`,
     waves: `${FRAG_HEADER}
       void main() {

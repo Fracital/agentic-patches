@@ -2796,3 +2796,169 @@ test("claudeCustomPatches webRequest.onBeforeSendHeaders injects allowlisted coo
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("claudeCustomPatches breaks involuntary-logout cookie loop, chains Claude webRequest listener, and rate-limits app.relaunch", async () => {
+  const {
+    attachAuthCookieHeaderInjector,
+    installRelaunchLoopGuard,
+    isLogoutOrReauthUrl,
+    isOnboardingOrLoginUrl,
+    isSessionKeyRejected,
+    clearRejectedSessionKey,
+    tryOnboardingDomReadyRedirect,
+  } = require("../patches/claude/claudeCustomPatches.js");
+
+  const tmpRoot = makeTempDir();
+  try {
+    clearRejectedSessionKey();
+
+    // 1. Logout / reauth URLs are detected and excluded from onboarding redirects
+    assert.equal(isLogoutOrReauthUrl("https://claude.ai/logout?involuntary=1&returnTo=%2Flogin"), true);
+    assert.equal(isLogoutOrReauthUrl("https://claude.ai/login?from=logout&reauth=1&returnTo=%2Fnew"), true);
+    assert.equal(isLogoutOrReauthUrl("https://claude.ai/sso-callback?code=123"), true);
+    assert.equal(isLogoutOrReauthUrl("https://claude.ai/new"), false);
+    assert.equal(isOnboardingOrLoginUrl("https://claude.ai/login?from=logout&reauth=1&returnTo=%2Fnew"), false);
+    assert.equal(isOnboardingOrLoginUrl("https://claude.ai/logout?involuntary=1"), false);
+
+    // 2. Chaining onBeforeSendHeaders + expired-overwrite circuit breaker
+    const stateDir = path.join(tmpRoot, "claude-account");
+    const defaultProfileDir = path.join(stateDir, "profiles", "default");
+    fs.mkdirSync(defaultProfileDir, { recursive: true });
+    const sessionKeyVal = "sk-ant-sid01-loop-test-key-99999";
+    const sessionKeyV3Val = "sk-ant-sid01-loop-test-v3-88888";
+    fs.writeFileSync(
+      path.join(defaultProfileDir, "session.json"),
+      JSON.stringify({
+        accountUuid: "acct-loop-1",
+        cookies: [
+          { name: "sessionKey", value: sessionKeyVal },
+          { name: "sessionKeyV3", value: sessionKeyV3Val },
+          { name: "lastActiveOrg", value: "org-loop-1" },
+        ],
+      })
+    );
+
+    let activeHandler = null;
+    const cookieListeners = new Map();
+    const mockSes = {
+      cookies: {
+        on(ev, fn) {
+          cookieListeners.set(ev, fn);
+        },
+        async set() {},
+        async remove() {},
+      },
+      webRequest: {
+        onBeforeSendHeaders(a, b) {
+          activeHandler = typeof b === "function" ? b : a;
+        },
+      },
+    };
+
+    assert.equal(attachAuthCookieHeaderInjector(mockSes, null, { stateDir, force: true }), true);
+
+    // Simulate Claude Desktop's own yXa listener registering AFTER ours
+    mockSes.webRequest.onBeforeSendHeaders((details, cb) => {
+      cb({
+        requestHeaders: {
+          ...details.requestHeaders,
+          "anthropic-client-app": "claude-desktop",
+          "anthropic-desktop-topbar": "1",
+        },
+      });
+    });
+
+    // Normal request gets BOTH Claude Desktop headers AND allowlisted cookies
+    let normalOut = null;
+    activeHandler({ url: "https://claude.ai/new", requestHeaders: {} }, (res) => {
+      normalOut = res.requestHeaders;
+    });
+    assert.equal(normalOut["anthropic-client-app"], "claude-desktop");
+    assert.equal(normalOut["anthropic-desktop-topbar"], "1");
+    assert.ok(normalOut.Cookie.includes(`sessionKey=${sessionKeyVal}`));
+
+    // Logout and reauth login requests NEVER get injected cookies
+    let reauthOut = null;
+    activeHandler(
+      { url: "https://claude.ai/login?from=logout&reauth=1&returnTo=%2Fnew", requestHeaders: {} },
+      (res) => {
+        reauthOut = res.requestHeaders;
+      }
+    );
+    assert.equal(reauthOut["anthropic-client-app"], "claude-desktop");
+    assert.equal(reauthOut.Cookie, undefined);
+
+    // Simulate /logout expiring sessionKey -> circuit breaker rejects both sessionKey and sessionKeyV3
+    const onCookieChanged = cookieListeners.get("changed");
+    assert.equal(typeof onCookieChanged, "function");
+    onCookieChanged({}, { name: "sessionKey", value: sessionKeyVal }, "expired-overwrite", true);
+    assert.equal(isSessionKeyRejected(sessionKeyVal), true);
+    assert.equal(isSessionKeyRejected(sessionKeyV3Val), true);
+
+    // Subsequent /new request no longer injects the rejected sessionKey
+    let postRejectOut = null;
+    activeHandler({ url: "https://claude.ai/new", requestHeaders: {} }, (res) => {
+      postRejectOut = res.requestHeaders;
+    });
+    assert.equal(postRejectOut.Cookie, undefined);
+
+    // tryOnboardingDomReadyRedirect refuses to re-hydrate or redirect a rejected sessionKey
+    let loadedUrl = null;
+    const mockWc = {
+      isDestroyed: () => false,
+      getURL: () => "https://claude.ai/login",
+      loadURL: async (u) => {
+        loadedUrl = u;
+      },
+    };
+    const mockMgr = {
+      getActiveSession: () => ({
+        cookies: [{ name: "sessionKey", value: sessionKeyVal }],
+      }),
+    };
+    const redirected = await tryOnboardingDomReadyRedirect(mockWc, mockSes, mockMgr);
+    assert.equal(redirected, false);
+    assert.equal(loadedUrl, null);
+
+    // 3. Process-level app.relaunch() loop guard blocks >3 rapid relaunches in 60s
+    let relaunchCalls = 0;
+    let fakeNow = 1_700_000_000_000;
+    const mockApp = {
+      relaunch() {
+        relaunchCalls += 1;
+        return true;
+      },
+    };
+    const guardFile = path.join(tmpRoot, "relaunch-guard.json");
+    assert.equal(
+      installRelaunchLoopGuard(mockApp, {
+        guardFilePath: guardFile,
+        windowMs: 60_000,
+        maxRelaunches: 3,
+        now: () => fakeNow,
+      }),
+      true
+    );
+    assert.equal(mockApp.relaunch({ args: [] }), true);
+    fakeNow += 1000;
+    assert.equal(mockApp.relaunch({ args: [] }), true);
+    fakeNow += 1000;
+    assert.equal(mockApp.relaunch({ args: [] }), true);
+    fakeNow += 1000;
+    // 4th relaunch within 60s is blocked
+    assert.equal(mockApp.relaunch({ args: [] }), false);
+    assert.equal(relaunchCalls, 3);
+    // After window expires, relaunch works again
+    fakeNow += 65_000;
+    assert.equal(mockApp.relaunch({ args: [] }), true);
+    assert.equal(relaunchCalls, 4);
+
+    // 4. live.js guards logout/reauth pages
+    const liveJs = fs.readFileSync(path.resolve("patches/claude/live.js"), "utf8");
+    assert.ok(liveJs.includes("isLogoutOrReauthPage"));
+    assert.ok(liveJs.includes("from=logout"));
+  } finally {
+    clearRejectedSessionKey();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

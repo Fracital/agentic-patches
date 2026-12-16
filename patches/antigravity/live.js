@@ -2358,16 +2358,12 @@
   let lastClickedSettingsTab = "";
 
   const AGY_THEME_PRESETS = [
-    { name: "default", label: "Default", background: "#141418", accent: "#a855f7", fg: "#f2f2f2", light: false, native: true },
-    { name: "light", label: "Light", background: "#f5f5f4", accent: "#111111", fg: "#111111", light: true },
-    { name: "nordlight", label: "Nord Light", background: "#eceff4", accent: "#5e81ac", fg: "#2e3440", light: true },
-    { name: "sepia", label: "Sepia", background: "#f3ead8", accent: "#8a5a2b", fg: "#2b2118", light: true },
-    { name: "lavender", label: "Lavender", background: "#f3f0fa", accent: "#6b4fbb", fg: "#221a33", light: true },
-    { name: "mint", label: "Mint", background: "#eef7f2", accent: "#1f8a5b", fg: "#10261b", light: true },
-    { name: "peach", label: "Peach", background: "#fff4ec", accent: "#d9532b", fg: "#33201a", light: true },
+    { name: "abstract", label: "Abstract", background: "#08080a", accent: "#f4f5f6", fg: "#f4f5f6", light: false },
+    { name: "default", label: "Default", background: "#141418", accent: "#f4f5f6", fg: "#f3f3f7", light: false, native: true },
     { name: "dark", label: "Dark", background: "#000000", accent: "#ffffff", fg: "#f2f2f2", light: false },
-    { name: "amoled-blue", label: "AMOLED Blue", background: "#000000", accent: "#3b82f6", fg: "#f2f2f2", light: false },
+    { name: "light", label: "Light", background: "#f5f5f4", accent: "#111111", fg: "#111111", light: true },
     { name: "blue", label: "Blue", background: "#070b16", accent: "#5b8cff", fg: "#f2f2f2", light: false },
+    { name: "amoled-blue", label: "AMOLED Blue", background: "#000000", accent: "#3b82f6", fg: "#f2f2f2", light: false },
     { name: "slate", label: "Slate", background: "#0f172a", accent: "#94a3b8", fg: "#e2e8f0", light: false },
     { name: "midnight", label: "Midnight", background: "#0a0f1e", accent: "#c7d2fe", fg: "#e6e9f5", light: false },
     { name: "ocean", label: "Ocean", background: "#06141d", accent: "#4cc9f0", fg: "#e3f4fb", light: false },
@@ -2391,8 +2387,13 @@
     { name: "cyberpunk", label: "Cyberpunk", background: "#0b0b14", accent: "#ff2a6d", fg: "#e8e8ff", light: false },
     { name: "synthwave", label: "Synthwave", background: "#241b3a", accent: "#ff7edb", fg: "#f4ecff", light: false },
     { name: "coffee", label: "Coffee", background: "#1b1512", accent: "#d4a373", fg: "#f1e9e2", light: false },
+    { name: "sepia", label: "Sepia", background: "#f3ead8", accent: "#8a5a2b", fg: "#2b2118", light: true },
+    { name: "lavender", label: "Lavender", background: "#f3f0fa", accent: "#6b4fbb", fg: "#221a33", light: true },
+    { name: "mint", label: "Mint", background: "#eef7f2", accent: "#1f8a5b", fg: "#10261b", light: true },
+    { name: "peach", label: "Peach", background: "#fff4ec", accent: "#d9532b", fg: "#33201a", light: true },
+    { name: "nordlight", label: "Nord Light", background: "#eceff4", accent: "#5e81ac", fg: "#2e3440", light: true },
     { name: "christmas", label: "Christmas", background: "#0c1f17", accent: "#e23a3a", fg: "#fbf3e4", light: false },
-    { name: "custom", label: "Custom", background: "#0b0b10", accent: "#a855f7", fg: "#f2f2f2", light: false },
+    { name: "custom", label: "Custom", background: "#0b0b10", accent: "#f4f5f6", fg: "#f2f2f2", light: false },
   ];
 
   function getThemePresetsApi() {
@@ -2431,7 +2432,9 @@
     const opts = customOpts && typeof customOpts === "object" ? customOpts : {};
     const isCustom = preset.name === "custom";
     const bg = isCustom ? opts.customBg || preset.bg || preset.background : preset.bg || preset.background;
-    const accent = isCustom ? opts.customAccent || preset.accent : preset.accent;
+    const accent =
+      (opts.accentOverride && /^#[0-9a-f]{6}$/i.test(opts.accentOverride) ? opts.accentOverride : "") ||
+      (isCustom ? opts.customAccent || preset.accent : preset.accent);
     const light = isCustom ? isLightHex(bg) : Boolean(preset.light);
     const fg = isCustom ? (light ? "#111111" : "#f2f2f2") : preset.fg || (light ? "#111111" : "#f2f2f2");
     return Object.assign({}, preset, {
@@ -2481,13 +2484,14 @@
             return {
               name,
               customBg: /^#[0-9a-f]{6}$/i.test(parsed.customBg || "") ? parsed.customBg : "#0b0b10",
-              customAccent: /^#[0-9a-f]{6}$/i.test(parsed.customAccent || "") ? parsed.customAccent : "#9333ea",
+              customAccent: /^#[0-9a-f]{6}$/i.test(parsed.customAccent || "") ? parsed.customAccent : "#f4f5f6",
+              accentOverride: /^#[0-9a-f]{6}$/i.test(parsed.accentOverride || "") ? parsed.accentOverride.toLowerCase() : "",
             };
           }
         }
       }
     } catch {}
-    return { name: "default", customBg: "#0b0b10", customAccent: "#9333ea" };
+    return { name: "default", customBg: "#0b0b10", customAccent: "#f4f5f6", accentOverride: "" };
   }
 
   function syncNativeThemeModeButton(light) {
@@ -2528,7 +2532,7 @@
     const legacyEl = document.getElementById(LEGACY_THEME_STYLE_ID);
     if (legacyEl) legacyEl.remove();
     let styleEl = document.getElementById(THEME_STYLE_ID);
-    if (!themeCfg || themeCfg.name === "default") {
+    if (!themeCfg || (themeCfg.name === "default" && !themeCfg.accentOverride)) {
       root.classList.remove("agy-custom-theme-active", "agy-custom-theme-light", "agy-custom-theme-dark", "agy-theme-light");
       root.removeAttribute("data-agy-theme");
       if (root.dataset.agyOrigThemeClass !== undefined) {
@@ -2547,7 +2551,11 @@
     }
 
     const api = getThemePresetsApi();
-    const customOpts = { customBg: themeCfg.customBg, customAccent: themeCfg.customAccent };
+    const customOpts = {
+      customBg: themeCfg.customBg,
+      customAccent: themeCfg.customAccent,
+      accentOverride: themeCfg.accentOverride || "",
+    };
     const tokens = resolveThemePresetTokens(themeCfg.name, customOpts);
     const bg = tokens.bg || tokens.background || "#0b0b10";
     const accent = tokens.accent || "#9333ea";
@@ -2926,7 +2934,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     "soft-aurora":
       "radial-gradient(ellipse at 30% 35%, rgba(167,243,208,0.72), transparent 60%), radial-gradient(ellipse at 72% 60%, rgba(196,181,253,0.72), transparent 60%), #171a2b",
     threads:
-      "repeating-linear-gradient(155deg, transparent 0 6px, rgba(251,191,36,0.55) 6px 7px, rgba(168,85,247,0.5) 7px 8px, transparent 8px 14px), #0c0a16",
+      "radial-gradient(circle at 22% 28%, rgba(244,245,246,0.55) 0 1px, transparent 2px), radial-gradient(circle at 78% 72%, rgba(244,245,246,0.45) 0 1px, transparent 2px), repeating-linear-gradient(155deg, transparent 0 5px, rgba(244,245,246,0.52) 5px 6px, rgba(212,212,216,0.28) 6px 7.5px, transparent 7.5px 12px), #08080a",
     topography:
       "repeating-radial-gradient(ellipse at 45% 55%, transparent 0 4px, rgba(52,211,153,0.55) 4px 5px, transparent 5px 10px), #071714",
     waves:
@@ -3055,9 +3063,9 @@ html.agy-custom-theme-active .agy-btn-primary {
       card.appendChild(preview);
       card.appendChild(metaTop);
       card.addEventListener("click", () => {
-        saveAndApplyCustomTheme({ ...themeCfg, name: preset.name });
-        if (engine && !preset.native) {
-          engine.setConfig({ accent: swatchAccent });
+        saveAndApplyCustomTheme({ ...themeCfg, name: preset.name, accentOverride: "" });
+        if (engine) {
+          engine.setConfig({ accent: preset.native ? "#f4f5f6" : swatchAccent });
         }
         renderAppearancePanel(panel);
       });
@@ -3065,11 +3073,96 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     panel.appendChild(themeGrid);
 
+    // Compact Accent Color picker (recolors BOTH active theme and background shader)
+    const activeTokens = resolveThemePresetTokens(themeCfg.name, {
+      customBg: themeCfg.customBg,
+      customAccent: themeCfg.customAccent,
+      accentOverride: themeCfg.accentOverride || "",
+    });
+    const activeAccent = (themeCfg.accentOverride || activeTokens.accent || "#f4f5f6").toLowerCase();
+    const accentSwatches = (getThemePresetsApi()?.ACCENT_SWATCHES) || [
+      { name: "Abstract White", hex: "#f4f5f6" },
+      { name: "Blue", hex: "#5b8cff" },
+      { name: "Cyan", hex: "#4cc9f0" },
+      { name: "Violet", hex: "#a855f7" },
+      { name: "Pink", hex: "#ff2a6d" },
+      { name: "Emerald", hex: "#7bd389" },
+      { name: "Amber", hex: "#fabd2f" },
+      { name: "Coral", hex: "#ff7a45" },
+    ];
+    const applyAccentColor = (hex) => {
+      const clean = String(hex || "").trim().toLowerCase();
+      if (!/^#[0-9a-f]{6}$/.test(clean)) return;
+      const cur = loadCustomTheme();
+      const next = { ...cur, accentOverride: clean };
+      if (next.name === "custom") next.customAccent = clean;
+      saveAndApplyCustomTheme(next);
+      if (engine) engine.setConfig({ accent: clean });
+      renderAppearancePanel(panel);
+    };
+
+    const accentRow = document.createElement("div");
+    accentRow.className = "agy-bg-row agy-accent-row";
+    const accentLbl = document.createElement("span");
+    accentLbl.className = "agy-bg-pointer-label";
+    accentLbl.textContent = "Accent";
+    const swatchWrap = document.createElement("div");
+    swatchWrap.className = "agy-accent-swatches";
+    for (const sw of accentSwatches) {
+      const dot = document.createElement("button");
+      dot.type = "button";
+      dot.className = `agy-accent-swatch${activeAccent === sw.hex.toLowerCase() ? " is-active" : ""}`;
+      dot.title = sw.name;
+      dot.setAttribute("aria-label", `Accent ${sw.name}`);
+      dot.dataset.accentHex = sw.hex.toLowerCase();
+      dot.style.background = sw.hex;
+      dot.addEventListener("click", () => applyAccentColor(sw.hex));
+      swatchWrap.appendChild(dot);
+    }
+    const accentPick = document.createElement("input");
+    accentPick.type = "color";
+    accentPick.className = "agy-bg-color agy-accent-picker";
+    accentPick.title = "Custom accent color";
+    accentPick.setAttribute("aria-label", "Custom accent color");
+    accentPick.value = /^#[0-9a-f]{6}$/i.test(activeAccent) ? activeAccent : "#f4f5f6";
+    accentPick.addEventListener("input", () => {
+      const clean = accentPick.value.toLowerCase();
+      const cur = loadCustomTheme();
+      const next = { ...cur, accentOverride: clean };
+      if (next.name === "custom") next.customAccent = clean;
+      saveAndApplyCustomTheme(next);
+      if (engine) engine.setConfig({ accent: clean });
+    });
+    accentPick.addEventListener("change", () => renderAppearancePanel(panel));
+    swatchWrap.appendChild(accentPick);
+
+    if (themeCfg.accentOverride) {
+      const resetAccentBtn = document.createElement("button");
+      resetAccentBtn.type = "button";
+      resetAccentBtn.className = "agy-bg-seg-btn agy-accent-reset";
+      resetAccentBtn.textContent = "Reset";
+      resetAccentBtn.addEventListener("click", () => {
+        const cur = loadCustomTheme();
+        const next = { ...cur, accentOverride: "" };
+        saveAndApplyCustomTheme(next);
+        const restored = resolveThemePresetTokens(next.name, {
+          customBg: next.customBg,
+          customAccent: next.customAccent,
+        });
+        if (engine) engine.setConfig({ accent: restored.native ? "#f4f5f6" : (restored.accent || "#f4f5f6") });
+        renderAppearancePanel(panel);
+      });
+      swatchWrap.appendChild(resetAccentBtn);
+    }
+    accentRow.appendChild(accentLbl);
+    accentRow.appendChild(swatchWrap);
+    panel.appendChild(accentRow);
+
     if (themeCfg.name === "custom") {
       const customRow = document.createElement("div");
       customRow.className = "agy-bg-row";
       const lbl = document.createElement("span");
-      lbl.textContent = "Custom colors";
+      lbl.textContent = "Custom background";
       const pickers = document.createElement("div");
       pickers.className = "agy-bg-inline";
       const bgPick = document.createElement("input");
@@ -3079,18 +3172,8 @@ html.agy-custom-theme-active .agy-btn-primary {
       bgPick.addEventListener("input", () => {
         saveAndApplyCustomTheme({ ...loadCustomTheme(), name: "custom", customBg: bgPick.value });
       });
-      const accPick = document.createElement("input");
-      accPick.type = "color";
-      accPick.className = "agy-bg-color";
-      accPick.value = themeCfg.customAccent;
-      accPick.addEventListener("input", () => {
-        saveAndApplyCustomTheme({ ...loadCustomTheme(), name: "custom", customAccent: accPick.value });
-        if (engine) engine.setConfig({ accent: accPick.value });
-      });
       pickers.appendChild(document.createTextNode("BG"));
       pickers.appendChild(bgPick);
-      pickers.appendChild(document.createTextNode("Accent"));
-      pickers.appendChild(accPick);
       customRow.appendChild(lbl);
       customRow.appendChild(pickers);
       panel.appendChild(customRow);

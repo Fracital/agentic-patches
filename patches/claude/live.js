@@ -112,7 +112,15 @@
     );
   }
 
+  function isLogoutOrReauthPage() {
+    const p = window.location.pathname || "";
+    if (/^\/(logout|sso-callback|magic-link)(\/|$)/i.test(p)) return true;
+    const q = window.location.search || "";
+    return /[?&](from=logout|reauth=1|involuntary=1)\b/i.test(q);
+  }
+
   function isLoginOrOnboardingPage() {
+    if (isLogoutOrReauthPage()) return false;
     const p = window.location.pathname || "";
     return /^\/(login|get-started|getting-started|onboarding|welcome|setup-desktop-3p)(\/|$)/i.test(p);
   }
@@ -181,7 +189,7 @@
     }
 
     // 3. Standalone welcome/getting-started headings when no chat composer is present
-    if (!hasActiveChatComposer(document)) {
+    if (!hasActiveChatComposer(document) && !isLogoutOrReauthPage()) {
       const headings = document.querySelectorAll("h1, h2, h3");
       for (const h of headings) {
         if (!(h instanceof HTMLElement) || isOwnPoolElement(h)) continue;
@@ -220,6 +228,7 @@
 
   async function handleOnboardingBypass() {
     if (onboardingBypassInFlight) return;
+    if (isLogoutOrReauthPage()) return;
     const isOnboardingUrl = isLoginOrOnboardingPage();
     const isDomGate = isOnboardingDomGate();
     annihilateWelcomeAndOnboardingDom();
@@ -229,9 +238,10 @@
 
     onboardingBypassInFlight = true;
     try {
+      const hasSyncCheck = typeof bridge.hasSessionSync === "function";
       let hasSyncSession = false;
       try {
-        hasSyncSession = Boolean(typeof bridge.hasSessionSync === "function" && bridge.hasSessionSync());
+        hasSyncSession = Boolean(hasSyncCheck && bridge.hasSessionSync());
       } catch {}
 
       // If no local pooled account exists yet (e.g. fresh desktop install), auto-sync from devbox once per load.
@@ -254,11 +264,13 @@
         }
       }
 
-      // Only redirect once per 60s when a real pooled account or synced session cookie exists (never bootloop).
+      // Only redirect once per 60s when a real, non-rejected session cookie exists (never bootloop).
       const activeProf = Array.isArray(latestStatus?.profiles)
         ? latestStatus.profiles.find((p) => p && p.name === latestStatus.active)
         : null;
-      const hasValidSession = hasSyncSession || Boolean(latestStatus?.active && activeProf?.hasSession === true);
+      const hasValidSession = hasSyncCheck
+        ? hasSyncSession
+        : Boolean(latestStatus?.active && activeProf?.hasSession === true);
       if (hasValidSession) {
         const guardKey = "claudePoolLastRedirectAt:" + (latestStatus?.active || "default");
         let lastTs = 0;

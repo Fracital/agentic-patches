@@ -62,583 +62,417 @@
   }
 
   function isLightHex(hex) {
-    return relativeLuminance(hex) > 0.36;
+    return relativeLuminance(hex) > 0.4;
   }
 
   function pickContrastFg(bgHex, darkCandidate, lightCandidate) {
-    const dark = darkCandidate || "#111318";
+    const dark = darkCandidate || "#0a0a0c";
     const light = lightCandidate || "#ffffff";
     return contrastRatio(dark, bgHex) >= contrastRatio(light, bgHex)
       ? dark
       : light;
   }
 
-  // Hand-picked, high-contrast tokens tuned for Antigravity 2.0 UI surfaces.
-  // Primary text (fg) guarantees >= 7:1 WCAG AAA contrast on bg, sidebar, card, composerBg, and inputBg.
-  // Muted text (fgMuted), placeholder, and interactive pills guarantee >= 4.5:1 WCAG AA contrast.
-  const RAW_PRESETS = [
+  // Ensures a foreground color meets minRatio on bgHex by nudging toward targetFg.
+  function ensureContrast(fgHex, bgHex, minRatio, targetFg) {
+    if (contrastRatio(fgHex, bgHex) >= minRatio) return fgHex;
+    const target = targetFg || (isLightHex(bgHex) ? "#0a0a0c" : "#f4f5f6");
+    for (let step = 1; step <= 12; step++) {
+      const candidate = mixHex(target, fgHex, step / 12);
+      if (contrastRatio(candidate, bgHex) >= minRatio) return candidate;
+    }
+    return target;
+  }
+
+  // Compact accent color swatches for recoloring any theme + background shader.
+  const ACCENT_SWATCHES = Object.freeze([
+    Object.freeze({ name: "Abstract White", hex: "#f4f5f6" }),
+    Object.freeze({ name: "Blue", hex: "#5b8cff" }),
+    Object.freeze({ name: "Cyan", hex: "#4cc9f0" }),
+    Object.freeze({ name: "Violet", hex: "#a855f7" }),
+    Object.freeze({ name: "Pink", hex: "#ff2a6d" }),
+    Object.freeze({ name: "Emerald", hex: "#7bd389" }),
+    Object.freeze({ name: "Amber", hex: "#fabd2f" }),
+    Object.freeze({ name: "Coral", hex: "#ff7a45" }),
+  ]);
+
+  // Exact Abstract v2 theme definitions from /home/dev/src/abulxt/main/src/lib/theme.ts
+  // plus the Abstract homepage obsidian monochrome theme front-and-center and Antigravity's native Default.
+  const ABSTRACT_RAW_PRESETS = [
+    {
+      name: "abstract",
+      label: "Abstract",
+      description: "Abstract homepage obsidian and crisp white.",
+      background: "#08080a",
+      accent: "#f4f5f6",
+      fg: "#f4f5f6",
+      sidebar: "#0c0c0f",
+      card: "#111114",
+      secondary: "#18181d",
+      muted: "#141418",
+      composerBg: "#111114",
+      inputBg: "#0d0d10",
+      inputFocusBg: "#16161b",
+      border: "#26262e",
+    },
     {
       name: "default",
       label: "Default",
+      description: "Native Antigravity theme.",
       native: true,
-      light: false,
-      bg: "#141418",
-      sidebar: "#0f1014",
-      sidebarActive: "#232031",
-      newChatBg: "#1e1b2a",
-      newChatBorder: "#453b63",
-      newChatFg: "#f2effa",
-      composerBg: "#1a1a21",
-      composerBorder: "#343442",
-      sshPillBg: "#1c1829",
-      sshPillBorder: "#4b3b75",
-      sshPillFg: "#e2d4ff",
-      inputBg: "#0d0d11",
-      inputFocusBg: "#16161d",
-      inputBorder: "#383847",
-      placeholder: "#9494a8",
-      card: "#1b1b22",
-      secondary: "#252530",
-      muted: "#20202a",
-      border: "#30303d",
+      background: "#141418",
+      accent: "#f4f5f6",
       fg: "#f3f3f7",
-      fgMuted: "#a4a4b4",
-      accent: "#9333ea",
-      accentFg: "#ffffff",
-    },
-    {
-      name: "light",
-      label: "Light",
-      light: true,
-      bg: "#f6f6f5",
-      sidebar: "#ececeb",
-      sidebarActive: "#e0e0de",
-      newChatBg: "#ffffff",
-      newChatBorder: "#c8c8c5",
-      newChatFg: "#111111",
-      composerBg: "#ffffff",
-      composerBorder: "#cfcfcc",
-      sshPillBg: "#e6e7eb",
-      sshPillBorder: "#bfc2ca",
-      sshPillFg: "#1a1c22",
-      inputBg: "#f2f2f0",
-      inputFocusBg: "#ffffff",
-      inputBorder: "#c2c2be",
-      placeholder: "#5e5e5e",
-      card: "#ffffff",
-      secondary: "#e7e7e5",
-      muted: "#efefed",
-      border: "#d4d4d1",
-      fg: "#141414",
-      fgMuted: "#545454",
-      accent: "#18181b",
-      accentFg: "#ffffff",
-    },
-    {
-      name: "nord-light",
-      label: "Nord Light",
-      light: true,
-      bg: "#eceff4",
-      sidebar: "#e2e7f0",
-      sidebarActive: "#d3dce9",
-      newChatBg: "#f6f8fb",
-      newChatBorder: "#b7c4d8",
-      newChatFg: "#1e2633",
-      composerBg: "#f8fafc",
-      composerBorder: "#bcc8da",
-      sshPillBg: "#dae3f0",
-      sshPillBorder: "#9cb2ce",
-      sshPillFg: "#1d2d44",
-      inputBg: "#e8edf5",
-      inputFocusBg: "#ffffff",
-      inputBorder: "#aebcd1",
-      placeholder: "#4e5d73",
-      card: "#f6f8fb",
-      secondary: "#dde4ef",
-      muted: "#e5eaf2",
-      border: "#c4cedd",
-      fg: "#202632",
-      fgMuted: "#475569",
-      accent: "#3b5f8a",
-      accentFg: "#ffffff",
-    },
-    {
-      name: "sepia",
-      label: "Sepia",
-      light: true,
-      bg: "#f4ecdc",
-      sidebar: "#eae0cb",
-      sidebarActive: "#dfd1b5",
-      newChatBg: "#fbf7ee",
-      newChatBorder: "#c7b28f",
-      newChatFg: "#2a1f15",
-      composerBg: "#fcf9f2",
-      composerBorder: "#cbb795",
-      sshPillBg: "#e7dac1",
-      sshPillBorder: "#b89c72",
-      sshPillFg: "#382613",
-      inputBg: "#f0e6d2",
-      inputFocusBg: "#fdfaf3",
-      inputBorder: "#bfa883",
-      placeholder: "#644f3a",
-      card: "#fbf6ec",
-      secondary: "#e6dac3",
-      muted: "#ede3cf",
-      border: "#d1c1a3",
-      fg: "#261c13",
-      fgMuted: "#5d4935",
-      accent: "#7c4d1f",
-      accentFg: "#ffffff",
-    },
-    {
-      name: "lavender",
-      label: "Lavender",
-      light: true,
-      bg: "#f3f0fa",
-      sidebar: "#eae4f6",
-      sidebarActive: "#ddd4f1",
-      newChatBg: "#faf8fe",
-      newChatBorder: "#bfb0e0",
-      newChatFg: "#211738",
-      composerBg: "#fbfaff",
-      composerBorder: "#c5b7e4",
-      sshPillBg: "#e3daf5",
-      sshPillBorder: "#a993d9",
-      sshPillFg: "#2c1c52",
-      inputBg: "#eee9f8",
-      inputFocusBg: "#ffffff",
-      inputBorder: "#b8a8dc",
-      placeholder: "#5c4c80",
-      card: "#faf8fe",
-      secondary: "#e5ddf4",
-      muted: "#ece6f8",
-      border: "#cfc3e8",
-      fg: "#1f1633",
-      fgMuted: "#544575",
-      accent: "#5e43a8",
-      accentFg: "#ffffff",
-    },
-    {
-      name: "mint",
-      label: "Mint",
-      light: true,
-      bg: "#eef7f2",
-      sidebar: "#e2f0e8",
-      sidebarActive: "#d0e7da",
-      newChatBg: "#f7fcf9",
-      newChatBorder: "#a3ceb7",
-      newChatFg: "#0f291c",
-      composerBg: "#f9fdfb",
-      composerBorder: "#add4bf",
-      sshPillBg: "#d8eee2",
-      sshPillBorder: "#87bea2",
-      sshPillFg: "#0f3322",
-      inputBg: "#e7f4ed",
-      inputFocusBg: "#ffffff",
-      inputBorder: "#9bc6af",
-      placeholder: "#3f6552",
-      card: "#f7fcf9",
-      secondary: "#ddeee5",
-      muted: "#e6f3ec",
-      border: "#badac8",
-      fg: "#10281c",
-      fgMuted: "#395e4c",
-      accent: "#16734b",
-      accentFg: "#ffffff",
-    },
-    {
-      name: "peach",
-      label: "Peach",
-      light: true,
-      bg: "#fff3eb",
-      sidebar: "#f8e7dc",
-      sidebarActive: "#f1d6c5",
-      newChatBg: "#fffaf6",
-      newChatBorder: "#dfb59c",
-      newChatFg: "#331c14",
-      composerBg: "#fffbf8",
-      composerBorder: "#e3bda6",
-      sshPillBg: "#f6dfd0",
-      sshPillBorder: "#d29d7d",
-      sshPillFg: "#452113",
-      inputBg: "#fbede3",
-      inputFocusBg: "#ffffff",
-      inputBorder: "#dab096",
-      placeholder: "#704b3c",
-      card: "#fffaf6",
-      secondary: "#f5e2d5",
-      muted: "#faeae0",
-      border: "#e5c5b0",
-      fg: "#2e1a13",
-      fgMuted: "#6c483a",
-      accent: "#b83e18",
-      accentFg: "#ffffff",
     },
     {
       name: "dark",
       label: "Dark",
-      light: false,
-      bg: "#000000",
-      sidebar: "#09090b",
-      sidebarActive: "#1c1c21",
-      newChatBg: "#141418",
-      newChatBorder: "#34343d",
-      newChatFg: "#f5f5f7",
-      composerBg: "#0f0f12",
-      composerBorder: "#2d2d35",
-      sshPillBg: "#15151a",
-      sshPillBorder: "#393944",
-      sshPillFg: "#e4e4ec",
-      inputBg: "#17171c",
-      inputFocusBg: "#1f1f26",
-      inputBorder: "#363640",
-      placeholder: "#9c9cab",
-      card: "#111114",
-      secondary: "#1b1b20",
-      muted: "#16161b",
-      border: "#282830",
-      fg: "#f4f4f6",
-      fgMuted: "#9d9daa",
-      accent: "#f4f4f5",
-      accentFg: "#09090b",
+      description: "Black and white.",
+      background: "#000000",
+      accent: "#ffffff",
+      fg: "#f2f2f2",
     },
     {
-      name: "amoled-blue",
-      label: "AMOLED Blue",
-      light: false,
-      bg: "#000000",
-      sidebar: "#060912",
-      sidebarActive: "#101c36",
-      newChatBg: "#0c1730",
-      newChatBorder: "#244785",
-      newChatFg: "#eef4ff",
-      composerBg: "#0a0f1c",
-      composerBorder: "#1e3259",
-      sshPillBg: "#0b1936",
-      sshPillBorder: "#254e94",
-      sshPillFg: "#cbe0ff",
-      inputBg: "#0f1626",
-      inputFocusBg: "#152036",
-      inputBorder: "#253d6b",
-      placeholder: "#8fa6cf",
-      card: "#0a0e18",
-      secondary: "#121a2c",
-      muted: "#0e1524",
-      border: "#1c2a46",
-      fg: "#f0f5ff",
-      fgMuted: "#91a6cc",
-      accent: "#3b82f6",
-      accentFg: "#041024",
+      name: "light",
+      label: "Light",
+      description: "Paper white, ink black.",
+      background: "#f5f5f4",
+      accent: "#111111",
+      fg: "#111111",
     },
     {
       name: "blue",
       label: "Blue",
-      light: false,
-      bg: "#070c18",
-      sidebar: "#0a1122",
-      sidebarActive: "#162544",
-      newChatBg: "#12203d",
-      newChatBorder: "#2b4d8a",
-      newChatFg: "#edf3ff",
-      composerBg: "#0d1629",
-      composerBorder: "#233963",
-      sshPillBg: "#102140",
-      sshPillBorder: "#2f579e",
-      sshPillFg: "#cfe1ff",
-      inputBg: "#060a14",
-      inputFocusBg: "#121e38",
-      inputBorder: "#274173",
-      placeholder: "#8fa7d1",
-      card: "#0e172a",
-      secondary: "#16233d",
-      muted: "#121d33",
-      border: "#203357",
-      fg: "#eff4ff",
-      fgMuted: "#93a9cf",
+      description: "Deep navy, electric accent.",
+      background: "#070b16",
       accent: "#5b8cff",
-      accentFg: "#061129",
+      fg: "#f2f2f2",
+    },
+    {
+      name: "amoled-blue",
+      label: "AMOLED Blue",
+      description: "True black, blue accent.",
+      background: "#000000",
+      accent: "#3b82f6",
+      fg: "#f2f2f2",
     },
     {
       name: "slate",
       label: "Slate",
-      light: false,
-      bg: "#0f172a",
-      sidebar: "#0b1120",
-      sidebarActive: "#1e293b",
-      newChatBg: "#1a2538",
-      newChatBorder: "#3b4c68",
-      newChatFg: "#f1f5f9",
-      composerBg: "#152033",
-      composerBorder: "#334155",
-      sshPillBg: "#19263b",
-      sshPillBorder: "#475569",
-      sshPillFg: "#dbe6f5",
-      inputBg: "#09101f",
-      inputFocusBg: "#1c2940",
-      inputBorder: "#384963",
-      placeholder: "#9aadca",
-      card: "#162033",
-      secondary: "#1e2b42",
-      muted: "#192438",
-      border: "#2e3d54",
-      fg: "#f1f5f9",
-      fgMuted: "#9fb0c7",
+      description: "Cool grey, steel accent.",
+      background: "#0f172a",
       accent: "#94a3b8",
-      accentFg: "#0b1120",
+      fg: "#e2e8f0",
     },
     {
       name: "midnight",
       label: "Midnight",
-      light: false,
-      bg: "#0a0f1e",
-      sidebar: "#070b17",
-      sidebarActive: "#192242",
-      newChatBg: "#151d38",
-      newChatBorder: "#36467a",
-      newChatFg: "#eef0fc",
-      composerBg: "#10172c",
-      composerBorder: "#29355c",
-      sshPillBg: "#161f3d",
-      sshPillBorder: "#3e4e8a",
-      sshPillFg: "#d9e0ff",
-      inputBg: "#060914",
-      inputFocusBg: "#151f3b",
-      inputBorder: "#31406e",
-      placeholder: "#97a3cc",
-      card: "#11182e",
-      secondary: "#192340",
-      muted: "#141d36",
-      border: "#263257",
-      fg: "#edf0fa",
-      fgMuted: "#9aa5c9",
+      description: "Ink blue, soft white.",
+      background: "#0a0f1e",
       accent: "#c7d2fe",
-      accentFg: "#0e1530",
+      fg: "#e6e9f5",
     },
     {
-      name: "catppuccin",
-      label: "Catppuccin Mocha",
-      light: false,
-      bg: "#1e1e2e",
-      sidebar: "#181825",
-      sidebarActive: "#313244",
-      newChatBg: "#2a273d",
-      newChatBorder: "#594c7a",
-      newChatFg: "#edf0fc",
-      composerBg: "#242436",
-      composerBorder: "#45475a",
-      sshPillBg: "#29263c",
-      sshPillBorder: "#64538c",
-      sshPillFg: "#e4d4ff",
-      inputBg: "#13131f",
-      inputFocusBg: "#2a2b3d",
-      inputBorder: "#4d4f66",
-      placeholder: "#a7b0cf",
-      card: "#252537",
-      secondary: "#313244",
-      muted: "#2b2b3d",
-      border: "#414357",
-      fg: "#e6ebfa",
-      fgMuted: "#adb5d1",
-      accent: "#cba6f7",
-      accentFg: "#181326",
+      name: "ocean",
+      label: "Ocean",
+      description: "Deep sea, cyan accent.",
+      background: "#06141d",
+      accent: "#4cc9f0",
+      fg: "#e3f4fb",
+    },
+    {
+      name: "nord",
+      label: "Nord",
+      description: "Arctic blues.",
+      background: "#2e3440",
+      accent: "#88c0d0",
+      fg: "#eceff4",
+    },
+    {
+      name: "tokyo",
+      label: "Tokyo Night",
+      description: "Night city blues.",
+      background: "#1a1b26",
+      accent: "#7aa2f7",
+      fg: "#c0caf5",
+    },
+    {
+      name: "onedark",
+      label: "One Dark",
+      description: "Atom classic.",
+      background: "#282c34",
+      accent: "#61afef",
+      fg: "#abb2bf",
+    },
+    {
+      name: "palenight",
+      label: "Palenight",
+      description: "Material purple.",
+      background: "#292d3e",
+      accent: "#c792ea",
+      fg: "#a6accd",
     },
     {
       name: "dracula",
       label: "Dracula",
-      light: false,
-      bg: "#21222c",
-      sidebar: "#191a22",
-      sidebarActive: "#343746",
-      newChatBg: "#2e2a42",
-      newChatBorder: "#61508a",
-      newChatFg: "#f8f8f2",
-      composerBg: "#282a36",
-      composerBorder: "#44475a",
-      sshPillBg: "#2d2842",
-      sshPillBorder: "#6b579c",
-      sshPillFg: "#e5d4ff",
-      inputBg: "#15161e",
-      inputFocusBg: "#2e3140",
-      inputBorder: "#50546b",
-      placeholder: "#b0b8d4",
-      card: "#282a36",
-      secondary: "#343746",
-      muted: "#2e303e",
-      border: "#44475a",
-      fg: "#f8f8f2",
-      fgMuted: "#b6bed6",
+      description: "Purple on charcoal.",
+      background: "#282a36",
       accent: "#bd93f9",
-      accentFg: "#191326",
+      fg: "#f8f8f2",
+    },
+    {
+      name: "mocha",
+      label: "Mocha",
+      description: "Catppuccin mocha.",
+      background: "#1e1e2e",
+      accent: "#cba6f7",
+      fg: "#cdd6f4",
+    },
+    {
+      name: "kanagawa",
+      label: "Kanagawa",
+      description: "Wave ink, wisteria.",
+      background: "#1f1f28",
+      accent: "#957fb8",
+      fg: "#dcd7ba",
+    },
+    {
+      name: "everforest",
+      label: "Everforest",
+      description: "Soft woodland greens.",
+      background: "#2d353b",
+      accent: "#a7c080",
+      fg: "#d3c6aa",
     },
     {
       name: "gruvbox",
       label: "Gruvbox",
-      light: false,
-      bg: "#242424",
-      sidebar: "#1d2021",
-      sidebarActive: "#3c3836",
-      newChatBg: "#362f26",
-      newChatBorder: "#7a633c",
-      newChatFg: "#fbf1c7",
-      composerBg: "#2c2a29",
-      composerBorder: "#504945",
-      sshPillBg: "#382f22",
-      sshPillBorder: "#876b36",
-      sshPillFg: "#fce5a8",
-      inputBg: "#181a1b",
-      inputFocusBg: "#33302d",
-      inputBorder: "#5e5550",
-      placeholder: "#baa991",
-      card: "#2c2a29",
-      secondary: "#3c3836",
-      muted: "#33302e",
-      border: "#504945",
-      fg: "#f2e5bc",
-      fgMuted: "#bfb29b",
+      description: "Warm retro.",
+      background: "#282828",
       accent: "#fabd2f",
-      accentFg: "#1d1a14",
+      fg: "#ebdbb2",
     },
     {
-      name: "tokyo-night",
-      label: "Tokyo Night",
-      light: false,
-      bg: "#1a1b26",
-      sidebar: "#16161e",
-      sidebarActive: "#282e44",
-      newChatBg: "#222940",
-      newChatBorder: "#42588c",
-      newChatFg: "#e6ecff",
-      composerBg: "#202230",
-      composerBorder: "#3b4261",
-      sshPillBg: "#202a45",
-      sshPillBorder: "#45609e",
-      sshPillFg: "#cfe0ff",
-      inputBg: "#12131c",
-      inputFocusBg: "#25283b",
-      inputBorder: "#424a6e",
-      placeholder: "#9eaad4",
-      card: "#212333",
-      secondary: "#292e42",
-      muted: "#24283b",
-      border: "#383f5c",
-      fg: "#dce4ff",
-      fgMuted: "#a4b0d6",
-      accent: "#7aa2f7",
-      accentFg: "#0f1526",
+      name: "ayu",
+      label: "Ayu Mirage",
+      description: "Dusk with amber.",
+      background: "#1f2430",
+      accent: "#ffcc66",
+      fg: "#cccac2",
     },
     {
-      name: "rose-pine",
+      name: "rosepine",
       label: "Rose Pine",
-      light: false,
-      bg: "#191724",
-      sidebar: "#14121d",
-      sidebarActive: "#2c283e",
-      newChatBg: "#2a2334",
-      newChatBorder: "#664d5d",
-      newChatFg: "#f2eefa",
-      composerBg: "#201d2e",
-      composerBorder: "#403d52",
-      sshPillBg: "#2d2332",
-      sshPillBorder: "#755464",
-      sshPillFg: "#f5d7d6",
-      inputBg: "#110f1a",
-      inputFocusBg: "#272438",
-      inputBorder: "#4a4561",
-      placeholder: "#aba5c4",
-      card: "#211e30",
-      secondary: "#2a273f",
-      muted: "#26233a",
-      border: "#3e3a52",
-      fg: "#ebe8f7",
-      fgMuted: "#afa9c7",
+      description: "Soft rose on pine.",
+      background: "#191724",
       accent: "#ebbcba",
-      accentFg: "#1f1419",
+      fg: "#e0def4",
+    },
+    {
+      name: "solarized",
+      label: "Solarized",
+      description: "Classic dark teal.",
+      background: "#002b36",
+      accent: "#2aa198",
+      fg: "#93a1a1",
+    },
+    {
+      name: "monokai",
+      label: "Monokai",
+      description: "Green on olive.",
+      background: "#272822",
+      accent: "#a6e22e",
+      fg: "#f8f8f2",
+    },
+    {
+      name: "forest",
+      label: "Forest",
+      description: "Deep green, moss accent.",
+      background: "#0b1410",
+      accent: "#7bd389",
+      fg: "#e3efe6",
+    },
+    {
+      name: "terminal",
+      label: "Terminal",
+      description: "Phosphor green on black.",
+      background: "#000000",
+      accent: "#33ff33",
+      fg: "#c8ffc8",
+    },
+    {
+      name: "ember",
+      label: "Ember",
+      description: "Near-black, orange accent.",
+      background: "#120c0a",
+      accent: "#ff7a45",
+      fg: "#f3ece8",
+    },
+    {
+      name: "crimson",
+      label: "Crimson",
+      description: "Dark wine, red accent.",
+      background: "#120508",
+      accent: "#e63946",
+      fg: "#f7e8ea",
+    },
+    {
+      name: "cyberpunk",
+      label: "Cyberpunk",
+      description: "Neon pink on void.",
+      background: "#0b0b14",
+      accent: "#ff2a6d",
+      fg: "#e8e8ff",
+    },
+    {
+      name: "synthwave",
+      label: "Synthwave",
+      description: "Retro violet, hot pink.",
+      background: "#241b3a",
+      accent: "#ff7edb",
+      fg: "#f4ecff",
+    },
+    {
+      name: "coffee",
+      label: "Coffee",
+      description: "Espresso brown, caramel.",
+      background: "#1b1512",
+      accent: "#d4a373",
+      fg: "#f1e9e2",
+    },
+    {
+      name: "sepia",
+      label: "Sepia",
+      description: "Warm paper.",
+      background: "#f3ead8",
+      accent: "#8a5a2b",
+      fg: "#2b2118",
+    },
+    {
+      name: "lavender",
+      label: "Lavender",
+      description: "Light lilac, violet accent.",
+      background: "#f3f0fa",
+      accent: "#6b4fbb",
+      fg: "#221a33",
+    },
+    {
+      name: "mint",
+      label: "Mint",
+      description: "Light mint, green accent.",
+      background: "#eef7f2",
+      accent: "#1f8a5b",
+      fg: "#10261b",
+    },
+    {
+      name: "peach",
+      label: "Peach",
+      description: "Light cream, coral accent.",
+      background: "#fff4ec",
+      accent: "#d9532b",
+      fg: "#33201a",
+    },
+    {
+      name: "nordlight",
+      label: "Nord Light",
+      description: "Snow storm, frost blue.",
+      background: "#eceff4",
+      accent: "#5e81ac",
+      fg: "#2e3440",
+    },
+    {
+      name: "christmas",
+      label: "Christmas",
+      description: "Pine green, berry red, falling snow.",
+      background: "#0c1f17",
+      accent: "#e23a3a",
+      fg: "#fbf3e4",
     },
     {
       name: "custom",
       label: "Custom",
-      light: false,
-      bg: "#0b0b10",
-      sidebar: "#07070b",
-      sidebarActive: "#1d1a29",
-      newChatBg: "#181524",
-      newChatBorder: "#3f335c",
-      newChatFg: "#f2effa",
-      composerBg: "#12121a",
-      composerBorder: "#2d2d3d",
-      sshPillBg: "#191529",
-      sshPillBorder: "#4a3973",
-      sshPillFg: "#e2d4ff",
-      inputBg: "#161620",
-      inputFocusBg: "#1e1e2b",
-      inputBorder: "#36364a",
-      placeholder: "#9c9cb5",
-      card: "#13131b",
-      secondary: "#1d1d29",
-      muted: "#181822",
-      border: "#2b2b3a",
-      fg: "#f2f2f7",
-      fgMuted: "#a0a0b5",
-      accent: "#9333ea",
-      accentFg: "#ffffff",
+      description: "Pick your own colours.",
+      background: "#0b0b10",
+      accent: "#f4f5f6",
+      fg: "#f2f2f2",
     },
   ];
 
-  // Include `background` alias on every preset for compatibility with callers reading `preset.background`.
-  const THEME_PRESETS = RAW_PRESETS.map((p) =>
-    Object.freeze(Object.assign({}, p, { background: p.bg }))
-  );
-
-  const PRESET_ALIASES = Object.freeze({
-    nordlight: "nord-light",
-    tokyo: "tokyo-night",
-    mocha: "catppuccin",
-    rosepine: "rose-pine",
-  });
-
-  function resolvePreset(nameOrPreset) {
-    if (nameOrPreset && typeof nameOrPreset === "object") {
-      if (nameOrPreset.name) {
-        const canonical = PRESET_ALIASES[nameOrPreset.name] || nameOrPreset.name;
-        const found = THEME_PRESETS.find((t) => t.name === canonical);
-        if (found) return found;
-      }
-      return nameOrPreset;
-    }
-    const key = String(nameOrPreset || "default").trim().toLowerCase();
-    const canonical = PRESET_ALIASES[key] || key;
-    return THEME_PRESETS.find((t) => t.name === canonical) || THEME_PRESETS[0];
-  }
-
-  function deriveCustomTokens(customBg, customAccent) {
-    const bg = normalizeHex(customBg, "#0b0b10");
-    const accent = normalizeHex(customAccent, "#9333ea");
+  // Derives Abstract v2's surface tokens (matching abulxt main/src/lib/theme.ts)
+  // while keeping WCAG AA/AAA text contrast crisp across every surface.
+  function derivePresetTokens(raw, overrides) {
+    const ov = overrides && typeof overrides === "object" ? overrides : {};
+    const bg = normalizeHex(ov.background || ov.bg || raw.background || raw.bg, "#08080a");
+    const accent = normalizeHex(ov.accent || raw.accent, "#f4f5f6");
     const light = isLightHex(bg);
-    const fg = light ? "#121318" : "#f3f4f8";
-    const fgMuted = light ? mixHex(fg, bg, 0.72) : mixHex(fg, bg, 0.7);
-    const sidebar = light ? mixHex(bg, "#000000", 0.94) : mixHex(bg, "#000000", 0.72);
-    const card = light ? mixHex(bg, "#ffffff", 0.35) : mixHex(bg, "#ffffff", 0.94);
-    const secondary = light ? mixHex(bg, "#000000", 0.91) : mixHex(bg, "#ffffff", 0.89);
-    const muted = light ? mixHex(bg, "#000000", 0.95) : mixHex(bg, "#ffffff", 0.92);
-    const sidebarActive = light ? mixHex(accent, bg, 0.14) : mixHex(accent, bg, 0.18);
-    const composerBg = light ? mixHex(bg, "#ffffff", 0.25) : mixHex(bg, "#ffffff", 0.95);
-    const inputBg = light ? mixHex(bg, "#000000", 0.96) : mixHex(bg, "#ffffff", 0.91);
-    const inputFocusBg = light ? "#ffffff" : mixHex(bg, "#ffffff", 0.87);
-    const border = light ? mixHex(fg, bg, 0.22) : mixHex(fg, bg, 0.2);
-    const inputBorder = light ? mixHex(fg, bg, 0.28) : mixHex(fg, bg, 0.26);
-    const composerBorder = light ? mixHex(fg, bg, 0.26) : mixHex(fg, bg, 0.24);
-    const placeholder = light ? mixHex(fg, inputBg, 0.68) : mixHex(fg, inputFocusBg, 0.68);
-    const newChatBg = light ? mixHex(accent, "#ffffff", 0.1) : mixHex(accent, bg, 0.16);
-    const newChatBorder = light ? mixHex(accent, bg, 0.35) : mixHex(accent, bg, 0.4);
-    const newChatFg = pickContrastFg(newChatBg, "#121318", "#f3f4f8");
-    const sshPillBg = light ? mixHex(accent, bg, 0.16) : mixHex(accent, bg, 0.2);
-    const sshPillBorder = light ? mixHex(accent, bg, 0.42) : mixHex(accent, bg, 0.46);
-    const sshPillFg = pickContrastFg(sshPillBg, "#121318", "#f3f4f8");
-    const accentFg = pickContrastFg(accent, "#111318", "#ffffff");
+    const baseFg = normalizeHex(ov.fg || raw.fg, light ? "#111111" : "#f2f2f2");
+
+    // Abstract v2 surface scale: surface = 96% bg + 4% fg, raised = 93% bg + 7% fg, hover = 91% bg + 9% fg.
+    const sidebar = raw.sidebar && !ov.background && !ov.bg
+      ? raw.sidebar
+      : light
+        ? mixHex(bg, baseFg, 0.95)
+        : mixHex(bg, baseFg, 0.96);
+    const card = raw.card && !ov.background && !ov.bg
+      ? raw.card
+      : light
+        ? mixHex(bg, "#ffffff", 0.35)
+        : mixHex(bg, baseFg, 0.93);
+    const secondary = raw.secondary && !ov.background && !ov.bg
+      ? raw.secondary
+      : light
+        ? mixHex(bg, baseFg, 0.92)
+        : mixHex(bg, baseFg, 0.89);
+    const muted = raw.muted && !ov.background && !ov.bg
+      ? raw.muted
+      : light
+        ? mixHex(bg, baseFg, 0.94)
+        : mixHex(bg, baseFg, 0.92);
+    const composerBg = raw.composerBg && !ov.background && !ov.bg
+      ? raw.composerBg
+      : light
+        ? mixHex(bg, "#ffffff", 0.28)
+        : mixHex(bg, baseFg, 0.93);
+    const inputBg = raw.inputBg && !ov.background && !ov.bg
+      ? raw.inputBg
+      : light
+        ? mixHex(bg, baseFg, 0.96)
+        : mixHex(bg, baseFg, 0.95);
+    const inputFocusBg = raw.inputFocusBg && !ov.background && !ov.bg
+      ? raw.inputFocusBg
+      : light
+        ? "#ffffff"
+        : mixHex(bg, baseFg, 0.90);
+    const border = raw.border && !ov.background && !ov.bg
+      ? raw.border
+      : light
+        ? mixHex(baseFg, bg, 0.18)
+        : mixHex(baseFg, bg, 0.15);
+    const inputBorder = light ? mixHex(baseFg, bg, 0.24) : mixHex(baseFg, bg, 0.22);
+    const composerBorder = light ? mixHex(baseFg, bg, 0.22) : mixHex(baseFg, bg, 0.20);
+
+    // Ensure primary & muted foregrounds stay crisp (AA+ >= 4.7:1) on bg, card, and inputs.
+    const fg = ensureContrast(baseFg, card, 5.5, light ? "#111111" : "#f4f5f6");
+    const rawMuted = mixHex(fg, bg, light ? 0.68 : 0.64);
+    const fgMuted = ensureContrast(rawMuted, card, 4.7, fg);
+    const placeholder = ensureContrast(mixHex(fg, inputBg, 0.62), inputBg, 4.5, fg);
+
+    // Accent-driven interactive surfaces: subtle tint so monochrome accents stay monochrome
+    // and chromatic accents cleanly tint active rows/pills without looking garish.
+    const sidebarActive = light ? mixHex(accent, bg, 0.13) : mixHex(accent, bg, 0.15);
+    const newChatBg = light ? mixHex(accent, "#ffffff", 0.10) : mixHex(accent, bg, 0.14);
+    const newChatBorder = light ? mixHex(accent, bg, 0.34) : mixHex(accent, bg, 0.34);
+    const newChatFg = pickContrastFg(newChatBg, "#111111", "#f4f5f6");
+    const sshPillBg = light ? mixHex(accent, bg, 0.14) : mixHex(accent, bg, 0.16);
+    const sshPillBorder = light ? mixHex(accent, bg, 0.38) : mixHex(accent, bg, 0.38);
+    const sshPillFg = pickContrastFg(sshPillBg, "#111111", "#f4f5f6");
+    const accentFg = pickContrastFg(accent, "#0a0a0c", "#ffffff");
 
     return {
-      name: "custom",
-      label: "Custom",
+      name: raw.name,
+      label: raw.label,
+      description: raw.description || "",
+      native: Boolean(raw.native),
       light,
       bg,
       background: bg,
@@ -667,21 +501,69 @@
     };
   }
 
+  const THEME_PRESETS = ABSTRACT_RAW_PRESETS.map((raw) =>
+    Object.freeze(derivePresetTokens(raw))
+  );
+
+  // Backward-compatible aliases for previously saved localStorage names.
+  const PRESET_ALIASES = Object.freeze({
+    "nord-light": "nordlight",
+    "tokyo-night": "tokyo",
+    catppuccin: "mocha",
+    "rose-pine": "rosepine",
+  });
+
+  function resolvePreset(nameOrPreset) {
+    if (nameOrPreset && typeof nameOrPreset === "object") {
+      if (nameOrPreset.name) {
+        const canonical = PRESET_ALIASES[nameOrPreset.name] || nameOrPreset.name;
+        const found = THEME_PRESETS.find((t) => t.name === canonical);
+        if (found) return found;
+      }
+      return nameOrPreset;
+    }
+    const key = String(nameOrPreset || "default").trim().toLowerCase();
+    const canonical = PRESET_ALIASES[key] || key;
+    return THEME_PRESETS.find((t) => t.name === canonical) || THEME_PRESETS[0];
+  }
+
+  function deriveCustomTokens(customBg, customAccent) {
+    const raw = ABSTRACT_RAW_PRESETS.find((p) => p.name === "custom") || {
+      name: "custom",
+      label: "Custom",
+      background: "#0b0b10",
+      accent: "#f4f5f6",
+    };
+    const bg = normalizeHex(customBg, "#0b0b10");
+    const accent = normalizeHex(customAccent, "#f4f5f6");
+    const light = isLightHex(bg);
+    return derivePresetTokens(raw, {
+      background: bg,
+      accent,
+      fg: light ? "#111111" : "#f2f2f2",
+    });
+  }
+
   function resolveThemeTokens(presetOrName, customOpts) {
     const preset = resolvePreset(presetOrName);
     const opts = customOpts && typeof customOpts === "object" ? customOpts : {};
-    if (preset.name === "custom" && (opts.customBg || opts.customAccent)) {
-      return deriveCustomTokens(
-        opts.customBg || preset.bg,
-        opts.customAccent || preset.accent
-      );
+    const accentOverride = opts.accentOverride && HEX_RE.test(String(opts.accentOverride).trim())
+      ? normalizeHex(opts.accentOverride, preset.accent)
+      : "";
+    if (preset.name === "custom") {
+      const bg = opts.customBg || preset.bg;
+      const accent = accentOverride || opts.customAccent || preset.accent;
+      return deriveCustomTokens(bg, accent);
+    }
+    if (accentOverride && accentOverride !== preset.accent) {
+      const raw = ABSTRACT_RAW_PRESETS.find((p) => p.name === preset.name) || preset;
+      return derivePresetTokens(raw, { accent: accentOverride });
     }
     return preset;
   }
 
   function buildThemeCss(presetOrName, customOpts) {
     const t = resolveThemeTokens(presetOrName, customOpts);
-    const glassBg = hexToRgba(t.card, t.light ? 0.78 : 0.74);
     const trackBg = hexToRgba(t.fg, 0.28);
     const dividerBg = hexToRgba(t.fg, t.light ? 0.14 : 0.13);
     const accentHover = mixHex(t.accent, t.bg, t.light ? 0.14 : 0.22);
@@ -880,6 +762,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   const api = {
     THEME_PRESETS,
     PRESET_ALIASES,
+    ACCENT_SWATCHES,
     resolvePreset,
     resolveThemeTokens,
     deriveCustomTokens,
