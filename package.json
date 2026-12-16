@@ -1,0 +1,28 @@
+{
+  "name": "agentic-patches",
+  "version": "1.0.0",
+  "description": "Cross-platform patch suite for Antigravity and Claude Code: Material 3 account switching, combined quota proxy, sticker sync, and unified prompt management.",
+  "type": "module",
+  "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Fracital/agentic-patches.git"
+  },
+  "bin": {
+    "agentic-patches": "./bin/agentic-patches.mjs",
+    "agy-account": "./patches/antigravity/agy-account.mjs",
+    "agy-agents": "./patches/antigravity/agy-agents.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "keywords": [
+    "antigravity",
+    "claude-code",
+    "patches",
+    "account-switcher"
+  ]
+}

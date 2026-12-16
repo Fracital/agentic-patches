@@ -1,0 +1,251 @@
+{
+  "version": 1,
+  "repo": "Fracital/agentic-patches",
+  "releaseTag": "stickers-v1",
+  "count": 27,
+  "stickers": {
+    "0": {
+      "id": 0,
+      "emoji": "😂",
+      "gif": "file_4486138.gif",
+      "size": 1125212,
+      "sha256": "148aca02812f9029cb77250ce01f2e364ca3b6803947b162d7fa5e8ad5e1feac",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486138.gif"
+    },
+    "1": {
+      "id": 1,
+      "emoji": "😘",
+      "gif": "file_4486139.gif",
+      "size": 1094365,
+      "sha256": "6b2edc7016f97133ddfed84db2d0ed107add254e049d3e34eb5d59f7319feeea",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486139.gif"
+    },
+    "2": {
+      "id": 2,
+      "emoji": "👍",
+      "gif": "file_4486136.gif",
+      "size": 963642,
+      "sha256": "24f70db780934f4909b4b5899ab6d8f95051ea29d1fadaed4f7f6e726b83bcdf",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486136.gif"
+    },
+    "3": {
+      "id": 3,
+      "emoji": "😱",
+      "gif": "file_4486140.gif",
+      "size": 845603,
+      "sha256": "1ac6313f592a04d7d14c37007d8bb9439aed32ce4217f917d34cbcc5ee7e6f8a",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486140.gif"
+    },
+    "4": {
+      "id": 4,
+      "emoji": "👋",
+      "gif": "file_4486137.gif",
+      "size": 1275937,
+      "sha256": "24b4b1901b9915836fbd78be6795bb62ca61e0aaf5a2c9bf23e2b8caac5aaa68",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486137.gif"
+    },
+    "5": {
+      "id": 5,
+      "emoji": "😢",
+      "gif": "file_4486135.gif",
+      "size": 1221131,
+      "sha256": "8bff72f214f87bc5f5ac059e75472d0576c53279e8fd7eedd6852798afcd1b4e",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486135.gif"
+    },
+    "6": {
+      "id": 6,
+      "emoji": "🤪",
+      "gif": "file_4486142.gif",
+      "size": 1108284,
+      "sha256": "cb58ffbf6ec1c7ed3f4bb75b1fa43f153d6e18a8aafa09002ee11075c3452033",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486142.gif"
+    },
+    "7": {
+      "id": 7,
+      "emoji": "😮",
+      "gif": "file_4486141.gif",
+      "size": 1103380,
+      "sha256": "a1647b3ac6c7abe2aa04ca5a55a1f771eafb1321e0c0d2ac8213409aac171983",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486141.gif"
+    },
+    "8": {
+      "id": 8,
+      "emoji": "😡",
+      "gif": "file_4486145.gif",
+      "size": 1061954,
+      "sha256": "e002cb9d13c6c7b42b04c36a6c48c810f76e3467cb876abc9e0032308f96e30e",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486145.gif"
+    },
+    "9": {
+      "id": 9,
+      "emoji": "🖕",
+      "gif": "file_4486144.gif",
+      "size": 1019463,
+      "sha256": "3c093e18a3e069d95a8f2c2c96b1476a36de22816af16a6465859c2e118d4650",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486144.gif"
+    },
+    "10": {
+      "id": 10,
+      "emoji": "🤩",
+      "gif": "file_4486143.gif",
+      "size": 1081577,
+      "sha256": "3f5e28a19073c2ee9301f5adc5ea89f36d824b71c61787dbee6527062b11b81f",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486143.gif"
+    },
+    "11": {
+      "id": 11,
+      "emoji": "🙃",
+      "gif": "file_4486146.gif",
+      "size": 965224,
+      "sha256": "3eabae476096c9e6fc52dd543ef876dba3398b2765d6d3ed4af19f77a68def24",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486146.gif"
+    },
+    "12": {
+      "id": 12,
+      "emoji": "🍑",
+      "gif": "file_4486147.gif",
+      "size": 506703,
+      "sha256": "95f7a58476240e51b11ec226e5bda5b8dd580efe4e17d3f3fb7c924db0fe4305",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486147.gif"
+    },
+    "13": {
+      "id": 13,
+      "emoji": "🤑",
+      "gif": "file_4486148.gif",
+      "size": 903111,
+      "sha256": "51b93d815d8fac9085c11db83ff84166123796593a8513a45c74430d823c6f10",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486148.gif"
+    },
+    "14": {
+      "id": 14,
+      "emoji": "😇",
+      "gif": "file_4486149.gif",
+      "size": 1424379,
+      "sha256": "ccb495d1f70ff8e0d24320e2b3e90c0cea40af598a30db943761d7cb6bbb5919",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486149.gif"
+    },
+    "15": {
+      "id": 15,
+      "emoji": "😵‍💫",
+      "gif": "file_4486150.gif",
+      "size": 860334,
+      "sha256": "2f8983c5c1f97b8617c1c4a84cbf322bbab7cca2c78bf1c138483a78c7e0563e",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486150.gif"
+    },
+    "16": {
+      "id": 16,
+      "emoji": "🥰",
+      "gif": "file_4486151.gif",
+      "size": 1252536,
+      "sha256": "285fe8265738018d2ab626a62a933c110604f4e5da107ac8798ec34b7c9e3715",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486151.gif"
+    },
+    "17": {
+      "id": 17,
+      "emoji": "😉",
+      "gif": "file_4486152.gif",
+      "size": 654531,
+      "sha256": "59d45a8c2d17972e2d858342cd7b099ab705204e856b58e64a144bfe34339bbf",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486152.gif"
+    },
+    "18": {
+      "id": 18,
+      "emoji": "😎",
+      "gif": "file_4486153.gif",
+      "size": 1340772,
+      "sha256": "a84a7d02eb212391f98e101826b50f04fb40dd732534e74080631dd4b7c8e5dd",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486153.gif"
+    },
+    "19": {
+      "id": 19,
+      "emoji": "🥴",
+      "gif": "file_4486154.gif",
+      "size": 1044693,
+      "sha256": "8f18d284a37403ee8e42342a7022c0b1c8e61c3ab2be908ab8ec94105fb587cf",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486154.gif"
+    },
+    "20": {
+      "id": 20,
+      "emoji": "😍",
+      "gif": "file_4486155.gif",
+      "size": 939836,
+      "sha256": "8b641e4fd471e30142f8fc697ef45c08180c48e3dbb1aac4832e9c36defd0a43",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486155.gif"
+    },
+    "21": {
+      "id": 21,
+      "emoji": "✌️",
+      "gif": "file_4486156.gif",
+      "size": 1356736,
+      "sha256": "3225db45cac0192ef4a137d4730eddf0c94fed087f079708b578406adf88823d",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486156.gif"
+    },
+    "22": {
+      "id": 22,
+      "emoji": "🤭",
+      "gif": "file_4486157.gif",
+      "size": 1095489,
+      "sha256": "32816702f48ca0d49128f2b42f8f7ca788d40fd631e2dd385afd285155dd21f7",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486157.gif"
+    },
+    "23": {
+      "id": 23,
+      "emoji": "🥲",
+      "gif": "file_4486158.gif",
+      "size": 1021329,
+      "sha256": "a726e194f4101f781c17cc99c850f338bce0d010affff594913f1bc8091e997d",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486158.gif"
+    },
+    "24": {
+      "id": 24,
+      "emoji": "🥳",
+      "gif": "file_4486159.gif",
+      "size": 1053414,
+      "sha256": "c42c4c16ec1e12db6e0df121295f9879b317c9b89af663efdcbef886970851ca",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486159.gif"
+    },
+    "25": {
+      "id": 25,
+      "emoji": "😃",
+      "gif": "file_4486161.gif",
+      "size": 864894,
+      "sha256": "546446eb10387346a4b918efbeecef583c96a91ac9dc5c75c3fe2a3ccc1e13ec",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486161.gif"
+    },
+    "26": {
+      "id": 26,
+      "emoji": "🥹",
+      "gif": "file_4486160.gif",
+      "size": 914168,
+      "sha256": "f739bc6cd53a815354c608c2d7ece9e9699ef18751a677b888d775668f5d6df6",
+      "transparent": true,
+      "url": "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486160.gif"
+    }
+  }
+}

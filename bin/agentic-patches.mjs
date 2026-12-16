@@ -1,0 +1,242 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import { loadConfig } from "../core/config.mjs";
+import { getAntigravityPatchDir, getConfigDir, getDataDir, getPlatform } from "../core/platform.mjs";
+import { getPromptSyncStatus, splitMarkdownSections, syncPrompts } from "../core/prompt-sync.mjs";
+import { auditStickers, ensureSticker, loadManifest, syncAllStickers } from "../core/stickers.mjs";
+import { checkForUpdates, updateFromGitHub } from "../core/updater.mjs";
+import { runAgyAccount } from "../patches/antigravity/agy-account.mjs";
+import { runAgyAgents } from "../patches/antigravity/agy-agents.mjs";
+import { applyAntigravityPatches, getAntigravityStatus, restoreAntigravityPatches } from "../patches/antigravity/index.mjs";
+import { applyClaudePatches, getClaudeStatus, restoreClaudePatches } from "../patches/claude/index.mjs";
+
+function printHelp() {
+  console.log(`agentic-patches - Cross-platform patch manager for Antigravity and Claude Code
+
+Usage:
+  agentic-patches status [--json]
+  agentic-patches apply [--live-only] [--antigravity-only] [--claude-only] [--skip-ls]
+  agentic-patches restore [--antigravity-only] [--claude-only]
+  agentic-patches update [--check]
+
+  agentic-patches sticker list
+  agentic-patches sticker get <id|emoji|gif> [--out <path>]
+  agentic-patches sticker sync [--mirror-legacy]
+  agentic-patches sticker audit [--fix]
+
+  agentic-patches prompt status [--json]
+  agentic-patches prompt diff
+  agentic-patches prompt sync [--from claude|antigravity|auto] [--dry-run]
+
+  agentic-patches agy-account <status|list|switch|usage|auto-switch> ...
+  agentic-patches agy-agents <list|get|whoami|send> ...
+`);
+}
+
+function getFlagValue(argv, flag) {
+  const idx = argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < argv.length) return argv[idx + 1];
+  return null;
+}
+
+async function cmdStatus(argv) {
+  const asJson = argv.includes("--json");
+  const cfg = loadConfig();
+  const antigravity = getAntigravityStatus();
+  const claude = getClaudeStatus();
+  const prompt = getPromptSyncStatus();
+  const stickers = await auditStickers({ fix: false });
+
+  const payload = {
+    platform: getPlatform(),
+    configDir: getConfigDir(),
+    dataDir: getDataDir(),
+    antigravity,
+    claude,
+    prompt,
+    stickers: {
+      checked: stickers.checked,
+      valid: stickers.valid,
+      mismatchedCount: stickers.mismatched.length,
+      clean: stickers.clean,
+    },
+    repo: cfg.repo,
+  };
+
+  if (asJson) {
+    console.log(JSON.stringify(payload, null, 2));
+    return 0;
+  }
+
+  console.log(`Platform: ${payload.platform} | Repo: ${cfg.repo}`);
+  console.log(`Antigravity patch dir: ${antigravity.patchDir}`);
+  for (const inst of antigravity.installations) {
+    console.log(
+      `  ASAR: ${inst.asarPath} (${inst.asar.patched ? "patched" : "unpatched"}, orig=${inst.asar.hasOrigBackup})`
+    );
+    console.log(`  LS:   ${inst.languageServer?.lsPath || "none"} (${inst.languageServer?.status || "unknown"})`);
+  }
+  if (antigravity.installations.length === 0) {
+    console.log("  No Antigravity installation found on standard paths.");
+  }
+  console.log(
+    `Claude Code: root=${claude.claudeRootExists}, prompt-editor=${claude.promptEditorInstalled ? "installed" : "missing"}, enabled=${claude.promptEditorEnabled}`
+  );
+  console.log(
+    `Prompt sync: inSync=${prompt.inSync}, newer=${prompt.newer} (claude=${prompt.claude.exists}, antigravity=${prompt.antigravity.exists})`
+  );
+  console.log(
+    `Stickers: checked=${stickers.checked}, valid=${stickers.valid}, mismatched=${stickers.mismatched.length}`
+  );
+  return 0;
+}
+
+async function cmdApply(argv) {
+  const liveOnly = argv.includes("--live-only");
+  const agyOnly = argv.includes("--antigravity-only");
+  const claudeOnly = argv.includes("--claude-only");
+  const skipLs = argv.includes("--skip-ls");
+
+  const results = {};
+  if (!claudeOnly) {
+    results.antigravity = applyAntigravityPatches({ liveOnly, skipLs });
+  }
+  if (!agyOnly) {
+    results.claude = applyClaudePatches();
+  }
+  const cfg = loadConfig();
+  if (cfg.promptSync?.syncOnApply && !agyOnly && !claudeOnly) {
+    results.prompt = syncPrompts({ from: cfg.promptSync.mode || "auto" });
+  }
+  console.log(JSON.stringify(results, null, 2));
+  return 0;
+}
+
+async function cmdRestore(argv) {
+  const agyOnly = argv.includes("--antigravity-only");
+  const claudeOnly = argv.includes("--claude-only");
+  const results = {};
+  if (!claudeOnly) {
+    results.antigravity = restoreAntigravityPatches();
+  }
+  if (!agyOnly) {
+    results.claude = restoreClaudePatches();
+  }
+  console.log(JSON.stringify(results, null, 2));
+  return 0;
+}
+
+async function cmdUpdate(argv) {
+  if (argv.includes("--check")) {
+    const check = await checkForUpdates();
+    console.log(JSON.stringify(check, null, 2));
+    return 0;
+  }
+  const upd = await updateFromGitHub();
+  if (upd.updated) {
+    applyAntigravityPatches({ liveOnly: true });
+    applyClaudePatches();
+  }
+  console.log(JSON.stringify(upd, null, 2));
+  return 0;
+}
+
+async function cmdSticker(argv) {
+  const sub = argv[0] || "list";
+  const manifest = loadManifest();
+  if (sub === "list") {
+    for (const s of Object.values(manifest.stickers)) {
+      console.log(`${String(s.id).padStart(2, " ")}  ${s.emoji}  ${s.gif}  ${s.sha256.slice(0, 12)}`);
+    }
+    return 0;
+  }
+  if (sub === "get") {
+    const id = argv[1];
+    if (!id) throw new Error("Usage: agentic-patches sticker get <id|emoji|gif> [--out <path>]");
+    const outPath = getFlagValue(argv, "--out");
+    const res = await ensureSticker(id, { outPath });
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  if (sub === "sync") {
+    const mirrorDirs = [path.join(getAntigravityPatchDir(), "stickers")];
+    if (argv.includes("--mirror-legacy") && fs.existsSync(path.join(process.env.HOME || "", "NekoWaifu-gif"))) {
+      mirrorDirs.push(path.join(process.env.HOME || "", "NekoWaifu-gif"));
+    }
+    const items = await syncAllStickers({ mirrorDirs });
+    console.log(JSON.stringify({ synced: items.length, mirrorDirs }, null, 2));
+    return 0;
+  }
+  if (sub === "audit") {
+    const fix = argv.includes("--fix");
+    const report = await auditStickers({ fix });
+    console.log(JSON.stringify(report, null, 2));
+    return report.clean ? 0 : 2;
+  }
+  throw new Error(`Unknown sticker subcommand: ${sub}`);
+}
+
+async function cmdPrompt(argv) {
+  const sub = argv[0] || "status";
+  if (sub === "status") {
+    const status = getPromptSyncStatus();
+    console.log(JSON.stringify(status, null, 2));
+    return 0;
+  }
+  if (sub === "diff") {
+    const status = getPromptSyncStatus();
+    if (!status.claude.exists || !status.antigravity.exists) {
+      console.log(JSON.stringify(status, null, 2));
+      return 0;
+    }
+    const claudeText = fs.readFileSync(status.claudePath, "utf8");
+    const agyText = fs.readFileSync(status.antigravityPath, "utf8");
+    const cMap = new Map(splitMarkdownSections(claudeText).map((s) => [s.heading, s.text]));
+    const aMap = new Map(splitMarkdownSections(agyText).map((s) => [s.heading, s.text]));
+    const headings = new Set([...cMap.keys(), ...aMap.keys()]);
+    for (const h of headings) {
+      const inC = cMap.has(h);
+      const inA = aMap.has(h);
+      if (inC && !inA) console.log(`[claude-only] ${h}`);
+      else if (!inC && inA) console.log(`[antigravity-only] ${h}`);
+      else if (cMap.get(h) !== aMap.get(h)) console.log(`[modified] ${h}`);
+    }
+    return 0;
+  }
+  if (sub === "sync") {
+    const from = getFlagValue(argv, "--from") || "auto";
+    const dryRun = argv.includes("--dry-run");
+    const res = syncPrompts({ from, dryRun });
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  throw new Error(`Unknown prompt subcommand: ${sub}`);
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const cmd = argv[0];
+  if (!cmd || cmd === "--help" || cmd === "-h") {
+    printHelp();
+    return 0;
+  }
+  const rest = argv.slice(1);
+  if (cmd === "status") return cmdStatus(rest);
+  if (cmd === "apply") return cmdApply(rest);
+  if (cmd === "restore") return cmdRestore(rest);
+  if (cmd === "update") return cmdUpdate(rest);
+  if (cmd === "sticker" || cmd === "stickers") return cmdSticker(rest);
+  if (cmd === "prompt" || cmd === "prompts") return cmdPrompt(rest);
+  if (cmd === "agy-account") return runAgyAccount(rest);
+  if (cmd === "agy-agents") return runAgyAgents(rest);
+  throw new Error(`Unknown command: ${cmd}`);
+}
+
+main().then(
+  (code) => process.exit(code),
+  (err) => {
+    console.error(`error: ${err?.message || err}`);
+    process.exit(1);
+  }
+);

@@ -1,0 +1,310 @@
+/* agentic-patches Material 3 live stylesheet for Antigravity */
+
+/* Transparent animated stickers: strip card backgrounds, borders, and rounded crop shadows */
+img[data-agy-sticker="1"],
+img[src*="file_44861"],
+img[src*="NekoWaifu"],
+img[src*="agentic-patches/stickers"] {
+  background: transparent !important;
+  background-color: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  mix-blend-mode: normal !important;
+  max-height: 180px;
+  width: auto !important;
+  object-fit: contain !important;
+  image-rendering: auto;
+}
+
+/* Light theme defaults + adaptive system/VSCode tokens */
+:root {
+  --agy-m3-surface: var(--vscode-menu-background, #ffffff);
+  --agy-m3-surface-hover: var(--vscode-list-hoverBackground, rgba(60, 64, 67, 0.08));
+  --agy-m3-surface-active: var(--vscode-list-activeSelectionBackground, rgba(26, 115, 232, 0.1));
+  --agy-m3-text: var(--vscode-foreground, #1f1f1f);
+  --agy-m3-text-muted: var(--vscode-descriptionForeground, #5f6368);
+  --agy-m3-divider: var(--vscode-menu-separatorBackground, rgba(60, 64, 67, 0.14));
+  --agy-m3-border: var(--vscode-widget-border, rgba(60, 64, 67, 0.18));
+  --agy-m3-accent: #1a73e8;
+  --agy-m3-accent-tint: rgba(26, 115, 232, 0.14);
+  --agy-m3-track: rgba(60, 64, 67, 0.28);
+  --agy-m3-shadow: 0 2px 6px rgba(0, 0, 0, 0.12), 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --agy-m3-surface: var(--vscode-menu-background, #202124);
+    --agy-m3-surface-hover: var(--vscode-list-hoverBackground, rgba(232, 234, 237, 0.08));
+    --agy-m3-surface-active: var(--vscode-list-activeSelectionBackground, rgba(138, 180, 248, 0.14));
+    --agy-m3-text: var(--vscode-foreground, #e8eaed);
+    --agy-m3-text-muted: var(--vscode-descriptionForeground, #9aa0a6);
+    --agy-m3-divider: var(--vscode-menu-separatorBackground, rgba(232, 234, 237, 0.12));
+    --agy-m3-border: var(--vscode-widget-border, rgba(232, 234, 237, 0.16));
+    --agy-m3-accent: #8ab4f8;
+    --agy-m3-accent-tint: rgba(138, 180, 248, 0.16);
+    --agy-m3-track: rgba(232, 234, 237, 0.28);
+    --agy-m3-shadow: 0 4px 12px rgba(0, 0, 0, 0.36), 0 12px 28px rgba(0, 0, 0, 0.42);
+  }
+}
+
+html.agy-theme-dark,
+body.vscode-dark,
+body[data-theme="dark"] {
+  --agy-m3-surface: var(--vscode-menu-background, #202124);
+  --agy-m3-surface-hover: var(--vscode-list-hoverBackground, rgba(232, 234, 237, 0.08));
+  --agy-m3-surface-active: var(--vscode-list-activeSelectionBackground, rgba(138, 180, 248, 0.14));
+  --agy-m3-text: var(--vscode-foreground, #e8eaed);
+  --agy-m3-text-muted: var(--vscode-descriptionForeground, #9aa0a6);
+  --agy-m3-divider: var(--vscode-menu-separatorBackground, rgba(232, 234, 237, 0.12));
+  --agy-m3-border: var(--vscode-widget-border, rgba(232, 234, 237, 0.16));
+  --agy-m3-accent: #8ab4f8;
+  --agy-m3-accent-tint: rgba(138, 180, 248, 0.16);
+  --agy-m3-track: rgba(232, 234, 237, 0.28);
+  --agy-m3-shadow: 0 4px 12px rgba(0, 0, 0, 0.36), 0 12px 28px rgba(0, 0, 0, 0.42);
+}
+
+/* Native Google Account row interactive hint */
+[data-agy-account-anchor="1"] {
+  cursor: pointer !important;
+  border-radius: 8px;
+  transition: background-color 140ms ease;
+}
+
+[data-agy-account-anchor="1"]:hover {
+  background-color: var(--agy-m3-surface-hover) !important;
+}
+
+[data-agy-account-anchor="1"]:focus-visible {
+  outline: 2px solid var(--agy-m3-accent);
+  outline-offset: 2px;
+}
+
+.agy-native-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-left: 6px;
+  vertical-align: middle;
+  opacity: 0.72;
+  color: inherit;
+  transition: transform 150ms ease, opacity 150ms ease;
+  flex-shrink: 0;
+}
+
+[data-agy-account-anchor="1"][aria-expanded="true"] .agy-native-chevron {
+  transform: rotate(180deg);
+  opacity: 1;
+}
+
+/* Google Material 3 Account Chooser popover */
+#agy-account-menu {
+  position: fixed;
+  z-index: 2147483000;
+  min-width: 268px;
+  max-width: 332px;
+  padding: 6px 0;
+  border-radius: 12px;
+  background: var(--agy-m3-surface);
+  color: var(--agy-m3-text);
+  border: 1px solid var(--agy-m3-border);
+  box-shadow: var(--agy-m3-shadow);
+  font-family: "Google Sans", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+#agy-account-menu[hidden] {
+  display: none !important;
+}
+
+.agy-m3-section-label {
+  padding: 6px 14px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--agy-m3-text-muted);
+}
+
+.agy-m3-account-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 6px;
+}
+
+.agy-m3-account-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--agy-m3-text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  transition: background-color 120ms ease;
+}
+
+.agy-m3-account-item:hover:not(:disabled) {
+  background: var(--agy-m3-surface-hover);
+}
+
+.agy-m3-account-item[data-active="true"] {
+  background: var(--agy-m3-surface-active);
+}
+
+.agy-m3-account-item:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.agy-m3-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffffff;
+  flex-shrink: 0;
+  text-transform: uppercase;
+}
+
+.agy-m3-account-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.agy-m3-email {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--agy-m3-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agy-m3-sub {
+  font-size: 11px;
+  color: var(--agy-m3-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agy-m3-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--agy-m3-accent);
+  flex-shrink: 0;
+}
+
+.agy-m3-divider {
+  height: 1px;
+  margin: 6px 0;
+  background: var(--agy-m3-divider);
+}
+
+.agy-m3-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+
+.agy-m3-toggle-row:hover {
+  background: var(--agy-m3-surface-hover);
+}
+
+.agy-m3-toggle-label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.agy-m3-toggle-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--agy-m3-text);
+}
+
+.agy-m3-toggle-hint {
+  font-size: 11px;
+  color: var(--agy-m3-text-muted);
+}
+
+.agy-m3-switch {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  border: 0;
+  padding: 0;
+  background: var(--agy-m3-track);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease;
+}
+
+.agy-m3-switch[aria-checked="true"] {
+  background: var(--agy-m3-accent);
+}
+
+.agy-m3-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  transition: transform 140ms ease;
+}
+
+.agy-m3-switch[aria-checked="true"] .agy-m3-switch-thumb {
+  transform: translateX(14px);
+}
+
+.agy-m3-error {
+  padding: 6px 14px;
+  font-size: 11px;
+  color: #d93025;
+}
+
+/* Restrained combined quota note inside the chat bar's floating quota popup only */
+#agy-chatbar-combined-note {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--agy-m3-divider);
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--agy-m3-text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#agy-chatbar-combined-note .agy-chatbar-pill {
+  color: var(--agy-m3-accent);
+  font-weight: 500;
+  white-space: nowrap;
+}

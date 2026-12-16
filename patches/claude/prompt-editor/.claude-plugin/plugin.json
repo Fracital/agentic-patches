@@ -1,0 +1,6 @@
+{
+  "name": "prompt-editor",
+  "version": "0.2.0",
+  "description": "Edit what Claude Code sends the model: system prompt sections (rewrite, reorder, add your own), context blocks, tool descriptions, attribution, CLAUDE.md files, output styles, agents, rules, skills and commands, with project layers and profiles.",
+  "types": "./types/index.d.ts"
+}

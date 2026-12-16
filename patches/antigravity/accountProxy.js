@@ -1,0 +1,1530 @@
+"use strict";
+
+const fs = require("fs");
+const http = require("http");
+const https = require("https");
+const os = require("os");
+const path = require("path");
+const { execFile } = require("child_process");
+const { URL } = require("url");
+const zlib = require("zlib");
+
+const DEFAULT_CLOUD_CODE_UPSTREAM = "https://daily-cloudcode-pa.googleapis.com";
+const DEFAULT_API_SERVER_UPSTREAM = "https://generativelanguage.googleapis.com";
+const DEFAULT_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const PROFILE_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const QUOTA_CACHE_TTL_MS = 60_000;
+const TOKEN_REFRESH_SKEW_MS = 120_000;
+const DEFAULT_COOLDOWN_MS = 60_000;
+const MAX_INSPECT_BYTES = 16 * 1024;
+
+const RATE_LIMIT_TEXT_RE = /RESOURCE_EXHAUSTED|MODEL_QUOTA_EXCEEDED|MODEL_RATE_LIMITED|QUOTA_EXCEEDED|RATE_LIMIT_EXCEEDED/i;
+
+function getHome() {
+  return process.env.HOME || process.env.USERPROFILE || os.homedir();
+}
+
+function getStateDir() {
+  if (process.env.AGY_STATE_DIR) {
+    return path.resolve(process.env.AGY_STATE_DIR);
+  }
+  const home = getHome();
+  if (process.platform === "win32") {
+    return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agy-account");
+  }
+  return path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "agy-account");
+}
+
+function getProfilesSnapshotDir() {
+  return path.join(getStateDir(), "profiles");
+}
+
+function getAccountStateFile() {
+  return path.join(getStateDir(), "state.json");
+}
+
+function getProxyStateFile() {
+  return path.join(getStateDir(), "proxy-state.json");
+}
+
+function getOAuthMatchFile() {
+  return path.join(getStateDir(), "oauth_client_match.json");
+}
+
+function getAgyAccountCli() {
+  if (process.env.AGY_ACCOUNT_CLI) return process.env.AGY_ACCOUNT_CLI;
+  const home = getHome();
+  const candidates = [
+    path.join(home, "bin", "agy-account"),
+    path.join(home, ".local", "bin", "agy-account"),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return candidates[0];
+}
+
+function getLsBinaryPath() {
+  if (process.env.AGY_LS_BINARY && fs.existsSync(process.env.AGY_LS_BINARY)) {
+    return process.env.AGY_LS_BINARY;
+  }
+  const binName = process.platform === "win32" ? "language_server.exe" : "language_server";
+  const candidates = [];
+  if (process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, "bin", binName));
+  }
+  const home = getHome();
+  if (process.platform === "linux") {
+    for (const root of [path.join(home, "Applications"), path.join(home, ".local", "share"), "/opt"]) {
+      try {
+        for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
+          if (/^antigravity/i.test(ent.name)) {
+            candidates.push(path.join(root, ent.name, "resources", "bin", binName));
+          }
+        }
+      } catch {}
+    }
+  } else if (process.platform === "darwin") {
+    for (const root of ["/Applications", path.join(home, "Applications")]) {
+      try {
+        for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
+          if (/^antigravity.*\.app$/i.test(ent.name)) {
+            candidates.push(path.join(root, ent.name, "Contents", "Resources", "bin", binName));
+          }
+        }
+      } catch {}
+    }
+  } else if (process.platform === "win32") {
+    const localApp = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    for (const root of [path.join(localApp, "Programs"), process.env.ProgramFiles || "C:\\Program Files"]) {
+      try {
+        for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
+          if (/^antigravity/i.test(ent.name)) {
+            candidates.push(path.join(root, ent.name, "resources", "bin", binName));
+          }
+        }
+      } catch {}
+    }
+  }
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return candidates[0] || "";
+}
+
+function readJsonSafe(filePath, fallback = null) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeFileAtomic(filePath, content, mode = 0o600) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.writeFileSync(tmpPath, content, { mode });
+    fs.chmodSync(tmpPath, mode);
+    fs.renameSync(tmpPath, filePath);
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+  }
+}
+
+function writeJsonAtomic(filePath, obj, mode = 0o600) {
+  writeFileAtomic(filePath, JSON.stringify(obj, null, 2) + "\n", mode);
+}
+
+function normalizeProfileName(raw) {
+  let name = String(raw || "").trim();
+  if (name.startsWith(".gemini-")) {
+    name = name.slice(".gemini-".length);
+  } else if (name === ".gemini") {
+    name = "default";
+  }
+  if (!name || name === "." || name === ".." || !PROFILE_NAME_RE.test(name)) {
+    throw new Error(`Invalid profile name: ${String(raw)}`);
+  }
+  return name;
+}
+
+function inspectTokenMeta(dirPath) {
+  if (!dirPath) return null;
+  const jetskiPath = path.join(dirPath, "jetski-standalone-oauth-token");
+  const oauthPath = path.join(dirPath, "oauth_creds.json");
+  let email = null;
+  let authMethod = null;
+  let expiry = null;
+  let mtimeMs = 0;
+  let hasCreds = false;
+
+  if (fs.existsSync(jetskiPath)) {
+    try {
+      const st = fs.statSync(jetskiPath);
+      if (st.isFile()) {
+        hasCreds = true;
+        mtimeMs = Math.max(mtimeMs, st.mtimeMs);
+        const obj = readJsonSafe(jetskiPath);
+        if (obj && typeof obj === "object") {
+          if (typeof obj.id_token_email === "string" && obj.id_token_email) {
+            email = obj.id_token_email;
+          }
+          if (typeof obj.auth_method === "string" && obj.auth_method) {
+            authMethod = obj.auth_method;
+          }
+          if (obj.token && typeof obj.token.expiry === "string") {
+            expiry = obj.token.expiry;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if (!hasCreds && fs.existsSync(oauthPath)) {
+    try {
+      const st = fs.statSync(oauthPath);
+      if (st.isFile()) {
+        hasCreds = true;
+        mtimeMs = Math.max(mtimeMs, st.mtimeMs);
+        const obj = readJsonSafe(oauthPath);
+        if (obj && typeof obj === "object") {
+          if (typeof obj.email === "string") email = obj.email;
+          if (typeof obj.id_token === "string" && obj.id_token.split(".").length === 3) {
+            const p = obj.id_token.split(".")[1];
+            const claims = JSON.parse(Buffer.from(p, "base64url").toString("utf8"));
+            if (typeof claims?.email === "string") email = email || claims.email;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  return hasCreds ? { email, authMethod, expiry, mtimeMs, dirPath } : null;
+}
+
+function discoverProfiles() {
+  const home = getHome();
+  const geminiDir = path.join(home, ".gemini");
+  const defaultDir = path.join(home, ".gemini-default");
+  const snapRoot = getProfilesSnapshotDir();
+
+  const names = new Set();
+  const dirMap = new Map();
+  const snapMap = new Map();
+
+  try {
+    for (const ent of fs.readdirSync(home, { withFileTypes: true })) {
+      if (!ent.name.startsWith(".gemini-")) continue;
+      const full = path.join(home, ent.name);
+      try {
+        if (!fs.statSync(full).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      const pName = ent.name === ".gemini-default" ? "default" : ent.name.slice(".gemini-".length);
+      if (PROFILE_NAME_RE.test(pName)) {
+        names.add(pName);
+        dirMap.set(pName, full);
+      }
+    }
+  } catch {}
+
+  try {
+    for (const ent of fs.readdirSync(snapRoot, { withFileTypes: true })) {
+      if (!ent.isDirectory() || !PROFILE_NAME_RE.test(ent.name)) continue;
+      names.add(ent.name);
+      snapMap.set(ent.name, path.join(snapRoot, ent.name));
+    }
+  } catch {}
+
+  let geminiIsSymlink = false;
+  let geminiIsRealDir = false;
+  let symlinkTarget = null;
+  try {
+    const lst = fs.lstatSync(geminiDir);
+    geminiIsSymlink = lst.isSymbolicLink();
+    if (geminiIsSymlink) {
+      symlinkTarget = fs.realpathSync(geminiDir);
+    } else if (lst.isDirectory()) {
+      geminiIsRealDir = true;
+    }
+  } catch {}
+
+  if (geminiIsRealDir && !dirMap.has("default")) {
+    names.add("default");
+  }
+
+  const acctState = readJsonSafe(getAccountStateFile(), {});
+  let diskActive = null;
+  let mode = "missing";
+
+  if (geminiIsSymlink && symlinkTarget) {
+    mode = "full";
+    const base = path.basename(symlinkTarget);
+    diskActive = base === ".gemini-default" ? "default" : base.startsWith(".gemini-") ? base.slice(8) : base;
+  } else if (geminiIsRealDir) {
+    if (acctState?.mode === "auth-only" && typeof acctState.active_profile === "string" && names.has(acctState.active_profile)) {
+      mode = "auth-only";
+      diskActive = acctState.active_profile;
+    } else if (names.has("default")) {
+      mode = "directory";
+      diskActive = "default";
+    }
+  }
+
+  const ordered = [...names].sort((a, b) => {
+    if (a === "default") return -1;
+    if (b === "default") return 1;
+    return a.localeCompare(b);
+  });
+
+  const profiles = ordered.map((name) => {
+    const pDir = dirMap.get(name) || null;
+    const sDir = snapMap.get(name) || null;
+    let effectiveDir = pDir;
+    if (name === "default" && !effectiveDir && geminiIsRealDir && diskActive === "default") {
+      effectiveDir = geminiDir;
+    }
+
+    const pMeta = inspectTokenMeta(effectiveDir);
+    const sMeta = inspectTokenMeta(sDir);
+    let best = null;
+    let tokenSourceDir = null;
+
+    if (diskActive === name && geminiIsRealDir) {
+      const liveMeta = inspectTokenMeta(geminiDir);
+      if (liveMeta) {
+        best = liveMeta;
+        tokenSourceDir = geminiDir;
+      }
+    }
+
+    if (!best) {
+      if (pMeta && sMeta) {
+        if (pMeta.email && sMeta.email && pMeta.email !== sMeta.email) {
+          best = pMeta;
+          tokenSourceDir = pMeta.dirPath;
+        } else if (sMeta.mtimeMs > pMeta.mtimeMs) {
+          best = sMeta;
+          tokenSourceDir = sMeta.dirPath;
+        } else {
+          best = pMeta;
+          tokenSourceDir = pMeta.dirPath;
+        }
+      } else if (pMeta) {
+        best = pMeta;
+        tokenSourceDir = pMeta.dirPath;
+      } else if (sMeta) {
+        best = sMeta;
+        tokenSourceDir = sMeta.dirPath;
+      }
+    }
+
+    return {
+      name,
+      profileDir: effectiveDir,
+      snapshotDir: sDir,
+      tokenSourceDir,
+      email: best?.email || null,
+      authMethod: best?.authMethod || null,
+      expiry: best?.expiry || null,
+      hasCredentials: Boolean(best),
+      diskActive: name === diskActive,
+    };
+  });
+
+  return {
+    mode,
+    geminiDir,
+    geminiIsSymlink,
+    symlinkTarget,
+    diskActive,
+    profiles,
+  };
+}
+
+class AccountProxyManager {
+  constructor() {
+    this.started = false;
+    this.startPromise = null;
+    this.cloudCodeServer = null;
+    this.apiServer = null;
+    this.cloudCodePort = 0;
+    this.apiServerPort = 0;
+
+    this.autoSwitch = true;
+    this.activeProfileOverride = null;
+    this.cooldowns = new Map(); // profileName -> epochMs
+    this.refreshInFlight = new Map(); // profileName -> Promise<string>
+    this.oauthClientsCache = null;
+    this.quotaCache = null; // { fetchedAt, data }
+    this.quotaInFlight = null;
+    this.listeners = new Set();
+
+    this.loadProxyState();
+  }
+
+  loadProxyState() {
+    const saved = readJsonSafe(getProxyStateFile(), {});
+    if (typeof saved?.autoSwitch === "boolean") {
+      this.autoSwitch = saved.autoSwitch;
+    }
+    if (typeof saved?.activeProfile === "string" && PROFILE_NAME_RE.test(saved.activeProfile)) {
+      this.activeProfileOverride = saved.activeProfile;
+    }
+    if (saved?.cooldowns && typeof saved.cooldowns === "object") {
+      const now = Date.now();
+      for (const [k, v] of Object.entries(saved.cooldowns)) {
+        if (typeof v === "number" && v > now && PROFILE_NAME_RE.test(k)) {
+          this.cooldowns.set(k, v);
+        }
+      }
+    }
+  }
+
+  saveProxyState() {
+    const now = Date.now();
+    const cooldownObj = {};
+    for (const [k, v] of this.cooldowns.entries()) {
+      if (v > now) cooldownObj[k] = v;
+    }
+    try {
+      writeJsonAtomic(getProxyStateFile(), {
+        autoSwitch: this.autoSwitch,
+        activeProfile: this.activeProfileOverride,
+        cooldowns: cooldownObj,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {}
+  }
+
+  onStateChange(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  emitStateChange() {
+    const snapshot = this.getStatus();
+    for (const fn of [...this.listeners]) {
+      try {
+        fn(snapshot);
+      } catch {}
+    }
+  }
+
+  getActiveProfileName(discovered = null) {
+    const disc = discovered || discoverProfiles();
+    const names = new Set(disc.profiles.map((p) => p.name));
+    if (this.activeProfileOverride && names.has(this.activeProfileOverride)) {
+      return this.activeProfileOverride;
+    }
+    if (disc.diskActive && names.has(disc.diskActive)) {
+      return disc.diskActive;
+    }
+    return disc.profiles[0]?.name || "default";
+  }
+
+  getCooldownUntil(name) {
+    const until = this.cooldowns.get(name) || 0;
+    if (until <= Date.now()) {
+      this.cooldowns.delete(name);
+      return 0;
+    }
+    return until;
+  }
+
+  setCooldown(name, untilMs) {
+    const prev = this.cooldowns.get(name) || 0;
+    if (untilMs > prev) {
+      this.cooldowns.set(name, untilMs);
+      this.saveProxyState();
+    }
+  }
+
+  getStatus() {
+    const disc = discoverProfiles();
+    const activeName = this.getActiveProfileName(disc);
+    const now = Date.now();
+    return {
+      proxyRunning: this.started,
+      cloudCodePort: this.cloudCodePort,
+      apiServerPort: this.apiServerPort,
+      autoSwitch: this.autoSwitch,
+      mode: disc.mode,
+      activeProfile: activeName,
+      activeEmail: disc.profiles.find((p) => p.name === activeName)?.email || null,
+      profiles: disc.profiles.map((p) => {
+        const cdUntil = this.getCooldownUntil(p.name);
+        return {
+          name: p.name,
+          email: p.email,
+          authMethod: p.authMethod,
+          hasCredentials: p.hasCredentials,
+          active: p.name === activeName,
+          diskActive: p.diskActive,
+          inCooldown: cdUntil > now,
+          cooldownUntil: cdUntil > now ? new Date(cdUntil).toISOString() : null,
+          cooldownRemainingSec: cdUntil > now ? Math.ceil((cdUntil - now) / 1000) : 0,
+        };
+      }),
+    };
+  }
+
+  setAutoSwitch(enabled) {
+    this.autoSwitch = Boolean(enabled);
+    this.saveProxyState();
+    this.emitStateChange();
+    return this.getStatus();
+  }
+
+  async ensureStarted() {
+    if (this.started) {
+      return {
+        cloudCodePort: this.cloudCodePort,
+        apiServerPort: this.apiServerPort,
+      };
+    }
+    if (this.startPromise) {
+      return this.startPromise;
+    }
+    this.startPromise = (async () => {
+      const ccUpstream = process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM;
+      const apiUpstream = process.env.AGY_UPSTREAM_API_SERVER || DEFAULT_API_SERVER_UPSTREAM;
+
+      this.cloudCodeServer = http.createServer((req, res) => {
+        void this.handleProxyRequest(ccUpstream, req, res);
+      });
+      this.apiServer = http.createServer((req, res) => {
+        void this.handleProxyRequest(apiUpstream, req, res);
+      });
+
+      await new Promise((resolve, reject) => {
+        this.cloudCodeServer.once("error", reject);
+        this.cloudCodeServer.listen(0, "127.0.0.1", () => {
+          this.cloudCodeServer.off("error", reject);
+          resolve();
+        });
+      });
+      await new Promise((resolve, reject) => {
+        this.apiServer.once("error", reject);
+        this.apiServer.listen(0, "127.0.0.1", () => {
+          this.apiServer.off("error", reject);
+          resolve();
+        });
+      });
+
+      this.cloudCodePort = this.cloudCodeServer.address().port;
+      this.apiServerPort = this.apiServer.address().port;
+      this.started = true;
+      return {
+        cloudCodePort: this.cloudCodePort,
+        apiServerPort: this.apiServerPort,
+      };
+    })();
+
+    try {
+      return await this.startPromise;
+    } catch (err) {
+      this.startPromise = null;
+      throw err;
+    }
+  }
+
+  async stop() {
+    const closeServer = (srv) =>
+      new Promise((resolve) => {
+        if (!srv) return resolve();
+        srv.close(() => resolve());
+      });
+    await Promise.all([closeServer(this.cloudCodeServer), closeServer(this.apiServer)]);
+    this.cloudCodeServer = null;
+    this.apiServer = null;
+    this.cloudCodePort = 0;
+    this.apiServerPort = 0;
+    this.started = false;
+    this.startPromise = null;
+  }
+
+  prepareLanguageServerSpawnSync(spawnArgs) {
+    if (!this.started) return null;
+    const ccUrl = `http://127.0.0.1:${this.cloudCodePort}`;
+    const apiUrl = `http://127.0.0.1:${this.apiServerPort}`;
+    rewriteFlagArg(spawnArgs, "--cloud_code_endpoint", ccUrl);
+    rewriteFlagArg(spawnArgs, "--api_server_url", apiUrl);
+    return { cloudCodeUrl: ccUrl, apiServerUrl: apiUrl };
+  }
+
+  async prepareLanguageServerSpawn(spawnArgs) {
+    await this.ensureStarted();
+    return this.prepareLanguageServerSpawnSync(spawnArgs);
+  }
+
+  extractOAuthClientPairs() {
+    if (process.env.AGY_OAUTH_CLIENT_ID && process.env.AGY_OAUTH_CLIENT_SECRET) {
+      return {
+        clientIds: [process.env.AGY_OAUTH_CLIENT_ID],
+        clientSecrets: [process.env.AGY_OAUTH_CLIENT_SECRET],
+      };
+    }
+    if (this.oauthClientsCache) {
+      return this.oauthClientsCache;
+    }
+    const lsBin = getLsBinaryPath();
+    const raw = fs.readFileSync(lsBin, "latin1");
+    const clientIds = [...new Set(raw.match(/[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com/g) || [])];
+    const secretMatches = raw.match(/GOCSPX-[A-Za-z0-9_-]{28}/g) || [];
+    const clientSecrets = [...new Set(secretMatches)];
+    this.oauthClientsCache = { clientIds, clientSecrets };
+    return this.oauthClientsCache;
+  }
+
+  readProfileTokenRecord(profileEntry) {
+    const candidates = [];
+    if (profileEntry.tokenSourceDir) candidates.push(profileEntry.tokenSourceDir);
+    if (profileEntry.profileDir && !candidates.includes(profileEntry.profileDir)) {
+      candidates.push(profileEntry.profileDir);
+    }
+    if (profileEntry.snapshotDir && !candidates.includes(profileEntry.snapshotDir)) {
+      candidates.push(profileEntry.snapshotDir);
+    }
+    for (const dir of candidates) {
+      const jetskiPath = path.join(dir, "jetski-standalone-oauth-token");
+      if (fs.existsSync(jetskiPath)) {
+        const obj = readJsonSafe(jetskiPath);
+        if (obj && obj.token && typeof obj.token.access_token === "string") {
+          return { format: "jetski", filePath: jetskiPath, obj };
+        }
+      }
+      const oauthPath = path.join(dir, "oauth_creds.json");
+      if (fs.existsSync(oauthPath)) {
+        const obj = readJsonSafe(oauthPath);
+        if (obj && typeof obj.access_token === "string") {
+          return { format: "oauth_creds", filePath: oauthPath, obj };
+        }
+      }
+    }
+    return null;
+  }
+
+  persistRefreshedToken(profileEntry, rec, tokenResp) {
+    const expiresIn = Number(tokenResp.expires_in) || 3599;
+    const expiryIso = new Date(Date.now() + expiresIn * 1000).toISOString();
+
+    if (rec.format === "jetski") {
+      const updated = {
+        ...rec.obj,
+        token: {
+          ...rec.obj.token,
+          access_token: tokenResp.access_token,
+          token_type: tokenResp.token_type || rec.obj.token.token_type || "Bearer",
+          expires_in: expiresIn,
+          expiry: expiryIso,
+        },
+      };
+      if (typeof tokenResp.refresh_token === "string" && tokenResp.refresh_token) {
+        updated.token.refresh_token = tokenResp.refresh_token;
+      }
+
+      const targets = new Set([rec.filePath]);
+      const disc = discoverProfiles();
+      const activeName = this.getActiveProfileName(disc);
+      if (profileEntry.name === activeName && !disc.geminiIsSymlink && fs.existsSync(disc.geminiDir)) {
+        targets.add(path.join(disc.geminiDir, "jetski-standalone-oauth-token"));
+      }
+      if (profileEntry.snapshotDir) {
+        targets.add(path.join(profileEntry.snapshotDir, "jetski-standalone-oauth-token"));
+      }
+      if (profileEntry.profileDir) {
+        targets.add(path.join(profileEntry.profileDir, "jetski-standalone-oauth-token"));
+      }
+      for (const targetFile of targets) {
+        if (fs.existsSync(path.dirname(targetFile))) {
+          writeJsonAtomic(targetFile, updated, 0o600);
+        }
+      }
+    } else {
+      const updated = {
+        ...rec.obj,
+        access_token: tokenResp.access_token,
+        expiry_date: Date.now() + expiresIn * 1000,
+      };
+      if (typeof tokenResp.refresh_token === "string" && tokenResp.refresh_token) {
+        updated.refresh_token = tokenResp.refresh_token;
+      }
+      writeJsonAtomic(rec.filePath, updated, 0o600);
+    }
+  }
+
+  async getFreshAccessToken(profileName, forceRefresh = false) {
+    const disc = discoverProfiles();
+    const entry = disc.profiles.find((p) => p.name === profileName);
+    if (!entry) {
+      throw new Error(`Unknown profile: ${profileName}`);
+    }
+    const rec = this.readProfileTokenRecord(entry);
+    if (!rec) {
+      throw new Error(`No credentials found for profile: ${profileName}`);
+    }
+
+    const accessToken = rec.format === "jetski" ? rec.obj.token.access_token : rec.obj.access_token;
+    const refreshToken = rec.format === "jetski" ? rec.obj.token.refresh_token : rec.obj.refresh_token;
+    const expiryMs =
+      rec.format === "jetski"
+        ? Date.parse(rec.obj.token.expiry || "")
+        : Number(rec.obj.expiry_date || 0);
+
+    const needsRefresh =
+      forceRefresh ||
+      !accessToken ||
+      !Number.isFinite(expiryMs) ||
+      expiryMs - Date.now() < TOKEN_REFRESH_SKEW_MS;
+
+    if (!needsRefresh) {
+      return { accessToken, entry };
+    }
+    if (!refreshToken) {
+      throw new Error(`No refresh_token available for profile: ${profileName}`);
+    }
+
+    if (this.refreshInFlight.has(profileName)) {
+      const tok = await this.refreshInFlight.get(profileName);
+      return { accessToken: tok, entry };
+    }
+
+    const promise = (async () => {
+      const { clientIds, clientSecrets } = this.extractOAuthClientPairs();
+      if (!clientIds.length || !clientSecrets.length) {
+        throw new Error("Could not locate OAuth client credentials for token refresh.");
+      }
+
+      const cachedMatch = readJsonSafe(getOAuthMatchFile(), {});
+      const pairOrder = [];
+      const seen = new Set();
+      const pushPair = (ci, si) => {
+        if (ci >= 0 && ci < clientIds.length && si >= 0 && si < clientSecrets.length) {
+          const key = `${ci}:${si}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            pairOrder.push([ci, si]);
+          }
+        }
+      };
+
+      if (typeof cachedMatch?.cidIndex === "number" && typeof cachedMatch?.csecIndex === "number") {
+        pushPair(cachedMatch.cidIndex, cachedMatch.csecIndex);
+      }
+      // Antigravity standalone token default pair is typically (1, 1); try that early.
+      pushPair(1, 1);
+      for (let ci = 0; ci < clientIds.length; ci++) {
+        for (let si = 0; si < clientSecrets.length; si++) {
+          pushPair(ci, si);
+        }
+      }
+
+      const tokenUrl = process.env.AGY_OAUTH_TOKEN_URL || DEFAULT_OAUTH_TOKEN_URL;
+      let lastErr = "OAuth token refresh failed";
+      for (const [ci, si] of pairOrder) {
+        const body = new URLSearchParams({
+          client_id: clientIds[ci],
+          client_secret: clientSecrets[si],
+          refresh_token: refreshToken,
+          grant_type: "refresh_token",
+        }).toString();
+
+        const resp = await httpRequest(tokenUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Content-Length": String(Buffer.byteLength(body)),
+          },
+          body: Buffer.from(body, "utf8"),
+          timeoutMs: 10_000,
+        });
+
+        if (resp.statusCode >= 200 && resp.statusCode < 300) {
+          const parsed = JSON.parse(resp.body.toString("utf8"));
+          if (typeof parsed?.access_token === "string" && parsed.access_token) {
+            this.persistRefreshedToken(entry, rec, parsed);
+            try {
+              writeJsonAtomic(getOAuthMatchFile(), { cidIndex: ci, csecIndex: si });
+            } catch {}
+            return parsed.access_token;
+          }
+        } else {
+          let errCode = `HTTP ${resp.statusCode}`;
+          try {
+            const parsedErr = JSON.parse(resp.body.toString("utf8"));
+            if (parsedErr?.error) errCode = `${resp.statusCode} ${parsedErr.error}`;
+          } catch {}
+          lastErr = `OAuth refresh failed for ${profileName} (${errCode})`;
+        }
+      }
+      throw new Error(lastErr);
+    })();
+
+    this.refreshInFlight.set(profileName, promise);
+    try {
+      const tok = await promise;
+      return { accessToken: tok, entry };
+    } finally {
+      this.refreshInFlight.delete(profileName);
+    }
+  }
+
+  async syncActiveProfileToDisk(targetName) {
+    const disc = discoverProfiles();
+    if (disc.geminiIsSymlink) {
+      // Do not rewrite symlink or target dir while Antigravity/LS may have SQLite open.
+      return { syncedDisk: false, reason: "symlink-mode" };
+    }
+    const cli = getAgyAccountCli();
+    if (cli && fs.existsSync(cli)) {
+      await new Promise((resolve, reject) => {
+        execFile(
+          cli,
+          ["switch", targetName, "--auth-only"],
+          { env: { ...process.env, HOME: getHome() }, timeout: 10_000 },
+          (err, _stdout, stderr) => {
+            if (err) {
+              reject(new Error((stderr || err.message || "switch failed").trim()));
+            } else {
+              resolve();
+            }
+          }
+        );
+      });
+      return { syncedDisk: true, via: "cli" };
+    }
+
+    const entry = disc.profiles.find((p) => p.name === targetName);
+    const srcDir = entry?.tokenSourceDir || entry?.profileDir || entry?.snapshotDir;
+    if (!srcDir || !fs.existsSync(srcDir)) {
+      return { syncedDisk: false, reason: "source-missing" };
+    }
+
+    const credRelPaths = [
+      "jetski-standalone-oauth-token",
+      "oauth_creds.json",
+      "google_accounts.json",
+      path.join("antigravity", "oauth_creds.json"),
+    ];
+    let copied = 0;
+    for (const rel of credRelPaths) {
+      const srcFile = path.join(srcDir, rel);
+      const dstFile = path.join(disc.geminiDir, rel);
+      if (fs.existsSync(srcFile) && path.resolve(srcFile) !== path.resolve(dstFile)) {
+        writeFileAtomic(dstFile, fs.readFileSync(srcFile), 0o600);
+        copied += 1;
+      }
+    }
+    const curState = readJsonSafe(getAccountStateFile(), {});
+    writeJsonAtomic(getAccountStateFile(), {
+      ...curState,
+      mode: "auth-only",
+      active_profile: targetName,
+      updated_at: new Date().toISOString(),
+    });
+    return { syncedDisk: copied > 0, via: "native-fs" };
+  }
+
+  async switchProfile(targetRaw, opts = {}) {
+    const target = normalizeProfileName(targetRaw);
+    const disc = discoverProfiles();
+    const entry = disc.profiles.find((p) => p.name === target);
+    if (!entry) {
+      throw new Error(`Unknown profile: ${target}`);
+    }
+    if (!entry.hasCredentials) {
+      throw new Error(`Profile ${target} has no credentials.`);
+    }
+
+    if (opts.clearCooldown !== false) {
+      this.cooldowns.delete(target);
+    }
+    this.activeProfileOverride = target;
+    this.saveProxyState();
+
+    // Sync ~/.gemini credential files when in directory / auth-only mode.
+    try {
+      await this.syncActiveProfileToDisk(target);
+    } catch (err) {
+      // If disk sync fails (e.g. symlink mode), keep proxy override active.
+      if (!disc.geminiIsSymlink) {
+        console.warn("[AccountProxy] Disk credential sync note:", err?.message || err);
+      }
+    }
+
+    this.quotaCache = null;
+    this.emitStateChange();
+    return this.getStatus();
+  }
+
+  chooseCandidateOrder() {
+    const disc = discoverProfiles();
+    const activeName = this.getActiveProfileName(disc);
+    const available = disc.profiles.filter((p) => p.hasCredentials);
+    const nonCooldown = available.filter((p) => this.getCooldownUntil(p.name) === 0);
+    const inCooldown = available.filter((p) => this.getCooldownUntil(p.name) > 0);
+
+    const sortByActive = (list) =>
+      [...list].sort((a, b) => {
+        if (a.name === activeName) return -1;
+        if (b.name === activeName) return 1;
+        return 0;
+      });
+
+    if (!this.autoSwitch) {
+      const act = available.find((p) => p.name === activeName);
+      return act ? [act.name] : [];
+    }
+    return [...sortByActive(nonCooldown), ...sortByActive(inCooldown)].map((p) => p.name);
+  }
+
+  async handleProxyRequest(upstreamBase, req, res) {
+    let reqBody;
+    try {
+      reqBody = await readStreamBuffer(req);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Failed to read request body" }));
+      }
+      return;
+    }
+
+    const candidates = this.chooseCandidateOrder();
+    if (!candidates.length) {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "No authenticated Antigravity profiles available" }));
+      return;
+    }
+
+    if (req.method === "POST" && candidates.length > 1) {
+      let reqPathname = "";
+      try {
+        reqPathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+      } catch {}
+      const endpointKind = reqPathname.endsWith(":retrieveUserQuotaSummary")
+        ? "summary"
+        : reqPathname.endsWith(":retrieveUserQuota")
+          ? "quota"
+          : null;
+      if (endpointKind) {
+        try {
+          const summary = await this.getUsageSummary(false);
+          const mergedPayload = buildCombinedQuotaResponse(endpointKind, summary);
+          if (mergedPayload) {
+            const payloadBuf = Buffer.from(JSON.stringify(mergedPayload), "utf8");
+            res.writeHead(200, {
+              "Content-Type": "application/json; charset=utf-8",
+              "Content-Length": String(payloadBuf.length),
+              "X-Agy-Combined-Quota": "1",
+            });
+            res.end(payloadBuf);
+            return;
+          }
+        } catch {}
+      }
+    }
+
+    let lastUpstream = null;
+
+    for (let idx = 0; idx < candidates.length; idx++) {
+      const profileName = candidates[idx];
+      const hasMoreCandidates = this.autoSwitch && idx < candidates.length - 1;
+
+      let accessToken;
+      try {
+        ({ accessToken } = await this.getFreshAccessToken(profileName, false));
+      } catch (err) {
+        if (hasMoreCandidates) {
+          this.setCooldown(profileName, Date.now() + 15_000);
+          continue;
+        }
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: `Profile auth error for ${profileName}` }));
+        return;
+      }
+
+      // If auto-switching chose a non-active profile up front (e.g. previous active was in cooldown),
+      // promote it as active now.
+      if (profileName !== this.getActiveProfileName()) {
+        await this.switchProfile(profileName, { clearCooldown: false }).catch(() => {});
+      }
+
+      let attempt = await this.forwardOnce(upstreamBase, req, reqBody, accessToken);
+      if (attempt.statusCode === 401) {
+        try {
+          ({ accessToken } = await this.getFreshAccessToken(profileName, true));
+          attempt = await this.forwardOnce(upstreamBase, req, reqBody, accessToken);
+        } catch {}
+      }
+
+      if (attempt.networkError) {
+        lastUpstream = {
+          statusCode: 502,
+          headers: { "content-type": "application/json" },
+          body: Buffer.from(JSON.stringify({ error: `Upstream network error: ${attempt.networkError}` })),
+        };
+        if (hasMoreCandidates) continue;
+        break;
+      }
+
+      const rateLimited = isRateLimitResponse(attempt.statusCode, attempt.initialDecodedText);
+      if (rateLimited && hasMoreCandidates) {
+        // Drain/abort old upstream stream if still open and fail over silently.
+        attempt.abort?.();
+        const cdMs = parseCooldownMs(attempt.headers, attempt.initialDecodedText);
+        this.setCooldown(profileName, Date.now() + cdMs);
+        const nextProfile = candidates[idx + 1];
+        await this.switchProfile(nextProfile, { clearCooldown: false }).catch(() => {});
+        continue;
+      }
+
+      // Commit response cleanly back to language_server.
+      const outHeaders = sanitizeResponseHeaders(attempt.headers);
+      res.writeHead(attempt.statusCode, outHeaders);
+      if (attempt.initialRawBuffer && attempt.initialRawBuffer.length > 0) {
+        res.write(attempt.initialRawBuffer);
+      }
+      if (attempt.stream) {
+        attempt.stream.pipe(res);
+      } else {
+        res.end();
+      }
+      return;
+    }
+
+    if (lastUpstream) {
+      res.writeHead(lastUpstream.statusCode, sanitizeResponseHeaders(lastUpstream.headers));
+      res.end(lastUpstream.body);
+    } else {
+      res.writeHead(429, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "All Antigravity accounts exhausted" }));
+    }
+  }
+
+  forwardOnce(upstreamBase, clientReq, reqBody, accessToken) {
+    return new Promise((resolve) => {
+      let targetUrl;
+      try {
+        targetUrl = new URL(clientReq.url || "/", upstreamBase);
+      } catch (err) {
+        resolve({ networkError: err.message });
+        return;
+      }
+
+      const mod = targetUrl.protocol === "https:" ? https : http;
+      const headers = {};
+      for (const [k, v] of Object.entries(clientReq.headers)) {
+        const lk = k.toLowerCase();
+        if (lk === "host" || lk === "connection" || lk === "content-length" || lk === "authorization") {
+          continue;
+        }
+        headers[k] = v;
+      }
+      headers["authorization"] = `Bearer ${accessToken}`;
+      headers["content-length"] = String(reqBody.length);
+      headers["accept-encoding"] = "identity";
+
+      const upReq = mod.request(
+        {
+          protocol: targetUrl.protocol,
+          hostname: targetUrl.hostname,
+          port: targetUrl.port || (targetUrl.protocol === "https:" ? 443 : 80),
+          path: targetUrl.pathname + targetUrl.search,
+          method: clientReq.method || "GET",
+          headers,
+        },
+        (upRes) => {
+          const statusCode = upRes.statusCode || 502;
+          const resHeaders = upRes.headers || {};
+          const encoding = String(resHeaders["content-encoding"] || "").toLowerCase();
+          const contentType = String(resHeaders["content-type"] || "").toLowerCase();
+          const isSse = contentType.includes("text/event-stream");
+          const mustInspectBody = statusCode === 429 || statusCode === 403 || statusCode === 503 || isSse || statusCode >= 400;
+
+          if (!mustInspectBody) {
+            resolve({
+              statusCode,
+              headers: resHeaders,
+              initialRawBuffer: null,
+              initialDecodedText: "",
+              stream: upRes,
+              abort: () => upRes.destroy(),
+            });
+            return;
+          }
+
+          // Buffer first chunk(s) before committing headers to client so 429 / SSE errors
+          // can be retried transparently on another profile.
+          const chunks = [];
+          let totalBytes = 0;
+          let settled = false;
+
+          const finishInspection = (ended) => {
+            if (settled) return;
+            settled = true;
+            upRes.removeListener("data", onData);
+            upRes.removeListener("end", onEnd);
+            upRes.removeListener("error", onErr);
+            const rawBuf = Buffer.concat(chunks);
+            const decodedText = decodeMaybeGzip(rawBuf, encoding);
+            if (!ended) {
+              upRes.pause();
+            }
+            resolve({
+              statusCode,
+              headers: resHeaders,
+              initialRawBuffer: rawBuf,
+              initialDecodedText: decodedText,
+              stream: ended ? null : upRes,
+              abort: () => upRes.destroy(),
+            });
+          };
+
+          const onData = (chunk) => {
+            chunks.push(chunk);
+            totalBytes += chunk.length;
+            if (isSse || totalBytes >= MAX_INSPECT_BYTES) {
+              // For SSE, inspect the first event frame immediately to avoid stalling streams.
+              const curText = decodeMaybeGzip(Buffer.concat(chunks), encoding);
+              if (!isSse || curText.includes("\n") || totalBytes >= MAX_INSPECT_BYTES) {
+                finishInspection(false);
+              }
+            }
+          };
+          const onEnd = () => finishInspection(true);
+          const onErr = (err) => {
+            if (settled) return;
+            settled = true;
+            resolve({ networkError: err?.message || "upstream read error" });
+          };
+
+          upRes.on("data", onData);
+          upRes.on("end", onEnd);
+          upRes.on("error", onErr);
+        }
+      );
+
+      upReq.setTimeout(120_000, () => {
+        upReq.destroy(new Error("Upstream timeout"));
+      });
+      upReq.on("error", (err) => {
+        resolve({ networkError: err?.message || "upstream connection failed" });
+      });
+
+      if (reqBody.length > 0) {
+        upReq.write(reqBody);
+      }
+      upReq.end();
+    });
+  }
+
+  async getUsageSummary(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && this.quotaCache && now - this.quotaCache.fetchedAt < QUOTA_CACHE_TTL_MS) {
+      return { ...this.quotaCache.data, cacheHit: true };
+    }
+    if (!forceRefresh && this.quotaInFlight) {
+      return this.quotaInFlight;
+    }
+
+    this.quotaInFlight = (async () => {
+      const disc = discoverProfiles();
+      const activeName = this.getActiveProfileName(disc);
+      const ccUpstream = process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM;
+
+      const accountResults = await Promise.all(
+        disc.profiles.map(async (p) => {
+          const cdUntil = this.getCooldownUntil(p.name);
+          const base = {
+            name: p.name,
+            email: p.email,
+            active: p.name === activeName,
+            hasCredentials: p.hasCredentials,
+            inCooldown: cdUntil > Date.now(),
+            cooldownUntil: cdUntil > Date.now() ? new Date(cdUntil).toISOString() : null,
+            cooldownRemainingSec: cdUntil > Date.now() ? Math.ceil((cdUntil - Date.now()) / 1000) : 0,
+            groups: [],
+            models: [],
+            error: null,
+          };
+          if (!p.hasCredentials) {
+            base.error = "No credentials";
+            return base;
+          }
+
+          try {
+            let { accessToken } = await this.getFreshAccessToken(p.name, false);
+            const headersBase = {
+              "Content-Type": "application/json",
+              "User-Agent": "antigravity/hub/2.40.1 (aidev_client; os_type=linux; arch=amd64)",
+            };
+
+            const callCloud = async (ep, payload, tok) =>
+              httpRequest(`${ccUpstream}${ep}`, {
+                method: "POST",
+                headers: { ...headersBase, Authorization: `Bearer ${tok}` },
+                body: Buffer.from(JSON.stringify(payload), "utf8"),
+                timeoutMs: 10_000,
+              });
+
+            let [summaryResp, quotaResp] = await Promise.all([
+              callCloud("/v1internal:retrieveUserQuotaSummary", {}, accessToken),
+              callCloud("/v1internal:retrieveUserQuota", {}, accessToken),
+            ]);
+
+            if (summaryResp.statusCode === 401 || quotaResp.statusCode === 401) {
+              ({ accessToken } = await this.getFreshAccessToken(p.name, true));
+              [summaryResp, quotaResp] = await Promise.all([
+                callCloud("/v1internal:retrieveUserQuotaSummary", {}, accessToken),
+                callCloud("/v1internal:retrieveUserQuota", {}, accessToken),
+              ]);
+            }
+
+            if (summaryResp.statusCode >= 200 && summaryResp.statusCode < 300) {
+              const sJson = JSON.parse(summaryResp.body.toString("utf8"));
+              if (Array.isArray(sJson?.groups)) {
+                base.groups = sJson.groups.map((g) => ({
+                  displayName: g.displayName || "",
+                  description: g.description || "",
+                  buckets: Array.isArray(g.buckets)
+                    ? g.buckets.map((b) => ({
+                        bucketId: b.bucketId || "",
+                        displayName: b.displayName || "",
+                        window: b.window || "",
+                        resetTime: b.resetTime || null,
+                        remainingFraction:
+                          typeof b.remainingFraction === "number" ? b.remainingFraction : 1,
+                      }))
+                    : [],
+                }));
+              }
+            }
+
+            if (quotaResp.statusCode >= 200 && quotaResp.statusCode < 300) {
+              const qJson = JSON.parse(quotaResp.body.toString("utf8"));
+              if (Array.isArray(qJson?.buckets)) {
+                base.models = qJson.buckets.map((b) => ({
+                  modelId: b.modelId || "",
+                  tokenType: b.tokenType || "",
+                  remainingFraction:
+                    typeof b.remainingFraction === "number" ? b.remainingFraction : 1,
+                  resetTime: b.resetTime || null,
+                }));
+              }
+            } else if (!base.groups.length) {
+              base.error = `Quota request failed (HTTP ${quotaResp.statusCode})`;
+            }
+          } catch (err) {
+            base.error = err?.message || "Quota fetch failed";
+          }
+
+          return base;
+        })
+      );
+
+      const mergedModelsMap = new Map();
+      const mergedGroupsMap = new Map();
+
+      for (const acct of accountResults) {
+        for (const m of acct.models) {
+          if (!m.modelId) continue;
+          let entry = mergedModelsMap.get(m.modelId);
+          if (!entry) {
+            entry = {
+              modelId: m.modelId,
+              perAccount: {},
+              fractions: [],
+              bestRemainingFraction: 0,
+              bestAccount: null,
+              combinedRemainingFraction: 0,
+              resetTime: null,
+            };
+            mergedModelsMap.set(m.modelId, entry);
+          }
+          entry.perAccount[acct.name] = {
+            email: acct.email,
+            remainingFraction: m.remainingFraction,
+            resetTime: m.resetTime,
+            active: acct.active,
+            inCooldown: acct.inCooldown,
+          };
+          entry.fractions.push(m.remainingFraction);
+          if (m.remainingFraction >= entry.bestRemainingFraction) {
+            entry.bestRemainingFraction = m.remainingFraction;
+            entry.bestAccount = acct.name;
+            entry.resetTime = m.resetTime || entry.resetTime;
+          }
+        }
+
+        for (const g of acct.groups) {
+          const gKey = g.displayName || "Other";
+          let gEntry = mergedGroupsMap.get(gKey);
+          if (!gEntry) {
+            gEntry = {
+              displayName: gKey,
+              description: g.description,
+              buckets: new Map(),
+            };
+            mergedGroupsMap.set(gKey, gEntry);
+          }
+          for (const b of g.buckets) {
+            const bKey = b.bucketId || b.window || b.displayName;
+            let bEntry = gEntry.buckets.get(bKey);
+            if (!bEntry) {
+              bEntry = {
+                bucketId: b.bucketId,
+                displayName: b.displayName,
+                window: b.window,
+                fractions: [],
+                bestRemainingFraction: 0,
+                bestAccount: null,
+                resetTime: null,
+                perAccount: {},
+              };
+              gEntry.buckets.set(bKey, bEntry);
+            }
+            bEntry.perAccount[acct.name] = {
+              email: acct.email,
+              remainingFraction: b.remainingFraction,
+              resetTime: b.resetTime,
+              active: acct.active,
+              inCooldown: acct.inCooldown,
+            };
+            bEntry.fractions.push(b.remainingFraction);
+            if (b.remainingFraction >= bEntry.bestRemainingFraction) {
+              bEntry.bestRemainingFraction = b.remainingFraction;
+              bEntry.bestAccount = acct.name;
+              bEntry.resetTime = b.resetTime || bEntry.resetTime;
+            }
+          }
+        }
+      }
+
+      const mergedModels = [...mergedModelsMap.values()]
+        .map((m) => ({
+          modelId: m.modelId,
+          bestRemainingFraction: m.bestRemainingFraction,
+          combinedRemainingFraction:
+            m.fractions.reduce((a, b) => a + b, 0) / Math.max(1, m.fractions.length),
+          bestAccount: m.bestAccount,
+          resetTime: m.resetTime,
+          perAccount: m.perAccount,
+        }))
+        .sort((a, b) => a.modelId.localeCompare(b.modelId));
+
+      const mergedGroups = [...mergedGroupsMap.values()].map((g) => ({
+        displayName: g.displayName,
+        description: g.description,
+        buckets: [...g.buckets.values()].map((b) => ({
+          bucketId: b.bucketId,
+          displayName: b.displayName,
+          window: b.window,
+          bestRemainingFraction: b.bestRemainingFraction,
+          combinedRemainingFraction:
+            b.fractions.reduce((a, c) => a + c, 0) / Math.max(1, b.fractions.length),
+          bestAccount: b.bestAccount,
+          resetTime: b.resetTime,
+          perAccount: b.perAccount,
+        })),
+      }));
+
+      const data = {
+        fetchedAt: new Date().toISOString(),
+        activeProfile: activeName,
+        autoSwitch: this.autoSwitch,
+        accounts: accountResults,
+        mergedGroups,
+        mergedModels,
+        cacheHit: false,
+      };
+      this.quotaCache = { fetchedAt: Date.now(), data };
+      return data;
+    })();
+
+    try {
+      return await this.quotaInFlight;
+    } finally {
+      this.quotaInFlight = null;
+    }
+  }
+}
+
+function rewriteFlagArg(spawnArgs, flagName, newValue) {
+  if (!Array.isArray(spawnArgs)) return;
+  const eqPrefix = `${flagName}=`;
+  for (let i = 0; i < spawnArgs.length; i++) {
+    const arg = spawnArgs[i];
+    if (arg === flagName && i + 1 < spawnArgs.length) {
+      spawnArgs[i + 1] = newValue;
+      return;
+    }
+    if (typeof arg === "string" && arg.startsWith(eqPrefix)) {
+      spawnArgs[i] = `${eqPrefix}${newValue}`;
+      return;
+    }
+  }
+  spawnArgs.push(flagName, newValue);
+}
+
+function readStreamBuffer(stream) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    stream.on("data", (c) => chunks.push(c));
+    stream.on("end", () => resolve(Buffer.concat(chunks)));
+    stream.on("error", reject);
+  });
+}
+
+function decodeMaybeGzip(buf, encoding) {
+  if (!buf || buf.length === 0) return "";
+  try {
+    if (encoding.includes("gzip")) {
+      return zlib.gunzipSync(buf, { finishFlush: zlib.constants.Z_SYNC_FLUSH }).toString("utf8");
+    }
+    if (encoding.includes("deflate")) {
+      return zlib.inflateSync(buf).toString("utf8");
+    }
+  } catch {}
+  return buf.toString("utf8");
+}
+
+function isRateLimitResponse(statusCode, bodyText) {
+  if (statusCode === 429) return true;
+  if (!bodyText) return false;
+  return RATE_LIMIT_TEXT_RE.test(bodyText);
+}
+
+function parseCooldownMs(headers, bodyText) {
+  const ra = headers?.["retry-after"];
+  if (ra) {
+    const sec = Number(ra);
+    if (Number.isFinite(sec) && sec > 0) {
+      return Math.min(Math.max(sec * 1000, 5_000), 3_600_000);
+    }
+    const ts = Date.parse(String(ra));
+    if (Number.isFinite(ts) && ts > Date.now()) {
+      return Math.min(ts - Date.now(), 3_600_000);
+    }
+  }
+  if (bodyText) {
+    const mReset = bodyText.match(/"resetTime"\s*:\s*"([^"]+)"/);
+    if (mReset) {
+      const ts = Date.parse(mReset[1]);
+      if (Number.isFinite(ts) && ts > Date.now()) {
+        return Math.min(ts - Date.now(), 3_600_000);
+      }
+    }
+    const mDelay = bodyText.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
+    if (mDelay) {
+      const sec = Number(mDelay[1]);
+      if (Number.isFinite(sec) && sec > 0) {
+        return Math.min(Math.max(sec * 1000, 5_000), 3_600_000);
+      }
+    }
+  }
+  return DEFAULT_COOLDOWN_MS;
+}
+
+function sanitizeResponseHeaders(headers) {
+  const out = {};
+  for (const [k, v] of Object.entries(headers || {})) {
+    const lk = k.toLowerCase();
+    if (lk === "transfer-encoding" || lk === "connection" || lk === "keep-alive") continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+function httpRequest(urlStr, opts = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(urlStr);
+    const mod = u.protocol === "https:" ? https : http;
+    const req = mod.request(
+      {
+        protocol: u.protocol,
+        hostname: u.hostname,
+        port: u.port || (u.protocol === "https:" ? 443 : 80),
+        path: u.pathname + u.search,
+        method: opts.method || "GET",
+        headers: opts.headers || {},
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          resolve({
+            statusCode: res.statusCode || 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks),
+          });
+        });
+        res.on("error", reject);
+      }
+    );
+    req.setTimeout(opts.timeoutMs || 10_000, () => {
+      req.destroy(new Error("Request timeout"));
+    });
+    req.on("error", reject);
+    if (opts.body) req.write(opts.body);
+    req.end();
+  });
+}
+
+let singleton = null;
+function getManager() {
+  if (!singleton) {
+    singleton = new AccountProxyManager();
+  }
+  return singleton;
+}
+
+function buildCombinedQuotaResponse(endpointKind, summary) {
+  if (!summary || !Array.isArray(summary.accounts)) return null;
+  if (endpointKind === "summary") {
+    const groups = Array.isArray(summary.mergedGroups) ? summary.mergedGroups : [];
+    if (groups.length === 0) return null;
+    return {
+      groups: groups.map((g) => ({
+        displayName: g.displayName,
+        description: g.description || "",
+        buckets: (g.buckets || []).map((b) => ({
+          bucketId: b.bucketId,
+          displayName: b.displayName,
+          window: b.window,
+          resetTime: b.resetTime || undefined,
+          remainingFraction: b.combinedRemainingFraction,
+        })),
+      })),
+    };
+  }
+  if (endpointKind === "quota") {
+    const models = Array.isArray(summary.mergedModels) ? summary.mergedModels : [];
+    if (models.length === 0) return null;
+    return {
+      buckets: models.map((m) => ({
+        modelId: m.modelId,
+        tokenType: "REQUESTS",
+        remainingFraction: m.combinedRemainingFraction,
+        resetTime: m.resetTime || undefined,
+      })),
+    };
+  }
+  return null;
+}
+
+module.exports = {
+  AccountProxyManager,
+  getManager,
+  discoverProfiles,
+  normalizeProfileName,
+  isRateLimitResponse,
+  parseCooldownMs,
+  buildCombinedQuotaResponse,
+};
