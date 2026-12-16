@@ -460,24 +460,36 @@ const HARNESS_HTML = `<!DOCTYPE html>
 </head>
 <body>
   <div id="root">
-    <div class="app-shell">
+    <div class="app-shell agy-shell">
       <header class="titlebar">
         <span>Antigravity 2.0: Session E2E Visual Check</span>
         <span>Connected</span>
       </header>
-      <div class="workspace">
-        <aside class="workspace-left">
+      <div class="workspace agy-inset-shell">
+        <aside class="workspace-left bg-sidebar">
           <div style="font-size:12px; opacity:0.75;">Active Workspace</div>
           <div style="font-size:13px; font-weight:600;">agentic-patches</div>
         </aside>
-        <main class="workspace-main">
+        <main class="workspace-main agy-sheet bg-background">
           <div style="font-size:13px; opacity:0.7;">Workspace backdrop area (shader visibility zone)</div>
+          <div class="prose" id="mock-chat-msg">
+            <figure id="mock-sticker-figure">
+              <img id="mock-sticker-img" alt="Sticker 24" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="240" height="240" />
+              <figcaption id="mock-sticker-caption">Sticker 24</figcaption>
+            </figure>
+          </div>
         </main>
       </div>
       <footer class="chatbar">
         <input class="chatbar-input" type="text" placeholder="Ask Antigravity anything..." />
         <button class="chatbar-send" type="button">Send</button>
       </footer>
+    </div>
+
+    <div role="menu" id="mock-overview-menu" style="position:fixed; left:12px; top:42px; z-index:20;">
+      <button type="button" role="menuitem">Overview</button>
+      <button type="button" role="menuitem">Sessions</button>
+      <button type="button" role="menuitem">Settings</button>
     </div>
 
     <div class="settings-overlay">
@@ -520,6 +532,16 @@ const HARNESS_HTML = `<!DOCTYPE html>
     </div>
   </div>
 
+  <script>
+    window.__e2eBrowserOpenedUrls = [];
+    window.agyAccountBridge = {
+      openBrowser: async (url) => {
+        window.__e2eBrowserOpenedUrls.push(url);
+        return { ok: true, url };
+      },
+    };
+  </script>
+  <script src="/themePresets.js"></script>
   <script src="/backgrounds.js"></script>
   <script src="/live.js"></script>
 </body>
@@ -529,6 +551,7 @@ const HARNESS_HTML = `<!DOCTYPE html>
 // ---- Local HTTP server ----
 function startServer() {
   const liveCss = fs.readFileSync(path.join(PATCH_DIR, "live.css"), "utf8");
+  const themePresetsJs = fs.readFileSync(path.join(PATCH_DIR, "themePresets.js"), "utf8");
   const backgroundsJs = fs.readFileSync(path.join(PATCH_DIR, "backgrounds.js"), "utf8");
   const liveJs = fs.readFileSync(path.join(PATCH_DIR, "live.js"), "utf8");
 
@@ -537,6 +560,9 @@ function startServer() {
       if (req.url === "/live.css") {
         res.writeHead(200, { "Content-Type": "text/css; charset=utf-8" });
         res.end(liveCss);
+      } else if (req.url === "/themePresets.js") {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(themePresetsJs);
       } else if (req.url === "/backgrounds.js") {
         res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
         res.end(backgroundsJs);
@@ -926,6 +952,137 @@ async function main() {
         pass: lightState.searchAlignLight.deltaY <= 2,
       },
     };
+
+    // ---- CHECK 6: No redundant badge, all Appearance controls work (glass, blur, dim, pointer, tier) + custom theme keeps bg transparent ----
+    const check6 = await cdp.eval(`(() => {
+      const panel = document.getElementById("agy-appearance-panel");
+      const hasBgBadge = Boolean(panel?.querySelector(".agy-bg-active-badge"));
+      const auroraCard = panel?.querySelector('.agy-bg-card[data-bg-id="aurora"]');
+      auroraCard?.click();
+
+      // Switch to Dracula custom theme while Aurora is active and verify workspace stays transparent!
+      const draculaBtn = Array.from(document.querySelectorAll(".agy-theme-card")).find((b) => b.title === "Dracula");
+      draculaBtn?.click();
+
+      const shellBg = getComputedStyle(document.querySelector(".agy-shell")).backgroundColor;
+      const insetBg = getComputedStyle(document.querySelector(".agy-inset-shell")).backgroundColor;
+      const sheetBg = getComputedStyle(document.querySelector(".agy-sheet")).backgroundColor;
+      const sidebar = document.querySelector(".bg-sidebar");
+      const glassOnFilter = getComputedStyle(sidebar).backdropFilter;
+
+      // Toggle Glass OFF then ON
+      const glassCb = panel?.querySelector('.agy-bg-check input[type="checkbox"]');
+      glassCb.checked = false;
+      glassCb.dispatchEvent(new Event("change", { bubbles: true }));
+      const glassOffClass = document.documentElement.classList.contains("agy-bg-glass");
+      glassCb.checked = true;
+      glassCb.dispatchEvent(new Event("change", { bubbles: true }));
+      const glassOnClass = document.documentElement.classList.contains("agy-bg-glass");
+
+      // Open More options, adjust Dim, Blur, and click Saver tier (must NOT collapse <details>)
+      const more = panel?.querySelector("details.agy-bg-more");
+      if (more) more.open = true;
+      const ranges = panel ? Array.from(panel.querySelectorAll('input[type="range"].agy-bg-range')) : [];
+      const dimRange = ranges[0];
+      const blurRange = ranges[1];
+      if (dimRange) {
+        dimRange.value = "40";
+        dimRange.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      if (blurRange) {
+        blurRange.value = "18";
+        blurRange.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      const dimOpacity = document.getElementById("agy-fx-bg-dim")?.style.opacity || null;
+      const panelBlurVar = document.documentElement.style.getPropertyValue("--agy-panel-blur").trim();
+      const sidebarBlurAfter = getComputedStyle(sidebar).backdropFilter;
+
+      // Click Pointer -> Reactive
+      const reactiveBtn = panel?.querySelector('.agy-bg-seg-btn[data-pointer-mode="reactive"]');
+      reactiveBtn?.click();
+
+      // Click Performance -> Saver
+      const saverBtn = panel?.querySelector('.agy-bg-seg-btn[data-tier-key="saver"]');
+      saverBtn?.click();
+      const detailsStayedOpen = Boolean(more && more.open);
+      const cfg = window.__agyBackgrounds?.getConfig?.() || null;
+
+      return {
+        hasBgBadge,
+        shellBg,
+        insetBg,
+        sheetBg,
+        glassOnFilter,
+        glassOffClass,
+        glassOnClass,
+        dimOpacity,
+        panelBlurVar,
+        sidebarBlurAfter,
+        pointerMode: cfg?.pointerMode || null,
+        tier: cfg?.tier || null,
+        detailsStayedOpen,
+        pass:
+          !hasBgBadge &&
+          shellBg === "rgba(0, 0, 0, 0)" &&
+          insetBg === "rgba(0, 0, 0, 0)" &&
+          sheetBg === "rgba(0, 0, 0, 0)" &&
+          !glassOffClass &&
+          glassOnClass &&
+          dimOpacity === "0.4" &&
+          panelBlurVar === "18px" &&
+          sidebarBlurAfter.includes("18px") &&
+          cfg?.pointerMode === "reactive" &&
+          cfg?.tier === "saver" &&
+          detailsStayedOpen,
+      };
+    })()`);
+    report.checks.check6_controlsAndCustomThemeBg = check6;
+
+    // ---- CHECK 7: Compact non-interactive stickers without caption ----
+    const check7 = await cdp.eval(`(() => {
+      const img = document.getElementById("mock-sticker-img");
+      const cap = document.getElementById("mock-sticker-caption");
+      const fig = document.getElementById("mock-sticker-figure");
+      const imgCs = getComputedStyle(img);
+      const capCs = getComputedStyle(cap);
+      const figCs = getComputedStyle(fig);
+      return {
+        stickerAttr: img.getAttribute("data-agy-sticker"),
+        draggable: img.draggable,
+        maxWidth: imgCs.maxWidth,
+        maxHeight: imgCs.maxHeight,
+        imgPointerEvents: imgCs.pointerEvents,
+        wrapPointerEvents: figCs.pointerEvents,
+        captionDisplay: capCs.display,
+        pass:
+          img.getAttribute("data-agy-sticker") === "1" &&
+          img.draggable === false &&
+          imgCs.maxWidth === "96px" &&
+          imgCs.maxHeight === "96px" &&
+          imgCs.pointerEvents === "none" &&
+          figCs.pointerEvents === "none" &&
+          capCs.display === "none",
+      };
+    })()`);
+    report.checks.check7_stickers = check7;
+
+    // ---- CHECK 8: Overview dropdown Browser button ----
+    const check8 = await cdp.eval(`(() => {
+      const menu = document.getElementById("mock-overview-menu");
+      const btn = menu?.querySelector('[data-agy-overview-browser="1"]');
+      if (!btn) return { found: false, pass: false };
+      btn.click();
+      return {
+        found: true,
+        text: (btn.textContent || "").trim(),
+        openedUrls: window.__e2eBrowserOpenedUrls,
+        pass:
+          (btn.textContent || "").trim() === "Browser" &&
+          Array.isArray(window.__e2eBrowserOpenedUrls) &&
+          window.__e2eBrowserOpenedUrls.length === 1,
+      };
+    })()`);
+    report.checks.check8_overviewBrowserBtn = check8;
 
     // Collect any late console errors / exceptions
     for (const ev of cdp.events) {

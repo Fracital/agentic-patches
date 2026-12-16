@@ -89,27 +89,82 @@
     return url.startsWith("data:image/") ? url : null;
   }
 
-  // ---- Transparent Sticker Styling ----
+  // ---- Transparent Compact Non-Interactive Sticker Styling ----
   function isStickerImg(img) {
     if (!(img instanceof HTMLImageElement)) return false;
     const src = img.getAttribute("src") || "";
-    const alt = (img.getAttribute("alt") || "").toLowerCase();
+    const alt = (img.getAttribute("alt") || "").trim().toLowerCase();
     return (
       /file_44861\d+\.gif/i.test(src) ||
+      /\.gemini\/antigravity\/brain\/.*file_\d+\.gif/i.test(src) ||
       src.includes("NekoWaifu") ||
       src.includes("agentic-patches/stickers") ||
-      alt.includes("sticker")
+      src.includes("/stickers/") ||
+      /^sticker\b/i.test(alt)
     );
+  }
+
+  function isStickerCaptionText(text, altLower) {
+    const clean = String(text || "").trim().toLowerCase();
+    if (!clean) return false;
+    if (/^sticker\s*\d+$/.test(clean)) return true;
+    if (altLower && /^sticker\b/.test(altLower) && clean === altLower) return true;
+    return false;
+  }
+
+  function blockStickerInteraction(ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+  }
+
+  function hideStickerCaptionsIn(container, altLower) {
+    if (!container || !container.querySelectorAll) return;
+    for (const el of container.querySelectorAll("figcaption, span, p, div, small")) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (el.querySelector("img")) continue;
+      if (isStickerCaptionText(el.textContent, altLower)) {
+        el.setAttribute("data-agy-sticker-caption", "1");
+      }
+    }
   }
 
   function styleSticker(img) {
     if (!isStickerImg(img)) return;
+    const altLower = (img.getAttribute("alt") || "").trim().toLowerCase();
     img.setAttribute("data-agy-sticker", "1");
+    img.draggable = false;
+    img.setAttribute("draggable", "false");
+    if (img.hasAttribute("title")) img.removeAttribute("title");
+
+    let wrap = null;
     let node = img.parentElement;
     for (let depth = 0; node && depth < 4; depth += 1) {
-      if (node.closest && (node.closest(`#${MENU_ID}`) || node.closest(`#${ACCOUNTS_VIEW_ID}`))) break;
+      if (
+        node.closest &&
+        (node.closest(`#${MENU_ID}`) || node.closest(`#${ACCOUNTS_VIEW_ID}`))
+      ) {
+        break;
+      }
+      const tag = node.tagName;
+      const role = (node.getAttribute("role") || "").toLowerCase();
       const cls = String(node.className || "");
       const styleAttr = node.getAttribute("style") || "";
+      const isMessageRoot =
+        tag === "ARTICLE" ||
+        cls.includes("prose") ||
+        cls.includes("markdown") ||
+        /message/i.test(node.getAttribute("data-testid") || "");
+      if (isMessageRoot) break;
+
+      hideStickerCaptionsIn(node, altLower);
+
+      const isInteractiveWrap = tag === "FIGURE" || tag === "BUTTON" || tag === "A" || role === "button";
+      const isSmallImgContainer =
+        node.querySelectorAll("img").length === 1 &&
+        (node.textContent || "").trim().length <= 40;
+      if (isInteractiveWrap || (depth === 0 && isSmallImgContainer)) {
+        wrap = node;
+      }
       if (
         cls.includes("bg-") ||
         cls.includes("rounded") ||
@@ -122,6 +177,26 @@
         node.style.boxShadow = "none";
       }
       node = node.parentElement;
+    }
+
+    const sibling = img.nextElementSibling;
+    if (sibling instanceof HTMLElement && !sibling.querySelector("img") && isStickerCaptionText(sibling.textContent, altLower)) {
+      sibling.setAttribute("data-agy-sticker-caption", "1");
+    }
+
+    if (wrap instanceof HTMLElement) {
+      wrap.setAttribute("data-agy-sticker-wrap", "1");
+      wrap.draggable = false;
+      wrap.setAttribute("draggable", "false");
+      if (wrap.dataset.agyStickerBound !== "1") {
+        wrap.dataset.agyStickerBound = "1";
+        wrap.addEventListener("click", blockStickerInteraction, true);
+        wrap.addEventListener("dragstart", blockStickerInteraction, true);
+      }
+      const wrapNext = wrap.nextElementSibling;
+      if (wrapNext instanceof HTMLElement && !wrapNext.querySelector("img") && isStickerCaptionText(wrapNext.textContent, altLower)) {
+        wrapNext.setAttribute("data-agy-sticker-caption", "1");
+      }
     }
   }
 
@@ -2510,8 +2585,33 @@
       document.head.appendChild(styleEl);
     }
 
+    const bgActiveOverrideCss = `
+html.agy-custom-theme-active.agy-bg-active,
+html.agy-custom-theme-active.agy-bg-active body,
+html.agy-custom-theme-active.agy-bg-active [data-theme] {
+  --body-background: transparent !important;
+  --background: transparent !important;
+  --color-background: transparent !important;
+  --shell: transparent !important;
+  --shell-canvas: transparent !important;
+  --bg-primary: transparent !important;
+}
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass body,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [data-theme] {
+  --sidebar: color-mix(in srgb, var(--agy-theme-sidebar, ${bg}) 60%, transparent) !important;
+  --color-sidebar: color-mix(in srgb, var(--agy-theme-sidebar, ${bg}) 60%, transparent) !important;
+  --sidebar-secondary: color-mix(in srgb, var(--agy-theme-sidebar-active, ${bg}) 64%, transparent) !important;
+  --color-sidebar-secondary: color-mix(in srgb, var(--agy-theme-sidebar-active, ${bg}) 64%, transparent) !important;
+  --card: color-mix(in srgb, var(--agy-theme-card, ${bg}) 68%, transparent) !important;
+  --color-card: color-mix(in srgb, var(--agy-theme-card, ${bg}) 68%, transparent) !important;
+  --secondary: color-mix(in srgb, var(--agy-theme-secondary, ${bg}) 66%, transparent) !important;
+  --color-secondary: color-mix(in srgb, var(--agy-theme-secondary, ${bg}) 66%, transparent) !important;
+}
+`;
+
     if (api && typeof api.buildThemeCss === "function") {
-      styleEl.textContent = api.buildThemeCss(tokens, customOpts);
+      styleEl.textContent = api.buildThemeCss(tokens, customOpts) + bgActiveOverrideCss;
       tagThemeSurfaces();
       return;
     }
@@ -2615,7 +2715,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   background-color: ${accent} !important;
   color: ${accentFg} !important;
 }
-`;
+` + bgActiveOverrideCss;
   }
 
   function tagThemeSurfaces() {
@@ -3006,12 +3106,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const bgTitle = document.createElement("div");
     bgTitle.className = "agy-bg-title";
     bgTitle.textContent = "Background";
-    const activeOpt = engine.OPTIONS.find((o) => o.id === cfg.id) || engine.OPTIONS[0];
-    const activeBadge = document.createElement("span");
-    activeBadge.className = "agy-bg-active-badge";
-    activeBadge.textContent = activeOpt ? activeOpt.title : "None";
     bgTitleWrap.appendChild(bgTitle);
-    bgTitleWrap.appendChild(activeBadge);
 
     const wallActions = document.createElement("div");
     wallActions.className = "agy-bg-inline";
@@ -3157,7 +3252,6 @@ html.agy-custom-theme-active .agy-btn-primary {
 
         card.addEventListener("click", () => {
           engine.setConfig({ id: opt.id });
-          activeBadge.textContent = opt.id === "custom-wallpaper" ? "Custom Wallpaper" : opt.title;
           clearBtn.style.display = opt.id === "none" ? "none" : "";
           for (const el of grid.querySelectorAll(".agy-bg-card")) {
             el.classList.toggle("is-selected", el.dataset.bgId === opt.id);
@@ -3233,10 +3327,13 @@ html.agy-custom-theme-active .agy-btn-primary {
       const b = document.createElement("button");
       b.type = "button";
       b.className = `agy-bg-seg-btn${cfg.tier === tierKey ? " is-active" : ""}`;
+      b.dataset.tierKey = tierKey;
       b.textContent = `${tierMeta.label}`;
       b.addEventListener("click", () => {
         engine.setConfig({ tier: tierKey });
-        renderAppearancePanel(panel);
+        for (const el of tierBtns.querySelectorAll(".agy-bg-seg-btn")) {
+          el.classList.toggle("is-active", el.dataset.tierKey === tierKey);
+        }
       });
       tierBtns.appendChild(b);
     }
@@ -3434,6 +3531,109 @@ html.agy-custom-theme-active .agy-btn-primary {
     return false;
   }
 
+  function openIntegratedBrowser(targetUrl = "https://aistudio.google.com/") {
+    if (typeof window.agyAccountBridge?.openBrowser === "function") {
+      void window.agyAccountBridge.openBrowser(targetUrl).catch(() => window.open(targetUrl, "_blank"));
+    } else {
+      window.open(targetUrl, "_blank");
+    }
+  }
+
+  const OVERVIEW_MENU_KEYWORDS = new Set([
+    "overview",
+    "sessions",
+    "session",
+    "conversations",
+    "inbox",
+    "workspaces",
+    "workspace",
+    "playground",
+    "editor",
+    "terminal",
+    "knowledge",
+    "settings",
+    "agent manager",
+    "mission control",
+  ]);
+
+  function isOverviewDropdownMenu(menu) {
+    if (!(menu instanceof HTMLElement)) return false;
+    if (menu.id === MENU_ID || menu.closest(`#${MENU_ID}`) || menu.closest("[role='dialog']")) {
+      return false;
+    }
+    const items = Array.from(menu.querySelectorAll("[role='menuitem'], button, a")).filter(
+      (el) => el instanceof HTMLElement && !el.hasAttribute("data-agy-overview-browser")
+    );
+    if (items.length === 0) return false;
+    let keywordHits = 0;
+    let hasOverviewItem = false;
+    for (const item of items) {
+      const txt = (item.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (!txt || txt.length > 48) continue;
+      if (txt === "browser" || txt === "integrated browser" || txt === "open browser") {
+        return false;
+      }
+      if (txt === "overview" || txt.startsWith("overview ")) hasOverviewItem = true;
+      if (OVERVIEW_MENU_KEYWORDS.has(txt)) keywordHits += 1;
+    }
+    if (hasOverviewItem || keywordHits >= 2) return true;
+    // Also detect when an expanded trigger button labeled "Overview" opened this menu.
+    const expandedTriggers = document.querySelectorAll("button[aria-expanded='true'], [role='button'][aria-expanded='true']");
+    for (const trig of expandedTriggers) {
+      const t = (trig.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (t.includes("overview")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function ensureOverviewDropdownBrowserButton() {
+    const menus = document.querySelectorAll(
+      "[role='menu'], [data-radix-menu-content], [data-slot='dropdown-menu-content']"
+    );
+    for (const menu of menus) {
+      if (!(menu instanceof HTMLElement)) continue;
+      if (menu.querySelector("[data-agy-overview-browser='1']")) continue;
+      if (!isOverviewDropdownMenu(menu)) continue;
+
+      const sampleItem =
+        menu.querySelector("[role='menuitem']") ||
+        menu.querySelector("button, a");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("role", "menuitem");
+      btn.setAttribute("data-agy-overview-browser", "1");
+      btn.className = sampleItem?.className
+        ? `${sampleItem.className} agy-overview-browser-native`
+        : "agy-overview-browser-item";
+      if (sampleItem?.className) {
+        btn.style.width = "100%";
+        btn.style.display = "flex";
+        btn.style.alignItems = "center";
+        btn.style.gap = "8px";
+        btn.style.cursor = "pointer";
+      }
+      btn.innerHTML =
+        '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<circle cx="12" cy="12" r="9"></circle>' +
+          '<path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"></path>' +
+        "</svg>" +
+        "<span>Browser</span>";
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        openIntegratedBrowser("https://aistudio.google.com/");
+      });
+
+      const listHost = sampleItem?.parentElement && menu.contains(sampleItem.parentElement)
+        ? sampleItem.parentElement
+        : menu;
+      listHost.appendChild(btn);
+    }
+  }
+
   function syncModelsBrowserPanel(info) {
     const existing = document.getElementById(MODELS_BROWSER_PANEL_ID);
     if (!info || !info.contentPane || !isModelsPaneActive(info)) {
@@ -3474,12 +3674,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     btn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      const targetUrl = "https://aistudio.google.com/";
-      if (typeof window.agyAccountBridge?.openBrowser === "function") {
-        void window.agyAccountBridge.openBrowser(targetUrl).catch(() => window.open(targetUrl, "_blank"));
-      } else {
-        window.open(targetUrl, "_blank");
-      }
+      openIntegratedBrowser("https://aistudio.google.com/");
     });
 
     panel.appendChild(copy);
@@ -4479,6 +4674,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (legacySidebarBrowser) legacySidebarBrowser.remove();
     maskNativeGreetings();
     ensureSettingsAccountsTab();
+    ensureOverviewDropdownBrowserButton();
     maybeOpenWelcomeSetupModal();
     collabSync.reposition();
   }
@@ -4537,7 +4733,9 @@ html.agy-custom-theme-active .agy-btn-primary {
           m.target.closest?.(`#${MODELS_BROWSER_PANEL_ID}`) ||
           m.target.closest?.(`#${ADD_ACCOUNT_BACKDROP_ID}`) ||
           m.target.classList?.contains("agy-collab-typing-pill") ||
-          m.target.closest?.(".agy-collab-typing-pill"))
+          m.target.closest?.(".agy-collab-typing-pill") ||
+          m.target.hasAttribute?.("data-agy-overview-browser") ||
+          m.target.closest?.("[data-agy-overview-browser='1']"))
       ) {
         continue;
       }

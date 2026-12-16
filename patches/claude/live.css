@@ -427,3 +427,17 @@ html.claude-pool-redirecting body {
   opacity: 0 !important;
   pointer-events: none !important;
 }
+
+/* Immediately hide any "Welcome to Claude for Linux" / Getting Started / Onboarding modals or overlays */
+[data-claude-pool-annihilated="1"],
+[data-testid*="onboarding" i]:not(#claude-pool-menu):not(#claude-pool-settings-card):not(#claude-pool-setup-backdrop):not(#claude-pool-setup-modal),
+[data-testid*="welcome-modal" i]:not(#claude-pool-menu):not(#claude-pool-settings-card):not(#claude-pool-setup-backdrop):not(#claude-pool-setup-modal),
+[data-testid*="welcome-screen" i]:not(#claude-pool-menu):not(#claude-pool-settings-card):not(#claude-pool-setup-backdrop):not(#claude-pool-setup-modal),
+[data-testid*="getting-started" i]:not(#claude-pool-menu):not(#claude-pool-settings-card):not(#claude-pool-setup-backdrop):not(#claude-pool-setup-modal),
+[data-testid*="get-started" i]:not(#claude-pool-menu):not(#claude-pool-settings-card):not(#claude-pool-setup-backdrop):not(#claude-pool-setup-modal),
+[aria-label*="Welcome to Claude" i],
+[aria-label*="Getting started" i] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}

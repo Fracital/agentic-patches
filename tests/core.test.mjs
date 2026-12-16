@@ -2656,3 +2656,143 @@ test("getClaudeDesktopQuotaSnapshot falls back to plan-usage-history.json when s
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("claudeCustomPatches webRequest.onBeforeSendHeaders injects allowlisted cookies while preserving live Cloudflare cookies", () => {
+  const {
+    attachAuthCookieHeaderInjector,
+    loadSyncedAuthSession,
+    mergeCookieHeader,
+    isOnboardingOrLoginUrl,
+    ensureOnboardingConfigFlags,
+  } = require("../patches/claude/claudeCustomPatches.js");
+
+  const tmpRoot = makeTempDir();
+  const prevCfgDir = process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+  try {
+    const stateDir = path.join(tmpRoot, "claude-account");
+    const cfgDir = path.join(tmpRoot, "Claude");
+    const defaultProfileDir = path.join(stateDir, "profiles", "default");
+    fs.mkdirSync(defaultProfileDir, { recursive: true });
+    fs.mkdirSync(cfgDir, { recursive: true });
+    process.env.CLAUDE_DESKTOP_CONFIG_DIR = cfgDir;
+
+    const sessionPath = path.join(defaultProfileDir, "session.json");
+    fs.writeFileSync(
+      sessionPath,
+      JSON.stringify({
+        accountUuid: "acct-inject-1",
+        cookies: [
+          { name: "sessionKey", value: "sk-ant-sid01-injected-key-11111" },
+          { name: "sessionKeyV3", value: "sk-ant-sid01-injected-v3-22222" },
+          { name: "sessionKeyLC", value: "lc-val-1" },
+          { name: "sessionKeyV3LC", value: "v3lc-val-1" },
+          { name: "lastActiveOrg", value: "org-uuid-1234" },
+          { name: "routingHint", value: "hint-xyz" },
+          { name: "cf_clearance", value: "poison-cf-clearance" },
+          { name: "__cf_bm", value: "poison-cf-bm" },
+          { name: "_cfuvid", value: "poison-cfuvid" },
+          { name: "__Host-Http-storageCleared", value: "1" },
+        ],
+      })
+    );
+
+    const loaded = loadSyncedAuthSession(null, { stateDir, force: true });
+    assert.equal(loaded.cookieMap.get("sessionKey"), "sk-ant-sid01-injected-key-11111");
+    assert.equal(loaded.cookieMap.get("sessionKeyV3"), "sk-ant-sid01-injected-v3-22222");
+    assert.equal(loaded.cookieMap.get("lastActiveOrg"), "org-uuid-1234");
+    assert.equal(loaded.cookieMap.get("routingHint"), "hint-xyz");
+    assert.equal(loaded.cookieMap.has("cf_clearance"), false);
+    assert.equal(loaded.cookieMap.has("__cf_bm"), false);
+    assert.equal(loaded.cookieMap.has("_cfuvid"), false);
+    assert.equal(loaded.cookieMap.has("__Host-Http-storageCleared"), false);
+
+    // Register onBeforeSendHeaders on mock session
+    let registeredFilter = null;
+    let registeredHandler = null;
+    const mockSes = {
+      webRequest: {
+        onBeforeSendHeaders(filter, handler) {
+          registeredFilter = filter;
+          registeredHandler = handler;
+        },
+      },
+    };
+    const attached = attachAuthCookieHeaderInjector(mockSes, null, { stateDir, force: true });
+    assert.equal(attached, true);
+    assert.deepEqual(registeredFilter, { urls: ["https://claude.ai/*", "https://*.claude.ai/*"] });
+    assert.equal(typeof registeredHandler, "function");
+
+    // Preserve live browser cf_clearance + __cf_bm while overriding stale sessionKey
+    let resultHeaders = null;
+    registeredHandler(
+      {
+        url: "https://claude.ai/api/organizations",
+        requestHeaders: {
+          Cookie: "cf_clearance=live-browser-cf; __cf_bm=live-bm; sessionKey=stale-key",
+        },
+      },
+      (res) => {
+        resultHeaders = res.requestHeaders;
+      }
+    );
+    assert.ok(resultHeaders.Cookie.includes("cf_clearance=live-browser-cf"));
+    assert.ok(resultHeaders.Cookie.includes("__cf_bm=live-bm"));
+    assert.ok(resultHeaders.Cookie.includes("sessionKey=sk-ant-sid01-injected-key-11111"));
+    assert.ok(resultHeaders.Cookie.includes("sessionKeyV3=sk-ant-sid01-injected-v3-22222"));
+    assert.ok(resultHeaders.Cookie.includes("lastActiveOrg=org-uuid-1234"));
+    assert.ok(resultHeaders.Cookie.includes("routingHint=hint-xyz"));
+    assert.ok(!resultHeaders.Cookie.includes("stale-key"));
+    assert.ok(!resultHeaders.Cookie.includes("poison-cf-clearance"));
+    assert.ok(!resultHeaders.Cookie.includes("__Host-Http-storageCleared"));
+
+    // Works when no Cookie header existed yet
+    let freshHeaders = null;
+    registeredHandler(
+      { url: "https://claude.ai/new", requestHeaders: {} },
+      (res) => {
+        freshHeaders = res.requestHeaders;
+      }
+    );
+    assert.ok(freshHeaders.Cookie.includes("sessionKey=sk-ant-sid01-injected-key-11111"));
+
+    // mergeCookieHeader never injects poison cookies even if passed directly
+    const merged = mergeCookieHeader("cf_clearance=keep-me", new Map([
+      ["sessionKey", "sk-ant-sid01-ok"],
+      ["cf_clearance", "bad-override"],
+      ["__Host-Http-storageCleared", "1"],
+    ]));
+    assert.ok(merged.includes("cf_clearance=keep-me"));
+    assert.ok(merged.includes("sessionKey=sk-ant-sid01-ok"));
+    assert.ok(!merged.includes("bad-override"));
+    assert.ok(!merged.includes("__Host-Http-storageCleared"));
+
+    // Onboarding / welcome / getting-started URL detection and config flags
+    assert.equal(isOnboardingOrLoginUrl("https://claude.ai/login"), true);
+    assert.equal(isOnboardingOrLoginUrl("https://claude.ai/getting-started"), true);
+    assert.equal(isOnboardingOrLoginUrl("https://claude.ai/welcome"), true);
+    assert.equal(isOnboardingOrLoginUrl("https://claude.ai/onboarding?step=1"), true);
+    assert.equal(isOnboardingOrLoginUrl("app://localhost/setup-desktop-3p"), true);
+    assert.equal(isOnboardingOrLoginUrl("https://claude.ai/new"), false);
+
+    ensureOnboardingConfigFlags("acct-inject-1", { signedIn: true });
+    const cfg = JSON.parse(fs.readFileSync(path.join(cfgDir, "config.json"), "utf8"));
+    assert.equal(cfg.hasCompletedOnboarding, true);
+    assert.equal(cfg.onboardingCompleted, true);
+    assert.equal(cfg.hasSeenWelcome, true);
+    assert.equal(cfg.isLoggedIn, true);
+    assert.equal(cfg.windowSizeWasSignedIn, true);
+
+    // Live JS and CSS include welcome/onboarding DOM annihilation and preload sync check
+    const liveJs = fs.readFileSync(path.resolve("patches/claude/live.js"), "utf8");
+    const liveCss = fs.readFileSync(path.resolve("patches/claude/live.css"), "utf8");
+    assert.ok(liveJs.includes("annihilateWelcomeAndOnboardingDom"));
+    assert.ok(liveJs.includes("hasSessionSync"));
+    assert.ok(liveJs.includes("getting-started"));
+    assert.ok(liveCss.includes('data-claude-pool-annihilated="1"'));
+    assert.ok(liveCss.includes('aria-label*="Welcome to Claude"'));
+  } finally {
+    if (prevCfgDir === undefined) delete process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+    else process.env.CLAUDE_DESKTOP_CONFIG_DIR = prevCfgDir;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

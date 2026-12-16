@@ -28,6 +28,9 @@ export const CLAUDE_PRELOAD_BRIDGE_SNIPPET = `${CLAUDE_PRELOAD_START_MARKER}
       getConfig: function () { return ipc.invoke("claude-pool:getConfig"); },
       saveConfig: function (partial) { return ipc.invoke("claude-pool:saveConfig", partial || {}); },
       getIdentity: function () { return ipc.invoke("claude-pool:getIdentity"); },
+      hasSessionSync: function () {
+        try { return Boolean(ipc.sendSync("claude-pool:has-session-sync")); } catch (_e) { return false; }
+      },
       onStateChange: function (callback) {
         if (typeof callback !== "function") return function () {};
         var handler = function (_event, payload) { callback(payload); };

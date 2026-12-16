@@ -1,20 +1,55 @@
 /* agentic-patches Material 3 live stylesheet for Antigravity */
 
-/* Transparent animated stickers: strip card backgrounds, borders, and rounded crop shadows */
+/* Compact, non-interactive animated chat stickers (no card chrome, no alt captions) */
 img[data-agy-sticker="1"],
+img[alt^="Sticker "],
 img[src*="file_44861"],
 img[src*="NekoWaifu"],
-img[src*="agentic-patches/stickers"] {
+img[src*="agentic-patches/stickers"],
+img[src*="/stickers/"] {
   background: transparent !important;
   background-color: transparent !important;
   border: 0 !important;
   box-shadow: none !important;
   border-radius: 0 !important;
   mix-blend-mode: normal !important;
-  max-height: 180px;
+  max-width: 96px !important;
+  max-height: 96px !important;
   width: auto !important;
+  height: auto !important;
+  margin: 4px 0 !important;
+  padding: 0 !important;
   object-fit: contain !important;
   image-rendering: auto;
+  pointer-events: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  -webkit-user-drag: none !important;
+  cursor: default !important;
+  display: block !important;
+}
+
+[data-agy-sticker-wrap="1"] {
+  display: inline-flex !important;
+  align-items: center !important;
+  width: auto !important;
+  max-width: 104px !important;
+  margin: 4px 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  pointer-events: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  -webkit-user-drag: none !important;
+  cursor: default !important;
+}
+
+[data-agy-sticker-caption="1"],
+[data-agy-sticker-wrap="1"] figcaption {
+  display: none !important;
 }
 
 /* Theme tokens matching native light and dark surfaces */
@@ -832,11 +867,15 @@ html.agy-bg-active #root > div {
 }
 
 /* Override Antigravity 2.0's real root/workspace background tokens (--body-background, --shell, --shell-canvas,
-   --background, --color-background, --bg-primary) so the WebGL/wallpaper shader shines cleanly across the entire IDE */
-html.agy-bg-active,
-html.agy-bg-active body,
-html.agy-bg-active body[data-agy-theme],
-html.agy-bg-active [data-theme] {
+   --background, --color-background, --bg-primary) and shell/sheet containers so the WebGL/wallpaper shader shines across the entire IDE.
+   Higher specificity beats #agy-theme-style (themePresets.js) when both a custom theme and a live background are active. */
+html.agy-bg-active.agy-bg-active,
+html.agy-bg-active.agy-bg-active body,
+html.agy-bg-active.agy-custom-theme-active,
+html.agy-bg-active.agy-custom-theme-active body,
+html.agy-bg-active[data-agy-theme],
+html.agy-bg-active[data-agy-theme] body,
+html.agy-bg-active.agy-bg-active [data-theme] {
   --body-background: transparent !important;
   --background: transparent !important;
   --color-background: transparent !important;
@@ -845,26 +884,62 @@ html.agy-bg-active [data-theme] {
   --bg-primary: transparent !important;
 }
 
-/* Glass mode: make sidebars and cards softly translucent so the live shader glows through panels too */
-html.agy-bg-active.agy-bg-glass,
-html.agy-bg-active.agy-bg-glass body,
-html.agy-bg-active.agy-bg-glass body[data-agy-theme],
-html.agy-bg-active.agy-bg-glass [data-theme] {
-  --sidebar: color-mix(in srgb, var(--agy-theme-sidebar, var(--agy-theme-bg, #14151a)) 62%, transparent) !important;
-  --color-sidebar: color-mix(in srgb, var(--agy-theme-sidebar, var(--agy-theme-bg, #14151a)) 62%, transparent) !important;
-  --sidebar-secondary: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #1c1e26)) 66%, transparent) !important;
-  --color-sidebar-secondary: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #1c1e26)) 66%, transparent) !important;
-  --card: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #1c1e26)) 70%, transparent) !important;
-  --color-card: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #1c1e26)) 70%, transparent) !important;
-  --secondary: color-mix(in srgb, var(--agy-theme-secondary, var(--agy-theme-raised, #242732)) 68%, transparent) !important;
-  --color-secondary: color-mix(in srgb, var(--agy-theme-secondary, var(--agy-theme-raised, #242732)) 68%, transparent) !important;
+html.agy-bg-active .agy-shell,
+html.agy-bg-active .agy-inset-shell,
+html.agy-bg-active .agy-sheet,
+html.agy-bg-active .bg-background,
+html.agy-bg-active .bg-shell,
+html.agy-bg-active .bg-shell-canvas,
+html.agy-bg-active[data-agy-theme] .agy-shell,
+html.agy-bg-active[data-agy-theme] .agy-inset-shell,
+html.agy-bg-active[data-agy-theme] .agy-sheet,
+html.agy-bg-active[data-agy-theme] .bg-background,
+html.agy-bg-active[data-agy-theme] .bg-shell,
+html.agy-bg-active[data-agy-theme] .bg-shell-canvas {
+  background-color: transparent !important;
+  --shell: transparent !important;
+  --shell-canvas: transparent !important;
+  --background: transparent !important;
+  --color-background: transparent !important;
+}
+
+/* Glass mode: make sidebars and cards softly translucent and apply --agy-panel-blur so the live shader glows through panels */
+html.agy-bg-active.agy-bg-glass.agy-bg-glass,
+html.agy-bg-active.agy-bg-glass.agy-bg-glass body,
+html.agy-bg-active.agy-bg-glass.agy-custom-theme-active,
+html.agy-bg-active.agy-bg-glass.agy-custom-theme-active body,
+html.agy-bg-active.agy-bg-glass[data-agy-theme],
+html.agy-bg-active.agy-bg-glass[data-agy-theme] body,
+html.agy-bg-active.agy-bg-glass.agy-bg-glass [data-theme] {
+  --sidebar: color-mix(in srgb, var(--agy-theme-sidebar, var(--agy-theme-bg, #14151a)) 60%, transparent) !important;
+  --color-sidebar: color-mix(in srgb, var(--agy-theme-sidebar, var(--agy-theme-bg, #14151a)) 60%, transparent) !important;
+  --sidebar-secondary: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #1c1e26)) 64%, transparent) !important;
+  --color-sidebar-secondary: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #1c1e26)) 64%, transparent) !important;
+  --card: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #1c1e26)) 68%, transparent) !important;
+  --color-card: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #1c1e26)) 68%, transparent) !important;
+  --secondary: color-mix(in srgb, var(--agy-theme-secondary, var(--agy-theme-raised, #242732)) 66%, transparent) !important;
+  --color-secondary: color-mix(in srgb, var(--agy-theme-secondary, var(--agy-theme-raised, #242732)) 66%, transparent) !important;
+}
+
+html.agy-bg-active.agy-bg-glass aside:not([role="dialog"] *),
+html.agy-bg-active.agy-bg-glass nav:not([role="dialog"] *),
+html.agy-bg-active.agy-bg-glass .sidebar:not([role="dialog"] *),
+html.agy-bg-active.agy-bg-glass .bg-sidebar:not([role="dialog"] *),
+html.agy-bg-active.agy-bg-glass .bg-card:not([role="dialog"] *),
+html.agy-bg-active.agy-bg-glass [data-agy-role="composer"] {
+  backdrop-filter: blur(var(--agy-panel-blur, 10px)) !important;
+  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 10px)) !important;
 }
 
 /* Keep Settings dialogs, popovers, and menus 100% solid opaque and readable when a shader is active */
 html.agy-bg-active [role="dialog"],
 html.agy-bg-active [role="alertdialog"],
 html.agy-bg-active [role="menu"],
-html.agy-bg-active [role="listbox"] {
+html.agy-bg-active [role="listbox"],
+html.agy-bg-active [role="dialog"] .agy-shell,
+html.agy-bg-active [role="dialog"] .agy-inset-shell,
+html.agy-bg-active [role="dialog"] .agy-sheet,
+html.agy-bg-active [role="dialog"] .bg-background {
   --body-background: var(--agy-theme-bg, #14151a) !important;
   --background: var(--agy-theme-bg, #14151a) !important;
   --color-background: var(--agy-theme-bg, #14151a) !important;
@@ -885,10 +960,18 @@ html.agy-bg-active.agy-theme-light [role="dialog"],
 html.agy-bg-active.agy-theme-light [role="alertdialog"],
 html.agy-bg-active.agy-theme-light [role="menu"],
 html.agy-bg-active.agy-theme-light [role="listbox"],
+html.agy-bg-active.agy-theme-light [role="dialog"] .agy-shell,
+html.agy-bg-active.agy-theme-light [role="dialog"] .agy-inset-shell,
+html.agy-bg-active.agy-theme-light [role="dialog"] .agy-sheet,
+html.agy-bg-active.agy-theme-light [role="dialog"] .bg-background,
 html.agy-bg-active.light [role="dialog"],
 html.agy-bg-active.light [role="alertdialog"],
 html.agy-bg-active.light [role="menu"],
-html.agy-bg-active.light [role="listbox"] {
+html.agy-bg-active.light [role="listbox"],
+html.agy-bg-active.light [role="dialog"] .agy-shell,
+html.agy-bg-active.light [role="dialog"] .agy-inset-shell,
+html.agy-bg-active.light [role="dialog"] .agy-sheet,
+html.agy-bg-active.light [role="dialog"] .bg-background {
   --body-background: var(--agy-theme-bg, #ffffff) !important;
   --background: var(--agy-theme-bg, #ffffff) !important;
   --color-background: var(--agy-theme-bg, #ffffff) !important;
@@ -976,20 +1059,32 @@ html.agy-custom-theme-active [role="dialog"] :has(> input[type="search"]):focus-
   min-width: 0;
 }
 
-.agy-bg-active-badge {
-  display: inline-flex;
+.agy-overview-browser-item {
+  display: flex;
   align-items: center;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 500;
-  color: var(--agy-m3-text-muted);
-  background: var(--agy-m3-surface);
-  border: 1px solid var(--agy-m3-border);
-  max-width: 140px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agy-overview-browser-item:hover {
+  background: var(--agy-m3-surface-hover, rgba(128, 128, 140, 0.14));
+}
+
+.agy-overview-browser-item svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  opacity: 0.85;
 }
 
 .agy-ap-inputs {

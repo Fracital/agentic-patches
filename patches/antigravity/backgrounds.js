@@ -1804,6 +1804,10 @@
     isPaused,
     getRuntimeInfo,
     setConfig: (partial) => {
+      if (!document.hidden) {
+        windowVisible = true;
+        windowFocused = true;
+      }
       config = sanitizeConfig({ ...config, ...(partial || {}) });
       saveConfig(config);
       applyBackground();

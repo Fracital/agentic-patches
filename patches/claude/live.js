@@ -89,26 +89,129 @@
     } catch {}
   }
 
-  // ---- Onboarding / Get Started Bypass ----
+  // ---- Onboarding / Welcome / Get Started Annihilation ----
+  const WELCOME_ONBOARDING_TEXT_RE =
+    /\b(welcome to claude(?:\s+for\s+(?:linux|desktop|mac|macos|windows))?|getting started(?:\s+with\s+claude)?|get started(?:\s+with\s+claude)?)\b/i;
+
+  function isOwnPoolElement(el) {
+    if (!(el instanceof HTMLElement)) return false;
+    return Boolean(
+      el.closest(`#${MENU_ID}`) ||
+        el.closest(`#${SETTINGS_CARD_ID}`) ||
+        el.closest(`#${SETUP_BACKDROP_ID}`) ||
+        el.closest(`#${USAGE_NOTE_ID}`)
+    );
+  }
+
+  function hasActiveChatComposer(root = document) {
+    if (!root || !root.querySelector) return false;
+    return Boolean(
+      root.querySelector(
+        "[contenteditable='true'], textarea[placeholder*='Claude' i], [data-testid*='chat-input' i], [data-testid*='composer' i]"
+      )
+    );
+  }
+
   function isLoginOrOnboardingPage() {
     const p = window.location.pathname || "";
-    return /^\/(login|get-started|onboarding)(\/|$)/i.test(p);
+    return /^\/(login|get-started|getting-started|onboarding|welcome|setup-desktop-3p)(\/|$)/i.test(p);
+  }
+
+  function annihilateWelcomeAndOnboardingDom() {
+    if (!document.body) return false;
+    let removedAny = false;
+
+    const markAndRemove = (el) => {
+      if (!(el instanceof HTMLElement)) return;
+      if (el === document.body || el === document.documentElement) return;
+      if (isOwnPoolElement(el)) return;
+      if (hasActiveChatComposer(el)) return;
+      el.setAttribute("data-claude-pool-annihilated", "1");
+      try {
+        el.remove();
+      } catch {}
+      removedAny = true;
+    };
+
+    // 1. Direct onboarding / welcome / getting-started testids and modals
+    const directSelectors = [
+      "[data-testid*='onboarding' i]",
+      "[data-testid*='welcome-modal' i]",
+      "[data-testid*='welcome-screen' i]",
+      "[data-testid*='getting-started' i]",
+      "[data-testid*='get-started' i]",
+      "[aria-label*='Welcome to Claude' i]",
+      "[aria-label*='Getting started' i]",
+    ];
+    for (const sel of directSelectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        markAndRemove(el);
+      }
+    }
+
+    // 2. Dialogs, modal overlays, or full-screen welcome cards mentioning "Welcome to Claude for Linux" / "Getting Started"
+    const overlayCandidates = document.querySelectorAll(
+      "[role='dialog'], [aria-modal='true'], [role='alertdialog'], section, aside, div"
+    );
+    for (const el of overlayCandidates) {
+      if (!(el instanceof HTMLElement) || isOwnPoolElement(el)) continue;
+      if (el === document.body || el === document.documentElement) continue;
+      if (hasActiveChatComposer(el)) continue;
+
+      const isDialog =
+        el.getAttribute("role") === "dialog" ||
+        el.getAttribute("role") === "alertdialog" ||
+        el.getAttribute("aria-modal") === "true";
+
+      if (!isDialog) {
+        // Only inspect fixed/full-screen overlays or compact welcome banners, never huge app shells.
+        const style = el.style;
+        const cls = typeof el.className === "string" ? el.className : "";
+        const looksLikeOverlay =
+          style.position === "fixed" ||
+          /\b(fixed|inset-0|modal|overlay|onboarding|welcome)\b/i.test(cls);
+        if (!looksLikeOverlay) continue;
+      }
+
+      const text = (el.textContent || "").trim();
+      if (!text || text.length > 1500) continue;
+      if (WELCOME_ONBOARDING_TEXT_RE.test(text)) {
+        markAndRemove(el);
+      }
+    }
+
+    // 3. Standalone welcome/getting-started headings when no chat composer is present
+    if (!hasActiveChatComposer(document)) {
+      const headings = document.querySelectorAll("h1, h2, h3");
+      for (const h of headings) {
+        if (!(h instanceof HTMLElement) || isOwnPoolElement(h)) continue;
+        const text = (h.textContent || "").trim();
+        if (/^(welcome to claude(?:\s+for\s+(?:linux|desktop|mac|macos|windows))?|getting started|get started)$/i.test(text)) {
+          const card = h.closest("[role='dialog'], [aria-modal='true'], section, article") || h.parentElement;
+          if (card && card !== document.body && !hasActiveChatComposer(card)) {
+            markAndRemove(card);
+          }
+        }
+      }
+    }
+
+    return removedAny;
   }
 
   function isOnboardingDomGate() {
     if (!document.body) return false;
     // Skip if the user is already inside an authenticated chat composer or sidebar.
-    if (document.querySelector("[contenteditable='true'], textarea[placeholder*='Claude' i], [data-testid*='chat-input' i]")) {
+    if (hasActiveChatComposer(document)) {
       return false;
     }
     const candidates = document.querySelectorAll("h1, h2, h3, button, a");
     for (const el of candidates) {
       if (!(el instanceof HTMLElement)) continue;
-      if (el.closest(`#${MENU_ID}`) || el.closest(`#${SETTINGS_CARD_ID}`) || el.closest(`#${SETUP_BACKDROP_ID}`)) {
+      if (isOwnPoolElement(el)) {
         continue;
       }
       const text = (el.textContent || "").trim();
-      if (/^(get started|welcome to claude)$/i.test(text)) {
+      if (/^(get started|getting started|welcome to claude(?:\s+for\s+(?:linux|desktop|mac|macos|windows))?)$/i.test(text)) {
         return true;
       }
     }
@@ -117,14 +220,22 @@
 
   async function handleOnboardingBypass() {
     if (onboardingBypassInFlight) return;
-    if (!isLoginOrOnboardingPage() && !isOnboardingDomGate()) return;
+    const isOnboardingUrl = isLoginOrOnboardingPage();
+    const isDomGate = isOnboardingDomGate();
+    annihilateWelcomeAndOnboardingDom();
+    if (!isOnboardingUrl && !isDomGate) return;
     const bridge = getBridge();
     if (!bridge) return;
 
     onboardingBypassInFlight = true;
     try {
+      let hasSyncSession = false;
+      try {
+        hasSyncSession = Boolean(typeof bridge.hasSessionSync === "function" && bridge.hasSessionSync());
+      } catch {}
+
       // If no local pooled account exists yet (e.g. fresh desktop install), auto-sync from devbox once per load.
-      if (!latestStatus?.active && !autoSyncAttempted) {
+      if (!hasSyncSession && !latestStatus?.active && !autoSyncAttempted) {
         let alreadySynced = false;
         try {
           alreadySynced = sessionStorage.getItem("claudePoolAutoSyncAttempted") === "1";
@@ -143,12 +254,13 @@
         }
       }
 
-      // Only redirect once per 60s when a real pooled account with valid session cookies exists (never bootloop).
+      // Only redirect once per 60s when a real pooled account or synced session cookie exists (never bootloop).
       const activeProf = Array.isArray(latestStatus?.profiles)
         ? latestStatus.profiles.find((p) => p && p.name === latestStatus.active)
         : null;
-      if (latestStatus?.active && activeProf?.hasSession === true) {
-        const guardKey = "claudePoolLastRedirectAt:" + latestStatus.active;
+      const hasValidSession = hasSyncSession || Boolean(latestStatus?.active && activeProf?.hasSession === true);
+      if (hasValidSession) {
+        const guardKey = "claudePoolLastRedirectAt:" + (latestStatus?.active || "default");
         let lastTs = 0;
         try {
           lastTs = Number(localStorage.getItem(guardKey) || "0") || 0;
@@ -703,6 +815,7 @@
 
   function renderAllUi() {
     syncThemeClass();
+    annihilateWelcomeAndOnboardingDom();
     if (!loginRedirectAttempted && !onboardingBypassInFlight && (isLoginOrOnboardingPage() || isOnboardingDomGate())) {
       void handleOnboardingBypass();
     }
@@ -740,6 +853,7 @@
   const observer = new MutationObserver(() => scheduleScan());
 
   async function boot() {
+    annihilateWelcomeAndOnboardingDom();
     await refreshAll();
     await handleOnboardingBypass();
     renderAllUi();

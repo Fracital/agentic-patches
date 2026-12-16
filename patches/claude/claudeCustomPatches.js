@@ -47,18 +47,27 @@ const POOL_MODULE_PATH = path.join(PATCH_DIR, "claudeAccountPool.js");
 const attachedContents = new Set();
 const cssKeyByContents = new WeakMap();
 const loginRedirectGuard = new WeakMap();
+const cookieInjectorAttachedSessions = new WeakSet();
 
 const DEFAULT_REMOTE_SYNC_HOST = "wisp.baby";
 const MAX_ONBOARDING_REDIRECTS = 1;
 const AUTO_EXPORT_DEBOUNCE_MS = 1500;
+const SESSION_CACHE_REFRESH_MS = 2000;
 
 let mainAttached = false;
 let poolModule = null;
 let watcherStarted = false;
+let sessionWatcherStarted = false;
 let reloadTimer = null;
+let sessionWatchTimer = null;
 let autoExportTimer = null;
 let startupSyncPromise = null;
 let lastStartupSyncAttemptAt = 0;
+let cachedAuthCookies = new Map();
+let cachedAuthSession = null;
+let cachedAuthSourcePath = null;
+let cachedAuthSourceMtimeMs = 0;
+let lastAuthCookieCheckAt = 0;
 
 function getPoolManager() {
   if (!poolModule) {
@@ -95,6 +104,22 @@ function ensureOnboardingConfigFlags(accountUuid, opts = {}) {
     // setting it with no valid session cookie triggers a Claude Desktop router bootloop.
     if (signedIn && cur.windowSizeWasSignedIn !== true) {
       cur.windowSizeWasSignedIn = true;
+      changed = true;
+    }
+    if (signedIn && cur.isLoggedIn !== true) {
+      cur.isLoggedIn = true;
+      changed = true;
+    }
+    if (cur.hasCompletedOnboarding !== true) {
+      cur.hasCompletedOnboarding = true;
+      changed = true;
+    }
+    if (cur.onboardingCompleted !== true) {
+      cur.onboardingCompleted = true;
+      changed = true;
+    }
+    if (cur.hasSeenWelcome !== true) {
+      cur.hasSeenWelcome = true;
       changed = true;
     }
     if (cur.hasTrackedInitialActivation !== true) {
@@ -135,6 +160,307 @@ const POISON_CLAUDE_COOKIES = [
   "_cfuvid",
   "__Host-Http-storageCleared",
 ];
+const POISON_CLAUDE_COOKIE_SET = new Set(POISON_CLAUDE_COOKIES);
+
+function resolveClaudeStateDirs() {
+  const dirs = [];
+  const pushUnique = (dir) => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    if (!dirs.includes(resolved)) dirs.push(resolved);
+  };
+  if (process.env.CLAUDE_ACCOUNT_STATE_DIR) {
+    pushUnique(process.env.CLAUDE_ACCOUNT_STATE_DIR);
+  }
+  if (process.env.CLAUDE_STATE_DIR) {
+    pushUnique(process.env.CLAUDE_STATE_DIR);
+  }
+  const home = getHome();
+  if (process.platform === "win32") {
+    pushUnique(path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "claude-account"));
+  } else {
+    pushUnique(path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "claude-account"));
+    pushUnique(path.join(home, ".local", "state", "claude-account"));
+    if (process.platform === "linux") {
+      pushUnique("/home/dev/.local/state/claude-account");
+    }
+  }
+  return dirs;
+}
+
+function resolveSessionFileCandidates(mgr, opts = {}) {
+  const files = [];
+  const pushUnique = (p) => {
+    if (!p) return;
+    const resolved = path.resolve(p);
+    if (!files.includes(resolved)) files.push(resolved);
+  };
+
+  if (opts.sessionFile) {
+    pushUnique(opts.sessionFile);
+    return files;
+  }
+
+  let activeName = null;
+  try {
+    activeName = mgr?.getStatus?.()?.active || null;
+  } catch {}
+
+  const defaultStateDirs = resolveClaudeStateDirs();
+  const stateDirs = [];
+  if (opts.stateDir) {
+    stateDirs.push(path.resolve(opts.stateDir));
+  } else if (mgr && typeof mgr.stateDir === "string" && mgr.stateDir) {
+    const mgrDir = path.resolve(mgr.stateDir);
+    stateDirs.push(mgrDir);
+    // Include fallback state dirs (e.g. /home/dev/.local/state/claude-account) when running against
+    // the real user state dir, while keeping isolated test temp stateDirs self-contained.
+    if (defaultStateDirs.includes(mgrDir)) {
+      for (const d of defaultStateDirs) {
+        if (!stateDirs.includes(d)) stateDirs.push(d);
+      }
+    }
+  } else {
+    for (const d of defaultStateDirs) {
+      if (!stateDirs.includes(d)) stateDirs.push(d);
+    }
+  }
+
+  for (const dir of stateDirs) {
+    if (activeName) {
+      pushUnique(path.join(dir, "profiles", activeName, "session.json"));
+    }
+    pushUnique(path.join(dir, "profiles", "default", "session.json"));
+  }
+  return files;
+}
+
+function extractAllowlistedCookies(sessionObj) {
+  if (!sessionObj || typeof sessionObj !== "object") return [];
+  const rawCookies = Array.isArray(sessionObj.cookies) ? sessionObj.cookies : [];
+  const out = [];
+  for (const c of rawCookies) {
+    if (!c || typeof c !== "object") continue;
+    const name = typeof c.name === "string" ? c.name.trim() : "";
+    const value = typeof c.value === "string" ? c.value : "";
+    if (!name || !value) continue;
+    if (POISON_CLAUDE_COOKIE_SET.has(name) || !ALLOWED_CLAUDE_AUTH_COOKIES.has(name)) continue;
+    out.push(c);
+  }
+  return out;
+}
+
+function buildAuthCookieMap(cookies) {
+  const map = new Map();
+  if (!Array.isArray(cookies)) return map;
+  for (const c of cookies) {
+    if (!c || typeof c !== "object") continue;
+    const name = typeof c.name === "string" ? c.name.trim() : "";
+    const value = typeof c.value === "string" ? c.value : "";
+    if (!name || !value) continue;
+    if (POISON_CLAUDE_COOKIE_SET.has(name) || !ALLOWED_CLAUDE_AUTH_COOKIES.has(name)) continue;
+    map.set(name, value);
+  }
+  return map;
+}
+
+function updateCachedAuthCookies(sessionObj, sourcePath = null, mtimeMs = 0) {
+  const allowlisted = extractAllowlistedCookies(sessionObj);
+  if (!hasSessionKeyCookie(allowlisted)) {
+    return new Map();
+  }
+  const map = buildAuthCookieMap(allowlisted);
+  cachedAuthCookies = map;
+  cachedAuthSession = {
+    ...sessionObj,
+    cookies: allowlisted,
+  };
+  if (sourcePath) {
+    cachedAuthSourcePath = sourcePath;
+    cachedAuthSourceMtimeMs = mtimeMs || 0;
+  }
+  lastAuthCookieCheckAt = Date.now();
+  return map;
+}
+
+function loadSyncedAuthSession(mgr, opts = {}) {
+  const now = Date.now();
+  const force = Boolean(opts.force);
+
+  // Fast path: if recently checked and cached file mtime is unchanged, reuse memory cache.
+  if (!force && cachedAuthCookies.size > 0 && now - lastAuthCookieCheckAt < SESSION_CACHE_REFRESH_MS) {
+    return {
+      sessionObj: cachedAuthSession,
+      cookies: cachedAuthSession?.cookies || [],
+      cookieMap: cachedAuthCookies,
+      sourcePath: cachedAuthSourcePath,
+    };
+  }
+
+  // Prefer active session from pool manager when it has a valid sessionKey cookie.
+  if (mgr && typeof mgr.getActiveSession === "function") {
+    try {
+      const active = mgr.getActiveSession();
+      const allowlisted = extractAllowlistedCookies(active);
+      if (hasSessionKeyCookie(allowlisted)) {
+        const cookieMap = updateCachedAuthCookies(active);
+        return {
+          sessionObj: cachedAuthSession,
+          cookies: allowlisted,
+          cookieMap,
+          sourcePath: null,
+        };
+      }
+    } catch {}
+  }
+
+  // Fallback directly to synced session.json files on disk.
+  const candidates = resolveSessionFileCandidates(mgr, opts);
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const stat = fs.statSync(filePath);
+      if (
+        !force &&
+        cachedAuthSourcePath === filePath &&
+        cachedAuthSourceMtimeMs === stat.mtimeMs &&
+        cachedAuthCookies.size > 0
+      ) {
+        lastAuthCookieCheckAt = now;
+        return {
+          sessionObj: cachedAuthSession,
+          cookies: cachedAuthSession?.cookies || [],
+          cookieMap: cachedAuthCookies,
+          sourcePath: filePath,
+        };
+      }
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      const allowlisted = extractAllowlistedCookies(parsed);
+      if (hasSessionKeyCookie(allowlisted)) {
+        const cookieMap = updateCachedAuthCookies(parsed, filePath, stat.mtimeMs);
+        return {
+          sessionObj: cachedAuthSession,
+          cookies: allowlisted,
+          cookieMap,
+          sourcePath: filePath,
+        };
+      }
+    } catch {}
+  }
+
+  lastAuthCookieCheckAt = now;
+  cachedAuthCookies = new Map();
+  cachedAuthSession = null;
+  cachedAuthSourcePath = null;
+  cachedAuthSourceMtimeMs = 0;
+  return {
+    sessionObj: null,
+    cookies: [],
+    cookieMap: new Map(),
+    sourcePath: null,
+  };
+}
+
+function mergeCookieHeader(existingHeader, authCookieMap) {
+  if (!authCookieMap || authCookieMap.size === 0) {
+    return typeof existingHeader === "string" ? existingHeader : "";
+  }
+  const merged = new Map();
+  if (typeof existingHeader === "string" && existingHeader.trim()) {
+    for (const part of existingHeader.split(";")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const eqIdx = trimmed.indexOf("=");
+      if (eqIdx <= 0) continue;
+      const k = trimmed.slice(0, eqIdx).trim();
+      const v = trimmed.slice(eqIdx + 1).trim();
+      if (!k) continue;
+      merged.set(k, v);
+    }
+  }
+  for (const [name, value] of authCookieMap.entries()) {
+    if (!name || !value) continue;
+    if (POISON_CLAUDE_COOKIE_SET.has(name) || !ALLOWED_CLAUDE_AUTH_COOKIES.has(name)) continue;
+    merged.set(name, value);
+  }
+  const parts = [];
+  for (const [k, v] of merged.entries()) {
+    parts.push(`${k}=${v}`);
+  }
+  return parts.join("; ");
+}
+
+function attachAuthCookieHeaderInjector(ses, mgr, opts = {}) {
+  try {
+    if (!ses || !ses.webRequest || typeof ses.webRequest.onBeforeSendHeaders !== "function") {
+      return false;
+    }
+    if (cookieInjectorAttachedSessions.has(ses)) {
+      return true;
+    }
+    cookieInjectorAttachedSessions.add(ses);
+
+    const filter = {
+      urls: ["https://claude.ai/*", "https://*.claude.ai/*"],
+    };
+
+    ses.webRequest.onBeforeSendHeaders(filter, (details, callback) => {
+      const requestHeaders = { ...(details && details.requestHeaders ? details.requestHeaders : {}) };
+      try {
+        const loaded = loadSyncedAuthSession(mgr, opts);
+        if (loaded && loaded.cookieMap && loaded.cookieMap.size > 0) {
+          let cookieHeaderKey = "Cookie";
+          let existingCookieVal = "";
+          for (const key of Object.keys(requestHeaders)) {
+            if (key.toLowerCase() === "cookie") {
+              cookieHeaderKey = key;
+              existingCookieVal = Array.isArray(requestHeaders[key])
+                ? requestHeaders[key].join("; ")
+                : String(requestHeaders[key] || "");
+              break;
+            }
+          }
+          const nextCookieHeader = mergeCookieHeader(existingCookieVal, loaded.cookieMap);
+          if (nextCookieHeader) {
+            requestHeaders[cookieHeaderKey] = nextCookieHeader;
+          }
+        }
+      } catch (err) {
+        console.warn("[claude-agentic] onBeforeSendHeaders cookie inject error:", err?.message || err);
+      }
+      callback({ requestHeaders });
+    });
+    return true;
+  } catch (err) {
+    console.warn("[claude-agentic] Failed to attach auth cookie header injector:", err?.message || err);
+    return false;
+  }
+}
+
+function startSessionFileWatcher(ses, mgr, opts = {}) {
+  if (sessionWatcherStarted) return;
+  sessionWatcherStarted = true;
+  const watchedDirs = new Set();
+  const candidates = resolveSessionFileCandidates(mgr, opts);
+  for (const filePath of candidates) {
+    const dir = path.dirname(filePath);
+    if (watchedDirs.has(dir)) continue;
+    watchedDirs.add(dir);
+    try {
+      if (!fs.existsSync(dir)) continue;
+      fs.watch(dir, (_event, filename) => {
+        if (filename && filename !== "session.json") return;
+        clearTimeout(sessionWatchTimer);
+        sessionWatchTimer = setTimeout(() => {
+          const loaded = loadSyncedAuthSession(mgr, { ...opts, force: true });
+          if (loaded.sessionObj && ses) {
+            void hydrateSessionCookies(ses, loaded.sessionObj);
+          }
+        }, 250);
+      });
+    } catch {}
+  }
+}
 
 async function hydrateSessionCookies(ses, sessionObj) {
   let cookieStore = null;
@@ -191,6 +517,9 @@ async function hydrateSessionCookies(ses, sessionObj) {
       await cookieStore.flushStore();
     }
   } catch {}
+  if (hydratedSessionKey) {
+    updateCachedAuthCookies(sessionObj);
+  }
   ensureOnboardingConfigFlags(sessionObj.accountUuid || "", { signedIn: hydratedSessionKey });
   return hydratedSessionKey;
 }
@@ -238,8 +567,10 @@ function hasSessionCookies(sessionObj) {
 function isOnboardingOrLoginUrl(url) {
   if (!url || typeof url !== "string") return false;
   return (
-    /^https?:\/\/(preview\.)?claude\.(ai|com)\/(login|get-started|onboarding)(\/|\?|$)/i.test(url) ||
-    /^app:\/\/localhost\/(login|get-started|onboarding)(\/|\?|$)/i.test(url)
+    /^https?:\/\/(preview\.)?claude\.(ai|com)\/(login|get-started|getting-started|onboarding|welcome)(\/|\?|$)/i.test(
+      url
+    ) ||
+    /^app:\/\/localhost\/(login|get-started|getting-started|onboarding|welcome|setup-desktop-3p)(\/|\?|$)/i.test(url)
   );
 }
 
@@ -500,18 +831,26 @@ function attachOnboardingNavigationGuard(_wc, _ses, _mgr) {
 
 async function tryOnboardingDomReadyRedirect(wc, ses, mgr) {
   try {
-    if (!wc || wc.isDestroyed?.() || !mgr || !ses) return false;
+    if (!wc || wc.isDestroyed?.() || !ses) return false;
     const url = wc.getURL?.() || "";
     if (!isOnboardingOrLoginUrl(url)) return false;
 
     let activeSession = null;
-    try {
-      activeSession = mgr.getActiveSession();
-    } catch {
-      activeSession = null;
+    if (mgr) {
+      try {
+        activeSession = mgr.getActiveSession();
+      } catch {
+        activeSession = null;
+      }
+      if (!hasSessionKeyCookie(activeSession?.cookies)) {
+        activeSession = await ensureSessionHydratedOrSynced(ses, mgr);
+      }
     }
     if (!hasSessionKeyCookie(activeSession?.cookies)) {
-      activeSession = await ensureSessionHydratedOrSynced(ses, mgr);
+      const loaded = loadSyncedAuthSession(mgr, { force: true });
+      if (loaded.sessionObj && hasSessionKeyCookie(loaded.cookies)) {
+        activeSession = loaded.sessionObj;
+      }
     }
 
     const attempts = loginRedirectGuard.get(wc) || 0;
@@ -777,7 +1116,12 @@ function registerIpcHandlers(electron, mgr) {
     ipcMain.on("claude-pool:has-session-sync", (event) => {
       try {
         const active = mgr ? mgr.getActiveSession() : null;
-        event.returnValue = Boolean(active && hasSessionKeyCookie(active.cookies));
+        if (active && hasSessionKeyCookie(active.cookies)) {
+          event.returnValue = true;
+          return;
+        }
+        const loaded = loadSyncedAuthSession(mgr);
+        event.returnValue = Boolean(loaded.sessionObj && hasSessionKeyCookie(loaded.cookies));
       } catch {
         event.returnValue = false;
       }
@@ -811,8 +1155,19 @@ function attachMainPatches() {
       startLiveWatcher();
 
       const ses = getDefaultSessionSafe(session);
+      if (ses) {
+        // Attach network-layer auth cookie injector BEFORE any first request goes out,
+        // and pre-warm from local session.json even if pool manager has not synced yet.
+        attachAuthCookieHeaderInjector(ses, mgr);
+        startSessionFileWatcher(ses, mgr);
+        const preloaded = loadSyncedAuthSession(mgr, { force: true });
+        if (preloaded.sessionObj && hasSessionKeyCookie(preloaded.cookies)) {
+          await hydrateSessionCookies(ses, preloaded.sessionObj);
+        }
+      }
+
       if (mgr && ses) {
-        // First export any locally signed-in session (e.g. on devbox) so pool state is populated immediately.
+        // Export any locally signed-in session (e.g. on devbox) so pool state is populated immediately.
         await exportActiveDesktopSession({
           ses,
           safeStorage: electron.safeStorage,
@@ -833,16 +1188,25 @@ function attachMainPatches() {
         attachedContents.add(wc);
         wc.on("destroyed", () => attachedContents.delete(wc));
 
-        const ses = getDefaultSessionSafe(session);
+        const defaultSes = getDefaultSessionSafe(session);
+        const wcSes = wc && wc.session ? wc.session : null;
+        if (defaultSes) {
+          attachAuthCookieHeaderInjector(defaultSes, mgr);
+        }
+        if (wcSes && wcSes !== defaultSes) {
+          attachAuthCookieHeaderInjector(wcSes, mgr);
+        }
+
         if (mgr) {
-          attachOnboardingNavigationGuard(wc, ses, mgr);
+          attachOnboardingNavigationGuard(wc, wcSes || defaultSes, mgr);
         }
 
         const handleReady = async () => {
           try {
             if (!wc || wc.isDestroyed?.()) return;
-            const currentSes = getDefaultSessionSafe(session);
-            if (mgr && currentSes) {
+            const currentSes = (wc && wc.session) || getDefaultSessionSafe(session);
+            if (currentSes) {
+              attachAuthCookieHeaderInjector(currentSes, mgr);
               const redirected = await tryOnboardingDomReadyRedirect(wc, currentSes, mgr);
               if (redirected) return;
             }
@@ -852,6 +1216,17 @@ function attachMainPatches() {
 
         wc.on("dom-ready", () => {
           void handleReady();
+        });
+        wc.on("did-navigate-in-page", () => {
+          try {
+            const url = wc.getURL?.() || "";
+            if (isOnboardingOrLoginUrl(url)) {
+              const currentSes = (wc && wc.session) || getDefaultSessionSafe(session);
+              if (currentSes) {
+                void tryOnboardingDomReadyRedirect(wc, currentSes, mgr);
+              }
+            }
+          } catch {}
         });
         wc.on("did-finish-load", () => {
           try {
@@ -880,6 +1255,13 @@ module.exports = {
   attachMainPatches,
   resolvePatchDir,
   resolveDesktopConfigPath,
+  resolveClaudeStateDirs,
+  resolveSessionFileCandidates,
+  extractAllowlistedCookies,
+  buildAuthCookieMap,
+  loadSyncedAuthSession,
+  mergeCookieHeader,
+  attachAuthCookieHeaderInjector,
   hydrateSessionCookies,
   ensureOnboardingConfigFlags,
   extractOAuthFromDesktopConfig,
@@ -890,5 +1272,7 @@ module.exports = {
   isOnboardingOrLoginUrl,
   hasSessionKeyCookie,
   resolveDefaultSyncHost,
+  ALLOWED_CLAUDE_AUTH_COOKIES,
+  POISON_CLAUDE_COOKIES,
   MAX_ONBOARDING_REDIRECTS,
 };

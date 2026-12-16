@@ -1437,7 +1437,8 @@ async function applyLivePatch(entry) {
     await hubContents.removeInsertedCSS(prevKey).catch(() => undefined);
   }
 
-  if (bgJs) {
+  // Avoid double-executing backgrounds.js when index.mjs already prepended it into live.js.
+  if (bgJs && !js.includes("window.__agyBackgrounds =")) {
     try {
       await hubContents.executeJavaScript(bgJs, true);
     } catch (err) {
