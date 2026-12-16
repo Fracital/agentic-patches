@@ -183,22 +183,15 @@ export function patchMainJs(src) {
       const ind = tm[1];
       const replacement = [
         `${ind}${MAIN_TRAY_TOGGLE_MARKER}`,
-        `${ind}const _agyToggleTray = () => {`,
-        `${ind}    const _wins = (0, utils_1.getHubWindows)().filter((w) => w && !w.isDestroyed?.());`,
-        `${ind}    if (_wins.length > 0) {`,
-        `${ind}        for (const w of _wins) {`,
-        `${ind}            try { w.close(); } catch {}`,
-        `${ind}        }`,
-        `${ind}    } else {`,
-        `${ind}        (0, utils_1.showOrCreateWindow)((0, languageServer_1.getLsPort)());`,
-        `${ind}        electron_1.app.focus({ steal: true });`,
-        `${ind}    }`,
-        `${ind}};`,
-        `${ind}(0, tray_1.createTray)([`,
+        `${ind}const _agyCp = require('./customPatches');`,
+        `${ind}_agyCp.registerTrayRuntime?.({ trayMod: tray_1, utilsMod: utils_1, lsMod: languageServer_1, app: electron_1.app });`,
+        `${ind}const _agyToggleTray = () => _agyCp.toggleTray?.();`,
+        `${ind}const _agyTrayActions = _agyCp.buildTrayActions?.() || [`,
         `${tm[2]}{`,
         `${ind}        label: \`Toggle \${electron_1.app.getName()}\`,`,
         `${ind}        click: _agyToggleTray,`,
-        `${ind}    },${tm[3]}], _agyToggleTray);`,
+        `${ind}    },${tm[3]}];`,
+        `${ind}(0, tray_1.createTray)(_agyTrayActions, _agyToggleTray);`,
       ].join("\n");
       out = out.slice(0, tm.index) + replacement + out.slice(tm.index + tm[0].length);
     }

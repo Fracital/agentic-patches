@@ -1337,3 +1337,32 @@ test("live proxy switchProfile skips ~/.gemini token rewrite and RemoteSyncClien
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test("mainLive.js hot-reloads tray menu and toggles open/closed cleanly", () => {
+  const mainLive = require("../patches/antigravity/mainLive.js");
+  let closed = false;
+  let reopenedPort = null;
+  let focused = false;
+  let openWins = [{ isDestroyed: () => false, close: () => { closed = true; openWins = []; } }];
+  let createdActions = null;
+  const ctx = {
+    app: { getName: () => "Antigravity", focus: () => { focused = true; }, quit: () => {} },
+    lsMod: { getLsPort: () => 45678 },
+    utilsMod: {
+      getHubWindows: () => openWins,
+      showOrCreateWindow: (p) => { reopenedPort = p; },
+    },
+    trayMod: {
+      createTray: (actions) => { createdActions = actions; },
+    },
+  };
+  assert.equal(mainLive.rebuildTray(ctx), true);
+  assert.ok(createdActions.some((a) => a.label === "Toggle Antigravity"));
+  mainLive.toggleTray(ctx);
+  assert.equal(closed, true);
+  mainLive.toggleTray(ctx);
+  assert.equal(reopenedPort, 45678);
+  assert.equal(focused, true);
+  assert.equal(mainLive.extractSafeHubPath("http://127.0.0.1:45678/c/abc?project=1#t=secret"), "/c/abc?project=1");
+  assert.equal(mainLive.extractSafeHubPath("http://127.0.0.1:45678/onboarding"), null);
+});

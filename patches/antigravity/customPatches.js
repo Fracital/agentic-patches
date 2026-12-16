@@ -9,6 +9,10 @@ exports.onRemoteConnected = onRemoteConnected;
 exports.onRemoteDisconnected = onRemoteDisconnected;
 exports.registerMainStorage = registerMainStorage;
 exports.getLastLocalHubPath = getLastLocalHubPath;
+exports.registerTrayRuntime = registerTrayRuntime;
+exports.toggleTray = toggleTray;
+exports.buildTrayActions = buildTrayActions;
+exports.reloadMainLive = reloadMainLive;
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -29,6 +33,7 @@ function resolvePatchDir() {
 const PATCH_DIR = resolvePatchDir();
 const LIVE_CSS_PATH = path.join(PATCH_DIR, "live.css");
 const LIVE_JS_PATH = path.join(PATCH_DIR, "live.js");
+const MAIN_LIVE_PATH = path.join(PATCH_DIR, "mainLive.js");
 const ACCOUNT_PROXY_PATH = path.join(PATCH_DIR, "accountProxy.js");
 const REMOTE_SYNC_HUB_PATH = path.join(PATCH_DIR, "remoteSyncHub.js");
 const ECHO_SUPPRESS_TTL_MS = 2500;
@@ -44,6 +49,9 @@ const suppressEchoByHostId = new Map();
 let registeredHostStores = null;
 let registeredMainStorage = null;
 let lastLocalHubPath = "/";
+let trayRuntime = null;
+let mainLiveModule = null;
+let mainReloadTimer;
 let hubServer = null;
 let watcherStarted = false;
 let reloadTimer;
@@ -439,7 +447,105 @@ function registerHostStores(hostStores) {
   registeredHostStores = hostStores || null;
 }
 
+function loadMainLive(forceReload = false) {
+  if (!forceReload && mainLiveModule) return mainLiveModule;
+  const target = fs.existsSync(MAIN_LIVE_PATH) ? MAIN_LIVE_PATH : path.join(__dirname, "mainLive.js");
+  if (!fs.existsSync(target)) return mainLiveModule;
+  try {
+    const resolved = require.resolve(target);
+    if (forceReload && require.cache[resolved]) {
+      delete require.cache[resolved];
+    }
+    const loaded = require(resolved);
+    if (loaded && typeof loaded === "object") {
+      mainLiveModule = loaded;
+    }
+  } catch (err) {
+    console.warn("[CustomPatches] Failed to load mainLive.js:", err?.message || err);
+  }
+  return mainLiveModule;
+}
+
+function registerTrayRuntime(ctx) {
+  trayRuntime = ctx && typeof ctx === "object" ? ctx : null;
+  if (trayRuntime) {
+    ensureWatcher();
+  }
+}
+
+function toggleTray() {
+  const mod = loadMainLive(false);
+  if (mod && typeof mod.toggleTray === "function") {
+    try {
+      mod.toggleTray(trayRuntime);
+      return;
+    } catch (err) {
+      console.warn("[CustomPatches] mainLive.toggleTray failed:", err?.message || err);
+    }
+  }
+  const utilsMod = trayRuntime?.utilsMod;
+  const lsMod = trayRuntime?.lsMod;
+  const app = trayRuntime?.app;
+  if (!utilsMod || !lsMod) return;
+  const wins = (utilsMod.getHubWindows?.() || []).filter((w) => w && !w.isDestroyed?.());
+  if (wins.length > 0) {
+    for (const w of wins) {
+      try {
+        w.close();
+      } catch {}
+    }
+  } else {
+    utilsMod.showOrCreateWindow?.(lsMod.getLsPort?.() || 0);
+    try {
+      app?.focus?.({ steal: true });
+    } catch {}
+  }
+}
+
+function buildTrayActions() {
+  const mod = loadMainLive(false);
+  if (mod && typeof mod.buildTrayActions === "function") {
+    try {
+      const items = mod.buildTrayActions(trayRuntime);
+      if (Array.isArray(items) && items.length > 0) return items;
+    } catch (err) {
+      console.warn("[CustomPatches] mainLive.buildTrayActions failed:", err?.message || err);
+    }
+  }
+  const app = trayRuntime?.app;
+  const appName = typeof app?.getName === "function" ? app.getName() : "Antigravity";
+  return [
+    { id: "running-agents", label: "No agents running", enabled: false },
+    { type: "separator" },
+    { label: `Toggle ${appName}`, click: () => toggleTray() },
+    { label: "Quit", click: () => app?.quit?.() },
+  ];
+}
+
+function reloadMainLive() {
+  const mod = loadMainLive(true);
+  if (!trayRuntime) return false;
+  try {
+    if (mod && typeof mod.rebuildTray === "function") {
+      return Boolean(mod.rebuildTray(trayRuntime));
+    }
+    if (typeof trayRuntime.trayMod?.createTray === "function") {
+      trayRuntime.trayMod.createTray(buildTrayActions(), () => toggleTray());
+      return true;
+    }
+  } catch (err) {
+    console.warn("[CustomPatches] Failed to hot-rebuild tray:", err?.message || err);
+  }
+  return false;
+}
+
 function extractSafeHubPath(rawUrl) {
+  const mod = loadMainLive(false);
+  if (mod && typeof mod.extractSafeHubPath === "function") {
+    try {
+      return mod.extractSafeHubPath(rawUrl);
+    } catch {}
+  }
   if (typeof rawUrl !== "string" || !rawUrl) return null;
   try {
     const parsed = new URL(rawUrl);
@@ -713,6 +819,14 @@ function ensureWatcher() {
   watcherStarted = true;
   try {
     fs.watch(PATCH_DIR, (_eventType, filename) => {
+      if (filename === "mainLive.js") {
+        if (mainReloadTimer) clearTimeout(mainReloadTimer);
+        mainReloadTimer = setTimeout(() => {
+          mainReloadTimer = undefined;
+          reloadMainLive();
+        }, 120);
+        return;
+      }
       if (filename && filename !== "live.css" && filename !== "live.js") {
         return;
       }
