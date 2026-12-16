@@ -1309,12 +1309,189 @@
     }
   }
 
+  const SETTINGS_BG_TAB_ID = "agy-settings-backgrounds-tab";
+  const BG_VIEW_ID = "agy-settings-backgrounds-view";
+  let bgTabActive = false;
+
+  function hideBackgroundsView() {
+    bgTabActive = false;
+    const view = document.getElementById(BG_VIEW_ID);
+    if (view) view.remove();
+    const tab = document.getElementById(SETTINGS_BG_TAB_ID);
+    if (tab) tab.removeAttribute("data-agy-active");
+    for (const hidden of document.querySelectorAll("[data-agy-hidden-by-bg='1']")) {
+      if (hidden instanceof HTMLElement) {
+        hidden.style.display = hidden.dataset.agyPrevDisplayBg || "";
+        delete hidden.dataset.agyHiddenByBg;
+        delete hidden.dataset.agyPrevDisplayBg;
+      }
+    }
+  }
+
+  function renderBackgroundsViewContent() {
+    const view = document.getElementById(BG_VIEW_ID);
+    const engine = window.__agyBackgrounds;
+    if (!view || !engine) return;
+    const cfg = engine.getConfig();
+    view.innerHTML = "";
+
+    const header = document.createElement("div");
+    header.className = "agy-bg-header";
+    const title = document.createElement("div");
+    title.className = "agy-bg-title";
+    title.textContent = "Backgrounds";
+    const sub = document.createElement("div");
+    sub.className = "agy-bg-sub";
+    sub.textContent = "Abstract v2 WebGL and canvas shaders. Automatically pauses when minimized or in tray.";
+    header.appendChild(title);
+    header.appendChild(sub);
+    view.appendChild(header);
+
+    const controls = document.createElement("div");
+    controls.className = "agy-bg-controls";
+
+    const tierRow = document.createElement("div");
+    tierRow.className = "agy-bg-row";
+    const tierLbl = document.createElement("span");
+    tierLbl.textContent = "Performance tier";
+    const tierBtns = document.createElement("div");
+    tierBtns.className = "agy-bg-seg";
+    for (const [tierKey, tierMeta] of Object.entries(engine.TIERS)) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `agy-bg-seg-btn${cfg.tier === tierKey ? " is-active" : ""}`;
+      b.textContent = `${tierMeta.label} (${tierMeta.maxFps}fps)`;
+      b.addEventListener("click", () => {
+        engine.setConfig({ tier: tierKey });
+        renderBackgroundsViewContent();
+      });
+      tierBtns.appendChild(b);
+    }
+    tierRow.appendChild(tierLbl);
+    tierRow.appendChild(tierBtns);
+    controls.appendChild(tierRow);
+
+    const opRow = document.createElement("div");
+    opRow.className = "agy-bg-row";
+    const opLbl = document.createElement("span");
+    opLbl.textContent = `Intensity (${Math.round(cfg.opacity * 100)}%)`;
+    const opRange = document.createElement("input");
+    opRange.type = "range";
+    opRange.min = "10";
+    opRange.max = "100";
+    opRange.value = String(Math.round(cfg.opacity * 100));
+    opRange.className = "agy-bg-range";
+    opRange.addEventListener("input", () => {
+      const val = Number(opRange.value) / 100;
+      opLbl.textContent = `Intensity (${Math.round(val * 100)}%)`;
+      engine.setConfig({ opacity: val });
+    });
+    opRow.appendChild(opLbl);
+    opRow.appendChild(opRange);
+    controls.appendChild(opRow);
+
+    const accentRow = document.createElement("div");
+    accentRow.className = "agy-bg-row";
+    const accentLbl = document.createElement("span");
+    accentLbl.textContent = "Shader accent & pause when unfocused";
+    const accentRight = document.createElement("div");
+    accentRight.className = "agy-bg-inline";
+    const colorInput = document.createElement("input");
+    colorInput.type = "color";
+    colorInput.value = cfg.accent || "#a855f7";
+    colorInput.className = "agy-bg-color";
+    colorInput.addEventListener("input", () => {
+      engine.setConfig({ accent: colorInput.value });
+    });
+    const blurToggle = document.createElement("label");
+    blurToggle.className = "agy-bg-check";
+    const blurCb = document.createElement("input");
+    blurCb.type = "checkbox";
+    blurCb.checked = cfg.pauseOnBlur !== false;
+    blurCb.addEventListener("change", () => {
+      engine.setConfig({ pauseOnBlur: blurCb.checked });
+    });
+    blurToggle.appendChild(blurCb);
+    blurToggle.appendChild(document.createTextNode("Pause on blur"));
+    accentRight.appendChild(colorInput);
+    accentRight.appendChild(blurToggle);
+    accentRow.appendChild(accentLbl);
+    accentRow.appendChild(accentRight);
+    controls.appendChild(accentRow);
+
+    if (cfg.id === "custom-image") {
+      const urlRow = document.createElement("div");
+      urlRow.className = "agy-bg-row";
+      const urlInput = document.createElement("input");
+      urlInput.type = "text";
+      urlInput.className = "agy-bg-input";
+      urlInput.placeholder = "https://... or data:image/...";
+      urlInput.value = cfg.customImageUrl || "";
+      urlInput.addEventListener("change", () => {
+        engine.setConfig({ customImageUrl: urlInput.value.trim() });
+      });
+      urlRow.appendChild(urlInput);
+      controls.appendChild(urlRow);
+    }
+
+    view.appendChild(controls);
+
+    const grid = document.createElement("div");
+    grid.className = "agy-bg-grid";
+    for (const opt of engine.OPTIONS) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = `agy-bg-card${cfg.id === opt.id ? " is-selected" : ""}`;
+      const nameEl = document.createElement("div");
+      nameEl.className = "agy-bg-card-title";
+      nameEl.textContent = opt.title;
+      const descEl = document.createElement("div");
+      descEl.className = "agy-bg-card-desc";
+      descEl.textContent = opt.description;
+      card.appendChild(nameEl);
+      card.appendChild(descEl);
+      card.addEventListener("click", () => {
+        engine.setConfig({ id: opt.id });
+        renderBackgroundsViewContent();
+      });
+      grid.appendChild(card);
+    }
+    view.appendChild(grid);
+  }
+
+  function showBackgroundsView(info) {
+    if (!info || !info.contentPane) return;
+    hideAccountsView();
+    bgTabActive = true;
+    const tab = document.getElementById(SETTINGS_BG_TAB_ID);
+    if (tab) tab.setAttribute("data-agy-active", "true");
+
+    let view = document.getElementById(BG_VIEW_ID);
+    if (!view) {
+      view = document.createElement("div");
+      view.id = BG_VIEW_ID;
+      info.contentPane.appendChild(view);
+    }
+    for (const child of info.contentPane.children) {
+      if (child === view || !(child instanceof HTMLElement)) continue;
+      if (!child.dataset.agyHiddenByBg) {
+        child.dataset.agyHiddenByBg = "1";
+        child.dataset.agyPrevDisplayBg = child.style.display || "";
+        child.style.display = "none";
+      }
+    }
+    renderBackgroundsViewContent();
+  }
+
   function ensureSettingsAccountsTab() {
     const info = findSettingsNavInfo();
     const existingTab = document.getElementById(SETTINGS_TAB_ID);
+    const existingBgTab = document.getElementById(SETTINGS_BG_TAB_ID);
     if (!info) {
       if (existingTab) existingTab.remove();
+      if (existingBgTab) existingBgTab.remove();
       if (accountsTabActive) hideAccountsView();
+      if (bgTabActive) hideBackgroundsView();
       return;
     }
 
@@ -1332,6 +1509,7 @@
       tab.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        hideBackgroundsView();
         void Promise.all([refreshStatus(), refreshConfigAndIdentity()]).then(() => {
           showAccountsView(findSettingsNavInfo() || info);
         });
@@ -1340,11 +1518,35 @@
       for (const sib of info.siblingBtns) {
         if (!sib.dataset.agyBoundTabReset) {
           sib.dataset.agyBoundTabReset = "1";
-          sib.addEventListener("click", () => hideAccountsView());
+          sib.addEventListener("click", () => {
+            hideAccountsView();
+            hideBackgroundsView();
+          });
         }
       }
 
       info.insertAfterBtn.after(tab);
+    }
+
+    if (window.__agyBackgrounds) {
+      let bgTab = document.getElementById(SETTINGS_BG_TAB_ID);
+      if (bgTab && bgTab.parentElement !== info.listContainer) {
+        bgTab.remove();
+        bgTab = null;
+      }
+      if (!bgTab) {
+        bgTab = document.createElement("button");
+        bgTab.id = SETTINGS_BG_TAB_ID;
+        bgTab.type = "button";
+        bgTab.className = info.inactiveSampleBtn?.className || "";
+        bgTab.textContent = "Backgrounds";
+        bgTab.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          showBackgroundsView(findSettingsNavInfo() || info);
+        });
+        tab.after(bgTab);
+      }
     }
   }
 
@@ -1461,8 +1663,8 @@
   }
 
   function maybeOpenWelcomeSetupModal() {
+    if (setupDismissed || hasAuthedProfiles()) return;
     ensureWelcomeSyncButton();
-    if (setupDismissed) return;
     if (latestConfig && latestConfig.accountMode !== "unconfigured") return;
     const authedCount = (latestStatus?.profiles || []).filter((p) => p.hasCredentials).length;
     if (authedCount > 0) return;
@@ -2189,18 +2391,27 @@
 
   const onboardingGuard = initOnboardingRouteGuard();
 
+  let scanThrottleTimer = null;
+  let lastDomPassAt = 0;
+
   function runDomPass() {
+    if (document.hidden) return;
+    lastDomPassAt = Date.now();
     removeLegacyPanels();
     syncThemeClass();
     suppressIntrusivePopups();
     onboardingGuard.recoverIfStuck();
     scanStickers();
-    const anchor = findNativeAccountAnchor(latestStatus);
-    if (anchor) {
-      decorateAnchor(anchor);
-    } else if (currentAnchor && !document.contains(currentAnchor)) {
-      currentAnchor = null;
-      closeMenu();
+    if (!currentAnchor || !document.contains(currentAnchor)) {
+      const anchor = findNativeAccountAnchor(latestStatus);
+      if (anchor) {
+        decorateAnchor(anchor);
+      } else if (currentAnchor) {
+        currentAnchor = null;
+        closeMenu();
+      }
+    } else {
+      decorateAnchor(currentAnchor);
     }
     ensureSettingsAccountsTab();
     maybeOpenWelcomeSetupModal();
@@ -2208,7 +2419,17 @@
   }
 
   function scheduleDomScan() {
-    if (scanScheduled) return;
+    if (document.hidden || scanScheduled) return;
+    const elapsed = Date.now() - lastDomPassAt;
+    if (elapsed < 180) {
+      if (!scanThrottleTimer) {
+        scanThrottleTimer = setTimeout(() => {
+          scanThrottleTimer = null;
+          scheduleDomScan();
+        }, 180 - elapsed);
+      }
+      return;
+    }
     scanScheduled = true;
     requestAnimationFrame(() => {
       scanScheduled = false;
@@ -2278,6 +2499,10 @@
   });
 
   window.__agyPatchCleanup = () => {
+    if (scanThrottleTimer) {
+      clearTimeout(scanThrottleTimer);
+      scanThrottleTimer = null;
+    }
     onboardingGuard.cleanup();
     collabSync.cleanup();
     observer.disconnect();
@@ -2291,7 +2516,8 @@
     }
     if (currentAnchor) cleanupAnchor(currentAnchor);
     hideAccountsView();
-    for (const id of [MENU_ID, CHAT_NOTE_ID, SETTINGS_TAB_ID, ACCOUNTS_VIEW_ID, SETUP_BACKDROP_ID, "agy-welcome-sync-btn"]) {
+    hideBackgroundsView();
+    for (const id of [MENU_ID, CHAT_NOTE_ID, SETTINGS_TAB_ID, SETTINGS_BG_TAB_ID, ACCOUNTS_VIEW_ID, BG_VIEW_ID, SETUP_BACKDROP_ID, "agy-welcome-sync-btn"]) {
       const el = document.getElementById(id);
       if (el) el.remove();
     }

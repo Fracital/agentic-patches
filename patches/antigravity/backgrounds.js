@@ -1,0 +1,817 @@
+(() => {
+  if (typeof window.__agyBgCleanup === "function") {
+    try {
+      window.__agyBgCleanup();
+    } catch {}
+  }
+
+  const STORAGE_KEY = "agy.customBackground.v1";
+  const HOST_ID = "agy-fx-bg-host";
+
+  const OPTIONS = [
+    { id: "none", title: "None", description: "Default Antigravity background with zero GPU overhead." },
+    { id: "aurora", title: "Aurora", description: "Soft aurora borealis shader with Perlin flow and cosine palette." },
+    { id: "balatro", title: "Balatro", description: "Swirling Balatro paint shader with cursor stir." },
+    { id: "dark-veil", title: "Dark Veil", description: "Silky veil of light drifting in the dark and bending around the cursor." },
+    { id: "silk", title: "Silk", description: "Flowing satin folds with glossy highlights that follow the cursor." },
+    { id: "plasma", title: "Plasma", description: "Folds of satin plasma twisting slowly through the dark." },
+    { id: "iridescence", title: "Iridescence", description: "Liquid iridescent surface with shifting spectral folds." },
+    { id: "liquid-chrome", title: "Liquid Chrome", description: "Soft ribbons of liquid chrome swirling through a dark pool." },
+    { id: "dither", title: "Dither", description: "Retro 4x4 Bayer dithered waves with theme palettes." },
+    { id: "color-bends", title: "Color Bends", description: "Vibrant flowing color bends with smooth animation." },
+    { id: "grainient", title: "Grainient", description: "Flowing grainy gradients you can stir with the cursor." },
+    { id: "galaxy", title: "Galaxy", description: "Twinkling 3D starfield with parallax drift and depth layers." },
+    { id: "beams", title: "Beams", description: "Volumetric light shafts shimmering across the viewport." },
+    { id: "crt-warp", title: "CRT Warp", description: "Curved CRT plasma with scanlines and subtle phosphor mask." },
+    { id: "topography", title: "Topography", description: "Glowing 3D contour lines rising softly under the cursor." },
+    { id: "waves", title: "Waves", description: "Dense flowing lines swaying like silk across the dark." },
+    { id: "pixel-snow", title: "Pixel Snow", description: "Pixel-art snowflakes drifting in depth layers, brushed by the cursor." },
+    { id: "antigravity", title: "Antigravity", description: "Field of particles lifting into a glowing ring around the cursor." },
+    { id: "custom-image", title: "Custom Image / GIF", description: "Use any image or animated GIF URL as your background." },
+  ];
+
+  const TIERS = {
+    quality: { label: "Quality", scale: 1.0, dpr: 1.5, maxFps: 60 },
+    balanced: { label: "Balanced", scale: 0.75, dpr: 1.25, maxFps: 45 },
+    saver: { label: "Saver", scale: 0.5, dpr: 1.0, maxFps: 30 },
+  };
+
+  const DEFAULT_CONFIG = {
+    id: "none",
+    tier: "balanced",
+    opacity: 0.34,
+    pauseOnBlur: true,
+    matchTheme: true,
+    accent: "#a855f7",
+    customImageUrl: "",
+  };
+
+  function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+  }
+
+  function sanitizeConfig(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const validId = OPTIONS.some((o) => o.id === src.id) ? src.id : DEFAULT_CONFIG.id;
+    const validTier = Object.prototype.hasOwnProperty.call(TIERS, src.tier) ? src.tier : DEFAULT_CONFIG.tier;
+    const opacity = Number.isFinite(Number(src.opacity)) ? clamp(Number(src.opacity), 0.08, 1.0) : DEFAULT_CONFIG.opacity;
+    const accent = typeof src.accent === "string" && /^#[0-9a-fA-F]{3,6}$/.test(src.accent.trim()) ? src.accent.trim() : DEFAULT_CONFIG.accent;
+    const customImageUrl = typeof src.customImageUrl === "string" ? src.customImageUrl.trim().slice(0, 4096) : "";
+    return {
+      id: validId,
+      tier: validTier,
+      opacity,
+      pauseOnBlur: src.pauseOnBlur !== false,
+      matchTheme: src.matchTheme !== false,
+      accent,
+      customImageUrl,
+    };
+  }
+
+  function loadConfig() {
+    try {
+      const raw = window.localStorage?.getItem(STORAGE_KEY);
+      if (raw) return sanitizeConfig(JSON.parse(raw));
+    } catch {}
+    return { ...DEFAULT_CONFIG };
+  }
+
+  function saveConfig(cfg) {
+    try {
+      window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(cfg));
+    } catch {}
+  }
+
+  function hexToRgb01(hex) {
+    const h = String(hex || "#a855f7").replace("#", "").trim();
+    const full = h.length === 3 ? h.split("").map((c) => c + c).join("") : h.slice(0, 6);
+    const n = parseInt(full, 16);
+    if (!Number.isFinite(n)) return [0.66, 0.33, 0.97];
+    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+  }
+
+  function rgbToHsl(r, g, b) {
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const l = (max + min) / 2;
+    if (max === min) return [0, 0, l];
+    const d = max - min;
+    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    let h = 0;
+    if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    return [h * 60, s, l];
+  }
+
+  function hslToRgb01(h, s, l) {
+    const hh = ((h % 360) + 360) % 360;
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((hh / 60) % 2) - 1));
+    const m = l - c / 2;
+    let r = 0, g = 0, b = 0;
+    if (hh < 60) [r, g, b] = [c, x, 0];
+    else if (hh < 120) [r, g, b] = [x, c, 0];
+    else if (hh < 180) [r, g, b] = [0, c, x];
+    else if (hh < 240) [r, g, b] = [0, x, c];
+    else if (hh < 300) [r, g, b] = [x, 0, c];
+    else [r, g, b] = [c, 0, x];
+    return [clamp(r + m, 0, 1), clamp(g + m, 0, 1), clamp(b + m, 0, 1)];
+  }
+
+  function computePalette(accentHex, isLight) {
+    const [r, g, b] = hexToRgb01(accentHex);
+    const [h, s] = rgbToHsl(r, g, b);
+    const L = isLight ? 0.44 : 0.60;
+    const S = s < 0.12 ? 0.05 : clamp(s * 0.85, 0.35, 0.78);
+    return {
+      main: hslToRgb01(h, S, L),
+      warm: hslToRgb01(h + 34, S, L),
+      cool: hslToRgb01(h - 34, S * 0.9, L - 0.06),
+      bg: isLight ? [0.96, 0.96, 0.98] : [0.04, 0.04, 0.06],
+    };
+  }
+
+  const VERT_SRC = `
+    attribute vec2 a_pos;
+    varying vec2 v_uv;
+    void main() {
+      v_uv = a_pos * 0.5 + 0.5;
+      gl_Position = vec4(a_pos, 0.0, 1.0);
+    }
+  `;
+
+  const FRAG_HEADER = `
+    precision mediump float;
+    varying vec2 v_uv;
+    uniform vec2 u_res;
+    uniform float u_time;
+    uniform vec2 u_mouse;
+    uniform vec3 u_c1;
+    uniform vec3 u_c2;
+    uniform vec3 u_c3;
+    uniform vec3 u_bg;
+
+    float hash21(vec2 p) {
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y);
+    }
+    float noise(vec2 p) {
+      vec2 i = floor(p);
+      vec2 f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      float a = hash21(i);
+      float b = hash21(i + vec2(1.0, 0.0));
+      float c = hash21(i + vec2(0.0, 1.0));
+      float d = hash21(i + vec2(1.0, 1.0));
+      return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    }
+    float fbm(vec2 p) {
+      float v = 0.0;
+      float a = 0.5;
+      mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
+      for (int i = 0; i < 4; i++) {
+        v += a * noise(p);
+        p = m * p * 2.02;
+        a *= 0.5;
+      }
+      return v;
+    }
+  `;
+
+  const SHADERS = {
+    aurora: `${FRAG_HEADER}
+      void main() {
+        vec2 uv = v_uv;
+        vec2 m = (u_mouse - 0.5) * 0.35;
+        float t = u_time * 0.22;
+        float n1 = fbm(vec2(uv.x * 2.4 + t + m.x, uv.y * 1.4 - t * 0.6));
+        float n2 = fbm(vec2(uv.x * 3.8 - t * 0.7, uv.y * 2.0 + n1 * 1.5 + m.y));
+        float band = smoothstep(0.15, 0.85, 1.0 - abs(uv.y - (0.58 + (n2 - 0.5) * 0.45)));
+        vec3 col = mix(u_bg, u_c3, band * n1 * 0.85);
+        col = mix(col, u_c1, smoothstep(0.35, 0.9, band * n2));
+        col = mix(col, u_c2, smoothstep(0.6, 1.0, band * n1 * n2 * 1.6));
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+    balatro: `${FRAG_HEADER}
+      void main() {
+        vec2 p = (v_uv - 0.5) * vec2(u_res.x / max(u_res.y, 1.0), 1.0) * 2.4;
+        vec2 m = (u_mouse - 0.5) * 0.6;
+        p += m * 0.35 / (length(p - m) + 0.6);
+        float len = length(p);
+        float ang = atan(p.y, p.x) + u_time * 0.18 - 1.4 * len;
+        vec2 q = vec2(cos(ang), sin(ang)) * len;
+        for (int i = 0; i < 4; i++) {
+          q += sin(q.yx * 1.6 + u_time * 0.35 + float(i)) * 0.35;
+        }
+        float v = 0.5 + 0.5 * sin(q.x * 3.0 + q.y * 2.4);
+        vec3 col = mix(u_bg, u_c3, smoothstep(0.0, 0.55, v));
+        col = mix(col, u_c1, smoothstep(0.35, 0.85, v));
+        col = mix(col, u_c2, smoothstep(0.72, 1.0, v));
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+    "dark-veil": `${FRAG_HEADER}
+      void main() {
+        vec2 uv = v_uv;
+        float t = u_time * 0.18;
+        float w = fbm(uv * 2.6 + vec2(t, -t * 0.5));
+        float d = length(uv - u_mouse);
+        float veil = exp(-abs(uv.y - 0.5 - (w - 0.5) * 0.55) * 5.0);
+        veil += 0.25 * exp(-d * 3.5);
+        vec3 col = mix(u_bg, u_c1, clamp(veil * 0.85, 0.0, 1.0));
+        col += u_c2 * pow(clamp(veil, 0.0, 1.0), 3.0) * 0.35;
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+    silk: `${FRAG_HEADER}
+      void main() {
+        vec2 uv = v_uv * 2.2;
+        float t = u_time * 0.24;
+        float f = sin(uv.x * 3.0 + t + sin(uv.y * 2.5 - t * 0.7)) * 0.5 + 0.5;
+        float f2 = sin(uv.y * 4.0 - t * 0.8 + f * 2.4 + (u_mouse.x - 0.5) * 2.0) * 0.5 + 0.5;
+        float sheen = pow(f * f2, 2.2);
+        vec3 col = mix(u_bg, u_c3, f * 0.65);
+        col = mix(col, u_c1, f2 * 0.6);
+        col += u_c2 * sheen * 0.55;
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+    plasma: `${FRAG_HEADER}
+      void main() {
+        vec2 p = (v_uv - 0.5) * 3.5;
+        float t = u_time * 0.3;
+        float v = sin(p.x + t) + sin(p.y - t * 0.8) + sin((p.x + p.y) * 0.9 + t * 0.6);
+        v += sin(length(p - (u_mouse - 0.5) * 2.0) * 2.5 - t * 1.1);
+        v = v * 0.25 + 0.5;
+        vec3 col = mix(u_c3, u_c1, smoothstep(0.15, 0.65, v));
+        col = mix(col, u_c2, smoothstep(0.6, 0.98, v));
+        col = mix(u_bg, col, 0.85);
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+    iridescence: `${FRAG_HEADER}
+      void main() {
+        vec2 uv = (v_uv - 0.5) * 2.6 + (u_mouse - 0.5) * 0.5;
+        float t = u_time * 0.25;
+        float a = 0.0;
+        float d = 0.0;
+        for (int i = 0; i < 4; i++) {
+          a += cos(float(i) - d - a * uv.x);
+          d += sin(uv.y * float(i + 1) + a + t * 0.4);
+        }
+        vec3 rainbow = 0.5 + 0.5 * cos(vec3(d, a, d + a) + vec3(0.0, 2.0, 4.0));
+        vec3 col = mix(u_bg, mix(rainbow, u_c1, 0.35), 0.72);
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+    "liquid-chrome": `${FRAG_HEADER}
+      void main() {
+        vec2 p = (v_uv - 0.5) * 2.8;
+        float t = u_time * 0.26;
+        for (int i = 1; i <= 4; i++) {
+          float fi = float(i);
+          p.x += 0.28 / fi * sin(fi * p.y + t + u_mouse.x * 2.0);
+          p.y += 0.28 / fi * cos(fi * p.x - t + u_mouse.y * 2.0);
+        }
+        float chrome = 0.5 + 0.5 * sin(p.x * 2.5 + p.y * 2.5);
+        float spec = pow(chrome, 4.0);
+        vec3 col = mix(u_bg, u_c3 * 0.9, chrome * 0.7);
+        col += mix(u_c1, vec3(1.0), 0.5) * spec * 0.65;
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+    dither: `${FRAG_HEADER}
+      float bayer4(vec2 p) {
+        vec2 c = mod(floor(p), 4.0);
+        int idx = int(c.y) * 4 + int(c.x);
+        if (idx == 0) return 0.0/16.0; if (idx == 1) return 8.0/16.0; if (idx == 2) return 2.0/16.0; if (idx == 3) return 10.0/16.0;
+        if (idx == 4) return 12.0/16.0; if (idx == 5) return 4.0/16.0; if (idx == 6) return 14.0/16.0; if (idx == 7) return 6.0/16.0;
+        if (idx == 8) return 3.0/16.0; if (idx == 9) return 11.0/16.0; if (idx == 10) return 1.0/16.0; if (idx == 11) return 9.0/16.0;
+        if (idx == 12) return 15.0/16.0; if (idx == 13) return 7.0/16.0; if (idx == 14) return 13.0/16.0; return 5.0/16.0;
+      }
+      void main() {
+        vec2 uv = v_uv;
+        float w = fbm(uv * 3.0 + vec2(u_time * 0.16, -u_time * 0.1));
+        w += 0.22 * exp(-length(uv - u_mouse) * 4.0);
+        float thr = bayer4(gl_FragCoord.xy * 0.5);
+        float q = step(thr, clamp(w, 0.0, 1.0));
+        vec3 col = mix(u_bg, mix(u_c3, u_c1, uv.x), q * 0.85);
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+    "color-bends": `${FRAG_HEADER}
+      void main() {
+        vec2 uv = v_uv;
+        float t = u_time * 0.22;
+        float bend = sin(uv.x * 4.5 + t) * 0.22 + cos(uv.y * 3.2 - t * 0.7) * 0.18;
+        float d = uv.y + bend + (u_mouse.y - 0.5) * 0.2;
+        vec3 col = mix(u_c3, u_c1, smoothstep(0.1, 0.55, d));
+        col = mix(col, u_c2, smoothstep(0.5, 0.92, d));
+        col = mix(u_bg, col, 0.75);
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+    grainient: `${FRAG_HEADER}
+      void main() {
+        vec2 uv = v_uv;
+        float t = u_time * 0.15;
+        float n = fbm(uv * 2.2 + vec2(t, t * 0.6) + (u_mouse - 0.5) * 0.4);
+        vec3 col = mix(u_c3, u_c1, smoothstep(0.2, 0.65, n));
+        col = mix(col, u_c2, smoothstep(0.55, 0.95, n));
+        float grain = (hash21(gl_FragCoord.xy + fract(u_time)) - 0.5) * 0.08;
+        col = mix(u_bg, col, 0.78) + grain;
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      }`,
+    galaxy: `${FRAG_HEADER}
+      void main() {
+        vec2 uv = (v_uv - 0.5) * vec2(u_res.x / max(u_res.y, 1.0), 1.0);
+        vec2 par = (u_mouse - 0.5) * 0.18;
+        vec3 col = u_bg;
+        float neb = fbm((uv + par * 0.4) * 2.2 + u_time * 0.03);
+        col += mix(u_c3, u_c1, neb) * neb * 0.28;
+        for (int layer = 0; layer < 3; layer++) {
+          float fl = float(layer + 1);
+          vec2 g = (uv + par * fl * 0.35 + vec2(0.0, u_time * 0.015 * fl)) * (14.0 * fl);
+          vec2 id = floor(g);
+          vec2 f = fract(g) - 0.5;
+          float rnd = hash21(id + fl * 31.7);
+          if (rnd > 0.86) {
+            float tw = 0.6 + 0.4 * sin(u_time * (2.0 + rnd * 4.0) + rnd * 20.0);
+            float star = smoothstep(0.18, 0.0, length(f)) * tw;
+            col += mix(u_c1, vec3(1.0), 0.7) * star * (0.9 / fl);
+          }
+        }
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      }`,
+    beams: `${FRAG_HEADER}
+      void main() {
+        vec2 uv = v_uv;
+        vec2 src = vec2(0.15 + u_mouse.x * 0.3, 1.1);
+        vec2 d = uv - src;
+        float ang = atan(d.y, d.x);
+        float rays = 0.5 + 0.5 * sin(ang * 14.0 + u_time * 0.45 + fbm(vec2(ang * 3.0, u_time * 0.2)) * 2.0);
+        float fade = exp(-length(d) * 1.15);
+        vec3 col = mix(u_bg, u_c1, rays * fade * 0.85);
+        col += u_c2 * pow(rays, 3.0) * fade * 0.45;
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+    "crt-warp": `${FRAG_HEADER}
+      void main() {
+        vec2 p = v_uv * 2.0 - 1.0;
+        p *= 1.0 + 0.08 * dot(p, p);
+        vec2 uv = p * 0.5 + 0.5;
+        float t = u_time * 0.35;
+        float pl = fbm(uv * 4.0 + vec2(t * 0.4, -t * 0.3));
+        float scan = 0.85 + 0.15 * sin(uv.y * u_res.y * 1.1);
+        vec3 col = mix(u_bg, mix(u_c3, u_c1, pl), 0.8) * scan;
+        float vig = smoothstep(1.35, 0.45, length(p));
+        gl_FragColor = vec4(col * vig, 1.0);
+      }`,
+    topography: `${FRAG_HEADER}
+      void main() {
+        vec2 uv = v_uv * 2.4;
+        float h = fbm(uv + vec2(u_time * 0.06, -u_time * 0.04));
+        h += 0.25 * exp(-length(v_uv - u_mouse) * 4.0);
+        float lines = abs(fract(h * 14.0) - 0.5);
+        float contour = smoothstep(0.08, 0.015, lines);
+        vec3 col = mix(u_bg, mix(u_c3, u_c1, h), contour * 0.85);
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+    waves: `${FRAG_HEADER}
+      void main() {
+        vec2 uv = v_uv;
+        vec3 col = u_bg;
+        for (int i = 0; i < 6; i++) {
+          float fi = float(i);
+          float y = 0.16 + fi * 0.135;
+          y += 0.055 * sin(uv.x * 5.0 + u_time * (0.5 + fi * 0.08) + fi * 1.1);
+          y += 0.03 * exp(-abs(uv.x - u_mouse.x) * 4.0) * (u_mouse.y - 0.5);
+          float line = smoothstep(0.014, 0.002, abs(uv.y - y));
+          col += mix(u_c3, u_c1, fi / 5.0) * line * 0.72;
+        }
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      }`,
+  };
+
+  let config = loadConfig();
+  let windowVisible = !document.hidden;
+  let windowFocused = document.hasFocus ? document.hasFocus() : true;
+  let hostEl = null;
+  let canvasEl = null;
+  let imgEl = null;
+  let gl = null;
+  let ctx2d = null;
+  let glProgram = null;
+  let glActiveShaderId = null;
+  let glQuadBuf = null;
+  let rafId = 0;
+  let lastFrameMs = 0;
+  let simTimeSec = 0;
+  let mouseX = 0.5;
+  let mouseY = 0.5;
+  let targetMouseX = 0.5;
+  let targetMouseY = 0.5;
+  let resizeTimer = null;
+  let snowFlakes = [];
+  let antiParticles = [];
+  const listeners = new Set();
+
+  function isPaused() {
+    if (config.id === "none" || config.id === "custom-image") return true;
+    if (!windowVisible || document.hidden) return true;
+    if (config.pauseOnBlur && !windowFocused) return true;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return true;
+    return false;
+  }
+
+  function isLightTheme() {
+    return document.documentElement.classList.contains("agy-theme-light");
+  }
+
+  function ensureHost() {
+    if (hostEl && document.contains(hostEl)) return hostEl;
+    let existing = document.getElementById(HOST_ID);
+    if (existing) existing.remove();
+    const el = document.createElement("div");
+    el.id = HOST_ID;
+    el.setAttribute("aria-hidden", "true");
+    document.body.prepend(el);
+    hostEl = el;
+    return el;
+  }
+
+  function destroyRenderers() {
+    stopLoop();
+    if (gl) {
+      try {
+        if (glProgram) gl.deleteProgram(glProgram);
+        if (glQuadBuf) gl.deleteBuffer(glQuadBuf);
+      } catch {}
+    }
+    gl = null;
+    glProgram = null;
+    glActiveShaderId = null;
+    glQuadBuf = null;
+    ctx2d = null;
+    if (canvasEl) {
+      canvasEl.remove();
+      canvasEl = null;
+    }
+    if (imgEl) {
+      imgEl.remove();
+      imgEl = null;
+    }
+  }
+
+  function compileShader(context, type, src) {
+    const sh = context.createShader(type);
+    context.shaderSource(sh, src);
+    context.compileShader(sh);
+    if (!context.getShaderParameter(sh, context.COMPILE_STATUS)) {
+      context.deleteShader(sh);
+      return null;
+    }
+    return sh;
+  }
+
+  function ensureWebGLProgram(shaderId) {
+    if (!canvasEl) return false;
+    if (!gl) {
+      gl =
+        canvasEl.getContext("webgl", {
+          alpha: false,
+          antialias: false,
+          depth: false,
+          stencil: false,
+          preserveDrawingBuffer: false,
+          powerPreference: "low-power",
+        }) || null;
+      if (!gl) return false;
+      glQuadBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, glQuadBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    }
+    if (glActiveShaderId === shaderId && glProgram) return true;
+    if (glProgram) {
+      gl.deleteProgram(glProgram);
+      glProgram = null;
+    }
+    const fragSrc = SHADERS[shaderId];
+    if (!fragSrc) return false;
+    const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
+    const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+    if (!vs || !fs) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      return false;
+    }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      gl.deleteProgram(prog);
+      return false;
+    }
+    glProgram = prog;
+    glActiveShaderId = shaderId;
+    return true;
+  }
+
+  function resizeCanvas() {
+    if (!canvasEl) return;
+    const tier = TIERS[config.tier] || TIERS.balanced;
+    const dpr = Math.min(window.devicePixelRatio || 1, tier.dpr);
+    const w = Math.max(64, Math.floor(window.innerWidth * tier.scale * dpr));
+    const h = Math.max(64, Math.floor(window.innerHeight * tier.scale * dpr));
+    if (canvasEl.width !== w || canvasEl.height !== h) {
+      canvasEl.width = w;
+      canvasEl.height = h;
+    }
+    if (gl) gl.viewport(0, 0, w, h);
+  }
+
+  function initCanvas2DParticles(mode) {
+    if (mode === "pixel-snow") {
+      snowFlakes = Array.from({ length: 110 }, () => ({
+        x: Math.random(),
+        y: Math.random(),
+        z: 0.35 + Math.random() * 0.65,
+        vx: (Math.random() - 0.5) * 0.02,
+      }));
+    } else if (mode === "antigravity") {
+      antiParticles = Array.from({ length: 90 }, (_, i) => ({
+        ang: (i / 90) * Math.PI * 2,
+        rad: 0.14 + Math.random() * 0.34,
+        spd: 0.25 + Math.random() * 0.45,
+        size: 1.5 + Math.random() * 2.5,
+      }));
+    }
+  }
+
+  function renderCanvas2D(dt) {
+    if (!ctx2d || !canvasEl) return;
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    const pal = computePalette(config.accent, isLightTheme());
+    const toCss = (c, a = 1) => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a})`;
+    ctx2d.fillStyle = toCss(pal.bg, 1);
+    ctx2d.fillRect(0, 0, w, h);
+
+    if (config.id === "pixel-snow") {
+      ctx2d.fillStyle = toCss(pal.main, 0.85);
+      for (const f of snowFlakes) {
+        f.y += dt * (0.045 + f.z * 0.085);
+        f.x += dt * (f.vx + Math.sin(simTimeSec + f.z * 8) * 0.012);
+        const dx = f.x - mouseX;
+        const dy = f.y - mouseY;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < 0.012 && d2 > 0.00001) {
+          f.x += (dx / Math.sqrt(d2)) * dt * 0.22;
+        }
+        if (f.y > 1.02) {
+          f.y = -0.02;
+          f.x = Math.random();
+        }
+        if (f.x < 0) f.x += 1;
+        if (f.x > 1) f.x -= 1;
+        const sz = Math.max(2, Math.round(f.z * 4.5));
+        ctx2d.fillRect(Math.round(f.x * w), Math.round(f.y * h), sz, sz);
+      }
+    } else if (config.id === "antigravity") {
+      const cx = mouseX * w;
+      const cy = mouseY * h;
+      const minDim = Math.min(w, h);
+      for (const p of antiParticles) {
+        p.ang += dt * p.spd;
+        const r = p.rad * minDim * (0.85 + 0.15 * Math.sin(simTimeSec * 1.4 + p.ang * 3));
+        const px = cx + Math.cos(p.ang) * r;
+        const py = cy + Math.sin(p.ang) * r;
+        ctx2d.fillStyle = toCss(p.size > 2.8 ? pal.warm : pal.main, 0.8);
+        ctx2d.beginPath();
+        ctx2d.arc(px, py, p.size, 0, Math.PI * 2);
+        ctx2d.fill();
+      }
+    }
+  }
+
+  function renderWebGL() {
+    if (!gl || !glProgram || !canvasEl) return;
+    const pal = computePalette(config.accent, isLightTheme());
+    gl.useProgram(glProgram);
+    gl.bindBuffer(gl.ARRAY_BUFFER, glQuadBuf);
+    const locPos = gl.getAttribLocation(glProgram, "a_pos");
+    gl.enableVertexAttribArray(locPos);
+    gl.vertexAttribPointer(locPos, 2, gl.FLOAT, false, 0, 0);
+
+    const uRes = gl.getUniformLocation(glProgram, "u_res");
+    const uTime = gl.getUniformLocation(glProgram, "u_time");
+    const uMouse = gl.getUniformLocation(glProgram, "u_mouse");
+    const uC1 = gl.getUniformLocation(glProgram, "u_c1");
+    const uC2 = gl.getUniformLocation(glProgram, "u_c2");
+    const uC3 = gl.getUniformLocation(glProgram, "u_c3");
+    const uBg = gl.getUniformLocation(glProgram, "u_bg");
+
+    if (uRes) gl.uniform2f(uRes, canvasEl.width, canvasEl.height);
+    if (uTime) gl.uniform1f(uTime, simTimeSec);
+    if (uMouse) gl.uniform2f(uMouse, mouseX, 1.0 - mouseY);
+    if (uC1) gl.uniform3f(uC1, pal.main[0], pal.main[1], pal.main[2]);
+    if (uC2) gl.uniform3f(uC2, pal.warm[0], pal.warm[1], pal.warm[2]);
+    if (uC3) gl.uniform3f(uC3, pal.cool[0], pal.cool[1], pal.cool[2]);
+    if (uBg) gl.uniform3f(uBg, pal.bg[0], pal.bg[1], pal.bg[2]);
+
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  function stopLoop() {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    lastFrameMs = 0;
+  }
+
+  function tick(now) {
+    rafId = 0;
+    if (isPaused()) return;
+    const tier = TIERS[config.tier] || TIERS.balanced;
+    const minInterval = tier.maxFps > 0 ? 1000 / tier.maxFps : 0;
+    if (lastFrameMs && now - lastFrameMs < minInterval - 1.5) {
+      rafId = requestAnimationFrame(tick);
+      return;
+    }
+    const dt = lastFrameMs ? Math.min(0.05, Math.max(0.001, (now - lastFrameMs) / 1000)) : 0.016;
+    lastFrameMs = now;
+    simTimeSec += dt;
+    mouseX += (targetMouseX - mouseX) * Math.min(1, dt * 6);
+    mouseY += (targetMouseY - mouseY) * Math.min(1, dt * 6);
+
+    if (ctx2d) renderCanvas2D(dt);
+    else if (gl) renderWebGL();
+
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function syncLoopState() {
+    if (isPaused()) {
+      stopLoop();
+      return;
+    }
+    if (!rafId && canvasEl) {
+      lastFrameMs = 0;
+      rafId = requestAnimationFrame(tick);
+    }
+  }
+
+  function applyBackground() {
+    if (config.id === "none") {
+      destroyRenderers();
+      if (hostEl) {
+        hostEl.remove();
+        hostEl = null;
+      }
+      document.documentElement.classList.remove("agy-bg-active");
+      return;
+    }
+
+    const host = ensureHost();
+    host.style.opacity = String(config.opacity);
+    document.documentElement.classList.add("agy-bg-active");
+
+    if (config.id === "custom-image") {
+      destroyRenderers();
+      if (config.customImageUrl) {
+        imgEl = document.createElement("div");
+        imgEl.className = "agy-fx-bg-image";
+        imgEl.style.backgroundImage = `url("${config.customImageUrl.replace(/"/g, '\\"')}")`;
+        host.appendChild(imgEl);
+      }
+      return;
+    }
+
+    const needs2D = config.id === "pixel-snow" || config.id === "antigravity";
+    const modeChanged = (needs2D && !ctx2d) || (!needs2D && !gl);
+    if (!canvasEl || modeChanged) {
+      destroyRenderers();
+      canvasEl = document.createElement("canvas");
+      canvasEl.className = "agy-fx-bg-canvas";
+      host.appendChild(canvasEl);
+    }
+
+    resizeCanvas();
+    if (needs2D) {
+      ctx2d = canvasEl.getContext("2d", { alpha: false });
+      initCanvas2DParticles(config.id);
+    } else if (!ensureWebGLProgram(config.id)) {
+      destroyRenderers();
+      return;
+    }
+
+    // Draw one immediate frame so static/paused state still shows cleanly.
+    if (ctx2d) renderCanvas2D(0.016);
+    else if (gl) renderWebGL();
+
+    syncLoopState();
+  }
+
+  function onPointerMove(ev) {
+    if (config.id === "none" || isPaused()) return;
+    const w = window.innerWidth || 1;
+    const h = window.innerHeight || 1;
+    targetMouseX = clamp(ev.clientX / w, 0, 1);
+    targetMouseY = clamp(ev.clientY / h, 0, 1);
+  }
+
+  function onResize() {
+    if (!canvasEl) return;
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      resizeTimer = null;
+      resizeCanvas();
+    }, 100);
+  }
+
+  function onVisibilityChange() {
+    windowVisible = !document.hidden;
+    syncLoopState();
+  }
+
+  function onFocus() {
+    windowFocused = true;
+    windowVisible = !document.hidden;
+    syncLoopState();
+  }
+
+  function onBlur() {
+    windowFocused = false;
+    syncLoopState();
+  }
+
+  function onStorageSync(ev) {
+    if (ev.key !== STORAGE_KEY || !ev.newValue) return;
+    try {
+      config = sanitizeConfig(JSON.parse(ev.newValue));
+      applyBackground();
+      for (const cb of listeners) cb(config);
+    } catch {}
+  }
+
+  window.addEventListener("pointermove", onPointerMove, { passive: true });
+  window.addEventListener("resize", onResize, { passive: true });
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("focus", onFocus);
+  window.addEventListener("blur", onBlur);
+  window.addEventListener("storage", onStorageSync);
+
+  let unsubWinVis = null;
+  if (typeof window.agyRemoteSyncBridge?.onWindowVisibility === "function") {
+    unsubWinVis = window.agyRemoteSyncBridge.onWindowVisibility((state) => {
+      if (!state || typeof state !== "object") return;
+      if (typeof state.visible === "boolean") windowVisible = state.visible;
+      if (typeof state.focused === "boolean") windowFocused = state.focused;
+      syncLoopState();
+    });
+  }
+
+  window.__agyBackgrounds = {
+    OPTIONS,
+    TIERS,
+    getConfig: () => ({ ...config }),
+    isPaused,
+    setConfig: (partial) => {
+      config = sanitizeConfig({ ...config, ...(partial || {}) });
+      saveConfig(config);
+      applyBackground();
+      for (const cb of listeners) {
+        try {
+          cb({ ...config });
+        } catch {}
+      }
+      return { ...config };
+    },
+    onChange: (cb) => {
+      if (typeof cb !== "function") return () => {};
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+  };
+
+  window.__agyBgCleanup = () => {
+    stopLoop();
+    if (resizeTimer) clearTimeout(resizeTimer);
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("resize", onResize);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("focus", onFocus);
+    window.removeEventListener("blur", onBlur);
+    window.removeEventListener("storage", onStorageSync);
+    if (unsubWinVis) {
+      try {
+        unsubWinVis();
+      } catch {}
+    }
+    destroyRenderers();
+    if (hostEl) {
+      hostEl.remove();
+      hostEl = null;
+    }
+  };
+
+  applyBackground();
+})();

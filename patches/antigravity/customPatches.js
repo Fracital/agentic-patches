@@ -33,6 +33,7 @@ function resolvePatchDir() {
 const PATCH_DIR = resolvePatchDir();
 const LIVE_CSS_PATH = path.join(PATCH_DIR, "live.css");
 const LIVE_JS_PATH = path.join(PATCH_DIR, "live.js");
+const BACKGROUNDS_JS_PATH = path.join(PATCH_DIR, "backgrounds.js");
 const MAIN_LIVE_PATH = path.join(PATCH_DIR, "mainLive.js");
 const ACCOUNT_PROXY_PATH = path.join(PATCH_DIR, "accountProxy.js");
 const REMOTE_SYNC_HUB_PATH = path.join(PATCH_DIR, "remoteSyncHub.js");
@@ -787,6 +788,7 @@ async function applyLivePatch(entry) {
   }
 
   const css = readTextSafe(LIVE_CSS_PATH);
+  const bgJs = readTextSafe(BACKGROUNDS_JS_PATH);
   const js = readTextSafe(LIVE_JS_PATH);
 
   const prevKey = cssKeyByContents.get(hubContents);
@@ -803,6 +805,14 @@ async function applyLivePatch(entry) {
   } else if (prevKey) {
     cssKeyByContents.delete(hubContents);
     await hubContents.removeInsertedCSS(prevKey).catch(() => undefined);
+  }
+
+  if (bgJs) {
+    try {
+      await hubContents.executeJavaScript(bgJs, true);
+    } catch (err) {
+      console.warn("[CustomPatches] Failed to inject backgrounds.js:", err?.message || err);
+    }
   }
 
   if (js) {
@@ -827,7 +837,7 @@ function ensureWatcher() {
         }, 120);
         return;
       }
-      if (filename && filename !== "live.css" && filename !== "live.js") {
+      if (filename && filename !== "live.css" && filename !== "live.js" && filename !== "backgrounds.js") {
         return;
       }
       if (reloadTimer) clearTimeout(reloadTimer);
@@ -857,9 +867,17 @@ function attachHubPatches(win, hubContents) {
   activeHubs.add(entry);
   ensureWatcher();
 
+  const emitWindowVisibility = () => {
+    try {
+      if (!win || win.isDestroyed?.() || hubContents.isDestroyed?.()) return;
+      const visible = Boolean(win.isVisible?.()) && !Boolean(win.isMinimized?.());
+      const focused = Boolean(win.isFocused?.());
+      hubContents.send("agy-window:visibility", { visible, focused });
+    } catch {}
+  };
   const onLoad = () => {
     recordLocalHubUrl(hubContents);
-    void applyLivePatch(entry);
+    void applyLivePatch(entry).then(emitWindowVisibility);
   };
   const onNav = (_ev, navUrl) => {
     recordLocalHubUrl(hubContents, navUrl);
@@ -878,6 +896,12 @@ function attachHubPatches(win, hubContents) {
       }
       if (win && !win.isDestroyed?.()) {
         win.off?.("close", onClose);
+        win.off?.("minimize", emitWindowVisibility);
+        win.off?.("restore", emitWindowVisibility);
+        win.off?.("hide", emitWindowVisibility);
+        win.off?.("show", emitWindowVisibility);
+        win.off?.("blur", emitWindowVisibility);
+        win.off?.("focus", emitWindowVisibility);
       }
     } catch {}
   };
@@ -887,6 +911,12 @@ function attachHubPatches(win, hubContents) {
   hubContents.on("did-navigate", onNav);
   hubContents.on("did-navigate-in-page", onNav);
   win?.on?.("close", onClose);
+  win?.on?.("minimize", emitWindowVisibility);
+  win?.on?.("restore", emitWindowVisibility);
+  win?.on?.("hide", emitWindowVisibility);
+  win?.on?.("show", emitWindowVisibility);
+  win?.on?.("blur", emitWindowVisibility);
+  win?.on?.("focus", emitWindowVisibility);
   win?.once?.("closed", cleanup);
   hubContents.once?.("destroyed", cleanup);
 

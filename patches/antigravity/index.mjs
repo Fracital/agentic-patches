@@ -15,6 +15,7 @@ export const SRC_DIR = __dirname;
 const RUNTIME_ASSETS = [
   "live.js",
   "live.css",
+  "backgrounds.js",
   "mainLive.js",
   "accountProxy.js",
   "remoteSyncHub.js",

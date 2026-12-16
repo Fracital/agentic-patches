@@ -1366,3 +1366,16 @@ test("mainLive.js hot-reloads tray menu and toggles open/closed cleanly", () => 
   assert.equal(mainLive.extractSafeHubPath("http://127.0.0.1:45678/c/abc?project=1#t=secret"), "/c/abc?project=1");
   assert.equal(mainLive.extractSafeHubPath("http://127.0.0.1:45678/onboarding"), null);
 });
+
+test("Abstract v2 backgrounds.js, pause-on-minimize bridge, and live.js DOM throttling are wired cleanly", () => {
+  const bgJs = fs.readFileSync(path.resolve("patches/antigravity/backgrounds.js"), "utf8");
+  const liveJs = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+  const liveCss = fs.readFileSync(path.resolve("patches/antigravity/live.css"), "utf8");
+  const customPatches = fs.readFileSync(path.resolve("patches/antigravity/customPatches.js"), "utf8");
+
+  assert.ok(bgJs.includes("aurora") && bgJs.includes("balatro") && bgJs.includes("pixel-snow") && bgJs.includes("antigravity"));
+  assert.ok(bgJs.includes("onWindowVisibility") && bgJs.includes("pauseOnBlur") && bgJs.includes("visibilitychange"));
+  assert.ok(liveJs.includes("agy-settings-backgrounds-tab") && liveJs.includes("scanThrottleTimer"));
+  assert.ok(liveCss.includes("#agy-fx-bg-host") && liveCss.includes("contain: strict"));
+  assert.ok(customPatches.includes("agy-window:visibility") && customPatches.includes("BACKGROUNDS_JS_PATH"));
+});

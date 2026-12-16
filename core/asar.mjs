@@ -64,6 +64,16 @@ try {
                 electron_1.ipcRenderer.removeListener('agy-sync:event', handler);
             };
         },
+        onWindowVisibility: (callback) => {
+            if (typeof callback !== 'function') return () => {};
+            const handler = (_event, payload) => {
+                callback(payload);
+            };
+            electron_1.ipcRenderer.on('agy-window:visibility', handler);
+            return () => {
+                electron_1.ipcRenderer.removeListener('agy-window:visibility', handler);
+            };
+        },
     });
 } catch (_e) {}
 /* /agy-preload-bridge */
