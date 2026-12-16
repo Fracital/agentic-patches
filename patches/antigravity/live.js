@@ -1320,39 +1320,56 @@
 
   function findSettingsNavInfo() {
     const groups = new Map();
-    const candidates = document.querySelectorAll("button, [role='tab'], a");
+    const candidates = document.querySelectorAll("button, [role='tab'], a, [role='button']");
     for (const btn of candidates) {
       if (!(btn instanceof HTMLElement)) continue;
       if (
         btn.id === SETTINGS_TAB_ID ||
+        btn.id === SIDEBAR_BROWSER_BTN_ID ||
         btn.closest(`#${MENU_ID}`) ||
         btn.closest(`#${ACCOUNTS_VIEW_ID}`) ||
+        btn.closest(`#${APPEARANCE_PANEL_ID}`) ||
         btn.closest(`#${SETUP_BACKDROP_ID}`)
       ) {
         continue;
       }
       const label = (btn.textContent || "").trim().toLowerCase();
       if (!SETTINGS_NAV_LABELS.has(label)) continue;
-      const parent = btn.parentElement;
-      if (!parent) continue;
-      if (!groups.has(parent)) groups.set(parent, []);
-      groups.get(parent).push({ btn, label });
+      // Walk up to 3 ancestor levels so buttons wrapped in <li> or <div> still group under their shared list container.
+      let anc = btn.parentElement;
+      for (let depth = 0; depth < 3 && anc; depth += 1) {
+        if (!groups.has(anc)) groups.set(anc, []);
+        const list = groups.get(anc);
+        if (!list.some((x) => x.btn === btn)) {
+          list.push({ btn, label });
+        }
+        anc = anc.parentElement;
+      }
     }
 
-    for (const [listContainer, matched] of groups.entries()) {
-      if (matched.length < 3) continue;
+    // Prefer the most specific (deepest) container that holds >= 3 vertically stacked settings nav buttons.
+    const validContainers = [...groups.entries()]
+      .filter(([, matched]) => matched.length >= 3)
+      .sort((a, b) => {
+        if (b[0].contains(a[0])) return -1;
+        if (a[0].contains(b[0])) return 1;
+        return b[1].length - a[1].length;
+      });
+
+    for (const [listContainer, matched] of validContainers) {
       const containerStyle = getComputedStyle(listContainer);
       if (containerStyle.flexDirection === "row") continue;
 
       const items = matched
         .map((m) => ({ ...m, rect: m.btn.getBoundingClientRect() }))
-        .filter((m) => m.rect.width >= 60 && m.rect.height >= 16);
+        .filter((m) => m.rect.width >= 50 && m.rect.height >= 16)
+        .sort((a, b) => a.rect.top - b.rect.top);
       if (items.length < 3) continue;
 
       let verticalOk = true;
       for (let i = 1; i < items.length; i += 1) {
         if (
-          Math.abs(items[i].rect.left - items[0].rect.left) > 12 ||
+          Math.abs(items[i].rect.left - items[0].rect.left) > 20 ||
           items[i].rect.top <= items[i - 1].rect.top
         ) {
           verticalOk = false;
@@ -1371,13 +1388,13 @@
       let sidebarCol = listContainer;
       let modalRow = null;
       let contentPane = null;
-      for (let depth = 0; depth < 6 && sidebarCol && sidebarCol.parentElement; depth += 1) {
+      for (let depth = 0; depth < 8 && sidebarCol && sidebarCol.parentElement; depth += 1) {
         const parentEl = sidebarCol.parentElement;
         const sideRect = sidebarCol.getBoundingClientRect();
         for (const sibling of parentEl.children) {
           if (sibling === sidebarCol || sibling.id === ACCOUNTS_VIEW_ID) continue;
           const sibRect = sibling.getBoundingClientRect();
-          if (sibRect.width > 300 && sibRect.left >= sideRect.right - 12) {
+          if (sibRect.width > 280 && sibRect.left >= sideRect.right - 24) {
             modalRow = parentEl;
             contentPane = sibling;
             break;
@@ -1387,9 +1404,15 @@
         sidebarCol = parentEl;
       }
 
+      const lastItemBtn = items[items.length - 1].btn;
+      const insertAfterNode =
+        lastItemBtn.parentElement && lastItemBtn.parentElement.parentElement === listContainer
+          ? lastItemBtn.parentElement
+          : lastItemBtn;
+
       return {
         listContainer,
-        insertAfterBtn: items[items.length - 1].btn,
+        insertAfterBtn: insertAfterNode,
         inactiveSampleBtn: inactive.btn,
         siblingBtns: items.map((m) => m.btn),
         sidebarCol,
