@@ -83,7 +83,7 @@ export function applyAntigravityUserPreferences(opts = {}) {
   return applyAntigravityPreferencesToDir(geminiDir, opts);
 }
 
-/** Patch unpacked chrome-devtools-mcp BrowserManager.js so autoConnect falls back to launching Chromium when DevToolsActivePort is absent. */
+/** Patch unpacked chrome-devtools-mcp BrowserManager.js so autoConnect falls back to launching Chromium without automation flags Google sign-in rejects. */
 function patchChromeDevtoolsBrowserManager(resourcesDir) {
   const bmPath = path.join(
     resourcesDir,
@@ -95,13 +95,29 @@ function patchChromeDevtoolsBrowserManager(resourcesDir) {
     "BrowserManager.js"
   );
   if (!fs.existsSync(bmPath)) return { status: "missing", bmPath };
-  const src = fs.readFileSync(bmPath, "utf8");
-  if (src.includes("agy-autoconnect-fallback")) return { status: "already_patched", bmPath };
-  const target = `    async #initBrowser() {\n        if (this.#config.resolved.browserUrl ||\n            this.#config.resolved.wsEndpoint ||\n            this.#config.resolved.autoConnect) {\n            return await this.#connect();\n        }\n        return await this.#launch();\n    }`;
-  if (!src.includes(target)) return { status: "unmatched", bmPath };
-  const replacement = `    async #initBrowser() {\n        /* agy-autoconnect-fallback */\n        if (this.#config.resolved.browserUrl ||\n            this.#config.resolved.wsEndpoint) {\n            return await this.#connect();\n        }\n        if (this.#config.resolved.autoConnect) {\n            try {\n                return await this.#connect();\n            }\n            catch {\n                return await this.#launch();\n            }\n        }\n        return await this.#launch();\n    }`;
-  fs.writeFileSync(bmPath, src.replace(target, replacement), "utf8");
-  return { status: "patched", bmPath };
+  let src = fs.readFileSync(bmPath, "utf8");
+  let changed = false;
+  if (!src.includes("agy-autoconnect-fallback")) {
+    const target = `    async #initBrowser() {\n        if (this.#config.resolved.browserUrl ||\n            this.#config.resolved.wsEndpoint ||\n            this.#config.resolved.autoConnect) {\n            return await this.#connect();\n        }\n        return await this.#launch();\n    }`;
+    if (src.includes(target)) {
+      const replacement = `    async #initBrowser() {\n        /* agy-autoconnect-fallback */\n        if (this.#config.resolved.browserUrl ||\n            this.#config.resolved.wsEndpoint) {\n            return await this.#connect();\n        }\n        if (this.#config.resolved.autoConnect) {\n            try {\n                return await this.#connect();\n            }\n            catch {\n                return await this.#launch();\n            }\n        }\n        return await this.#launch();\n    }`;
+      src = src.replace(target, replacement);
+      changed = true;
+    }
+  }
+  const autoTarget = `        args.push('--hide-crash-restore-bubble');\n        const ignoreDefaultArgs = ignoreDefaultChromeArg ?? false;`;
+  if (src.includes(autoTarget)) {
+    src = src.replace(
+      autoTarget,
+      `        args.push('--hide-crash-restore-bubble');\n        args.push('--disable-blink-features=AutomationControlled');\n        const ignoreDefaultArgs = ignoreDefaultChromeArg ?? ['--enable-automation'];`
+    );
+    changed = true;
+  }
+  if (changed) {
+    fs.writeFileSync(bmPath, src, "utf8");
+    return { status: "patched", bmPath };
+  }
+  return { status: "already_patched", bmPath };
 }
 
 /** Apply Antigravity runtime files + app.asar hooks + cross-project LS patch. */
