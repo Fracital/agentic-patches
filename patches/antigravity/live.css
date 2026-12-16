@@ -766,11 +766,72 @@ html.agy-bg-active.agy-bg-glass header {
   backdrop-filter: blur(var(--agy-panel-blur, 10px)) !important;
 }
 
+#agy-appearance-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 0 20px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.agy-ap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.agy-ap-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.agy-bg-grid-compact {
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)) !important;
+  gap: 7px !important;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.agy-bg-grid-compact .agy-bg-card {
+  padding: 7px 10px;
+}
+
+.agy-bg-grid-compact .agy-bg-card-title {
+  margin-bottom: 0;
+  font-size: 12px;
+}
+
+.agy-bg-more {
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.02);
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.agy-bg-more summary {
+  cursor: pointer;
+  opacity: 0.78;
+  user-select: none;
+}
+
+.agy-bg-more[open] summary {
+  margin-bottom: 10px;
+}
+
 /* Visual Theme Selector (Abstract v2 swatch cards) */
 .agy-theme-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  gap: 8px;
+  max-height: 250px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .agy-theme-card {
