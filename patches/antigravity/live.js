@@ -492,7 +492,6 @@
   function getPooledStats() {
     const profiles = latestStatus?.profiles || [];
     const pooled = profiles.filter((p) => p.hasCredentials && p.inPool !== false);
-    const readyCount = pooled.filter((p) => !p.inCooldown).length;
     const buckets = latestUsage?.mergedGroups?.[0]?.buckets;
     let pooledFrac = null;
     if (Array.isArray(buckets) && buckets.length > 0 && typeof buckets[0].combinedRemainingFraction === "number") {
@@ -500,56 +499,9 @@
     }
     return {
       poolCount: pooled.length,
-      readyCount,
       pooledFrac,
       pooledPctText: pooledFrac !== null ? formatPct(pooledFrac) : "--",
     };
-  }
-
-  function renderPoolUsageSummary(container) {
-    const stats = getPooledStats();
-    const wrap = document.createElement("div");
-    wrap.className = "agy-m3-pool-summary";
-
-    const headerRow = document.createElement("div");
-    headerRow.className = "agy-m3-pool-header";
-
-    const titleEl = document.createElement("div");
-    titleEl.className = "agy-m3-pool-title";
-    const avUrl = getAvatarUrl();
-    if (avUrl) {
-      const av = document.createElement("img");
-      av.src = avUrl;
-      av.alt = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
-      av.style.width = "20px";
-      av.style.height = "20px";
-      av.style.borderRadius = "50%";
-      av.style.objectFit = "cover";
-      titleEl.appendChild(av);
-    }
-    const labelSpan = document.createElement("span");
-    labelSpan.textContent = `${latestIdentity?.displayName || DEFAULT_DISPLAY_NAME} · Pool (${stats.poolCount})`;
-    titleEl.appendChild(labelSpan);
-
-    const pctSpan = document.createElement("span");
-    pctSpan.className = "agy-m3-pool-pct";
-    pctSpan.textContent = stats.pooledFrac !== null ? `${stats.pooledPctText} pooled` : `${stats.readyCount} ready`;
-
-    headerRow.appendChild(titleEl);
-    headerRow.appendChild(pctSpan);
-    wrap.appendChild(headerRow);
-
-    if (stats.pooledFrac !== null) {
-      const bar = document.createElement("div");
-      bar.className = "agy-m3-pool-bar";
-      const fill = document.createElement("div");
-      fill.className = "agy-m3-pool-fill";
-      fill.style.width = `${Math.round(stats.pooledFrac * 100)}%`;
-      bar.appendChild(fill);
-      wrap.appendChild(bar);
-    }
-
-    container.appendChild(wrap);
   }
 
   function renderPoolList(container, opts = {}) {
@@ -572,30 +524,23 @@
       meta.className = "agy-m3-account-meta";
       const emailEl = document.createElement("span");
       emailEl.className = "agy-m3-email";
-      emailEl.textContent = profile.email || profile.name;
-      const subEl = document.createElement("span");
-      subEl.className = "agy-m3-sub";
-      subEl.textContent = profile.name;
+      emailEl.textContent = label;
       meta.appendChild(emailEl);
-      meta.appendChild(subEl);
       row.appendChild(meta);
 
-      const badge = document.createElement("span");
       if (profile.inCooldown) {
+        const badge = document.createElement("span");
         badge.className = "agy-m3-badge-cooldown";
         badge.textContent = `Cooldown ${formatCooldown(profile.cooldownRemainingSec)}`;
-      } else {
-        badge.className = "agy-m3-badge-ready";
-        badge.textContent = "Ready";
+        row.appendChild(badge);
       }
-      row.appendChild(badge);
 
       if (typeof window.agyAccountBridge?.removeProfile === "function") {
         const rmBtn = document.createElement("button");
         rmBtn.type = "button";
         rmBtn.className = "agy-m3-remove-btn";
-        rmBtn.title = `Remove ${profile.name} from pool`;
-        rmBtn.setAttribute("aria-label", `Remove ${profile.name} from pool`);
+        rmBtn.title = `Remove ${label} from pool`;
+        rmBtn.setAttribute("aria-label", `Remove ${label} from pool`);
         rmBtn.textContent = "×";
         rmBtn.addEventListener("click", async (ev) => {
           ev.stopPropagation();
@@ -635,10 +580,10 @@
       meta.className = "agy-m3-account-meta";
       const emailEl = document.createElement("span");
       emailEl.className = "agy-m3-email";
-      emailEl.textContent = profile.email || profile.name;
+      emailEl.textContent = label;
       const subEl = document.createElement("span");
       subEl.className = "agy-m3-sub";
-      subEl.textContent = `${profile.name} · removed from pool`;
+      subEl.textContent = "removed";
       meta.appendChild(emailEl);
       meta.appendChild(subEl);
       row.appendChild(meta);
@@ -674,14 +619,12 @@
     const menu = getOrCreateMenu();
     menu.innerHTML = "";
 
-    renderPoolUsageSummary(menu);
-
-    const topDivider = document.createElement("div");
-    topDivider.className = "agy-m3-divider";
-    menu.appendChild(topDivider);
+    const headerLabel = document.createElement("div");
+    headerLabel.className = "agy-m3-section-label";
+    headerLabel.textContent = "Account pool";
+    menu.appendChild(headerLabel);
 
     renderPoolList(menu, {
-      compact: true,
       onMutate: () => renderMenu(),
       onError: (msg) => {
         menuError = msg;
@@ -810,9 +753,6 @@
     menuOpen = true;
     menuError = null;
     currentAnchor.setAttribute("aria-expanded", "true");
-    void refreshUsage(false).then(() => {
-      if (menuOpen) renderMenu();
-    });
     renderMenu();
   }
 
@@ -844,71 +784,45 @@
     const cfg = latestConfig || { accountMode: "local", remoteSync: {} };
     let selectedMode = cfg.accountMode === "remote" ? "remote" : "local";
 
-    // Identity header card (always shows Darcy Reed + vibeOS cat avatar)
-    const idCard = document.createElement("div");
-    idCard.className = "agy-card";
-    const idHeader = document.createElement("div");
-    idHeader.className = "agy-card-header";
-    const idLeft = document.createElement("div");
-    idLeft.style.display = "flex";
-    idLeft.style.alignItems = "center";
-    idLeft.style.gap = "12px";
+    if (isSetupModal) {
+      const idCard = document.createElement("div");
+      idCard.className = "agy-card";
+      const idHeader = document.createElement("div");
+      idHeader.className = "agy-card-header";
+      const idLeft = document.createElement("div");
+      idLeft.style.display = "flex";
+      idLeft.style.alignItems = "center";
+      idLeft.style.gap = "12px";
 
-    const avUrl = getAvatarUrl();
-    if (avUrl) {
-      const avImg = document.createElement("img");
-      avImg.className = "agy-m3-avatar-lg";
-      avImg.src = avUrl;
-      avImg.alt = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
-      idLeft.appendChild(avImg);
-    }
-    const idText = document.createElement("div");
-    const idTitle = document.createElement("div");
-    idTitle.className = "agy-card-title";
-    idTitle.textContent = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
-    const idSub = document.createElement("div");
-    idSub.className = "agy-card-sub";
-    idSub.textContent = isSetupModal
-      ? "Choose remote server sync or local accounts. Chats stay preserved when switching backends."
-      : "Display profile across managed accounts. Combined quota stays visible in the chat bar popup.";
-    idText.appendChild(idTitle);
-    idText.appendChild(idSub);
-    idLeft.appendChild(idText);
-    idHeader.appendChild(idLeft);
-
-    if (!isSetupModal && typeof window.agyAccountBridge?.saveConfig === "function") {
-      const maskToggle = document.createElement("button");
-      maskToggle.type = "button";
-      maskToggle.className = "agy-m3-switch";
-      maskToggle.setAttribute("role", "switch");
-      maskToggle.title = "Display as Darcy Reed";
-      maskToggle.setAttribute("aria-checked", latestIdentity?.maskNativeIdentity !== false ? "true" : "false");
-      const thumb = document.createElement("span");
-      thumb.className = "agy-m3-switch-thumb";
-      maskToggle.appendChild(thumb);
-      maskToggle.addEventListener("click", async () => {
-        const nextVal = !(latestIdentity?.maskNativeIdentity !== false);
-        await window.agyAccountBridge.saveConfig({
-          identity: { displayName: DEFAULT_DISPLAY_NAME, maskNativeIdentity: nextVal },
-        });
-        await refreshConfigAndIdentity();
-        scheduleDomScan();
-      });
-      idHeader.appendChild(maskToggle);
-    }
-    idCard.appendChild(idHeader);
-    container.appendChild(idCard);
-
-    // Account pool card (shown in Settings -> Accounts tab)
-    if (!isSetupModal) {
+      const avUrl = getAvatarUrl();
+      if (avUrl) {
+        const avImg = document.createElement("img");
+        avImg.className = "agy-m3-avatar-lg";
+        avImg.src = avUrl;
+        avImg.alt = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+        idLeft.appendChild(avImg);
+      }
+      const idText = document.createElement("div");
+      const idTitle = document.createElement("div");
+      idTitle.className = "agy-card-title";
+      idTitle.textContent = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+      const idSub = document.createElement("div");
+      idSub.className = "agy-card-sub";
+      idSub.textContent = "Choose remote server sync or local accounts. Chats stay preserved when switching backends.";
+      idText.appendChild(idTitle);
+      idText.appendChild(idSub);
+      idLeft.appendChild(idText);
+      idHeader.appendChild(idLeft);
+      idCard.appendChild(idHeader);
+      container.appendChild(idCard);
+    } else {
       const listCard = document.createElement("div");
       listCard.className = "agy-card";
-      renderPoolUsageSummary(listCard);
-      const listDivider = document.createElement("div");
-      listDivider.className = "agy-m3-divider";
-      listCard.appendChild(listDivider);
+      const listHeader = document.createElement("div");
+      listHeader.className = "agy-card-title";
+      listHeader.textContent = "Account pool";
+      listCard.appendChild(listHeader);
       renderPoolList(listCard, {
-        compact: false,
         onMutate: () => renderAccountsViewContent(),
       });
       container.appendChild(listCard);
@@ -1433,15 +1347,7 @@
           ? `Pooled: ${stats.pooledPctText} across ${stats.poolCount} ${stats.poolCount === 1 ? "account" : "accounts"}`
           : `Pool: ${stats.poolCount} ${stats.poolCount === 1 ? "account" : "accounts"}`;
 
-      const rightText = `${stats.readyCount} ready`;
-      note.innerHTML = "";
-      const leftSpan = document.createElement("span");
-      leftSpan.textContent = poolText;
-      const rightSpan = document.createElement("span");
-      rightSpan.className = "agy-chatbar-pill";
-      rightSpan.textContent = rightText;
-      note.appendChild(leftSpan);
-      note.appendChild(rightSpan);
+      note.textContent = poolText;
     }
   }
 

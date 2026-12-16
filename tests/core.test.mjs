@@ -294,7 +294,11 @@ test("live.js and live.css include Darcy Reed, Accounts tab, and setup modal cle
   assert.match(liveJs, /data-agy-single-line/);
   assert.match(liveCss, /data-agy-single-line/);
   assert.match(liveJs, /agy-m3-pool-item/);
-  assert.match(liveJs, /agy-m3-pool-bar/);
+  assert.doesNotMatch(liveJs, /agy-m3-pool-bar/);
+  assert.doesNotMatch(liveJs, /agy-m3-pool-summary/);
+  assert.doesNotMatch(liveJs, /agy-m3-badge-ready/);
+  assert.doesNotMatch(liveCss, /agy-m3-badge-ready/);
+  assert.doesNotMatch(liveCss, /agy-m3-pool-bar/);
   assert.match(liveJs, /removeProfile/);
   assert.doesNotMatch(liveJs, /Auto-switch on limit/);
   assert.match(liveJs, /agy-setup-modal/);

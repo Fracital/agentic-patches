@@ -242,51 +242,6 @@ body[data-theme="dark"] {
   text-overflow: ellipsis;
 }
 
-.agy-m3-pool-summary {
-  padding: 8px 14px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.agy-m3-pool-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.agy-m3-pool-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--agy-m3-text);
-}
-
-.agy-m3-pool-pct {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--agy-m3-accent);
-  white-space: nowrap;
-}
-
-.agy-m3-pool-bar {
-  width: 100%;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--agy-m3-divider);
-  overflow: hidden;
-}
-
-.agy-m3-pool-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--agy-m3-accent);
-  transition: width 180ms ease;
-}
-
 .agy-m3-pool-item {
   display: flex;
   align-items: center;
@@ -308,27 +263,6 @@ body[data-theme="dark"] {
   opacity: 0.62;
 }
 
-.agy-m3-badge-ready {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 500;
-  color: #137333;
-  background: rgba(19, 115, 51, 0.12);
-  flex-shrink: 0;
-}
-
-.agy-m3-badge-ready::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #1e8e3e;
-}
-
 .agy-m3-badge-cooldown {
   display: inline-flex;
   align-items: center;
@@ -342,28 +276,12 @@ body[data-theme="dark"] {
 }
 
 @media (prefers-color-scheme: dark) {
-  .agy-m3-badge-ready {
-    color: #81c995;
-    background: rgba(129, 201, 149, 0.14);
-  }
-  .agy-m3-badge-ready::before {
-    background: #81c995;
-  }
   .agy-m3-badge-cooldown {
     color: #fdd663;
     background: rgba(253, 214, 99, 0.14);
   }
 }
 
-html.agy-theme-dark .agy-m3-badge-ready,
-body.vscode-dark .agy-m3-badge-ready {
-  color: #81c995;
-  background: rgba(129, 201, 149, 0.14);
-}
-html.agy-theme-dark .agy-m3-badge-ready::before,
-body.vscode-dark .agy-m3-badge-ready::before {
-  background: #81c995;
-}
 html.agy-theme-dark .agy-m3-badge-cooldown,
 body.vscode-dark .agy-m3-badge-cooldown {
   color: #fdd663;
