@@ -1028,9 +1028,23 @@ class AccountProxyManager {
     return null;
   }
 
+  isLiveProxyActive() {
+    if (this.started) return true;
+    try {
+      const proxyInfo = readJsonSafe(getProxyDiscoveryFile(), null);
+      const pid = Number(proxyInfo?.pid);
+      if (Number.isInteger(pid) && pid > 1) {
+        process.kill(pid, 0);
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
   persistRefreshedToken(profileEntry, rec, tokenResp) {
     const expiresIn = Number(tokenResp.expires_in) || 3599;
     const expiryIso = new Date(Date.now() + expiresIn * 1000).toISOString();
+    const liveProxy = this.isLiveProxyActive();
 
     if (rec.format === "jetski") {
       const updated = {
@@ -1050,14 +1064,14 @@ class AccountProxyManager {
       const targets = new Set();
       const disc = discoverProfiles();
       const activeName = this.getActiveProfileName(disc);
-      // Never write to ~/.gemini/jetski-standalone-oauth-token while the live proxy is running:
+      // Never write to ~/.gemini/jetski-standalone-oauth-token while a live proxy is running:
       // language_server watches that file and cancels every active cascade on auth reload.
       const geminiLiveToken = path.resolve(path.join(disc.geminiDir, "jetski-standalone-oauth-token"));
       const recResolved = path.resolve(rec.filePath);
-      if (!this.started || recResolved !== geminiLiveToken) {
+      if (!liveProxy || recResolved !== geminiLiveToken) {
         targets.add(rec.filePath);
       }
-      if (!this.started && profileEntry.name === activeName && !disc.geminiIsSymlink && fs.existsSync(disc.geminiDir)) {
+      if (!liveProxy && profileEntry.name === activeName && !disc.geminiIsSymlink && fs.existsSync(disc.geminiDir)) {
         targets.add(geminiLiveToken);
       }
       if (profileEntry.snapshotDir) {
@@ -1083,7 +1097,7 @@ class AccountProxyManager {
       const disc = discoverProfiles();
       const geminiLiveOauth = path.resolve(path.join(disc.geminiDir, "oauth_creds.json"));
       const targets = new Set();
-      if (!this.started || path.resolve(rec.filePath) !== geminiLiveOauth) {
+      if (!liveProxy || path.resolve(rec.filePath) !== geminiLiveOauth) {
         targets.add(rec.filePath);
       }
       if (profileEntry.snapshotDir) {
@@ -1292,12 +1306,12 @@ class AccountProxyManager {
     this.activeProfileOverride = target;
     this.saveProxyState();
 
-    // While the live proxy is running, never rewrite ~/.gemini/jetski-standalone-oauth-token:
+    // While a live proxy is running, never rewrite ~/.gemini/jetski-standalone-oauth-token:
     // language_server watches that file and cancels every running cascade ("User cancelled
     // execution") when it detects an auth file change. The proxy already injects the active
     // profile's Authorization header on every upstream request. Only sync ~/.gemini on disk
-    // when explicitly requested (opts.syncDisk === true) or when the proxy is not running.
-    const shouldSyncDisk = opts.syncDisk === true || (!this.started && opts.syncDisk !== false);
+    // when explicitly requested (opts.syncDisk === true) or when no live proxy is running.
+    const shouldSyncDisk = opts.syncDisk === true || (!this.isLiveProxyActive() && opts.syncDisk !== false);
     if (shouldSyncDisk) {
       try {
         await this.syncActiveProfileToDisk(target);

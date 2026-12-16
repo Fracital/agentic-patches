@@ -163,7 +163,13 @@ export async function runAgyAccount(argv = process.argv.slice(2)) {
   if (cmd === "switch") {
     const target = argv.slice(1).find((a) => !a.startsWith("-"));
     if (!target) throw new Error("Usage: agy-account switch <profile>");
-    const res = await mgr.switchProfile(target);
+    const forceDisk = argv.includes("--force-disk");
+    const isAuthOnly = argv.includes("--auth-only");
+    // Never rewrite ~/.gemini/jetski-standalone-oauth-token while a live proxy is running
+    // (or when invoked with --auth-only from an older in-memory proxy): language_server
+    // watches that file and cancels every active cascade on auth file changes.
+    const syncDisk = forceDisk ? true : isAuthOnly ? false : undefined;
+    const res = await mgr.switchProfile(target, { syncDisk });
     if (asJson) {
       console.log(JSON.stringify(res, null, 2));
     } else {
