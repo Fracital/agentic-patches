@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { applyAsarPatch, inspectAsarStatus, restoreAsarPatch } from "../../core/asar.mjs";
 import { discoverAntigravityInstallations, discoverAntigravityUserPaths, getAntigravityPatchDir } from "../../core/platform.mjs";
 import { patchLanguageServer } from "./patch_ls_cross_project.mjs";
+import { registerMcpBridge } from "../bridge/index.mjs";
 
 const require = createRequire(import.meta.url);
 const { applyAntigravityPreferencesToDir } = require("./accountProxy.js");
@@ -87,6 +88,7 @@ export function applyAntigravityPatches(opts = {}) {
   const patchDir = opts.patchDir || getAntigravityPatchDir();
   const runtime = syncRuntimePatchDir(patchDir);
   const preferences = opts.skipPrefs ? null : applyAntigravityUserPreferences(opts);
+  const mcpBridge = opts.skipPrefs ? null : registerMcpBridge();
 
   const installs = opts.asarPath
     ? [
@@ -119,6 +121,7 @@ export function applyAntigravityPatches(opts = {}) {
   return {
     runtime,
     preferences,
+    mcpBridge,
     installs: installs.length,
     asarResults,
     lsResults,
