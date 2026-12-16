@@ -771,6 +771,89 @@
       menu.appendChild(box);
     }
 
+    const openIntegratedBrowser = (url = "https://aistudio.google.com/apikey") => {
+      if (typeof window.agyAccountBridge?.openBrowser === "function") {
+        void window.agyAccountBridge.openBrowser(url).catch(() => window.open(url, "_blank"));
+      } else {
+        window.open(url, "_blank");
+      }
+    };
+
+    // Quick 1-click Backend Switcher (Antigravity <-> Google AI Studio & Claude Desktop)
+    const switchCard = document.createElement("div");
+    switchCard.className = "agy-m3-backend-bar";
+    const curMode = latestConfig?.aiStudio?.mode === "always" ? "always" : "fallback";
+    const claudeOn = latestConfig?.claudeDesktop?.enabled !== false;
+
+    const gemRow = document.createElement("div");
+    gemRow.className = "agy-m3-backend-row";
+    const gemLbl = document.createElement("span");
+    gemLbl.className = "agy-m3-backend-lbl";
+    gemLbl.textContent = "Gemini";
+    const gemSeg = document.createElement("div");
+    gemSeg.className = "agy-bg-seg";
+    for (const [modeVal, modeLbl] of [
+      ["fallback", "Antigravity"],
+      ["always", "AI Studio"],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `agy-bg-seg-btn${curMode === modeVal ? " is-active" : ""}`;
+      b.textContent = modeLbl;
+      b.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        if (typeof window.agyAccountBridge?.saveConfig === "function") {
+          await window.agyAccountBridge.saveConfig({
+            aiStudio: { ...(latestConfig?.aiStudio || {}), mode: modeVal },
+          });
+          await refreshConfigAndIdentity();
+          renderMenu();
+        }
+      });
+      gemSeg.appendChild(b);
+    }
+    gemRow.appendChild(gemLbl);
+    gemRow.appendChild(gemSeg);
+    switchCard.appendChild(gemRow);
+
+    const clRow = document.createElement("div");
+    clRow.className = "agy-m3-backend-row";
+    const clLbl = document.createElement("span");
+    clLbl.className = "agy-m3-backend-lbl";
+    clLbl.textContent = "Claude";
+    const clBtn = document.createElement("button");
+    clBtn.type = "button";
+    clBtn.className = `agy-bg-seg-btn${claudeOn ? " is-active" : ""}`;
+    clBtn.textContent = claudeOn ? "Claude Desktop (Active)" : "Built-in Antigravity";
+    clBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      if (typeof window.agyAccountBridge?.saveConfig === "function") {
+        await window.agyAccountBridge.saveConfig({
+          claudeDesktop: { enabled: !claudeOn },
+        });
+        await refreshConfigAndIdentity();
+        renderMenu();
+      }
+    });
+    clRow.appendChild(clLbl);
+    clRow.appendChild(clBtn);
+    switchCard.appendChild(clRow);
+    menu.appendChild(switchCard);
+
+    const divBrowser = document.createElement("div");
+    divBrowser.className = "agy-m3-divider";
+    menu.appendChild(divBrowser);
+
+    const browserBtn = document.createElement("button");
+    browserBtn.type = "button";
+    browserBtn.className = "agy-m3-action-row";
+    browserBtn.textContent = "Open Integrated Browser (AI Studio)";
+    browserBtn.addEventListener("click", () => {
+      closeMenu();
+      openIntegratedBrowser("https://aistudio.google.com/apikey");
+    });
+    menu.appendChild(browserBtn);
+
     const manageBtn = document.createElement("button");
     manageBtn.type = "button";
     manageBtn.className = "agy-m3-action-row";
@@ -1873,6 +1956,34 @@ html.agy-custom-theme-active .agy-btn-primary {
     renderAppearancePanel(panel);
   }
 
+  const SIDEBAR_BROWSER_BTN_ID = "agy-sidebar-browser-btn";
+
+  function ensureSidebarBrowserButton() {
+    if (!currentAnchor || !document.contains(currentAnchor)) return;
+    let btn = document.getElementById(SIDEBAR_BROWSER_BTN_ID);
+    const parent = currentAnchor.parentElement;
+    if (!parent) return;
+    if (btn && btn.parentElement === parent) return;
+    if (btn) btn.remove();
+    btn = document.createElement("button");
+    btn.id = SIDEBAR_BROWSER_BTN_ID;
+    btn.type = "button";
+    btn.className = "agy-sidebar-browser-btn";
+    btn.title = "Open Antigravity Integrated Browser";
+    btn.textContent = "Integrated Browser";
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const targetUrl = "https://aistudio.google.com/apikey";
+      if (typeof window.agyAccountBridge?.openBrowser === "function") {
+        void window.agyAccountBridge.openBrowser(targetUrl).catch(() => window.open(targetUrl, "_blank"));
+      } else {
+        window.open(targetUrl, "_blank");
+      }
+    });
+    currentAnchor.before(btn);
+  }
+
   function ensureSettingsAccountsTab() {
     const info = findSettingsNavInfo();
     const existingTab = document.getElementById(SETTINGS_TAB_ID);
@@ -2795,6 +2906,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     } else {
       decorateAnchor(currentAnchor);
     }
+    ensureSidebarBrowserButton();
     ensureSettingsAccountsTab();
     maybeOpenWelcomeSetupModal();
     collabSync.reposition();

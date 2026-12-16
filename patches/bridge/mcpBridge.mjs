@@ -5,7 +5,7 @@
  *   - Antigravity / Claude <-> Google AI Studio Gemini API (`ai_studio_prompt`)
  *   - Claude Desktop / external <-> Antigravity conversations (`antigravity_list`, `antigravity_send`, `antigravity_inspect`)
  */
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import https from "node:https";
 import os from "node:os";
@@ -132,24 +132,43 @@ export function loadAiStudioConfig(homeDir = os.homedir()) {
 
 function runExecFile(bin, args, opts = {}) {
   return new Promise((resolve, reject) => {
-    execFile(
-      bin,
-      args,
-      {
-        cwd: opts.cwd || process.cwd(),
-        timeout: opts.timeoutMs || 180000,
-        maxBuffer: 16 * 1024 * 1024,
-        env: { ...process.env, ...(opts.env || {}) },
-      },
-      (err, stdout, stderr) => {
-        if (err) {
-          const msg = (stderr || stdout || err.message || String(err)).trim();
-          reject(new Error(msg));
-          return;
-        }
-        resolve({ stdout: String(stdout || ""), stderr: String(stderr || "") });
+    const child = spawn(bin, args, {
+      cwd: opts.cwd || process.cwd(),
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, ...(opts.env || {}) },
+    });
+    const outChunks = [];
+    const errChunks = [];
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+      reject(new Error(`Command timed out after ${opts.timeoutMs || 180000}ms`));
+    }, opts.timeoutMs || 180000);
+
+    child.stdout.on("data", (c) => outChunks.push(c));
+    child.stderr.on("data", (c) => errChunks.push(c));
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const stdout = Buffer.concat(outChunks).toString("utf8");
+      const stderr = Buffer.concat(errChunks).toString("utf8");
+      if (code !== 0) {
+        reject(new Error((stderr || stdout || `Exited with code ${code}`).trim()));
+        return;
       }
-    );
+      resolve({ stdout, stderr });
+    });
   });
 }
 
@@ -231,8 +250,9 @@ export async function executeBridgeTool(name, args = {}, deps = {}) {
     } else {
       cliArgs.push("--permission-mode", "plan");
     }
+    const effectiveCwd = args.cwd ? String(args.cwd) : process.cwd();
     const { stdout } = await execFn(claudeBin, cliArgs, {
-      cwd: args.cwd ? String(args.cwd) : undefined,
+      cwd: effectiveCwd,
       timeoutMs: Number(args.timeout_ms) || 180000,
     });
     try {

@@ -824,6 +824,49 @@ html.agy-bg-active.agy-bg-glass header {
   margin-bottom: 10px;
 }
 
+.agy-m3-backend-bar {
+  padding: 8px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agy-m3-backend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.agy-m3-backend-lbl {
+  color: var(--agy-m3-text-muted);
+  font-weight: 500;
+}
+
+.agy-sidebar-browser-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(100% - 16px);
+  margin: 4px 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--agy-m3-border);
+  background: var(--agy-m3-surface-subtle);
+  color: var(--agy-m3-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.agy-sidebar-browser-btn:hover {
+  background: var(--agy-m3-surface-hover);
+  border-color: var(--agy-m3-accent);
+}
+
 /* Visual Theme Selector (Abstract v2 swatch cards) */
 .agy-theme-grid {
   display: grid;

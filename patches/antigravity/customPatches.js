@@ -321,6 +321,33 @@ function registerIpcHandlers(mgr) {
         callRemoteOrLocal(event, "GET", "/account/identity", undefined, () =>
           requireLocalMgr().getIdentity()
         ),
+      "agy-browser:open": async (_event, targetUrl) => {
+        const { BrowserWindow } = require("electron");
+        const safeUrl =
+          typeof targetUrl === "string" && /^https?:\/\//i.test(targetUrl.trim())
+            ? targetUrl.trim()
+            : "https://aistudio.google.com/apikey";
+        const browserWin = new BrowserWindow({
+          width: 1280,
+          height: 860,
+          title: "Antigravity Integrated Browser",
+          autoHideMenuBar: true,
+          webPreferences: {
+            partition: "persist:agy-browser",
+            nodeIntegration: false,
+            contextIsolation: true,
+          },
+        });
+        const cleanUa = browserWin.webContents
+          .getUserAgent()
+          .replace(/\s*Electron\/[\d.]+/gi, "")
+          .replace(/\s*Antigravity\/[\d.]+/gi, "");
+        browserWin.webContents.setUserAgent(cleanUa);
+        await browserWin.loadURL(safeUrl);
+        browserWin.show();
+        browserWin.focus();
+        return { ok: true, url: safeUrl };
+      },
       "agy-sync:get-state": async (event) => {
         const { client } = getRemoteContextForSender(event?.sender);
         if (client) {
