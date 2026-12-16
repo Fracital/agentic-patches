@@ -34,6 +34,8 @@ Usage:
   agentic-patches accounts setup --remote <host> [--user <user>] [--port <port>] [--sync-claude]
   agentic-patches accounts setup --local
   agentic-patches accounts sync
+  agentic-patches accounts add [name]
+  agentic-patches accounts remove <name>
   agentic-patches accounts save <name>
 
   agentic-patches agy-account <status|list|switch|usage|auto-switch> ...
@@ -275,11 +277,25 @@ async function cmdAccounts(argv) {
     return 0;
   }
 
-  if (sub === "save") {
-    const name = argv[1];
-    if (!name) throw new Error("Usage: agentic-patches accounts save <profile-name>");
+  if (sub === "add" || sub === "save") {
+    const name = argv[1] || "default";
+    const status = mgr.getStatus();
+    const existing = status.profiles.find((p) => p.name === name);
+    if (sub === "add" && existing && existing.hasCredentials && !existing.inPool) {
+      const nextStatus = mgr.enableProfile(name);
+      console.log(JSON.stringify({ added: name, via: "enable", status: nextStatus }, null, 2));
+      return 0;
+    }
     const res = await mgr.saveLocalProfile(name);
     console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+
+  if (sub === "remove") {
+    const name = argv[1];
+    if (!name) throw new Error("Usage: agentic-patches accounts remove <profile-name>");
+    const nextStatus = mgr.removeProfile(name);
+    console.log(JSON.stringify({ removed: name, status: nextStatus }, null, 2));
     return 0;
   }
 

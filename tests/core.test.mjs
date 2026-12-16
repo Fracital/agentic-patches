@@ -293,6 +293,10 @@ test("live.js and live.css include Darcy Reed, Accounts tab, and setup modal cle
   assert.match(liveJs, /insertAfterBtn/);
   assert.match(liveJs, /data-agy-single-line/);
   assert.match(liveCss, /data-agy-single-line/);
+  assert.match(liveJs, /agy-m3-pool-item/);
+  assert.match(liveJs, /agy-m3-pool-bar/);
+  assert.match(liveJs, /removeProfile/);
+  assert.doesNotMatch(liveJs, /Auto-switch on limit/);
   assert.match(liveJs, /agy-setup-modal/);
   assert.match(liveJs, /agy-welcome-sync-btn/);
   assert.match(liveJs, /continue with google/);
@@ -525,6 +529,45 @@ test("REMOTE_SYNC_PY runs cleanly via python3 stdin and bundles profiles without
     assert.ok(parsed.profiles.default["oauth_creds.json"]);
     assert.equal(Buffer.from(parsed.claudeMd, "base64").toString("utf8"), "# Test prompt\n");
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("removeProfile and enableProfile manage pool membership and snapshot removal", () => {
+  const dir = makeTempDir();
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_STATE_DIR;
+  try {
+    process.env.HOME = dir;
+    const stateDir = path.join(dir, "state");
+    process.env.AGY_STATE_DIR = stateDir;
+
+    const p1 = path.join(stateDir, "profiles", "alpha");
+    const p2 = path.join(stateDir, "profiles", "beta");
+    fs.mkdirSync(p1, { recursive: true });
+    fs.mkdirSync(p2, { recursive: true });
+    fs.writeFileSync(path.join(p1, "oauth_creds.json"), '{"access_token":"t1"}');
+    fs.writeFileSync(path.join(p2, "oauth_creds.json"), '{"access_token":"t2"}');
+
+    const mgr = new AccountProxyManager();
+    assert.equal(mgr.getStatus().poolCount, 2);
+    assert.deepEqual(mgr.chooseCandidateOrder().sort(), ["alpha", "beta"]);
+
+    const afterRemove = mgr.removeProfile("beta");
+    assert.equal(afterRemove.poolCount, 1);
+    assert.equal(fs.existsSync(p2), false);
+    assert.deepEqual(mgr.chooseCandidateOrder(), ["alpha"]);
+
+    // Restore snapshot manually and re-enable beta into pool
+    fs.mkdirSync(p2, { recursive: true });
+    fs.writeFileSync(path.join(p2, "oauth_creds.json"), '{"access_token":"t2"}');
+    const afterEnable = mgr.enableProfile("beta");
+    assert.equal(afterEnable.poolCount, 2);
+    assert.deepEqual(mgr.chooseCandidateOrder().sort(), ["alpha", "beta"]);
+  } finally {
+    if (prevHome !== undefined) process.env.HOME = prevHome;
+    if (prevState !== undefined) process.env.AGY_STATE_DIR = prevState;
+    else delete process.env.AGY_STATE_DIR;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

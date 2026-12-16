@@ -419,6 +419,7 @@ class AccountProxyManager {
 
     this.autoSwitch = true;
     this.activeProfileOverride = null;
+    this.disabledProfiles = new Set();
     this.cooldowns = new Map(); // profileName -> epochMs
     this.refreshInFlight = new Map(); // profileName -> Promise<string>
     this.oauthClientsCache = null;
@@ -437,6 +438,13 @@ class AccountProxyManager {
     }
     if (typeof saved?.activeProfile === "string" && PROFILE_NAME_RE.test(saved.activeProfile)) {
       this.activeProfileOverride = saved.activeProfile;
+    }
+    if (Array.isArray(saved?.disabledProfiles)) {
+      for (const name of saved.disabledProfiles) {
+        if (typeof name === "string" && PROFILE_NAME_RE.test(name)) {
+          this.disabledProfiles.add(name);
+        }
+      }
     }
     if (saved?.cooldowns && typeof saved.cooldowns === "object") {
       const now = Date.now();
@@ -458,6 +466,7 @@ class AccountProxyManager {
       writeJsonAtomic(getProxyStateFile(), {
         autoSwitch: this.autoSwitch,
         activeProfile: this.activeProfileOverride,
+        disabledProfiles: [...this.disabledProfiles],
         cooldowns: cooldownObj,
         updatedAt: new Date().toISOString(),
       });
@@ -511,6 +520,23 @@ class AccountProxyManager {
     const disc = discoverProfiles();
     const activeName = this.getActiveProfileName(disc);
     const now = Date.now();
+    const profiles = disc.profiles.map((p) => {
+      const cdUntil = this.getCooldownUntil(p.name);
+      const inPool = !this.disabledProfiles.has(p.name);
+      return {
+        name: p.name,
+        email: p.email,
+        authMethod: p.authMethod,
+        hasCredentials: p.hasCredentials,
+        inPool,
+        active: p.name === activeName,
+        diskActive: p.diskActive,
+        inCooldown: cdUntil > now,
+        cooldownUntil: cdUntil > now ? new Date(cdUntil).toISOString() : null,
+        cooldownRemainingSec: cdUntil > now ? Math.ceil((cdUntil - now) / 1000) : 0,
+      };
+    });
+    const pooled = profiles.filter((p) => p.hasCredentials && p.inPool);
     return {
       proxyRunning: this.started,
       cloudCodePort: this.cloudCodePort,
@@ -519,21 +545,45 @@ class AccountProxyManager {
       mode: disc.mode,
       activeProfile: activeName,
       activeEmail: disc.profiles.find((p) => p.name === activeName)?.email || null,
-      profiles: disc.profiles.map((p) => {
-        const cdUntil = this.getCooldownUntil(p.name);
-        return {
-          name: p.name,
-          email: p.email,
-          authMethod: p.authMethod,
-          hasCredentials: p.hasCredentials,
-          active: p.name === activeName,
-          diskActive: p.diskActive,
-          inCooldown: cdUntil > now,
-          cooldownUntil: cdUntil > now ? new Date(cdUntil).toISOString() : null,
-          cooldownRemainingSec: cdUntil > now ? Math.ceil((cdUntil - now) / 1000) : 0,
-        };
-      }),
+      poolCount: pooled.length,
+      readyCount: pooled.filter((p) => !p.inCooldown).length,
+      profiles,
     };
+  }
+
+  removeProfile(targetRaw) {
+    const target = normalizeProfileName(targetRaw);
+    this.disabledProfiles.add(target);
+    this.cooldowns.delete(target);
+
+    const snapDir = path.join(getProfilesSnapshotDir(), target);
+    if (fs.existsSync(snapDir)) {
+      try {
+        fs.rmSync(snapDir, { recursive: true, force: true });
+      } catch {}
+    }
+
+    if (this.activeProfileOverride === target) {
+      const next = discoverProfiles().profiles.find(
+        (p) => p.name !== target && p.hasCredentials && !this.disabledProfiles.has(p.name)
+      );
+      this.activeProfileOverride = next ? next.name : null;
+    }
+
+    this.saveProxyState();
+    this.quotaCache = null;
+    this.emitStateChange();
+    return this.getStatus();
+  }
+
+  enableProfile(targetRaw) {
+    const target = normalizeProfileName(targetRaw);
+    this.disabledProfiles.delete(target);
+    this.cooldowns.delete(target);
+    this.saveProxyState();
+    this.quotaCache = null;
+    this.emitStateChange();
+    return this.getStatus();
   }
 
   setAutoSwitch(enabled) {
@@ -635,6 +685,7 @@ class AccountProxyManager {
       throw new Error("No signed-in Antigravity credentials found in local .gemini directory.");
     }
 
+    this.disabledProfiles.delete(profileName);
     this.activeProfileOverride = profileName;
     this.saveProxyState();
     this.saveAgenticConfig({ accountMode: "local" });
@@ -738,6 +789,9 @@ class AccountProxyManager {
     const extracted = extractRemoteCredentialBundle(bundle, getProfilesSnapshotDir());
 
     if (extracted.syncedProfiles.length > 0) {
+      for (const name of extracted.syncedProfiles) {
+        this.disabledProfiles.delete(name);
+      }
       const targetProfile =
         this.activeProfileOverride && extracted.syncedProfiles.includes(this.activeProfileOverride)
           ? this.activeProfileOverride
@@ -1204,7 +1258,7 @@ class AccountProxyManager {
   chooseCandidateOrder() {
     const disc = discoverProfiles();
     const activeName = this.getActiveProfileName(disc);
-    const available = disc.profiles.filter((p) => p.hasCredentials);
+    const available = disc.profiles.filter((p) => p.hasCredentials && !this.disabledProfiles.has(p.name));
     const nonCooldown = available.filter((p) => this.getCooldownUntil(p.name) === 0);
     const inCooldown = available.filter((p) => this.getCooldownUntil(p.name) > 0);
 
@@ -1250,7 +1304,7 @@ class AccountProxyManager {
       return;
     }
 
-    if (req.method === "POST" && candidates.length > 1) {
+    if (req.method === "POST" && candidates.length >= 1) {
       let reqPathname = "";
       try {
         reqPathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
@@ -1500,7 +1554,9 @@ class AccountProxyManager {
       const ccUpstream = process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM;
 
       const accountResults = await Promise.all(
-        disc.profiles.map(async (p) => {
+        disc.profiles
+          .filter((p) => !this.disabledProfiles.has(p.name))
+          .map(async (p) => {
           const cdUntil = this.getCooldownUntil(p.name);
           const base = {
             name: p.name,

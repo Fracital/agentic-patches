@@ -25,6 +25,8 @@ try {
         saveConfig: (partial) => electron_1.ipcRenderer.invoke('agy-account:saveConfig', partial),
         syncRemote: (opts) => electron_1.ipcRenderer.invoke('agy-account:syncRemote', opts),
         saveLocalProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:saveLocalProfile', name),
+        removeProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:removeProfile', name),
+        enableProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:enableProfile', name),
         getIdentity: () => electron_1.ipcRenderer.invoke('agy-account:getIdentity'),
         onStateChange: (callback) => {
             if (typeof callback !== 'function') return () => {};

@@ -82,6 +82,8 @@ function attachMainPatches() {
         "agy-account:saveConfig": (_event, partial) => mgr.saveAgenticConfig(partial || {}),
         "agy-account:syncRemote": (_event, opts) => mgr.syncRemoteProfiles(opts || {}),
         "agy-account:saveLocalProfile": (_event, name) => mgr.saveLocalProfile(name),
+        "agy-account:removeProfile": (_event, name) => mgr.removeProfile(name),
+        "agy-account:enableProfile": (_event, name) => mgr.enableProfile(name),
         "agy-account:getIdentity": () => mgr.getIdentity(),
       };
       for (const [channel, handler] of Object.entries(channels)) {
