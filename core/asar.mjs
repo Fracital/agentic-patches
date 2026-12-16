@@ -407,6 +407,30 @@ export function patchRemoteBootstrapJs(src) {
   return `${REMOTE_BOOTSTRAP_MARKER}\n${out}`;
 }
 
+/** Patch dist/browserEngine/chromeDiscovery.js so Linux integrated browser also discovers Brave/Chromium binaries. */
+export function patchChromeDiscoveryJs(src) {
+  const marker = "/* agy-chrome-discovery-v1 */";
+  if (src.includes(marker)) return src;
+  const target = "'/opt/google/chrome/chrome',";
+  if (!src.includes(target)) return src;
+  return src.replace(
+    target,
+    `${target}\n                ${marker}\n                '/usr/local/bin/brave-browser',\n                '/usr/bin/brave-browser',\n                '/usr/bin/chromium',\n                '/usr/bin/chromium-browser',`
+  );
+}
+
+/** Patch dist/chromePaths.js so Linux user-data discovery includes Brave and Chromium profiles. */
+export function patchChromePathsJs(src) {
+  const marker = "/* agy-chrome-paths-v1 */";
+  if (src.includes(marker)) return src;
+  const target = "'google-chrome-unstable',";
+  if (!src.includes(target)) return src;
+  return src.replace(
+    target,
+    `${target}\n            ${marker}\n            'BraveSoftware/Brave-Browser',\n            'chromium',`
+  );
+}
+
 /** Patch dist/remote/bootstrapProtocol.js so missing lspPort in hub_*.json defaults to 0. */
 export function patchRemoteProtocolJs(src) {
   if (src.includes(REMOTE_PROTOCOL_MARKER)) return src;
@@ -620,6 +644,14 @@ export function rebuildAsar(parsed, customPatchesBuffer, iconBuffer = null) {
         const off = dataOffset + Number(entry.offset);
         const orig = raw.subarray(off, off + Number(entry.size)).toString("utf8");
         payload = Buffer.from(patchTrayJs(orig), "utf8");
+      } else if (rel === "dist/browserEngine/chromeDiscovery.js") {
+        const off = dataOffset + Number(entry.offset);
+        const orig = raw.subarray(off, off + Number(entry.size)).toString("utf8");
+        payload = Buffer.from(patchChromeDiscoveryJs(orig), "utf8");
+      } else if (rel === "dist/chromePaths.js") {
+        const off = dataOffset + Number(entry.offset);
+        const orig = raw.subarray(off, off + Number(entry.size)).toString("utf8");
+        payload = Buffer.from(patchChromePathsJs(orig), "utf8");
       } else if (rel === "dist/customPatches.js") {
         payload = customPatchesBuffer;
       } else if (rel === "icon.png" && iconBuffer) {
