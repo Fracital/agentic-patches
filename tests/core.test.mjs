@@ -1274,3 +1274,17 @@ test("mergeAvailableModelsQuota reports best pooled quota so agent does not pani
   const qOut = buildCombinedQuotaResponse("quota", summary);
   assert.equal(qOut.buckets[0].remainingFraction, 0.56);
 });
+
+test("suspended account detection and Google AI Studio model mapping work cleanly", () => {
+  const { isSuspendedAccountResponse, mapModelToAiStudio } = require("../patches/antigravity/accountProxy.js");
+  assert.equal(isSuspendedAccountResponse(403, '{"error":{"status":"PERMISSION_DENIED","message":"Account suspended"}}'), true);
+  assert.equal(isSuspendedAccountResponse(400, "User is not eligible for Cloud Code"), true);
+  assert.equal(isSuspendedAccountResponse(200, "ok"), false);
+  assert.equal(isSuspendedAccountResponse(429, "RESOURCE_EXHAUSTED"), false);
+  assert.equal(mapModelToAiStudio("gemini-4-neon-high"), "gemini-2.5-pro");
+  assert.equal(mapModelToAiStudio("gemini-4-hydrogen-low"), "gemini-2.5-flash");
+  assert.equal(mapModelToAiStudio("gemini-2.5-flash"), "gemini-2.5-flash");
+  const liveJs = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+  assert.ok(liveJs.includes("__agyAllowManualSignIn"));
+  assert.ok(liveJs.includes("Google AI Studio fallback"));
+});

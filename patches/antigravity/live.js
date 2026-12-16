@@ -1055,6 +1055,17 @@
         });
         btnRow.appendChild(saveBtn);
 
+        const signInBtn = document.createElement("button");
+        signInBtn.type = "button";
+        signInBtn.className = "agy-btn-secondary";
+        signInBtn.textContent = "Sign in with Google";
+        signInBtn.addEventListener("click", () => {
+          window.__agyAllowManualSignIn = true;
+          if (isSetupModal) closeSetupModal();
+          window.location.assign("/onboarding");
+        });
+        btnRow.appendChild(signInBtn);
+
         if (isSetupModal) {
           const localOnlyBtn = document.createElement("button");
           localOnlyBtn.type = "button";
@@ -1073,6 +1084,74 @@
 
         bodyArea.appendChild(btnRow);
         bodyArea.appendChild(statusLine);
+
+        // Google AI Studio fallback card for suspended Antigravity accounts
+        const aiCard = document.createElement("div");
+        aiCard.className = "agy-card";
+        const aiTitle = document.createElement("div");
+        aiTitle.className = "agy-card-title";
+        aiTitle.textContent = "Google AI Studio fallback (suspended accounts)";
+        const aiSub = document.createElement("div");
+        aiSub.className = "agy-card-sub";
+        aiSub.textContent = "If an Antigravity account is suspended (403), route Gemini requests directly to Google AI Studio.";
+        aiCard.appendChild(aiTitle);
+        aiCard.appendChild(aiSub);
+
+        const fKey = document.createElement("div");
+        fKey.className = "agy-field";
+        const lKey = document.createElement("label");
+        lKey.textContent = "Google AI Studio API Key";
+        const iKey = document.createElement("input");
+        iKey.type = "password";
+        iKey.className = "agy-input";
+        iKey.placeholder = "AIza... (or set GEMINI_API_KEY)";
+        iKey.value = cfg.aiStudio?.apiKey || "";
+        fKey.appendChild(lKey);
+        fKey.appendChild(iKey);
+        aiCard.appendChild(fKey);
+
+        const fModel = document.createElement("div");
+        fModel.className = "agy-field";
+        const lModel = document.createElement("label");
+        lModel.textContent = "Fallback model";
+        const iModel = document.createElement("input");
+        iModel.className = "agy-input";
+        iModel.placeholder = "gemini-2.5-pro";
+        iModel.value = cfg.aiStudio?.model || "gemini-2.5-pro";
+        fModel.appendChild(lModel);
+        fModel.appendChild(iModel);
+        aiCard.appendChild(fModel);
+
+        const aiSaveBtn = document.createElement("button");
+        aiSaveBtn.type = "button";
+        aiSaveBtn.className = "agy-btn-secondary";
+        aiSaveBtn.textContent = "Save AI Studio fallback";
+        aiSaveBtn.addEventListener("click", async () => {
+          if (typeof window.agyAccountBridge?.saveConfig !== "function") {
+            statusLine.textContent = "Restart Antigravity once to save AI Studio fallback.";
+            return;
+          }
+          aiSaveBtn.disabled = true;
+          try {
+            await window.agyAccountBridge.saveConfig({
+              aiStudio: {
+                enabled: Boolean(iKey.value.trim()),
+                apiKey: iKey.value.trim(),
+                model: iModel.value.trim() || "gemini-2.5-pro",
+              },
+            });
+            await refreshConfigAndIdentity();
+            statusLine.textContent = iKey.value.trim()
+              ? "Saved Google AI Studio fallback."
+              : "Cleared Google AI Studio fallback.";
+          } catch (err) {
+            statusLine.textContent = `Save failed: ${err?.message || err}`;
+          } finally {
+            aiSaveBtn.disabled = false;
+          }
+        });
+        aiCard.appendChild(aiSaveBtn);
+        bodyArea.appendChild(aiCard);
       }
     }
 
@@ -1961,7 +2040,7 @@
       const parsed = parseSafeTarget(url);
       if (!parsed || parsed.origin !== window.location.origin) return url;
       if (parsed.pathname === "/onboarding") {
-        if (hasAuthedProfiles()) {
+        if (!window.__agyAllowManualSignIn && hasAuthedProfiles()) {
           return resolveRecoveryRoute(parsed.href);
         }
         return url;
@@ -1982,7 +2061,7 @@
         lastWorkspaceRoute = `${window.location.pathname}${window.location.search || ""}${window.location.hash || ""}`;
         return;
       }
-      if (!hasAuthedProfiles()) return;
+      if (window.__agyAllowManualSignIn || !hasAuthedProfiles()) return;
       const now = Date.now();
       if (now - lastRecoveryAt < 1500) return;
       lastRecoveryAt = now;

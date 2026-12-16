@@ -1464,6 +1464,22 @@ class AccountProxyManager {
         break;
       }
 
+      const suspended = isSuspendedAccountResponse(attempt.statusCode, attempt.initialDecodedText);
+      if (suspended) {
+        attempt.abort?.();
+        this.setCooldown(profileName, Date.now() + 30 * 60_000);
+        if (hasMoreCandidates) {
+          const nextProfile = candidates[idx + 1];
+          await this.switchProfile(nextProfile, { clearCooldown: false }).catch(() => {});
+          continue;
+        }
+        const aiStudio = getAiStudioFallbackConfig();
+        if (aiStudio.apiKey) {
+          const handled = await forwardToAiStudio(req.url || "/", reqBody, aiStudio, res);
+          if (handled) return;
+        }
+      }
+
       const rateLimited = isRateLimitResponse(attempt.statusCode, attempt.initialDecodedText);
       if (rateLimited && hasMoreCandidates) {
         // Drain/abort old upstream stream if still open and fail over silently.
@@ -1920,6 +1936,188 @@ function isRateLimitResponse(statusCode, bodyText) {
   if (statusCode === 429) return true;
   if (!bodyText) return false;
   return RATE_LIMIT_TEXT_RE.test(bodyText);
+}
+
+const SUSPENDED_TEXT_RE =
+  /account[_\s-]*suspended|suspended|disabled|ineligible|not\s+eligible|terms[_\s-]*of[_\s-]*service|violation|banned|PERMISSION_DENIED/i;
+
+function isSuspendedAccountResponse(statusCode, bodyText) {
+  if (statusCode !== 403 && statusCode !== 400) return false;
+  if (!bodyText) return statusCode === 403;
+  return SUSPENDED_TEXT_RE.test(bodyText);
+}
+
+function getAiStudioFallbackConfig() {
+  let cfg = {};
+  try {
+    const cfgPath = path.join(
+      process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"),
+      "agentic-patches",
+      "config.json"
+    );
+    if (fs.existsSync(cfgPath)) {
+      cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {};
+    }
+  } catch {}
+  const ai = cfg.aiStudio && typeof cfg.aiStudio === "object" ? cfg.aiStudio : {};
+  const apiKey =
+    (typeof ai.apiKey === "string" && ai.apiKey.trim()) ||
+    (process.env.GEMINI_API_KEY || "").trim() ||
+    (process.env.GOOGLE_AI_STUDIO_API_KEY || "").trim();
+  const model =
+    (typeof ai.model === "string" && ai.model.trim()) ||
+    (process.env.AI_STUDIO_MODEL || "").trim() ||
+    "gemini-2.5-pro";
+  return {
+    enabled: ai.enabled !== false && Boolean(apiKey),
+    apiKey,
+    model,
+  };
+}
+
+function mapModelToAiStudio(modelId, fallbackModel = "gemini-2.5-pro") {
+  const raw = String(modelId || "").trim().replace(/^models\//, "");
+  if (!raw) return fallbackModel;
+  const lower = raw.toLowerCase();
+  if (lower.startsWith("gemini-2.") || lower.startsWith("gemini-1.5")) return raw;
+  if (lower.includes("flash") || lower.includes("hydrogen") || lower.includes("lite")) {
+    return "gemini-2.5-flash";
+  }
+  if (lower.includes("neon") || lower.includes("carbon") || lower.includes("pro") || lower.includes("gemini")) {
+    return fallbackModel || "gemini-2.5-pro";
+  }
+  return fallbackModel || "gemini-2.5-pro";
+}
+
+function forwardToAiStudio(reqUrl, reqBody, aiStudio, clientRes) {
+  return new Promise((resolve) => {
+    let pathname = "";
+    try {
+      pathname = new URL(reqUrl || "/", "http://127.0.0.1").pathname;
+    } catch {
+      resolve(false);
+      return;
+    }
+
+    if (pathname.endsWith(":loadCodeAssist")) {
+      const synthetic = Buffer.from(
+        JSON.stringify({
+          currentTier: { id: "google-ai-studio", name: "Google AI Studio" },
+          cloudaicompanionProject: "ai-studio-fallback",
+        }),
+        "utf8"
+      );
+      clientRes.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": String(synthetic.length),
+        "X-Agy-AiStudio-Fallback": "1",
+      });
+      clientRes.end(synthetic);
+      resolve(true);
+      return;
+    }
+
+    const isStream = pathname.endsWith(":streamGenerateContent");
+    const isGenerate = pathname.endsWith(":generateContent");
+    if (!isStream && !isGenerate) {
+      resolve(false);
+      return;
+    }
+
+    let parsed = {};
+    try {
+      parsed = reqBody && reqBody.length ? JSON.parse(reqBody.toString("utf8")) : {};
+    } catch {
+      resolve(false);
+      return;
+    }
+
+    const inner = parsed.request && typeof parsed.request === "object" ? parsed.request : parsed;
+    const mappedModel = mapModelToAiStudio(parsed.model || inner.model, aiStudio.model);
+    const action = isStream ? "streamGenerateContent" : "generateContent";
+    const qs = isStream
+      ? `alt=sse&key=${encodeURIComponent(aiStudio.apiKey)}`
+      : `key=${encodeURIComponent(aiStudio.apiKey)}`;
+    const outBody = Buffer.from(JSON.stringify(inner), "utf8");
+
+    const upReq = https.request(
+      {
+        hostname: "generativelanguage.googleapis.com",
+        port: 443,
+        path: `/v1beta/models/${encodeURIComponent(mappedModel)}:${action}?${qs}`,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(outBody.length),
+          "Accept-Encoding": "identity",
+        },
+        timeout: 60_000,
+      },
+      (upRes) => {
+        const status = upRes.statusCode || 502;
+        if (isStream && status >= 200 && status < 300) {
+          clientRes.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache",
+            "X-Agy-AiStudio-Fallback": "1",
+          });
+          let carry = "";
+          upRes.setEncoding("utf8");
+          upRes.on("data", (chunk) => {
+            carry += chunk;
+            const lines = carry.split(/\r?\n/);
+            carry = lines.pop() || "";
+            for (const line of lines) {
+              if (line.startsWith("data:")) {
+                const rawJson = line.slice(5).trim();
+                if (rawJson && rawJson !== "[DONE]") {
+                  try {
+                    const obj = JSON.parse(rawJson);
+                    clientRes.write(`data: ${JSON.stringify({ response: obj })}\n\n`);
+                    continue;
+                  } catch {}
+                }
+              }
+              clientRes.write(`${line}\n`);
+            }
+          });
+          upRes.on("end", () => {
+            if (carry.trim()) clientRes.write(`${carry}\n`);
+            clientRes.end();
+            resolve(true);
+          });
+          upRes.on("error", () => {
+            try { clientRes.end(); } catch {}
+            resolve(true);
+          });
+          return;
+        }
+
+        const chunks = [];
+        upRes.on("data", (c) => chunks.push(c));
+        upRes.on("end", () => {
+          const rawBuf = Buffer.concat(chunks);
+          let finalBuf = rawBuf;
+          if (status >= 200 && status < 300) {
+            try {
+              const obj = JSON.parse(rawBuf.toString("utf8"));
+              finalBuf = Buffer.from(JSON.stringify({ response: obj }), "utf8");
+            } catch {}
+          }
+          clientRes.writeHead(status, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Length": String(finalBuf.length),
+            "X-Agy-AiStudio-Fallback": "1",
+          });
+          clientRes.end(finalBuf);
+          resolve(true);
+        });
+      }
+    );
+    upReq.on("error", () => resolve(false));
+    upReq.write(outBody);
+    upReq.end();
+  });
 }
 
 function parseCooldownMs(headers, bodyText) {
@@ -2456,6 +2654,9 @@ module.exports = {
   buildCombinedQuotaResponse,
   buildMergedBucketDescription,
   formatDurationUntil,
+  getAiStudioFallbackConfig,
+  isSuspendedAccountResponse,
+  mapModelToAiStudio,
   mergeAvailableModelsQuota,
   pickEarliestResetTime,
   buildOnboardingStoragePatch,

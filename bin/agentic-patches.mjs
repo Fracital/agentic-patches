@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadConfig } from "../core/config.mjs";
 import { getAntigravityPatchDir, getConfigDir, getDataDir, getPlatform } from "../core/platform.mjs";
 import { getPromptSyncStatus, splitMarkdownSections, syncPrompts } from "../core/prompt-sync.mjs";
@@ -150,9 +152,17 @@ async function cmdUpdate(argv) {
     return 0;
   }
   const upd = await updateFromGitHub();
-  if (upd.updated) {
-    applyAntigravityPatches({ liveOnly: true });
-    applyClaudePatches();
+  const forceApply = argv.includes("--force") || upd.updated;
+  if (forceApply) {
+    // Spawn a fresh Node process so the newly pulled core/asar.mjs and patches are loaded,
+    // and run full apply (not liveOnly) so upgraded ASAR hooks rebuild cleanly from .orig.
+    const selfPath = fileURLToPath(import.meta.url);
+    const applyRes = spawnSync(process.execPath, [selfPath, "apply"], {
+      stdio: "inherit",
+    });
+    if (applyRes.status !== 0) {
+      throw new Error(`Post-update apply exited with status ${applyRes.status}`);
+    }
   }
   console.log(JSON.stringify(upd, null, 2));
   return 0;
