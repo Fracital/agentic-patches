@@ -428,14 +428,13 @@ function attachMainPatches() {
       const isAppLocal = url.startsWith("app://localhost");
       const isLoginPath = /^https:\/\/(preview\.)?claude\.(ai|com)\/(login|get-started|onboarding)(\/|\?|$)/i.test(url) ||
         /^app:\/\/localhost\/(login|get-started|onboarding)(\/|\?|$)/i.test(url);
-      if (isLoginPath) {
-        const activeSession = mgr ? mgr.getActiveSession() : null;
+      if (isLoginPath && mgr) {
+        const activeSession = mgr.getActiveSession();
+        const hasCookies = Boolean(activeSession && Array.isArray(activeSession.cookies) && activeSession.cookies.length > 0);
         const attempts = loginRedirectGuard.get(wc) || 0;
-        if (attempts < 2) {
+        if (hasCookies && attempts < 1 && session?.defaultSession) {
           loginRedirectGuard.set(wc, attempts + 1);
-          if (activeSession && session?.defaultSession) {
-            await hydrateSessionCookies(session.defaultSession, activeSession);
-          }
+          await hydrateSessionCookies(session.defaultSession, activeSession);
           const dest = isAppLocal ? "app://localhost/new" : "https://claude.ai/new";
           try {
             await wc.loadURL(dest);

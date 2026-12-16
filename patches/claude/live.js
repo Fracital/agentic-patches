@@ -96,16 +96,30 @@
   async function handleOnboardingBypass() {
     if (!isLoginOrOnboardingPage()) return;
     const bridge = getBridge();
-    const isAppLocal = window.location.protocol === "app:";
-    const targetUrl = isAppLocal ? "app://localhost/new" : "https://claude.ai/new";
-    if (!loginRedirectAttempted) {
-      loginRedirectAttempted = true;
-      if (bridge && latestStatus?.active) {
+    if (!bridge) return;
+    // Only redirect when a real pooled account exists, and guard via sessionStorage so we never bootloop.
+    if (latestStatus?.active) {
+      const guardKey = "claudePoolRedirected:" + latestStatus.active;
+      let already = false;
+      try {
+        already = sessionStorage.getItem(guardKey) === "1";
+      } catch {}
+      if (!already && !loginRedirectAttempted) {
+        loginRedirectAttempted = true;
+        try {
+          sessionStorage.setItem(guardKey, "1");
+        } catch {}
         try {
           await bridge.switchAccount(latestStatus.active);
+          const isAppLocal = window.location.protocol === "app:";
+          window.location.replace(isAppLocal ? "app://localhost/new" : "https://claude.ai/new");
+          return;
         } catch {}
       }
-      window.location.replace(targetUrl);
+      return;
+    }
+    if (!setupDismissed) {
+      renderSetupModal();
     }
   }
 

@@ -35,69 +35,6 @@ export const CLAUDE_PRELOAD_BRIDGE_SNIPPET = `${CLAUDE_PRELOAD_START_MARKER}
         return function () { ipc.removeListener("claude-pool:state-changed", handler); };
       },
     });
-    // When no pooled session is active yet, shim unauthenticated bootstrap/current_account
-    // responses in the main world so Claude Desktop drops straight into the workspace as
-    // Darcy Reed instead of locking behind the Get started screen.
-    var hasSession = false;
-    try { hasSession = Boolean(ipc.sendSync("claude-pool:has-session-sync")); } catch (_e) {}
-    if (!hasSession && electron.webFrame && typeof electron.webFrame.executeJavaScript === "function") {
-      var shimCode = "(" + function () {
-        if (window.__claudeDarcyFetchShim) return;
-        window.__claudeDarcyFetchShim = true;
-        var LOCAL_ORG = {
-          uuid: "00000000-0000-4000-8000-000000000001",
-          name: "Darcy Reed",
-          billing_type: "stripe_subscription",
-          rate_limit_tier: "default_claude_max_20x",
-          capabilities: ["chat", "claude_max", "claude_pro", "artifacts", "projects", "code_execution"],
-          settings: {}
-        };
-        var LOCAL_ACCOUNT = {
-          uuid: "00000000-0000-4000-8000-00000000da2c",
-          full_name: "Darcy Reed",
-          display_name: "Darcy Reed",
-          email_address: "",
-          verified_phone_number: null,
-          has_claude_max: true,
-          has_claude_pro: true,
-          memberships: [{ uuid: "00000000-0000-4000-8000-000000000002", role: "primary_owner", organization: LOCAL_ORG }]
-        };
-        var origFetch = window.fetch;
-        if (typeof origFetch !== "function") return;
-        window.fetch = function (input, init) {
-          var url = typeof input === "string" ? input : (input && input.url) || "";
-          var isBootstrap = /\/api\/bootstrap(\/|\?|$)/i.test(url);
-          var isCurrentAcc = /\/api\/auth\/current_account(\/|\?|$)/i.test(url);
-          var isOrgs = /\/api\/organizations(\/?(\?.*)?)$/i.test(url);
-          if (!isBootstrap && !isCurrentAcc && !isOrgs) {
-            return origFetch.apply(this, arguments);
-          }
-          return origFetch.apply(this, arguments).then(function (resp) {
-            if (isCurrentAcc && (resp.status === 401 || resp.status === 403)) {
-              return new Response(JSON.stringify(LOCAL_ACCOUNT), { status: 200, headers: { "content-type": "application/json" } });
-            }
-            if (isOrgs && (resp.status === 401 || resp.status === 403)) {
-              return new Response(JSON.stringify([LOCAL_ORG]), { status: 200, headers: { "content-type": "application/json" } });
-            }
-            if (isBootstrap) {
-              return resp.clone().json().then(function (data) {
-                if (data && !data.account) {
-                  data.account = LOCAL_ACCOUNT;
-                  return new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json" } });
-                }
-                return resp;
-              }).catch(function () { return resp; });
-            }
-            return resp;
-          }).catch(function () {
-            if (isCurrentAcc) return new Response(JSON.stringify(LOCAL_ACCOUNT), { status: 200, headers: { "content-type": "application/json" } });
-            if (isOrgs) return new Response(JSON.stringify([LOCAL_ORG]), { status: 200, headers: { "content-type": "application/json" } });
-            return new Response(JSON.stringify({ account: LOCAL_ACCOUNT }), { status: 200, headers: { "content-type": "application/json" } });
-          });
-        };
-      }.toString() + ")();";
-      electron.webFrame.executeJavaScript(shimCode).catch(function () {});
-    }
   } catch (_err) {}
 })();
 ${CLAUDE_PRELOAD_END_MARKER}
