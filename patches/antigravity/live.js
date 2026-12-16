@@ -1358,6 +1358,7 @@
   const THEME_STYLE_ID = "agy-custom-theme-style";
   let bgSearchQuery = "";
   let themeFilter = "all"; // "all" | "light" | "dark"
+  let lastClickedSettingsTab = "";
 
   const AGY_THEME_PRESETS = [
     { name: "default", label: "Default", background: "#141418", accent: "#a855f7", fg: "#f2f2f2", light: false, native: true },
@@ -1506,25 +1507,43 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   function isAppearancePaneActive(info) {
     if (!info || !info.contentPane || accountsTabActive) return false;
+    if (lastClickedSettingsTab === "appearance") return true;
     const appBtn = info.siblingBtns?.find((b) => (b.textContent || "").trim().toLowerCase() === "appearance");
     if (appBtn) {
       if (
         appBtn.getAttribute("aria-selected") === "true" ||
         appBtn.getAttribute("data-state") === "active" ||
-        appBtn.getAttribute("aria-current") === "page"
+        appBtn.getAttribute("aria-current") === "page" ||
+        appBtn.getAttribute("data-active") === "true"
       ) {
         return true;
       }
+      const cls = String(appBtn.className || "").toLowerCase();
+      if (cls.includes("active") || cls.includes("selected")) return true;
       const bg = getComputedStyle(appBtn).backgroundColor;
       if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") {
         return true;
       }
     }
-    const headings = info.contentPane.querySelectorAll("h1, h2, h3, [role='heading']");
-    for (const h of headings) {
-      if (h.closest(`#${APPEARANCE_PANEL_ID}`)) continue;
-      const txt = (h.textContent || "").trim().toLowerCase();
-      if (txt === "appearance" || txt === "theme" || txt === "dark theme" || txt === "color theme") return true;
+    // Antigravity renders settings headings in divs/spans as well as h1-h3.
+    const nodes = info.contentPane.querySelectorAll("h1, h2, h3, [role='heading'], div, span, label");
+    let checked = 0;
+    for (const el of nodes) {
+      if (++checked > 120) break;
+      if (el.closest(`#${APPEARANCE_PANEL_ID}`)) continue;
+      if (el.childElementCount > 0) continue;
+      const txt = (el.textContent || "").trim().toLowerCase();
+      if (
+        txt === "appearance" ||
+        txt === "theme" ||
+        txt === "theme mode" ||
+        txt === "dark theme" ||
+        txt === "light theme" ||
+        txt === "color theme" ||
+        txt === "custom theme"
+      ) {
+        return true;
+      }
     }
     return false;
   }
@@ -1863,6 +1882,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (legacyBgView) legacyBgView.remove();
 
     if (!info) {
+      lastClickedSettingsTab = "";
       if (existingTab) existingTab.remove();
       const ap = document.getElementById(APPEARANCE_PANEL_ID);
       if (ap) ap.remove();
@@ -1895,8 +1915,13 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (!sib.dataset.agyBoundTabReset) {
           sib.dataset.agyBoundTabReset = "1";
           sib.addEventListener("click", () => {
+            lastClickedSettingsTab = (sib.textContent || "").trim().toLowerCase();
             hideAccountsView();
-            setTimeout(() => scheduleDomScan(), 40);
+            setTimeout(() => {
+              const latest = findSettingsNavInfo() || info;
+              syncAppearancePanel(latest);
+              scheduleDomScan();
+            }, 30);
           });
         }
       }
