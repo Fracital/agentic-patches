@@ -96,17 +96,16 @@
   async function handleOnboardingBypass() {
     if (!isLoginOrOnboardingPage()) return;
     const bridge = getBridge();
-    if (!bridge) return;
-    if (latestStatus?.active && !loginRedirectAttempted) {
+    const isAppLocal = window.location.protocol === "app:";
+    const targetUrl = isAppLocal ? "app://localhost/new" : "https://claude.ai/new";
+    if (!loginRedirectAttempted) {
       loginRedirectAttempted = true;
-      try {
-        await bridge.switchAccount(latestStatus.active);
-        window.location.replace("https://claude.ai/new");
-        return;
-      } catch {}
-    }
-    if (!setupDismissed && (!latestStatus?.profiles || latestStatus.profiles.length === 0)) {
-      renderSetupModal();
+      if (bridge && latestStatus?.active) {
+        try {
+          await bridge.switchAccount(latestStatus.active);
+        } catch {}
+      }
+      window.location.replace(targetUrl);
     }
   }
 

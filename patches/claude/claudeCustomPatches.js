@@ -194,7 +194,15 @@ function reloadClaudeWindows() {
 
 function isTargetClaudeUrl(url) {
   if (!url) return false;
-  return url.startsWith("https://claude.ai") || url.startsWith("http://claude.ai") || url.startsWith("file://");
+  return (
+    url.startsWith("app://localhost") ||
+    url.startsWith("https://claude.ai") ||
+    url.startsWith("https://preview.claude.ai") ||
+    url.startsWith("https://claude.com") ||
+    url.startsWith("https://preview.claude.com") ||
+    url.startsWith("http://claude.ai") ||
+    url.startsWith("file://")
+  );
 }
 
 async function injectLiveAssets(wc) {
@@ -363,6 +371,18 @@ function registerIpcHandlers(electron, mgr) {
     } catch {}
     ipcMain.handle(channel, fn);
   }
+
+  try {
+    ipcMain.removeAllListeners("claude-pool:has-session-sync");
+  } catch {}
+  ipcMain.on("claude-pool:has-session-sync", (event) => {
+    try {
+      const active = mgr ? mgr.getActiveSession() : null;
+      event.returnValue = Boolean(active && Array.isArray(active.cookies) && active.cookies.length > 0);
+    } catch {
+      event.returnValue = false;
+    }
+  });
 }
 
 function attachMainPatches() {
@@ -405,14 +425,20 @@ function attachMainPatches() {
     const handleReady = async () => {
       if (!wc || wc.isDestroyed?.()) return;
       const url = wc.getURL() || "";
-      if (mgr && /https:\/\/claude\.ai\/(login|get-started|onboarding)(\/|\?|$)/i.test(url)) {
-        const activeSession = mgr.getActiveSession();
+      const isAppLocal = url.startsWith("app://localhost");
+      const isLoginPath = /^https:\/\/(preview\.)?claude\.(ai|com)\/(login|get-started|onboarding)(\/|\?|$)/i.test(url) ||
+        /^app:\/\/localhost\/(login|get-started|onboarding)(\/|\?|$)/i.test(url);
+      if (isLoginPath) {
+        const activeSession = mgr ? mgr.getActiveSession() : null;
         const attempts = loginRedirectGuard.get(wc) || 0;
-        if (activeSession && attempts < 2 && session?.defaultSession) {
+        if (attempts < 2) {
           loginRedirectGuard.set(wc, attempts + 1);
-          await hydrateSessionCookies(session.defaultSession, activeSession);
+          if (activeSession && session?.defaultSession) {
+            await hydrateSessionCookies(session.defaultSession, activeSession);
+          }
+          const dest = isAppLocal ? "app://localhost/new" : "https://claude.ai/new";
           try {
-            await wc.loadURL("https://claude.ai/new");
+            await wc.loadURL(dest);
             return;
           } catch {}
         }
