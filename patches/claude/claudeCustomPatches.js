@@ -434,7 +434,8 @@ function attachOnboardingNavigationGuard(wc, ses, mgr) {
   const guardNavigation = (ev, navUrl) => {
     if (!navUrl || !isOnboardingOrLoginUrl(navUrl)) return;
     const activeSession = mgr.getActiveSession();
-    if (!hasSessionCookies(activeSession)) return;
+    // Only redirect if a real sessionKey/sessionKeyV3 cookie is present, and never exceed MAX_ONBOARDING_REDIRECTS.
+    if (!hasSessionCookies(activeSession) || !hasSessionKeyCookie(activeSession.cookies)) return;
     const attempts = loginRedirectGuard.get(wc) || 0;
     if (attempts >= MAX_ONBOARDING_REDIRECTS) return;
 
@@ -457,9 +458,6 @@ function attachOnboardingNavigationGuard(wc, ses, mgr) {
 
   wc.on("will-navigate", (ev, navUrl) => {
     guardNavigation(ev, navUrl);
-  });
-  wc.on("did-navigate-in-page", (_ev, navUrl) => {
-    guardNavigation(null, navUrl);
   });
 }
 

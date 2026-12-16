@@ -691,7 +691,10 @@
         : mixHex(t.accent, t.fg, 0.5);
 
     return `
-:root, html.agy-custom-theme-active {
+:root,
+html.agy-custom-theme-active,
+html.agy-custom-theme-active body,
+html.agy-custom-theme-active body[data-agy-theme] {
   --agy-theme-bg: ${t.bg};
   --agy-theme-sidebar: ${t.sidebar};
   --agy-theme-sidebar-active: ${t.sidebarActive};
@@ -840,31 +843,6 @@ html.agy-custom-theme-active.agy-bg-active #root {
   color: ${t.fg};
 }
 
-html.agy-custom-theme-active [data-agy-role="new-chat"],
-html.agy-custom-theme-active button[aria-label*="New Conversation" i],
-html.agy-custom-theme-active button[title*="New Conversation" i] {
-  background-color: ${t.newChatBg} !important;
-  border-color: ${t.newChatBorder} !important;
-  color: ${t.newChatFg} !important;
-}
-
-html.agy-custom-theme-active [data-agy-role="ssh-pill"],
-html.agy-custom-theme-active [aria-label*="SSH:" i],
-html.agy-custom-theme-active [title*="SSH:" i] {
-  background-color: ${t.sshPillBg} !important;
-  border-color: ${t.sshPillBorder} !important;
-  color: ${t.sshPillFg} !important;
-}
-
-html.agy-custom-theme-active [data-agy-role="composer"],
-html.agy-custom-theme-active [data-testid="chat-composer"] {
-  background-color: ${t.composerBg} !important;
-  border-color: ${t.composerBorder} !important;
-  color: ${t.fg} !important;
-}
-
-html.agy-custom-theme-active input[type="search"],
-html.agy-custom-theme-active [role="searchbox"],
 html.agy-custom-theme-active #agy-appearance-panel input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
 html.agy-custom-theme-active #agy-settings-accounts-view input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
 html.agy-custom-theme-active #agy-add-account-modal input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]) {

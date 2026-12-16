@@ -835,6 +835,7 @@ html.agy-bg-active #root > div {
    --background, --color-background, --bg-primary) so the WebGL/wallpaper shader shines cleanly across the entire IDE */
 html.agy-bg-active,
 html.agy-bg-active body,
+html.agy-bg-active body[data-agy-theme],
 html.agy-bg-active [data-theme] {
   --body-background: transparent !important;
   --background: transparent !important;
@@ -847,6 +848,7 @@ html.agy-bg-active [data-theme] {
 /* Glass mode: make sidebars and cards softly translucent so the live shader glows through panels too */
 html.agy-bg-active.agy-bg-glass,
 html.agy-bg-active.agy-bg-glass body,
+html.agy-bg-active.agy-bg-glass body[data-agy-theme],
 html.agy-bg-active.agy-bg-glass [data-theme] {
   --sidebar: color-mix(in srgb, var(--agy-theme-sidebar, var(--agy-theme-bg, #14151a)) 62%, transparent) !important;
   --color-sidebar: color-mix(in srgb, var(--agy-theme-sidebar, var(--agy-theme-bg, #14151a)) 62%, transparent) !important;
