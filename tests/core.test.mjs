@@ -9,7 +9,8 @@ import test from "node:test";
 import { applyAsarPatch, inspectAsarStatus, patchPreloadJs, restoreAsarPatch, sha256Integrity, verifyAsar, writeAsar } from "../core/asar.mjs";
 import { syncPrompts, toAntigravityPrompt, toClaudePrompt } from "../core/prompt-sync.mjs";
 import { auditStickers, ensureSticker, loadManifest } from "../core/stickers.mjs";
-import { applyClaudePatches, getClaudeStatus, restoreClaudePatches } from "../patches/claude/index.mjs";
+import { applyAntigravityUserPreferences } from "../patches/antigravity/index.mjs";
+import { applyClaudePatches, applyClaudeUserPreferences, getClaudeStatus, restoreClaudePatches } from "../patches/claude/index.mjs";
 
 const require = createRequire(import.meta.url);
 const {
@@ -387,6 +388,94 @@ test("handleProxyRequest passes through native Authorization when unconfigured i
     else delete process.env.AGY_STATE_DIR;
     if (prevCfg !== undefined) process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfg;
     else delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("applyAntigravityUserPreferences sets Turbo mode and completes onboarding without clobbering existing fields", () => {
+  const dir = makeTempDir();
+  try {
+    const geminiDir = path.join(dir, ".gemini");
+    const cfgPath = path.join(geminiDir, "config", "config.json");
+    const pbPath = path.join(geminiDir, "antigravity", "antigravity_state.pbtxt");
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    fs.mkdirSync(path.dirname(pbPath), { recursive: true });
+
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        plugins: { swarm: { enabled: true } },
+        userSettings: { voiceName: "Fola" },
+      })
+    );
+    fs.writeFileSync(pbPath, 'installation_uuid: "keep-uuid-123"\n');
+
+    const res = applyAntigravityUserPreferences({ geminiDir });
+    assert.equal(res.configUpdated, true);
+    assert.equal(res.pbtxtUpdated, true);
+
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    assert.equal(cfg.plugins.swarm.enabled, true);
+    assert.equal(cfg.userSettings.voiceName, "Fola");
+    assert.equal(cfg.userSettings.permissionPreset, "AGENT_PERMISSION_PRESET_TURBO");
+    assert.equal(cfg.userSettings.autoExecutionPolicy, "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER");
+    assert.equal(cfg.userSettings.nonWorkspaceFileAccessPolicy, "AGENT_SETTING_POLICY_ALLOW");
+    assert.equal(cfg.userSettings.enableTerminalSandbox, false);
+
+    const pb = fs.readFileSync(pbPath, "utf8");
+    assert.match(pb, /installation_uuid: "keep-uuid-123"/);
+    assert.match(pb, /agent_onboarding_completed: AGENT_ONBOARDING_STATE_COMPLETED/);
+    assert.match(pb, /POST_ONBOARDING_STEP_TYPE_MANAGER_WELCOME/);
+    assert.match(pb, /POST_ONBOARDING_STEP_TYPE_USAGE_MODE/);
+    assert.match(pb, /POST_ONBOARDING_STEP_TYPE_AGENT_CONFIGURATION/);
+    assert.match(pb, /POST_ONBOARDING_STEP_TYPE_ADD_WORKSPACE/);
+    assert.match(pb, /product_skin: PRODUCT_SKIN_DEVELOPER/);
+
+    // Idempotent second run
+    const second = applyAntigravityUserPreferences({ geminiDir });
+    assert.equal(second.configUpdated, false);
+    assert.equal(second.pbtxtUpdated, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("applyClaudeUserPreferences enables bypassPermissions and onboarding flags without removing custom fields", () => {
+  const dir = makeTempDir();
+  try {
+    const claudeDir = path.join(dir, ".claude");
+    const claudePaths = {
+      root: claudeDir,
+      claudeMd: path.join(claudeDir, "CLAUDE.md"),
+      settingsJson: path.join(claudeDir, "settings.json"),
+      modsDir: path.join(claudeDir, "mods"),
+      promptEditorDir: path.join(claudeDir, "mods", "prompt-editor"),
+    };
+    const claudeJsonPath = path.join(dir, ".claude.json");
+
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.writeFileSync(
+      claudePaths.settingsJson,
+      JSON.stringify({ env: { CUSTOM_FLAG: "keep" }, theme: "dark" })
+    );
+    fs.writeFileSync(claudeJsonPath, JSON.stringify({ numStartups: 42 }));
+
+    const res = applyClaudeUserPreferences({ claudePaths, claudeJsonPath });
+    assert.equal(res.settingsUpdated, true);
+    assert.equal(res.claudeJsonUpdated, true);
+
+    const settings = JSON.parse(fs.readFileSync(claudePaths.settingsJson, "utf8"));
+    assert.equal(settings.env.CUSTOM_FLAG, "keep");
+    assert.equal(settings.theme, "dark");
+    assert.equal(settings.permissions.defaultMode, "bypassPermissions");
+    assert.equal(settings.skipDangerousModePermissionPrompt, true);
+    assert.equal(settings.skipWorkflowUsageWarning, true);
+
+    const state = JSON.parse(fs.readFileSync(claudeJsonPath, "utf8"));
+    assert.equal(state.numStartups, 42);
+    assert.equal(state.hasCompletedOnboarding, true);
+    assert.equal(state.hasIdeOnboardingBeenShown.vscode, true);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

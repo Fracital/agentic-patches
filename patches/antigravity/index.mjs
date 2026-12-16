@@ -1,9 +1,13 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyAsarPatch, inspectAsarStatus, restoreAsarPatch } from "../../core/asar.mjs";
-import { discoverAntigravityInstallations, getAntigravityPatchDir } from "../../core/platform.mjs";
+import { discoverAntigravityInstallations, discoverAntigravityUserPaths, getAntigravityPatchDir } from "../../core/platform.mjs";
 import { patchLanguageServer } from "./patch_ls_cross_project.mjs";
+
+const require = createRequire(import.meta.url);
+const { applyAntigravityPreferencesToDir } = require("./accountProxy.js");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const SRC_DIR = __dirname;
@@ -46,10 +50,17 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
   return { patchDir, updated };
 }
 
+/** Configure Antigravity Turbo permissions and mark onboarding completed in user state files. */
+export function applyAntigravityUserPreferences(opts = {}) {
+  const geminiDir = opts.geminiDir || discoverAntigravityUserPaths().geminiDir;
+  return applyAntigravityPreferencesToDir(geminiDir);
+}
+
 /** Apply Antigravity runtime files + app.asar hooks + cross-project LS patch. */
 export function applyAntigravityPatches(opts = {}) {
   const patchDir = opts.patchDir || getAntigravityPatchDir();
   const runtime = syncRuntimePatchDir(patchDir);
+  const preferences = opts.skipPrefs ? null : applyAntigravityUserPreferences(opts);
 
   const installs = opts.asarPath
     ? [
@@ -81,6 +92,7 @@ export function applyAntigravityPatches(opts = {}) {
 
   return {
     runtime,
+    preferences,
     installs: installs.length,
     asarResults,
     lsResults,

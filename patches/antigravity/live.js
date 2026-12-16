@@ -1225,6 +1225,19 @@
     }
   }
 
+  function maybeOpenWelcomeSetupModal() {
+    if (setupDismissed) return;
+    if (latestConfig?.accountMode !== "unconfigured") return;
+    const authedCount = (latestStatus?.profiles || []).filter((p) => p.hasCredentials).length;
+    if (authedCount > 0) return;
+    const existingBackdrop = document.getElementById(SETUP_BACKDROP_ID);
+    if (existingBackdrop && !existingBackdrop.hidden) return;
+    const pageText = (document.body?.innerText || document.body?.textContent || "").toLowerCase();
+    if (pageText.includes("welcome to antigravity") || pageText.includes("sign in with google")) {
+      openSetupModal(true);
+    }
+  }
+
   function runDomPass() {
     removeLegacyPanels();
     syncThemeClass();
@@ -1238,6 +1251,7 @@
     }
     ensureSettingsAccountsTab();
     attachChatBarCombinedNote();
+    maybeOpenWelcomeSetupModal();
   }
 
   function scheduleDomScan() {

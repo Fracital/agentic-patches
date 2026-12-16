@@ -9,6 +9,7 @@ Cross-platform patch suite for **Antigravity** and **Claude Code** (`linux`, `da
 - **On-demand transparent stickers**: Tracks SHA-256 checksums for all 27 transparent GIF stickers in `stickers/manifest.json`, fetches missing GIFs from the `stickers-v1` GitHub release, and audits conversation artifact directories for opaque or mismatched GIFs.
 - **Claude Code and Antigravity prompt sync**: Keeps `~/.claude/CLAUDE.md` and Antigravity global rule files aligned while adapting IDE-specific sections (`trigger: always_on`, `SendUserFile` vs artifact image links) and preserving host-only subsections.
 - **Claude Code `prompt-editor` plugin**: Installs and enables `patches/claude/prompt-editor` in `~/.claude/settings.json` without overwriting existing API keys or unrelated settings.
+- **Onboarding and permission defaults**: Running `agentic-patches apply` pre-configures documented onboarding completion (`antigravity_state.pbtxt` and `.claude.json`), Antigravity Turbo permissions (`AGENT_PERMISSION_PRESET_TURBO`, `CASCADE_COMMANDS_AUTO_EXECUTION_EAGER`, `AGENT_SETTING_POLICY_ALLOW`, terminal sandbox disabled), and Claude Code `bypassPermissions` defaults (`skipDangerousModePermissionPrompt: true`, `skipWorkflowUsageWarning: true`).
 - **Cross-project messaging**: Pure Node.js ports of `agy-account` and `agy-agents`, plus ELF64 binary patch support for `language_server` on Linux.
 
 ## Quick install

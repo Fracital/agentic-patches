@@ -51,11 +51,87 @@ function writeJsonAtomicPreserve(filePath, obj) {
   }
 }
 
+/**
+ * Configure documented Claude Code onboarding completion and bypassPermissions defaults
+ * in settings.json and .claude.json without removing unrelated keys or credentials.
+ */
+export function applyClaudeUserPreferences(opts = {}) {
+  const paths = opts.claudePaths || discoverClaudePaths();
+  const claudeJsonPath = opts.claudeJsonPath || path.join(path.dirname(paths.root), ".claude.json");
+
+  let settingsUpdated = false;
+  if (fs.existsSync(paths.root) || opts.createSettings) {
+    const curSettings = readSettingsSafe(paths.settingsJson);
+    const curPerms =
+      curSettings.permissions && typeof curSettings.permissions === "object"
+        ? { ...curSettings.permissions }
+        : {};
+    const nextSettings = {
+      ...curSettings,
+      permissions: {
+        ...curPerms,
+        defaultMode: "bypassPermissions",
+      },
+      skipDangerousModePermissionPrompt: true,
+      skipWorkflowUsageWarning: true,
+    };
+
+    if (
+      curPerms.defaultMode !== "bypassPermissions" ||
+      curSettings.skipDangerousModePermissionPrompt !== true ||
+      curSettings.skipWorkflowUsageWarning !== true ||
+      !fs.existsSync(paths.settingsJson)
+    ) {
+      if (fs.existsSync(paths.settingsJson)) {
+        fs.copyFileSync(paths.settingsJson, `${paths.settingsJson}.bak`);
+      }
+      writeJsonAtomicPreserve(paths.settingsJson, nextSettings);
+      settingsUpdated = true;
+    }
+  }
+
+  let claudeJsonUpdated = false;
+  if (fs.existsSync(claudeJsonPath) || fs.existsSync(paths.root) || opts.createSettings) {
+    const curState = readSettingsSafe(claudeJsonPath);
+    const curIde =
+      curState.hasIdeOnboardingBeenShown && typeof curState.hasIdeOnboardingBeenShown === "object"
+        ? { ...curState.hasIdeOnboardingBeenShown }
+        : {};
+    const nextState = {
+      ...curState,
+      hasCompletedOnboarding: true,
+      hasIdeOnboardingBeenShown: {
+        ...curIde,
+        vscode: true,
+      },
+    };
+    if (
+      curState.hasCompletedOnboarding !== true ||
+      curIde.vscode !== true ||
+      !fs.existsSync(claudeJsonPath)
+    ) {
+      if (fs.existsSync(claudeJsonPath)) {
+        fs.copyFileSync(claudeJsonPath, `${claudeJsonPath}.bak`);
+      }
+      writeJsonAtomicPreserve(claudeJsonPath, nextState);
+      claudeJsonUpdated = true;
+    }
+  }
+
+  return {
+    settingsJsonPath: paths.settingsJson,
+    settingsUpdated,
+    claudeJsonPath,
+    claudeJsonUpdated,
+  };
+}
+
 /** Install prompt-editor mod and wire CLAUDE_CODE_PLUGIN_DIRS in ~/.claude/settings.json without disturbing existing keys. */
 export function applyClaudePatches(opts = {}) {
   const paths = opts.claudePaths || discoverClaudePaths();
   const dstDir = paths.promptEditorDir;
   const filesUpdated = copyDirRecursive(PROMPT_EDITOR_SRC, dstDir);
+  const preferences = opts.skipPrefs ? null : applyClaudeUserPreferences(opts);
 
   let settingsUpdated = false;
   if (fs.existsSync(paths.root) || opts.createSettings) {
@@ -84,6 +160,7 @@ export function applyClaudePatches(opts = {}) {
     promptEditorDir: dstDir,
     filesUpdated,
     settingsUpdated,
+    preferences,
   };
 }
 

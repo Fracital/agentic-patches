@@ -723,6 +723,22 @@ class AccountProxyManager {
     const bundle = JSON.parse(rawJson);
     const extracted = extractRemoteCredentialBundle(bundle, getProfilesSnapshotDir());
 
+    if (extracted.syncedProfiles.length > 0) {
+      const targetProfile =
+        this.activeProfileOverride && extracted.syncedProfiles.includes(this.activeProfileOverride)
+          ? this.activeProfileOverride
+          : extracted.syncedProfiles.includes("default")
+            ? "default"
+            : extracted.syncedProfiles[0];
+      this.activeProfileOverride = targetProfile;
+      this.saveProxyState();
+      await this.syncActiveProfileToDisk(targetProfile).catch(() => {});
+    }
+
+    try {
+      applyAntigravityPreferencesToDir(path.join(getHome(), ".gemini"));
+    } catch {}
+
     if (remoteCfg.syncClaude !== false && typeof bundle.claudeMd === "string" && bundle.claudeMd.length > 0) {
       const claudeDest = path.join(getHome(), ".claude", "CLAUDE.md");
       writeFileAtomic(claudeDest, Buffer.from(bundle.claudeMd, "base64"), 0o644);
@@ -1845,6 +1861,100 @@ function buildCombinedQuotaResponse(endpointKind, summary) {
   return null;
 }
 
+const POST_ONBOARDING_STEPS = [
+  "POST_ONBOARDING_STEP_TYPE_MANAGER_WELCOME",
+  "POST_ONBOARDING_STEP_TYPE_USAGE_MODE",
+  "POST_ONBOARDING_STEP_TYPE_AGENT_CONFIGURATION",
+  "POST_ONBOARDING_STEP_TYPE_ADD_WORKSPACE",
+];
+
+/**
+ * Configure documented Antigravity user preferences in config.json (Turbo preset)
+ * and antigravity_state.pbtxt (onboarding completion) without overwriting unrelated keys.
+ */
+function applyAntigravityPreferencesToDir(geminiDir) {
+  const cfgPath = path.join(geminiDir, "config", "config.json");
+  const curCfg = readJsonSafe(cfgPath, {}) || {};
+  const curUser = curCfg.userSettings && typeof curCfg.userSettings === "object" ? curCfg.userSettings : {};
+  const nextUser = {
+    ...curUser,
+    permissionPreset: "AGENT_PERMISSION_PRESET_TURBO",
+    autoExecutionPolicy: "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER",
+    nonWorkspaceFileAccessPolicy: "AGENT_SETTING_POLICY_ALLOW",
+    enableTerminalSandbox: false,
+  };
+  const cfgChanged =
+    curUser.permissionPreset !== nextUser.permissionPreset ||
+    curUser.autoExecutionPolicy !== nextUser.autoExecutionPolicy ||
+    curUser.nonWorkspaceFileAccessPolicy !== nextUser.nonWorkspaceFileAccessPolicy ||
+    curUser.enableTerminalSandbox !== nextUser.enableTerminalSandbox;
+
+  if (cfgChanged || !fs.existsSync(cfgPath)) {
+    if (fs.existsSync(cfgPath)) {
+      try {
+        fs.copyFileSync(cfgPath, `${cfgPath}.bak`);
+      } catch {}
+    }
+    writeJsonAtomic(cfgPath, { ...curCfg, userSettings: nextUser }, 0o600);
+  }
+
+  const pbPath = path.join(geminiDir, "antigravity", "antigravity_state.pbtxt");
+  let pb = "";
+  try {
+    pb = fs.readFileSync(pbPath, "utf8");
+  } catch {}
+  let nextPb = pb;
+
+  const postMatch = /(^|\n)post_onboarding:\s*\{([\s\S]*?)\n\}/.exec(nextPb);
+  if (!postMatch) {
+    const block = [
+      "post_onboarding: {",
+      ...POST_ONBOARDING_STEPS.map((s) => `  completed_steps: ${s}`),
+      "}",
+    ].join("\n");
+    nextPb = (nextPb && !nextPb.endsWith("\n") ? `${nextPb}\n` : nextPb) + `${block}\n`;
+  } else {
+    let body = postMatch[2];
+    let innerChanged = false;
+    for (const step of POST_ONBOARDING_STEPS) {
+      if (!body.includes(step)) {
+        body += `\n  completed_steps: ${step}`;
+        innerChanged = true;
+      }
+    }
+    if (innerChanged) {
+      nextPb = nextPb.replace(postMatch[0], `${postMatch[1]}post_onboarding: {${body}\n}`);
+    }
+  }
+
+  if (/^agent_onboarding_completed:\s*.+$/m.test(nextPb)) {
+    nextPb = nextPb.replace(
+      /^agent_onboarding_completed:\s*.+$/m,
+      "agent_onboarding_completed: AGENT_ONBOARDING_STATE_COMPLETED"
+    );
+  } else {
+    nextPb = (nextPb && !nextPb.endsWith("\n") ? `${nextPb}\n` : nextPb) + "agent_onboarding_completed: AGENT_ONBOARDING_STATE_COMPLETED\n";
+  }
+
+  if (!/^product_skin:\s*.+$/m.test(nextPb)) {
+    nextPb = (nextPb && !nextPb.endsWith("\n") ? `${nextPb}\n` : nextPb) + "product_skin: PRODUCT_SKIN_DEVELOPER\n";
+  } else if (/^product_skin:\s*PRODUCT_SKIN_UNSPECIFIED$/m.test(nextPb)) {
+    nextPb = nextPb.replace(/^product_skin:\s*PRODUCT_SKIN_UNSPECIFIED$/m, "product_skin: PRODUCT_SKIN_DEVELOPER");
+  }
+
+  const pbChanged = nextPb !== pb || !fs.existsSync(pbPath);
+  if (pbChanged) {
+    if (fs.existsSync(pbPath)) {
+      try {
+        fs.copyFileSync(pbPath, `${pbPath}.bak`);
+      } catch {}
+    }
+    writeFileAtomic(pbPath, nextPb, 0o600);
+  }
+
+  return { configPath: cfgPath, configUpdated: cfgChanged, pbtxtPath: pbPath, pbtxtUpdated: pbChanged };
+}
+
 function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapshotDir()) {
   if (!bundle || typeof bundle !== "object" || !bundle.profiles || typeof bundle.profiles !== "object") {
     throw new Error("Invalid remote credential bundle");
@@ -1880,4 +1990,5 @@ module.exports = {
   parseCooldownMs,
   buildCombinedQuotaResponse,
   extractRemoteCredentialBundle,
+  applyAntigravityPreferencesToDir,
 };
