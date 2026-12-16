@@ -143,21 +143,23 @@
         }
       }
 
-      // Only redirect when a real pooled account exists, guarded to max 2 redirects so we never bootloop.
-      if (latestStatus?.active) {
-        const guardKey = "claudePoolRedirectCount:" + latestStatus.active;
-        let attempts = 0;
+      // Only redirect once per 60s when a real pooled account with valid session cookies exists (never bootloop).
+      const activeProf = Array.isArray(latestStatus?.profiles)
+        ? latestStatus.profiles.find((p) => p && p.name === latestStatus.active)
+        : null;
+      if (latestStatus?.active && activeProf?.hasSession) {
+        const guardKey = "claudePoolLastRedirectAt:" + latestStatus.active;
+        let lastTs = 0;
         try {
-          attempts = Number(sessionStorage.getItem(guardKey) || "0") || 0;
+          lastTs = Number(localStorage.getItem(guardKey) || "0") || 0;
         } catch {}
-        if (attempts < 2 && !loginRedirectAttempted) {
+        if (Date.now() - lastTs > 60000 && !loginRedirectAttempted) {
           loginRedirectAttempted = true;
           try {
-            sessionStorage.setItem(guardKey, String(attempts + 1));
+            localStorage.setItem(guardKey, String(Date.now()));
           } catch {}
           document.documentElement.classList.add("claude-pool-redirecting");
           try {
-            await bridge.switchAccount(latestStatus.active);
             const isAppLocal = window.location.protocol === "app:";
             window.location.replace(isAppLocal ? "app://localhost/new" : "https://claude.ai/new");
             return;
