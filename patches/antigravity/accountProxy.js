@@ -81,6 +81,7 @@ const ALLOWED_CRED_RELPATHS = [
   "google_accounts.json",
   "antigravity/oauth_creds.json",
   "aistudio_key.json",
+  "claude_credentials.json",
 ];
 
 function getStateDir() {
@@ -283,6 +284,30 @@ function inspectTokenMeta(dirPath) {
           mtimeMs = Math.max(mtimeMs, st.mtimeMs);
           authMethod = "aistudio";
           email = (typeof obj.label === "string" && obj.label.trim()) || "Google AI Studio";
+        }
+      }
+    } catch {}
+  }
+
+  if (!hasCreds && fs.existsSync(path.join(dirPath, "claude_credentials.json"))) {
+    const clPath = path.join(dirPath, "claude_credentials.json");
+    try {
+      const st = fs.statSync(clPath);
+      if (st.isFile()) {
+        const obj = readJsonSafe(clPath);
+        const tok =
+          obj?.claudeAiOauth?.accessToken ||
+          obj?.oauthToken ||
+          obj?.accessToken ||
+          "";
+        if (typeof tok === "string" && tok.trim()) {
+          hasCreds = true;
+          mtimeMs = Math.max(mtimeMs, st.mtimeMs);
+          authMethod = "claude";
+          email =
+            (typeof obj.email === "string" && obj.email.trim()) ||
+            (typeof obj.label === "string" && obj.label.trim()) ||
+            "Claude Desktop";
         }
       }
     } catch {}
@@ -545,8 +570,13 @@ class AccountProxyManager {
     const disc = discoverProfiles();
     const activeName = this.getActiveProfileName(disc);
     const now = Date.now();
+    const claudeSnap = getClaudeDesktopQuotaSnapshot();
+    const claudeResetMs = claudeSnap?.resetTime ? Date.parse(claudeSnap.resetTime) : 0;
     const profiles = disc.profiles.map((p) => {
-      const cdUntil = this.getCooldownUntil(p.name);
+      let cdUntil = this.getCooldownUntil(p.name);
+      if (p.authMethod === "claude" && cdUntil <= now && claudeSnap && claudeSnap.readyCount === 0 && claudeResetMs > now) {
+        cdUntil = claudeResetMs;
+      }
       const inPool = !this.disabledProfiles.has(p.name);
       return {
         name: p.name,
@@ -706,16 +736,17 @@ class AccountProxyManager {
       Buffer.from(JSON.stringify(payload, null, 2) + "\n", "utf8"),
       0o600
     );
-    if (this.excludedProfiles.has(pName)) {
-      this.excludedProfiles.delete(pName);
-      this.saveState();
+    if (this.disabledProfiles.has(pName)) {
+      this.disabledProfiles.delete(pName);
+      this.saveProxyState();
     }
-    this.emitStatus();
+    this.quotaCache = null;
+    this.emitStateChange();
     return { profile: pName, status: this.getStatus() };
   }
 
   getAiStudioKeyForProfile(profileName) {
-    const p = this.getDiscovery().profiles.find((x) => x.name === profileName);
+    const p = discoverProfiles().profiles.find((x) => x.name === profileName);
     const dirs = [p?.snapshotDir, p?.profileDir, p?.tokenSourceDir].filter(Boolean);
     for (const d of dirs) {
       const obj = readJsonSafe(path.join(d, "aistudio_key.json"));
@@ -729,6 +760,142 @@ class AccountProxyManager {
       }
     }
     return null;
+  }
+
+  async saveClaudeDesktopProfile(name, opts = {}) {
+    const pName = normalizeProfileName(name || "claude-desktop");
+    const home = getHome();
+    let oauthToken = typeof opts?.oauthToken === "string" ? opts.oauthToken.trim() : "";
+    let email = typeof opts?.email === "string" ? opts.email.trim() : "";
+    let claudeAiOauth = null;
+
+    const credsPath = path.join(home, ".claude", ".credentials.json");
+    if (!oauthToken && fs.existsSync(credsPath)) {
+      const parsed = readJsonSafe(credsPath);
+      if (parsed && typeof parsed === "object") {
+        if (parsed.claudeAiOauth && typeof parsed.claudeAiOauth === "object") {
+          claudeAiOauth = parsed.claudeAiOauth;
+        }
+        const tok = parsed?.claudeAiOauth?.accessToken || parsed?.oauthToken || parsed?.accessToken || "";
+        if (typeof tok === "string" && tok.trim()) {
+          oauthToken = tok.trim();
+        }
+        if (!email && typeof parsed.email === "string" && parsed.email.trim()) {
+          email = parsed.email.trim();
+        }
+      }
+    }
+
+    const claudeStateDir = getClaudeAccountStateDir();
+    if (!oauthToken || !email) {
+      const st = readJsonSafe(path.join(claudeStateDir, "state.json"));
+      const activeClaude = typeof st?.active === "string" ? st.active : "";
+      const profDir = path.join(claudeStateDir, "profiles");
+      const candidateNames = activeClaude ? [activeClaude] : [];
+      try {
+        if (fs.existsSync(profDir)) {
+          for (const ent of fs.readdirSync(profDir, { withFileTypes: true })) {
+            if (ent.isDirectory() && !candidateNames.includes(ent.name)) {
+              candidateNames.push(ent.name);
+            }
+          }
+        }
+      } catch {}
+      for (const cn of candidateNames) {
+        const sess = readJsonSafe(path.join(profDir, cn, "session.json"));
+        if (!sess || typeof sess !== "object") continue;
+        if (!email && typeof sess.email === "string" && sess.email.trim()) {
+          email = sess.email.trim();
+        }
+        if (!oauthToken) {
+          const tok = sess?.claudeAiOauth?.accessToken || sess?.oauthToken || sess?.sessionKey || "";
+          if (typeof tok === "string" && tok.trim()) {
+            oauthToken = tok.trim();
+            if (sess.claudeAiOauth && typeof sess.claudeAiOauth === "object") {
+              claudeAiOauth = sess.claudeAiOauth;
+            }
+          }
+        }
+        if (oauthToken && email) break;
+      }
+    }
+
+    if (!oauthToken) {
+      const envTok = (process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_API_KEY || "").trim();
+      if (envTok) oauthToken = envTok;
+    }
+
+    if (!oauthToken) {
+      throw new Error(
+        "No Claude Desktop credentials found in ~/.claude/.credentials.json or ~/.local/state/claude-account."
+      );
+    }
+
+    const snapDir = path.join(getProfilesSnapshotDir(), pName);
+    const payload = {
+      type: "claude",
+      oauthToken,
+      ...(claudeAiOauth ? { claudeAiOauth } : {}),
+      email: email || `Claude Desktop (${pName})`,
+      label: email ? `Claude Desktop (${email})` : `Claude Desktop (${pName})`,
+      savedAt: new Date().toISOString(),
+    };
+    writeFileAtomic(
+      path.join(snapDir, "claude_credentials.json"),
+      Buffer.from(JSON.stringify(payload, null, 2) + "\n", "utf8"),
+      0o600
+    );
+    if (this.disabledProfiles.has(pName)) {
+      this.disabledProfiles.delete(pName);
+      this.saveProxyState();
+    }
+    this.quotaCache = null;
+    this.emitStateChange();
+    return { profile: pName, status: this.getStatus() };
+  }
+
+  exportCredentialBundle() {
+    return buildLocalCredentialBundle();
+  }
+
+  applyRemoteCredentialBundle(bundle, opts = {}) {
+    const syncClaude = opts.syncClaude !== false;
+    const extracted = extractRemoteCredentialBundle(bundle, getProfilesSnapshotDir(), {
+      syncClaude,
+      homeDir: getHome(),
+    });
+
+    if (extracted.syncedProfiles.length > 0) {
+      for (const name of extracted.syncedProfiles) {
+        this.disabledProfiles.delete(name);
+      }
+      const disc = discoverProfiles();
+      const oauthSynced = extracted.syncedProfiles.filter((n) => {
+        const entry = disc.profiles.find((p) => p.name === n);
+        return entry && entry.authMethod !== "aistudio" && entry.authMethod !== "claude";
+      });
+      const activePool = oauthSynced.length > 0 ? oauthSynced : extracted.syncedProfiles;
+      const targetProfile =
+        this.activeProfileOverride && activePool.includes(this.activeProfileOverride)
+          ? this.activeProfileOverride
+          : activePool.includes("default")
+            ? "default"
+            : activePool[0];
+      this.activeProfileOverride = targetProfile;
+      this.saveProxyState();
+      if (oauthSynced.includes(targetProfile)) {
+        void this.syncActiveProfileToDisk(targetProfile).catch(() => {});
+      }
+    }
+
+    if (syncClaude && typeof bundle?.claudeMd === "string" && bundle.claudeMd.length > 0) {
+      const claudeDest = path.join(getHome(), ".claude", "CLAUDE.md");
+      writeFileAtomic(claudeDest, Buffer.from(bundle.claudeMd, "base64"), 0o644);
+    }
+
+    this.quotaCache = null;
+    this.emitStateChange();
+    return extracted;
   }
 
   async saveLocalProfile(profileNameRaw) {
@@ -853,22 +1020,9 @@ class AccountProxyManager {
     }
 
     const bundle = JSON.parse(rawJson);
-    const extracted = extractRemoteCredentialBundle(bundle, getProfilesSnapshotDir());
-
-    if (extracted.syncedProfiles.length > 0) {
-      for (const name of extracted.syncedProfiles) {
-        this.disabledProfiles.delete(name);
-      }
-      const targetProfile =
-        this.activeProfileOverride && extracted.syncedProfiles.includes(this.activeProfileOverride)
-          ? this.activeProfileOverride
-          : extracted.syncedProfiles.includes("default")
-            ? "default"
-            : extracted.syncedProfiles[0];
-      this.activeProfileOverride = targetProfile;
-      this.saveProxyState();
-      await this.syncActiveProfileToDisk(targetProfile).catch(() => {});
-    }
+    const extracted = this.applyRemoteCredentialBundle(bundle, {
+      syncClaude: remoteCfg.syncClaude !== false,
+    });
 
     try {
       const disc = discoverProfiles();
@@ -877,11 +1031,6 @@ class AccountProxyManager {
         activeEmail: targetEntry?.email || null,
       });
     } catch {}
-
-    if (remoteCfg.syncClaude !== false && typeof bundle.claudeMd === "string" && bundle.claudeMd.length > 0) {
-      const claudeDest = path.join(getHome(), ".claude", "CLAUDE.md");
-      writeFileAtomic(claudeDest, Buffer.from(bundle.claudeMd, "base64"), 0o644);
-    }
 
     const nowIso = new Date().toISOString();
     this.saveAgenticConfig({
@@ -1564,6 +1713,12 @@ class AccountProxyManager {
         break;
       }
 
+      const discEntry = discoverProfiles().profiles.find((x) => x.name === profileName);
+      if (discEntry?.authMethod === "claude") {
+        if (hasMoreCandidates) continue;
+        break;
+      }
+
       let accessToken;
       try {
         ({ accessToken } = await this.getFreshAccessToken(profileName, false));
@@ -1814,6 +1969,51 @@ class AccountProxyManager {
           };
           if (!p.hasCredentials) {
             base.error = "No credentials";
+            return base;
+          }
+
+          if (p.authMethod === "aistudio") {
+            base.groups = [
+              {
+                displayName: "Gemini (AI Studio)",
+                description: "Google AI Studio API key",
+                buckets: [
+                  {
+                    bucketId: "aistudio",
+                    displayName: "AI Studio",
+                    window: "api",
+                    resetTime: base.cooldownUntil,
+                    description: base.inCooldown ? "Cooling down" : "Ready",
+                    disabled: false,
+                    remainingFraction: base.inCooldown ? 0 : 1,
+                  },
+                ],
+              },
+            ];
+            return base;
+          }
+
+          if (p.authMethod === "claude") {
+            const snap = getClaudeDesktopQuotaSnapshot();
+            const claudeReset = base.cooldownUntil || snap?.resetTime || null;
+            const frac = base.inCooldown ? 0 : typeof snap?.frac === "number" ? snap.frac : 1;
+            base.groups = [
+              {
+                displayName: "Claude Desktop",
+                description: "Claude Desktop OAuth",
+                buckets: [
+                  {
+                    bucketId: "claude-desktop",
+                    displayName: "Claude",
+                    window: "session",
+                    resetTime: claudeReset,
+                    description: base.inCooldown ? "Cooling down" : "Ready",
+                    disabled: false,
+                    remainingFraction: frac,
+                  },
+                ],
+              },
+            ];
             return base;
           }
 
@@ -2153,6 +2353,25 @@ function getClaudeDesktopBackendConfig() {
       }
     } catch {}
   }
+  if (!oauthToken) {
+    try {
+      const snapRoot = getProfilesSnapshotDir();
+      if (fs.existsSync(snapRoot)) {
+        for (const ent of fs.readdirSync(snapRoot, { withFileTypes: true })) {
+          if (!ent.isDirectory()) continue;
+          const clPath = path.join(snapRoot, ent.name, "claude_credentials.json");
+          if (!fs.existsSync(clPath)) continue;
+          const parsed = readJsonSafe(clPath);
+          const tok = parsed?.claudeAiOauth?.accessToken || parsed?.oauthToken || parsed?.accessToken || "";
+          if (typeof tok === "string" && tok.trim()) {
+            oauthToken = tok.trim();
+            isOAuth = true;
+            break;
+          }
+        }
+      }
+    } catch {}
+  }
   return {
     enabled: cd.enabled !== false && Boolean(oauthToken),
     oauthToken,
@@ -2160,13 +2379,20 @@ function getClaudeDesktopBackendConfig() {
   };
 }
 
+function getClaudeAccountStateDir() {
+  if (process.env.CLAUDE_ACCOUNT_STATE_DIR) {
+    return path.resolve(process.env.CLAUDE_ACCOUNT_STATE_DIR);
+  }
+  const home = getHome();
+  if (process.platform === "win32") {
+    return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "claude-account");
+  }
+  return path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "claude-account");
+}
+
 function getClaudeDesktopQuotaSnapshot() {
   try {
-    const statePath = path.join(
-      process.env.XDG_STATE_HOME || path.join(getHome(), ".local", "state"),
-      "claude-account",
-      "state.json"
-    );
+    const statePath = path.join(getClaudeAccountStateDir(), "state.json");
     if (!fs.existsSync(statePath)) return null;
     const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
     const cooldowns = state?.cooldowns && typeof state.cooldowns === "object" ? state.cooldowns : {};
@@ -3030,13 +3256,92 @@ function applyAntigravityPreferencesToDir(geminiDir, opts = {}) {
   };
 }
 
-function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapshotDir()) {
+function buildLocalCredentialBundle() {
+  const home = getHome();
+  const profiles = {};
+  const collectDir = (name, dirPath) => {
+    if (!PROFILE_NAME_RE.test(name) || !fs.existsSync(dirPath)) return;
+    const bag = {};
+    for (const rel of ALLOWED_CRED_RELPATHS) {
+      const full = path.join(dirPath, ...rel.split("/"));
+      try {
+        if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+          bag[rel] = fs.readFileSync(full).toString("base64");
+        }
+      } catch {}
+    }
+    if (Object.keys(bag).length > 0) {
+      profiles[name] = { ...(profiles[name] || {}), ...bag };
+    }
+  };
+
+  collectDir("default", path.join(home, ".gemini"));
+  try {
+    for (const ent of fs.readdirSync(home, { withFileTypes: true })) {
+      if (!ent.name.startsWith(".gemini-")) continue;
+      const full = path.join(home, ent.name);
+      try {
+        if (!fs.statSync(full).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      const pName = ent.name === ".gemini-default" ? "default" : ent.name.slice(".gemini-".length);
+      collectDir(pName, full);
+    }
+  } catch {}
+
+  const snapRoot = getProfilesSnapshotDir();
+  try {
+    if (fs.existsSync(snapRoot)) {
+      for (const ent of fs.readdirSync(snapRoot, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        collectDir(ent.name, path.join(snapRoot, ent.name));
+      }
+    }
+  } catch {}
+
+  const readB64 = (filePath) => {
+    try {
+      if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+        return fs.readFileSync(filePath).toString("base64");
+      }
+    } catch {}
+    return null;
+  };
+
+  const claudeMd = readB64(path.join(home, ".claude", "CLAUDE.md"));
+  const claudeCredentials = readB64(path.join(home, ".claude", ".credentials.json"));
+  const claudeStateDir = getClaudeAccountStateDir();
+  const claudeState = readB64(path.join(claudeStateDir, "state.json"));
+  const claudeProfiles = {};
+  try {
+    const cProfDir = path.join(claudeStateDir, "profiles");
+    if (fs.existsSync(cProfDir)) {
+      for (const ent of fs.readdirSync(cProfDir, { withFileTypes: true })) {
+        if (!ent.isDirectory() || !PROFILE_NAME_RE.test(ent.name)) continue;
+        const b64 = readB64(path.join(cProfDir, ent.name, "session.json"));
+        if (b64) claudeProfiles[ent.name] = b64;
+      }
+    }
+  } catch {}
+
+  return {
+    profiles,
+    claudeMd,
+    claudeCredentials,
+    claudeState,
+    claudeProfiles,
+  };
+}
+
+function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapshotDir(), opts = {}) {
   if (!bundle || typeof bundle !== "object" || !bundle.profiles || typeof bundle.profiles !== "object") {
     throw new Error("Invalid remote credential bundle");
   }
   const allowedSet = new Set(ALLOWED_CRED_RELPATHS);
   const syncedProfiles = [];
   let filesWritten = 0;
+  let hasClaudeProfile = false;
 
   for (const [rawName, filesMap] of Object.entries(bundle.profiles)) {
     if (!PROFILE_NAME_RE.test(rawName) || rawName === "." || rawName === "..") continue;
@@ -3049,8 +3354,63 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
       writeFileAtomic(dest, Buffer.from(b64, "base64"), 0o600);
       filesWritten += 1;
       profileHadFile = true;
+      if (relPath === "claude_credentials.json") hasClaudeProfile = true;
     }
     if (profileHadFile) syncedProfiles.push(rawName);
+  }
+
+  const syncClaude = opts.syncClaude !== false;
+  if (syncClaude && typeof bundle.claudeCredentials === "string" && bundle.claudeCredentials.length > 0) {
+    try {
+      const rawBuf = Buffer.from(bundle.claudeCredentials, "base64");
+      if (opts.homeDir) {
+        writeFileAtomic(path.join(opts.homeDir, ".claude", ".credentials.json"), rawBuf, 0o600);
+      }
+      if (!hasClaudeProfile) {
+        const parsed = JSON.parse(rawBuf.toString("utf8"));
+        const tok = parsed?.claudeAiOauth?.accessToken || parsed?.oauthToken || parsed?.accessToken || "";
+        if (typeof tok === "string" && tok.trim()) {
+          const snapPayload = {
+            type: "claude",
+            oauthToken: tok.trim(),
+            ...(parsed?.claudeAiOauth ? { claudeAiOauth: parsed.claudeAiOauth } : {}),
+            email: (typeof parsed?.email === "string" && parsed.email.trim()) || "Claude Desktop",
+            label: "Claude Desktop",
+            savedAt: new Date().toISOString(),
+          };
+          writeFileAtomic(
+            path.join(profilesRoot, "claude-desktop", "claude_credentials.json"),
+            Buffer.from(JSON.stringify(snapPayload, null, 2) + "\n", "utf8"),
+            0o600
+          );
+          filesWritten += 1;
+          if (!syncedProfiles.includes("claude-desktop")) {
+            syncedProfiles.push("claude-desktop");
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if (syncClaude && opts.homeDir) {
+    const claudeStateDir = getClaudeAccountStateDir();
+    if (typeof bundle.claudeState === "string" && bundle.claudeState.length > 0) {
+      try {
+        writeFileAtomic(path.join(claudeStateDir, "state.json"), Buffer.from(bundle.claudeState, "base64"), 0o600);
+      } catch {}
+    }
+    if (bundle.claudeProfiles && typeof bundle.claudeProfiles === "object") {
+      for (const [pName, b64] of Object.entries(bundle.claudeProfiles)) {
+        if (!PROFILE_NAME_RE.test(pName) || typeof b64 !== "string" || !b64) continue;
+        try {
+          writeFileAtomic(
+            path.join(claudeStateDir, "profiles", pName, "session.json"),
+            Buffer.from(b64, "base64"),
+            0o600
+          );
+        } catch {}
+      }
+    }
   }
 
   return { syncedProfiles, filesWritten };
@@ -3059,7 +3419,7 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
 const REMOTE_SYNC_PY_SCRIPT = [
   "import base64, json, os, glob",
   "home = os.path.expanduser('~')",
-  "allowed = ['jetski-standalone-oauth-token', 'oauth_creds.json', 'google_accounts.json', 'antigravity/oauth_creds.json', 'aistudio_key.json']",
+  "allowed = ['jetski-standalone-oauth-token', 'oauth_creds.json', 'google_accounts.json', 'antigravity/oauth_creds.json', 'aistudio_key.json', 'claude_credentials.json']",
   "profiles = {}",
   "def collect_dir(name, d):",
   "  bag = {}",
@@ -3078,11 +3438,20 @@ const REMOTE_SYNC_PY_SCRIPT = [
   "snap = os.path.join(home, '.local', 'state', 'agy-account', 'profiles')",
   "for d in sorted(glob.glob(os.path.join(snap, '*'))):",
   "  if os.path.isdir(d): collect_dir(os.path.basename(d), d)",
-  "claude_b64 = None",
-  "cp = os.path.join(home, '.claude', 'CLAUDE.md')",
-  "if os.path.isfile(cp):",
-  "  with open(cp, 'rb') as f: claude_b64 = base64.b64encode(f.read()).decode('ascii')",
-  "print(json.dumps({'profiles': profiles, 'claudeMd': claude_b64}))",
+  "def read_b64(p):",
+  "  if os.path.isfile(p):",
+  "    with open(p, 'rb') as f: return base64.b64encode(f.read()).decode('ascii')",
+  "  return None",
+  "claude_b64 = read_b64(os.path.join(home, '.claude', 'CLAUDE.md'))",
+  "claude_creds_b64 = read_b64(os.path.join(home, '.claude', '.credentials.json'))",
+  "cstate_dir = os.environ.get('CLAUDE_ACCOUNT_STATE_DIR') or os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.join(home, '.local', 'state'), 'claude-account')",
+  "claude_state_b64 = read_b64(os.path.join(cstate_dir, 'state.json'))",
+  "claude_profiles = {}",
+  "for d in sorted(glob.glob(os.path.join(cstate_dir, 'profiles', '*'))):",
+  "  if os.path.isdir(d):",
+  "    sb = read_b64(os.path.join(d, 'session.json'))",
+  "    if sb: claude_profiles[os.path.basename(d)] = sb",
+  "print(json.dumps({'profiles': profiles, 'claudeMd': claude_b64, 'claudeCredentials': claude_creds_b64, 'claudeState': claude_state_b64, 'claudeProfiles': claude_profiles}))",
 ].join("\n");
 
 module.exports = {
@@ -3106,6 +3475,7 @@ module.exports = {
   mergeAvailableModelsQuota,
   pickEarliestResetTime,
   buildOnboardingStoragePatch,
+  buildLocalCredentialBundle,
   extractRemoteCredentialBundle,
   applyAntigravityPreferencesToDir,
   syncOnboardingAcceptanceToAppStorage,

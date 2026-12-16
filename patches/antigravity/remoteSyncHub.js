@@ -538,6 +538,10 @@ class RemoteSyncHubServer {
           sendJson(res, 200, this.accountManager.getIdentity());
           return;
         }
+        if (method === "GET" && pathname === "/account/bundle") {
+          sendJson(res, 200, this.accountManager.exportCredentialBundle());
+          return;
+        }
         if (method === "POST" && pathname === "/account/remove") {
           const body = await readJsonBody(req);
           sendJson(res, 200, await this.accountManager.removeProfile(body?.name));
@@ -551,6 +555,20 @@ class RemoteSyncHubServer {
         if (method === "POST" && pathname === "/account/save-local") {
           const body = await readJsonBody(req);
           sendJson(res, 200, await this.accountManager.saveLocalProfile(body?.name));
+          return;
+        }
+        if (method === "POST" && pathname === "/account/save-aistudio") {
+          const body = await readJsonBody(req);
+          sendJson(
+            res,
+            200,
+            await this.accountManager.saveAiStudioProfile(body?.name, body?.apiKey, body?.model)
+          );
+          return;
+        }
+        if (method === "POST" && pathname === "/account/save-claude") {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, await this.accountManager.saveClaudeDesktopProfile(body?.name, body || {}));
           return;
         }
         if (method === "POST" && pathname === "/account/sync-remote") {
@@ -1226,6 +1244,10 @@ class RemoteSyncClient {
 
   updateDraft(draft) {
     return this.requestJson("POST", "/sync/draft", draft);
+  }
+
+  getAccountBundle() {
+    return this.requestJson("GET", "/account/bundle");
   }
 
   callAccount(method, reqPath, body = null) {

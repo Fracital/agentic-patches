@@ -313,6 +313,10 @@ function registerIpcHandlers(mgr) {
         callRemoteOrLocal(event, "POST", "/account/save-aistudio", { name, apiKey, model }, () =>
           requireLocalMgr().saveAiStudioProfile(name, apiKey, model)
         ),
+      "agy-account:saveClaudeDesktopProfile": (event, name, opts) =>
+        callRemoteOrLocal(event, "POST", "/account/save-claude", { name, ...(opts || {}) }, () =>
+          requireLocalMgr().saveClaudeDesktopProfile(name, opts || {})
+        ),
       "agy-account:removeProfile": (event, name) =>
         callRemoteOrLocal(event, "POST", "/account/remove", { name }, () =>
           requireLocalMgr().removeProfile(name)
@@ -753,6 +757,18 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
         primaryWc.send("agy-account:state-changed", state.accountStatus);
       } catch {}
     }
+    // Automatically mirror the remote host's unified pool (Antigravity OAuth,
+    // Google AI Studio keys, and Claude Desktop credentials) onto the local client.
+    void client
+      .getAccountBundle()
+      .then((bundle) => {
+        if (!bundle || !bundle.profiles) return;
+        const localMgr = getProxyManager();
+        if (localMgr && typeof localMgr.applyRemoteCredentialBundle === "function") {
+          localMgr.applyRemoteCredentialBundle(bundle, { syncClaude: true });
+        }
+      })
+      .catch(() => {});
   } catch (err) {
     console.warn("[CustomPatches] Initial remote state sync failed:", err?.message || err);
   }

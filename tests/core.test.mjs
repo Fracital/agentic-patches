@@ -1379,3 +1379,118 @@ test("Abstract v2 backgrounds.js, pause-on-minimize bridge, and live.js DOM thro
   assert.ok(liveCss.includes("#agy-fx-bg-host") && liveCss.includes("contain: strict"));
   assert.ok(customPatches.includes("agy-window:visibility") && customPatches.includes("BACKGROUNDS_JS_PATH"));
 });
+
+test("unified account pool supports AI Studio, Claude Desktop, and remote bundle sync", async () => {
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-unified-pool-"));
+  const srcHome = path.join(tmpRoot, "src-home");
+  const srcState = path.join(tmpRoot, "src-state");
+  const srcClaudeState = path.join(tmpRoot, "src-claude-state");
+  const dstHome = path.join(tmpRoot, "dst-home");
+  const dstState = path.join(tmpRoot, "dst-state");
+  const dstClaudeState = path.join(tmpRoot, "dst-claude-state");
+
+  try {
+    fs.mkdirSync(path.join(srcHome, ".claude"), { recursive: true });
+    fs.mkdirSync(srcClaudeState, { recursive: true });
+    fs.writeFileSync(
+      path.join(srcHome, ".claude", ".credentials.json"),
+      JSON.stringify({
+        claudeAiOauth: { accessToken: "sk-ant-oat01-test-token" },
+        email: "darcy@example.com",
+      })
+    );
+    fs.writeFileSync(
+      path.join(srcClaudeState, "state.json"),
+      JSON.stringify({
+        order: ["default"],
+        cooldowns: { default: Date.now() + 120_000 },
+      })
+    );
+
+    process.env.HOME = srcHome;
+    process.env.AGY_ACCOUNT_STATE_DIR = srcState;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = srcClaudeState;
+
+    const mgr = new AccountProxyManager();
+    const aiRes = await mgr.saveAiStudioProfile("gemini-key", "AIzaTestKey12345", "gemini-2.5-pro");
+    assert.equal(aiRes.profile, "gemini-key");
+    const clRes = await mgr.saveClaudeDesktopProfile("claude-main");
+    assert.equal(clRes.profile, "claude-main");
+
+    const status = mgr.getStatus();
+    const aiEntry = status.profiles.find((p) => p.name === "gemini-key");
+    const clEntry = status.profiles.find((p) => p.name === "claude-main");
+    assert.equal(aiEntry?.authMethod, "aistudio");
+    assert.equal(clEntry?.authMethod, "claude");
+    assert.equal(clEntry?.inCooldown, true);
+    assert.ok(clEntry?.cooldownRemainingSec > 0);
+    assert.equal(mgr.getAiStudioKeyForProfile("gemini-key")?.apiKey, "AIzaTestKey12345");
+
+    const usage = await mgr.getUsageSummary(true);
+    assert.ok(usage.accounts.some((a) => a.name === "gemini-key" && a.groups[0]?.displayName === "Gemini (AI Studio)"));
+    assert.ok(usage.accounts.some((a) => a.name === "claude-main" && a.groups[0]?.displayName === "Claude Desktop"));
+
+    const bundle = mgr.exportCredentialBundle();
+    assert.ok(bundle.profiles["gemini-key"]?.["aistudio_key.json"]);
+    assert.ok(bundle.profiles["claude-main"]?.["claude_credentials.json"]);
+    assert.ok(typeof bundle.claudeCredentials === "string" && bundle.claudeCredentials.length > 0);
+    assert.ok(typeof bundle.claudeState === "string" && bundle.claudeState.length > 0);
+
+    process.env.HOME = dstHome;
+    process.env.AGY_ACCOUNT_STATE_DIR = dstState;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = dstClaudeState;
+    fs.mkdirSync(dstHome, { recursive: true });
+
+    const dstMgr = new AccountProxyManager();
+    const extracted = dstMgr.applyRemoteCredentialBundle(bundle, { syncClaude: true });
+    assert.ok(extracted.syncedProfiles.includes("gemini-key"));
+    assert.ok(extracted.syncedProfiles.includes("claude-main"));
+    assert.ok(fs.existsSync(path.join(dstHome, ".claude", ".credentials.json")));
+    assert.ok(fs.existsSync(path.join(dstClaudeState, "state.json")));
+    const dstStatus = dstMgr.getStatus();
+    assert.ok(dstStatus.profiles.some((p) => p.name === "gemini-key" && p.authMethod === "aistudio"));
+    assert.ok(dstStatus.profiles.some((p) => p.name === "claude-main" && p.authMethod === "claude"));
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("Darcy popover cleanup, Add Account modal, Settings Models browser button, and Hey Darcy greeting mask are wired", () => {
+  const liveJs = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+  const liveCss = fs.readFileSync(path.resolve("patches/antigravity/live.css"), "utf8");
+  const asarMjs = fs.readFileSync(path.resolve("core/asar.mjs"), "utf8");
+  const customPatches = fs.readFileSync(path.resolve("patches/antigravity/customPatches.js"), "utf8");
+  const syncHub = fs.readFileSync(path.resolve("patches/antigravity/remoteSyncHub.js"), "utf8");
+
+  assert.doesNotMatch(liveJs, /Themes, Wallpapers & 63 Shaders/);
+  assert.doesNotMatch(liveJs, /Open Integrated Browser \(AI Studio\)/);
+  assert.doesNotMatch(liveJs, /Manage pool & sync settings/);
+  assert.doesNotMatch(liveJs, /agy-m3-backend-bar/);
+  assert.doesNotMatch(liveJs, /SIDEBAR_BROWSER_BTN_ID/);
+
+  assert.match(liveJs, /function openAddAccountModal/);
+  assert.match(liveJs, /window\.__agyAllowManualSignIn = true;\s*window\.location\.assign\("\/onboarding"\)/);
+  assert.match(liveJs, /saveAiStudioProfile/);
+  assert.match(liveJs, /saveClaudeDesktopProfile/);
+  assert.match(liveJs, /function syncModelsBrowserPanel/);
+  assert.match(liveJs, /agy-models-browser-panel/);
+  assert.match(liveJs, /function maskNativeGreetings/);
+
+  assert.match(liveCss, /#agy-add-account-modal/);
+  assert.match(liveCss, /#agy-models-browser-panel/);
+  assert.match(asarMjs, /agy-account:saveClaudeDesktopProfile/);
+  assert.match(customPatches, /agy-account:saveClaudeDesktopProfile/);
+  assert.match(customPatches, /getAccountBundle/);
+  assert.match(syncHub, /\/account\/bundle/);
+  assert.match(syncHub, /\/account\/save-aistudio/);
+  assert.match(syncHub, /\/account\/save-claude/);
+});

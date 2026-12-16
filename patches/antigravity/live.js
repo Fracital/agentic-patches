@@ -39,7 +39,6 @@
   };
   let usageFetchedAt = 0;
   let menuOpen = false;
-  let menuAddOpen = false;
   let accountsTabActive = false;
   let setupDismissed = false;
   let currentAnchor = null;
@@ -53,6 +52,9 @@
   const ACCOUNTS_VIEW_ID = "agy-settings-accounts-view";
   const SETUP_BACKDROP_ID = "agy-setup-backdrop";
   const SETUP_MODAL_ID = "agy-setup-modal";
+  const ADD_ACCOUNT_BACKDROP_ID = "agy-add-account-backdrop";
+  const ADD_ACCOUNT_MODAL_ID = "agy-add-account-modal";
+  const MODELS_BROWSER_PANEL_ID = "agy-models-browser-panel";
 
   function syncThemeClass() {
     try {
@@ -209,7 +211,9 @@
         node.closest(`#${MENU_ID}`) ||
         node.closest(`#${CHAT_NOTE_ID}`) ||
         node.closest(`#${ACCOUNTS_VIEW_ID}`) ||
-        node.closest(`#${SETUP_BACKDROP_ID}`)
+        node.closest(`#${SETUP_BACKDROP_ID}`) ||
+        node.closest(`#${ADD_ACCOUNT_BACKDROP_ID}`) ||
+        node.closest(`#${MODELS_BROWSER_PANEL_ID}`)
       ) {
         continue;
       }
@@ -375,6 +379,64 @@
         delete existingImg.dataset.agyOrigSrc;
       }
       if (inlineImg) inlineImg.remove();
+    }
+  }
+
+  const GREETING_NON_NAMES = new Set([
+    "there",
+    "everyone",
+    "team",
+    "world",
+    "antigravity",
+    "user",
+    "all",
+    "folks",
+    "again",
+    "home",
+    "to",
+  ]);
+  const GREETING_RE =
+    /^(Hey|Hi|Hello|Good\s+(?:morning|afternoon|evening)|Welcome(?:\s+back)?)(,?\s+)([A-Z][a-zA-Z'-]{1,24})([,!?.]?.*)$/;
+
+  function maskNativeGreetings() {
+    if (!document.body) return;
+    const shouldMask = latestIdentity?.maskNativeIdentity !== false;
+    const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    const firstName = String(displayName).trim().split(/\s+/)[0] || "Darcy";
+
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let txtNode;
+    while ((txtNode = walker.nextNode())) {
+      const parent = txtNode.parentElement;
+      if (!parent) continue;
+      if (
+        parent.closest(
+          `pre, code, textarea, input, script, style, [contenteditable='true'], [data-testid*='message' i], [class*='markdown' i], [class*='prose' i], #${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
+        )
+      ) {
+        continue;
+      }
+      if (!shouldMask) {
+        if (parent.dataset?.agyOrigGreeting) {
+          txtNode.nodeValue = parent.dataset.agyOrigGreeting;
+          delete parent.dataset.agyOrigGreeting;
+        }
+        continue;
+      }
+      const raw = txtNode.nodeValue || "";
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > 140) continue;
+      const m = trimmed.match(GREETING_RE);
+      if (!m) continue;
+      const [, prefix, sep, foundName, tail] = m;
+      if (foundName.toLowerCase() === firstName.toLowerCase()) continue;
+      if (GREETING_NON_NAMES.has(foundName.toLowerCase())) continue;
+      if (!parent.dataset.agyOrigGreeting) {
+        parent.dataset.agyOrigGreeting = raw;
+      }
+      const leadingWs = raw.slice(0, raw.indexOf(trimmed));
+      const trailingWs = raw.slice(raw.indexOf(trimmed) + trimmed.length);
+      txtNode.nodeValue = `${leadingWs}${prefix}${sep}${firstName}${tail}${trailingWs}`;
     }
   }
 
@@ -563,10 +625,17 @@
       emailEl.textContent = label;
       meta.appendChild(emailEl);
       const quotaLine = getProfileQuotaLine(profile.name);
-      if (quotaLine) {
+      const typeTag =
+        profile.authMethod === "aistudio"
+          ? "AI Studio"
+          : profile.authMethod === "claude"
+            ? "Claude Desktop"
+            : "";
+      const subText = [typeTag, quotaLine].filter(Boolean).join(" · ");
+      if (subText) {
         const subEl = document.createElement("span");
         subEl.className = "agy-m3-sub";
-        subEl.textContent = quotaLine;
+        subEl.textContent = subText;
         meta.appendChild(subEl);
       }
       row.appendChild(meta);
@@ -657,6 +726,305 @@
     container.appendChild(list);
   }
 
+  function closeAddAccountModal() {
+    const bd = document.getElementById(ADD_ACCOUNT_BACKDROP_ID);
+    if (bd) bd.remove();
+  }
+
+  function openAddAccountModal(initialType = "antigravity") {
+    syncThemeClass();
+    closeAddAccountModal();
+
+    let selectedType = initialType;
+    let modalError = null;
+    let busy = false;
+
+    const bd = document.createElement("div");
+    bd.id = ADD_ACCOUNT_BACKDROP_ID;
+    bd.addEventListener("click", (ev) => {
+      if (ev.target === bd && !busy) closeAddAccountModal();
+    });
+
+    const modal = document.createElement("div");
+    modal.id = ADD_ACCOUNT_MODAL_ID;
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-label", "Add account to pool");
+
+    const renderBody = () => {
+      modal.innerHTML = "";
+
+      const top = document.createElement("div");
+      top.className = "agy-add-modal-top";
+      const titleWrap = document.createElement("div");
+      const title = document.createElement("div");
+      title.className = "agy-card-title";
+      title.textContent = "Add account to pool";
+      const subtitle = document.createElement("div");
+      subtitle.className = "agy-card-sub";
+      subtitle.textContent = "Choose an account type to add to the unified rotation pool.";
+      titleWrap.appendChild(title);
+      titleWrap.appendChild(subtitle);
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "agy-bg-seg-btn";
+      closeBtn.textContent = "Close";
+      closeBtn.addEventListener("click", () => {
+        if (!busy) closeAddAccountModal();
+      });
+      top.appendChild(titleWrap);
+      top.appendChild(closeBtn);
+      modal.appendChild(top);
+
+      const typeGrid = document.createElement("div");
+      typeGrid.className = "agy-add-type-grid";
+      const types = [
+        {
+          id: "antigravity",
+          title: "Antigravity",
+          desc: "Google OAuth login or devbox sync",
+        },
+        {
+          id: "aistudio",
+          title: "Google AI Studio",
+          desc: "Direct Gemini API key",
+        },
+        {
+          id: "claude",
+          title: "Claude Desktop",
+          desc: "Local Claude OAuth session",
+        },
+      ];
+      for (const t of types) {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = `agy-add-type-card${selectedType === t.id ? " is-active" : ""}`;
+        card.setAttribute("data-account-type", t.id);
+        const tTitle = document.createElement("span");
+        tTitle.className = "agy-add-type-title";
+        tTitle.textContent = t.title;
+        const tDesc = document.createElement("span");
+        tDesc.className = "agy-add-type-desc";
+        tDesc.textContent = t.desc;
+        card.appendChild(tTitle);
+        card.appendChild(tDesc);
+        card.addEventListener("click", () => {
+          if (busy || selectedType === t.id) return;
+          selectedType = t.id;
+          modalError = null;
+          renderBody();
+        });
+        typeGrid.appendChild(card);
+      }
+      modal.appendChild(typeGrid);
+
+      const form = document.createElement("div");
+      form.className = "agy-add-form";
+
+      if (selectedType === "antigravity") {
+        const signInBtn = document.createElement("button");
+        signInBtn.type = "button";
+        signInBtn.className = "agy-btn-primary";
+        signInBtn.textContent = "Sign in with a new Google account";
+        signInBtn.addEventListener("click", () => {
+          closeAddAccountModal();
+          window.__agyAllowManualSignIn = true;
+          window.location.assign("/onboarding");
+        });
+        form.appendChild(signInBtn);
+
+        const orDiv = document.createElement("div");
+        orDiv.className = "agy-add-divider-label";
+        orDiv.textContent = "Or save current login / sync from devbox";
+        form.appendChild(orDiv);
+
+        const labelInput = document.createElement("input");
+        labelInput.className = "agy-input";
+        labelInput.placeholder = "Profile label (e.g. work)";
+        labelInput.value = `acct-${(latestStatus?.poolCount || 0) + 1}`;
+        form.appendChild(labelInput);
+
+        const btnRow = document.createElement("div");
+        btnRow.className = "agy-btn-row";
+
+        const saveCurBtn = document.createElement("button");
+        saveCurBtn.type = "button";
+        saveCurBtn.className = "agy-btn-secondary";
+        saveCurBtn.textContent = "Save current login to pool";
+        saveCurBtn.addEventListener("click", async () => {
+          if (typeof window.agyAccountBridge?.saveLocalProfile !== "function") {
+            modalError = "Run: agentic-patches accounts add " + (labelInput.value.trim() || "default");
+            renderBody();
+            return;
+          }
+          busy = true;
+          saveCurBtn.disabled = true;
+          try {
+            const res = await window.agyAccountBridge.saveLocalProfile(labelInput.value.trim() || "default");
+            latestStatus = res.status;
+            usageFetchedAt = 0;
+            void refreshUsage(true);
+            closeAddAccountModal();
+            scheduleDomScan();
+          } catch (err) {
+            modalError = err?.message || "Failed to save current login";
+            busy = false;
+            renderBody();
+          }
+        });
+
+        const syncBtn = document.createElement("button");
+        syncBtn.type = "button";
+        syncBtn.className = "agy-btn-secondary";
+        syncBtn.textContent = "Sync from devbox";
+        syncBtn.addEventListener("click", async () => {
+          const host = latestConfig?.remoteSync?.host || "devbox";
+          if (typeof window.agyAccountBridge?.syncRemote !== "function") {
+            modalError = `Run: agentic-patches accounts setup --remote ${host}`;
+            renderBody();
+            return;
+          }
+          busy = true;
+          syncBtn.disabled = true;
+          try {
+            const res = await window.agyAccountBridge.syncRemote({
+              host,
+              user: latestConfig?.remoteSync?.user || "",
+              sshPort: latestConfig?.remoteSync?.sshPort || 22,
+              enabled: true,
+              syncClaude: true,
+            });
+            latestStatus = res.status;
+            usageFetchedAt = 0;
+            await refreshConfigAndIdentity();
+            void refreshUsage(true);
+            closeAddAccountModal();
+            scheduleDomScan();
+          } catch (err) {
+            modalError = err?.message || "Sync failed";
+            busy = false;
+            renderBody();
+          }
+        });
+
+        btnRow.appendChild(saveCurBtn);
+        btnRow.appendChild(syncBtn);
+        form.appendChild(btnRow);
+      } else if (selectedType === "aistudio") {
+        const labelInput = document.createElement("input");
+        labelInput.className = "agy-input";
+        labelInput.placeholder = "Profile label (e.g. aistudio-main)";
+        labelInput.value = `aistudio-${(latestStatus?.poolCount || 0) + 1}`;
+
+        const keyInput = document.createElement("input");
+        keyInput.type = "password";
+        keyInput.className = "agy-input";
+        keyInput.placeholder = "AIza... (Google AI Studio API key)";
+
+        const modelInput = document.createElement("input");
+        modelInput.className = "agy-input";
+        modelInput.placeholder = "Gemini model (default: gemini-2.5-pro)";
+        modelInput.value = latestConfig?.aiStudio?.model || "gemini-2.5-pro";
+
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.className = "agy-btn-primary";
+        saveBtn.textContent = "Save AI Studio account to pool";
+        saveBtn.addEventListener("click", async () => {
+          const key = keyInput.value.trim();
+          if (!key) {
+            modalError = "Paste an AIza... Google AI Studio API key first.";
+            renderBody();
+            return;
+          }
+          const label = labelInput.value.trim() || `aistudio-${(latestStatus?.poolCount || 0) + 1}`;
+          const model = modelInput.value.trim() || "gemini-2.5-pro";
+          busy = true;
+          saveBtn.disabled = true;
+          try {
+            if (typeof window.agyAccountBridge?.saveAiStudioProfile === "function") {
+              const res = await window.agyAccountBridge.saveAiStudioProfile(label, key, model);
+              latestStatus = res.status;
+            } else if (typeof window.agyAccountBridge?.saveConfig === "function") {
+              await window.agyAccountBridge.saveConfig({
+                aiStudio: { enabled: true, mode: "always", apiKey: key, model },
+              });
+            }
+            usageFetchedAt = 0;
+            await refreshStatus();
+            void refreshUsage(true);
+            closeAddAccountModal();
+            scheduleDomScan();
+          } catch (err) {
+            modalError = err?.message || "Failed to save AI Studio account";
+            busy = false;
+            renderBody();
+          }
+        });
+
+        form.appendChild(labelInput);
+        form.appendChild(keyInput);
+        form.appendChild(modelInput);
+        form.appendChild(saveBtn);
+      } else if (selectedType === "claude") {
+        const desc = document.createElement("div");
+        desc.className = "agy-card-sub";
+        desc.textContent =
+          "Imports your signed-in Claude Desktop credentials (~/.claude/.credentials.json or ~/.local/state/claude-account) into the unified pool with live usage and cooldown tracking.";
+        form.appendChild(desc);
+
+        const labelInput = document.createElement("input");
+        labelInput.className = "agy-input";
+        labelInput.placeholder = "Profile label (e.g. claude-desktop)";
+        labelInput.value = "claude-desktop";
+        form.appendChild(labelInput);
+
+        const importBtn = document.createElement("button");
+        importBtn.type = "button";
+        importBtn.className = "agy-btn-primary";
+        importBtn.textContent = "Import Claude Desktop account";
+        importBtn.addEventListener("click", async () => {
+          if (typeof window.agyAccountBridge?.saveClaudeDesktopProfile !== "function") {
+            modalError = "Claude Desktop pool bridge unavailable. Re-apply agentic-patches and restart.";
+            renderBody();
+            return;
+          }
+          const label = labelInput.value.trim() || "claude-desktop";
+          busy = true;
+          importBtn.disabled = true;
+          try {
+            const res = await window.agyAccountBridge.saveClaudeDesktopProfile(label);
+            latestStatus = res.status;
+            usageFetchedAt = 0;
+            await refreshStatus();
+            void refreshUsage(true);
+            closeAddAccountModal();
+            scheduleDomScan();
+          } catch (err) {
+            modalError = err?.message || "Failed to import Claude Desktop account";
+            busy = false;
+            renderBody();
+          }
+        });
+        form.appendChild(importBtn);
+      }
+
+      modal.appendChild(form);
+
+      if (modalError) {
+        const errEl = document.createElement("div");
+        errEl.className = "agy-m3-error";
+        errEl.textContent = modalError;
+        modal.appendChild(errEl);
+      }
+    };
+
+    renderBody();
+    bd.appendChild(modal);
+    document.body.appendChild(bd);
+  }
+
   function renderMenu() {
     syncThemeClass();
     const menu = getOrCreateMenu();
@@ -679,243 +1047,16 @@
     midDivider.className = "agy-m3-divider";
     menu.appendChild(midDivider);
 
-    const toggleAddBtn = document.createElement("button");
-    toggleAddBtn.type = "button";
-    toggleAddBtn.className = "agy-m3-action-row";
-    toggleAddBtn.textContent = menuAddOpen ? "Hide add account" : "+ Add account to pool";
-    toggleAddBtn.addEventListener("click", (ev) => {
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "agy-m3-action-row";
+    addBtn.textContent = "+ Add account to pool";
+    addBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      menuAddOpen = !menuAddOpen;
-      menuError = null;
-      renderMenu();
-    });
-    menu.appendChild(toggleAddBtn);
-
-    if (menuAddOpen) {
-      const box = document.createElement("div");
-      box.className = "agy-m3-inline-add";
-      const labelInput = document.createElement("input");
-      labelInput.className = "agy-input";
-      labelInput.placeholder = "Profile label (e.g. work)";
-      labelInput.value = `acct-${(latestStatus?.poolCount || 0) + 1}`;
-
-      const rowBtns = document.createElement("div");
-      rowBtns.className = "agy-btn-row";
-
-      const snapBtn = document.createElement("button");
-      snapBtn.type = "button";
-      snapBtn.className = "agy-btn-primary";
-      snapBtn.textContent = "Add current login";
-      snapBtn.addEventListener("click", async (ev) => {
-        ev.stopPropagation();
-        if (typeof window.agyAccountBridge?.saveLocalProfile !== "function") {
-          menuError = "Run: agentic-patches accounts add " + (labelInput.value.trim() || "default");
-          renderMenu();
-          return;
-        }
-        snapBtn.disabled = true;
-        try {
-          const res = await window.agyAccountBridge.saveLocalProfile(labelInput.value.trim() || "default");
-          latestStatus = res.status;
-          menuAddOpen = false;
-          usageFetchedAt = 0;
-          renderMenu();
-          scheduleDomScan();
-        } catch (err) {
-          menuError = err?.message || "Failed to add account";
-          renderMenu();
-        } finally {
-          snapBtn.disabled = false;
-        }
-      });
-
-      const syncDevboxBtn = document.createElement("button");
-      syncDevboxBtn.type = "button";
-      syncDevboxBtn.className = "agy-btn-secondary";
-      syncDevboxBtn.textContent = "Sync devbox";
-      syncDevboxBtn.addEventListener("click", async (ev) => {
-        ev.stopPropagation();
-        const host = latestConfig?.remoteSync?.host || "devbox";
-        if (typeof window.agyAccountBridge?.syncRemote !== "function") {
-          menuError = `Run: agentic-patches accounts setup --remote ${host}`;
-          renderMenu();
-          return;
-        }
-        syncDevboxBtn.disabled = true;
-        try {
-          const res = await window.agyAccountBridge.syncRemote({
-            host,
-            user: latestConfig?.remoteSync?.user || "",
-            sshPort: latestConfig?.remoteSync?.sshPort || 22,
-            enabled: true,
-            syncClaude: true,
-          });
-          latestStatus = res.status;
-          menuAddOpen = false;
-          usageFetchedAt = 0;
-          await refreshConfigAndIdentity();
-          renderMenu();
-          scheduleDomScan();
-        } catch (err) {
-          menuError = err?.message || "Sync failed";
-          renderMenu();
-        } finally {
-          syncDevboxBtn.disabled = false;
-        }
-      });
-
-      rowBtns.appendChild(snapBtn);
-      rowBtns.appendChild(syncDevboxBtn);
-      box.appendChild(labelInput);
-      box.appendChild(rowBtns);
-
-      const aiKeyInput = document.createElement("input");
-      aiKeyInput.type = "password";
-      aiKeyInput.className = "agy-input";
-      aiKeyInput.placeholder = "AIza... (add Google AI Studio key to pool)";
-      const addAiBtn = document.createElement("button");
-      addAiBtn.type = "button";
-      addAiBtn.className = "agy-btn-secondary";
-      addAiBtn.textContent = "Add AI Studio key to pool";
-      addAiBtn.addEventListener("click", async (ev) => {
-        ev.stopPropagation();
-        const key = aiKeyInput.value.trim();
-        if (!key) {
-          menuError = "Paste an AIza... Google AI Studio API key first";
-          renderMenu();
-          return;
-        }
-        const label = labelInput.value.trim() || `aistudio-${(latestStatus?.poolCount || 0) + 1}`;
-        addAiBtn.disabled = true;
-        try {
-          if (typeof window.agyAccountBridge?.saveAiStudioProfile === "function") {
-            const res = await window.agyAccountBridge.saveAiStudioProfile(label, key, "gemini-2.5-pro");
-            latestStatus = res.status;
-          } else if (typeof window.agyAccountBridge?.saveConfig === "function") {
-            await window.agyAccountBridge.saveConfig({
-              aiStudio: { enabled: true, mode: "always", apiKey: key, model: "gemini-2.5-pro" },
-            });
-          }
-          menuAddOpen = false;
-          menuError = null;
-          usageFetchedAt = 0;
-          await refreshStatus();
-          renderMenu();
-          scheduleDomScan();
-        } catch (err) {
-          menuError = err?.message || "Failed to add AI Studio key";
-          renderMenu();
-        } finally {
-          addAiBtn.disabled = false;
-        }
-      });
-      box.appendChild(aiKeyInput);
-      box.appendChild(addAiBtn);
-      menu.appendChild(box);
-    }
-
-    const openIntegratedBrowser = (url = "https://aistudio.google.com/apikey") => {
-      if (typeof window.agyAccountBridge?.openBrowser === "function") {
-        void window.agyAccountBridge.openBrowser(url).catch(() => window.open(url, "_blank"));
-      } else {
-        window.open(url, "_blank");
-      }
-    };
-
-    // Quick 1-click Backend Switcher (Antigravity <-> Google AI Studio & Claude Desktop)
-    const switchCard = document.createElement("div");
-    switchCard.className = "agy-m3-backend-bar";
-    const curMode = latestConfig?.aiStudio?.mode === "always" ? "always" : "fallback";
-    const claudeOn = latestConfig?.claudeDesktop?.enabled !== false;
-
-    const gemRow = document.createElement("div");
-    gemRow.className = "agy-m3-backend-row";
-    const gemLbl = document.createElement("span");
-    gemLbl.className = "agy-m3-backend-lbl";
-    gemLbl.textContent = "Gemini";
-    const gemSeg = document.createElement("div");
-    gemSeg.className = "agy-bg-seg";
-    for (const [modeVal, modeLbl] of [
-      ["fallback", "Antigravity"],
-      ["always", "AI Studio"],
-    ]) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = `agy-bg-seg-btn${curMode === modeVal ? " is-active" : ""}`;
-      b.textContent = modeLbl;
-      b.addEventListener("click", async (ev) => {
-        ev.stopPropagation();
-        if (typeof window.agyAccountBridge?.saveConfig === "function") {
-          await window.agyAccountBridge.saveConfig({
-            aiStudio: { ...(latestConfig?.aiStudio || {}), mode: modeVal },
-          });
-          await refreshConfigAndIdentity();
-          renderMenu();
-        }
-      });
-      gemSeg.appendChild(b);
-    }
-    gemRow.appendChild(gemLbl);
-    gemRow.appendChild(gemSeg);
-    switchCard.appendChild(gemRow);
-
-    const clRow = document.createElement("div");
-    clRow.className = "agy-m3-backend-row";
-    const clLbl = document.createElement("span");
-    clLbl.className = "agy-m3-backend-lbl";
-    clLbl.textContent = "Claude";
-    const clBtn = document.createElement("button");
-    clBtn.type = "button";
-    clBtn.className = `agy-bg-seg-btn${claudeOn ? " is-active" : ""}`;
-    clBtn.textContent = claudeOn ? "Claude Desktop (Active)" : "Built-in Antigravity";
-    clBtn.addEventListener("click", async (ev) => {
-      ev.stopPropagation();
-      if (typeof window.agyAccountBridge?.saveConfig === "function") {
-        await window.agyAccountBridge.saveConfig({
-          claudeDesktop: { enabled: !claudeOn },
-        });
-        await refreshConfigAndIdentity();
-        renderMenu();
-      }
-    });
-    clRow.appendChild(clLbl);
-    clRow.appendChild(clBtn);
-    switchCard.appendChild(clRow);
-    menu.appendChild(switchCard);
-
-    const divBrowser = document.createElement("div");
-    divBrowser.className = "agy-m3-divider";
-    menu.appendChild(divBrowser);
-
-    const themesBtn = document.createElement("button");
-    themesBtn.type = "button";
-    themesBtn.className = "agy-m3-action-row";
-    themesBtn.textContent = "Themes, Wallpapers & 63 Shaders...";
-    themesBtn.addEventListener("click", () => {
       closeMenu();
-      openAppearanceModal();
+      openAddAccountModal("antigravity");
     });
-    menu.appendChild(themesBtn);
-
-    const browserBtn = document.createElement("button");
-    browserBtn.type = "button";
-    browserBtn.className = "agy-m3-action-row";
-    browserBtn.textContent = "Open Integrated Browser (AI Studio)";
-    browserBtn.addEventListener("click", () => {
-      closeMenu();
-      openIntegratedBrowser("https://aistudio.google.com/apikey");
-    });
-    menu.appendChild(browserBtn);
-
-    const manageBtn = document.createElement("button");
-    manageBtn.type = "button";
-    manageBtn.className = "agy-m3-action-row";
-    manageBtn.textContent = "Manage pool & sync settings...";
-    manageBtn.addEventListener("click", () => {
-      closeMenu();
-      openAccountsStandaloneOrSettings();
-    });
-    menu.appendChild(manageBtn);
+    menu.appendChild(addBtn);
 
     if (menuError) {
       const errEl = document.createElement("div");
@@ -937,7 +1078,6 @@
 
   function closeMenu() {
     menuOpen = false;
-    menuAddOpen = false;
     const menu = document.getElementById(MENU_ID);
     if (menu) menu.hidden = true;
     if (currentAnchor) currentAnchor.setAttribute("aria-expanded", "false");
@@ -1368,11 +1508,12 @@
       if (!(btn instanceof HTMLElement)) continue;
       if (
         btn.id === SETTINGS_TAB_ID ||
-        btn.id === SIDEBAR_BROWSER_BTN_ID ||
         btn.closest(`#${MENU_ID}`) ||
         btn.closest(`#${ACCOUNTS_VIEW_ID}`) ||
         btn.closest(`#${APPEARANCE_PANEL_ID}`) ||
-        btn.closest(`#${SETUP_BACKDROP_ID}`)
+        btn.closest(`#${MODELS_BROWSER_PANEL_ID}`) ||
+        btn.closest(`#${SETUP_BACKDROP_ID}`) ||
+        btn.closest(`#${ADD_ACCOUNT_BACKDROP_ID}`)
       ) {
         continue;
       }
@@ -2073,21 +2214,75 @@ html.agy-custom-theme-active .agy-btn-primary {
     renderAppearancePanel(panel);
   }
 
-  const SIDEBAR_BROWSER_BTN_ID = "agy-sidebar-browser-btn";
+  function isModelsPaneActive(info) {
+    if (!info || !info.contentPane || accountsTabActive) return false;
+    if (lastClickedSettingsTab === "models") return true;
+    const modelsBtn = info.siblingBtns?.find((b) => (b.textContent || "").trim().toLowerCase() === "models");
+    if (modelsBtn) {
+      if (
+        modelsBtn.getAttribute("aria-selected") === "true" ||
+        modelsBtn.getAttribute("data-state") === "active" ||
+        modelsBtn.getAttribute("aria-current") === "page" ||
+        modelsBtn.getAttribute("data-active") === "true"
+      ) {
+        return true;
+      }
+      const cls = String(modelsBtn.className || "").toLowerCase();
+      if (cls.includes("active") || cls.includes("selected")) return true;
+      const bg = getComputedStyle(modelsBtn).backgroundColor;
+      if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") {
+        return true;
+      }
+    }
+    const nodes = info.contentPane.querySelectorAll("h1, h2, h3, [role='heading'], div, span, label");
+    let checked = 0;
+    for (const el of nodes) {
+      if (++checked > 120) break;
+      if (el.closest(`#${MODELS_BROWSER_PANEL_ID}`) || el.closest(`#${APPEARANCE_PANEL_ID}`)) continue;
+      if (el.childElementCount > 0) continue;
+      const txt = (el.textContent || "").trim().toLowerCase();
+      if (
+        txt === "models" ||
+        txt === "ai models" ||
+        txt === "language models" ||
+        txt === "default model" ||
+        txt === "model providers"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
 
-  function ensureSidebarBrowserButton() {
-    if (!currentAnchor || !document.contains(currentAnchor)) return;
-    let btn = document.getElementById(SIDEBAR_BROWSER_BTN_ID);
-    const parent = currentAnchor.parentElement;
-    if (!parent) return;
-    if (btn && btn.parentElement === parent) return;
-    if (btn) btn.remove();
-    btn = document.createElement("button");
-    btn.id = SIDEBAR_BROWSER_BTN_ID;
+  function syncModelsBrowserPanel(info) {
+    const existing = document.getElementById(MODELS_BROWSER_PANEL_ID);
+    if (!info || !info.contentPane || !isModelsPaneActive(info)) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing && info.contentPane.contains(existing)) {
+      return;
+    }
+    if (existing) existing.remove();
+    const panel = document.createElement("div");
+    panel.id = MODELS_BROWSER_PANEL_ID;
+    panel.className = "agy-models-browser-card";
+
+    const copy = document.createElement("div");
+    copy.className = "agy-models-browser-copy";
+    const title = document.createElement("div");
+    title.className = "agy-card-title";
+    title.textContent = "Integrated Browser";
+    const sub = document.createElement("div");
+    sub.className = "agy-card-sub";
+    sub.textContent = "Launch Google AI Studio or sign into model providers inside Antigravity.";
+    copy.appendChild(title);
+    copy.appendChild(sub);
+
+    const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "agy-sidebar-browser-btn";
-    btn.title = "Open Antigravity Integrated Browser";
-    btn.textContent = "Integrated Browser";
+    btn.className = "agy-btn-primary agy-models-browser-btn";
+    btn.textContent = "Open Integrated Browser";
     btn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -2098,7 +2293,10 @@ html.agy-custom-theme-active .agy-btn-primary {
         window.open(targetUrl, "_blank");
       }
     });
-    currentAnchor.before(btn);
+
+    panel.appendChild(copy);
+    panel.appendChild(btn);
+    info.contentPane.prepend(panel);
   }
 
   function ensureSettingsAccountsTab() {
@@ -2114,6 +2312,8 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (existingTab) existingTab.remove();
       const ap = document.getElementById(APPEARANCE_PANEL_ID);
       if (ap) ap.remove();
+      const mb = document.getElementById(MODELS_BROWSER_PANEL_ID);
+      if (mb) mb.remove();
       if (accountsTabActive) hideAccountsView();
       return;
     }
@@ -2134,6 +2334,8 @@ html.agy-custom-theme-active .agy-btn-primary {
         ev.stopPropagation();
         const ap = document.getElementById(APPEARANCE_PANEL_ID);
         if (ap) ap.remove();
+        const mb = document.getElementById(MODELS_BROWSER_PANEL_ID);
+        if (mb) mb.remove();
         void Promise.all([refreshStatus(), refreshConfigAndIdentity()]).then(() => {
           showAccountsView(findSettingsNavInfo() || info);
         });
@@ -2148,6 +2350,7 @@ html.agy-custom-theme-active .agy-btn-primary {
             setTimeout(() => {
               const latest = findSettingsNavInfo() || info;
               syncAppearancePanel(latest);
+              syncModelsBrowserPanel(latest);
               scheduleDomScan();
             }, 30);
           });
@@ -2158,6 +2361,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
 
     syncAppearancePanel(info);
+    syncModelsBrowserPanel(info);
   }
 
   function openAccountsStandaloneOrSettings() {
@@ -3023,7 +3227,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     } else {
       decorateAnchor(currentAnchor);
     }
-    ensureSidebarBrowserButton();
+    const legacySidebarBrowser = document.getElementById("agy-sidebar-browser-btn");
+    if (legacySidebarBrowser) legacySidebarBrowser.remove();
+    maskNativeGreetings();
     ensureSettingsAccountsTab();
     maybeOpenWelcomeSetupModal();
     collabSync.reposition();
@@ -3059,6 +3265,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   function onGlobalKeyDown(ev) {
     if (ev.key === "Escape") {
       if (menuOpen) closeMenu();
+      closeAddAccountModal();
       const backdrop = document.getElementById(SETUP_BACKDROP_ID);
       if (backdrop && !backdrop.hidden) {
         setupDismissed = true;
@@ -3074,8 +3281,12 @@ html.agy-custom-theme-active .agy-btn-primary {
         (m.target.id === MENU_ID ||
           m.target.id === ACCOUNTS_VIEW_ID ||
           m.target.id === APPEARANCE_PANEL_ID ||
+          m.target.id === MODELS_BROWSER_PANEL_ID ||
           m.target.id === SETUP_MODAL_ID ||
+          m.target.id === ADD_ACCOUNT_MODAL_ID ||
           m.target.closest?.(`#${APPEARANCE_PANEL_ID}`) ||
+          m.target.closest?.(`#${MODELS_BROWSER_PANEL_ID}`) ||
+          m.target.closest?.(`#${ADD_ACCOUNT_BACKDROP_ID}`) ||
           m.target.classList?.contains("agy-collab-typing-pill") ||
           m.target.closest?.(".agy-collab-typing-pill"))
       ) {
@@ -3129,7 +3340,20 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     if (currentAnchor) cleanupAnchor(currentAnchor);
     hideAccountsView();
-    for (const id of [MENU_ID, CHAT_NOTE_ID, SETTINGS_TAB_ID, ACCOUNTS_VIEW_ID, APPEARANCE_PANEL_ID, SETUP_BACKDROP_ID, "agy-welcome-sync-btn", "agy-settings-backgrounds-tab", "agy-settings-backgrounds-view"]) {
+    for (const id of [
+      MENU_ID,
+      CHAT_NOTE_ID,
+      SETTINGS_TAB_ID,
+      ACCOUNTS_VIEW_ID,
+      APPEARANCE_PANEL_ID,
+      MODELS_BROWSER_PANEL_ID,
+      SETUP_BACKDROP_ID,
+      ADD_ACCOUNT_BACKDROP_ID,
+      "agy-sidebar-browser-btn",
+      "agy-welcome-sync-btn",
+      "agy-settings-backgrounds-tab",
+      "agy-settings-backgrounds-view",
+    ]) {
       const el = document.getElementById(id);
       if (el) el.remove();
     }
