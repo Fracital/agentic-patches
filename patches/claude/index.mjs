@@ -1,10 +1,80 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { discoverClaudePaths } from "../../core/platform.mjs";
+import {
+  discoverClaudeDesktopConfigDir,
+  discoverClaudeDesktopInstallations,
+  discoverClaudePaths,
+  getClaudePatchDir,
+} from "../../core/platform.mjs";
+import {
+  applyClaudeDesktopAsarPatch,
+  inspectClaudeDesktopAsar,
+  restoreClaudeDesktopAsarPatch,
+} from "./desktopAsar.mjs";
+import { getClaudePoolManager } from "./claude-account.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const PROMPT_EDITOR_SRC = path.join(__dirname, "prompt-editor");
+export const CLAUDE_SRC_DIR = __dirname;
+
+const CLAUDE_RUNTIME_FILES = [
+  { src: "live.js", dst: "claude-live.js" },
+  { src: "live.css", dst: "claude-live.css" },
+  { src: "claudeAccountPool.js", dst: "claudeAccountPool.js" },
+  { src: "claudeCustomPatches.js", dst: "claudeCustomPatches.js" },
+];
+
+function copyFileAtomic(src, dst, mode = 0o644) {
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  const tmp = `${dst}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.copyFileSync(src, tmp);
+    try {
+      fs.chmodSync(tmp, mode);
+    } catch {}
+    fs.renameSync(tmp, dst);
+  } finally {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {}
+  }
+}
+
+/** Sync claude-live.js, claude-live.css, claudeAccountPool.js, claudeCustomPatches.js, and Darcy Reed avatar. */
+export function syncClaudeRuntimeFiles(patchDir = getClaudePatchDir()) {
+  const updated = [];
+  for (const item of CLAUDE_RUNTIME_FILES) {
+    const src = path.join(CLAUDE_SRC_DIR, item.src);
+    if (!fs.existsSync(src)) continue;
+    const dst = path.join(patchDir, item.dst);
+    const srcBuf = fs.readFileSync(src);
+    let same = false;
+    try {
+      same = fs.readFileSync(dst).equals(srcBuf);
+    } catch {}
+    if (!same) {
+      copyFileAtomic(src, dst, 0o644);
+      updated.push(dst);
+    }
+  }
+
+  const avatarSrc = path.join(CLAUDE_SRC_DIR, "..", "antigravity", "avatar.png");
+  if (fs.existsSync(avatarSrc)) {
+    const avatarDst = path.join(patchDir, "avatar.png");
+    const srcBuf = fs.readFileSync(avatarSrc);
+    let same = false;
+    try {
+      same = fs.readFileSync(avatarDst).equals(srcBuf);
+    } catch {}
+    if (!same) {
+      copyFileAtomic(avatarSrc, avatarDst, 0o644);
+      updated.push(avatarDst);
+    }
+  }
+
+  return { patchDir, updated };
+}
 
 function copyDirRecursive(srcDir, dstDir) {
   fs.mkdirSync(dstDir, { recursive: true });
@@ -126,12 +196,66 @@ export function applyClaudeUserPreferences(opts = {}) {
   };
 }
 
-/** Install prompt-editor mod and wire CLAUDE_CODE_PLUGIN_DIRS in ~/.claude/settings.json without disturbing existing keys. */
+/** Configure Claude Desktop config.json onboarding and signed-in flags without removing existing keys. */
+export function applyClaudeDesktopConfig(opts = {}) {
+  const paths = opts.claudePaths || discoverClaudePaths();
+  const cfgPath =
+    opts.desktopConfigJson ||
+    paths.desktopConfigJson ||
+    path.join(discoverClaudeDesktopConfigDir(), "config.json");
+  const cfgDir = path.dirname(cfgPath);
+
+  if (!fs.existsSync(cfgDir) && !opts.createDesktopConfig) {
+    return { desktopConfigJsonPath: cfgPath, updated: false, exists: false };
+  }
+
+  const cur = readSettingsSafe(cfgPath);
+  let activeAccountUuid = opts.accountUuid || "";
+  if (!activeAccountUuid) {
+    try {
+      const mgr = getClaudePoolManager(opts.stateDir ? { stateDir: opts.stateDir } : undefined);
+      activeAccountUuid = mgr.getStatus().activeAccountUuid || "";
+    } catch {}
+  }
+
+  const next = {
+    ...cur,
+    windowSizeWasSignedIn: true,
+    hasTrackedInitialActivation: true,
+    insecureStorageNoticeShown: true,
+  };
+  if (activeAccountUuid && !cur.lastKnownAccountUuid) {
+    next.lastKnownAccountUuid = activeAccountUuid;
+  }
+
+  const changed =
+    cur.windowSizeWasSignedIn !== true ||
+    cur.hasTrackedInitialActivation !== true ||
+    cur.insecureStorageNoticeShown !== true ||
+    (activeAccountUuid && cur.lastKnownAccountUuid !== next.lastKnownAccountUuid) ||
+    !fs.existsSync(cfgPath);
+
+  if (changed) {
+    if (fs.existsSync(cfgPath) && !fs.existsSync(`${cfgPath}.bak`)) {
+      fs.copyFileSync(cfgPath, `${cfgPath}.bak`);
+    }
+    writeJsonAtomicPreserve(cfgPath, next);
+  }
+
+  return { desktopConfigJsonPath: cfgPath, updated: changed, exists: true };
+}
+
+/** Install prompt-editor mod, Claude Desktop runtime assets, config flags, and app.asar hooks. */
 export function applyClaudePatches(opts = {}) {
   const paths = opts.claudePaths || discoverClaudePaths();
   const dstDir = paths.promptEditorDir;
   const filesUpdated = copyDirRecursive(PROMPT_EDITOR_SRC, dstDir);
   const preferences = opts.skipPrefs ? null : applyClaudeUserPreferences(opts);
+  const runtime = syncClaudeRuntimeFiles(opts.patchDir || getClaudePatchDir());
+  const skipDesktopAuto = Boolean(opts.claudePaths && !opts.desktopAsarPath);
+  const desktopConfig = opts.skipDesktopConfig || (opts.claudePaths && !opts.desktopConfigJson && !paths.desktopConfigJson)
+    ? null
+    : applyClaudeDesktopConfig(opts);
 
   let settingsUpdated = false;
   if (fs.existsSync(paths.root) || opts.createSettings) {
@@ -155,50 +279,117 @@ export function applyClaudePatches(opts = {}) {
     }
   }
 
+  const desktopInstalls = opts.desktopAsarPath
+    ? [{ asarPath: path.resolve(opts.desktopAsarPath), resourcesDir: path.dirname(path.resolve(opts.desktopAsarPath)) }]
+    : opts.skipDesktopAsar || skipDesktopAuto
+    ? []
+    : discoverClaudeDesktopInstallations();
+
+  const desktopAsarResults = [];
+  if (!opts.liveOnly && !opts.skipDesktopAsar) {
+    const customPatchesPath = path.join(CLAUDE_SRC_DIR, "claudeCustomPatches.js");
+    const poolModulePath = path.join(CLAUDE_SRC_DIR, "claudeAccountPool.js");
+    for (const inst of desktopInstalls) {
+      try {
+        desktopAsarResults.push(applyClaudeDesktopAsarPatch(inst.asarPath, customPatchesPath, poolModulePath));
+      } catch (err) {
+        desktopAsarResults.push({
+          asarPath: inst.asarPath,
+          patched: false,
+          error: err.message,
+        });
+      }
+    }
+  }
+
   return {
     claudeRoot: paths.root,
     promptEditorDir: dstDir,
     filesUpdated,
     settingsUpdated,
     preferences,
+    runtime,
+    desktopConfig,
+    desktopInstalls: desktopInstalls.length,
+    desktopAsarResults,
   };
 }
 
-/** Inspect Claude Code prompt-editor installation and settings status. */
+/** Inspect Claude Code and Claude Desktop patch status. */
 export function getClaudeStatus(opts = {}) {
   const paths = opts.claudePaths || discoverClaudePaths();
+  const patchDir = opts.patchDir || getClaudePatchDir();
   const settings = readSettingsSafe(paths.settingsJson);
   const pluginDirs = String(settings?.env?.CLAUDE_CODE_PLUGIN_DIRS || "");
+  const desktopConfigPath =
+    paths.desktopConfigJson || path.join(discoverClaudeDesktopConfigDir(), "config.json");
+  const desktopCfg = readSettingsSafe(desktopConfigPath);
+  const desktopInstalls = opts.claudePaths
+    ? []
+    : discoverClaudeDesktopInstallations().map((inst) => ({
+        resourcesDir: inst.resourcesDir,
+        asarPath: inst.asarPath,
+        asar: inspectClaudeDesktopAsar(inst.asarPath),
+      }));
+
+  const runtimeFiles = {};
+  for (const item of CLAUDE_RUNTIME_FILES) {
+    runtimeFiles[item.dst] = fs.existsSync(path.join(patchDir, item.dst));
+  }
+
   return {
     claudeRootExists: fs.existsSync(paths.root),
     claudeMdExists: fs.existsSync(paths.claudeMd),
     promptEditorInstalled: fs.existsSync(path.join(paths.promptEditorDir, ".claude-plugin")),
     promptEditorEnabled: pluginDirs.includes(paths.promptEditorDir),
     promptEditorDir: paths.promptEditorDir,
+    patchDir,
+    runtimeFiles,
+    desktopConfigExists: fs.existsSync(desktopConfigPath),
+    desktopOnboardingBypassed:
+      desktopCfg.windowSizeWasSignedIn === true && desktopCfg.hasTrackedInitialActivation === true,
+    desktopInstallations: desktopInstalls,
   };
 }
 
-/** Unwire prompt-editor from settings.json while preserving unrelated keys. */
+/** Unwire prompt-editor from settings.json and restore Claude Desktop app.asar backups. */
 export function restoreClaudePatches(opts = {}) {
   const paths = opts.claudePaths || discoverClaudePaths();
-  if (!fs.existsSync(paths.settingsJson)) {
-    return { updated: false };
+  let updated = false;
+  if (fs.existsSync(paths.settingsJson)) {
+    const settings = readSettingsSafe(paths.settingsJson);
+    const raw = String(settings?.env?.CLAUDE_CODE_PLUGIN_DIRS || "");
+    if (raw.includes(paths.promptEditorDir)) {
+      const sep = process.platform === "win32" ? ";" : ":";
+      const nextDirs = raw
+        .split(sep)
+        .map((s) => s.trim())
+        .filter((s) => s && s !== paths.promptEditorDir);
+      if (nextDirs.length > 0) {
+        settings.env.CLAUDE_CODE_PLUGIN_DIRS = nextDirs.join(sep);
+      } else {
+        delete settings.env.CLAUDE_CODE_PLUGIN_DIRS;
+      }
+      writeJsonAtomicPreserve(paths.settingsJson, settings);
+      updated = true;
+    }
   }
-  const settings = readSettingsSafe(paths.settingsJson);
-  const raw = String(settings?.env?.CLAUDE_CODE_PLUGIN_DIRS || "");
-  if (!raw.includes(paths.promptEditorDir)) {
-    return { updated: false };
+
+  const desktopInstalls = opts.desktopAsarPath
+    ? [{ asarPath: path.resolve(opts.desktopAsarPath) }]
+    : opts.skipDesktopAsar || opts.claudePaths
+    ? []
+    : discoverClaudeDesktopInstallations();
+
+  const desktopRestored = [];
+  for (const inst of desktopInstalls) {
+    if (!fs.existsSync(`${inst.asarPath}.agentic-bak`)) continue;
+    try {
+      desktopRestored.push(restoreClaudeDesktopAsarPatch(inst.asarPath));
+    } catch (err) {
+      desktopRestored.push({ asarPath: inst.asarPath, error: err.message });
+    }
   }
-  const sep = process.platform === "win32" ? ";" : ":";
-  const nextDirs = raw
-    .split(sep)
-    .map((s) => s.trim())
-    .filter((s) => s && s !== paths.promptEditorDir);
-  if (nextDirs.length > 0) {
-    settings.env.CLAUDE_CODE_PLUGIN_DIRS = nextDirs.join(sep);
-  } else {
-    delete settings.env.CLAUDE_CODE_PLUGIN_DIRS;
-  }
-  writeJsonAtomicPreserve(paths.settingsJson, settings);
-  return { updated: true };
+
+  return { updated, desktopRestored };
 }

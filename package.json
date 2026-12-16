@@ -11,7 +11,8 @@
   "bin": {
     "agentic-patches": "./bin/agentic-patches.mjs",
     "agy-account": "./patches/antigravity/agy-account.mjs",
-    "agy-agents": "./patches/antigravity/agy-agents.mjs"
+    "agy-agents": "./patches/antigravity/agy-agents.mjs",
+    "claude-account": "./patches/claude/claude-account.mjs"
   },
   "engines": {
     "node": ">=18.0.0"

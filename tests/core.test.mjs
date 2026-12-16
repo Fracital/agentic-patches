@@ -23,10 +23,28 @@ import {
   verifyAsar,
   writeAsar,
 } from "../core/asar.mjs";
+import { discoverClaudeDesktopInstallations } from "../core/platform.mjs";
 import { syncPrompts, toAntigravityPrompt, toClaudePrompt } from "../core/prompt-sync.mjs";
 import { auditStickers, ensureSticker, loadManifest } from "../core/stickers.mjs";
 import { applyAntigravityUserPreferences } from "../patches/antigravity/index.mjs";
-import { applyClaudePatches, applyClaudeUserPreferences, getClaudeStatus, restoreClaudePatches } from "../patches/claude/index.mjs";
+import {
+  applyClaudeDesktopConfig,
+  applyClaudePatches,
+  applyClaudeUserPreferences,
+  getClaudeStatus,
+  restoreClaudePatches,
+} from "../patches/claude/index.mjs";
+import {
+  applyClaudeDesktopAsarPatch,
+  CLAUDE_MAIN_MARKER,
+  CLAUDE_PRELOAD_START_MARKER,
+  inspectClaudeDesktopAsar,
+  patchClaudeLauncherJs,
+  patchClaudePreloadJs,
+  restoreClaudeDesktopAsarPatch,
+  verifyClaudeDesktopAsar,
+} from "../patches/claude/desktopAsar.mjs";
+import { ClaudeAccountPoolManager, REMOTE_CLAUDE_SYNC_PY } from "../patches/claude/claude-account.mjs";
 
 const require = createRequire(import.meta.url);
 const {
@@ -805,6 +823,234 @@ test("Real installed Antigravity app.asar patches cleanly on a temporary copy", 
     for (const val of Object.values(status.checks)) {
       assert.equal(val, true);
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("discoverClaudeDesktopInstallations finds Linux, macOS, and Windows ASAR paths", () => {
+  const dir = makeTempDir();
+  try {
+    const linuxRes = path.join(dir, "linux-home", "Applications", "Claude", "resources");
+    fs.mkdirSync(linuxRes, { recursive: true });
+    fs.writeFileSync(path.join(linuxRes, "app.asar"), "dummy");
+    const foundLinux = discoverClaudeDesktopInstallations({
+      platform: "linux",
+      home: path.join(dir, "linux-home"),
+    });
+    assert.ok(foundLinux.some((i) => i.asarPath === fs.realpathSync(path.join(linuxRes, "app.asar"))));
+
+    const macRes = path.join(dir, "mac-home", "Applications", "Claude.app", "Contents", "Resources");
+    fs.mkdirSync(macRes, { recursive: true });
+    fs.writeFileSync(path.join(macRes, "app.asar"), "dummy");
+    const foundMac = discoverClaudeDesktopInstallations({
+      platform: "darwin",
+      home: path.join(dir, "mac-home"),
+    });
+    assert.ok(foundMac.some((i) => i.asarPath === fs.realpathSync(path.join(macRes, "app.asar"))));
+
+    const winLocal = path.join(dir, "win-local");
+    const winRes = path.join(winLocal, "AnthropicClaude", "app-1.2.3", "resources");
+    fs.mkdirSync(winRes, { recursive: true });
+    fs.writeFileSync(path.join(winRes, "app.asar"), "dummy");
+    const foundWin = discoverClaudeDesktopInstallations({
+      platform: "win32",
+      home: path.join(dir, "win-home"),
+      localAppData: winLocal,
+    });
+    assert.ok(foundWin.some((i) => i.asarPath === fs.realpathSync(path.join(winRes, "app.asar"))));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Claude Desktop ASAR patch, idempotency, verify, and restore round-trip", () => {
+  const dir = makeTempDir();
+  try {
+    const asarPath = path.join(dir, "app.asar");
+    const launcherBuf = Buffer.from('"use strict";require("./index.pre.js");\n');
+    const mainViewBuf = Buffer.from('"use strict";const electron = require("electron");\n');
+    const mainWinBuf = Buffer.from('"use strict";const electron = require("electron");\n');
+
+    const chunks = [launcherBuf, mainViewBuf, mainWinBuf];
+    let offset = 0;
+    const buildFiles = {};
+    for (const [name, buf] of [
+      ["launcher.js", launcherBuf],
+      ["mainView.js", mainViewBuf],
+      ["mainWindow.js", mainWinBuf],
+    ]) {
+      buildFiles[name] = { offset: String(offset), size: buf.length, integrity: sha256Integrity(buf) };
+      offset += buf.length;
+    }
+
+    const header = {
+      files: {
+        ".vite": {
+          files: {
+            build: { files: buildFiles },
+          },
+        },
+      },
+    };
+    writeAsar(asarPath, header, chunks);
+
+    assert.equal(inspectClaudeDesktopAsar(asarPath).patched, false);
+
+    const customPatches = path.resolve("patches/claude/claudeCustomPatches.js");
+    const poolModule = path.resolve("patches/claude/claudeAccountPool.js");
+    const res1 = applyClaudeDesktopAsarPatch(asarPath, customPatches, poolModule);
+    assert.equal(res1.patched, true);
+    assert.equal(fs.existsSync(`${asarPath}.agentic-bak`), true);
+
+    const status = inspectClaudeDesktopAsar(asarPath);
+    assert.equal(status.patched, true);
+    assert.equal(status.hasBackup, true);
+    assert.equal(status.checks["launcher.js"], true);
+    assert.equal(status.checks["mainView.js"], true);
+    assert.equal(status.checks["mainWindow.js"], true);
+
+    // Re-applying is idempotent
+    const res2 = applyClaudeDesktopAsarPatch(asarPath, customPatches, poolModule);
+    assert.equal(res2.patched, true);
+    verifyClaudeDesktopAsar(asarPath);
+
+    // Pure helpers are idempotent
+    const patchedLauncher = patchClaudeLauncherJs('require("./index.pre.js");');
+    assert.ok(patchedLauncher.includes(CLAUDE_MAIN_MARKER));
+    assert.equal(patchClaudeLauncherJs(patchedLauncher), patchedLauncher);
+
+    const patchedPreload = patchClaudePreloadJs('console.log("orig");');
+    assert.ok(patchedPreload.includes(CLAUDE_PRELOAD_START_MARKER));
+    assert.equal(patchClaudePreloadJs(patchedPreload), patchedPreload);
+
+    restoreClaudeDesktopAsarPatch(asarPath);
+    assert.equal(inspectClaudeDesktopAsar(asarPath).patched, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("applyClaudeDesktopConfig sets onboarding bypass flags without removing custom keys", () => {
+  const dir = makeTempDir();
+  try {
+    const cfgPath = path.join(dir, "config.json");
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({ locale: "en-US", windowSizeWasSignedIn: false, customField: "preserve-me" }, null, 2)
+    );
+    const res = applyClaudeDesktopConfig({
+      desktopConfigJson: cfgPath,
+      accountUuid: "00000000-0000-4000-8000-000000000001",
+    });
+    assert.equal(res.updated, true);
+    const written = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    assert.equal(written.windowSizeWasSignedIn, true);
+    assert.equal(written.hasTrackedInitialActivation, true);
+    assert.equal(written.insecureStorageNoticeShown, true);
+    assert.equal(written.lastKnownAccountUuid, "00000000-0000-4000-8000-000000000001");
+    assert.equal(written.customField, "preserve-me");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ClaudeAccountPoolManager handles add, remove, switch, 429 auto-rotation, pooled usage, and remote sync", () => {
+  const dir = makeTempDir();
+  try {
+    const stateDir = path.join(dir, "claude-state");
+    const cfgFile = path.join(dir, "agentic-config.json");
+    const mgr = new ClaudeAccountPoolManager({ stateDir, configFile: cfgFile });
+
+    mgr.addProfile("acct-a", {
+      label: "Account A",
+      sessionKey: "session-cookie-placeholder-alpha-123456",
+      accountUuid: "00000000-0000-4000-8000-00000000000a",
+    });
+    mgr.addProfile("acct-b", {
+      label: "Account B",
+      sessionKey: "session-cookie-placeholder-beta-789012",
+      accountUuid: "00000000-0000-4000-8000-00000000000b",
+    });
+
+    const st1 = mgr.getStatus();
+    assert.equal(st1.active, "acct-a");
+    assert.equal(st1.poolCount, 2);
+    assert.equal(st1.readyCount, 2);
+
+    mgr.recordUsage("acct-a", { remainingFraction: 0.4 });
+    mgr.recordUsage("acct-b", { remainingFraction: 0.8 });
+    const usage = mgr.getPooledUsage();
+    assert.equal(usage.poolCount, 2);
+    assert.equal(usage.remainingPct, 60);
+
+    // Simulate HTTP 429 on acct-a -> automatically rotates to acct-b
+    const rot = mgr.markRateLimited("acct-a", 120);
+    assert.equal(rot.rotated, true);
+    assert.equal(rot.previous, "acct-a");
+    assert.equal(rot.next, "acct-b");
+    assert.equal(mgr.getStatus().active, "acct-b");
+    assert.equal(mgr.getActiveSession().name, "acct-b");
+
+    // Remove acct-b -> falls back to acct-a
+    const afterRemove = mgr.removeProfile("acct-b");
+    assert.equal(afterRemove.poolCount, 1);
+    assert.equal(afterRemove.active, "acct-a");
+
+    // Verify REMOTE_CLAUDE_SYNC_PY executes cleanly via python3
+    const pyRes = spawnSync("python3", ["-"], {
+      input: REMOTE_CLAUDE_SYNC_PY,
+      encoding: "utf8",
+      env: { ...process.env, CLAUDE_ACCOUNT_STATE_DIR: stateDir, HOME: dir },
+    });
+    assert.equal(pyRes.status, 0);
+    const bundle = JSON.parse(pyRes.stdout);
+    assert.ok(bundle.profiles["acct-a"]);
+
+    // Verify extractRemoteBundle restores into a second clean manager
+    const mgr2 = new ClaudeAccountPoolManager({
+      stateDir: path.join(dir, "claude-state-2"),
+      configFile: path.join(dir, "agentic-config-2.json"),
+    });
+    const ext = mgr2.extractRemoteBundle(bundle);
+    assert.deepEqual(ext.synced, ["acct-a"]);
+    assert.equal(mgr2.getStatus().active, "acct-a");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Claude live.js and live.css follow simplistic Anthropic-native design with Darcy Reed identity", () => {
+  const js = fs.readFileSync(path.resolve("patches/claude/live.js"), "utf8");
+  const css = fs.readFileSync(path.resolve("patches/claude/live.css"), "utf8");
+  assert.ok(js.includes("Darcy Reed"));
+  assert.ok(js.includes("claudeAccountPool"));
+  assert.ok(js.includes("Sync from devbox"));
+  assert.ok(js.includes("Pooled usage"));
+  assert.ok(!/ready-badge|status-dot|progress-bar/i.test(js));
+  assert.ok(!/ready-badge|status-dot|progress-bar/i.test(css));
+  assert.ok(css.includes("--claude-pool-accent: #d97757"));
+});
+
+test("Real installed Claude Desktop app.asar patches cleanly on a temporary copy", () => {
+  const realBak = "/usr/lib/claude-desktop/resources/app.asar.agentic-bak";
+  const realAsar = fs.existsSync(realBak) ? realBak : "/usr/lib/claude-desktop/resources/app.asar";
+  if (!fs.existsSync(realAsar)) return;
+  const dir = makeTempDir();
+  try {
+    const copyAsar = path.join(dir, "app.asar");
+    fs.copyFileSync(realAsar, copyAsar);
+    const customPatches = path.resolve("patches/claude/claudeCustomPatches.js");
+    const poolModule = path.resolve("patches/claude/claudeAccountPool.js");
+    const res = applyClaudeDesktopAsarPatch(copyAsar, customPatches, poolModule);
+    assert.equal(res.patched, true);
+    const status = inspectClaudeDesktopAsar(copyAsar);
+    assert.equal(status.patched, true);
+    assert.equal(status.checks["launcher.js"], true);
+    assert.equal(status.checks["mainView.js"], true);
+    assert.equal(status.checks["mainWindow.js"], true);
+    restoreClaudeDesktopAsarPatch(copyAsar);
+    assert.equal(inspectClaudeDesktopAsar(copyAsar).patched, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

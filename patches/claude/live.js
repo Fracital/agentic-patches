@@ -1,0 +1,711 @@
+(() => {
+  "use strict";
+
+  const DEFAULT_DISPLAY_NAME = "Darcy Reed";
+  const CHECK_SVG =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
+    '<path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/>' +
+    "</svg>";
+
+  const MENU_ID = "claude-pool-menu";
+  const SETTINGS_CARD_ID = "claude-pool-settings-card";
+  const SETUP_BACKDROP_ID = "claude-pool-setup-backdrop";
+  const SETUP_MODAL_ID = "claude-pool-setup-modal";
+  const USAGE_NOTE_ID = "claude-pool-usage-note";
+
+  if (typeof window.__claudePoolCleanup === "function") {
+    try {
+      window.__claudePoolCleanup();
+    } catch {}
+  }
+
+  let latestStatus = null;
+  let latestUsage = null;
+  let latestConfig = null;
+  let latestIdentity = {
+    displayName: DEFAULT_DISPLAY_NAME,
+    maskNativeIdentity: true,
+    avatarDataUrl: null,
+  };
+  let menuOpen = false;
+  let setupDismissed = false;
+  let currentAnchor = null;
+  let menuError = null;
+  let loginRedirectAttempted = false;
+  let scanScheduled = false;
+  let unsubscribeBridge = null;
+
+  function syncThemeClass() {
+    try {
+      const bg = getComputedStyle(document.body).backgroundColor;
+      const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      if (m) {
+        const lum = (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000;
+        document.documentElement.classList.toggle("claude-pool-dark", lum < 128);
+      }
+    } catch {}
+  }
+
+  function getBridge() {
+    return window.claudeAccountPool || null;
+  }
+
+  function formatCooldown(sec) {
+    if (!sec || sec <= 0) return "";
+    if (sec < 60) return `${sec}s`;
+    const mins = Math.floor(sec / 60);
+    const rem = sec % 60;
+    return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+  }
+
+  function initialLetter(text) {
+    const s = String(text || "D").trim();
+    return (s[0] || "D").toUpperCase();
+  }
+
+  async function refreshAll() {
+    const bridge = getBridge();
+    if (!bridge) return;
+    try {
+      latestStatus = await bridge.getStatus();
+    } catch {}
+    try {
+      latestUsage = await bridge.getUsage();
+    } catch {}
+    try {
+      latestConfig = await bridge.getConfig();
+    } catch {}
+    try {
+      const id = await bridge.getIdentity();
+      if (id && typeof id === "object") {
+        latestIdentity = {
+          displayName: id.displayName || DEFAULT_DISPLAY_NAME,
+          maskNativeIdentity: id.maskNativeIdentity !== false,
+          avatarDataUrl: id.avatarDataUrl || null,
+        };
+      }
+    } catch {}
+  }
+
+  // ---- Onboarding / Get Started Bypass ----
+  function isLoginOrOnboardingPage() {
+    const p = window.location.pathname || "";
+    return /^\/(login|get-started|onboarding)(\/|$)/i.test(p);
+  }
+
+  async function handleOnboardingBypass() {
+    if (!isLoginOrOnboardingPage()) return;
+    const bridge = getBridge();
+    if (!bridge) return;
+    if (latestStatus?.active && !loginRedirectAttempted) {
+      loginRedirectAttempted = true;
+      try {
+        await bridge.switchAccount(latestStatus.active);
+        window.location.replace("https://claude.ai/new");
+        return;
+      } catch {}
+    }
+    if (!setupDismissed && (!latestStatus?.profiles || latestStatus.profiles.length === 0)) {
+      renderSetupModal();
+    }
+  }
+
+  // ---- Darcy Reed Identity Masking & Profile Anchor ----
+  function maskProfileButton(btn) {
+    if (!(btn instanceof HTMLElement)) return;
+    if (btn.closest(`#${MENU_ID}`) || btn.closest(`#${SETTINGS_CARD_ID}`) || btn.closest(`#${SETUP_BACKDROP_ID}`)) {
+      return;
+    }
+
+    const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    btn.setAttribute("data-claude-pool-anchor", "1");
+
+    // Hide email clutter and replace upstream display name with Darcy Reed
+    const textEls = btn.querySelectorAll("span, div, p");
+    let nameApplied = false;
+    for (const el of textEls) {
+      if (el.children.length > 0) continue;
+      const t = (el.textContent || "").trim();
+      if (!t) continue;
+      if (t.includes("@") && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t)) {
+        el.setAttribute("data-claude-pool-hidden-email", "1");
+        continue;
+      }
+      if (/^(free|pro|max|team|enterprise)(\s+plan)?$/i.test(t)) {
+        continue;
+      }
+      if (!nameApplied && t.length >= 2 && t.length <= 64) {
+        if (el.textContent !== displayName) {
+          el.textContent = displayName;
+        }
+        nameApplied = true;
+      }
+    }
+
+    // Apply Darcy Reed avatar if available
+    const avatarUrl = latestIdentity?.avatarDataUrl;
+    if (avatarUrl && avatarUrl.startsWith("data:image/")) {
+      const existingImg = btn.querySelector("img.claude-pool-inline-avatar");
+      if (!existingImg) {
+        const nativeImg = btn.querySelector("img");
+        if (nativeImg) {
+          nativeImg.src = avatarUrl;
+          nativeImg.classList.add("claude-pool-inline-avatar");
+        } else {
+          const initialsBadge = btn.querySelector("[class*='rounded-full']");
+          if (initialsBadge && initialsBadge instanceof HTMLElement) {
+            const img = document.createElement("img");
+            img.src = avatarUrl;
+            img.alt = displayName;
+            img.className = "claude-pool-inline-avatar";
+            initialsBadge.replaceWith(img);
+          }
+        }
+      }
+    }
+
+    if (currentAnchor !== btn) {
+      currentAnchor = btn;
+      btn.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        toggleMenu(btn);
+      });
+    }
+  }
+
+  function scanIdentityAndAnchors() {
+    if (!latestIdentity?.maskNativeIdentity) return;
+    const displayName = latestIdentity.displayName || DEFAULT_DISPLAY_NAME;
+
+    // Detect sidebar bottom profile button (usually inside nav/aside with user menu or email)
+    const buttons = document.querySelectorAll("nav button, aside button, [data-testid*='user-menu' i], [aria-label*='account' i]");
+    for (const btn of buttons) {
+      if (!(btn instanceof HTMLElement)) continue;
+      if (btn.closest(`#${MENU_ID}`) || btn.closest(`#${SETTINGS_CARD_ID}`)) continue;
+      const rect = btn.getBoundingClientRect();
+      if (rect.width < 100 || rect.height < 28 || rect.height > 84) continue;
+      const text = (btn.textContent || "").trim();
+      if (!text || text.length > 120) continue;
+      const isBottomSidebar = rect.left < 320 && rect.bottom > window.innerHeight - 140;
+      const hasAccountHint =
+        text.includes("@") ||
+        text.includes(displayName) ||
+        /user-menu|profile/i.test(btn.getAttribute("data-testid") || "") ||
+        isBottomSidebar;
+      if (hasAccountHint) {
+        maskProfileButton(btn);
+        break;
+      }
+    }
+
+    // Mask greeting line ("Welcome back, <name>" / "Good morning, <name>")
+    const headings = document.querySelectorAll("main h1, main h2");
+    for (const h of headings) {
+      if (!(h instanceof HTMLElement) || h.children.length > 1) continue;
+      const t = (h.textContent || "").trim();
+      const greet = /^(Welcome back|Good morning|Good afternoon|Good evening|Back at it),\s+(.+?)(!|\.)?$/i.exec(t);
+      if (greet && greet[2].trim() !== displayName) {
+        h.textContent = `${greet[1]}, ${displayName}${greet[3] || ""}`;
+      }
+    }
+  }
+
+  // ---- Account Pool Popover ----
+  function closeMenu() {
+    menuOpen = false;
+    const el = document.getElementById(MENU_ID);
+    if (el) el.hidden = true;
+  }
+
+  function toggleMenu(anchor) {
+    if (menuOpen) {
+      closeMenu();
+      return;
+    }
+    menuOpen = true;
+    renderMenu(anchor);
+  }
+
+  function buildAccountRows(container, status) {
+    const bridge = getBridge();
+    const list = document.createElement("div");
+    list.className = "claude-pool-list";
+
+    const profiles = status?.profiles || [];
+    if (profiles.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "claude-pool-card-sub";
+      empty.style.padding = "6px 10px";
+      empty.textContent = "No accounts in pool yet.";
+      list.appendChild(empty);
+    }
+
+    for (const p of profiles) {
+      const row = document.createElement("div");
+      row.className = "claude-pool-item";
+      row.dataset.active = String(Boolean(p.active));
+
+      const avatar = document.createElement("span");
+      avatar.className = "claude-pool-avatar";
+      if (latestIdentity?.avatarDataUrl && p.active) {
+        const img = document.createElement("img");
+        img.src = latestIdentity.avatarDataUrl;
+        img.alt = p.label || p.name;
+        img.style.width = "100%";
+        img.style.height = "100%";
+        img.style.objectFit = "cover";
+        avatar.appendChild(img);
+      } else {
+        avatar.textContent = initialLetter(p.label || p.name);
+      }
+      row.appendChild(avatar);
+
+      const meta = document.createElement("span");
+      meta.className = "claude-pool-meta";
+      const nameEl = document.createElement("span");
+      nameEl.className = "claude-pool-name";
+      nameEl.textContent = p.label || p.name;
+      meta.appendChild(nameEl);
+
+      if (p.cooldownSec > 0) {
+        const subEl = document.createElement("span");
+        subEl.className = "claude-pool-sub";
+        subEl.textContent = `Cooldown ${formatCooldown(p.cooldownSec)}`;
+        meta.appendChild(subEl);
+      }
+      row.appendChild(meta);
+
+      if (p.active) {
+        const check = document.createElement("span");
+        check.className = "claude-pool-check";
+        check.innerHTML = CHECK_SVG;
+        row.appendChild(check);
+      }
+
+      row.addEventListener("click", async (ev) => {
+        if (ev.target && ev.target.closest(".claude-pool-remove")) return;
+        if (!bridge || p.active) return;
+        try {
+          menuError = null;
+          latestStatus = await bridge.switchAccount(p.name);
+          renderAllUi();
+        } catch (err) {
+          menuError = err?.message || "Failed to switch account";
+          renderAllUi();
+        }
+      });
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "claude-pool-remove";
+      removeBtn.title = `Remove ${p.label || p.name}`;
+      removeBtn.textContent = "\u00d7";
+      removeBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        if (!bridge) return;
+        try {
+          menuError = null;
+          latestStatus = await bridge.removeAccount(p.name);
+          latestUsage = await bridge.getUsage();
+          renderAllUi();
+        } catch (err) {
+          menuError = err?.message || "Failed to remove account";
+          renderAllUi();
+        }
+      });
+      row.appendChild(removeBtn);
+
+      list.appendChild(row);
+    }
+
+    container.appendChild(list);
+  }
+
+  function renderMenu(anchor) {
+    let menu = document.getElementById(MENU_ID);
+    if (!menu) {
+      menu = document.createElement("div");
+      menu.id = MENU_ID;
+      document.body.appendChild(menu);
+    }
+    menu.hidden = false;
+    menu.innerHTML = "";
+
+    const label = document.createElement("div");
+    label.className = "claude-pool-section-label";
+    label.textContent = "Accounts";
+    menu.appendChild(label);
+
+    buildAccountRows(menu, latestStatus);
+
+    const divider = document.createElement("div");
+    divider.className = "claude-pool-divider";
+    menu.appendChild(divider);
+
+    const bridge = getBridge();
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "claude-pool-action-row claude-pool-action-accent";
+    addBtn.textContent = "Add current account";
+    addBtn.addEventListener("click", async () => {
+      if (!bridge) return;
+      const count = (latestStatus?.profiles?.length || 0) + 1;
+      try {
+        menuError = null;
+        latestStatus = await bridge.addAccount(`account-${count}`, { label: `Account ${count}` });
+        latestUsage = await bridge.getUsage();
+        renderAllUi();
+      } catch (err) {
+        menuError = err?.message || "Sign in to Claude first to save this session";
+        renderAllUi();
+      }
+    });
+    menu.appendChild(addBtn);
+
+    const syncBtn = document.createElement("button");
+    syncBtn.type = "button";
+    syncBtn.className = "claude-pool-action-row";
+    syncBtn.textContent = "Sync from devbox";
+    syncBtn.addEventListener("click", async () => {
+      if (!bridge) return;
+      const host = latestConfig?.remoteSync?.host || "wisp.baby";
+      try {
+        menuError = null;
+        const res = await bridge.syncRemote({ host });
+        latestStatus = res?.status || (await bridge.getStatus());
+        latestUsage = await bridge.getUsage();
+        renderAllUi();
+      } catch (err) {
+        menuError = err?.message || "Remote sync failed";
+        renderAllUi();
+      }
+    });
+    menu.appendChild(syncBtn);
+
+    const autoRow = document.createElement("div");
+    autoRow.className = "claude-pool-action-row";
+    const autoText = document.createElement("span");
+    autoText.textContent = "Auto-rotate on limit";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "claude-pool-switch";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-checked", String(latestStatus?.autoSwitch !== false));
+    toggle.innerHTML = '<span class="claude-pool-switch-thumb"></span>';
+    toggle.addEventListener("click", async () => {
+      if (!bridge) return;
+      const nextVal = !(latestStatus?.autoSwitch !== false);
+      latestStatus = await bridge.setAutoSwitch(nextVal);
+      renderAllUi();
+    });
+    autoRow.appendChild(autoText);
+    autoRow.appendChild(toggle);
+    menu.appendChild(autoRow);
+
+    if (menuError) {
+      const errEl = document.createElement("div");
+      errEl.className = "claude-pool-error";
+      errEl.style.padding = "4px 10px";
+      errEl.textContent = menuError;
+      menu.appendChild(errEl);
+    }
+
+    if (anchor && anchor.getBoundingClientRect) {
+      const rect = anchor.getBoundingClientRect();
+      const menuRect = menu.getBoundingClientRect();
+      const left = Math.max(12, Math.min(window.innerWidth - menuRect.width - 12, rect.left));
+      const top = rect.top - menuRect.height - 8 > 12 ? rect.top - menuRect.height - 8 : rect.bottom + 8;
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+    }
+  }
+
+  // ---- Native Settings Accounts Card ----
+  function renderSettingsCard() {
+    const isSettings = /\/settings(\/|$)/i.test(window.location.pathname || "");
+    const existing = document.getElementById(SETTINGS_CARD_ID);
+    if (!isSettings) {
+      if (existing) existing.remove();
+      return;
+    }
+
+    const hostContainer = document.querySelector("main") || document.body;
+    let card = existing;
+    if (!card) {
+      card = document.createElement("section");
+      card.id = SETTINGS_CARD_ID;
+      hostContainer.appendChild(card);
+    }
+    card.innerHTML = "";
+
+    const header = document.createElement("div");
+    header.className = "claude-pool-card-header";
+    const titleWrap = document.createElement("div");
+    const title = document.createElement("div");
+    title.className = "claude-pool-card-title";
+    title.textContent = "Accounts";
+    titleWrap.appendChild(title);
+    header.appendChild(titleWrap);
+
+    if (latestUsage && latestUsage.poolCount > 0 && latestUsage.remainingPct !== null) {
+      const usageSummary = document.createElement("div");
+      usageSummary.className = "claude-pool-card-sub";
+      usageSummary.textContent = `${latestUsage.remainingPct}% pooled remaining`;
+      header.appendChild(usageSummary);
+    }
+    card.appendChild(header);
+
+    buildAccountRows(card, latestStatus);
+
+    const actions = document.createElement("div");
+    actions.className = "claude-pool-btn-row";
+    const bridge = getBridge();
+
+    const addLocalBtn = document.createElement("button");
+    addLocalBtn.type = "button";
+    addLocalBtn.className = "claude-pool-btn-primary";
+    addLocalBtn.textContent = "Add account";
+    addLocalBtn.addEventListener("click", async () => {
+      if (!bridge) return;
+      const count = (latestStatus?.profiles?.length || 0) + 1;
+      try {
+        menuError = null;
+        latestStatus = await bridge.addAccount(`account-${count}`, { label: `Account ${count}` });
+        latestUsage = await bridge.getUsage();
+        renderAllUi();
+      } catch (err) {
+        menuError = err?.message || "Failed to add account";
+        renderAllUi();
+      }
+    });
+    actions.appendChild(addLocalBtn);
+
+    const syncBtn = document.createElement("button");
+    syncBtn.type = "button";
+    syncBtn.className = "claude-pool-btn-secondary";
+    syncBtn.textContent = "Sync from devbox";
+    syncBtn.addEventListener("click", async () => {
+      if (!bridge) return;
+      const host = latestConfig?.remoteSync?.host || "wisp.baby";
+      try {
+        menuError = null;
+        const res = await bridge.syncRemote({ host });
+        latestStatus = res?.status || (await bridge.getStatus());
+        latestUsage = await bridge.getUsage();
+        renderAllUi();
+      } catch (err) {
+        menuError = err?.message || "Remote sync failed";
+        renderAllUi();
+      }
+    });
+    actions.appendChild(syncBtn);
+
+    card.appendChild(actions);
+
+    if (menuError) {
+      const errEl = document.createElement("div");
+      errEl.className = "claude-pool-error";
+      errEl.textContent = menuError;
+      card.appendChild(errEl);
+    }
+  }
+
+  // ---- Minimal Pooled Usage Note ----
+  function renderPooledUsageNote() {
+    const usage = latestUsage;
+    const existing = document.getElementById(USAGE_NOTE_ID);
+    if (!usage || usage.poolCount < 1 || usage.remainingPct === null) {
+      if (existing) existing.remove();
+      return;
+    }
+
+    const usagePopup = document.querySelector(
+      "[data-testid*='usage' i], [aria-label*='usage' i], [role='menu'], [role='dialog']"
+    );
+    if (!usagePopup || usagePopup.closest(`#${MENU_ID}`) || usagePopup.closest(`#${SETUP_BACKDROP_ID}`)) {
+      return;
+    }
+    const text = (usagePopup.textContent || "").toLowerCase();
+    if (!text.includes("usage") && !text.includes("limit") && !text.includes("plan")) {
+      return;
+    }
+
+    let note = usagePopup.querySelector(`#${USAGE_NOTE_ID}`);
+    if (!note) {
+      note = document.createElement("div");
+      note.id = USAGE_NOTE_ID;
+      usagePopup.appendChild(note);
+    }
+    const label = usage.poolCount === 1 ? "1 account" : `${usage.poolCount} accounts`;
+    note.innerHTML =
+      `<span>Pooled usage (${label})</span>` +
+      `<span class="claude-pool-usage-val">${usage.remainingPct}% remaining</span>`;
+  }
+
+  // ---- First-run Setup Modal (empty pool only) ----
+  function renderSetupModal() {
+    if (setupDismissed) return;
+    if (latestStatus?.profiles && latestStatus.profiles.length > 0) {
+      const old = document.getElementById(SETUP_BACKDROP_ID);
+      if (old) old.remove();
+      return;
+    }
+
+    let backdrop = document.getElementById(SETUP_BACKDROP_ID);
+    if (!backdrop) {
+      backdrop = document.createElement("div");
+      backdrop.id = SETUP_BACKDROP_ID;
+      document.body.appendChild(backdrop);
+    }
+    backdrop.hidden = false;
+    backdrop.innerHTML = "";
+
+    const modal = document.createElement("div");
+    modal.id = SETUP_MODAL_ID;
+
+    const title = document.createElement("div");
+    title.className = "claude-pool-card-title";
+    title.textContent = "Set up Claude account pool";
+    modal.appendChild(title);
+
+    const sub = document.createElement("div");
+    sub.className = "claude-pool-card-sub";
+    sub.textContent = "Sync your accounts from devbox or add a local account.";
+    modal.appendChild(sub);
+
+    const hostInput = document.createElement("input");
+    hostInput.type = "text";
+    hostInput.className = "claude-pool-input";
+    hostInput.placeholder = "devbox host (e.g. wisp.baby)";
+    hostInput.value = latestConfig?.remoteSync?.host || "wisp.baby";
+    modal.appendChild(hostInput);
+
+    const statusLine = document.createElement("div");
+    statusLine.className = "claude-pool-error";
+    modal.appendChild(statusLine);
+
+    const btnRow = document.createElement("div");
+    btnRow.className = "claude-pool-btn-row";
+    const bridge = getBridge();
+
+    const syncBtn = document.createElement("button");
+    syncBtn.type = "button";
+    syncBtn.className = "claude-pool-btn-primary";
+    syncBtn.textContent = "Sync from devbox";
+    syncBtn.addEventListener("click", async () => {
+      if (!bridge) return;
+      const host = hostInput.value.trim();
+      if (!host) {
+        statusLine.textContent = "Enter an SSH host first.";
+        return;
+      }
+      syncBtn.disabled = true;
+      statusLine.textContent = "";
+      try {
+        const res = await bridge.syncRemote({ host });
+        latestStatus = res?.status || (await bridge.getStatus());
+        latestUsage = await bridge.getUsage();
+        backdrop.remove();
+        renderAllUi();
+      } catch (err) {
+        statusLine.textContent = err?.message || "Sync failed";
+      } finally {
+        syncBtn.disabled = false;
+      }
+    });
+    btnRow.appendChild(syncBtn);
+
+    const localBtn = document.createElement("button");
+    localBtn.type = "button";
+    localBtn.className = "claude-pool-btn-secondary";
+    localBtn.textContent = "Add local account";
+    localBtn.addEventListener("click", () => {
+      setupDismissed = true;
+      backdrop.remove();
+    });
+    btnRow.appendChild(localBtn);
+
+    modal.appendChild(btnRow);
+    backdrop.appendChild(modal);
+  }
+
+  function renderAllUi() {
+    syncThemeClass();
+    scanIdentityAndAnchors();
+    renderSettingsCard();
+    renderPooledUsageNote();
+    if (menuOpen && currentAnchor) {
+      renderMenu(currentAnchor);
+    }
+  }
+
+  function scheduleScan() {
+    if (scanScheduled) return;
+    scanScheduled = true;
+    requestAnimationFrame(() => {
+      scanScheduled = false;
+      renderAllUi();
+    });
+  }
+
+  function onDocumentClick(ev) {
+    if (!menuOpen) return;
+    const menu = document.getElementById(MENU_ID);
+    if (menu && !menu.contains(ev.target) && (!currentAnchor || !currentAnchor.contains(ev.target))) {
+      closeMenu();
+    }
+  }
+
+  function onKeyDown(ev) {
+    if (ev.key === "Escape" && menuOpen) {
+      closeMenu();
+    }
+  }
+
+  const observer = new MutationObserver(() => scheduleScan());
+
+  async function boot() {
+    await refreshAll();
+    await handleOnboardingBypass();
+    renderAllUi();
+
+    const bridge = getBridge();
+    if (bridge && typeof bridge.onStateChange === "function") {
+      unsubscribeBridge = bridge.onStateChange((nextStatus) => {
+        if (nextStatus) {
+          latestStatus = nextStatus;
+          latestUsage = nextStatus.usage || latestUsage;
+          renderAllUi();
+        }
+      });
+    }
+
+    document.addEventListener("click", onDocumentClick, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    if (document.body) {
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  window.__claudePoolCleanup = () => {
+    observer.disconnect();
+    document.removeEventListener("click", onDocumentClick, true);
+    document.removeEventListener("keydown", onKeyDown, true);
+    if (typeof unsubscribeBridge === "function") {
+      try {
+        unsubscribeBridge();
+      } catch {}
+    }
+    for (const id of [MENU_ID, SETTINGS_CARD_ID, SETUP_BACKDROP_ID, USAGE_NOTE_ID]) {
+      const el = document.getElementById(id);
+      if (el) el.remove();
+    }
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => void boot(), { once: true });
+  } else {
+    void boot();
+  }
+})();

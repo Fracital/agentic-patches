@@ -1,0 +1,424 @@
+/* agentic-patches Anthropic-native live stylesheet for Claude Desktop */
+
+:root {
+  --claude-pool-surface: #ffffff;
+  --claude-pool-surface-subtle: #faf9f5;
+  --claude-pool-surface-hover: rgba(31, 30, 29, 0.055);
+  --claude-pool-surface-active: rgba(217, 119, 87, 0.11);
+  --claude-pool-text: #141413;
+  --claude-pool-text-muted: #73726c;
+  --claude-pool-border: rgba(31, 30, 29, 0.12);
+  --claude-pool-divider: rgba(31, 30, 29, 0.09);
+  --claude-pool-input-bg: #ffffff;
+  --claude-pool-accent: #d97757;
+  --claude-pool-accent-hover: #c6613f;
+  --claude-pool-accent-fg: #ffffff;
+  --claude-pool-track: rgba(31, 30, 29, 0.22);
+  --claude-pool-shadow: 0 2px 8px rgba(20, 20, 19, 0.08), 0 8px 24px rgba(20, 20, 19, 0.1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --claude-pool-surface: #262624;
+    --claude-pool-surface-subtle: #1f1f1d;
+    --claude-pool-surface-hover: rgba(250, 249, 245, 0.065);
+    --claude-pool-surface-active: rgba(217, 119, 87, 0.16);
+    --claude-pool-text: #faf9f5;
+    --claude-pool-text-muted: #a6a59e;
+    --claude-pool-border: rgba(250, 249, 245, 0.12);
+    --claude-pool-divider: rgba(250, 249, 245, 0.09);
+    --claude-pool-input-bg: #1f1f1d;
+    --claude-pool-accent: #d97757;
+    --claude-pool-accent-hover: #e08567;
+    --claude-pool-accent-fg: #ffffff;
+    --claude-pool-track: rgba(250, 249, 245, 0.24);
+    --claude-pool-shadow: 0 4px 14px rgba(0, 0, 0, 0.32), 0 12px 30px rgba(0, 0, 0, 0.4);
+  }
+}
+
+html.claude-pool-dark,
+html.dark,
+body.dark,
+[data-theme="dark"] {
+  --claude-pool-surface: #262624;
+  --claude-pool-surface-subtle: #1f1f1d;
+  --claude-pool-surface-hover: rgba(250, 249, 245, 0.065);
+  --claude-pool-surface-active: rgba(217, 119, 87, 0.16);
+  --claude-pool-text: #faf9f5;
+  --claude-pool-text-muted: #a6a59e;
+  --claude-pool-border: rgba(250, 249, 245, 0.12);
+  --claude-pool-divider: rgba(250, 249, 245, 0.09);
+  --claude-pool-input-bg: #1f1f1d;
+  --claude-pool-accent: #d97757;
+  --claude-pool-accent-hover: #e08567;
+  --claude-pool-accent-fg: #ffffff;
+  --claude-pool-track: rgba(250, 249, 245, 0.24);
+  --claude-pool-shadow: 0 4px 14px rgba(0, 0, 0, 0.32), 0 12px 30px rgba(0, 0, 0, 0.4);
+}
+
+/* Vertically centered Darcy Reed profile row without email clutter */
+[data-claude-pool-anchor="1"] {
+  cursor: pointer !important;
+  display: flex !important;
+  align-items: center !important;
+}
+
+[data-claude-pool-hidden-email="1"] {
+  display: none !important;
+}
+
+.claude-pool-inline-avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--claude-pool-border);
+}
+
+/* Native Anthropic-style Account Pool popover */
+#claude-pool-menu {
+  position: fixed;
+  z-index: 2147483000;
+  min-width: 264px;
+  max-width: 320px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--claude-pool-surface);
+  color: var(--claude-pool-text);
+  border: 1px solid var(--claude-pool-border);
+  box-shadow: var(--claude-pool-shadow);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+#claude-pool-menu[hidden] {
+  display: none !important;
+}
+
+.claude-pool-section-label {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--claude-pool-text-muted);
+}
+
+.claude-pool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.claude-pool-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--claude-pool-text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  transition: background-color 120ms ease;
+}
+
+.claude-pool-item:hover {
+  background: var(--claude-pool-surface-hover);
+}
+
+.claude-pool-item[data-active="true"] {
+  background: var(--claude-pool-surface-active);
+}
+
+.claude-pool-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #ffffff;
+  background: var(--claude-pool-accent);
+  flex-shrink: 0;
+  text-transform: uppercase;
+  overflow: hidden;
+}
+
+.claude-pool-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.claude-pool-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--claude-pool-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.claude-pool-sub {
+  font-size: 11px;
+  color: var(--claude-pool-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.claude-pool-check {
+  color: var(--claude-pool-accent);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.claude-pool-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--claude-pool-text-muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  flex-shrink: 0;
+  opacity: 0.65;
+}
+
+.claude-pool-remove:hover {
+  background: rgba(198, 63, 63, 0.14);
+  color: #c63f3f;
+  opacity: 1;
+}
+
+.claude-pool-divider {
+  height: 1px;
+  margin: 6px 2px;
+  background: var(--claude-pool-divider);
+}
+
+.claude-pool-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--claude-pool-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.claude-pool-action-row:hover {
+  background: var(--claude-pool-surface-hover);
+}
+
+.claude-pool-action-accent {
+  color: var(--claude-pool-accent);
+}
+
+.claude-pool-switch {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  border-radius: 999px;
+  border: 0;
+  padding: 0;
+  background: var(--claude-pool-track);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease;
+}
+
+.claude-pool-switch[aria-checked="true"] {
+  background: var(--claude-pool-accent);
+}
+
+.claude-pool-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 140ms ease;
+}
+
+.claude-pool-switch[aria-checked="true"] .claude-pool-switch-thumb {
+  transform: translateX(14px);
+}
+
+/* Native Settings Accounts section */
+#claude-pool-settings-card {
+  margin-top: 16px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  background: var(--claude-pool-surface);
+  border: 1px solid var(--claude-pool-border);
+  color: var(--claude-pool-text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.claude-pool-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.claude-pool-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--claude-pool-text);
+}
+
+.claude-pool-card-sub {
+  font-size: 12px;
+  color: var(--claude-pool-text-muted);
+}
+
+.claude-pool-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--claude-pool-border);
+  background: var(--claude-pool-input-bg);
+  color: var(--claude-pool-text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.claude-pool-input:focus {
+  outline: 2px solid var(--claude-pool-accent);
+  outline-offset: -1px;
+}
+
+.claude-pool-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.claude-pool-btn-primary {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--claude-pool-accent);
+  color: var(--claude-pool-accent-fg);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.claude-pool-btn-primary:hover:not(:disabled) {
+  background: var(--claude-pool-accent-hover);
+}
+
+.claude-pool-btn-primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.claude-pool-btn-secondary {
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--claude-pool-border);
+  background: transparent;
+  color: var(--claude-pool-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.claude-pool-btn-secondary:hover {
+  background: var(--claude-pool-surface-hover);
+}
+
+.claude-pool-error {
+  font-size: 11.5px;
+  color: #c63f3f;
+}
+
+/* First-run setup modal (only shown when pool is empty) */
+#claude-pool-setup-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483100;
+  background: rgba(0, 0, 0, 0.48);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+#claude-pool-setup-backdrop[hidden] {
+  display: none !important;
+}
+
+#claude-pool-setup-modal {
+  width: 100%;
+  max-width: 420px;
+  background: var(--claude-pool-surface);
+  border: 1px solid var(--claude-pool-border);
+  border-radius: 14px;
+  box-shadow: var(--claude-pool-shadow);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  color: var(--claude-pool-text);
+  font-size: 13px;
+}
+
+/* Minimal combined pooled usage note */
+#claude-pool-usage-note {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--claude-pool-divider);
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--claude-pool-text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#claude-pool-usage-note .claude-pool-usage-val {
+  color: var(--claude-pool-accent);
+  font-weight: 500;
+  white-space: nowrap;
+}

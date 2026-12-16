@@ -11,6 +11,7 @@ import { runAgyAccount } from "../patches/antigravity/agy-account.mjs";
 import { runAgyAgents } from "../patches/antigravity/agy-agents.mjs";
 import { applyAntigravityPatches, getAntigravityStatus, restoreAntigravityPatches } from "../patches/antigravity/index.mjs";
 import { applyClaudePatches, getClaudeStatus, restoreClaudePatches } from "../patches/claude/index.mjs";
+import { runClaudeAccount } from "../patches/claude/claude-account.mjs";
 
 function printHelp() {
   console.log(`agentic-patches - Cross-platform patch manager for Antigravity and Claude Code
@@ -40,6 +41,7 @@ Usage:
 
   agentic-patches agy-account <status|list|switch|usage|auto-switch> ...
   agentic-patches agy-agents <list|get|whoami|send> ...
+  agentic-patches claude-account <status|list|add|remove|switch|usage|sync> ...
 `);
 }
 
@@ -92,6 +94,11 @@ async function cmdStatus(argv) {
   console.log(
     `Claude Code: root=${claude.claudeRootExists}, prompt-editor=${claude.promptEditorInstalled ? "installed" : "missing"}, enabled=${claude.promptEditorEnabled}`
   );
+  for (const inst of claude.desktopInstallations || []) {
+    console.log(
+      `  Claude Desktop ASAR: ${inst.asarPath} (${inst.asar.patched ? "patched" : "unpatched"}, bak=${inst.asar.hasBackup})`
+    );
+  }
   console.log(
     `Prompt sync: inSync=${prompt.inSync}, newer=${prompt.newer} (claude=${prompt.claude.exists}, antigravity=${prompt.antigravity.exists})`
   );
@@ -112,7 +119,7 @@ async function cmdApply(argv) {
     results.antigravity = applyAntigravityPatches({ liveOnly, skipLs });
   }
   if (!agyOnly) {
-    results.claude = applyClaudePatches();
+    results.claude = applyClaudePatches({ liveOnly });
   }
   const cfg = loadConfig();
   if (cfg.promptSync?.syncOnApply && !agyOnly && !claudeOnly) {
@@ -323,6 +330,7 @@ async function main() {
   if (cmd === "accounts" || cmd === "account") return cmdAccounts(rest);
   if (cmd === "agy-account") return runAgyAccount(rest);
   if (cmd === "agy-agents") return runAgyAgents(rest);
+  if (cmd === "claude-account") return runClaudeAccount(rest);
   throw new Error(`Unknown command: ${cmd}`);
 }
 
