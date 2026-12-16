@@ -87,8 +87,8 @@
   const DEFAULT_CONFIG = {
     id: "none",
     tier: "balanced",
-    opacity: 0.85,
-    dim: 0.45,
+    opacity: 0.92,
+    dim: 0.25,
     panelGlass: true,
     panelBlur: 10,
     pauseOnBlur: true,
@@ -459,6 +459,7 @@
   let mediaEl = null;
   let gl = null;
   let ctx2d = null;
+  let fallback2D = false;
   let glProgram = null;
   let glActiveShaderId = null;
   let glQuadBuf = null;
@@ -483,7 +484,13 @@
   }
 
   function isLightTheme() {
-    return document.documentElement.classList.contains("agy-theme-light");
+    const r = document.documentElement;
+    return (
+      r.classList.contains("agy-custom-theme-light") ||
+      r.classList.contains("agy-theme-light") ||
+      r.classList.contains("light") ||
+      r.getAttribute("data-theme") === "light"
+    );
   }
 
   function ensureHost() {
@@ -493,6 +500,8 @@
     const el = document.createElement("div");
     el.id = HOST_ID;
     el.setAttribute("aria-hidden", "true");
+    el.style.display = "block";
+    el.style.visibility = "visible";
     dimEl = document.createElement("div");
     dimEl.id = DIM_ID;
     el.appendChild(dimEl);
@@ -514,6 +523,7 @@
     glActiveShaderId = null;
     glQuadBuf = null;
     ctx2d = null;
+    fallback2D = false;
     if (canvasEl) {
       canvasEl.remove();
       canvasEl = null;
@@ -545,15 +555,19 @@
   function ensureWebGLProgram(shaderKey) {
     if (!canvasEl) return false;
     if (!gl) {
+      const glOpts = {
+        alpha: false,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: false,
+        powerPreference: "low-power",
+      };
       gl =
-        canvasEl.getContext("webgl", {
-          alpha: false,
-          antialias: false,
-          depth: false,
-          stencil: false,
-          preserveDrawingBuffer: false,
-          powerPreference: "low-power",
-        }) || null;
+        canvasEl.getContext("webgl", glOpts) ||
+        canvasEl.getContext("experimental-webgl", glOpts) ||
+        canvasEl.getContext("webgl2", glOpts) ||
+        null;
       if (!gl) return false;
       glQuadBuf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, glQuadBuf);
@@ -679,8 +693,40 @@
     }
   }
 
+  function renderCanvas2DFallback(opt) {
+    if (!ctx2d || !canvasEl) return;
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    const pal = computePalette(config.accent, isLightTheme());
+    const toCss = (c, a = 1) => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a})`;
+    const param = Array.isArray(opt?.p) ? opt.p : [1.0, 0.24, 1.0];
+    const t = simTimeSec * (param[1] || 0.24) * 1.8;
+
+    ctx2d.fillStyle = toCss(pal.bg, 1);
+    ctx2d.fillRect(0, 0, w, h);
+
+    const x1 = w * (0.3 + 0.22 * Math.sin(t * 0.9) + (mouseX - 0.5) * 0.18);
+    const y1 = h * (0.32 + 0.2 * Math.cos(t * 0.7) + (mouseY - 0.5) * 0.18);
+    const g1 = ctx2d.createRadialGradient(x1, y1, 0, x1, y1, Math.max(w, h) * 0.65);
+    g1.addColorStop(0, toCss(pal.main, 0.72));
+    g1.addColorStop(0.55, toCss(pal.cool, 0.32));
+    g1.addColorStop(1, toCss(pal.bg, 0));
+    ctx2d.fillStyle = g1;
+    ctx2d.fillRect(0, 0, w, h);
+
+    const x2 = w * (0.72 + 0.2 * Math.cos(t * 0.8) - (mouseX - 0.5) * 0.15);
+    const y2 = h * (0.68 + 0.22 * Math.sin(t * 0.6) - (mouseY - 0.5) * 0.15);
+    const g2 = ctx2d.createRadialGradient(x2, y2, 0, x2, y2, Math.max(w, h) * 0.6);
+    g2.addColorStop(0, toCss(pal.warm, 0.68));
+    g2.addColorStop(0.5, toCss(pal.main, 0.24));
+    g2.addColorStop(1, toCss(pal.bg, 0));
+    ctx2d.fillStyle = g2;
+    ctx2d.fillRect(0, 0, w, h);
+  }
+
   function renderWebGL(opt) {
     if (!gl || !glProgram || !canvasEl) return;
+    gl.viewport(0, 0, canvasEl.width, canvasEl.height);
     const pal = computePalette(config.accent, isLightTheme());
     const param = Array.isArray(opt.p) ? opt.p : [1.0, 0.24, 1.0];
     gl.useProgram(glProgram);
@@ -744,7 +790,8 @@
     mouseY += (targetMouseY - mouseY) * Math.min(1, dt * 6);
 
     const opt = getOption(config.id);
-    if (ctx2d) renderCanvas2D(dt, opt.shader);
+    if (ctx2d && fallback2D) renderCanvas2DFallback(opt);
+    else if (ctx2d) renderCanvas2D(dt, opt.shader);
     else if (gl) renderWebGL(opt);
 
     rafId = requestAnimationFrame(tick);
@@ -816,7 +863,7 @@
     }
 
     const needs2D = opt.shader.startsWith("2d-");
-    const modeChanged = (needs2D && !ctx2d) || (!needs2D && !gl);
+    const modeChanged = (needs2D && (!ctx2d || fallback2D)) || (!needs2D && !gl && !fallback2D);
     if (!canvasEl || modeChanged) {
       destroyRenderers();
       canvasEl = document.createElement("canvas");
@@ -826,14 +873,27 @@
 
     resizeCanvas();
     if (needs2D) {
+      fallback2D = false;
       ctx2d = canvasEl.getContext("2d", { alpha: false });
       initCanvas2D(opt.shader);
       renderCanvas2D(0.016, opt.shader);
     } else if (ensureWebGLProgram(opt.shader)) {
+      fallback2D = false;
       renderWebGL(opt);
     } else {
+      // Fall back to animated Canvas2D shader if WebGL is unavailable or software-disabled.
       destroyRenderers();
-      return;
+      canvasEl = document.createElement("canvas");
+      canvasEl.className = "agy-fx-bg-canvas";
+      host.prepend(canvasEl);
+      resizeCanvas();
+      ctx2d = canvasEl.getContext("2d", { alpha: false });
+      if (!ctx2d) {
+        destroyRenderers();
+        return;
+      }
+      fallback2D = true;
+      renderCanvas2DFallback(opt);
     }
 
     syncLoopState();
@@ -920,6 +980,7 @@
       return () => listeners.delete(cb);
     },
   };
+  window.AgyBackgrounds = window.__agyBackgrounds;
 
   window.__agyBgCleanup = () => {
     stopLoop();

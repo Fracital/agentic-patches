@@ -44,6 +44,7 @@ try {
         removeProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:removeProfile', name),
         enableProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:enableProfile', name),
         getIdentity: () => electron_1.ipcRenderer.invoke('agy-account:getIdentity'),
+        listProviderModels: (provider, opts) => electron_1.ipcRenderer.invoke('agy-account:listProviderModels', provider, opts),
         openBrowser: (url) => electron_1.ipcRenderer.invoke('agy-browser:open', url),
         onStateChange: (callback) => {
             if (typeof callback !== 'function') return () => {};

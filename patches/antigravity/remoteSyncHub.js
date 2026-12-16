@@ -542,6 +542,12 @@ class RemoteSyncHubServer {
           sendJson(res, 200, this.accountManager.exportCredentialBundle());
           return;
         }
+        if (method === "GET" && pathname === "/account/models") {
+          const provider = url.searchParams.get("provider") || "antigravity";
+          const force = url.searchParams.get("force") === "1";
+          sendJson(res, 200, await this.accountManager.listProviderModels(provider, { forceRefresh: force }));
+          return;
+        }
         if (method === "POST" && pathname === "/account/remove") {
           const body = await readJsonBody(req);
           sendJson(res, 200, await this.accountManager.removeProfile(body?.name));

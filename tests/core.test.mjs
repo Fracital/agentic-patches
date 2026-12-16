@@ -1688,3 +1688,314 @@ test("Claude Desktop backend overrides Google Antigravity built-in 0% Claude quo
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("account pool deduplicates same-email profiles preferring active/enabled over removed", () => {
+  const { AccountProxyManager, discoverProfiles } = require("../patches/antigravity/accountProxy.js");
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dedupe-test-"));
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+
+  try {
+    const fakeHome = path.join(tmpRoot, "home");
+    const fakeState = path.join(tmpRoot, "agy-state");
+    const fakeClaudeState = path.join(tmpRoot, "claude-state");
+    process.env.HOME = fakeHome;
+    process.env.AGY_ACCOUNT_STATE_DIR = fakeState;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = fakeClaudeState;
+
+    const activeDir = path.join(fakeHome, ".gemini-default");
+    const removedDir = path.join(fakeHome, ".gemini-olddup");
+    const otherDir = path.join(fakeHome, ".gemini-second");
+    fs.mkdirSync(activeDir, { recursive: true });
+    fs.mkdirSync(removedDir, { recursive: true });
+    fs.mkdirSync(otherDir, { recursive: true });
+
+    const tokActive = JSON.stringify({
+      id_token_email: "User.One@Example.com",
+      auth_method: "AUTH_METHOD_OAUTH",
+      token: { access_token: "tok-1", expiry: "2099-01-01T00:00:00Z" },
+    });
+    const tokRemoved = JSON.stringify({
+      email: "user.one@example.com",
+      access_token: "tok-old",
+    });
+    const tokOther = JSON.stringify({
+      id_token_email: "user.two@example.com",
+      auth_method: "AUTH_METHOD_OAUTH",
+      token: { access_token: "tok-2", expiry: "2099-01-01T00:00:00Z" },
+    });
+
+    fs.writeFileSync(path.join(activeDir, "jetski-standalone-oauth-token"), tokActive);
+    fs.writeFileSync(path.join(removedDir, "oauth_creds.json"), tokRemoved);
+    fs.writeFileSync(path.join(otherDir, "jetski-standalone-oauth-token"), tokOther);
+
+    fs.mkdirSync(fakeState, { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeState, "proxy-state.json"),
+      JSON.stringify({
+        activeProfile: "default",
+        disabledProfiles: ["olddup"],
+      })
+    );
+
+    const disc = discoverProfiles();
+    const userOneDisc = disc.profiles.filter(
+      (p) => (p.email || "").toLowerCase() === "user.one@example.com"
+    );
+    assert.equal(userOneDisc.length, 1);
+    assert.equal(userOneDisc[0].name, "default");
+
+    const mgr = new AccountProxyManager();
+    const status = mgr.getStatus();
+    const userOneEntries = status.profiles.filter(
+      (p) => (p.email || "").toLowerCase() === "user.one@example.com"
+    );
+    assert.equal(userOneEntries.length, 1);
+    assert.equal(userOneEntries[0].name, "default");
+    assert.equal(userOneEntries[0].inPool, true);
+    assert.equal(userOneEntries[0].active, true);
+    assert.equal(status.profiles.some((p) => p.name === "olddup"), false);
+    assert.equal(status.profiles.length, 2);
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("Claude Desktop accounts auto-discover into unified pool without mutating Claude files", () => {
+  const { AccountProxyManager, discoverProfiles } = require("../patches/antigravity/accountProxy.js");
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-claude-autodiscover-"));
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+
+  try {
+    const fakeHome = path.join(tmpRoot, "home");
+    const fakeState = path.join(tmpRoot, "agy-state");
+    const fakeClaudeState = path.join(tmpRoot, "claude-state");
+    process.env.HOME = fakeHome;
+    process.env.AGY_ACCOUNT_STATE_DIR = fakeState;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = fakeClaudeState;
+
+    const p1Dir = path.join(fakeClaudeState, "profiles", "work");
+    const p2Dir = path.join(fakeClaudeState, "profiles", "personal");
+    fs.mkdirSync(p1Dir, { recursive: true });
+    fs.mkdirSync(p2Dir, { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
+
+    const p1Session = JSON.stringify({
+      name: "work",
+      email: "work-claude@example.com",
+      sessionKey: "sk-ant-sid01-work-valid-key",
+    });
+    const p2Session = JSON.stringify({
+      name: "personal",
+      email: "personal-claude@example.com",
+      oauth: { accessToken: "sk-ant-oat01-personal-token" },
+    });
+    const activeCreds = JSON.stringify({
+      email: "cli-claude@example.com",
+      claudeAiOauth: { accessToken: "sk-ant-oat01-cli-token" },
+    });
+    const futureCooldown = Date.now() + 90_000;
+
+    fs.writeFileSync(path.join(p1Dir, "session.json"), p1Session);
+    fs.writeFileSync(path.join(p2Dir, "session.json"), p2Session);
+    fs.writeFileSync(path.join(fakeHome, ".claude", ".credentials.json"), activeCreds);
+    fs.writeFileSync(
+      path.join(fakeClaudeState, "state.json"),
+      JSON.stringify({
+        active: "work",
+        order: ["work", "personal"],
+        cooldowns: { personal: futureCooldown },
+        usage: { work: { remainingFraction: 0.72, resetAt: "2099-01-01T00:00:00Z" } },
+      })
+    );
+
+    const disc = discoverProfiles();
+    const claudeDisc = disc.profiles.filter((p) => p.authMethod === "claude");
+    assert.equal(claudeDisc.length, 3);
+    assert.ok(claudeDisc.some((p) => p.email === "work-claude@example.com"));
+    assert.ok(claudeDisc.some((p) => p.email === "personal-claude@example.com"));
+    assert.ok(claudeDisc.some((p) => p.email === "cli-claude@example.com"));
+
+    const mgr = new AccountProxyManager();
+    const status = mgr.getStatus();
+    const workEntry = status.profiles.find((p) => p.email === "work-claude@example.com");
+    const personalEntry = status.profiles.find((p) => p.email === "personal-claude@example.com");
+    assert.equal(workEntry?.authMethod, "claude");
+    assert.equal(workEntry?.inCooldown, false);
+    assert.equal(workEntry?.quotaSnapshot?.remainingFraction, 0.72);
+    assert.equal(personalEntry?.authMethod, "claude");
+    assert.equal(personalEntry?.inCooldown, true);
+    assert.ok(personalEntry?.cooldownRemainingSec > 0);
+
+    // Removing a Claude profile from Antigravity's pool must NOT delete Claude Desktop's files.
+    mgr.removeProfile(personalEntry.name);
+    assert.equal(fs.readFileSync(path.join(p1Dir, "session.json"), "utf8"), p1Session);
+    assert.equal(fs.readFileSync(path.join(p2Dir, "session.json"), "utf8"), p2Session);
+    assert.equal(fs.readFileSync(path.join(fakeHome, ".claude", ".credentials.json"), "utf8"), activeCreds);
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("listProviderModels wiring, ChatGPT/AI Studio parsers, and live model fetch caching work cleanly", async () => {
+  const {
+    AccountProxyManager,
+    parseChatGptModelsResponse,
+    parseAiStudioModelsResponse,
+  } = require("../patches/antigravity/accountProxy.js");
+
+  const asarMjs = fs.readFileSync(path.resolve("core/asar.mjs"), "utf8");
+  const customPatches = fs.readFileSync(path.resolve("patches/antigravity/customPatches.js"), "utf8");
+  const syncHub = fs.readFileSync(path.resolve("patches/antigravity/remoteSyncHub.js"), "utf8");
+  assert.match(asarMjs, /agy-account:listProviderModels/);
+  assert.match(customPatches, /agy-account:listProviderModels/);
+  assert.match(customPatches, /\/account\/models\?provider=/);
+  assert.match(syncHub, /pathname === "\/account\/models"/);
+
+  const cgParsed = parseChatGptModelsResponse({
+    models: [
+      { slug: "gpt-5", title: "GPT-5" },
+      { slug: "o3-mini", title: "o3-mini" },
+      { slug: "gpt-5", title: "GPT-5 Duplicate" },
+    ],
+  });
+  assert.deepEqual(cgParsed, [
+    { id: "gpt-5", label: "GPT-5" },
+    { id: "o3-mini", label: "o3-mini" },
+  ]);
+
+  const aiObjParsed = parseAiStudioModelsResponse(
+    ")]}'\n" +
+      JSON.stringify({
+        models: [
+          { name: "models/gemini-2.5-pro", displayName: "Gemini 2.5 Pro" },
+          { name: "models/gemini-2.5-flash", displayName: "Gemini 2.5 Flash" },
+        ],
+      })
+  );
+  assert.deepEqual(aiObjParsed, [
+    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+  ]);
+
+  const aiArrParsed = parseAiStudioModelsResponse(
+    ")]}'\n" +
+      JSON.stringify([
+        [
+          ["models/gemini-3.0-pro-exp", null, null, "Gemini 3.0 Pro Exp"],
+          ["models/gemini-2.5-flash-lite", null, null, "Gemini 2.5 Flash Lite"],
+        ],
+      ])
+  );
+  assert.deepEqual(aiArrParsed, [
+    { id: "gemini-3.0-pro-exp", label: "Gemini 3.0 Pro Exp" },
+    { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite" },
+  ]);
+
+  const mockServer = http.createServer((req, res) => {
+    if (req.url === "/backend-api/models") {
+      assert.equal(req.headers.authorization, "Bearer cg-live-tok");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          models: [
+            { slug: "gpt-4o", title: "GPT-4o" },
+            { slug: "o4-mini", title: "o4-mini" },
+          ],
+        })
+      );
+      return;
+    }
+    if (req.url === "/ListModels") {
+      assert.match(String(req.headers.authorization || ""), /^SAPISIDHASH /);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        ")]}'\n" +
+          JSON.stringify({
+            models: [{ name: "models/gemini-2.5-pro-preview", displayName: "Gemini 2.5 Pro Preview" }],
+          })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => mockServer.listen(0, "127.0.0.1", resolve));
+  const mockPort = mockServer.address().port;
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-models-test-"));
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  try {
+    process.env.HOME = path.join(tmpRoot, "home");
+    process.env.AGY_ACCOUNT_STATE_DIR = path.join(tmpRoot, "agy-state");
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = path.join(tmpRoot, "claude-state");
+    fs.mkdirSync(process.env.HOME, { recursive: true });
+
+    const mgr = new AccountProxyManager();
+    await mgr.saveChatGptWebProfile("cg-test", {
+      email: "cg@example.com",
+      accessToken: "cg-live-tok",
+      cookieHeader: "__Secure-next-auth.session-token=abc",
+    });
+    await mgr.saveAiStudioWebProfile("ai-test", {
+      email: "ai@example.com",
+      sapisid: "SAP_TEST_123",
+      cookieHeader: "SAPISID=SAP_TEST_123",
+    });
+
+    const cgModels = await mgr.listProviderModels("chatgpt", {
+      modelsUrl: `http://127.0.0.1:${mockPort}/backend-api/models`,
+    });
+    assert.equal(cgModels.source, "live");
+    assert.deepEqual(cgModels.models, [
+      { id: "gpt-4o", label: "GPT-4o" },
+      { id: "o4-mini", label: "o4-mini" },
+    ]);
+    const savedCg = JSON.parse(
+      fs.readFileSync(path.join(process.env.AGY_ACCOUNT_STATE_DIR, "profiles", "cg-test", "chatgpt_session.json"), "utf8")
+    );
+    assert.equal(savedCg.availableModels.length, 2);
+
+    const aiModels = await mgr.listProviderModels("aistudio", {
+      modelsUrl: `http://127.0.0.1:${mockPort}/ListModels`,
+    });
+    assert.equal(aiModels.source, "live");
+    assert.deepEqual(aiModels.models, [
+      { id: "gemini-2.5-pro-preview", label: "Gemini 2.5 Pro Preview" },
+    ]);
+    const savedAi = JSON.parse(
+      fs.readFileSync(path.join(process.env.AGY_ACCOUNT_STATE_DIR, "profiles", "ai-test", "aistudio_session.json"), "utf8")
+    );
+    assert.equal(savedAi.availableModels.length, 1);
+
+    const claudeFallback = await mgr.listProviderModels("claude");
+    assert.equal(claudeFallback.source, "fallback");
+    assert.ok(claudeFallback.models.some((m) => m.id === "claude-sonnet-4-6"));
+  } finally {
+    await new Promise((resolve) => mockServer.close(resolve));
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

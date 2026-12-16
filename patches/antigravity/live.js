@@ -627,8 +627,31 @@
   function renderPoolList(container, opts = {}) {
     const { onMutate = null, onError = null } = opts;
     const profiles = latestStatus?.profiles || [];
-    const pooled = profiles.filter((p) => p.hasCredentials && p.inPool !== false);
-    const excluded = profiles.filter((p) => !p.hasCredentials || p.inPool === false);
+    const seenActive = new Set();
+    const seenActiveEmails = new Set();
+    const pooled = [];
+    for (const p of profiles) {
+      if (!p || !p.hasCredentials || p.inPool === false) continue;
+      const method = String(p.authMethod || "antigravity").toLowerCase();
+      const emailKey = String(p.email || "").trim().toLowerCase();
+      const dedupKey = emailKey ? `${method}::${emailKey}` : `${method}::name:${String(p.name || "").toLowerCase()}`;
+      if (seenActive.has(dedupKey)) continue;
+      seenActive.add(dedupKey);
+      if (emailKey) seenActiveEmails.add(emailKey);
+      pooled.push(p);
+    }
+    const seenExcluded = new Set();
+    const excluded = [];
+    for (const p of profiles) {
+      if (!p || !p.hasCredentials || p.inPool !== false) continue;
+      const method = String(p.authMethod || "antigravity").toLowerCase();
+      const emailKey = String(p.email || "").trim().toLowerCase();
+      if (emailKey && seenActiveEmails.has(emailKey)) continue;
+      const dedupKey = emailKey ? `${method}::${emailKey}` : `${method}::name:${String(p.name || "").toLowerCase()}`;
+      if (seenActive.has(dedupKey) || seenExcluded.has(dedupKey)) continue;
+      seenExcluded.add(dedupKey);
+      excluded.push(p);
+    }
 
     const list = document.createElement("div");
     list.className = "agy-m3-account-list";
@@ -746,6 +769,99 @@
     }
 
     container.appendChild(list);
+  }
+
+  function normalizeProviderModels(res) {
+    const rawList = Array.isArray(res) ? res : Array.isArray(res?.models) ? res.models : [];
+    const out = [];
+    const seen = new Set();
+    for (const item of rawList) {
+      if (typeof item === "string") {
+        const id = item.trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        out.push({ id, label: id });
+        continue;
+      }
+      if (!item || typeof item !== "object") continue;
+      const id = String(item.id || item.value || item.name || "").trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const label = String(item.label || item.displayName || item.name || id).trim();
+      out.push({ id, label });
+    }
+    return out;
+  }
+
+  function populateDynamicModelSelect(selectEl, provider, preferredModel = "", opts = {}) {
+    if (!selectEl) return Promise.resolve([]);
+    const { keepSavedOption = false } = opts;
+    const reqId = String((Number(selectEl.dataset.agyModelReqId || "0") || 0) + 1);
+    selectEl.dataset.agyModelReqId = reqId;
+    selectEl.innerHTML = "";
+    const loadingOpt = document.createElement("option");
+    loadingOpt.value = preferredModel || "";
+    loadingOpt.textContent = "Loading models...";
+    loadingOpt.disabled = true;
+    loadingOpt.selected = true;
+    selectEl.appendChild(loadingOpt);
+    selectEl.disabled = true;
+
+    const fetcher = window.agyAccountBridge?.listProviderModels;
+    if (typeof fetcher !== "function") {
+      selectEl.innerHTML = "";
+      const fallbackOpt = document.createElement("option");
+      fallbackOpt.value = keepSavedOption ? preferredModel || "" : "";
+      fallbackOpt.textContent =
+        keepSavedOption && preferredModel ? `${preferredModel} (Sign in to refresh)` : "Sign in to fetch live models";
+      selectEl.appendChild(fallbackOpt);
+      selectEl.disabled = !keepSavedOption || !preferredModel;
+      return Promise.resolve([]);
+    }
+
+    return Promise.resolve()
+      .then(() => fetcher(provider))
+      .then((res) => {
+        if (selectEl.dataset.agyModelReqId !== reqId) return [];
+        const models = normalizeProviderModels(res);
+        selectEl.innerHTML = "";
+        if (models.length === 0) {
+          const emptyOpt = document.createElement("option");
+          emptyOpt.value = keepSavedOption ? preferredModel || "" : "";
+          emptyOpt.textContent =
+            keepSavedOption && preferredModel ? `${preferredModel} (Sign in to refresh)` : "Sign in to fetch live models";
+          selectEl.appendChild(emptyOpt);
+          selectEl.disabled = !keepSavedOption || !preferredModel;
+          return [];
+        }
+        let matched = false;
+        for (const m of models) {
+          const opt = document.createElement("option");
+          opt.value = m.id;
+          opt.textContent = m.label;
+          if (preferredModel && m.id === preferredModel) {
+            opt.selected = true;
+            matched = true;
+          }
+          selectEl.appendChild(opt);
+        }
+        if (!matched && selectEl.options.length > 0) {
+          selectEl.options[0].selected = true;
+        }
+        selectEl.disabled = false;
+        return models;
+      })
+      .catch(() => {
+        if (selectEl.dataset.agyModelReqId !== reqId) return [];
+        selectEl.innerHTML = "";
+        const errOpt = document.createElement("option");
+        errOpt.value = keepSavedOption ? preferredModel || "" : "";
+        errOpt.textContent =
+          keepSavedOption && preferredModel ? `${preferredModel} (Sign in to refresh)` : "Sign in to fetch live models";
+        selectEl.appendChild(errOpt);
+        selectEl.disabled = !keepSavedOption || !preferredModel;
+        return [];
+      });
   }
 
   function closeAddAccountModal() {
@@ -874,6 +990,10 @@
         labelInput.value = `acct-${(latestStatus?.poolCount || 0) + 1}`;
         form.appendChild(labelInput);
 
+        if (typeof window.agyAccountBridge?.listProviderModels === "function") {
+          void window.agyAccountBridge.listProviderModels("antigravity").catch(() => undefined);
+        }
+
         const btnRow = document.createElement("div");
         btnRow.className = "agy-btn-row";
 
@@ -954,18 +1074,8 @@
 
         const modelSelect = document.createElement("select");
         modelSelect.className = "agy-input";
-        const aiModels = [
-          { value: "gemini-2.5-pro", label: "gemini-2.5-pro (Default)" },
-          { value: "gemini-2.5-flash", label: "gemini-2.5-flash" },
-        ];
-        const curAiModel = latestConfig?.aiStudio?.model || "gemini-2.5-pro";
-        for (const m of aiModels) {
-          const opt = document.createElement("option");
-          opt.value = m.value;
-          opt.textContent = m.label;
-          if (m.value === curAiModel) opt.selected = true;
-          modelSelect.appendChild(opt);
-        }
+        const curAiModel = latestConfig?.aiStudio?.model || "";
+        void populateDynamicModelSelect(modelSelect, "aistudio", curAiModel);
 
         const btnRow = document.createElement("div");
         btnRow.className = "agy-btn-row";
@@ -981,7 +1091,7 @@
             return;
           }
           const label = labelInput.value.trim() || `aistudio-${(latestStatus?.poolCount || 0) + 1}`;
-          const model = modelSelect.value || "gemini-2.5-pro";
+          const model = modelSelect.value || latestConfig?.aiStudio?.model || "";
           busy = true;
           modalError = null;
           modalInfo = null;
@@ -989,6 +1099,7 @@
           try {
             const res = await window.agyAccountBridge.signInAiStudioWeb(label, model);
             if (res?.status) latestStatus = res.status;
+            void populateDynamicModelSelect(modelSelect, "aistudio", model);
             if (res?.captured) {
               usageFetchedAt = 0;
               await refreshStatus();
@@ -1018,7 +1129,7 @@
             return;
           }
           const label = labelInput.value.trim() || `aistudio-${(latestStatus?.poolCount || 0) + 1}`;
-          const model = modelSelect.value || "gemini-2.5-pro";
+          const model = modelSelect.value || latestConfig?.aiStudio?.model || "";
           busy = true;
           modalError = null;
           modalInfo = null;
@@ -1026,6 +1137,7 @@
           try {
             const res = await window.agyAccountBridge.captureAiStudioWeb(label, model);
             if (res?.status) latestStatus = res.status;
+            await populateDynamicModelSelect(modelSelect, "aistudio", model);
             usageFetchedAt = 0;
             await refreshStatus();
             void refreshUsage(true);
@@ -1057,18 +1169,8 @@
 
         const modelSelect = document.createElement("select");
         modelSelect.className = "agy-input";
-        const gptModels = [
-          { value: "gpt-4o", label: "gpt-4o (Default)" },
-          { value: "o3-mini", label: "o3-mini" },
-        ];
-        const curGptModel = latestConfig?.chatgpt?.model || "gpt-4o";
-        for (const m of gptModels) {
-          const opt = document.createElement("option");
-          opt.value = m.value;
-          opt.textContent = m.label;
-          if (m.value === curGptModel) opt.selected = true;
-          modelSelect.appendChild(opt);
-        }
+        const curGptModel = latestConfig?.chatgpt?.model || "";
+        void populateDynamicModelSelect(modelSelect, "chatgpt", curGptModel);
 
         const btnRow = document.createElement("div");
         btnRow.className = "agy-btn-row";
@@ -1084,7 +1186,7 @@
             return;
           }
           const label = labelInput.value.trim() || `chatgpt-${(latestStatus?.poolCount || 0) + 1}`;
-          const model = modelSelect.value || "gpt-4o";
+          const model = modelSelect.value || latestConfig?.chatgpt?.model || "";
           busy = true;
           modalError = null;
           modalInfo = null;
@@ -1092,6 +1194,7 @@
           try {
             const res = await window.agyAccountBridge.signInChatGptWeb(label, model);
             if (res?.status) latestStatus = res.status;
+            void populateDynamicModelSelect(modelSelect, "chatgpt", model);
             if (res?.captured) {
               usageFetchedAt = 0;
               await refreshStatus();
@@ -1121,7 +1224,7 @@
             return;
           }
           const label = labelInput.value.trim() || `chatgpt-${(latestStatus?.poolCount || 0) + 1}`;
-          const model = modelSelect.value || "gpt-4o";
+          const model = modelSelect.value || latestConfig?.chatgpt?.model || "";
           busy = true;
           modalError = null;
           modalInfo = null;
@@ -1129,6 +1232,7 @@
           try {
             const res = await window.agyAccountBridge.captureChatGptWeb(label, model);
             if (res?.status) latestStatus = res.status;
+            await populateDynamicModelSelect(modelSelect, "chatgpt", model);
             usageFetchedAt = 0;
             await refreshStatus();
             void refreshUsage(true);
@@ -1159,6 +1263,11 @@
         labelInput.value = "claude-desktop";
         form.appendChild(labelInput);
 
+        const claudeModelSelect = document.createElement("select");
+        claudeModelSelect.className = "agy-input";
+        void populateDynamicModelSelect(claudeModelSelect, "claude", latestConfig?.claudeDesktop?.model || "");
+        form.appendChild(claudeModelSelect);
+
         const importBtn = document.createElement("button");
         importBtn.type = "button";
         importBtn.className = "agy-btn-primary";
@@ -1175,6 +1284,7 @@
           try {
             const res = await window.agyAccountBridge.saveClaudeDesktopProfile(label);
             latestStatus = res.status;
+            await populateDynamicModelSelect(claudeModelSelect, "claude", claudeModelSelect.value || "");
             usageFetchedAt = 0;
             await refreshStatus();
             void refreshUsage(true);
@@ -1607,13 +1717,7 @@
         lModel.textContent = "AI Studio default model";
         const iModel = document.createElement("select");
         iModel.className = "agy-input";
-        for (const m of ["gemini-2.5-pro", "gemini-2.5-flash"]) {
-          const opt = document.createElement("option");
-          opt.value = m;
-          opt.textContent = m;
-          if ((cfg.aiStudio?.model || "gemini-2.5-pro") === m) opt.selected = true;
-          iModel.appendChild(opt);
-        }
+        void populateDynamicModelSelect(iModel, "aistudio", cfg.aiStudio?.model || "", { keepSavedOption: true });
         fModel.appendChild(lModel);
         fModel.appendChild(iModel);
 
@@ -1623,13 +1727,7 @@
         lGpt.textContent = "ChatGPT default model";
         const iGpt = document.createElement("select");
         iGpt.className = "agy-input";
-        for (const m of ["gpt-4o", "o3-mini"]) {
-          const opt = document.createElement("option");
-          opt.value = m;
-          opt.textContent = m;
-          if ((cfg.chatgpt?.model || "gpt-4o") === m) opt.selected = true;
-          iGpt.appendChild(opt);
-        }
+        void populateDynamicModelSelect(iGpt, "chatgpt", cfg.chatgpt?.model || "", { keepSavedOption: true });
         fGpt.appendChild(lGpt);
         fGpt.appendChild(iGpt);
 
@@ -1655,11 +1753,11 @@
               aiStudio: {
                 enabled: true,
                 mode: aiMode,
-                model: iModel.value || "gemini-2.5-pro",
+                model: iModel.value || cfg.aiStudio?.model || "",
               },
               chatgpt: {
                 enabled: true,
-                model: iGpt.value || "gpt-4o",
+                model: iGpt.value || cfg.chatgpt?.model || "",
               },
               claudeDesktop: {
                 enabled: claudeCb.checked,
@@ -1888,8 +1986,10 @@
 
   const APPEARANCE_PANEL_ID = "agy-appearance-panel";
   const THEME_STORAGE_KEY = "agy.customTheme.v1";
-  const THEME_STYLE_ID = "agy-custom-theme-style";
+  const THEME_STYLE_ID = "agy-theme-style";
+  const LEGACY_THEME_STYLE_ID = "agy-custom-theme-style";
   let bgSearchQuery = "";
+  let bgExpanded = false;
   let themeFilter = "all"; // "all" | "light" | "dark"
   let lastClickedSettingsTab = "";
 
@@ -1958,18 +2058,59 @@
     return { name: "default", customBg: "#0b0b10", customAccent: "#a855f7" };
   }
 
-  function applyCustomTheme(themeCfg) {
+  function syncNativeThemeModeButton(light) {
+    try {
+      const targetWord = light ? "light" : "dark";
+      const dialogs = document.querySelectorAll("[role='dialog']");
+      for (const dlg of dialogs) {
+        for (const btn of dlg.querySelectorAll("button, [role='radio'], [role='tab']")) {
+          if (!(btn instanceof HTMLElement)) continue;
+          if (btn.closest(`#${APPEARANCE_PANEL_ID}`)) continue;
+          const txt = (btn.textContent || "").trim().toLowerCase();
+          const aria = (btn.getAttribute("aria-label") || "").trim().toLowerCase();
+          const isMatch =
+            txt === targetWord ||
+            txt === `${targetWord} mode` ||
+            txt === `${targetWord} theme` ||
+            aria === targetWord ||
+            aria === `${targetWord} mode` ||
+            aria === `${targetWord} theme`;
+          if (!isMatch) continue;
+          const alreadyActive =
+            btn.getAttribute("aria-checked") === "true" ||
+            btn.getAttribute("aria-pressed") === "true" ||
+            btn.getAttribute("aria-selected") === "true" ||
+            btn.getAttribute("data-state") === "checked" ||
+            btn.getAttribute("data-state") === "active";
+          if (!alreadyActive) {
+            btn.click();
+          }
+          return;
+        }
+      }
+    } catch {}
+  }
+
+  function applyCustomTheme(themeCfg, opts = {}) {
     const root = document.documentElement;
+    const legacyEl = document.getElementById(LEGACY_THEME_STYLE_ID);
+    if (legacyEl) legacyEl.remove();
     let styleEl = document.getElementById(THEME_STYLE_ID);
     if (!themeCfg || themeCfg.name === "default") {
       root.classList.remove("agy-custom-theme-active", "agy-custom-theme-light", "agy-custom-theme-dark");
       root.removeAttribute("data-agy-theme");
-      if (root.dataset.agyOrigThemeClass) {
+      if (root.dataset.agyOrigThemeClass !== undefined) {
         root.classList.toggle("dark", root.dataset.agyOrigThemeClass === "dark");
         root.classList.toggle("light", root.dataset.agyOrigThemeClass === "light");
         delete root.dataset.agyOrigThemeClass;
       }
+      if (root.dataset.agyOrigDataTheme !== undefined) {
+        if (root.dataset.agyOrigDataTheme) root.setAttribute("data-theme", root.dataset.agyOrigDataTheme);
+        else root.removeAttribute("data-theme");
+        delete root.dataset.agyOrigDataTheme;
+      }
       if (styleEl) styleEl.remove();
+      syncThemeClass();
       return;
     }
     const preset = AGY_THEME_PRESETS.find((t) => t.name === themeCfg.name) || AGY_THEME_PRESETS[0];
@@ -1979,19 +2120,30 @@
     const fg = preset.name === "custom" ? (light ? "#111111" : "#f2f2f2") : preset.fg || (light ? "#111111" : "#f2f2f2");
     const accentFg = isLightHex(accent) ? "#111111" : "#ffffff";
 
-    if (!root.dataset.agyOrigThemeClass) {
+    if (root.dataset.agyOrigThemeClass === undefined) {
       root.dataset.agyOrigThemeClass = root.classList.contains("dark")
         ? "dark"
         : root.classList.contains("light")
           ? "light"
           : "";
     }
+    if (root.dataset.agyOrigDataTheme === undefined) {
+      root.dataset.agyOrigDataTheme = root.getAttribute("data-theme") || "";
+    }
     root.classList.add("agy-custom-theme-active");
     root.classList.toggle("agy-custom-theme-light", light);
     root.classList.toggle("agy-custom-theme-dark", !light);
-    root.classList.toggle("light", light);
-    root.classList.toggle("dark", !light);
+    root.classList.toggle("agy-theme-light", light);
+    root.classList.toggle("agy-theme-dark", !light);
+    root.classList.remove(light ? "dark" : "light");
+    root.classList.add(light ? "light" : "dark");
+    root.setAttribute("data-theme", light ? "light" : "dark");
     root.setAttribute("data-agy-theme", preset.name);
+
+    if (opts.syncNative !== false) {
+      syncNativeThemeModeButton(light);
+    }
+
     if (!styleEl) {
       styleEl = document.createElement("style");
       styleEl.id = THEME_STYLE_ID;
@@ -2005,59 +2157,103 @@
   --agy-theme-surface: color-mix(in srgb, ${bg} 92%, ${fg});
   --agy-theme-raised: color-mix(in srgb, ${bg} 86%, ${fg});
   --agy-theme-border: color-mix(in srgb, ${fg} 15%, transparent);
-  --agy-m3-accent: ${accent};
-  --agy-m3-accent-fg: ${accentFg};
-  --agy-m3-text: ${fg};
-  --agy-m3-text-muted: color-mix(in srgb, ${fg} 62%, ${bg});
-  --agy-m3-surface: color-mix(in srgb, ${bg} 94%, ${fg});
-  --agy-m3-surface-subtle: color-mix(in srgb, ${bg} 88%, ${fg});
-  --agy-m3-border: color-mix(in srgb, ${fg} 16%, transparent);
+  --agy-m3-accent: ${accent} !important;
+  --agy-m3-accent-fg: ${accentFg} !important;
+  --agy-m3-text: ${fg} !important;
+  --agy-m3-text-muted: color-mix(in srgb, ${fg} 60%, ${bg}) !important;
+  --agy-m3-surface: color-mix(in srgb, ${bg} 94%, ${fg}) !important;
+  --agy-m3-surface-subtle: color-mix(in srgb, ${bg} 88%, ${fg}) !important;
+  --agy-m3-input-bg: color-mix(in srgb, ${bg} 90%, ${fg}) !important;
+  --agy-m3-border: color-mix(in srgb, ${fg} 16%, transparent) !important;
   --background: ${bg};
-  --foreground: ${fg};
+  --foreground: ${fg} !important;
   --bg-primary: ${bg};
   --bg-secondary: color-mix(in srgb, ${bg} 94%, ${fg});
   --bg-tertiary: color-mix(in srgb, ${bg} 88%, ${fg});
   --bg-hover: color-mix(in srgb, ${fg} 8%, ${bg});
   --bg-input: color-mix(in srgb, ${bg} 90%, ${fg});
-  --text-primary: ${fg};
-  --text-secondary: color-mix(in srgb, ${fg} 78%, ${bg});
-  --text-muted: color-mix(in srgb, ${fg} 62%, ${bg});
+  --text-primary: ${fg} !important;
+  --text-secondary: color-mix(in srgb, ${fg} 78%, ${bg}) !important;
+  --text-muted: color-mix(in srgb, ${fg} 60%, ${bg}) !important;
   --accent-hover: color-mix(in srgb, ${accent} 85%, ${fg});
   --card: color-mix(in srgb, ${bg} 94%, ${fg});
-  --card-foreground: ${fg};
+  --card-foreground: ${fg} !important;
   --popover: color-mix(in srgb, ${bg} 94%, ${fg});
-  --popover-foreground: ${fg};
+  --popover-foreground: ${fg} !important;
   --secondary: color-mix(in srgb, ${bg} 88%, ${fg});
-  --secondary-foreground: ${fg};
+  --secondary-foreground: ${fg} !important;
   --muted: color-mix(in srgb, ${bg} 90%, ${fg});
-  --muted-foreground: color-mix(in srgb, ${fg} 62%, ${bg});
+  --muted-foreground: color-mix(in srgb, ${fg} 60%, ${bg}) !important;
   --accent: color-mix(in srgb, ${accent} 18%, ${bg});
-  --accent-foreground: ${fg};
+  --accent-foreground: ${fg} !important;
   --border: color-mix(in srgb, ${fg} 15%, transparent);
   --input: color-mix(in srgb, ${bg} 90%, ${fg});
   --ring: ${accent};
   --sidebar: color-mix(in srgb, ${bg} 96%, ${fg});
-  --sidebar-foreground: ${fg};
+  --sidebar-foreground: ${fg} !important;
   --sidebar-border: color-mix(in srgb, ${fg} 14%, transparent);
   --vscode-editor-background: ${bg};
   --vscode-sideBar-background: color-mix(in srgb, ${bg} 96%, ${fg});
   --vscode-panel-background: color-mix(in srgb, ${bg} 94%, ${fg});
   --vscode-titleBar-activeBackground: ${bg};
   --vscode-menu-background: color-mix(in srgb, ${bg} 94%, ${fg});
+  --vscode-input-background: color-mix(in srgb, ${bg} 90%, ${fg});
   --vscode-foreground: ${fg};
-  --vscode-descriptionForeground: color-mix(in srgb, ${fg} 62%, ${bg});
+  --vscode-descriptionForeground: color-mix(in srgb, ${fg} 60%, ${bg});
   --vscode-focusBorder: ${accent};
   color-scheme: ${light ? "light" : "dark"};
+}
+html.agy-custom-theme-active.agy-bg-active {
+  --background: color-mix(in srgb, ${bg} 28%, transparent) !important;
+  --bg-primary: color-mix(in srgb, ${bg} 28%, transparent) !important;
+  --bg-secondary: color-mix(in srgb, ${bg} 78%, transparent) !important;
+  --bg-tertiary: color-mix(in srgb, ${bg} 82%, transparent) !important;
+  --card: color-mix(in srgb, ${bg} 80%, transparent) !important;
+  --sidebar: color-mix(in srgb, ${bg} 72%, transparent) !important;
+}
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass {
+  --background: transparent !important;
+  --bg-primary: color-mix(in srgb, ${bg} 22%, transparent) !important;
+  --bg-secondary: color-mix(in srgb, ${bg} 68%, transparent) !important;
+  --bg-tertiary: color-mix(in srgb, ${bg} 74%, transparent) !important;
+  --card: color-mix(in srgb, ${bg} 72%, transparent) !important;
+  --sidebar: color-mix(in srgb, ${bg} 60%, transparent) !important;
 }
 html.agy-custom-theme-active:not(.agy-bg-active) body,
 html.agy-custom-theme-active:not(.agy-bg-active) #root {
   background-color: ${bg};
   color: ${fg};
 }
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass body,
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass #root {
-  background-color: color-mix(in srgb, ${bg} 36%, transparent);
+html.agy-custom-theme-active.agy-bg-active body,
+html.agy-custom-theme-active.agy-bg-active #root {
+  background-color: transparent !important;
   color: ${fg};
+}
+html.agy-custom-theme-light [role="dialog"] {
+  background-color: ${bg} !important;
+  color: ${fg} !important;
+}
+html.agy-custom-theme-light [role="dialog"] :is(h1, h2, h3, h4, p, span, label, div, button) {
+  color: ${fg};
+}
+html.agy-custom-theme-light [role="dialog"] :is(.agy-card-sub, .agy-bg-sub, .agy-bg-active-badge, .agy-bg-check, .agy-m3-sub, .agy-m3-section-label, [class*="text-muted"]) {
+  color: color-mix(in srgb, ${fg} 64%, ${bg}) !important;
+}
+html.agy-custom-theme-light [role="dialog"] :is([class*="text-white"], [class*="text-zinc-1"], [class*="text-zinc-2"], [class*="text-neutral-1"], [class*="text-neutral-2"], [class*="text-slate-1"], [class*="text-slate-2"], [class*="text-gray-1"], [class*="text-gray-2"]) {
+  color: ${fg} !important;
+}
+html.agy-custom-theme-light [role="dialog"] :is([class*="text-zinc-3"], [class*="text-zinc-4"], [class*="text-neutral-3"], [class*="text-neutral-4"], [class*="text-slate-3"], [class*="text-slate-4"], [class*="text-gray-3"], [class*="text-gray-4"]) {
+  color: color-mix(in srgb, ${fg} 64%, ${bg}) !important;
+}
+html.agy-custom-theme-light [role="dialog"] :is(input, select, textarea),
+html.agy-custom-theme-light #agy-appearance-panel input {
+  background-color: var(--agy-m3-surface-subtle) !important;
+  color: var(--agy-m3-text) !important;
+  border-color: var(--agy-m3-border) !important;
+}
+html.agy-custom-theme-dark [role="dialog"] {
+  background-color: ${bg} !important;
+  color: ${fg} !important;
 }
 html.agy-custom-theme-active .agy-btn-primary {
   background-color: ${accent} !important;
@@ -2070,10 +2266,10 @@ html.agy-custom-theme-active .agy-btn-primary {
     try {
       window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(next));
     } catch {}
-    applyCustomTheme(next);
+    applyCustomTheme(next, { syncNative: true });
   }
 
-  applyCustomTheme(loadCustomTheme());
+  applyCustomTheme(loadCustomTheme(), { syncNative: false });
 
   function isAppearancePaneActive(info) {
     if (!info || !info.contentPane || accountsTabActive) return false;
@@ -2440,42 +2636,55 @@ html.agy-custom-theme-active .agy-btn-primary {
       renderAppearancePanel(panel);
     });
 
+    const browseBtn = document.createElement("button");
+    browseBtn.type = "button";
+    browseBtn.className = `agy-bg-seg-btn${bgExpanded ? " is-active" : ""}`;
+    browseBtn.textContent = bgExpanded ? "Compact" : `Browse ${engine.OPTIONS.length}`;
+    browseBtn.addEventListener("click", () => {
+      bgExpanded = !bgExpanded;
+      renderAppearancePanel(panel);
+    });
+
     wallActions.appendChild(fileInput);
     wallActions.appendChild(uploadBtn);
     wallActions.appendChild(glassLbl);
     wallActions.appendChild(clearBtn);
+    wallActions.appendChild(browseBtn);
 
     bgHead.appendChild(bgTitleWrap);
     bgHead.appendChild(wallActions);
     panel.appendChild(bgHead);
 
-    const urlRow = document.createElement("div");
-    urlRow.className = "agy-ap-inputs";
-    const urlInput = document.createElement("input");
-    urlInput.type = "text";
-    urlInput.className = "agy-bg-input";
-    urlInput.placeholder = "Wallpaper image/GIF/video URL...";
-    urlInput.value = cfg.customMediaUrl && !cfg.customMediaUrl.startsWith("data:") ? cfg.customMediaUrl : "";
-    urlInput.addEventListener("change", () => {
-      const val = urlInput.value.trim();
-      if (!val) return;
-      const isVid = /\.(mp4|webm|ogg|mov)(\?|$)/i.test(val);
-      engine.setConfig({ id: "custom-wallpaper", customMediaUrl: val, customMediaType: isVid ? "video" : "image" });
-      renderAppearancePanel(panel);
-    });
+    let searchInput = null;
+    if (bgExpanded) {
+      const urlRow = document.createElement("div");
+      urlRow.className = "agy-ap-inputs";
+      const urlInput = document.createElement("input");
+      urlInput.type = "text";
+      urlInput.className = "agy-bg-input";
+      urlInput.placeholder = "Wallpaper image/GIF/video URL...";
+      urlInput.value = cfg.customMediaUrl && !cfg.customMediaUrl.startsWith("data:") ? cfg.customMediaUrl : "";
+      urlInput.addEventListener("change", () => {
+        const val = urlInput.value.trim();
+        if (!val) return;
+        const isVid = /\.(mp4|webm|ogg|mov)(\?|$)/i.test(val);
+        engine.setConfig({ id: "custom-wallpaper", customMediaUrl: val, customMediaType: isVid ? "video" : "image" });
+        renderAppearancePanel(panel);
+      });
 
-    const searchInput = document.createElement("input");
-    searchInput.type = "search";
-    searchInput.className = "agy-bg-input";
-    searchInput.placeholder = `Search ${engine.OPTIONS.length} shaders...`;
-    searchInput.value = bgSearchQuery;
+      searchInput = document.createElement("input");
+      searchInput.type = "search";
+      searchInput.className = "agy-bg-input";
+      searchInput.placeholder = `Search ${engine.OPTIONS.length} shaders...`;
+      searchInput.value = bgSearchQuery;
 
-    urlRow.appendChild(urlInput);
-    urlRow.appendChild(searchInput);
-    panel.appendChild(urlRow);
+      urlRow.appendChild(urlInput);
+      urlRow.appendChild(searchInput);
+      panel.appendChild(urlRow);
+    }
 
     const grid = document.createElement("div");
-    grid.className = "agy-bg-grid agy-bg-grid-compact";
+    grid.className = bgExpanded ? "agy-bg-grid agy-bg-grid-compact" : "agy-bg-strip";
     function populateBgGrid(query) {
       grid.innerHTML = "";
       const q = String(query || "").trim().toLowerCase();
@@ -2509,12 +2718,16 @@ html.agy-custom-theme-active .agy-btn-primary {
         grid.appendChild(card);
       }
     }
-    searchInput.addEventListener("input", () => {
-      bgSearchQuery = searchInput.value;
-      populateBgGrid(bgSearchQuery);
-    });
-    populateBgGrid(bgSearchQuery);
+    if (searchInput) {
+      searchInput.addEventListener("input", () => {
+        bgSearchQuery = searchInput.value;
+        populateBgGrid(bgSearchQuery);
+      });
+    }
+    populateBgGrid(bgExpanded ? bgSearchQuery : "");
     panel.appendChild(grid);
+
+    if (!bgExpanded) return;
 
     // 3. Collapsible "More options" so the main Appearance view stays compact
     const more = document.createElement("details");
@@ -2605,40 +2818,99 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
   }
 
-  function insertAppearancePanelCleanly(contentPane, panel) {
-    // Walk into a single wrapper container if contentPane wraps all sections in one scroll div.
-    let container = contentPane;
-    for (let d = 0; d < 2; d += 1) {
-      if (container.children.length === 1 && container.firstElementChild instanceof HTMLElement) {
-        const only = container.firstElementChild;
-        if (only.children.length >= 2) {
-          container = only;
-          continue;
-        }
-      }
-      break;
-    }
+  function findNativeSettingsHeaderBlock(contentPane, exactTitles) {
+    const wanted = new Set(exactTitles.map((t) => String(t || "").trim().toLowerCase()));
+    const isIgnored = (el) =>
+      Boolean(
+        el.closest(`#${APPEARANCE_PANEL_ID}`) ||
+          el.closest(`#${MODELS_BROWSER_PANEL_ID}`) ||
+          el.closest(`#${SETTINGS_VIEW_ID}`)
+      );
 
-    // Find the native Appearance header block and place our panel cleanly below it.
-    let headerBlock = null;
-    for (const child of Array.from(container.children).slice(0, 4)) {
-      if (!(child instanceof HTMLElement)) continue;
-      const rect = child.getBoundingClientRect();
-      if (rect.height > 130) continue;
-      const txt = (child.textContent || "").trim().toLowerCase();
-      if (txt === "appearance" || txt.startsWith("appearance") || child.querySelector("h1, h2, h3, [role='heading']")) {
-        headerBlock = child;
+    let headingEl = null;
+    for (const el of contentPane.querySelectorAll("h1, h2, h3, [role='heading']")) {
+      if (!(el instanceof HTMLElement) || isIgnored(el)) continue;
+      const txt = (el.textContent || "").trim().toLowerCase();
+      if (wanted.has(txt)) {
+        headingEl = el;
         break;
       }
     }
+    if (!headingEl) {
+      for (const el of contentPane.querySelectorAll("div, span, p")) {
+        if (!(el instanceof HTMLElement) || isIgnored(el)) continue;
+        if (el.childElementCount > 0) continue;
+        const txt = (el.textContent || "").trim().toLowerCase();
+        if (wanted.has(txt)) {
+          headingEl = el;
+          break;
+        }
+      }
+    }
+    if (!headingEl) return null;
 
-    if (headerBlock) {
+    let headerBlock = headingEl;
+    let cur = headingEl;
+    while (cur.parentElement && cur.parentElement !== contentPane && contentPane.contains(cur.parentElement)) {
+      const parent = cur.parentElement;
+      const siblings = Array.from(parent.children).filter(
+        (c) =>
+          c instanceof HTMLElement &&
+          c.id !== APPEARANCE_PANEL_ID &&
+          c.id !== MODELS_BROWSER_PANEL_ID &&
+          c.id !== SETTINGS_VIEW_ID
+      );
+      if (siblings.length >= 2) {
+        const nonHeadingSiblings = siblings.filter((s) => s !== cur);
+        const parentHasCards = nonHeadingSiblings.some((s) => {
+          const h = typeof s.getBoundingClientRect === "function" ? s.getBoundingClientRect().height : 0;
+          return h > 72 || Boolean(s.querySelector("button, input, select, [role='switch'], [role='radiogroup']"));
+        });
+        if (parentHasCards) {
+          headerBlock = cur;
+          const next = cur.nextElementSibling;
+          if (
+            next instanceof HTMLElement &&
+            next.id !== APPEARANCE_PANEL_ID &&
+            next.id !== MODELS_BROWSER_PANEL_ID &&
+            !next.querySelector("button, input, select, [role='switch'], [role='radiogroup']") &&
+            (typeof next.getBoundingClientRect === "function" ? next.getBoundingClientRect().height : 0) <= 56 &&
+            (next.textContent || "").trim().length > 0 &&
+            (next.textContent || "").trim().length < 180
+          ) {
+            headerBlock = next;
+          }
+          return headerBlock;
+        }
+      }
+      cur = parent;
+      headerBlock = cur;
+    }
+    return headerBlock;
+  }
+
+  function insertPanelIntoNativeSettingsColumn(contentPane, panel, exactTitles) {
+    const headerBlock = findNativeSettingsHeaderBlock(contentPane, exactTitles);
+    if (headerBlock && headerBlock.parentElement && contentPane.contains(headerBlock)) {
       panel.removeAttribute("data-agy-prepended");
       headerBlock.insertAdjacentElement("afterend", panel);
-    } else {
-      panel.setAttribute("data-agy-prepended", "1");
-      container.prepend(panel);
+      return true;
     }
+
+    let container = contentPane;
+    for (let d = 0; d < 4; d += 1) {
+      const elChildren = Array.from(container.children).filter(
+        (c) => c instanceof HTMLElement && c.id !== panel.id && c.tagName !== "BUTTON"
+      );
+      if (elChildren.length === 1 && elChildren[0].children.length >= 1) {
+        container = elChildren[0];
+        continue;
+      }
+      break;
+    }
+    panel.setAttribute("data-agy-prepended", "1");
+    container.prepend(panel);
+    return false;
   }
 
   function syncAppearancePanel(info) {
@@ -2648,12 +2920,19 @@ html.agy-custom-theme-active .agy-btn-primary {
       return;
     }
     if (existing && info.contentPane.contains(existing)) {
+      if (existing.getAttribute("data-agy-prepended") === "1") {
+        const headerBlock = findNativeSettingsHeaderBlock(info.contentPane, ["appearance"]);
+        if (headerBlock && headerBlock.parentElement) {
+          existing.removeAttribute("data-agy-prepended");
+          headerBlock.insertAdjacentElement("afterend", existing);
+        }
+      }
       return;
     }
     if (existing) existing.remove();
     const panel = document.createElement("div");
     panel.id = APPEARANCE_PANEL_ID;
-    insertAppearancePanelCleanly(info.contentPane, panel);
+    insertPanelIntoNativeSettingsColumn(info.contentPane, panel, ["appearance"]);
     renderAppearancePanel(panel);
   }
 
@@ -2703,7 +2982,15 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (existing) existing.remove();
       return;
     }
+    const modelsHeadings = ["models & usage", "models and usage", "models", "ai models", "language models"];
     if (existing && info.contentPane.contains(existing)) {
+      if (existing.getAttribute("data-agy-prepended") === "1") {
+        const headerBlock = findNativeSettingsHeaderBlock(info.contentPane, modelsHeadings);
+        if (headerBlock && headerBlock.parentElement) {
+          existing.removeAttribute("data-agy-prepended");
+          headerBlock.insertAdjacentElement("afterend", existing);
+        }
+      }
       return;
     }
     if (existing) existing.remove();
@@ -2739,7 +3026,7 @@ html.agy-custom-theme-active .agy-btn-primary {
 
     panel.appendChild(copy);
     panel.appendChild(btn);
-    info.contentPane.prepend(panel);
+    insertPanelIntoNativeSettingsColumn(info.contentPane, panel, modelsHeadings);
   }
 
   function removeInjectedAccountsTab() {

@@ -345,7 +345,238 @@ function inspectTokenMeta(dirPath) {
   return hasCreds ? { email, authMethod, expiry, mtimeMs, dirPath } : null;
 }
 
-function discoverProfiles() {
+function normalizeProviderKey(authMethod) {
+  const raw = String(authMethod || "").trim().toLowerCase();
+  if (raw === "aistudio" || raw === "chatgpt" || raw === "claude") {
+    return raw;
+  }
+  return "antigravity";
+}
+
+function getProfileDedupeKey(profile) {
+  const providerKey = normalizeProviderKey(profile?.authMethod);
+  const rawEmail = typeof profile?.email === "string" ? profile.email.trim().toLowerCase() : "";
+  if (rawEmail && rawEmail.includes("@")) {
+    return `${providerKey}:${rawEmail}`;
+  }
+  return `${providerKey}:name:${String(profile?.name || "").trim().toLowerCase()}`;
+}
+
+function scoreProfileForDedupe(profile, opts = {}) {
+  const disabledSet = opts.disabledProfiles instanceof Set ? opts.disabledProfiles : null;
+  const activeName = typeof opts.activeProfile === "string" ? opts.activeProfile : null;
+  const inPool =
+    typeof profile.inPool === "boolean"
+      ? profile.inPool
+      : !(disabledSet && disabledSet.has(profile.name)) && !profile.claudeExcluded;
+  const isActive =
+    typeof profile.active === "boolean"
+      ? profile.active
+      : Boolean(activeName && profile.name === activeName);
+
+  let score = 0;
+  if (inPool) score += 1000;
+  if (isActive) score += 500;
+  if (profile.hasCredentials) score += 200;
+  if (profile.diskActive) score += 100;
+  if (!profile.externalReadOnly) score += 50;
+  if (profile.name === "default") score += 20;
+  return score;
+}
+
+function deduplicateProfiles(profiles, opts = {}) {
+  if (!Array.isArray(profiles) || profiles.length <= 1) {
+    return Array.isArray(profiles) ? profiles : [];
+  }
+  const byKey = new Map();
+  const order = [];
+  for (const p of profiles) {
+    if (!p || !p.name) continue;
+    const key = getProfileDedupeKey(p);
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, p);
+      order.push(key);
+      continue;
+    }
+    const existingScore = scoreProfileForDedupe(existing, opts);
+    const candidateScore = scoreProfileForDedupe(p, opts);
+    if (
+      candidateScore > existingScore ||
+      (candidateScore === existingScore && (Number(p.mtimeMs) || 0) > (Number(existing.mtimeMs) || 0))
+    ) {
+      byKey.set(key, p);
+    }
+  }
+  return order.map((k) => byKey.get(k)).filter(Boolean);
+}
+
+function getClaudeAccountStateDirs() {
+  const dirs = [];
+  const primary = getClaudeAccountStateDir();
+  if (primary) dirs.push(path.resolve(primary));
+  const home = getHome();
+  const shareDir = path.resolve(
+    process.env.XDG_DATA_HOME
+      ? path.join(process.env.XDG_DATA_HOME, "claude-account")
+      : path.join(home, ".local", "share", "claude-account")
+  );
+  if (!dirs.includes(shareDir)) dirs.push(shareDir);
+  return dirs;
+}
+
+function hasValidClaudeDesktopSession(sessionObj) {
+  if (!sessionObj || typeof sessionObj !== "object") return false;
+  if (Array.isArray(sessionObj.cookies)) {
+    const sk = sessionObj.cookies.find(
+      (c) => c && c.name === "sessionKey" && typeof c.value === "string" && c.value.trim().length > 8
+    );
+    if (sk) return true;
+  }
+  if (typeof sessionObj.sessionKey === "string" && sessionObj.sessionKey.trim().length > 8) {
+    return true;
+  }
+  const tok =
+    sessionObj?.claudeAiOauth?.accessToken ||
+    sessionObj?.oauth?.accessToken ||
+    sessionObj?.oauthToken ||
+    sessionObj?.accessToken ||
+    "";
+  return typeof tok === "string" && tok.trim().length > 0;
+}
+
+function discoverClaudeDesktopProfiles() {
+  const found = [];
+  const seenTokens = new Set();
+  const seenNames = new Set();
+  const home = getHome();
+
+  for (const stateDir of getClaudeAccountStateDirs()) {
+    const profilesDir = path.join(stateDir, "profiles");
+    const state = readJsonSafe(path.join(stateDir, "state.json"), {}) || {};
+    const excludedSet = new Set(Array.isArray(state.excluded) ? state.excluded : []);
+    const cooldowns = state.cooldowns && typeof state.cooldowns === "object" ? state.cooldowns : {};
+    const usageMap = state.usage && typeof state.usage === "object" ? state.usage : {};
+
+    let entries = [];
+    try {
+      if (fs.existsSync(profilesDir)) {
+        entries = fs
+          .readdirSync(profilesDir, { withFileTypes: true })
+          .filter((ent) => ent.isDirectory() && PROFILE_NAME_RE.test(ent.name))
+          .sort((a, b) => a.name.localeCompare(b.name));
+      }
+    } catch {}
+
+    for (const ent of entries) {
+      const rawName = ent.name;
+      const sessPath = path.join(profilesDir, rawName, "session.json");
+      if (!fs.existsSync(sessPath)) continue;
+      const sess = readJsonSafe(sessPath);
+      if (!hasValidClaudeDesktopSession(sess)) continue;
+
+      let mtimeMs = 0;
+      try {
+        mtimeMs = fs.statSync(sessPath).mtimeMs || 0;
+      } catch {}
+
+      const poolName = rawName.startsWith("claude-") ? rawName : `claude-${rawName}`;
+      if (seenNames.has(poolName)) continue;
+      seenNames.add(poolName);
+
+      const tok =
+        sess?.claudeAiOauth?.accessToken ||
+        sess?.oauth?.accessToken ||
+        sess?.oauthToken ||
+        sess?.accessToken ||
+        sess?.sessionKey ||
+        "";
+      if (typeof tok === "string" && tok.trim()) {
+        seenTokens.add(tok.trim());
+      }
+
+      const email =
+        (typeof sess.email === "string" && sess.email.trim()) ||
+        (typeof sess.label === "string" && sess.label.trim()) ||
+        rawName;
+
+      found.push({
+        name: poolName,
+        profileDir: null,
+        snapshotDir: null,
+        tokenSourceDir: path.join(profilesDir, rawName),
+        email,
+        authMethod: "claude",
+        expiry: null,
+        mtimeMs,
+        hasCredentials: true,
+        diskActive: state.active === rawName,
+        externalReadOnly: true,
+        claudeSource: "claude-pool",
+        claudeProfileName: rawName,
+        claudeStateDir: stateDir,
+        claudeExcluded: excludedSet.has(rawName),
+        claudeCooldownUntil: Number(cooldowns[rawName] || 0) || 0,
+        claudeUsage: usageMap[rawName] || null,
+      });
+    }
+  }
+
+  const credsPath = path.join(home, ".claude", ".credentials.json");
+  if (fs.existsSync(credsPath)) {
+    try {
+      const st = fs.statSync(credsPath);
+      if (st.isFile()) {
+        const parsed = readJsonSafe(credsPath);
+        const tok =
+          parsed?.claudeAiOauth?.accessToken ||
+          parsed?.oauthToken ||
+          parsed?.accessToken ||
+          "";
+        if (typeof tok === "string" && tok.trim()) {
+          const cleanTok = tok.trim();
+          const rawEmail =
+            (typeof parsed?.email === "string" && parsed.email.trim()) ||
+            (typeof parsed?.claudeAiOauth?.email === "string" && parsed.claudeAiOauth.email.trim()) ||
+            (typeof parsed?.label === "string" && parsed.label.trim()) ||
+            "";
+          const alreadyMatchedByToken = seenTokens.has(cleanTok);
+          const alreadyMatchedByEmail =
+            rawEmail &&
+            found.some(
+              (p) => typeof p.email === "string" && p.email.trim().toLowerCase() === rawEmail.toLowerCase()
+            );
+          if (!alreadyMatchedByToken && !alreadyMatchedByEmail && (rawEmail || found.length === 0)) {
+            const poolName = seenNames.has("claude-desktop") ? "claude-active" : "claude-desktop";
+            found.push({
+              name: poolName,
+              profileDir: null,
+              snapshotDir: null,
+              tokenSourceDir: path.dirname(credsPath),
+              email: rawEmail || "Claude Desktop",
+              authMethod: "claude",
+              expiry: null,
+              mtimeMs: st.mtimeMs || 0,
+              hasCredentials: true,
+              diskActive: false,
+              externalReadOnly: true,
+              claudeSource: "claude-credentials",
+              claudeProfileName: "default",
+              claudeStateDir: getClaudeAccountStateDir(),
+              claudeExcluded: false,
+              claudeCooldownUntil: 0,
+              claudeUsage: null,
+            });
+          }
+        }
+      }
+    } catch {}
+  }
+
+  return found;
+}
+
+function discoverProfiles(opts = {}) {
   const home = getHome();
   const geminiDir = path.join(home, ".gemini");
   const defaultDir = path.join(home, ".gemini-default");
@@ -421,7 +652,7 @@ function discoverProfiles() {
     return a.localeCompare(b);
   });
 
-  const profiles = ordered.map((name) => {
+  const rawProfiles = ordered.map((name) => {
     const pDir = dirMap.get(name) || null;
     const sDir = snapMap.get(name) || null;
     let effectiveDir = pDir;
@@ -471,9 +702,39 @@ function discoverProfiles() {
       email: best?.email || null,
       authMethod: best?.authMethod || null,
       expiry: best?.expiry || null,
+      mtimeMs: best?.mtimeMs || 0,
       hasCredentials: Boolean(best),
       diskActive: name === diskActive,
     };
+  });
+
+  const existingNames = new Set(rawProfiles.map((p) => p.name));
+  for (const cl of discoverClaudeDesktopProfiles()) {
+    if (!existingNames.has(cl.name)) {
+      rawProfiles.push(cl);
+      existingNames.add(cl.name);
+    }
+  }
+
+  let disabledProfiles = opts.disabledProfiles instanceof Set ? opts.disabledProfiles : null;
+  let activeProfile = typeof opts.activeProfile === "string" ? opts.activeProfile : null;
+  if (!disabledProfiles || activeProfile === null) {
+    const savedProxy = readJsonSafe(getProxyStateFile(), {});
+    if (!disabledProfiles) {
+      disabledProfiles = new Set(
+        Array.isArray(savedProxy?.disabledProfiles)
+          ? savedProxy.disabledProfiles.filter((x) => typeof x === "string")
+          : []
+      );
+    }
+    if (activeProfile === null && typeof savedProxy?.activeProfile === "string") {
+      activeProfile = savedProxy.activeProfile;
+    }
+  }
+
+  const profiles = deduplicateProfiles(rawProfiles, {
+    disabledProfiles,
+    activeProfile: activeProfile || diskActive,
   });
 
   return {
@@ -596,18 +857,25 @@ class AccountProxyManager {
   }
 
   getStatus() {
-    const disc = discoverProfiles();
+    const disc = discoverProfiles({
+      disabledProfiles: this.disabledProfiles,
+      activeProfile: this.activeProfileOverride,
+    });
     const activeName = this.getActiveProfileName(disc);
     const now = Date.now();
     const claudeSnap = getClaudeDesktopQuotaSnapshot();
     const claudeResetMs = claudeSnap?.resetTime ? Date.parse(claudeSnap.resetTime) : 0;
-    const profiles = disc.profiles.map((p) => {
+    const mapped = disc.profiles.map((p) => {
       let cdUntil = this.getCooldownUntil(p.name);
-      if (p.authMethod === "claude" && cdUntil <= now && claudeSnap && claudeSnap.readyCount === 0 && claudeResetMs > now) {
-        cdUntil = claudeResetMs;
+      if (p.authMethod === "claude") {
+        if (typeof p.claudeCooldownUntil === "number" && p.claudeCooldownUntil > now && p.claudeCooldownUntil > cdUntil) {
+          cdUntil = p.claudeCooldownUntil;
+        } else if (cdUntil <= now && claudeSnap && claudeSnap.readyCount === 0 && claudeResetMs > now) {
+          cdUntil = claudeResetMs;
+        }
       }
-      const inPool = !this.disabledProfiles.has(p.name);
-      return {
+      const inPool = !this.disabledProfiles.has(p.name) && !p.claudeExcluded;
+      const entry = {
         name: p.name,
         email: p.email,
         authMethod: p.authMethod,
@@ -618,8 +886,31 @@ class AccountProxyManager {
         inCooldown: cdUntil > now,
         cooldownUntil: cdUntil > now ? new Date(cdUntil).toISOString() : null,
         cooldownRemainingSec: cdUntil > now ? Math.ceil((cdUntil - now) / 1000) : 0,
+        mtimeMs: p.mtimeMs || 0,
+        externalReadOnly: Boolean(p.externalReadOnly),
       };
+      if (p.authMethod === "claude") {
+        const usageFrac =
+          typeof p.claudeUsage?.remainingFraction === "number"
+            ? p.claudeUsage.remainingFraction
+            : cdUntil > now
+              ? 0
+              : typeof claudeSnap?.frac === "number"
+                ? claudeSnap.frac
+                : 1;
+        entry.quotaSnapshot = {
+          remainingFraction: Math.max(0, Math.min(1, usageFrac)),
+          resetTime: entry.cooldownUntil || p.claudeUsage?.resetAt || claudeSnap?.resetTime || null,
+          readyCount: claudeSnap?.readyCount ?? (cdUntil > now ? 0 : 1),
+          totalCount: claudeSnap?.totalCount ?? 1,
+        };
+      }
+      return entry;
     });
+    const profiles = deduplicateProfiles(mapped, {
+      disabledProfiles: this.disabledProfiles,
+      activeProfile: activeName,
+    }).map(({ mtimeMs: _mtime, externalReadOnly: _ext, ...rest }) => rest);
     const pooled = profiles.filter((p) => p.hasCredentials && p.inPool);
     return {
       proxyRunning: this.started,
@@ -628,7 +919,7 @@ class AccountProxyManager {
       autoSwitch: this.autoSwitch,
       mode: disc.mode,
       activeProfile: activeName,
-      activeEmail: disc.profiles.find((p) => p.name === activeName)?.email || null,
+      activeEmail: profiles.find((p) => p.name === activeName)?.email || null,
       poolCount: pooled.length,
       readyCount: pooled.filter((p) => !p.inCooldown).length,
       profiles,
@@ -748,7 +1039,7 @@ class AccountProxyManager {
     };
   }
 
-  async saveAiStudioWebProfile(name, sessionObj) {
+  async saveAiStudioWebProfile(name, sessionObj, opts = {}) {
     if (!sessionObj || typeof sessionObj !== "object") {
       throw new Error("Google AI Studio web session payload is required");
     }
@@ -766,6 +1057,7 @@ class AccountProxyManager {
       (email ? `aistudio-${email.split("@")[0].replace(/[^a-zA-Z0-9._-]+/g, "-")}` : "aistudio");
     const pName = normalizeProfileName(derivedName);
     const snapDir = path.join(getProfilesSnapshotDir(), pName);
+    let availableModels = normalizeModelList(sessionObj.availableModels);
     const payload = {
       type: "aistudio-web",
       email,
@@ -775,8 +1067,19 @@ class AccountProxyManager {
       clientKey: typeof sessionObj.clientKey === "string" ? sessionObj.clientKey.trim() : "",
       authUser: String(sessionObj.authUser || "0").trim() || "0",
       model: String(sessionObj.model || "gemini-2.5-pro").trim() || "gemini-2.5-pro",
+      availableModels,
       capturedAt: sessionObj.capturedAt || new Date().toISOString(),
     };
+    if (opts?.fetchModels === true || sessionObj.fetchModels === true) {
+      try {
+        const fetched = await fetchAiStudioModels(payload, { timeoutMs: 6000 });
+        if (fetched.length > 0) {
+          availableModels = fetched;
+          payload.availableModels = fetched;
+          payload.modelsFetchedAt = new Date().toISOString();
+        }
+      } catch {}
+    }
     writeFileAtomic(
       path.join(snapDir, "aistudio_session.json"),
       Buffer.from(JSON.stringify(payload, null, 2) + "\n", "utf8"),
@@ -788,14 +1091,24 @@ class AccountProxyManager {
     }
     this.quotaCache = null;
     this.emitStateChange();
-    return { profile: pName, email: payload.email, model: payload.model, status: this.getStatus() };
+    return {
+      profile: pName,
+      email: payload.email,
+      model: payload.model,
+      availableModels,
+      status: this.getStatus(),
+    };
   }
 
   getAiStudioSessionForProfile(profileName) {
-    const p = discoverProfiles().profiles.find((x) => x.name === profileName);
+    const p = discoverProfiles({
+      disabledProfiles: this.disabledProfiles,
+      activeProfile: this.activeProfileOverride,
+    }).profiles.find((x) => x.name === profileName);
     const dirs = [p?.snapshotDir, p?.profileDir, p?.tokenSourceDir].filter(Boolean);
     for (const d of dirs) {
-      const obj = readJsonSafe(path.join(d, "aistudio_session.json"));
+      const filePath = path.join(d, "aistudio_session.json");
+      const obj = readJsonSafe(filePath);
       const sapisid = extractAiStudioSapisid(obj);
       if (obj && sapisid) {
         const cookies = Array.isArray(obj.cookies) ? obj.cookies : [];
@@ -806,6 +1119,7 @@ class AccountProxyManager {
           enabled: true,
           mode: "always",
           type: "aistudio-web",
+          filePath,
           email: typeof obj.email === "string" ? obj.email.trim() : "",
           cookies,
           cookieHeader,
@@ -813,6 +1127,7 @@ class AccountProxyManager {
           clientKey: typeof obj.clientKey === "string" ? obj.clientKey.trim() : "",
           authUser: String(obj.authUser || "0").trim() || "0",
           model: (typeof obj.model === "string" && obj.model.trim()) || "gemini-2.5-pro",
+          availableModels: normalizeModelList(obj.availableModels),
           capturedAt: obj.capturedAt || null,
         };
       }
@@ -820,7 +1135,7 @@ class AccountProxyManager {
     return null;
   }
 
-  async saveChatGptWebProfile(name, sessionObj) {
+  async saveChatGptWebProfile(name, sessionObj, opts = {}) {
     if (!sessionObj || typeof sessionObj !== "object") {
       throw new Error("ChatGPT web session payload is required");
     }
@@ -838,6 +1153,7 @@ class AccountProxyManager {
       (email ? `chatgpt-${email.split("@")[0].replace(/[^a-zA-Z0-9._-]+/g, "-")}` : "chatgpt");
     const pName = normalizeProfileName(derivedName);
     const snapDir = path.join(getProfilesSnapshotDir(), pName);
+    let availableModels = normalizeModelList(sessionObj.availableModels);
     const payload = {
       type: "chatgpt-web",
       email,
@@ -845,8 +1161,19 @@ class AccountProxyManager {
       cookies,
       cookieHeader,
       model: String(sessionObj.model || "gpt-4o").trim() || "gpt-4o",
+      availableModels,
       capturedAt: sessionObj.capturedAt || new Date().toISOString(),
     };
+    if (opts?.fetchModels === true || sessionObj.fetchModels === true) {
+      try {
+        const fetched = await fetchChatGptModels(payload, { timeoutMs: 6000 });
+        if (fetched.length > 0) {
+          availableModels = fetched;
+          payload.availableModels = fetched;
+          payload.modelsFetchedAt = new Date().toISOString();
+        }
+      } catch {}
+    }
     writeFileAtomic(
       path.join(snapDir, "chatgpt_session.json"),
       Buffer.from(JSON.stringify(payload, null, 2) + "\n", "utf8"),
@@ -858,14 +1185,24 @@ class AccountProxyManager {
     }
     this.quotaCache = null;
     this.emitStateChange();
-    return { profile: pName, email: payload.email, model: payload.model, status: this.getStatus() };
+    return {
+      profile: pName,
+      email: payload.email,
+      model: payload.model,
+      availableModels,
+      status: this.getStatus(),
+    };
   }
 
   getChatGptSessionForProfile(profileName) {
-    const p = discoverProfiles().profiles.find((x) => x.name === profileName);
+    const p = discoverProfiles({
+      disabledProfiles: this.disabledProfiles,
+      activeProfile: this.activeProfileOverride,
+    }).profiles.find((x) => x.name === profileName);
     const dirs = [p?.snapshotDir, p?.profileDir, p?.tokenSourceDir].filter(Boolean);
     for (const d of dirs) {
-      const obj = readJsonSafe(path.join(d, "chatgpt_session.json"));
+      const filePath = path.join(d, "chatgpt_session.json");
+      const obj = readJsonSafe(filePath);
       if (obj && typeof obj.accessToken === "string" && obj.accessToken.trim()) {
         const cookies = Array.isArray(obj.cookies) ? obj.cookies : [];
         const cookieHeader =
@@ -873,16 +1210,179 @@ class AccountProxyManager {
           buildCookieHeaderFromList(cookies);
         return {
           type: "chatgpt-web",
+          filePath,
           email: typeof obj.email === "string" ? obj.email.trim() : "",
           accessToken: obj.accessToken.trim(),
           cookies,
           cookieHeader,
           model: (typeof obj.model === "string" && obj.model.trim()) || "gpt-4o",
+          availableModels: normalizeModelList(obj.availableModels),
           capturedAt: obj.capturedAt || null,
         };
       }
     }
     return null;
+  }
+
+  async listProviderModels(providerRaw, opts = {}) {
+    const provider = normalizeProviderKey(providerRaw);
+    const fetchedAt = new Date().toISOString();
+
+    if (provider === "chatgpt") {
+      const session =
+        (opts.profileName ? this.getChatGptSessionForProfile(opts.profileName) : null) ||
+        findFirstChatGptWebSession();
+      if (!session) {
+        return { provider, models: [], source: "fallback", fetchedAt, error: "No ChatGPT session available" };
+      }
+      const cached = normalizeModelList(session.availableModels);
+      if (!opts.forceRefresh && cached.length > 0 && opts.preferCache) {
+        return { provider, models: cached, source: "cache", fetchedAt, error: null };
+      }
+      try {
+        const live = await fetchChatGptModels(session, opts);
+        if (live.length > 0) {
+          if (session.filePath && fs.existsSync(session.filePath)) {
+            try {
+              const raw = readJsonSafe(session.filePath, {}) || {};
+              writeJsonAtomic(session.filePath, {
+                ...raw,
+                availableModels: live,
+                modelsFetchedAt: fetchedAt,
+              });
+            } catch {}
+          }
+          return { provider, models: live, source: "live", fetchedAt, error: null };
+        }
+      } catch (err) {
+        if (cached.length > 0) {
+          return { provider, models: cached, source: "cache", fetchedAt, error: err?.message || null };
+        }
+        return { provider, models: [], source: "fallback", fetchedAt, error: err?.message || "Failed to fetch ChatGPT models" };
+      }
+      return {
+        provider,
+        models: cached,
+        source: cached.length > 0 ? "cache" : "fallback",
+        fetchedAt,
+        error: null,
+      };
+    }
+
+    if (provider === "aistudio") {
+      const session =
+        (opts.profileName ? this.getAiStudioSessionForProfile(opts.profileName) : null) ||
+        findFirstAiStudioWebSession();
+      if (!session) {
+        return { provider, models: [], source: "fallback", fetchedAt, error: "No Google AI Studio session available" };
+      }
+      const cached = normalizeModelList(session.availableModels);
+      if (!opts.forceRefresh && cached.length > 0 && opts.preferCache) {
+        return { provider, models: cached, source: "cache", fetchedAt, error: null };
+      }
+      try {
+        const live = await fetchAiStudioModels(session, opts);
+        if (live.length > 0) {
+          if (session.filePath && fs.existsSync(session.filePath)) {
+            try {
+              const raw = readJsonSafe(session.filePath, {}) || {};
+              writeJsonAtomic(session.filePath, {
+                ...raw,
+                availableModels: live,
+                modelsFetchedAt: fetchedAt,
+              });
+            } catch {}
+          }
+          return { provider, models: live, source: "live", fetchedAt, error: null };
+        }
+      } catch (err) {
+        if (cached.length > 0) {
+          return { provider, models: cached, source: "cache", fetchedAt, error: err?.message || null };
+        }
+        return { provider, models: [], source: "fallback", fetchedAt, error: err?.message || "Failed to fetch AI Studio models" };
+      }
+      return {
+        provider,
+        models: cached,
+        source: cached.length > 0 ? "cache" : "fallback",
+        fetchedAt,
+        error: null,
+      };
+    }
+
+    if (provider === "claude") {
+      const claudeCfg = getClaudeDesktopBackendConfig();
+      if (claudeCfg.enabled && claudeCfg.oauthToken) {
+        try {
+          const live = await fetchAnthropicModels(claudeCfg, opts);
+          if (live.length > 0) {
+            return { provider, models: live, source: "live", fetchedAt, error: null };
+          }
+        } catch (err) {
+          return {
+            provider,
+            models: [...FALLBACK_CLAUDE_MODELS],
+            source: "fallback",
+            fetchedAt,
+            error: err?.message || null,
+          };
+        }
+      }
+      return { provider, models: [...FALLBACK_CLAUDE_MODELS], source: "fallback", fetchedAt, error: null };
+    }
+
+    // Default: Antigravity models from Cloud Code fetchAvailableModels or getUsageSummary().
+    const disc = discoverProfiles({
+      disabledProfiles: this.disabledProfiles,
+      activeProfile: this.activeProfileOverride,
+    });
+    const oauthProfiles = disc.profiles.filter(
+      (p) =>
+        p.hasCredentials &&
+        !this.disabledProfiles.has(p.name) &&
+        normalizeProviderKey(p.authMethod) === "antigravity"
+    );
+    const ccUpstream = opts.upstreamUrl || process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM;
+    let lastErr = null;
+    for (const p of oauthProfiles) {
+      try {
+        const { accessToken } = await this.getFreshAccessToken(p.name, false);
+        const resp = await httpRequest(`${ccUpstream}/v1internal:fetchAvailableModels`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": "antigravity/hub/2.41.1 (aidev_client; os_type=linux; arch=amd64)",
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: Buffer.from("{}", "utf8"),
+          timeoutMs: opts.timeoutMs || 10_000,
+        });
+        if (resp.statusCode >= 200 && resp.statusCode < 300) {
+          const parsed = JSON.parse(resp.body.toString("utf8"));
+          const models = parseAntigravityModelsResponse(parsed);
+          if (models.length > 0) {
+            return { provider: "antigravity", models, source: "live", fetchedAt, error: null };
+          }
+        }
+      } catch (err) {
+        lastErr = err?.message || String(err);
+      }
+    }
+
+    try {
+      const summary = await this.getUsageSummary(false);
+      const fromSummary = normalizeModelList(
+        (summary?.mergedModels || []).map((m) => ({
+          id: m.modelId,
+          label: formatModelDisplayLabel(m.modelId),
+        }))
+      );
+      if (fromSummary.length > 0) {
+        return { provider: "antigravity", models: fromSummary, source: "cache", fetchedAt, error: lastErr };
+      }
+    } catch {}
+
+    return { provider: "antigravity", models: [], source: "fallback", fetchedAt, error: lastErr };
   }
 
   async saveClaudeDesktopProfile(name, opts = {}) {
@@ -2069,15 +2569,21 @@ class AccountProxyManager {
     }
 
     this.quotaInFlight = (async () => {
-      const disc = discoverProfiles();
+      const disc = discoverProfiles({
+        disabledProfiles: this.disabledProfiles,
+        activeProfile: this.activeProfileOverride,
+      });
       const activeName = this.getActiveProfileName(disc);
       const ccUpstream = process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM;
 
       const accountResults = await Promise.all(
         disc.profiles
-          .filter((p) => !this.disabledProfiles.has(p.name))
+          .filter((p) => !this.disabledProfiles.has(p.name) && !p.claudeExcluded)
           .map(async (p) => {
-          const cdUntil = this.getCooldownUntil(p.name);
+          let cdUntil = this.getCooldownUntil(p.name);
+          if (p.authMethod === "claude" && typeof p.claudeCooldownUntil === "number" && p.claudeCooldownUntil > cdUntil) {
+            cdUntil = p.claudeCooldownUntil;
+          }
           const base = {
             name: p.name,
             email: p.email,
@@ -2502,6 +3008,17 @@ function isSuspendedAccountResponse(statusCode, bodyText) {
 const AI_STUDIO_WEB_ORIGIN = "https://aistudio.google.com";
 const AI_STUDIO_WEB_RPC_URL =
   "https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent";
+const AI_STUDIO_LIST_MODELS_RPC_URL =
+  "https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/ListModels";
+const CHATGPT_MODELS_URL = "https://chatgpt.com/backend-api/models";
+const ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models";
+const CHROME_USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const FALLBACK_CLAUDE_MODELS = [
+  { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
+  { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
+  { id: "claude-haiku-4-5-20251001", label: "Claude Haiku 4.5" },
+];
 
 function buildCookieHeaderFromList(cookies) {
   if (!Array.isArray(cookies) || cookies.length === 0) return "";
@@ -2589,6 +3106,253 @@ function buildAiStudioWebHeaders(session, opts = {}) {
   return headers;
 }
 
+function formatModelDisplayLabel(modelId) {
+  const clean = String(modelId || "").trim().replace(/^models\//, "");
+  if (!clean) return "";
+  return clean
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => {
+      if (/^gpt$/i.test(part)) return "GPT";
+      if (/^[0-9]+(\.[0-9]+)?$/.test(part)) return part;
+      if (/^o[0-9]+/i.test(part)) return part.toLowerCase();
+      return part.charAt(0).toUpperCase() + part.slice(1);
+    })
+    .join(" ");
+}
+
+function normalizeModelList(rawModels) {
+  if (!Array.isArray(rawModels)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of rawModels) {
+    let id = "";
+    let label = "";
+    if (typeof item === "string") {
+      id = item.trim().replace(/^models\//, "");
+      label = formatModelDisplayLabel(id);
+    } else if (item && typeof item === "object") {
+      id = String(item.id || item.slug || item.modelId || item.name || "")
+        .trim()
+        .replace(/^models\//, "");
+      label = String(item.label || item.title || item.displayName || item.display_name || "").trim();
+    }
+    if (!id) continue;
+    const key = id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ id, label: label || formatModelDisplayLabel(id) || id });
+  }
+  return out;
+}
+
+function parseChatGptModelsResponse(rawData) {
+  let obj = rawData;
+  if (typeof obj === "string") {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      return [];
+    }
+  }
+  if (!obj || typeof obj !== "object") return [];
+  const list = Array.isArray(obj.models) ? obj.models : Array.isArray(obj.data) ? obj.data : [];
+  const mapped = [];
+  for (const m of list) {
+    if (!m || typeof m !== "object") continue;
+    const id = String(m.slug || m.id || "").trim();
+    if (!id) continue;
+    const label = String(m.title || m.display_name || m.name || "").trim() || formatModelDisplayLabel(id);
+    mapped.push({ id, label });
+  }
+  return normalizeModelList(mapped);
+}
+
+function parseAiStudioModelsResponse(rawData) {
+  let obj = rawData;
+  if (typeof obj === "string") {
+    const cleaned = obj.replace(/^\)\]\}'\s*/, "");
+    try {
+      obj = JSON.parse(cleaned);
+    } catch {
+      return [];
+    }
+  }
+  if (!obj) return [];
+
+  if (!Array.isArray(obj) && typeof obj === "object") {
+    const list = Array.isArray(obj.models) ? obj.models : Array.isArray(obj.data) ? obj.data : [];
+    const mapped = [];
+    for (const m of list) {
+      if (!m || typeof m !== "object") continue;
+      const rawName = String(m.name || m.id || m.modelId || "").trim();
+      const id = rawName.replace(/^models\//, "");
+      if (!id) continue;
+      const label = String(m.displayName || m.title || m.label || "").trim() || formatModelDisplayLabel(id);
+      mapped.push({ id, label });
+    }
+    if (mapped.length > 0) return normalizeModelList(mapped);
+  }
+
+  // Handle Alkali protobuf-array encoded ListModels responses.
+  const collected = [];
+  const modelRe = /^models\/([a-z0-9][a-z0-9._-]+)$/i;
+  const walk = (node) => {
+    if (!node) return;
+    if (Array.isArray(node)) {
+      let matchedId = "";
+      let matchedLabel = "";
+      for (const item of node) {
+        if (typeof item === "string") {
+          const m = modelRe.exec(item.trim());
+          if (m && !matchedId) {
+            matchedId = m[1];
+          } else if (
+            matchedId &&
+            !matchedLabel &&
+            item.trim().length > 1 &&
+            item.trim().length <= 80 &&
+            !/^models\//.test(item.trim()) &&
+            /(gemini|gemma|learnlm|imagen|veo|palm)/i.test(item)
+          ) {
+            matchedLabel = item.trim();
+          }
+        }
+      }
+      if (matchedId) {
+        collected.push({ id: matchedId, label: matchedLabel || formatModelDisplayLabel(matchedId) });
+      }
+      for (const item of node) {
+        if (item && typeof item === "object") walk(item);
+      }
+    } else if (typeof node === "object") {
+      if (typeof node.name === "string" && modelRe.test(node.name.trim())) {
+        const id = node.name.trim().replace(/^models\//, "");
+        const label =
+          (typeof node.displayName === "string" && node.displayName.trim()) || formatModelDisplayLabel(id);
+        collected.push({ id, label });
+      }
+      for (const val of Object.values(node)) {
+        if (val && typeof val === "object") walk(val);
+      }
+    }
+  };
+  walk(obj);
+  return normalizeModelList(collected);
+}
+
+function parseAnthropicModelsResponse(rawData) {
+  let obj = rawData;
+  if (typeof obj === "string") {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      return [];
+    }
+  }
+  if (!obj || typeof obj !== "object") return [];
+  const list = Array.isArray(obj.data) ? obj.data : Array.isArray(obj.models) ? obj.models : [];
+  return normalizeModelList(
+    list
+      .filter((m) => m && typeof m === "object" && typeof m.id === "string" && m.id.trim())
+      .map((m) => ({
+        id: m.id.trim(),
+        label: String(m.display_name || m.displayName || m.label || "").trim() || formatModelDisplayLabel(m.id),
+      }))
+  );
+}
+
+function parseAntigravityModelsResponse(rawData) {
+  let obj = rawData;
+  if (typeof obj === "string") {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      return [];
+    }
+  }
+  if (!obj || typeof obj !== "object") return [];
+  if (obj.models && typeof obj.models === "object" && !Array.isArray(obj.models)) {
+    const mapped = Object.entries(obj.models).map(([id, info]) => ({
+      id,
+      label:
+        (info && typeof info === "object" && (info.displayName || info.title || info.label)) ||
+        formatModelDisplayLabel(id),
+    }));
+    return normalizeModelList(mapped);
+  }
+  if (Array.isArray(obj.models)) {
+    return normalizeModelList(obj.models);
+  }
+  return [];
+}
+
+async function fetchChatGptModels(session, opts = {}) {
+  const accessToken = typeof session?.accessToken === "string" ? session.accessToken.trim() : "";
+  const cookieHeader =
+    (typeof session?.cookieHeader === "string" && session.cookieHeader.trim()) ||
+    buildCookieHeaderFromList(session?.cookies);
+  if (!accessToken && !cookieHeader) return [];
+  const headers = {
+    Accept: "application/json",
+    "User-Agent": CHROME_USER_AGENT,
+    "Accept-Encoding": "identity",
+  };
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  if (cookieHeader) headers.Cookie = cookieHeader;
+  const resp = await httpRequest(opts.modelsUrl || CHATGPT_MODELS_URL, {
+    method: "GET",
+    headers,
+    timeoutMs: opts.timeoutMs || 10_000,
+  });
+  if (resp.statusCode < 200 || resp.statusCode >= 300) {
+    throw new Error(`ChatGPT models fetch failed (HTTP ${resp.statusCode})`);
+  }
+  return parseChatGptModelsResponse(resp.body.toString("utf8"));
+}
+
+async function fetchAiStudioModels(session, opts = {}) {
+  const headers = buildAiStudioWebHeaders(session, opts);
+  const bodyBuf = Buffer.from(JSON.stringify({ pageSize: 100 }), "utf8");
+  const resp = await httpRequest(opts.modelsUrl || AI_STUDIO_LIST_MODELS_RPC_URL, {
+    method: "POST",
+    headers: {
+      ...headers,
+      "Content-Length": String(bodyBuf.length),
+    },
+    body: bodyBuf,
+    timeoutMs: opts.timeoutMs || 10_000,
+  });
+  if (resp.statusCode < 200 || resp.statusCode >= 300) {
+    throw new Error(`AI Studio ListModels RPC failed (HTTP ${resp.statusCode})`);
+  }
+  return parseAiStudioModelsResponse(resp.body.toString("utf8"));
+}
+
+async function fetchAnthropicModels(claudeCfg, opts = {}) {
+  if (!claudeCfg?.oauthToken) return [];
+  const headers = {
+    "anthropic-version": "2023-06-01",
+    Accept: "application/json",
+    "Accept-Encoding": "identity",
+  };
+  if (claudeCfg.isOAuth) {
+    headers.Authorization = `Bearer ${claudeCfg.oauthToken}`;
+    headers["anthropic-beta"] = "oauth-2025-04-20";
+  } else {
+    headers["x-api-key"] = claudeCfg.oauthToken;
+  }
+  const resp = await httpRequest(opts.modelsUrl || ANTHROPIC_MODELS_URL, {
+    method: "GET",
+    headers,
+    timeoutMs: opts.timeoutMs || 10_000,
+  });
+  if (resp.statusCode < 200 || resp.statusCode >= 300) {
+    throw new Error(`Anthropic models fetch failed (HTTP ${resp.statusCode})`);
+  }
+  return parseAnthropicModelsResponse(resp.body.toString("utf8"));
+}
+
 function findFirstAiStudioWebSession() {
   const home = getHome();
   const dirsToCheck = [
@@ -2611,6 +3375,7 @@ function findFirstAiStudioWebSession() {
             buildCookieHeaderFromList(cookies);
           return {
             type: "aistudio-web",
+            filePath: sf,
             email: typeof obj.email === "string" ? obj.email.trim() : "",
             cookies,
             cookieHeader,
@@ -2618,6 +3383,44 @@ function findFirstAiStudioWebSession() {
             clientKey: typeof obj.clientKey === "string" ? obj.clientKey.trim() : "",
             authUser: String(obj.authUser || "0").trim() || "0",
             model: (typeof obj.model === "string" && obj.model.trim()) || "gemini-2.5-pro",
+            availableModels: normalizeModelList(obj.availableModels),
+            capturedAt: obj.capturedAt || null,
+          };
+        }
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function findFirstChatGptWebSession() {
+  const home = getHome();
+  const dirsToCheck = [
+    getProfilesSnapshotDir(),
+    path.join(home, ".local", "share", "agy-account", "profiles"),
+  ];
+  for (const root of dirsToCheck) {
+    try {
+      if (!fs.existsSync(root)) continue;
+      for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const sf = path.join(root, ent.name, "chatgpt_session.json");
+        if (!fs.existsSync(sf)) continue;
+        const obj = readJsonSafe(sf);
+        if (obj && typeof obj.accessToken === "string" && obj.accessToken.trim()) {
+          const cookies = Array.isArray(obj.cookies) ? obj.cookies : [];
+          const cookieHeader =
+            (typeof obj.cookieHeader === "string" && obj.cookieHeader.trim()) ||
+            buildCookieHeaderFromList(cookies);
+          return {
+            type: "chatgpt-web",
+            filePath: sf,
+            email: typeof obj.email === "string" ? obj.email.trim() : "",
+            accessToken: obj.accessToken.trim(),
+            cookies,
+            cookieHeader,
+            model: (typeof obj.model === "string" && obj.model.trim()) || "gpt-4o",
+            availableModels: normalizeModelList(obj.availableModels),
             capturedAt: obj.capturedAt || null,
           };
         }
@@ -2712,6 +3515,9 @@ function getClaudeDesktopBackendConfig() {
 function getClaudeAccountStateDir() {
   if (process.env.CLAUDE_ACCOUNT_STATE_DIR) {
     return path.resolve(process.env.CLAUDE_ACCOUNT_STATE_DIR);
+  }
+  if (process.env.CLAUDE_STATE_DIR) {
+    return path.resolve(process.env.CLAUDE_STATE_DIR);
   }
   const home = getHome();
   if (process.platform === "win32") {
@@ -3966,7 +4772,24 @@ module.exports = {
   AccountProxyManager,
   getManager,
   discoverProfiles,
+  discoverClaudeDesktopProfiles,
+  deduplicateProfiles,
+  normalizeProviderKey,
   normalizeProfileName,
+  normalizeModelList,
+  parseChatGptModelsResponse,
+  parseAiStudioModelsResponse,
+  parseAnthropicModelsResponse,
+  parseAntigravityModelsResponse,
+  fetchChatGptModels,
+  fetchAiStudioModels,
+  fetchAnthropicModels,
+  findFirstAiStudioWebSession,
+  findFirstChatGptWebSession,
+  AI_STUDIO_LIST_MODELS_RPC_URL,
+  CHATGPT_MODELS_URL,
+  ANTHROPIC_MODELS_URL,
+  FALLBACK_CLAUDE_MODELS,
   isRateLimitResponse,
   parseCooldownMs,
   buildCombinedQuotaResponse,

@@ -782,6 +782,8 @@ body[data-theme="dark"] .agy-collab-typing-pill {
 #agy-fx-bg-host {
   position: fixed !important;
   inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
   z-index: 0 !important;
   pointer-events: none !important;
   overflow: hidden !important;
@@ -821,22 +823,61 @@ html.agy-bg-active #root {
   z-index: 1;
 }
 
-html.agy-bg-active.agy-bg-glass,
-html.agy-bg-active.agy-bg-glass body,
-html.agy-bg-active.agy-bg-glass #root,
-html.agy-bg-active.agy-bg-glass #root > div {
+html.agy-bg-active,
+html.agy-bg-active body,
+html.agy-bg-active #root,
+html.agy-bg-active #root > div,
+html.agy-bg-active #root > div > div {
+  background: transparent !important;
   background-color: transparent !important;
+}
+
+html.agy-bg-active {
+  --background: color-mix(in srgb, var(--agy-theme-bg, #181926) 28%, transparent) !important;
+  --bg-primary: color-mix(in srgb, var(--agy-theme-bg, #181926) 28%, transparent) !important;
+  --bg-secondary: color-mix(in srgb, var(--agy-theme-surface, #1e2030) 78%, transparent) !important;
+  --bg-tertiary: color-mix(in srgb, var(--agy-theme-raised, #24273a) 82%, transparent) !important;
+  --card: color-mix(in srgb, var(--agy-theme-surface, #1e2030) 80%, transparent) !important;
+  --sidebar: color-mix(in srgb, var(--agy-theme-surface, #181926) 72%, transparent) !important;
+}
+
+html.agy-bg-active.agy-bg-glass {
+  --background: transparent !important;
+  --bg-primary: color-mix(in srgb, var(--agy-theme-bg, #181926) 22%, transparent) !important;
+  --bg-secondary: color-mix(in srgb, var(--agy-theme-surface, #1e2030) 68%, transparent) !important;
+  --bg-tertiary: color-mix(in srgb, var(--agy-theme-raised, #24273a) 74%, transparent) !important;
+  --card: color-mix(in srgb, var(--agy-theme-surface, #1e2030) 72%, transparent) !important;
+  --sidebar: color-mix(in srgb, var(--agy-theme-surface, #181926) 60%, transparent) !important;
+}
+
+html.agy-bg-active #root main,
+html.agy-bg-active #root [class*="bg-background"] {
+  background-color: color-mix(in srgb, var(--agy-theme-bg, #181926) 28%, transparent) !important;
+}
+
+html.agy-bg-active.agy-bg-glass #root main,
+html.agy-bg-active.agy-bg-glass #root [class*="bg-background"] {
+  background-color: transparent !important;
+}
+
+html.agy-bg-active #root aside,
+html.agy-bg-active #root nav,
+html.agy-bg-active #root [class*="bg-sidebar"] {
+  background-color: color-mix(in srgb, var(--agy-theme-surface, #181926) 70%, transparent) !important;
+  backdrop-filter: blur(var(--agy-panel-blur, 10px));
 }
 
 #agy-appearance-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  width: 100%;
   padding: 12px 14px;
-  margin: 10px 0 14px;
+  margin: 0 0 16px;
   border-radius: 12px;
   border: 1px solid var(--agy-m3-border);
   background: var(--agy-m3-surface-subtle);
+  color: var(--agy-m3-text);
   box-sizing: border-box;
 }
 
@@ -886,10 +927,46 @@ html.agy-bg-active.agy-bg-glass #root > div {
   gap: 6px;
 }
 
+.agy-bg-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
+}
+
+.agy-bg-strip .agy-bg-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 84px;
+  min-width: 84px;
+  flex: 0 0 84px;
+  padding: 4px;
+  border-radius: 8px;
+}
+
+.agy-bg-strip .agy-bg-preview {
+  height: 30px;
+}
+
+.agy-bg-strip .agy-bg-card-title {
+  margin-bottom: 0;
+  padding: 0 2px;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .agy-bg-grid-compact {
-  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)) !important;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)) !important;
   gap: 6px !important;
-  max-height: 168px;
+  max-height: 128px;
   overflow-y: auto;
   padding-right: 4px;
 }
@@ -1034,13 +1111,20 @@ html.agy-bg-active.agy-bg-glass #root > div {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-  padding: 12px 14px;
-  margin-bottom: 14px;
+  gap: 12px;
+  flex-wrap: nowrap;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 14px;
+  margin: 0 0 14px;
   border-radius: 10px;
   border: 1px solid var(--agy-m3-border);
   background: var(--agy-m3-surface-subtle);
+  color: var(--agy-m3-text);
+}
+
+#agy-models-browser-panel.agy-models-browser-card[data-agy-prepended="1"] {
+  margin-top: 38px;
 }
 
 .agy-models-browser-copy {
@@ -1055,14 +1139,15 @@ html.agy-bg-active.agy-bg-glass #root > div {
   flex-shrink: 0;
 }
 
-/* Visual Theme Selector (compact native swatch strip) */
+/* Visual Theme Selector (compact 1-row horizontal swatch strip) */
 .agy-theme-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  display: flex;
+  flex-wrap: nowrap;
   gap: 6px;
-  max-height: 118px;
-  overflow-y: auto;
-  padding-right: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
 }
 
 .agy-theme-card {
@@ -1070,14 +1155,17 @@ html.agy-bg-active.agy-bg-glass #root > div {
   flex-direction: column;
   justify-content: space-between;
   gap: 3px;
-  height: 48px;
-  max-height: 48px;
+  width: 76px;
+  min-width: 76px;
+  flex: 0 0 76px;
+  height: 46px;
+  max-height: 46px;
   text-align: left;
   padding: 4px 5px;
   border-radius: 8px;
   border: 1px solid var(--agy-m3-border);
   background: var(--agy-m3-surface);
-  color: inherit;
+  color: var(--agy-m3-text);
   cursor: pointer;
   box-sizing: border-box;
   transition: border-color 120ms ease, background 120ms ease;
@@ -1308,7 +1396,7 @@ html.agy-bg-active.agy-bg-glass #root > div {
   padding: 0 9px;
   border-radius: 6px;
   border: 1px solid var(--agy-m3-border);
-  background: var(--agy-m3-input-bg);
+  background: var(--agy-m3-surface-subtle);
   color: var(--agy-m3-text);
   font-size: 11.5px;
 }

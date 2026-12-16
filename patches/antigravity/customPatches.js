@@ -85,6 +85,7 @@ async function captureAiStudioFromElectronSession(electronSession, webContents, 
   let email = "";
   let clientKey = "";
   let authUser = "0";
+  let availableModels = [];
 
   if (webContents && !webContents.isDestroyed?.()) {
     try {
@@ -93,6 +94,7 @@ async function captureAiStudioFromElectronSession(electronSession, webContents, 
           let email = "";
           let clientKey = "";
           let authUser = "0";
+          const modelSet = new Set();
           try {
             const wiz = window.WIZ_global_data || {};
             if (typeof wiz.oPEP7c === "string" && wiz.oPEP7c.includes("@")) email = wiz.oPEP7c;
@@ -111,20 +113,27 @@ async function captureAiStudioFromElectronSession(electronSession, webContents, 
               if (m) email = m[0];
             } catch {}
           }
-          if (!clientKey) {
-            try {
-              for (const sc of document.querySelectorAll("script")) {
-                const txt = sc.textContent || "";
+          try {
+            for (const sc of document.querySelectorAll("script")) {
+              const txt = sc.textContent || "";
+              if (!clientKey) {
                 const m = txt.match(/AIza[0-9A-Za-z_-]{30,45}/);
-                if (m) { clientKey = m[0]; break; }
+                if (m) clientKey = m[0];
               }
-            } catch {}
-          }
+              const mMatches = txt.match(/models\\/(gemini-[a-z0-9._-]+|gemma-[a-z0-9._-]+|learnlm-[a-z0-9._-]+)/gi);
+              if (mMatches) {
+                for (const hit of mMatches) {
+                  const id = hit.replace(/^models\\//i, "");
+                  if (id && id.length <= 64) modelSet.add(id);
+                }
+              }
+            }
+          } catch {}
           try {
             const u = new URL(window.location.href);
             if (u.searchParams.get("authuser")) authUser = u.searchParams.get("authuser");
           } catch {}
-          return { email, clientKey, authUser };
+          return { email, clientKey, authUser, availableModels: Array.from(modelSet) };
         })()`,
         true
       );
@@ -132,6 +141,11 @@ async function captureAiStudioFromElectronSession(electronSession, webContents, 
         email = String(meta.email || "").trim();
         clientKey = String(meta.clientKey || "").trim();
         authUser = String(meta.authUser || "0").trim() || "0";
+        if (Array.isArray(meta.availableModels)) {
+          availableModels = meta.availableModels
+            .filter((id) => typeof id === "string" && id.trim())
+            .map((id) => ({ id: id.trim(), label: id.trim() }));
+        }
       }
     } catch {}
   }
@@ -145,6 +159,8 @@ async function captureAiStudioFromElectronSession(electronSession, webContents, 
     clientKey,
     authUser,
     model: String(opts?.model || "gemini-2.5-pro").trim() || "gemini-2.5-pro",
+    availableModels,
+    fetchModels: true,
     capturedAt: new Date().toISOString(),
   };
 }
@@ -186,6 +202,53 @@ function fetchChatGptAuthSessionNode(cookieHeader) {
   });
 }
 
+function fetchChatGptModelsNode(accessToken, cookieHeader) {
+  return new Promise((resolve) => {
+    const req = https.request(
+      {
+        hostname: "chatgpt.com",
+        port: 443,
+        path: "/backend-api/models",
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Cookie: cookieHeader,
+          Accept: "application/json",
+          "User-Agent":
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        },
+        timeout: 8_000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            const models = Array.isArray(parsed?.models)
+              ? parsed.models
+                  .filter((m) => m && typeof m.slug === "string" && m.slug.trim())
+                  .map((m) => ({
+                    id: m.slug.trim(),
+                    label: (typeof m.title === "string" && m.title.trim()) || m.slug.trim(),
+                  }))
+              : [];
+            resolve(models);
+          } catch {
+            resolve([]);
+          }
+        });
+      }
+    );
+    req.on("error", () => resolve([]));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve([]);
+    });
+    req.end();
+  });
+}
+
 async function captureChatGptFromElectronSession(electronSession, webContents, opts = {}) {
   if (!electronSession?.cookies?.get) return null;
   const [cgCookies, oaCookies] = await Promise.all([
@@ -218,13 +281,34 @@ async function captureChatGptFromElectronSession(electronSession, webContents, o
     (typeof sessionData?.user?.name === "string" && sessionData.user.name.trim()) ||
     "";
 
+  let availableModels = [];
+  if (webContents && !webContents.isDestroyed?.()) {
+    try {
+      const pageModels = await webContents.executeJavaScript(
+        `fetch("/backend-api/models", {
+          credentials: "include",
+          headers: { Authorization: "Bearer " + ${JSON.stringify(accessToken)}, Accept: "application/json" }
+        }).then((r) => (r.ok ? r.json() : null)).then((d) => Array.isArray(d?.models) ? d.models.map((m) => ({ id: m?.slug || "", label: m?.title || m?.slug || "" })).filter((m) => m.id) : []).catch(() => [])`,
+        true
+      );
+      if (Array.isArray(pageModels) && pageModels.length > 0) {
+        availableModels = pageModels;
+      }
+    } catch {}
+  }
+  if (availableModels.length === 0) {
+    availableModels = await fetchChatGptModelsNode(accessToken, cookieHeader);
+  }
+
   return {
     type: "chatgpt-web",
     email,
     accessToken,
     cookies,
     cookieHeader,
-    model: String(opts?.model || "gpt-4o").trim() || "gpt-4o",
+    model: String(opts?.model || availableModels[0]?.id || "gpt-4o").trim() || "gpt-4o",
+    availableModels,
+    fetchModels: availableModels.length === 0,
     capturedAt: new Date().toISOString(),
   };
 }
@@ -779,6 +863,17 @@ function registerIpcHandlers(mgr) {
         callRemoteOrLocal(event, "GET", "/account/identity", undefined, () =>
           requireLocalMgr().getIdentity()
         ),
+      "agy-account:listProviderModels": (event, provider, opts) => {
+        const prov = encodeURIComponent(String(provider || "antigravity"));
+        const force = opts?.forceRefresh ? "&force=1" : "";
+        return callRemoteOrLocal(
+          event,
+          "GET",
+          `/account/models?provider=${prov}${force}`,
+          undefined,
+          () => requireLocalMgr().listProviderModels(provider, opts || {})
+        );
+      },
       "agy-browser:open": async (_event, targetUrl) => {
         const { BrowserWindow } = require("electron");
         const safeUrl =
