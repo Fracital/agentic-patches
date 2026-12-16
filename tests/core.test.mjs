@@ -289,6 +289,8 @@ test("live.js and live.css include Darcy Reed, Accounts tab, and setup modal cle
   assert.match(liveJs, /Darcy Reed/);
   assert.match(liveJs, /agy-settings-tab-accounts/);
   assert.match(liveJs, /agy-setup-modal/);
+  assert.match(liveJs, /agy-welcome-sync-btn/);
+  assert.match(liveJs, /continue with google/);
   assert.match(liveJs, /data:image\/png;base64,/);
   assert.equal(typeof AccountProxyManager, "function");
 });
@@ -398,6 +400,7 @@ test("applyAntigravityUserPreferences sets Turbo mode and completes onboarding w
     const geminiDir = path.join(dir, ".gemini");
     const cfgPath = path.join(geminiDir, "config", "config.json");
     const pbPath = path.join(geminiDir, "antigravity", "antigravity_state.pbtxt");
+    const appStoragePath = path.join(dir, "app_storage.json");
     fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
     fs.mkdirSync(path.dirname(pbPath), { recursive: true });
 
@@ -409,10 +412,16 @@ test("applyAntigravityUserPreferences sets Turbo mode and completes onboarding w
       })
     );
     fs.writeFileSync(pbPath, 'installation_uuid: "keep-uuid-123"\n');
+    fs.writeFileSync(appStoragePath, JSON.stringify({ windowCount: 2 }));
 
-    const res = applyAntigravityUserPreferences({ geminiDir });
+    const res = applyAntigravityUserPreferences({
+      geminiDir,
+      appStoragePath,
+      activeEmail: "user@example.com",
+    });
     assert.equal(res.configUpdated, true);
     assert.equal(res.pbtxtUpdated, true);
+    assert.equal(res.appStorageUpdated, true);
 
     const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
     assert.equal(cfg.plugins.swarm.enabled, true);
@@ -431,10 +440,21 @@ test("applyAntigravityUserPreferences sets Turbo mode and completes onboarding w
     assert.match(pb, /POST_ONBOARDING_STEP_TYPE_ADD_WORKSPACE/);
     assert.match(pb, /product_skin: PRODUCT_SKIN_DEVELOPER/);
 
+    const appStorage = JSON.parse(fs.readFileSync(appStoragePath, "utf8"));
+    assert.equal(appStorage.windowCount, 2);
+    assert.equal(appStorage.onboardingPersonaId, "engineering");
+    assert.equal(appStorage["agy.onboarding.lastLoginIsGcpTos"], "false");
+    assert.equal(appStorage["agy.onboarding.lastLoginUsername"], "user@example.com");
+
     // Idempotent second run
-    const second = applyAntigravityUserPreferences({ geminiDir });
+    const second = applyAntigravityUserPreferences({
+      geminiDir,
+      appStoragePath,
+      activeEmail: "user@example.com",
+    });
     assert.equal(second.configUpdated, false);
     assert.equal(second.pbtxtUpdated, false);
+    assert.equal(second.appStorageUpdated, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

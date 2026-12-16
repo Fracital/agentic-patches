@@ -53,7 +53,7 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
 /** Configure Antigravity Turbo permissions and mark onboarding completed in user state files. */
 export function applyAntigravityUserPreferences(opts = {}) {
   const geminiDir = opts.geminiDir || discoverAntigravityUserPaths().geminiDir;
-  return applyAntigravityPreferencesToDir(geminiDir);
+  return applyAntigravityPreferencesToDir(geminiDir, opts);
 }
 
 /** Apply Antigravity runtime files + app.asar hooks + cross-project LS patch. */

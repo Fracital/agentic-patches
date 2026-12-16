@@ -851,8 +851,11 @@
             });
             latestStatus = res.status;
             await refreshConfigAndIdentity();
-            statusLine.textContent = `Synced ${res.syncedProfiles.length} account(s) cleanly.`;
+            statusLine.textContent = `Synced ${res.syncedProfiles.length} account(s) cleanly. Reloading IDE...`;
             scheduleDomScan();
+            if (isSetupModal) {
+              setTimeout(() => window.location.reload(), 600);
+            }
             if (onDone) onDone();
           } catch (err) {
             statusLine.textContent = `Sync failed: ${err?.message || err}`;
@@ -1225,15 +1228,52 @@
     }
   }
 
+  function ensureWelcomeSyncButton() {
+    const authedCount = (latestStatus?.profiles || []).filter((p) => p.hasCredentials).length;
+    if (authedCount > 0) {
+      const existing = document.getElementById("agy-welcome-sync-btn");
+      if (existing) existing.remove();
+      return;
+    }
+    if (document.getElementById("agy-welcome-sync-btn")) return;
+    const btns = document.querySelectorAll("button, [role='button']");
+    for (const b of btns) {
+      if (!(b instanceof HTMLElement)) continue;
+      if (b.closest(`#${MENU_ID}`) || b.closest(`#${SETUP_BACKDROP_ID}`)) continue;
+      const txt = (b.textContent || "").trim().toLowerCase();
+      if (txt === "continue with google" || txt === "sign in with google") {
+        const syncQuick = document.createElement("button");
+        syncQuick.id = "agy-welcome-sync-btn";
+        syncQuick.type = "button";
+        syncQuick.className = "agy-btn-secondary";
+        syncQuick.style.marginTop = "10px";
+        syncQuick.style.width = "100%";
+        syncQuick.textContent = "Sync accounts from server (agentic-patches)";
+        syncQuick.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          openSetupModal(true);
+        });
+        b.insertAdjacentElement("afterend", syncQuick);
+        break;
+      }
+    }
+  }
+
   function maybeOpenWelcomeSetupModal() {
+    ensureWelcomeSyncButton();
     if (setupDismissed) return;
-    if (latestConfig?.accountMode !== "unconfigured") return;
+    if (latestConfig && latestConfig.accountMode !== "unconfigured") return;
     const authedCount = (latestStatus?.profiles || []).filter((p) => p.hasCredentials).length;
     if (authedCount > 0) return;
     const existingBackdrop = document.getElementById(SETUP_BACKDROP_ID);
     if (existingBackdrop && !existingBackdrop.hidden) return;
     const pageText = (document.body?.innerText || document.body?.textContent || "").toLowerCase();
-    if (pageText.includes("welcome to antigravity") || pageText.includes("sign in with google")) {
+    if (
+      pageText.includes("welcome to antigravity") ||
+      pageText.includes("continue with google") ||
+      pageText.includes("sign in with google")
+    ) {
       openSetupModal(true);
     }
   }
@@ -1330,7 +1370,7 @@
     }
     if (currentAnchor) cleanupAnchor(currentAnchor);
     hideAccountsView();
-    for (const id of [MENU_ID, CHAT_NOTE_ID, SETTINGS_TAB_ID, ACCOUNTS_VIEW_ID, SETUP_BACKDROP_ID]) {
+    for (const id of [MENU_ID, CHAT_NOTE_ID, SETTINGS_TAB_ID, ACCOUNTS_VIEW_ID, SETUP_BACKDROP_ID, "agy-welcome-sync-btn"]) {
       const el = document.getElementById(id);
       if (el) el.remove();
     }

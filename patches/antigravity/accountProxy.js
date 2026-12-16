@@ -736,7 +736,11 @@ class AccountProxyManager {
     }
 
     try {
-      applyAntigravityPreferencesToDir(path.join(getHome(), ".gemini"));
+      const disc = discoverProfiles();
+      const targetEntry = disc.profiles.find((p) => p.name === this.activeProfileOverride) || disc.profiles[0];
+      applyAntigravityPreferencesToDir(path.join(getHome(), ".gemini"), {
+        activeEmail: targetEntry?.email || null,
+      });
     } catch {}
 
     if (remoteCfg.syncClaude !== false && typeof bundle.claudeMd === "string" && bundle.claudeMd.length > 0) {
@@ -1868,11 +1872,25 @@ const POST_ONBOARDING_STEPS = [
   "POST_ONBOARDING_STEP_TYPE_ADD_WORKSPACE",
 ];
 
+function getElectronAppStoragePath() {
+  if (process.env.AGY_APP_STORAGE_PATH) {
+    return path.resolve(process.env.AGY_APP_STORAGE_PATH);
+  }
+  const home = getHome();
+  if (process.platform === "win32") {
+    return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "Antigravity", "app_storage.json");
+  }
+  if (process.platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "Antigravity", "app_storage.json");
+  }
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "Antigravity", "app_storage.json");
+}
+
 /**
- * Configure documented Antigravity user preferences in config.json (Turbo preset)
- * and antigravity_state.pbtxt (onboarding completion) without overwriting unrelated keys.
+ * Configure documented Antigravity user preferences in config.json (Turbo preset),
+ * antigravity_state.pbtxt (onboarding completion), and app_storage.json without overwriting unrelated keys.
  */
-function applyAntigravityPreferencesToDir(geminiDir) {
+function applyAntigravityPreferencesToDir(geminiDir, opts = {}) {
   const cfgPath = path.join(geminiDir, "config", "config.json");
   const curCfg = readJsonSafe(cfgPath, {}) || {};
   const curUser = curCfg.userSettings && typeof curCfg.userSettings === "object" ? curCfg.userSettings : {};
@@ -1952,7 +1970,49 @@ function applyAntigravityPreferencesToDir(geminiDir) {
     writeFileAtomic(pbPath, nextPb, 0o600);
   }
 
-  return { configPath: cfgPath, configUpdated: cfgChanged, pbtxtPath: pbPath, pbtxtUpdated: pbChanged };
+  const appStoragePath = opts.appStoragePath || getElectronAppStoragePath();
+  let appStorageUpdated = false;
+  if (fs.existsSync(path.dirname(appStoragePath)) || opts.appStoragePath || opts.createAppStorage) {
+    const curStorage = readJsonSafe(appStoragePath, {}) || {};
+    let resolvedEmail = opts.activeEmail || null;
+    if (!resolvedEmail) {
+      try {
+        const disc = discoverProfiles();
+        const act = disc.profiles.find((p) => p.diskActive && p.email) || disc.profiles.find((p) => p.email);
+        resolvedEmail = act?.email || null;
+      } catch {}
+    }
+    const nextStorage = {
+      ...curStorage,
+      onboardingPersonaId: curStorage.onboardingPersonaId || "engineering",
+      "agy.onboarding.lastLoginIsGcpTos": "false",
+    };
+    if (resolvedEmail) {
+      nextStorage["agy.onboarding.lastLoginUsername"] = resolvedEmail;
+    }
+    const storageChanged =
+      curStorage.onboardingPersonaId !== nextStorage.onboardingPersonaId ||
+      curStorage["agy.onboarding.lastLoginIsGcpTos"] !== nextStorage["agy.onboarding.lastLoginIsGcpTos"] ||
+      (resolvedEmail && curStorage["agy.onboarding.lastLoginUsername"] !== resolvedEmail);
+    if (storageChanged || !fs.existsSync(appStoragePath)) {
+      if (fs.existsSync(appStoragePath)) {
+        try {
+          fs.copyFileSync(appStoragePath, `${appStoragePath}.bak`);
+        } catch {}
+      }
+      writeJsonAtomic(appStoragePath, nextStorage, 0o600);
+      appStorageUpdated = true;
+    }
+  }
+
+  return {
+    configPath: cfgPath,
+    configUpdated: cfgChanged,
+    pbtxtPath: pbPath,
+    pbtxtUpdated: pbChanged,
+    appStoragePath,
+    appStorageUpdated,
+  };
 }
 
 function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapshotDir()) {
