@@ -1200,7 +1200,7 @@ test("patchRemoteProtocolJs and patchRemoteBootstrapJs handle missing lspPort in
     'if [ -z "$agy_rep_pid" ] && agy_read_disc && agy_is_ls_pid "$agy_dpid"; then',
   ].join("\n");
   const patchedBoot = patchRemoteBootstrapJs(sampleBoot);
-  assert.ok(patchedBoot.includes('\\"lspPort\\":0'));
+  assert.ok(patchedBoot.includes(',"lspPort":0'));
 
   const sampleMgr = [
     "for (const win of (0, windowBackends_1.windowsForHost)(entry.hostId)) {",

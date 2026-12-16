@@ -331,7 +331,7 @@ export function patchRemoteBootstrapJs(src) {
     `${ind2}    agy_emit FEATURES "\\\${agy_uiboot:+ui-bootstrap}"`,
     `${ind2}    case $agy_hub_json in`,
     `${ind2}      *'"lspPort"'*) ;;`,
-    `${ind2}      *'}') agy_hub_json="\\\${agy_hub_json%\\}},\\"lspPort\\":0}" ;;`,
+    `${ind2}      *'}') agy_hub_json="\\\${agy_hub_json%?}"',"lspPort":0}' ;;`,
     `${ind2}    esac`,
     `${ind2}    agy_emit READY "$agy_hub_json"`,
     `${ind2}    agy_t=0`,
@@ -709,11 +709,15 @@ export function applyAsarPatch(asarPath, customPatchesPath, iconPath = null) {
   const iconBuf = iconPath && fs.existsSync(iconPath) ? fs.readFileSync(iconPath) : null;
 
   const currentStatus = inspectAsarStatus(resolvedAsar);
-  if (!currentStatus.patched || !fs.existsSync(origPath)) {
+  if (!currentStatus.patched && !fs.existsSync(origPath)) {
+    fs.copyFileSync(resolvedAsar, origPath);
+  } else if (!fs.existsSync(origPath)) {
     fs.copyFileSync(resolvedAsar, origPath);
   }
 
-  const parsed = readAsar(resolvedAsar);
+  // Always rebuild from the clean .orig backup when present so upgraded hooks replace older ones.
+  const sourceAsar = fs.existsSync(origPath) ? origPath : resolvedAsar;
+  const parsed = readAsar(sourceAsar);
   const { header, chunks } = rebuildAsar(parsed, customBuf, iconBuf);
   writeAsar(resolvedAsar, header, chunks);
   const verification = verifyAsar(resolvedAsar);
