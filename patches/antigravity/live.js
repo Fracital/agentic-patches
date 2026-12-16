@@ -1085,17 +1085,56 @@
         bodyArea.appendChild(btnRow);
         bodyArea.appendChild(statusLine);
 
-        // Google AI Studio fallback card for suspended Antigravity accounts
+        // Google AI Studio & Claude Desktop native backend switcher card
         const aiCard = document.createElement("div");
         aiCard.className = "agy-card";
         const aiTitle = document.createElement("div");
         aiTitle.className = "agy-card-title";
-        aiTitle.textContent = "Google AI Studio fallback (suspended accounts)";
+        aiTitle.textContent = "AI Backends (Google AI Studio & Claude Desktop)";
         const aiSub = document.createElement("div");
         aiSub.className = "agy-card-sub";
-        aiSub.textContent = "If an Antigravity account is suspended (403), route Gemini requests directly to Google AI Studio.";
+        aiSub.textContent =
+          "Switch Gemini models directly to Google AI Studio (native tool calling) and route Claude models through your local Claude Desktop account & usage limits.";
         aiCard.appendChild(aiTitle);
         aiCard.appendChild(aiSub);
+
+        let aiMode = cfg.aiStudio?.mode === "always" ? "always" : "fallback";
+        const modeSeg = document.createElement("div");
+        modeSeg.className = "agy-seg-tabs";
+        const agyModeBtn = document.createElement("button");
+        agyModeBtn.type = "button";
+        agyModeBtn.className = "agy-seg-btn";
+        agyModeBtn.textContent = "Antigravity (AI Studio fallback)";
+        const aistudioModeBtn = document.createElement("button");
+        aistudioModeBtn.type = "button";
+        aistudioModeBtn.className = "agy-seg-btn";
+        aistudioModeBtn.textContent = "Google AI Studio (Gemini)";
+        const syncModeBtns = () => {
+          agyModeBtn.setAttribute("data-active", aiMode === "fallback" ? "true" : "false");
+          aistudioModeBtn.setAttribute("data-active", aiMode === "always" ? "true" : "false");
+        };
+        agyModeBtn.addEventListener("click", () => {
+          aiMode = "fallback";
+          syncModeBtns();
+        });
+        aistudioModeBtn.addEventListener("click", () => {
+          aiMode = "always";
+          syncModeBtns();
+        });
+        syncModeBtns();
+        modeSeg.appendChild(agyModeBtn);
+        modeSeg.appendChild(aistudioModeBtn);
+        aiCard.appendChild(modeSeg);
+
+        const claudeLbl = document.createElement("label");
+        claudeLbl.className = "agy-bg-check";
+        claudeLbl.style.margin = "4px 0";
+        const claudeCb = document.createElement("input");
+        claudeCb.type = "checkbox";
+        claudeCb.checked = cfg.claudeDesktop?.enabled !== false;
+        claudeLbl.appendChild(claudeCb);
+        claudeLbl.appendChild(document.createTextNode("Replace built-in Claude with Claude Desktop & integrate usage limits"));
+        aiCard.appendChild(claudeLbl);
 
         const fKey = document.createElement("div");
         fKey.className = "agy-field";
@@ -1113,7 +1152,7 @@
         const fModel = document.createElement("div");
         fModel.className = "agy-field";
         const lModel = document.createElement("label");
-        lModel.textContent = "Fallback model";
+        lModel.textContent = "AI Studio Gemini model";
         const iModel = document.createElement("input");
         iModel.className = "agy-input";
         iModel.placeholder = "gemini-2.5-pro";
@@ -1124,11 +1163,11 @@
 
         const aiSaveBtn = document.createElement("button");
         aiSaveBtn.type = "button";
-        aiSaveBtn.className = "agy-btn-secondary";
-        aiSaveBtn.textContent = "Save AI Studio fallback";
+        aiSaveBtn.className = "agy-btn-primary";
+        aiSaveBtn.textContent = "Save backend settings";
         aiSaveBtn.addEventListener("click", async () => {
           if (typeof window.agyAccountBridge?.saveConfig !== "function") {
-            statusLine.textContent = "Restart Antigravity once to save AI Studio fallback.";
+            statusLine.textContent = "Restart Antigravity once to save backend settings.";
             return;
           }
           aiSaveBtn.disabled = true;
@@ -1136,14 +1175,19 @@
             await window.agyAccountBridge.saveConfig({
               aiStudio: {
                 enabled: Boolean(iKey.value.trim()),
+                mode: aiMode,
                 apiKey: iKey.value.trim(),
                 model: iModel.value.trim() || "gemini-2.5-pro",
               },
+              claudeDesktop: {
+                enabled: claudeCb.checked,
+              },
             });
             await refreshConfigAndIdentity();
-            statusLine.textContent = iKey.value.trim()
-              ? "Saved Google AI Studio fallback."
-              : "Cleared Google AI Studio fallback.";
+            statusLine.textContent =
+              aiMode === "always"
+                ? "Switched Gemini backend to Google AI Studio and updated Claude Desktop integration."
+                : "Saved Antigravity + Google AI Studio fallback and Claude Desktop settings.";
           } catch (err) {
             statusLine.textContent = `Save failed: ${err?.message || err}`;
           } finally {

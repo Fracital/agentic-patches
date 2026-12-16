@@ -111,14 +111,23 @@ function findExecutable(name, fallbacks = []) {
 }
 
 export function loadAiStudioConfig(homeDir = os.homedir()) {
-  const cfgPath = path.join(homeDir, ".local", "state", "agy-account", "config.json");
+  const candidates = [
+    path.join(process.env.XDG_CONFIG_HOME || path.join(homeDir, ".config"), "agentic-patches", "config.json"),
+    path.join(homeDir, ".local", "state", "agy-account", "config.json"),
+  ];
   let fileCfg = {};
-  try {
-    fileCfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"))?.aiStudio || {};
-  } catch {}
-  const apiKey = (process.env.GEMINI_API_KEY || fileCfg.apiKey || "").trim();
-  const model = (fileCfg.model || "gemini-2.5-pro").trim();
-  return { apiKey, model, configured: Boolean(apiKey) };
+  for (const cfgPath of candidates) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8"))?.aiStudio;
+      if (parsed && typeof parsed === "object" && (parsed.apiKey || parsed.model)) {
+        fileCfg = parsed;
+        if (parsed.apiKey) break;
+      }
+    } catch {}
+  }
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_AI_STUDIO_API_KEY || fileCfg.apiKey || "").trim();
+  const model = (fileCfg.model || process.env.AI_STUDIO_MODEL || "gemini-2.5-pro").trim();
+  return { apiKey, model, mode: fileCfg.mode === "always" ? "always" : "fallback", configured: Boolean(apiKey) };
 }
 
 function runExecFile(bin, args, opts = {}) {

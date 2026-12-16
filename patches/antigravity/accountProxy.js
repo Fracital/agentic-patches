@@ -1393,6 +1393,36 @@ class AccountProxyManager {
       return;
     }
 
+    if (req.method === "POST") {
+      let earlyPathname = "";
+      try {
+        earlyPathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+      } catch {}
+      const isGenCall =
+        earlyPathname.endsWith(":streamGenerateContent") || earlyPathname.endsWith(":generateContent");
+      if (isGenCall && reqBody && reqBody.length) {
+        let reqModel = "";
+        try {
+          const parsedReq = JSON.parse(reqBody.toString("utf8"));
+          reqModel = String(parsedReq?.model || parsedReq?.request?.model || "").toLowerCase();
+        } catch {}
+        if (reqModel.includes("claude")) {
+          const claudeCfg = getClaudeDesktopBackendConfig();
+          if (claudeCfg.enabled) {
+            const handled = await forwardToClaudeDesktop(req.url || "/", reqBody, claudeCfg, res);
+            if (handled) return;
+          }
+        }
+      }
+      const aiStudio = getAiStudioFallbackConfig();
+      if (aiStudio.mode === "always" && aiStudio.apiKey) {
+        if (isGenCall || earlyPathname.endsWith(":loadCodeAssist")) {
+          const handled = await forwardToAiStudio(req.url || "/", reqBody, aiStudio, res);
+          if (handled) return;
+        }
+      }
+    }
+
     if (req.method === "POST" && candidates.length >= 1) {
       let reqPathname = "";
       try {
@@ -2019,11 +2049,297 @@ function getAiStudioFallbackConfig() {
     (typeof ai.model === "string" && ai.model.trim()) ||
     (process.env.AI_STUDIO_MODEL || "").trim() ||
     "gemini-2.5-pro";
+  const mode = ai.mode === "always" ? "always" : "fallback";
   return {
     enabled: ai.enabled !== false && Boolean(apiKey),
+    mode,
     apiKey,
     model,
   };
+}
+
+function getClaudeDesktopBackendConfig() {
+  let cfg = {};
+  try {
+    const cfgPath = path.join(
+      process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"),
+      "agentic-patches",
+      "config.json"
+    );
+    if (fs.existsSync(cfgPath)) {
+      cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {};
+    }
+  } catch {}
+  const cd = cfg.claudeDesktop && typeof cfg.claudeDesktop === "object" ? cfg.claudeDesktop : {};
+  let oauthToken = (process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_API_KEY || "").trim();
+  let isOAuth = Boolean(process.env.ANTHROPIC_AUTH_TOKEN);
+  if (!oauthToken) {
+    try {
+      const credsPath = path.join(getHome(), ".claude", ".credentials.json");
+      if (fs.existsSync(credsPath)) {
+        const parsed = JSON.parse(fs.readFileSync(credsPath, "utf8"));
+        const tok = parsed?.claudeAiOauth?.accessToken || parsed?.oauthToken || "";
+        if (typeof tok === "string" && tok.trim()) {
+          oauthToken = tok.trim();
+          isOAuth = true;
+        }
+      }
+    } catch {}
+  }
+  return {
+    enabled: cd.enabled !== false && Boolean(oauthToken),
+    oauthToken,
+    isOAuth,
+  };
+}
+
+function getClaudeDesktopQuotaSnapshot() {
+  try {
+    const statePath = path.join(
+      process.env.XDG_STATE_HOME || path.join(getHome(), ".local", "state"),
+      "claude-account",
+      "state.json"
+    );
+    if (!fs.existsSync(statePath)) return null;
+    const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    const cooldowns = state?.cooldowns && typeof state.cooldowns === "object" ? state.cooldowns : {};
+    const now = Date.now();
+    const profiles = Array.isArray(state?.order) && state.order.length ? state.order : ["default"];
+    let readyCount = 0;
+    let soonestReset = null;
+    for (const p of profiles) {
+      const until = Number(cooldowns[p] || 0);
+      if (!until || until <= now) {
+        readyCount += 1;
+      } else if (!soonestReset || until < soonestReset) {
+        soonestReset = until;
+      }
+    }
+    return {
+      frac: profiles.length > 0 ? readyCount / profiles.length : 1,
+      resetTime: soonestReset ? new Date(soonestReset).toISOString() : null,
+      readyCount,
+      totalCount: profiles.length,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeAiStudioRequest(inner) {
+  if (!inner || typeof inner !== "object") return {};
+  const clean = { ...inner };
+  // Strip Cloud Code envelope fields that public Google AI Studio v1beta rejects while
+  // preserving native contents, systemInstruction, tools (functionDeclarations), toolConfig, and generationConfig.
+  delete clean.model;
+  delete clean.project;
+  delete clean.session_id;
+  delete clean.user_prompt_id;
+  delete clean.metadata;
+  return clean;
+}
+
+function mapModelToAnthropic(modelId) {
+  const lower = String(modelId || "").toLowerCase();
+  if (lower.includes("opus")) return "claude-opus-4-6";
+  if (lower.includes("haiku")) return "claude-haiku-4-5-20251001";
+  return "claude-sonnet-4-6";
+}
+
+function translateGeminiToAnthropicRequest(parsed, modelOverride = null) {
+  const inner = parsed?.request && typeof parsed.request === "object" ? parsed.request : parsed || {};
+  const model = mapModelToAnthropic(modelOverride || parsed?.model || inner.model);
+  let systemText = "";
+  const sysParts = inner.systemInstruction?.parts || inner.system_instruction?.parts || [];
+  if (Array.isArray(sysParts) && sysParts.length > 0) {
+    systemText = sysParts.map((p) => p?.text || "").filter(Boolean).join("\n");
+  }
+
+  const messages = [];
+  let toolCallSeq = 0;
+  for (const turn of Array.isArray(inner.contents) ? inner.contents : []) {
+    const role = turn?.role === "model" ? "assistant" : "user";
+    const blocks = [];
+    for (const part of Array.isArray(turn?.parts) ? turn.parts : []) {
+      if (typeof part?.text === "string" && part.text.length > 0 && !part.thought) {
+        blocks.push({ type: "text", text: part.text });
+      } else if (part?.functionCall && typeof part.functionCall === "object") {
+        toolCallSeq += 1;
+        blocks.push({
+          type: "tool_use",
+          id: part.functionCall.id || `toolu_${toolCallSeq}`,
+          name: String(part.functionCall.name || "tool"),
+          input: part.functionCall.args && typeof part.functionCall.args === "object" ? part.functionCall.args : {},
+        });
+      } else if (part?.functionResponse && typeof part.functionResponse === "object") {
+        const respContent = part.functionResponse.response;
+        blocks.push({
+          type: "tool_result",
+          tool_use_id: part.functionResponse.id || `toolu_${Math.max(1, toolCallSeq)}`,
+          content: typeof respContent === "string" ? respContent : JSON.stringify(respContent ?? {}),
+        });
+      }
+    }
+    if (blocks.length > 0) {
+      messages.push({ role, content: blocks });
+    }
+  }
+
+  const tools = [];
+  for (const t of Array.isArray(inner.tools) ? inner.tools : []) {
+    for (const decl of Array.isArray(t?.functionDeclarations) ? t.functionDeclarations : []) {
+      if (!decl?.name) continue;
+      tools.push({
+        name: String(decl.name),
+        description: String(decl.description || ""),
+        input_schema:
+          decl.parameters && typeof decl.parameters === "object"
+            ? decl.parameters
+            : { type: "object", properties: {} },
+      });
+    }
+  }
+
+  const gen = inner.generationConfig && typeof inner.generationConfig === "object" ? inner.generationConfig : {};
+  const out = {
+    model,
+    max_tokens: Number(gen.maxOutputTokens) > 0 ? Math.min(Number(gen.maxOutputTokens), 32768) : 8192,
+    messages,
+  };
+  if (systemText) out.system = systemText;
+  if (tools.length > 0) out.tools = tools;
+  if (typeof gen.temperature === "number") out.temperature = gen.temperature;
+  return out;
+}
+
+function translateAnthropicToGeminiResponse(anthResp) {
+  const parts = [];
+  for (const block of Array.isArray(anthResp?.content) ? anthResp.content : []) {
+    if (block?.type === "text" && typeof block.text === "string") {
+      parts.push({ text: block.text });
+    } else if (block?.type === "tool_use") {
+      parts.push({
+        functionCall: {
+          id: block.id,
+          name: block.name,
+          args: block.input && typeof block.input === "object" ? block.input : {},
+        },
+      });
+    }
+  }
+  const finishReason =
+    anthResp?.stop_reason === "max_tokens"
+      ? "MAX_TOKENS"
+      : anthResp?.stop_reason === "tool_use"
+        ? "STOP"
+        : "STOP";
+  return {
+    response: {
+      candidates: [
+        {
+          content: { role: "model", parts },
+          finishReason,
+          index: 0,
+        },
+      ],
+      usageMetadata: anthResp?.usage
+        ? {
+            promptTokenCount: anthResp.usage.input_tokens || 0,
+            candidatesTokenCount: anthResp.usage.output_tokens || 0,
+            totalTokenCount: (anthResp.usage.input_tokens || 0) + (anthResp.usage.output_tokens || 0),
+          }
+        : undefined,
+    },
+  };
+}
+
+function forwardToClaudeDesktop(reqUrl, reqBody, claudeCfg, clientRes) {
+  return new Promise((resolve) => {
+    let pathname = "";
+    try {
+      pathname = new URL(reqUrl || "/", "http://127.0.0.1").pathname;
+    } catch {
+      resolve(false);
+      return;
+    }
+    const isStream = pathname.endsWith(":streamGenerateContent");
+    const isGenerate = pathname.endsWith(":generateContent");
+    if (!isStream && !isGenerate) {
+      resolve(false);
+      return;
+    }
+    let parsed = {};
+    try {
+      parsed = reqBody && reqBody.length ? JSON.parse(reqBody.toString("utf8")) : {};
+    } catch {
+      resolve(false);
+      return;
+    }
+    const anthBody = Buffer.from(JSON.stringify(translateGeminiToAnthropicRequest(parsed)), "utf8");
+    const headers = {
+      "Content-Type": "application/json",
+      "Content-Length": String(anthBody.length),
+      "anthropic-version": "2023-06-01",
+    };
+    if (claudeCfg.isOAuth) {
+      headers.Authorization = `Bearer ${claudeCfg.oauthToken}`;
+      headers["anthropic-beta"] = "oauth-2025-04-20";
+    } else {
+      headers["x-api-key"] = claudeCfg.oauthToken;
+    }
+
+    const upReq = https.request(
+      {
+        hostname: "api.anthropic.com",
+        port: 443,
+        path: "/v1/messages",
+        method: "POST",
+        headers,
+        timeout: 120_000,
+      },
+      (upRes) => {
+        const chunks = [];
+        upRes.on("data", (c) => chunks.push(c));
+        upRes.on("end", () => {
+          const status = upRes.statusCode || 502;
+          const raw = Buffer.concat(chunks).toString("utf8");
+          if (status < 200 || status >= 300) {
+            resolve(false);
+            return;
+          }
+          try {
+            const anthResp = JSON.parse(raw);
+            const wrapped = translateAnthropicToGeminiResponse(anthResp);
+            if (isStream) {
+              clientRes.writeHead(200, {
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-cache",
+              });
+              clientRes.write(`data: ${JSON.stringify(wrapped)}\n\n`);
+              clientRes.end();
+            } else {
+              const outBuf = Buffer.from(JSON.stringify(wrapped), "utf8");
+              clientRes.writeHead(200, {
+                "Content-Type": "application/json; charset=utf-8",
+                "Content-Length": String(outBuf.length),
+              });
+              clientRes.end(outBuf);
+            }
+            resolve(true);
+          } catch {
+            resolve(false);
+          }
+        });
+      }
+    );
+    upReq.on("error", () => resolve(false));
+    upReq.on("timeout", () => {
+      upReq.destroy();
+      resolve(false);
+    });
+    upReq.write(anthBody);
+    upReq.end();
+  });
 }
 
 function mapModelToAiStudio(modelId, fallbackModel = "gemini-2.5-pro") {
@@ -2083,8 +2399,8 @@ function forwardToAiStudio(reqUrl, reqBody, aiStudio, clientRes) {
       return;
     }
 
-    const inner = parsed.request && typeof parsed.request === "object" ? parsed.request : parsed;
-    const mappedModel = mapModelToAiStudio(parsed.model || inner.model, aiStudio.model);
+    const inner = sanitizeAiStudioRequest(parsed.request && typeof parsed.request === "object" ? parsed.request : parsed);
+    const mappedModel = mapModelToAiStudio(parsed.model || parsed.request?.model, aiStudio.model);
     const action = isStream ? "streamGenerateContent" : "generateContent";
     const qs = isStream
       ? `alt=sse&key=${encodeURIComponent(aiStudio.apiKey)}`
@@ -2450,15 +2766,21 @@ function mergeAvailableModelsQuota(payload, summary) {
       }
     }
 
-    const grp = lower.includes("gemini")
-      ? bestGemini
-      : lower.includes("claude") || lower.includes("gpt")
-        ? bestThirdParty
-        : null;
-    if (grp && typeof grp.frac === "number" && grp.frac > bestFrac) {
-      bestFrac = grp.frac;
-      if (grp.resetTime) bestReset = grp.resetTime;
-    }
+      const claudeQuota = getClaudeDesktopQuotaSnapshot();
+      const grp = lower.includes("gemini")
+        ? bestGemini
+        : lower.includes("claude") && claudeQuota
+          ? claudeQuota
+          : lower.includes("claude") || lower.includes("gpt")
+            ? bestThirdParty
+            : null;
+      if (lower.includes("claude") && claudeQuota) {
+        bestFrac = claudeQuota.frac;
+        if (claudeQuota.resetTime) bestReset = claudeQuota.resetTime;
+      } else if (grp && typeof grp.frac === "number" && grp.frac > bestFrac) {
+        bestFrac = grp.frac;
+        if (grp.resetTime) bestReset = grp.resetTime;
+      }
 
     modelObj.quotaInfo = {
       ...modelObj.quotaInfo,
@@ -2707,6 +3029,11 @@ module.exports = {
   buildMergedBucketDescription,
   formatDurationUntil,
   getAiStudioFallbackConfig,
+  getClaudeDesktopBackendConfig,
+  getClaudeDesktopQuotaSnapshot,
+  sanitizeAiStudioRequest,
+  translateGeminiToAnthropicRequest,
+  translateAnthropicToGeminiResponse,
   isSuspendedAccountResponse,
   mapModelToAiStudio,
   mergeAvailableModelsQuota,

@@ -84,3 +84,53 @@ test("MCP bridge exposes initialize, tools/list, and two-way tool calls", async 
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test("AI Studio request sanitizer and Claude Desktop native tool-call translation work cleanly", async () => {
+  const {
+    sanitizeAiStudioRequest,
+    translateGeminiToAnthropicRequest,
+    translateAnthropicToGeminiResponse,
+  } = await import("../patches/antigravity/accountProxy.js");
+
+  const sanitized = sanitizeAiStudioRequest({
+    model: "gemini-2.5-pro",
+    project: "cloud-code-internal",
+    session_id: "sess-1",
+    contents: [{ role: "user", parts: [{ text: "list files" }] }],
+    tools: [{ functionDeclarations: [{ name: "list_dir", parameters: { type: "object", properties: {} } }] }],
+  });
+  assert.equal("model" in sanitized, false);
+  assert.equal("project" in sanitized, false);
+  assert.equal("session_id" in sanitized, false);
+  assert.equal(sanitized.tools[0].functionDeclarations[0].name, "list_dir");
+
+  const anthReq = translateGeminiToAnthropicRequest({
+    model: "claude-opus-4-6",
+    request: {
+      systemInstruction: { parts: [{ text: "be concise" }] },
+      contents: [
+        { role: "user", parts: [{ text: "check status" }] },
+        { role: "model", parts: [{ functionCall: { id: "call_1", name: "run_cmd", args: { cmd: "uptime" } } }] },
+        { role: "user", parts: [{ functionResponse: { id: "call_1", name: "run_cmd", response: { ok: true } } }] },
+      ],
+      tools: [{ functionDeclarations: [{ name: "run_cmd", description: "run shell", parameters: { type: "object" } }] }],
+    },
+  });
+  assert.equal(anthReq.model, "claude-opus-4-6");
+  assert.equal(anthReq.system, "be concise");
+  assert.equal(anthReq.tools[0].name, "run_cmd");
+  assert.equal(anthReq.messages[1].content[0].type, "tool_use");
+  assert.equal(anthReq.messages[2].content[0].type, "tool_result");
+
+  const gemResp = translateAnthropicToGeminiResponse({
+    content: [
+      { type: "text", text: "checking" },
+      { type: "tool_use", id: "toolu_9", name: "run_cmd", input: { cmd: "ls" } },
+    ],
+    stop_reason: "tool_use",
+    usage: { input_tokens: 10, output_tokens: 5 },
+  });
+  assert.equal(gemResp.response.candidates[0].content.parts[0].text, "checking");
+  assert.equal(gemResp.response.candidates[0].content.parts[1].functionCall.name, "run_cmd");
+  assert.equal(gemResp.response.usageMetadata.totalTokenCount, 15);
+});
