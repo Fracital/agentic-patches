@@ -766,6 +766,48 @@ html.agy-bg-active.agy-bg-glass header {
   backdrop-filter: blur(var(--agy-panel-blur, 10px)) !important;
 }
 
+#agy-appearance-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  box-sizing: border-box;
+}
+
+#agy-appearance-modal {
+  width: min(760px, 92vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  border: 1px solid var(--agy-m3-border);
+  background: var(--agy-m3-surface);
+  color: var(--agy-m3-text);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+
+.agy-ap-modal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--agy-m3-border);
+}
+
+.agy-ap-modal-body {
+  padding: 16px 18px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 #agy-appearance-panel {
   display: flex;
   flex-direction: column;

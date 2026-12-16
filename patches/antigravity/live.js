@@ -844,6 +844,16 @@
     divBrowser.className = "agy-m3-divider";
     menu.appendChild(divBrowser);
 
+    const themesBtn = document.createElement("button");
+    themesBtn.type = "button";
+    themesBtn.className = "agy-m3-action-row";
+    themesBtn.textContent = "Themes, Wallpapers & 63 Shaders...";
+    themesBtn.addEventListener("click", () => {
+      closeMenu();
+      openAppearanceModal();
+    });
+    menu.appendChild(themesBtn);
+
     const browserBtn = document.createElement("button");
     browserBtn.type = "button";
     browserBtn.className = "agy-m3-action-row";
@@ -1938,6 +1948,47 @@ html.agy-custom-theme-active .agy-btn-primary {
 
     more.appendChild(moreBody);
     panel.appendChild(more);
+  }
+
+  const APPEARANCE_MODAL_BACKDROP_ID = "agy-appearance-modal-backdrop";
+
+  function closeAppearanceModal() {
+    const bd = document.getElementById(APPEARANCE_MODAL_BACKDROP_ID);
+    if (bd) bd.remove();
+  }
+
+  function openAppearanceModal() {
+    closeAppearanceModal();
+    const bd = document.createElement("div");
+    bd.id = APPEARANCE_MODAL_BACKDROP_ID;
+    bd.addEventListener("click", (ev) => {
+      if (ev.target === bd) closeAppearanceModal();
+    });
+    const modal = document.createElement("div");
+    modal.id = "agy-appearance-modal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+
+    const topBar = document.createElement("div");
+    topBar.className = "agy-ap-modal-top";
+    const title = document.createElement("div");
+    title.className = "agy-card-title";
+    title.textContent = "Appearance, Wallpapers & Abstract v2 Shaders";
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "agy-bg-seg-btn";
+    closeBtn.textContent = "Close";
+    closeBtn.addEventListener("click", closeAppearanceModal);
+    topBar.appendChild(title);
+    topBar.appendChild(closeBtn);
+    modal.appendChild(topBar);
+
+    const body = document.createElement("div");
+    body.className = "agy-ap-modal-body";
+    renderAppearancePanel(body);
+    modal.appendChild(body);
+    bd.appendChild(modal);
+    document.body.appendChild(bd);
   }
 
   function syncAppearancePanel(info) {
