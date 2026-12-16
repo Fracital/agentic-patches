@@ -290,6 +290,9 @@ test("live.js and live.css include Darcy Reed, Accounts tab, and setup modal cle
   assert.match(liveJs, /data-agy-account-anchor/);
   assert.match(liveJs, /Darcy Reed/);
   assert.match(liveJs, /agy-settings-tab-accounts/);
+  assert.match(liveJs, /insertAfterBtn/);
+  assert.match(liveJs, /data-agy-single-line/);
+  assert.match(liveCss, /data-agy-single-line/);
   assert.match(liveJs, /agy-setup-modal/);
   assert.match(liveJs, /agy-welcome-sync-btn/);
   assert.match(liveJs, /continue with google/);

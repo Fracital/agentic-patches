@@ -216,12 +216,15 @@
       if (node.closest("pre, code, textarea, input")) continue;
       if (node.children.length > 6) continue;
 
-      const orig = node.dataset?.agyOrigText;
+      const orig = node.dataset?.agyOrigText || node.dataset?.agyOrigName;
       const text = (orig || node.textContent || "").trim();
       if (!text || text.length > 160) continue;
       const lower = text.toLowerCase();
 
-      let matched = lower === displayNameLower;
+      let matched =
+        lower === displayNameLower ||
+        node.dataset?.agyMaskedEmail === "1" ||
+        node.dataset?.agyMaskedName === "1";
       if (!matched) {
         for (const email of candidateEmails) {
           if (lower.includes(email)) {
@@ -231,9 +234,6 @@
         }
       }
       if (!matched) continue;
-
-      const rect = node.getBoundingClientRect();
-      if (rect.width < 40 || rect.height < 14 || rect.height > 120) continue;
 
       const card =
         node.closest("[role='button'], button, .settings-row, .account-row, [class*='account'], [class*='Account']") ||
@@ -245,6 +245,7 @@
 
       let score = 10;
       if (status?.activeEmail && lower.includes(status.activeEmail.toLowerCase())) score += 20;
+      if (node.dataset?.agyMaskedEmail === "1") score += 20;
       if (card.closest("[class*='setting' i], [aria-label*='setting' i], [data-testid*='account' i]")) {
         score += 15;
       }
@@ -266,38 +267,84 @@
     const avatarUrl = getAvatarUrl();
     const candidateEmails = getEmailSet(latestStatus);
 
-    // Mask email text nodes inside the native account row when enabled.
+    let emailEntry = null;
+    let nameEntry = null;
+
     const textWalker = document.createTreeWalker(anchor, NodeFilter.SHOW_TEXT);
     let txtNode;
     while ((txtNode = textWalker.nextNode())) {
       const parent = txtNode.parentElement;
       if (!parent || parent.closest(".agy-native-chevron")) continue;
       const val = (txtNode.nodeValue || "").trim();
-      if (!val) continue;
-      const lower = val.toLowerCase();
-      let isEmailText = parent.dataset?.agyMaskedEmail === "1";
-      if (!isEmailText) {
+      if (!val && parent.dataset?.agyMaskedEmail !== "1") continue;
+      const orig = (parent.dataset?.agyOrigText || val).trim();
+      const lower = orig.toLowerCase();
+
+      let isEmail = parent.dataset?.agyMaskedEmail === "1";
+      if (!isEmail) {
         for (const email of candidateEmails) {
           if (lower === email || lower.includes(email)) {
-            isEmailText = true;
+            isEmail = true;
             break;
           }
         }
       }
-      if (!isEmailText) continue;
+      if (!isEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(orig)) {
+        isEmail = true;
+      }
 
-      if (shouldMask) {
-        if (!parent.dataset.agyOrigText) {
-          parent.dataset.agyOrigText = txtNode.nodeValue;
-          parent.dataset.agyMaskedEmail = "1";
+      if (isEmail && !emailEntry) {
+        emailEntry = { txtNode, parent };
+      } else if (!isEmail && !nameEntry && !/^(sign\s*out|manage)$/i.test(orig) && orig.length > 1) {
+        nameEntry = { txtNode, parent };
+      }
+    }
+
+    if (shouldMask) {
+      anchor.setAttribute("data-agy-single-line", "1");
+      if (nameEntry) {
+        if (!nameEntry.parent.dataset.agyOrigName) {
+          nameEntry.parent.dataset.agyOrigName = nameEntry.txtNode.nodeValue;
+          nameEntry.parent.dataset.agyMaskedName = "1";
         }
-        if (txtNode.nodeValue !== displayName) {
-          txtNode.nodeValue = displayName;
+        if (nameEntry.txtNode.nodeValue !== displayName) {
+          nameEntry.txtNode.nodeValue = displayName;
         }
-      } else if (parent.dataset.agyOrigText) {
-        txtNode.nodeValue = parent.dataset.agyOrigText;
-        delete parent.dataset.agyOrigText;
-        delete parent.dataset.agyMaskedEmail;
+        if (emailEntry) {
+          if (!emailEntry.parent.dataset.agyOrigText) {
+            emailEntry.parent.dataset.agyOrigText = emailEntry.txtNode.nodeValue;
+            emailEntry.parent.dataset.agyMaskedEmail = "1";
+          }
+          emailEntry.parent.style.display = "none";
+          if (emailEntry.parent.parentElement && emailEntry.parent.parentElement !== anchor) {
+            emailEntry.parent.parentElement.setAttribute("data-agy-text-col", "1");
+          }
+        }
+      } else if (emailEntry) {
+        if (!emailEntry.parent.dataset.agyOrigText) {
+          emailEntry.parent.dataset.agyOrigText = emailEntry.txtNode.nodeValue;
+          emailEntry.parent.dataset.agyMaskedEmail = "1";
+        }
+        emailEntry.parent.style.display = "";
+        if (emailEntry.txtNode.nodeValue !== displayName) {
+          emailEntry.txtNode.nodeValue = displayName;
+        }
+      }
+    } else {
+      anchor.removeAttribute("data-agy-single-line");
+      for (const el of anchor.querySelectorAll("[data-agy-text-col='1']")) {
+        el.removeAttribute("data-agy-text-col");
+      }
+      if (nameEntry && nameEntry.parent.dataset.agyOrigName) {
+        nameEntry.txtNode.nodeValue = nameEntry.parent.dataset.agyOrigName;
+        delete nameEntry.parent.dataset.agyOrigName;
+        delete nameEntry.parent.dataset.agyMaskedName;
+      }
+      if (emailEntry && emailEntry.parent.dataset.agyOrigText) {
+        emailEntry.txtNode.nodeValue = emailEntry.parent.dataset.agyOrigText;
+        emailEntry.parent.style.display = "";
+        delete emailEntry.parent.dataset.agyOrigText;
+        delete emailEntry.parent.dataset.agyMaskedEmail;
       }
     }
 
@@ -350,7 +397,7 @@
 
     applyIdentityMask(anchor);
 
-    if (!anchor.querySelector(".agy-native-chevron")) {
+    if (!anchor.querySelector("svg") && !anchor.querySelector(".agy-native-chevron")) {
       const chev = document.createElement("span");
       chev.className = "agy-native-chevron";
       chev.setAttribute("aria-hidden", "true");
@@ -362,10 +409,17 @@
   function cleanupAnchor(anchor) {
     if (!anchor) return;
     anchor.removeAttribute("data-agy-account-anchor");
+    anchor.removeAttribute("data-agy-single-line");
     anchor.removeAttribute("aria-haspopup");
     anchor.removeAttribute("aria-expanded");
     anchor.removeEventListener("click", onAnchorClick);
     anchor.removeEventListener("keydown", onAnchorKeyDown);
+    for (const el of anchor.querySelectorAll("[data-agy-text-col='1']")) {
+      el.removeAttribute("data-agy-text-col");
+    }
+    for (const el of anchor.querySelectorAll("[data-agy-masked-email='1']")) {
+      el.style.display = "";
+    }
     const chev = anchor.querySelector(".agy-native-chevron");
     if (chev) chev.remove();
     const av = anchor.querySelector(".agy-darcy-inline-avatar");
@@ -961,28 +1015,95 @@
   }
 
   // ---- Settings "Accounts" Tab & Content Pane Injection ----
+  const SETTINGS_NAV_LABELS = new Set([
+    "general",
+    "application",
+    "appearance",
+    "shortcuts",
+    "notifications",
+    "models",
+    "environment",
+    "browser",
+  ]);
+
   function findSettingsNavInfo() {
-    // Locate a Settings sidebar list containing typical navigation items like General / Account / Editor / Models.
-    const candidates = document.querySelectorAll("nav, [role='tablist'], aside, div");
-    for (const el of candidates) {
-      if (!(el instanceof HTMLElement)) continue;
-      if (el.closest(`#${MENU_ID}`) || el.closest(`#${ACCOUNTS_VIEW_ID}`) || el.closest(`#${SETUP_BACKDROP_ID}`)) {
+    const groups = new Map();
+    const candidates = document.querySelectorAll("button, [role='tab'], a");
+    for (const btn of candidates) {
+      if (!(btn instanceof HTMLElement)) continue;
+      if (
+        btn.id === SETTINGS_TAB_ID ||
+        btn.closest(`#${MENU_ID}`) ||
+        btn.closest(`#${ACCOUNTS_VIEW_ID}`) ||
+        btn.closest(`#${SETUP_BACKDROP_ID}`)
+      ) {
         continue;
       }
-      const rect = el.getBoundingClientRect();
-      if (rect.width < 110 || rect.width > 340 || rect.height < 140) continue;
-      const items = [...el.querySelectorAll("button, [role='tab'], a")].filter((b) => {
-        const t = (b.textContent || "").trim();
-        return t.length > 0 && t.length < 32 && b.id !== SETTINGS_TAB_ID;
-      });
+      const label = (btn.textContent || "").trim().toLowerCase();
+      if (!SETTINGS_NAV_LABELS.has(label)) continue;
+      const parent = btn.parentElement;
+      if (!parent) continue;
+      if (!groups.has(parent)) groups.set(parent, []);
+      groups.get(parent).push({ btn, label });
+    }
+
+    for (const [listContainer, matched] of groups.entries()) {
+      if (matched.length < 3) continue;
+      const containerStyle = getComputedStyle(listContainer);
+      if (containerStyle.flexDirection === "row") continue;
+
+      const items = matched
+        .map((m) => ({ ...m, rect: m.btn.getBoundingClientRect() }))
+        .filter((m) => m.rect.width >= 60 && m.rect.height >= 16);
       if (items.length < 3) continue;
-      const joined = items.map((b) => b.textContent.trim().toLowerCase()).join("|");
-      const matches = ["general", "account", "editor", "model", "extension", "privacy"].filter((k) =>
-        joined.includes(k)
-      );
-      if (matches.length >= 2) {
-        return { nav: el, sampleBtn: items[0], siblingBtns: items };
+
+      let verticalOk = true;
+      for (let i = 1; i < items.length; i += 1) {
+        if (
+          Math.abs(items[i].rect.left - items[0].rect.left) > 12 ||
+          items[i].rect.top <= items[i - 1].rect.top
+        ) {
+          verticalOk = false;
+          break;
+        }
       }
+      if (!verticalOk) continue;
+
+      // Pick an inactive sibling button so Accounts does not inherit active background highlight.
+      const inactive =
+        items.find((m) => m.label !== "general" && getComputedStyle(m.btn).backgroundColor === "rgba(0, 0, 0, 0)") ||
+        items.find((m) => m.label === "browser") ||
+        items.find((m) => m.label === "models") ||
+        items[items.length - 1];
+
+      let sidebarCol = listContainer;
+      let modalRow = null;
+      let contentPane = null;
+      for (let depth = 0; depth < 6 && sidebarCol && sidebarCol.parentElement; depth += 1) {
+        const parentEl = sidebarCol.parentElement;
+        const sideRect = sidebarCol.getBoundingClientRect();
+        for (const sibling of parentEl.children) {
+          if (sibling === sidebarCol || sibling.id === ACCOUNTS_VIEW_ID) continue;
+          const sibRect = sibling.getBoundingClientRect();
+          if (sibRect.width > 300 && sibRect.left >= sideRect.right - 12) {
+            modalRow = parentEl;
+            contentPane = sibling;
+            break;
+          }
+        }
+        if (contentPane) break;
+        sidebarCol = parentEl;
+      }
+
+      return {
+        listContainer,
+        insertAfterBtn: items[items.length - 1].btn,
+        inactiveSampleBtn: inactive.btn,
+        siblingBtns: items.map((m) => m.btn),
+        sidebarCol,
+        modalRow,
+        contentPane,
+      };
     }
     return null;
   }
@@ -1004,20 +1125,9 @@
     const tabBtn = document.getElementById(SETTINGS_TAB_ID);
     if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
 
-    // Mount inside the sibling Settings content container next to nav.
-    const parent = navInfo?.nav?.parentElement;
-    if (!parent) {
+    if (!navInfo?.modalRow || !navInfo?.contentPane) {
       openSetupModal(false);
       return;
-    }
-
-    let contentPane = null;
-    for (const child of parent.children) {
-      if (child === navInfo.nav || child.id === ACCOUNTS_VIEW_ID) continue;
-      if (child.getBoundingClientRect().width > 220) {
-        contentPane = child;
-        break;
-      }
     }
 
     let view = document.getElementById(ACCOUNTS_VIEW_ID);
@@ -1025,13 +1135,9 @@
       view = document.createElement("div");
       view.id = ACCOUNTS_VIEW_ID;
     }
-    if (contentPane && contentPane.parentElement === parent) {
-      contentPane.style.display = "none";
-      contentPane.dataset.agyHiddenByAccounts = "1";
-      parent.appendChild(view);
-    } else {
-      parent.appendChild(view);
-    }
+    navInfo.contentPane.style.display = "none";
+    navInfo.contentPane.dataset.agyHiddenByAccounts = "1";
+    navInfo.contentPane.after(view);
     view.hidden = false;
     renderAccountsViewContent();
   }
@@ -1050,9 +1156,15 @@
 
   function ensureSettingsAccountsTab() {
     const info = findSettingsNavInfo();
+    const existingTab = document.getElementById(SETTINGS_TAB_ID);
     if (!info) {
+      if (existingTab) existingTab.remove();
       if (accountsTabActive) hideAccountsView();
       return;
+    }
+
+    if (existingTab && existingTab.parentElement !== info.listContainer) {
+      existingTab.remove();
     }
 
     let tab = document.getElementById(SETTINGS_TAB_ID);
@@ -1060,7 +1172,7 @@
       tab = document.createElement("button");
       tab.id = SETTINGS_TAB_ID;
       tab.type = "button";
-      tab.className = info.sampleBtn?.className || "";
+      tab.className = info.inactiveSampleBtn?.className || "";
       tab.textContent = "Accounts";
       tab.addEventListener("click", (ev) => {
         ev.preventDefault();
@@ -1077,12 +1189,7 @@
         }
       }
 
-      const accSib = info.siblingBtns.find((b) => /account/i.test(b.textContent || ""));
-      if (accSib && accSib.parentElement === info.nav) {
-        accSib.after(tab);
-      } else {
-        info.nav.appendChild(tab);
-      }
+      info.insertAfterBtn.after(tab);
     }
   }
 
