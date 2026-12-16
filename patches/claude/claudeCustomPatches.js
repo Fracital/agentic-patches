@@ -118,6 +118,24 @@ function ensureOnboardingConfigFlags(accountUuid, opts = {}) {
   } catch {}
 }
 
+// Only sync portable Claude auth cookies across hosts.
+// Never export or hydrate IP-bound Cloudflare cookies (cf_clearance, __cf_bm, _cfuvid) or
+// __Host-Http-storageCleared, which cause endless Cloudflare/storage-reset bootloops on remote hosts.
+const ALLOWED_CLAUDE_AUTH_COOKIES = new Set([
+  "sessionKey",
+  "sessionKeyLC",
+  "sessionKeyV3",
+  "sessionKeyV3LC",
+  "lastActiveOrg",
+  "routingHint",
+]);
+const POISON_CLAUDE_COOKIES = [
+  "cf_clearance",
+  "__cf_bm",
+  "_cfuvid",
+  "__Host-Http-storageCleared",
+];
+
 async function hydrateSessionCookies(ses, sessionObj) {
   let cookieStore = null;
   try {
@@ -126,8 +144,18 @@ async function hydrateSessionCookies(ses, sessionObj) {
     return false;
   }
   if (!cookieStore || !sessionObj) return false;
-  const cookies = Array.isArray(sessionObj.cookies) ? sessionObj.cookies : [];
+  const rawCookies = Array.isArray(sessionObj.cookies) ? sessionObj.cookies : [];
+  const cookies = rawCookies.filter((c) => c && ALLOWED_CLAUDE_AUTH_COOKIES.has(c.name) && c.value);
   if (cookies.length === 0) return false;
+
+  // Clear any previously hydrated IP-bound Cloudflare / storage-reset poison cookies.
+  if (typeof cookieStore.remove === "function") {
+    for (const bad of POISON_CLAUDE_COOKIES) {
+      try {
+        await cookieStore.remove("https://claude.ai", bad);
+      } catch {}
+    }
+  }
 
   let hydratedSessionKey = false;
   for (const c of cookies) {
@@ -173,7 +201,7 @@ async function captureSessionCookies(ses) {
     const all = await ses.cookies.get({ domain: "claude.ai" });
     if (!Array.isArray(all)) return [];
     return all
-      .filter((c) => c && c.name && c.value)
+      .filter((c) => c && ALLOWED_CLAUDE_AUTH_COOKIES.has(c.name) && c.value)
       .map((c) => ({
         url: "https://claude.ai",
         name: c.name,
