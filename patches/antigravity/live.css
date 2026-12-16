@@ -609,19 +609,7 @@ body.vscode-dark .agy-m3-badge-cooldown {
   gap: 14px;
 }
 
-/* Restrained combined quota note inside the chat bar's floating quota popup only */
-#agy-chatbar-combined-note {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--agy-m3-divider);
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--agy-m3-text-muted);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
+/* Popup modal hiding */
 
 #agy-chatbar-combined-note .agy-chatbar-pill {
   color: var(--agy-m3-accent);

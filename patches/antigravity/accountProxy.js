@@ -1643,6 +1643,9 @@ class AccountProxyManager {
 
             if (summaryResp.statusCode >= 200 && summaryResp.statusCode < 300) {
               const sJson = JSON.parse(summaryResp.body.toString("utf8"));
+              if (typeof sJson?.description === "string" && sJson.description) {
+                base.summaryDescription = sJson.description;
+              }
               if (Array.isArray(sJson?.groups)) {
                 base.groups = sJson.groups.map((g) => ({
                   displayName: g.displayName || "",
@@ -1653,6 +1656,8 @@ class AccountProxyManager {
                         displayName: b.displayName || "",
                         window: b.window || "",
                         resetTime: b.resetTime || null,
+                        description: typeof b.description === "string" ? b.description : "",
+                        disabled: b.disabled === true,
                         remainingFraction:
                           typeof b.remainingFraction === "number" ? b.remainingFraction : 1,
                       }))
@@ -1685,8 +1690,12 @@ class AccountProxyManager {
 
       const mergedModelsMap = new Map();
       const mergedGroupsMap = new Map();
+      let summaryDescription = "";
 
       for (const acct of accountResults) {
+        if (!summaryDescription && acct.summaryDescription) {
+          summaryDescription = acct.summaryDescription;
+        }
         for (const m of acct.models) {
           if (!m.modelId) continue;
           let entry = mergedModelsMap.get(m.modelId);
@@ -1695,6 +1704,7 @@ class AccountProxyManager {
               modelId: m.modelId,
               perAccount: {},
               fractions: [],
+              resetTimes: [],
               bestRemainingFraction: 0,
               bestAccount: null,
               combinedRemainingFraction: 0,
@@ -1710,10 +1720,10 @@ class AccountProxyManager {
             inCooldown: acct.inCooldown,
           };
           entry.fractions.push(m.remainingFraction);
+          if (m.resetTime) entry.resetTimes.push(m.resetTime);
           if (m.remainingFraction >= entry.bestRemainingFraction) {
             entry.bestRemainingFraction = m.remainingFraction;
             entry.bestAccount = acct.name;
-            entry.resetTime = m.resetTime || entry.resetTime;
           }
         }
 
@@ -1737,6 +1747,9 @@ class AccountProxyManager {
                 displayName: b.displayName,
                 window: b.window,
                 fractions: [],
+                resetTimes: [],
+                descriptions: [],
+                allDisabled: true,
                 bestRemainingFraction: 0,
                 bestAccount: null,
                 resetTime: null,
@@ -1748,19 +1761,24 @@ class AccountProxyManager {
               email: acct.email,
               remainingFraction: b.remainingFraction,
               resetTime: b.resetTime,
+              description: b.description || "",
+              disabled: b.disabled === true,
               active: acct.active,
               inCooldown: acct.inCooldown,
             };
             bEntry.fractions.push(b.remainingFraction);
+            if (b.resetTime) bEntry.resetTimes.push(b.resetTime);
+            if (b.description) bEntry.descriptions.push(b.description);
+            if (!b.disabled) bEntry.allDisabled = false;
             if (b.remainingFraction >= bEntry.bestRemainingFraction) {
               bEntry.bestRemainingFraction = b.remainingFraction;
               bEntry.bestAccount = acct.name;
-              bEntry.resetTime = b.resetTime || bEntry.resetTime;
             }
           }
         }
       }
 
+      const nowMs = Date.now();
       const mergedModels = [...mergedModelsMap.values()]
         .map((m) => ({
           modelId: m.modelId,
@@ -1768,7 +1786,7 @@ class AccountProxyManager {
           combinedRemainingFraction:
             m.fractions.reduce((a, b) => a + b, 0) / Math.max(1, m.fractions.length),
           bestAccount: m.bestAccount,
-          resetTime: m.resetTime,
+          resetTime: pickEarliestResetTime(m.resetTimes, nowMs),
           perAccount: m.perAccount,
         }))
         .sort((a, b) => a.modelId.localeCompare(b.modelId));
@@ -1776,23 +1794,32 @@ class AccountProxyManager {
       const mergedGroups = [...mergedGroupsMap.values()].map((g) => ({
         displayName: g.displayName,
         description: g.description,
-        buckets: [...g.buckets.values()].map((b) => ({
-          bucketId: b.bucketId,
-          displayName: b.displayName,
-          window: b.window,
-          bestRemainingFraction: b.bestRemainingFraction,
-          combinedRemainingFraction:
-            b.fractions.reduce((a, c) => a + c, 0) / Math.max(1, b.fractions.length),
-          bestAccount: b.bestAccount,
-          resetTime: b.resetTime,
-          perAccount: b.perAccount,
-        })),
+        buckets: [...g.buckets.values()].map((b) => {
+          const combinedRemainingFraction =
+            b.fractions.reduce((a, c) => a + c, 0) / Math.max(1, b.fractions.length);
+          const resetTime = pickEarliestResetTime(b.resetTimes, nowMs);
+          const bucketObj = {
+            bucketId: b.bucketId,
+            displayName: b.displayName,
+            window: b.window,
+            bestRemainingFraction: b.bestRemainingFraction,
+            combinedRemainingFraction,
+            bestAccount: b.bestAccount,
+            resetTime,
+            disabled: b.allDisabled && Object.keys(b.perAccount).length > 0,
+            rawDescriptions: b.descriptions,
+            perAccount: b.perAccount,
+          };
+          bucketObj.description = buildMergedBucketDescription(bucketObj, nowMs);
+          return bucketObj;
+        }),
       }));
 
       const data = {
         fetchedAt: new Date().toISOString(),
         activeProfile: activeName,
         autoSwitch: this.autoSwitch,
+        summaryDescription,
         accounts: accountResults,
         mergedGroups,
         mergedModels,
@@ -1939,24 +1966,133 @@ function getManager() {
   return singleton;
 }
 
-function buildCombinedQuotaResponse(endpointKind, summary) {
+function pickEarliestResetTime(resetTimes, nowMs = Date.now()) {
+  if (!Array.isArray(resetTimes) || resetTimes.length === 0) return null;
+  let earliestFuture = null;
+  let earliestFutureMs = Infinity;
+  let earliestAny = null;
+  let earliestAnyMs = Infinity;
+  for (const rt of resetTimes) {
+    if (!rt || typeof rt !== "string") continue;
+    const ms = Date.parse(rt);
+    if (!Number.isFinite(ms)) continue;
+    if (ms > nowMs && ms < earliestFutureMs) {
+      earliestFutureMs = ms;
+      earliestFuture = rt;
+    }
+    if (ms < earliestAnyMs) {
+      earliestAnyMs = ms;
+      earliestAny = rt;
+    }
+  }
+  return earliestFuture || earliestAny;
+}
+
+function formatDurationUntil(isoTime, nowMs = Date.now(), compact = false) {
+  if (!isoTime) return "";
+  const targetMs = Date.parse(isoTime);
+  if (!Number.isFinite(targetMs)) return "";
+  const diffMs = Math.max(0, targetMs - nowMs);
+  const totalMinutes = Math.floor(diffMs / 60_000);
+  if (totalMinutes < 1) return compact ? "<1m" : "less than a minute";
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const mins = totalMinutes % 60;
+  if (compact) {
+    if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+    if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+    return `${mins}m`;
+  }
+  const parts = [];
+  if (days > 0) parts.push(`${days} ${days === 1 ? "day" : "days"}`);
+  if (hours > 0) parts.push(`${hours} ${hours === 1 ? "hour" : "hours"}`);
+  if (days === 0 && mins > 0) parts.push(`${mins} ${mins === 1 ? "minute" : "minutes"}`);
+  return parts.join(", ") || "less than a minute";
+}
+
+function buildMergedBucketDescription(bucket, nowMs = Date.now()) {
+  const perAcctEntries = Object.entries(bucket.perAccount || {});
+  if (perAcctEntries.length === 1) {
+    const only = perAcctEntries[0][1];
+    if (only && typeof only.description === "string" && only.description.trim()) {
+      return only.description.trim();
+    }
+  }
+
+  const windowLabel =
+    bucket.window === "weekly"
+      ? "weekly limit"
+      : bucket.window === "5h"
+        ? "5-hour limit"
+        : (bucket.displayName || "limit").toLowerCase();
+
+  const frac = typeof bucket.combinedRemainingFraction === "number" ? bucket.combinedRemainingFraction : 1;
+  const resetStr = bucket.resetTime ? formatDurationUntil(bucket.resetTime, nowMs, false) : "";
+
+  let lead;
+  if (bucket.disabled) {
+    lead = resetStr
+      ? `You have hit your weekly limit, the ${windowLabel} does not currently apply. Next refresh in ${resetStr}.`
+      : `You have hit your weekly limit, the ${windowLabel} does not currently apply.`;
+  } else if (frac <= 0.0001) {
+    lead = resetStr
+      ? `You have hit your ${windowLabel}, next refresh in ${resetStr}.`
+      : `You have hit your ${windowLabel}.`;
+  } else if (frac >= 0.9999) {
+    lead = resetStr
+      ? `Your ${windowLabel} is full, next refresh in ${resetStr}.`
+      : `Your ${windowLabel} is full.`;
+  } else {
+    lead = resetStr
+      ? `You have used some of your ${windowLabel}, next refresh in ${resetStr}.`
+      : `You have used some of your ${windowLabel}.`;
+  }
+
+  if (perAcctEntries.length > 1) {
+    const details = perAcctEntries
+      .map(([name, info]) => {
+        const label = info.email || name;
+        const pct = `${Math.round(Math.max(0, Math.min(1, info.remainingFraction || 0)) * 100)}%`;
+        const rt = info.resetTime ? formatDurationUntil(info.resetTime, nowMs, true) : "";
+        return rt ? `${label}: ${pct} (${rt})` : `${label}: ${pct}`;
+      })
+      .join(" · ");
+    if (details) return `${lead} ${details}`;
+  }
+  return lead;
+}
+
+function buildCombinedQuotaResponse(endpointKind, summary, nowMs = Date.now()) {
   if (!summary || !Array.isArray(summary.accounts)) return null;
   if (endpointKind === "summary") {
     const groups = Array.isArray(summary.mergedGroups) ? summary.mergedGroups : [];
     if (groups.length === 0) return null;
-    return {
+    const out = {
       groups: groups.map((g) => ({
         displayName: g.displayName,
         description: g.description || "",
-        buckets: (g.buckets || []).map((b) => ({
-          bucketId: b.bucketId,
-          displayName: b.displayName,
-          window: b.window,
-          resetTime: b.resetTime || undefined,
-          remainingFraction: b.combinedRemainingFraction,
-        })),
+        buckets: (g.buckets || []).map((b) => {
+          const desc =
+            typeof b.description === "string" && b.description.trim()
+              ? b.description.trim()
+              : buildMergedBucketDescription(b, nowMs);
+          const item = {
+            bucketId: b.bucketId,
+            displayName: b.displayName,
+            window: b.window,
+            resetTime: b.resetTime || undefined,
+            description: desc || undefined,
+            remainingFraction: b.combinedRemainingFraction,
+          };
+          if (b.disabled) item.disabled = true;
+          return item;
+        }),
       })),
     };
+    if (typeof summary.summaryDescription === "string" && summary.summaryDescription.trim()) {
+      out.description = summary.summaryDescription.trim();
+    }
+    return out;
   }
   if (endpointKind === "quota") {
     const models = Array.isArray(summary.mergedModels) ? summary.mergedModels : [];
@@ -2207,6 +2343,9 @@ module.exports = {
   isRateLimitResponse,
   parseCooldownMs,
   buildCombinedQuotaResponse,
+  buildMergedBucketDescription,
+  formatDurationUntil,
+  pickEarliestResetTime,
   buildOnboardingStoragePatch,
   extractRemoteCredentialBundle,
   applyAntigravityPreferencesToDir,

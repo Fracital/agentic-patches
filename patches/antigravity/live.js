@@ -504,6 +504,42 @@
     };
   }
 
+  function formatResetShort(isoTime) {
+    if (!isoTime) return "";
+    const targetMs = Date.parse(isoTime);
+    if (!Number.isFinite(targetMs)) return "";
+    const totalMinutes = Math.floor(Math.max(0, targetMs - Date.now()) / 60_000);
+    if (totalMinutes < 1) return "<1m";
+    const days = Math.floor(totalMinutes / 1440);
+    const hours = Math.floor((totalMinutes % 1440) / 60);
+    const mins = totalMinutes % 60;
+    if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+    if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+    return `${mins}m`;
+  }
+
+  function getProfileQuotaLine(profileName) {
+    const accounts = latestUsage?.accounts;
+    if (!Array.isArray(accounts)) return "";
+    const acct = accounts.find((a) => a && a.name === profileName);
+    if (!acct || !Array.isArray(acct.groups) || acct.groups.length === 0) return "";
+    const parts = [];
+    for (const g of acct.groups) {
+      const shortName = (g.displayName || "").toLowerCase().includes("gemini")
+        ? "Gemini"
+        : (g.displayName || "").toLowerCase().includes("claude")
+          ? "Claude"
+          : (g.displayName || "").split(/\s+/)[0] || "Quota";
+      const buckets = Array.isArray(g.buckets) ? g.buckets : [];
+      const weekly = buckets.find((b) => b.window === "weekly") || buckets[0];
+      if (!weekly) continue;
+      const pct = formatPct(typeof weekly.remainingFraction === "number" ? weekly.remainingFraction : 1);
+      const rt = formatResetShort(weekly.resetTime);
+      parts.push(rt ? `${shortName} ${pct} (${rt})` : `${shortName} ${pct}`);
+    }
+    return parts.join(" · ");
+  }
+
   function renderPoolList(container, opts = {}) {
     const { onMutate = null, onError = null } = opts;
     const profiles = latestStatus?.profiles || [];
@@ -526,6 +562,13 @@
       emailEl.className = "agy-m3-email";
       emailEl.textContent = label;
       meta.appendChild(emailEl);
+      const quotaLine = getProfileQuotaLine(profile.name);
+      if (quotaLine) {
+        const subEl = document.createElement("span");
+        subEl.className = "agy-m3-sub";
+        subEl.textContent = quotaLine;
+        meta.appendChild(subEl);
+      }
       row.appendChild(meta);
 
       if (profile.inCooldown) {
@@ -1298,62 +1341,9 @@
     openSetupModal(true);
   }
 
-  // ---- Chat Bar Floating Popup Combined Quota Line (NOT Settings) ----
-  function isChatBarQuotaPopup(el) {
-    if (!(el instanceof HTMLElement)) return false;
-    if (
-      el.id === MENU_ID ||
-      el.closest(`#${MENU_ID}`) ||
-      el.closest(`#${ACCOUNTS_VIEW_ID}`) ||
-      el.closest(`#${SETUP_BACKDROP_ID}`)
-    ) {
-      return false;
-    }
-    if (el.closest("[class*='setting' i], [aria-label*='setting' i]")) return false;
-    const style = getComputedStyle(el);
-    if (style.position !== "fixed" && style.position !== "absolute") return false;
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 180 || rect.width > 560 || rect.height < 60 || rect.height > 540) return false;
-    const vh = window.innerHeight || 800;
-    if (rect.bottom < vh * 0.35) return false;
-    const txt = (el.textContent || "").toLowerCase();
-    if (!txt.includes("quota") && !txt.includes("usage") && !txt.includes("model") && !txt.includes("reset")) {
-      return false;
-    }
-    return true;
-  }
-
-  function attachChatBarCombinedNote() {
-    if (!latestStatus || !Array.isArray(latestStatus.profiles)) return;
-    const stats = getPooledStats();
-    if (stats.poolCount < 1) return;
-
-    const overlays = document.querySelectorAll(
-      "[role='dialog'], [role='menu'], [data-radix-popper-content-wrapper] > *, .popover, [class*='popover' i]"
-    );
-    for (const el of overlays) {
-      if (!isChatBarQuotaPopup(el)) continue;
-
-      void refreshUsage(false);
-      let note = el.querySelector(`#${CHAT_NOTE_ID}`);
-      if (!note) {
-        note = document.createElement("div");
-        note.id = CHAT_NOTE_ID;
-        el.appendChild(note);
-      }
-
-      const poolText =
-        stats.pooledFrac !== null
-          ? `Pooled: ${stats.pooledPctText} across ${stats.poolCount} ${stats.poolCount === 1 ? "account" : "accounts"}`
-          : `Pool: ${stats.poolCount} ${stats.poolCount === 1 ? "account" : "accounts"}`;
-
-      note.textContent = poolText;
-    }
-  }
-
   // ---- Cleanup Legacy Elements & Main DOM Loop ----
   function removeLegacyPanels() {
-    for (const oldId of ["agy-dual-usage-panel", "agy-account-trigger-pill", "agy-account-popover"]) {
+    for (const oldId of ["agy-dual-usage-panel", "agy-account-trigger-pill", "agy-account-popover", CHAT_NOTE_ID]) {
       const el = document.getElementById(oldId);
       if (el) el.remove();
     }
@@ -2031,7 +2021,6 @@
       closeMenu();
     }
     ensureSettingsAccountsTab();
-    attachChatBarCombinedNote();
     maybeOpenWelcomeSetupModal();
     collabSync.reposition();
   }

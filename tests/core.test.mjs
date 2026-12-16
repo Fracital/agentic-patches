@@ -1119,3 +1119,57 @@ test("Antigravity popup and /onboarding kickback suppression is wired across sto
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("buildCombinedQuotaResponse preserves native days-until-reset descriptions and per-account reset times without invented overlay UI", () => {
+  const {
+    buildCombinedQuotaResponse,
+    pickEarliestResetTime,
+    formatDurationUntil,
+  } = require("../patches/antigravity/accountProxy.js");
+
+  const nowMs = Date.parse("2026-12-16T12:00:00Z");
+  assert.equal(
+    pickEarliestResetTime(["2026-12-23T07:00:00Z", "2026-12-19T00:00:00Z", null], nowMs),
+    "2026-12-19T00:00:00Z"
+  );
+  assert.equal(formatDurationUntil("2026-12-19T18:00:00Z", nowMs, false), "3 days, 6 hours");
+  assert.equal(formatDurationUntil("2026-12-19T18:00:00Z", nowMs, true), "3d 6h");
+  assert.equal(formatDurationUntil("2026-12-16T13:22:00Z", nowMs, false), "1 hour, 22 minutes");
+
+  const summary = {
+    summaryDescription: "Models share a weekly limit and a 5-hour limit.",
+    accounts: [{ name: "a" }, { name: "b" }],
+    mergedGroups: [
+      {
+        displayName: "Claude and GPT models",
+        description: "Models within this group: Claude",
+        buckets: [
+          {
+            bucketId: "3p-weekly",
+            displayName: "Weekly Limit Remaining",
+            window: "weekly",
+            combinedRemainingFraction: 0.25,
+            resetTime: "2026-12-19T00:00:00Z",
+            disabled: false,
+            perAccount: {
+              a: { email: "a@example.com", remainingFraction: 0.5, resetTime: "2026-12-23T00:00:00Z" },
+              b: { email: "b@example.com", remainingFraction: 0, resetTime: "2026-12-19T00:00:00Z" },
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const out = buildCombinedQuotaResponse("summary", summary, nowMs);
+  assert.equal(out.description, summary.summaryDescription);
+  assert.equal(out.groups[0].buckets[0].resetTime, "2026-12-19T00:00:00Z");
+  assert.match(out.groups[0].buckets[0].description, /2 days, 12 hours/);
+  assert.match(out.groups[0].buckets[0].description, /a@example\.com: 50% \(6d 12h\)/);
+  assert.match(out.groups[0].buckets[0].description, /b@example\.com: 0% \(2d 12h\)/);
+  assert.equal(out.groups[0].buckets[0].disabled, undefined);
+
+  const liveJs = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+  assert.ok(!liveJs.includes("attachChatBarCombinedNote"));
+  assert.ok(liveJs.includes("getProfileQuotaLine"));
+});
