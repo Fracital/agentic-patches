@@ -9,7 +9,7 @@ export const CLAUDE_MAIN_MARKER = "/* claude-agentic-main */";
 export const CLAUDE_PRELOAD_START_MARKER = "/* claude-agentic-preload */";
 export const CLAUDE_PRELOAD_END_MARKER = "/* /claude-agentic-preload */";
 
-export const CLAUDE_MAIN_HOOK = `${CLAUDE_MAIN_MARKER} try { require("./claudeCustomPatches").attachMainPatches(); } catch (e) { console.warn("[claude-agentic]", e && e.message ? e.message : e); }`;
+export const CLAUDE_MAIN_HOOK = `${CLAUDE_MAIN_MARKER} (function(){ try { require("./claudeCustomPatches").attachMainPatches(); } catch (e) { console.warn("[claude-agentic]", e && e.message ? e.message : e); } })()`;
 
 export const CLAUDE_PRELOAD_BRIDGE_SNIPPET = `${CLAUDE_PRELOAD_START_MARKER}
 (function () {
@@ -40,16 +40,23 @@ export const CLAUDE_PRELOAD_BRIDGE_SNIPPET = `${CLAUDE_PRELOAD_START_MARKER}
 ${CLAUDE_PRELOAD_END_MARKER}
 `;
 
-/** Inject the main-process hook into .vite/build/launcher.js (idempotent). */
+/** Inject the main-process hook into .vite/build/launcher.js (idempotent, comma-expression safe). */
 export function patchClaudeLauncherJs(src) {
-  if (src.includes(CLAUDE_MAIN_MARKER)) return src;
-  const reqPat = /(require\(["']\.\/index\.pre\.js["']\))/;
-  const m = reqPat.exec(src);
-  if (m) {
-    return src.slice(0, m.index) + CLAUDE_MAIN_HOOK + ";\n" + src.slice(m.index);
+  let clean = src;
+  // Upgrade any older non-IIFE hook (which broke when inserted after a comma expression).
+  if (clean.includes(CLAUDE_MAIN_MARKER)) {
+    if (clean.includes(`${CLAUDE_MAIN_MARKER} (function(){`)) return clean;
+    clean = clean.replace(/\/\* claude-agentic-main \*\/[\s\S]*?(?=require\(["']\.\/index\.pre\.js["']\))/, "");
   }
-  const sep = src.endsWith("\n") ? "" : "\n";
-  return `${CLAUDE_MAIN_HOOK}\n${src}${sep}`;
+  const reqPat = /(require\(["']\.\/index\.pre\.js["']\))/;
+  const m = reqPat.exec(clean);
+  if (m) {
+    const prevChar = clean.slice(0, m.index).trimEnd().slice(-1);
+    const sep = prevChar === "," ? "," : ";\n";
+    return clean.slice(0, m.index) + CLAUDE_MAIN_HOOK + sep + clean.slice(m.index);
+  }
+  const tailSep = clean.endsWith("\n") ? "" : "\n";
+  return `${CLAUDE_MAIN_HOOK};\n${clean}${tailSep}`;
 }
 
 /** Inject or upgrade window.claudeAccountPool bridge in preload script (idempotent). */

@@ -2149,7 +2149,70 @@
     { name: "custom", label: "Custom", background: "#0b0b10", accent: "#a855f7", fg: "#f2f2f2", light: false },
   ];
 
+  function getThemePresetsApi() {
+    const api = window.__agyThemePresets;
+    return api && typeof api === "object" ? api : null;
+  }
+
+  function getThemePresetsList() {
+    const api = getThemePresetsApi();
+    if (api) {
+      if (Array.isArray(api.THEME_PRESETS) && api.THEME_PRESETS.length) return api.THEME_PRESETS;
+      if (Array.isArray(api.PRESETS) && api.PRESETS.length) return api.PRESETS;
+    }
+    return AGY_THEME_PRESETS;
+  }
+
+  function canonicalizeThemeName(name) {
+    const key = String(name || "default").trim().toLowerCase();
+    const api = getThemePresetsApi();
+    if (api && api.PRESET_ALIASES && api.PRESET_ALIASES[key]) {
+      return api.PRESET_ALIASES[key];
+    }
+    return key;
+  }
+
+  function resolveThemePresetTokens(presetOrName, customOpts) {
+    const api = getThemePresetsApi();
+    if (api && typeof api.resolveThemeTokens === "function") {
+      return api.resolveThemeTokens(presetOrName, customOpts);
+    }
+    const list = getThemePresetsList();
+    const preset =
+      presetOrName && typeof presetOrName === "object"
+        ? presetOrName
+        : list.find((t) => t.name === canonicalizeThemeName(presetOrName)) || list[0];
+    const opts = customOpts && typeof customOpts === "object" ? customOpts : {};
+    const isCustom = preset.name === "custom";
+    const bg = isCustom ? opts.customBg || preset.bg || preset.background : preset.bg || preset.background;
+    const accent = isCustom ? opts.customAccent || preset.accent : preset.accent;
+    const light = isCustom ? isLightHex(bg) : Boolean(preset.light);
+    const fg = isCustom ? (light ? "#111111" : "#f2f2f2") : preset.fg || (light ? "#111111" : "#f2f2f2");
+    return Object.assign({}, preset, {
+      bg,
+      background: bg,
+      accent,
+      light,
+      fg,
+      fgMuted: preset.fgMuted || (light ? "#555555" : "#a0a0b0"),
+      sidebar: preset.sidebar || bg,
+      sidebarActive: preset.sidebarActive || accent,
+      newChatBg: preset.newChatBg || accent,
+      newChatBorder: preset.newChatBorder || accent,
+      composerBg: preset.composerBg || bg,
+      composerBorder: preset.composerBorder || (light ? "#d4d4d8" : "#30303d"),
+      sshPillBg: preset.sshPillBg || bg,
+      sshPillBorder: preset.sshPillBorder || accent,
+      card: preset.card || bg,
+      border: preset.border || (light ? "#d4d4d8" : "#30303d"),
+    });
+  }
+
   function isLightHex(hex) {
+    const api = getThemePresetsApi();
+    if (api && typeof api.isLightHex === "function") {
+      return api.isLightHex(hex);
+    }
     const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
     if (!m) return false;
     const v = parseInt(m[1], 16);
@@ -2164,16 +2227,21 @@
       const raw = window.localStorage?.getItem(THEME_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object" && AGY_THEME_PRESETS.some((t) => t.name === parsed.name)) {
-          return {
-            name: parsed.name,
-            customBg: /^#[0-9a-f]{6}$/i.test(parsed.customBg || "") ? parsed.customBg : "#0b0b10",
-            customAccent: /^#[0-9a-f]{6}$/i.test(parsed.customAccent || "") ? parsed.customAccent : "#a855f7",
-          };
+        if (parsed && typeof parsed === "object") {
+          const canonical = canonicalizeThemeName(parsed.name);
+          const list = getThemePresetsList();
+          if (list.some((t) => t.name === canonical) || AGY_THEME_PRESETS.some((t) => t.name === parsed.name)) {
+            const name = list.some((t) => t.name === canonical) ? canonical : parsed.name;
+            return {
+              name,
+              customBg: /^#[0-9a-f]{6}$/i.test(parsed.customBg || "") ? parsed.customBg : "#0b0b10",
+              customAccent: /^#[0-9a-f]{6}$/i.test(parsed.customAccent || "") ? parsed.customAccent : "#9333ea",
+            };
+          }
         }
       }
     } catch {}
-    return { name: "default", customBg: "#0b0b10", customAccent: "#a855f7" };
+    return { name: "default", customBg: "#0b0b10", customAccent: "#9333ea" };
   }
 
   function syncNativeThemeModeButton(light) {
@@ -2231,12 +2299,15 @@
       syncThemeClass();
       return;
     }
-    const preset = AGY_THEME_PRESETS.find((t) => t.name === themeCfg.name) || AGY_THEME_PRESETS[0];
-    const bg = preset.name === "custom" ? themeCfg.customBg || preset.background : preset.background;
-    const accent = preset.name === "custom" ? themeCfg.customAccent || preset.accent : preset.accent;
-    const light = preset.name === "custom" ? isLightHex(bg) : Boolean(preset.light);
-    const fg = preset.name === "custom" ? (light ? "#111111" : "#f2f2f2") : preset.fg || (light ? "#111111" : "#f2f2f2");
-    const accentFg = isLightHex(accent) ? "#111111" : "#ffffff";
+
+    const api = getThemePresetsApi();
+    const customOpts = { customBg: themeCfg.customBg, customAccent: themeCfg.customAccent };
+    const tokens = resolveThemePresetTokens(themeCfg.name, customOpts);
+    const bg = tokens.bg || tokens.background || "#0b0b10";
+    const accent = tokens.accent || "#9333ea";
+    const light = Boolean(tokens.light);
+    const fg = tokens.fg || (light ? "#111111" : "#f2f2f2");
+    const accentFg = tokens.accentFg || (isLightHex(accent) ? "#111111" : "#ffffff");
 
     if (root.dataset.agyOrigThemeClass === undefined) {
       root.dataset.agyOrigThemeClass = root.classList.contains("dark")
@@ -2256,7 +2327,7 @@
     root.classList.remove(light ? "dark" : "light");
     root.classList.add(light ? "light" : "dark");
     root.setAttribute("data-theme", light ? "light" : "dark");
-    root.setAttribute("data-agy-theme", preset.name);
+    root.setAttribute("data-agy-theme", tokens.name || themeCfg.name);
 
     if (opts.syncNative !== false) {
       syncNativeThemeModeButton(light);
@@ -2267,6 +2338,13 @@
       styleEl.id = THEME_STYLE_ID;
       document.head.appendChild(styleEl);
     }
+
+    if (api && typeof api.buildThemeCss === "function") {
+      styleEl.textContent = api.buildThemeCss(tokens, customOpts);
+      tagThemeSurfaces();
+      return;
+    }
+
     styleEl.textContent = `
 :root, html.agy-custom-theme-active {
   --agy-theme-bg: ${bg};
@@ -2367,6 +2445,39 @@ html.agy-custom-theme-active .agy-btn-primary {
   color: ${accentFg} !important;
 }
 `;
+  }
+
+  function tagThemeSurfaces() {
+    try {
+      // Tag key Antigravity surfaces once so themePresets.js rules style them consistently
+      // even when native elements omit aria-label or data-testid attributes.
+      const buttons = document.querySelectorAll("button, [role='button']");
+      for (const el of buttons) {
+        if (!(el instanceof HTMLElement)) continue;
+        if (el.closest(`#${APPEARANCE_PANEL_ID}, #${ACCOUNTS_VIEW_ID}, #${MENU_ID}`)) continue;
+        const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (!el.dataset.agyRole && /^\+?\s*new conversation$/i.test(txt)) {
+          el.dataset.agyRole = "new-chat";
+        } else if (!el.dataset.agyRole && /^ssh:\s*\S+/i.test(txt) && txt.length <= 42) {
+          el.dataset.agyRole = "ssh-pill";
+        }
+      }
+
+      const composers = document.querySelectorAll("textarea, [contenteditable='true']");
+      for (const input of composers) {
+        if (!(input instanceof HTMLElement)) continue;
+        if (input.closest("[role='dialog'], #agy-appearance-panel, #agy-settings-accounts-view, #agy-add-account-modal")) continue;
+        const box =
+          input.closest("[data-testid*='composer' i], form") ||
+          input.parentElement?.parentElement;
+        if (box instanceof HTMLElement && !box.dataset.agyRole) {
+          const rect = box.getBoundingClientRect();
+          if (rect.width >= 200 && rect.height >= 36 && rect.height <= 360) {
+            box.dataset.agyRole = "composer";
+          }
+        }
+      }
+    } catch {}
   }
 
   function saveAndApplyCustomTheme(next) {
@@ -2598,27 +2709,67 @@ html.agy-custom-theme-active .agy-btn-primary {
 
     const themeGrid = document.createElement("div");
     themeGrid.className = "agy-theme-grid";
-    for (const preset of AGY_THEME_PRESETS) {
+    const presetsList = getThemePresetsList();
+    const customOpts = { customBg: themeCfg.customBg, customAccent: themeCfg.customAccent };
+    for (const preset of presetsList) {
       if (themeFilter === "light" && !preset.light && preset.name !== "custom") continue;
       if (themeFilter === "dark" && preset.light) continue;
-      const isSelected = themeCfg.name === preset.name;
-      const swatchBg = preset.name === "custom" ? themeCfg.customBg : preset.background;
-      const swatchAccent = preset.name === "custom" ? themeCfg.customAccent : preset.accent;
-      const swatchFg = preset.name === "custom" ? (isLightHex(swatchBg) ? "#111111" : "#f2f2f2") : preset.fg;
+      const isSelected = canonicalizeThemeName(themeCfg.name) === preset.name;
+      const t = resolveThemePresetTokens(preset, customOpts);
+      const swatchBg = t.bg || t.background || "#141418";
+      const swatchSidebar = t.sidebar || swatchBg;
+      const swatchSidebarActive = t.sidebarActive || t.secondary || swatchBg;
+      const swatchNewChatBg = t.newChatBg || t.accent || "#9333ea";
+      const swatchNewChatBorder = t.newChatBorder || t.border || swatchNewChatBg;
+      const swatchComposerBg = t.composerBg || t.card || swatchBg;
+      const swatchComposerBorder = t.composerBorder || t.border || "rgba(128,128,140,0.35)";
+      const swatchSshBg = t.sshPillBg || swatchSidebarActive;
+      const swatchSshBorder = t.sshPillBorder || t.border || swatchSshBg;
+      const swatchCard = t.card || swatchComposerBg;
+      const swatchBorder = t.border || "rgba(128,128,140,0.28)";
+      const swatchFg = t.fg || (t.light ? "#141414" : "#f3f3f7");
+      const swatchFgMuted = t.fgMuted || swatchFg;
+      const swatchAccent = t.accent || "#9333ea";
 
       const card = document.createElement("button");
       card.type = "button";
       card.className = `agy-theme-card${isSelected ? " is-selected" : ""}`;
       card.title = preset.label;
       card.style.setProperty("--swatch-bg", swatchBg);
-      card.style.setProperty("--swatch-accent", swatchAccent);
+      card.style.setProperty("--swatch-sidebar", swatchSidebar);
+      card.style.setProperty("--swatch-sidebar-active", swatchSidebarActive);
+      card.style.setProperty("--swatch-new-chat-bg", swatchNewChatBg);
+      card.style.setProperty("--swatch-new-chat-border", swatchNewChatBorder);
+      card.style.setProperty("--swatch-composer-bg", swatchComposerBg);
+      card.style.setProperty("--swatch-composer-border", swatchComposerBorder);
+      card.style.setProperty("--swatch-ssh-pill-bg", swatchSshBg);
+      card.style.setProperty("--swatch-ssh-pill-border", swatchSshBorder);
+      card.style.setProperty("--swatch-card", swatchCard);
+      card.style.setProperty("--swatch-border", swatchBorder);
       card.style.setProperty("--swatch-fg", swatchFg);
+      card.style.setProperty("--swatch-fg-muted", swatchFgMuted);
+      card.style.setProperty("--swatch-accent", swatchAccent);
 
       const preview = document.createElement("div");
       preview.className = "agy-theme-preview";
       preview.innerHTML =
-        '<div class="agy-theme-preview-rail"><span></span><span></span></div>' +
-        '<div class="agy-theme-preview-main"><div class="agy-theme-preview-bar"></div><div class="agy-theme-preview-pill"></div></div>';
+        '<div class="agy-theme-preview-rail">' +
+          '<div class="agy-theme-preview-newchat"><span></span></div>' +
+          '<div class="agy-theme-preview-row-active"></div>' +
+          '<div class="agy-theme-preview-row-muted"></div>' +
+          '<div class="agy-theme-preview-row-muted is-short"></div>' +
+          '<div class="agy-theme-preview-ssh"></div>' +
+        "</div>" +
+        '<div class="agy-theme-preview-main">' +
+          '<div class="agy-theme-preview-bubble">' +
+            '<div class="agy-theme-preview-bar"></div>' +
+            '<div class="agy-theme-preview-line"></div>' +
+          "</div>" +
+          '<div class="agy-theme-preview-composer">' +
+            '<span class="agy-theme-preview-composer-line"></span>' +
+            '<span class="agy-theme-preview-send"></span>' +
+          "</div>" +
+        "</div>";
 
       const metaTop = document.createElement("div");
       metaTop.className = "agy-theme-meta-top";
@@ -2751,6 +2902,38 @@ html.agy-custom-theme-active .agy-btn-primary {
     bgHead.appendChild(bgTitleWrap);
     bgHead.appendChild(wallActions);
     panel.appendChild(bgHead);
+
+    const pointerRow = document.createElement("div");
+    pointerRow.className = "agy-bg-row agy-bg-pointer-row";
+    const pointerLbl = document.createElement("span");
+    pointerLbl.className = "agy-bg-pointer-label";
+    pointerLbl.textContent = "Pointer";
+    const pointerSeg = document.createElement("div");
+    pointerSeg.className = "agy-bg-seg";
+    const curPointerMode = cfg.pointerMode || "subtle";
+    const pointerModes = [
+      ["off", "Off"],
+      ["subtle", "Subtle"],
+      ["normal", "Normal"],
+      ["reactive", "Reactive"],
+    ];
+    for (const [modeKey, modeLabel] of pointerModes) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `agy-bg-seg-btn${curPointerMode === modeKey ? " is-active" : ""}`;
+      btn.dataset.pointerMode = modeKey;
+      btn.textContent = modeLabel;
+      btn.addEventListener("click", () => {
+        engine.setConfig({ pointerMode: modeKey });
+        for (const el of pointerSeg.querySelectorAll(".agy-bg-seg-btn")) {
+          el.classList.toggle("is-active", el.dataset.pointerMode === modeKey);
+        }
+      });
+      pointerSeg.appendChild(btn);
+    }
+    pointerRow.appendChild(pointerLbl);
+    pointerRow.appendChild(pointerSeg);
+    panel.appendChild(pointerRow);
 
     const urlRow = document.createElement("div");
     urlRow.className = "agy-ap-inputs";
@@ -4099,6 +4282,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     lastDomPassAt = Date.now();
     removeLegacyPanels();
     syncThemeClass();
+    tagThemeSurfaces();
     suppressIntrusivePopups();
     onboardingGuard.recoverIfStuck();
     scanStickers();

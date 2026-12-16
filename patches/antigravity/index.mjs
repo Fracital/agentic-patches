@@ -16,6 +16,7 @@ export const SRC_DIR = __dirname;
 const RUNTIME_ASSETS = [
   "live.js",
   "live.css",
+  "themePresets.js",
   "backgrounds.js",
   "mainLive.js",
   "accountProxy.js",
@@ -42,7 +43,7 @@ function copyFileAtomic(src, dst, mode = 0o644) {
   }
 }
 
-/** Sync live.js (with backgrounds.js prepended for zero-restart hot reload), live.css, and runtime assets into AGY_PATCH_DIR. */
+/** Sync live.js (with themePresets.js and backgrounds.js prepended for zero-restart hot reload), live.css, and runtime assets into AGY_PATCH_DIR. */
 export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
   const updated = [];
   for (const fname of RUNTIME_ASSETS) {
@@ -51,9 +52,16 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
     const dst = path.join(patchDir, fname);
     let srcBuf = fs.readFileSync(src);
     if (fname === "live.js") {
-      const bgSrc = path.join(SRC_DIR, "backgrounds.js");
-      if (fs.existsSync(bgSrc)) {
-        srcBuf = Buffer.concat([fs.readFileSync(bgSrc), Buffer.from("\n;\n"), srcBuf]);
+      const parts = [];
+      for (const dep of ["themePresets.js", "backgrounds.js"]) {
+        const depSrc = path.join(SRC_DIR, dep);
+        if (fs.existsSync(depSrc)) {
+          parts.push(fs.readFileSync(depSrc), Buffer.from("\n;\n"));
+        }
+      }
+      if (parts.length > 0) {
+        parts.push(srcBuf);
+        srcBuf = Buffer.concat(parts);
       }
     }
     let same = false;

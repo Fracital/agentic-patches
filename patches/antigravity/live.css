@@ -848,14 +848,14 @@ html.agy-bg-active [data-theme] {
 html.agy-bg-active.agy-bg-glass,
 html.agy-bg-active.agy-bg-glass body,
 html.agy-bg-active.agy-bg-glass [data-theme] {
-  --sidebar: color-mix(in srgb, var(--agy-theme-bg, #14151a) 58%, transparent) !important;
-  --color-sidebar: color-mix(in srgb, var(--agy-theme-bg, #14151a) 58%, transparent) !important;
-  --sidebar-secondary: color-mix(in srgb, var(--agy-theme-surface, #1c1e26) 62%, transparent) !important;
-  --color-sidebar-secondary: color-mix(in srgb, var(--agy-theme-surface, #1c1e26) 62%, transparent) !important;
-  --card: color-mix(in srgb, var(--agy-theme-surface, #1c1e26) 68%, transparent) !important;
-  --color-card: color-mix(in srgb, var(--agy-theme-surface, #1c1e26) 68%, transparent) !important;
-  --secondary: color-mix(in srgb, var(--agy-theme-raised, #242732) 66%, transparent) !important;
-  --color-secondary: color-mix(in srgb, var(--agy-theme-raised, #242732) 66%, transparent) !important;
+  --sidebar: color-mix(in srgb, var(--agy-theme-sidebar, var(--agy-theme-bg, #14151a)) 62%, transparent) !important;
+  --color-sidebar: color-mix(in srgb, var(--agy-theme-sidebar, var(--agy-theme-bg, #14151a)) 62%, transparent) !important;
+  --sidebar-secondary: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #1c1e26)) 66%, transparent) !important;
+  --color-sidebar-secondary: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #1c1e26)) 66%, transparent) !important;
+  --card: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #1c1e26)) 70%, transparent) !important;
+  --color-card: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #1c1e26)) 70%, transparent) !important;
+  --secondary: color-mix(in srgb, var(--agy-theme-secondary, var(--agy-theme-raised, #242732)) 68%, transparent) !important;
+  --color-secondary: color-mix(in srgb, var(--agy-theme-secondary, var(--agy-theme-raised, #242732)) 68%, transparent) !important;
 }
 
 /* Keep Settings dialogs, popovers, and menus 100% solid opaque and readable when a shader is active */
@@ -868,12 +868,12 @@ html.agy-bg-active [role="listbox"] {
   --color-background: var(--agy-theme-bg, #14151a) !important;
   --shell: var(--agy-theme-bg, #14151a) !important;
   --shell-canvas: var(--agy-theme-bg, #14151a) !important;
-  --sidebar: var(--agy-theme-bg, #14151a) !important;
-  --color-sidebar: var(--agy-theme-bg, #14151a) !important;
-  --card: var(--agy-theme-surface, #1d1f27) !important;
-  --color-card: var(--agy-theme-surface, #1d1f27) !important;
-  --secondary: var(--agy-theme-raised, #252833) !important;
-  --color-secondary: var(--agy-theme-raised, #252833) !important;
+  --sidebar: var(--agy-theme-sidebar, var(--agy-theme-bg, #14151a)) !important;
+  --color-sidebar: var(--agy-theme-sidebar, var(--agy-theme-bg, #14151a)) !important;
+  --card: var(--agy-theme-card, var(--agy-theme-surface, #1d1f27)) !important;
+  --color-card: var(--agy-theme-card, var(--agy-theme-surface, #1d1f27)) !important;
+  --secondary: var(--agy-theme-secondary, var(--agy-theme-raised, #252833)) !important;
+  --color-secondary: var(--agy-theme-secondary, var(--agy-theme-raised, #252833)) !important;
   --bg-primary: var(--agy-theme-bg, #14151a) !important;
   background-color: var(--agy-theme-bg, #14151a) !important;
   backdrop-filter: none !important;
@@ -892,14 +892,48 @@ html.agy-bg-active.light [role="listbox"] {
   --color-background: var(--agy-theme-bg, #ffffff) !important;
   --shell: var(--agy-theme-bg, #ffffff) !important;
   --shell-canvas: var(--agy-theme-bg, #ffffff) !important;
-  --sidebar: var(--agy-theme-bg, #f6f7f9) !important;
-  --color-sidebar: var(--agy-theme-bg, #f6f7f9) !important;
-  --card: var(--agy-theme-surface, #f2f4f7) !important;
-  --color-card: var(--agy-theme-surface, #f2f4f7) !important;
-  --secondary: var(--agy-theme-raised, #e8ecf2) !important;
-  --color-secondary: var(--agy-theme-raised, #e8ecf2) !important;
+  --sidebar: var(--agy-theme-sidebar, var(--agy-theme-bg, #f6f7f9)) !important;
+  --color-sidebar: var(--agy-theme-sidebar, var(--agy-theme-bg, #f6f7f9)) !important;
+  --card: var(--agy-theme-card, var(--agy-theme-surface, #f2f4f7)) !important;
+  --color-card: var(--agy-theme-card, var(--agy-theme-surface, #f2f4f7)) !important;
+  --secondary: var(--agy-theme-secondary, var(--agy-theme-raised, #e8ecf2)) !important;
+  --color-secondary: var(--agy-theme-secondary, var(--agy-theme-raised, #e8ecf2)) !important;
   --bg-primary: var(--agy-theme-bg, #ffffff) !important;
   background-color: var(--agy-theme-bg, #ffffff) !important;
+}
+
+/* Native Settings search and composite input polish (vertical icon alignment + consistent tokens) */
+[role="dialog"] :has(> input[placeholder*="Search" i]),
+[role="dialog"] :has(> input[type="search"]) {
+  align-items: center;
+}
+
+[role="dialog"] :has(> input[placeholder*="Search" i]) > svg,
+[role="dialog"] :has(> input[type="search"]) > svg {
+  flex-shrink: 0;
+  align-self: center;
+}
+
+html.agy-custom-theme-active [role="dialog"] :has(> input[placeholder*="Search" i]),
+html.agy-custom-theme-active [role="dialog"] :has(> input[type="search"]) {
+  background-color: var(--agy-theme-composer-bg, var(--agy-m3-input-bg)) !important;
+  border-color: var(--agy-theme-composer-border, var(--agy-m3-border)) !important;
+  color: var(--agy-theme-fg, var(--agy-m3-text)) !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] input[placeholder*="Search" i],
+html.agy-custom-theme-active [role="dialog"] input[type="search"] {
+  color: var(--agy-theme-fg, var(--agy-m3-text)) !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] input[placeholder*="Search" i]::placeholder,
+html.agy-custom-theme-active [role="dialog"] input[type="search"]::placeholder {
+  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted)) !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] :has(> input[placeholder*="Search" i]):focus-within,
+html.agy-custom-theme-active [role="dialog"] :has(> input[type="search"]):focus-within {
+  border-color: var(--agy-theme-accent, var(--agy-m3-accent)) !important;
 }
 
 #agy-appearance-panel {
@@ -1174,11 +1208,11 @@ html.agy-bg-active.light [role="listbox"] {
   flex-shrink: 0;
 }
 
-/* Visual Theme Selector (compact 1-row horizontal swatch strip) */
+/* Visual Theme Selector (compact 1-row horizontal strip of miniature Antigravity previews) */
 .agy-theme-grid {
   display: flex;
   flex-wrap: nowrap;
-  gap: 6px;
+  gap: 7px;
   overflow-x: auto;
   overflow-y: hidden;
   padding-bottom: 4px;
@@ -1189,21 +1223,19 @@ html.agy-bg-active.light [role="listbox"] {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 3px;
-  width: 76px;
-  min-width: 76px;
-  flex: 0 0 76px;
-  height: 46px;
-  max-height: 46px;
+  gap: 5px;
+  width: 102px;
+  min-width: 102px;
+  flex: 0 0 102px;
   text-align: left;
-  padding: 4px 5px;
-  border-radius: 8px;
+  padding: 5px;
+  border-radius: 9px;
   border: 1px solid var(--agy-m3-border);
   background: var(--agy-m3-surface);
   color: var(--agy-m3-text);
   cursor: pointer;
   box-sizing: border-box;
-  transition: border-color 120ms ease, background 120ms ease;
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
 }
 
 .agy-theme-card:hover {
@@ -1218,63 +1250,150 @@ html.agy-bg-active.light [role="listbox"] {
 }
 
 .agy-theme-preview {
-  height: 22px;
-  border-radius: 4px;
+  height: 44px;
+  border-radius: 5px;
   background: var(--swatch-bg, #141418);
-  border: 1px solid color-mix(in srgb, var(--swatch-fg, #ffffff) 16%, transparent);
+  border: 1px solid var(--swatch-border, rgba(128, 128, 140, 0.28));
   display: flex;
   overflow: hidden;
-  padding: 3px;
-  gap: 3px;
   box-sizing: border-box;
   flex-shrink: 0;
 }
 
 .agy-theme-preview-rail {
-  width: 24%;
+  width: 34%;
+  background: var(--swatch-sidebar, #0f1014);
+  border-right: 1px solid var(--swatch-border, rgba(128, 128, 140, 0.22));
+  padding: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-sizing: border-box;
+}
+
+.agy-theme-preview-newchat {
+  height: 5px;
   border-radius: 2px;
-  background: color-mix(in srgb, var(--swatch-bg, #141418) 82%, var(--swatch-fg, #ffffff));
-  padding: 2px;
+  background: var(--swatch-new-chat-bg, var(--swatch-accent, #9333ea));
+  border: 1px solid var(--swatch-new-chat-border, transparent);
+  display: flex;
+  align-items: center;
+  padding: 0 2px;
+  box-sizing: border-box;
+}
+
+.agy-theme-preview-newchat span {
+  width: 60%;
+  height: 1.5px;
+  border-radius: 1px;
+  background: var(--swatch-accent, #9333ea);
+  opacity: 0.9;
+}
+
+.agy-theme-preview-row-active {
+  height: 4px;
+  width: 100%;
+  border-radius: 2px;
+  background: var(--swatch-sidebar-active, rgba(128, 128, 140, 0.28));
+}
+
+.agy-theme-preview-row-muted {
+  height: 2px;
+  width: 82%;
+  border-radius: 1px;
+  background: var(--swatch-fg-muted, var(--swatch-fg, #ffffff));
+  opacity: 0.38;
+}
+
+.agy-theme-preview-row-muted.is-short {
+  width: 58%;
+  opacity: 0.28;
+}
+
+.agy-theme-preview-ssh {
+  margin-top: auto;
+  height: 4.5px;
+  width: 78%;
+  border-radius: 999px;
+  background: var(--swatch-ssh-pill-bg, var(--swatch-sidebar-active, #1c1829));
+  border: 1px solid var(--swatch-ssh-pill-border, var(--swatch-border, transparent));
+  box-sizing: border-box;
+}
+
+.agy-theme-preview-main {
+  flex: 1;
+  min-width: 0;
+  background: var(--swatch-bg, #141418);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 3px;
+  box-sizing: border-box;
+}
+
+.agy-theme-preview-bubble {
+  border-radius: 3px;
+  background: var(--swatch-card, var(--swatch-composer-bg, #1b1b22));
+  border: 1px solid var(--swatch-border, rgba(128, 128, 140, 0.2));
+  padding: 3px 3.5px;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-.agy-theme-preview-rail span {
-  height: 2px;
-  border-radius: 1px;
-  background: color-mix(in srgb, var(--swatch-fg, #ffffff) 32%, transparent);
-}
-
-.agy-theme-preview-main {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 1px 0;
-}
-
 .agy-theme-preview-bar {
-  width: 68%;
-  height: 3px;
-  border-radius: 2px;
+  width: 74%;
+  height: 2.5px;
+  border-radius: 1.5px;
   background: var(--swatch-fg, #ffffff);
-  opacity: 0.85;
+  opacity: 0.86;
 }
 
 .agy-theme-preview-line {
-  width: 90%;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--swatch-fg, #ffffff);
-  opacity: 0.35;
+  width: 52%;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--swatch-fg-muted, var(--swatch-fg, #ffffff));
+  opacity: 0.55;
 }
 
-.agy-theme-preview-pill {
-  width: 48%;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--swatch-accent, #a855f7);
+.agy-theme-preview-composer {
+  height: 9px;
+  border-radius: 3px;
+  background: var(--swatch-composer-bg, #1a1a21);
+  border: 1px solid var(--swatch-composer-border, var(--swatch-border, rgba(128, 128, 140, 0.3)));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 3px;
+  box-sizing: border-box;
+}
+
+.agy-theme-preview-composer-line {
+  width: 54%;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--swatch-fg-muted, var(--swatch-fg, #ffffff));
+  opacity: 0.45;
+}
+
+.agy-theme-preview-send {
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  background: var(--swatch-accent, #9333ea);
+  flex-shrink: 0;
+}
+
+.agy-bg-pointer-row {
+  padding: 2px 0;
+}
+
+.agy-bg-pointer-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--agy-m3-text-muted);
 }
 
 .agy-theme-meta {

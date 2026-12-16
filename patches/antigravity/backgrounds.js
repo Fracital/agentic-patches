@@ -84,9 +84,18 @@
     saver: { label: "Saver", scale: 0.5, dpr: 1.0, maxFps: 30 },
   };
 
+  const POINTER_MODES = ["off", "subtle", "normal", "reactive"];
+  const POINTER_STRENGTHS = {
+    off: 0.0,
+    subtle: 0.35,
+    normal: 0.75,
+    reactive: 1.35,
+  };
+
   const DEFAULT_CONFIG = {
     id: "none",
     tier: "balanced",
+    pointerMode: "subtle",
     opacity: 1.0,
     dim: 0.14,
     panelGlass: true,
@@ -109,6 +118,7 @@
     const src = raw && typeof raw === "object" ? raw : {};
     const validId = OPTIONS.some((o) => o.id === src.id) ? src.id : DEFAULT_CONFIG.id;
     const validTier = Object.prototype.hasOwnProperty.call(TIERS, src.tier) ? src.tier : DEFAULT_CONFIG.tier;
+    const validPointerMode = POINTER_MODES.includes(src.pointerMode) ? src.pointerMode : DEFAULT_CONFIG.pointerMode;
     const opacity = Number.isFinite(Number(src.opacity)) ? clamp(Number(src.opacity), 0.1, 1.0) : DEFAULT_CONFIG.opacity;
     const dim = Number.isFinite(Number(src.dim)) ? clamp(Number(src.dim), 0.0, 0.9) : DEFAULT_CONFIG.dim;
     const panelBlur = Number.isFinite(Number(src.panelBlur)) ? clamp(Number(src.panelBlur), 0, 24) : DEFAULT_CONFIG.panelBlur;
@@ -118,6 +128,7 @@
     return {
       id: validId,
       tier: validTier,
+      pointerMode: validPointerMode,
       opacity,
       dim,
       panelGlass: src.panelGlass !== false,
@@ -208,6 +219,7 @@
     uniform vec2 u_res;
     uniform float u_time;
     uniform vec2 u_mouse;
+    uniform float u_pointer_strength;
     uniform vec3 u_c1;
     uniform vec3 u_c2;
     uniform vec3 u_c3;
@@ -246,22 +258,23 @@
     aurora: `${FRAG_HEADER}
       void main() {
         vec2 uv = v_uv;
-        vec2 m = (u_mouse - 0.5) * 0.35;
+        vec2 m = (u_mouse - 0.5) * (0.45 * u_pointer_strength);
         float t = u_time * u_param.y;
         float sc = u_param.x;
         float n1 = fbm(vec2(uv.x * 2.4 * sc + t + m.x, uv.y * 1.4 - t * 0.6));
         float n2 = fbm(vec2(uv.x * 3.8 * sc - t * 0.7, uv.y * 2.0 + n1 * 1.5 + m.y));
-        float band = smoothstep(0.15, 0.85, 1.0 - abs(uv.y - (0.58 + (n2 - 0.5) * 0.45)));
-        vec3 col = mix(u_bg, u_c3, band * n1 * 0.85);
-        col = mix(col, u_c1, smoothstep(0.35, 0.9, band * n2));
-        col = mix(col, u_c2, smoothstep(0.6, 1.0, band * n1 * n2 * 1.6));
+        float band = smoothstep(0.15, 0.85, 1.0 - abs(uv.y - (0.58 + (n2 - 0.5) * 0.45 + m.y * 0.25)));
+        float glow = exp(-length(uv - u_mouse) * 3.6) * 0.22 * u_pointer_strength;
+        vec3 col = mix(u_bg, u_c3, clamp(band * n1 * 0.85 + glow * 0.5, 0.0, 1.0));
+        col = mix(col, u_c1, smoothstep(0.35, 0.9, band * n2 + glow * 0.4));
+        col = mix(col, u_c2, smoothstep(0.6, 1.0, band * n1 * n2 * 1.6 + glow * 0.35));
         gl_FragColor = vec4(col, 1.0);
       }`,
     balatro: `${FRAG_HEADER}
       void main() {
         vec2 p = (v_uv - 0.5) * vec2(u_res.x / max(u_res.y, 1.0), 1.0) * (2.4 * u_param.x);
-        vec2 m = (u_mouse - 0.5) * 0.6;
-        p += m * 0.35 / (length(p - m) + 0.6);
+        vec2 m = (u_mouse - 0.5) * (0.75 * u_pointer_strength);
+        p += m * (0.45 * u_pointer_strength) / (length(p - m) + 0.55);
         float len = length(p);
         float ang = atan(p.y, p.x) + u_time * u_param.y - 1.4 * len;
         vec2 q = vec2(cos(ang), sin(ang)) * len;
@@ -278,10 +291,11 @@
       void main() {
         vec2 uv = v_uv;
         float t = u_time * u_param.y;
-        float w = fbm(uv * (2.6 * u_param.x) + vec2(t, -t * 0.5));
+        vec2 m = (u_mouse - 0.5) * u_pointer_strength;
+        float w = fbm(uv * (2.6 * u_param.x) + vec2(t, -t * 0.5) + m * 0.25);
         float d = length(uv - u_mouse);
-        float veil = exp(-abs(uv.y - 0.5 - (w - 0.5) * 0.55) * 5.0);
-        veil += 0.25 * exp(-d * 3.5);
+        float veil = exp(-abs(uv.y - 0.5 - (w - 0.5) * 0.55 - m.y * 0.16) * 5.0);
+        veil += 0.32 * u_pointer_strength * exp(-d * 3.5);
         vec3 col = mix(u_bg, u_c1, clamp(veil * 0.85, 0.0, 1.0));
         col += u_c2 * pow(clamp(veil, 0.0, 1.0), 3.0) * 0.35;
         gl_FragColor = vec4(col, 1.0);
@@ -290,8 +304,9 @@
       void main() {
         vec2 uv = v_uv * (2.2 * u_param.x);
         float t = u_time * u_param.y;
-        float f = sin(uv.x * 3.0 + t + sin(uv.y * 2.5 - t * 0.7)) * 0.5 + 0.5;
-        float f2 = sin(uv.y * 4.0 - t * 0.8 + f * 2.4 + (u_mouse.x - 0.5) * 2.0) * 0.5 + 0.5;
+        vec2 m = (u_mouse - 0.5) * u_pointer_strength;
+        float f = sin(uv.x * 3.0 + t + m.y * 1.4 + sin(uv.y * 2.5 - t * 0.7)) * 0.5 + 0.5;
+        float f2 = sin(uv.y * 4.0 - t * 0.8 + f * 2.4 + m.x * 2.4) * 0.5 + 0.5;
         float sheen = pow(f * f2, 2.2);
         vec3 col = mix(u_bg, u_c3, f * 0.65);
         col = mix(col, u_c1, f2 * 0.6);
@@ -302,8 +317,9 @@
       void main() {
         vec2 p = (v_uv - 0.5) * (3.5 * u_param.x);
         float t = u_time * u_param.y;
+        vec2 pm = (u_mouse - 0.5) * (2.4 * u_pointer_strength);
         float v = sin(p.x + t) + sin(p.y - t * 0.8) + sin((p.x + p.y) * 0.9 + t * 0.6);
-        v += sin(length(p - (u_mouse - 0.5) * 2.0) * 2.5 - t * 1.1);
+        v += sin(length(p - pm) * 2.5 - t * 1.1) * (0.65 + 0.35 * u_pointer_strength);
         v = v * 0.25 + 0.5;
         vec3 col = mix(u_c3, u_c1, smoothstep(0.15, 0.65, v));
         col = mix(col, u_c2, smoothstep(0.6, 0.98, v));
@@ -312,7 +328,7 @@
       }`,
     iridescence: `${FRAG_HEADER}
       void main() {
-        vec2 uv = (v_uv - 0.5) * (2.6 * u_param.x) + (u_mouse - 0.5) * 0.5;
+        vec2 uv = (v_uv - 0.5) * (2.6 * u_param.x) + (u_mouse - 0.5) * (0.65 * u_pointer_strength);
         float t = u_time * u_param.y;
         float a = 0.0;
         float d = 0.0;
@@ -328,10 +344,11 @@
       void main() {
         vec2 p = (v_uv - 0.5) * (2.8 * u_param.x);
         float t = u_time * u_param.y;
+        vec2 m = (u_mouse - 0.5) * (2.6 * u_pointer_strength);
         for (int i = 1; i <= 4; i++) {
           float fi = float(i);
-          p.x += 0.28 / fi * sin(fi * p.y + t + u_mouse.x * 2.0);
-          p.y += 0.28 / fi * cos(fi * p.x - t + u_mouse.y * 2.0);
+          p.x += 0.28 / fi * sin(fi * p.y + t + m.x);
+          p.y += 0.28 / fi * cos(fi * p.x - t + m.y);
         }
         float chrome = 0.5 + 0.5 * sin(p.x * 2.5 + p.y * 2.5);
         float spec = pow(chrome, 4.0);
@@ -351,7 +368,7 @@
       void main() {
         vec2 uv = v_uv;
         float w = fbm(uv * (3.0 * u_param.x) + vec2(u_time * u_param.y, -u_time * (u_param.y * 0.6)));
-        w += 0.22 * exp(-length(uv - u_mouse) * 4.0);
+        w += 0.28 * u_pointer_strength * exp(-length(uv - u_mouse) * 4.0);
         float thr = bayer4(gl_FragCoord.xy * 0.5);
         float q = step(thr, clamp(w, 0.0, 1.0));
         vec3 col = mix(u_bg, mix(u_c3, u_c1, uv.x), q * 0.85);
@@ -361,8 +378,9 @@
       void main() {
         vec2 uv = v_uv;
         float t = u_time * u_param.y;
-        float bend = sin(uv.x * (4.5 * u_param.x) + t) * 0.22 + cos(uv.y * 3.2 - t * 0.7) * 0.18;
-        float d = uv.y + bend + (u_mouse.y - 0.5) * 0.2;
+        vec2 m = (u_mouse - 0.5) * u_pointer_strength;
+        float bend = sin(uv.x * (4.5 * u_param.x) + t + m.x * 1.1) * 0.22 + cos(uv.y * 3.2 - t * 0.7) * 0.18;
+        float d = uv.y + bend + m.y * 0.28;
         vec3 col = mix(u_c3, u_c1, smoothstep(0.1, 0.55, d));
         col = mix(col, u_c2, smoothstep(0.5, 0.92, d));
         col = mix(u_bg, col, 0.75);
@@ -372,7 +390,7 @@
       void main() {
         vec2 uv = v_uv;
         float t = u_time * u_param.y;
-        float n = fbm(uv * (2.2 * u_param.x) + vec2(t, t * 0.6) + (u_mouse - 0.5) * 0.4);
+        float n = fbm(uv * (2.2 * u_param.x) + vec2(t, t * 0.6) + (u_mouse - 0.5) * (0.55 * u_pointer_strength));
         vec3 col = mix(u_c3, u_c1, smoothstep(0.2, 0.65, n));
         col = mix(col, u_c2, smoothstep(0.55, 0.95, n));
         float grain = (hash21(gl_FragCoord.xy + fract(u_time)) - 0.5) * 0.08;
@@ -382,9 +400,9 @@
     galaxy: `${FRAG_HEADER}
       void main() {
         vec2 uv = (v_uv - 0.5) * vec2(u_res.x / max(u_res.y, 1.0), 1.0);
-        vec2 par = (u_mouse - 0.5) * 0.18;
+        vec2 par = (u_mouse - 0.5) * (0.24 * u_pointer_strength);
         vec3 col = u_bg;
-        float neb = fbm((uv + par * 0.4) * 2.2 + u_time * 0.03);
+        float neb = fbm((uv + par * 0.45) * 2.2 + u_time * 0.03);
         col += mix(u_c3, u_c1, neb) * neb * 0.28;
         for (int layer = 0; layer < 3; layer++) {
           float fl = float(layer + 1);
@@ -403,7 +421,8 @@
     beams: `${FRAG_HEADER}
       void main() {
         vec2 uv = v_uv;
-        vec2 src = vec2(0.15 + u_mouse.x * 0.3, 1.1);
+        vec2 m = (u_mouse - 0.5) * u_pointer_strength;
+        vec2 src = vec2(0.3 + m.x * 0.45, 1.1 + m.y * 0.15);
         vec2 d = uv - src;
         float ang = atan(d.y, d.x);
         float rays = 0.5 + 0.5 * sin(ang * (14.0 * u_param.x) + u_time * u_param.y + fbm(vec2(ang * 3.0, u_time * 0.2)) * 2.0);
@@ -418,9 +437,11 @@
         p *= 1.0 + 0.08 * dot(p, p);
         vec2 uv = p * 0.5 + 0.5;
         float t = u_time * u_param.y;
-        float pl = fbm(uv * (4.0 * u_param.x) + vec2(t * 0.4, -t * 0.3));
+        vec2 m = (u_mouse - 0.5) * (0.24 * u_pointer_strength);
+        float pl = fbm((uv + m) * (4.0 * u_param.x) + vec2(t * 0.4, -t * 0.3));
+        pl += 0.18 * u_pointer_strength * exp(-length(uv - u_mouse) * 4.2);
         float scan = 0.85 + 0.15 * sin(uv.y * u_res.y * 1.1);
-        vec3 col = mix(u_bg, mix(u_c3, u_c1, pl), 0.8) * scan;
+        vec3 col = mix(u_bg, mix(u_c3, u_c1, clamp(pl, 0.0, 1.0)), 0.8) * scan;
         float vig = smoothstep(1.35, 0.45, length(p));
         gl_FragColor = vec4(col * vig, 1.0);
       }`,
@@ -428,10 +449,10 @@
       void main() {
         vec2 uv = v_uv * (2.4 * u_param.x);
         float h = fbm(uv + vec2(u_time * (u_param.y * 0.35), -u_time * (u_param.y * 0.22)));
-        h += 0.25 * exp(-length(v_uv - u_mouse) * 4.0);
+        h += 0.32 * u_pointer_strength * exp(-length(v_uv - u_mouse) * 4.0);
         float lines = abs(fract(h * 14.0) - 0.5);
         float contour = smoothstep(0.08, 0.015, lines);
-        vec3 col = mix(u_bg, mix(u_c3, u_c1, h), contour * 0.85);
+        vec3 col = mix(u_bg, mix(u_c3, u_c1, clamp(h, 0.0, 1.0)), contour * 0.85);
         gl_FragColor = vec4(col, 1.0);
       }`,
     waves: `${FRAG_HEADER}
@@ -442,13 +463,464 @@
           float fi = float(i);
           float y = 0.16 + fi * 0.135;
           y += 0.055 * sin(uv.x * (5.0 * u_param.x) + u_time * (u_param.y + fi * 0.08) + fi * 1.1);
-          y += 0.03 * exp(-abs(uv.x - u_mouse.x) * 4.0) * (u_mouse.y - 0.5);
+          y += (0.045 * u_pointer_strength) * exp(-abs(uv.x - u_mouse.x) * 4.0) * (u_mouse.y - 0.5);
           float line = smoothstep(0.014, 0.002, abs(uv.y - y));
           col += mix(u_c3, u_c1, fi / 5.0) * line * 0.72;
         }
         gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
       }`,
   };
+
+  // Self-contained worker entry point serialized into an inline Blob URL so
+  // shader compilation, animation frames, and Canvas2D rendering run off the
+  // Electron renderer main thread.
+  function workerMain() {
+    let canvas = null;
+    let gl = null;
+    let ctx2d = null;
+    let backend = "none";
+    let fallback2D = false;
+    let glProgram = null;
+    let glActiveShaderId = null;
+    let glQuadBuf = null;
+    let glUniforms = null;
+    let vertSrc = "";
+    let shaders = {};
+    let shaderKey = "none";
+    let param = [1.0, 0.24, 1.0];
+    let palette = {
+      main: [0.66, 0.33, 0.97],
+      warm: [0.85, 0.38, 0.72],
+      cool: [0.42, 0.42, 0.92],
+      bg: [0.04, 0.04, 0.06],
+    };
+    let maxFps = 45;
+    let pointerStrength = 0.35;
+    let mouseX = 0.5;
+    let mouseY = 0.5;
+    let targetMouseX = 0.5;
+    let targetMouseY = 0.5;
+    let paused = false;
+    let rafId = 0;
+    let lastFrameMs = 0;
+    let simTimeSec = 0;
+    let snowFlakes = [];
+    let antiParticles = [];
+
+    const scheduleFrame =
+      typeof self.requestAnimationFrame === "function"
+        ? (fn) => self.requestAnimationFrame(fn)
+        : (fn) => self.setTimeout(() => fn(performance.now()), 16);
+
+    const cancelFrame =
+      typeof self.cancelAnimationFrame === "function"
+        ? (id) => self.cancelAnimationFrame(id)
+        : (id) => self.clearTimeout(id);
+
+    function stopLoop() {
+      if (rafId) {
+        cancelFrame(rafId);
+        rafId = 0;
+      }
+      lastFrameMs = 0;
+    }
+
+    function startLoop() {
+      if (paused || rafId || !canvas || backend === "none") return;
+      lastFrameMs = 0;
+      rafId = scheduleFrame(tick);
+    }
+
+    function compileShader(context, type, src) {
+      const sh = context.createShader(type);
+      context.shaderSource(sh, src);
+      context.compileShader(sh);
+      if (!context.getShaderParameter(sh, context.COMPILE_STATUS)) {
+        context.deleteShader(sh);
+        return null;
+      }
+      return sh;
+    }
+
+    function ensureWebGLProgram(key) {
+      if (!gl) return false;
+      if (glActiveShaderId === key && glProgram) return true;
+      if (glProgram) {
+        gl.deleteProgram(glProgram);
+        glProgram = null;
+        glUniforms = null;
+      }
+      const fragSrc = shaders[key];
+      if (!fragSrc) return false;
+      const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
+      const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+      if (!vs || !fs) {
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+        return false;
+      }
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        gl.deleteProgram(prog);
+        return false;
+      }
+      glProgram = prog;
+      glActiveShaderId = key;
+      glUniforms = {
+        aPos: gl.getAttribLocation(prog, "a_pos"),
+        uRes: gl.getUniformLocation(prog, "u_res"),
+        uTime: gl.getUniformLocation(prog, "u_time"),
+        uMouse: gl.getUniformLocation(prog, "u_mouse"),
+        uPointerStrength: gl.getUniformLocation(prog, "u_pointer_strength"),
+        uC1: gl.getUniformLocation(prog, "u_c1"),
+        uC2: gl.getUniformLocation(prog, "u_c2"),
+        uC3: gl.getUniformLocation(prog, "u_c3"),
+        uBg: gl.getUniformLocation(prog, "u_bg"),
+        uParam: gl.getUniformLocation(prog, "u_param"),
+      };
+      return true;
+    }
+
+    function initCanvas2D(key) {
+      if (key === "2d-snow") {
+        snowFlakes = Array.from({ length: 110 }, () => ({
+          x: Math.random(),
+          y: Math.random(),
+          z: 0.35 + Math.random() * 0.65,
+          vx: (Math.random() - 0.5) * 0.02,
+        }));
+      } else if (key === "2d-antigravity") {
+        antiParticles = Array.from({ length: 90 }, (_, i) => ({
+          ang: (i / 90) * Math.PI * 2,
+          rad: 0.14 + Math.random() * 0.34,
+          spd: 0.25 + Math.random() * 0.45,
+          size: 1.5 + Math.random() * 2.5,
+        }));
+      }
+    }
+
+    function toCss(c, a) {
+      return `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a})`;
+    }
+
+    function renderCanvas2D(dt) {
+      if (!ctx2d || !canvas) return;
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx2d.fillStyle = toCss(palette.bg, 1);
+      ctx2d.fillRect(0, 0, w, h);
+
+      if (shaderKey === "2d-snow") {
+        ctx2d.fillStyle = toCss(palette.main, 0.85);
+        for (let i = 0; i < snowFlakes.length; i++) {
+          const f = snowFlakes[i];
+          f.y += dt * (0.045 + f.z * 0.085);
+          f.x += dt * (f.vx + Math.sin(simTimeSec + f.z * 8) * 0.012);
+          if (pointerStrength > 0) {
+            const dx = f.x - mouseX;
+            const dy = f.y - mouseY;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < 0.012 && d2 > 0.00001) {
+              f.x += (dx / Math.sqrt(d2)) * dt * 0.22 * pointerStrength;
+            }
+          }
+          if (f.y > 1.02) {
+            f.y = -0.02;
+            f.x = Math.random();
+          }
+          if (f.x < 0) f.x += 1;
+          if (f.x > 1) f.x -= 1;
+          const sz = Math.max(2, Math.round(f.z * 4.5));
+          ctx2d.fillRect(Math.round(f.x * w), Math.round(f.y * h), sz, sz);
+        }
+      } else if (shaderKey === "2d-antigravity") {
+        const follow = Math.min(1, pointerStrength);
+        const cx = (0.5 + (mouseX - 0.5) * follow) * w;
+        const cy = (0.5 + (mouseY - 0.5) * follow) * h;
+        const minDim = Math.min(w, h);
+        for (let i = 0; i < antiParticles.length; i++) {
+          const p = antiParticles[i];
+          p.ang += dt * p.spd;
+          const r = p.rad * minDim * (0.85 + 0.15 * Math.sin(simTimeSec * 1.4 + p.ang * 3));
+          const px = cx + Math.cos(p.ang) * r;
+          const py = cy + Math.sin(p.ang) * r;
+          ctx2d.fillStyle = toCss(p.size > 2.8 ? palette.warm : palette.main, 0.85);
+          ctx2d.beginPath();
+          ctx2d.arc(px, py, p.size, 0, Math.PI * 2);
+          ctx2d.fill();
+        }
+      } else if (shaderKey === "2d-dots") {
+        const step = Math.max(18, Math.round(Math.min(w, h) / 26));
+        const mx = mouseX * w;
+        const my = mouseY * h;
+        for (let y = step / 2; y < h; y += step) {
+          for (let x = step / 2; x < w; x += step) {
+            let pull = 0;
+            let ox = x;
+            let oy = y;
+            if (pointerStrength > 0) {
+              const dx = x - mx;
+              const dy = y - my;
+              const dist = Math.sqrt(dx * dx + dy * dy);
+              pull = Math.exp(-dist / (step * 4.2)) * pointerStrength;
+              ox = x + (dx / (dist + 1)) * pull * step * 0.55;
+              oy = y + (dy / (dist + 1)) * pull * step * 0.55;
+            }
+            const r = 1.6 + pull * 3.0 + 0.5 * Math.sin(simTimeSec * 2.0 + (x + y) * 0.01);
+            ctx2d.fillStyle = toCss(pull > 0.25 ? palette.warm : palette.main, Math.min(1, 0.38 + pull * 0.55));
+            ctx2d.beginPath();
+            ctx2d.arc(ox, oy, Math.max(1, r), 0, Math.PI * 2);
+            ctx2d.fill();
+          }
+        }
+      }
+    }
+
+    function renderCanvas2DFallback() {
+      if (!ctx2d || !canvas) return;
+      const w = canvas.width;
+      const h = canvas.height;
+      const t = simTimeSec * (param[1] || 0.24) * 1.8;
+      const mx = (mouseX - 0.5) * pointerStrength;
+      const my = (mouseY - 0.5) * pointerStrength;
+
+      ctx2d.fillStyle = toCss(palette.bg, 1);
+      ctx2d.fillRect(0, 0, w, h);
+
+      const x1 = w * (0.3 + 0.22 * Math.sin(t * 0.9) + mx * 0.18);
+      const y1 = h * (0.32 + 0.2 * Math.cos(t * 0.7) + my * 0.18);
+      const g1 = ctx2d.createRadialGradient(x1, y1, 0, x1, y1, Math.max(w, h) * 0.65);
+      g1.addColorStop(0, toCss(palette.main, 0.72));
+      g1.addColorStop(0.55, toCss(palette.cool, 0.32));
+      g1.addColorStop(1, toCss(palette.bg, 0));
+      ctx2d.fillStyle = g1;
+      ctx2d.fillRect(0, 0, w, h);
+
+      const x2 = w * (0.72 + 0.2 * Math.cos(t * 0.8) - mx * 0.15);
+      const y2 = h * (0.68 + 0.22 * Math.sin(t * 0.6) - my * 0.15);
+      const g2 = ctx2d.createRadialGradient(x2, y2, 0, x2, y2, Math.max(w, h) * 0.6);
+      g2.addColorStop(0, toCss(palette.warm, 0.68));
+      g2.addColorStop(0.5, toCss(palette.main, 0.24));
+      g2.addColorStop(1, toCss(palette.bg, 0));
+      ctx2d.fillStyle = g2;
+      ctx2d.fillRect(0, 0, w, h);
+    }
+
+    function renderWebGL() {
+      if (!gl || !glProgram || !glUniforms || !canvas) return;
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.useProgram(glProgram);
+      gl.bindBuffer(gl.ARRAY_BUFFER, glQuadBuf);
+      if (glUniforms.aPos >= 0) {
+        gl.enableVertexAttribArray(glUniforms.aPos);
+        gl.vertexAttribPointer(glUniforms.aPos, 2, gl.FLOAT, false, 0, 0);
+      }
+      if (glUniforms.uRes) gl.uniform2f(glUniforms.uRes, canvas.width, canvas.height);
+      if (glUniforms.uTime) gl.uniform1f(glUniforms.uTime, simTimeSec);
+      if (glUniforms.uMouse) gl.uniform2f(glUniforms.uMouse, mouseX, 1.0 - mouseY);
+      if (glUniforms.uPointerStrength) gl.uniform1f(glUniforms.uPointerStrength, pointerStrength);
+      if (glUniforms.uC1) gl.uniform3f(glUniforms.uC1, palette.main[0], palette.main[1], palette.main[2]);
+      if (glUniforms.uC2) gl.uniform3f(glUniforms.uC2, palette.warm[0], palette.warm[1], palette.warm[2]);
+      if (glUniforms.uC3) gl.uniform3f(glUniforms.uC3, palette.cool[0], palette.cool[1], palette.cool[2]);
+      if (glUniforms.uBg) gl.uniform3f(glUniforms.uBg, palette.bg[0], palette.bg[1], palette.bg[2]);
+      if (glUniforms.uParam) gl.uniform3f(glUniforms.uParam, param[0], param[1], param[2]);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    function renderFrame(dt) {
+      if (ctx2d && fallback2D) renderCanvas2DFallback();
+      else if (ctx2d) renderCanvas2D(dt);
+      else if (gl) renderWebGL();
+    }
+
+    function tick(now) {
+      rafId = 0;
+      if (paused || !canvas || backend === "none") return;
+      const minInterval = maxFps > 0 ? 1000 / maxFps : 0;
+      if (lastFrameMs && now - lastFrameMs < minInterval - 1.5) {
+        rafId = scheduleFrame(tick);
+        return;
+      }
+      const dt = lastFrameMs ? Math.min(0.05, Math.max(0.001, (now - lastFrameMs) / 1000)) : 0.016;
+      lastFrameMs = now;
+      simTimeSec += dt;
+      if (pointerStrength > 0) {
+        const lerpRate = 4.5 + pointerStrength * 4.0;
+        const alpha = Math.min(1, dt * lerpRate);
+        mouseX += (targetMouseX - mouseX) * alpha;
+        mouseY += (targetMouseY - mouseY) * alpha;
+      } else {
+        mouseX = 0.5;
+        mouseY = 0.5;
+      }
+      renderFrame(dt);
+      rafId = scheduleFrame(tick);
+    }
+
+    function dispose() {
+      stopLoop();
+      if (gl) {
+        try {
+          if (glProgram) gl.deleteProgram(glProgram);
+          if (glQuadBuf) gl.deleteBuffer(glQuadBuf);
+        } catch {}
+      }
+      gl = null;
+      glProgram = null;
+      glActiveShaderId = null;
+      glQuadBuf = null;
+      glUniforms = null;
+      ctx2d = null;
+      fallback2D = false;
+      canvas = null;
+      backend = "none";
+    }
+
+    self.onmessage = (ev) => {
+      const msg = ev.data;
+      if (!msg || typeof msg !== "object") return;
+
+      if (msg.type === "init") {
+        dispose();
+        canvas = msg.canvas || null;
+        vertSrc = msg.vertSrc || "";
+        shaders = msg.shaders || {};
+        shaderKey = msg.shaderKey || "none";
+        param = Array.isArray(msg.param) ? msg.param : [1.0, 0.24, 1.0];
+        if (msg.palette) palette = msg.palette;
+        maxFps = Number(msg.maxFps) || 45;
+        pointerStrength = Number.isFinite(Number(msg.pointerStrength)) ? Number(msg.pointerStrength) : 0.35;
+        paused = Boolean(msg.paused);
+        if (pointerStrength <= 0) {
+          mouseX = 0.5;
+          mouseY = 0.5;
+          targetMouseX = 0.5;
+          targetMouseY = 0.5;
+        }
+        if (!canvas) {
+          self.postMessage({ type: "ready", backend: "none" });
+          return;
+        }
+        canvas.width = Math.max(64, Math.floor(msg.width || 64));
+        canvas.height = Math.max(64, Math.floor(msg.height || 64));
+
+        const needs2D = shaderKey.startsWith("2d-");
+        if (needs2D || msg.force2DFallback) {
+          ctx2d = canvas.getContext("2d", { alpha: false });
+          if (ctx2d) {
+            backend = "2d";
+            fallback2D = Boolean(msg.force2DFallback && !needs2D);
+            if (needs2D) initCanvas2D(shaderKey);
+          }
+        } else {
+          const glOpts = {
+            alpha: false,
+            antialias: false,
+            depth: false,
+            stencil: false,
+            preserveDrawingBuffer: true,
+            powerPreference: "low-power",
+          };
+          gl = canvas.getContext("webgl2", glOpts);
+          if (gl) {
+            backend = "webgl2";
+          } else {
+            gl = canvas.getContext("webgl", glOpts) || canvas.getContext("experimental-webgl", glOpts) || null;
+            if (gl) backend = "webgl";
+          }
+          if (gl) {
+            glQuadBuf = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, glQuadBuf);
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+            if (!ensureWebGLProgram(shaderKey)) {
+              dispose();
+              self.postMessage({ type: "need-2d-canvas" });
+              return;
+            }
+          } else {
+            ctx2d = canvas.getContext("2d", { alpha: false });
+            if (ctx2d) {
+              backend = "2d";
+              fallback2D = true;
+            }
+          }
+        }
+
+        renderFrame(0.016);
+        self.postMessage({ type: "ready", backend });
+        if (!paused) startLoop();
+        return;
+      }
+
+      if (msg.type === "update") {
+        const prevShader = shaderKey;
+        if (typeof msg.shaderKey === "string") shaderKey = msg.shaderKey;
+        if (Array.isArray(msg.param)) param = msg.param;
+        if (msg.palette) palette = msg.palette;
+        if (Number.isFinite(Number(msg.maxFps))) maxFps = Number(msg.maxFps);
+        if (Number.isFinite(Number(msg.pointerStrength))) {
+          pointerStrength = Number(msg.pointerStrength);
+          if (pointerStrength <= 0) {
+            mouseX = 0.5;
+            mouseY = 0.5;
+            targetMouseX = 0.5;
+            targetMouseY = 0.5;
+          }
+        }
+        if (gl && shaderKey !== glActiveShaderId) {
+          if (!ensureWebGLProgram(shaderKey)) {
+            dispose();
+            self.postMessage({ type: "need-2d-canvas" });
+            return;
+          }
+        } else if (ctx2d && !fallback2D && shaderKey !== prevShader) {
+          initCanvas2D(shaderKey);
+        }
+        renderFrame(0.016);
+        self.postMessage({ type: "status", backend });
+        return;
+      }
+
+      if (msg.type === "resize") {
+        if (!canvas) return;
+        const w = Math.max(64, Math.floor(msg.width || 64));
+        const h = Math.max(64, Math.floor(msg.height || 64));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        if (gl) gl.viewport(0, 0, w, h);
+        renderFrame(0.016);
+        return;
+      }
+
+      if (msg.type === "pointer") {
+        if (pointerStrength > 0) {
+          targetMouseX = msg.x;
+          targetMouseY = msg.y;
+        }
+        return;
+      }
+
+      if (msg.type === "pause") {
+        paused = Boolean(msg.paused);
+        if (paused) stopLoop();
+        else startLoop();
+        return;
+      }
+
+      if (msg.type === "dispose") {
+        dispose();
+      }
+    };
+  }
+
+  const WORKER_SRC = `(${workerMain.toString()})();`;
 
   let config = loadConfig();
   let windowVisible = !document.hidden;
@@ -463,6 +935,7 @@
   let glProgram = null;
   let glActiveShaderId = null;
   let glQuadBuf = null;
+  let glUniforms = null;
   let rafId = 0;
   let lastFrameMs = 0;
   let simTimeSec = 0;
@@ -470,10 +943,27 @@
   let mouseY = 0.5;
   let targetMouseX = 0.5;
   let targetMouseY = 0.5;
+  let pendingMouseX = 0.5;
+  let pendingMouseY = 0.5;
+  let hasPendingMouse = false;
+  let pointerRafId = 0;
+  let pointerListenerAttached = false;
   let resizeTimer = null;
   let snowFlakes = [];
   let antiParticles = [];
+  let worker = null;
+  let workerBlobUrl = null;
+  let workerReady = false;
+  let workerMode = null;
+  let offscreenActive = false;
+  let runtimeBackend = "none";
   const listeners = new Set();
+
+  function getPointerStrength() {
+    return Object.prototype.hasOwnProperty.call(POINTER_STRENGTHS, config.pointerMode)
+      ? POINTER_STRENGTHS[config.pointerMode]
+      : POINTER_STRENGTHS.subtle;
+  }
 
   function isPaused() {
     if (config.id === "none") return true;
@@ -493,6 +983,15 @@
     );
   }
 
+  function getRuntimeInfo() {
+    return {
+      offscreenWorker: Boolean(offscreenActive && worker),
+      pointerMode: config.pointerMode,
+      backend: runtimeBackend,
+      paused: isPaused(),
+    };
+  }
+
   function ensureHost() {
     if (hostEl && document.contains(hostEl)) return hostEl;
     const old = document.getElementById(HOST_ID);
@@ -510,8 +1009,91 @@
     return el;
   }
 
+  function computeCanvasSize() {
+    const tier = TIERS[config.tier] || TIERS.balanced;
+    const dpr = Math.min(window.devicePixelRatio || 1, tier.dpr);
+    const w = Math.max(64, Math.floor(window.innerWidth * tier.scale * dpr));
+    const h = Math.max(64, Math.floor(window.innerHeight * tier.scale * dpr));
+    return { w, h };
+  }
+
+  function cancelPointerRaf() {
+    if (pointerRafId) {
+      cancelAnimationFrame(pointerRafId);
+      pointerRafId = 0;
+    }
+    hasPendingMouse = false;
+  }
+
+  function flushPointer() {
+    pointerRafId = 0;
+    if (!hasPendingMouse) return;
+    hasPendingMouse = false;
+    if (config.id === "none" || config.pointerMode === "off" || isPaused()) return;
+    targetMouseX = pendingMouseX;
+    targetMouseY = pendingMouseY;
+    if (offscreenActive && worker) {
+      worker.postMessage({ type: "pointer", x: targetMouseX, y: targetMouseY });
+    }
+  }
+
+  function onPointerMove(ev) {
+    if (config.id === "none" || config.pointerMode === "off" || isPaused()) return;
+    const w = window.innerWidth || 1;
+    const h = window.innerHeight || 1;
+    pendingMouseX = clamp(ev.clientX / w, 0, 1);
+    pendingMouseY = clamp(ev.clientY / h, 0, 1);
+    hasPendingMouse = true;
+    if (!pointerRafId) {
+      pointerRafId = requestAnimationFrame(flushPointer);
+    }
+  }
+
+  function syncPointerListener() {
+    const opt = getOption(config.id);
+    const shouldAttach = config.id !== "none" && opt.shader !== "wallpaper" && config.pointerMode !== "off";
+    if (shouldAttach && !pointerListenerAttached) {
+      window.addEventListener("pointermove", onPointerMove, { passive: true });
+      pointerListenerAttached = true;
+    } else if (!shouldAttach && pointerListenerAttached) {
+      window.removeEventListener("pointermove", onPointerMove);
+      pointerListenerAttached = false;
+      cancelPointerRaf();
+    }
+    if (config.pointerMode === "off") {
+      cancelPointerRaf();
+      mouseX = 0.5;
+      mouseY = 0.5;
+      targetMouseX = 0.5;
+      targetMouseY = 0.5;
+    }
+  }
+
+  function terminateWorker() {
+    if (worker) {
+      try {
+        worker.postMessage({ type: "dispose" });
+      } catch {}
+      try {
+        worker.terminate();
+      } catch {}
+      worker = null;
+    }
+    if (workerBlobUrl) {
+      try {
+        URL.revokeObjectURL(workerBlobUrl);
+      } catch {}
+      workerBlobUrl = null;
+    }
+    workerReady = false;
+    workerMode = null;
+    offscreenActive = false;
+  }
+
   function destroyRenderers() {
     stopLoop();
+    cancelPointerRaf();
+    terminateWorker();
     if (gl) {
       try {
         if (glProgram) gl.deleteProgram(glProgram);
@@ -522,8 +1104,10 @@
     glProgram = null;
     glActiveShaderId = null;
     glQuadBuf = null;
+    glUniforms = null;
     ctx2d = null;
     fallback2D = false;
+    runtimeBackend = "none";
     if (canvasEl) {
       canvasEl.remove();
       canvasEl = null;
@@ -563,11 +1147,13 @@
         preserveDrawingBuffer: true,
         powerPreference: "low-power",
       };
-      gl =
-        canvasEl.getContext("webgl", glOpts) ||
-        canvasEl.getContext("experimental-webgl", glOpts) ||
-        canvasEl.getContext("webgl2", glOpts) ||
-        null;
+      gl = canvasEl.getContext("webgl2", glOpts);
+      if (gl) {
+        runtimeBackend = "webgl2";
+      } else {
+        gl = canvasEl.getContext("webgl", glOpts) || canvasEl.getContext("experimental-webgl", glOpts) || null;
+        if (gl) runtimeBackend = "webgl";
+      }
       if (!gl) return false;
       glQuadBuf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, glQuadBuf);
@@ -577,6 +1163,7 @@
     if (glProgram) {
       gl.deleteProgram(glProgram);
       glProgram = null;
+      glUniforms = null;
     }
     const fragSrc = SHADERS[shaderKey];
     if (!fragSrc) return false;
@@ -599,15 +1186,28 @@
     }
     glProgram = prog;
     glActiveShaderId = shaderKey;
+    glUniforms = {
+      aPos: gl.getAttribLocation(prog, "a_pos"),
+      uRes: gl.getUniformLocation(prog, "u_res"),
+      uTime: gl.getUniformLocation(prog, "u_time"),
+      uMouse: gl.getUniformLocation(prog, "u_mouse"),
+      uPointerStrength: gl.getUniformLocation(prog, "u_pointer_strength"),
+      uC1: gl.getUniformLocation(prog, "u_c1"),
+      uC2: gl.getUniformLocation(prog, "u_c2"),
+      uC3: gl.getUniformLocation(prog, "u_c3"),
+      uBg: gl.getUniformLocation(prog, "u_bg"),
+      uParam: gl.getUniformLocation(prog, "u_param"),
+    };
     return true;
   }
 
   function resizeCanvas() {
     if (!canvasEl) return;
-    const tier = TIERS[config.tier] || TIERS.balanced;
-    const dpr = Math.min(window.devicePixelRatio || 1, tier.dpr);
-    const w = Math.max(64, Math.floor(window.innerWidth * tier.scale * dpr));
-    const h = Math.max(64, Math.floor(window.innerHeight * tier.scale * dpr));
+    const { w, h } = computeCanvasSize();
+    if (offscreenActive && worker) {
+      worker.postMessage({ type: "resize", width: w, height: h });
+      return;
+    }
     if (canvasEl.width !== w || canvasEl.height !== h) {
       canvasEl.width = w;
       canvasEl.height = h;
@@ -638,6 +1238,7 @@
     const w = canvasEl.width;
     const h = canvasEl.height;
     const pal = computePalette(config.accent, isLightTheme());
+    const strength = getPointerStrength();
     const toCss = (c, a = 1) => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a})`;
     ctx2d.fillStyle = toCss(pal.bg, 1);
     ctx2d.fillRect(0, 0, w, h);
@@ -647,10 +1248,12 @@
       for (const f of snowFlakes) {
         f.y += dt * (0.045 + f.z * 0.085);
         f.x += dt * (f.vx + Math.sin(simTimeSec + f.z * 8) * 0.012);
-        const dx = f.x - mouseX;
-        const dy = f.y - mouseY;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < 0.012 && d2 > 0.00001) f.x += (dx / Math.sqrt(d2)) * dt * 0.22;
+        if (strength > 0) {
+          const dx = f.x - mouseX;
+          const dy = f.y - mouseY;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < 0.012 && d2 > 0.00001) f.x += (dx / Math.sqrt(d2)) * dt * 0.22 * strength;
+        }
         if (f.y > 1.02) { f.y = -0.02; f.x = Math.random(); }
         if (f.x < 0) f.x += 1;
         if (f.x > 1) f.x -= 1;
@@ -658,8 +1261,9 @@
         ctx2d.fillRect(Math.round(f.x * w), Math.round(f.y * h), sz, sz);
       }
     } else if (shaderKey === "2d-antigravity") {
-      const cx = mouseX * w;
-      const cy = mouseY * h;
+      const follow = Math.min(1, strength);
+      const cx = (0.5 + (mouseX - 0.5) * follow) * w;
+      const cy = (0.5 + (mouseY - 0.5) * follow) * h;
       const minDim = Math.min(w, h);
       for (const p of antiParticles) {
         p.ang += dt * p.spd;
@@ -677,14 +1281,19 @@
       const my = mouseY * h;
       for (let y = step / 2; y < h; y += step) {
         for (let x = step / 2; x < w; x += step) {
-          const dx = x - mx;
-          const dy = y - my;
-          const dist = Math.sqrt(dx * dx + dy * dy);
-          const pull = Math.exp(-dist / (step * 4.2));
-          const ox = x + (dx / (dist + 1)) * pull * step * 0.55;
-          const oy = y + (dy / (dist + 1)) * pull * step * 0.55;
+          let pull = 0;
+          let ox = x;
+          let oy = y;
+          if (strength > 0) {
+            const dx = x - mx;
+            const dy = y - my;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            pull = Math.exp(-dist / (step * 4.2)) * strength;
+            ox = x + (dx / (dist + 1)) * pull * step * 0.55;
+            oy = y + (dy / (dist + 1)) * pull * step * 0.55;
+          }
           const r = 1.6 + pull * 3.0 + 0.5 * Math.sin(simTimeSec * 2.0 + (x + y) * 0.01);
-          ctx2d.fillStyle = toCss(pull > 0.25 ? pal.warm : pal.main, 0.38 + pull * 0.55);
+          ctx2d.fillStyle = toCss(pull > 0.25 ? pal.warm : pal.main, Math.min(1, 0.38 + pull * 0.55));
           ctx2d.beginPath();
           ctx2d.arc(ox, oy, Math.max(1, r), 0, Math.PI * 2);
           ctx2d.fill();
@@ -698,15 +1307,18 @@
     const w = canvasEl.width;
     const h = canvasEl.height;
     const pal = computePalette(config.accent, isLightTheme());
+    const strength = getPointerStrength();
     const toCss = (c, a = 1) => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a})`;
     const param = Array.isArray(opt?.p) ? opt.p : [1.0, 0.24, 1.0];
     const t = simTimeSec * (param[1] || 0.24) * 1.8;
+    const mx = (mouseX - 0.5) * strength;
+    const my = (mouseY - 0.5) * strength;
 
     ctx2d.fillStyle = toCss(pal.bg, 1);
     ctx2d.fillRect(0, 0, w, h);
 
-    const x1 = w * (0.3 + 0.22 * Math.sin(t * 0.9) + (mouseX - 0.5) * 0.18);
-    const y1 = h * (0.32 + 0.2 * Math.cos(t * 0.7) + (mouseY - 0.5) * 0.18);
+    const x1 = w * (0.3 + 0.22 * Math.sin(t * 0.9) + mx * 0.18);
+    const y1 = h * (0.32 + 0.2 * Math.cos(t * 0.7) + my * 0.18);
     const g1 = ctx2d.createRadialGradient(x1, y1, 0, x1, y1, Math.max(w, h) * 0.65);
     g1.addColorStop(0, toCss(pal.main, 0.72));
     g1.addColorStop(0.55, toCss(pal.cool, 0.32));
@@ -714,8 +1326,8 @@
     ctx2d.fillStyle = g1;
     ctx2d.fillRect(0, 0, w, h);
 
-    const x2 = w * (0.72 + 0.2 * Math.cos(t * 0.8) - (mouseX - 0.5) * 0.15);
-    const y2 = h * (0.68 + 0.22 * Math.sin(t * 0.6) - (mouseY - 0.5) * 0.15);
+    const x2 = w * (0.72 + 0.2 * Math.cos(t * 0.8) - mx * 0.15);
+    const y2 = h * (0.68 + 0.22 * Math.sin(t * 0.6) - my * 0.15);
     const g2 = ctx2d.createRadialGradient(x2, y2, 0, x2, y2, Math.max(w, h) * 0.6);
     g2.addColorStop(0, toCss(pal.warm, 0.68));
     g2.addColorStop(0.5, toCss(pal.main, 0.24));
@@ -725,33 +1337,26 @@
   }
 
   function renderWebGL(opt) {
-    if (!gl || !glProgram || !canvasEl) return;
+    if (!gl || !glProgram || !glUniforms || !canvasEl) return;
     gl.viewport(0, 0, canvasEl.width, canvasEl.height);
     const pal = computePalette(config.accent, isLightTheme());
     const param = Array.isArray(opt.p) ? opt.p : [1.0, 0.24, 1.0];
     gl.useProgram(glProgram);
     gl.bindBuffer(gl.ARRAY_BUFFER, glQuadBuf);
-    const locPos = gl.getAttribLocation(glProgram, "a_pos");
-    gl.enableVertexAttribArray(locPos);
-    gl.vertexAttribPointer(locPos, 2, gl.FLOAT, false, 0, 0);
+    if (glUniforms.aPos >= 0) {
+      gl.enableVertexAttribArray(glUniforms.aPos);
+      gl.vertexAttribPointer(glUniforms.aPos, 2, gl.FLOAT, false, 0, 0);
+    }
 
-    const uRes = gl.getUniformLocation(glProgram, "u_res");
-    const uTime = gl.getUniformLocation(glProgram, "u_time");
-    const uMouse = gl.getUniformLocation(glProgram, "u_mouse");
-    const uC1 = gl.getUniformLocation(glProgram, "u_c1");
-    const uC2 = gl.getUniformLocation(glProgram, "u_c2");
-    const uC3 = gl.getUniformLocation(glProgram, "u_c3");
-    const uBg = gl.getUniformLocation(glProgram, "u_bg");
-    const uParam = gl.getUniformLocation(glProgram, "u_param");
-
-    if (uRes) gl.uniform2f(uRes, canvasEl.width, canvasEl.height);
-    if (uTime) gl.uniform1f(uTime, simTimeSec);
-    if (uMouse) gl.uniform2f(uMouse, mouseX, 1.0 - mouseY);
-    if (uC1) gl.uniform3f(uC1, pal.main[0], pal.main[1], pal.main[2]);
-    if (uC2) gl.uniform3f(uC2, pal.warm[0], pal.warm[1], pal.warm[2]);
-    if (uC3) gl.uniform3f(uC3, pal.cool[0], pal.cool[1], pal.cool[2]);
-    if (uBg) gl.uniform3f(uBg, pal.bg[0], pal.bg[1], pal.bg[2]);
-    if (uParam) gl.uniform3f(uParam, param[0], param[1], param[2]);
+    if (glUniforms.uRes) gl.uniform2f(glUniforms.uRes, canvasEl.width, canvasEl.height);
+    if (glUniforms.uTime) gl.uniform1f(glUniforms.uTime, simTimeSec);
+    if (glUniforms.uMouse) gl.uniform2f(glUniforms.uMouse, mouseX, 1.0 - mouseY);
+    if (glUniforms.uPointerStrength) gl.uniform1f(glUniforms.uPointerStrength, getPointerStrength());
+    if (glUniforms.uC1) gl.uniform3f(glUniforms.uC1, pal.main[0], pal.main[1], pal.main[2]);
+    if (glUniforms.uC2) gl.uniform3f(glUniforms.uC2, pal.warm[0], pal.warm[1], pal.warm[2]);
+    if (glUniforms.uC3) gl.uniform3f(glUniforms.uC3, pal.cool[0], pal.cool[1], pal.cool[2]);
+    if (glUniforms.uBg) gl.uniform3f(glUniforms.uBg, pal.bg[0], pal.bg[1], pal.bg[2]);
+    if (glUniforms.uParam) gl.uniform3f(glUniforms.uParam, param[0], param[1], param[2]);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
@@ -776,7 +1381,7 @@
 
   function tick(now) {
     rafId = 0;
-    if (isPaused()) return;
+    if (isPaused() || offscreenActive) return;
     const tier = TIERS[config.tier] || TIERS.balanced;
     const minInterval = tier.maxFps > 0 ? 1000 / tier.maxFps : 0;
     if (lastFrameMs && now - lastFrameMs < minInterval - 1.5) {
@@ -786,8 +1391,16 @@
     const dt = lastFrameMs ? Math.min(0.05, Math.max(0.001, (now - lastFrameMs) / 1000)) : 0.016;
     lastFrameMs = now;
     simTimeSec += dt;
-    mouseX += (targetMouseX - mouseX) * Math.min(1, dt * 6);
-    mouseY += (targetMouseY - mouseY) * Math.min(1, dt * 6);
+    const strength = getPointerStrength();
+    if (strength > 0) {
+      const lerpRate = 4.5 + strength * 4.0;
+      const alpha = Math.min(1, dt * lerpRate);
+      mouseX += (targetMouseX - mouseX) * alpha;
+      mouseY += (targetMouseY - mouseY) * alpha;
+    } else {
+      mouseX = 0.5;
+      mouseY = 0.5;
+    }
 
     const opt = getOption(config.id);
     if (ctx2d && fallback2D) renderCanvas2DFallback(opt);
@@ -799,7 +1412,12 @@
 
   function syncLoopState() {
     syncMediaPlayback();
-    if (isPaused()) {
+    const paused = isPaused();
+    if (offscreenActive && worker) {
+      worker.postMessage({ type: "pause", paused });
+      return;
+    }
+    if (paused) {
       stopLoop();
       return;
     }
@@ -809,8 +1427,196 @@
     }
   }
 
+  function applyMainThreadRenderer(opt) {
+    const host = ensureHost();
+    const needs2D = opt.shader.startsWith("2d-");
+    const modeChanged = (needs2D && (!ctx2d || fallback2D)) || (!needs2D && !gl && !fallback2D);
+    if (!canvasEl || modeChanged || offscreenActive) {
+      destroyRenderers();
+      canvasEl = document.createElement("canvas");
+      canvasEl.className = "agy-fx-bg-canvas";
+      host.prepend(canvasEl);
+    }
+
+    resizeCanvas();
+    if (needs2D) {
+      fallback2D = false;
+      ctx2d = canvasEl.getContext("2d", { alpha: false });
+      if (!ctx2d) {
+        destroyRenderers();
+        return;
+      }
+      runtimeBackend = "2d";
+      initCanvas2D(opt.shader);
+      renderCanvas2D(0.016, opt.shader);
+    } else if (ensureWebGLProgram(opt.shader)) {
+      fallback2D = false;
+      renderWebGL(opt);
+    } else {
+      // Fall back to animated Canvas2D shader if WebGL is unavailable or software-disabled.
+      destroyRenderers();
+      canvasEl = document.createElement("canvas");
+      canvasEl.className = "agy-fx-bg-canvas";
+      host.prepend(canvasEl);
+      resizeCanvas();
+      ctx2d = canvasEl.getContext("2d", { alpha: false });
+      if (!ctx2d) {
+        destroyRenderers();
+        return;
+      }
+      fallback2D = true;
+      runtimeBackend = "2d";
+      renderCanvas2DFallback(opt);
+    }
+  }
+
+  function startWorkerRenderer(opt, force2DFallback = false) {
+    if (
+      typeof Worker !== "function" ||
+      typeof Blob !== "function" ||
+      typeof URL === "undefined" ||
+      typeof URL.createObjectURL !== "function"
+    ) {
+      return false;
+    }
+
+    const host = ensureHost();
+    destroyRenderers();
+    const canvas = document.createElement("canvas");
+    canvas.className = "agy-fx-bg-canvas";
+    if (typeof canvas.transferControlToOffscreen !== "function") {
+      return false;
+    }
+
+    const { w, h } = computeCanvasSize();
+    canvas.width = w;
+    canvas.height = h;
+    host.prepend(canvas);
+    canvasEl = canvas;
+
+    let blobUrl = null;
+    let wkr = null;
+    try {
+      blobUrl = URL.createObjectURL(new Blob([WORKER_SRC], { type: "application/javascript" }));
+      wkr = new Worker(blobUrl);
+    } catch {
+      if (blobUrl) {
+        try { URL.revokeObjectURL(blobUrl); } catch {}
+      }
+      canvas.remove();
+      canvasEl = null;
+      return false;
+    }
+
+    let offscreen = null;
+    try {
+      offscreen = canvas.transferControlToOffscreen();
+    } catch {
+      try { wkr.terminate(); } catch {}
+      try { URL.revokeObjectURL(blobUrl); } catch {}
+      canvas.remove();
+      canvasEl = null;
+      return false;
+    }
+
+    const needs2D = opt.shader.startsWith("2d-");
+    const tier = TIERS[config.tier] || TIERS.balanced;
+    const param = Array.isArray(opt.p) ? opt.p : [1.0, 0.24, 1.0];
+    const pal = computePalette(config.accent, isLightTheme());
+
+    worker = wkr;
+    workerBlobUrl = blobUrl;
+    workerReady = false;
+    workerMode = force2DFallback ? "2d-fallback" : needs2D ? "2d" : "webgl";
+    offscreenActive = true;
+    runtimeBackend = force2DFallback || needs2D ? "2d" : "webgl2";
+
+    wkr.onmessage = (ev) => {
+      if (worker !== wkr) return;
+      const msg = ev.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "ready" || msg.type === "status") {
+        workerReady = true;
+        if (typeof msg.backend === "string") runtimeBackend = msg.backend;
+        return;
+      }
+      if (msg.type === "need-2d-canvas") {
+        if (!force2DFallback) {
+          const currentOpt = getOption(config.id);
+          if (!startWorkerRenderer(currentOpt, true)) {
+            applyMainThreadRenderer(currentOpt);
+          }
+          syncLoopState();
+        } else {
+          const currentOpt = getOption(config.id);
+          applyMainThreadRenderer(currentOpt);
+          syncLoopState();
+        }
+      }
+    };
+
+    wkr.onerror = () => {
+      if (worker !== wkr) return;
+      const wasReady = workerReady;
+      terminateWorker();
+      if (!wasReady && config.id !== "none") {
+        const currentOpt = getOption(config.id);
+        if (currentOpt.shader !== "wallpaper") {
+          applyMainThreadRenderer(currentOpt);
+          syncLoopState();
+        }
+      }
+    };
+
+    try {
+      wkr.postMessage(
+        {
+          type: "init",
+          canvas: offscreen,
+          width: w,
+          height: h,
+          vertSrc: VERT_SRC,
+          shaders: SHADERS,
+          shaderKey: opt.shader,
+          param,
+          palette: pal,
+          maxFps: tier.maxFps,
+          pointerStrength: getPointerStrength(),
+          paused: isPaused(),
+          force2DFallback,
+        },
+        [offscreen]
+      );
+    } catch {
+      terminateWorker();
+      canvas.remove();
+      canvasEl = null;
+      return false;
+    }
+
+    return true;
+  }
+
+  function postWorkerUpdate(opt) {
+    if (!offscreenActive || !worker) return;
+    const tier = TIERS[config.tier] || TIERS.balanced;
+    const param = Array.isArray(opt.p) ? opt.p : [1.0, 0.24, 1.0];
+    const pal = computePalette(config.accent, isLightTheme());
+    resizeCanvas();
+    worker.postMessage({
+      type: "update",
+      shaderKey: opt.shader,
+      param,
+      palette: pal,
+      maxFps: tier.maxFps,
+      pointerStrength: getPointerStrength(),
+    });
+  }
+
   function applyBackground() {
     const root = document.documentElement;
+    syncPointerListener();
+
     if (config.id === "none") {
       destroyRenderers();
       if (hostEl) {
@@ -863,48 +1669,21 @@
     }
 
     const needs2D = opt.shader.startsWith("2d-");
-    const modeChanged = (needs2D && (!ctx2d || fallback2D)) || (!needs2D && !gl && !fallback2D);
-    if (!canvasEl || modeChanged) {
-      destroyRenderers();
-      canvasEl = document.createElement("canvas");
-      canvasEl.className = "agy-fx-bg-canvas";
-      host.prepend(canvasEl);
+    const workerCompatible =
+      offscreenActive &&
+      worker &&
+      ((needs2D && workerMode === "2d") || (!needs2D && (workerMode === "webgl" || workerMode === "2d-fallback")));
+
+    if (workerCompatible) {
+      postWorkerUpdate(opt);
+      syncLoopState();
+      return;
     }
 
-    resizeCanvas();
-    if (needs2D) {
-      fallback2D = false;
-      ctx2d = canvasEl.getContext("2d", { alpha: false });
-      initCanvas2D(opt.shader);
-      renderCanvas2D(0.016, opt.shader);
-    } else if (ensureWebGLProgram(opt.shader)) {
-      fallback2D = false;
-      renderWebGL(opt);
-    } else {
-      // Fall back to animated Canvas2D shader if WebGL is unavailable or software-disabled.
-      destroyRenderers();
-      canvasEl = document.createElement("canvas");
-      canvasEl.className = "agy-fx-bg-canvas";
-      host.prepend(canvasEl);
-      resizeCanvas();
-      ctx2d = canvasEl.getContext("2d", { alpha: false });
-      if (!ctx2d) {
-        destroyRenderers();
-        return;
-      }
-      fallback2D = true;
-      renderCanvas2DFallback(opt);
+    if (!startWorkerRenderer(opt, false)) {
+      applyMainThreadRenderer(opt);
     }
-
     syncLoopState();
-  }
-
-  function onPointerMove(ev) {
-    if (config.id === "none" || isPaused()) return;
-    const w = window.innerWidth || 1;
-    const h = window.innerHeight || 1;
-    targetMouseX = clamp(ev.clientX / w, 0, 1);
-    targetMouseY = clamp(ev.clientY / h, 0, 1);
   }
 
   function onResize() {
@@ -918,6 +1697,15 @@
 
   function onVisibilityChange() {
     windowVisible = !document.hidden;
+    syncLoopState();
+  }
+
+  function onCustomVisibility(ev) {
+    const detail = ev && ev.detail && typeof ev.detail === "object" ? ev.detail : null;
+    if (!detail) return;
+    if (typeof detail.minimized === "boolean") windowVisible = !detail.minimized;
+    if (typeof detail.visible === "boolean") windowVisible = detail.visible;
+    if (typeof detail.focused === "boolean") windowFocused = detail.focused;
     syncLoopState();
   }
 
@@ -941,12 +1729,26 @@
     } catch {}
   }
 
-  window.addEventListener("pointermove", onPointerMove, { passive: true });
   window.addEventListener("resize", onResize, { passive: true });
   document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("agy-bg:visibility", onCustomVisibility);
   window.addEventListener("focus", onFocus);
   window.addEventListener("blur", onBlur);
   window.addEventListener("storage", onStorageSync);
+
+  let themeObserver = null;
+  if (typeof MutationObserver === "function" && document.documentElement) {
+    themeObserver = new MutationObserver(() => {
+      if (offscreenActive && worker && config.id !== "none") {
+        const opt = getOption(config.id);
+        if (opt.shader !== "wallpaper") postWorkerUpdate(opt);
+      }
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme"],
+    });
+  }
 
   let unsubWinVis = null;
   if (typeof window.agyRemoteSyncBridge?.onWindowVisibility === "function") {
@@ -961,8 +1763,10 @@
   window.__agyBackgrounds = {
     OPTIONS,
     TIERS,
+    POINTER_MODES,
     getConfig: () => ({ ...config }),
     isPaused,
+    getRuntimeInfo,
     setConfig: (partial) => {
       config = sanitizeConfig({ ...config, ...(partial || {}) });
       saveConfig(config);
@@ -984,15 +1788,28 @@
 
   window.__agyBgCleanup = () => {
     stopLoop();
-    if (resizeTimer) clearTimeout(resizeTimer);
-    window.removeEventListener("pointermove", onPointerMove);
+    cancelPointerRaf();
+    if (resizeTimer) {
+      clearTimeout(resizeTimer);
+      resizeTimer = null;
+    }
+    if (pointerListenerAttached) {
+      window.removeEventListener("pointermove", onPointerMove);
+      pointerListenerAttached = false;
+    }
     window.removeEventListener("resize", onResize);
     document.removeEventListener("visibilitychange", onVisibilityChange);
+    window.removeEventListener("agy-bg:visibility", onCustomVisibility);
     window.removeEventListener("focus", onFocus);
     window.removeEventListener("blur", onBlur);
     window.removeEventListener("storage", onStorageSync);
+    if (themeObserver) {
+      try { themeObserver.disconnect(); } catch {}
+      themeObserver = null;
+    }
     if (unsubWinVis) {
       try { unsubWinVis(); } catch {}
+      unsubWinVis = null;
     }
     destroyRenderers();
     if (hostEl) {
