@@ -5,7 +5,7 @@
   const DEFAULT_DISPLAY_NAME = "Darcy Reed";
 
   const CHEVRON_SVG =
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
     '<path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"/>' +
     "</svg>";
 
@@ -311,8 +311,12 @@
           nameEntry.parent.dataset.agyOrigName = nameEntry.txtNode.nodeValue;
           nameEntry.parent.dataset.agyMaskedName = "1";
         }
+        nameEntry.parent.setAttribute("data-agy-name-el", "1");
         if (nameEntry.txtNode.nodeValue !== displayName) {
           nameEntry.txtNode.nodeValue = displayName;
+        }
+        if (nameEntry.parent.parentElement && nameEntry.parent.parentElement !== anchor) {
+          nameEntry.parent.parentElement.setAttribute("data-agy-text-col", "1");
         }
         if (emailEntry) {
           if (!emailEntry.parent.dataset.agyOrigText) {
@@ -329,15 +333,22 @@
           emailEntry.parent.dataset.agyOrigText = emailEntry.txtNode.nodeValue;
           emailEntry.parent.dataset.agyMaskedEmail = "1";
         }
+        emailEntry.parent.setAttribute("data-agy-name-el", "1");
         emailEntry.parent.style.display = "";
         if (emailEntry.txtNode.nodeValue !== displayName) {
           emailEntry.txtNode.nodeValue = displayName;
+        }
+        if (emailEntry.parent.parentElement && emailEntry.parent.parentElement !== anchor) {
+          emailEntry.parent.parentElement.setAttribute("data-agy-text-col", "1");
         }
       }
     } else {
       anchor.removeAttribute("data-agy-single-line");
       for (const el of anchor.querySelectorAll("[data-agy-text-col='1']")) {
         el.removeAttribute("data-agy-text-col");
+      }
+      for (const el of anchor.querySelectorAll("[data-agy-name-el='1']")) {
+        el.removeAttribute("data-agy-name-el");
       }
       if (nameEntry && nameEntry.parent.dataset.agyOrigName) {
         nameEntry.txtNode.nodeValue = nameEntry.parent.dataset.agyOrigName;
@@ -479,6 +490,9 @@
     for (const el of anchor.querySelectorAll("[data-agy-text-col='1']")) {
       el.removeAttribute("data-agy-text-col");
     }
+    for (const el of anchor.querySelectorAll("[data-agy-name-el='1']")) {
+      el.removeAttribute("data-agy-name-el");
+    }
     for (const el of anchor.querySelectorAll("[data-agy-masked-email='1']")) {
       el.style.display = "";
     }
@@ -602,6 +616,14 @@
     return parts.join(" · ");
   }
 
+  function getProfileTypeLabel(profile) {
+    const m = String(profile?.authMethod || "").toLowerCase();
+    if (m.startsWith("aistudio") || m === "gemini-web") return "AI Studio";
+    if (m.startsWith("chatgpt") || m === "openai" || m === "openai-web") return "ChatGPT";
+    if (m.startsWith("claude")) return "Claude Desktop";
+    return "Antigravity";
+  }
+
   function renderPoolList(container, opts = {}) {
     const { onMutate = null, onError = null } = opts;
     const profiles = latestStatus?.profiles || [];
@@ -620,22 +642,22 @@
 
       const meta = document.createElement("div");
       meta.className = "agy-m3-account-meta";
+      const topLine = document.createElement("div");
+      topLine.className = "agy-m3-account-top";
       const emailEl = document.createElement("span");
       emailEl.className = "agy-m3-email";
       emailEl.textContent = label;
-      meta.appendChild(emailEl);
+      const typeTag = document.createElement("span");
+      typeTag.className = "agy-m3-type-tag";
+      typeTag.textContent = getProfileTypeLabel(profile);
+      topLine.appendChild(emailEl);
+      topLine.appendChild(typeTag);
+      meta.appendChild(topLine);
       const quotaLine = getProfileQuotaLine(profile.name);
-      const typeTag =
-        profile.authMethod === "aistudio"
-          ? "AI Studio"
-          : profile.authMethod === "claude"
-            ? "Claude Desktop"
-            : "";
-      const subText = [typeTag, quotaLine].filter(Boolean).join(" · ");
-      if (subText) {
+      if (quotaLine) {
         const subEl = document.createElement("span");
         subEl.className = "agy-m3-sub";
-        subEl.textContent = subText;
+        subEl.textContent = quotaLine;
         meta.appendChild(subEl);
       }
       row.appendChild(meta);
@@ -737,6 +759,7 @@
 
     let selectedType = initialType;
     let modalError = null;
+    let modalInfo = null;
     let busy = false;
 
     const bd = document.createElement("div");
@@ -788,12 +811,17 @@
         {
           id: "aistudio",
           title: "Google AI Studio",
-          desc: "Direct Gemini API key",
+          desc: "Web session via Integrated Browser",
+        },
+        {
+          id: "chatgpt",
+          title: "ChatGPT",
+          desc: "chatgpt.com web session",
         },
         {
           id: "claude",
           title: "Claude Desktop",
-          desc: "Local Claude OAuth session",
+          desc: "Local Claude account and usage",
         },
       ];
       for (const t of types) {
@@ -813,6 +841,7 @@
           if (busy || selectedType === t.id) return;
           selectedType = t.id;
           modalError = null;
+          modalInfo = null;
           renderBody();
         });
         typeGrid.appendChild(card);
@@ -912,61 +941,211 @@
         btnRow.appendChild(syncBtn);
         form.appendChild(btnRow);
       } else if (selectedType === "aistudio") {
+        const desc = document.createElement("div");
+        desc.className = "agy-card-sub";
+        desc.textContent =
+          "Sign into aistudio.google.com inside the Integrated Browser to link a web session with no API key required.";
+        form.appendChild(desc);
+
         const labelInput = document.createElement("input");
         labelInput.className = "agy-input";
         labelInput.placeholder = "Profile label (e.g. aistudio-main)";
         labelInput.value = `aistudio-${(latestStatus?.poolCount || 0) + 1}`;
 
-        const keyInput = document.createElement("input");
-        keyInput.type = "password";
-        keyInput.className = "agy-input";
-        keyInput.placeholder = "AIza... (Google AI Studio API key)";
+        const modelSelect = document.createElement("select");
+        modelSelect.className = "agy-input";
+        const aiModels = [
+          { value: "gemini-2.5-pro", label: "gemini-2.5-pro (Default)" },
+          { value: "gemini-2.5-flash", label: "gemini-2.5-flash" },
+        ];
+        const curAiModel = latestConfig?.aiStudio?.model || "gemini-2.5-pro";
+        for (const m of aiModels) {
+          const opt = document.createElement("option");
+          opt.value = m.value;
+          opt.textContent = m.label;
+          if (m.value === curAiModel) opt.selected = true;
+          modelSelect.appendChild(opt);
+        }
 
-        const modelInput = document.createElement("input");
-        modelInput.className = "agy-input";
-        modelInput.placeholder = "Gemini model (default: gemini-2.5-pro)";
-        modelInput.value = latestConfig?.aiStudio?.model || "gemini-2.5-pro";
+        const btnRow = document.createElement("div");
+        btnRow.className = "agy-btn-row";
 
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "button";
-        saveBtn.className = "agy-btn-primary";
-        saveBtn.textContent = "Save AI Studio account to pool";
-        saveBtn.addEventListener("click", async () => {
-          const key = keyInput.value.trim();
-          if (!key) {
-            modalError = "Paste an AIza... Google AI Studio API key first.";
+        const signInBtn = document.createElement("button");
+        signInBtn.type = "button";
+        signInBtn.className = "agy-btn-primary";
+        signInBtn.textContent = "Sign in via Integrated Browser";
+        signInBtn.addEventListener("click", async () => {
+          if (typeof window.agyAccountBridge?.signInAiStudioWeb !== "function") {
+            modalError = "AI Studio web session bridge unavailable. Re-apply agentic-patches and restart.";
             renderBody();
             return;
           }
           const label = labelInput.value.trim() || `aistudio-${(latestStatus?.poolCount || 0) + 1}`;
-          const model = modelInput.value.trim() || "gemini-2.5-pro";
+          const model = modelSelect.value || "gemini-2.5-pro";
           busy = true;
-          saveBtn.disabled = true;
+          modalError = null;
+          modalInfo = null;
+          signInBtn.disabled = true;
           try {
-            if (typeof window.agyAccountBridge?.saveAiStudioProfile === "function") {
-              const res = await window.agyAccountBridge.saveAiStudioProfile(label, key, model);
-              latestStatus = res.status;
-            } else if (typeof window.agyAccountBridge?.saveConfig === "function") {
-              await window.agyAccountBridge.saveConfig({
-                aiStudio: { enabled: true, mode: "always", apiKey: key, model },
-              });
+            const res = await window.agyAccountBridge.signInAiStudioWeb(label, model);
+            if (res?.status) latestStatus = res.status;
+            if (res?.captured) {
+              usageFetchedAt = 0;
+              await refreshStatus();
+              void refreshUsage(true);
+              closeAddAccountModal();
+              scheduleDomScan();
+              return;
             }
+            modalInfo = "Integrated Browser opened for Google AI Studio. Finish signing in, then click Capture web session.";
+            busy = false;
+            renderBody();
+          } catch (err) {
+            modalError = err?.message || "Failed to open Google AI Studio sign-in";
+            busy = false;
+            renderBody();
+          }
+        });
+
+        const captureBtn = document.createElement("button");
+        captureBtn.type = "button";
+        captureBtn.className = "agy-btn-secondary";
+        captureBtn.textContent = "Capture web session";
+        captureBtn.addEventListener("click", async () => {
+          if (typeof window.agyAccountBridge?.captureAiStudioWeb !== "function") {
+            modalError = "AI Studio web session bridge unavailable. Re-apply agentic-patches and restart.";
+            renderBody();
+            return;
+          }
+          const label = labelInput.value.trim() || `aistudio-${(latestStatus?.poolCount || 0) + 1}`;
+          const model = modelSelect.value || "gemini-2.5-pro";
+          busy = true;
+          modalError = null;
+          modalInfo = null;
+          captureBtn.disabled = true;
+          try {
+            const res = await window.agyAccountBridge.captureAiStudioWeb(label, model);
+            if (res?.status) latestStatus = res.status;
             usageFetchedAt = 0;
             await refreshStatus();
             void refreshUsage(true);
             closeAddAccountModal();
             scheduleDomScan();
           } catch (err) {
-            modalError = err?.message || "Failed to save AI Studio account";
+            modalError = err?.message || "Failed to capture Google AI Studio web session";
             busy = false;
             renderBody();
           }
         });
 
+        btnRow.appendChild(signInBtn);
+        btnRow.appendChild(captureBtn);
         form.appendChild(labelInput);
-        form.appendChild(keyInput);
-        form.appendChild(modelInput);
-        form.appendChild(saveBtn);
+        form.appendChild(modelSelect);
+        form.appendChild(btnRow);
+      } else if (selectedType === "chatgpt") {
+        const desc = document.createElement("div");
+        desc.className = "agy-card-sub";
+        desc.textContent =
+          "Sign into chatgpt.com inside the Integrated Browser to link your ChatGPT web session with no API key required.";
+        form.appendChild(desc);
+
+        const labelInput = document.createElement("input");
+        labelInput.className = "agy-input";
+        labelInput.placeholder = "Profile label (e.g. chatgpt-main)";
+        labelInput.value = `chatgpt-${(latestStatus?.poolCount || 0) + 1}`;
+
+        const modelSelect = document.createElement("select");
+        modelSelect.className = "agy-input";
+        const gptModels = [
+          { value: "gpt-4o", label: "gpt-4o (Default)" },
+          { value: "o3-mini", label: "o3-mini" },
+        ];
+        const curGptModel = latestConfig?.chatgpt?.model || "gpt-4o";
+        for (const m of gptModels) {
+          const opt = document.createElement("option");
+          opt.value = m.value;
+          opt.textContent = m.label;
+          if (m.value === curGptModel) opt.selected = true;
+          modelSelect.appendChild(opt);
+        }
+
+        const btnRow = document.createElement("div");
+        btnRow.className = "agy-btn-row";
+
+        const signInBtn = document.createElement("button");
+        signInBtn.type = "button";
+        signInBtn.className = "agy-btn-primary";
+        signInBtn.textContent = "Sign in to ChatGPT";
+        signInBtn.addEventListener("click", async () => {
+          if (typeof window.agyAccountBridge?.signInChatGptWeb !== "function") {
+            modalError = "ChatGPT web session bridge unavailable. Re-apply agentic-patches and restart.";
+            renderBody();
+            return;
+          }
+          const label = labelInput.value.trim() || `chatgpt-${(latestStatus?.poolCount || 0) + 1}`;
+          const model = modelSelect.value || "gpt-4o";
+          busy = true;
+          modalError = null;
+          modalInfo = null;
+          signInBtn.disabled = true;
+          try {
+            const res = await window.agyAccountBridge.signInChatGptWeb(label, model);
+            if (res?.status) latestStatus = res.status;
+            if (res?.captured) {
+              usageFetchedAt = 0;
+              await refreshStatus();
+              void refreshUsage(true);
+              closeAddAccountModal();
+              scheduleDomScan();
+              return;
+            }
+            modalInfo = "Integrated Browser opened for chatgpt.com. Finish signing in, then click Capture web session.";
+            busy = false;
+            renderBody();
+          } catch (err) {
+            modalError = err?.message || "Failed to open ChatGPT sign-in";
+            busy = false;
+            renderBody();
+          }
+        });
+
+        const captureBtn = document.createElement("button");
+        captureBtn.type = "button";
+        captureBtn.className = "agy-btn-secondary";
+        captureBtn.textContent = "Capture web session";
+        captureBtn.addEventListener("click", async () => {
+          if (typeof window.agyAccountBridge?.captureChatGptWeb !== "function") {
+            modalError = "ChatGPT web session bridge unavailable. Re-apply agentic-patches and restart.";
+            renderBody();
+            return;
+          }
+          const label = labelInput.value.trim() || `chatgpt-${(latestStatus?.poolCount || 0) + 1}`;
+          const model = modelSelect.value || "gpt-4o";
+          busy = true;
+          modalError = null;
+          modalInfo = null;
+          captureBtn.disabled = true;
+          try {
+            const res = await window.agyAccountBridge.captureChatGptWeb(label, model);
+            if (res?.status) latestStatus = res.status;
+            usageFetchedAt = 0;
+            await refreshStatus();
+            void refreshUsage(true);
+            closeAddAccountModal();
+            scheduleDomScan();
+          } catch (err) {
+            modalError = err?.message || "Failed to capture ChatGPT web session";
+            busy = false;
+            renderBody();
+          }
+        });
+
+        btnRow.appendChild(signInBtn);
+        btnRow.appendChild(captureBtn);
+        form.appendChild(labelInput);
+        form.appendChild(modelSelect);
+        form.appendChild(btnRow);
       } else if (selectedType === "claude") {
         const desc = document.createElement("div");
         desc.className = "agy-card-sub";
@@ -1011,6 +1190,13 @@
       }
 
       modal.appendChild(form);
+
+      if (modalInfo) {
+        const infoEl = document.createElement("div");
+        infoEl.className = "agy-status-msg";
+        infoEl.textContent = modalInfo;
+        modal.appendChild(infoEl);
+      }
 
       if (modalError) {
         const errEl = document.createElement("div");
@@ -1361,16 +1547,16 @@
         bodyArea.appendChild(btnRow);
         bodyArea.appendChild(statusLine);
 
-        // Google AI Studio & Claude Desktop native backend switcher card
+        // Web Session & Native Backend Switcher (Google AI Studio, ChatGPT, Claude Desktop)
         const aiCard = document.createElement("div");
         aiCard.className = "agy-card";
         const aiTitle = document.createElement("div");
         aiTitle.className = "agy-card-title";
-        aiTitle.textContent = "AI Backends (Google AI Studio & Claude Desktop)";
+        aiTitle.textContent = "Web Sessions & Backends (AI Studio, ChatGPT, Claude Desktop)";
         const aiSub = document.createElement("div");
         aiSub.className = "agy-card-sub";
         aiSub.textContent =
-          "Switch Gemini models directly to Google AI Studio (native tool calling) and route Claude models through your local Claude Desktop account & usage limits.";
+          "Link Google AI Studio and ChatGPT via Integrated Browser web sessions (no API keys), and route Claude models through your local Claude Desktop account.";
         aiCard.appendChild(aiTitle);
         aiCard.appendChild(aiSub);
 
@@ -1384,7 +1570,7 @@
         const aistudioModeBtn = document.createElement("button");
         aistudioModeBtn.type = "button";
         aistudioModeBtn.className = "agy-seg-btn";
-        aistudioModeBtn.textContent = "Google AI Studio (Gemini)";
+        aistudioModeBtn.textContent = "Google AI Studio (Web session)";
         const syncModeBtns = () => {
           agyModeBtn.setAttribute("data-active", aiMode === "fallback" ? "true" : "false");
           aistudioModeBtn.setAttribute("data-active", aiMode === "always" ? "true" : "false");
@@ -1412,30 +1598,47 @@
         claudeLbl.appendChild(document.createTextNode("Replace built-in Claude with Claude Desktop & integrate usage limits"));
         aiCard.appendChild(claudeLbl);
 
-        const fKey = document.createElement("div");
-        fKey.className = "agy-field";
-        const lKey = document.createElement("label");
-        lKey.textContent = "Google AI Studio API Key";
-        const iKey = document.createElement("input");
-        iKey.type = "password";
-        iKey.className = "agy-input";
-        iKey.placeholder = "AIza... (or set GEMINI_API_KEY)";
-        iKey.value = cfg.aiStudio?.apiKey || "";
-        fKey.appendChild(lKey);
-        fKey.appendChild(iKey);
-        aiCard.appendChild(fKey);
+        const modelGrid = document.createElement("div");
+        modelGrid.className = "agy-form-grid";
 
         const fModel = document.createElement("div");
         fModel.className = "agy-field";
         const lModel = document.createElement("label");
-        lModel.textContent = "AI Studio Gemini model";
-        const iModel = document.createElement("input");
+        lModel.textContent = "AI Studio default model";
+        const iModel = document.createElement("select");
         iModel.className = "agy-input";
-        iModel.placeholder = "gemini-2.5-pro";
-        iModel.value = cfg.aiStudio?.model || "gemini-2.5-pro";
+        for (const m of ["gemini-2.5-pro", "gemini-2.5-flash"]) {
+          const opt = document.createElement("option");
+          opt.value = m;
+          opt.textContent = m;
+          if ((cfg.aiStudio?.model || "gemini-2.5-pro") === m) opt.selected = true;
+          iModel.appendChild(opt);
+        }
         fModel.appendChild(lModel);
         fModel.appendChild(iModel);
-        aiCard.appendChild(fModel);
+
+        const fGpt = document.createElement("div");
+        fGpt.className = "agy-field";
+        const lGpt = document.createElement("label");
+        lGpt.textContent = "ChatGPT default model";
+        const iGpt = document.createElement("select");
+        iGpt.className = "agy-input";
+        for (const m of ["gpt-4o", "o3-mini"]) {
+          const opt = document.createElement("option");
+          opt.value = m;
+          opt.textContent = m;
+          if ((cfg.chatgpt?.model || "gpt-4o") === m) opt.selected = true;
+          iGpt.appendChild(opt);
+        }
+        fGpt.appendChild(lGpt);
+        fGpt.appendChild(iGpt);
+
+        modelGrid.appendChild(fModel);
+        modelGrid.appendChild(fGpt);
+        aiCard.appendChild(modelGrid);
+
+        const aiBtnRow = document.createElement("div");
+        aiBtnRow.className = "agy-btn-row";
 
         const aiSaveBtn = document.createElement("button");
         aiSaveBtn.type = "button";
@@ -1450,10 +1653,13 @@
           try {
             await window.agyAccountBridge.saveConfig({
               aiStudio: {
-                enabled: Boolean(iKey.value.trim()),
+                enabled: true,
                 mode: aiMode,
-                apiKey: iKey.value.trim(),
-                model: iModel.value.trim() || "gemini-2.5-pro",
+                model: iModel.value || "gemini-2.5-pro",
+              },
+              chatgpt: {
+                enabled: true,
+                model: iGpt.value || "gpt-4o",
               },
               claudeDesktop: {
                 enabled: claudeCb.checked,
@@ -1462,15 +1668,31 @@
             await refreshConfigAndIdentity();
             statusLine.textContent =
               aiMode === "always"
-                ? "Switched Gemini backend to Google AI Studio and updated Claude Desktop integration."
-                : "Saved Antigravity + Google AI Studio fallback and Claude Desktop settings.";
+                ? "Switched Gemini backend to Google AI Studio web session and updated backend settings."
+                : "Saved Antigravity + web session fallback and Claude Desktop settings.";
           } catch (err) {
             statusLine.textContent = `Save failed: ${err?.message || err}`;
           } finally {
             aiSaveBtn.disabled = false;
           }
         });
-        aiCard.appendChild(aiSaveBtn);
+
+        const addAiStudioBtn = document.createElement("button");
+        addAiStudioBtn.type = "button";
+        addAiStudioBtn.className = "agy-btn-secondary";
+        addAiStudioBtn.textContent = "Link AI Studio";
+        addAiStudioBtn.addEventListener("click", () => openAddAccountModal("aistudio"));
+
+        const addChatGptBtn = document.createElement("button");
+        addChatGptBtn.type = "button";
+        addChatGptBtn.className = "agy-btn-secondary";
+        addChatGptBtn.textContent = "Link ChatGPT";
+        addChatGptBtn.addEventListener("click", () => openAddAccountModal("chatgpt"));
+
+        aiBtnRow.appendChild(aiSaveBtn);
+        aiBtnRow.appendChild(addAiStudioBtn);
+        aiBtnRow.appendChild(addChatGptBtn);
+        aiCard.appendChild(aiBtnRow);
         bodyArea.appendChild(aiCard);
       }
     }
@@ -1588,16 +1810,27 @@
         sidebarCol = parentEl;
       }
 
-      const lastItemBtn = items[items.length - 1].btn;
-      const insertAfterNode =
-        lastItemBtn.parentElement && lastItemBtn.parentElement.parentElement === listContainer
-          ? lastItemBtn.parentElement
-          : lastItemBtn;
+      const browserItem = items.find((m) => m.label === "browser");
+      const anchorItem = browserItem || items[items.length - 1];
+      let insertAfterNode = anchorItem.btn;
+      while (insertAfterNode.parentElement && insertAfterNode.parentElement !== listContainer) {
+        insertAfterNode = insertAfterNode.parentElement;
+      }
+
+      const sampleBtn =
+        (browserItem && getComputedStyle(browserItem.btn).backgroundColor === "rgba(0, 0, 0, 0)"
+          ? browserItem.btn
+          : null) || inactive.btn;
+      let sampleItemNode = sampleBtn;
+      while (sampleItemNode.parentElement && sampleItemNode.parentElement !== listContainer) {
+        sampleItemNode = sampleItemNode.parentElement;
+      }
 
       return {
         listContainer,
         insertAfterBtn: insertAfterNode,
-        inactiveSampleBtn: inactive.btn,
+        inactiveSampleBtn: sampleBtn,
+        sampleItemNode,
         siblingBtns: items.map((m) => m.btn),
         sidebarCol,
         modalRow,
@@ -1731,6 +1964,11 @@
     if (!themeCfg || themeCfg.name === "default") {
       root.classList.remove("agy-custom-theme-active", "agy-custom-theme-light", "agy-custom-theme-dark");
       root.removeAttribute("data-agy-theme");
+      if (root.dataset.agyOrigThemeClass) {
+        root.classList.toggle("dark", root.dataset.agyOrigThemeClass === "dark");
+        root.classList.toggle("light", root.dataset.agyOrigThemeClass === "light");
+        delete root.dataset.agyOrigThemeClass;
+      }
       if (styleEl) styleEl.remove();
       return;
     }
@@ -1739,10 +1977,20 @@
     const accent = preset.name === "custom" ? themeCfg.customAccent || preset.accent : preset.accent;
     const light = preset.name === "custom" ? isLightHex(bg) : Boolean(preset.light);
     const fg = preset.name === "custom" ? (light ? "#111111" : "#f2f2f2") : preset.fg || (light ? "#111111" : "#f2f2f2");
+    const accentFg = isLightHex(accent) ? "#111111" : "#ffffff";
 
+    if (!root.dataset.agyOrigThemeClass) {
+      root.dataset.agyOrigThemeClass = root.classList.contains("dark")
+        ? "dark"
+        : root.classList.contains("light")
+          ? "light"
+          : "";
+    }
     root.classList.add("agy-custom-theme-active");
     root.classList.toggle("agy-custom-theme-light", light);
     root.classList.toggle("agy-custom-theme-dark", !light);
+    root.classList.toggle("light", light);
+    root.classList.toggle("dark", !light);
     root.setAttribute("data-agy-theme", preset.name);
     if (!styleEl) {
       styleEl = document.createElement("style");
@@ -1758,40 +2006,53 @@
   --agy-theme-raised: color-mix(in srgb, ${bg} 86%, ${fg});
   --agy-theme-border: color-mix(in srgb, ${fg} 15%, transparent);
   --agy-m3-accent: ${accent};
+  --agy-m3-accent-fg: ${accentFg};
   --agy-m3-text: ${fg};
   --agy-m3-text-muted: color-mix(in srgb, ${fg} 62%, ${bg});
   --agy-m3-surface: color-mix(in srgb, ${bg} 94%, ${fg});
   --agy-m3-surface-subtle: color-mix(in srgb, ${bg} 88%, ${fg});
   --agy-m3-border: color-mix(in srgb, ${fg} 16%, transparent);
+  --background: ${bg};
+  --foreground: ${fg};
+  --card: color-mix(in srgb, ${bg} 94%, ${fg});
+  --card-foreground: ${fg};
+  --popover: color-mix(in srgb, ${bg} 94%, ${fg});
+  --popover-foreground: ${fg};
+  --secondary: color-mix(in srgb, ${bg} 88%, ${fg});
+  --secondary-foreground: ${fg};
+  --muted: color-mix(in srgb, ${bg} 90%, ${fg});
+  --muted-foreground: color-mix(in srgb, ${fg} 62%, ${bg});
+  --accent: color-mix(in srgb, ${accent} 18%, ${bg});
+  --accent-foreground: ${fg};
+  --border: color-mix(in srgb, ${fg} 15%, transparent);
+  --input: color-mix(in srgb, ${bg} 90%, ${fg});
+  --ring: ${accent};
+  --sidebar: color-mix(in srgb, ${bg} 96%, ${fg});
+  --sidebar-foreground: ${fg};
+  --sidebar-border: color-mix(in srgb, ${fg} 14%, transparent);
+  --vscode-editor-background: ${bg};
+  --vscode-sideBar-background: color-mix(in srgb, ${bg} 96%, ${fg});
+  --vscode-panel-background: color-mix(in srgb, ${bg} 94%, ${fg});
+  --vscode-titleBar-activeBackground: ${bg};
+  --vscode-menu-background: color-mix(in srgb, ${bg} 94%, ${fg});
+  --vscode-foreground: ${fg};
+  --vscode-descriptionForeground: color-mix(in srgb, ${fg} 62%, ${bg});
+  --vscode-focusBorder: ${accent};
   color-scheme: ${light ? "light" : "dark"};
 }
 html.agy-custom-theme-active:not(.agy-bg-active) body,
-html.agy-custom-theme-active:not(.agy-bg-active) #root,
-html.agy-custom-theme-active:not(.agy-bg-active) main,
-html.agy-custom-theme-active:not(.agy-bg-active) aside,
-html.agy-custom-theme-active:not(.agy-bg-active) nav,
-html.agy-custom-theme-active:not(.agy-bg-active) header {
-  background-color: ${bg} !important;
-  color: ${fg} !important;
+html.agy-custom-theme-active:not(.agy-bg-active) #root {
+  background-color: ${bg};
+  color: ${fg};
 }
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass body,
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass #root {
-  background-color: color-mix(in srgb, ${bg} 36%, transparent) !important;
-  color: ${fg} !important;
-}
-html.agy-custom-theme-active button,
-html.agy-custom-theme-active input,
-html.agy-custom-theme-active textarea,
-html.agy-custom-theme-active [role="dialog"] {
+  background-color: color-mix(in srgb, ${bg} 36%, transparent);
   color: ${fg};
-}
-html.agy-custom-theme-active [role="dialog"] {
-  background-color: var(--agy-theme-surface) !important;
-  border-color: var(--agy-theme-border) !important;
 }
 html.agy-custom-theme-active .agy-btn-primary {
   background-color: ${accent} !important;
-  color: ${isLightHex(accent) ? "#111111" : "#ffffff"} !important;
+  color: ${accentFg} !important;
 }
 `;
   }
@@ -1848,13 +2109,155 @@ html.agy-custom-theme-active .agy-btn-primary {
     return false;
   }
 
+  const BG_PREVIEW_STYLES = {
+    none: "linear-gradient(135deg, rgba(128,128,140,0.14) 0%, rgba(128,128,140,0.05) 100%)",
+    "custom-wallpaper":
+      "radial-gradient(circle at 75% 28%, rgba(251,191,36,0.75), transparent 42%), linear-gradient(160deg, #1e1b4b 0%, #7c3aed 48%, #f472b6 100%)",
+    "acid-squares":
+      "repeating-conic-gradient(from 0deg, rgba(163,230,53,0.45) 0% 25%, rgba(6,182,212,0.28) 0% 50%) 0 0 / 12px 12px, radial-gradient(circle at 30% 35%, #84cc16, #052e16 80%)",
+    "aero-shards":
+      "linear-gradient(125deg, #0c192c 0%, #0284c7 35%, rgba(224,242,254,0.85) 50%, #0369a1 64%, #082f49 100%)",
+    antigravity:
+      "radial-gradient(circle at 50% 50%, transparent 22%, rgba(168,85,247,0.85) 34%, rgba(56,189,248,0.55) 44%, transparent 56%), radial-gradient(circle at 20% 25%, #fff 1px, transparent 2px), #09071a",
+    aurora:
+      "radial-gradient(ellipse at 25% 25%, rgba(52,211,153,0.82), transparent 60%), radial-gradient(ellipse at 75% 30%, rgba(139,92,246,0.78), transparent 58%), linear-gradient(180deg, #07131f 0%, #0b1026 100%)",
+    balatro:
+      "conic-gradient(from 40deg at 50% 50%, #dc2626, #2563eb, #f59e0b, #7c3aed, #dc2626)",
+    ballpit:
+      "radial-gradient(circle at 24% 40%, #fb7185 0%, #be123c 18%, transparent 22%), radial-gradient(circle at 56% 58%, #38bdf8 0%, #0284c7 18%, transparent 22%), radial-gradient(circle at 78% 34%, #fbbf24 0%, #d97706 16%, transparent 20%), #111322",
+    beams:
+      "repeating-linear-gradient(118deg, transparent 0 10px, rgba(192,132,252,0.5) 10px 13px, rgba(255,255,255,0.75) 13px 15px, transparent 15px 26px), linear-gradient(180deg, #090812, #1b1035)",
+    "color-bends":
+      "linear-gradient(115deg, #ec4899 0%, #8b5cf6 32%, #06b6d4 66%, #f59e0b 100%)",
+    "crt-warp":
+      "repeating-linear-gradient(0deg, rgba(0,0,0,0.35) 0 2px, transparent 2px 4px), radial-gradient(ellipse at 50% 50%, #22c55e 0%, #0f766e 48%, #042f2e 100%)",
+    "dark-veil":
+      "radial-gradient(ellipse at 65% 35%, rgba(139,92,246,0.58), transparent 62%), radial-gradient(ellipse at 30% 75%, rgba(59,130,246,0.38), transparent 58%), #07070c",
+    dither:
+      "radial-gradient(rgba(255,255,255,0.3) 1px, transparent 1px) 0 0 / 4px 4px, linear-gradient(135deg, #3b0764 0%, #a21caf 50%, #1d4ed8 100%)",
+    "dot-field":
+      "radial-gradient(rgba(196,181,253,0.72) 1.2px, transparent 1.5px) 0 0 / 7px 7px, radial-gradient(circle at 50% 50%, rgba(124,58,237,0.75), #090915 72%)",
+    "dot-grid":
+      "radial-gradient(rgba(56,189,248,0.75) 1.3px, transparent 1.6px) 0 0 / 8px 8px, linear-gradient(145deg, #0f172a, #1e1b4b)",
+    "faulty-terminal":
+      "repeating-linear-gradient(0deg, rgba(0,0,0,0.42) 0 2px, transparent 2px 4px), linear-gradient(90deg, #052e16 0%, #16a34a 22%, #052e16 40%, #22c55e 68%, #022c22 100%)",
+    ferrofluid:
+      "radial-gradient(circle at 35% 45%, #e2e8f0 0%, #475569 24%, #09090b 54%), radial-gradient(circle at 72% 60%, #94a3b8 0%, #18181b 38%, #030712 72%)",
+    "floating-lines":
+      "repeating-linear-gradient(164deg, transparent 0 5px, rgba(56,189,248,0.68) 5px 6.5px, transparent 6.5px 11px), linear-gradient(135deg, #061326, #1e1b4b)",
+    "flux-lines":
+      "repeating-radial-gradient(circle at 50% 50%, rgba(232,121,249,0.55) 0 1.5px, transparent 1.5px 6px), linear-gradient(135deg, #1e1b4b, #312e81)",
+    galaxy:
+      "radial-gradient(circle at 20% 30%, #fff 1px, transparent 2px), radial-gradient(circle at 74% 26%, #fde68a 1.2px, transparent 2.2px), radial-gradient(circle at 52% 68%, #7dd3fc 1px, transparent 2px), radial-gradient(ellipse at 55% 45%, rgba(124,58,237,0.62), #050510 74%)",
+    "ghost-fibers":
+      "repeating-linear-gradient(142deg, transparent 0 4px, rgba(165,243,252,0.42) 4px 5px, transparent 5px 10px), radial-gradient(ellipse at 40% 50%, #1e293b, #090b14)",
+    "gradient-ascii":
+      "repeating-linear-gradient(90deg, rgba(16,185,129,0.32) 0 4px, transparent 4px 7px), repeating-linear-gradient(0deg, rgba(6,182,212,0.28) 0 4px, transparent 4px 7px), linear-gradient(135deg, #042f2e, #0f172a)",
+    "gradient-blinds":
+      "repeating-linear-gradient(90deg, rgba(255,255,255,0.2) 0 6px, rgba(0,0,0,0.28) 6px 12px), radial-gradient(circle at 55% 40%, #f472b6, #312e81 75%)",
+    "gradient-waves":
+      "linear-gradient(170deg, #1e1b4b 0%, #9333ea 45%, #fb7185 78%, #fde68a 100%)",
+    grainient:
+      "radial-gradient(circle at 25% 30%, #fb923c, transparent 58%), radial-gradient(circle at 78% 70%, #6366f1, transparent 60%), linear-gradient(135deg, #3b0764, #1e1b4b)",
+    "grid-distortion":
+      "linear-gradient(rgba(168,85,247,0.42) 1px, transparent 1px) 0 0 / 11px 11px, linear-gradient(90deg, rgba(45,212,191,0.42) 1px, transparent 1px) 0 0 / 11px 11px, #0f1021",
+    "grid-motion":
+      "repeating-linear-gradient(135deg, rgba(99,102,241,0.32) 0 8px, rgba(15,23,42,0.85) 8px 16px), radial-gradient(circle at 60% 45%, #818cf8, #0f172a 65%)",
+    "grid-scan":
+      "linear-gradient(180deg, transparent 40%, rgba(34,211,238,0.85) 48%, transparent 56%), linear-gradient(rgba(34,211,238,0.35) 1px, transparent 1px) 0 0 / 10px 10px, linear-gradient(90deg, rgba(34,211,238,0.35) 1px, transparent 1px) 0 0 / 10px 10px, #06121e",
+    hyperspeed:
+      "conic-gradient(from 0deg at 50% 50%, #090616 0deg, #ec4899 18deg, #090616 36deg, #38bdf8 82deg, #090616 108deg, #f59e0b 195deg, #090616 225deg, #a855f7 305deg, #090616 360deg)",
+    iridescence:
+      "linear-gradient(125deg, #f9a8d4 0%, #c4b5fd 28%, #93c5fd 54%, #6ee7b7 78%, #fde68a 100%)",
+    "letter-glitch":
+      "repeating-linear-gradient(90deg, rgba(34,197,94,0.45) 0 3px, rgba(6,182,212,0.3) 3px 6px, rgba(236,72,153,0.28) 6px 9px, transparent 9px 14px), #0a0c10",
+    lightfall:
+      "repeating-linear-gradient(90deg, transparent 0 8px, rgba(147,197,253,0.65) 8px 10px, transparent 10px 18px), linear-gradient(180deg, #1e1b4b, #020617)",
+    lightning:
+      "linear-gradient(128deg, #090b1a 38%, #38bdf8 48%, #ffffff 50%, #818cf8 53%, #090b1a 64%)",
+    "light-pillar":
+      "linear-gradient(90deg, #090714 18%, rgba(168,85,247,0.75) 42%, #fef08a 50%, rgba(168,85,247,0.75) 58%, #090714 82%)",
+    "light-rays":
+      "conic-gradient(from 140deg at 50% -10%, transparent 0deg, rgba(253,224,71,0.62) 22deg, transparent 40deg, rgba(255,255,255,0.5) 62deg, transparent 84deg), #111827",
+    "light-tunnel":
+      "repeating-radial-gradient(circle at 50% 50%, #38bdf8 0 2px, #312e81 2px 6px, #090718 6px 10px)",
+    "line-waves":
+      "repeating-linear-gradient(172deg, transparent 0 3px, rgba(196,181,253,0.55) 3px 4px, transparent 4px 8px), radial-gradient(ellipse at 50% 50%, rgba(168,85,247,0.45), #0c0a1a 75%)",
+    "liquid-chrome":
+      "linear-gradient(135deg, #111827 0%, #e5e7eb 28%, #374151 50%, #f9fafb 72%, #0f172a 100%)",
+    "liquid-ether":
+      "radial-gradient(circle at 30% 40%, #2dd4bf, transparent 55%), radial-gradient(circle at 72% 60%, #8b5cf6, transparent 58%), #0a1026",
+    "magic-rings":
+      "repeating-radial-gradient(circle at 50% 50%, transparent 0 4px, rgba(192,132,252,0.78) 4px 5.5px, transparent 5.5px 10px), #0d071c",
+    "magnet-lines":
+      "repeating-linear-gradient(45deg, rgba(96,165,250,0.55) 0 2px, transparent 2px 9px), radial-gradient(circle at 68% 45%, rgba(168,85,247,0.5), #0f172a 70%)",
+    "micro-slats":
+      "repeating-linear-gradient(0deg, rgba(255,255,255,0.22) 0 1px, transparent 1px 3px), linear-gradient(135deg, #0f172a 0%, #6366f1 50%, #0f172a 100%)",
+    "molten-metal":
+      "radial-gradient(circle at 35% 50%, #fde047 0%, #f97316 32%, #991b1b 65%, #1c0a0a 100%)",
+    orb:
+      "radial-gradient(circle at 50% 50%, #090714 26%, #c084fc 38%, #f472b6 48%, #38bdf8 56%, #090714 70%)",
+    particles:
+      "radial-gradient(circle at 22% 35%, #fde68a 1.5px, transparent 2.5px), radial-gradient(circle at 48% 62%, #93c5fd 1.8px, transparent 3px), radial-gradient(circle at 76% 32%, #f9a8d4 1.6px, transparent 2.8px), radial-gradient(circle at 64% 72%, #fff 1.2px, transparent 2px), #0b1020",
+    "pattern-waves":
+      "radial-gradient(rgba(255,255,255,0.28) 1px, transparent 1px) 0 0 / 5px 5px, linear-gradient(145deg, #312e81 0%, #9333ea 55%, #1e293b 100%)",
+    "pixel-blast":
+      "repeating-conic-gradient(rgba(244,114,182,0.35) 0% 25%, rgba(56,189,248,0.28) 0% 50%) 0 0 / 8px 8px, radial-gradient(circle at 50% 50%, #f59e0b, #1e1b4b 78%)",
+    "pixel-snow":
+      "radial-gradient(#ffffff 1.2px, transparent 1.5px) 0 0 / 12px 12px, radial-gradient(#bfdbfe 1px, transparent 1.3px) 6px 6px / 12px 12px, linear-gradient(180deg, #0f172a, #1e3a5f)",
+    plasma:
+      "radial-gradient(ellipse at 30% 35%, #ec4899, transparent 55%), radial-gradient(ellipse at 70% 65%, #f59e0b, transparent 55%), #2e1065",
+    "plasma-wave":
+      "linear-gradient(135deg, #090718 0%, #06b6d4 35%, #ec4899 65%, #090718 100%)",
+    prism:
+      "linear-gradient(120deg, #090910 26%, #ef4444 40%, #eab308 48%, #22c55e 54%, #3b82f6 60%, #a855f7 68%, #090910 82%)",
+    "prismatic-burst":
+      "conic-gradient(from 20deg at 35% 50%, #f43f5e, #f59e0b, #10b981, #3b82f6, #8b5cf6, #f43f5e)",
+    radar:
+      "conic-gradient(from 220deg at 50% 50%, rgba(34,197,94,0.82) 0deg, transparent 70deg), repeating-radial-gradient(circle at 50% 50%, transparent 0 5px, rgba(34,197,94,0.4) 5px 6px, transparent 6px 11px), #041c0d",
+    "ripple-grid":
+      "radial-gradient(circle at 50% 50%, rgba(56,189,248,0.6) 0 18%, transparent 24%, rgba(129,140,248,0.45) 36%, transparent 48%), linear-gradient(rgba(148,163,184,0.22) 1px, transparent 1px) 0 0 / 9px 9px, linear-gradient(90deg, rgba(148,163,184,0.22) 1px, transparent 1px) 0 0 / 9px 9px, #0b1120",
+    scanner:
+      "linear-gradient(180deg, transparent 42%, rgba(244,63,94,0.88) 49%, rgba(56,189,248,0.85) 53%, transparent 60%), repeating-linear-gradient(0deg, rgba(255,255,255,0.08) 0 1px, transparent 1px 3px), #0a0a12",
+    "shape-grid":
+      "repeating-linear-gradient(90deg, rgba(129,140,248,0.26) 0 1px, transparent 1px 12px), repeating-linear-gradient(0deg, rgba(129,140,248,0.26) 0 1px, transparent 1px 12px), radial-gradient(circle at 55% 45%, rgba(232,121,249,0.55), #111322 65%)",
+    "shape-waves":
+      "linear-gradient(140deg, #1e1b4b 0%, #6366f1 38%, #2dd4bf 72%, #0f172a 100%)",
+    "side-rays":
+      "conic-gradient(from 55deg at 0% 50%, transparent 0deg, rgba(56,189,248,0.65) 18deg, transparent 36deg, rgba(167,139,250,0.55) 56deg, transparent 78deg), #0c1222",
+    silk:
+      "linear-gradient(130deg, #1f1028 0%, #7e22ce 34%, #f472b6 54%, #4c1d95 76%, #130b1c 100%)",
+    "sliced-waves":
+      "repeating-linear-gradient(90deg, transparent 0 4px, rgba(56,189,248,0.55) 4px 7px, rgba(168,85,247,0.45) 7px 10px, transparent 10px 14px), #090b1a",
+    "soft-aurora":
+      "radial-gradient(ellipse at 30% 35%, rgba(167,243,208,0.72), transparent 60%), radial-gradient(ellipse at 72% 60%, rgba(196,181,253,0.72), transparent 60%), #171a2b",
+    threads:
+      "repeating-linear-gradient(155deg, transparent 0 6px, rgba(251,191,36,0.55) 6px 7px, rgba(168,85,247,0.5) 7px 8px, transparent 8px 14px), #0c0a16",
+    topography:
+      "repeating-radial-gradient(ellipse at 45% 55%, transparent 0 4px, rgba(52,211,153,0.55) 4px 5px, transparent 5px 10px), #071714",
+    waves:
+      "repeating-linear-gradient(168deg, rgba(59,130,246,0.42) 0 4px, rgba(30,58,138,0.55) 4px 9px), linear-gradient(180deg, #0b1120, #1d4ed8)",
+    "web-threads":
+      "radial-gradient(circle at 30% 40%, rgba(255,255,255,0.78) 0 2px, transparent 10px), radial-gradient(circle at 72% 55%, rgba(192,132,252,0.85) 0 2px, transparent 12px), repeating-linear-gradient(32deg, transparent 0 7px, rgba(167,139,250,0.4) 7px 8px, transparent 8px 15px), #0c081c",
+  };
+
+  function getBgPreviewStyle(opt, cfg) {
+    if (opt.id === "custom-wallpaper" && cfg?.customMediaUrl && cfg.customMediaType !== "video") {
+      return `url("${cfg.customMediaUrl.replace(/"/g, '\\"')}") center / cover no-repeat`;
+    }
+    return (
+      BG_PREVIEW_STYLES[opt.id] ||
+      "linear-gradient(135deg, #1e1b4b 0%, #6d28d9 52%, #0ea5e9 100%)"
+    );
+  }
+
   function renderAppearancePanel(panel) {
     const engine = window.__agyBackgrounds;
     const cfg = engine ? engine.getConfig() : null;
     const themeCfg = loadCustomTheme();
     panel.innerHTML = "";
 
-    // 1. Unified Theme Section (All / Light / Dark visual swatches)
+    // 1. Compact Color Theme Strip (All / Light / Dark visual swatches)
     const themeHead = document.createElement("div");
     themeHead.className = "agy-ap-head";
     const themeTitle = document.createElement("div");
@@ -1894,6 +2297,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       const card = document.createElement("button");
       card.type = "button";
       card.className = `agy-theme-card${isSelected ? " is-selected" : ""}`;
+      card.title = preset.label;
       card.style.setProperty("--swatch-bg", swatchBg);
       card.style.setProperty("--swatch-accent", swatchAccent);
       card.style.setProperty("--swatch-fg", swatchFg);
@@ -1960,13 +2364,20 @@ html.agy-custom-theme-active .agy-btn-primary {
 
     if (!engine || !cfg) return;
 
-    // 2. Unified Wallpaper & Background Section (minimal & clean)
+    // 2. Compact Background & 63 Shaders Picker (with visual previews on every tile)
     const bgHead = document.createElement("div");
-    bgHead.className = "agy-ap-head";
-    bgHead.style.marginTop = "10px";
+    bgHead.className = "agy-ap-head agy-ap-head-bg";
+    const bgTitleWrap = document.createElement("div");
+    bgTitleWrap.className = "agy-bg-title-wrap";
     const bgTitle = document.createElement("div");
     bgTitle.className = "agy-bg-title";
-    bgTitle.textContent = "Background & Wallpaper";
+    bgTitle.textContent = "Background";
+    const activeOpt = engine.OPTIONS.find((o) => o.id === cfg.id) || engine.OPTIONS[0];
+    const activeBadge = document.createElement("span");
+    activeBadge.className = "agy-bg-active-badge";
+    activeBadge.textContent = activeOpt ? activeOpt.title : "None";
+    bgTitleWrap.appendChild(bgTitle);
+    bgTitleWrap.appendChild(activeBadge);
 
     const wallActions = document.createElement("div");
     wallActions.className = "agy-bg-inline";
@@ -1996,7 +2407,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const uploadBtn = document.createElement("button");
     uploadBtn.type = "button";
     uploadBtn.className = "agy-bg-seg-btn is-active";
-    uploadBtn.textContent = "Upload wallpaper";
+    uploadBtn.textContent = "Upload";
     uploadBtn.addEventListener("click", () => fileInput.click());
 
     const glassLbl = document.createElement("label");
@@ -2010,22 +2421,22 @@ html.agy-custom-theme-active .agy-btn-primary {
     glassLbl.appendChild(glassCb);
     glassLbl.appendChild(document.createTextNode("Glass"));
 
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "agy-bg-seg-btn";
+    clearBtn.textContent = "Reset";
+    clearBtn.style.display = cfg.id === "none" ? "none" : "";
+    clearBtn.addEventListener("click", () => {
+      engine.setConfig({ id: "none", customMediaUrl: "" });
+      renderAppearancePanel(panel);
+    });
+
     wallActions.appendChild(fileInput);
     wallActions.appendChild(uploadBtn);
     wallActions.appendChild(glassLbl);
-    if (cfg.id !== "none") {
-      const clearBtn = document.createElement("button");
-      clearBtn.type = "button";
-      clearBtn.className = "agy-bg-seg-btn";
-      clearBtn.textContent = "Reset";
-      clearBtn.addEventListener("click", () => {
-        engine.setConfig({ id: "none", customMediaUrl: "" });
-        renderAppearancePanel(panel);
-      });
-      wallActions.appendChild(clearBtn);
-    }
+    wallActions.appendChild(clearBtn);
 
-    bgHead.appendChild(bgTitle);
+    bgHead.appendChild(bgTitleWrap);
     bgHead.appendChild(wallActions);
     panel.appendChild(bgHead);
 
@@ -2034,7 +2445,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const urlInput = document.createElement("input");
     urlInput.type = "text";
     urlInput.className = "agy-bg-input";
-    urlInput.placeholder = "Paste wallpaper image/GIF/video URL...";
+    urlInput.placeholder = "Wallpaper image/GIF/video URL...";
     urlInput.value = cfg.customMediaUrl && !cfg.customMediaUrl.startsWith("data:") ? cfg.customMediaUrl : "";
     urlInput.addEventListener("change", () => {
       const val = urlInput.value.trim();
@@ -2047,7 +2458,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const searchInput = document.createElement("input");
     searchInput.type = "search";
     searchInput.className = "agy-bg-input";
-    searchInput.placeholder = `Search ${engine.OPTIONS.length} backgrounds...`;
+    searchInput.placeholder = `Search ${engine.OPTIONS.length} shaders...`;
     searchInput.value = bgSearchQuery;
 
     urlRow.appendChild(urlInput);
@@ -2065,14 +2476,26 @@ html.agy-custom-theme-active .agy-btn-primary {
         const card = document.createElement("button");
         card.type = "button";
         card.className = `agy-bg-card${curCfg.id === opt.id ? " is-selected" : ""}`;
+        card.dataset.bgId = opt.id;
         card.title = opt.description;
+
+        const swatch = document.createElement("div");
+        swatch.className = "agy-bg-preview";
+        swatch.style.background = getBgPreviewStyle(opt, curCfg);
+        card.appendChild(swatch);
+
         const nameEl = document.createElement("div");
         nameEl.className = "agy-bg-card-title";
-        nameEl.textContent = opt.title;
+        nameEl.textContent = opt.id === "custom-wallpaper" ? "Custom Wallpaper" : opt.title;
         card.appendChild(nameEl);
+
         card.addEventListener("click", () => {
           engine.setConfig({ id: opt.id });
-          populateBgGrid(bgSearchQuery);
+          activeBadge.textContent = opt.id === "custom-wallpaper" ? "Custom Wallpaper" : opt.title;
+          clearBtn.style.display = opt.id === "none" ? "none" : "";
+          for (const el of grid.querySelectorAll(".agy-bg-card")) {
+            el.classList.toggle("is-selected", el.dataset.bgId === opt.id);
+          }
         });
         grid.appendChild(card);
       }
@@ -2084,7 +2507,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     populateBgGrid(bgSearchQuery);
     panel.appendChild(grid);
 
-    // 3. Collapsible "More options" so the main Appearance view stays ultra-simple
+    // 3. Collapsible "More options" so the main Appearance view stays compact
     const more = document.createElement("details");
     more.className = "agy-bg-more";
     const summary = document.createElement("summary");
@@ -2166,36 +2589,47 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   function openAppearanceModal() {
     closeAppearanceModal();
-    const bd = document.createElement("div");
-    bd.id = APPEARANCE_MODAL_BACKDROP_ID;
-    bd.addEventListener("click", (ev) => {
-      if (ev.target === bd) closeAppearanceModal();
-    });
-    const modal = document.createElement("div");
-    modal.id = "agy-appearance-modal";
-    modal.setAttribute("role", "dialog");
-    modal.setAttribute("aria-modal", "true");
+    const info = findSettingsNavInfo();
+    const appBtn = info?.siblingBtns?.find((b) => (b.textContent || "").trim().toLowerCase() === "appearance");
+    if (appBtn) {
+      appBtn.click();
+    }
+  }
 
-    const topBar = document.createElement("div");
-    topBar.className = "agy-ap-modal-top";
-    const title = document.createElement("div");
-    title.className = "agy-card-title";
-    title.textContent = "Appearance, Wallpapers & Abstract v2 Shaders";
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "agy-bg-seg-btn";
-    closeBtn.textContent = "Close";
-    closeBtn.addEventListener("click", closeAppearanceModal);
-    topBar.appendChild(title);
-    topBar.appendChild(closeBtn);
-    modal.appendChild(topBar);
+  function insertAppearancePanelCleanly(contentPane, panel) {
+    // Walk into a single wrapper container if contentPane wraps all sections in one scroll div.
+    let container = contentPane;
+    for (let d = 0; d < 2; d += 1) {
+      if (container.children.length === 1 && container.firstElementChild instanceof HTMLElement) {
+        const only = container.firstElementChild;
+        if (only.children.length >= 2) {
+          container = only;
+          continue;
+        }
+      }
+      break;
+    }
 
-    const body = document.createElement("div");
-    body.className = "agy-ap-modal-body";
-    renderAppearancePanel(body);
-    modal.appendChild(body);
-    bd.appendChild(modal);
-    document.body.appendChild(bd);
+    // Find the native Appearance header block and place our panel cleanly below it.
+    let headerBlock = null;
+    for (const child of Array.from(container.children).slice(0, 4)) {
+      if (!(child instanceof HTMLElement)) continue;
+      const rect = child.getBoundingClientRect();
+      if (rect.height > 130) continue;
+      const txt = (child.textContent || "").trim().toLowerCase();
+      if (txt === "appearance" || txt.startsWith("appearance") || child.querySelector("h1, h2, h3, [role='heading']")) {
+        headerBlock = child;
+        break;
+      }
+    }
+
+    if (headerBlock) {
+      panel.removeAttribute("data-agy-prepended");
+      headerBlock.insertAdjacentElement("afterend", panel);
+    } else {
+      panel.setAttribute("data-agy-prepended", "1");
+      container.prepend(panel);
+    }
   }
 
   function syncAppearancePanel(info) {
@@ -2210,7 +2644,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (existing) existing.remove();
     const panel = document.createElement("div");
     panel.id = APPEARANCE_PANEL_ID;
-    info.contentPane.prepend(panel);
+    insertAppearancePanelCleanly(info.contentPane, panel);
     renderAppearancePanel(panel);
   }
 
@@ -2286,7 +2720,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     btn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      const targetUrl = "https://aistudio.google.com/apikey";
+      const targetUrl = "https://aistudio.google.com/";
       if (typeof window.agyAccountBridge?.openBrowser === "function") {
         void window.agyAccountBridge.openBrowser(targetUrl).catch(() => window.open(targetUrl, "_blank"));
       } else {
@@ -2299,6 +2733,79 @@ html.agy-custom-theme-active .agy-btn-primary {
     info.contentPane.prepend(panel);
   }
 
+  function removeInjectedAccountsTab() {
+    const existingTab = document.getElementById(SETTINGS_TAB_ID);
+    if (!existingTab) return;
+    const wrapper = existingTab.closest("[data-agy-tab-wrapper='1']");
+    if (wrapper) wrapper.remove();
+    else existingTab.remove();
+  }
+
+  function buildClonedAccountsNavItem(info) {
+    const sampleItem = info.sampleItemNode || info.inactiveSampleBtn;
+    if (!sampleItem) {
+      const fallback = document.createElement("button");
+      fallback.id = SETTINGS_TAB_ID;
+      fallback.type = "button";
+      fallback.textContent = "Accounts";
+      return { itemNode: fallback, tabBtn: fallback };
+    }
+
+    const clonedItem = sampleItem.cloneNode(true);
+    let tabBtn = clonedItem;
+    if (sampleItem !== info.inactiveSampleBtn) {
+      clonedItem.setAttribute("data-agy-tab-wrapper", "1");
+      const innerBtn = clonedItem.querySelector("button, [role='tab'], a, [role='button']");
+      if (innerBtn instanceof HTMLElement) {
+        tabBtn = innerBtn;
+      }
+    }
+
+    tabBtn.id = SETTINGS_TAB_ID;
+    if (tabBtn.tagName === "BUTTON") {
+      tabBtn.setAttribute("type", "button");
+    }
+    tabBtn.removeAttribute("aria-selected");
+    tabBtn.removeAttribute("aria-current");
+    tabBtn.removeAttribute("data-state");
+    tabBtn.removeAttribute("data-active");
+    tabBtn.removeAttribute("data-agy-bound-tab-reset");
+    tabBtn.setAttribute("data-agy-tab-active", accountsTabActive ? "true" : "false");
+
+    // Replace the cloned label text node in-place so exact typography/padding/alignment is preserved.
+    let replacedText = false;
+    const walker = document.createTreeWalker(tabBtn, NodeFilter.SHOW_TEXT);
+    let txtNode;
+    while ((txtNode = walker.nextNode())) {
+      if ((txtNode.nodeValue || "").trim()) {
+        txtNode.nodeValue = "Accounts";
+        replacedText = true;
+        break;
+      }
+    }
+    if (!replacedText) {
+      tabBtn.textContent = "Accounts";
+    }
+
+    // If the cloned nav button includes an icon SVG, swap its inner paths to a matching account icon.
+    const svg = tabBtn.querySelector("svg");
+    if (svg) {
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "2");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.innerHTML =
+        '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>' +
+        '<circle cx="9" cy="7" r="4"/>' +
+        '<path d="M22 21v-2a4 4 0 0 0-3-3.87"/>' +
+        '<path d="M16 3.13a4 4 0 0 1 0 7.75"/>';
+    }
+
+    return { itemNode: clonedItem, tabBtn };
+  }
+
   function ensureSettingsAccountsTab() {
     const info = findSettingsNavInfo();
     const existingTab = document.getElementById(SETTINGS_TAB_ID);
@@ -2306,10 +2813,11 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (legacyBgTab) legacyBgTab.remove();
     const legacyBgView = document.getElementById("agy-settings-backgrounds-view");
     if (legacyBgView) legacyBgView.remove();
+    closeAppearanceModal();
 
     if (!info) {
       lastClickedSettingsTab = "";
-      if (existingTab) existingTab.remove();
+      removeInjectedAccountsTab();
       const ap = document.getElementById(APPEARANCE_PANEL_ID);
       if (ap) ap.remove();
       const mb = document.getElementById(MODELS_BROWSER_PANEL_ID);
@@ -2318,17 +2826,15 @@ html.agy-custom-theme-active .agy-btn-primary {
       return;
     }
 
-    if (existingTab && existingTab.parentElement !== info.listContainer) {
-      existingTab.remove();
+    const existingItem = existingTab ? existingTab.closest("[data-agy-tab-wrapper='1']") || existingTab : null;
+    if (existingItem && existingItem.parentElement !== info.listContainer) {
+      removeInjectedAccountsTab();
     }
 
     let tab = document.getElementById(SETTINGS_TAB_ID);
     if (!tab) {
-      tab = document.createElement("button");
-      tab.id = SETTINGS_TAB_ID;
-      tab.type = "button";
-      tab.className = info.inactiveSampleBtn?.className || "";
-      tab.textContent = "Accounts";
+      const built = buildClonedAccountsNavItem(info);
+      tab = built.tabBtn;
       tab.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -2357,7 +2863,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
       }
 
-      info.insertAfterBtn.after(tab);
+      info.insertAfterBtn.after(built.itemNode);
     }
 
     syncAppearancePanel(info);
@@ -3340,6 +3846,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     if (currentAnchor) cleanupAnchor(currentAnchor);
     hideAccountsView();
+    removeInjectedAccountsTab();
+    closeAppearanceModal();
     for (const id of [
       MENU_ID,
       CHAT_NOTE_ID,

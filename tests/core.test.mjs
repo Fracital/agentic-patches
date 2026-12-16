@@ -334,7 +334,14 @@ test("live.js and live.css include Darcy Reed, Accounts tab, and setup modal cle
   assert.match(liveJs, /agy-settings-tab-accounts/);
   assert.match(liveJs, /insertAfterBtn/);
   assert.match(liveJs, /data-agy-single-line/);
-  assert.match(liveCss, /data-agy-single-line/);
+  assert.match(liveCss, /\[data-agy-account-anchor="1"\]/);
+  assert.match(liveCss, /html\.agy-bg-active #root/);
+  assert.doesNotMatch(liveCss, /body > \*:not\(#agy-fx-bg-host\)/);
+  assert.doesNotMatch(liveCss, /#agy-appearance-modal-backdrop/);
+  assert.doesNotMatch(liveJs, /AIza\.\.\./);
+  assert.match(liveJs, /signInAiStudioWeb/);
+  assert.match(liveJs, /signInChatGptWeb/);
+  assert.match(liveJs, /agy-bg-preview/);
   assert.match(liveJs, /agy-m3-pool-item/);
   assert.doesNotMatch(liveJs, /agy-m3-pool-bar/);
   assert.doesNotMatch(liveJs, /agy-m3-pool-summary/);
@@ -1286,7 +1293,7 @@ test("suspended account detection and Google AI Studio model mapping work cleanl
   assert.equal(mapModelToAiStudio("gemini-2.5-flash"), "gemini-2.5-flash");
   const liveJs = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
   assert.ok(liveJs.includes("__agyAllowManualSignIn"));
-  assert.ok(liveJs.includes("Google AI Studio fallback"));
+  assert.doesNotMatch(liveJs, /AIza\.\.\./);
 });
 
 test("live proxy switchProfile skips ~/.gemini token rewrite and RemoteSyncClient refuses direct dial without socksPort", async () => {
@@ -1415,26 +1422,53 @@ test("unified account pool supports AI Studio, Claude Desktop, and remote bundle
     process.env.CLAUDE_ACCOUNT_STATE_DIR = srcClaudeState;
 
     const mgr = new AccountProxyManager();
-    const aiRes = await mgr.saveAiStudioProfile("gemini-key", "AIzaTestKey12345", "gemini-2.5-pro");
-    assert.equal(aiRes.profile, "gemini-key");
+    const aiRes = await mgr.saveAiStudioWebProfile("gemini-web", {
+      email: "vida@example.com",
+      sapisid: "SAPISID_MOCK_123",
+      cookies: [
+        { name: "SAPISID", value: "SAPISID_MOCK_123", domain: ".google.com", path: "/" },
+        { name: "__Secure-3PAPISID", value: "P3_MOCK_456", domain: ".google.com", path: "/" },
+      ],
+      cookieHeader: "SAPISID=SAPISID_MOCK_123; __Secure-3PAPISID=P3_MOCK_456",
+      authUser: "0",
+      model: "gemini-2.5-pro",
+    });
+    assert.equal(aiRes.profile, "gemini-web");
+    const cgRes = await mgr.saveChatGptWebProfile("chatgpt-main", {
+      email: "vida-cg@example.com",
+      accessToken: "eyMockChatGptAccess",
+      cookies: [
+        { name: "__Secure-next-auth.session-token", value: "mock-sess", domain: "chatgpt.com", path: "/" },
+      ],
+      cookieHeader: "__Secure-next-auth.session-token=mock-sess",
+      model: "gpt-4o",
+    });
+    assert.equal(cgRes.profile, "chatgpt-main");
     const clRes = await mgr.saveClaudeDesktopProfile("claude-main");
     assert.equal(clRes.profile, "claude-main");
 
     const status = mgr.getStatus();
-    const aiEntry = status.profiles.find((p) => p.name === "gemini-key");
+    const aiEntry = status.profiles.find((p) => p.name === "gemini-web");
+    const cgEntry = status.profiles.find((p) => p.name === "chatgpt-main");
     const clEntry = status.profiles.find((p) => p.name === "claude-main");
     assert.equal(aiEntry?.authMethod, "aistudio");
+    assert.equal(aiEntry?.email, "vida@example.com");
+    assert.equal(cgEntry?.authMethod, "chatgpt");
+    assert.equal(cgEntry?.email, "vida-cg@example.com");
     assert.equal(clEntry?.authMethod, "claude");
     assert.equal(clEntry?.inCooldown, true);
     assert.ok(clEntry?.cooldownRemainingSec > 0);
-    assert.equal(mgr.getAiStudioKeyForProfile("gemini-key")?.apiKey, "AIzaTestKey12345");
+    assert.equal(mgr.getAiStudioSessionForProfile("gemini-web")?.sapisid, "SAPISID_MOCK_123");
+    assert.equal(mgr.getChatGptSessionForProfile("chatgpt-main")?.accessToken, "eyMockChatGptAccess");
 
     const usage = await mgr.getUsageSummary(true);
-    assert.ok(usage.accounts.some((a) => a.name === "gemini-key" && a.groups[0]?.displayName === "Gemini (AI Studio)"));
+    assert.ok(usage.accounts.some((a) => a.name === "gemini-web" && a.groups[0]?.displayName === "Gemini (AI Studio)"));
+    assert.ok(usage.accounts.some((a) => a.name === "chatgpt-main" && a.groups[0]?.displayName === "ChatGPT (Web)"));
     assert.ok(usage.accounts.some((a) => a.name === "claude-main" && a.groups[0]?.displayName === "Claude Desktop"));
 
     const bundle = mgr.exportCredentialBundle();
-    assert.ok(bundle.profiles["gemini-key"]?.["aistudio_key.json"]);
+    assert.ok(bundle.profiles["gemini-web"]?.["aistudio_session.json"]);
+    assert.ok(bundle.profiles["chatgpt-main"]?.["chatgpt_session.json"]);
     assert.ok(bundle.profiles["claude-main"]?.["claude_credentials.json"]);
     assert.ok(typeof bundle.claudeCredentials === "string" && bundle.claudeCredentials.length > 0);
     assert.ok(typeof bundle.claudeState === "string" && bundle.claudeState.length > 0);
@@ -1446,12 +1480,14 @@ test("unified account pool supports AI Studio, Claude Desktop, and remote bundle
 
     const dstMgr = new AccountProxyManager();
     const extracted = dstMgr.applyRemoteCredentialBundle(bundle, { syncClaude: true });
-    assert.ok(extracted.syncedProfiles.includes("gemini-key"));
+    assert.ok(extracted.syncedProfiles.includes("gemini-web"));
+    assert.ok(extracted.syncedProfiles.includes("chatgpt-main"));
     assert.ok(extracted.syncedProfiles.includes("claude-main"));
     assert.ok(fs.existsSync(path.join(dstHome, ".claude", ".credentials.json")));
     assert.ok(fs.existsSync(path.join(dstClaudeState, "state.json")));
     const dstStatus = dstMgr.getStatus();
-    assert.ok(dstStatus.profiles.some((p) => p.name === "gemini-key" && p.authMethod === "aistudio"));
+    assert.ok(dstStatus.profiles.some((p) => p.name === "gemini-web" && p.authMethod === "aistudio"));
+    assert.ok(dstStatus.profiles.some((p) => p.name === "chatgpt-main" && p.authMethod === "chatgpt"));
     assert.ok(dstStatus.profiles.some((p) => p.name === "claude-main" && p.authMethod === "claude"));
   } finally {
     if (prevHome === undefined) delete process.env.HOME;
@@ -1479,7 +1515,10 @@ test("Darcy popover cleanup, Add Account modal, Settings Models browser button, 
 
   assert.match(liveJs, /function openAddAccountModal/);
   assert.match(liveJs, /window\.__agyAllowManualSignIn = true;\s*window\.location\.assign\("\/onboarding"\)/);
-  assert.match(liveJs, /saveAiStudioProfile/);
+  assert.match(liveJs, /signInAiStudioWeb/);
+  assert.match(liveJs, /captureAiStudioWeb/);
+  assert.match(liveJs, /signInChatGptWeb/);
+  assert.match(liveJs, /captureChatGptWeb/);
   assert.match(liveJs, /saveClaudeDesktopProfile/);
   assert.match(liveJs, /function syncModelsBrowserPanel/);
   assert.match(liveJs, /agy-models-browser-panel/);
@@ -1488,9 +1527,164 @@ test("Darcy popover cleanup, Add Account modal, Settings Models browser button, 
   assert.match(liveCss, /#agy-add-account-modal/);
   assert.match(liveCss, /#agy-models-browser-panel/);
   assert.match(asarMjs, /agy-account:saveClaudeDesktopProfile/);
+  assert.match(asarMjs, /agy-account:signInAiStudioWeb/);
+  assert.match(asarMjs, /agy-account:captureAiStudioWeb/);
+  assert.match(asarMjs, /agy-account:saveAiStudioWebProfile/);
+  assert.match(asarMjs, /agy-account:signInChatGptWeb/);
+  assert.match(asarMjs, /agy-account:captureChatGptWeb/);
+  assert.match(asarMjs, /agy-account:saveChatGptWebProfile/);
   assert.match(customPatches, /agy-account:saveClaudeDesktopProfile/);
+  assert.match(customPatches, /agy-account:signInAiStudioWeb/);
+  assert.match(customPatches, /agy-account:captureAiStudioWeb/);
+  assert.match(customPatches, /agy-account:signInChatGptWeb/);
+  assert.match(customPatches, /agy-account:captureChatGptWeb/);
   assert.match(customPatches, /getAccountBundle/);
   assert.match(syncHub, /\/account\/bundle/);
-  assert.match(syncHub, /\/account\/save-aistudio/);
+  assert.match(syncHub, /\/account\/save-aistudio-web/);
+  assert.match(syncHub, /\/account\/save-chatgpt-web/);
   assert.match(syncHub, /\/account\/save-claude/);
+});
+
+test("AI Studio web session SAPISIDHASH, MakerSuite RPC payload builder, and response parser work cleanly", () => {
+  const cryptoMod = require("node:crypto");
+  const {
+    computeSapisidHash,
+    buildAiStudioWebAuthHeader,
+    buildAiStudioWebHeaders,
+    buildMakerSuiteRpcPayload,
+    parseMakerSuiteRpcResponse,
+  } = require("../patches/antigravity/accountProxy.js");
+
+  const ts = 1700000000;
+  const expectedDigest = cryptoMod
+    .createHash("sha1")
+    .update(`${ts} SAP_VAL https://aistudio.google.com`, "utf8")
+    .digest("hex");
+  assert.equal(computeSapisidHash("SAP_VAL", "https://aistudio.google.com", ts), `${ts}_${expectedDigest}`);
+
+  const session = {
+    type: "aistudio-web",
+    sapisid: "SAP_VAL",
+    cookies: [
+      { name: "SAPISID", value: "SAP_VAL" },
+      { name: "__Secure-1PAPISID", value: "P1_VAL" },
+      { name: "__Secure-3PAPISID", value: "P3_VAL" },
+    ],
+    cookieHeader: "SAPISID=SAP_VAL; __Secure-1PAPISID=P1_VAL; __Secure-3PAPISID=P3_VAL",
+    authUser: "0",
+  };
+  const authHeader = buildAiStudioWebAuthHeader(session, "https://aistudio.google.com", ts);
+  assert.match(authHeader, new RegExp(`^SAPISIDHASH ${ts}_${expectedDigest}`));
+  assert.match(authHeader, /SAPISID1PHASH 1700000000_[0-9a-f]{40}/);
+  assert.match(authHeader, /SAPISID3PHASH 1700000000_[0-9a-f]{40}/);
+
+  const headers = buildAiStudioWebHeaders(session, { tsSec: ts });
+  assert.equal(headers.Origin, "https://aistudio.google.com");
+  assert.equal(headers.Referer, "https://aistudio.google.com/");
+  assert.equal(headers["X-Goog-AuthUser"], "0");
+  assert.equal(headers.Cookie, session.cookieHeader);
+
+  const rpcPayload = buildMakerSuiteRpcPayload({
+    model: "gemini-4-neon-high",
+    request: {
+      project: "cloud-code-internal",
+      session_id: "sess-drop",
+      systemInstruction: { parts: [{ text: "be helpful" }] },
+      contents: [{ role: "user", parts: [{ text: "run ls" }] }],
+      tools: [{ functionDeclarations: [{ name: "run_cmd", parameters: { type: "object" } }] }],
+      generationConfig: { temperature: 0.2 },
+    },
+  });
+  assert.equal(rpcPayload.model, "models/gemini-2.5-pro");
+  assert.equal("project" in rpcPayload, false);
+  assert.equal(rpcPayload.systemInstruction.parts[0].text, "be helpful");
+  assert.equal(rpcPayload.tools[0].functionDeclarations[0].name, "run_cmd");
+
+  const parsed = parseMakerSuiteRpcResponse({
+    candidates: [
+      {
+        content: {
+          role: "model",
+          parts: [
+            { text: "thinking...", thought: true },
+            { text: "calling tool" },
+            { functionCall: { id: "fc_1", name: "run_cmd", args: { cmd: "ls" } } },
+          ],
+        },
+        finishReason: "STOP",
+      },
+    ],
+    usageMetadata: { totalTokenCount: 42 },
+  });
+  assert.equal(parsed.candidates[0].content.parts[0].thought, true);
+  assert.equal(parsed.candidates[0].content.parts[1].text, "calling tool");
+  assert.equal(parsed.candidates[0].content.parts[2].functionCall.name, "run_cmd");
+  assert.equal(parsed.usageMetadata.totalTokenCount, 42);
+});
+
+test("Claude Desktop backend overrides Google Antigravity built-in 0% Claude quota in fetchAvailableModels and combined quota", () => {
+  const {
+    mergeAvailableModelsQuota,
+    buildCombinedQuotaResponse,
+  } = require("../patches/antigravity/accountProxy.js");
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-claude-quota-test-"));
+  const prevHome = process.env.HOME;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  try {
+    const fakeHome = path.join(tmpRoot, "home");
+    const fakeClaudeState = path.join(tmpRoot, "claude-state");
+    fs.mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
+    fs.mkdirSync(fakeClaudeState, { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeHome, ".claude", ".credentials.json"),
+      JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-active" } })
+    );
+    fs.writeFileSync(
+      path.join(fakeClaudeState, "state.json"),
+      JSON.stringify({ order: ["acct1", "acct2"], cooldowns: { acct1: 0, acct2: 0 } })
+    );
+    process.env.HOME = fakeHome;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = fakeClaudeState;
+
+    const payload = {
+      models: {
+        "claude-sonnet-4-6": { quotaInfo: { remainingFraction: 0, resetTime: "2099-01-01T00:00:00Z" } },
+        "claude-opus-4-6": { quotaInfo: { remainingFraction: 0, resetTime: "2099-01-01T00:00:00Z" } },
+        "gemini-2.5-pro": { quotaInfo: { remainingFraction: 0.4 } },
+      },
+    };
+    const summary = {
+      accounts: [{ name: "google-1" }],
+      mergedGroups: [
+        { displayName: "Claude", buckets: [{ bucketId: "claude", window: "weekly", combinedRemainingFraction: 0, bestRemainingFraction: 0 }] },
+        { displayName: "Claude Desktop", buckets: [{ bucketId: "claude-desktop", window: "session", combinedRemainingFraction: 1, bestRemainingFraction: 1 }] },
+        { displayName: "Gemini", buckets: [{ bucketId: "gemini", window: "weekly", combinedRemainingFraction: 0.8, bestRemainingFraction: 0.8 }] },
+      ],
+      mergedModels: [
+        { modelId: "claude-sonnet-4-6", bestRemainingFraction: 0, combinedRemainingFraction: 0 },
+        { modelId: "gemini-2.5-pro", bestRemainingFraction: 0.8, combinedRemainingFraction: 0.8 },
+      ],
+    };
+
+    const merged = mergeAvailableModelsQuota(payload, summary);
+    assert.equal(merged.models["claude-sonnet-4-6"].quotaInfo.remainingFraction, 1);
+    assert.equal(merged.models["claude-sonnet-4-6"].quotaInfo.resetTime, undefined);
+    assert.equal(merged.models["claude-opus-4-6"].quotaInfo.remainingFraction, 1);
+    assert.equal(merged.models["gemini-2.5-pro"].quotaInfo.remainingFraction, 0.8);
+
+    const combinedSummary = buildCombinedQuotaResponse("summary", summary);
+    assert.equal(combinedSummary.groups.some((g) => g.displayName === "Claude"), false);
+    assert.equal(combinedSummary.groups.some((g) => g.displayName === "Claude Desktop"), true);
+
+    const combinedQuota = buildCombinedQuotaResponse("quota", summary);
+    const claudeBucket = combinedQuota.buckets.find((b) => b.modelId === "claude-sonnet-4-6");
+    assert.equal(claudeBucket?.remainingFraction, 1);
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

@@ -1,5 +1,6 @@
 "use strict";
 
+const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
 const https = require("https");
@@ -80,7 +81,8 @@ const ALLOWED_CRED_RELPATHS = [
   "oauth_creds.json",
   "google_accounts.json",
   "antigravity/oauth_creds.json",
-  "aistudio_key.json",
+  "aistudio_session.json",
+  "chatgpt_session.json",
   "claude_credentials.json",
 ];
 
@@ -273,17 +275,44 @@ function inspectTokenMeta(dirPath) {
     } catch {}
   }
 
-  if (!hasCreds && fs.existsSync(path.join(dirPath, "aistudio_key.json"))) {
-    const aiPath = path.join(dirPath, "aistudio_key.json");
+  if (!hasCreds && fs.existsSync(path.join(dirPath, "aistudio_session.json"))) {
+    const aiPath = path.join(dirPath, "aistudio_session.json");
     try {
       const st = fs.statSync(aiPath);
       if (st.isFile()) {
         const obj = readJsonSafe(aiPath);
-        if (obj && typeof obj.apiKey === "string" && obj.apiKey.trim()) {
+        const sapisid = extractAiStudioSapisid(obj);
+        if (obj && (sapisid || (typeof obj.cookieHeader === "string" && obj.cookieHeader.trim()))) {
           hasCreds = true;
           mtimeMs = Math.max(mtimeMs, st.mtimeMs);
           authMethod = "aistudio";
-          email = (typeof obj.label === "string" && obj.label.trim()) || "Google AI Studio";
+          email =
+            (typeof obj.email === "string" && obj.email.trim()) ||
+            (typeof obj.label === "string" && obj.label.trim()) ||
+            "Google AI Studio";
+        }
+      }
+    } catch {}
+  }
+
+  if (!hasCreds && fs.existsSync(path.join(dirPath, "chatgpt_session.json"))) {
+    const cgPath = path.join(dirPath, "chatgpt_session.json");
+    try {
+      const st = fs.statSync(cgPath);
+      if (st.isFile()) {
+        const obj = readJsonSafe(cgPath);
+        if (
+          obj &&
+          ((typeof obj.accessToken === "string" && obj.accessToken.trim()) ||
+            (typeof obj.cookieHeader === "string" && obj.cookieHeader.trim()))
+        ) {
+          hasCreds = true;
+          mtimeMs = Math.max(mtimeMs, st.mtimeMs);
+          authMethod = "chatgpt";
+          email =
+            (typeof obj.email === "string" && obj.email.trim()) ||
+            (typeof obj.label === "string" && obj.label.trim()) ||
+            "ChatGPT";
         }
       }
     } catch {}
@@ -719,20 +748,37 @@ class AccountProxyManager {
     };
   }
 
-  async saveAiStudioProfile(name, apiKey, model = "gemini-2.5-pro") {
-    const pName = normalizeProfileName(name || "aistudio");
-    const key = String(apiKey || "").trim();
-    if (!key) throw new Error("Google AI Studio API key is required");
+  async saveAiStudioWebProfile(name, sessionObj) {
+    if (!sessionObj || typeof sessionObj !== "object") {
+      throw new Error("Google AI Studio web session payload is required");
+    }
+    const cookies = Array.isArray(sessionObj.cookies) ? sessionObj.cookies : [];
+    const cookieHeader =
+      (typeof sessionObj.cookieHeader === "string" && sessionObj.cookieHeader.trim()) ||
+      buildCookieHeaderFromList(cookies);
+    const sapisid = extractAiStudioSapisid({ ...sessionObj, cookies, cookieHeader });
+    if (!sapisid || !cookieHeader) {
+      throw new Error("Google AI Studio web session requires SAPISID cookie and cookieHeader");
+    }
+    const email = typeof sessionObj.email === "string" ? sessionObj.email.trim() : "";
+    const derivedName =
+      String(name || "").trim() ||
+      (email ? `aistudio-${email.split("@")[0].replace(/[^a-zA-Z0-9._-]+/g, "-")}` : "aistudio");
+    const pName = normalizeProfileName(derivedName);
     const snapDir = path.join(getProfilesSnapshotDir(), pName);
     const payload = {
-      type: "aistudio",
-      apiKey: key,
-      model: String(model || "gemini-2.5-pro").trim() || "gemini-2.5-pro",
-      label: `Google AI Studio (${pName})`,
-      savedAt: new Date().toISOString(),
+      type: "aistudio-web",
+      email,
+      cookies,
+      cookieHeader,
+      sapisid,
+      clientKey: typeof sessionObj.clientKey === "string" ? sessionObj.clientKey.trim() : "",
+      authUser: String(sessionObj.authUser || "0").trim() || "0",
+      model: String(sessionObj.model || "gemini-2.5-pro").trim() || "gemini-2.5-pro",
+      capturedAt: sessionObj.capturedAt || new Date().toISOString(),
     };
     writeFileAtomic(
-      path.join(snapDir, "aistudio_key.json"),
+      path.join(snapDir, "aistudio_session.json"),
       Buffer.from(JSON.stringify(payload, null, 2) + "\n", "utf8"),
       0o600
     );
@@ -742,20 +788,97 @@ class AccountProxyManager {
     }
     this.quotaCache = null;
     this.emitStateChange();
-    return { profile: pName, status: this.getStatus() };
+    return { profile: pName, email: payload.email, model: payload.model, status: this.getStatus() };
   }
 
-  getAiStudioKeyForProfile(profileName) {
+  getAiStudioSessionForProfile(profileName) {
     const p = discoverProfiles().profiles.find((x) => x.name === profileName);
     const dirs = [p?.snapshotDir, p?.profileDir, p?.tokenSourceDir].filter(Boolean);
     for (const d of dirs) {
-      const obj = readJsonSafe(path.join(d, "aistudio_key.json"));
-      if (obj && typeof obj.apiKey === "string" && obj.apiKey.trim()) {
+      const obj = readJsonSafe(path.join(d, "aistudio_session.json"));
+      const sapisid = extractAiStudioSapisid(obj);
+      if (obj && sapisid) {
+        const cookies = Array.isArray(obj.cookies) ? obj.cookies : [];
+        const cookieHeader =
+          (typeof obj.cookieHeader === "string" && obj.cookieHeader.trim()) ||
+          buildCookieHeaderFromList(cookies);
         return {
           enabled: true,
           mode: "always",
-          apiKey: obj.apiKey.trim(),
+          type: "aistudio-web",
+          email: typeof obj.email === "string" ? obj.email.trim() : "",
+          cookies,
+          cookieHeader,
+          sapisid,
+          clientKey: typeof obj.clientKey === "string" ? obj.clientKey.trim() : "",
+          authUser: String(obj.authUser || "0").trim() || "0",
           model: (typeof obj.model === "string" && obj.model.trim()) || "gemini-2.5-pro",
+          capturedAt: obj.capturedAt || null,
+        };
+      }
+    }
+    return null;
+  }
+
+  async saveChatGptWebProfile(name, sessionObj) {
+    if (!sessionObj || typeof sessionObj !== "object") {
+      throw new Error("ChatGPT web session payload is required");
+    }
+    const cookies = Array.isArray(sessionObj.cookies) ? sessionObj.cookies : [];
+    const cookieHeader =
+      (typeof sessionObj.cookieHeader === "string" && sessionObj.cookieHeader.trim()) ||
+      buildCookieHeaderFromList(cookies);
+    const accessToken = typeof sessionObj.accessToken === "string" ? sessionObj.accessToken.trim() : "";
+    if (!accessToken) {
+      throw new Error("ChatGPT web session requires accessToken");
+    }
+    const email = typeof sessionObj.email === "string" ? sessionObj.email.trim() : "";
+    const derivedName =
+      String(name || "").trim() ||
+      (email ? `chatgpt-${email.split("@")[0].replace(/[^a-zA-Z0-9._-]+/g, "-")}` : "chatgpt");
+    const pName = normalizeProfileName(derivedName);
+    const snapDir = path.join(getProfilesSnapshotDir(), pName);
+    const payload = {
+      type: "chatgpt-web",
+      email,
+      accessToken,
+      cookies,
+      cookieHeader,
+      model: String(sessionObj.model || "gpt-4o").trim() || "gpt-4o",
+      capturedAt: sessionObj.capturedAt || new Date().toISOString(),
+    };
+    writeFileAtomic(
+      path.join(snapDir, "chatgpt_session.json"),
+      Buffer.from(JSON.stringify(payload, null, 2) + "\n", "utf8"),
+      0o600
+    );
+    if (this.disabledProfiles.has(pName)) {
+      this.disabledProfiles.delete(pName);
+      this.saveProxyState();
+    }
+    this.quotaCache = null;
+    this.emitStateChange();
+    return { profile: pName, email: payload.email, model: payload.model, status: this.getStatus() };
+  }
+
+  getChatGptSessionForProfile(profileName) {
+    const p = discoverProfiles().profiles.find((x) => x.name === profileName);
+    const dirs = [p?.snapshotDir, p?.profileDir, p?.tokenSourceDir].filter(Boolean);
+    for (const d of dirs) {
+      const obj = readJsonSafe(path.join(d, "chatgpt_session.json"));
+      if (obj && typeof obj.accessToken === "string" && obj.accessToken.trim()) {
+        const cookies = Array.isArray(obj.cookies) ? obj.cookies : [];
+        const cookieHeader =
+          (typeof obj.cookieHeader === "string" && obj.cookieHeader.trim()) ||
+          buildCookieHeaderFromList(cookies);
+        return {
+          type: "chatgpt-web",
+          email: typeof obj.email === "string" ? obj.email.trim() : "",
+          accessToken: obj.accessToken.trim(),
+          cookies,
+          cookieHeader,
+          model: (typeof obj.model === "string" && obj.model.trim()) || "gpt-4o",
+          capturedAt: obj.capturedAt || null,
         };
       }
     }
@@ -872,7 +995,7 @@ class AccountProxyManager {
       const disc = discoverProfiles();
       const oauthSynced = extracted.syncedProfiles.filter((n) => {
         const entry = disc.profiles.find((p) => p.name === n);
-        return entry && entry.authMethod !== "aistudio" && entry.authMethod !== "claude";
+        return entry && entry.authMethod !== "aistudio" && entry.authMethod !== "claude" && entry.authMethod !== "chatgpt";
       });
       const activePool = oauthSynced.length > 0 ? oauthSynced : extracted.syncedProfiles;
       const targetProfile =
@@ -1623,7 +1746,7 @@ class AccountProxyManager {
         }
       }
       const aiStudio = getAiStudioFallbackConfig();
-      if (aiStudio.mode === "always" && aiStudio.apiKey) {
+      if (aiStudio.mode === "always" && aiStudio.session) {
         if (isGenCall || earlyPathname.endsWith(":loadCodeAssist")) {
           const handled = await forwardToAiStudio(req.url || "/", reqBody, aiStudio, res);
           if (handled) return;
@@ -1705,7 +1828,7 @@ class AccountProxyManager {
       const profileName = candidates[idx];
       const hasMoreCandidates = this.autoSwitch && idx < candidates.length - 1;
 
-      const aiProfileCfg = this.getAiStudioKeyForProfile(profileName);
+      const aiProfileCfg = this.getAiStudioSessionForProfile(profileName);
       if (aiProfileCfg) {
         const handled = await forwardToAiStudio(req.url || "/", reqBody, aiProfileCfg, res);
         if (handled) return;
@@ -1714,7 +1837,7 @@ class AccountProxyManager {
       }
 
       const discEntry = discoverProfiles().profiles.find((x) => x.name === profileName);
-      if (discEntry?.authMethod === "claude") {
+      if (discEntry?.authMethod === "claude" || discEntry?.authMethod === "chatgpt") {
         if (hasMoreCandidates) continue;
         break;
       }
@@ -1777,7 +1900,7 @@ class AccountProxyManager {
           continue;
         }
         const aiStudio = getAiStudioFallbackConfig();
-        if (aiStudio.apiKey) {
+        if (aiStudio.session) {
           const handled = await forwardToAiStudio(req.url || "/", reqBody, aiStudio, res);
           if (handled) return;
         }
@@ -1976,12 +2099,33 @@ class AccountProxyManager {
             base.groups = [
               {
                 displayName: "Gemini (AI Studio)",
-                description: "Google AI Studio API key",
+                description: "Google AI Studio web session",
                 buckets: [
                   {
                     bucketId: "aistudio",
                     displayName: "AI Studio",
-                    window: "api",
+                    window: "web",
+                    resetTime: base.cooldownUntil,
+                    description: base.inCooldown ? "Cooling down" : "Ready",
+                    disabled: false,
+                    remainingFraction: base.inCooldown ? 0 : 1,
+                  },
+                ],
+              },
+            ];
+            return base;
+          }
+
+          if (p.authMethod === "chatgpt") {
+            base.groups = [
+              {
+                displayName: "ChatGPT (Web)",
+                description: "ChatGPT web session",
+                buckets: [
+                  {
+                    bucketId: "chatgpt",
+                    displayName: "ChatGPT",
+                    window: "web",
                     resetTime: base.cooldownUntil,
                     description: base.inCooldown ? "Cooling down" : "Ready",
                     disabled: false,
@@ -2045,16 +2189,19 @@ class AccountProxyManager {
               ]);
             }
 
+            const claudeDesktopEnabled = getClaudeDesktopBackendConfig().enabled;
+            const isClaudeRelated = (s) => /claude|anthropic/i.test(String(s || ""));
+
             if (summaryResp.statusCode >= 200 && summaryResp.statusCode < 300) {
               const sJson = JSON.parse(summaryResp.body.toString("utf8"));
               if (typeof sJson?.description === "string" && sJson.description) {
                 base.summaryDescription = sJson.description;
               }
               if (Array.isArray(sJson?.groups)) {
-                base.groups = sJson.groups.map((g) => ({
-                  displayName: g.displayName || "",
-                  description: g.description || "",
-                  buckets: Array.isArray(g.buckets)
+                const mappedGroups = [];
+                for (const g of sJson.groups) {
+                  const gName = g.displayName || "";
+                  let buckets = Array.isArray(g.buckets)
                     ? g.buckets.map((b) => ({
                         bucketId: b.bucketId || "",
                         displayName: b.displayName || "",
@@ -2065,21 +2212,39 @@ class AccountProxyManager {
                         remainingFraction:
                           typeof b.remainingFraction === "number" ? b.remainingFraction : 1,
                       }))
-                    : [],
-                }));
+                    : [];
+                  if (claudeDesktopEnabled) {
+                    if (isClaudeRelated(gName)) {
+                      // Drop Google's built-in Claude quota group when Claude Desktop owns Claude models.
+                      continue;
+                    }
+                    buckets = buckets.filter(
+                      (b) => !isClaudeRelated(b.bucketId) && !isClaudeRelated(b.displayName)
+                    );
+                    if (buckets.length === 0) continue;
+                  }
+                  mappedGroups.push({
+                    displayName: gName,
+                    description: g.description || "",
+                    buckets,
+                  });
+                }
+                base.groups = mappedGroups;
               }
             }
 
             if (quotaResp.statusCode >= 200 && quotaResp.statusCode < 300) {
               const qJson = JSON.parse(quotaResp.body.toString("utf8"));
               if (Array.isArray(qJson?.buckets)) {
-                base.models = qJson.buckets.map((b) => ({
-                  modelId: b.modelId || "",
-                  tokenType: b.tokenType || "",
-                  remainingFraction:
-                    typeof b.remainingFraction === "number" ? b.remainingFraction : 1,
-                  resetTime: b.resetTime || null,
-                }));
+                base.models = qJson.buckets
+                  .filter((b) => !(claudeDesktopEnabled && isClaudeRelated(b.modelId)))
+                  .map((b) => ({
+                    modelId: b.modelId || "",
+                    tokenType: b.tokenType || "",
+                    remainingFraction:
+                      typeof b.remainingFraction === "number" ? b.remainingFraction : 1,
+                    resetTime: b.resetTime || null,
+                  }));
               }
             } else if (!base.groups.length) {
               base.error = `Quota request failed (HTTP ${quotaResp.statusCode})`;
@@ -2180,6 +2345,45 @@ class AccountProxyManager {
             }
           }
         }
+      }
+
+      const claudeDesktopBackend = getClaudeDesktopBackendConfig();
+      if (claudeDesktopBackend.enabled && !mergedGroupsMap.has("Claude Desktop")) {
+        const snap = getClaudeDesktopQuotaSnapshot();
+        const frac = typeof snap?.frac === "number" ? snap.frac : 1;
+        const resetTime = snap?.resetTime || null;
+        mergedGroupsMap.set("Claude Desktop", {
+          displayName: "Claude Desktop",
+          description: "Claude Desktop OAuth",
+          buckets: new Map([
+            [
+              "claude-desktop",
+              {
+                bucketId: "claude-desktop",
+                displayName: "Claude",
+                window: "session",
+                fractions: [frac],
+                resetTimes: resetTime ? [resetTime] : [],
+                descriptions: [frac <= 0 ? "Cooling down" : "Ready"],
+                allDisabled: false,
+                bestRemainingFraction: frac,
+                bestAccount: "claude-desktop",
+                resetTime,
+                perAccount: {
+                  "claude-desktop": {
+                    email: "Claude Desktop",
+                    remainingFraction: frac,
+                    resetTime,
+                    description: frac <= 0 ? "Cooling down" : "Ready",
+                    disabled: false,
+                    active: true,
+                    inCooldown: frac <= 0,
+                  },
+                },
+              },
+            ],
+          ]),
+        });
       }
 
       const nowMs = Date.now();
@@ -2295,11 +2499,139 @@ function isSuspendedAccountResponse(statusCode, bodyText) {
   return SUSPENDED_TEXT_RE.test(bodyText);
 }
 
+const AI_STUDIO_WEB_ORIGIN = "https://aistudio.google.com";
+const AI_STUDIO_WEB_RPC_URL =
+  "https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent";
+
+function buildCookieHeaderFromList(cookies) {
+  if (!Array.isArray(cookies) || cookies.length === 0) return "";
+  const byName = new Map();
+  for (const c of cookies) {
+    if (!c || !c.name || typeof c.value !== "string") continue;
+    byName.set(String(c.name), String(c.value));
+  }
+  return [...byName.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
+}
+
+function extractCookieValue(session, cookieName) {
+  if (!session || typeof session !== "object") return "";
+  if (Array.isArray(session.cookies)) {
+    for (const c of session.cookies) {
+      if (c && c.name === cookieName && typeof c.value === "string" && c.value.trim()) {
+        return c.value.trim();
+      }
+    }
+  }
+  if (typeof session.cookieHeader === "string" && session.cookieHeader) {
+    for (const part of session.cookieHeader.split(";")) {
+      const idx = part.indexOf("=");
+      if (idx === -1) continue;
+      const k = part.slice(0, idx).trim();
+      if (k === cookieName) return part.slice(idx + 1).trim();
+    }
+  }
+  return "";
+}
+
+function extractAiStudioSapisid(session) {
+  if (!session || typeof session !== "object") return "";
+  if (typeof session.sapisid === "string" && session.sapisid.trim()) {
+    return session.sapisid.trim();
+  }
+  return (
+    extractCookieValue(session, "SAPISID") ||
+    extractCookieValue(session, "__Secure-3PAPISID") ||
+    extractCookieValue(session, "__Secure-1PAPISID") ||
+    ""
+  );
+}
+
+function computeSapisidHash(sapisid, origin = AI_STUDIO_WEB_ORIGIN, tsSec = Math.floor(Date.now() / 1000)) {
+  const cleanSap = String(sapisid || "").trim();
+  if (!cleanSap) throw new Error("SAPISID cookie value is required for SAPISIDHASH");
+  const digest = crypto.createHash("sha1").update(`${tsSec} ${cleanSap} ${origin}`, "utf8").digest("hex");
+  return `${tsSec}_${digest}`;
+}
+
+function buildAiStudioWebAuthHeader(session, origin = AI_STUDIO_WEB_ORIGIN, tsSec = Math.floor(Date.now() / 1000)) {
+  const sapisid = extractAiStudioSapisid(session);
+  if (!sapisid) {
+    throw new Error("AI Studio web session expired: click Sign in to Google AI Studio to refresh");
+  }
+  const tokens = [`SAPISIDHASH ${computeSapisidHash(sapisid, origin, tsSec)}`];
+  const p1 = extractCookieValue(session, "__Secure-1PAPISID");
+  if (p1) tokens.push(`SAPISID1PHASH ${computeSapisidHash(p1, origin, tsSec)}`);
+  const p3 = extractCookieValue(session, "__Secure-3PAPISID");
+  if (p3) tokens.push(`SAPISID3PHASH ${computeSapisidHash(p3, origin, tsSec)}`);
+  return tokens.join(" ");
+}
+
+function buildAiStudioWebHeaders(session, opts = {}) {
+  const origin = opts.origin || AI_STUDIO_WEB_ORIGIN;
+  const tsSec = opts.tsSec ?? Math.floor(Date.now() / 1000);
+  const cookieHeader =
+    (typeof session?.cookieHeader === "string" && session.cookieHeader.trim()) ||
+    buildCookieHeaderFromList(session?.cookies);
+  const headers = {
+    Authorization: buildAiStudioWebAuthHeader(session, origin, tsSec),
+    Cookie: cookieHeader,
+    Origin: origin,
+    Referer: `${origin}/`,
+    "X-Goog-AuthUser": String(session?.authUser || "0"),
+    "Content-Type": "application/json",
+    "Accept-Encoding": "identity",
+    "User-Agent":
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  };
+  if (typeof session?.clientKey === "string" && session.clientKey.trim()) {
+    headers["X-Goog-Api-Key"] = session.clientKey.trim();
+  }
+  return headers;
+}
+
+function findFirstAiStudioWebSession() {
+  const home = getHome();
+  const dirsToCheck = [
+    getProfilesSnapshotDir(),
+    path.join(home, ".local", "share", "agy-account", "profiles"),
+  ];
+  for (const root of dirsToCheck) {
+    try {
+      if (!fs.existsSync(root)) continue;
+      for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const sf = path.join(root, ent.name, "aistudio_session.json");
+        if (!fs.existsSync(sf)) continue;
+        const obj = readJsonSafe(sf);
+        const sapisid = extractAiStudioSapisid(obj);
+        if (obj && sapisid) {
+          const cookies = Array.isArray(obj.cookies) ? obj.cookies : [];
+          const cookieHeader =
+            (typeof obj.cookieHeader === "string" && obj.cookieHeader.trim()) ||
+            buildCookieHeaderFromList(cookies);
+          return {
+            type: "aistudio-web",
+            email: typeof obj.email === "string" ? obj.email.trim() : "",
+            cookies,
+            cookieHeader,
+            sapisid,
+            clientKey: typeof obj.clientKey === "string" ? obj.clientKey.trim() : "",
+            authUser: String(obj.authUser || "0").trim() || "0",
+            model: (typeof obj.model === "string" && obj.model.trim()) || "gemini-2.5-pro",
+            capturedAt: obj.capturedAt || null,
+          };
+        }
+      }
+    } catch {}
+  }
+  return null;
+}
+
 function getAiStudioFallbackConfig() {
   let cfg = {};
   try {
     const cfgPath = path.join(
-      process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"),
+      process.env.XDG_CONFIG_HOME || path.join(getHome(), ".config"),
       "agentic-patches",
       "config.json"
     );
@@ -2308,20 +2640,18 @@ function getAiStudioFallbackConfig() {
     }
   } catch {}
   const ai = cfg.aiStudio && typeof cfg.aiStudio === "object" ? cfg.aiStudio : {};
-  const apiKey =
-    (typeof ai.apiKey === "string" && ai.apiKey.trim()) ||
-    (process.env.GEMINI_API_KEY || "").trim() ||
-    (process.env.GOOGLE_AI_STUDIO_API_KEY || "").trim();
+  const session = findFirstAiStudioWebSession();
   const model =
     (typeof ai.model === "string" && ai.model.trim()) ||
+    (session && session.model) ||
     (process.env.AI_STUDIO_MODEL || "").trim() ||
     "gemini-2.5-pro";
   const mode = ai.mode === "always" ? "always" : "fallback";
   return {
-    enabled: ai.enabled !== false && Boolean(apiKey),
+    enabled: ai.enabled !== false && Boolean(session),
     mode,
-    apiKey,
     model,
+    session,
   };
 }
 
@@ -2649,6 +2979,169 @@ function mapModelToAiStudio(modelId, fallbackModel = "gemini-2.5-pro") {
   return fallbackModel || "gemini-2.5-pro";
 }
 
+function buildMakerSuiteRpcPayload(parsedReq, fallbackModel = "gemini-2.5-pro") {
+  const innerRaw =
+    parsedReq?.request && typeof parsedReq.request === "object" ? parsedReq.request : parsedReq || {};
+  const sanitized = sanitizeAiStudioRequest(innerRaw);
+  const mappedModel = mapModelToAiStudio(parsedReq?.model || innerRaw?.model, fallbackModel);
+  const modelResource = mappedModel.startsWith("models/") ? mappedModel : `models/${mappedModel}`;
+  const out = {
+    model: modelResource,
+    contents: Array.isArray(sanitized.contents) ? sanitized.contents : [],
+  };
+  const sysInstr = sanitized.systemInstruction || sanitized.system_instruction;
+  if (sysInstr && typeof sysInstr === "object") {
+    out.systemInstruction = sysInstr;
+  }
+  if (Array.isArray(sanitized.tools) && sanitized.tools.length > 0) {
+    out.tools = sanitized.tools;
+  }
+  if (sanitized.toolConfig && typeof sanitized.toolConfig === "object") {
+    out.toolConfig = sanitized.toolConfig;
+  }
+  if (sanitized.generationConfig && typeof sanitized.generationConfig === "object") {
+    out.generationConfig = sanitized.generationConfig;
+  }
+  return out;
+}
+
+function parseMakerSuiteRpcResponse(rawData) {
+  if (!rawData) {
+    return { candidates: [{ content: { role: "model", parts: [] }, finishReason: "STOP" }] };
+  }
+  if (typeof rawData === "string") {
+    try {
+      rawData = JSON.parse(rawData);
+    } catch {
+      return {
+        candidates: [{ content: { role: "model", parts: [{ text: rawData }] }, finishReason: "STOP" }],
+      };
+    }
+  }
+  const obj = rawData?.response && typeof rawData.response === "object" ? rawData.response : rawData;
+  if (obj && typeof obj === "object" && !Array.isArray(obj) && Array.isArray(obj.candidates)) {
+    return {
+      candidates: obj.candidates.map((cand) => {
+        const rawParts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+        const parts = [];
+        for (const p of rawParts) {
+          if (!p || typeof p !== "object") continue;
+          const partOut = {};
+          if (typeof p.text === "string") partOut.text = p.text;
+          if (p.thought === true) partOut.thought = true;
+          if (typeof p.thoughtSignature === "string") partOut.thoughtSignature = p.thoughtSignature;
+          if (p.functionCall && typeof p.functionCall === "object") {
+            partOut.functionCall = {
+              ...(p.functionCall.id ? { id: p.functionCall.id } : {}),
+              name: String(p.functionCall.name || ""),
+              args: p.functionCall.args && typeof p.functionCall.args === "object" ? p.functionCall.args : {},
+            };
+          }
+          if (Object.keys(partOut).length > 0) parts.push(partOut);
+        }
+        return {
+          content: { role: cand?.content?.role || "model", parts },
+          finishReason: cand?.finishReason || "STOP",
+        };
+      }),
+      ...(obj.usageMetadata ? { usageMetadata: obj.usageMetadata } : {}),
+    };
+  }
+
+  // Handle Alkali protobuf-array encoded responses by walking nested arrays for text, thoughts, and function calls.
+  if (Array.isArray(rawData)) {
+    const parts = [];
+    const walk = (node) => {
+      if (!node) return;
+      if (Array.isArray(node)) {
+        if (typeof node[0] === "string" && node[0].length > 0 && node.length <= 4 && typeof node[1] !== "string") {
+          const isThought = node.includes(true) || node[2] === 1;
+          parts.push(isThought ? { text: node[0], thought: true } : { text: node[0] });
+          return;
+        }
+        for (const item of node) walk(item);
+      } else if (typeof node === "object") {
+        if (node.functionCall && typeof node.functionCall === "object") {
+          parts.push({
+            functionCall: {
+              ...(node.functionCall.id ? { id: node.functionCall.id } : {}),
+              name: String(node.functionCall.name || ""),
+              args: node.functionCall.args && typeof node.functionCall.args === "object" ? node.functionCall.args : {},
+            },
+          });
+        } else if (typeof node.text === "string") {
+          parts.push(node.thought ? { text: node.text, thought: true } : { text: node.text });
+        }
+      }
+    };
+    walk(rawData);
+    return {
+      candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }],
+    };
+  }
+
+  return { candidates: [{ content: { role: "model", parts: [] }, finishReason: "STOP" }] };
+}
+
+function callAiStudioWebRpc(session, parsedReq, opts = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = buildMakerSuiteRpcPayload(parsedReq, session?.model || "gemini-2.5-pro");
+    let headers;
+    try {
+      headers = buildAiStudioWebHeaders(session, opts);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const outBody = Buffer.from(JSON.stringify(payload), "utf8");
+    const u = new URL(opts.rpcUrl || AI_STUDIO_WEB_RPC_URL);
+    const req = https.request(
+      {
+        hostname: u.hostname,
+        port: u.port || 443,
+        path: `${u.pathname}${u.search}`,
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Length": String(outBody.length),
+        },
+        timeout: opts.timeoutMs || 60_000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const status = res.statusCode || 502;
+          const rawText = Buffer.concat(chunks).toString("utf8");
+          if (status === 401 || status === 403) {
+            const err = new Error("AI Studio web session expired: click Sign in to Google AI Studio to refresh");
+            err.statusCode = status;
+            reject(err);
+            return;
+          }
+          if (status < 200 || status >= 300) {
+            const err = new Error(`Google AI Studio web RPC HTTP ${status}: ${rawText.slice(0, 400)}`);
+            err.statusCode = status;
+            reject(err);
+            return;
+          }
+          try {
+            const cleaned = rawText.replace(/^\)\]\}'\s*/, "");
+            const parsed = JSON.parse(cleaned);
+            resolve(parseMakerSuiteRpcResponse(parsed));
+          } catch {
+            resolve(parseMakerSuiteRpcResponse(rawText));
+          }
+        });
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error("Google AI Studio web RPC timed out")));
+    req.on("error", reject);
+    req.write(outBody);
+    req.end();
+  });
+}
+
 function forwardToAiStudio(reqUrl, reqBody, aiStudio, clientRes) {
   return new Promise((resolve) => {
     let pathname = "";
@@ -2662,8 +3155,8 @@ function forwardToAiStudio(reqUrl, reqBody, aiStudio, clientRes) {
     if (pathname.endsWith(":loadCodeAssist")) {
       const synthetic = Buffer.from(
         JSON.stringify({
-          currentTier: { id: "google-ai-studio", name: "Google AI Studio" },
-          cloudaicompanionProject: "ai-studio-fallback",
+          currentTier: { id: "google-ai-studio-web", name: "Google AI Studio (Web Session)" },
+          cloudaicompanionProject: "ai-studio-web",
         }),
         "utf8"
       );
@@ -2684,6 +3177,28 @@ function forwardToAiStudio(reqUrl, reqBody, aiStudio, clientRes) {
       return;
     }
 
+    const session = aiStudio?.session || aiStudio;
+    if (!session || !extractAiStudioSapisid(session)) {
+      const errBuf = Buffer.from(
+        JSON.stringify({
+          error: {
+            code: 401,
+            message: "AI Studio web session expired: click Sign in to Google AI Studio to refresh",
+            status: "UNAUTHENTICATED",
+          },
+        }),
+        "utf8"
+      );
+      clientRes.writeHead(401, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": String(errBuf.length),
+        "X-Agy-AiStudio-Fallback": "1",
+      });
+      clientRes.end(errBuf);
+      resolve(true);
+      return;
+    }
+
     let parsed = {};
     try {
       parsed = reqBody && reqBody.length ? JSON.parse(reqBody.toString("utf8")) : {};
@@ -2692,91 +3207,48 @@ function forwardToAiStudio(reqUrl, reqBody, aiStudio, clientRes) {
       return;
     }
 
-    const inner = sanitizeAiStudioRequest(parsed.request && typeof parsed.request === "object" ? parsed.request : parsed);
-    const mappedModel = mapModelToAiStudio(parsed.model || parsed.request?.model, aiStudio.model);
-    const action = isStream ? "streamGenerateContent" : "generateContent";
-    const qs = isStream
-      ? `alt=sse&key=${encodeURIComponent(aiStudio.apiKey)}`
-      : `key=${encodeURIComponent(aiStudio.apiKey)}`;
-    const outBody = Buffer.from(JSON.stringify(inner), "utf8");
-
-    const upReq = https.request(
-      {
-        hostname: "generativelanguage.googleapis.com",
-        port: 443,
-        path: `/v1beta/models/${encodeURIComponent(mappedModel)}:${action}?${qs}`,
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Content-Length": String(outBody.length),
-          "Accept-Encoding": "identity",
-        },
-        timeout: 60_000,
-      },
-      (upRes) => {
-        const status = upRes.statusCode || 502;
-        if (isStream && status >= 200 && status < 300) {
+    callAiStudioWebRpc(session, parsed)
+      .then((geminiResp) => {
+        if (isStream) {
           clientRes.writeHead(200, {
             "Content-Type": "text/event-stream; charset=utf-8",
             "Cache-Control": "no-cache",
             "X-Agy-AiStudio-Fallback": "1",
           });
-          let carry = "";
-          upRes.setEncoding("utf8");
-          upRes.on("data", (chunk) => {
-            carry += chunk;
-            const lines = carry.split(/\r?\n/);
-            carry = lines.pop() || "";
-            for (const line of lines) {
-              if (line.startsWith("data:")) {
-                const rawJson = line.slice(5).trim();
-                if (rawJson && rawJson !== "[DONE]") {
-                  try {
-                    const obj = JSON.parse(rawJson);
-                    clientRes.write(`data: ${JSON.stringify({ response: obj })}\n\n`);
-                    continue;
-                  } catch {}
-                }
-              }
-              clientRes.write(`${line}\n`);
-            }
-          });
-          upRes.on("end", () => {
-            if (carry.trim()) clientRes.write(`${carry}\n`);
-            clientRes.end();
-            resolve(true);
-          });
-          upRes.on("error", () => {
-            try { clientRes.end(); } catch {}
-            resolve(true);
-          });
+          clientRes.write(`data: ${JSON.stringify({ response: geminiResp })}\n\n`);
+          clientRes.end();
+          resolve(true);
           return;
         }
-
-        const chunks = [];
-        upRes.on("data", (c) => chunks.push(c));
-        upRes.on("end", () => {
-          const rawBuf = Buffer.concat(chunks);
-          let finalBuf = rawBuf;
-          if (status >= 200 && status < 300) {
-            try {
-              const obj = JSON.parse(rawBuf.toString("utf8"));
-              finalBuf = Buffer.from(JSON.stringify({ response: obj }), "utf8");
-            } catch {}
-          }
-          clientRes.writeHead(status, {
-            "Content-Type": "application/json; charset=utf-8",
-            "Content-Length": String(finalBuf.length),
-            "X-Agy-AiStudio-Fallback": "1",
-          });
-          clientRes.end(finalBuf);
-          resolve(true);
+        const finalBuf = Buffer.from(JSON.stringify({ response: geminiResp }), "utf8");
+        clientRes.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Length": String(finalBuf.length),
+          "X-Agy-AiStudio-Fallback": "1",
         });
-      }
-    );
-    upReq.on("error", () => resolve(false));
-    upReq.write(outBody);
-    upReq.end();
+        clientRes.end(finalBuf);
+        resolve(true);
+      })
+      .catch((err) => {
+        const status = Number(err?.statusCode) || 502;
+        const errBuf = Buffer.from(
+          JSON.stringify({
+            error: {
+              code: status,
+              message: err?.message || "Google AI Studio web session request failed",
+              status: status === 401 || status === 403 ? "UNAUTHENTICATED" : "INTERNAL",
+            },
+          }),
+          "utf8"
+        );
+        clientRes.writeHead(status, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Length": String(errBuf.length),
+          "X-Agy-AiStudio-Fallback": "1",
+        });
+        clientRes.end(errBuf);
+        resolve(true);
+      });
   });
 }
 
@@ -2962,8 +3434,19 @@ function buildMergedBucketDescription(bucket, nowMs = Date.now()) {
 
 function buildCombinedQuotaResponse(endpointKind, summary, nowMs = Date.now()) {
   if (!summary || !Array.isArray(summary.accounts)) return null;
+  const claudeDesktopEnabled = getClaudeDesktopBackendConfig().enabled;
+  const claudeQuota = claudeDesktopEnabled
+    ? getClaudeDesktopQuotaSnapshot() || { frac: 1, resetTime: null }
+    : null;
   if (endpointKind === "summary") {
-    const groups = Array.isArray(summary.mergedGroups) ? summary.mergedGroups : [];
+    let groups = Array.isArray(summary.mergedGroups) ? summary.mergedGroups : [];
+    if (claudeDesktopEnabled) {
+      groups = groups.filter((g) => {
+        const dn = String(g.displayName || "");
+        if (dn === "Claude Desktop") return true;
+        return !/claude|anthropic/i.test(dn);
+      });
+    }
     if (groups.length === 0) return null;
     const out = {
       groups: groups.map((g) => ({
@@ -2996,15 +3479,26 @@ function buildCombinedQuotaResponse(endpointKind, summary, nowMs = Date.now()) {
     const models = Array.isArray(summary.mergedModels) ? summary.mergedModels : [];
     if (models.length === 0) return null;
     return {
-      buckets: models.map((m) => ({
-        modelId: m.modelId,
-        tokenType: "REQUESTS",
-        remainingFraction:
-          typeof m.bestRemainingFraction === "number"
-            ? m.bestRemainingFraction
-            : m.combinedRemainingFraction,
-        resetTime: m.resetTime || undefined,
-      })),
+      buckets: models.map((m) => {
+        const isClaude = /claude|anthropic/i.test(String(m.modelId || ""));
+        if (claudeDesktopEnabled && isClaude) {
+          return {
+            modelId: m.modelId,
+            tokenType: "REQUESTS",
+            remainingFraction: Math.max(0, Math.min(1, claudeQuota.frac)),
+            resetTime: claudeQuota.resetTime || undefined,
+          };
+        }
+        return {
+          modelId: m.modelId,
+          tokenType: "REQUESTS",
+          remainingFraction:
+            typeof m.bestRemainingFraction === "number"
+              ? m.bestRemainingFraction
+              : m.combinedRemainingFraction,
+          resetTime: m.resetTime || undefined,
+        };
+      }),
     };
   }
   return null;
@@ -3019,6 +3513,10 @@ function mergeAvailableModelsQuota(payload, summary) {
   if (!payload || typeof payload !== "object" || !payload.models || typeof payload.models !== "object") {
     return payload;
   }
+  const claudeDesktopEnabled = getClaudeDesktopBackendConfig().enabled;
+  const claudeQuota = claudeDesktopEnabled
+    ? getClaudeDesktopQuotaSnapshot() || { frac: 1, resetTime: null }
+    : null;
   const byModel = new Map();
   for (const m of summary?.mergedModels || []) {
     if (m && m.modelId) byModel.set(m.modelId, m);
@@ -3041,6 +3539,22 @@ function mergeAvailableModelsQuota(payload, summary) {
   for (const [modelId, modelObj] of Object.entries(payload.models)) {
     if (!modelObj || typeof modelObj !== "object" || !modelObj.quotaInfo) continue;
     const lower = modelId.toLowerCase();
+
+    // When Claude Desktop backend owns Claude models, never inherit Google Antigravity's built-in Claude quota.
+    if (claudeDesktopEnabled && (lower.includes("claude") || lower.includes("anthropic"))) {
+      const nextQuota = {
+        ...modelObj.quotaInfo,
+        remainingFraction: Math.max(0, Math.min(1, claudeQuota.frac)),
+      };
+      if (claudeQuota.resetTime) {
+        nextQuota.resetTime = claudeQuota.resetTime;
+      } else {
+        delete nextQuota.resetTime;
+      }
+      modelObj.quotaInfo = nextQuota;
+      continue;
+    }
+
     const mEntry = byModel.get(modelId);
     let bestFrac = typeof modelObj.quotaInfo.remainingFraction === "number"
       ? modelObj.quotaInfo.remainingFraction
@@ -3059,21 +3573,15 @@ function mergeAvailableModelsQuota(payload, summary) {
       }
     }
 
-      const claudeQuota = getClaudeDesktopQuotaSnapshot();
-      const grp = lower.includes("gemini")
-        ? bestGemini
-        : lower.includes("claude") && claudeQuota
-          ? claudeQuota
-          : lower.includes("claude") || lower.includes("gpt")
-            ? bestThirdParty
-            : null;
-      if (lower.includes("claude") && claudeQuota) {
-        bestFrac = claudeQuota.frac;
-        if (claudeQuota.resetTime) bestReset = claudeQuota.resetTime;
-      } else if (grp && typeof grp.frac === "number" && grp.frac > bestFrac) {
-        bestFrac = grp.frac;
-        if (grp.resetTime) bestReset = grp.resetTime;
-      }
+    const grp = lower.includes("gemini")
+      ? bestGemini
+      : lower.includes("claude") || lower.includes("gpt")
+        ? bestThirdParty
+        : null;
+    if (grp && typeof grp.frac === "number" && grp.frac > bestFrac) {
+      bestFrac = grp.frac;
+      if (grp.resetTime) bestReset = grp.resetTime;
+    }
 
     modelObj.quotaInfo = {
       ...modelObj.quotaInfo,
@@ -3419,7 +3927,7 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
 const REMOTE_SYNC_PY_SCRIPT = [
   "import base64, json, os, glob",
   "home = os.path.expanduser('~')",
-  "allowed = ['jetski-standalone-oauth-token', 'oauth_creds.json', 'google_accounts.json', 'antigravity/oauth_creds.json', 'aistudio_key.json', 'claude_credentials.json']",
+  "allowed = ['jetski-standalone-oauth-token', 'oauth_creds.json', 'google_accounts.json', 'antigravity/oauth_creds.json', 'aistudio_session.json', 'chatgpt_session.json', 'claude_credentials.json']",
   "profiles = {}",
   "def collect_dir(name, d):",
   "  bag = {}",
@@ -3464,6 +3972,17 @@ module.exports = {
   buildCombinedQuotaResponse,
   buildMergedBucketDescription,
   formatDurationUntil,
+  AI_STUDIO_WEB_ORIGIN,
+  AI_STUDIO_WEB_RPC_URL,
+  computeSapisidHash,
+  extractCookieValue,
+  extractAiStudioSapisid,
+  buildCookieHeaderFromList,
+  buildAiStudioWebAuthHeader,
+  buildAiStudioWebHeaders,
+  buildMakerSuiteRpcPayload,
+  parseMakerSuiteRpcResponse,
+  callAiStudioWebRpc,
   getAiStudioFallbackConfig,
   getClaudeDesktopBackendConfig,
   getClaudeDesktopQuotaSnapshot,

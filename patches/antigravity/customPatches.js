@@ -16,6 +16,7 @@ exports.reloadMainLive = reloadMainLive;
 
 const crypto = require("crypto");
 const fs = require("fs");
+const https = require("https");
 const os = require("os");
 const path = require("path");
 
@@ -43,6 +44,190 @@ const localClientId = `${os.hostname()}-${process.pid}-${crypto.randomBytes(4).t
 const activeHubs = new Set();
 const cssKeyByContents = new WeakMap();
 const hostIdByContents = new WeakMap();
+
+function deduplicateCookies(rawCookies) {
+  const seen = new Map();
+  for (const c of Array.isArray(rawCookies) ? rawCookies : []) {
+    if (!c || !c.name || typeof c.value !== "string") continue;
+    const key = `${c.name}|${c.domain || ""}|${c.path || "/"}`;
+    seen.set(key, {
+      name: String(c.name),
+      value: String(c.value),
+      domain: String(c.domain || ""),
+      path: String(c.path || "/"),
+      secure: Boolean(c.secure),
+      httpOnly: Boolean(c.httpOnly),
+    });
+  }
+  return [...seen.values()];
+}
+
+function buildCookieHeaderFromEntries(cookies) {
+  const byName = new Map();
+  for (const c of cookies) {
+    if (!c?.name) continue;
+    byName.set(c.name, c.value);
+  }
+  return [...byName.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
+}
+
+async function captureAiStudioFromElectronSession(electronSession, webContents, opts = {}) {
+  if (!electronSession?.cookies?.get) return null;
+  const [domCookies, urlCookies] = await Promise.all([
+    electronSession.cookies.get({ domain: "google.com" }).catch(() => []),
+    electronSession.cookies.get({ url: "https://aistudio.google.com" }).catch(() => []),
+  ]);
+  const cookies = deduplicateCookies([...domCookies, ...urlCookies]);
+  const byName = new Map(cookies.map((c) => [c.name, c.value]));
+  const sapisid = byName.get("SAPISID") || byName.get("__Secure-3PAPISID") || byName.get("__Secure-1PAPISID") || "";
+  if (!sapisid) return null;
+
+  let email = "";
+  let clientKey = "";
+  let authUser = "0";
+
+  if (webContents && !webContents.isDestroyed?.()) {
+    try {
+      const meta = await webContents.executeJavaScript(
+        `(() => {
+          let email = "";
+          let clientKey = "";
+          let authUser = "0";
+          try {
+            const wiz = window.WIZ_global_data || {};
+            if (typeof wiz.oPEP7c === "string" && wiz.oPEP7c.includes("@")) email = wiz.oPEP7c;
+            if (wiz.HiPsbb !== undefined && wiz.HiPsbb !== null) authUser = String(wiz.HiPsbb);
+            for (const v of Object.values(wiz)) {
+              if (typeof v !== "string") continue;
+              if (!email && /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$/.test(v)) email = v;
+              if (!clientKey && /^AIza[0-9A-Za-z_-]{30,45}$/.test(v)) clientKey = v;
+            }
+          } catch {}
+          if (!email) {
+            try {
+              const el = document.querySelector("[aria-label*='@'], [data-email]");
+              const attr = el?.getAttribute("data-email") || el?.getAttribute("aria-label") || "";
+              const m = attr.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/);
+              if (m) email = m[0];
+            } catch {}
+          }
+          if (!clientKey) {
+            try {
+              for (const sc of document.querySelectorAll("script")) {
+                const txt = sc.textContent || "";
+                const m = txt.match(/AIza[0-9A-Za-z_-]{30,45}/);
+                if (m) { clientKey = m[0]; break; }
+              }
+            } catch {}
+          }
+          try {
+            const u = new URL(window.location.href);
+            if (u.searchParams.get("authuser")) authUser = u.searchParams.get("authuser");
+          } catch {}
+          return { email, clientKey, authUser };
+        })()`,
+        true
+      );
+      if (meta && typeof meta === "object") {
+        email = String(meta.email || "").trim();
+        clientKey = String(meta.clientKey || "").trim();
+        authUser = String(meta.authUser || "0").trim() || "0";
+      }
+    } catch {}
+  }
+
+  return {
+    type: "aistudio-web",
+    email,
+    cookies,
+    cookieHeader: buildCookieHeaderFromEntries(cookies),
+    sapisid,
+    clientKey,
+    authUser,
+    model: String(opts?.model || "gemini-2.5-pro").trim() || "gemini-2.5-pro",
+    capturedAt: new Date().toISOString(),
+  };
+}
+
+function fetchChatGptAuthSessionNode(cookieHeader) {
+  return new Promise((resolve) => {
+    const req = https.request(
+      {
+        hostname: "chatgpt.com",
+        port: 443,
+        path: "/api/auth/session",
+        method: "GET",
+        headers: {
+          Cookie: cookieHeader,
+          Accept: "application/json",
+          "User-Agent":
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        },
+        timeout: 12_000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          } catch {
+            resolve(null);
+          }
+        });
+      }
+    );
+    req.on("error", () => resolve(null));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.end();
+  });
+}
+
+async function captureChatGptFromElectronSession(electronSession, webContents, opts = {}) {
+  if (!electronSession?.cookies?.get) return null;
+  const [cgCookies, oaCookies] = await Promise.all([
+    electronSession.cookies.get({ domain: "chatgpt.com" }).catch(() => []),
+    electronSession.cookies.get({ domain: "openai.com" }).catch(() => []),
+  ]);
+  const cookies = deduplicateCookies([...cgCookies, ...oaCookies]);
+  const hasSessionCookie = cookies.some((c) => c.name.startsWith("__Secure-next-auth.session-token"));
+  if (!hasSessionCookie) return null;
+
+  const cookieHeader = buildCookieHeaderFromEntries(cookies);
+  let sessionData = null;
+
+  if (webContents && !webContents.isDestroyed?.()) {
+    try {
+      sessionData = await webContents.executeJavaScript(
+        `fetch("/api/auth/session", { credentials: "include" }).then((r) => (r.ok ? r.json() : null)).catch(() => null)`,
+        true
+      );
+    } catch {}
+  }
+  if (!sessionData || !sessionData.accessToken) {
+    sessionData = await fetchChatGptAuthSessionNode(cookieHeader);
+  }
+  const accessToken = typeof sessionData?.accessToken === "string" ? sessionData.accessToken.trim() : "";
+  if (!accessToken) return null;
+
+  const email =
+    (typeof sessionData?.user?.email === "string" && sessionData.user.email.trim()) ||
+    (typeof sessionData?.user?.name === "string" && sessionData.user.name.trim()) ||
+    "";
+
+  return {
+    type: "chatgpt-web",
+    email,
+    accessToken,
+    cookies,
+    cookieHeader,
+    model: String(opts?.model || "gpt-4o").trim() || "gpt-4o",
+    capturedAt: new Date().toISOString(),
+  };
+}
 const remoteClientsByHostId = new Map();
 const remoteWindowsByHostId = new Map();
 const suppressEchoByHostId = new Map();
@@ -309,10 +494,275 @@ function registerIpcHandlers(mgr) {
         callRemoteOrLocal(event, "POST", "/account/save-local", { name }, () =>
           requireLocalMgr().saveLocalProfile(name)
         ),
-      "agy-account:saveAiStudioProfile": (event, name, apiKey, model) =>
-        callRemoteOrLocal(event, "POST", "/account/save-aistudio", { name, apiKey, model }, () =>
-          requireLocalMgr().saveAiStudioProfile(name, apiKey, model)
+      "agy-account:saveAiStudioWebProfile": (event, name, sessionObj) =>
+        callRemoteOrLocal(event, "POST", "/account/save-aistudio-web", { name, session: sessionObj }, () =>
+          requireLocalMgr().saveAiStudioWebProfile(name, sessionObj)
         ),
+      "agy-account:captureAiStudioWeb": async (event, opts = {}) => {
+        const { BrowserWindow, session } = require("electron");
+        const partition = typeof opts?.partition === "string" && opts.partition.trim() ? opts.partition.trim() : "persist:agy-browser";
+        const ses = session.fromPartition(partition);
+        const openWin = BrowserWindow.getAllWindows().find((w) => {
+          try {
+            const u = w.webContents.getURL();
+            return /^https:\/\/aistudio\.google\.com\//i.test(u);
+          } catch {
+            return false;
+          }
+        });
+        const captured = await captureAiStudioFromElectronSession(ses, openWin ? openWin.webContents : null, opts);
+        if (!captured || !captured.sapisid) {
+          throw new Error("No active Google AI Studio session found in the Integrated Browser. Click Sign in to Google AI Studio first.");
+        }
+        const profileName = String(opts?.name || "").trim();
+        return callRemoteOrLocal(
+          event,
+          "POST",
+          "/account/save-aistudio-web",
+          { name: profileName, session: captured },
+          () => requireLocalMgr().saveAiStudioWebProfile(profileName, captured)
+        );
+      },
+      "agy-account:signInAiStudioWeb": async (event, opts = {}) => {
+        const { BrowserWindow, session } = require("electron");
+        const partition = typeof opts?.partition === "string" && opts.partition.trim() ? opts.partition.trim() : "persist:agy-browser";
+        const ses = session.fromPartition(partition);
+        const targetUrl = "https://aistudio.google.com/prompts/new_chat";
+        const authWin = new BrowserWindow({
+          width: 1180,
+          height: 840,
+          title: "Sign in to Google AI Studio",
+          autoHideMenuBar: true,
+          webPreferences: {
+            partition,
+            nodeIntegration: false,
+            contextIsolation: true,
+          },
+        });
+        const cleanUa = authWin.webContents
+          .getUserAgent()
+          .replace(/\s*Electron\/[\d.]+/gi, "")
+          .replace(/\s*Antigravity\/[\d.]+/gi, "");
+        authWin.webContents.setUserAgent(cleanUa);
+
+        return new Promise((resolve, reject) => {
+          let settled = false;
+          let checking = false;
+          let pollTimer = null;
+          let timeoutTimer = null;
+
+          const cleanup = () => {
+            if (pollTimer) clearInterval(pollTimer);
+            if (timeoutTimer) clearTimeout(timeoutTimer);
+            pollTimer = null;
+            timeoutTimer = null;
+          };
+
+          const tryCapture = async () => {
+            if (settled || checking || authWin.isDestroyed()) return;
+            checking = true;
+            try {
+              const currentUrl = authWin.webContents.getURL();
+              if (!/^https:\/\/aistudio\.google\.com\//i.test(currentUrl)) return;
+              if (/accounts\.google\.com/i.test(currentUrl)) return;
+              const captured = await captureAiStudioFromElectronSession(ses, authWin.webContents, opts);
+              if (!captured || !captured.sapisid) return;
+              settled = true;
+              cleanup();
+              const profileName = String(opts?.name || "").trim();
+              const res = await callRemoteOrLocal(
+                event,
+                "POST",
+                "/account/save-aistudio-web",
+                { name: profileName, session: captured },
+                () => requireLocalMgr().saveAiStudioWebProfile(profileName, captured)
+              );
+              try {
+                if (!authWin.isDestroyed()) authWin.close();
+              } catch {}
+              resolve({ ok: true, ...res, email: captured.email || res?.email || "" });
+            } catch (err) {
+              if (settled) return;
+            } finally {
+              checking = false;
+            }
+          };
+
+          authWin.webContents.on("did-finish-load", () => {
+            setTimeout(() => void tryCapture(), 700);
+          });
+          authWin.webContents.on("did-navigate", () => {
+            setTimeout(() => void tryCapture(), 700);
+          });
+          pollTimer = setInterval(() => void tryCapture(), 1500);
+          timeoutTimer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            try {
+              if (!authWin.isDestroyed()) authWin.close();
+            } catch {}
+            reject(new Error("Timed out waiting for Google AI Studio sign-in"));
+          }, 5 * 60 * 1000);
+
+          authWin.on("closed", () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error("Sign-in window closed before Google AI Studio session was captured"));
+          });
+
+          authWin.loadURL(targetUrl).catch((err) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err);
+          });
+          authWin.show();
+          authWin.focus();
+        });
+      },
+      "agy-account:saveChatGptWebProfile": (event, name, sessionObj) =>
+        callRemoteOrLocal(event, "POST", "/account/save-chatgpt-web", { name, session: sessionObj }, () =>
+          requireLocalMgr().saveChatGptWebProfile(name, sessionObj)
+        ),
+      "agy-account:captureChatGptWeb": async (event, opts = {}) => {
+        const { BrowserWindow, session } = require("electron");
+        const rawSlug = String(opts?.name || "default").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-") || "default";
+        const partitions = [
+          typeof opts?.partition === "string" && opts.partition.trim() ? opts.partition.trim() : null,
+          `persist:chatgpt-${rawSlug}`,
+          "persist:chatgpt-default",
+          "persist:agy-browser",
+        ].filter(Boolean);
+        let captured = null;
+        for (const part of [...new Set(partitions)]) {
+          const ses = session.fromPartition(part);
+          const openWin = BrowserWindow.getAllWindows().find((w) => {
+            try {
+              return /^https:\/\/(chat\.openai\.com|chatgpt\.com)\//i.test(w.webContents.getURL());
+            } catch {
+              return false;
+            }
+          });
+          captured = await captureChatGptFromElectronSession(ses, openWin ? openWin.webContents : null, opts);
+          if (captured && captured.accessToken) break;
+        }
+        if (!captured || !captured.accessToken) {
+          throw new Error("No active ChatGPT session found in the Integrated Browser. Click Sign in to ChatGPT first.");
+        }
+        const profileName = String(opts?.name || "").trim();
+        return callRemoteOrLocal(
+          event,
+          "POST",
+          "/account/save-chatgpt-web",
+          { name: profileName, session: captured },
+          () => requireLocalMgr().saveChatGptWebProfile(profileName, captured)
+        );
+      },
+      "agy-account:signInChatGptWeb": async (event, opts = {}) => {
+        const { BrowserWindow, session } = require("electron");
+        const rawSlug = String(opts?.name || "default").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-") || "default";
+        const partition =
+          typeof opts?.partition === "string" && opts.partition.trim()
+            ? opts.partition.trim()
+            : `persist:chatgpt-${rawSlug}`;
+        const ses = session.fromPartition(partition);
+        const targetUrl = "https://chatgpt.com";
+        const authWin = new BrowserWindow({
+          width: 1180,
+          height: 840,
+          title: "Sign in to ChatGPT",
+          autoHideMenuBar: true,
+          webPreferences: {
+            partition,
+            nodeIntegration: false,
+            contextIsolation: true,
+          },
+        });
+        const cleanUa = authWin.webContents
+          .getUserAgent()
+          .replace(/\s*Electron\/[\d.]+/gi, "")
+          .replace(/\s*Antigravity\/[\d.]+/gi, "");
+        authWin.webContents.setUserAgent(cleanUa);
+
+        return new Promise((resolve, reject) => {
+          let settled = false;
+          let checking = false;
+          let pollTimer = null;
+          let timeoutTimer = null;
+
+          const cleanup = () => {
+            if (pollTimer) clearInterval(pollTimer);
+            if (timeoutTimer) clearTimeout(timeoutTimer);
+            pollTimer = null;
+            timeoutTimer = null;
+          };
+
+          const tryCapture = async () => {
+            if (settled || checking || authWin.isDestroyed()) return;
+            checking = true;
+            try {
+              const currentUrl = authWin.webContents.getURL();
+              if (!/^https:\/\/(chatgpt\.com|chat\.openai\.com)\//i.test(currentUrl)) return;
+              if (/auth0\.openai\.com|auth\.openai\.com/i.test(currentUrl)) return;
+              const captured = await captureChatGptFromElectronSession(ses, authWin.webContents, opts);
+              if (!captured || !captured.accessToken) return;
+              settled = true;
+              cleanup();
+              const profileName = String(opts?.name || "").trim();
+              const res = await callRemoteOrLocal(
+                event,
+                "POST",
+                "/account/save-chatgpt-web",
+                { name: profileName, session: captured },
+                () => requireLocalMgr().saveChatGptWebProfile(profileName, captured)
+              );
+              try {
+                if (!authWin.isDestroyed()) authWin.close();
+              } catch {}
+              resolve({ ok: true, ...res, email: captured.email || res?.email || "" });
+            } catch {
+              if (settled) return;
+            } finally {
+              checking = false;
+            }
+          };
+
+          authWin.webContents.on("did-finish-load", () => {
+            setTimeout(() => void tryCapture(), 900);
+          });
+          authWin.webContents.on("did-navigate", () => {
+            setTimeout(() => void tryCapture(), 900);
+          });
+          pollTimer = setInterval(() => void tryCapture(), 2000);
+          timeoutTimer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            try {
+              if (!authWin.isDestroyed()) authWin.close();
+            } catch {}
+            reject(new Error("Timed out waiting for ChatGPT sign-in"));
+          }, 5 * 60 * 1000);
+
+          authWin.on("closed", () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error("Sign-in window closed before ChatGPT session was captured"));
+          });
+
+          authWin.loadURL(targetUrl).catch((err) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err);
+          });
+          authWin.show();
+          authWin.focus();
+        });
+      },
       "agy-account:saveClaudeDesktopProfile": (event, name, opts) =>
         callRemoteOrLocal(event, "POST", "/account/save-claude", { name, ...(opts || {}) }, () =>
           requireLocalMgr().saveClaudeDesktopProfile(name, opts || {})
@@ -334,7 +784,7 @@ function registerIpcHandlers(mgr) {
         const safeUrl =
           typeof targetUrl === "string" && /^https?:\/\//i.test(targetUrl.trim())
             ? targetUrl.trim()
-            : "https://aistudio.google.com/apikey";
+            : "https://aistudio.google.com/prompts/new_chat";
         const browserWin = new BrowserWindow({
           width: 1280,
           height: 860,

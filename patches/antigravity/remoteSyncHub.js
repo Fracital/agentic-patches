@@ -557,12 +557,21 @@ class RemoteSyncHubServer {
           sendJson(res, 200, await this.accountManager.saveLocalProfile(body?.name));
           return;
         }
-        if (method === "POST" && pathname === "/account/save-aistudio") {
+        if (method === "POST" && pathname === "/account/save-aistudio-web") {
           const body = await readJsonBody(req);
           sendJson(
             res,
             200,
-            await this.accountManager.saveAiStudioProfile(body?.name, body?.apiKey, body?.model)
+            await this.accountManager.saveAiStudioWebProfile(body?.name, body?.session || body)
+          );
+          return;
+        }
+        if (method === "POST" && pathname === "/account/save-chatgpt-web") {
+          const body = await readJsonBody(req);
+          sendJson(
+            res,
+            200,
+            await this.accountManager.saveChatGptWebProfile(body?.name, body?.session || body)
           );
           return;
         }

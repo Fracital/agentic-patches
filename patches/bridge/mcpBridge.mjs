@@ -6,12 +6,26 @@
  *   - Claude Desktop / external <-> Antigravity conversations (`antigravity_list`, `antigravity_send`, `antigravity_inspect`)
  */
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const {
+  AI_STUDIO_WEB_RPC_URL,
+  buildAiStudioWebHeaders,
+  buildCookieHeaderFromList,
+  buildMakerSuiteRpcPayload,
+  extractAiStudioSapisid,
+  parseMakerSuiteRpcResponse,
+} = require("../antigravity/accountProxy.js");
+
+const CHATGPT_CONVERSATION_URL = "https://chatgpt.com/backend-api/conversation";
 
 const SERVER_INFO = {
   name: "agentic-bridge",
@@ -44,7 +58,7 @@ export const BRIDGE_TOOLS = [
   {
     name: "ai_studio_prompt",
     description:
-      "Send a prompt directly to Google AI Studio (Gemini API) using GEMINI_API_KEY or the aiStudio config in ~/.local/state/agy-account/config.json.",
+      "Send a prompt directly to Google AI Studio using a captured web session (aistudio_session.json in the unified account pool).",
     inputSchema: {
       type: "object",
       properties: {
@@ -52,6 +66,21 @@ export const BRIDGE_TOOLS = [
         model: { type: "string", description: "Gemini model ID (default from config or gemini-2.5-pro)." },
         system_instruction: { type: "string", description: "Optional system instruction." },
         temperature: { type: "number", description: "Optional sampling temperature (0.0 to 2.0)." },
+      },
+      required: ["prompt"],
+    },
+  },
+  {
+    name: "chatgpt_prompt",
+    description:
+      "Send a prompt to ChatGPT (chatgpt.com) using a captured web session (chatgpt_session.json in the unified account pool).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "Prompt to send to ChatGPT." },
+        model: { type: "string", description: "ChatGPT model slug (default from session or gpt-4o)." },
+        conversation_id: { type: "string", description: "Optional ChatGPT conversation ID to continue." },
+        parent_message_id: { type: "string", description: "Optional parent message UUID for follow-up turns." },
       },
       required: ["prompt"],
     },
@@ -110,40 +139,140 @@ function findExecutable(name, fallbacks = []) {
   return null;
 }
 
+function getProfileSearchRoots(homeDir = os.homedir()) {
+  const roots = [];
+  if (process.env.AGY_ACCOUNT_STATE_DIR && homeDir === os.homedir()) {
+    roots.push(path.join(path.resolve(process.env.AGY_ACCOUNT_STATE_DIR), "profiles"));
+  }
+  roots.push(path.join(homeDir, ".local", "state", "agy-account", "profiles"));
+  roots.push(path.join(homeDir, ".local", "share", "agy-account", "profiles"));
+  return [...new Set(roots)];
+}
+
 export function loadAiStudioConfig(homeDir = os.homedir()) {
   const candidates = [
-    path.join(process.env.XDG_CONFIG_HOME || path.join(homeDir, ".config"), "agentic-patches", "config.json"),
+    path.join(homeDir, ".config", "agentic-patches", "config.json"),
     path.join(homeDir, ".local", "state", "agy-account", "config.json"),
   ];
   let fileCfg = {};
   for (const cfgPath of candidates) {
     try {
       const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8"))?.aiStudio;
-      if (parsed && typeof parsed === "object" && (parsed.apiKey || parsed.model)) {
+      if (parsed && typeof parsed === "object" && (parsed.model || parsed.mode)) {
         fileCfg = parsed;
-        if (parsed.apiKey) break;
+        break;
       }
     } catch {}
   }
-  let apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_AI_STUDIO_API_KEY || fileCfg.apiKey || "").trim();
-  let model = (fileCfg.model || process.env.AI_STUDIO_MODEL || "gemini-2.5-pro").trim();
-  if (!apiKey) {
-    const profilesDir = path.join(homeDir, ".local", "state", "agy-account", "profiles");
+
+  let session = null;
+  for (const profilesDir of getProfileSearchRoots(homeDir)) {
     try {
+      if (!fs.existsSync(profilesDir)) continue;
       for (const ent of fs.readdirSync(profilesDir, { withFileTypes: true })) {
         if (!ent.isDirectory()) continue;
-        const kf = path.join(profilesDir, ent.name, "aistudio_key.json");
-        if (!fs.existsSync(kf)) continue;
-        const parsed = JSON.parse(fs.readFileSync(kf, "utf8"));
-        if (typeof parsed?.apiKey === "string" && parsed.apiKey.trim()) {
-          apiKey = parsed.apiKey.trim();
-          if (typeof parsed.model === "string" && parsed.model.trim()) model = parsed.model.trim();
+        const sf = path.join(profilesDir, ent.name, "aistudio_session.json");
+        if (!fs.existsSync(sf)) continue;
+        const parsed = JSON.parse(fs.readFileSync(sf, "utf8"));
+        const sapisid = extractAiStudioSapisid(parsed);
+        if (parsed && sapisid) {
+          const cookies = Array.isArray(parsed.cookies) ? parsed.cookies : [];
+          const cookieHeader =
+            (typeof parsed.cookieHeader === "string" && parsed.cookieHeader.trim()) ||
+            buildCookieHeaderFromList(cookies);
+          session = {
+            type: "aistudio-web",
+            email: typeof parsed.email === "string" ? parsed.email.trim() : "",
+            cookies,
+            cookieHeader,
+            sapisid,
+            clientKey: typeof parsed.clientKey === "string" ? parsed.clientKey.trim() : "",
+            authUser: String(parsed.authUser || "0").trim() || "0",
+            model: (typeof parsed.model === "string" && parsed.model.trim()) || "gemini-2.5-pro",
+            capturedAt: parsed.capturedAt || null,
+          };
           break;
+        }
+      }
+      if (session) break;
+    } catch {}
+  }
+
+  const model = (fileCfg.model || session?.model || process.env.AI_STUDIO_MODEL || "gemini-2.5-pro").trim();
+  return {
+    authMode: "web-session",
+    email: session?.email || null,
+    model,
+    mode: fileCfg.mode === "always" ? "always" : "fallback",
+    session,
+    configured: Boolean(session),
+  };
+}
+
+export function loadChatGptConfig(homeDir = os.homedir()) {
+  let session = null;
+  for (const profilesDir of getProfileSearchRoots(homeDir)) {
+    try {
+      if (!fs.existsSync(profilesDir)) continue;
+      for (const ent of fs.readdirSync(profilesDir, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const sf = path.join(profilesDir, ent.name, "chatgpt_session.json");
+        if (!fs.existsSync(sf)) continue;
+        const parsed = JSON.parse(fs.readFileSync(sf, "utf8"));
+        if (parsed && typeof parsed.accessToken === "string" && parsed.accessToken.trim()) {
+          const cookies = Array.isArray(parsed.cookies) ? parsed.cookies : [];
+          const cookieHeader =
+            (typeof parsed.cookieHeader === "string" && parsed.cookieHeader.trim()) ||
+            buildCookieHeaderFromList(cookies);
+          session = {
+            type: "chatgpt-web",
+            email: typeof parsed.email === "string" ? parsed.email.trim() : "",
+            accessToken: parsed.accessToken.trim(),
+            cookies,
+            cookieHeader,
+            model: (typeof parsed.model === "string" && parsed.model.trim()) || "gpt-4o",
+            capturedAt: parsed.capturedAt || null,
+          };
+          break;
+        }
+      }
+      if (session) break;
+    } catch {}
+  }
+  return {
+    authMode: "web-session",
+    email: session?.email || null,
+    model: session?.model || "gpt-4o",
+    session,
+    configured: Boolean(session),
+  };
+}
+
+export function parseChatGptSseResponse(rawText) {
+  let text = "";
+  let conversationId = null;
+  let messageId = null;
+  const lines = String(rawText || "").split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) continue;
+    const payload = trimmed.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    try {
+      const evt = JSON.parse(payload);
+      if (evt?.conversation_id) conversationId = evt.conversation_id;
+      const msg = evt?.message;
+      if (msg && msg.author?.role === "assistant") {
+        if (msg.id) messageId = msg.id;
+        const parts = msg?.content?.parts;
+        if (Array.isArray(parts)) {
+          const joined = parts.filter((p) => typeof p === "string").join("");
+          if (joined) text = joined;
         }
       }
     } catch {}
   }
-  return { apiKey, model, mode: fileCfg.mode === "always" ? "always" : "fallback", configured: Boolean(apiKey) };
+  return { text, conversation_id: conversationId, message_id: messageId };
 }
 
 function runExecFile(bin, args, opts = {}) {
@@ -188,7 +317,7 @@ function runExecFile(bin, args, opts = {}) {
   });
 }
 
-function httpsPostJson(urlStr, payload, timeoutMs = 120000) {
+function httpsPostJson(urlStr, payload, extraHeaders = {}, timeoutMs = 120000) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlStr);
     const body = Buffer.from(JSON.stringify(payload), "utf8");
@@ -201,6 +330,7 @@ function httpsPostJson(urlStr, payload, timeoutMs = 120000) {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...extraHeaders,
           "Content-Length": String(body.length),
         },
         timeout: timeoutMs,
@@ -211,18 +341,21 @@ function httpsPostJson(urlStr, payload, timeoutMs = 120000) {
         res.on("end", () => {
           const raw = Buffer.concat(chunks).toString("utf8");
           if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+            const cleaned = raw.replace(/^\)\]\}'\s*/, "");
             try {
-              resolve(JSON.parse(raw));
+              resolve(JSON.parse(cleaned));
             } catch {
               resolve({ raw });
             }
           } else {
-            reject(new Error(`Google AI Studio HTTP ${res.statusCode}: ${raw.slice(0, 400)}`));
+            const err = new Error(`HTTP ${res.statusCode}: ${raw.slice(0, 400)}`);
+            err.statusCode = res.statusCode;
+            reject(err);
           }
         });
       }
     );
-    req.on("timeout", () => req.destroy(new Error("Google AI Studio request timed out")));
+    req.on("timeout", () => req.destroy(new Error("Upstream web session request timed out")));
     req.on("error", reject);
     req.write(body);
     req.end();
@@ -244,13 +377,20 @@ export async function executeBridgeTool(name, args = {}, deps = {}) {
 
   if (name === "bridge_status") {
     const ai = loadAiStudioConfig(homeDir);
+    const cg = loadChatGptConfig(homeDir);
     return {
       claudeCliAvailable: Boolean(claudeBin),
       claudeCliPath: claudeBin,
       agyAgentsAvailable: Boolean(agyAgentsBin),
       agyAgentsPath: agyAgentsBin,
+      aiStudioAuthMode: ai.authMode,
+      aiStudioEmail: ai.email,
       aiStudioConfigured: ai.configured,
       aiStudioDefaultModel: ai.model,
+      chatgptAuthMode: cg.authMode,
+      chatgptEmail: cg.email,
+      chatgptConfigured: cg.configured,
+      chatgptDefaultModel: cg.model,
     };
   }
 
@@ -287,29 +427,101 @@ export async function executeBridgeTool(name, args = {}, deps = {}) {
 
   if (name === "ai_studio_prompt") {
     const ai = loadAiStudioConfig(homeDir);
-    if (!ai.apiKey) {
-      throw new Error("Google AI Studio API key not configured. Set GEMINI_API_KEY or configure aiStudio in Antigravity Accounts.");
+    if (!ai.session) {
+      throw new Error(
+        "Google AI Studio web session not configured. Open Antigravity Accounts and click Sign in to Google AI Studio."
+      );
     }
     const prompt = String(args.prompt || "").trim();
     if (!prompt) throw new Error("prompt is required");
     const model = String(args.model || ai.model || "gemini-2.5-pro").replace(/^models\//, "");
-    const payload = {
+    const reqObj = {
+      model,
       contents: [{ role: "user", parts: [{ text: prompt }] }],
     };
     if (args.system_instruction) {
-      payload.systemInstruction = { parts: [{ text: String(args.system_instruction) }] };
+      reqObj.systemInstruction = { parts: [{ text: String(args.system_instruction) }] };
     }
     if (args.temperature !== undefined && Number.isFinite(Number(args.temperature))) {
-      payload.generationConfig = { temperature: Number(args.temperature) };
+      reqObj.generationConfig = { temperature: Number(args.temperature) };
     }
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(ai.apiKey)}`;
-    const data = await postJsonFn(url, payload);
-    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const payload = buildMakerSuiteRpcPayload(reqObj, model);
+    const headers = buildAiStudioWebHeaders(ai.session);
+    let rawResp;
+    try {
+      rawResp = await postJsonFn(AI_STUDIO_WEB_RPC_URL, payload, headers);
+    } catch (err) {
+      if (err?.statusCode === 401 || err?.statusCode === 403) {
+        throw new Error("AI Studio web session expired: click Sign in to Google AI Studio to refresh");
+      }
+      throw err;
+    }
+    const parsed = parseMakerSuiteRpcResponse(rawResp);
+    const parts = parsed?.candidates?.[0]?.content?.parts || [];
     const text = parts.map((p) => p?.text || "").join("");
+    const functionCalls = parts.filter((p) => p?.functionCall).map((p) => p.functionCall);
     return {
       model,
+      authMode: "web-session",
       text,
-      usageMetadata: data?.usageMetadata || null,
+      ...(functionCalls.length > 0 ? { functionCalls } : {}),
+      usageMetadata: parsed?.usageMetadata || null,
+    };
+  }
+
+  if (name === "chatgpt_prompt") {
+    const cg = loadChatGptConfig(homeDir);
+    if (!cg.session) {
+      throw new Error("ChatGPT web session not configured. Open Antigravity Accounts and click Sign in to ChatGPT.");
+    }
+    const prompt = String(args.prompt || "").trim();
+    if (!prompt) throw new Error("prompt is required");
+    const model = String(args.model || cg.model || "gpt-4o").trim() || "gpt-4o";
+    const payload = {
+      action: "next",
+      messages: [
+        {
+          id: crypto.randomUUID(),
+          author: { role: "user" },
+          content: { content_type: "text", parts: [prompt] },
+        },
+      ],
+      parent_message_id: String(args.parent_message_id || crypto.randomUUID()),
+      model,
+      ...(args.conversation_id ? { conversation_id: String(args.conversation_id) } : {}),
+    };
+    const headers = {
+      Authorization: `Bearer ${cg.session.accessToken}`,
+      Cookie: cg.session.cookieHeader || "",
+      Accept: "text/event-stream",
+      Origin: "https://chatgpt.com",
+      Referer: "https://chatgpt.com/",
+      "User-Agent":
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    };
+    let rawResp;
+    try {
+      rawResp = await postJsonFn(CHATGPT_CONVERSATION_URL, payload, headers);
+    } catch (err) {
+      if (err?.statusCode === 401 || err?.statusCode === 403) {
+        throw new Error("ChatGPT web session expired: click Sign in to ChatGPT to refresh");
+      }
+      throw err;
+    }
+    const sseText = typeof rawResp === "string" ? rawResp : typeof rawResp?.raw === "string" ? rawResp.raw : "";
+    const parsed = sseText
+      ? parseChatGptSseResponse(sseText)
+      : {
+          text: rawResp?.message?.content?.parts?.join("") || rawResp?.text || "",
+          conversation_id: rawResp?.conversation_id || null,
+          message_id: rawResp?.message?.id || null,
+        };
+    return {
+      model,
+      authMode: "web-session",
+      text: parsed.text,
+      conversation_id: parsed.conversation_id,
+      message_id: parsed.message_id,
     };
   }
 

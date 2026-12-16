@@ -48,24 +48,91 @@ test("MCP bridge exposes initialize, tools/list, and two-way tool calls", async 
 
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "agy-bridge-test-"));
   try {
-    fs.mkdirSync(path.join(tmpHome, ".local", "state", "agy-account"), { recursive: true });
+    const aiProfDir = path.join(tmpHome, ".local", "state", "agy-account", "profiles", "aistudio-main");
+    fs.mkdirSync(aiProfDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpHome, ".local", "state", "agy-account", "config.json"),
-      JSON.stringify({ aiStudio: { apiKey: "AIzaFakeKey123", model: "gemini-2.5-pro" } })
+      path.join(aiProfDir, "aistudio_session.json"),
+      JSON.stringify({
+        type: "aistudio-web",
+        email: "vida@example.com",
+        sapisid: "SAPISID_TEST_VALUE",
+        cookies: [
+          { name: "SAPISID", value: "SAPISID_TEST_VALUE", domain: ".google.com", path: "/" },
+          { name: "__Secure-3PAPISID", value: "P3_TEST_VALUE", domain: ".google.com", path: "/" },
+        ],
+        cookieHeader: "SAPISID=SAPISID_TEST_VALUE; __Secure-3PAPISID=P3_TEST_VALUE",
+        authUser: "0",
+        model: "gemini-2.5-pro",
+      })
     );
+
+    const cgProfDir = path.join(tmpHome, ".local", "state", "agy-account", "profiles", "chatgpt-main");
+    fs.mkdirSync(cgProfDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cgProfDir, "chatgpt_session.json"),
+      JSON.stringify({
+        type: "chatgpt-web",
+        email: "vida-cg@example.com",
+        accessToken: "eyFakeChatGptToken",
+        cookies: [
+          { name: "__Secure-next-auth.session-token", value: "sess-tok", domain: "chatgpt.com", path: "/" },
+        ],
+        cookieHeader: "__Secure-next-auth.session-token=sess-tok",
+        model: "gpt-4o",
+      })
+    );
+
+    const statusOut = await executeBridgeTool(
+      "bridge_status",
+      {},
+      { homeDir: tmpHome, claudeBin: "/fake/claude", agyAgentsBin: "/fake/agy-agents" }
+    );
+    assert.equal(statusOut.aiStudioAuthMode, "web-session");
+    assert.equal(statusOut.aiStudioEmail, "vida@example.com");
+    assert.equal(statusOut.aiStudioConfigured, true);
+    assert.equal(statusOut.chatgptAuthMode, "web-session");
+    assert.equal(statusOut.chatgptEmail, "vida-cg@example.com");
+    assert.equal(statusOut.chatgptConfigured, true);
+
     const aiOut = await executeBridgeTool(
       "ai_studio_prompt",
       { prompt: "say hi" },
       {
         homeDir: tmpHome,
-        postJsonFn: async (url, payload) => {
-          assert.match(url, /gemini-2\.5-pro:generateContent/);
+        postJsonFn: async (url, payload, headers) => {
+          assert.match(url, /alkalimakersuite-pa\.clients6\.google\.com\/\$rpc\/.*MakerSuiteService\/GenerateContent/);
+          assert.match(headers.Authorization, /^SAPISIDHASH \d+_[0-9a-f]{40}/);
+          assert.match(headers.Authorization, /SAPISID3PHASH \d+_[0-9a-f]{40}/);
+          assert.equal(headers.Origin, "https://aistudio.google.com");
+          assert.equal(payload.model, "models/gemini-2.5-pro");
           assert.equal(payload.contents[0].parts[0].text, "say hi");
-          return { candidates: [{ content: { parts: [{ text: "hi from gemini" }] } }] };
+          return { candidates: [{ content: { parts: [{ text: "hi from gemini web" }] } }] };
         },
       }
     );
-    assert.equal(aiOut.text, "hi from gemini");
+    assert.equal(aiOut.text, "hi from gemini web");
+    assert.equal(aiOut.authMode, "web-session");
+
+    const cgOut = await executeBridgeTool(
+      "chatgpt_prompt",
+      { prompt: "hello gpt" },
+      {
+        homeDir: tmpHome,
+        postJsonFn: async (url, payload, headers) => {
+          assert.equal(url, "https://chatgpt.com/backend-api/conversation");
+          assert.equal(headers.Authorization, "Bearer eyFakeChatGptToken");
+          assert.match(headers.Cookie, /__Secure-next-auth\.session-token=sess-tok/);
+          assert.equal(payload.model, "gpt-4o");
+          return {
+            raw:
+              'data: {"conversation_id":"conv-cg-1","message":{"id":"msg-1","author":{"role":"assistant"},"content":{"parts":["hi from chatgpt"]}}}\n\ndata: [DONE]\n',
+          };
+        },
+      }
+    );
+    assert.equal(cgOut.text, "hi from chatgpt");
+    assert.equal(cgOut.conversation_id, "conv-cg-1");
+    assert.equal(cgOut.authMode, "web-session");
 
     // Verify registerMcpBridge preserves existing servers and is idempotent.
     const agyMcp = path.join(tmpHome, ".gemini", "config", "mcp_config.json");
