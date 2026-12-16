@@ -954,6 +954,8 @@
   let worker = null;
   let workerBlobUrl = null;
   let workerReady = false;
+  let workerBlocked = false;
+  let workerReadyTimer = null;
   let workerMode = null;
   let offscreenActive = false;
   let runtimeBackend = "none";
@@ -1069,7 +1071,15 @@
     }
   }
 
+  function clearWorkerReadyTimer() {
+    if (workerReadyTimer) {
+      clearTimeout(workerReadyTimer);
+      workerReadyTimer = null;
+    }
+  }
+
   function terminateWorker() {
+    clearWorkerReadyTimer();
     if (worker) {
       try {
         worker.postMessage({ type: "dispose" });
@@ -1472,6 +1482,7 @@
 
   function startWorkerRenderer(opt, force2DFallback = false) {
     if (
+      workerBlocked ||
       typeof Worker !== "function" ||
       typeof Blob !== "function" ||
       typeof URL === "undefined" ||
@@ -1500,6 +1511,7 @@
       blobUrl = URL.createObjectURL(new Blob([WORKER_SRC], { type: "application/javascript" }));
       wkr = new Worker(blobUrl);
     } catch {
+      workerBlocked = true;
       if (blobUrl) {
         try { URL.revokeObjectURL(blobUrl); } catch {}
       }
@@ -1531,16 +1543,35 @@
     offscreenActive = true;
     runtimeBackend = force2DFallback || needs2D ? "2d" : "webgl2";
 
+    const fallbackFromBlockedWorker = () => {
+      if (worker !== wkr || workerReady) return;
+      workerBlocked = true;
+      terminateWorker();
+      if (canvasEl) {
+        canvasEl.remove();
+        canvasEl = null;
+      }
+      if (config.id !== "none") {
+        const currentOpt = getOption(config.id);
+        if (currentOpt.shader !== "wallpaper") {
+          applyMainThreadRenderer(currentOpt);
+          syncLoopState();
+        }
+      }
+    };
+
     wkr.onmessage = (ev) => {
       if (worker !== wkr) return;
       const msg = ev.data;
       if (!msg || typeof msg !== "object") return;
-      if (msg.type === "ready" || msg.type === "status") {
+      if (msg.type === "ready" || msg.type === "status" || msg.type === "backend") {
+        clearWorkerReadyTimer();
         workerReady = true;
         if (typeof msg.backend === "string") runtimeBackend = msg.backend;
         return;
       }
       if (msg.type === "need-2d-canvas") {
+        clearWorkerReadyTimer();
         if (!force2DFallback) {
           const currentOpt = getOption(config.id);
           if (!startWorkerRenderer(currentOpt, true)) {
@@ -1557,15 +1588,11 @@
 
     wkr.onerror = () => {
       if (worker !== wkr) return;
-      const wasReady = workerReady;
-      terminateWorker();
-      if (!wasReady && config.id !== "none") {
-        const currentOpt = getOption(config.id);
-        if (currentOpt.shader !== "wallpaper") {
-          applyMainThreadRenderer(currentOpt);
-          syncLoopState();
-        }
+      if (!workerReady) {
+        fallbackFromBlockedWorker();
+        return;
       }
+      terminateWorker();
     };
 
     try {
@@ -1588,11 +1615,20 @@
         [offscreen]
       );
     } catch {
+      workerBlocked = true;
       terminateWorker();
       canvas.remove();
       canvasEl = null;
       return false;
     }
+
+    // Electron CSP (worker-src 'self') fails blob: workers asynchronously after
+    // transferControlToOffscreen() detaches the canvas; fall back if no ready arrives.
+    clearWorkerReadyTimer();
+    workerReadyTimer = setTimeout(() => {
+      workerReadyTimer = null;
+      fallbackFromBlockedWorker();
+    }, 400);
 
     return true;
   }
@@ -1789,6 +1825,7 @@
   window.__agyBgCleanup = () => {
     stopLoop();
     cancelPointerRaf();
+    clearWorkerReadyTimer();
     if (resizeTimer) {
       clearTimeout(resizeTimer);
       resizeTimer = null;

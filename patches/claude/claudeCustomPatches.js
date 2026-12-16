@@ -49,7 +49,7 @@ const cssKeyByContents = new WeakMap();
 const loginRedirectGuard = new WeakMap();
 
 const DEFAULT_REMOTE_SYNC_HOST = "wisp.baby";
-const MAX_ONBOARDING_REDIRECTS = 2;
+const MAX_ONBOARDING_REDIRECTS = 1;
 const AUTO_EXPORT_DEBOUNCE_MS = 1500;
 
 let mainAttached = false;
@@ -82,15 +82,18 @@ function getPoolManager() {
   }
 }
 
-function ensureOnboardingConfigFlags(accountUuid) {
+function ensureOnboardingConfigFlags(accountUuid, opts = {}) {
   const cfgPath = resolveDesktopConfigPath();
+  const signedIn = opts && opts.signedIn === true;
   try {
     let cur = {};
     if (fs.existsSync(cfgPath)) {
       cur = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
     }
     let changed = false;
-    if (cur.windowSizeWasSignedIn !== true) {
+    // Only set windowSizeWasSignedIn after a real sessionKey cookie has been hydrated;
+    // setting it with no valid session cookie triggers a Claude Desktop router bootloop.
+    if (signedIn && cur.windowSizeWasSignedIn !== true) {
       cur.windowSizeWasSignedIn = true;
       changed = true;
     }
@@ -116,10 +119,17 @@ function ensureOnboardingConfigFlags(accountUuid) {
 }
 
 async function hydrateSessionCookies(ses, sessionObj) {
-  if (!ses || !ses.cookies || !sessionObj) return false;
+  let cookieStore = null;
+  try {
+    cookieStore = ses && ses.cookies ? ses.cookies : null;
+  } catch {
+    return false;
+  }
+  if (!cookieStore || !sessionObj) return false;
   const cookies = Array.isArray(sessionObj.cookies) ? sessionObj.cookies : [];
   if (cookies.length === 0) return false;
 
+  let hydratedSessionKey = false;
   for (const c of cookies) {
     if (!c || !c.name || !c.value) continue;
     const cookieDetails = {
@@ -136,36 +146,48 @@ async function hydrateSessionCookies(ses, sessionObj) {
       cookieDetails.expirationDate = c.expirationDate;
     }
     try {
-      await ses.cookies.set(cookieDetails);
+      await cookieStore.set(cookieDetails);
+      if (
+        (c.name === "sessionKey" || c.name === "sessionKeyV3") &&
+        typeof c.value === "string" &&
+        c.value.trim().length > 8
+      ) {
+        hydratedSessionKey = true;
+      }
     } catch (err) {
       console.warn("[claude-agentic] Cookie set failed for", c.name, err?.message || err);
     }
   }
   try {
-    if (typeof ses.cookies.flushStore === "function") {
-      await ses.cookies.flushStore();
+    if (typeof cookieStore.flushStore === "function") {
+      await cookieStore.flushStore();
     }
   } catch {}
-  ensureOnboardingConfigFlags(sessionObj.accountUuid || "");
-  return true;
+  ensureOnboardingConfigFlags(sessionObj.accountUuid || "", { signedIn: hydratedSessionKey });
+  return hydratedSessionKey;
 }
 
 async function captureSessionCookies(ses) {
-  if (!ses || !ses.cookies) return [];
-  const all = await ses.cookies.get({ domain: "claude.ai" });
-  return all
-    .filter((c) => c && c.name && c.value)
-    .map((c) => ({
-      url: "https://claude.ai",
-      name: c.name,
-      value: c.value,
-      domain: c.domain || ".claude.ai",
-      path: c.path || "/",
-      secure: Boolean(c.secure),
-      httpOnly: Boolean(c.httpOnly),
-      sameSite: c.sameSite || "lax",
-      ...(typeof c.expirationDate === "number" ? { expirationDate: c.expirationDate } : {}),
-    }));
+  try {
+    if (!ses || !ses.cookies) return [];
+    const all = await ses.cookies.get({ domain: "claude.ai" });
+    if (!Array.isArray(all)) return [];
+    return all
+      .filter((c) => c && c.name && c.value)
+      .map((c) => ({
+        url: "https://claude.ai",
+        name: c.name,
+        value: c.value,
+        domain: c.domain || ".claude.ai",
+        path: c.path || "/",
+        secure: Boolean(c.secure),
+        httpOnly: Boolean(c.httpOnly),
+        sameSite: c.sameSite || "lax",
+        ...(typeof c.expirationDate === "number" ? { expirationDate: c.expirationDate } : {}),
+      }));
+  } catch {
+    return [];
+  }
 }
 
 function hasSessionKeyCookie(cookies) {
@@ -291,12 +313,17 @@ function extractOAuthFromDesktopConfig(safeStorage, cfgPath = resolveDesktopConf
 
     const lastKnownAccountUuid =
       typeof cfg.lastKnownAccountUuid === "string" ? cfg.lastKnownAccountUuid.trim() : "";
-    const canDecrypt = Boolean(
-      safeStorage &&
-        typeof safeStorage.isEncryptionAvailable === "function" &&
-        safeStorage.isEncryptionAvailable() &&
-        typeof safeStorage.decryptString === "function"
-    );
+    let canDecrypt = false;
+    try {
+      canDecrypt = Boolean(
+        safeStorage &&
+          typeof safeStorage.isEncryptionAvailable === "function" &&
+          safeStorage.isEncryptionAvailable() &&
+          typeof safeStorage.decryptString === "function"
+      );
+    } catch {
+      canDecrypt = false;
+    }
 
     for (const key of ["oauth:tokenCacheV2", "oauth:tokenCache"]) {
       const raw = cfg[key];
@@ -395,9 +422,14 @@ function scheduleAutoExport(ses, safeStorage, mgr) {
 
 async function ensureSessionHydratedOrSynced(ses, mgr, opts = {}) {
   if (!mgr || !ses) return null;
-  let activeSession = mgr.getActiveSession();
+  let activeSession = null;
+  try {
+    activeSession = mgr.getActiveSession();
+  } catch {
+    activeSession = null;
+  }
 
-  if (!hasSessionCookies(activeSession)) {
+  if (!hasSessionKeyCookie(activeSession?.cookies)) {
     const now = Date.now();
     const force = Boolean(opts.forceSync);
     if (!startupSyncPromise && (force || now - lastStartupSyncAttemptAt > 15_000)) {
@@ -416,49 +448,60 @@ async function ensureSessionHydratedOrSynced(ses, mgr, opts = {}) {
     if (startupSyncPromise) {
       await startupSyncPromise;
     }
-    activeSession = mgr.getActiveSession();
+    try {
+      activeSession = mgr.getActiveSession();
+    } catch {
+      activeSession = null;
+    }
   }
 
-  if (activeSession && hasSessionCookies(activeSession)) {
-    await hydrateSessionCookies(ses, activeSession);
-    return activeSession;
+  if (activeSession && hasSessionKeyCookie(activeSession.cookies)) {
+    const hydrated = await hydrateSessionCookies(ses, activeSession);
+    return hydrated ? activeSession : null;
   }
 
-  ensureOnboardingConfigFlags(activeSession?.accountUuid || "");
+  ensureOnboardingConfigFlags(activeSession?.accountUuid || "", { signedIn: false });
   return null;
 }
 
-function attachOnboardingNavigationGuard(wc, ses, mgr) {
-  if (!wc || typeof wc.on !== "function" || !mgr) return;
+function attachOnboardingNavigationGuard(_wc, _ses, _mgr) {
+  // Intentionally do not intercept will-navigate or call wc.loadURL() inside will-navigate:
+  // redirecting during will-navigate causes redirect bounce loops with Claude Desktop's router.
+  // Safe single-shot onboarding redirect is handled in tryOnboardingDomReadyRedirect() on dom-ready.
+}
 
-  const guardNavigation = (ev, navUrl) => {
-    if (!navUrl || !isOnboardingOrLoginUrl(navUrl)) return;
-    const activeSession = mgr.getActiveSession();
-    // Only redirect if a real sessionKey/sessionKeyV3 cookie is present, and never exceed MAX_ONBOARDING_REDIRECTS.
-    if (!hasSessionCookies(activeSession) || !hasSessionKeyCookie(activeSession.cookies)) return;
+async function tryOnboardingDomReadyRedirect(wc, ses, mgr) {
+  try {
+    if (!wc || wc.isDestroyed?.() || !mgr || !ses) return false;
+    const url = wc.getURL?.() || "";
+    if (!isOnboardingOrLoginUrl(url)) return false;
+
+    let activeSession = null;
+    try {
+      activeSession = mgr.getActiveSession();
+    } catch {
+      activeSession = null;
+    }
+    if (!hasSessionKeyCookie(activeSession?.cookies)) {
+      activeSession = await ensureSessionHydratedOrSynced(ses, mgr);
+    }
+
     const attempts = loginRedirectGuard.get(wc) || 0;
-    if (attempts >= MAX_ONBOARDING_REDIRECTS) return;
+    if (!activeSession || !hasSessionKeyCookie(activeSession.cookies) || attempts >= MAX_ONBOARDING_REDIRECTS) {
+      return false;
+    }
 
     loginRedirectGuard.set(wc, attempts + 1);
-    if (ev && typeof ev.preventDefault === "function") {
-      ev.preventDefault();
-    }
-    const dest = getDestinationUrl(navUrl);
-    void (async () => {
-      if (ses) {
-        await hydrateSessionCookies(ses, activeSession);
-      }
-      try {
-        if (!wc.isDestroyed?.()) {
-          await wc.loadURL(dest);
-        }
-      } catch {}
-    })();
-  };
+    const hydrated = await hydrateSessionCookies(ses, activeSession);
+    if (!hydrated) return false;
 
-  wc.on("will-navigate", (ev, navUrl) => {
-    guardNavigation(ev, navUrl);
-  });
+    const dest = getDestinationUrl(url);
+    if (!wc.isDestroyed?.()) {
+      await wc.loadURL(dest);
+      return true;
+    }
+  } catch {}
+  return false;
 }
 
 function broadcastStateChange(status) {
@@ -566,54 +609,71 @@ function extractHeader(headers, name) {
 }
 
 function attachRateLimitRotation(ses, mgr) {
-  if (!ses || !ses.webRequest || !mgr) return;
-  const filter = {
-    urls: ["https://claude.ai/api/*", "https://api.anthropic.com/*"],
-  };
-  let rotating = false;
+  try {
+    if (!ses || !ses.webRequest || typeof ses.webRequest.onCompleted !== "function" || !mgr) return;
+    const filter = {
+      urls: ["https://claude.ai/api/*", "https://api.anthropic.com/*"],
+    };
+    let rotating = false;
 
-  ses.webRequest.onCompleted(filter, async (details) => {
-    try {
-      const status = mgr.getStatus();
-      const active = status.active;
-      if (!active) return;
+    ses.webRequest.onCompleted(filter, async (details) => {
+      try {
+        const status = mgr.getStatus();
+        const active = status.active;
+        if (!active) return;
 
-      const remHeader = extractHeader(details.responseHeaders, "anthropic-ratelimit-requests-remaining");
-      const limHeader = extractHeader(details.responseHeaders, "anthropic-ratelimit-requests-limit");
-      const resetHeader = extractHeader(details.responseHeaders, "anthropic-ratelimit-requests-reset");
-      if (remHeader !== null && limHeader !== null) {
-        const rem = Number(remHeader);
-        const lim = Number(limHeader);
-        if (Number.isFinite(rem) && Number.isFinite(lim) && lim > 0) {
-          mgr.recordUsage(active, {
-            remainingFraction: rem / lim,
-            resetAt: resetHeader || null,
-          });
-        }
-      }
-
-      if (details.statusCode === 429 && status.autoSwitch && !rotating) {
-        rotating = true;
-        try {
-          const retryRaw = extractHeader(details.responseHeaders, "retry-after");
-          const retrySec = retryRaw ? Number(retryRaw) : 300;
-          const result = mgr.markRateLimited(active, Number.isFinite(retrySec) && retrySec > 0 ? retrySec : 300);
-          if (result.rotated && result.session) {
-            await hydrateSessionCookies(ses, result.session);
-            broadcastStateChange(result.status);
+        const remHeader = extractHeader(details.responseHeaders, "anthropic-ratelimit-requests-remaining");
+        const limHeader = extractHeader(details.responseHeaders, "anthropic-ratelimit-requests-limit");
+        const resetHeader = extractHeader(details.responseHeaders, "anthropic-ratelimit-requests-reset");
+        if (remHeader !== null && limHeader !== null) {
+          const rem = Number(remHeader);
+          const lim = Number(limHeader);
+          if (Number.isFinite(rem) && Number.isFinite(lim) && lim > 0) {
+            mgr.recordUsage(active, {
+              remainingFraction: rem / lim,
+              resetAt: resetHeader || null,
+            });
           }
-        } finally {
-          setTimeout(() => {
-            rotating = false;
-          }, 1500);
         }
-      }
-    } catch {}
-  });
+
+        if (details.statusCode === 429 && status.autoSwitch && !rotating) {
+          rotating = true;
+          try {
+            const retryRaw = extractHeader(details.responseHeaders, "retry-after");
+            const retrySec = retryRaw ? Number(retryRaw) : 300;
+            const result = mgr.markRateLimited(active, Number.isFinite(retrySec) && retrySec > 0 ? retrySec : 300);
+            if (result.rotated && result.session) {
+              await hydrateSessionCookies(ses, result.session);
+              broadcastStateChange(result.status);
+            }
+          } finally {
+            setTimeout(() => {
+              rotating = false;
+            }, 1500);
+          }
+        }
+      } catch {}
+    });
+  } catch {}
+}
+
+function getDefaultSessionSafe(session) {
+  try {
+    return session && session.defaultSession ? session.defaultSession : null;
+  } catch {
+    return null;
+  }
 }
 
 function registerIpcHandlers(electron, mgr) {
-  const { ipcMain, session } = electron;
+  let ipcMain;
+  let session;
+  try {
+    ipcMain = electron && electron.ipcMain;
+    session = electron && electron.session;
+  } catch {
+    return;
+  }
   if (!ipcMain || typeof ipcMain.handle !== "function" || !mgr) return;
 
   const handlers = {
@@ -625,39 +685,47 @@ function registerIpcHandlers(electron, mgr) {
     "claude-pool:setAutoSwitch": (_ev, enabled) => mgr.setAutoSwitch(Boolean(enabled)),
     "claude-pool:add": async (_ev, name, opts = {}) => {
       const payload = { ...opts };
-      if (!payload.sessionKey && !Array.isArray(payload.cookies)) {
-        const captured = await captureSessionCookies(session.defaultSession);
+      const ses = getDefaultSessionSafe(session);
+      if (!payload.sessionKey && !Array.isArray(payload.cookies) && ses) {
+        const captured = await captureSessionCookies(ses);
         payload.cookies = captured;
       }
       const nextStatus = mgr.addProfile(name || `account-${Date.now()}`, payload);
       const activeSession = mgr.getActiveSession();
-      if (activeSession) {
-        await hydrateSessionCookies(session.defaultSession, activeSession);
+      if (activeSession && ses) {
+        await hydrateSessionCookies(ses, activeSession);
       }
       return nextStatus;
     },
     "claude-pool:remove": async (_ev, name) => {
       const nextStatus = mgr.removeProfile(name, { deleteSnapshot: true });
       const activeSession = mgr.getActiveSession();
-      if (activeSession) {
-        await hydrateSessionCookies(session.defaultSession, activeSession);
+      const ses = getDefaultSessionSafe(session);
+      if (activeSession && ses) {
+        await hydrateSessionCookies(ses, activeSession);
       }
       return nextStatus;
     },
     "claude-pool:switch": async (_ev, name) => {
       const res = mgr.switchProfile(name);
-      if (res.session) {
-        await hydrateSessionCookies(session.defaultSession, res.session);
-        reloadClaudeWindows();
+      const ses = getDefaultSessionSafe(session);
+      if (res.session && ses) {
+        const hydrated = await hydrateSessionCookies(ses, res.session);
+        if (hydrated) {
+          reloadClaudeWindows();
+        }
       }
       return res.status;
     },
     "claude-pool:syncRemote": async (_ev, opts = {}) => {
       const res = await mgr.syncRemoteProfiles(opts || {});
       const activeSession = mgr.getActiveSession();
-      if (activeSession) {
-        await hydrateSessionCookies(session.defaultSession, activeSession);
-        reloadClaudeWindows();
+      const ses = getDefaultSessionSafe(session);
+      if (activeSession && ses && hasSessionKeyCookie(activeSession.cookies)) {
+        const hydrated = await hydrateSessionCookies(ses, activeSession);
+        if (hydrated) {
+          reloadClaudeWindows();
+        }
       }
       return res;
     },
@@ -667,20 +735,26 @@ function registerIpcHandlers(electron, mgr) {
     try {
       ipcMain.removeHandler(channel);
     } catch {}
-    ipcMain.handle(channel, fn);
+    try {
+      ipcMain.handle(channel, fn);
+    } catch (err) {
+      console.warn("[claude-agentic] Failed to register IPC handler", channel, err?.message || err);
+    }
   }
 
   try {
     ipcMain.removeAllListeners("claude-pool:has-session-sync");
   } catch {}
-  ipcMain.on("claude-pool:has-session-sync", (event) => {
-    try {
-      const active = mgr ? mgr.getActiveSession() : null;
-      event.returnValue = Boolean(active && Array.isArray(active.cookies) && active.cookies.length > 0);
-    } catch {
-      event.returnValue = false;
-    }
-  });
+  try {
+    ipcMain.on("claude-pool:has-session-sync", (event) => {
+      try {
+        const active = mgr ? mgr.getActiveSession() : null;
+        event.returnValue = Boolean(active && hasSessionKeyCookie(active.cookies));
+      } catch {
+        event.returnValue = false;
+      }
+    });
+  } catch {}
 }
 
 function attachMainPatches() {
@@ -698,75 +772,79 @@ function attachMainPatches() {
 
   const mgr = getPoolManager();
   if (mgr) {
-    mgr.onChange((status) => broadcastStateChange(status));
+    try {
+      mgr.onChange((status) => broadcastStateChange(status));
+    } catch {}
   }
 
   const init = async () => {
-    registerIpcHandlers(electron, mgr);
-    startLiveWatcher();
+    try {
+      registerIpcHandlers(electron, mgr);
+      startLiveWatcher();
 
-    if (mgr && session?.defaultSession) {
-      // First export any locally signed-in session (e.g. on devbox) so pool state is populated immediately.
-      await exportActiveDesktopSession({
-        ses: session.defaultSession,
-        safeStorage: electron.safeStorage,
-        mgr,
-      });
+      const ses = getDefaultSessionSafe(session);
+      if (mgr && ses) {
+        // First export any locally signed-in session (e.g. on devbox) so pool state is populated immediately.
+        await exportActiveDesktopSession({
+          ses,
+          safeStorage: electron.safeStorage,
+          mgr,
+        });
 
-      const activeSession = await ensureSessionHydratedOrSynced(session.defaultSession, mgr);
-      if (activeSession) {
-        reloadClaudeWindows();
+        await ensureSessionHydratedOrSynced(ses, mgr);
+        attachRateLimitRotation(ses, mgr);
       }
-      attachRateLimitRotation(session.defaultSession, mgr);
+    } catch (err) {
+      console.warn("[claude-agentic] Startup init failed:", err?.message || err);
     }
   };
 
-  app.on("web-contents-created", (_ev, wc) => {
-    attachedContents.add(wc);
-    wc.on("destroyed", () => attachedContents.delete(wc));
+  try {
+    app.on("web-contents-created", (_ev, wc) => {
+      try {
+        attachedContents.add(wc);
+        wc.on("destroyed", () => attachedContents.delete(wc));
 
-    if (mgr) {
-      attachOnboardingNavigationGuard(wc, session?.defaultSession, mgr);
-    }
-
-    const handleReady = async () => {
-      if (!wc || wc.isDestroyed?.()) return;
-      const url = wc.getURL() || "";
-      if (isOnboardingOrLoginUrl(url) && mgr && session?.defaultSession) {
-        let activeSession = mgr.getActiveSession();
-        if (!hasSessionCookies(activeSession)) {
-          activeSession = await ensureSessionHydratedOrSynced(session.defaultSession, mgr);
+        const ses = getDefaultSessionSafe(session);
+        if (mgr) {
+          attachOnboardingNavigationGuard(wc, ses, mgr);
         }
-        const attempts = loginRedirectGuard.get(wc) || 0;
-        if (hasSessionCookies(activeSession) && attempts < MAX_ONBOARDING_REDIRECTS) {
-          loginRedirectGuard.set(wc, attempts + 1);
-          await hydrateSessionCookies(session.defaultSession, activeSession);
-          const dest = getDestinationUrl(url);
+
+        const handleReady = async () => {
           try {
-            await wc.loadURL(dest);
-            return;
+            if (!wc || wc.isDestroyed?.()) return;
+            const currentSes = getDefaultSessionSafe(session);
+            if (mgr && currentSes) {
+              const redirected = await tryOnboardingDomReadyRedirect(wc, currentSes, mgr);
+              if (redirected) return;
+            }
+            await injectLiveAssets(wc);
           } catch {}
-        }
-      }
-      await injectLiveAssets(wc);
-    };
+        };
 
-    wc.on("dom-ready", () => {
-      void handleReady();
+        wc.on("dom-ready", () => {
+          void handleReady();
+        });
+        wc.on("did-finish-load", () => {
+          try {
+            void injectLiveAssets(wc);
+            const url = wc.getURL?.() || "";
+            const currentSes = getDefaultSessionSafe(session);
+            if (isTargetClaudeUrl(url) && mgr && currentSes) {
+              scheduleAutoExport(currentSes, electron.safeStorage, mgr);
+            }
+          } catch {}
+        });
+      } catch {}
     });
-    wc.on("did-finish-load", () => {
-      void injectLiveAssets(wc);
-      const url = wc.getURL?.() || "";
-      if (isTargetClaudeUrl(url) && mgr && session?.defaultSession) {
-        scheduleAutoExport(session.defaultSession, electron.safeStorage, mgr);
-      }
-    });
-  });
 
-  if (app.isReady()) {
-    void init();
-  } else {
-    app.whenReady().then(() => void init());
+    if (app.isReady()) {
+      void init();
+    } else {
+      app.whenReady().then(() => void init()).catch(() => {});
+    }
+  } catch (err) {
+    console.warn("[claude-agentic] attachMainPatches failed:", err?.message || err);
   }
 }
 
@@ -780,6 +858,7 @@ module.exports = {
   exportActiveDesktopSession,
   ensureSessionHydratedOrSynced,
   attachOnboardingNavigationGuard,
+  tryOnboardingDomReadyRedirect,
   isOnboardingOrLoginUrl,
   hasSessionKeyCookie,
   resolveDefaultSyncHost,

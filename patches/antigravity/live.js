@@ -47,6 +47,7 @@
   let scanScheduled = false;
 
   const MENU_ID = "agy-account-menu";
+  const SIDEBAR_PROFILE_BAR_ID = "agy-sidebar-profile-bar";
   const CHAT_NOTE_ID = "agy-chatbar-combined-note";
   const SETTINGS_TAB_ID = "agy-settings-tab-accounts";
   const ACCOUNTS_VIEW_ID = "agy-settings-accounts-view";
@@ -225,6 +226,7 @@
       if (!(node instanceof HTMLElement)) continue;
       if (
         node.closest(`#${MENU_ID}`) ||
+        node.closest(`#${SIDEBAR_PROFILE_BAR_ID}`) ||
         node.closest(`#${CHAT_NOTE_ID}`) ||
         node.closest(`#${ACCOUNTS_VIEW_ID}`) ||
         node.closest(`#${SETUP_BACKDROP_ID}`) ||
@@ -438,7 +440,7 @@
       if (!parent) continue;
       if (
         parent.closest(
-          `pre, code, textarea, input, script, style, [contenteditable='true'], [data-testid*='message' i], [class*='markdown' i], [class*='prose' i], #${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
+          `pre, code, textarea, input, script, style, [contenteditable='true'], [data-testid*='message' i], [class*='markdown' i], [class*='prose' i], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
         )
       ) {
         continue;
@@ -497,6 +499,10 @@
 
   function cleanupAnchor(anchor) {
     if (!anchor) return;
+    if (anchor.id === SIDEBAR_PROFILE_BAR_ID) {
+      anchor.setAttribute("aria-expanded", "false");
+      return;
+    }
     anchor.removeAttribute("data-agy-account-anchor");
     anchor.removeAttribute("data-agy-single-line");
     anchor.removeAttribute("aria-haspopup");
@@ -566,11 +572,176 @@
     let left = Math.min(rect.left, vw - mRect.width - 12);
     left = Math.max(12, left);
     let top = rect.bottom + 6;
-    if (top + mRect.height > vh - 12 && rect.top - mRect.height - 6 > 12) {
+    if (anchor.id === SIDEBAR_PROFILE_BAR_ID) {
+      top = Math.max(12, rect.top - mRect.height - 6);
+    } else if (top + mRect.height > vh - 12 && rect.top - mRect.height - 6 > 12) {
       top = rect.top - mRect.height - 6;
     }
     menu.style.left = `${Math.round(left)}px`;
     menu.style.top = `${Math.round(Math.max(12, top))}px`;
+  }
+
+  // ---- Main Sidebar Bottom-Left Darcy Reed + Ultra Profile Bar ----
+  function findMainSidebarFooterTarget() {
+    if (!document.body) return null;
+    const vh = window.innerHeight || 800;
+    const candidates = document.querySelectorAll("button, a, [role='button']");
+    let settingsBtn = null;
+    let settingsTop = Infinity;
+    let sshBtn = null;
+    let sshTop = Infinity;
+
+    for (const el of candidates) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (
+        el.closest(
+          `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
+        )
+      ) {
+        continue;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 16 || rect.height > 80) continue;
+      if (rect.left < 0 || rect.right > 420) continue;
+      if (rect.top < vh * 0.45) continue;
+
+      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+      const aria = (el.getAttribute("aria-label") || "").trim();
+      if (/^settings$/i.test(txt) || /^settings$/i.test(aria)) {
+        if (rect.top < settingsTop) {
+          settingsTop = rect.top;
+          settingsBtn = el;
+        }
+      } else if (
+        el.dataset?.agyRole === "ssh-pill" ||
+        (/^ssh:\s*\S+/i.test(txt) && txt.length <= 48)
+      ) {
+        if (rect.top < sshTop) {
+          sshTop = rect.top;
+          sshBtn = el;
+        }
+      }
+    }
+
+    const anchorEl = settingsBtn || sshBtn;
+    if (!anchorEl || !anchorEl.parentElement) return null;
+
+    // Walk out of horizontal footer rows or single-child wrappers so the bar
+    // inserts full-width right above the Settings / SSH footer row.
+    let target = anchorEl;
+    for (let depth = 0; depth < 5 && target.parentElement && target.parentElement !== document.body; depth += 1) {
+      const parent = target.parentElement;
+      const pStyle = getComputedStyle(parent);
+      const pRect = parent.getBoundingClientRect();
+      const isRow =
+        (pStyle.display.includes("flex") && pStyle.flexDirection.startsWith("row")) ||
+        (pStyle.display.includes("grid") && pRect.height <= 56);
+      const isTightWrapper = parent.children.length === 1 && pRect.height <= 56 && pRect.width <= 420;
+      if (isRow || isTightWrapper) {
+        target = parent;
+        continue;
+      }
+      break;
+    }
+
+    if (!target.parentElement || target.parentElement === document.body) return null;
+    return { parent: target.parentElement, beforeNode: target };
+  }
+
+  function updateSidebarProfileBarContent(bar) {
+    const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    const avatarUrl = getAvatarUrl();
+    const img = bar.querySelector(".agy-sidebar-profile-avatar");
+    if (img instanceof HTMLImageElement && avatarUrl && img.getAttribute("src") !== avatarUrl) {
+      img.src = avatarUrl;
+    }
+    const nameEl = bar.querySelector(".agy-sidebar-profile-name");
+    if (nameEl && nameEl.textContent !== displayName) {
+      nameEl.textContent = displayName;
+    }
+    bar.setAttribute("aria-label", `${displayName} (Ultra) account menu`);
+    bar.setAttribute("aria-expanded", menuOpen && currentAnchor === bar ? "true" : "false");
+  }
+
+  function buildSidebarProfileBar() {
+    const bar = document.createElement("button");
+    bar.type = "button";
+    bar.id = SIDEBAR_PROFILE_BAR_ID;
+    bar.setAttribute("aria-haspopup", "menu");
+    bar.setAttribute("aria-expanded", "false");
+
+    const left = document.createElement("span");
+    left.className = "agy-sidebar-profile-left";
+
+    const avatarUrl = getAvatarUrl();
+    if (avatarUrl) {
+      const img = document.createElement("img");
+      img.className = "agy-sidebar-profile-avatar";
+      img.src = avatarUrl;
+      img.alt = "";
+      left.appendChild(img);
+    }
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "agy-sidebar-profile-name";
+    nameEl.textContent = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    left.appendChild(nameEl);
+
+    const badge = document.createElement("span");
+    badge.className = "agy-sidebar-profile-badge";
+    badge.textContent = "Ultra";
+    left.appendChild(badge);
+
+    const chev = document.createElement("span");
+    chev.className = "agy-sidebar-profile-chevron";
+    chev.setAttribute("aria-hidden", "true");
+    chev.innerHTML = CHEVRON_SVG;
+
+    bar.appendChild(left);
+    bar.appendChild(chev);
+
+    bar.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (menuOpen && currentAnchor === bar) {
+        closeMenu();
+        return;
+      }
+      if (currentAnchor && currentAnchor !== bar) {
+        currentAnchor.setAttribute("aria-expanded", "false");
+      }
+      currentAnchor = bar;
+      if (menuOpen) {
+        bar.setAttribute("aria-expanded", "true");
+        renderMenu();
+      } else {
+        toggleMenu();
+      }
+    });
+
+    bar.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && menuOpen) {
+        closeMenu();
+      }
+    });
+
+    updateSidebarProfileBarContent(bar);
+    return bar;
+  }
+
+  function ensureSidebarProfileBar() {
+    const target = findMainSidebarFooterTarget();
+    let bar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
+    if (!target) return;
+    if (!bar) {
+      bar = buildSidebarProfileBar();
+      target.parent.insertBefore(bar, target.beforeNode);
+      return;
+    }
+    if (bar.parentElement !== target.parent || bar.nextElementSibling !== target.beforeNode) {
+      target.parent.insertBefore(bar, target.beforeNode);
+    }
+    updateSidebarProfileBarContent(bar);
   }
 
   function buildProfileAvatarEl(profile, fallbackLabel) {
@@ -2454,7 +2625,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       const buttons = document.querySelectorAll("button, [role='button']");
       for (const el of buttons) {
         if (!(el instanceof HTMLElement)) continue;
-        if (el.closest(`#${APPEARANCE_PANEL_ID}, #${ACCOUNTS_VIEW_ID}, #${MENU_ID}`)) continue;
+        if (el.closest(`#${APPEARANCE_PANEL_ID}, #${ACCOUNTS_VIEW_ID}, #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}`)) continue;
         const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
         if (!el.dataset.agyRole && /^\+?\s*new conversation$/i.test(txt)) {
           el.dataset.agyRole = "new-chat";
@@ -4127,6 +4298,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (!(el instanceof HTMLElement)) return false;
     return Boolean(
       el.closest(`#${MENU_ID}`) ||
+        el.closest(`#${SIDEBAR_PROFILE_BAR_ID}`) ||
         el.closest(`#${ACCOUNTS_VIEW_ID}`) ||
         el.closest(`#${SETUP_BACKDROP_ID}`) ||
         el.closest(`#${SETUP_MODAL_ID}`)
@@ -4286,7 +4458,13 @@ html.agy-custom-theme-active .agy-btn-primary {
     suppressIntrusivePopups();
     onboardingGuard.recoverIfStuck();
     scanStickers();
-    if (!currentAnchor || !document.contains(currentAnchor)) {
+    ensureSidebarProfileBar();
+    if (currentAnchor && currentAnchor.id === SIDEBAR_PROFILE_BAR_ID) {
+      if (!document.contains(currentAnchor)) {
+        currentAnchor = null;
+        closeMenu();
+      }
+    } else if (!currentAnchor || !document.contains(currentAnchor)) {
       const anchor = findNativeAccountAnchor(latestStatus);
       if (anchor) {
         decorateAnchor(anchor);
@@ -4349,6 +4527,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (
         m.target instanceof HTMLElement &&
         (m.target.id === MENU_ID ||
+          m.target.id === SIDEBAR_PROFILE_BAR_ID ||
           m.target.id === ACCOUNTS_VIEW_ID ||
           m.target.id === APPEARANCE_PANEL_ID ||
           m.target.id === MODELS_BROWSER_PANEL_ID ||
@@ -4414,6 +4593,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     closeAppearanceModal();
     for (const id of [
       MENU_ID,
+      SIDEBAR_PROFILE_BAR_ID,
       CHAT_NOTE_ID,
       SETTINGS_TAB_ID,
       ACCOUNTS_VIEW_ID,

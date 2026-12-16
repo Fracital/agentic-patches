@@ -794,8 +794,12 @@ html.agy-custom-theme-active body[data-agy-theme] {
   --placeholder: ${t.placeholder} !important;
   --color-placeholder: ${t.placeholder} !important;
 
-  --glass: ${glassBg} !important;
-  --glass-border: ${t.border} !important;
+  --onyx-raised: ${t.composerBg} !important;
+  --onyx-selected: ${t.sidebarActive} !important;
+  --onyx-frame: ${t.bg} !important;
+  --glass: ${t.composerBg} !important;
+  --glass-border: ${t.composerBorder} !important;
+  --glass-highlight: ${t.light ? "rgba(255, 255, 255, 0.85)" : "rgba(255, 255, 255, 0.09)"} !important;
 
   --vscode-editor-background: ${t.bg} !important;
   --vscode-sideBar-background: ${t.sidebar} !important;

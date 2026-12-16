@@ -947,7 +947,7 @@ test("Claude Desktop ASAR patch, idempotency, verify, and restore round-trip", (
   }
 });
 
-test("applyClaudeDesktopConfig sets onboarding bypass flags without removing custom keys", () => {
+test("applyClaudeDesktopConfig sets non-looping onboarding flags without forcing windowSizeWasSignedIn or removing custom keys", () => {
   const dir = makeTempDir();
   try {
     const cfgPath = path.join(dir, "config.json");
@@ -961,7 +961,7 @@ test("applyClaudeDesktopConfig sets onboarding bypass flags without removing cus
     });
     assert.equal(res.updated, true);
     const written = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-    assert.equal(written.windowSizeWasSignedIn, true);
+    assert.equal(written.windowSizeWasSignedIn, false);
     assert.equal(written.hasTrackedInitialActivation, true);
     assert.equal(written.insecureStorageNoticeShown, true);
     assert.equal(written.lastKnownAccountUuid, "00000000-0000-4000-8000-000000000001");
@@ -2424,10 +2424,11 @@ test("claudeCustomPatches auto-exports decrypted oauth:tokenCacheV2 and cookies 
   }
 });
 
-test("claudeCustomPatches auto-syncs from devbox on empty session and blocks onboarding navigation with max-2 loop guard", async () => {
+test("claudeCustomPatches auto-syncs from devbox on empty session and redirects at most once on dom-ready without will-navigate bounce", async () => {
   const {
     ensureSessionHydratedOrSynced,
     attachOnboardingNavigationGuard,
+    tryOnboardingDomReadyRedirect,
     MAX_ONBOARDING_REDIRECTS,
   } = require("../patches/claude/claudeCustomPatches.js");
   const tmpRoot = makeTempDir();
@@ -2487,37 +2488,92 @@ test("claudeCustomPatches auto-syncs from devbox on empty session and blocks onb
     assert.equal(desktopCfg.hasTrackedInitialActivation, true);
     assert.equal(desktopCfg.lastKnownAccountUuid, "acct-synced-1234");
 
-    // Verify will-navigate and did-navigate-in-page block onboarding with max-2 loop guard.
+    // Verify attachOnboardingNavigationGuard does NOT intercept will-navigate,
+    // and tryOnboardingDomReadyRedirect redirects at most once per WebContents.
     const listeners = new Map();
     const loadedUrls = [];
+    let currentUrl = "app://localhost/get-started";
     const mockWc = {
       on: (ev, fn) => {
         if (!listeners.has(ev)) listeners.set(ev, []);
         listeners.get(ev).push(fn);
       },
       isDestroyed: () => false,
+      getURL: () => currentUrl,
       loadURL: async (u) => {
         loadedUrls.push(u);
       },
     };
 
     attachOnboardingNavigationGuard(mockWc, mockSes, mgr);
-    assert.equal(MAX_ONBOARDING_REDIRECTS, 2);
+    assert.equal(MAX_ONBOARDING_REDIRECTS, 1);
+    assert.equal((listeners.get("will-navigate") || []).length, 0);
 
-    const triggerWillNavigate = (url) => {
-      let prevented = false;
-      const ev = { preventDefault: () => { prevented = true; } };
-      for (const fn of listeners.get("will-navigate") || []) fn(ev, url);
-      return prevented;
+    const first = await tryOnboardingDomReadyRedirect(mockWc, mockSes, mgr);
+    assert.equal(first, true);
+    currentUrl = "https://claude.ai/login";
+    const second = await tryOnboardingDomReadyRedirect(mockWc, mockSes, mgr);
+    assert.equal(second, false);
+    assert.deepEqual(loadedUrls, ["app://localhost/new"]);
+  } finally {
+    if (prevCfgDir === undefined) delete process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+    else process.env.CLAUDE_DESKTOP_CONFIG_DIR = prevCfgDir;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("claudeCustomPatches never bootloops or forces windowSizeWasSignedIn when no valid sessionKey cookie exists", async () => {
+  const {
+    ensureSessionHydratedOrSynced,
+    tryOnboardingDomReadyRedirect,
+  } = require("../patches/claude/claudeCustomPatches.js");
+  const tmpRoot = makeTempDir();
+  const prevCfgDir = process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+  try {
+    const cfgDir = path.join(tmpRoot, "Claude");
+    const stateDir = path.join(tmpRoot, "claude-state");
+    fs.mkdirSync(cfgDir, { recursive: true });
+    process.env.CLAUDE_DESKTOP_CONFIG_DIR = cfgDir;
+
+    const mgr = new ClaudeAccountPoolManager({
+      stateDir,
+      configFile: path.join(tmpRoot, "agentic-cfg.json"),
+    });
+    // Profile has an OAuth token and a non-sessionKey cookie, but no valid sessionKey cookie.
+    mgr.saveSession("default", {
+      accountUuid: "acct-no-cookie",
+      oauth: { accessToken: "sk-ant-oat01-oauth-only-no-cookie" },
+      cookies: [{ name: "cf_clearance", value: "not-a-session-key", domain: ".claude.ai", path: "/" }],
+    });
+    mgr.syncRemoteProfiles = async () => ({ host: "wisp.baby", synced: [], status: mgr.getStatus() });
+
+    const mockSes = {
+      cookies: {
+        set: async () => {},
+        flushStore: async () => {},
+      },
     };
 
-    assert.equal(triggerWillNavigate("app://localhost/get-started"), true);
-    assert.equal(triggerWillNavigate("https://claude.ai/onboarding?step=1"), true);
-    // Third redirect on the same webContents must be allowed through to prevent bootloops.
-    assert.equal(triggerWillNavigate("https://claude.ai/login"), false);
+    const active = await ensureSessionHydratedOrSynced(mockSes, mgr, { forceSync: true });
+    assert.equal(active, null);
 
-    await new Promise((r) => setTimeout(r, 20));
-    assert.deepEqual(loadedUrls, ["app://localhost/new", "https://claude.ai/new"]);
+    const desktopCfg = JSON.parse(fs.readFileSync(path.join(cfgDir, "config.json"), "utf8"));
+    assert.notEqual(desktopCfg.windowSizeWasSignedIn, true);
+    assert.equal(desktopCfg.hasTrackedInitialActivation, true);
+    assert.equal(desktopCfg.insecureStorageNoticeShown, true);
+
+    const loadedUrls = [];
+    const mockWc = {
+      isDestroyed: () => false,
+      getURL: () => "https://claude.ai/login",
+      loadURL: async (u) => {
+        loadedUrls.push(u);
+      },
+    };
+
+    const redirected = await tryOnboardingDomReadyRedirect(mockWc, mockSes, mgr);
+    assert.equal(redirected, false);
+    assert.deepEqual(loadedUrls, []);
   } finally {
     if (prevCfgDir === undefined) delete process.env.CLAUDE_DESKTOP_CONFIG_DIR;
     else process.env.CLAUDE_DESKTOP_CONFIG_DIR = prevCfgDir;

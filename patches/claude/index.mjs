@@ -196,7 +196,7 @@ export function applyClaudeUserPreferences(opts = {}) {
   };
 }
 
-/** Configure Claude Desktop config.json onboarding and signed-in flags without removing existing keys. */
+/** Configure Claude Desktop config.json non-looping onboarding flags without removing existing keys. */
 export function applyClaudeDesktopConfig(opts = {}) {
   const paths = opts.claudePaths || discoverClaudePaths();
   const cfgPath =
@@ -218,9 +218,10 @@ export function applyClaudeDesktopConfig(opts = {}) {
     } catch {}
   }
 
+  // Do not force windowSizeWasSignedIn here: Claude Desktop's router bootloops if
+  // windowSizeWasSignedIn is true before Electron has a valid sessionKey cookie.
   const next = {
     ...cur,
-    windowSizeWasSignedIn: true,
     hasTrackedInitialActivation: true,
     insecureStorageNoticeShown: true,
   };
@@ -229,7 +230,6 @@ export function applyClaudeDesktopConfig(opts = {}) {
   }
 
   const changed =
-    cur.windowSizeWasSignedIn !== true ||
     cur.hasTrackedInitialActivation !== true ||
     cur.insecureStorageNoticeShown !== true ||
     (activeAccountUuid && cur.lastKnownAccountUuid !== next.lastKnownAccountUuid) ||

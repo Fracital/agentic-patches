@@ -1597,3 +1597,106 @@ html.agy-custom-theme-active [role="dialog"] :has(> input[type="search"]):focus-
   opacity: 0.72;
   line-height: 1.35;
 }
+
+/* Main sidebar bottom-left Darcy Reed + Ultra profile bar */
+#agy-sidebar-profile-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin: 4px 8px;
+  border-radius: 8px;
+  min-height: 36px;
+  width: calc(100% - 16px);
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--agy-theme-fg, var(--foreground, var(--agy-m3-text)));
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  flex-shrink: 0;
+  user-select: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+#agy-sidebar-profile-bar:hover,
+#agy-sidebar-profile-bar[aria-expanded="true"] {
+  background: var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover));
+  border-color: var(--agy-theme-border, var(--border, var(--agy-m3-border)));
+}
+
+#agy-sidebar-profile-bar:focus-visible {
+  outline: 2px solid var(--agy-theme-accent, var(--primary, var(--agy-m3-accent)));
+  outline-offset: 2px;
+}
+
+.agy-sidebar-profile-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.agy-sidebar-profile-avatar {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  min-height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--agy-theme-border, var(--border, var(--agy-m3-border)));
+}
+
+.agy-sidebar-profile-name {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--agy-theme-fg, var(--foreground, var(--agy-m3-text)));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.agy-sidebar-profile-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  color: var(--agy-theme-accent, var(--primary, var(--agy-m3-accent)));
+  background: color-mix(in srgb, var(--agy-theme-accent, var(--primary, var(--agy-m3-accent))) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--agy-theme-accent, var(--primary, var(--agy-m3-accent))) 28%, var(--agy-theme-border, var(--border, var(--agy-m3-border))));
+}
+
+.agy-sidebar-profile-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  opacity: 0.72;
+  color: var(--agy-theme-fg, var(--foreground, var(--agy-m3-text)));
+  transition: transform 150ms ease, opacity 150ms ease;
+}
+
+.agy-sidebar-profile-chevron svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
+#agy-sidebar-profile-bar[aria-expanded="true"] .agy-sidebar-profile-chevron {
+  transform: rotate(180deg);
+  opacity: 1;
+}

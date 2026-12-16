@@ -147,7 +147,7 @@
       const activeProf = Array.isArray(latestStatus?.profiles)
         ? latestStatus.profiles.find((p) => p && p.name === latestStatus.active)
         : null;
-      if (latestStatus?.active && activeProf?.hasSession) {
+      if (latestStatus?.active && activeProf?.hasSession === true) {
         const guardKey = "claudePoolLastRedirectAt:" + latestStatus.active;
         let lastTs = 0;
         try {
@@ -159,11 +159,15 @@
             localStorage.setItem(guardKey, String(Date.now()));
           } catch {}
           document.documentElement.classList.add("claude-pool-redirecting");
+          const clearTimer = setTimeout(() => {
+            document.documentElement.classList.remove("claude-pool-redirecting");
+          }, 2000);
           try {
             const isAppLocal = window.location.protocol === "app:";
             window.location.replace(isAppLocal ? "app://localhost/new" : "https://claude.ai/new");
             return;
           } catch {
+            clearTimeout(clearTimer);
             document.documentElement.classList.remove("claude-pool-redirecting");
           }
         }
@@ -762,6 +766,7 @@
     observer.disconnect();
     document.removeEventListener("click", onDocumentClick, true);
     document.removeEventListener("keydown", onKeyDown, true);
+    document.documentElement.classList.remove("claude-pool-redirecting");
     if (typeof unsubscribeBridge === "function") {
       try {
         unsubscribeBridge();
