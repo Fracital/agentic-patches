@@ -851,6 +851,30 @@ function registerIpcHandlers(mgr) {
         callRemoteOrLocal(event, "POST", "/account/save-claude", { name, ...(opts || {}) }, () =>
           requireLocalMgr().saveClaudeDesktopProfile(name, opts || {})
         ),
+      "agy-account:launchClaudeDesktop": async (event) => {
+        try {
+          const { spawn } = require("child_process");
+          if (process.platform === "darwin") {
+            spawn("open", ["-a", "Claude"], { detached: true, stdio: "ignore" }).unref();
+          } else if (process.platform === "win32") {
+            const exe = path.join(process.env.LOCALAPPDATA || "", "AnthropicClaude", "claude.exe");
+            spawn(exe, [], { detached: true, stdio: "ignore" }).unref();
+          } else {
+            const bins = ["/usr/bin/claude-desktop", "/usr/local/bin/claude-desktop", "claude-desktop"];
+            const bin = bins.find((b) => b === "claude-desktop" || fs.existsSync(b)) || "claude-desktop";
+            spawn(bin, [], { detached: true, stdio: "ignore" }).unref();
+          }
+        } catch (err) {
+          console.warn("[CustomPatches] Failed to launch Claude Desktop:", err?.message || err);
+        }
+        try {
+          return await callRemoteOrLocal(event, "POST", "/account/save-claude", { name: "claude-desktop" }, () =>
+            requireLocalMgr().saveClaudeDesktopProfile("claude-desktop", {})
+          );
+        } catch {
+          return callRemoteOrLocal(event, "GET", "/account/status", null, () => requireLocalMgr().getStatus());
+        }
+      },
       "agy-account:removeProfile": (event, name) =>
         callRemoteOrLocal(event, "POST", "/account/remove", { name }, () =>
           requireLocalMgr().removeProfile(name)

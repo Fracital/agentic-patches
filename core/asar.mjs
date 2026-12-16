@@ -41,6 +41,7 @@ try {
         signInChatGptWeb: (opts) => electron_1.ipcRenderer.invoke('agy-account:signInChatGptWeb', opts),
         captureChatGptWeb: (opts) => electron_1.ipcRenderer.invoke('agy-account:captureChatGptWeb', opts),
         saveClaudeDesktopProfile: (name, opts) => electron_1.ipcRenderer.invoke('agy-account:saveClaudeDesktopProfile', name, opts),
+        launchClaudeDesktop: () => electron_1.ipcRenderer.invoke('agy-account:launchClaudeDesktop'),
         removeProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:removeProfile', name),
         enableProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:enableProfile', name),
         getIdentity: () => electron_1.ipcRenderer.invoke('agy-account:getIdentity'),

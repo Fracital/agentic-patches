@@ -831,13 +831,31 @@ html.agy-bg-active #root > div {
   background-color: transparent !important;
 }
 
-/* Override Antigravity's inline --bg-primary on <html> so the shader canvas shines through the workspace,
-   while keeping --bg-secondary, --card, chat bars, title bars, and dialogs solid and native */
+/* Override Antigravity 2.0's real root/workspace background tokens (--body-background, --shell, --shell-canvas,
+   --background, --color-background, --bg-primary) so the WebGL/wallpaper shader shines cleanly across the entire IDE */
 html.agy-bg-active,
 html.agy-bg-active body,
 html.agy-bg-active [data-theme] {
+  --body-background: transparent !important;
   --background: transparent !important;
+  --color-background: transparent !important;
+  --shell: transparent !important;
+  --shell-canvas: transparent !important;
   --bg-primary: transparent !important;
+}
+
+/* Glass mode: make sidebars and cards softly translucent so the live shader glows through panels too */
+html.agy-bg-active.agy-bg-glass,
+html.agy-bg-active.agy-bg-glass body,
+html.agy-bg-active.agy-bg-glass [data-theme] {
+  --sidebar: color-mix(in srgb, var(--agy-theme-bg, #14151a) 58%, transparent) !important;
+  --color-sidebar: color-mix(in srgb, var(--agy-theme-bg, #14151a) 58%, transparent) !important;
+  --sidebar-secondary: color-mix(in srgb, var(--agy-theme-surface, #1c1e26) 62%, transparent) !important;
+  --color-sidebar-secondary: color-mix(in srgb, var(--agy-theme-surface, #1c1e26) 62%, transparent) !important;
+  --card: color-mix(in srgb, var(--agy-theme-surface, #1c1e26) 68%, transparent) !important;
+  --color-card: color-mix(in srgb, var(--agy-theme-surface, #1c1e26) 68%, transparent) !important;
+  --secondary: color-mix(in srgb, var(--agy-theme-raised, #242732) 66%, transparent) !important;
+  --color-secondary: color-mix(in srgb, var(--agy-theme-raised, #242732) 66%, transparent) !important;
 }
 
 /* Keep Settings dialogs, popovers, and menus 100% solid opaque and readable when a shader is active */
@@ -845,7 +863,17 @@ html.agy-bg-active [role="dialog"],
 html.agy-bg-active [role="alertdialog"],
 html.agy-bg-active [role="menu"],
 html.agy-bg-active [role="listbox"] {
+  --body-background: var(--agy-theme-bg, #14151a) !important;
   --background: var(--agy-theme-bg, #14151a) !important;
+  --color-background: var(--agy-theme-bg, #14151a) !important;
+  --shell: var(--agy-theme-bg, #14151a) !important;
+  --shell-canvas: var(--agy-theme-bg, #14151a) !important;
+  --sidebar: var(--agy-theme-bg, #14151a) !important;
+  --color-sidebar: var(--agy-theme-bg, #14151a) !important;
+  --card: var(--agy-theme-surface, #1d1f27) !important;
+  --color-card: var(--agy-theme-surface, #1d1f27) !important;
+  --secondary: var(--agy-theme-raised, #252833) !important;
+  --color-secondary: var(--agy-theme-raised, #252833) !important;
   --bg-primary: var(--agy-theme-bg, #14151a) !important;
   background-color: var(--agy-theme-bg, #14151a) !important;
   backdrop-filter: none !important;
@@ -859,7 +887,17 @@ html.agy-bg-active.light [role="dialog"],
 html.agy-bg-active.light [role="alertdialog"],
 html.agy-bg-active.light [role="menu"],
 html.agy-bg-active.light [role="listbox"] {
+  --body-background: var(--agy-theme-bg, #ffffff) !important;
   --background: var(--agy-theme-bg, #ffffff) !important;
+  --color-background: var(--agy-theme-bg, #ffffff) !important;
+  --shell: var(--agy-theme-bg, #ffffff) !important;
+  --shell-canvas: var(--agy-theme-bg, #ffffff) !important;
+  --sidebar: var(--agy-theme-bg, #f6f7f9) !important;
+  --color-sidebar: var(--agy-theme-bg, #f6f7f9) !important;
+  --card: var(--agy-theme-surface, #f2f4f7) !important;
+  --color-card: var(--agy-theme-surface, #f2f4f7) !important;
+  --secondary: var(--agy-theme-raised, #e8ecf2) !important;
+  --color-secondary: var(--agy-theme-raised, #e8ecf2) !important;
   --bg-primary: var(--agy-theme-bg, #ffffff) !important;
   background-color: var(--agy-theme-bg, #ffffff) !important;
 }

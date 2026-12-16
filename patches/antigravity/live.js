@@ -987,11 +987,28 @@
         const signInBtn = document.createElement("button");
         signInBtn.type = "button";
         signInBtn.className = "agy-btn-primary";
-        signInBtn.textContent = "Sign in with a new Google account";
-        signInBtn.addEventListener("click", () => {
-          closeAddAccountModal();
-          window.__agyAllowManualSignIn = true;
-          window.location.assign("/onboarding");
+        signInBtn.textContent = "Save current Antigravity account & sync";
+        signInBtn.addEventListener("click", async () => {
+          signInBtn.disabled = true;
+          modalError = null;
+          try {
+            const label = `acct-${(latestStatus?.poolCount || 0) + 1}`;
+            if (typeof window.agyAccountBridge?.saveLocalProfile === "function") {
+              latestStatus = await window.agyAccountBridge.saveLocalProfile(label);
+            }
+            if (typeof window.agyAccountBridge?.syncRemote === "function") {
+              latestStatus = await window.agyAccountBridge.syncRemote();
+            }
+            closeAddAccountModal();
+            usageFetchedAt = 0;
+            void refreshUsage(true);
+            scheduleDomScan();
+          } catch (err) {
+            modalError = err?.message || "Failed to save Antigravity account";
+            renderBody();
+          } finally {
+            signInBtn.disabled = false;
+          }
         });
         form.appendChild(signInBtn);
 
@@ -1359,16 +1376,91 @@
     midDivider.className = "agy-m3-divider";
     menu.appendChild(midDivider);
 
-    const addBtn = document.createElement("button");
-    addBtn.type = "button";
-    addBtn.className = "agy-m3-action-row";
-    addBtn.textContent = "+ Add account to pool";
-    addBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      closeMenu();
-      openAddAccountModal("antigravity");
-    });
-    menu.appendChild(addBtn);
+    const quickActions = [
+      {
+        label: "+ Add Antigravity",
+        run: async () => {
+          const name = `acct-${(latestStatus?.poolCount || 0) + 1}`;
+          if (typeof window.agyAccountBridge?.saveLocalProfile === "function") {
+            latestStatus = await window.agyAccountBridge.saveLocalProfile(name);
+          }
+          if (typeof window.agyAccountBridge?.syncRemote === "function") {
+            latestStatus = await window.agyAccountBridge.syncRemote();
+          }
+          usageFetchedAt = 0;
+          void refreshUsage(true);
+          renderMenu();
+          scheduleDomScan();
+        },
+      },
+      {
+        label: "+ Add AI Studio",
+        run: async () => {
+          closeMenu();
+          if (typeof window.agyAccountBridge?.signInAiStudioWeb === "function") {
+            latestStatus = await window.agyAccountBridge.signInAiStudioWeb({
+              name: `aistudio-${(latestStatus?.poolCount || 0) + 1}`,
+            });
+            usageFetchedAt = 0;
+            void refreshUsage(true);
+            scheduleDomScan();
+          } else {
+            openAddAccountModal("aistudio");
+          }
+        },
+      },
+      {
+        label: "+ Add ChatGPT",
+        run: async () => {
+          closeMenu();
+          if (typeof window.agyAccountBridge?.signInChatGptWeb === "function") {
+            latestStatus = await window.agyAccountBridge.signInChatGptWeb({
+              name: `chatgpt-${(latestStatus?.poolCount || 0) + 1}`,
+            });
+            usageFetchedAt = 0;
+            void refreshUsage(true);
+            scheduleDomScan();
+          } else {
+            openAddAccountModal("chatgpt");
+          }
+        },
+      },
+      {
+        label: "+ Add Claude (Claude Desktop)",
+        run: async () => {
+          closeMenu();
+          if (typeof window.agyAccountBridge?.launchClaudeDesktop === "function") {
+            latestStatus = await window.agyAccountBridge.launchClaudeDesktop();
+            usageFetchedAt = 0;
+            void refreshUsage(true);
+            scheduleDomScan();
+          } else if (typeof window.agyAccountBridge?.saveClaudeDesktopProfile === "function") {
+            latestStatus = await window.agyAccountBridge.saveClaudeDesktopProfile("claude-desktop", {});
+            usageFetchedAt = 0;
+            void refreshUsage(true);
+            scheduleDomScan();
+          }
+        },
+      },
+    ];
+
+    for (const act of quickActions) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "agy-m3-action-row";
+      btn.textContent = act.label;
+      btn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        menuError = null;
+        try {
+          await act.run();
+        } catch (err) {
+          menuError = err?.message || `Failed: ${act.label}`;
+          renderMenu();
+        }
+      });
+      menu.appendChild(btn);
+    }
 
     if (menuError) {
       const errEl = document.createElement("div");
@@ -1646,11 +1738,21 @@
         const signInBtn = document.createElement("button");
         signInBtn.type = "button";
         signInBtn.className = "agy-btn-secondary";
-        signInBtn.textContent = "Sign in with Google";
-        signInBtn.addEventListener("click", () => {
-          window.__agyAllowManualSignIn = true;
-          if (isSetupModal) closeSetupModal();
-          window.location.assign("/onboarding");
+        signInBtn.textContent = "Sync from devbox";
+        signInBtn.addEventListener("click", async () => {
+          signInBtn.disabled = true;
+          try {
+            if (typeof window.agyAccountBridge?.syncRemote === "function") {
+              latestStatus = await window.agyAccountBridge.syncRemote();
+              usageFetchedAt = 0;
+              void refreshUsage(true);
+              if (isSetupModal) closeSetupModal();
+            }
+          } catch (err) {
+            statusLine.textContent = err?.message || "Sync failed";
+          } finally {
+            signInBtn.disabled = false;
+          }
         });
         btnRow.appendChild(signInBtn);
 
@@ -2181,8 +2283,13 @@
   --agy-m3-surface-subtle: color-mix(in srgb, ${bg} 88%, ${fg}) !important;
   --agy-m3-input-bg: color-mix(in srgb, ${bg} 90%, ${fg}) !important;
   --agy-m3-border: color-mix(in srgb, ${fg} 16%, transparent) !important;
+  --body-background: ${bg} !important;
+  --shell: ${bg} !important;
+  --shell-canvas: ${bg} !important;
   --background: ${bg} !important;
+  --color-background: ${bg} !important;
   --foreground: ${fg} !important;
+  --color-foreground: ${fg} !important;
   --bg-primary: ${bg} !important;
   --bg-secondary: color-mix(in srgb, ${bg} 94%, ${fg}) !important;
   --bg-tertiary: color-mix(in srgb, ${bg} 88%, ${fg}) !important;
@@ -2191,21 +2298,40 @@
   --text-primary: ${fg} !important;
   --text-secondary: color-mix(in srgb, ${fg} 78%, ${bg}) !important;
   --text-muted: color-mix(in srgb, ${fg} 60%, ${bg}) !important;
+  --primary: ${accent} !important;
+  --color-primary: ${accent} !important;
+  --primary-foreground: ${accentFg} !important;
+  --color-primary-foreground: ${accentFg} !important;
+  --cta: ${accent} !important;
+  --cta-foreground: ${accentFg} !important;
   --accent-hover: color-mix(in srgb, ${accent} 26%, ${bg}) !important;
   --card: color-mix(in srgb, ${bg} 94%, ${fg}) !important;
+  --color-card: color-mix(in srgb, ${bg} 94%, ${fg}) !important;
+  --card-border: color-mix(in srgb, ${fg} 15%, transparent) !important;
+  --color-card-border: color-mix(in srgb, ${fg} 15%, transparent) !important;
   --card-foreground: ${fg} !important;
   --popover: color-mix(in srgb, ${bg} 94%, ${fg}) !important;
   --popover-foreground: ${fg} !important;
   --secondary: color-mix(in srgb, ${bg} 88%, ${fg}) !important;
+  --color-secondary: color-mix(in srgb, ${bg} 88%, ${fg}) !important;
   --secondary-foreground: ${fg} !important;
+  --color-secondary-foreground: ${fg} !important;
   --muted: color-mix(in srgb, ${bg} 90%, ${fg}) !important;
+  --color-muted: color-mix(in srgb, ${bg} 90%, ${fg}) !important;
   --muted-foreground: color-mix(in srgb, ${fg} 60%, ${bg}) !important;
+  --color-muted-foreground: color-mix(in srgb, ${fg} 60%, ${bg}) !important;
   --accent: color-mix(in srgb, ${accent} 18%, ${bg}) !important;
   --accent-foreground: ${fg} !important;
   --border: color-mix(in srgb, ${fg} 15%, transparent) !important;
+  --color-border: color-mix(in srgb, ${fg} 15%, transparent) !important;
   --input: color-mix(in srgb, ${bg} 90%, ${fg}) !important;
   --ring: ${accent} !important;
   --sidebar: color-mix(in srgb, ${bg} 96%, ${fg}) !important;
+  --color-sidebar: color-mix(in srgb, ${bg} 96%, ${fg}) !important;
+  --sidebar-secondary: color-mix(in srgb, ${bg} 92%, ${fg}) !important;
+  --color-sidebar-secondary: color-mix(in srgb, ${bg} 92%, ${fg}) !important;
+  --sidebar-muted: color-mix(in srgb, ${fg} 55%, ${bg}) !important;
+  --color-sidebar-muted: color-mix(in srgb, ${fg} 55%, ${bg}) !important;
   --sidebar-foreground: ${fg} !important;
   --sidebar-border: color-mix(in srgb, ${fg} 14%, transparent) !important;
   --vscode-editor-background: ${bg} !important;
@@ -3100,44 +3226,24 @@ html.agy-custom-theme-active .agy-btn-primary {
       return;
     }
 
-    const existingItem = existingTab ? existingTab.closest("[data-agy-tab-wrapper='1']") || existingTab : null;
-    if (existingItem && existingItem.parentElement !== info.listContainer) {
-      removeInjectedAccountsTab();
-    }
+    // Keep account pool management solely in the Darcy Reed profile button (no duplicate Accounts tab in Settings)
+    removeInjectedAccountsTab();
+    if (accountsTabActive) hideAccountsView();
 
-    let tab = document.getElementById(SETTINGS_TAB_ID);
-    if (!tab) {
-      const built = buildClonedAccountsNavItem(info);
-      tab = built.tabBtn;
-      tab.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const ap = document.getElementById(APPEARANCE_PANEL_ID);
-        if (ap) ap.remove();
-        const mb = document.getElementById(MODELS_BROWSER_PANEL_ID);
-        if (mb) mb.remove();
-        void Promise.all([refreshStatus(), refreshConfigAndIdentity()]).then(() => {
-          showAccountsView(findSettingsNavInfo() || info);
+    for (const sib of info.siblingBtns) {
+      if (!sib.dataset.agyBoundTabReset) {
+        sib.dataset.agyBoundTabReset = "1";
+        sib.addEventListener("click", () => {
+          lastClickedSettingsTab = (sib.textContent || "").trim().toLowerCase();
+          hideAccountsView();
+          setTimeout(() => {
+            const latest = findSettingsNavInfo() || info;
+            syncAppearancePanel(latest);
+            syncModelsBrowserPanel(latest);
+            scheduleDomScan();
+          }, 30);
         });
-      });
-
-      for (const sib of info.siblingBtns) {
-        if (!sib.dataset.agyBoundTabReset) {
-          sib.dataset.agyBoundTabReset = "1";
-          sib.addEventListener("click", () => {
-            lastClickedSettingsTab = (sib.textContent || "").trim().toLowerCase();
-            hideAccountsView();
-            setTimeout(() => {
-              const latest = findSettingsNavInfo() || info;
-              syncAppearancePanel(latest);
-              syncModelsBrowserPanel(latest);
-              scheduleDomScan();
-            }, 30);
-          });
-        }
       }
-
-      info.insertAfterBtn.after(built.itemNode);
     }
 
     syncAppearancePanel(info);
