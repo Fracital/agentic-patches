@@ -8,6 +8,7 @@ exports.onHostStoreWrite = onHostStoreWrite;
 exports.onRemoteConnected = onRemoteConnected;
 exports.onRemoteDisconnected = onRemoteDisconnected;
 exports.registerMainStorage = registerMainStorage;
+exports.getLastLocalHubPath = getLastLocalHubPath;
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -42,6 +43,7 @@ const suppressEchoByHostId = new Map();
 
 let registeredHostStores = null;
 let registeredMainStorage = null;
+let lastLocalHubPath = "/";
 let hubServer = null;
 let watcherStarted = false;
 let reloadTimer;
@@ -437,6 +439,36 @@ function registerHostStores(hostStores) {
   registeredHostStores = hostStores || null;
 }
 
+function extractSafeHubPath(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
+      return null;
+    }
+    const pathname = parsed.pathname || "/";
+    if (pathname.startsWith("/onboarding")) {
+      return null;
+    }
+    return `${pathname}${parsed.search || ""}`;
+  } catch {
+    return null;
+  }
+}
+
+function recordLocalHubUrl(hubContents, rawUrl = null) {
+  if (!hubContents || hostIdByContents.has(hubContents)) return;
+  const candidate = rawUrl || (typeof hubContents.getURL === "function" ? hubContents.getURL() : "");
+  const safePath = extractSafeHubPath(candidate);
+  if (safePath) {
+    lastLocalHubPath = safePath;
+  }
+}
+
+function getLastLocalHubPath() {
+  return lastLocalHubPath && lastLocalHubPath.startsWith("/") ? lastLocalHubPath : "/";
+}
+
 function registerMainStorage(storageManager) {
   registeredMainStorage = storageManager || null;
   let activeEmail = null;
@@ -704,16 +736,30 @@ function attachHubPatches(win, hubContents) {
   ensureWatcher();
 
   const onLoad = () => {
+    recordLocalHubUrl(hubContents);
     void applyLivePatch(entry);
   };
+  const onNav = (_ev, navUrl) => {
+    recordLocalHubUrl(hubContents, navUrl);
+  };
+  const onClose = () => {
+    recordLocalHubUrl(hubContents);
+  };
   const cleanup = () => {
+    recordLocalHubUrl(hubContents);
     activeHubs.delete(entry);
     hubContents.off?.("dom-ready", onLoad);
     hubContents.off?.("did-finish-load", onLoad);
+    hubContents.off?.("did-navigate", onNav);
+    hubContents.off?.("did-navigate-in-page", onNav);
+    win?.off?.("close", onClose);
   };
 
   hubContents.on("dom-ready", onLoad);
   hubContents.on("did-finish-load", onLoad);
+  hubContents.on("did-navigate", onNav);
+  hubContents.on("did-navigate-in-page", onNav);
+  win?.on?.("close", onClose);
   win?.once?.("closed", cleanup);
   hubContents.once?.("destroyed", cleanup);
 

@@ -5,6 +5,7 @@ import path from "node:path";
 export const BLOCK_SIZE = 4 * 1024 * 1024;
 export const HOOK_MARKER = "/* agy-custom-patches */";
 export const HOOK_CALL = "require('./customPatches').attachHubPatches(win, hubContents);";
+export const RESUME_URL_MARKER = "/* agy-resume-url */";
 export const MAIN_HOOK_MARKER = "/* agy-main-patches */";
 export const MAIN_HOOK_CALL = "await require('./customPatches').attachMainPatches();";
 export const MAIN_STORAGE_MARKER = "/* agy-main-storage */";
@@ -104,22 +105,41 @@ export function readAsar(asarPath) {
   return { header, dataOffset, raw };
 }
 
-/** Patch dist/utils.js to inject attachHubPatches(win, hubContents). */
+/** Patch dist/utils.js to inject attachHubPatches(win, hubContents) and resume last chat URL on reopen. */
 export function patchUtilsJs(src) {
-  if (src.includes(HOOK_MARKER) || src.includes("customPatches")) return src;
-  const patterns = [
-    /([ \t]*)(void loadHubWindowUrl\(win,\s*url,\s*\{\s*skipBootstrapMint\s*\}\);)/,
-    /([ \t]*)(void loadHubWindowUrl\(win,[^\n]*\);)/,
-    /([ \t]*)(\(0,\s*previewViewers_1\.registerPreviewViewer\)\(hubContents\);)/,
-  ];
-  for (const pat of patterns) {
-    const m = pat.exec(src);
-    if (m) {
-      const hook = `${m[1]}${HOOK_MARKER} ${HOOK_CALL}\n`;
-      return src.slice(0, m.index) + hook + src.slice(m.index);
+  let out = src;
+  if (!out.includes(HOOK_MARKER) && !out.includes("customPatches")) {
+    const patterns = [
+      /([ \t]*)(void loadHubWindowUrl\(win,\s*url,\s*\{\s*skipBootstrapMint\s*\}\);)/,
+      /([ \t]*)(void loadHubWindowUrl\(win,[^\n]*\);)/,
+      /([ \t]*)(\(0,\s*previewViewers_1\.registerPreviewViewer\)\(hubContents\);)/,
+    ];
+    let matched = false;
+    for (const pat of patterns) {
+      const m = pat.exec(out);
+      if (m) {
+        const hook = `${m[1]}${HOOK_MARKER} ${HOOK_CALL}\n`;
+        out = out.slice(0, m.index) + hook + out.slice(m.index);
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      throw new Error("Could not find hook point in dist/utils.js");
     }
   }
-  throw new Error("Could not find hook point in dist/utils.js");
+
+  if (!out.includes(RESUME_URL_MARKER)) {
+    const reopenPat = /([ \t]*)createWindow\(`\$\{constants_1\.WINDOW_ORIGIN\}:\$\{port\}\/`\);/;
+    const rm = reopenPat.exec(out);
+    if (rm) {
+      const ind = rm[1];
+      const rep = `${ind}${RESUME_URL_MARKER} const _agyResumePath = require('./customPatches').getLastLocalHubPath?.() || '/'; createWindow(\`\${constants_1.WINDOW_ORIGIN}:\${port}\${_agyResumePath}\`);`;
+      out = out.slice(0, rm.index) + rep + out.slice(rm.index + rm[0].length);
+    }
+  }
+
+  return out;
 }
 
 /** Patch dist/main.js to initialize attachMainPatches() and registerMainStorage(). */
