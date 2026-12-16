@@ -458,7 +458,15 @@ function extractSafeHubPath(rawUrl) {
 
 function recordLocalHubUrl(hubContents, rawUrl = null) {
   if (!hubContents || hostIdByContents.has(hubContents)) return;
-  const candidate = rawUrl || (typeof hubContents.getURL === "function" ? hubContents.getURL() : "");
+  let candidate = rawUrl;
+  if (!candidate) {
+    try {
+      if (hubContents.isDestroyed?.()) return;
+      candidate = typeof hubContents.getURL === "function" ? hubContents.getURL() : "";
+    } catch {
+      return;
+    }
+  }
   const safePath = extractSafeHubPath(candidate);
   if (safePath) {
     lastLocalHubPath = safePath;
@@ -746,13 +754,18 @@ function attachHubPatches(win, hubContents) {
     recordLocalHubUrl(hubContents);
   };
   const cleanup = () => {
-    recordLocalHubUrl(hubContents);
     activeHubs.delete(entry);
-    hubContents.off?.("dom-ready", onLoad);
-    hubContents.off?.("did-finish-load", onLoad);
-    hubContents.off?.("did-navigate", onNav);
-    hubContents.off?.("did-navigate-in-page", onNav);
-    win?.off?.("close", onClose);
+    try {
+      if (!hubContents.isDestroyed?.()) {
+        hubContents.off?.("dom-ready", onLoad);
+        hubContents.off?.("did-finish-load", onLoad);
+        hubContents.off?.("did-navigate", onNav);
+        hubContents.off?.("did-navigate-in-page", onNav);
+      }
+      if (win && !win.isDestroyed?.()) {
+        win.off?.("close", onClose);
+      }
+    } catch {}
   };
 
   hubContents.on("dom-ready", onLoad);
