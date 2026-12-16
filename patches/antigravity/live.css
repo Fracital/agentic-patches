@@ -825,20 +825,22 @@ html.agy-bg-active #root {
 
 html.agy-bg-active,
 html.agy-bg-active body,
-html.agy-bg-active #root {
+html.agy-bg-active #root,
+html.agy-bg-active #root > div {
   background: transparent !important;
   background-color: transparent !important;
 }
 
-/* Only tint the root workspace background token; keep cards, chat bars, title bars, and dialogs solid and native */
+/* Override Antigravity's inline --bg-primary on <html> so the shader canvas shines through the workspace,
+   while keeping --bg-secondary, --card, chat bars, title bars, and dialogs solid and native */
 html.agy-bg-active {
-  --background: color-mix(in srgb, var(--agy-theme-bg, #181926) 76%, transparent);
-  --bg-primary: color-mix(in srgb, var(--agy-theme-bg, #181926) 76%, transparent);
+  --background: color-mix(in srgb, var(--agy-theme-bg, #12131a) 35%, transparent) !important;
+  --bg-primary: color-mix(in srgb, var(--agy-theme-bg, #12131a) 35%, transparent) !important;
 }
 
 html.agy-bg-active.agy-bg-glass {
-  --background: color-mix(in srgb, var(--agy-theme-bg, #181926) 52%, transparent);
-  --bg-primary: color-mix(in srgb, var(--agy-theme-bg, #181926) 52%, transparent);
+  --background: transparent !important;
+  --bg-primary: transparent !important;
 }
 
 /* Keep Settings dialogs, popovers, and menus 100% solid opaque and readable when a shader is active */
