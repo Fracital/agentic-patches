@@ -83,6 +83,27 @@ export function applyAntigravityUserPreferences(opts = {}) {
   return applyAntigravityPreferencesToDir(geminiDir, opts);
 }
 
+/** Patch unpacked chrome-devtools-mcp BrowserManager.js so autoConnect falls back to launching Chromium when DevToolsActivePort is absent. */
+function patchChromeDevtoolsBrowserManager(resourcesDir) {
+  const bmPath = path.join(
+    resourcesDir,
+    "app.asar.unpacked",
+    "node_modules",
+    "chrome-devtools-mcp",
+    "build",
+    "src",
+    "BrowserManager.js"
+  );
+  if (!fs.existsSync(bmPath)) return { status: "missing", bmPath };
+  const src = fs.readFileSync(bmPath, "utf8");
+  if (src.includes("agy-autoconnect-fallback")) return { status: "already_patched", bmPath };
+  const target = `    async #initBrowser() {\n        if (this.#config.resolved.browserUrl ||\n            this.#config.resolved.wsEndpoint ||\n            this.#config.resolved.autoConnect) {\n            return await this.#connect();\n        }\n        return await this.#launch();\n    }`;
+  if (!src.includes(target)) return { status: "unmatched", bmPath };
+  const replacement = `    async #initBrowser() {\n        /* agy-autoconnect-fallback */\n        if (this.#config.resolved.browserUrl ||\n            this.#config.resolved.wsEndpoint) {\n            return await this.#connect();\n        }\n        if (this.#config.resolved.autoConnect) {\n            try {\n                return await this.#connect();\n            }\n            catch {\n                return await this.#launch();\n            }\n        }\n        return await this.#launch();\n    }`;
+  fs.writeFileSync(bmPath, src.replace(target, replacement), "utf8");
+  return { status: "patched", bmPath };
+}
+
 /** Apply Antigravity runtime files + app.asar hooks + cross-project LS patch. */
 export function applyAntigravityPatches(opts = {}) {
   const patchDir = opts.patchDir || getAntigravityPatchDir();
@@ -108,6 +129,9 @@ export function applyAntigravityPatches(opts = {}) {
   for (const inst of installs) {
     if (!opts.liveOnly) {
       asarResults.push(applyAsarPatch(inst.asarPath, customPatchesPath, iconPath));
+      try {
+        patchChromeDevtoolsBrowserManager(inst.resourcesDir);
+      } catch {}
       if (inst.languageServerPath && fs.existsSync(inst.languageServerPath) && !opts.skipLs) {
         try {
           lsResults.push(patchLanguageServer(inst.languageServerPath));
