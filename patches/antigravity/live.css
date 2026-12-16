@@ -17,17 +17,19 @@ img[src*="agentic-patches/stickers"] {
   image-rendering: auto;
 }
 
-/* Light theme defaults + adaptive system/VSCode tokens */
+/* Theme tokens matching native light and dark surfaces */
 :root {
   --agy-m3-surface: var(--vscode-menu-background, #ffffff);
+  --agy-m3-surface-subtle: var(--vscode-editor-background, #f8f9fa);
   --agy-m3-surface-hover: var(--vscode-list-hoverBackground, rgba(60, 64, 67, 0.08));
   --agy-m3-surface-active: var(--vscode-list-activeSelectionBackground, rgba(26, 115, 232, 0.1));
   --agy-m3-text: var(--vscode-foreground, #1f1f1f);
   --agy-m3-text-muted: var(--vscode-descriptionForeground, #5f6368);
   --agy-m3-divider: var(--vscode-menu-separatorBackground, rgba(60, 64, 67, 0.14));
   --agy-m3-border: var(--vscode-widget-border, rgba(60, 64, 67, 0.18));
+  --agy-m3-input-bg: var(--vscode-input-background, #ffffff);
   --agy-m3-accent: #1a73e8;
-  --agy-m3-accent-tint: rgba(26, 115, 232, 0.14);
+  --agy-m3-accent-fg: #ffffff;
   --agy-m3-track: rgba(60, 64, 67, 0.28);
   --agy-m3-shadow: 0 2px 6px rgba(0, 0, 0, 0.12), 0 8px 24px rgba(0, 0, 0, 0.14);
 }
@@ -35,14 +37,16 @@ img[src*="agentic-patches/stickers"] {
 @media (prefers-color-scheme: dark) {
   :root {
     --agy-m3-surface: var(--vscode-menu-background, #202124);
+    --agy-m3-surface-subtle: var(--vscode-editor-background, #18191c);
     --agy-m3-surface-hover: var(--vscode-list-hoverBackground, rgba(232, 234, 237, 0.08));
     --agy-m3-surface-active: var(--vscode-list-activeSelectionBackground, rgba(138, 180, 248, 0.14));
     --agy-m3-text: var(--vscode-foreground, #e8eaed);
     --agy-m3-text-muted: var(--vscode-descriptionForeground, #9aa0a6);
     --agy-m3-divider: var(--vscode-menu-separatorBackground, rgba(232, 234, 237, 0.12));
     --agy-m3-border: var(--vscode-widget-border, rgba(232, 234, 237, 0.16));
+    --agy-m3-input-bg: var(--vscode-input-background, #28292d);
     --agy-m3-accent: #8ab4f8;
-    --agy-m3-accent-tint: rgba(138, 180, 248, 0.16);
+    --agy-m3-accent-fg: #111317;
     --agy-m3-track: rgba(232, 234, 237, 0.28);
     --agy-m3-shadow: 0 4px 12px rgba(0, 0, 0, 0.36), 0 12px 28px rgba(0, 0, 0, 0.42);
   }
@@ -52,19 +56,21 @@ html.agy-theme-dark,
 body.vscode-dark,
 body[data-theme="dark"] {
   --agy-m3-surface: var(--vscode-menu-background, #202124);
+  --agy-m3-surface-subtle: var(--vscode-editor-background, #18191c);
   --agy-m3-surface-hover: var(--vscode-list-hoverBackground, rgba(232, 234, 237, 0.08));
   --agy-m3-surface-active: var(--vscode-list-activeSelectionBackground, rgba(138, 180, 248, 0.14));
   --agy-m3-text: var(--vscode-foreground, #e8eaed);
   --agy-m3-text-muted: var(--vscode-descriptionForeground, #9aa0a6);
   --agy-m3-divider: var(--vscode-menu-separatorBackground, rgba(232, 234, 237, 0.12));
   --agy-m3-border: var(--vscode-widget-border, rgba(232, 234, 237, 0.16));
+  --agy-m3-input-bg: var(--vscode-input-background, #28292d);
   --agy-m3-accent: #8ab4f8;
-  --agy-m3-accent-tint: rgba(138, 180, 248, 0.16);
+  --agy-m3-accent-fg: #111317;
   --agy-m3-track: rgba(232, 234, 237, 0.28);
   --agy-m3-shadow: 0 4px 12px rgba(0, 0, 0, 0.36), 0 12px 28px rgba(0, 0, 0, 0.42);
 }
 
-/* Native Google Account row interactive hint */
+/* Native Google Account row interactive hint and Darcy Reed avatar */
 [data-agy-account-anchor="1"] {
   cursor: pointer !important;
   border-radius: 8px;
@@ -78,6 +84,17 @@ body[data-theme="dark"] {
 [data-agy-account-anchor="1"]:focus-visible {
   outline: 2px solid var(--agy-m3-accent);
   outline-offset: 2px;
+}
+
+.agy-darcy-inline-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  margin-right: 8px;
+  vertical-align: middle;
+  flex-shrink: 0;
+  border: 1px solid var(--agy-m3-border);
 }
 
 .agy-native-chevron {
@@ -103,8 +120,8 @@ body[data-theme="dark"] {
 #agy-account-menu {
   position: fixed;
   z-index: 2147483000;
-  min-width: 268px;
-  max-width: 332px;
+  min-width: 276px;
+  max-width: 340px;
   padding: 6px 0;
   border-radius: 12px;
   background: var(--agy-m3-surface);
@@ -178,6 +195,16 @@ body[data-theme="dark"] {
   color: #ffffff;
   flex-shrink: 0;
   text-transform: uppercase;
+  overflow: hidden;
+}
+
+.agy-m3-avatar-lg {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--agy-m3-border);
+  flex-shrink: 0;
 }
 
 .agy-m3-account-meta {
@@ -230,6 +257,26 @@ body[data-theme="dark"] {
 }
 
 .agy-m3-toggle-row:hover {
+  background: var(--agy-m3-surface-hover);
+}
+
+.agy-m3-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--agy-m3-accent);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.agy-m3-action-row:hover {
   background: var(--agy-m3-surface-hover);
 }
 
@@ -287,6 +334,196 @@ body[data-theme="dark"] {
   padding: 6px 14px;
   font-size: 11px;
   color: #d93025;
+}
+
+/* Settings Accounts tab and view */
+#agy-settings-tab-accounts[data-agy-tab-active="true"] {
+  background: var(--agy-m3-surface-active) !important;
+  color: var(--agy-m3-text) !important;
+  font-weight: 600 !important;
+}
+
+#agy-settings-accounts-view,
+#agy-setup-modal {
+  font-family: "Google Sans", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--agy-m3-text);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+#agy-settings-accounts-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 22px;
+  background: var(--agy-m3-surface-subtle);
+  border-radius: 12px;
+  border: 1px solid var(--agy-m3-border);
+  max-width: 680px;
+}
+
+.agy-card {
+  background: var(--agy-m3-surface);
+  border: 1px solid var(--agy-m3-border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.agy-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.agy-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--agy-m3-text);
+}
+
+.agy-card-sub {
+  font-size: 12px;
+  color: var(--agy-m3-text-muted);
+}
+
+.agy-seg-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--agy-m3-surface-subtle);
+  border: 1px solid var(--agy-m3-border);
+}
+
+.agy-seg-btn {
+  border: 0;
+  border-radius: 6px;
+  padding: 6px 12px;
+  background: transparent;
+  color: var(--agy-m3-text-muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.agy-seg-btn[data-active="true"] {
+  background: var(--agy-m3-surface);
+  color: var(--agy-m3-text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.agy-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.agy-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.agy-field label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--agy-m3-text-muted);
+}
+
+.agy-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--agy-m3-border);
+  background: var(--agy-m3-input-bg);
+  color: var(--agy-m3-text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.agy-input:focus {
+  outline: 2px solid var(--agy-m3-accent);
+  outline-offset: -1px;
+}
+
+.agy-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.agy-btn-primary {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--agy-m3-accent);
+  color: var(--agy-m3-accent-fg);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.agy-btn-primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.agy-btn-secondary {
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--agy-m3-border);
+  background: transparent;
+  color: var(--agy-m3-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.agy-btn-secondary:hover {
+  background: var(--agy-m3-surface-hover);
+}
+
+.agy-status-msg {
+  font-size: 12px;
+  color: var(--agy-m3-text-muted);
+}
+
+/* First-run / unconfigured setup modal */
+#agy-setup-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483100;
+  background: rgba(0, 0, 0, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+#agy-setup-backdrop[hidden] {
+  display: none !important;
+}
+
+#agy-setup-modal {
+  width: 100%;
+  max-width: 480px;
+  background: var(--agy-m3-surface);
+  border: 1px solid var(--agy-m3-border);
+  border-radius: 14px;
+  box-shadow: var(--agy-m3-shadow);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 /* Restrained combined quota note inside the chat bar's floating quota popup only */

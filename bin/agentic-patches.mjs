@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { loadConfig } from "../core/config.mjs";
 import { getAntigravityPatchDir, getConfigDir, getDataDir, getPlatform } from "../core/platform.mjs";
@@ -28,6 +29,12 @@ Usage:
   agentic-patches prompt status [--json]
   agentic-patches prompt diff
   agentic-patches prompt sync [--from claude|antigravity|auto] [--dry-run]
+
+  agentic-patches accounts status
+  agentic-patches accounts setup --remote <host> [--user <user>] [--port <port>] [--sync-claude]
+  agentic-patches accounts setup --local
+  agentic-patches accounts sync
+  agentic-patches accounts save <name>
 
   agentic-patches agy-account <status|list|switch|usage|auto-switch> ...
   agentic-patches agy-agents <list|get|whoami|send> ...
@@ -214,6 +221,71 @@ async function cmdPrompt(argv) {
   throw new Error(`Unknown prompt subcommand: ${sub}`);
 }
 
+async function cmdAccounts(argv) {
+  const require = createRequire(import.meta.url);
+  const { getManager } = require("../patches/antigravity/accountProxy.js");
+  const mgr = getManager();
+  const sub = argv[0] || "status";
+
+  if (sub === "status") {
+    const cfg = mgr.getAgenticConfig();
+    const status = mgr.getStatus();
+    console.log(
+      JSON.stringify(
+        {
+          accountMode: cfg.accountMode,
+          remoteSync: cfg.remoteSync,
+          identity: cfg.identity,
+          status,
+        },
+        null,
+        2
+      )
+    );
+    return 0;
+  }
+
+  if (sub === "setup") {
+    const remoteHost = getFlagValue(argv, "--remote");
+    const isLocal = argv.includes("--local");
+    if (remoteHost) {
+      const user = getFlagValue(argv, "--user") || "";
+      const portRaw = getFlagValue(argv, "--port");
+      const sshPort = portRaw ? Number(portRaw) || 22 : 22;
+      const syncClaude = argv.includes("--no-claude") ? false : true;
+      const res = await mgr.syncRemoteProfiles({ host: remoteHost, user, sshPort, syncClaude, enabled: true });
+      console.log(JSON.stringify(res, null, 2));
+      return 0;
+    }
+    if (isLocal) {
+      const cfg = mgr.saveAgenticConfig({
+        accountMode: "local",
+        remoteSync: { enabled: false },
+      });
+      console.log(JSON.stringify(cfg, null, 2));
+      return 0;
+    }
+    throw new Error("Usage: agentic-patches accounts setup --remote <host> | --local");
+  }
+
+  if (sub === "sync") {
+    const host = getFlagValue(argv, "--remote");
+    const res = await mgr.syncRemoteProfiles(host ? { host } : {});
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+
+  if (sub === "save") {
+    const name = argv[1];
+    if (!name) throw new Error("Usage: agentic-patches accounts save <profile-name>");
+    const res = await mgr.saveLocalProfile(name);
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+
+  throw new Error(`Unknown accounts subcommand: ${sub}`);
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
@@ -228,6 +300,7 @@ async function main() {
   if (cmd === "update") return cmdUpdate(rest);
   if (cmd === "sticker" || cmd === "stickers") return cmdSticker(rest);
   if (cmd === "prompt" || cmd === "prompts") return cmdPrompt(rest);
+  if (cmd === "accounts" || cmd === "account") return cmdAccounts(rest);
   if (cmd === "agy-account") return runAgyAccount(rest);
   if (cmd === "agy-agents") return runAgyAgents(rest);
   throw new Error(`Unknown command: ${cmd}`);

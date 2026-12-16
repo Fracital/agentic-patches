@@ -1,6 +1,9 @@
 (() => {
   "use strict";
 
+  const FALLBACK_AVATAR_URL = "data:image/png;base64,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";
+  const DEFAULT_DISPLAY_NAME = "Darcy Reed";
+
   const CHEVRON_SVG =
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
     '<path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"/>' +
@@ -20,7 +23,6 @@
     "#d81b60",
   ];
 
-  // Clean up any prior injected listeners/nodes on live reload.
   if (typeof window.__agyPatchCleanup === "function") {
     try {
       window.__agyPatchCleanup();
@@ -29,8 +31,16 @@
 
   let latestStatus = null;
   let latestUsage = null;
+  let latestConfig = null;
+  let latestIdentity = {
+    displayName: DEFAULT_DISPLAY_NAME,
+    maskNativeIdentity: true,
+    avatarDataUrl: FALLBACK_AVATAR_URL,
+  };
   let usageFetchedAt = 0;
   let menuOpen = false;
+  let accountsTabActive = false;
+  let setupDismissed = false;
   let currentAnchor = null;
   let switchingProfile = null;
   let menuError = null;
@@ -39,6 +49,10 @@
 
   const MENU_ID = "agy-account-menu";
   const CHAT_NOTE_ID = "agy-chatbar-combined-note";
+  const SETTINGS_TAB_ID = "agy-settings-tab-accounts";
+  const ACCOUNTS_VIEW_ID = "agy-settings-accounts-view";
+  const SETUP_BACKDROP_ID = "agy-setup-backdrop";
+  const SETUP_MODAL_ID = "agy-setup-modal";
 
   function syncThemeClass() {
     try {
@@ -49,6 +63,11 @@
         document.documentElement.classList.toggle("agy-theme-dark", lum < 128);
       }
     } catch {}
+  }
+
+  function getAvatarUrl() {
+    const url = latestIdentity?.avatarDataUrl || FALLBACK_AVATAR_URL;
+    return url.startsWith("data:image/") ? url : null;
   }
 
   // ---- Transparent Sticker Styling ----
@@ -69,7 +88,7 @@
     img.setAttribute("data-agy-sticker", "1");
     let node = img.parentElement;
     for (let depth = 0; node && depth < 4; depth += 1) {
-      if (node.closest && node.closest(`#${MENU_ID}`)) break;
+      if (node.closest && (node.closest(`#${MENU_ID}`) || node.closest(`#${ACCOUNTS_VIEW_ID}`))) break;
       const cls = String(node.className || "");
       const styleAttr = node.getAttribute("style") || "";
       if (
@@ -94,7 +113,7 @@
     }
   }
 
-  // ---- Avatar & Formatting Helpers ----
+  // ---- Formatting & Avatar Helpers ----
   function avatarColorFor(text) {
     let hash = 0;
     const s = String(text || "?");
@@ -129,6 +148,28 @@
     }
   }
 
+  async function refreshConfigAndIdentity() {
+    const bridge = window.agyAccountBridge;
+    if (!bridge) return;
+    if (typeof bridge.getConfig === "function") {
+      try {
+        latestConfig = await bridge.getConfig();
+      } catch {}
+    }
+    if (typeof bridge.getIdentity === "function") {
+      try {
+        const id = await bridge.getIdentity();
+        if (id && typeof id === "object") {
+          latestIdentity = {
+            displayName: id.displayName || DEFAULT_DISPLAY_NAME,
+            maskNativeIdentity: id.maskNativeIdentity !== false,
+            avatarDataUrl: id.avatarDataUrl || FALLBACK_AVATAR_URL,
+          };
+        }
+      } catch {}
+    }
+  }
+
   async function refreshUsage(force = false) {
     const bridge = window.agyAccountBridge;
     if (!bridge || typeof bridge.getUsage !== "function") return null;
@@ -144,19 +185,19 @@
     }
   }
 
-  // ---- Native Google Account Row Detection ----
-  function findNativeAccountAnchor(status) {
-    if (!status || !Array.isArray(status.profiles) || status.profiles.length === 0) {
-      return null;
+  // ---- Native Google Account Row Detection & Darcy Reed Mask ----
+  function getEmailSet(status) {
+    const set = new Set();
+    if (status?.activeEmail) set.add(status.activeEmail.toLowerCase());
+    for (const p of status?.profiles || []) {
+      if (p.email) set.add(String(p.email).toLowerCase());
     }
-    const candidateEmails = new Set();
-    if (status.activeEmail) candidateEmails.add(status.activeEmail.toLowerCase());
-    for (const p of status.profiles) {
-      if (p.email) candidateEmails.add(String(p.email).toLowerCase());
-    }
-    if (candidateEmails.size === 0) return null;
+    return set;
+  }
 
-    // Prioritize visible Settings / Account rows displaying one of the discovered Google account emails.
+  function findNativeAccountAnchor(status) {
+    const candidateEmails = getEmailSet(status);
+    const displayNameLower = (latestIdentity?.displayName || DEFAULT_DISPLAY_NAME).toLowerCase();
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
     let bestAnchor = null;
     let bestScore = -1;
@@ -164,38 +205,46 @@
 
     while ((node = walker.nextNode())) {
       if (!(node instanceof HTMLElement)) continue;
-      if (node.closest(`#${MENU_ID}`) || node.closest(`#${CHAT_NOTE_ID}`)) continue;
+      if (
+        node.closest(`#${MENU_ID}`) ||
+        node.closest(`#${CHAT_NOTE_ID}`) ||
+        node.closest(`#${ACCOUNTS_VIEW_ID}`) ||
+        node.closest(`#${SETUP_BACKDROP_ID}`)
+      ) {
+        continue;
+      }
       if (node.closest("pre, code, textarea, input")) continue;
       if (node.children.length > 6) continue;
 
-      const text = (node.textContent || "").trim();
+      const orig = node.dataset?.agyOrigText;
+      const text = (orig || node.textContent || "").trim();
       if (!text || text.length > 160) continue;
       const lower = text.toLowerCase();
 
-      let matchedEmail = false;
-      for (const email of candidateEmails) {
-        if (lower.includes(email)) {
-          matchedEmail = true;
-          break;
+      let matched = lower === displayNameLower;
+      if (!matched) {
+        for (const email of candidateEmails) {
+          if (lower.includes(email)) {
+            matched = true;
+            break;
+          }
         }
       }
-      if (!matchedEmail) continue;
+      if (!matched) continue;
 
       const rect = node.getBoundingClientRect();
       if (rect.width < 40 || rect.height < 14 || rect.height > 120) continue;
 
-      // Prefer a compact clickable/card row that wraps the account identity in Settings.
       const card =
-        node.closest(
-          "[role='button'], button, .settings-row, .account-row, [class*='account'], [class*='Account']"
-        ) || node;
+        node.closest("[role='button'], button, .settings-row, .account-row, [class*='account'], [class*='Account']") ||
+        node;
 
-      if (card.closest(`#${MENU_ID}`) || card.closest("pre, code")) continue;
+      if (card.closest(`#${MENU_ID}`) || card.closest(`#${ACCOUNTS_VIEW_ID}`) || card.closest("pre, code")) continue;
       const cardRect = card.getBoundingClientRect();
       if (cardRect.width < 80 || cardRect.height < 20 || cardRect.height > 120) continue;
 
       let score = 10;
-      if (status.activeEmail && lower.includes(status.activeEmail.toLowerCase())) score += 20;
+      if (status?.activeEmail && lower.includes(status.activeEmail.toLowerCase())) score += 20;
       if (card.closest("[class*='setting' i], [aria-label*='setting' i], [data-testid*='account' i]")) {
         score += 15;
       }
@@ -208,6 +257,78 @@
     }
 
     return bestAnchor;
+  }
+
+  function applyIdentityMask(anchor) {
+    if (!anchor) return;
+    const shouldMask = latestIdentity?.maskNativeIdentity !== false;
+    const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    const avatarUrl = getAvatarUrl();
+    const candidateEmails = getEmailSet(latestStatus);
+
+    // Mask email text nodes inside the native account row when enabled.
+    const textWalker = document.createTreeWalker(anchor, NodeFilter.SHOW_TEXT);
+    let txtNode;
+    while ((txtNode = textWalker.nextNode())) {
+      const parent = txtNode.parentElement;
+      if (!parent || parent.closest(".agy-native-chevron")) continue;
+      const val = (txtNode.nodeValue || "").trim();
+      if (!val) continue;
+      const lower = val.toLowerCase();
+      let isEmailText = parent.dataset?.agyMaskedEmail === "1";
+      if (!isEmailText) {
+        for (const email of candidateEmails) {
+          if (lower === email || lower.includes(email)) {
+            isEmailText = true;
+            break;
+          }
+        }
+      }
+      if (!isEmailText) continue;
+
+      if (shouldMask) {
+        if (!parent.dataset.agyOrigText) {
+          parent.dataset.agyOrigText = txtNode.nodeValue;
+          parent.dataset.agyMaskedEmail = "1";
+        }
+        if (txtNode.nodeValue !== displayName) {
+          txtNode.nodeValue = displayName;
+        }
+      } else if (parent.dataset.agyOrigText) {
+        txtNode.nodeValue = parent.dataset.agyOrigText;
+        delete parent.dataset.agyOrigText;
+        delete parent.dataset.agyMaskedEmail;
+      }
+    }
+
+    // Apply vibeOS cat avatar in the native account row.
+    const existingImg = anchor.querySelector("img:not(.agy-darcy-inline-avatar)");
+    const inlineImg = anchor.querySelector(".agy-darcy-inline-avatar");
+    if (shouldMask && avatarUrl) {
+      if (existingImg) {
+        if (!existingImg.dataset.agyOrigSrc) {
+          existingImg.dataset.agyOrigSrc = existingImg.getAttribute("src") || "";
+        }
+        if (existingImg.getAttribute("src") !== avatarUrl) {
+          existingImg.setAttribute("src", avatarUrl);
+          existingImg.style.borderRadius = "50%";
+          existingImg.style.objectFit = "cover";
+        }
+        if (inlineImg) inlineImg.remove();
+      } else if (!inlineImg) {
+        const av = document.createElement("img");
+        av.className = "agy-darcy-inline-avatar";
+        av.src = avatarUrl;
+        av.alt = displayName;
+        anchor.prepend(av);
+      }
+    } else {
+      if (existingImg && existingImg.dataset.agyOrigSrc) {
+        existingImg.setAttribute("src", existingImg.dataset.agyOrigSrc);
+        delete existingImg.dataset.agyOrigSrc;
+      }
+      if (inlineImg) inlineImg.remove();
+    }
   }
 
   function decorateAnchor(anchor) {
@@ -227,6 +348,8 @@
       anchor.addEventListener("keydown", onAnchorKeyDown);
     }
 
+    applyIdentityMask(anchor);
+
     if (!anchor.querySelector(".agy-native-chevron")) {
       const chev = document.createElement("span");
       chev.className = "agy-native-chevron";
@@ -245,11 +368,12 @@
     anchor.removeEventListener("keydown", onAnchorKeyDown);
     const chev = anchor.querySelector(".agy-native-chevron");
     if (chev) chev.remove();
+    const av = anchor.querySelector(".agy-darcy-inline-avatar");
+    if (av) av.remove();
   }
 
   function onAnchorClick(ev) {
     if (!currentAnchor) return;
-    // Allow explicit "Sign out" button inside the same card to perform sign-out when clicked directly.
     const btn = ev.target instanceof Element ? ev.target.closest("button") : null;
     if (btn && btn !== currentAnchor && /sign\s*out/i.test(btn.textContent || "")) {
       return;
@@ -269,7 +393,7 @@
     }
   }
 
-  // ---- Material 3 Account Chooser Menu ----
+  // ---- Material 3 Quick Account Switcher Menu ----
   function getOrCreateMenu() {
     let menu = document.getElementById(MENU_ID);
     if (!menu) {
@@ -287,7 +411,7 @@
     const rect = anchor.getBoundingClientRect();
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
-    const width = Math.min(320, Math.max(268, rect.width));
+    const width = Math.min(340, Math.max(276, rect.width));
     menu.style.minWidth = `${Math.round(width)}px`;
 
     menu.hidden = false;
@@ -303,6 +427,14 @@
     menu.style.top = `${Math.round(Math.max(12, top))}px`;
   }
 
+  function buildProfileAvatarEl(profile, fallbackLabel) {
+    const avatar = document.createElement("span");
+    avatar.className = "agy-m3-avatar";
+    avatar.style.backgroundColor = avatarColorFor(fallbackLabel);
+    avatar.textContent = fallbackLabel.charAt(0).toUpperCase();
+    return avatar;
+  }
+
   function renderMenu() {
     syncThemeClass();
     const menu = getOrCreateMenu();
@@ -310,7 +442,8 @@
 
     const header = document.createElement("div");
     header.className = "agy-m3-section-label";
-    header.textContent = "Google accounts";
+    const modeTag = latestConfig?.accountMode === "remote" ? "Synced accounts" : "Accounts";
+    header.textContent = `${latestIdentity?.displayName || DEFAULT_DISPLAY_NAME} · ${modeTag}`;
     menu.appendChild(header);
 
     const list = document.createElement("div");
@@ -327,10 +460,7 @@
       btn.disabled = !profile.hasCredentials || switchingProfile === profile.name;
 
       const label = profile.email || profile.name;
-      const avatar = document.createElement("span");
-      avatar.className = "agy-m3-avatar";
-      avatar.style.backgroundColor = avatarColorFor(label);
-      avatar.textContent = label.charAt(0).toUpperCase();
+      btn.appendChild(buildProfileAvatarEl(profile, label));
 
       const meta = document.createElement("div");
       meta.className = "agy-m3-account-meta";
@@ -353,7 +483,6 @@
       subEl.textContent = subParts.join(" · ");
       meta.appendChild(subEl);
 
-      btn.appendChild(avatar);
       btn.appendChild(meta);
 
       if (profile.active) {
@@ -387,6 +516,13 @@
       list.appendChild(btn);
     }
 
+    if (profiles.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "agy-m3-section-label";
+      empty.textContent = "No accounts synced or saved yet";
+      list.appendChild(empty);
+    }
+
     menu.appendChild(list);
 
     const divider = document.createElement("div");
@@ -406,7 +542,7 @@
     title.textContent = "Auto-switch on limit";
     const hint = document.createElement("span");
     hint.className = "agy-m3-toggle-hint";
-    hint.textContent = "Rotates accounts when quota hits 0%";
+    hint.textContent = "Rotates backend account without losing chats";
     labelBox.appendChild(title);
     labelBox.appendChild(hint);
 
@@ -439,6 +575,16 @@
     autoRow.appendChild(switchBtn);
     menu.appendChild(autoRow);
 
+    const manageBtn = document.createElement("button");
+    manageBtn.type = "button";
+    manageBtn.className = "agy-m3-action-row";
+    manageBtn.textContent = "Manage accounts & sync...";
+    manageBtn.addEventListener("click", () => {
+      closeMenu();
+      openAccountsStandaloneOrSettings();
+    });
+    menu.appendChild(manageBtn);
+
     if (menuError) {
       const errEl = document.createElement("div");
       errEl.className = "agy-m3-error";
@@ -467,23 +613,565 @@
   function toggleMenu() {
     if (menuOpen) closeMenu();
     else {
-      void refreshStatus().then(() => {
+      void Promise.all([refreshStatus(), refreshConfigAndIdentity()]).then(() => {
         if (currentAnchor) openMenu();
       });
     }
   }
 
+  // ---- Shared Remote/Local Configuration Form Builder ----
+  function buildAccountManagerContent(opts = {}) {
+    const { isSetupModal = false, onDone = null } = opts;
+    const container = document.createElement("div");
+    container.style.display = "flex";
+    container.style.flexDirection = "column";
+    container.style.gap = "12px";
+
+    const cfg = latestConfig || { accountMode: "local", remoteSync: {} };
+    let selectedMode = cfg.accountMode === "remote" ? "remote" : "local";
+
+    // Identity header card (always shows Darcy Reed + vibeOS cat avatar)
+    const idCard = document.createElement("div");
+    idCard.className = "agy-card";
+    const idHeader = document.createElement("div");
+    idHeader.className = "agy-card-header";
+    const idLeft = document.createElement("div");
+    idLeft.style.display = "flex";
+    idLeft.style.alignItems = "center";
+    idLeft.style.gap = "12px";
+
+    const avUrl = getAvatarUrl();
+    if (avUrl) {
+      const avImg = document.createElement("img");
+      avImg.className = "agy-m3-avatar-lg";
+      avImg.src = avUrl;
+      avImg.alt = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+      idLeft.appendChild(avImg);
+    }
+    const idText = document.createElement("div");
+    const idTitle = document.createElement("div");
+    idTitle.className = "agy-card-title";
+    idTitle.textContent = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    const idSub = document.createElement("div");
+    idSub.className = "agy-card-sub";
+    idSub.textContent = isSetupModal
+      ? "Choose remote server sync or local accounts. Chats stay preserved when switching backends."
+      : "Display profile across managed accounts. Combined quota stays visible in the chat bar popup.";
+    idText.appendChild(idTitle);
+    idText.appendChild(idSub);
+    idLeft.appendChild(idText);
+    idHeader.appendChild(idLeft);
+
+    if (!isSetupModal && typeof window.agyAccountBridge?.saveConfig === "function") {
+      const maskToggle = document.createElement("button");
+      maskToggle.type = "button";
+      maskToggle.className = "agy-m3-switch";
+      maskToggle.setAttribute("role", "switch");
+      maskToggle.title = "Display as Darcy Reed";
+      maskToggle.setAttribute("aria-checked", latestIdentity?.maskNativeIdentity !== false ? "true" : "false");
+      const thumb = document.createElement("span");
+      thumb.className = "agy-m3-switch-thumb";
+      maskToggle.appendChild(thumb);
+      maskToggle.addEventListener("click", async () => {
+        const nextVal = !(latestIdentity?.maskNativeIdentity !== false);
+        await window.agyAccountBridge.saveConfig({
+          identity: { displayName: DEFAULT_DISPLAY_NAME, maskNativeIdentity: nextVal },
+        });
+        await refreshConfigAndIdentity();
+        scheduleDomScan();
+      });
+      idHeader.appendChild(maskToggle);
+    }
+    idCard.appendChild(idHeader);
+    container.appendChild(idCard);
+
+    // Account list card (shown in Settings -> Accounts tab)
+    if (!isSetupModal) {
+      const listCard = document.createElement("div");
+      listCard.className = "agy-card";
+      const listTitle = document.createElement("div");
+      listTitle.className = "agy-card-title";
+      listTitle.textContent = "Backend accounts";
+      listCard.appendChild(listTitle);
+
+      const listEl = document.createElement("div");
+      listEl.className = "agy-m3-account-list";
+      const profiles = latestStatus?.profiles || [];
+      for (const profile of profiles) {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "agy-m3-account-item";
+        row.setAttribute("data-active", profile.active ? "true" : "false");
+        row.disabled = !profile.hasCredentials;
+        row.appendChild(buildProfileAvatarEl(profile, profile.email || profile.name));
+        const meta = document.createElement("div");
+        meta.className = "agy-m3-account-meta";
+        const em = document.createElement("span");
+        em.className = "agy-m3-email";
+        em.textContent = profile.email || profile.name;
+        const sub = document.createElement("span");
+        sub.className = "agy-m3-sub";
+        sub.textContent = profile.inCooldown
+          ? `${profile.name} · cooldown ${formatCooldown(profile.cooldownRemainingSec)}`
+          : profile.name;
+        meta.appendChild(em);
+        meta.appendChild(sub);
+        row.appendChild(meta);
+        if (profile.active) {
+          const chk = document.createElement("span");
+          chk.className = "agy-m3-check";
+          chk.innerHTML = CHECK_SVG;
+          row.appendChild(chk);
+        }
+        row.addEventListener("click", async () => {
+          if (!window.agyAccountBridge?.switchProfile || profile.active) return;
+          latestStatus = await window.agyAccountBridge.switchProfile(profile.name, {});
+          renderAccountsViewContent();
+          scheduleDomScan();
+        });
+        listEl.appendChild(row);
+      }
+      if (profiles.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-card-sub";
+        empty.textContent = "No saved or synced accounts yet. Sync from a server or save your current login below.";
+        listEl.appendChild(empty);
+      }
+      listCard.appendChild(listEl);
+      container.appendChild(listCard);
+    }
+
+    // Source configuration card: Remote SSH Sync vs Local Profile
+    const srcCard = document.createElement("div");
+    srcCard.className = "agy-card";
+
+    const seg = document.createElement("div");
+    seg.className = "agy-seg-tabs";
+    const remoteBtn = document.createElement("button");
+    remoteBtn.type = "button";
+    remoteBtn.className = "agy-seg-btn";
+    remoteBtn.textContent = "Sync with server";
+    const localBtn = document.createElement("button");
+    localBtn.type = "button";
+    localBtn.className = "agy-seg-btn";
+    localBtn.textContent = "Run locally";
+    seg.appendChild(remoteBtn);
+    seg.appendChild(localBtn);
+    srcCard.appendChild(seg);
+
+    const bodyArea = document.createElement("div");
+    bodyArea.style.display = "flex";
+    bodyArea.style.flexDirection = "column";
+    bodyArea.style.gap = "10px";
+    srcCard.appendChild(bodyArea);
+
+    const statusLine = document.createElement("div");
+    statusLine.className = "agy-status-msg";
+
+    function renderModeForm() {
+      remoteBtn.setAttribute("data-active", selectedMode === "remote" ? "true" : "false");
+      localBtn.setAttribute("data-active", selectedMode === "local" ? "true" : "false");
+      bodyArea.innerHTML = "";
+
+      if (selectedMode === "remote") {
+        const desc = document.createElement("div");
+        desc.className = "agy-card-sub";
+        desc.textContent = "Pull Antigravity account credentials and Claude rules over SSH without overwriting local chats.";
+        bodyArea.appendChild(desc);
+
+        const grid = document.createElement("div");
+        grid.className = "agy-form-grid";
+
+        const fHost = document.createElement("div");
+        fHost.className = "agy-field";
+        const lHost = document.createElement("label");
+        lHost.textContent = "SSH Host";
+        const iHost = document.createElement("input");
+        iHost.className = "agy-input";
+        iHost.placeholder = "devbox or wisp.baby";
+        iHost.value = cfg.remoteSync?.host || "wisp.baby";
+        fHost.appendChild(lHost);
+        fHost.appendChild(iHost);
+
+        const fUser = document.createElement("div");
+        fUser.className = "agy-field";
+        const lUser = document.createElement("label");
+        lUser.textContent = "SSH User (optional)";
+        const iUser = document.createElement("input");
+        iUser.className = "agy-input";
+        iUser.placeholder = "dev";
+        iUser.value = cfg.remoteSync?.user || "";
+        fUser.appendChild(lUser);
+        fUser.appendChild(iUser);
+
+        const fPort = document.createElement("div");
+        fPort.className = "agy-field";
+        const lPort = document.createElement("label");
+        lPort.textContent = "SSH Port";
+        const iPort = document.createElement("input");
+        iPort.className = "agy-input";
+        iPort.type = "number";
+        iPort.value = String(cfg.remoteSync?.sshPort || 22);
+        fPort.appendChild(lPort);
+        fPort.appendChild(iPort);
+
+        grid.appendChild(fHost);
+        grid.appendChild(fUser);
+        grid.appendChild(fPort);
+        bodyArea.appendChild(grid);
+
+        if (cfg.remoteSync?.lastSyncAt) {
+          statusLine.textContent = `Last synced: ${new Date(cfg.remoteSync.lastSyncAt).toLocaleString()}`;
+        } else if (cfg.remoteSync?.lastError) {
+          statusLine.textContent = `Last error: ${cfg.remoteSync.lastError}`;
+        } else {
+          statusLine.textContent = "";
+        }
+
+        const btnRow = document.createElement("div");
+        btnRow.className = "agy-btn-row";
+        const syncBtn = document.createElement("button");
+        syncBtn.type = "button";
+        syncBtn.className = "agy-btn-primary";
+        syncBtn.textContent = "Connect & Sync now";
+        syncBtn.addEventListener("click", async () => {
+          if (typeof window.agyAccountBridge?.syncRemote !== "function") {
+            statusLine.textContent = "Restart Antigravity once or run: agentic-patches accounts setup --remote " + (iHost.value.trim() || "wisp.baby");
+            return;
+          }
+          syncBtn.disabled = true;
+          statusLine.textContent = "Syncing accounts over SSH...";
+          try {
+            const res = await window.agyAccountBridge.syncRemote({
+              host: iHost.value.trim(),
+              user: iUser.value.trim(),
+              sshPort: Number(iPort.value) || 22,
+              enabled: true,
+              syncClaude: true,
+            });
+            latestStatus = res.status;
+            await refreshConfigAndIdentity();
+            statusLine.textContent = `Synced ${res.syncedProfiles.length} account(s) cleanly.`;
+            scheduleDomScan();
+            if (onDone) onDone();
+          } catch (err) {
+            statusLine.textContent = `Sync failed: ${err?.message || err}`;
+          } finally {
+            syncBtn.disabled = false;
+          }
+        });
+        btnRow.appendChild(syncBtn);
+
+        if (isSetupModal) {
+          const skipBtn = document.createElement("button");
+          skipBtn.type = "button";
+          skipBtn.className = "agy-btn-secondary";
+          skipBtn.textContent = "Dismiss";
+          skipBtn.addEventListener("click", () => {
+            setupDismissed = true;
+            closeSetupModal();
+          });
+          btnRow.appendChild(skipBtn);
+        }
+
+        bodyArea.appendChild(btnRow);
+        bodyArea.appendChild(statusLine);
+      } else {
+        const desc = document.createElement("div");
+        desc.className = "agy-card-sub";
+        desc.textContent = "Snapshot your current Antigravity login as a switchable local profile without overwriting chats.";
+        bodyArea.appendChild(desc);
+
+        const fName = document.createElement("div");
+        fName.className = "agy-field";
+        const lName = document.createElement("label");
+        lName.textContent = "Profile label";
+        const iName = document.createElement("input");
+        iName.className = "agy-input";
+        iName.placeholder = "default, work, secondary";
+        iName.value = "default";
+        fName.appendChild(lName);
+        fName.appendChild(iName);
+        bodyArea.appendChild(fName);
+
+        const btnRow = document.createElement("div");
+        btnRow.className = "agy-btn-row";
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.className = "agy-btn-primary";
+        saveBtn.textContent = "Save current account";
+        saveBtn.addEventListener("click", async () => {
+          const profileLabel = iName.value.trim() || "default";
+          if (typeof window.agyAccountBridge?.saveLocalProfile !== "function") {
+            statusLine.textContent = "Restart Antigravity once or run: agentic-patches accounts save " + profileLabel;
+            return;
+          }
+          saveBtn.disabled = true;
+          try {
+            const res = await window.agyAccountBridge.saveLocalProfile(profileLabel);
+            latestStatus = res.status;
+            await refreshConfigAndIdentity();
+            statusLine.textContent = `Saved local profile "${res.profile}". Sign into another Google account and repeat to add more.`;
+            scheduleDomScan();
+            if (onDone) onDone();
+          } catch (err) {
+            statusLine.textContent = err?.message || "Failed to save profile";
+          } finally {
+            saveBtn.disabled = false;
+          }
+        });
+        btnRow.appendChild(saveBtn);
+
+        if (isSetupModal) {
+          const localOnlyBtn = document.createElement("button");
+          localOnlyBtn.type = "button";
+          localOnlyBtn.className = "agy-btn-secondary";
+          localOnlyBtn.textContent = "Use local mode";
+          localOnlyBtn.addEventListener("click", async () => {
+            if (typeof window.agyAccountBridge?.saveConfig === "function") {
+              await window.agyAccountBridge.saveConfig({ accountMode: "local" });
+              await refreshConfigAndIdentity();
+            }
+            setupDismissed = true;
+            closeSetupModal();
+          });
+          btnRow.appendChild(localOnlyBtn);
+        }
+
+        bodyArea.appendChild(btnRow);
+        bodyArea.appendChild(statusLine);
+      }
+    }
+
+    remoteBtn.addEventListener("click", () => {
+      selectedMode = "remote";
+      renderModeForm();
+    });
+    localBtn.addEventListener("click", () => {
+      selectedMode = "local";
+      renderModeForm();
+    });
+    renderModeForm();
+
+    container.appendChild(srcCard);
+    return container;
+  }
+
+  // ---- Settings "Accounts" Tab & Content Pane Injection ----
+  function findSettingsNavInfo() {
+    // Locate a Settings sidebar list containing typical navigation items like General / Account / Editor / Models.
+    const candidates = document.querySelectorAll("nav, [role='tablist'], aside, div");
+    for (const el of candidates) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (el.closest(`#${MENU_ID}`) || el.closest(`#${ACCOUNTS_VIEW_ID}`) || el.closest(`#${SETUP_BACKDROP_ID}`)) {
+        continue;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 110 || rect.width > 340 || rect.height < 140) continue;
+      const items = [...el.querySelectorAll("button, [role='tab'], a")].filter((b) => {
+        const t = (b.textContent || "").trim();
+        return t.length > 0 && t.length < 32 && b.id !== SETTINGS_TAB_ID;
+      });
+      if (items.length < 3) continue;
+      const joined = items.map((b) => b.textContent.trim().toLowerCase()).join("|");
+      const matches = ["general", "account", "editor", "model", "extension", "privacy"].filter((k) =>
+        joined.includes(k)
+      );
+      if (matches.length >= 2) {
+        return { nav: el, sampleBtn: items[0], siblingBtns: items };
+      }
+    }
+    return null;
+  }
+
+  function renderAccountsViewContent() {
+    const view = document.getElementById(ACCOUNTS_VIEW_ID);
+    if (!view) return;
+    view.innerHTML = "";
+    view.appendChild(
+      buildAccountManagerContent({
+        isSetupModal: false,
+        onDone: () => renderAccountsViewContent(),
+      })
+    );
+  }
+
+  function showAccountsView(navInfo) {
+    accountsTabActive = true;
+    const tabBtn = document.getElementById(SETTINGS_TAB_ID);
+    if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
+
+    // Mount inside the sibling Settings content container next to nav.
+    const parent = navInfo?.nav?.parentElement;
+    if (!parent) {
+      openSetupModal(false);
+      return;
+    }
+
+    let contentPane = null;
+    for (const child of parent.children) {
+      if (child === navInfo.nav || child.id === ACCOUNTS_VIEW_ID) continue;
+      if (child.getBoundingClientRect().width > 220) {
+        contentPane = child;
+        break;
+      }
+    }
+
+    let view = document.getElementById(ACCOUNTS_VIEW_ID);
+    if (!view) {
+      view = document.createElement("div");
+      view.id = ACCOUNTS_VIEW_ID;
+    }
+    if (contentPane && contentPane.parentElement === parent) {
+      contentPane.style.display = "none";
+      contentPane.dataset.agyHiddenByAccounts = "1";
+      parent.appendChild(view);
+    } else {
+      parent.appendChild(view);
+    }
+    view.hidden = false;
+    renderAccountsViewContent();
+  }
+
+  function hideAccountsView() {
+    accountsTabActive = false;
+    const tabBtn = document.getElementById(SETTINGS_TAB_ID);
+    if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "false");
+    const view = document.getElementById(ACCOUNTS_VIEW_ID);
+    if (view) view.hidden = true;
+    for (const hidden of document.querySelectorAll("[data-agy-hidden-by-accounts='1']")) {
+      hidden.style.display = "";
+      delete hidden.dataset.agyHiddenByAccounts;
+    }
+  }
+
+  function ensureSettingsAccountsTab() {
+    const info = findSettingsNavInfo();
+    if (!info) {
+      if (accountsTabActive) hideAccountsView();
+      return;
+    }
+
+    let tab = document.getElementById(SETTINGS_TAB_ID);
+    if (!tab) {
+      tab = document.createElement("button");
+      tab.id = SETTINGS_TAB_ID;
+      tab.type = "button";
+      tab.className = info.sampleBtn?.className || "";
+      tab.textContent = "Accounts";
+      tab.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void Promise.all([refreshStatus(), refreshConfigAndIdentity()]).then(() => {
+          showAccountsView(findSettingsNavInfo() || info);
+        });
+      });
+
+      for (const sib of info.siblingBtns) {
+        if (!sib.dataset.agyBoundTabReset) {
+          sib.dataset.agyBoundTabReset = "1";
+          sib.addEventListener("click", () => hideAccountsView());
+        }
+      }
+
+      const accSib = info.siblingBtns.find((b) => /account/i.test(b.textContent || ""));
+      if (accSib && accSib.parentElement === info.nav) {
+        accSib.after(tab);
+      } else {
+        info.nav.appendChild(tab);
+      }
+    }
+  }
+
+  function openAccountsStandaloneOrSettings() {
+    const info = findSettingsNavInfo();
+    if (info) {
+      showAccountsView(info);
+    } else {
+      openSetupModal(false);
+    }
+  }
+
+  // ---- First-run / Unconfigured Setup Modal ----
+  function openSetupModal(isFirstRun = true) {
+    syncThemeClass();
+    let backdrop = document.getElementById(SETUP_BACKDROP_ID);
+    if (!backdrop) {
+      backdrop = document.createElement("div");
+      backdrop.id = SETUP_BACKDROP_ID;
+      backdrop.addEventListener("click", (ev) => {
+        if (ev.target === backdrop) {
+          setupDismissed = true;
+          closeSetupModal();
+        }
+      });
+      document.body.appendChild(backdrop);
+    }
+    let modal = document.getElementById(SETUP_MODAL_ID);
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = SETUP_MODAL_ID;
+      modal.setAttribute("role", "dialog");
+      modal.setAttribute("aria-modal", "true");
+      backdrop.appendChild(modal);
+    }
+    modal.innerHTML = "";
+    modal.appendChild(
+      buildAccountManagerContent({
+        isSetupModal: isFirstRun,
+        onDone: () => {
+          setupDismissed = true;
+          closeSetupModal();
+        },
+      })
+    );
+    backdrop.hidden = false;
+  }
+
+  function closeSetupModal() {
+    const backdrop = document.getElementById(SETUP_BACKDROP_ID);
+    if (backdrop) backdrop.hidden = true;
+  }
+
+  function isChatComposerTarget(target) {
+    if (!(target instanceof HTMLElement)) return false;
+    if (
+      target.closest(`#${MENU_ID}`) ||
+      target.closest(`#${ACCOUNTS_VIEW_ID}`) ||
+      target.closest(`#${SETUP_BACKDROP_ID}`)
+    ) {
+      return false;
+    }
+    if (!target.matches("textarea, [contenteditable='true']")) return false;
+    if (target.closest("[class*='setting' i]")) return false;
+    const rect = target.getBoundingClientRect();
+    return rect.width >= 150 && rect.height >= 18;
+  }
+
+  function onComposerInteract(ev) {
+    if (setupDismissed) return;
+    if (latestConfig?.accountMode !== "unconfigured") return;
+    if (!isChatComposerTarget(ev.target)) return;
+    openSetupModal(true);
+  }
+
   // ---- Chat Bar Floating Popup Combined Quota Line (NOT Settings) ----
   function isChatBarQuotaPopup(el) {
     if (!(el instanceof HTMLElement)) return false;
-    if (el.id === MENU_ID || el.closest(`#${MENU_ID}`)) return false;
+    if (
+      el.id === MENU_ID ||
+      el.closest(`#${MENU_ID}`) ||
+      el.closest(`#${ACCOUNTS_VIEW_ID}`) ||
+      el.closest(`#${SETUP_BACKDROP_ID}`)
+    ) {
+      return false;
+    }
     if (el.closest("[class*='setting' i], [aria-label*='setting' i]")) return false;
     const style = getComputedStyle(el);
     if (style.position !== "fixed" && style.position !== "absolute") return false;
     const rect = el.getBoundingClientRect();
     if (rect.width < 180 || rect.width > 560 || rect.height < 60 || rect.height > 540) return false;
     const vh = window.innerHeight || 800;
-    // Chat bar popups open near the lower half / prompt composer region, never full-page dialogs.
     if (rect.bottom < vh * 0.35) return false;
     const txt = (el.textContent || "").toLowerCase();
     if (!txt.includes("quota") && !txt.includes("usage") && !txt.includes("model") && !txt.includes("reset")) {
@@ -497,7 +1185,9 @@
     const authed = latestStatus.profiles.filter((p) => p.hasCredentials);
     if (authed.length <= 1) return;
 
-    const overlays = document.querySelectorAll("[role='dialog'], [role='menu'], [data-radix-popper-content-wrapper] > *, .popover, [class*='popover' i]");
+    const overlays = document.querySelectorAll(
+      "[role='dialog'], [role='menu'], [data-radix-popper-content-wrapper] > *, .popover, [class*='popover' i]"
+    );
     for (const el of overlays) {
       if (!isChatBarQuotaPopup(el)) continue;
 
@@ -527,7 +1217,7 @@
     }
   }
 
-  // ---- Clean Removal of Legacy Panel Elements ----
+  // ---- Cleanup Legacy Elements & Main DOM Loop ----
   function removeLegacyPanels() {
     for (const oldId of ["agy-dual-usage-panel", "agy-account-trigger-pill", "agy-account-popover"]) {
       const el = document.getElementById(oldId);
@@ -546,6 +1236,7 @@
       currentAnchor = null;
       closeMenu();
     }
+    ensureSettingsAccountsTab();
     attachChatBarCombinedNote();
   }
 
@@ -567,14 +1258,24 @@
   }
 
   function onGlobalKeyDown(ev) {
-    if (ev.key === "Escape" && menuOpen) {
-      closeMenu();
+    if (ev.key === "Escape") {
+      if (menuOpen) closeMenu();
+      const backdrop = document.getElementById(SETUP_BACKDROP_ID);
+      if (backdrop && !backdrop.hidden) {
+        setupDismissed = true;
+        closeSetupModal();
+      }
     }
   }
 
   const observer = new MutationObserver((mutations) => {
     for (const m of mutations) {
-      if (m.target instanceof HTMLElement && m.target.id === MENU_ID) continue;
+      if (
+        m.target instanceof HTMLElement &&
+        (m.target.id === MENU_ID || m.target.id === ACCOUNTS_VIEW_ID || m.target.id === SETUP_MODAL_ID)
+      ) {
+        continue;
+      }
       scheduleDomScan();
       break;
     }
@@ -587,17 +1288,19 @@
 
   document.addEventListener("pointerdown", onGlobalPointerDown, true);
   document.addEventListener("keydown", onGlobalKeyDown, true);
+  document.addEventListener("focusin", onComposerInteract, true);
 
   if (window.agyAccountBridge?.onStateChange) {
     unsubscribeBridge = window.agyAccountBridge.onStateChange((nextState) => {
       latestStatus = nextState;
       usageFetchedAt = 0;
       if (menuOpen) renderMenu();
+      if (accountsTabActive) renderAccountsViewContent();
       scheduleDomScan();
     });
   }
 
-  void refreshStatus().then(() => {
+  void Promise.all([refreshStatus(), refreshConfigAndIdentity()]).then(() => {
     runDomPass();
   });
 
@@ -605,15 +1308,17 @@
     observer.disconnect();
     document.removeEventListener("pointerdown", onGlobalPointerDown, true);
     document.removeEventListener("keydown", onGlobalKeyDown, true);
+    document.removeEventListener("focusin", onComposerInteract, true);
     if (unsubscribeBridge) {
       try {
         unsubscribeBridge();
       } catch {}
     }
     if (currentAnchor) cleanupAnchor(currentAnchor);
-    const menu = document.getElementById(MENU_ID);
-    if (menu) menu.remove();
-    const note = document.getElementById(CHAT_NOTE_ID);
-    if (note) note.remove();
+    hideAccountsView();
+    for (const id of [MENU_ID, CHAT_NOTE_ID, SETTINGS_TAB_ID, ACCOUNTS_VIEW_ID, SETUP_BACKDROP_ID]) {
+      const el = document.getElementById(id);
+      if (el) el.remove();
+    }
   };
 })();

@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { applyAsarPatch, inspectAsarStatus, restoreAsarPatch, sha256Integrity, verifyAsar, writeAsar } from "../core/asar.mjs";
+import { applyAsarPatch, inspectAsarStatus, patchPreloadJs, restoreAsarPatch, sha256Integrity, verifyAsar, writeAsar } from "../core/asar.mjs";
 import { syncPrompts, toAntigravityPrompt, toClaudePrompt } from "../core/prompt-sync.mjs";
 import { auditStickers, ensureSticker, loadManifest } from "../core/stickers.mjs";
 import { applyClaudePatches, getClaudeStatus, restoreClaudePatches } from "../patches/claude/index.mjs";
 
 const require = createRequire(import.meta.url);
-const { buildCombinedQuotaResponse, AccountProxyManager } = require("../patches/antigravity/accountProxy.js");
+const {
+  buildCombinedQuotaResponse,
+  extractRemoteCredentialBundle,
+  AccountProxyManager,
+} = require("../patches/antigravity/accountProxy.js");
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "agentic-patches-test-"));
@@ -268,16 +273,120 @@ test("claude patch installer wires prompt-editor without dropping existing keys"
   }
 });
 
-test("live.js and live.css use Material 3 menu without legacy invented panels or hardcoded emails", () => {
+test("live.js and live.css include Darcy Reed, Accounts tab, and setup modal cleanly", () => {
   const liveJs = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
   const liveCss = fs.readFileSync(path.resolve("patches/antigravity/live.css"), "utf8");
 
   assert.doesNotMatch(liveJs, /KNOWN_EMAILS/);
   assert.doesNotMatch(liveJs, /@gmail\.com/);
+  assert.doesNotMatch(liveJs, new RegExp("pey" + "ton", "i"));
   assert.doesNotMatch(liveCss, /agy-dual-usage-panel/);
   assert.doesNotMatch(liveCss, /agy-account-trigger-pill/);
   assert.match(liveJs, /agy-account-menu/);
   assert.match(liveJs, /agy-chatbar-combined-note/);
   assert.match(liveJs, /data-agy-account-anchor/);
+  assert.match(liveJs, /Darcy Reed/);
+  assert.match(liveJs, /agy-settings-tab-accounts/);
+  assert.match(liveJs, /agy-setup-modal/);
+  assert.match(liveJs, /data:image\/png;base64,/);
   assert.equal(typeof AccountProxyManager, "function");
+});
+
+test("patchPreloadJs upgrades existing agy-preload-bridge snippet idempotently", () => {
+  const legacyPreload = [
+    "contextBridge.exposeInMainWorld('native', {});",
+    "/* agy-preload-bridge */",
+    "try { electron_1.contextBridge.exposeInMainWorld('agyAccountBridge', { getStatus: () => null }); } catch (_e) {}",
+  ].join("\n");
+
+  const upgraded = patchPreloadJs(legacyPreload);
+  assert.match(upgraded, /agy-account:getConfig/);
+  assert.match(upgraded, /agy-account:syncRemote/);
+  assert.match(upgraded, /agy-account:getIdentity/);
+  assert.match(upgraded, /\/\* \/agy-preload-bridge \*\//);
+
+  const secondPass = patchPreloadJs(upgraded);
+  assert.equal(secondPass, upgraded);
+});
+
+test("extractRemoteCredentialBundle writes allowed credential files and rejects traversal", () => {
+  const dir = makeTempDir();
+  try {
+    const profilesRoot = path.join(dir, "profiles");
+    const bundle = {
+      profiles: {
+        work: {
+          "oauth_creds.json": Buffer.from('{"access_token":"tok-1"}\n').toString("base64"),
+          "../evil.txt": Buffer.from("BAD").toString("base64"),
+          "antigravity/oauth_creds.json": Buffer.from('{"access_token":"tok-2"}\n').toString("base64"),
+        },
+        "../badprofile": {
+          "oauth_creds.json": Buffer.from("NOPE").toString("base64"),
+        },
+      },
+    };
+
+    const res = extractRemoteCredentialBundle(bundle, profilesRoot);
+    assert.deepEqual(res.syncedProfiles, ["work"]);
+    assert.equal(res.filesWritten, 2);
+    assert.equal(fs.existsSync(path.join(profilesRoot, "work", "oauth_creds.json")), true);
+    assert.equal(fs.existsSync(path.join(profilesRoot, "work", "antigravity", "oauth_creds.json")), true);
+    assert.equal(fs.existsSync(path.join(dir, "evil.txt")), false);
+    assert.equal(fs.existsSync(path.join(dir, "badprofile")), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("handleProxyRequest passes through native Authorization when unconfigured instead of returning 502/503", async () => {
+  const dir = makeTempDir();
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_STATE_DIR;
+  const prevCfg = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  let seenAuth = null;
+
+  const upstream = http.createServer((req, res) => {
+    seenAuth = req.headers.authorization || null;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, forwarded: true }));
+  });
+
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const upPort = upstream.address().port;
+
+  let proxyServer;
+  try {
+    process.env.HOME = dir;
+    process.env.AGY_STATE_DIR = path.join(dir, "state");
+    process.env.AGENTIC_PATCHES_CONFIG_DIR = path.join(dir, "cfg");
+    const mgr = new AccountProxyManager();
+
+    proxyServer = http.createServer((req, res) => {
+      void mgr.handleProxyRequest(`http://127.0.0.1:${upPort}`, req, res);
+    });
+    await new Promise((resolve) => proxyServer.listen(0, "127.0.0.1", resolve));
+    const pxPort = proxyServer.address().port;
+
+    const resp = await fetch(`http://127.0.0.1:${pxPort}/v1internal:fetchAvailableModels`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer native-desktop-token",
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    });
+    assert.equal(resp.status, 200);
+    const body = await resp.json();
+    assert.equal(body.ok, true);
+    assert.equal(seenAuth, "Bearer native-desktop-token");
+  } finally {
+    if (proxyServer) await new Promise((r) => proxyServer.close(r));
+    await new Promise((r) => upstream.close(r));
+    if (prevHome !== undefined) process.env.HOME = prevHome;
+    if (prevState !== undefined) process.env.AGY_STATE_DIR = prevState;
+    else delete process.env.AGY_STATE_DIR;
+    if (prevCfg !== undefined) process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfg;
+    else delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

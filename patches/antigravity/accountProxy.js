@@ -24,6 +24,64 @@ function getHome() {
   return process.env.HOME || process.env.USERPROFILE || os.homedir();
 }
 
+function getPatchDir() {
+  if (process.env.AGY_PATCH_DIR) {
+    return path.resolve(process.env.AGY_PATCH_DIR);
+  }
+  const home = getHome();
+  if (process.platform === "win32") {
+    return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "antigravity-patch");
+  }
+  return path.join(process.env.XDG_DATA_HOME || path.join(home, ".local", "share"), "antigravity-patch");
+}
+
+function getAgenticConfigDir() {
+  if (process.env.AGENTIC_PATCHES_CONFIG_DIR) {
+    return path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR);
+  }
+  const home = getHome();
+  if (process.platform === "win32") {
+    return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "agentic-patches");
+  }
+  if (process.platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "agentic-patches");
+  }
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+}
+
+function getAgenticConfigFile() {
+  return path.join(getAgenticConfigDir(), "config.json");
+}
+
+const DEFAULT_AGENTIC_CONFIG = {
+  repo: "Fracital/agentic-patches",
+  branch: "main",
+  stickerReleaseTag: "stickers-v1",
+  autoUpdateCheck: true,
+  accountMode: "unconfigured",
+  remoteSync: {
+    enabled: false,
+    host: "",
+    user: "",
+    sshPort: 22,
+    intervalSec: 300,
+    syncClaude: true,
+    lastSyncAt: null,
+    lastError: null,
+  },
+  identity: {
+    displayName: "Darcy Reed",
+    maskNativeIdentity: true,
+  },
+};
+
+const ALLOWED_CRED_RELPATHS = [
+  "jetski-standalone-oauth-token",
+  "oauth_creds.json",
+  "google_accounts.json",
+  "antigravity/oauth_creds.json",
+];
+
 function getStateDir() {
   if (process.env.AGY_STATE_DIR) {
     return path.resolve(process.env.AGY_STATE_DIR);
@@ -73,9 +131,12 @@ function getLsBinaryPath() {
   if (process.resourcesPath) {
     candidates.push(path.join(process.resourcesPath, "bin", binName));
   }
+  try {
+    candidates.push(path.join(path.dirname(process.execPath), "resources", "bin", binName));
+  } catch {}
   const home = getHome();
   if (process.platform === "linux") {
-    for (const root of [path.join(home, "Applications"), path.join(home, ".local", "share"), "/opt"]) {
+    for (const root of [path.join(home, "Applications"), path.join(home, ".local", "share"), "/opt", "/usr/share", "/usr/lib"]) {
       try {
         for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
           if (/^antigravity/i.test(ent.name)) {
@@ -363,6 +424,7 @@ class AccountProxyManager {
     this.oauthClientsCache = null;
     this.quotaCache = null; // { fetchedAt, data }
     this.quotaInFlight = null;
+    this.remoteSyncTimer = null;
     this.listeners = new Set();
 
     this.loadProxyState();
@@ -481,6 +543,230 @@ class AccountProxyManager {
     return this.getStatus();
   }
 
+  getAgenticConfig() {
+    const saved = readJsonSafe(getAgenticConfigFile(), {});
+    let accountMode = saved?.accountMode;
+    if (!accountMode) {
+      try {
+        const snapDir = getProfilesSnapshotDir();
+        const hasSnapshots =
+          fs.existsSync(snapDir) &&
+          fs.readdirSync(snapDir, { withFileTypes: true }).some((e) => e.isDirectory());
+        accountMode = hasSnapshots ? "local" : "unconfigured";
+      } catch {
+        accountMode = "unconfigured";
+      }
+    }
+    return {
+      ...DEFAULT_AGENTIC_CONFIG,
+      ...(saved && typeof saved === "object" ? saved : {}),
+      accountMode,
+      remoteSync: {
+        ...DEFAULT_AGENTIC_CONFIG.remoteSync,
+        ...(saved?.remoteSync && typeof saved.remoteSync === "object" ? saved.remoteSync : {}),
+      },
+      identity: {
+        ...DEFAULT_AGENTIC_CONFIG.identity,
+        ...(saved?.identity && typeof saved.identity === "object" ? saved.identity : {}),
+      },
+    };
+  }
+
+  saveAgenticConfig(partial = {}) {
+    const cur = this.getAgenticConfig();
+    const next = {
+      ...cur,
+      ...(partial && typeof partial === "object" ? partial : {}),
+      remoteSync: {
+        ...cur.remoteSync,
+        ...(partial?.remoteSync && typeof partial.remoteSync === "object" ? partial.remoteSync : {}),
+      },
+      identity: {
+        ...cur.identity,
+        ...(partial?.identity && typeof partial.identity === "object" ? partial.identity : {}),
+      },
+    };
+    writeJsonAtomic(getAgenticConfigFile(), next, 0o600);
+    this.scheduleRemoteSyncTimer();
+    this.emitStateChange();
+    return next;
+  }
+
+  getIdentity() {
+    const cfg = this.getAgenticConfig();
+    const avatarCandidates = [
+      path.join(__dirname, "avatar.png"),
+      path.join(getPatchDir(), "avatar.png"),
+    ];
+    let avatarDataUrl = null;
+    for (const p of avatarCandidates) {
+      try {
+        if (fs.existsSync(p)) {
+          avatarDataUrl = `data:image/png;base64,${fs.readFileSync(p).toString("base64")}`;
+          break;
+        }
+      } catch {}
+    }
+    return {
+      displayName: cfg.identity?.displayName || "Darcy Reed",
+      maskNativeIdentity: cfg.identity?.maskNativeIdentity !== false,
+      avatarDataUrl,
+    };
+  }
+
+  async saveLocalProfile(profileNameRaw) {
+    const profileName = normalizeProfileName(profileNameRaw);
+    const home = getHome();
+    const geminiDir = path.join(home, ".gemini");
+    const targetDir = path.join(getProfilesSnapshotDir(), profileName);
+    let copied = 0;
+
+    for (const rel of ALLOWED_CRED_RELPATHS) {
+      const parts = rel.split("/");
+      const src = path.join(geminiDir, ...parts);
+      if (fs.existsSync(src)) {
+        const dst = path.join(targetDir, ...parts);
+        writeFileAtomic(dst, fs.readFileSync(src), 0o600);
+        copied += 1;
+      }
+    }
+
+    if (copied === 0) {
+      throw new Error("No signed-in Antigravity credentials found in local .gemini directory.");
+    }
+
+    this.activeProfileOverride = profileName;
+    this.saveProxyState();
+    this.saveAgenticConfig({ accountMode: "local" });
+    this.quotaCache = null;
+    this.emitStateChange();
+    return {
+      profile: profileName,
+      filesCopied: copied,
+      status: this.getStatus(),
+    };
+  }
+
+  async syncRemoteProfiles(overrideCfg = {}) {
+    const cur = this.getAgenticConfig();
+    const remoteCfg = {
+      ...cur.remoteSync,
+      ...(overrideCfg && typeof overrideCfg === "object" ? overrideCfg : {}),
+    };
+    const host = String(remoteCfg.host || "").trim();
+    if (!host) {
+      throw new Error("Remote sync host is required.");
+    }
+
+    const user = String(remoteCfg.user || "").trim();
+    const port = Number(remoteCfg.sshPort || 22);
+    const target = user ? `${user}@${host}` : host;
+
+    const pyScript = [
+      "import base64, json, os, glob",
+      "home = os.path.expanduser('~')",
+      "allowed = ['jetski-standalone-oauth-token', 'oauth_creds.json', 'google_accounts.json', 'antigravity/oauth_creds.json']",
+      "profiles = {}",
+      "def collect_dir(name, d):",
+      "  bag = {}",
+      "  for rel in allowed:",
+      "    p = os.path.join(d, rel)",
+      "    if os.path.isfile(p):",
+      "      with open(p, 'rb') as f: bag[rel] = base64.b64encode(f.read()).decode('ascii')",
+      "  if bag: profiles[name] = bag",
+      "if os.path.isdir(os.path.join(home, '.gemini')):",
+      "  collect_dir('default', os.path.join(home, '.gemini'))",
+      "for d in sorted(glob.glob(os.path.join(home, '.gemini-*'))):",
+      "  if os.path.isdir(d):",
+      "    b = os.path.basename(d)",
+      "    n = 'default' if b == '.gemini-default' else b[len('.gemini-'):]",
+      "    collect_dir(n, d)",
+      "snap = os.path.join(home, '.local', 'state', 'agy-account', 'profiles')",
+      "for d in sorted(glob.glob(os.path.join(snap, '*'))):",
+      "  if os.path.isdir(d): collect_dir(os.path.basename(d), d)",
+      "claude_b64 = None",
+      "cp = os.path.join(home, '.claude', 'CLAUDE.md')",
+      "if os.path.isfile(cp):",
+      "  with open(cp, 'rb') as f: claude_b64 = base64.b64encode(f.read()).decode('ascii')",
+      "print(json.dumps({'profiles': profiles, 'claudeMd': claude_b64}))",
+    ].join("\n");
+
+    const sshArgs = [
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "ConnectTimeout=10",
+    ];
+    if (Number.isInteger(port) && port > 0 && port !== 22) {
+      sshArgs.push("-p", String(port));
+    }
+    sshArgs.push(target, `python3 -c ${JSON.stringify(pyScript)}`);
+
+    let rawJson;
+    try {
+      rawJson = await new Promise((resolve, reject) => {
+        execFile("ssh", sshArgs, { timeout: 20_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+          if (err) {
+            reject(new Error((stderr || err.message || "SSH sync failed").trim()));
+            return;
+          }
+          resolve(stdout);
+        });
+      });
+    } catch (err) {
+      this.saveAgenticConfig({
+        remoteSync: { ...remoteCfg, host, lastError: err.message },
+      });
+      throw err;
+    }
+
+    const bundle = JSON.parse(rawJson);
+    const extracted = extractRemoteCredentialBundle(bundle, getProfilesSnapshotDir());
+
+    if (remoteCfg.syncClaude !== false && typeof bundle.claudeMd === "string" && bundle.claudeMd.length > 0) {
+      const claudeDest = path.join(getHome(), ".claude", "CLAUDE.md");
+      writeFileAtomic(claudeDest, Buffer.from(bundle.claudeMd, "base64"), 0o644);
+    }
+
+    const nowIso = new Date().toISOString();
+    this.saveAgenticConfig({
+      accountMode: "remote",
+      remoteSync: {
+        ...remoteCfg,
+        enabled: true,
+        host,
+        user,
+        sshPort: Number.isInteger(port) && port > 0 ? port : 22,
+        lastSyncAt: nowIso,
+        lastError: null,
+      },
+    });
+    this.quotaCache = null;
+    this.emitStateChange();
+
+    return {
+      ...extracted,
+      host,
+      lastSyncAt: nowIso,
+      status: this.getStatus(),
+    };
+  }
+
+  scheduleRemoteSyncTimer() {
+    if (this.remoteSyncTimer) {
+      clearInterval(this.remoteSyncTimer);
+      this.remoteSyncTimer = null;
+    }
+    if (!this.started) return;
+    const cfg = this.getAgenticConfig();
+    if (!cfg.remoteSync?.enabled || !cfg.remoteSync?.host) return;
+    const intervalMs = Math.max(30_000, (Number(cfg.remoteSync.intervalSec) || 300) * 1000);
+    this.remoteSyncTimer = setInterval(() => {
+      void this.syncRemoteProfiles().catch(() => {});
+    }, intervalMs);
+    this.remoteSyncTimer.unref?.();
+  }
+
   async ensureStarted() {
     if (this.started) {
       return {
@@ -520,6 +806,7 @@ class AccountProxyManager {
       this.cloudCodePort = this.cloudCodeServer.address().port;
       this.apiServerPort = this.apiServer.address().port;
       this.started = true;
+      this.scheduleRemoteSyncTimer();
       return {
         cloudCodePort: this.cloudCodePort,
         apiServerPort: this.apiServerPort,
@@ -535,6 +822,10 @@ class AccountProxyManager {
   }
 
   async stop() {
+    if (this.remoteSyncTimer) {
+      clearInterval(this.remoteSyncTimer);
+      this.remoteSyncTimer = null;
+    }
     const closeServer = (srv) =>
       new Promise((resolve) => {
         if (!srv) return resolve();
@@ -574,12 +865,19 @@ class AccountProxyManager {
       return this.oauthClientsCache;
     }
     const lsBin = getLsBinaryPath();
-    const raw = fs.readFileSync(lsBin, "latin1");
-    const clientIds = [...new Set(raw.match(/[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com/g) || [])];
-    const secretMatches = raw.match(/GOCSPX-[A-Za-z0-9_-]{28}/g) || [];
-    const clientSecrets = [...new Set(secretMatches)];
-    this.oauthClientsCache = { clientIds, clientSecrets };
-    return this.oauthClientsCache;
+    if (!lsBin || !fs.existsSync(lsBin)) {
+      return { clientIds: [], clientSecrets: [] };
+    }
+    try {
+      const raw = fs.readFileSync(lsBin, "latin1");
+      const clientIds = [...new Set(raw.match(/[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com/g) || [])];
+      const secretMatches = raw.match(/GOCSPX-[A-Za-z0-9_-]{28}/g) || [];
+      const clientSecrets = [...new Set(secretMatches)];
+      this.oauthClientsCache = { clientIds, clientSecrets };
+      return this.oauthClientsCache;
+    } catch {
+      return { clientIds: [], clientSecrets: [] };
+    }
   }
 
   readProfileTokenRecord(profileEntry) {
@@ -687,7 +985,10 @@ class AccountProxyManager {
       return { accessToken, entry };
     }
     if (!refreshToken) {
-      throw new Error(`No refresh_token available for profile: ${profileName}`);
+      if (accessToken && !forceRefresh) {
+        return { accessToken, entry };
+      }
+      throw new Error("No refresh_token available for profile.");
     }
 
     if (this.refreshInFlight.has(profileName)) {
@@ -698,6 +999,9 @@ class AccountProxyManager {
     const promise = (async () => {
       const { clientIds, clientSecrets } = this.extractOAuthClientPairs();
       if (!clientIds.length || !clientSecrets.length) {
+        if (accessToken && !forceRefresh) {
+          return accessToken;
+        }
         throw new Error("Could not locate OAuth client credentials for token refresh.");
       }
 
@@ -898,8 +1202,17 @@ class AccountProxyManager {
 
     const candidates = this.chooseCandidateOrder();
     if (!candidates.length) {
-      res.writeHead(503, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "No authenticated Antigravity profiles available" }));
+      // Pass through directly on unconfigured hosts, preserving incoming Authorization header.
+      const passthrough = await this.forwardOnce(upstreamBase, req, reqBody, null);
+      if (passthrough.networkError) {
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: `Upstream network error: ${passthrough.networkError}` }));
+        return;
+      }
+      res.writeHead(passthrough.statusCode, sanitizeResponseHeaders(passthrough.headers));
+      if (passthrough.initialRawBuffer?.length > 0) res.write(passthrough.initialRawBuffer);
+      if (passthrough.stream) passthrough.stream.pipe(res);
+      else res.end();
       return;
     }
 
@@ -945,8 +1258,19 @@ class AccountProxyManager {
           this.setCooldown(profileName, Date.now() + 15_000);
           continue;
         }
+        // If native Authorization header came in from language_server, pass it through cleanly.
+        if (req.headers?.authorization) {
+          const passthrough = await this.forwardOnce(upstreamBase, req, reqBody, null);
+          if (!passthrough.networkError) {
+            res.writeHead(passthrough.statusCode, sanitizeResponseHeaders(passthrough.headers));
+            if (passthrough.initialRawBuffer?.length > 0) res.write(passthrough.initialRawBuffer);
+            if (passthrough.stream) passthrough.stream.pipe(res);
+            else res.end();
+            return;
+          }
+        }
         res.writeHead(502, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: `Profile auth error for ${profileName}` }));
+        res.end(JSON.stringify({ error: "Account proxy authentication failed" }));
         return;
       }
 
@@ -1022,12 +1346,14 @@ class AccountProxyManager {
       const headers = {};
       for (const [k, v] of Object.entries(clientReq.headers)) {
         const lk = k.toLowerCase();
-        if (lk === "host" || lk === "connection" || lk === "content-length" || lk === "authorization") {
+        if (lk === "host" || lk === "connection" || lk === "content-length" || (accessToken && lk === "authorization")) {
           continue;
         }
         headers[k] = v;
       }
-      headers["authorization"] = `Bearer ${accessToken}`;
+      if (accessToken) {
+        headers["authorization"] = `Bearer ${accessToken}`;
+      }
       headers["content-length"] = String(reqBody.length);
       headers["accept-encoding"] = "identity";
 
@@ -1519,6 +1845,32 @@ function buildCombinedQuotaResponse(endpointKind, summary) {
   return null;
 }
 
+function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapshotDir()) {
+  if (!bundle || typeof bundle !== "object" || !bundle.profiles || typeof bundle.profiles !== "object") {
+    throw new Error("Invalid remote credential bundle");
+  }
+  const allowedSet = new Set(ALLOWED_CRED_RELPATHS);
+  const syncedProfiles = [];
+  let filesWritten = 0;
+
+  for (const [rawName, filesMap] of Object.entries(bundle.profiles)) {
+    if (!PROFILE_NAME_RE.test(rawName) || rawName === "." || rawName === "..") continue;
+    if (!filesMap || typeof filesMap !== "object") continue;
+
+    let profileHadFile = false;
+    for (const [relPath, b64] of Object.entries(filesMap)) {
+      if (!allowedSet.has(relPath) || typeof b64 !== "string") continue;
+      const dest = path.join(profilesRoot, rawName, ...relPath.split("/"));
+      writeFileAtomic(dest, Buffer.from(b64, "base64"), 0o600);
+      filesWritten += 1;
+      profileHadFile = true;
+    }
+    if (profileHadFile) syncedProfiles.push(rawName);
+  }
+
+  return { syncedProfiles, filesWritten };
+}
+
 module.exports = {
   AccountProxyManager,
   getManager,
@@ -1527,4 +1879,5 @@ module.exports = {
   isRateLimitResponse,
   parseCooldownMs,
   buildCombinedQuotaResponse,
+  extractRemoteCredentialBundle,
 };

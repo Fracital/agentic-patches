@@ -78,6 +78,11 @@ function attachMainPatches() {
         "agy-account:usage": (_event, opts) => mgr.getUsageSummary(Boolean(opts?.forceRefresh)),
         "agy-account:switch": (_event, name, opts) => mgr.switchProfile(name, opts || {}),
         "agy-account:setAutoSwitch": (_event, enabled) => mgr.setAutoSwitch(Boolean(enabled)),
+        "agy-account:getConfig": () => mgr.getAgenticConfig(),
+        "agy-account:saveConfig": (_event, partial) => mgr.saveAgenticConfig(partial || {}),
+        "agy-account:syncRemote": (_event, opts) => mgr.syncRemoteProfiles(opts || {}),
+        "agy-account:saveLocalProfile": (_event, name) => mgr.saveLocalProfile(name),
+        "agy-account:getIdentity": () => mgr.getIdentity(),
       };
       for (const [channel, handler] of Object.entries(channels)) {
         try {
@@ -101,6 +106,13 @@ function attachMainPatches() {
 }
 
 function prepareLanguageServerSpawn(spawnArgs, _env) {
+  if (!process.env.AGY_LS_BINARY && process.resourcesPath) {
+    const binName = process.platform === "win32" ? "language_server.exe" : "language_server";
+    const candidate = path.join(process.resourcesPath, "bin", binName);
+    if (fs.existsSync(candidate)) {
+      process.env.AGY_LS_BINARY = candidate;
+    }
+  }
   const startPromise = attachMainPatches();
   const mgr = getProxyManager();
   if (!mgr) return startPromise;

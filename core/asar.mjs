@@ -12,6 +12,7 @@ export const LS_INIT_CALL = "await require('./customPatches').attachMainPatches(
 export const LS_HOOK_MARKER = "/* agy-ls-proxy */";
 export const LS_HOOK_CALL = "require('./customPatches').prepareLanguageServerSpawn(spawnArgs, env);";
 export const PRELOAD_HOOK_MARKER = "/* agy-preload-bridge */";
+export const PRELOAD_END_MARKER = "/* /agy-preload-bridge */";
 
 export const PRELOAD_BRIDGE_SNIPPET = `/* agy-preload-bridge */
 try {
@@ -20,6 +21,11 @@ try {
         getUsage: (opts) => electron_1.ipcRenderer.invoke('agy-account:usage', opts),
         switchProfile: (name, opts) => electron_1.ipcRenderer.invoke('agy-account:switch', name, opts),
         setAutoSwitch: (enabled) => electron_1.ipcRenderer.invoke('agy-account:setAutoSwitch', enabled),
+        getConfig: () => electron_1.ipcRenderer.invoke('agy-account:getConfig'),
+        saveConfig: (partial) => electron_1.ipcRenderer.invoke('agy-account:saveConfig', partial),
+        syncRemote: (opts) => electron_1.ipcRenderer.invoke('agy-account:syncRemote', opts),
+        saveLocalProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:saveLocalProfile', name),
+        getIdentity: () => electron_1.ipcRenderer.invoke('agy-account:getIdentity'),
         onStateChange: (callback) => {
             if (typeof callback !== 'function') return () => {};
             const handler = (_event, payload) => {
@@ -32,6 +38,7 @@ try {
         },
     });
 } catch (_e) {}
+/* /agy-preload-bridge */
 `;
 
 /** Compute Electron ASAR 4 MiB SHA-256 block integrity metadata. */
@@ -144,11 +151,17 @@ export function patchLanguageServerJs(src) {
   return out;
 }
 
-/** Patch dist/preload.js to expose window.agyAccountBridge. */
+/** Patch dist/preload.js to expose or upgrade window.agyAccountBridge. */
 export function patchPreloadJs(src) {
-  if (src.includes(PRELOAD_HOOK_MARKER)) return src;
-  if (!src.includes("contextBridge.exposeInMainWorld")) {
+  if (!src.includes("contextBridge.exposeInMainWorld") && !src.includes(PRELOAD_HOOK_MARKER)) {
     throw new Error("Could not find contextBridge.exposeInMainWorld in dist/preload.js");
+  }
+  const startIdx = src.indexOf(PRELOAD_HOOK_MARKER);
+  if (startIdx !== -1) {
+    const endIdx = src.indexOf(PRELOAD_END_MARKER, startIdx);
+    const tail = endIdx !== -1 ? src.slice(endIdx + PRELOAD_END_MARKER.length).replace(/^\r?\n/, "") : "";
+    const prefix = src.slice(0, startIdx);
+    return prefix + PRELOAD_BRIDGE_SNIPPET + tail;
   }
   const sep = src.endsWith("\n") ? "" : "\n";
   return src + sep + PRELOAD_BRIDGE_SNIPPET;

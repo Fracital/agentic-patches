@@ -4,7 +4,7 @@ Cross-platform patch suite for **Antigravity** and **Claude Code** (`linux`, `da
 
 ## Features
 
-- **Antigravity Material 3 account switcher**: Integrates directly with Antigravity's native Google Account row, renders a compact Material 3 account popover anchored cleanly in the UI, and discovers profiles dynamically from `~/.gemini*` and `agy-account` state.
+- **Antigravity Material 3 account switcher and Accounts tab**: Integrates directly with Antigravity's native Google Account row, adds an **Accounts** tab inside Settings for managing local profiles or SSH remote sync (e.g. syncing profiles from `devbox` without overwriting chats), masks the displayed profile identity cleanly as `Darcy Reed` with a custom avatar when enabled, and prompts first-run setup when unconfigured.
 - **Combined account pool proxy**: Intercepts Google quota endpoints (`:retrieveUserQuotaSummary`, `:retrieveUserQuota`) in `accountProxy.js` so Antigravity's native chat bar quota popup reports combined pool headroom across all signed-in accounts, with a single restrained summary line inside the chat bar popup.
 - **On-demand transparent stickers**: Tracks SHA-256 checksums for all 27 transparent GIF stickers in `stickers/manifest.json`, fetches missing GIFs from the `stickers-v1` GitHub release, and audits conversation artifact directories for opaque or mismatched GIFs.
 - **Claude Code and Antigravity prompt sync**: Keeps `~/.claude/CLAUDE.md` and Antigravity global rule files aligned while adapting IDE-specific sections (`trigger: always_on`, `SendUserFile` vs artifact image links) and preserving host-only subsections.
@@ -41,6 +41,12 @@ agentic-patches sticker audit [--fix]
 agentic-patches prompt status
 agentic-patches prompt diff
 agentic-patches prompt sync [--from claude|antigravity|auto] [--dry-run]
+
+agentic-patches accounts status
+agentic-patches accounts setup --remote <host> [--user <user>] [--port <port>]
+agentic-patches accounts setup --local
+agentic-patches accounts sync
+agentic-patches accounts save <name>
 
 agentic-patches agy-account <status|list|switch|usage|auto-switch>
 agentic-patches agy-agents <list|get|whoami|send>

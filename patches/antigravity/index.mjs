@@ -8,7 +8,7 @@ import { patchLanguageServer } from "./patch_ls_cross_project.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const SRC_DIR = __dirname;
 
-const RUNTIME_ASSETS = ["live.js", "live.css", "accountProxy.js", "customPatches.js", "icon-2.0.png"];
+const RUNTIME_ASSETS = ["live.js", "live.css", "accountProxy.js", "customPatches.js", "icon-2.0.png", "avatar.png"];
 
 function copyFileAtomic(src, dst, mode = 0o644) {
   fs.mkdirSync(path.dirname(dst), { recursive: true });
