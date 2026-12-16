@@ -5,7 +5,7 @@ const http = require("http");
 const https = require("https");
 const os = require("os");
 const path = require("path");
-const { execFile } = require("child_process");
+const { execFile, spawn } = require("child_process");
 const { URL } = require("url");
 const zlib = require("zlib");
 
@@ -662,35 +662,6 @@ class AccountProxyManager {
     const port = Number(remoteCfg.sshPort || 22);
     const target = user ? `${user}@${host}` : host;
 
-    const pyScript = [
-      "import base64, json, os, glob",
-      "home = os.path.expanduser('~')",
-      "allowed = ['jetski-standalone-oauth-token', 'oauth_creds.json', 'google_accounts.json', 'antigravity/oauth_creds.json']",
-      "profiles = {}",
-      "def collect_dir(name, d):",
-      "  bag = {}",
-      "  for rel in allowed:",
-      "    p = os.path.join(d, rel)",
-      "    if os.path.isfile(p):",
-      "      with open(p, 'rb') as f: bag[rel] = base64.b64encode(f.read()).decode('ascii')",
-      "  if bag: profiles[name] = bag",
-      "if os.path.isdir(os.path.join(home, '.gemini')):",
-      "  collect_dir('default', os.path.join(home, '.gemini'))",
-      "for d in sorted(glob.glob(os.path.join(home, '.gemini-*'))):",
-      "  if os.path.isdir(d):",
-      "    b = os.path.basename(d)",
-      "    n = 'default' if b == '.gemini-default' else b[len('.gemini-'):]",
-      "    collect_dir(n, d)",
-      "snap = os.path.join(home, '.local', 'state', 'agy-account', 'profiles')",
-      "for d in sorted(glob.glob(os.path.join(snap, '*'))):",
-      "  if os.path.isdir(d): collect_dir(os.path.basename(d), d)",
-      "claude_b64 = None",
-      "cp = os.path.join(home, '.claude', 'CLAUDE.md')",
-      "if os.path.isfile(cp):",
-      "  with open(cp, 'rb') as f: claude_b64 = base64.b64encode(f.read()).decode('ascii')",
-      "print(json.dumps({'profiles': profiles, 'claudeMd': claude_b64}))",
-    ].join("\n");
-
     const sshArgs = [
       "-o",
       "BatchMode=yes",
@@ -700,18 +671,61 @@ class AccountProxyManager {
     if (Number.isInteger(port) && port > 0 && port !== 22) {
       sshArgs.push("-p", String(port));
     }
-    sshArgs.push(target, `python3 -c ${JSON.stringify(pyScript)}`);
+    sshArgs.push(target, "python3 -");
 
     let rawJson;
     try {
       rawJson = await new Promise((resolve, reject) => {
-        execFile("ssh", sshArgs, { timeout: 20_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
-          if (err) {
-            reject(new Error((stderr || err.message || "SSH sync failed").trim()));
+        const child = spawn("ssh", sshArgs, { stdio: ["pipe", "pipe", "pipe"] });
+        const outChunks = [];
+        const errChunks = [];
+        let totalOut = 0;
+        let settled = false;
+
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try {
+            child.kill();
+          } catch {}
+          reject(new Error("SSH sync timed out after 20s"));
+        }, 20_000);
+
+        child.stdout.on("data", (c) => {
+          totalOut += c.length;
+          if (totalOut > 8 * 1024 * 1024) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            try {
+              child.kill();
+            } catch {}
+            reject(new Error("SSH sync output exceeded 8 MiB limit"));
             return;
           }
-          resolve(stdout);
+          outChunks.push(c);
         });
+        child.stderr.on("data", (c) => errChunks.push(c));
+        child.on("error", (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error((err?.message || "SSH sync failed").trim()));
+        });
+        child.on("close", (code) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (code !== 0) {
+            const stderr = Buffer.concat(errChunks).toString("utf8").trim();
+            reject(new Error(stderr || `SSH sync failed with exit code ${code}`));
+            return;
+          }
+          resolve(Buffer.concat(outChunks).toString("utf8"));
+        });
+
+        child.stdin.on("error", () => {});
+        child.stdin.end(`${REMOTE_SYNC_PY_SCRIPT}\n`);
       });
     } catch (err) {
       this.saveAgenticConfig({
@@ -2041,6 +2055,35 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
   return { syncedProfiles, filesWritten };
 }
 
+const REMOTE_SYNC_PY_SCRIPT = [
+  "import base64, json, os, glob",
+  "home = os.path.expanduser('~')",
+  "allowed = ['jetski-standalone-oauth-token', 'oauth_creds.json', 'google_accounts.json', 'antigravity/oauth_creds.json']",
+  "profiles = {}",
+  "def collect_dir(name, d):",
+  "  bag = {}",
+  "  for rel in allowed:",
+  "    p = os.path.join(d, rel)",
+  "    if os.path.isfile(p):",
+  "      with open(p, 'rb') as f: bag[rel] = base64.b64encode(f.read()).decode('ascii')",
+  "  if bag: profiles[name] = bag",
+  "if os.path.isdir(os.path.join(home, '.gemini')):",
+  "  collect_dir('default', os.path.join(home, '.gemini'))",
+  "for d in sorted(glob.glob(os.path.join(home, '.gemini-*'))):",
+  "  if os.path.isdir(d):",
+  "    b = os.path.basename(d)",
+  "    n = 'default' if b == '.gemini-default' else b[len('.gemini-'):]",
+  "    collect_dir(n, d)",
+  "snap = os.path.join(home, '.local', 'state', 'agy-account', 'profiles')",
+  "for d in sorted(glob.glob(os.path.join(snap, '*'))):",
+  "  if os.path.isdir(d): collect_dir(os.path.basename(d), d)",
+  "claude_b64 = None",
+  "cp = os.path.join(home, '.claude', 'CLAUDE.md')",
+  "if os.path.isfile(cp):",
+  "  with open(cp, 'rb') as f: claude_b64 = base64.b64encode(f.read()).decode('ascii')",
+  "print(json.dumps({'profiles': profiles, 'claudeMd': claude_b64}))",
+].join("\n");
+
 module.exports = {
   AccountProxyManager,
   getManager,
@@ -2051,4 +2094,5 @@ module.exports = {
   buildCombinedQuotaResponse,
   extractRemoteCredentialBundle,
   applyAntigravityPreferencesToDir,
+  REMOTE_SYNC_PY: REMOTE_SYNC_PY_SCRIPT,
 };

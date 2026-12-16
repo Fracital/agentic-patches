@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -17,6 +18,7 @@ const {
   buildCombinedQuotaResponse,
   extractRemoteCredentialBundle,
   AccountProxyManager,
+  REMOTE_SYNC_PY,
 } = require("../patches/antigravity/accountProxy.js");
 
 function makeTempDir() {
@@ -495,6 +497,30 @@ test("applyClaudeUserPreferences enables bypassPermissions and onboarding flags 
     assert.equal(state.numStartups, 42);
     assert.equal(state.hasCompletedOnboarding, true);
     assert.equal(state.hasIdeOnboardingBeenShown.vscode, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("REMOTE_SYNC_PY runs cleanly via python3 stdin and bundles profiles without syntax errors", () => {
+  const dir = makeTempDir();
+  try {
+    const geminiDefault = path.join(dir, ".gemini");
+    const claudeDir = path.join(dir, ".claude");
+    fs.mkdirSync(geminiDefault, { recursive: true });
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.writeFileSync(path.join(geminiDefault, "oauth_creds.json"), '{"access_token":"abc"}');
+    fs.writeFileSync(path.join(claudeDir, "CLAUDE.md"), "# Test prompt\n");
+
+    const res = spawnSync("python3", ["-"], {
+      input: `${REMOTE_SYNC_PY}\n`,
+      env: { ...process.env, HOME: dir },
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const parsed = JSON.parse(res.stdout);
+    assert.ok(parsed.profiles.default["oauth_creds.json"]);
+    assert.equal(Buffer.from(parsed.claudeMd, "base64").toString("utf8"), "# Test prompt\n");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
