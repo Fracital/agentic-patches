@@ -422,3 +422,8 @@ body.dark,
   font-weight: 500;
   white-space: nowrap;
 }
+
+html.claude-pool-redirecting body {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}

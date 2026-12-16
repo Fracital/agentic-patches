@@ -48,10 +48,17 @@ const attachedContents = new Set();
 const cssKeyByContents = new WeakMap();
 const loginRedirectGuard = new WeakMap();
 
+const DEFAULT_REMOTE_SYNC_HOST = "wisp.baby";
+const MAX_ONBOARDING_REDIRECTS = 2;
+const AUTO_EXPORT_DEBOUNCE_MS = 1500;
+
 let mainAttached = false;
 let poolModule = null;
 let watcherStarted = false;
 let reloadTimer = null;
+let autoExportTimer = null;
+let startupSyncPromise = null;
+let lastStartupSyncAttemptAt = 0;
 
 function getPoolManager() {
   if (!poolModule) {
@@ -161,6 +168,301 @@ async function captureSessionCookies(ses) {
     }));
 }
 
+function hasSessionKeyCookie(cookies) {
+  if (!Array.isArray(cookies)) return false;
+  return cookies.some(
+    (c) =>
+      c &&
+      (c.name === "sessionKey" || c.name === "sessionKeyV3") &&
+      typeof c.value === "string" &&
+      c.value.trim().length > 8
+  );
+}
+
+function hasSessionCookies(sessionObj) {
+  if (!sessionObj || typeof sessionObj !== "object") return false;
+  if (hasSessionKeyCookie(sessionObj.cookies)) return true;
+  return Array.isArray(sessionObj.cookies) && sessionObj.cookies.length > 0;
+}
+
+function isOnboardingOrLoginUrl(url) {
+  if (!url || typeof url !== "string") return false;
+  return (
+    /^https?:\/\/(preview\.)?claude\.(ai|com)\/(login|get-started|onboarding)(\/|\?|$)/i.test(url) ||
+    /^app:\/\/localhost\/(login|get-started|onboarding)(\/|\?|$)/i.test(url)
+  );
+}
+
+function getDestinationUrl(url) {
+  return typeof url === "string" && url.startsWith("app://localhost")
+    ? "app://localhost/new"
+    : "https://claude.ai/new";
+}
+
+function resolveDefaultSyncHost(mgr) {
+  try {
+    const cfgHost = mgr?.getAgenticConfig?.()?.remoteSync?.host;
+    if (typeof cfgHost === "string" && cfgHost.trim()) {
+      return cfgHost.trim();
+    }
+  } catch {}
+  if (typeof process.env.CLAUDE_REMOTE_SYNC_HOST === "string" && process.env.CLAUDE_REMOTE_SYNC_HOST.trim()) {
+    return process.env.CLAUDE_REMOTE_SYNC_HOST.trim();
+  }
+  return DEFAULT_REMOTE_SYNC_HOST;
+}
+
+function findOAuthTokenEntry(node, depth = 0, meta = {}) {
+  if (!node || typeof node !== "object" || depth > 6) return null;
+
+  const nextMeta = {
+    email:
+      meta.email ||
+      (typeof node.email === "string" && node.email.trim()) ||
+      (typeof node.accountEmail === "string" && node.accountEmail.trim()) ||
+      "",
+    accountUuid:
+      meta.accountUuid ||
+      (typeof node.accountUuid === "string" && node.accountUuid.trim()) ||
+      (typeof node.account_uuid === "string" && node.account_uuid.trim()) ||
+      (typeof node.accountId === "string" && node.accountId.trim()) ||
+      "",
+    orgUuid:
+      meta.orgUuid ||
+      (typeof node.orgUuid === "string" && node.orgUuid.trim()) ||
+      (typeof node.org_uuid === "string" && node.org_uuid.trim()) ||
+      (typeof node.organizationUuid === "string" && node.organizationUuid.trim()) ||
+      "",
+  };
+
+  const directToken =
+    (typeof node.accessToken === "string" && node.accessToken.trim()) ||
+    (typeof node.access_token === "string" && node.access_token.trim()) ||
+    (typeof node.oauthToken === "string" && node.oauthToken.trim()) ||
+    (typeof node.token === "string" && node.token.trim().length > 10 ? node.token.trim() : "");
+
+  if (directToken) {
+    const refreshToken =
+      (typeof node.refreshToken === "string" && node.refreshToken.trim()) ||
+      (typeof node.refresh_token === "string" && node.refresh_token.trim()) ||
+      "";
+    const expiresAt = node.expiresAt ?? node.expires_at ?? node.expiry ?? null;
+    return {
+      oauth: {
+        accessToken: directToken,
+        ...(refreshToken ? { refreshToken } : {}),
+        ...(expiresAt !== null && expiresAt !== undefined ? { expiresAt } : {}),
+      },
+      email: nextMeta.email,
+      accountUuid: nextMeta.accountUuid,
+      orgUuid: nextMeta.orgUuid,
+    };
+  }
+
+  const values = Array.isArray(node) ? node : Object.values(node);
+  let fallback = null;
+  for (const val of values) {
+    if (!val) continue;
+    let candidate = val;
+    if (typeof val === "string" && (val.trim().startsWith("{") || val.trim().startsWith("["))) {
+      try {
+        candidate = JSON.parse(val);
+      } catch {
+        continue;
+      }
+    }
+    if (candidate && typeof candidate === "object") {
+      const hit = findOAuthTokenEntry(candidate, depth + 1, nextMeta);
+      if (hit) {
+        if (hit.oauth.accessToken.startsWith("sk-ant-oat")) return hit;
+        if (!fallback) fallback = hit;
+      }
+    }
+  }
+  return fallback;
+}
+
+function extractOAuthFromDesktopConfig(safeStorage, cfgPath = resolveDesktopConfigPath()) {
+  const empty = { oauth: null, email: "", accountUuid: "", orgUuid: "" };
+  try {
+    if (!cfgPath || !fs.existsSync(cfgPath)) return empty;
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    if (!cfg || typeof cfg !== "object") return empty;
+
+    const lastKnownAccountUuid =
+      typeof cfg.lastKnownAccountUuid === "string" ? cfg.lastKnownAccountUuid.trim() : "";
+    const canDecrypt = Boolean(
+      safeStorage &&
+        typeof safeStorage.isEncryptionAvailable === "function" &&
+        safeStorage.isEncryptionAvailable() &&
+        typeof safeStorage.decryptString === "function"
+    );
+
+    for (const key of ["oauth:tokenCacheV2", "oauth:tokenCache"]) {
+      const raw = cfg[key];
+      if (!raw) continue;
+      let parsed = null;
+      if (typeof raw === "object") {
+        parsed = raw;
+      } else if (typeof raw === "string") {
+        if (canDecrypt) {
+          try {
+            const plain = safeStorage.decryptString(Buffer.from(raw, "base64"));
+            parsed = JSON.parse(plain);
+          } catch {}
+        }
+        if (!parsed && (raw.trim().startsWith("{") || raw.trim().startsWith("["))) {
+          try {
+            parsed = JSON.parse(raw);
+          } catch {}
+        }
+      }
+      if (!parsed) continue;
+      const found = findOAuthTokenEntry(parsed, 0, { accountUuid: lastKnownAccountUuid });
+      if (found && found.oauth?.accessToken) {
+        return {
+          oauth: found.oauth,
+          email: found.email || "",
+          accountUuid: found.accountUuid || lastKnownAccountUuid,
+          orgUuid: found.orgUuid || "",
+        };
+      }
+    }
+
+    return { oauth: null, email: "", accountUuid: lastKnownAccountUuid, orgUuid: "" };
+  } catch {
+    return empty;
+  }
+}
+
+async function exportActiveDesktopSession(opts = {}) {
+  const { ses, safeStorage, mgr, profileName, configPath } = opts;
+  if (!mgr) return { exported: false };
+
+  let cookies = [];
+  if (ses && ses.cookies) {
+    try {
+      cookies = await captureSessionCookies(ses);
+    } catch {}
+  }
+  const hasCookies = hasSessionKeyCookie(cookies);
+  const extracted = extractOAuthFromDesktopConfig(safeStorage, configPath || resolveDesktopConfigPath());
+  const hasOAuth = Boolean(extracted.oauth && extracted.oauth.accessToken);
+
+  if (!hasCookies && !hasOAuth) {
+    return { exported: false };
+  }
+
+  let status = null;
+  try {
+    status = mgr.getStatus();
+  } catch {}
+  const targetProfile = profileName || status?.active || "default";
+  const payload = {
+    ...(hasCookies ? { cookies } : {}),
+    ...(hasOAuth ? { oauth: extracted.oauth } : {}),
+    ...(extracted.email ? { email: extracted.email } : {}),
+    ...(extracted.accountUuid ? { accountUuid: extracted.accountUuid } : {}),
+    ...(extracted.orgUuid ? { orgUuid: extracted.orgUuid } : {}),
+    activate: !status?.active,
+  };
+
+  try {
+    if (typeof mgr.saveSession === "function") {
+      mgr.saveSession(targetProfile, payload);
+    } else {
+      mgr.addProfile(targetProfile, payload);
+    }
+    return {
+      exported: true,
+      profile: targetProfile,
+      hasCookies,
+      hasOAuth,
+    };
+  } catch (err) {
+    console.warn("[claude-agentic] Auto-export session failed:", err?.message || err);
+    return { exported: false, error: err?.message || String(err) };
+  }
+}
+
+function scheduleAutoExport(ses, safeStorage, mgr) {
+  if (!mgr || !ses) return;
+  clearTimeout(autoExportTimer);
+  autoExportTimer = setTimeout(() => {
+    void exportActiveDesktopSession({ ses, safeStorage, mgr });
+  }, AUTO_EXPORT_DEBOUNCE_MS);
+}
+
+async function ensureSessionHydratedOrSynced(ses, mgr, opts = {}) {
+  if (!mgr || !ses) return null;
+  let activeSession = mgr.getActiveSession();
+
+  if (!hasSessionCookies(activeSession)) {
+    const now = Date.now();
+    const force = Boolean(opts.forceSync);
+    if (!startupSyncPromise && (force || now - lastStartupSyncAttemptAt > 15_000)) {
+      lastStartupSyncAttemptAt = now;
+      const host = opts.host || resolveDefaultSyncHost(mgr);
+      startupSyncPromise = Promise.resolve()
+        .then(() => mgr.syncRemoteProfiles({ host }))
+        .catch((err) => {
+          console.warn("[claude-agentic] Auto-sync from", host, "failed:", err?.message || err);
+          return null;
+        })
+        .finally(() => {
+          startupSyncPromise = null;
+        });
+    }
+    if (startupSyncPromise) {
+      await startupSyncPromise;
+    }
+    activeSession = mgr.getActiveSession();
+  }
+
+  if (activeSession && hasSessionCookies(activeSession)) {
+    await hydrateSessionCookies(ses, activeSession);
+    return activeSession;
+  }
+
+  ensureOnboardingConfigFlags(activeSession?.accountUuid || "");
+  return null;
+}
+
+function attachOnboardingNavigationGuard(wc, ses, mgr) {
+  if (!wc || typeof wc.on !== "function" || !mgr) return;
+
+  const guardNavigation = (ev, navUrl) => {
+    if (!navUrl || !isOnboardingOrLoginUrl(navUrl)) return;
+    const activeSession = mgr.getActiveSession();
+    if (!hasSessionCookies(activeSession)) return;
+    const attempts = loginRedirectGuard.get(wc) || 0;
+    if (attempts >= MAX_ONBOARDING_REDIRECTS) return;
+
+    loginRedirectGuard.set(wc, attempts + 1);
+    if (ev && typeof ev.preventDefault === "function") {
+      ev.preventDefault();
+    }
+    const dest = getDestinationUrl(navUrl);
+    void (async () => {
+      if (ses) {
+        await hydrateSessionCookies(ses, activeSession);
+      }
+      try {
+        if (!wc.isDestroyed?.()) {
+          await wc.loadURL(dest);
+        }
+      } catch {}
+    })();
+  };
+
+  wc.on("will-navigate", (ev, navUrl) => {
+    guardNavigation(ev, navUrl);
+  });
+  wc.on("did-navigate-in-page", (_ev, navUrl) => {
+    guardNavigation(null, navUrl);
+  });
+}
+
 function broadcastStateChange(status) {
   for (const wc of [...attachedContents]) {
     if (!wc || wc.isDestroyed?.()) {
@@ -181,12 +483,10 @@ function reloadClaudeWindows() {
     }
     try {
       const url = wc.getURL() || "";
-      if (url.includes("claude.ai")) {
-        if (/\/(login|get-started|onboarding)(\/|\?|$)/i.test(url)) {
-          wc.loadURL("https://claude.ai/new").catch(() => {});
-        } else {
-          wc.reload();
-        }
+      if (isOnboardingOrLoginUrl(url)) {
+        wc.loadURL(getDestinationUrl(url)).catch(() => {});
+      } else if (url.includes("claude.ai") || url.startsWith("app://localhost")) {
+        wc.reload();
       }
     } catch {}
   }
@@ -408,11 +708,16 @@ function attachMainPatches() {
     startLiveWatcher();
 
     if (mgr && session?.defaultSession) {
-      const activeSession = mgr.getActiveSession();
+      // First export any locally signed-in session (e.g. on devbox) so pool state is populated immediately.
+      await exportActiveDesktopSession({
+        ses: session.defaultSession,
+        safeStorage: electron.safeStorage,
+        mgr,
+      });
+
+      const activeSession = await ensureSessionHydratedOrSynced(session.defaultSession, mgr);
       if (activeSession) {
-        await hydrateSessionCookies(session.defaultSession, activeSession);
-      } else {
-        ensureOnboardingConfigFlags("");
+        reloadClaudeWindows();
       }
       attachRateLimitRotation(session.defaultSession, mgr);
     }
@@ -422,20 +727,23 @@ function attachMainPatches() {
     attachedContents.add(wc);
     wc.on("destroyed", () => attachedContents.delete(wc));
 
+    if (mgr) {
+      attachOnboardingNavigationGuard(wc, session?.defaultSession, mgr);
+    }
+
     const handleReady = async () => {
       if (!wc || wc.isDestroyed?.()) return;
       const url = wc.getURL() || "";
-      const isAppLocal = url.startsWith("app://localhost");
-      const isLoginPath = /^https:\/\/(preview\.)?claude\.(ai|com)\/(login|get-started|onboarding)(\/|\?|$)/i.test(url) ||
-        /^app:\/\/localhost\/(login|get-started|onboarding)(\/|\?|$)/i.test(url);
-      if (isLoginPath && mgr) {
-        const activeSession = mgr.getActiveSession();
-        const hasCookies = Boolean(activeSession && Array.isArray(activeSession.cookies) && activeSession.cookies.length > 0);
+      if (isOnboardingOrLoginUrl(url) && mgr && session?.defaultSession) {
+        let activeSession = mgr.getActiveSession();
+        if (!hasSessionCookies(activeSession)) {
+          activeSession = await ensureSessionHydratedOrSynced(session.defaultSession, mgr);
+        }
         const attempts = loginRedirectGuard.get(wc) || 0;
-        if (hasCookies && attempts < 1 && session?.defaultSession) {
+        if (hasSessionCookies(activeSession) && attempts < MAX_ONBOARDING_REDIRECTS) {
           loginRedirectGuard.set(wc, attempts + 1);
           await hydrateSessionCookies(session.defaultSession, activeSession);
-          const dest = isAppLocal ? "app://localhost/new" : "https://claude.ai/new";
+          const dest = getDestinationUrl(url);
           try {
             await wc.loadURL(dest);
             return;
@@ -450,6 +758,10 @@ function attachMainPatches() {
     });
     wc.on("did-finish-load", () => {
       void injectLiveAssets(wc);
+      const url = wc.getURL?.() || "";
+      if (isTargetClaudeUrl(url) && mgr && session?.defaultSession) {
+        scheduleAutoExport(session.defaultSession, electron.safeStorage, mgr);
+      }
     });
   });
 
@@ -466,4 +778,12 @@ module.exports = {
   resolveDesktopConfigPath,
   hydrateSessionCookies,
   ensureOnboardingConfigFlags,
+  extractOAuthFromDesktopConfig,
+  exportActiveDesktopSession,
+  ensureSessionHydratedOrSynced,
+  attachOnboardingNavigationGuard,
+  isOnboardingOrLoginUrl,
+  hasSessionKeyCookie,
+  resolveDefaultSyncHost,
+  MAX_ONBOARDING_REDIRECTS,
 };

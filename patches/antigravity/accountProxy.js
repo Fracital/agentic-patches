@@ -429,7 +429,11 @@ function hasValidClaudeDesktopSession(sessionObj) {
   if (!sessionObj || typeof sessionObj !== "object") return false;
   if (Array.isArray(sessionObj.cookies)) {
     const sk = sessionObj.cookies.find(
-      (c) => c && c.name === "sessionKey" && typeof c.value === "string" && c.value.trim().length > 8
+      (c) =>
+        c &&
+        (c.name === "sessionKey" || c.name === "sessionKeyV3") &&
+        typeof c.value === "string" &&
+        c.value.trim().length > 8
     );
     if (sk) return true;
   }
@@ -3537,7 +3541,11 @@ function extractTokenFromClaudeSession(sess) {
   }
   if (Array.isArray(sess.cookies)) {
     const sk = sess.cookies.find(
-      (c) => c && c.name === "sessionKey" && typeof c.value === "string" && c.value.trim().length > 8
+      (c) =>
+        c &&
+        (c.name === "sessionKey" || c.name === "sessionKeyV3") &&
+        typeof c.value === "string" &&
+        c.value.trim().length > 8
     );
     if (sk) return sk.value.trim();
   }
@@ -3703,6 +3711,102 @@ function getClaudeAccountStateDir() {
   return path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "claude-account");
 }
 
+function getClaudeDesktopPlanUsagePath() {
+  if (process.env.CLAUDE_DESKTOP_CONFIG_DIR) {
+    return path.join(path.resolve(process.env.CLAUDE_DESKTOP_CONFIG_DIR), "plan-usage-history.json");
+  }
+  const home = getHome();
+  if (process.platform === "win32") {
+    return path.join(
+      process.env.APPDATA || path.join(home, "AppData", "Roaming"),
+      "Claude",
+      "plan-usage-history.json"
+    );
+  }
+  if (process.platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "Claude", "plan-usage-history.json");
+  }
+  return path.join(
+    process.env.XDG_CONFIG_HOME || path.join(home, ".config"),
+    "Claude",
+    "plan-usage-history.json"
+  );
+}
+
+function normalizeUtilizationFraction(val) {
+  if (typeof val !== "number" || !Number.isFinite(val)) return null;
+  const frac = val > 1 ? val / 100 : val;
+  return Math.max(0, Math.min(1, frac));
+}
+
+function readClaudePlanUsageHistoryFallback(filePath = getClaudeDesktopPlanUsagePath()) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    const raw = readJsonSafe(filePath, null);
+    if (!raw) return null;
+    const samples = Array.isArray(raw) ? raw : Array.isArray(raw.samples) ? raw.samples : [];
+    if (samples.length === 0) return null;
+
+    let latest = null;
+    let latestTs = -Infinity;
+    for (const s of samples) {
+      if (!s || typeof s !== "object") continue;
+      const ts = typeof s.t === "number" && Number.isFinite(s.t) ? s.t : null;
+      if (ts !== null) {
+        if (ts >= latestTs) {
+          latestTs = ts;
+          latest = s;
+        }
+      } else {
+        latest = s;
+      }
+    }
+    if (!latest) return null;
+
+    const u = latest.u && typeof latest.u === "object" ? latest.u : latest;
+    const fh = normalizeUtilizationFraction(u.fh);
+    const sd = normalizeUtilizationFraction(u.sd);
+    const xu = normalizeUtilizationFraction(u.xu);
+    const directUtil = normalizeUtilizationFraction(u.utilization);
+    const directRem =
+      typeof u.remainingFraction === "number" && Number.isFinite(u.remainingFraction)
+        ? Math.max(0, Math.min(1, u.remainingFraction))
+        : null;
+
+    let utilization = null;
+    if (fh !== null || sd !== null) {
+      utilization = Math.max(fh !== null ? fh : 0, sd !== null ? sd : 0);
+    } else if (directUtil !== null) {
+      utilization = directUtil;
+    } else if (directRem !== null) {
+      utilization = Math.max(0, Math.min(1, 1 - directRem));
+    } else if (xu !== null) {
+      utilization = xu;
+    }
+
+    if (utilization === null) return null;
+    const remainingFraction = Math.max(0, Math.min(1, 1 - utilization));
+    const resetRaw =
+      latest.resetAt ||
+      latest.resetsAt ||
+      latest.resetTime ||
+      u.resetAt ||
+      u.resetsAt ||
+      u.resetTime ||
+      null;
+
+    return {
+      remainingFraction,
+      utilization,
+      resetAt: resetRaw ? String(resetRaw) : null,
+      org: typeof latest.org === "string" ? latest.org : null,
+      updatedAt: Number.isFinite(latestTs) && latestTs > 0 ? latestTs : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function getClaudeDesktopQuotaSnapshot() {
   try {
     const now = Date.now();
@@ -3710,6 +3814,7 @@ function getClaudeDesktopQuotaSnapshot() {
     const profiles = [];
     const cooldowns = {};
     const usageMap = {};
+    const historyFallback = readClaudePlanUsageHistoryFallback();
 
     for (const stateDir of getClaudeAccountStateDirs()) {
       const state = readJsonSafe(path.join(stateDir, "state.json"), null);
@@ -3765,9 +3870,20 @@ function getClaudeDesktopQuotaSnapshot() {
     if (profiles.length === 0) {
       const backend = getClaudeDesktopBackendConfig();
       if (backend.hasToken) {
+        const fallbackFrac =
+          historyFallback && typeof historyFallback.remainingFraction === "number"
+            ? historyFallback.remainingFraction
+            : 1;
+        let fallbackReset = null;
+        if (historyFallback?.resetAt) {
+          const parsedReset = Date.parse(historyFallback.resetAt);
+          if (Number.isFinite(parsedReset) && parsedReset > now) {
+            fallbackReset = new Date(parsedReset).toISOString();
+          }
+        }
         return {
-          frac: 1,
-          resetTime: null,
+          frac: fallbackFrac,
+          resetTime: fallbackReset,
           readyCount: 1,
           totalCount: 1,
           hasAccounts: true,
@@ -3806,11 +3922,14 @@ function getClaudeDesktopQuotaSnapshot() {
       } else if (u && typeof u.utilization === "number" && Number.isFinite(u.utilization)) {
         const utilFrac = u.utilization > 1 ? u.utilization / 100 : u.utilization;
         rem = Math.max(0, Math.min(1, 1 - utilFrac));
+      } else if (historyFallback && typeof historyFallback.remainingFraction === "number") {
+        rem = historyFallback.remainingFraction;
       }
       totalRemaining += rem;
 
-      if (u?.resetAt) {
-        const parsedReset = Date.parse(String(u.resetAt));
+      const resetCandidate = u?.resetAt || (!u ? historyFallback?.resetAt : null);
+      if (resetCandidate) {
+        const parsedReset = Date.parse(String(resetCandidate));
         if (Number.isFinite(parsedReset) && parsedReset > now && (!soonestReset || parsedReset < soonestReset)) {
           soonestReset = parsedReset;
         }
@@ -5247,6 +5366,7 @@ module.exports = {
   getAiStudioFallbackConfig,
   getClaudeDesktopBackendConfig,
   getClaudeDesktopQuotaSnapshot,
+  readClaudePlanUsageHistoryFallback,
   sanitizeAiStudioRequest,
   translateGeminiToAnthropicRequest,
   translateAnthropicToGeminiResponse,

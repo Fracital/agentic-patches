@@ -32,6 +32,8 @@
   let currentAnchor = null;
   let menuError = null;
   let loginRedirectAttempted = false;
+  let autoSyncAttempted = false;
+  let onboardingBypassInFlight = false;
   let scanScheduled = false;
   let unsubscribeBridge = null;
 
@@ -93,33 +95,83 @@
     return /^\/(login|get-started|onboarding)(\/|$)/i.test(p);
   }
 
+  function isOnboardingDomGate() {
+    if (!document.body) return false;
+    // Skip if the user is already inside an authenticated chat composer or sidebar.
+    if (document.querySelector("[contenteditable='true'], textarea[placeholder*='Claude' i], [data-testid*='chat-input' i]")) {
+      return false;
+    }
+    const candidates = document.querySelectorAll("h1, h2, h3, button, a");
+    for (const el of candidates) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (el.closest(`#${MENU_ID}`) || el.closest(`#${SETTINGS_CARD_ID}`) || el.closest(`#${SETUP_BACKDROP_ID}`)) {
+        continue;
+      }
+      const text = (el.textContent || "").trim();
+      if (/^(get started|welcome to claude)$/i.test(text)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async function handleOnboardingBypass() {
-    if (!isLoginOrOnboardingPage()) return;
+    if (onboardingBypassInFlight) return;
+    if (!isLoginOrOnboardingPage() && !isOnboardingDomGate()) return;
     const bridge = getBridge();
     if (!bridge) return;
-    // Only redirect when a real pooled account exists, and guard via sessionStorage so we never bootloop.
-    if (latestStatus?.active) {
-      const guardKey = "claudePoolRedirected:" + latestStatus.active;
-      let already = false;
-      try {
-        already = sessionStorage.getItem(guardKey) === "1";
-      } catch {}
-      if (!already && !loginRedirectAttempted) {
-        loginRedirectAttempted = true;
+
+    onboardingBypassInFlight = true;
+    try {
+      // If no local pooled account exists yet (e.g. fresh desktop install), auto-sync from devbox once per load.
+      if (!latestStatus?.active && !autoSyncAttempted) {
+        let alreadySynced = false;
         try {
-          sessionStorage.setItem(guardKey, "1");
+          alreadySynced = sessionStorage.getItem("claudePoolAutoSyncAttempted") === "1";
         } catch {}
-        try {
-          await bridge.switchAccount(latestStatus.active);
-          const isAppLocal = window.location.protocol === "app:";
-          window.location.replace(isAppLocal ? "app://localhost/new" : "https://claude.ai/new");
-          return;
-        } catch {}
+        if (!alreadySynced) {
+          autoSyncAttempted = true;
+          try {
+            sessionStorage.setItem("claudePoolAutoSyncAttempted", "1");
+          } catch {}
+          const host = latestConfig?.remoteSync?.host || "wisp.baby";
+          try {
+            const res = await bridge.syncRemote({ host });
+            latestStatus = res?.status || (await bridge.getStatus());
+            latestUsage = await bridge.getUsage();
+          } catch {}
+        }
       }
-      return;
-    }
-    if (!setupDismissed) {
-      renderSetupModal();
+
+      // Only redirect when a real pooled account exists, guarded to max 2 redirects so we never bootloop.
+      if (latestStatus?.active) {
+        const guardKey = "claudePoolRedirectCount:" + latestStatus.active;
+        let attempts = 0;
+        try {
+          attempts = Number(sessionStorage.getItem(guardKey) || "0") || 0;
+        } catch {}
+        if (attempts < 2 && !loginRedirectAttempted) {
+          loginRedirectAttempted = true;
+          try {
+            sessionStorage.setItem(guardKey, String(attempts + 1));
+          } catch {}
+          document.documentElement.classList.add("claude-pool-redirecting");
+          try {
+            await bridge.switchAccount(latestStatus.active);
+            const isAppLocal = window.location.protocol === "app:";
+            window.location.replace(isAppLocal ? "app://localhost/new" : "https://claude.ai/new");
+            return;
+          } catch {
+            document.documentElement.classList.remove("claude-pool-redirecting");
+          }
+        }
+        return;
+      }
+      if (!setupDismissed) {
+        renderSetupModal();
+      }
+    } finally {
+      onboardingBypassInFlight = false;
     }
   }
 
@@ -645,6 +697,9 @@
 
   function renderAllUi() {
     syncThemeClass();
+    if (!loginRedirectAttempted && !onboardingBypassInFlight && (isLoginOrOnboardingPage() || isOnboardingDomGate())) {
+      void handleOnboardingBypass();
+    }
     scanIdentityAndAnchors();
     renderSettingsCard();
     renderPooledUsageNote();

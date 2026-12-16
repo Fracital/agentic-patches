@@ -1642,6 +1642,7 @@ test("Claude Desktop backend overrides Google Antigravity built-in 0% Claude quo
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-claude-quota-test-"));
   const prevHome = process.env.HOME;
   const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  const prevDesktopCfgDir = process.env.CLAUDE_DESKTOP_CONFIG_DIR;
   try {
     const fakeHome = path.join(tmpRoot, "home");
     const fakeClaudeState = path.join(tmpRoot, "claude-state");
@@ -1657,6 +1658,7 @@ test("Claude Desktop backend overrides Google Antigravity built-in 0% Claude quo
     );
     process.env.HOME = fakeHome;
     process.env.CLAUDE_ACCOUNT_STATE_DIR = fakeClaudeState;
+    process.env.CLAUDE_DESKTOP_CONFIG_DIR = path.join(fakeHome, ".config", "Claude");
 
     const payload = {
       models: {
@@ -1696,6 +1698,8 @@ test("Claude Desktop backend overrides Google Antigravity built-in 0% Claude quo
     else process.env.HOME = prevHome;
     if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
     else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    if (prevDesktopCfgDir === undefined) delete process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+    else process.env.CLAUDE_DESKTOP_CONFIG_DIR = prevDesktopCfgDir;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
@@ -2321,6 +2325,276 @@ test("mergeAvailableModelsQuota and buildCombinedQuotaResponse always strip Goog
     else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
     if (prevCfg === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
     else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfg;
+    if (prevAuthTok !== undefined) process.env.ANTHROPIC_AUTH_TOKEN = prevAuthTok;
+    if (prevApiKey !== undefined) process.env.ANTHROPIC_API_KEY = prevApiKey;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("claudeCustomPatches auto-exports decrypted oauth:tokenCacheV2 and cookies into session.json (0600)", async () => {
+  const {
+    exportActiveDesktopSession,
+    extractOAuthFromDesktopConfig,
+  } = require("../patches/claude/claudeCustomPatches.js");
+  const tmpRoot = makeTempDir();
+  const prevCfgDir = process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+  try {
+    const cfgDir = path.join(tmpRoot, "Claude");
+    const stateDir = path.join(tmpRoot, "claude-state");
+    fs.mkdirSync(cfgDir, { recursive: true });
+    process.env.CLAUDE_DESKTOP_CONFIG_DIR = cfgDir;
+
+    const decryptedPayload = JSON.stringify({
+      "org-1:claudeAi": {
+        accessToken: "sk-ant-oat01-decrypted-token-123456",
+        refreshToken: "sk-ant-ort01-refresh-123456",
+        expiresAt: 1899999999000,
+        email: "dev@example.com",
+        accountUuid: "acct-uuid-9999",
+        orgUuid: "org-uuid-1111",
+      },
+    });
+    const fakeEncryptedB64 = Buffer.from(`ENC:${decryptedPayload}`, "utf8").toString("base64");
+    const cfgPath = path.join(cfgDir, "config.json");
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        lastKnownAccountUuid: "acct-uuid-9999",
+        "oauth:tokenCacheV2": fakeEncryptedB64,
+      })
+    );
+
+    const mockSafeStorage = {
+      isEncryptionAvailable: () => true,
+      decryptString: (buf) => {
+        const s = buf.toString("utf8");
+        assert.ok(s.startsWith("ENC:"));
+        return s.slice(4);
+      },
+    };
+
+    const extracted = extractOAuthFromDesktopConfig(mockSafeStorage, cfgPath);
+    assert.equal(extracted.oauth.accessToken, "sk-ant-oat01-decrypted-token-123456");
+    assert.equal(extracted.oauth.refreshToken, "sk-ant-ort01-refresh-123456");
+    assert.equal(extracted.email, "dev@example.com");
+    assert.equal(extracted.accountUuid, "acct-uuid-9999");
+
+    const mockSession = {
+      cookies: {
+        get: async () => [
+          {
+            name: "sessionKeyV3",
+            value: "sk-ant-sid01-session-cookie-value-xyz",
+            domain: ".claude.ai",
+            path: "/",
+            secure: true,
+            httpOnly: true,
+          },
+        ],
+      },
+    };
+
+    const mgr = new ClaudeAccountPoolManager({
+      stateDir,
+      configFile: path.join(tmpRoot, "agentic-cfg.json"),
+    });
+    const res = await exportActiveDesktopSession({
+      ses: mockSession,
+      safeStorage: mockSafeStorage,
+      mgr,
+      configPath: cfgPath,
+    });
+    assert.equal(res.exported, true);
+    assert.equal(res.profile, "default");
+    assert.equal(res.hasCookies, true);
+    assert.equal(res.hasOAuth, true);
+
+    const savedPath = path.join(stateDir, "profiles", "default", "session.json");
+    assert.equal(fs.existsSync(savedPath), true);
+    assert.equal(fs.statSync(savedPath).mode & 0o777, 0o600);
+    const saved = JSON.parse(fs.readFileSync(savedPath, "utf8"));
+    assert.equal(saved.oauth.accessToken, "sk-ant-oat01-decrypted-token-123456");
+    assert.equal(saved.email, "dev@example.com");
+    assert.equal(saved.accountUuid, "acct-uuid-9999");
+    assert.equal(saved.cookies[0].name, "sessionKeyV3");
+  } finally {
+    if (prevCfgDir === undefined) delete process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+    else process.env.CLAUDE_DESKTOP_CONFIG_DIR = prevCfgDir;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("claudeCustomPatches auto-syncs from devbox on empty session and blocks onboarding navigation with max-2 loop guard", async () => {
+  const {
+    ensureSessionHydratedOrSynced,
+    attachOnboardingNavigationGuard,
+    MAX_ONBOARDING_REDIRECTS,
+  } = require("../patches/claude/claudeCustomPatches.js");
+  const tmpRoot = makeTempDir();
+  const prevCfgDir = process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+  try {
+    const cfgDir = path.join(tmpRoot, "Claude");
+    const stateDir = path.join(tmpRoot, "claude-state");
+    fs.mkdirSync(cfgDir, { recursive: true });
+    process.env.CLAUDE_DESKTOP_CONFIG_DIR = cfgDir;
+
+    const mgr = new ClaudeAccountPoolManager({
+      stateDir,
+      configFile: path.join(tmpRoot, "agentic-cfg.json"),
+    });
+
+    const syncCalls = [];
+    mgr.syncRemoteProfiles = async (opts) => {
+      syncCalls.push(opts);
+      mgr.saveSession("default", {
+        accountUuid: "acct-synced-1234",
+        email: "synced@example.com",
+        cookies: [
+          {
+            name: "sessionKey",
+            value: "sk-ant-sid01-synced-from-devbox",
+            domain: ".claude.ai",
+            path: "/",
+          },
+        ],
+      });
+      return { host: opts.host, synced: ["default"], status: mgr.getStatus() };
+    };
+
+    const setCookies = [];
+    let flushed = false;
+    const mockSes = {
+      cookies: {
+        set: async (c) => {
+          setCookies.push(c);
+        },
+        flushStore: async () => {
+          flushed = true;
+        },
+      },
+    };
+
+    const active = await ensureSessionHydratedOrSynced(mockSes, mgr, { forceSync: true });
+    assert.equal(syncCalls.length, 1);
+    assert.equal(syncCalls[0].host, "wisp.baby");
+    assert.ok(active);
+    assert.equal(setCookies.length, 1);
+    assert.equal(setCookies[0].name, "sessionKey");
+    assert.equal(flushed, true);
+
+    const desktopCfg = JSON.parse(fs.readFileSync(path.join(cfgDir, "config.json"), "utf8"));
+    assert.equal(desktopCfg.windowSizeWasSignedIn, true);
+    assert.equal(desktopCfg.hasTrackedInitialActivation, true);
+    assert.equal(desktopCfg.lastKnownAccountUuid, "acct-synced-1234");
+
+    // Verify will-navigate and did-navigate-in-page block onboarding with max-2 loop guard.
+    const listeners = new Map();
+    const loadedUrls = [];
+    const mockWc = {
+      on: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      isDestroyed: () => false,
+      loadURL: async (u) => {
+        loadedUrls.push(u);
+      },
+    };
+
+    attachOnboardingNavigationGuard(mockWc, mockSes, mgr);
+    assert.equal(MAX_ONBOARDING_REDIRECTS, 2);
+
+    const triggerWillNavigate = (url) => {
+      let prevented = false;
+      const ev = { preventDefault: () => { prevented = true; } };
+      for (const fn of listeners.get("will-navigate") || []) fn(ev, url);
+      return prevented;
+    };
+
+    assert.equal(triggerWillNavigate("app://localhost/get-started"), true);
+    assert.equal(triggerWillNavigate("https://claude.ai/onboarding?step=1"), true);
+    // Third redirect on the same webContents must be allowed through to prevent bootloops.
+    assert.equal(triggerWillNavigate("https://claude.ai/login"), false);
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(loadedUrls, ["app://localhost/new", "https://claude.ai/new"]);
+  } finally {
+    if (prevCfgDir === undefined) delete process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+    else process.env.CLAUDE_DESKTOP_CONFIG_DIR = prevCfgDir;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("getClaudeDesktopQuotaSnapshot falls back to plan-usage-history.json when state.json has no per-profile usage", () => {
+  const {
+    getClaudeDesktopQuotaSnapshot,
+    readClaudePlanUsageHistoryFallback,
+  } = require("../patches/antigravity/accountProxy.js");
+  const tmpRoot = makeTempDir();
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  const prevCfgDir = process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+  const prevAgenticCfg = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  const prevAuthTok = process.env.ANTHROPIC_AUTH_TOKEN;
+  const prevApiKey = process.env.ANTHROPIC_API_KEY;
+  try {
+    const fakeHome = path.join(tmpRoot, "home");
+    const fakeClaudeState = path.join(tmpRoot, "claude-state");
+    const fakeDesktopCfgDir = path.join(tmpRoot, "Claude");
+    fs.mkdirSync(path.join(fakeClaudeState, "profiles", "default"), { recursive: true });
+    fs.mkdirSync(fakeDesktopCfgDir, { recursive: true });
+
+    process.env.HOME = fakeHome;
+    process.env.AGY_ACCOUNT_STATE_DIR = path.join(tmpRoot, "agy-state");
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = fakeClaudeState;
+    process.env.CLAUDE_DESKTOP_CONFIG_DIR = fakeDesktopCfgDir;
+    process.env.AGENTIC_PATCHES_CONFIG_DIR = path.join(tmpRoot, "agentic-cfg");
+    delete process.env.ANTHROPIC_AUTH_TOKEN;
+    delete process.env.ANTHROPIC_API_KEY;
+
+    fs.writeFileSync(
+      path.join(fakeClaudeState, "profiles", "default", "session.json"),
+      JSON.stringify({ name: "default", oauth: { accessToken: "sk-ant-oat01-fallback-test" } })
+    );
+    fs.writeFileSync(
+      path.join(fakeClaudeState, "state.json"),
+      JSON.stringify({ active: "default", usage: {} })
+    );
+
+    const futureReset = new Date(Date.now() + 3600_000).toISOString();
+    fs.writeFileSync(
+      path.join(fakeDesktopCfgDir, "plan-usage-history.json"),
+      JSON.stringify({
+        version: 2,
+        samples: [
+          { t: 1797000000000, org: "org-a", u: { fh: 10, sd: 20 } },
+          { t: 1797117741153, org: "org-a", u: { fh: 25, sd: 60 }, resetAt: futureReset },
+        ],
+      })
+    );
+
+    const parsed = readClaudePlanUsageHistoryFallback();
+    assert.ok(parsed);
+    assert.ok(Math.abs(parsed.remainingFraction - 0.4) < 1e-6);
+    assert.equal(parsed.resetAt, futureReset);
+
+    const snap = getClaudeDesktopQuotaSnapshot();
+    assert.equal(snap.readyCount, 1);
+    assert.equal(snap.totalCount, 1);
+    assert.ok(Math.abs(snap.frac - 0.4) < 1e-6);
+    assert.equal(snap.resetTime, futureReset);
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    if (prevCfgDir === undefined) delete process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+    else process.env.CLAUDE_DESKTOP_CONFIG_DIR = prevCfgDir;
+    if (prevAgenticCfg === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevAgenticCfg;
     if (prevAuthTok !== undefined) process.env.ANTHROPIC_AUTH_TOKEN = prevAuthTok;
     if (prevApiKey !== undefined) process.env.ANTHROPIC_API_KEY = prevApiKey;
     fs.rmSync(tmpRoot, { recursive: true, force: true });

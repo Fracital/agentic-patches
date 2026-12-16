@@ -166,13 +166,22 @@ function normalizeCookies(cookies) {
 function hasValidSession(sessionObj) {
   if (!sessionObj || typeof sessionObj !== "object") return false;
   if (Array.isArray(sessionObj.cookies)) {
-    const sk = sessionObj.cookies.find((c) => c && c.name === "sessionKey" && typeof c.value === "string" && c.value.length > 8);
+    const sk = sessionObj.cookies.find(
+      (c) =>
+        c &&
+        (c.name === "sessionKey" || c.name === "sessionKeyV3") &&
+        typeof c.value === "string" &&
+        c.value.length > 8
+    );
     if (sk) return true;
   }
   if (typeof sessionObj.sessionKey === "string" && sessionObj.sessionKey.length > 8) {
     return true;
   }
   if (sessionObj.oauth && typeof sessionObj.oauth === "object" && sessionObj.oauth.accessToken) {
+    return true;
+  }
+  if (sessionObj.claudeAiOauth && typeof sessionObj.claudeAiOauth === "object" && sessionObj.claudeAiOauth.accessToken) {
     return true;
   }
   return false;
@@ -494,6 +503,57 @@ class ClaudeAccountPoolManager {
     this.writeState(state);
     this.emitChange();
     return this.getStatus();
+  }
+
+  saveSession(name, payload = {}) {
+    const clean = validateProfileName(name || "default");
+    const existing = this.readProfileSession(clean) || {};
+    const incomingCookies = Array.isArray(payload.cookies) ? normalizeCookies(payload.cookies) : [];
+    let cookies = incomingCookies.length > 0 ? incomingCookies : normalizeCookies(existing.cookies || []);
+    if (cookies.length === 0 && typeof payload.sessionKey === "string" && payload.sessionKey.trim().length > 8) {
+      cookies.push({
+        url: "https://claude.ai",
+        name: "sessionKey",
+        value: payload.sessionKey.trim(),
+        domain: ".claude.ai",
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        sameSite: "lax",
+      });
+    }
+
+    const incomingOAuth = payload.oauth && typeof payload.oauth === "object" ? payload.oauth : null;
+    const existingOAuth = existing.oauth && typeof existing.oauth === "object" ? existing.oauth : null;
+    const mergedOAuth = incomingOAuth
+      ? { ...(existingOAuth || {}), ...incomingOAuth }
+      : existingOAuth;
+
+    const sessionObj = {
+      name: clean,
+      label: String(payload.label || existing.label || payload.email || existing.email || clean),
+      email: String(payload.email || existing.email || ""),
+      accountUuid: String(payload.accountUuid || existing.accountUuid || ""),
+      orgUuid: String(payload.orgUuid || existing.orgUuid || ""),
+      cookies,
+      oauth: mergedOAuth || null,
+      savedAt: new Date().toISOString(),
+    };
+    if (!hasValidSession(sessionObj)) {
+      throw new Error("Profile requires a valid sessionKey cookie or OAuth token");
+    }
+
+    const filePath = this.getProfileSessionPath(clean);
+    writeJsonAtomic(filePath, sessionObj, 0o600);
+
+    const state = this.readState();
+    state.excluded = state.excluded.filter((x) => x !== clean);
+    if (!state.active || payload.activate) {
+      state.active = clean;
+    }
+    this.writeState(state);
+    this.emitChange();
+    return sessionObj;
   }
 
   removeProfile(name, opts = {}) {
