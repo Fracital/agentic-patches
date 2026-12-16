@@ -336,8 +336,10 @@ test("live.js and live.css include Darcy Reed, Accounts tab, and setup modal cle
   assert.match(liveJs, /data-agy-single-line/);
   assert.match(liveCss, /\[data-agy-account-anchor="1"\]/);
   assert.match(liveCss, /html\.agy-bg-active #root/);
+  assert.match(liveCss, /html\.agy-bg-active \[role="dialog"\]/);
   assert.doesNotMatch(liveCss, /body > \*:not\(#agy-fx-bg-host\)/);
   assert.doesNotMatch(liveCss, /#agy-appearance-modal-backdrop/);
+  assert.doesNotMatch(liveJs, /\bSETTINGS_VIEW_ID\b/);
   assert.doesNotMatch(liveJs, /AIza\.\.\./);
   assert.match(liveJs, /signInAiStudioWeb/);
   assert.match(liveJs, /signInChatGptWeb/);

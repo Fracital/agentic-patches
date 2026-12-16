@@ -2824,7 +2824,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       Boolean(
         el.closest(`#${APPEARANCE_PANEL_ID}`) ||
           el.closest(`#${MODELS_BROWSER_PANEL_ID}`) ||
-          el.closest(`#${SETTINGS_VIEW_ID}`)
+          el.closest(`#${ACCOUNTS_VIEW_ID}`)
       );
 
     let headingEl = null;
@@ -2858,7 +2858,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           c instanceof HTMLElement &&
           c.id !== APPEARANCE_PANEL_ID &&
           c.id !== MODELS_BROWSER_PANEL_ID &&
-          c.id !== SETTINGS_VIEW_ID
+          c.id !== ACCOUNTS_VIEW_ID
       );
       if (siblings.length >= 2) {
         const nonHeadingSiblings = siblings.filter((s) => s !== cur);

@@ -825,46 +825,36 @@ html.agy-bg-active #root {
 
 html.agy-bg-active,
 html.agy-bg-active body,
-html.agy-bg-active #root,
-html.agy-bg-active #root > div,
-html.agy-bg-active #root > div > div {
+html.agy-bg-active #root {
   background: transparent !important;
   background-color: transparent !important;
 }
 
+/* Only tint the root workspace background token; keep cards, chat bars, title bars, and dialogs solid and native */
 html.agy-bg-active {
-  --background: color-mix(in srgb, var(--agy-theme-bg, #181926) 28%, transparent) !important;
-  --bg-primary: color-mix(in srgb, var(--agy-theme-bg, #181926) 28%, transparent) !important;
-  --bg-secondary: color-mix(in srgb, var(--agy-theme-surface, #1e2030) 78%, transparent) !important;
-  --bg-tertiary: color-mix(in srgb, var(--agy-theme-raised, #24273a) 82%, transparent) !important;
-  --card: color-mix(in srgb, var(--agy-theme-surface, #1e2030) 80%, transparent) !important;
-  --sidebar: color-mix(in srgb, var(--agy-theme-surface, #181926) 72%, transparent) !important;
+  --background: color-mix(in srgb, var(--agy-theme-bg, #181926) 76%, transparent);
+  --bg-primary: color-mix(in srgb, var(--agy-theme-bg, #181926) 76%, transparent);
 }
 
 html.agy-bg-active.agy-bg-glass {
-  --background: transparent !important;
-  --bg-primary: color-mix(in srgb, var(--agy-theme-bg, #181926) 22%, transparent) !important;
-  --bg-secondary: color-mix(in srgb, var(--agy-theme-surface, #1e2030) 68%, transparent) !important;
-  --bg-tertiary: color-mix(in srgb, var(--agy-theme-raised, #24273a) 74%, transparent) !important;
-  --card: color-mix(in srgb, var(--agy-theme-surface, #1e2030) 72%, transparent) !important;
-  --sidebar: color-mix(in srgb, var(--agy-theme-surface, #181926) 60%, transparent) !important;
+  --background: color-mix(in srgb, var(--agy-theme-bg, #181926) 52%, transparent);
+  --bg-primary: color-mix(in srgb, var(--agy-theme-bg, #181926) 52%, transparent);
 }
 
-html.agy-bg-active #root main,
-html.agy-bg-active #root [class*="bg-background"] {
-  background-color: color-mix(in srgb, var(--agy-theme-bg, #181926) 28%, transparent) !important;
-}
-
-html.agy-bg-active.agy-bg-glass #root main,
-html.agy-bg-active.agy-bg-glass #root [class*="bg-background"] {
-  background-color: transparent !important;
-}
-
-html.agy-bg-active #root aside,
-html.agy-bg-active #root nav,
-html.agy-bg-active #root [class*="bg-sidebar"] {
-  background-color: color-mix(in srgb, var(--agy-theme-surface, #181926) 70%, transparent) !important;
-  backdrop-filter: blur(var(--agy-panel-blur, 10px));
+/* Keep Settings dialogs, popovers, and menus 100% solid opaque and readable when a shader is active */
+html.agy-bg-active [role="dialog"],
+html.agy-bg-active [role="alertdialog"],
+html.agy-bg-active [role="menu"],
+html.agy-bg-active [role="listbox"] {
+  --background: var(--agy-theme-bg, #1c1d24) !important;
+  --bg-primary: var(--agy-theme-bg, #1c1d24) !important;
+  --bg-secondary: var(--agy-theme-surface, #242630) !important;
+  --bg-tertiary: var(--agy-theme-raised, #2c2e3a) !important;
+  --card: var(--agy-theme-surface, #242630) !important;
+  --popover: var(--agy-theme-surface, #242630) !important;
+  --sidebar: var(--agy-theme-bg, #1c1d24) !important;
+  background-color: var(--agy-theme-bg, #1c1d24) !important;
+  backdrop-filter: none !important;
 }
 
 #agy-appearance-panel {
