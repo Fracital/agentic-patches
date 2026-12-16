@@ -12,6 +12,8 @@ export const REMOTE_BOOTSTRAP_MARKER = "/* AGY_REMOTE_BOOTSTRAP_HOOK */";
 export const REMOTE_PROTOCOL_MARKER = "/* AGY_REMOTE_PROTOCOL_HOOK */";
 export const HOST_STORES_MARKER = "/* AGY_HOST_STORES_HOOK */";
 export const REMOTE_MANAGER_MARKER = "/* AGY_REMOTE_MANAGER_HOOK */";
+export const TRAY_DEFAULT_MARKER = "/* agy-tray-default */";
+export const TRAY_LINUX_MARKER = "/* agy-tray-linux */";
 export const LS_INIT_MARKER = "/* agy-ls-proxy-init */";
 export const LS_INIT_CALL = "await require('./customPatches').attachMainPatches();";
 export const LS_HOOK_MARKER = "/* agy-ls-proxy */";
@@ -468,6 +470,38 @@ export function patchRemoteManagerJs(src) {
   return out;
 }
 
+/** Patch dist/services/settingsService.js so RUN_IN_BACKGROUND defaults to true on all platforms. */
+export function patchSettingsServiceJs(src) {
+  if (src.includes(TRAY_DEFAULT_MARKER)) return src;
+  const pat = /\[SettingKey\.RUN_IN_BACKGROUND,\s*process\.platform\s*===\s*['"]darwin['"]\]/;
+  if (!pat.test(src)) return src;
+  return src.replace(pat, `${TRAY_DEFAULT_MARKER} [SettingKey.RUN_IN_BACKGROUND, true]`);
+}
+
+/** Patch dist/tray.js so Linux trays receive a crisp 32x32 8-bit icon with filesystem fallback. */
+export function patchTrayJs(src) {
+  if (src.includes(TRAY_LINUX_MARKER)) return src;
+  const pat = /([ \t]*)const icon = electron_1\.nativeImage\.createFromPath\(iconPath\);/;
+  const m = pat.exec(src);
+  if (!m) return src;
+  const ind = m[1];
+  const rep = [
+    `${ind}${TRAY_LINUX_MARKER}`,
+    `${ind}let _agyTrayIcon = electron_1.nativeImage.createFromPath(iconPath);`,
+    `${ind}if (process.platform === 'linux') {`,
+    `${ind}    if (_agyTrayIcon.isEmpty()) {`,
+    `${ind}        const _agyFsIcon = path.join(require('os').homedir(), '.local', 'share', 'antigravity-patch', 'icon-2.0.png');`,
+    `${ind}        _agyTrayIcon = electron_1.nativeImage.createFromPath(_agyFsIcon);`,
+    `${ind}    }`,
+    `${ind}    if (!_agyTrayIcon.isEmpty()) {`,
+    `${ind}        _agyTrayIcon = _agyTrayIcon.resize({ width: 32, height: 32 });`,
+    `${ind}    }`,
+    `${ind}}`,
+    `${ind}const icon = _agyTrayIcon;`,
+  ].join("\n");
+  return src.slice(0, m.index) + rep + src.slice(m.index + m[0].length);
+}
+
 /** Rebuild an ASAR tree with customPatches.js and optional icon.png. */
 export function rebuildAsar(parsed, customPatchesBuffer, iconBuffer = null) {
   const header = structuredClone(parsed.header);
@@ -525,6 +559,14 @@ export function rebuildAsar(parsed, customPatchesBuffer, iconBuffer = null) {
         const off = dataOffset + Number(entry.offset);
         const orig = raw.subarray(off, off + Number(entry.size)).toString("utf8");
         payload = Buffer.from(patchRemoteManagerJs(orig), "utf8");
+      } else if (rel === "dist/services/settingsService.js") {
+        const off = dataOffset + Number(entry.offset);
+        const orig = raw.subarray(off, off + Number(entry.size)).toString("utf8");
+        payload = Buffer.from(patchSettingsServiceJs(orig), "utf8");
+      } else if (rel === "dist/tray.js") {
+        const off = dataOffset + Number(entry.offset);
+        const orig = raw.subarray(off, off + Number(entry.size)).toString("utf8");
+        payload = Buffer.from(patchTrayJs(orig), "utf8");
       } else if (rel === "dist/customPatches.js") {
         payload = customPatchesBuffer;
       } else if (rel === "icon.png" && iconBuffer) {
