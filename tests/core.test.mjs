@@ -1221,3 +1221,56 @@ test("patchRemoteProtocolJs and patchRemoteBootstrapJs handle missing lspPort in
   assert.equal(isSyncedStorageKey("jetski.browser.history.persist:hub-browser-123"), true);
   assert.equal(isSyncedStorageKey("zoomLevel"), true);
 });
+
+test("mergeAvailableModelsQuota reports best pooled quota so agent does not panic over a depleted account", () => {
+  const { mergeAvailableModelsQuota, buildCombinedQuotaResponse } = require("../patches/antigravity/accountProxy.js");
+  const summary = {
+    accounts: [{ name: "a" }, { name: "b" }],
+    mergedGroups: [
+      {
+        displayName: "Gemini Models",
+        buckets: [
+          {
+            bucketId: "gemini-weekly",
+            window: "weekly",
+            bestRemainingFraction: 0.56,
+            combinedRemainingFraction: 0.28,
+            resetTime: "2026-12-19T21:53:34Z",
+          },
+        ],
+      },
+    ],
+    mergedModels: [
+      {
+        modelId: "gemini-4-neon-high",
+        bestRemainingFraction: 0.56,
+        combinedRemainingFraction: 0.28,
+        bestAccount: "b",
+        resetTime: "2026-12-19T04:11:52Z",
+        perAccount: {
+          a: { remainingFraction: 0.0008, resetTime: "2026-12-19T04:11:52Z" },
+          b: { remainingFraction: 0.56, resetTime: "2026-12-19T21:53:34Z" },
+        },
+      },
+    ],
+  };
+
+  const payload = {
+    models: {
+      "gemini-4-neon-high": {
+        quotaInfo: { remainingFraction: 0.0008, resetTime: "2026-12-19T04:11:52Z" },
+      },
+      "gemini-4-carbon-low": {
+        quotaInfo: { remainingFraction: 0.0008, resetTime: "2026-12-19T04:11:52Z" },
+      },
+    },
+  };
+
+  const merged = mergeAvailableModelsQuota(payload, summary);
+  assert.equal(merged.models["gemini-4-neon-high"].quotaInfo.remainingFraction, 0.56);
+  assert.equal(merged.models["gemini-4-neon-high"].quotaInfo.resetTime, "2026-12-19T21:53:34Z");
+  assert.equal(merged.models["gemini-4-carbon-low"].quotaInfo.remainingFraction, 0.56);
+
+  const qOut = buildCombinedQuotaResponse("quota", summary);
+  assert.equal(qOut.buckets[0].remainingFraction, 0.56);
+});

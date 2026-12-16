@@ -1351,8 +1351,10 @@ class AccountProxyManager {
         ? "summary"
         : reqPathname.endsWith(":retrieveUserQuota")
           ? "quota"
-          : null;
-      if (endpointKind) {
+          : reqPathname.endsWith(":fetchAvailableModels")
+            ? "availableModels"
+            : null;
+      if (endpointKind === "summary" || endpointKind === "quota") {
         try {
           const summary = await this.getUsageSummary(false);
           const mergedPayload = buildCombinedQuotaResponse(endpointKind, summary);
@@ -1365,6 +1367,44 @@ class AccountProxyManager {
             });
             res.end(payloadBuf);
             return;
+          }
+        } catch {}
+      }
+      if (endpointKind === "availableModels") {
+        try {
+          let accessToken = null;
+          for (const pName of candidates) {
+            try {
+              ({ accessToken } = await this.getFreshAccessToken(pName, false));
+              break;
+            } catch {}
+          }
+          if (accessToken) {
+            const [modelsResp, summary] = await Promise.all([
+              httpRequest(`${upstreamBase}${req.url || "/v1internal:fetchAvailableModels"}`, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "User-Agent": req.headers?.["user-agent"] || "antigravity/hub/2.41.1 (aidev_client; os_type=linux; arch=amd64)",
+                  Authorization: `Bearer ${accessToken}`,
+                },
+                body: reqBody && reqBody.length ? reqBody : Buffer.from("{}", "utf8"),
+                timeoutMs: 12_000,
+              }),
+              this.getUsageSummary(false).catch(() => null),
+            ]);
+            if (modelsResp.statusCode >= 200 && modelsResp.statusCode < 300) {
+              const parsed = JSON.parse(modelsResp.body.toString("utf8"));
+              const merged = summary ? mergeAvailableModelsQuota(parsed, summary) : parsed;
+              const payloadBuf = Buffer.from(JSON.stringify(merged), "utf8");
+              res.writeHead(200, {
+                "Content-Type": "application/json; charset=utf-8",
+                "Content-Length": String(payloadBuf.length),
+                "X-Agy-Combined-Quota": "1",
+              });
+              res.end(payloadBuf);
+              return;
+            }
           }
         } catch {}
       }
@@ -2101,12 +2141,83 @@ function buildCombinedQuotaResponse(endpointKind, summary, nowMs = Date.now()) {
       buckets: models.map((m) => ({
         modelId: m.modelId,
         tokenType: "REQUESTS",
-        remainingFraction: m.combinedRemainingFraction,
+        remainingFraction:
+          typeof m.bestRemainingFraction === "number"
+            ? m.bestRemainingFraction
+            : m.combinedRemainingFraction,
         resetTime: m.resetTime || undefined,
       })),
     };
   }
   return null;
+}
+
+/**
+ * Rewrite per-model `quotaInfo` inside `/v1internal:fetchAvailableModels` responses using the
+ * highest available quota across all pooled accounts so the agent never panics over a depleted
+ * single account while another pooled account has plenty of quota remaining.
+ */
+function mergeAvailableModelsQuota(payload, summary) {
+  if (!payload || typeof payload !== "object" || !payload.models || typeof payload.models !== "object") {
+    return payload;
+  }
+  const byModel = new Map();
+  for (const m of summary?.mergedModels || []) {
+    if (m && m.modelId) byModel.set(m.modelId, m);
+  }
+  let bestGemini = null;
+  let bestThirdParty = null;
+  for (const g of summary?.mergedGroups || []) {
+    const name = String(g.displayName || "").toLowerCase();
+    const weekly = (g.buckets || []).find((b) => b.window === "weekly") || (g.buckets || [])[0];
+    if (!weekly) continue;
+    const best =
+      typeof weekly.bestRemainingFraction === "number"
+        ? weekly.bestRemainingFraction
+        : weekly.combinedRemainingFraction;
+    const entry = { frac: best, resetTime: weekly.resetTime || null };
+    if (name.includes("gemini")) bestGemini = entry;
+    else if (name.includes("claude") || name.includes("gpt")) bestThirdParty = entry;
+  }
+
+  for (const [modelId, modelObj] of Object.entries(payload.models)) {
+    if (!modelObj || typeof modelObj !== "object" || !modelObj.quotaInfo) continue;
+    const lower = modelId.toLowerCase();
+    const mEntry = byModel.get(modelId);
+    let bestFrac = typeof modelObj.quotaInfo.remainingFraction === "number"
+      ? modelObj.quotaInfo.remainingFraction
+      : 1;
+    let bestReset = modelObj.quotaInfo.resetTime || null;
+
+    if (mEntry) {
+      const cand =
+        typeof mEntry.bestRemainingFraction === "number"
+          ? mEntry.bestRemainingFraction
+          : mEntry.combinedRemainingFraction;
+      if (typeof cand === "number" && cand > bestFrac) {
+        bestFrac = cand;
+        const bestAcctInfo = mEntry.bestAccount ? mEntry.perAccount?.[mEntry.bestAccount] : null;
+        bestReset = bestAcctInfo?.resetTime || mEntry.resetTime || bestReset;
+      }
+    }
+
+    const grp = lower.includes("gemini")
+      ? bestGemini
+      : lower.includes("claude") || lower.includes("gpt")
+        ? bestThirdParty
+        : null;
+    if (grp && typeof grp.frac === "number" && grp.frac > bestFrac) {
+      bestFrac = grp.frac;
+      if (grp.resetTime) bestReset = grp.resetTime;
+    }
+
+    modelObj.quotaInfo = {
+      ...modelObj.quotaInfo,
+      remainingFraction: Math.max(0, Math.min(1, bestFrac)),
+      ...(bestReset ? { resetTime: bestReset } : {}),
+    };
+  }
+  return payload;
 }
 
 const POST_ONBOARDING_STEPS = [
@@ -2345,6 +2456,7 @@ module.exports = {
   buildCombinedQuotaResponse,
   buildMergedBucketDescription,
   formatDurationUntil,
+  mergeAvailableModelsQuota,
   pickEarliestResetTime,
   buildOnboardingStoragePatch,
   extractRemoteCredentialBundle,
