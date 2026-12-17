@@ -245,7 +245,12 @@ function normalizeProfileName(raw) {
 
 function inspectTokenMeta(dirPath) {
   if (!dirPath) return null;
-  const jetskiPath = path.join(dirPath, "jetski-standalone-oauth-token");
+  const jetskiCandidates = [
+    path.join(dirPath, "jetski-standalone-oauth-token"),
+    path.join(dirPath, "jetski-standalone-oauth-token-unified"),
+    path.join(dirPath, "antigravity-cli", "antigravity-oauth-token-unified"),
+  ];
+  const jetskiPath = jetskiCandidates.find((p) => fs.existsSync(p)) || jetskiCandidates[0];
   const oauthPath = path.join(dirPath, "oauth_creds.json");
   let email = null;
   let authMethod = null;
@@ -758,7 +763,9 @@ function discoverProfiles(opts = {}) {
 
     if (diskActive === name && geminiIsRealDir) {
       const liveMeta = inspectTokenMeta(geminiDir);
-      if (liveMeta) {
+      const profileEmail = (pMeta?.email || sMeta?.email || "").toLowerCase();
+      const liveEmail = (liveMeta?.email || "").toLowerCase();
+      if (liveMeta && (!profileEmail || !liveEmail || profileEmail === liveEmail)) {
         best = liveMeta;
         tokenSourceDir = geminiDir;
       }
@@ -2154,11 +2161,17 @@ class AccountProxyManager {
       candidates.push(profileEntry.snapshotDir);
     }
     for (const dir of candidates) {
-      const jetskiPath = path.join(dir, "jetski-standalone-oauth-token");
-      if (fs.existsSync(jetskiPath)) {
-        const obj = readJsonSafe(jetskiPath);
-        if (obj && obj.token && typeof obj.token.access_token === "string") {
-          return { format: "jetski", filePath: jetskiPath, obj };
+      for (const rel of [
+        "jetski-standalone-oauth-token",
+        "jetski-standalone-oauth-token-unified",
+        path.join("antigravity-cli", "antigravity-oauth-token-unified"),
+      ]) {
+        const jetskiPath = path.join(dir, rel);
+        if (fs.existsSync(jetskiPath)) {
+          const obj = readJsonSafe(jetskiPath);
+          if (obj && obj.token && typeof obj.token.access_token === "string") {
+            return { format: "jetski", filePath: jetskiPath, obj };
+          }
         }
       }
       const oauthPath = path.join(dir, "oauth_creds.json");

@@ -462,7 +462,7 @@
       return latestUsage;
     }
     try {
-      latestUsage = await bridge.getUsage({ force });
+      latestUsage = await bridge.getUsage({ forceRefresh: force, force });
       usageFetchedAt = Date.now();
       return latestUsage;
     } catch {
@@ -1207,10 +1207,48 @@
   function getPooledStats() {
     const profiles = latestStatus?.profiles || [];
     const pooled = profiles.filter((p) => p.hasCredentials && p.inPool !== false);
-    const buckets = latestUsage?.mergedGroups?.[0]?.buckets;
+    const agyPooledNames = new Set(
+      pooled.filter((p) => getProfileProviderId(p) === "antigravity").map((p) => p.name)
+    );
     let pooledFrac = null;
-    if (Array.isArray(buckets) && buckets.length > 0 && typeof buckets[0].combinedRemainingFraction === "number") {
-      pooledFrac = Math.max(0, Math.min(1, buckets[0].combinedRemainingFraction));
+    const accounts = Array.isArray(latestUsage?.accounts) ? latestUsage.accounts : [];
+    const acctFracs = [];
+    for (const acct of accounts) {
+      if (!acct || (agyPooledNames.size > 0 && !agyPooledNames.has(acct.name))) continue;
+      if (!Array.isArray(acct.groups) || acct.groups.length === 0) continue;
+      const groupFracs = [];
+      for (const g of acct.groups) {
+        const buckets = Array.isArray(g.buckets) ? g.buckets : [];
+        const valid = buckets.filter((b) => typeof b.remainingFraction === "number" && !b.disabled);
+        if (!valid.length) continue;
+        const weekly = valid.find((b) => b.window === "weekly");
+        if (weekly) {
+          groupFracs.push(Math.max(0, Math.min(1, weekly.remainingFraction)));
+        } else {
+          const avg = valid.reduce((sum, b) => sum + Math.max(0, Math.min(1, b.remainingFraction)), 0) / valid.length;
+          groupFracs.push(avg);
+        }
+      }
+      if (groupFracs.length > 0) {
+        acctFracs.push(groupFracs.reduce((a, b) => a + b, 0) / groupFracs.length);
+      }
+    }
+    if (acctFracs.length > 0) {
+      pooledFrac = acctFracs.reduce((a, b) => a + b, 0) / acctFracs.length;
+    } else {
+      const groups = Array.isArray(latestUsage?.mergedGroups) ? latestUsage.mergedGroups : [];
+      const fallbackFracs = [];
+      for (const g of groups) {
+        const name = String(g?.displayName || "").toLowerCase();
+        if (name.includes("claude") || name.includes("chatgpt") || name.includes("ai studio")) continue;
+        const b = g?.buckets?.[0];
+        if (b && typeof b.combinedRemainingFraction === "number") {
+          fallbackFracs.push(Math.max(0, Math.min(1, b.combinedRemainingFraction)));
+        }
+      }
+      if (fallbackFracs.length > 0) {
+        pooledFrac = fallbackFracs.reduce((a, b) => a + b, 0) / fallbackFracs.length;
+      }
     }
     return {
       poolCount: pooled.length,
@@ -3133,7 +3171,8 @@
               syncClaude: true,
             });
             latestStatus = res.status;
-            await refreshConfigAndIdentity();
+            usageFetchedAt = 0;
+            await Promise.all([refreshConfigAndIdentity(), refreshUsage(true)]);
             statusLine.textContent = `Synced ${res.syncedProfiles.length} account(s) cleanly. Reloading IDE...`;
             scheduleDomScan();
             if (isSetupModal) {
@@ -6912,6 +6951,26 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (accountsTabActive) renderAccountsViewContent();
       lastFullWalkAt = 0;
       scheduleDomScan();
+      void Promise.all([refreshConfigAndIdentity(), refreshUsage(true)]).then(() => {
+        if (latestConfig?.theme && typeof latestConfig.theme === "object") {
+          try {
+            window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(latestConfig.theme));
+          } catch {}
+          applyCustomTheme(loadCustomTheme(), { syncNative: false, syncBg: true });
+        }
+        if (latestConfig?.background && typeof latestConfig.background === "object") {
+          try {
+            window.localStorage?.setItem("agy.customBackground.v1", JSON.stringify(latestConfig.background));
+          } catch {}
+          if (window.__agyBackgrounds && typeof window.__agyBackgrounds.setConfig === "function") {
+            window.__agyBackgrounds.setConfig(latestConfig.background);
+          }
+        }
+        if (menuOpen) renderMenu();
+        if (accountsTabActive) renderAccountsViewContent();
+        lastFullWalkAt = 0;
+        scheduleDomScan();
+      });
     });
   }
 

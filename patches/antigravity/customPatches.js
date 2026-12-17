@@ -1175,7 +1175,7 @@ function registerIpcHandlers(mgr) {
         }
       },
       "agy-account:usage": async (event, opts) => {
-        const force = Boolean(opts?.forceRefresh);
+        const force = Boolean(opts?.forceRefresh ?? opts?.force);
         const { client } = getRemoteContextForSender(event?.sender);
         if (!client) return requireLocalMgr().getUsageSummary(force);
         const [remoteRes, localRes] = await Promise.allSettled([
