@@ -1028,16 +1028,29 @@ html.agy-custom-theme-active.agy-bg-active.agy-bg-glass .surface-composer-card {
 
 html.agy-custom-theme-active .surface-composer-card textarea,
 html.agy-custom-theme-active .surface-composer-card input,
+html.agy-custom-theme-active .surface-composer-card form,
+html.agy-custom-theme-active .surface-composer-card section,
+html.agy-custom-theme-active .surface-composer-card p,
 html.agy-custom-theme-active .surface-composer-card [contenteditable],
+html.agy-custom-theme-active .surface-composer-card [data-lexical-editor],
+html.agy-custom-theme-active .surface-composer-card [role="textbox"],
 html.agy-custom-theme-active .surface-composer-card .ProseMirror,
+html.agy-custom-theme-active .surface-composer-card [data-agy-role="composer"],
 html.agy-custom-theme-active .surface-composer-card div:not([data-testid="holiday-snow-overlay"]):not([role="button"]):not([role="menu"]):not([role="listbox"]):not([role="tooltip"]),
 html.agy-custom-theme-active [data-agy-role="composer"] textarea,
 html.agy-custom-theme-active [data-agy-role="composer"] input,
+html.agy-custom-theme-active [data-agy-role="composer"] form,
+html.agy-custom-theme-active [data-agy-role="composer"] section,
+html.agy-custom-theme-active [data-agy-role="composer"] p,
 html.agy-custom-theme-active [data-agy-role="composer"] [contenteditable],
+html.agy-custom-theme-active [data-agy-role="composer"] [data-lexical-editor],
+html.agy-custom-theme-active [data-agy-role="composer"] [role="textbox"],
 html.agy-custom-theme-active [data-agy-role="composer"] .ProseMirror,
 html.agy-custom-theme-active [data-agy-role="composer"] div:not([data-testid="holiday-snow-overlay"]):not([role="button"]):not([role="menu"]):not([role="listbox"]):not([role="tooltip"]) {
   background: transparent !important;
   background-color: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border: none !important;
   outline: none !important;
   box-shadow: none !important;

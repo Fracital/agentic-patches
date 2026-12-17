@@ -1349,7 +1349,7 @@ body[data-agy-theme] .surface-composer {
 html.agy-bg-active.agy-bg-glass .surface-composer-card,
 html.agy-bg-active.agy-bg-glass .surface-composer > .surface-composer-card,
 html.agy-bg-active.agy-bg-glass .surface-composer:focus-within > .surface-composer-card,
-html.agy-bg-active.agy-bg-glass [data-agy-role="composer"],
+html.agy-bg-active.agy-bg-glass [data-agy-role="composer"]:not(.surface-composer-card *),
 html.agy-bg-active.agy-bg-glass .chatbar {
   background: color-mix(in srgb, var(--agy-theme-bg, #0a0a0c) 72%, transparent) !important;
   background-color: color-mix(in srgb, var(--agy-theme-bg, #0a0a0c) 72%, transparent) !important;
@@ -1362,17 +1362,30 @@ html.agy-bg-active.agy-bg-glass .chatbar {
 
 .surface-composer-card textarea,
 .surface-composer-card input,
+.surface-composer-card form,
+.surface-composer-card section,
+.surface-composer-card p,
 .surface-composer-card [contenteditable],
+.surface-composer-card [data-lexical-editor],
+.surface-composer-card [role="textbox"],
 .surface-composer-card .ProseMirror,
+.surface-composer-card [data-agy-role="composer"],
 .surface-composer-card div:not([data-testid="holiday-snow-overlay"]):not([role="button"]):not([role="menu"]):not([role="listbox"]):not([role="tooltip"]),
 [data-agy-role="composer"] textarea,
 [data-agy-role="composer"] input,
+[data-agy-role="composer"] form,
+[data-agy-role="composer"] section,
+[data-agy-role="composer"] p,
 [data-agy-role="composer"] [contenteditable],
+[data-agy-role="composer"] [data-lexical-editor],
+[data-agy-role="composer"] [role="textbox"],
 [data-agy-role="composer"] .ProseMirror,
 [data-agy-role="composer"] div:not([data-testid="holiday-snow-overlay"]):not([role="button"]):not([role="menu"]):not([role="listbox"]):not([role="tooltip"]),
 .chatbar .chatbar-input {
   background: transparent !important;
   background-color: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border: none !important;
   outline: none !important;
   box-shadow: none !important;

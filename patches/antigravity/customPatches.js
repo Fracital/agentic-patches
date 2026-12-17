@@ -663,7 +663,7 @@ function registerIpcHandlers(mgr) {
       if (!localSt) return remoteSt;
       const byKey = new Map();
       const keyOf = (p) => {
-        const type = String(p?.type || "consumer").toLowerCase();
+        const type = String(p?.authMethod || p?.type || "consumer").toLowerCase();
         const email = String(p?.email || "").trim().toLowerCase();
         const name = String(p?.name || "").trim().toLowerCase();
         return `${type}:${email || name}`;
@@ -677,17 +677,24 @@ function registerIpcHandlers(mgr) {
           if (!prev) {
             byKey.set(k, { ...p });
           } else {
-            const pickNew = Boolean(p.hasToken && !prev.hasToken) || Boolean(p.active && !prev.active);
+            const pHasCreds = Boolean(p.hasCredentials || p.hasToken);
+            const prevHasCreds = Boolean(prev.hasCredentials || prev.hasToken);
+            const pickNew = Boolean(pHasCreds && !prevHasCreds) || Boolean(p.active && !prev.active);
             byKey.set(k, pickNew ? { ...prev, ...p } : { ...p, ...prev });
           }
         }
       };
       addList(remoteSt.profiles);
       addList(localSt.profiles);
+      const mergedProfiles = Array.from(byKey.values());
+      const mergedPoolCount = mergedProfiles.filter(
+        (p) => p && (p.hasCredentials || p.hasToken) && p.inPool !== false
+      ).length;
       return {
         ...localSt,
         ...remoteSt,
-        profiles: Array.from(byKey.values()),
+        profiles: mergedProfiles,
+        poolCount: mergedPoolCount,
         chatgptUsage: remoteSt.chatgptUsage || localSt.chatgptUsage || null,
         chatgptModels:
           Array.isArray(remoteSt.chatgptModels) && remoteSt.chatgptModels.length
@@ -700,11 +707,22 @@ function registerIpcHandlers(mgr) {
     const channels = {
       "agy-account:status": async (event) => {
         const localSt = mgr ? mgr.getStatus() : null;
-        const { client } = getRemoteContextForSender(event?.sender);
+        const { hostId, client } = getRemoteContextForSender(event?.sender);
         if (!client) return requireLocalMgr().getStatus();
         try {
           const remoteSt = await client.callAccount("GET", "/account/status", undefined);
-          return mergeAccountStatuses(remoteSt, localSt);
+          const merged = mergeAccountStatuses(remoteSt, localSt);
+          const profiles = Array.isArray(merged?.profiles) ? merged.profiles : [];
+          const hasClaude = profiles.some(
+            (p) => String(p?.authMethod || p?.type || "").toLowerCase() === "claude"
+          );
+          const hasChatGpt = profiles.some(
+            (p) => String(p?.authMethod || p?.type || "").toLowerCase() === "chatgpt"
+          );
+          if ((!hasClaude || !hasChatGpt) && hostId && client.destination) {
+            triggerHeadlessSshBundleFallback(hostId, client.destination);
+          }
+          return merged;
         } catch (err) {
           if (localSt) return localSt;
           throw err;
@@ -1600,7 +1618,19 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
   };
 }
 
-async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = true, localManager = null } = {}) {
+function remoteBundleMissingProviders(bundle) {
+  if (!bundle || typeof bundle !== "object") return true;
+  const hasClaude =
+    (bundle.claudeProfiles && Object.keys(bundle.claudeProfiles).length > 0) ||
+    (bundle.claudePool?.profiles && Object.keys(bundle.claudePool.profiles).length > 0);
+  const profiles = bundle.profiles && typeof bundle.profiles === "object" ? bundle.profiles : {};
+  const hasChatGpt = Object.values(profiles).some(
+    (bag) => bag && typeof bag === "object" && typeof bag["chatgpt_session.json"] === "string" && bag["chatgpt_session.json"].length > 0
+  );
+  return !hasClaude || !hasChatGpt;
+}
+
+async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = true, localManager = null, destination = null } = {}) {
   if (!hostId || !client) return null;
   const existing = remoteBundleSyncInFlightByHostId.get(hostId);
   if (existing) return existing;
@@ -1618,6 +1648,13 @@ async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = t
           extracted = localMgr.applyRemoteCredentialBundle(remoteBundle, { syncClaude: true });
         }
       }
+      // If the remote hub is an older running process that did not include claudeProfiles or
+      // chatgpt_session.json in its bundle, also run the SSH disk sync directly so Claude and
+      // ChatGPT accounts on devbox appear immediately without needing to restart devbox.
+      const dest = destination || client.destination || null;
+      if (dest && remoteBundleMissingProviders(remoteBundle)) {
+        triggerHeadlessSshBundleFallback(hostId, dest);
+      }
       if (pushLocal && typeof localMgr.exportCredentialBundle === "function") {
         try {
           const localBundle = localMgr.exportCredentialBundle();
@@ -1629,6 +1666,10 @@ async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = t
       }
       return extracted;
     } catch {
+      const dest = destination || client.destination || null;
+      if (dest) {
+        triggerHeadlessSshBundleFallback(hostId, dest);
+      }
       return null;
     } finally {
       if (remoteBundleSyncInFlightByHostId.get(hostId) === task) {
@@ -1649,7 +1690,17 @@ function triggerHeadlessSshBundleFallback(hostId, destination) {
   remoteFallbackSyncAtByHostId.set(hostId, now);
   const localMgr = getProxyManager();
   if (localMgr && typeof localMgr.syncRemoteProfiles === "function") {
-    void localMgr.syncRemoteProfiles({ host: String(destination).trim(), syncClaude: true }).catch(() => {});
+    void localMgr
+      .syncRemoteProfiles({ host: String(destination).trim(), syncClaude: true })
+      .then(() => {
+        try {
+          const updated = localMgr.getStatus();
+          if (updated) {
+            sendToLiveRemoteWindows(hostId, "agy-account:state-changed", updated);
+          }
+        } catch {}
+      })
+      .catch(() => {});
   }
 }
 

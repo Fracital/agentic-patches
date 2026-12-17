@@ -1239,7 +1239,7 @@
     const seenExcluded = new Set();
 
     for (const p of profiles) {
-      if (!p || !p.hasCredentials || p.inPool === false) continue;
+      if (!p || (!p.hasCredentials && !p.hasToken) || p.inPool === false) continue;
       const providerId = getProfileProviderId(p);
       const emailKey = String(p.email || "").trim().toLowerCase();
       const dedupKey = emailKey ? `${providerId}::${emailKey}` : `${providerId}::name:${String(p.name || "").toLowerCase()}`;
@@ -1250,7 +1250,7 @@
     }
 
     for (const p of profiles) {
-      if (!p || !p.hasCredentials || p.inPool !== false) continue;
+      if (!p || (!p.hasCredentials && !p.hasToken) || p.inPool !== false) continue;
       const providerId = getProfileProviderId(p);
       const emailKey = String(p.email || "").trim().toLowerCase();
       if (emailKey && seenActiveEmails.has(`${providerId}::${emailKey}`)) continue;
@@ -1467,7 +1467,7 @@
     const seenActiveEmails = new Set();
     const pooled = [];
     for (const p of profiles) {
-      if (!p || !p.hasCredentials || p.inPool === false) continue;
+      if (!p || (!p.hasCredentials && !p.hasToken) || p.inPool === false) continue;
       const method = String(p.authMethod || "antigravity").toLowerCase();
       const emailKey = String(p.email || "").trim().toLowerCase();
       const dedupKey = emailKey ? `${method}::${emailKey}` : `${method}::name:${String(p.name || "").toLowerCase()}`;
@@ -1479,7 +1479,7 @@
     const seenExcluded = new Set();
     const excluded = [];
     for (const p of profiles) {
-      if (!p || !p.hasCredentials || p.inPool !== false) continue;
+      if (!p || (!p.hasCredentials && !p.hasToken) || p.inPool !== false) continue;
       const method = String(p.authMethod || "antigravity").toLowerCase();
       const emailKey = String(p.email || "").trim().toLowerCase();
       if (emailKey && seenActiveEmails.has(emailKey)) continue;
@@ -3395,7 +3395,8 @@ html.agy-custom-theme-active .agy-btn-primary {
           continue;
         }
         const box =
-          input.closest(".surface-composer-card, [data-testid*='composer' i], form") ||
+          input.closest(".surface-composer-card") ||
+          input.closest("[data-testid*='composer' i], form") ||
           input.parentElement?.parentElement;
         if (box instanceof HTMLElement && !box.dataset.agyRole) {
           pendingBoxes.push({ input, box });
