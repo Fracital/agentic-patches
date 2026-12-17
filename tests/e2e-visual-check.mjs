@@ -485,8 +485,13 @@ const HARNESS_HTML = `<!DOCTYPE html>
         </main>
       </div>
       <footer class="chatbar surface-composer-card" data-agy-role="composer">
+        <div class="chatbar-editor-wrap" style="border: 1px solid #d946ef; background: #f4a9c8; flex: 1;">
+          <textarea id="mock-composer-textarea" style="border: 1px solid #d946ef; background: #f4a9c8;" placeholder="Ask anything, @ to mention..."></textarea>
+        </div>
         <input class="chatbar-input" type="text" placeholder="Ask Antigravity anything..." />
-        <button class="chatbar-send" type="submit" aria-label="Send">Send</button>
+        <button class="chatbar-send" type="submit" aria-label="Send">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/><path d="M12 5l7 7-7 7"/></svg>
+        </button>
       </footer>
     </div>
 
@@ -494,6 +499,11 @@ const HARNESS_HTML = `<!DOCTYPE html>
       <button type="button" role="menuitem">Overview</button>
       <button type="button" role="menuitem">Sessions</button>
       <button type="button" role="menuitem">Settings</button>
+    </div>
+
+    <div role="listbox" id="mock-model-picker" style="position:fixed; left:260px; bottom:72px; z-index:20; display:flex; flex-direction:column; padding:6px;">
+      <button type="button" role="option">Gemini 2.5 Pro</button>
+      <button type="button" role="option">Claude Sonnet 4</button>
     </div>
 
     <div class="settings-overlay">
@@ -549,6 +559,55 @@ const HARNESS_HTML = `<!DOCTYPE html>
         window.__e2eBrowserOpenedUrls.push(url);
         return { ok: true, url };
       },
+      getStatus: async () => ({
+        active: "ghostchappie@gmail.com",
+        profiles: [
+          {
+            name: "ghostchappie",
+            email: "ghostchappie@gmail.com",
+            authMethod: "antigravity",
+            hasCredentials: true,
+            excluded: false,
+            inCooldown: true,
+            cooldownRemainingSec: 3133,
+          },
+          {
+            name: "default (devbox)",
+            email: "",
+            authMethod: "claude-desktop",
+            hasCredentials: true,
+            excluded: false,
+            inCooldown: false,
+          },
+          {
+            name: "chatgpt-main",
+            email: "vida@chatgpt.test",
+            authMethod: "chatgpt-web",
+            hasCredentials: true,
+            excluded: false,
+            inCooldown: false,
+          },
+        ],
+      }),
+      getUsage: async () => ({
+        accounts: [],
+        chatgptUsage: {
+          plan: "Plus",
+          buckets: [
+            {
+              label: "GPT-5.2 (3h window)",
+              remaining: 64,
+              limit: 80,
+              remainingFraction: 0.8,
+              resetTime: new Date(Date.now() + 90 * 60_000).toISOString(),
+            },
+          ],
+        },
+        chatgptModels: [
+          { id: "gpt-5.2", label: "GPT-5.2" },
+          { id: "gpt-4o", label: "GPT-4o" },
+        ],
+      }),
     };
   </script>
   <script src="/themePresets.js"></script>
@@ -1322,6 +1381,209 @@ async function main() {
       vibrantPinkClean,
       pass: darkRoseNoBlue && composerFrosted && sshClean && searchClean && vibrantPinkClean,
     };
+
+    // ---- CHECK 13: Pixel-defect regressions (search icon row, theme card bounds, composer textarea border/bg, account menu width & clean rows, profile bar & SSH focus) ----
+    const check13 = await cdp.eval(`(async () => {
+      const searchIcon = document.querySelector(".settings-search-icon");
+      const searchInput = document.getElementById("settings-search-input");
+      const sr = searchIcon.getBoundingClientRect();
+      const ir = searchInput.getBoundingClientRect();
+      const searchRowOk =
+        sr.right <= ir.left + 0.5 &&
+        Math.abs((sr.top + sr.height / 2) - (ir.top + ir.height / 2)) <= 2;
+
+      const themeCards = Array.from(document.querySelectorAll(".agy-theme-card"));
+      const themeCardMetrics = themeCards.slice(0, 6).map((card) => {
+        const cr = card.getBoundingClientRect();
+        const label = card.querySelector(".agy-theme-name");
+        const lr = label ? label.getBoundingClientRect() : null;
+        return {
+          title: card.title,
+          cardHeight: Math.round(cr.height),
+          labelInside:
+            lr !== null &&
+            lr.top >= cr.top - 0.5 &&
+            lr.bottom <= cr.bottom + 0.5 &&
+            lr.left >= cr.left - 0.5 &&
+            lr.right <= cr.right + 0.5,
+        };
+      });
+      const allThemeCardsFit =
+        themeCardMetrics.length >= 4 &&
+        themeCardMetrics.every((m) => m.cardHeight >= 68 && m.labelInside);
+
+      const ta = document.getElementById("mock-composer-textarea");
+      const taWrap = document.querySelector(".chatbar-editor-wrap");
+      const taCs = getComputedStyle(ta);
+      const wrapCs = getComputedStyle(taWrap);
+      const composerTextareaClean =
+        taCs.borderTopWidth === "0px" &&
+        taCs.backgroundColor === "rgba(0, 0, 0, 0)" &&
+        wrapCs.borderTopWidth === "0px" &&
+        wrapCs.backgroundColor === "rgba(0, 0, 0, 0)";
+
+      const sshBtn = document.getElementById("mock-sidebar-ssh");
+      sshBtn.focus();
+      const sshFocusCs = getComputedStyle(sshBtn);
+      const sshFocusClean =
+        sshFocusCs.borderTopWidth === "0px" &&
+        sshFocusCs.outlineStyle === "none";
+
+      const profileBar = document.getElementById("agy-sidebar-profile-bar");
+      const pbCs = getComputedStyle(profileBar);
+      const profileBarBordersClean =
+        pbCs.borderTopWidth === "1px" &&
+        pbCs.borderLeftWidth === "0px" &&
+        pbCs.borderRightWidth === "0px" &&
+        pbCs.borderBottomWidth === "0px";
+
+      // Open account pool popup via profile bar click and verify width >= 340px + zero pill borders
+      profileBar.click();
+      await new Promise((r) => setTimeout(r, 150));
+      const menu = document.getElementById("agy-account-menu");
+      const menuRect = menu ? menu.getBoundingClientRect() : null;
+      const typeTags = menu ? Array.from(menu.querySelectorAll(".agy-m3-type-tag")) : [];
+      const cooldownPills = menu ? Array.from(menu.querySelectorAll(".agy-m3-badge-cooldown")) : [];
+      const emailEl = menu ? menu.querySelector(".agy-m3-email") : null;
+      const subEl = menu ? menu.querySelector(".agy-m3-sub") : null;
+      const accountMenuOk =
+        Boolean(menu) &&
+        !menu.hidden &&
+        menuRect !== null &&
+        menuRect.width >= 340 &&
+        typeTags.length === 0 &&
+        cooldownPills.length === 0 &&
+        emailEl?.textContent === "ghostchappie@gmail.com" &&
+        emailEl.scrollWidth <= emailEl.clientWidth + 1 &&
+        String(subEl?.textContent || "").includes("Antigravity") &&
+        String(subEl?.textContent || "").includes("Cooldown");
+
+      // Close menu cleanly
+      profileBar.click();
+
+      return {
+        searchRow: { iconRight: Math.round(sr.right), inputLeft: Math.round(ir.left), ok: searchRowOk },
+        themeCardMetrics,
+        allThemeCardsFit,
+        composerTextarea: {
+          borderTopWidth: taCs.borderTopWidth,
+          bg: taCs.backgroundColor,
+          wrapBorderTopWidth: wrapCs.borderTopWidth,
+          wrapBg: wrapCs.backgroundColor,
+          ok: composerTextareaClean,
+        },
+        sshFocusClean,
+        profileBarBordersClean,
+        accountMenu: {
+          width: menuRect ? Math.round(menuRect.width) : 0,
+          typeTagCount: typeTags.length,
+          cooldownPillCount: cooldownPills.length,
+          email: emailEl?.textContent || null,
+          sub: subEl?.textContent || null,
+          ok: accountMenuOk,
+        },
+        pass:
+          searchRowOk &&
+          allThemeCardsFit &&
+          composerTextareaClean &&
+          sshFocusClean &&
+          profileBarBordersClean &&
+          accountMenuOk,
+      };
+    })()`);
+    report.checks.check13_pixelPolish = check13;
+
+    // ---- CHECK 14: Unified Settings -> Accounts per-provider cards + ChatGPT Web usage & OpenAI logo in Models & Model Picker ----
+    const check14 = await cdp.eval(`(async () => {
+      // 1. Model picker dropdown has ChatGPT models with OpenAI SVG logo
+      const picker = document.getElementById("mock-model-picker");
+      const pickerModels = picker ? Array.from(picker.querySelectorAll('[data-agy-chatgpt-model="1"]')) : [];
+      const pickerHasOpenAiSvg = pickerModels.every((btn) => Boolean(btn.querySelector("svg.agy-openai-logo")));
+      if (pickerModels[0]) pickerModels[0].click();
+      const selectedChatGptModel = localStorage.getItem("agy.selectedChatGptModel.v1");
+
+      // 2. Settings -> Models shows ChatGPT Web usage panel with OpenAI logo & usage bar
+      const modelsTab = document.querySelector('.settings-nav button[data-tab="models"]');
+      modelsTab?.click();
+      await new Promise((r) => setTimeout(r, 150));
+      const usagePanel = document.getElementById("agy-chatgpt-usage-panel");
+      const usageHasLogo = Boolean(usagePanel?.querySelector("svg.agy-openai-logo"));
+      const usageHasPlan = String(usagePanel?.textContent || "").includes("Plus");
+      const usageHasBar = Boolean(usagePanel?.querySelector(".agy-usage-bar-fill"));
+      const usageChips = usagePanel ? usagePanel.querySelectorAll(".agy-chatgpt-model-chip").length : 0;
+
+      // 3. Settings -> Accounts shows 4 unified provider cards with header + toggle on same horizontal line
+      const accountsTab = document.getElementById("agy-settings-tab-accounts");
+      accountsTab?.click();
+      await new Promise((r) => setTimeout(r, 150));
+      const accountsView = document.getElementById("agy-settings-accounts-view");
+      const cards = accountsView ? Array.from(accountsView.querySelectorAll(".agy-provider-card")) : [];
+      const providerSummary = cards.map((card) => {
+        const title = card.querySelector(".agy-provider-title");
+        const toggle = card.querySelector('input[type="checkbox"][role="switch"]');
+        const list = card.querySelector(".agy-provider-list");
+        const tr = title.getBoundingClientRect();
+        const tgr = toggle.getBoundingClientRect();
+        const lr = list.getBoundingClientRect();
+        return {
+          id: card.dataset.providerId,
+          label: (title.textContent || "").trim(),
+          sameLine: Math.abs((tr.top + tr.height / 2) - (tgr.top + tgr.height / 2)) <= 4,
+          listBelowHeader: lr.top >= tr.bottom - 1,
+          hasOpenAiSvg: Boolean(title.querySelector("svg.agy-openai-logo")),
+          rows: card.querySelectorAll(".agy-provider-row").length,
+          hasEmptyHint: Boolean(card.querySelector(".agy-provider-empty")),
+        };
+      });
+
+      // Toggle Claude off and verify persistence + visual dim attribute
+      const claudeCard = accountsView?.querySelector('.agy-provider-card[data-provider-id="claude"]');
+      const claudeToggle = claudeCard?.querySelector('input[type="checkbox"][role="switch"]');
+      if (claudeToggle) {
+        claudeToggle.click();
+      }
+      const claudeDisabledAttr = claudeCard?.dataset.providerEnabled === "false";
+      const storedEnabledMap = JSON.parse(localStorage.getItem("agy.providerEnabled.v1") || "{}");
+      if (claudeToggle) {
+        claudeToggle.click(); // restore
+      }
+
+      const expectedOrder = ["antigravity", "claude", "aistudio", "chatgpt"];
+      const allProvidersOk =
+        providerSummary.length === 4 &&
+        providerSummary.every((p, idx) => p.id === expectedOrder[idx] && p.sameLine && p.listBelowHeader) &&
+        providerSummary.find((p) => p.id === "chatgpt")?.hasOpenAiSvg === true &&
+        providerSummary.find((p) => p.id === "claude")?.rows === 1 &&
+        providerSummary.find((p) => p.id === "aistudio")?.hasEmptyHint === true;
+
+      return {
+        pickerModelCount: pickerModels.length,
+        pickerHasOpenAiSvg,
+        selectedChatGptModel,
+        usagePanelFound: Boolean(usagePanel),
+        usageHasLogo,
+        usageHasPlan,
+        usageHasBar,
+        usageChips,
+        providerSummary,
+        claudeDisabledAttr,
+        claudePersistedOff: storedEnabledMap.claude === false,
+        allProvidersOk,
+        pass:
+          pickerModels.length >= 2 &&
+          pickerHasOpenAiSvg &&
+          selectedChatGptModel === "gpt-5.2" &&
+          Boolean(usagePanel) &&
+          usageHasLogo &&
+          usageHasPlan &&
+          usageHasBar &&
+          usageChips >= 2 &&
+          claudeDisabledAttr &&
+          storedEnabledMap.claude === false &&
+          allProvidersOk,
+      };
+    })()`);
+    report.checks.check14_unifiedAccountsAndChatGpt = check14;
 
     // Collect any late console errors / exceptions
     for (const ev of cdp.events) {

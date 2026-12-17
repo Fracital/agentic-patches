@@ -420,6 +420,11 @@ async function captureChatGptFromElectronSession(electronSession, webContents, o
 const remoteClientsByHostId = new Map();
 const remoteWindowsByHostId = new Map();
 const suppressEchoByHostId = new Map();
+const remoteBundleSyncTimersByHostId = new Map();
+const remoteBundleSyncInFlightByHostId = new Map();
+const remoteFallbackSyncAtByHostId = new Map();
+const REMOTE_BUNDLE_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+const REMOTE_FALLBACK_SYNC_COOLDOWN_MS = 30 * 1000;
 
 let registeredHostStores = null;
 let registeredMainStorage = null;
@@ -1338,6 +1343,73 @@ function onHostStoreWrite(hostId, changes) {
   });
 }
 
+function hasSyncableBundleCredentials(bundle) {
+  if (!bundle || typeof bundle !== "object") return false;
+  const hasProfiles = bundle.profiles && typeof bundle.profiles === "object" && Object.keys(bundle.profiles).length > 0;
+  const hasClaudeProfiles =
+    (bundle.claudePool?.profiles && Object.keys(bundle.claudePool.profiles).length > 0) ||
+    (bundle.claudeProfiles && Object.keys(bundle.claudeProfiles).length > 0);
+  const hasClaudeCreds =
+    Boolean(bundle.claudePool?.claudeCredentialsJson) ||
+    (typeof bundle.claudeCredentials === "string" && bundle.claudeCredentials.length > 0);
+  const hasClaudePlanUsage =
+    Boolean(bundle.claudePool?.planUsageHistory) ||
+    (typeof bundle.claudePlanUsageHistory === "string" && bundle.claudePlanUsageHistory.length > 0);
+  return Boolean(hasProfiles || hasClaudeProfiles || hasClaudeCreds || hasClaudePlanUsage);
+}
+
+async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = false } = {}) {
+  if (!hostId || !client) return null;
+  const existing = remoteBundleSyncInFlightByHostId.get(hostId);
+  if (existing) return existing;
+
+  const task = (async () => {
+    const localMgr = getProxyManager();
+    if (!localMgr) return null;
+    try {
+      // Pull remote host's unified pool (including devbox claudePool and plan-usage-history.json) FIRST
+      // so an uninitialized local host can never race with or clobber remote credentials.
+      const remoteBundle = await client.getAccountBundle();
+      let extracted = null;
+      if (remoteBundle && (remoteBundle.profiles || remoteBundle.claudePool || remoteBundle.claudeProfiles)) {
+        if (typeof localMgr.applyRemoteCredentialBundle === "function") {
+          extracted = localMgr.applyRemoteCredentialBundle(remoteBundle, { syncClaude: true });
+        }
+      }
+      if (pushLocal && typeof localMgr.exportCredentialBundle === "function") {
+        try {
+          const localBundle = localMgr.exportCredentialBundle();
+          if (hasSyncableBundleCredentials(localBundle)) {
+            await client.pushAccountBundle(localBundle);
+          }
+        } catch {}
+      }
+      return extracted;
+    } catch {
+      return null;
+    } finally {
+      if (remoteBundleSyncInFlightByHostId.get(hostId) === task) {
+        remoteBundleSyncInFlightByHostId.delete(hostId);
+      }
+    }
+  })();
+
+  remoteBundleSyncInFlightByHostId.set(hostId, task);
+  return task;
+}
+
+function triggerHeadlessSshBundleFallback(hostId, destination) {
+  if (!hostId || !destination) return;
+  const now = Date.now();
+  const lastAt = remoteFallbackSyncAtByHostId.get(hostId) || 0;
+  if (now - lastAt < REMOTE_FALLBACK_SYNC_COOLDOWN_MS) return;
+  remoteFallbackSyncAtByHostId.set(hostId, now);
+  const localMgr = getProxyManager();
+  if (localMgr && typeof localMgr.syncRemoteProfiles === "function") {
+    void localMgr.syncRemoteProfiles({ host: String(destination).trim(), syncClaude: true }).catch(() => {});
+  }
+}
+
 async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo } = {}) {
   if (!hostId) return;
   void attachMainPatches();
@@ -1388,6 +1460,12 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
     if (client) {
       client.stop();
     }
+    const prevTimer = remoteBundleSyncTimersByHostId.get(hostId);
+    if (prevTimer) {
+      clearInterval(prevTimer);
+      remoteBundleSyncTimersByHostId.delete(hostId);
+    }
+
     client = new mod.RemoteSyncClient({ hostId, destination, socksPort: validSocksPort, hubInfo });
     remoteClientsByHostId.set(hostId, client);
 
@@ -1409,6 +1487,9 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
         });
       } else if (evt.type === "account") {
         sendToLiveRemoteWindows(hostId, "agy-account:state-changed", evt.data);
+        void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: false });
+      } else if (evt.type === "hello") {
+        void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: false });
       }
     });
 
@@ -1416,8 +1497,15 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
       await client.start();
     } catch (err) {
       console.warn("[CustomPatches] Remote sync client failed to start:", err?.message || err);
+      triggerHeadlessSshBundleFallback(hostId, destination);
       return;
     }
+
+    const periodicTimer = setInterval(() => {
+      void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: false });
+    }, REMOTE_BUNDLE_SYNC_INTERVAL_MS);
+    periodicTimer.unref?.();
+    remoteBundleSyncTimersByHostId.set(hostId, periodicTimer);
   }
 
   try {
@@ -1435,34 +1523,14 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
         primaryWc.send("agy-account:state-changed", state.accountStatus);
       } catch {}
     }
-    // Automatically sync credentials bidirectionally on SSH connect:
-    // 1) Push local Claude Desktop pool and credentials from client to remote host (e.g. devbox)
-    // 2) Pull remote host's unified pool onto the local client.
-    const localMgr = getProxyManager();
-    if (localMgr && typeof localMgr.exportCredentialBundle === "function") {
-      try {
-        const localBundle = localMgr.exportCredentialBundle();
-        const hasClaudePool =
-          Boolean(localBundle?.claudePool?.stateJson) ||
-          Boolean(localBundle?.claudePool?.claudeCredentialsJson) ||
-          Object.keys(localBundle?.claudePool?.profiles || {}).length > 0;
-        const hasProfiles = Object.keys(localBundle?.profiles || {}).length > 0;
-        if (hasClaudePool || hasProfiles) {
-          void client.pushAccountBundle(localBundle).catch(() => {});
-        }
-      } catch {}
+    // Automatically pull devbox's Claude Desktop pool, plan-usage-history, and credentials by default on connect.
+    const pulled = await syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: true });
+    if (!pulled && destination) {
+      triggerHeadlessSshBundleFallback(hostId, destination);
     }
-    void client
-      .getAccountBundle()
-      .then((bundle) => {
-        if (!bundle || (!bundle.profiles && !bundle.claudePool)) return;
-        if (localMgr && typeof localMgr.applyRemoteCredentialBundle === "function") {
-          localMgr.applyRemoteCredentialBundle(bundle, { syncClaude: true });
-        }
-      })
-      .catch(() => {});
   } catch (err) {
     console.warn("[CustomPatches] Initial remote state sync failed:", err?.message || err);
+    triggerHeadlessSshBundleFallback(hostId, destination);
   }
 }
 
@@ -1480,6 +1548,14 @@ function onRemoteDisconnected(hostId) {
     }
     remoteWindowsByHostId.delete(hostId);
   }
+
+  const timer = remoteBundleSyncTimersByHostId.get(hostId);
+  if (timer) {
+    clearInterval(timer);
+    remoteBundleSyncTimersByHostId.delete(hostId);
+  }
+  remoteBundleSyncInFlightByHostId.delete(hostId);
+  remoteFallbackSyncAtByHostId.delete(hostId);
 
   const client = remoteClientsByHostId.get(hostId);
   if (client) {

@@ -3043,3 +3043,338 @@ test("patchClaudeMainBootUrlJs forces default boot to /new and claudeCustomPatch
     clearRejectedSessionKey();
   }
 });
+
+test("devbox claude-account empty-email oauth/cookie profiles and ~/.config/Claude OAuth auto-discover into unified pool", () => {
+  const {
+    discoverClaudeDesktopProfiles,
+    getClaudeDesktopBackendConfig,
+  } = require("../patches/antigravity/accountProxy.js");
+
+  const tmpRoot = makeTempDir();
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_STATE_DIR;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  const prevClaudeCfg = process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+  const prevCosCfg = process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
+
+  try {
+    const claudeStateDir = path.join(tmpRoot, "claude-account");
+    const claudeCfgDir = path.join(tmpRoot, "Claude");
+    fs.mkdirSync(path.join(claudeStateDir, "profiles", "default"), { recursive: true });
+    fs.mkdirSync(path.join(claudeStateDir, "profiles", "cookie-only"), { recursive: true });
+    fs.mkdirSync(claudeCfgDir, { recursive: true });
+
+    process.env.HOME = tmpRoot;
+    process.env.AGY_STATE_DIR = path.join(tmpRoot, "agy-state");
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = claudeStateDir;
+    process.env.CLAUDE_DESKTOP_CONFIG_DIR = claudeCfgDir;
+    process.env.CHAT_ON_STEROIDS_CONFIG_DIR = path.join(tmpRoot, "no-cos");
+
+    // Exact devbox shape: email: "", oauth.accessToken + cookies
+    fs.writeFileSync(
+      path.join(claudeStateDir, "state.json"),
+      JSON.stringify({ active: "default", order: ["default", "cookie-only"] })
+    );
+    fs.writeFileSync(
+      path.join(claudeStateDir, "profiles", "default", "session.json"),
+      JSON.stringify({
+        name: "default",
+        label: "",
+        email: "",
+        accountUuid: "acct-devbox-1",
+        orgUuid: "org-devbox-1",
+        cookies: [{ name: "sessionKey", value: "sk-ant-sid01-devbox-cookie-99999" }],
+        oauth: { accessToken: "sk-ant-oat01-devbox-oauth-99999", refreshToken: "sk-ant-ort01-ref", expiresAt: 1899999999000 },
+      })
+    );
+    fs.writeFileSync(
+      path.join(claudeStateDir, "profiles", "cookie-only", "session.json"),
+      JSON.stringify({
+        name: "cookie-only",
+        email: "",
+        cookies: [{ name: "sessionKey", value: "sk-ant-sid01-cookie-only-88888" }],
+      })
+    );
+    // Plaintext oauth:tokenCacheV2 in ~/.config/Claude/config.json
+    fs.writeFileSync(
+      path.join(claudeCfgDir, "config.json"),
+      JSON.stringify({
+        "oauth:tokenCacheV2": JSON.stringify({
+          "org-2:claudeAi": {
+            accessToken: "sk-ant-oat01-desktop-cfg-77777",
+            email: "desktop-cfg@example.com",
+          },
+        }),
+      })
+    );
+
+    const discovered = discoverClaudeDesktopProfiles();
+    const defProf = discovered.find((p) => p.name === "claude-default");
+    assert.ok(defProf, "claude-default with empty email must be discovered");
+    assert.equal(defProf.email, "default");
+    assert.equal(defProf.hasCredentials, true);
+    assert.equal(defProf.hasToken, true);
+
+    const cookieProf = discovered.find((p) => p.name === "claude-cookie-only");
+    assert.ok(cookieProf, "cookie-only Claude profile must be discovered");
+    assert.equal(cookieProf.hasToken, true);
+
+    const cfgProf = discovered.find((p) => p.claudeSource === "claude-desktop-config");
+    assert.ok(cfgProf, "plaintext ~/.config/Claude/config.json OAuth must be discovered");
+    assert.equal(cfgProf.email, "desktop-cfg@example.com");
+    assert.equal(cfgProf.hasToken, true);
+
+    const mgr = new AccountProxyManager();
+    const status = mgr.getStatus();
+    const statusDef = status.profiles.find((p) => p.name === "claude-default");
+    assert.ok(statusDef);
+    assert.equal(statusDef.hasToken, true);
+    assert.equal(statusDef.inPool, true);
+
+    const backend = getClaudeDesktopBackendConfig();
+    assert.equal(backend.enabled, true);
+    assert.equal(backend.hasToken, true);
+    assert.equal(backend.profileName, "default");
+  } finally {
+    if (prevHome !== undefined) process.env.HOME = prevHome;
+    if (prevState !== undefined) process.env.AGY_STATE_DIR = prevState;
+    else delete process.env.AGY_STATE_DIR;
+    if (prevClaudeState !== undefined) process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    else delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    if (prevClaudeCfg !== undefined) process.env.CLAUDE_DESKTOP_CONFIG_DIR = prevClaudeCfg;
+    else delete process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+    if (prevCosCfg !== undefined) process.env.CHAT_ON_STEROIDS_CONFIG_DIR = prevCosCfg;
+    else delete process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("remote SSH sync pulls devbox claudePool and plan-usage-history.json automatically on connect without clobbering state", async () => {
+  const {
+    buildLocalCredentialBundle,
+    getClaudeDesktopQuotaSnapshot,
+  } = require("../patches/antigravity/accountProxy.js");
+
+  const tmpRoot = makeTempDir();
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_STATE_DIR;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  const prevClaudeCfg = process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+  const prevCosCfg = process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
+
+  let hub;
+  let client;
+  try {
+    const remoteHome = path.join(tmpRoot, "devbox-home");
+    const remoteAgyState = path.join(remoteHome, ".local", "state", "agy-account");
+    const remoteClaudeState = path.join(remoteHome, ".local", "state", "claude-account");
+    const remoteClaudeCfg = path.join(remoteHome, ".config", "Claude");
+    fs.mkdirSync(path.join(remoteClaudeState, "profiles", "default"), { recursive: true });
+    fs.mkdirSync(remoteClaudeCfg, { recursive: true });
+    fs.mkdirSync(remoteAgyState, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(remoteClaudeState, "state.json"),
+      JSON.stringify({ active: "default", order: ["default"] })
+    );
+    fs.writeFileSync(
+      path.join(remoteClaudeState, "profiles", "default", "session.json"),
+      JSON.stringify({
+        name: "default",
+        email: "",
+        oauth: { accessToken: "sk-ant-oat01-remote-devbox-token" },
+        cookies: [{ name: "sessionKey", value: "sk-ant-sid01-remote-devbox-cookie" }],
+      })
+    );
+    fs.writeFileSync(
+      path.join(remoteClaudeCfg, "plan-usage-history.json"),
+      JSON.stringify([{ t: Date.now(), u: { fh: 0.25, sd: 0.1 } }])
+    );
+
+    // Build remote bundle from devbox environment and expose via RemoteSyncHubServer
+    process.env.HOME = remoteHome;
+    process.env.AGY_STATE_DIR = remoteAgyState;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = remoteClaudeState;
+    process.env.CLAUDE_DESKTOP_CONFIG_DIR = remoteClaudeCfg;
+    process.env.CHAT_ON_STEROIDS_CONFIG_DIR = path.join(tmpRoot, "no-cos");
+
+    const remoteMgr = new AccountProxyManager();
+    const remoteBundle = buildLocalCredentialBundle();
+    assert.ok(remoteBundle.claudePool.profiles.default);
+    assert.ok(remoteBundle.claudePool.planUsageHistory);
+    // Hub and client share one Node process in this test, so pin the remote hub's exported bundle to devbox's snapshot.
+    remoteMgr.exportCredentialBundle = () => remoteBundle;
+
+    hub = new RemoteSyncHubServer({
+      accountManager: remoteMgr,
+      storagePath: path.join(remoteHome, "app_storage.json"),
+      stateDir: remoteAgyState,
+      claudeStateDir: remoteClaudeState,
+      claudeDesktopConfigDir: remoteClaudeCfg,
+      hostName: "devbox",
+    });
+    const started = await hub.start();
+
+    // Switch to clean Fedora client environment (no local Claude Desktop launched)
+    const fedoraHome = path.join(tmpRoot, "fedora-home");
+    const fedoraAgyState = path.join(fedoraHome, ".local", "state", "agy-account");
+    const fedoraClaudeState = path.join(fedoraHome, ".local", "state", "claude-account");
+    const fedoraClaudeCfg = path.join(fedoraHome, ".config", "Claude");
+    fs.mkdirSync(fedoraAgyState, { recursive: true });
+
+    process.env.HOME = fedoraHome;
+    process.env.AGY_STATE_DIR = fedoraAgyState;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = fedoraClaudeState;
+    process.env.CLAUDE_DESKTOP_CONFIG_DIR = fedoraClaudeCfg;
+
+    const fedoraMgr = new AccountProxyManager();
+    assert.equal(fedoraMgr.getStatus().profiles.some((p) => p.authMethod === "claude"), false);
+
+    client = new RemoteSyncClient({
+      hostId: "devbox-host",
+      hubInfo: { port: started.port, token: started.token, hostName: "devbox" },
+    });
+    await client.start();
+
+    // Pull devbox bundle via RemoteSyncClient (same path onRemoteConnected runs automatically)
+    const pulled = await client.getAccountBundle();
+    const extracted = fedoraMgr.applyRemoteCredentialBundle(pulled, { syncClaude: true });
+    assert.deepEqual(extracted.syncedClaudeProfiles, ["default"]);
+
+    const syncedSessPath = path.join(fedoraClaudeState, "profiles", "default", "session.json");
+    const syncedUsagePath = path.join(fedoraClaudeCfg, "plan-usage-history.json");
+    assert.equal(fs.existsSync(syncedSessPath), true);
+    assert.equal(fs.existsSync(syncedUsagePath), true);
+    assert.equal(fs.statSync(syncedSessPath).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(syncedUsagePath).mode & 0o777, 0o600);
+
+    const fedoraStatus = fedoraMgr.getStatus();
+    const syncedClaude = fedoraStatus.profiles.find((p) => p.name === "claude-default");
+    assert.ok(syncedClaude, "devbox claude-default must appear in Fedora pool automatically");
+    assert.equal(syncedClaude.hasToken, true);
+    assert.equal(syncedClaude.inPool, true);
+
+    const quotaSnap = getClaudeDesktopQuotaSnapshot();
+    assert.equal(quotaSnap.hasAccounts, true);
+    assert.equal(quotaSnap.frac, 0.75);
+
+    // Pushing an empty state.json must NEVER clobber devbox's active profile
+    extractRemoteCredentialBundle(
+      { profiles: {}, claudePool: { stateJson: { active: null, order: [] }, profiles: {} } },
+      path.join(remoteAgyState, "profiles"),
+      { syncClaude: true, homeDir: remoteHome, claudeStateDir: remoteClaudeState }
+    );
+    const afterEmptyPush = JSON.parse(fs.readFileSync(path.join(remoteClaudeState, "state.json"), "utf8"));
+    assert.equal(afterEmptyPush.active, "default");
+    assert.deepEqual(afterEmptyPush.order, ["default"]);
+  } finally {
+    client?.stop();
+    await hub?.stop();
+    if (prevHome !== undefined) process.env.HOME = prevHome;
+    if (prevState !== undefined) process.env.AGY_STATE_DIR = prevState;
+    else delete process.env.AGY_STATE_DIR;
+    if (prevClaudeState !== undefined) process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    else delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    if (prevClaudeCfg !== undefined) process.env.CLAUDE_DESKTOP_CONFIG_DIR = prevClaudeCfg;
+    else delete process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+    if (prevCosCfg !== undefined) process.env.CHAT_ON_STEROIDS_CONFIG_DIR = prevCosCfg;
+    else delete process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("chat-on-steroids Chromium Cookies auto-discover into chatgpt_session.json (0600) and expose ChatGPT Web usage limits", () => {
+  const {
+    discoverChatOnSteroidsSession,
+    getChatGptWebQuotaSnapshot,
+    parseChatGptAccountCheckResponse,
+    buildLocalCredentialBundle,
+  } = require("../patches/antigravity/accountProxy.js");
+
+  const tmpRoot = makeTempDir();
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_STATE_DIR;
+  const prevCosCfg = process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
+
+  try {
+    const cosDir = path.join(tmpRoot, "chat-on-steroids");
+    const partDir = path.join(cosDir, "Partitions", "cos-browser");
+    fs.mkdirSync(partDir, { recursive: true });
+    const dbPath = path.join(partDir, "Cookies");
+
+    // Create a Chromium Cookies SQLite DB with both plaintext and v10 peanuts-encrypted cookies
+    const key = crypto.pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1");
+    const iv = Buffer.alloc(16, 0x20);
+    const cipher = crypto.createCipheriv("aes-128-cbc", key, iv);
+    const encVal = Buffer.concat([Buffer.from("v10", "ascii"), cipher.update("oai-did-encrypted-123", "utf8"), cipher.final()]);
+
+    const initPy = [
+      "import sqlite3, sys",
+      "con = sqlite3.connect(sys.argv[1])",
+      "con.execute('CREATE TABLE cookies (host_key TEXT, name TEXT, path TEXT, is_secure INTEGER, is_httponly INTEGER, value TEXT, encrypted_value BLOB)')",
+      "con.execute('INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, ?)', ('.chatgpt.com', '__Secure-next-auth.session-token.0', '/', 1, 1, 'tok-part-0-abcdef', b''))",
+      "con.execute('INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, ?)', ('.chatgpt.com', 'oai-did', '/', 1, 0, '', bytes.fromhex(sys.argv[2])))",
+      "con.commit()",
+      "con.close()",
+    ].join("\n");
+    const pyRes = spawnSync("python3", ["-c", initPy, dbPath, encVal.toString("hex")], { encoding: "utf8" });
+    assert.equal(pyRes.status, 0, pyRes.stderr);
+
+    process.env.HOME = tmpRoot;
+    process.env.AGY_STATE_DIR = path.join(tmpRoot, "agy-state");
+    process.env.CHAT_ON_STEROIDS_CONFIG_DIR = cosDir;
+
+    const sess = discoverChatOnSteroidsSession({ force: true });
+    assert.ok(sess, "chat-on-steroids session should be discovered");
+    assert.equal(sess.source, "chat-on-steroids");
+    assert.match(sess.cookieHeader, /__Secure-next-auth\.session-token\.0=tok-part-0-abcdef/);
+    assert.match(sess.cookieHeader, /oai-did=oai-did-encrypted-123/);
+    assert.equal(fs.statSync(sess.filePath).mode & 0o777, 0o600);
+
+    const bundle = buildLocalCredentialBundle();
+    assert.ok(bundle.profiles["chatgpt-cos"]?.["chatgpt_session.json"], "chatgpt-cos must be included in remote sync bundle");
+
+    const parsedCheck = parseChatGptAccountCheckResponse(
+      JSON.stringify({
+        account_ordering: ["acct-1"],
+        accounts: {
+          "acct-1": {
+            account: { account_id: "acct-1", plan_type: "plus" },
+            entitlement: { subscription_plan: "chatgptplusplan" },
+            user: { email: "vida@example.com" },
+          },
+        },
+        rate_limit: { remaining: 30, limit: 40, reset_at: "2026-12-17T06:00:00Z" },
+      })
+    );
+    assert.equal(parsedCheck.planTier, "Plus");
+    assert.equal(parsedCheck.remainingFraction, 0.75);
+    assert.equal(parsedCheck.email, "vida@example.com");
+
+    const mgr = new AccountProxyManager();
+    const status = mgr.getStatus();
+    assert.ok(status.profiles.some((p) => p.name === "chatgpt-cos" && p.authMethod === "chatgpt"));
+    assert.equal(status.chatgptUsage.hasAccounts, true);
+
+    const cgSnap = getChatGptWebQuotaSnapshot({ ...sess, usage: parsedCheck });
+    assert.equal(cgSnap.planTier, "Plus");
+    assert.equal(cgSnap.frac, 0.75);
+
+    const combined = buildCombinedQuotaResponse("summary", {
+      accounts: [{ name: "chatgpt-cos", authMethod: "chatgpt" }],
+      mergedGroups: [],
+      chatgptUsage: cgSnap,
+    });
+    const cgGroup = combined.groups.find((g) => g.displayName === "ChatGPT (Web)");
+    assert.ok(cgGroup, "ChatGPT (Web) group must appear in combined quota response");
+    assert.equal(cgGroup.buckets[0].displayName, "ChatGPT Plus");
+    assert.equal(cgGroup.buckets[0].remainingFraction, 0.75);
+  } finally {
+    if (prevHome !== undefined) process.env.HOME = prevHome;
+    if (prevState !== undefined) process.env.AGY_STATE_DIR = prevState;
+    else delete process.env.AGY_STATE_DIR;
+    if (prevCosCfg !== undefined) process.env.CHAT_ON_STEROIDS_CONFIG_DIR = prevCosCfg;
+    else delete process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

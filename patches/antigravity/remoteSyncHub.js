@@ -80,6 +80,36 @@ function resolveStateDir() {
   return path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "agy-account");
 }
 
+/** Resolve the claude-account state directory. */
+function resolveClaudeStateDir() {
+  if (process.env.CLAUDE_ACCOUNT_STATE_DIR) {
+    return path.resolve(process.env.CLAUDE_ACCOUNT_STATE_DIR);
+  }
+  if (process.env.CLAUDE_STATE_DIR) {
+    return path.resolve(process.env.CLAUDE_STATE_DIR);
+  }
+  const home = getHome();
+  if (process.platform === "win32") {
+    return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "claude-account");
+  }
+  return path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "claude-account");
+}
+
+/** Resolve the Claude Desktop config directory. */
+function resolveClaudeDesktopConfigDir() {
+  if (process.env.CLAUDE_DESKTOP_CONFIG_DIR) {
+    return path.resolve(process.env.CLAUDE_DESKTOP_CONFIG_DIR);
+  }
+  const home = getHome();
+  if (process.platform === "win32") {
+    return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "Claude");
+  }
+  if (process.platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "Claude");
+  }
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "Claude");
+}
+
 function readJsonObjectSafe(filePath) {
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
@@ -200,12 +230,18 @@ class RemoteSyncHubServer {
     accountManager = null,
     storagePath = resolveAppStoragePath(),
     stateDir = resolveStateDir(),
+    claudeStateDir = resolveClaudeStateDir(),
+    claudeDesktopConfigDir = resolveClaudeDesktopConfigDir(),
     hostName = os.hostname(),
     onLocalStorageUpdate = null,
   } = {}) {
     this.accountManager = accountManager;
     this.storagePath = path.resolve(storagePath);
     this.stateDir = path.resolve(stateDir);
+    this.claudeStateDir = claudeStateDir ? path.resolve(claudeStateDir) : resolveClaudeStateDir();
+    this.claudeDesktopConfigDir = claudeDesktopConfigDir
+      ? path.resolve(claudeDesktopConfigDir)
+      : resolveClaudeDesktopConfigDir();
     this.hostName = hostName || os.hostname();
     this.onLocalStorageUpdate = typeof onLocalStorageUpdate === "function" ? onLocalStorageUpdate : null;
 
@@ -219,6 +255,8 @@ class RemoteSyncHubServer {
     this.draftTypingTimers = new Map();
     this.sseClients = new Set();
     this.fsWatcher = null;
+    this.claudeWatchers = [];
+    this.claudeWatchDebounceTimer = null;
     this.watchDebounceTimer = null;
     this.pingTimer = null;
     this.started = false;
@@ -455,6 +493,53 @@ class RemoteSyncHubServer {
     } catch {}
   }
 
+  notifyClaudePoolChanged() {
+    if (!this.accountManager) return;
+    try {
+      if (this.accountManager.quotaCache) {
+        this.accountManager.quotaCache = null;
+      }
+      const status = this.accountManager.getStatus();
+      this.broadcastAccount({ ...status, claudePoolUpdated: true });
+    } catch {}
+  }
+
+  startClaudePoolWatcher() {
+    if (!this.accountManager) return;
+    const scheduleNotify = () => {
+      if (this.claudeWatchDebounceTimer) clearTimeout(this.claudeWatchDebounceTimer);
+      this.claudeWatchDebounceTimer = setTimeout(() => {
+        this.claudeWatchDebounceTimer = null;
+        this.notifyClaudePoolChanged();
+      }, WATCH_DEBOUNCE_MS);
+      this.claudeWatchDebounceTimer.unref?.();
+    };
+
+    const watchIfExists = (dirPath, fileFilter = null) => {
+      try {
+        if (!dirPath || !fs.existsSync(dirPath)) return;
+        const w = fs.watch(dirPath, (_eventType, filename) => {
+          if (fileFilter && filename && !fileFilter(String(filename))) return;
+          scheduleNotify();
+        });
+        w.on("error", () => {});
+        this.claudeWatchers.push(w);
+      } catch {}
+    };
+
+    watchIfExists(this.claudeStateDir, (name) => name === "state.json" || name === "profiles");
+    watchIfExists(path.join(this.claudeStateDir, "profiles"));
+    watchIfExists(path.join(getHome(), ".claude"), (name) => name === ".credentials.json");
+    watchIfExists(
+      this.claudeDesktopConfigDir,
+      (name) => name === "plan-usage-history.json" || name === "config.json"
+    );
+    const cosBase =
+      process.env.CHAT_ON_STEROIDS_CONFIG_DIR ||
+      path.join(process.env.XDG_CONFIG_HOME || path.join(getHome(), ".config"), "chat-on-steroids");
+    watchIfExists(path.join(cosBase, "Partitions", "cos-browser"), (name) => name === "Cookies");
+  }
+
   async handleRequest(req, res) {
     if (!constantTimeTokenMatch(req.headers.authorization, this.token)) {
       sendJson(res, 401, { error: "Unauthorized" });
@@ -648,6 +733,7 @@ class RemoteSyncHubServer {
     this.port = this.server.address().port;
     this.started = true;
     this.startStorageWatcher();
+    this.startClaudePoolWatcher();
     this.writeDiscoveryFile();
 
     this.pingTimer = setInterval(() => {
@@ -679,6 +765,10 @@ class RemoteSyncHubServer {
       clearTimeout(this.watchDebounceTimer);
       this.watchDebounceTimer = null;
     }
+    if (this.claudeWatchDebounceTimer) {
+      clearTimeout(this.claudeWatchDebounceTimer);
+      this.claudeWatchDebounceTimer = null;
+    }
     for (const timer of this.draftTypingTimers.values()) {
       clearTimeout(timer);
     }
@@ -690,6 +780,12 @@ class RemoteSyncHubServer {
       } catch {}
       this.fsWatcher = null;
     }
+    for (const w of this.claudeWatchers) {
+      try {
+        w.close();
+      } catch {}
+    }
+    this.claudeWatchers = [];
 
     for (const res of [...this.sseClients]) {
       try {

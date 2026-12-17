@@ -6,7 +6,7 @@ const http = require("http");
 const https = require("https");
 const os = require("os");
 const path = require("path");
-const { execFile, spawn } = require("child_process");
+const { execFile, spawn, spawnSync } = require("child_process");
 const { URL } = require("url");
 const zlib = require("zlib");
 
@@ -324,18 +324,15 @@ function inspectTokenMeta(dirPath) {
       const st = fs.statSync(clPath);
       if (st.isFile()) {
         const obj = readJsonSafe(clPath);
-        const tok =
-          obj?.claudeAiOauth?.accessToken ||
-          obj?.oauthToken ||
-          obj?.accessToken ||
-          "";
-        if (typeof tok === "string" && tok.trim()) {
+        const tok = extractTokenFromClaudeSession(obj);
+        if (tok) {
           hasCreds = true;
           mtimeMs = Math.max(mtimeMs, st.mtimeMs);
           authMethod = "claude";
           email =
             (typeof obj.email === "string" && obj.email.trim()) ||
             (typeof obj.label === "string" && obj.label.trim()) ||
+            (typeof obj.name === "string" && obj.name.trim()) ||
             "Claude Desktop";
         }
       }
@@ -488,21 +485,17 @@ function discoverClaudeDesktopProfiles() {
       if (seenNames.has(poolName)) continue;
       seenNames.add(poolName);
 
-      const tok =
-        sess?.claudeAiOauth?.accessToken ||
-        sess?.oauth?.accessToken ||
-        sess?.oauthToken ||
-        sess?.accessToken ||
-        sess?.sessionKey ||
-        "";
-      if (typeof tok === "string" && tok.trim()) {
-        seenTokens.add(tok.trim());
+      const tok = extractTokenFromClaudeSession(sess);
+      if (tok) {
+        seenTokens.add(tok);
       }
 
       const email =
         (typeof sess.email === "string" && sess.email.trim()) ||
         (typeof sess.label === "string" && sess.label.trim()) ||
-        rawName;
+        (typeof sess.name === "string" && sess.name.trim()) ||
+        rawName ||
+        "Claude (devbox)";
 
       found.push({
         name: poolName,
@@ -514,6 +507,7 @@ function discoverClaudeDesktopProfiles() {
         expiry: null,
         mtimeMs,
         hasCredentials: true,
+        hasToken: Boolean(tok),
         diskActive: state.active === rawName,
         externalReadOnly: true,
         claudeSource: "claude-pool",
@@ -532,16 +526,13 @@ function discoverClaudeDesktopProfiles() {
       const st = fs.statSync(credsPath);
       if (st.isFile()) {
         const parsed = readJsonSafe(credsPath);
-        const tok =
-          parsed?.claudeAiOauth?.accessToken ||
-          parsed?.oauthToken ||
-          parsed?.accessToken ||
-          "";
-        if (typeof tok === "string" && tok.trim()) {
-          const cleanTok = tok.trim();
+        const tok = extractTokenFromClaudeSession(parsed);
+        if (tok) {
+          const cleanTok = tok;
           const rawEmail =
             (typeof parsed?.email === "string" && parsed.email.trim()) ||
             (typeof parsed?.claudeAiOauth?.email === "string" && parsed.claudeAiOauth.email.trim()) ||
+            (typeof parsed?.oauth?.email === "string" && parsed.oauth.email.trim()) ||
             (typeof parsed?.label === "string" && parsed.label.trim()) ||
             "";
           const alreadyMatchedByToken = seenTokens.has(cleanTok);
@@ -551,7 +542,9 @@ function discoverClaudeDesktopProfiles() {
               (p) => typeof p.email === "string" && p.email.trim().toLowerCase() === rawEmail.toLowerCase()
             );
           if (!alreadyMatchedByToken && !alreadyMatchedByEmail && (rawEmail || found.length === 0)) {
+            seenTokens.add(cleanTok);
             const poolName = seenNames.has("claude-desktop") ? "claude-active" : "claude-desktop";
+            seenNames.add(poolName);
             found.push({
               name: poolName,
               profileDir: null,
@@ -562,6 +555,7 @@ function discoverClaudeDesktopProfiles() {
               expiry: null,
               mtimeMs: st.mtimeMs || 0,
               hasCredentials: true,
+              hasToken: true,
               diskActive: false,
               externalReadOnly: true,
               claudeSource: "claude-credentials",
@@ -577,6 +571,42 @@ function discoverClaudeDesktopProfiles() {
     } catch {}
   }
 
+  // Fallback: jack directly into plaintext oauth:tokenCacheV2 / oauth:tokenCache in ~/.config/Claude/config.json
+  const desktopCfgOAuth = readClaudeDesktopConfigOAuth();
+  if (desktopCfgOAuth && desktopCfgOAuth.accessToken) {
+    const cleanTok = desktopCfgOAuth.accessToken;
+    const rawEmail = desktopCfgOAuth.email || "";
+    const alreadyMatchedByToken = seenTokens.has(cleanTok);
+    const alreadyMatchedByEmail =
+      rawEmail &&
+      found.some((p) => typeof p.email === "string" && p.email.trim().toLowerCase() === rawEmail.toLowerCase());
+    if (!alreadyMatchedByToken && !alreadyMatchedByEmail) {
+      seenTokens.add(cleanTok);
+      const poolName = seenNames.has("claude-desktop-config") ? "claude-config" : "claude-desktop-config";
+      seenNames.add(poolName);
+      found.push({
+        name: poolName,
+        profileDir: null,
+        snapshotDir: null,
+        tokenSourceDir: getClaudeDesktopConfigDir(),
+        email: rawEmail || desktopCfgOAuth.label || "Claude Desktop",
+        authMethod: "claude",
+        expiry: desktopCfgOAuth.expiresAt || null,
+        mtimeMs: desktopCfgOAuth.mtimeMs || 0,
+        hasCredentials: true,
+        hasToken: true,
+        diskActive: found.length === 0,
+        externalReadOnly: true,
+        claudeSource: "claude-desktop-config",
+        claudeProfileName: "default",
+        claudeStateDir: getClaudeAccountStateDir(),
+        claudeExcluded: false,
+        claudeCooldownUntil: 0,
+        claudeUsage: null,
+      });
+    }
+  }
+
   return found;
 }
 
@@ -584,6 +614,10 @@ function discoverProfiles(opts = {}) {
   const home = getHome();
   const geminiDir = path.join(home, ".gemini");
   const defaultDir = path.join(home, ".gemini-default");
+  try {
+    discoverChatOnSteroidsSession();
+  } catch {}
+
   const snapRoot = getProfilesSnapshotDir();
 
   const names = new Set();
@@ -717,6 +751,27 @@ function discoverProfiles(opts = {}) {
     if (!existingNames.has(cl.name)) {
       rawProfiles.push(cl);
       existingNames.add(cl.name);
+    }
+  }
+
+  const cosSession = discoverChatOnSteroidsSession();
+  if (cosSession && !existingNames.has("chatgpt-cos")) {
+    const hasAnyChatGpt = rawProfiles.some((p) => p.authMethod === "chatgpt" && p.hasCredentials);
+    if (!hasAnyChatGpt) {
+      rawProfiles.push({
+        name: "chatgpt-cos",
+        profileDir: null,
+        snapshotDir: path.dirname(cosSession.filePath),
+        tokenSourceDir: path.dirname(cosSession.filePath),
+        email: cosSession.email || "ChatGPT (chat-on-steroids)",
+        authMethod: "chatgpt",
+        expiry: null,
+        mtimeMs: cosSession.mtimeMs || Date.now(),
+        hasCredentials: true,
+        hasToken: true,
+        diskActive: false,
+      });
+      existingNames.add("chatgpt-cos");
     }
   }
 
@@ -869,6 +924,7 @@ class AccountProxyManager {
     const now = Date.now();
     const claudeSnap = getClaudeDesktopQuotaSnapshot();
     const claudeResetMs = claudeSnap?.resetTime ? Date.parse(claudeSnap.resetTime) : 0;
+    const chatgptSnap = getChatGptWebQuotaSnapshot();
     const mapped = disc.profiles.map((p) => {
       let cdUntil = this.getCooldownUntil(p.name);
       if (p.authMethod === "claude") {
@@ -884,6 +940,7 @@ class AccountProxyManager {
         email: p.email,
         authMethod: p.authMethod,
         hasCredentials: p.hasCredentials,
+        hasToken: Boolean(p.hasToken ?? p.hasCredentials),
         inPool,
         active: p.name === activeName,
         diskActive: p.diskActive,
@@ -908,6 +965,15 @@ class AccountProxyManager {
           readyCount: claudeSnap?.readyCount ?? (cdUntil > now ? 0 : 1),
           totalCount: claudeSnap?.totalCount ?? 1,
         };
+      } else if (p.authMethod === "chatgpt") {
+        const cgFrac = cdUntil > now ? 0 : typeof chatgptSnap?.frac === "number" ? chatgptSnap.frac : 1;
+        entry.quotaSnapshot = {
+          remainingFraction: Math.max(0, Math.min(1, cgFrac)),
+          resetTime: entry.cooldownUntil || chatgptSnap?.resetTime || null,
+          planTier: chatgptSnap?.planTier || null,
+          readyCount: chatgptSnap?.readyCount ?? (cdUntil > now ? 0 : 1),
+          totalCount: chatgptSnap?.totalCount ?? 1,
+        };
       }
       return entry;
     });
@@ -926,6 +992,7 @@ class AccountProxyManager {
       activeEmail: profiles.find((p) => p.name === activeName)?.email || null,
       poolCount: pooled.length,
       readyCount: pooled.filter((p) => !p.inCooldown).length,
+      chatgptUsage: chatgptSnap,
       profiles,
     };
   }
@@ -1237,7 +1304,13 @@ class AccountProxyManager {
         (opts.profileName ? this.getChatGptSessionForProfile(opts.profileName) : null) ||
         findFirstChatGptWebSession();
       if (!session) {
-        return { provider, models: [], source: "fallback", fetchedAt, error: "No ChatGPT session available" };
+        return {
+          provider,
+          models: FALLBACK_CHATGPT_MODELS,
+          source: "fallback",
+          fetchedAt,
+          error: "No ChatGPT session available",
+        };
       }
       const cached = normalizeModelList(session.availableModels);
       if (!opts.forceRefresh && cached.length > 0 && opts.preferCache) {
@@ -1251,6 +1324,8 @@ class AccountProxyManager {
               const raw = readJsonSafe(session.filePath, {}) || {};
               writeJsonAtomic(session.filePath, {
                 ...raw,
+                ...(session.accessToken ? { accessToken: session.accessToken } : {}),
+                ...(session.email ? { email: session.email } : {}),
                 availableModels: live,
                 modelsFetchedAt: fetchedAt,
               });
@@ -1262,11 +1337,17 @@ class AccountProxyManager {
         if (cached.length > 0) {
           return { provider, models: cached, source: "cache", fetchedAt, error: err?.message || null };
         }
-        return { provider, models: [], source: "fallback", fetchedAt, error: err?.message || "Failed to fetch ChatGPT models" };
+        return {
+          provider,
+          models: FALLBACK_CHATGPT_MODELS,
+          source: "fallback",
+          fetchedAt,
+          error: err?.message || "Failed to fetch ChatGPT models",
+        };
       }
       return {
         provider,
-        models: cached,
+        models: cached.length > 0 ? cached : FALLBACK_CHATGPT_MODELS,
         source: cached.length > 0 ? "cache" : "fallback",
         fetchedAt,
         error: null,
@@ -1435,11 +1516,13 @@ class AccountProxyManager {
           email = sess.email.trim();
         }
         if (!oauthToken) {
-          const tok = sess?.claudeAiOauth?.accessToken || sess?.oauthToken || sess?.sessionKey || "";
-          if (typeof tok === "string" && tok.trim()) {
-            oauthToken = tok.trim();
+          const tok = extractTokenFromClaudeSession(sess);
+          if (tok) {
+            oauthToken = tok;
             if (sess.claudeAiOauth && typeof sess.claudeAiOauth === "object") {
               claudeAiOauth = sess.claudeAiOauth;
+            } else if (sess.oauth && typeof sess.oauth === "object") {
+              claudeAiOauth = sess.oauth;
             }
           }
         }
@@ -2675,19 +2758,26 @@ class AccountProxyManager {
           }
 
           if (p.authMethod === "chatgpt") {
+            const cgSnap = getChatGptWebQuotaSnapshot();
+            const cgFrac = base.inCooldown ? 0 : typeof cgSnap?.frac === "number" ? cgSnap.frac : 1;
+            const cgReset = base.cooldownUntil || cgSnap?.resetTime || null;
+            const cgDesc =
+              base.inCooldown
+                ? "Cooling down"
+                : cgSnap?.description || "ChatGPT Web session";
             base.groups = [
               {
                 displayName: "ChatGPT (Web)",
-                description: "ChatGPT web session",
+                description: cgDesc,
                 buckets: [
                   {
                     bucketId: "chatgpt",
-                    displayName: "ChatGPT",
+                    displayName: cgSnap?.planTier ? `ChatGPT ${cgSnap.planTier}` : "ChatGPT",
                     window: "web",
-                    resetTime: base.cooldownUntil,
-                    description: base.inCooldown ? "Cooling down" : "Ready",
+                    resetTime: cgReset,
+                    description: cgDesc,
                     disabled: false,
-                    remainingFraction: base.inCooldown ? 0 : 1,
+                    remainingFraction: cgFrac,
                   },
                 ],
               },
@@ -2998,6 +3088,7 @@ class AccountProxyManager {
         }),
       }));
 
+      const chatgptUsage = getChatGptWebQuotaSnapshot();
       const data = {
         fetchedAt: new Date().toISOString(),
         activeProfile: activeName,
@@ -3006,6 +3097,7 @@ class AccountProxyManager {
         accounts: accountResults,
         mergedGroups,
         mergedModels,
+        chatgptUsage,
         cacheHit: false,
       };
       this.quotaCache = { fetchedAt: Date.now(), data };
@@ -3080,6 +3172,8 @@ const AI_STUDIO_WEB_RPC_URL =
 const AI_STUDIO_LIST_MODELS_RPC_URL =
   "https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/ListModels";
 const CHATGPT_MODELS_URL = "https://chatgpt.com/backend-api/models";
+const CHATGPT_AUTH_SESSION_URL = "https://chatgpt.com/api/auth/session";
+const CHATGPT_ACCOUNTS_CHECK_URL = "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27";
 const ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models";
 const CHROME_USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -3087,6 +3181,12 @@ const FALLBACK_CLAUDE_MODELS = [
   { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
   { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
   { id: "claude-haiku-4-5-20251001", label: "Claude Haiku 4.5" },
+];
+const FALLBACK_CHATGPT_MODELS = [
+  { id: "gpt-5", label: "GPT-5" },
+  { id: "gpt-4o", label: "GPT-4o" },
+  { id: "o3", label: "o3" },
+  { id: "o4-mini", label: "o4-mini" },
 ];
 
 function buildCookieHeaderFromList(cookies) {
@@ -3356,11 +3456,161 @@ function parseAntigravityModelsResponse(rawData) {
   return [];
 }
 
+async function fetchChatGptAuthSession(cookieHeader, opts = {}) {
+  const cleanCookie = typeof cookieHeader === "string" ? cookieHeader.trim() : "";
+  if (!cleanCookie) return null;
+  const resp = await httpRequest(opts.authSessionUrl || CHATGPT_AUTH_SESSION_URL, {
+    method: "GET",
+    headers: {
+      Cookie: cleanCookie,
+      Accept: "application/json",
+      "User-Agent": CHROME_USER_AGENT,
+      "Accept-Encoding": "identity",
+    },
+    timeoutMs: opts.timeoutMs || 10_000,
+  });
+  if (resp.statusCode < 200 || resp.statusCode >= 300) return null;
+  try {
+    const parsed = JSON.parse(resp.body.toString("utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseChatGptAccountCheckResponse(rawText, headers = {}) {
+  let obj = null;
+  try {
+    obj = typeof rawText === "string" ? JSON.parse(rawText) : rawText;
+  } catch {
+    obj = null;
+  }
+  const accounts = obj?.accounts && typeof obj.accounts === "object" ? obj.accounts : null;
+  let planType = "";
+  let email = "";
+  let accountId = "";
+  if (accounts) {
+    const defaultId =
+      typeof obj.account_ordering?.[0] === "string"
+        ? obj.account_ordering[0]
+        : Object.keys(accounts).find((k) => k !== "default") || "default";
+    const entry = accounts[defaultId] || accounts.default || Object.values(accounts)[0];
+    const acct = entry?.account || {};
+    const ent = entry?.entitlement || {};
+    accountId = String(acct.account_id || defaultId || "").trim();
+    planType = String(ent.subscription_plan || acct.plan_type || "").trim().toLowerCase();
+    email = String(entry?.user?.email || obj?.user?.email || "").trim();
+  }
+  if (!planType && typeof obj?.plan_type === "string") {
+    planType = obj.plan_type.trim().toLowerCase();
+  }
+  const tierMap = {
+    chatgptproplan: "Pro",
+    pro: "Pro",
+    chatgptplusplan: "Plus",
+    plus: "Plus",
+    chatgptteamplan: "Team",
+    team: "Team",
+    chatgptenterpriseplan: "Enterprise",
+    enterprise: "Enterprise",
+    free: "Free",
+  };
+  const planTier = tierMap[planType] || (planType ? planType[0].toUpperCase() + planType.slice(1) : null);
+
+  let remainingFraction = 1;
+  let resetTime = null;
+  const hdrs = headers && typeof headers === "object" ? headers : {};
+  const remReq = Number(hdrs["x-ratelimit-remaining-requests"] ?? hdrs["x-ratelimit-remaining"]);
+  const limReq = Number(hdrs["x-ratelimit-limit-requests"] ?? hdrs["x-ratelimit-limit"]);
+  if (Number.isFinite(remReq) && Number.isFinite(limReq) && limReq > 0) {
+    remainingFraction = Math.max(0, Math.min(1, remReq / limReq));
+  }
+  const rlObj = obj?.rate_limit || obj?.rate_limits || null;
+  if (rlObj && typeof rlObj === "object") {
+    const rem = Number(rlObj.remaining ?? rlObj.messages_remaining);
+    const lim = Number(rlObj.limit ?? rlObj.messages_cap);
+    if (Number.isFinite(rem) && Number.isFinite(lim) && lim > 0) {
+      remainingFraction = Math.max(0, Math.min(1, rem / lim));
+    }
+    const rst = rlObj.reset_at || rlObj.resetAt || rlObj.resets_at || null;
+    if (rst) {
+      const ts = typeof rst === "number" ? (rst < 1e12 ? rst * 1000 : rst) : Date.parse(String(rst));
+      if (Number.isFinite(ts) && ts > 0) resetTime = new Date(ts).toISOString();
+    }
+  }
+  const resetHdr = hdrs["x-ratelimit-reset-requests"] || hdrs["x-ratelimit-reset"] || null;
+  if (!resetTime && resetHdr) {
+    const parsedTs = Date.parse(String(resetHdr));
+    if (Number.isFinite(parsedTs) && parsedTs > 0) {
+      resetTime = new Date(parsedTs).toISOString();
+    }
+  }
+
+  return {
+    planTier,
+    planType: planType || null,
+    email,
+    accountId: accountId || null,
+    remainingFraction,
+    resetTime,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+async function fetchChatGptWebUsage(session, opts = {}) {
+  if (!session || typeof session !== "object") return null;
+  let accessToken = typeof session.accessToken === "string" ? session.accessToken.trim() : "";
+  const cookieHeader =
+    (typeof session.cookieHeader === "string" && session.cookieHeader.trim()) ||
+    buildCookieHeaderFromList(session.cookies);
+  if (!accessToken && cookieHeader) {
+    const auth = await fetchChatGptAuthSession(cookieHeader, opts);
+    if (auth?.accessToken && typeof auth.accessToken === "string") {
+      accessToken = auth.accessToken.trim();
+      session.accessToken = accessToken;
+      if (!session.email && typeof auth?.user?.email === "string" && auth.user.email.trim()) {
+        session.email = auth.user.email.trim();
+      }
+    }
+  }
+  if (!accessToken && !cookieHeader) return null;
+  const headers = {
+    Accept: "application/json",
+    "User-Agent": CHROME_USER_AGENT,
+    "Accept-Encoding": "identity",
+  };
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  if (cookieHeader) headers.Cookie = cookieHeader;
+  const resp = await httpRequest(opts.accountsCheckUrl || CHATGPT_ACCOUNTS_CHECK_URL, {
+    method: "GET",
+    headers,
+    timeoutMs: opts.timeoutMs || 10_000,
+  });
+  if (resp.statusCode < 200 || resp.statusCode >= 300) {
+    throw new Error(`ChatGPT account check failed (HTTP ${resp.statusCode})`);
+  }
+  return parseChatGptAccountCheckResponse(resp.body.toString("utf8"), resp.headers || {});
+}
+
 async function fetchChatGptModels(session, opts = {}) {
-  const accessToken = typeof session?.accessToken === "string" ? session.accessToken.trim() : "";
+  let accessToken = typeof session?.accessToken === "string" ? session.accessToken.trim() : "";
   const cookieHeader =
     (typeof session?.cookieHeader === "string" && session.cookieHeader.trim()) ||
     buildCookieHeaderFromList(session?.cookies);
+  if (!accessToken && cookieHeader) {
+    try {
+      const auth = await fetchChatGptAuthSession(cookieHeader, opts);
+      if (auth?.accessToken && typeof auth.accessToken === "string" && auth.accessToken.trim()) {
+        accessToken = auth.accessToken.trim();
+        if (session && typeof session === "object") {
+          session.accessToken = accessToken;
+          if (!session.email && typeof auth?.user?.email === "string" && auth.user.email.trim()) {
+            session.email = auth.user.email.trim();
+          }
+        }
+      }
+    } catch {}
+  }
   if (!accessToken && !cookieHeader) return [];
   const headers = {
     Accept: "application/json",
@@ -3462,6 +3712,239 @@ function findFirstAiStudioWebSession() {
   return null;
 }
 
+const COS_DISCOVERY_CACHE = new Map();
+
+function getChatOnSteroidsDirs() {
+  const dirs = [];
+  if (process.env.CHAT_ON_STEROIDS_CONFIG_DIR) {
+    dirs.push(path.resolve(process.env.CHAT_ON_STEROIDS_CONFIG_DIR));
+    return dirs;
+  }
+  const home = path.resolve(getHome());
+  const xdgConfig = process.env.XDG_CONFIG_HOME && path.resolve(process.env.XDG_CONFIG_HOME);
+  const xdgData = process.env.XDG_DATA_HOME && path.resolve(process.env.XDG_DATA_HOME);
+  const cfgBase = xdgConfig && xdgConfig.startsWith(home) ? xdgConfig : path.join(home, ".config");
+  const dataBase = xdgData && xdgData.startsWith(home) ? xdgData : path.join(home, ".local", "share");
+  for (const candidate of [path.join(cfgBase, "chat-on-steroids"), path.join(dataBase, "chat-on-steroids")]) {
+    const resolved = path.resolve(candidate);
+    if (!dirs.includes(resolved)) dirs.push(resolved);
+  }
+  return dirs;
+}
+
+function decryptChromiumLinuxCookieValue(encBuf) {
+  if (!Buffer.isBuffer(encBuf) || encBuf.length < 4) return "";
+  const prefix = encBuf.subarray(0, 3).toString("ascii");
+  if (prefix !== "v10" && prefix !== "v11") return "";
+  try {
+    const key = crypto.pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1");
+    const iv = Buffer.alloc(16, 0x20);
+    const decipher = crypto.createDecipheriv("aes-128-cbc", key, iv);
+    const decrypted = Buffer.concat([decipher.update(encBuf.subarray(3)), decipher.final()]);
+    return decrypted.toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
+function readChatOnSteroidsCookies(dirs = getChatOnSteroidsDirs()) {
+  const cookieDbPaths = [];
+  for (const dir of dirs) {
+    if (!dir || !fs.existsSync(dir)) continue;
+    const direct = path.join(dir, "Cookies");
+    if (fs.existsSync(direct)) cookieDbPaths.push(direct);
+    const partRoot = path.join(dir, "Partitions");
+    try {
+      if (fs.existsSync(partRoot)) {
+        for (const ent of fs.readdirSync(partRoot, { withFileTypes: true })) {
+          if (!ent.isDirectory()) continue;
+          const pCookies = path.join(partRoot, ent.name, "Cookies");
+          if (fs.existsSync(pCookies)) cookieDbPaths.push(pCookies);
+        }
+      }
+    } catch {}
+  }
+
+  for (const dbPath of cookieDbPaths) {
+    let mtimeMs = 0;
+    try {
+      const st = fs.statSync(dbPath);
+      if (!st.isFile()) continue;
+      mtimeMs = st.mtimeMs || 0;
+    } catch {
+      continue;
+    }
+
+    const pyScript = [
+      "import json, sqlite3, sys",
+      "p = sys.argv[1]",
+      "con = sqlite3.connect(f'file:{p}?mode=ro', uri=True)",
+      "rows = con.execute(\"SELECT host_key, name, path, is_secure, is_httponly, value, hex(encrypted_value) FROM cookies WHERE host_key LIKE '%chatgpt.com%' OR host_key LIKE '%openai.com%'\").fetchall()",
+      "con.close()",
+      "print(json.dumps(rows))",
+    ].join("\n");
+
+    const res = spawnSync("python3", ["-c", pyScript, dbPath], {
+      encoding: "utf8",
+      timeout: 5000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    if (res.status !== 0 || !res.stdout) continue;
+
+    let rows = [];
+    try {
+      rows = JSON.parse(res.stdout);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+
+    const cookies = [];
+    for (const r of rows) {
+      if (!Array.isArray(r) || r.length < 7) continue;
+      const [hostKey, name, cookiePath, isSecure, isHttpOnly, plainVal, encHex] = r;
+      if (!name || typeof name !== "string") continue;
+      let val = typeof plainVal === "string" ? plainVal : "";
+      if (!val && typeof encHex === "string" && encHex.length > 0) {
+        val = decryptChromiumLinuxCookieValue(Buffer.from(encHex, "hex"));
+      }
+      if (!val) continue;
+      cookies.push({
+        name,
+        value: val,
+        domain: String(hostKey || ""),
+        path: String(cookiePath || "/"),
+        secure: Boolean(isSecure),
+        httpOnly: Boolean(isHttpOnly),
+      });
+    }
+
+    const hasSessionToken = cookies.some((c) => c.name.startsWith("__Secure-next-auth.session-token"));
+    if (!hasSessionToken) continue;
+
+    return {
+      cookies,
+      cookieHeader: buildCookieHeaderFromList(cookies),
+      sourcePath: dbPath,
+      mtimeMs,
+    };
+  }
+  return null;
+}
+
+function discoverChatOnSteroidsSession(opts = {}) {
+  const dirs = Array.isArray(opts.dirs) ? opts.dirs : getChatOnSteroidsDirs();
+  const snapRoot = opts.profilesRoot ? path.resolve(opts.profilesRoot) : getProfilesSnapshotDir();
+  const destPath = path.join(snapRoot, "chatgpt-cos", "chatgpt_session.json");
+
+  let latestDb = null;
+  let latestMtime = 0;
+  for (const dir of dirs) {
+    if (!dir || !fs.existsSync(dir)) continue;
+    const candidates = [path.join(dir, "Cookies")];
+    const partRoot = path.join(dir, "Partitions");
+    try {
+      if (fs.existsSync(partRoot)) {
+        for (const ent of fs.readdirSync(partRoot, { withFileTypes: true })) {
+          if (ent.isDirectory()) candidates.push(path.join(partRoot, ent.name, "Cookies"));
+        }
+      }
+    } catch {}
+    for (const c of candidates) {
+      try {
+        if (fs.existsSync(c)) {
+          const st = fs.statSync(c);
+          if (st.isFile() && st.mtimeMs >= latestMtime) {
+            latestMtime = st.mtimeMs;
+            latestDb = c;
+          }
+        }
+      } catch {}
+    }
+  }
+  if (!latestDb) return null;
+
+  const cacheKey = `${latestDb}|${latestMtime}|${destPath}`;
+  if (!opts.force && COS_DISCOVERY_CACHE.has(cacheKey)) {
+    const cached = COS_DISCOVERY_CACHE.get(cacheKey);
+    if (!cached || fs.existsSync(destPath)) return cached;
+  }
+
+  const extracted = readChatOnSteroidsCookies(dirs);
+  if (!extracted || !extracted.cookieHeader) {
+    COS_DISCOVERY_CACHE.set(cacheKey, null);
+    return null;
+  }
+
+  const existing = readJsonSafe(destPath, null);
+  const payload = {
+    type: "chatgpt-web",
+    source: "chat-on-steroids",
+    email:
+      (typeof existing?.email === "string" && existing.email.trim()) ||
+      "ChatGPT (chat-on-steroids)",
+    accessToken: typeof existing?.accessToken === "string" ? existing.accessToken.trim() : "",
+    cookies: extracted.cookies,
+    cookieHeader: extracted.cookieHeader,
+    model: (typeof existing?.model === "string" && existing.model.trim()) || "gpt-5",
+    availableModels: normalizeModelList(existing?.availableModels),
+    usage: existing?.usage && typeof existing.usage === "object" ? existing.usage : null,
+    capturedAt: new Date().toISOString(),
+  };
+
+  try {
+    writeFileAtomic(destPath, Buffer.from(JSON.stringify(payload, null, 2) + "\n", "utf8"), 0o600);
+  } catch {}
+
+  const result = {
+    ...payload,
+    filePath: destPath,
+    mtimeMs: extracted.mtimeMs,
+  };
+  COS_DISCOVERY_CACHE.set(cacheKey, result);
+  return result;
+}
+
+function getChatGptWebQuotaSnapshot(sessionOverride = null) {
+  const session = sessionOverride || findFirstChatGptWebSession();
+  if (!session) {
+    return {
+      hasAccounts: false,
+      frac: 0,
+      readyCount: 0,
+      totalCount: 0,
+      planTier: null,
+      resetTime: null,
+      models: [],
+      description: "ChatGPT Web (not connected)",
+    };
+  }
+  const usage = session.usage && typeof session.usage === "object" ? session.usage : null;
+  const frac =
+    typeof usage?.remainingFraction === "number" && Number.isFinite(usage.remainingFraction)
+      ? Math.max(0, Math.min(1, usage.remainingFraction))
+      : 1;
+  const planTier = typeof usage?.planTier === "string" && usage.planTier.trim() ? usage.planTier.trim() : null;
+  const resetTime = usage?.resetTime ? String(usage.resetTime) : null;
+  const models =
+    Array.isArray(session.availableModels) && session.availableModels.length > 0
+      ? session.availableModels
+      : FALLBACK_CHATGPT_MODELS;
+  const label = planTier ? `ChatGPT ${planTier} (Web)` : "ChatGPT Web session";
+  return {
+    hasAccounts: true,
+    frac,
+    readyCount: frac > 0 ? 1 : 0,
+    totalCount: 1,
+    planTier,
+    resetTime,
+    models,
+    email: session.email || "ChatGPT",
+    source: session.source || "chatgpt-web",
+    description: `${label}: ${Math.round(frac * 100)}% ready`,
+  };
+}
+
 function findFirstChatGptWebSession() {
   const home = getHome();
   const dirsToCheck = [
@@ -3476,27 +3959,33 @@ function findFirstChatGptWebSession() {
         const sf = path.join(root, ent.name, "chatgpt_session.json");
         if (!fs.existsSync(sf)) continue;
         const obj = readJsonSafe(sf);
-        if (obj && typeof obj.accessToken === "string" && obj.accessToken.trim()) {
-          const cookies = Array.isArray(obj.cookies) ? obj.cookies : [];
-          const cookieHeader =
-            (typeof obj.cookieHeader === "string" && obj.cookieHeader.trim()) ||
-            buildCookieHeaderFromList(cookies);
+        const accessToken = typeof obj?.accessToken === "string" ? obj.accessToken.trim() : "";
+        const cookies = Array.isArray(obj?.cookies) ? obj.cookies : [];
+        const cookieHeader =
+          (typeof obj?.cookieHeader === "string" && obj.cookieHeader.trim()) ||
+          buildCookieHeaderFromList(cookies);
+        const hasSessionCookie =
+          cookieHeader.includes("__Secure-next-auth.session-token") ||
+          cookies.some((c) => typeof c?.name === "string" && c.name.startsWith("__Secure-next-auth.session-token"));
+        if (obj && (accessToken || hasSessionCookie)) {
           return {
             type: "chatgpt-web",
+            source: typeof obj.source === "string" ? obj.source : "chatgpt-web",
             filePath: sf,
             email: typeof obj.email === "string" ? obj.email.trim() : "",
-            accessToken: obj.accessToken.trim(),
+            accessToken,
             cookies,
             cookieHeader,
-            model: (typeof obj.model === "string" && obj.model.trim()) || "gpt-4o",
+            model: (typeof obj.model === "string" && obj.model.trim()) || "gpt-5",
             availableModels: normalizeModelList(obj.availableModels),
+            usage: obj.usage && typeof obj.usage === "object" ? obj.usage : null,
             capturedAt: obj.capturedAt || null,
           };
         }
       }
     } catch {}
   }
-  return null;
+  return discoverChatOnSteroidsSession();
 }
 
 function getAiStudioFallbackConfig() {
@@ -3664,21 +4153,20 @@ function getClaudeDesktopBackendConfig() {
 
   if (!oauthToken) {
     try {
-      const snapRoot = getProfilesSnapshotDir();
+      try {
+    discoverChatOnSteroidsSession();
+  } catch {}
+
+  const snapRoot = getProfilesSnapshotDir();
       if (fs.existsSync(snapRoot)) {
         for (const ent of fs.readdirSync(snapRoot, { withFileTypes: true })) {
           if (!ent.isDirectory()) continue;
           const clPath = path.join(snapRoot, ent.name, "claude_credentials.json");
           if (!fs.existsSync(clPath)) continue;
           const parsed = readJsonSafe(clPath);
-          const tok =
-            parsed?.claudeAiOauth?.accessToken ||
-            parsed?.oauth?.accessToken ||
-            parsed?.oauthToken ||
-            parsed?.accessToken ||
-            "";
-          if (typeof tok === "string" && tok.trim()) {
-            oauthToken = tok.trim();
+          const tok = extractTokenFromClaudeSession(parsed);
+          if (tok) {
+            oauthToken = tok;
             isOAuth = !oauthToken.startsWith("sk-ant-api");
             profileName = ent.name;
             break;
@@ -3686,6 +4174,15 @@ function getClaudeDesktopBackendConfig() {
         }
       }
     } catch {}
+  }
+
+  if (!oauthToken) {
+    const desktopCfgOAuth = readClaudeDesktopConfigOAuth();
+    if (desktopCfgOAuth && desktopCfgOAuth.accessToken) {
+      oauthToken = desktopCfgOAuth.accessToken;
+      isOAuth = !oauthToken.startsWith("sk-ant-api");
+      profileName = "claude-desktop-config";
+    }
   }
 
   return {
@@ -3711,26 +4208,81 @@ function getClaudeAccountStateDir() {
   return path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "claude-account");
 }
 
-function getClaudeDesktopPlanUsagePath() {
-  if (process.env.CLAUDE_DESKTOP_CONFIG_DIR) {
-    return path.join(path.resolve(process.env.CLAUDE_DESKTOP_CONFIG_DIR), "plan-usage-history.json");
+function getClaudeDesktopConfigDir(homeOverride = null) {
+  if (!homeOverride && process.env.CLAUDE_DESKTOP_CONFIG_DIR) {
+    return path.resolve(process.env.CLAUDE_DESKTOP_CONFIG_DIR);
   }
-  const home = getHome();
+  const home = homeOverride ? path.resolve(homeOverride) : getHome();
   if (process.platform === "win32") {
     return path.join(
-      process.env.APPDATA || path.join(home, "AppData", "Roaming"),
-      "Claude",
-      "plan-usage-history.json"
+      (!homeOverride && process.env.APPDATA) || path.join(home, "AppData", "Roaming"),
+      "Claude"
     );
   }
   if (process.platform === "darwin") {
-    return path.join(home, "Library", "Application Support", "Claude", "plan-usage-history.json");
+    return path.join(home, "Library", "Application Support", "Claude");
   }
   return path.join(
-    process.env.XDG_CONFIG_HOME || path.join(home, ".config"),
-    "Claude",
-    "plan-usage-history.json"
+    (!homeOverride && process.env.XDG_CONFIG_HOME) || path.join(home, ".config"),
+    "Claude"
   );
+}
+
+function getClaudeDesktopPlanUsagePath(homeOverride = null) {
+  return path.join(getClaudeDesktopConfigDir(homeOverride), "plan-usage-history.json");
+}
+
+function readClaudeDesktopConfigOAuth(configDir = getClaudeDesktopConfigDir()) {
+  try {
+    const cfgPath = path.join(configDir, "config.json");
+    if (!fs.existsSync(cfgPath)) return null;
+    const st = fs.statSync(cfgPath);
+    if (!st.isFile()) return null;
+    const cfg = readJsonSafe(cfgPath, null);
+    if (!cfg || typeof cfg !== "object") return null;
+
+    const candidates = [cfg["oauth:tokenCacheV2"], cfg["oauth:tokenCache"]];
+    for (const raw of candidates) {
+      let obj = null;
+      if (raw && typeof raw === "object") {
+        obj = raw;
+      } else if (typeof raw === "string") {
+        const trimmed = raw.trim();
+        if (trimmed.startsWith("{")) {
+          try {
+            obj = JSON.parse(trimmed);
+          } catch {}
+        }
+      }
+      if (!obj || typeof obj !== "object") continue;
+
+      const entries = typeof obj.accessToken === "string" ? [obj] : Object.values(obj);
+      for (const entry of entries) {
+        if (!entry || typeof entry !== "object") continue;
+        const tok =
+          (typeof entry.accessToken === "string" && entry.accessToken.trim()) ||
+          (typeof entry.oauthToken === "string" && entry.oauthToken.trim()) ||
+          "";
+        if (!tok) continue;
+        return {
+          accessToken: tok,
+          refreshToken: typeof entry.refreshToken === "string" ? entry.refreshToken.trim() : "",
+          expiresAt: typeof entry.expiresAt === "number" ? entry.expiresAt : null,
+          email: (typeof entry.email === "string" && entry.email.trim()) || "",
+          label: (typeof entry.label === "string" && entry.label.trim()) || "",
+          accountUuid:
+            (typeof entry.accountUuid === "string" && entry.accountUuid.trim()) ||
+            (typeof cfg.lastKnownAccountUuid === "string" && cfg.lastKnownAccountUuid.trim()) ||
+            "",
+          orgUuid: typeof entry.orgUuid === "string" ? entry.orgUuid.trim() : "",
+          mtimeMs: st.mtimeMs || 0,
+        };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function normalizeUtilizationFraction(val) {
@@ -4693,6 +5245,34 @@ function buildCombinedQuotaResponse(endpointKind, summary, nowMs = Date.now()) {
         });
       }
     }
+    const hasChatGptAccount =
+      Boolean(summary.chatgptUsage?.hasAccounts) ||
+      summary.accounts.some((a) => a && a.authMethod === "chatgpt");
+    const chatgptQuota = hasChatGptAccount
+      ? summary.chatgptUsage?.hasAccounts
+        ? summary.chatgptUsage
+        : getChatGptWebQuotaSnapshot()
+      : null;
+    if (chatgptQuota?.hasAccounts && !groups.some((g) => String(g.displayName || "") === "ChatGPT (Web)")) {
+      groups = [
+        ...groups,
+        {
+          displayName: "ChatGPT (Web)",
+          description: chatgptQuota.description,
+          buckets: [
+            {
+              bucketId: "chatgpt",
+              displayName: chatgptQuota.planTier ? `ChatGPT ${chatgptQuota.planTier}` : "ChatGPT",
+              window: "web",
+              resetTime: chatgptQuota.resetTime || null,
+              description: chatgptQuota.description,
+              disabled: false,
+              combinedRemainingFraction: chatgptQuota.frac,
+            },
+          ],
+        },
+      ];
+    }
     if (groups.length === 0) return null;
     const out = {
       groups: groups.map((g) => ({
@@ -5052,6 +5632,10 @@ function buildLocalCredentialBundle() {
     }
   } catch {}
 
+  try {
+    discoverChatOnSteroidsSession();
+  } catch {}
+
   const snapRoot = getProfilesSnapshotDir();
   try {
     if (fs.existsSync(snapRoot)) {
@@ -5075,6 +5659,9 @@ function buildLocalCredentialBundle() {
   const claudeCredsPath = path.join(home, ".claude", ".credentials.json");
   const claudeCredentials = readB64(claudeCredsPath);
   const claudeCredentialsJson = readJsonSafe(claudeCredsPath, null);
+  const planUsagePath = getClaudeDesktopPlanUsagePath();
+  const claudePlanUsageHistory = readB64(planUsagePath);
+  const planUsageHistoryJson = readJsonSafe(planUsagePath, null);
 
   let claudeState = null;
   let claudeStateJson = null;
@@ -5115,10 +5702,12 @@ function buildLocalCredentialBundle() {
     claudeCredentials,
     claudeState,
     claudeProfiles,
+    claudePlanUsageHistory,
     claudePool: {
       stateJson: claudeStateJson,
       profiles: claudePoolProfiles,
       claudeCredentialsJson,
+      planUsageHistory: planUsageHistoryJson,
     },
   };
 }
@@ -5230,29 +5819,9 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
       } catch {}
     }
 
-    // 2. Write claude-account/state.json and claude-account/profiles/<name>/session.json
+    // 2. Write claude-account/profiles/<name>/session.json and merge claude-account/state.json
     const shouldWriteClaudePool = Boolean(targetHome || opts.claudeStateDir || claudePool);
     if (shouldWriteClaudePool) {
-      const stateBuf =
-        (() => {
-          try {
-            if (claudePool?.stateJson) return encodeJsonPayload(claudePool.stateJson);
-          } catch {}
-          if (typeof bundle.claudeState === "string" && bundle.claudeState.length > 0) {
-            try {
-              return Buffer.from(bundle.claudeState, "base64");
-            } catch {}
-          }
-          return null;
-        })();
-
-      if (stateBuf) {
-        try {
-          writeFileAtomic(path.join(targetClaudeStateDir, "state.json"), stateBuf, 0o600);
-          filesWritten += 1;
-        } catch {}
-      }
-
       const claudeProfilesRoot = path.resolve(targetClaudeStateDir, "profiles");
       const writeClaudeProfile = (pName, rawVal) => {
         if (typeof pName !== "string" || !PROFILE_NAME_RE.test(pName) || pName === "." || pName === "..") return;
@@ -5280,6 +5849,88 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
           if (typeof b64 !== "string" || !b64) continue;
           writeClaudeProfile(pName, b64);
         }
+      }
+
+      const incomingStateObj = (() => {
+        try {
+          if (claudePool?.stateJson && typeof claudePool.stateJson === "object") {
+            return claudePool.stateJson;
+          }
+        } catch {}
+        if (typeof bundle.claudeState === "string" && bundle.claudeState.length > 0) {
+          try {
+            const parsed = JSON.parse(Buffer.from(bundle.claudeState, "base64").toString("utf8"));
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+          } catch {}
+        }
+        return null;
+      })();
+
+      if (incomingStateObj) {
+        try {
+          const statePath = path.join(targetClaudeStateDir, "state.json");
+          const existingState = readJsonSafe(statePath, null);
+          const merged =
+            existingState && typeof existingState === "object" && !Array.isArray(existingState)
+              ? { ...existingState, ...incomingStateObj }
+              : { ...incomingStateObj };
+
+          // Never let an empty incoming state clobber an active profile or existing order on the target host.
+          const existingOrder = Array.isArray(existingState?.order) ? existingState.order : [];
+          const incomingOrder = Array.isArray(incomingStateObj.order) ? incomingStateObj.order : [];
+          const combinedOrder = [];
+          for (const n of [...incomingOrder, ...syncedClaudeProfiles, ...existingOrder]) {
+            if (typeof n === "string" && PROFILE_NAME_RE.test(n) && !combinedOrder.includes(n)) {
+              combinedOrder.push(n);
+            }
+          }
+          if (combinedOrder.length > 0) {
+            merged.order = combinedOrder;
+          }
+          const incomingActive =
+            typeof incomingStateObj.active === "string" && incomingStateObj.active.trim()
+              ? incomingStateObj.active.trim()
+              : null;
+          const existingActive =
+            typeof existingState?.active === "string" && existingState.active.trim()
+              ? existingState.active.trim()
+              : null;
+          merged.active = incomingActive || existingActive || syncedClaudeProfiles[0] || combinedOrder[0] || null;
+
+          if (existingState?.cooldowns && typeof existingState.cooldowns === "object") {
+            merged.cooldowns = { ...existingState.cooldowns, ...(incomingStateObj.cooldowns || {}) };
+          }
+          if (existingState?.usage && typeof existingState.usage === "object") {
+            merged.usage = { ...existingState.usage, ...(incomingStateObj.usage || {}) };
+          }
+          writeFileAtomic(statePath, Buffer.from(JSON.stringify(merged, null, 2) + "\n", "utf8"), 0o600);
+          filesWritten += 1;
+        } catch {}
+      }
+
+      // 3. Write ~/.config/Claude/plan-usage-history.json so quota/usage stays synced without launching Claude Desktop locally
+      const planUsageBuf = (() => {
+        try {
+          if (claudePool?.planUsageHistory) return encodeJsonPayload(claudePool.planUsageHistory);
+        } catch {}
+        if (typeof bundle.claudePlanUsageHistory === "string" && bundle.claudePlanUsageHistory.length > 0) {
+          try {
+            return Buffer.from(bundle.claudePlanUsageHistory, "base64");
+          } catch {}
+        }
+        return null;
+      })();
+
+      if (planUsageBuf) {
+        try {
+          const targetClaudeConfigDir = opts.claudeConfigDir
+            ? path.resolve(opts.claudeConfigDir)
+            : targetHome && targetHome !== path.resolve(getHome())
+              ? getClaudeDesktopConfigDir(targetHome)
+              : getClaudeDesktopConfigDir();
+          writeFileAtomic(path.join(targetClaudeConfigDir, "plan-usage-history.json"), planUsageBuf, 0o600);
+          filesWritten += 1;
+        } catch {}
       }
     }
   }
@@ -5322,7 +5973,9 @@ const REMOTE_SYNC_PY_SCRIPT = [
   "  if os.path.isdir(d):",
   "    sb = read_b64(os.path.join(d, 'session.json'))",
   "    if sb: claude_profiles[os.path.basename(d)] = sb",
-  "print(json.dumps({'profiles': profiles, 'claudeMd': claude_b64, 'claudeCredentials': claude_creds_b64, 'claudeState': claude_state_b64, 'claudeProfiles': claude_profiles}))",
+  "ccfg_dir = os.environ.get('CLAUDE_DESKTOP_CONFIG_DIR') or os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.join(home, '.config'), 'Claude')",
+  "claude_usage_b64 = read_b64(os.path.join(ccfg_dir, 'plan-usage-history.json'))",
+  "print(json.dumps({'profiles': profiles, 'claudeMd': claude_b64, 'claudeCredentials': claude_creds_b64, 'claudeState': claude_state_b64, 'claudeProfiles': claude_profiles, 'claudePlanUsageHistory': claude_usage_b64}))",
 ].join("\n");
 
 module.exports = {
@@ -5345,8 +5998,19 @@ module.exports = {
   findFirstChatGptWebSession,
   AI_STUDIO_LIST_MODELS_RPC_URL,
   CHATGPT_MODELS_URL,
+  CHATGPT_AUTH_SESSION_URL,
+  CHATGPT_ACCOUNTS_CHECK_URL,
   ANTHROPIC_MODELS_URL,
   FALLBACK_CLAUDE_MODELS,
+  FALLBACK_CHATGPT_MODELS,
+  getChatOnSteroidsDirs,
+  decryptChromiumLinuxCookieValue,
+  readChatOnSteroidsCookies,
+  discoverChatOnSteroidsSession,
+  fetchChatGptAuthSession,
+  parseChatGptAccountCheckResponse,
+  fetchChatGptWebUsage,
+  getChatGptWebQuotaSnapshot,
   isRateLimitResponse,
   parseCooldownMs,
   buildCombinedQuotaResponse,
@@ -5366,6 +6030,9 @@ module.exports = {
   getAiStudioFallbackConfig,
   getClaudeDesktopBackendConfig,
   getClaudeDesktopQuotaSnapshot,
+  getClaudeDesktopConfigDir,
+  getClaudeAccountStateDir,
+  readClaudeDesktopConfigOAuth,
   readClaudePlanUsageHistoryFallback,
   sanitizeAiStudioRequest,
   translateGeminiToAnthropicRequest,
