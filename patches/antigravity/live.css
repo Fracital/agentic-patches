@@ -209,7 +209,7 @@ body[data-theme="dark"] {
   opacity: 1;
 }
 
-/* Google Material 3 Account Chooser popover */
+/* Google Material 3 Account Chooser popover (100% theme-integrated) */
 #agy-account-menu {
   position: fixed;
   z-index: 2147483000;
@@ -217,15 +217,16 @@ body[data-theme="dark"] {
   max-width: 340px;
   padding: 6px 0;
   border-radius: 12px;
-  background: var(--agy-m3-surface);
-  color: var(--agy-m3-text);
-  border: 1px solid var(--agy-m3-border);
-  box-shadow: var(--agy-m3-shadow);
+  background: var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface)));
+  color: var(--agy-theme-fg, var(--agy-m3-text));
+  border: 1px solid var(--agy-theme-border, var(--agy-m3-border));
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.34), 0 2px 8px rgba(0, 0, 0, 0.2);
   font-family: "Google Sans", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 13px;
   line-height: 1.35;
   -webkit-font-smoothing: antialiased;
   user-select: none;
+  contain: layout style;
 }
 
 #agy-account-menu[hidden] {
@@ -237,7 +238,7 @@ body[data-theme="dark"] {
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.02em;
-  color: var(--agy-m3-text-muted);
+  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
 }
 
 .agy-m3-account-list {
@@ -322,9 +323,9 @@ body[data-theme="dark"] {
   font-size: 10px;
   font-weight: 500;
   line-height: 1.35;
-  color: var(--agy-m3-text-muted);
-  background: var(--agy-m3-surface-subtle);
-  border: 1px solid var(--agy-m3-border);
+  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
+  background: var(--agy-theme-surface, var(--agy-m3-surface-subtle));
+  border: 1px solid var(--agy-theme-border, var(--agy-m3-border));
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -332,7 +333,7 @@ body[data-theme="dark"] {
 .agy-m3-email {
   font-size: 13px;
   font-weight: 500;
-  color: var(--agy-m3-text);
+  color: var(--agy-theme-fg, var(--agy-m3-text));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -340,7 +341,7 @@ body[data-theme="dark"] {
 
 .agy-m3-sub {
   font-size: 11px;
-  color: var(--agy-m3-text-muted);
+  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -355,12 +356,12 @@ body[data-theme="dark"] {
   padding: 7px 10px;
   border-radius: 8px;
   background: transparent;
-  color: var(--agy-m3-text);
+  color: var(--agy-theme-fg, var(--agy-m3-text));
   transition: background-color 120ms ease;
 }
 
 .agy-m3-pool-item:hover {
-  background: var(--agy-m3-surface-hover);
+  background: var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover));
 }
 
 .agy-m3-pool-item[data-excluded="true"] {
@@ -441,28 +442,69 @@ body.vscode-dark .agy-m3-badge-cooldown {
 
 .agy-m3-divider {
   height: 1px;
-  margin: 6px 0;
-  background: var(--agy-m3-divider);
+  margin: 6px 8px;
+  background: var(--agy-theme-border, var(--agy-m3-divider));
+  opacity: 0.72;
+}
+
+.agy-m3-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 6px;
 }
 
 .agy-m3-action-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
+  gap: 8px;
   width: 100%;
-  padding: 8px 14px;
+  box-sizing: border-box;
+  padding: 7px 10px;
   border: 0;
+  border-radius: 8px;
   background: transparent;
-  color: var(--agy-m3-accent);
+  color: var(--agy-theme-fg, var(--agy-m3-text));
   font: inherit;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
   text-align: left;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .agy-m3-action-row:hover {
-  background: var(--agy-m3-surface-hover);
+  background: var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover));
+}
+
+.agy-m3-action-row:focus {
+  outline: none;
+}
+
+.agy-m3-action-row:focus-visible {
+  outline: 1px solid var(--agy-theme-border, var(--agy-m3-border));
+  outline-offset: -1px;
+}
+
+.agy-m3-action-plus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--agy-theme-accent, var(--agy-m3-accent));
+  opacity: 0.88;
+}
+
+.agy-m3-action-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .agy-m3-toggle-label {
@@ -746,6 +788,8 @@ body.vscode-dark .agy-m3-badge-cooldown {
   opacity: 1;
   transform: translateY(0);
   transition: opacity 220ms ease, transform 220ms ease;
+  will-change: transform, opacity;
+  contain: layout style;
 }
 
 .agy-collab-typing-pill[data-fading="true"] {
@@ -825,8 +869,42 @@ body[data-theme="dark"] .agy-collab-typing-pill {
   pointer-events: none !important;
   overflow: hidden !important;
   contain: strict !important;
+  isolation: isolate !important;
   will-change: transform !important;
   transform: translateZ(0) !important;
+}
+
+.agy-fx-bg-canvas {
+  will-change: transform !important;
+  transform: translateZ(0) !important;
+  backface-visibility: hidden !important;
+}
+
+/* GPU compositor layer promotion for Antigravity built-in seasonal snow and frost overlays.
+   Note: holiday-snow-overlay renders its canvas above the composer (top: -96px), so keep
+   contain to layout style (not paint) to avoid clipping falling flakes. */
+[data-testid="holiday-snow-overlay"] {
+  contain: layout style !important;
+  isolation: isolate !important;
+}
+
+[data-testid="holiday-snow-overlay"] > canvas {
+  will-change: transform !important;
+  transform: translateZ(0) !important;
+  backface-visibility: hidden !important;
+}
+
+[data-testid="holiday-frost-overlay"] {
+  contain: strict !important;
+  isolation: isolate !important;
+  will-change: transform !important;
+  transform: translateZ(0) !important;
+}
+
+[data-testid="holiday-frost-overlay"] > canvas {
+  will-change: transform !important;
+  transform: translateZ(0) !important;
+  backface-visibility: hidden !important;
 }
 
 .agy-fx-bg-canvas,
@@ -924,17 +1002,26 @@ html.agy-bg-active.agy-bg-glass.agy-bg-glass [data-theme] {
   --color-secondary: color-mix(in srgb, var(--agy-theme-secondary, var(--agy-theme-raised, #242732)) 66%, transparent) !important;
 }
 
+/* Limit backdrop-filter to top-level chrome panels in glass mode only.
+   Do not apply backdrop-filter to .bg-card (which matches dozens of scrolling chat cards
+   and forces per-card GPU readback + blur passes every animation frame) or to nested navs. */
 html.agy-bg-active.agy-bg-glass aside:not([role="dialog"] *),
-html.agy-bg-active.agy-bg-glass nav:not([role="dialog"] *),
-html.agy-bg-active.agy-bg-glass .sidebar:not([role="dialog"] *),
-html.agy-bg-active.agy-bg-glass .bg-sidebar:not([role="dialog"] *),
-html.agy-bg-active.agy-bg-glass .bg-card:not([role="dialog"] *),
+html.agy-bg-active.agy-bg-glass .sidebar:not([role="dialog"] *):not(aside *),
+html.agy-bg-active.agy-bg-glass .bg-sidebar:not([role="dialog"] *):not(aside *):not(.sidebar *),
 html.agy-bg-active.agy-bg-glass [data-agy-role="composer"] {
   backdrop-filter: blur(var(--agy-panel-blur, 10px)) !important;
   -webkit-backdrop-filter: blur(var(--agy-panel-blur, 10px)) !important;
+  isolation: isolate;
 }
 
-/* Keep Settings dialogs, popovers, and menus 100% solid opaque and readable when a shader is active */
+html.agy-bg-active.agy-bg-glass aside:not([role="dialog"] *),
+html.agy-bg-active.agy-bg-glass .sidebar:not([role="dialog"] *) {
+  contain: layout style;
+}
+
+/* Keep Settings dialogs, popovers, and menus readable when a shader is active.
+   When glass mode is off, keep them solid opaque; when glass mode is on, apply sleek frosted glass
+   ONLY on the outer dialog/menu container (never on nested children to avoid double-blur). */
 html.agy-bg-active [role="dialog"],
 html.agy-bg-active [role="alertdialog"],
 html.agy-bg-active [role="menu"],
@@ -990,6 +1077,53 @@ html.agy-bg-active.light [role="dialog"] .bg-background {
   background-color: var(--agy-theme-bg, #ffffff) !important;
 }
 
+/* Frosted glass for outer modals, settings dialogs, and popups when Glass mode is enabled */
+html.agy-bg-active.agy-bg-glass [role="dialog"],
+html.agy-bg-active.agy-bg-glass [role="alertdialog"] {
+  background-color: color-mix(in srgb, var(--agy-theme-bg, #14151a) 82%, transparent) !important;
+  backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
+  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
+  border: 1px solid color-mix(in srgb, var(--agy-theme-border, rgba(255, 255, 255, 0.16)) 82%, rgba(255, 255, 255, 0.12)) !important;
+  isolation: isolate;
+}
+
+html.agy-bg-active.agy-bg-glass [role="dialog"] .agy-shell,
+html.agy-bg-active.agy-bg-glass [role="dialog"] .agy-inset-shell,
+html.agy-bg-active.agy-bg-glass [role="dialog"] .agy-sheet,
+html.agy-bg-active.agy-bg-glass [role="dialog"] .bg-background {
+  background-color: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html.agy-bg-active.agy-bg-glass [role="menu"],
+html.agy-bg-active.agy-bg-glass [role="listbox"],
+html.agy-bg-active.agy-bg-glass #agy-account-menu {
+  background-color: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #14151a)) 80%, transparent) !important;
+  backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
+  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
+  border: 1px solid color-mix(in srgb, var(--agy-theme-border, rgba(255, 255, 255, 0.16)) 82%, rgba(255, 255, 255, 0.14)) !important;
+  isolation: isolate;
+}
+
+html.agy-bg-active.agy-bg-glass.agy-theme-light [role="dialog"],
+html.agy-bg-active.agy-bg-glass.agy-theme-light [role="alertdialog"],
+html.agy-bg-active.agy-bg-glass.light [role="dialog"],
+html.agy-bg-active.agy-bg-glass.light [role="alertdialog"] {
+  background-color: color-mix(in srgb, var(--agy-theme-bg, #ffffff) 84%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--agy-theme-border, rgba(0, 0, 0, 0.14)) 85%, rgba(255, 255, 255, 0.35)) !important;
+}
+
+html.agy-bg-active.agy-bg-glass.agy-theme-light [role="menu"],
+html.agy-bg-active.agy-bg-glass.agy-theme-light [role="listbox"],
+html.agy-bg-active.agy-bg-glass.agy-theme-light #agy-account-menu,
+html.agy-bg-active.agy-bg-glass.light [role="menu"],
+html.agy-bg-active.agy-bg-glass.light [role="listbox"],
+html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
+  background-color: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #ffffff)) 84%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--agy-theme-border, rgba(0, 0, 0, 0.14)) 85%, rgba(255, 255, 255, 0.35)) !important;
+}
+
 /* Native Settings search and composite input polish (vertical icon alignment + consistent tokens) */
 [role="dialog"] :has(> input[placeholder*="Search" i]),
 [role="dialog"] :has(> input[type="search"]) {
@@ -1036,6 +1170,7 @@ html.agy-custom-theme-active [role="dialog"] :has(> input[type="search"]):focus-
   background: var(--agy-m3-surface-subtle);
   color: var(--agy-m3-text);
   box-sizing: border-box;
+  contain: layout style;
 }
 
 #agy-appearance-panel[data-agy-prepended="1"] {
@@ -1194,8 +1329,7 @@ html.agy-custom-theme-active [role="dialog"] :has(> input[type="search"]):focus-
   justify-content: center !important;
   pointer-events: auto !important;
   padding: 20px;
-  background: rgba(0, 0, 0, 0.56);
-  backdrop-filter: blur(6px);
+  background: rgba(0, 0, 0, 0.62);
 }
 
 #agy-add-account-modal {
@@ -1874,12 +2008,16 @@ html.agy-custom-theme-active [role="dialog"] :has(> input[type="search"]):focus-
 
 #agy-sidebar-profile-bar:hover,
 #agy-sidebar-profile-bar[aria-expanded="true"] {
-  background: var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover));
+  background: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)) 76%, transparent);
+}
+
+#agy-sidebar-profile-bar:focus {
+  outline: none;
 }
 
 #agy-sidebar-profile-bar:focus-visible {
-  outline: 2px solid var(--agy-theme-accent, var(--primary, var(--agy-m3-accent)));
-  outline-offset: -2px;
+  outline: 1px solid color-mix(in srgb, var(--agy-theme-border, rgba(255, 255, 255, 0.24)) 80%, transparent);
+  outline-offset: -1px;
 }
 
 .agy-sidebar-profile-left {

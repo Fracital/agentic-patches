@@ -91,7 +91,7 @@
 
   // ---- Onboarding / Welcome / Get Started Annihilation ----
   const WELCOME_ONBOARDING_TEXT_RE =
-    /\b(welcome to claude(?:\s+for\s+(?:linux|desktop|mac|macos|windows))?|getting started(?:\s+with\s+claude)?|get started(?:\s+with\s+claude)?)\b/i;
+    /\b(welcome to claude(?:\s+for\s+(?:linux|desktop|mac|macos|windows))?|claude\s+for\s+(?:linux|desktop|mac|macos|windows)|the fastest way to talk with claude|getting started(?:\s+with\s+claude)?|get started(?:\s+with\s+claude)?)\b/i;
 
   function isOwnPoolElement(el) {
     if (!(el instanceof HTMLElement)) return false;
@@ -212,14 +212,18 @@
     if (hasActiveChatComposer(document)) {
       return false;
     }
-    const candidates = document.querySelectorAll("h1, h2, h3, button, a");
+    const candidates = document.querySelectorAll("h1, h2, h3, p, button, a");
     for (const el of candidates) {
       if (!(el instanceof HTMLElement)) continue;
       if (isOwnPoolElement(el)) {
         continue;
       }
       const text = (el.textContent || "").trim();
-      if (/^(get started|getting started|welcome to claude(?:\s+for\s+(?:linux|desktop|mac|macos|windows))?)$/i.test(text)) {
+      if (
+        /^(get started|getting started|welcome to claude(?:\s+for\s+(?:linux|desktop|mac|macos|windows))?|claude\s+for\s+(?:linux|desktop|mac|macos|windows)|the fastest way to talk with claude)$/i.test(
+          text
+        )
+      ) {
         return true;
       }
     }

@@ -37,10 +37,12 @@ import {
 } from "../patches/claude/index.mjs";
 import {
   applyClaudeDesktopAsarPatch,
+  CLAUDE_BOOT_URL_MARKER,
   CLAUDE_MAIN_MARKER,
   CLAUDE_PRELOAD_START_MARKER,
   inspectClaudeDesktopAsar,
   patchClaudeLauncherJs,
+  patchClaudeMainBootUrlJs,
   patchClaudePreloadJs,
   restoreClaudeDesktopAsarPatch,
   verifyClaudeDesktopAsar,
@@ -2960,5 +2962,75 @@ test("claudeCustomPatches breaks involuntary-logout cookie loop, chains Claude w
   } finally {
     clearRejectedSessionKey();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("patchClaudeMainBootUrlJs forces default boot to /new and claudeCustomPatches escapes auth gates on fresh session", async () => {
+  const sampleChunk =
+    'var _5i="coldLaunch";function b5i(e,{storedSidebarMode:t,isCustom3p:n}){let r=t==="code"?"epitaxy":t,i=new URL(e);return r==="epitaxy"?(i.pathname="/epitaxy",i.searchParams.set(_5i,"1")):n?(i.pathname="/new",i.searchParams.set(_5i,"1")):r==="task"&&(i.pathname="/task/new",i.searchParams.set(_5i,"1")),i}';
+
+  const patched = patchClaudeMainBootUrlJs(sampleChunk);
+  assert.ok(patched.includes(CLAUDE_BOOT_URL_MARKER));
+  assert.equal(patchClaudeMainBootUrlJs(patched), patched);
+
+  const evalBoot = (mode, isCustom3p) =>
+    new Function(`${patched}; return b5i("https://claude.ai", { storedSidebarMode: ${JSON.stringify(mode)}, isCustom3p: ${Boolean(isCustom3p)} }).toString();`)();
+
+  assert.equal(evalBoot(undefined, false), "https://claude.ai/new?coldLaunch=1");
+  assert.equal(evalBoot("chat", false), "https://claude.ai/new?coldLaunch=1");
+  assert.equal(evalBoot("code", false), "https://claude.ai/epitaxy?coldLaunch=1");
+  assert.equal(evalBoot("task", false), "https://claude.ai/task/new?coldLaunch=1");
+  assert.equal(evalBoot(undefined, true), "https://claude.ai/new?coldLaunch=1");
+
+  const {
+    isAnyLoginOrAuthGateUrl,
+    markSessionKeyRejected,
+    isSessionKeyRejected,
+    clearRejectedSessionKey,
+    activateFreshSession,
+  } = require("../patches/claude/claudeCustomPatches.js");
+
+  assert.equal(isAnyLoginOrAuthGateUrl("https://claude.ai/login?from=logout&reauth=1"), true);
+  assert.equal(isAnyLoginOrAuthGateUrl("https://claude.ai/logout?involuntary=1"), true);
+  assert.equal(isAnyLoginOrAuthGateUrl("https://claude.ai/welcome"), true);
+  assert.equal(isAnyLoginOrAuthGateUrl("app://localhost/setup-desktop-3p"), true);
+  assert.equal(isAnyLoginOrAuthGateUrl("https://claude.ai/new"), false);
+  assert.equal(isAnyLoginOrAuthGateUrl("https://claude.ai/chat/abc-123"), false);
+
+  try {
+    clearRejectedSessionKey();
+    const sk = "sk-ant-sid02-fresh-session-key-12345";
+    markSessionKeyRejected(sk, "test");
+    assert.equal(isSessionKeyRejected(sk), true);
+
+    const setCookies = [];
+    const mockSes = {
+      cookies: {
+        async set(c) {
+          setCookies.push(c);
+        },
+        async remove() {},
+        async flushStore() {},
+      },
+    };
+    const sessionObj = {
+      accountUuid: "acct-fresh-1",
+      cookies: [{ name: "sessionKey", value: sk }],
+    };
+
+    // Without clearRejection, rejected key is still blocked (anti-loop)
+    assert.equal(await activateFreshSession(mockSes, sessionObj, { clearRejection: false, navigate: false }), false);
+    assert.equal(setCookies.length, 0);
+
+    // With clearRejection (explicit syncRemote / switch), rejection clears and cookies hydrate
+    assert.equal(await activateFreshSession(mockSes, sessionObj, { clearRejection: true, navigate: false }), true);
+    assert.equal(isSessionKeyRejected(sk), false);
+    assert.equal(setCookies.length, 1);
+    assert.equal(setCookies[0].name, "sessionKey");
+
+    const liveJs = fs.readFileSync(path.resolve("patches/claude/live.js"), "utf8");
+    assert.ok(liveJs.includes("the fastest way to talk with claude"));
+  } finally {
+    clearRejectedSessionKey();
   }
 });

@@ -294,7 +294,11 @@
   `;
 
   const FRAG_HEADER = `
+    #ifdef GL_FRAGMENT_PRECISION_HIGH
+    precision highp float;
+    #else
     precision mediump float;
+    #endif
     varying vec2 v_uv;
     uniform vec2 u_res;
     uniform float u_time;
@@ -544,23 +548,25 @@
       }`,
     "pixel-snow": `${FRAG_HEADER}
       void main() {
-        float aspect = u_res.x / max(u_res.y, 1.0);
+        float invResY = 1.0 / max(u_res.y, 1.0);
+        float aspect = u_res.x * invResY;
         vec2 uv = v_uv;
         vec3 col = u_bg;
         float t = u_time * max(0.25, u_param.y);
+        float pushX = 0.0;
+        if (u_pointer_strength > 0.01) {
+          vec2 dm = (uv - u_mouse) * vec2(aspect, 1.0);
+          float d2 = dot(dm, dm);
+          if (d2 < 0.035) {
+            pushX = dm.x * exp(-d2 * 45.0) * 0.045 * u_pointer_strength;
+          }
+        }
         for (int layer = 0; layer < 4; layer++) {
           float fl = float(layer + 1);
           float depth = 0.35 + fl * 0.18;
           float cellCount = (18.0 + fl * 12.0) * u_param.x;
           vec2 p = uv;
-          if (u_pointer_strength > 0.01) {
-            vec2 dm = (uv - u_mouse) * vec2(aspect, 1.0);
-            float d2 = dot(dm, dm);
-            if (d2 < 0.035) {
-              float push = exp(-d2 * 45.0) * 0.045 * u_pointer_strength * depth;
-              p.x -= dm.x * push;
-            }
-          }
+          p.x -= pushX * depth;
           p.y += t * (0.045 + depth * 0.09);
           p.x += sin(t * (0.7 + fl * 0.25) + p.y * 5.0 + fl * 2.1) * 0.012;
           vec2 grid = p * vec2(cellCount * aspect, cellCount);
@@ -571,10 +577,13 @@
             vec2 center = vec2(0.25 + 0.5 * hash21(id + 11.3), 0.25 + 0.5 * hash21(id + 29.7));
             vec2 q = abs(f - center);
             float sz = 0.09 + 0.09 * depth;
-            float flake = step(max(q.x, q.y), sz);
-            float alpha = flake * (0.45 + 0.48 * depth);
-            vec3 tint = mix(u_c2, u_ribbon, depth);
-            col = mix(col, tint, alpha);
+            float aa = max(0.015, 0.65 * cellCount * invResY);
+            float flake = 1.0 - smoothstep(sz - aa, sz + aa, max(q.x, q.y));
+            if (flake > 0.001) {
+              float alpha = flake * (0.45 + 0.48 * depth);
+              vec3 tint = mix(u_c2, u_ribbon, depth);
+              col = mix(col, tint, alpha);
+            }
           }
         }
         gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
@@ -872,23 +881,25 @@
     "pixel-snow": `${WGSL_HEADER}
       @fragment
       fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-        let aspect = u.res.x / max(u.res.y, 1.0);
+        let invResY = 1.0 / max(u.res.y, 1.0);
+        let aspect = u.res.x * invResY;
         let uv = in.uv;
         var col = u.bg.rgb;
         let t = u.time * max(0.25, u.param.y);
+        var pushX = 0.0;
+        if (u.pointerStrength > 0.01) {
+          let dm = (uv - u.mouse) * vec2<f32>(aspect, 1.0);
+          let d2 = dot(dm, dm);
+          if (d2 < 0.035) {
+            pushX = dm.x * exp(-d2 * 45.0) * 0.045 * u.pointerStrength;
+          }
+        }
         for (var layer = 0; layer < 4; layer = layer + 1) {
           let fl = f32(layer + 1);
           let depth = 0.35 + fl * 0.18;
           let cellCount = (18.0 + fl * 12.0) * u.param.x;
           var p = uv;
-          if (u.pointerStrength > 0.01) {
-            let dm = (uv - u.mouse) * vec2<f32>(aspect, 1.0);
-            let d2 = dot(dm, dm);
-            if (d2 < 0.035) {
-              let push = exp(-d2 * 45.0) * 0.045 * u.pointerStrength * depth;
-              p.x = p.x - dm.x * push;
-            }
-          }
+          p.x = p.x - pushX * depth;
           p.y = p.y + t * (0.045 + depth * 0.09);
           p.x = p.x + sin(t * (0.7 + fl * 0.25) + p.y * 5.0 + fl * 2.1) * 0.012;
           let grid = p * vec2<f32>(cellCount * aspect, cellCount);
@@ -899,10 +910,13 @@
             let center = vec2<f32>(0.25 + 0.5 * hash21(id + vec2<f32>(11.3)), 0.25 + 0.5 * hash21(id + vec2<f32>(29.7)));
             let q = abs(f - center);
             let sz = 0.09 + 0.09 * depth;
-            let flake = select(0.0, 1.0, max(q.x, q.y) <= sz);
-            let alpha = flake * (0.45 + 0.48 * depth);
-            let tint = mix(u.c2.rgb, u.ribbon.rgb, depth);
-            col = mix(col, tint, alpha);
+            let aa = max(0.015, 0.65 * cellCount * invResY);
+            let flake = 1.0 - smoothstep(sz - aa, sz + aa, max(q.x, q.y));
+            if (flake > 0.001) {
+              let alpha = flake * (0.45 + 0.48 * depth);
+              let tint = mix(u.c2.rgb, u.ribbon.rgb, depth);
+              col = mix(col, tint, alpha);
+            }
           }
         }
         return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
@@ -1163,8 +1177,10 @@
     let fallback2D = false;
     let glProgram = null;
     let glActiveShaderId = null;
+    let glProgramCache = new Map();
     let glQuadBuf = null;
     let glUniforms = null;
+    let glStaticUniformsDirty = true;
     let vertSrc = "";
     let shaders = {};
     let wgslShaders = {};
@@ -1199,6 +1215,7 @@
     let perfWindowStart = 0;
     let perfFrames = 0;
     let emaFrameMs = 8.3;
+    let emaWorkMs = 1.5;
     let measuredFps = 0;
     let initEpoch = 0;
 
@@ -1238,7 +1255,10 @@
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
-        if (gl) gl.viewport(0, 0, w, h);
+        if (gl) {
+          gl.viewport(0, 0, w, h);
+          glStaticUniformsDirty = true;
+        }
       }
     }
 
@@ -1274,10 +1294,19 @@
     function ensureWebGLProgram(key) {
       if (!gl) return false;
       if (glActiveShaderId === key && glProgram) return true;
-      if (glProgram) {
-        gl.deleteProgram(glProgram);
-        glProgram = null;
-        glUniforms = null;
+      const cached = glProgramCache.get(key);
+      if (cached) {
+        glProgram = cached.prog;
+        glUniforms = cached.uniforms;
+        glActiveShaderId = key;
+        gl.useProgram(glProgram);
+        gl.bindBuffer(gl.ARRAY_BUFFER, glQuadBuf);
+        if (glUniforms.aPos >= 0) {
+          gl.enableVertexAttribArray(glUniforms.aPos);
+          gl.vertexAttribPointer(glUniforms.aPos, 2, gl.FLOAT, false, 0, 0);
+        }
+        glStaticUniformsDirty = true;
+        return true;
       }
       const fragSrc = shaders[key];
       if (!fragSrc) return false;
@@ -1298,9 +1327,7 @@
         gl.deleteProgram(prog);
         return false;
       }
-      glProgram = prog;
-      glActiveShaderId = key;
-      glUniforms = {
+      const uniforms = {
         aPos: gl.getAttribLocation(prog, "a_pos"),
         uRes: gl.getUniformLocation(prog, "u_res"),
         uTime: gl.getUniformLocation(prog, "u_time"),
@@ -1313,12 +1340,17 @@
         uRibbon: gl.getUniformLocation(prog, "u_ribbon"),
         uParam: gl.getUniformLocation(prog, "u_param"),
       };
+      glProgramCache.set(key, { prog, uniforms });
+      glProgram = prog;
+      glActiveShaderId = key;
+      glUniforms = uniforms;
       gl.useProgram(glProgram);
       gl.bindBuffer(gl.ARRAY_BUFFER, glQuadBuf);
       if (glUniforms.aPos >= 0) {
         gl.enableVertexAttribArray(glUniforms.aPos);
         gl.vertexAttribPointer(glUniforms.aPos, 2, gl.FLOAT, false, 0, 0);
       }
+      glStaticUniformsDirty = true;
       return true;
     }
 
@@ -1485,8 +1517,8 @@
           }
           if (f.x < 0) f.x += 1;
           if (f.x > 1) f.x -= 1;
-          const sz = Math.max(2, Math.round(f.z * 4.5));
-          ctx2d.fillRect(Math.round(f.x * w), Math.round(f.y * h), sz, sz);
+          const sz = Math.max(2, f.z * 4.5);
+          ctx2d.fillRect(f.x * w, f.y * h, sz, sz);
         }
       } else if (shaderKey === "2d-antigravity") {
         const follow = Math.min(1, pointerStrength);
@@ -1658,17 +1690,20 @@
 
     function renderWebGL() {
       if (!gl || !glProgram || !glUniforms || !canvas) return;
-      const rib = palette.ribbon || palette.main;
-      if (glUniforms.uRes) gl.uniform2f(glUniforms.uRes, canvas.width, canvas.height);
+      if (glStaticUniformsDirty) {
+        const rib = palette.ribbon || palette.main;
+        if (glUniforms.uRes) gl.uniform2f(glUniforms.uRes, canvas.width, canvas.height);
+        if (glUniforms.uPointerStrength) gl.uniform1f(glUniforms.uPointerStrength, pointerStrength);
+        if (glUniforms.uC1) gl.uniform3f(glUniforms.uC1, palette.main[0], palette.main[1], palette.main[2]);
+        if (glUniforms.uC2) gl.uniform3f(glUniforms.uC2, palette.warm[0], palette.warm[1], palette.warm[2]);
+        if (glUniforms.uC3) gl.uniform3f(glUniforms.uC3, palette.cool[0], palette.cool[1], palette.cool[2]);
+        if (glUniforms.uBg) gl.uniform3f(glUniforms.uBg, palette.bg[0], palette.bg[1], palette.bg[2]);
+        if (glUniforms.uRibbon) gl.uniform3f(glUniforms.uRibbon, rib[0], rib[1], rib[2]);
+        if (glUniforms.uParam) gl.uniform3f(glUniforms.uParam, param[0], param[1], param[2]);
+        glStaticUniformsDirty = false;
+      }
       if (glUniforms.uTime) gl.uniform1f(glUniforms.uTime, simTimeSec);
       if (glUniforms.uMouse) gl.uniform2f(glUniforms.uMouse, mouseX, 1.0 - mouseY);
-      if (glUniforms.uPointerStrength) gl.uniform1f(glUniforms.uPointerStrength, pointerStrength);
-      if (glUniforms.uC1) gl.uniform3f(glUniforms.uC1, palette.main[0], palette.main[1], palette.main[2]);
-      if (glUniforms.uC2) gl.uniform3f(glUniforms.uC2, palette.warm[0], palette.warm[1], palette.warm[2]);
-      if (glUniforms.uC3) gl.uniform3f(glUniforms.uC3, palette.cool[0], palette.cool[1], palette.cool[2]);
-      if (glUniforms.uBg) gl.uniform3f(glUniforms.uBg, palette.bg[0], palette.bg[1], palette.bg[2]);
-      if (glUniforms.uRibbon) gl.uniform3f(glUniforms.uRibbon, rib[0], rib[1], rib[2]);
-      if (glUniforms.uParam) gl.uniform3f(glUniforms.uParam, param[0], param[1], param[2]);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
 
@@ -1697,7 +1732,7 @@
 
       if (pointerStrength > 0) {
         const lerpRate = 4.5 + pointerStrength * 4.0;
-        const alpha = Math.min(1, dt * lerpRate);
+        const alpha = 1 - Math.exp(-lerpRate * dt);
         mouseX += (targetMouseX - mouseX) * alpha;
         mouseY += (targetMouseY - mouseY) * alpha;
       } else {
@@ -1705,7 +1740,10 @@
         mouseY = 0.5;
       }
 
+      const renderStart = performance.now();
       renderFrame(dt);
+      const workMs = performance.now() - renderStart;
+      emaWorkMs = emaWorkMs * 0.9 + workMs * 0.1;
 
       perfFrames += 1;
       if (!perfWindowStart) perfWindowStart = now;
@@ -1715,9 +1753,10 @@
         perfFrames = 0;
         perfWindowStart = now;
 
-        // Adaptive resolution scaling keeps uncapped shaders smooth at 120fps+.
+        // Adaptive resolution scaling: downscale only on real GPU/CPU overload
+        // (high submission time or sub-45fps), never on healthy 60Hz/90Hz vsync displays.
         if (maxFps === 0 && (backend === "webgpu" || backend === "webgl2-worker")) {
-          if (emaFrameMs > 10.5) {
+          if (emaWorkMs > 4.5 || emaFrameMs > 22.0) {
             slowWindows += 1;
             fastWindows = 0;
             if (slowWindows >= 3 && adaptiveScale > 0.55) {
@@ -1725,7 +1764,7 @@
               slowWindows = 0;
               applyEffectiveCanvasSize();
             }
-          } else if (emaFrameMs < 5.5) {
+          } else if (emaWorkMs < 2.0 && emaFrameMs < 18.0) {
             fastWindows += 1;
             slowWindows = 0;
             if (fastWindows >= 6 && adaptiveScale < 1.0) {
@@ -1768,15 +1807,19 @@
       wgpuPipelines.clear();
       if (gl) {
         try {
-          if (glProgram) gl.deleteProgram(glProgram);
+          for (const entry of glProgramCache.values()) {
+            if (entry?.prog) gl.deleteProgram(entry.prog);
+          }
           if (glQuadBuf) gl.deleteBuffer(glQuadBuf);
         } catch {}
       }
+      glProgramCache.clear();
       gl = null;
       glProgram = null;
       glActiveShaderId = null;
       glQuadBuf = null;
       glUniforms = null;
+      glStaticUniformsDirty = true;
       ctx2d = null;
       fallback2D = false;
       canvas = null;
@@ -1880,6 +1923,7 @@
             targetMouseY = 0.5;
           }
         }
+        glStaticUniformsDirty = true;
         if (wgpuDevice && wgpuCtx) {
           if (!ensureWebGPUPipeline(shaderKey)) {
             dispose();
@@ -1895,7 +1939,7 @@
         } else if (ctx2d && !fallback2D && shaderKey !== prevShader) {
           initCanvas2D(shaderKey);
         }
-        renderFrame(0.008);
+        if (paused || !rafId) renderFrame(0.008);
         self.postMessage({ type: "status", backend });
         return;
       }
@@ -1906,7 +1950,7 @@
         baseHeight = Math.max(64, Math.floor(msg.height || 64));
         if (Number.isFinite(Number(msg.baseScale))) baseScale = Number(msg.baseScale);
         applyEffectiveCanvasSize();
-        renderFrame(0.008);
+        if (paused || !rafId) renderFrame(0.008);
         return;
       }
 
@@ -1983,6 +2027,30 @@
   let mainPerfWindowStart = 0;
   let mainPerfFrames = 0;
   let mainEmaFrameMs = 8.3;
+  let cachedViewportW = window.innerWidth || 1;
+  let cachedViewportH = window.innerHeight || 1;
+  let lastWorkerW = 0;
+  let lastWorkerH = 0;
+  let lastWorkerScale = 0;
+  let lastWorkerConfigKey = "";
+  let prefersReducedMotion = false;
+  let reducedMotionMql = null;
+  let onReducedMotionChange = null;
+  if (typeof window.matchMedia === "function") {
+    try {
+      reducedMotionMql = window.matchMedia("(prefers-reduced-motion: reduce)");
+      prefersReducedMotion = Boolean(reducedMotionMql.matches);
+      onReducedMotionChange = (ev) => {
+        prefersReducedMotion = Boolean(ev.matches);
+        syncLoopState();
+      };
+      if (typeof reducedMotionMql.addEventListener === "function") {
+        reducedMotionMql.addEventListener("change", onReducedMotionChange);
+      } else if (typeof reducedMotionMql.addListener === "function") {
+        reducedMotionMql.addListener(onReducedMotionChange);
+      }
+    } catch {}
+  }
   const listeners = new Set();
 
   function getPointerStrength() {
@@ -1995,7 +2063,7 @@
     if (config.id === "none") return true;
     if (!windowVisible || document.hidden) return true;
     if (config.pauseOnBlur && !windowFocused) return true;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return true;
+    if (prefersReducedMotion) return true;
     return false;
   }
 
@@ -2069,8 +2137,10 @@
   function computeCanvasSize() {
     const tier = TIERS[config.tier] || TIERS.balanced;
     const dpr = Math.min(window.devicePixelRatio || 1, tier.dpr);
-    const w = Math.max(64, Math.floor(window.innerWidth * tier.scale * dpr));
-    const h = Math.max(64, Math.floor(window.innerHeight * tier.scale * dpr));
+    cachedViewportW = window.innerWidth || 1;
+    cachedViewportH = window.innerHeight || 1;
+    const w = Math.max(64, Math.floor(cachedViewportW * tier.scale * dpr));
+    const h = Math.max(64, Math.floor(cachedViewportH * tier.scale * dpr));
     return { w, h, scale: tier.scale };
   }
 
@@ -2087,6 +2157,12 @@
     if (!hasPendingMouse) return;
     hasPendingMouse = false;
     if (config.id === "none" || config.pointerMode === "off" || isPaused()) return;
+    if (
+      Math.abs(pendingMouseX - targetMouseX) < 1e-4 &&
+      Math.abs(pendingMouseY - targetMouseY) < 1e-4
+    ) {
+      return;
+    }
     targetMouseX = pendingMouseX;
     targetMouseY = pendingMouseY;
     if (offscreenActive && worker) {
@@ -2096,10 +2172,8 @@
 
   function onPointerMove(ev) {
     if (config.id === "none" || config.pointerMode === "off" || isPaused()) return;
-    const w = window.innerWidth || 1;
-    const h = window.innerHeight || 1;
-    pendingMouseX = clamp(ev.clientX / w, 0, 1);
-    pendingMouseY = clamp(ev.clientY / h, 0, 1);
+    pendingMouseX = clamp(ev.clientX / cachedViewportW, 0, 1);
+    pendingMouseY = clamp(ev.clientY / cachedViewportH, 0, 1);
     hasPendingMouse = true;
     if (!pointerRafId) {
       pointerRafId = requestAnimationFrame(flushPointer);
@@ -2153,6 +2227,10 @@
     workerReady = false;
     workerMode = null;
     offscreenActive = false;
+    lastWorkerW = 0;
+    lastWorkerH = 0;
+    lastWorkerScale = 0;
+    lastWorkerConfigKey = "";
   }
 
   function destroyRenderers() {
@@ -2279,6 +2357,12 @@
     const { w, h, scale } = computeCanvasSize();
     perfStats.resolutionScale = scale;
     if (offscreenActive && worker) {
+      if (w === lastWorkerW && h === lastWorkerH && scale === lastWorkerScale) {
+        return;
+      }
+      lastWorkerW = w;
+      lastWorkerH = h;
+      lastWorkerScale = scale;
       worker.postMessage({ type: "resize", width: w, height: h, baseScale: scale });
       return;
     }
@@ -2331,8 +2415,8 @@
         if (f.y > 1.02) { f.y = -0.02; f.x = Math.random(); }
         if (f.x < 0) f.x += 1;
         if (f.x > 1) f.x -= 1;
-        const sz = Math.max(2, Math.round(f.z * 4.5));
-        ctx2d.fillRect(Math.round(f.x * w), Math.round(f.y * h), sz, sz);
+        const sz = Math.max(2, f.z * 4.5);
+        ctx2d.fillRect(f.x * w, f.y * h, sz, sz);
       }
     } else if (shaderKey === "2d-antigravity") {
       const follow = Math.min(1, strength);
@@ -2504,7 +2588,7 @@
     const strength = getPointerStrength();
     if (strength > 0) {
       const lerpRate = 4.5 + strength * 4.0;
-      const alpha = Math.min(1, dt * lerpRate);
+      const alpha = 1 - Math.exp(-lerpRate * dt);
       mouseX += (targetMouseX - mouseX) * alpha;
       mouseY += (targetMouseY - mouseY) * alpha;
     } else {
@@ -2659,6 +2743,10 @@
     workerReady = false;
     workerMode = force2DFallback ? "2d-fallback" : needs2D ? "2d" : "gpu";
     offscreenActive = true;
+    lastWorkerW = w;
+    lastWorkerH = h;
+    lastWorkerScale = scale;
+    lastWorkerConfigKey = `${opt.id}|${opt.shader}|${config.tier}|${config.pointerMode}|${cachedPaletteKey}`;
     runtimeBackend = force2DFallback || needs2D ? "2d-worker" : disableWebGPU ? "webgl2-worker" : "webgpu";
     perfStats.backend = runtimeBackend;
     perfStats.resolutionScale = scale;
@@ -2796,7 +2884,10 @@
     const tier = TIERS[config.tier] || TIERS.balanced;
     const param = Array.isArray(opt.p) ? opt.p : [1.0, 0.24, 1.0];
     const pal = getCurrentPalette();
+    const nextConfigKey = `${opt.id}|${opt.shader}|${config.tier}|${config.pointerMode}|${cachedPaletteKey}`;
     resizeCanvas();
+    if (nextConfigKey === lastWorkerConfigKey) return;
+    lastWorkerConfigKey = nextConfigKey;
     worker.postMessage({
       type: "update",
       shaderKey: opt.shader,
@@ -2882,6 +2973,8 @@
   }
 
   function onResize() {
+    cachedViewportW = window.innerWidth || 1;
+    cachedViewportH = window.innerHeight || 1;
     if (!canvasEl) return;
     if (resizeTimer) clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
@@ -3008,6 +3101,17 @@
     window.removeEventListener("focus", onFocus);
     window.removeEventListener("blur", onBlur);
     window.removeEventListener("storage", onStorageSync);
+    if (reducedMotionMql && onReducedMotionChange) {
+      try {
+        if (typeof reducedMotionMql.removeEventListener === "function") {
+          reducedMotionMql.removeEventListener("change", onReducedMotionChange);
+        } else if (typeof reducedMotionMql.removeListener === "function") {
+          reducedMotionMql.removeListener(onReducedMotionChange);
+        }
+      } catch {}
+      reducedMotionMql = null;
+      onReducedMotionChange = null;
+    }
     if (themeObserver) {
       try { themeObserver.disconnect(); } catch {}
       themeObserver = null;

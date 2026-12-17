@@ -657,6 +657,44 @@ function installRelaunchLoopGuard(app, opts = {}) {
   }
 }
 
+function resetLoginRedirectGuards() {
+  for (const wc of [...attachedContents]) {
+    if (!wc || wc.isDestroyed?.()) {
+      attachedContents.delete(wc);
+      continue;
+    }
+    loginRedirectGuard.delete(wc);
+  }
+}
+
+function clearSessionRejectionForCookies(cookies) {
+  if (!Array.isArray(cookies)) return;
+  for (const c of cookies) {
+    if (!c || (c.name !== "sessionKey" && c.name !== "sessionKeyV3")) continue;
+    if (typeof c.value === "string" && c.value.trim().length > 8) {
+      clearRejectedSessionKey(c.value);
+    }
+  }
+}
+
+async function activateFreshSession(ses, sessionObj, opts = {}) {
+  if (!ses || !sessionObj || !hasSessionKeyCookie(sessionObj.cookies)) return false;
+  const sk = getSessionKeyValue(sessionObj.cookies);
+  if (!sk) return false;
+  if (opts.clearRejection === true) {
+    clearSessionRejectionForCookies(sessionObj.cookies);
+  } else if (isSessionKeyRejected(sk)) {
+    return false;
+  }
+  const hydrated = await hydrateSessionCookies(ses, sessionObj);
+  if (!hydrated) return false;
+  resetLoginRedirectGuards();
+  if (opts.navigate !== false) {
+    reloadClaudeWindows({ forceToNewOnAuthGate: true });
+  }
+  return true;
+}
+
 function startSessionFileWatcher(ses, mgr, opts = {}) {
   if (sessionWatcherStarted) return;
   sessionWatcherStarted = true;
@@ -673,8 +711,12 @@ function startSessionFileWatcher(ses, mgr, opts = {}) {
         clearTimeout(sessionWatchTimer);
         sessionWatchTimer = setTimeout(() => {
           const loaded = loadSyncedAuthSession(mgr, { ...opts, force: true });
-          if (loaded.sessionObj && ses) {
-            void hydrateSessionCookies(ses, loaded.sessionObj);
+          const sk = getSessionKeyValue(loaded.cookies);
+          if (loaded.sessionObj && ses && sk && !isSessionKeyRejected(sk)) {
+            void activateFreshSession(ses, loaded.sessionObj, {
+              clearRejection: false,
+              navigate: true,
+            });
           }
         }, 250);
       });
@@ -782,6 +824,18 @@ function hasSessionCookies(sessionObj) {
   if (!sessionObj || typeof sessionObj !== "object") return false;
   if (hasSessionKeyCookie(sessionObj.cookies)) return true;
   return Array.isArray(sessionObj.cookies) && sessionObj.cookies.length > 0;
+}
+
+function isAnyLoginOrAuthGateUrl(url) {
+  if (!url || typeof url !== "string") return false;
+  return (
+    /^https?:\/\/(preview\.)?claude\.(ai|com)\/(login|logout|get-started|getting-started|onboarding|welcome)(\/|\?|$)/i.test(
+      url
+    ) ||
+    /^app:\/\/localhost\/(login|logout|get-started|getting-started|onboarding|welcome|setup-desktop-3p)(\/|\?|$)/i.test(
+      url
+    )
+  );
 }
 
 function isOnboardingOrLoginUrl(url) {
@@ -952,7 +1006,8 @@ async function exportActiveDesktopSession(opts = {}) {
       cookies = await captureSessionCookies(ses);
     } catch {}
   }
-  const hasCookies = hasSessionKeyCookie(cookies);
+  const capturedSk = getSessionKeyValue(cookies);
+  const hasCookies = hasSessionKeyCookie(cookies) && (!capturedSk || !isSessionKeyRejected(capturedSk));
   const extracted = extractOAuthFromDesktopConfig(safeStorage, configPath || resolveDesktopConfigPath());
   const hasOAuth = Boolean(extracted.oauth && extracted.oauth.accessToken);
 
@@ -1111,7 +1166,8 @@ function broadcastStateChange(status) {
   }
 }
 
-function reloadClaudeWindows() {
+function reloadClaudeWindows(opts = {}) {
+  const forceToNewOnAuthGate = opts.forceToNewOnAuthGate !== false;
   for (const wc of [...attachedContents]) {
     if (!wc || wc.isDestroyed?.()) {
       attachedContents.delete(wc);
@@ -1119,7 +1175,7 @@ function reloadClaudeWindows() {
     }
     try {
       const url = wc.getURL() || "";
-      if (isOnboardingOrLoginUrl(url)) {
+      if (isOnboardingOrLoginUrl(url) || (forceToNewOnAuthGate && isAnyLoginOrAuthGateUrl(url))) {
         wc.loadURL(getDestinationUrl(url)).catch(() => {});
       } else if (url.includes("claude.ai") || url.startsWith("app://localhost")) {
         wc.reload();
@@ -1305,12 +1361,7 @@ function registerIpcHandlers(electron, mgr) {
       const res = mgr.switchProfile(name);
       const ses = getDefaultSessionSafe(session);
       if (res.session && ses) {
-        const nextSk = getSessionKeyValue(res.session.cookies);
-        if (nextSk) clearRejectedSessionKey(nextSk);
-        const hydrated = await hydrateSessionCookies(ses, res.session);
-        if (hydrated) {
-          reloadClaudeWindows();
-        }
+        await activateFreshSession(ses, res.session, { clearRejection: true, navigate: true });
       }
       return res.status;
     },
@@ -1319,10 +1370,7 @@ function registerIpcHandlers(electron, mgr) {
       const activeSession = mgr.getActiveSession();
       const ses = getDefaultSessionSafe(session);
       if (activeSession && ses && hasSessionKeyCookie(activeSession.cookies)) {
-        const hydrated = await hydrateSessionCookies(ses, activeSession);
-        if (hydrated) {
-          reloadClaudeWindows();
-        }
+        await activateFreshSession(ses, activeSession, { clearRejection: true, navigate: true });
       }
       return res;
     },
@@ -1420,6 +1468,19 @@ function attachMainPatches() {
     }
   };
 
+  // Pre-warm synced auth cookies synchronously before any Electron session or navigation starts.
+  try {
+    loadSyncedAuthSession(mgr, { force: true });
+  } catch {}
+
+  try {
+    app.on("session-created", (ses) => {
+      try {
+        attachAuthCookieHeaderInjector(ses, mgr);
+      } catch {}
+    });
+  } catch {}
+
   try {
     app.on("web-contents-created", (_ev, wc) => {
       try {
@@ -1489,7 +1550,7 @@ function attachMainPatches() {
             void injectLiveAssets(wc);
             const url = wc.getURL?.() || "";
             const currentSes = getDefaultSessionSafe(session);
-            if (isTargetClaudeUrl(url) && mgr && currentSes) {
+            if (isTargetClaudeUrl(url) && !isAnyLoginOrAuthGateUrl(url) && mgr && currentSes) {
               scheduleAutoExport(currentSes, electron.safeStorage, mgr);
             }
           } catch {}
@@ -1533,7 +1594,10 @@ module.exports = {
   ensureSessionHydratedOrSynced,
   attachOnboardingNavigationGuard,
   tryOnboardingDomReadyRedirect,
+  isAnyLoginOrAuthGateUrl,
   isOnboardingOrLoginUrl,
+  activateFreshSession,
+  resetLoginRedirectGuards,
   hasSessionKeyCookie,
   resolveDefaultSyncHost,
   ALLOWED_CLAUDE_AUTH_COOKIES,

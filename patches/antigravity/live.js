@@ -206,8 +206,11 @@
   }
 
   function scanStickers(root = document) {
-    const imgs = root.querySelectorAll ? root.querySelectorAll("img") : [];
+    if (!root || !root.querySelectorAll) return;
+    const imgs = root.querySelectorAll("img:not([data-agy-sticker-checked='1'])");
     for (const img of imgs) {
+      if (!(img instanceof HTMLImageElement)) continue;
+      img.dataset.agyStickerChecked = "1";
       styleSticker(img);
     }
   }
@@ -294,28 +297,64 @@
     return set;
   }
 
+  const SKIP_WALK_TAGS = new Set([
+    "PRE",
+    "CODE",
+    "TEXTAREA",
+    "INPUT",
+    "SVG",
+    "CANVAS",
+    "SCRIPT",
+    "STYLE",
+    "NOSCRIPT",
+  ]);
+
+  function isExcludedWalkContainer(el, skipMessages) {
+    if (SKIP_WALK_TAGS.has(el.tagName)) return true;
+    const id = el.id;
+    if (
+      id &&
+      (id === MENU_ID ||
+        id === SIDEBAR_PROFILE_BAR_ID ||
+        id === CHAT_NOTE_ID ||
+        id === ACCOUNTS_VIEW_ID ||
+        id === APPEARANCE_PANEL_ID ||
+        id === MODELS_BROWSER_PANEL_ID ||
+        id === SETUP_BACKDROP_ID ||
+        id === ADD_ACCOUNT_BACKDROP_ID ||
+        id === "agy-fx-bg-host")
+    ) {
+      return true;
+    }
+    const tid = el.getAttribute("data-testid");
+    if (tid) {
+      if (tid === "holiday-snow-overlay" || tid === "holiday-frost-overlay") return true;
+      if (skipMessages && /message/i.test(tid)) return true;
+    }
+    if (skipMessages) {
+      if (el.getAttribute("contenteditable") === "true") return true;
+      const cls = typeof el.className === "string" ? el.className : "";
+      if (cls && (cls.includes("markdown") || cls.includes("prose") || cls.includes("Markdown") || cls.includes("Prose"))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function findNativeAccountAnchor(status) {
     const candidateEmails = getEmailSet(status);
     const displayNameLower = (latestIdentity?.displayName || DEFAULT_DISPLAY_NAME).toLowerCase();
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, {
+      acceptNode(n) {
+        if (!(n instanceof HTMLElement)) return NodeFilter.FILTER_SKIP;
+        return isExcludedWalkContainer(n, true) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      },
+    });
     let bestAnchor = null;
     let bestScore = -1;
     let node;
 
     while ((node = walker.nextNode())) {
-      if (!(node instanceof HTMLElement)) continue;
-      if (
-        node.closest(`#${MENU_ID}`) ||
-        node.closest(`#${SIDEBAR_PROFILE_BAR_ID}`) ||
-        node.closest(`#${CHAT_NOTE_ID}`) ||
-        node.closest(`#${ACCOUNTS_VIEW_ID}`) ||
-        node.closest(`#${SETUP_BACKDROP_ID}`) ||
-        node.closest(`#${ADD_ACCOUNT_BACKDROP_ID}`) ||
-        node.closest(`#${MODELS_BROWSER_PANEL_ID}`)
-      ) {
-        continue;
-      }
-      if (node.closest("pre, code, textarea, input")) continue;
       if (node.children.length > 6) continue;
 
       const orig = node.dataset?.agyOrigText || node.dataset?.agyOrigName;
@@ -341,7 +380,7 @@
         node.closest("[role='button'], button, .settings-row, .account-row, [class*='account'], [class*='Account']") ||
         node;
 
-      if (card.closest(`#${MENU_ID}`) || card.closest(`#${ACCOUNTS_VIEW_ID}`) || card.closest("pre, code")) continue;
+      if (card.closest(`#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, pre, code`)) continue;
       const cardRect = card.getBoundingClientRect();
       if (cardRect.width < 80 || cardRect.height < 20 || cardRect.height > 120) continue;
 
@@ -513,18 +552,22 @@
     const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
     const firstName = String(displayName).trim().split(/\s+/)[0] || "Darcy";
 
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(
+      document.body,
+      NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+      {
+        acceptNode(n) {
+          if (n.nodeType === Node.ELEMENT_NODE) {
+            return isExcludedWalkContainer(n, true) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+          }
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      }
+    );
     let txtNode;
     while ((txtNode = walker.nextNode())) {
       const parent = txtNode.parentElement;
       if (!parent) continue;
-      if (
-        parent.closest(
-          `pre, code, textarea, input, script, style, [contenteditable='true'], [data-testid*='message' i], [class*='markdown' i], [class*='prose' i], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
-        )
-      ) {
-        continue;
-      }
       if (!shouldMask) {
         if (parent.dataset?.agyOrigGreeting) {
           txtNode.nodeValue = parent.dataset.agyOrigGreeting;
@@ -682,19 +725,23 @@
       }
 
       const maskedCards = new Set();
-      const walker = document.createTreeWalker(dlg, NodeFilter.SHOW_TEXT);
+      const walker = document.createTreeWalker(
+        dlg,
+        NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+        {
+          acceptNode(n) {
+            if (n.nodeType === Node.ELEMENT_NODE) {
+              return isExcludedWalkContainer(n, false) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+            }
+            return NodeFilter.FILTER_ACCEPT;
+          },
+        }
+      );
       const emailNodes = [];
       let txtNode;
       while ((txtNode = walker.nextNode())) {
         const parent = txtNode.parentElement;
         if (!parent) continue;
-        if (
-          parent.closest(
-            `pre, code, textarea, input, script, style, #${ACCOUNTS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
-          )
-        ) {
-          continue;
-        }
         if (!shouldMask) {
           if (parent.dataset?.agyOrigDialogEmail !== undefined) {
             txtNode.nodeValue = parent.dataset.agyOrigDialogEmail;
@@ -782,6 +829,13 @@
 
     for (const el of candidates) {
       if (!(el instanceof HTMLElement)) continue;
+      // Cheap text/role check first to avoid forcing layout via getBoundingClientRect on every button.
+      const isSshRole = el.dataset?.agyRole === "ssh-pill";
+      const txt = isSshRole ? "" : (el.textContent || "").replace(/\s+/g, " ").trim();
+      const aria = isSshRole ? "" : (el.getAttribute("aria-label") || "").trim();
+      const isSettings = !isSshRole && (/^settings$/i.test(txt) || /^settings$/i.test(aria));
+      const isSsh = isSshRole || (/^ssh:\s*\S+/i.test(txt) && txt.length <= 48);
+      if (!isSettings && !isSsh) continue;
       if (
         el.closest(
           `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
@@ -794,17 +848,12 @@
       if (rect.left < 0 || rect.right > 420) continue;
       if (rect.top < vh * 0.45) continue;
 
-      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
-      const aria = (el.getAttribute("aria-label") || "").trim();
-      if (/^settings$/i.test(txt) || /^settings$/i.test(aria)) {
+      if (isSettings) {
         if (rect.bottom > settingsBottom) {
           settingsBottom = rect.bottom;
           settingsBtn = el;
         }
-      } else if (
-        el.dataset?.agyRole === "ssh-pill" ||
-        (/^ssh:\s*\S+/i.test(txt) && txt.length <= 48)
-      ) {
+      } else {
         if (rect.bottom > sshBottom) {
           sshBottom = rect.bottom;
           sshBtn = el;
@@ -1819,11 +1868,22 @@
       },
     ];
 
+    const actionList = document.createElement("div");
+    actionList.className = "agy-m3-action-list";
     for (const act of quickActions) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "agy-m3-action-row";
-      btn.textContent = act.label;
+      const cleanLabel = String(act.label || "").replace(/^\+\s*/, "");
+      const plus = document.createElement("span");
+      plus.className = "agy-m3-action-plus";
+      plus.setAttribute("aria-hidden", "true");
+      plus.textContent = "+";
+      const text = document.createElement("span");
+      text.className = "agy-m3-action-label";
+      text.textContent = ` ${cleanLabel}`;
+      btn.appendChild(plus);
+      btn.appendChild(text);
       btn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
         menuError = null;
@@ -1834,8 +1894,9 @@
           renderMenu();
         }
       });
-      menu.appendChild(btn);
+      actionList.appendChild(btn);
     }
+    menu.appendChild(actionList);
 
     if (menuError) {
       const errEl = document.createElement("div");
@@ -2314,24 +2375,47 @@
     "browser",
   ]);
 
-  function findSettingsNavInfo() {
+  let cachedSettingsNavInfo = null;
+
+  function findSettingsNavInfo(allowFullDocScan = true) {
+    if (
+      cachedSettingsNavInfo &&
+      cachedSettingsNavInfo.listContainer?.isConnected &&
+      (!cachedSettingsNavInfo.contentPane || cachedSettingsNavInfo.contentPane.isConnected)
+    ) {
+      return cachedSettingsNavInfo;
+    }
+    cachedSettingsNavInfo = null;
+
+    const dialogs = document.querySelectorAll("[role='dialog'], [role='alertdialog']");
+    if (dialogs.length === 0 && !allowFullDocScan) {
+      return null;
+    }
     const groups = new Map();
-    const candidates = document.querySelectorAll("button, [role='tab'], a, [role='button']");
+    const roots = dialogs.length > 0 ? Array.from(dialogs) : [document];
+    const candidates = [];
+    for (const root of roots) {
+      for (const el of root.querySelectorAll("button, [role='tab'], a, [role='button']")) {
+        candidates.push(el);
+      }
+    }
+    if (candidates.length === 0 && dialogs.length > 0 && allowFullDocScan) {
+      for (const el of document.querySelectorAll("button, [role='tab'], a, [role='button']")) {
+        candidates.push(el);
+      }
+    }
     for (const btn of candidates) {
       if (!(btn instanceof HTMLElement)) continue;
+      const label = (btn.textContent || "").trim().toLowerCase();
+      if (!SETTINGS_NAV_LABELS.has(label)) continue;
       if (
         btn.id === SETTINGS_TAB_ID ||
-        btn.closest(`#${MENU_ID}`) ||
-        btn.closest(`#${ACCOUNTS_VIEW_ID}`) ||
-        btn.closest(`#${APPEARANCE_PANEL_ID}`) ||
-        btn.closest(`#${MODELS_BROWSER_PANEL_ID}`) ||
-        btn.closest(`#${SETUP_BACKDROP_ID}`) ||
-        btn.closest(`#${ADD_ACCOUNT_BACKDROP_ID}`)
+        btn.closest(
+          `#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
+        )
       ) {
         continue;
       }
-      const label = (btn.textContent || "").trim().toLowerCase();
-      if (!SETTINGS_NAV_LABELS.has(label)) continue;
       // Walk up to 3 ancestor levels so buttons wrapped in <li> or <div> still group under their shared list container.
       let anc = btn.parentElement;
       for (let depth = 0; depth < 3 && anc; depth += 1) {
@@ -2417,7 +2501,7 @@
         sampleItemNode = sampleItemNode.parentElement;
       }
 
-      return {
+      cachedSettingsNavInfo = {
         listContainer,
         insertAfterBtn: insertAfterNode,
         inactiveSampleBtn: sampleBtn,
@@ -2427,6 +2511,7 @@
         modalRow,
         contentPane,
       };
+      return cachedSettingsNavInfo;
     }
     return null;
   }
@@ -2894,34 +2979,57 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   function tagThemeSurfaces(force = false) {
     const now = Date.now();
-    if (!force && now - lastTagScanAt < 800) return;
+    if (!force && now - lastTagScanAt < 1500) return;
     lastTagScanAt = now;
     try {
       // Tag key Antigravity surfaces once so themePresets.js rules style them consistently
       // even when native elements omit aria-label or data-testid attributes.
-      const buttons = document.querySelectorAll("button, [role='button']");
-      for (const el of buttons) {
-        if (!(el instanceof HTMLElement)) continue;
-        if (el.closest(`#${APPEARANCE_PANEL_ID}, #${ACCOUNTS_VIEW_ID}, #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}`)) continue;
-        const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
-        if (!el.dataset.agyRole && /^\+?\s*new conversation$/i.test(txt)) {
-          el.dataset.agyRole = "new-chat";
-        } else if (!el.dataset.agyRole && /^ssh:\s*\S+/i.test(txt) && txt.length <= 42) {
-          el.dataset.agyRole = "ssh-pill";
+      const hasNewChat = Boolean(document.querySelector("[data-agy-role='new-chat']"));
+      const hasSshPill = Boolean(document.querySelector("[data-agy-role='ssh-pill']"));
+      if (force || !hasNewChat || !hasSshPill) {
+        const buttons = document.querySelectorAll("button:not([data-agy-role]), [role='button']:not([data-agy-role])");
+        for (const el of buttons) {
+          if (!(el instanceof HTMLElement)) continue;
+          const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+          if (!txt || txt.length > 42) continue;
+          const isNewChat = /^\+?\s*new conversation$/i.test(txt);
+          const isSsh = !isNewChat && /^ssh:\s*\S+/i.test(txt);
+          if (!isNewChat && !isSsh) continue;
+          if (el.closest(`#${APPEARANCE_PANEL_ID}, #${ACCOUNTS_VIEW_ID}, #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}`)) continue;
+          el.dataset.agyRole = isNewChat ? "new-chat" : "ssh-pill";
         }
       }
 
-      const composers = document.querySelectorAll("textarea, [contenteditable='true']");
+      // Batch getBoundingClientRect reads before DOM attribute writes to avoid layout thrashing.
+      const composers = document.querySelectorAll(
+        "textarea:not([data-agy-composer-checked='1']), [contenteditable='true']:not([data-agy-composer-checked='1'])"
+      );
+      const pendingBoxes = [];
       for (const input of composers) {
         if (!(input instanceof HTMLElement)) continue;
-        if (input.closest("[role='dialog'], #agy-appearance-panel, #agy-settings-accounts-view, #agy-add-account-modal")) continue;
+        if (input.closest("[role='dialog'], #agy-appearance-panel, #agy-settings-accounts-view, #agy-add-account-modal")) {
+          input.dataset.agyComposerChecked = "1";
+          continue;
+        }
         const box =
           input.closest("[data-testid*='composer' i], form") ||
           input.parentElement?.parentElement;
         if (box instanceof HTMLElement && !box.dataset.agyRole) {
-          const rect = box.getBoundingClientRect();
+          pendingBoxes.push({ input, box });
+        } else {
+          input.dataset.agyComposerChecked = "1";
+        }
+      }
+      if (pendingBoxes.length > 0) {
+        const measured = pendingBoxes.map(({ input, box }) => ({
+          input,
+          box,
+          rect: box.getBoundingClientRect(),
+        }));
+        for (const { input, box, rect } of measured) {
           if (rect.width >= 200 && rect.height >= 36 && rect.height <= 360) {
             box.dataset.agyRole = "composer";
+            input.dataset.agyComposerChecked = "1";
           }
         }
       }
@@ -4016,7 +4124,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       "[role='menu'], [data-radix-menu-content], [data-slot='dropdown-menu-content']"
     );
     for (const menu of menus) {
-      if (!(menu instanceof HTMLElement)) continue;
+      if (!(menu instanceof HTMLElement) || menu.id === MENU_ID) continue;
       if (menu.querySelector("[data-agy-overview-browser='1']")) continue;
       if (!isOverviewDropdownMenu(menu)) continue;
 
@@ -4178,8 +4286,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     return { itemNode: clonedItem, tabBtn };
   }
 
-  function ensureSettingsAccountsTab() {
-    const info = findSettingsNavInfo();
+  function ensureSettingsAccountsTab(allowFullDocScan = true) {
+    const info = findSettingsNavInfo(allowFullDocScan);
     const existingTab = document.getElementById(SETTINGS_TAB_ID);
     const legacyBgTab = document.getElementById("agy-settings-backgrounds-tab");
     if (legacyBgTab) legacyBgTab.remove();
@@ -4342,7 +4450,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (authedCount > 0) return;
     const existingBackdrop = document.getElementById(SETUP_BACKDROP_ID);
     if (existingBackdrop && !existingBackdrop.hidden) return;
-    const pageText = (document.body?.innerText || document.body?.textContent || "").toLowerCase();
+    const pageText = (document.body?.textContent || "").toLowerCase();
     if (
       pageText.includes("welcome to antigravity") ||
       pageText.includes("continue with google") ||
@@ -4368,25 +4476,29 @@ html.agy-custom-theme-active .agy-btn-primary {
     let applyingRemoteDraftUntil = 0;
     const lastLocalInputAt = new WeakMap();
     const lastAppliedRemoteText = new WeakMap();
+    const validatedComposers = new WeakSet();
     const lastSentDraftByConv = new Map();
     const pendingSendTimers = new Map();
     const deferredApplyTimers = new WeakMap();
     const pillByKey = new Map(); // `${conversationId}:${clientId}` -> { el, composer, fadeTimer, removeTimer }
+    let repositionRafId = 0;
 
     function isCollabComposer(el) {
       if (!(el instanceof HTMLElement)) return false;
+      if (validatedComposers.has(el)) return true;
       if (
-        el.closest(`#${MENU_ID}`) ||
-        el.closest(`#${ACCOUNTS_VIEW_ID}`) ||
-        el.closest(`#${SETUP_BACKDROP_ID}`) ||
-        el.closest("[class*='setting' i], [aria-label*='setting' i], .monaco-editor")
+        el.closest(`#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${SETUP_BACKDROP_ID}, [class*='setting' i], [aria-label*='setting' i], .monaco-editor`)
       ) {
         return false;
       }
       if (el.classList.contains("inputarea")) return false;
       if (!el.matches(COMPOSER_SELECTOR)) return false;
       const rect = el.getBoundingClientRect();
-      return rect.width >= 120 && rect.height >= 16;
+      if (rect.width >= 120 && rect.height >= 16) {
+        validatedComposers.add(el);
+        return true;
+      }
+      return false;
     }
 
     function listCollabComposers() {
@@ -4587,6 +4699,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
 
     function repositionAllPills() {
+      if (pillByKey.size === 0) return;
       for (const [key, entry] of pillByKey.entries()) {
         if (!document.contains(entry.el)) {
           pillByKey.delete(key);
@@ -4594,6 +4707,14 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
         positionPill(entry.el, entry.composer);
       }
+    }
+
+    function scheduleRepositionPills() {
+      if (pillByKey.size === 0 || repositionRafId) return;
+      repositionRafId = requestAnimationFrame(() => {
+        repositionRafId = 0;
+        repositionAllPills();
+      });
     }
 
     function removePill(key) {
@@ -4786,8 +4907,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     document.addEventListener("input", onDocInputOrKeyup, true);
     document.addEventListener("keydown", onDocKeyDown, true);
     document.addEventListener("click", onDocClick, true);
-    window.addEventListener("resize", repositionAllPills, true);
-    window.addEventListener("scroll", repositionAllPills, true);
+    window.addEventListener("resize", scheduleRepositionPills, { capture: true, passive: true });
+    window.addEventListener("scroll", scheduleRepositionPills, { capture: true, passive: true });
 
     let unsubSync = null;
     if (typeof bridge.onEvent === "function") {
@@ -4818,11 +4939,15 @@ html.agy-custom-theme-active .agy-btn-primary {
     return {
       reposition: repositionAllPills,
       cleanup: () => {
+        if (repositionRafId) {
+          cancelAnimationFrame(repositionRafId);
+          repositionRafId = 0;
+        }
         document.removeEventListener("input", onDocInputOrKeyup, true);
         document.removeEventListener("keydown", onDocKeyDown, true);
         document.removeEventListener("click", onDocClick, true);
-        window.removeEventListener("resize", repositionAllPills, true);
-        window.removeEventListener("scroll", repositionAllPills, true);
+        window.removeEventListener("resize", scheduleRepositionPills, true);
+        window.removeEventListener("scroll", scheduleRepositionPills, true);
         if (unsubSync) {
           try {
             unsubSync();
@@ -5065,18 +5190,24 @@ html.agy-custom-theme-active .agy-btn-primary {
   const onboardingGuard = initOnboardingRouteGuard();
 
   let scanThrottleTimer = null;
+  let idleCallbackId = null;
+  let idleFallbackTimer = null;
   let lastDomPassAt = 0;
   let lastFullWalkAt = 0;
+  const DOM_SCAN_THROTTLE_MS = 300;
+  const FULL_WALK_INTERVAL_MS = 2500;
 
   function runDomPass(forceFullWalk = false) {
     if (document.hidden) return;
     const now = Date.now();
     lastDomPassAt = now;
-    const shouldWalk = forceFullWalk || now - lastFullWalkAt >= 1000;
+    const shouldWalk = forceFullWalk || now - lastFullWalkAt >= FULL_WALK_INTERVAL_MS;
     if (shouldWalk) lastFullWalkAt = now;
 
     removeLegacyPanels();
-    syncThemeClass();
+    if (shouldWalk || document.documentElement.classList.contains("agy-custom-theme-active")) {
+      syncThemeClass();
+    }
     tagThemeSurfaces(forceFullWalk);
     suppressIntrusivePopups();
     onboardingGuard.recoverIfStuck();
@@ -5084,13 +5215,17 @@ html.agy-custom-theme-active .agy-btn-primary {
     ensureSidebarProfileBar();
     maskSettingsDialogIdentity();
 
+    const sidebarProfileBar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
+    const hasSidebarBar = Boolean(sidebarProfileBar && sidebarProfileBar.isConnected);
     if (currentAnchor && currentAnchor.id === SIDEBAR_PROFILE_BAR_ID) {
       if (!document.contains(currentAnchor)) {
         currentAnchor = null;
         closeMenu();
       }
     } else if (!currentAnchor || !document.contains(currentAnchor)) {
-      if (shouldWalk) {
+      // Skip expensive full-body native account scan once the sidebar profile bar is mounted
+      // (settings dialogs are masked separately by maskSettingsDialogIdentity).
+      if (shouldWalk && !hasSidebarBar) {
         const anchor = findNativeAccountAnchor(latestStatus);
         if (anchor) {
           decorateAnchor(anchor);
@@ -5107,7 +5242,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (shouldWalk) {
       maskNativeGreetings();
     }
-    ensureSettingsAccountsTab();
+    ensureSettingsAccountsTab(shouldWalk);
     ensureOverviewDropdownBrowserButton();
     maybeOpenWelcomeSetupModal();
     collabSync.reposition();
@@ -5116,20 +5251,29 @@ html.agy-custom-theme-active .agy-btn-primary {
   function scheduleDomScan() {
     if (document.hidden || scanScheduled) return;
     const elapsed = Date.now() - lastDomPassAt;
-    if (elapsed < 180) {
+    if (elapsed < DOM_SCAN_THROTTLE_MS) {
       if (!scanThrottleTimer) {
         scanThrottleTimer = setTimeout(() => {
           scanThrottleTimer = null;
           scheduleDomScan();
-        }, 180 - elapsed);
+        }, DOM_SCAN_THROTTLE_MS - elapsed);
       }
       return;
     }
     scanScheduled = true;
-    requestAnimationFrame(() => {
+    const run = () => {
       scanScheduled = false;
+      idleCallbackId = null;
+      idleFallbackTimer = null;
       runDomPass(false);
-    });
+    };
+    // Defer non-critical DOM passes off requestAnimationFrame so snow/shader frames,
+    // scrolling, and typing never share their 8.3ms frame budget with DOM scans.
+    if (typeof window.requestIdleCallback === "function") {
+      idleCallbackId = window.requestIdleCallback(run, { timeout: 450 });
+    } else {
+      idleFallbackTimer = setTimeout(run, 60);
+    }
   }
 
   const IGNORED_ANIM_CLASS_RE = /\b(snow|snowflake|flake|particle|confetti)\b/i;
@@ -5143,6 +5287,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const id = node.id || "";
     if (
       id === "agy-fx-bg-host" ||
+      id === "agy-theme-style" ||
       id === MENU_ID ||
       id === SIDEBAR_PROFILE_BAR_ID ||
       id === ACCOUNTS_VIEW_ID ||
@@ -5153,6 +5298,10 @@ html.agy-custom-theme-active .agy-btn-primary {
     ) {
       return true;
     }
+    const tid = node.getAttribute?.("data-testid");
+    if (tid === "holiday-snow-overlay" || tid === "holiday-frost-overlay") {
+      return true;
+    }
     const cls = typeof node.className === "string" ? node.className : "";
     if (cls && (cls.includes("agy-collab-typing-pill") || IGNORED_ANIM_CLASS_RE.test(cls))) {
       return true;
@@ -5160,7 +5309,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (
       node.hasAttribute?.("data-agy-overview-browser") ||
       node.closest?.(
-        `#agy-fx-bg-host, #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, .agy-collab-typing-pill, [data-agy-overview-browser='1']`
+        `#agy-fx-bg-host, [data-testid='holiday-snow-overlay'], [data-testid='holiday-frost-overlay'], #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, .agy-collab-typing-pill, [data-agy-overview-browser='1']`
       )
     ) {
       return true;
@@ -5189,6 +5338,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   const observer = new MutationObserver((mutations) => {
+    if (document.hidden || scanScheduled || scanThrottleTimer) return;
     for (const m of mutations) {
       if (isIgnoredMutationNode(m.target)) continue;
       if (m.type === "childList") {
@@ -5245,6 +5395,15 @@ html.agy-custom-theme-active .agy-btn-primary {
       clearTimeout(scanThrottleTimer);
       scanThrottleTimer = null;
     }
+    if (idleCallbackId !== null && typeof window.cancelIdleCallback === "function") {
+      window.cancelIdleCallback(idleCallbackId);
+      idleCallbackId = null;
+    }
+    if (idleFallbackTimer) {
+      clearTimeout(idleFallbackTimer);
+      idleFallbackTimer = null;
+    }
+    cachedSettingsNavInfo = null;
     onboardingGuard.cleanup();
     collabSync.cleanup();
     observer.disconnect();

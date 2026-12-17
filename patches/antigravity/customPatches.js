@@ -108,8 +108,13 @@ function ensureBlobWorkerCspForSession(electronSession) {
   if (typeof electronSession.webRequest?.onHeadersReceived !== "function") return;
   cspRelaxedSessions.add(electronSession);
   try {
+    // Scope to document navigations only: worker-src CSP does not apply to subresources
+    // (scripts, stylesheets, images, XHR/fetch), avoiding main-process IPC on every local asset.
     electronSession.webRequest.onHeadersReceived(
-      { urls: ["http://127.0.0.1/*", "http://localhost/*"] },
+      {
+        urls: ["http://127.0.0.1/*", "http://localhost/*"],
+        types: ["mainFrame", "subFrame"],
+      },
       (details, callback) => {
         const headers = details?.responseHeaders;
         if (!headers || typeof headers !== "object") {
@@ -117,20 +122,27 @@ function ensureBlobWorkerCspForSession(electronSession) {
           return;
         }
         let modified = false;
-        const nextHeaders = { ...headers };
-        for (const key of Object.keys(nextHeaders)) {
+        let nextHeaders = null;
+        for (const key of Object.keys(headers)) {
           if (key.toLowerCase() !== "content-security-policy") continue;
-          const values = Array.isArray(nextHeaders[key]) ? nextHeaders[key] : [String(nextHeaders[key])];
-          nextHeaders[key] = values.map((policy) => {
+          const rawVal = headers[key];
+          const values = Array.isArray(rawVal) ? rawVal : [String(rawVal)];
+          let keyModified = false;
+          const updated = values.map((policy) => {
             if (typeof policy !== "string" || !policy.trim()) return policy;
             if (/\bworker-src\b/i.test(policy)) {
               if (/\bworker-src\b[^;]*\bblob:/i.test(policy)) return policy;
-              modified = true;
+              keyModified = true;
               return policy.replace(/(\bworker-src\b)/i, "$1 blob:");
             }
-            modified = true;
+            keyModified = true;
             return `${policy.replace(/;\s*$/, "")}; worker-src 'self' blob:`;
           });
+          if (keyModified) {
+            if (!nextHeaders) nextHeaders = { ...headers };
+            nextHeaders[key] = updated;
+            modified = true;
+          }
         }
         callback(modified ? { responseHeaders: nextHeaders } : {});
       }
@@ -414,7 +426,10 @@ let registeredMainStorage = null;
 let lastLocalHubPath = "/";
 let trayRuntime = null;
 let mainLiveModule = null;
+let mainLiveChecked = false;
 let mainReloadTimer;
+let livePatchCache = null;
+let livePatchRevision = 0;
 let hubServer = null;
 let watcherStarted = false;
 let reloadTimer;
@@ -1146,7 +1161,8 @@ function registerHostStores(hostStores) {
 }
 
 function loadMainLive(forceReload = false) {
-  if (!forceReload && mainLiveModule) return mainLiveModule;
+  if (!forceReload && (mainLiveModule || mainLiveChecked)) return mainLiveModule;
+  mainLiveChecked = true;
   const target = fs.existsSync(MAIN_LIVE_PATH) ? MAIN_LIVE_PATH : path.join(__dirname, "mainLive.js");
   if (!fs.existsSync(target)) return mainLiveModule;
   try {
@@ -1495,24 +1511,48 @@ function prepareLanguageServerSpawn(spawnArgs, _env) {
   }
 }
 
-function readTextSafe(filePath) {
+async function readTextSafeAsync(filePath) {
   try {
-    return fs.readFileSync(filePath, "utf8");
+    return await fs.promises.readFile(filePath, "utf8");
   } catch {
     return "";
   }
 }
 
-async function applyLivePatch(entry) {
+async function loadLivePatchBundle(forceRefresh = false) {
+  if (!forceRefresh && livePatchCache) {
+    return livePatchCache;
+  }
+  const [css, bgJs, js] = await Promise.all([
+    readTextSafeAsync(LIVE_CSS_PATH),
+    readTextSafeAsync(BACKGROUNDS_JS_PATH),
+    readTextSafeAsync(LIVE_JS_PATH),
+  ]);
+  livePatchRevision += 1;
+  livePatchCache = { css, bgJs, js, rev: livePatchRevision };
+  return livePatchCache;
+}
+
+async function applyLivePatch(entry, preloadedBundle = null) {
   const { win, hubContents } = entry;
   if (win?.isDestroyed?.() || hubContents?.isDestroyed?.()) {
     activeHubs.delete(entry);
     return;
   }
 
-  const css = readTextSafe(LIVE_CSS_PATH);
-  const bgJs = readTextSafe(BACKGROUNDS_JS_PATH);
-  const js = readTextSafe(LIVE_JS_PATH);
+  const bundle = preloadedBundle || (await loadLivePatchBundle(false));
+  if (win?.isDestroyed?.() || hubContents?.isDestroyed?.()) {
+    activeHubs.delete(entry);
+    return;
+  }
+
+  const { css, bgJs, js, rev } = bundle;
+  const currentUrl = typeof hubContents.getURL === "function" ? hubContents.getURL() : "";
+  if (entry.lastAppliedRev === rev && entry.lastAppliedUrl === currentUrl && !preloadedBundle) {
+    return;
+  }
+  entry.lastAppliedRev = rev;
+  entry.lastAppliedUrl = currentUrl;
 
   const prevKey = cssKeyByContents.get(hubContents);
   if (css) {
@@ -1554,6 +1594,7 @@ function ensureWatcher() {
   try {
     fs.watch(PATCH_DIR, (_eventType, filename) => {
       if (filename === "mainLive.js") {
+        mainLiveChecked = false;
         if (mainReloadTimer) clearTimeout(mainReloadTimer);
         mainReloadTimer = setTimeout(() => {
           mainReloadTimer = undefined;
@@ -1564,12 +1605,15 @@ function ensureWatcher() {
       if (filename && filename !== "live.css" && filename !== "live.js" && filename !== "backgrounds.js") {
         return;
       }
+      livePatchCache = null;
       if (reloadTimer) clearTimeout(reloadTimer);
       reloadTimer = setTimeout(() => {
         reloadTimer = undefined;
-        for (const entry of [...activeHubs]) {
-          void applyLivePatch(entry);
-        }
+        void loadLivePatchBundle(true).then((bundle) => {
+          for (const entry of [...activeHubs]) {
+            void applyLivePatch(entry, bundle);
+          }
+        });
       }, 120);
     });
   } catch (err) {
@@ -1587,22 +1631,35 @@ function attachHubPatches(win, hubContents) {
       return;
     }
   }
-  const entry = { win, hubContents };
+  const entry = { win, hubContents, lastAppliedRev: 0, lastAppliedUrl: "" };
   activeHubs.add(entry);
   ensureBlobWorkerCspForSession(hubContents.session);
   ensureWatcher();
 
-  const emitWindowVisibility = () => {
+  let lastVisState = null;
+  const emitWindowVisibility = (force = false) => {
     try {
       if (!win || win.isDestroyed?.() || hubContents.isDestroyed?.()) return;
       const visible = Boolean(win.isVisible?.()) && !Boolean(win.isMinimized?.());
       const focused = Boolean(win.isFocused?.());
+      if (!force && lastVisState && lastVisState.visible === visible && lastVisState.focused === focused) {
+        return;
+      }
+      lastVisState = { visible, focused };
       hubContents.send("agy-window:visibility", { visible, focused });
     } catch {}
   };
+  const onVisEvent = () => emitWindowVisibility(false);
+  const onStartNav = (_ev, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) {
+      entry.lastAppliedRev = 0;
+      entry.lastAppliedUrl = "";
+      lastVisState = null;
+    }
+  };
   const onLoad = () => {
     recordLocalHubUrl(hubContents);
-    void applyLivePatch(entry).then(emitWindowVisibility);
+    void applyLivePatch(entry).then(() => emitWindowVisibility(true));
   };
   const onNav = (_ev, navUrl) => {
     recordLocalHubUrl(hubContents, navUrl);
@@ -1614,6 +1671,7 @@ function attachHubPatches(win, hubContents) {
     activeHubs.delete(entry);
     try {
       if (!hubContents.isDestroyed?.()) {
+        hubContents.off?.("did-start-navigation", onStartNav);
         hubContents.off?.("dom-ready", onLoad);
         hubContents.off?.("did-finish-load", onLoad);
         hubContents.off?.("did-navigate", onNav);
@@ -1621,27 +1679,28 @@ function attachHubPatches(win, hubContents) {
       }
       if (win && !win.isDestroyed?.()) {
         win.off?.("close", onClose);
-        win.off?.("minimize", emitWindowVisibility);
-        win.off?.("restore", emitWindowVisibility);
-        win.off?.("hide", emitWindowVisibility);
-        win.off?.("show", emitWindowVisibility);
-        win.off?.("blur", emitWindowVisibility);
-        win.off?.("focus", emitWindowVisibility);
+        win.off?.("minimize", onVisEvent);
+        win.off?.("restore", onVisEvent);
+        win.off?.("hide", onVisEvent);
+        win.off?.("show", onVisEvent);
+        win.off?.("blur", onVisEvent);
+        win.off?.("focus", onVisEvent);
       }
     } catch {}
   };
 
+  hubContents.on("did-start-navigation", onStartNav);
   hubContents.on("dom-ready", onLoad);
   hubContents.on("did-finish-load", onLoad);
   hubContents.on("did-navigate", onNav);
   hubContents.on("did-navigate-in-page", onNav);
   win?.on?.("close", onClose);
-  win?.on?.("minimize", emitWindowVisibility);
-  win?.on?.("restore", emitWindowVisibility);
-  win?.on?.("hide", emitWindowVisibility);
-  win?.on?.("show", emitWindowVisibility);
-  win?.on?.("blur", emitWindowVisibility);
-  win?.on?.("focus", emitWindowVisibility);
+  win?.on?.("minimize", onVisEvent);
+  win?.on?.("restore", onVisEvent);
+  win?.on?.("hide", onVisEvent);
+  win?.on?.("show", onVisEvent);
+  win?.on?.("blur", onVisEvent);
+  win?.on?.("focus", onVisEvent);
   win?.once?.("closed", cleanup);
   hubContents.once?.("destroyed", cleanup);
 

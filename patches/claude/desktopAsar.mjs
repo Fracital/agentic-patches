@@ -8,6 +8,7 @@ import { readAsar, sha256Integrity, writeAsar } from "../../core/asar.mjs";
 export const CLAUDE_MAIN_MARKER = "/* claude-agentic-main */";
 export const CLAUDE_PRELOAD_START_MARKER = "/* claude-agentic-preload */";
 export const CLAUDE_PRELOAD_END_MARKER = "/* /claude-agentic-preload */";
+export const CLAUDE_BOOT_URL_MARKER = "/* claude-agentic-boot-new */";
 
 export const CLAUDE_MAIN_HOOK = `${CLAUDE_MAIN_MARKER} (function(){ try { require("./claudeCustomPatches").attachMainPatches(); } catch (e) { console.warn("[claude-agentic]", e && e.message ? e.message : e); } })()`;
 
@@ -74,6 +75,24 @@ export function patchClaudePreloadJs(src) {
   return CLAUDE_PRELOAD_BRIDGE_SNIPPET + src;
 }
 
+/**
+ * Patch Claude Desktop's initial mainView URL builder (b5i in .vite/build/index.chunk-*.js)
+ * so default 1P boot always opens /new?coldLaunch=1 instead of bare / (which redirects into
+ * the "Claude for Linux / The fastest way to talk with Claude" landing/login gate).
+ * Preserves /epitaxy (code mode) and /task/new (cowork task mode). Idempotent.
+ */
+export function patchClaudeMainBootUrlJs(src) {
+  if (typeof src !== "string" || !src) return src;
+  if (src.includes(CLAUDE_BOOT_URL_MARKER)) return src;
+  const pat =
+    /function\s+([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),\{storedSidebarMode:([A-Za-z0-9_$]+),isCustom3p:([A-Za-z0-9_$]+)\}\)\{let\s+([A-Za-z0-9_$]+)=\3==="code"\?"epitaxy":\3,([A-Za-z0-9_$]+)=new URL\(\2\);return\s+\5==="epitaxy"\?\(\6\.pathname="\/epitaxy",\6\.searchParams\.set\(([A-Za-z0-9_$]+),"1"\)\):\4\?\(\6\.pathname="\/new",\6\.searchParams\.set\(\7,"1"\)\):\5==="task"&&\(\6\.pathname="\/task\/new",\6\.searchParams\.set\(\7,"1"\)\),\6\}/;
+  return src.replace(
+    pat,
+    (_full, fn, e, t, n, r, i, cold) =>
+      `function ${fn}(${e},{storedSidebarMode:${t},isCustom3p:${n}}){${CLAUDE_BOOT_URL_MARKER}let ${r}=${t}==="code"?"epitaxy":${t},${i}=new URL(${e});return ${r}==="epitaxy"?(${i}.pathname="/epitaxy",${i}.searchParams.set(${cold},"1")):${n}?(${i}.pathname="/new",${i}.searchParams.set(${cold},"1")):${r}==="task"?(${i}.pathname="/task/new",${i}.searchParams.set(${cold},"1")):(${i}.pathname="/new",${i}.searchParams.set(${cold},"1")),${i}}`
+  );
+}
+
 function getBuildFilesNode(header) {
   return header?.files?.[".vite"]?.files?.build?.files || null;
 }
@@ -120,6 +139,14 @@ export function rebuildClaudeDesktopAsar(parsed, customPatchesBuffer, poolBuffer
         payload = customPatchesBuffer;
       } else if (rel === ".vite/build/claudeAccountPool.js" && poolBuffer) {
         payload = poolBuffer;
+      } else if (rel.startsWith(".vite/build/index.chunk-") && rel.endsWith(".js")) {
+        const off = dataOffset + Number(entry.offset);
+        const origBuf = raw.subarray(off, off + Number(entry.size));
+        if (origBuf.includes(Buffer.from("storedSidebarMode:", "utf8"))) {
+          payload = Buffer.from(patchClaudeMainBootUrlJs(origBuf.toString("utf8")), "utf8");
+        } else {
+          payload = origBuf;
+        }
       } else {
         const off = dataOffset + Number(entry.offset);
         payload = raw.subarray(off, off + Number(entry.size));
