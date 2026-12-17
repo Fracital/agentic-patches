@@ -201,3 +201,244 @@ test("AI Studio request sanitizer and Claude Desktop native tool-call translatio
   assert.equal(gemResp.response.candidates[0].content.parts[1].functionCall.name, "run_cmd");
   assert.equal(gemResp.response.usageMetadata.totalTokenCount, 15);
 });
+
+test("MCP bridge registers chatgpt_prompt, chatgpt_monitor, and claude_monitor with valid schemas", async () => {
+  const listResp = await handleRpcMessage({ jsonrpc: "2.0", id: 10, method: "tools/list", params: {} });
+  const byName = new Map(listResp.result.tools.map((t) => [t.name, t]));
+
+  for (const toolName of ["chatgpt_prompt", "chatgpt_monitor", "claude_monitor"]) {
+    const tool = byName.get(toolName);
+    assert.ok(tool, `expected ${toolName} to be registered`);
+    assert.equal(typeof tool.description, "string");
+    assert.ok(tool.description.length > 0);
+    assert.equal(tool.inputSchema.type, "object");
+    assert.equal(typeof tool.inputSchema.properties, "object");
+  }
+
+  assert.deepEqual(byName.get("chatgpt_prompt").inputSchema.required, ["prompt"]);
+  assert.ok(byName.get("chatgpt_prompt").inputSchema.properties.timeout_ms);
+  assert.ok(byName.get("chatgpt_prompt").inputSchema.properties.conversation_id);
+  assert.ok(byName.get("chatgpt_monitor").inputSchema.properties.limit);
+  assert.ok(byName.get("claude_monitor").inputSchema.properties.limit);
+});
+
+test("chatgpt_prompt refreshes accessToken from /api/auth/session, parses SSE, and errors cleanly when missing", async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cg-prompt-test-"));
+  try {
+    // Missing session returns a clear actionable error.
+    await assert.rejects(
+      () => executeBridgeTool("chatgpt_prompt", { prompt: "hello" }, { homeDir: tmpHome }),
+      /ChatGPT web session not configured/
+    );
+
+    // Cookie-only session fetches fresh accessToken and streams SSE chunks.
+    const cgProfDir = path.join(tmpHome, ".local", "state", "agy-account", "profiles", "chatgpt-cos");
+    fs.mkdirSync(cgProfDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cgProfDir, "chatgpt_session.json"),
+      JSON.stringify({
+        type: "chatgpt-web",
+        source: "chat-on-steroids",
+        email: "vida@example.com",
+        accessToken: "",
+        cookies: [
+          { name: "__Secure-next-auth.session-token", value: "cookie-tok-1", domain: "chatgpt.com", path: "/" },
+        ],
+        cookieHeader: "__Secure-next-auth.session-token=cookie-tok-1",
+        model: "gpt-5",
+      })
+    );
+
+    const fetchedUrls = [];
+    const out = await executeBridgeTool(
+      "chatgpt_prompt",
+      { prompt: "test stream", conversation_id: "conv-existing", timeout_ms: 45000 },
+      {
+        homeDir: tmpHome,
+        getJsonFn: async (url, headers) => {
+          fetchedUrls.push(url);
+          assert.equal(url, "https://chatgpt.com/api/auth/session");
+          assert.match(headers.Cookie, /__Secure-next-auth\.session-token=cookie-tok-1/);
+          return { accessToken: "fresh-jwt-token", user: { email: "vida@example.com" } };
+        },
+        postJsonFn: async (url, payload, headers, timeoutMs) => {
+          assert.equal(url, "https://chatgpt.com/backend-api/conversation");
+          assert.equal(headers.Authorization, "Bearer fresh-jwt-token");
+          assert.equal(payload.model, "gpt-5");
+          assert.equal(payload.conversation_id, "conv-existing");
+          assert.equal(timeoutMs, 45000);
+          return {
+            raw: [
+              'data: {"conversation_id":"conv-existing","message":{"id":"msg-10","author":{"role":"assistant"},"content":{"parts":["Hello"]}}}',
+              'data: {"conversation_id":"conv-existing","message":{"id":"msg-10","author":{"role":"assistant"},"content":{"parts":["Hello world"]}}}',
+              "data: [DONE]",
+            ].join("\n"),
+          };
+        },
+      }
+    );
+
+    assert.deepEqual(fetchedUrls, ["https://chatgpt.com/api/auth/session"]);
+    assert.equal(out.ok, true);
+    assert.equal(out.model, "gpt-5");
+    assert.equal(out.conversation_id, "conv-existing");
+    assert.equal(out.message_id, "msg-10");
+    assert.equal(out.response, "Hello world");
+    assert.equal(out.chunks, 2);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("chatgpt_monitor and claude_monitor report live usage, conversations, and bridge_status summaries", async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "agy-monitor-test-"));
+  try {
+    // Disconnected chatgpt_monitor returns cleanly.
+    const disconnected = await executeBridgeTool("chatgpt_monitor", { limit: 5 }, { homeDir: tmpHome });
+    assert.equal(disconnected.connected, false);
+    assert.equal(disconnected.profile, null);
+    assert.deepEqual(disconnected.recentConversations, []);
+
+    // Connected chatgpt_monitor fetches usage and recent conversations.
+    const cgProfDir = path.join(tmpHome, ".local", "state", "agy-account", "profiles", "chatgpt-main");
+    fs.mkdirSync(cgProfDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cgProfDir, "chatgpt_session.json"),
+      JSON.stringify({
+        type: "chatgpt-web",
+        email: "vida-cg@example.com",
+        accessToken: "cg-access-tok",
+        cookieHeader: "__Secure-next-auth.session-token=sess-tok",
+        model: "gpt-5",
+      })
+    );
+
+    const cgMon = await executeBridgeTool(
+      "chatgpt_monitor",
+      { limit: 3 },
+      {
+        homeDir: tmpHome,
+        fetchChatGptWebUsageFn: async () => ({
+          planTier: "plus",
+          email: "vida-cg@example.com",
+          remainingFraction: 0.85,
+        }),
+        getJsonFn: async (url, headers) => {
+          assert.equal(url, "https://chatgpt.com/backend-api/conversations?offset=0&limit=3");
+          assert.equal(headers.Authorization, "Bearer cg-access-tok");
+          return {
+            items: [
+              { id: "c1", title: "Infra notes", create_time: 100, update_time: 200 },
+              { id: "c2", title: "WASM build", create_time: 150, update_time: 250 },
+            ],
+          };
+        },
+      }
+    );
+    assert.equal(cgMon.connected, true);
+    assert.equal(cgMon.profile, "chatgpt-main");
+    assert.equal(cgMon.email, "vida-cg@example.com");
+    assert.equal(cgMon.planType, "plus");
+    assert.equal(cgMon.usage.live.remainingFraction, 0.85);
+    assert.equal(cgMon.recentConversations.length, 2);
+    assert.equal(cgMon.recentConversations[0].id, "c1");
+
+    // claude_monitor reads profiles, pgrep status, usage, and recent conversations without leaking sessionKey.
+    const claudeProfDir = path.join(tmpHome, "claude-prof-main");
+    fs.mkdirSync(claudeProfDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(claudeProfDir, "session.json"),
+      JSON.stringify({
+        sessionKey: "sk-ant-sid01-secret-value",
+        lastActiveOrg: "org-uuid-123",
+      })
+    );
+
+    const clMon = await executeBridgeTool(
+      "claude_monitor",
+      { limit: 2 },
+      {
+        homeDir: tmpHome,
+        execFn: async (bin) => {
+          assert.equal(bin, "pgrep");
+          return { stdout: "42424\n", stderr: "" };
+        },
+        getClaudeDesktopBackendConfigFn: () => ({
+          enabled: true,
+          hasToken: true,
+          oauthToken: "secret-oauth",
+          isOAuth: true,
+          profileName: "desktop-auto",
+        }),
+        discoverClaudeDesktopProfilesFn: () => [
+          {
+            name: "claude-desktop-auto",
+            claudeProfileName: "desktop-auto",
+            email: "vida@example.com",
+            claudeSource: "claude-pool",
+            diskActive: true,
+            claudeExcluded: false,
+            claudeCooldownUntil: 0,
+            hasToken: true,
+            tokenSourceDir: claudeProfDir,
+          },
+        ],
+        getClaudeDesktopQuotaSnapshotFn: () => ({
+          hasAccounts: true,
+          frac: 0.72,
+          readyCount: 1,
+          totalCount: 1,
+          resetTime: "2026-12-17T06:00:00.000Z",
+          description: "Claude Desktop pool: 1/1 ready",
+        }),
+        readClaudePlanUsageHistoryFallbackFn: () => ({
+          remainingFraction: 0.72,
+          utilization: 0.28,
+          resetAt: "2026-12-17T06:00:00.000Z",
+          org: "org-uuid-123",
+          updatedAt: 1797474000000,
+        }),
+        getJsonFn: async (url, headers) => {
+          assert.equal(url, "https://claude.ai/api/organizations/org-uuid-123/chat_conversations");
+          assert.match(headers.Cookie, /sessionKey=sk-ant-sid01-secret-value/);
+          return [
+            { uuid: "cl-1", name: "Bridge design", updated_at: "2026-12-17T02:00:00Z", created_at: "2026-12-17T01:00:00Z" },
+            { uuid: "cl-2", name: "Relay debug", updated_at: "2026-12-16T22:00:00Z", created_at: "2026-12-16T21:00:00Z" },
+            { uuid: "cl-3", name: "Older chat", updated_at: "2026-12-15T10:00:00Z", created_at: "2026-12-15T09:00:00Z" },
+          ];
+        },
+      }
+    );
+
+    assert.equal(clMon.running, true);
+    assert.equal(clMon.activeProfile, "desktop-auto");
+    assert.equal(clMon.profiles.length, 1);
+    assert.equal(clMon.profiles[0].email, "vida@example.com");
+    assert.equal("sessionKey" in clMon.profiles[0], false);
+    assert.equal(clMon.usage.frac, 0.72);
+    assert.equal(clMon.usage.historyFallback.utilization, 0.28);
+    assert.equal(clMon.recentConversations.length, 2);
+    assert.equal(clMon.recentConversations[0].uuid, "cl-1");
+
+    const statusOut = await executeBridgeTool(
+      "bridge_status",
+      {},
+      {
+        homeDir: tmpHome,
+        claudeBin: "/fake/claude",
+        agyAgentsBin: "/fake/agy-agents",
+        checkClaudeRunningFn: async () => true,
+        getClaudeDesktopBackendConfigFn: () => ({ enabled: true, hasToken: true, profileName: "desktop-auto" }),
+        discoverClaudeDesktopProfilesFn: () => [{ name: "claude-desktop-auto" }],
+        getClaudeDesktopQuotaSnapshotFn: () => ({ hasAccounts: true, frac: 0.72, readyCount: 1, totalCount: 1 }),
+      }
+    );
+    assert.equal(statusOut.chatgptMonitor.connected, true);
+    assert.equal(statusOut.chatgptMonitor.profile, "chatgpt-main");
+    assert.equal(statusOut.claudeMonitor.running, true);
+    assert.equal(statusOut.claudeMonitor.activeProfile, "desktop-auto");
+    assert.equal(statusOut.claudeMonitor.profileCount, 1);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

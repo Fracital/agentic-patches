@@ -12,18 +12,19 @@ import { checkForUpdates, updateFromGitHub } from "../core/updater.mjs";
 import { runAgyAccount } from "../patches/antigravity/agy-account.mjs";
 import { runAgyAgents } from "../patches/antigravity/agy-agents.mjs";
 import { applyAntigravityPatches, getAntigravityStatus, restoreAntigravityPatches } from "../patches/antigravity/index.mjs";
-import { applyClaudePatches, getClaudeStatus, restoreClaudePatches } from "../patches/claude/index.mjs";
+import { applyClaudePatches, getClaudeStatus, inspectClaudeDesktopDisplay, restoreClaudePatches } from "../patches/claude/index.mjs";
+import { applyOpenCodePatches, getOpenCodeStatus, restoreOpenCodePatches } from "../patches/opencode/index.mjs";
 import { runClaudeAccount } from "../patches/claude/claude-account.mjs";
 import { runBridgeCli } from "../patches/host-desktop-mcp/bridge.mjs";
 import { registerHostDesktopMcp } from "../patches/host-desktop-mcp/index.mjs";
 
 function printHelp() {
-  console.log(`agentic-patches - Cross-platform patch manager for Antigravity and Claude Code
+  console.log(`agentic-patches - Cross-platform patch manager for Antigravity, Claude and OpenCode
 
 Usage:
   agentic-patches status [--json]
-  agentic-patches apply [--live-only] [--antigravity-only] [--claude-only] [--skip-ls]
-  agentic-patches restore [--antigravity-only] [--claude-only]
+  agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls]
+  agentic-patches restore [--antigravity-only|--claude-only|--opencode-only]
   agentic-patches update [--check]
 
   agentic-patches sticker list
@@ -61,6 +62,8 @@ async function cmdStatus(argv) {
   const cfg = loadConfig();
   const antigravity = getAntigravityStatus();
   const claude = getClaudeStatus();
+  const claudeDisplay = inspectClaudeDesktopDisplay();
+  const opencode = getOpenCodeStatus();
   const prompt = getPromptSyncStatus();
   const stickers = await auditStickers({ fix: false });
 
@@ -70,6 +73,8 @@ async function cmdStatus(argv) {
     dataDir: getDataDir(),
     antigravity,
     claude,
+    claudeDisplay,
+    opencode,
     prompt,
     stickers: {
       checked: stickers.checked,
@@ -104,6 +109,17 @@ async function cmdStatus(argv) {
       `  Claude Desktop ASAR: ${inst.asarPath} (${inst.asar.patched ? "patched" : "unpatched"}, bak=${inst.asar.hasBackup})`
     );
   }
+  if (claudeDisplay.status === "cross-display-singleton") {
+    const elsewhere = claudeDisplay.windows.filter((window) => window.display !== claudeDisplay.targetDisplay);
+    const displayLabels = [...new Set(elsewhere.map((window) => window.display))].join(", ");
+    console.log(
+      `  Claude Desktop window is on ${displayLabels}, not ${claudeDisplay.targetDisplay}; launching here activates that other display.`
+    );
+  }
+  for (const inst of opencode.desktopInstallations || []) {
+    console.log(`  OpenCode Desktop ASAR: ${inst.asarPath} (gui=${inst.guiSupported ? "supported" : "unavailable"})`);
+  }
+  console.log(`OpenCode Desktop plugin: ${opencode.installed ? "installed" : "not installed"}`);
   console.log(
     `Prompt sync: inSync=${prompt.inSync}, newer=${prompt.newer} (claude=${prompt.claude.exists}, antigravity=${prompt.antigravity.exists})`
   );
@@ -117,18 +133,27 @@ async function cmdApply(argv) {
   const liveOnly = argv.includes("--live-only");
   const agyOnly = argv.includes("--antigravity-only");
   const claudeOnly = argv.includes("--claude-only");
+  const opencodeOnly = argv.includes("--opencode-only");
   const skipLs = argv.includes("--skip-ls");
+  if ([agyOnly, claudeOnly, opencodeOnly].filter(Boolean).length > 1) {
+    throw new Error("Choose only one of --antigravity-only, --claude-only or --opencode-only");
+  }
 
   const results = {};
-  if (!claudeOnly) {
+  if (!claudeOnly && !opencodeOnly) {
     results.antigravity = applyAntigravityPatches({ liveOnly, skipLs });
   }
-  if (!agyOnly) {
+  if (!agyOnly && !opencodeOnly) {
     results.claude = applyClaudePatches({ liveOnly });
   }
-  results.hostDesktopMcp = registerHostDesktopMcp({ includeClaude: !agyOnly });
+  if (!agyOnly && !claudeOnly) {
+    results.opencode = applyOpenCodePatches();
+  }
+  if (!opencodeOnly) {
+    results.hostDesktopMcp = registerHostDesktopMcp({ includeClaude: !agyOnly });
+  }
   const cfg = loadConfig();
-  if (cfg.promptSync?.syncOnApply && !agyOnly && !claudeOnly) {
+  if (cfg.promptSync?.syncOnApply && !agyOnly && !claudeOnly && !opencodeOnly) {
     results.prompt = syncPrompts({ from: cfg.promptSync.mode || "auto" });
   }
   console.log(JSON.stringify(results, null, 2));
@@ -138,12 +163,19 @@ async function cmdApply(argv) {
 async function cmdRestore(argv) {
   const agyOnly = argv.includes("--antigravity-only");
   const claudeOnly = argv.includes("--claude-only");
+  const opencodeOnly = argv.includes("--opencode-only");
+  if ([agyOnly, claudeOnly, opencodeOnly].filter(Boolean).length > 1) {
+    throw new Error("Choose only one patch target");
+  }
   const results = {};
-  if (!claudeOnly) {
+  if (!claudeOnly && !opencodeOnly) {
     results.antigravity = restoreAntigravityPatches();
   }
-  if (!agyOnly) {
+  if (!agyOnly && !opencodeOnly) {
     results.claude = restoreClaudePatches();
+  }
+  if (!agyOnly && !claudeOnly) {
+    results.opencode = restoreOpenCodePatches();
   }
   console.log(JSON.stringify(results, null, 2));
   return 0;

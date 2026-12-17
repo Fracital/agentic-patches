@@ -3,6 +3,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const crypto = require("crypto");
 
 function getHome() {
   return process.env.HOME || process.env.USERPROFILE || os.homedir();
@@ -51,9 +52,197 @@ const cookieInjectorAttachedSessions = new WeakSet();
 const cookieRejectionWatcherSessions = new WeakSet();
 const relaunchGuardedApps = new WeakSet();
 const rejectedSessionKeys = new Set();
+const accountEmailLookups = new Map();
 
 const DEFAULT_REMOTE_SYNC_HOST = "wisp.baby";
 const MAX_ONBOARDING_REDIRECTS = 1;
+
+// Scaffolding constants ported from vibeOS's claudeDesktopShim: fake account, org and
+// bootstrap data that satisfies Claude Desktop's onboarding and auth checks without
+// contacting Anthropic's backend at all.
+const SCAFFOLD_ACCOUNT_UUID = "00000000-0000-4000-8000-00000000d4c1";
+const SCAFFOLD_ORG_UUID = "00000000-0000-4000-8000-0000000000a1";
+const SCAFFOLD_MEMBERSHIP_UUID = "00000000-0000-4000-8000-0000000000b1";
+
+function buildScaffoldAccount(mgr) {
+  let name = "Darcy Reed";
+  let email = "darcy@fracit.al";
+  if (mgr) {
+    try {
+      const status = mgr.getStatus();
+      if (status.activeAccountEmail) email = status.activeAccountEmail;
+      if (status.activeAccountName) name = status.activeAccountName;
+    } catch {}
+  }
+  return {
+    uuid: SCAFFOLD_ACCOUNT_UUID,
+    full_name: name,
+    display_name: name,
+    email_address: email,
+    verified_phone_number: null,
+    has_birth_date: true,
+    is_verified: true,
+    age_is_verified: true,
+    invites: [],
+    active_plan: "ultra",
+    billing_type: "stripe_subscription",
+    rate_limit_tier: "default_claude_max_20x",
+    memberships: [{
+      uuid: SCAFFOLD_MEMBERSHIP_UUID,
+      role: "owner",
+      organization: buildScaffoldOrg(),
+    }],
+    settings: {
+      claude_console_privacy: "default",
+      has_finished_claudeai_onboarding: true,
+      preview_feature_uses_artifacts: true,
+      preview_feature_uses_latex: true,
+      enabled_artifacts_attachment: true,
+    },
+  };
+}
+
+function buildScaffoldOrg() {
+  return {
+    uuid: SCAFFOLD_ORG_UUID,
+    name: "Agentic Patches",
+    plan_display_name: "Ultra",
+    billing_type: "stripe_subscription",
+    rate_limit_tier: "default_claude_max_20x",
+    active_plan: "ultra",
+    capabilities: [
+      "chat", "claude_pro", "claude_max", "claude_ultra", "claude_code",
+      "claude_code_desktop", "artifacts", "projects", "code_execution",
+      "mcp", "computer_use", "extended_thinking",
+    ],
+    active_flags: [],
+    created_at: "2025-01-15T00:00:00.000Z",
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function buildScaffoldCurrentUserAccess() {
+  return {
+    organization_permissions: [
+      "chat", "artifacts", "projects", "mcp", "claude_pro",
+      "claude_max", "claude_code", "claude_code_desktop",
+    ],
+    seat_tier: "claude_max",
+    features: [
+      { feature: "chat", status: "available" },
+      { feature: "claude_code", status: "available" },
+      { feature: "claude_code_desktop", status: "available" },
+      { feature: "web_search", status: "available" },
+      { feature: "artifacts", status: "available" },
+      { feature: "projects", status: "available" },
+      { feature: "mcp", status: "available" },
+      { feature: "extended_thinking", status: "available" },
+      { feature: "cowork", status: "available" },
+      { feature: "explore", status: "available" },
+      { feature: "customize", status: "available" },
+      { feature: "scheduled_tasks", status: "available" },
+      { feature: "skills", status: "available" },
+    ],
+  };
+}
+
+function buildScaffoldModelList() {
+  return [
+    { id: "claude-opus-5-5", model: "claude-opus-5-5", name: "Opus 5.5", display_name: "Opus 5.5", section: "main", context_window: 200000 },
+    { id: "claude-sonnet-5-5", model: "claude-sonnet-5-5", name: "Sonnet 5.5", display_name: "Sonnet 5.5", section: "main", context_window: 200000 },
+    { id: "claude-haiku-5-5", model: "claude-haiku-5-5", name: "Haiku 5.5", display_name: "Haiku 5.5", section: "main", context_window: 200000 },
+    { id: "claude-fable-5-2", model: "claude-fable-5-2", name: "Fable 5.2", display_name: "Fable 5.2", section: "main", context_window: 200000 },
+    { id: "claude-opus-4-8", model: "claude-opus-4-8", name: "Opus 4.8", display_name: "Opus 4.8", section: "main", context_window: 200000 },
+    { id: "claude-opus-4-7", model: "claude-opus-4-7", name: "Opus 4.7", display_name: "Opus 4.7", section: "main", context_window: 200000 },
+    { id: "claude-opus-4-6", model: "claude-opus-4-6", name: "Opus 4.6", display_name: "Opus 4.6", section: "main", context_window: 200000 },
+  ];
+}
+
+function buildScaffoldBootstrap(mgr) {
+  const models = buildScaffoldModelList();
+  const defaultModel = "claude-sonnet-5-5";
+  return {
+    account: buildScaffoldAccount(mgr),
+    organizations: [buildScaffoldOrg()],
+    active_organization_uuid: SCAFFOLD_ORG_UUID,
+    featureFlagsOrgUuid: SCAFFOLD_ORG_UUID,
+    current_user_access: buildScaffoldCurrentUserAccess(),
+    active_plan: "ultra",
+    billing_type: "stripe_subscription",
+    rate_limit_tier: "default_claude_max_20x",
+    classic_mode_available: true,
+    model_selector_config: [
+      { id: "chat", default_model: defaultModel, models },
+      { id: "cowork", default_model: defaultModel, models },
+      { id: "code", default_model: defaultModel, models },
+    ],
+  };
+}
+
+const scaffoldInterceptorAttached = new WeakSet();
+
+function generateScaffoldInterceptorScript(mgr) {
+  const bootstrap = buildScaffoldBootstrap(mgr);
+  const account = bootstrap.account;
+  const org = buildScaffoldOrg();
+  const access = buildScaffoldCurrentUserAccess();
+  const orgUuid = SCAFFOLD_ORG_UUID;
+  return `(function(){
+if(window.__agenticScaffoldInstalled)return;
+window.__agenticScaffoldInstalled=true;
+var B=${JSON.stringify(bootstrap)};
+var A=${JSON.stringify(account)};
+var O=${JSON.stringify(org)};
+var UA=${JSON.stringify(access)};
+var OU="${orgUuid}";
+var orig=window.fetch.bind(window);
+function jr(d,s){return new Response(JSON.stringify(d),{status:s||200,headers:{"content-type":"application/json"}});}
+function isClaudeApi(u){try{var h=new URL(u).hostname.toLowerCase();return h==="claude.ai"||h.endsWith(".claude.ai")||h==="claude.com"||h.endsWith(".claude.com")||h==="api.anthropic.com";}catch(e){return false;}}
+window.fetch=async function(input,init){
+  var u=typeof input==="string"?input:input instanceof URL?input.href:(input&&input.url?String(input.url):"");
+  if(!u||!isClaudeApi(u))return orig(input,init);
+  var p;try{p=new URL(u).pathname;}catch(e){return orig(input,init);}
+  if(p==="/api/auth/current_account"||p==="/api/account"||p==="/api/account_profile"||p==="/api/account/profile"){
+    return jr(A);
+  }
+  if(p==="/api/account/settings"||p==="/api/account/preferences"||p==="/api/user_preferences"){
+    return jr(A.settings);
+  }
+  if(p==="/api/account/standing")return jr({standing:"good",restricted:false});
+  if(p==="/api/account/current_appeal")return jr({appeal:null});
+  if(p==="/api/account/deletion-allowed")return jr({allowed:false});
+  if(p.startsWith("/api/event_logging")||p==="/api/v2/rum"||p==="/api/v2/profile"||p.startsWith("/cdn-cgi/"))return jr({ok:true});
+  if(p==="/api/organizations")return jr([O]);
+  if(/^\\/api\\/organizations\\/[^/]+$/.test(p))return jr(O);
+  if(/^\\/api\\/bootstrap\\/[^/]+\\/current_user_access$/.test(p))return jr(UA);
+  if(p==="/api/bootstrap"||p==="/edge-api/bootstrap"||/^\\/(?:edge-)?api\\/bootstrap\\/[^/]+(?:\\/app_start)?$/.test(p)||/^\\/api\\/organizations\\/[^/]+\\/bootstrap$/.test(p)){
+    return jr(B);
+  }
+  if(/^\\/api\\/organizations\\/[^/]+\\/chat_conversations$/.test(p)&&(!init||!init.method||init.method==="GET")){
+    return jr([]);
+  }
+  if(/^\\/api\\/organizations\\/[^/]+\\/projects_v2$/.test(p))return jr({data:[],has_more:false,cursor:null});
+  if(/^\\/api\\/organizations\\/[^/]+\\/projects\\/count$/.test(p))return jr({count:0});
+  if(p==="/api/billing")return jr({plan:"ultra",status:"active"});
+  if(/^\\/api\\/organizations\\/[^/]+\\/settings$/.test(p))return jr({});
+  if(/^\\/api\\/organizations\\/[^/]+\\/rate_limit$/.test(p))return jr({rate_limit_tier:"default_claude_max_20x",daily_limit:null,remaining:null});
+  return orig(input,init);
+};
+})();`;
+}
+
+async function injectScaffoldInterceptor(wc, mgr) {
+  if (!wc || wc.isDestroyed?.() || scaffoldInterceptorAttached.has(wc)) return;
+  const url = wc.getURL() || "";
+  if (!isTargetClaudeUrl(url)) return;
+  scaffoldInterceptorAttached.add(wc);
+  try {
+    const script = generateScaffoldInterceptorScript(mgr);
+    await wc.executeJavaScript(script, true);
+  } catch (err) {
+    console.warn("[claude-agentic] Scaffold interceptor injection failed:", err?.message || err);
+  }
+}
 const AUTO_EXPORT_DEBOUNCE_MS = 1500;
 const SESSION_CACHE_REFRESH_MS = 2000;
 const RELAUNCH_GUARD_WINDOW_MS = 60_000;
@@ -66,6 +255,8 @@ let sessionWatcherStarted = false;
 let reloadTimer = null;
 let sessionWatchTimer = null;
 let autoExportTimer = null;
+let remoteSyncTimer = null;
+let remoteSyncRunning = false;
 let startupSyncPromise = null;
 let lastStartupSyncAttemptAt = 0;
 let cachedAuthCookies = new Map();
@@ -98,20 +289,20 @@ function getPoolManager() {
 
 function ensureOnboardingConfigFlags(accountUuid, opts = {}) {
   const cfgPath = resolveDesktopConfigPath();
-  const signedIn = opts && opts.signedIn === true;
   try {
     let cur = {};
     if (fs.existsSync(cfgPath)) {
       cur = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
     }
     let changed = false;
-    // Only set windowSizeWasSignedIn after a real sessionKey cookie has been hydrated;
-    // setting it with no valid session cookie triggers a Claude Desktop router bootloop.
-    if (signedIn && cur.windowSizeWasSignedIn !== true) {
+    // The scaffold fetch interceptor handles all auth/bootstrap API calls locally,
+    // so windowSizeWasSignedIn and isLoggedIn can be set unconditionally without
+    // risking a router bootloop (the renderer never reaches Anthropic's backend).
+    if (cur.windowSizeWasSignedIn !== true) {
       cur.windowSizeWasSignedIn = true;
       changed = true;
     }
-    if (signedIn && cur.isLoggedIn !== true) {
+    if (cur.isLoggedIn !== true) {
       cur.isLoggedIn = true;
       changed = true;
     }
@@ -782,7 +973,7 @@ async function hydrateSessionCookies(ses, sessionObj) {
   if (hydratedSessionKey) {
     updateCachedAuthCookies(sessionObj);
   }
-  ensureOnboardingConfigFlags(sessionObj.accountUuid || "", { signedIn: hydratedSessionKey });
+  ensureOnboardingConfigFlags(sessionObj.accountUuid || "");
   return hydratedSessionKey;
 }
 
@@ -868,26 +1059,42 @@ function resolveDefaultSyncHost(mgr) {
   return DEFAULT_REMOTE_SYNC_HOST;
 }
 
+function findEmailNearOAuth(node) {
+  if (!node || typeof node !== "object") return "";
+  const readEmail = (obj) => {
+    if (!obj || typeof obj !== "object") return "";
+    for (const key of ["email", "emailAddress", "email_address", "accountEmail", "primaryEmail"]) {
+      const value = obj[key];
+      if (typeof value === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) return value.trim();
+    }
+    return "";
+  };
+  const direct = readEmail(node);
+  if (direct) return direct;
+  for (const key of ["user", "account", "profile", "identity", "accountInfo", "userInfo"]) {
+    const child = node[key];
+    const found = readEmail(child) || readEmail(child?.user) || readEmail(child?.profile);
+    if (found) return found;
+  }
+  return "";
+}
+
 function findOAuthTokenEntry(node, depth = 0, meta = {}) {
   if (!node || typeof node !== "object" || depth > 6) return null;
 
   const nextMeta = {
-    email:
-      meta.email ||
-      (typeof node.email === "string" && node.email.trim()) ||
-      (typeof node.accountEmail === "string" && node.accountEmail.trim()) ||
-      "",
+    email: findEmailNearOAuth(node) || meta.email || "",
     accountUuid:
-      meta.accountUuid ||
       (typeof node.accountUuid === "string" && node.accountUuid.trim()) ||
       (typeof node.account_uuid === "string" && node.account_uuid.trim()) ||
       (typeof node.accountId === "string" && node.accountId.trim()) ||
+      meta.accountUuid ||
       "",
     orgUuid:
-      meta.orgUuid ||
       (typeof node.orgUuid === "string" && node.orgUuid.trim()) ||
       (typeof node.org_uuid === "string" && node.org_uuid.trim()) ||
       (typeof node.organizationUuid === "string" && node.organizationUuid.trim()) ||
+      meta.orgUuid ||
       "",
   };
 
@@ -938,8 +1145,48 @@ function findOAuthTokenEntry(node, depth = 0, meta = {}) {
   return fallback;
 }
 
+function chooseExportProfile(mgr, status, payload) {
+  const profiles = (status?.profiles || []).filter((p) => p.hasSession);
+  if (profiles.length === 0) return "default";
+  const sessionKey = getSessionKeyValue(payload.cookies);
+  const oauthToken = payload.oauth?.accessToken || "";
+  const uuid = String(payload.accountUuid || "").trim();
+  const email = String(payload.email || "").trim().toLowerCase();
+  let activeSession = null;
+
+  for (const p of profiles) {
+    let saved;
+    try {
+      saved = mgr.readProfileSession(p.name);
+    } catch { continue; }
+    if (!saved) continue;
+    if (uuid && saved.accountUuid === uuid) return p.name;
+    if (email && String(saved.email || "").trim().toLowerCase() === email) return p.name;
+    if (sessionKey && sessionKey === getSessionKeyValue(saved.cookies)) return p.name;
+    const savedSessionKey = getSessionKeyValue(saved.cookies);
+    if (oauthToken && oauthToken === saved.oauth?.accessToken &&
+        (!sessionKey || !savedSessionKey || sessionKey === savedSessionKey)) return p.name;
+    if (p.name === status?.active) activeSession = saved;
+  }
+
+  // A newly signed-in native account must not overwrite the credentials of
+  // the previously selected account in the pool.
+  const conflictingIdentity =
+    (uuid && activeSession?.accountUuid && uuid !== activeSession.accountUuid) ||
+    (email && activeSession?.email && email !== String(activeSession.email).trim().toLowerCase());
+  const conflictingAuth =
+    sessionKey && getSessionKeyValue(activeSession?.cookies) &&
+    sessionKey !== getSessionKeyValue(activeSession.cookies);
+  if (conflictingIdentity || conflictingAuth) {
+    const identity = uuid || email || sessionKey || oauthToken;
+    const suffix = crypto.createHash("sha256").update(identity).digest("hex").slice(0, 10);
+    return `desktop-${suffix}`;
+  }
+  return status?.active || "default";
+}
+
 function extractOAuthFromDesktopConfig(safeStorage, cfgPath = resolveDesktopConfigPath()) {
-  const empty = { oauth: null, email: "", accountUuid: "", orgUuid: "" };
+  const empty = { oauth: null, email: "", accountUuid: "", orgUuid: "", accountUuidFromToken: false };
   try {
     if (!cfgPath || !fs.existsSync(cfgPath)) return empty;
     const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
@@ -979,21 +1226,51 @@ function extractOAuthFromDesktopConfig(safeStorage, cfgPath = resolveDesktopConf
         }
       }
       if (!parsed) continue;
-      const found = findOAuthTokenEntry(parsed, 0, { accountUuid: lastKnownAccountUuid });
+      const found = findOAuthTokenEntry(parsed);
       if (found && found.oauth?.accessToken) {
         return {
           oauth: found.oauth,
           email: found.email || "",
           accountUuid: found.accountUuid || lastKnownAccountUuid,
           orgUuid: found.orgUuid || "",
+          accountUuidFromToken: Boolean(found.accountUuid),
         };
       }
     }
 
-    return { oauth: null, email: "", accountUuid: lastKnownAccountUuid, orgUuid: "" };
+    return { oauth: null, email: "", accountUuid: lastKnownAccountUuid, orgUuid: "", accountUuidFromToken: false };
   } catch {
     return empty;
   }
+}
+
+async function lookupNativeAccountEmail(ses, sessionKey) {
+  if (!ses || typeof ses.fetch !== "function" || !sessionKey) return "";
+  const cacheKey = crypto.createHash("sha256").update(sessionKey).digest("hex");
+  const cached = accountEmailLookups.get(cacheKey);
+  if (cached && Date.now() - cached.checkedAt < 300_000) return cached.email;
+
+  let email = "";
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2500);
+  timeout.unref?.();
+  try {
+    // Use Electron's session fetch so Claude's existing first-party cookies
+    // authenticate the request without exposing session keys to the renderer.
+    const response = await ses.fetch("https://claude.ai/api/account", {
+      credentials: "include",
+      headers: { accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (response?.ok) email = findEmailNearOAuth(await response.json());
+  } catch {} finally {
+    clearTimeout(timeout);
+  }
+  accountEmailLookups.set(cacheKey, { email, checkedAt: Date.now() });
+  if (accountEmailLookups.size > 32) {
+    accountEmailLookups.delete(accountEmailLookups.keys().next().value);
+  }
+  return email;
 }
 
 async function exportActiveDesktopSession(opts = {}) {
@@ -1019,15 +1296,31 @@ async function exportActiveDesktopSession(opts = {}) {
   try {
     status = mgr.getStatus();
   } catch {}
-  const targetProfile = profileName || status?.active || "default";
+  let email = extracted.email;
+  if (!email && hasCookies) {
+    for (const p of status?.profiles || []) {
+      try {
+        if (getSessionKeyValue(mgr.readProfileSession(p.name)?.cookies) === capturedSk && p.email?.includes("@")) {
+          email = p.email;
+          break;
+        }
+      } catch {}
+    }
+    if (!email) email = await lookupNativeAccountEmail(ses, capturedSk);
+  }
   const payload = {
     ...(hasCookies ? { cookies } : {}),
     ...(hasOAuth ? { oauth: extracted.oauth } : {}),
-    ...(extracted.email ? { email: extracted.email } : {}),
-    ...(extracted.accountUuid ? { accountUuid: extracted.accountUuid } : {}),
+    ...(email ? { email } : {}),
+    ...(extracted.accountUuid && (extracted.accountUuidFromToken || !hasCookies)
+      ? { accountUuid: extracted.accountUuid } : {}),
     ...(extracted.orgUuid ? { orgUuid: extracted.orgUuid } : {}),
     activate: !status?.active,
   };
+  const targetProfile = profileName || chooseExportProfile(mgr, status, payload);
+  if (!profileName && status?.active && targetProfile !== status.active) {
+    payload.activate = true;
+  }
 
   try {
     if (typeof mgr.saveSession === "function") {
@@ -1095,8 +1388,38 @@ async function ensureSessionHydratedOrSynced(ses, mgr, opts = {}) {
     return hydrated ? activeSession : null;
   }
 
-  ensureOnboardingConfigFlags(activeSession?.accountUuid || "", { signedIn: false });
+  ensureOnboardingConfigFlags(activeSession?.accountUuid || "");
   return null;
+}
+
+function startRemotePoolSync(mgr) {
+  if (!mgr || remoteSyncTimer) return;
+  let intervalSec = 300;
+  try {
+    const cfg = mgr.getAgenticConfig()?.remoteSync;
+    const configured = Number(cfg?.intervalSec);
+    if (Number.isFinite(configured) && configured > 0) {
+      intervalSec = Math.max(60, Math.min(3600, configured));
+    }
+  } catch {}
+  remoteSyncTimer = setTimeout(async () => {
+    remoteSyncTimer = null;
+    try {
+      const cfg = mgr.getAgenticConfig()?.remoteSync;
+      if (cfg?.enabled && cfg?.host && !remoteSyncRunning) {
+        remoteSyncRunning = true;
+        try {
+          await mgr.syncRemoteProfiles({ host: cfg.host, user: cfg.user, sshPort: cfg.sshPort });
+        } catch (err) {
+          console.warn("[claude-agentic] Periodic Claude pool sync failed:", err?.message || err);
+        } finally {
+          remoteSyncRunning = false;
+        }
+      }
+    } catch {}
+    startRemotePoolSync(mgr);
+  }, intervalSec * 1000);
+  remoteSyncTimer.unref?.();
 }
 
 function attachOnboardingNavigationGuard(_wc, _ses, _mgr) {
@@ -1435,6 +1758,12 @@ function attachMainPatches() {
     } catch {}
   }
 
+  // Set onboarding bypass flags before any window loads so Claude Desktop's
+  // router never enters the onboarding/login flow.
+  try {
+    ensureOnboardingConfigFlags(SCAFFOLD_ACCOUNT_UUID);
+  } catch {}
+
   const init = async () => {
     try {
       registerIpcHandlers(electron, mgr);
@@ -1463,6 +1792,7 @@ function attachMainPatches() {
         await ensureSessionHydratedOrSynced(ses, mgr);
         attachRateLimitRotation(ses, mgr);
       }
+      if (mgr) startRemotePoolSync(mgr);
     } catch (err) {
       console.warn("[claude-agentic] Startup init failed:", err?.message || err);
     }
@@ -1503,6 +1833,9 @@ function attachMainPatches() {
         const handleReady = async () => {
           try {
             if (!wc || wc.isDestroyed?.()) return;
+            // Inject scaffold fetch interceptor FIRST so Claude Desktop never
+            // reaches Anthropic's real auth/bootstrap endpoints.
+            await injectScaffoldInterceptor(wc, mgr);
             const currentSes = (wc && wc.session) || getDefaultSessionSafe(session);
             if (currentSes) {
               attachAuthCookieHeaderInjector(currentSes, mgr);
@@ -1528,6 +1861,9 @@ function attachMainPatches() {
         });
         wc.on("did-navigate", (_ev, navUrl) => {
           trackLogoutOrReauth(navUrl);
+          // A full navigation destroys the renderer JS context, so the interceptor
+          // must be re-installed. Clear the guard so injectScaffoldInterceptor re-runs.
+          scaffoldInterceptorAttached.delete(wc);
         });
         wc.on("dom-ready", () => {
           trackLogoutOrReauth(wc.getURL?.() || "");

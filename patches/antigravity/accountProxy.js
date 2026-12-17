@@ -25,6 +25,22 @@ function getHome() {
   return process.env.HOME || process.env.USERPROFILE || os.homedir();
 }
 
+const DEVBOX_HOST_ALIASES = new Set(["devbox", "wisp.baby"]);
+
+// True when the configured remote-sync host resolves to this same machine, so
+// the UI can hide "sync from devbox" instead of offering a sync to self.
+function isRemoteSyncSelf(configuredHost) {
+  const selfHost = String(os.hostname() || "").trim().toLowerCase();
+  if (!selfHost) return false;
+  const selfShort = selfHost.split(".")[0];
+  const effectiveHost = String(configuredHost || "devbox").trim().toLowerCase();
+  if (!effectiveHost) return false;
+  const targetShort = effectiveHost.split(".")[0];
+  if (selfShort === targetShort) return true;
+  const selfIsDevbox = selfShort === "devbox";
+  return selfIsDevbox && DEVBOX_HOST_ALIASES.has(effectiveHost);
+}
+
 function getPatchDir() {
   if (process.env.AGY_PATCH_DIR) {
     return path.resolve(process.env.AGY_PATCH_DIR);
@@ -275,6 +291,22 @@ function inspectTokenMeta(dirPath) {
     } catch {}
   }
 
+  if (hasCreds && !email && !authMethod) {
+    const gaPath = path.join(dirPath, "google_accounts.json");
+    try {
+      if (fs.existsSync(gaPath)) {
+        const st = fs.statSync(gaPath);
+        if (st.isFile()) {
+          mtimeMs = Math.max(mtimeMs, st.mtimeMs);
+          const obj = readJsonSafe(gaPath);
+          if (obj && typeof obj === "object" && typeof obj.active === "string" && obj.active.trim()) {
+            email = obj.active.trim();
+          }
+        }
+      }
+    } catch {}
+  }
+
   if (!hasCreds && fs.existsSync(path.join(dirPath, "aistudio_session.json"))) {
     const aiPath = path.join(dirPath, "aistudio_session.json");
     try {
@@ -344,7 +376,7 @@ function inspectTokenMeta(dirPath) {
 
 function normalizeProviderKey(authMethod) {
   const raw = String(authMethod || "").trim().toLowerCase();
-  if (raw === "aistudio" || raw === "chatgpt" || raw === "claude") {
+  if (raw === "aistudio" || raw === "chatgpt" || raw === "claude" || raw === "opencode") {
     return raw;
   }
   return "antigravity";
@@ -442,6 +474,7 @@ function hasValidClaudeDesktopSession(sessionObj) {
     sessionObj?.oauth?.accessToken ||
     sessionObj?.oauthToken ||
     sessionObj?.accessToken ||
+    sessionObj?.token ||
     "";
   return typeof tok === "string" && tok.trim().length > 0;
 }
@@ -454,6 +487,7 @@ function discoverClaudeDesktopProfiles() {
   const seenTokens = new Set();
   const seenNames = new Set();
   const home = getHome();
+  const desktopCfgOAuth = readClaudeDesktopConfigOAuth();
 
   for (const stateDir of getClaudeAccountStateDirs()) {
     const profilesDir = path.join(stateDir, "profiles");
@@ -474,14 +508,18 @@ function discoverClaudeDesktopProfiles() {
 
     for (const ent of entries) {
       const rawName = ent.name;
+      // Check session.json first, fall back to jetski-standalone-oauth-token
+      // (the format Claude Code's account pool uses on devbox).
       const sessPath = path.join(profilesDir, rawName, "session.json");
-      if (!fs.existsSync(sessPath)) continue;
-      const sess = readJsonSafe(sessPath);
+      const jetskiPath = path.join(profilesDir, rawName, "jetski-standalone-oauth-token");
+      const activePath = fs.existsSync(sessPath) ? sessPath : fs.existsSync(jetskiPath) ? jetskiPath : null;
+      if (!activePath) continue;
+      const sess = readJsonSafe(activePath);
       if (!hasValidClaudeDesktopSession(sess)) continue;
 
       let mtimeMs = 0;
       try {
-        mtimeMs = fs.statSync(sessPath).mtimeMs || 0;
+        mtimeMs = fs.statSync(activePath).mtimeMs || 0;
       } catch {}
 
       const poolName = rawName.startsWith("claude-") ? rawName : `claude-${rawName}`;
@@ -495,6 +533,13 @@ function discoverClaudeDesktopProfiles() {
 
       const email =
         (typeof sess.email === "string" && sess.email.trim()) ||
+        (typeof sess.id_token_email === "string" && sess.id_token_email.trim()) ||
+        (tok &&
+        desktopCfgOAuth?.accessToken === tok &&
+        typeof desktopCfgOAuth.email === "string" &&
+        desktopCfgOAuth.email.includes("@")
+          ? desktopCfgOAuth.email.trim()
+          : "") ||
         (typeof sess.label === "string" && sess.label.trim()) ||
         (typeof sess.name === "string" && sess.name.trim()) ||
         rawName ||
@@ -575,7 +620,6 @@ function discoverClaudeDesktopProfiles() {
   }
 
   // Fallback: jack directly into plaintext oauth:tokenCacheV2 / oauth:tokenCache in ~/.config/Claude/config.json
-  const desktopCfgOAuth = readClaudeDesktopConfigOAuth();
   if (desktopCfgOAuth && desktopCfgOAuth.accessToken) {
     const cleanTok = desktopCfgOAuth.accessToken;
     const rawEmail = desktopCfgOAuth.email || "";
@@ -999,6 +1043,8 @@ class AccountProxyManager {
       poolCount: pooled.length,
       readyCount: pooled.filter((p) => !p.inCooldown).length,
       chatgptUsage: chatgptSnap,
+      // Hide "sync from devbox" when this machine IS the sync target (syncing to self).
+      isSyncSelf: isRemoteSyncSelf(this.getAgenticConfig()?.remoteSync?.host),
       profiles,
     };
   }
@@ -1086,6 +1132,22 @@ class AccountProxyManager {
       identity: {
         ...cur.identity,
         ...(partial?.identity && typeof partial.identity === "object" ? partial.identity : {}),
+      },
+      aiStudio: {
+        ...(cur.aiStudio && typeof cur.aiStudio === "object" ? cur.aiStudio : {}),
+        ...(partial?.aiStudio && typeof partial.aiStudio === "object" ? partial.aiStudio : {}),
+      },
+      chatgpt: {
+        ...(cur.chatgpt && typeof cur.chatgpt === "object" ? cur.chatgpt : {}),
+        ...(partial?.chatgpt && typeof partial.chatgpt === "object" ? partial.chatgpt : {}),
+      },
+      claudeDesktop: {
+        ...(cur.claudeDesktop && typeof cur.claudeDesktop === "object" ? cur.claudeDesktop : {}),
+        ...(partial?.claudeDesktop && typeof partial.claudeDesktop === "object" ? partial.claudeDesktop : {}),
+      },
+      opencode: {
+        ...(cur.opencode && typeof cur.opencode === "object" ? cur.opencode : {}),
+        ...(partial?.opencode && typeof partial.opencode === "object" ? partial.opencode : {}),
       },
     };
     writeJsonAtomic(getAgenticConfigFile(), next, 0o600);
@@ -1302,6 +1364,30 @@ class AccountProxyManager {
   }
 
   async listProviderModels(providerRaw, opts = {}) {
+    if (String(providerRaw || "").trim().toLowerCase() === "all") {
+      const ids = ["antigravity", "claude", "aistudio", "chatgpt", "opencode"];
+      const settled = await Promise.allSettled(ids.map((id) => this.listProviderModels(id, opts)));
+      const providers = {};
+      const models = [];
+      for (let i = 0; i < ids.length; i += 1) {
+        const result = settled[i];
+        const entry = result.status === "fulfilled" ? result.value : {
+          provider: ids[i],
+          models: [],
+          source: "unavailable",
+          error: result.reason?.message || String(result.reason),
+        };
+        providers[ids[i]] = entry;
+        for (const model of entry.models || []) models.push({ ...model, provider: ids[i] });
+      }
+      return {
+        provider: "all",
+        providers,
+        models,
+        source: "unified",
+        fetchedAt: new Date().toISOString(),
+      };
+    }
     const provider = normalizeProviderKey(providerRaw);
     const fetchedAt = new Date().toISOString();
 
@@ -1312,7 +1398,7 @@ class AccountProxyManager {
       if (!session) {
         return {
           provider,
-          models: FALLBACK_CHATGPT_MODELS,
+          models: [...FALLBACK_CHATGPT_MODELS],
           source: "fallback",
           fetchedAt,
           error: "No ChatGPT session available",
@@ -1341,11 +1427,17 @@ class AccountProxyManager {
         }
       } catch (err) {
         if (cached.length > 0) {
-          return { provider, models: cached, source: "cache", fetchedAt, error: err?.message || null };
+          return {
+            provider,
+            models: cached,
+            source: "cache",
+            fetchedAt,
+            error: err?.message || null,
+          };
         }
         return {
           provider,
-          models: FALLBACK_CHATGPT_MODELS,
+          models: [...FALLBACK_CHATGPT_MODELS],
           source: "fallback",
           fetchedAt,
           error: err?.message || "Failed to fetch ChatGPT models",
@@ -1353,7 +1445,7 @@ class AccountProxyManager {
       }
       return {
         provider,
-        models: cached.length > 0 ? cached : FALLBACK_CHATGPT_MODELS,
+        models: cached.length > 0 ? cached : [...FALLBACK_CHATGPT_MODELS],
         source: cached.length > 0 ? "cache" : "fallback",
         fetchedAt,
         error: null,
@@ -1420,6 +1512,50 @@ class AccountProxyManager {
         }
       }
       return { provider, models: [...FALLBACK_CLAUDE_MODELS], source: "fallback", fetchedAt, error: null };
+    }
+
+    if (provider === "opencode") {
+      const home = getHome();
+      const configCandidates = [
+        path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "opencode", "opencode.jsonc"),
+        path.join(home, ".opencode", "config.json"),
+      ];
+      for (const cfgPath of configCandidates) {
+        try {
+          if (!fs.existsSync(cfgPath)) continue;
+          const raw = fs.readFileSync(cfgPath, "utf8").replace(/\/\/[^\n]*/g, "").replace(/,\s*([\]}])/g, "$1");
+          const cfg = JSON.parse(raw);
+          if (cfg?.provider?.model) {
+            const models = normalizeModelList(
+              Array.isArray(cfg.provider.models)
+                ? cfg.provider.models
+                : [{ id: cfg.provider.model, label: formatModelDisplayLabel(cfg.provider.model) }]
+            );
+            if (models.length > 0) {
+              return { provider, models, source: "config", fetchedAt, error: null };
+            }
+          }
+        } catch {}
+      }
+      try {
+        const ocBin = [path.join(home, ".local", "bin", "opencode"), path.join(home, "bin", "opencode")]
+          .find((p) => fs.existsSync(p)) || "opencode";
+        const res = spawnSync(ocBin, ["models", "list", "--json"], {
+          encoding: "utf8",
+          timeout: 5000,
+          maxBuffer: 1024 * 1024,
+        });
+        if (res.status === 0 && res.stdout) {
+          const parsed = JSON.parse(res.stdout);
+          const models = normalizeModelList(
+            Array.isArray(parsed) ? parsed : Array.isArray(parsed?.models) ? parsed.models : []
+          );
+          if (models.length > 0) {
+            return { provider, models, source: "cli", fetchedAt, error: null };
+          }
+        }
+      } catch {}
+      return { provider, models: [...FALLBACK_OPENCODE_MODELS], source: "fallback", fetchedAt, error: null };
     }
 
     // Default: Antigravity models from Cloud Code fetchAvailableModels or getUsageSummary().
@@ -2343,7 +2479,11 @@ class AccountProxyManager {
         if (!reqModel) {
           reqModel = earlyPathname.toLowerCase();
         }
-        if (reqModel.includes("claude")) {
+        let cleanReqModel = reqModel.replace(/^models\//, "");
+        const pathModelMatch = /\/models\/([^/:]+)/i.exec(cleanReqModel);
+        if (pathModelMatch) cleanReqModel = pathModelMatch[1];
+
+        if (cleanReqModel.includes("claude")) {
           const claudeCfg = getClaudeDesktopBackendConfig();
           if (claudeCfg.enabled) {
             if (!claudeCfg.hasToken) {
@@ -2370,6 +2510,41 @@ class AccountProxyManager {
                     status: "UNAVAILABLE",
                     message:
                       "Claude Desktop backend request failed (blocked fallback to Google Antigravity/Gemini).",
+                  },
+                })
+              );
+            }
+            return;
+          }
+        }
+
+        if (/^gpt-|^o[134](-|$)|^chatgpt/i.test(cleanReqModel)) {
+          const chatgptCfg = getChatGptBackendConfig();
+          if (chatgptCfg.enabled) {
+            if (!chatgptCfg.hasSession) {
+              res.writeHead(401, { "Content-Type": "application/json; charset=utf-8" });
+              res.end(
+                JSON.stringify({
+                  error: {
+                    code: 401,
+                    status: "UNAUTHENTICATED",
+                    message:
+                      "ChatGPT web session is not connected on this host yet (blocked fallback to Google Antigravity/Gemini).",
+                  },
+                })
+              );
+              return;
+            }
+            const handled = await forwardToChatGptWeb(req.url || "/", reqBody, chatgptCfg.session, res);
+            if (!handled && !res.headersSent) {
+              res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
+              res.end(
+                JSON.stringify({
+                  error: {
+                    code: 502,
+                    status: "UNAVAILABLE",
+                    message:
+                      "ChatGPT web backend request failed (blocked fallback to Google Antigravity/Gemini).",
                   },
                 })
               );
@@ -2465,8 +2640,23 @@ class AccountProxyManager {
             ]);
             if (modelsResp.statusCode >= 200 && modelsResp.statusCode < 300) {
               const parsed = JSON.parse(modelsResp.body.toString("utf8"));
-              const merged = summary ? mergeAvailableModelsQuota(parsed, summary) : parsed;
+              const merged = mergeAvailableModelsQuota(parsed, summary);
               const payloadBuf = Buffer.from(JSON.stringify(merged), "utf8");
+              res.writeHead(200, {
+                "Content-Type": "application/json; charset=utf-8",
+                "Content-Length": String(payloadBuf.length),
+                "X-Agy-Combined-Quota": "1",
+              });
+              res.end(payloadBuf);
+              return;
+            }
+          }
+          const chatgptCfg = getChatGptBackendConfig();
+          if (chatgptCfg.enabled && chatgptCfg.hasSession) {
+            const summary = await this.getUsageSummary(false).catch(() => null);
+            const fallbackMerged = mergeAvailableModelsQuota({ models: {} }, summary);
+            if (fallbackMerged?.models && Object.keys(fallbackMerged.models).length > 0) {
+              const payloadBuf = Buffer.from(JSON.stringify(fallbackMerged), "utf8");
               res.writeHead(200, {
                 "Content-Type": "application/json; charset=utf-8",
                 "Content-Length": String(payloadBuf.length),
@@ -3201,15 +3391,42 @@ const ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models";
 const CHROME_USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const FALLBACK_CLAUDE_MODELS = [
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
+  { id: "claude-fable-5-2", label: "Claude Fable 5.2" },
+  { id: "claude-opus-4-8", label: "Claude Opus 4.8" },
+  { id: "claude-opus-4-7", label: "Claude Opus 4.7" },
   { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
-  { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
-  { id: "claude-haiku-4-5-20251001", label: "Claude Haiku 4.5" },
 ];
 const FALLBACK_CHATGPT_MODELS = [
-  { id: "gpt-5", label: "GPT-5" },
+  { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", thinkingEfforts: [
+    { id: "low", label: "Low" },
+    { id: "medium", label: "Medium" },
+    { id: "high", label: "High" },
+    { id: "xhigh", label: "Extra High" },
+    { id: "max", label: "Max" },
+  ], configurableThinkingEffort: true },
+  { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", thinkingEfforts: [
+    { id: "none", label: "None" },
+    { id: "low", label: "Low" },
+    { id: "medium", label: "Medium" },
+    { id: "high", label: "High" },
+    { id: "xhigh", label: "Extra High" },
+  ], configurableThinkingEffort: true },
+  { id: "gpt-6.1-terra", label: "GPT-6.1 Terra", thinkingEfforts: [
+    { id: "low", label: "Low" },
+    { id: "medium", label: "Medium" },
+    { id: "high", label: "High" },
+  ], configurableThinkingEffort: true },
+  { id: "gpt-6-luna", label: "GPT-6 Luna" },
   { id: "gpt-4o", label: "GPT-4o" },
-  { id: "o3", label: "o3" },
   { id: "o4-mini", label: "o4-mini" },
+];
+const FALLBACK_OPENCODE_MODELS = [
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5 (OpenCode)" },
+  { id: "gpt-6.2-sol", label: "GPT-6.2 Sol (OpenCode)" },
+  { id: "gpt-6-luna", label: "GPT-6 Luna (OpenCode)" },
 ];
 
 function buildCookieHeaderFromList(cookies) {
@@ -3313,6 +3530,16 @@ function formatModelDisplayLabel(modelId) {
     .join(" ");
 }
 
+function cleanModelDisplayLabel(rawLabel, modelId = "") {
+  let label = String(rawLabel || "").trim();
+  label = label.replace(/^(?:ChatGPT|Claude|Anthropic|OpenAI|Google AI Studio)\s*:\s*/i, "");
+  label = label.replace(/^models\//i, "").trim();
+  if (!label && modelId) {
+    label = formatModelDisplayLabel(modelId);
+  }
+  return label || String(modelId || "").trim().replace(/^models\//i, "");
+}
+
 function normalizeModelList(rawModels) {
   if (!Array.isArray(rawModels)) return [];
   const seen = new Set();
@@ -3333,7 +3560,16 @@ function normalizeModelList(rawModels) {
     const key = id.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ id, label: label || formatModelDisplayLabel(id) || id });
+    const model = { id, label: cleanModelDisplayLabel(label, id) || id };
+    if (item && typeof item === "object") {
+      const thinkingEfforts = Array.isArray(item.thinkingEfforts) ? item.thinkingEfforts : [];
+      if (thinkingEfforts.length) model.thinkingEfforts = thinkingEfforts;
+      if (typeof item.reasoningType === "string") model.reasoningType = item.reasoningType;
+      if (typeof item.configurableThinkingEffort === "boolean") {
+        model.configurableThinkingEffort = item.configurableThinkingEffort;
+      }
+    }
+    out.push(model);
   }
   return out;
 }
@@ -3355,7 +3591,26 @@ function parseChatGptModelsResponse(rawData) {
     const id = String(m.slug || m.id || "").trim();
     if (!id) continue;
     const label = String(m.title || m.display_name || m.name || "").trim() || formatModelDisplayLabel(id);
-    mapped.push({ id, label });
+    const rawEfforts = Array.isArray(m.thinking_efforts) ? m.thinking_efforts : [];
+    const thinkingEfforts = rawEfforts
+      .map((effort) => {
+        const value = typeof effort === "string" ? effort : String(effort?.thinking_effort || effort?.id || "");
+        if (!value) return null;
+        const label = typeof effort === "string"
+          ? value
+          : String(effort?.short_label || effort?.full_label || value);
+        return { id: value, label };
+      })
+      .filter(Boolean);
+    mapped.push({
+      id,
+      label,
+      ...(thinkingEfforts.length ? { thinkingEfforts } : {}),
+      ...(typeof m.reasoning_type === "string" ? { reasoningType: m.reasoning_type } : {}),
+      ...(typeof m.configurable_thinking_effort === "boolean"
+        ? { configurableThinkingEffort: m.configurable_thinking_effort }
+        : {}),
+    });
   }
   return normalizeModelList(mapped);
 }
@@ -4223,6 +4478,24 @@ function findFirstChatGptWebSession() {
   return discoverChatOnSteroidsSession();
 }
 
+function getChatGptBackendConfig() {
+  let cfg = {};
+  try {
+    const cfgPath = getAgenticConfigFile();
+    if (fs.existsSync(cfgPath)) {
+      cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {};
+    }
+  } catch {}
+  const cg = cfg.chatgpt && typeof cfg.chatgpt === "object" ? cfg.chatgpt : {};
+  const enabled = cg.enabled !== false;
+  const session = enabled ? findFirstChatGptWebSession() : null;
+  return {
+    enabled,
+    hasSession: Boolean(session),
+    session,
+  };
+}
+
 function getAiStudioFallbackConfig() {
   let cfg = {};
   try {
@@ -4258,6 +4531,7 @@ function extractTokenFromClaudeSession(sess) {
     sess?.oauth?.accessToken ||
     sess?.oauthToken ||
     sess?.accessToken ||
+    sess?.token ||
     sess?.sessionKey ||
     "";
   if (typeof direct === "string" && direct.trim()) {
@@ -4460,10 +4734,13 @@ function getClaudeDesktopConfigDir(homeOverride = null) {
   if (process.platform === "darwin") {
     return path.join(home, "Library", "Application Support", "Claude");
   }
-  return path.join(
-    (!homeOverride && process.env.XDG_CONFIG_HOME) || path.join(home, ".config"),
-    "Claude"
-  );
+  const xdgConfig =
+    !homeOverride && process.env.XDG_CONFIG_HOME && path.resolve(process.env.XDG_CONFIG_HOME);
+  const configBase =
+    xdgConfig && (xdgConfig === home || xdgConfig.startsWith(home + path.sep))
+      ? xdgConfig
+      : path.join(home, ".config");
+  return path.join(configBase, "Claude");
 }
 
 function getClaudeDesktopPlanUsagePath(homeOverride = null) {
@@ -4961,6 +5238,311 @@ function forwardToClaudeDesktop(reqUrl, reqBody, claudeCfg, clientRes) {
     upReq.write(anthBody);
     upReq.end();
   });
+}
+
+function translateGeminiToChatGptRequest(parsed, modelOverride = null) {
+  const inner = parsed?.request && typeof parsed.request === "object" ? parsed.request : parsed || {};
+  let model = String(modelOverride || parsed?.model || inner.model || "gpt-4o")
+    .trim()
+    .replace(/^models\//i, "");
+  if (!model || /^chatgpt$/i.test(model)) model = "gpt-4o";
+
+  const messages = [];
+  const sysParts = inner.systemInstruction?.parts || inner.system_instruction?.parts || [];
+  if (Array.isArray(sysParts) && sysParts.length > 0) {
+    const sysText = sysParts.map((p) => p?.text || "").filter(Boolean).join("\n");
+    if (sysText) {
+      messages.push({
+        id: crypto.randomUUID(),
+        author: { role: "system" },
+        content: { content_type: "text", parts: [sysText] },
+      });
+    }
+  }
+
+  for (const turn of Array.isArray(inner.contents) ? inner.contents : []) {
+    const role = turn?.role === "model" ? "assistant" : "user";
+    const textParts = [];
+    for (const part of Array.isArray(turn?.parts) ? turn.parts : []) {
+      if (typeof part?.text === "string" && part.text.length > 0 && !part.thought) {
+        textParts.push(part.text);
+      } else if (part?.functionCall && typeof part.functionCall === "object") {
+        textParts.push(
+          `[Tool call: ${part.functionCall.name || "tool"}(${JSON.stringify(part.functionCall.args || {})})]`
+        );
+      } else if (part?.functionResponse && typeof part.functionResponse === "object") {
+        const resp = part.functionResponse.response;
+        textParts.push(`[Tool result: ${typeof resp === "string" ? resp : JSON.stringify(resp ?? {})}]`);
+      }
+    }
+    if (textParts.length > 0) {
+      messages.push({
+        id: crypto.randomUUID(),
+        author: { role },
+        content: { content_type: "text", parts: [textParts.join("\n")] },
+      });
+    }
+  }
+
+  if (messages.length === 0) {
+    messages.push({
+      id: crypto.randomUUID(),
+      author: { role: "user" },
+      content: { content_type: "text", parts: [""] },
+    });
+  }
+
+  return {
+    action: "next",
+    messages,
+    model,
+    parent_message_id: crypto.randomUUID(),
+    timezone_offset_min: new Date().getTimezoneOffset(),
+    history_and_training_disabled: false,
+    conversation_mode: { kind: "primary_assistant" },
+    force_paragen: false,
+    force_rate_limit: false,
+  };
+}
+
+function extractChatGptSseDelta(ev, lastText) {
+  if (!ev || typeof ev !== "object") return { delta: "", nextText: lastText };
+
+  if (ev.message && typeof ev.message === "object") {
+    const role = ev.message.author?.role;
+    if (role && role !== "assistant") return { delta: "", nextText: lastText };
+    const parts = ev.message.content?.parts;
+    if (Array.isArray(parts)) {
+      const fullText = parts.filter((x) => typeof x === "string").join("");
+      if (fullText.length > lastText.length && fullText.startsWith(lastText)) {
+        return { delta: fullText.slice(lastText.length), nextText: fullText };
+      }
+      if (fullText && fullText !== lastText && !lastText) {
+        return { delta: fullText, nextText: fullText };
+      }
+    }
+    return { delta: "", nextText: lastText };
+  }
+
+  if (typeof ev.v === "string" && (ev.o === "append" || !ev.p || String(ev.p).includes("/content/parts"))) {
+    return { delta: ev.v, nextText: lastText + ev.v };
+  }
+
+  if (ev.v && typeof ev.v === "object" && !Array.isArray(ev.v) && ev.v.message) {
+    return extractChatGptSseDelta({ message: ev.v.message }, lastText);
+  }
+
+  if (Array.isArray(ev.v)) {
+    let delta = "";
+    let nextText = lastText;
+    for (const op of ev.v) {
+      if (!op || typeof op !== "object") continue;
+      if (typeof op.v === "string" && (op.o === "append" || String(op.p || "").includes("/content/parts"))) {
+        delta += op.v;
+        nextText += op.v;
+      }
+    }
+    return { delta, nextText };
+  }
+
+  return { delta: "", nextText: lastText };
+}
+
+async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
+  let pathname = "";
+  try {
+    pathname = new URL(reqUrl || "/", "http://127.0.0.1").pathname;
+  } catch {
+    return false;
+  }
+  const isStream = pathname.endsWith(":streamGenerateContent");
+  const isGenerate = pathname.endsWith(":generateContent");
+  if (!isStream && !isGenerate) return false;
+
+  let parsed = {};
+  try {
+    parsed = reqBody && reqBody.length ? JSON.parse(reqBody.toString("utf8")) : {};
+  } catch {
+    return false;
+  }
+
+  const cookieHeader =
+    (typeof session?.cookieHeader === "string" && session.cookieHeader.trim()) ||
+    buildCookieHeaderFromList(session?.cookies);
+  let accessToken = typeof session?.accessToken === "string" ? session.accessToken.trim() : "";
+
+  const refreshAccessToken = async () => {
+    if (!cookieHeader) return "";
+    try {
+      const auth = await fetchChatGptAuthSession(cookieHeader);
+      if (auth?.accessToken && typeof auth.accessToken === "string" && auth.accessToken.trim()) {
+        const tok = auth.accessToken.trim();
+        if (session && typeof session === "object") session.accessToken = tok;
+        return tok;
+      }
+    } catch {}
+    return "";
+  };
+
+  if (!accessToken && cookieHeader) {
+    accessToken = await refreshAccessToken();
+  }
+  if (!accessToken) return false;
+
+  const convBuf = Buffer.from(
+    JSON.stringify(translateGeminiToChatGptRequest(parsed, null)),
+    "utf8"
+  );
+
+  const attemptRequest = (token, allowRetryOn401) =>
+    new Promise((resolve) => {
+      const headers = {
+        "Content-Type": "application/json",
+        "Content-Length": String(convBuf.length),
+        Accept: "text/event-stream",
+        "Accept-Encoding": "identity",
+        Authorization: `Bearer ${token}`,
+        "User-Agent": CHROME_USER_AGENT,
+        Origin: "https://chatgpt.com",
+        Referer: "https://chatgpt.com/",
+      };
+      if (cookieHeader) headers.Cookie = cookieHeader;
+
+      const upReq = https.request(
+        {
+          hostname: "chatgpt.com",
+          port: 443,
+          path: "/backend-api/conversation",
+          method: "POST",
+          headers,
+          timeout: 120_000,
+        },
+        (upRes) => {
+          const status = upRes.statusCode || 502;
+          if (status === 401 && allowRetryOn401 && cookieHeader) {
+            upRes.resume();
+            resolve({ retry401: true });
+            return;
+          }
+          if (status < 200 || status >= 300) {
+            upRes.resume();
+            resolve({ ok: false });
+            return;
+          }
+
+          let sseBuf = "";
+          let lastText = "";
+          let headersWritten = false;
+          let finished = false;
+
+          const ensureStreamHeaders = () => {
+            if (isStream && !headersWritten && !clientRes.headersSent) {
+              headersWritten = true;
+              clientRes.writeHead(200, {
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-cache",
+              });
+            }
+          };
+
+          const emitGeminiChunk = (text, finishReason = null) => {
+            const parts = text ? [{ text }] : [];
+            const candidate = {
+              content: { role: "model", parts },
+              index: 0,
+            };
+            if (finishReason) candidate.finishReason = finishReason;
+            const wrapped = { response: { candidates: [candidate] } };
+            ensureStreamHeaders();
+            clientRes.write(`data: ${JSON.stringify(wrapped)}\n\n`);
+          };
+
+          const processLine = (line) => {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("data:")) return;
+            const dataStr = trimmed.slice(5).trim();
+            if (!dataStr) return;
+            if (dataStr === "[DONE]") {
+              if (isStream && !finished) {
+                finished = true;
+                emitGeminiChunk("", "STOP");
+                clientRes.end();
+              }
+              return;
+            }
+            try {
+              const ev = JSON.parse(dataStr);
+              const { delta, nextText } = extractChatGptSseDelta(ev, lastText);
+              lastText = nextText;
+              if (delta && isStream && !finished) {
+                emitGeminiChunk(delta, null);
+              }
+            } catch {}
+          };
+
+          upRes.on("data", (chunk) => {
+            sseBuf += chunk.toString("utf8");
+            const lines = sseBuf.split(/\r?\n/);
+            sseBuf = lines.pop() || "";
+            for (const line of lines) processLine(line);
+          });
+
+          upRes.on("end", () => {
+            if (sseBuf.trim()) processLine(sseBuf);
+            if (isStream) {
+              if (!finished) {
+                finished = true;
+                emitGeminiChunk("", "STOP");
+                clientRes.end();
+              }
+            } else {
+              const wrapped = {
+                response: {
+                  candidates: [
+                    {
+                      content: { role: "model", parts: [{ text: lastText }] },
+                      finishReason: "STOP",
+                      index: 0,
+                    },
+                  ],
+                },
+              };
+              const outBuf = Buffer.from(JSON.stringify(wrapped), "utf8");
+              clientRes.writeHead(200, {
+                "Content-Type": "application/json; charset=utf-8",
+                "Content-Length": String(outBuf.length),
+              });
+              clientRes.end(outBuf);
+            }
+            resolve({ ok: true });
+          });
+
+          upRes.on("error", () => {
+            if (isStream && headersWritten && !clientRes.writableEnded) {
+              clientRes.end();
+            }
+            resolve({ ok: headersWritten });
+          });
+        }
+      );
+
+      upReq.on("error", () => resolve({ ok: false }));
+      upReq.on("timeout", () => {
+        upReq.destroy();
+        resolve({ ok: false });
+      });
+      upReq.write(convBuf);
+      upReq.end();
+    });
+
+  const first = await attemptRequest(accessToken, true);
+  if (first.retry401) {
+    const freshToken = await refreshAccessToken();
+    if (!freshToken) return false;
+    const second = await attemptRequest(freshToken, false);
+    return Boolean(second.ok);
+  }
+  return Boolean(first.ok);
 }
 
 function mapModelToAiStudio(modelId, fallbackModel = "gemini-2.5-pro") {
@@ -5483,13 +6065,16 @@ function buildCombinedQuotaResponse(endpointKind, summary, nowMs = Date.now()) {
         });
       }
     }
+    const chatgptCfg = getChatGptBackendConfig();
     const hasChatGptAccount =
-      Boolean(summary.chatgptUsage?.hasAccounts) ||
-      summary.accounts.some((a) => a && a.authMethod === "chatgpt");
+      chatgptCfg.enabled &&
+      (Boolean(summary.chatgptUsage?.hasAccounts) ||
+        chatgptCfg.hasSession ||
+        summary.accounts.some((a) => a && a.authMethod === "chatgpt"));
     const chatgptQuota = hasChatGptAccount
       ? summary.chatgptUsage?.hasAccounts
         ? summary.chatgptUsage
-        : getChatGptWebQuotaSnapshot()
+        : getChatGptWebQuotaSnapshot(chatgptCfg.session)
       : null;
     if (chatgptQuota?.hasAccounts && !groups.some((g) => String(g.displayName || "") === "ChatGPT (Web)")) {
       groups = [
@@ -5549,30 +6134,67 @@ function buildCombinedQuotaResponse(endpointKind, summary, nowMs = Date.now()) {
   }
   if (endpointKind === "quota") {
     const models = Array.isArray(summary.mergedModels) ? summary.mergedModels : [];
-    if (models.length === 0) return null;
-    return {
-      buckets: models.map((m) => {
-        const isClaude = /claude|anthropic/i.test(String(m.modelId || ""));
-        if (claudeDesktopEnabled && isClaude) {
-          const frac = typeof claudeQuota?.frac === "number" ? claudeQuota.frac : 0;
-          return {
-            modelId: m.modelId,
-            tokenType: "REQUESTS",
-            remainingFraction: Math.max(0, Math.min(1, frac)),
-            resetTime: claudeQuota?.resetTime || undefined,
-          };
-        }
-        return {
+    const chatgptCfg = getChatGptBackendConfig();
+    const hasChatGptAccount =
+      chatgptCfg.enabled &&
+      (Boolean(summary.chatgptUsage?.hasAccounts) ||
+        chatgptCfg.hasSession ||
+        summary.accounts.some((a) => a && a.authMethod === "chatgpt"));
+    const chatgptQuota = hasChatGptAccount
+      ? summary.chatgptUsage?.hasAccounts
+        ? summary.chatgptUsage
+        : getChatGptWebQuotaSnapshot(chatgptCfg.session)
+      : null;
+
+    const buckets = [];
+    const seenIds = new Set();
+    for (const m of models) {
+      if (!m || !m.modelId) continue;
+      seenIds.add(String(m.modelId).toLowerCase());
+      const isClaude = /claude|anthropic/i.test(String(m.modelId || ""));
+      if (claudeDesktopEnabled && isClaude) {
+        const frac = typeof claudeQuota?.frac === "number" ? claudeQuota.frac : 0;
+        buckets.push({
           modelId: m.modelId,
           tokenType: "REQUESTS",
-          remainingFraction:
-            typeof m.bestRemainingFraction === "number"
-              ? m.bestRemainingFraction
-              : m.combinedRemainingFraction,
-          resetTime: m.resetTime || undefined,
-        };
-      }),
-    };
+          remainingFraction: Math.max(0, Math.min(1, frac)),
+          resetTime: claudeQuota?.resetTime || undefined,
+        });
+        continue;
+      }
+      buckets.push({
+        modelId: m.modelId,
+        tokenType: "REQUESTS",
+        remainingFraction:
+          typeof m.bestRemainingFraction === "number"
+            ? m.bestRemainingFraction
+            : m.combinedRemainingFraction,
+        resetTime: m.resetTime || undefined,
+      });
+    }
+
+    if (chatgptQuota?.hasAccounts) {
+      const cgFrac = typeof chatgptQuota.frac === "number" ? Math.max(0, Math.min(1, chatgptQuota.frac)) : 1;
+      const cgModels = normalizeModelList(
+        Array.isArray(chatgptQuota.models) && chatgptQuota.models.length > 0
+          ? chatgptQuota.models
+          : FALLBACK_CHATGPT_MODELS
+      );
+      for (const cgModel of cgModels) {
+        const lower = cgModel.id.toLowerCase();
+        if (seenIds.has(lower)) continue;
+        seenIds.add(lower);
+        buckets.push({
+          modelId: cgModel.id,
+          tokenType: "REQUESTS",
+          remainingFraction: cgFrac,
+          ...(chatgptQuota.resetTime ? { resetTime: chatgptQuota.resetTime } : {}),
+        });
+      }
+    }
+
+    if (buckets.length === 0) return null;
+    return { buckets };
   }
   return null;
 }
@@ -5588,6 +6210,13 @@ function mergeAvailableModelsQuota(payload, summary) {
   }
   const claudeDesktopEnabled = getClaudeDesktopBackendConfig().enabled;
   const claudeQuota = claudeDesktopEnabled ? getClaudeDesktopQuotaSnapshot() : null;
+  const chatgptCfg = getChatGptBackendConfig();
+  const chatgptEnabled = chatgptCfg.enabled && chatgptCfg.hasSession;
+  const chatgptQuota = chatgptEnabled
+    ? summary?.chatgptUsage?.hasAccounts
+      ? summary.chatgptUsage
+      : getChatGptWebQuotaSnapshot(chatgptCfg.session)
+    : null;
   const byModel = new Map();
   for (const m of summary?.mergedModels || []) {
     if (m && m.modelId) byModel.set(m.modelId, m);
@@ -5608,7 +6237,11 @@ function mergeAvailableModelsQuota(payload, summary) {
   }
 
   for (const [modelId, modelObj] of Object.entries(payload.models)) {
-    if (!modelObj || typeof modelObj !== "object" || !modelObj.quotaInfo) continue;
+    if (!modelObj || typeof modelObj !== "object") continue;
+    if (typeof modelObj.displayName === "string" && modelObj.displayName.trim()) {
+      modelObj.displayName = cleanModelDisplayLabel(modelObj.displayName, modelId);
+    }
+    if (!modelObj.quotaInfo) continue;
     const lower = modelId.toLowerCase();
 
     // When Claude Desktop backend owns Claude models, never inherit Google Antigravity's built-in Claude quota.
@@ -5620,6 +6253,21 @@ function mergeAvailableModelsQuota(payload, summary) {
       };
       if (claudeQuota?.resetTime) {
         nextQuota.resetTime = claudeQuota.resetTime;
+      } else {
+        delete nextQuota.resetTime;
+      }
+      modelObj.quotaInfo = nextQuota;
+      continue;
+    }
+
+    if (chatgptEnabled && /^gpt-|^o[134](-|$)|^chatgpt/i.test(modelId)) {
+      const cgFrac = typeof chatgptQuota?.frac === "number" ? Math.max(0, Math.min(1, chatgptQuota.frac)) : 1;
+      const nextQuota = {
+        ...modelObj.quotaInfo,
+        remainingFraction: cgFrac,
+      };
+      if (chatgptQuota?.resetTime) {
+        nextQuota.resetTime = chatgptQuota.resetTime;
       } else {
         delete nextQuota.resetTime;
       }
@@ -5661,6 +6309,38 @@ function mergeAvailableModelsQuota(payload, summary) {
       ...(bestReset ? { resetTime: bestReset } : {}),
     };
   }
+
+  if (chatgptEnabled && chatgptQuota?.hasAccounts) {
+    const cgFrac = typeof chatgptQuota.frac === "number" ? Math.max(0, Math.min(1, chatgptQuota.frac)) : 1;
+    const cgReset = chatgptQuota.resetTime || null;
+    const cgModels = normalizeModelList(
+      Array.isArray(chatgptQuota.models) && chatgptQuota.models.length > 0
+        ? chatgptQuota.models
+        : Array.isArray(chatgptCfg.session?.availableModels) && chatgptCfg.session.availableModels.length > 0
+          ? chatgptCfg.session.availableModels
+          : FALLBACK_CHATGPT_MODELS
+    );
+    for (const cgModel of cgModels) {
+      const existing = payload.models[cgModel.id] && typeof payload.models[cgModel.id] === "object"
+        ? payload.models[cgModel.id]
+        : {};
+      const nextQuota = {
+        ...(existing.quotaInfo && typeof existing.quotaInfo === "object" ? existing.quotaInfo : {}),
+        remainingFraction: cgFrac,
+      };
+      if (cgReset) {
+        nextQuota.resetTime = cgReset;
+      } else {
+        delete nextQuota.resetTime;
+      }
+      payload.models[cgModel.id] = {
+        ...existing,
+        displayName: cleanModelDisplayLabel(cgModel.label, cgModel.id),
+        quotaInfo: nextQuota,
+      };
+    }
+  }
+
   return payload;
 }
 
@@ -6314,6 +6994,7 @@ module.exports = {
   ANTHROPIC_MODELS_URL,
   FALLBACK_CLAUDE_MODELS,
   FALLBACK_CHATGPT_MODELS,
+  FALLBACK_OPENCODE_MODELS,
   getChatOnSteroidsDirs,
   decryptChromiumLinuxCookieValue,
   readChatOnSteroidsCookies,

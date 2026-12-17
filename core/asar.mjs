@@ -34,6 +34,7 @@ try {
         saveConfig: (partial) => electron_1.ipcRenderer.invoke('agy-account:saveConfig', partial),
         syncRemote: (opts) => electron_1.ipcRenderer.invoke('agy-account:syncRemote', opts),
         saveLocalProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:saveLocalProfile', name),
+        signInAntigravityGoogle: (opts) => electron_1.ipcRenderer.invoke('agy-account:signInAntigravityGoogle', opts),
         saveAiStudioWebProfile: (name, session) => electron_1.ipcRenderer.invoke('agy-account:saveAiStudioWebProfile', name, session),
         signInAiStudioWeb: (opts) => electron_1.ipcRenderer.invoke('agy-account:signInAiStudioWeb', opts),
         captureAiStudioWeb: (opts) => electron_1.ipcRenderer.invoke('agy-account:captureAiStudioWeb', opts),
@@ -46,6 +47,10 @@ try {
         enableProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:enableProfile', name),
         getIdentity: () => electron_1.ipcRenderer.invoke('agy-account:getIdentity'),
         listProviderModels: (provider, opts) => electron_1.ipcRenderer.invoke('agy-account:listProviderModels', provider, opts),
+        listUnifiedModels: (provider, opts) => electron_1.ipcRenderer.invoke('agy-account:listUnifiedModels', provider, opts),
+        listProjectRoots: () => electron_1.ipcRenderer.invoke('agy-project:roots'),
+        getProjectThreads: (projectDir) => electron_1.ipcRenderer.invoke('agy-project:threads', projectDir),
+        bindProjectFolder: (opts) => electron_1.ipcRenderer.invoke('agy-project:bind', opts),
         openBrowser: (url) => electron_1.ipcRenderer.invoke('agy-browser:open', url),
         onStateChange: (callback) => {
             if (typeof callback !== 'function') return () => {};

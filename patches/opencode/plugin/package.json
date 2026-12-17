@@ -1,0 +1,9 @@
+{
+  "name": "agentic-patches-opencode",
+  "private": true,
+  "version": "1.0.0",
+  "type": "commonjs",
+  "exports": {
+    "./gui-experimental": "./gui-experimental.cjs"
+  }
+}

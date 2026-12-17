@@ -129,40 +129,60 @@ test("ASAR apply, verify, inspect, and restore round-trip", () => {
 });
 
 test("accountProxy buildCombinedQuotaResponse merges groups and model buckets", () => {
-  const sampleSummary = {
-    accounts: [{ name: "default" }, { name: "secondary" }],
-    mergedGroups: [
-      {
-        displayName: "Gemini",
-        description: "Gemini models",
-        buckets: [
-          {
-            bucketId: "flash",
-            displayName: "Flash",
-            window: "1h",
-            resetTime: "2026-12-16T01:00:00Z",
-            combinedRemainingFraction: 0.75,
-          },
-        ],
-      },
-    ],
-    mergedModels: [
-      {
-        modelId: "gemini-2.5-pro",
-        combinedRemainingFraction: 0.85,
-        resetTime: "2026-12-16T01:00:00Z",
-      },
-    ],
-  };
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  const prevCfg = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  const tmpDir = makeTempDir();
+  process.env.HOME = path.join(tmpDir, "home");
+  process.env.AGY_ACCOUNT_STATE_DIR = path.join(tmpDir, "agy-state");
+  process.env.CLAUDE_ACCOUNT_STATE_DIR = path.join(tmpDir, "claude-state");
+  process.env.AGENTIC_PATCHES_CONFIG_DIR = path.join(tmpDir, "cfg");
+  try {
+    const sampleSummary = {
+      accounts: [{ name: "default" }, { name: "secondary" }],
+      mergedGroups: [
+        {
+          displayName: "Gemini",
+          description: "Gemini models",
+          buckets: [
+            {
+              bucketId: "flash",
+              displayName: "Flash",
+              window: "1h",
+              resetTime: "2026-12-16T01:00:00Z",
+              combinedRemainingFraction: 0.75,
+            },
+          ],
+        },
+      ],
+      mergedModels: [
+        {
+          modelId: "gemini-2.5-pro",
+          combinedRemainingFraction: 0.85,
+          resetTime: "2026-12-16T01:00:00Z",
+        },
+      ],
+    };
 
-  const summaryResp = buildCombinedQuotaResponse("summary", sampleSummary);
-  assert.equal(summaryResp.groups.length, 1);
-  assert.equal(summaryResp.groups[0].buckets[0].remainingFraction, 0.75);
+    const summaryResp = buildCombinedQuotaResponse("summary", sampleSummary);
+    assert.equal(summaryResp.groups.length, 1);
+    assert.equal(summaryResp.groups[0].buckets[0].remainingFraction, 0.75);
 
-  const quotaResp = buildCombinedQuotaResponse("quota", sampleSummary);
-  assert.equal(quotaResp.buckets.length, 1);
-  assert.equal(quotaResp.buckets[0].modelId, "gemini-2.5-pro");
-  assert.equal(quotaResp.buckets[0].remainingFraction, 0.85);
+    const quotaResp = buildCombinedQuotaResponse("quota", sampleSummary);
+    assert.equal(quotaResp.buckets.length, 1);
+    assert.equal(quotaResp.buckets[0].modelId, "gemini-2.5-pro");
+    assert.equal(quotaResp.buckets[0].remainingFraction, 0.85);
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    if (prevCfg === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfg;
+  }
 });
 
 test("stickers manifest contains 27 entries and ensureSticker verifies SHA-256 + audit fixes mismatch", async () => {
@@ -2004,7 +2024,7 @@ test("listProviderModels wiring, ChatGPT/AI Studio parsers, and live model fetch
 
     const claudeFallback = await mgr.listProviderModels("claude");
     assert.equal(claudeFallback.source, "fallback");
-    assert.ok(claudeFallback.models.some((m) => m.id === "claude-sonnet-4-6"));
+    assert.ok(claudeFallback.models.some((m) => m.id === "claude-sonnet-5-5"));
   } finally {
     await new Promise((resolve) => mockServer.close(resolve));
     if (prevHome === undefined) delete process.env.HOME;
@@ -2524,7 +2544,7 @@ test("claudeCustomPatches auto-syncs from devbox on empty session and redirects 
   }
 });
 
-test("claudeCustomPatches never bootloops or forces windowSizeWasSignedIn when no valid sessionKey cookie exists", async () => {
+test("claudeCustomPatches sets windowSizeWasSignedIn unconditionally with scaffold interceptor", async () => {
   const {
     ensureSessionHydratedOrSynced,
     tryOnboardingDomReadyRedirect,
@@ -2559,8 +2579,10 @@ test("claudeCustomPatches never bootloops or forces windowSizeWasSignedIn when n
     const active = await ensureSessionHydratedOrSynced(mockSes, mgr, { forceSync: true });
     assert.equal(active, null);
 
+    // The scaffold fetch interceptor handles all auth/bootstrap calls locally,
+    // so windowSizeWasSignedIn is set unconditionally (no bootloop risk).
     const desktopCfg = JSON.parse(fs.readFileSync(path.join(cfgDir, "config.json"), "utf8"));
-    assert.notEqual(desktopCfg.windowSizeWasSignedIn, true);
+    assert.equal(desktopCfg.windowSizeWasSignedIn, true);
     assert.equal(desktopCfg.hasTrackedInitialActivation, true);
     assert.equal(desktopCfg.insecureStorageNoticeShown, true);
 

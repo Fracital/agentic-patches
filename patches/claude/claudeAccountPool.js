@@ -3,6 +3,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const crypto = require("crypto");
 const { execFile } = require("child_process");
 
 const PROFILE_NAME_RE = /^[A-Za-z0-9._-]+$/;
@@ -47,7 +48,12 @@ const REMOTE_CLAUDE_SYNC_PY = [
   "if os.path.isfile(cfile):",
   "  with open(cfile, 'rb') as f:",
   "    creds_b64 = base64.b64encode(f.read()).decode('ascii')",
-  "print(json.dumps({'profiles': profiles, 'claudeCredentials': creds_b64}))",
+  "state_b64 = None",
+  "sfile = os.path.join(state_dir, 'state.json')",
+  "if os.path.isfile(sfile):",
+  "  with open(sfile, 'rb') as f:",
+  "    state_b64 = base64.b64encode(f.read()).decode('ascii')",
+  "print(json.dumps({'profiles': profiles, 'state': state_b64, 'claudeCredentials': creds_b64}))",
 ].join("\n");
 
 function getHome() {
@@ -187,6 +193,49 @@ function hasValidSession(sessionObj) {
   return false;
 }
 
+function mergeSyncedSession(existing, incoming) {
+  if (!hasValidSession(existing)) return incoming;
+  const result = { ...existing, ...incoming };
+  for (const key of ["email", "label", "accountUuid", "orgUuid"]) {
+    if (!String(incoming[key] || "").trim() && existing[key]) result[key] = existing[key];
+  }
+  const hasSessionCookie = (cookies) => Array.isArray(cookies) && cookies.some((c) =>
+    (c?.name === "sessionKey" || c?.name === "sessionKeyV3") &&
+    typeof c.value === "string" && c.value.length > 8
+  );
+  if (!hasSessionCookie(incoming.cookies)) {
+    if (typeof incoming.sessionKey === "string" && incoming.sessionKey.length > 8) {
+      result.cookies = normalizeCookies([{
+        name: "sessionKey", value: incoming.sessionKey, domain: ".claude.ai", httpOnly: true,
+      }]);
+    } else if (hasSessionCookie(existing.cookies)) {
+      result.cookies = existing.cookies;
+    }
+  }
+  if (!incoming.sessionKey && existing.sessionKey) result.sessionKey = existing.sessionKey;
+  if (!incoming.oauth?.accessToken && existing.oauth?.accessToken) {
+    result.oauth = existing.oauth;
+  } else if (incoming.oauth && existing.oauth) {
+    result.oauth = incoming.oauth.accessToken && incoming.oauth.accessToken !== existing.oauth.accessToken
+      ? { ...incoming.oauth }
+      : { ...existing.oauth, ...incoming.oauth };
+  }
+  if (!incoming.claudeAiOauth?.accessToken && existing.claudeAiOauth?.accessToken) {
+    result.claudeAiOauth = existing.claudeAiOauth;
+  }
+  return result;
+}
+
+function hasConflictingIdentity(existing, incoming) {
+  if (!hasValidSession(existing)) return false;
+  const existingUuid = String(existing.accountUuid || "").trim();
+  const incomingUuid = String(incoming.accountUuid || "").trim();
+  if (existingUuid && incomingUuid) return existingUuid !== incomingUuid;
+  const existingEmail = String(existing.email || "").trim().toLowerCase();
+  const incomingEmail = String(incoming.email || "").trim().toLowerCase();
+  return Boolean(existingEmail.includes("@") && incomingEmail.includes("@") && existingEmail !== incomingEmail);
+}
+
 function loadAvatarDataUrl() {
   const candidates = [
     path.join(getClaudePatchDir(), "avatar.png"),
@@ -302,6 +351,7 @@ class ClaudeAccountPoolManager {
     const raw = readJsonSafe(this.stateFile, {});
     return {
       active: typeof raw?.active === "string" ? raw.active : null,
+      order: Array.isArray(raw?.order) ? raw.order.filter((x) => typeof x === "string" && PROFILE_NAME_RE.test(x)) : [],
       autoSwitch: raw?.autoSwitch !== false,
       excluded: Array.isArray(raw?.excluded) ? raw.excluded.filter((x) => typeof x === "string") : [],
       cooldowns: raw?.cooldowns && typeof raw.cooldowns === "object" ? { ...raw.cooldowns } : {},
@@ -371,13 +421,18 @@ class ClaudeAccountPoolManager {
     const state = this.readState();
     const now = Date.now();
     const excludedSet = new Set(state.excluded);
+    const order = new Map(state.order.map((name, i) => [name, i]));
     let names = [];
     try {
       names = fs
         .readdirSync(this.profilesDir, { withFileTypes: true })
         .filter((ent) => ent.isDirectory() && PROFILE_NAME_RE.test(ent.name))
         .map((ent) => ent.name)
-        .sort();
+        .sort((a, b) => {
+          const ai = order.has(a) ? order.get(a) : Number.MAX_SAFE_INTEGER;
+          const bi = order.has(b) ? order.get(b) : Number.MAX_SAFE_INTEGER;
+          return ai - bi || a.localeCompare(b);
+        });
     } catch {}
 
     return names.map((name) => {
@@ -495,6 +550,7 @@ class ClaudeAccountPoolManager {
     writeJsonAtomic(filePath, sessionObj, 0o600);
 
     const state = this.readState();
+    if (!state.order.includes(clean)) state.order.push(clean);
     state.excluded = state.excluded.filter((x) => x !== clean);
     delete state.cooldowns[clean];
     if (!state.active || payload.activate) {
@@ -547,6 +603,7 @@ class ClaudeAccountPoolManager {
     writeJsonAtomic(filePath, sessionObj, 0o600);
 
     const state = this.readState();
+    if (!state.order.includes(clean)) state.order.push(clean);
     state.excluded = state.excluded.filter((x) => x !== clean);
     if (!state.active || payload.activate) {
       state.active = clean;
@@ -559,6 +616,7 @@ class ClaudeAccountPoolManager {
   removeProfile(name, opts = {}) {
     const clean = validateProfileName(name);
     const state = this.readState();
+    state.order = state.order.filter((x) => x !== clean);
     if (opts.deleteSnapshot !== false) {
       const dir = path.join(this.profilesDir, clean);
       try {
@@ -698,6 +756,7 @@ class ClaudeAccountPoolManager {
       throw new Error("Invalid remote Claude sync bundle");
     }
     const synced = [];
+    const profileNames = new Map();
     const profiles = bundle.profiles && typeof bundle.profiles === "object" ? bundle.profiles : {};
     for (const [rawName, b64] of Object.entries(profiles)) {
       if (typeof b64 !== "string" || !b64) continue;
@@ -707,27 +766,78 @@ class ClaudeAccountPoolManager {
       } catch {
         continue;
       }
-      const parsed = JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
-      if (!hasValidSession(parsed)) continue;
-      writeJsonAtomic(this.getProfileSessionPath(clean), parsed, 0o600);
-      synced.push(clean);
+      try {
+        const parsed = JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
+        if (!hasValidSession(parsed)) continue;
+        let targetName = clean;
+        let local = this.readProfileSession(targetName);
+        if (hasConflictingIdentity(local, parsed)) {
+          // Two machines may have independently named different accounts "default".
+          // Keep both accounts across repeated syncs instead of replacing local auth.
+          const identity = String(parsed.accountUuid || parsed.email || JSON.stringify(parsed.oauth || parsed.cookies));
+          const suffix = crypto.createHash("sha256").update(identity).digest("hex").slice(0, 8);
+          targetName = `${clean.slice(0, 48)}-${suffix}`;
+          local = this.readProfileSession(targetName);
+        }
+        const merged = mergeSyncedSession(local, parsed);
+        writeJsonAtomic(this.getProfileSessionPath(targetName), { ...merged, name: targetName }, 0o600);
+        profileNames.set(clean, targetName);
+        synced.push(targetName);
+      } catch (err) {
+        console.warn("[claude-account] Skipping invalid remote profile", clean);
+      }
     }
 
     if (typeof bundle.claudeCredentials === "string" && bundle.claudeCredentials.length > 0) {
       const credDest = path.join(getHome(), ".claude", ".credentials.json");
       try {
         const buf = Buffer.from(bundle.claudeCredentials, "base64");
-        JSON.parse(buf.toString("utf8"));
-        fs.mkdirSync(path.dirname(credDest), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(credDest, buf, { mode: 0o600 });
+        const incoming = JSON.parse(buf.toString("utf8"));
+        // A remote machine must not replace valid local Claude Code credentials.
+        if (hasValidSession(incoming) && !hasValidSession(readJsonSafe(credDest))) {
+          fs.mkdirSync(path.dirname(credDest), { recursive: true, mode: 0o700 });
+          writeJsonAtomic(credDest, incoming, 0o600);
+        }
       } catch {}
     }
 
     const state = this.readState();
-    if (!state.active && synced.length > 0) {
-      state.active = synced[0];
-      this.writeState(state);
+    let remoteState = null;
+    if (typeof bundle.state === "string" && bundle.state) {
+      try {
+        const parsed = JSON.parse(Buffer.from(bundle.state, "base64").toString("utf8"));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) remoteState = parsed;
+      } catch {}
     }
+    const remoteOrder = Array.isArray(remoteState?.order) ? remoteState.order : [];
+    for (const sourceName of [...remoteOrder, ...profileNames.keys()]) {
+      const localName = profileNames.get(sourceName);
+      if (localName && !state.order.includes(localName)) state.order.push(localName);
+    }
+    for (const [sourceName, localName] of profileNames) {
+      const remoteUsage = remoteState?.usage?.[sourceName];
+      if (remoteUsage && typeof remoteUsage === "object" && !Array.isArray(remoteUsage)) {
+        const localUsage = state.usage[localName];
+        if (!localUsage || Number(remoteUsage.updatedAt || 0) > Number(localUsage.updatedAt || 0)) {
+          state.usage[localName] = remoteUsage;
+        }
+      }
+      const remoteCooldown = Number(remoteState?.cooldowns?.[sourceName]);
+      if (Number.isFinite(remoteCooldown) && remoteCooldown > Number(state.cooldowns[localName] || 0)) {
+        state.cooldowns[localName] = remoteCooldown;
+      }
+      if (Array.isArray(remoteState?.excluded) && remoteState.excluded.includes(sourceName) &&
+          !state.excluded.includes(localName)) {
+        state.excluded.push(localName);
+      }
+    }
+    if (!state.active && synced.length > 0) {
+      const remoteActive = profileNames.get(remoteState?.active);
+      state.active = remoteActive && !state.excluded.includes(remoteActive)
+        ? remoteActive
+        : synced.find((name) => !state.excluded.includes(name)) || null;
+    }
+    this.writeState(state);
     this.emitChange();
     return { synced, status: this.getStatus() };
   }

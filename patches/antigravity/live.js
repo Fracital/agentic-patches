@@ -63,6 +63,7 @@
   const MODELS_BROWSER_PANEL_ID = "agy-models-browser-panel";
   const CHATGPT_USAGE_PANEL_ID = "agy-chatgpt-usage-panel";
   const CHATGPT_SELECTED_MODEL_KEY = "agy.selectedChatGptModel.v1";
+  const CHATGPT_SELECTED_EFFORT_KEY = "agy.selectedChatGptEffort.v1";
   const OPENAI_LOGO_SVG =
     '<svg class="agy-openai-logo" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">' +
     '<path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855l-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023l-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135l-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.795.795 0 0 0-.393.681zm1.097-2.365l2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z"/>' +
@@ -1081,6 +1082,20 @@
     return "";
   }
 
+  function formatModelDisplayName(raw) {
+    let text = String(raw || "").trim();
+    if (!text) return "";
+    let prev = "";
+    while (text !== prev) {
+      prev = text;
+      text = text
+        .replace(/^\s*\[[^\]]+\]\s*/i, "")
+        .replace(/^(?:models|openai|anthropic|google|chatgpt|claude|aistudio|opencode|antigravity|gemini|vertex|openrouter)\s*[:/]\s*/i, "")
+        .trim();
+    }
+    return text || String(raw || "").trim();
+  }
+
   function normalizeChatGptModelList(raw) {
     if (!Array.isArray(raw)) return [];
     const seen = new Set();
@@ -1090,16 +1105,22 @@
       const id = typeof item === "string" ? item.trim() : String(item.id || item.slug || item.model || "").trim();
       if (!id || seen.has(id)) continue;
       seen.add(id);
-      const label =
-        typeof item === "string"
-          ? id
-          : String(item.label || item.title || item.displayName || item.name || id).trim();
-      out.push({ id, label });
+      const label = formatModelDisplayName(
+        typeof item === "string" ? id : item.label || item.title || item.displayName || item.name || id
+      );
+      const thinkingEfforts = Array.isArray(item?.thinkingEfforts)
+        ? item.thinkingEfforts.filter((effort) => effort && typeof effort.id === "string")
+        : [];
+      out.push({ id, label, thinkingEfforts });
     }
     return out;
   }
 
   function getChatGptModelsFromSnapshot() {
+    // Prefer the freshly fetched catalog. Quota snapshots can lag behind it by days.
+    if (cachedChatGptModels.length && chatGptModelsFetchedAt && Date.now() - chatGptModelsFetchedAt < 300_000) {
+      return cachedChatGptModels;
+    }
     const fromUsage = normalizeChatGptModelList(latestUsage?.chatgptModels || latestUsage?.chatgptUsage?.models);
     if (fromUsage.length > 0) return fromUsage;
     const fromStatus = normalizeChatGptModelList(latestStatus?.chatgptModels);
@@ -1119,7 +1140,7 @@
     const buckets = [];
     for (const b of rawBuckets) {
       if (!b || typeof b !== "object") continue;
-      const label = String(b.label || b.name || b.model || b.window || "ChatGPT").trim();
+      const label = formatModelDisplayName(b.label || b.name || b.model || b.window || "ChatGPT") || "ChatGPT";
       let remainingFraction = null;
       if (typeof b.remainingFraction === "number" && Number.isFinite(b.remainingFraction)) {
         remainingFraction = Math.max(0, Math.min(1, b.remainingFraction));
@@ -1152,13 +1173,43 @@
     return String(latestConfig?.chatgpt?.model || "").trim();
   }
 
+  function getSelectedChatGptEffort() {
+    try {
+      const saved = window.localStorage?.getItem(CHATGPT_SELECTED_EFFORT_KEY);
+      if (saved) return saved;
+    } catch {}
+    return String(latestConfig?.chatgpt?.thinkingEffort || "").trim();
+  }
+
+  function selectChatGptEffort(effort) {
+    try {
+      if (effort) window.localStorage?.setItem(CHATGPT_SELECTED_EFFORT_KEY, effort);
+      else window.localStorage?.removeItem(CHATGPT_SELECTED_EFFORT_KEY);
+    } catch {}
+    if (typeof window.agyAccountBridge?.saveConfig === "function") {
+      void Promise.resolve(window.agyAccountBridge.saveConfig({
+        chatgpt: { thinkingEffort: effort || "" },
+      })).catch(() => {});
+    }
+  }
+
   function selectChatGptModel(modelId) {
     if (!modelId) return;
     try {
       window.localStorage?.setItem(CHATGPT_SELECTED_MODEL_KEY, modelId);
     } catch {}
-    if (typeof window.agyAccountBridge?.setChatGptModel === "function") {
-      void Promise.resolve(window.agyAccountBridge.setChatGptModel(modelId)).catch(() => {});
+    const selected = getChatGptModelsFromSnapshot().find((model) => model.id === modelId);
+    const currentEffort = getSelectedChatGptEffort();
+    const allowedEfforts = selected?.thinkingEfforts?.map((effort) => effort.id) || [];
+    const thinkingEffort = allowedEfforts.includes(currentEffort) ? currentEffort : allowedEfforts[0] || "";
+    try {
+      if (thinkingEffort) window.localStorage?.setItem(CHATGPT_SELECTED_EFFORT_KEY, thinkingEffort);
+      else window.localStorage?.removeItem(CHATGPT_SELECTED_EFFORT_KEY);
+    } catch {}
+    if (typeof window.agyAccountBridge?.saveConfig === "function") {
+      void Promise.resolve(window.agyAccountBridge.saveConfig({
+        chatgpt: { model: modelId, thinkingEffort },
+      })).catch(() => {});
     }
   }
 
@@ -1185,6 +1236,255 @@
         }
       })
       .catch(() => {});
+  }
+
+  // Providers whose models/usage we surface in the composer picker and usage
+  // panel. Antigravity's own models stay in its native picker, so it is only
+  // listed for usage, not model injection.
+  const PICKER_PROVIDER_META = [
+    { id: "chatgpt", label: "ChatGPT", cfgKey: "chatgpt" },
+    { id: "claude", label: "Claude", cfgKey: "claudeDesktop" },
+    { id: "aistudio", label: "AI Studio", cfgKey: "aiStudio" },
+    { id: "opencode", label: "OpenCode", cfgKey: "opencode" },
+  ];
+  let cachedProviderModels = {};
+  let providerModelsFetchedAt = 0;
+
+  function providerCfgKey(provider) {
+    return provider === "claude" ? "claudeDesktop" : provider === "aistudio" ? "aiStudio" : provider;
+  }
+  function providerModelStorageKey(provider) {
+    return provider === "chatgpt" ? CHATGPT_SELECTED_MODEL_KEY : `agy.selected.${provider}.model.v1`;
+  }
+  function providerEffortStorageKey(provider) {
+    return provider === "chatgpt" ? CHATGPT_SELECTED_EFFORT_KEY : `agy.selected.${provider}.effort.v1`;
+  }
+
+  function refreshProviderModelsIfNeeded() {
+    if (
+      providerModelsFetchedAt &&
+      Date.now() - providerModelsFetchedAt < 60_000 &&
+      Object.keys(cachedProviderModels).length > 0
+    ) {
+      return;
+    }
+    const unified = window.agyAccountBridge?.listUnifiedModels;
+    if (typeof unified !== "function") {
+      refreshChatGptModelsIfNeeded();
+      return;
+    }
+    providerModelsFetchedAt = Date.now();
+    void Promise.resolve(unified("all"))
+      .then((res) => {
+        const providers = res?.providers || {};
+        const next = {};
+        for (const meta of PICKER_PROVIDER_META) {
+          const entry = providers[meta.id];
+          const list = normalizeProviderModels(entry || []);
+          if (list.length > 0) next[meta.id] = list;
+        }
+        if (Array.isArray(next.chatgpt) && next.chatgpt.length > 0) {
+          cachedChatGptModels = next.chatgpt;
+          chatGptModelsFetchedAt = Date.now();
+        }
+        cachedProviderModels = next;
+        if (!Array.isArray(next.chatgpt) || next.chatgpt.length === 0) {
+          refreshChatGptModelsIfNeeded();
+        }
+        scheduleDomScan();
+      })
+      .catch(() => {
+        refreshChatGptModelsIfNeeded();
+      });
+  }
+
+  function getProviderModelsFromSnapshot(provider) {
+    if (provider === "chatgpt") return getChatGptModelsFromSnapshot();
+    return Array.isArray(cachedProviderModels[provider]) ? cachedProviderModels[provider] : [];
+  }
+
+  // listUnifiedModels returns the full catalog (30+ ChatGPT variants, every
+  // OpenCode/goal model). Curate each provider down to the good headliners so
+  // the composer picker stays usable; hard-cap every section.
+  const CHATGPT_HEADLINER_PATTERNS = [
+    /^gpt-6\.3-astra(-wm)?$/i,
+    /^gpt-6\.2-sol(-wm)?$/i,
+    /^gpt-6\.1-terra(-wm)?$/i,
+    /^gpt-6-luna(-wm)?$/i,
+    /^gpt-6$/i,
+  ];
+  const CLAUDE_HEADLINER_IDS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
+  const PROVIDER_SECTION_CAP = 6;
+
+  function curateProviderModels(provider, models) {
+    if (!Array.isArray(models) || models.length === 0) return [];
+    let curated = [];
+    if (provider === "chatgpt") {
+      const used = new Set();
+      for (const pat of CHATGPT_HEADLINER_PATTERNS) {
+        const hit = models.find((m) => !used.has(m.id) && pat.test(formatModelDisplayName(m.id)));
+        if (hit) {
+          curated.push(hit);
+          used.add(hit.id);
+        }
+      }
+      if (curated.length === 0) curated = models.slice(0, PROVIDER_SECTION_CAP);
+    } else if (provider === "claude") {
+      const byId = new Map(models.map((m) => [formatModelDisplayName(m.id).toLowerCase(), m]));
+      curated = CLAUDE_HEADLINER_IDS.map((id) => byId.get(id)).filter(Boolean);
+      if (curated.length === 0) curated = models.slice(0, PROVIDER_SECTION_CAP);
+    } else if (provider === "aistudio") {
+      const gemini = models.filter((m) => /^gemini/i.test(String(m.id)));
+      const base = gemini.length ? gemini : models;
+      const pro = base.filter((m) => /pro/i.test(m.id));
+      const flash = base.filter((m) => /flash/i.test(m.id) && !/pro/i.test(m.id));
+      const rest = base.filter((m) => !/pro|flash/i.test(m.id));
+      curated = [...pro, ...flash, ...rest].slice(0, 5);
+    } else {
+      // OpenCode's list is already backend-curated; just cap it.
+      curated = models.slice(0, 5);
+    }
+    return curated.slice(0, PROVIDER_SECTION_CAP);
+  }
+
+  function getSelectedProviderModel(provider) {
+    if (provider === "chatgpt") return getSelectedChatGptModel();
+    try {
+      const saved = window.localStorage?.getItem(providerModelStorageKey(provider));
+      if (saved) return saved;
+    } catch {}
+    return String(latestConfig?.[providerCfgKey(provider)]?.model || "").trim();
+  }
+  function getSelectedProviderEffort(provider) {
+    if (provider === "chatgpt") return getSelectedChatGptEffort();
+    try {
+      const saved = window.localStorage?.getItem(providerEffortStorageKey(provider));
+      if (saved) return saved;
+    } catch {}
+    return String(latestConfig?.[providerCfgKey(provider)]?.thinkingEffort || "").trim();
+  }
+  function selectProviderEffort(provider, effort) {
+    if (provider === "chatgpt") return selectChatGptEffort(effort);
+    try {
+      if (effort) window.localStorage?.setItem(providerEffortStorageKey(provider), effort);
+      else window.localStorage?.removeItem(providerEffortStorageKey(provider));
+    } catch {}
+    if (typeof window.agyAccountBridge?.saveConfig === "function") {
+      void Promise.resolve(
+        window.agyAccountBridge.saveConfig({ [providerCfgKey(provider)]: { thinkingEffort: effort || "" } })
+      ).catch(() => {});
+    }
+  }
+  function selectProviderModel(provider, modelId) {
+    if (provider === "chatgpt") return selectChatGptModel(modelId);
+    if (!modelId) return;
+    try {
+      window.localStorage?.setItem(providerModelStorageKey(provider), modelId);
+    } catch {}
+    const selected = getProviderModelsFromSnapshot(provider).find((m) => m.id === modelId);
+    const currentEffort = getSelectedProviderEffort(provider);
+    const allowed = selected?.thinkingEfforts?.map((e) => e.id) || [];
+    const thinkingEffort = allowed.includes(currentEffort) ? currentEffort : allowed[0] || "";
+    try {
+      if (thinkingEffort) window.localStorage?.setItem(providerEffortStorageKey(provider), thinkingEffort);
+      else window.localStorage?.removeItem(providerEffortStorageKey(provider));
+    } catch {}
+    if (typeof window.agyAccountBridge?.saveConfig === "function") {
+      void Promise.resolve(
+        window.agyAccountBridge.saveConfig({ [providerCfgKey(provider)]: { model: modelId, thinkingEffort } })
+      ).catch(() => {});
+    }
+  }
+
+  function makeProviderEffortControl(provider, model) {
+    const efforts = Array.isArray(model?.thinkingEfforts) ? model.thinkingEfforts : [];
+    if (!efforts.length) return null;
+    const wrap = document.createElement("label");
+    wrap.className = "agy-chatgpt-thinking-control";
+    const label = document.createElement("span");
+    label.textContent = "Thinking effort";
+    const select = document.createElement("select");
+    select.className = "agy-input";
+    const saved = getSelectedProviderEffort(provider);
+    for (const effort of efforts) {
+      const option = document.createElement("option");
+      option.value = effort.id;
+      option.textContent = effort.label || effort.id;
+      select.appendChild(option);
+    }
+    if (efforts.some((effort) => effort.id === saved)) select.value = saved;
+    select.addEventListener("click", (ev) => ev.stopPropagation());
+    select.addEventListener("change", (ev) => {
+      ev.stopPropagation();
+      selectProviderEffort(provider, select.value);
+    });
+    wrap.appendChild(label);
+    wrap.appendChild(select);
+    return wrap;
+  }
+
+  // Per-provider usage for the usage panel: Antigravity pool, Claude/ChatGPT
+  // quota snapshots, AI Studio connection, and OpenCode's free tier.
+  function collectProviderUsage() {
+    const profiles = latestStatus?.profiles || [];
+    const connected = (id) => profiles.filter((p) => p && p.hasCredentials && getProfileProviderId(p) === id);
+    const out = [];
+
+    const agy = connected("antigravity");
+    if (agy.length) {
+      const stats = getPooledStats();
+      const rows = [];
+      if (stats.pooledFrac !== null) {
+        rows.push({ label: "Pool", remainingFraction: stats.pooledFrac, remainingText: stats.pooledPctText, resetTime: "" });
+      }
+      out.push({ id: "antigravity", label: "Antigravity", plan: `${agy.length} account${agy.length > 1 ? "s" : ""}`, rows });
+    }
+
+    const claude = connected("claude");
+    if (claude.length) {
+      const rows = [];
+      for (const p of claude) {
+        const q = p.quotaSnapshot;
+        if (q && typeof q.remainingFraction === "number") {
+          rows.push({
+            label: p.email || p.name || "Claude",
+            remainingFraction: Math.max(0, Math.min(1, q.remainingFraction)),
+            remainingText: formatPct(q.remainingFraction),
+            resetTime: q.resetTime || "",
+          });
+        }
+      }
+      out.push({ id: "claude", label: "Claude", plan: rows.length ? "" : "Connected", rows });
+    }
+
+    const gpt = connected("chatgpt");
+    if (gpt.length) {
+      const gptUsage = getChatGptUsageFromSnapshot();
+      let rows = (gptUsage?.buckets || []).map((b) => ({
+        label: b.label,
+        remainingFraction: b.remainingFraction,
+        remainingText: b.remainingText,
+        resetTime: b.resetTime,
+      }));
+      if (!rows.length) {
+        rows = gpt
+          .map((p) => p.quotaSnapshot)
+          .filter((q) => q && typeof q.remainingFraction === "number")
+          .map((q) => ({ label: "ChatGPT", remainingFraction: q.remainingFraction, remainingText: formatPct(q.remainingFraction), resetTime: q.resetTime || "" }));
+      }
+      out.push({ id: "chatgpt", label: "ChatGPT", plan: gptUsage?.plan || (rows.length ? "" : "Connected"), rows });
+    }
+
+    const ai = connected("aistudio");
+    if (ai.length) {
+      out.push({ id: "aistudio", label: "AI Studio", plan: "Connected", rows: [] });
+    }
+
+    if (getProviderModelsFromSnapshot("opencode").length > 0) {
+      out.push({ id: "opencode", label: "OpenCode", plan: "Free", rows: [] });
+    }
+
+    return out;
   }
 
   const PROVIDER_ENABLED_STORAGE_KEY = "agy.providerEnabled.v1";
@@ -1287,7 +1587,20 @@
       addBtn.type = "button";
       addBtn.className = "agy-provider-add-btn";
       addBtn.textContent = "+ Add";
-      addBtn.addEventListener("click", () => {
+      addBtn.addEventListener("click", async () => {
+        if (provider.id === "antigravity") {
+          addBtn.disabled = true;
+          try {
+            await addAntigravityAccountFlow();
+            const accountsView = document.getElementById(ACCOUNTS_VIEW_ID);
+            if (accountsView) renderAccountsView(accountsView);
+          } catch {
+            openAddAccountModal("antigravity");
+          } finally {
+            addBtn.disabled = false;
+          }
+          return;
+        }
         openAddAccountModal(provider.id);
       });
 
@@ -1609,15 +1922,21 @@
         const id = item.trim();
         if (!id || seen.has(id)) continue;
         seen.add(id);
-        out.push({ id, label: id });
+        out.push({ id, label: formatModelDisplayName(id) });
         continue;
       }
       if (!item || typeof item !== "object") continue;
       const id = String(item.id || item.value || item.name || "").trim();
       if (!id || seen.has(id)) continue;
       seen.add(id);
-      const label = String(item.label || item.displayName || item.name || id).trim();
-      out.push({ id, label });
+      const label = formatModelDisplayName(item.label || item.displayName || item.name || id);
+      out.push({
+        id,
+        label,
+        thinkingEfforts: Array.isArray(item.thinkingEfforts)
+          ? item.thinkingEfforts.filter((effort) => effort && typeof effort.id === "string")
+          : [],
+      });
     }
     return out;
   }
@@ -1642,7 +1961,7 @@
       const fallbackOpt = document.createElement("option");
       fallbackOpt.value = keepSavedOption ? preferredModel || "" : "";
       fallbackOpt.textContent =
-        keepSavedOption && preferredModel ? `${preferredModel} (Sign in to refresh)` : "Sign in to fetch live models";
+        keepSavedOption && preferredModel ? `${formatModelDisplayName(preferredModel)} (Sign in to refresh)` : "Sign in to fetch live models";
       selectEl.appendChild(fallbackOpt);
       selectEl.disabled = !keepSavedOption || !preferredModel;
       return Promise.resolve([]);
@@ -1658,7 +1977,7 @@
           const emptyOpt = document.createElement("option");
           emptyOpt.value = keepSavedOption ? preferredModel || "" : "";
           emptyOpt.textContent =
-            keepSavedOption && preferredModel ? `${preferredModel} (Sign in to refresh)` : "Sign in to fetch live models";
+            keepSavedOption && preferredModel ? `${formatModelDisplayName(preferredModel)} (Sign in to refresh)` : "Sign in to fetch live models";
           selectEl.appendChild(emptyOpt);
           selectEl.disabled = !keepSavedOption || !preferredModel;
           return [];
@@ -1686,7 +2005,7 @@
         const errOpt = document.createElement("option");
         errOpt.value = keepSavedOption ? preferredModel || "" : "";
         errOpt.textContent =
-          keepSavedOption && preferredModel ? `${preferredModel} (Sign in to refresh)` : "Sign in to fetch live models";
+          keepSavedOption && preferredModel ? `${formatModelDisplayName(preferredModel)} (Sign in to refresh)` : "Sign in to fetch live models";
         selectEl.appendChild(errOpt);
         selectEl.disabled = !keepSavedOption || !preferredModel;
         return [];
@@ -1696,6 +2015,28 @@
   function closeAddAccountModal() {
     const bd = document.getElementById(ADD_ACCOUNT_BACKDROP_ID);
     if (bd) bd.remove();
+  }
+
+  async function addAntigravityAccountFlow() {
+    const bridge = window.agyAccountBridge;
+    if (typeof bridge?.signInAntigravityGoogle === "function") {
+      const res = await bridge.signInAntigravityGoogle();
+      if (res?.status) latestStatus = res.status;
+      else if (res && Array.isArray(res.profiles)) latestStatus = res;
+      else if (typeof bridge?.getStatus === "function") latestStatus = await bridge.getStatus();
+    } else {
+      const name = `acct-${(latestStatus?.poolCount || 0) + 1}`;
+      if (typeof bridge?.saveLocalProfile === "function") {
+        const res = await bridge.saveLocalProfile(name);
+        latestStatus = res?.status || res;
+      }
+      if (typeof bridge?.syncRemote === "function") {
+        latestStatus = await bridge.syncRemote();
+      }
+    }
+    usageFetchedAt = 0;
+    void refreshUsage(true);
+    scheduleDomScan();
   }
 
   function openAddAccountModal(initialType = "antigravity") {
@@ -1756,7 +2097,7 @@
         {
           id: "aistudio",
           title: "Google AI Studio",
-          desc: "Web session via Integrated Browser",
+          desc: "Chrome sign-in or cookie file",
         },
         {
           id: "chatgpt",
@@ -1825,9 +2166,10 @@
         });
         form.appendChild(signInBtn);
 
+        const onSyncTarget = Boolean(latestStatus?.isSyncSelf);
         const orDiv = document.createElement("div");
         orDiv.className = "agy-add-divider-label";
-        orDiv.textContent = "Or save current login / sync from devbox";
+        orDiv.textContent = onSyncTarget ? "Or save current login" : "Or save current login / sync from devbox";
         form.appendChild(orDiv);
 
         const labelInput = document.createElement("input");
@@ -1904,13 +2246,13 @@
         });
 
         btnRow.appendChild(saveCurBtn);
-        btnRow.appendChild(syncBtn);
+        if (!onSyncTarget) btnRow.appendChild(syncBtn);
         form.appendChild(btnRow);
       } else if (selectedType === "aistudio") {
         const desc = document.createElement("div");
         desc.className = "agy-card-sub";
         desc.textContent =
-          "Sign into aistudio.google.com inside the Integrated Browser to link a web session with no API key required.";
+          "Sign in to Google AI Studio in Chrome/Patchright. Your session is saved automatically. You can also import an existing cookie file.";
         form.appendChild(desc);
 
         const labelInput = document.createElement("input");
@@ -1929,7 +2271,7 @@
         const signInBtn = document.createElement("button");
         signInBtn.type = "button";
         signInBtn.className = "agy-btn-primary";
-        signInBtn.textContent = "Sign in via Integrated Browser";
+        signInBtn.textContent = "Sign in with Chrome";
         signInBtn.addEventListener("click", async () => {
           if (typeof window.agyAccountBridge?.signInAiStudioWeb !== "function") {
             modalError = "AI Studio web session bridge unavailable. Re-apply agentic-patches and restart.";
@@ -1942,8 +2284,9 @@
           modalError = null;
           modalInfo = null;
           signInBtn.disabled = true;
+          signInBtn.textContent = "Complete sign-in in Chrome...";
           try {
-            const res = await window.agyAccountBridge.signInAiStudioWeb(label, model);
+            const res = await window.agyAccountBridge.signInAiStudioWeb({ name: label, model });
             if (res?.status) latestStatus = res.status;
             void populateDynamicModelSelect(modelSelect, "aistudio", model);
             if (res?.captured) {
@@ -1954,7 +2297,7 @@
               scheduleDomScan();
               return;
             }
-            modalInfo = "Integrated Browser opened for Google AI Studio. Finish signing in, then click Capture web session.";
+            modalInfo = "Finish sign-in in Chrome. The account will be captured automatically.";
             busy = false;
             renderBody();
           } catch (err) {
@@ -1967,7 +2310,7 @@
         const captureBtn = document.createElement("button");
         captureBtn.type = "button";
         captureBtn.className = "agy-btn-secondary";
-        captureBtn.textContent = "Capture web session";
+        captureBtn.textContent = "Import cookies from file";
         captureBtn.addEventListener("click", async () => {
           if (typeof window.agyAccountBridge?.captureAiStudioWeb !== "function") {
             modalError = "AI Studio web session bridge unavailable. Re-apply agentic-patches and restart.";
@@ -1981,7 +2324,12 @@
           modalInfo = null;
           captureBtn.disabled = true;
           try {
-            const res = await window.agyAccountBridge.captureAiStudioWeb(label, model);
+            const res = await window.agyAccountBridge.captureAiStudioWeb({ name: label, model });
+            if (res?.cancelled) {
+              busy = false;
+              renderBody();
+              return;
+            }
             if (res?.status) latestStatus = res.status;
             await populateDynamicModelSelect(modelSelect, "aistudio", model);
             usageFetchedAt = 0;
@@ -1990,7 +2338,7 @@
             closeAddAccountModal();
             scheduleDomScan();
           } catch (err) {
-            modalError = err?.message || "Failed to capture Google AI Studio web session";
+            modalError = err?.message || "Failed to import Google AI Studio cookies";
             busy = false;
             renderBody();
           }
@@ -1998,14 +2346,19 @@
 
         btnRow.appendChild(signInBtn);
         btnRow.appendChild(captureBtn);
-        form.appendChild(labelInput);
-        form.appendChild(modelSelect);
         form.appendChild(btnRow);
+        const advanced = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "Advanced: account name and default model";
+        advanced.appendChild(summary);
+        advanced.appendChild(labelInput);
+        advanced.appendChild(modelSelect);
+        form.appendChild(advanced);
       } else if (selectedType === "chatgpt") {
         const desc = document.createElement("div");
         desc.className = "agy-card-sub";
         desc.textContent =
-          "Sign into chatgpt.com inside the Integrated Browser to link your ChatGPT web session with no API key required.";
+          "Sign in to ChatGPT in Chrome/Patchright. Your session is saved automatically. You can also import an existing cookie file.";
         form.appendChild(desc);
 
         const labelInput = document.createElement("input");
@@ -2037,8 +2390,9 @@
           modalError = null;
           modalInfo = null;
           signInBtn.disabled = true;
+          signInBtn.textContent = "Complete sign-in in Chrome...";
           try {
-            const res = await window.agyAccountBridge.signInChatGptWeb(label, model);
+            const res = await window.agyAccountBridge.signInChatGptWeb({ name: label, model });
             if (res?.status) latestStatus = res.status;
             void populateDynamicModelSelect(modelSelect, "chatgpt", model);
             if (res?.captured) {
@@ -2049,7 +2403,7 @@
               scheduleDomScan();
               return;
             }
-            modalInfo = "Integrated Browser opened for chatgpt.com. Finish signing in, then click Capture web session.";
+            modalInfo = "Finish sign-in in Chrome. The account will be captured automatically.";
             busy = false;
             renderBody();
           } catch (err) {
@@ -2062,7 +2416,7 @@
         const captureBtn = document.createElement("button");
         captureBtn.type = "button";
         captureBtn.className = "agy-btn-secondary";
-        captureBtn.textContent = "Capture web session";
+        captureBtn.textContent = "Import cookies from file";
         captureBtn.addEventListener("click", async () => {
           if (typeof window.agyAccountBridge?.captureChatGptWeb !== "function") {
             modalError = "ChatGPT web session bridge unavailable. Re-apply agentic-patches and restart.";
@@ -2076,7 +2430,12 @@
           modalInfo = null;
           captureBtn.disabled = true;
           try {
-            const res = await window.agyAccountBridge.captureChatGptWeb(label, model);
+            const res = await window.agyAccountBridge.captureChatGptWeb({ name: label, model });
+            if (res?.cancelled) {
+              busy = false;
+              renderBody();
+              return;
+            }
             if (res?.status) latestStatus = res.status;
             await populateDynamicModelSelect(modelSelect, "chatgpt", model);
             usageFetchedAt = 0;
@@ -2085,7 +2444,7 @@
             closeAddAccountModal();
             scheduleDomScan();
           } catch (err) {
-            modalError = err?.message || "Failed to capture ChatGPT web session";
+            modalError = err?.message || "Failed to import ChatGPT cookies";
             busy = false;
             renderBody();
           }
@@ -2093,9 +2452,14 @@
 
         btnRow.appendChild(signInBtn);
         btnRow.appendChild(captureBtn);
-        form.appendChild(labelInput);
-        form.appendChild(modelSelect);
         form.appendChild(btnRow);
+        const advanced = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "Advanced: account name and default model";
+        advanced.appendChild(summary);
+        advanced.appendChild(labelInput);
+        advanced.appendChild(modelSelect);
+        form.appendChild(advanced);
       } else if (selectedType === "claude") {
         const desc = document.createElement("div");
         desc.className = "agy-card-sub";
@@ -2193,49 +2557,22 @@
       {
         label: "+ Add Antigravity",
         run: async () => {
-          const name = `acct-${(latestStatus?.poolCount || 0) + 1}`;
-          if (typeof window.agyAccountBridge?.saveLocalProfile === "function") {
-            latestStatus = await window.agyAccountBridge.saveLocalProfile(name);
-          }
-          if (typeof window.agyAccountBridge?.syncRemote === "function") {
-            latestStatus = await window.agyAccountBridge.syncRemote();
-          }
-          usageFetchedAt = 0;
-          void refreshUsage(true);
+          await addAntigravityAccountFlow();
           renderMenu();
-          scheduleDomScan();
         },
       },
       {
         label: "+ Add AI Studio",
         run: async () => {
           closeMenu();
-          if (typeof window.agyAccountBridge?.signInAiStudioWeb === "function") {
-            latestStatus = await window.agyAccountBridge.signInAiStudioWeb({
-              name: `aistudio-${(latestStatus?.poolCount || 0) + 1}`,
-            });
-            usageFetchedAt = 0;
-            void refreshUsage(true);
-            scheduleDomScan();
-          } else {
-            openAddAccountModal("aistudio");
-          }
+          openAddAccountModal("aistudio");
         },
       },
       {
         label: "+ Add ChatGPT",
         run: async () => {
           closeMenu();
-          if (typeof window.agyAccountBridge?.signInChatGptWeb === "function") {
-            latestStatus = await window.agyAccountBridge.signInChatGptWeb({
-              name: `chatgpt-${(latestStatus?.poolCount || 0) + 1}`,
-            });
-            usageFetchedAt = 0;
-            void refreshUsage(true);
-            scheduleDomScan();
-          } else {
-            openAddAccountModal("chatgpt");
-          }
+          openAddAccountModal("chatgpt");
         },
       },
       {
@@ -2602,7 +2939,7 @@
         const aiSub = document.createElement("div");
         aiSub.className = "agy-card-sub";
         aiSub.textContent =
-          "Link Google AI Studio and ChatGPT via Integrated Browser web sessions (no API keys), and route Claude models through your local Claude Desktop account.";
+          "Link Google AI Studio and ChatGPT using Chrome or a cookie file, and use your Claude Desktop accounts directly.";
         aiCard.appendChild(aiTitle);
         aiCard.appendChild(aiSub);
 
@@ -2663,12 +3000,111 @@
         lGpt.textContent = "ChatGPT default model";
         const iGpt = document.createElement("select");
         iGpt.className = "agy-input";
-        void populateDynamicModelSelect(iGpt, "chatgpt", cfg.chatgpt?.model || "", { keepSavedOption: true });
+        const effortHost = document.createElement("div");
+        effortHost.className = "agy-chatgpt-effort-settings";
+        let configGptModels = [];
+        let currentEffort = cfg.chatgpt?.thinkingEffort || getSelectedChatGptEffort();
+        const refreshEffortInput = () => {
+          effortHost.innerHTML = "";
+          const model = configGptModels.find((m) => m.id === iGpt.value);
+          const efforts = Array.isArray(model?.thinkingEfforts) ? model.thinkingEfforts : [];
+          if (efforts.length === 0) return;
+          const effortLabel = document.createElement("label");
+          effortLabel.textContent = "Thinking effort";
+          const effortSelect = document.createElement("select");
+          effortSelect.className = "agy-input";
+          for (const effort of efforts) {
+            const opt = document.createElement("option");
+            opt.value = effort.id;
+            opt.textContent = effort.label || effort.id;
+            effortSelect.appendChild(opt);
+          }
+          effortSelect.value = efforts.some((effort) => effort.id === currentEffort)
+            ? currentEffort
+            : efforts[0].id;
+          currentEffort = effortSelect.value;
+          effortSelect.addEventListener("change", () => { currentEffort = effortSelect.value; });
+          effortHost.appendChild(effortLabel);
+          effortHost.appendChild(effortSelect);
+        };
+        void populateDynamicModelSelect(iGpt, "chatgpt", cfg.chatgpt?.model || "", { keepSavedOption: true })
+          .then((models) => {
+            configGptModels = models;
+            refreshEffortInput();
+          });
+        iGpt.addEventListener("change", refreshEffortInput);
         fGpt.appendChild(lGpt);
         fGpt.appendChild(iGpt);
+        fGpt.appendChild(effortHost);
+
+        const fOpenCode = document.createElement("div");
+        fOpenCode.className = "agy-field";
+        const lOpenCode = document.createElement("label");
+        lOpenCode.textContent = "OpenCode free model";
+        const iOpenCode = document.createElement("select");
+        iOpenCode.className = "agy-input";
+        const openCodeEffortHost = document.createElement("div");
+        let openCodeEffort = cfg.opencode?.thinkingEffort || "";
+        let openCodeModels = [];
+        const showOpenCodeEfforts = () => {
+          openCodeEffortHost.replaceChildren();
+          const model = openCodeModels.find((entry) => entry.id === iOpenCode.value);
+          const efforts = Array.isArray(model?.thinkingEfforts) ? model.thinkingEfforts : [];
+          if (!efforts.length) {
+            openCodeEffort = "";
+            return;
+          }
+          const label = document.createElement("label");
+          label.textContent = "Reasoning level";
+          const select = document.createElement("select");
+          select.className = "agy-input";
+          for (const effort of efforts) {
+            const option = document.createElement("option");
+            option.value = effort.id;
+            option.textContent = effort.label || effort.id;
+            select.appendChild(option);
+          }
+          select.value = efforts.some((effort) => effort.id === openCodeEffort)
+            ? openCodeEffort : efforts[0].id;
+          openCodeEffort = select.value;
+          select.addEventListener("change", () => { openCodeEffort = select.value; });
+          openCodeEffortHost.appendChild(label);
+          openCodeEffortHost.appendChild(select);
+        };
+        if (typeof window.agyAccountBridge?.listUnifiedModels === "function") {
+          void window.agyAccountBridge.listUnifiedModels("opencode").then((catalog) => {
+            openCodeModels = Array.isArray(catalog?.models) ? catalog.models : [];
+            for (const item of openCodeModels) {
+              const option = document.createElement("option");
+              option.value = item.id;
+              option.textContent = formatModelDisplayName(item.label || item.id);
+              option.title = item.canonicalId || item.id;
+              iOpenCode.appendChild(option);
+            }
+            if (openCodeModels.some((item) => item.id === cfg.opencode?.model)) {
+              iOpenCode.value = cfg.opencode.model;
+            }
+            showOpenCodeEfforts();
+          }).catch(() => {
+            const option = document.createElement("option");
+            option.textContent = "OpenCode catalog unavailable";
+            option.value = "";
+            iOpenCode.appendChild(option);
+          });
+        } else {
+          const option = document.createElement("option");
+          option.textContent = "Restart to load OpenCode models";
+          option.value = "";
+          iOpenCode.appendChild(option);
+        }
+        iOpenCode.addEventListener("change", showOpenCodeEfforts);
+        fOpenCode.appendChild(lOpenCode);
+        fOpenCode.appendChild(iOpenCode);
+        fOpenCode.appendChild(openCodeEffortHost);
 
         modelGrid.appendChild(fModel);
         modelGrid.appendChild(fGpt);
+        modelGrid.appendChild(fOpenCode);
         aiCard.appendChild(modelGrid);
 
         const aiBtnRow = document.createElement("div");
@@ -2694,10 +3130,17 @@
               chatgpt: {
                 enabled: true,
                 model: iGpt.value || cfg.chatgpt?.model || "",
+                thinkingEffort: effortHost.childElementCount ? currentEffort : "",
               },
               claudeDesktop: {
                 enabled: claudeCb.checked,
               },
+              ...(iOpenCode.value ? {
+                opencode: {
+                  model: iOpenCode.value,
+                  thinkingEffort: openCodeEffort,
+                },
+              } : {}),
             });
             await refreshConfigAndIdentity();
             statusLine.textContent =
@@ -2742,6 +3185,144 @@
     renderModeForm();
 
     container.appendChild(srcCard);
+    const browserCard = document.createElement("div");
+    browserCard.className = "agy-card";
+    const browserTitle = document.createElement("div");
+    browserTitle.className = "agy-card-title";
+    browserTitle.textContent = "Integrated Browser";
+    const browserSub = document.createElement("div");
+    browserSub.className = "agy-card-sub";
+    browserSub.textContent = "Open websites inside Antigravity. For account sign-in, use the external Chrome option in Add Account.";
+    browserCard.appendChild(browserTitle);
+    browserCard.appendChild(browserSub);
+    const browserRow = document.createElement("div");
+    browserRow.className = "agy-btn-row";
+    const browserOpen = document.createElement("button");
+    browserOpen.type = "button";
+    browserOpen.className = "agy-btn-primary";
+    browserOpen.textContent = "Open Integrated Browser";
+    browserOpen.addEventListener("click", () => openIntegratedBrowser("https://aistudio.google.com/"));
+    const browserChatGpt = document.createElement("button");
+    browserChatGpt.type = "button";
+    browserChatGpt.className = "agy-btn-secondary";
+    browserChatGpt.textContent = "Open ChatGPT";
+    browserChatGpt.addEventListener("click", () => openIntegratedBrowser("https://chatgpt.com/"));
+    browserRow.appendChild(browserOpen);
+    browserRow.appendChild(browserChatGpt);
+    browserCard.appendChild(browserRow);
+    container.appendChild(browserCard);
+
+    const threadsCard = document.createElement("div");
+    threadsCard.className = "agy-card agy-project-threads-card";
+    const threadsTitle = document.createElement("div");
+    threadsTitle.className = "agy-card-title";
+    threadsTitle.textContent = "Project threads";
+    const threadsInfo = document.createElement("div");
+    threadsInfo.className = "agy-card-sub";
+    threadsInfo.textContent =
+      "Reuse Claude, ChatGPT and OpenCode sessions by project folder. AI Studio keeps bounded conversation history.";
+    const threadsControls = document.createElement("div");
+    threadsControls.className = "agy-btn-row";
+    const projectSelect = document.createElement("select");
+    projectSelect.className = "agy-input agy-project-select";
+    projectSelect.setAttribute("aria-label", "Chat On Steroids project folder");
+    const bindFolderBtn = document.createElement("button");
+    bindFolderBtn.type = "button";
+    bindFolderBtn.className = "agy-btn-primary";
+    bindFolderBtn.textContent = "Bind folder";
+    const refreshThreadsBtn = document.createElement("button");
+    refreshThreadsBtn.type = "button";
+    refreshThreadsBtn.className = "agy-btn-secondary";
+    refreshThreadsBtn.textContent = "Refresh";
+    const threadsRows = document.createElement("div");
+    threadsRows.className = "agy-project-thread-list";
+    threadsControls.appendChild(projectSelect);
+    threadsControls.appendChild(bindFolderBtn);
+    threadsControls.appendChild(refreshThreadsBtn);
+    threadsCard.appendChild(threadsTitle);
+    threadsCard.appendChild(threadsInfo);
+    threadsCard.appendChild(threadsControls);
+    threadsCard.appendChild(threadsRows);
+    container.appendChild(threadsCard);
+
+    const showThreadMessage = (message) => {
+      threadsRows.replaceChildren();
+      const el = document.createElement("div");
+      el.className = "agy-card-sub";
+      el.textContent = message;
+      threadsRows.appendChild(el);
+    };
+    const refreshProjectThreads = async () => {
+      const folder = projectSelect.value;
+      if (!folder) {
+        showThreadMessage("Bind a folder to enable project-specific conversations.");
+        return;
+      }
+      if (typeof window.agyAccountBridge?.getProjectThreads !== "function") {
+        showThreadMessage("Restart Antigravity to enable project thread inspection.");
+        return;
+      }
+      showThreadMessage("Reading project threads...");
+      try {
+        const res = await window.agyAccountBridge.getProjectThreads(folder);
+        threadsRows.replaceChildren();
+        const projectName = document.createElement("div");
+        projectName.className = "agy-card-sub";
+        projectName.textContent = String(res?.project?.name || folder);
+        threadsRows.appendChild(projectName);
+        for (const provider of ["claude", "chatgpt", "aistudio", "opencode", "antigravity", "goal"]) {
+          const entries = Array.isArray(res?.providers?.[provider]) ? res.providers[provider] : [];
+          const line = document.createElement("div");
+          line.className = "agy-project-thread-row";
+          const title = document.createElement("strong");
+          title.textContent = provider === "aistudio" ? "AI Studio" : provider === "chatgpt"
+            ? "ChatGPT" : provider === "opencode" ? "OpenCode" : provider === "claude"
+              ? "Claude" : provider === "goal" ? "Goal" : "Antigravity";
+          const detail = document.createElement("span");
+          detail.textContent = entries.length
+            ? `${entries.length} sticky thread${entries.length === 1 ? "" : "s"}` : "New thread on first call";
+          line.appendChild(title);
+          line.appendChild(detail);
+          threadsRows.appendChild(line);
+        }
+      } catch (err) {
+        showThreadMessage(err?.message || "Couldn't read project threads.");
+      }
+    };
+    const loadRoots = async (wanted = "") => {
+      if (typeof window.agyAccountBridge?.listProjectRoots !== "function") {
+        showThreadMessage("Restart Antigravity to enable project binding.");
+        return;
+      }
+      try {
+        const { roots = [] } = await window.agyAccountBridge.listProjectRoots();
+        projectSelect.replaceChildren();
+        for (const root of roots) {
+          if (!root || !root.path) continue;
+          const option = document.createElement("option");
+          option.value = root.path;
+          option.textContent = root.name || root.path;
+          option.title = root.path;
+          projectSelect.appendChild(option);
+        }
+        if (wanted && roots.some((root) => root.path === wanted)) projectSelect.value = wanted;
+        await refreshProjectThreads();
+      } catch (err) {
+        showThreadMessage(err?.message || "Couldn't load COS project folders.");
+      }
+    };
+    bindFolderBtn.addEventListener("click", async () => {
+      if (typeof window.agyAccountBridge?.bindProjectFolder !== "function") return;
+      try {
+        const result = await window.agyAccountBridge.bindProjectFolder({ register_cos_root: true });
+        if (!result?.cancelled) await loadRoots(result?.project?.path || "");
+      } catch (err) {
+        showThreadMessage(err?.message || "Couldn't bind project folder.");
+      }
+    });
+    refreshThreadsBtn.addEventListener("click", () => void loadRoots(projectSelect.value));
+    projectSelect.addEventListener("change", () => void refreshProjectThreads());
+    void loadRoots();
     return container;
   }
 
@@ -4620,98 +5201,211 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (menu.id === MENU_ID || menu.closest("[role='dialog']")) return false;
     if (isOverviewDropdownMenu(menu)) return false;
     const text = (menu.textContent || "").toLowerCase();
-    return /\bgemini\b|\bclaude\b/.test(text);
+    // Match on model-family names rather than a single vendor so the real model
+    // dropdown is still recognized across Antigravity builds.
+    return /\bgemini\b|\bclaude\b|\bgpt[- ]?[0-9]|\bopus\b|\bsonnet\b|\bhaiku\b|\bastra\b|\bsol\b|\bterra\b|\bluna\b/.test(text);
+  }
+
+  function makeChatGptEffortControl(model) {
+    return makeProviderEffortControl("chatgpt", model);
+  }
+
+  // Grey/unusable items came from building foreign buttons. Clone a real,
+  // ENABLED native picker row so each injected model is a genuine clickable item.
+  function findNativePickerSampleItem(popup) {
+    const candidates = popup.querySelectorAll("[role='menuitem'], [role='option']");
+    for (const el of candidates) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (el.closest("[data-agy-provider-models='1']")) continue;
+      if (
+        el.getAttribute("aria-disabled") === "true" ||
+        el.hasAttribute("disabled") ||
+        el.hasAttribute("data-disabled")
+      ) {
+        continue;
+      }
+      return el;
+    }
+    return null;
+  }
+
+  function cloneNativePickerRow(sampleItem, label, iconSvg = "") {
+    const node = sampleItem.cloneNode(true);
+    for (const attr of ["id", "aria-selected", "aria-current", "data-state", "data-active", "data-disabled", "aria-disabled", "disabled"]) {
+      node.removeAttribute(attr);
+    }
+    // Drop the cloned native item's icon/image markup; it belongs to the sample model, not ours.
+    node.querySelectorAll("svg, img").forEach((el) => el.remove());
+    node.querySelectorAll("[aria-disabled], [disabled], [data-disabled]").forEach((c) => {
+      c.removeAttribute("aria-disabled");
+      c.removeAttribute("disabled");
+      c.removeAttribute("data-disabled");
+    });
+    let targetTextNode = null;
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    let txt;
+    while ((txt = walker.nextNode())) {
+      if ((txt.nodeValue || "").trim()) {
+        txt.nodeValue = label;
+        targetTextNode = txt;
+        break;
+      }
+    }
+    if (!targetTextNode) {
+      targetTextNode = document.createTextNode(label);
+      node.appendChild(targetTextNode);
+    }
+    if (iconSvg) {
+      const iconWrap = document.createElement("span");
+      iconWrap.className = "agy-picker-model-icon";
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.innerHTML = iconSvg;
+      if (targetTextNode.parentNode) {
+        targetTextNode.parentNode.insertBefore(iconWrap, targetTextNode);
+      } else {
+        node.prepend(iconWrap);
+      }
+    }
+    return node;
+  }
+
+  function buildProviderPickerSection(meta, models, popup, sampleItem) {
+    const selectedId = getSelectedProviderModel(meta.id);
+    const section = document.createElement("div");
+    section.className = "agy-chatgpt-picker-group";
+    section.setAttribute("data-agy-provider-section", meta.id);
+    const iconSvg = meta.id === "chatgpt" ? OPENAI_LOGO_SVG : "";
+
+    for (const m of models) {
+      const row = cloneNativePickerRow(sampleItem, formatModelDisplayName(m.label || m.id), iconSvg);
+      row.setAttribute("data-agy-provider-model", meta.id);
+      row.setAttribute("data-model-id", m.id);
+      if (selectedId === m.id) row.setAttribute("aria-selected", "true");
+      row.addEventListener(
+        "click",
+        (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          selectProviderModel(meta.id, m.id);
+          for (const sib of section.querySelectorAll("[data-agy-provider-model]")) {
+            sib.setAttribute("aria-selected", sib === row ? "true" : "false");
+          }
+          section.querySelector(".agy-chatgpt-thinking-control")?.remove();
+          const effortControl = makeProviderEffortControl(meta.id, m);
+          if (effortControl) section.appendChild(effortControl);
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        },
+        true
+      );
+      section.appendChild(row);
+    }
+
+    const selectedModel = models.find((model) => model.id === selectedId) || models[0];
+    const effortControl = makeProviderEffortControl(meta.id, selectedModel);
+    if (effortControl) section.appendChild(effortControl);
+    return section;
+  }
+
+  function findViewUsageAnchor(popup, sampleItem) {
+    const candidates = popup.querySelectorAll("button, a, [role='menuitem'], [role='option'], div, span");
+    let viewUsageEl = null;
+    for (const el of candidates) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (el.closest("[data-agy-provider-models='1']")) continue;
+      const txt = (el.textContent || "").trim().toLowerCase();
+      if (txt === "view usage") {
+        viewUsageEl = el;
+      }
+    }
+    if (!viewUsageEl) return null;
+    let target = viewUsageEl;
+    while (target.parentElement && target.parentElement !== popup && !target.parentElement.contains(sampleItem)) {
+      target = target.parentElement;
+    }
+    if (target.previousElementSibling?.getAttribute("role") === "separator") {
+      target = target.previousElementSibling;
+    }
+    return target;
   }
 
   function ensureChatGptModelPickerItems() {
-    refreshChatGptModelsIfNeeded();
+    refreshProviderModelsIfNeeded();
     const enabledMap = loadProviderEnabledMap();
-    if (enabledMap.chatgpt === false) {
-      for (const el of document.querySelectorAll("[data-agy-chatgpt-models='1']")) el.remove();
+    const profiles = latestStatus?.profiles || [];
+    const hasAccount = (id) => profiles.some((p) => p && p.hasCredentials && getProfileProviderId(p) === id);
+    const hasChatGptModels = normalizeChatGptModelList(latestStatus?.chatgptModels).length > 0;
+
+    const sections = [];
+    for (const meta of PICKER_PROVIDER_META) {
+      if (enabledMap[meta.id] === false) continue;
+      const models = curateProviderModels(meta.id, getProviderModelsFromSnapshot(meta.id));
+      if (models.length === 0) continue;
+      // OpenCode is a keyless free service; the others require a signed-in account.
+      if (meta.id !== "opencode" && !hasAccount(meta.id) && !(meta.id === "chatgpt" && hasChatGptModels)) continue;
+      sections.push({ meta, models });
+    }
+    if (sections.length === 0) {
+      for (const el of document.querySelectorAll("[data-agy-provider-models='1']")) el.remove();
       return;
     }
-    const models = getChatGptModelsFromSnapshot();
-    if (models.length === 0) return;
-    const selectedId = getSelectedChatGptModel();
 
     const popups = document.querySelectorAll(
       "[role='listbox'], [role='menu'], [data-radix-menu-content], [data-slot='dropdown-menu-content']"
     );
     for (const popup of popups) {
       if (!isModelPickerPopup(popup)) continue;
-      if (popup.querySelector("[data-agy-chatgpt-models='1']")) continue;
-
-      const group = document.createElement("div");
-      group.className = "agy-chatgpt-picker-group";
-      group.setAttribute("data-agy-chatgpt-models", "1");
-
-      const itemRole = popup.getAttribute("role") === "listbox" ? "option" : "menuitem";
-      for (const m of models) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.setAttribute("role", itemRole);
-        btn.setAttribute("data-agy-chatgpt-model", "1");
-        btn.setAttribute("data-model-id", m.id);
-        btn.setAttribute("aria-selected", selectedId === m.id ? "true" : "false");
-        btn.className = "agy-chatgpt-model-option";
-        const labelSpan = document.createElement("span");
-        labelSpan.textContent = m.label;
-        btn.innerHTML = OPENAI_LOGO_SVG;
-        btn.appendChild(labelSpan);
-        btn.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          selectChatGptModel(m.id);
-          for (const sib of group.querySelectorAll("[data-agy-chatgpt-model='1']")) {
-            sib.setAttribute("aria-selected", sib === btn ? "true" : "false");
+      // Without an enabled native row to clone this is not the real model list; skip rather than inject dead buttons.
+      const sampleItem = findNativePickerSampleItem(popup);
+      if (!sampleItem) continue;
+      const existingGroup = popup.querySelector("[data-agy-provider-models='1']");
+      const viewUsageAnchor = findViewUsageAnchor(popup, sampleItem);
+      if (existingGroup) {
+        if (viewUsageAnchor && viewUsageAnchor.parentElement && existingGroup.previousElementSibling !== null) {
+          const order = existingGroup.compareDocumentPosition(viewUsageAnchor);
+          if (order & Node.DOCUMENT_POSITION_PRECEDING) {
+            viewUsageAnchor.parentElement.insertBefore(existingGroup, viewUsageAnchor);
           }
-          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        });
-        group.appendChild(btn);
+        }
+        continue;
       }
 
-      popup.appendChild(group);
+      const group = document.createElement("div");
+      group.className = "agy-provider-picker-groups";
+      group.setAttribute("data-agy-provider-models", "1");
+      for (const { meta, models } of sections) {
+        group.appendChild(buildProviderPickerSection(meta, models, popup, sampleItem));
+      }
+      if (viewUsageAnchor && viewUsageAnchor.parentElement) {
+        viewUsageAnchor.parentElement.insertBefore(group, viewUsageAnchor);
+      } else {
+        popup.appendChild(group);
+      }
     }
   }
 
-  function syncChatGptUsagePanel(info, anchorEl) {
-    const existing = document.getElementById(CHATGPT_USAGE_PANEL_ID);
-    if (!info || !info.contentPane || !isModelsPaneActive(info)) {
-      if (existing) existing.remove();
-      return;
-    }
-    refreshChatGptModelsIfNeeded();
-    const gptUsage = getChatGptUsageFromSnapshot();
-    const gptModels = getChatGptModelsFromSnapshot();
-    const hasChatGptAcct = (latestStatus?.profiles || []).some(
-      (p) => p && p.hasCredentials && getProfileProviderId(p) === "chatgpt"
-    );
-    if (!gptUsage && gptModels.length === 0 && !hasChatGptAcct) {
-      if (existing) existing.remove();
-      return;
-    }
-
-    const panel = existing || document.createElement("div");
-    panel.id = CHATGPT_USAGE_PANEL_ID;
-    panel.className = "agy-card agy-chatgpt-usage-card";
-    panel.innerHTML = "";
+  function buildUsageProviderBlock(entry) {
+    const block = document.createElement("div");
+    block.className = "agy-chatgpt-usage-provider";
 
     const head = document.createElement("div");
     head.className = "agy-chatgpt-usage-head";
     const title = document.createElement("div");
     title.className = "agy-chatgpt-usage-title";
-    title.innerHTML = `${OPENAI_LOGO_SVG}<span>ChatGPT Web</span>`;
+    title.innerHTML = entry.id === "chatgpt" ? OPENAI_LOGO_SVG : "";
+    const titleLabel = document.createElement("span");
+    titleLabel.textContent = entry.label;
+    title.appendChild(titleLabel);
     const planEl = document.createElement("span");
     planEl.className = "agy-chatgpt-usage-plan";
-    planEl.textContent = gptUsage?.plan || (hasChatGptAcct ? "Connected" : "");
+    planEl.textContent = entry.plan || "";
     head.appendChild(title);
     head.appendChild(planEl);
-    panel.appendChild(head);
+    block.appendChild(head);
 
-    if (gptUsage && gptUsage.buckets.length > 0) {
+    if (entry.rows.length > 0) {
       const rows = document.createElement("div");
       rows.className = "agy-chatgpt-usage-rows";
-      for (const b of gptUsage.buckets) {
+      for (const b of entry.rows) {
         const row = document.createElement("div");
         row.className = "agy-chatgpt-usage-row";
         const top = document.createElement("div");
@@ -4730,13 +5424,41 @@ html.agy-custom-theme-active .agy-btn-primary {
         track.className = "agy-usage-bar-track";
         const fill = document.createElement("div");
         fill.className = "agy-usage-bar-fill";
-        const pctWidth = b.remainingFraction !== null ? Math.round(b.remainingFraction * 100) : 100;
+        const pctWidth =
+          typeof b.remainingFraction === "number" && b.remainingFraction !== null
+            ? Math.round(b.remainingFraction * 100)
+            : 100;
         fill.style.width = `${pctWidth}%`;
         track.appendChild(fill);
         row.appendChild(track);
         rows.appendChild(row);
       }
-      panel.appendChild(rows);
+      block.appendChild(rows);
+    }
+    return block;
+  }
+
+  function syncChatGptUsagePanel(info, anchorEl) {
+    const existing = document.getElementById(CHATGPT_USAGE_PANEL_ID);
+    if (!info || !info.contentPane || !isModelsPaneActive(info)) {
+      if (existing) existing.remove();
+      return;
+    }
+    refreshProviderModelsIfNeeded();
+    const providerUsage = collectProviderUsage();
+    const gptModels = getChatGptModelsFromSnapshot();
+    if (providerUsage.length === 0 && gptModels.length === 0) {
+      if (existing) existing.remove();
+      return;
+    }
+
+    const panel = existing || document.createElement("div");
+    panel.id = CHATGPT_USAGE_PANEL_ID;
+    panel.className = "agy-card agy-chatgpt-usage-card";
+    panel.innerHTML = "";
+
+    for (const entry of providerUsage) {
+      panel.appendChild(buildUsageProviderBlock(entry));
     }
 
     if (gptModels.length > 0) {
@@ -4749,7 +5471,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         chip.className = `agy-chatgpt-model-chip${selectedId === m.id ? " is-selected" : ""}`;
         chip.dataset.modelId = m.id;
         const labelSpan = document.createElement("span");
-        labelSpan.textContent = m.label;
+        labelSpan.textContent = formatModelDisplayName(m.label || m.id);
         chip.innerHTML = OPENAI_LOGO_SVG;
         chip.appendChild(labelSpan);
         chip.addEventListener("click", () => {
@@ -4757,10 +5479,16 @@ html.agy-custom-theme-active .agy-btn-primary {
           for (const sib of modelsWrap.querySelectorAll(".agy-chatgpt-model-chip")) {
             sib.classList.toggle("is-selected", sib === chip);
           }
+          panel.querySelector(".agy-chatgpt-thinking-control")?.remove();
+          const effortControl = makeChatGptEffortControl(m);
+          if (effortControl) panel.appendChild(effortControl);
         });
         modelsWrap.appendChild(chip);
       }
       panel.appendChild(modelsWrap);
+      const currentModel = gptModels.find((model) => model.id === selectedId) || gptModels[0];
+      const effortControl = makeChatGptEffortControl(currentModel);
+      if (effortControl) panel.appendChild(effortControl);
     }
 
     if (!panel.isConnected || !info.contentPane.contains(panel)) {

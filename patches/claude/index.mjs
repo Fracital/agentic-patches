@@ -14,6 +14,15 @@ import {
 } from "./desktopAsar.mjs";
 import { getClaudePoolManager } from "./claude-account.mjs";
 
+export {
+  discoverClaudeX11Displays,
+  findClaudeDesktopMainProcesses,
+  inspectClaudeDesktopDisplay,
+  parseX11WindowPids,
+  planClaudeDesktopLaunch,
+  ensureClaudeDesktopIsolatedProfile,
+} from "./desktopLaunch.mjs";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const PROMPT_EDITOR_SRC = path.join(__dirname, "prompt-editor");
 export const CLAUDE_SRC_DIR = __dirname;

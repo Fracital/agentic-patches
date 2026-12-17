@@ -400,6 +400,14 @@
         toggleMenu(btn);
       });
     }
+    // Let Claude's native account menu open on click, then inject the pooled
+    // switcher into it so it reads as one native menu, not a competing popup.
+    if (btn.dataset.claudePoolClick !== "1") {
+      btn.dataset.claudePoolClick = "1";
+      btn.addEventListener("click", () => {
+        observeAndInjectNativeMenu(btn);
+      });
+    }
   }
 
   function scanIdentityAndAnchors() {
@@ -411,16 +419,35 @@
     for (const btn of buttons) {
       if (!(btn instanceof HTMLElement)) continue;
       if (btn.closest(`#${MENU_ID}`) || btn.closest(`#${SETTINGS_CARD_ID}`)) continue;
+      // Chat rows and recents links live in the same nav/aside as the account
+      // button; masking them is the "random chats become Darcy Reed" glitch.
+      if (
+        btn.closest(
+          "[data-testid*='chat' i], [data-testid*='conversation' i], [data-testid*='history' i], [data-testid*='recent' i], [data-testid*='sidebar-nav' i], [role='list'], [role='listitem'], li, ul, ol"
+        )
+      ) {
+        continue;
+      }
+      if (btn.tagName === "A" && /\/(chat|project|recents|new)\b/i.test(btn.getAttribute("href") || "")) {
+        continue;
+      }
       const rect = btn.getBoundingClientRect();
       if (rect.width < 100 || rect.height < 28 || rect.height > 84) continue;
       const text = (btn.textContent || "").trim();
       if (!text || text.length > 120) continue;
+      const testId = btn.getAttribute("data-testid") || "";
+      const ariaLabel = btn.getAttribute("aria-label") || "";
       const isBottomSidebar = rect.left < 320 && rect.bottom > window.innerHeight - 140;
+      const hasAvatar = Boolean(btn.querySelector("img, [class*='rounded-full']"));
+      // Require a genuine account signal: an email, the account/user-menu
+      // testid/aria-label, or the bottom-sidebar profile chip (which carries an
+      // avatar). A bottom position alone is not enough, or chat rows match.
       const hasAccountHint =
-        text.includes("@") ||
+        (text.includes("@") && /@[^\s@]+\.[^\s@]+/.test(text)) ||
         text.includes(displayName) ||
-        /user-menu|profile/i.test(btn.getAttribute("data-testid") || "") ||
-        isBottomSidebar;
+        /user-menu|profile|account/i.test(testId) ||
+        /account|profile|user menu|your account/i.test(ariaLabel) ||
+        (isBottomSidebar && hasAvatar);
       if (hasAccountHint) {
         maskProfileButton(btn);
         break;
@@ -511,17 +538,22 @@
         row.appendChild(check);
       }
 
-      row.addEventListener("click", async (ev) => {
+      row.addEventListener("click", (ev) => {
         if (ev.target && ev.target.closest(".claude-pool-remove")) return;
         if (!bridge || p.active) return;
-        try {
-          menuError = null;
-          latestStatus = await bridge.switchAccount(p.name);
-          renderAllUi();
-        } catch (err) {
-          menuError = err?.message || "Failed to switch account";
-          renderAllUi();
-        }
+        // Fire the switch first and close immediately; let state refresh follow.
+        menuError = null;
+        const pending = bridge.switchAccount(p.name);
+        closeMenu();
+        Promise.resolve(pending)
+          .then((s) => {
+            latestStatus = s;
+            renderAllUi();
+          })
+          .catch((err) => {
+            menuError = err?.message || "Failed to switch account";
+            renderAllUi();
+          });
       });
 
       const removeBtn = document.createElement("button");
@@ -548,6 +580,166 @@
     }
 
     container.appendChild(list);
+  }
+
+  function closeNativeMenu() {
+    try {
+      document.activeElement?.blur?.();
+    } catch {}
+    try {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    } catch {}
+  }
+
+  function buildNativeAccountItem(template, profile) {
+    // Clone a real native menu item so fonts/padding/hover match exactly.
+    const item = template instanceof HTMLElement ? template.cloneNode(false) : document.createElement("div");
+    item.removeAttribute("href");
+    item.removeAttribute("data-testid");
+    item.setAttribute("role", "menuitem");
+    item.dataset.claudePoolNativeRow = "1";
+    item.textContent = "";
+    item.style.display = "flex";
+    item.style.alignItems = "center";
+    item.style.gap = "8px";
+
+    const avatar = document.createElement("span");
+    avatar.className = "claude-pool-avatar";
+    avatar.style.flex = "0 0 auto";
+    if (latestIdentity?.avatarDataUrl && profile.active) {
+      const img = document.createElement("img");
+      img.src = latestIdentity.avatarDataUrl;
+      img.alt = profile.label || profile.name;
+      img.style.width = "100%";
+      img.style.height = "100%";
+      img.style.objectFit = "cover";
+      avatar.appendChild(img);
+    } else {
+      avatar.textContent = initialLetter(profile.label || profile.name);
+    }
+    item.appendChild(avatar);
+
+    const name = document.createElement("span");
+    name.style.flex = "1 1 auto";
+    name.style.overflow = "hidden";
+    name.style.textOverflow = "ellipsis";
+    name.style.whiteSpace = "nowrap";
+    name.textContent = profile.label || profile.name;
+    item.appendChild(name);
+
+    if (profile.active) {
+      const check = document.createElement("span");
+      check.className = "claude-pool-check";
+      check.style.flex = "0 0 auto";
+      check.innerHTML = CHECK_SVG;
+      item.appendChild(check);
+    }
+
+    item.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const bridge = getBridge();
+      if (!bridge || profile.active) {
+        closeNativeMenu();
+        return;
+      }
+      // Fire the switch first and close immediately; let state refresh follow.
+      menuError = null;
+      const pending = bridge.switchAccount(profile.name);
+      closeNativeMenu();
+      Promise.resolve(pending)
+        .then((s) => {
+          latestStatus = s;
+          renderAllUi();
+        })
+        .catch((err) => {
+          menuError = err?.message || "Failed to switch account";
+          renderAllUi();
+        });
+    });
+    return item;
+  }
+
+  function injectPoolSectionIntoNativeMenu(menuEl) {
+    if (!(menuEl instanceof HTMLElement) || menuEl.id === MENU_ID) return false;
+    if (menuEl.dataset.claudePoolInjected === "1") return true;
+    const profiles = latestStatus?.profiles || [];
+    if (profiles.length === 0) return false;
+
+    const nativeItems = [...menuEl.querySelectorAll("[role='menuitem'], a[href], button")].filter(
+      (n) => n instanceof HTMLElement && !n.dataset.claudePoolNativeRow && (n.textContent || "").trim()
+    );
+    const template = nativeItems[0] || null;
+    menuEl.dataset.claudePoolInjected = "1";
+
+    const section = document.createElement("div");
+    section.setAttribute("data-claude-pool-native-section", "1");
+    section.setAttribute("role", "group");
+
+    const nativeSep = menuEl.querySelector("[role='separator'], hr");
+    if (nativeSep) section.appendChild(nativeSep.cloneNode(false));
+
+    for (const p of profiles) {
+      section.appendChild(buildNativeAccountItem(template, p));
+    }
+    if (nativeSep) section.appendChild(nativeSep.cloneNode(false));
+
+    menuEl.insertBefore(section, menuEl.firstChild);
+    return true;
+  }
+
+  function anyNativeMenuPresent() {
+    for (const m of document.querySelectorAll("[role='menu'], [data-testid*='menu' i]")) {
+      if (m.id === MENU_ID || !m.isConnected) continue;
+      const r = m.getBoundingClientRect();
+      if (r.width >= 40 && r.height >= 20) return true;
+    }
+    return false;
+  }
+
+  function observeAndInjectNativeMenu(anchor) {
+    // Dedup: a second click toggles the open switcher instead of stacking one.
+    if (menuOpen) {
+      closeMenu();
+      return;
+    }
+    let injected = false;
+    let timer = null;
+    let obs = null;
+    const stop = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (obs) {
+        obs.disconnect();
+        obs = null;
+      }
+    };
+    const tryInject = () => {
+      for (const m of document.querySelectorAll("[role='menu'], [data-testid*='menu' i]")) {
+        if (m.id === MENU_ID || !m.isConnected) continue;
+        const r = m.getBoundingClientRect();
+        if (r.width < 40 || r.height < 20) continue;
+        if (injectPoolSectionIntoNativeMenu(m)) {
+          injected = true;
+          stop(); // native menu found: kill the fallback so only one menu shows
+          return true;
+        }
+      }
+      return false;
+    };
+    if (tryInject()) return;
+    obs = new MutationObserver(() => {
+      tryInject();
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+    // Fall back to the custom popover ONLY when no native menu exists at all, so
+    // it never stacks on top of Claude's own open account menu.
+    timer = setTimeout(() => {
+      stop();
+      if (!injected && !anyNativeMenuPresent()) toggleMenu(anchor);
+    }, 700);
   }
 
   function renderMenu(anchor) {
