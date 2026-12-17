@@ -7147,12 +7147,6 @@ html.agy-custom-theme-active .agy-btn-primary {
       idleFallbackTimer = null;
       runDomPass(false);
     };
-    const run = () => {
-      scanScheduled = false;
-      idleCallbackId = null;
-      idleFallbackTimer = null;
-      runDomPass(false);
-    };
     if (isModEnabled("instantSettings") && typeof window.requestAnimationFrame === "function") {
       idleFallbackTimer = window.requestAnimationFrame(run);
     } else if (typeof window.requestIdleCallback === "function") {
