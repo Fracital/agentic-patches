@@ -1,5 +1,8 @@
 #!/usr/bin/env node
+import fs from "node:fs";
 import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const {
@@ -140,7 +143,17 @@ export async function runClaudeAccount(argv = process.argv.slice(2), opts = {}) 
   throw new Error(`Unknown claude-account command: ${cmd}`);
 }
 
-const isDirect = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/"));
+function isMainEntry(metaUrl) {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(metaUrl);
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(selfPath);
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(selfPath);
+  }
+}
+
+const isDirect = isMainEntry(import.meta.url);
 if (isDirect) {
   runClaudeAccount().then(
     (code) => process.exit(code),

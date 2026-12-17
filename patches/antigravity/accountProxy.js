@@ -13,6 +13,9 @@ const zlib = require("zlib");
 const DEFAULT_CLOUD_CODE_UPSTREAM = "https://daily-cloudcode-pa.googleapis.com";
 const DEFAULT_API_SERVER_UPSTREAM = "https://generativelanguage.googleapis.com";
 const DEFAULT_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
+// Outside Linux's default ephemeral range (32768-60999) so persistent SSH language_server
+// processes keep a stable --cloud_code_endpoint across daemon restarts.
+const DEFAULT_DAEMON_PROXY_PORT = 29413;
 const PROFILE_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const QUOTA_CACHE_TTL_MS = 60_000;
 const TOKEN_REFRESH_SKEW_MS = 120_000;
@@ -1947,7 +1950,57 @@ class AccountProxyManager {
     this.remoteSyncTimer.unref?.();
   }
 
-  async ensureStarted() {
+  isPidAlive(pid) {
+    const num = Number(pid);
+    if (!Number.isInteger(num) || num <= 1) return false;
+    try {
+      process.kill(num, 0);
+      return true;
+    } catch (err) {
+      return err?.code === "EPERM";
+    }
+  }
+
+  hasLiveDaemonDiscovery() {
+    const existing = readJsonSafe(getProxyDiscoveryFile(), null);
+    if (!existing || existing.daemon !== true) return false;
+    const pid = Number(existing.pid);
+    const port = Number(existing.port);
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false;
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) return false;
+    return this.isPidAlive(pid);
+  }
+
+  async listenServerWithFallback(server, preferredPort) {
+    const bind = (port) =>
+      new Promise((resolve, reject) => {
+        const onErr = (err) => {
+          server.off("listening", onListen);
+          reject(err);
+        };
+        const onListen = () => {
+          server.off("error", onErr);
+          resolve();
+        };
+        server.once("error", onErr);
+        server.once("listening", onListen);
+        server.listen(port, "127.0.0.1");
+      });
+
+    if (Number.isInteger(preferredPort) && preferredPort > 0 && preferredPort <= 65535) {
+      try {
+        await bind(preferredPort);
+        return;
+      } catch (err) {
+        if (err?.code !== "EADDRINUSE" && err?.code !== "EACCES") {
+          throw err;
+        }
+      }
+    }
+    await bind(0);
+  }
+
+  async ensureStarted(opts = {}) {
     if (this.started) {
       return {
         port: this.port,
@@ -1961,6 +2014,19 @@ class AccountProxyManager {
     this.startPromise = (async () => {
       const ccUpstream = process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM;
       const apiUpstream = process.env.AGY_UPSTREAM_API_SERVER || DEFAULT_API_SERVER_UPSTREAM;
+      const isDaemon = Boolean(opts?.daemon) || process.env.AGY_PROXY_DAEMON === "1";
+      const envCcPort = Number(process.env.AGY_PROXY_PORT);
+      const envApiPort = Number(process.env.AGY_API_PROXY_PORT);
+      const preferredCcPort =
+        Number.isInteger(opts?.preferredPort) && opts.preferredPort > 0 && opts.preferredPort <= 65535
+          ? opts.preferredPort
+          : Number.isInteger(envCcPort) && envCcPort > 0 && envCcPort <= 65535
+            ? envCcPort
+            : isDaemon
+              ? DEFAULT_DAEMON_PROXY_PORT
+              : 0;
+      const preferredApiPort =
+        Number.isInteger(envApiPort) && envApiPort > 0 && envApiPort <= 65535 ? envApiPort : 0;
 
       this.cloudCodeServer = http.createServer((req, res) => {
         void this.handleProxyRequest(ccUpstream, req, res);
@@ -1969,34 +2035,28 @@ class AccountProxyManager {
         void this.handleProxyRequest(apiUpstream, req, res);
       });
 
-      await new Promise((resolve, reject) => {
-        this.cloudCodeServer.once("error", reject);
-        this.cloudCodeServer.listen(0, "127.0.0.1", () => {
-          this.cloudCodeServer.off("error", reject);
-          resolve();
-        });
-      });
-      await new Promise((resolve, reject) => {
-        this.apiServer.once("error", reject);
-        this.apiServer.listen(0, "127.0.0.1", () => {
-          this.apiServer.off("error", reject);
-          resolve();
-        });
-      });
+      await this.listenServerWithFallback(this.cloudCodeServer, preferredCcPort);
+      await this.listenServerWithFallback(this.apiServer, preferredApiPort);
 
       this.cloudCodePort = this.cloudCodeServer.address().port;
       this.apiServerPort = this.apiServer.address().port;
       this.port = this.cloudCodePort;
+      this.isDaemon = isDaemon;
       this.started = true;
-      writeJsonAtomic(
-        getProxyDiscoveryFile(),
-        {
-          pid: process.pid,
-          port: this.port,
-          updatedAt: Date.now(),
-        },
-        0o600
-      );
+      // Do not clobber a live headless daemon's proxy.json when a transient desktop
+      // window starts/exits, or persistent SSH language_server instances lose their proxy.
+      if (isDaemon || !this.hasLiveDaemonDiscovery()) {
+        writeJsonAtomic(
+          getProxyDiscoveryFile(),
+          {
+            pid: process.pid,
+            port: this.port,
+            daemon: isDaemon,
+            updatedAt: Date.now(),
+          },
+          0o600
+        );
+      }
       this.scheduleRemoteSyncTimer();
       return {
         port: this.port,

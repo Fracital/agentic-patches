@@ -234,6 +234,7 @@ class RemoteSyncHubServer {
     claudeDesktopConfigDir = resolveClaudeDesktopConfigDir(),
     hostName = os.hostname(),
     onLocalStorageUpdate = null,
+    daemon = false,
   } = {}) {
     this.accountManager = accountManager;
     this.storagePath = path.resolve(storagePath);
@@ -244,6 +245,7 @@ class RemoteSyncHubServer {
       : resolveClaudeDesktopConfigDir();
     this.hostName = hostName || os.hostname();
     this.onLocalStorageUpdate = typeof onLocalStorageUpdate === "function" ? onLocalStorageUpdate : null;
+    this.isDaemon = Boolean(daemon) || process.env.AGY_PROXY_DAEMON === "1";
 
     this.server = null;
     this.port = 0;
@@ -266,8 +268,24 @@ class RemoteSyncHubServer {
     return path.join(this.stateDir, "sync-hub.json");
   }
 
+  hasLiveDaemonDiscovery() {
+    const existing = readJsonObjectSafe(this.getHubDiscoveryPath());
+    if (!existing || existing.daemon !== true) return false;
+    const pid = Number(existing.pid);
+    const port = Number(existing.port);
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false;
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return err?.code === "EPERM";
+    }
+  }
+
   writeDiscoveryFile() {
     if (!this.started || !this.port || !this.token) return;
+    if (!this.isDaemon && this.hasLiveDaemonDiscovery()) return;
     writeJsonAtomic(
       this.getHubDiscoveryPath(),
       {
@@ -276,6 +294,7 @@ class RemoteSyncHubServer {
         token: this.token,
         proxyPort: this.proxyPort || null,
         hostName: this.hostName,
+        daemon: this.isDaemon,
         updatedAt: Date.now(),
       },
       0o600

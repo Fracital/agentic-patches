@@ -3633,3 +3633,111 @@ test("Claude Desktop Cookies SQLite auto-discovers desktop-auto (0600) and bidir
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("agy-account CLI runs when invoked through a symlink and daemon proxy preserves discovery against desktop clobber", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { AccountProxyManager } = require("../patches/antigravity/accountProxy.js");
+  const { RemoteSyncHubServer } = require("../patches/antigravity/remoteSyncHub.js");
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-daemon-fix-"));
+  const stateDir = path.join(tmpRoot, "state");
+  const storagePath = path.join(tmpRoot, "app_storage.json");
+  const linkPath = path.join(tmpRoot, "agy-account-link");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(storagePath, "{}\n");
+  fs.symlinkSync(path.resolve("patches/antigravity/agy-account.mjs"), linkPath);
+
+  const prevState = process.env.AGY_STATE_DIR;
+  const prevPort = process.env.AGY_PROXY_PORT;
+  try {
+    process.env.AGY_STATE_DIR = stateDir;
+    const out = execFileSync(process.execPath, [linkPath, "status"], {
+      env: { ...process.env, AGY_STATE_DIR: stateDir },
+      encoding: "utf8",
+    });
+    assert.match(out, /Active profile:/);
+
+    const daemonPid = process.ppid > 1 ? process.ppid : process.pid + 999999;
+    const proxyFile = path.join(stateDir, "proxy.json");
+    const hubFile = path.join(stateDir, "sync-hub.json");
+    fs.writeFileSync(
+      proxyFile,
+      JSON.stringify({ pid: daemonPid, port: 29413, daemon: true, updatedAt: Date.now() })
+    );
+    fs.writeFileSync(
+      hubFile,
+      JSON.stringify({ pid: daemonPid, port: 29414, token: "abc", proxyPort: 29413, daemon: true, updatedAt: Date.now() })
+    );
+
+    const desktopMgr = new AccountProxyManager();
+    const desktopHub = new RemoteSyncHubServer({
+      accountManager: desktopMgr,
+      storagePath,
+      stateDir,
+      daemon: false,
+    });
+    try {
+      await desktopMgr.ensureStarted({ daemon: false });
+      await desktopHub.start();
+      desktopHub.updateProxyPort(desktopMgr.port);
+
+      if (daemonPid === process.ppid) {
+        const proxyAfter = JSON.parse(fs.readFileSync(proxyFile, "utf8"));
+        const hubAfter = JSON.parse(fs.readFileSync(hubFile, "utf8"));
+        assert.equal(proxyAfter.pid, daemonPid);
+        assert.equal(proxyAfter.port, 29413);
+        assert.equal(proxyAfter.daemon, true);
+        assert.equal(hubAfter.pid, daemonPid);
+        assert.equal(hubAfter.port, 29414);
+        assert.equal(hubAfter.daemon, true);
+      }
+    } finally {
+      await desktopHub.stop();
+      await desktopMgr.stop();
+    }
+
+    const probeSrv = (await import("node:net")).createServer();
+    const freePort = await new Promise((resolve, reject) => {
+      probeSrv.once("error", reject);
+      probeSrv.listen(0, "127.0.0.1", () => {
+        const p = probeSrv.address().port;
+        probeSrv.close(() => resolve(p));
+      });
+    });
+    const daemonMgr = new AccountProxyManager();
+    try {
+      const info = await daemonMgr.ensureStarted({ daemon: true, preferredPort: freePort });
+      assert.equal(info.cloudCodePort, freePort);
+      const written = JSON.parse(fs.readFileSync(proxyFile, "utf8"));
+      assert.equal(written.pid, process.pid);
+      assert.equal(written.port, freePort);
+      assert.equal(written.daemon, true);
+    } finally {
+      await daemonMgr.stop();
+    }
+  } finally {
+    if (prevState !== undefined) process.env.AGY_STATE_DIR = prevState;
+    else delete process.env.AGY_STATE_DIR;
+    if (prevPort !== undefined) process.env.AGY_PROXY_PORT = prevPort;
+    else delete process.env.AGY_PROXY_PORT;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("patchRemoteBootstrapJs checks live /proc/net/tcp proxy port before attaching to persistent LS", () => {
+  const sampleBootstrap = [
+    "function buildBootstrapScript() { return `",
+    "agy_exec_ls() {",
+    '  exec \\${agy_ss:+"$agy_ss"} \\${agy_nh:+"$agy_nh"} "$agy_bin" "$@"',
+    "}",
+    'if [ -z "$agy_rep_pid" ] && agy_read_disc && agy_is_ls_pid "$agy_dpid"; then',
+    "  echo existing",
+    "fi",
+    "`; }",
+  ].join("\n");
+  const patchedBoot = patchRemoteBootstrapJs(sampleBootstrap);
+  assert.match(patchedBoot, /\/proc\/net\/tcp/);
+  assert.match(patchedBoot, /agy_rep_pid=\$agy_dpid/);
+  assert.match(patchedBoot, /agy_rep_ver=\$agy_dver/);
+  assert.equal(patchRemoteBootstrapJs(patchedBoot), patchedBoot);
+});

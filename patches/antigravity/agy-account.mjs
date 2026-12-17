@@ -22,6 +22,36 @@ function readJsonIfPidMatches(filePath, pid) {
   }
 }
 
+function isPidAlive(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 1) return false;
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function readLiveDaemonMeta(proxyPath, hubPath) {
+  try {
+    const proxyMeta = JSON.parse(fs.readFileSync(proxyPath, "utf8"));
+    const hubMeta = JSON.parse(fs.readFileSync(hubPath, "utf8"));
+    if (
+      proxyMeta?.daemon === true &&
+      hubMeta?.daemon === true &&
+      Number.isInteger(proxyMeta.pid) &&
+      proxyMeta.pid === hubMeta.pid &&
+      Number(proxyMeta.port) > 0 &&
+      Number(hubMeta.port) > 0 &&
+      isPidAlive(proxyMeta.pid)
+    ) {
+      return { pid: proxyMeta.pid, proxyPort: proxyMeta.port, hubPort: hubMeta.port };
+    }
+  } catch {}
+  return null;
+}
+
 async function runProxySubcommand(mgr, argv) {
   const isDaemon = argv.includes("--daemon");
   const isDaemonChild = argv.includes("--daemon-child");
@@ -29,13 +59,20 @@ async function runProxySubcommand(mgr, argv) {
 
   if (isDaemon) {
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    const proxyPath = path.join(stateDir, "proxy.json");
+    const hubPath = path.join(stateDir, "sync-hub.json");
+    const existing = readLiveDaemonMeta(proxyPath, hubPath);
+    if (existing) {
+      console.log(JSON.stringify({ ok: true, reused: true, ...existing }));
+      return 0;
+    }
     const logPath = path.join(stateDir, "proxy-daemon.log");
     const logFd = fs.openSync(logPath, "a", 0o600);
     const entryPath = fileURLToPath(import.meta.url);
     const child = spawn(process.execPath, [entryPath, "proxy", "--daemon-child"], {
       detached: true,
       stdio: ["ignore", logFd, logFd],
-      env: process.env,
+      env: { ...process.env, AGY_PROXY_DAEMON: "1" },
     });
     fs.closeSync(logFd);
 
@@ -44,8 +81,6 @@ async function runProxySubcommand(mgr, argv) {
       exitInfo = { code, signal };
     });
 
-    const proxyPath = path.join(stateDir, "proxy.json");
-    const hubPath = path.join(stateDir, "sync-hub.json");
     const deadline = Date.now() + 8000;
     let proxyMeta = null;
     let hubMeta = null;
@@ -79,12 +114,13 @@ async function runProxySubcommand(mgr, argv) {
     return 0;
   }
 
-  await mgr.ensureStarted();
+  await mgr.ensureStarted({ daemon: true });
   const hub = new RemoteSyncHubServer({
     accountManager: mgr,
     storagePath: resolveAppStoragePath(),
     stateDir,
     hostName: os.hostname(),
+    daemon: true,
   });
   await hub.start();
   hub.updateProxyPort(mgr.port);
@@ -203,7 +239,17 @@ export async function runAgyAccount(argv = process.argv.slice(2)) {
   return 0;
 }
 
-const isEntry = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+function isMainEntry(metaUrl) {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(metaUrl);
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(selfPath);
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(selfPath);
+  }
+}
+
+const isEntry = isMainEntry(import.meta.url);
 if (isEntry) {
   runAgyAccount().then(
     (code) => process.exit(code),
