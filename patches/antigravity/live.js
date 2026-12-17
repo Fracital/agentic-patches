@@ -5348,10 +5348,25 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (!(menu instanceof HTMLElement)) return false;
     if (menu.id === MENU_ID || menu.closest("[role='dialog']")) return false;
     if (isOverviewDropdownMenu(menu)) return false;
+    const ariaLabel = String(menu.getAttribute("aria-label") || "").toLowerCase();
+    if (/mention|command|slash|file|symbol|conversation/.test(ariaLabel)) return false;
     const text = (menu.textContent || "").toLowerCase();
-    // Match on model-family names rather than a single vendor so the real model
-    // dropdown is still recognized across Antigravity builds.
-    return /\bgemini\b|\bclaude\b|\bgpt[- ]?[0-9]|\bopus\b|\bsonnet\b|\bhaiku\b|\bastra\b|\bsol\b|\bterra\b|\bluna\b/.test(text);
+    // Never inject models into @-mention or /-command menus (conversation titles can contain "claude"/"gemini").
+    if (/\bfiles\b|\bconversations\b|\bworkflows\b|\brules\b|\bmentions\b|\brecent chats\b/.test(text)) {
+      return false;
+    }
+    const hasViewUsage = /\bview usage\b/.test(text);
+    const hasModelFamily = /\bgemini\b|\bclaude\b|\bgpt[- ]?[0-9]|\bopus\b|\bsonnet\b|\bhaiku\b|\bastra\b|\bsol\b|\bterra\b|\bluna\b/.test(text);
+    if (!hasModelFamily) return false;
+    if (hasViewUsage) return true;
+    // Without "View usage", require at least two distinct model-tier tokens so a single conversation
+    // title mentioning "Claude" never triggers model injection.
+    const hits = [
+      /\bgemini\b/.test(text),
+      /\bclaude\b|\bopus\b|\bsonnet\b/.test(text),
+      /\bmedium\b|\bhigh\b|\blow\b|\bflash\b|\bpro\b/.test(text),
+    ].filter(Boolean).length;
+    return hits >= 2;
   }
 
   function makeChatGptEffortControl(model) {
