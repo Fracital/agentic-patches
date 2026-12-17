@@ -14,6 +14,8 @@ exports.toggleTray = toggleTray;
 exports.buildTrayActions = buildTrayActions;
 exports.reloadMainLive = reloadMainLive;
 exports.configureElectronGpuFlags = configureElectronGpuFlags;
+exports.mergeCredentialBundles = mergeCredentialBundles;
+exports.syncRemoteAccountBundleFromClient = syncRemoteAccountBundleFromClient;
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -1358,13 +1360,192 @@ function hasSyncableBundleCredentials(bundle) {
   return Boolean(hasProfiles || hasClaudeProfiles || hasClaudeCreds || hasClaudePlanUsage);
 }
 
-async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = false } = {}) {
+function hasValidClaudeSessionObj(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+  if (Array.isArray(obj.cookies)) {
+    const sk = obj.cookies.find(
+      (c) =>
+        c &&
+        (c.name === "sessionKey" || c.name === "sessionKeyV3") &&
+        typeof c.value === "string" &&
+        c.value.trim().length > 8
+    );
+    if (sk) return true;
+  }
+  if (typeof obj.sessionKey === "string" && obj.sessionKey.trim().length > 8) return true;
+  const tok =
+    obj?.claudeAiOauth?.accessToken ||
+    obj?.oauth?.accessToken ||
+    obj?.oauthToken ||
+    obj?.accessToken ||
+    "";
+  return typeof tok === "string" && tok.trim().length > 0;
+}
+
+function mergeClaudeSessionObj(baseObj, overrideObj) {
+  const baseValid = hasValidClaudeSessionObj(baseObj);
+  const overrideValid = hasValidClaudeSessionObj(overrideObj);
+  if (!baseValid && !overrideValid) return null;
+  if (!overrideValid) return { ...baseObj };
+  if (!baseValid) return { ...overrideObj };
+  const merged = { ...baseObj, ...overrideObj };
+  if ((!overrideObj.email || !String(overrideObj.email).trim()) && baseObj.email) {
+    merged.email = baseObj.email;
+  }
+  if ((!overrideObj.label || !String(overrideObj.label).trim()) && baseObj.label) {
+    merged.label = baseObj.label;
+  }
+  if (!overrideObj.oauth && baseObj.oauth) merged.oauth = baseObj.oauth;
+  if (!overrideObj.claudeAiOauth && baseObj.claudeAiOauth) merged.claudeAiOauth = baseObj.claudeAiOauth;
+  if (!overrideObj.sessionKey && baseObj.sessionKey) merged.sessionKey = baseObj.sessionKey;
+  if (!overrideObj.lastActiveOrg && baseObj.lastActiveOrg) merged.lastActiveOrg = baseObj.lastActiveOrg;
+  if (!overrideObj.routingHint && baseObj.routingHint) merged.routingHint = baseObj.routingHint;
+  if ((!Array.isArray(overrideObj.cookies) || overrideObj.cookies.length === 0) && Array.isArray(baseObj.cookies) && baseObj.cookies.length > 0) {
+    merged.cookies = baseObj.cookies;
+  }
+  if (!overrideObj.cookieHeader && baseObj.cookieHeader) merged.cookieHeader = baseObj.cookieHeader;
+  return merged;
+}
+
+function mergeCredentialBundles(remoteBundle, localBundle) {
+  const remote = remoteBundle && typeof remoteBundle === "object" ? remoteBundle : {};
+  const local = localBundle && typeof localBundle === "object" ? localBundle : {};
+
+  const profiles = {};
+  for (const src of [remote.profiles, local.profiles]) {
+    if (!src || typeof src !== "object") continue;
+    for (const [pName, filesMap] of Object.entries(src)) {
+      if (!filesMap || typeof filesMap !== "object") continue;
+      const bag = { ...(profiles[pName] || {}) };
+      for (const [relPath, b64] of Object.entries(filesMap)) {
+        if (typeof b64 === "string" && b64.trim().length > 0) {
+          bag[relPath] = b64;
+        }
+      }
+      if (Object.keys(bag).length > 0) {
+        profiles[pName] = bag;
+      }
+    }
+  }
+
+  const claudePoolProfiles = {};
+  const remotePoolProfiles = remote.claudePool?.profiles && typeof remote.claudePool.profiles === "object"
+    ? remote.claudePool.profiles
+    : {};
+  const localPoolProfiles = local.claudePool?.profiles && typeof local.claudePool.profiles === "object"
+    ? local.claudePool.profiles
+    : {};
+  const allClaudeProfileNames = new Set([
+    ...Object.keys(remotePoolProfiles),
+    ...Object.keys(localPoolProfiles),
+  ]);
+  for (const pName of allClaudeProfileNames) {
+    const mergedSess = mergeClaudeSessionObj(remotePoolProfiles[pName], localPoolProfiles[pName]);
+    if (mergedSess) {
+      claudePoolProfiles[pName] = mergedSess;
+    }
+  }
+
+  const claudeProfiles = {};
+  for (const src of [remote.claudeProfiles, local.claudeProfiles]) {
+    if (!src || typeof src !== "object") continue;
+    for (const [pName, b64] of Object.entries(src)) {
+      if (typeof b64 !== "string" || !b64.trim()) continue;
+      try {
+        const parsed = JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
+        if (hasValidClaudeSessionObj(parsed)) {
+          claudeProfiles[pName] = b64;
+          if (!claudePoolProfiles[pName]) {
+            claudePoolProfiles[pName] = parsed;
+          }
+        }
+      } catch {}
+    }
+  }
+  for (const [pName, sessObj] of Object.entries(claudePoolProfiles)) {
+    claudeProfiles[pName] = Buffer.from(JSON.stringify(sessObj, null, 2) + "\n", "utf8").toString("base64");
+  }
+
+  const remoteState = remote.claudePool?.stateJson && typeof remote.claudePool.stateJson === "object"
+    ? remote.claudePool.stateJson
+    : null;
+  const localState = local.claudePool?.stateJson && typeof local.claudePool.stateJson === "object"
+    ? local.claudePool.stateJson
+    : null;
+  let mergedStateJson = null;
+  if (remoteState || localState || Object.keys(claudePoolProfiles).length > 0) {
+    const order = [];
+    for (const n of [
+      ...(Array.isArray(remoteState?.order) ? remoteState.order : []),
+      ...(Array.isArray(localState?.order) ? localState.order : []),
+      ...Object.keys(claudePoolProfiles),
+    ]) {
+      if (typeof n === "string" && n && !order.includes(n)) order.push(n);
+    }
+    const remoteActive = typeof remoteState?.active === "string" && remoteState.active.trim() ? remoteState.active.trim() : null;
+    const localActive = typeof localState?.active === "string" && localState.active.trim() ? localState.active.trim() : null;
+    mergedStateJson = {
+      ...(remoteState || {}),
+      ...(localState || {}),
+      ...(order.length > 0 ? { order } : {}),
+      active: remoteActive || localActive || order[0] || null,
+    };
+    if (remoteState?.cooldowns || localState?.cooldowns) {
+      mergedStateJson.cooldowns = { ...(remoteState?.cooldowns || {}), ...(localState?.cooldowns || {}) };
+    }
+    if (remoteState?.usage || localState?.usage) {
+      mergedStateJson.usage = { ...(remoteState?.usage || {}), ...(localState?.usage || {}) };
+    }
+  }
+
+  const localCredsJson = hasValidClaudeSessionObj(local.claudePool?.claudeCredentialsJson)
+    ? local.claudePool.claudeCredentialsJson
+    : null;
+  const remoteCredsJson = hasValidClaudeSessionObj(remote.claudePool?.claudeCredentialsJson)
+    ? remote.claudePool.claudeCredentialsJson
+    : null;
+  const claudeCredentialsJson = localCredsJson || remoteCredsJson || null;
+  const claudeCredentials = claudeCredentialsJson
+    ? Buffer.from(JSON.stringify(claudeCredentialsJson, null, 2) + "\n", "utf8").toString("base64")
+    : (typeof local.claudeCredentials === "string" && local.claudeCredentials.trim()) ||
+      (typeof remote.claudeCredentials === "string" && remote.claudeCredentials.trim()) ||
+      null;
+
+  const localUsage = local.claudePool?.planUsageHistory;
+  const remoteUsage = remote.claudePool?.planUsageHistory;
+  const localUsageNonEmpty = Array.isArray(localUsage) ? localUsage.length > 0 : Boolean(localUsage);
+  const planUsageHistory = localUsageNonEmpty ? localUsage : remoteUsage || localUsage || null;
+  const claudePlanUsageHistory = planUsageHistory
+    ? Buffer.from(JSON.stringify(planUsageHistory, null, 2) + "\n", "utf8").toString("base64")
+    : (typeof local.claudePlanUsageHistory === "string" && local.claudePlanUsageHistory.trim()) ||
+      (typeof remote.claudePlanUsageHistory === "string" && remote.claudePlanUsageHistory.trim()) ||
+      null;
+
+  return {
+    profiles,
+    claudeMd: local.claudeMd || remote.claudeMd || null,
+    claudeCredentials,
+    claudeState: mergedStateJson
+      ? Buffer.from(JSON.stringify(mergedStateJson, null, 2) + "\n", "utf8").toString("base64")
+      : local.claudeState || remote.claudeState || null,
+    claudeProfiles,
+    claudePlanUsageHistory,
+    claudePool: {
+      stateJson: mergedStateJson,
+      profiles: claudePoolProfiles,
+      claudeCredentialsJson,
+      planUsageHistory,
+    },
+  };
+}
+
+async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = true, localManager = null } = {}) {
   if (!hostId || !client) return null;
   const existing = remoteBundleSyncInFlightByHostId.get(hostId);
   if (existing) return existing;
 
   const task = (async () => {
-    const localMgr = getProxyManager();
+    const localMgr = localManager || getProxyManager();
     if (!localMgr) return null;
     try {
       // Pull remote host's unified pool (including devbox claudePool and plan-usage-history.json) FIRST
@@ -1379,8 +1560,9 @@ async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = f
       if (pushLocal && typeof localMgr.exportCredentialBundle === "function") {
         try {
           const localBundle = localMgr.exportCredentialBundle();
-          if (hasSyncableBundleCredentials(localBundle)) {
-            await client.pushAccountBundle(localBundle);
+          const mergedBundle = mergeCredentialBundles(remoteBundle, localBundle);
+          if (hasSyncableBundleCredentials(mergedBundle)) {
+            await client.pushAccountBundle(mergedBundle);
           }
         } catch {}
       }
@@ -1489,7 +1671,7 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
         sendToLiveRemoteWindows(hostId, "agy-account:state-changed", evt.data);
         void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: false });
       } else if (evt.type === "hello") {
-        void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: false });
+        void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: true });
       }
     });
 
@@ -1502,7 +1684,7 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
     }
 
     const periodicTimer = setInterval(() => {
-      void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: false });
+      void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: true });
     }, REMOTE_BUNDLE_SYNC_INTERVAL_MS);
     periodicTimer.unref?.();
     remoteBundleSyncTimersByHostId.set(hostId, periodicTimer);

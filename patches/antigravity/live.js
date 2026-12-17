@@ -3425,9 +3425,16 @@ html.agy-custom-theme-active .agy-btn-primary {
         for (const btn of btns) {
           if (!(btn instanceof HTMLElement)) continue;
           const type = (btn.getAttribute("type") || "").toLowerCase();
+          const testId = (btn.getAttribute("data-testid") || "").toLowerCase();
           const aria = (btn.getAttribute("aria-label") || btn.getAttribute("title") || "").toLowerCase();
           const txt = (btn.textContent || "").trim().toLowerCase();
-          if (type === "submit" || /\bsend\b|\bsubmit\b/.test(aria) || txt === "send") {
+          if (
+            type === "submit" ||
+            testId === "send-button" ||
+            btn.classList.contains("agy-send-button") ||
+            /\bsend\b|\bsubmit\b/.test(aria) ||
+            txt === "send"
+          ) {
             btn.dataset.agyRole = "composer-submit";
             taggedSubmit = true;
           }
@@ -3438,8 +3445,16 @@ html.agy-custom-theme-active .agy-btn-primary {
             if (!(btn instanceof HTMLElement)) continue;
             const txt = (btn.textContent || "").trim();
             if (txt.length > 0) continue;
+            const testId = (btn.getAttribute("data-testid") || "").toLowerCase();
+            if (
+              testId.includes("voice") ||
+              testId.includes("cancel") ||
+              btn.closest("[data-testid='voice-live-pill']")
+            ) {
+              continue;
+            }
             const aria = (btn.getAttribute("aria-label") || btn.getAttribute("title") || "").toLowerCase();
-            if (/\bclose\b|\bremove\b|\bdelete\b|\bcancel\b|\bmic\b|\bvoice\b|\battach\b/.test(aria)) continue;
+            if (/\bclose\b|\bremove\b|\bdelete\b|\bcancel\b|\bmic\b|\bvoice\b|\battach\b|\brecord\b/.test(aria)) continue;
             const rect = btn.getBoundingClientRect();
             const cs = getComputedStyle(btn);
             const br = parseFloat(cs.borderTopLeftRadius) || 0;
@@ -3458,7 +3473,7 @@ html.agy-custom-theme-active .agy-btn-primary {
 
       // Tag Settings search wrapper so CSS applies a single clean border and centered icon.
       const searchInputs = document.querySelectorAll(
-        "[role='dialog'] input[placeholder*='Search' i], [role='dialog'] input[type='search']"
+        "input[data-settings-search='true'], input[data-testid='settings-search-input'], [role='dialog'] input[placeholder*='Search' i], [role='dialog'] input[type='search']"
       );
       for (const inp of searchInputs) {
         if (!(inp instanceof HTMLElement) || inp.closest(`#${APPEARANCE_PANEL_ID}`)) continue;

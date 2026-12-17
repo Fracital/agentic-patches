@@ -1000,6 +1000,32 @@ html.agy-custom-theme-active textarea::placeholder {
   opacity: 1;
 }
 
+html.agy-custom-theme-active .surface-composer {
+  background: transparent !important;
+  background-color: transparent !important;
+  padding: 0 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+
+html.agy-custom-theme-active .surface-composer > .surface-composer-card,
+html.agy-custom-theme-active .surface-composer:focus-within > .surface-composer-card,
+html.agy-custom-theme-active .surface-composer-card {
+  background-color: ${t.composerBg} !important;
+  border: 1px solid ${t.composerBorder} !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, ${t.light ? "0.08" : "0.24"}) !important;
+}
+
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass .surface-composer > .surface-composer-card,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass .surface-composer:focus-within > .surface-composer-card,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass .surface-composer-card {
+  background-color: color-mix(in srgb, ${t.bg} 72%, transparent) !important;
+  backdrop-filter: blur(var(--agy-panel-blur, 14px)) saturate(1.25) !important;
+  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 14px)) saturate(1.25) !important;
+  border: 1px solid ${t.border} !important;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16) !important;
+}
+
 html.agy-custom-theme-active .surface-composer-card textarea,
 html.agy-custom-theme-active .surface-composer-card input,
 html.agy-custom-theme-active .surface-composer-card [contenteditable],
@@ -1018,9 +1044,13 @@ html.agy-custom-theme-active [data-agy-role="composer"] div:not([data-testid="ho
 }
 
 html.agy-custom-theme-active .agy-btn-primary,
+html.agy-custom-theme-active .surface-composer-card button.agy-send-button,
+html.agy-custom-theme-active .surface-composer-card button[data-testid="send-button"],
 html.agy-custom-theme-active .surface-composer-card button[type="submit"],
 html.agy-custom-theme-active .surface-composer-card button[aria-label*="Send" i],
 html.agy-custom-theme-active .surface-composer-card button[aria-label*="Submit" i],
+html.agy-custom-theme-active [data-agy-role="composer"] button.agy-send-button,
+html.agy-custom-theme-active [data-agy-role="composer"] button[data-testid="send-button"],
 html.agy-custom-theme-active [data-agy-role="composer"] button[type="submit"],
 html.agy-custom-theme-active [data-agy-role="composer"] button[aria-label*="Send" i],
 html.agy-custom-theme-active [data-agy-role="composer"] button[aria-label*="Submit" i],
@@ -1032,9 +1062,24 @@ html.agy-custom-theme-active [data-agy-role="composer-submit"] {
   border-color: transparent !important;
 }
 
+html.agy-custom-theme-active .surface-composer-card button.agy-send-button:disabled,
+html.agy-custom-theme-active .surface-composer-card button[data-testid="send-button"]:disabled,
+html.agy-custom-theme-active [data-agy-role="composer"] button.agy-send-button:disabled,
+html.agy-custom-theme-active [data-agy-role="composer"] button[data-testid="send-button"]:disabled,
+html.agy-custom-theme-active [data-agy-role="composer-submit"]:disabled {
+  background: color-mix(in srgb, ${t.accent} 45%, ${t.card}) !important;
+  background-color: color-mix(in srgb, ${t.accent} 45%, ${t.card}) !important;
+  color: ${t.accentFg} !important;
+  opacity: 0.72 !important;
+}
+
+html.agy-custom-theme-active .surface-composer-card button.agy-send-button svg,
+html.agy-custom-theme-active .surface-composer-card button[data-testid="send-button"] svg,
 html.agy-custom-theme-active .surface-composer-card button[type="submit"] svg,
 html.agy-custom-theme-active .surface-composer-card button[aria-label*="Send" i] svg,
 html.agy-custom-theme-active .surface-composer-card button[aria-label*="Submit" i] svg,
+html.agy-custom-theme-active [data-agy-role="composer"] button.agy-send-button svg,
+html.agy-custom-theme-active [data-agy-role="composer"] button[data-testid="send-button"] svg,
 html.agy-custom-theme-active [data-agy-role="composer"] button[type="submit"] svg,
 html.agy-custom-theme-active [data-agy-role="composer"] button[aria-label*="Send" i] svg,
 html.agy-custom-theme-active [data-agy-role="composer"] button[aria-label*="Submit" i] svg,
@@ -1044,9 +1089,13 @@ html.agy-custom-theme-active [data-agy-role="composer-submit"] svg {
   opacity: 1 !important;
 }
 
+html.agy-custom-theme-active .surface-composer-card button.agy-send-button svg[fill="none"] path,
+html.agy-custom-theme-active .surface-composer-card button[data-testid="send-button"] svg[fill="none"] path,
 html.agy-custom-theme-active .surface-composer-card button[type="submit"] svg[fill="none"] path,
 html.agy-custom-theme-active .surface-composer-card button[aria-label*="Send" i] svg[fill="none"] path,
 html.agy-custom-theme-active .surface-composer-card button[aria-label*="Submit" i] svg[fill="none"] path,
+html.agy-custom-theme-active [data-agy-role="composer"] button.agy-send-button svg[fill="none"] path,
+html.agy-custom-theme-active [data-agy-role="composer"] button[data-testid="send-button"] svg[fill="none"] path,
 html.agy-custom-theme-active [data-agy-role="composer"] button[type="submit"] svg[fill="none"] path,
 html.agy-custom-theme-active [data-agy-role="composer"] button[aria-label*="Send" i] svg[fill="none"] path,
 html.agy-custom-theme-active [data-agy-role="composer"] button[aria-label*="Submit" i] svg[fill="none"] path,
@@ -1055,14 +1104,57 @@ html.agy-custom-theme-active [data-agy-role="composer-submit"] svg[fill="none"] 
   fill: none !important;
 }
 
+html.agy-custom-theme-active .surface-composer-card button.agy-send-button svg:not([fill="none"]) path:not([fill="none"]),
+html.agy-custom-theme-active .surface-composer-card button[data-testid="send-button"] svg:not([fill="none"]) path:not([fill="none"]),
 html.agy-custom-theme-active .surface-composer-card button[type="submit"] svg:not([fill="none"]) path:not([fill="none"]),
 html.agy-custom-theme-active .surface-composer-card button[aria-label*="Send" i] svg:not([fill="none"]) path:not([fill="none"]),
 html.agy-custom-theme-active .surface-composer-card button[aria-label*="Submit" i] svg:not([fill="none"]) path:not([fill="none"]),
+html.agy-custom-theme-active [data-agy-role="composer"] button.agy-send-button svg:not([fill="none"]) path:not([fill="none"]),
+html.agy-custom-theme-active [data-agy-role="composer"] button[data-testid="send-button"] svg:not([fill="none"]) path:not([fill="none"]),
 html.agy-custom-theme-active [data-agy-role="composer"] button[type="submit"] svg:not([fill="none"]) path:not([fill="none"]),
 html.agy-custom-theme-active [data-agy-role="composer"] button[aria-label*="Send" i] svg:not([fill="none"]) path:not([fill="none"]),
 html.agy-custom-theme-active [data-agy-role="composer"] button[aria-label*="Submit" i] svg:not([fill="none"]) path:not([fill="none"]),
 html.agy-custom-theme-active [data-agy-role="composer-submit"] svg:not([fill="none"]) path:not([fill="none"]) {
   fill: currentColor !important;
+}
+
+html.agy-custom-theme-active .surface-composer-card [data-testid="voice-live-pill"]:not([class*="bg-red-"]),
+html.agy-custom-theme-active [data-agy-role="composer"] [data-testid="voice-live-pill"]:not([class*="bg-red-"]) {
+  background: color-mix(in srgb, ${t.accent} 18%, ${t.card}) !important;
+  background-color: color-mix(in srgb, ${t.accent} 18%, ${t.card}) !important;
+  color: ${t.fg} !important;
+  border: 1px solid color-mix(in srgb, ${t.accent} 32%, ${t.border}) !important;
+  box-shadow: none !important;
+}
+
+html.agy-custom-theme-active .surface-composer-card [data-testid="voice-live-pill"]:not([class*="bg-red-"]):hover,
+html.agy-custom-theme-active [data-agy-role="composer"] [data-testid="voice-live-pill"]:not([class*="bg-red-"]):hover {
+  background: color-mix(in srgb, ${t.accent} 28%, ${t.card}) !important;
+  background-color: color-mix(in srgb, ${t.accent} 28%, ${t.card}) !important;
+  opacity: 1 !important;
+}
+
+html.agy-custom-theme-active .surface-composer-card [data-testid="voice-live-pill"]:not([class*="bg-red-"]) svg,
+html.agy-custom-theme-active [data-agy-role="composer"] [data-testid="voice-live-pill"]:not([class*="bg-red-"]) svg {
+  color: ${t.fg} !important;
+}
+
+html.agy-custom-theme-active .surface-composer-card button[data-tooltip-id="input-send-button-record-tooltip"]:not([class*="bg-red-"]),
+html.agy-custom-theme-active .surface-composer-card button[aria-label*="Record voice" i]:not([class*="bg-red-"]),
+html.agy-custom-theme-active [data-agy-role="composer"] button[data-tooltip-id="input-send-button-record-tooltip"]:not([class*="bg-red-"]),
+html.agy-custom-theme-active [data-agy-role="composer"] button[aria-label*="Record voice" i]:not([class*="bg-red-"]) {
+  background: transparent !important;
+  background-color: transparent !important;
+  color: ${t.fg} !important;
+  border: none !important;
+}
+
+html.agy-custom-theme-active .surface-composer-card button[data-tooltip-id="input-send-button-record-tooltip"]:not([class*="bg-red-"]):hover,
+html.agy-custom-theme-active .surface-composer-card button[aria-label*="Record voice" i]:not([class*="bg-red-"]):hover,
+html.agy-custom-theme-active [data-agy-role="composer"] button[data-tooltip-id="input-send-button-record-tooltip"]:not([class*="bg-red-"]):hover,
+html.agy-custom-theme-active [data-agy-role="composer"] button[aria-label*="Record voice" i]:not([class*="bg-red-"]):hover {
+  background: color-mix(in srgb, ${t.accent} 18%, transparent) !important;
+  background-color: color-mix(in srgb, ${t.accent} 18%, transparent) !important;
 }
 `;
   }

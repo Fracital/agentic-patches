@@ -447,6 +447,9 @@ function hasValidClaudeDesktopSession(sessionObj) {
 }
 
 function discoverClaudeDesktopProfiles() {
+  try {
+    discoverClaudeDesktopCookiesSession();
+  } catch {}
   const found = [];
   const seenTokens = new Set();
   const seenNames = new Set();
@@ -616,6 +619,9 @@ function discoverProfiles(opts = {}) {
   const defaultDir = path.join(home, ".gemini-default");
   try {
     discoverChatOnSteroidsSession();
+  } catch {}
+  try {
+    discoverClaudeDesktopCookiesSession();
   } catch {}
 
   const snapRoot = getProfilesSnapshotDir();
@@ -3741,10 +3747,222 @@ function decryptChromiumLinuxCookieValue(encBuf) {
     const iv = Buffer.alloc(16, 0x20);
     const decipher = crypto.createDecipheriv("aes-128-cbc", key, iv);
     const decrypted = Buffer.concat([decipher.update(encBuf.subarray(3)), decipher.final()]);
-    return decrypted.toString("utf8");
+    const raw = decrypted.toString("utf8");
+    // Chromium 130+ prepends a 32-byte SHA-256 host_key digest to encrypted cookie values.
+    if (decrypted.length > 32) {
+      const head = decrypted.subarray(0, 32).toString("utf8");
+      const tail = decrypted.subarray(32).toString("utf8");
+      if (/[\x00-\x1f\x7f\ufffd]/.test(head) && tail.length > 0 && !/[\x00-\x1f\x7f\ufffd]/.test(tail)) {
+        return tail;
+      }
+    }
+    return raw;
   } catch {
     return "";
   }
+}
+
+const CLAUDE_DESKTOP_COOKIE_NAMES = new Set([
+  "sessionKey",
+  "sessionKeyV3",
+  "lastActiveOrg",
+  "routingHint",
+]);
+const CLAUDE_COOKIES_DISCOVERY_CACHE = new Map();
+
+function getClaudeDesktopCookieDbPaths(configDir = getClaudeDesktopConfigDir()) {
+  const results = [];
+  if (!configDir || !fs.existsSync(configDir)) return results;
+
+  const candidates = [
+    path.join(configDir, "Cookies"),
+    path.join(configDir, "Network", "Cookies"),
+  ];
+  const partRoot = path.join(configDir, "Partitions");
+  try {
+    if (fs.existsSync(partRoot)) {
+      for (const ent of fs.readdirSync(partRoot, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        candidates.push(path.join(partRoot, ent.name, "Cookies"));
+        candidates.push(path.join(partRoot, ent.name, "Network", "Cookies"));
+      }
+    }
+  } catch {}
+
+  for (const dbPath of candidates) {
+    try {
+      if (!fs.existsSync(dbPath)) continue;
+      const st = fs.statSync(dbPath);
+      if (st.isFile()) {
+        results.push({ dbPath, mtimeMs: st.mtimeMs || 0 });
+      }
+    } catch {}
+  }
+
+  results.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return results;
+}
+
+function readClaudeDesktopCookies(configDir = getClaudeDesktopConfigDir()) {
+  const dbEntries = getClaudeDesktopCookieDbPaths(configDir);
+  if (dbEntries.length === 0) return null;
+
+  const pyScript = [
+    "import json, sqlite3, sys",
+    "p = sys.argv[1]",
+    "try:",
+    "  con = sqlite3.connect(f'file:{p}?mode=ro', uri=True)",
+    "  rows = con.execute(\"SELECT host_key, name, path, is_secure, is_httponly, value, hex(encrypted_value) FROM cookies WHERE host_key LIKE '%claude.ai%'\").fetchall()",
+    "  con.close()",
+    "except sqlite3.OperationalError:",
+    "  con = sqlite3.connect(f'file:{p}?mode=ro&immutable=1', uri=True)",
+    "  rows = con.execute(\"SELECT host_key, name, path, is_secure, is_httponly, value, hex(encrypted_value) FROM cookies WHERE host_key LIKE '%claude.ai%'\").fetchall()",
+    "  con.close()",
+    "print(json.dumps(rows))",
+  ].join("\n");
+
+  for (const { dbPath, mtimeMs } of dbEntries) {
+    const res = spawnSync("python3", ["-c", pyScript, dbPath], {
+      encoding: "utf8",
+      timeout: 5000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    if (res.status !== 0 || !res.stdout) continue;
+
+    let rows = [];
+    try {
+      rows = JSON.parse(res.stdout);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+
+    const byName = new Map();
+    for (const r of rows) {
+      if (!Array.isArray(r) || r.length < 7) continue;
+      const [hostKey, name, cookiePath, isSecure, isHttpOnly, plainVal, encHex] = r;
+      if (!name || typeof name !== "string" || !CLAUDE_DESKTOP_COOKIE_NAMES.has(name)) continue;
+      let val = typeof plainVal === "string" ? plainVal.trim() : "";
+      if (!val && typeof encHex === "string" && encHex.length > 0) {
+        val = decryptChromiumLinuxCookieValue(Buffer.from(encHex, "hex")).trim();
+      }
+      if (!val) continue;
+      byName.set(name, {
+        name,
+        value: val,
+        domain: String(hostKey || ".claude.ai"),
+        path: String(cookiePath || "/"),
+        secure: Boolean(isSecure),
+        httpOnly: Boolean(isHttpOnly),
+      });
+    }
+
+    const sessionCookie = byName.get("sessionKey") || byName.get("sessionKeyV3");
+    if (!sessionCookie || sessionCookie.value.length <= 8) continue;
+
+    const cookies = Array.from(byName.values());
+    const lastActiveOrg = byName.get("lastActiveOrg")?.value || "";
+    const routingHint = byName.get("routingHint")?.value || "";
+
+    return {
+      cookies,
+      cookieHeader: buildCookieHeaderFromList(cookies),
+      sessionKey: sessionCookie.value,
+      lastActiveOrg,
+      routingHint,
+      sourcePath: dbPath,
+      mtimeMs,
+    };
+  }
+  return null;
+}
+
+function discoverClaudeDesktopCookiesSession(opts = {}) {
+  const configDir = opts.configDir ? path.resolve(opts.configDir) : getClaudeDesktopConfigDir();
+  const claudeStateDir = opts.claudeStateDir
+    ? path.resolve(opts.claudeStateDir)
+    : getClaudeAccountStateDir();
+  const destPath = path.join(claudeStateDir, "profiles", "desktop-auto", "session.json");
+
+  const dbEntries = getClaudeDesktopCookieDbPaths(configDir);
+  if (dbEntries.length === 0) return null;
+
+  const cacheKey = `${dbEntries.map((e) => `${e.dbPath}:${e.mtimeMs}`).join("|")}|${destPath}`;
+  if (!opts.force && CLAUDE_COOKIES_DISCOVERY_CACHE.has(cacheKey)) {
+    const cached = CLAUDE_COOKIES_DISCOVERY_CACHE.get(cacheKey);
+    if (!cached || fs.existsSync(destPath)) return cached;
+  }
+
+  const extracted = readClaudeDesktopCookies(configDir);
+  if (!extracted || !extracted.sessionKey) {
+    CLAUDE_COOKIES_DISCOVERY_CACHE.set(cacheKey, null);
+    return null;
+  }
+
+  const existing = readJsonSafe(destPath, null);
+  const desktopCfgOAuth = readClaudeDesktopConfigOAuth(configDir);
+
+  const payload = {
+    name: "desktop-auto",
+    source: "claude-desktop-cookies",
+    email:
+      (typeof existing?.email === "string" && existing.email.trim()) ||
+      (desktopCfgOAuth?.email || ""),
+    label:
+      (typeof existing?.label === "string" && existing.label.trim()) ||
+      (desktopCfgOAuth?.label || "Claude Desktop"),
+    sessionKey: extracted.sessionKey,
+    ...(extracted.lastActiveOrg ? { lastActiveOrg: extracted.lastActiveOrg } : {}),
+    ...(extracted.routingHint ? { routingHint: extracted.routingHint } : {}),
+    ...(desktopCfgOAuth?.accessToken
+      ? {
+          oauth: {
+            accessToken: desktopCfgOAuth.accessToken,
+            ...(desktopCfgOAuth.refreshToken ? { refreshToken: desktopCfgOAuth.refreshToken } : {}),
+            ...(desktopCfgOAuth.expiresAt ? { expiresAt: desktopCfgOAuth.expiresAt } : {}),
+          },
+        }
+      : existing?.oauth && typeof existing.oauth === "object"
+        ? { oauth: existing.oauth }
+        : {}),
+    cookies: extracted.cookies,
+    cookieHeader: extracted.cookieHeader,
+    capturedAt: new Date().toISOString(),
+  };
+
+  try {
+    writeFileAtomic(destPath, Buffer.from(JSON.stringify(payload, null, 2) + "\n", "utf8"), 0o600);
+  } catch {}
+
+  try {
+    const statePath = path.join(claudeStateDir, "state.json");
+    const state = readJsonSafe(statePath, null);
+    const nextState =
+      state && typeof state === "object" && !Array.isArray(state) ? { ...state } : {};
+    const order = Array.isArray(nextState.order) ? [...nextState.order] : [];
+    let stateChanged = false;
+    if (!order.includes("desktop-auto")) {
+      order.push("desktop-auto");
+      nextState.order = order;
+      stateChanged = true;
+    }
+    if (!nextState.active || typeof nextState.active !== "string" || !nextState.active.trim()) {
+      nextState.active = "desktop-auto";
+      stateChanged = true;
+    }
+    if (stateChanged || !fs.existsSync(statePath)) {
+      writeFileAtomic(statePath, Buffer.from(JSON.stringify(nextState, null, 2) + "\n", "utf8"), 0o600);
+    }
+  } catch {}
+
+  const result = {
+    ...payload,
+    filePath: destPath,
+    sourcePath: extracted.sourcePath,
+    mtimeMs: extracted.mtimeMs,
+  };
+  CLAUDE_COOKIES_DISCOVERY_CACHE.set(cacheKey, result);
+  return result;
 }
 
 function readChatOnSteroidsCookies(dirs = getChatOnSteroidsDirs()) {
@@ -4057,6 +4275,9 @@ function getClaudeDesktopBackendConfig() {
   let profileName = oauthToken ? "env" : null;
 
   if (!oauthToken) {
+    try {
+      discoverClaudeDesktopCookiesSession();
+    } catch {}
     const now = Date.now();
     let fallbackToken = "";
     let fallbackIsOAuth = true;
@@ -5635,6 +5856,9 @@ function buildLocalCredentialBundle() {
   try {
     discoverChatOnSteroidsSession();
   } catch {}
+  try {
+    discoverClaudeDesktopCookiesSession();
+  } catch {}
 
   const snapRoot = getProfilesSnapshotDir();
   try {
@@ -5729,9 +5953,22 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
 
     let profileHadFile = false;
     for (const [relPath, b64] of Object.entries(filesMap)) {
-      if (!allowedSet.has(relPath) || typeof b64 !== "string") continue;
+      if (!allowedSet.has(relPath) || typeof b64 !== "string" || !b64.trim()) continue;
+      const rawBuf = Buffer.from(b64, "base64");
+      if (rawBuf.length === 0) continue;
       const dest = path.join(profilesRoot, rawName, ...relPath.split("/"));
-      writeFileAtomic(dest, Buffer.from(b64, "base64"), 0o600);
+      if (relPath === "claude_credentials.json") {
+        try {
+          const incomingParsed = JSON.parse(rawBuf.toString("utf8"));
+          const existingParsed = readJsonSafe(dest, null);
+          if (!hasValidClaudeDesktopSession(incomingParsed) && hasValidClaudeDesktopSession(existingParsed)) {
+            continue;
+          }
+        } catch {
+          if (fs.existsSync(dest)) continue;
+        }
+      }
+      writeFileAtomic(dest, rawBuf, 0o600);
       filesWritten += 1;
       profileHadFile = true;
       if (relPath === "claude_credentials.json") hasClaudeProfile = true;
@@ -5784,12 +6021,17 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
 
     if (credsBuf) {
       try {
+        const parsed = JSON.parse(credsBuf.toString("utf8"));
+        const incomingValid = hasValidClaudeDesktopSession(parsed);
         if (targetHome) {
-          writeFileAtomic(path.join(targetHome, ".claude", ".credentials.json"), credsBuf, 0o600);
-          filesWritten += 1;
+          const credsDest = path.join(targetHome, ".claude", ".credentials.json");
+          const existingCreds = readJsonSafe(credsDest, null);
+          if (incomingValid || !hasValidClaudeDesktopSession(existingCreds)) {
+            writeFileAtomic(credsDest, credsBuf, 0o600);
+            filesWritten += 1;
+          }
         }
-        if (!hasClaudeProfile) {
-          const parsed = JSON.parse(credsBuf.toString("utf8"));
+        if (!hasClaudeProfile && incomingValid) {
           const tok =
             parsed?.claudeAiOauth?.accessToken ||
             parsed?.oauth?.accessToken ||
@@ -5830,7 +6072,51 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
         try {
           const buf = encodeJsonPayload(rawVal);
           if (!buf) return;
-          writeFileAtomic(dest, buf, 0o600);
+          const incomingObj = JSON.parse(buf.toString("utf8"));
+          if (!incomingObj || typeof incomingObj !== "object" || Array.isArray(incomingObj)) return;
+          const existingObj = readJsonSafe(dest, null);
+          const incomingValid = hasValidClaudeDesktopSession(incomingObj);
+          const existingValid = hasValidClaudeDesktopSession(existingObj);
+
+          // Never overwrite a valid Claude profile with an empty or missing one.
+          if (!incomingValid) {
+            return;
+          }
+
+          let finalObj = incomingObj;
+          if (existingValid && existingObj && typeof existingObj === "object") {
+            finalObj = { ...existingObj, ...incomingObj };
+            if ((!incomingObj.email || !String(incomingObj.email).trim()) && existingObj.email) {
+              finalObj.email = existingObj.email;
+            }
+            if ((!incomingObj.label || !String(incomingObj.label).trim()) && existingObj.label) {
+              finalObj.label = existingObj.label;
+            }
+            if (!incomingObj.oauth && existingObj.oauth) {
+              finalObj.oauth = existingObj.oauth;
+            }
+            if (!incomingObj.claudeAiOauth && existingObj.claudeAiOauth) {
+              finalObj.claudeAiOauth = existingObj.claudeAiOauth;
+            }
+            if (!incomingObj.sessionKey && existingObj.sessionKey) {
+              finalObj.sessionKey = existingObj.sessionKey;
+            }
+            if (!incomingObj.lastActiveOrg && existingObj.lastActiveOrg) {
+              finalObj.lastActiveOrg = existingObj.lastActiveOrg;
+            }
+            if (!incomingObj.routingHint && existingObj.routingHint) {
+              finalObj.routingHint = existingObj.routingHint;
+            }
+            if ((!Array.isArray(incomingObj.cookies) || incomingObj.cookies.length === 0) && Array.isArray(existingObj.cookies) && existingObj.cookies.length > 0) {
+              finalObj.cookies = existingObj.cookies;
+            }
+            if (!incomingObj.cookieHeader && existingObj.cookieHeader) {
+              finalObj.cookieHeader = existingObj.cookieHeader;
+            }
+          }
+
+          const outBuf = Buffer.from(JSON.stringify(finalObj, null, 2) + "\n", "utf8");
+          writeFileAtomic(dest, outBuf, 0o600);
           filesWritten += 1;
           if (!syncedClaudeProfiles.includes(pName)) {
             syncedClaudeProfiles.push(pName);
@@ -5866,18 +6152,19 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
         return null;
       })();
 
-      if (incomingStateObj) {
+      if (incomingStateObj || syncedClaudeProfiles.length > 0) {
         try {
           const statePath = path.join(targetClaudeStateDir, "state.json");
           const existingState = readJsonSafe(statePath, null);
+          const safeIncoming = incomingStateObj && typeof incomingStateObj === "object" ? incomingStateObj : {};
           const merged =
             existingState && typeof existingState === "object" && !Array.isArray(existingState)
-              ? { ...existingState, ...incomingStateObj }
-              : { ...incomingStateObj };
+              ? { ...existingState, ...safeIncoming }
+              : { ...safeIncoming };
 
           // Never let an empty incoming state clobber an active profile or existing order on the target host.
           const existingOrder = Array.isArray(existingState?.order) ? existingState.order : [];
-          const incomingOrder = Array.isArray(incomingStateObj.order) ? incomingStateObj.order : [];
+          const incomingOrder = Array.isArray(safeIncoming.order) ? safeIncoming.order : [];
           const combinedOrder = [];
           for (const n of [...incomingOrder, ...syncedClaudeProfiles, ...existingOrder]) {
             if (typeof n === "string" && PROFILE_NAME_RE.test(n) && !combinedOrder.includes(n)) {
@@ -5888,8 +6175,8 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
             merged.order = combinedOrder;
           }
           const incomingActive =
-            typeof incomingStateObj.active === "string" && incomingStateObj.active.trim()
-              ? incomingStateObj.active.trim()
+            typeof safeIncoming.active === "string" && safeIncoming.active.trim()
+              ? safeIncoming.active.trim()
               : null;
           const existingActive =
             typeof existingState?.active === "string" && existingState.active.trim()
@@ -5898,10 +6185,10 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
           merged.active = incomingActive || existingActive || syncedClaudeProfiles[0] || combinedOrder[0] || null;
 
           if (existingState?.cooldowns && typeof existingState.cooldowns === "object") {
-            merged.cooldowns = { ...existingState.cooldowns, ...(incomingStateObj.cooldowns || {}) };
+            merged.cooldowns = { ...existingState.cooldowns, ...(safeIncoming.cooldowns || {}) };
           }
           if (existingState?.usage && typeof existingState.usage === "object") {
-            merged.usage = { ...existingState.usage, ...(incomingStateObj.usage || {}) };
+            merged.usage = { ...existingState.usage, ...(safeIncoming.usage || {}) };
           }
           writeFileAtomic(statePath, Buffer.from(JSON.stringify(merged, null, 2) + "\n", "utf8"), 0o600);
           filesWritten += 1;
@@ -5928,8 +6215,15 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
             : targetHome && targetHome !== path.resolve(getHome())
               ? getClaudeDesktopConfigDir(targetHome)
               : getClaudeDesktopConfigDir();
-          writeFileAtomic(path.join(targetClaudeConfigDir, "plan-usage-history.json"), planUsageBuf, 0o600);
-          filesWritten += 1;
+          const usageDest = path.join(targetClaudeConfigDir, "plan-usage-history.json");
+          const incomingUsage = JSON.parse(planUsageBuf.toString("utf8"));
+          const existingUsage = readJsonSafe(usageDest, null);
+          const incomingEmpty = Array.isArray(incomingUsage) && incomingUsage.length === 0;
+          const existingHasData = Array.isArray(existingUsage) && existingUsage.length > 0;
+          if (!incomingEmpty || !existingHasData) {
+            writeFileAtomic(usageDest, planUsageBuf, 0o600);
+            filesWritten += 1;
+          }
         } catch {}
       }
     }
@@ -6033,6 +6327,8 @@ module.exports = {
   getClaudeDesktopConfigDir,
   getClaudeAccountStateDir,
   readClaudeDesktopConfigOAuth,
+  readClaudeDesktopCookies,
+  discoverClaudeDesktopCookiesSession,
   readClaudePlanUsageHistoryFallback,
   sanitizeAiStudioRequest,
   translateGeminiToAnthropicRequest,

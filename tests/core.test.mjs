@@ -3378,3 +3378,236 @@ test("chat-on-steroids Chromium Cookies auto-discover into chatgpt_session.json 
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+
+test("Claude Desktop Cookies SQLite auto-discovers desktop-auto (0600) and bidirectional sync merges Fedora and devbox without clobbering", async () => {
+  const {
+    discoverClaudeDesktopCookiesSession,
+    getClaudeDesktopBackendConfig,
+    buildLocalCredentialBundle,
+    extractRemoteCredentialBundle,
+  } = require("../patches/antigravity/accountProxy.js");
+  const {
+    syncRemoteAccountBundleFromClient,
+  } = require("../patches/antigravity/customPatches.js");
+
+  const tmpRoot = makeTempDir();
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_STATE_DIR;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  const prevClaudeCfg = process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+  const prevCosCfg = process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
+
+  const encryptPeanuts = (buf) => {
+    const key = crypto.pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1");
+    const iv = Buffer.alloc(16, 0x20);
+    const cipher = crypto.createCipheriv("aes-128-cbc", key, iv);
+    return Buffer.concat([Buffer.from("v10", "ascii"), cipher.update(buf), cipher.final()]);
+  };
+
+  try {
+    // 1. Set up devbox environment with its own "default" Claude profile
+    const devboxHome = path.join(tmpRoot, "devbox-home");
+    const devboxAgyState = path.join(devboxHome, ".local", "state", "agy-account");
+    const devboxClaudeState = path.join(devboxHome, ".local", "state", "claude-account");
+    const devboxClaudeCfg = path.join(devboxHome, ".config", "Claude");
+    fs.mkdirSync(path.join(devboxClaudeState, "profiles", "default"), { recursive: true });
+    fs.mkdirSync(devboxClaudeCfg, { recursive: true });
+    fs.mkdirSync(devboxAgyState, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(devboxClaudeState, "state.json"),
+      JSON.stringify({ active: "default", order: ["default"] })
+    );
+    fs.writeFileSync(
+      path.join(devboxClaudeState, "profiles", "default", "session.json"),
+      JSON.stringify({
+        name: "default",
+        email: "devbox-claude@example.com",
+        oauth: { accessToken: "sk-ant-oat01-devbox-existing-token" },
+        cookies: [{ name: "sessionKey", value: "sk-ant-sid01-devbox-existing-cookie" }],
+      })
+    );
+
+    process.env.HOME = devboxHome;
+    process.env.AGY_STATE_DIR = devboxAgyState;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = devboxClaudeState;
+    process.env.CLAUDE_DESKTOP_CONFIG_DIR = devboxClaudeCfg;
+    process.env.CHAT_ON_STEROIDS_CONFIG_DIR = path.join(tmpRoot, "no-cos");
+
+    const devboxInitialBundle = buildLocalCredentialBundle();
+    assert.ok(devboxInitialBundle.claudePool.profiles.default);
+
+    // 2. Set up Fedora desktop environment with LIVE ~/.config/Claude/Cookies (v10 peanuts) + ~/.claude/.credentials.json
+    const fedoraHome = path.join(tmpRoot, "fedora-home");
+    const fedoraAgyState = path.join(fedoraHome, ".local", "state", "agy-account");
+    const fedoraClaudeState = path.join(fedoraHome, ".local", "state", "claude-account");
+    const fedoraClaudeCfg = path.join(fedoraHome, ".config", "Claude");
+    fs.mkdirSync(fedoraClaudeCfg, { recursive: true });
+    fs.mkdirSync(fedoraAgyState, { recursive: true });
+    fs.mkdirSync(path.join(fedoraHome, ".claude"), { recursive: true });
+
+    // Encrypt sessionKey with Chromium 130+ 32-byte host_key hash prefix, and lastActiveOrg/routingHint normally
+    const domainPrefix = crypto.createHash("sha256").update(".claude.ai").digest();
+    const encSessionKey = encryptPeanuts(
+      Buffer.concat([domainPrefix, Buffer.from("sk-ant-sid01-fedora-live-desktop-cookie", "utf8")])
+    );
+    const encLastActiveOrg = encryptPeanuts(Buffer.from("org-uuid-fedora-1234", "utf8"));
+    const encRoutingHint = encryptPeanuts(Buffer.from("us-east-1-hint", "utf8"));
+
+    const cookiesDbPath = path.join(fedoraClaudeCfg, "Cookies");
+    const initPy = [
+      "import sqlite3, sys",
+      "con = sqlite3.connect(sys.argv[1])",
+      "con.execute('CREATE TABLE cookies (host_key TEXT, name TEXT, path TEXT, is_secure INTEGER, is_httponly INTEGER, value TEXT, encrypted_value BLOB)')",
+      "con.execute('INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, ?)', ('.claude.ai', 'sessionKey', '/', 1, 1, '', bytes.fromhex(sys.argv[2])))",
+      "con.execute('INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, ?)', ('.claude.ai', 'lastActiveOrg', '/', 1, 0, '', bytes.fromhex(sys.argv[3])))",
+      "con.execute('INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, ?)', ('.claude.ai', 'routingHint', '/', 1, 0, '', bytes.fromhex(sys.argv[4])))",
+      "con.execute('INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, ?)', ('.claude.ai', 'cf_clearance', '/', 1, 1, 'ignore-cf', b''))",
+      "con.commit()",
+      "con.close()",
+    ].join("\n");
+    const pyRes = spawnSync(
+      "python3",
+      [
+        "-c",
+        initPy,
+        cookiesDbPath,
+        encSessionKey.toString("hex"),
+        encLastActiveOrg.toString("hex"),
+        encRoutingHint.toString("hex"),
+      ],
+      { encoding: "utf8" }
+    );
+    assert.equal(pyRes.status, 0, pyRes.stderr);
+
+    fs.writeFileSync(
+      path.join(fedoraHome, ".claude", ".credentials.json"),
+      JSON.stringify({
+        email: "fedora-cli@example.com",
+        claudeAiOauth: { accessToken: "sk-ant-oat01-fedora-cli-token" },
+      })
+    );
+
+    process.env.HOME = fedoraHome;
+    process.env.AGY_STATE_DIR = fedoraAgyState;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = fedoraClaudeState;
+    process.env.CLAUDE_DESKTOP_CONFIG_DIR = fedoraClaudeCfg;
+
+    // Auto-discover on boot with zero manual "Add Claude" clicks
+    const autoSess = discoverClaudeDesktopCookiesSession({ force: true });
+    assert.ok(autoSess, "Claude Desktop Cookies session must auto-discover");
+    assert.equal(autoSess.sessionKey, "sk-ant-sid01-fedora-live-desktop-cookie");
+    assert.equal(autoSess.lastActiveOrg, "org-uuid-fedora-1234");
+    assert.equal(autoSess.routingHint, "us-east-1-hint");
+    assert.equal(autoSess.cookies.some((c) => c.name === "cf_clearance"), false);
+
+    const autoSessPath = path.join(fedoraClaudeState, "profiles", "desktop-auto", "session.json");
+    assert.equal(fs.existsSync(autoSessPath), true);
+    assert.equal(fs.statSync(autoSessPath).mode & 0o777, 0o600);
+
+    const fedoraMgr = new AccountProxyManager();
+    const fedoraPreStatus = fedoraMgr.getStatus();
+    const autoProfile = fedoraPreStatus.profiles.find((p) => p.name === "claude-desktop-auto");
+    assert.ok(autoProfile, "claude-desktop-auto must appear in unified pool automatically");
+    assert.equal(autoProfile.hasToken, true);
+
+    const backendCfg = getClaudeDesktopBackendConfig();
+    assert.equal(backendCfg.hasToken, true);
+    assert.equal(backendCfg.oauthToken, "sk-ant-sid01-fedora-live-desktop-cookie");
+
+    // 3. Bidirectional sync via syncRemoteAccountBundleFromClient: pull devbox -> local, merge & push local -> devbox
+    let pushedToDevbox = null;
+    const mockClient = {
+      async getAccountBundle() {
+        return devboxInitialBundle;
+      },
+      async pushAccountBundle(bundle) {
+        pushedToDevbox = bundle;
+        return extractRemoteCredentialBundle(bundle, path.join(devboxAgyState, "profiles"), {
+          syncClaude: true,
+          homeDir: devboxHome,
+          claudeStateDir: devboxClaudeState,
+          claudeConfigDir: devboxClaudeCfg,
+        });
+      },
+    };
+
+    await syncRemoteAccountBundleFromClient("devbox-host", mockClient, {
+      localManager: fedoraMgr,
+    });
+
+    // Fedora now has BOTH devbox's "default" and its own "desktop-auto"
+    assert.equal(fs.existsSync(path.join(fedoraClaudeState, "profiles", "default", "session.json")), true);
+    assert.equal(fs.existsSync(path.join(fedoraClaudeState, "profiles", "desktop-auto", "session.json")), true);
+    const fedoraPostStatus = fedoraMgr.getStatus();
+    assert.ok(fedoraPostStatus.profiles.some((p) => p.name === "claude-default"));
+    assert.ok(fedoraPostStatus.profiles.some((p) => p.name === "claude-desktop-auto"));
+
+    // devbox received the merged push and now ALSO has BOTH "default" AND Fedora's "desktop-auto" + .credentials.json
+    assert.ok(pushedToDevbox, "syncRemoteAccountBundleFromClient must push merged local bundle to devbox");
+    const devboxDefault = JSON.parse(
+      fs.readFileSync(path.join(devboxClaudeState, "profiles", "default", "session.json"), "utf8")
+    );
+    const devboxDesktopAuto = JSON.parse(
+      fs.readFileSync(path.join(devboxClaudeState, "profiles", "desktop-auto", "session.json"), "utf8")
+    );
+    assert.equal(devboxDefault.oauth.accessToken, "sk-ant-oat01-devbox-existing-token");
+    assert.equal(devboxDesktopAuto.sessionKey, "sk-ant-sid01-fedora-live-desktop-cookie");
+    assert.equal(devboxDesktopAuto.lastActiveOrg, "org-uuid-fedora-1234");
+    assert.equal(
+      fs.statSync(path.join(devboxClaudeState, "profiles", "desktop-auto", "session.json")).mode & 0o777,
+      0o600
+    );
+    const devboxCliCreds = JSON.parse(
+      fs.readFileSync(path.join(devboxHome, ".claude", ".credentials.json"), "utf8")
+    );
+    assert.equal(devboxCliCreds.claudeAiOauth.accessToken, "sk-ant-oat01-fedora-cli-token");
+
+    // 4. Verify extractRemoteCredentialBundle NEVER overwrites valid profiles with empty/missing ones
+    extractRemoteCredentialBundle(
+      {
+        profiles: { "claude-desktop": { "claude_credentials.json": "" } },
+        claudePool: {
+          stateJson: { active: null, order: [] },
+          profiles: {
+            default: { name: "default", email: "" },
+            "desktop-auto": {},
+          },
+          claudeCredentialsJson: {},
+        },
+      },
+      path.join(devboxAgyState, "profiles"),
+      {
+        syncClaude: true,
+        homeDir: devboxHome,
+        claudeStateDir: devboxClaudeState,
+        claudeConfigDir: devboxClaudeCfg,
+      }
+    );
+
+    const devboxDefaultAfter = JSON.parse(
+      fs.readFileSync(path.join(devboxClaudeState, "profiles", "default", "session.json"), "utf8")
+    );
+    const devboxAutoAfter = JSON.parse(
+      fs.readFileSync(path.join(devboxClaudeState, "profiles", "desktop-auto", "session.json"), "utf8")
+    );
+    const devboxCredsAfter = JSON.parse(
+      fs.readFileSync(path.join(devboxHome, ".claude", ".credentials.json"), "utf8")
+    );
+    assert.equal(devboxDefaultAfter.oauth.accessToken, "sk-ant-oat01-devbox-existing-token");
+    assert.equal(devboxAutoAfter.sessionKey, "sk-ant-sid01-fedora-live-desktop-cookie");
+    assert.equal(devboxCredsAfter.claudeAiOauth.accessToken, "sk-ant-oat01-fedora-cli-token");
+  } finally {
+    if (prevHome !== undefined) process.env.HOME = prevHome;
+    if (prevState !== undefined) process.env.AGY_STATE_DIR = prevState;
+    else delete process.env.AGY_STATE_DIR;
+    if (prevClaudeState !== undefined) process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    else delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    if (prevClaudeCfg !== undefined) process.env.CLAUDE_DESKTOP_CONFIG_DIR = prevClaudeCfg;
+    else delete process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+    if (prevCosCfg !== undefined) process.env.CHAT_ON_STEROIDS_CONFIG_DIR = prevCosCfg;
+    else delete process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

@@ -447,6 +447,28 @@ const HARNESS_HTML = `<!DOCTYPE html>
       font-size: 12px;
       color: var(--muted-foreground);
     }
+    @layer utilities {
+      .\!pl-7 {
+        padding-left: 28px !important;
+      }
+      .bg-foreground {
+        background-color: var(--foreground);
+      }
+      .text-background {
+        color: var(--background);
+      }
+    }
+    body[data-agy-theme] .surface-composer {
+      padding: 1px;
+      border-radius: 21px;
+      background-color: var(--onyx-frame, #F9F9F9);
+      box-shadow: inset 0 1px 2px rgb(10 10 12 / 0.015), 0 0 0 4px var(--onyx-frame, #F9F9F9), 0 0 0 5px rgb(10 10 12 / 0.065);
+    }
+    body[data-agy-theme] .surface-composer > .surface-composer-card {
+      border-radius: 20px;
+      background-color: var(--onyx-raised, #FFFFFF);
+      box-shadow: inset 0 1px 0 #FFFFFF, 0 0 0 1px rgb(10 10 12 / 0.06);
+    }
     .native-switch {
       width: 40px;
       height: 22px;
@@ -458,7 +480,7 @@ const HARNESS_HTML = `<!DOCTYPE html>
   </style>
   <link rel="stylesheet" href="/live.css" />
 </head>
-<body>
+<body data-agy-theme="true">
   <div id="root">
     <div class="app-shell agy-shell">
       <header class="titlebar">
@@ -484,15 +506,36 @@ const HARNESS_HTML = `<!DOCTYPE html>
           </div>
         </main>
       </div>
-      <footer class="chatbar surface-composer-card" data-agy-role="composer">
-        <div class="chatbar-editor-wrap" style="border: 1px solid #d946ef; background: #f4a9c8; flex: 1;">
-          <textarea id="mock-composer-textarea" style="border: 1px solid #d946ef; background: #f4a9c8;" placeholder="Ask anything, @ to mention..."></textarea>
-        </div>
-        <input class="chatbar-input" type="text" placeholder="Ask Antigravity anything..." />
-        <button class="chatbar-send" type="submit" aria-label="Send">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/><path d="M12 5l7 7-7 7"/></svg>
-        </button>
-      </footer>
+      <div id="antigravity.agentSidePanelInputBox" class="surface-composer relative flex flex-col p-px rounded-2xl bg-card-border">
+        <footer class="chatbar surface-composer-card relative z-[1] flex flex-col gap-0 p-1" data-agy-role="composer">
+          <div class="relative w-full chatbar-editor-wrap" style="border: 1px solid #d946ef; background: #f4a9c8; flex: 1;">
+            <div class="w-full rounded-lg">
+              <div class="relative w-full">
+                <div id="mock-composer-textarea" contenteditable="true" role="combobox" class="max-h-[300px] rounded-md cursor-text p-2 outline-none" style="border: 1px solid #d946ef; background: #f4a9c8;"></div>
+                <div aria-hidden="true">
+                  <p data-lexical-placeholder="true" style="margin:0; font-size:13px; opacity:0.6;">Ask anything, @ to mention, / for actions</p>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div data-agent-composer-root="" class="agy-composer-footer flex w-full items-center justify-between gap-1 p-0.5" style="display:flex; align-items:center; justify-content:space-between; width:100%;">
+            <div style="display:flex; align-items:center; gap:6px;">
+              <button type="button" style="background:transparent; border:none; color:inherit; font-size:12px;">Claude Opus 4.6</button>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <button id="mock-mic-btn" type="button" aria-label="Record voice memo" data-tooltip-id="input-send-button-record-tooltip" style="width:28px; height:28px; border-radius:9999px; display:flex; align-items:center; justify-content:center;">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3z"/></svg>
+              </button>
+              <span id="mock-voice-pill" data-testid="voice-live-pill" class="relative flex h-7 rounded-full bg-foreground text-background" style="width:28px; height:28px; border-radius:9999px; display:inline-flex; align-items:center; justify-content:center;">
+                <button type="button" data-testid="voice-start-button" aria-label="Start voice mode" style="width:28px; height:28px; border-radius:9999px; border:0; background:transparent;"></button>
+              </span>
+              <button class="agy-send-button chatbar-send" type="button" data-testid="send-button" aria-label="Send message">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/><path d="M12 5l7 7-7 7"/></svg>
+              </button>
+            </div>
+          </div>
+        </footer>
+      </div>
     </div>
 
     <div role="menu" id="mock-overview-menu" style="position:fixed; left:12px; top:42px; z-index:20;">
@@ -509,12 +552,12 @@ const HARNESS_HTML = `<!DOCTYPE html>
     <div class="settings-overlay">
       <div role="dialog" aria-label="Settings">
         <div class="settings-sidebar">
-          <div class="settings-search-wrap">
-            <svg class="settings-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <div class="agy-field focus-within-ring relative flex items-center h-8 rounded-lg bg-sidebar-muted border border-border settings-search-wrap">
+            <svg class="settings-search-icon absolute left-2 text-muted-foreground pointer-events-none" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="11" cy="11" r="8"></circle>
               <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
             </svg>
-            <input id="settings-search-input" class="settings-search-input" type="text" placeholder="Search settings" />
+            <input id="settings-search-input" data-settings-search="true" data-testid="settings-search-input" class="settings-search-input w-full h-full !pl-7 pr-7 bg-transparent outline-none no-focus-ring" type="text" role="combobox" placeholder="Search settings" />
           </div>
           <nav class="settings-nav" aria-label="Settings navigation">
             <button type="button" data-tab="general">General</button>
@@ -1305,29 +1348,42 @@ async function main() {
       const searchBox = {
         wrapBorderWidth: swCs.borderTopWidth,
         wrapRadius: swCs.borderTopLeftRadius,
+        wrapFlexDir: swCs.flexDirection,
         inputBorderWidth: siCs.borderTopWidth,
         inputBg: siCs.backgroundColor,
+        inputPaddingLeft: Math.round(parseFloat(siCs.paddingLeft) * 100) / 100,
+        iconGapPx: Math.round(((ir.left + parseFloat(siCs.paddingLeft)) - sr.right) * 100) / 100,
         iconDeltaY: Math.round(Math.abs((sr.top + sr.height / 2) - (ir.top + ir.height / 2)) * 100) / 100,
-        noOverlap: sr.right <= ir.left + 1,
+        noOverlap: sr.right <= ir.left + parseFloat(siCs.paddingLeft) + 0.5,
       };
 
-      // Switch to Hot Pink flagship preset and verify white text, accent submit button, and 0 dim veil
+      // Switch to Hot Pink flagship preset and verify white text, accent submit button, soft voice pill, and 0 dim veil
       window.__agyBackgrounds?.setConfig?.({ dimExplicit: false });
       const pinkBtn = Array.from(document.querySelectorAll(".agy-theme-card")).find((b) => b.title === "Hot Pink");
       pinkBtn?.click();
-      const submitBtn = composer?.querySelector('button[type="submit"]');
+      const submitBtn = composer?.querySelector('button[data-testid="send-button"], button[type="submit"]');
+      const voicePill = composer?.querySelector('[data-testid="voice-live-pill"]');
+      const outerComposer = document.querySelector(".surface-composer");
+      const outerCs = outerComposer ? getComputedStyle(outerComposer) : null;
       const heading = document.querySelector(".settings-heading");
       const dimEl = document.getElementById("agy-fx-bg-dim");
 
       return {
         darkRoseDialog,
         composerGlass,
+        outerComposerClean: Boolean(
+          outerCs &&
+          outerCs.backgroundColor === "rgba(0, 0, 0, 0)" &&
+          outerCs.boxShadow === "none" &&
+          outerCs.paddingTop === "0px"
+        ),
         sshBorderless,
         searchBox,
         vibrantPinkFound: Boolean(pinkBtn),
         vibrantPinkHeadingColor: heading ? getComputedStyle(heading).color : null,
         vibrantPinkSubmitBg: submitBtn ? getComputedStyle(submitBtn).backgroundColor : null,
         vibrantPinkSubmitFg: submitBtn ? getComputedStyle(submitBtn).color : null,
+        vibrantPinkVoicePillBg: voicePill ? getComputedStyle(voicePill).backgroundColor : null,
         vibrantPinkDimOpacity: dimEl ? dimEl.style.opacity : null,
         vibrantPinkDialogBg: dlg ? getComputedStyle(dlg).backgroundColor : null,
       };
@@ -1336,6 +1392,7 @@ async function main() {
     const compBgC = parseCssColor(check12.composerGlass.bg);
     const submitBgC = parseCssColor(check12.vibrantPinkSubmitBg);
     const submitFgC = parseCssColor(check12.vibrantPinkSubmitFg);
+    const voicePillBgC = parseCssColor(check12.vibrantPinkVoicePillBg);
     const headingPinkC = parseCssColor(check12.vibrantPinkHeadingColor);
     const darkRoseNoBlue =
       darkRoseC !== null &&
@@ -1345,6 +1402,7 @@ async function main() {
       Math.abs(darkRoseC.b - 22) <= 2 &&
       darkRoseC.a < 0.95;
     const composerFrosted =
+      check12.outerComposerClean &&
       compBgC !== null &&
       compBgC.a < 0.95 &&
       String(check12.composerGlass.backdropFilter || "").includes("blur(");
@@ -1355,10 +1413,13 @@ async function main() {
     const searchClean =
       check12.searchBox.wrapBorderWidth === "1px" &&
       check12.searchBox.wrapRadius === "8px" &&
+      check12.searchBox.wrapFlexDir === "row" &&
       check12.searchBox.inputBorderWidth === "0px" &&
       check12.searchBox.inputBg === "rgba(0, 0, 0, 0)" &&
       check12.searchBox.iconDeltaY <= 1 &&
-      check12.searchBox.noOverlap;
+      check12.searchBox.noOverlap &&
+      check12.searchBox.iconGapPx >= 4 &&
+      check12.searchBox.iconGapPx <= 12;
     const vibrantPinkClean =
       check12.vibrantPinkFound &&
       check12.vibrantPinkDimOpacity === "0" &&
@@ -1370,7 +1431,9 @@ async function main() {
       submitBgC.r >= 240 &&
       submitBgC.b >= 120 &&
       submitFgC !== null &&
-      submitFgC.r >= 245;
+      submitFgC.r >= 245 &&
+      voicePillBgC !== null &&
+      voicePillBgC.r >= 180;
 
     report.checks.check12_uiPolishAndVibrantPink = {
       ...check12,
@@ -1388,8 +1451,12 @@ async function main() {
       const searchInput = document.getElementById("settings-search-input");
       const sr = searchIcon.getBoundingClientRect();
       const ir = searchInput.getBoundingClientRect();
+      const inputTextLeft = ir.left + parseFloat(getComputedStyle(searchInput).paddingLeft || "0");
+      const iconGapPx = Math.round((inputTextLeft - sr.right) * 100) / 100;
       const searchRowOk =
-        sr.right <= ir.left + 0.5 &&
+        sr.right <= inputTextLeft + 0.5 &&
+        iconGapPx >= 4 &&
+        iconGapPx <= 12 &&
         Math.abs((sr.top + sr.height / 2) - (ir.top + ir.height / 2)) <= 2;
 
       const themeCards = Array.from(document.querySelectorAll(".agy-theme-card"));
@@ -1462,7 +1529,7 @@ async function main() {
       profileBar.click();
 
       return {
-        searchRow: { iconRight: Math.round(sr.right), inputLeft: Math.round(ir.left), ok: searchRowOk },
+        searchRow: { iconRight: Math.round(sr.right), inputTextLeft: Math.round(inputTextLeft), iconGapPx, ok: searchRowOk },
         themeCardMetrics,
         allThemeCardsFit,
         composerTextarea: {
