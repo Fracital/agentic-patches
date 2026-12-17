@@ -4,6 +4,7 @@
  * Firefox WebDriver BiDi MCP server (JSON-RPC 2.0 over stdio), with
  * transparent loopback SSH reverse-tunnel bridge forwarding for remote hosts.
  */
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -232,16 +233,16 @@ export const HOST_DESKTOP_TOOLS = [
   },
 ];
 
-async function isBridgeHealthy(bridgeUrl, timeoutMs = 400) {
+async function probeBridgeHealth(bridgeUrl, timeoutMs = 400) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${bridgeUrl.replace(/\/+$/, "")}/health`, { signal: controller.signal });
-    if (!res.ok) return false;
+    if (!res.ok) return null;
     const json = await res.json().catch(() => null);
-    return Boolean(json?.ok);
+    return json?.ok ? json : null;
   } catch {
-    return false;
+    return null;
   } finally {
     clearTimeout(timer);
   }
@@ -262,16 +263,20 @@ export async function resolveRemoteBridgeConfig(opts = {}) {
     };
   }
 
-  const session = detectSessionInfo(env);
-  if (!session.hasLocalDisplay && token) {
+  if (token) {
     const defaultUrl = `http://127.0.0.1:${DEFAULT_BRIDGE_PORT}`;
-    if (await isBridgeHealthy(defaultUrl, 400)) {
-      return {
-        enabled: true,
-        url: defaultUrl,
-        token,
-        reason: "headless-auto",
-      };
+    const health = await probeBridgeHealth(defaultUrl, 400);
+    if (health) {
+      const session = detectSessionInfo(env);
+      const isRemoteHost = Boolean(health.hostname && health.hostname !== os.hostname());
+      if (!session.hasLocalDisplay || isRemoteHost) {
+        return {
+          enabled: true,
+          url: defaultUrl,
+          token,
+          reason: isRemoteHost ? "remote-tunnel-auto" : "headless-auto",
+        };
+      }
     }
   }
 
