@@ -646,11 +646,10 @@ body[data-theme="dark"] {
 
 .agy-openai-logo {
   display: inline-block;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
   color: currentColor;
-  fill: currentColor;
 }
 
 .agy-chatgpt-usage-card {
@@ -791,8 +790,8 @@ body[data-theme="dark"] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
   margin-right: 0;
   opacity: 0.94;
@@ -805,8 +804,8 @@ body[data-theme="dark"] {
 .agy-picker-model-icon svg,
 .agy-composer-model-icon svg,
 .agy-model-logo {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   display: block;
   shape-rendering: geometricPrecision;
 }
@@ -859,15 +858,15 @@ body[data-theme="dark"] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   margin-right: 4px;
   flex-shrink: 0;
 }
 
 .agy-composer-model-icon svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   display: block;
 }
 
