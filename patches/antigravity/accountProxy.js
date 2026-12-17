@@ -5382,10 +5382,22 @@ function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx
     });
   }
 
+  const effortRaw =
+    stickyCtx?.thinkingEffort ||
+    parsed?.thinking_effort ||
+    inner.thinking_effort ||
+    "";
+  const mappedEffort =
+    effortRaw === "high" || effortRaw === "xhigh" || effortRaw === "max" || effortRaw === "extended"
+      ? "extended"
+      : effortRaw === "low" || effortRaw === "standard" || effortRaw === "medium"
+        ? "standard"
+        : "";
   const out = {
     action: "next",
     messages,
     model,
+    ...(mappedEffort ? { thinking_effort: mappedEffort } : {}),
     parent_message_id: stickyCtx?.parentMessageId || crypto.randomUUID(),
     timezone_offset_min: new Date().getTimezoneOffset(),
     history_and_training_disabled: false,

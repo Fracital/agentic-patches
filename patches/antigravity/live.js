@@ -1493,6 +1493,28 @@
     }
   }
 
+  const DEFAULT_THINKING_EFFORTS = [
+    { id: "low", label: "Low" },
+    { id: "standard", label: "Standard" },
+    { id: "medium", label: "Medium" },
+    { id: "high", label: "High" },
+    { id: "extended", label: "Extended" },
+  ];
+
+  function getEffortsForModel(provider, model) {
+    const raw = Array.isArray(model?.thinkingEfforts) ? model.thinkingEfforts : [];
+    if (raw.length > 0) return raw;
+    if (provider === "chatgpt") {
+      return [
+        { id: "low", label: "Low" },
+        { id: "standard", label: "Standard" },
+        { id: "high", label: "High" },
+        { id: "extended", label: "Extended" },
+      ];
+    }
+    return DEFAULT_THINKING_EFFORTS;
+  }
+
   function selectProviderModel(provider, modelId) {
     if (provider === "chatgpt") return selectChatGptModel(modelId);
     if (!modelId) return;
@@ -1501,8 +1523,8 @@
     } catch {}
     const selected = getProviderModelsFromSnapshot(provider).find((m) => m.id === modelId);
     const currentEffort = getSelectedProviderEffort(provider);
-    const allowed = selected?.thinkingEfforts?.map((e) => e.id) || [];
-    const thinkingEffort = allowed.includes(currentEffort) ? currentEffort : allowed[0] || "";
+    const allowed = getEffortsForModel(provider, selected).map((e) => e.id);
+    const thinkingEffort = allowed.includes(currentEffort) ? currentEffort : allowed[0] || "standard";
     try {
       if (thinkingEffort) window.localStorage?.setItem(providerEffortStorageKey(provider), thinkingEffort);
       else window.localStorage?.removeItem(providerEffortStorageKey(provider));
@@ -1515,7 +1537,7 @@
   }
 
   function makeProviderEffortControl(provider, model) {
-    const efforts = Array.isArray(model?.thinkingEfforts) ? model.thinkingEfforts : [];
+    const efforts = getEffortsForModel(provider, model);
     if (!efforts.length) return null;
     const wrap = document.createElement("label");
     wrap.className = "agy-chatgpt-thinking-control";
@@ -1530,11 +1552,19 @@
       option.textContent = effort.label || effort.id;
       select.appendChild(option);
     }
-    if (efforts.some((effort) => effort.id === saved)) select.value = saved;
+    if (efforts.some((effort) => effort.id === saved)) {
+      select.value = saved;
+    } else if (efforts.some((effort) => effort.id === "high")) {
+      select.value = "high";
+    }
     select.addEventListener("click", (ev) => ev.stopPropagation());
     select.addEventListener("change", (ev) => {
       ev.stopPropagation();
       selectProviderEffort(provider, select.value);
+      const ov = readActiveProviderModelOverride();
+      if (ov && ov.provider === provider) {
+        setActiveProviderModelOverride({ ...ov, thinkingEffort: select.value });
+      }
     });
     wrap.appendChild(label);
     wrap.appendChild(select);
