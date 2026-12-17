@@ -3792,7 +3792,7 @@
     } catch {}
   }
 
-  function syncBackgroundThemeColors(themeCfg) {
+  function syncBackgroundThemeColors(themeCfg, opts = {}) {
     const engine = window.__agyBackgrounds;
     if (!engine || typeof engine.setConfig !== "function") return;
     const cfg = themeCfg || loadCustomTheme();
@@ -3806,7 +3806,7 @@
     const accent = cfg.accentOverride || (tokens.native ? "#f4f5f6" : tokens.accent || "#f4f5f6");
     const bgColor = cfg.bgOverride || (!tokens.native ? tokens.bg || tokens.background || "" : "");
     const ribbonColor = cfg.ribbonOverride || (!tokens.native && tokens.ribbon ? tokens.ribbon : "");
-    engine.setConfig({ accent, bgColor, ribbonColor });
+    engine.setConfig({ accent, bgColor, ribbonColor }, opts);
   }
 
   function applyCustomTheme(themeCfg, opts = {}) {
@@ -3829,7 +3829,7 @@
       }
       if (styleEl) styleEl.remove();
       syncThemeClass();
-      if (opts.syncBg !== false) syncBackgroundThemeColors(themeCfg);
+      if (opts.syncBg !== false) syncBackgroundThemeColors(themeCfg, { persist: opts.persistBg !== false });
       return;
     }
 
@@ -3906,7 +3906,7 @@ html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [data-theme] {
     if (api && typeof api.buildThemeCss === "function") {
       styleEl.textContent = api.buildThemeCss(tokens, customOpts) + bgActiveOverrideCss;
       tagThemeSurfaces(true);
-      if (opts.syncBg !== false) syncBackgroundThemeColors(themeCfg);
+      if (opts.syncBg !== false) syncBackgroundThemeColors(themeCfg, { persist: opts.persistBg !== false });
       return;
     }
 
@@ -6942,6 +6942,30 @@ html.agy-custom-theme-active .agy-btn-primary {
   document.addEventListener("keydown", onGlobalKeyDown, true);
   document.addEventListener("focusin", onComposerInteract, true);
 
+  function hydrateConfigAppearance(cfg, { forceTheme = false } = {}) {
+    if (cfg?.theme && typeof cfg.theme === "object") {
+      const nextThemeJson = JSON.stringify(cfg.theme);
+      let prevThemeJson = null;
+      try {
+        prevThemeJson = window.localStorage?.getItem(THEME_STORAGE_KEY);
+      } catch {}
+      if (forceTheme || prevThemeJson !== nextThemeJson) {
+        try {
+          window.localStorage?.setItem(THEME_STORAGE_KEY, nextThemeJson);
+        } catch {}
+        applyCustomTheme(loadCustomTheme(), { syncNative: false, syncBg: true, persistBg: false });
+      }
+    }
+    if (cfg?.background && typeof cfg.background === "object") {
+      try {
+        window.localStorage?.setItem("agy.customBackground.v1", JSON.stringify(cfg.background));
+      } catch {}
+      if (window.__agyBackgrounds && typeof window.__agyBackgrounds.setConfig === "function") {
+        window.__agyBackgrounds.setConfig(cfg.background, { persist: false });
+      }
+    }
+  }
+
   if (window.agyAccountBridge?.onStateChange) {
     unsubscribeBridge = window.agyAccountBridge.onStateChange((nextState) => {
       latestStatus = nextState;
@@ -6952,20 +6976,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       lastFullWalkAt = 0;
       scheduleDomScan();
       void Promise.all([refreshConfigAndIdentity(), refreshUsage(true)]).then(() => {
-        if (latestConfig?.theme && typeof latestConfig.theme === "object") {
-          try {
-            window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(latestConfig.theme));
-          } catch {}
-          applyCustomTheme(loadCustomTheme(), { syncNative: false, syncBg: true });
-        }
-        if (latestConfig?.background && typeof latestConfig.background === "object") {
-          try {
-            window.localStorage?.setItem("agy.customBackground.v1", JSON.stringify(latestConfig.background));
-          } catch {}
-          if (window.__agyBackgrounds && typeof window.__agyBackgrounds.setConfig === "function") {
-            window.__agyBackgrounds.setConfig(latestConfig.background);
-          }
-        }
+        hydrateConfigAppearance(latestConfig);
         if (menuOpen) renderMenu();
         if (accountsTabActive) renderAccountsViewContent();
         lastFullWalkAt = 0;
@@ -6978,20 +6989,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   ensureOnboardingStorageAccepted(null);
   runDomPass(true);
   void Promise.all([refreshStatus(), refreshConfigAndIdentity(), refreshUsage(false)]).then(() => {
-    if (latestConfig?.theme && typeof latestConfig.theme === "object") {
-      try {
-        window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(latestConfig.theme));
-      } catch {}
-      applyCustomTheme(loadCustomTheme(), { syncNative: false, syncBg: true });
-    }
-    if (latestConfig?.background && typeof latestConfig.background === "object") {
-      try {
-        window.localStorage?.setItem("agy.customBackground.v1", JSON.stringify(latestConfig.background));
-      } catch {}
-      if (window.__agyBackgrounds && typeof window.__agyBackgrounds.setConfig === "function") {
-        window.__agyBackgrounds.setConfig(latestConfig.background);
-      }
-    }
+    hydrateConfigAppearance(latestConfig, { forceTheme: true });
     ensureOnboardingStorageAccepted(latestStatus?.activeEmail || null);
     runDomPass(true);
   });

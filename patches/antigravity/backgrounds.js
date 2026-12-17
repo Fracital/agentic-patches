@@ -3068,6 +3068,16 @@
     });
   }
 
+  function configsEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    for (const k of keys) {
+      if (a[k] !== b[k]) return false;
+    }
+    return true;
+  }
+
   window.__agyBackgrounds = {
     OPTIONS,
     TIERS,
@@ -3076,18 +3086,30 @@
     isPaused,
     getRuntimeInfo,
     getPerfStats,
-    setConfig: (partial) => {
+    setConfig: (partial, opts = {}) => {
       if (!document.hidden) {
         windowVisible = true;
         windowFocused = true;
       }
-      config = sanitizeConfig({ ...config, ...(partial || {}) });
-      saveConfig(config);
-      applyBackground();
-      for (const cb of listeners) {
-        try {
-          cb({ ...config });
-        } catch {}
+      const next = sanitizeConfig({ ...config, ...(partial || {}) });
+      const changed = !configsEqual(config, next);
+      config = next;
+      if (changed) {
+        // Hydrating from backend/theme sync passes persist: false so we do not
+        // write back to saveAgenticConfig() and trigger an emitStateChange loop.
+        if (opts?.persist !== false) {
+          saveConfig(config);
+        } else {
+          try {
+            window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(config));
+          } catch {}
+        }
+        applyBackground();
+        for (const cb of listeners) {
+          try {
+            cb({ ...config });
+          } catch {}
+        }
       }
       return { ...config };
     },

@@ -731,7 +731,6 @@ html.agy-custom-theme-active body[data-agy-theme] {
   --input: ${t.inputBg} !important;
   --bg-input: ${t.inputBg} !important;
   --bg-hover: ${t.sidebarActive} !important;
-  --row-bg: ${t.sidebarActive} !important;
   --focus-ring-color: ${t.accent} !important;
   --ring: ${t.accent} !important;
 

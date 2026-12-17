@@ -203,6 +203,22 @@ function getLsBinaryPath() {
   return candidates[0] || "";
 }
 
+function jsonValuesEqual(a, b) {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== typeof b) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((v, i) => jsonValuesEqual(v, b[i]));
+  }
+  if (typeof a === "object") {
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    if (ka.length !== kb.length) return false;
+    return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && jsonValuesEqual(a[k], b[k]));
+  }
+  return false;
+}
+
 function readJsonSafe(filePath, fallback = null) {
   try {
     return JSON.parse(fs.readFileSync(filePath, "utf8"));
@@ -1160,6 +1176,9 @@ class AccountProxyManager {
         ...(partial?.opencode && typeof partial.opencode === "object" ? partial.opencode : {}),
       },
     };
+    if (jsonValuesEqual(cur, next)) {
+      return cur;
+    }
     writeJsonAtomic(getAgenticConfigFile(), next, 0o600);
     this.scheduleRemoteSyncTimer();
     this.emitStateChange();

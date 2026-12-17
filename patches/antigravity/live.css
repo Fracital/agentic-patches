@@ -1540,6 +1540,7 @@ html.agy-bg-active.agy-bg-glass.agy-bg-glass [data-theme] {
   --color-sidebar: color-mix(in srgb, var(--agy-theme-sidebar, var(--agy-theme-bg, #0a0a0c)) 60%, transparent) !important;
   --sidebar-secondary: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #141418)) 64%, transparent) !important;
   --color-sidebar-secondary: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #141418)) 64%, transparent) !important;
+  --onyx-selected: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #141418)) 64%, transparent) !important;
   --card: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #141418)) 66%, transparent) !important;
   --color-card: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #141418)) 66%, transparent) !important;
   --secondary: color-mix(in srgb, var(--agy-theme-secondary, var(--agy-theme-raised, #1a1a1f)) 64%, transparent) !important;
@@ -3036,4 +3037,49 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
 #agy-sidebar-profile-bar[aria-expanded="true"] .agy-sidebar-profile-chevron {
   transform: rotate(180deg);
   opacity: 1;
+}
+
+/* Sidebar conversation row actions: hide when not hovered/focused even if @media (hover: hover)
+   is false, so action icons never overlap timestamps (.agy-row-status) or titles. */
+:is(.agy-sidebar-row, [data-testid="conversation-row-history"]) .agy-row-actions:not([data-flow-actions="true"]):not(.opacity-100) {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+:is(.agy-sidebar-row, [data-testid="conversation-row-history"]) .agy-row-actions:not([data-flow-actions="true"]):not(.opacity-100) > * {
+  pointer-events: none !important;
+}
+
+:is(.agy-sidebar-row, [data-testid="conversation-row-history"]):is(:hover, :focus-visible, :has(:focus-visible)) .agy-row-actions:not([data-flow-actions="true"]),
+:is(.agy-sidebar-row, [data-testid="conversation-row-history"]) .agy-row-actions.opacity-100 {
+  opacity: 1 !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+}
+
+:is(.agy-sidebar-row, [data-testid="conversation-row-history"]):is(:hover, :focus-visible, :has(:focus-visible)) .agy-row-actions:not([data-flow-actions="true"]) > *,
+:is(.agy-sidebar-row, [data-testid="conversation-row-history"]) .agy-row-actions.opacity-100 > * {
+  pointer-events: auto !important;
+}
+
+:is(.agy-sidebar-row, [data-testid="conversation-row-history"]):is(:hover, :focus-visible, :has(:focus-visible)) .agy-row-status,
+:is(.agy-sidebar-row, [data-testid="conversation-row-history"]):has(.agy-row-actions.opacity-100) .agy-row-status {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
+/* In live-background/glass mode, avoid mismatched opaque ::before gradients on .agy-row-actions
+   and mask the title edge cleanly when actions are visible. */
+html.agy-bg-active .agy-sidebar-row[data-selected="true"].bg-background {
+  --row-bg: transparent !important;
+}
+
+html.agy-bg-active :is(.agy-sidebar-row, [data-testid="conversation-row-history"]) .agy-row-actions:not([data-flow-actions="true"])::before {
+  display: none !important;
+}
+
+html.agy-bg-active :is(.agy-sidebar-row, [data-testid="conversation-row-history"]):is(:hover, :focus-visible, :has(:focus-visible), :has(.agy-row-actions.opacity-100)) > .grow.min-w-0 {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent calc(100% - 12px));
+  mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent calc(100% - 12px));
 }
