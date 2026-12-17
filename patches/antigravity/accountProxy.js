@@ -2547,6 +2547,27 @@ class AccountProxyManager {
     return this.getStatus();
   }
 
+  getCachedGeminiQuotaScore(profileName) {
+    const accounts = this.quotaCache?.data?.accounts;
+    if (!Array.isArray(accounts)) return null;
+    const acct = accounts.find((a) => a && a.name === profileName);
+    if (!acct) return null;
+    if (acct.error) return -1;
+    const groups = Array.isArray(acct.groups) ? acct.groups : [];
+    const geminiGroup =
+      groups.find((g) => /gemini/i.test(String(g?.displayName || ""))) ||
+      groups.find((g) => /all models/i.test(String(g?.displayName || ""))) ||
+      null;
+    if (!geminiGroup || !Array.isArray(geminiGroup.buckets) || geminiGroup.buckets.length === 0) {
+      return null;
+    }
+    const fracs = geminiGroup.buckets
+      .filter((b) => b && !b.disabled && typeof b.remainingFraction === "number")
+      .map((b) => Math.max(0, Math.min(1, b.remainingFraction)));
+    if (!fracs.length) return null;
+    return Math.min(...fracs);
+  }
+
   chooseCandidateOrder() {
     const disc = discoverProfiles({
       disabledProfiles: this.disabledProfiles,
@@ -2558,13 +2579,35 @@ class AccountProxyManager {
       if (!p.hasCredentials || this.isProfileDisabled(p)) return false;
       return normalizeProviderKey(p.authMethod) === "antigravity";
     });
-    const nonCooldown = available.filter((p) => this.getCooldownUntil(p.name) === 0);
-    const inCooldown = available.filter((p) => this.getCooldownUntil(p.name) > 0);
 
-    const sortByActive = (list) =>
+    const quotaTier = (score) => {
+      if (typeof score === "number" && score > 0) return 0; // confirmed positive quota
+      if (score === null) return 1; // unknown quota (not fetched yet)
+      if (score === 0) return 2; // confirmed 0% exhausted
+      return 3; // confirmed error (e.g. 403 SUBSCRIPTION_REQUIRED)
+    };
+
+    const rankCandidates = (list) =>
       [...list].sort((a, b) => {
+        const qa = this.getCachedGeminiQuotaScore(a.name);
+        const qb = this.getCachedGeminiQuotaScore(b.name);
+        const ta = quotaTier(qa);
+        const tb = quotaTier(qb);
+        if (ta !== tb) return ta - tb;
+
+        const ca = this.getCooldownUntil(a.name);
+        const cb = this.getCooldownUntil(b.name);
+        const aInCd = ca > 0 ? 1 : 0;
+        const bInCd = cb > 0 ? 1 : 0;
+        if (aInCd !== bInCd) return aInCd - bInCd;
+
         if (a.name === activeName) return -1;
         if (b.name === activeName) return 1;
+
+        if (typeof qa === "number" && typeof qb === "number" && qa !== qb) {
+          return qb - qa;
+        }
+        if (ca !== cb) return ca - cb;
         return 0;
       });
 
@@ -2573,12 +2616,12 @@ class AccountProxyManager {
       if (act) return [act.name];
       const activeEntry = disc.profiles.find((p) => p.name === activeName);
       if (activeEntry && normalizeProviderKey(activeEntry.authMethod) !== "antigravity") {
-        const firstReady = sortByActive(nonCooldown)[0] || sortByActive(inCooldown)[0];
+        const firstReady = rankCandidates(available)[0];
         return firstReady ? [firstReady.name] : [];
       }
       return [];
     }
-    return [...sortByActive(nonCooldown), ...sortByActive(inCooldown)].map((p) => p.name);
+    return rankCandidates(available).map((p) => p.name);
   }
 
   async handleProxyRequest(upstreamBase, req, res) {
@@ -2783,6 +2826,14 @@ class AccountProxyManager {
         const nextProfile = candidates[idx + 1];
         await this.switchProfile(nextProfile, { clearCooldown: false }).catch(() => {});
         continue;
+      }
+
+      if (attempt.statusCode >= 200 && attempt.statusCode < 300 && !rateLimited && !suspended) {
+        if (this.cooldowns.has(profileName)) {
+          this.cooldowns.delete(profileName);
+          this.saveProxyState();
+          this.emitStateChange();
+        }
       }
 
       // Commit response cleanly back to language_server.
@@ -3188,6 +3239,30 @@ class AccountProxyManager {
             }
           }
         }
+      }
+
+      let clearedStaleCooldown = false;
+      for (const acct of accountResults) {
+        if (!acct || acct.error || !this.cooldowns.has(acct.name)) continue;
+        const groups = Array.isArray(acct.groups) ? acct.groups : [];
+        const geminiGroup =
+          groups.find((g) => /gemini/i.test(String(g?.displayName || ""))) ||
+          groups.find((g) => /all models/i.test(String(g?.displayName || ""))) ||
+          null;
+        if (!geminiGroup || !Array.isArray(geminiGroup.buckets) || geminiGroup.buckets.length === 0) continue;
+        const fracs = geminiGroup.buckets
+          .filter((b) => b && !b.disabled && typeof b.remainingFraction === "number")
+          .map((b) => b.remainingFraction);
+        if (fracs.length > 0 && Math.min(...fracs) > 0) {
+          this.cooldowns.delete(acct.name);
+          acct.inCooldown = false;
+          acct.cooldownUntil = null;
+          acct.cooldownRemainingSec = 0;
+          clearedStaleCooldown = true;
+        }
+      }
+      if (clearedStaleCooldown) {
+        this.saveProxyState();
       }
 
       const nowMs = Date.now();

@@ -3467,3 +3467,69 @@ test("neonModelLock restricts interactive models to Neon, Hydrogen, and Orchestr
   const keptUtil = JSON.parse(rewriteLockedGenerateBody("/v1internal:generateContent", utilBody).toString("utf8"));
   assert.equal(keptUtil.model, "gemini-3.5-flash-lite");
 });
+
+test("chooseCandidateOrder prioritizes positive-quota accounts ahead of exhausted, errored, or stale-cooldown accounts", () => {
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-quota-order-"));
+  const stateDir = path.join(tmpRoot, ".local", "state", "agy-account");
+  const tok = (email) =>
+    JSON.stringify({
+      token: { access_token: "ya29.mock", refresh_token: "1//mock", expiry: "2030-01-01T00:00:00Z" },
+      auth_method: "consumer",
+      id_token_email: email,
+    });
+  try {
+    process.env.HOME = tmpRoot;
+    process.env.AGY_ACCOUNT_STATE_DIR = stateDir;
+    for (const [name, email] of [
+      ["acct-zero-week", "zero-week@example.com"],
+      ["acct-zero-5h", "zero-5h@example.com"],
+      ["acct-403", "no-license@example.com"],
+      ["acct-good", "good@example.com"],
+    ]) {
+      const d = path.join(stateDir, "profiles", name);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, "jetski-standalone-oauth-token"), tok(email));
+    }
+    const mgr = new AccountProxyManager();
+    mgr.activeProfileOverride = "acct-zero-week";
+    mgr.cooldowns.set("acct-good", Date.now() + 1800_000);
+    mgr.quotaCache = {
+      fetchedAt: Date.now(),
+      data: {
+        accounts: [
+          {
+            name: "acct-zero-week",
+            error: null,
+            groups: [{ displayName: "Gemini Models", buckets: [{ remainingFraction: 0 }, { remainingFraction: 1 }] }],
+          },
+          {
+            name: "acct-zero-5h",
+            error: null,
+            groups: [{ displayName: "Gemini Models", buckets: [{ remainingFraction: 0.74 }, { remainingFraction: 0 }] }],
+          },
+          {
+            name: "acct-403",
+            error: "Quota request failed (HTTP 403)",
+            groups: [],
+          },
+          {
+            name: "acct-good",
+            error: null,
+            groups: [{ displayName: "Gemini Models", buckets: [{ remainingFraction: 0.73 }, { remainingFraction: 0.05 }] }],
+          },
+        ],
+      },
+    };
+    const order = mgr.chooseCandidateOrder();
+    assert.equal(order[0], "acct-good", "positive-quota account must rank first even with stale cooldown");
+    assert.equal(order[order.length - 1], "acct-403", "errored account must rank last");
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
