@@ -5257,7 +5257,52 @@ function forwardToClaudeDesktop(reqUrl, reqBody, claudeCfg, clientRes) {
   });
 }
 
-function translateGeminiToChatGptRequest(parsed, modelOverride = null) {
+function detectProjectDirFromGeminiRequest(parsed) {
+  try {
+    const inner = parsed?.request && typeof parsed.request === "object" ? parsed.request : parsed || {};
+    const chunks = [];
+    for (const p of Array.isArray(inner.systemInstruction?.parts) ? inner.systemInstruction.parts : []) {
+      if (typeof p?.text === "string") chunks.push(p.text);
+    }
+    for (const p of Array.isArray(inner.system_instruction?.parts) ? inner.system_instruction.parts : []) {
+      if (typeof p?.text === "string") chunks.push(p.text);
+    }
+    const blob = chunks.join("\n");
+    const patterns = [
+      /Command Working Directory:\s*(\/[^\s\n"'<>]+)/i,
+      /Active Workspaces:\s*\n\s*-\s*(\/[^\s\n"'<>]+)/i,
+      /(\/home\/[^/\s]+\/src\/[A-Za-z0-9._-]+)/,
+    ];
+    for (const re of patterns) {
+      const m = re.exec(blob);
+      if (m && m[1] && fs.existsSync(m[1]) && fs.statSync(m[1]).isDirectory()) {
+        return m[1];
+      }
+    }
+  } catch {}
+  return null;
+}
+
+let cachedStickyThreadsMod = undefined;
+async function loadStickyThreadsModule() {
+  if (cachedStickyThreadsMod !== undefined) return cachedStickyThreadsMod;
+  const { pathToFileURL } = require("url");
+  const candidates = [
+    path.join(__dirname, "stickyThreads.mjs"),
+    path.join(__dirname, "..", "bridge", "stickyThreads.mjs"),
+  ];
+  for (const p of candidates) {
+    if (!fs.existsSync(p)) continue;
+    try {
+      cachedStickyThreadsMod = await import(pathToFileURL(p).href);
+      return cachedStickyThreadsMod;
+    } catch {}
+  }
+  cachedStickyThreadsMod = null;
+  return null;
+}
+
+function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx = null) {
   const inner = parsed?.request && typeof parsed.request === "object" ? parsed.request : parsed || {};
   let model = String(modelOverride || parsed?.model || inner.model || "gpt-4o")
     .trim()
@@ -5299,7 +5344,13 @@ function translateGeminiToChatGptRequest(parsed, modelOverride = null) {
     });
   }
 
-  for (const turn of Array.isArray(inner.contents) ? inner.contents : []) {
+  const allContents = Array.isArray(inner.contents) ? inner.contents : [];
+  const turnsToSend =
+    stickyCtx?.conversationId && allContents.length > 0
+      ? allContents.slice(-1)
+      : allContents;
+
+  for (const turn of turnsToSend) {
     const role = turn?.role === "model" ? "assistant" : "user";
     const textParts = [];
     for (const part of Array.isArray(turn?.parts) ? turn.parts : []) {
@@ -5331,17 +5382,21 @@ function translateGeminiToChatGptRequest(parsed, modelOverride = null) {
     });
   }
 
-  return {
+  const out = {
     action: "next",
     messages,
     model,
-    parent_message_id: crypto.randomUUID(),
+    parent_message_id: stickyCtx?.parentMessageId || crypto.randomUUID(),
     timezone_offset_min: new Date().getTimezoneOffset(),
     history_and_training_disabled: false,
     conversation_mode: { kind: "primary_assistant" },
     force_paragen: false,
     force_rate_limit: false,
   };
+  if (stickyCtx?.conversationId) {
+    out.conversation_id = stickyCtx.conversationId;
+  }
+  return out;
 }
 
 function extractChatGptSseDelta(ev, lastText) {
@@ -5547,10 +5602,24 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
   }
   if (!accessToken) return false;
 
-  const convBuf = Buffer.from(
-    JSON.stringify(translateGeminiToChatGptRequest(parsed, null)),
-    "utf8"
-  );
+  const projectDir = detectProjectDirFromGeminiRequest(parsed);
+  const stickyMod = projectDir ? await loadStickyThreadsModule() : null;
+  const stickyStore = stickyMod?.StickyThreadStore ? new stickyMod.StickyThreadStore({ homeDir: getHome() }) : null;
+  const stickyAccountKey = String(session?.email || session?.profileName || "default").trim() || "default";
+  let stickyCtx = null;
+  if (stickyStore && projectDir) {
+    try {
+      const existing = stickyStore.read(projectDir, "chatgpt", stickyAccountKey);
+      stickyCtx = {
+        persist: true,
+        conversationId: existing?.thread?.conversationId || null,
+        parentMessageId: existing?.thread?.parentMessageId || null,
+      };
+    } catch {}
+  }
+
+  const reqPayloadObj = translateGeminiToChatGptRequest(parsed, null, stickyCtx);
+  const convBuf = Buffer.from(JSON.stringify(reqPayloadObj), "utf8");
 
   const attemptRequest = async (token, allowRetryOn401) => {
     const sentinelHeaders = await fetchChatGptSentinelHeaders(token, cookieHeader, oaiDid);
@@ -5592,6 +5661,8 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
 
           let sseBuf = "";
           let lastText = "";
+          let seenConversationId = stickyCtx?.conversationId || null;
+          let seenAssistantMsgId = stickyCtx?.parentMessageId || null;
           let headersWritten = false;
           let finished = false;
 
@@ -5639,6 +5710,16 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
             }
             try {
               const ev = JSON.parse(dataStr);
+              if (typeof ev.conversation_id === "string" && ev.conversation_id.trim()) {
+                seenConversationId = ev.conversation_id.trim();
+              }
+              if (ev.message && ev.message.author?.role === "assistant" && typeof ev.message.id === "string") {
+                seenAssistantMsgId = ev.message.id;
+              }
+              if (typeof ev.error === "string" && ev.error.trim() && !lastText) {
+                lastText = `ChatGPT error (${ev.error_code || "limit"}): ${ev.error.trim()}`;
+                if (isStream && !finished) emitGeminiParts([{ text: lastText }], null);
+              }
               const { delta, nextText } = extractChatGptSseDelta(ev, lastText);
               lastText = nextText;
               if (delta && isStream && !finished && !delta.includes("<agy_tool_call>")) {
@@ -5656,6 +5737,15 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
 
           upRes.on("end", () => {
             if (sseBuf.trim()) processLine(sseBuf);
+            if (stickyStore && projectDir && seenConversationId) {
+              try {
+                stickyStore.save(projectDir, "chatgpt", stickyAccountKey, {
+                  conversationId: seenConversationId,
+                  parentMessageId: seenAssistantMsgId || undefined,
+                  model: reqPayloadObj.model,
+                });
+              } catch {}
+            }
             if (isStream) {
               finishStream();
             } else {
