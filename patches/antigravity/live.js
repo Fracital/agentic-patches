@@ -1375,6 +1375,101 @@
       ).catch(() => {});
     }
   }
+  const ACTIVE_PROVIDER_MODEL_KEY = "agyActiveProviderModelOverride";
+
+  function readActiveProviderModelOverride() {
+    try {
+      const raw = window.localStorage?.getItem(ACTIVE_PROVIDER_MODEL_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && parsed.provider && parsed.modelId ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function setActiveProviderModelOverride(nextOverride) {
+    try {
+      if (nextOverride && nextOverride.provider && nextOverride.modelId) {
+        window.localStorage?.setItem(ACTIVE_PROVIDER_MODEL_KEY, JSON.stringify(nextOverride));
+      } else {
+        window.localStorage?.removeItem(ACTIVE_PROVIDER_MODEL_KEY);
+      }
+    } catch {}
+    if (typeof window.agyAccountBridge?.saveConfig === "function") {
+      void Promise.resolve(
+        window.agyAccountBridge.saveConfig({ activeProviderModel: nextOverride || null })
+      ).catch(() => {});
+    }
+    syncComposerModelButtonOverride();
+  }
+
+  function syncComposerModelButtonOverride() {
+    const ov = readActiveProviderModelOverride();
+    const btns = document.querySelectorAll(
+      ".surface-composer-card button[aria-haspopup='menu'], .surface-composer-card button[aria-haspopup='listbox'], [data-agy-role='composer'] button[aria-haspopup='menu'], [data-agy-role='composer'] button[aria-haspopup='listbox']"
+    );
+    for (const btn of btns) {
+      if (!(btn instanceof HTMLElement)) continue;
+      const txt = (btn.textContent || "").trim();
+      const looksLikeModelBtn =
+        btn.dataset.agyOrigModelText !== undefined ||
+        /\bgemini\b|\bclaude\b|\bgpt[- ]?[0-9]|\bo[134]\b|\bsonnet\b|\bopus\b|\bhaiku\b|\bflash\b|\bpro\b/i.test(txt);
+      if (!looksLikeModelBtn) continue;
+
+      if (!ov) {
+        if (btn.dataset.agyOrigModelText !== undefined) {
+          btn.querySelectorAll(".agy-composer-model-icon").forEach((el) => el.remove());
+          const labelSpan = btn.querySelector("[data-agy-model-label='1']") || btn.querySelector("span");
+          if (labelSpan) labelSpan.textContent = btn.dataset.agyOrigModelText;
+          delete btn.dataset.agyOrigModelText;
+        }
+        continue;
+      }
+
+      if (btn.dataset.agyOrigModelText === undefined) {
+        btn.dataset.agyOrigModelText = txt;
+      }
+      const cleanLabel = formatModelDisplayName(ov.label || ov.modelId);
+      let labelSpan = btn.querySelector("[data-agy-model-label='1']");
+      if (!labelSpan) {
+        const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+        let tNode;
+        while ((tNode = walker.nextNode())) {
+          if ((tNode.nodeValue || "").trim()) {
+            const parent = tNode.parentElement;
+            if (parent && parent !== btn) {
+              parent.dataset.agyModelLabel = "1";
+              labelSpan = parent;
+            } else {
+              const wrap = document.createElement("span");
+              wrap.dataset.agyModelLabel = "1";
+              wrap.textContent = tNode.nodeValue;
+              tNode.parentNode.replaceChild(wrap, tNode);
+              labelSpan = wrap;
+            }
+            break;
+          }
+        }
+      }
+      if (labelSpan && labelSpan.textContent !== cleanLabel) {
+        labelSpan.textContent = cleanLabel;
+      }
+      let iconEl = btn.querySelector(".agy-composer-model-icon");
+      if (ov.provider === "chatgpt") {
+        if (!iconEl && labelSpan?.parentNode) {
+          iconEl = document.createElement("span");
+          iconEl.className = "agy-composer-model-icon";
+          iconEl.setAttribute("aria-hidden", "true");
+          iconEl.innerHTML = OPENAI_LOGO_SVG;
+          labelSpan.parentNode.insertBefore(iconEl, labelSpan);
+        }
+      } else if (iconEl) {
+        iconEl.remove();
+      }
+    }
+  }
+
   function selectProviderModel(provider, modelId) {
     if (provider === "chatgpt") return selectChatGptModel(modelId);
     if (!modelId) return;
@@ -5277,16 +5372,33 @@ html.agy-custom-theme-active .agy-btn-primary {
     const iconSvg = meta.id === "chatgpt" ? OPENAI_LOGO_SVG : "";
 
     for (const m of models) {
-      const row = cloneNativePickerRow(sampleItem, formatModelDisplayName(m.label || m.id), iconSvg);
+      const displayLabel = formatModelDisplayName(m.label || m.id);
+      const row = cloneNativePickerRow(sampleItem, displayLabel, iconSvg);
       row.setAttribute("data-agy-provider-model", meta.id);
       row.setAttribute("data-model-id", m.id);
+      row.setAttribute("tabindex", "0");
       if (selectedId === m.id) row.setAttribute("aria-selected", "true");
+      row.addEventListener("pointerenter", () => {
+        for (const sib of popup.querySelectorAll("[data-highlighted]")) {
+          if (sib !== row) sib.removeAttribute("data-highlighted");
+        }
+        row.setAttribute("data-highlighted", "");
+      });
+      row.addEventListener("pointerleave", () => {
+        row.removeAttribute("data-highlighted");
+      });
       row.addEventListener(
         "click",
         (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
           selectProviderModel(meta.id, m.id);
+          setActiveProviderModelOverride({
+            provider: meta.id,
+            modelId: m.id,
+            label: displayLabel,
+            updatedAt: Date.now(),
+          });
           for (const sib of section.querySelectorAll("[data-agy-provider-model]")) {
             sib.setAttribute("aria-selected", sib === row ? "true" : "false");
           }
@@ -5374,6 +5486,20 @@ html.agy-custom-theme-active .agy-btn-primary {
       group.setAttribute("data-agy-provider-models", "1");
       for (const { meta, models } of sections) {
         group.appendChild(buildProviderPickerSection(meta, models, popup, sampleItem));
+      }
+      if (!popup.dataset.agyNativeResetBound) {
+        popup.dataset.agyNativeResetBound = "1";
+        popup.addEventListener(
+          "click",
+          (ev) => {
+            const target = ev.target instanceof Element ? ev.target.closest("[role='menuitem'], [role='option']") : null;
+            if (!target || target.closest("[data-agy-provider-models='1']")) return;
+            const txt = (target.textContent || "").trim().toLowerCase();
+            if (txt === "view usage") return;
+            setActiveProviderModelOverride(null);
+          },
+          true
+        );
       }
       if (viewUsageAnchor && viewUsageAnchor.parentElement) {
         viewUsageAnchor.parentElement.insertBefore(group, viewUsageAnchor);
@@ -6608,6 +6734,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     ensureSettingsAccountsTab(shouldWalk);
     ensureOverviewDropdownBrowserButton();
     ensureChatGptModelPickerItems();
+    syncComposerModelButtonOverride();
     maybeOpenWelcomeSetupModal();
     collabSync.reposition();
   }

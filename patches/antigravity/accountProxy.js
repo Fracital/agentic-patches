@@ -2483,6 +2483,23 @@ class AccountProxyManager {
         const pathModelMatch = /\/models\/([^/:]+)/i.exec(cleanReqModel);
         if (pathModelMatch) cleanReqModel = pathModelMatch[1];
 
+        const activeOverride = this.getAgenticConfig()?.activeProviderModel || null;
+        if (
+          activeOverride &&
+          activeOverride.modelId &&
+          !cleanReqModel.includes("claude") &&
+          !/^gpt-|^o[134](-|$)|^chatgpt/i.test(cleanReqModel)
+        ) {
+          cleanReqModel = String(activeOverride.modelId).trim();
+          try {
+            const parsedOverrideBody = JSON.parse(reqBody.toString("utf8"));
+            if (parsedOverrideBody && typeof parsedOverrideBody === "object") {
+              parsedOverrideBody.model = cleanReqModel;
+              reqBody = Buffer.from(JSON.stringify(parsedOverrideBody), "utf8");
+            }
+          } catch {}
+        }
+
         if (cleanReqModel.includes("claude")) {
           const claudeCfg = getClaudeDesktopBackendConfig();
           if (claudeCfg.enabled) {

@@ -787,6 +787,46 @@ body[data-theme="dark"] {
   display: block;
 }
 
+[data-agy-provider-model],
+[role="menu"] [role="menuitem"],
+[role="listbox"] [role="option"] {
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+[data-agy-provider-model]:hover,
+[data-agy-provider-model][data-highlighted],
+[role="menu"] [role="menuitem"]:hover,
+[role="menu"] [role="menuitem"][data-highlighted],
+[role="listbox"] [role="option"]:hover,
+[role="listbox"] [role="option"][data-highlighted] {
+  background-color: color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 18%, transparent) !important;
+  color: var(--agy-theme-fg, var(--agy-m3-text)) !important;
+}
+
+[data-agy-provider-model][aria-selected="true"] {
+  background-color: color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 24%, transparent) !important;
+  color: var(--agy-theme-fg, var(--agy-m3-text)) !important;
+  font-weight: 500;
+}
+
+.agy-composer-model-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-right: 4px;
+  flex-shrink: 0;
+}
+
+.agy-composer-model-icon svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
 .agy-chatgpt-picker-header {
   display: flex;
   align-items: center;
