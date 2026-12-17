@@ -14,6 +14,8 @@ import { runAgyAgents } from "../patches/antigravity/agy-agents.mjs";
 import { applyAntigravityPatches, getAntigravityStatus, restoreAntigravityPatches } from "../patches/antigravity/index.mjs";
 import { applyClaudePatches, getClaudeStatus, restoreClaudePatches } from "../patches/claude/index.mjs";
 import { runClaudeAccount } from "../patches/claude/claude-account.mjs";
+import { runBridgeCli } from "../patches/host-desktop-mcp/bridge.mjs";
+import { registerHostDesktopMcp } from "../patches/host-desktop-mcp/index.mjs";
 
 function printHelp() {
   console.log(`agentic-patches - Cross-platform patch manager for Antigravity and Claude Code
@@ -44,6 +46,7 @@ Usage:
   agentic-patches agy-account <status|list|switch|usage|auto-switch> ...
   agentic-patches agy-agents <list|get|whoami|send> ...
   agentic-patches claude-account <status|list|add|remove|switch|usage|sync> ...
+  agentic-patches host-desktop <bridge|register> [--port 17420] [--tunnel <host>]
 `);
 }
 
@@ -123,6 +126,7 @@ async function cmdApply(argv) {
   if (!agyOnly) {
     results.claude = applyClaudePatches({ liveOnly });
   }
+  results.hostDesktopMcp = registerHostDesktopMcp({ includeClaude: !agyOnly });
   const cfg = loadConfig();
   if (cfg.promptSync?.syncOnApply && !agyOnly && !claudeOnly) {
     results.prompt = syncPrompts({ from: cfg.promptSync.mode || "auto" });
@@ -341,6 +345,15 @@ async function main() {
   if (cmd === "agy-account") return runAgyAccount(rest);
   if (cmd === "agy-agents") return runAgyAgents(rest);
   if (cmd === "claude-account") return runClaudeAccount(rest);
+  if (cmd === "host-desktop") {
+    const sub = rest[0] || "register";
+    if (sub === "bridge") return runBridgeCli(rest.slice(1));
+    if (sub === "register") {
+      console.log(JSON.stringify(registerHostDesktopMcp(), null, 2));
+      return 0;
+    }
+    throw new Error(`Unknown host-desktop subcommand: ${sub}`);
+  }
   throw new Error(`Unknown command: ${cmd}`);
 }
 
