@@ -1537,6 +1537,23 @@ class AccountProxyManager {
     }
 
     if (!oauthToken) {
+      const cookieSess = discoverClaudeDesktopCookiesSession();
+      if (cookieSess) {
+        const tok = extractTokenFromClaudeSession(cookieSess);
+        if (tok) oauthToken = tok;
+        if (!email && cookieSess.email) email = cookieSess.email;
+      }
+    }
+
+    if (!oauthToken) {
+      const cfgOauth = readClaudeDesktopConfigOAuth();
+      if (cfgOauth?.accessToken) {
+        oauthToken = cfgOauth.accessToken;
+        claudeAiOauth = cfgOauth;
+      }
+    }
+
+    if (!oauthToken) {
       const envTok = (process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_API_KEY || "").trim();
       if (envTok) oauthToken = envTok;
     }
