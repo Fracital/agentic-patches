@@ -1788,6 +1788,10 @@
       out.push({ id: "antigravity", label: "Antigravity", plan: `${agy.length} account${agy.length > 1 ? "s" : ""}`, rows });
     }
 
+    if (!isModEnabled("modelPicker")) {
+      return out;
+    }
+
     const claude = connected("claude");
     if (claude.length) {
       const rows = [];
@@ -5559,7 +5563,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     refreshProviderModelsIfNeeded();
     const providerUsage = collectProviderUsage();
-    const gptModels = getChatGptModelsFromSnapshot();
+    const gptModels = isModEnabled("modelPicker") ? getChatGptModelsFromSnapshot() : [];
     if (providerUsage.length === 0 && gptModels.length === 0) {
       if (existing) existing.remove();
       return;

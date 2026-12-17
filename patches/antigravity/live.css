@@ -701,7 +701,22 @@ body[data-theme="dark"] {
 .agy-chatgpt-usage-card {
   width: 100%;
   box-sizing: border-box;
-  margin: 0 0 14px;
+  margin: 16px 0 14px;
+  padding: 16px 18px;
+  gap: 14px;
+}
+
+.agy-chatgpt-usage-provider {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--agy-theme-border, var(--agy-m3-border)) 80%, transparent);
+}
+
+.agy-chatgpt-usage-provider:first-child {
+  padding-top: 0;
+  border-top: none;
 }
 
 .agy-chatgpt-usage-head {
@@ -729,7 +744,7 @@ body[data-theme="dark"] {
 .agy-chatgpt-usage-rows {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .agy-chatgpt-usage-row {
