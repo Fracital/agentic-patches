@@ -5373,12 +5373,10 @@ function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx
         })
         .join("\n");
       sysTextList.push(
-        "HOST IDE TOOL BRIDGE (ACTIVE): You are running inside an IDE runtime that intercepts and executes tool calls automatically whenever you emit the tag below. " +
-          "You DO have live access to every tool listed here; NEVER claim you lack access to these tools. " +
-          "To call a tool, output one or more blocks in exact format:\n" +
+        "STRUCTURED TOOL REQUEST FORMAT: You do not execute tools yourself; you emit structured tool-request tags as plain text so the caller's IDE harness can run them for you and send back <agy_tool_result>. " +
+          "Whenever a task needs one of the caller's tools below, output ONLY the exact XML tag(s) in plain text (never inside markdown code fences):\n" +
           "<agy_tool_call>{\"name\":\"TOOL_NAME\",\"args\":{...}}</agy_tool_call>\n" +
-          "Rules: emit raw <agy_tool_call> tags directly (never inside markdown code fences), and stop after emitting tool calls so the IDE can run them and return <agy_tool_result> in the next turn.\n" +
-          "Available tools:\n" +
+          "Caller tools you may request:\n" +
           toolSummary
       );
     }
