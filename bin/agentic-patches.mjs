@@ -147,7 +147,17 @@ async function cmdApply(argv) {
     results.claude = applyClaudePatches({ liveOnly });
   }
   if (!agyOnly && !claudeOnly) {
-    results.opencode = applyOpenCodePatches();
+    try {
+      results.opencode = applyOpenCodePatches();
+    } catch (err) {
+      if (opencodeOnly) throw err;
+      results.opencode = {
+        applied: false,
+        supported: false,
+        skipped: true,
+        error: String(err?.message || err),
+      };
+    }
   }
   if (!opencodeOnly) {
     results.hostDesktopMcp = registerHostDesktopMcp({ includeClaude: !agyOnly });
