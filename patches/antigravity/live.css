@@ -650,18 +650,15 @@ body[data-theme="dark"] {
   font-size: 12px;
   color: var(--agy-m3-text-muted);
 }
-  padding: 24px 28px;
-  background: transparent;
-}
 
 .agy-card {
   background: var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface)));
   border: 1px solid var(--agy-theme-border, var(--agy-m3-border));
-  border-radius: 10px;
-  padding: 14px 16px;
+  border-radius: 12px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   color: var(--agy-theme-fg, var(--agy-m3-text));
 }
 
@@ -1091,8 +1088,22 @@ button[data-agy-custom-model-icon="1"] > :first-child svg:not(.agy-model-logo) {
 .agy-provider-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
   transition: opacity 140ms ease;
+}
+
+.agy-provider-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  transition: background-color 120ms ease;
+}
+
+.agy-provider-row:hover {
+  background: color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 12%, transparent);
 }
 
 .agy-provider-card[data-provider-enabled="false"] .agy-provider-list {
