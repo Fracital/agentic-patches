@@ -647,7 +647,7 @@ function registerIpcHandlers(mgr) {
         } catch (err) {
           const msg = String(err?.message || err || "");
           if (
-            /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|socket|hub|not connected/i.test(msg) &&
+            /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|socket|hub|not connected|not found|404/i.test(msg) &&
             mgr
           ) {
             return localFn();
