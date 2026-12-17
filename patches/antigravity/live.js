@@ -4324,7 +4324,40 @@ html.agy-custom-theme-active .agy-btn-primary {
       filterSeg.appendChild(btn);
     }
     themeHead.appendChild(themeTitle);
-    themeHead.appendChild(filterSeg);
+    const themeHeaderRight = document.createElement("div");
+    themeHeaderRight.style.display = "inline-flex";
+    themeHeaderRight.style.alignItems = "center";
+    themeHeaderRight.style.gap = "8px";
+    const defaultThemeBtn = document.createElement("button");
+    defaultThemeBtn.type = "button";
+    defaultThemeBtn.className = "agy-bg-seg-btn";
+    defaultThemeBtn.textContent = "Default";
+    defaultThemeBtn.title = "Reset to default Hot Pink + Threads theme";
+    defaultThemeBtn.addEventListener("click", () => {
+      saveAndApplyCustomTheme({
+        name: "pink",
+        customBg: "#d9468f",
+        customAccent: "#ff2e93",
+        accentOverride: "",
+        bgOverride: "",
+        ribbonOverride: "",
+      });
+      const engine = window.__agyBackgrounds;
+      if (engine && typeof engine.setConfig === "function") {
+        engine.setConfig({
+          id: "threads",
+          panelGlass: true,
+          holidaySnow: true,
+          accent: "#ff2e93",
+          bgColor: "#d9468f",
+          ribbonColor: "#ffffff",
+        });
+      }
+      renderAppearancePanel(panel);
+    });
+    themeHeaderRight.appendChild(defaultThemeBtn);
+    themeHeaderRight.appendChild(filterSeg);
+    themeHead.appendChild(themeHeaderRight);
     panel.appendChild(themeHead);
 
     const themeGrid = document.createElement("div");
