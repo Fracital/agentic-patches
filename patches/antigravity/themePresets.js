@@ -96,6 +96,30 @@
     Object.freeze({ name: "Coral", hex: "#ff7a45" }),
   ]);
 
+  // Quick background swatches for fine-tuning workspace and shader base color.
+  const BG_SWATCHES = Object.freeze([
+    Object.freeze({ name: "Obsidian", hex: "#08080a" }),
+    Object.freeze({ name: "Midnight Navy", hex: "#0a1026" }),
+    Object.freeze({ name: "Deep Plum", hex: "#1a0e24" }),
+    Object.freeze({ name: "Dark Rose", hex: "#2b1020" }),
+    Object.freeze({ name: "Rose Pink", hex: "#f4a9c8" }),
+    Object.freeze({ name: "Blush Pink", hex: "#ffd6e7" }),
+    Object.freeze({ name: "Warm Cream", hex: "#f7f1e5" }),
+    Object.freeze({ name: "Pure Black", hex: "#000000" }),
+  ]);
+
+  // Quick ribbon / shader foreground swatches.
+  const RIBBON_SWATCHES = Object.freeze([
+    Object.freeze({ name: "Crisp White", hex: "#ffffff" }),
+    Object.freeze({ name: "Soft Pink", hex: "#ff7eb6" }),
+    Object.freeze({ name: "Hot Pink", hex: "#ff2a6d" }),
+    Object.freeze({ name: "Cyan", hex: "#4cc9f0" }),
+    Object.freeze({ name: "Violet", hex: "#a855f7" }),
+    Object.freeze({ name: "Blue", hex: "#5b8cff" }),
+    Object.freeze({ name: "Gold", hex: "#fbbf24" }),
+    Object.freeze({ name: "Mint", hex: "#7bd389" }),
+  ]);
+
   // Exact Abstract v2 theme definitions from /home/dev/src/abulxt/main/src/lib/theme.ts
   // plus the Abstract homepage obsidian monochrome theme front-and-center and Antigravity's native Default.
   const ABSTRACT_RAW_PRESETS = [
@@ -402,48 +426,53 @@
   // while keeping WCAG AA/AAA text contrast crisp across every surface.
   function derivePresetTokens(raw, overrides) {
     const ov = overrides && typeof overrides === "object" ? overrides : {};
-    const bg = normalizeHex(ov.background || ov.bg || raw.background || raw.bg, "#08080a");
-    const accent = normalizeHex(ov.accent || raw.accent, "#f4f5f6");
+    const bgOverrideRaw = ov.background || ov.bg || ov.bgOverride || "";
+    const hasBgOverride = Boolean(bgOverrideRaw && HEX_RE.test(String(bgOverrideRaw).trim()));
+    const bg = normalizeHex(bgOverrideRaw || raw.background || raw.bg, "#08080a");
+    const accent = normalizeHex(ov.accent || ov.accentOverride || raw.accent, "#f4f5f6");
+    const ribbon = normalizeHex(ov.ribbon || ov.ribbonColor || ov.ribbonOverride || raw.ribbon, accent);
     const light = isLightHex(bg);
-    const baseFg = normalizeHex(ov.fg || raw.fg, light ? "#111111" : "#f2f2f2");
+    const baseFg = hasBgOverride && !ov.fg
+      ? (light ? "#111111" : "#f4f5f6")
+      : normalizeHex(ov.fg || raw.fg, light ? "#111111" : "#f2f2f2");
 
     // Abstract v2 surface scale: surface = 96% bg + 4% fg, raised = 93% bg + 7% fg, hover = 91% bg + 9% fg.
-    const sidebar = raw.sidebar && !ov.background && !ov.bg
+    const sidebar = raw.sidebar && !hasBgOverride
       ? raw.sidebar
       : light
         ? mixHex(bg, baseFg, 0.95)
         : mixHex(bg, baseFg, 0.96);
-    const card = raw.card && !ov.background && !ov.bg
+    const card = raw.card && !hasBgOverride
       ? raw.card
       : light
         ? mixHex(bg, "#ffffff", 0.35)
         : mixHex(bg, baseFg, 0.93);
-    const secondary = raw.secondary && !ov.background && !ov.bg
+    const secondary = raw.secondary && !hasBgOverride
       ? raw.secondary
       : light
         ? mixHex(bg, baseFg, 0.92)
         : mixHex(bg, baseFg, 0.89);
-    const muted = raw.muted && !ov.background && !ov.bg
+    const muted = raw.muted && !hasBgOverride
       ? raw.muted
       : light
         ? mixHex(bg, baseFg, 0.94)
         : mixHex(bg, baseFg, 0.92);
-    const composerBg = raw.composerBg && !ov.background && !ov.bg
+    const composerBg = raw.composerBg && !hasBgOverride
       ? raw.composerBg
       : light
         ? mixHex(bg, "#ffffff", 0.28)
         : mixHex(bg, baseFg, 0.93);
-    const inputBg = raw.inputBg && !ov.background && !ov.bg
+    const inputBg = raw.inputBg && !hasBgOverride
       ? raw.inputBg
       : light
         ? mixHex(bg, baseFg, 0.96)
         : mixHex(bg, baseFg, 0.95);
-    const inputFocusBg = raw.inputFocusBg && !ov.background && !ov.bg
+    const inputFocusBg = raw.inputFocusBg && !hasBgOverride
       ? raw.inputFocusBg
       : light
         ? "#ffffff"
         : mixHex(bg, baseFg, 0.90);
-    const border = raw.border && !ov.background && !ov.bg
+    const border = raw.border && !hasBgOverride
       ? raw.border
       : light
         ? mixHex(baseFg, bg, 0.18)
@@ -498,6 +527,7 @@
       fgMuted,
       accent,
       accentFg,
+      ribbon,
     };
   }
 
@@ -527,7 +557,7 @@
     return THEME_PRESETS.find((t) => t.name === canonical) || THEME_PRESETS[0];
   }
 
-  function deriveCustomTokens(customBg, customAccent) {
+  function deriveCustomTokens(customBg, customAccent, customRibbon) {
     const raw = ABSTRACT_RAW_PRESETS.find((p) => p.name === "custom") || {
       name: "custom",
       label: "Custom",
@@ -536,10 +566,12 @@
     };
     const bg = normalizeHex(customBg, "#0b0b10");
     const accent = normalizeHex(customAccent, "#f4f5f6");
+    const ribbon = normalizeHex(customRibbon, accent);
     const light = isLightHex(bg);
     return derivePresetTokens(raw, {
       background: bg,
       accent,
+      ribbon,
       fg: light ? "#111111" : "#f2f2f2",
     });
   }
@@ -550,14 +582,25 @@
     const accentOverride = opts.accentOverride && HEX_RE.test(String(opts.accentOverride).trim())
       ? normalizeHex(opts.accentOverride, preset.accent)
       : "";
+    const bgOverride = opts.bgOverride && HEX_RE.test(String(opts.bgOverride).trim())
+      ? normalizeHex(opts.bgOverride, preset.bg)
+      : "";
+    const ribbonOverride = opts.ribbonOverride && HEX_RE.test(String(opts.ribbonOverride).trim())
+      ? normalizeHex(opts.ribbonOverride, accentOverride || preset.accent)
+      : "";
     if (preset.name === "custom") {
-      const bg = opts.customBg || preset.bg;
+      const bg = bgOverride || opts.customBg || preset.bg;
       const accent = accentOverride || opts.customAccent || preset.accent;
-      return deriveCustomTokens(bg, accent);
+      const ribbon = ribbonOverride || accent;
+      return deriveCustomTokens(bg, accent, ribbon);
     }
-    if (accentOverride && accentOverride !== preset.accent) {
+    if (bgOverride || accentOverride || ribbonOverride) {
       const raw = ABSTRACT_RAW_PRESETS.find((p) => p.name === preset.name) || preset;
-      return derivePresetTokens(raw, { accent: accentOverride });
+      const ov = {};
+      if (bgOverride) ov.bg = bgOverride;
+      if (accentOverride) ov.accent = accentOverride;
+      if (ribbonOverride) ov.ribbon = ribbonOverride;
+      return derivePresetTokens(raw, ov);
     }
     return preset;
   }
@@ -600,6 +643,7 @@ html.agy-custom-theme-active body[data-agy-theme] {
   --agy-theme-fg-muted: ${t.fgMuted};
   --agy-theme-accent: ${t.accent};
   --agy-theme-accent-fg: ${t.accentFg};
+  --agy-theme-ribbon: ${t.ribbon || t.accent};
   --agy-theme-surface: ${t.card};
   --agy-theme-raised: ${t.secondary};
 
@@ -729,6 +773,118 @@ html.agy-custom-theme-active.agy-bg-active #root {
   color: ${t.fg};
 }
 
+html.agy-custom-theme-active [role="dialog"],
+html.agy-custom-theme-active [role="alertdialog"],
+html.agy-custom-theme-active [role="menu"],
+html.agy-custom-theme-active [role="listbox"] {
+  background-color: ${t.bg} !important;
+  color: ${t.fg} !important;
+  border-color: ${t.border} !important;
+  --background: ${t.bg} !important;
+  --color-background: ${t.bg} !important;
+  --bg-primary: ${t.bg} !important;
+  --bg-secondary: ${t.card} !important;
+  --bg-tertiary: ${t.secondary} !important;
+  --sidebar: ${t.sidebar} !important;
+  --color-sidebar: ${t.sidebar} !important;
+  --card: ${t.card} !important;
+  --color-card: ${t.card} !important;
+  --popover: ${t.card} !important;
+  --secondary: ${t.secondary} !important;
+  --muted: ${t.muted} !important;
+  --border: ${t.border} !important;
+  --foreground: ${t.fg} !important;
+  --text-primary: ${t.fg} !important;
+  --muted-foreground: ${t.fgMuted} !important;
+  --text-muted: ${t.fgMuted} !important;
+  --primary: ${t.accent} !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] .settings-sidebar,
+html.agy-custom-theme-active [role="dialog"] > aside,
+html.agy-custom-theme-active [role="dialog"] > nav {
+  background-color: ${t.sidebar} !important;
+  color: ${t.fg} !important;
+  border-color: ${t.border} !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] .settings-col {
+  background-color: ${t.bg} !important;
+  color: ${t.fg} !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] h1,
+html.agy-custom-theme-active [role="dialog"] h2,
+html.agy-custom-theme-active [role="dialog"] h3,
+html.agy-custom-theme-active [role="dialog"] h4,
+html.agy-custom-theme-active [role="dialog"] .settings-heading,
+html.agy-custom-theme-active [role="dialog"] .native-card-title {
+  color: ${t.fg} !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] .settings-sub,
+html.agy-custom-theme-active [role="dialog"] .native-card-desc,
+html.agy-custom-theme-active [role="dialog"] [class*="text-muted"],
+html.agy-custom-theme-active [role="dialog"] [class*="text-zinc-400"],
+html.agy-custom-theme-active [role="dialog"] [class*="text-zinc-500"],
+html.agy-custom-theme-active [role="dialog"] [class*="text-neutral-400"],
+html.agy-custom-theme-active [role="dialog"] [class*="text-neutral-500"],
+html.agy-custom-theme-active [role="dialog"] [class*="text-gray-400"],
+html.agy-custom-theme-active [role="dialog"] [class*="text-gray-500"] {
+  color: ${t.fgMuted} !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] .native-card,
+html.agy-custom-theme-active [role="dialog"] [class*="bg-card"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-popover"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-zinc-900"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-zinc-800"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-neutral-900"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-neutral-800"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-slate-900"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-gray-900"]:not(#agy-appearance-panel *) {
+  background-color: ${t.card} !important;
+  border-color: ${t.border} !important;
+  color: ${t.fg} !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] [class*="bg-secondary"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-muted"]:not(#agy-appearance-panel *) {
+  background-color: ${t.secondary} !important;
+  border-color: ${t.border} !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] [class*="border-zinc-"],
+html.agy-custom-theme-active [role="dialog"] [class*="border-neutral-"],
+html.agy-custom-theme-active [role="dialog"] [class*="border-slate-"],
+html.agy-custom-theme-active [role="dialog"] [class*="border-gray-"],
+html.agy-custom-theme-active [role="dialog"] [class*="border-white/"],
+html.agy-custom-theme-active [role="dialog"] [class*="border-black/"] {
+  border-color: ${t.border} !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] button[aria-selected="true"],
+html.agy-custom-theme-active [role="dialog"] button[data-state="active"],
+html.agy-custom-theme-active [role="dialog"] button[aria-current="page"],
+html.agy-custom-theme-active [role="dialog"] .settings-nav button.is-active,
+html.agy-custom-theme-active [role="dialog"] [role="tab"][aria-selected="true"] {
+  background-color: ${t.sidebarActive} !important;
+  color: ${t.fg} !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] [role="switch"][aria-checked="true"],
+html.agy-custom-theme-active [role="dialog"] [role="switch"][data-state="checked"] {
+  background-color: ${t.accent} !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] #agy-appearance-panel {
+  background-color: ${t.card} !important;
+  border-color: ${t.border} !important;
+  color: ${t.fg} !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+html.agy-custom-theme-active [role="dialog"] select,
 html.agy-custom-theme-active #agy-appearance-panel input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
 html.agy-custom-theme-active #agy-settings-accounts-view input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
 html.agy-custom-theme-active #agy-add-account-modal input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]) {
@@ -737,6 +893,7 @@ html.agy-custom-theme-active #agy-add-account-modal input:not([type="checkbox"])
   border-color: ${t.inputBorder} !important;
 }
 
+html.agy-custom-theme-active [role="dialog"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus,
 html.agy-custom-theme-active input[type="search"]:focus,
 html.agy-custom-theme-active [role="searchbox"]:focus,
 html.agy-custom-theme-active #agy-appearance-panel input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus,
@@ -763,6 +920,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     THEME_PRESETS,
     PRESET_ALIASES,
     ACCENT_SWATCHES,
+    BG_SWATCHES,
+    RIBBON_SWATCHES,
     resolvePreset,
     resolveThemeTokens,
     deriveCustomTokens,

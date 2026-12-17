@@ -469,6 +469,10 @@ const HARNESS_HTML = `<!DOCTYPE html>
         <aside class="workspace-left bg-sidebar">
           <div style="font-size:12px; opacity:0.75;">Active Workspace</div>
           <div style="font-size:13px; font-weight:600;">agentic-patches</div>
+          <div id="mock-sidebar-footer" style="margin-top:auto; display:flex; flex-direction:column; gap:6px;">
+            <button id="mock-sidebar-settings" type="button" style="text-align:left; padding:6px 8px; border-radius:6px; border:0; background:transparent; color:inherit; cursor:pointer;">Settings</button>
+            <button id="mock-sidebar-ssh" type="button" style="text-align:left; padding:6px 8px; border-radius:6px; border:1px solid var(--border); background:transparent; color:inherit; cursor:pointer;">SSH: devbox</button>
+          </div>
         </aside>
         <main class="workspace-main agy-sheet bg-background">
           <div style="font-size:13px; opacity:0.7;">Workspace backdrop area (shader visibility zone)</div>
@@ -509,6 +513,12 @@ const HARNESS_HTML = `<!DOCTYPE html>
             <button type="button" data-tab="environment">Environment</button>
             <button type="button" data-tab="browser">Browser</button>
           </nav>
+          <div id="mock-settings-google-account" class="account-row" role="button" tabindex="0" style="margin-top:auto; display:flex; align-items:center; gap:8px; padding:8px;">
+            <div>
+              <div id="mock-settings-google-name">Real Google Name</div>
+              <div id="mock-settings-google-email">leaked.user@gmail.com</div>
+            </div>
+          </div>
         </div>
         <div class="settings-col">
           <h2 class="settings-heading">Appearance</h2>
@@ -1083,6 +1093,118 @@ async function main() {
       };
     })()`);
     report.checks.check8_overviewBrowserBtn = check8;
+
+    // ---- CHECK 9: 1:1 Claude-style Profile Bar below SSH: devbox ----
+    const check9 = await cdp.eval(`(() => {
+      const bar = document.getElementById("agy-sidebar-profile-bar");
+      const sshBtn = document.getElementById("mock-sidebar-ssh");
+      if (!bar || !sshBtn) return { found: Boolean(bar), pass: false };
+      const br = bar.getBoundingClientRect();
+      const sr = sshBtn.getBoundingClientRect();
+      const avatar = bar.querySelector(".agy-sidebar-profile-avatar");
+      const nameEl = bar.querySelector(".agy-sidebar-profile-name");
+      const planEl = bar.querySelector(".agy-sidebar-profile-plan");
+      const chevEl = bar.querySelector(".agy-sidebar-profile-chevron");
+      const avCs = avatar ? getComputedStyle(avatar) : null;
+      const nameCs = nameEl ? getComputedStyle(nameEl) : null;
+      const planCs = planEl ? getComputedStyle(planEl) : null;
+      const planRect = planEl ? planEl.getBoundingClientRect() : null;
+      const chevRect = chevEl ? chevEl.getBoundingClientRect() : null;
+      const chevGap = planRect && chevRect ? Math.round((chevRect.left - planRect.right) * 10) / 10 : null;
+      const belowSsh = br.top >= sr.bottom - 1;
+      const avatarNoBorder = avCs ? (avCs.borderTopWidth === "0px" && avCs.boxShadow === "none") : false;
+      const nonBoldName = nameCs ? Number(nameCs.fontWeight) <= 400 : false;
+      const nonBoldPlan = planCs ? Number(planCs.fontWeight) <= 400 && planCs.backgroundColor === "rgba(0, 0, 0, 0)" : false;
+      const chevClose = chevGap !== null && chevGap >= 0 && chevGap <= 16;
+      return {
+        found: true,
+        belowSsh,
+        barTop: Math.round(br.top),
+        sshBottom: Math.round(sr.bottom),
+        avatarSize: avCs ? [avCs.width, avCs.height] : null,
+        avatarNoBorder,
+        nameText: nameEl?.textContent || "",
+        nameWeight: nameCs?.fontWeight || null,
+        planText: planEl?.textContent || "",
+        planWeight: planCs?.fontWeight || null,
+        chevGap,
+        pass: belowSsh && avatarNoBorder && nonBoldName && nonBoldPlan && chevClose,
+      };
+    })()`);
+    report.checks.check9_claudeProfileBar = check9;
+
+    // ---- CHECK 10: Settings dialog masks raw Google email ----
+    const check10 = await cdp.eval(`(() => {
+      const dlg = document.querySelector('[role="dialog"]');
+      const emailEl = document.getElementById("mock-settings-google-email");
+      const visibleText = dlg ? dlg.innerText : "";
+      const leakedEmailVisible = visibleText.toLowerCase().includes("leaked.user@gmail.com");
+      const emailHidden = emailEl ? getComputedStyle(emailEl).display === "none" : true;
+      return {
+        leakedEmailVisible,
+        emailHidden,
+        pass: !leakedEmailVisible && emailHidden,
+      };
+    })()`);
+    report.checks.check10_settingsEmailMask = check10;
+
+    // ---- CHECK 11: Fine-tuneable Colors (Accent + Background + Ribbon) + Settings dialog theme match ----
+    const check11 = await cdp.eval(`(() => {
+      const panel = document.getElementById("agy-appearance-panel");
+      const bgHexInput = panel?.querySelector('input[data-color-hex="bg"]');
+      const ribbonHexInput = panel?.querySelector('input[data-color-hex="ribbon"]');
+      const accentHexInput = panel?.querySelector('input[data-color-hex="accent"]');
+      if (!bgHexInput || !ribbonHexInput || !accentHexInput) {
+        return { foundAllInputs: false, pass: false };
+      }
+
+      // Set pink background (#f4a9c8) + crisp white ribbon (#ffffff)
+      bgHexInput.value = "#f4a9c8";
+      bgHexInput.dispatchEvent(new Event("input", { bubbles: true }));
+      ribbonHexInput.value = "#ffffff";
+      ribbonHexInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+      const stored = JSON.parse(localStorage.getItem("agy.customTheme.v1") || "{}");
+      const themeStyle = document.getElementById("agy-theme-style")?.textContent || "";
+      const dlg = document.querySelector('[role="dialog"]');
+      const heading = document.querySelector(".settings-heading");
+      const dlgBg = dlg ? getComputedStyle(dlg).backgroundColor : "";
+      const headingColor = heading ? getComputedStyle(heading).color : "";
+      const bgCfg = window.__agyBackgrounds?.getConfig?.() || null;
+
+      return {
+        foundAllInputs: true,
+        storedBgOverride: stored.bgOverride || null,
+        storedRibbonOverride: stored.ribbonOverride || null,
+        hasBgTokenInCss: themeStyle.includes("--agy-theme-bg: #f4a9c8"),
+        hasRibbonTokenInCss: themeStyle.includes("--agy-theme-ribbon: #ffffff"),
+        dialogBg: dlgBg,
+        headingColor,
+        bgCfg,
+      };
+    })()`);
+    const pinkDlgBgC = parseCssColor(check11.dialogBg);
+    const pinkHeadingC = parseCssColor(check11.headingColor);
+    const pinkContrast = pinkDlgBgC && pinkHeadingC ? wcagContrast(pinkHeadingC, pinkDlgBgC) : null;
+    const pinkDialogMatches =
+      pinkDlgBgC !== null &&
+      Math.abs(pinkDlgBgC.r - 244) <= 2 &&
+      Math.abs(pinkDlgBgC.g - 169) <= 2 &&
+      Math.abs(pinkDlgBgC.b - 200) <= 2;
+    report.checks.check11_colorsAndDialogTheme = {
+      ...check11,
+      pinkContrast,
+      pinkDialogMatches,
+      pass:
+        Boolean(check11.foundAllInputs) &&
+        check11.storedBgOverride === "#f4a9c8" &&
+        check11.storedRibbonOverride === "#ffffff" &&
+        check11.hasBgTokenInCss &&
+        check11.hasRibbonTokenInCss &&
+        pinkDialogMatches &&
+        pinkContrast !== null &&
+        pinkContrast >= 4.5,
+    };
 
     // Collect any late console errors / exceptions
     for (const ev of cdp.events) {

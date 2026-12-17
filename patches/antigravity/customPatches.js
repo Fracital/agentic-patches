@@ -13,6 +13,7 @@ exports.registerTrayRuntime = registerTrayRuntime;
 exports.toggleTray = toggleTray;
 exports.buildTrayActions = buildTrayActions;
 exports.reloadMainLive = reloadMainLive;
+exports.configureElectronGpuFlags = configureElectronGpuFlags;
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -44,6 +45,98 @@ const localClientId = `${os.hostname()}-${process.pid}-${crypto.randomBytes(4).t
 const activeHubs = new Set();
 const cssKeyByContents = new WeakMap();
 const hostIdByContents = new WeakMap();
+const cspRelaxedSessions = new WeakSet();
+let gpuFlagsConfigured = false;
+
+/**
+ * Enable WebGPU, GPU rasterization, and zero-copy compositing before Electron's
+ * app.whenReady() resolves. Skips Vulkan by default unless AGY_ENABLE_VULKAN=1
+ * to avoid crashes on Linux Wayland/X11 systems without a working Vulkan ICD.
+ */
+function configureElectronGpuFlags(electronApp = null) {
+  if (gpuFlagsConfigured) return false;
+  let app = electronApp;
+  if (!app) {
+    try {
+      app = require("electron")?.app || null;
+    } catch {
+      return false;
+    }
+  }
+  if (!app || !app.commandLine || typeof app.commandLine.appendSwitch !== "function") {
+    return false;
+  }
+  try {
+    if (typeof app.isReady === "function" && app.isReady()) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  gpuFlagsConfigured = true;
+  try {
+    app.commandLine.appendSwitch("enable-unsafe-webgpu");
+    app.commandLine.appendSwitch("enable-gpu-rasterization");
+    app.commandLine.appendSwitch("enable-zero-copy");
+    app.commandLine.appendSwitch("ignore-gpu-blocklist");
+    const existingFeatures =
+      typeof app.commandLine.getSwitchValue === "function"
+        ? String(app.commandLine.getSwitchValue("enable-features") || "")
+        : "";
+    const featureSet = new Set(
+      existingFeatures
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    );
+    featureSet.add("CanvasOopRasterization");
+    if (process.env.AGY_ENABLE_VULKAN === "1") {
+      featureSet.add("Vulkan");
+    }
+    app.commandLine.appendSwitch("enable-features", [...featureSet].join(","));
+    return true;
+  } catch (err) {
+    console.warn("[CustomPatches] Failed to configure Electron GPU flags:", err?.message || err);
+    return false;
+  }
+}
+
+configureElectronGpuFlags();
+
+function ensureBlobWorkerCspForSession(electronSession) {
+  if (!electronSession || cspRelaxedSessions.has(electronSession)) return;
+  if (typeof electronSession.webRequest?.onHeadersReceived !== "function") return;
+  cspRelaxedSessions.add(electronSession);
+  try {
+    electronSession.webRequest.onHeadersReceived(
+      { urls: ["http://127.0.0.1/*", "http://localhost/*"] },
+      (details, callback) => {
+        const headers = details?.responseHeaders;
+        if (!headers || typeof headers !== "object") {
+          callback({});
+          return;
+        }
+        let modified = false;
+        const nextHeaders = { ...headers };
+        for (const key of Object.keys(nextHeaders)) {
+          if (key.toLowerCase() !== "content-security-policy") continue;
+          const values = Array.isArray(nextHeaders[key]) ? nextHeaders[key] : [String(nextHeaders[key])];
+          nextHeaders[key] = values.map((policy) => {
+            if (typeof policy !== "string" || !policy.trim()) return policy;
+            if (/\bworker-src\b/i.test(policy)) {
+              if (/\bworker-src\b[^;]*\bblob:/i.test(policy)) return policy;
+              modified = true;
+              return policy.replace(/(\bworker-src\b)/i, "$1 blob:");
+            }
+            modified = true;
+            return `${policy.replace(/;\s*$/, "")}; worker-src 'self' blob:`;
+          });
+        }
+        callback(modified ? { responseHeaders: nextHeaders } : {});
+      }
+    );
+  } catch {}
+}
 
 function deduplicateCookies(rawCookies) {
   const seen = new Map();
@@ -1496,6 +1589,7 @@ function attachHubPatches(win, hubContents) {
   }
   const entry = { win, hubContents };
   activeHubs.add(entry);
+  ensureBlobWorkerCspForSession(hubContents.session);
   ensureWatcher();
 
   const emitWindowVisibility = () => {

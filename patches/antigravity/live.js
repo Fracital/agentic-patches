@@ -9,6 +9,11 @@
     '<path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"/>' +
     "</svg>";
 
+  const PROFILE_CHEVRON_SVG =
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<polyline points="6 9 12 15 18 9"></polyline>' +
+    "</svg>";
+
   const CHECK_SVG =
     '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
     '<path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/>' +
@@ -656,15 +661,124 @@
     menu.style.top = `${Math.round(Math.max(12, top))}px`;
   }
 
-  // ---- Main Sidebar Bottom-Left Darcy Reed + Ultra Profile Bar ----
+  const EMAIL_TEXT_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+
+  function maskSettingsDialogIdentity() {
+    if (!document.body) return;
+    const dialogs = document.querySelectorAll("[role='dialog'], [role='alertdialog']");
+    if (!dialogs.length) return;
+    const shouldMask = latestIdentity?.maskNativeIdentity !== false;
+    const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    const candidateEmails = getEmailSet(latestStatus);
+
+    for (const dlg of dialogs) {
+      if (!(dlg instanceof HTMLElement)) continue;
+      if (
+        dlg.id === SETUP_MODAL_ID ||
+        dlg.id === ADD_ACCOUNT_MODAL_ID ||
+        dlg.closest(`#${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`)
+      ) {
+        continue;
+      }
+
+      const maskedCards = new Set();
+      const walker = document.createTreeWalker(dlg, NodeFilter.SHOW_TEXT);
+      const emailNodes = [];
+      let txtNode;
+      while ((txtNode = walker.nextNode())) {
+        const parent = txtNode.parentElement;
+        if (!parent) continue;
+        if (
+          parent.closest(
+            `pre, code, textarea, input, script, style, #${ACCOUNTS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
+          )
+        ) {
+          continue;
+        }
+        if (!shouldMask) {
+          if (parent.dataset?.agyOrigDialogEmail !== undefined) {
+            txtNode.nodeValue = parent.dataset.agyOrigDialogEmail;
+            parent.style.display = "";
+            delete parent.dataset.agyOrigDialogEmail;
+            delete parent.dataset.agyMaskedDialogEmail;
+          }
+          continue;
+        }
+
+        const raw = txtNode.nodeValue || "";
+        const trimmed = raw.trim();
+        if (!trimmed || trimmed.length > 200) continue;
+        const lower = trimmed.toLowerCase();
+        let hasEmail = EMAIL_TEXT_RE.test(trimmed);
+        EMAIL_TEXT_RE.lastIndex = 0;
+        if (!hasEmail) {
+          for (const email of candidateEmails) {
+            if (lower.includes(email)) {
+              hasEmail = true;
+              break;
+            }
+          }
+        }
+        if (hasEmail) {
+          emailNodes.push({ txtNode, parent, trimmed });
+        }
+      }
+
+      if (!shouldMask) continue;
+
+      for (const item of emailNodes) {
+        const { txtNode: node, parent, trimmed } = item;
+        const card = parent.closest(
+          "[role='button'], button, .settings-row, .account-row, [class*='account' i], [data-testid*='account' i]"
+        );
+        if (card instanceof HTMLElement && !maskedCards.has(card) && card !== dlg) {
+          maskedCards.add(card);
+          applyIdentityMask(card);
+        }
+        // If still visible and still contains an email address, mask or hide it cleanly.
+        const currentVal = (node.nodeValue || "").trim();
+        if (!currentVal || parent.style.display === "none") continue;
+        EMAIL_TEXT_RE.lastIndex = 0;
+        const stillHasEmail =
+          EMAIL_TEXT_RE.test(currentVal) ||
+          Array.from(candidateEmails).some((e) => currentVal.toLowerCase().includes(e));
+        EMAIL_TEXT_RE.lastIndex = 0;
+        if (!stillHasEmail) continue;
+
+        if (parent.dataset.agyOrigDialogEmail === undefined) {
+          parent.dataset.agyOrigDialogEmail = node.nodeValue || "";
+        }
+        parent.dataset.agyMaskedDialogEmail = "1";
+        const isPureEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
+        const nearbyHasName = Boolean(
+          card &&
+            card.querySelector("[data-agy-name-el='1']") &&
+            parent.getAttribute("data-agy-name-el") !== "1"
+        );
+        if (isPureEmail && nearbyHasName) {
+          parent.style.display = "none";
+        } else {
+          let replaced = (node.nodeValue || "").replace(EMAIL_TEXT_RE, displayName);
+          for (const email of candidateEmails) {
+            if (email && replaced.toLowerCase().includes(email)) {
+              replaced = replaced.replace(new RegExp(email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), displayName);
+            }
+          }
+          node.nodeValue = replaced;
+        }
+      }
+    }
+  }
+
+  // ---- Main Sidebar Bottom-Left Claude 1:1 Profile Bar (below Settings and SSH: devbox) ----
   function findMainSidebarFooterTarget() {
     if (!document.body) return null;
     const vh = window.innerHeight || 800;
     const candidates = document.querySelectorAll("button, a, [role='button']");
     let settingsBtn = null;
-    let settingsTop = Infinity;
+    let settingsBottom = -1;
     let sshBtn = null;
-    let sshTop = Infinity;
+    let sshBottom = -1;
 
     for (const el of candidates) {
       if (!(el instanceof HTMLElement)) continue;
@@ -683,26 +797,33 @@
       const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
       const aria = (el.getAttribute("aria-label") || "").trim();
       if (/^settings$/i.test(txt) || /^settings$/i.test(aria)) {
-        if (rect.top < settingsTop) {
-          settingsTop = rect.top;
+        if (rect.bottom > settingsBottom) {
+          settingsBottom = rect.bottom;
           settingsBtn = el;
         }
       } else if (
         el.dataset?.agyRole === "ssh-pill" ||
         (/^ssh:\s*\S+/i.test(txt) && txt.length <= 48)
       ) {
-        if (rect.top < sshTop) {
-          sshTop = rect.top;
+        if (rect.bottom > sshBottom) {
+          sshBottom = rect.bottom;
           sshBtn = el;
         }
       }
     }
 
-    const anchorEl = settingsBtn || sshBtn;
+    // Prefer the lowermost footer control (typically SSH: devbox, or Settings)
+    // so the profile bar sits at the very bottom below both.
+    const anchorEl =
+      sshBtn && settingsBtn
+        ? sshBottom >= settingsBottom
+          ? sshBtn
+          : settingsBtn
+        : sshBtn || settingsBtn;
     if (!anchorEl || !anchorEl.parentElement) return null;
 
-    // Walk out of horizontal footer rows or single-child wrappers so the bar
-    // inserts full-width right above the Settings / SSH footer row.
+    // Walk out of horizontal footer rows or tight single-child wrappers so the bar
+    // appends full-width at the very bottom of the sidebar footer column.
     let target = anchorEl;
     for (let depth = 0; depth < 5 && target.parentElement && target.parentElement !== document.body; depth += 1) {
       const parent = target.parentElement;
@@ -720,7 +841,7 @@
     }
 
     if (!target.parentElement || target.parentElement === document.body) return null;
-    return { parent: target.parentElement, beforeNode: target };
+    return { parent: target.parentElement };
   }
 
   function updateSidebarProfileBarContent(bar) {
@@ -734,7 +855,7 @@
     if (nameEl && nameEl.textContent !== displayName) {
       nameEl.textContent = displayName;
     }
-    bar.setAttribute("aria-label", `${displayName} (Ultra) account menu`);
+    bar.setAttribute("aria-label", `${displayName} · Ultra account menu`);
     bar.setAttribute("aria-expanded", menuOpen && currentAnchor === bar ? "true" : "false");
   }
 
@@ -757,23 +878,27 @@
       left.appendChild(img);
     }
 
+    const textWrap = document.createElement("span");
+    textWrap.className = "agy-sidebar-profile-text";
+
     const nameEl = document.createElement("span");
     nameEl.className = "agy-sidebar-profile-name";
     nameEl.textContent = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
-    left.appendChild(nameEl);
+    textWrap.appendChild(nameEl);
 
-    const badge = document.createElement("span");
-    badge.className = "agy-sidebar-profile-badge";
-    badge.textContent = "Ultra";
-    left.appendChild(badge);
+    const planEl = document.createElement("span");
+    planEl.className = "agy-sidebar-profile-plan";
+    planEl.textContent = "\u00b7 Ultra";
+    textWrap.appendChild(planEl);
 
     const chev = document.createElement("span");
     chev.className = "agy-sidebar-profile-chevron";
     chev.setAttribute("aria-hidden", "true");
-    chev.innerHTML = CHEVRON_SVG;
+    chev.innerHTML = PROFILE_CHEVRON_SVG;
 
+    left.appendChild(textWrap);
+    left.appendChild(chev);
     bar.appendChild(left);
-    bar.appendChild(chev);
 
     bar.addEventListener("click", (ev) => {
       ev.preventDefault();
@@ -805,16 +930,20 @@
   }
 
   function ensureSidebarProfileBar() {
-    const target = findMainSidebarFooterTarget();
     let bar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
+    if (bar && bar.isConnected && bar.nextElementSibling === null) {
+      updateSidebarProfileBarContent(bar);
+      return;
+    }
+    const target = findMainSidebarFooterTarget();
     if (!target) return;
     if (!bar) {
       bar = buildSidebarProfileBar();
-      target.parent.insertBefore(bar, target.beforeNode);
+      target.parent.appendChild(bar);
       return;
     }
-    if (bar.parentElement !== target.parent || bar.nextElementSibling !== target.beforeNode) {
-      target.parent.insertBefore(bar, target.beforeNode);
+    if (bar.parentElement !== target.parent || bar.nextElementSibling !== null) {
+      target.parent.appendChild(bar);
     }
     updateSidebarProfileBarContent(bar);
   }
@@ -2431,16 +2560,21 @@
         : list.find((t) => t.name === canonicalizeThemeName(presetOrName)) || list[0];
     const opts = customOpts && typeof customOpts === "object" ? customOpts : {};
     const isCustom = preset.name === "custom";
-    const bg = isCustom ? opts.customBg || preset.bg || preset.background : preset.bg || preset.background;
-    const accent =
-      (opts.accentOverride && /^#[0-9a-f]{6}$/i.test(opts.accentOverride) ? opts.accentOverride : "") ||
-      (isCustom ? opts.customAccent || preset.accent : preset.accent);
-    const light = isCustom ? isLightHex(bg) : Boolean(preset.light);
-    const fg = isCustom ? (light ? "#111111" : "#f2f2f2") : preset.fg || (light ? "#111111" : "#f2f2f2");
+    const bgOverride = opts.bgOverride && /^#[0-9a-f]{6}$/i.test(opts.bgOverride) ? opts.bgOverride.toLowerCase() : "";
+    const accentOverride =
+      opts.accentOverride && /^#[0-9a-f]{6}$/i.test(opts.accentOverride) ? opts.accentOverride.toLowerCase() : "";
+    const ribbonOverride =
+      opts.ribbonOverride && /^#[0-9a-f]{6}$/i.test(opts.ribbonOverride) ? opts.ribbonOverride.toLowerCase() : "";
+    const bg = bgOverride || (isCustom ? opts.customBg || preset.bg || preset.background : preset.bg || preset.background);
+    const accent = accentOverride || (isCustom ? opts.customAccent || preset.accent : preset.accent);
+    const ribbon = ribbonOverride || accent;
+    const light = isCustom || Boolean(bgOverride) ? isLightHex(bg) : Boolean(preset.light);
+    const fg = isCustom || Boolean(bgOverride) ? (light ? "#111111" : "#f2f2f2") : preset.fg || (light ? "#111111" : "#f2f2f2");
     return Object.assign({}, preset, {
       bg,
       background: bg,
       accent,
+      ribbon,
       light,
       fg,
       fgMuted: preset.fgMuted || (light ? "#555555" : "#a0a0b0"),
@@ -2483,15 +2617,24 @@
             const name = list.some((t) => t.name === canonical) ? canonical : parsed.name;
             return {
               name,
-              customBg: /^#[0-9a-f]{6}$/i.test(parsed.customBg || "") ? parsed.customBg : "#0b0b10",
-              customAccent: /^#[0-9a-f]{6}$/i.test(parsed.customAccent || "") ? parsed.customAccent : "#f4f5f6",
+              customBg: /^#[0-9a-f]{6}$/i.test(parsed.customBg || "") ? parsed.customBg.toLowerCase() : "#0b0b10",
+              customAccent: /^#[0-9a-f]{6}$/i.test(parsed.customAccent || "") ? parsed.customAccent.toLowerCase() : "#f4f5f6",
               accentOverride: /^#[0-9a-f]{6}$/i.test(parsed.accentOverride || "") ? parsed.accentOverride.toLowerCase() : "",
+              bgOverride: /^#[0-9a-f]{6}$/i.test(parsed.bgOverride || "") ? parsed.bgOverride.toLowerCase() : "",
+              ribbonOverride: /^#[0-9a-f]{6}$/i.test(parsed.ribbonOverride || "") ? parsed.ribbonOverride.toLowerCase() : "",
             };
           }
         }
       }
     } catch {}
-    return { name: "default", customBg: "#0b0b10", customAccent: "#f4f5f6", accentOverride: "" };
+    return {
+      name: "default",
+      customBg: "#0b0b10",
+      customAccent: "#f4f5f6",
+      accentOverride: "",
+      bgOverride: "",
+      ribbonOverride: "",
+    };
   }
 
   function syncNativeThemeModeButton(light) {
@@ -2527,12 +2670,29 @@
     } catch {}
   }
 
+  function syncBackgroundThemeColors(themeCfg) {
+    const engine = window.__agyBackgrounds;
+    if (!engine || typeof engine.setConfig !== "function") return;
+    const cfg = themeCfg || loadCustomTheme();
+    const tokens = resolveThemePresetTokens(cfg.name, {
+      customBg: cfg.customBg,
+      customAccent: cfg.customAccent,
+      accentOverride: cfg.accentOverride || "",
+      bgOverride: cfg.bgOverride || "",
+      ribbonOverride: cfg.ribbonOverride || "",
+    });
+    const accent = cfg.accentOverride || (tokens.native ? "#f4f5f6" : tokens.accent || "#f4f5f6");
+    const bgColor = cfg.bgOverride || (cfg.name === "custom" ? cfg.customBg : "");
+    const ribbonColor = cfg.ribbonOverride || "";
+    engine.setConfig({ accent, bgColor, ribbonColor });
+  }
+
   function applyCustomTheme(themeCfg, opts = {}) {
     const root = document.documentElement;
     const legacyEl = document.getElementById(LEGACY_THEME_STYLE_ID);
     if (legacyEl) legacyEl.remove();
     let styleEl = document.getElementById(THEME_STYLE_ID);
-    if (!themeCfg || (themeCfg.name === "default" && !themeCfg.accentOverride)) {
+    if (!themeCfg || (themeCfg.name === "default" && !themeCfg.accentOverride && !themeCfg.bgOverride)) {
       root.classList.remove("agy-custom-theme-active", "agy-custom-theme-light", "agy-custom-theme-dark", "agy-theme-light");
       root.removeAttribute("data-agy-theme");
       if (root.dataset.agyOrigThemeClass !== undefined) {
@@ -2547,6 +2707,7 @@
       }
       if (styleEl) styleEl.remove();
       syncThemeClass();
+      if (opts.syncBg !== false) syncBackgroundThemeColors(themeCfg);
       return;
     }
 
@@ -2555,6 +2716,8 @@
       customBg: themeCfg.customBg,
       customAccent: themeCfg.customAccent,
       accentOverride: themeCfg.accentOverride || "",
+      bgOverride: themeCfg.bgOverride || "",
+      ribbonOverride: themeCfg.ribbonOverride || "",
     };
     const tokens = resolveThemePresetTokens(themeCfg.name, customOpts);
     const bg = tokens.bg || tokens.background || "#0b0b10";
@@ -2620,7 +2783,8 @@ html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [data-theme] {
 
     if (api && typeof api.buildThemeCss === "function") {
       styleEl.textContent = api.buildThemeCss(tokens, customOpts) + bgActiveOverrideCss;
-      tagThemeSurfaces();
+      tagThemeSurfaces(true);
+      if (opts.syncBg !== false) syncBackgroundThemeColors(themeCfg);
       return;
     }
 
@@ -2726,7 +2890,12 @@ html.agy-custom-theme-active .agy-btn-primary {
 ` + bgActiveOverrideCss;
   }
 
-  function tagThemeSurfaces() {
+  let lastTagScanAt = 0;
+
+  function tagThemeSurfaces(force = false) {
+    const now = Date.now();
+    if (!force && now - lastTagScanAt < 800) return;
+    lastTagScanAt = now;
     try {
       // Tag key Antigravity surfaces once so themePresets.js rules style them consistently
       // even when native elements omit aria-label or data-testid attributes.
@@ -2763,10 +2932,10 @@ html.agy-custom-theme-active .agy-btn-primary {
     try {
       window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(next));
     } catch {}
-    applyCustomTheme(next, { syncNative: true });
+    applyCustomTheme(next, { syncNative: true, syncBg: true });
   }
 
-  applyCustomTheme(loadCustomTheme(), { syncNative: false });
+  applyCustomTheme(loadCustomTheme(), { syncNative: false, syncBg: true });
 
   function isAppearancePaneActive(info) {
     if (!info || !info.contentPane || accountsTabActive) return false;
@@ -3063,24 +3232,29 @@ html.agy-custom-theme-active .agy-btn-primary {
       card.appendChild(preview);
       card.appendChild(metaTop);
       card.addEventListener("click", () => {
-        saveAndApplyCustomTheme({ ...themeCfg, name: preset.name, accentOverride: "" });
-        if (engine) {
-          engine.setConfig({ accent: preset.native ? "#f4f5f6" : swatchAccent });
-        }
+        saveAndApplyCustomTheme({
+          ...themeCfg,
+          name: preset.name,
+          accentOverride: "",
+          bgOverride: "",
+          ribbonOverride: "",
+        });
         renderAppearancePanel(panel);
       });
       themeGrid.appendChild(card);
     }
     panel.appendChild(themeGrid);
 
-    // Compact Accent Color picker (recolors BOTH active theme and background shader)
+    // Fine-tuneable Colors section: Accent + Background + Ribbon / Shader
     const activeTokens = resolveThemePresetTokens(themeCfg.name, {
       customBg: themeCfg.customBg,
       customAccent: themeCfg.customAccent,
       accentOverride: themeCfg.accentOverride || "",
+      bgOverride: themeCfg.bgOverride || "",
+      ribbonOverride: themeCfg.ribbonOverride || "",
     });
-    const activeAccent = (themeCfg.accentOverride || activeTokens.accent || "#f4f5f6").toLowerCase();
-    const accentSwatches = (getThemePresetsApi()?.ACCENT_SWATCHES) || [
+    const presetsApi = getThemePresetsApi();
+    const accentSwatches = presetsApi?.ACCENT_SWATCHES || [
       { name: "Abstract White", hex: "#f4f5f6" },
       { name: "Blue", hex: "#5b8cff" },
       { name: "Cyan", hex: "#4cc9f0" },
@@ -3090,94 +3264,260 @@ html.agy-custom-theme-active .agy-btn-primary {
       { name: "Amber", hex: "#fabd2f" },
       { name: "Coral", hex: "#ff7a45" },
     ];
-    const applyAccentColor = (hex) => {
-      const clean = String(hex || "").trim().toLowerCase();
-      if (!/^#[0-9a-f]{6}$/.test(clean)) return;
-      const cur = loadCustomTheme();
-      const next = { ...cur, accentOverride: clean };
-      if (next.name === "custom") next.customAccent = clean;
-      saveAndApplyCustomTheme(next);
-      if (engine) engine.setConfig({ accent: clean });
-      renderAppearancePanel(panel);
+    const bgSwatches = presetsApi?.BG_SWATCHES || [
+      { name: "Obsidian", hex: "#08080a" },
+      { name: "Midnight Navy", hex: "#0a1026" },
+      { name: "Deep Plum", hex: "#1a0e24" },
+      { name: "Dark Rose", hex: "#2b1020" },
+      { name: "Rose Pink", hex: "#f4a9c8" },
+      { name: "Blush Pink", hex: "#ffd6e7" },
+      { name: "Warm Cream", hex: "#f7f1e5" },
+      { name: "Pure Black", hex: "#000000" },
+    ];
+    const ribbonSwatches = presetsApi?.RIBBON_SWATCHES || [
+      { name: "Crisp White", hex: "#ffffff" },
+      { name: "Soft Pink", hex: "#ff7eb6" },
+      { name: "Hot Pink", hex: "#ff2a6d" },
+      { name: "Cyan", hex: "#4cc9f0" },
+      { name: "Violet", hex: "#a855f7" },
+      { name: "Blue", hex: "#5b8cff" },
+      { name: "Gold", hex: "#fbbf24" },
+      { name: "Mint", hex: "#7bd389" },
+    ];
+
+    const normalizeHexInput = (val) => {
+      const raw = String(val || "").trim().replace(/^#/, "");
+      if (/^[0-9a-f]{6}$/i.test(raw)) return `#${raw.toLowerCase()}`;
+      if (/^[0-9a-f]{3}$/i.test(raw)) {
+        return `#${raw
+          .split("")
+          .map((c) => c + c)
+          .join("")
+          .toLowerCase()}`;
+      }
+      return null;
     };
 
-    const accentRow = document.createElement("div");
-    accentRow.className = "agy-bg-row agy-accent-row";
-    const accentLbl = document.createElement("span");
-    accentLbl.className = "agy-bg-pointer-label";
-    accentLbl.textContent = "Accent";
-    const swatchWrap = document.createElement("div");
-    swatchWrap.className = "agy-accent-swatches";
-    for (const sw of accentSwatches) {
-      const dot = document.createElement("button");
-      dot.type = "button";
-      dot.className = `agy-accent-swatch${activeAccent === sw.hex.toLowerCase() ? " is-active" : ""}`;
-      dot.title = sw.name;
-      dot.setAttribute("aria-label", `Accent ${sw.name}`);
-      dot.dataset.accentHex = sw.hex.toLowerCase();
-      dot.style.background = sw.hex;
-      dot.addEventListener("click", () => applyAccentColor(sw.hex));
-      swatchWrap.appendChild(dot);
-    }
-    const accentPick = document.createElement("input");
-    accentPick.type = "color";
-    accentPick.className = "agy-bg-color agy-accent-picker";
-    accentPick.title = "Custom accent color";
-    accentPick.setAttribute("aria-label", "Custom accent color");
-    accentPick.value = /^#[0-9a-f]{6}$/i.test(activeAccent) ? activeAccent : "#f4f5f6";
-    accentPick.addEventListener("input", () => {
-      const clean = accentPick.value.toLowerCase();
-      const cur = loadCustomTheme();
-      const next = { ...cur, accentOverride: clean };
-      if (next.name === "custom") next.customAccent = clean;
-      saveAndApplyCustomTheme(next);
-      if (engine) engine.setConfig({ accent: clean });
-    });
-    accentPick.addEventListener("change", () => renderAppearancePanel(panel));
-    swatchWrap.appendChild(accentPick);
+    const colorsSection = document.createElement("div");
+    colorsSection.className = "agy-colors-section";
 
-    if (themeCfg.accentOverride) {
-      const resetAccentBtn = document.createElement("button");
-      resetAccentBtn.type = "button";
-      resetAccentBtn.className = "agy-bg-seg-btn agy-accent-reset";
-      resetAccentBtn.textContent = "Reset";
-      resetAccentBtn.addEventListener("click", () => {
+    const colorsHead = document.createElement("div");
+    colorsHead.className = "agy-colors-head";
+    const colorsTitle = document.createElement("span");
+    colorsTitle.className = "agy-colors-title";
+    colorsTitle.textContent = "Colors";
+    colorsHead.appendChild(colorsTitle);
+
+    const hasAnyColorOverride = Boolean(
+      themeCfg.accentOverride || themeCfg.bgOverride || themeCfg.ribbonOverride
+    );
+    if (hasAnyColorOverride) {
+      const resetAllBtn = document.createElement("button");
+      resetAllBtn.type = "button";
+      resetAllBtn.className = "agy-bg-seg-btn agy-color-reset";
+      resetAllBtn.textContent = "Reset all";
+      resetAllBtn.addEventListener("click", () => {
         const cur = loadCustomTheme();
-        const next = { ...cur, accentOverride: "" };
-        saveAndApplyCustomTheme(next);
-        const restored = resolveThemePresetTokens(next.name, {
-          customBg: next.customBg,
-          customAccent: next.customAccent,
+        saveAndApplyCustomTheme({
+          ...cur,
+          accentOverride: "",
+          bgOverride: "",
+          ribbonOverride: "",
         });
-        if (engine) engine.setConfig({ accent: restored.native ? "#f4f5f6" : (restored.accent || "#f4f5f6") });
         renderAppearancePanel(panel);
       });
-      swatchWrap.appendChild(resetAccentBtn);
+      colorsHead.appendChild(resetAllBtn);
     }
-    accentRow.appendChild(accentLbl);
-    accentRow.appendChild(swatchWrap);
-    panel.appendChild(accentRow);
+    colorsSection.appendChild(colorsHead);
 
-    if (themeCfg.name === "custom") {
-      const customRow = document.createElement("div");
-      customRow.className = "agy-bg-row";
+    const buildColorRow = ({ role, label, activeHex, isOverridden, swatches, onApply, onReset }) => {
+      const row = document.createElement("div");
+      row.className = "agy-color-row";
+      row.dataset.colorRole = role;
+
       const lbl = document.createElement("span");
-      lbl.textContent = "Custom background";
-      const pickers = document.createElement("div");
-      pickers.className = "agy-bg-inline";
-      const bgPick = document.createElement("input");
-      bgPick.type = "color";
-      bgPick.className = "agy-bg-color";
-      bgPick.value = themeCfg.customBg;
-      bgPick.addEventListener("input", () => {
-        saveAndApplyCustomTheme({ ...loadCustomTheme(), name: "custom", customBg: bgPick.value });
+      lbl.className = "agy-color-label";
+      lbl.textContent = label;
+
+      const controls = document.createElement("div");
+      controls.className = "agy-color-controls";
+
+      const swatchWrap = document.createElement("div");
+      swatchWrap.className = "agy-color-swatches";
+      const dotButtons = [];
+
+      const pickerWrap = document.createElement("div");
+      pickerWrap.className = "agy-color-picker-wrap";
+
+      const swatchBtn = document.createElement("span");
+      swatchBtn.className = "agy-color-swatch-btn";
+      swatchBtn.title = `Pick ${label.toLowerCase()} color`;
+      swatchBtn.style.backgroundColor = activeHex;
+
+      const nativePicker = document.createElement("input");
+      nativePicker.type = "color";
+      nativePicker.className = "agy-color-native-input";
+      nativePicker.setAttribute("aria-label", `${label} color picker`);
+      nativePicker.dataset.colorPicker = role;
+      nativePicker.value = /^#[0-9a-f]{6}$/i.test(activeHex) ? activeHex : "#ffffff";
+      swatchBtn.appendChild(nativePicker);
+
+      const hexInput = document.createElement("input");
+      hexInput.type = "text";
+      hexInput.className = "agy-color-hex-input";
+      hexInput.setAttribute("aria-label", `${label} hex color`);
+      hexInput.dataset.colorHex = role;
+      hexInput.maxLength = 7;
+      hexInput.spellcheck = false;
+      hexInput.value = activeHex;
+
+      const resetBtn = document.createElement("button");
+      resetBtn.type = "button";
+      resetBtn.className = "agy-bg-seg-btn agy-color-reset";
+      resetBtn.dataset.colorReset = role;
+      resetBtn.textContent = "Reset";
+      resetBtn.style.display = isOverridden ? "" : "none";
+
+      const syncRowVisuals = (hex, overridden) => {
+        swatchBtn.style.backgroundColor = hex;
+        if (nativePicker.value.toLowerCase() !== hex) nativePicker.value = hex;
+        if (document.activeElement !== hexInput) hexInput.value = hex;
+        for (const d of dotButtons) {
+          d.classList.toggle("is-active", d.dataset.swatchHex === hex);
+        }
+        resetBtn.style.display = overridden ? "" : "none";
+      };
+
+      for (const sw of swatches) {
+        const dot = document.createElement("button");
+        dot.type = "button";
+        dot.className = `agy-color-swatch${activeHex === sw.hex.toLowerCase() ? " is-active" : ""}`;
+        dot.title = sw.name;
+        dot.setAttribute("aria-label", `${label} ${sw.name}`);
+        dot.dataset.swatchRole = role;
+        dot.dataset.swatchHex = sw.hex.toLowerCase();
+        dot.style.backgroundColor = sw.hex;
+        dot.addEventListener("click", () => {
+          const clean = sw.hex.toLowerCase();
+          onApply(clean);
+          syncRowVisuals(clean, true);
+        });
+        dotButtons.push(dot);
+        swatchWrap.appendChild(dot);
+      }
+
+      nativePicker.addEventListener("input", () => {
+        const clean = nativePicker.value.toLowerCase();
+        onApply(clean);
+        syncRowVisuals(clean, true);
       });
-      pickers.appendChild(document.createTextNode("BG"));
-      pickers.appendChild(bgPick);
-      customRow.appendChild(lbl);
-      customRow.appendChild(pickers);
-      panel.appendChild(customRow);
-    }
+
+      hexInput.addEventListener("input", () => {
+        const clean = normalizeHexInput(hexInput.value);
+        if (!clean) return;
+        onApply(clean);
+        swatchBtn.style.backgroundColor = clean;
+        nativePicker.value = clean;
+        for (const d of dotButtons) {
+          d.classList.toggle("is-active", d.dataset.swatchHex === clean);
+        }
+        resetBtn.style.display = "";
+      });
+
+      hexInput.addEventListener("blur", () => {
+        const clean = normalizeHexInput(hexInput.value);
+        if (clean) {
+          hexInput.value = clean;
+        } else {
+          hexInput.value = nativePicker.value.toLowerCase();
+        }
+      });
+
+      hexInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          hexInput.blur();
+        }
+      });
+
+      resetBtn.addEventListener("click", () => {
+        onReset();
+        renderAppearancePanel(panel);
+      });
+
+      pickerWrap.appendChild(swatchBtn);
+      pickerWrap.appendChild(hexInput);
+      controls.appendChild(swatchWrap);
+      controls.appendChild(pickerWrap);
+      controls.appendChild(resetBtn);
+
+      row.appendChild(lbl);
+      row.appendChild(controls);
+      return row;
+    };
+
+    const activeAccent = (themeCfg.accentOverride || activeTokens.accent || "#f4f5f6").toLowerCase();
+    const activeBg = (themeCfg.bgOverride || activeTokens.bg || activeTokens.background || "#08080a").toLowerCase();
+    const activeRibbon = (themeCfg.ribbonOverride || activeTokens.ribbon || activeAccent || "#ffffff").toLowerCase();
+
+    colorsSection.appendChild(
+      buildColorRow({
+        role: "accent",
+        label: "Accent",
+        activeHex: activeAccent,
+        isOverridden: Boolean(themeCfg.accentOverride),
+        swatches: accentSwatches,
+        onApply: (hex) => {
+          const cur = loadCustomTheme();
+          const next = { ...cur, accentOverride: hex };
+          if (next.name === "custom") next.customAccent = hex;
+          saveAndApplyCustomTheme(next);
+        },
+        onReset: () => {
+          const cur = loadCustomTheme();
+          saveAndApplyCustomTheme({ ...cur, accentOverride: "" });
+        },
+      })
+    );
+
+    colorsSection.appendChild(
+      buildColorRow({
+        role: "bg",
+        label: "Background",
+        activeHex: activeBg,
+        isOverridden: Boolean(themeCfg.bgOverride),
+        swatches: bgSwatches,
+        onApply: (hex) => {
+          const cur = loadCustomTheme();
+          const next = { ...cur, bgOverride: hex };
+          if (next.name === "custom") next.customBg = hex;
+          saveAndApplyCustomTheme(next);
+        },
+        onReset: () => {
+          const cur = loadCustomTheme();
+          saveAndApplyCustomTheme({ ...cur, bgOverride: "" });
+        },
+      })
+    );
+
+    colorsSection.appendChild(
+      buildColorRow({
+        role: "ribbon",
+        label: "Ribbon / Shader",
+        activeHex: activeRibbon,
+        isOverridden: Boolean(themeCfg.ribbonOverride),
+        swatches: ribbonSwatches,
+        onApply: (hex) => {
+          const cur = loadCustomTheme();
+          saveAndApplyCustomTheme({ ...cur, ribbonOverride: hex });
+        },
+        onReset: () => {
+          const cur = loadCustomTheme();
+          saveAndApplyCustomTheme({ ...cur, ribbonOverride: "" });
+        },
+      })
+    );
+
+    panel.appendChild(colorsSection);
 
     if (!engine || !cfg) return;
 
@@ -4726,36 +5066,47 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   let scanThrottleTimer = null;
   let lastDomPassAt = 0;
+  let lastFullWalkAt = 0;
 
-  function runDomPass() {
+  function runDomPass(forceFullWalk = false) {
     if (document.hidden) return;
-    lastDomPassAt = Date.now();
+    const now = Date.now();
+    lastDomPassAt = now;
+    const shouldWalk = forceFullWalk || now - lastFullWalkAt >= 1000;
+    if (shouldWalk) lastFullWalkAt = now;
+
     removeLegacyPanels();
     syncThemeClass();
-    tagThemeSurfaces();
+    tagThemeSurfaces(forceFullWalk);
     suppressIntrusivePopups();
     onboardingGuard.recoverIfStuck();
     scanStickers();
     ensureSidebarProfileBar();
+    maskSettingsDialogIdentity();
+
     if (currentAnchor && currentAnchor.id === SIDEBAR_PROFILE_BAR_ID) {
       if (!document.contains(currentAnchor)) {
         currentAnchor = null;
         closeMenu();
       }
     } else if (!currentAnchor || !document.contains(currentAnchor)) {
-      const anchor = findNativeAccountAnchor(latestStatus);
-      if (anchor) {
-        decorateAnchor(anchor);
-      } else if (currentAnchor) {
-        currentAnchor = null;
-        closeMenu();
+      if (shouldWalk) {
+        const anchor = findNativeAccountAnchor(latestStatus);
+        if (anchor) {
+          decorateAnchor(anchor);
+        } else if (currentAnchor) {
+          currentAnchor = null;
+          closeMenu();
+        }
       }
     } else {
       decorateAnchor(currentAnchor);
     }
     const legacySidebarBrowser = document.getElementById("agy-sidebar-browser-btn");
     if (legacySidebarBrowser) legacySidebarBrowser.remove();
-    maskNativeGreetings();
+    if (shouldWalk) {
+      maskNativeGreetings();
+    }
     ensureSettingsAccountsTab();
     ensureOverviewDropdownBrowserButton();
     maybeOpenWelcomeSetupModal();
@@ -4777,8 +5128,44 @@ html.agy-custom-theme-active .agy-btn-primary {
     scanScheduled = true;
     requestAnimationFrame(() => {
       scanScheduled = false;
-      runDomPass();
+      runDomPass(false);
     });
+  }
+
+  const IGNORED_ANIM_CLASS_RE = /\b(snow|snowflake|flake|particle|confetti)\b/i;
+
+  function isIgnoredMutationNode(node) {
+    if (!(node instanceof Element)) return true;
+    const tag = node.tagName;
+    if (tag === "CANVAS" || tag === "STYLE" || tag === "SCRIPT" || tag === "SVG" || tag === "PATH") {
+      return true;
+    }
+    const id = node.id || "";
+    if (
+      id === "agy-fx-bg-host" ||
+      id === MENU_ID ||
+      id === SIDEBAR_PROFILE_BAR_ID ||
+      id === ACCOUNTS_VIEW_ID ||
+      id === APPEARANCE_PANEL_ID ||
+      id === MODELS_BROWSER_PANEL_ID ||
+      id === SETUP_MODAL_ID ||
+      id === ADD_ACCOUNT_MODAL_ID
+    ) {
+      return true;
+    }
+    const cls = typeof node.className === "string" ? node.className : "";
+    if (cls && (cls.includes("agy-collab-typing-pill") || IGNORED_ANIM_CLASS_RE.test(cls))) {
+      return true;
+    }
+    if (
+      node.hasAttribute?.("data-agy-overview-browser") ||
+      node.closest?.(
+        `#agy-fx-bg-host, #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, .agy-collab-typing-pill, [data-agy-overview-browser='1']`
+      )
+    ) {
+      return true;
+    }
+    return false;
   }
 
   function onGlobalPointerDown(ev) {
@@ -4803,24 +5190,24 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   const observer = new MutationObserver((mutations) => {
     for (const m of mutations) {
-      if (
-        m.target instanceof HTMLElement &&
-        (m.target.id === MENU_ID ||
-          m.target.id === SIDEBAR_PROFILE_BAR_ID ||
-          m.target.id === ACCOUNTS_VIEW_ID ||
-          m.target.id === APPEARANCE_PANEL_ID ||
-          m.target.id === MODELS_BROWSER_PANEL_ID ||
-          m.target.id === SETUP_MODAL_ID ||
-          m.target.id === ADD_ACCOUNT_MODAL_ID ||
-          m.target.closest?.(`#${APPEARANCE_PANEL_ID}`) ||
-          m.target.closest?.(`#${MODELS_BROWSER_PANEL_ID}`) ||
-          m.target.closest?.(`#${ADD_ACCOUNT_BACKDROP_ID}`) ||
-          m.target.classList?.contains("agy-collab-typing-pill") ||
-          m.target.closest?.(".agy-collab-typing-pill") ||
-          m.target.hasAttribute?.("data-agy-overview-browser") ||
-          m.target.closest?.("[data-agy-overview-browser='1']"))
-      ) {
-        continue;
+      if (isIgnoredMutationNode(m.target)) continue;
+      if (m.type === "childList") {
+        let hasRelevantChild = false;
+        for (const n of m.addedNodes) {
+          if (!isIgnoredMutationNode(n)) {
+            hasRelevantChild = true;
+            break;
+          }
+        }
+        if (!hasRelevantChild) {
+          for (const n of m.removedNodes) {
+            if (!isIgnoredMutationNode(n)) {
+              hasRelevantChild = true;
+              break;
+            }
+          }
+        }
+        if (!hasRelevantChild) continue;
       }
       scheduleDomScan();
       break;
@@ -4843,13 +5230,14 @@ html.agy-custom-theme-active .agy-btn-primary {
       ensureOnboardingStorageAccepted(nextState?.activeEmail || null);
       if (menuOpen) renderMenu();
       if (accountsTabActive) renderAccountsViewContent();
+      lastFullWalkAt = 0;
       scheduleDomScan();
     });
   }
 
   void Promise.all([refreshStatus(), refreshConfigAndIdentity()]).then(() => {
     ensureOnboardingStorageAccepted(latestStatus?.activeEmail || null);
-    runDomPass();
+    runDomPass(true);
   });
 
   window.__agyPatchCleanup = () => {
