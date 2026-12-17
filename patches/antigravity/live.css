@@ -759,31 +759,48 @@ body[data-theme="dark"] {
 .agy-chatgpt-picker-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin-top: 4px;
-  padding-top: 4px;
-  border-top: 1px solid var(--agy-theme-border, var(--agy-m3-divider));
+  gap: 0;
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
 }
 
 .agy-provider-picker-groups {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
+  border-top: none;
+}
+
+.agy-picker-row-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.agy-picker-row-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agy-picker-model-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
-  margin-right: 6px;
+  margin-right: 0;
+  opacity: 0.92;
 }
 
 .agy-picker-model-icon svg {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   display: block;
 }
 

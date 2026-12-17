@@ -1093,6 +1093,12 @@
         .replace(/^(?:models|openai|anthropic|google|chatgpt|claude|aistudio|opencode|antigravity|gemini|vertex|openrouter)\s*[:/]\s*/i, "")
         .trim();
     }
+    if (/^gpt-[a-z0-9.-]+$/i.test(text)) {
+      const parts = text.split("-");
+      const head = parts[0].toUpperCase() + (parts[1] ? `-${parts[1]}` : "");
+      const tail = parts.slice(2).map((p) => p.charAt(0).toUpperCase() + p.slice(1));
+      return [head, ...tail].join(" ");
+    }
     return text || String(raw || "").trim();
   }
 
@@ -5326,41 +5332,24 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   function cloneNativePickerRow(sampleItem, label, iconSvg = "") {
     const node = sampleItem.cloneNode(true);
-    for (const attr of ["id", "aria-selected", "aria-current", "data-state", "data-active", "data-disabled", "aria-disabled", "disabled"]) {
+    for (const attr of ["id", "aria-selected", "aria-current", "data-state", "data-active", "data-disabled", "aria-disabled", "disabled", "data-highlighted"]) {
       node.removeAttribute(attr);
     }
-    // Drop the cloned native item's icon/image markup; it belongs to the sample model, not ours.
-    node.querySelectorAll("svg, img").forEach((el) => el.remove());
-    node.querySelectorAll("[aria-disabled], [disabled], [data-disabled]").forEach((c) => {
-      c.removeAttribute("aria-disabled");
-      c.removeAttribute("disabled");
-      c.removeAttribute("data-disabled");
-    });
-    let targetTextNode = null;
-    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    let txt;
-    while ((txt = walker.nextNode())) {
-      if ((txt.nodeValue || "").trim()) {
-        txt.nodeValue = label;
-        targetTextNode = txt;
-        break;
-      }
-    }
-    if (!targetTextNode) {
-      targetTextNode = document.createTextNode(label);
-      node.appendChild(targetTextNode);
-    }
+    node.textContent = "";
+    const inner = document.createElement("span");
+    inner.className = "agy-picker-row-inner";
     if (iconSvg) {
       const iconWrap = document.createElement("span");
       iconWrap.className = "agy-picker-model-icon";
       iconWrap.setAttribute("aria-hidden", "true");
       iconWrap.innerHTML = iconSvg;
-      if (targetTextNode.parentNode) {
-        targetTextNode.parentNode.insertBefore(iconWrap, targetTextNode);
-      } else {
-        node.prepend(iconWrap);
-      }
+      inner.appendChild(iconWrap);
     }
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "agy-picker-row-label";
+    labelSpan.textContent = label;
+    inner.appendChild(labelSpan);
+    node.appendChild(inner);
     return node;
   }
 
