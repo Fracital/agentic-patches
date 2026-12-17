@@ -425,8 +425,60 @@ const suppressEchoByHostId = new Map();
 const remoteBundleSyncTimersByHostId = new Map();
 const remoteBundleSyncInFlightByHostId = new Map();
 const remoteFallbackSyncAtByHostId = new Map();
+const knownRemoteDestinationsByHostId = new Map();
 const REMOTE_BUNDLE_SYNC_INTERVAL_MS = 5 * 60 * 1000;
 const REMOTE_FALLBACK_SYNC_COOLDOWN_MS = 30 * 1000;
+
+function discoverSshConfigDevboxHost() {
+  try {
+    const h = String(os.hostname() || "").trim().toLowerCase();
+    if (h === "devbox" || h.startsWith("devbox.")) return null;
+    const sshCfgPath = path.join(os.homedir(), ".ssh", "config");
+    if (!fs.existsSync(sshCfgPath)) return null;
+    const raw = fs.readFileSync(sshCfgPath, "utf8");
+    if (/^\s*Host\s+(?:[^\n]*\s)?devbox(?:\s|$)/im.test(raw)) {
+      return "devbox";
+    }
+  } catch {}
+  return null;
+}
+
+function resolveAutoSshSyncTarget(hostId, client, mgr) {
+  if (client?.destination) {
+    return { hostId: hostId || client.hostId || client.destination, destination: String(client.destination).trim() };
+  }
+  if (hostId && knownRemoteDestinationsByHostId.has(hostId)) {
+    return { hostId, destination: knownRemoteDestinationsByHostId.get(hostId) };
+  }
+  for (const [hid, dest] of knownRemoteDestinationsByHostId.entries()) {
+    if (dest) return { hostId: hid, destination: dest };
+  }
+  for (const [hid, c] of remoteClientsByHostId.entries()) {
+    if (c?.destination) return { hostId: hid, destination: String(c.destination).trim() };
+  }
+  try {
+    const configuredHost = String(mgr?.getAgenticConfig?.()?.remoteSync?.host || "").trim();
+    if (configuredHost) {
+      return { hostId: hostId || configuredHost, destination: configuredHost };
+    }
+  } catch {}
+  const sshDevbox = discoverSshConfigDevboxHost();
+  if (sshDevbox) {
+    return { hostId: hostId || sshDevbox, destination: sshDevbox };
+  }
+  return null;
+}
+
+function statusMissingClaudeOrChatGpt(st) {
+  const profiles = Array.isArray(st?.profiles) ? st.profiles : [];
+  const hasClaude = profiles.some(
+    (p) => p && (p.hasCredentials || p.hasToken) && String(p.authMethod || p.type || "").toLowerCase() === "claude"
+  );
+  const hasChatGpt = profiles.some(
+    (p) => p && (p.hasCredentials || p.hasToken) && String(p.authMethod || p.type || "").toLowerCase() === "chatgpt"
+  );
+  return !hasClaude || !hasChatGpt;
+}
 
 let registeredHostStores = null;
 let registeredMainStorage = null;
@@ -708,23 +760,36 @@ function registerIpcHandlers(mgr) {
       "agy-account:status": async (event) => {
         const localSt = mgr ? mgr.getStatus() : null;
         const { hostId, client } = getRemoteContextForSender(event?.sender);
-        if (!client) return requireLocalMgr().getStatus();
+        if (!client) {
+          const st = requireLocalMgr().getStatus();
+          if (statusMissingClaudeOrChatGpt(st)) {
+            const target = resolveAutoSshSyncTarget(hostId, null, mgr);
+            if (target) {
+              triggerHeadlessSshBundleFallback(target.hostId, target.destination);
+            }
+          }
+          return st;
+        }
         try {
           const remoteSt = await client.callAccount("GET", "/account/status", undefined);
           const merged = mergeAccountStatuses(remoteSt, localSt);
-          const profiles = Array.isArray(merged?.profiles) ? merged.profiles : [];
-          const hasClaude = profiles.some(
-            (p) => String(p?.authMethod || p?.type || "").toLowerCase() === "claude"
-          );
-          const hasChatGpt = profiles.some(
-            (p) => String(p?.authMethod || p?.type || "").toLowerCase() === "chatgpt"
-          );
-          if ((!hasClaude || !hasChatGpt) && hostId && client.destination) {
-            triggerHeadlessSshBundleFallback(hostId, client.destination);
+          if (statusMissingClaudeOrChatGpt(merged)) {
+            const target = resolveAutoSshSyncTarget(hostId, client, mgr);
+            if (target) {
+              triggerHeadlessSshBundleFallback(target.hostId, target.destination);
+            }
           }
           return merged;
         } catch (err) {
-          if (localSt) return localSt;
+          if (localSt) {
+            if (statusMissingClaudeOrChatGpt(localSt)) {
+              const target = resolveAutoSshSyncTarget(hostId, client, mgr);
+              if (target) {
+                triggerHeadlessSshBundleFallback(target.hostId, target.destination);
+              }
+            }
+            return localSt;
+          }
           throw err;
         }
       },
@@ -1697,16 +1762,24 @@ function triggerHeadlessSshBundleFallback(hostId, destination) {
           const updated = localMgr.getStatus();
           if (updated) {
             sendToLiveRemoteWindows(hostId, "agy-account:state-changed", updated);
+            broadcastStateChange(updated);
           }
         } catch {}
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("[CustomPatches] SSH bundle sync failed:", err?.message || err);
+      });
   }
 }
 
 async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo } = {}) {
   if (!hostId) return;
   void attachMainPatches();
+
+  const trimmedDest = destination ? String(destination).trim() : "";
+  if (trimmedDest) {
+    knownRemoteDestinationsByHostId.set(hostId, trimmedDest);
+  }
 
   const wcs = resolveWindowContents(win);
   const primaryWc = wcs[0] || null;
@@ -1740,7 +1813,9 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
   const validSocksPort = Number(socksPort) > 0 ? Number(socksPort) : null;
   // Never dial a remote host's loopback port before the SSH SOCKS5 tunnel is up:
   // without socksPort, RemoteSyncClient would hit local 127.0.0.1 and fail with ECONNREFUSED.
-  if (destination && !validSocksPort && !hubInfo) {
+  // Plain SSH disk sync needs no socksPort, so still pull Claude + ChatGPT accounts immediately.
+  if (trimmedDest && !validSocksPort && !hubInfo) {
+    triggerHeadlessSshBundleFallback(hostId, trimmedDest);
     return;
   }
 

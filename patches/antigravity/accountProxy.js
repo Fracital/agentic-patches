@@ -1685,7 +1685,7 @@ class AccountProxyManager {
 
     const user = String(remoteCfg.user || "").trim();
     const port = Number(remoteCfg.sshPort || 22);
-    const target = user ? `${user}@${host}` : host;
+    const target = !host.includes("@") && user ? `${user}@${host}` : host;
 
     const sshArgs = [
       "-o",
