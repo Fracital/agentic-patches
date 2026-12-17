@@ -383,18 +383,18 @@ test("explicit COS bind preserves existing settings, registers once and disambig
   assert.equal(fs.readFileSync(env.cosConfigFile, "utf8"), originalBytes);
   const bound = env.store.bind(env.project, { registerCosRoot: true, name: "Alpha" });
   assert.equal(bound.cosBound, true);
-  assert.equal(bound.name, "Alpha 2");
+  assert.equal(bound.name, "alpha-2");
   assert.equal(bound.path, fs.realpathSync(env.project));
   const modified = JSON.parse(fs.readFileSync(env.cosConfigFile, "utf8"));
   assert.deepEqual(modified.roots, [
     { name: "Alpha", path: untouchedRoot },
-    { name: "Alpha 2", path: fs.realpathSync(env.project) },
+    { name: "alpha-2", path: fs.realpathSync(env.project) },
   ]);
   for (const key of ["ui", "goal", "untouched"]) {
     assert.deepEqual(modified[key], originalConfig[key]);
   }
   const afterBind = fs.readFileSync(env.cosConfigFile, "utf8");
-  assert.equal(env.store.bind(env.project, { registerCosRoot: true, name: "Again" }).name, "Alpha 2");
+  assert.equal(env.store.bind(env.project, { registerCosRoot: true, name: "Again" }).name, "alpha-2");
   assert.equal(fs.readFileSync(env.cosConfigFile, "utf8"), afterBind);
   assert.equal(fs.statSync(env.cosConfigFile).mode & 0o777, 0o600);
 });

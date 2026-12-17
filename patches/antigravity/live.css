@@ -37,13 +37,7 @@ img[src*="/stickers/"] {
 figure:has(> img[alt^="Sticker "]),
 figure:has(> img[src*="/stickers/"]),
 figure:has(> img[src*="NekoWaifu"]),
-figure:has(> img[src*="file_44861"]),
-div:has(> img[alt^="Sticker "]):not(.prose):not(.markdown):not([class*="message"]),
-div:has(> img[src*="/stickers/"]):not(.prose):not(.markdown):not([class*="message"]),
-button:has(> img[alt^="Sticker "]),
-button:has(> img[src*="/stickers/"]),
-a:has(> img[alt^="Sticker "]),
-a:has(> img[src*="/stickers/"]) {
+figure:has(> img[src*="file_44861"]) {
   display: inline-flex !important;
   align-items: center !important;
   width: auto !important;
@@ -196,7 +190,8 @@ body[data-theme="dark"] {
 }
 
 [data-agy-account-anchor="1"]:hover {
-  background-color: var(--agy-m3-surface-hover) !important;
+  background-color: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover)) !important;
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text))) !important;
 }
 
 [data-agy-account-anchor="1"]:focus-visible {
@@ -249,6 +244,8 @@ body[data-theme="dark"] {
   -webkit-font-smoothing: antialiased;
   user-select: none;
   contain: layout style;
+  will-change: transform, opacity;
+  transform: translateZ(0);
 }
 
 #agy-account-menu[hidden] {
@@ -287,11 +284,13 @@ body[data-theme="dark"] {
 }
 
 .agy-m3-account-item:hover:not(:disabled) {
-  background: var(--agy-m3-surface-hover);
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-m3-account-item[data-active="true"] {
-  background: var(--agy-m3-surface-active);
+  background: var(--agy-theme-selected-bg, var(--agy-m3-surface-active));
+  color: var(--agy-theme-selected-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-m3-account-item:disabled {
@@ -390,7 +389,15 @@ body[data-theme="dark"] {
 }
 
 .agy-m3-pool-item:hover {
-  background: var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover));
+  background: var(--agy-theme-hover-bg, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
+}
+
+.agy-m3-pool-item:hover .agy-m3-email,
+.agy-m3-pool-item:hover .agy-m3-sub,
+.agy-m3-pool-item:hover .agy-m3-type-tag,
+.agy-m3-pool-item:hover .agy-m3-badge-cooldown {
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-m3-pool-item[data-excluded="true"] {
@@ -410,21 +417,35 @@ body[data-theme="dark"] {
   flex-shrink: 0;
 }
 
+.agy-m3-pool-item[data-clickable="true"] {
+  cursor: pointer;
+}
+
+.agy-m3-pool-item[data-active="true"] {
+  background: var(--agy-theme-selected-bg, var(--agy-m3-surface-active));
+}
+
 .agy-m3-remove-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--agy-m3-text-muted);
   cursor: pointer;
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1;
   flex-shrink: 0;
-  opacity: 0.72;
+  opacity: 0.82;
+  transition: background-color 100ms ease, color 100ms ease, opacity 100ms ease;
+}
+
+.agy-m3-remove-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .agy-m3-remove-btn:hover {
@@ -447,7 +468,8 @@ body[data-theme="dark"] {
 }
 
 .agy-m3-add-btn:hover {
-  background: var(--agy-m3-surface-hover);
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-m3-inline-add {
@@ -492,7 +514,8 @@ body[data-theme="dark"] {
 }
 
 .agy-m3-action-row:hover {
-  background: var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover));
+  background: var(--agy-theme-hover-bg, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-m3-action-row:focus {
@@ -581,10 +604,16 @@ body[data-theme="dark"] {
 }
 
 /* Settings Accounts & Mods tabs and views */
+#agy-settings-tab-accounts:hover,
+#agy-settings-tab-mods:hover {
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover)) !important;
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text))) !important;
+}
+
 #agy-settings-tab-accounts[data-agy-tab-active="true"],
 #agy-settings-tab-mods[data-agy-tab-active="true"] {
-  background: var(--agy-m3-surface-active) !important;
-  color: var(--agy-m3-text) !important;
+  background: var(--agy-theme-selected-bg, var(--agy-m3-surface-active)) !important;
+  color: var(--agy-theme-selected-fg, var(--agy-theme-fg, var(--agy-m3-text))) !important;
   font-weight: 600 !important;
 }
 
@@ -610,26 +639,40 @@ body[data-theme="dark"] {
   padding: 20px 24px;
 }
 
+#agy-settings-mods-view {
+  padding: 14px 18px;
+  gap: 8px;
+}
+
 .agy-mods-container {
   width: 100%;
   max-width: 680px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
+}
+
+.agy-mods-container .agy-section-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: var(--agy-theme-fg, var(--agy-m3-text));
+  margin: 0;
+}
+
+.agy-mods-container .agy-card-sub {
+  font-size: 11.5px;
+  line-height: 1.35;
+  margin-bottom: 8px !important;
+  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
 }
 
 .agy-mods-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-}
-
-.agy-mod-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 6px;
 }
 
 .agy-mod-info {
@@ -637,18 +680,20 @@ body[data-theme="dark"] {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .agy-mod-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
-  color: var(--agy-m3-text);
+  line-height: 1.25;
+  color: var(--agy-theme-fg, var(--agy-m3-text));
 }
 
 .agy-mod-desc {
-  font-size: 12px;
-  color: var(--agy-m3-text-muted);
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
 }
 
 .agy-card {
@@ -660,6 +705,35 @@ body[data-theme="dark"] {
   flex-direction: column;
   gap: 12px;
   color: var(--agy-theme-fg, var(--agy-m3-text));
+}
+
+/* Keep .agy-card.agy-mod-row after .agy-card with higher specificity so mod rows
+   always stay horizontal and compact instead of inheriting vertical card padding. */
+.agy-card.agy-mod-row {
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 12px !important;
+  padding: 9px 12px !important;
+  border-radius: 9px !important;
+  min-height: 44px;
+  box-sizing: border-box;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.agy-card.agy-mod-row:hover {
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
+}
+
+.agy-card.agy-mod-row:hover .agy-mod-title,
+.agy-card.agy-mod-row:hover .agy-mod-desc {
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
+}
+
+.agy-card.agy-mod-row .agy-provider-switch {
+  flex-shrink: 0;
+  align-self: center;
 }
 
 .agy-provider-card {
@@ -804,12 +878,14 @@ body[data-theme="dark"] {
 }
 
 .agy-chatgpt-model-chip:hover {
-  background: var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover));
+  background: var(--agy-theme-hover-bg, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
   border-color: var(--agy-theme-accent, var(--agy-m3-accent));
 }
 
 .agy-chatgpt-model-chip.is-selected {
-  background: color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 16%, transparent);
+  background: var(--agy-theme-selected-bg, color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 16%, transparent));
+  color: var(--agy-theme-selected-fg, var(--agy-theme-fg, var(--agy-m3-text)));
   border-color: var(--agy-theme-accent, var(--agy-m3-accent));
 }
 
@@ -902,13 +978,13 @@ body[data-theme="dark"] {
 [role="menu"] [role="menuitem"][data-highlighted],
 [role="listbox"] [role="option"]:hover,
 [role="listbox"] [role="option"][data-highlighted] {
-  background-color: color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 18%, transparent) !important;
-  color: var(--agy-theme-fg, var(--agy-m3-text)) !important;
+  background-color: var(--agy-theme-hover-bg, color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 18%, transparent)) !important;
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text))) !important;
 }
 
 [data-agy-provider-model][aria-selected="true"] {
-  background-color: color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 24%, transparent) !important;
-  color: var(--agy-theme-fg, var(--agy-m3-text)) !important;
+  background-color: var(--agy-theme-selected-bg, color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 24%, transparent)) !important;
+  color: var(--agy-theme-selected-fg, var(--agy-theme-fg, var(--agy-m3-text))) !important;
   font-weight: 500;
 }
 
@@ -996,7 +1072,8 @@ button[data-agy-custom-model-icon="1"] > :first-child svg:not(.agy-model-logo) {
 
 .agy-chatgpt-model-option:hover,
 .agy-chatgpt-model-option[aria-selected="true"] {
-  background: var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover));
+  background: var(--agy-theme-hover-bg, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-provider-actions {
@@ -1028,8 +1105,8 @@ button[data-agy-custom-model-icon="1"] > :first-child svg:not(.agy-model-logo) {
 }
 
 .agy-provider-add-btn:hover {
-  background: var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover));
-  color: var(--agy-theme-fg, var(--agy-m3-text));
+  background: var(--agy-theme-hover-bg, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
   border-color: var(--agy-theme-accent, var(--agy-m3-accent));
 }
 
@@ -1103,7 +1180,14 @@ button[data-agy-custom-model-icon="1"] > :first-child svg:not(.agy-model-logo) {
 }
 
 .agy-provider-row:hover {
-  background: color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 12%, transparent);
+  background: var(--agy-theme-hover-bg, color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 12%, transparent));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
+}
+
+.agy-provider-row:hover .agy-m3-email,
+.agy-provider-row:hover .agy-m3-sub,
+.agy-provider-row:hover .agy-m3-type-tag {
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-provider-card[data-provider-enabled="false"] .agy-provider-list {
@@ -1160,9 +1244,14 @@ button[data-agy-custom-model-icon="1"] > :first-child svg:not(.agy-model-logo) {
   cursor: pointer;
 }
 
+.agy-seg-btn:hover {
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
+}
+
 .agy-seg-btn[data-active="true"] {
-  background: var(--agy-m3-surface);
-  color: var(--agy-m3-text);
+  background: var(--agy-theme-selected-bg, var(--agy-m3-surface));
+  color: var(--agy-theme-selected-fg, var(--agy-m3-text));
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
@@ -1244,7 +1333,8 @@ button[data-agy-custom-model-icon="1"] > :first-child svg:not(.agy-model-logo) {
 }
 
 .agy-btn-secondary:hover {
-  background: var(--agy-m3-surface-hover);
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-status-msg {
@@ -1394,16 +1484,25 @@ body[data-theme="dark"] .agy-collab-typing-pill {
   z-index: 0 !important;
   pointer-events: none !important;
   overflow: hidden !important;
+  background-color: var(--agy-bg-fallback, var(--agy-theme-bg, #08080a)) !important;
   contain: strict !important;
   isolation: isolate !important;
   will-change: transform !important;
   transform: translateZ(0) !important;
+  transition: none !important;
 }
 
 .agy-fx-bg-canvas {
   will-change: transform !important;
   transform: translateZ(0) !important;
   backface-visibility: hidden !important;
+}
+
+.agy-fx-bg-canvas[data-agy-staging="1"],
+.agy-fx-bg-image[data-agy-staging="1"],
+.agy-fx-bg-video[data-agy-staging="1"] {
+  opacity: 0 !important;
+  z-index: 1 !important;
 }
 
 /* GPU compositor layer promotion for Antigravity built-in seasonal snow and frost overlays.
@@ -1461,6 +1560,7 @@ body[data-theme="dark"] .agy-collab-typing-pill {
   height: 100% !important;
   display: block !important;
   pointer-events: none !important;
+  transition: none !important;
 }
 
 .agy-fx-bg-image {
@@ -1538,9 +1638,9 @@ html.agy-bg-active.agy-bg-glass[data-agy-theme] body,
 html.agy-bg-active.agy-bg-glass.agy-bg-glass [data-theme] {
   --sidebar: color-mix(in srgb, var(--agy-theme-sidebar, var(--agy-theme-bg, #0a0a0c)) 60%, transparent) !important;
   --color-sidebar: color-mix(in srgb, var(--agy-theme-sidebar, var(--agy-theme-bg, #0a0a0c)) 60%, transparent) !important;
-  --sidebar-secondary: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #141418)) 64%, transparent) !important;
-  --color-sidebar-secondary: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #141418)) 64%, transparent) !important;
-  --onyx-selected: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #141418)) 64%, transparent) !important;
+  --sidebar-secondary: color-mix(in srgb, var(--agy-theme-selected-bg, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #141418))) 82%, transparent) !important;
+  --color-sidebar-secondary: color-mix(in srgb, var(--agy-theme-selected-bg, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #141418))) 82%, transparent) !important;
+  --onyx-selected: color-mix(in srgb, var(--agy-theme-selected-bg, var(--agy-theme-sidebar-active, var(--agy-theme-surface, #141418))) 82%, transparent) !important;
   --card: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #141418)) 66%, transparent) !important;
   --color-card: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #141418)) 66%, transparent) !important;
   --secondary: color-mix(in srgb, var(--agy-theme-secondary, var(--agy-theme-raised, #1a1a1f)) 64%, transparent) !important;
@@ -1553,8 +1653,8 @@ html.agy-bg-active.agy-bg-glass.agy-bg-glass [data-theme] {
 html.agy-bg-active.agy-bg-glass aside:not([role="dialog"] *),
 html.agy-bg-active.agy-bg-glass .sidebar:not([role="dialog"] *):not(aside *),
 html.agy-bg-active.agy-bg-glass .bg-sidebar:not([role="dialog"] *):not(aside *):not(.sidebar *) {
-  backdrop-filter: blur(var(--agy-panel-blur, 10px)) saturate(1.25) !important;
-  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 10px)) saturate(1.25) !important;
+  backdrop-filter: blur(min(var(--agy-panel-blur, 8px), 12px)) !important;
+  -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 8px), 12px)) !important;
   isolation: isolate;
 }
 
@@ -1578,8 +1678,8 @@ html.agy-bg-active.agy-bg-glass [data-agy-role="composer"]:not(.surface-composer
 html.agy-bg-active.agy-bg-glass .chatbar {
   background: color-mix(in srgb, var(--agy-theme-bg, #0a0a0c) 72%, transparent) !important;
   background-color: color-mix(in srgb, var(--agy-theme-bg, #0a0a0c) 72%, transparent) !important;
-  backdrop-filter: blur(var(--agy-panel-blur, 14px)) saturate(1.25) !important;
-  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 14px)) saturate(1.25) !important;
+  backdrop-filter: blur(min(var(--agy-panel-blur, 10px), 12px)) !important;
+  -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 10px), 12px)) !important;
   border: 1px solid var(--agy-theme-border, rgba(255, 255, 255, 0.14)) !important;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16) !important;
   isolation: isolate;
@@ -1705,8 +1805,9 @@ html.agy-bg-active.agy-bg-glass .chatbar {
 
 .surface-composer-card [data-testid="voice-live-pill"]:not([class*="bg-red-"]):hover,
 [data-agy-role="composer"] [data-testid="voice-live-pill"]:not([class*="bg-red-"]):hover {
-  background: color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 28%, var(--agy-theme-card, transparent)) !important;
-  background-color: color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 28%, var(--agy-theme-card, transparent)) !important;
+  background: var(--agy-theme-hover-bg, color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 28%, var(--agy-theme-card, transparent))) !important;
+  background-color: var(--agy-theme-hover-bg, color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 28%, var(--agy-theme-card, transparent))) !important;
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text))) !important;
   opacity: 1 !important;
 }
 
@@ -1729,8 +1830,9 @@ html.agy-bg-active.agy-bg-glass .chatbar {
 .surface-composer-card button[aria-label*="Record voice" i]:not([class*="bg-red-"]):hover,
 [data-agy-role="composer"] button[data-tooltip-id="input-send-button-record-tooltip"]:not([class*="bg-red-"]):hover,
 [data-agy-role="composer"] button[aria-label*="Record voice" i]:not([class*="bg-red-"]):hover {
-  background: color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 18%, transparent) !important;
-  background-color: color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 18%, transparent) !important;
+  background: var(--agy-theme-hover-bg, color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 18%, transparent)) !important;
+  background-color: var(--agy-theme-hover-bg, color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 18%, transparent)) !important;
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text))) !important;
 }
 
 /* Borderless SSH: devbox row blending cleanly with Settings right above it */
@@ -1741,7 +1843,7 @@ html.agy-bg-active.agy-bg-glass .chatbar {
 [data-agy-role="ssh-pill"]:active,
 [data-agy-role="ssh-pill"] > button,
 [data-agy-role="ssh-pill"] > div,
-:has(> [data-agy-role="ssh-pill"]):not(aside):not(nav):not(.sidebar):not(.bg-sidebar):not(#mock-sidebar-footer) {
+[data-agy-role="ssh-pill-wrap"] {
   border: 0 !important;
   border-color: transparent !important;
   outline: none !important;
@@ -1751,7 +1853,7 @@ html.agy-bg-active.agy-bg-glass .chatbar {
 [data-agy-role="ssh-pill"],
 [data-agy-role="ssh-pill"] > button,
 [data-agy-role="ssh-pill"] > div,
-:has(> [data-agy-role="ssh-pill"]):not(aside):not(nav):not(.sidebar):not(.bg-sidebar):not(#mock-sidebar-footer) {
+[data-agy-role="ssh-pill-wrap"] {
   background: transparent !important;
   background-color: transparent !important;
 }
@@ -1763,8 +1865,9 @@ html.agy-bg-active.agy-bg-glass .chatbar {
 }
 
 [data-agy-role="ssh-pill"]:hover {
-  background: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)) 76%, transparent) !important;
-  background-color: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)) 76%, transparent) !important;
+  background: var(--agy-theme-hover-bg, color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)) 76%, transparent)) !important;
+  background-color: var(--agy-theme-hover-bg, color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)) 76%, transparent)) !important;
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text))) !important;
 }
 
 html.agy-bg-active.agy-bg-glass aside:not([role="dialog"] *),
@@ -1834,8 +1937,8 @@ html.agy-bg-active.light [role="dialog"] .bg-background {
 html.agy-bg-active.agy-bg-glass [role="dialog"],
 html.agy-bg-active.agy-bg-glass [role="alertdialog"] {
   background-color: color-mix(in srgb, var(--agy-theme-bg, #0a0a0c) 74%, transparent) !important;
-  backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
-  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
+  backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;
+  -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;
   border: 1px solid var(--agy-theme-border, rgba(255, 255, 255, 0.14)) !important;
   isolation: isolate;
 }
@@ -1875,8 +1978,8 @@ html.agy-bg-active.agy-bg-glass [role="menu"],
 html.agy-bg-active.agy-bg-glass [role="listbox"],
 html.agy-bg-active.agy-bg-glass #agy-account-menu {
   background-color: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #0e0e11)) 76%, transparent) !important;
-  backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
-  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
+  backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;
+  -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;
   border: 1px solid var(--agy-theme-border, rgba(255, 255, 255, 0.14)) !important;
   isolation: isolate;
 }
@@ -1903,11 +2006,8 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
    (<div class="agy-field relative flex items-center"><svg class="absolute left-2"/><input class="!pl-7 pr-7"/></div>).
    Keep the search icon position:absolute at left:8px so Tailwind's @layer utilities .\!pl-7 (28px !important)
    produces a crisp 6px gap between icon (8..22px) and placeholder text (28px), with zero double-border or clipping. */
-:has(> input[data-settings-search="true"]),
-:has(> input[data-testid="settings-search-input"]),
-[role="dialog"] :has(> input[placeholder*="Search" i]):not(#agy-appearance-panel *),
-[role="dialog"] :has(> input[type="search"]):not(#agy-appearance-panel *),
-[data-agy-role="settings-search"] {
+[data-agy-role="settings-search"],
+[role="dialog"] [data-agy-role="settings-search"] {
   position: relative !important;
   display: flex !important;
   flex-direction: row !important;
@@ -1929,13 +2029,7 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-:has(> input[data-settings-search="true"]) > svg,
-:has(> input[data-testid="settings-search-input"]) > svg,
-[role="dialog"] :has(> input[placeholder*="Search" i]):not(#agy-appearance-panel *) > svg,
-[role="dialog"] :has(> input[type="search"]):not(#agy-appearance-panel *) > svg,
 [data-agy-role="settings-search"] > svg,
-:has(> input[data-settings-search="true"]) > .google-symbols,
-:has(> input[data-testid="settings-search-input"]) > .google-symbols,
 [data-agy-role="settings-search"] > .google-symbols {
   position: absolute !important;
   left: 8px !important;
@@ -1952,8 +2046,6 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
   pointer-events: none;
 }
 
-:has(> input[data-settings-search="true"]) > button,
-:has(> input[data-testid="settings-search-input"]) > button,
 [data-agy-role="settings-search"] > button {
   position: absolute !important;
   right: 6px !important;
@@ -1961,10 +2053,6 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
   transform: translateY(-50%) !important;
 }
 
-:has(> input[data-settings-search="true"]) > input,
-:has(> input[data-testid="settings-search-input"]) > input,
-[role="dialog"] :has(> input[placeholder*="Search" i]):not(#agy-appearance-panel *) > input,
-[role="dialog"] :has(> input[type="search"]):not(#agy-appearance-panel *) > input,
 [data-agy-role="settings-search"] > input {
   flex: 1 1 auto !important;
   min-width: 0 !important;
@@ -1986,22 +2074,26 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
   font-size: 13px !important;
 }
 
-:has(> input[data-settings-search="true"]) > input::placeholder,
-:has(> input[data-testid="settings-search-input"]) > input::placeholder,
-[role="dialog"] :has(> input[placeholder*="Search" i]):not(#agy-appearance-panel *) > input::placeholder,
-[role="dialog"] :has(> input[type="search"]):not(#agy-appearance-panel *) > input::placeholder,
 [data-agy-role="settings-search"] > input::placeholder {
   color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted)) !important;
   opacity: 0.85;
 }
 
-:has(> input[data-settings-search="true"]):focus-within,
-:has(> input[data-testid="settings-search-input"]):focus-within,
-[role="dialog"] :has(> input[placeholder*="Search" i]):not(#agy-appearance-panel *):focus-within,
-[role="dialog"] :has(> input[type="search"]):not(#agy-appearance-panel *):focus-within,
 [data-agy-role="settings-search"]:focus-within {
   border-color: var(--agy-theme-accent, var(--agy-m3-accent)) !important;
   background-color: color-mix(in srgb, var(--agy-theme-input-focus-bg, var(--agy-theme-surface, #1a1a1f)) 78%, transparent) !important;
+}
+
+.agy-card,
+#agy-settings-accounts-view,
+#agy-settings-mods-view {
+  contain: layout style;
+}
+
+.agy-sidebar-row,
+[data-testid="conversation-row-history"] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 36px;
 }
 
 #agy-appearance-panel {
@@ -2083,7 +2175,8 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
 }
 
 .agy-overview-browser-item:hover {
-  background: var(--agy-m3-surface-hover, rgba(128, 128, 140, 0.14));
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover, rgba(128, 128, 140, 0.14)));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-overview-browser-item svg {
@@ -2255,8 +2348,13 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
 }
 
 .agy-add-type-card:hover {
-  background: var(--agy-m3-surface-hover);
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
   transform: translateY(-1px);
+}
+
+.agy-add-type-card:hover .agy-add-type-desc {
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-add-type-card.is-active {
@@ -2375,13 +2473,15 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
 
 .agy-theme-card:hover {
   border-color: var(--swatch-accent, var(--agy-m3-accent));
-  background: var(--agy-m3-surface-hover);
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-theme-card.is-selected {
   border-color: var(--swatch-accent, var(--agy-m3-accent));
   box-shadow: 0 0 0 1px var(--swatch-accent, var(--agy-m3-accent));
-  background: var(--agy-m3-surface-active);
+  background: var(--agy-theme-selected-bg, var(--agy-m3-surface-active));
+  color: var(--agy-theme-selected-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-theme-preview {
@@ -2826,10 +2926,15 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
   cursor: pointer;
 }
 
+.agy-bg-seg-btn:hover {
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
+}
+
 .agy-bg-seg-btn.is-active {
-  background: var(--agy-m3-surface-active);
+  background: var(--agy-theme-selected-bg, var(--agy-m3-surface-active));
   border-color: var(--agy-m3-accent);
-  color: var(--agy-m3-text);
+  color: var(--agy-theme-selected-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-bg-range {
@@ -2906,13 +3011,15 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
 
 .agy-bg-card:hover {
   border-color: var(--agy-m3-accent);
-  background: var(--agy-m3-surface-hover);
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-bg-card.is-selected {
   border-color: var(--agy-m3-accent);
   box-shadow: 0 0 0 1px var(--agy-m3-accent);
-  background: var(--agy-m3-surface-active);
+  background: var(--agy-theme-selected-bg, var(--agy-m3-surface-active));
+  color: var(--agy-theme-selected-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 .agy-bg-card-title {
@@ -2955,7 +3062,17 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
 
 #agy-sidebar-profile-bar:hover,
 #agy-sidebar-profile-bar[aria-expanded="true"] {
-  background: color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)) 76%, transparent);
+  background: var(--agy-theme-hover-bg, color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)) 76%, transparent));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
+}
+
+#agy-sidebar-profile-bar:hover .agy-sidebar-profile-name,
+#agy-sidebar-profile-bar:hover .agy-sidebar-profile-plan,
+#agy-sidebar-profile-bar:hover .agy-sidebar-profile-chevron,
+#agy-sidebar-profile-bar[aria-expanded="true"] .agy-sidebar-profile-name,
+#agy-sidebar-profile-bar[aria-expanded="true"] .agy-sidebar-profile-plan,
+#agy-sidebar-profile-bar[aria-expanded="true"] .agy-sidebar-profile-chevron {
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
 #agy-sidebar-profile-bar:focus,

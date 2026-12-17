@@ -60,18 +60,23 @@
   const MODS_VIEW_ID = "agy-settings-mods-view";
   const DEFAULT_MODS = {
     accountSwitcher: true,
+    neonModelLock: true,
     darcyIdentity: true,
     customTheme: true,
     snowEffect: true,
     onboardingBypass: true,
     instantSettings: true,
-    modelPicker: false,
   };
   const MOD_DEFINITIONS = [
     {
       id: "accountSwitcher",
       title: "Antigravity Account Switcher",
       description: "Work & personal Antigravity account pool with automatic cooldown rotation.",
+    },
+    {
+      id: "neonModelLock",
+      title: "Model Lock (Neon / Hydrogen / Orchestrator)",
+      description: "Prevent random flips to Carbon or other models and pin default chats to Gemini 4 Neon.",
     },
     {
       id: "darcyIdentity",
@@ -98,151 +103,157 @@
       title: "Instant Settings Injection",
       description: "Inject Settings tabs, Appearance, and profile UI immediately without idle delay.",
     },
-    {
-      id: "modelPicker",
-      title: "External Model Picker Injection (Experimental)",
-      description: "Inject ChatGPT/Claude/AI Studio models into the composer picker (off by default).",
-    },
   ];
-  function getModsState() {
-    return { ...DEFAULT_MODS, ...(latestConfig?.mods && typeof latestConfig.mods === "object" ? latestConfig.mods : {}) };
+  const SAVED_BG_BEFORE_DISABLE_KEY = "agy.savedBgBeforeDisable.v1";
+  const SNOW_MOD_STYLE_ID = "agy-mod-snow-style";
+
+  function sanitizeModsObject(rawMods) {
+    const out = { ...DEFAULT_MODS };
+    if (rawMods && typeof rawMods === "object") {
+      for (const key of Object.keys(DEFAULT_MODS)) {
+        if (typeof rawMods[key] === "boolean") {
+          out[key] = rawMods[key];
+        }
+      }
+    }
+    return out;
   }
+
+  function getModsState() {
+    return sanitizeModsObject(latestConfig?.mods);
+  }
+
   function isModEnabled(modId) {
     return getModsState()[modId] !== false;
   }
-  async function setModEnabled(modId, enabled) {
-    const nextMods = { ...getModsState(), [modId]: Boolean(enabled) };
-    if (latestConfig && typeof latestConfig === "object") {
-      latestConfig.mods = nextMods;
-    }
-    if (typeof window.agyAccountBridge?.saveConfig === "function") {
-      try {
-        latestConfig = await window.agyAccountBridge.saveConfig({ mods: nextMods });
-      } catch {}
-    }
-    if (modId === "customTheme" || modId === "snowEffect") {
-      applyThemeToDocument(loadThemeState());
-    }
-    if (modId === "modelPicker" && !enabled) {
-      cleanupForeignModelPicker();
-    }
-    lastFullWalkAt = 0;
-    runDomPass(true);
-  }
-  function cleanupForeignModelPicker() {
-    for (const el of document.querySelectorAll("[data-agy-provider-models='1'], .agy-native-picker-model-icon")) {
-      el.remove();
-    }
-    const btns = document.querySelectorAll(
-      ".surface-composer-card button[aria-haspopup='menu'], .surface-composer-card button[aria-haspopup='listbox'], [data-agy-role='composer'] button[aria-haspopup='menu'], [data-agy-role='composer'] button[aria-haspopup='listbox']"
-    );
-    for (const btn of btns) {
-      if (!(btn instanceof HTMLElement)) continue;
-      delete btn.dataset.agyCustomModelIcon;
-      btn.querySelectorAll(".agy-composer-model-icon").forEach((el) => el.remove());
-      btn.querySelectorAll("[data-agy-hidden-native-icon='1']").forEach((el) => {
-        if (el instanceof HTMLElement || el instanceof SVGElement) {
-          el.style.display = "";
-          delete el.dataset.agyHiddenNativeIcon;
+
+  function getActiveBackgroundBackup() {
+    try {
+      const raw = window.localStorage?.getItem(SAVED_BG_BEFORE_DISABLE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && parsed.id && parsed.id !== "none") {
+          return parsed;
         }
-      });
-      if (btn.dataset.agyOrigModelText !== undefined) {
-        const labelSpan = btn.querySelector("[data-agy-model-label='1']") || btn.querySelector("span");
-        if (labelSpan) labelSpan.textContent = btn.dataset.agyOrigModelText;
-        delete btn.dataset.agyOrigModelText;
+      }
+    } catch {}
+    if (
+      latestConfig?.background &&
+      typeof latestConfig.background === "object" &&
+      latestConfig.background.id &&
+      latestConfig.background.id !== "none"
+    ) {
+      return latestConfig.background;
+    }
+    return { id: "threads" };
+  }
+
+  function applySnowEffectModState() {
+    const enabled = isModEnabled("snowEffect");
+    let styleEl = document.getElementById(SNOW_MOD_STYLE_ID);
+    if (enabled) {
+      if (styleEl) styleEl.remove();
+      return;
+    }
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = SNOW_MOD_STYLE_ID;
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent =
+      '[data-testid="holiday-snow-overlay"], [data-testid="holiday-frost-overlay"] { display: none !important; }';
+  }
+
+  function syncCustomThemeModState(opts = {}) {
+    const enabled = isModEnabled("customTheme");
+    const engine = window.__agyBackgrounds;
+    if (!enabled) {
+      if (engine && typeof engine.getConfig === "function" && typeof engine.setConfig === "function") {
+        const curBg = engine.getConfig();
+        if (curBg && curBg.id && curBg.id !== "none") {
+          try {
+            window.localStorage?.setItem(SAVED_BG_BEFORE_DISABLE_KEY, JSON.stringify(curBg));
+          } catch {}
+        }
+        if (curBg?.id !== "none") {
+          engine.setConfig({ id: "none" }, { persist: false });
+        }
+      }
+      applyCustomTheme(null, { syncNative: false, syncBg: false, persistBg: false });
+      return;
+    }
+    const themeCfg = loadCustomTheme();
+    applyCustomTheme(themeCfg, {
+      syncNative: Boolean(opts.syncNative),
+      syncBg: true,
+      persistBg: Boolean(opts.persistBg),
+    });
+    if (engine && typeof engine.getConfig === "function" && typeof engine.setConfig === "function") {
+      const curBg = engine.getConfig();
+      if (!curBg || curBg.id === "none") {
+        const restored = getActiveBackgroundBackup();
+        if (restored && restored.id && restored.id !== "none") {
+          engine.setConfig(restored, { persist: false });
+        }
       }
     }
   }
+
+  function ensureCustomThemeModEnabled() {
+    if (isModEnabled("customTheme")) return;
+    const nextMods = { ...getModsState(), customTheme: true };
+    latestConfig = latestConfig && typeof latestConfig === "object" ? { ...latestConfig, mods: nextMods } : { mods: nextMods };
+    if (typeof window.agyAccountBridge?.saveConfig === "function") {
+      void Promise.resolve(window.agyAccountBridge.saveConfig({ mods: nextMods })).catch(() => {});
+    }
+    if (modsTabActive) renderModsViewContent();
+  }
+
+  async function applyModsState(nextMods) {
+    const cleanMods = sanitizeModsObject(nextMods);
+    latestConfig =
+      latestConfig && typeof latestConfig === "object"
+        ? { ...latestConfig, mods: cleanMods }
+        : { mods: cleanMods };
+    if (typeof window.agyAccountBridge?.saveConfig === "function") {
+      try {
+        const saved = await window.agyAccountBridge.saveConfig({ mods: cleanMods });
+        if (saved && typeof saved === "object") {
+          latestConfig = { ...saved, mods: sanitizeModsObject(saved.mods || cleanMods) };
+        }
+      } catch {}
+    }
+    syncCustomThemeModState({ syncNative: false, persistBg: false });
+    applySnowEffectModState();
+    if (!isModEnabled("accountSwitcher")) {
+      closeMenu();
+      hideAccountsView();
+      removeInjectedAccountsTab();
+    }
+    if (!isModEnabled("darcyIdentity")) {
+      const bar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
+      if (bar) bar.remove();
+      if (currentAnchor && currentAnchor.id === SIDEBAR_PROFILE_BAR_ID) {
+        currentAnchor = null;
+        closeMenu();
+      }
+      maskNativeGreetings();
+      maskSettingsDialogIdentity();
+    }
+    if (modsTabActive) renderModsViewContent();
+    lastFullWalkAt = 0;
+    runDomPass(true);
+  }
+
+  async function setModEnabled(modId, enabled) {
+    const nextMods = { ...getModsState(), [modId]: Boolean(enabled) };
+    await applyModsState(nextMods);
+  }
+
   const SETUP_BACKDROP_ID = "agy-setup-backdrop";
   const SETUP_MODAL_ID = "agy-setup-modal";
   const ADD_ACCOUNT_BACKDROP_ID = "agy-add-account-backdrop";
   const ADD_ACCOUNT_MODAL_ID = "agy-add-account-modal";
-  const MODELS_BROWSER_PANEL_ID = "agy-models-browser-panel";
-  const CHATGPT_USAGE_PANEL_ID = "agy-chatgpt-usage-panel";
-  const CHATGPT_SELECTED_MODEL_KEY = "agy.selectedChatGptModel.v1";
-  const CHATGPT_SELECTED_EFFORT_KEY = "agy.selectedChatGptEffort.v1";
-  const MODEL_FAMILY_ICONS = {
-    openai:
-      '<svg class="agy-model-logo agy-openai-logo" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">' +
-      '<path fill-rule="evenodd" clip-rule="evenodd" d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855l-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023l-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135l-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.795.795 0 0 0-.393.681zm1.097-2.365l2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z"/>' +
-      "</svg>",
-    claude:
-      '<svg class="agy-model-logo agy-claude-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">' +
-      '<path d="M8 1.8v12.4M1.8 8h12.4M3.6 3.6l8.8 8.8M12.4 3.6l-8.8 8.8"/>' +
-      '<circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/>' +
-      "</svg>",
-    gemini:
-      '<svg class="agy-model-logo agy-gemini-logo" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">' +
-      '<path d="M8 1.1c.48 3.65 3.25 6.42 6.9 6.9-3.65.48-6.42 3.25-6.9 6.9-.48-3.65-3.25-6.42-6.9-6.9 3.65-.48 6.42-3.25 6.9-6.9Z"/>' +
-      "</svg>",
-    deepseek:
-      '<svg class="agy-model-logo agy-deepseek-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      '<path d="M2.2 9.4c0-3.1 2.4-5.4 5.6-5.4 2.8 0 4.8 1.6 5.4 3.9l1.1-.8c-.1 2.2-1.2 3.9-2.8 4.8-1.4.8-3.2 1-5 .7-2.5-.4-4.3-1.5-4.3-3.2Z"/>' +
-      '<circle cx="9.6" cy="7.3" r="0.9" fill="currentColor" stroke="none"/>' +
-      "</svg>",
-    qwen:
-      '<svg class="agy-model-logo agy-qwen-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      '<polygon points="8,1.8 13.4,4.9 13.4,11.1 8,14.2 2.6,11.1 2.6,4.9"/>' +
-      '<path d="M8.5 8.5l4.4 4.4"/>' +
-      "</svg>",
-    llama:
-      '<svg class="agy-model-logo agy-llama-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      '<path d="M5.2 4.8c-1.8 0-3.2 1.4-3.2 3.2s1.4 3.2 3.2 3.2c2.1 0 3.5-6.4 5.6-6.4 1.8 0 3.2 1.4 3.2 3.2s-1.4 3.2-3.2 3.2c-2.1 0-3.5-6.4-5.6-6.4Z"/>' +
-      "</svg>",
-    mistral:
-      '<svg class="agy-model-logo agy-mistral-logo" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">' +
-      '<rect x="2" y="2.5" width="2.6" height="11" rx="0.5"/>' +
-      '<rect x="11.4" y="2.5" width="2.6" height="11" rx="0.5"/>' +
-      '<rect x="4.6" y="4.8" width="2.3" height="2.6" rx="0.4"/>' +
-      '<rect x="9.1" y="4.8" width="2.3" height="2.6" rx="0.4"/>' +
-      '<rect x="6.7" y="7.2" width="2.6" height="2.8" rx="0.4"/>' +
-      "</svg>",
-    kimi:
-      '<svg class="agy-model-logo agy-kimi-logo" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">' +
-      '<path d="M10.8 2.2a5.8 5.8 0 1 0 3 10.6 4.7 4.7 0 0 1-3-10.6Z"/>' +
-      '<circle cx="11.8" cy="4.4" r="1.2"/>' +
-      "</svg>",
-    glm:
-      '<svg class="agy-model-logo agy-glm-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      '<path d="M3 3.2h10L3 12.8h10"/>' +
-      "</svg>",
-    grok:
-      '<svg class="agy-model-logo agy-grok-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">' +
-      '<path d="M3 13L13 3M3.5 3.5l4 4M8.5 8.5l4 4"/>' +
-      "</svg>",
-    opencode:
-      '<svg class="agy-model-logo agy-opencode-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      '<path d="M5.4 4.2L2 8l3.4 3.8M10.6 4.2L14 8l-3.4 3.8M9.1 3.2L6.9 12.8"/>' +
-      "</svg>",
-  };
-  const OPENAI_LOGO_SVG = MODEL_FAMILY_ICONS.openai;
-
-  function detectModelFamily(provider = "", modelId = "", label = "") {
-    const p = String(provider || "").toLowerCase();
-    const hay = `${modelId || ""} ${label || ""}`.toLowerCase();
-    if (/\bclaude\b|\bopus\b|\bsonnet\b|\bhaiku\b|\bfable\b|\banthropic\b/.test(hay)) return "claude";
-    if (/\bgpt[- ]?[0-9]|\bo[134](?:\b|-)|\bchatgpt\b|\bopenai\b|\bastra\b|\bsol\b|\bterra\b/.test(hay)) return "openai";
-    if (/\bgemini\b|\bflash\b|\bimagen\b|\bveo\b|\baistudio\b/.test(hay)) return "gemini";
-    if (/\bdeepseek\b/.test(hay)) return "deepseek";
-    if (/\bqwen\b/.test(hay)) return "qwen";
-    if (/\bllama\b|\bmeta\b/.test(hay)) return "llama";
-    if (/\bmistral\b|\bcodestral\b|\bdevstral\b|\bpixtral\b|\bmixtral\b/.test(hay)) return "mistral";
-    if (/\bkimi\b|\bmoonshot\b/.test(hay)) return "kimi";
-    if (/\bglm\b|\bzhipu\b/.test(hay)) return "glm";
-    if (/\bgrok\b|\bxai\b/.test(hay)) return "grok";
-    if (p === "chatgpt" || p === "openai") return "openai";
-    if (p === "claude") return "claude";
-    if (p === "aistudio" || p === "antigravity" || p === "google") return "gemini";
-    if (p === "opencode") return "opencode";
-    return "";
-  }
-
-  function getModelFamilyIconSvg(provider = "", modelId = "", label = "") {
-    const family = detectModelFamily(provider, modelId, label);
-    return (family && MODEL_FAMILY_ICONS[family]) || "";
-  }
-  let cachedChatGptModels = [];
-  let chatGptModelsFetchedAt = 0;
 
   function syncThemeClass() {
     try {
@@ -455,19 +466,86 @@
     }
   }
 
+  let usageRefreshInFlight = null;
+  let usageRefreshForceInFlight = false;
+
   async function refreshUsage(force = false) {
     const bridge = window.agyAccountBridge;
     if (!bridge || typeof bridge.getUsage !== "function") return null;
     if (!force && latestUsage && Date.now() - usageFetchedAt < 45_000) {
       return latestUsage;
     }
-    try {
-      latestUsage = await bridge.getUsage({ forceRefresh: force, force });
-      usageFetchedAt = Date.now();
-      return latestUsage;
-    } catch {
-      return latestUsage;
+    if (usageRefreshInFlight && (!force || usageRefreshForceInFlight)) {
+      return usageRefreshInFlight;
     }
+    usageRefreshForceInFlight = Boolean(force);
+    const run = (async () => {
+      try {
+        latestUsage = await bridge.getUsage({ forceRefresh: force, force });
+        usageFetchedAt = Date.now();
+        return latestUsage;
+      } catch {
+        return latestUsage;
+      } finally {
+        if (usageRefreshInFlight === run) {
+          usageRefreshInFlight = null;
+          usageRefreshForceInFlight = false;
+        }
+      }
+    })();
+    usageRefreshInFlight = run;
+    return run;
+  }
+
+  function applyOptimisticProfileMutation(profile, patch) {
+    if (!latestStatus || !Array.isArray(latestStatus.profiles) || !profile) return;
+    const targetName = String(profile.name || "").trim().toLowerCase();
+    const targetEmail = String(profile.email || "").trim().toLowerCase();
+    const targetProvider = getProfileProviderId(profile);
+    const nextProfiles = latestStatus.profiles.map((p) => {
+      if (!p) return p;
+      const pName = String(p.name || "").trim().toLowerCase();
+      const pEmail = String(p.email || "").trim().toLowerCase();
+      const sameProvider = getProfileProviderId(p) === targetProvider;
+      const matches =
+        (targetName && pName === targetName) ||
+        (sameProvider && targetEmail && targetEmail.includes("@") && pEmail === targetEmail);
+      if (patch.active === true) {
+        if (matches) return { ...p, active: true, inPool: true };
+        return sameProvider ? { ...p, active: false } : p;
+      }
+      if (!matches) return p;
+      return { ...p, ...patch };
+    });
+    latestStatus = {
+      ...latestStatus,
+      ...(patch.active === true
+        ? { activeProfile: profile.name, activeEmail: profile.email || latestStatus.activeEmail }
+        : {}),
+      profiles: nextProfiles,
+    };
+  }
+
+  function computeAccountListSignature() {
+    const profiles = Array.isArray(latestStatus?.profiles) ? latestStatus.profiles : [];
+    const active = String(latestStatus?.activeProfile || "");
+    const pSig = profiles
+      .map((p) => {
+        if (!p) return "";
+        const q = getProfileQuotaLine(p.name) || "";
+        return [
+          p.name || "",
+          p.email || "",
+          p.authMethod || "",
+          p.hasCredentials ? "1" : "0",
+          p.inPool === false ? "0" : "1",
+          p.active ? "1" : "0",
+          p.inCooldown ? String(Math.floor((p.cooldownRemainingSec || 0) / 30)) : "0",
+          q,
+        ].join(":");
+      })
+      .join("|");
+    return `${active}#${menuError || ""}#${pSig}`;
   }
 
   // ---- Native Google Account Row Detection & Darcy Reed Mask ----
@@ -501,8 +579,8 @@
         id === SIDEBAR_PROFILE_BAR_ID ||
         id === CHAT_NOTE_ID ||
         id === ACCOUNTS_VIEW_ID ||
+        id === MODS_VIEW_ID ||
         id === APPEARANCE_PANEL_ID ||
-        id === MODELS_BROWSER_PANEL_ID ||
         id === SETUP_BACKDROP_ID ||
         id === ADD_ACCOUNT_BACKDROP_ID ||
         id === "agy-fx-bg-host")
@@ -586,7 +664,7 @@
 
   function applyIdentityMask(anchor) {
     if (!anchor) return;
-    const shouldMask = latestIdentity?.maskNativeIdentity !== false;
+    const shouldMask = isModEnabled("darcyIdentity") && latestIdentity?.maskNativeIdentity !== false;
     const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
     const avatarUrl = getAvatarUrl();
     const candidateEmails = getEmailSet(latestStatus);
@@ -731,7 +809,7 @@
 
   function maskNativeGreetings() {
     if (!document.body) return;
-    const shouldMask = latestIdentity?.maskNativeIdentity !== false;
+    const shouldMask = isModEnabled("darcyIdentity") && latestIdentity?.maskNativeIdentity !== false;
     const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
     const firstName = String(displayName).trim().split(/\s+/)[0] || "Darcy";
 
@@ -909,7 +987,7 @@
     if (!document.body) return;
     const dialogs = document.querySelectorAll("[role='dialog'], [role='alertdialog']");
     if (!dialogs.length) return;
-    const shouldMask = latestIdentity?.maskNativeIdentity !== false;
+    const shouldMask = isModEnabled("darcyIdentity") && latestIdentity?.maskNativeIdentity !== false;
     const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
     const candidateEmails = getEmailSet(latestStatus);
 
@@ -1037,7 +1115,7 @@
       if (!isSettings && !isSsh) continue;
       if (
         el.closest(
-          `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
+          `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
         )
       ) {
         continue;
@@ -1179,6 +1257,10 @@
 
   function ensureSidebarProfileBar() {
     let bar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
+    if (!isModEnabled("darcyIdentity")) {
+      if (bar) bar.remove();
+      return;
+    }
     if (bar && bar.isConnected && bar.nextElementSibling === null) {
       updateSidebarProfileBarContent(bar);
       return;
@@ -1240,7 +1322,7 @@
       const fallbackFracs = [];
       for (const g of groups) {
         const name = String(g?.displayName || "").toLowerCase();
-        if (name.includes("claude") || name.includes("chatgpt") || name.includes("ai studio")) continue;
+        if (name.includes("claude")) continue;
         const b = g?.buckets?.[0];
         if (b && typeof b.combinedRemainingFraction === "number") {
           fallbackFracs.push(Math.max(0, Math.min(1, b.combinedRemainingFraction)));
@@ -1293,19 +1375,6 @@
         if (parts.length > 0) return parts.join(" · ");
       }
     }
-    const gptUsage = getChatGptUsageFromSnapshot();
-    const matchedProfile = (latestStatus?.profiles || []).find((p) => p && p.name === profileName);
-    if (gptUsage && matchedProfile && getProfileProviderId(matchedProfile) === "chatgpt") {
-      const parts = [];
-      if (gptUsage.plan) parts.push(gptUsage.plan);
-      if (gptUsage.buckets.length > 0) {
-        const b = gptUsage.buckets[0];
-        const pct = typeof b.remainingFraction === "number" ? formatPct(b.remainingFraction) : b.remainingText || "";
-        const rt = formatResetShort(b.resetTime);
-        if (pct) parts.push(rt ? `${b.label} ${pct} (${rt})` : `${b.label} ${pct}`);
-      }
-      return parts.join(" · ");
-    }
     return "";
   }
 
@@ -1317,564 +1386,10 @@
       prev = text;
       text = text
         .replace(/^\s*\[[^\]]+\]\s*/i, "")
-        .replace(/^(?:models|openai|anthropic|google|chatgpt|claude|aistudio|opencode|antigravity|gemini|vertex|openrouter)\s*[:/]\s*/i, "")
+        .replace(/^(?:models|anthropic|google|claude|antigravity|gemini|vertex)\s*[:/]\s*/i, "")
         .trim();
     }
-    if (/^gpt-[a-z0-9.-]+$/i.test(text)) {
-      const parts = text.split("-");
-      const head = parts[0].toUpperCase() + (parts[1] ? `-${parts[1]}` : "");
-      const tail = parts.slice(2).map((p) => p.charAt(0).toUpperCase() + p.slice(1));
-      return [head, ...tail].join(" ");
-    }
     return text || String(raw || "").trim();
-  }
-
-  function normalizeChatGptModelList(raw) {
-    if (!Array.isArray(raw)) return [];
-    const seen = new Set();
-    const out = [];
-    for (const item of raw) {
-      if (!item) continue;
-      const id = typeof item === "string" ? item.trim() : String(item.id || item.slug || item.model || "").trim();
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      const label = formatModelDisplayName(
-        typeof item === "string" ? id : item.label || item.title || item.displayName || item.name || id
-      );
-      const thinkingEfforts = Array.isArray(item?.thinkingEfforts)
-        ? item.thinkingEfforts.filter((effort) => effort && typeof effort.id === "string")
-        : [];
-      out.push({ id, label, thinkingEfforts });
-    }
-    return out;
-  }
-
-  function getChatGptModelsFromSnapshot() {
-    // Prefer the freshly fetched catalog. Quota snapshots can lag behind it by days.
-    if (cachedChatGptModels.length && chatGptModelsFetchedAt && Date.now() - chatGptModelsFetchedAt < 300_000) {
-      return cachedChatGptModels;
-    }
-    const fromUsage = normalizeChatGptModelList(latestUsage?.chatgptModels || latestUsage?.chatgptUsage?.models);
-    if (fromUsage.length > 0) return fromUsage;
-    const fromStatus = normalizeChatGptModelList(latestStatus?.chatgptModels);
-    if (fromStatus.length > 0) return fromStatus;
-    return cachedChatGptModels;
-  }
-
-  function getChatGptUsageFromSnapshot() {
-    const raw = latestUsage?.chatgptUsage || latestStatus?.chatgptUsage || null;
-    if (!raw || typeof raw !== "object") return null;
-    const plan = String(raw.plan || raw.planType || raw.tier || "").trim();
-    const rawBuckets = Array.isArray(raw.buckets)
-      ? raw.buckets
-      : Array.isArray(raw.limits)
-        ? raw.limits
-        : [];
-    const buckets = [];
-    for (const b of rawBuckets) {
-      if (!b || typeof b !== "object") continue;
-      const label = formatModelDisplayName(b.label || b.name || b.model || b.window || "ChatGPT") || "ChatGPT";
-      let remainingFraction = null;
-      if (typeof b.remainingFraction === "number" && Number.isFinite(b.remainingFraction)) {
-        remainingFraction = Math.max(0, Math.min(1, b.remainingFraction));
-      } else if (typeof b.remaining === "number" && typeof b.limit === "number" && b.limit > 0) {
-        remainingFraction = Math.max(0, Math.min(1, b.remaining / b.limit));
-      } else if (typeof b.used === "number" && typeof b.limit === "number" && b.limit > 0) {
-        remainingFraction = Math.max(0, Math.min(1, (b.limit - b.used) / b.limit));
-      }
-      const remainingText =
-        typeof b.remaining === "number" && typeof b.limit === "number"
-          ? `${b.remaining}/${b.limit}`
-          : remainingFraction !== null
-            ? formatPct(remainingFraction)
-            : "";
-      buckets.push({
-        label,
-        remainingFraction,
-        remainingText,
-        resetTime: b.resetTime || b.resetsAt || b.resetAt || "",
-      });
-    }
-    return { plan, buckets };
-  }
-
-  function getSelectedChatGptModel() {
-    try {
-      const saved = window.localStorage?.getItem(CHATGPT_SELECTED_MODEL_KEY);
-      if (saved) return saved;
-    } catch {}
-    return String(latestConfig?.chatgpt?.model || "").trim();
-  }
-
-  function getSelectedChatGptEffort() {
-    try {
-      const saved = window.localStorage?.getItem(CHATGPT_SELECTED_EFFORT_KEY);
-      if (saved) return saved;
-    } catch {}
-    return String(latestConfig?.chatgpt?.thinkingEffort || "").trim();
-  }
-
-  function selectChatGptEffort(effort) {
-    try {
-      if (effort) window.localStorage?.setItem(CHATGPT_SELECTED_EFFORT_KEY, effort);
-      else window.localStorage?.removeItem(CHATGPT_SELECTED_EFFORT_KEY);
-    } catch {}
-    if (typeof window.agyAccountBridge?.saveConfig === "function") {
-      void Promise.resolve(window.agyAccountBridge.saveConfig({
-        chatgpt: { thinkingEffort: effort || "" },
-      })).catch(() => {});
-    }
-  }
-
-  function selectChatGptModel(modelId) {
-    if (!modelId) return;
-    try {
-      window.localStorage?.setItem(CHATGPT_SELECTED_MODEL_KEY, modelId);
-    } catch {}
-    const selected = getChatGptModelsFromSnapshot().find((model) => model.id === modelId);
-    const currentEffort = getSelectedChatGptEffort();
-    const allowedEfforts = selected?.thinkingEfforts?.map((effort) => effort.id) || [];
-    const thinkingEffort = allowedEfforts.includes(currentEffort) ? currentEffort : allowedEfforts[0] || "";
-    try {
-      if (thinkingEffort) window.localStorage?.setItem(CHATGPT_SELECTED_EFFORT_KEY, thinkingEffort);
-      else window.localStorage?.removeItem(CHATGPT_SELECTED_EFFORT_KEY);
-    } catch {}
-    if (typeof window.agyAccountBridge?.saveConfig === "function") {
-      void Promise.resolve(window.agyAccountBridge.saveConfig({
-        chatgpt: { model: modelId, thinkingEffort },
-      })).catch(() => {});
-    }
-  }
-
-  function refreshChatGptModelsIfNeeded() {
-    if (!latestUsage && typeof window.agyAccountBridge?.getUsage === "function") {
-      void refreshUsage(false).then(() => {
-        scheduleDomScan();
-      });
-    }
-    if (getChatGptModelsFromSnapshot().length > 0 && Date.now() - chatGptModelsFetchedAt < 60_000) return;
-    const hasChatGpt = (latestStatus?.profiles || []).some(
-      (p) => p && p.hasCredentials && getProfileProviderId(p) === "chatgpt"
-    );
-    if (!hasChatGpt) return;
-    const fetcher = window.agyAccountBridge?.listProviderModels;
-    if (typeof fetcher !== "function") return;
-    chatGptModelsFetchedAt = Date.now();
-    void Promise.resolve(fetcher("chatgpt"))
-      .then((res) => {
-        const list = normalizeProviderModels(res);
-        if (list.length > 0) {
-          cachedChatGptModels = list;
-          scheduleDomScan();
-        }
-      })
-      .catch(() => {});
-  }
-
-  // Providers whose models/usage we surface in the composer picker and usage
-  // panel. Antigravity's own models stay in its native picker, so it is only
-  // listed for usage, not model injection.
-  const PICKER_PROVIDER_META = [
-    { id: "chatgpt", label: "ChatGPT", cfgKey: "chatgpt" },
-    { id: "claude", label: "Claude", cfgKey: "claudeDesktop" },
-    { id: "aistudio", label: "AI Studio", cfgKey: "aiStudio" },
-    { id: "opencode", label: "OpenCode", cfgKey: "opencode" },
-  ];
-  let cachedProviderModels = {};
-  let providerModelsFetchedAt = 0;
-
-  function providerCfgKey(provider) {
-    return provider === "claude" ? "claudeDesktop" : provider === "aistudio" ? "aiStudio" : provider;
-  }
-  function providerModelStorageKey(provider) {
-    return provider === "chatgpt" ? CHATGPT_SELECTED_MODEL_KEY : `agy.selected.${provider}.model.v1`;
-  }
-  function providerEffortStorageKey(provider) {
-    return provider === "chatgpt" ? CHATGPT_SELECTED_EFFORT_KEY : `agy.selected.${provider}.effort.v1`;
-  }
-
-  function refreshProviderModelsIfNeeded() {
-    if (
-      providerModelsFetchedAt &&
-      Date.now() - providerModelsFetchedAt < 60_000 &&
-      Object.keys(cachedProviderModels).length > 0
-    ) {
-      return;
-    }
-    const unified = window.agyAccountBridge?.listUnifiedModels;
-    if (typeof unified !== "function") {
-      refreshChatGptModelsIfNeeded();
-      return;
-    }
-    providerModelsFetchedAt = Date.now();
-    void Promise.resolve(unified("all"))
-      .then((res) => {
-        const providers = res?.providers || {};
-        const next = {};
-        for (const meta of PICKER_PROVIDER_META) {
-          const entry = providers[meta.id];
-          const list = normalizeProviderModels(entry || []);
-          if (list.length > 0) next[meta.id] = list;
-        }
-        if (Array.isArray(next.chatgpt) && next.chatgpt.length > 0) {
-          cachedChatGptModels = next.chatgpt;
-          chatGptModelsFetchedAt = Date.now();
-        }
-        cachedProviderModels = next;
-        if (!Array.isArray(next.chatgpt) || next.chatgpt.length === 0) {
-          refreshChatGptModelsIfNeeded();
-        }
-        scheduleDomScan();
-      })
-      .catch(() => {
-        refreshChatGptModelsIfNeeded();
-      });
-  }
-
-  function getProviderModelsFromSnapshot(provider) {
-    if (provider === "chatgpt") return getChatGptModelsFromSnapshot();
-    return Array.isArray(cachedProviderModels[provider]) ? cachedProviderModels[provider] : [];
-  }
-
-  // listUnifiedModels returns the full catalog (30+ ChatGPT variants, every
-  // OpenCode/goal model). Curate each provider down to the good headliners so
-  // the composer picker stays usable; hard-cap every section.
-  const CHATGPT_HEADLINER_PATTERNS = [
-    /^gpt-6\.3-astra(-wm)?$/i,
-    /^gpt-6\.2-sol(-wm)?$/i,
-    /^gpt-6\.1-terra(-wm)?$/i,
-    /^gpt-6-luna(-wm)?$/i,
-    /^gpt-6$/i,
-  ];
-  const CLAUDE_HEADLINER_IDS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
-  const PROVIDER_SECTION_CAP = 6;
-
-  function curateProviderModels(provider, models) {
-    if (!Array.isArray(models) || models.length === 0) return [];
-    let curated = [];
-    if (provider === "chatgpt") {
-      const used = new Set();
-      for (const pat of CHATGPT_HEADLINER_PATTERNS) {
-        const hit = models.find((m) => !used.has(m.id) && pat.test(formatModelDisplayName(m.id)));
-        if (hit) {
-          curated.push(hit);
-          used.add(hit.id);
-        }
-      }
-      if (curated.length === 0) curated = models.slice(0, PROVIDER_SECTION_CAP);
-    } else if (provider === "claude") {
-      const byId = new Map(models.map((m) => [formatModelDisplayName(m.id).toLowerCase(), m]));
-      curated = CLAUDE_HEADLINER_IDS.map((id) => byId.get(id)).filter(Boolean);
-      if (curated.length === 0) curated = models.slice(0, PROVIDER_SECTION_CAP);
-    } else if (provider === "aistudio") {
-      const gemini = models.filter((m) => /^gemini/i.test(String(m.id)));
-      const base = gemini.length ? gemini : models;
-      const pro = base.filter((m) => /pro/i.test(m.id));
-      const flash = base.filter((m) => /flash/i.test(m.id) && !/pro/i.test(m.id));
-      const rest = base.filter((m) => !/pro|flash/i.test(m.id));
-      curated = [...pro, ...flash, ...rest].slice(0, 5);
-    } else {
-      // OpenCode's list is already backend-curated; just cap it.
-      curated = models.slice(0, 5);
-    }
-    return curated.slice(0, PROVIDER_SECTION_CAP);
-  }
-
-  function getSelectedProviderModel(provider) {
-    if (provider === "chatgpt") return getSelectedChatGptModel();
-    try {
-      const saved = window.localStorage?.getItem(providerModelStorageKey(provider));
-      if (saved) return saved;
-    } catch {}
-    return String(latestConfig?.[providerCfgKey(provider)]?.model || "").trim();
-  }
-  function getSelectedProviderEffort(provider) {
-    if (provider === "chatgpt") return getSelectedChatGptEffort();
-    try {
-      const saved = window.localStorage?.getItem(providerEffortStorageKey(provider));
-      if (saved) return saved;
-    } catch {}
-    return String(latestConfig?.[providerCfgKey(provider)]?.thinkingEffort || "").trim();
-  }
-  function selectProviderEffort(provider, effort) {
-    if (provider === "chatgpt") return selectChatGptEffort(effort);
-    try {
-      if (effort) window.localStorage?.setItem(providerEffortStorageKey(provider), effort);
-      else window.localStorage?.removeItem(providerEffortStorageKey(provider));
-    } catch {}
-    if (typeof window.agyAccountBridge?.saveConfig === "function") {
-      void Promise.resolve(
-        window.agyAccountBridge.saveConfig({ [providerCfgKey(provider)]: { thinkingEffort: effort || "" } })
-      ).catch(() => {});
-    }
-  }
-  const ACTIVE_PROVIDER_MODEL_KEY = "agyActiveProviderModelOverride";
-
-  function readActiveProviderModelOverride() {
-    try {
-      const raw = window.localStorage?.getItem(ACTIVE_PROVIDER_MODEL_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed && parsed.provider && parsed.modelId ? parsed : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function setActiveProviderModelOverride(nextOverride) {
-    try {
-      if (nextOverride && nextOverride.provider && nextOverride.modelId) {
-        window.localStorage?.setItem(ACTIVE_PROVIDER_MODEL_KEY, JSON.stringify(nextOverride));
-      } else {
-        window.localStorage?.removeItem(ACTIVE_PROVIDER_MODEL_KEY);
-      }
-    } catch {}
-    if (typeof window.agyAccountBridge?.saveConfig === "function") {
-      void Promise.resolve(
-        window.agyAccountBridge.saveConfig({ activeProviderModel: nextOverride || null })
-      ).catch(() => {});
-    }
-    syncComposerModelButtonOverride();
-  }
-
-  function syncComposerModelButtonOverride() {
-    if (!isModEnabled("modelPicker")) {
-      cleanupForeignModelPicker();
-      return;
-    }
-    const ov = readActiveProviderModelOverride();
-    const btns = document.querySelectorAll(
-      ".surface-composer-card button[aria-haspopup='menu'], .surface-composer-card button[aria-haspopup='listbox'], [data-agy-role='composer'] button[aria-haspopup='menu'], [data-agy-role='composer'] button[aria-haspopup='listbox']"
-    );
-    for (const btn of btns) {
-      if (!(btn instanceof HTMLElement)) continue;
-      const txt = (btn.textContent || "").trim();
-      const looksLikeModelBtn =
-        btn.dataset.agyOrigModelText !== undefined ||
-        /\bgemini\b|\bclaude\b|\bgpt[- ]?[0-9]|\bo[134]\b|\bsonnet\b|\bopus\b|\bhaiku\b|\bflash\b|\bpro\b/i.test(txt);
-      if (!looksLikeModelBtn) continue;
-
-      if (!ov) {
-        delete btn.dataset.agyCustomModelIcon;
-        if (btn.dataset.agyOrigModelText !== undefined) {
-          btn.querySelectorAll(".agy-composer-model-icon").forEach((el) => el.remove());
-          btn.querySelectorAll("[data-agy-hidden-native-icon='1']").forEach((el) => {
-            if (el instanceof HTMLElement || el instanceof SVGElement) {
-              el.style.display = "";
-              delete el.dataset.agyHiddenNativeIcon;
-            }
-          });
-          const labelSpan = btn.querySelector("[data-agy-model-label='1']") || btn.querySelector("span");
-          if (labelSpan) labelSpan.textContent = btn.dataset.agyOrigModelText;
-          delete btn.dataset.agyOrigModelText;
-        }
-        continue;
-      }
-
-      if (btn.dataset.agyOrigModelText === undefined) {
-        btn.dataset.agyOrigModelText = txt;
-      }
-      const cleanLabel = formatModelDisplayName(ov.label || ov.modelId);
-      let labelSpan = btn.querySelector("[data-agy-model-label='1']");
-      if (!labelSpan) {
-        const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
-        let tNode;
-        while ((tNode = walker.nextNode())) {
-          if ((tNode.nodeValue || "").trim()) {
-            const parent = tNode.parentElement;
-            if (parent && parent !== btn) {
-              parent.dataset.agyModelLabel = "1";
-              labelSpan = parent;
-            } else {
-              const wrap = document.createElement("span");
-              wrap.dataset.agyModelLabel = "1";
-              wrap.textContent = tNode.nodeValue;
-              tNode.parentNode.replaceChild(wrap, tNode);
-              labelSpan = wrap;
-            }
-            break;
-          }
-        }
-      }
-      if (labelSpan && labelSpan.textContent !== cleanLabel) {
-        labelSpan.textContent = cleanLabel;
-      }
-      for (const nativeIcon of btn.querySelectorAll("svg, img")) {
-        if (nativeIcon.closest(".agy-composer-model-icon")) continue;
-        // Keep the trailing chevron/caret SVG on the right side of the model button.
-        const box = nativeIcon.getBoundingClientRect();
-        const labelBox = labelSpan?.getBoundingClientRect?.();
-        if (labelBox && box.left >= labelBox.right - 2) continue;
-        if (nativeIcon instanceof HTMLElement || nativeIcon instanceof SVGElement) {
-          nativeIcon.style.display = "none";
-          nativeIcon.dataset.agyHiddenNativeIcon = "1";
-        }
-      }
-      let iconEl = btn.querySelector(".agy-composer-model-icon");
-      const composerIconSvg = getModelFamilyIconSvg(ov.provider, ov.modelId, cleanLabel);
-      if (composerIconSvg) {
-        btn.dataset.agyCustomModelIcon = "1";
-        if (!iconEl && labelSpan?.parentNode) {
-          iconEl = document.createElement("span");
-          iconEl.className = "agy-composer-model-icon";
-          iconEl.setAttribute("aria-hidden", "true");
-          labelSpan.parentNode.insertBefore(iconEl, labelSpan);
-        }
-        if (iconEl && iconEl.dataset.agyIconFamily !== detectModelFamily(ov.provider, ov.modelId, cleanLabel)) {
-          iconEl.dataset.agyIconFamily = detectModelFamily(ov.provider, ov.modelId, cleanLabel);
-          iconEl.innerHTML = composerIconSvg;
-        }
-      } else {
-        delete btn.dataset.agyCustomModelIcon;
-        if (iconEl) iconEl.remove();
-      }
-    }
-  }
-
-  const DEFAULT_THINKING_EFFORTS = [
-    { id: "low", label: "Low" },
-    { id: "standard", label: "Standard" },
-    { id: "medium", label: "Medium" },
-    { id: "high", label: "High" },
-    { id: "extended", label: "Extended" },
-  ];
-
-  function getEffortsForModel(provider, model) {
-    const raw = Array.isArray(model?.thinkingEfforts) ? model.thinkingEfforts : [];
-    if (raw.length > 0) return raw;
-    if (provider === "chatgpt") {
-      return [
-        { id: "low", label: "Low" },
-        { id: "standard", label: "Standard" },
-        { id: "high", label: "High" },
-        { id: "extended", label: "Extended" },
-      ];
-    }
-    return DEFAULT_THINKING_EFFORTS;
-  }
-
-  function selectProviderModel(provider, modelId) {
-    if (provider === "chatgpt") return selectChatGptModel(modelId);
-    if (!modelId) return;
-    try {
-      window.localStorage?.setItem(providerModelStorageKey(provider), modelId);
-    } catch {}
-    const selected = getProviderModelsFromSnapshot(provider).find((m) => m.id === modelId);
-    const currentEffort = getSelectedProviderEffort(provider);
-    const allowed = getEffortsForModel(provider, selected).map((e) => e.id);
-    const thinkingEffort = allowed.includes(currentEffort) ? currentEffort : allowed[0] || "standard";
-    try {
-      if (thinkingEffort) window.localStorage?.setItem(providerEffortStorageKey(provider), thinkingEffort);
-      else window.localStorage?.removeItem(providerEffortStorageKey(provider));
-    } catch {}
-    if (typeof window.agyAccountBridge?.saveConfig === "function") {
-      void Promise.resolve(
-        window.agyAccountBridge.saveConfig({ [providerCfgKey(provider)]: { model: modelId, thinkingEffort } })
-      ).catch(() => {});
-    }
-  }
-
-  function makeProviderEffortControl(provider, model) {
-    const efforts = getEffortsForModel(provider, model);
-    if (!efforts.length) return null;
-    const wrap = document.createElement("label");
-    wrap.className = "agy-chatgpt-thinking-control";
-    const label = document.createElement("span");
-    label.textContent = "Thinking effort";
-    const select = document.createElement("select");
-    select.className = "agy-input";
-    const saved = getSelectedProviderEffort(provider);
-    for (const effort of efforts) {
-      const option = document.createElement("option");
-      option.value = effort.id;
-      option.textContent = effort.label || effort.id;
-      select.appendChild(option);
-    }
-    if (efforts.some((effort) => effort.id === saved)) {
-      select.value = saved;
-    } else if (efforts.some((effort) => effort.id === "high")) {
-      select.value = "high";
-    }
-    select.addEventListener("click", (ev) => ev.stopPropagation());
-    select.addEventListener("change", (ev) => {
-      ev.stopPropagation();
-      selectProviderEffort(provider, select.value);
-      const ov = readActiveProviderModelOverride();
-      if (ov && ov.provider === provider) {
-        setActiveProviderModelOverride({ ...ov, thinkingEffort: select.value });
-      }
-    });
-    wrap.appendChild(label);
-    wrap.appendChild(select);
-    return wrap;
-  }
-
-  // Per-provider usage for the usage panel: Antigravity pool, Claude/ChatGPT
-  // quota snapshots, AI Studio connection, and OpenCode's free tier.
-  function collectProviderUsage() {
-    const profiles = latestStatus?.profiles || [];
-    const connected = (id) => profiles.filter((p) => p && p.hasCredentials && getProfileProviderId(p) === id);
-    const out = [];
-
-    const agy = connected("antigravity");
-    if (agy.length) {
-      const stats = getPooledStats();
-      const rows = [];
-      if (stats.pooledFrac !== null) {
-        rows.push({ label: "Pool", remainingFraction: stats.pooledFrac, remainingText: stats.pooledPctText, resetTime: "" });
-      }
-      out.push({ id: "antigravity", label: "Antigravity", plan: `${agy.length} account${agy.length > 1 ? "s" : ""}`, rows });
-    }
-
-    if (!isModEnabled("modelPicker")) {
-      return out;
-    }
-
-    const claude = connected("claude");
-    if (claude.length) {
-      const rows = [];
-      for (const p of claude) {
-        const q = p.quotaSnapshot;
-        if (q && typeof q.remainingFraction === "number") {
-          rows.push({
-            label: p.email || p.name || "Claude",
-            remainingFraction: Math.max(0, Math.min(1, q.remainingFraction)),
-            remainingText: formatPct(q.remainingFraction),
-            resetTime: q.resetTime || "",
-          });
-        }
-      }
-      out.push({ id: "claude", label: "Claude", plan: rows.length ? "" : "Connected", rows });
-    }
-
-    const gpt = connected("chatgpt");
-    if (gpt.length) {
-      const gptUsage = getChatGptUsageFromSnapshot();
-      let rows = (gptUsage?.buckets || []).map((b) => ({
-        label: b.label,
-        remainingFraction: b.remainingFraction,
-        remainingText: b.remainingText,
-        resetTime: b.resetTime,
-      }));
-      if (!rows.length) {
-        rows = gpt
-          .map((p) => p.quotaSnapshot)
-          .filter((q) => q && typeof q.remainingFraction === "number")
-          .map((q) => ({ label: "ChatGPT", remainingFraction: q.remainingFraction, remainingText: formatPct(q.remainingFraction), resetTime: q.resetTime || "" }));
-      }
-      out.push({ id: "chatgpt", label: "ChatGPT", plan: gptUsage?.plan || (rows.length ? "" : "Connected"), rows });
-    }
-
-    const ai = connected("aistudio");
-    if (ai.length) {
-      out.push({ id: "aistudio", label: "AI Studio", plan: "Connected", rows: [] });
-    }
-
-    if (getProviderModelsFromSnapshot("opencode").length > 0) {
-      out.push({ id: "opencode", label: "OpenCode", plan: "Free", rows: [] });
-    }
-
-    return out;
   }
 
   const PROVIDER_ENABLED_STORAGE_KEY = "agy.providerEnabled.v1";
@@ -1885,13 +1400,11 @@
   function getProfileProviderId(profile) {
     const m = String(profile?.authMethod || "").toLowerCase();
     if (m.startsWith("claude")) return "claude";
-    if (m.startsWith("aistudio") || m === "gemini-web") return "aistudio";
-    if (m.startsWith("chatgpt") || m === "openai" || m === "openai-web") return "chatgpt";
     return "antigravity";
   }
 
   function loadProviderEnabledMap() {
-    const defaults = { antigravity: true, claude: true, aistudio: true, chatgpt: true };
+    const defaults = { antigravity: true, claude: true };
     try {
       const raw = window.localStorage?.getItem(PROVIDER_ENABLED_STORAGE_KEY);
       if (!raw) return defaults;
@@ -1900,8 +1413,6 @@
       return {
         antigravity: parsed.antigravity !== false,
         claude: parsed.claude !== false,
-        aistudio: parsed.aistudio !== false,
-        chatgpt: parsed.chatgpt !== false,
       };
     } catch {
       return defaults;
@@ -1961,11 +1472,7 @@
 
       const titleEl = document.createElement("div");
       titleEl.className = "agy-provider-title";
-      if (provider.id === "chatgpt") {
-        titleEl.innerHTML = `${OPENAI_LOGO_SVG}<span>${provider.label}</span>`;
-      } else {
-        titleEl.textContent = provider.label;
-      }
+      titleEl.textContent = provider.label;
 
       const actions = document.createElement("div");
       actions.className = "agy-provider-actions";
@@ -2061,11 +1568,13 @@
         if (typeof window.agyAccountBridge?.switchProfile === "function") {
           row.dataset.clickable = "true";
           row.addEventListener("click", async () => {
+            applyOptimisticProfileMutation(profile, { active: true });
+            if (onMutate) onMutate(true);
             try {
               latestStatus = await window.agyAccountBridge.switchProfile(profile.name);
               usageFetchedAt = 0;
-              void refreshUsage(true);
-              if (onMutate) onMutate();
+              if (onMutate) onMutate(true);
+              void refreshUsage(true).then(() => scheduleAccountUiRender());
               scheduleDomScan();
             } catch (err) {
               if (onError) onError(err?.message || "Failed to activate account");
@@ -2082,13 +1591,17 @@
           rmBtn.textContent = "×";
           rmBtn.addEventListener("click", async (ev) => {
             ev.stopPropagation();
+            rmBtn.disabled = true;
+            applyOptimisticProfileMutation(profile, { inPool: false, active: false });
+            if (onMutate) onMutate(true);
             try {
               latestStatus = await window.agyAccountBridge.removeProfile(profile.name);
               usageFetchedAt = 0;
-              void refreshUsage(true);
-              if (onMutate) onMutate();
+              if (onMutate) onMutate(true);
+              void refreshUsage(true).then(() => scheduleAccountUiRender());
               scheduleDomScan();
             } catch (err) {
+              rmBtn.disabled = false;
               if (onError) onError(err?.message || "Failed to remove account");
             }
           });
@@ -2124,13 +1637,17 @@
           addBackBtn.textContent = "Add back";
           addBackBtn.addEventListener("click", async (ev) => {
             ev.stopPropagation();
+            addBackBtn.disabled = true;
+            applyOptimisticProfileMutation(profile, { inPool: true });
+            if (onMutate) onMutate(true);
             try {
               latestStatus = await window.agyAccountBridge.enableProfile(profile.name);
               usageFetchedAt = 0;
-              void refreshUsage(true);
-              if (onMutate) onMutate();
+              if (onMutate) onMutate(true);
+              void refreshUsage(true).then(() => scheduleAccountUiRender());
               scheduleDomScan();
             } catch (err) {
+              addBackBtn.disabled = false;
               if (onError) onError(err?.message || "Failed to re-add account");
             }
           });
@@ -2154,8 +1671,6 @@
 
   function getProfileTypeLabel(profile) {
     const m = String(profile?.authMethod || "").toLowerCase();
-    if (m.startsWith("aistudio") || m === "gemini-web") return "AI Studio";
-    if (m.startsWith("chatgpt") || m === "openai" || m === "openai-web") return "ChatGPT";
     if (m.startsWith("claude")) return "Claude Desktop";
     return "Antigravity";
   }
@@ -2205,7 +1720,16 @@
       emailEl.className = "agy-m3-email";
       emailEl.textContent = label;
       meta.appendChild(emailEl);
+      const activeKey = String(latestStatus?.activeProfile || latestStatus?.activeEmail || "").toLowerCase();
+      const isActive =
+        Boolean(profile.active) ||
+        (Boolean(activeKey) &&
+          (String(profile.name || "").toLowerCase() === activeKey ||
+            String(profile.email || "").toLowerCase() === activeKey));
+      if (isActive) row.setAttribute("data-active", "true");
+
       const subParts = [];
+      if (isActive) subParts.push("Active");
       const typeLabel = getProfileTypeLabel(profile);
       if (typeLabel) subParts.push(typeLabel);
       if (profile.inCooldown) {
@@ -2221,6 +1745,23 @@
       }
       row.appendChild(meta);
 
+      if (typeof window.agyAccountBridge?.switchProfile === "function") {
+        row.dataset.clickable = "true";
+        row.addEventListener("click", async () => {
+          applyOptimisticProfileMutation(profile, { active: true });
+          if (onMutate) onMutate(true);
+          try {
+            latestStatus = await window.agyAccountBridge.switchProfile(profile.name);
+            usageFetchedAt = 0;
+            if (onMutate) onMutate(true);
+            void refreshUsage(true).then(() => scheduleAccountUiRender());
+            scheduleDomScan();
+          } catch (err) {
+            if (onError) onError(err?.message || "Failed to switch account");
+          }
+        });
+      }
+
       if (typeof window.agyAccountBridge?.removeProfile === "function") {
         const rmBtn = document.createElement("button");
         rmBtn.type = "button";
@@ -2230,13 +1771,17 @@
         rmBtn.textContent = "×";
         rmBtn.addEventListener("click", async (ev) => {
           ev.stopPropagation();
+          rmBtn.disabled = true;
+          applyOptimisticProfileMutation(profile, { inPool: false, active: false });
+          if (onMutate) onMutate(true);
           try {
             latestStatus = await window.agyAccountBridge.removeProfile(profile.name);
             usageFetchedAt = 0;
-            void refreshUsage(true);
-            if (onMutate) onMutate();
+            if (onMutate) onMutate(true);
+            void refreshUsage(true).then(() => scheduleAccountUiRender());
             scheduleDomScan();
           } catch (err) {
+            rmBtn.disabled = false;
             if (onError) onError(err?.message || "Failed to remove account");
           }
         });
@@ -2281,13 +1826,17 @@
         addBtn.textContent = "Add back";
         addBtn.addEventListener("click", async (ev) => {
           ev.stopPropagation();
+          addBtn.disabled = true;
+          applyOptimisticProfileMutation(profile, { inPool: true });
+          if (onMutate) onMutate(true);
           try {
             latestStatus = await window.agyAccountBridge.enableProfile(profile.name);
             usageFetchedAt = 0;
-            void refreshUsage(true);
-            if (onMutate) onMutate();
+            if (onMutate) onMutate(true);
+            void refreshUsage(true).then(() => scheduleAccountUiRender());
             scheduleDomScan();
           } catch (err) {
+            addBtn.disabled = false;
             if (onError) onError(err?.message || "Failed to re-add account");
           }
         });
@@ -2482,16 +2031,6 @@
           desc: "Google OAuth login or devbox sync",
         },
         {
-          id: "aistudio",
-          title: "Google AI Studio",
-          desc: "Chrome sign-in or cookie file",
-        },
-        {
-          id: "chatgpt",
-          title: "ChatGPT",
-          desc: "chatgpt.com web session",
-        },
-        {
           id: "claude",
           title: "Claude Desktop",
           desc: "Local Claude account and usage",
@@ -2635,218 +2174,6 @@
         btnRow.appendChild(saveCurBtn);
         if (!onSyncTarget) btnRow.appendChild(syncBtn);
         form.appendChild(btnRow);
-      } else if (selectedType === "aistudio") {
-        const desc = document.createElement("div");
-        desc.className = "agy-card-sub";
-        desc.textContent =
-          "Sign in to Google AI Studio in Chrome/Patchright. Your session is saved automatically. You can also import an existing cookie file.";
-        form.appendChild(desc);
-
-        const labelInput = document.createElement("input");
-        labelInput.className = "agy-input";
-        labelInput.placeholder = "Profile label (e.g. aistudio-main)";
-        labelInput.value = `aistudio-${(latestStatus?.poolCount || 0) + 1}`;
-
-        const modelSelect = document.createElement("select");
-        modelSelect.className = "agy-input";
-        const curAiModel = latestConfig?.aiStudio?.model || "";
-        void populateDynamicModelSelect(modelSelect, "aistudio", curAiModel);
-
-        const btnRow = document.createElement("div");
-        btnRow.className = "agy-btn-row";
-
-        const signInBtn = document.createElement("button");
-        signInBtn.type = "button";
-        signInBtn.className = "agy-btn-primary";
-        signInBtn.textContent = "Sign in with Chrome";
-        signInBtn.addEventListener("click", async () => {
-          if (typeof window.agyAccountBridge?.signInAiStudioWeb !== "function") {
-            modalError = "AI Studio web session bridge unavailable. Re-apply agentic-patches and restart.";
-            renderBody();
-            return;
-          }
-          const label = labelInput.value.trim() || `aistudio-${(latestStatus?.poolCount || 0) + 1}`;
-          const model = modelSelect.value || latestConfig?.aiStudio?.model || "";
-          busy = true;
-          modalError = null;
-          modalInfo = null;
-          signInBtn.disabled = true;
-          signInBtn.textContent = "Complete sign-in in Chrome...";
-          try {
-            const res = await window.agyAccountBridge.signInAiStudioWeb({ name: label, model });
-            if (res?.status) latestStatus = res.status;
-            void populateDynamicModelSelect(modelSelect, "aistudio", model);
-            if (res?.captured) {
-              usageFetchedAt = 0;
-              await refreshStatus();
-              void refreshUsage(true);
-              closeAddAccountModal();
-              scheduleDomScan();
-              return;
-            }
-            modalInfo = "Finish sign-in in Chrome. The account will be captured automatically.";
-            busy = false;
-            renderBody();
-          } catch (err) {
-            modalError = err?.message || "Failed to open Google AI Studio sign-in";
-            busy = false;
-            renderBody();
-          }
-        });
-
-        const captureBtn = document.createElement("button");
-        captureBtn.type = "button";
-        captureBtn.className = "agy-btn-secondary";
-        captureBtn.textContent = "Import cookies from file";
-        captureBtn.addEventListener("click", async () => {
-          if (typeof window.agyAccountBridge?.captureAiStudioWeb !== "function") {
-            modalError = "AI Studio web session bridge unavailable. Re-apply agentic-patches and restart.";
-            renderBody();
-            return;
-          }
-          const label = labelInput.value.trim() || `aistudio-${(latestStatus?.poolCount || 0) + 1}`;
-          const model = modelSelect.value || latestConfig?.aiStudio?.model || "";
-          busy = true;
-          modalError = null;
-          modalInfo = null;
-          captureBtn.disabled = true;
-          try {
-            const res = await window.agyAccountBridge.captureAiStudioWeb({ name: label, model });
-            if (res?.cancelled) {
-              busy = false;
-              renderBody();
-              return;
-            }
-            if (res?.status) latestStatus = res.status;
-            await populateDynamicModelSelect(modelSelect, "aistudio", model);
-            usageFetchedAt = 0;
-            await refreshStatus();
-            void refreshUsage(true);
-            closeAddAccountModal();
-            scheduleDomScan();
-          } catch (err) {
-            modalError = err?.message || "Failed to import Google AI Studio cookies";
-            busy = false;
-            renderBody();
-          }
-        });
-
-        btnRow.appendChild(signInBtn);
-        btnRow.appendChild(captureBtn);
-        form.appendChild(btnRow);
-        const advanced = document.createElement("details");
-        const summary = document.createElement("summary");
-        summary.textContent = "Advanced: account name and default model";
-        advanced.appendChild(summary);
-        advanced.appendChild(labelInput);
-        advanced.appendChild(modelSelect);
-        form.appendChild(advanced);
-      } else if (selectedType === "chatgpt") {
-        const desc = document.createElement("div");
-        desc.className = "agy-card-sub";
-        desc.textContent =
-          "Sign in to ChatGPT in Chrome/Patchright. Your session is saved automatically. You can also import an existing cookie file.";
-        form.appendChild(desc);
-
-        const labelInput = document.createElement("input");
-        labelInput.className = "agy-input";
-        labelInput.placeholder = "Profile label (e.g. chatgpt-main)";
-        labelInput.value = `chatgpt-${(latestStatus?.poolCount || 0) + 1}`;
-
-        const modelSelect = document.createElement("select");
-        modelSelect.className = "agy-input";
-        const curGptModel = latestConfig?.chatgpt?.model || "";
-        void populateDynamicModelSelect(modelSelect, "chatgpt", curGptModel);
-
-        const btnRow = document.createElement("div");
-        btnRow.className = "agy-btn-row";
-
-        const signInBtn = document.createElement("button");
-        signInBtn.type = "button";
-        signInBtn.className = "agy-btn-primary";
-        signInBtn.textContent = "Sign in to ChatGPT";
-        signInBtn.addEventListener("click", async () => {
-          if (typeof window.agyAccountBridge?.signInChatGptWeb !== "function") {
-            modalError = "ChatGPT web session bridge unavailable. Re-apply agentic-patches and restart.";
-            renderBody();
-            return;
-          }
-          const label = labelInput.value.trim() || `chatgpt-${(latestStatus?.poolCount || 0) + 1}`;
-          const model = modelSelect.value || latestConfig?.chatgpt?.model || "";
-          busy = true;
-          modalError = null;
-          modalInfo = null;
-          signInBtn.disabled = true;
-          signInBtn.textContent = "Complete sign-in in Chrome...";
-          try {
-            const res = await window.agyAccountBridge.signInChatGptWeb({ name: label, model });
-            if (res?.status) latestStatus = res.status;
-            void populateDynamicModelSelect(modelSelect, "chatgpt", model);
-            if (res?.captured) {
-              usageFetchedAt = 0;
-              await refreshStatus();
-              void refreshUsage(true);
-              closeAddAccountModal();
-              scheduleDomScan();
-              return;
-            }
-            modalInfo = "Finish sign-in in Chrome. The account will be captured automatically.";
-            busy = false;
-            renderBody();
-          } catch (err) {
-            modalError = err?.message || "Failed to open ChatGPT sign-in";
-            busy = false;
-            renderBody();
-          }
-        });
-
-        const captureBtn = document.createElement("button");
-        captureBtn.type = "button";
-        captureBtn.className = "agy-btn-secondary";
-        captureBtn.textContent = "Import cookies from file";
-        captureBtn.addEventListener("click", async () => {
-          if (typeof window.agyAccountBridge?.captureChatGptWeb !== "function") {
-            modalError = "ChatGPT web session bridge unavailable. Re-apply agentic-patches and restart.";
-            renderBody();
-            return;
-          }
-          const label = labelInput.value.trim() || `chatgpt-${(latestStatus?.poolCount || 0) + 1}`;
-          const model = modelSelect.value || latestConfig?.chatgpt?.model || "";
-          busy = true;
-          modalError = null;
-          modalInfo = null;
-          captureBtn.disabled = true;
-          try {
-            const res = await window.agyAccountBridge.captureChatGptWeb({ name: label, model });
-            if (res?.cancelled) {
-              busy = false;
-              renderBody();
-              return;
-            }
-            if (res?.status) latestStatus = res.status;
-            await populateDynamicModelSelect(modelSelect, "chatgpt", model);
-            usageFetchedAt = 0;
-            await refreshStatus();
-            void refreshUsage(true);
-            closeAddAccountModal();
-            scheduleDomScan();
-          } catch (err) {
-            modalError = err?.message || "Failed to import ChatGPT cookies";
-            busy = false;
-            renderBody();
-          }
-        });
-
-        btnRow.appendChild(signInBtn);
-        btnRow.appendChild(captureBtn);
-        form.appendChild(btnRow);
-        const advanced = document.createElement("details");
-        const summary = document.createElement("summary");
-        summary.textContent = "Advanced: account name and default model";
-        advanced.appendChild(summary);
-        advanced.appendChild(labelInput);
-        advanced.appendChild(modelSelect);
-        form.appendChild(advanced);
       } else if (selectedType === "claude") {
         const desc = document.createElement("div");
         desc.className = "agy-card-sub";
@@ -2918,34 +2245,57 @@
     document.body.appendChild(bd);
   }
 
-  function renderMenu() {
+  let lastMenuRenderSig = "";
+  let lastAccountsRenderSig = "";
+  let accountUiRafId = null;
+
+  function scheduleAccountUiRender() {
+    if (accountUiRafId !== null) return;
+    const run = () => {
+      accountUiRafId = null;
+      if (menuOpen) renderMenu();
+      if (accountsTabActive) renderAccountsViewContent();
+    };
+    if (typeof window.requestAnimationFrame === "function") {
+      accountUiRafId = window.requestAnimationFrame(run);
+    } else {
+      accountUiRafId = setTimeout(run, 16);
+    }
+  }
+
+  function renderMenu(force = false) {
     syncThemeClass();
     const menu = getOrCreateMenu();
-    menu.innerHTML = "";
+    const nextSig = computeAccountListSignature();
+    if (!force && !menu.hidden && nextSig === lastMenuRenderSig && menu.childElementCount > 0) {
+      return;
+    }
+    lastMenuRenderSig = nextSig;
 
+    const frag = document.createDocumentFragment();
     const headerLabel = document.createElement("div");
     headerLabel.className = "agy-m3-section-label";
     headerLabel.textContent = "Account pool";
-    menu.appendChild(headerLabel);
+    frag.appendChild(headerLabel);
 
-    renderPoolList(menu, {
-      onMutate: () => renderMenu(),
+    renderPoolList(frag, {
+      onMutate: (f) => renderMenu(Boolean(f)),
       onError: (msg) => {
         menuError = msg;
-        renderMenu();
+        renderMenu(true);
       },
     });
 
     const midDivider = document.createElement("div");
     midDivider.className = "agy-m3-divider";
-    menu.appendChild(midDivider);
+    frag.appendChild(midDivider);
 
     const quickActions = [
       {
         label: "+ Add Antigravity",
         run: async () => {
           await addAntigravityAccountFlow();
-          renderMenu();
+          renderMenu(true);
         },
       },
     ];
@@ -2973,45 +2323,49 @@
           await act.run();
         } catch (err) {
           menuError = err?.message || `Failed: ${act.label}`;
-          renderMenu();
+          renderMenu(true);
         }
       });
       actionList.appendChild(btn);
     }
-    menu.appendChild(actionList);
+    frag.appendChild(actionList);
 
     if (menuError) {
       const errEl = document.createElement("div");
       errEl.className = "agy-m3-error";
       errEl.textContent = menuError;
-      menu.appendChild(errEl);
+      frag.appendChild(errEl);
     }
 
+    menu.replaceChildren(frag);
     positionMenu(menu, currentAnchor);
   }
 
   function openMenu() {
-    if (!currentAnchor) return;
+    if (!currentAnchor || !isModEnabled("accountSwitcher")) return;
     menuOpen = true;
     menuError = null;
     currentAnchor.setAttribute("aria-expanded", "true");
-    renderMenu();
+    renderMenu(true);
   }
 
   function closeMenu() {
     menuOpen = false;
+    lastMenuRenderSig = "";
     const menu = document.getElementById(MENU_ID);
     if (menu) menu.hidden = true;
     if (currentAnchor) currentAnchor.setAttribute("aria-expanded", "false");
   }
 
   function toggleMenu() {
-    if (menuOpen) closeMenu();
-    else {
-      void Promise.all([refreshStatus(), refreshConfigAndIdentity()]).then(() => {
-        if (currentAnchor) openMenu();
-      });
+    if (menuOpen) {
+      closeMenu();
+      return;
     }
+    if (currentAnchor) openMenu();
+    void Promise.all([refreshStatus(), refreshConfigAndIdentity(), refreshUsage(false)]).then(() => {
+      if (menuOpen && currentAnchor) renderMenu();
+    });
   }
 
   // ---- Shared Remote/Local Configuration Form Builder ----
@@ -3350,8 +2704,9 @@
       if (!SETTINGS_NAV_LABELS.has(label)) continue;
       if (
         btn.id === SETTINGS_TAB_ID ||
+        btn.id === SETTINGS_MODS_TAB_ID ||
         btn.closest(
-          `#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
+          `#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
         )
       ) {
         continue;
@@ -3456,51 +2811,141 @@
     return null;
   }
 
-  function renderAccountsViewContent() {
+  function renderAccountsViewContent(force = false) {
     const view = document.getElementById(ACCOUNTS_VIEW_ID);
     if (!view) return;
-    view.innerHTML = "";
-    view.appendChild(
-      buildAccountManagerContent({
-        isSetupModal: false,
-        onDone: () => renderAccountsViewContent(),
-      })
-    );
+    const nextSig = computeAccountListSignature() + "#" + String(latestConfig?.accountMode || "");
+    if (!force && nextSig === lastAccountsRenderSig && view.childElementCount > 0) {
+      return;
+    }
+    lastAccountsRenderSig = nextSig;
+    const nextNode = buildAccountManagerContent({
+      isSetupModal: false,
+      onDone: () => renderAccountsViewContent(true),
+    });
+    view.replaceChildren(nextNode);
   }
 
   function buildModsManagerContent() {
     const wrap = document.createElement("div");
     wrap.className = "agy-mods-container";
+    wrap.style.maxWidth = "640px";
+    wrap.style.gap = "10px";
+
+    const mods = getModsState();
+    const enabledCount = MOD_DEFINITIONS.filter((def) => mods[def.id] !== false).length;
+
+    const topBar = document.createElement("div");
+    topBar.style.display = "flex";
+    topBar.style.alignItems = "center";
+    topBar.style.justifyContent = "space-between";
+    topBar.style.gap = "12px";
+    topBar.style.flexWrap = "wrap";
+
+    const titleGroup = document.createElement("div");
+    titleGroup.style.display = "flex";
+    titleGroup.style.flexDirection = "column";
+    titleGroup.style.gap = "2px";
+
+    const hdrRow = document.createElement("div");
+    hdrRow.style.display = "inline-flex";
+    hdrRow.style.alignItems = "center";
+    hdrRow.style.gap = "8px";
+
     const hdr = document.createElement("div");
     hdr.className = "agy-section-title";
+    hdr.style.margin = "0";
     hdr.textContent = "Mod Manager";
-    wrap.appendChild(hdr);
+
+    const countPill = document.createElement("span");
+    countPill.style.fontSize = "11px";
+    countPill.style.fontWeight = "600";
+    countPill.style.padding = "2px 7px";
+    countPill.style.borderRadius = "999px";
+    countPill.style.border = "1px solid var(--agy-m3-border, rgba(128,128,140,0.22))";
+    countPill.style.background = "var(--agy-m3-surface-subtle, rgba(128,128,140,0.12))";
+    countPill.style.color = "var(--agy-m3-text-muted)";
+    countPill.textContent = `${enabledCount}/${MOD_DEFINITIONS.length} on`;
+
+    hdrRow.appendChild(hdr);
+    hdrRow.appendChild(countPill);
+
     const sub = document.createElement("div");
     sub.className = "agy-card-sub";
-    sub.style.marginBottom = "12px";
-    sub.textContent = "Toggle individual Antigravity patches and UI mods on the fly.";
-    wrap.appendChild(sub);
+    sub.style.margin = "0";
+    sub.textContent = "Toggle Antigravity patches and UI mods on the fly.";
 
-    const list = document.createElement("div");
-    list.className = "agy-mods-list";
-    const mods = getModsState();
-    for (const def of MOD_DEFINITIONS) {
-      const card = document.createElement("div");
-      card.className = "agy-card agy-mod-row";
+    titleGroup.appendChild(hdrRow);
+    titleGroup.appendChild(sub);
+
+    const controls = document.createElement("div");
+    controls.style.display = "inline-flex";
+    controls.style.alignItems = "center";
+    controls.style.gap = "6px";
+    controls.style.flexShrink = "0";
+
+    const enableAllBtn = document.createElement("button");
+    enableAllBtn.type = "button";
+    enableAllBtn.className = "agy-bg-seg-btn";
+    enableAllBtn.style.padding = "4px 10px";
+    enableAllBtn.style.fontSize = "12px";
+    enableAllBtn.textContent = "Enable all";
+    enableAllBtn.disabled = enabledCount === MOD_DEFINITIONS.length;
+    enableAllBtn.addEventListener("click", () => {
+      void applyModsState(DEFAULT_MODS);
+    });
+
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "agy-bg-seg-btn";
+    resetBtn.style.padding = "4px 10px";
+    resetBtn.style.fontSize = "12px";
+    resetBtn.textContent = "Reset";
+    resetBtn.title = "Restore default Antigravity mod states";
+    resetBtn.addEventListener("click", () => {
+      void applyModsState(DEFAULT_MODS);
+    });
+
+    controls.appendChild(enableAllBtn);
+    controls.appendChild(resetBtn);
+    topBar.appendChild(titleGroup);
+    topBar.appendChild(controls);
+    wrap.appendChild(topBar);
+
+    const listCard = document.createElement("div");
+    listCard.className = "agy-card agy-mods-list";
+    listCard.style.padding = "2px 0";
+    listCard.style.gap = "0";
+
+    MOD_DEFINITIONS.forEach((def, idx) => {
+      const row = document.createElement("div");
+      row.className = "agy-mod-row";
+      row.dataset.modId = def.id;
+      row.style.padding = "9px 14px";
+      row.style.gap = "12px";
+      if (idx > 0) {
+        row.style.borderTop = "1px solid var(--agy-m3-border, rgba(128,128,140,0.16))";
+      }
 
       const infoCol = document.createElement("div");
       infoCol.className = "agy-mod-info";
+      infoCol.style.gap = "1px";
       const titleEl = document.createElement("div");
       titleEl.className = "agy-mod-title";
+      titleEl.style.fontSize = "13px";
+      titleEl.style.lineHeight = "1.3";
       titleEl.textContent = def.title;
       const descEl = document.createElement("div");
       descEl.className = "agy-mod-desc";
+      descEl.style.fontSize = "11.5px";
+      descEl.style.lineHeight = "1.35";
       descEl.textContent = def.description;
       infoCol.appendChild(titleEl);
       infoCol.appendChild(descEl);
 
       const switchLabel = document.createElement("label");
       switchLabel.className = "agy-provider-switch";
+      switchLabel.style.flexShrink = "0";
       const toggle = document.createElement("input");
       toggle.type = "checkbox";
       toggle.setAttribute("role", "switch");
@@ -3517,11 +2962,11 @@
       switchLabel.appendChild(toggle);
       switchLabel.appendChild(track);
 
-      card.appendChild(infoCol);
-      card.appendChild(switchLabel);
-      list.appendChild(card);
-    }
-    wrap.appendChild(list);
+      row.appendChild(infoCol);
+      row.appendChild(switchLabel);
+      listCard.appendChild(row);
+    });
+    wrap.appendChild(listCard);
     return wrap;
   }
 
@@ -4144,13 +3589,25 @@ html.agy-custom-theme-active .agy-btn-primary {
     try {
       window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(next));
     } catch {}
+    const isCustomSelection = Boolean(next && (next.name !== "default" || next.accentOverride || next.bgOverride));
+    let payload = { theme: next };
+    if (isCustomSelection && !isModEnabled("customTheme")) {
+      const nextMods = { ...getModsState(), customTheme: true };
+      latestConfig =
+        latestConfig && typeof latestConfig === "object"
+          ? { ...latestConfig, mods: nextMods, theme: next }
+          : { mods: nextMods, theme: next };
+      payload = { theme: next, mods: nextMods };
+      if (modsTabActive) renderModsViewContent();
+    }
     if (typeof window.agyAccountBridge?.saveConfig === "function") {
-      void Promise.resolve(window.agyAccountBridge.saveConfig({ theme: next })).catch(() => {});
+      void Promise.resolve(window.agyAccountBridge.saveConfig(payload)).catch(() => {});
     }
     applyCustomTheme(next, { syncNative: true, syncBg: true });
   }
 
-  applyCustomTheme(loadCustomTheme(), { syncNative: false, syncBg: true });
+  syncCustomThemeModState({ syncNative: false, persistBg: false });
+  applySnowEffectModState();
 
   function isAppearancePaneActive(info) {
     if (!info || !info.contentPane || accountsTabActive) return false;
@@ -4377,6 +3834,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     defaultThemeBtn.textContent = "Default";
     defaultThemeBtn.title = "Reset to default Hot Pink + Threads theme";
     defaultThemeBtn.addEventListener("click", () => {
+      ensureCustomThemeModEnabled();
       saveAndApplyCustomTheme({
         name: "pink",
         customBg: "#d9468f",
@@ -4922,6 +4380,9 @@ html.agy-custom-theme-active .agy-btn-primary {
         card.appendChild(nameEl);
 
         card.addEventListener("click", () => {
+          if (opt.id !== "none") {
+            ensureCustomThemeModEnabled();
+          }
           engine.setConfig({ id: opt.id });
           clearBtn.style.display = opt.id === "none" ? "none" : "";
           for (const el of grid.querySelectorAll(".agy-bg-card")) {
@@ -5037,8 +4498,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     const isIgnored = (el) =>
       Boolean(
         el.closest(`#${APPEARANCE_PANEL_ID}`) ||
-          el.closest(`#${MODELS_BROWSER_PANEL_ID}`) ||
-          el.closest(`#${ACCOUNTS_VIEW_ID}`)
+          el.closest(`#${ACCOUNTS_VIEW_ID}`) ||
+          el.closest(`#${MODS_VIEW_ID}`)
       );
 
     let headingEl = null;
@@ -5071,8 +4532,8 @@ html.agy-custom-theme-active .agy-btn-primary {
         (c) =>
           c instanceof HTMLElement &&
           c.id !== APPEARANCE_PANEL_ID &&
-          c.id !== MODELS_BROWSER_PANEL_ID &&
-          c.id !== ACCOUNTS_VIEW_ID
+          c.id !== ACCOUNTS_VIEW_ID &&
+          c.id !== MODS_VIEW_ID
       );
       if (siblings.length >= 2) {
         const nonHeadingSiblings = siblings.filter((s) => s !== cur);
@@ -5086,7 +4547,6 @@ html.agy-custom-theme-active .agy-btn-primary {
           if (
             next instanceof HTMLElement &&
             next.id !== APPEARANCE_PANEL_ID &&
-            next.id !== MODELS_BROWSER_PANEL_ID &&
             !next.querySelector("button, input, select, [role='switch'], [role='radiogroup']") &&
             (typeof next.getBoundingClientRect === "function" ? next.getBoundingClientRect().height : 0) <= 56 &&
             (next.textContent || "").trim().length > 0 &&
@@ -5104,7 +4564,6 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (
       nextDirect instanceof HTMLElement &&
       nextDirect.id !== APPEARANCE_PANEL_ID &&
-      nextDirect.id !== MODELS_BROWSER_PANEL_ID &&
       !nextDirect.querySelector("button, input, select, [role='switch'], [role='radiogroup']") &&
       (typeof nextDirect.getBoundingClientRect === "function" ? nextDirect.getBoundingClientRect().height : 0) <= 56 &&
       (nextDirect.textContent || "").trim().length > 0 &&
@@ -5160,551 +4619,6 @@ html.agy-custom-theme-active .agy-btn-primary {
     panel.id = APPEARANCE_PANEL_ID;
     insertPanelIntoNativeSettingsColumn(info.contentPane, panel, ["appearance"]);
     renderAppearancePanel(panel);
-  }
-
-  function isModelsPaneActive(info) {
-    if (!info || !info.contentPane || accountsTabActive) return false;
-    if (lastClickedSettingsTab === "models") return true;
-    const modelsBtn = info.siblingBtns?.find((b) => (b.textContent || "").trim().toLowerCase() === "models");
-    if (modelsBtn) {
-      if (
-        modelsBtn.getAttribute("aria-selected") === "true" ||
-        modelsBtn.getAttribute("data-state") === "active" ||
-        modelsBtn.getAttribute("aria-current") === "page" ||
-        modelsBtn.getAttribute("data-active") === "true"
-      ) {
-        return true;
-      }
-      const cls = String(modelsBtn.className || "").toLowerCase();
-      if (cls.includes("active") || cls.includes("selected")) return true;
-      const bg = getComputedStyle(modelsBtn).backgroundColor;
-      if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") {
-        return true;
-      }
-    }
-    const nodes = info.contentPane.querySelectorAll("h1, h2, h3, [role='heading'], div, span, label");
-    let checked = 0;
-    for (const el of nodes) {
-      if (++checked > 120) break;
-      if (el.closest(`#${MODELS_BROWSER_PANEL_ID}`) || el.closest(`#${APPEARANCE_PANEL_ID}`)) continue;
-      if (el.childElementCount > 0) continue;
-      const txt = (el.textContent || "").trim().toLowerCase();
-      if (
-        txt === "models" ||
-        txt === "ai models" ||
-        txt === "language models" ||
-        txt === "default model" ||
-        txt === "model providers"
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function openIntegratedBrowser(targetUrl = "https://aistudio.google.com/") {
-    if (typeof window.agyAccountBridge?.openBrowser === "function") {
-      void window.agyAccountBridge.openBrowser(targetUrl).catch(() => window.open(targetUrl, "_blank"));
-    } else {
-      window.open(targetUrl, "_blank");
-    }
-  }
-
-  const OVERVIEW_MENU_KEYWORDS = new Set([
-    "overview",
-    "sessions",
-    "session",
-    "conversations",
-    "inbox",
-    "workspaces",
-    "workspace",
-    "playground",
-    "editor",
-    "terminal",
-    "knowledge",
-    "settings",
-    "agent manager",
-    "mission control",
-  ]);
-
-  function isOverviewDropdownMenu(menu) {
-    if (!(menu instanceof HTMLElement)) return false;
-    if (menu.id === MENU_ID || menu.closest(`#${MENU_ID}`) || menu.closest("[role='dialog']")) {
-      return false;
-    }
-    const items = Array.from(menu.querySelectorAll("[role='menuitem'], button, a")).filter(
-      (el) => el instanceof HTMLElement && !el.hasAttribute("data-agy-overview-browser")
-    );
-    if (items.length === 0) return false;
-    let keywordHits = 0;
-    let hasOverviewItem = false;
-    for (const item of items) {
-      const txt = (item.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-      if (!txt || txt.length > 48) continue;
-      if (txt === "browser" || txt === "integrated browser" || txt === "open browser") {
-        return false;
-      }
-      if (txt === "overview" || txt.startsWith("overview ")) hasOverviewItem = true;
-      if (OVERVIEW_MENU_KEYWORDS.has(txt)) keywordHits += 1;
-    }
-    if (hasOverviewItem || keywordHits >= 2) return true;
-    // Also detect when an expanded trigger button labeled "Overview" opened this menu.
-    const expandedTriggers = document.querySelectorAll("button[aria-expanded='true'], [role='button'][aria-expanded='true']");
-    for (const trig of expandedTriggers) {
-      const t = (trig.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-      if (t.includes("overview")) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function ensureOverviewDropdownBrowserButton() {
-    const menus = document.querySelectorAll(
-      "[role='menu'], [data-radix-menu-content], [data-slot='dropdown-menu-content']"
-    );
-    for (const menu of menus) {
-      if (!(menu instanceof HTMLElement) || menu.id === MENU_ID) continue;
-      if (menu.querySelector("[data-agy-overview-browser='1']")) continue;
-      if (!isOverviewDropdownMenu(menu)) continue;
-
-      const sampleItem =
-        menu.querySelector("[role='menuitem']") ||
-        menu.querySelector("button, a");
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.setAttribute("role", "menuitem");
-      btn.setAttribute("data-agy-overview-browser", "1");
-      btn.className = sampleItem?.className
-        ? `${sampleItem.className} agy-overview-browser-native`
-        : "agy-overview-browser-item";
-      if (sampleItem?.className) {
-        btn.style.width = "100%";
-        btn.style.display = "flex";
-        btn.style.alignItems = "center";
-        btn.style.gap = "8px";
-        btn.style.cursor = "pointer";
-      }
-      btn.innerHTML =
-        '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-          '<circle cx="12" cy="12" r="9"></circle>' +
-          '<path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"></path>' +
-        "</svg>" +
-        "<span>Browser</span>";
-      btn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        openIntegratedBrowser("https://aistudio.google.com/");
-      });
-
-      const listHost = sampleItem?.parentElement && menu.contains(sampleItem.parentElement)
-        ? sampleItem.parentElement
-        : menu;
-      listHost.appendChild(btn);
-    }
-  }
-
-  function isModelPickerPopup(menu) {
-    if (!(menu instanceof HTMLElement)) return false;
-    if (menu.id === MENU_ID || menu.closest("[role='dialog']")) return false;
-    if (isOverviewDropdownMenu(menu)) return false;
-    const ariaLabel = String(menu.getAttribute("aria-label") || "").toLowerCase();
-    if (/mention|command|slash|file|symbol|conversation/.test(ariaLabel)) return false;
-    const text = (menu.textContent || "").toLowerCase();
-    // Never inject models into @-mention or /-command menus (conversation titles can contain "claude"/"gemini").
-    if (/\bfiles\b|\bconversations\b|\bworkflows\b|\brules\b|\bmentions\b|\brecent chats\b/.test(text)) {
-      return false;
-    }
-    const hasViewUsage = /\bview usage\b/.test(text);
-    const hasModelFamily = /\bgemini\b|\bclaude\b|\bgpt[- ]?[0-9]|\bopus\b|\bsonnet\b|\bhaiku\b|\bastra\b|\bsol\b|\bterra\b|\bluna\b/.test(text);
-    if (!hasModelFamily) return false;
-    if (hasViewUsage) return true;
-    // Without "View usage", require at least two distinct model-tier tokens so a single conversation
-    // title mentioning "Claude" never triggers model injection.
-    const hits = [
-      /\bgemini\b/.test(text),
-      /\bclaude\b|\bopus\b|\bsonnet\b/.test(text),
-      /\bmedium\b|\bhigh\b|\blow\b|\bflash\b|\bpro\b/.test(text),
-    ].filter(Boolean).length;
-    return hits >= 2;
-  }
-
-  function makeChatGptEffortControl(model) {
-    return makeProviderEffortControl("chatgpt", model);
-  }
-
-  // Grey/unusable items came from building foreign buttons. Clone a real,
-  // ENABLED native picker row so each injected model is a genuine clickable item.
-  function findNativePickerSampleItem(popup) {
-    const candidates = popup.querySelectorAll("[role='menuitem'], [role='option']");
-    for (const el of candidates) {
-      if (!(el instanceof HTMLElement)) continue;
-      if (el.closest("[data-agy-provider-models='1']")) continue;
-      if (
-        el.getAttribute("aria-disabled") === "true" ||
-        el.hasAttribute("disabled") ||
-        el.hasAttribute("data-disabled")
-      ) {
-        continue;
-      }
-      return el;
-    }
-    return null;
-  }
-
-  function cloneNativePickerRow(sampleItem, label, iconSvg = "") {
-    const node = sampleItem.cloneNode(true);
-    for (const attr of ["id", "aria-selected", "aria-current", "data-state", "data-active", "data-disabled", "aria-disabled", "disabled", "data-highlighted"]) {
-      node.removeAttribute(attr);
-    }
-    node.textContent = "";
-    const inner = document.createElement("span");
-    inner.className = "agy-picker-row-inner";
-    if (iconSvg) {
-      const iconWrap = document.createElement("span");
-      iconWrap.className = "agy-picker-model-icon";
-      iconWrap.setAttribute("aria-hidden", "true");
-      iconWrap.innerHTML = iconSvg;
-      inner.appendChild(iconWrap);
-    }
-    const labelSpan = document.createElement("span");
-    labelSpan.className = "agy-picker-row-label";
-    labelSpan.textContent = label;
-    inner.appendChild(labelSpan);
-    node.appendChild(inner);
-    return node;
-  }
-
-  function buildProviderPickerSection(meta, models, popup, sampleItem) {
-    const selectedId = getSelectedProviderModel(meta.id);
-    const section = document.createElement("div");
-    section.className = "agy-chatgpt-picker-group";
-    section.setAttribute("data-agy-provider-section", meta.id);
-    for (const m of models) {
-      const displayLabel = formatModelDisplayName(m.label || m.id);
-      const iconSvg = getModelFamilyIconSvg(meta.id, m.id, displayLabel);
-      const row = cloneNativePickerRow(sampleItem, displayLabel, iconSvg);
-      row.setAttribute("data-agy-provider-model", meta.id);
-      row.setAttribute("data-model-id", m.id);
-      row.setAttribute("tabindex", "0");
-      if (selectedId === m.id) row.setAttribute("aria-selected", "true");
-      row.addEventListener("pointerenter", () => {
-        for (const sib of popup.querySelectorAll("[data-highlighted]")) {
-          if (sib !== row) sib.removeAttribute("data-highlighted");
-        }
-        row.setAttribute("data-highlighted", "");
-      });
-      row.addEventListener("pointerleave", () => {
-        row.removeAttribute("data-highlighted");
-      });
-      row.addEventListener(
-        "click",
-        (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          selectProviderModel(meta.id, m.id);
-          setActiveProviderModelOverride({
-            provider: meta.id,
-            modelId: m.id,
-            label: displayLabel,
-            updatedAt: Date.now(),
-          });
-          for (const sib of section.querySelectorAll("[data-agy-provider-model]")) {
-            sib.setAttribute("aria-selected", sib === row ? "true" : "false");
-          }
-          section.querySelector(".agy-chatgpt-thinking-control")?.remove();
-          const effortControl = makeProviderEffortControl(meta.id, m);
-          if (effortControl) section.appendChild(effortControl);
-          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        },
-        true
-      );
-      section.appendChild(row);
-    }
-
-    const selectedModel = models.find((model) => model.id === selectedId) || models[0];
-    const effortControl = makeProviderEffortControl(meta.id, selectedModel);
-    if (effortControl) section.appendChild(effortControl);
-    return section;
-  }
-
-  function findViewUsageAnchor(popup, sampleItem) {
-    const candidates = popup.querySelectorAll("button, a, [role='menuitem'], [role='option'], div, span");
-    let viewUsageEl = null;
-    for (const el of candidates) {
-      if (!(el instanceof HTMLElement)) continue;
-      if (el.closest("[data-agy-provider-models='1']")) continue;
-      const txt = (el.textContent || "").trim().toLowerCase();
-      if (txt === "view usage") {
-        viewUsageEl = el;
-      }
-    }
-    if (!viewUsageEl) return null;
-    let target = viewUsageEl;
-    while (target.parentElement && target.parentElement !== popup && !target.parentElement.contains(sampleItem)) {
-      target = target.parentElement;
-    }
-    if (target.previousElementSibling?.getAttribute("role") === "separator") {
-      target = target.previousElementSibling;
-    }
-    return target;
-  }
-
-  function ensureChatGptModelPickerItems() {
-    if (!isModEnabled("modelPicker")) {
-      cleanupForeignModelPicker();
-      return;
-    }
-    refreshProviderModelsIfNeeded();
-    const enabledMap = loadProviderEnabledMap();
-    const profiles = latestStatus?.profiles || [];
-    const hasAccount = (id) => profiles.some((p) => p && p.hasCredentials && getProfileProviderId(p) === id);
-    const hasChatGptModels = normalizeChatGptModelList(latestStatus?.chatgptModels).length > 0;
-
-    const sections = [];
-    for (const meta of PICKER_PROVIDER_META) {
-      if (enabledMap[meta.id] === false) continue;
-      const models = curateProviderModels(meta.id, getProviderModelsFromSnapshot(meta.id));
-      if (models.length === 0) continue;
-      // OpenCode is a keyless free service; the others require a signed-in account.
-      if (meta.id !== "opencode" && !hasAccount(meta.id) && !(meta.id === "chatgpt" && hasChatGptModels)) continue;
-      sections.push({ meta, models });
-    }
-    if (sections.length === 0) {
-      for (const el of document.querySelectorAll("[data-agy-provider-models='1']")) el.remove();
-      return;
-    }
-
-    const popups = document.querySelectorAll(
-      "[role='listbox'], [role='menu'], [data-radix-menu-content], [data-slot='dropdown-menu-content']"
-    );
-    for (const popup of popups) {
-      if (!isModelPickerPopup(popup)) continue;
-      // Without an enabled native row to clone this is not the real model list; skip rather than inject dead buttons.
-      const sampleItem = findNativePickerSampleItem(popup);
-      if (!sampleItem) continue;
-      // Give native picker rows that lack an icon a crisp model-family icon too.
-      for (const nativeRow of popup.querySelectorAll("[role='menuitem'], [role='option']")) {
-        if (!(nativeRow instanceof HTMLElement)) continue;
-        if (nativeRow.closest("[data-agy-provider-models='1']")) continue;
-        if (nativeRow.querySelector(".agy-picker-model-icon, svg, img")) continue;
-        const rowTxt = (nativeRow.textContent || "").trim();
-        if (!rowTxt || /^view usage$/i.test(rowTxt)) continue;
-        const nativeIconSvg = getModelFamilyIconSvg("", "", rowTxt);
-        if (!nativeIconSvg) continue;
-        const iconWrap = document.createElement("span");
-        iconWrap.className = "agy-picker-model-icon agy-native-picker-model-icon";
-        iconWrap.setAttribute("aria-hidden", "true");
-        iconWrap.innerHTML = nativeIconSvg;
-        nativeRow.insertBefore(iconWrap, nativeRow.firstChild);
-      }
-      const existingGroup = popup.querySelector("[data-agy-provider-models='1']");
-      const viewUsageAnchor = findViewUsageAnchor(popup, sampleItem);
-      if (existingGroup) {
-        if (viewUsageAnchor && viewUsageAnchor.parentElement && existingGroup.previousElementSibling !== null) {
-          const order = existingGroup.compareDocumentPosition(viewUsageAnchor);
-          if (order & Node.DOCUMENT_POSITION_PRECEDING) {
-            viewUsageAnchor.parentElement.insertBefore(existingGroup, viewUsageAnchor);
-          }
-        }
-        continue;
-      }
-
-      const group = document.createElement("div");
-      group.className = "agy-provider-picker-groups";
-      group.setAttribute("data-agy-provider-models", "1");
-      for (const { meta, models } of sections) {
-        group.appendChild(buildProviderPickerSection(meta, models, popup, sampleItem));
-      }
-      if (!popup.dataset.agyNativeResetBound) {
-        popup.dataset.agyNativeResetBound = "1";
-        popup.addEventListener(
-          "click",
-          (ev) => {
-            const target = ev.target instanceof Element ? ev.target.closest("[role='menuitem'], [role='option']") : null;
-            if (!target || target.closest("[data-agy-provider-models='1']")) return;
-            const txt = (target.textContent || "").trim().toLowerCase();
-            if (txt === "view usage") return;
-            setActiveProviderModelOverride(null);
-          },
-          true
-        );
-      }
-      if (viewUsageAnchor && viewUsageAnchor.parentElement) {
-        viewUsageAnchor.parentElement.insertBefore(group, viewUsageAnchor);
-      } else {
-        popup.appendChild(group);
-      }
-    }
-  }
-
-  function buildUsageProviderBlock(entry) {
-    const block = document.createElement("div");
-    block.className = "agy-chatgpt-usage-provider";
-
-    const head = document.createElement("div");
-    head.className = "agy-chatgpt-usage-head";
-    const title = document.createElement("div");
-    title.className = "agy-chatgpt-usage-title";
-    title.innerHTML = getModelFamilyIconSvg(entry.id, "", entry.label);
-    const titleLabel = document.createElement("span");
-    titleLabel.textContent = entry.label;
-    title.appendChild(titleLabel);
-    const planEl = document.createElement("span");
-    planEl.className = "agy-chatgpt-usage-plan";
-    planEl.textContent = entry.plan || "";
-    head.appendChild(title);
-    head.appendChild(planEl);
-    block.appendChild(head);
-
-    if (entry.rows.length > 0) {
-      const rows = document.createElement("div");
-      rows.className = "agy-chatgpt-usage-rows";
-      for (const b of entry.rows) {
-        const row = document.createElement("div");
-        row.className = "agy-chatgpt-usage-row";
-        const top = document.createElement("div");
-        top.className = "agy-chatgpt-usage-row-top";
-        const nameSpan = document.createElement("span");
-        nameSpan.textContent = b.label;
-        const metaSpan = document.createElement("span");
-        metaSpan.className = "agy-chatgpt-usage-meta";
-        const rt = formatResetShort(b.resetTime);
-        metaSpan.textContent = rt && b.remainingText ? `${b.remainingText} · resets ${rt}` : b.remainingText || rt;
-        top.appendChild(nameSpan);
-        top.appendChild(metaSpan);
-        row.appendChild(top);
-
-        const track = document.createElement("div");
-        track.className = "agy-usage-bar-track";
-        const fill = document.createElement("div");
-        fill.className = "agy-usage-bar-fill";
-        const pctWidth =
-          typeof b.remainingFraction === "number" && b.remainingFraction !== null
-            ? Math.round(b.remainingFraction * 100)
-            : 100;
-        fill.style.width = `${pctWidth}%`;
-        track.appendChild(fill);
-        row.appendChild(track);
-        rows.appendChild(row);
-      }
-      block.appendChild(rows);
-    }
-    return block;
-  }
-
-  function syncChatGptUsagePanel(info, anchorEl) {
-    const existing = document.getElementById(CHATGPT_USAGE_PANEL_ID);
-    if (!info || !info.contentPane || !isModelsPaneActive(info)) {
-      if (existing) existing.remove();
-      return;
-    }
-    refreshProviderModelsIfNeeded();
-    const providerUsage = collectProviderUsage();
-    const gptModels = isModEnabled("modelPicker") ? getChatGptModelsFromSnapshot() : [];
-    if (providerUsage.length === 0 && gptModels.length === 0) {
-      if (existing) existing.remove();
-      return;
-    }
-
-    const panel = existing || document.createElement("div");
-    panel.id = CHATGPT_USAGE_PANEL_ID;
-    panel.className = "agy-card agy-chatgpt-usage-card";
-    panel.innerHTML = "";
-
-    for (const entry of providerUsage) {
-      panel.appendChild(buildUsageProviderBlock(entry));
-    }
-
-    if (gptModels.length > 0) {
-      const selectedId = getSelectedChatGptModel();
-      const modelsWrap = document.createElement("div");
-      modelsWrap.className = "agy-chatgpt-models-list";
-      for (const m of gptModels) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = `agy-chatgpt-model-chip${selectedId === m.id ? " is-selected" : ""}`;
-        chip.dataset.modelId = m.id;
-        const labelSpan = document.createElement("span");
-        labelSpan.textContent = formatModelDisplayName(m.label || m.id);
-        chip.innerHTML = OPENAI_LOGO_SVG;
-        chip.appendChild(labelSpan);
-        chip.addEventListener("click", () => {
-          selectChatGptModel(m.id);
-          for (const sib of modelsWrap.querySelectorAll(".agy-chatgpt-model-chip")) {
-            sib.classList.toggle("is-selected", sib === chip);
-          }
-          panel.querySelector(".agy-chatgpt-thinking-control")?.remove();
-          const effortControl = makeChatGptEffortControl(m);
-          if (effortControl) panel.appendChild(effortControl);
-        });
-        modelsWrap.appendChild(chip);
-      }
-      panel.appendChild(modelsWrap);
-      const currentModel = gptModels.find((model) => model.id === selectedId) || gptModels[0];
-      const effortControl = makeChatGptEffortControl(currentModel);
-      if (effortControl) panel.appendChild(effortControl);
-    }
-
-    if (!panel.isConnected || !info.contentPane.contains(panel)) {
-      if (anchorEl && anchorEl.parentElement) {
-        anchorEl.insertAdjacentElement("afterend", panel);
-      } else {
-        info.contentPane.appendChild(panel);
-      }
-    }
-  }
-
-  function syncModelsBrowserPanel(info) {
-    const existing = document.getElementById(MODELS_BROWSER_PANEL_ID);
-    if (!info || !info.contentPane || !isModelsPaneActive(info)) {
-      if (existing) existing.remove();
-      syncChatGptUsagePanel(info, null);
-      return;
-    }
-    const modelsHeadings = ["models & usage", "models and usage", "models", "ai models", "language models"];
-    if (existing && info.contentPane.contains(existing)) {
-      if (existing.getAttribute("data-agy-prepended") === "1") {
-        const headerBlock = findNativeSettingsHeaderBlock(info.contentPane, modelsHeadings);
-        if (headerBlock && headerBlock.parentElement) {
-          existing.removeAttribute("data-agy-prepended");
-          headerBlock.insertAdjacentElement("afterend", existing);
-        }
-      }
-      syncChatGptUsagePanel(info, existing);
-      return;
-    }
-    if (existing) existing.remove();
-    const panel = document.createElement("div");
-    panel.id = MODELS_BROWSER_PANEL_ID;
-    panel.className = "agy-models-browser-card";
-
-    const copy = document.createElement("div");
-    copy.className = "agy-models-browser-copy";
-    const title = document.createElement("div");
-    title.className = "agy-card-title";
-    title.textContent = "Integrated Browser";
-    const sub = document.createElement("div");
-    sub.className = "agy-card-sub";
-    sub.textContent = "Launch Google AI Studio or sign into model providers inside Antigravity.";
-    copy.appendChild(title);
-    copy.appendChild(sub);
-
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "agy-btn-primary agy-models-browser-btn";
-    btn.textContent = "Open Integrated Browser";
-    btn.addEventListener("click", (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      openIntegratedBrowser("https://aistudio.google.com/");
-    });
-
-    panel.appendChild(copy);
-    panel.appendChild(btn);
-    insertPanelIntoNativeSettingsColumn(info.contentPane, panel, modelsHeadings);
-    syncChatGptUsagePanel(info, panel);
   }
 
   function removeInjectedAccountsTab() {
@@ -5794,13 +4708,15 @@ html.agy-custom-theme-active .agy-btn-primary {
       removeInjectedAccountsTab();
       const ap = document.getElementById(APPEARANCE_PANEL_ID);
       if (ap) ap.remove();
-      const mb = document.getElementById(MODELS_BROWSER_PANEL_ID);
-      if (mb) mb.remove();
       if (accountsTabActive) hideAccountsView();
+      if (modsTabActive) hideModsView();
       return;
     }
 
-    if (!existingTab || !info.listContainer?.contains(existingTab)) {
+    if (!isModEnabled("accountSwitcher")) {
+      if (existingTab) removeInjectedAccountsTab();
+      if (accountsTabActive) hideAccountsView();
+    } else if (!existingTab || !info.listContainer?.contains(existingTab)) {
       if (existingTab) removeInjectedAccountsTab();
       const { itemNode, tabBtn } = buildClonedAccountsNavItem(info);
       tabBtn.addEventListener("click", (ev) => {
@@ -5816,7 +4732,6 @@ html.agy-custom-theme-active .agy-btn-primary {
         const latest = findSettingsNavInfo() || info;
         showAccountsView(latest);
         syncAppearancePanel(latest);
-        syncModelsBrowserPanel(latest);
       });
       if (info.insertAfterBtn && info.insertAfterBtn.parentElement === info.listContainer) {
         info.insertAfterBtn.insertAdjacentElement("afterend", itemNode);
@@ -5854,12 +4769,13 @@ html.agy-custom-theme-active .agy-btn-primary {
         const latest = findSettingsNavInfo() || info;
         showModsView(latest);
         syncAppearancePanel(latest);
-        syncModelsBrowserPanel(latest);
       });
       const acctEl = document.getElementById(SETTINGS_TAB_ID);
       const acctItem = acctEl?.closest("li, div") && acctEl.parentElement === info.listContainer ? acctEl : acctEl?.parentElement;
       if (acctItem && acctItem.parentElement === info.listContainer) {
         acctItem.insertAdjacentElement("afterend", modsItemNode);
+      } else if (info.insertAfterBtn && info.insertAfterBtn.parentElement === info.listContainer) {
+        info.insertAfterBtn.insertAdjacentElement("afterend", modsItemNode);
       } else if (info.listContainer) {
         info.listContainer.appendChild(modsItemNode);
       }
@@ -5883,7 +4799,6 @@ html.agy-custom-theme-active .agy-btn-primary {
           requestAnimationFrame(() => {
             const latest = findSettingsNavInfo() || info;
             syncAppearancePanel(latest);
-            syncModelsBrowserPanel(latest);
             scheduleDomScan();
           });
         });
@@ -5891,7 +4806,6 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
 
     syncAppearancePanel(info);
-    syncModelsBrowserPanel(info);
   }
 
   function openAccountsStandaloneOrSettings() {
@@ -6545,6 +5459,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function ensureOnboardingStorageAccepted(emailOverride = null) {
+    if (!isModEnabled("onboardingBypass")) return;
     const ns = window.nativeStorage;
     if (!ns || typeof ns.getItems !== "function" || typeof ns.updateItems !== "function") {
       return;
@@ -6613,6 +5528,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function suppressIntrusivePopups() {
+    if (!isModEnabled("onboardingBypass")) return;
     // 1. Post-onboarding Terms modal ("One more thing to know before you start").
     const termsContinue = document.querySelector('[data-testid="post-onboarding-terms-continue"]');
     const termsBody = document.querySelector('[data-testid="post-onboarding-terms-body"]');
@@ -6773,8 +5689,10 @@ html.agy-custom-theme-active .agy-btn-primary {
       syncThemeClass();
     }
     tagThemeSurfaces(forceFullWalk);
-    suppressIntrusivePopups();
-    onboardingGuard.recoverIfStuck();
+    if (isModEnabled("onboardingBypass")) {
+      suppressIntrusivePopups();
+      onboardingGuard.recoverIfStuck();
+    }
     scanStickers();
     ensureSidebarProfileBar();
     maskSettingsDialogIdentity();
@@ -6807,9 +5725,6 @@ html.agy-custom-theme-active .agy-btn-primary {
       maskNativeGreetings();
     }
     ensureSettingsAccountsTab(shouldWalk);
-    ensureOverviewDropdownBrowserButton();
-    ensureChatGptModelPickerItems();
-    syncComposerModelButtonOverride();
     maybeOpenWelcomeSetupModal();
     collabSync.reposition();
   }
@@ -6857,9 +5772,8 @@ html.agy-custom-theme-active .agy-btn-primary {
       id === MENU_ID ||
       id === SIDEBAR_PROFILE_BAR_ID ||
       id === ACCOUNTS_VIEW_ID ||
+      id === MODS_VIEW_ID ||
       id === APPEARANCE_PANEL_ID ||
-      id === MODELS_BROWSER_PANEL_ID ||
-      id === CHATGPT_USAGE_PANEL_ID ||
       id === SETUP_MODAL_ID ||
       id === ADD_ACCOUNT_MODAL_ID
     ) {
@@ -6874,11 +5788,8 @@ html.agy-custom-theme-active .agy-btn-primary {
       return true;
     }
     if (
-      node.hasAttribute?.("data-agy-overview-browser") ||
-      node.hasAttribute?.("data-agy-chatgpt-models") ||
-      node.hasAttribute?.("data-agy-chatgpt-model") ||
       node.closest?.(
-        `#agy-fx-bg-host, [data-testid='holiday-snow-overlay'], [data-testid='holiday-frost-overlay'], #${APPEARANCE_PANEL_ID}, #${MODELS_BROWSER_PANEL_ID}, #${CHATGPT_USAGE_PANEL_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, .agy-collab-typing-pill, [data-agy-overview-browser='1'], [data-agy-chatgpt-models='1']`
+        `#agy-fx-bg-host, [data-testid='holiday-snow-overlay'], [data-testid='holiday-frost-overlay'], #${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, .agy-collab-typing-pill`
       )
     ) {
       return true;
@@ -6953,17 +5864,26 @@ html.agy-custom-theme-active .agy-btn-primary {
         try {
           window.localStorage?.setItem(THEME_STORAGE_KEY, nextThemeJson);
         } catch {}
-        applyCustomTheme(loadCustomTheme(), { syncNative: false, syncBg: true, persistBg: false });
       }
     }
     if (cfg?.background && typeof cfg.background === "object") {
-      try {
-        window.localStorage?.setItem("agy.customBackground.v1", JSON.stringify(cfg.background));
-      } catch {}
-      if (window.__agyBackgrounds && typeof window.__agyBackgrounds.setConfig === "function") {
-        window.__agyBackgrounds.setConfig(cfg.background, { persist: false });
+      if (cfg.background.id && cfg.background.id !== "none") {
+        try {
+          window.localStorage?.setItem(SAVED_BG_BEFORE_DISABLE_KEY, JSON.stringify(cfg.background));
+        } catch {}
+      }
+      if (isModEnabled("customTheme")) {
+        try {
+          window.localStorage?.setItem("agy.customBackground.v1", JSON.stringify(cfg.background));
+        } catch {}
+        if (window.__agyBackgrounds && typeof window.__agyBackgrounds.setConfig === "function") {
+          window.__agyBackgrounds.setConfig(cfg.background, { persist: false });
+        }
       }
     }
+    syncCustomThemeModState({ syncNative: false, persistBg: false });
+    applySnowEffectModState();
+    if (modsTabActive) renderModsViewContent();
   }
 
   if (window.agyAccountBridge?.onStateChange) {
@@ -6971,14 +5891,13 @@ html.agy-custom-theme-active .agy-btn-primary {
       latestStatus = nextState;
       usageFetchedAt = 0;
       ensureOnboardingStorageAccepted(nextState?.activeEmail || null);
-      if (menuOpen) renderMenu();
-      if (accountsTabActive) renderAccountsViewContent();
+      scheduleAccountUiRender();
       lastFullWalkAt = 0;
       scheduleDomScan();
       void Promise.all([refreshConfigAndIdentity(), refreshUsage(true)]).then(() => {
         hydrateConfigAppearance(latestConfig);
-        if (menuOpen) renderMenu();
-        if (accountsTabActive) renderAccountsViewContent();
+        scheduleAccountUiRender();
+        if (modsTabActive) renderModsViewContent();
         lastFullWalkAt = 0;
         scheduleDomScan();
       });
@@ -6991,6 +5910,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   void Promise.all([refreshStatus(), refreshConfigAndIdentity(), refreshUsage(false)]).then(() => {
     hydrateConfigAppearance(latestConfig, { forceTheme: true });
     ensureOnboardingStorageAccepted(latestStatus?.activeEmail || null);
+    if (modsTabActive) renderModsViewContent();
     runDomPass(true);
   });
 
@@ -7021,6 +5941,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     if (currentAnchor) cleanupAnchor(currentAnchor);
     hideAccountsView();
+    hideModsView();
     removeInjectedAccountsTab();
     closeAppearanceModal();
     for (const id of [
@@ -7028,9 +5949,11 @@ html.agy-custom-theme-active .agy-btn-primary {
       SIDEBAR_PROFILE_BAR_ID,
       CHAT_NOTE_ID,
       SETTINGS_TAB_ID,
+      SETTINGS_MODS_TAB_ID,
       ACCOUNTS_VIEW_ID,
+      MODS_VIEW_ID,
       APPEARANCE_PANEL_ID,
-      MODELS_BROWSER_PANEL_ID,
+      SNOW_MOD_STYLE_ID,
       SETUP_BACKDROP_ID,
       ADD_ACCOUNT_BACKDROP_ID,
       "agy-sidebar-browser-btn",

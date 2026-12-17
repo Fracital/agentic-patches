@@ -6,8 +6,11 @@
   }
 
   const STORAGE_KEY = "agy.customBackground.v1";
+  const STORAGE_META_KEY = "agy.customBackground.meta.v1";
+  const MODS_STORAGE_KEY = "agy.mods.v1";
   const HOST_ID = "agy-fx-bg-host";
   const DIM_ID = "agy-fx-bg-dim";
+  const DEFAULT_HYDRATE_GUARD_MS = 4000;
 
   // All 63 Abstract v2 React Bits backgrounds + None + Custom Wallpaper (Image / GIF / Video).
   const OPTIONS = [
@@ -78,11 +81,11 @@
     { id: "web-threads", title: "Web Threads", description: "Glowing threads woven through luminous pinch points that light up under the cursor.", shader: "threads", p: [1.35, 0.45, 1.15] },
   ];
 
-  // maxFps: 0 runs uncapped at the monitor's native refresh rate (120/144/240Hz via rAF).
+  // Cap FPS by tier so ambient shaders do not trigger 120-240Hz full-window backdrop-filter re-blurs.
   const TIERS = {
-    quality: { label: "Quality", scale: 0.9, dpr: 1.5, maxFps: 0 },
-    balanced: { label: "Balanced", scale: 0.75, dpr: 1.25, maxFps: 0 },
-    saver: { label: "Saver", scale: 0.55, dpr: 1.0, maxFps: 60 },
+    quality: { label: "Quality", scale: 0.85, dpr: 1.25, maxFps: 60 },
+    balanced: { label: "Balanced", scale: 0.65, dpr: 1.0, maxFps: 30 },
+    saver: { label: "Saver", scale: 0.45, dpr: 1.0, maxFps: 20 },
   };
 
   const POINTER_MODES = ["off", "subtle", "normal", "reactive"];
@@ -157,6 +160,45 @@
     };
   }
 
+  function readStorageMeta() {
+    try {
+      const raw = window.localStorage?.getItem(STORAGE_META_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          return {
+            rev: Number.isFinite(Number(parsed.rev)) ? Math.max(0, Number(parsed.rev)) : 0,
+            updatedAt: Number.isFinite(Number(parsed.updatedAt)) ? Math.max(0, Number(parsed.updatedAt)) : 0,
+          };
+        }
+      }
+    } catch {}
+    return { rev: 0, updatedAt: 0 };
+  }
+
+  function writeStorageMeta(rev, updatedAt) {
+    try {
+      window.localStorage?.setItem(
+        STORAGE_META_KEY,
+        JSON.stringify({ rev: Math.max(0, Number(rev) || 0), updatedAt: Math.max(0, Number(updatedAt) || 0) })
+      );
+    } catch {}
+  }
+
+  function readInitialModEnabled() {
+    if (window.__agyCustomThemeModEnabled === false) return false;
+    try {
+      const raw = window.localStorage?.getItem(MODS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && parsed.customTheme === false) {
+          return false;
+        }
+      }
+    } catch {}
+    return true;
+  }
+
   function loadConfig() {
     try {
       const raw = window.localStorage?.getItem(STORAGE_KEY);
@@ -165,13 +207,85 @@
     return { ...DEFAULT_CONFIG };
   }
 
-  function saveConfig(cfg) {
+  function extractIncomingMeta(raw, opts = {}) {
+    const revCandidate = opts.rev ?? opts.revision ?? raw?._rev ?? raw?.rev ?? raw?._revision ?? 0;
+    const tsCandidate = opts.updatedAt ?? raw?._updatedAt ?? raw?.updatedAt ?? 0;
+    return {
+      rev: Number.isFinite(Number(revCandidate)) ? Math.max(0, Number(revCandidate)) : 0,
+      updatedAt: Number.isFinite(Number(tsCandidate)) ? Math.max(0, Number(tsCandidate)) : 0,
+    };
+  }
+
+  let configRevision = readStorageMeta().rev;
+  let lastLocalWriteAt = 0;
+  let inFlightSaves = 0;
+  let saveDrainActive = false;
+  let pendingSavePayload = null;
+  let modEnabled = readInitialModEnabled();
+
+  function getHydrateGuardMs(opts = {}) {
+    if (Number.isFinite(Number(opts.guardMs))) return Math.max(0, Number(opts.guardMs));
+    if (Number.isFinite(Number(window.__agyBgHydrateGuardMs))) {
+      return Math.max(0, Number(window.__agyBgHydrateGuardMs));
+    }
+    return DEFAULT_HYDRATE_GUARD_MS;
+  }
+
+  function writeLocalSnapshot(cfg, rev, updatedAt) {
     try {
       window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(cfg));
     } catch {}
-    if (typeof window.agyAccountBridge?.saveConfig === "function") {
-      void Promise.resolve(window.agyAccountBridge.saveConfig({ background: cfg })).catch(() => {});
+    writeStorageMeta(rev, updatedAt);
+  }
+
+  function drainSaveQueue() {
+    if (saveDrainActive) return;
+    if (typeof window.agyAccountBridge?.saveConfig !== "function") {
+      pendingSavePayload = null;
+      return;
     }
+    saveDrainActive = true;
+    inFlightSaves += 1;
+    void (async () => {
+      try {
+        while (pendingSavePayload) {
+          const nextPayload = pendingSavePayload;
+          pendingSavePayload = null;
+          try {
+            await Promise.resolve(window.agyAccountBridge.saveConfig({ background: nextPayload }));
+          } catch {}
+        }
+      } finally {
+        saveDrainActive = false;
+        inFlightSaves = Math.max(0, inFlightSaves - 1);
+        // Refresh the dirty-window watermark when persistence finishes so a trailing
+        // emitStateChange broadcast from this very save cannot revert a newer click.
+        lastLocalWriteAt = Math.max(lastLocalWriteAt, Date.now());
+      }
+    })();
+  }
+
+  function saveConfig(cfg) {
+    writeLocalSnapshot(cfg, configRevision, lastLocalWriteAt);
+    if (typeof window.agyAccountBridge?.saveConfig === "function") {
+      pendingSavePayload = { ...cfg };
+      drainSaveQueue();
+    }
+  }
+
+  function shouldAcceptHydration(raw, opts = {}) {
+    if (opts && opts.force === true) return true;
+    if (inFlightSaves > 0 || saveDrainActive || pendingSavePayload) return false;
+    const guardMs = getHydrateGuardMs(opts);
+    if (lastLocalWriteAt > 0 && guardMs > 0 && Date.now() - lastLocalWriteAt < guardMs) {
+      return false;
+    }
+    const meta = extractIncomingMeta(raw, opts);
+    if (meta.rev > 0 && meta.rev < configRevision) return false;
+    if (meta.updatedAt > 0 && lastLocalWriteAt > 0 && meta.updatedAt < lastLocalWriteAt) {
+      return false;
+    }
+    return true;
   }
 
   function hexToRgb01(hex) {
@@ -1222,6 +1336,9 @@
     let emaFrameMs = 8.3;
     let emaWorkMs = 1.5;
     let measuredFps = 0;
+    let lastPerfReportAt = 0;
+    let lastReportedFps = -1;
+    let lastReportedScale = -1;
     let initEpoch = 0;
 
     const scheduleFrame =
@@ -1469,6 +1586,15 @@
         if (gl) backend = "webgl-worker";
       }
       if (!gl) return false;
+      try {
+        const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+        const rendererStr = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "") : "";
+        if (/swiftshader|llvmpipe|software|mesa offscreen/i.test(rendererStr)) {
+          adaptiveScale = Math.min(adaptiveScale, 0.45);
+          maxFps = maxFps > 0 ? Math.min(maxFps, 15) : 15;
+          applyEffectiveCanvasSize();
+        }
+      } catch {}
       glQuadBuf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, glQuadBuf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
@@ -1758,18 +1884,18 @@
         perfFrames = 0;
         perfWindowStart = now;
 
-        // Adaptive resolution scaling: downscale only on real GPU/CPU overload
-        // (high submission time or sub-45fps), never on healthy 60Hz/90Hz vsync displays.
-        if (maxFps === 0 && (backend === "webgpu" || backend === "webgl2-worker")) {
-          if (emaWorkMs > 4.5 || emaFrameMs > 22.0) {
+        // Adaptive resolution scaling: downscale on real GPU/CPU overload.
+        if (backend === "webgpu" || backend === "webgl2-worker") {
+          const targetFrameMs = maxFps > 0 ? 1000 / maxFps : 16.67;
+          if (emaWorkMs > 4.5 || emaFrameMs > Math.max(22.0, targetFrameMs * 1.4)) {
             slowWindows += 1;
             fastWindows = 0;
-            if (slowWindows >= 3 && adaptiveScale > 0.55) {
-              adaptiveScale = Math.max(0.55, Number((adaptiveScale - 0.1).toFixed(2)));
+            if (slowWindows >= 3 && adaptiveScale > 0.45) {
+              adaptiveScale = Math.max(0.45, Number((adaptiveScale - 0.1).toFixed(2)));
               slowWindows = 0;
               applyEffectiveCanvasSize();
             }
-          } else if (emaWorkMs < 2.0 && emaFrameMs < 18.0) {
+          } else if (emaWorkMs < 2.0 && emaFrameMs < Math.max(18.0, targetFrameMs * 1.1)) {
             fastWindows += 1;
             slowWindows = 0;
             if (fastWindows >= 6 && adaptiveScale < 1.0) {
@@ -1783,13 +1909,23 @@
           }
         }
 
-        self.postMessage({
-          type: "perf",
-          backend,
-          fps: measuredFps,
-          frameMs: Number(emaFrameMs.toFixed(2)),
-          resolutionScale: Number((baseScale * adaptiveScale).toFixed(3)),
-        });
+        const effectiveScale = Number((baseScale * adaptiveScale).toFixed(3));
+        if (
+          now - lastPerfReportAt >= 5000 ||
+          Math.abs(measuredFps - lastReportedFps) >= 4 ||
+          effectiveScale !== lastReportedScale
+        ) {
+          lastPerfReportAt = now;
+          lastReportedFps = measuredFps;
+          lastReportedScale = effectiveScale;
+          self.postMessage({
+            type: "perf",
+            backend,
+            fps: measuredFps,
+            frameMs: Number(emaFrameMs.toFixed(2)),
+            resolutionScale: effectiveScale,
+          });
+        }
       }
 
       rafId = scheduleFrame(tick);
@@ -2018,6 +2154,13 @@
   let workerReadyTimer = null;
   let workerMode = null;
   let offscreenActive = false;
+  let renderGeneration = 0;
+  let pendingMediaCancel = null;
+  let pendingWorker = null;
+  let pendingWorkerBlobUrl = null;
+  let pendingCanvasEl = null;
+  let pendingWorkerMode = null;
+  let pendingWorkerGen = 0;
   let runtimeBackend = "none";
   let cachedPalette = null;
   let cachedPaletteKey = "";
@@ -2065,7 +2208,7 @@
   }
 
   function isPaused() {
-    if (config.id === "none") return true;
+    if (!modEnabled || config.id === "none") return true;
     if (!windowVisible || document.hidden) return true;
     if (config.pauseOnBlur && !windowFocused) return true;
     if (prefersReducedMotion) return true;
@@ -2110,6 +2253,9 @@
       pointerMode: config.pointerMode,
       backend: runtimeBackend,
       paused: isPaused(),
+      modEnabled,
+      renderGeneration,
+      revision: configRevision,
     };
   }
 
@@ -2187,7 +2333,7 @@
 
   function syncPointerListener() {
     const opt = getOption(config.id);
-    const shouldAttach = config.id !== "none" && opt.shader !== "wallpaper" && config.pointerMode !== "off";
+    const shouldAttach = modEnabled && config.id !== "none" && opt.shader !== "wallpaper" && config.pointerMode !== "off";
     if (shouldAttach && !pointerListenerAttached) {
       window.addEventListener("pointermove", onPointerMove, { passive: true });
       pointerListenerAttached = true;
@@ -2209,6 +2355,82 @@
     if (workerReadyTimer) {
       clearTimeout(workerReadyTimer);
       workerReadyTimer = null;
+    }
+  }
+
+  function cancelPendingMediaLoad() {
+    if (typeof pendingMediaCancel === "function") {
+      const fn = pendingMediaCancel;
+      pendingMediaCancel = null;
+      try {
+        fn();
+      } catch {}
+    }
+  }
+
+  function cancelPendingWorker() {
+    clearWorkerReadyTimer();
+    if (pendingWorker) {
+      try {
+        pendingWorker.postMessage({ type: "dispose" });
+      } catch {}
+      try {
+        pendingWorker.terminate();
+      } catch {}
+      pendingWorker = null;
+    }
+    if (pendingWorkerBlobUrl) {
+      try {
+        URL.revokeObjectURL(pendingWorkerBlobUrl);
+      } catch {}
+      pendingWorkerBlobUrl = null;
+    }
+    if (pendingCanvasEl) {
+      try {
+        pendingCanvasEl.remove();
+      } catch {}
+      pendingCanvasEl = null;
+    }
+    pendingWorkerMode = null;
+    pendingWorkerGen = 0;
+  }
+
+  function disposeVideoElement(el) {
+    if (!el || el.tagName !== "VIDEO") return;
+    try {
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+    } catch {}
+  }
+
+  function pruneExtraLayers(host, keepEl) {
+    if (!host || typeof host.querySelectorAll !== "function") return;
+    const layers = host.querySelectorAll(".agy-fx-bg-canvas, .agy-fx-bg-image, .agy-fx-bg-video");
+    for (const el of layers) {
+      if (el === keepEl || el === pendingCanvasEl) continue;
+      disposeVideoElement(el);
+      try {
+        el.remove();
+      } catch {}
+    }
+  }
+
+  function updateHostFallbackColor(host) {
+    if (!host) return;
+    const pal = getCurrentPalette();
+    const bg = pal.bg || [0.031, 0.031, 0.039];
+    const cssColor = `rgb(${Math.round(bg[0] * 255)}, ${Math.round(bg[1] * 255)}, ${Math.round(bg[2] * 255)})`;
+    host.style.setProperty("--agy-bg-fallback", cssColor);
+    host.style.backgroundColor = cssColor;
+  }
+
+  function insertLayerBehindDim(host, el) {
+    if (!host || !el) return;
+    if (dimEl && dimEl.parentElement === host && typeof host.insertBefore === "function") {
+      host.insertBefore(el, dimEl);
+    } else {
+      host.prepend(el);
     }
   }
 
@@ -2238,7 +2460,7 @@
     lastWorkerConfigKey = "";
   }
 
-  function destroyRenderers() {
+  function destroyRenderersExcept(keepEl = null) {
     stopLoop();
     cancelPointerRaf();
     terminateWorker();
@@ -2257,21 +2479,28 @@
     fallback2D = false;
     runtimeBackend = "none";
     perfStats = { backend: "none", fps: 0, frameMs: 0, resolutionScale: (TIERS[config.tier] || TIERS.balanced).scale };
-    if (canvasEl) {
-      canvasEl.remove();
+    if (canvasEl && canvasEl !== keepEl) {
+      try {
+        canvasEl.remove();
+      } catch {}
       canvasEl = null;
     }
-    if (mediaEl) {
-      if (mediaEl.tagName === "VIDEO") {
-        try {
-          mediaEl.pause();
-          mediaEl.removeAttribute("src");
-          mediaEl.load();
-        } catch {}
-      }
-      mediaEl.remove();
+    if (mediaEl && mediaEl !== keepEl) {
+      disposeVideoElement(mediaEl);
+      try {
+        mediaEl.remove();
+      } catch {}
       mediaEl = null;
     }
+    if (hostEl) {
+      pruneExtraLayers(hostEl, keepEl);
+    }
+  }
+
+  function destroyRenderers() {
+    cancelPendingMediaLoad();
+    cancelPendingWorker();
+    destroyRenderersExcept(null);
   }
 
   function compileShader(context, type, src) {
@@ -2304,6 +2533,15 @@
         if (gl) runtimeBackend = "webgl-main";
       }
       if (!gl) return false;
+      try {
+        const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+        const rendererStr = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "") : "";
+        if (/swiftshader|llvmpipe|software|mesa offscreen/i.test(rendererStr)) {
+          adaptiveScale = Math.min(adaptiveScale, 0.45);
+          maxFps = maxFps > 0 ? Math.min(maxFps, 15) : 15;
+          applyEffectiveCanvasSize();
+        }
+      } catch {}
       glQuadBuf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, glQuadBuf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
@@ -2640,15 +2878,31 @@
     }
   }
 
-  function applyMainThreadRenderer(opt) {
+  function applyMainThreadRenderer(opt, expectedGen = renderGeneration) {
+    if (expectedGen !== renderGeneration || !modEnabled || config.id === "none") return;
     const host = ensureHost();
     const needs2D = opt.shader.startsWith("2d-");
+
+    // Reuse active main-thread 2D fallback canvas when switching between non-2D shaders.
+    if (!needs2D && fallback2D && ctx2d && canvasEl && !offscreenActive) {
+      resizeCanvas();
+      renderCanvas2DFallback(opt);
+      perfStats.backend = runtimeBackend;
+      pruneExtraLayers(host, canvasEl);
+      return;
+    }
+
     const modeChanged = (needs2D && (!ctx2d || fallback2D)) || (!needs2D && !gl && !fallback2D);
     if (!canvasEl || modeChanged || offscreenActive) {
-      destroyRenderers();
-      canvasEl = document.createElement("canvas");
-      canvasEl.className = "agy-fx-bg-canvas";
-      host.prepend(canvasEl);
+      // Mount and paint the replacement canvas before removing the outgoing layer so
+      // transitions never expose a blank frame.
+      const nextCanvas = document.createElement("canvas");
+      nextCanvas.className = "agy-fx-bg-canvas";
+      nextCanvas.style.zIndex = "1";
+      insertLayerBehindDim(host, nextCanvas);
+
+      destroyRenderersExcept(nextCanvas);
+      canvasEl = nextCanvas;
     }
 
     resizeCanvas();
@@ -2668,10 +2922,12 @@
       renderWebGL(opt);
     } else {
       // Fall back to animated Canvas2D shader if WebGL is unavailable or software-disabled.
-      destroyRenderers();
-      canvasEl = document.createElement("canvas");
-      canvasEl.className = "agy-fx-bg-canvas";
-      host.prepend(canvasEl);
+      const fallbackCanvas = document.createElement("canvas");
+      fallbackCanvas.className = "agy-fx-bg-canvas";
+      fallbackCanvas.style.zIndex = "1";
+      insertLayerBehindDim(host, fallbackCanvas);
+      destroyRenderersExcept(fallbackCanvas);
+      canvasEl = fallbackCanvas;
       resizeCanvas();
       ctx2d = canvasEl.getContext("2d", { alpha: false });
       if (!ctx2d) {
@@ -2682,12 +2938,15 @@
       runtimeBackend = "2d-main";
       renderCanvas2DFallback(opt);
     }
+    canvasEl.style.zIndex = "0";
+    pruneExtraLayers(host, canvasEl);
     perfStats.backend = runtimeBackend;
   }
 
   function startWorkerRenderer(opt, opts = {}) {
     const force2DFallback = Boolean(opts.force2DFallback);
     const disableWebGPU = Boolean(opts.disableWebGPU);
+    const myGen = Number.isFinite(Number(opts.gen)) ? Number(opts.gen) : ++renderGeneration;
     if (
       workerBlocked ||
       typeof Worker !== "function" ||
@@ -2699,7 +2958,8 @@
     }
 
     const host = ensureHost();
-    destroyRenderers();
+    cancelPendingWorker();
+
     const canvas = document.createElement("canvas");
     canvas.className = "agy-fx-bg-canvas";
     if (typeof canvas.transferControlToOffscreen !== "function") {
@@ -2709,8 +2969,17 @@
     const { w, h, scale } = computeCanvasSize();
     canvas.width = w;
     canvas.height = h;
-    host.prepend(canvas);
-    canvasEl = canvas;
+    // Keep the outgoing canvas or wallpaper visible underneath while the new worker
+    // compiles its shader and renders frame 1, then swap atomically on "ready".
+    const hasExistingBackdrop = Boolean(canvasEl || mediaEl);
+    if (hasExistingBackdrop) {
+      canvas.dataset.agyStaging = "1";
+      canvas.style.opacity = "0";
+      canvas.style.zIndex = "1";
+    } else {
+      canvas.style.zIndex = "0";
+    }
+    insertLayerBehindDim(host, canvas);
 
     let blobUrl = null;
     let wkr = null;
@@ -2723,7 +2992,6 @@
         try { URL.revokeObjectURL(blobUrl); } catch {}
       }
       canvas.remove();
-      canvasEl = null;
       return false;
     }
 
@@ -2734,7 +3002,6 @@
       try { wkr.terminate(); } catch {}
       try { URL.revokeObjectURL(blobUrl); } catch {}
       canvas.remove();
-      canvasEl = null;
       return false;
     }
 
@@ -2742,49 +3009,94 @@
     const tier = TIERS[config.tier] || TIERS.balanced;
     const param = Array.isArray(opt.p) ? opt.p : [1.0, 0.24, 1.0];
     const pal = getCurrentPalette();
+    const nextWorkerMode = force2DFallback ? "2d-fallback" : needs2D ? "2d" : "gpu";
+    const initialBackend = force2DFallback || needs2D ? "2d-worker" : disableWebGPU ? "webgl2-worker" : "webgpu";
+    const initialConfigKey = `${opt.id}|${opt.shader}|${config.tier}|${config.pointerMode}|${cachedPaletteKey}`;
 
-    worker = wkr;
-    workerBlobUrl = blobUrl;
-    workerReady = false;
-    workerMode = force2DFallback ? "2d-fallback" : needs2D ? "2d" : "gpu";
-    offscreenActive = true;
-    lastWorkerW = w;
-    lastWorkerH = h;
-    lastWorkerScale = scale;
-    lastWorkerConfigKey = `${opt.id}|${opt.shader}|${config.tier}|${config.pointerMode}|${cachedPaletteKey}`;
-    runtimeBackend = force2DFallback || needs2D ? "2d-worker" : disableWebGPU ? "webgl2-worker" : "webgpu";
-    perfStats.backend = runtimeBackend;
-    perfStats.resolutionScale = scale;
+    pendingWorker = wkr;
+    pendingWorkerBlobUrl = blobUrl;
+    pendingCanvasEl = canvas;
+    pendingWorkerMode = nextWorkerMode;
+    pendingWorkerGen = myGen;
+    let localAlive = false;
+    let committed = false;
+
+    const commitPendingWorker = (reportedBackend, reportedScale) => {
+      if (committed) return;
+      if (myGen !== renderGeneration || pendingWorker !== wkr || !modEnabled || config.id === "none") {
+        try { wkr.postMessage({ type: "dispose" }); } catch {}
+        try { wkr.terminate(); } catch {}
+        try { URL.revokeObjectURL(blobUrl); } catch {}
+        try { canvas.remove(); } catch {}
+        return;
+      }
+      committed = true;
+      pendingWorker = null;
+      pendingWorkerBlobUrl = null;
+      pendingCanvasEl = null;
+      pendingWorkerMode = null;
+      pendingWorkerGen = 0;
+
+      delete canvas.dataset.agyStaging;
+      canvas.style.opacity = "1";
+      canvas.style.zIndex = "0";
+
+      // Synchronously tear down outgoing renderer/layer now that the new worker rendered frame 1.
+      destroyRenderersExcept(canvas);
+
+      canvasEl = canvas;
+      worker = wkr;
+      workerBlobUrl = blobUrl;
+      workerReady = true;
+      workerMode = nextWorkerMode;
+      offscreenActive = true;
+      lastWorkerW = w;
+      lastWorkerH = h;
+      lastWorkerScale = scale;
+      lastWorkerConfigKey = initialConfigKey;
+      runtimeBackend = typeof reportedBackend === "string" ? reportedBackend : initialBackend;
+      perfStats.backend = runtimeBackend;
+      perfStats.resolutionScale = Number.isFinite(Number(reportedScale)) ? Number(reportedScale) : scale;
+      pruneExtraLayers(host, canvasEl);
+      syncLoopState();
+    };
+
+    const isStillRelevant = () =>
+      myGen === renderGeneration && (committed ? worker === wkr : pendingWorker === wkr);
 
     const fallbackFromBlockedWorker = () => {
-      if (worker !== wkr || workerReady) return;
+      if (!isStillRelevant() || localAlive || committed) return;
       workerBlocked = true;
-      terminateWorker();
-      if (canvasEl) {
-        canvasEl.remove();
-        canvasEl = null;
-      }
-      if (config.id !== "none") {
+      cancelPendingWorker();
+      if (modEnabled && config.id !== "none") {
         const currentOpt = getOption(config.id);
         if (currentOpt.shader !== "wallpaper") {
-          applyMainThreadRenderer(currentOpt);
+          applyMainThreadRenderer(currentOpt, myGen);
           syncLoopState();
         }
       }
     };
 
     wkr.onmessage = (ev) => {
-      if (worker !== wkr) return;
+      if (!isStillRelevant()) {
+        try { wkr.terminate(); } catch {}
+        return;
+      }
       const msg = ev.data;
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "alive") {
         // Worker booted cleanly (not blocked by CSP); give GPU init plenty of time.
         clearWorkerReadyTimer();
-        workerReady = true;
+        localAlive = true;
         return;
       }
       if (msg.type === "ready" || msg.type === "status" || msg.type === "backend") {
         clearWorkerReadyTimer();
+        localAlive = true;
+        if (!committed) {
+          commitPendingWorker(msg.backend, msg.resolutionScale);
+          return;
+        }
         workerReady = true;
         if (typeof msg.backend === "string") {
           runtimeBackend = msg.backend;
@@ -2796,6 +3108,7 @@
         return;
       }
       if (msg.type === "perf") {
+        if (!committed) return;
         if (typeof msg.backend === "string") runtimeBackend = msg.backend;
         perfStats = {
           backend: runtimeBackend,
@@ -2809,38 +3122,45 @@
       }
       if (msg.type === "need-webgl-canvas" || msg.type === "wgpu-lost") {
         clearWorkerReadyTimer();
+        if (!committed) cancelPendingWorker();
+        if (!modEnabled || config.id === "none") return;
         const currentOpt = getOption(config.id);
-        if (!disableWebGPU && startWorkerRenderer(currentOpt, { disableWebGPU: true })) {
-          syncLoopState();
+        if (currentOpt.shader === "wallpaper") return;
+        if (!disableWebGPU && startWorkerRenderer(currentOpt, { disableWebGPU: true, gen: myGen })) {
           return;
         }
-        if (!force2DFallback && startWorkerRenderer(currentOpt, { force2DFallback: true, disableWebGPU: true })) {
-          syncLoopState();
+        if (!force2DFallback && startWorkerRenderer(currentOpt, { force2DFallback: true, disableWebGPU: true, gen: myGen })) {
           return;
         }
-        applyMainThreadRenderer(currentOpt);
+        applyMainThreadRenderer(currentOpt, myGen);
         syncLoopState();
         return;
       }
       if (msg.type === "need-2d-canvas") {
         clearWorkerReadyTimer();
+        if (!committed) cancelPendingWorker();
+        if (!modEnabled || config.id === "none") return;
         const currentOpt = getOption(config.id);
-        if (!force2DFallback && startWorkerRenderer(currentOpt, { force2DFallback: true, disableWebGPU: true })) {
-          syncLoopState();
+        if (currentOpt.shader === "wallpaper") return;
+        if (!force2DFallback && startWorkerRenderer(currentOpt, { force2DFallback: true, disableWebGPU: true, gen: myGen })) {
           return;
         }
-        applyMainThreadRenderer(currentOpt);
+        applyMainThreadRenderer(currentOpt, myGen);
         syncLoopState();
       }
     };
 
     wkr.onerror = () => {
-      if (worker !== wkr) return;
-      if (!workerReady) {
+      if (!isStillRelevant()) return;
+      if (!localAlive && !committed) {
         fallbackFromBlockedWorker();
         return;
       }
-      terminateWorker();
+      if (!committed) {
+        cancelPendingWorker();
+      } else {
+        terminateWorker();
+      }
     };
 
     try {
@@ -2867,9 +3187,7 @@
       );
     } catch {
       workerBlocked = true;
-      terminateWorker();
-      canvas.remove();
-      canvasEl = null;
+      cancelPendingWorker();
       return false;
     }
 
@@ -2915,11 +3233,121 @@
     return config.dim;
   }
 
+  function mountWallpaperAtomic(host, url, isVideo, myGen) {
+    const commitImage = () => {
+      if (myGen !== renderGeneration || !modEnabled || config.id === "none") return;
+      const img = document.createElement("div");
+      img.className = "agy-fx-bg-image";
+      img.dataset.agyMediaUrl = url;
+      img.style.backgroundImage = `url("${url.replace(/"/g, '\\"')}")`;
+      img.style.zIndex = "1";
+      insertLayerBehindDim(host, img);
+      destroyRenderersExcept(img);
+      img.style.zIndex = "0";
+      mediaEl = img;
+      runtimeBackend = "wallpaper-image";
+      perfStats.backend = runtimeBackend;
+      pruneExtraLayers(host, img);
+    };
+
+    if (!isVideo) {
+      if (typeof Image === "function") {
+        let settled = false;
+        let cancelled = false;
+        const preloader = new Image();
+        const finish = () => {
+          if (settled || cancelled) return;
+          settled = true;
+          pendingMediaCancel = null;
+          commitImage();
+        };
+        pendingMediaCancel = () => {
+          cancelled = true;
+          preloader.onload = null;
+          preloader.onerror = null;
+        };
+        preloader.onload = finish;
+        preloader.onerror = finish;
+        preloader.src = url;
+        if (preloader.complete && preloader.naturalWidth > 0) {
+          finish();
+        }
+      } else {
+        commitImage();
+      }
+      return;
+    }
+
+    const vid = document.createElement("video");
+    vid.className = "agy-fx-bg-video";
+    vid.dataset.agyMediaUrl = url;
+    vid.dataset.agyStaging = "1";
+    vid.style.opacity = "0";
+    vid.style.zIndex = "1";
+    vid.src = url;
+    vid.autoplay = true;
+    vid.loop = true;
+    vid.muted = true;
+    vid.playsInline = true;
+    insertLayerBehindDim(host, vid);
+
+    let settled = false;
+    let cancelled = false;
+    let readyTimer = null;
+
+    const cleanupListeners = () => {
+      if (readyTimer) {
+        clearTimeout(readyTimer);
+        readyTimer = null;
+      }
+      vid.removeEventListener?.("loadeddata", commitVideo);
+      vid.removeEventListener?.("canplay", commitVideo);
+      vid.removeEventListener?.("error", commitVideo);
+    };
+
+    const commitVideo = () => {
+      if (settled || cancelled) return;
+      settled = true;
+      cleanupListeners();
+      pendingMediaCancel = null;
+      if (myGen !== renderGeneration || !modEnabled || config.id === "none") {
+        disposeVideoElement(vid);
+        try { vid.remove(); } catch {}
+        return;
+      }
+      delete vid.dataset.agyStaging;
+      vid.style.opacity = "1";
+      destroyRenderersExcept(vid);
+      vid.style.zIndex = "0";
+      mediaEl = vid;
+      runtimeBackend = "wallpaper-video";
+      perfStats.backend = runtimeBackend;
+      pruneExtraLayers(host, vid);
+      syncMediaPlayback();
+    };
+
+    pendingMediaCancel = () => {
+      cancelled = true;
+      cleanupListeners();
+      disposeVideoElement(vid);
+      try { vid.remove(); } catch {}
+    };
+
+    vid.addEventListener?.("loadeddata", commitVideo, { once: true });
+    vid.addEventListener?.("canplay", commitVideo, { once: true });
+    vid.addEventListener?.("error", commitVideo, { once: true });
+    readyTimer = setTimeout(commitVideo, 1500);
+    if (Number(vid.readyState) >= 2) {
+      commitVideo();
+    }
+  }
+
   function applyBackground() {
     const root = document.documentElement;
     syncPointerListener();
 
-    if (config.id === "none") {
+    if (!modEnabled || config.id === "none") {
+      renderGeneration += 1;
       destroyRenderers();
       if (hostEl) {
         hostEl.remove();
@@ -2933,6 +3361,7 @@
 
     const host = ensureHost();
     host.style.opacity = String(config.opacity);
+    updateHostFallbackColor(host);
     if (dimEl) {
       dimEl.style.opacity = String(effectiveDimOpacity());
     }
@@ -2942,34 +3371,37 @@
 
     const opt = getOption(config.id);
     if (opt.shader === "wallpaper") {
-      destroyRenderers();
-      if (config.customMediaUrl) {
-        const isVideo =
-          config.customMediaType === "video" ||
-          /\.(mp4|webm|ogg)(\?|#|$)/i.test(config.customMediaUrl) ||
-          config.customMediaUrl.startsWith("data:video/");
-        if (isVideo) {
-          const vid = document.createElement("video");
-          vid.className = "agy-fx-bg-video";
-          vid.src = config.customMediaUrl;
-          vid.autoplay = true;
-          vid.loop = true;
-          vid.muted = true;
-          vid.playsInline = true;
-          host.prepend(vid);
-          mediaEl = vid;
-          syncMediaPlayback();
-        } else {
-          const img = document.createElement("div");
-          img.className = "agy-fx-bg-image";
-          img.style.backgroundImage = `url("${config.customMediaUrl.replace(/"/g, '\\"')}")`;
-          host.prepend(img);
-          mediaEl = img;
-        }
+      cancelPendingWorker();
+      if (!config.customMediaUrl) {
+        renderGeneration += 1;
+        destroyRenderers();
+        return;
       }
+      const isVideo =
+        config.customMediaType === "video" ||
+        /\.(mp4|webm|ogg)(\?|#|$)/i.test(config.customMediaUrl) ||
+        config.customMediaUrl.startsWith("data:video/");
+
+      // Keep the current wallpaper mounted untouched when only dim/blur/glass/opacity changed.
+      const sameWallpaperMounted =
+        mediaEl &&
+        mediaEl.parentElement === host &&
+        mediaEl.dataset?.agyMediaUrl === config.customMediaUrl &&
+        ((isVideo && mediaEl.tagName === "VIDEO") || (!isVideo && mediaEl.tagName !== "VIDEO"));
+      if (sameWallpaperMounted) {
+        cancelPendingMediaLoad();
+        pruneExtraLayers(host, mediaEl);
+        syncMediaPlayback();
+        return;
+      }
+
+      const myGen = ++renderGeneration;
+      cancelPendingMediaLoad();
+      mountWallpaperAtomic(host, config.customMediaUrl, isVideo, myGen);
       return;
     }
 
+    cancelPendingMediaLoad();
     const needs2D = opt.shader.startsWith("2d-");
     const workerCompatible =
       offscreenActive &&
@@ -2977,13 +3409,15 @@
       ((needs2D && workerMode === "2d") || (!needs2D && (workerMode === "gpu" || workerMode === "2d-fallback")));
 
     if (workerCompatible) {
+      cancelPendingWorker();
       postWorkerUpdate(opt);
       syncLoopState();
       return;
     }
 
-    if (!startWorkerRenderer(opt, {})) {
-      applyMainThreadRenderer(opt);
+    const myGen = ++renderGeneration;
+    if (!startWorkerRenderer(opt, { gen: myGen })) {
+      applyMainThreadRenderer(opt, myGen);
     }
     syncLoopState();
   }
@@ -3027,9 +3461,21 @@
   function onStorageSync(ev) {
     if (ev.key !== STORAGE_KEY || !ev.newValue) return;
     try {
-      config = sanitizeConfig(JSON.parse(ev.newValue));
+      const parsed = JSON.parse(ev.newValue);
+      const meta = readStorageMeta();
+      if (!shouldAcceptHydration(parsed, { rev: meta.rev, updatedAt: meta.updatedAt })) {
+        return;
+      }
+      const next = sanitizeConfig(parsed);
+      if (meta.rev > configRevision) configRevision = meta.rev;
+      if (configsEqual(config, next)) return;
+      config = next;
       applyBackground();
-      for (const cb of listeners) cb(config);
+      for (const cb of listeners) {
+        try {
+          cb({ ...config });
+        } catch {}
+      }
     } catch {}
   }
 
@@ -3047,7 +3493,10 @@
       const nextIsLight = isLightTheme();
       if (nextIsLight === lastIsLight) return;
       lastIsLight = nextIsLight;
-      if (offscreenActive && worker && config.id !== "none") {
+      if (hostEl && modEnabled && config.id !== "none") {
+        updateHostFallbackColor(hostEl);
+      }
+      if (offscreenActive && worker && modEnabled && config.id !== "none") {
         const opt = getOption(config.id);
         if (opt.shader !== "wallpaper") postWorkerUpdate(opt);
       }
@@ -3078,32 +3527,40 @@
     return true;
   }
 
-  window.__agyBackgrounds = {
-    OPTIONS,
-    TIERS,
-    POINTER_MODES,
-    getConfig: () => ({ ...config }),
-    isPaused,
-    getRuntimeInfo,
-    getPerfStats,
-    setConfig: (partial, opts = {}) => {
-      if (!document.hidden) {
-        windowVisible = true;
-        windowFocused = true;
+  function setModEnabled(enabled) {
+    const nextEnabled = enabled !== false;
+    window.__agyCustomThemeModEnabled = nextEnabled;
+    if (nextEnabled === modEnabled) return modEnabled;
+    modEnabled = nextEnabled;
+    applyBackground();
+    for (const cb of listeners) {
+      try {
+        cb({ ...config });
+      } catch {}
+    }
+    return modEnabled;
+  }
+
+  function syncModState(mods) {
+    if (!mods || typeof mods !== "object") return setModEnabled(true);
+    return setModEnabled(mods.customTheme !== false);
+  }
+
+  function applyConfigUpdate(partial, opts = {}) {
+    const isHydration = opts?.persist === false || opts?.source === "hydrate";
+    if (isHydration) {
+      if (!shouldAcceptHydration(partial, opts)) {
+        // Restore authoritative localStorage snapshot if an unpatched caller overwrote it
+        // with a stale backend config before calling setConfig(..., { persist: false }).
+        writeLocalSnapshot(config, configRevision, lastLocalWriteAt);
+        return { ...config };
       }
+      const meta = extractIncomingMeta(partial, opts);
+      if (meta.rev > configRevision) configRevision = meta.rev;
       const next = sanitizeConfig({ ...config, ...(partial || {}) });
-      const changed = !configsEqual(config, next);
-      config = next;
-      if (changed) {
-        // Hydrating from backend/theme sync passes persist: false so we do not
-        // write back to saveAgenticConfig() and trigger an emitStateChange loop.
-        if (opts?.persist !== false) {
-          saveConfig(config);
-        } else {
-          try {
-            window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(config));
-          } catch {}
-        }
+      if (!configsEqual(config, next)) {
+        config = next;
+        writeLocalSnapshot(config, configRevision, meta.updatedAt || lastLocalWriteAt);
         applyBackground();
         for (const cb of listeners) {
           try {
@@ -3112,6 +3569,62 @@
         }
       }
       return { ...config };
+    }
+
+    if (opts?.persist !== false && !document.hidden) {
+      windowVisible = true;
+      windowFocused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
+    }
+    const next = sanitizeConfig({ ...config, ...(partial || {}) });
+    const changed = !configsEqual(config, next);
+    if (changed || opts?.touch === true) {
+      configRevision += 1;
+      lastLocalWriteAt = Date.now();
+    }
+    if (changed) {
+      config = next;
+      saveConfig(config);
+      applyBackground();
+      for (const cb of listeners) {
+        try {
+          cb({ ...config });
+        } catch {}
+      }
+    }
+    return { ...config };
+  }
+
+  window.__agyBackgrounds = {
+    OPTIONS,
+    TIERS,
+    POINTER_MODES,
+    getConfig: () => ({ ...config }),
+    isPaused,
+    getRuntimeInfo,
+    getPerfStats,
+    isModEnabled: () => modEnabled,
+    setModEnabled,
+    syncModState,
+    getRevision: () => configRevision,
+    getRenderGeneration: () => renderGeneration,
+    getStateMeta: () => ({
+      revision: configRevision,
+      renderGeneration,
+      inFlightSaves,
+      lastLocalWriteAt,
+      modEnabled,
+    }),
+    setConfig: (partial, opts = {}) => applyConfigUpdate(partial, opts),
+    hydrateConfig: (rawCfg, opts = {}) => {
+      if (rawCfg && typeof rawCfg === "object" && Object.prototype.hasOwnProperty.call(rawCfg, "mods")) {
+        syncModState(rawCfg.mods);
+      }
+      const bgPayload =
+        rawCfg && typeof rawCfg === "object" && rawCfg.background && typeof rawCfg.background === "object"
+          ? rawCfg.background
+          : rawCfg;
+      if (!bgPayload || typeof bgPayload !== "object") return { ...config };
+      return applyConfigUpdate(bgPayload, { ...opts, persist: false, source: "hydrate" });
     },
     onChange: (cb) => {
       if (typeof cb !== "function") return () => {};
@@ -3122,8 +3635,11 @@
   window.AgyBackgrounds = window.__agyBackgrounds;
 
   window.__agyBgCleanup = () => {
+    renderGeneration += 1;
     stopLoop();
     cancelPointerRaf();
+    cancelPendingMediaLoad();
+    cancelPendingWorker();
     clearWorkerReadyTimer();
     if (resizeTimer) {
       clearTimeout(resizeTimer);

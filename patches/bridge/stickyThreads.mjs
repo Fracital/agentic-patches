@@ -227,14 +227,44 @@ export class StickyThreadStore {
       catch { throw new Error("Chat On Steroids configuration could not be read"); }
     })();
     if (!cfg || !Array.isArray(cfg.roots)) throw new Error("Chat On Steroids roots configuration is missing");
-    const wanted = String(name || path.basename(project.path)).trim().slice(0, 80);
-    const names = new Set(cfg.roots.map((root) => root?.name));
-    let label = wanted || "Project";
-    for (let n = 2; names.has(label); n += 1) label = `${wanted} ${n}`;
+    if (cfg.roots.length >= COS_ROOTS_MAX) {
+      throw new Error(`Chat On Steroids already has the maximum ${COS_ROOTS_MAX} roots`);
+    }
+    const existingNames = new Set(cfg.roots.map((root) => root?.name));
+    const label = normalizeCosRootName(name || path.basename(project.path), existingNames);
     cfg.roots = [...cfg.roots, { name: label, path: project.path }];
     atomicJson(this.configFile, cfg);
     return this.resolveProject(project.path);
   }
+}
+
+const COS_RESERVED_ROOT_NAMES = new Set(["skills"]);
+const COS_ROOT_NAME_MAX = 32;
+const COS_ROOTS_MAX = 32;
+
+export function normalizeCosRootName(raw, existingNames = new Set()) {
+  const used = new Set(
+    [...existingNames]
+      .filter((v) => typeof v === "string" && v.length > 0)
+      .map((v) => v.toLowerCase())
+  );
+  // COS rootSchema requires /^[a-z0-9][a-z0-9._-]*$/ with max length 32;
+  // uppercase or spaces cause loadConfig() to reject config.json and reset all settings.
+  let slug = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .replace(/[-._]+$/, "");
+  if (!slug) slug = "project";
+  if (COS_RESERVED_ROOT_NAMES.has(slug)) slug = `${slug}-folder`;
+  const base = slug.slice(0, COS_ROOT_NAME_MAX);
+  let candidate = base;
+  for (let n = 2; COS_RESERVED_ROOT_NAMES.has(candidate) || used.has(candidate); n += 1) {
+    const tail = `-${n}`;
+    candidate = `${base.slice(0, Math.max(1, COS_ROOT_NAME_MAX - tail.length))}${tail}`;
+  }
+  return candidate;
 }
 
 export function createStickyThreadStore(opts = {}) {

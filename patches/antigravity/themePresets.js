@@ -102,6 +102,26 @@
     return target;
   }
 
+  // Ensures an interactive hover/selected surface meets minRatio against fgHex.
+  // Saturated mid-luminance themes like Hot Pink (#d9468f) otherwise mix accent+bg
+  // into a bright pink hover fill where white text drops below WCAG AA contrast.
+  function ensureSurfaceContrast(surfaceHex, fgHex, minRatio, fallbackTarget) {
+    if (contrastRatio(fgHex, surfaceHex) >= minRatio) return surfaceHex;
+    const fgIsLight = relativeLuminance(fgHex) > 0.5;
+    const { r, g, b } = hexToRgb(surfaceHex);
+    const target =
+      fallbackTarget ||
+      (fgIsLight
+        ? rgbToHex(Math.round(r * 0.28), Math.round(g * 0.08), Math.round(b * 0.22))
+        : "#ffffff");
+    for (let step = 1; step <= 16; step++) {
+      const candidate = mixHex(target, surfaceHex, step / 16);
+      if (contrastRatio(fgHex, candidate) >= minRatio) return candidate;
+    }
+    if (contrastRatio(fgHex, target) >= minRatio) return target;
+    return fgIsLight ? "#140812" : "#ffffff";
+  }
+
   // Compact accent color swatches for recoloring any theme + background shader.
   const ACCENT_SWATCHES = Object.freeze([
     Object.freeze({ name: "Abstract White", hex: "#f4f5f6" }),
@@ -174,13 +194,16 @@
       accent: "#ff2e93",
       ribbon: "#ffffff",
       fg: "#ffffff",
-      sidebar: "#c73981",
-      card: "#e05298",
-      secondary: "#e863a5",
-      muted: "#d24088",
-      composerBg: "#cc3e86",
-      inputBg: "#b93076",
-      inputFocusBg: "#c93a84",
+      sidebar: "#c2317a",
+      sidebarActive: "#85134d",
+      hoverBg: "#8e1854",
+      selectedBg: "#7a1046",
+      card: "#bc2e75",
+      secondary: "#a82466",
+      muted: "#b22a6e",
+      composerBg: "#b82d72",
+      inputBg: "#9f1e5f",
+      inputFocusBg: "#8d1753",
       border: "#f39bc5",
     },
     {
@@ -524,12 +547,49 @@
     const placeholder = ensureContrast(mixHex(fg, inputBg, 0.70), inputBg, 4.5, fg);
 
     // Accent-driven interactive surfaces: subtle tint so monochrome accents stay monochrome
-    // and chromatic accents cleanly tint active rows/pills without looking garish.
-    const sidebarActive = light ? mixHex(accent, bg, 0.14) : mixHex(accent, bg, 0.18);
-    const newChatBg = light ? mixHex(accent, "#ffffff", 0.12) : mixHex(accent, bg, 0.16);
+    // and chromatic accents cleanly tint active rows/pills while keeping hover/selected text readable.
+    const rawSidebarActive =
+      raw.sidebarActive && !hasBgOverride
+        ? raw.sidebarActive
+        : light
+          ? mixHex(accent, bg, 0.14)
+          : mixHex(accent, bg, 0.18);
+    const sidebarActive = ensureSurfaceContrast(rawSidebarActive, fg, 5.5);
+    const rawHoverBg =
+      raw.hoverBg && !hasBgOverride
+        ? raw.hoverBg
+        : light
+          ? mixHex(accent, bg, 0.12)
+          : mixHex(accent, bg, 0.20);
+    const hoverBg = ensureSurfaceContrast(rawHoverBg, fg, 5.5);
+    const hoverFg = ensureContrast(fg, hoverBg, 4.5, pickContrastFg(hoverBg, lightInk, "#ffffff"));
+    const rawSelectedBg =
+      raw.selectedBg && !hasBgOverride
+        ? raw.selectedBg
+        : sidebarActive;
+    const selectedBg = ensureSurfaceContrast(rawSelectedBg, fg, 5.5);
+    const selectedFg = ensureContrast(fg, selectedBg, 4.5, pickContrastFg(selectedBg, lightInk, "#ffffff"));
+    const accentHover = ensureSurfaceContrast(
+      mixHex(accent, bg, light ? 0.16 : 0.24),
+      fg,
+      5.0
+    );
+    const linkColor =
+      contrastRatio(accent, bg) >= 4.5 && contrastRatio(accent, card) >= 4.5
+        ? accent
+        : ensureContrast(accent, card, 4.5, fg);
+    const newChatBg = ensureSurfaceContrast(
+      light ? mixHex(accent, "#ffffff", 0.12) : mixHex(accent, bg, 0.16),
+      fg,
+      4.5
+    );
     const newChatBorder = light ? mixHex(accent, bg, 0.34) : mixHex(accent, bg, 0.34);
     const newChatFg = pickContrastFg(newChatBg, lightInk, "#ffffff");
-    const sshPillBg = light ? mixHex(accent, bg, 0.12) : mixHex(accent, bg, 0.14);
+    const sshPillBg = ensureSurfaceContrast(
+      light ? mixHex(accent, bg, 0.12) : mixHex(accent, bg, 0.14),
+      fg,
+      4.5
+    );
     const sshPillBorder = light ? mixHex(accent, bg, 0.30) : mixHex(accent, bg, 0.30);
     const sshPillFg = pickContrastFg(sshPillBg, lightInk, "#ffffff");
     const accentFg = pickAccentFg(accent);
@@ -544,6 +604,12 @@
       background: bg,
       sidebar,
       sidebarActive,
+      hoverBg,
+      hoverFg,
+      selectedBg,
+      selectedFg,
+      accentHover,
+      linkColor,
       newChatBg,
       newChatBorder,
       newChatFg,
@@ -646,11 +712,16 @@
     const t = resolveThemeTokens(presetOrName, customOpts);
     const trackBg = hexToRgba(t.fg, 0.28);
     const dividerBg = hexToRgba(t.fg, t.light ? 0.14 : 0.13);
-    const accentHover = mixHex(t.accent, t.bg, t.light ? 0.14 : 0.22);
+    const hoverBg = t.hoverBg || t.sidebarActive;
+    const hoverFg = t.hoverFg || t.fg;
+    const selectedBg = t.selectedBg || t.sidebarActive;
+    const selectedFg = t.selectedFg || t.fg;
+    const accentHover = t.accentHover || hoverBg;
     const linkColor =
-      contrastRatio(t.accent, t.bg) >= 4.5
+      t.linkColor ||
+      (contrastRatio(t.accent, t.bg) >= 4.5
         ? t.accent
-        : mixHex(t.accent, t.fg, 0.5);
+        : ensureContrast(t.accent, t.card || t.bg, 4.5, t.fg));
 
     return `
 :root,
@@ -659,7 +730,15 @@ html.agy-custom-theme-active body,
 html.agy-custom-theme-active body[data-agy-theme] {
   --agy-theme-bg: ${t.bg};
   --agy-theme-sidebar: ${t.sidebar};
-  --agy-theme-sidebar-active: ${t.sidebarActive};
+  --agy-theme-sidebar-active: ${selectedBg};
+  --agy-theme-hover-bg: ${hoverBg};
+  --agy-theme-hover-fg: ${hoverFg};
+  --agy-theme-selected-bg: ${selectedBg};
+  --agy-theme-selected-fg: ${selectedFg};
+  --agy-hover-bg: ${hoverBg};
+  --agy-hover-fg: ${hoverFg};
+  --agy-text: ${t.fg};
+  --agy-accent: ${t.accent};
   --agy-theme-new-chat-bg: ${t.newChatBg};
   --agy-theme-new-chat-border: ${t.newChatBorder};
   --agy-theme-new-chat-fg: ${t.newChatFg};
@@ -695,8 +774,8 @@ html.agy-custom-theme-active body[data-agy-theme] {
 
   --sidebar: ${t.sidebar} !important;
   --color-sidebar: ${t.sidebar} !important;
-  --sidebar-secondary: ${t.sidebarActive} !important;
-  --color-sidebar-secondary: ${t.sidebarActive} !important;
+  --sidebar-secondary: ${selectedBg} !important;
+  --color-sidebar-secondary: ${selectedBg} !important;
   --sidebar-muted: ${t.fgMuted} !important;
   --color-sidebar-muted: ${t.fgMuted} !important;
   --sidebar-foreground: ${t.fg} !important;
@@ -730,7 +809,7 @@ html.agy-custom-theme-active body[data-agy-theme] {
   --color-border: ${t.border} !important;
   --input: ${t.inputBg} !important;
   --bg-input: ${t.inputBg} !important;
-  --bg-hover: ${t.sidebarActive} !important;
+  --bg-hover: ${hoverBg} !important;
   --focus-ring-color: ${t.accent} !important;
   --ring: ${t.accent} !important;
 
@@ -748,8 +827,8 @@ html.agy-custom-theme-active body[data-agy-theme] {
   --color-primary-foreground: ${t.accentFg} !important;
   --cta: ${t.accent} !important;
   --cta-foreground: ${t.accentFg} !important;
-  --accent: ${t.sidebarActive} !important;
-  --accent-foreground: ${t.fg} !important;
+  --accent: ${hoverBg} !important;
+  --accent-foreground: ${hoverFg} !important;
   --accent-hover: ${accentHover} !important;
   --link: ${linkColor} !important;
   --color-link: ${linkColor} !important;
@@ -757,7 +836,7 @@ html.agy-custom-theme-active body[data-agy-theme] {
   --color-placeholder: ${t.placeholder} !important;
 
   --onyx-raised: ${t.composerBg} !important;
-  --onyx-selected: ${t.sidebarActive} !important;
+  --onyx-selected: ${selectedBg} !important;
   --onyx-frame: ${t.bg} !important;
   --glass: ${t.composerBg} !important;
   --glass-border: ${t.composerBorder} !important;
@@ -773,9 +852,10 @@ html.agy-custom-theme-active body[data-agy-theme] {
   --vscode-menu-separatorBackground: ${dividerBg} !important;
   --vscode-input-background: ${t.inputBg} !important;
   --vscode-input-border: ${t.inputBorder} !important;
-  --vscode-list-hoverBackground: ${t.sidebarActive} !important;
-  --vscode-list-activeSelectionBackground: ${t.sidebarActive} !important;
-  --vscode-list-activeSelectionForeground: ${t.fg} !important;
+  --vscode-list-hoverBackground: ${hoverBg} !important;
+  --vscode-list-hoverForeground: ${hoverFg} !important;
+  --vscode-list-activeSelectionBackground: ${selectedBg} !important;
+  --vscode-list-activeSelectionForeground: ${selectedFg} !important;
   --vscode-foreground: ${t.fg} !important;
   --vscode-descriptionForeground: ${t.fgMuted} !important;
   --vscode-focusBorder: ${t.accent} !important;
@@ -787,14 +867,26 @@ html.agy-custom-theme-active body[data-agy-theme] {
   --agy-m3-text-muted: ${t.fgMuted} !important;
   --agy-m3-surface: ${t.card} !important;
   --agy-m3-surface-subtle: ${t.secondary} !important;
-  --agy-m3-surface-hover: ${t.sidebarActive} !important;
-  --agy-m3-surface-active: ${t.sidebarActive} !important;
+  --agy-m3-surface-hover: ${hoverBg} !important;
+  --agy-m3-surface-active: ${selectedBg} !important;
   --agy-m3-input-bg: ${t.inputBg} !important;
   --agy-m3-border: ${t.border} !important;
   --agy-m3-divider: ${dividerBg} !important;
   --agy-m3-track: ${trackBg} !important;
 
   color-scheme: ${t.light ? "light" : "dark"};
+}
+
+html.agy-custom-theme-active.agy-bg-active,
+html.agy-custom-theme-active.agy-bg-active body,
+html.agy-custom-theme-active.agy-bg-active body[data-agy-theme],
+html.agy-custom-theme-active.agy-bg-active [data-theme] {
+  --body-background: transparent !important;
+  --background: transparent !important;
+  --color-background: transparent !important;
+  --shell: transparent !important;
+  --shell-canvas: transparent !important;
+  --bg-primary: transparent !important;
 }
 
 html.agy-custom-theme-active:not(.agy-bg-active) body,
@@ -839,8 +931,8 @@ html.agy-custom-theme-active [role="listbox"] {
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"],
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="alertdialog"] {
   background-color: color-mix(in srgb, ${t.bg} 74%, transparent) !important;
-  backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
-  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
+  backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;
+  -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;
   border: 1px solid ${t.border} !important;
 }
 
@@ -848,8 +940,8 @@ html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="menu"],
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="listbox"],
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass #agy-account-menu {
   background-color: color-mix(in srgb, ${t.card} 76%, transparent) !important;
-  backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
-  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
+  backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;
+  -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;
   border: 1px solid ${t.border} !important;
 }
 
@@ -956,8 +1048,16 @@ html.agy-custom-theme-active [role="dialog"] button[data-state="active"],
 html.agy-custom-theme-active [role="dialog"] button[aria-current="page"],
 html.agy-custom-theme-active [role="dialog"] .settings-nav button.is-active,
 html.agy-custom-theme-active [role="dialog"] [role="tab"][aria-selected="true"] {
-  background-color: ${t.sidebarActive} !important;
-  color: ${t.fg} !important;
+  background-color: ${selectedBg} !important;
+  color: ${selectedFg} !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] button[aria-selected="true"] *,
+html.agy-custom-theme-active [role="dialog"] button[data-state="active"] *,
+html.agy-custom-theme-active [role="dialog"] button[aria-current="page"] *,
+html.agy-custom-theme-active [role="dialog"] .settings-nav button.is-active *,
+html.agy-custom-theme-active [role="dialog"] [role="tab"][aria-selected="true"] * {
+  color: ${selectedFg} !important;
 }
 
 html.agy-custom-theme-active [role="dialog"] [role="switch"][aria-checked="true"],
@@ -1019,8 +1119,8 @@ html.agy-custom-theme-active.agy-bg-active.agy-bg-glass .surface-composer > .sur
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass .surface-composer:focus-within > .surface-composer-card,
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass .surface-composer-card {
   background-color: color-mix(in srgb, ${t.bg} 72%, transparent) !important;
-  backdrop-filter: blur(var(--agy-panel-blur, 14px)) saturate(1.25) !important;
-  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 14px)) saturate(1.25) !important;
+  backdrop-filter: blur(min(var(--agy-panel-blur, 10px), 12px)) !important;
+  -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 10px), 12px)) !important;
   border: 1px solid ${t.border} !important;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16) !important;
 }
@@ -1141,8 +1241,9 @@ html.agy-custom-theme-active [data-agy-role="composer"] [data-testid="voice-live
 
 html.agy-custom-theme-active .surface-composer-card [data-testid="voice-live-pill"]:not([class*="bg-red-"]):hover,
 html.agy-custom-theme-active [data-agy-role="composer"] [data-testid="voice-live-pill"]:not([class*="bg-red-"]):hover {
-  background: color-mix(in srgb, ${t.accent} 28%, ${t.card}) !important;
-  background-color: color-mix(in srgb, ${t.accent} 28%, ${t.card}) !important;
+  background: ${hoverBg} !important;
+  background-color: ${hoverBg} !important;
+  color: ${hoverFg} !important;
   opacity: 1 !important;
 }
 
@@ -1165,10 +1266,127 @@ html.agy-custom-theme-active .surface-composer-card button[data-tooltip-id="inpu
 html.agy-custom-theme-active .surface-composer-card button[aria-label*="Record voice" i]:not([class*="bg-red-"]):hover,
 html.agy-custom-theme-active [data-agy-role="composer"] button[data-tooltip-id="input-send-button-record-tooltip"]:not([class*="bg-red-"]):hover,
 html.agy-custom-theme-active [data-agy-role="composer"] button[aria-label*="Record voice" i]:not([class*="bg-red-"]):hover {
-  background: color-mix(in srgb, ${t.accent} 18%, transparent) !important;
-  background-color: color-mix(in srgb, ${t.accent} 18%, transparent) !important;
+  background: ${hoverBg} !important;
+  background-color: ${hoverBg} !important;
+  color: ${hoverFg} !important;
+}
+
+/* High-contrast interactive hover, focus, selected, and highlighted states across
+   sidebar rows, dropdown menus, tabs, dialog controls, buttons, list items, and links. */
+html.agy-custom-theme-active a {
+  color: ${linkColor} !important;
+}
+
+html.agy-custom-theme-active a:hover,
+html.agy-custom-theme-active a:focus-visible {
+  color: ${hoverFg} !important;
+  text-decoration: underline;
+}
+
+html.agy-custom-theme-active aside button:not(.agy-btn-primary):not([role="switch"]):hover,
+html.agy-custom-theme-active aside a:hover,
+html.agy-custom-theme-active aside [role="button"]:hover,
+html.agy-custom-theme-active .sidebar button:not(.agy-btn-primary):not([role="switch"]):hover,
+html.agy-custom-theme-active .agy-sidebar-row:hover,
+html.agy-custom-theme-active .agy-sidebar-row:focus-visible,
+html.agy-custom-theme-active [data-testid="conversation-row-history"]:hover,
+html.agy-custom-theme-active [data-testid="conversation-row-history"]:focus-visible,
+html.agy-custom-theme-active [role="dialog"] .settings-sidebar button:not([role="switch"]):hover,
+html.agy-custom-theme-active [role="dialog"] > aside button:not([role="switch"]):hover,
+html.agy-custom-theme-active [role="dialog"] > nav button:not([role="switch"]):hover,
+html.agy-custom-theme-active [role="dialog"] [role="tab"]:hover,
+html.agy-custom-theme-active [role="dialog"] [role="tab"]:focus-visible,
+html.agy-custom-theme-active [role="dialog"] button:not(.agy-btn-primary):not(.agy-color-swatch):not(.agy-accent-swatch):not(.agy-color-swatch-btn):not(.agy-bg-color):not(.agy-m3-remove-btn):not([role="switch"]):not([class*="bg-red-"]):hover,
+html.agy-custom-theme-active [role="dialog"] button:not(.agy-btn-primary):not(.agy-color-swatch):not(.agy-accent-swatch):not(.agy-color-swatch-btn):not(.agy-bg-color):not(.agy-m3-remove-btn):not([role="switch"]):not([class*="bg-red-"]):focus-visible,
+html.agy-custom-theme-active [role="menu"] [role="menuitem"]:hover,
+html.agy-custom-theme-active [role="menu"] [role="menuitem"][data-highlighted],
+html.agy-custom-theme-active [role="menu"] [role="menuitem"]:focus-visible,
+html.agy-custom-theme-active [role="menu"] button:not(.agy-m3-remove-btn):not([class*="bg-red-"]):hover,
+html.agy-custom-theme-active [role="listbox"] [role="option"]:hover,
+html.agy-custom-theme-active [role="listbox"] [role="option"][data-highlighted],
+html.agy-custom-theme-active [role="listbox"] [role="option"]:focus-visible,
+html.agy-custom-theme-active [role="menuitem"]:hover,
+html.agy-custom-theme-active [role="menuitem"][data-highlighted],
+html.agy-custom-theme-active [role="option"]:hover,
+html.agy-custom-theme-active [role="option"][data-highlighted],
+html.agy-custom-theme-active li[role="option"]:hover,
+html.agy-custom-theme-active li[role="menuitem"]:hover,
+html.agy-custom-theme-active button:not(.agy-btn-primary):not(.agy-send-button):not([data-testid="send-button"]):not([data-agy-role="composer-submit"]):not(.agy-color-swatch):not(.agy-accent-swatch):not(.agy-color-swatch-btn):not(.agy-bg-color):not(.agy-m3-remove-btn):not([role="switch"]):not([class*="bg-red-"]):hover {
+  background-color: ${hoverBg} !important;
+  color: ${hoverFg} !important;
+}
+
+html.agy-custom-theme-active aside button:not(.agy-btn-primary):not([role="switch"]):hover *,
+html.agy-custom-theme-active aside a:hover *,
+html.agy-custom-theme-active aside [role="button"]:hover *,
+html.agy-custom-theme-active .agy-sidebar-row:hover *,
+html.agy-custom-theme-active [data-testid="conversation-row-history"]:hover *,
+html.agy-custom-theme-active [role="dialog"] .settings-sidebar button:not([role="switch"]):hover *,
+html.agy-custom-theme-active [role="dialog"] [role="tab"]:hover *,
+html.agy-custom-theme-active [role="menu"] [role="menuitem"]:hover *,
+html.agy-custom-theme-active [role="menu"] [role="menuitem"][data-highlighted] *,
+html.agy-custom-theme-active [role="listbox"] [role="option"]:hover *,
+html.agy-custom-theme-active [role="listbox"] [role="option"][data-highlighted] *,
+html.agy-custom-theme-active button:not(.agy-btn-primary):not(.agy-send-button):not([data-testid="send-button"]):not([data-agy-role="composer-submit"]):not(.agy-theme-card):not(.agy-bg-card):not(.agy-color-swatch):not(.agy-accent-swatch):not(.agy-color-swatch-btn):not([role="switch"]):not([class*="bg-red-"]):hover > span,
+html.agy-custom-theme-active button:not(.agy-btn-primary):not(.agy-send-button):not([data-testid="send-button"]):not([data-agy-role="composer-submit"]):not(.agy-theme-card):not(.agy-bg-card):not(.agy-color-swatch):not(.agy-accent-swatch):not(.agy-color-swatch-btn):not([role="switch"]):not([class*="bg-red-"]):hover > div {
+  color: ${hoverFg} !important;
+}
+
+html.agy-custom-theme-active .agy-sidebar-row[data-selected="true"],
+html.agy-custom-theme-active .agy-sidebar-row[aria-selected="true"],
+html.agy-custom-theme-active [data-testid="conversation-row-history"][data-selected="true"],
+html.agy-custom-theme-active [data-testid="conversation-row-history"][aria-selected="true"],
+html.agy-custom-theme-active [role="option"][aria-selected="true"],
+html.agy-custom-theme-active [role="menuitem"][aria-selected="true"],
+html.agy-custom-theme-active [role="tab"][aria-selected="true"] {
+  background-color: ${selectedBg} !important;
+  color: ${selectedFg} !important;
+}
+
+html.agy-custom-theme-active .agy-sidebar-row[data-selected="true"] *,
+html.agy-custom-theme-active .agy-sidebar-row[aria-selected="true"] *,
+html.agy-custom-theme-active [data-testid="conversation-row-history"][data-selected="true"] *,
+html.agy-custom-theme-active [data-testid="conversation-row-history"][aria-selected="true"] *,
+html.agy-custom-theme-active [role="option"][aria-selected="true"] *,
+html.agy-custom-theme-active [role="menuitem"][aria-selected="true"] *,
+html.agy-custom-theme-active [role="tab"][aria-selected="true"] * {
+  color: ${selectedFg} !important;
+}
+
+html.agy-custom-theme-active .agy-btn-primary:hover,
+html.agy-custom-theme-active .agy-btn-primary:focus-visible {
+  background-color: ${t.accent} !important;
+  color: ${t.accentFg} !important;
+  filter: brightness(1.06);
 }
 `;
+  }
+
+  function isCustomThemeModEnabled(mods) {
+    if (!mods || typeof mods !== "object") return true;
+    return mods.customTheme !== false;
+  }
+
+  function resolveEffectiveTheme(themeCfg, mods) {
+    if (!isCustomThemeModEnabled(mods)) {
+      return { active: false, tokens: resolvePreset("default") };
+    }
+    const cfg = themeCfg && typeof themeCfg === "object" ? themeCfg : {};
+    const name = String(cfg.name || "default").trim().toLowerCase();
+    const hasOverrides = Boolean(cfg.accentOverride || cfg.bgOverride || cfg.ribbonOverride);
+    if (name === "default" && !hasOverrides) {
+      return { active: false, tokens: resolvePreset("default") };
+    }
+    return {
+      active: true,
+      tokens: resolveThemeTokens(name, {
+        customBg: cfg.customBg,
+        customAccent: cfg.customAccent,
+        accentOverride: cfg.accentOverride || "",
+        bgOverride: cfg.bgOverride || "",
+        ribbonOverride: cfg.ribbonOverride || "",
+      }),
+    };
   }
 
   const api = {
@@ -1181,6 +1399,8 @@ html.agy-custom-theme-active [data-agy-role="composer"] button[aria-label*="Reco
     resolveThemeTokens,
     deriveCustomTokens,
     buildThemeCss,
+    isCustomThemeModEnabled,
+    resolveEffectiveTheme,
     isLightHex,
     hexToRgb,
     relativeLuminance,

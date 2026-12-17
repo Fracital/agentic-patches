@@ -32,18 +32,26 @@ const SYNC_STORAGE_EXACT_KEYS = [
   "ide-install-wizard-shown",
 ];
 
+const SYNC_STORAGE_EXACT_KEY_SET = new Set(SYNC_STORAGE_EXACT_KEYS);
+
 const DRAFT_TYPING_IDLE_MS = 15_000;
 const DRAFT_EXPIRE_MS = 10 * 60_000;
 const SSE_PING_INTERVAL_MS = 20_000;
-const WATCH_DEBOUNCE_MS = 80;
+const WATCH_DEBOUNCE_MS = 120;
+const CLAUDE_WATCH_DEBOUNCE_MS = 250;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_SSE_BACKPRESSURE_BYTES = 512 * 1024;
+const MAX_RECONNECT_BACKOFF_MS = 30_000;
 const SAFE_DESTINATION_RE = /^[A-Za-z0-9._@:\[\]-]+$/;
 
 /** Return true if a storage key belongs to the synced UI layout/project set. */
 function isSyncedStorageKey(key) {
   if (typeof key !== "string" || !key) return false;
-  if (SYNC_STORAGE_EXACT_KEYS.includes(key)) return true;
-  return SYNC_STORAGE_PREFIXES.some((prefix) => key.startsWith(prefix));
+  if (SYNC_STORAGE_EXACT_KEY_SET.has(key)) return true;
+  for (let i = 0; i < SYNC_STORAGE_PREFIXES.length; i += 1) {
+    if (key.startsWith(SYNC_STORAGE_PREFIXES[i])) return true;
+  }
+  return false;
 }
 
 function getHome() {
@@ -110,9 +118,40 @@ function resolveClaudeDesktopConfigDir() {
   return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "Claude");
 }
 
+function statSigSync(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.mtimeMs}:${st.size}:${st.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+async function statSigAsync(filePath) {
+  try {
+    const st = await fs.promises.stat(filePath);
+    return `${st.mtimeMs}:${st.size}:${st.ino}`;
+  } catch {
+    return null;
+  }
+}
+
 function readJsonObjectSafe(filePath) {
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function readJsonObjectSafeAsync(filePath) {
+  try {
+    const raw = await fs.promises.readFile(filePath, "utf8");
+    const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return parsed;
     }
@@ -134,6 +173,23 @@ function writeJsonAtomic(filePath, obj, mode = 0o600) {
     try {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch {}
+  }
+}
+
+async function writeJsonAtomicAsync(filePath, obj, mode = 0o600) {
+  const dir = path.dirname(filePath);
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+  let renamed = false;
+  try {
+    await fs.promises.writeFile(tmpPath, JSON.stringify(obj, null, 2) + "\n", { mode });
+    await fs.promises.chmod(tmpPath, mode);
+    await fs.promises.rename(tmpPath, filePath);
+    renamed = true;
+  } finally {
+    if (!renamed) {
+      await fs.promises.unlink(tmpPath).catch(() => {});
+    }
   }
 }
 
@@ -253,6 +309,12 @@ class RemoteSyncHubServer {
     this.proxyPort = accountManager?.port || accountManager?.cloudCodePort || null;
     this.rev = 0;
     this.lastSyncedSnapshot = {};
+    this.lastStorageStatSig = null;
+    this.snapshotLoaded = false;
+    this.diskRefreshPromise = null;
+    this.diskChangeInFlight = false;
+    this.diskChangeQueued = false;
+    this.storageWriteChain = Promise.resolve();
     this.drafts = new Map();
     this.draftTypingTimers = new Map();
     this.sseClients = new Set();
@@ -302,7 +364,9 @@ class RemoteSyncHubServer {
   }
 
   updateProxyPort(port) {
-    this.proxyPort = typeof port === "number" && port > 0 ? port : null;
+    const nextPort = typeof port === "number" && port > 0 ? port : null;
+    if (this.proxyPort === nextPort) return;
+    this.proxyPort = nextPort;
     if (this.started) {
       try {
         this.writeDiscoveryFile();
@@ -311,11 +375,59 @@ class RemoteSyncHubServer {
   }
 
   refreshSnapshotFromDisk() {
+    const sig = statSigSync(this.storagePath);
+    if (this.snapshotLoaded && sig !== null && sig === this.lastStorageStatSig) {
+      return this.lastSyncedSnapshot;
+    }
     const full = readJsonObjectSafe(this.storagePath);
     if (full) {
       this.lastSyncedSnapshot = extractSyncedStorage(full);
+      this.lastStorageStatSig = sig;
+      this.snapshotLoaded = true;
     }
     return this.lastSyncedSnapshot;
+  }
+
+  async refreshSnapshotFromDiskAsync() {
+    if (this.diskRefreshPromise) {
+      return this.diskRefreshPromise;
+    }
+    const task = (async () => {
+      const sig = await statSigAsync(this.storagePath);
+      if (this.snapshotLoaded && sig !== null && sig === this.lastStorageStatSig) {
+        return this.lastSyncedSnapshot;
+      }
+      const full = await readJsonObjectSafeAsync(this.storagePath);
+      if (full) {
+        this.lastSyncedSnapshot = extractSyncedStorage(full);
+        this.lastStorageStatSig = sig;
+        this.snapshotLoaded = true;
+      }
+      return this.lastSyncedSnapshot;
+    })();
+    this.diskRefreshPromise = task;
+    try {
+      return await task;
+    } finally {
+      if (this.diskRefreshPromise === task) {
+        this.diskRefreshPromise = null;
+      }
+    }
+  }
+
+  pruneExpiredDrafts(now = Date.now()) {
+    if (this.drafts.size === 0) return;
+    for (const [convId, entry] of this.drafts.entries()) {
+      const age = now - entry.updatedAt;
+      if (age > DRAFT_EXPIRE_MS || (!entry.text && !entry.typing && age > DRAFT_TYPING_IDLE_MS)) {
+        this.drafts.delete(convId);
+        const t = this.draftTypingTimers.get(convId);
+        if (t) {
+          clearTimeout(t);
+          this.draftTypingTimers.delete(convId);
+        }
+      }
+    }
   }
 
   getActiveDrafts(now = Date.now()) {
@@ -351,11 +463,57 @@ class RemoteSyncHubServer {
     };
   }
 
+  async getSnapshotAsync() {
+    await this.refreshSnapshotFromDiskAsync();
+    return {
+      hostName: this.hostName,
+      rev: this.rev,
+      storage: { ...this.lastSyncedSnapshot },
+      drafts: this.getActiveDrafts(),
+      accountStatus: this.accountManager ? this.accountManager.getStatus() : null,
+      proxyPort: this.proxyPort || null,
+    };
+  }
+
+  ensurePingTimer() {
+    if (this.pingTimer || !this.started || this.sseClients.size === 0) return;
+    this.pingTimer = setInterval(() => {
+      this.pruneExpiredDrafts();
+      if (this.sseClients.size === 0) {
+        this.stopPingTimerIfIdle();
+        return;
+      }
+      for (const res of this.sseClients) {
+        if (res.destroyed || res.writableEnded || (res.writableLength || 0) > MAX_SSE_BACKPRESSURE_BYTES) {
+          this.sseClients.delete(res);
+          continue;
+        }
+        try {
+          res.write(": ping\n\n");
+        } catch {
+          this.sseClients.delete(res);
+        }
+      }
+      if (this.sseClients.size === 0) {
+        this.stopPingTimerIfIdle();
+      }
+    }, SSE_PING_INTERVAL_MS);
+    this.pingTimer.unref?.();
+  }
+
+  stopPingTimerIfIdle() {
+    if (this.sseClients.size > 0) return;
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
   broadcastSse(eventName, data) {
     if (this.sseClients.size === 0) return;
     const frame = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of [...this.sseClients]) {
-      if (res.destroyed || res.writableEnded) {
+    for (const res of this.sseClients) {
+      if (res.destroyed || res.writableEnded || (res.writableLength || 0) > MAX_SSE_BACKPRESSURE_BYTES) {
         this.sseClients.delete(res);
         continue;
       }
@@ -365,22 +523,37 @@ class RemoteSyncHubServer {
         this.sseClients.delete(res);
       }
     }
+    if (this.sseClients.size === 0) {
+      this.stopPingTimerIfIdle();
+    }
   }
 
   broadcastAccount(status) {
     this.broadcastSse("account", status);
   }
 
-  applyIncomingStorage(changes, clientId = null) {
+  computeEffectiveStorageChanges(changes) {
     if (!changes || typeof changes !== "object" || Array.isArray(changes)) {
       throw Object.assign(new Error("Invalid changes object"), { statusCode: 400 });
     }
     const filteredChanges = {};
     for (const [k, v] of Object.entries(changes)) {
-      if (isSyncedStorageKey(k)) {
-        filteredChanges[k] = v;
+      if (!isSyncedStorageKey(k)) continue;
+      if (this.snapshotLoaded) {
+        const hadKey = Object.prototype.hasOwnProperty.call(this.lastSyncedSnapshot, k);
+        if (v === null || v === undefined) {
+          if (!hadKey) continue;
+        } else if (hadKey && deepEqual(this.lastSyncedSnapshot[k], v)) {
+          continue;
+        }
       }
+      filteredChanges[k] = v;
     }
+    return filteredChanges;
+  }
+
+  applyIncomingStorage(changes, clientId = null) {
+    const filteredChanges = this.computeEffectiveStorageChanges(changes);
     if (Object.keys(filteredChanges).length === 0) {
       return { ok: true, rev: this.rev, changes: {} };
     }
@@ -396,7 +569,9 @@ class RemoteSyncHubServer {
 
     // Update snapshot before disk write so our own fs.watch callback sees zero diff.
     this.lastSyncedSnapshot = extractSyncedStorage(fullObj);
+    this.snapshotLoaded = true;
     writeJsonAtomic(this.storagePath, fullObj, 0o600);
+    this.lastStorageStatSig = statSigSync(this.storagePath);
 
     if (this.onLocalStorageUpdate) {
       try {
@@ -413,6 +588,54 @@ class RemoteSyncHubServer {
     return { ok: true, rev: this.rev, changes: filteredChanges };
   }
 
+  applyIncomingStorageAsync(changes, clientId = null) {
+    // Validate synchronously so malformed payloads fail fast with 400.
+    const prechecked = this.computeEffectiveStorageChanges(changes);
+    if (Object.keys(prechecked).length === 0) {
+      return Promise.resolve({ ok: true, rev: this.rev, changes: {} });
+    }
+
+    const run = async () => {
+      const filteredChanges = this.computeEffectiveStorageChanges(changes);
+      if (Object.keys(filteredChanges).length === 0) {
+        return { ok: true, rev: this.rev, changes: {} };
+      }
+
+      const fullObj = (await readJsonObjectSafeAsync(this.storagePath)) || {};
+      for (const [k, v] of Object.entries(filteredChanges)) {
+        if (v === null || v === undefined) {
+          delete fullObj[k];
+        } else {
+          fullObj[k] = v;
+        }
+      }
+
+      // Update snapshot before disk write so our own fs.watch callback sees zero diff.
+      this.lastSyncedSnapshot = extractSyncedStorage(fullObj);
+      this.snapshotLoaded = true;
+      await writeJsonAtomicAsync(this.storagePath, fullObj, 0o600);
+      this.lastStorageStatSig = await statSigAsync(this.storagePath);
+
+      if (this.onLocalStorageUpdate) {
+        try {
+          this.onLocalStorageUpdate(filteredChanges);
+        } catch {}
+      }
+
+      this.rev += 1;
+      this.broadcastSse("storage", {
+        rev: this.rev,
+        changes: filteredChanges,
+        clientId: clientId || null,
+      });
+      return { ok: true, rev: this.rev, changes: filteredChanges };
+    };
+
+    const next = this.storageWriteChain.then(run, run);
+    this.storageWriteChain = next.catch(() => {});
+    return next;
+  }
+
   receiveDraft(payload) {
     if (!payload || typeof payload !== "object") {
       throw Object.assign(new Error("Invalid draft payload"), { statusCode: 400 });
@@ -422,6 +645,11 @@ class RemoteSyncHubServer {
       throw Object.assign(new Error("conversationId is required"), { statusCode: 400 });
     }
 
+    const now = Date.now();
+    if (this.drafts.size > 32) {
+      this.pruneExpiredDrafts(now);
+    }
+
     const clientId = typeof payload.clientId === "string" ? payload.clientId : null;
     const seq = typeof payload.seq === "number" && Number.isFinite(payload.seq) ? payload.seq : 0;
     const existing = this.drafts.get(conversationId);
@@ -429,7 +657,6 @@ class RemoteSyncHubServer {
       return { ok: true, draft: existing, stale: true };
     }
 
-    const now = Date.now();
     const entry = {
       conversationId,
       clientId,
@@ -441,6 +668,16 @@ class RemoteSyncHubServer {
       seq,
       updatedAt: now,
     };
+
+    const isUnchanged =
+      Boolean(existing) &&
+      existing.clientId === entry.clientId &&
+      existing.clientLabel === entry.clientLabel &&
+      existing.text === entry.text &&
+      existing.selectionStart === entry.selectionStart &&
+      existing.selectionEnd === entry.selectionEnd &&
+      existing.typing === entry.typing;
+
     this.drafts.set(conversationId, entry);
 
     const prevTimer = this.draftTypingTimers.get(conversationId);
@@ -461,35 +698,58 @@ class RemoteSyncHubServer {
       this.draftTypingTimers.set(conversationId, timer);
     }
 
-    this.broadcastSse("draft", { ...entry });
+    if (!isUnchanged) {
+      this.broadcastSse("draft", { ...entry });
+    }
     return { ok: true, draft: entry };
   }
 
-  handleDiskStorageChange() {
-    const fullObj = readJsonObjectSafe(this.storagePath);
-    if (!fullObj) return;
-    const nextSynced = extractSyncedStorage(fullObj);
-    const diff = {};
-
-    for (const [k, v] of Object.entries(nextSynced)) {
-      if (!Object.prototype.hasOwnProperty.call(this.lastSyncedSnapshot, k) || !deepEqual(this.lastSyncedSnapshot[k], v)) {
-        diff[k] = v;
-      }
+  async handleDiskStorageChange() {
+    if (this.diskChangeInFlight) {
+      this.diskChangeQueued = true;
+      return;
     }
-    for (const k of Object.keys(this.lastSyncedSnapshot)) {
-      if (!Object.prototype.hasOwnProperty.call(nextSynced, k)) {
-        diff[k] = null;
-      }
-    }
+    this.diskChangeInFlight = true;
+    try {
+      do {
+        this.diskChangeQueued = false;
+        const sig = await statSigAsync(this.storagePath);
+        if (this.snapshotLoaded && sig !== null && sig === this.lastStorageStatSig) {
+          continue;
+        }
+        const fullObj = await readJsonObjectSafeAsync(this.storagePath);
+        if (!fullObj) continue;
+        this.lastStorageStatSig = sig;
+        this.snapshotLoaded = true;
+        const nextSynced = extractSyncedStorage(fullObj);
+        const diff = {};
 
-    if (Object.keys(diff).length === 0) return;
-    this.lastSyncedSnapshot = nextSynced;
-    this.rev += 1;
-    this.broadcastSse("storage", {
-      rev: this.rev,
-      changes: diff,
-      clientId: "local-fs",
-    });
+        for (const [k, v] of Object.entries(nextSynced)) {
+          if (
+            !Object.prototype.hasOwnProperty.call(this.lastSyncedSnapshot, k) ||
+            !deepEqual(this.lastSyncedSnapshot[k], v)
+          ) {
+            diff[k] = v;
+          }
+        }
+        for (const k of Object.keys(this.lastSyncedSnapshot)) {
+          if (!Object.prototype.hasOwnProperty.call(nextSynced, k)) {
+            diff[k] = null;
+          }
+        }
+
+        if (Object.keys(diff).length === 0) continue;
+        this.lastSyncedSnapshot = nextSynced;
+        this.rev += 1;
+        this.broadcastSse("storage", {
+          rev: this.rev,
+          changes: diff,
+          clientId: "local-fs",
+        });
+      } while (this.diskChangeQueued && this.started);
+    } finally {
+      this.diskChangeInFlight = false;
+    }
   }
 
   startStorageWatcher() {
@@ -504,7 +764,7 @@ class RemoteSyncHubServer {
         if (this.watchDebounceTimer) clearTimeout(this.watchDebounceTimer);
         this.watchDebounceTimer = setTimeout(() => {
           this.watchDebounceTimer = null;
-          this.handleDiskStorageChange();
+          void this.handleDiskStorageChange();
         }, WATCH_DEBOUNCE_MS);
         this.watchDebounceTimer.unref?.();
       });
@@ -518,6 +778,7 @@ class RemoteSyncHubServer {
       if (this.accountManager.quotaCache) {
         this.accountManager.quotaCache = null;
       }
+      if (this.sseClients.size === 0) return;
       const status = this.accountManager.getStatus();
       this.broadcastAccount({ ...status, claudePoolUpdated: true });
     } catch {}
@@ -530,7 +791,7 @@ class RemoteSyncHubServer {
       this.claudeWatchDebounceTimer = setTimeout(() => {
         this.claudeWatchDebounceTimer = null;
         this.notifyClaudePoolChanged();
-      }, WATCH_DEBOUNCE_MS);
+      }, CLAUDE_WATCH_DEBOUNCE_MS);
       this.claudeWatchDebounceTimer.unref?.();
     };
 
@@ -578,13 +839,13 @@ class RemoteSyncHubServer {
 
     try {
       if (method === "GET" && pathname === "/sync/state") {
-        sendJson(res, 200, this.getSnapshot());
+        sendJson(res, 200, await this.getSnapshotAsync());
         return;
       }
 
       if (method === "POST" && pathname === "/sync/storage") {
         const body = await readJsonBody(req);
-        const result = this.applyIncomingStorage(body?.changes, body?.clientId || null);
+        const result = await this.applyIncomingStorageAsync(body?.changes, body?.clientId || null);
         sendJson(res, 200, result);
         return;
       }
@@ -604,6 +865,7 @@ class RemoteSyncHubServer {
           "X-Accel-Buffering": "no",
         });
         this.sseClients.add(res);
+        this.ensurePingTimer();
         res.write(
           `event: hello\ndata: ${JSON.stringify({
             hostName: this.hostName,
@@ -613,6 +875,7 @@ class RemoteSyncHubServer {
         );
         const cleanup = () => {
           this.sseClients.delete(res);
+          this.stopPingTimerIfIdle();
         };
         req.on("close", cleanup);
         res.on("close", cleanup);
@@ -754,22 +1017,6 @@ class RemoteSyncHubServer {
     this.startStorageWatcher();
     this.startClaudePoolWatcher();
     this.writeDiscoveryFile();
-
-    this.pingTimer = setInterval(() => {
-      if (this.sseClients.size === 0) return;
-      for (const res of [...this.sseClients]) {
-        if (res.destroyed || res.writableEnded) {
-          this.sseClients.delete(res);
-          continue;
-        }
-        try {
-          res.write(": ping\n\n");
-        } catch {
-          this.sseClients.delete(res);
-        }
-      }
-    }, SSE_PING_INTERVAL_MS);
-    this.pingTimer.unref?.();
 
     return { port: this.port, token: this.token, hostName: this.hostName };
   }
@@ -1059,6 +1306,8 @@ class RemoteSyncClient {
     this.backoffMs = 500;
     this.rpcAgent = null;
     this.rpcAgentPort = null;
+    this.rejectAgent = null;
+    this.discoverPromise = null;
   }
 
   async ensureHubInfo(forceRediscover = false) {
@@ -1071,19 +1320,38 @@ class RemoteSyncClient {
       }
       throw new Error("Remote destination or hubInfo is required");
     }
-    this.hubInfo = await this.discoverFn({ destination: this.destination, socksPort: this.socksPort });
-    return this.hubInfo;
+    // Single-flight deduplication prevents concurrent RPCs/reconnects from spawning duplicate SSH processes.
+    if (this.discoverPromise) {
+      return this.discoverPromise;
+    }
+    const task = Promise.resolve(
+      this.discoverFn({ destination: this.destination, socksPort: this.socksPort })
+    ).then((info) => {
+      this.hubInfo = info;
+      return info;
+    });
+    this.discoverPromise = task;
+    try {
+      return await task;
+    } finally {
+      if (this.discoverPromise === task) {
+        this.discoverPromise = null;
+      }
+    }
   }
 
   buildConnectionOption(port, timeoutMs = 5000, { keepAlive = false } = {}) {
     if (!this.socksPort) {
       if (this.destination) {
-        const dest = this.destination;
-        const rejectAgent = new http.Agent({ keepAlive: false });
-        rejectAgent.createConnection = (_opts, cb) => {
-          cb(new Error(`Remote SSH SOCKS5 tunnel not ready for ${dest}`));
-        };
-        return { agent: rejectAgent };
+        if (!this.rejectAgent) {
+          const dest = this.destination;
+          const rejectAgent = new http.Agent({ keepAlive: false });
+          rejectAgent.createConnection = (_opts, cb) => {
+            cb(new Error(`Remote SSH SOCKS5 tunnel not ready for ${dest}`));
+          };
+          this.rejectAgent = rejectAgent;
+        }
+        return { agent: this.rejectAgent };
       }
       return { agent: false };
     }
@@ -1220,12 +1488,13 @@ class RemoteSyncClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    const delay = this.backoffMs;
-    this.backoffMs = Math.min(5000, this.backoffMs * 2);
+    const baseDelay = this.backoffMs;
+    const jitter = Math.round(baseDelay * (0.85 + Math.random() * 0.3));
+    this.backoffMs = Math.min(MAX_RECONNECT_BACKOFF_MS, this.backoffMs * 2);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       void this.connectSse(forceRediscover);
-    }, delay);
+    }, jitter);
     this.reconnectTimer.unref?.();
   }
 
@@ -1285,17 +1554,21 @@ class RemoteSyncClient {
         res.setEncoding("utf8");
         res.on("data", (chunk) => {
           buffer += chunk;
+          let start = 0;
           let idx;
-          while ((idx = buffer.indexOf("\n")) !== -1) {
-            let line = buffer.slice(0, idx);
-            buffer = buffer.slice(idx + 1);
-            if (line.endsWith("\r")) line = line.slice(0, -1);
+          while ((idx = buffer.indexOf("\n", start)) !== -1) {
+            let end = idx;
+            if (end > start && buffer.charCodeAt(end - 1) === 13) {
+              end -= 1;
+            }
+            const line = buffer.slice(start, end);
+            start = idx + 1;
 
             if (line === "") {
               flushFrame();
               continue;
             }
-            if (line.startsWith(":")) {
+            if (line.charCodeAt(0) === 58) {
               continue;
             }
             const colonIdx = line.indexOf(":");
@@ -1308,6 +1581,9 @@ class RemoteSyncClient {
             } else if (field === "data") {
               dataLines.push(value);
             }
+          }
+          if (start > 0) {
+            buffer = start >= buffer.length ? "" : buffer.slice(start);
           }
         });
 
@@ -1367,6 +1643,12 @@ class RemoteSyncClient {
       } catch {}
       this.rpcAgent = null;
       this.rpcAgentPort = null;
+    }
+    if (this.rejectAgent) {
+      try {
+        this.rejectAgent.destroy();
+      } catch {}
+      this.rejectAgent = null;
     }
   }
 

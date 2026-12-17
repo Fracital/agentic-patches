@@ -21,7 +21,6 @@ const RUNTIME_ASSETS = [
   "mainLive.js",
   "accountProxy.js",
   "realBrowserAuth.js",
-  "stickyThreads.mjs",
   "remoteSyncHub.js",
   "customPatches.js",
   "package.json",
@@ -49,9 +48,7 @@ function copyFileAtomic(src, dst, mode = 0o644) {
 export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
   const updated = [];
   for (const fname of RUNTIME_ASSETS) {
-    const src = fname === "stickyThreads.mjs"
-      ? path.join(SRC_DIR, "..", "bridge", fname)
-      : path.join(SRC_DIR, fname);
+    const src = path.join(SRC_DIR, fname);
     if (!fs.existsSync(src)) continue;
     const dst = path.join(patchDir, fname);
     let srcBuf = fs.readFileSync(src);

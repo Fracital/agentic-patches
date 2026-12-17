@@ -40,63 +40,8 @@ const BACKGROUNDS_JS_PATH = path.join(PATCH_DIR, "backgrounds.js");
 const MAIN_LIVE_PATH = path.join(PATCH_DIR, "mainLive.js");
 const ACCOUNT_PROXY_PATH = path.join(PATCH_DIR, "accountProxy.js");
 const REAL_BROWSER_AUTH_PATH = path.join(PATCH_DIR, "realBrowserAuth.js");
-const STICKY_THREADS_PATH = path.join(PATCH_DIR, "stickyThreads.mjs");
 const REMOTE_SYNC_HUB_PATH = path.join(PATCH_DIR, "remoteSyncHub.js");
 const ECHO_SUPPRESS_TTL_MS = 2500;
-
-function getCosProjectRootsFile() {
-  const home = os.homedir();
-  if (process.platform === "win32") {
-    return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "chat-on-steroids", "config.json");
-  }
-  if (process.platform === "darwin") {
-    return path.join(home, "Library", "Application Support", "chat-on-steroids", "config.json");
-  }
-  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "chat-on-steroids", "config.json");
-}
-
-function readCosProjectRoots() {
-  try {
-    const data = JSON.parse(fs.readFileSync(getCosProjectRootsFile(), "utf8"));
-    return (Array.isArray(data.roots) ? data.roots : [])
-      .filter((root) => typeof root?.path === "string" && typeof root?.name === "string")
-      .map((root) => ({ path: root.path, name: root.name }));
-  } catch {
-    return [];
-  }
-}
-
-async function getStickyStore() {
-  const { pathToFileURL } = require("url");
-  const module = await import(pathToFileURL(STICKY_THREADS_PATH).href);
-  return new module.StickyThreadStore({
-    homeDir: os.homedir(),
-    cosConfigFile: getCosProjectRootsFile(),
-  });
-}
-
-async function getUnifiedProviderBackend(manager) {
-  const { pathToFileURL } = require("url");
-  const configFiles = [
-    path.join(os.homedir(), ".gemini", "config", "mcp_config.json"),
-    path.join(os.homedir(), ".config", "Claude", "claude_desktop_config.json"),
-  ];
-  for (const file of configFiles) {
-    try {
-      const config = JSON.parse(fs.readFileSync(file, "utf8"));
-      const args = config?.mcpServers?.["agentic-bridge"]?.args;
-      const script = Array.isArray(args) ? args[0] : null;
-      if (typeof script !== "string" || path.basename(script) !== "mcpBridge.mjs") continue;
-      const backendPath = path.join(path.dirname(script), "providerBackend.mjs");
-      if (!fs.existsSync(backendPath)) continue;
-      const mod = await import(pathToFileURL(backendPath).href);
-      return new mod.UnifiedProviderBackend({ manager });
-    } catch {
-      // Try the next registered bridge config.
-    }
-  }
-  throw new Error("Unified model backend unavailable; reapply agentic-patches to register the MCP bridge");
-}
 
 const localClientId = `${os.hostname()}-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
 const activeHubs = new Set();
@@ -257,15 +202,12 @@ function resolveAutoSshSyncTarget(hostId, client, mgr) {
   return null;
 }
 
-function statusMissingClaudeOrChatGpt(st) {
+function statusMissingClaude(st) {
   const profiles = Array.isArray(st?.profiles) ? st.profiles : [];
   const hasClaude = profiles.some(
     (p) => p && (p.hasCredentials || p.hasToken) && String(p.authMethod || p.type || "").toLowerCase() === "claude"
   );
-  const hasChatGpt = profiles.some(
-    (p) => p && (p.hasCredentials || p.hasToken) && String(p.authMethod || p.type || "").toLowerCase() === "chatgpt"
-  );
-  return !hasClaude || !hasChatGpt;
+  return !hasClaude;
 }
 
 let registeredHostStores = null;
@@ -296,214 +238,6 @@ function getRealBrowserAuthModule() {
   } catch {
     throw new Error("Real browser sign-in is unavailable. Re-apply agentic-patches and restart Antigravity.");
   }
-}
-
-const EMBEDDED_AUTH_POLL_MS = 1200;
-const EMBEDDED_AUTH_TIMEOUT_MS = 5 * 60 * 1000;
-
-const EMBEDDED_AISTUDIO_META_EXPR = `(() => {
-  let email = "";
-  let clientKey = "";
-  let authUser = "0";
-  const modelSet = new Set();
-  try {
-    const wiz = window.WIZ_global_data || {};
-    if (typeof wiz.oPEP7c === "string" && wiz.oPEP7c.includes("@")) email = wiz.oPEP7c;
-    if (wiz.HiPsbb !== undefined && wiz.HiPsbb !== null) authUser = String(wiz.HiPsbb);
-    for (const v of Object.values(wiz)) {
-      if (typeof v !== "string") continue;
-      if (!email && /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$/.test(v)) email = v;
-      if (!clientKey && /^AIza[0-9A-Za-z_-]{30,45}$/.test(v)) clientKey = v;
-    }
-  } catch {}
-  if (!email) {
-    try {
-      const el = document.querySelector("[aria-label*='@'], [data-email]");
-      const attr = el?.getAttribute("data-email") || el?.getAttribute("aria-label") || "";
-      const m = attr.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/);
-      if (m) email = m[0];
-    } catch {}
-  }
-  try {
-    for (const sc of document.querySelectorAll("script")) {
-      const txt = sc.textContent || "";
-      if (!clientKey) {
-        const m = txt.match(/AIza[0-9A-Za-z_-]{30,45}/);
-        if (m) clientKey = m[0];
-      }
-      const mMatches = txt.match(/models\\/(gemini-[a-z0-9._-]+|gemma-[a-z0-9._-]+|learnlm-[a-z0-9._-]+)/gi);
-      if (mMatches) {
-        for (const hit of mMatches) {
-          const id = hit.replace(/^models\\//i, "");
-          if (id && id.length <= 64) modelSet.add(id);
-        }
-      }
-    }
-  } catch {}
-  try {
-    const u = new URL(window.location.href);
-    if (u.searchParams.get("authuser")) authUser = u.searchParams.get("authuser");
-  } catch {}
-  return { email, clientKey, authUser, availableModels: Array.from(modelSet) };
-})()`;
-
-async function signInWithEmbeddedBrowser(provider, opts = {}) {
-  const { BrowserWindow, session: electronSession } = require("electron");
-  const normalizedProvider = String(provider || "").trim().toLowerCase();
-  if (normalizedProvider !== "aistudio" && normalizedProvider !== "chatgpt") {
-    throw new Error(`Unsupported embedded browser auth provider: ${provider}`);
-  }
-
-  const targetUrl = normalizedProvider === "aistudio"
-    ? "https://aistudio.google.com/prompts/new_chat"
-    : "https://chatgpt.com";
-  const partitionName = `persist:agy-auth-${normalizedProvider}`;
-  const ses = electronSession.fromPartition(partitionName);
-
-  const cleanUa = ses.getUserAgent()
-    .replace(/\s*Electron\/[\d.]+/gi, "")
-    .replace(/\s*Antigravity\/[\d.]+/gi, "");
-
-  const win = new BrowserWindow({
-    width: 1100,
-    height: 820,
-    title: normalizedProvider === "aistudio" ? "Sign in to Google AI Studio" : "Sign in to ChatGPT",
-    autoHideMenuBar: true,
-    webPreferences: {
-      partition: partitionName,
-      nodeIntegration: false,
-      contextIsolation: true,
-    },
-  });
-  win.webContents.setUserAgent(cleanUa);
-
-  return new Promise((resolve, reject) => {
-    let closed = false;
-    let timer = null;
-    let pollHandle = null;
-
-    const cleanup = () => {
-      closed = true;
-      if (timer) clearTimeout(timer);
-      if (pollHandle) clearInterval(pollHandle);
-    };
-
-    win.once("closed", () => {
-      cleanup();
-      reject(new Error(
-        `${normalizedProvider === "aistudio" ? "AI Studio" : "ChatGPT"} sign-in window closed before session was captured`
-      ));
-    });
-
-    timer = setTimeout(() => {
-      cleanup();
-      if (!win.isDestroyed()) win.close();
-      reject(new Error(
-        `Timed out waiting for ${normalizedProvider === "aistudio" ? "AI Studio" : "ChatGPT"} sign-in`
-      ));
-    }, Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : EMBEDDED_AUTH_TIMEOUT_MS);
-
-    const checkAuth = async () => {
-      if (closed) return;
-      try {
-        const allCookies = await ses.cookies.get({});
-        const domainFilter = normalizedProvider === "aistudio"
-          ? (d) => d === ".google.com" || d === "google.com" || d.endsWith(".google.com")
-          : (d) => d === ".chatgpt.com" || d === "chatgpt.com" || d.endsWith(".chatgpt.com") ||
-                   d === ".openai.com" || d === "openai.com" || d.endsWith(".openai.com");
-        const cookies = allCookies
-          .filter((c) => domainFilter(String(c.domain || "").toLowerCase()))
-          .map((c) => ({ name: c.name, value: c.value, domain: c.domain, path: c.path || "/", secure: c.secure }));
-
-        const byName = new Map(cookies.map((c) => [c.name, c.value]));
-        const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
-
-        if (normalizedProvider === "aistudio") {
-          const sapisid = byName.get("SAPISID") || byName.get("__Secure-3PAPISID") || byName.get("__Secure-1PAPISID") || "";
-          if (!sapisid) return;
-
-          const currentUrl = win.webContents.getURL();
-          if (!/aistudio\.google\.com/i.test(currentUrl) || /accounts\.google\.com/i.test(currentUrl)) return;
-
-          let meta = {};
-          try {
-            meta = await win.webContents.executeJavaScript(EMBEDDED_AISTUDIO_META_EXPR, true);
-          } catch {}
-
-          cleanup();
-          if (!win.isDestroyed()) win.close();
-          resolve({
-            cookies,
-            cookieHeader,
-            sapisid,
-            email: String(meta?.email || "").trim(),
-            clientKey: String(meta?.clientKey || "").trim(),
-            authUser: String(meta?.authUser || "0").trim() || "0",
-            availableModels: Array.isArray(meta?.availableModels)
-              ? meta.availableModels.filter((id) => typeof id === "string" && id.trim()).map((id) => ({ id: id.trim(), label: id.trim() }))
-              : [],
-          });
-        } else {
-          const hasAuth = byName.has("__Secure-next-auth.session-token") ||
-            cookies.some((c) => String(c.name).startsWith("__Secure-next-auth.session-token."));
-          if (!hasAuth) return;
-
-          const currentUrl = win.webContents.getURL();
-          if (!/chatgpt\.com/i.test(currentUrl) || /auth0?\.openai\.com/i.test(currentUrl)) return;
-
-          let sessionData = null;
-          try {
-            sessionData = await win.webContents.executeJavaScript(
-              `fetch("/api/auth/session", { credentials: "include" }).then((r) => (r.ok ? r.json() : null)).catch(() => null)`,
-              true
-            );
-          } catch {}
-
-          const accessToken = typeof sessionData?.accessToken === "string" ? sessionData.accessToken.trim() : "";
-          if (!accessToken) return;
-
-          const email = (typeof sessionData?.user?.email === "string" && sessionData.user.email.trim()) ||
-            (typeof sessionData?.user?.name === "string" && sessionData.user.name.trim()) || "";
-
-          let availableModels = [];
-          try {
-            availableModels = await win.webContents.executeJavaScript(
-              `fetch("/backend-api/models", {
-                credentials: "include",
-                headers: { Authorization: "Bearer " + ${JSON.stringify(accessToken)}, Accept: "application/json" }
-              }).then((r) => (r.ok ? r.json() : null))
-                .then((d) => Array.isArray(d?.models) ? d.models.map((m) => ({ id: m?.slug || "", label: m?.title || m?.slug || "" })).filter((m) => m.id) : [])
-                .catch(() => [])`,
-              true
-            );
-          } catch {}
-
-          cleanup();
-          if (!win.isDestroyed()) win.close();
-          resolve({
-            cookies,
-            cookieHeader,
-            accessToken,
-            email,
-            availableModels: Array.isArray(availableModels) ? availableModels : [],
-          });
-        }
-      } catch (err) {
-        if (closed) return;
-        console.warn("[CustomPatches] Embedded auth poll error:", err?.message || err);
-      }
-    };
-
-    win.loadURL(targetUrl).then(() => {
-      win.show();
-      win.focus();
-      pollHandle = setInterval(checkAuth, Number(opts.pollIntervalMs) > 0 ? Number(opts.pollIntervalMs) : EMBEDDED_AUTH_POLL_MS);
-    }).catch((err) => {
-      cleanup();
-      if (!win.isDestroyed()) win.close();
-      reject(new Error(`Failed to open sign-in page: ${err?.message || err}`));
-    });
-  });
 }
 
 function getSyncHubModule() {
@@ -848,99 +582,6 @@ function registerIpcHandlers(mgr) {
       return localFn();
     };
 
-    const webAccountOptions = (opts) =>
-      typeof opts === "string" ? { name: opts } : opts && typeof opts === "object" ? opts : {};
-
-    const saveBrowserWebSession = async (event, provider, rawOpts, sessionObj) => {
-      const opts = webAccountOptions(rawOpts);
-      const isAiStudio = provider === "aistudio";
-      const label = isAiStudio ? "Google AI Studio" : "ChatGPT";
-      const name = String(opts.name || "").trim();
-      const model = typeof opts.model === "string" ? opts.model.trim() : "";
-      const session = {
-        type: isAiStudio ? "aistudio-web" : "chatgpt-web",
-        cookies: sessionObj.cookies,
-        cookieHeader: sessionObj.cookieHeader,
-        email: sessionObj.email || "",
-        availableModels: sessionObj.availableModels || [],
-        capturedAt: new Date().toISOString(),
-        ...(model ? { model } : {}),
-        ...(isAiStudio
-          ? {
-              sapisid: sessionObj.sapisid,
-              clientKey: sessionObj.clientKey || "",
-              authUser: sessionObj.authUser || "0",
-            }
-          : { accessToken: sessionObj.accessToken }),
-      };
-      if (isAiStudio ? !session.sapisid : !session.accessToken) {
-        throw new Error(`${label} sign-in did not produce usable credentials. Try signing in again.`);
-      }
-      let saved;
-      try {
-        saved = await callRemoteOrLocal(
-          event,
-          "POST",
-          isAiStudio ? "/account/save-aistudio-web" : "/account/save-chatgpt-web",
-          { name, session },
-          () =>
-            isAiStudio
-              ? requireLocalMgr().saveAiStudioWebProfile(name, session)
-              : requireLocalMgr().saveChatGptWebProfile(name, session)
-        );
-      } catch {
-        // The payload may contain authentication secrets. Never propagate HTTP
-        // errors or remote service diagnostics into renderer-facing messages.
-        throw new Error(`${label} session captured but could not be saved to the account pool.`);
-      }
-      return { ...saved, ok: true, captured: true, email: session.email || saved?.email || "" };
-    };
-
-    const realBrowserSignIn = async (event, provider, opts) => {
-      const label = provider === "aistudio" ? "Google AI Studio" : "ChatGPT";
-      const { signInWithRealBrowser } = getRealBrowserAuthModule();
-      let session;
-      try {
-        session = await signInWithRealBrowser(provider);
-      } catch (err) {
-        const message = String(err?.message || "");
-        if (/No real Chrome, Chromium, or Patchright browser binary found/.test(message)) {
-          throw new Error("Chrome, Chromium, or Patchright Chromium was not found. Install one and retry sign-in.");
-        }
-        if (/Browser closed|Browser exited before|Timed out waiting/i.test(message)) {
-          throw new Error(`${label} sign-in failed: ${message.replace(/\([^)]*\)/g, "").trim()}`);
-        }
-        throw new Error(`${label} could not open or read the Chrome sign-in session. Check the browser and retry.`);
-      }
-      return saveBrowserWebSession(event, provider, opts, session);
-    };
-
-    const embeddedBrowserSignIn = async (event, provider, opts) => {
-      const label = provider === "aistudio" ? "Google AI Studio" : "ChatGPT";
-      let session;
-      try {
-        session = await signInWithEmbeddedBrowser(provider, opts);
-      } catch (err) {
-        const message = String(err?.message || "");
-        if (/closed before|Timed out/i.test(message)) {
-          throw new Error(`${label} sign-in cancelled: ${message}`);
-        }
-        throw new Error(`${label} sign-in failed. ${message}`);
-      }
-      return saveBrowserWebSession(event, provider, opts, session);
-    };
-
-    const webBrowserSignIn = async (event, provider, opts = {}) => {
-      if (opts?.useEmbeddedBrowser === true) {
-        return embeddedBrowserSignIn(event, provider, opts);
-      }
-      const realAuth = getRealBrowserAuthModule();
-      if (typeof realAuth?.findRealBrowserBinary === "function" && !realAuth.findRealBrowserBinary()) {
-        return embeddedBrowserSignIn(event, provider, opts);
-      }
-      return realBrowserSignIn(event, provider, opts);
-    };
-
     const resolveAgyStateDir = () => {
       if (process.env.AGY_ACCOUNT_STATE_DIR) {
         return path.resolve(process.env.AGY_ACCOUNT_STATE_DIR);
@@ -1040,85 +681,67 @@ function registerIpcHandlers(mgr) {
       return mgr.getStatus();
     };
 
-    const importWebCookieFile = async (event, provider, opts) => {
-      const { dialog } = require("electron");
-      const label = provider === "aistudio" ? "Google AI Studio" : "ChatGPT";
-      const chosen = await dialog.showOpenDialog({
-        title: `Import ${label} cookie export`,
-        properties: ["openFile"],
-        filters: [
-          { name: "Cookie exports", extensions: ["json", "txt", "cookies"] },
-          { name: "All files", extensions: ["*"] },
-        ],
-      });
-      if (chosen.canceled || !chosen.filePaths?.[0]) return { cancelled: true, captured: false };
-      let imported;
-      try {
-        const filePath = chosen.filePaths[0];
-        const stat = fs.statSync(filePath);
-        if (!stat.isFile() || stat.size > 5 * 1024 * 1024) {
-          throw new Error("Cookie export must be a regular file under 5 MB");
-        }
-        const text = fs.readFileSync(filePath, "utf8");
-        imported = await getRealBrowserAuthModule().buildImportedWebSession(provider, text);
-      } catch (err) {
-        const reason = String(err?.message || "");
-        if (/^(Cookie import|Google AI Studio cookie import|ChatGPT cookies)/.test(reason)) {
-          throw new Error(reason);
-        }
-        throw new Error(`Could not read ${label} cookie export. Select a JSON or cookies.txt file.`);
-      }
-      return saveBrowserWebSession(event, provider, opts, imported);
-    };
-
-    const importCookiePaste = async (event, provider, rawOpts) => {
-      const opts = webAccountOptions(rawOpts);
-      const label = provider === "aistudio" ? "Google AI Studio" : "ChatGPT";
-      const text = typeof opts.cookieText === "string" ? opts.cookieText.trim() : "";
-      if (!text) {
-        throw new Error(`No cookie text provided for ${label}. Paste a Cookie header, JSON array, or Netscape cookies.txt.`);
-      }
-      let imported;
-      try {
-        imported = await getRealBrowserAuthModule().buildImportedWebSession(provider, text);
-      } catch (err) {
-        const reason = String(err?.message || "");
-        if (/^(Cookie import|Google AI Studio cookie import|ChatGPT cookies)/.test(reason)) {
-          throw new Error(reason);
-        }
-        throw new Error(`Could not parse pasted ${label} cookies. Use a Cookie header, JSON array, or Netscape cookies.txt format.`);
-      }
-      return saveBrowserWebSession(event, provider, opts, imported);
-    };
-
     const mergeAccountStatuses = (remoteSt, localSt) => {
       if (!remoteSt) return localSt;
       if (!localSt) return remoteSt;
       const byKey = new Map();
+      const normalizeType = (raw) => {
+        const s = String(raw || "").trim().toLowerCase();
+        if (s === "claude" || s === "opencode") return s;
+        return "antigravity";
+      };
+      const disabledProfiles = new Set([
+        ...(Array.isArray(remoteSt.disabledProfiles) ? remoteSt.disabledProfiles : []),
+        ...(Array.isArray(localSt.disabledProfiles) ? localSt.disabledProfiles : []),
+      ]);
+      const disabledEmails = new Set(
+        [
+          ...(Array.isArray(remoteSt.disabledEmails) ? remoteSt.disabledEmails : []),
+          ...(Array.isArray(localSt.disabledEmails) ? localSt.disabledEmails : []),
+        ].map((e) => String(e || "").trim().toLowerCase())
+      );
       const keyOf = (p) => {
-        const type = String(p?.authMethod || p?.type || "consumer").toLowerCase();
+        const type = normalizeType(p?.authMethod || p?.type);
         const email = String(p?.email || "").trim().toLowerCase();
         const name = String(p?.name || "").trim().toLowerCase();
         return `${type}:${email || name}`;
       };
-      const addList = (list) => {
+      const isExplicitlyDisabled = (p) => {
+        if (!p) return false;
+        if (p.inPool === false) return true;
+        if (p.name && disabledProfiles.has(p.name)) return true;
+        const type = normalizeType(p?.authMethod || p?.type);
+        const email = String(p?.email || "").trim().toLowerCase();
+        if (email && email.includes("@") && disabledEmails.has(`${type}:${email}`)) return true;
+        return false;
+      };
+      const addList = (list, isRemote) => {
         if (!Array.isArray(list)) return;
         for (const p of list) {
           if (!p || typeof p !== "object") continue;
           const k = keyOf(p);
+          const disabled = isExplicitlyDisabled(p);
+          const normalized = disabled ? { ...p, inPool: false } : { ...p };
           const prev = byKey.get(k);
           if (!prev) {
-            byKey.set(k, { ...p });
+            byKey.set(k, normalized);
           } else {
-            const pHasCreds = Boolean(p.hasCredentials || p.hasToken);
+            const pHasCreds = Boolean(normalized.hasCredentials || normalized.hasToken);
             const prevHasCreds = Boolean(prev.hasCredentials || prev.hasToken);
-            const pickNew = Boolean(pHasCreds && !prevHasCreds) || Boolean(p.active && !prev.active);
-            byKey.set(k, pickNew ? { ...prev, ...p } : { ...p, ...prev });
+            // Remote disabled state is authoritative so a stale local copy never resurrects a removed account.
+            if (!isRemote && prev.inPool === false) {
+              byKey.set(k, { ...normalized, ...prev, inPool: false });
+            } else {
+              const pickNew = Boolean(pHasCreds && !prevHasCreds) || Boolean(normalized.active && !prev.active);
+              const merged = pickNew ? { ...prev, ...normalized } : { ...normalized, ...prev };
+              if (prev.inPool === false || normalized.inPool === false) merged.inPool = false;
+              byKey.set(k, merged);
+            }
           }
         }
       };
-      addList(remoteSt.profiles);
-      addList(localSt.profiles);
+      addList(remoteSt.profiles, true);
+      addList(localSt.profiles, false);
       const mergedProfiles = Array.from(byKey.values());
       const mergedPoolCount = mergedProfiles.filter(
         (p) => p && (p.hasCredentials || p.hasToken) && p.inPool !== false
@@ -1126,13 +749,10 @@ function registerIpcHandlers(mgr) {
       return {
         ...localSt,
         ...remoteSt,
+        disabledProfiles: Array.from(disabledProfiles),
+        disabledEmails: Array.from(disabledEmails),
         profiles: mergedProfiles,
         poolCount: mergedPoolCount,
-        chatgptUsage: remoteSt.chatgptUsage || localSt.chatgptUsage || null,
-        chatgptModels:
-          Array.isArray(remoteSt.chatgptModels) && remoteSt.chatgptModels.length
-            ? remoteSt.chatgptModels
-            : localSt.chatgptModels || [],
         claudeUsage: remoteSt.claudeUsage || localSt.claudeUsage || null,
       };
     };
@@ -1143,7 +763,7 @@ function registerIpcHandlers(mgr) {
         const { hostId, client } = getRemoteContextForSender(event?.sender);
         if (!client) {
           const st = requireLocalMgr().getStatus();
-          if (statusMissingClaudeOrChatGpt(st)) {
+          if (statusMissingClaude(st)) {
             const target = resolveAutoSshSyncTarget(hostId, null, mgr);
             if (target) {
               triggerHeadlessSshBundleFallback(target.hostId, target.destination);
@@ -1154,7 +774,7 @@ function registerIpcHandlers(mgr) {
         try {
           const remoteSt = await client.callAccount("GET", "/account/status", undefined);
           const merged = mergeAccountStatuses(remoteSt, localSt);
-          if (statusMissingClaudeOrChatGpt(merged)) {
+          if (statusMissingClaude(merged)) {
             const target = resolveAutoSshSyncTarget(hostId, client, mgr);
             if (target) {
               triggerHeadlessSshBundleFallback(target.hostId, target.destination);
@@ -1163,7 +783,7 @@ function registerIpcHandlers(mgr) {
           return merged;
         } catch (err) {
           if (localSt) {
-            if (statusMissingClaudeOrChatGpt(localSt)) {
+            if (statusMissingClaude(localSt)) {
               const target = resolveAutoSshSyncTarget(hostId, client, mgr);
               if (target) {
                 triggerHeadlessSshBundleFallback(target.hostId, target.destination);
@@ -1192,7 +812,6 @@ function registerIpcHandlers(mgr) {
         return {
           ...localVal,
           ...remoteVal,
-          chatgptUsage: remoteVal.chatgptUsage || localVal.chatgptUsage || null,
           claudeUsage: remoteVal.claudeUsage || localVal.claudeUsage || null,
         };
       },
@@ -1218,34 +837,6 @@ function registerIpcHandlers(mgr) {
         callRemoteOrLocal(event, "POST", "/account/save-local", { name }, () =>
           requireLocalMgr().saveLocalProfile(name)
         ),
-      "agy-account:saveAiStudioWebProfile": (event, name, sessionObj) =>
-        callRemoteOrLocal(event, "POST", "/account/save-aistudio-web", { name, session: sessionObj }, () =>
-          requireLocalMgr().saveAiStudioWebProfile(name, sessionObj)
-        ),
-      "agy-account:pasteAiStudioWeb": (event, opts = {}) =>
-        importCookiePaste(event, "aistudio", opts),
-      "agy-account:captureAiStudioWeb": (event, opts = {}) =>
-        typeof opts?.cookieText === "string" && opts.cookieText.trim()
-          ? importCookiePaste(event, "aistudio", opts)
-          : importWebCookieFile(event, "aistudio", opts),
-      "agy-account:signInAiStudioWeb": (event, opts = {}) =>
-        typeof opts?.cookieText === "string" && opts.cookieText.trim()
-          ? importCookiePaste(event, "aistudio", opts)
-          : webBrowserSignIn(event, "aistudio", opts),
-      "agy-account:saveChatGptWebProfile": (event, name, sessionObj) =>
-        callRemoteOrLocal(event, "POST", "/account/save-chatgpt-web", { name, session: sessionObj }, () =>
-          requireLocalMgr().saveChatGptWebProfile(name, sessionObj)
-        ),
-      "agy-account:pasteChatGptWeb": (event, opts = {}) =>
-        importCookiePaste(event, "chatgpt", opts),
-      "agy-account:captureChatGptWeb": (event, opts = {}) =>
-        typeof opts?.cookieText === "string" && opts.cookieText.trim()
-          ? importCookiePaste(event, "chatgpt", opts)
-          : importWebCookieFile(event, "chatgpt", opts),
-      "agy-account:signInChatGptWeb": (event, opts = {}) =>
-        typeof opts?.cookieText === "string" && opts.cookieText.trim()
-          ? importCookiePaste(event, "chatgpt", opts)
-          : webBrowserSignIn(event, "chatgpt", opts),
       "agy-account:signInAntigravityGoogle": (event, opts = {}) =>
         signInAntigravityGoogle(event, opts),
       "agy-account:saveClaudeDesktopProfile": (event, name, opts) =>
@@ -1276,14 +867,30 @@ function registerIpcHandlers(mgr) {
           return callRemoteOrLocal(event, "GET", "/account/status", null, () => requireLocalMgr().getStatus());
         }
       },
-      "agy-account:removeProfile": (event, name) =>
-        callRemoteOrLocal(event, "POST", "/account/remove", { name }, () =>
-          requireLocalMgr().removeProfile(name)
-        ),
-      "agy-account:enableProfile": (event, name) =>
-        callRemoteOrLocal(event, "POST", "/account/enable", { name }, () =>
-          requireLocalMgr().enableProfile(name)
-        ),
+      "agy-account:removeProfile": async (event, name) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (!client) return requireLocalMgr().removeProfile(name);
+        const [remoteRes, localRes] = await Promise.allSettled([
+          client.callAccount("POST", "/account/remove", { name }),
+          mgr ? Promise.resolve(mgr.removeProfile(name)) : Promise.resolve(null),
+        ]);
+        const remoteSt = remoteRes.status === "fulfilled" ? remoteRes.value : null;
+        const localSt = localRes.status === "fulfilled" ? localRes.value : null;
+        if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
+        return mergeAccountStatuses(remoteSt, localSt);
+      },
+      "agy-account:enableProfile": async (event, name) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (!client) return requireLocalMgr().enableProfile(name);
+        const [remoteRes, localRes] = await Promise.allSettled([
+          client.callAccount("POST", "/account/enable", { name }),
+          mgr ? Promise.resolve(mgr.enableProfile(name)) : Promise.resolve(null),
+        ]);
+        const remoteSt = remoteRes.status === "fulfilled" ? remoteRes.value : null;
+        const localSt = localRes.status === "fulfilled" ? localRes.value : null;
+        if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
+        return mergeAccountStatuses(remoteSt, localSt);
+      },
       "agy-account:getIdentity": (event) =>
         callRemoteOrLocal(event, "GET", "/account/identity", undefined, () =>
           requireLocalMgr().getIdentity()
@@ -1298,67 +905,6 @@ function registerIpcHandlers(mgr) {
           undefined,
           () => requireLocalMgr().listProviderModels(provider, opts || {})
         );
-      },
-      "agy-account:listUnifiedModels": async (_event, provider, opts = {}) => {
-        const backend = await getUnifiedProviderBackend(requireLocalMgr());
-        return backend.listModels(provider || "all", {
-          forceRefresh: opts?.forceRefresh === true,
-          includeAllFree: opts?.includeAllFree === true,
-        });
-      },
-      "agy-project:roots": async () => ({ roots: readCosProjectRoots() }),
-      "agy-project:threads": async (_event, selectedFolder) => {
-        const roots = readCosProjectRoots();
-        const folder = String(selectedFolder || roots[0]?.path || "").trim();
-        if (!folder) return { project: null, providers: {} };
-        const store = await getStickyStore();
-        return store.status(folder);
-      },
-      "agy-project:bind": async (event, opts = {}) => {
-        const { BrowserWindow, dialog } = require("electron");
-        let folder = typeof opts?.project_dir === "string" ? opts.project_dir.trim() : "";
-        if (!folder) {
-          const parent = BrowserWindow.fromWebContents(event.sender);
-          const result = await dialog.showOpenDialog(parent, {
-            title: "Bind a Chat On Steroids project folder",
-            properties: ["openDirectory"],
-          });
-          if (result.canceled || !result.filePaths?.[0]) return { cancelled: true };
-          folder = result.filePaths[0];
-        }
-        const store = await getStickyStore();
-        const project = store.bind(folder, {
-          name: opts?.name,
-          registerCosRoot: opts?.register_cos_root !== false,
-        });
-        return { cancelled: false, project, threads: store.status(project.path) };
-      },
-      "agy-browser:open": async (_event, targetUrl) => {
-        const { BrowserWindow } = require("electron");
-        const safeUrl =
-          typeof targetUrl === "string" && /^https?:\/\//i.test(targetUrl.trim())
-            ? targetUrl.trim()
-            : "https://aistudio.google.com/prompts/new_chat";
-        const browserWin = new BrowserWindow({
-          width: 1280,
-          height: 860,
-          title: "Antigravity Integrated Browser",
-          autoHideMenuBar: true,
-          webPreferences: {
-            partition: "persist:agy-browser",
-            nodeIntegration: false,
-            contextIsolation: true,
-          },
-        });
-        const cleanUa = browserWin.webContents
-          .getUserAgent()
-          .replace(/\s*Electron\/[\d.]+/gi, "")
-          .replace(/\s*Antigravity\/[\d.]+/gi, "");
-        browserWin.webContents.setUserAgent(cleanUa);
-        await browserWin.loadURL(safeUrl);
-        browserWin.show();
-        browserWin.focus();
-        return { ok: true, url: safeUrl };
       },
       "agy-sync:get-state": async (event) => {
         const { client } = getRemoteContextForSender(event?.sender);
@@ -1878,11 +1424,7 @@ function remoteBundleMissingProviders(bundle) {
   const hasClaude =
     (bundle.claudeProfiles && Object.keys(bundle.claudeProfiles).length > 0) ||
     (bundle.claudePool?.profiles && Object.keys(bundle.claudePool.profiles).length > 0);
-  const profiles = bundle.profiles && typeof bundle.profiles === "object" ? bundle.profiles : {};
-  const hasChatGpt = Object.values(profiles).some(
-    (bag) => bag && typeof bag === "object" && typeof bag["chatgpt_session.json"] === "string" && bag["chatgpt_session.json"].length > 0
-  );
-  return !hasClaude || !hasChatGpt;
+  return !hasClaude;
 }
 
 async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = true, localManager = null, destination = null } = {}) {
@@ -1903,9 +1445,9 @@ async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = t
           extracted = localMgr.applyRemoteCredentialBundle(remoteBundle, { syncClaude: true });
         }
       }
-      // If the remote hub is an older running process that did not include claudeProfiles or
-      // chatgpt_session.json in its bundle, also run the SSH disk sync directly so Claude and
-      // ChatGPT accounts on devbox appear immediately without needing to restart devbox.
+      // If the remote hub is an older running process that did not include claudeProfiles
+      // in its bundle, also run the SSH disk sync directly so Claude accounts on devbox
+      // appear immediately without needing to restart devbox.
       const dest = destination || client.destination || null;
       if (dest && remoteBundleMissingProviders(remoteBundle)) {
         triggerHeadlessSshBundleFallback(hostId, dest);
@@ -2003,7 +1545,7 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
   const validSocksPort = Number(socksPort) > 0 ? Number(socksPort) : null;
   // Never dial a remote host's loopback port before the SSH SOCKS5 tunnel is up:
   // without socksPort, RemoteSyncClient would hit local 127.0.0.1 and fail with ECONNREFUSED.
-  // Plain SSH disk sync needs no socksPort, so still pull Claude + ChatGPT accounts immediately.
+  // Plain SSH disk sync needs no socksPort, so still pull synced accounts immediately.
   if (trimmedDest && !validSocksPort && !hubInfo) {
     triggerHeadlessSshBundleFallback(hostId, trimmedDest);
     return;

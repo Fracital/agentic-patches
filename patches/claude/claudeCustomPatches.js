@@ -44,6 +44,7 @@ const PATCH_DIR = resolvePatchDir();
 const LIVE_CSS_PATH = path.join(PATCH_DIR, "claude-live.css");
 const LIVE_JS_PATH = path.join(PATCH_DIR, "claude-live.js");
 const POOL_MODULE_PATH = path.join(PATCH_DIR, "claudeAccountPool.js");
+const ELECTRON_HOST_MODULE_PATH = path.join(PATCH_DIR, "electronHost.js");
 
 const attachedContents = new Set();
 const cssKeyByContents = new WeakMap();
@@ -250,6 +251,7 @@ const MAX_RELAUNCHES_PER_WINDOW = 3;
 
 let mainAttached = false;
 let poolModule = null;
+let electronHostModule = null;
 let watcherStarted = false;
 let sessionWatcherStarted = false;
 let reloadTimer = null;
@@ -264,6 +266,34 @@ let cachedAuthSession = null;
 let cachedAuthSourcePath = null;
 let cachedAuthSourceMtimeMs = 0;
 let lastAuthCookieCheckAt = 0;
+
+function loadElectronChatHostModule(opts = {}) {
+  const explicitPath = opts.modulePath || null;
+  if (!explicitPath && electronHostModule) return electronHostModule;
+  const patchDir = opts.patchDir ? path.resolve(opts.patchDir) : PATCH_DIR;
+  const candidates = explicitPath
+    ? [path.resolve(explicitPath)]
+    : [
+        path.join(patchDir, "electronHost.js"),
+        ELECTRON_HOST_MODULE_PATH,
+        path.join(__dirname, "electronHost.js"),
+        path.join(__dirname, "..", "electron-chat-mcp", "electronHost.js"),
+      ];
+  const seen = new Set();
+  for (const target of candidates) {
+    if (!target || seen.has(target)) continue;
+    seen.add(target);
+    if (!fs.existsSync(target)) continue;
+    try {
+      const mod = require(target);
+      if (!explicitPath) electronHostModule = mod;
+      return mod;
+    } catch (err) {
+      console.warn("[claude-agentic] Failed to load electronHost.js:", err?.message || err);
+    }
+  }
+  return null;
+}
 
 function getPoolManager() {
   if (!poolModule) {
@@ -1793,6 +1823,20 @@ function attachMainPatches() {
         attachRateLimitRotation(ses, mgr);
       }
       if (mgr) startRemotePoolSync(mgr);
+
+      // Attach the unified Electron Chat MCP control host inside Claude Desktop's main process.
+      try {
+        const hostMod = loadElectronChatHostModule();
+        if (hostMod && typeof hostMod.attachElectronChatHost === "function") {
+          await hostMod.attachElectronChatHost(electron, {
+            attachedContents,
+            patchDir: PATCH_DIR,
+            mgr,
+          });
+        }
+      } catch (hostErr) {
+        console.warn("[claude-agentic] Electron chat host attach failed:", hostErr?.message || hostErr);
+      }
     } catch (err) {
       console.warn("[claude-agentic] Startup init failed:", err?.message || err);
     }
@@ -1906,6 +1950,7 @@ function attachMainPatches() {
 
 module.exports = {
   attachMainPatches,
+  loadElectronChatHostModule,
   resolvePatchDir,
   resolveDesktopConfigPath,
   resolveClaudeStateDirs,

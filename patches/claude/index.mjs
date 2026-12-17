@@ -32,6 +32,7 @@ const CLAUDE_RUNTIME_FILES = [
   { src: "live.css", dst: "claude-live.css" },
   { src: "claudeAccountPool.js", dst: "claudeAccountPool.js" },
   { src: "claudeCustomPatches.js", dst: "claudeCustomPatches.js" },
+  { src: "../electron-chat-mcp/electronHost.js", dst: "electronHost.js" },
 ];
 
 function copyFileAtomic(src, dst, mode = 0o644) {

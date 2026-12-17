@@ -363,8 +363,8 @@ test("live.js and live.css include Darcy Reed, Accounts tab, and setup modal cle
   assert.doesNotMatch(liveCss, /#agy-appearance-modal-backdrop/);
   assert.doesNotMatch(liveJs, /\bSETTINGS_VIEW_ID\b/);
   assert.doesNotMatch(liveJs, /AIza\.\.\./);
-  assert.match(liveJs, /signInAiStudioWeb/);
-  assert.match(liveJs, /signInChatGptWeb/);
+  assert.doesNotMatch(liveJs, /signInAiStudioWeb/);
+  assert.doesNotMatch(liveJs, /signInChatGptWeb/);
   assert.match(liveJs, /agy-bg-preview/);
   assert.match(liveJs, /agy-m3-pool-item/);
   assert.doesNotMatch(liveJs, /agy-m3-pool-bar/);
@@ -1306,15 +1306,12 @@ test("mergeAvailableModelsQuota reports best pooled quota so agent does not pani
   assert.equal(qOut.buckets[0].remainingFraction, 0.56);
 });
 
-test("suspended account detection and Google AI Studio model mapping work cleanly", () => {
-  const { isSuspendedAccountResponse, mapModelToAiStudio } = require("../patches/antigravity/accountProxy.js");
+test("suspended account detection works cleanly", () => {
+  const { isSuspendedAccountResponse } = require("../patches/antigravity/accountProxy.js");
   assert.equal(isSuspendedAccountResponse(403, '{"error":{"status":"PERMISSION_DENIED","message":"Account suspended"}}'), true);
   assert.equal(isSuspendedAccountResponse(400, "User is not eligible for Cloud Code"), true);
   assert.equal(isSuspendedAccountResponse(200, "ok"), false);
   assert.equal(isSuspendedAccountResponse(429, "RESOURCE_EXHAUSTED"), false);
-  assert.equal(mapModelToAiStudio("gemini-4-neon-high"), "gemini-2.5-pro");
-  assert.equal(mapModelToAiStudio("gemini-4-hydrogen-low"), "gemini-2.5-flash");
-  assert.equal(mapModelToAiStudio("gemini-2.5-flash"), "gemini-2.5-flash");
   const liveJs = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
   assert.ok(liveJs.includes("__agyAllowManualSignIn"));
   assert.doesNotMatch(liveJs, /AIza\.\.\./);
@@ -1411,119 +1408,6 @@ test("Abstract v2 backgrounds.js, pause-on-minimize bridge, and live.js DOM thro
   assert.ok(customPatches.includes("agy-window:visibility") && customPatches.includes("BACKGROUNDS_JS_PATH"));
 });
 
-test("unified account pool supports AI Studio, Claude Desktop, and remote bundle sync", async () => {
-  const prevHome = process.env.HOME;
-  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
-  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-unified-pool-"));
-  const srcHome = path.join(tmpRoot, "src-home");
-  const srcState = path.join(tmpRoot, "src-state");
-  const srcClaudeState = path.join(tmpRoot, "src-claude-state");
-  const dstHome = path.join(tmpRoot, "dst-home");
-  const dstState = path.join(tmpRoot, "dst-state");
-  const dstClaudeState = path.join(tmpRoot, "dst-claude-state");
-
-  try {
-    fs.mkdirSync(path.join(srcHome, ".claude"), { recursive: true });
-    fs.mkdirSync(srcClaudeState, { recursive: true });
-    fs.writeFileSync(
-      path.join(srcHome, ".claude", ".credentials.json"),
-      JSON.stringify({
-        claudeAiOauth: { accessToken: "sk-ant-oat01-test-token" },
-        email: "darcy@example.com",
-      })
-    );
-    fs.writeFileSync(
-      path.join(srcClaudeState, "state.json"),
-      JSON.stringify({
-        order: ["default"],
-        cooldowns: { default: Date.now() + 120_000 },
-      })
-    );
-
-    process.env.HOME = srcHome;
-    process.env.AGY_ACCOUNT_STATE_DIR = srcState;
-    process.env.CLAUDE_ACCOUNT_STATE_DIR = srcClaudeState;
-
-    const mgr = new AccountProxyManager();
-    const aiRes = await mgr.saveAiStudioWebProfile("gemini-web", {
-      email: "vida@example.com",
-      sapisid: "SAPISID_MOCK_123",
-      cookies: [
-        { name: "SAPISID", value: "SAPISID_MOCK_123", domain: ".google.com", path: "/" },
-        { name: "__Secure-3PAPISID", value: "P3_MOCK_456", domain: ".google.com", path: "/" },
-      ],
-      cookieHeader: "SAPISID=SAPISID_MOCK_123; __Secure-3PAPISID=P3_MOCK_456",
-      authUser: "0",
-      model: "gemini-2.5-pro",
-    });
-    assert.equal(aiRes.profile, "gemini-web");
-    const cgRes = await mgr.saveChatGptWebProfile("chatgpt-main", {
-      email: "vida-cg@example.com",
-      accessToken: "eyMockChatGptAccess",
-      cookies: [
-        { name: "__Secure-next-auth.session-token", value: "mock-sess", domain: "chatgpt.com", path: "/" },
-      ],
-      cookieHeader: "__Secure-next-auth.session-token=mock-sess",
-      model: "gpt-4o",
-    });
-    assert.equal(cgRes.profile, "chatgpt-main");
-    const clRes = await mgr.saveClaudeDesktopProfile("claude-main");
-    assert.equal(clRes.profile, "claude-main");
-
-    const status = mgr.getStatus();
-    const aiEntry = status.profiles.find((p) => p.name === "gemini-web");
-    const cgEntry = status.profiles.find((p) => p.name === "chatgpt-main");
-    const clEntry = status.profiles.find((p) => p.name === "claude-main");
-    assert.equal(aiEntry?.authMethod, "aistudio");
-    assert.equal(aiEntry?.email, "vida@example.com");
-    assert.equal(cgEntry?.authMethod, "chatgpt");
-    assert.equal(cgEntry?.email, "vida-cg@example.com");
-    assert.equal(clEntry?.authMethod, "claude");
-    assert.equal(clEntry?.inCooldown, true);
-    assert.ok(clEntry?.cooldownRemainingSec > 0);
-    assert.equal(mgr.getAiStudioSessionForProfile("gemini-web")?.sapisid, "SAPISID_MOCK_123");
-    assert.equal(mgr.getChatGptSessionForProfile("chatgpt-main")?.accessToken, "eyMockChatGptAccess");
-
-    const usage = await mgr.getUsageSummary(true);
-    assert.ok(usage.accounts.some((a) => a.name === "gemini-web" && a.groups[0]?.displayName === "Gemini (AI Studio)"));
-    assert.ok(usage.accounts.some((a) => a.name === "chatgpt-main" && a.groups[0]?.displayName === "ChatGPT (Web)"));
-    assert.ok(usage.accounts.some((a) => a.name === "claude-main" && a.groups[0]?.displayName === "Claude Desktop"));
-
-    const bundle = mgr.exportCredentialBundle();
-    assert.ok(bundle.profiles["gemini-web"]?.["aistudio_session.json"]);
-    assert.ok(bundle.profiles["chatgpt-main"]?.["chatgpt_session.json"]);
-    assert.ok(bundle.profiles["claude-main"]?.["claude_credentials.json"]);
-    assert.ok(typeof bundle.claudeCredentials === "string" && bundle.claudeCredentials.length > 0);
-    assert.ok(typeof bundle.claudeState === "string" && bundle.claudeState.length > 0);
-
-    process.env.HOME = dstHome;
-    process.env.AGY_ACCOUNT_STATE_DIR = dstState;
-    process.env.CLAUDE_ACCOUNT_STATE_DIR = dstClaudeState;
-    fs.mkdirSync(dstHome, { recursive: true });
-
-    const dstMgr = new AccountProxyManager();
-    const extracted = dstMgr.applyRemoteCredentialBundle(bundle, { syncClaude: true });
-    assert.ok(extracted.syncedProfiles.includes("gemini-web"));
-    assert.ok(extracted.syncedProfiles.includes("chatgpt-main"));
-    assert.ok(extracted.syncedProfiles.includes("claude-main"));
-    assert.ok(fs.existsSync(path.join(dstHome, ".claude", ".credentials.json")));
-    assert.ok(fs.existsSync(path.join(dstClaudeState, "state.json")));
-    const dstStatus = dstMgr.getStatus();
-    assert.ok(dstStatus.profiles.some((p) => p.name === "gemini-web" && p.authMethod === "aistudio"));
-    assert.ok(dstStatus.profiles.some((p) => p.name === "chatgpt-main" && p.authMethod === "chatgpt"));
-    assert.ok(dstStatus.profiles.some((p) => p.name === "claude-main" && p.authMethod === "claude"));
-  } finally {
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
-    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
-    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
-    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
-    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  }
-});
-
 test("Darcy popover cleanup, Add Account modal, Settings Models browser button, and Hey Darcy greeting mask are wired", () => {
   const liveJs = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
   const liveCss = fs.readFileSync(path.resolve("patches/antigravity/live.css"), "utf8");
@@ -1548,182 +1432,16 @@ test("Darcy popover cleanup, Add Account modal, Settings Models browser button, 
   assert.match(customPatches, /agy-account:launchClaudeDesktop/);
   assert.match(liveCss, /--body-background:\s*transparent\s*!important/);
   assert.match(liveCss, /--shell-canvas:\s*transparent\s*!important/);
-  assert.match(liveJs, /signInAiStudioWeb/);
-  assert.match(liveJs, /captureAiStudioWeb/);
-  assert.match(liveJs, /signInChatGptWeb/);
-  assert.match(liveJs, /captureChatGptWeb/);
   assert.match(liveJs, /saveClaudeDesktopProfile/);
-  assert.match(liveJs, /function syncModelsBrowserPanel/);
-  assert.match(liveJs, /agy-models-browser-panel/);
   assert.match(liveJs, /function maskNativeGreetings/);
+  assert.match(liveJs, /neonModelLock/);
 
   assert.match(liveCss, /#agy-add-account-modal/);
-  assert.match(liveCss, /#agy-models-browser-panel/);
   assert.match(asarMjs, /agy-account:saveClaudeDesktopProfile/);
-  assert.match(asarMjs, /agy-account:signInAiStudioWeb/);
-  assert.match(asarMjs, /agy-account:captureAiStudioWeb/);
-  assert.match(asarMjs, /agy-account:saveAiStudioWebProfile/);
-  assert.match(asarMjs, /agy-account:signInChatGptWeb/);
-  assert.match(asarMjs, /agy-account:captureChatGptWeb/);
-  assert.match(asarMjs, /agy-account:saveChatGptWebProfile/);
   assert.match(customPatches, /agy-account:saveClaudeDesktopProfile/);
-  assert.match(customPatches, /agy-account:signInAiStudioWeb/);
-  assert.match(customPatches, /agy-account:captureAiStudioWeb/);
-  assert.match(customPatches, /agy-account:signInChatGptWeb/);
-  assert.match(customPatches, /agy-account:captureChatGptWeb/);
   assert.match(customPatches, /getAccountBundle/);
   assert.match(syncHub, /\/account\/bundle/);
-  assert.match(syncHub, /\/account\/save-aistudio-web/);
-  assert.match(syncHub, /\/account\/save-chatgpt-web/);
   assert.match(syncHub, /\/account\/save-claude/);
-});
-
-test("AI Studio web session SAPISIDHASH, MakerSuite RPC payload builder, and response parser work cleanly", () => {
-  const cryptoMod = require("node:crypto");
-  const {
-    computeSapisidHash,
-    buildAiStudioWebAuthHeader,
-    buildAiStudioWebHeaders,
-    buildMakerSuiteRpcPayload,
-    parseMakerSuiteRpcResponse,
-  } = require("../patches/antigravity/accountProxy.js");
-
-  const ts = 1700000000;
-  const expectedDigest = cryptoMod
-    .createHash("sha1")
-    .update(`${ts} SAP_VAL https://aistudio.google.com`, "utf8")
-    .digest("hex");
-  assert.equal(computeSapisidHash("SAP_VAL", "https://aistudio.google.com", ts), `${ts}_${expectedDigest}`);
-
-  const session = {
-    type: "aistudio-web",
-    sapisid: "SAP_VAL",
-    cookies: [
-      { name: "SAPISID", value: "SAP_VAL" },
-      { name: "__Secure-1PAPISID", value: "P1_VAL" },
-      { name: "__Secure-3PAPISID", value: "P3_VAL" },
-    ],
-    cookieHeader: "SAPISID=SAP_VAL; __Secure-1PAPISID=P1_VAL; __Secure-3PAPISID=P3_VAL",
-    authUser: "0",
-  };
-  const authHeader = buildAiStudioWebAuthHeader(session, "https://aistudio.google.com", ts);
-  assert.match(authHeader, new RegExp(`^SAPISIDHASH ${ts}_${expectedDigest}`));
-  assert.match(authHeader, /SAPISID1PHASH 1700000000_[0-9a-f]{40}/);
-  assert.match(authHeader, /SAPISID3PHASH 1700000000_[0-9a-f]{40}/);
-
-  const headers = buildAiStudioWebHeaders(session, { tsSec: ts });
-  assert.equal(headers.Origin, "https://aistudio.google.com");
-  assert.equal(headers.Referer, "https://aistudio.google.com/");
-  assert.equal(headers["X-Goog-AuthUser"], "0");
-  assert.equal(headers.Cookie, session.cookieHeader);
-
-  const rpcPayload = buildMakerSuiteRpcPayload({
-    model: "gemini-4-neon-high",
-    request: {
-      project: "cloud-code-internal",
-      session_id: "sess-drop",
-      systemInstruction: { parts: [{ text: "be helpful" }] },
-      contents: [{ role: "user", parts: [{ text: "run ls" }] }],
-      tools: [{ functionDeclarations: [{ name: "run_cmd", parameters: { type: "object" } }] }],
-      generationConfig: { temperature: 0.2 },
-    },
-  });
-  assert.equal(rpcPayload.model, "models/gemini-2.5-pro");
-  assert.equal("project" in rpcPayload, false);
-  assert.equal(rpcPayload.systemInstruction.parts[0].text, "be helpful");
-  assert.equal(rpcPayload.tools[0].functionDeclarations[0].name, "run_cmd");
-
-  const parsed = parseMakerSuiteRpcResponse({
-    candidates: [
-      {
-        content: {
-          role: "model",
-          parts: [
-            { text: "thinking...", thought: true },
-            { text: "calling tool" },
-            { functionCall: { id: "fc_1", name: "run_cmd", args: { cmd: "ls" } } },
-          ],
-        },
-        finishReason: "STOP",
-      },
-    ],
-    usageMetadata: { totalTokenCount: 42 },
-  });
-  assert.equal(parsed.candidates[0].content.parts[0].thought, true);
-  assert.equal(parsed.candidates[0].content.parts[1].text, "calling tool");
-  assert.equal(parsed.candidates[0].content.parts[2].functionCall.name, "run_cmd");
-  assert.equal(parsed.usageMetadata.totalTokenCount, 42);
-});
-
-test("Claude Desktop backend overrides Google Antigravity built-in 0% Claude quota in fetchAvailableModels and combined quota", () => {
-  const {
-    mergeAvailableModelsQuota,
-    buildCombinedQuotaResponse,
-  } = require("../patches/antigravity/accountProxy.js");
-
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-claude-quota-test-"));
-  const prevHome = process.env.HOME;
-  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
-  const prevDesktopCfgDir = process.env.CLAUDE_DESKTOP_CONFIG_DIR;
-  try {
-    const fakeHome = path.join(tmpRoot, "home");
-    const fakeClaudeState = path.join(tmpRoot, "claude-state");
-    fs.mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
-    fs.mkdirSync(fakeClaudeState, { recursive: true });
-    fs.writeFileSync(
-      path.join(fakeHome, ".claude", ".credentials.json"),
-      JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-active" } })
-    );
-    fs.writeFileSync(
-      path.join(fakeClaudeState, "state.json"),
-      JSON.stringify({ order: ["acct1", "acct2"], cooldowns: { acct1: 0, acct2: 0 } })
-    );
-    process.env.HOME = fakeHome;
-    process.env.CLAUDE_ACCOUNT_STATE_DIR = fakeClaudeState;
-    process.env.CLAUDE_DESKTOP_CONFIG_DIR = path.join(fakeHome, ".config", "Claude");
-
-    const payload = {
-      models: {
-        "claude-sonnet-4-6": { quotaInfo: { remainingFraction: 0, resetTime: "2099-01-01T00:00:00Z" } },
-        "claude-opus-4-6": { quotaInfo: { remainingFraction: 0, resetTime: "2099-01-01T00:00:00Z" } },
-        "gemini-2.5-pro": { quotaInfo: { remainingFraction: 0.4 } },
-      },
-    };
-    const summary = {
-      accounts: [{ name: "google-1" }],
-      mergedGroups: [
-        { displayName: "Claude", buckets: [{ bucketId: "claude", window: "weekly", combinedRemainingFraction: 0, bestRemainingFraction: 0 }] },
-        { displayName: "Claude Desktop", buckets: [{ bucketId: "claude-desktop", window: "session", combinedRemainingFraction: 1, bestRemainingFraction: 1 }] },
-        { displayName: "Gemini", buckets: [{ bucketId: "gemini", window: "weekly", combinedRemainingFraction: 0.8, bestRemainingFraction: 0.8 }] },
-      ],
-      mergedModels: [
-        { modelId: "claude-sonnet-4-6", bestRemainingFraction: 0, combinedRemainingFraction: 0 },
-        { modelId: "gemini-2.5-pro", bestRemainingFraction: 0.8, combinedRemainingFraction: 0.8 },
-      ],
-    };
-
-    const merged = mergeAvailableModelsQuota(payload, summary);
-    assert.equal(merged.models["claude-sonnet-4-6"].quotaInfo.remainingFraction, 1);
-    assert.equal(merged.models["claude-sonnet-4-6"].quotaInfo.resetTime, undefined);
-    assert.equal(merged.models["claude-opus-4-6"].quotaInfo.remainingFraction, 1);
-    assert.equal(merged.models["gemini-2.5-pro"].quotaInfo.remainingFraction, 0.8);
-
-    const combinedSummary = buildCombinedQuotaResponse("summary", summary);
-    assert.equal(combinedSummary.groups.some((g) => g.displayName === "Claude"), false);
-    assert.equal(combinedSummary.groups.some((g) => g.displayName === "Claude Desktop"), true);
-
-    const combinedQuota = buildCombinedQuotaResponse("quota", summary);
-    const claudeBucket = combinedQuota.buckets.find((b) => b.modelId === "claude-sonnet-4-6");
-    assert.equal(claudeBucket?.remainingFraction, 1);
-  } finally {
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
-    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
-    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
-    if (prevDesktopCfgDir === undefined) delete process.env.CLAUDE_DESKTOP_CONFIG_DIR;
-    else process.env.CLAUDE_DESKTOP_CONFIG_DIR = prevDesktopCfgDir;
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  }
 });
 
 test("account pool deduplicates same-email profiles preferring active/enabled over removed", () => {
@@ -1889,154 +1607,6 @@ test("Claude Desktop accounts auto-discover into unified pool without mutating C
   }
 });
 
-test("listProviderModels wiring, ChatGPT/AI Studio parsers, and live model fetch caching work cleanly", async () => {
-  const {
-    AccountProxyManager,
-    parseChatGptModelsResponse,
-    parseAiStudioModelsResponse,
-  } = require("../patches/antigravity/accountProxy.js");
-
-  const asarMjs = fs.readFileSync(path.resolve("core/asar.mjs"), "utf8");
-  const customPatches = fs.readFileSync(path.resolve("patches/antigravity/customPatches.js"), "utf8");
-  const syncHub = fs.readFileSync(path.resolve("patches/antigravity/remoteSyncHub.js"), "utf8");
-  assert.match(asarMjs, /agy-account:listProviderModels/);
-  assert.match(customPatches, /agy-account:listProviderModels/);
-  assert.match(customPatches, /\/account\/models\?provider=/);
-  assert.match(syncHub, /pathname === "\/account\/models"/);
-
-  const cgParsed = parseChatGptModelsResponse({
-    models: [
-      { slug: "gpt-5", title: "GPT-5" },
-      { slug: "o3-mini", title: "o3-mini" },
-      { slug: "gpt-5", title: "GPT-5 Duplicate" },
-    ],
-  });
-  assert.deepEqual(cgParsed, [
-    { id: "gpt-5", label: "GPT-5" },
-    { id: "o3-mini", label: "o3-mini" },
-  ]);
-
-  const aiObjParsed = parseAiStudioModelsResponse(
-    ")]}'\n" +
-      JSON.stringify({
-        models: [
-          { name: "models/gemini-2.5-pro", displayName: "Gemini 2.5 Pro" },
-          { name: "models/gemini-2.5-flash", displayName: "Gemini 2.5 Flash" },
-        ],
-      })
-  );
-  assert.deepEqual(aiObjParsed, [
-    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
-    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
-  ]);
-
-  const aiArrParsed = parseAiStudioModelsResponse(
-    ")]}'\n" +
-      JSON.stringify([
-        [
-          ["models/gemini-3.0-pro-exp", null, null, "Gemini 3.0 Pro Exp"],
-          ["models/gemini-2.5-flash-lite", null, null, "Gemini 2.5 Flash Lite"],
-        ],
-      ])
-  );
-  assert.deepEqual(aiArrParsed, [
-    { id: "gemini-3.0-pro-exp", label: "Gemini 3.0 Pro Exp" },
-    { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite" },
-  ]);
-
-  const mockServer = http.createServer((req, res) => {
-    if (req.url === "/backend-api/models") {
-      assert.equal(req.headers.authorization, "Bearer cg-live-tok");
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          models: [
-            { slug: "gpt-4o", title: "GPT-4o" },
-            { slug: "o4-mini", title: "o4-mini" },
-          ],
-        })
-      );
-      return;
-    }
-    if (req.url === "/ListModels") {
-      assert.match(String(req.headers.authorization || ""), /^SAPISIDHASH /);
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        ")]}'\n" +
-          JSON.stringify({
-            models: [{ name: "models/gemini-2.5-pro-preview", displayName: "Gemini 2.5 Pro Preview" }],
-          })
-      );
-      return;
-    }
-    res.writeHead(404);
-    res.end();
-  });
-  await new Promise((resolve) => mockServer.listen(0, "127.0.0.1", resolve));
-  const mockPort = mockServer.address().port;
-
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-models-test-"));
-  const prevHome = process.env.HOME;
-  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
-  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
-  try {
-    process.env.HOME = path.join(tmpRoot, "home");
-    process.env.AGY_ACCOUNT_STATE_DIR = path.join(tmpRoot, "agy-state");
-    process.env.CLAUDE_ACCOUNT_STATE_DIR = path.join(tmpRoot, "claude-state");
-    fs.mkdirSync(process.env.HOME, { recursive: true });
-
-    const mgr = new AccountProxyManager();
-    await mgr.saveChatGptWebProfile("cg-test", {
-      email: "cg@example.com",
-      accessToken: "cg-live-tok",
-      cookieHeader: "__Secure-next-auth.session-token=abc",
-    });
-    await mgr.saveAiStudioWebProfile("ai-test", {
-      email: "ai@example.com",
-      sapisid: "SAP_TEST_123",
-      cookieHeader: "SAPISID=SAP_TEST_123",
-    });
-
-    const cgModels = await mgr.listProviderModels("chatgpt", {
-      modelsUrl: `http://127.0.0.1:${mockPort}/backend-api/models`,
-    });
-    assert.equal(cgModels.source, "live");
-    assert.deepEqual(cgModels.models, [
-      { id: "gpt-4o", label: "GPT-4o" },
-      { id: "o4-mini", label: "o4-mini" },
-    ]);
-    const savedCg = JSON.parse(
-      fs.readFileSync(path.join(process.env.AGY_ACCOUNT_STATE_DIR, "profiles", "cg-test", "chatgpt_session.json"), "utf8")
-    );
-    assert.equal(savedCg.availableModels.length, 2);
-
-    const aiModels = await mgr.listProviderModels("aistudio", {
-      modelsUrl: `http://127.0.0.1:${mockPort}/ListModels`,
-    });
-    assert.equal(aiModels.source, "live");
-    assert.deepEqual(aiModels.models, [
-      { id: "gemini-2.5-pro-preview", label: "Gemini 2.5 Pro Preview" },
-    ]);
-    const savedAi = JSON.parse(
-      fs.readFileSync(path.join(process.env.AGY_ACCOUNT_STATE_DIR, "profiles", "ai-test", "aistudio_session.json"), "utf8")
-    );
-    assert.equal(savedAi.availableModels.length, 1);
-
-    const claudeFallback = await mgr.listProviderModels("claude");
-    assert.equal(claudeFallback.source, "fallback");
-    assert.ok(claudeFallback.models.some((m) => m.id === "claude-sonnet-5-5"));
-  } finally {
-    await new Promise((resolve) => mockServer.close(resolve));
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
-    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
-    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
-    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
-    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  }
-});
-
 test("getClaudeDesktopBackendConfig reads claude-account pool order, skips cooled-down profiles, and separates enabled from hasToken", () => {
   const { getClaudeDesktopBackendConfig } = require("../patches/antigravity/accountProxy.js");
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-claude-cfg-test-"));
@@ -2052,6 +1622,8 @@ test("getClaudeDesktopBackendConfig reads claude-account pool order, skips coole
     const fakeClaudeState = path.join(tmpRoot, "claude-state");
     const fakeCfg = path.join(tmpRoot, "cfg");
     fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(fakeCfg, { recursive: true });
+    fs.writeFileSync(path.join(fakeCfg, "config.json"), JSON.stringify({ mods: { modelPicker: true } }));
     process.env.HOME = fakeHome;
     process.env.AGY_ACCOUNT_STATE_DIR = fakeState;
     process.env.CLAUDE_ACCOUNT_STATE_DIR = fakeClaudeState;
@@ -2095,79 +1667,6 @@ test("getClaudeDesktopBackendConfig reads claude-account pool order, skips coole
     assert.equal(cfg.isOAuth, true);
     assert.equal(cfg.profileName, "acct2");
   } finally {
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
-    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
-    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
-    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
-    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
-    if (prevCfg === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
-    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfg;
-    if (prevAuthTok !== undefined) process.env.ANTHROPIC_AUTH_TOKEN = prevAuthTok;
-    if (prevApiKey !== undefined) process.env.ANTHROPIC_API_KEY = prevApiKey;
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  }
-});
-
-test("handleProxyRequest blocks Claude requests with HTTP 401 when no Claude token exists and never falls back to Google", async () => {
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-claude-nofallback-"));
-  const prevHome = process.env.HOME;
-  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
-  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
-  const prevCfg = process.env.AGENTIC_PATCHES_CONFIG_DIR;
-  const prevAuthTok = process.env.ANTHROPIC_AUTH_TOKEN;
-  const prevApiKey = process.env.ANTHROPIC_API_KEY;
-  let googleHits = 0;
-
-  const googleUpstream = http.createServer((_req, res) => {
-    googleHits += 1;
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ok: true }));
-  });
-  await new Promise((resolve) => googleUpstream.listen(0, "127.0.0.1", resolve));
-  const upPort = googleUpstream.address().port;
-
-  let proxyServer;
-  try {
-    const fakeHome = path.join(tmpRoot, "home");
-    const fakeState = path.join(tmpRoot, "agy-state");
-    const fakeClaudeState = path.join(tmpRoot, "claude-state");
-    const fakeCfg = path.join(tmpRoot, "cfg");
-    fs.mkdirSync(fakeCfg, { recursive: true });
-    fs.writeFileSync(path.join(fakeCfg, "config.json"), JSON.stringify({ mods: { modelHijack: true } }));
-    fs.mkdirSync(path.join(fakeState, "profiles", "default"), { recursive: true });
-    fs.writeFileSync(
-      path.join(fakeState, "profiles", "default", "oauth_creds.json"),
-      JSON.stringify({ access_token: "ya29.fake-google-token", expiry_date: Date.now() + 3600_000 })
-    );
-    process.env.HOME = fakeHome;
-    process.env.AGY_ACCOUNT_STATE_DIR = fakeState;
-    process.env.CLAUDE_ACCOUNT_STATE_DIR = fakeClaudeState;
-    process.env.AGENTIC_PATCHES_CONFIG_DIR = fakeCfg;
-    delete process.env.ANTHROPIC_AUTH_TOKEN;
-    delete process.env.ANTHROPIC_API_KEY;
-
-    const mgr = new AccountProxyManager();
-    proxyServer = http.createServer((req, res) => {
-      void mgr.handleProxyRequest(`http://127.0.0.1:${upPort}`, req, res);
-    });
-    await new Promise((resolve) => proxyServer.listen(0, "127.0.0.1", resolve));
-    const pxPort = proxyServer.address().port;
-
-    for (const modelName of ["claude-sonnet-4-6", "MODEL_CLAUDE_OPUS_4_6"]) {
-      const resp = await fetch(`http://127.0.0.1:${pxPort}/v1internal:streamGenerateContent`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: modelName, request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } }),
-      });
-      assert.equal(resp.status, 401);
-      const body = await resp.json();
-      assert.match(String(body?.error?.message || ""), /blocked fallback to Google Antigravity\/Gemini/i);
-    }
-    assert.equal(googleHits, 0);
-  } finally {
-    if (proxyServer) await new Promise((r) => proxyServer.close(r));
-    await new Promise((r) => googleUpstream.close(r));
     if (prevHome === undefined) delete process.env.HOME;
     else process.env.HOME = prevHome;
     if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
@@ -2249,108 +1748,6 @@ test("buildLocalCredentialBundle and extractRemoteCredentialBundle round-trip cl
     else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
     if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
     else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  }
-});
-
-test("mergeAvailableModelsQuota and buildCombinedQuotaResponse always strip Google built-in Claude quota and reflect real Claude pool usage", () => {
-  const {
-    getClaudeDesktopQuotaSnapshot,
-    mergeAvailableModelsQuota,
-    buildCombinedQuotaResponse,
-  } = require("../patches/antigravity/accountProxy.js");
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-claude-pool-quota-"));
-  const prevHome = process.env.HOME;
-  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
-  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
-  const prevCfg = process.env.AGENTIC_PATCHES_CONFIG_DIR;
-  const prevAuthTok = process.env.ANTHROPIC_AUTH_TOKEN;
-  const prevApiKey = process.env.ANTHROPIC_API_KEY;
-  try {
-    const fakeHome = path.join(tmpRoot, "home");
-    const fakeState = path.join(tmpRoot, "agy-state");
-    const fakeClaudeState = path.join(tmpRoot, "claude-state");
-    const fakeCfg = path.join(tmpRoot, "cfg");
-    fs.mkdirSync(fakeHome, { recursive: true });
-    process.env.HOME = fakeHome;
-    process.env.AGY_ACCOUNT_STATE_DIR = fakeState;
-    process.env.CLAUDE_ACCOUNT_STATE_DIR = fakeClaudeState;
-    process.env.AGENTIC_PATCHES_CONFIG_DIR = fakeCfg;
-    delete process.env.ANTHROPIC_AUTH_TOKEN;
-    delete process.env.ANTHROPIC_API_KEY;
-
-    // Case 1: No Claude token at all -> still strips Google's 100% built-in Claude quota and reports 0% / connect prompt.
-    const emptySnap = getClaudeDesktopQuotaSnapshot();
-    assert.equal(emptySnap.frac, 0);
-    assert.equal(emptySnap.totalCount, 0);
-    assert.match(emptySnap.description, /connect\/sync Claude Desktop/i);
-
-    const emptyMerged = mergeAvailableModelsQuota(
-      {
-        models: {
-          "MODEL_CLAUDE_SONNET_4_6": { quotaInfo: { remainingFraction: 0.99, resetTime: "2099-01-01T00:00:00Z" } },
-          "gemini-2.5-pro": { quotaInfo: { remainingFraction: 0.7 } },
-        },
-      },
-      { accounts: [], mergedGroups: [], mergedModels: [] }
-    );
-    assert.equal(emptyMerged.models["MODEL_CLAUDE_SONNET_4_6"].quotaInfo.remainingFraction, 0);
-    assert.equal(emptyMerged.models["MODEL_CLAUDE_SONNET_4_6"].quotaInfo.resetTime, undefined);
-    assert.equal(emptyMerged.models["gemini-2.5-pro"].quotaInfo.remainingFraction, 0.7);
-
-    // Case 2: Real Claude Desktop pool with 2 profiles (1 at 60% remaining, 1 cooled down -> 30% pooled).
-    const resetIso = new Date(Date.now() + 600_000).toISOString();
-    fs.mkdirSync(path.join(fakeClaudeState, "profiles", "a1"), { recursive: true });
-    fs.mkdirSync(path.join(fakeClaudeState, "profiles", "a2"), { recursive: true });
-    fs.writeFileSync(
-      path.join(fakeClaudeState, "profiles", "a1", "session.json"),
-      JSON.stringify({ name: "a1", oauth: { accessToken: "sk-ant-oat01-a1" } })
-    );
-    fs.writeFileSync(
-      path.join(fakeClaudeState, "profiles", "a2", "session.json"),
-      JSON.stringify({ name: "a2", oauth: { accessToken: "sk-ant-oat01-a2" } })
-    );
-    fs.writeFileSync(
-      path.join(fakeClaudeState, "state.json"),
-      JSON.stringify({
-        active: "a1",
-        cooldowns: { a2: Date.parse(resetIso) },
-        usage: { a1: { utilization: 40 } },
-      })
-    );
-
-    const poolSnap = getClaudeDesktopQuotaSnapshot();
-    assert.equal(poolSnap.readyCount, 1);
-    assert.equal(poolSnap.totalCount, 2);
-    assert.ok(Math.abs(poolSnap.frac - 0.3) < 1e-6);
-    assert.equal(poolSnap.resetTime, resetIso);
-    assert.equal(poolSnap.description, "Claude Desktop pool: 1/2 ready");
-
-    const combinedSummary = buildCombinedQuotaResponse("summary", {
-      accounts: [{ name: "google-1" }],
-      mergedGroups: [
-        { displayName: "Claude", buckets: [{ bucketId: "google-claude", window: "weekly", combinedRemainingFraction: 1 }] },
-        { displayName: "Gemini", buckets: [{ bucketId: "gemini", window: "weekly", combinedRemainingFraction: 0.9 }] },
-      ],
-      mergedModels: [],
-    });
-    assert.equal(combinedSummary.groups.some((g) => g.displayName === "Claude"), false);
-    const cdGroup = combinedSummary.groups.find((g) => g.displayName === "Claude Desktop");
-    assert.ok(cdGroup);
-    assert.equal(cdGroup.description, "Claude Desktop pool: 1/2 ready");
-    assert.ok(Math.abs(cdGroup.buckets[0].remainingFraction - 0.3) < 1e-6);
-    assert.equal(cdGroup.buckets[0].resetTime, resetIso);
-  } finally {
-    if (prevHome === undefined) delete process.env.HOME;
-    else process.env.HOME = prevHome;
-    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
-    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
-    if (prevClaudeState === undefined) delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
-    else process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
-    if (prevCfg === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
-    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfg;
-    if (prevAuthTok !== undefined) process.env.ANTHROPIC_AUTH_TOKEN = prevAuthTok;
-    if (prevApiKey !== undefined) process.env.ANTHROPIC_API_KEY = prevApiKey;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
@@ -3307,102 +2704,6 @@ test("remote SSH sync pulls devbox claudePool and plan-usage-history.json automa
   }
 });
 
-test("chat-on-steroids Chromium Cookies auto-discover into chatgpt_session.json (0600) and expose ChatGPT Web usage limits", () => {
-  const {
-    discoverChatOnSteroidsSession,
-    getChatGptWebQuotaSnapshot,
-    parseChatGptAccountCheckResponse,
-    buildLocalCredentialBundle,
-  } = require("../patches/antigravity/accountProxy.js");
-
-  const tmpRoot = makeTempDir();
-  const prevHome = process.env.HOME;
-  const prevState = process.env.AGY_STATE_DIR;
-  const prevCosCfg = process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
-
-  try {
-    const cosDir = path.join(tmpRoot, "chat-on-steroids");
-    const partDir = path.join(cosDir, "Partitions", "cos-browser");
-    fs.mkdirSync(partDir, { recursive: true });
-    const dbPath = path.join(partDir, "Cookies");
-
-    // Create a Chromium Cookies SQLite DB with both plaintext and v10 peanuts-encrypted cookies
-    const key = crypto.pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1");
-    const iv = Buffer.alloc(16, 0x20);
-    const cipher = crypto.createCipheriv("aes-128-cbc", key, iv);
-    const encVal = Buffer.concat([Buffer.from("v10", "ascii"), cipher.update("oai-did-encrypted-123", "utf8"), cipher.final()]);
-
-    const initPy = [
-      "import sqlite3, sys",
-      "con = sqlite3.connect(sys.argv[1])",
-      "con.execute('CREATE TABLE cookies (host_key TEXT, name TEXT, path TEXT, is_secure INTEGER, is_httponly INTEGER, value TEXT, encrypted_value BLOB)')",
-      "con.execute('INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, ?)', ('.chatgpt.com', '__Secure-next-auth.session-token.0', '/', 1, 1, 'tok-part-0-abcdef', b''))",
-      "con.execute('INSERT INTO cookies VALUES (?, ?, ?, ?, ?, ?, ?)', ('.chatgpt.com', 'oai-did', '/', 1, 0, '', bytes.fromhex(sys.argv[2])))",
-      "con.commit()",
-      "con.close()",
-    ].join("\n");
-    const pyRes = spawnSync("python3", ["-c", initPy, dbPath, encVal.toString("hex")], { encoding: "utf8" });
-    assert.equal(pyRes.status, 0, pyRes.stderr);
-
-    process.env.HOME = tmpRoot;
-    process.env.AGY_STATE_DIR = path.join(tmpRoot, "agy-state");
-    process.env.CHAT_ON_STEROIDS_CONFIG_DIR = cosDir;
-
-    const sess = discoverChatOnSteroidsSession({ force: true });
-    assert.ok(sess, "chat-on-steroids session should be discovered");
-    assert.equal(sess.source, "chat-on-steroids");
-    assert.match(sess.cookieHeader, /__Secure-next-auth\.session-token\.0=tok-part-0-abcdef/);
-    assert.match(sess.cookieHeader, /oai-did=oai-did-encrypted-123/);
-    assert.equal(fs.statSync(sess.filePath).mode & 0o777, 0o600);
-
-    const bundle = buildLocalCredentialBundle();
-    assert.ok(bundle.profiles["chatgpt-cos"]?.["chatgpt_session.json"], "chatgpt-cos must be included in remote sync bundle");
-
-    const parsedCheck = parseChatGptAccountCheckResponse(
-      JSON.stringify({
-        account_ordering: ["acct-1"],
-        accounts: {
-          "acct-1": {
-            account: { account_id: "acct-1", plan_type: "plus" },
-            entitlement: { subscription_plan: "chatgptplusplan" },
-            user: { email: "vida@example.com" },
-          },
-        },
-        rate_limit: { remaining: 30, limit: 40, reset_at: "2026-12-17T06:00:00Z" },
-      })
-    );
-    assert.equal(parsedCheck.planTier, "Plus");
-    assert.equal(parsedCheck.remainingFraction, 0.75);
-    assert.equal(parsedCheck.email, "vida@example.com");
-
-    const mgr = new AccountProxyManager();
-    const status = mgr.getStatus();
-    assert.ok(status.profiles.some((p) => p.name === "chatgpt-cos" && p.authMethod === "chatgpt"));
-    assert.equal(status.chatgptUsage.hasAccounts, true);
-
-    const cgSnap = getChatGptWebQuotaSnapshot({ ...sess, usage: parsedCheck });
-    assert.equal(cgSnap.planTier, "Plus");
-    assert.equal(cgSnap.frac, 0.75);
-
-    const combined = buildCombinedQuotaResponse("summary", {
-      accounts: [{ name: "chatgpt-cos", authMethod: "chatgpt" }],
-      mergedGroups: [],
-      chatgptUsage: cgSnap,
-    });
-    const cgGroup = combined.groups.find((g) => g.displayName === "ChatGPT (Web)");
-    assert.ok(cgGroup, "ChatGPT (Web) group must appear in combined quota response");
-    assert.equal(cgGroup.buckets[0].displayName, "ChatGPT Plus");
-    assert.equal(cgGroup.buckets[0].remainingFraction, 0.75);
-  } finally {
-    if (prevHome !== undefined) process.env.HOME = prevHome;
-    if (prevState !== undefined) process.env.AGY_STATE_DIR = prevState;
-    else delete process.env.AGY_STATE_DIR;
-    if (prevCosCfg !== undefined) process.env.CHAT_ON_STEROIDS_CONFIG_DIR = prevCosCfg;
-    else delete process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  }
-});
-
 
 test("Claude Desktop Cookies SQLite auto-discovers desktop-auto (0600) and bidirectional sync merges Fedora and devbox without clobbering", async () => {
   const {
@@ -3742,4 +3043,427 @@ test("patchRemoteBootstrapJs checks live /proc/net/tcp proxy port before attachi
   assert.match(patchedBoot, /agy_rep_pid=\$agy_dpid/);
   assert.match(patchedBoot, /agy_rep_ver=\$agy_dver/);
   assert.equal(patchRemoteBootstrapJs(patchedBoot), patchedBoot);
+});
+
+test("accountProxy gates synthetic ChatGPT/Claude/AI Studio models behind modelHijack/modelPicker mods and sends Antigravity consumer headers", async () => {
+  const {
+    AccountProxyManager,
+    mergeAvailableModelsQuota,
+    buildCombinedQuotaResponse,
+  } = require("../patches/antigravity/accountProxy.js");
+
+  const tmpRoot = makeTempDir();
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_STATE_DIR;
+  const prevCfg = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  const prevUpstream = process.env.AGY_UPSTREAM_CLOUD_CODE;
+  const prevClaudeState = process.env.CLAUDE_ACCOUNT_STATE_DIR;
+  const prevClaudeCfg = process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+  const prevCosCfg = process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
+
+  let fakeUpstream = null;
+  let mgr = null;
+  try {
+    const fakeHome = path.join(tmpRoot, "home");
+    const stateDir = path.join(tmpRoot, "agy-state");
+    const cfgDir = path.join(tmpRoot, "cfg");
+    fs.mkdirSync(path.join(fakeHome, ".gemini"), { recursive: true });
+    fs.mkdirSync(path.join(stateDir, "profiles", "acct-a"), { recursive: true });
+    fs.mkdirSync(path.join(stateDir, "profiles", "chatgpt-cos"), { recursive: true });
+    fs.mkdirSync(path.join(stateDir, "profiles", "aistudio-1"), { recursive: true });
+    fs.mkdirSync(cfgDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(cfgDir, "config.json"),
+      JSON.stringify({ mods: { accountSwitcher: true, modelHijack: false, modelPicker: false } })
+    );
+    fs.writeFileSync(
+      path.join(stateDir, "profiles", "acct-a", "jetski-standalone-oauth-token"),
+      JSON.stringify({
+        id_token_email: "acct-a@example.com",
+        auth_method: "consumer",
+        unified: true,
+        token: {
+          access_token: "ya29.real-ding-token",
+          refresh_token: "1//rt-ding",
+          expiry: new Date(Date.now() + 3600_000).toISOString(),
+        },
+      })
+    );
+    fs.writeFileSync(
+      path.join(stateDir, "profiles", "chatgpt-cos", "chatgpt_session.json"),
+      JSON.stringify({
+        cookieHeader: "__Secure-next-auth.session-token=fake",
+        accessToken: "cg-fake-tok",
+        availableModels: [{ id: "gpt-6", label: "GPT-6" }],
+      })
+    );
+    fs.writeFileSync(
+      path.join(stateDir, "profiles", "aistudio-1", "aistudio_session.json"),
+      JSON.stringify({ cookieHeader: "SAPISID=fake" })
+    );
+
+    process.env.HOME = fakeHome;
+    process.env.AGY_STATE_DIR = stateDir;
+    process.env.AGENTIC_PATCHES_CONFIG_DIR = cfgDir;
+    process.env.CLAUDE_ACCOUNT_STATE_DIR = path.join(tmpRoot, "claude-state");
+    process.env.CLAUDE_DESKTOP_CONFIG_DIR = path.join(tmpRoot, "claude-cfg");
+    process.env.CHAT_ON_STEROIDS_CONFIG_DIR = path.join(tmpRoot, "cos-cfg");
+
+    const seenHeaders = [];
+    let failModels = false;
+    fakeUpstream = http.createServer((req, res) => {
+      seenHeaders.push({
+        url: req.url,
+        ua: req.headers["user-agent"],
+        track: req.headers["x-aicode-account-track"],
+        auth: req.headers["authorization"],
+      });
+      if (req.url === "/v1internal:fetchAvailableModels") {
+        if (failModels) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: { code: 403, status: "PERMISSION_DENIED" } }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            models: {
+              "gemini-4-carbon-high": { displayName: "Gemini 4 Carbon (High)", quotaInfo: { remainingFraction: 1 } },
+              "claude-opus-5-5-high": { displayName: "Claude Opus 5.5 (High)", quotaInfo: { remainingFraction: 0.9 } },
+            },
+          })
+        );
+        return;
+      }
+      if (req.url === "/v1internal:retrieveUserQuotaSummary") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            groups: [
+              {
+                displayName: "Gemini",
+                buckets: [{ bucketId: "gemini-weekly", displayName: "Weekly", window: "weekly", remainingFraction: 1 }],
+              },
+            ],
+          })
+        );
+        return;
+      }
+      if (req.url === "/v1internal:retrieveUserQuota") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ buckets: [{ modelId: "gemini-4-carbon-high", remainingFraction: 1 }] }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ cloudaicompanionProject: "aicode-consumers" }));
+    });
+    await new Promise((resolve) => fakeUpstream.listen(0, "127.0.0.1", resolve));
+    const upPort = fakeUpstream.address().port;
+    process.env.AGY_UPSTREAM_CLOUD_CODE = `http://127.0.0.1:${upPort}`;
+
+    mgr = new AccountProxyManager();
+    // With modelHijack OFF, chooseCandidateOrder must ONLY include Antigravity profiles
+    assert.deepEqual(mgr.chooseCandidateOrder(), ["acct-a"]);
+
+    // Direct helper calls with mods OFF must NOT inject fake gpt-* models or ChatGPT/Claude Desktop groups
+    const mergedOff = mergeAvailableModelsQuota(
+      {
+        models: {
+          "gemini-4-carbon-high": { quotaInfo: { remainingFraction: 1 } },
+          "claude-opus-5-5-high": { quotaInfo: { remainingFraction: 0.9 } },
+        },
+      },
+      {
+        accounts: [{ name: "acct-a" }, { name: "chatgpt-cos", authMethod: "chatgpt" }],
+        mergedGroups: [
+          { displayName: "Gemini", buckets: [{ bucketId: "g", combinedRemainingFraction: 1 }] },
+          { displayName: "ChatGPT (Web)", buckets: [{ bucketId: "cg", combinedRemainingFraction: 1 }] },
+          { displayName: "Claude Desktop", buckets: [{ bucketId: "cd", combinedRemainingFraction: 0 }] },
+        ],
+        mergedModels: [],
+      }
+    );
+    assert.equal(Object.keys(mergedOff.models).some((k) => /^gpt-/i.test(k)), false);
+    assert.equal(mergedOff.models["claude-opus-5-5-high"].quotaInfo.remainingFraction, 0.9);
+
+    const quotaOff = buildCombinedQuotaResponse("summary", {
+      accounts: [{ name: "acct-a" }, { name: "chatgpt-cos", authMethod: "chatgpt" }],
+      mergedGroups: [
+        { displayName: "Gemini", buckets: [{ bucketId: "g", combinedRemainingFraction: 1 }] },
+        { displayName: "ChatGPT (Web)", buckets: [{ bucketId: "cg", combinedRemainingFraction: 1 }] },
+        { displayName: "Claude Desktop", buckets: [{ bucketId: "cd", combinedRemainingFraction: 0 }] },
+      ],
+    });
+    assert.deepEqual(quotaOff.groups.map((g) => g.displayName), ["Gemini"]);
+
+    // Proxy request from curl UA must normalize UA, send X-Aicode-Account-Track: consumer, and return real Gemini models only
+    const info = await mgr.ensureStarted();
+    const res = await fetch(`http://127.0.0.1:${info.cloudCodePort}/v1internal:fetchAvailableModels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": "curl/8.14.1" },
+      body: "{}",
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.ok(body.models["gemini-4-carbon-high"], "real Gemini model must be returned");
+    assert.equal(Object.keys(body.models).some((k) => /^gpt-/i.test(k)), false, "no fake gpt-* models when mods are off");
+    const fetchHit = seenHeaders.find((h) => h.url === "/v1internal:fetchAvailableModels");
+    assert.match(fetchHit.ua, /^antigravity\//i);
+    assert.equal(fetchHit.track, "consumer");
+    assert.equal(fetchHit.auth, "Bearer ya29.real-ding-token");
+
+    // When Google fetchAvailableModels returns 403 and mods are OFF, proxy must NOT synthesize fake ChatGPT models
+    failModels = true;
+    const resFail = await fetch(`http://127.0.0.1:${info.cloudCodePort}/v1internal:fetchAvailableModels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": "curl/8.14.1" },
+      body: "{}",
+    });
+    assert.equal(resFail.status, 403);
+    const failBody = await resFail.json();
+    assert.equal(failBody.models, undefined);
+  } finally {
+    if (mgr) await mgr.stop().catch(() => {});
+    if (fakeUpstream) await new Promise((resolve) => fakeUpstream.close(resolve));
+    if (prevHome !== undefined) process.env.HOME = prevHome;
+    if (prevState !== undefined) process.env.AGY_STATE_DIR = prevState;
+    else delete process.env.AGY_STATE_DIR;
+    if (prevCfg !== undefined) process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfg;
+    else delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    if (prevUpstream !== undefined) process.env.AGY_UPSTREAM_CLOUD_CODE = prevUpstream;
+    else delete process.env.AGY_UPSTREAM_CLOUD_CODE;
+    if (prevClaudeState !== undefined) process.env.CLAUDE_ACCOUNT_STATE_DIR = prevClaudeState;
+    else delete process.env.CLAUDE_ACCOUNT_STATE_DIR;
+    if (prevClaudeCfg !== undefined) process.env.CLAUDE_DESKTOP_CONFIG_DIR = prevClaudeCfg;
+    else delete process.env.CLAUDE_DESKTOP_CONFIG_DIR;
+    if (prevCosCfg !== undefined) process.env.CHAT_ON_STEROIDS_CONFIG_DIR = prevCosCfg;
+    else delete process.env.CHAT_ON_STEROIDS_CONFIG_DIR;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("syncActiveProfileToDisk never calls legacy CLI or clobbers other profiles, and persistRefreshedToken blocks email mismatch", async () => {
+  const { AccountProxyManager } = require("../patches/antigravity/accountProxy.js");
+
+  const tmpRoot = makeTempDir();
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_STATE_DIR;
+  const prevCli = process.env.AGY_ACCOUNT_CLI;
+  try {
+    const fakeHome = path.join(tmpRoot, "home");
+    const stateDir = path.join(tmpRoot, "agy-state");
+    const geminiDir = path.join(fakeHome, ".gemini");
+    const jeepDir = path.join(stateDir, "profiles", "acct-b");
+    const dingDir = path.join(stateDir, "profiles", "acct-a");
+    fs.mkdirSync(geminiDir, { recursive: true });
+    fs.mkdirSync(jeepDir, { recursive: true });
+    fs.mkdirSync(dingDir, { recursive: true });
+
+    // Create a poison legacy CLI script that would overwrite acct-b if called
+    const poisonCli = path.join(tmpRoot, "fake-agy-account");
+    const poisonMarker = path.join(tmpRoot, "cli-was-called");
+    fs.writeFileSync(poisonCli, `#!/bin/sh\ntouch "${poisonMarker}"\nexit 1\n`, { mode: 0o755 });
+
+    fs.writeFileSync(
+      path.join(geminiDir, "jetski-standalone-oauth-token"),
+      JSON.stringify({
+        id_token_email: "acct-c@example.com",
+        auth_method: "consumer",
+        token: { access_token: "tok-ghost", refresh_token: "rt-ghost" },
+      })
+    );
+    fs.writeFileSync(
+      path.join(jeepDir, "jetski-standalone-oauth-token"),
+      JSON.stringify({
+        id_token_email: "acct-b@example.com",
+        auth_method: "consumer",
+        token: { access_token: "tok-jeep", refresh_token: "rt-jeep" },
+      })
+    );
+    fs.writeFileSync(
+      path.join(dingDir, "jetski-standalone-oauth-token"),
+      JSON.stringify({
+        id_token_email: "acct-a@example.com",
+        auth_method: "consumer",
+        token: { access_token: "tok-ding", refresh_token: "rt-ding" },
+      })
+    );
+    fs.writeFileSync(
+      path.join(stateDir, "state.json"),
+      JSON.stringify({ mode: "auth-only", active_profile: "acct-b" })
+    );
+
+    process.env.HOME = fakeHome;
+    process.env.AGY_STATE_DIR = stateDir;
+    process.env.AGY_ACCOUNT_CLI = poisonCli;
+
+    const mgr = new AccountProxyManager();
+    const res = await mgr.syncActiveProfileToDisk("acct-a");
+    assert.equal(res.syncedDisk, true);
+    assert.equal(res.via, "native-fs");
+    assert.equal(fs.existsSync(poisonMarker), false, "legacy CLI must never be executed");
+
+    // ~/.gemini now has acct-a, and acct-b snapshot was NOT overwritten with acct-c
+    const liveDisk = JSON.parse(fs.readFileSync(path.join(geminiDir, "jetski-standalone-oauth-token"), "utf8"));
+    const jeepDisk = JSON.parse(fs.readFileSync(path.join(jeepDir, "jetski-standalone-oauth-token"), "utf8"));
+    assert.equal(liveDisk.id_token_email, "acct-a@example.com");
+    assert.equal(jeepDisk.id_token_email, "acct-b@example.com");
+
+    // persistRefreshedToken must refuse to overwrite acct-b with a token belonging to acct-c@example.com
+    const ghostJwtPayload = Buffer.from(JSON.stringify({ email: "acct-c@example.com" })).toString("base64url");
+    mgr.persistRefreshedToken(
+      {
+        name: "acct-b",
+        email: "acct-b@example.com",
+        snapshotDir: jeepDir,
+        profileDir: null,
+      },
+      {
+        format: "jetski",
+        filePath: path.join(jeepDir, "jetski-standalone-oauth-token"),
+        obj: jeepDisk,
+      },
+      {
+        access_token: "tok-corrupt",
+        expires_in: 3600,
+        id_token: `hdr.${ghostJwtPayload}.sig`,
+      }
+    );
+    const jeepAfter = JSON.parse(fs.readFileSync(path.join(jeepDir, "jetski-standalone-oauth-token"), "utf8"));
+    assert.equal(jeepAfter.token.access_token, "tok-jeep", "mismatched email refresh must not clobber profile");
+    assert.equal(jeepAfter.id_token_email, "acct-b@example.com");
+  } finally {
+    if (prevHome !== undefined) process.env.HOME = prevHome;
+    if (prevState !== undefined) process.env.AGY_STATE_DIR = prevState;
+    else delete process.env.AGY_STATE_DIR;
+    if (prevCli !== undefined) process.env.AGY_ACCOUNT_CLI = prevCli;
+    else delete process.env.AGY_ACCOUNT_CLI;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("removeProfile disables all same-email siblings and logged-in dirs and resists remote sync resurrection", () => {
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-rm-siblings-"));
+  const stateDir = path.join(tmpRoot, ".local", "state", "agy-account");
+  const tok = (email) =>
+    JSON.stringify({
+      token: { access_token: "ya29.mock", refresh_token: "1//mock", expiry: "2030-01-01T00:00:00Z" },
+      auth_method: "consumer",
+      id_token_email: email,
+    });
+  try {
+    process.env.HOME = tmpRoot;
+    process.env.AGY_ACCOUNT_STATE_DIR = stateDir;
+    fs.mkdirSync(path.join(tmpRoot, ".gemini-dup"), { recursive: true });
+    fs.writeFileSync(path.join(tmpRoot, ".gemini-dup", "jetski-standalone-oauth-token"), tok("dup@example.com"));
+    for (const name of ["acct-1", "acct-2", "dup"]) {
+      const d = path.join(stateDir, "profiles", name);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, "jetski-standalone-oauth-token"), tok("dup@example.com"));
+    }
+    const keepDir = path.join(stateDir, "profiles", "keep");
+    fs.mkdirSync(keepDir, { recursive: true });
+    fs.writeFileSync(path.join(keepDir, "jetski-standalone-oauth-token"), tok("keep@example.com"));
+
+    const mgr = new AccountProxyManager();
+    const removedSt = mgr.removeProfile("dup");
+    assert.equal(removedSt.profiles.filter((p) => p.inPool && p.email === "dup@example.com").length, 0);
+    assert.ok(removedSt.disabledEmails.includes("antigravity:dup@example.com"));
+    assert.equal(removedSt.profiles.filter((p) => p.inPool && p.email === "keep@example.com").length, 1);
+
+    mgr.applyRemoteCredentialBundle({
+      profiles: {
+        dup: { "jetski-standalone-oauth-token": Buffer.from(tok("dup@example.com")).toString("base64") },
+      },
+    });
+    const afterSync = mgr.getStatus();
+    assert.equal(afterSync.profiles.filter((p) => p.inPool && p.email === "dup@example.com").length, 0);
+
+    const restored = mgr.enableProfile("dup");
+    assert.equal(restored.profiles.filter((p) => p.inPool && p.email === "dup@example.com").length, 1);
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("neonModelLock restricts interactive models to Neon, Hydrogen, and Orchestrator and rewrites Carbon requests", () => {
+  const {
+    applyNeonModelLockToAvailableModels,
+    rewriteLockedGenerateBody,
+  } = require("../patches/antigravity/accountProxy.js");
+
+  const sample = {
+    defaultAgentModelId: "gemini-4-carbon-medium",
+    commandModelIds: ["gemini-3-flash"],
+    imageGenerationModelIds: ["gemini-nano-banana-3"],
+    models: {
+      "gemini-4-neon-medium": { displayName: "Gemini 4 Neon (Medium)", recommended: true },
+      "gemini-4-neon-high": { displayName: "Gemini 4 Neon (High)", recommended: true },
+      "gemini-4-hydrogen-medium": { displayName: "Gemini 4 Hydrogen (Medium)", recommended: true },
+      "gemini-4-orchestrator-high": { displayName: "Gemini 4 Orchestrator (High)", recommended: true },
+      "gemini-4-carbon-medium": { displayName: "Gemini 4 Carbon (Medium)", recommended: true },
+      "claude-opus-5-5-high": { displayName: "Claude Opus 5.5 (High)", recommended: true },
+      "gemini-3-flash": { displayName: "Gemini 3 Flash", recommended: true },
+      "gemini-nano-banana-3": { displayName: "Nano Banana 3" },
+    },
+    agentModelSorts: [
+      {
+        displayName: "Recommended",
+        groups: [
+          {
+            modelIds: [
+              "gemini-4-carbon-medium",
+              "claude-opus-5-5-high",
+              "gemini-4-hydrogen-medium",
+              "gemini-4-neon-high",
+              "gemini-4-orchestrator-high",
+            ],
+          },
+        ],
+      },
+    ],
+    groupedModels: {
+      "gemini-4-carbon": { displayName: "Gemini 4 Carbon" },
+      "gemini-4-neon": { displayName: "Gemini 4 Neon" },
+      "gemini-4-hydrogen": { displayName: "Gemini 4 Hydrogen" },
+      "claude-opus-5-5": { displayName: "Claude Opus 5.5" },
+    },
+  };
+
+  const locked = applyNeonModelLockToAvailableModels(sample);
+  assert.equal(locked.defaultAgentModelId, "gemini-4-neon-medium");
+  assert.ok(locked.models["gemini-4-neon-medium"]);
+  assert.ok(locked.models["gemini-4-neon-high"]);
+  assert.ok(locked.models["gemini-4-hydrogen-medium"]);
+  assert.ok(locked.models["gemini-4-orchestrator-high"]);
+  assert.ok(locked.models["gemini-3-flash"], "utility models must be preserved");
+  assert.ok(locked.models["gemini-nano-banana-3"], "image generation models must be preserved");
+  assert.equal(locked.models["gemini-4-carbon-medium"], undefined);
+  assert.equal(locked.models["claude-opus-5-5-high"], undefined);
+  assert.deepEqual(locked.agentModelSorts[0].groups[0].modelIds, [
+    "gemini-4-neon-high",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-orchestrator-high",
+  ]);
+  assert.deepEqual(Object.keys(locked.groupedModels).sort(), ["gemini-4-hydrogen", "gemini-4-neon"]);
+
+  const carbonBody = Buffer.from(JSON.stringify({ model: "gemini-4-carbon-high", request: { model: "gemini-4-carbon-medium" } }));
+  const rewritten = JSON.parse(rewriteLockedGenerateBody("/v1internal:streamGenerateContent?alt=sse", carbonBody).toString("utf8"));
+  assert.equal(rewritten.model, "gemini-4-neon-medium");
+  assert.equal(rewritten.request.model, "gemini-4-neon-medium");
+
+  const hydrogenBody = Buffer.from(JSON.stringify({ model: "gemini-4-hydrogen-high" }));
+  const keptHydrogen = JSON.parse(rewriteLockedGenerateBody("/v1internal:streamGenerateContent?alt=sse", hydrogenBody).toString("utf8"));
+  assert.equal(keptHydrogen.model, "gemini-4-hydrogen-high");
+
+  const utilBody = Buffer.from(JSON.stringify({ model: "gemini-3.5-flash-lite" }));
+  const keptUtil = JSON.parse(rewriteLockedGenerateBody("/v1internal:generateContent", utilBody).toString("utf8"));
+  assert.equal(keptUtil.model, "gemini-3.5-flash-lite");
 });

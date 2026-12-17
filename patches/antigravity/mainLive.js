@@ -1,20 +1,43 @@
 "use strict";
 
+let lastRawUrl = "";
+let lastSafeHubPath = null;
+
+function isLoopbackUrlPrefix(rawUrl) {
+  const len = rawUrl.length;
+  if (len < 16) return false;
+  const head = rawUrl.slice(0, 20).toLowerCase();
+  return (
+    head.startsWith("http://127.0.0.1") ||
+    head.startsWith("http://localhost") ||
+    head.startsWith("https://127.0.0.1") ||
+    head.startsWith("https://localhost")
+  );
+}
+
 function extractSafeHubPath(rawUrl) {
   if (typeof rawUrl !== "string" || !rawUrl) return null;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
-      return null;
-    }
-    const pathname = parsed.pathname || "/";
-    if (pathname.startsWith("/onboarding")) {
-      return null;
-    }
-    return `${pathname}${parsed.search || ""}`;
-  } catch {
+  if (rawUrl === lastRawUrl) return lastSafeHubPath;
+  if (!isLoopbackUrlPrefix(rawUrl)) {
+    lastRawUrl = rawUrl;
+    lastSafeHubPath = null;
     return null;
   }
+  let result = null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") {
+      const pathname = parsed.pathname || "/";
+      if (!pathname.startsWith("/onboarding")) {
+        result = `${pathname}${parsed.search || ""}`;
+      }
+    }
+  } catch {
+    result = null;
+  }
+  lastRawUrl = rawUrl;
+  lastSafeHubPath = result;
+  return result;
 }
 
 function toggleTray(ctx) {
@@ -22,15 +45,19 @@ function toggleTray(ctx) {
   const lsMod = ctx?.lsMod;
   const app = ctx?.app;
   if (!utilsMod || !lsMod) return;
-  const wins = (utilsMod.getHubWindows?.() || []).filter((w) => w && !w.isDestroyed?.());
-  if (wins.length > 0) {
-    for (const w of wins) {
+  const rawWins = utilsMod.getHubWindows?.();
+  let closedAny = false;
+  if (Array.isArray(rawWins)) {
+    for (let i = 0; i < rawWins.length; i += 1) {
+      const w = rawWins[i];
+      if (!w || w.isDestroyed?.()) continue;
+      closedAny = true;
       try {
         w.close();
       } catch {}
     }
-    return;
   }
+  if (closedAny) return;
   const port = typeof lsMod.getLsPort === "function" ? lsMod.getLsPort() : 0;
   utilsMod.showOrCreateWindow?.(port);
   try {
