@@ -484,9 +484,9 @@ const HARNESS_HTML = `<!DOCTYPE html>
           </div>
         </main>
       </div>
-      <footer class="chatbar">
+      <footer class="chatbar surface-composer-card" data-agy-role="composer">
         <input class="chatbar-input" type="text" placeholder="Ask Antigravity anything..." />
-        <button class="chatbar-send" type="button">Send</button>
+        <button class="chatbar-send" type="submit" aria-label="Send">Send</button>
       </footer>
     </div>
 
@@ -1204,6 +1204,123 @@ async function main() {
         pinkDialogMatches &&
         pinkContrast !== null &&
         pinkContrast >= 4.5,
+    };
+
+    // ---- CHECK 12: #270b16 dialog zero blue cast + frosted glass on dialog & composer + borderless SSH pill + Search input + Hot Pink preset ----
+    const check12 = await cdp.eval(`(() => {
+      const panel = document.getElementById("agy-appearance-panel");
+      const bgHexInput = panel?.querySelector('input[data-color-hex="bg"]');
+      if (bgHexInput) {
+        bgHexInput.value = "#270b16";
+        bgHexInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      const dlg = document.querySelector('[role="dialog"]');
+      const composer = document.querySelector('.surface-composer-card');
+      const sshBtn = document.getElementById("mock-sidebar-ssh");
+      const searchWrap = document.querySelector(".settings-search-wrap");
+      const searchInput = document.getElementById("settings-search-input");
+      const searchIcon = document.querySelector(".settings-search-icon");
+
+      const dlgCs = getComputedStyle(dlg);
+      const compCs = getComputedStyle(composer);
+      const sshCs = getComputedStyle(sshBtn);
+      const swCs = getComputedStyle(searchWrap);
+      const siCs = getComputedStyle(searchInput);
+      const ir = searchInput.getBoundingClientRect();
+      const sr = searchIcon.getBoundingClientRect();
+
+      const darkRoseDialog = {
+        bg: dlgCs.backgroundColor,
+        backdropFilter: dlgCs.backdropFilter,
+      };
+      const composerGlass = {
+        bg: compCs.backgroundColor,
+        backdropFilter: compCs.backdropFilter,
+      };
+      const sshBorderless = {
+        role: sshBtn.dataset.agyRole || null,
+        borderTopWidth: sshCs.borderTopWidth,
+        bg: sshCs.backgroundColor,
+        boxShadow: sshCs.boxShadow,
+      };
+      const searchBox = {
+        wrapBorderWidth: swCs.borderTopWidth,
+        wrapRadius: swCs.borderTopLeftRadius,
+        inputBorderWidth: siCs.borderTopWidth,
+        inputBg: siCs.backgroundColor,
+        iconDeltaY: Math.round(Math.abs((sr.top + sr.height / 2) - (ir.top + ir.height / 2)) * 100) / 100,
+        noOverlap: sr.right <= ir.left + 1,
+      };
+
+      // Switch to Hot Pink flagship preset and verify white text, accent submit button, and 0 dim veil
+      window.__agyBackgrounds?.setConfig?.({ dimExplicit: false });
+      const pinkBtn = Array.from(document.querySelectorAll(".agy-theme-card")).find((b) => b.title === "Hot Pink");
+      pinkBtn?.click();
+      const submitBtn = composer?.querySelector('button[type="submit"]');
+      const heading = document.querySelector(".settings-heading");
+      const dimEl = document.getElementById("agy-fx-bg-dim");
+
+      return {
+        darkRoseDialog,
+        composerGlass,
+        sshBorderless,
+        searchBox,
+        vibrantPinkFound: Boolean(pinkBtn),
+        vibrantPinkHeadingColor: heading ? getComputedStyle(heading).color : null,
+        vibrantPinkSubmitBg: submitBtn ? getComputedStyle(submitBtn).backgroundColor : null,
+        vibrantPinkSubmitFg: submitBtn ? getComputedStyle(submitBtn).color : null,
+        vibrantPinkDimOpacity: dimEl ? dimEl.style.opacity : null,
+        vibrantPinkDialogBg: dlg ? getComputedStyle(dlg).backgroundColor : null,
+      };
+    })()`);
+    const darkRoseC = parseCssColor(check12.darkRoseDialog.bg);
+    const compBgC = parseCssColor(check12.composerGlass.bg);
+    const submitBgC = parseCssColor(check12.vibrantPinkSubmitBg);
+    const submitFgC = parseCssColor(check12.vibrantPinkSubmitFg);
+    const headingPinkC = parseCssColor(check12.vibrantPinkHeadingColor);
+    const darkRoseNoBlue =
+      darkRoseC !== null &&
+      darkRoseC.r > darkRoseC.b &&
+      Math.abs(darkRoseC.r - 39) <= 2 &&
+      Math.abs(darkRoseC.g - 11) <= 2 &&
+      Math.abs(darkRoseC.b - 22) <= 2 &&
+      darkRoseC.a < 0.95;
+    const composerFrosted =
+      compBgC !== null &&
+      compBgC.a < 0.95 &&
+      String(check12.composerGlass.backdropFilter || "").includes("blur(");
+    const sshClean =
+      check12.sshBorderless.borderTopWidth === "0px" &&
+      check12.sshBorderless.bg === "rgba(0, 0, 0, 0)" &&
+      check12.sshBorderless.boxShadow === "none";
+    const searchClean =
+      check12.searchBox.wrapBorderWidth === "1px" &&
+      check12.searchBox.wrapRadius === "8px" &&
+      check12.searchBox.inputBorderWidth === "0px" &&
+      check12.searchBox.inputBg === "rgba(0, 0, 0, 0)" &&
+      check12.searchBox.iconDeltaY <= 1 &&
+      check12.searchBox.noOverlap;
+    const vibrantPinkClean =
+      check12.vibrantPinkFound &&
+      check12.vibrantPinkDimOpacity === "0" &&
+      headingPinkC !== null &&
+      headingPinkC.r >= 245 &&
+      headingPinkC.g >= 245 &&
+      headingPinkC.b >= 245 &&
+      submitBgC !== null &&
+      submitBgC.r >= 240 &&
+      submitBgC.b >= 120 &&
+      submitFgC !== null &&
+      submitFgC.r >= 245;
+
+    report.checks.check12_uiPolishAndVibrantPink = {
+      ...check12,
+      darkRoseNoBlue,
+      composerFrosted,
+      sshClean,
+      searchClean,
+      vibrantPinkClean,
+      pass: darkRoseNoBlue && composerFrosted && sshClean && searchClean && vibrantPinkClean,
     };
 
     // Collect any late console errors / exceptions

@@ -3029,7 +3029,16 @@ test("patchClaudeMainBootUrlJs forces default boot to /new and claudeCustomPatch
     assert.equal(setCookies[0].name, "sessionKey");
 
     const liveJs = fs.readFileSync(path.resolve("patches/claude/live.js"), "utf8");
+    const liveCss = fs.readFileSync(path.resolve("patches/claude/live.css"), "utf8");
     assert.ok(liveJs.includes("the fastest way to talk with claude"));
+    // Regression: never hide or remove Claude Desktop's Sign-In button (data-testid="desktop-login-get-started")
+    assert.ok(!liveCss.includes('data-testid*="get-started"'));
+    assert.ok(liveCss.includes("html:not(.claude-pool-auth-page)"));
+    assert.ok(liveCss.includes(':not([data-testid*="login" i])'));
+    assert.ok(!liveJs.includes("[data-testid*='get-started' i]"));
+    assert.ok(liveJs.includes("isAuthOrLoginSurface"));
+    assert.ok(liveJs.includes("desktop-login-get-started"));
+    assert.ok(liveJs.includes("containsLoginUi"));
   } finally {
     clearRejectedSessionKey();
   }

@@ -98,7 +98,8 @@
     tier: "balanced",
     pointerMode: "subtle",
     opacity: 1.0,
-    dim: 0.14,
+    dim: 0.08,
+    dimExplicit: false,
     panelGlass: true,
     panelBlur: 10,
     pauseOnBlur: true,
@@ -144,6 +145,7 @@
       pointerMode: validPointerMode,
       opacity,
       dim,
+      dimExplicit: Boolean(src.dimExplicit),
       panelGlass: src.panelGlass !== false,
       panelBlur,
       pauseOnBlur: src.pauseOnBlur !== false,
@@ -2899,6 +2901,17 @@
     });
   }
 
+  function effectiveDimOpacity() {
+    if (config.dimExplicit) return config.dim;
+    if (config.bgColor) {
+      const [r, g, b] = hexToRgb01(config.bgColor);
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      if (lum > 0.2) return 0;
+    }
+    if (isLightTheme()) return 0;
+    return config.dim;
+  }
+
   function applyBackground() {
     const root = document.documentElement;
     syncPointerListener();
@@ -2918,7 +2931,7 @@
     const host = ensureHost();
     host.style.opacity = String(config.opacity);
     if (dimEl) {
-      dimEl.style.opacity = String(config.dim);
+      dimEl.style.opacity = String(effectiveDimOpacity());
     }
     root.classList.add("agy-bg-active");
     root.classList.toggle("agy-bg-glass", Boolean(config.panelGlass));

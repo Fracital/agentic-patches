@@ -62,7 +62,21 @@
   }
 
   function isLightHex(hex) {
-    return relativeLuminance(hex) > 0.4;
+    return relativeLuminance(hex) > 0.5;
+  }
+
+  function pickLightModeInk(bgHex) {
+    const { r, g, b } = hexToRgb(bgHex);
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const chroma = (max - min) / 255;
+    if (chroma < 0.08) return "#141418";
+    // Harmonious deep hue-tinted ink (e.g. rich berry/plum on pastel pink) instead of harsh pitch black.
+    return rgbToHex(
+      Math.round(r * 0.24),
+      Math.round(g * 0.14),
+      Math.round(b * 0.22)
+    );
   }
 
   function pickContrastFg(bgHex, darkCandidate, lightCandidate) {
@@ -71,6 +85,10 @@
     return contrastRatio(dark, bgHex) >= contrastRatio(light, bgHex)
       ? dark
       : light;
+  }
+
+  function pickAccentFg(accentHex) {
+    return relativeLuminance(accentHex) > 0.42 ? "#141418" : "#ffffff";
   }
 
   // Ensures a foreground color meets minRatio on bgHex by nudging toward targetFg.
@@ -102,10 +120,10 @@
     Object.freeze({ name: "Midnight Navy", hex: "#0a1026" }),
     Object.freeze({ name: "Deep Plum", hex: "#1a0e24" }),
     Object.freeze({ name: "Dark Rose", hex: "#2b1020" }),
+    Object.freeze({ name: "Hot Pink", hex: "#d9468f" }),
     Object.freeze({ name: "Rose Pink", hex: "#f4a9c8" }),
     Object.freeze({ name: "Blush Pink", hex: "#ffd6e7" }),
     Object.freeze({ name: "Warm Cream", hex: "#f7f1e5" }),
-    Object.freeze({ name: "Pure Black", hex: "#000000" }),
   ]);
 
   // Quick ribbon / shader foreground swatches.
@@ -147,6 +165,23 @@
       background: "#141418",
       accent: "#f4f5f6",
       fg: "#f3f3f7",
+    },
+    {
+      name: "pink",
+      label: "Hot Pink",
+      description: "Luminous bright pink with crisp white text and hot-pink accents.",
+      background: "#d9468f",
+      accent: "#ff2e93",
+      ribbon: "#ffffff",
+      fg: "#ffffff",
+      sidebar: "#c73981",
+      card: "#e05298",
+      secondary: "#e863a5",
+      muted: "#d24088",
+      composerBg: "#cc3e86",
+      inputBg: "#b93076",
+      inputFocusBg: "#c93a84",
+      border: "#f39bc5",
     },
     {
       name: "dark",
@@ -432,9 +467,10 @@
     const accent = normalizeHex(ov.accent || ov.accentOverride || raw.accent, "#f4f5f6");
     const ribbon = normalizeHex(ov.ribbon || ov.ribbonColor || ov.ribbonOverride || raw.ribbon, accent);
     const light = isLightHex(bg);
+    const lightInk = pickLightModeInk(bg);
     const baseFg = hasBgOverride && !ov.fg
-      ? (light ? "#111111" : "#f4f5f6")
-      : normalizeHex(ov.fg || raw.fg, light ? "#111111" : "#f2f2f2");
+      ? (light ? lightInk : "#ffffff")
+      : normalizeHex(ov.fg || raw.fg, light ? lightInk : "#ffffff");
 
     // Abstract v2 surface scale: surface = 96% bg + 4% fg, raised = 93% bg + 7% fg, hover = 91% bg + 9% fg.
     const sidebar = raw.sidebar && !hasBgOverride
@@ -481,21 +517,22 @@
     const composerBorder = light ? mixHex(baseFg, bg, 0.22) : mixHex(baseFg, bg, 0.20);
 
     // Ensure primary & muted foregrounds stay crisp (AA+ >= 4.7:1) on bg, card, and inputs.
-    const fg = ensureContrast(baseFg, card, 5.5, light ? "#111111" : "#f4f5f6");
-    const rawMuted = mixHex(fg, bg, light ? 0.68 : 0.64);
-    const fgMuted = ensureContrast(rawMuted, card, 4.7, fg);
-    const placeholder = ensureContrast(mixHex(fg, inputBg, 0.62), inputBg, 4.5, fg);
+    const contrastTarget = light ? lightInk : "#ffffff";
+    const fg = ensureContrast(baseFg, card, light ? 5.5 : 4.5, contrastTarget);
+    const rawMuted = mixHex(fg, bg, light ? 0.72 : 0.80);
+    const fgMuted = ensureContrast(rawMuted, card, 4.5, fg);
+    const placeholder = ensureContrast(mixHex(fg, inputBg, 0.70), inputBg, 4.5, fg);
 
     // Accent-driven interactive surfaces: subtle tint so monochrome accents stay monochrome
     // and chromatic accents cleanly tint active rows/pills without looking garish.
-    const sidebarActive = light ? mixHex(accent, bg, 0.13) : mixHex(accent, bg, 0.15);
-    const newChatBg = light ? mixHex(accent, "#ffffff", 0.10) : mixHex(accent, bg, 0.14);
+    const sidebarActive = light ? mixHex(accent, bg, 0.14) : mixHex(accent, bg, 0.18);
+    const newChatBg = light ? mixHex(accent, "#ffffff", 0.12) : mixHex(accent, bg, 0.16);
     const newChatBorder = light ? mixHex(accent, bg, 0.34) : mixHex(accent, bg, 0.34);
-    const newChatFg = pickContrastFg(newChatBg, "#111111", "#f4f5f6");
-    const sshPillBg = light ? mixHex(accent, bg, 0.14) : mixHex(accent, bg, 0.16);
-    const sshPillBorder = light ? mixHex(accent, bg, 0.38) : mixHex(accent, bg, 0.38);
-    const sshPillFg = pickContrastFg(sshPillBg, "#111111", "#f4f5f6");
-    const accentFg = pickContrastFg(accent, "#0a0a0c", "#ffffff");
+    const newChatFg = pickContrastFg(newChatBg, lightInk, "#ffffff");
+    const sshPillBg = light ? mixHex(accent, bg, 0.12) : mixHex(accent, bg, 0.14);
+    const sshPillBorder = light ? mixHex(accent, bg, 0.30) : mixHex(accent, bg, 0.30);
+    const sshPillFg = pickContrastFg(sshPillBg, lightInk, "#ffffff");
+    const accentFg = pickAccentFg(accent);
 
     return {
       name: raw.name,
@@ -572,7 +609,7 @@
       background: bg,
       accent,
       ribbon,
-      fg: light ? "#111111" : "#f2f2f2",
+      fg: light ? pickLightModeInk(bg) : "#ffffff",
     });
   }
 
@@ -800,17 +837,48 @@ html.agy-custom-theme-active [role="listbox"] {
   --primary: ${t.accent} !important;
 }
 
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"],
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="alertdialog"] {
+  background-color: color-mix(in srgb, ${t.bg} 74%, transparent) !important;
+  backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
+  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
+  border: 1px solid ${t.border} !important;
+}
+
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="menu"],
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="listbox"],
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass #agy-account-menu {
+  background-color: color-mix(in srgb, ${t.card} 76%, transparent) !important;
+  backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
+  -webkit-backdrop-filter: blur(var(--agy-panel-blur, 16px)) saturate(1.25) !important;
+  border: 1px solid ${t.border} !important;
+}
+
 html.agy-custom-theme-active [role="dialog"] .settings-sidebar,
 html.agy-custom-theme-active [role="dialog"] > aside,
-html.agy-custom-theme-active [role="dialog"] > nav {
+html.agy-custom-theme-active [role="dialog"] > nav,
+html.agy-custom-theme-active [role="dialog"] [class*="bg-sidebar"] {
   background-color: ${t.sidebar} !important;
   color: ${t.fg} !important;
   border-color: ${t.border} !important;
 }
 
-html.agy-custom-theme-active [role="dialog"] .settings-col {
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] .settings-sidebar,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] > aside,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] > nav,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-sidebar"] {
+  background-color: color-mix(in srgb, ${t.sidebar} 58%, transparent) !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] .settings-col,
+html.agy-custom-theme-active [role="dialog"] [class*="bg-background"] {
   background-color: ${t.bg} !important;
   color: ${t.fg} !important;
+}
+
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] .settings-col,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-background"] {
+  background-color: transparent !important;
 }
 
 html.agy-custom-theme-active [role="dialog"] h1,
@@ -842,16 +910,37 @@ html.agy-custom-theme-active [role="dialog"] [class*="bg-zinc-800"]:not(#agy-app
 html.agy-custom-theme-active [role="dialog"] [class*="bg-neutral-900"]:not(#agy-appearance-panel *),
 html.agy-custom-theme-active [role="dialog"] [class*="bg-neutral-800"]:not(#agy-appearance-panel *),
 html.agy-custom-theme-active [role="dialog"] [class*="bg-slate-900"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active [role="dialog"] [class*="bg-gray-900"]:not(#agy-appearance-panel *) {
+html.agy-custom-theme-active [role="dialog"] [class*="bg-slate-800"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-gray-900"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-gray-800"]:not(#agy-appearance-panel *) {
   background-color: ${t.card} !important;
   border-color: ${t.border} !important;
   color: ${t.fg} !important;
+}
+
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] .native-card,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-card"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-popover"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-zinc-900"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-zinc-800"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-neutral-900"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-neutral-800"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-slate-900"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-slate-800"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-gray-900"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-gray-800"]:not(#agy-appearance-panel *) {
+  background-color: color-mix(in srgb, ${t.card} 60%, transparent) !important;
 }
 
 html.agy-custom-theme-active [role="dialog"] [class*="bg-secondary"]:not(#agy-appearance-panel *),
 html.agy-custom-theme-active [role="dialog"] [class*="bg-muted"]:not(#agy-appearance-panel *) {
   background-color: ${t.secondary} !important;
   border-color: ${t.border} !important;
+}
+
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-secondary"]:not(#agy-appearance-panel *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-muted"]:not(#agy-appearance-panel *) {
+  background-color: color-mix(in srgb, ${t.secondary} 58%, transparent) !important;
 }
 
 html.agy-custom-theme-active [role="dialog"] [class*="border-zinc-"],
@@ -883,7 +972,11 @@ html.agy-custom-theme-active [role="dialog"] #agy-appearance-panel {
   color: ${t.fg} !important;
 }
 
-html.agy-custom-theme-active [role="dialog"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] #agy-appearance-panel {
+  background-color: color-mix(in srgb, ${t.card} 58%, transparent) !important;
+}
+
+html.agy-custom-theme-active [role="dialog"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([placeholder*="Search" i]):not([type="search"]),
 html.agy-custom-theme-active [role="dialog"] select,
 html.agy-custom-theme-active #agy-appearance-panel input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
 html.agy-custom-theme-active #agy-settings-accounts-view input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
@@ -893,9 +986,7 @@ html.agy-custom-theme-active #agy-add-account-modal input:not([type="checkbox"])
   border-color: ${t.inputBorder} !important;
 }
 
-html.agy-custom-theme-active [role="dialog"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus,
-html.agy-custom-theme-active input[type="search"]:focus,
-html.agy-custom-theme-active [role="searchbox"]:focus,
+html.agy-custom-theme-active [role="dialog"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([placeholder*="Search" i]):not([type="search"]):focus,
 html.agy-custom-theme-active #agy-appearance-panel input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus,
 html.agy-custom-theme-active #agy-settings-accounts-view input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus,
 html.agy-custom-theme-active #agy-add-account-modal input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus {
@@ -909,9 +1000,20 @@ html.agy-custom-theme-active textarea::placeholder {
   opacity: 1;
 }
 
-html.agy-custom-theme-active .agy-btn-primary {
+html.agy-custom-theme-active .agy-btn-primary,
+html.agy-custom-theme-active .surface-composer-card button[type="submit"],
+html.agy-custom-theme-active [data-agy-role="composer"] button[type="submit"],
+html.agy-custom-theme-active [data-agy-role="composer-submit"] {
   background-color: ${t.accent} !important;
   color: ${t.accentFg} !important;
+  border-color: transparent !important;
+}
+
+html.agy-custom-theme-active .surface-composer-card button[type="submit"] svg,
+html.agy-custom-theme-active [data-agy-role="composer"] button[type="submit"] svg,
+html.agy-custom-theme-active [data-agy-role="composer-submit"] svg {
+  color: ${t.accentFg} !important;
+  stroke: ${t.accentFg} !important;
 }
 `;
   }

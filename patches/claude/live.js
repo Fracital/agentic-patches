@@ -119,6 +119,32 @@
     return /[?&](from=logout|reauth=1|involuntary=1)\b/i.test(q);
   }
 
+  function isAuthOrLoginSurface() {
+    if (isLogoutOrReauthPage()) return true;
+    const p = window.location.pathname || "";
+    if (/^\/(login|logout|sso-callback|magic-link|setup-desktop-3p)(\/|$)/i.test(p)) return true;
+    if (document.querySelector && document.querySelector("[data-testid='desktop-login-get-started']")) {
+      return true;
+    }
+    return false;
+  }
+
+  function syncAuthPageClass() {
+    try {
+      document.documentElement.classList.toggle("claude-pool-auth-page", isAuthOrLoginSurface());
+    } catch {}
+  }
+
+  function containsLoginUi(el) {
+    if (!(el instanceof HTMLElement)) return false;
+    if (el.matches?.("[data-testid='desktop-login-get-started'], [data-testid*='login' i], input[type='email'], input[type='password']")) {
+      return true;
+    }
+    return Boolean(
+      el.querySelector?.("[data-testid='desktop-login-get-started'], [data-testid*='login' i], input[type='email'], input[type='password']")
+    );
+  }
+
   function isLoginOrOnboardingPage() {
     if (isLogoutOrReauthPage()) return false;
     const p = window.location.pathname || "";
@@ -126,7 +152,11 @@
   }
 
   function annihilateWelcomeAndOnboardingDom() {
+    syncAuthPageClass();
     if (!document.body) return false;
+    // Never remove DOM on /login, /logout, reauth, or desktop-login-get-started surfaces:
+    // doing so strips the Sign-In button and leaves an empty splash screen.
+    if (isAuthOrLoginSurface()) return false;
     let removedAny = false;
 
     const markAndRemove = (el) => {
@@ -134,6 +164,7 @@
       if (el === document.body || el === document.documentElement) return;
       if (isOwnPoolElement(el)) return;
       if (hasActiveChatComposer(el)) return;
+      if (containsLoginUi(el)) return;
       el.setAttribute("data-claude-pool-annihilated", "1");
       try {
         el.remove();
@@ -141,13 +172,12 @@
       removedAny = true;
     };
 
-    // 1. Direct onboarding / welcome / getting-started testids and modals
+    // 1. Direct post-login onboarding / welcome modals (never match desktop-login-get-started)
     const directSelectors = [
       "[data-testid*='onboarding' i]",
       "[data-testid*='welcome-modal' i]",
       "[data-testid*='welcome-screen' i]",
       "[data-testid*='getting-started' i]",
-      "[data-testid*='get-started' i]",
       "[aria-label*='Welcome to Claude' i]",
       "[aria-label*='Getting started' i]",
     ];
@@ -831,6 +861,7 @@
 
   function renderAllUi() {
     syncThemeClass();
+    syncAuthPageClass();
     annihilateWelcomeAndOnboardingDom();
     if (!loginRedirectAttempted && !onboardingBypassInFlight && (isLoginOrOnboardingPage() || isOnboardingDomGate())) {
       void handleOnboardingBypass();
@@ -869,6 +900,7 @@
   const observer = new MutationObserver(() => scheduleScan());
 
   async function boot() {
+    syncAuthPageClass();
     annihilateWelcomeAndOnboardingDom();
     await refreshAll();
     await handleOnboardingBypass();
@@ -896,7 +928,7 @@
     observer.disconnect();
     document.removeEventListener("click", onDocumentClick, true);
     document.removeEventListener("keydown", onKeyDown, true);
-    document.documentElement.classList.remove("claude-pool-redirecting");
+    document.documentElement.classList.remove("claude-pool-redirecting", "claude-pool-auth-page");
     if (typeof unsubscribeBridge === "function") {
       try {
         unsubscribeBridge();

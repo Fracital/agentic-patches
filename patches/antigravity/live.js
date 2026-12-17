@@ -135,6 +135,7 @@
 
   function styleSticker(img) {
     if (!isStickerImg(img)) return;
+    if (img.getAttribute("data-agy-sticker") === "1") return;
     const altLower = (img.getAttribute("alt") || "").trim().toLowerCase();
     img.setAttribute("data-agy-sticker", "1");
     img.draggable = false;
@@ -2574,6 +2575,7 @@
   const AGY_THEME_PRESETS = [
     { name: "abstract", label: "Abstract", background: "#08080a", accent: "#f4f5f6", fg: "#f4f5f6", light: false },
     { name: "default", label: "Default", background: "#141418", accent: "#f4f5f6", fg: "#f3f3f7", light: false, native: true },
+    { name: "pink", label: "Hot Pink", background: "#d9468f", accent: "#ff2e93", ribbon: "#ffffff", fg: "#ffffff", light: false },
     { name: "dark", label: "Dark", background: "#000000", accent: "#ffffff", fg: "#f2f2f2", light: false },
     { name: "light", label: "Light", background: "#f5f5f4", accent: "#111111", fg: "#111111", light: true },
     { name: "blue", label: "Blue", background: "#070b16", accent: "#5b8cff", fg: "#f2f2f2", light: false },
@@ -2767,8 +2769,8 @@
       ribbonOverride: cfg.ribbonOverride || "",
     });
     const accent = cfg.accentOverride || (tokens.native ? "#f4f5f6" : tokens.accent || "#f4f5f6");
-    const bgColor = cfg.bgOverride || (cfg.name === "custom" ? cfg.customBg : "");
-    const ribbonColor = cfg.ribbonOverride || "";
+    const bgColor = cfg.bgOverride || (!tokens.native ? tokens.bg || tokens.background || "" : "");
+    const ribbonColor = cfg.ribbonOverride || (!tokens.native && tokens.ribbon ? tokens.ribbon : "");
     engine.setConfig({ accent, bgColor, ribbonColor });
   }
 
@@ -3012,7 +3014,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           continue;
         }
         const box =
-          input.closest("[data-testid*='composer' i], form") ||
+          input.closest(".surface-composer-card, [data-testid*='composer' i], form") ||
           input.parentElement?.parentElement;
         if (box instanceof HTMLElement && !box.dataset.agyRole) {
           pendingBoxes.push({ input, box });
@@ -3031,6 +3033,33 @@ html.agy-custom-theme-active .agy-btn-primary {
             box.dataset.agyRole = "composer";
             input.dataset.agyComposerChecked = "1";
           }
+        }
+      }
+
+      // Tag composer submit/send buttons so bright themes never leave them harsh black.
+      const composerCards = document.querySelectorAll(".surface-composer-card, [data-agy-role='composer']");
+      for (const card of composerCards) {
+        const btns = card.querySelectorAll("button:not([data-agy-role='composer-submit'])");
+        for (const btn of btns) {
+          if (!(btn instanceof HTMLElement)) continue;
+          const type = (btn.getAttribute("type") || "").toLowerCase();
+          const aria = (btn.getAttribute("aria-label") || btn.getAttribute("title") || "").toLowerCase();
+          const txt = (btn.textContent || "").trim().toLowerCase();
+          if (type === "submit" || /\bsend\b|\bsubmit\b/.test(aria) || txt === "send") {
+            btn.dataset.agyRole = "composer-submit";
+          }
+        }
+      }
+
+      // Tag Settings search wrapper so CSS applies a single clean border and centered icon.
+      const searchInputs = document.querySelectorAll(
+        "[role='dialog'] input[placeholder*='Search' i], [role='dialog'] input[type='search']"
+      );
+      for (const inp of searchInputs) {
+        if (!(inp instanceof HTMLElement) || inp.closest(`#${APPEARANCE_PANEL_ID}`)) continue;
+        const wrap = inp.parentElement;
+        if (wrap instanceof HTMLElement && !wrap.dataset.agyRole) {
+          wrap.dataset.agyRole = "settings-search";
         }
       }
     } catch {}
@@ -3823,7 +3852,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     dimRange.addEventListener("input", () => {
       const val = Number(dimRange.value) / 100;
       dimLbl.textContent = `Dim (${Math.round(val * 100)}%)`;
-      engine.setConfig({ dim: val });
+      engine.setConfig({ dim: val, dimExplicit: true });
     });
     dimRow.appendChild(dimLbl);
     dimRow.appendChild(dimRange);
