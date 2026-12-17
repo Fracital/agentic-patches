@@ -147,7 +147,7 @@ async function launchCos(opts = {}) {
   });
   child.unref();
 
-  const deadline = Date.now() + (opts.waitMs || 20_000);
+  const deadline = Date.now() + (opts.waitMs || 45_000);
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 400));
     const creds = readCosControlApiCreds(opts.homeDir);
@@ -156,7 +156,7 @@ async function launchCos(opts = {}) {
       if (health) return { launched: true, pid: child.pid, port: creds.port, health };
     }
   }
-  throw new Error("Launched Chat-on-Steroids, but Control API did not come up within 20s.");
+  throw new Error("Launched Chat-on-Steroids, but Control API did not come up within 45s.");
 }
 
 export const COS_TOOLS = [
