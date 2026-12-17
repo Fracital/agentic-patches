@@ -2487,7 +2487,6 @@ class AccountProxyManager {
         if (
           activeOverride &&
           activeOverride.modelId &&
-          !cleanReqModel.includes("claude") &&
           !/^gpt-|^o[134](-|$)|^chatgpt/i.test(cleanReqModel)
         ) {
           cleanReqModel = String(activeOverride.modelId).trim();

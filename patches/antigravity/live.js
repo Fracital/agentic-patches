@@ -64,10 +64,88 @@
   const CHATGPT_USAGE_PANEL_ID = "agy-chatgpt-usage-panel";
   const CHATGPT_SELECTED_MODEL_KEY = "agy.selectedChatGptModel.v1";
   const CHATGPT_SELECTED_EFFORT_KEY = "agy.selectedChatGptEffort.v1";
-  const OPENAI_LOGO_SVG =
-    '<svg class="agy-openai-logo" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">' +
-    '<path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855l-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023l-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135l-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.795.795 0 0 0-.393.681zm1.097-2.365l2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z"/>' +
-    "</svg>";
+  const MODEL_FAMILY_ICONS = {
+    openai:
+      '<svg class="agy-model-logo agy-openai-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<circle cx="8" cy="8" r="2.2"/>' +
+      '<path d="M8 1.9a3.1 3.1 0 0 1 2.9 2l1.8 1.04a3.1 3.1 0 0 1 .95 4.24l-.02.04a3.1 3.1 0 0 1-2.13 4.08l-.04.01a3.1 3.1 0 0 1-4.38 1.24L5.28 13.5a3.1 3.1 0 0 1-.95-4.24l.02-.04a3.1 3.1 0 0 1 2.13-4.08l.04-.01A3.1 3.1 0 0 1 8 1.9Z"/>' +
+      '<path d="M8 5.8V2.1M9.9 6.9l3.2-1.85M9.9 9.1l3.2 1.85M8 10.2v3.7M6.1 9.1l-3.2 1.85M6.1 6.9L2.9 5.05"/>' +
+      "</svg>",
+    claude:
+      '<svg class="agy-model-logo agy-claude-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">' +
+      '<path d="M8 1.8v12.4M1.8 8h12.4M3.6 3.6l8.8 8.8M12.4 3.6l-8.8 8.8"/>' +
+      '<circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/>' +
+      "</svg>",
+    gemini:
+      '<svg class="agy-model-logo agy-gemini-logo" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">' +
+      '<path d="M8 1.1c.48 3.65 3.25 6.42 6.9 6.9-3.65.48-6.42 3.25-6.9 6.9-.48-3.65-3.25-6.42-6.9-6.9 3.65-.48 6.42-3.25 6.9-6.9Z"/>' +
+      "</svg>",
+    deepseek:
+      '<svg class="agy-model-logo agy-deepseek-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M2.2 9.4c0-3.1 2.4-5.4 5.6-5.4 2.8 0 4.8 1.6 5.4 3.9l1.1-.8c-.1 2.2-1.2 3.9-2.8 4.8-1.4.8-3.2 1-5 .7-2.5-.4-4.3-1.5-4.3-3.2Z"/>' +
+      '<circle cx="9.6" cy="7.3" r="0.9" fill="currentColor" stroke="none"/>' +
+      "</svg>",
+    qwen:
+      '<svg class="agy-model-logo agy-qwen-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<polygon points="8,1.8 13.4,4.9 13.4,11.1 8,14.2 2.6,11.1 2.6,4.9"/>' +
+      '<path d="M8.5 8.5l4.4 4.4"/>' +
+      "</svg>",
+    llama:
+      '<svg class="agy-model-logo agy-llama-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M5.2 4.8c-1.8 0-3.2 1.4-3.2 3.2s1.4 3.2 3.2 3.2c2.1 0 3.5-6.4 5.6-6.4 1.8 0 3.2 1.4 3.2 3.2s-1.4 3.2-3.2 3.2c-2.1 0-3.5-6.4-5.6-6.4Z"/>' +
+      "</svg>",
+    mistral:
+      '<svg class="agy-model-logo agy-mistral-logo" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">' +
+      '<rect x="2" y="2.5" width="2.6" height="11" rx="0.5"/>' +
+      '<rect x="11.4" y="2.5" width="2.6" height="11" rx="0.5"/>' +
+      '<rect x="4.6" y="4.8" width="2.3" height="2.6" rx="0.4"/>' +
+      '<rect x="9.1" y="4.8" width="2.3" height="2.6" rx="0.4"/>' +
+      '<rect x="6.7" y="7.2" width="2.6" height="2.8" rx="0.4"/>' +
+      "</svg>",
+    kimi:
+      '<svg class="agy-model-logo agy-kimi-logo" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">' +
+      '<path d="M10.8 2.2a5.8 5.8 0 1 0 3 10.6 4.7 4.7 0 0 1-3-10.6Z"/>' +
+      '<circle cx="11.8" cy="4.4" r="1.2"/>' +
+      "</svg>",
+    glm:
+      '<svg class="agy-model-logo agy-glm-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M3 3.2h10L3 12.8h10"/>' +
+      "</svg>",
+    grok:
+      '<svg class="agy-model-logo agy-grok-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">' +
+      '<path d="M3 13L13 3M3.5 3.5l4 4M8.5 8.5l4 4"/>' +
+      "</svg>",
+    opencode:
+      '<svg class="agy-model-logo agy-opencode-logo" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M5.4 4.2L2 8l3.4 3.8M10.6 4.2L14 8l-3.4 3.8M9.1 3.2L6.9 12.8"/>' +
+      "</svg>",
+  };
+  const OPENAI_LOGO_SVG = MODEL_FAMILY_ICONS.openai;
+
+  function detectModelFamily(provider = "", modelId = "", label = "") {
+    const p = String(provider || "").toLowerCase();
+    const hay = `${modelId || ""} ${label || ""}`.toLowerCase();
+    if (/\bclaude\b|\bopus\b|\bsonnet\b|\bhaiku\b|\bfable\b|\banthropic\b/.test(hay)) return "claude";
+    if (/\bgpt[- ]?[0-9]|\bo[134](?:\b|-)|\bchatgpt\b|\bopenai\b|\bastra\b|\bsol\b|\bterra\b/.test(hay)) return "openai";
+    if (/\bgemini\b|\bflash\b|\bimagen\b|\bveo\b|\baistudio\b/.test(hay)) return "gemini";
+    if (/\bdeepseek\b/.test(hay)) return "deepseek";
+    if (/\bqwen\b/.test(hay)) return "qwen";
+    if (/\bllama\b|\bmeta\b/.test(hay)) return "llama";
+    if (/\bmistral\b|\bcodestral\b|\bdevstral\b|\bpixtral\b|\bmixtral\b/.test(hay)) return "mistral";
+    if (/\bkimi\b|\bmoonshot\b/.test(hay)) return "kimi";
+    if (/\bglm\b|\bzhipu\b/.test(hay)) return "glm";
+    if (/\bgrok\b|\bxai\b/.test(hay)) return "grok";
+    if (p === "chatgpt" || p === "openai") return "openai";
+    if (p === "claude") return "claude";
+    if (p === "aistudio" || p === "antigravity" || p === "google") return "gemini";
+    if (p === "opencode") return "opencode";
+    return "";
+  }
+
+  function getModelFamilyIconSvg(provider = "", modelId = "", label = "") {
+    const family = detectModelFamily(provider, modelId, label);
+    return (family && MODEL_FAMILY_ICONS[family]) || "";
+  }
   let cachedChatGptModels = [];
   let chatGptModelsFetchedAt = 0;
 
@@ -1479,13 +1557,17 @@
         }
       }
       let iconEl = btn.querySelector(".agy-composer-model-icon");
-      if (ov.provider === "chatgpt") {
+      const composerIconSvg = getModelFamilyIconSvg(ov.provider, ov.modelId, cleanLabel);
+      if (composerIconSvg) {
         if (!iconEl && labelSpan?.parentNode) {
           iconEl = document.createElement("span");
           iconEl.className = "agy-composer-model-icon";
           iconEl.setAttribute("aria-hidden", "true");
-          iconEl.innerHTML = OPENAI_LOGO_SVG;
           labelSpan.parentNode.insertBefore(iconEl, labelSpan);
+        }
+        if (iconEl && iconEl.dataset.agyIconFamily !== detectModelFamily(ov.provider, ov.modelId, cleanLabel)) {
+          iconEl.dataset.agyIconFamily = detectModelFamily(ov.provider, ov.modelId, cleanLabel);
+          iconEl.innerHTML = composerIconSvg;
         }
       } else if (iconEl) {
         iconEl.remove();
@@ -5420,10 +5502,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     const section = document.createElement("div");
     section.className = "agy-chatgpt-picker-group";
     section.setAttribute("data-agy-provider-section", meta.id);
-    const iconSvg = meta.id === "chatgpt" ? OPENAI_LOGO_SVG : "";
-
     for (const m of models) {
       const displayLabel = formatModelDisplayName(m.label || m.id);
+      const iconSvg = getModelFamilyIconSvg(meta.id, m.id, displayLabel);
       const row = cloneNativePickerRow(sampleItem, displayLabel, iconSvg);
       row.setAttribute("data-agy-provider-model", meta.id);
       row.setAttribute("data-model-id", m.id);
@@ -5520,6 +5601,21 @@ html.agy-custom-theme-active .agy-btn-primary {
       // Without an enabled native row to clone this is not the real model list; skip rather than inject dead buttons.
       const sampleItem = findNativePickerSampleItem(popup);
       if (!sampleItem) continue;
+      // Give native picker rows that lack an icon a crisp model-family icon too.
+      for (const nativeRow of popup.querySelectorAll("[role='menuitem'], [role='option']")) {
+        if (!(nativeRow instanceof HTMLElement)) continue;
+        if (nativeRow.closest("[data-agy-provider-models='1']")) continue;
+        if (nativeRow.querySelector(".agy-picker-model-icon, svg, img")) continue;
+        const rowTxt = (nativeRow.textContent || "").trim();
+        if (!rowTxt || /^view usage$/i.test(rowTxt)) continue;
+        const nativeIconSvg = getModelFamilyIconSvg("", "", rowTxt);
+        if (!nativeIconSvg) continue;
+        const iconWrap = document.createElement("span");
+        iconWrap.className = "agy-picker-model-icon agy-native-picker-model-icon";
+        iconWrap.setAttribute("aria-hidden", "true");
+        iconWrap.innerHTML = nativeIconSvg;
+        nativeRow.insertBefore(iconWrap, nativeRow.firstChild);
+      }
       const existingGroup = popup.querySelector("[data-agy-provider-models='1']");
       const viewUsageAnchor = findViewUsageAnchor(popup, sampleItem);
       if (existingGroup) {
@@ -5568,7 +5664,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     head.className = "agy-chatgpt-usage-head";
     const title = document.createElement("div");
     title.className = "agy-chatgpt-usage-title";
-    title.innerHTML = entry.id === "chatgpt" ? OPENAI_LOGO_SVG : "";
+    title.innerHTML = getModelFamilyIconSvg(entry.id, "", entry.label);
     const titleLabel = document.createElement("span");
     titleLabel.textContent = entry.label;
     title.appendChild(titleLabel);

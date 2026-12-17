@@ -795,13 +795,40 @@ body[data-theme="dark"] {
   height: 15px;
   flex-shrink: 0;
   margin-right: 0;
-  opacity: 0.92;
+  opacity: 0.94;
 }
 
-.agy-picker-model-icon svg {
+.agy-native-picker-model-icon {
+  margin-right: 8px;
+}
+
+.agy-picker-model-icon svg,
+.agy-composer-model-icon svg,
+.agy-model-logo {
   width: 15px;
   height: 15px;
   display: block;
+  shape-rendering: geometricPrecision;
+}
+
+.agy-claude-logo {
+  color: #d97757;
+}
+
+.agy-gemini-logo {
+  color: #4b8bf5;
+}
+
+.agy-deepseek-logo {
+  color: #4d6bfe;
+}
+
+.agy-qwen-logo {
+  color: #7c5cff;
+}
+
+.agy-mistral-logo {
+  color: #f57c20;
 }
 
 [data-agy-provider-model],
