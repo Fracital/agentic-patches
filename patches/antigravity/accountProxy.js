@@ -7169,6 +7169,7 @@ module.exports = {
   readChatOnSteroidsCookies,
   discoverChatOnSteroidsSession,
   fetchChatGptAuthSession,
+  fetchChatGptSentinelHeaders,
   parseChatGptAccountCheckResponse,
   fetchChatGptWebUsage,
   getChatGptWebQuotaSnapshot,

@@ -36,6 +36,7 @@ const {
   discoverChatOnSteroidsSession,
   discoverClaudeDesktopProfiles,
   extractAiStudioSapisid,
+  fetchChatGptSentinelHeaders,
   fetchChatGptWebUsage,
   findFirstChatGptWebSession,
   getChatGptWebQuotaSnapshot,
@@ -1419,6 +1420,14 @@ export async function executeBridgeTool(name, args = {}, deps = {}) {
       ...(thinkingEffort ? { thinking_effort: thinkingEffort } : {}),
       ...(args.conversation_id ? { conversation_id: String(args.conversation_id) } : {}),
     };
+    const oaiDidCookie = Array.isArray(cg.session?.cookies)
+      ? cg.session.cookies.find((c) => c?.name === "oai-did")?.value
+      : null;
+    const oaiDid = String(oaiDidCookie || crypto.randomUUID());
+    const sentinelHeaders =
+      !deps.postSseFn && !deps.postJsonFn && typeof fetchChatGptSentinelHeaders === "function"
+        ? await fetchChatGptSentinelHeaders(tokenInfo.accessToken, cg.session.cookieHeader || "", oaiDid)
+        : {};
     const headers = {
       Authorization: `Bearer ${tokenInfo.accessToken}`,
       Cookie: cg.session.cookieHeader || "",
@@ -1426,6 +1435,7 @@ export async function executeBridgeTool(name, args = {}, deps = {}) {
       Origin: "https://chatgpt.com",
       Referer: "https://chatgpt.com/",
       "User-Agent": BROWSER_USER_AGENT,
+      ...sentinelHeaders,
     };
 
     let parsed;
