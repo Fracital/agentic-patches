@@ -727,7 +727,7 @@
     "to",
   ]);
   const GREETING_RE =
-    /^(Hey|Hi|Hello|Good\s+(?:morning|afternoon|evening)|Welcome(?:\s+back)?)(,?\s+)([A-Z][a-zA-Z'-]{1,24})([,!?.]?.*)$/;
+    /^(Hey|Hi|Hello|Good\s+(?:morning|afternoon|evening)|Welcome(?:\s+back)?)(,?\s+)([A-Za-z0-9_.'-]{1,32}(?:\s+[A-Za-z0-9_.'-]{1,32})?)([,!?.]?.*)$/;
 
   function maskNativeGreetings() {
     if (!document.body) return;
@@ -772,6 +772,22 @@
       const leadingWs = raw.slice(0, raw.indexOf(trimmed));
       const trailingWs = raw.slice(raw.indexOf(trimmed) + trimmed.length);
       txtNode.nodeValue = `${leadingWs}${prefix}${sep}${firstName}${tail}${trailingWs}`;
+    }
+
+    // Also handle split-span greetings like <h1><span>Hey </span><span>Name</span></h1>.
+    for (const el of document.querySelectorAll("h1, h2, h3, [class*='greeting' i], [class*='welcome' i]")) {
+      if (!(el instanceof HTMLElement) || isExcludedWalkContainer(el, true)) continue;
+      if (el.children.length === 0 || el.children.length > 4) continue;
+      const fullTxt = (el.textContent || "").trim();
+      if (!fullTxt || fullTxt.length > 100) continue;
+      const m = fullTxt.match(GREETING_RE);
+      if (!m) continue;
+      const [, prefix, sep, foundName, tail] = m;
+      if (foundName.toLowerCase() === firstName.toLowerCase()) continue;
+      if (GREETING_NON_NAMES.has(foundName.toLowerCase())) continue;
+      if (!shouldMask) continue;
+      if (!el.dataset.agyOrigGreeting) el.dataset.agyOrigGreeting = fullTxt;
+      el.textContent = `${prefix}${sep}${firstName}${tail}`;
     }
   }
 
@@ -3411,53 +3427,58 @@
 
   function buildModsManagerContent() {
     const wrap = document.createElement("div");
-    wrap.className = "agy-panel-body";
+    wrap.className = "agy-mods-container";
     const hdr = document.createElement("div");
     hdr.className = "agy-section-title";
     hdr.textContent = "Mod Manager";
     wrap.appendChild(hdr);
     const sub = document.createElement("div");
-    sub.className = "agy-panel-sub";
+    sub.className = "agy-card-sub";
     sub.style.marginBottom = "12px";
     sub.textContent = "Toggle individual Antigravity patches and UI mods on the fly.";
     wrap.appendChild(sub);
 
+    const list = document.createElement("div");
+    list.className = "agy-mods-list";
     const mods = getModsState();
     for (const def of MOD_DEFINITIONS) {
       const card = document.createElement("div");
-      card.className = "agy-card";
-      card.style.display = "flex";
-      card.style.alignItems = "center";
-      card.style.justifyContent = "space-between";
-      card.style.gap = "12px";
-      card.style.marginBottom = "8px";
+      card.className = "agy-card agy-mod-row";
 
       const infoCol = document.createElement("div");
+      infoCol.className = "agy-mod-info";
       const titleEl = document.createElement("div");
-      titleEl.style.fontWeight = "600";
-      titleEl.style.fontSize = "13px";
+      titleEl.className = "agy-mod-title";
       titleEl.textContent = def.title;
       const descEl = document.createElement("div");
-      descEl.style.fontSize = "12px";
-      descEl.style.opacity = "0.78";
+      descEl.className = "agy-mod-desc";
       descEl.textContent = def.description;
       infoCol.appendChild(titleEl);
       infoCol.appendChild(descEl);
 
+      const switchLabel = document.createElement("label");
+      switchLabel.className = "agy-provider-switch";
       const toggle = document.createElement("input");
       toggle.type = "checkbox";
+      toggle.setAttribute("role", "switch");
+      toggle.className = "agy-provider-toggle";
       toggle.checked = mods[def.id] !== false;
-      toggle.style.width = "18px";
-      toggle.style.height = "18px";
-      toggle.style.cursor = "pointer";
+      toggle.setAttribute("aria-label", `Toggle ${def.title}`);
+      toggle.setAttribute("aria-checked", toggle.checked ? "true" : "false");
       toggle.addEventListener("change", () => {
+        toggle.setAttribute("aria-checked", toggle.checked ? "true" : "false");
         void setModEnabled(def.id, toggle.checked);
       });
+      const track = document.createElement("span");
+      track.className = "agy-provider-switch-track";
+      switchLabel.appendChild(toggle);
+      switchLabel.appendChild(track);
 
       card.appendChild(infoCol);
-      card.appendChild(toggle);
-      wrap.appendChild(card);
+      card.appendChild(switchLabel);
+      list.appendChild(card);
     }
+    wrap.appendChild(list);
     return wrap;
   }
 
@@ -3686,9 +3707,9 @@
       }
     } catch {}
     return {
-      name: "default",
-      customBg: "#0b0b10",
-      customAccent: "#f4f5f6",
+      name: "pink",
+      customBg: "#d9468f",
+      customAccent: "#ff2e93",
       accentOverride: "",
       bgOverride: "",
       ribbonOverride: "",
@@ -4080,6 +4101,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     try {
       window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(next));
     } catch {}
+    if (typeof window.agyAccountBridge?.saveConfig === "function") {
+      void Promise.resolve(window.agyAccountBridge.saveConfig({ theme: next })).catch(() => {});
+    }
     applyCustomTheme(next, { syncNative: true, syncBg: true });
   }
 
@@ -6858,6 +6882,20 @@ html.agy-custom-theme-active .agy-btn-primary {
   ensureOnboardingStorageAccepted(null);
   runDomPass(true);
   void Promise.all([refreshStatus(), refreshConfigAndIdentity(), refreshUsage(false)]).then(() => {
+    if (latestConfig?.theme && typeof latestConfig.theme === "object") {
+      try {
+        window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(latestConfig.theme));
+      } catch {}
+      applyCustomTheme(loadCustomTheme(), { syncNative: false, syncBg: true });
+    }
+    if (latestConfig?.background && typeof latestConfig.background === "object") {
+      try {
+        window.localStorage?.setItem("agy.customBackground.v1", JSON.stringify(latestConfig.background));
+      } catch {}
+      if (window.__agyBackgrounds && typeof window.__agyBackgrounds.setConfig === "function") {
+        window.__agyBackgrounds.setConfig(latestConfig.background);
+      }
+    }
     ensureOnboardingStorageAccepted(latestStatus?.activeEmail || null);
     runDomPass(true);
   });

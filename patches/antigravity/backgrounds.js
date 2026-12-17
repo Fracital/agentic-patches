@@ -94,7 +94,7 @@
   };
 
   const DEFAULT_CONFIG = {
-    id: "none",
+    id: "threads",
     tier: "balanced",
     pointerMode: "subtle",
     opacity: 1.0,
@@ -169,6 +169,9 @@
     try {
       window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(cfg));
     } catch {}
+    if (typeof window.agyAccountBridge?.saveConfig === "function") {
+      void Promise.resolve(window.agyAccountBridge.saveConfig({ background: cfg })).catch(() => {});
+    }
   }
 
   function hexToRgb01(hex) {

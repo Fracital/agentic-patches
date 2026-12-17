@@ -691,6 +691,134 @@ function broadcastLocalSyncEvent(eventPayload, excludeSender = null, targetHostI
   }
 }
 
+function readExternalSyncHubInfo() {
+  try {
+    const syncHubPath = path.join(getAgyAccountStateDir(), "sync-hub.json");
+    if (!fs.existsSync(syncHubPath)) return null;
+    const info = JSON.parse(fs.readFileSync(syncHubPath, "utf8"));
+    if (!info?.port || !info?.token || !info?.pid || Number(info.pid) === process.pid) return null;
+    try {
+      process.kill(Number(info.pid), 0);
+    } catch (err) {
+      if (err?.code === "ESRCH") return null;
+    }
+    return { port: Number(info.port), token: String(info.token), pid: Number(info.pid) };
+  } catch {
+    return null;
+  }
+}
+
+async function forwardDraftToExternalSyncHub(draftPayload) {
+  const info = readExternalSyncHubInfo();
+  if (!info) return null;
+  try {
+    const body = Buffer.from(JSON.stringify(draftPayload), "utf8");
+    const http = require("node:http");
+    return await new Promise((resolve) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: info.port,
+          path: "/sync/draft",
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": String(body.length),
+            "x-agy-sync-token": info.token,
+          },
+          timeout: 2000,
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => {
+            try {
+              resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+            } catch {
+              resolve(null);
+            }
+          });
+        }
+      );
+      req.on("error", () => resolve(null));
+      req.on("timeout", () => {
+        req.destroy();
+        resolve(null);
+      });
+      req.write(body);
+      req.end();
+    });
+  } catch {
+    return null;
+  }
+}
+
+let externalHubSseTimer = null;
+let externalHubSseReq = null;
+let externalHubSsePort = 0;
+
+function ensureExternalSyncHubBridge() {
+  const info = readExternalSyncHubInfo();
+  if (!info) return;
+  if (externalHubSseReq && externalHubSsePort === info.port) return;
+  if (externalHubSseReq) {
+    try {
+      externalHubSseReq.destroy();
+    } catch {}
+    externalHubSseReq = null;
+  }
+  externalHubSsePort = info.port;
+  try {
+    const http = require("node:http");
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: info.port,
+        path: "/sync/events",
+        method: "GET",
+        headers: { "x-agy-sync-token": info.token },
+      },
+      (res) => {
+        let buf = "";
+        res.on("data", (chunk) => {
+          buf += chunk.toString("utf8");
+          const frames = buf.split("\n\n");
+          buf = frames.pop() || "";
+          for (const frame of frames) {
+            let evType = "";
+            let evData = "";
+            for (const line of frame.split(/\r?\n/)) {
+              if (line.startsWith("event:")) evType = line.slice(6).trim();
+              else if (line.startsWith("data:")) evData += line.slice(5).trim();
+            }
+            if (evType === "draft" && evData) {
+              try {
+                const draft = JSON.parse(evData);
+                if (draft && draft.clientId !== localClientId) {
+                  broadcastLocalSyncEvent({ type: "draft", ...draft }, null, null);
+                }
+              } catch {}
+            }
+          }
+        });
+        res.on("end", () => {
+          externalHubSseReq = null;
+          externalHubSsePort = 0;
+        });
+      }
+    );
+    req.on("error", () => {
+      externalHubSseReq = null;
+      externalHubSsePort = 0;
+    });
+    req.end();
+    externalHubSseReq = req;
+  } catch {
+    externalHubSseReq = null;
+    externalHubSsePort = 0;
+  }
+}
+
 function registerIpcHandlers(mgr) {
   try {
     const { ipcMain } = require("electron");
@@ -1260,10 +1388,15 @@ function registerIpcHandlers(mgr) {
         let res;
         if (client) {
           res = await client.updateDraft(draftPayload);
-        } else if (hubServer) {
-          res = hubServer.receiveDraft(draftPayload);
         } else {
-          res = { ok: false };
+          const extRes = await forwardDraftToExternalSyncHub(draftPayload);
+          if (extRes) {
+            res = extRes;
+          } else if (hubServer) {
+            res = hubServer.receiveDraft(draftPayload);
+          } else {
+            res = { ok: false };
+          }
         }
         const draftEvent = { type: "draft", ...(res?.draft || draftPayload) };
         broadcastLocalSyncEvent(draftEvent, event?.sender || null, hostId || null);
@@ -1316,24 +1449,33 @@ function attachMainPatches() {
   const tasks = [];
 
   if (syncMod && !hubServer) {
-    hubServer = new syncMod.RemoteSyncHubServer({
-      accountManager: mgr,
-      onLocalStorageUpdate: (changes) => {
-        if (registeredMainStorage && typeof registeredMainStorage.updateItems === "function") {
-          try {
-            registeredMainStorage.updateItems(changes);
-          } catch (err) {
-            console.warn("[CustomPatches] Failed to update main storage:", err?.message || err);
+    const extHub = readExternalSyncHubInfo();
+    if (extHub) {
+      ensureExternalSyncHubBridge();
+      if (!externalHubSseTimer) {
+        externalHubSseTimer = setInterval(ensureExternalSyncHubBridge, 5000);
+        externalHubSseTimer.unref?.();
+      }
+    } else {
+      hubServer = new syncMod.RemoteSyncHubServer({
+        accountManager: mgr,
+        onLocalStorageUpdate: (changes) => {
+          if (registeredMainStorage && typeof registeredMainStorage.updateItems === "function") {
+            try {
+              registeredMainStorage.updateItems(changes);
+            } catch (err) {
+              console.warn("[CustomPatches] Failed to update main storage:", err?.message || err);
+            }
           }
-        }
-        broadcastLocalSyncEvent({ type: "storage", changes }, null, null);
-      },
-    });
-    tasks.push(
-      hubServer.start().catch((err) => {
-        console.warn("[CustomPatches] Sync hub failed to start:", err?.message || err);
-      })
-    );
+          broadcastLocalSyncEvent({ type: "storage", changes }, null, null);
+        },
+      });
+      tasks.push(
+        hubServer.start().catch((err) => {
+          console.warn("[CustomPatches] Sync hub failed to start:", err?.message || err);
+        })
+      );
+    }
   }
 
   if (mgr) {

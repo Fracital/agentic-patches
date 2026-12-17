@@ -580,14 +580,16 @@ body[data-theme="dark"] {
   color: #d93025;
 }
 
-/* Settings Accounts tab and view */
-#agy-settings-tab-accounts[data-agy-tab-active="true"] {
+/* Settings Accounts & Mods tabs and views */
+#agy-settings-tab-accounts[data-agy-tab-active="true"],
+#agy-settings-tab-mods[data-agy-tab-active="true"] {
   background: var(--agy-m3-surface-active) !important;
   color: var(--agy-m3-text) !important;
   font-weight: 600 !important;
 }
 
 #agy-settings-accounts-view,
+#agy-settings-mods-view,
 #agy-setup-modal {
   font-family: "Google Sans", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: var(--agy-m3-text);
@@ -595,7 +597,8 @@ body[data-theme="dark"] {
   line-height: 1.4;
 }
 
-#agy-settings-accounts-view {
+#agy-settings-accounts-view,
+#agy-settings-mods-view {
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -604,6 +607,49 @@ body[data-theme="dark"] {
   width: 100%;
   box-sizing: border-box;
   overflow-y: auto;
+  padding: 20px 24px;
+}
+
+.agy-mods-container {
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.agy-mods-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.agy-mod-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.agy-mod-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agy-mod-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--agy-m3-text);
+}
+
+.agy-mod-desc {
+  font-size: 12px;
+  color: var(--agy-m3-text-muted);
+}
   padding: 24px 28px;
   background: transparent;
 }
