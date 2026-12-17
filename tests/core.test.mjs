@@ -1540,10 +1540,10 @@ test("Darcy popover cleanup, Add Account modal, Settings Models browser button, 
   assert.match(liveJs, /function openAddAccountModal/);
   assert.doesNotMatch(liveJs, /window\.location\.assign\("\/onboarding"\)/);
   assert.match(liveJs, /\+ Add Antigravity/);
-  assert.match(liveJs, /\+ Add AI Studio/);
-  assert.match(liveJs, /\+ Add ChatGPT/);
-  assert.match(liveJs, /\+ Add Claude \(Claude Desktop\)/);
-  assert.match(liveJs, /launchClaudeDesktop/);
+  assert.doesNotMatch(liveJs, /\+ Add AI Studio/);
+  assert.doesNotMatch(liveJs, /\+ Add ChatGPT/);
+  assert.doesNotMatch(liveJs, /\+ Add Claude \(Claude Desktop\)/);
+  assert.match(liveJs, /SETTINGS_MODS_TAB_ID/);
   assert.match(asarMjs, /agy-account:launchClaudeDesktop/);
   assert.match(customPatches, /agy-account:launchClaudeDesktop/);
   assert.match(liveCss, /--body-background:\s*transparent\s*!important/);

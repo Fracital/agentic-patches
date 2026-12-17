@@ -2863,7 +2863,7 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
   padding: 8px 10px;
   margin: 0;
   border: 0 !important;
-  border-top: 1px solid color-mix(in srgb, var(--agy-theme-border, var(--border, var(--agy-m3-divider))) 70%, transparent) !important;
+  border-top: none !important;
   border-radius: 0 !important;
   outline: none !important;
   box-shadow: none !important;
