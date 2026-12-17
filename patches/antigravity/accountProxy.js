@@ -5266,15 +5266,37 @@ function translateGeminiToChatGptRequest(parsed, modelOverride = null) {
 
   const messages = [];
   const sysParts = inner.systemInstruction?.parts || inner.system_instruction?.parts || [];
+  const sysTextList = [];
   if (Array.isArray(sysParts) && sysParts.length > 0) {
     const sysText = sysParts.map((p) => p?.text || "").filter(Boolean).join("\n");
-    if (sysText) {
-      messages.push({
-        id: crypto.randomUUID(),
-        author: { role: "system" },
-        content: { content_type: "text", parts: [sysText] },
-      });
+    if (sysText) sysTextList.push(sysText);
+  }
+  const toolDecls = [];
+  for (const t of Array.isArray(inner.tools) ? inner.tools : []) {
+    for (const decl of Array.isArray(t?.functionDeclarations) ? t.functionDeclarations : []) {
+      if (decl && decl.name) toolDecls.push(decl);
     }
+  }
+  if (toolDecls.length > 0) {
+    const toolSummary = toolDecls
+      .map((d) => {
+        const params = d.parameters ? JSON.stringify(d.parameters).slice(0, 600) : "{}";
+        return `- ${d.name}: ${String(d.description || "").slice(0, 200)} params=${params}`;
+      })
+      .join("\n");
+    sysTextList.push(
+      "When you need to invoke a tool (such as update_steps, read_file, run_command, edit_file, etc.), output one or more blocks in exact format:\n" +
+        "<agy_tool_call>{\"name\":\"TOOL_NAME\",\"args\":{...}}</agy_tool_call>\n" +
+        "Available tools:\n" +
+        toolSummary
+    );
+  }
+  if (sysTextList.length > 0) {
+    messages.push({
+      id: crypto.randomUUID(),
+      author: { role: "system" },
+      content: { content_type: "text", parts: [sysTextList.join("\n\n")] },
+    });
   }
 
   for (const turn of Array.isArray(inner.contents) ? inner.contents : []) {
@@ -5365,6 +5387,121 @@ function extractChatGptSseDelta(ev, lastText) {
   return { delta: "", nextText: lastText };
 }
 
+function solveChatGptSentinelPow(seed, difficulty) {
+  const s = String(seed || "");
+  const diff = String(difficulty || "0");
+  const diffLen = diff.length;
+  const config = [
+    3000,
+    new Date().toString(),
+    4294705152,
+    0,
+    CHROME_USER_AGENT,
+    "",
+    "",
+    "en-US",
+    "en-US",
+    0,
+    "webkitGetUserMedia",
+    "location",
+    "ontouchstart",
+    28,
+    Math.random(),
+    0,
+  ];
+  const t0 = Date.now();
+  for (let i = 0; i < 400000; i++) {
+    config[3] = i;
+    config[9] = Date.now() - t0;
+    const b64 = Buffer.from(JSON.stringify(config)).toString("base64");
+    const h = crypto.createHash("sha3-512").update(s + b64).digest("hex");
+    if (h.slice(0, diffLen) <= diff) return `gAAAAAB${b64}`;
+  }
+  return `gAAAAABwQ8Lk5FbGpA2NcR9dShT6gYjU7VxZ4D${Buffer.from(JSON.stringify(config)).toString("base64")}`;
+}
+
+async function fetchChatGptSentinelHeaders(accessToken, cookieHeader, oaiDid) {
+  const initPow = solveChatGptSentinelPow(`0.${Math.random()}`, "0");
+  const bodyBuf = Buffer.from(JSON.stringify({ p: initPow }), "utf8");
+  const sentinelJson = await new Promise((resolve) => {
+    const req = https.request(
+      {
+        hostname: "chatgpt.com",
+        port: 443,
+        path: "/backend-api/sentinel/chat-requirements",
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(bodyBuf.length),
+          Authorization: `Bearer ${accessToken}`,
+          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+          "oai-device-id": oaiDid,
+          "oai-language": "en-US",
+          "User-Agent": CHROME_USER_AGENT,
+          Origin: "https://chatgpt.com",
+          Referer: "https://chatgpt.com/",
+        },
+        timeout: 15_000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          } catch {
+            resolve(null);
+          }
+        });
+      }
+    );
+    req.on("error", () => resolve(null));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.write(bodyBuf);
+    req.end();
+  });
+  const out = {
+    "oai-device-id": oaiDid,
+    "oai-language": "en-US",
+  };
+  if (sentinelJson?.token) {
+    out["OpenAI-Sentinel-Chat-Requirements-Token"] = String(sentinelJson.token);
+  }
+  if (sentinelJson?.proofofwork?.required && sentinelJson.proofofwork.seed) {
+    out["OpenAI-Sentinel-Proof-Token"] = solveChatGptSentinelPow(
+      sentinelJson.proofofwork.seed,
+      sentinelJson.proofofwork.difficulty || "0"
+    );
+  }
+  return out;
+}
+
+function extractAgyToolCallsFromText(text) {
+  const toolCalls = [];
+  const cleanText = String(text || "").replace(
+    /<agy_tool_call>\s*([\s\S]*?)\s*<\/agy_tool_call>/gi,
+    (_m, inner) => {
+      try {
+        const obj = JSON.parse(inner);
+        if (obj && typeof obj.name === "string" && obj.name.trim()) {
+          toolCalls.push({
+            functionCall: {
+              id: `call_${crypto.randomBytes(6).toString("hex")}`,
+              name: obj.name.trim(),
+              args: obj.args && typeof obj.args === "object" ? obj.args : {},
+            },
+          });
+        }
+      } catch {}
+      return "";
+    }
+  );
+  return { cleanText: cleanText.trim(), toolCalls };
+}
+
 async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
   let pathname = "";
   try {
@@ -5386,6 +5523,10 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
   const cookieHeader =
     (typeof session?.cookieHeader === "string" && session.cookieHeader.trim()) ||
     buildCookieHeaderFromList(session?.cookies);
+  const oaiDidCookie = Array.isArray(session?.cookies)
+    ? session.cookies.find((c) => c?.name === "oai-did")?.value
+    : null;
+  const oaiDid = String(oaiDidCookie || crypto.randomUUID());
   let accessToken = typeof session?.accessToken === "string" ? session.accessToken.trim() : "";
 
   const refreshAccessToken = async () => {
@@ -5411,8 +5552,9 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
     "utf8"
   );
 
-  const attemptRequest = (token, allowRetryOn401) =>
-    new Promise((resolve) => {
+  const attemptRequest = async (token, allowRetryOn401) => {
+    const sentinelHeaders = await fetchChatGptSentinelHeaders(token, cookieHeader, oaiDid);
+    return new Promise((resolve) => {
       const headers = {
         "Content-Type": "application/json",
         "Content-Length": String(convBuf.length),
@@ -5422,6 +5564,7 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
         "User-Agent": CHROME_USER_AGENT,
         Origin: "https://chatgpt.com",
         Referer: "https://chatgpt.com/",
+        ...sentinelHeaders,
       };
       if (cookieHeader) headers.Cookie = cookieHeader;
 
@@ -5462,8 +5605,7 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
             }
           };
 
-          const emitGeminiChunk = (text, finishReason = null) => {
-            const parts = text ? [{ text }] : [];
+          const emitGeminiParts = (parts, finishReason = null) => {
             const candidate = {
               content: { role: "model", parts },
               index: 0,
@@ -5474,25 +5616,33 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
             clientRes.write(`data: ${JSON.stringify(wrapped)}\n\n`);
           };
 
+          const finishStream = () => {
+            if (!isStream || finished) return;
+            finished = true;
+            const { toolCalls } = extractAgyToolCallsFromText(lastText);
+            if (toolCalls.length > 0) {
+              emitGeminiParts(toolCalls, "STOP");
+            } else {
+              emitGeminiParts([], "STOP");
+            }
+            clientRes.end();
+          };
+
           const processLine = (line) => {
             const trimmed = line.trim();
             if (!trimmed.startsWith("data:")) return;
             const dataStr = trimmed.slice(5).trim();
             if (!dataStr) return;
             if (dataStr === "[DONE]") {
-              if (isStream && !finished) {
-                finished = true;
-                emitGeminiChunk("", "STOP");
-                clientRes.end();
-              }
+              finishStream();
               return;
             }
             try {
               const ev = JSON.parse(dataStr);
               const { delta, nextText } = extractChatGptSseDelta(ev, lastText);
               lastText = nextText;
-              if (delta && isStream && !finished) {
-                emitGeminiChunk(delta, null);
+              if (delta && isStream && !finished && !delta.includes("<agy_tool_call>")) {
+                emitGeminiParts([{ text: delta }], null);
               }
             } catch {}
           };
@@ -5507,17 +5657,18 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
           upRes.on("end", () => {
             if (sseBuf.trim()) processLine(sseBuf);
             if (isStream) {
-              if (!finished) {
-                finished = true;
-                emitGeminiChunk("", "STOP");
-                clientRes.end();
-              }
+              finishStream();
             } else {
+              const { cleanText, toolCalls } = extractAgyToolCallsFromText(lastText);
+              const parts = [];
+              if (cleanText) parts.push({ text: cleanText });
+              for (const tc of toolCalls) parts.push(tc);
+              if (parts.length === 0) parts.push({ text: "" });
               const wrapped = {
                 response: {
                   candidates: [
                     {
-                      content: { role: "model", parts: [{ text: lastText }] },
+                      content: { role: "model", parts },
                       finishReason: "STOP",
                       index: 0,
                     },
@@ -5551,6 +5702,7 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
       upReq.write(convBuf);
       upReq.end();
     });
+  };
 
   const first = await attemptRequest(accessToken, true);
   if (first.retry401) {

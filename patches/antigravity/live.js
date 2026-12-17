@@ -1426,6 +1426,12 @@
       if (!ov) {
         if (btn.dataset.agyOrigModelText !== undefined) {
           btn.querySelectorAll(".agy-composer-model-icon").forEach((el) => el.remove());
+          btn.querySelectorAll("[data-agy-hidden-native-icon='1']").forEach((el) => {
+            if (el instanceof HTMLElement || el instanceof SVGElement) {
+              el.style.display = "";
+              delete el.dataset.agyHiddenNativeIcon;
+            }
+          });
           const labelSpan = btn.querySelector("[data-agy-model-label='1']") || btn.querySelector("span");
           if (labelSpan) labelSpan.textContent = btn.dataset.agyOrigModelText;
           delete btn.dataset.agyOrigModelText;
@@ -1460,6 +1466,17 @@
       }
       if (labelSpan && labelSpan.textContent !== cleanLabel) {
         labelSpan.textContent = cleanLabel;
+      }
+      for (const nativeIcon of btn.querySelectorAll("svg, img")) {
+        if (nativeIcon.closest(".agy-composer-model-icon")) continue;
+        // Keep the trailing chevron/caret SVG on the right side of the model button.
+        const box = nativeIcon.getBoundingClientRect();
+        const labelBox = labelSpan?.getBoundingClientRect?.();
+        if (labelBox && box.left >= labelBox.right - 2) continue;
+        if (nativeIcon instanceof HTMLElement || nativeIcon instanceof SVGElement) {
+          nativeIcon.style.display = "none";
+          nativeIcon.dataset.agyHiddenNativeIcon = "1";
+        }
       }
       let iconEl = btn.querySelector(".agy-composer-model-icon");
       if (ov.provider === "chatgpt") {
