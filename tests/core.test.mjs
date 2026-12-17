@@ -2133,6 +2133,8 @@ test("handleProxyRequest blocks Claude requests with HTTP 401 when no Claude tok
     const fakeState = path.join(tmpRoot, "agy-state");
     const fakeClaudeState = path.join(tmpRoot, "claude-state");
     const fakeCfg = path.join(tmpRoot, "cfg");
+    fs.mkdirSync(fakeCfg, { recursive: true });
+    fs.writeFileSync(path.join(fakeCfg, "config.json"), JSON.stringify({ mods: { modelHijack: true } }));
     fs.mkdirSync(path.join(fakeState, "profiles", "default"), { recursive: true });
     fs.writeFileSync(
       path.join(fakeState, "profiles", "default", "oauth_creds.json"),

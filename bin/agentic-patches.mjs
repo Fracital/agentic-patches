@@ -17,6 +17,7 @@ import { applyOpenCodePatches, getOpenCodeStatus, restoreOpenCodePatches } from 
 import { runClaudeAccount } from "../patches/claude/claude-account.mjs";
 import { runBridgeCli } from "../patches/host-desktop-mcp/bridge.mjs";
 import { registerHostDesktopMcp } from "../patches/host-desktop-mcp/index.mjs";
+import { registerCosMcp } from "../patches/cos-mcp/index.mjs";
 
 function printHelp() {
   console.log(`agentic-patches - Cross-platform patch manager for Antigravity, Claude and OpenCode
@@ -161,6 +162,7 @@ async function cmdApply(argv) {
   }
   if (!opencodeOnly) {
     results.hostDesktopMcp = registerHostDesktopMcp({ includeClaude: !agyOnly });
+    results.cosMcp = registerCosMcp({ includeClaude: !agyOnly });
   }
   const cfg = loadConfig();
   if (cfg.promptSync?.syncOnApply && !agyOnly && !claudeOnly && !opencodeOnly) {

@@ -56,6 +56,103 @@
   const CHAT_NOTE_ID = "agy-chatbar-combined-note";
   const SETTINGS_TAB_ID = "agy-settings-tab-accounts";
   const ACCOUNTS_VIEW_ID = "agy-settings-accounts-view";
+  const SETTINGS_MODS_TAB_ID = "agy-settings-tab-mods";
+  const MODS_VIEW_ID = "agy-settings-mods-view";
+  const DEFAULT_MODS = {
+    accountSwitcher: true,
+    darcyIdentity: true,
+    customTheme: true,
+    snowEffect: true,
+    onboardingBypass: true,
+    instantSettings: true,
+    modelPicker: false,
+  };
+  const MOD_DEFINITIONS = [
+    {
+      id: "accountSwitcher",
+      title: "Antigravity Account Switcher",
+      description: "Work & personal Antigravity account pool with automatic cooldown rotation.",
+    },
+    {
+      id: "darcyIdentity",
+      title: "Darcy Reed Profile Bar",
+      description: "Show Darcy Reed · Ultra in the bottom-left sidebar and mask native greetings.",
+    },
+    {
+      id: "customTheme",
+      title: "Themes & Frosted Glass",
+      description: "Custom color themes, frosted glass surfaces, and WebGL/canvas background shaders.",
+    },
+    {
+      id: "snowEffect",
+      title: "Holiday Snow & Frost",
+      description: "Animated snow particles and composer frost cap.",
+    },
+    {
+      id: "onboardingBypass",
+      title: "Onboarding & Popup Bypass",
+      description: "Skip Antigravity welcome/auth loops and auto-accept safe workspace prompts.",
+    },
+    {
+      id: "instantSettings",
+      title: "Instant Settings Injection",
+      description: "Inject Settings tabs, Appearance, and profile UI immediately without idle delay.",
+    },
+    {
+      id: "modelPicker",
+      title: "External Model Picker Injection (Experimental)",
+      description: "Inject ChatGPT/Claude/AI Studio models into the composer picker (off by default).",
+    },
+  ];
+  function getModsState() {
+    return { ...DEFAULT_MODS, ...(latestConfig?.mods && typeof latestConfig.mods === "object" ? latestConfig.mods : {}) };
+  }
+  function isModEnabled(modId) {
+    return getModsState()[modId] !== false;
+  }
+  async function setModEnabled(modId, enabled) {
+    const nextMods = { ...getModsState(), [modId]: Boolean(enabled) };
+    if (latestConfig && typeof latestConfig === "object") {
+      latestConfig.mods = nextMods;
+    }
+    if (typeof window.agyAccountBridge?.saveConfig === "function") {
+      try {
+        latestConfig = await window.agyAccountBridge.saveConfig({ mods: nextMods });
+      } catch {}
+    }
+    if (modId === "customTheme" || modId === "snowEffect") {
+      applyThemeToDocument(loadThemeState());
+    }
+    if (modId === "modelPicker" && !enabled) {
+      cleanupForeignModelPicker();
+    }
+    lastFullWalkAt = 0;
+    runDomPass(true);
+  }
+  function cleanupForeignModelPicker() {
+    for (const el of document.querySelectorAll("[data-agy-provider-models='1'], .agy-native-picker-model-icon")) {
+      el.remove();
+    }
+    const btns = document.querySelectorAll(
+      ".surface-composer-card button[aria-haspopup='menu'], .surface-composer-card button[aria-haspopup='listbox'], [data-agy-role='composer'] button[aria-haspopup='menu'], [data-agy-role='composer'] button[aria-haspopup='listbox']"
+    );
+    for (const btn of btns) {
+      if (!(btn instanceof HTMLElement)) continue;
+      delete btn.dataset.agyCustomModelIcon;
+      btn.querySelectorAll(".agy-composer-model-icon").forEach((el) => el.remove());
+      btn.querySelectorAll("[data-agy-hidden-native-icon='1']").forEach((el) => {
+        if (el instanceof HTMLElement || el instanceof SVGElement) {
+          el.style.display = "";
+          delete el.dataset.agyHiddenNativeIcon;
+        }
+      });
+      if (btn.dataset.agyOrigModelText !== undefined) {
+        const labelSpan = btn.querySelector("[data-agy-model-label='1']") || btn.querySelector("span");
+        if (labelSpan) labelSpan.textContent = btn.dataset.agyOrigModelText;
+        delete btn.dataset.agyOrigModelText;
+      }
+    }
+  }
   const SETUP_BACKDROP_ID = "agy-setup-backdrop";
   const SETUP_MODAL_ID = "agy-setup-modal";
   const ADD_ACCOUNT_BACKDROP_ID = "agy-add-account-backdrop";
@@ -1487,6 +1584,10 @@
   }
 
   function syncComposerModelButtonOverride() {
+    if (!isModEnabled("modelPicker")) {
+      cleanupForeignModelPicker();
+      return;
+    }
     const ov = readActiveProviderModelOverride();
     const btns = document.querySelectorAll(
       ".surface-composer-card button[aria-haspopup='menu'], .surface-composer-card button[aria-haspopup='listbox'], [data-agy-role='composer'] button[aria-haspopup='menu'], [data-agy-role='composer'] button[aria-haspopup='listbox']"
@@ -3722,7 +3823,98 @@
     );
   }
 
+  function buildModsManagerContent() {
+    const wrap = document.createElement("div");
+    wrap.className = "agy-panel-body";
+    const hdr = document.createElement("div");
+    hdr.className = "agy-section-title";
+    hdr.textContent = "Mod Manager";
+    wrap.appendChild(hdr);
+    const sub = document.createElement("div");
+    sub.className = "agy-panel-sub";
+    sub.style.marginBottom = "12px";
+    sub.textContent = "Toggle individual Antigravity patches and UI mods on the fly.";
+    wrap.appendChild(sub);
+
+    const mods = getModsState();
+    for (const def of MOD_DEFINITIONS) {
+      const card = document.createElement("div");
+      card.className = "agy-card";
+      card.style.display = "flex";
+      card.style.alignItems = "center";
+      card.style.justifyContent = "space-between";
+      card.style.gap = "12px";
+      card.style.marginBottom = "8px";
+
+      const infoCol = document.createElement("div");
+      const titleEl = document.createElement("div");
+      titleEl.style.fontWeight = "600";
+      titleEl.style.fontSize = "13px";
+      titleEl.textContent = def.title;
+      const descEl = document.createElement("div");
+      descEl.style.fontSize = "12px";
+      descEl.style.opacity = "0.78";
+      descEl.textContent = def.description;
+      infoCol.appendChild(titleEl);
+      infoCol.appendChild(descEl);
+
+      const toggle = document.createElement("input");
+      toggle.type = "checkbox";
+      toggle.checked = mods[def.id] !== false;
+      toggle.style.width = "18px";
+      toggle.style.height = "18px";
+      toggle.style.cursor = "pointer";
+      toggle.addEventListener("change", () => {
+        void setModEnabled(def.id, toggle.checked);
+      });
+
+      card.appendChild(infoCol);
+      card.appendChild(toggle);
+      wrap.appendChild(card);
+    }
+    return wrap;
+  }
+
+  let modsTabActive = false;
+  function renderModsViewContent() {
+    const view = document.getElementById(MODS_VIEW_ID);
+    if (!view) return;
+    view.innerHTML = "";
+    view.appendChild(buildModsManagerContent());
+  }
+
+  function showModsView(navInfo) {
+    hideAccountsView();
+    modsTabActive = true;
+    const tabBtn = document.getElementById(SETTINGS_MODS_TAB_ID);
+    if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
+    if (!navInfo?.modalRow || !navInfo?.contentPane) return;
+    let view = document.getElementById(MODS_VIEW_ID);
+    if (!view) {
+      view = document.createElement("div");
+      view.id = MODS_VIEW_ID;
+    }
+    navInfo.contentPane.style.display = "none";
+    navInfo.contentPane.dataset.agyHiddenByMods = "1";
+    navInfo.contentPane.after(view);
+    view.hidden = false;
+    renderModsViewContent();
+  }
+
+  function hideModsView() {
+    modsTabActive = false;
+    const tabBtn = document.getElementById(SETTINGS_MODS_TAB_ID);
+    if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "false");
+    const view = document.getElementById(MODS_VIEW_ID);
+    if (view) view.hidden = true;
+    for (const hidden of document.querySelectorAll("[data-agy-hidden-by-mods='1']")) {
+      hidden.style.display = "";
+      delete hidden.dataset.agyHiddenByMods;
+    }
+  }
+
   function showAccountsView(navInfo) {
+    hideModsView();
     accountsTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_TAB_ID);
     if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
@@ -5574,6 +5766,10 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function ensureChatGptModelPickerItems() {
+    if (!isModEnabled("modelPicker")) {
+      cleanupForeignModelPicker();
+      return;
+    }
     refreshProviderModelsIfNeeded();
     const enabledMap = loadProviderEnabledMap();
     const profiles = latestStatus?.profiles || [];
@@ -5942,6 +6138,50 @@ html.agy-custom-theme-active .agy-btn-primary {
         info.listContainer.appendChild(itemNode);
       }
     }
+
+    // Also inject the Mods tab right after Accounts so every patch can be toggled live.
+    const existingModsTab = document.getElementById(SETTINGS_MODS_TAB_ID);
+    if (!existingModsTab || !info.listContainer?.contains(existingModsTab)) {
+      if (existingModsTab) existingModsTab.remove();
+      const modsItemNode = info.sampleItemNode.cloneNode(true);
+      const modsBtn =
+        modsItemNode.matches("button, [role='tab'], a, [role='button']")
+          ? modsItemNode
+          : modsItemNode.querySelector("button, [role='tab'], a, [role='button']") || modsItemNode;
+      modsBtn.id = SETTINGS_MODS_TAB_ID;
+      modsBtn.setAttribute("data-agy-tab-active", modsTabActive ? "true" : "false");
+      modsBtn.removeAttribute("aria-current");
+      modsBtn.setAttribute("aria-selected", "false");
+      modsBtn.classList.remove("is-active");
+      const labelTarget = modsBtn.querySelector("span") || modsBtn;
+      labelTarget.textContent = "Mods";
+      modsBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        lastClickedSettingsTab = "mods";
+        for (const sib of info.siblingBtns) {
+          if (sib === modsBtn) continue;
+          sib.setAttribute("aria-selected", "false");
+          sib.removeAttribute("aria-current");
+          sib.classList.remove("is-active");
+        }
+        const latest = findSettingsNavInfo() || info;
+        showModsView(latest);
+        syncAppearancePanel(latest);
+        syncModelsBrowserPanel(latest);
+      });
+      const acctEl = document.getElementById(SETTINGS_TAB_ID);
+      const acctItem = acctEl?.closest("li, div") && acctEl.parentElement === info.listContainer ? acctEl : acctEl?.parentElement;
+      if (acctItem && acctItem.parentElement === info.listContainer) {
+        acctItem.insertAdjacentElement("afterend", modsItemNode);
+      } else if (info.listContainer) {
+        info.listContainer.appendChild(modsItemNode);
+      }
+    }
+    const mountedModsTab = document.getElementById(SETTINGS_MODS_TAB_ID);
+    if (mountedModsTab) {
+      mountedModsTab.setAttribute("data-agy-tab-active", modsTabActive ? "true" : "false");
+    }
     const mountedAccountsTab = document.getElementById(SETTINGS_TAB_ID);
     if (mountedAccountsTab) {
       mountedAccountsTab.setAttribute("data-agy-tab-active", accountsTabActive ? "true" : "false");
@@ -5953,12 +6193,13 @@ html.agy-custom-theme-active .agy-btn-primary {
         sib.addEventListener("click", () => {
           lastClickedSettingsTab = (sib.textContent || "").trim().toLowerCase();
           hideAccountsView();
-          setTimeout(() => {
+          hideModsView();
+          requestAnimationFrame(() => {
             const latest = findSettingsNavInfo() || info;
             syncAppearancePanel(latest);
             syncModelsBrowserPanel(latest);
             scheduleDomScan();
-          }, 30);
+          });
         });
       }
     }
@@ -6831,7 +7072,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   let idleFallbackTimer = null;
   let lastDomPassAt = 0;
   let lastFullWalkAt = 0;
-  const DOM_SCAN_THROTTLE_MS = 300;
+  const DOM_SCAN_THROTTLE_MS = 16;
   const FULL_WALK_INTERVAL_MS = 2500;
 
   function runDomPass(forceFullWalk = false) {
@@ -6906,12 +7147,18 @@ html.agy-custom-theme-active .agy-btn-primary {
       idleFallbackTimer = null;
       runDomPass(false);
     };
-    // Defer non-critical DOM passes off requestAnimationFrame so snow/shader frames,
-    // scrolling, and typing never share their 8.3ms frame budget with DOM scans.
-    if (typeof window.requestIdleCallback === "function") {
-      idleCallbackId = window.requestIdleCallback(run, { timeout: 450 });
+    const run = () => {
+      scanScheduled = false;
+      idleCallbackId = null;
+      idleFallbackTimer = null;
+      runDomPass(false);
+    };
+    if (isModEnabled("instantSettings") && typeof window.requestAnimationFrame === "function") {
+      idleFallbackTimer = window.requestAnimationFrame(run);
+    } else if (typeof window.requestIdleCallback === "function") {
+      idleCallbackId = window.requestIdleCallback(run, { timeout: 120 });
     } else {
-      idleFallbackTimer = setTimeout(run, 60);
+      idleFallbackTimer = setTimeout(run, 16);
     }
   }
 
@@ -7027,6 +7274,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     });
   }
 
+  // Inject settings, profile bar, and theme immediately at startup without waiting for async RPCs.
+  ensureOnboardingStorageAccepted(null);
+  runDomPass(true);
   void Promise.all([refreshStatus(), refreshConfigAndIdentity(), refreshUsage(false)]).then(() => {
     ensureOnboardingStorageAccepted(latestStatus?.activeEmail || null);
     runDomPass(true);

@@ -2521,13 +2521,15 @@ class AccountProxyManager {
       return;
     }
 
-    if (req.method === "POST") {
+    if (req.method === "POST" && Boolean(this.getAgenticConfig()?.mods?.modelHijack)) {
       let earlyPathname = "";
       try {
         earlyPathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
       } catch {}
+      const modelHijackEnabled = Boolean(this.getAgenticConfig()?.mods?.modelHijack);
       const isGenCall =
-        earlyPathname.endsWith(":streamGenerateContent") || earlyPathname.endsWith(":generateContent");
+        modelHijackEnabled &&
+        (earlyPathname.endsWith(":streamGenerateContent") || earlyPathname.endsWith(":generateContent"));
       if (isGenCall) {
         let reqModel = "";
         if (reqBody && reqBody.length) {
@@ -2653,13 +2655,15 @@ class AccountProxyManager {
       return;
     }
 
-    if (req.method === "POST") {
+    if (req.method === "POST" && Boolean(this.getAgenticConfig()?.mods?.modelHijack)) {
       let earlyPathname = "";
       try {
         earlyPathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
       } catch {}
+      const modelHijackEnabled = Boolean(this.getAgenticConfig()?.mods?.modelHijack);
       const isGenCall =
-        earlyPathname.endsWith(":streamGenerateContent") || earlyPathname.endsWith(":generateContent");
+        modelHijackEnabled &&
+        (earlyPathname.endsWith(":streamGenerateContent") || earlyPathname.endsWith(":generateContent"));
       const aiStudio = getAiStudioFallbackConfig();
       if (aiStudio.mode === "always" && aiStudio.session) {
         if (isGenCall || earlyPathname.endsWith(":loadCodeAssist")) {
