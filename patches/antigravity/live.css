@@ -1188,6 +1188,8 @@ body[data-theme="dark"] .agy-collab-typing-pill {
 [data-testid="holiday-snow-overlay"] {
   contain: layout style !important;
   isolation: isolate !important;
+  z-index: 2 !important;
+  pointer-events: none !important;
 }
 
 [data-testid="holiday-snow-overlay"] > canvas {
@@ -1199,8 +1201,24 @@ body[data-theme="dark"] .agy-collab-typing-pill {
 [data-testid="holiday-frost-overlay"] {
   contain: strict !important;
   isolation: isolate !important;
+  z-index: 0 !important;
+  pointer-events: none !important;
   will-change: transform !important;
   transform: translateZ(0) !important;
+}
+
+/* Keep native tooltips, permission alerts, Radix poppers, and floating portals
+   strictly above snow, frost, and custom background layers. */
+[role="tooltip"],
+[data-radix-popper-content-wrapper],
+[data-floating-ui-portal],
+.react-tooltip,
+[role="alert"]:not(#agy-setup-backdrop *),
+[role="dialog"],
+[role="alertdialog"],
+[role="menu"],
+[role="listbox"] {
+  z-index: 2147482000 !important;
 }
 
 [data-testid="holiday-frost-overlay"] > canvas {

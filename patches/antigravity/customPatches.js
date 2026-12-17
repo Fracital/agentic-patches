@@ -658,18 +658,79 @@ function registerIpcHandlers(mgr) {
       return localFn();
     };
 
+    const mergeAccountStatuses = (remoteSt, localSt) => {
+      if (!remoteSt) return localSt;
+      if (!localSt) return remoteSt;
+      const byKey = new Map();
+      const keyOf = (p) => {
+        const type = String(p?.type || "consumer").toLowerCase();
+        const email = String(p?.email || "").trim().toLowerCase();
+        const name = String(p?.name || "").trim().toLowerCase();
+        return `${type}:${email || name}`;
+      };
+      const addList = (list) => {
+        if (!Array.isArray(list)) return;
+        for (const p of list) {
+          if (!p || typeof p !== "object") continue;
+          const k = keyOf(p);
+          const prev = byKey.get(k);
+          if (!prev) {
+            byKey.set(k, { ...p });
+          } else {
+            const pickNew = Boolean(p.hasToken && !prev.hasToken) || Boolean(p.active && !prev.active);
+            byKey.set(k, pickNew ? { ...prev, ...p } : { ...p, ...prev });
+          }
+        }
+      };
+      addList(remoteSt.profiles);
+      addList(localSt.profiles);
+      return {
+        ...localSt,
+        ...remoteSt,
+        profiles: Array.from(byKey.values()),
+        chatgptUsage: remoteSt.chatgptUsage || localSt.chatgptUsage || null,
+        chatgptModels:
+          Array.isArray(remoteSt.chatgptModels) && remoteSt.chatgptModels.length
+            ? remoteSt.chatgptModels
+            : localSt.chatgptModels || [],
+        claudeUsage: remoteSt.claudeUsage || localSt.claudeUsage || null,
+      };
+    };
+
     const channels = {
-      "agy-account:status": (event) =>
-        callRemoteOrLocal(event, "GET", "/account/status", undefined, () => requireLocalMgr().getStatus()),
-      "agy-account:usage": (event, opts) => {
+      "agy-account:status": async (event) => {
+        const localSt = mgr ? mgr.getStatus() : null;
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (!client) return requireLocalMgr().getStatus();
+        try {
+          const remoteSt = await client.callAccount("GET", "/account/status", undefined);
+          return mergeAccountStatuses(remoteSt, localSt);
+        } catch (err) {
+          if (localSt) return localSt;
+          throw err;
+        }
+      },
+      "agy-account:usage": async (event, opts) => {
         const force = Boolean(opts?.forceRefresh);
-        return callRemoteOrLocal(
-          event,
-          "GET",
-          `/account/usage?force=${force ? "1" : "0"}`,
-          undefined,
-          () => requireLocalMgr().getUsageSummary(force)
-        );
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (!client) return requireLocalMgr().getUsageSummary(force);
+        const [remoteRes, localRes] = await Promise.allSettled([
+          client.callAccount("GET", `/account/usage?force=${force ? "1" : "0"}`, undefined),
+          mgr ? mgr.getUsageSummary(force) : Promise.resolve(null),
+        ]);
+        const remoteVal = remoteRes.status === "fulfilled" ? remoteRes.value : null;
+        const localVal = localRes.status === "fulfilled" ? localRes.value : null;
+        if (!remoteVal && !localVal) {
+          throw remoteRes.reason || localRes.reason || new Error("Usage unavailable");
+        }
+        if (!remoteVal) return localVal;
+        if (!localVal) return remoteVal;
+        return {
+          ...localVal,
+          ...remoteVal,
+          chatgptUsage: remoteVal.chatgptUsage || localVal.chatgptUsage || null,
+          claudeUsage: remoteVal.claudeUsage || localVal.claudeUsage || null,
+        };
       },
       "agy-account:switch": (event, name, opts) =>
         callRemoteOrLocal(event, "POST", "/account/switch", { name, opts: opts || {} }, () =>
