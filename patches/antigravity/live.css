@@ -871,6 +871,13 @@ body[data-theme="dark"] {
   display: block;
 }
 
+/* Permanently hide native leading Gemini/model icon when a custom provider model icon is active (survives React re-renders). */
+button[data-agy-custom-model-icon="1"] img,
+button[data-agy-custom-model-icon="1"] svg:not(.agy-model-logo):not(:last-of-type),
+button[data-agy-custom-model-icon="1"] > :first-child svg:not(.agy-model-logo) {
+  display: none !important;
+}
+
 .agy-chatgpt-picker-header {
   display: flex;
   align-items: center;

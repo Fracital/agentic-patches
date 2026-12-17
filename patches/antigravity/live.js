@@ -1502,6 +1502,7 @@
       if (!looksLikeModelBtn) continue;
 
       if (!ov) {
+        delete btn.dataset.agyCustomModelIcon;
         if (btn.dataset.agyOrigModelText !== undefined) {
           btn.querySelectorAll(".agy-composer-model-icon").forEach((el) => el.remove());
           btn.querySelectorAll("[data-agy-hidden-native-icon='1']").forEach((el) => {
@@ -1559,6 +1560,7 @@
       let iconEl = btn.querySelector(".agy-composer-model-icon");
       const composerIconSvg = getModelFamilyIconSvg(ov.provider, ov.modelId, cleanLabel);
       if (composerIconSvg) {
+        btn.dataset.agyCustomModelIcon = "1";
         if (!iconEl && labelSpan?.parentNode) {
           iconEl = document.createElement("span");
           iconEl.className = "agy-composer-model-icon";
@@ -1569,8 +1571,9 @@
           iconEl.dataset.agyIconFamily = detectModelFamily(ov.provider, ov.modelId, cleanLabel);
           iconEl.innerHTML = composerIconSvg;
         }
-      } else if (iconEl) {
-        iconEl.remove();
+      } else {
+        delete btn.dataset.agyCustomModelIcon;
+        if (iconEl) iconEl.remove();
       }
     }
   }
