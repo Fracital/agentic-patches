@@ -2551,7 +2551,13 @@ class AccountProxyManager {
               );
               return;
             }
-            const handled = await forwardToChatGptWeb(req.url || "/", reqBody, chatgptCfg.session, res);
+            const handled = await forwardToChatGptWeb(
+              req.url || "/",
+              reqBody,
+              chatgptCfg.session,
+              res,
+              this.getAgenticConfig()
+            );
             if (!handled && !res.headersSent) {
               res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
               res.end(
@@ -5301,83 +5307,120 @@ async function loadStickyThreadsModule() {
   return null;
 }
 
-function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx = null) {
-  const inner = parsed?.request && typeof parsed.request === "object" ? parsed.request : parsed || {};
-  let model = String(modelOverride || parsed?.model || inner.model || "gpt-4o")
-    .trim()
-    .replace(/^models\//i, "");
-  if (!model || /^chatgpt$/i.test(model)) model = "gpt-4o";
+function detectConversationKeyFromGeminiRequest(parsed) {
+  try {
+    const direct =
+      parsed?.conversationId ||
+      parsed?.request?.conversationId ||
+      parsed?.sessionId ||
+      parsed?.request?.sessionId ||
+      "";
+    if (typeof direct === "string" && direct.trim()) return direct.trim();
+    const raw = JSON.stringify(parsed || {}).slice(0, 64_000);
+    const brainMatch = /\/\.gemini\/antigravity\/brain\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(raw);
+    if (brainMatch) return brainMatch[1].toLowerCase();
+    const convMatch = /Conversation ID:\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(raw);
+    if (convMatch) return convMatch[1].toLowerCase();
+  } catch {}
+  return "";
+}
 
-  const messages = [];
-  const sysParts = inner.systemInstruction?.parts || inner.system_instruction?.parts || [];
-  const sysTextList = [];
-  if (Array.isArray(sysParts) && sysParts.length > 0) {
-    const sysText = sysParts.map((p) => p?.text || "").filter(Boolean).join("\n");
-    if (sysText) sysTextList.push(sysText);
-  }
-  const toolDecls = [];
-  for (const t of Array.isArray(inner.tools) ? inner.tools : []) {
-    for (const decl of Array.isArray(t?.functionDeclarations) ? t.functionDeclarations : []) {
-      if (decl && decl.name) toolDecls.push(decl);
+function formatGeminiTurnText(turn) {
+  const textParts = [];
+  for (const part of Array.isArray(turn?.parts) ? turn.parts : []) {
+    if (typeof part?.text === "string" && part.text.length > 0 && !part.thought) {
+      textParts.push(part.text);
+    } else if (part?.functionCall && typeof part.functionCall === "object") {
+      textParts.push(
+        `<agy_tool_call>${JSON.stringify({ name: part.functionCall.name || "tool", args: part.functionCall.args || {} })}</agy_tool_call>`
+      );
+    } else if (part?.functionResponse && typeof part.functionResponse === "object") {
+      const name = part.functionResponse.name || "tool";
+      const resp = part.functionResponse.response;
+      const body = typeof resp === "string" ? resp : JSON.stringify(resp ?? {});
+      textParts.push(`<agy_tool_result name="${name}">${body.slice(0, 24_000)}</agy_tool_result>`);
     }
   }
-  if (toolDecls.length > 0) {
-    const toolSummary = toolDecls
-      .map((d) => {
-        const params = d.parameters ? JSON.stringify(d.parameters).slice(0, 600) : "{}";
-        return `- ${d.name}: ${String(d.description || "").slice(0, 200)} params=${params}`;
-      })
-      .join("\n");
-    sysTextList.push(
-      "When you need to invoke a tool (such as update_steps, read_file, run_command, edit_file, etc.), output one or more blocks in exact format:\n" +
-        "<agy_tool_call>{\"name\":\"TOOL_NAME\",\"args\":{...}}</agy_tool_call>\n" +
-        "Available tools:\n" +
-        toolSummary
-    );
-  }
-  if (sysTextList.length > 0) {
-    messages.push({
-      id: crypto.randomUUID(),
-      author: { role: "system" },
-      content: { content_type: "text", parts: [sysTextList.join("\n\n")] },
-    });
+  return textParts.join("\n").trim();
+}
+
+function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx = null) {
+  const inner = parsed?.request && typeof parsed.request === "object" ? parsed.request : parsed || {};
+  let model = String(modelOverride || parsed?.model || inner.model || "gpt-6")
+    .trim()
+    .replace(/^models\//i, "");
+  if (!model || /^chatgpt$/i.test(model)) model = "gpt-6";
+
+  const isContinuing = Boolean(stickyCtx?.conversationId && stickyCtx?.parentMessageId);
+  const sysParts = inner.systemInstruction?.parts || inner.system_instruction?.parts || [];
+  const sysTextList = [];
+  if (!isContinuing) {
+    if (Array.isArray(sysParts) && sysParts.length > 0) {
+      const sysText = sysParts.map((p) => p?.text || "").filter(Boolean).join("\n");
+      if (sysText) sysTextList.push(sysText);
+    }
+    const toolDecls = [];
+    for (const t of Array.isArray(inner.tools) ? inner.tools : []) {
+      for (const decl of Array.isArray(t?.functionDeclarations) ? t.functionDeclarations : []) {
+        if (decl && decl.name) toolDecls.push(decl);
+      }
+    }
+    if (toolDecls.length > 0) {
+      const toolSummary = toolDecls
+        .map((d) => {
+          const params = d.parameters ? JSON.stringify(d.parameters).slice(0, 600) : "{}";
+          return `- ${d.name}: ${String(d.description || "").slice(0, 200)} params=${params}`;
+        })
+        .join("\n");
+      sysTextList.push(
+        "TOOL CALL PROTOCOL: When you need to invoke a tool (such as update_steps, read_file, run_command, edit_file, etc.), output one or more blocks in exact format:\n" +
+          "<agy_tool_call>{\"name\":\"TOOL_NAME\",\"args\":{...}}</agy_tool_call>\n" +
+          "Do not wrap <agy_tool_call> in markdown code fences. Wait for <agy_tool_result> before claiming tool output.\n" +
+          "Available tools:\n" +
+          toolSummary
+      );
+    }
   }
 
   const allContents = Array.isArray(inner.contents) ? inner.contents : [];
-  const turnsToSend =
-    stickyCtx?.conversationId && allContents.length > 0
-      ? allContents.slice(-1)
-      : allContents;
+  const messages = [];
 
-  for (const turn of turnsToSend) {
-    const role = turn?.role === "model" ? "assistant" : "user";
-    const textParts = [];
-    for (const part of Array.isArray(turn?.parts) ? turn.parts : []) {
-      if (typeof part?.text === "string" && part.text.length > 0 && !part.thought) {
-        textParts.push(part.text);
-      } else if (part?.functionCall && typeof part.functionCall === "object") {
-        textParts.push(
-          `[Tool call: ${part.functionCall.name || "tool"}(${JSON.stringify(part.functionCall.args || {})})]`
-        );
-      } else if (part?.functionResponse && typeof part.functionResponse === "object") {
-        const resp = part.functionResponse.response;
-        textParts.push(`[Tool result: ${typeof resp === "string" ? resp : JSON.stringify(resp ?? {})}]`);
-      }
-    }
-    if (textParts.length > 0) {
-      messages.push({
-        id: crypto.randomUUID(),
-        author: { role },
-        content: { content_type: "text", parts: [textParts.join("\n")] },
-      });
-    }
-  }
-
-  if (messages.length === 0) {
+  if (isContinuing && allContents.length > 0) {
+    // Continuing an existing ChatGPT thread: send only the newest user/tool-result turn.
+    const latest = allContents[allContents.length - 1];
+    const latestText = formatGeminiTurnText(latest) || "Continue.";
     messages.push({
       id: crypto.randomUUID(),
       author: { role: "user" },
-      content: { content_type: "text", parts: [""] },
+      content: { content_type: "text", parts: [latestText] },
+    });
+  } else {
+    // New ChatGPT thread: ChatGPT web /backend-api/conversation expects author.role="user"
+    // (role="system" is ignored or rejected), so fold system instructions + prior transcript into one clean user turn.
+    const blocks = [];
+    if (sysTextList.length > 0) {
+      blocks.push(`[System Instructions]\n${sysTextList.join("\n\n")}`);
+    }
+    if (allContents.length === 1) {
+      const single = formatGeminiTurnText(allContents[0]);
+      if (single) blocks.push(single);
+    } else if (allContents.length > 1) {
+      const historyLines = [];
+      for (const turn of allContents.slice(0, -1)) {
+        const who = turn?.role === "model" ? "Assistant" : "User";
+        const body = formatGeminiTurnText(turn);
+        if (body) historyLines.push(`${who}:\n${body}`);
+      }
+      if (historyLines.length > 0) {
+        blocks.push(`[Conversation History]\n${historyLines.join("\n\n")}`);
+      }
+      const latest = formatGeminiTurnText(allContents[allContents.length - 1]);
+      if (latest) blocks.push(`[Current Turn]\n${latest}`);
+    }
+    messages.push({
+      id: crypto.randomUUID(),
+      author: { role: "user" },
+      content: { content_type: "text", parts: [blocks.join("\n\n") || ""] },
     });
   }
 
@@ -5404,10 +5447,41 @@ function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx
     force_paragen: false,
     force_rate_limit: false,
   };
-  if (stickyCtx?.conversationId) {
+  if (isContinuing) {
     out.conversation_id = stickyCtx.conversationId;
   }
   return out;
+}
+
+function extractChatGptThreadMeta(ev, currentConvId, currentAssistantMsgId) {
+  let conversationId = currentConvId || null;
+  let assistantMsgId = currentAssistantMsgId || null;
+  if (!ev || typeof ev !== "object") return { conversationId, assistantMsgId };
+
+  const pickConv = (v) => {
+    if (typeof v === "string" && v.trim()) conversationId = v.trim();
+  };
+  const pickMsg = (msg) => {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.author?.role === "assistant" && typeof msg.id === "string" && msg.id.trim()) {
+      assistantMsgId = msg.id.trim();
+    }
+  };
+
+  pickConv(ev.conversation_id);
+  pickMsg(ev.message);
+  if (ev.v && typeof ev.v === "object" && !Array.isArray(ev.v)) {
+    pickConv(ev.v.conversation_id);
+    pickMsg(ev.v.message);
+  }
+  if (Array.isArray(ev.v)) {
+    for (const patch of ev.v) {
+      if (!patch || typeof patch !== "object") continue;
+      if (patch.p === "/conversation_id") pickConv(patch.v);
+      if (patch.p === "/message") pickMsg(patch.v);
+    }
+  }
+  return { conversationId, assistantMsgId };
 }
 
 function extractChatGptSseDelta(ev, lastText) {
@@ -5568,7 +5642,7 @@ function extractAgyToolCallsFromText(text) {
   return { cleanText: cleanText.trim(), toolCalls };
 }
 
-async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
+async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes, agenticCfg = null) {
   let pathname = "";
   try {
     pathname = new URL(reqUrl || "/", "http://127.0.0.1").pathname;
@@ -5613,26 +5687,34 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
   }
   if (!accessToken) return false;
 
-  const projectDir = detectProjectDirFromGeminiRequest(parsed);
-  const stickyMod = projectDir ? await loadStickyThreadsModule() : null;
+  const projectDir = detectProjectDirFromGeminiRequest(parsed) || getHome();
+  const convKey = detectConversationKeyFromGeminiRequest(parsed);
+  const stickyMod = await loadStickyThreadsModule();
   const stickyStore = stickyMod?.StickyThreadStore ? new stickyMod.StickyThreadStore({ homeDir: getHome() }) : null;
-  const stickyAccountKey = String(session?.email || session?.profileName || "default").trim() || "default";
-  let stickyCtx = null;
+  const accountBase = String(session?.email || session?.profileName || "default").trim() || "default";
+  const stickyAccountKey = convKey ? `${accountBase}::${convKey}` : accountBase;
+  const configuredEffort = String(
+    agenticCfg?.activeProviderModel?.thinkingEffort || agenticCfg?.chatgpt?.thinkingEffort || ""
+  ).trim();
+  let stickyCtx = {
+    persist: true,
+    conversationId: null,
+    parentMessageId: null,
+    thinkingEffort: configuredEffort,
+  };
   if (stickyStore && projectDir) {
     try {
       const existing = stickyStore.read(projectDir, "chatgpt", stickyAccountKey);
-      stickyCtx = {
-        persist: true,
-        conversationId: existing?.thread?.conversationId || null,
-        parentMessageId: existing?.thread?.parentMessageId || null,
-      };
+      if (existing?.thread?.conversationId) {
+        stickyCtx.conversationId = existing.thread.conversationId;
+        stickyCtx.parentMessageId = existing.thread.parentMessageId || null;
+      }
     } catch {}
   }
 
-  const reqPayloadObj = translateGeminiToChatGptRequest(parsed, null, stickyCtx);
-  const convBuf = Buffer.from(JSON.stringify(reqPayloadObj), "utf8");
-
-  const attemptRequest = async (token, allowRetryOn401) => {
+  const attemptRequest = async (token, allowRetryOn401, activeStickyCtx) => {
+    const reqPayloadObj = translateGeminiToChatGptRequest(parsed, null, activeStickyCtx);
+    const convBuf = Buffer.from(JSON.stringify(reqPayloadObj), "utf8");
     const sentinelHeaders = await fetchChatGptSentinelHeaders(token, cookieHeader, oaiDid);
     return new Promise((resolve) => {
       const headers = {
@@ -5664,16 +5746,23 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
             resolve({ retry401: true });
             return;
           }
+          if ((status === 404 || status === 400 || status === 422) && activeStickyCtx?.conversationId) {
+            upRes.resume();
+            resolve({ retryFreshThread: true, status });
+            return;
+          }
           if (status < 200 || status >= 300) {
             upRes.resume();
-            resolve({ ok: false });
+            resolve({ ok: false, status });
             return;
           }
 
           let sseBuf = "";
           let lastText = "";
-          let seenConversationId = stickyCtx?.conversationId || null;
-          let seenAssistantMsgId = stickyCtx?.parentMessageId || null;
+          let visibleStreamBuf = "";
+          let insideToolTag = false;
+          let seenConversationId = activeStickyCtx?.conversationId || null;
+          let seenAssistantMsgId = activeStickyCtx?.parentMessageId || null;
           let headersWritten = false;
           let finished = false;
 
@@ -5698,9 +5787,57 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
             clientRes.write(`data: ${JSON.stringify(wrapped)}\n\n`);
           };
 
+          const OPEN_TAG = "<agy_tool_call>";
+          const CLOSE_TAG = "</agy_tool_call>";
+
+          const pushVisibleDelta = (chunkText) => {
+            if (!chunkText || !isStream || finished) return;
+            visibleStreamBuf += chunkText;
+            while (visibleStreamBuf.length > 0) {
+              if (insideToolTag) {
+                const closeIdx = visibleStreamBuf.indexOf(CLOSE_TAG);
+                if (closeIdx === -1) {
+                  // Keep tail in case closing tag is split across chunks.
+                  if (visibleStreamBuf.length > CLOSE_TAG.length) {
+                    visibleStreamBuf = visibleStreamBuf.slice(-CLOSE_TAG.length);
+                  }
+                  break;
+                }
+                visibleStreamBuf = visibleStreamBuf.slice(closeIdx + CLOSE_TAG.length);
+                insideToolTag = false;
+                continue;
+              }
+              const openIdx = visibleStreamBuf.indexOf(OPEN_TAG);
+              if (openIdx !== -1) {
+                const before = visibleStreamBuf.slice(0, openIdx);
+                if (before) emitGeminiParts([{ text: before }], null);
+                visibleStreamBuf = visibleStreamBuf.slice(openIdx + OPEN_TAG.length);
+                insideToolTag = true;
+                continue;
+              }
+              // Hold back any suffix that could be the start of <agy_tool_call>.
+              let hold = 0;
+              const maxCheck = Math.min(OPEN_TAG.length - 1, visibleStreamBuf.length);
+              for (let k = maxCheck; k >= 1; k -= 1) {
+                if (OPEN_TAG.startsWith(visibleStreamBuf.slice(-k))) {
+                  hold = k;
+                  break;
+                }
+              }
+              const flushable = hold > 0 ? visibleStreamBuf.slice(0, -hold) : visibleStreamBuf;
+              if (flushable) emitGeminiParts([{ text: flushable }], null);
+              visibleStreamBuf = hold > 0 ? visibleStreamBuf.slice(-hold) : "";
+              break;
+            }
+          };
+
           const finishStream = () => {
             if (!isStream || finished) return;
             finished = true;
+            if (!insideToolTag && visibleStreamBuf) {
+              emitGeminiParts([{ text: visibleStreamBuf }], null);
+              visibleStreamBuf = "";
+            }
             const { toolCalls } = extractAgyToolCallsFromText(lastText);
             if (toolCalls.length > 0) {
               emitGeminiParts(toolCalls, "STOP");
@@ -5721,21 +5858,16 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
             }
             try {
               const ev = JSON.parse(dataStr);
-              if (typeof ev.conversation_id === "string" && ev.conversation_id.trim()) {
-                seenConversationId = ev.conversation_id.trim();
-              }
-              if (ev.message && ev.message.author?.role === "assistant" && typeof ev.message.id === "string") {
-                seenAssistantMsgId = ev.message.id;
-              }
+              const meta = extractChatGptThreadMeta(ev, seenConversationId, seenAssistantMsgId);
+              seenConversationId = meta.conversationId;
+              seenAssistantMsgId = meta.assistantMsgId;
               if (typeof ev.error === "string" && ev.error.trim() && !lastText) {
                 lastText = `ChatGPT error (${ev.error_code || "limit"}): ${ev.error.trim()}`;
                 if (isStream && !finished) emitGeminiParts([{ text: lastText }], null);
               }
               const { delta, nextText } = extractChatGptSseDelta(ev, lastText);
               lastText = nextText;
-              if (delta && isStream && !finished && !delta.includes("<agy_tool_call>")) {
-                emitGeminiParts([{ text: delta }], null);
-              }
+              if (delta) pushVisibleDelta(delta);
             } catch {}
           };
 
@@ -5805,14 +5937,19 @@ async function forwardToChatGptWeb(reqUrl, reqBody, session, clientRes) {
     });
   };
 
-  const first = await attemptRequest(accessToken, true);
-  if (first.retry401) {
+  let activeCtx = stickyCtx;
+  let result = await attemptRequest(accessToken, true, activeCtx);
+  if (result.retry401) {
     const freshToken = await refreshAccessToken();
     if (!freshToken) return false;
-    const second = await attemptRequest(freshToken, false);
-    return Boolean(second.ok);
+    accessToken = freshToken;
+    result = await attemptRequest(accessToken, false, activeCtx);
   }
-  return Boolean(first.ok);
+  if (result.retryFreshThread) {
+    activeCtx = { persist: true, conversationId: null, parentMessageId: null, thinkingEffort: configuredEffort };
+    result = await attemptRequest(accessToken, false, activeCtx);
+  }
+  return Boolean(result.ok);
 }
 
 function mapModelToAiStudio(modelId, fallbackModel = "gemini-2.5-pro") {
