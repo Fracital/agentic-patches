@@ -355,6 +355,11 @@
     let observer = null;
     let refreshTimer = null;
     let lastPathname = "";
+    let savedScrollLeft = 0;
+    let savedScrollTop = 0;
+    let currentViewportEl = null;
+    let currentTabsTrackEl = null;
+    let lastActiveConvId = "";
 
     function loadState() {
       try {
@@ -510,6 +515,44 @@
         { tag: "rect", x: "3.5", y: "13.5", width: "7", height: "7", rx: "1.5" },
         { tag: "rect", x: "13.5", y: "13.5", width: "7", height: "7", rx: "1.5" },
       ]);
+    }
+
+    function makeCloseIcon() {
+      const svg = makeSvg("0 0 12 12", [{ d: "M2.75 2.75l6.5 6.5M9.25 2.75l-6.5 6.5" }]);
+      svg.setAttribute("width", "10");
+      svg.setAttribute("height", "10");
+      svg.setAttribute("stroke-width", "1.6");
+      return svg;
+    }
+
+    function makeChevronIcon(dir) {
+      const svg = makeSvg("0 0 12 12", [
+        { d: dir === "left" ? "M7.5 2.5L4 6l3.5 3.5" : "M4.5 2.5L8 6l-3.5 3.5" },
+      ]);
+      svg.setAttribute("width", "12");
+      svg.setAttribute("height", "12");
+      svg.setAttribute("stroke-width", "1.8");
+      return svg;
+    }
+
+    function updateScrollIndicators() {
+      const vp = currentViewportEl;
+      const track = currentTabsTrackEl;
+      if (!vp || !track) return;
+      const horizontal = state.position === "top" || state.position === "bottom";
+      if (!horizontal) {
+        vp.dataset.canScrollLeft = "0";
+        vp.dataset.canScrollRight = "0";
+        return;
+      }
+      const maxScroll = Math.max(0, (track.scrollWidth || 0) - (track.clientWidth || 0));
+      const sl = track.scrollLeft || 0;
+      vp.dataset.canScrollLeft = maxScroll > 2 && sl > 2 ? "1" : "0";
+      vp.dataset.canScrollRight = maxScroll > 2 && sl < maxScroll - 2 ? "1" : "0";
+    }
+
+    function onWindowResize() {
+      updateScrollIndicators();
     }
 
     function makeWindowControlSvg(action) {
@@ -1056,7 +1099,7 @@
         const closeBtn = document.createElement("button");
         closeBtn.type = "button";
         closeBtn.className = "agy-tab-close";
-        closeBtn.textContent = "\u00d7";
+        closeBtn.appendChild(makeCloseIcon());
         closeBtn.setAttribute("aria-label", `Close ${tab.title || "tab"}`);
         closeBtn.title = "Close tab";
         closeBtn.addEventListener("click", (ev) => {
@@ -1215,8 +1258,19 @@
           : "Show sidebar";
 
       if (nativeMode) {
+        currentViewportEl = null;
+        currentTabsTrackEl = null;
         rootEl.textContent = "";
         return;
+      }
+
+      if (currentTabsTrackEl) {
+        if (Number.isFinite(currentTabsTrackEl.scrollLeft)) {
+          savedScrollLeft = currentTabsTrackEl.scrollLeft;
+        }
+        if (Number.isFinite(currentTabsTrackEl.scrollTop)) {
+          savedScrollTop = currentTabsTrackEl.scrollTop;
+        }
       }
 
       rootEl.textContent = "";
@@ -1318,6 +1372,45 @@
         }
       }
 
+      const viewportEl = document.createElement("div");
+      viewportEl.className = "agy-tabstrip-viewport";
+      viewportEl.dataset.canScrollLeft = "0";
+      viewportEl.dataset.canScrollRight = "0";
+
+      const scrollLeftBtn = document.createElement("button");
+      scrollLeftBtn.type = "button";
+      scrollLeftBtn.className = "agy-tabstrip-scroll-btn agy-tabstrip-scroll-btn--left";
+      scrollLeftBtn.title = "Scroll tabs left";
+      scrollLeftBtn.setAttribute("aria-label", "Scroll tabs left");
+      scrollLeftBtn.appendChild(makeChevronIcon("left"));
+      scrollLeftBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (typeof tabsTrack.scrollBy === "function") {
+          tabsTrack.scrollBy({ left: -220, behavior: "smooth" });
+        } else {
+          tabsTrack.scrollLeft = Math.max(0, (tabsTrack.scrollLeft || 0) - 220);
+        }
+        savedScrollLeft = tabsTrack.scrollLeft || 0;
+        updateScrollIndicators();
+      });
+
+      const scrollRightBtn = document.createElement("button");
+      scrollRightBtn.type = "button";
+      scrollRightBtn.className = "agy-tabstrip-scroll-btn agy-tabstrip-scroll-btn--right";
+      scrollRightBtn.title = "Scroll tabs right";
+      scrollRightBtn.setAttribute("aria-label", "Scroll tabs right");
+      scrollRightBtn.appendChild(makeChevronIcon("right"));
+      scrollRightBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (typeof tabsTrack.scrollBy === "function") {
+          tabsTrack.scrollBy({ left: 220, behavior: "smooth" });
+        } else {
+          tabsTrack.scrollLeft = (tabsTrack.scrollLeft || 0) + 220;
+        }
+        savedScrollLeft = tabsTrack.scrollLeft || 0;
+        updateScrollIndicators();
+      });
+
       const newBtn = document.createElement("button");
       newBtn.type = "button";
       newBtn.className = "agy-tabstrip-new";
@@ -1325,7 +1418,37 @@
       newBtn.title = "New chat";
       newBtn.setAttribute("aria-label", "New chat");
       newBtn.addEventListener("click", () => handleNewChat());
-      tabsTrack.appendChild(newBtn);
+
+      tabsTrack.addEventListener(
+        "wheel",
+        (ev) => {
+          const horizontal = state.position === "top" || state.position === "bottom";
+          if (!horizontal) return;
+          const maxScroll = Math.max(0, (tabsTrack.scrollWidth || 0) - (tabsTrack.clientWidth || 0));
+          if (maxScroll <= 0) return;
+          const dx = Number(ev.deltaX) || 0;
+          const dy = Number(ev.deltaY) || 0;
+          const delta = Math.abs(dy) >= Math.abs(dx) ? dy : dx;
+          if (!delta) return;
+          ev.preventDefault?.();
+          const nextLeft = Math.max(0, Math.min(maxScroll, (tabsTrack.scrollLeft || 0) + delta));
+          tabsTrack.scrollLeft = nextLeft;
+          savedScrollLeft = nextLeft;
+          updateScrollIndicators();
+        },
+        { passive: false }
+      );
+
+      tabsTrack.addEventListener("scroll", () => {
+        savedScrollLeft = tabsTrack.scrollLeft || 0;
+        savedScrollTop = tabsTrack.scrollTop || 0;
+        updateScrollIndicators();
+      });
+
+      viewportEl.appendChild(scrollLeftBtn);
+      viewportEl.appendChild(tabsTrack);
+      viewportEl.appendChild(scrollRightBtn);
+      viewportEl.appendChild(newBtn);
 
       const actionsEl = document.createElement("div");
       actionsEl.className = "agy-tabstrip-actions";
@@ -1469,8 +1592,32 @@
       }
 
       rootEl.appendChild(leftTools);
-      rootEl.appendChild(tabsTrack);
+      rootEl.appendChild(viewportEl);
       rootEl.appendChild(actionsEl);
+
+      currentViewportEl = viewportEl;
+      currentTabsTrackEl = tabsTrack;
+      tabsTrack.scrollLeft = savedScrollLeft;
+      tabsTrack.scrollTop = savedScrollTop;
+
+      const activeTabObj = tabs.find((t) => t.active);
+      const activeId = activeTabObj ? normalizeId(activeTabObj.id) : "";
+      if (activeId && activeId !== lastActiveConvId) {
+        lastActiveConvId = activeId;
+        const activeEl = tabsTrack.querySelector?.(`[data-conv-id="${activeId.replace(/["\\]/g, "\\$&")}"]`);
+        if (activeEl && typeof activeEl.scrollIntoView === "function") {
+          try {
+            activeEl.scrollIntoView({ inline: "nearest", block: "nearest" });
+          } catch (_err) {
+            // Ignore scrollIntoView errors in synthetic DOMs.
+          }
+        }
+      }
+
+      updateScrollIndicators();
+      if (typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(() => updateScrollIndicators());
+      }
     }
 
     function isIgnoredContextTarget(target) {
@@ -2013,6 +2160,7 @@
       document.addEventListener("keydown", onDocumentKeyDown, true);
       window.addEventListener("blur", onWindowBlur);
       window.addEventListener("popstate", onLocationChange);
+      window.addEventListener("resize", onWindowResize);
       lastPathname = String(window.location?.pathname || "");
 
       if (typeof MutationObserver === "function" && document.body) {
@@ -2049,6 +2197,7 @@
       document.removeEventListener("keydown", onDocumentKeyDown, true);
       window.removeEventListener("blur", onWindowBlur);
       window.removeEventListener("popstate", onLocationChange);
+      window.removeEventListener("resize", onWindowResize);
       if (observer) {
         observer.disconnect();
         observer = null;

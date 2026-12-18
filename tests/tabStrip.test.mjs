@@ -30,12 +30,14 @@ function createMockDomEnv({ initialStorage = {}, saveConfigImpl = null, pathname
   const listeners = new Map();
 
   function addEv(target, type, fn, capture = false) {
-    const key = `${type}:${capture ? "1" : "0"}`;
+    const isCap = typeof capture === "object" && capture !== null ? Boolean(capture.capture) : Boolean(capture);
+    const key = `${type}:${isCap ? "1" : "0"}`;
     if (!target.has(key)) target.set(key, []);
     target.get(key).push(fn);
   }
   function removeEv(target, type, fn, capture = false) {
-    const key = `${type}:${capture ? "1" : "0"}`;
+    const isCap = typeof capture === "object" && capture !== null ? Boolean(capture.capture) : Boolean(capture);
+    const key = `${type}:${isCap ? "1" : "0"}`;
     const list = target.get(key);
     if (!list) return;
     const idx = list.indexOf(fn);
@@ -782,5 +784,62 @@ test("tabStrip suppresses blank dot on idle tabs and renders running/unread dots
   tabs[0].dispatch("click");
   root.querySelector(".agy-tabstrip-new").dispatch("click");
   assert.deepEqual(events, ["open:idle1", "new"]);
+  env.api.destroy();
+});
+
+test("tabStrip converts vertical wheel to horizontal scroll, preserves scrollLeft across refresh, pins new button, and uses SVG close icon", () => {
+  const env = createMockDomEnv({ initialStorage: {} });
+  const events = [];
+  env.api.init({
+    initialState: { position: "top", visible: true },
+    callbacks: {
+      onNewChat: () => events.push("new"),
+      onCloseTab: (id) => events.push(`close:${id}`),
+    },
+    dataOverride: {
+      tabs: [
+        { id: "t1", title: "Tab One", active: false, running: false },
+        { id: "t2", title: "Tab Two", active: true, running: false },
+        { id: "t3", title: "Tab Three", active: false, running: false },
+      ],
+    },
+  });
+
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const viewport = root.querySelector(".agy-tabstrip-viewport");
+  const track = root.querySelector(".agy-tabstrip-tabs");
+  const newBtn = viewport.querySelector(".agy-tabstrip-new");
+  assert.ok(viewport);
+  assert.ok(track);
+  assert.ok(newBtn);
+  // Pinned + button sits outside the scrolling tabs track inside the viewport.
+  assert.equal(track.querySelector(".agy-tabstrip-new"), null);
+  assert.equal(newBtn.parentNode, viewport);
+
+  // Close button uses an inline SVG icon (not a raw Unicode multiplication character).
+  const closeBtn = track.querySelector(".agy-tab-close");
+  assert.ok(closeBtn);
+  assert.ok(closeBtn.querySelector("svg"));
+  closeBtn.dispatch("click");
+  newBtn.dispatch("click");
+  assert.deepEqual(events, ["close:t1", "new"]);
+
+  // Simulate horizontal overflow and wheel scrolling.
+  track.scrollWidth = 900;
+  track.clientWidth = 300;
+  track.scrollLeft = 0;
+  const wheelRes = track.dispatch("wheel", {
+    deltaY: 120,
+    deltaX: 0,
+  });
+  assert.equal(wheelRes.prevented, true);
+  assert.equal(track.scrollLeft, 120);
+  assert.equal(viewport.dataset.canScrollLeft, "1");
+  assert.equal(viewport.dataset.canScrollRight, "1");
+
+  // Re-render preserves scrollLeft instead of snapping back to 0.
+  env.api.refresh();
+  const trackAfter = root.querySelector(".agy-tabstrip-tabs");
+  assert.equal(trackAfter.scrollLeft, 120);
   env.api.destroy();
 });
