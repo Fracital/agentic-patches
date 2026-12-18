@@ -704,4 +704,27 @@ test("live.css hardens background host against flash, compacts Mod Manager rows 
   assert.match(liveCss, /\.agy-bg-card:hover\s*\{[^}]*--agy-theme-hover-fg/s);
   assert.match(liveCss, /#agy-sidebar-profile-bar:hover[\s\S]*?--agy-theme-hover-fg/);
   assert.match(liveCss, /\[data-agy-role="ssh-pill"\]:hover\s*\{[^}]*--agy-theme-hover-fg/s);
+  assert.match(liveCss, /\[role="listbox"\][\s\S]*?backdrop-filter:\s*none\s*!important/);
+});
+
+test("Hot Pink theme (default and bgOverride #b95085) emits sidebar/accent hover tokens, >= 6.0 contrast, and no menu blur", () => {
+  for (const opts of [undefined, { bgOverride: "#b95085" }]) {
+    const tokens = themePresets.resolveThemeTokens("pink", opts);
+    const ratio = themePresets.contrastRatio(tokens.hoverFg, tokens.hoverBg);
+    assert.ok(ratio >= 6.0, `Expected Hot Pink hover contrast >= 6.0, got ${ratio.toFixed(2)}`);
+
+    const css = themePresets.buildThemeCss("pink", opts);
+    assert.match(css, /--sidebar-accent:\s*#[0-9a-f]{6}\s*!important/i);
+    assert.match(css, /--color-sidebar-accent:\s*#[0-9a-f]{6}\s*!important/i);
+    assert.match(css, /--color-accent:\s*#[0-9a-f]{6}\s*!important/i);
+    assert.match(css, /--hover-bg:\s*#[0-9a-f]{6}\s*!important/i);
+    assert.match(css, /--hover-fg:\s*#[0-9a-f]{6}\s*!important/i);
+    assert.match(css, /nav button:not\(\.agy-btn-primary\):not\(\[role="switch"\]\):hover \*/);
+    assert.match(css, /\[role="button"\]:not[\s\S]*?:hover \*/);
+    const glassMenuIdx = css.indexOf("html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role=\"menu\"]");
+    assert.notEqual(glassMenuIdx, -1, "expected glass [role='menu']/[role='listbox'] rule");
+    const glassBlock = css.slice(glassMenuIdx, css.indexOf("}", glassMenuIdx) + 1);
+    assert.match(glassBlock, /backdrop-filter:\s*none\s*!important/);
+    assert.doesNotMatch(glassBlock, /backdrop-filter:\s*blur/);
+  }
 });

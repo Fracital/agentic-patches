@@ -3215,6 +3215,7 @@ test("accountProxy gates synthetic ChatGPT/Claude/AI Studio models behind modelH
 
     // When Google fetchAvailableModels returns 403 and mods are OFF, proxy must NOT synthesize fake ChatGPT models
     failModels = true;
+    mgr.availableModelsCache = null;
     const resFail = await fetch(`http://127.0.0.1:${info.cloudCodePort}/v1internal:fetchAvailableModels`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "User-Agent": "curl/8.14.1" },
@@ -3393,7 +3394,7 @@ test("removeProfile disables all same-email siblings and logged-in dirs and resi
   }
 });
 
-test("neonModelLock restricts interactive models to Neon, Hydrogen, and Orchestrator and rewrites Carbon requests", () => {
+test("neonModelLock locks picker to Orchestrator, Gemini Neon Medium/Low, and Claude Sonnet Medium/Low while preserving tiered execution", () => {
   const {
     applyNeonModelLockToAvailableModels,
     rewriteLockedGenerateBody,
@@ -3403,12 +3404,22 @@ test("neonModelLock restricts interactive models to Neon, Hydrogen, and Orchestr
     defaultAgentModelId: "gemini-4-carbon-medium",
     commandModelIds: ["gemini-3-flash"],
     imageGenerationModelIds: ["gemini-nano-banana-3"],
+    tieredModelIds: {
+      flash: ["gemini-4-hydrogen-tiered-high", "gemini-3.8-flash-tiered"],
+    },
     models: {
       "gemini-4-neon-medium": { displayName: "Gemini 4 Neon (Medium)", recommended: true },
+      "gemini-4-neon-low": { displayName: "Gemini 4 Neon (Low)", recommended: true },
       "gemini-4-neon-high": { displayName: "Gemini 4 Neon (High)", recommended: true },
+      "gemini-4-neon-xhigh": { displayName: "Gemini 4 Neon (XHigh)", recommended: true },
       "gemini-4-hydrogen-medium": { displayName: "Gemini 4 Hydrogen (Medium)", recommended: true },
+      "gemini-4-hydrogen-tiered-high": { displayName: "Gemini 4 Hydrogen (High)" },
+      "gemini-4-orchestrator-medium": { displayName: "Gemini 4 Orchestrator (Medium)", recommended: true },
       "gemini-4-orchestrator-high": { displayName: "Gemini 4 Orchestrator (High)", recommended: true },
       "gemini-4-carbon-medium": { displayName: "Gemini 4 Carbon (Medium)", recommended: true },
+      "claude-sonnet-5-5-medium": { displayName: "Claude Sonnet 5.5 (Medium)", recommended: true },
+      "claude-sonnet-5-5-low": { displayName: "Claude Sonnet 5.5 (Low)", recommended: true },
+      "claude-sonnet-5-5-high": { displayName: "Claude Sonnet 5.5 (High)", recommended: true },
       "claude-opus-5-5-high": { displayName: "Claude Opus 5.5 (High)", recommended: true },
       "gemini-3-flash": { displayName: "Gemini 3 Flash", recommended: true },
       "gemini-nano-banana-3": { displayName: "Nano Banana 3" },
@@ -3421,8 +3432,15 @@ test("neonModelLock restricts interactive models to Neon, Hydrogen, and Orchestr
             modelIds: [
               "gemini-4-carbon-medium",
               "claude-opus-5-5-high",
+              "claude-sonnet-5-5-high",
+              "claude-sonnet-5-5-low",
+              "claude-sonnet-5-5-medium",
               "gemini-4-hydrogen-medium",
               "gemini-4-neon-high",
+              "gemini-4-neon-xhigh",
+              "gemini-4-neon-low",
+              "gemini-4-neon-medium",
+              "gemini-4-orchestrator-medium",
               "gemini-4-orchestrator-high",
             ],
           },
@@ -3431,7 +3449,23 @@ test("neonModelLock restricts interactive models to Neon, Hydrogen, and Orchestr
     ],
     groupedModels: {
       "gemini-4-carbon": { displayName: "Gemini 4 Carbon" },
-      "gemini-4-neon": { displayName: "Gemini 4 Neon" },
+      "gemini-4-neon": {
+        displayName: "Gemini 4 Neon",
+        supportedThinkingLevels: [
+          { thinkingSuffix: "low", thinkingDisplayName: "Low" },
+          { thinkingSuffix: "medium", thinkingDisplayName: "Medium" },
+          { thinkingSuffix: "high", thinkingDisplayName: "High" },
+          { thinkingSuffix: "xhigh", thinkingDisplayName: "Extra High" },
+        ],
+      },
+      "claude-sonnet-5-5": {
+        displayName: "Claude Sonnet 5.5",
+        supportedThinkingLevels: [
+          { thinkingSuffix: "low", thinkingDisplayName: "Low" },
+          { thinkingSuffix: "medium", thinkingDisplayName: "Medium" },
+          { thinkingSuffix: "high", thinkingDisplayName: "High" },
+        ],
+      },
       "gemini-4-hydrogen": { displayName: "Gemini 4 Hydrogen" },
       "claude-opus-5-5": { displayName: "Claude Opus 5.5" },
     },
@@ -3440,28 +3474,62 @@ test("neonModelLock restricts interactive models to Neon, Hydrogen, and Orchestr
   const locked = applyNeonModelLockToAvailableModels(sample);
   assert.equal(locked.defaultAgentModelId, "gemini-4-neon-medium");
   assert.ok(locked.models["gemini-4-neon-medium"]);
-  assert.ok(locked.models["gemini-4-neon-high"]);
-  assert.ok(locked.models["gemini-4-hydrogen-medium"]);
-  assert.ok(locked.models["gemini-4-orchestrator-high"]);
+  assert.ok(locked.models["gemini-4-neon-low"]);
+  assert.ok(locked.models["claude-sonnet-5-5-medium"]);
+  assert.ok(locked.models["claude-sonnet-5-5-low"]);
+  assert.ok(locked.models["gemini-4-orchestrator-medium"]);
+  assert.ok(locked.models["gemini-4-hydrogen-tiered-high"], "tiered orchestrator helper model must be preserved");
   assert.ok(locked.models["gemini-3-flash"], "utility models must be preserved");
   assert.ok(locked.models["gemini-nano-banana-3"], "image generation models must be preserved");
+  assert.equal(locked.models["gemini-4-neon-high"], undefined);
+  assert.equal(locked.models["gemini-4-neon-xhigh"], undefined);
+  assert.equal(locked.models["gemini-4-hydrogen-medium"], undefined);
+  assert.equal(locked.models["gemini-4-orchestrator-high"], undefined);
   assert.equal(locked.models["gemini-4-carbon-medium"], undefined);
+  assert.equal(locked.models["claude-sonnet-5-5-high"], undefined);
   assert.equal(locked.models["claude-opus-5-5-high"], undefined);
-  assert.deepEqual(locked.agentModelSorts[0].groups[0].modelIds, [
-    "gemini-4-neon-high",
-    "gemini-4-hydrogen-medium",
-    "gemini-4-orchestrator-high",
-  ]);
-  assert.deepEqual(Object.keys(locked.groupedModels).sort(), ["gemini-4-hydrogen", "gemini-4-neon"]);
 
-  const carbonBody = Buffer.from(JSON.stringify({ model: "gemini-4-carbon-high", request: { model: "gemini-4-carbon-medium" } }));
-  const rewritten = JSON.parse(rewriteLockedGenerateBody("/v1internal:streamGenerateContent?alt=sse", carbonBody).toString("utf8"));
+  assert.deepEqual(locked.agentModelSorts[0].groups[0].modelIds, [
+    "gemini-4-neon-medium",
+    "gemini-4-orchestrator-medium",
+    "gemini-4-neon-low",
+    "claude-sonnet-5-5-medium",
+    "claude-sonnet-5-5-low",
+  ]);
+  assert.deepEqual(Object.keys(locked.groupedModels).sort(), ["claude-sonnet-5-5", "gemini-4-neon"]);
+  assert.deepEqual(
+    locked.groupedModels["gemini-4-neon"].supportedThinkingLevels.map((l) => l.thinkingSuffix),
+    ["low", "medium"]
+  );
+  assert.deepEqual(
+    locked.groupedModels["claude-sonnet-5-5"].supportedThinkingLevels.map((l) => l.thinkingSuffix),
+    ["low", "medium"]
+  );
+
+  const blockedBody = Buffer.from(
+    JSON.stringify({ model: "gemini-4-carbon-high", request: { model: "gemini-4-neon-high" } })
+  );
+  const rewritten = JSON.parse(rewriteLockedGenerateBody("/v1internal:streamGenerateContent?alt=sse", blockedBody).toString("utf8"));
   assert.equal(rewritten.model, "gemini-4-neon-medium");
   assert.equal(rewritten.request.model, "gemini-4-neon-medium");
 
-  const hydrogenBody = Buffer.from(JSON.stringify({ model: "gemini-4-hydrogen-high" }));
-  const keptHydrogen = JSON.parse(rewriteLockedGenerateBody("/v1internal:streamGenerateContent?alt=sse", hydrogenBody).toString("utf8"));
-  assert.equal(keptHydrogen.model, "gemini-4-hydrogen-high");
+  const sonnetHighBody = Buffer.from(JSON.stringify({ model: "models/claude-sonnet-5-5-high" }));
+  const loweredSonnet = JSON.parse(
+    rewriteLockedGenerateBody("/v1internal:streamGenerateContent?alt=sse", sonnetHighBody).toString("utf8")
+  );
+  assert.equal(loweredSonnet.model, "models/claude-sonnet-5-5-medium");
+
+  const sonnetMedBody = Buffer.from(JSON.stringify({ model: "claude-sonnet-5-5-medium" }));
+  const keptSonnet = JSON.parse(
+    rewriteLockedGenerateBody("/v1internal:streamGenerateContent?alt=sse", sonnetMedBody).toString("utf8")
+  );
+  assert.equal(keptSonnet.model, "claude-sonnet-5-5-medium");
+
+  const tieredBody = Buffer.from(JSON.stringify({ model: "gemini-4-hydrogen-tiered-high" }));
+  const keptTiered = JSON.parse(
+    rewriteLockedGenerateBody("/v1internal:streamGenerateContent?alt=sse", tieredBody).toString("utf8")
+  );
+  assert.equal(keptTiered.model, "gemini-4-hydrogen-tiered-high");
 
   const utilBody = Buffer.from(JSON.stringify({ model: "gemini-3.5-flash-lite" }));
   const keptUtil = JSON.parse(rewriteLockedGenerateBody("/v1internal:generateContent", utilBody).toString("utf8"));
@@ -3781,6 +3849,86 @@ test("autoSwitch=false never fails over to another account and never relays 403 
     assert.notEqual(r403.status, 401);
     assert.deepEqual([...new Set(seen)], ["Bearer ya29.token-a"], "still no failover after 403");
   } finally {
+    await new Promise((r) => proxy.close(r));
+    await new Promise((r) => upstream.close(r));
+    restore();
+  }
+});
+
+test("fetchAvailableModels caches without blocking on quota fan-out and switchProfile preserves quotaCache", async () => {
+  const { mgr, restore } = makeTwoAccountProxy("agy-models-cache-");
+  let fetchModelsHits = 0;
+  let quotaHits = 0;
+  const upstream = http.createServer((req, res) => {
+    if (req.url === "/v1internal:fetchAvailableModels") {
+      fetchModelsHits += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          models: {
+            "gemini-4-neon-medium": { displayName: "Gemini 4 Neon (Medium)" },
+          },
+        })
+      );
+      return;
+    }
+    quotaHits += 1;
+    setTimeout(() => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ groups: [] }));
+    }, 250);
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  process.env.AGY_UPSTREAM_CLOUD_CODE = `http://127.0.0.1:${upstream.address().port}`;
+  const proxy = http.createServer((req, res) => {
+    void mgr.handleProxyRequest(`http://127.0.0.1:${upstream.address().port}`, req, res);
+  });
+  await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
+  try {
+    const t0 = Date.now();
+    const r1 = await fetch(`http://127.0.0.1:${proxy.address().port}/v1internal:fetchAvailableModels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const elapsed1 = Date.now() - t0;
+    assert.equal(r1.status, 200);
+    assert.equal(r1.headers.get("x-agy-models-cache"), "miss");
+    assert.ok(elapsed1 < 180, `fetchAvailableModels should not block on slow quota summary (${elapsed1}ms)`);
+    await r1.json();
+
+    const r2 = await fetch(`http://127.0.0.1:${proxy.address().port}/v1internal:fetchAvailableModels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(r2.status, 200);
+    assert.equal(r2.headers.get("x-agy-models-cache"), "hit");
+    assert.equal(fetchModelsHits, 1, "cached fetchAvailableModels must not re-hit upstream");
+
+    // Seed quotaCache and ensure switchProfile updates active in-place without wiping quotaCache.
+    mgr.quotaCache = {
+      fetchedAt: Date.now(),
+      data: {
+        activeProfile: "acct-a",
+        accounts: [
+          { name: "acct-a", active: true, groups: [{ displayName: "Gemini", buckets: [{ remainingFraction: 0 }] }] },
+          { name: "acct-b", active: false, groups: [{ displayName: "Gemini", buckets: [{ remainingFraction: 0.9 }] }] },
+        ],
+      },
+    };
+    await mgr.switchProfile("acct-b");
+    assert.ok(mgr.quotaCache?.data?.accounts, "switchProfile must preserve quotaCache");
+    assert.equal(mgr.getCachedGeminiQuotaScore("acct-a"), 0);
+    assert.equal(mgr.getCachedGeminiQuotaScore("acct-b"), 0.9);
+
+    const toggledOff = await mgr.switchProfile("__auto_switch__", { autoSwitch: false });
+    assert.equal(toggledOff.autoSwitch, false);
+    const toggledOn = await mgr.switchProfile("__auto_switch__", { autoSwitch: true });
+    assert.equal(toggledOn.autoSwitch, true);
+    assert.ok(quotaHits >= 0);
+  } finally {
+    delete process.env.AGY_UPSTREAM_CLOUD_CODE;
     await new Promise((r) => proxy.close(r));
     await new Promise((r) => upstream.close(r));
     restore();

@@ -75,8 +75,8 @@
     },
     {
       id: "neonModelLock",
-      title: "Model Lock (Neon / Hydrogen / Orchestrator)",
-      description: "Prevent random flips to Carbon or other models and pin default chats to Gemini 4 Neon.",
+      title: "Model Lock (Orchestrator / Neon Medium + Sonnet Medium)",
+      description: "Lock the model picker to Orchestrator with Gemini 4 Neon (Medium/Low) and Claude Sonnet (Medium/Low).",
     },
     {
       id: "darcyIdentity",
@@ -1578,12 +1578,18 @@
   async function setAutoSwitchFromUi(next, opts = {}) {
     const { onMutate = null, onError = null } = opts;
     const bridge = window.agyAccountBridge;
-    if (typeof bridge?.setAutoSwitch !== "function") return;
+    const invokeAutoSwitch =
+      typeof bridge?.setAutoSwitch === "function"
+        ? () => bridge.setAutoSwitch(Boolean(next))
+        : typeof bridge?.switchProfile === "function"
+          ? () => bridge.switchProfile("__auto_switch__", { autoSwitch: Boolean(next) })
+          : null;
+    if (!invokeAutoSwitch) return;
     const prev = isAutoSwitchOn();
     latestStatus = { ...(latestStatus || {}), autoSwitch: Boolean(next) };
     if (onMutate) onMutate(true);
     try {
-      const res = await bridge.setAutoSwitch(Boolean(next));
+      const res = await invokeAutoSwitch();
       if (res && Array.isArray(res.profiles)) latestStatus = res;
       else latestStatus = { ...(latestStatus || {}), autoSwitch: Boolean(next) };
       if (onMutate) onMutate(true);
@@ -1612,7 +1618,9 @@
     input.setAttribute("aria-label", "Auto-switch accounts");
     input.checked = isAutoSwitchOn();
     input.setAttribute("aria-checked", input.checked ? "true" : "false");
-    input.disabled = typeof window.agyAccountBridge?.setAutoSwitch !== "function";
+    input.disabled =
+      typeof window.agyAccountBridge?.setAutoSwitch !== "function" &&
+      typeof window.agyAccountBridge?.switchProfile !== "function";
     input.addEventListener("click", (ev) => ev.stopPropagation());
     input.addEventListener("change", () => {
       input.setAttribute("aria-checked", input.checked ? "true" : "false");

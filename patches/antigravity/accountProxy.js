@@ -19,6 +19,7 @@ const DEFAULT_ANTIGRAVITY_USER_AGENT = "antigravity/hub/2.41.2 (aidev_client; os
 const DEFAULT_DAEMON_PROXY_PORT = 29413;
 const PROFILE_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const QUOTA_CACHE_TTL_MS = 60_000;
+const AVAILABLE_MODELS_CACHE_TTL_MS = 60_000;
 const TOKEN_REFRESH_SKEW_MS = 120_000;
 const DEFAULT_COOLDOWN_MS = 60_000;
 const MAX_INSPECT_BYTES = 16 * 1024;
@@ -105,15 +106,21 @@ function extractTokenRecordEmail(obj, tokenResp = null) {
   return "";
 }
 
-const NEON_LOCK_ALLOWED_RE = /(?:^|[-_/])(neon|hydrogen|orchestrator)(?:[-_/]|$)/i;
+const NEON_LOCK_BASE_RE = /(?:(?:^|[-_/])(?:neon|orchestrator)(?:[-_/]|$)|claude[-_]?sonnet)/i;
+const NEON_LOCK_HIGH_THINKING_RE = /(?:^|[-_/])(high|xhigh|extra[-_]?high)(?:[-_/]|$)/i;
+const NEON_LOCK_ALLOWED_THINKING_LEVELS = new Set(["low", "medium", "minimal", "none"]);
 const NEON_LOCK_UTILITY_RE =
-  /(?:flash-lite|flash-image|nano-banana|proactive-observer|^tab_|^gemini-2\.5-flash|^gemini-3-flash$|^gemini-3\.8-flash)/i;
+  /(?:flash-lite|flash-image|nano-banana|proactive-observer|-tiered-|^tab_|^gemini-2\.5-flash|^gemini-3-flash$|^gemini-3\.8-flash)/i;
 const NEON_LOCK_DEFAULT_MODEL = "gemini-4-neon-medium";
 
 function isNeonLockAllowedModel(modelId, entry = null) {
   const id = String(modelId || "").trim();
   const display = String(entry?.displayName || "").trim();
-  return NEON_LOCK_ALLOWED_RE.test(id) || (display.length > 0 && NEON_LOCK_ALLOWED_RE.test(display));
+  const matchesFamily =
+    NEON_LOCK_BASE_RE.test(id) || (display.length > 0 && NEON_LOCK_BASE_RE.test(display));
+  if (!matchesFamily) return false;
+  if (NEON_LOCK_HIGH_THINKING_RE.test(id)) return false;
+  return true;
 }
 
 function collectUtilityModelIds(payload) {
@@ -173,7 +180,8 @@ function applyNeonModelLockToAvailableModels(payload) {
   if (allowedModelIds.length > 0) {
     const preferredDefault =
       (out.models?.[NEON_LOCK_DEFAULT_MODEL] && NEON_LOCK_DEFAULT_MODEL) ||
-      allowedModelIds.find((id) => /neon/i.test(id)) ||
+      allowedModelIds.find((id) => /neon/i.test(id) && /medium/i.test(id)) ||
+      allowedModelIds.find((id) => /neon|orchestrator/i.test(id)) ||
       allowedModelIds[0];
     out.defaultAgentModelId = preferredDefault;
   }
@@ -181,9 +189,11 @@ function applyNeonModelLockToAvailableModels(payload) {
   if (Array.isArray(payload.agentModelSorts)) {
     const rankOf = (id) => {
       if (id === NEON_LOCK_DEFAULT_MODEL) return 0;
-      if (/neon/i.test(id)) return 1;
-      if (/hydrogen/i.test(id)) return 2;
-      return 3;
+      if (/orchestrator/i.test(id)) return 1;
+      if (/neon/i.test(id)) return 2;
+      if (/claude[-_]?sonnet/i.test(id) && /medium/i.test(id)) return 3;
+      if (/claude[-_]?sonnet/i.test(id)) return 4;
+      return 5;
     };
     out.agentModelSorts = payload.agentModelSorts.map((sort) => {
       if (!sort || !Array.isArray(sort.groups)) return sort;
@@ -205,7 +215,13 @@ function applyNeonModelLockToAvailableModels(payload) {
   if (payload.groupedModels && typeof payload.groupedModels === "object" && !Array.isArray(payload.groupedModels)) {
     const filteredGroups = {};
     for (const [key, group] of Object.entries(payload.groupedModels)) {
-      if (isNeonLockAllowedModel(key, group)) {
+      if (!isNeonLockAllowedModel(key, group)) continue;
+      if (group && Array.isArray(group.supportedThinkingLevels)) {
+        const levels = group.supportedThinkingLevels.filter((lvl) =>
+          NEON_LOCK_ALLOWED_THINKING_LEVELS.has(String(lvl?.thinkingSuffix || "").trim().toLowerCase())
+        );
+        filteredGroups[key] = levels.length > 0 ? { ...group, supportedThinkingLevels: levels } : group;
+      } else {
         filteredGroups[key] = group;
       }
     }
@@ -239,11 +255,17 @@ function rewriteLockedGenerateBody(reqUrl, reqBody) {
   const rewriteField = (obj) => {
     if (!obj || typeof obj.model !== "string") return false;
     const raw = obj.model.trim();
+    const prefix = raw.startsWith("models/") ? "models/" : "";
     const clean = raw.replace(/^models\//, "");
     if (!clean || isNeonLockAllowedModel(clean) || NEON_LOCK_UTILITY_RE.test(clean)) {
       return false;
     }
-    obj.model = raw.startsWith("models/") ? `models/${NEON_LOCK_DEFAULT_MODEL}` : NEON_LOCK_DEFAULT_MODEL;
+    if (/^claude[-_]?sonnet/i.test(clean)) {
+      const lowered = clean.replace(/(?:extra[-_]?high|xhigh|high)$/i, "medium");
+      obj.model = prefix + (isNeonLockAllowedModel(lowered) ? lowered : NEON_LOCK_DEFAULT_MODEL);
+      return true;
+    }
+    obj.model = prefix + NEON_LOCK_DEFAULT_MODEL;
     return true;
   };
 
@@ -1046,6 +1068,8 @@ class AccountProxyManager {
     this.oauthClientsCache = null;
     this.quotaCache = null; // { fetchedAt, data }
     this.quotaInFlight = null;
+    this.availableModelsCache = null; // { fetchedAt, payloadBuf, lockEnabled }
+    this.availableModelsInFlight = null;
     this.remoteSyncTimer = null;
     this.listeners = new Set();
 
@@ -1338,6 +1362,7 @@ class AccountProxyManager {
 
     this.saveProxyState();
     this.quotaCache = null;
+    this.availableModelsCache = null;
     this.emitStateChange();
     return this.getStatus();
   }
@@ -1384,6 +1409,7 @@ class AccountProxyManager {
 
     this.saveProxyState();
     this.quotaCache = null;
+    this.availableModelsCache = null;
     this.emitStateChange();
     return this.getStatus();
   }
@@ -1449,6 +1475,9 @@ class AccountProxyManager {
     delete next.activeProviderModel;
     if (jsonValuesEqual(cur, next)) {
       return cur;
+    }
+    if ((cur?.mods?.neonModelLock !== false) !== (next?.mods?.neonModelLock !== false)) {
+      this.availableModelsCache = null;
     }
     writeJsonAtomic(getAgenticConfigFile(), next, 0o600);
     this.scheduleRemoteSyncTimer();
@@ -1833,6 +1862,7 @@ class AccountProxyManager {
     this.saveProxyState();
     this.saveAgenticConfig({ accountMode: "local" });
     this.quotaCache = null;
+    this.availableModelsCache = null;
     this.emitStateChange();
     return {
       profile: profileName,
@@ -2522,7 +2552,8 @@ class AccountProxyManager {
   }
 
   async switchProfile(targetRaw, opts = {}) {
-    // Pool membership rides on switch opts so a live-only patch works without a new preload bridge method.
+    // Pool membership and auto-switch ride on switch opts so a live-only patch works without new preload methods.
+    if (typeof opts?.autoSwitch === "boolean") return this.setAutoSwitch(opts.autoSwitch);
     if (opts?.poolEnabled === false) return this.disableProfile(targetRaw);
     if (opts?.poolEnabled === true) return this.enableProfile(targetRaw);
     const target = normalizeProfileName(targetRaw);
@@ -2574,7 +2605,14 @@ class AccountProxyManager {
       syncOnboardingAcceptanceToAppStorage(entry.email || null);
     } catch {}
 
-    this.quotaCache = null;
+    // Keep known quota scores in cache so rankCandidates and model-picker quota merge stay instant.
+    if (Array.isArray(this.quotaCache?.data?.accounts)) {
+      for (const acct of this.quotaCache.data.accounts) {
+        if (acct) acct.active = acct.name === target;
+      }
+      if (this.quotaCache.data) this.quotaCache.data.activeProfile = target;
+    }
+    void this.getUsageSummary(true).catch(() => {});
     this.emitStateChange();
     return this.getStatus();
   }
@@ -2750,63 +2788,106 @@ class AccountProxyManager {
       }
       if (endpointKind === "availableModels") {
         try {
-          const googleCandidates = this.chooseCandidateOrder();
+          const lockEnabled = this.getAgenticConfig()?.mods?.neonModelLock !== false;
+          const reqUrl = req.url || "/v1internal:fetchAvailableModels";
           const effectiveUa = resolveAntigravityUserAgent(req.headers?.["user-agent"]);
           const accountTrack =
             typeof req.headers?.["x-aicode-account-track"] === "string" && req.headers["x-aicode-account-track"].trim()
               ? req.headers["x-aicode-account-track"].trim()
               : "consumer";
           const fetchModelsPayload = reqBody && reqBody.length ? reqBody : Buffer.from("{}", "utf8");
-          const summaryPromise = this.getUsageSummary(false).catch(() => null);
 
-          for (const pName of googleCandidates) {
-            let accessToken = null;
-            try {
-              ({ accessToken } = await this.getFreshAccessToken(pName, false));
-            } catch {
-              continue;
-            }
-            const callFetchModels = (tok) =>
-              httpRequest(`${upstreamBase}${req.url || "/v1internal:fetchAvailableModels"}`, {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  "User-Agent": effectiveUa,
-                  "X-Aicode-Account-Track": accountTrack,
-                  Authorization: `Bearer ${tok}`,
-                },
-                body: fetchModelsPayload,
-                timeoutMs: 12_000,
-              });
-            let modelsResp = await callFetchModels(accessToken);
-            if (modelsResp.statusCode === 401) {
-              try {
-                ({ accessToken } = await this.getFreshAccessToken(pName, true));
-                modelsResp = await callFetchModels(accessToken);
-              } catch {}
-            }
-            if (modelsResp.statusCode >= 200 && modelsResp.statusCode < 300) {
-              const parsed = JSON.parse(modelsResp.body.toString("utf8"));
-              const summary = await summaryPromise;
-              let merged = mergeAvailableModelsQuota(parsed, summary);
-              if (this.getAgenticConfig()?.mods?.neonModelLock !== false) {
-                merged = applyNeonModelLockToAvailableModels(merged);
+          const refreshAvailableModels = () => {
+            if (this.availableModelsInFlight) return this.availableModelsInFlight;
+            this.availableModelsInFlight = (async () => {
+              const googleCandidates = this.chooseCandidateOrder();
+              // Use cached usage immediately so opening the model switcher never blocks on a quota fan-out.
+              const cachedSummary = this.quotaCache?.data || null;
+              if (!this.quotaCache || Date.now() - this.quotaCache.fetchedAt >= QUOTA_CACHE_TTL_MS) {
+                void this.getUsageSummary(false).catch(() => {});
               }
-              const payloadBuf = Buffer.from(JSON.stringify(merged), "utf8");
-              res.writeHead(200, {
-                "Content-Type": "application/json; charset=utf-8",
-                "Content-Length": String(payloadBuf.length),
-                "X-Agy-Combined-Quota": "1",
-              });
-              res.end(payloadBuf);
-              return;
+              for (const pName of googleCandidates) {
+                let accessToken = null;
+                try {
+                  ({ accessToken } = await this.getFreshAccessToken(pName, false));
+                } catch {
+                  continue;
+                }
+                const callFetchModels = (tok) =>
+                  httpRequest(`${upstreamBase}${reqUrl}`, {
+                    method: "POST",
+                    headers: {
+                      "Content-Type": "application/json",
+                      "User-Agent": effectiveUa,
+                      "X-Aicode-Account-Track": accountTrack,
+                      Authorization: `Bearer ${tok}`,
+                    },
+                    body: fetchModelsPayload,
+                    timeoutMs: 12_000,
+                  });
+                let modelsResp = await callFetchModels(accessToken);
+                if (modelsResp.statusCode === 401) {
+                  try {
+                    ({ accessToken } = await this.getFreshAccessToken(pName, true));
+                    modelsResp = await callFetchModels(accessToken);
+                  } catch {}
+                }
+                if (modelsResp.statusCode >= 200 && modelsResp.statusCode < 300) {
+                  const parsed = JSON.parse(modelsResp.body.toString("utf8"));
+                  let merged = mergeAvailableModelsQuota(parsed, cachedSummary);
+                  if (this.getAgenticConfig()?.mods?.neonModelLock !== false) {
+                    merged = applyNeonModelLockToAvailableModels(merged);
+                  }
+                  const payloadBuf = Buffer.from(JSON.stringify(merged), "utf8");
+                  this.availableModelsCache = {
+                    fetchedAt: Date.now(),
+                    payloadBuf,
+                    lockEnabled: this.getAgenticConfig()?.mods?.neonModelLock !== false,
+                  };
+                  return payloadBuf;
+                }
+              }
+              return null;
+            })().finally(() => {
+              this.availableModelsInFlight = null;
+            });
+            return this.availableModelsInFlight;
+          };
+
+          const cached = this.availableModelsCache;
+          if (cached && cached.lockEnabled === lockEnabled && Buffer.isBuffer(cached.payloadBuf)) {
+            const age = Date.now() - cached.fetchedAt;
+            const cacheStatus = age < AVAILABLE_MODELS_CACHE_TTL_MS ? "hit" : "stale";
+            if (cacheStatus === "stale") {
+              void refreshAvailableModels().catch(() => {});
             }
+            res.writeHead(200, {
+              "Content-Type": "application/json; charset=utf-8",
+              "Content-Length": String(cached.payloadBuf.length),
+              "X-Agy-Combined-Quota": "1",
+              "X-Agy-Models-Cache": cacheStatus,
+            });
+            res.end(cached.payloadBuf);
+            return;
+          }
+
+          const freshBuf = await refreshAvailableModels();
+          if (freshBuf) {
+            res.writeHead(200, {
+              "Content-Type": "application/json; charset=utf-8",
+              "Content-Length": String(freshBuf.length),
+              "X-Agy-Combined-Quota": "1",
+              "X-Agy-Models-Cache": "miss",
+            });
+            res.end(freshBuf);
+            return;
           }
         } catch {}
       }
     }
 
     let lastUpstream = null;
+    const transientRetried = new Set();
 
     for (let idx = 0; idx < candidates.length; idx++) {
       const profileName = candidates[idx];
@@ -2895,13 +2976,32 @@ class AccountProxyManager {
       }
 
       const rateLimited = isRateLimitResponse(attempt.statusCode, attempt.initialDecodedText);
+      const transientBurstMs =
+        attempt.statusCode === 429 || attempt.statusCode === 503
+          ? parseBurstRetryMs(attempt.headers, attempt.initialDecodedText)
+          : null;
       if (rateLimited && hasMoreCandidates) {
         // Drain/abort old upstream stream if still open and fail over silently.
         attempt.abort?.();
         const cdMs = parseCooldownMs(attempt.headers, attempt.initialDecodedText);
-        this.setCooldown(profileName, Date.now() + cdMs);
+        if (!transientBurstMs || cdMs >= 5_000) {
+          this.setCooldown(profileName, Date.now() + cdMs);
+        }
         const nextProfile = candidates[idx + 1];
         await this.switchProfile(nextProfile, { clearCooldown: false }).catch(() => {});
+        continue;
+      }
+      if (
+        (rateLimited || attempt.statusCode === 503) &&
+        !hasMoreCandidates &&
+        transientBurstMs !== null &&
+        transientBurstMs <= 3_000 &&
+        !transientRetried.has(profileName)
+      ) {
+        transientRetried.add(profileName);
+        attempt.abort?.();
+        await new Promise((r) => setTimeout(r, Math.min(Math.max(transientBurstMs, 350), 2_000)));
+        idx -= 1;
         continue;
       }
 
@@ -4355,6 +4455,29 @@ function getClaudeDesktopQuotaSnapshot() {
       description: "Claude Desktop pool (connect/sync Claude Desktop)",
     };
   }
+}
+
+function parseBurstRetryMs(headers, bodyText) {
+  const ra = headers?.["retry-after"];
+  if (ra) {
+    const sec = Number(ra);
+    if (Number.isFinite(sec) && sec > 0 && sec <= 3) return Math.round(sec * 1000);
+    const ts = Date.parse(String(ra));
+    if (Number.isFinite(ts) && ts > Date.now() && ts - Date.now() <= 3_000) return ts - Date.now();
+  }
+  if (bodyText) {
+    const mReset = bodyText.match(/"resetTime"\s*:\s*"([^"]+)"/);
+    if (mReset) {
+      const ts = Date.parse(mReset[1]);
+      if (Number.isFinite(ts) && ts > Date.now() && ts - Date.now() <= 3_000) return ts - Date.now();
+    }
+    const mDelay = bodyText.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
+    if (mDelay) {
+      const sec = Number(mDelay[1]);
+      if (Number.isFinite(sec) && sec > 0 && sec <= 3) return Math.round(sec * 1000);
+    }
+  }
+  return null;
 }
 
 function parseCooldownMs(headers, bodyText) {

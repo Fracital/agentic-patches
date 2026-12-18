@@ -554,21 +554,21 @@
         : light
           ? mixHex(accent, bg, 0.14)
           : mixHex(accent, bg, 0.18);
-    const sidebarActive = ensureSurfaceContrast(rawSidebarActive, fg, 5.5);
+    const sidebarActive = ensureSurfaceContrast(rawSidebarActive, fg, 6.0);
     const rawHoverBg =
       raw.hoverBg && !hasBgOverride
         ? raw.hoverBg
         : light
           ? mixHex(accent, bg, 0.12)
           : mixHex(accent, bg, 0.20);
-    const hoverBg = ensureSurfaceContrast(rawHoverBg, fg, 5.5);
-    const hoverFg = ensureContrast(fg, hoverBg, 4.5, pickContrastFg(hoverBg, lightInk, "#ffffff"));
+    const hoverBg = ensureSurfaceContrast(rawHoverBg, fg, 6.0);
+    const hoverFg = ensureContrast(fg, hoverBg, 6.0, pickContrastFg(hoverBg, lightInk, "#ffffff"));
     const rawSelectedBg =
       raw.selectedBg && !hasBgOverride
         ? raw.selectedBg
         : sidebarActive;
-    const selectedBg = ensureSurfaceContrast(rawSelectedBg, fg, 5.5);
-    const selectedFg = ensureContrast(fg, selectedBg, 4.5, pickContrastFg(selectedBg, lightInk, "#ffffff"));
+    const selectedBg = ensureSurfaceContrast(rawSelectedBg, fg, 6.0);
+    const selectedFg = ensureContrast(fg, selectedBg, 6.0, pickContrastFg(selectedBg, lightInk, "#ffffff"));
     const accentHover = ensureSurfaceContrast(
       mixHex(accent, bg, light ? 0.16 : 0.24),
       fg,
@@ -776,6 +776,10 @@ html.agy-custom-theme-active body[data-agy-theme] {
   --color-sidebar: ${t.sidebar} !important;
   --sidebar-secondary: ${selectedBg} !important;
   --color-sidebar-secondary: ${selectedBg} !important;
+  --sidebar-accent: ${hoverBg} !important;
+  --sidebar-accent-foreground: ${hoverFg} !important;
+  --color-sidebar-accent: ${hoverBg} !important;
+  --color-sidebar-accent-foreground: ${hoverFg} !important;
   --sidebar-muted: ${t.fgMuted} !important;
   --color-sidebar-muted: ${t.fgMuted} !important;
   --sidebar-foreground: ${t.fg} !important;
@@ -810,6 +814,9 @@ html.agy-custom-theme-active body[data-agy-theme] {
   --input: ${t.inputBg} !important;
   --bg-input: ${t.inputBg} !important;
   --bg-hover: ${hoverBg} !important;
+  --hover-bg: ${hoverBg} !important;
+  --hover-fg: ${hoverFg} !important;
+  --surface-hover: ${hoverBg} !important;
   --focus-ring-color: ${t.accent} !important;
   --ring: ${t.accent} !important;
 
@@ -828,7 +835,9 @@ html.agy-custom-theme-active body[data-agy-theme] {
   --cta: ${t.accent} !important;
   --cta-foreground: ${t.accentFg} !important;
   --accent: ${hoverBg} !important;
+  --color-accent: ${hoverBg} !important;
   --accent-foreground: ${hoverFg} !important;
+  --color-accent-foreground: ${hoverFg} !important;
   --accent-hover: ${accentHover} !important;
   --link: ${linkColor} !important;
   --color-link: ${linkColor} !important;
@@ -939,10 +948,11 @@ html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="alertdialog"] {
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="menu"],
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="listbox"],
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass #agy-account-menu {
-  background-color: color-mix(in srgb, ${t.card} 76%, transparent) !important;
-  backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;
-  -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;
+  background-color: color-mix(in srgb, ${t.card} 94%, transparent) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border: 1px solid ${t.border} !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32) !important;
 }
 
 html.agy-custom-theme-active [role="dialog"] .settings-sidebar,
@@ -1286,6 +1296,9 @@ html.agy-custom-theme-active a:focus-visible {
 html.agy-custom-theme-active aside button:not(.agy-btn-primary):not([role="switch"]):hover,
 html.agy-custom-theme-active aside a:hover,
 html.agy-custom-theme-active aside [role="button"]:hover,
+html.agy-custom-theme-active nav button:not(.agy-btn-primary):not([role="switch"]):hover,
+html.agy-custom-theme-active nav a:hover,
+html.agy-custom-theme-active nav [role="button"]:hover,
 html.agy-custom-theme-active .sidebar button:not(.agy-btn-primary):not([role="switch"]):hover,
 html.agy-custom-theme-active .agy-sidebar-row:hover,
 html.agy-custom-theme-active .agy-sidebar-row:focus-visible,
@@ -1311,7 +1324,9 @@ html.agy-custom-theme-active [role="option"]:hover,
 html.agy-custom-theme-active [role="option"][data-highlighted],
 html.agy-custom-theme-active li[role="option"]:hover,
 html.agy-custom-theme-active li[role="menuitem"]:hover,
+html.agy-custom-theme-active [role="button"]:not(.agy-btn-primary):not(.agy-color-swatch):not(.agy-accent-swatch):not(.agy-color-swatch-btn):not(.agy-bg-color):not(.agy-m3-remove-btn):not([role="switch"]):not([class*="bg-red-"]):hover,
 html.agy-custom-theme-active button:not(.agy-btn-primary):not(.agy-send-button):not([data-testid="send-button"]):not([data-agy-role="composer-submit"]):not(.agy-color-swatch):not(.agy-accent-swatch):not(.agy-color-swatch-btn):not(.agy-bg-color):not(.agy-m3-remove-btn):not([role="switch"]):not([class*="bg-red-"]):hover {
+  background: ${hoverBg} !important;
   background-color: ${hoverBg} !important;
   color: ${hoverFg} !important;
 }
@@ -1319,6 +1334,9 @@ html.agy-custom-theme-active button:not(.agy-btn-primary):not(.agy-send-button):
 html.agy-custom-theme-active aside button:not(.agy-btn-primary):not([role="switch"]):hover *,
 html.agy-custom-theme-active aside a:hover *,
 html.agy-custom-theme-active aside [role="button"]:hover *,
+html.agy-custom-theme-active nav button:not(.agy-btn-primary):not([role="switch"]):hover *,
+html.agy-custom-theme-active nav a:hover *,
+html.agy-custom-theme-active nav [role="button"]:hover *,
 html.agy-custom-theme-active .agy-sidebar-row:hover *,
 html.agy-custom-theme-active [data-testid="conversation-row-history"]:hover *,
 html.agy-custom-theme-active [role="dialog"] .settings-sidebar button:not([role="switch"]):hover *,
@@ -1327,8 +1345,8 @@ html.agy-custom-theme-active [role="menu"] [role="menuitem"]:hover *,
 html.agy-custom-theme-active [role="menu"] [role="menuitem"][data-highlighted] *,
 html.agy-custom-theme-active [role="listbox"] [role="option"]:hover *,
 html.agy-custom-theme-active [role="listbox"] [role="option"][data-highlighted] *,
-html.agy-custom-theme-active button:not(.agy-btn-primary):not(.agy-send-button):not([data-testid="send-button"]):not([data-agy-role="composer-submit"]):not(.agy-theme-card):not(.agy-bg-card):not(.agy-color-swatch):not(.agy-accent-swatch):not(.agy-color-swatch-btn):not([role="switch"]):not([class*="bg-red-"]):hover > span,
-html.agy-custom-theme-active button:not(.agy-btn-primary):not(.agy-send-button):not([data-testid="send-button"]):not([data-agy-role="composer-submit"]):not(.agy-theme-card):not(.agy-bg-card):not(.agy-color-swatch):not(.agy-accent-swatch):not(.agy-color-swatch-btn):not([role="switch"]):not([class*="bg-red-"]):hover > div {
+html.agy-custom-theme-active [role="button"]:not(.agy-btn-primary):not(.agy-theme-card):not(.agy-bg-card):not(.agy-color-swatch):not(.agy-accent-swatch):not(.agy-color-swatch-btn):not(.agy-bg-color):not(.agy-m3-remove-btn):not([role="switch"]):not([class*="bg-red-"]):hover *,
+html.agy-custom-theme-active button:not(.agy-btn-primary):not(.agy-send-button):not([data-testid="send-button"]):not([data-agy-role="composer-submit"]):not(.agy-theme-card):not(.agy-bg-card):not(.agy-color-swatch):not(.agy-accent-swatch):not(.agy-color-swatch-btn):not(.agy-bg-color):not(.agy-m3-remove-btn):not([role="switch"]):not([class*="bg-red-"]):hover * {
   color: ${hoverFg} !important;
 }
 

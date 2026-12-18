@@ -815,14 +815,31 @@ function registerIpcHandlers(mgr) {
           claudeUsage: remoteVal.claudeUsage || localVal.claudeUsage || null,
         };
       },
-      "agy-account:switch": (event, name, opts) =>
-        callRemoteOrLocal(event, "POST", "/account/switch", { name, opts: opts || {} }, () =>
-          requireLocalMgr().switchProfile(name, opts || {})
-        ),
-      "agy-account:setAutoSwitch": (event, enabled) =>
-        callRemoteOrLocal(event, "POST", "/account/auto-switch", { enabled: Boolean(enabled) }, () =>
-          requireLocalMgr().setAutoSwitch(Boolean(enabled))
-        ),
+      "agy-account:switch": async (event, name, opts) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (!client) return requireLocalMgr().switchProfile(name, opts || {});
+        const [remoteRes, localRes] = await Promise.allSettled([
+          client.callAccount("POST", "/account/switch", { name, opts: opts || {} }),
+          mgr ? mgr.switchProfile(name, opts || {}) : Promise.resolve(null),
+        ]);
+        const remoteSt = remoteRes.status === "fulfilled" ? remoteRes.value : null;
+        const localSt = localRes.status === "fulfilled" ? localRes.value : null;
+        if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
+        return mergeAccountStatuses(remoteSt, localSt);
+      },
+      "agy-account:setAutoSwitch": async (event, enabled) => {
+        const next = Boolean(enabled);
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (!client) return requireLocalMgr().setAutoSwitch(next);
+        const [remoteRes, localRes] = await Promise.allSettled([
+          client.callAccount("POST", "/account/auto-switch", { enabled: next }),
+          mgr ? Promise.resolve(mgr.setAutoSwitch(next)) : Promise.resolve(null),
+        ]);
+        const remoteSt = remoteRes.status === "fulfilled" ? remoteRes.value : null;
+        const localSt = localRes.status === "fulfilled" ? localRes.value : null;
+        if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
+        return mergeAccountStatuses(remoteSt, localSt);
+      },
       "agy-account:getConfig": (event) =>
         callRemoteOrLocal(event, "GET", "/account/config", undefined, () =>
           requireLocalMgr().getAgenticConfig()

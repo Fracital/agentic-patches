@@ -1977,10 +1977,11 @@ html.agy-bg-active.agy-bg-glass [role="dialog"] .agy-bg-card {
 html.agy-bg-active.agy-bg-glass [role="menu"],
 html.agy-bg-active.agy-bg-glass [role="listbox"],
 html.agy-bg-active.agy-bg-glass #agy-account-menu {
-  background-color: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #0e0e11)) 76%, transparent) !important;
-  backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;
-  -webkit-backdrop-filter: blur(min(var(--agy-panel-blur, 12px), 12px)) !important;
+  background-color: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #0e0e11)) 94%, transparent) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border: 1px solid var(--agy-theme-border, rgba(255, 255, 255, 0.14)) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32) !important;
   isolation: isolate;
 }
 
@@ -1998,7 +1999,9 @@ html.agy-bg-active.agy-bg-glass.agy-theme-light #agy-account-menu,
 html.agy-bg-active.agy-bg-glass.light [role="menu"],
 html.agy-bg-active.agy-bg-glass.light [role="listbox"],
 html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
-  background-color: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #ffffff)) 78%, transparent) !important;
+  background-color: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #ffffff)) 94%, transparent) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border: 1px solid var(--agy-theme-border, rgba(0, 0, 0, 0.14)) !important;
 }
 
