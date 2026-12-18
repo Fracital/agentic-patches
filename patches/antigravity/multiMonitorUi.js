@@ -156,20 +156,55 @@
     return dims ? `${base} \u00b7 ${dims.width}x${dims.height}` : base;
   }
 
+  function normalizeSplitRatioPercent(val) {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return DEFAULT_CONFIG.splitRatio;
+    const pct = num > 0 && num <= 1 ? num * 100 : num;
+    return Math.round(clampNumber(pct, 25, 75, DEFAULT_CONFIG.splitRatio));
+  }
+
   function normalizeConfig(rawConfig) {
     const src = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
     const validModes = WORKFLOW_MODES.map((m) => m.id);
     const workflowMode = validModes.includes(src.workflowMode) ? src.workflowMode : DEFAULT_CONFIG.workflowMode;
     const activeMonitor = src.activeMonitor === "secondary" ? "secondary" : "primary";
+    const promoteOnChat =
+      src.promoteOnChat !== undefined
+        ? Boolean(src.promoteOnChat)
+        : src.rearrangeOnChat !== undefined
+          ? Boolean(src.rearrangeOnChat)
+          : DEFAULT_CONFIG.promoteOnChat;
+    const demoteOnIdle =
+      src.demoteOnIdle !== undefined
+        ? Boolean(src.demoteOnIdle)
+        : src.rearrangeOnIdle !== undefined
+          ? Boolean(src.rearrangeOnIdle)
+          : DEFAULT_CONFIG.demoteOnIdle;
+    const rawGrace =
+      src.idleGraceSeconds !== undefined ? src.idleGraceSeconds : src.idleDemoteDelaySec;
+    const promoteOnFocus =
+      src.promoteOnFocus !== undefined
+        ? Boolean(src.promoteOnFocus)
+        : src.pinFocusedToActive !== undefined
+          ? Boolean(src.pinFocusedToActive)
+          : DEFAULT_CONFIG.promoteOnFocus;
+    const rawMargin =
+      src.edgeMarginPx !== undefined ? src.edgeMarginPx : src.windowMarginPx;
+    const mergeOnSecondaryClose =
+      src.mergeOnSecondaryClose !== undefined
+        ? Boolean(src.mergeOnSecondaryClose)
+        : src.syncCloseMerge !== undefined
+          ? Boolean(src.syncCloseMerge)
+          : DEFAULT_CONFIG.mergeOnSecondaryClose;
     return {
       enabled: Boolean(src.enabled),
       workflowMode,
       activeMonitor,
-      promoteOnChat: src.promoteOnChat !== undefined ? Boolean(src.promoteOnChat) : DEFAULT_CONFIG.promoteOnChat,
-      demoteOnIdle: src.demoteOnIdle !== undefined ? Boolean(src.demoteOnIdle) : DEFAULT_CONFIG.demoteOnIdle,
-      idleGraceSeconds: Math.round(clampNumber(src.idleGraceSeconds, 0, 300, DEFAULT_CONFIG.idleGraceSeconds)),
-      promoteOnFocus: Boolean(src.promoteOnFocus),
-      splitRatio: Math.round(clampNumber(src.splitRatio, 25, 75, DEFAULT_CONFIG.splitRatio)),
+      promoteOnChat,
+      demoteOnIdle,
+      idleGraceSeconds: Math.round(clampNumber(rawGrace, 0, 300, DEFAULT_CONFIG.idleGraceSeconds)),
+      promoteOnFocus,
+      splitRatio: normalizeSplitRatioPercent(src.splitRatio),
       primaryDisplayId: src.primaryDisplayId !== undefined ? src.primaryDisplayId : DEFAULT_CONFIG.primaryDisplayId,
       secondaryDisplayId: src.secondaryDisplayId !== undefined ? src.secondaryDisplayId : DEFAULT_CONFIG.secondaryDisplayId,
       taskbarAware: src.taskbarAware !== undefined ? Boolean(src.taskbarAware) : DEFAULT_CONFIG.taskbarAware,
@@ -177,15 +212,12 @@
         src.hideSecondarySidebar !== undefined
           ? Boolean(src.hideSecondarySidebar)
           : DEFAULT_CONFIG.hideSecondarySidebar,
-      edgeMarginPx: Math.round(clampNumber(src.edgeMarginPx, 0, 24, DEFAULT_CONFIG.edgeMarginPx)),
+      edgeMarginPx: Math.round(clampNumber(rawMargin, 0, 24, DEFAULT_CONFIG.edgeMarginPx)),
       allowSingleMonitorSplit:
         src.allowSingleMonitorSplit !== undefined
           ? Boolean(src.allowSingleMonitorSplit)
           : DEFAULT_CONFIG.allowSingleMonitorSplit,
-      mergeOnSecondaryClose:
-        src.mergeOnSecondaryClose !== undefined
-          ? Boolean(src.mergeOnSecondaryClose)
-          : DEFAULT_CONFIG.mergeOnSecondaryClose,
+      mergeOnSecondaryClose,
       autoEnableOnStartup: Boolean(src.autoEnableOnStartup),
     };
   }
@@ -597,9 +629,87 @@
     let rawPushState = null;
     let rawReplaceState = null;
 
+    let boundBridge = null;
+    const bridgeUnsubs = [];
+
     function getBridge() {
       if (typeof window === "undefined") return null;
-      return window.agyMultiMonitorBridge || null;
+      return window.agyMultiMonitorBridge || window.__agyMmHotBridge || null;
+    }
+
+    function clearBridgeSubs() {
+      while (bridgeUnsubs.length > 0) {
+        const unsub = bridgeUnsubs.pop();
+        try {
+          unsub();
+        } catch {}
+      }
+      boundBridge = null;
+    }
+
+    function bindBridgeIfNeeded() {
+      const bridge = getBridge();
+      if (!bridge || bridge === boundBridge) return false;
+      clearBridgeSubs();
+      boundBridge = bridge;
+      if (typeof bridge.onStateChange === "function") {
+        const unsub = bridge.onStateChange((next) => applyIncomingState(next));
+        if (typeof unsub === "function") bridgeUnsubs.push(unsub);
+      }
+      if (typeof bridge.onApplyPanes === "function") {
+        const unsub = bridge.onApplyPanes((payload) => applyPanesLocally(payload));
+        if (typeof unsub === "function") bridgeUnsubs.push(unsub);
+      }
+      if (typeof bridge.getState === "function") {
+        void Promise.resolve(bridge.getState())
+          .then((next) => applyIncomingState(next))
+          .catch(() => {});
+      }
+      return true;
+    }
+
+    function syncRoleBadge(state) {
+      const doc = getDoc();
+      if (!doc || !doc.body || typeof doc.createElement !== "function") return;
+      const badgeId = "agy-mm-role-badge";
+      let badge = typeof doc.getElementById === "function" ? doc.getElementById(badgeId) : null;
+      const cfg = normalizeConfig(state.config);
+      if (!cfg.enabled) {
+        if (badge && badge.parentNode) {
+          try { badge.parentNode.removeChild(badge); } catch {}
+        }
+        return;
+      }
+      if (!badge) {
+        badge = doc.createElement("div");
+        badge.id = badgeId;
+        badge.className = "agy-mm-role-badge";
+        const label = doc.createElement("span");
+        label.className = "agy-mm-role-badge-label";
+        const mergeBtn = doc.createElement("button");
+        mergeBtn.type = "button";
+        mergeBtn.className = "agy-mm-role-badge-merge";
+        mergeBtn.textContent = "Merge to 1";
+        mergeBtn.title = "Close multi-monitor bridge and merge chats into one window";
+        mergeBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const b = getBridge();
+          if (b && typeof b.setEnabled === "function") {
+            void Promise.resolve(b.setEnabled(false)).catch(() => {});
+          } else {
+            applyConfigPatch({ enabled: false });
+          }
+        });
+        badge.appendChild(label);
+        badge.appendChild(mergeBtn);
+        doc.body.appendChild(badge);
+      }
+      const isSecondary = state.windowRole === "secondary";
+      badge.dataset.role = isSecondary ? "secondary" : "primary";
+      const labelEl = badge.querySelector ? badge.querySelector(".agy-mm-role-badge-label") : null;
+      if (labelEl) {
+        labelEl.textContent = isSecondary ? "Monitor 2 \u00b7 Secondary" : "Monitor 1 \u00b7 Main";
+      }
     }
 
     function getEffectiveState(explicitOverride) {
@@ -638,6 +748,7 @@
         root.setAttribute("data-agy-multimonitor-role", role);
         root.setAttribute("data-agy-hide-secondary-sidebar", hideSidebar ? "1" : "0");
       }
+      syncRoleBadge(state);
     }
 
     function notifyRender() {
@@ -1277,6 +1388,10 @@
 
     function applyPanesLocally(payload) {
       if (typeof window === "undefined" || !payload || typeof payload !== "object") return false;
+      const effectiveCfg = getEffectiveState().config;
+      if (!effectiveCfg.enabled && payload.merged !== true) {
+        return false;
+      }
       const { ids, focusedId, epoch } = payload;
       if (typeof epoch === "number") {
         if (lastAppliedEpoch !== null && epoch < lastAppliedEpoch) return false;
@@ -1567,21 +1682,14 @@
 
       syncHtmlDataAttributes(getEffectiveState());
 
-      const bridge = getBridge();
-      if (bridge) {
-        if (typeof bridge.onStateChange === "function") {
-          const unsub = bridge.onStateChange((next) => applyIncomingState(next));
-          if (typeof unsub === "function") unsubs.push(unsub);
-        }
-        if (typeof bridge.onApplyPanes === "function") {
-          const unsub = bridge.onApplyPanes((payload) => applyPanesLocally(payload));
-          if (typeof unsub === "function") unsubs.push(unsub);
-        }
-        if (typeof bridge.getState === "function") {
-          void Promise.resolve(bridge.getState())
-            .then((next) => applyIncomingState(next))
-            .catch(() => {});
-        }
+      bindBridgeIfNeeded();
+
+      if (typeof window.addEventListener === "function") {
+        const onBridgeReady = () => {
+          bindBridgeIfNeeded();
+        };
+        window.addEventListener("agy-mm-bridge-ready", onBridgeReady);
+        listenerRemovers.push(() => window.removeEventListener("agy-mm-bridge-ready", onBridgeReady));
       }
 
       if (doc && typeof doc.addEventListener === "function") {
@@ -1638,6 +1746,7 @@
           // Ignore teardown errors
         }
       }
+      clearBridgeSubs();
       while (unsubs.length > 0) {
         const unsub = unsubs.pop();
         try {
@@ -1645,6 +1754,11 @@
         } catch {
           // Ignore teardown errors
         }
+      }
+      const doc = getDoc();
+      const badge = doc && typeof doc.getElementById === "function" ? doc.getElementById("agy-mm-role-badge") : null;
+      if (badge && badge.parentNode) {
+        try { badge.parentNode.removeChild(badge); } catch {}
       }
       unhookHistory();
       mountedContainer = null;

@@ -487,3 +487,179 @@ test("syncRuntimePatchDir copies multiMonitor.js and prepends available live dep
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("sanitizeMultiMonitorConfig accepts UI field aliases and splitRatio percentage", () => {
+  const cfg = sanitizeMultiMonitorConfig({
+    enabled: true,
+    splitRatio: 60,
+    promoteOnChat: false,
+    demoteOnIdle: false,
+    idleGraceSeconds: 90,
+    promoteOnFocus: false,
+    edgeMarginPx: 12,
+    mergeOnSecondaryClose: false,
+  });
+  assert.equal(cfg.splitRatio, 0.6);
+  assert.equal(cfg.rearrangeOnChat, false);
+  assert.equal(cfg.rearrangeOnIdle, false);
+  assert.equal(cfg.idleDemoteDelaySec, 90);
+  assert.equal(cfg.pinFocusedToActive, false);
+  assert.equal(cfg.windowMarginPx, 12);
+  assert.equal(cfg.syncCloseMerge, false);
+});
+
+test("closing primary window transitions cleanly back to normal single-window mode on survivor", () => {
+  const makeWin = (id, url) => {
+    const handlers = new Map();
+    const sent = [];
+    const bounds = { x: 0, y: 0, width: 1000, height: 700 };
+    let title = "Antigravity";
+    const wc = {
+      id,
+      isDestroyed: () => false,
+      getURL: () => url,
+      on: (e, fn) => { handlers.set(e, fn); },
+      off: () => {},
+      once: (e, fn) => { handlers.set(e, fn); },
+      send: (ch, payload) => { sent.push({ ch, payload }); },
+    };
+    const win = {
+      id,
+      webContents: wc,
+      isDestroyed: () => false,
+      isMaximized: () => false,
+      getBounds: () => ({ ...bounds }),
+      setBounds: (b) => Object.assign(bounds, b),
+      setTitle: (t) => { title = t; },
+      getTitle: () => title,
+      once: () => {},
+      off: () => {},
+      _sent: sent,
+    };
+    return { win, wc };
+  };
+
+  const p = makeWin(1, "http://127.0.0.1:4000/c/c1?focused=c1");
+  const s = makeWin(2, "http://127.0.0.1:4000/c/c2?focused=c2");
+  const mm = new MultiMonitorController({
+    electron: {
+      screen: {
+        getAllDisplays: () => [
+          { id: 10, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+        ],
+        getPrimaryDisplay: () => ({ id: 10 }),
+      },
+    },
+  });
+  mm.attachWindow(p.win, p.wc);
+  mm.attachWindow(s.win, s.wc);
+  mm.setEnabled(true);
+  assert.equal(p.win.getTitle(), "Antigravity - Monitor 1 (Main)");
+  assert.equal(s.win.getTitle(), "Antigravity - Monitor 2 (Secondary)");
+
+  // Closing primary should promote secondary and merge into normal single-window mode.
+  mm.detachWindow(p.win);
+  const st = mm.getState();
+  assert.equal(st.enabled, false);
+  assert.equal(st.windows.primary.id, 2);
+  assert.equal(st.windows.secondary, null);
+  assert.equal(s.win.getTitle(), "Antigravity");
+  const merged = s.win._sent.at(-1);
+  assert.equal(merged.ch, "agy-multimonitor:apply-panes");
+  assert.equal(merged.payload.merged, true);
+  assert.equal(merged.payload.role, "primary");
+  assert.ok(merged.payload.ids.includes("c1"));
+  assert.ok(merged.payload.ids.includes("c2"));
+  mm.dispose();
+});
+
+test("mainLive hot multi-monitor loopback bridge serves state, updates config, and cleans up", async () => {
+  const mainLive = require(path.resolve("patches/antigravity/mainLive.js"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-hot-mm-test-"));
+  fs.copyFileSync(
+    path.resolve("patches/antigravity/multiMonitor.js"),
+    path.join(tmpDir, "multiMonitor.js")
+  );
+  let saved = {};
+  const injected = [];
+  const win = {
+    id: 42,
+    isDestroyed: () => false,
+    isMaximized: () => false,
+    getBounds: () => ({ x: 0, y: 0, width: 1200, height: 800 }),
+    setBounds: () => {},
+    setTitle: () => {},
+    once: () => {},
+    off: () => {},
+    webContents: {
+      id: 42,
+      isDestroyed: () => false,
+      getURL: () => "http://127.0.0.1:4123/c/chat-a",
+      on: () => {},
+      off: () => {},
+      once: () => {},
+      send: () => {},
+      executeJavaScript: (code) => { injected.push(code); return Promise.resolve(); },
+    },
+  };
+  const service = mainLive.createHotMultiMonitorService(
+    {
+      utilsMod: { getHubWindows: () => [win], getHubWebContents: (w) => w.webContents },
+      lsMod: { getLsPort: () => 4123 },
+      app: { on: () => {}, off: () => {} },
+    },
+    {
+      patchDir: tmpDir,
+      electron: {
+        screen: {
+          getAllDisplays: () => [
+            { id: 1, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+          ],
+          getPrimaryDisplay: () => ({ id: 1 }),
+        },
+      },
+      loadConfig: () => saved,
+      saveConfig: (p) => { saved = { ...saved, ...p }; },
+      writeStateFile: true,
+    }
+  );
+  try {
+    const { baseUrl, port } = await service.readyPromise;
+    assert.ok(port > 0);
+    assert.equal(injected.length >= 1, true);
+    assert.ok(injected[0].includes("__agyMmHotBridge"));
+
+    // State file must NOT expose bearer token.
+    const stateFile = JSON.parse(fs.readFileSync(path.join(tmpDir, mainLive.HOT_STATE_FILENAME), "utf8"));
+    assert.equal(stateFile.port, port);
+    assert.equal(stateFile.token, undefined);
+
+    // Rejects unauthorized requests.
+    const unauth = await fetch(`${baseUrl}/state`);
+    assert.equal(unauth.status, 401);
+
+    // Accepts authenticated GET /state and POST /update-config.
+    const headers = {
+      Authorization: `Bearer ${service.getToken()}`,
+      "Content-Type": "application/json",
+    };
+    const res = await fetch(`${baseUrl}/state`, { headers });
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.primaryWindowId, 42);
+    assert.equal(json.windowRoleLabels.primary, "Monitor 1 (Main)");
+
+    const upd = await fetch(`${baseUrl}/update-config`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ workflowMode: "even-split", splitRatio: 60 }),
+    });
+    assert.equal(upd.status, 200);
+    const updJson = await upd.json();
+    assert.equal(updJson.config.workflowMode, "even-split");
+    assert.equal(updJson.config.splitRatio, 0.6);
+  } finally {
+    service.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

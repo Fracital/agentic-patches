@@ -1,5 +1,16 @@
 "use strict";
 
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+
+const HOT_STATE_FILENAME = "multimonitor-hot.json";
+const HOT_GLOBAL_KEY = "__agyHotMultiMonitor";
+const BRIDGE_GLOBAL_NAME = "__agyMmHotBridge";
+const BRIDGE_READY_EVENT = "agy-mm-bridge-ready";
+
 let lastRawUrl = "";
 let lastSafeHubPath = null;
 
@@ -38,6 +49,576 @@ function extractSafeHubPath(rawUrl) {
   lastRawUrl = rawUrl;
   lastSafeHubPath = result;
   return result;
+}
+
+function getAgenticConfigDir() {
+  if (process.env.AGENTIC_PATCHES_CONFIG_DIR) {
+    return path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR);
+  }
+  const home = os.homedir();
+  if (process.platform === "win32") {
+    return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "agentic-patches");
+  }
+  if (process.platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "agentic-patches");
+  }
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches");
+}
+
+function getAgenticConfigFile() {
+  return path.join(getAgenticConfigDir(), "config.json");
+}
+
+function readAgenticConfig() {
+  try {
+    const cfgPath = getAgenticConfigFile();
+    if (!fs.existsSync(cfgPath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeAgenticConfig(partial) {
+  try {
+    const cfgPath = getAgenticConfigFile();
+    const cur = readAgenticConfig();
+    const next = {
+      ...cur,
+      ...(partial && typeof partial === "object" ? partial : {}),
+    };
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    const tmp = `${cfgPath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, cfgPath);
+    return next;
+  } catch {
+    return {};
+  }
+}
+
+function isAllowedLoopbackOrigin(origin) {
+  if (!origin || typeof origin !== "string") return false;
+  try {
+    const parsed = new URL(origin);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total <= 1024 * 1024) chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (chunks.length === 0) return resolve({});
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        resolve(parsed && typeof parsed === "object" ? parsed : {});
+      } catch {
+        resolve({});
+      }
+    });
+    req.on("error", () => resolve({}));
+  });
+}
+
+function tokensEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  try {
+    return crypto.timingSafeEqual(bufA, bufB);
+  } catch {
+    return false;
+  }
+}
+
+function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
+  return `(() => {
+    const BASE = ${JSON.stringify(baseUrl)};
+    const TOKEN = ${JSON.stringify(token)};
+    const WIN_ID = ${JSON.stringify(windowId)};
+    const prev = window.${BRIDGE_GLOBAL_NAME};
+    if (prev && typeof prev._dispose === "function") {
+      try { prev._dispose(); } catch {}
+    }
+
+    const stateListeners = new Set();
+    const applyListeners = new Set();
+    let es = null;
+    let disposed = false;
+
+    function annotateState(st) {
+      if (!st || typeof st !== "object") return st;
+      const role =
+        WIN_ID !== null &&
+        st.secondaryWindowId !== null &&
+        st.secondaryWindowId !== undefined &&
+        String(st.secondaryWindowId) === String(WIN_ID)
+          ? "secondary"
+          : "primary";
+      return { ...st, windowRole: role };
+    }
+
+    function emitState(st) {
+      const next = annotateState(st);
+      for (const fn of [...stateListeners]) {
+        try { fn(next); } catch {}
+      }
+    }
+
+    function emitApplyPanes(payload) {
+      if (!payload || typeof payload !== "object") return;
+      for (const fn of [...applyListeners]) {
+        try { fn(payload); } catch {}
+      }
+    }
+
+    function connectSse() {
+      if (disposed || typeof EventSource !== "function") return;
+      try {
+        es = new EventSource(BASE + "/events?token=" + encodeURIComponent(TOKEN));
+        es.addEventListener("state", (ev) => {
+          try {
+            emitState(JSON.parse(ev.data));
+          } catch {}
+        });
+        es.addEventListener("apply-panes", (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (!msg || typeof msg !== "object") return;
+            if (
+              msg.windowId !== undefined &&
+              msg.windowId !== null &&
+              WIN_ID !== null &&
+              String(msg.windowId) !== String(WIN_ID)
+            ) {
+              return;
+            }
+            emitApplyPanes(msg.payload || msg);
+          } catch {}
+        });
+      } catch {}
+    }
+
+    async function callApi(method, pathname, body) {
+      const headers = {
+        Authorization: "Bearer " + TOKEN,
+      };
+      const init = { method, headers };
+      if (body !== undefined) {
+        headers["Content-Type"] = "application/json";
+        init.body = JSON.stringify(body);
+      }
+      const res = await fetch(BASE + pathname, init);
+      if (!res.ok) {
+        throw new Error("Multi-monitor hot bridge HTTP " + res.status);
+      }
+      const json = await res.json();
+      if (pathname === "/state" || json?.config) {
+        return annotateState(json);
+      }
+      return json;
+    }
+
+    const bridge = {
+      isHotBridge: true,
+      getState: () => callApi("GET", "/state"),
+      setEnabled: (enabled) => callApi("POST", "/set-enabled", { enabled: Boolean(enabled) }),
+      updateConfig: (partial) => callApi("POST", "/update-config", partial && typeof partial === "object" ? partial : {}),
+      saveConfig: (partial) => callApi("POST", "/update-config", partial && typeof partial === "object" ? partial : {}),
+      swapMonitors: () => callApi("POST", "/swap", {}),
+      resnap: () => callApi("POST", "/resnap", {}),
+      resnapWindows: () => callApi("POST", "/resnap", {}),
+      reportActivity: (payload) => callApi("POST", "/report-activity", payload && typeof payload === "object" ? payload : {}),
+      reportWindowPanes: (payload) => callApi("POST", "/report-panes", payload && typeof payload === "object" ? payload : {}),
+      pinConversation: (conversationId, side) => callApi("POST", "/pin", { conversationId, side }),
+      moveConversation: (conversationId, targetSide) => callApi("POST", "/move", { conversationId, targetSide }),
+      rebalanceNow: () => callApi("POST", "/rebalance", {}),
+      onStateChange: (cb) => {
+        if (typeof cb !== "function") return () => {};
+        stateListeners.add(cb);
+        return () => stateListeners.delete(cb);
+      },
+      onApplyPanes: (cb) => {
+        if (typeof cb !== "function") return () => {};
+        applyListeners.add(cb);
+        return () => applyListeners.delete(cb);
+      },
+      _dispatchApplyPanes: emitApplyPanes,
+      _dispatchState: emitState,
+      _dispose: () => {
+        disposed = true;
+        stateListeners.clear();
+        applyListeners.clear();
+        if (es) {
+          try { es.close(); } catch {}
+          es = null;
+        }
+      },
+    };
+
+    window.${BRIDGE_GLOBAL_NAME} = bridge;
+    connectSse();
+    try {
+      window.dispatchEvent(new CustomEvent(${JSON.stringify(BRIDGE_READY_EVENT)}, { detail: { windowId: WIN_ID } }));
+    } catch {}
+  })();`;
+}
+
+function getHubContentsForWindow(utilsMod, win) {
+  if (!win || win.isDestroyed?.()) return null;
+  if (typeof utilsMod?.getHubWebContents === "function") {
+    try {
+      const wc = utilsMod.getHubWebContents(win);
+      if (wc && !wc.isDestroyed?.()) return wc;
+    } catch {}
+  }
+  const wc = win.webContents || null;
+  return wc && !wc.isDestroyed?.() ? wc : null;
+}
+
+function getWindowId(win, wc) {
+  if (win && win.id !== undefined && win.id !== null) return win.id;
+  if (wc && wc.id !== undefined && wc.id !== null) return wc.id;
+  return null;
+}
+
+function disposeHotMultiMonitor() {
+  const existing = globalThis[HOT_GLOBAL_KEY];
+  if (!existing) return;
+  globalThis[HOT_GLOBAL_KEY] = null;
+  try {
+    existing.dispose();
+  } catch {}
+}
+
+function createHotMultiMonitorService(ctx, opts = {}) {
+  const patchDir = opts.patchDir || __dirname;
+  const electronMod = opts.electron || (() => {
+    try {
+      return require("electron");
+    } catch {
+      return null;
+    }
+  })();
+  const loadConfig = typeof opts.loadConfig === "function" ? opts.loadConfig : readAgenticConfig;
+  const saveConfig = typeof opts.saveConfig === "function" ? opts.saveConfig : writeAgenticConfig;
+  const writeStateFile = opts.writeStateFile !== false;
+  const utilsMod = ctx?.utilsMod || null;
+  const lsMod = ctx?.lsMod || null;
+  const app = ctx?.app || null;
+
+  const mmPath = path.join(patchDir, "multiMonitor.js");
+  if (!fs.existsSync(mmPath)) {
+    return null;
+  }
+  let mmMod;
+  try {
+    const resolved = require.resolve(mmPath);
+    if (require.cache[resolved]) {
+      delete require.cache[resolved];
+    }
+    mmMod = require(resolved);
+  } catch (err) {
+    console.warn("[MainLive] Failed to load multiMonitor.js:", err?.message || err);
+    return null;
+  }
+  if (typeof mmMod?.MultiMonitorController !== "function") {
+    return null;
+  }
+
+  const token = crypto.randomBytes(24).toString("hex");
+  const sseClients = new Set();
+  const windowHookCleanups = [];
+  let server = null;
+  let baseUrl = "";
+  let port = 0;
+  let disposed = false;
+
+  const writeSseEvent = (res, eventName, data) => {
+    try {
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+    } catch {
+      sseClients.delete(res);
+    }
+  };
+
+  const broadcastSse = (eventName, data) => {
+    for (const res of [...sseClients]) {
+      writeSseEvent(res, eventName, data);
+    }
+  };
+
+  const injectBridgeIntoWindow = (win) => {
+    if (disposed || !baseUrl) return;
+    const wc = getHubContentsForWindow(utilsMod, win);
+    if (!wc || typeof wc.executeJavaScript !== "function") return;
+    const windowId = getWindowId(win, wc);
+    const script = buildHotBridgeInjectScript({ baseUrl, token, windowId });
+    try {
+      void Promise.resolve(wc.executeJavaScript(script, true)).catch(() => {});
+    } catch {}
+  };
+
+  const controller = new mmMod.MultiMonitorController({
+    electron: electronMod,
+    utilsMod,
+    lsMod,
+    loadConfig,
+    saveConfig,
+    broadcastFn: (state) => {
+      broadcastSse("state", state);
+    },
+    sendApplyPanesFn: (entry, payload) => {
+      const windowId = getWindowId(entry?.win, entry?.hubContents);
+      broadcastSse("apply-panes", { windowId, payload });
+      const wc = entry?.hubContents;
+      if (wc && !wc.isDestroyed?.() && typeof wc.executeJavaScript === "function") {
+        const js = `window.${BRIDGE_GLOBAL_NAME}?._dispatchApplyPanes?.(${JSON.stringify(payload)});`;
+        try {
+          void Promise.resolve(wc.executeJavaScript(js, true)).catch(() => {});
+        } catch {}
+      }
+    },
+    log: (...args) => console.warn(...args),
+  });
+
+  const handleHttpRequest = async (req, res) => {
+    const origin = req.headers.origin;
+    if (isAllowedLoopbackOrigin(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    }
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    let urlObj;
+    try {
+      urlObj = new URL(req.url || "/", "http://127.0.0.1");
+    } catch {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Bad request" }));
+      return;
+    }
+
+    const authHeader = String(req.headers.authorization || "");
+    const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const queryToken = urlObj.pathname === "/events" ? String(urlObj.searchParams.get("token") || "") : "";
+    if (!tokensEqual(bearer || queryToken, token)) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Unauthorized" }));
+      return;
+    }
+
+    if (req.method === "GET" && urlObj.pathname === "/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      });
+      res.write(": ok\n\n");
+      sseClients.add(res);
+      writeSseEvent(res, "state", controller.getState());
+      req.on("close", () => {
+        sseClients.delete(res);
+      });
+      return;
+    }
+
+    const sendJson = (status, data) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+
+    try {
+      if (req.method === "GET" && urlObj.pathname === "/state") {
+        sendJson(200, controller.getState());
+        return;
+      }
+
+      if (req.method === "POST") {
+        const body = await readJsonBody(req);
+        switch (urlObj.pathname) {
+          case "/set-enabled":
+            sendJson(200, controller.setEnabled(Boolean(body.enabled)));
+            return;
+          case "/update-config":
+            sendJson(200, controller.updateConfig(body));
+            return;
+          case "/swap":
+            sendJson(200, controller.swapMonitors());
+            return;
+          case "/resnap":
+            sendJson(200, controller.resnapWindows());
+            return;
+          case "/report-activity":
+            sendJson(200, controller.reportActivity(body));
+            return;
+          case "/report-panes":
+            sendJson(200, controller.reportWindowPanes(body));
+            return;
+          case "/pin":
+            sendJson(200, controller.pinConversation(body.conversationId, body.side));
+            return;
+          case "/move":
+            sendJson(200, controller.moveConversation(body.conversationId, body.targetSide));
+            return;
+          case "/rebalance":
+            sendJson(200, controller.rebalanceNow());
+            return;
+          default:
+            break;
+        }
+      }
+      sendJson(404, { error: "Not found" });
+    } catch (err) {
+      sendJson(500, { error: String(err?.message || err) });
+    }
+  };
+
+  server = http.createServer((req, res) => {
+    void handleHttpRequest(req, res);
+  });
+
+  const attachWindowAndHook = (win) => {
+    if (disposed || !win || win.isDestroyed?.()) return;
+    const wc = getHubContentsForWindow(utilsMod, win);
+    if (!wc) return;
+    controller.attachWindow(win, wc);
+    const onLoad = () => injectBridgeIntoWindow(win);
+    if (typeof wc.on === "function") {
+      wc.on("dom-ready", onLoad);
+      wc.on("did-finish-load", onLoad);
+      windowHookCleanups.push(() => {
+        try {
+          wc.off?.("dom-ready", onLoad);
+          wc.off?.("did-finish-load", onLoad);
+        } catch {}
+      });
+    }
+    if (baseUrl) {
+      injectBridgeIntoWindow(win);
+    }
+  };
+
+  const onBrowserWindowCreated = (_event, win) => {
+    if (disposed) return;
+    setTimeout(() => {
+      attachWindowAndHook(win);
+    }, 60);
+  };
+
+  if (app && typeof app.on === "function") {
+    app.on("browser-window-created", onBrowserWindowCreated);
+  }
+
+  const readyPromise = new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.removeListener("error", reject);
+      const addr = server.address();
+      port = addr && typeof addr === "object" ? addr.port : 0;
+      baseUrl = `http://127.0.0.1:${port}`;
+      server.unref?.();
+      controller.init();
+
+      const wins = typeof utilsMod?.getHubWindows === "function" ? utilsMod.getHubWindows() : [];
+      if (Array.isArray(wins)) {
+        for (const win of wins) {
+          attachWindowAndHook(win);
+        }
+      }
+
+      if (writeStateFile && port > 0) {
+        const statePath = path.join(patchDir, HOT_STATE_FILENAME);
+        try {
+          const payload = JSON.stringify({
+            port,
+            pid: process.pid,
+            startedAt: new Date().toISOString(),
+          });
+          fs.writeFileSync(statePath, payload, { mode: 0o600 });
+        } catch {}
+      }
+
+      resolve({ port, baseUrl });
+    });
+  });
+
+  const handle = {
+    controller,
+    server,
+    readyPromise,
+    getPort: () => port,
+    getBaseUrl: () => baseUrl,
+    getToken: () => token,
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      if (app && typeof app.off === "function") {
+        try {
+          app.off("browser-window-created", onBrowserWindowCreated);
+        } catch {}
+      } else if (app && typeof app.removeListener === "function") {
+        try {
+          app.removeListener("browser-window-created", onBrowserWindowCreated);
+        } catch {}
+      }
+      while (windowHookCleanups.length > 0) {
+        const fn = windowHookCleanups.pop();
+        try {
+          fn();
+        } catch {}
+      }
+      for (const res of [...sseClients]) {
+        try {
+          res.end();
+        } catch {}
+      }
+      sseClients.clear();
+      try {
+        controller.dispose();
+      } catch {}
+      try {
+        server.close();
+      } catch {}
+    },
+  };
+
+  return handle;
+}
+
+function ensureHotMultiMonitor(ctx) {
+  if (!ctx || globalThis.__agyNativeMultiMonitorActive === true) {
+    return null;
+  }
+  disposeHotMultiMonitor();
+  const handle = createHotMultiMonitorService(ctx, { patchDir: __dirname });
+  if (handle) {
+    globalThis[HOT_GLOBAL_KEY] = handle;
+    handle.readyPromise.catch((err) => {
+      console.warn("[MainLive] Hot multi-monitor bridge failed to listen:", err?.message || err);
+    });
+  }
+  return handle;
 }
 
 function toggleTray(ctx) {
@@ -82,7 +663,6 @@ function buildTrayActions(ctx) {
     {
       label: "Quit",
       click: () => {
-        // Triggers 'before-quit' to run graceful cleanup without confirmation.
         app?.quit?.();
       },
     },
@@ -90,6 +670,7 @@ function buildTrayActions(ctx) {
 }
 
 function rebuildTray(ctx) {
+  ensureHotMultiMonitor(ctx);
   const trayMod = ctx?.trayMod;
   if (!trayMod || typeof trayMod.createTray !== "function") return false;
   trayMod.createTray(buildTrayActions(ctx), () => toggleTray(ctx));
@@ -97,8 +678,14 @@ function rebuildTray(ctx) {
 }
 
 module.exports = {
+  HOT_STATE_FILENAME,
+  BRIDGE_GLOBAL_NAME,
+  BRIDGE_READY_EVENT,
   extractSafeHubPath,
   toggleTray,
   buildTrayActions,
   rebuildTray,
+  ensureHotMultiMonitor,
+  disposeHotMultiMonitor,
+  createHotMultiMonitorService,
 };

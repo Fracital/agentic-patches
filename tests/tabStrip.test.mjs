@@ -750,3 +750,37 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   assert.equal(env.document.querySelector("#agy-browser-tabstrip"), null);
   assert.equal(env.document.querySelector("#agy-sidebar-restore-pill"), null);
 });
+
+test("tabStrip suppresses blank dot on idle tabs and renders running/unread dots + legacy callback aliases", () => {
+  const env = createMockDomEnv({ initialStorage: {} });
+  const events = [];
+  env.api.init({
+    initialState: { position: "top", visible: true },
+    callbacks: {
+      openConversation: (id) => events.push(`open:${id}`),
+      newConversation: () => events.push("new"),
+    },
+    dataOverride: {
+      tabs: [
+        { id: "idle1", title: "Idle Chat", active: false, running: false, unread: false },
+        { id: "run1", title: "Running Chat", active: false, running: true, unread: false },
+        { id: "unr1", title: "Unread Chat", active: false, running: false, unread: true },
+      ],
+    },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const tabs = root.querySelectorAll(".agy-tab");
+  assert.equal(tabs.length, 3);
+  // Idle tab has NO blank grey dot.
+  assert.equal(tabs[0].querySelector(".agy-tab-dot"), null);
+  // Running tab has running dot.
+  assert.ok(tabs[1].querySelector(".agy-tab-dot--running"));
+  // Unread tab has unread dot.
+  assert.ok(tabs[2].querySelector(".agy-tab-dot--unread"));
+
+  // Legacy callback aliases work when onSelectTab / onNewChat are not supplied.
+  tabs[0].dispatch("click");
+  root.querySelector(".agy-tabstrip-new").dispatch("click");
+  assert.deepEqual(events, ["open:idle1", "new"]);
+  env.api.destroy();
+});

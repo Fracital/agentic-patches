@@ -6436,24 +6436,77 @@ html.agy-custom-theme-active .agy-btn-primary {
     }, 180);
   }
 
+  function parseOpenSplitIds(pathname, search) {
+    const m = /\/c\/([^/?#]+)/.exec(String(pathname || ""));
+    const ids = [];
+    if (m && m[1]) {
+      for (const part of m[1].split("+")) {
+        let dec = part;
+        try {
+          dec = decodeURIComponent(part);
+        } catch {}
+        const clean = String(dec || "").trim();
+        if (clean && !ids.includes(clean)) ids.push(clean);
+      }
+    }
+    let focused = "";
+    try {
+      const sp = new URLSearchParams(String(search || ""));
+      focused = String(sp.get("focused") || "").trim();
+    } catch {}
+    return { ids, focused };
+  }
+
+  function navigateSpaPath(targetPath) {
+    if (!targetPath) return;
+    window.history.pushState(null, "", targetPath);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }
+
+  function clickNativeConversationRow(convId) {
+    if (!convId) return false;
+    const escaped = String(convId).replace(/["\\]/g, "\\$&");
+    const row = document.querySelector(`[data-testid="conversation-row-sidebar"][data-cascade-id="${escaped}"]`);
+    const link = row?.querySelector?.('a[href*="/c/"]') || document.querySelector(`a[href="/c/${escaped}"]`);
+    if (link && typeof link.click === "function") {
+      link.click();
+      return true;
+    }
+    return false;
+  }
+
+  function clickNativeSelector(selector) {
+    const el = document.querySelector(selector);
+    if (el && typeof el.click === "function") {
+      el.click();
+      return true;
+    }
+    return false;
+  }
+
+  function getActiveMultiMonitorBridge() {
+    return window.agyMultiMonitorBridge || window.__agyMmHotBridge || null;
+  }
+
   function syncTabStripProfileAndMm() {
     const strip = window.__agyTabStrip;
     if (!strip) return;
+    const name = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    const plan = getActiveAccountPlanLabel();
+    const avatarUrl = getAvatarUrl();
     if (typeof strip.setProfileInfo === "function") {
-      strip.setProfileInfo({
-        displayName: latestIdentity?.displayName || DEFAULT_DISPLAY_NAME,
-        planLabel: getActiveAccountPlanLabel(),
-        avatarUrl: getAvatarUrl(),
-      });
+      strip.setProfileInfo({ name, plan, displayName: name, planLabel: plan, avatarUrl });
     }
     const mmState = window.__agyMultiMonitorUi?.getState?.();
     if (mmState && typeof strip.setMultiMonitorInfo === "function") {
-      const paneAssignments = {};
-      for (const id of mmState.primaryIds || []) paneAssignments[id] = "primary";
-      for (const id of mmState.secondaryIds || []) paneAssignments[id] = "secondary";
+      const tabMonitors = {};
+      for (const id of mmState.partition?.primaryIds || mmState.primaryIds || []) tabMonitors[id] = 1;
+      for (const id of mmState.partition?.secondaryIds || mmState.secondaryIds || []) tabMonitors[id] = 2;
       strip.setMultiMonitorInfo({
+        active: Boolean(mmState.config?.enabled),
         enabled: Boolean(mmState.config?.enabled),
-        paneAssignments,
+        tabMonitors,
+        paneAssignments: tabMonitors,
       });
     }
   }
@@ -6466,22 +6519,91 @@ html.agy-custom-theme-active .agy-btn-primary {
           syncTabStripProfileAndMm();
           if (mmTabActive) renderMultiMonitorViewContent();
         },
+        onRender: () => {
+          syncTabStripProfileAndMm();
+        },
       });
       window.__agyMultiMonitorUi.init({
         onStateChange: () => {
           syncTabStripProfileAndMm();
           if (mmTabActive) renderMultiMonitorViewContent();
         },
+        onRender: () => {
+          syncTabStripProfileAndMm();
+        },
       });
     }
 
     if (isModEnabled("browserTabBar") && window.__agyTabStrip?.init) {
+      const handleSelectConversation = (convId, _tab, ev) => {
+        if (!convId) return;
+        const { ids } = parseOpenSplitIds(window.location.pathname, window.location.search);
+        if (ev && (ev.ctrlKey || ev.metaKey || ev.shiftKey)) {
+          const merged = ids.includes(convId) ? ids : [...ids, convId];
+          navigateSpaPath(`/c/${merged.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(convId)}`);
+          return;
+        }
+        if (ids.length > 1 && ids.includes(convId)) {
+          // Focus inside existing split view without tearing siblings apart.
+          navigateSpaPath(`/c/${ids.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(convId)}`);
+          return;
+        }
+        if (!clickNativeConversationRow(convId)) {
+          navigateSpaPath(`/c/${encodeURIComponent(convId)}`);
+        }
+      };
+
+      const handleOpenSplitPane = (convId) => {
+        if (!convId) return;
+        const { ids } = parseOpenSplitIds(window.location.pathname, window.location.search);
+        const merged = ids.includes(convId) ? ids : [...ids, convId];
+        navigateSpaPath(`/c/${merged.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(convId)}`);
+      };
+
+      const handleCloseTab = (convId) => {
+        if (!convId) return;
+        const { ids } = parseOpenSplitIds(window.location.pathname, window.location.search);
+        if (ids.includes(convId)) {
+          const remaining = ids.filter((id) => id !== convId);
+          if (remaining.length > 0) {
+            navigateSpaPath(`/c/${remaining.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(remaining[0])}`);
+          } else {
+            navigateSpaPath("/");
+          }
+        }
+      };
+
+      const handleNewChat = () => {
+        if (!clickNativeSelector('[data-testid="new-conversation-button"]')) {
+          navigateSpaPath("/");
+        }
+      };
+
+      const handleMoveToMonitor = (convId, side) => {
+        const normalized = side === 2 || side === "secondary" ? "secondary" : "primary";
+        const bridge = getActiveMultiMonitorBridge();
+        if (bridge && typeof bridge.moveConversation === "function") {
+          void Promise.resolve(bridge.moveConversation(convId, normalized)).catch(() => {});
+        }
+      };
+
+      const name = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+      const plan = getActiveAccountPlanLabel();
       window.__agyTabStrip.setCallbacks?.({
         openSettings: () => {
           clickNativeSettingsButton();
         },
         openSsh: () => {
           clickNativeSshButton();
+        },
+        onOpenSearch: () => {
+          clickNativeSelector('[aria-label="Search Conversations"]');
+        },
+        onOpenAutomations: () => {
+          clickNativeSelector('[data-testid="automations-button"]');
+        },
+        onOpenPlugins: () => {
+          clickNativeSelector('[data-testid="plugins-button"]');
         },
         openProfileMenu: (anchorEl) => {
           if (anchorEl instanceof HTMLElement) {
@@ -6490,10 +6612,10 @@ html.agy-custom-theme-active .agy-btn-primary {
           }
         },
         toggleMultiMonitor: () => {
-          const bridge = window.agyMultiMonitorBridge;
+          const bridge = getActiveMultiMonitorBridge();
           const cur = Boolean(window.__agyMultiMonitorUi?.getState?.()?.config?.enabled);
           if (bridge && typeof bridge.setEnabled === "function") {
-            void bridge.setEnabled(!cur);
+            void Promise.resolve(bridge.setEnabled(!cur)).catch(() => {});
           } else {
             openMultiMonitorSettingsFromUi();
           }
@@ -6501,22 +6623,19 @@ html.agy-custom-theme-active .agy-btn-primary {
         openMultiMonitorSettings: () => {
           openMultiMonitorSettingsFromUi();
         },
-        moveToMonitor: (convId, side) => {
-          void window.agyMultiMonitorBridge?.moveConversation?.(convId, side);
-        },
-        openConversation: (convId) => {
-          if (!convId) return;
-          const target = `/c/${convId}`;
-          window.history.pushState(null, "", target);
-          window.dispatchEvent(new PopStateEvent("popstate"));
-        },
-        newConversation: () => {
-          window.history.pushState(null, "", "/");
-          window.dispatchEvent(new PopStateEvent("popstate"));
-        },
+        onSelectTab: handleSelectConversation,
+        openConversation: handleSelectConversation,
+        onOpenSplitPane: handleOpenSplitPane,
+        onCloseTab: handleCloseTab,
+        onNewChat: handleNewChat,
+        newConversation: handleNewChat,
+        onMoveToMonitor: handleMoveToMonitor,
+        moveToMonitor: handleMoveToMonitor,
         getProfileSummary: () => ({
-          displayName: latestIdentity?.displayName || DEFAULT_DISPLAY_NAME,
-          planLabel: getActiveAccountPlanLabel(),
+          name,
+          plan,
+          displayName: name,
+          planLabel: plan,
           avatarUrl: getAvatarUrl(),
         }),
       });

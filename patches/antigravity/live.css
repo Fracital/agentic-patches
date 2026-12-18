@@ -3705,6 +3705,68 @@ html.agy-theme-light {
   height: var(--agy-tabstrip-h);
   border-bottom-width: 1px;
   flex-direction: row;
+  -webkit-app-region: drag;
+}
+
+#agy-browser-tabstrip.agy-tabstrip--top .agy-tab,
+#agy-browser-tabstrip.agy-tabstrip--top .agy-tab-group-pill,
+#agy-browser-tabstrip.agy-tabstrip--top .agy-tabstrip-action,
+#agy-browser-tabstrip.agy-tabstrip--top .agy-tabstrip-new,
+#agy-browser-tabstrip.agy-tabstrip--top .agy-tabstrip-profile,
+#agy-browser-tabstrip.agy-tabstrip--top .agy-tabstrip-winbtn,
+#agy-browser-tabstrip.agy-tabstrip--top .agy-tab-close {
+  -webkit-app-region: no-drag;
+}
+
+.agy-tabstrip-leading {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  padding-right: 6px;
+  border-right: 1px solid var(--agy-tabstrip-border);
+}
+
+.agy-tabstrip--left .agy-tabstrip-leading,
+.agy-tabstrip--right .agy-tabstrip-leading {
+  border-right: 0;
+  border-bottom: 1px solid var(--agy-tabstrip-border);
+  padding-right: 0;
+  padding-bottom: 6px;
+}
+
+.agy-tabstrip-wincontrols {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 6px;
+  padding-left: 6px;
+  border-left: 1px solid var(--agy-tabstrip-border);
+}
+
+.agy-tabstrip-winbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--agy-tabstrip-fg);
+  opacity: 0.82;
+  cursor: pointer;
+  transition: background 120ms ease, opacity 120ms ease;
+}
+
+.agy-tabstrip-winbtn:hover {
+  opacity: 1;
+  background: var(--agy-tabstrip-surface-hover);
+}
+
+.agy-tabstrip-winbtn--close:hover {
+  background: #e81123;
+  color: #ffffff;
 }
 
 #agy-browser-tabstrip.agy-tabstrip--bottom {
@@ -3738,22 +3800,31 @@ html.agy-theme-light {
   padding: 10px 8px;
 }
 
-html[data-agy-sidebar-hidden="1"] #agy-browser-tabstrip {
+html[data-agy-sidebar-hidden="1"] #agy-browser-tabstrip,
+html[data-agy-native-mode="1"] #agy-browser-tabstrip {
   display: none !important;
 }
 
-/* Offset app shell cleanly when top/bottom/right/left tab bar is visible */
+/* 1:1 Native Sidebar Repositioning & Horizontal Mode Deduplication */
+html[data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) [data-agy-native-shell="1"] {
+  flex-direction: row-reverse !important;
+}
+
+html[data-agy-sidebar-pos="top"] [data-agy-native-sidebar-wrap="1"],
+html[data-agy-sidebar-pos="top"] [data-agy-native-sidebar-resizer="1"],
+html[data-agy-sidebar-pos="bottom"] [data-agy-native-sidebar-wrap="1"],
+html[data-agy-sidebar-pos="bottom"] [data-agy-native-sidebar-resizer="1"],
+html[data-agy-sidebar-hidden="1"] [data-agy-native-sidebar-wrap="1"],
+html[data-agy-sidebar-hidden="1"] [data-agy-native-sidebar-resizer="1"] {
+  display: none !important;
+}
+
+/* Offset app shell cleanly when top/bottom tab bar is visible (never squash native left/right sidebar) */
 html[data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) body {
   padding-top: var(--agy-tabstrip-h) !important;
   height: 100vh !important;
   box-sizing: border-box !important;
   overflow: hidden !important;
-}
-
-html[data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) #root,
-html[data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) body > div:first-of-type {
-  max-height: 100% !important;
-  height: 100% !important;
 }
 
 html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) body {
@@ -3763,18 +3834,12 @@ html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) body {
   overflow: hidden !important;
 }
 
-html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root,
-html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) body > div:first-of-type {
-  max-height: 100% !important;
-  height: 100% !important;
-}
-
-html[data-agy-sidebar-pos="left"]:not([data-agy-sidebar-hidden="1"]) body {
+html[data-agy-sidebar-pos="left"]:not([data-agy-native-mode="1"]):not([data-agy-sidebar-hidden="1"]) body {
   padding-left: var(--agy-tabstrip-w) !important;
   box-sizing: border-box !important;
 }
 
-html[data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) body {
+html[data-agy-sidebar-pos="right"]:not([data-agy-native-mode="1"]):not([data-agy-sidebar-hidden="1"]) body {
   padding-right: var(--agy-tabstrip-w) !important;
   box-sizing: border-box !important;
 }
@@ -3929,8 +3994,8 @@ html[data-agy-hide-secondary-sidebar="1"] body {
   align-items: center;
   gap: 6px;
   height: 29px;
-  min-width: 78px;
-  max-width: 162px;
+  min-width: 68px;
+  max-width: 148px;
   padding: 0 7px 0 9px;
   border: 1px solid transparent;
   border-radius: 9px;
@@ -4028,14 +4093,68 @@ html[data-agy-hide-secondary-sidebar="1"] body {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--agy-tabstrip-fg) 30%, transparent);
   flex: 0 0 auto;
 }
 
+.agy-tab-dot--running,
 .agy-tab[data-running="1"] .agy-tab-dot {
   background: #34a853;
-  box-shadow: 0 0 0 3px rgba(52, 168, 83, 0.22);
-  animation: agy-pulse-dot 1.4s ease-in-out infinite;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.72), 0 0 0 3.5px rgba(52, 168, 83, 0.34);
+  animation: agy-pulse-dot 1.3s ease-in-out infinite;
+}
+
+.agy-tab-dot--unread,
+.agy-tab[data-unread="1"] .agy-tab-dot {
+  background: var(--agy-tabstrip-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--agy-tabstrip-accent) 28%, transparent);
+}
+
+/* Multi-Monitor role badge so Main vs Secondary window is unmistakable */
+.agy-mm-role-badge {
+  position: fixed;
+  bottom: 12px;
+  right: 12px;
+  z-index: 99984;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px 5px 11px;
+  border: 1px solid var(--agy-tabstrip-border);
+  border-radius: 999px;
+  background: var(--agy-tabstrip-bg);
+  color: var(--agy-tabstrip-fg);
+  font-size: 11px;
+  font-weight: 600;
+  backdrop-filter: blur(18px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+}
+
+.agy-mm-role-badge[data-role="primary"] {
+  border-color: color-mix(in srgb, var(--agy-tabstrip-accent) 55%, var(--agy-tabstrip-border));
+}
+
+.agy-mm-role-badge-merge {
+  padding: 2px 8px;
+  border: 1px solid var(--agy-tabstrip-border);
+  border-radius: 999px;
+  background: var(--agy-tabstrip-surface);
+  color: var(--agy-tabstrip-fg);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.agy-mm-role-badge-merge:hover {
+  background: var(--agy-tabstrip-surface-hover);
+}
+
+html[data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) .agy-mm-role-badge {
+  right: auto;
+  left: 12px;
+}
+
+html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) .agy-mm-role-badge {
+  bottom: calc(var(--agy-tabstrip-h) + 12px);
 }
 
 .agy-tab--pinned .agy-tab-dot {

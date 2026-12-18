@@ -1265,6 +1265,7 @@ function registerIpcHandlers(mgr) {
       } catch {}
       ipcMain.handle(channel, handler);
     }
+    globalThis.__agyNativeMultiMonitorActive = true;
   } catch (err) {
     console.warn("[CustomPatches] Failed to register IPC handlers:", err?.message || err);
   }

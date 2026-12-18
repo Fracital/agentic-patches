@@ -144,6 +144,15 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
       updated.push(dst);
     }
   }
+  if (updated.some((p) => path.basename(p) === "multiMonitor.js")) {
+    const mainLiveDst = path.join(patchDir, "mainLive.js");
+    if (fs.existsSync(mainLiveDst) && !updated.includes(mainLiveDst)) {
+      try {
+        const now = new Date();
+        fs.utimesSync(mainLiveDst, now, now);
+      } catch {}
+    }
+  }
   return { patchDir, updated };
 }
 

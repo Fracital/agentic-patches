@@ -593,3 +593,71 @@ test("init, applyPanesLocally, and destroy manage bridge hooks and history clean
     else globalThis.PopStateEvent = prevPopState;
   }
 });
+
+test("multiMonitorUi binds hot bridge via agy-mm-bridge-ready and ignores non-merge panes when disabled", async () => {
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const doc = createMockDocument();
+  const winListeners = new Map();
+  const location = { pathname: "/c/left+right", search: "?focused=left" };
+  const history = {
+    pushState: () => {},
+    replaceState: (_s, _t, u) => {
+      if (u) {
+        const [p, q] = String(u).split("?");
+        location.pathname = p;
+        location.search = q ? `?${q}` : "";
+      }
+    },
+  };
+  let hotApplyCb = null;
+  let hotStateCb = null;
+  const win = {
+    location,
+    history,
+    addEventListener: (t, fn) => {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+    removeEventListener: (t, fn) => {
+      const list = winListeners.get(t);
+      if (!list) return;
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    },
+    dispatchEvent: (ev) => {
+      for (const fn of winListeners.get(ev.type) || []) fn(ev);
+    },
+  };
+  globalThis.window = win;
+  globalThis.document = doc;
+
+  try {
+    ui.init();
+    // Late hot-patch bridge arrives after UI init (zero restart).
+    win.__agyMmHotBridge = {
+      isHotBridge: true,
+      getState: async () => ({ config: { enabled: false }, windowRole: "primary", displays: [] }),
+      onStateChange: (cb) => { hotStateCb = cb; return () => {}; },
+      onApplyPanes: (cb) => { hotApplyCb = cb; return () => {}; },
+    };
+    win.dispatchEvent({ type: "agy-mm-bridge-ready" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(typeof hotStateCb, "function");
+    assert.equal(typeof hotApplyCb, "function");
+
+    // Non-merge pane rewrite while disabled must NOT tear apart split view.
+    assert.equal(ui.applyPanesLocally({ ids: ["only-one"], focusedId: "only-one", epoch: 5 }), false);
+    assert.equal(location.pathname, "/c/left+right");
+
+    // Merge payload IS allowed even when transitioning to disabled.
+    assert.equal(ui.applyPanesLocally({ ids: ["left", "right", "third"], focusedId: "left", epoch: 6, merged: true }), true);
+    assert.equal(location.pathname, "/c/left+right+third");
+  } finally {
+    ui.destroy();
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+});

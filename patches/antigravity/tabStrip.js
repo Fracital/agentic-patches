@@ -399,9 +399,11 @@
     }
 
     function applyDocumentAttrs() {
-      if (!document.documentElement) return;
-      document.documentElement.dataset.agySidebarPos = state.position;
-      document.documentElement.dataset.agySidebarHidden = state.visible ? "0" : "1";
+      if (document.documentElement) {
+        document.documentElement.dataset.agySidebarPos = state.position;
+        document.documentElement.dataset.agySidebarHidden = state.visible ? "0" : "1";
+        document.documentElement.dataset.agyNativeMode = isNativeSidebarMode() ? "1" : "0";
+      }
     }
 
     function makeSvg(viewBox, pathDefs) {
@@ -480,10 +482,127 @@
       return out;
     }
 
+    function makeMenuIcon() {
+      return makeSvg("0 0 24 24", [
+        { tag: "rect", x: "3", y: "4", width: "18", height: "16", rx: "2.5" },
+        { tag: "path", d: "M9 4v16" },
+      ]);
+    }
+
+    function makeSearchIcon() {
+      return makeSvg("0 0 24 24", [
+        { tag: "circle", cx: "11", cy: "11", r: "6.5" },
+        { tag: "path", d: "M16 16l4.5 4.5" },
+      ]);
+    }
+
+    function makeAutomationsIcon() {
+      return makeSvg("0 0 24 24", [
+        { tag: "circle", cx: "12", cy: "12", r: "8.5" },
+        { tag: "path", d: "M12 7.5v4.8l3.2 2" },
+      ]);
+    }
+
+    function makePluginsIcon() {
+      return makeSvg("0 0 24 24", [
+        { tag: "rect", x: "3.5", y: "3.5", width: "7", height: "7", rx: "1.5" },
+        { tag: "rect", x: "13.5", y: "3.5", width: "7", height: "7", rx: "1.5" },
+        { tag: "rect", x: "3.5", y: "13.5", width: "7", height: "7", rx: "1.5" },
+        { tag: "rect", x: "13.5", y: "13.5", width: "7", height: "7", rx: "1.5" },
+      ]);
+    }
+
+    function makeWindowControlSvg(action) {
+      if (action === "minimize") {
+        return makeSvg("0 0 13 13", [{ d: "M2 6.5h9" }]);
+      }
+      if (action === "maximize") {
+        return makeSvg("0 0 13 13", [{ tag: "rect", x: "2", y: "2", width: "9", height: "9", rx: "1.4" }]);
+      }
+      if (action === "restore") {
+        return makeSvg("0 0 13 13", [
+          { tag: "rect", x: "1.8", y: "3.8", width: "7.2", height: "7.2", rx: "1.2" },
+          { d: "M4.2 3.8V2.5a1 1 0 0 1 1-1h5.3a1 1 0 0 1 1 1v5.3a1 1 0 0 1-1 1H9" },
+        ]);
+      }
+      return makeSvg("0 0 13 13", [{ d: "M2.5 2.5l8 8M10.5 2.5l-8 8" }]);
+    }
+
+    function tagNativeSidebarShell() {
+      if (typeof document === "undefined" || typeof document.querySelector !== "function") {
+        return null;
+      }
+      let nav = null;
+      try {
+        nav = document.querySelector('[role="navigation"][aria-label="Sidebar"]');
+      } catch (_err) {
+        nav = null;
+      }
+      if (!nav) {
+        try {
+          const newBtn = document.querySelector('[data-testid="new-conversation-button"]');
+          let cur = newBtn;
+          while (cur && cur !== document.body) {
+            if (cur.getAttribute?.("role") === "navigation") {
+              nav = cur;
+              break;
+            }
+            cur = cur.parentElement;
+          }
+        } catch (_err) {
+          nav = null;
+        }
+      }
+      if (!nav) return null;
+
+      // Walk up from [role="navigation"] to the direct child of the horizontal flex shell.
+      let wrap = nav;
+      while (wrap && wrap.parentElement && wrap.parentElement !== document.body) {
+        const parent = wrap.parentElement;
+        const siblings = parent.children || [];
+        let hasMainSibling = false;
+        for (const sib of siblings) {
+          if (sib === wrap) continue;
+          const r = typeof sib.getBoundingClientRect === "function" ? sib.getBoundingClientRect() : null;
+          if ((r && r.width > 300) || sib.querySelector?.('[data-testid="pane-titlebar-toolbar"], main, [role="main"]')) {
+            hasMainSibling = true;
+            break;
+          }
+        }
+        if (hasMainSibling) {
+          if (parent.dataset) parent.dataset.agyNativeShell = "1";
+          if (wrap.dataset) wrap.dataset.agyNativeSidebarWrap = "1";
+          const nextSib = wrap.nextElementSibling;
+          if (nextSib && nextSib.dataset) {
+            const nr = typeof nextSib.getBoundingClientRect === "function" ? nextSib.getBoundingClientRect() : null;
+            const nCls = String(nextSib.className || "");
+            if ((nr && nr.width <= 12) || /w-\[1px\]|resize/i.test(nCls)) {
+              nextSib.dataset.agyNativeSidebarResizer = "1";
+            }
+          }
+          return { shell: parent, wrap, nav };
+        }
+        wrap = parent;
+      }
+      if (nav.dataset) nav.dataset.agyNativeSidebarWrap = "1";
+      return { shell: nav.parentElement || null, wrap: nav, nav };
+    }
+
+    function hasRealNativeSidebar() {
+      return Boolean(tagNativeSidebarShell());
+    }
+
+    function isNativeSidebarMode() {
+      if (dataOverride && Array.isArray(dataOverride.tabs)) return false;
+      const isVertical = state.position === "left" || state.position === "right";
+      return isVertical && hasRealNativeSidebar();
+    }
+
     function getNativeSidebarElements() {
       const found = [];
       const seen = new Set();
-      const selector = 'aside, [data-testid*="sidebar" i], [class*="sidebar" i]';
+      const selector =
+        '[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"], aside, [data-testid*="sidebar" i], [class*="sidebar" i]';
       let nodes = [];
       try {
         nodes = document.querySelectorAll(selector);
@@ -537,6 +656,64 @@
       const tabs = [];
       const seen = new Set();
 
+      // Primary path: real Antigravity 2.41.x sidebar conversation rows.
+      let nativeRows = [];
+      try {
+        nativeRows = document.querySelectorAll('[data-testid="conversation-row-sidebar"]');
+      } catch (_err) {
+        nativeRows = [];
+      }
+      for (const row of nativeRows) {
+        if (!row) continue;
+        const link = row.querySelector?.('a[href*="/c/"]');
+        let id =
+          normalizeId(row.getAttribute?.("data-cascade-id")) ||
+          normalizeId(row.getAttribute?.("data-conv-id")) ||
+          normalizeId(row.getAttribute?.("data-conversation-id"));
+        if (!id && link) {
+          const parsed = parseConvIdsFromPathname(link.getAttribute?.("href") || "");
+          if (parsed.length > 0) id = parsed[0];
+        }
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+
+        const rawTitle =
+          (link && (link.getAttribute?.("aria-label") || link.getAttribute?.("title"))) ||
+          row.getAttribute?.("aria-label") ||
+          row.getAttribute?.("title") ||
+          row.textContent ||
+          "";
+        const title = rawTitle.replace(/\s+/g, " ").trim() || `Chat ${id.slice(0, 6)}`;
+        const isRunning = Boolean(
+          row.getAttribute?.("data-running") === "true" ||
+            row.getAttribute?.("data-running") === "1" ||
+            row.querySelector?.(
+              '[data-testid="status-task-running"], [data-agent-state-caret], [data-running="true"], [data-running="1"], .animate-spin, [class*="spinner" i]'
+            )
+        );
+        const isUnread = Boolean(
+          !isRunning &&
+            row.querySelector?.('[data-testid="status-unread-dot"]')
+        );
+        const isActive = Boolean(
+          activeIds.has(id) ||
+            row.getAttribute?.("data-selected") === "true" ||
+            row.getAttribute?.("data-active") === "true" ||
+            (link && link.getAttribute?.("aria-current") === "page")
+        );
+        const isPinned = row.getAttribute?.("data-pinned") === "true";
+        const folderPath = extractFolderHint(row);
+        tabs.push({
+          id,
+          title,
+          active: isActive,
+          running: isRunning,
+          unread: isUnread,
+          pinned: isPinned,
+          folderPath,
+        });
+      }
+
       const sidebars = getNativeSidebarElements();
       for (const sidebar of sidebars) {
         let items = [];
@@ -569,8 +746,11 @@
             el.getAttribute?.("data-running") === "true" ||
               el.getAttribute?.("data-running") === "1" ||
               el.querySelector?.(
-                '[data-running="true"], [data-running="1"], .animate-spin, [class*="spinner" i], [aria-label*="running" i]'
+                '[data-testid="status-task-running"], [data-agent-state-caret], [data-running="true"], [data-running="1"], .animate-spin, [class*="spinner" i], [aria-label*="running" i]'
               )
+          );
+          const isUnread = Boolean(
+            !isRunning && el.querySelector?.('[data-testid="status-unread-dot"]')
           );
           const isActive = Boolean(
             activeIds.has(id) ||
@@ -579,7 +759,14 @@
               el.getAttribute?.("data-active") === "1"
           );
           const folderPath = extractFolderHint(el);
-          tabs.push({ id, title, active: isActive, running: isRunning, folderPath });
+          tabs.push({
+            id,
+            title,
+            active: isActive,
+            running: isRunning,
+            unread: isUnread,
+            folderPath,
+          });
         }
       }
 
@@ -591,6 +778,7 @@
             title: `Chat ${activeId.slice(0, 6)}`,
             active: true,
             running: false,
+            unread: false,
             folderPath: "",
           });
         }
@@ -626,8 +814,8 @@
         (isPlainObject(profileInfo) ? profileInfo : null) ||
         cbProfile ||
         {};
-      const name = String(src.name || "Darcy Reed").trim() || "Darcy Reed";
-      const rawPlan = String(src.plan || "Ultra").trim();
+      const name = String(src.name || src.displayName || "Darcy Reed").trim() || "Darcy Reed";
+      const rawPlan = String(src.plan || src.planLabel || "Ultra").trim();
       const plan = rawPlan ? rawPlan.replace(/^\u00b7\s*/, "") : "Ultra";
       const avatarUrl = String(src.avatarUrl || "").trim();
       const initial =
@@ -701,14 +889,33 @@
       }
     }
 
-    function handleSelectTab(tab) {
+    function handleSelectTab(tab, ev) {
       if (typeof callbacks.onSelectTab === "function") {
-        callbacks.onSelectTab(tab.id, tab);
+        callbacks.onSelectTab(tab.id, tab, ev);
+        return;
+      }
+      if (typeof callbacks.openConversation === "function") {
+        callbacks.openConversation(tab.id, tab, ev);
         return;
       }
       const nextPath = `/c/${encodeURIComponent(tab.id)}`;
       if (window.location?.pathname !== nextPath && window.history?.pushState) {
         window.history.pushState({}, "", nextPath);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }
+    }
+
+    function handleNewChat() {
+      if (typeof callbacks.onNewChat === "function") {
+        callbacks.onNewChat();
+        return;
+      }
+      if (typeof callbacks.newConversation === "function") {
+        callbacks.newConversation();
+        return;
+      }
+      if (window.history?.pushState) {
+        window.history.pushState({}, "", "/");
         window.dispatchEvent(new PopStateEvent("popstate"));
       }
     }
@@ -811,14 +1018,17 @@
       tabEl.dataset.convId = tab.id;
       tabEl.dataset.active = tab.active ? "1" : "0";
       tabEl.dataset.running = tab.running ? "1" : "0";
+      tabEl.dataset.unread = tab.unread ? "1" : "0";
       tabEl.setAttribute("aria-selected", tab.active ? "true" : "false");
       if (pinned) tabEl.dataset.pinned = "1";
       tabEl.title = tab.title || tab.id;
 
-      const dot = document.createElement("span");
-      dot.className = "agy-tab-dot";
-      dot.setAttribute("aria-hidden", "true");
-      tabEl.appendChild(dot);
+      if (tab.running || tab.unread) {
+        const dot = document.createElement("span");
+        dot.className = tab.running ? "agy-tab-dot agy-tab-dot--running" : "agy-tab-dot agy-tab-dot--unread";
+        dot.setAttribute("aria-hidden", "true");
+        tabEl.appendChild(dot);
+      }
 
       if (pinned) {
         const mono = document.createElement("span");
@@ -856,11 +1066,11 @@
         tabEl.appendChild(closeBtn);
       }
 
-      tabEl.addEventListener("click", () => handleSelectTab(tab));
+      tabEl.addEventListener("click", (ev) => handleSelectTab(tab, ev));
       tabEl.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
           ev.preventDefault();
-          handleSelectTab(tab);
+          handleSelectTab(tab, ev);
         }
       });
 
@@ -976,6 +1186,11 @@
     function render() {
       if (!mounted || !ensureElements()) return;
 
+      const nativeMode = isNativeSidebarMode();
+      if (document.documentElement) {
+        document.documentElement.dataset.agyNativeMode = nativeMode ? "1" : "0";
+      }
+
       const tabs = getEffectiveTabs();
       lastRenderedTabs = tabs;
       const model = buildOrderedTabRenderModel(tabs, state);
@@ -984,7 +1199,7 @@
 
       rootEl.className = `agy-tabstrip agy-tabstrip--${state.position}`;
       rootEl.dataset.pos = state.position;
-      rootEl.hidden = !state.visible;
+      rootEl.hidden = nativeMode || !state.visible;
 
       restorePillEl.dataset.pos = state.position;
       restorePillEl.hidden = state.visible;
@@ -999,7 +1214,65 @@
           ? "Show tab bar"
           : "Show sidebar";
 
+      if (nativeMode) {
+        rootEl.textContent = "";
+        return;
+      }
+
       rootEl.textContent = "";
+
+      const leftTools = document.createElement("div");
+      leftTools.className = "agy-tabstrip-leading";
+
+      const menuBtn = document.createElement("button");
+      menuBtn.type = "button";
+      menuBtn.className = "agy-tabstrip-action agy-tabstrip-menu-btn";
+      menuBtn.dataset.action = "sidebar-menu";
+      menuBtn.title = "Tab bar / sidebar position";
+      menuBtn.setAttribute("aria-label", "Tab bar / sidebar position");
+      menuBtn.appendChild(makeMenuIcon());
+      menuBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const rect = typeof menuBtn.getBoundingClientRect === "function" ? menuBtn.getBoundingClientRect() : null;
+        openContextMenu({ x: rect ? rect.left : 12, y: rect ? rect.bottom + 6 : 46 }, { kind: "bar" });
+      });
+      leftTools.appendChild(menuBtn);
+
+      if (typeof callbacks.onOpenSearch === "function") {
+        const searchBtn = document.createElement("button");
+        searchBtn.type = "button";
+        searchBtn.className = "agy-tabstrip-action";
+        searchBtn.dataset.action = "search";
+        searchBtn.title = "Search Conversations";
+        searchBtn.setAttribute("aria-label", "Search Conversations");
+        searchBtn.appendChild(makeSearchIcon());
+        searchBtn.addEventListener("click", () => callbacks.onOpenSearch());
+        leftTools.appendChild(searchBtn);
+      }
+
+      if (typeof callbacks.onOpenAutomations === "function") {
+        const autoBtn = document.createElement("button");
+        autoBtn.type = "button";
+        autoBtn.className = "agy-tabstrip-action";
+        autoBtn.dataset.action = "automations";
+        autoBtn.title = "Automations";
+        autoBtn.setAttribute("aria-label", "Automations");
+        autoBtn.appendChild(makeAutomationsIcon());
+        autoBtn.addEventListener("click", () => callbacks.onOpenAutomations());
+        leftTools.appendChild(autoBtn);
+      }
+
+      if (typeof callbacks.onOpenPlugins === "function") {
+        const pluginsBtn = document.createElement("button");
+        pluginsBtn.type = "button";
+        pluginsBtn.className = "agy-tabstrip-action";
+        pluginsBtn.dataset.action = "plugins";
+        pluginsBtn.title = "Plugins";
+        pluginsBtn.setAttribute("aria-label", "Plugins");
+        pluginsBtn.appendChild(makePluginsIcon());
+        pluginsBtn.addEventListener("click", () => callbacks.onOpenPlugins());
+        leftTools.appendChild(pluginsBtn);
+      }
 
       const tabsTrack = document.createElement("div");
       tabsTrack.className = "agy-tabstrip-tabs";
@@ -1051,11 +1324,7 @@
       newBtn.textContent = "+";
       newBtn.title = "New chat";
       newBtn.setAttribute("aria-label", "New chat");
-      newBtn.addEventListener("click", () => {
-        if (typeof callbacks.onNewChat === "function") {
-          callbacks.onNewChat();
-        }
-      });
+      newBtn.addEventListener("click", () => handleNewChat());
       tabsTrack.appendChild(newBtn);
 
       const actionsEl = document.createElement("div");
@@ -1153,6 +1422,53 @@
       });
       actionsEl.appendChild(profileBtn);
 
+      if (
+        state.position === "top" &&
+        typeof window !== "undefined" &&
+        window.electronNative &&
+        typeof window.electronNative.minimize === "function"
+      ) {
+        const winControls = document.createElement("div");
+        winControls.className = "agy-tabstrip-wincontrols";
+        const mkWinBtn = (action, label, onClick) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = `agy-tabstrip-winbtn agy-tabstrip-winbtn--${action}`;
+          b.title = label;
+          b.setAttribute("aria-label", label);
+          b.appendChild(makeWindowControlSvg(action));
+          b.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            onClick();
+          });
+          return b;
+        };
+        winControls.appendChild(
+          mkWinBtn("minimize", "Minimize", () => {
+            void window.electronNative.minimize?.();
+          })
+        );
+        winControls.appendChild(
+          mkWinBtn("maximize", "Maximize", () => {
+            const en = window.electronNative;
+            if (typeof en.isMaximized === "function") {
+              void Promise.resolve(en.isMaximized())
+                .then((isMax) => (isMax ? en.unmaximize?.() : en.maximize?.()))
+                .catch(() => en.maximize?.());
+            } else {
+              void en.maximize?.();
+            }
+          })
+        );
+        winControls.appendChild(
+          mkWinBtn("close", "Close", () => {
+            void window.electronNative.close?.();
+          })
+        );
+        actionsEl.appendChild(winControls);
+      }
+
+      rootEl.appendChild(leftTools);
       rootEl.appendChild(tabsTrack);
       rootEl.appendChild(actionsEl);
     }
@@ -1188,8 +1504,28 @@
         return { kind: "bar" };
       }
 
-      const sidebar = el.closest('aside, [data-testid*="sidebar" i], [class*="sidebar" i]');
+      const sidebar = el.closest(
+        '[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"], aside, [data-testid*="sidebar" i], [class*="sidebar" i]'
+      );
       if (!sidebar) return null;
+
+      const convRow = el.closest('[data-testid="conversation-row-sidebar"]');
+      if (convRow) {
+        const link = convRow.querySelector?.('a[href*="/c/"]');
+        const convId =
+          normalizeId(convRow.getAttribute?.("data-cascade-id")) ||
+          normalizeId(convRow.getAttribute?.("data-conv-id")) ||
+          parseConvIdsFromPathname(link?.getAttribute?.("href") || "")[0] ||
+          "";
+        if (convId) {
+          const tab =
+            lastRenderedTabs.find((t) => normalizeId(t.id) === convId) || {
+              id: convId,
+              title: String(link?.getAttribute?.("aria-label") || convRow.textContent || "").trim() || convId,
+            };
+          return { kind: "tab", convId, tab };
+        }
+      }
 
       const convEl = el.closest('a[href*="/c/"], [data-conv-id], [data-conversation-id]');
       if (convEl) {
@@ -1461,6 +1797,8 @@
               onClick: () => {
                 if (typeof callbacks.onMoveToMonitor === "function") {
                   callbacks.onMoveToMonitor(convId, 1);
+                } else if (typeof callbacks.moveToMonitor === "function") {
+                  callbacks.moveToMonitor(convId, "primary");
                 }
                 closeContextMenu();
               },
@@ -1471,6 +1809,8 @@
               onClick: () => {
                 if (typeof callbacks.onMoveToMonitor === "function") {
                   callbacks.onMoveToMonitor(convId, 2);
+                } else if (typeof callbacks.moveToMonitor === "function") {
+                  callbacks.moveToMonitor(convId, "secondary");
                 }
                 closeContextMenu();
               },
@@ -1696,7 +2036,7 @@
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ["aria-current", "data-active", "data-running"],
+          attributeFilter: ["aria-current", "data-active", "data-running", "data-selected", "data-pinned"],
         });
       }
     }

@@ -53,7 +53,21 @@ function oppositeMonitor(side) {
 
 function sanitizeMultiMonitorConfig(raw) {
   const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  const bool = (key) => (typeof src[key] === "boolean" ? src[key] : DEFAULT_MULTI_MONITOR_CONFIG[key]);
+  const bool = (key, alias) => {
+    if (typeof src[key] === "boolean") return src[key];
+    if (alias && typeof src[alias] === "boolean") return src[alias];
+    return DEFAULT_MULTI_MONITOR_CONFIG[key];
+  };
+
+  const numWithAlias = (key, alias) => {
+    if (src[key] !== undefined && src[key] !== null && Number.isFinite(Number(src[key]))) {
+      return Number(src[key]);
+    }
+    if (alias && src[alias] !== undefined && src[alias] !== null && Number.isFinite(Number(src[alias]))) {
+      return Number(src[alias]);
+    }
+    return undefined;
+  };
 
   const workflowMode = VALID_WORKFLOW_MODES.has(src.workflowMode)
     ? src.workflowMode
@@ -67,28 +81,55 @@ function sanitizeMultiMonitorConfig(raw) {
       ? Math.floor(maxPanesRaw)
       : DEFAULT_MULTI_MONITOR_CONFIG.maxPanesPerMonitor;
 
+  let splitRatioRaw = numWithAlias("splitRatio");
+  if (splitRatioRaw !== undefined && splitRatioRaw > 1) {
+    splitRatioRaw = splitRatioRaw / 100;
+  }
+
   return {
     enabled: bool("enabled"),
     workflowMode,
     primaryDisplayId: normalizeDisplayId(src.primaryDisplayId),
     secondaryDisplayId: normalizeDisplayId(src.secondaryDisplayId),
     activeMonitor,
-    splitRatio: clampNumber(src.splitRatio, 0.25, 0.75, DEFAULT_MULTI_MONITOR_CONFIG.splitRatio),
-    rearrangeOnChat: bool("rearrangeOnChat"),
-    rearrangeOnIdle: bool("rearrangeOnIdle"),
+    splitRatio: clampNumber(splitRatioRaw, 0.25, 0.75, DEFAULT_MULTI_MONITOR_CONFIG.splitRatio),
+    rearrangeOnChat: bool("rearrangeOnChat", "promoteOnChat"),
+    rearrangeOnIdle: bool("rearrangeOnIdle", "demoteOnIdle"),
     idleDemoteDelaySec: Math.round(
-      clampNumber(src.idleDemoteDelaySec, 0, 600, DEFAULT_MULTI_MONITOR_CONFIG.idleDemoteDelaySec)
+      clampNumber(
+        numWithAlias("idleDemoteDelaySec", "idleGraceSeconds"),
+        0,
+        600,
+        DEFAULT_MULTI_MONITOR_CONFIG.idleDemoteDelaySec
+      )
     ),
-    pinFocusedToActive: bool("pinFocusedToActive"),
+    pinFocusedToActive: bool("pinFocusedToActive", "promoteOnFocus"),
     maxPanesPerMonitor,
     hideSecondarySidebar: bool("hideSecondarySidebar"),
     taskbarAware: bool("taskbarAware"),
     windowMarginPx: Math.round(
-      clampNumber(src.windowMarginPx, 0, 32, DEFAULT_MULTI_MONITOR_CONFIG.windowMarginPx)
+      clampNumber(
+        numWithAlias("windowMarginPx", "edgeMarginPx"),
+        0,
+        32,
+        DEFAULT_MULTI_MONITOR_CONFIG.windowMarginPx
+      )
     ),
     allowSingleMonitorSplit: bool("allowSingleMonitorSplit"),
     autoEnableOnStartup: bool("autoEnableOnStartup"),
-    syncCloseMerge: bool("syncCloseMerge"),
+    syncCloseMerge: bool("syncCloseMerge", "mergeOnSecondaryClose"),
+  };
+}
+
+function serializeConfigWithAliases(cfg) {
+  return {
+    ...cfg,
+    promoteOnChat: cfg.rearrangeOnChat,
+    demoteOnIdle: cfg.rearrangeOnIdle,
+    idleGraceSeconds: cfg.idleDemoteDelaySec,
+    promoteOnFocus: cfg.pinFocusedToActive,
+    edgeMarginPx: cfg.windowMarginPx,
+    mergeOnSecondaryClose: cfg.syncCloseMerge,
   };
 }
 
@@ -458,6 +499,7 @@ class MultiMonitorController {
     this.loadConfig = typeof opts.loadConfig === "function" ? opts.loadConfig : () => ({});
     this.saveConfig = typeof opts.saveConfig === "function" ? opts.saveConfig : () => {};
     this.broadcastFn = typeof opts.broadcastFn === "function" ? opts.broadcastFn : () => {};
+    this.sendApplyPanesFn = typeof opts.sendApplyPanesFn === "function" ? opts.sendApplyPanesFn : null;
     this.log = typeof opts.log === "function" ? opts.log : () => {};
 
     const loaded = this._readPersistedConfig();
@@ -746,11 +788,46 @@ class MultiMonitorController {
 
     if (this.config.enabled) {
       this.windowStateMod?.setTransientWindowBoundsActive?.(win, true);
+      this._syncWindowTitles();
     } else if (this.config.autoEnableOnStartup && role === "primary") {
       this.setEnabled(true);
     }
 
     return entry;
+  }
+
+  _setWindowTitle(win, title) {
+    if (!win || win.isDestroyed?.() || typeof win.setTitle !== "function") return;
+    try {
+      win.setTitle(title);
+    } catch {}
+  }
+
+  _syncWindowTitles() {
+    if (this.config.enabled) {
+      if (this._isLiveEntry(this.primaryEntry)) {
+        this._setWindowTitle(this.primaryEntry.win, "Antigravity - Monitor 1 (Main)");
+      }
+      if (this._isLiveEntry(this.secondaryEntry)) {
+        this._setWindowTitle(this.secondaryEntry.win, "Antigravity - Monitor 2 (Secondary)");
+      }
+    } else {
+      if (this._isLiveEntry(this.primaryEntry)) {
+        this._setWindowTitle(this.primaryEntry.win, "Antigravity");
+      }
+      if (this._isLiveEntry(this.secondaryEntry)) {
+        this._setWindowTitle(this.secondaryEntry.win, "Antigravity");
+      }
+    }
+  }
+
+  _getWindowId(entry) {
+    if (!this._isLiveEntry(entry)) return null;
+    if (entry.win && entry.win.id !== undefined && entry.win.id !== null) return entry.win.id;
+    if (entry.hubContents && entry.hubContents.id !== undefined && entry.hubContents.id !== null) {
+      return entry.hubContents.id;
+    }
+    return null;
   }
 
   detachWindow(win) {
@@ -762,33 +839,42 @@ class MultiMonitorController {
 
     const wasPrimary = this.primaryEntry === entry;
     const wasSecondary = this.secondaryEntry === entry;
+    const survivor = wasPrimary
+      ? this.secondaryEntry
+      : wasSecondary
+        ? this.primaryEntry
+        : null;
     if (wasPrimary) this.primaryEntry = null;
     if (wasSecondary) this.secondaryEntry = null;
 
-    if (wasSecondary && this.config.enabled && this.config.syncCloseMerge) {
+    if ((wasPrimary || wasSecondary) && this.config.enabled && this.config.syncCloseMerge) {
       const mergedIds = dedupeConversationIds([
-        ...(this.primaryEntry?.paneIds || []),
+        ...(survivor?.paneIds || []),
         ...entry.paneIds,
         ...this.knownIds,
       ]);
-      const focusedId = this.primaryEntry?.focusedId || entry.focusedId || mergedIds[0] || null;
+      const focusedId = survivor?.focusedId || entry.focusedId || mergedIds[0] || null;
 
       this.config.enabled = false;
       this._persistConfig();
       this._stopIdleTimer();
 
-      if (this._isLiveEntry(this.primaryEntry)) {
-        const pWin = this.primaryEntry.win;
-        this.windowStateMod?.setTransientWindowBoundsActive?.(pWin, false);
+      if (this._isLiveEntry(survivor)) {
+        this.primaryEntry = survivor;
+        survivor.role = "primary";
+        this.secondaryEntry = null;
+        const sWin = survivor.win;
+        this.windowStateMod?.setTransientWindowBoundsActive?.(sWin, false);
         if (this.savedPreBounds) {
-          this._applyBounds(pWin, this.savedPreBounds);
+          this._applyBounds(sWin, this.savedPreBounds);
           this.savedPreBounds = null;
         }
+        this._setWindowTitle(sWin, "Antigravity");
         const mergedUrl = buildHubUrlForConversations(this._resolveBaseOrigin(), mergedIds, focusedId);
-        this.primaryEntry.paneIds = mergedIds;
-        this.primaryEntry.focusedId = focusedId;
-        this.primaryEntry.lastAppliedUrl = mergedUrl;
-        this._sendApplyPanes(this.primaryEntry, {
+        survivor.paneIds = mergedIds;
+        survivor.focusedId = focusedId;
+        survivor.lastAppliedUrl = mergedUrl;
+        this._sendApplyPanes(survivor, {
           role: "primary",
           ids: mergedIds,
           focusedId,
@@ -809,6 +895,7 @@ class MultiMonitorController {
       this.primaryEntry = this.secondaryEntry;
       this.primaryEntry.role = "primary";
       this.secondaryEntry = null;
+      this._syncWindowTitles();
     }
   }
 
@@ -838,6 +925,11 @@ class MultiMonitorController {
     try {
       entry.hubContents.send?.("agy-multimonitor:apply-panes", payload);
     } catch {}
+    if (this.sendApplyPanesFn) {
+      try {
+        this.sendApplyPanesFn(entry, payload);
+      } catch {}
+    }
   }
 
   _collectAllConversationIds() {
@@ -904,7 +996,7 @@ class MultiMonitorController {
     const partition = this._computeCurrentPartition();
     return {
       enabled: this.config.enabled,
-      config: { ...this.config },
+      config: serializeConfigWithAliases(this.config),
       displays: boundsInfo.displays,
       singleMonitorSplit: boundsInfo.singleMonitorSplit,
       bounds: {
@@ -912,10 +1004,18 @@ class MultiMonitorController {
         secondary: boundsInfo.secondaryBounds,
       },
       partition,
+      primaryWindowId: this._getWindowId(this.primaryEntry),
+      secondaryWindowId: this._getWindowId(this.secondaryEntry),
+      windowRoleLabels: {
+        primary: "Monitor 1 (Main)",
+        secondary: "Monitor 2 (Secondary)",
+      },
       windows: {
         primary: this._isLiveEntry(this.primaryEntry)
           ? {
               alive: true,
+              id: this._getWindowId(this.primaryEntry),
+              label: "Monitor 1 (Main)",
               paneIds: [...this.primaryEntry.paneIds],
               focusedId: this.primaryEntry.focusedId,
             }
@@ -923,6 +1023,8 @@ class MultiMonitorController {
         secondary: this._isLiveEntry(this.secondaryEntry)
           ? {
               alive: true,
+              id: this._getWindowId(this.secondaryEntry),
+              label: "Monitor 2 (Secondary)",
               paneIds: [...this.secondaryEntry.paneIds],
               focusedId: this.secondaryEntry.focusedId,
             }
@@ -981,6 +1083,7 @@ class MultiMonitorController {
       }
 
       this._syncIdleTimer();
+      this._syncWindowTitles();
       this.resnapWindows();
       this._reconcile({ force: true, reason: "enable" });
       return this.getState();
@@ -1005,6 +1108,7 @@ class MultiMonitorController {
       this.windowStateMod?.setTransientWindowBoundsActive?.(this.secondaryEntry.win, false);
     }
 
+    this._syncWindowTitles();
     this._broadcastState();
     return this.getState();
   }
@@ -1058,6 +1162,24 @@ class MultiMonitorController {
 
   reportActivity(payload) {
     if (!payload || typeof payload !== "object") return this.getState();
+    if (payload.kind === "run-states" && payload.states && typeof payload.states === "object") {
+      let changed = false;
+      for (const [rawId, rawRunState] of Object.entries(payload.states)) {
+        const sid = String(rawId || "").trim();
+        if (!sid) continue;
+        this._registerKnownIds([sid]);
+        const entry = this._ensureActivityEntry(sid);
+        const nextState = typeof rawRunState === "string" ? rawRunState : null;
+        if (entry.runState !== nextState) {
+          entry.runState = nextState;
+          changed = true;
+        }
+      }
+      if (this.config.enabled && changed) {
+        this._reconcile({ force: false, reason: "activity" });
+      }
+      return this.getState();
+    }
     const id = typeof payload.conversationId === "string" && payload.conversationId.trim()
       ? payload.conversationId.trim()
       : typeof payload.id === "string" && payload.id.trim()
@@ -1069,14 +1191,16 @@ class MultiMonitorController {
     const entry = this._ensureActivityEntry(id);
     const ts = Number.isFinite(Number(payload.timestamp)) ? Number(payload.timestamp) : Date.now();
     const prevRunState = entry.runState;
+    const chatted = Boolean(payload.chatted || payload.kind === "chat-sent");
+    const focused = Boolean(payload.focused || payload.kind === "focused");
 
     if (payload.runState !== undefined) {
       entry.runState = typeof payload.runState === "string" ? payload.runState : null;
     }
-    if (payload.chatted) {
+    if (chatted) {
       entry.lastChatAt = ts;
     }
-    if (payload.focused) {
+    if (focused) {
       entry.lastFocusAt = ts;
     }
 
@@ -1084,8 +1208,8 @@ class MultiMonitorController {
       const runStateChanged = payload.runState !== undefined && prevRunState !== entry.runState;
       const shouldReconcile =
         runStateChanged ||
-        (payload.chatted && this.config.rearrangeOnChat) ||
-        (payload.focused && this.config.pinFocusedToActive);
+        (chatted && this.config.rearrangeOnChat) ||
+        (focused && this.config.pinFocusedToActive);
       if (shouldReconcile) {
         this._reconcile({ force: false, reason: "activity" });
       }
