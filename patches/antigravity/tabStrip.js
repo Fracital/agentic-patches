@@ -407,7 +407,7 @@
       if (document.documentElement) {
         document.documentElement.dataset.agySidebarPos = state.position;
         document.documentElement.dataset.agySidebarHidden = state.visible ? "0" : "1";
-        document.documentElement.dataset.agyNativeMode = isNativeSidebarMode() ? "1" : "0";
+        document.documentElement.dataset.agyCustomSidebar = mounted ? "1" : "0";
       }
     }
 
@@ -515,6 +515,14 @@
         { tag: "rect", x: "3.5", y: "13.5", width: "7", height: "7", rx: "1.5" },
         { tag: "rect", x: "13.5", y: "13.5", width: "7", height: "7", rx: "1.5" },
       ]);
+    }
+
+    function makePlusIcon() {
+      const svg = makeSvg("0 0 14 14", [{ d: "M7 2.5v9M2.5 7h9" }]);
+      svg.setAttribute("width", "14");
+      svg.setAttribute("height", "14");
+      svg.setAttribute("stroke-width", "1.8");
+      return svg;
     }
 
     function makeCloseIcon() {
@@ -631,21 +639,11 @@
       return { shell: nav.parentElement || null, wrap: nav, nav };
     }
 
-    function hasRealNativeSidebar() {
-      return Boolean(tagNativeSidebarShell());
-    }
-
-    function isNativeSidebarMode() {
-      if (dataOverride && Array.isArray(dataOverride.tabs)) return false;
-      const isVertical = state.position === "left" || state.position === "right";
-      return isVertical && hasRealNativeSidebar();
-    }
-
     function getNativeSidebarElements() {
       const found = [];
       const seen = new Set();
       const selector =
-        '[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"], aside, [data-testid*="sidebar" i], [class*="sidebar" i]';
+        '[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"], aside';
       let nodes = [];
       try {
         nodes = document.querySelectorAll(selector);
@@ -1066,13 +1064,6 @@
       if (pinned) tabEl.dataset.pinned = "1";
       tabEl.title = tab.title || tab.id;
 
-      if (tab.running || tab.unread) {
-        const dot = document.createElement("span");
-        dot.className = tab.running ? "agy-tab-dot agy-tab-dot--running" : "agy-tab-dot agy-tab-dot--unread";
-        dot.setAttribute("aria-hidden", "true");
-        tabEl.appendChild(dot);
-      }
-
       if (pinned) {
         const mono = document.createElement("span");
         mono.className = "agy-tab-monogram";
@@ -1229,9 +1220,11 @@
     function render() {
       if (!mounted || !ensureElements()) return;
 
-      const nativeMode = isNativeSidebarMode();
+      if (typeof tagNativeSidebarShell === "function") {
+        tagNativeSidebarShell();
+      }
       if (document.documentElement) {
-        document.documentElement.dataset.agyNativeMode = nativeMode ? "1" : "0";
+        document.documentElement.dataset.agyCustomSidebar = "1";
       }
 
       const tabs = getEffectiveTabs();
@@ -1242,7 +1235,7 @@
 
       rootEl.className = `agy-tabstrip agy-tabstrip--${state.position}`;
       rootEl.dataset.pos = state.position;
-      rootEl.hidden = nativeMode || !state.visible;
+      rootEl.hidden = !state.visible;
 
       restorePillEl.dataset.pos = state.position;
       restorePillEl.hidden = state.visible;
@@ -1256,13 +1249,6 @@
         state.position === "top" || state.position === "bottom"
           ? "Show tab bar"
           : "Show sidebar";
-
-      if (nativeMode) {
-        currentViewportEl = null;
-        currentTabsTrackEl = null;
-        rootEl.textContent = "";
-        return;
-      }
 
       if (currentTabsTrackEl) {
         if (Number.isFinite(currentTabsTrackEl.scrollLeft)) {
@@ -1414,7 +1400,13 @@
       const newBtn = document.createElement("button");
       newBtn.type = "button";
       newBtn.className = "agy-tabstrip-new";
-      newBtn.textContent = "+";
+      newBtn.appendChild(makePlusIcon());
+      if (state.position === "left" || state.position === "right") {
+        const newLabel = document.createElement("span");
+        newLabel.className = "agy-tabstrip-new-label";
+        newLabel.textContent = "New Chat";
+        newBtn.appendChild(newLabel);
+      }
       newBtn.title = "New chat";
       newBtn.setAttribute("aria-label", "New chat");
       newBtn.addEventListener("click", () => handleNewChat());
@@ -1651,49 +1643,11 @@
         return { kind: "bar" };
       }
 
-      const sidebar = el.closest(
-        '[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"], aside, [data-testid*="sidebar" i], [class*="sidebar" i]'
-      );
-      if (!sidebar) return null;
-
-      const convRow = el.closest('[data-testid="conversation-row-sidebar"]');
-      if (convRow) {
-        const link = convRow.querySelector?.('a[href*="/c/"]');
-        const convId =
-          normalizeId(convRow.getAttribute?.("data-cascade-id")) ||
-          normalizeId(convRow.getAttribute?.("data-conv-id")) ||
-          parseConvIdsFromPathname(link?.getAttribute?.("href") || "")[0] ||
-          "";
-        if (convId) {
-          const tab =
-            lastRenderedTabs.find((t) => normalizeId(t.id) === convId) || {
-              id: convId,
-              title: String(link?.getAttribute?.("aria-label") || convRow.textContent || "").trim() || convId,
-            };
-          return { kind: "tab", convId, tab };
-        }
+      if (restorePillEl && restorePillEl.contains(el)) {
+        return { kind: "bar" };
       }
 
-      const convEl = el.closest('a[href*="/c/"], [data-conv-id], [data-conversation-id]');
-      if (convEl) {
-        let convId =
-          normalizeId(convEl.getAttribute?.("data-conv-id")) ||
-          normalizeId(convEl.getAttribute?.("data-conversation-id"));
-        if (!convId) {
-          const parsed = parseConvIdsFromPathname(convEl.getAttribute?.("href") || "");
-          if (parsed.length > 0) convId = parsed[0];
-        }
-        if (convId) {
-          const tab =
-            lastRenderedTabs.find((t) => normalizeId(t.id) === convId) || {
-              id: convId,
-              title: String(convEl.textContent || "").trim() || convId,
-            };
-          return { kind: "tab", convId, tab };
-        }
-      }
-
-      return { kind: "bar" };
+      return null;
     }
 
     function closeContextMenu() {
@@ -2280,7 +2234,12 @@
       }
       rootEl = null;
       restorePillEl = null;
+      currentViewportEl = null;
+      currentTabsTrackEl = null;
       mounted = false;
+      if (document.documentElement?.dataset) {
+        delete document.documentElement.dataset.agyCustomSidebar;
+      }
     }
 
     return {

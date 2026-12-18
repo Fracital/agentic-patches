@@ -753,7 +753,7 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   assert.equal(env.document.querySelector("#agy-sidebar-restore-pill"), null);
 });
 
-test("tabStrip suppresses blank dot on idle tabs and renders running/unread dots + legacy callback aliases", () => {
+test("tabStrip renders zero dots on idle/running/unread tabs and keeps legacy callback aliases", () => {
   const env = createMockDomEnv({ initialStorage: {} });
   const events = [];
   env.api.init({
@@ -773,18 +773,62 @@ test("tabStrip suppresses blank dot on idle tabs and renders running/unread dots
   const root = env.document.querySelector("#agy-browser-tabstrip");
   const tabs = root.querySelectorAll(".agy-tab");
   assert.equal(tabs.length, 3);
-  // Idle tab has NO blank grey dot.
-  assert.equal(tabs[0].querySelector(".agy-tab-dot"), null);
-  // Running tab has running dot.
-  assert.ok(tabs[1].querySelector(".agy-tab-dot--running"));
-  // Unread tab has unread dot.
-  assert.ok(tabs[2].querySelector(".agy-tab-dot--unread"));
+  // ZERO dots rendered anywhere on tabs; state lives on data attributes only.
+  for (const tab of tabs) {
+    assert.equal(tab.querySelector(".agy-tab-dot"), null);
+  }
+  assert.equal(tabs[1].dataset.running, "1");
+  assert.equal(tabs[2].dataset.unread, "1");
 
   // Legacy callback aliases work when onSelectTab / onNewChat are not supplied.
   tabs[0].dispatch("click");
   root.querySelector(".agy-tabstrip-new").dispatch("click");
   assert.deepEqual(events, ["open:idle1", "new"]);
   env.api.destroy();
+});
+
+test("tabStrip replaces native sidebar in all 4 positions and never hijacks outside right-clicks", () => {
+  const env = createMockDomEnv({ initialStorage: {} });
+  // Simulate Antigravity outer wrapper with Tailwind variable class containing "sidebar".
+  const outer = env.createElement("div");
+  outer.className = "flex w-full h-full bg-[var(--sidebar)]";
+  const chatArea = env.createElement("div");
+  chatArea.className = "flex-1";
+  const nativeNav = env.createElement("div");
+  nativeNav.setAttribute("role", "navigation");
+  nativeNav.setAttribute("aria-label", "Sidebar");
+  outer.appendChild(nativeNav);
+  outer.appendChild(chatArea);
+  env.document.body.appendChild(outer);
+
+  env.api.init({ initialState: { position: "left", visible: true } });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  assert.equal(env.document.documentElement.dataset.agyCustomSidebar, "1");
+
+  // Custom tab bar stays visible across all 4 positions even when native sidebar exists.
+  for (const pos of ["left", "right", "top", "bottom"]) {
+    env.api.setPosition(pos);
+    assert.equal(root.hidden, false, `expected visible in ${pos}`);
+    const vp = root.querySelector(".agy-tabstrip-viewport");
+    const track = root.querySelector(".agy-tabstrip-tabs");
+    const newBtn = vp.querySelector(".agy-tabstrip-new");
+    assert.ok(newBtn, `expected pinned + button in ${pos}`);
+    assert.equal(track.querySelector(".agy-tabstrip-new"), null);
+    assert.equal(newBtn.parentNode, vp);
+  }
+
+  // Right-clicking outside the custom bar (even inside bg-[var(--sidebar)]) must NOT trigger our menu.
+  const outsideRes = env.document.dispatchDocument("contextmenu", { target: chatArea });
+  assert.equal(outsideRes.prevented, false);
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+
+  // Right-clicking inside #agy-browser-tabstrip DOES open our context menu.
+  const insideRes = env.document.dispatchDocument("contextmenu", { target: root });
+  assert.equal(insideRes.prevented, true);
+  assert.ok(env.document.querySelector("#agy-sidebar-context-menu"));
+
+  env.api.destroy();
+  assert.equal(env.document.documentElement.dataset.agyCustomSidebar, undefined);
 });
 
 test("tabStrip converts vertical wheel to horizontal scroll, preserves scrollLeft across refresh, pins new button, and uses SVG close icon", () => {
