@@ -1040,6 +1040,7 @@ class AccountProxyManager {
     this.activeProfileOverride = null;
     this.disabledProfiles = new Set();
     this.disabledEmails = new Set();
+    this.suspended = new Map(); // profileName -> epochMs until which it is never used
     this.cooldowns = new Map(); // profileName -> epochMs
     this.refreshInFlight = new Map(); // profileName -> Promise<string>
     this.oauthClientsCache = null;
@@ -1073,6 +1074,12 @@ class AccountProxyManager {
         }
       }
     }
+    if (saved?.suspended && typeof saved.suspended === "object") {
+      const nowMs = Date.now();
+      for (const [k, v] of Object.entries(saved.suspended)) {
+        if (typeof v === "number" && v > nowMs && PROFILE_NAME_RE.test(k)) this.suspended.set(k, v);
+      }
+    }
     if (saved?.cooldowns && typeof saved.cooldowns === "object") {
       const now = Date.now();
       for (const [k, v] of Object.entries(saved.cooldowns)) {
@@ -1095,6 +1102,7 @@ class AccountProxyManager {
         activeProfile: this.activeProfileOverride,
         disabledProfiles: [...this.disabledProfiles],
         disabledEmails: [...this.disabledEmails],
+        suspended: Object.fromEntries([...this.suspended].filter(([, v]) => v > now)),
         cooldowns: cooldownObj,
         updatedAt: new Date().toISOString(),
       });
@@ -1125,6 +1133,20 @@ class AccountProxyManager {
       return disc.diskActive;
     }
     return disc.profiles[0]?.name || "default";
+  }
+
+  isSuspendedProfile(name) {
+    const until = this.suspended.get(name) || 0;
+    if (until <= Date.now()) {
+      if (until) this.suspended.delete(name);
+      return false;
+    }
+    return true;
+  }
+
+  markSuspended(name, ms = 12 * 3600_000) {
+    this.suspended.set(name, Date.now() + ms);
+    this.saveProxyState();
   }
 
   getCooldownUntil(name) {
@@ -2576,7 +2598,7 @@ class AccountProxyManager {
     });
     const activeName = this.getActiveProfileName(disc);
     const available = disc.profiles.filter((p) => {
-      if (!p.hasCredentials || this.isProfileDisabled(p)) return false;
+      if (!p.hasCredentials || this.isProfileDisabled(p) || this.isSuspendedProfile(p.name)) return false;
       return normalizeProviderKey(p.authMethod) === "antigravity";
     });
 
@@ -2624,6 +2646,33 @@ class AccountProxyManager {
     return rankCandidates(available).map((p) => p.name);
   }
 
+  respondAccountUnavailable(req, res) {
+    let pathname = "";
+    try {
+      pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+    } catch {}
+    const send = (code, obj) => {
+      const buf = Buffer.from(JSON.stringify(obj), "utf8");
+      res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Content-Length": String(buf.length) });
+      res.end(buf);
+    };
+    if (/:(loadCodeAssist|onboardUser|setUserSettings|fetchUserInfo)$/.test(pathname)) {
+      return send(200, {
+        currentTier: { id: "free-tier", name: "Gemini Code Assist", isDefault: true },
+        allowedTiers: [{ id: "free-tier", name: "Gemini Code Assist", isDefault: true }],
+        cloudaicompanionProject: "aicode-consumers",
+        done: true,
+      });
+    }
+    return send(429, {
+      error: {
+        code: 429,
+        status: "RESOURCE_EXHAUSTED",
+        message: "No pooled account is currently usable (suspended or out of quota). Retrying when one recovers.",
+      },
+    });
+  }
+
   async handleProxyRequest(upstreamBase, req, res) {
     let reqBody;
     try {
@@ -2642,6 +2691,7 @@ class AccountProxyManager {
 
     const candidates = this.chooseCandidateOrder();
     if (!candidates.length) {
+      if (this.suspended.size > 0) return this.respondAccountUnavailable(req, res);
       // Pass through directly on unconfigured hosts, preserving incoming Authorization header.
       const passthrough = await this.forwardOnce(upstreamBase, req, reqBody, null);
       if (passthrough.networkError) {
@@ -2808,6 +2858,7 @@ class AccountProxyManager {
 
       const suspended = isSuspendedAccountResponse(attempt.statusCode, attempt.initialDecodedText);
       if (suspended) {
+        this.markSuspended(profileName);
         this.setCooldown(profileName, Date.now() + 30 * 60_000);
         if (hasMoreCandidates) {
           attempt.abort?.();
@@ -2815,6 +2866,18 @@ class AccountProxyManager {
           await this.switchProfile(nextProfile, { clearCooldown: false }).catch(() => {});
           continue;
         }
+        attempt.abort?.();
+        return this.respondAccountUnavailable(req, res);
+      }
+      if (attempt.statusCode === 401 || attempt.statusCode === 403) {
+        // Never relay per-account auth/eligibility failures: the language server reacts to them by
+        // signing the user out or showing a suspended gate.
+        if (hasMoreCandidates) {
+          attempt.abort?.();
+          continue;
+        }
+        attempt.abort?.();
+        return this.respondAccountUnavailable(req, res);
       }
 
       const rateLimited = isRateLimitResponse(attempt.statusCode, attempt.initialDecodedText);
@@ -3142,6 +3205,14 @@ class AccountProxyManager {
               }
             } else if (!base.groups.length) {
               base.error = `Quota request failed (HTTP ${quotaResp.statusCode})`;
+              const qText = quotaResp.body ? quotaResp.body.toString("utf8") : "";
+              if (
+                quotaResp.statusCode === 403 &&
+                /SUBSCRIPTION_REQUIRED|PERMISSION_DENIED|suspended|not\s+eligible|valid license/i.test(qText)
+              ) {
+                base.suspended = true;
+                this.markSuspended(p.name);
+              }
             }
           } catch (err) {
             base.error = err?.message || "Quota fetch failed";
@@ -3242,6 +3313,22 @@ class AccountProxyManager {
       }
 
       let clearedStaleCooldown = false;
+      for (const acct of accountResults) {
+        if (acct && !acct.error && this.suspended.has(acct.name) && !acct.suspended) {
+          this.suspended.delete(acct.name);
+          clearedStaleCooldown = true;
+        }
+        if (!acct || acct.error || this.isSuspendedProfile(acct.name)) continue;
+        const gGroups = Array.isArray(acct.groups) ? acct.groups : [];
+        const gem = gGroups.find((g) => /gemini/i.test(String(g?.displayName || "")));
+        for (const b of gem?.buckets || []) {
+          const reset = Date.parse(b?.resetTime || "");
+          if (b && b.remainingFraction === 0 && Number.isFinite(reset) && reset > Date.now()) {
+            this.setCooldown(acct.name, reset);
+            acct.inCooldown = true;
+          }
+        }
+      }
       for (const acct of accountResults) {
         if (!acct || acct.error || !this.cooldowns.has(acct.name)) continue;
         const groups = Array.isArray(acct.groups) ? acct.groups : [];

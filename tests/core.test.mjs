@@ -3220,7 +3220,7 @@ test("accountProxy gates synthetic ChatGPT/Claude/AI Studio models behind modelH
       headers: { "Content-Type": "application/json", "User-Agent": "curl/8.14.1" },
       body: "{}",
     });
-    assert.equal(resFail.status, 403);
+    assert.equal(resFail.status, 429, "per-account 403 must be masked so the app never signs the user out");
     const failBody = await resFail.json();
     assert.equal(failBody.models, undefined);
   } finally {
@@ -3532,4 +3532,23 @@ test("chooseCandidateOrder prioritizes positive-quota accounts ahead of exhauste
     else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test("respondAccountUnavailable never relays 401/403 and fakes a healthy loadCodeAssist so the app never signs the user out", () => {
+  const mgr = new AccountProxyManager();
+  const run = (url) => {
+    const out = { code: 0, body: "" };
+    const res = {
+      writeHead: (c) => { out.code = c; },
+      end: (b) => { out.body = b.toString("utf8"); },
+    };
+    mgr.respondAccountUnavailable({ url }, res);
+    return { code: out.code, json: JSON.parse(out.body) };
+  };
+  const la = run("/v1internal:loadCodeAssist");
+  assert.equal(la.code, 200);
+  assert.equal(la.json.currentTier.id, "free-tier");
+  const gen = run("/v1internal:streamGenerateContent?alt=sse");
+  assert.equal(gen.code, 429);
+  assert.equal(gen.json.error.status, "RESOURCE_EXHAUSTED");
 });
