@@ -30,7 +30,10 @@ function extractFunctionBody(src, name) {
 test("account menu CSS defines plan column grid without avatar slot and theme-safe styles", () => {
   const css = fs.readFileSync(LIVE_CSS_PATH, "utf8");
   assert.doesNotMatch(css, /\u2014|\u2013|[\u2018\u2019\u201C\u201D]/);
-  assert.match(css, /#agy-account-menu\s*\{[^}]*min-width:\s*530px;[^}]*max-width:\s*600px;/s);
+  assert.match(css, /#agy-account-menu\s*\{[^}]*min-width:\s*248px;[^}]*max-width:\s*290px;/s);
+  assert.match(css, /\.agy-menu-item\s*\{/);
+  assert.match(css, /\.agy-menu-weekly-rings\s*\{/);
+  assert.match(css, /\.agy-menu-submenu\s*\{/);
   assert.match(
     css,
     /\.agy-acct-head,\s*\.agy-acct-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+70px\s+auto\s+34px\s+28px;/s
@@ -97,15 +100,20 @@ test("buildAccountHeaderRow orders Account, Plan, rings, On, and delete columns"
   assert.match(headBody, /planHead\.textContent = "Plan"/);
 });
 
-test("account menu header displays active identity and plan alongside auto-switch", () => {
+test("account menu renders compact vertical list with Gemini weekly rings, Multi-Monitor submenu, and Settings", () => {
   const js = fs.readFileSync(LIVE_JS_PATH, "utf8");
   const menuBody = extractFunctionBody(js, "renderMenu");
-  assert.ok(menuBody.includes('identity.className = "agy-menu-identity"'));
+  assert.ok(menuBody.includes('menuHead.className = "agy-menu-compact-head"'));
   assert.ok(menuBody.includes('headerLabel.className = "agy-menu-title"'));
   assert.ok(menuBody.includes('planEl.className = "agy-menu-plan"'));
   assert.ok(menuBody.includes("planEl.dataset.plan = getPlanBucketKey(activePlan)"));
   assert.ok(menuBody.includes("planEl.textContent = `\\u00b7 ${activePlan}`"));
-  assert.match(menuBody, /menuHead\.appendChild\(\s*buildAutoSwitchControl/);
+  assert.ok(menuBody.includes('c.id === "gemini-weekly"'));
+  assert.ok(menuBody.includes("if (frac === null || frac <= 0) continue;"));
+  assert.ok(menuBody.includes('mkSubmenuWrap("Multi-Monitor"'));
+  assert.ok(menuBody.includes('mkSubmenuWrap("Tab Bar"'));
+  assert.ok(menuBody.includes('mkItemBtn("Settings"'));
+  assert.ok(menuBody.includes('mkItemBtn("SSH / Remote"'));
 });
 
 test("editable nickname controls wire inline input with double-submit guard and bridge fallback", () => {

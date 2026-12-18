@@ -12,7 +12,9 @@ test("live.js guards against empty remote drafts wiping local text and persists 
   assert.ok(src.includes('const STORAGE_KEY = "agy.threadDrafts.v1"'));
   assert.ok(src.includes("window.__agyDraftPersistence = api"));
   assert.ok(src.includes("ev.isTrusted !== false"));
-  assert.ok(src.includes("agy-menu-tools"));
+  assert.ok(src.includes("agy-menu-compact-list"));
+  assert.ok(src.includes("agy.modsCache.v1"));
+  assert.ok(src.includes("function syncModsRuntime()"));
   assert.ok(src.includes("Multi-Monitor"));
   assert.ok(src.includes("Tab Bar"));
   assert.ok(src.includes("hasSavedDrafts"));
@@ -24,13 +26,15 @@ test("live.js guards against empty remote drafts wiping local text and persists 
   assert.ok(src.includes("tabStripAndMmBound = false"));
 });
 
-test("live.css removes floating role badge, hides native sidebar via :has(), and fixes profile vertical alignment", () => {
+test("live.css removes floating role badge, uses native mode for left/right, and keeps subtle borderless profile alignment", () => {
   const css = fs.readFileSync(LIVE_CSS_PATH, "utf8");
   assert.ok(css.includes("#agy-mm-role-badge"));
   assert.ok(css.includes("display: none !important"));
-  assert.ok(css.includes('div:has([role="navigation"][aria-label="Sidebar"])'));
+  assert.ok(css.includes('html[data-agy-native-mode="1"] #agy-browser-tabstrip'));
+  assert.ok(css.includes('html[data-agy-native-mode="1"][data-agy-sidebar-pos="right"]'));
   assert.ok(css.includes(".agy-tabstrip-profile-text"));
   assert.ok(css.includes(".agy-tabstrip-profile-sep"));
-  assert.ok(css.includes(".agy-menu-tools"));
+  assert.ok(css.includes("align-items: baseline"));
+  assert.ok(css.includes("#agy-split-drop-overlay"));
   assert.ok(css.includes("overflow-x: clip !important"));
 });

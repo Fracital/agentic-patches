@@ -135,8 +135,30 @@
     return out;
   }
 
+  const MODS_CACHE_KEY = "agy.modsCache.v1";
+
+  function readModsCache() {
+    try {
+      const raw = window.localStorage?.getItem(MODS_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? sanitizeModsObject(parsed) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeModsCache(mods) {
+    try {
+      window.localStorage?.setItem(MODS_CACHE_KEY, JSON.stringify(sanitizeModsObject(mods)));
+    } catch {}
+  }
+
   function getModsState() {
-    return sanitizeModsObject(latestConfig?.mods);
+    if (latestConfig?.mods && typeof latestConfig.mods === "object") {
+      return sanitizeModsObject(latestConfig.mods);
+    }
+    return readModsCache() || { ...DEFAULT_MODS };
   }
 
   function isModEnabled(modId) {
@@ -225,17 +247,7 @@
     if (modsTabActive) renderModsViewContent();
   }
 
-  async function applyModsState(nextMods) {
-    const cleanMods = sanitizeModsObject(nextMods);
-    const editAt = Date.now();
-    lastLocalModsEditAt = editAt;
-    localModsSnapshot = { ...cleanMods };
-    latestConfig =
-      latestConfig && typeof latestConfig === "object"
-        ? { ...latestConfig, mods: cleanMods }
-        : { mods: cleanMods };
-
-    // Apply UI side effects before awaiting saveConfig so toggles stay responsive over SSH.
+  function syncModsRuntime() {
     syncCustomThemeModState({ syncNative: false, persistBg: false });
     applySnowEffectModState();
     if (!isModEnabled("accountSwitcher")) {
@@ -267,6 +279,21 @@
     } else if (window.__agyTabStrip) {
       initMultiMonitorAndTabStrip();
     }
+  }
+
+  async function applyModsState(nextMods) {
+    const cleanMods = sanitizeModsObject(nextMods);
+    const editAt = Date.now();
+    lastLocalModsEditAt = editAt;
+    localModsSnapshot = { ...cleanMods };
+    writeModsCache(cleanMods);
+    latestConfig =
+      latestConfig && typeof latestConfig === "object"
+        ? { ...latestConfig, mods: cleanMods }
+        : { mods: cleanMods };
+
+    // Apply UI side effects before awaiting saveConfig so toggles stay responsive over SSH.
+    syncModsRuntime();
     if (modsTabActive) renderModsViewContent();
     lastFullWalkAt = 0;
     runDomPass(true);
@@ -283,6 +310,7 @@
           const effectiveMods =
             staleResponse && localModsSnapshot ? { ...localModsSnapshot } : savedMods;
           latestConfig = { ...saved, mods: effectiveMods };
+          writeModsCache(effectiveMods);
         }
       } catch {}
     }
@@ -498,6 +526,9 @@
             latestConfig = { ...fetched, mods: { ...localModsSnapshot } };
           } else {
             latestConfig = fetched;
+            if (fetched.mods && typeof fetched.mods === "object") {
+              writeModsCache(fetched.mods);
+            }
           }
         }
       } catch {}
@@ -1018,22 +1049,30 @@
     const rect = anchor.getBoundingClientRect();
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
-    const width = Math.min(560, Math.max(500, rect.width));
+    const width = Math.min(280, Math.max(248, rect.width));
     menu.style.minWidth = `${Math.round(width)}px`;
 
     menu.hidden = false;
     const mRect = menu.getBoundingClientRect();
 
     let left = Math.min(rect.left, vw - mRect.width - 12);
-    left = Math.max(12, left);
-    let top = rect.bottom + 6;
-    if (anchor.id === SIDEBAR_PROFILE_BAR_ID) {
-      top = Math.max(12, rect.top - mRect.height - 6);
-    } else if (top + mRect.height > vh - 12 && rect.top - mRect.height - 6 > 12) {
-      top = rect.top - mRect.height - 6;
-    }
+    left = Math.max(12, Math.min(left, vw - mRect.width - 12));
+    const isProfileTrigger =
+      anchor.id === SIDEBAR_PROFILE_BAR_ID ||
+      Boolean(anchor.classList?.contains?.("agy-tabstrip-profile"));
+    const openUpward = isProfileTrigger
+      ? rect.bottom > vh * 0.5
+      : rect.bottom + 6 + mRect.height > vh - 12;
+    let top = openUpward ? rect.top - mRect.height - 6 : rect.bottom + 6;
+    top = Math.max(12, Math.min(top, Math.max(12, vh - mRect.height - 12)));
     menu.style.left = `${Math.round(left)}px`;
-    menu.style.top = `${Math.round(Math.max(12, top))}px`;
+    menu.style.top = `${Math.round(top)}px`;
+
+    // Flip floating submenus left when close to the right edge so they never clip off-screen.
+    const subSide = left + mRect.width + 230 > vw ? "left" : "right";
+    for (const sub of menu.querySelectorAll(".agy-menu-submenu")) {
+      sub.dataset.side = subSide;
+    }
   }
 
   const EMAIL_TEXT_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
@@ -2634,7 +2673,13 @@
   function renderMenu(force = false) {
     syncThemeClass();
     const menu = getOrCreateMenu();
-    const nextSig = computeAccountListSignature();
+    const mmState = window.__agyMultiMonitorUi?.getState?.();
+    const mmEnabled = Boolean(mmState?.config?.enabled);
+    const mmMode = mmState?.config?.workflowMode || "active-vs-inactive";
+    const tabState = window.__agyTabStrip?.getState?.();
+    const curPos = tabState?.position || "left";
+    const curVisible = tabState?.visible !== false;
+    const nextSig = `${computeAccountListSignature()}|mm:${mmEnabled}:${mmMode}|tab:${curPos}:${curVisible}`;
     if (!force && !menu.hidden && nextSig === lastMenuRenderSig && menu.childElementCount > 0) {
       return;
     }
@@ -2642,11 +2687,9 @@
 
     const frag = document.createDocumentFragment();
     const menuHead = document.createElement("div");
-    menuHead.className = "agy-menu-head";
+    menuHead.className = "agy-menu-compact-head";
     const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
     const activePlan = getActiveAccountPlanLabel();
-    const identity = document.createElement("div");
-    identity.className = "agy-menu-identity";
     const headerLabel = document.createElement("span");
     headerLabel.className = "agy-menu-title";
     headerLabel.textContent = displayName;
@@ -2654,199 +2697,248 @@
     planEl.className = "agy-menu-plan";
     planEl.dataset.plan = getPlanBucketKey(activePlan);
     planEl.textContent = `\u00b7 ${activePlan}`;
-    identity.appendChild(headerLabel);
-    identity.appendChild(planEl);
-    menuHead.appendChild(identity);
-    menuHead.appendChild(
-      buildAutoSwitchControl({
-        onMutate: (f) => renderMenu(Boolean(f)),
-        onError: (msg) => {
-          menuError = msg;
-          renderMenu(true);
-        },
-      })
-    );
+    menuHead.appendChild(headerLabel);
+    menuHead.appendChild(planEl);
     frag.appendChild(menuHead);
 
-    renderPoolList(frag, {
-      onMutate: (f) => renderMenu(Boolean(f)),
-      onError: (msg) => {
-        menuError = msg;
-        renderMenu(true);
-      },
-    });
+    const headDiv = document.createElement("div");
+    headDiv.className = "agy-m3-divider";
+    frag.appendChild(headDiv);
 
-    const midDivider = document.createElement("div");
-    midDivider.className = "agy-m3-divider";
-    frag.appendChild(midDivider);
+    const list = document.createElement("div");
+    list.className = "agy-menu-compact-list";
 
-    const quickActions = [
-      {
-        label: "+ Add Antigravity",
-        run: async () => {
-          await addAntigravityAccountFlow();
-          renderMenu(true);
-        },
-      },
-    ];
-
-    const actionList = document.createElement("div");
-    actionList.className = "agy-m3-action-list";
-    for (const act of quickActions) {
+    const mkItemBtn = (label, { rightEl = null, check = null, onClick } = {}) => {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "agy-m3-action-row";
-      const cleanLabel = String(act.label || "").replace(/^\+\s*/, "");
-      const plus = document.createElement("span");
-      plus.className = "agy-m3-action-plus";
-      plus.setAttribute("aria-hidden", "true");
-      plus.textContent = "+";
-      const text = document.createElement("span");
-      text.className = "agy-m3-action-label";
-      text.textContent = ` ${cleanLabel}`;
-      btn.appendChild(plus);
-      btn.appendChild(text);
-      btn.addEventListener("click", async (ev) => {
+      btn.className = "agy-menu-item";
+      const left = document.createElement("span");
+      left.className = "agy-menu-item-left";
+      if (check !== null) {
+        const ck = document.createElement("span");
+        ck.className = "agy-menu-check";
+        ck.textContent = check ? "\u2713" : "";
+        left.appendChild(ck);
+      }
+      const txt = document.createElement("span");
+      txt.textContent = label;
+      left.appendChild(txt);
+      btn.appendChild(left);
+      if (rightEl) {
+        btn.appendChild(rightEl);
+      }
+      btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        menuError = null;
-        try {
-          await act.run();
-        } catch (err) {
-          menuError = err?.message || `Failed: ${act.label}`;
-          renderMenu(true);
-        }
+        if (typeof onClick === "function") onClick(btn);
       });
-      actionList.appendChild(btn);
-    }
-    frag.appendChild(actionList);
-
-    const toolsDivider = document.createElement("div");
-    toolsDivider.className = "agy-m3-divider";
-    frag.appendChild(toolsDivider);
-
-    const toolsWrap = document.createElement("div");
-    toolsWrap.className = "agy-menu-tools";
-
-    const mkToolBtn = (label, onClick) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "agy-menu-tool-btn";
-      b.textContent = label;
-      b.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        onClick();
-      });
-      return b;
+      return btn;
     };
 
-    const quickGrid = document.createElement("div");
-    quickGrid.className = "agy-menu-tools-grid";
-    quickGrid.appendChild(
-      mkToolBtn("Search", () => {
-        closeMenu();
-        clickNativeSelector('[aria-label="Search Conversations"]');
-      })
-    );
-    quickGrid.appendChild(
-      mkToolBtn("Automations", () => {
-        closeMenu();
-        clickNativeSelector('[data-testid="automations-button"]');
-      })
-    );
-    quickGrid.appendChild(
-      mkToolBtn("Plugins", () => {
-        closeMenu();
-        clickNativeSelector('[data-testid="plugins-button"]');
-      })
-    );
-    quickGrid.appendChild(
-      mkToolBtn("SSH / Remote", () => {
-        closeMenu();
-        clickNativeSshButton();
-      })
-    );
-    quickGrid.appendChild(
-      mkToolBtn("Settings", () => {
-        closeMenu();
-        clickNativeSettingsButton();
-      })
-    );
-    toolsWrap.appendChild(quickGrid);
-
-    const mmRow = document.createElement("div");
-    mmRow.className = "agy-menu-tools-row";
-    const mmLabel = document.createElement("span");
-    mmLabel.className = "agy-menu-tools-label";
-    mmLabel.textContent = "Multi-Monitor";
-    mmRow.appendChild(mmLabel);
-
-    const mmControls = document.createElement("div");
-    mmControls.className = "agy-menu-tools-pills";
-    const mmActive = Boolean(window.__agyMultiMonitorUi?.getState?.()?.config?.enabled);
-    const mmToggle = document.createElement("button");
-    mmToggle.type = "button";
-    mmToggle.className = "agy-menu-pos-btn";
-    mmToggle.dataset.active = mmActive ? "1" : "0";
-    mmToggle.textContent = mmActive ? "On" : "Off";
-    mmToggle.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const bridge = getActiveMultiMonitorBridge();
-      const cur = Boolean(window.__agyMultiMonitorUi?.getState?.()?.config?.enabled);
-      if (bridge && typeof bridge.setEnabled === "function") {
-        void Promise.resolve(bridge.setEnabled(!cur))
-          .then(() => renderMenu(true))
-          .catch(() => {});
-      } else {
-        closeMenu();
-        openMultiMonitorSettingsFromUi();
+    const mkSubmenuWrap = (label, badgeText, buildItems) => {
+      const wrap = document.createElement("div");
+      wrap.className = "agy-menu-item-wrap";
+      const right = document.createElement("span");
+      right.className = "agy-menu-item-right";
+      if (badgeText) {
+        const badge = document.createElement("span");
+        badge.textContent = badgeText;
+        right.appendChild(badge);
       }
-    });
-    const mmSetup = document.createElement("button");
-    mmSetup.type = "button";
-    mmSetup.className = "agy-menu-pos-btn";
-    mmSetup.textContent = "Setup";
-    mmSetup.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      closeMenu();
-      openMultiMonitorSettingsFromUi();
-    });
-    mmControls.appendChild(mmToggle);
-    mmControls.appendChild(mmSetup);
-    mmRow.appendChild(mmControls);
-    toolsWrap.appendChild(mmRow);
+      const chev = document.createElement("span");
+      chev.className = "agy-menu-item-chev";
+      chev.textContent = "\u203a";
+      right.appendChild(chev);
 
-    const posRow = document.createElement("div");
-    posRow.className = "agy-menu-tools-row";
-    const posLabel = document.createElement("span");
-    posLabel.className = "agy-menu-tools-label";
-    posLabel.textContent = "Tab Bar";
-    posRow.appendChild(posLabel);
-
-    const posPills = document.createElement("div");
-    posPills.className = "agy-menu-tools-pills";
-    const curPos = window.__agyTabStrip?.getState?.()?.position || "left";
-    for (const [id, label] of [
-      ["top", "Top"],
-      ["left", "Left"],
-      ["right", "Right"],
-      ["bottom", "Bottom"],
-    ]) {
-      const pBtn = document.createElement("button");
-      pBtn.type = "button";
-      pBtn.className = "agy-menu-pos-btn";
-      pBtn.dataset.active = curPos === id ? "1" : "0";
-      pBtn.textContent = label;
-      pBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        window.__agyTabStrip?.setPosition?.(id);
-        renderMenu(true);
+      const trigger = mkItemBtn(label, {
+        rightEl: right,
+        onClick: () => {
+          const isOpen = wrap.dataset.open === "1";
+          for (const other of list.querySelectorAll(".agy-menu-item-wrap[data-open='1']")) {
+            other.dataset.open = "0";
+            other.querySelector("button")?.setAttribute("aria-expanded", "false");
+          }
+          wrap.dataset.open = isOpen ? "0" : "1";
+          trigger.setAttribute("aria-expanded", isOpen ? "false" : "true");
+        },
       });
-      posPills.appendChild(pBtn);
-    }
-    posRow.appendChild(posPills);
-    toolsWrap.appendChild(posRow);
+      trigger.setAttribute("aria-haspopup", "menu");
+      trigger.setAttribute("aria-expanded", "false");
 
-    frag.appendChild(toolsWrap);
+      const sub = document.createElement("div");
+      sub.className = "agy-menu-submenu";
+      sub.setAttribute("role", "menu");
+      buildItems(sub);
+      wrap.appendChild(trigger);
+      wrap.appendChild(sub);
+      return wrap;
+    };
+
+    // Accounts row: show only active, non-empty Gemini weekly quota rings.
+    const geminiWeeklyCol = RING_COLUMNS.find((c) => c.id === "gemini-weekly");
+    const ringsWrap = document.createElement("span");
+    ringsWrap.className = "agy-menu-weekly-rings";
+    const profiles = Array.isArray(latestStatus?.profiles) ? latestStatus.profiles : [];
+    const accounts = Array.isArray(latestUsage?.accounts) ? latestUsage.accounts : [];
+    for (const p of profiles) {
+      if (!p || !p.hasCredentials || p.inPool === false || p.enabled === false) continue;
+      if (getProfileProviderId(p) !== "antigravity") continue;
+      const acct = accounts.find((a) => a && a.name === p.name);
+      const bucket = acct && geminiWeeklyCol ? findRingBucket(acct, geminiWeeklyCol) : null;
+      const frac =
+        bucket && !bucket.disabled && typeof bucket.remainingFraction === "number"
+          ? bucket.remainingFraction
+          : null;
+      if (frac === null || frac <= 0) continue;
+      ringsWrap.appendChild(buildRingEl(geminiWeeklyCol, bucket));
+    }
+    list.appendChild(
+      mkItemBtn("Accounts", {
+        rightEl: ringsWrap.childElementCount > 0 ? ringsWrap : null,
+        onClick: () => {
+          closeMenu();
+          openAccountsSettingsFromUi();
+        },
+      })
+    );
+
+    // Multi-Monitor row with submenu for all dual-display controls.
+    list.appendChild(
+      mkSubmenuWrap("Multi-Monitor", mmEnabled ? "On" : "", (sub) => {
+        sub.appendChild(
+          mkItemBtn("Multi-Monitor Bridge", {
+            check: mmEnabled,
+            onClick: () => {
+              const bridge = getActiveMultiMonitorBridge();
+              if (bridge && typeof bridge.setEnabled === "function") {
+                void Promise.resolve(bridge.setEnabled(!mmEnabled))
+                  .then(() => renderMenu(true))
+                  .catch(() => {});
+              } else {
+                closeMenu();
+                openMultiMonitorSettingsFromUi();
+              }
+            },
+          })
+        );
+        const d1 = document.createElement("div");
+        d1.className = "agy-m3-divider";
+        sub.appendChild(d1);
+        for (const [modeId, modeLabel] of [
+          ["active-vs-inactive", "Active / Inactive Split"],
+          ["even-split", "Even Bridge (50/50)"],
+          ["focused-primary", "Focus + Dashboard"],
+        ]) {
+          sub.appendChild(
+            mkItemBtn(modeLabel, {
+              check: mmMode === modeId,
+              onClick: () => {
+                const bridge = getActiveMultiMonitorBridge();
+                if (bridge && typeof bridge.updateConfig === "function") {
+                  void Promise.resolve(bridge.updateConfig({ workflowMode: modeId }))
+                    .then(() => renderMenu(true))
+                    .catch(() => {});
+                }
+              },
+            })
+          );
+        }
+        const d2 = document.createElement("div");
+        d2.className = "agy-m3-divider";
+        sub.appendChild(d2);
+        sub.appendChild(
+          mkItemBtn("Swap Monitors", {
+            onClick: () => {
+              const bridge = getActiveMultiMonitorBridge();
+              if (bridge && typeof bridge.swapMonitors === "function") {
+                void Promise.resolve(bridge.swapMonitors()).catch(() => {});
+              }
+              closeMenu();
+            },
+          })
+        );
+        sub.appendChild(
+          mkItemBtn("Re-snap Windows", {
+            onClick: () => {
+              const bridge = getActiveMultiMonitorBridge();
+              const fn = bridge?.resnapWindows || bridge?.resnap;
+              if (typeof fn === "function") {
+                void Promise.resolve(fn.call(bridge)).catch(() => {});
+              }
+              closeMenu();
+            },
+          })
+        );
+        sub.appendChild(
+          mkItemBtn("Multi-Monitor Settings...", {
+            onClick: () => {
+              closeMenu();
+              openMultiMonitorSettingsFromUi();
+            },
+          })
+        );
+      })
+    );
+
+    // Tab Bar / Sidebar position row with submenu.
+    const posLabel =
+      curPos === "top" ? "Top" : curPos === "bottom" ? "Bottom" : curPos === "right" ? "Right" : "Left";
+    list.appendChild(
+      mkSubmenuWrap("Tab Bar", posLabel, (sub) => {
+        for (const [id, label] of [
+          ["top", "Top (Browser Tabs)"],
+          ["left", "Vertical Left"],
+          ["right", "Vertical Right"],
+          ["bottom", "Bottom (Browser Tabs)"],
+        ]) {
+          sub.appendChild(
+            mkItemBtn(label, {
+              check: curPos === id,
+              onClick: () => {
+                window.__agyTabStrip?.setPosition?.(id);
+                renderMenu(true);
+              },
+            })
+          );
+        }
+        const dPos = document.createElement("div");
+        dPos.className = "agy-m3-divider";
+        sub.appendChild(dPos);
+        sub.appendChild(
+          mkItemBtn(curVisible ? "Hide Bar" : "Show Bar", {
+            onClick: () => {
+              window.__agyTabStrip?.toggleVisible?.();
+              closeMenu();
+            },
+          })
+        );
+      })
+    );
+
+    frag.appendChild(list);
+
+    const botDiv = document.createElement("div");
+    botDiv.className = "agy-m3-divider";
+    frag.appendChild(botDiv);
+
+    const footList = document.createElement("div");
+    footList.className = "agy-menu-compact-list";
+    footList.appendChild(
+      mkItemBtn("Settings", {
+        onClick: () => {
+          closeMenu();
+          clickNativeSettingsButton();
+        },
+      })
+    );
+    footList.appendChild(
+      mkItemBtn("SSH / Remote", {
+        onClick: () => {
+          closeMenu();
+          clickNativeSshButton();
+        },
+      })
+    );
+    frag.appendChild(footList);
 
     if (menuError) {
       const errEl = document.createElement("div");
@@ -6813,8 +6905,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
       }
     }
-    syncCustomThemeModState({ syncNative: false, persistBg: false });
-    applySnowEffectModState();
+    syncModsRuntime();
     if (modsTabActive) renderModsViewContent();
   }
 
@@ -6870,6 +6961,19 @@ html.agy-custom-theme-active .agy-btn-primary {
     });
     if (btn) btn.click();
     return Boolean(btn);
+  }
+
+  function openAccountsSettingsFromUi() {
+    const nav = findSettingsNavInfo();
+    if (nav) {
+      showAccountsView(nav);
+      return;
+    }
+    clickNativeSettingsButton();
+    setTimeout(() => {
+      const latest = findSettingsNavInfo();
+      if (latest) showAccountsView(latest);
+    }, 180);
   }
 
   function openMultiMonitorSettingsFromUi() {
@@ -7056,8 +7160,20 @@ html.agy-custom-theme-active .agy-btn-primary {
         },
         openProfileMenu: (anchorEl) => {
           if (anchorEl instanceof HTMLElement) {
+            if (menuOpen && currentAnchor === anchorEl) {
+              closeMenu();
+              return;
+            }
+            if (currentAnchor && currentAnchor !== anchorEl) {
+              currentAnchor.setAttribute("aria-expanded", "false");
+            }
             currentAnchor = anchorEl;
-            toggleMenu();
+            if (menuOpen) {
+              anchorEl.setAttribute("aria-expanded", "true");
+              renderMenu(true);
+            } else {
+              toggleMenu();
+            }
           }
         },
         toggleMultiMonitor: () => {
@@ -7075,6 +7191,13 @@ html.agy-custom-theme-active .agy-btn-primary {
         onSelectTab: handleSelectConversation,
         openConversation: handleSelectConversation,
         onOpenSplitPane: handleOpenSplitPane,
+        onDropSplitPane: (convId, zone) => {
+          if (!convId) return;
+          const { ids } = parseOpenSplitIds(window.location.pathname, window.location.search);
+          const rest = ids.filter((id) => id !== convId);
+          const nextIds = zone === "left" ? [convId, ...rest] : [...rest, convId];
+          navigateSpaPath(`/c/${nextIds.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(convId)}`);
+        },
         onCloseTab: handleCloseTab,
         onNewChat: handleNewChat,
         newConversation: handleNewChat,

@@ -386,8 +386,15 @@
     let lastProfileKey = "";
     let lastMmKey = "";
     let titleCache = loadTitleCache();
+    let lsConversations = [];
     let lastTitleFetchAt = 0;
     let titleFetchInFlight = false;
+    let splitDropOverlayEl = null;
+    let lastSplitDropZone = "";
+
+    function isHorizontalMode() {
+      return state.position === "top" || state.position === "bottom";
+    }
 
     function loadTitleCache() {
       const map = new Map();
@@ -495,13 +502,15 @@
       return "";
     }
 
-    function maybeFetchMissingTitles(tabs) {
+    function maybeFetchConversations(tabs, force = false) {
       if (dataOverride && Array.isArray(dataOverride.tabs)) return;
       if (typeof fetch !== "function" || titleFetchInFlight) return;
       const missing = tabs.some((t) => !isRealTitle(t.title));
-      if (!missing) return;
+      const needsList = force || (isHorizontalMode() && lsConversations.length === 0) || missing;
+      if (!needsList) return;
       const now = Date.now();
-      if (lastTitleFetchAt > 0 && now - lastTitleFetchAt < TITLE_FETCH_INTERVAL_MS) return;
+      const minInterval = force ? 2000 : 10000;
+      if (lastTitleFetchAt > 0 && now - lastTitleFetchAt < minInterval) return;
       lastTitleFetchAt = now;
       titleFetchInFlight = true;
       try {
@@ -511,6 +520,7 @@
         Promise.resolve(
           fetch("/product.v1.ConversationService/ListConversations", {
             method: "POST",
+            credentials: "same-origin",
             headers,
             body: JSON.stringify({ pageSize: 80, includeArchived: false }),
           })
@@ -520,16 +530,36 @@
             if (!payload || !isPlainObject(payload)) return;
             const convs = Array.isArray(payload.conversations) ? payload.conversations : [];
             let dirty = false;
+            const nextList = [];
             for (const conv of convs) {
               if (!isPlainObject(conv)) continue;
               const id = normalizeId(conv.id || conv.cascadeId || conv.conversationId);
-              const title = conv.annotations?.title || conv.title;
-              if (cacheTabTitle(id, title)) dirty = true;
+              if (!id) continue;
+              const rawTitle = String(conv.annotations?.title || conv.title || "").replace(/\s+/g, " ").trim();
+              if (isRealTitle(rawTitle) && cacheTabTitle(id, rawTitle)) dirty = true;
+              const runState = String(conv.state?.runState || conv.runState || "").toUpperCase();
+              nextList.push({
+                id,
+                title: isRealTitle(rawTitle) ? rawTitle : titleCache.get(id) || "",
+                pinned: Boolean(conv.annotations?.pinned || conv.pinned),
+                running: runState.includes("RUNNING"),
+                projectId: normalizeId(conv.metadata?.projectId || conv.projectId || ""),
+              });
+            }
+            const prevKey = lsConversations
+              .map((c) => `${c.id}|${c.title}|${c.pinned ? 1 : 0}|${c.running ? 1 : 0}`)
+              .join(";");
+            const nextKey = nextList
+              .map((c) => `${c.id}|${c.title}|${c.pinned ? 1 : 0}|${c.running ? 1 : 0}`)
+              .join(";");
+            const listChanged = prevKey !== nextKey;
+            if (listChanged) {
+              lsConversations = nextList;
             }
             if (dirty) {
               persistTitleCache();
-              if (mounted) render();
             }
+            if ((dirty || listChanged) && mounted) render();
           })
           .catch(() => {})
           .finally(() => {
@@ -583,10 +613,26 @@
     }
 
     function applyDocumentAttrs() {
-      if (document.documentElement) {
-        document.documentElement.dataset.agySidebarPos = state.position;
-        document.documentElement.dataset.agySidebarHidden = state.visible ? "0" : "1";
-        document.documentElement.dataset.agyCustomSidebar = mounted ? "1" : "0";
+      const docEl = document.documentElement;
+      if (!docEl) return;
+      const horiz = isHorizontalMode();
+      docEl.dataset.agySidebarPos = state.position;
+      docEl.dataset.agySidebarHidden = state.visible ? "0" : "1";
+      if (!mounted) {
+        delete docEl.dataset.agyCustomSidebar;
+        delete docEl.dataset.agyNativeMode;
+        docEl.removeAttribute?.("data-agy-custom-sidebar");
+        docEl.removeAttribute?.("data-agy-native-mode");
+        return;
+      }
+      if (horiz) {
+        docEl.dataset.agyCustomSidebar = "1";
+        delete docEl.dataset.agyNativeMode;
+        docEl.removeAttribute?.("data-agy-native-mode");
+      } else {
+        docEl.dataset.agyNativeMode = "1";
+        delete docEl.dataset.agyCustomSidebar;
+        docEl.removeAttribute?.("data-agy-custom-sidebar");
       }
     }
 
@@ -1041,10 +1087,29 @@
         }
       }
 
+      // Seed from ListConversations so top/bottom tabs always show real chats, titles, and pins
+      // even when the native sidebar is hidden or on Monitor 2.
+      for (const conv of lsConversations) {
+        if (!conv || !conv.id || seen.has(conv.id)) continue;
+        seen.add(conv.id);
+        const title = isRealTitle(conv.title)
+          ? conv.title
+          : titleCache.get(conv.id) || `Chat ${conv.id.slice(0, 6)}`;
+        tabs.push({
+          id: conv.id,
+          title,
+          active: activeIds.has(conv.id),
+          running: Boolean(conv.running),
+          unread: false,
+          pinned: Boolean(conv.pinned),
+          folderPath: conv.projectId || "",
+        });
+      }
+
       if (cacheDirty) {
         persistTitleCache();
       }
-      maybeFetchMissingTitles(tabs);
+      maybeFetchConversations(tabs);
       return tabs;
     }
 
@@ -1428,8 +1493,21 @@
       if (typeof tagNativeSidebarShell === "function") {
         tagNativeSidebarShell();
       }
-      if (document.documentElement && document.documentElement.dataset.agyCustomSidebar !== "1") {
-        document.documentElement.dataset.agyCustomSidebar = "1";
+      applyDocumentAttrs();
+
+      const horiz = isHorizontalMode();
+      if (!horiz) {
+        rootEl.hidden = true;
+        restorePillEl.dataset.pos = state.position;
+        restorePillEl.hidden = state.visible;
+        restorePillEl.textContent = "";
+        restorePillEl.appendChild(makeRestoreIcon(state.position));
+        const restoreLabel = document.createElement("span");
+        restoreLabel.textContent = "Sidebar";
+        restorePillEl.appendChild(restoreLabel);
+        restorePillEl.title = "Show sidebar";
+        lastRenderSignature = "";
+        return;
       }
 
       const tabs = getEffectiveTabs();
@@ -1603,6 +1681,31 @@
       newBtn.setAttribute("aria-label", "New chat");
       newBtn.addEventListener("click", () => handleNewChat());
 
+      tabsTrack.addEventListener("dragover", (ev) => {
+        const draggedId = readDraggedConvId(ev);
+        if (!draggedId) return;
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+      });
+
+      tabsTrack.addEventListener("drop", (ev) => {
+        if (ev.target !== tabsTrack) return;
+        const draggedId = readDraggedConvId(ev);
+        if (!draggedId) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        clearDropIndicators();
+        removeSplitDropOverlay();
+        let next = sanitizeTabStripState(state);
+        next.pinnedIds = next.pinnedIds.filter((id) => id !== draggedId);
+        delete next.tabGroupMap[draggedId];
+        const currentOrder = getCurrentNonPinnedTabIds().filter((id) => id !== draggedId);
+        currentOrder.push(draggedId);
+        next.tabOrder = currentOrder;
+        dragState = null;
+        commitState(next);
+      });
+
       tabsTrack.addEventListener(
         "wheel",
         (ev) => {
@@ -1678,7 +1781,9 @@
 
       profileBtn.appendChild(profileText);
 
-      profileBtn.addEventListener("click", () => {
+      profileBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
         if (typeof callbacks.openProfileMenu === "function") {
           callbacks.openProfileMenu(profileBtn);
         }
@@ -1785,8 +1890,21 @@
         return { kind: "bar" };
       }
 
-      if (restorePillEl && restorePillEl.contains(el)) {
+      if (restorePillEl && restorePillEl.parentNode && restorePillEl.contains(el)) {
         return { kind: "bar" };
+      }
+
+      if (!isHorizontalMode()) {
+        const nav = el.closest('[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"]');
+        if (nav) {
+          // Preserve native conversation row context menus and interactive inputs.
+          if (
+            el.closest('[data-testid="conversation-row-sidebar"], a[href*="/c/"], button, [role="menuitem"]')
+          ) {
+            return null;
+          }
+          return { kind: "bar" };
+        }
       }
 
       return null;
@@ -2273,12 +2391,91 @@
       }
     }
 
+    function computeSplitDropZone(ev) {
+      const vw = Number(window.innerWidth) || 1280;
+      const x = Number(ev?.clientX);
+      if (!Number.isFinite(x)) return "center";
+      if (x < vw * 0.35) return "left";
+      if (x > vw * 0.65) return "right";
+      return "center";
+    }
+
+    function updateSplitDropOverlay(zone) {
+      const parent = document.body || document.documentElement;
+      if (!parent) return;
+      if (!splitDropOverlayEl) {
+        splitDropOverlayEl = document.createElement("div");
+        splitDropOverlayEl.id = "agy-split-drop-overlay";
+        splitDropOverlayEl.className = "agy-split-drop-overlay";
+        const pill = document.createElement("div");
+        pill.className = "agy-split-drop-pill";
+        splitDropOverlayEl.appendChild(pill);
+        parent.appendChild(splitDropOverlayEl);
+      }
+      if (lastSplitDropZone !== zone) {
+        lastSplitDropZone = zone;
+        splitDropOverlayEl.dataset.zone = zone;
+        const pill = splitDropOverlayEl.firstChild;
+        if (pill) {
+          pill.textContent =
+            zone === "left" ? "Split Left" : zone === "right" ? "Split Right" : "Open in Split";
+        }
+      }
+    }
+
+    function removeSplitDropOverlay() {
+      if (splitDropOverlayEl && splitDropOverlayEl.parentNode) {
+        splitDropOverlayEl.parentNode.removeChild(splitDropOverlayEl);
+      }
+      splitDropOverlayEl = null;
+      lastSplitDropZone = "";
+    }
+
+    function onDocumentDragOver(ev) {
+      if (!dragState || !dragState.convId) return;
+      if (rootEl && rootEl.contains(ev.target)) {
+        removeSplitDropOverlay();
+        return;
+      }
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+      updateSplitDropOverlay(computeSplitDropZone(ev));
+    }
+
+    function onDocumentDrop(ev) {
+      if (!dragState || !dragState.convId) return;
+      if (rootEl && rootEl.contains(ev.target)) {
+        removeSplitDropOverlay();
+        return;
+      }
+      ev.preventDefault();
+      const draggedId = dragState.convId;
+      const zone = computeSplitDropZone(ev);
+      removeSplitDropOverlay();
+      clearDropIndicators();
+      dragState = null;
+      if (typeof callbacks.onDropSplitPane === "function") {
+        callbacks.onDropSplitPane(draggedId, zone);
+      } else if (typeof callbacks.onOpenSplitPane === "function") {
+        callbacks.onOpenSplitPane(draggedId);
+      }
+    }
+
+    function onDocumentDragEnd() {
+      removeSplitDropOverlay();
+      clearDropIndicators();
+      dragState = null;
+    }
+
     function bindListeners() {
       if (listenersBound) return;
       listenersBound = true;
       document.addEventListener("contextmenu", onDocumentContextMenu, true);
       document.addEventListener("mousedown", onDocumentPointerDown, true);
       document.addEventListener("keydown", onDocumentKeyDown, true);
+      document.addEventListener("dragover", onDocumentDragOver, true);
+      document.addEventListener("drop", onDocumentDrop, true);
+      document.addEventListener("dragend", onDocumentDragEnd, true);
       window.addEventListener("blur", onWindowBlur);
       window.addEventListener("popstate", onLocationChange);
       window.addEventListener("resize", onWindowResize);
@@ -2320,6 +2517,9 @@
       document.removeEventListener("contextmenu", onDocumentContextMenu, true);
       document.removeEventListener("mousedown", onDocumentPointerDown, true);
       document.removeEventListener("keydown", onDocumentKeyDown, true);
+      document.removeEventListener("dragover", onDocumentDragOver, true);
+      document.removeEventListener("drop", onDocumentDrop, true);
+      document.removeEventListener("dragend", onDocumentDragEnd, true);
       window.removeEventListener("blur", onWindowBlur);
       window.removeEventListener("popstate", onLocationChange);
       window.removeEventListener("resize", onWindowResize);
@@ -2401,6 +2601,7 @@
 
     function destroy() {
       closeContextMenu();
+      removeSplitDropOverlay();
       unbindListeners();
       if (rootEl && rootEl.parentNode) rootEl.parentNode.removeChild(rootEl);
       if (restorePillEl && restorePillEl.parentNode) {
@@ -2418,11 +2619,13 @@
       if (docEl) {
         if (docEl.dataset) {
           delete docEl.dataset.agyCustomSidebar;
+          delete docEl.dataset.agyNativeMode;
           delete docEl.dataset.agySidebarPos;
           delete docEl.dataset.agySidebarHidden;
         }
         if (typeof docEl.removeAttribute === "function") {
           docEl.removeAttribute("data-agy-custom-sidebar");
+          docEl.removeAttribute("data-agy-native-mode");
           docEl.removeAttribute("data-agy-sidebar-pos");
           docEl.removeAttribute("data-agy-sidebar-hidden");
         }
@@ -2456,6 +2659,9 @@
         const clean = String(pos || "").trim().toLowerCase();
         if (!VALID_POSITIONS.includes(clean)) return;
         commitState({ ...state, position: clean });
+        if (clean === "top" || clean === "bottom") {
+          maybeFetchConversations(lastRenderedTabs, true);
+        }
       },
       setVisible: (visible) => commitState({ ...state, visible: Boolean(visible) }),
       toggleVisible: () => commitState({ ...state, visible: !state.visible }),

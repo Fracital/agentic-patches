@@ -92,6 +92,10 @@ function createMockDomEnv({ initialStorage = {}, saveConfigImpl = null, pathname
     }
     if (s.startsWith("#")) return el.id === s.slice(1);
     if (s.startsWith(".")) return el.classList.contains(s.slice(1));
+    if (/^(?:\[[^\]]+\]){2,}$/.test(s)) {
+      const parts = s.match(/\[[^\]]+\]/g) || [];
+      return parts.every((part) => matchesSingleSelector(el, part));
+    }
     const attrMatch = /^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/.exec(s);
     if (attrMatch) {
       const val = el.getAttribute(attrMatch[1]);
@@ -641,6 +645,7 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   const calls = [];
 
   env.api.init({
+    initialState: { position: "top", visible: true },
     callbacks: {
       toggleMultiMonitor: () => calls.push("toggleMultiMonitor"),
       openMultiMonitorSettings: () => calls.push("openMultiMonitorSettings"),
@@ -670,10 +675,11 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   const pill = env.document.querySelector("#agy-sidebar-restore-pill");
   assert.ok(root);
   assert.ok(pill);
-  assert.equal(root.dataset.pos, "left");
+  assert.equal(root.dataset.pos, "top");
   assert.equal(root.hidden, false);
   assert.equal(pill.hidden, true);
-  assert.equal(env.document.documentElement.dataset.agySidebarPos, "left");
+  assert.equal(env.document.documentElement.dataset.agySidebarPos, "top");
+  assert.equal(env.document.documentElement.dataset.agyCustomSidebar, "1");
   assert.equal(env.document.documentElement.dataset.agySidebarHidden, "0");
 
   // Pinned, group, zero monitor badges, and minimal profile pill rendered (no leading/ssh/settings/mm icon buttons).
@@ -789,7 +795,7 @@ test("tabStrip renders zero dots on idle/running/unread tabs and keeps legacy ca
   env.api.destroy();
 });
 
-test("tabStrip replaces native sidebar in all 4 positions and never hijacks outside right-clicks", () => {
+test("tabStrip uses native OG sidebar in left/right, browser tabs in top/bottom, and never hijacks outside right-clicks", () => {
   const env = createMockDomEnv({ initialStorage: {} });
   // Simulate Antigravity outer wrapper with Tailwind variable class containing "sidebar".
   const outer = env.createElement("div");
@@ -799,17 +805,37 @@ test("tabStrip replaces native sidebar in all 4 positions and never hijacks outs
   const nativeNav = env.createElement("div");
   nativeNav.setAttribute("role", "navigation");
   nativeNav.setAttribute("aria-label", "Sidebar");
+  const nativeRow = env.createElement("div");
+  nativeRow.setAttribute("data-testid", "conversation-row-sidebar");
+  nativeNav.appendChild(nativeRow);
   outer.appendChild(nativeNav);
   outer.appendChild(chatArea);
   env.document.body.appendChild(outer);
 
   env.api.init({ initialState: { position: "left", visible: true } });
   const root = env.document.querySelector("#agy-browser-tabstrip");
-  assert.equal(env.document.documentElement.dataset.agyCustomSidebar, "1");
 
-  // Custom tab bar stays visible across all 4 positions even when native sidebar exists.
-  for (const pos of ["left", "right", "top", "bottom"]) {
+  // Left/right keep the real OG native sidebar active and hide #agy-browser-tabstrip.
+  for (const pos of ["left", "right"]) {
     env.api.setPosition(pos);
+    assert.equal(env.document.documentElement.dataset.agyNativeMode, "1", `expected nativeMode in ${pos}`);
+    assert.equal(env.document.documentElement.dataset.agyCustomSidebar, undefined, `no customSidebar in ${pos}`);
+    assert.equal(root.hidden, true, `expected tabstrip hidden in ${pos}`);
+  }
+
+  // Right-clicking empty space inside native sidebar opens our position menu, while conversation rows are untouched.
+  const rowRes = env.document.dispatchDocument("contextmenu", { target: nativeRow });
+  assert.equal(rowRes.prevented, false);
+  const navRes = env.document.dispatchDocument("contextmenu", { target: nativeNav });
+  assert.equal(navRes.prevented, true);
+  assert.ok(env.document.querySelector("#agy-sidebar-context-menu"));
+  env.api.closeContextMenu();
+
+  // Top/bottom switch to custom browser tab bar with pinned + button.
+  for (const pos of ["top", "bottom"]) {
+    env.api.setPosition(pos);
+    assert.equal(env.document.documentElement.dataset.agyCustomSidebar, "1", `expected customSidebar in ${pos}`);
+    assert.equal(env.document.documentElement.dataset.agyNativeMode, undefined, `no nativeMode in ${pos}`);
     assert.equal(root.hidden, false, `expected visible in ${pos}`);
     const vp = root.querySelector(".agy-tabstrip-viewport");
     const track = root.querySelector(".agy-tabstrip-tabs");
@@ -831,6 +857,7 @@ test("tabStrip replaces native sidebar in all 4 positions and never hijacks outs
 
   env.api.destroy();
   assert.equal(env.document.documentElement.dataset.agyCustomSidebar, undefined);
+  assert.equal(env.document.documentElement.dataset.agyNativeMode, undefined);
 });
 
 test("tabStrip converts vertical wheel to horizontal scroll, preserves scrollLeft across refresh, pins new button, and uses SVG close icon", () => {
@@ -959,9 +986,9 @@ test("destroy clears all agy dataset flags and removes native sidebar wrapper at
   shell.appendChild(resizer);
   env.document.body.appendChild(shell);
 
-  env.api.init({ initialState: { position: "left", visible: false } });
+  env.api.init({ initialState: { position: "top", visible: false } });
   assert.equal(env.document.documentElement.dataset.agyCustomSidebar, "1");
-  assert.equal(env.document.documentElement.dataset.agySidebarPos, "left");
+  assert.equal(env.document.documentElement.dataset.agySidebarPos, "top");
   assert.equal(env.document.documentElement.dataset.agySidebarHidden, "1");
 
   env.api.destroy();
@@ -1048,4 +1075,41 @@ test("live.css applies layout overlap, window-controls-reserve, flicker, guard, 
     css,
     /html\[data-agy-hide-secondary-sidebar="1"\]\[data-agy-sidebar-pos="right"\]\s+#agy-browser-tabstrip/
   );
+  assert.match(css, /\.agy-tabstrip-profile\s*\{[^}]*border:\s*0\s*!important;[^}]*background:\s*transparent\s*!important;/s);
+  assert.match(css, /\.agy-tabstrip-profile-text\s*\{[^}]*align-items:\s*baseline;/s);
+  assert.match(css, /#agy-browser-tabstrip\.agy-tabstrip--top\s+\.agy-tabstrip-viewport/);
+  assert.match(css, /#agy-split-drop-overlay/);
+});
+
+test("dragging a tab onto the main viewport triggers onDropSplitPane and cleans up overlay", () => {
+  const env = createMockDomEnv();
+  const drops = [];
+  env.window.innerWidth = 1000;
+  env.api.init({
+    initialState: { position: "top", visible: true },
+    callbacks: {
+      onDropSplitPane: (id, zone) => drops.push([id, zone]),
+    },
+    dataOverride: {
+      tabs: [
+        { id: "c1", title: "First", active: true },
+        { id: "c2", title: "Second", active: false },
+      ],
+    },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const tab = root.querySelector(".agy-tab");
+  const outside = env.createElement("div");
+  env.document.body.appendChild(outside);
+
+  tab.dispatch("dragstart", { dataTransfer: { effectAllowed: "", setData() {} } });
+  env.document.dispatchDocument("dragover", { target: outside, clientX: 120 });
+  const overlay = env.document.querySelector("#agy-split-drop-overlay");
+  assert.ok(overlay);
+  assert.equal(overlay.dataset.zone, "left");
+
+  env.document.dispatchDocument("drop", { target: outside, clientX: 880 });
+  assert.equal(env.document.querySelector("#agy-split-drop-overlay"), null);
+  assert.deepEqual(drops, [["c1", "right"]]);
+  env.api.destroy();
 });

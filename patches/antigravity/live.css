@@ -229,10 +229,12 @@ body[data-theme="dark"] {
 #agy-account-menu {
   position: fixed;
   z-index: 2147483000;
-  min-width: 340px;
-  max-width: 440px;
+  min-width: 248px;
+  max-width: 290px;
   width: max-content;
-  padding: 6px 0;
+  max-height: calc(100vh - 24px);
+  overflow: visible;
+  padding: 6px;
   border-radius: 12px;
   background: var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface)));
   color: var(--agy-theme-fg, var(--agy-m3-text));
@@ -3043,17 +3045,17 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 6px 10px;
   margin: 0;
   border: 0 !important;
   border-top: none !important;
-  border-radius: 0 !important;
+  border-radius: 8px !important;
   outline: none !important;
   box-shadow: none !important;
-  min-height: 38px;
+  min-height: 36px;
   width: 100%;
   box-sizing: border-box;
-  background: transparent;
+  background: transparent !important;
   color: var(--agy-theme-fg, var(--foreground, var(--agy-m3-text)));
   font: inherit;
   text-align: left;
@@ -3065,7 +3067,7 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
 
 #agy-sidebar-profile-bar:hover,
 #agy-sidebar-profile-bar[aria-expanded="true"] {
-  background: var(--agy-theme-hover-bg, color-mix(in srgb, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)) 76%, transparent));
+  background: color-mix(in srgb, var(--agy-theme-fg, #ffffff) 9%, transparent) !important;
   color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
 }
 
@@ -3107,11 +3109,12 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
 
 .agy-sidebar-profile-text {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   min-width: 0;
   gap: 0;
   white-space: nowrap;
   overflow: hidden;
+  line-height: 1.25;
 }
 
 .agy-sidebar-profile-name {
@@ -3215,9 +3218,9 @@ html.agy-bg-active :is(.agy-sidebar-row, [data-testid="conversation-row-history"
   --agy-plan-max: #f6ad55;
   --agy-plan-enterprise: #6dd58c;
   --agy-plan-standard: #a8c7fa;
-  min-width: 530px;
-  max-width: 600px;
-  padding: 8px 0 6px;
+  min-width: 248px;
+  max-width: 290px;
+  padding: 6px;
 }
 
 html.agy-theme-light #agy-account-menu,
@@ -3708,6 +3711,11 @@ html.agy-theme-light {
   -webkit-app-region: drag;
 }
 
+#agy-browser-tabstrip.agy-tabstrip--top .agy-tabstrip-viewport,
+#agy-browser-tabstrip.agy-tabstrip--top .agy-tabstrip-tabs,
+#agy-browser-tabstrip.agy-tabstrip--top .agy-tabstrip-pinned,
+#agy-browser-tabstrip.agy-tabstrip--top .agy-tab-group,
+#agy-browser-tabstrip.agy-tabstrip--top .agy-tab-group-members,
 #agy-browser-tabstrip.agy-tabstrip--top .agy-tab,
 #agy-browser-tabstrip.agy-tabstrip--top .agy-tab-group-pill,
 #agy-browser-tabstrip.agy-tabstrip--top .agy-tabstrip-action,
@@ -3801,8 +3809,38 @@ html.agy-theme-light {
   padding: 10px 8px;
 }
 
-html[data-agy-sidebar-hidden="1"] #agy-browser-tabstrip {
+html[data-agy-sidebar-hidden="1"] #agy-browser-tabstrip,
+html[data-agy-native-mode="1"] #agy-browser-tabstrip {
   display: none !important;
+}
+
+/* Native OG sidebar right-side flip (preserves native projects, pins, drag, and profile bar) */
+html[data-agy-native-mode="1"][data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) [data-agy-native-shell="1"],
+html[data-agy-native-mode="1"][data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) [data-testid="sidebar-split"] {
+  flex-direction: row-reverse !important;
+}
+
+/* Completely hide the native sidebar on Monitor 2 in left/right split mode */
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] [role="navigation"][aria-label="Sidebar"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] [data-agy-native-sidebar-wrap="1"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] [data-agy-native-sidebar-resizer="1"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] [data-testid="sidebar-sash"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] #agy-browser-tabstrip,
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] [role="navigation"][aria-label="Sidebar"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] [data-agy-native-sidebar-wrap="1"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] [data-agy-native-sidebar-resizer="1"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] [data-testid="sidebar-sash"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] #agy-browser-tabstrip {
+  display: none !important;
+  width: 0 !important;
+  min-width: 0 !important;
+}
+
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] .agy-layout-vars,
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] .agy-portaled-layout-vars,
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] .agy-layout-vars,
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] .agy-portaled-layout-vars {
+  --sidebar-width: 0px !important;
 }
 
 /* Completely hide the native sidebar across all 4 positions when our custom bar is mounted */
@@ -4179,6 +4217,7 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
   white-space: nowrap;
   flex: 0 1 auto;
   overflow: hidden;
+  -webkit-user-drag: element;
   transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 
@@ -4404,12 +4443,12 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
 .agy-tabstrip--left .agy-tabstrip-actions,
 .agy-tabstrip--right .agy-tabstrip-actions {
   border-left: 0;
-  border-top: 1px solid var(--agy-tabstrip-border);
+  border-top: 0;
   padding-left: 0;
   flex-direction: column;
   align-items: stretch;
   gap: 0;
-  padding-top: 6px;
+  padding-top: 4px;
 }
 
 .agy-tabstrip-action {
@@ -4447,17 +4486,18 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
-  padding: 0 9px 0 3px;
-  border: 1px solid var(--agy-tabstrip-border);
-  border-radius: 999px;
-  background: var(--agy-tabstrip-surface);
+  height: 28px;
+  padding: 0 8px 0 4px;
+  border: 0 !important;
+  border-radius: 8px;
+  background: transparent !important;
+  box-shadow: none !important;
   color: var(--agy-tabstrip-fg);
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
-  transition: background 130ms ease, border-color 130ms ease;
+  transition: background 120ms ease;
 }
 
 .agy-tabstrip--left .agy-tabstrip-profile,
@@ -4467,9 +4507,9 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
   box-sizing: border-box;
 }
 
-.agy-tabstrip-profile:hover {
-  background: var(--agy-tabstrip-surface-hover);
-  border-color: color-mix(in srgb, var(--agy-tabstrip-accent) 36%, var(--agy-tabstrip-border));
+.agy-tabstrip-profile:hover,
+.agy-tabstrip-profile[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--agy-tabstrip-fg) 9%, transparent) !important;
 }
 
 .agy-tabstrip-profile-avatar,
@@ -4493,7 +4533,7 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
 
 .agy-tabstrip-profile-text {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 4px;
   line-height: 1;
 }
@@ -4501,21 +4541,181 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
 .agy-tabstrip-profile-name,
 .agy-tabstrip-profile-sep,
 .agy-tabstrip-profile-plan {
-  display: inline-flex;
-  align-items: center;
+  font-size: 12px;
   line-height: 1;
   white-space: nowrap;
 }
 
 .agy-tabstrip-profile-name {
-  font-size: 12px;
   font-weight: 600;
 }
 
 .agy-tabstrip-profile-sep,
 .agy-tabstrip-profile-plan {
-  font-size: 11px;
+  font-weight: 400;
   color: var(--agy-tabstrip-muted);
+  opacity: 0.78;
+}
+
+/* Simple Google Material 3 vertical dropdown rows & submenu */
+.agy-menu-compact-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 8px 10px 6px;
+}
+
+.agy-menu-compact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agy-menu-item-wrap {
+  position: relative;
+}
+
+.agy-menu-item {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--agy-theme-fg, #f3f4f6);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease;
+}
+
+.agy-menu-item:hover,
+.agy-menu-item[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--agy-theme-fg, #ffffff) 10%, transparent);
+}
+
+.agy-menu-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agy-menu-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  color: var(--agy-theme-fg-muted, rgba(243, 244, 246, 0.7));
+  font-size: 11.5px;
+}
+
+.agy-menu-item-chev {
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.75;
+}
+
+.agy-menu-weekly-rings {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.agy-menu-weekly-rings .agy-ring,
+.agy-menu-weekly-rings .agy-ring svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.agy-menu-check {
+  width: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--agy-theme-accent, #8ab4f8);
+}
+
+.agy-menu-submenu {
+  position: absolute;
+  top: -6px;
+  left: calc(100% + 6px);
+  min-width: 216px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface)));
+  color: var(--agy-theme-fg, var(--agy-m3-text));
+  border: 1px solid var(--agy-theme-border, var(--agy-m3-border));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 2147483010;
+}
+
+.agy-menu-submenu[data-side="left"] {
+  left: auto;
+  right: calc(100% + 6px);
+}
+
+.agy-menu-item-wrap:hover > .agy-menu-submenu,
+.agy-menu-item-wrap[data-open="1"] > .agy-menu-submenu {
+  display: flex;
+}
+
+/* Drag-to-split-screen overlay */
+#agy-split-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99975;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(11, 16, 27, 0.18);
+  transition: background 120ms ease;
+}
+
+#agy-split-drop-overlay::before {
+  content: "";
+  position: fixed;
+  top: 40px;
+  bottom: 8px;
+  left: 8px;
+  right: 8px;
+  border-radius: 12px;
+  border: 2px dashed color-mix(in srgb, var(--agy-tabstrip-accent, #8ab4f8) 70%, transparent);
+  background: color-mix(in srgb, var(--agy-tabstrip-accent, #8ab4f8) 12%, transparent);
+  transition: left 100ms ease, right 100ms ease;
+}
+
+#agy-split-drop-overlay[data-zone="left"]::before {
+  right: 50%;
+}
+
+#agy-split-drop-overlay[data-zone="right"]::before {
+  left: 50%;
+}
+
+.agy-split-drop-pill {
+  position: relative;
+  z-index: 1;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.88);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
 /* Workspace tools inside the Darcy Reed profile dropdown */

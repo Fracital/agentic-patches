@@ -1423,7 +1423,7 @@ test("Darcy popover cleanup, Add Account modal, Settings Models browser button, 
 
   assert.match(liveJs, /function openAddAccountModal/);
   assert.doesNotMatch(liveJs, /window\.location\.assign\("\/onboarding"\)/);
-  assert.match(liveJs, /\+ Add Antigravity/);
+  assert.match(liveJs, /Add account to pool/);
   assert.doesNotMatch(liveJs, /\+ Add AI Studio/);
   assert.doesNotMatch(liveJs, /\+ Add ChatGPT/);
   assert.doesNotMatch(liveJs, /\+ Add Claude \(Claude Desktop\)/);
@@ -3695,7 +3695,7 @@ test("account switcher UI wires rows, rings, auto-switch and the full Accounts t
   assert.match(js, /window\.confirm\(/);
   assert.match(js, /toggle\.disabled = suspended/);
   // Auto-switch is in the dropdown header and in the Accounts view, both via the bridge
-  assert.match(js, /menuHead\.appendChild\(\s*buildAutoSwitchControl/);
+  assert.match(js, /menuHead\.className = "agy-menu-compact-head"/);
   assert.match(js, /autoRow\.appendChild\(buildAutoSwitchControl/);
   assert.match(js, /bridge\.setAutoSwitch\(Boolean\(next\)\)/);
   assert.match(js, /latestStatus\?\.autoSwitch !== false/);
