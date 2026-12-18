@@ -1369,8 +1369,16 @@
     function applyPanesLocally(payload) {
       if (typeof window === "undefined" || !payload || typeof payload !== "object") return false;
       const effectiveCfg = getEffectiveState().config;
-      if (!effectiveCfg.enabled && payload.merged !== true) {
+      const forceReasons = new Set(["enable", "secondary-loaded", "nav", "manual", "pane-report"]);
+      const allowStaleDisabled =
+        payload.merged !== true &&
+        (payload.role === "primary" || payload.role === "secondary") &&
+        forceReasons.has(payload.reason);
+      if (!effectiveCfg.enabled && payload.merged !== true && !allowStaleDisabled) {
         return false;
+      }
+      if (allowStaleDisabled && currentState && currentState.config && !currentState.config.enabled) {
+        currentState = { ...currentState, enabled: true, config: { ...currentState.config, enabled: true } };
       }
       const { ids, focusedId, epoch } = payload;
       if (typeof epoch === "number") {

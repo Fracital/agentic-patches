@@ -897,3 +897,24 @@ test("resnapWindows does not maximize on multi-display when windowMarginPx > 0",
   assert.equal(secondaryWin.maximizedCount, 0);
   mm.dispose();
 });
+
+test("did-navigate-in-page with 2+ chats on Monitor 1 auto-splits onto Monitor 2", () => {
+  const displays = [
+    { id: 1, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+    { id: 2, isPrimary: false, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, workArea: { x: 1920, y: 0, width: 1920, height: 1040 } },
+  ];
+  const primaryWin = makeFakeWindow({ x: 0, y: 0, width: 1920, height: 1040 }, "http://127.0.0.1:4000/c/a?focused=a");
+  const secondaryWin = makeFakeWindow({ x: 1920, y: 0, width: 1920, height: 1040 }, "http://127.0.0.1:4000/");
+  const applied = [];
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron(displays),
+    loadConfig: () => ({ multiMonitor: { enabled: true, workflowMode: "even-split" } }),
+    saveConfig: () => {},
+    sendApplyPanesFn: (entry, payload) => applied.push({ role: entry.role, ids: payload.ids, reason: payload.reason }),
+  });
+  mm.attachWindow(primaryWin, primaryWin.webContents);
+  mm.attachWindow(secondaryWin, secondaryWin.webContents);
+  primaryWin.webContents.emit("did-navigate-in-page", {}, "http://127.0.0.1:4000/c/a+b?focused=b");
+  assert.ok(applied.some((e) => e.role === "secondary" && e.ids.includes("b")));
+  mm.dispose();
+});

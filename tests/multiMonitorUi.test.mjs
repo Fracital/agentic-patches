@@ -650,8 +650,15 @@ test("multiMonitorUi binds hot bridge via agy-mm-bridge-ready and ignores non-me
     assert.equal(ui.applyPanesLocally({ ids: ["only-one"], focusedId: "only-one", epoch: 5 }), false);
     assert.equal(location.pathname, "/c/left+right");
 
+    // Explicit enable/nav payload IS allowed even before cached config flips to enabled.
+    assert.equal(
+      ui.applyPanesLocally({ role: "secondary", ids: ["second"], focusedId: "second", epoch: 6, reason: "enable" }),
+      true
+    );
+    assert.equal(location.pathname, "/c/second");
+
     // Merge payload IS allowed even when transitioning to disabled.
-    assert.equal(ui.applyPanesLocally({ ids: ["left", "right", "third"], focusedId: "left", epoch: 6, merged: true }), true);
+    assert.equal(ui.applyPanesLocally({ ids: ["left", "right", "third"], focusedId: "left", epoch: 7, merged: true }), true);
     assert.equal(location.pathname, "/c/left+right+third");
   } finally {
     ui.destroy();

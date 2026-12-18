@@ -536,6 +536,106 @@
       return "";
     }
 
+    function callConversationRpc(method, body) {
+      const fetchFn =
+        typeof window !== "undefined" && typeof window.fetch === "function"
+          ? window.fetch
+          : typeof fetch === "function"
+            ? fetch
+            : null;
+      if (!fetchFn) return Promise.resolve(null);
+      const headers = {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+      };
+      const csrf = typeof window !== "undefined" ? window.__agyCsrfToken : "";
+      if (csrf) {
+        headers["x-codeium-csrf-token"] = String(csrf);
+        headers["x-antigravity-csrf-token"] = String(csrf);
+      }
+      return Promise.resolve(
+        fetchFn(`/product.v1.ConversationService/${method}`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers,
+          body: JSON.stringify(body || {}),
+        })
+      ).then((res) => (res && res.ok ? res.json() : null));
+    }
+
+    function renameConversation(convId, newTitle) {
+      const id = normalizeId(convId);
+      const clean = String(newTitle || "").replace(/\s+/g, " ").trim();
+      if (!id || !clean) return;
+      if (cacheTabTitle(id, clean)) persistTitleCache();
+      lsConversations = lsConversations.map((c) => (c.id === id ? { ...c, title: clean } : c));
+      if (dataOverride && Array.isArray(dataOverride.tabs)) {
+        dataOverride = {
+          ...dataOverride,
+          tabs: dataOverride.tabs.map((t) => (normalizeId(t.id) === id ? { ...t, title: clean } : t)),
+        };
+      }
+      lastRenderSignature = "";
+      render();
+      void callConversationRpc("UpdateConversation", {
+        conversationId: id,
+        annotations: { title: clean },
+      }).catch(() => {});
+    }
+
+    function unpinConversation(convId) {
+      const id = normalizeId(convId);
+      if (!id) return;
+      lsConversations = lsConversations.map((c) => (c.id === id ? { ...c, pinned: false } : c));
+      if (dataOverride && Array.isArray(dataOverride.tabs)) {
+        dataOverride = {
+          ...dataOverride,
+          tabs: dataOverride.tabs.filter((t) => normalizeId(t.id) !== id),
+        };
+      }
+      lastRenderSignature = "";
+      render();
+      void callConversationRpc("UpdateConversation", {
+        conversationId: id,
+        annotations: { pinned: false },
+      }).catch(() => {});
+    }
+
+    function archiveConversation(convId) {
+      const id = normalizeId(convId);
+      if (!id) return;
+      lsConversations = lsConversations.filter((c) => c.id !== id);
+      if (dataOverride && Array.isArray(dataOverride.tabs)) {
+        dataOverride = {
+          ...dataOverride,
+          tabs: dataOverride.tabs.filter((t) => normalizeId(t.id) !== id),
+        };
+      }
+      lastRenderSignature = "";
+      render();
+      void callConversationRpc("UpdateConversation", {
+        conversationId: id,
+        annotations: { archived: true },
+      }).catch(() => {});
+    }
+
+    function deleteConversation(convId) {
+      const id = normalizeId(convId);
+      if (!id) return;
+      lsConversations = lsConversations.filter((c) => c.id !== id);
+      if (dataOverride && Array.isArray(dataOverride.tabs)) {
+        dataOverride = {
+          ...dataOverride,
+          tabs: dataOverride.tabs.filter((t) => normalizeId(t.id) !== id),
+        };
+      }
+      lastRenderSignature = "";
+      render();
+      void callConversationRpc("DeleteConversation", {
+        conversationId: id,
+      }).catch(() => {});
+    }
+
     function maybeFetchConversations(tabs, force = false) {
       if (dataOverride && Array.isArray(dataOverride.tabs)) return;
       const fetchFn =
@@ -554,18 +654,7 @@
       lastTitleFetchAt = now;
       titleFetchInFlight = true;
       try {
-        const headers = { "Content-Type": "application/json" };
-        const csrf = typeof window !== "undefined" ? window.__agyCsrfToken : "";
-        if (csrf) headers["x-codeium-csrf-token"] = String(csrf);
-        Promise.resolve(
-          fetchFn("/product.v1.ConversationService/ListConversations", {
-            method: "POST",
-            credentials: "same-origin",
-            headers,
-            body: JSON.stringify({ pageSize: 200, includeArchived: false }),
-          })
-        )
-          .then((res) => (res && res.ok ? res.json() : null))
+        callConversationRpc("ListConversations", { pageSize: 100, includeArchived: false })
           .then((payload) => {
             if (!payload || !isPlainObject(payload)) return;
             const convs = Array.isArray(payload.conversations) ? payload.conversations : [];
@@ -1228,7 +1317,10 @@
         {};
       const active = Boolean(src.active || src.enabled);
       const tabMonitors = isPlainObject(src.tabMonitors) ? src.tabMonitors : {};
-      return { active, tabMonitors };
+      const windowRole =
+        src.windowRole === "primary" || src.windowRole === "secondary" ? src.windowRole : "";
+      const swapMonitors = Boolean(src.swapMonitors);
+      return { active, tabMonitors, windowRole, swapMonitors };
     }
 
     function getEffectiveProfile() {
@@ -1465,6 +1557,13 @@
         titleEl.className = "agy-tab-title";
         titleEl.textContent = tab.title || tab.id;
         tabEl.appendChild(titleEl);
+        if (tab.running || tab.unread) {
+          const statusDot = document.createElement("span");
+          statusDot.className = "agy-tab-status";
+          statusDot.dataset.status = tab.running ? "running" : "unread";
+          statusDot.setAttribute("aria-hidden", "true");
+          tabEl.appendChild(statusDot);
+        }
       }
 
       if (!pinned) {
@@ -1609,7 +1708,25 @@
         return;
       }
 
-      const tabs = getEffectiveTabs();
+      const allTabs = getEffectiveTabs();
+      const mmInfo = getEffectiveMultiMonitor();
+      const mmSpanActive = Boolean(
+        mmInfo.active &&
+          state.tabBarEnabled &&
+          (mmInfo.windowRole === "primary" || mmInfo.windowRole === "secondary")
+      );
+      let mmSpanSide = "";
+      let tabs = allTabs;
+      if (mmSpanActive) {
+        const isLeftHalf = mmInfo.swapMonitors
+          ? mmInfo.windowRole === "secondary"
+          : mmInfo.windowRole === "primary";
+        mmSpanSide = isLeftHalf ? "left" : "right";
+        if (allTabs.length >= 2) {
+          const splitIdx = Math.ceil(allTabs.length / 2);
+          tabs = isLeftHalf ? allTabs.slice(0, splitIdx) : allTabs.slice(splitIdx);
+        }
+      }
       lastRenderedTabs = tabs;
       const model = buildOrderedTabRenderModel(tabs, state);
       const profile = getEffectiveProfile();
@@ -1644,6 +1761,10 @@
         state.tabBarEnabled ? 1 : 0,
         state.sidebarVisible ? 1 : 0,
         state.sidebarPosition,
+        mmInfo.active ? 1 : 0,
+        mmInfo.windowRole,
+        mmInfo.swapMonitors ? 1 : 0,
+        mmSpanSide,
         (state.tabOrder || []).join(","),
         mapSig,
         groupsSig,
@@ -1659,6 +1780,12 @@
 
       rootEl.className = `agy-tabstrip agy-tabstrip--${barPos}`;
       rootEl.dataset.pos = barPos;
+      if (mmSpanSide) {
+        rootEl.dataset.mmSpan = mmSpanSide;
+      } else {
+        delete rootEl.dataset.mmSpan;
+        rootEl.removeAttribute?.("data-mm-span");
+      }
       rootEl.hidden = !state.tabBarEnabled;
       restorePillEl.hidden = true;
 
@@ -2005,10 +2132,10 @@
       return div;
     }
 
-    function createMenuItem(label, { checked = false, dotHex = "", onClick } = {}) {
+    function createMenuItem(label, { checked = false, dotHex = "", danger = false, onClick } = {}) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "agy-ctx-item";
+      btn.className = danger ? "agy-ctx-item agy-ctx-item--danger" : "agy-ctx-item";
       btn.setAttribute("role", "menuitem");
       if (checked) btn.dataset.checked = "1";
 
@@ -2169,6 +2296,97 @@
         const tab = target.tab || { id: convId };
         const currentGroupId = state.tabGroupMap[convId] || "";
 
+        el.appendChild(createMenuSectionLabel("Conversation"));
+        el.appendChild(
+          createMenuItem("Rename...", {
+            onClick: () => {
+              const formSlot = el.querySelector(".agy-ctx-inline-slot");
+              if (!formSlot) return;
+              formSlot.textContent = "";
+              const wrap = document.createElement("div");
+              wrap.className = "agy-ctx-inline-form";
+              const input = document.createElement("input");
+              input.type = "text";
+              input.className = "agy-ctx-input";
+              input.placeholder = "Conversation title";
+              input.value = String(tab.title || "");
+              wrap.appendChild(input);
+              const btnRow = document.createElement("div");
+              btnRow.className = "agy-ctx-form-actions";
+              const cancelBtn = document.createElement("button");
+              cancelBtn.type = "button";
+              cancelBtn.className = "agy-ctx-form-btn";
+              cancelBtn.textContent = "Cancel";
+              cancelBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                closeContextMenu();
+              });
+              const submit = () => {
+                const nextTitle = String(input.value || "").trim();
+                if (nextTitle) renameConversation(convId, nextTitle);
+                closeContextMenu();
+              };
+              const saveBtn = document.createElement("button");
+              saveBtn.type = "button";
+              saveBtn.className = "agy-ctx-form-btn agy-ctx-form-btn--primary";
+              saveBtn.textContent = "Save";
+              saveBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                submit();
+              });
+              input.addEventListener("keydown", (ev) => {
+                ev.stopPropagation();
+                if (ev.key === "Enter") {
+                  ev.preventDefault();
+                  submit();
+                } else if (ev.key === "Escape") {
+                  ev.preventDefault();
+                  closeContextMenu();
+                }
+              });
+              btnRow.appendChild(cancelBtn);
+              btnRow.appendChild(saveBtn);
+              wrap.appendChild(btnRow);
+              formSlot.appendChild(wrap);
+              positionMenuInViewport(el, x, y);
+              input.focus();
+              input.select?.();
+            },
+          })
+        );
+        el.appendChild(
+          createMenuItem("Unpin", {
+            onClick: () => {
+              unpinConversation(convId);
+              closeContextMenu();
+            },
+          })
+        );
+        el.appendChild(
+          createMenuItem("Archive", {
+            onClick: () => {
+              archiveConversation(convId);
+              closeContextMenu();
+            },
+          })
+        );
+        let confirmDelete = false;
+        const deleteBtn = createMenuItem("Delete", {
+          danger: true,
+          onClick: () => {
+            if (!confirmDelete) {
+              confirmDelete = true;
+              const textNode = deleteBtn.querySelector(".agy-ctx-text");
+              if (textNode) textNode.textContent = "Confirm Delete?";
+              return;
+            }
+            deleteConversation(convId);
+            closeContextMenu();
+          },
+        });
+        el.appendChild(deleteBtn);
+
+        el.appendChild(createMenuDivider());
         el.appendChild(createMenuSectionLabel("Assign to Folder Group"));
         for (const group of Object.values(state.groups)) {
           el.appendChild(

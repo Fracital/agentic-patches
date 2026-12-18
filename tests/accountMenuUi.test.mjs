@@ -116,6 +116,16 @@ test("account menu renders compact vertical list with Gemini weekly rings, Multi
   assert.ok(menuBody.includes('mkItemBtn("Sidebar"'));
   assert.ok(menuBody.includes('mkItemBtn("Settings"'));
   assert.ok(menuBody.includes('mkItemBtn("SSH / Remote"'));
+  assert.ok(menuBody.includes("openSubmenuKey"));
+  assert.ok(menuBody.includes("submenuCloseTimer"));
+  assert.ok(js.includes("function handleProfileTriggerClick("));
+  assert.ok(js.includes("closest(`#${SIDEBAR_PROFILE_BAR_ID}, .agy-tabstrip-profile`)"));
+  const css = fs.readFileSync(LIVE_CSS_PATH, "utf8");
+  assert.ok(css.includes(".agy-menu-submenu::before"));
+  assert.ok(css.includes(".agy-menu-submenu[data-side=\"left\"]::before"));
+  assert.ok(css.includes(".agy-menu-item-wrap:focus-within > .agy-menu-submenu"));
+  assert.ok(css.includes(".agy-tabstrip-profile *"));
+  assert.ok(css.includes("#agy-sidebar-context-menu.agy-ctx-menu"));
 });
 
 test("editable nickname controls wire inline input with double-submit guard and bridge fallback", () => {

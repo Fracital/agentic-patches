@@ -46,6 +46,8 @@
   };
   let usageFetchedAt = 0;
   let menuOpen = false;
+  let openSubmenuKey = null;
+  let submenuCloseTimer = null;
   let accountsTabActive = false;
   let setupDismissed = false;
   let currentAnchor = null;
@@ -1045,8 +1047,15 @@
   }
 
   function positionMenu(menu, anchor) {
-    if (!anchor) return;
-    const rect = anchor.getBoundingClientRect();
+    let targetAnchor = anchor;
+    if (!targetAnchor || !targetAnchor.isConnected) {
+      targetAnchor =
+        document.querySelector(".agy-tabstrip-profile") ||
+        document.getElementById(SIDEBAR_PROFILE_BAR_ID) ||
+        null;
+    }
+    if (!targetAnchor) return;
+    const rect = targetAnchor.getBoundingClientRect();
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
     const width = Math.min(280, Math.max(248, rect.width));
@@ -1333,20 +1342,7 @@
     bar.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      if (menuOpen && currentAnchor === bar) {
-        closeMenu();
-        return;
-      }
-      if (currentAnchor && currentAnchor !== bar) {
-        currentAnchor.setAttribute("aria-expanded", "false");
-      }
-      currentAnchor = bar;
-      if (menuOpen) {
-        bar.setAttribute("aria-expanded", "true");
-        renderMenu();
-      } else {
-        toggleMenu();
-      }
+      handleProfileTriggerClick(bar);
     });
 
     bar.addEventListener("keydown", (ev) => {
@@ -2739,6 +2735,7 @@
     const mkSubmenuWrap = (label, badgeText, buildItems) => {
       const wrap = document.createElement("div");
       wrap.className = "agy-menu-item-wrap";
+      wrap.dataset.submenuKey = label;
       const right = document.createElement("span");
       right.className = "agy-menu-item-right";
       if (badgeText) {
@@ -2754,11 +2751,16 @@
       const trigger = mkItemBtn(label, {
         rightEl: right,
         onClick: () => {
+          if (submenuCloseTimer) {
+            clearTimeout(submenuCloseTimer);
+            submenuCloseTimer = null;
+          }
           const isOpen = wrap.dataset.open === "1";
           for (const other of list.querySelectorAll(".agy-menu-item-wrap[data-open='1']")) {
             other.dataset.open = "0";
             other.querySelector("button")?.setAttribute("aria-expanded", "false");
           }
+          openSubmenuKey = isOpen ? null : label;
           wrap.dataset.open = isOpen ? "0" : "1";
           trigger.setAttribute("aria-expanded", isOpen ? "false" : "true");
         },
@@ -2770,6 +2772,43 @@
       sub.className = "agy-menu-submenu";
       sub.setAttribute("role", "menu");
       buildItems(sub);
+      if (openSubmenuKey === label) {
+        wrap.dataset.open = "1";
+        trigger.setAttribute("aria-expanded", "true");
+      }
+
+      const openThisSub = () => {
+        if (submenuCloseTimer) {
+          clearTimeout(submenuCloseTimer);
+          submenuCloseTimer = null;
+        }
+        for (const other of list.querySelectorAll(".agy-menu-item-wrap[data-open='1']")) {
+          if (other !== wrap) {
+            other.dataset.open = "0";
+            other.querySelector("button")?.setAttribute("aria-expanded", "false");
+          }
+        }
+        openSubmenuKey = label;
+        wrap.dataset.open = "1";
+        trigger.setAttribute("aria-expanded", "true");
+      };
+
+      wrap.addEventListener("mouseenter", openThisSub);
+      sub.addEventListener("mouseenter", openThisSub);
+      wrap.addEventListener("mouseleave", () => {
+        if (submenuCloseTimer) clearTimeout(submenuCloseTimer);
+        submenuCloseTimer = setTimeout(() => {
+          submenuCloseTimer = null;
+          const hovered =
+            (typeof wrap.matches === "function" && wrap.matches(":hover")) ||
+            (typeof sub.matches === "function" && sub.matches(":hover"));
+          if (hovered) return;
+          if (openSubmenuKey === label) openSubmenuKey = null;
+          wrap.dataset.open = "0";
+          trigger.setAttribute("aria-expanded", "false");
+        }, 280);
+      });
+
       wrap.appendChild(trigger);
       wrap.appendChild(sub);
       return wrap;
@@ -2975,7 +3014,13 @@
   }
 
   function openMenu() {
-    if (!currentAnchor || !isModEnabled("accountSwitcher")) return;
+    if (!currentAnchor || !currentAnchor.isConnected) {
+      currentAnchor =
+        document.querySelector(".agy-tabstrip-profile") ||
+        document.getElementById(SIDEBAR_PROFILE_BAR_ID) ||
+        null;
+    }
+    if (!currentAnchor) return;
     menuOpen = true;
     menuError = null;
     currentAnchor.setAttribute("aria-expanded", "true");
@@ -2984,10 +3029,32 @@
 
   function closeMenu() {
     menuOpen = false;
+    openSubmenuKey = null;
+    if (submenuCloseTimer) {
+      clearTimeout(submenuCloseTimer);
+      submenuCloseTimer = null;
+    }
     lastMenuRenderSig = "";
     const menu = document.getElementById(MENU_ID);
     if (menu) menu.hidden = true;
     if (currentAnchor) currentAnchor.setAttribute("aria-expanded", "false");
+  }
+
+  function handleProfileTriggerClick(anchorEl) {
+    if (!(anchorEl instanceof HTMLElement)) return;
+    const menu = document.getElementById(MENU_ID);
+    if (menuOpen && currentAnchor === anchorEl && menu && menu.isConnected && !menu.hidden) {
+      closeMenu();
+      return;
+    }
+    if (currentAnchor && currentAnchor !== anchorEl && currentAnchor.isConnected) {
+      currentAnchor.setAttribute("aria-expanded", "false");
+    }
+    currentAnchor = anchorEl;
+    openMenu();
+    void Promise.all([refreshStatus(), refreshConfigAndIdentity(), refreshUsage(false)]).then(() => {
+      if (menuOpen && currentAnchor) renderMenu(true);
+    });
   }
 
   function toggleMenu() {
@@ -6979,9 +7046,13 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   function onGlobalPointerDown(ev) {
     if (!menuOpen) return;
+    const target = ev.target;
     const menu = document.getElementById(MENU_ID);
-    if (menu && menu.contains(ev.target)) return;
-    if (currentAnchor && currentAnchor.contains(ev.target)) return;
+    if (menu && menu.contains(target)) return;
+    if (currentAnchor && currentAnchor.contains(target)) return;
+    if (target instanceof Element && target.closest(`#${SIDEBAR_PROFILE_BAR_ID}, .agy-tabstrip-profile`)) {
+      return;
+    }
     closeMenu();
   }
 
@@ -7213,6 +7284,8 @@ html.agy-custom-theme-active .agy-btn-primary {
       for (const id of mmState.partition?.secondaryIds || mmState.secondaryIds || []) tabMonitors[id] = 2;
       strip.setMultiMonitorInfo({
         active: Boolean(mmState.config?.enabled),
+        windowRole: mmState.windowRole || "primary",
+        swapMonitors: Boolean(mmState.config?.swapMonitors),
         enabled: Boolean(mmState.config?.enabled),
         tabMonitors,
         paneAssignments: tabMonitors,
@@ -7315,22 +7388,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           clickNativeSelector('[data-testid="plugins-button"]');
         },
         openProfileMenu: (anchorEl) => {
-          if (anchorEl instanceof HTMLElement) {
-            if (menuOpen && currentAnchor === anchorEl) {
-              closeMenu();
-              return;
-            }
-            if (currentAnchor && currentAnchor !== anchorEl) {
-              currentAnchor.setAttribute("aria-expanded", "false");
-            }
-            currentAnchor = anchorEl;
-            if (menuOpen) {
-              anchorEl.setAttribute("aria-expanded", "true");
-              renderMenu(true);
-            } else {
-              toggleMenu();
-            }
-          }
+          handleProfileTriggerClick(anchorEl);
         },
         toggleMultiMonitor: () => {
           const bridge = getActiveMultiMonitorBridge();

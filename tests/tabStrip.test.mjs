@@ -796,12 +796,16 @@ test("tabStrip renders zero dots on idle/running/unread tabs and keeps legacy ca
   const root = env.document.querySelector("#agy-browser-tabstrip");
   const tabs = root.querySelectorAll(".agy-tab");
   assert.equal(tabs.length, 3);
-  // ZERO dots rendered anywhere on tabs; state lives on data attributes only.
-  for (const tab of tabs) {
-    assert.equal(tab.querySelector(".agy-tab-dot"), null);
-  }
+  // Idle tabs have NO status dot; running/unread tabs show a right-side status dot after the title.
+  assert.equal(tabs[0].querySelector(".agy-tab-dot"), null);
+  assert.equal(tabs[0].querySelector(".agy-tab-status"), null);
   assert.equal(tabs[1].dataset.running, "1");
+  assert.equal(tabs[1].querySelector(".agy-tab-status")?.dataset.status, "running");
   assert.equal(tabs[2].dataset.unread, "1");
+  assert.equal(tabs[2].querySelector(".agy-tab-status")?.dataset.status, "unread");
+  // Status dot sits right after .agy-tab-title.
+  assert.equal(tabs[1].children[0].className, "agy-tab-title");
+  assert.equal(tabs[1].children[1].className, "agy-tab-status");
 
   // Legacy callback aliases work when onSelectTab / onNewChat are not supplied.
   tabs[0].dispatch("click");
@@ -1204,4 +1208,76 @@ test("browser tab bar shows only pinned conversations from DOM Pinned section an
   assert.deepEqual(titles, ["DOM Pinned Chat", "LS Pinned"]);
   env.api.destroy();
   delete globalThis.fetch;
+});
+
+test("tab context menu supports Rename, Unpin, Archive, and two-click Delete", async () => {
+  const env = createMockDomEnv();
+  const rpcs = [];
+  env.window.fetch = async (url, init) => {
+    rpcs.push({ url, body: JSON.parse(init?.body || "{}") });
+    return { ok: true, json: async () => ({}) };
+  };
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+    dataOverride: {
+      tabs: [
+        { id: "t1", title: "Old Name", active: true, pinned: true },
+        { id: "t2", title: "Keep Me", active: false, pinned: true },
+      ],
+    },
+  });
+  const menu = env.api.openContextMenu({ x: 80, y: 60 }, { kind: "tab", convId: "t1", tab: { id: "t1", title: "Old Name" } });
+  assert.ok(menu.textContent.includes("Rename..."));
+  assert.ok(menu.textContent.includes("Unpin"));
+  assert.ok(menu.textContent.includes("Archive"));
+  assert.ok(menu.textContent.includes("Delete"));
+
+  // Inline rename flow.
+  const renameBtn = menu.querySelectorAll(".agy-ctx-item").find((b) => b.textContent.includes("Rename..."));
+  renameBtn.dispatch("click");
+  const input = menu.querySelector(".agy-ctx-input");
+  assert.equal(input.value, "Old Name");
+  input.value = "Renamed Chat";
+  menu.querySelector(".agy-ctx-form-btn--primary").dispatch("click");
+  assert.equal(rpcs[0].url, "/product.v1.ConversationService/UpdateConversation");
+  assert.deepEqual(rpcs[0].body, { conversationId: "t1", annotations: { title: "Renamed Chat" } });
+
+  // Two-click delete guard.
+  const delMenu = env.api.openContextMenu({ x: 80, y: 60 }, { kind: "tab", convId: "t2", tab: { id: "t2", title: "Keep Me" } });
+  const delBtn = delMenu.querySelectorAll(".agy-ctx-item").find((b) => b.textContent.includes("Delete"));
+  delBtn.dispatch("click");
+  assert.equal(delBtn.textContent.includes("Confirm Delete?"), true);
+  assert.equal(rpcs.length, 1);
+  delBtn.dispatch("click");
+  assert.equal(rpcs[1].url, "/product.v1.ConversationService/DeleteConversation");
+  assert.deepEqual(rpcs[1].body, { conversationId: "t2" });
+  env.api.destroy();
+});
+
+test("browser tab bar stretches across Monitor 1 and Monitor 2 in multi-monitor mode", () => {
+  const env = createMockDomEnv();
+  const baseTabs = [
+    { id: "a", title: "A", pinned: true },
+    { id: "b", title: "B", pinned: true },
+    { id: "c", title: "C", pinned: true },
+    { id: "d", title: "D", pinned: true },
+  ];
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+    dataOverride: {
+      tabs: baseTabs,
+      multiMonitor: { active: true, windowRole: "primary", swapMonitors: false },
+    },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  assert.equal(root.dataset.mmSpan, "left");
+  assert.deepEqual(root.querySelectorAll(".agy-tab-title").map((e) => e.textContent), ["A", "B"]);
+
+  env.api.setDataOverride({
+    tabs: baseTabs,
+    multiMonitor: { active: true, windowRole: "secondary", swapMonitors: false },
+  });
+  assert.equal(root.dataset.mmSpan, "right");
+  assert.deepEqual(root.querySelectorAll(".agy-tab-title").map((e) => e.textContent), ["C", "D"]);
+  env.api.destroy();
 });

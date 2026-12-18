@@ -781,6 +781,8 @@ class MultiMonitorController {
         this._registerKnownIds(parsed.ids);
         entry.paneIds = parsed.ids;
         entry.focusedId = parsed.focusedId || parsed.ids[0];
+        entry.lastNavUrl = rawUrl;
+        entry.lastNavAt = Date.now();
         if (stampFocus && parsed.focusedId) {
           const act = this._ensureActivityEntry(parsed.focusedId);
           if (!act.lastFocusAt) act.lastFocusAt = Date.now();
@@ -791,7 +793,25 @@ class MultiMonitorController {
     const initialUrl = typeof entry.hubContents?.getURL === "function" ? entry.hubContents.getURL() : "";
     syncFromUrl(initialUrl);
 
-    const onNav = (_ev, navUrl) => syncFromUrl(navUrl);
+    const onNav = (_ev, navUrl) => {
+      syncFromUrl(navUrl);
+      if (
+        this.config.enabled &&
+        this._isLiveEntry(this.secondaryEntry) &&
+        typeof navUrl === "string" &&
+        navUrl !== entry.lastAppliedUrl
+      ) {
+        const allIds = this._collectAllConversationIds();
+        const needsSplit =
+          allIds.length >= 2 &&
+          (this.secondaryEntry.paneIds.length === 0 ||
+            entry.paneIds.length > Math.ceil(allIds.length / 2) ||
+            this.config.workflowMode === "active-vs-inactive");
+        if (needsSplit) {
+          this._reconcile({ force: false, reason: "nav" });
+        }
+      }
+    };
     const onClosed = () => this.detachWindow(win);
     if (entry.hubContents && typeof entry.hubContents.on === "function") {
       entry.hubContents.on("did-navigate", onNav);
@@ -986,6 +1006,15 @@ class MultiMonitorController {
     if (!this._isLiveEntry(entry)) return;
     const rawUrl = typeof entry.hubContents?.getURL === "function" ? entry.hubContents.getURL() : "";
     if (!rawUrl || typeof rawUrl !== "string") return;
+    // Skip stale getURL() snapshots right after did-navigate-in-page fires.
+    if (
+      entry.lastNavUrl &&
+      entry.lastNavUrl !== rawUrl &&
+      Number.isFinite(entry.lastNavAt) &&
+      Date.now() - entry.lastNavAt < 500
+    ) {
+      return;
+    }
     this._recordOriginFromUrl(rawUrl);
     const parsed = parseHubUrlConversations(rawUrl);
     if (parsed.ids.length > 0) {
@@ -1067,6 +1096,14 @@ class MultiMonitorController {
                   epoch: ++this.reconcileEpoch,
                   reason: "secondary-loaded",
                 });
+              } else {
+                const freshPartition = this._computeCurrentPartition();
+                if (
+                  freshPartition.secondaryIds.length > 0 &&
+                  !sameIdList(loaded.ids, freshPartition.secondaryIds)
+                ) {
+                  this._reconcile({ force: true, reason: "secondary-loaded" });
+                }
               }
             };
             wc.once("did-finish-load", onLoaded);
@@ -1202,6 +1239,7 @@ class MultiMonitorController {
       this._syncIdleTimer();
       this._syncWindowTitles();
       this.resnapWindows();
+      this._broadcastState(true);
       // Only reconcile Monitor 1 when Monitor 2 is actually alive so we never strip panes into the void.
       if (this._isLiveEntry(this.secondaryEntry)) {
         this._reconcile({ force: true, reason: "enable" });
@@ -1386,6 +1424,12 @@ class MultiMonitorController {
         entry.focusedId = payload.focusedId.trim();
         const act = this._ensureActivityEntry(entry.focusedId);
         act.lastFocusAt = Date.now();
+      }
+    }
+    if (this.config.enabled && this._isLiveEntry(this.secondaryEntry)) {
+      const allIds = this._collectAllConversationIds();
+      if (allIds.length >= 2 && this.secondaryEntry.paneIds.length === 0) {
+        this._reconcile({ force: false, reason: "pane-report" });
       }
     }
     return this.getState();
