@@ -660,6 +660,19 @@ test("multiMonitorUi binds hot bridge via agy-mm-bridge-ready and ignores non-me
     // Merge payload IS allowed even when transitioning to disabled.
     assert.equal(ui.applyPanesLocally({ ids: ["left", "right", "third"], focusedId: "left", epoch: 7, merged: true }), true);
     assert.equal(location.pathname, "/c/left+right+third");
+
+    // Background reconciles never yank primary off / (New Conversation).
+    location.pathname = "/";
+    location.search = "";
+    assert.equal(
+      ui.applyPanesLocally({ role: "primary", ids: ["old1"], focusedId: "old1", epoch: 8, reason: "idle-timer" }),
+      false
+    );
+    assert.equal(
+      ui.applyPanesLocally({ role: "primary", ids: ["old1"], focusedId: "old1", epoch: 9, reason: "activity" }),
+      false
+    );
+    assert.equal(location.pathname, "/");
   } finally {
     ui.destroy();
     if (prevWin === undefined) delete globalThis.window;

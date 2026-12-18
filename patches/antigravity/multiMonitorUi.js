@@ -1391,6 +1391,39 @@
         window.location.pathname,
         window.location.search
       );
+      const explicitReasons = new Set(["manual", "swap", "move", "pin", "enable"]);
+      const isExplicitAction = Boolean(payload.merged || explicitReasons.has(payload.reason));
+      const isComposerFocused = (() => {
+        try {
+          const active = document?.activeElement;
+          if (!active || active.closest?.('[role="dialog"]')) return false;
+          const tag = String(active.tagName || "").toUpperCase();
+          return (
+            tag === "TEXTAREA" ||
+            tag === "INPUT" ||
+            active.isContentEditable === true ||
+            active.getAttribute?.("contenteditable") === "true"
+          );
+        } catch {
+          return false;
+        }
+      })();
+      if (
+        !isExplicitAction &&
+        currentParsed.ids.length === 0 &&
+        payload.role !== "secondary"
+      ) {
+        return false;
+      }
+      if (
+        !payload.merged &&
+        payload.reason !== "manual" &&
+        currentParsed.ids.length === 0 &&
+        isComposerFocused &&
+        payload.role !== "secondary"
+      ) {
+        return false;
+      }
       const targetParsed = parseConversationsFromPath(targetPath, "");
       const sameIds =
         currentParsed.ids.length === targetParsed.ids.length &&

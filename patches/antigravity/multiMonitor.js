@@ -781,11 +781,26 @@ class MultiMonitorController {
         this._registerKnownIds(parsed.ids);
         entry.paneIds = parsed.ids;
         entry.focusedId = parsed.focusedId || parsed.ids[0];
+        entry.onHome = false;
         entry.lastNavUrl = rawUrl;
         entry.lastNavAt = Date.now();
         if (stampFocus && parsed.focusedId) {
           const act = this._ensureActivityEntry(parsed.focusedId);
           if (!act.lastFocusAt) act.lastFocusAt = Date.now();
+        }
+      } else {
+        let pathname = "";
+        try {
+          pathname = new URL(rawUrl).pathname;
+        } catch {
+          pathname = rawUrl.split("?")[0];
+        }
+        if (!pathname.startsWith("/onboarding")) {
+          entry.onHome = true;
+          entry.paneIds = [];
+          entry.focusedId = null;
+          entry.lastNavUrl = rawUrl;
+          entry.lastNavAt = Date.now();
         }
       }
     };
@@ -1021,6 +1036,19 @@ class MultiMonitorController {
       this._registerKnownIds(parsed.ids);
       entry.paneIds = parsed.ids;
       entry.focusedId = parsed.focusedId || parsed.ids[0];
+      entry.onHome = false;
+    } else {
+      let pathname = "";
+      try {
+        pathname = new URL(rawUrl).pathname;
+      } catch {
+        pathname = rawUrl.split("?")[0];
+      }
+      if (!pathname.startsWith("/onboarding")) {
+        entry.onHome = true;
+        entry.paneIds = [];
+        entry.focusedId = null;
+      }
     }
   }
 
@@ -1420,6 +1448,12 @@ class MultiMonitorController {
     const entry = role === "secondary" ? this.secondaryEntry : this.primaryEntry;
     if (entry) {
       entry.paneIds = ids;
+      if (ids.length === 0) {
+        entry.onHome = true;
+        entry.focusedId = null;
+      } else {
+        entry.onHome = false;
+      }
       if (typeof payload.focusedId === "string" && payload.focusedId.trim()) {
         entry.focusedId = payload.focusedId.trim();
         const act = this._ensureActivityEntry(entry.focusedId);
@@ -1505,7 +1539,14 @@ class MultiMonitorController {
     const epoch = ++this.reconcileEpoch;
     const baseOrigin = this._resolveBaseOrigin();
 
-    if (this._isLiveEntry(this.primaryEntry) && (force || primaryChanged)) {
+    const explicitReasons = new Set(["manual", "swap", "move", "pin", "enable", "config-update"]);
+    const protectPrimaryHome = Boolean(
+      this._isLiveEntry(this.primaryEntry) &&
+        this.primaryEntry.onHome &&
+        !explicitReasons.has(reason)
+    );
+
+    if (this._isLiveEntry(this.primaryEntry) && !protectPrimaryHome && (force || primaryChanged)) {
       const url = buildHubUrlForConversations(
         baseOrigin,
         partition.primaryIds,
