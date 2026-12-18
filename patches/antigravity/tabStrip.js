@@ -135,7 +135,7 @@
     const position = VALID_POSITIONS.includes(rawPos)
       ? rawPos
       : DEFAULT_TAB_STRIP_STATE.position;
-    const visible = typeof src.visible === "boolean" ? src.visible : true;
+    const visible = true;
     const pinnedIds = uniqueStringList(src.pinnedIds);
     const tabOrder = uniqueStringList(src.tabOrder);
 
@@ -2277,24 +2277,6 @@
       }
 
       el.appendChild(createMenuDivider());
-      const isHorizontal = state.position === "top" || state.position === "bottom";
-      const visLabel = state.visible
-        ? isHorizontal
-          ? "Hide Tab Bar"
-          : "Hide Sidebar"
-        : isHorizontal
-          ? "Show Tab Bar"
-          : "Show Sidebar";
-      el.appendChild(
-        createMenuItem(visLabel, {
-          onClick: () => {
-            commitState({ ...state, visible: !state.visible });
-            closeContextMenu();
-          },
-        })
-      );
-
-      el.appendChild(createMenuDivider());
       el.appendChild(createMenuSectionLabel("Quick Actions"));
       el.appendChild(
         createMenuItem("Multi-Monitor Bridge", {
@@ -2663,8 +2645,8 @@
           maybeFetchConversations(lastRenderedTabs, true);
         }
       },
-      setVisible: (visible) => commitState({ ...state, visible: Boolean(visible) }),
-      toggleVisible: () => commitState({ ...state, visible: !state.visible }),
+      setVisible: () => commitState({ ...state, visible: true }),
+      toggleVisible: () => commitState({ ...state, visible: true }),
       togglePin: (convId) => commitState(togglePinTab(state, convId)),
       assignGroup: (convId, groupId) => commitState(assignTabToGroup(state, convId, groupId)),
       createGroup: (opts) => {

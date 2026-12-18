@@ -2678,8 +2678,7 @@
     const mmMode = mmState?.config?.workflowMode || "active-vs-inactive";
     const tabState = window.__agyTabStrip?.getState?.();
     const curPos = tabState?.position || "left";
-    const curVisible = tabState?.visible !== false;
-    const nextSig = `${computeAccountListSignature()}|mm:${mmEnabled}:${mmMode}|tab:${curPos}:${curVisible}`;
+    const nextSig = `${computeAccountListSignature()}|mm:${mmEnabled}:${mmMode}|tab:${curPos}`;
     if (!force && !menu.hidden && nextSig === lastMenuRenderSig && menu.childElementCount > 0) {
       return;
     }
@@ -2900,17 +2899,6 @@
             })
           );
         }
-        const dPos = document.createElement("div");
-        dPos.className = "agy-m3-divider";
-        sub.appendChild(dPos);
-        sub.appendChild(
-          mkItemBtn(curVisible ? "Hide Bar" : "Show Bar", {
-            onClick: () => {
-              window.__agyTabStrip?.toggleVisible?.();
-              closeMenu();
-            },
-          })
-        );
       })
     );
 
@@ -4454,6 +4442,47 @@ html.agy-custom-theme-active .agy-btn-primary {
     const cfg = engine ? engine.getConfig() : null;
     const themeCfg = loadCustomTheme();
     panel.innerHTML = "";
+
+    // 0. Sidebar & Tab Bar position selector (always visible, no hide toggle)
+    const sidebarSection = document.createElement("div");
+    sidebarSection.className = "agy-ap-sidebar-section";
+    sidebarSection.setAttribute("data-agy-appearance-sidebar", "1");
+    const sidebarHead = document.createElement("div");
+    sidebarHead.className = "agy-ap-head";
+    const sidebarTitle = document.createElement("div");
+    sidebarTitle.className = "agy-bg-title";
+    sidebarTitle.textContent = "Sidebar & Tab Bar";
+    const curSidebarPos = window.__agyTabStrip?.getState?.()?.position || "left";
+    const posSeg = document.createElement("div");
+    posSeg.className = "agy-bg-seg";
+    for (const [posId, posLabel] of [
+      ["top", "Top (Browser Tabs)"],
+      ["left", "Vertical Left"],
+      ["right", "Vertical Right"],
+      ["bottom", "Bottom (Browser Tabs)"],
+    ]) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `agy-bg-seg-btn${curSidebarPos === posId ? " is-active" : ""}`;
+      btn.dataset.sidebarPos = posId;
+      btn.textContent = posLabel;
+      btn.addEventListener("click", () => {
+        window.__agyTabStrip?.setPosition?.(posId);
+        for (const el of posSeg.querySelectorAll(".agy-bg-seg-btn")) {
+          el.classList.toggle("is-active", el.dataset.sidebarPos === posId);
+        }
+        lastMenuRenderSig = "";
+      });
+      posSeg.appendChild(btn);
+    }
+    sidebarHead.appendChild(sidebarTitle);
+    sidebarHead.appendChild(posSeg);
+    sidebarSection.appendChild(sidebarHead);
+    const sidebarHint = document.createElement("div");
+    sidebarHint.className = "agy-ap-sidebar-hint";
+    sidebarHint.textContent = "Left and Right use the native sidebar. Top and Bottom use browser tabs.";
+    sidebarSection.appendChild(sidebarHint);
+    panel.appendChild(sidebarSection);
 
     // 1. Compact Color Theme Strip (All / Light / Dark visual swatches)
     const themeHead = document.createElement("div");

@@ -464,10 +464,10 @@ test("sanitizeTabStripState handles empty, invalid, duplicate, and dangling inpu
   clean.pinnedIds.push("z");
   assert.deepEqual(raw.pinnedIds, [" a ", "b", "a", "", null, "b", "c"]);
 
-  // Explicit false visible and uppercase valid position are preserved.
+  // Explicit false visible is forced back to true (sidebar/tab bar cannot be hidden).
   const hiddenTop = sanitizeTabStripState({ position: " TOP ", visible: false });
   assert.equal(hiddenTop.position, "top");
-  assert.equal(hiddenTop.visible, false);
+  assert.equal(hiddenTop.visible, true);
 });
 
 test("reorderTabs places dragged tab before or after target without mutating", () => {
@@ -708,12 +708,11 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   assert.equal(JSON.parse(env.storageMap.get(STORAGE_KEY)).position, "top");
   assert.equal(env.savedConfigs.at(-1).tabStrip.position, "top");
 
+  // Hiding the sidebar or tab bar is disallowed.
   env.api.setVisible(false);
-  assert.equal(root.hidden, true);
-  assert.equal(pill.hidden, false);
-  assert.equal(env.document.documentElement.dataset.agySidebarHidden, "1");
-  pill.dispatch("click");
   assert.equal(root.hidden, false);
+  assert.equal(pill.hidden, true);
+  assert.equal(env.document.documentElement.dataset.agySidebarHidden, "0");
 
   // Right-click tab opens context menu with pin, group, inline New Folder Group, monitor move, split, close.
   const tabMenu = env.api.openContextMenu({ x: 120, y: 80 }, { kind: "tab", convId: "c2", tab: { id: "c2" } });
@@ -722,7 +721,8 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   assert.ok(tabMenu.textContent.includes("New Folder Group..."));
   assert.ok(tabMenu.textContent.includes("Move to Monitor 1"));
   assert.ok(tabMenu.textContent.includes("Move to Monitor 2"));
-  assert.ok(tabMenu.textContent.includes("Hide Tab Bar"));
+  assert.equal(tabMenu.textContent.includes("Hide Tab Bar"), false);
+  assert.equal(tabMenu.textContent.includes("Hide Sidebar"), false);
   assert.ok(tabMenu.textContent.includes("Top (Browser Tabs)"));
 
   // Clicking New Folder Group opens inline input (never window.prompt).
@@ -989,7 +989,7 @@ test("destroy clears all agy dataset flags and removes native sidebar wrapper at
   env.api.init({ initialState: { position: "top", visible: false } });
   assert.equal(env.document.documentElement.dataset.agyCustomSidebar, "1");
   assert.equal(env.document.documentElement.dataset.agySidebarPos, "top");
-  assert.equal(env.document.documentElement.dataset.agySidebarHidden, "1");
+  assert.equal(env.document.documentElement.dataset.agySidebarHidden, "0");
 
   env.api.destroy();
   assert.equal(env.document.documentElement.dataset.agyCustomSidebar, undefined);
@@ -1112,4 +1112,27 @@ test("dragging a tab onto the main viewport triggers onDropSplitPane and cleans 
   assert.equal(env.document.querySelector("#agy-split-drop-overlay"), null);
   assert.deepEqual(drops, [["c1", "right"]]);
   env.api.destroy();
+});
+
+test("settings views scroll cleanly, native toggle is hidden, and Appearance hosts Sidebar & Tab Bar settings", () => {
+  const css = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.css"), "utf8");
+  const liveJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
+  assert.match(
+    css,
+    /html\[data-agy-native-mode="1"\]\s+\[aria-label="Toggle Sidebar"\]/
+  );
+  assert.match(
+    css,
+    /#agy-settings-accounts-view,\s*#agy-settings-mods-view,\s*#agy-settings-multimonitor-view\s*\{[\s\S]*?min-height:\s*0;[\s\S]*?overflow-y:\s*auto\s*!important;/
+  );
+  assert.match(
+    css,
+    /#agy-settings-multimonitor-view\.agy-mm-view,\s*#agy-settings-multimonitor-view\s*>\s*\.agy-mm-view\s*\{[\s\S]*?overflow:\s*visible\s*!important;/
+  );
+  assert.match(
+    css,
+    /\[role="dialog"\]\s+\*:has\(>\s*#agy-appearance-panel\)\s*\{[\s\S]*?overflow-y:\s*auto\s*!important;/
+  );
+  assert.match(liveJs, /data-agy-appearance-sidebar/);
+  assert.doesNotMatch(liveJs, /Hide Bar/);
 });

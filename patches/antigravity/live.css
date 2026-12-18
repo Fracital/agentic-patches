@@ -629,16 +629,31 @@ body[data-theme="dark"] {
 }
 
 #agy-settings-accounts-view,
-#agy-settings-mods-view {
+#agy-settings-mods-view,
+#agy-settings-multimonitor-view {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
+  min-height: 0;
   width: 100%;
+  height: 100%;
+  max-height: 100%;
   box-sizing: border-box;
-  overflow-y: auto;
+  overflow-y: auto !important;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   padding: 20px 24px;
+}
+
+#agy-settings-multimonitor-view {
+  padding: 0;
+}
+
+[role="dialog"] *:has(> #agy-appearance-panel) {
+  min-height: 0 !important;
+  overflow-y: auto !important;
 }
 
 #agy-settings-mods-view {
@@ -2118,6 +2133,29 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
 
 #agy-appearance-panel[data-agy-prepended="1"] {
   margin-top: 38px;
+}
+
+.agy-ap-sidebar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--agy-m3-border);
+}
+
+.agy-ap-sidebar-section .agy-ap-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.agy-ap-sidebar-section .agy-bg-seg {
+  flex-wrap: wrap;
+}
+
+.agy-ap-sidebar-hint {
+  font-size: 12px;
+  color: var(--agy-m3-text-muted);
+  line-height: 1.35;
 }
 
 .agy-ap-head {
@@ -3864,6 +3902,7 @@ html[data-agy-custom-sidebar="1"] [role="navigation"][aria-label="Sidebar"],
 html[data-agy-custom-sidebar="1"] [data-agy-native-sidebar-wrap="1"],
 html[data-agy-custom-sidebar="1"] [data-agy-native-sidebar-resizer="1"],
 html[data-agy-custom-sidebar="1"] [aria-label="Toggle Sidebar"],
+html[data-agy-native-mode="1"] [aria-label="Toggle Sidebar"],
 html[data-agy-sidebar-hidden="1"] [data-agy-native-sidebar-wrap="1"],
 html[data-agy-sidebar-hidden="1"] [data-agy-native-sidebar-resizer="1"] {
   display: none !important;
@@ -4937,7 +4976,8 @@ html:not([data-agy-sidebar-hidden="1"]) #agy-sidebar-restore-pill {
 
 /* ---- Multi-Monitor Settings View (multiMonitorUi.js) ---- */
 
-#agy-settings-multimonitor-view.agy-mm-view {
+#agy-settings-multimonitor-view.agy-mm-view,
+#agy-settings-multimonitor-view > .agy-mm-view {
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -4945,6 +4985,11 @@ html:not([data-agy-sidebar-hidden="1"]) #agy-sidebar-restore-pill {
   color: var(--agy-tabstrip-fg);
   font-family: "Google Sans", "Inter", system-ui, sans-serif;
   max-width: 860px;
+  width: 100%;
+  height: auto !important;
+  max-height: none !important;
+  overflow: visible !important;
+  flex: 0 0 auto !important;
   box-sizing: border-box;
 }
 
