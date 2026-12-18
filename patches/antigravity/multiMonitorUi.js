@@ -10,7 +10,7 @@
   const RECONCILE_GUARD_MS = 450;
   const FOCUS_DEBOUNCE_MS = 250;
   const PANES_REPORT_DEBOUNCE_MS = 120;
-  const LIST_POLL_INTERVAL_MS = 2500;
+  const LIST_POLL_INTERVAL_MS = 5000;
   const HISTORY_HOOK_KEY = "__agyMultiMonitorHistoryHooked";
 
   const WORKFLOW_MODES = Object.freeze([
@@ -53,7 +53,7 @@
     secondaryDisplayId: null,
     taskbarAware: true,
     hideSecondarySidebar: true,
-    edgeMarginPx: 8,
+    edgeMarginPx: 0,
     allowSingleMonitorSplit: true,
     mergeOnSecondaryClose: true,
     autoEnableOnStartup: false,
@@ -622,6 +622,7 @@
     let pollTimer = null;
     let pollInFlight = false;
     let lastAppliedEpoch = null;
+    let lastIncomingStateKey = "";
     let lastRunStates = new Map();
     const convMetaCache = new Map();
     const unsubs = [];
@@ -668,47 +669,11 @@
       return true;
     }
 
-    function syncRoleBadge(state) {
+    function removeStaleRoleBadge() {
       const doc = getDoc();
-      if (!doc || !doc.body || typeof doc.createElement !== "function") return;
-      const badgeId = "agy-mm-role-badge";
-      let badge = typeof doc.getElementById === "function" ? doc.getElementById(badgeId) : null;
-      const cfg = normalizeConfig(state.config);
-      if (!cfg.enabled) {
-        if (badge && badge.parentNode) {
-          try { badge.parentNode.removeChild(badge); } catch {}
-        }
-        return;
-      }
-      if (!badge) {
-        badge = doc.createElement("div");
-        badge.id = badgeId;
-        badge.className = "agy-mm-role-badge";
-        const label = doc.createElement("span");
-        label.className = "agy-mm-role-badge-label";
-        const mergeBtn = doc.createElement("button");
-        mergeBtn.type = "button";
-        mergeBtn.className = "agy-mm-role-badge-merge";
-        mergeBtn.textContent = "Merge to 1";
-        mergeBtn.title = "Close multi-monitor bridge and merge chats into one window";
-        mergeBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const b = getBridge();
-          if (b && typeof b.setEnabled === "function") {
-            void Promise.resolve(b.setEnabled(false)).catch(() => {});
-          } else {
-            applyConfigPatch({ enabled: false });
-          }
-        });
-        badge.appendChild(label);
-        badge.appendChild(mergeBtn);
-        doc.body.appendChild(badge);
-      }
-      const isSecondary = state.windowRole === "secondary";
-      badge.dataset.role = isSecondary ? "secondary" : "primary";
-      const labelEl = badge.querySelector ? badge.querySelector(".agy-mm-role-badge-label") : null;
-      if (labelEl) {
-        labelEl.textContent = isSecondary ? "Monitor 2 \u00b7 Secondary" : "Monitor 1 \u00b7 Main";
+      const badge = doc && typeof doc.getElementById === "function" ? doc.getElementById("agy-mm-role-badge") : null;
+      if (badge && badge.parentNode) {
+        try { badge.parentNode.removeChild(badge); } catch {}
       }
     }
 
@@ -748,7 +713,7 @@
         root.setAttribute("data-agy-multimonitor-role", role);
         root.setAttribute("data-agy-hide-secondary-sidebar", hideSidebar ? "1" : "0");
       }
-      syncRoleBadge(state);
+      removeStaleRoleBadge();
     }
 
     function notifyRender() {
@@ -757,6 +722,20 @@
       }
       if (mountedContainer) {
         renderInto(mountedContainer);
+      }
+    }
+
+    function syncPollTimer() {
+      const state = getEffectiveState();
+      const shouldPoll =
+        initialized && state.config.enabled && state.windowRole === "primary";
+      if (shouldPoll && !pollTimer) {
+        pollTimer = setInterval(() => {
+          void pollRunStatesOnce();
+        }, LIST_POLL_INTERVAL_MS);
+      } else if (!shouldPoll && pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
       }
     }
 
@@ -769,6 +748,7 @@
         currentState = { ...prev, config: nextCfg };
       }
       syncHtmlDataAttributes(getEffectiveState());
+      syncPollTimer();
 
       const bridge = getBridge();
       if (bridge) {
@@ -1670,7 +1650,29 @@
     function applyIncomingState(nextState) {
       if (!nextState || typeof nextState !== "object") return;
       currentState = nextState;
-      syncHtmlDataAttributes(getEffectiveState());
+      const effective = getEffectiveState();
+      syncHtmlDataAttributes(effective);
+      syncPollTimer();
+      let key = "";
+      try {
+        key = JSON.stringify({
+          enabled: effective.enabled,
+          windowRole: effective.windowRole,
+          config: effective.config,
+          singleMonitorSplit: effective.singleMonitorSplit,
+          partition: effective.partition,
+          windows: effective.windows,
+          primaryWindowId: effective.primaryWindowId,
+          secondaryWindowId: effective.secondaryWindowId,
+          epoch: effective.epoch,
+          pins: effective.pins,
+          assignments: effective.assignments,
+        });
+      } catch {
+        key = "";
+      }
+      if (key && key === lastIncomingStateKey) return;
+      lastIncomingStateKey = key;
       notifyRender();
     }
 
@@ -1716,9 +1718,7 @@
       hookHistory();
       scheduleReportWindowPanes();
 
-      pollTimer = setInterval(() => {
-        void pollRunStatesOnce();
-      }, LIST_POLL_INTERVAL_MS);
+      syncPollTimer();
     }
 
     function destroy() {
@@ -1765,6 +1765,7 @@
       reconciling = false;
       pollInFlight = false;
       lastAppliedEpoch = null;
+      lastIncomingStateKey = "";
       initialized = false;
     }
 

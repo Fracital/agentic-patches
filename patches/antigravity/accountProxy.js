@@ -109,21 +109,109 @@ function extractTokenRecordEmail(obj, tokenResp = null) {
   return "";
 }
 
-const NEON_LOCK_BASE_RE = /(?:(?:^|[-_/])(?:neon|orchestrator)(?:[-_/]|$)|claude[-_]?sonnet)/i;
-const NEON_LOCK_HIGH_THINKING_RE = /(?:^|[-_/])(high|xhigh|extra[-_]?high)(?:[-_/]|$)/i;
-const NEON_LOCK_ALLOWED_THINKING_LEVELS = new Set(["low", "medium", "minimal", "none"]);
+const NEON_LOCK_BLOCKED_TIER_RE =
+  /(?:^|[-_/\s(])(carbon|hydrogen|helium|lithium|beryllium|boron|nitrogen|oxygen|fluorine|opus|ultra|pro(?!active))(?=$|[-_/\s).])/i;
+const NEON_LOCK_HIGH_THINKING_RE =
+  /(?:^|[-_/\s(])(high|xhigh|extra[-_\s]?high|max|deep)(?=$|[-_/\s).])/i;
+const NEON_LOCK_DISALLOWED_THINKING_RE =
+  /(?:^|[-_/\s(])(high|xhigh|extra[-_\s]?high|max|deep|minimal|none|off)(?=$|[-_/\s).])/i;
+const NEON_LOCK_ALLOWED_FAMILY_RE =
+  /(?:(?:^|[-_/\s(])(?:neon|orchestrator|flash|flash[-_]?lite|nano)(?=$|[-_/\s)])|claude[-_\s]?sonnet)/i;
+const NEON_LOCK_ALLOWED_THINKING_LEVELS = new Set(["low", "medium"]);
+const NEON_LOCK_MAX_THINKING_BUDGET = 8192;
+const ORCHESTRATOR_ICON_FIELDS = ["provider", "icon", "iconName", "logoUrl", "modelIcon"];
 const NEON_LOCK_UTILITY_RE =
   /(?:flash-lite|flash-image|nano-banana|proactive-observer|-tiered-|^tab_|^gemini-2\.5-flash|^gemini-3-flash$|^gemini-3\.8-flash)/i;
 const NEON_LOCK_DEFAULT_MODEL = "gemini-4-neon-medium";
 
 function isNeonLockAllowedModel(modelId, entry = null) {
   const id = String(modelId || "").trim();
-  const display = String(entry?.displayName || "").trim();
-  const matchesFamily =
-    NEON_LOCK_BASE_RE.test(id) || (display.length > 0 && NEON_LOCK_BASE_RE.test(display));
-  if (!matchesFamily) return false;
-  if (NEON_LOCK_HIGH_THINKING_RE.test(id)) return false;
-  return true;
+  const display = String(entry?.displayName || entry?.label || "").trim();
+  if (!id) return false;
+  if (
+    NEON_LOCK_BLOCKED_TIER_RE.test(id) ||
+    (display.length > 0 && NEON_LOCK_BLOCKED_TIER_RE.test(display))
+  ) {
+    return false;
+  }
+  if (
+    NEON_LOCK_DISALLOWED_THINKING_RE.test(id) ||
+    (display.length > 0 && NEON_LOCK_DISALLOWED_THINKING_RE.test(display))
+  ) {
+    return false;
+  }
+  return (
+    NEON_LOCK_ALLOWED_FAMILY_RE.test(id) ||
+    (display.length > 0 && NEON_LOCK_ALLOWED_FAMILY_RE.test(display))
+  );
+}
+
+function isAllowedThinkingItem(item) {
+  if (typeof item === "string") {
+    const val = item.trim().toLowerCase();
+    return (
+      val.length > 0 &&
+      !NEON_LOCK_DISALLOWED_THINKING_RE.test(val) &&
+      NEON_LOCK_ALLOWED_THINKING_LEVELS.has(val)
+    );
+  }
+  if (item && typeof item === "object") {
+    for (const key of ["thinkingSuffix", "id", "level", "name", "label"]) {
+      const val = item[key];
+      if (typeof val === "string" && val.trim() && NEON_LOCK_DISALLOWED_THINKING_RE.test(val)) {
+        return false;
+      }
+    }
+    const primary = String(item.thinkingSuffix || item.id || item.level || "")
+      .trim()
+      .toLowerCase();
+    if (primary.length > 0) {
+      return NEON_LOCK_ALLOWED_THINKING_LEVELS.has(primary);
+    }
+    return true;
+  }
+  return false;
+}
+
+function isOrchestratorModelEntry(id, entry) {
+  const display = String(entry?.displayName || entry?.label || "");
+  return /orchestrator/i.test(String(id || "")) || /orchestrator/i.test(display);
+}
+
+function applyOrchestratorIconMetadata(entry, ref) {
+  if (!entry || typeof entry !== "object") return entry;
+  let out = null;
+  if (!entry.modelProvider) {
+    out = { ...entry, modelProvider: ref?.modelProvider || "MODEL_PROVIDER_GOOGLE" };
+  }
+  if (ref && typeof ref === "object") {
+    for (const field of ORCHESTRATOR_ICON_FIELDS) {
+      const cur = entry[field];
+      const missing = cur === undefined || cur === null || cur === "";
+      const refVal = ref[field];
+      const hasRef = refVal !== undefined && refVal !== null && refVal !== "";
+      if (missing && hasRef) {
+        if (!out) out = { ...entry };
+        out[field] = refVal;
+      }
+    }
+  }
+  return out || entry;
+}
+
+function stripDisallowedThinkingFromEntry(entry) {
+  if (!entry || typeof entry !== "object") return entry;
+  let out = null;
+  for (const field of ["supportedThinkingLevels", "thinkingEfforts"]) {
+    const arr = entry[field];
+    if (!Array.isArray(arr)) continue;
+    const filtered = arr.filter(isAllowedThinkingItem);
+    if (filtered.length !== arr.length) {
+      if (!out) out = { ...entry };
+      out[field] = filtered;
+    }
+  }
+  return out || entry;
 }
 
 function collectUtilityModelIds(payload) {
@@ -164,12 +252,16 @@ function applyNeonModelLockToAvailableModels(payload) {
   if (payload.models && typeof payload.models === "object" && !Array.isArray(payload.models)) {
     const filteredModels = {};
     for (const [id, entry] of Object.entries(payload.models)) {
-      if (
-        isNeonLockAllowedModel(id, entry) ||
-        utilityIds.has(id) ||
-        NEON_LOCK_UTILITY_RE.test(id)
-      ) {
-        filteredModels[id] = entry;
+      const allowed = isNeonLockAllowedModel(id, entry);
+      if (allowed || utilityIds.has(id) || NEON_LOCK_UTILITY_RE.test(id)) {
+        let nextEntry = allowed ? stripDisallowedThinkingFromEntry(entry) : entry;
+        if (allowed && nextEntry && typeof nextEntry === "object") {
+          const desiredRecommended = id === NEON_LOCK_DEFAULT_MODEL;
+          if (nextEntry.isRecommended !== desiredRecommended) {
+            nextEntry = { ...nextEntry, isRecommended: desiredRecommended };
+          }
+        }
+        filteredModels[id] = nextEntry;
       }
     }
     if (Object.keys(filteredModels).length > 0) {
@@ -177,16 +269,39 @@ function applyNeonModelLockToAvailableModels(payload) {
     }
   }
 
-  const allowedModelIds = Object.keys(out.models || {}).filter((id) =>
-    isNeonLockAllowedModel(id, out.models?.[id])
-  );
-  if (allowedModelIds.length > 0) {
-    const preferredDefault =
-      (out.models?.[NEON_LOCK_DEFAULT_MODEL] && NEON_LOCK_DEFAULT_MODEL) ||
-      allowedModelIds.find((id) => /neon/i.test(id) && /medium/i.test(id)) ||
-      allowedModelIds.find((id) => /neon|orchestrator/i.test(id)) ||
-      allowedModelIds[0];
-    out.defaultAgentModelId = preferredDefault;
+  const refGeminiModel =
+    (out.models && out.models[NEON_LOCK_DEFAULT_MODEL] && typeof out.models[NEON_LOCK_DEFAULT_MODEL] === "object"
+      ? out.models[NEON_LOCK_DEFAULT_MODEL]
+      : null) ||
+    Object.entries(out.models || {}).find(
+      ([id, entry]) => /neon/i.test(id) && entry && typeof entry === "object"
+    )?.[1] ||
+    null;
+
+  if (out.models && out.models !== payload.models && typeof out.models === "object" && !Array.isArray(out.models)) {
+    for (const [id, entry] of Object.entries(out.models)) {
+      if (isOrchestratorModelEntry(id, entry)) {
+        out.models[id] = applyOrchestratorIconMetadata(entry, refGeminiModel);
+      }
+    }
+  }
+
+  out.defaultAgentModelId = NEON_LOCK_DEFAULT_MODEL;
+  if (Object.prototype.hasOwnProperty.call(payload, "defaultModelId")) {
+    out.defaultModelId = NEON_LOCK_DEFAULT_MODEL;
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, "defaultAgentModelOverride")) {
+    out.defaultAgentModelOverride = NEON_LOCK_DEFAULT_MODEL;
+  }
+  if (
+    payload.defaultOverrideModelConfig &&
+    typeof payload.defaultOverrideModelConfig === "object" &&
+    Object.prototype.hasOwnProperty.call(payload.defaultOverrideModelConfig, "modelId")
+  ) {
+    out.defaultOverrideModelConfig = {
+      ...payload.defaultOverrideModelConfig,
+      modelId: NEON_LOCK_DEFAULT_MODEL,
+    };
   }
 
   if (Array.isArray(payload.agentModelSorts)) {
@@ -194,9 +309,10 @@ function applyNeonModelLockToAvailableModels(payload) {
       if (id === NEON_LOCK_DEFAULT_MODEL) return 0;
       if (/orchestrator/i.test(id)) return 1;
       if (/neon/i.test(id)) return 2;
-      if (/claude[-_]?sonnet/i.test(id) && /medium/i.test(id)) return 3;
-      if (/claude[-_]?sonnet/i.test(id)) return 4;
-      return 5;
+      if (/(?:flash|flash[-_]?lite|nano)/i.test(id)) return 3;
+      if (/claude[-_]?sonnet/i.test(id) && /medium/i.test(id)) return 4;
+      if (/claude[-_]?sonnet/i.test(id)) return 5;
+      return 6;
     };
     out.agentModelSorts = payload.agentModelSorts.map((sort) => {
       if (!sort || !Array.isArray(sort.groups)) return sort;
@@ -219,14 +335,11 @@ function applyNeonModelLockToAvailableModels(payload) {
     const filteredGroups = {};
     for (const [key, group] of Object.entries(payload.groupedModels)) {
       if (!isNeonLockAllowedModel(key, group)) continue;
-      if (group && Array.isArray(group.supportedThinkingLevels)) {
-        const levels = group.supportedThinkingLevels.filter((lvl) =>
-          NEON_LOCK_ALLOWED_THINKING_LEVELS.has(String(lvl?.thinkingSuffix || "").trim().toLowerCase())
-        );
-        filteredGroups[key] = levels.length > 0 ? { ...group, supportedThinkingLevels: levels } : group;
-      } else {
-        filteredGroups[key] = group;
+      let nextGroup = stripDisallowedThinkingFromEntry(group);
+      if (isOrchestratorModelEntry(key, nextGroup)) {
+        nextGroup = applyOrchestratorIconMetadata(nextGroup, refGeminiModel);
       }
+      filteredGroups[key] = nextGroup;
     }
     if (Object.keys(filteredGroups).length > 0) {
       out.groupedModels = filteredGroups;
@@ -264,7 +377,7 @@ function rewriteLockedGenerateBody(reqUrl, reqBody) {
       return false;
     }
     if (/^claude[-_]?sonnet/i.test(clean)) {
-      const lowered = clean.replace(/(?:extra[-_]?high|xhigh|high)$/i, "medium");
+      const lowered = clean.replace(/(?:extra[-_]?high|xhigh|high|max|deep)$/i, "medium");
       obj.model = prefix + (isNeonLockAllowedModel(lowered) ? lowered : NEON_LOCK_DEFAULT_MODEL);
       return true;
     }
@@ -272,10 +385,45 @@ function rewriteLockedGenerateBody(reqUrl, reqBody) {
     return true;
   };
 
+  const clampThinkingFields = (obj) => {
+    if (!obj || typeof obj !== "object") return false;
+    let touched = false;
+    for (const key of ["thinkingLevel", "thinkingEffort"]) {
+      if (typeof obj[key] !== "string") continue;
+      const raw = obj[key].trim();
+      if (!raw || !NEON_LOCK_HIGH_THINKING_RE.test(raw)) continue;
+      const isAllUpper = raw === raw.toUpperCase() && raw !== raw.toLowerCase();
+      obj[key] = isAllUpper ? "MEDIUM" : "medium";
+      touched = true;
+    }
+    if (
+      typeof obj.thinkingBudget === "number" &&
+      Number.isFinite(obj.thinkingBudget) &&
+      obj.thinkingBudget > NEON_LOCK_MAX_THINKING_BUDGET
+    ) {
+      obj.thinkingBudget = NEON_LOCK_MAX_THINKING_BUDGET;
+      touched = true;
+    }
+    return touched;
+  };
+
   let changed = false;
   if (rewriteField(parsed)) changed = true;
   if (parsed.request && typeof parsed.request === "object" && rewriteField(parsed.request)) {
     changed = true;
+  }
+  const thinkingContainers = [
+    parsed,
+    parsed.request,
+    parsed.generationConfig,
+    parsed.request?.generationConfig,
+  ];
+  for (const container of thinkingContainers) {
+    if (!container || typeof container !== "object") continue;
+    if (clampThinkingFields(container)) changed = true;
+    if (container.thinkingConfig && typeof container.thinkingConfig === "object") {
+      if (clampThinkingFields(container.thinkingConfig)) changed = true;
+    }
   }
   return changed ? Buffer.from(JSON.stringify(parsed), "utf8") : reqBody;
 }
@@ -5782,6 +5930,7 @@ module.exports = {
   readClaudePlanUsageHistoryFallback,
   isSuspendedAccountResponse,
   mergeAvailableModelsQuota,
+  isNeonLockAllowedModel,
   applyNeonModelLockToAvailableModels,
   rewriteLockedGenerateBody,
   extractRequestModelFamily,

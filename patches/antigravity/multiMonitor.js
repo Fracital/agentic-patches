@@ -459,6 +459,26 @@ function partitionConversations({ allIds, activityMap, config, now } = {}) {
     }
   }
 
+  // Never empty Monitor 1 when there is only 1 open pane, and ensure >= 2 panes actually split across both monitors.
+  if (ids.length === 1) {
+    primaryIds = [ids[0]];
+    secondaryIds = [];
+  } else if (ids.length >= 2 && (primaryIds.length === 0 || secondaryIds.length === 0)) {
+    const hasExplicitPin = ids.some((id) => VALID_MONITORS.has(map[id]?.pinnedSide));
+    if (!hasExplicitPin || primaryIds.length === 0) {
+      const ordered = [];
+      if (mostRecentActivityId && ids.includes(mostRecentActivityId)) {
+        ordered.push(mostRecentActivityId);
+      }
+      for (const id of ids) {
+        if (!ordered.includes(id)) ordered.push(id);
+      }
+      const splitIdx = Math.ceil(ordered.length / 2);
+      primaryIds = ordered.slice(0, splitIdx);
+      secondaryIds = ordered.slice(splitIdx);
+    }
+  }
+
   if (cfg.maxPanesPerMonitor > 0) {
     const cap = cfg.maxPanesPerMonitor;
     if (primaryIds.length > cap) {
@@ -517,6 +537,8 @@ class MultiMonitorController {
     this.screenBound = false;
     this.disposed = false;
     this.baseOrigin = "";
+    this._closingSecondaryForDisable = false;
+    this._lastBroadcastKey = "";
 
     this._onDisplayChange = () => {
       if (this.disposed || !this.config.enabled) return;
@@ -642,7 +664,7 @@ class MultiMonitorController {
     if (shouldRun && !this.idleTimer) {
       this.idleTimer = setInterval(() => {
         this._reconcile({ force: false, reason: "idle-timer" });
-      }, 2000);
+      }, 5000);
       this.idleTimer.unref?.();
     } else if (!shouldRun && this.idleTimer) {
       this._stopIdleTimer();
@@ -726,8 +748,9 @@ class MultiMonitorController {
     return this.activityMap[id];
   }
 
-  attachWindow(win, hubContents) {
+  attachWindow(win, hubContents, opts = {}) {
     if (this.disposed || !win) return null;
+    const stampFocus = !opts || opts.stampFocus !== false;
     this._bindScreenListeners();
     this._pruneEntries();
 
@@ -758,7 +781,7 @@ class MultiMonitorController {
         this._registerKnownIds(parsed.ids);
         entry.paneIds = parsed.ids;
         entry.focusedId = parsed.focusedId || parsed.ids[0];
-        if (parsed.focusedId) {
+        if (stampFocus && parsed.focusedId) {
           const act = this._ensureActivityEntry(parsed.focusedId);
           if (!act.lastFocusAt) act.lastFocusAt = Date.now();
         }
@@ -839,6 +862,10 @@ class MultiMonitorController {
 
     const wasPrimary = this.primaryEntry === entry;
     const wasSecondary = this.secondaryEntry === entry;
+    if (this._closingSecondaryForDisable && wasSecondary) {
+      this.secondaryEntry = null;
+      return;
+    }
     const survivor = wasPrimary
       ? this.secondaryEntry
       : wasSecondary
@@ -866,7 +893,7 @@ class MultiMonitorController {
         const sWin = survivor.win;
         this.windowStateMod?.setTransientWindowBoundsActive?.(sWin, false);
         if (this.savedPreBounds) {
-          this._applyBounds(sWin, this.savedPreBounds);
+          this._applyBounds(sWin, this.savedPreBounds, { maximize: false });
           this.savedPreBounds = null;
         }
         this._setWindowTitle(sWin, "Antigravity");
@@ -899,21 +926,44 @@ class MultiMonitorController {
     }
   }
 
-  _applyBounds(win, bounds) {
+  _applyBounds(win, bounds, opts = {}) {
     if (!win || win.isDestroyed?.() || !isValidRect(bounds)) return false;
+    const shouldMaximize = Boolean(opts && opts.maximize);
+    const target = {
+      x: Math.round(Number(bounds.x)),
+      y: Math.round(Number(bounds.y)),
+      width: Math.round(Number(bounds.width)),
+      height: Math.round(Number(bounds.height)),
+    };
     try {
       if (typeof win.isMaximized === "function" && win.isMaximized()) {
-        win.unmaximize?.();
+        const tol = 16;
+        let onTargetRect = false;
+        if (typeof win.getBounds === "function") {
+          const cur = win.getBounds();
+          if (isValidRect(cur)) {
+            onTargetRect =
+              Math.abs(cur.x - target.x) <= tol &&
+              Math.abs(cur.y - target.y) <= tol &&
+              Math.abs(cur.width - target.width) <= tol &&
+              Math.abs(cur.height - target.height) <= tol;
+          }
+        }
+        // Unmaximize before moving across monitors or leaving maximized state; skip when already matched to avoid flicker.
+        if (!shouldMaximize || !onTargetRect) {
+          win.unmaximize?.();
+        }
       }
+      let applied = false;
       if (typeof win.setBounds === "function") {
-        win.setBounds({
-          x: Math.round(Number(bounds.x)),
-          y: Math.round(Number(bounds.y)),
-          width: Math.round(Number(bounds.width)),
-          height: Math.round(Number(bounds.height)),
-        });
-        return true;
+        win.setBounds(target);
+        applied = true;
       }
+      if (shouldMaximize && typeof win.maximize === "function") {
+        win.maximize();
+        applied = true;
+      }
+      return applied;
     } catch (err) {
       this.log("[MultiMonitor] setBounds failed:", err?.message || err);
     }
@@ -932,14 +982,35 @@ class MultiMonitorController {
     }
   }
 
-  _collectAllConversationIds() {
-    const collected = [...this.knownIds];
-    if (this.primaryEntry?.paneIds?.length) collected.push(...this.primaryEntry.paneIds);
-    if (this.secondaryEntry?.paneIds?.length) collected.push(...this.secondaryEntry.paneIds);
-    for (const id of Object.keys(this.activityMap)) {
-      collected.push(id);
+  _syncEntryFromLiveUrl(entry) {
+    if (!this._isLiveEntry(entry)) return;
+    const rawUrl = typeof entry.hubContents?.getURL === "function" ? entry.hubContents.getURL() : "";
+    if (!rawUrl || typeof rawUrl !== "string") return;
+    this._recordOriginFromUrl(rawUrl);
+    const parsed = parseHubUrlConversations(rawUrl);
+    if (parsed.ids.length > 0) {
+      this._registerKnownIds(parsed.ids);
+      entry.paneIds = parsed.ids;
+      entry.focusedId = parsed.focusedId || parsed.ids[0];
     }
-    return dedupeConversationIds(collected);
+  }
+
+  _collectAllConversationIds() {
+    this._syncEntryFromLiveUrl(this.primaryEntry);
+    this._syncEntryFromLiveUrl(this.secondaryEntry);
+    const openIds = [];
+    if (this._isLiveEntry(this.primaryEntry) && this.primaryEntry.paneIds?.length) {
+      openIds.push(...this.primaryEntry.paneIds);
+    }
+    if (this._isLiveEntry(this.secondaryEntry) && this.secondaryEntry.paneIds?.length) {
+      openIds.push(...this.secondaryEntry.paneIds);
+    }
+    const dedupedOpen = dedupeConversationIds(openIds);
+    if (dedupedOpen.length > 0) {
+      return dedupedOpen;
+    }
+    // Only fall back to knownIds when neither live window has reported open panes.
+    return dedupeConversationIds(this.knownIds);
   }
 
   _computeCurrentPartition(now = Date.now()) {
@@ -951,7 +1022,7 @@ class MultiMonitorController {
     });
   }
 
-  _ensureSecondaryWindow(initialUrl) {
+  _ensureSecondaryWindow(initialUrl, initialPaneIds = [], initialFocusedId = null) {
     this._pruneEntries();
     if (this._isLiveEntry(this.secondaryEntry)) {
       return this.secondaryEntry;
@@ -969,11 +1040,37 @@ class MultiMonitorController {
           typeof this.utilsMod?.getHubWebContents === "function"
             ? this.utilsMod.getHubWebContents(created)
             : created.webContents;
-        const entry = this.attachWindow(created, wc);
+        // Do not stamp lastFocusAt for Monitor 2's initial idle URL so it cannot steal Monitor 1 focus on enable.
+        const entry = this.attachWindow(created, wc, { stampFocus: false });
         if (entry) {
           entry.role = "secondary";
           this.secondaryEntry = entry;
           entry.lastAppliedUrl = initialUrl;
+          if (Array.isArray(initialPaneIds) && initialPaneIds.length > 0) {
+            entry.paneIds = [...initialPaneIds];
+            entry.focusedId = initialFocusedId || initialPaneIds[0];
+          }
+          // Re-apply target panes after auth bootstrap / did-finish-load if the URL changed during load.
+          if (wc && typeof wc.once === "function") {
+            const onLoaded = () => {
+              if (this.disposed || !this.config.enabled || !this._isLiveEntry(entry)) return;
+              const loadedUrl = typeof wc.getURL === "function" ? wc.getURL() : "";
+              const loaded = parseHubUrlConversations(loadedUrl);
+              const expectedIds = entry.paneIds || [];
+              if (expectedIds.length > 0 && !sameIdList(loaded.ids, expectedIds)) {
+                this._sendApplyPanes(entry, {
+                  role: "secondary",
+                  ids: [...expectedIds],
+                  focusedId: entry.focusedId || expectedIds[0],
+                  url: buildHubUrlForConversations(this._resolveBaseOrigin(), expectedIds, entry.focusedId || expectedIds[0]),
+                  hideSidebar: this.config.hideSecondarySidebar,
+                  epoch: ++this.reconcileEpoch,
+                  reason: "secondary-loaded",
+                });
+              }
+            };
+            wc.once("did-finish-load", onLoaded);
+          }
         }
         return entry;
       }
@@ -983,9 +1080,22 @@ class MultiMonitorController {
     return null;
   }
 
-  _broadcastState() {
+  _broadcastState(force = false) {
     try {
-      this.broadcastFn(this.getState());
+      const state = this.getState();
+      const key = JSON.stringify({
+        enabled: state.enabled,
+        config: state.config,
+        singleMonitorSplit: state.singleMonitorSplit,
+        partition: state.partition,
+        primaryWindowId: state.primaryWindowId,
+        secondaryWindowId: state.secondaryWindowId,
+        windows: state.windows,
+        epoch: state.epoch,
+      });
+      if (!force && key === this._lastBroadcastKey) return;
+      this._lastBroadcastKey = key;
+      this.broadcastFn(state);
     } catch {}
   }
 
@@ -1038,11 +1148,12 @@ class MultiMonitorController {
   resnapWindows() {
     this._pruneEntries();
     const boundsInfo = computeMonitorWindowBounds(this._getDisplays(), this.config);
+    const shouldMaximize = !boundsInfo.singleMonitorSplit && this.config.windowMarginPx === 0;
     if (this._isLiveEntry(this.primaryEntry) && boundsInfo.primaryBounds) {
-      this._applyBounds(this.primaryEntry.win, boundsInfo.primaryBounds);
+      this._applyBounds(this.primaryEntry.win, boundsInfo.primaryBounds, { maximize: shouldMaximize });
     }
     if (this._isLiveEntry(this.secondaryEntry) && boundsInfo.secondaryBounds) {
-      this._applyBounds(this.secondaryEntry.win, boundsInfo.secondaryBounds);
+      this._applyBounds(this.secondaryEntry.win, boundsInfo.secondaryBounds, { maximize: shouldMaximize });
     }
     this._broadcastState();
     return this.getState();
@@ -1054,8 +1165,8 @@ class MultiMonitorController {
 
     if (next) {
       const wasEnabled = this.config.enabled;
-      this.config.enabled = true;
-      this._persistConfig();
+      this._syncEntryFromLiveUrl(this.primaryEntry);
+      this._syncEntryFromLiveUrl(this.secondaryEntry);
 
       if (this._isLiveEntry(this.primaryEntry)) {
         if (!wasEnabled && !this.savedPreBounds && typeof this.primaryEntry.win.getBounds === "function") {
@@ -1064,7 +1175,6 @@ class MultiMonitorController {
             if (isValidRect(b)) this.savedPreBounds = { ...b };
           } catch {}
         }
-        this.windowStateMod?.setTransientWindowBoundsActive?.(this.primaryEntry.win, true);
       }
 
       const partition = this._computeCurrentPartition();
@@ -1075,8 +1185,15 @@ class MultiMonitorController {
         partition.focusedSecondaryId
       );
 
+      this.config.enabled = true;
+      this._persistConfig();
+
       if (!this._isLiveEntry(this.secondaryEntry)) {
-        this._ensureSecondaryWindow(secondaryUrl);
+        this._ensureSecondaryWindow(secondaryUrl, partition.secondaryIds, partition.focusedSecondaryId);
+      }
+
+      if (this._isLiveEntry(this.primaryEntry)) {
+        this.windowStateMod?.setTransientWindowBoundsActive?.(this.primaryEntry.win, true);
       }
       if (this._isLiveEntry(this.secondaryEntry)) {
         this.windowStateMod?.setTransientWindowBoundsActive?.(this.secondaryEntry.win, true);
@@ -1085,11 +1202,23 @@ class MultiMonitorController {
       this._syncIdleTimer();
       this._syncWindowTitles();
       this.resnapWindows();
-      this._reconcile({ force: true, reason: "enable" });
+      // Only reconcile Monitor 1 when Monitor 2 is actually alive so we never strip panes into the void.
+      if (this._isLiveEntry(this.secondaryEntry)) {
+        this._reconcile({ force: true, reason: "enable" });
+      }
       return this.getState();
     }
 
-    // Disabling
+    // Disabling: merge all open panes from both windows back onto Monitor 1 and close Monitor 2.
+    this._syncEntryFromLiveUrl(this.primaryEntry);
+    this._syncEntryFromLiveUrl(this.secondaryEntry);
+    const mergedIds = dedupeConversationIds([
+      ...(this.primaryEntry?.paneIds || []),
+      ...(this.secondaryEntry?.paneIds || []),
+    ]);
+    const mergedFocusedId =
+      this.primaryEntry?.focusedId || this.secondaryEntry?.focusedId || mergedIds[0] || null;
+
     this.config.enabled = false;
     this._persistConfig();
     this._stopIdleTimer();
@@ -1097,15 +1226,41 @@ class MultiMonitorController {
     if (this._isLiveEntry(this.primaryEntry)) {
       this.windowStateMod?.setTransientWindowBoundsActive?.(this.primaryEntry.win, false);
       if (this.savedPreBounds) {
-        this._applyBounds(this.primaryEntry.win, this.savedPreBounds);
+        this._applyBounds(this.primaryEntry.win, this.savedPreBounds, { maximize: false });
         this.savedPreBounds = null;
+      }
+      if (mergedIds.length > 0) {
+        const mergedUrl = buildHubUrlForConversations(
+          this._resolveBaseOrigin(),
+          mergedIds,
+          mergedFocusedId
+        );
+        this.primaryEntry.paneIds = mergedIds;
+        this.primaryEntry.focusedId = mergedFocusedId;
+        this.primaryEntry.lastAppliedUrl = mergedUrl;
+        this._sendApplyPanes(this.primaryEntry, {
+          role: "primary",
+          ids: mergedIds,
+          focusedId: mergedFocusedId,
+          url: mergedUrl,
+          hideSidebar: false,
+          epoch: ++this.reconcileEpoch,
+          merged: true,
+        });
       }
     } else {
       this.savedPreBounds = null;
     }
 
     if (this._isLiveEntry(this.secondaryEntry)) {
-      this.windowStateMod?.setTransientWindowBoundsActive?.(this.secondaryEntry.win, false);
+      const secWin = this.secondaryEntry.win;
+      this.windowStateMod?.setTransientWindowBoundsActive?.(secWin, false);
+      this._closingSecondaryForDisable = true;
+      try {
+        secWin.close?.();
+      } catch {}
+      this._closingSecondaryForDisable = false;
+      this.secondaryEntry = null;
     }
 
     this._syncWindowTitles();
@@ -1277,6 +1432,10 @@ class MultiMonitorController {
   _reconcile({ force = false, reason = "auto" } = {}) {
     if (!this.config.enabled || this.disposed) return false;
     this._pruneEntries();
+    // Never dismantle Monitor 1 when there is no live Monitor 2 window.
+    if (!this._isLiveEntry(this.secondaryEntry)) {
+      return false;
+    }
 
     const now = Date.now();
     if (!force && this.lastReconcileAt > 0 && now - this.lastReconcileAt < this.settleMs) {
@@ -1284,6 +1443,9 @@ class MultiMonitorController {
     }
 
     const partition = this._computeCurrentPartition(now);
+    if (partition.allIds.length > 0 && partition.primaryIds.length === 0) {
+      return false;
+    }
     const primaryChanged =
       this._isLiveEntry(this.primaryEntry) &&
       !sameIdList(this.primaryEntry.paneIds, partition.primaryIds);

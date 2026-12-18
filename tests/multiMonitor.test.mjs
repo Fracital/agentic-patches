@@ -45,10 +45,15 @@ function makeFakeWindow(initialBounds = { x: 100, y: 120, width: 1000, height: 7
   win.boundsHistory = [];
   win.forbiddenCalls = [];
   win.unmaximizedCount = 0;
+  win.maximizedCount = 0;
   win.isDestroyed = () => win.destroyed;
   win.isMaximized = () => maximized;
   win.setMaximized = (val) => {
     maximized = Boolean(val);
+  };
+  win.maximize = () => {
+    maximized = true;
+    win.maximizedCount += 1;
   };
   win.unmaximize = () => {
     maximized = false;
@@ -662,4 +667,233 @@ test("mainLive hot multi-monitor loopback bridge serves state, updates config, a
     service.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("multiMonitor splits only live open panes across both monitors, ignores closed chats, and merges back on disable", () => {
+  const makeWin = (id, url) => {
+    const sent = [];
+    let closed = false;
+    let title = "Antigravity";
+    const wc = {
+      id,
+      isDestroyed: () => closed,
+      getURL: () => url,
+      on: () => {},
+      off: () => {},
+      once: () => {},
+      send: (ch, payload) => { sent.push({ ch, payload }); },
+    };
+    return {
+      id,
+      webContents: wc,
+      isDestroyed: () => closed,
+      isMaximized: () => false,
+      getBounds: () => ({ x: 0, y: 0, width: 1200, height: 800 }),
+      setBounds: () => {},
+      setTitle: (t) => { title = t; },
+      getTitle: () => title,
+      close: () => { closed = true; },
+      once: () => {},
+      off: () => {},
+      _sent: sent,
+    };
+  };
+
+  const p = makeWin(1, "http://127.0.0.1:4000/c/a+b+c+d?focused=a");
+  let createdWin = null;
+  const mm = new MultiMonitorController({
+    electron: {
+      screen: {
+        getAllDisplays: () => [
+          { id: 10, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+          { id: 20, isPrimary: false, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, workArea: { x: 1920, y: 0, width: 1920, height: 1040 } },
+        ],
+        getPrimaryDisplay: () => ({ id: 10 }),
+      },
+    },
+    utilsMod: {
+      createWindow: (url) => {
+        createdWin = makeWin(2, url);
+        return createdWin;
+      },
+      getHubWebContents: (w) => w.webContents,
+    },
+  });
+
+  mm.attachWindow(p, p.webContents);
+  // Seed 20 unrelated closed chats in activityMap.
+  for (let i = 0; i < 20; i += 1) {
+    mm.reportActivity({ conversationId: `closed-${i}`, runState: "RUN_STATE_RUNNING" });
+  }
+  mm.setEnabled(true);
+  const st = mm.getState();
+  // Default active-vs-inactive mode keeps focused "a" on primary and idle chats on secondary.
+  assert.deepEqual([...st.partition.allIds].sort(), ["a", "b", "c", "d"]);
+  assert.ok(st.partition.primaryIds.length >= 1 && st.partition.secondaryIds.length >= 1);
+  assert.deepEqual([...st.partition.primaryIds, ...st.partition.secondaryIds].sort(), ["a", "b", "c", "d"]);
+  assert.ok(st.partition.primaryIds.includes("a"));
+  assert.ok(st.partition.secondaryIds.includes("b"));
+  assert.ok(st.partition.secondaryIds.includes("c"));
+  assert.ok(st.partition.secondaryIds.includes("d"));
+  assert.ok(createdWin);
+
+  // Switching to even-split divides the 4 live panes evenly (2 on primary, 2 on secondary).
+  const evenSt = mm.updateConfig({ workflowMode: "even-split" });
+  assert.equal(evenSt.partition.primaryIds.length, 2);
+  assert.equal(evenSt.partition.secondaryIds.length, 2);
+  assert.deepEqual([...evenSt.partition.primaryIds, ...evenSt.partition.secondaryIds].sort(), ["a", "b", "c", "d"]);
+
+  // Disabling merges all 4 panes back onto Monitor 1 and closes Monitor 2.
+  mm.setEnabled(false);
+  assert.equal(createdWin.isDestroyed(), true);
+  const lastPrimary = p._sent.at(-1);
+  assert.equal(lastPrimary.payload.merged, true);
+  assert.deepEqual([...lastPrimary.payload.ids].sort(), ["a", "b", "c", "d"]);
+  mm.dispose();
+});
+
+test("multiMonitor never dismantles Monitor 1 when createWindow fails", () => {
+  const sent = [];
+  const p = {
+    id: 1,
+    isDestroyed: () => false,
+    isMaximized: () => false,
+    getBounds: () => ({ x: 0, y: 0, width: 1200, height: 800 }),
+    setBounds: () => {},
+    setTitle: () => {},
+    once: () => {},
+    off: () => {},
+    webContents: {
+      id: 1,
+      isDestroyed: () => false,
+      getURL: () => "http://127.0.0.1:4000/c/a+b?focused=a",
+      on: () => {},
+      off: () => {},
+      once: () => {},
+      send: (ch, payload) => { sent.push({ ch, payload }); },
+    },
+  };
+  const mm = new MultiMonitorController({
+    electron: {
+      screen: {
+        getAllDisplays: () => [
+          { id: 1, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+        ],
+        getPrimaryDisplay: () => ({ id: 1 }),
+      },
+    },
+    utilsMod: {
+      createWindow: () => null,
+      getHubWebContents: (w) => w.webContents,
+    },
+  });
+  mm.attachWindow(p, p.webContents);
+  mm.setEnabled(true);
+  assert.equal(sent.length, 0);
+  mm.dispose();
+});
+
+test("resnapWindows maximizes both windows on multi-display with windowMarginPx 0", () => {
+  const displays = [
+    {
+      id: 1,
+      isPrimary: true,
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    },
+    {
+      id: 2,
+      isPrimary: false,
+      bounds: { x: 1920, y: 0, width: 2560, height: 1440 },
+      workArea: { x: 1920, y: 0, width: 2560, height: 1400 },
+    },
+  ];
+  const primaryWin = makeFakeWindow({ x: 100, y: 100, width: 1200, height: 800 }, "http://127.0.0.1:4000/c/a+b?focused=a");
+  const secondaryWin = makeFakeWindow({ x: 200, y: 200, width: 1000, height: 700 }, "http://127.0.0.1:4000/c/b?focused=b");
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron(displays),
+    loadConfig: () => ({ multiMonitor: { enabled: true, windowMarginPx: 0 } }),
+    saveConfig: () => {},
+  });
+  mm.attachWindow(primaryWin, primaryWin.webContents);
+  mm.attachWindow(secondaryWin, secondaryWin.webContents);
+
+  mm.resnapWindows();
+  assert.deepEqual(primaryWin.getBounds(), { x: 0, y: 0, width: 1920, height: 1040 });
+  assert.deepEqual(secondaryWin.getBounds(), { x: 1920, y: 0, width: 2560, height: 1400 });
+  assert.equal(primaryWin.boundsHistory.length, 1);
+  assert.equal(secondaryWin.boundsHistory.length, 1);
+  assert.equal(primaryWin.maximizedCount, 1);
+  assert.equal(secondaryWin.maximizedCount, 1);
+  assert.equal(primaryWin.isMaximized(), true);
+  assert.equal(secondaryWin.isMaximized(), true);
+
+  // Moving a maximized window onto the other display unmaximizes before setBounds and re-maximizes.
+  mm.updateConfig({ primaryDisplayId: 2, secondaryDisplayId: 1 });
+  assert.equal(primaryWin.unmaximizedCount, 1);
+  assert.equal(secondaryWin.unmaximizedCount, 1);
+  assert.deepEqual(primaryWin.getBounds(), { x: 1920, y: 0, width: 2560, height: 1400 });
+  assert.deepEqual(secondaryWin.getBounds(), { x: 0, y: 0, width: 1920, height: 1040 });
+  mm.dispose();
+});
+
+test("resnapWindows does not maximize on single-monitor 50/50 split", () => {
+  const displays = [
+    {
+      id: 1,
+      isPrimary: true,
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    },
+  ];
+  const primaryWin = makeFakeWindow({ x: 50, y: 50, width: 1000, height: 700 }, "http://127.0.0.1:4000/c/a+b?focused=a");
+  const secondaryWin = makeFakeWindow({ x: 150, y: 150, width: 1000, height: 700 }, "http://127.0.0.1:4000/c/b?focused=b");
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron(displays),
+    loadConfig: () => ({ multiMonitor: { enabled: true, windowMarginPx: 0, allowSingleMonitorSplit: true } }),
+    saveConfig: () => {},
+  });
+  mm.attachWindow(primaryWin, primaryWin.webContents);
+  mm.attachWindow(secondaryWin, secondaryWin.webContents);
+
+  const st = mm.resnapWindows();
+  assert.equal(st.singleMonitorSplit, true);
+  assert.deepEqual(primaryWin.getBounds(), { x: 0, y: 0, width: 960, height: 1040 });
+  assert.deepEqual(secondaryWin.getBounds(), { x: 960, y: 0, width: 960, height: 1040 });
+  assert.equal(primaryWin.maximizedCount, 0);
+  assert.equal(secondaryWin.maximizedCount, 0);
+  mm.dispose();
+});
+
+test("resnapWindows does not maximize on multi-display when windowMarginPx > 0", () => {
+  const displays = [
+    {
+      id: 1,
+      isPrimary: true,
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    },
+    {
+      id: 2,
+      isPrimary: false,
+      bounds: { x: 1920, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 1920, y: 0, width: 1920, height: 1040 },
+    },
+  ];
+  const primaryWin = makeFakeWindow({ x: 50, y: 50, width: 1000, height: 700 }, "http://127.0.0.1:4000/c/a+b?focused=a");
+  const secondaryWin = makeFakeWindow({ x: 150, y: 150, width: 1000, height: 700 }, "http://127.0.0.1:4000/c/b?focused=b");
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron(displays),
+    loadConfig: () => ({ multiMonitor: { enabled: true, windowMarginPx: 8 } }),
+    saveConfig: () => {},
+  });
+  mm.attachWindow(primaryWin, primaryWin.webContents);
+  mm.attachWindow(secondaryWin, secondaryWin.webContents);
+
+  mm.resnapWindows();
+  assert.deepEqual(primaryWin.getBounds(), { x: 8, y: 8, width: 1904, height: 1024 });
+  assert.deepEqual(secondaryWin.getBounds(), { x: 1928, y: 8, width: 1904, height: 1024 });
+  assert.equal(primaryWin.maximizedCount, 0);
+  assert.equal(secondaryWin.maximizedCount, 0);
+  mm.dispose();
 });

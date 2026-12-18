@@ -676,18 +676,23 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   assert.equal(env.document.documentElement.dataset.agySidebarPos, "left");
   assert.equal(env.document.documentElement.dataset.agySidebarHidden, "0");
 
-  // Pinned, group, monitor badges, and right actions rendered.
+  // Pinned, group, zero monitor badges, and minimal profile pill rendered (no leading/ssh/settings/mm icon buttons).
   assert.ok(root.querySelector(".agy-tabstrip-pinned"));
+  assert.equal(root.querySelector(".agy-tab-monitor-badge"), null);
   const groupEl = root.querySelector(".agy-tab-group");
   assert.equal(groupEl.dataset.groupId, "infra");
   assert.equal(groupEl.style.getPropertyValue("--agy-group-color"), "#34a853");
   assert.equal(groupEl.querySelector(".agy-tab-group-count").textContent, "2");
-  assert.equal(
-    root.querySelector('.agy-tabstrip-action[data-action="multimonitor"]').dataset.active,
-    "1"
-  );
-  assert.ok(root.textContent.includes("Darcy Reed"));
-  assert.ok(root.textContent.includes("Ultra"));
+  assert.equal(groupEl.querySelector(".agy-tab-group-dot"), null);
+  assert.equal(root.querySelector(".agy-tabstrip-leading"), null);
+  assert.equal(root.querySelector('.agy-tabstrip-action[data-action="multimonitor"]'), null);
+  assert.equal(root.querySelector('.agy-tabstrip-action[data-action="ssh"]'), null);
+  assert.equal(root.querySelector('.agy-tabstrip-action[data-action="settings"]'), null);
+  const profileText = root.querySelector(".agy-tabstrip-profile-text");
+  assert.ok(profileText);
+  assert.equal(profileText.querySelector(".agy-tabstrip-profile-name").textContent, "Darcy Reed");
+  assert.equal(profileText.querySelector(".agy-tabstrip-profile-sep").textContent, "\u00b7");
+  assert.equal(profileText.querySelector(".agy-tabstrip-profile-plan").textContent, "Ultra");
 
   // Position and visibility persist to localStorage and saveConfig bridge.
   env.api.setPosition("top");
@@ -739,13 +744,10 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   assert.equal(ignored.prevented, false);
   assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
 
-  // Action buttons call callbacks.
-  root.querySelector('.agy-tabstrip-action[data-action="ssh"]').dispatch("click");
-  root.querySelector('.agy-tabstrip-action[data-action="settings"]').dispatch("click");
-  root.querySelector('.agy-tabstrip-action[data-action="multimonitor"]').dispatch("click");
+  // Action buttons call callbacks (new + profile pill stay on minimal bar).
   root.querySelector(".agy-tabstrip-new").dispatch("click");
   root.querySelector(".agy-tabstrip-profile").dispatch("click");
-  assert.deepEqual(calls, ["openSsh", "openSettings", "toggleMultiMonitor", "newChat", "openProfileMenu"]);
+  assert.deepEqual(calls, ["newChat", "openProfileMenu"]);
 
   // Destroy cleans up DOM.
   env.api.destroy();
@@ -886,4 +888,164 @@ test("tabStrip converts vertical wheel to horizontal scroll, preserves scrollLef
   const trackAfter = root.querySelector(".agy-tabstrip-tabs");
   assert.equal(trackAfter.scrollLeft, 120);
   env.api.destroy();
+});
+
+test("zero monitor badges rendered even when multiMonitor assigns M1 and M2", () => {
+  const env = createMockDomEnv();
+  env.api.init({
+    initialState: { position: "top", visible: true },
+    multiMonitor: { active: true, tabMonitors: { t1: 1, t2: 2, t3: "M1" } },
+    dataOverride: {
+      tabs: [
+        { id: "t1", title: "One", active: true, monitor: 1 },
+        { id: "t2", title: "Two", active: false, monitor: 2 },
+        { id: "t3", title: "Three", active: false },
+      ],
+      multiMonitor: { active: true, tabMonitors: { t1: 1, t2: 2, t3: "M1" } },
+    },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  assert.equal(root.querySelectorAll(".agy-tab-monitor-badge").length, 0);
+  for (const tab of root.querySelectorAll(".agy-tab")) {
+    assert.ok(!/\bM[12]\b/.test(tab.textContent));
+  }
+  env.api.destroy();
+});
+
+test("render memoization keeps the same tab DOM node when data, profile, and multiMonitor are unchanged", () => {
+  const env = createMockDomEnv();
+  const profile = { name: "Darcy Reed", plan: "Ultra", avatarUrl: "" };
+  const mm = { active: true, tabMonitors: { t1: 1 } };
+  env.api.init({
+    initialState: { position: "top", visible: true },
+    profile,
+    multiMonitor: mm,
+    dataOverride: {
+      tabs: [
+        { id: "t1", title: "Stable Tab", active: true, running: false },
+        { id: "t2", title: "Other Tab", active: false, running: false },
+      ],
+    },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const firstTabNode = root.querySelector(".agy-tab");
+  assert.ok(firstTabNode);
+
+  env.api.refresh();
+  assert.strictEqual(root.querySelector(".agy-tab"), firstTabNode);
+
+  env.api.setProfileInfo({ name: "Darcy Reed", plan: "Ultra", avatarUrl: "" });
+  assert.strictEqual(root.querySelector(".agy-tab"), firstTabNode);
+
+  env.api.setMultiMonitorInfo({ active: true, tabMonitors: { t1: 1 } });
+  assert.strictEqual(root.querySelector(".agy-tab"), firstTabNode);
+
+  // Changing profile rebuilds cleanly.
+  env.api.setProfileInfo({ name: "Vida", plan: "Pro", avatarUrl: "" });
+  assert.notStrictEqual(root.querySelector(".agy-tab"), firstTabNode);
+  assert.equal(root.querySelector(".agy-tabstrip-profile-name").textContent, "Vida");
+  env.api.destroy();
+});
+
+test("destroy clears all agy dataset flags and removes native sidebar wrapper attributes", () => {
+  const env = createMockDomEnv();
+  const shell = env.createElement("div");
+  shell.setAttribute("data-agy-native-shell", "1");
+  const wrap = env.createElement("div");
+  wrap.setAttribute("data-agy-native-sidebar-wrap", "1");
+  const resizer = env.createElement("div");
+  resizer.setAttribute("data-agy-native-sidebar-resizer", "1");
+  shell.appendChild(wrap);
+  shell.appendChild(resizer);
+  env.document.body.appendChild(shell);
+
+  env.api.init({ initialState: { position: "left", visible: false } });
+  assert.equal(env.document.documentElement.dataset.agyCustomSidebar, "1");
+  assert.equal(env.document.documentElement.dataset.agySidebarPos, "left");
+  assert.equal(env.document.documentElement.dataset.agySidebarHidden, "1");
+
+  env.api.destroy();
+  assert.equal(env.document.documentElement.dataset.agyCustomSidebar, undefined);
+  assert.equal(env.document.documentElement.dataset.agySidebarPos, undefined);
+  assert.equal(env.document.documentElement.dataset.agySidebarHidden, undefined);
+  assert.equal(shell.getAttribute("data-agy-native-shell"), null);
+  assert.equal(wrap.getAttribute("data-agy-native-sidebar-wrap"), null);
+  assert.equal(resizer.getAttribute("data-agy-native-sidebar-resizer"), null);
+});
+
+test("titleCache persists real titles and prevents Chat <id> fallback when sidebar row unmounts", () => {
+  const convId = "cc2d7399-1111-2222-3333-444455556666";
+  const env = createMockDomEnv({ pathname: `/c/${convId}` });
+  const nav = env.createElement("div");
+  nav.setAttribute("role", "navigation");
+  nav.setAttribute("aria-label", "Sidebar");
+  const row = env.createElement("div");
+  row.setAttribute("data-testid", "conversation-row-sidebar");
+  row.setAttribute("data-cascade-id", convId);
+  row.textContent = "infra / lil xan";
+  nav.appendChild(row);
+  env.document.body.appendChild(nav);
+
+  env.api.init({ initialState: { position: "top", visible: true } });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  assert.equal(root.querySelector(".agy-tab-title").textContent, "infra / lil xan");
+
+  // Stored in persistent title cache.
+  const cached = JSON.parse(env.storageMap.get("agy.tabTitles.v1"));
+  assert.equal(cached[convId], "infra / lil xan");
+
+  // Unmount sidebar row and replace with nothing; active tab must keep real title from cache.
+  nav.removeChild(row);
+  env.api.refresh();
+  assert.equal(root.querySelector(".agy-tab-title").textContent, "infra / lil xan");
+
+  // Placeholder title must not overwrite real cached title.
+  const placeholderRow = env.createElement("div");
+  placeholderRow.setAttribute("data-testid", "conversation-row-sidebar");
+  placeholderRow.setAttribute("data-cascade-id", convId);
+  placeholderRow.textContent = "Chat cc2d73";
+  nav.appendChild(placeholderRow);
+  env.api.refresh();
+  assert.equal(root.querySelector(".agy-tab-title").textContent, "infra / lil xan");
+  env.api.destroy();
+});
+
+test("live.css applies layout overlap, window-controls-reserve, flicker, guard, and secondary scoping fixes", () => {
+  const css = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.css"), "utf8");
+
+  assert.match(
+    css,
+    /html\[data-agy-custom-sidebar="1"\]\s+\.agy-layout-vars[\s\S]*?--sidebar-width:\s*0px\s*!important;/
+  );
+  assert.match(
+    css,
+    /html\[data-agy-custom-sidebar="1"\]\[data-agy-sidebar-pos="top"\]:not\(\[data-agy-sidebar-hidden="1"\]\)\s+\[data-testid="window-controls-reserve"\][\s\S]*?display:\s*none\s*!important;/
+  );
+  assert.doesNotMatch(css, /\.agy-tab:hover,\s*\.agy-tab\[data-active="1"\]\s*\{[^}]*padding-right:/);
+  assert.doesNotMatch(css, /\.agy-tab\s*\{[^}]*transition:[^;]*padding-right/);
+  assert.match(css, /\.agy-tabstrip-scroll-btn\s*\{[^}]*position:\s*absolute;/);
+
+  // Every html[data-agy-sidebar-pos=...] offset rule must be guarded by data-agy-custom-sidebar="1".
+  const unguardedPosRules = css
+    .split("\n")
+    .filter(
+      (line) =>
+        line.includes("html[data-agy-sidebar-pos=") &&
+        !line.includes('[data-agy-custom-sidebar="1"]')
+    );
+  assert.deepEqual(unguardedPosRules, []);
+
+  // Secondary tabstrip hiding must be scoped strictly to left/right positions.
+  assert.doesNotMatch(
+    css,
+    /html\[data-agy-hide-secondary-sidebar="1"\]\s+#agy-browser-tabstrip\b/
+  );
+  assert.match(
+    css,
+    /html\[data-agy-hide-secondary-sidebar="1"\]\[data-agy-sidebar-pos="left"\]\s+#agy-browser-tabstrip/
+  );
+  assert.match(
+    css,
+    /html\[data-agy-hide-secondary-sidebar="1"\]\[data-agy-sidebar-pos="right"\]\s+#agy-browser-tabstrip/
+  );
 });

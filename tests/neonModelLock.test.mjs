@@ -1,0 +1,308 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const {
+  isNeonLockAllowedModel,
+  applyNeonModelLockToAvailableModels,
+  rewriteLockedGenerateBody,
+} = require("../patches/antigravity/accountProxy.js");
+
+const GENERATE_URL = "/v1internal:generateContent";
+const STREAM_GENERATE_URL = "/v1internal:streamGenerateContent";
+
+function runRewrite(url, payload) {
+  const input = Buffer.from(JSON.stringify(payload), "utf8");
+  const out = rewriteLockedGenerateBody(url, input);
+  return JSON.parse(out.toString("utf8"));
+}
+
+test("isNeonLockAllowedModel accepts allowed models and orchestrators", () => {
+  const allowed = [
+    "gemini-4-neon-medium",
+    "gemini-4-neon-low",
+    "orchestrator-neon-medium",
+    "orchestrator",
+    "gemini-3-flash",
+    "gemini-3-flash-lite",
+    "claude-sonnet-4.5-medium",
+    "claude-sonnet-4.5-low",
+  ];
+  for (const id of allowed) {
+    assert.equal(isNeonLockAllowedModel(id), true, `expected allowed: ${id}`);
+  }
+});
+
+test("isNeonLockAllowedModel blocks higher-tier models, orchestrators, high thinking, and minimal/none/off", () => {
+  const blocked = [
+    ["gemini-4-carbon", null],
+    ["gemini-4-carbon-medium", null],
+    ["gemini-4-hydrogen", null],
+    ["gemini-4-helium", null],
+    ["orchestrator-gemini-carbon", null],
+    ["orchestrator-gemini-hydrogen", null],
+    ["gemini-4-neon-high", null],
+    ["gemini-4-neon-xhigh", null],
+    ["gemini-4-neon-minimal", null],
+    ["gemini-4-neon-none", null],
+    ["gemini-4-neon-off", null],
+    ["orchestrator-high", null],
+    ["orchestrator-off", null],
+    ["gemini-3-pro", null],
+    ["claude-opus-4", null],
+    ["claude-sonnet-4.5-high", null],
+    ["custom-model", { displayName: "Gemini Neon (High)" }],
+    ["custom-model-min", { displayName: "Gemini Neon (Minimal)" }],
+    ["custom-model-none", { displayName: "Gemini Neon None" }],
+    ["custom-model-off", { displayName: "Gemini Neon (Off)" }],
+    ["orchestrator-x", { displayName: "Orchestrator Carbon" }],
+    ["custom-label", { label: "Gemini 4 Neon Deep" }],
+    ["", null],
+  ];
+  for (const [id, entry] of blocked) {
+    assert.equal(isNeonLockAllowedModel(id, entry), false, `expected blocked: ${id} ${JSON.stringify(entry)}`);
+  }
+});
+
+test("applyNeonModelLockToAvailableModels keeps only low/medium thinking, forces defaults, sets isRecommended, and copies orchestrator icons", () => {
+  const originalOverrideConfig = { modelId: "gemini-4-carbon", temperature: 0.2 };
+  const payload = {
+    defaultAgentModelId: "gemini-4-carbon",
+    defaultModelId: "claude-opus-4",
+    defaultAgentModelOverride: "gemini-3-pro",
+    defaultOverrideModelConfig: originalOverrideConfig,
+    models: {
+      "gemini-4-carbon": { displayName: "Gemini 4 Carbon", isRecommended: true },
+      "orchestrator-gemini-hydrogen": { displayName: "Orchestrator Hydrogen" },
+      "gemini-4-neon-high": { displayName: "Gemini 4 Neon High" },
+      "gemini-4-neon-minimal": { displayName: "Gemini 4 Neon Minimal" },
+      "gemini-4-neon-none": { displayName: "Gemini 4 Neon None" },
+      "gemini-4-neon-off": { displayName: "Gemini 4 Neon Off" },
+      "gemini-3-pro": { displayName: "Gemini 3 Pro" },
+      "claude-opus-4": { displayName: "Claude Opus 4" },
+      "claude-sonnet-4.5-high": { displayName: "Claude Sonnet 4.5 High" },
+      "custom-model": { displayName: "Gemini Neon (High)" },
+      "orchestrator-neon-medium": {
+        displayName: "Orchestrator Neon Medium",
+        isRecommended: true,
+        supportedThinkingLevels: ["low", "medium", "minimal", "none", "off", "high"],
+      },
+      "gemini-4-neon-medium": {
+        displayName: "Gemini 4 Neon Medium",
+        isRecommended: false,
+        modelProvider: "MODEL_PROVIDER_GOOGLE",
+        provider: "google",
+        icon: "gemini-spark",
+        iconName: "gemini",
+        logoUrl: "https://example.invalid/gemini.svg",
+        modelIcon: "sparkle",
+        supportedThinkingLevels: ["low", "medium", "minimal", "none", "off", "high", "xhigh", "max"],
+        thinkingEfforts: [
+          { id: "low", label: "Low" },
+          { id: "medium", label: "Medium" },
+          { id: "minimal", label: "Minimal" },
+          { id: "none", label: "None" },
+          { id: "off", label: "Off" },
+          { id: "high", label: "High" },
+          { level: "max", name: "Max" },
+          { thinkingSuffix: "low", label: "Off" },
+        ],
+      },
+      "gemini-4-neon-low": {
+        displayName: "Gemini 4 Neon Low",
+        isRecommended: true,
+        supportedThinkingLevels: ["high", "xhigh", "minimal", "none", "off"],
+      },
+      "gemini-3-flash": { displayName: "Gemini 3 Flash", isRecommended: true },
+      "claude-sonnet-4.5-medium": { displayName: "Claude Sonnet 4.5 Medium", isRecommended: true },
+      "proactive-observer": { displayName: "Proactive Observer" },
+    },
+    agentModelSorts: [
+      {
+        name: "default",
+        groups: [
+          {
+            name: "all",
+            modelIds: [
+              "claude-sonnet-4.5-medium",
+              "gemini-3-flash",
+              "gemini-4-carbon",
+              "gemini-4-neon-low",
+              "orchestrator-neon-medium",
+              "gemini-4-neon-medium",
+              "gemini-4-neon-high",
+            ],
+          },
+        ],
+      },
+    ],
+    groupedModels: {
+      "gemini-4-carbon": { displayName: "Gemini 4 Carbon" },
+      "gemini-4-neon-medium": {
+        displayName: "Gemini 4 Neon Medium",
+        supportedThinkingLevels: [
+          { thinkingSuffix: "low", label: "Low" },
+          { thinkingSuffix: "medium", label: "Medium" },
+          { thinkingSuffix: "minimal", label: "Minimal" },
+          { thinkingSuffix: "none", label: "None" },
+          { thinkingSuffix: "off", label: "Off" },
+          { thinkingSuffix: "high", label: "High" },
+          { thinkingSuffix: "xhigh", label: "Extra High" },
+        ],
+      },
+      "orchestrator-neon-medium": {
+        displayName: "Orchestrator Neon Medium",
+        iconName: "custom-orch-icon",
+        thinkingEfforts: ["medium", "minimal", "none", "off", "max", "deep", "low"],
+      },
+    },
+  };
+
+  const out = applyNeonModelLockToAvailableModels(payload);
+
+  assert.equal(out.defaultAgentModelId, "gemini-4-neon-medium");
+  assert.equal(out.defaultModelId, "gemini-4-neon-medium");
+  assert.equal(out.defaultAgentModelOverride, "gemini-4-neon-medium");
+  assert.equal(out.defaultOverrideModelConfig.modelId, "gemini-4-neon-medium");
+  assert.equal(out.defaultOverrideModelConfig.temperature, 0.2);
+  assert.equal(originalOverrideConfig.modelId, "gemini-4-carbon");
+
+  assert.deepEqual(Object.keys(out.models).sort(), [
+    "claude-sonnet-4.5-medium",
+    "gemini-3-flash",
+    "gemini-4-neon-low",
+    "gemini-4-neon-medium",
+    "orchestrator-neon-medium",
+    "proactive-observer",
+  ]);
+  assert.equal(out.models["gemini-4-neon-medium"].isRecommended, true);
+  assert.equal(out.models["gemini-4-neon-low"].isRecommended, false);
+  assert.equal(out.models["orchestrator-neon-medium"].isRecommended, false);
+  assert.equal(out.models["gemini-3-flash"].isRecommended, false);
+  assert.equal(out.models["claude-sonnet-4.5-medium"].isRecommended, false);
+  assert.equal(out.models["proactive-observer"].isRecommended, undefined);
+
+  assert.deepEqual(out.models["gemini-4-neon-medium"].supportedThinkingLevels, ["low", "medium"]);
+  assert.deepEqual(out.models["gemini-4-neon-medium"].thinkingEfforts, [
+    { id: "low", label: "Low" },
+    { id: "medium", label: "Medium" },
+  ]);
+  assert.deepEqual(out.models["gemini-4-neon-low"].supportedThinkingLevels, []);
+
+  assert.equal(out.models["orchestrator-neon-medium"].modelProvider, "MODEL_PROVIDER_GOOGLE");
+  assert.equal(out.models["orchestrator-neon-medium"].provider, "google");
+  assert.equal(out.models["orchestrator-neon-medium"].icon, "gemini-spark");
+  assert.equal(out.models["orchestrator-neon-medium"].iconName, "gemini");
+  assert.equal(out.models["orchestrator-neon-medium"].logoUrl, "https://example.invalid/gemini.svg");
+  assert.equal(out.models["orchestrator-neon-medium"].modelIcon, "sparkle");
+  assert.deepEqual(out.models["orchestrator-neon-medium"].supportedThinkingLevels, ["low", "medium"]);
+
+  assert.deepEqual(out.agentModelSorts[0].groups[0].modelIds, [
+    "gemini-4-neon-medium",
+    "orchestrator-neon-medium",
+    "gemini-4-neon-low",
+    "gemini-3-flash",
+    "claude-sonnet-4.5-medium",
+  ]);
+  assert.deepEqual(Object.keys(out.groupedModels).sort(), [
+    "gemini-4-neon-medium",
+    "orchestrator-neon-medium",
+  ]);
+  assert.deepEqual(out.groupedModels["gemini-4-neon-medium"].supportedThinkingLevels, [
+    { thinkingSuffix: "low", label: "Low" },
+    { thinkingSuffix: "medium", label: "Medium" },
+  ]);
+  assert.deepEqual(out.groupedModels["orchestrator-neon-medium"].thinkingEfforts, ["medium", "low"]);
+  assert.equal(out.groupedModels["orchestrator-neon-medium"].modelProvider, "MODEL_PROVIDER_GOOGLE");
+  assert.equal(out.groupedModels["orchestrator-neon-medium"].provider, "google");
+  assert.equal(out.groupedModels["orchestrator-neon-medium"].icon, "gemini-spark");
+  assert.equal(out.groupedModels["orchestrator-neon-medium"].iconName, "custom-orch-icon");
+  assert.equal(out.groupedModels["orchestrator-neon-medium"].logoUrl, "https://example.invalid/gemini.svg");
+  assert.equal(out.groupedModels["orchestrator-neon-medium"].modelIcon, "sparkle");
+
+  const withoutNeonDefault = applyNeonModelLockToAvailableModels({
+    defaultAgentModelId: "claude-sonnet-4.5-medium",
+    models: {
+      "orchestrator-neon-low": { displayName: "Orchestrator Neon Low" },
+      "claude-sonnet-4.5-medium": { displayName: "Claude Sonnet 4.5 Medium", isRecommended: true },
+    },
+  });
+  assert.equal(withoutNeonDefault.defaultAgentModelId, "gemini-4-neon-medium");
+  assert.equal(withoutNeonDefault.models["orchestrator-neon-low"].modelProvider, "MODEL_PROVIDER_GOOGLE");
+  assert.equal(withoutNeonDefault.models["orchestrator-neon-low"].isRecommended, false);
+  assert.equal(withoutNeonDefault.models["claude-sonnet-4.5-medium"].isRecommended, false);
+  assert.equal("defaultModelId" in withoutNeonDefault, false);
+  assert.equal("defaultAgentModelOverride" in withoutNeonDefault, false);
+  assert.equal("defaultOverrideModelConfig" in withoutNeonDefault, false);
+});
+
+test("rewriteLockedGenerateBody rewrites blocked models and downgrades high sonnet", () => {
+  for (const blocked of [
+    "gemini-4-carbon",
+    "orchestrator-gemini-hydrogen",
+    "gemini-4-neon-high",
+    "gemini-4-neon-minimal",
+    "gemini-4-neon-none",
+    "gemini-4-neon-off",
+    "gemini-3-pro",
+  ]) {
+    const out = runRewrite(GENERATE_URL, { model: blocked });
+    assert.equal(out.model, "gemini-4-neon-medium", `top-level ${blocked}`);
+
+    const prefixed = runRewrite(STREAM_GENERATE_URL, { request: { model: `models/${blocked}` } });
+    assert.equal(prefixed.request.model, "models/gemini-4-neon-medium", `prefixed ${blocked}`);
+  }
+
+  const sonnet = runRewrite(GENERATE_URL, { model: "claude-sonnet-4.5-high" });
+  assert.equal(sonnet.model, "claude-sonnet-4.5-medium");
+
+  const utility = runRewrite(GENERATE_URL, { model: "proactive-observer" });
+  assert.equal(utility.model, "proactive-observer");
+});
+
+test("rewriteLockedGenerateBody clamps high thinking levels and budgets while keeping low/medium", () => {
+  const clamped = runRewrite(GENERATE_URL, {
+    model: "gemini-4-neon-medium",
+    thinkingLevel: "HIGH",
+    request: {
+      model: "gemini-4-neon-medium",
+      thinkingEffort: "xhigh",
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: "HIGH",
+          thinkingBudget: 24576,
+        },
+      },
+    },
+    generationConfig: {
+      thinkingConfig: {
+        thinkingEffort: "MAX",
+        thinkingBudget: 16384,
+      },
+    },
+  });
+
+  assert.equal(clamped.thinkingLevel, "MEDIUM");
+  assert.equal(clamped.request.thinkingEffort, "medium");
+  assert.equal(clamped.request.generationConfig.thinkingConfig.thinkingLevel, "MEDIUM");
+  assert.equal(clamped.request.generationConfig.thinkingConfig.thinkingBudget, 8192);
+  assert.equal(clamped.generationConfig.thinkingConfig.thinkingEffort, "MEDIUM");
+  assert.equal(clamped.generationConfig.thinkingConfig.thinkingBudget, 8192);
+
+  const untouchedPayload = {
+    model: "gemini-4-neon-medium",
+    request: {
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: "LOW",
+          thinkingEffort: "MEDIUM",
+          thinkingBudget: 4096,
+        },
+      },
+    },
+  };
+  const input = Buffer.from(JSON.stringify(untouchedPayload), "utf8");
+  const out = rewriteLockedGenerateBody(GENERATE_URL, input);
+  assert.equal(out, input);
+});

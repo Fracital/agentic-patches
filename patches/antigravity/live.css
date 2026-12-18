@@ -3659,8 +3659,8 @@ html.light .agy-acct-nick-input {
 /* ---- Repositionable Browser Tab Bar & Vertical Sidebar (tabStrip.js) ---- */
 
 :root {
-  --agy-tabstrip-h: 44px;
-  --agy-tabstrip-w: 262px;
+  --agy-tabstrip-h: 36px;
+  --agy-tabstrip-w: 248px;
   --agy-tabstrip-bg: color-mix(in srgb, var(--agy-theme-bg, #131317) 86%, #0b0d14);
   --agy-tabstrip-surface: rgba(255, 255, 255, 0.08);
   --agy-tabstrip-surface-hover: rgba(255, 255, 255, 0.14);
@@ -3806,16 +3806,49 @@ html[data-agy-sidebar-hidden="1"] #agy-browser-tabstrip {
 }
 
 /* Completely hide the native sidebar across all 4 positions when our custom bar is mounted */
+html[data-agy-custom-sidebar="1"] .agy-layout-vars,
+html[data-agy-custom-sidebar="1"] .agy-portaled-layout-vars {
+  --sidebar-width: 0px !important;
+}
+
+html[data-agy-custom-sidebar="1"] [data-testid="sidebar-peek-hot-zone"],
+html[data-agy-custom-sidebar="1"] [data-testid="sidebar-sash"] {
+  display: none !important;
+}
+
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) [data-testid="window-controls-reserve"],
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) [data-testid="legacy-window-controls-reserve"] {
+  display: none !important;
+  width: 0 !important;
+}
+
+html[data-agy-custom-sidebar="1"] [role="navigation"][aria-label="Sidebar"],
 html[data-agy-custom-sidebar="1"] [data-agy-native-sidebar-wrap="1"],
 html[data-agy-custom-sidebar="1"] [data-agy-native-sidebar-resizer="1"],
 html[data-agy-custom-sidebar="1"] [aria-label="Toggle Sidebar"],
 html[data-agy-sidebar-hidden="1"] [data-agy-native-sidebar-wrap="1"],
 html[data-agy-sidebar-hidden="1"] [data-agy-native-sidebar-resizer="1"] {
   display: none !important;
+  width: 0 !important;
+  min-width: 0 !important;
+}
+
+/* Prevent random horizontal scrollbars in threads while preserving code block scrolling */
+html[data-agy-custom-sidebar="1"] body {
+  overflow-x: hidden !important;
+}
+
+html[data-agy-custom-sidebar="1"] [data-agy-native-shell="1"],
+html[data-agy-custom-sidebar="1"] .agy-inset-shell,
+html[data-agy-custom-sidebar="1"] main,
+html[data-agy-custom-sidebar="1"] [role="main"] {
+  max-width: 100% !important;
+  min-width: 0 !important;
+  overflow-x: clip !important;
 }
 
 /* Offset app shell cleanly and clamp Antigravity's h-[100dvh] / w-screen root so nothing clips off-screen */
-html[data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) body {
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) body {
   padding-top: var(--agy-tabstrip-h) !important;
   height: 100vh !important;
   max-height: 100vh !important;
@@ -3823,7 +3856,7 @@ html[data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) body {
   overflow: hidden !important;
 }
 
-html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) body {
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) body {
   padding-bottom: var(--agy-tabstrip-h) !important;
   height: 100vh !important;
   max-height: 100vh !important;
@@ -3831,14 +3864,14 @@ html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) body {
   overflow: hidden !important;
 }
 
-html[data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) #root,
-html[data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) #root > div:first-child,
-html[data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="h-[100dvh]"],
-html[data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="h-screen"],
-html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root,
-html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root > div:first-child,
-html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="h-[100dvh]"],
-html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="h-screen"] {
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) #root,
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) #root > div:first-child,
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="h-[100dvh]"],
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="h-screen"],
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root,
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root > div:first-child,
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="h-[100dvh]"],
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="h-screen"] {
   height: calc(100vh - var(--agy-tabstrip-h)) !important;
   height: calc(100dvh - var(--agy-tabstrip-h)) !important;
   max-height: calc(100vh - var(--agy-tabstrip-h)) !important;
@@ -3846,41 +3879,55 @@ html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root > d
   min-height: 0 !important;
 }
 
-html[data-agy-sidebar-pos="left"]:not([data-agy-sidebar-hidden="1"]) body {
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="left"]:not([data-agy-sidebar-hidden="1"]) body {
   padding-left: var(--agy-tabstrip-w) !important;
   box-sizing: border-box !important;
   overflow: hidden !important;
 }
 
-html[data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) body {
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) body {
   padding-right: var(--agy-tabstrip-w) !important;
   box-sizing: border-box !important;
   overflow: hidden !important;
 }
 
-html[data-agy-sidebar-pos="left"]:not([data-agy-sidebar-hidden="1"]) #root,
-html[data-agy-sidebar-pos="left"]:not([data-agy-sidebar-hidden="1"]) #root > div:first-child,
-html[data-agy-sidebar-pos="left"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="w-screen"],
-html[data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) #root,
-html[data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) #root > div:first-child,
-html[data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="w-screen"] {
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="left"]:not([data-agy-sidebar-hidden="1"]) #root,
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="left"]:not([data-agy-sidebar-hidden="1"]) #root > div:first-child,
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="left"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="w-screen"],
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) #root,
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) #root > div:first-child,
+html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="w-screen"] {
   width: calc(100vw - var(--agy-tabstrip-w)) !important;
   max-width: calc(100vw - var(--agy-tabstrip-w)) !important;
   min-width: 0 !important;
 }
 
 html[data-agy-hide-secondary-sidebar="1"] aside,
-html[data-agy-hide-secondary-sidebar="1"] [data-testid*="sidebar" i],
-html[data-agy-hide-secondary-sidebar="1"] #agy-browser-tabstrip {
+html[data-agy-hide-secondary-sidebar="1"] [data-testid*="sidebar" i] {
   display: none !important;
 }
 
-html[data-agy-hide-secondary-sidebar="1"] body {
-  padding: 0 !important;
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] #agy-browser-tabstrip,
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] #agy-browser-tabstrip {
+  display: none !important;
 }
 
-html[data-agy-hide-secondary-sidebar="1"] #root,
-html[data-agy-hide-secondary-sidebar="1"] #root > div:first-child,
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] body,
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] body {
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] #root,
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] #root > div:first-child,
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] #root > div[class*="w-screen"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] #root,
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] #root > div:first-child,
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] #root > div[class*="w-screen"] {
+  width: 100vw !important;
+  max-width: 100vw !important;
+}
+
 html[data-agy-sidebar-hidden="1"] #root,
 html[data-agy-sidebar-hidden="1"] #root > div:first-child {
   width: 100vw !important;
@@ -3891,6 +3938,7 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
 
 /* Chromium-style viewport wrapping the scrolling tab track + pinned chevrons + New Chat button */
 .agy-tabstrip-viewport {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   min-width: 0;
@@ -3906,19 +3954,40 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
 }
 
 .agy-tabstrip-scroll-btn {
-  display: none;
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 22px;
-  height: 26px;
+  height: 22px;
   padding: 0;
-  border: 0;
+  border: 1px solid var(--agy-tabstrip-border);
   border-radius: 7px;
-  background: var(--agy-tabstrip-surface);
+  background: color-mix(in srgb, var(--agy-tabstrip-bg) 82%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   color: var(--agy-tabstrip-fg);
   cursor: pointer;
   flex: 0 0 auto;
+  opacity: 0;
+  pointer-events: none;
   transition: background 120ms ease, opacity 120ms ease;
+}
+
+.agy-tabstrip-scroll-btn--left {
+  left: 0;
+}
+
+.agy-tabstrip-scroll-btn--right {
+  right: 30px;
+}
+
+.agy-tabstrip--left .agy-tabstrip-scroll-btn,
+.agy-tabstrip--right .agy-tabstrip-scroll-btn {
+  display: none;
 }
 
 .agy-tabstrip-scroll-btn:hover {
@@ -3927,7 +3996,8 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
 
 .agy-tabstrip-viewport[data-can-scroll-left="1"] .agy-tabstrip-scroll-btn--left,
 .agy-tabstrip-viewport[data-can-scroll-right="1"] .agy-tabstrip-scroll-btn--right {
-  display: inline-flex;
+  opacity: 1;
+  pointer-events: auto;
 }
 
 /* Tab track (left side in top/bottom, expanding column in left/right) */
@@ -3937,7 +4007,7 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
   min-width: 0;
   min-height: 0;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none !important;
@@ -4004,8 +4074,8 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px 3px;
-  border-radius: 8px;
+  padding: 1px 2px;
+  border-radius: 7px;
   background: color-mix(in srgb, var(--agy-group-color, #4285f4) 10%, transparent);
   box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--agy-group-color, #4285f4) 72%, transparent);
   flex: 0 0 auto;
@@ -4017,7 +4087,7 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
   flex-direction: column;
   align-items: stretch;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: 9px;
   box-shadow: inset 3px 0 0 color-mix(in srgb, var(--agy-group-color, #4285f4) 78%, transparent);
 }
 
@@ -4025,10 +4095,10 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
-  padding: 0 7px;
+  height: 22px;
+  padding: 0 6px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: var(--agy-group-color, #4285f4);
   color: #ffffff;
   font-size: 11px;
@@ -4094,22 +4164,22 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
   justify-content: flex-start;
   box-sizing: border-box;
   gap: 4px;
-  height: 26px;
+  height: 24px;
   min-width: 0;
-  max-width: 152px;
-  padding: 0 8px;
+  max-width: 132px;
+  padding: 0 22px 0 8px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--agy-tabstrip-surface);
   color: var(--agy-tabstrip-muted);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
   flex: 0 1 auto;
   overflow: hidden;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, padding-right 120ms ease;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .agy-tab[data-running="1"] {
@@ -4123,16 +4193,6 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
   font-weight: 600;
 }
 
-.agy-tab:hover,
-.agy-tab[data-active="1"] {
-  padding-right: 22px;
-}
-
-.agy-tab.agy-tab--pinned:hover,
-.agy-tab.agy-tab--pinned[data-active="1"] {
-  padding-right: 0;
-}
-
 .agy-tabstrip--left .agy-tab,
 .agy-tabstrip--right .agy-tab {
   flex: 0 0 auto;
@@ -4140,7 +4200,7 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
   max-width: none;
   width: 100%;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 26px 0 8px;
   box-sizing: border-box;
 }
 
@@ -4214,52 +4274,9 @@ html[data-agy-sidebar-hidden="1"] #root > div:first-child {
   right: -3px;
 }
 
-/* Multi-Monitor role badge so Main vs Secondary window is unmistakable */
+#agy-mm-role-badge,
 .agy-mm-role-badge {
-  position: fixed;
-  bottom: 12px;
-  right: 12px;
-  z-index: 99984;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 8px 5px 11px;
-  border: 1px solid var(--agy-tabstrip-border);
-  border-radius: 999px;
-  background: var(--agy-tabstrip-bg);
-  color: var(--agy-tabstrip-fg);
-  font-size: 11px;
-  font-weight: 600;
-  backdrop-filter: blur(18px);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
-}
-
-.agy-mm-role-badge[data-role="primary"] {
-  border-color: color-mix(in srgb, var(--agy-tabstrip-accent) 55%, var(--agy-tabstrip-border));
-}
-
-.agy-mm-role-badge-merge {
-  padding: 2px 8px;
-  border: 1px solid var(--agy-tabstrip-border);
-  border-radius: 999px;
-  background: var(--agy-tabstrip-surface);
-  color: var(--agy-tabstrip-fg);
-  font-size: 10.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.agy-mm-role-badge-merge:hover {
-  background: var(--agy-tabstrip-surface-hover);
-}
-
-html[data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) .agy-mm-role-badge {
-  right: auto;
-  left: 12px;
-}
-
-html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) .agy-mm-role-badge {
-  bottom: calc(var(--agy-tabstrip-h) + 12px);
+  display: none !important;
 }
 
 .agy-tab-title {
@@ -4317,7 +4334,7 @@ html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) .agy-mm-r
 
 .agy-tab:hover .agy-tab-close,
 .agy-tab[data-active="1"] .agy-tab-close {
-  opacity: 0.82;
+  opacity: 0.85;
   pointer-events: auto;
 }
 
@@ -4389,9 +4406,10 @@ html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) .agy-mm-r
   border-left: 0;
   border-top: 1px solid var(--agy-tabstrip-border);
   padding-left: 0;
-  padding-top: 8px;
-  justify-content: space-between;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding-top: 6px;
 }
 
 .agy-tabstrip-action {
@@ -4428,15 +4446,16 @@ html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) .agy-mm-r
 .agy-tabstrip-profile {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 2px 10px 2px 4px;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px 0 3px;
   border: 1px solid var(--agy-tabstrip-border);
   border-radius: 999px;
   background: var(--agy-tabstrip-surface);
   color: var(--agy-tabstrip-fg);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   transition: background 130ms ease, border-color 130ms ease;
 }
@@ -4444,7 +4463,7 @@ html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) .agy-mm-r
 .agy-tabstrip--left .agy-tabstrip-profile,
 .agy-tabstrip--right .agy-tabstrip-profile {
   width: 100%;
-  margin-top: 4px;
+  margin-top: 2px;
   box-sizing: border-box;
 }
 
@@ -4455,8 +4474,8 @@ html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) .agy-mm-r
 
 .agy-tabstrip-profile-avatar,
 .agy-tabstrip-profile-avatar-dot {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
   object-fit: cover;
   flex: 0 0 auto;
@@ -4468,19 +4487,93 @@ html[data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) .agy-mm-r
   justify-content: center;
   background: var(--agy-tabstrip-accent);
   color: #0b101b;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
 }
 
-.agy-tabstrip-profile-name {
-  font-weight: 600;
+.agy-tabstrip-profile-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 1;
+}
+
+.agy-tabstrip-profile-name,
+.agy-tabstrip-profile-sep,
+.agy-tabstrip-profile-plan {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
   white-space: nowrap;
 }
 
+.agy-tabstrip-profile-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.agy-tabstrip-profile-sep,
 .agy-tabstrip-profile-plan {
   font-size: 11px;
   color: var(--agy-tabstrip-muted);
-  white-space: nowrap;
+}
+
+/* Workspace tools inside the Darcy Reed profile dropdown */
+.agy-menu-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px 8px;
+}
+
+.agy-menu-tools-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.agy-menu-tool-btn,
+.agy-menu-pos-btn {
+  padding: 5px 9px;
+  border: 1px solid var(--agy-tabstrip-border, rgba(255, 255, 255, 0.16));
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--agy-tabstrip-fg, #f3f4f6);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.agy-menu-tool-btn:hover,
+.agy-menu-pos-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.agy-menu-pos-btn[data-active="1"] {
+  background: color-mix(in srgb, var(--agy-tabstrip-accent, #8ab4f8) 30%, rgba(255, 255, 255, 0.12));
+  border-color: color-mix(in srgb, var(--agy-tabstrip-accent, #8ab4f8) 65%, transparent);
+  font-weight: 600;
+}
+
+.agy-menu-tools-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agy-menu-tools-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--agy-tabstrip-muted, rgba(243, 244, 246, 0.72));
+}
+
+.agy-menu-tools-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 /* Restore pill when sidebar / tab bar is hidden */

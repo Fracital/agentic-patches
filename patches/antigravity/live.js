@@ -37,6 +37,8 @@
   let latestStatus = null;
   let latestUsage = null;
   let latestConfig = null;
+  let lastLocalModsEditAt = 0;
+  let localModsSnapshot = null;
   let latestIdentity = {
     displayName: DEFAULT_DISPLAY_NAME,
     maskNativeIdentity: true,
@@ -225,18 +227,15 @@
 
   async function applyModsState(nextMods) {
     const cleanMods = sanitizeModsObject(nextMods);
+    const editAt = Date.now();
+    lastLocalModsEditAt = editAt;
+    localModsSnapshot = { ...cleanMods };
     latestConfig =
       latestConfig && typeof latestConfig === "object"
         ? { ...latestConfig, mods: cleanMods }
         : { mods: cleanMods };
-    if (typeof window.agyAccountBridge?.saveConfig === "function") {
-      try {
-        const saved = await window.agyAccountBridge.saveConfig({ mods: cleanMods });
-        if (saved && typeof saved === "object") {
-          latestConfig = { ...saved, mods: sanitizeModsObject(saved.mods || cleanMods) };
-        }
-      } catch {}
-    }
+
+    // Apply UI side effects before awaiting saveConfig so toggles stay responsive over SSH.
     syncCustomThemeModState({ syncNative: false, persistBg: false });
     applySnowEffectModState();
     if (!isModEnabled("accountSwitcher")) {
@@ -264,12 +263,29 @@
     }
     if (!isModEnabled("browserTabBar")) {
       window.__agyTabStrip?.destroy?.();
+      tabStripAndMmBound = false;
     } else if (window.__agyTabStrip) {
       initMultiMonitorAndTabStrip();
     }
     if (modsTabActive) renderModsViewContent();
     lastFullWalkAt = 0;
     runDomPass(true);
+
+    if (typeof window.agyAccountBridge?.saveConfig === "function") {
+      try {
+        const saved = await window.agyAccountBridge.saveConfig({ mods: cleanMods });
+        if (saved && typeof saved === "object") {
+          const savedMods = sanitizeModsObject(saved.mods);
+          const staleResponse =
+            lastLocalModsEditAt !== editAt ||
+            !saved.mods ||
+            Object.keys(cleanMods).some((k) => savedMods[k] !== cleanMods[k]);
+          const effectiveMods =
+            staleResponse && localModsSnapshot ? { ...localModsSnapshot } : savedMods;
+          latestConfig = { ...saved, mods: effectiveMods };
+        }
+      } catch {}
+    }
   }
 
   async function setModEnabled(modId, enabled) {
@@ -476,7 +492,14 @@
     if (!bridge) return;
     if (typeof bridge.getConfig === "function") {
       try {
-        latestConfig = await bridge.getConfig();
+        const fetched = await bridge.getConfig();
+        if (fetched && typeof fetched === "object") {
+          if (localModsSnapshot && Date.now() - lastLocalModsEditAt < 4000) {
+            latestConfig = { ...fetched, mods: { ...localModsSnapshot } };
+          } else {
+            latestConfig = fetched;
+          }
+        }
       } catch {}
     }
     if (typeof bridge.getIdentity === "function") {
@@ -2696,6 +2719,134 @@
       actionList.appendChild(btn);
     }
     frag.appendChild(actionList);
+
+    const toolsDivider = document.createElement("div");
+    toolsDivider.className = "agy-m3-divider";
+    frag.appendChild(toolsDivider);
+
+    const toolsWrap = document.createElement("div");
+    toolsWrap.className = "agy-menu-tools";
+
+    const mkToolBtn = (label, onClick) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "agy-menu-tool-btn";
+      b.textContent = label;
+      b.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        onClick();
+      });
+      return b;
+    };
+
+    const quickGrid = document.createElement("div");
+    quickGrid.className = "agy-menu-tools-grid";
+    quickGrid.appendChild(
+      mkToolBtn("Search", () => {
+        closeMenu();
+        clickNativeSelector('[aria-label="Search Conversations"]');
+      })
+    );
+    quickGrid.appendChild(
+      mkToolBtn("Automations", () => {
+        closeMenu();
+        clickNativeSelector('[data-testid="automations-button"]');
+      })
+    );
+    quickGrid.appendChild(
+      mkToolBtn("Plugins", () => {
+        closeMenu();
+        clickNativeSelector('[data-testid="plugins-button"]');
+      })
+    );
+    quickGrid.appendChild(
+      mkToolBtn("SSH / Remote", () => {
+        closeMenu();
+        clickNativeSshButton();
+      })
+    );
+    quickGrid.appendChild(
+      mkToolBtn("Settings", () => {
+        closeMenu();
+        clickNativeSettingsButton();
+      })
+    );
+    toolsWrap.appendChild(quickGrid);
+
+    const mmRow = document.createElement("div");
+    mmRow.className = "agy-menu-tools-row";
+    const mmLabel = document.createElement("span");
+    mmLabel.className = "agy-menu-tools-label";
+    mmLabel.textContent = "Multi-Monitor";
+    mmRow.appendChild(mmLabel);
+
+    const mmControls = document.createElement("div");
+    mmControls.className = "agy-menu-tools-pills";
+    const mmActive = Boolean(window.__agyMultiMonitorUi?.getState?.()?.config?.enabled);
+    const mmToggle = document.createElement("button");
+    mmToggle.type = "button";
+    mmToggle.className = "agy-menu-pos-btn";
+    mmToggle.dataset.active = mmActive ? "1" : "0";
+    mmToggle.textContent = mmActive ? "On" : "Off";
+    mmToggle.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const bridge = getActiveMultiMonitorBridge();
+      const cur = Boolean(window.__agyMultiMonitorUi?.getState?.()?.config?.enabled);
+      if (bridge && typeof bridge.setEnabled === "function") {
+        void Promise.resolve(bridge.setEnabled(!cur))
+          .then(() => renderMenu(true))
+          .catch(() => {});
+      } else {
+        closeMenu();
+        openMultiMonitorSettingsFromUi();
+      }
+    });
+    const mmSetup = document.createElement("button");
+    mmSetup.type = "button";
+    mmSetup.className = "agy-menu-pos-btn";
+    mmSetup.textContent = "Setup";
+    mmSetup.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      closeMenu();
+      openMultiMonitorSettingsFromUi();
+    });
+    mmControls.appendChild(mmToggle);
+    mmControls.appendChild(mmSetup);
+    mmRow.appendChild(mmControls);
+    toolsWrap.appendChild(mmRow);
+
+    const posRow = document.createElement("div");
+    posRow.className = "agy-menu-tools-row";
+    const posLabel = document.createElement("span");
+    posLabel.className = "agy-menu-tools-label";
+    posLabel.textContent = "Tab Bar";
+    posRow.appendChild(posLabel);
+
+    const posPills = document.createElement("div");
+    posPills.className = "agy-menu-tools-pills";
+    const curPos = window.__agyTabStrip?.getState?.()?.position || "left";
+    for (const [id, label] of [
+      ["top", "Top"],
+      ["left", "Left"],
+      ["right", "Right"],
+      ["bottom", "Bottom"],
+    ]) {
+      const pBtn = document.createElement("button");
+      pBtn.type = "button";
+      pBtn.className = "agy-menu-pos-btn";
+      pBtn.dataset.active = curPos === id ? "1" : "0";
+      pBtn.textContent = label;
+      pBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        window.__agyTabStrip?.setPosition?.(id);
+        renderMenu(true);
+      });
+      posPills.appendChild(pBtn);
+    }
+    posRow.appendChild(posPills);
+    toolsWrap.appendChild(posRow);
+
+    frag.appendChild(toolsWrap);
 
     if (menuError) {
       const errEl = document.createElement("div");
@@ -5726,12 +5877,20 @@ html.agy-custom-theme-active .agy-btn-primary {
       }, 4000);
     }
 
+    function shouldBlockRemoteClear(composer, incomingText) {
+      if (incomingText !== "") return false;
+      const localText = getComposerText(composer);
+      if (localText.length === 0) return false;
+      return lastAppliedRemoteText.get(composer) !== localText;
+    }
+
     function scheduleDeferredMirror(composer, text) {
       const prevTimer = deferredApplyTimers.get(composer);
       if (prevTimer) clearTimeout(prevTimer);
       const timer = setTimeout(() => {
         deferredApplyTimers.delete(composer);
         if (!document.contains(composer)) return;
+        if (shouldBlockRemoteClear(composer, text)) return;
         const lastTyped = lastLocalInputAt.get(composer) || 0;
         if (Date.now() - lastTyped >= 250) {
           applyComposerText(composer, text);
@@ -5760,6 +5919,9 @@ html.agy-custom-theme-active .agy-btn-primary {
           removePill(`${conversationId}:${clientId}`);
         }
 
+        if (shouldBlockRemoteClear(composer, text)) {
+          continue;
+        }
         if (isLocallyIdle) {
           applyComposerText(composer, text);
         } else {
@@ -5926,6 +6088,293 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   const collabSync = initRemoteCollabSync();
+
+  // ---- Local Per-Thread Draft Persistence (agy.threadDrafts.v1) ----
+  function initLocalDraftPersistence() {
+    const STORAGE_KEY = "agy.threadDrafts.v1";
+    const MAX_THREADS = 50;
+    const MAX_TEXT_BYTES = 32768;
+    const COMPOSER_SELECTOR =
+      "textarea, [contenteditable='true'][role='textbox'], .ProseMirror, [data-lexical-editor='true']";
+    const ATTR_KEYS = ["data-cascade-id", "data-conversation-id", "data-thread-id"];
+    const saveTimers = new Map();
+    const restoredComposers = new WeakSet();
+    let restoringDraft = false;
+    let hasSavedDrafts = false;
+    try {
+      const initialRaw = window.localStorage?.getItem(STORAGE_KEY);
+      hasSavedDrafts = Boolean(initialRaw && initialRaw !== "{}");
+    } catch {}
+
+    function readStore() {
+      try {
+        const raw = window.localStorage?.getItem(STORAGE_KEY);
+        if (!raw) {
+          hasSavedDrafts = false;
+          return {};
+        }
+        const parsed = JSON.parse(raw);
+        const obj = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+        hasSavedDrafts = Object.keys(obj).length > 0;
+        return obj;
+      } catch {
+        return {};
+      }
+    }
+
+    function writeStore(map) {
+      try {
+        const entries = Object.entries(map)
+          .filter(([, v]) => v && typeof v.text === "string" && v.text.length > 0)
+          .sort((a, b) => (Number(b[1].updatedAt) || 0) - (Number(a[1].updatedAt) || 0))
+          .slice(0, MAX_THREADS);
+        const trimmed = {};
+        for (const [k, v] of entries) trimmed[k] = v;
+        hasSavedDrafts = entries.length > 0;
+        window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+      } catch {
+        // Ignore storage quota or sandbox errors.
+      }
+    }
+
+    function saveDraft(threadId, text) {
+      const id = String(threadId || "").trim();
+      if (!id) return false;
+      const cleanText = typeof text === "string" ? text.slice(0, MAX_TEXT_BYTES) : "";
+      const store = readStore();
+      if (!cleanText) {
+        delete store[id];
+      } else {
+        store[id] = { text: cleanText, updatedAt: Date.now() };
+      }
+      writeStore(store);
+      return true;
+    }
+
+    function loadDraft(threadId) {
+      const id = String(threadId || "").trim();
+      if (!id) return "";
+      const entry = readStore()[id];
+      return entry && typeof entry.text === "string" ? entry.text : "";
+    }
+
+    function clearDraft(threadId) {
+      const id = String(threadId || "").trim();
+      if (!id) return;
+      const prev = saveTimers.get(id);
+      if (prev) {
+        clearTimeout(prev);
+        saveTimers.delete(id);
+      }
+      const store = readStore();
+      if (Object.prototype.hasOwnProperty.call(store, id)) {
+        delete store[id];
+        writeStore(store);
+      }
+    }
+
+    function getText(composer) {
+      if (!composer) return "";
+      if (composer instanceof HTMLTextAreaElement || composer.tagName === "TEXTAREA") {
+        return composer.value || "";
+      }
+      return composer.textContent || "";
+    }
+
+    function setText(composer, text) {
+      if (!composer) return false;
+      if (composer instanceof HTMLTextAreaElement || composer.tagName === "TEXTAREA") {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+        if (setter) setter.call(composer, text);
+        else composer.value = text;
+        composer.dispatchEvent(new Event("input", { bubbles: true }));
+        return true;
+      }
+      composer.textContent = text;
+      composer.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    }
+
+    function resolveThreadId(composer) {
+      let cur = composer;
+      for (let d = 0; cur && d < 12; d += 1) {
+        for (const attr of ATTR_KEYS) {
+          const val = cur.getAttribute?.(attr);
+          if (val && val.trim()) return val.trim();
+        }
+        cur = cur.parentElement;
+      }
+      try {
+        const sp = new URLSearchParams(String(window.location?.search || ""));
+        const focused = sp.get("focused");
+        if (focused && focused.trim()) return focused.trim();
+      } catch {}
+      const m = /\/c\/([^/?#+]+)/.exec(String(window.location?.pathname || ""));
+      if (m && m[1]) {
+        try {
+          return decodeURIComponent(m[1]).trim();
+        } catch {
+          return m[1].trim();
+        }
+      }
+      return "home";
+    }
+
+    function isEligibleComposer(composer) {
+      if (!composer || !(composer instanceof Element)) return false;
+      if (
+        composer.closest(
+          `#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`
+        )
+      ) {
+        return false;
+      }
+      return true;
+    }
+
+    function restoreIfEmpty(composer) {
+      if (!composer || !isEligibleComposer(composer)) return false;
+      const curText = getText(composer);
+      if (curText.length > 0) return false;
+      const threadId = resolveThreadId(composer);
+      const saved = loadDraft(threadId);
+      if (!saved) return false;
+      restoringDraft = true;
+      try {
+        setText(composer, saved);
+        restoredComposers.add(composer);
+      } finally {
+        restoringDraft = false;
+      }
+      return true;
+    }
+
+    function restoreAllVisible() {
+      let list = [];
+      try {
+        list = document.querySelectorAll(COMPOSER_SELECTOR);
+      } catch {
+        return;
+      }
+      for (const el of list) {
+        if (!restoredComposers.has(el)) {
+          restoreIfEmpty(el);
+        }
+      }
+    }
+
+    function onInput(ev) {
+      if (restoringDraft) return;
+      const composer = ev.target instanceof Element ? ev.target.closest(COMPOSER_SELECTOR) : null;
+      if (!composer || !isEligibleComposer(composer)) return;
+      const threadId = resolveThreadId(composer);
+      const text = getText(composer);
+      const prev = saveTimers.get(threadId);
+      if (prev) clearTimeout(prev);
+      if (text.length === 0) {
+        // Clear saved draft only on explicit user input (never synthetic/background clears).
+        if (ev.isTrusted !== false) {
+          clearDraft(threadId);
+        }
+        return;
+      }
+      const timer = setTimeout(() => {
+        saveTimers.delete(threadId);
+        saveDraft(threadId, getText(composer));
+      }, 150);
+      saveTimers.set(threadId, timer);
+    }
+
+    function onKeyDown(ev) {
+      if (ev.key !== "Enter" || ev.shiftKey || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) {
+        return;
+      }
+      const composer = ev.target instanceof Element ? ev.target.closest(COMPOSER_SELECTOR) : null;
+      if (!composer || !isEligibleComposer(composer)) return;
+      clearDraft(resolveThreadId(composer));
+    }
+
+    function onClick(ev) {
+      const btn =
+        ev.target instanceof Element
+          ? ev.target.closest("button[type='submit'], button[aria-label*='send' i], [data-testid*='send' i]")
+          : null;
+      if (!btn || btn.closest(`#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${SETUP_BACKDROP_ID}`)) return;
+      const pane = btn.closest("form, [data-conversation-id], [data-cascade-id], [data-thread-id]") || btn.parentElement?.parentElement;
+      const composer = pane?.querySelector?.(COMPOSER_SELECTOR);
+      if (composer && isEligibleComposer(composer)) {
+        clearDraft(resolveThreadId(composer));
+      }
+    }
+
+    const onPopState = () => {
+      setTimeout(restoreAllVisible, 60);
+    };
+
+    document.addEventListener("input", onInput, true);
+    document.addEventListener("keyup", onInput, true);
+    document.addEventListener("paste", onInput, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("click", onClick, true);
+    window.addEventListener("popstate", onPopState);
+    setTimeout(restoreAllVisible, 120);
+
+    let mo = null;
+    let moTimer = null;
+    if (typeof MutationObserver === "function" && document.body) {
+      mo = new MutationObserver((mutations) => {
+        if (!hasSavedDrafts) return;
+        let relevant = false;
+        for (const mut of mutations) {
+          const target = mut && mut.target;
+          const el = target && target.nodeType === 1 ? target : target?.parentElement;
+          if (el && typeof el.closest === "function" && el.closest("#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host")) {
+            continue;
+          }
+          relevant = true;
+          break;
+        }
+        if (!relevant) return;
+        if (moTimer) clearTimeout(moTimer);
+        moTimer = setTimeout(() => {
+          moTimer = null;
+          if (hasSavedDrafts) restoreAllVisible();
+        }, 250);
+      });
+      mo.observe(document.body, { childList: true, subtree: true });
+    }
+
+    const api = {
+      STORAGE_KEY,
+      saveDraft,
+      loadDraft,
+      clearDraft,
+      restoreIfEmpty,
+      restoreAllVisible,
+      cleanup: () => {
+        document.removeEventListener("input", onInput, true);
+        document.removeEventListener("keyup", onInput, true);
+        document.removeEventListener("paste", onInput, true);
+        document.removeEventListener("keydown", onKeyDown, true);
+        document.removeEventListener("click", onClick, true);
+        window.removeEventListener("popstate", onPopState);
+        if (moTimer) {
+          clearTimeout(moTimer);
+          moTimer = null;
+        }
+        if (mo) {
+          mo.disconnect();
+          mo = null;
+        }
+        for (const t of saveTimers.values()) clearTimeout(t);
+        saveTimers.clear();
+      },
+    };
+    window.__agyDraftPersistence = api;
+    return api;
+  }
+
+  const localDraftPersistence = initLocalDraftPersistence();
 
   // ---- Onboarding, Terms ("One more thing"), NUX & Menu-Kickback Suppression ----
   const dismissedPopupEls = new WeakSet();
@@ -6680,6 +7129,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     cachedSettingsNavInfo = null;
     onboardingGuard.cleanup();
     collabSync.cleanup();
+    localDraftPersistence?.cleanup?.();
     observer.disconnect();
     document.removeEventListener("pointerdown", onGlobalPointerDown, true);
     document.removeEventListener("keydown", onGlobalKeyDown, true);

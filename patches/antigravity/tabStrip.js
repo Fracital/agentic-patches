@@ -2,6 +2,10 @@
   "use strict";
 
   const STORAGE_KEY = "agy.tabStrip.v1";
+  const TITLE_CACHE_KEY = "agy.tabTitles.v1";
+  const TITLE_CACHE_MAX = 200;
+  const TITLE_FETCH_INTERVAL_MS = 15000;
+  const PLACEHOLDER_TITLE_RE = /^Chat [0-9a-f]{4,8}$/i;
   const ROOT_ID = "agy-browser-tabstrip";
   const RESTORE_PILL_ID = "agy-sidebar-restore-pill";
   const CONTEXT_MENU_ID = "agy-sidebar-context-menu";
@@ -49,6 +53,24 @@
   function normalizeId(value) {
     if (value === null || value === undefined) return "";
     return String(value).trim();
+  }
+
+  function isRealTitle(title) {
+    if (typeof title !== "string") return false;
+    const clean = title.replace(/\s+/g, " ").trim();
+    if (!clean) return false;
+    if (clean.toLowerCase() === "antigravity") return false;
+    if (PLACEHOLDER_TITLE_RE.test(clean)) return false;
+    return true;
+  }
+
+  function safeKey(value) {
+    if (!isPlainObject(value)) return "";
+    try {
+      return JSON.stringify(value);
+    } catch (_err) {
+      return String(Date.now());
+    }
   }
 
   function uniqueStringList(value) {
@@ -360,6 +382,163 @@
     let currentViewportEl = null;
     let currentTabsTrackEl = null;
     let lastActiveConvId = "";
+    let lastRenderSignature = "";
+    let lastProfileKey = "";
+    let lastMmKey = "";
+    let titleCache = loadTitleCache();
+    let lastTitleFetchAt = 0;
+    let titleFetchInFlight = false;
+
+    function loadTitleCache() {
+      const map = new Map();
+      try {
+        const raw = window.localStorage?.getItem(TITLE_CACHE_KEY);
+        if (!raw) return map;
+        const parsed = JSON.parse(raw);
+        if (!isPlainObject(parsed)) return map;
+        const entries = Object.entries(parsed);
+        const start = Math.max(0, entries.length - TITLE_CACHE_MAX);
+        for (let i = start; i < entries.length; i += 1) {
+          const [rawId, rawTitle] = entries[i];
+          const id = normalizeId(rawId);
+          const title = String(rawTitle || "").replace(/\s+/g, " ").trim();
+          if (id && isRealTitle(title)) map.set(id, title);
+        }
+      } catch (_err) {
+        // Ignore storage read errors in restricted contexts.
+      }
+      return map;
+    }
+
+    function persistTitleCache() {
+      try {
+        const obj = {};
+        for (const [id, title] of titleCache.entries()) {
+          obj[id] = title;
+        }
+        window.localStorage?.setItem(TITLE_CACHE_KEY, JSON.stringify(obj));
+      } catch (_err) {
+        // Ignore storage quota or sandbox errors.
+      }
+    }
+
+    function cacheTabTitle(id, title) {
+      const cleanId = normalizeId(id);
+      const cleanTitle = String(title || "").replace(/\s+/g, " ").trim();
+      if (!cleanId || !isRealTitle(cleanTitle)) return false;
+      if (titleCache.get(cleanId) === cleanTitle) return false;
+      if (titleCache.has(cleanId)) titleCache.delete(cleanId);
+      titleCache.set(cleanId, cleanTitle);
+      while (titleCache.size > TITLE_CACHE_MAX) {
+        const oldestKey = titleCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        titleCache.delete(oldestKey);
+      }
+      return true;
+    }
+
+    function seedTitleCacheFromMultiMonitor() {
+      let dirty = false;
+      try {
+        const convs = window.__agyMultiMonitorUi?.getState?.()?.conversations;
+        if (Array.isArray(convs)) {
+          for (const conv of convs) {
+            if (!isPlainObject(conv)) continue;
+            const id = normalizeId(conv.id || conv.cascadeId || conv.conversationId);
+            const title = conv.annotations?.title || conv.title;
+            if (cacheTabTitle(id, title)) dirty = true;
+          }
+        } else if (isPlainObject(convs)) {
+          for (const [rawKey, conv] of Object.entries(convs)) {
+            if (!isPlainObject(conv)) continue;
+            const id = normalizeId(conv.id || conv.cascadeId || conv.conversationId || rawKey);
+            const title = conv.annotations?.title || conv.title;
+            if (cacheTabTitle(id, title)) dirty = true;
+          }
+        }
+      } catch (_err) {
+        // Ignore missing or throwing bridge state.
+      }
+      return dirty;
+    }
+
+    function extractActivePaneTitle() {
+      try {
+        const toolbar = document.querySelector?.('[data-testid="pane-titlebar-toolbar"]');
+        if (toolbar && toolbar.parentElement && toolbar.parentElement !== document.body) {
+          const parent = toolbar.parentElement;
+          const crumb = parent.querySelector?.('[data-testid*="breadcrumb" i], [aria-label*="breadcrumb" i]');
+          if (crumb) {
+            const ct = String(crumb.textContent || "").replace(/\s+/g, " ").trim();
+            if (ct.length <= 120 && isRealTitle(ct)) return ct;
+          }
+          let prev = toolbar.previousElementSibling;
+          while (prev) {
+            const pt = String(prev.textContent || "").replace(/\s+/g, " ").trim();
+            if (pt && pt.length <= 120 && isRealTitle(pt)) return pt;
+            prev = prev.previousElementSibling;
+          }
+        }
+      } catch (_err) {
+        // Ignore selector errors in synthetic DOMs.
+      }
+      try {
+        const docTitle = String(document.title || "")
+          .replace(/\s*[-|\u2013\u2014]\s*Antigravity\s*$/i, "")
+          .replace(/^\s*Antigravity\s*[-|\u2013\u2014]\s*/i, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (docTitle && docTitle.length <= 120 && isRealTitle(docTitle)) return docTitle;
+      } catch (_err) {
+        // Ignore document.title read errors.
+      }
+      return "";
+    }
+
+    function maybeFetchMissingTitles(tabs) {
+      if (dataOverride && Array.isArray(dataOverride.tabs)) return;
+      if (typeof fetch !== "function" || titleFetchInFlight) return;
+      const missing = tabs.some((t) => !isRealTitle(t.title));
+      if (!missing) return;
+      const now = Date.now();
+      if (lastTitleFetchAt > 0 && now - lastTitleFetchAt < TITLE_FETCH_INTERVAL_MS) return;
+      lastTitleFetchAt = now;
+      titleFetchInFlight = true;
+      try {
+        const headers = { "Content-Type": "application/json" };
+        const csrf = typeof window !== "undefined" ? window.__agyCsrfToken : "";
+        if (csrf) headers["x-codeium-csrf-token"] = String(csrf);
+        Promise.resolve(
+          fetch("/product.v1.ConversationService/ListConversations", {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ pageSize: 80, includeArchived: false }),
+          })
+        )
+          .then((res) => (res && res.ok ? res.json() : null))
+          .then((payload) => {
+            if (!payload || !isPlainObject(payload)) return;
+            const convs = Array.isArray(payload.conversations) ? payload.conversations : [];
+            let dirty = false;
+            for (const conv of convs) {
+              if (!isPlainObject(conv)) continue;
+              const id = normalizeId(conv.id || conv.cascadeId || conv.conversationId);
+              const title = conv.annotations?.title || conv.title;
+              if (cacheTabTitle(id, title)) dirty = true;
+            }
+            if (dirty) {
+              persistTitleCache();
+              if (mounted) render();
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            titleFetchInFlight = false;
+          });
+      } catch (_err) {
+        titleFetchInFlight = false;
+      }
+    }
 
     function loadState() {
       try {
@@ -555,8 +734,13 @@
       }
       const maxScroll = Math.max(0, (track.scrollWidth || 0) - (track.clientWidth || 0));
       const sl = track.scrollLeft || 0;
-      vp.dataset.canScrollLeft = maxScroll > 2 && sl > 2 ? "1" : "0";
-      vp.dataset.canScrollRight = maxScroll > 2 && sl < maxScroll - 2 ? "1" : "0";
+      const prevLeft = vp.dataset.canScrollLeft;
+      const prevRight = vp.dataset.canScrollRight;
+      // Hysteresis prevents subpixel scroll oscillation from toggling overflow chevrons.
+      const nextLeft = maxScroll > 6 && sl > 3 ? "1" : "0";
+      const nextRight = maxScroll > 6 && sl < maxScroll - 3 ? "1" : "0";
+      if (prevLeft !== nextLeft) vp.dataset.canScrollLeft = nextLeft;
+      if (prevRight !== nextRight) vp.dataset.canScrollRight = nextRight;
     }
 
     function onWindowResize() {
@@ -696,6 +880,7 @@
       const activeIds = new Set(parseConvIdsFromPathname(window.location?.pathname || ""));
       const tabs = [];
       const seen = new Set();
+      let cacheDirty = seedTitleCacheFromMultiMonitor();
 
       // Primary path: real Antigravity 2.41.x sidebar conversation rows.
       let nativeRows = [];
@@ -724,7 +909,13 @@
           row.getAttribute?.("title") ||
           row.textContent ||
           "";
-        const title = rawTitle.replace(/\s+/g, " ").trim() || `Chat ${id.slice(0, 6)}`;
+        const cleanedTitle = rawTitle.replace(/\s+/g, " ").trim();
+        let title = cleanedTitle;
+        if (isRealTitle(cleanedTitle)) {
+          if (cacheTabTitle(id, cleanedTitle)) cacheDirty = true;
+        } else {
+          title = titleCache.get(id) || cleanedTitle || `Chat ${id.slice(0, 6)}`;
+        }
         const isRunning = Boolean(
           row.getAttribute?.("data-running") === "true" ||
             row.getAttribute?.("data-running") === "1" ||
@@ -782,7 +973,13 @@
             el.getAttribute?.("aria-label") ||
             el.textContent ||
             "";
-          const title = rawTitle.replace(/\s+/g, " ").trim() || `Chat ${id.slice(0, 6)}`;
+          const cleanedTitle = rawTitle.replace(/\s+/g, " ").trim();
+          let title = cleanedTitle;
+          if (isRealTitle(cleanedTitle)) {
+            if (cacheTabTitle(id, cleanedTitle)) cacheDirty = true;
+          } else {
+            title = titleCache.get(id) || cleanedTitle || `Chat ${id.slice(0, 6)}`;
+          }
           const isRunning = Boolean(
             el.getAttribute?.("data-running") === "true" ||
               el.getAttribute?.("data-running") === "1" ||
@@ -811,12 +1008,31 @@
         }
       }
 
+      const activeList = [...activeIds];
+      let focusId = activeList.length === 1 ? activeList[0] : "";
+      if (!focusId && activeList.length === 0) {
+        const activeTabs = tabs.filter((t) => t.active);
+        if (activeTabs.length === 1) focusId = activeTabs[0].id;
+      }
+      if (focusId) {
+        const liveTitle = extractActivePaneTitle();
+        if (liveTitle && cacheTabTitle(focusId, liveTitle)) {
+          cacheDirty = true;
+        }
+        if (liveTitle) {
+          const existing = tabs.find((t) => t.id === focusId);
+          if (existing && !isRealTitle(existing.title)) {
+            existing.title = liveTitle;
+          }
+        }
+      }
+
       for (const activeId of activeIds) {
         if (!seen.has(activeId)) {
           seen.add(activeId);
           tabs.push({
             id: activeId,
-            title: `Chat ${activeId.slice(0, 6)}`,
+            title: titleCache.get(activeId) || `Chat ${activeId.slice(0, 6)}`,
             active: true,
             running: false,
             unread: false,
@@ -825,6 +1041,10 @@
         }
       }
 
+      if (cacheDirty) {
+        persistTitleCache();
+      }
+      maybeFetchMissingTitles(tabs);
       return tabs;
     }
 
@@ -1050,7 +1270,7 @@
       });
     }
 
-    function createTabElement(tab, { pinned = false, mmInfo }) {
+    function createTabElement(tab, { pinned = false } = {}) {
       const tabEl = document.createElement("div");
       tabEl.className = pinned ? "agy-tab agy-tab--pinned" : "agy-tab";
       tabEl.setAttribute("role", "tab");
@@ -1074,16 +1294,6 @@
         titleEl.className = "agy-tab-title";
         titleEl.textContent = tab.title || tab.id;
         tabEl.appendChild(titleEl);
-      }
-
-      const assignedMonitor =
-        (mmInfo.active && (tab.monitor || mmInfo.tabMonitors[tab.id])) || null;
-      if (assignedMonitor) {
-        const badge = document.createElement("span");
-        badge.className = "agy-tab-monitor-badge";
-        const num = String(assignedMonitor).replace(/^M/i, "");
-        badge.textContent = `M${num}`;
-        tabEl.appendChild(badge);
       }
 
       if (!pinned) {
@@ -1112,7 +1322,7 @@
       return tabEl;
     }
 
-    function createGroupElement(entry, mmInfo) {
+    function createGroupElement(entry) {
       const { group, tabs } = entry;
       const groupEl = document.createElement("div");
       groupEl.className = "agy-tab-group";
@@ -1126,11 +1336,6 @@
       pill.dataset.groupId = group.id;
       pill.setAttribute("aria-expanded", group.collapsed ? "false" : "true");
       pill.title = group.folderPath ? `${group.name} (${group.folderPath})` : group.name;
-
-      const dot = document.createElement("span");
-      dot.className = "agy-tab-group-dot";
-      dot.setAttribute("aria-hidden", "true");
-      pill.appendChild(dot);
 
       const nameEl = document.createElement("span");
       nameEl.className = "agy-tab-group-name";
@@ -1181,7 +1386,7 @@
       membersEl.className = "agy-tab-group-members";
       membersEl.hidden = Boolean(group.collapsed);
       for (const tab of tabs) {
-        membersEl.appendChild(createTabElement(tab, { pinned: false, mmInfo }));
+        membersEl.appendChild(createTabElement(tab, { pinned: false }));
       }
       groupEl.appendChild(membersEl);
       return groupEl;
@@ -1223,15 +1428,55 @@
       if (typeof tagNativeSidebarShell === "function") {
         tagNativeSidebarShell();
       }
-      if (document.documentElement) {
+      if (document.documentElement && document.documentElement.dataset.agyCustomSidebar !== "1") {
         document.documentElement.dataset.agyCustomSidebar = "1";
       }
 
       const tabs = getEffectiveTabs();
       lastRenderedTabs = tabs;
       const model = buildOrderedTabRenderModel(tabs, state);
-      const mmInfo = getEffectiveMultiMonitor();
       const profile = getEffectiveProfile();
+      const hasWinControls = Boolean(
+        state.position === "top" &&
+          typeof window !== "undefined" &&
+          window.electronNative &&
+          typeof window.electronNative.minimize === "function"
+      );
+
+      const tabsSig = tabs
+        .map(
+          (t) =>
+            `${normalizeId(t.id)}|${t.title || ""}|${t.active ? 1 : 0}|${t.running ? 1 : 0}|${t.unread ? 1 : 0}|${t.pinned ? 1 : 0}`
+        )
+        .join(";");
+      const groupsSig = Object.keys(state.groups || {})
+        .sort()
+        .map((gid) => {
+          const g = state.groups[gid];
+          return `${g.id}|${g.name}|${g.folderPath}|${g.color}|${g.collapsed ? 1 : 0}`;
+        })
+        .join(";");
+      const mapSig = Object.keys(state.tabGroupMap || {})
+        .sort()
+        .map((cid) => `${cid}:${state.tabGroupMap[cid]}`)
+        .join(",");
+      const profileSig = `${profile.name}|${profile.plan}|${profile.avatarUrl}|${profile.initial}`;
+      const renderSig = [
+        state.position,
+        state.visible ? 1 : 0,
+        (state.pinnedIds || []).join(","),
+        (state.tabOrder || []).join(","),
+        mapSig,
+        groupsSig,
+        tabsSig,
+        profileSig,
+        hasWinControls ? 1 : 0,
+      ].join("\n");
+      const existingChildCount = rootEl.childElementCount ?? rootEl.children?.length ?? 0;
+      if (renderSig === lastRenderSignature && existingChildCount > 0) {
+        return;
+      }
+      lastRenderSignature = renderSig;
 
       rootEl.className = `agy-tabstrip agy-tabstrip--${state.position}`;
       rootEl.dataset.pos = state.position;
@@ -1261,59 +1506,6 @@
 
       rootEl.textContent = "";
 
-      const leftTools = document.createElement("div");
-      leftTools.className = "agy-tabstrip-leading";
-
-      const menuBtn = document.createElement("button");
-      menuBtn.type = "button";
-      menuBtn.className = "agy-tabstrip-action agy-tabstrip-menu-btn";
-      menuBtn.dataset.action = "sidebar-menu";
-      menuBtn.title = "Tab bar / sidebar position";
-      menuBtn.setAttribute("aria-label", "Tab bar / sidebar position");
-      menuBtn.appendChild(makeMenuIcon());
-      menuBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        const rect = typeof menuBtn.getBoundingClientRect === "function" ? menuBtn.getBoundingClientRect() : null;
-        openContextMenu({ x: rect ? rect.left : 12, y: rect ? rect.bottom + 6 : 46 }, { kind: "bar" });
-      });
-      leftTools.appendChild(menuBtn);
-
-      if (typeof callbacks.onOpenSearch === "function") {
-        const searchBtn = document.createElement("button");
-        searchBtn.type = "button";
-        searchBtn.className = "agy-tabstrip-action";
-        searchBtn.dataset.action = "search";
-        searchBtn.title = "Search Conversations";
-        searchBtn.setAttribute("aria-label", "Search Conversations");
-        searchBtn.appendChild(makeSearchIcon());
-        searchBtn.addEventListener("click", () => callbacks.onOpenSearch());
-        leftTools.appendChild(searchBtn);
-      }
-
-      if (typeof callbacks.onOpenAutomations === "function") {
-        const autoBtn = document.createElement("button");
-        autoBtn.type = "button";
-        autoBtn.className = "agy-tabstrip-action";
-        autoBtn.dataset.action = "automations";
-        autoBtn.title = "Automations";
-        autoBtn.setAttribute("aria-label", "Automations");
-        autoBtn.appendChild(makeAutomationsIcon());
-        autoBtn.addEventListener("click", () => callbacks.onOpenAutomations());
-        leftTools.appendChild(autoBtn);
-      }
-
-      if (typeof callbacks.onOpenPlugins === "function") {
-        const pluginsBtn = document.createElement("button");
-        pluginsBtn.type = "button";
-        pluginsBtn.className = "agy-tabstrip-action";
-        pluginsBtn.dataset.action = "plugins";
-        pluginsBtn.title = "Plugins";
-        pluginsBtn.setAttribute("aria-label", "Plugins");
-        pluginsBtn.appendChild(makePluginsIcon());
-        pluginsBtn.addEventListener("click", () => callbacks.onOpenPlugins());
-        leftTools.appendChild(pluginsBtn);
-      }
-
       const tabsTrack = document.createElement("div");
       tabsTrack.className = "agy-tabstrip-tabs";
 
@@ -1321,7 +1513,7 @@
         const pinnedEl = document.createElement("div");
         pinnedEl.className = "agy-tabstrip-pinned";
         for (const tab of model.pinned) {
-          pinnedEl.appendChild(createTabElement(tab, { pinned: true, mmInfo }));
+          pinnedEl.appendChild(createTabElement(tab, { pinned: true }));
         }
         pinnedEl.addEventListener("dragover", (ev) => {
           const draggedId = readDraggedConvId(ev);
@@ -1352,9 +1544,9 @@
 
       for (const entry of model.entries) {
         if (entry.kind === "group") {
-          tabsTrack.appendChild(createGroupElement(entry, mmInfo));
+          tabsTrack.appendChild(createGroupElement(entry));
         } else {
-          tabsTrack.appendChild(createTabElement(entry.tab, { pinned: false, mmInfo }));
+          tabsTrack.appendChild(createTabElement(entry.tab, { pinned: false }));
         }
       }
 
@@ -1445,61 +1637,6 @@
       const actionsEl = document.createElement("div");
       actionsEl.className = "agy-tabstrip-actions";
 
-      const mmBtn = document.createElement("button");
-      mmBtn.type = "button";
-      mmBtn.className = "agy-tabstrip-action";
-      mmBtn.dataset.action = "multimonitor";
-      mmBtn.dataset.active = mmInfo.active ? "1" : "0";
-      mmBtn.title = mmInfo.active
-        ? "Multi-Monitor Bridge (Active)"
-        : "Multi-Monitor Bridge";
-      mmBtn.setAttribute("aria-label", "Multi-Monitor Bridge");
-      mmBtn.setAttribute("aria-pressed", mmInfo.active ? "true" : "false");
-      mmBtn.appendChild(makeMonitorIcon());
-      mmBtn.addEventListener("click", () => {
-        if (typeof callbacks.toggleMultiMonitor === "function") {
-          callbacks.toggleMultiMonitor();
-        }
-      });
-      mmBtn.addEventListener("contextmenu", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (typeof callbacks.openMultiMonitorSettings === "function") {
-          callbacks.openMultiMonitorSettings();
-        } else {
-          openContextMenu(ev, { kind: "bar" });
-        }
-      });
-      actionsEl.appendChild(mmBtn);
-
-      const sshBtn = document.createElement("button");
-      sshBtn.type = "button";
-      sshBtn.className = "agy-tabstrip-action";
-      sshBtn.dataset.action = "ssh";
-      sshBtn.title = "SSH / Remote";
-      sshBtn.setAttribute("aria-label", "SSH / Remote");
-      sshBtn.appendChild(makeSshIcon());
-      sshBtn.addEventListener("click", () => {
-        if (typeof callbacks.openSsh === "function") {
-          callbacks.openSsh();
-        }
-      });
-      actionsEl.appendChild(sshBtn);
-
-      const settingsBtn = document.createElement("button");
-      settingsBtn.type = "button";
-      settingsBtn.className = "agy-tabstrip-action";
-      settingsBtn.dataset.action = "settings";
-      settingsBtn.title = "Settings";
-      settingsBtn.setAttribute("aria-label", "Settings");
-      settingsBtn.appendChild(makeSettingsIcon());
-      settingsBtn.addEventListener("click", () => {
-        if (typeof callbacks.openSettings === "function") {
-          callbacks.openSettings();
-        }
-      });
-      actionsEl.appendChild(settingsBtn);
-
       const profileBtn = document.createElement("button");
       profileBtn.type = "button";
       profileBtn.className = "agy-tabstrip-profile";
@@ -1520,15 +1657,26 @@
         profileBtn.appendChild(dot);
       }
 
+      const profileText = document.createElement("span");
+      profileText.className = "agy-tabstrip-profile-text";
+
       const profileName = document.createElement("span");
       profileName.className = "agy-tabstrip-profile-name";
       profileName.textContent = profile.name;
-      profileBtn.appendChild(profileName);
+      profileText.appendChild(profileName);
+
+      const profileSep = document.createElement("span");
+      profileSep.className = "agy-tabstrip-profile-sep";
+      profileSep.setAttribute("aria-hidden", "true");
+      profileSep.textContent = "\u00b7";
+      profileText.appendChild(profileSep);
 
       const profilePlan = document.createElement("span");
       profilePlan.className = "agy-tabstrip-profile-plan";
-      profilePlan.textContent = `\u00b7 ${profile.plan}`;
-      profileBtn.appendChild(profilePlan);
+      profilePlan.textContent = profile.plan;
+      profileText.appendChild(profilePlan);
+
+      profileBtn.appendChild(profileText);
 
       profileBtn.addEventListener("click", () => {
         if (typeof callbacks.openProfileMenu === "function") {
@@ -1537,12 +1685,7 @@
       });
       actionsEl.appendChild(profileBtn);
 
-      if (
-        state.position === "top" &&
-        typeof window !== "undefined" &&
-        window.electronNative &&
-        typeof window.electronNative.minimize === "function"
-      ) {
+      if (hasWinControls) {
         const winControls = document.createElement("div");
         winControls.className = "agy-tabstrip-wincontrols";
         const mkWinBtn = (action, label, onClick) => {
@@ -1583,7 +1726,6 @@
         actionsEl.appendChild(winControls);
       }
 
-      rootEl.appendChild(leftTools);
       rootEl.appendChild(viewportEl);
       rootEl.appendChild(actionsEl);
 
@@ -2095,7 +2237,32 @@
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
         if (mounted) render();
-      }, 80);
+      }, 200);
+    }
+
+    function onStorageChange(ev) {
+      if (!ev || ev.key !== STORAGE_KEY || typeof ev.newValue !== "string" || !ev.newValue) {
+        return;
+      }
+      try {
+        const next = sanitizeTabStripState(JSON.parse(ev.newValue));
+        commitState(next, { persist: false, notify: true });
+      } catch (_err) {
+        // Ignore malformed cross-window storage updates.
+      }
+    }
+
+    function isInsideNativeSidebar(target) {
+      if (!target || typeof target.closest !== "function") return false;
+      try {
+        return Boolean(
+          target.closest(
+            '[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"]'
+          )
+        );
+      } catch (_err) {
+        return false;
+      }
     }
 
     function onLocationChange() {
@@ -2115,6 +2282,7 @@
       window.addEventListener("blur", onWindowBlur);
       window.addEventListener("popstate", onLocationChange);
       window.addEventListener("resize", onWindowResize);
+      window.addEventListener("storage", onStorageChange);
       lastPathname = String(window.location?.pathname || "");
 
       if (typeof MutationObserver === "function" && document.body) {
@@ -2128,6 +2296,9 @@
                 (menuEl && menuEl.contains(target)) ||
                 (restorePillEl && restorePillEl.contains(target)))
             ) {
+              continue;
+            }
+            if (lastRenderedTabs.length > 0 && !isInsideNativeSidebar(target)) {
               continue;
             }
             scheduleRefresh();
@@ -2152,6 +2323,7 @@
       window.removeEventListener("blur", onWindowBlur);
       window.removeEventListener("popstate", onLocationChange);
       window.removeEventListener("resize", onWindowResize);
+      window.removeEventListener("storage", onStorageChange);
       if (observer) {
         observer.disconnect();
         observer = null;
@@ -2181,9 +2353,11 @@
       }
       if (isPlainObject(options.multiMonitor)) {
         multiMonitorInfo = { ...options.multiMonitor };
+        lastMmKey = safeKey(multiMonitorInfo);
       }
       if (isPlainObject(options.profile)) {
         profileInfo = { ...options.profile };
+        lastProfileKey = safeKey(profileInfo);
       }
       if (options.dataOverride !== undefined) {
         setDataOverride(options.dataOverride);
@@ -2237,8 +2411,38 @@
       currentViewportEl = null;
       currentTabsTrackEl = null;
       mounted = false;
-      if (document.documentElement?.dataset) {
-        delete document.documentElement.dataset.agyCustomSidebar;
+      lastRenderSignature = "";
+      lastProfileKey = "";
+      lastMmKey = "";
+      const docEl = document.documentElement;
+      if (docEl) {
+        if (docEl.dataset) {
+          delete docEl.dataset.agyCustomSidebar;
+          delete docEl.dataset.agySidebarPos;
+          delete docEl.dataset.agySidebarHidden;
+        }
+        if (typeof docEl.removeAttribute === "function") {
+          docEl.removeAttribute("data-agy-custom-sidebar");
+          docEl.removeAttribute("data-agy-sidebar-pos");
+          docEl.removeAttribute("data-agy-sidebar-hidden");
+        }
+      }
+      if (typeof document.querySelectorAll === "function") {
+        const taggedAttrs = [
+          "data-agy-native-sidebar-wrap",
+          "data-agy-native-sidebar-resizer",
+          "data-agy-native-shell",
+        ];
+        for (const attr of taggedAttrs) {
+          try {
+            const nodes = document.querySelectorAll(`[${attr}]`);
+            for (const node of nodes) {
+              node.removeAttribute?.(attr);
+            }
+          } catch (_err) {
+            // Ignore selector failures in minimal synthetic DOMs.
+          }
+        }
       }
     }
 
@@ -2272,11 +2476,19 @@
       },
       setDataOverride,
       setMultiMonitorInfo: (info) => {
-        multiMonitorInfo = isPlainObject(info) ? { ...info } : null;
+        const next = isPlainObject(info) ? { ...info } : null;
+        const nextKey = safeKey(next);
+        if (nextKey === lastMmKey) return;
+        lastMmKey = nextKey;
+        multiMonitorInfo = next;
         if (mounted) render();
       },
       setProfileInfo: (info) => {
-        profileInfo = isPlainObject(info) ? { ...info } : null;
+        const next = isPlainObject(info) ? { ...info } : null;
+        const nextKey = safeKey(next);
+        if (nextKey === lastProfileKey) return;
+        lastProfileKey = nextKey;
+        profileInfo = next;
         if (mounted) render();
       },
       destroy,
