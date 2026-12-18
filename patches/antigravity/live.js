@@ -58,6 +58,8 @@
   const ACCOUNTS_VIEW_ID = "agy-settings-accounts-view";
   const SETTINGS_MODS_TAB_ID = "agy-settings-tab-mods";
   const MODS_VIEW_ID = "agy-settings-mods-view";
+  const SETTINGS_MM_TAB_ID = "agy-settings-tab-multimonitor";
+  const MM_VIEW_ID = "agy-settings-multimonitor-view";
   const DEFAULT_MODS = {
     accountSwitcher: true,
     neonModelLock: true,
@@ -66,6 +68,8 @@
     snowEffect: true,
     onboardingBypass: true,
     instantSettings: true,
+    multiMonitor: true,
+    browserTabBar: true,
   };
   const MOD_DEFINITIONS = [
     {
@@ -102,6 +106,16 @@
       id: "instantSettings",
       title: "Instant Settings Injection",
       description: "Inject Settings tabs, Appearance, and profile UI immediately without idle delay.",
+    },
+    {
+      id: "multiMonitor",
+      title: "Multi-Monitor Bridge",
+      description: "Bridge two taskbar-aware windows across monitors with live active/inactive chat rearrangement.",
+    },
+    {
+      id: "browserTabBar",
+      title: "Browser Tab Bar & Repositionable Sidebar",
+      description: "Google-style top/bottom/left/right tab strip with folder groups, pinned tabs, drag reorder, and right-click menu.",
     },
   ];
   const SAVED_BG_BEFORE_DISABLE_KEY = "agy.savedBgBeforeDisable.v1";
@@ -239,6 +253,19 @@
       }
       maskNativeGreetings();
       maskSettingsDialogIdentity();
+    }
+    if (!isModEnabled("multiMonitor")) {
+      hideMultiMonitorView();
+      const mmTab = document.getElementById(SETTINGS_MM_TAB_ID);
+      if (mmTab) mmTab.remove();
+      window.__agyMultiMonitorUi?.destroy?.();
+    } else if (window.__agyMultiMonitorUi) {
+      initMultiMonitorAndTabStrip();
+    }
+    if (!isModEnabled("browserTabBar")) {
+      window.__agyTabStrip?.destroy?.();
+    } else if (window.__agyTabStrip) {
+      initMultiMonitorAndTabStrip();
     }
     if (modsTabActive) renderModsViewContent();
     lastFullWalkAt = 0;
@@ -1124,7 +1151,7 @@
       if (!isSettings && !isSsh) continue;
       if (
         el.closest(
-          `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
+          `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`
         )
       ) {
         continue;
@@ -3045,8 +3072,9 @@
       if (
         btn.id === SETTINGS_TAB_ID ||
         btn.id === SETTINGS_MODS_TAB_ID ||
+        btn.id === SETTINGS_MM_TAB_ID ||
         btn.closest(
-          `#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}`
+          `#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`
         )
       ) {
         continue;
@@ -3311,6 +3339,7 @@
   }
 
   let modsTabActive = false;
+  let mmTabActive = false;
   function renderModsViewContent() {
     const view = document.getElementById(MODS_VIEW_ID);
     if (!view) return;
@@ -3318,8 +3347,50 @@
     view.appendChild(buildModsManagerContent());
   }
 
+  function renderMultiMonitorViewContent() {
+    const view = document.getElementById(MM_VIEW_ID);
+    if (!view) return;
+    if (window.__agyMultiMonitorUi && typeof window.__agyMultiMonitorUi.renderInto === "function") {
+      window.__agyMultiMonitorUi.renderInto(view);
+      return;
+    }
+    view.textContent = "Multi-Monitor UI module is not loaded yet.";
+  }
+
+  function showMultiMonitorView(navInfo) {
+    hideAccountsView();
+    hideModsView();
+    mmTabActive = true;
+    const tabBtn = document.getElementById(SETTINGS_MM_TAB_ID);
+    if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
+    if (!navInfo?.modalRow || !navInfo?.contentPane) return;
+    let view = document.getElementById(MM_VIEW_ID);
+    if (!view) {
+      view = document.createElement("div");
+      view.id = MM_VIEW_ID;
+    }
+    navInfo.contentPane.style.display = "none";
+    navInfo.contentPane.dataset.agyHiddenByMm = "1";
+    navInfo.contentPane.after(view);
+    view.hidden = false;
+    renderMultiMonitorViewContent();
+  }
+
+  function hideMultiMonitorView() {
+    mmTabActive = false;
+    const tabBtn = document.getElementById(SETTINGS_MM_TAB_ID);
+    if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "false");
+    const view = document.getElementById(MM_VIEW_ID);
+    if (view) view.hidden = true;
+    for (const hidden of document.querySelectorAll("[data-agy-hidden-by-mm='1']")) {
+      hidden.style.display = "";
+      delete hidden.dataset.agyHiddenByMm;
+    }
+  }
+
   function showModsView(navInfo) {
     hideAccountsView();
+    hideMultiMonitorView();
     modsTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_MODS_TAB_ID);
     if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
@@ -3350,6 +3421,7 @@
 
   function showAccountsView(navInfo) {
     hideModsView();
+    hideMultiMonitorView();
     accountsTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_TAB_ID);
     if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
@@ -5050,6 +5122,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (ap) ap.remove();
       if (accountsTabActive) hideAccountsView();
       if (modsTabActive) hideModsView();
+      if (mmTabActive) hideMultiMonitorView();
       return;
     }
 
@@ -5120,6 +5193,75 @@ html.agy-custom-theme-active .agy-btn-primary {
         info.listContainer.appendChild(modsItemNode);
       }
     }
+    // Also inject the Multi-Monitor tab right after Mods.
+    const existingMmTab = document.getElementById(SETTINGS_MM_TAB_ID);
+    if (!isModEnabled("multiMonitor")) {
+      if (existingMmTab) existingMmTab.remove();
+      if (mmTabActive) hideMultiMonitorView();
+    } else if (!existingMmTab || !info.listContainer?.contains(existingMmTab)) {
+      if (existingMmTab) existingMmTab.remove();
+      const mmItemNode = info.sampleItemNode.cloneNode(true);
+      const mmBtn =
+        mmItemNode.matches("button, [role='tab'], a, [role='button']")
+          ? mmItemNode
+          : mmItemNode.querySelector("button, [role='tab'], a, [role='button']") || mmItemNode;
+      mmBtn.id = SETTINGS_MM_TAB_ID;
+      mmBtn.setAttribute("data-agy-tab-active", mmTabActive ? "true" : "false");
+      mmBtn.removeAttribute("aria-current");
+      mmBtn.setAttribute("aria-selected", "false");
+      mmBtn.classList.remove("is-active");
+      let mmReplacedText = false;
+      const mmWalker = document.createTreeWalker(mmBtn, NodeFilter.SHOW_TEXT);
+      let mmTxtNode;
+      while ((mmTxtNode = mmWalker.nextNode())) {
+        if ((mmTxtNode.nodeValue || "").trim()) {
+          mmTxtNode.nodeValue = "Multi-Monitor";
+          mmReplacedText = true;
+          break;
+        }
+      }
+      if (!mmReplacedText) mmBtn.textContent = "Multi-Monitor";
+      const mmSvg = mmBtn.querySelector("svg");
+      if (mmSvg) {
+        mmSvg.setAttribute("viewBox", "0 0 24 24");
+        mmSvg.setAttribute("fill", "none");
+        mmSvg.setAttribute("stroke", "currentColor");
+        mmSvg.setAttribute("stroke-width", "2");
+        mmSvg.setAttribute("stroke-linecap", "round");
+        mmSvg.setAttribute("stroke-linejoin", "round");
+        mmSvg.innerHTML =
+          '<rect x="2" y="4" width="9" height="12" rx="1.5"/>' +
+          '<rect x="13" y="4" width="9" height="12" rx="1.5"/>' +
+          '<path d="M5 20h3M16 20h3M11 10h2"/>';
+      }
+      mmBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        lastClickedSettingsTab = "multi-monitor";
+        for (const sib of info.siblingBtns) {
+          if (sib === mmBtn) continue;
+          sib.setAttribute("aria-selected", "false");
+          sib.removeAttribute("aria-current");
+          sib.classList.remove("is-active");
+        }
+        const latest = findSettingsNavInfo() || info;
+        showMultiMonitorView(latest);
+        syncAppearancePanel(latest);
+      });
+      const modsEl = document.getElementById(SETTINGS_MODS_TAB_ID);
+      const modsItem = modsEl?.closest("li, div") && modsEl.parentElement === info.listContainer ? modsEl : modsEl?.parentElement;
+      if (modsItem && modsItem.parentElement === info.listContainer) {
+        modsItem.insertAdjacentElement("afterend", mmItemNode);
+      } else if (info.insertAfterBtn && info.insertAfterBtn.parentElement === info.listContainer) {
+        info.insertAfterBtn.insertAdjacentElement("afterend", mmItemNode);
+      } else if (info.listContainer) {
+        info.listContainer.appendChild(mmItemNode);
+      }
+    }
+    const mountedMmTab = document.getElementById(SETTINGS_MM_TAB_ID);
+    if (mountedMmTab) {
+      mountedMmTab.setAttribute("data-agy-tab-active", mmTabActive ? "true" : "false");
+    }
     const mountedModsTab = document.getElementById(SETTINGS_MODS_TAB_ID);
     if (mountedModsTab) {
       mountedModsTab.setAttribute("data-agy-tab-active", modsTabActive ? "true" : "false");
@@ -5136,6 +5278,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           lastClickedSettingsTab = (sib.textContent || "").trim().toLowerCase();
           hideAccountsView();
           hideModsView();
+          hideMultiMonitorView();
           requestAnimationFrame(() => {
             const latest = findSettingsNavInfo() || info;
             syncAppearancePanel(latest);
@@ -6244,14 +6387,161 @@ html.agy-custom-theme-active .agy-btn-primary {
     });
   }
 
+  function findNativeSidebarButton(matchFn) {
+    const candidates = document.querySelectorAll("button, a, [role='button']");
+    for (const el of candidates) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (
+        el.closest(
+          `#${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu, [role='dialog']`
+        )
+      ) {
+        continue;
+      }
+      if (matchFn(el)) return el;
+    }
+    return null;
+  }
+
+  function clickNativeSettingsButton() {
+    const btn = findNativeSidebarButton((el) => {
+      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+      const aria = (el.getAttribute("aria-label") || "").trim();
+      return /^settings$/i.test(txt) || /^settings$/i.test(aria);
+    });
+    if (btn) btn.click();
+    return Boolean(btn);
+  }
+
+  function clickNativeSshButton() {
+    const btn = findNativeSidebarButton((el) => {
+      if (el.dataset?.agyRole === "ssh-pill") return true;
+      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+      return /^ssh:\s*\S+/i.test(txt) && txt.length <= 48;
+    });
+    if (btn) btn.click();
+    return Boolean(btn);
+  }
+
+  function openMultiMonitorSettingsFromUi() {
+    const nav = findSettingsNavInfo();
+    if (nav) {
+      showMultiMonitorView(nav);
+      return;
+    }
+    clickNativeSettingsButton();
+    setTimeout(() => {
+      const latest = findSettingsNavInfo();
+      if (latest) showMultiMonitorView(latest);
+    }, 180);
+  }
+
+  function syncTabStripProfileAndMm() {
+    const strip = window.__agyTabStrip;
+    if (!strip) return;
+    if (typeof strip.setProfileInfo === "function") {
+      strip.setProfileInfo({
+        displayName: latestIdentity?.displayName || DEFAULT_DISPLAY_NAME,
+        planLabel: getActiveAccountPlanLabel(),
+        avatarUrl: getAvatarUrl(),
+      });
+    }
+    const mmState = window.__agyMultiMonitorUi?.getState?.();
+    if (mmState && typeof strip.setMultiMonitorInfo === "function") {
+      const paneAssignments = {};
+      for (const id of mmState.primaryIds || []) paneAssignments[id] = "primary";
+      for (const id of mmState.secondaryIds || []) paneAssignments[id] = "secondary";
+      strip.setMultiMonitorInfo({
+        enabled: Boolean(mmState.config?.enabled),
+        paneAssignments,
+      });
+    }
+  }
+
+  let tabStripAndMmBound = false;
+  function initMultiMonitorAndTabStrip() {
+    if (isModEnabled("multiMonitor") && window.__agyMultiMonitorUi?.init) {
+      window.__agyMultiMonitorUi.setCallbacks?.({
+        onStateChange: () => {
+          syncTabStripProfileAndMm();
+          if (mmTabActive) renderMultiMonitorViewContent();
+        },
+      });
+      window.__agyMultiMonitorUi.init({
+        onStateChange: () => {
+          syncTabStripProfileAndMm();
+          if (mmTabActive) renderMultiMonitorViewContent();
+        },
+      });
+    }
+
+    if (isModEnabled("browserTabBar") && window.__agyTabStrip?.init) {
+      window.__agyTabStrip.setCallbacks?.({
+        openSettings: () => {
+          clickNativeSettingsButton();
+        },
+        openSsh: () => {
+          clickNativeSshButton();
+        },
+        openProfileMenu: (anchorEl) => {
+          if (anchorEl instanceof HTMLElement) {
+            currentAnchor = anchorEl;
+            toggleMenu();
+          }
+        },
+        toggleMultiMonitor: () => {
+          const bridge = window.agyMultiMonitorBridge;
+          const cur = Boolean(window.__agyMultiMonitorUi?.getState?.()?.config?.enabled);
+          if (bridge && typeof bridge.setEnabled === "function") {
+            void bridge.setEnabled(!cur);
+          } else {
+            openMultiMonitorSettingsFromUi();
+          }
+        },
+        openMultiMonitorSettings: () => {
+          openMultiMonitorSettingsFromUi();
+        },
+        moveToMonitor: (convId, side) => {
+          void window.agyMultiMonitorBridge?.moveConversation?.(convId, side);
+        },
+        openConversation: (convId) => {
+          if (!convId) return;
+          const target = `/c/${convId}`;
+          window.history.pushState(null, "", target);
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        },
+        newConversation: () => {
+          window.history.pushState(null, "", "/");
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        },
+        getProfileSummary: () => ({
+          displayName: latestIdentity?.displayName || DEFAULT_DISPLAY_NAME,
+          planLabel: getActiveAccountPlanLabel(),
+          avatarUrl: getAvatarUrl(),
+        }),
+      });
+      if (!tabStripAndMmBound) {
+        tabStripAndMmBound = true;
+        window.__agyTabStrip.init();
+      } else {
+        window.__agyTabStrip.mount?.();
+        window.__agyTabStrip.refresh?.();
+      }
+      syncTabStripProfileAndMm();
+    }
+  }
+
   // Inject settings, profile bar, and theme immediately at startup without waiting for async RPCs.
   ensureOnboardingStorageAccepted(null);
   runDomPass(true);
+  initMultiMonitorAndTabStrip();
   void Promise.all([refreshStatus(), refreshConfigAndIdentity(), refreshUsage(false)]).then(() => {
     hydrateConfigAppearance(latestConfig, { forceTheme: true });
     ensureOnboardingStorageAccepted(latestStatus?.activeEmail || null);
     scheduleAccountUiRender();
+    syncTabStripProfileAndMm();
     if (modsTabActive) renderModsViewContent();
+    if (mmTabActive) renderMultiMonitorViewContent();
     runDomPass(true);
   });
 
@@ -6283,6 +6573,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (currentAnchor) cleanupAnchor(currentAnchor);
     hideAccountsView();
     hideModsView();
+    hideMultiMonitorView();
+    window.__agyTabStrip?.destroy?.();
+    window.__agyMultiMonitorUi?.destroy?.();
     removeInjectedAccountsTab();
     closeAppearanceModal();
     for (const id of [
@@ -6291,12 +6584,17 @@ html.agy-custom-theme-active .agy-btn-primary {
       CHAT_NOTE_ID,
       SETTINGS_TAB_ID,
       SETTINGS_MODS_TAB_ID,
+      SETTINGS_MM_TAB_ID,
       ACCOUNTS_VIEW_ID,
       MODS_VIEW_ID,
+      MM_VIEW_ID,
       APPEARANCE_PANEL_ID,
       SNOW_MOD_STYLE_ID,
       SETUP_BACKDROP_ID,
       ADD_ACCOUNT_BACKDROP_ID,
+      "agy-browser-tabstrip",
+      "agy-sidebar-context-menu",
+      "agy-sidebar-restore-pill",
       "agy-sidebar-browser-btn",
       "agy-welcome-sync-btn",
       "agy-settings-backgrounds-tab",

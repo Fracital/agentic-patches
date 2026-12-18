@@ -1,0 +1,1861 @@
+(() => {
+  "use strict";
+
+  const STORAGE_KEY = "agy.tabStrip.v1";
+  const ROOT_ID = "agy-browser-tabstrip";
+  const RESTORE_PILL_ID = "agy-sidebar-restore-pill";
+  const CONTEXT_MENU_ID = "agy-sidebar-context-menu";
+
+  const GROUP_COLORS = [
+    { id: "blue", hex: "#4285f4" },
+    { id: "pink", hex: "#f43f5e" },
+    { id: "green", hex: "#34a853" },
+    { id: "amber", hex: "#fbbc04" },
+    { id: "purple", hex: "#a855f7" },
+    { id: "cyan", hex: "#06b6d4" },
+    { id: "orange", hex: "#fb923c" },
+    { id: "teal", hex: "#14b8a6" },
+  ];
+
+  const GROUP_COLOR_BY_ID = Object.create(null);
+  const GROUP_COLOR_ID_BY_HEX = Object.create(null);
+  for (const entry of GROUP_COLORS) {
+    GROUP_COLOR_BY_ID[entry.id] = entry.hex;
+    GROUP_COLOR_ID_BY_HEX[entry.hex.toLowerCase()] = entry.id;
+  }
+
+  const VALID_POSITIONS = ["top", "left", "right", "bottom"];
+
+  const POSITION_OPTIONS = [
+    { id: "top", label: "Top (Browser Tabs)" },
+    { id: "left", label: "Vertical Left" },
+    { id: "right", label: "Vertical Right" },
+    { id: "bottom", label: "Bottom (Browser Tabs)" },
+  ];
+
+  const DEFAULT_TAB_STRIP_STATE = {
+    position: "left",
+    visible: true,
+    pinnedIds: [],
+    tabOrder: [],
+    groups: {},
+    tabGroupMap: {},
+  };
+
+  function isPlainObject(value) {
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function normalizeId(value) {
+    if (value === null || value === undefined) return "";
+    return String(value).trim();
+  }
+
+  function uniqueStringList(value) {
+    if (!Array.isArray(value)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of value) {
+      const id = normalizeId(item);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
+
+  function normalizeGroupColor(color, fallback = "blue") {
+    const raw = String(color || "").trim().toLowerCase();
+    if (GROUP_COLOR_BY_ID[raw]) return raw;
+    if (GROUP_COLOR_ID_BY_HEX[raw]) return GROUP_COLOR_ID_BY_HEX[raw];
+    const fb = String(fallback || "blue").trim().toLowerCase();
+    return GROUP_COLOR_BY_ID[fb] ? fb : "blue";
+  }
+
+  function getGroupColorHex(color) {
+    const id = normalizeGroupColor(color, "blue");
+    return GROUP_COLOR_BY_ID[id] || GROUP_COLORS[0].hex;
+  }
+
+  function slugifyGroupId(value) {
+    const base = String(value || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    return base || "group";
+  }
+
+  function cloneState(state) {
+    const groups = {};
+    for (const [gid, g] of Object.entries(state.groups || {})) {
+      groups[gid] = {
+        id: g.id,
+        name: g.name,
+        folderPath: g.folderPath,
+        color: g.color,
+        collapsed: Boolean(g.collapsed),
+      };
+    }
+    return {
+      position: state.position,
+      visible: Boolean(state.visible),
+      pinnedIds: [...(state.pinnedIds || [])],
+      tabOrder: [...(state.tabOrder || [])],
+      groups,
+      tabGroupMap: { ...(state.tabGroupMap || {}) },
+    };
+  }
+
+  function sanitizeTabStripState(raw) {
+    const src = isPlainObject(raw) ? raw : {};
+    const rawPos = String(src.position || "").trim().toLowerCase();
+    const position = VALID_POSITIONS.includes(rawPos)
+      ? rawPos
+      : DEFAULT_TAB_STRIP_STATE.position;
+    const visible = typeof src.visible === "boolean" ? src.visible : true;
+    const pinnedIds = uniqueStringList(src.pinnedIds);
+    const tabOrder = uniqueStringList(src.tabOrder);
+
+    const groups = {};
+    if (isPlainObject(src.groups)) {
+      for (const [rawKey, rawGroup] of Object.entries(src.groups)) {
+        if (!isPlainObject(rawGroup)) continue;
+        const id = normalizeId(rawGroup.id) || normalizeId(rawKey);
+        if (!id) continue;
+        const name = String(rawGroup.name || "").trim() || id;
+        const folderPath = String(rawGroup.folderPath || "").trim();
+        const color = normalizeGroupColor(rawGroup.color, "blue");
+        const collapsed = Boolean(rawGroup.collapsed);
+        groups[id] = { id, name, folderPath, color, collapsed };
+      }
+    }
+
+    const tabGroupMap = {};
+    if (isPlainObject(src.tabGroupMap)) {
+      for (const [rawConvId, rawGroupId] of Object.entries(src.tabGroupMap)) {
+        const convId = normalizeId(rawConvId);
+        const groupId = normalizeId(rawGroupId);
+        if (!convId || !groupId) continue;
+        if (!Object.prototype.hasOwnProperty.call(groups, groupId)) continue;
+        tabGroupMap[convId] = groupId;
+      }
+    }
+
+    return { position, visible, pinnedIds, tabOrder, groups, tabGroupMap };
+  }
+
+  function reorderTabs(tabOrder, draggedId, targetId, placement = "before") {
+    const list = uniqueStringList(tabOrder);
+    const drag = normalizeId(draggedId);
+    const target = normalizeId(targetId);
+    if (!drag || !target || drag === target) return list;
+
+    const targetInitialIdx = list.indexOf(target);
+    if (targetInitialIdx === -1) {
+      if (!list.includes(drag)) list.push(drag);
+      return list;
+    }
+
+    const withoutDragged = list.filter((id) => id !== drag);
+    const targetIdx = withoutDragged.indexOf(target);
+    const insertAt = placement === "after" ? targetIdx + 1 : targetIdx;
+    withoutDragged.splice(insertAt, 0, drag);
+    return withoutDragged;
+  }
+
+  function togglePinTab(state, convId) {
+    const next = sanitizeTabStripState(state);
+    const id = normalizeId(convId);
+    if (!id) return next;
+    const idx = next.pinnedIds.indexOf(id);
+    if (idx >= 0) {
+      next.pinnedIds = next.pinnedIds.filter((item) => item !== id);
+    } else {
+      next.pinnedIds = [...next.pinnedIds, id];
+    }
+    return next;
+  }
+
+  function assignTabToGroup(state, convId, groupId) {
+    const next = sanitizeTabStripState(state);
+    const cid = normalizeId(convId);
+    if (!cid) return next;
+    if (groupId === null || groupId === undefined || normalizeId(groupId) === "") {
+      delete next.tabGroupMap[cid];
+      return next;
+    }
+    const gid = normalizeId(groupId);
+    if (!Object.prototype.hasOwnProperty.call(next.groups, gid)) {
+      return next;
+    }
+    next.tabGroupMap[cid] = gid;
+    return next;
+  }
+
+  function createOrUpdateFolderGroup(state, input) {
+    const next = sanitizeTabStripState(state);
+    const spec = isPlainObject(input) ? input : {};
+    const explicitId = normalizeId(spec.id);
+
+    let id = explicitId;
+    let existing =
+      explicitId && Object.prototype.hasOwnProperty.call(next.groups, explicitId)
+        ? next.groups[explicitId]
+        : null;
+
+    if (!id) {
+      const baseSlug = slugifyGroupId(spec.name || spec.folderPath || "group");
+      id = baseSlug;
+      let counter = 2;
+      while (Object.prototype.hasOwnProperty.call(next.groups, id)) {
+        id = `${baseSlug}-${counter}`;
+        counter += 1;
+      }
+      existing = null;
+    }
+
+    const hasName = Object.prototype.hasOwnProperty.call(spec, "name");
+    const hasFolderPath = Object.prototype.hasOwnProperty.call(spec, "folderPath");
+    const hasColor = Object.prototype.hasOwnProperty.call(spec, "color");
+    const hasCollapsed = Object.prototype.hasOwnProperty.call(spec, "collapsed");
+
+    const nameRaw = hasName ? String(spec.name || "").trim() : existing ? existing.name : "";
+    const name = nameRaw || (existing ? existing.name : id);
+    const folderPath = hasFolderPath
+      ? String(spec.folderPath || "").trim()
+      : existing
+        ? existing.folderPath
+        : "";
+    const color = hasColor
+      ? normalizeGroupColor(spec.color, existing ? existing.color : "blue")
+      : existing
+        ? existing.color
+        : "blue";
+    const collapsed = hasCollapsed
+      ? Boolean(spec.collapsed)
+      : existing
+        ? Boolean(existing.collapsed)
+        : false;
+
+    const group = { id, name, folderPath, color, collapsed };
+    next.groups[id] = group;
+    return { state: next, group: { ...group } };
+  }
+
+  function deleteFolderGroup(state, groupId) {
+    const next = sanitizeTabStripState(state);
+    const gid = normalizeId(groupId);
+    if (!gid || !Object.prototype.hasOwnProperty.call(next.groups, gid)) {
+      return next;
+    }
+    delete next.groups[gid];
+    const filteredMap = {};
+    for (const [cid, mappedGid] of Object.entries(next.tabGroupMap)) {
+      if (mappedGid !== gid) filteredMap[cid] = mappedGid;
+    }
+    next.tabGroupMap = filteredMap;
+    return next;
+  }
+
+  function toggleGroupCollapsed(state, groupId) {
+    const next = sanitizeTabStripState(state);
+    const gid = normalizeId(groupId);
+    if (!gid || !Object.prototype.hasOwnProperty.call(next.groups, gid)) {
+      return next;
+    }
+    const existing = next.groups[gid];
+    next.groups[gid] = {
+      ...existing,
+      collapsed: !existing.collapsed,
+    };
+    return next;
+  }
+
+  function buildOrderedTabRenderModel(tabs, state) {
+    const cleanState = sanitizeTabStripState(state);
+    const rawTabs = Array.isArray(tabs) ? tabs : [];
+
+    const byId = new Map();
+    const originalOrder = [];
+    for (const tab of rawTabs) {
+      if (!isPlainObject(tab)) continue;
+      const id = normalizeId(tab.id);
+      if (!id || byId.has(id)) continue;
+      byId.set(id, { ...tab, id });
+      originalOrder.push(id);
+    }
+
+    const pinnedSet = new Set();
+    const pinned = [];
+    for (const pid of cleanState.pinnedIds) {
+      if (byId.has(pid) && !pinnedSet.has(pid)) {
+        pinnedSet.add(pid);
+        pinned.push(byId.get(pid));
+      }
+    }
+
+    const orderedIds = [];
+    const seen = new Set();
+    for (const oid of cleanState.tabOrder) {
+      if (byId.has(oid) && !seen.has(oid)) {
+        seen.add(oid);
+        orderedIds.push(oid);
+      }
+    }
+    for (const oid of originalOrder) {
+      if (!seen.has(oid)) {
+        seen.add(oid);
+        orderedIds.push(oid);
+      }
+    }
+
+    const entries = [];
+    const groupEntryById = new Map();
+
+    for (const id of orderedIds) {
+      if (pinnedSet.has(id)) continue;
+      const tab = byId.get(id);
+      const gid = cleanState.tabGroupMap[id];
+      if (gid && Object.prototype.hasOwnProperty.call(cleanState.groups, gid)) {
+        let entry = groupEntryById.get(gid);
+        if (!entry) {
+          entry = {
+            kind: "group",
+            group: { ...cleanState.groups[gid] },
+            tabs: [],
+          };
+          groupEntryById.set(gid, entry);
+          entries.push(entry);
+        }
+        entry.tabs.push(tab);
+      } else {
+        entries.push({ kind: "tab", tab });
+      }
+    }
+
+    return { pinned, entries };
+  }
+
+  function createBrowserController() {
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    let state = loadState();
+    let callbacks = {};
+    let dataOverride = null;
+    let multiMonitorInfo = null;
+    let profileInfo = null;
+    let mountContainer = null;
+    let mounted = false;
+    let rootEl = null;
+    let restorePillEl = null;
+    let menuEl = null;
+    let dragState = null;
+    let lastRenderedTabs = [];
+    let listenersBound = false;
+    let observer = null;
+    let refreshTimer = null;
+    let lastPathname = "";
+
+    function loadState() {
+      try {
+        const raw = window.localStorage?.getItem(STORAGE_KEY);
+        if (raw) return sanitizeTabStripState(JSON.parse(raw));
+      } catch (_err) {
+        // Ignore storage read errors in restricted contexts.
+      }
+      return sanitizeTabStripState(DEFAULT_TAB_STRIP_STATE);
+    }
+
+    function persistState(nextState) {
+      try {
+        window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(nextState));
+      } catch (_err) {
+        // Ignore storage quota or sandbox errors.
+      }
+      try {
+        const bridge = window.agyAccountBridge;
+        if (bridge && typeof bridge.saveConfig === "function") {
+          void Promise.resolve(bridge.saveConfig({ tabStrip: cloneState(nextState) })).catch(
+            () => {}
+          );
+        }
+      } catch (_err) {
+        // Ignore bridge errors so local UI stays responsive.
+      }
+    }
+
+    function commitState(nextState, { persist = true, notify = true } = {}) {
+      state = sanitizeTabStripState(nextState);
+      if (persist) persistState(state);
+      applyDocumentAttrs();
+      render();
+      if (notify && typeof callbacks.onStateChange === "function") {
+        try {
+          callbacks.onStateChange(cloneState(state));
+        } catch (_err) {
+          // Callback errors should not break tab strip rendering.
+        }
+      }
+    }
+
+    function applyDocumentAttrs() {
+      if (!document.documentElement) return;
+      document.documentElement.dataset.agySidebarPos = state.position;
+      document.documentElement.dataset.agySidebarHidden = state.visible ? "0" : "1";
+    }
+
+    function makeSvg(viewBox, pathDefs) {
+      const svg = document.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("viewBox", viewBox);
+      svg.setAttribute("width", "16");
+      svg.setAttribute("height", "16");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "1.75");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.setAttribute("aria-hidden", "true");
+      for (const def of pathDefs) {
+        const el = document.createElementNS(SVG_NS, def.tag || "path");
+        for (const [k, v] of Object.entries(def)) {
+          if (k === "tag") continue;
+          el.setAttribute(k, String(v));
+        }
+        svg.appendChild(el);
+      }
+      return svg;
+    }
+
+    function makeMonitorIcon() {
+      return makeSvg("0 0 24 24", [
+        { tag: "rect", x: "2", y: "4", width: "9", height: "7", rx: "1.5" },
+        { tag: "rect", x: "13", y: "4", width: "9", height: "7", rx: "1.5" },
+        { tag: "path", d: "M6.5 11v3m11-3v3M4 14h5m6 0h5" },
+      ]);
+    }
+
+    function makeSshIcon() {
+      return makeSvg("0 0 24 24", [
+        { tag: "rect", x: "3", y: "4", width: "18", height: "6", rx: "1.5" },
+        { tag: "rect", x: "3", y: "14", width: "18", height: "6", rx: "1.5" },
+        { tag: "circle", cx: "7", cy: "7", r: "0.75", fill: "currentColor" },
+        { tag: "circle", cx: "7", cy: "17", r: "0.75", fill: "currentColor" },
+        { tag: "path", d: "M11 7h6m-6 10h6" },
+      ]);
+    }
+
+    function makeSettingsIcon() {
+      return makeSvg("0 0 24 24", [
+        { tag: "circle", cx: "12", cy: "12", r: "3" },
+        {
+          d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
+        },
+      ]);
+    }
+
+    function makeRestoreIcon(pos) {
+      const paths = {
+        top: [{ d: "M4 6h16M12 10v8m0 0-4-4m4 4 4-4" }],
+        bottom: [{ d: "M4 18h16M12 14V6m0 0-4 4m4-4 4 4" }],
+        left: [{ d: "M6 4v16m4-8h8m0 0-4-4m4 4-4 4" }],
+        right: [{ d: "M18 4v16m-4-8H6m0 0 4-4m-4 4 4 4" }],
+      };
+      return makeSvg("0 0 24 24", paths[pos] || paths.left);
+    }
+
+    function parseConvIdsFromPathname(pathname) {
+      const m = /\/c\/([^/?#]+)/.exec(String(pathname || ""));
+      if (!m) return [];
+      const out = [];
+      for (const part of m[1].split("+")) {
+        let decoded = part;
+        try {
+          decoded = decodeURIComponent(part);
+        } catch (_err) {
+          decoded = part;
+        }
+        const id = normalizeId(decoded);
+        if (id && !out.includes(id)) out.push(id);
+      }
+      return out;
+    }
+
+    function getNativeSidebarElements() {
+      const found = [];
+      const seen = new Set();
+      const selector = 'aside, [data-testid*="sidebar" i], [class*="sidebar" i]';
+      let nodes = [];
+      try {
+        nodes = document.querySelectorAll(selector);
+      } catch (_err) {
+        return [];
+      }
+      for (const el of nodes) {
+        if (!el || seen.has(el)) continue;
+        if (
+          el.id === ROOT_ID ||
+          el.id === RESTORE_PILL_ID ||
+          el.id === CONTEXT_MENU_ID ||
+          (rootEl && rootEl.contains(el)) ||
+          (menuEl && menuEl.contains(el))
+        ) {
+          continue;
+        }
+        seen.add(el);
+        found.push(el);
+      }
+      return found;
+    }
+
+    function extractFolderHint(el) {
+      let cur = el;
+      for (let depth = 0; depth < 6 && cur; depth += 1) {
+        const attrFolder =
+          cur.getAttribute?.("data-folder") || cur.getAttribute?.("data-project") || "";
+        if (attrFolder.trim()) return attrFolder.trim();
+        let prev = cur.previousElementSibling;
+        while (prev) {
+          const tag = String(prev.tagName || "").toUpperCase();
+          if (tag === "H2" || tag === "H3" || tag === "H4" || tag === "HEADER") {
+            const text = String(prev.textContent || "").trim();
+            if (text && text.length <= 64) return text;
+          }
+          const heading = prev.querySelector?.("h2, h3, h4");
+          if (heading) {
+            const text = String(heading.textContent || "").trim();
+            if (text && text.length <= 64) return text;
+          }
+          prev = prev.previousElementSibling;
+        }
+        cur = cur.parentElement;
+      }
+      return "";
+    }
+
+    function discoverTabsFromDom() {
+      const activeIds = new Set(parseConvIdsFromPathname(window.location?.pathname || ""));
+      const tabs = [];
+      const seen = new Set();
+
+      const sidebars = getNativeSidebarElements();
+      for (const sidebar of sidebars) {
+        let items = [];
+        try {
+          items = sidebar.querySelectorAll(
+            'a[href*="/c/"], [data-conv-id], [data-conversation-id]'
+          );
+        } catch (_err) {
+          continue;
+        }
+        for (const el of items) {
+          let id =
+            normalizeId(el.getAttribute?.("data-conv-id")) ||
+            normalizeId(el.getAttribute?.("data-conversation-id"));
+          if (!id) {
+            const href = el.getAttribute?.("href") || "";
+            const parsed = parseConvIdsFromPathname(href);
+            if (parsed.length > 0) id = parsed[0];
+          }
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+
+          const rawTitle =
+            el.getAttribute?.("title") ||
+            el.getAttribute?.("aria-label") ||
+            el.textContent ||
+            "";
+          const title = rawTitle.replace(/\s+/g, " ").trim() || `Chat ${id.slice(0, 6)}`;
+          const isRunning = Boolean(
+            el.getAttribute?.("data-running") === "true" ||
+              el.getAttribute?.("data-running") === "1" ||
+              el.querySelector?.(
+                '[data-running="true"], [data-running="1"], .animate-spin, [class*="spinner" i], [aria-label*="running" i]'
+              )
+          );
+          const isActive = Boolean(
+            activeIds.has(id) ||
+              el.getAttribute?.("aria-current") === "page" ||
+              el.getAttribute?.("data-active") === "true" ||
+              el.getAttribute?.("data-active") === "1"
+          );
+          const folderPath = extractFolderHint(el);
+          tabs.push({ id, title, active: isActive, running: isRunning, folderPath });
+        }
+      }
+
+      for (const activeId of activeIds) {
+        if (!seen.has(activeId)) {
+          seen.add(activeId);
+          tabs.push({
+            id: activeId,
+            title: `Chat ${activeId.slice(0, 6)}`,
+            active: true,
+            running: false,
+            folderPath: "",
+          });
+        }
+      }
+
+      return tabs;
+    }
+
+    function getEffectiveMultiMonitor() {
+      const src =
+        (dataOverride && isPlainObject(dataOverride.multiMonitor)
+          ? dataOverride.multiMonitor
+          : null) ||
+        (isPlainObject(multiMonitorInfo) ? multiMonitorInfo : null) ||
+        {};
+      const active = Boolean(src.active || src.enabled);
+      const tabMonitors = isPlainObject(src.tabMonitors) ? src.tabMonitors : {};
+      return { active, tabMonitors };
+    }
+
+    function getEffectiveProfile() {
+      let cbProfile = null;
+      if (typeof callbacks.getProfileSummary === "function") {
+        try {
+          const res = callbacks.getProfileSummary();
+          if (isPlainObject(res)) cbProfile = res;
+        } catch (_err) {
+          cbProfile = null;
+        }
+      }
+      const src =
+        (dataOverride && isPlainObject(dataOverride.profile) ? dataOverride.profile : null) ||
+        (isPlainObject(profileInfo) ? profileInfo : null) ||
+        cbProfile ||
+        {};
+      const name = String(src.name || "Darcy Reed").trim() || "Darcy Reed";
+      const rawPlan = String(src.plan || "Ultra").trim();
+      const plan = rawPlan ? rawPlan.replace(/^\u00b7\s*/, "") : "Ultra";
+      const avatarUrl = String(src.avatarUrl || "").trim();
+      const initial =
+        String(src.initial || name.charAt(0) || "D")
+          .trim()
+          .charAt(0)
+          .toUpperCase() || "D";
+      return { name, plan, avatarUrl, initial };
+    }
+
+    function getEffectiveTabs() {
+      if (dataOverride && Array.isArray(dataOverride.tabs)) {
+        return dataOverride.tabs.filter((t) => isPlainObject(t) && normalizeId(t.id));
+      }
+      return discoverTabsFromDom();
+    }
+
+    function getMonogram(title) {
+      const clean = String(title || "")
+        .replace(/[^a-zA-Z0-9\s]/g, " ")
+        .trim();
+      if (!clean) return "C";
+      const parts = clean.split(/\s+/).filter(Boolean);
+      if (parts.length >= 2) {
+        return (parts[0].charAt(0) + parts[1].charAt(0)).toUpperCase();
+      }
+      return parts[0].slice(0, 2).toUpperCase();
+    }
+
+    function clearDropIndicators() {
+      if (!rootEl) return;
+      for (const el of rootEl.querySelectorAll("[data-drop-pos]")) {
+        el.removeAttribute("data-drop-pos");
+      }
+      for (const el of rootEl.querySelectorAll("[data-drop-target]")) {
+        el.removeAttribute("data-drop-target");
+      }
+      for (const el of rootEl.querySelectorAll(".agy-tab--dragging")) {
+        el.classList.remove("agy-tab--dragging");
+      }
+    }
+
+    function getCurrentNonPinnedTabIds() {
+      const pinnedSet = new Set(state.pinnedIds);
+      const ids = [];
+      for (const id of state.tabOrder) {
+        if (!pinnedSet.has(id) && !ids.includes(id)) ids.push(id);
+      }
+      for (const tab of lastRenderedTabs) {
+        const id = normalizeId(tab.id);
+        if (id && !pinnedSet.has(id) && !ids.includes(id)) ids.push(id);
+      }
+      return ids;
+    }
+
+    function getDropPlacement(ev, el) {
+      const rect = el.getBoundingClientRect();
+      const horizontal = state.position === "top" || state.position === "bottom";
+      if (horizontal) {
+        return ev.clientX >= rect.left + rect.width / 2 ? "after" : "before";
+      }
+      return ev.clientY >= rect.top + rect.height / 2 ? "after" : "before";
+    }
+
+    function readDraggedConvId(ev) {
+      if (dragState && dragState.convId) return dragState.convId;
+      try {
+        return normalizeId(ev.dataTransfer?.getData("text/plain"));
+      } catch (_err) {
+        return "";
+      }
+    }
+
+    function handleSelectTab(tab) {
+      if (typeof callbacks.onSelectTab === "function") {
+        callbacks.onSelectTab(tab.id, tab);
+        return;
+      }
+      const nextPath = `/c/${encodeURIComponent(tab.id)}`;
+      if (window.location?.pathname !== nextPath && window.history?.pushState) {
+        window.history.pushState({}, "", nextPath);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }
+    }
+
+    function handleCloseTab(tab) {
+      if (typeof callbacks.onCloseTab === "function") {
+        callbacks.onCloseTab(tab.id, tab);
+        return;
+      }
+      if (dataOverride && Array.isArray(dataOverride.tabs)) {
+        dataOverride = {
+          ...dataOverride,
+          tabs: dataOverride.tabs.filter((t) => normalizeId(t.id) !== tab.id),
+        };
+      }
+      const next = sanitizeTabStripState(state);
+      next.pinnedIds = next.pinnedIds.filter((id) => id !== tab.id);
+      next.tabOrder = next.tabOrder.filter((id) => id !== tab.id);
+      delete next.tabGroupMap[tab.id];
+      commitState(next);
+    }
+
+    function bindTabDragHandlers(tabEl, tab) {
+      tabEl.addEventListener("dragstart", (ev) => {
+        dragState = { convId: tab.id };
+        tabEl.classList.add("agy-tab--dragging");
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = "move";
+          try {
+            ev.dataTransfer.setData("text/plain", tab.id);
+          } catch (_err) {
+            // Ignore restricted dataTransfer writes.
+          }
+        }
+      });
+
+      tabEl.addEventListener("dragover", (ev) => {
+        const draggedId = readDraggedConvId(ev);
+        if (!draggedId || draggedId === tab.id) return;
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+        const placement = getDropPlacement(ev, tabEl);
+        for (const el of rootEl.querySelectorAll("[data-drop-pos]")) {
+          if (el !== tabEl) el.removeAttribute("data-drop-pos");
+        }
+        tabEl.setAttribute("data-drop-pos", placement);
+      });
+
+      tabEl.addEventListener("dragleave", (ev) => {
+        if (!tabEl.contains(ev.relatedTarget)) {
+          tabEl.removeAttribute("data-drop-pos");
+        }
+      });
+
+      tabEl.addEventListener("drop", (ev) => {
+        const draggedId = readDraggedConvId(ev);
+        if (!draggedId || draggedId === tab.id) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const placement = getDropPlacement(ev, tabEl);
+        clearDropIndicators();
+
+        const isTargetPinned = state.pinnedIds.includes(tab.id);
+        let next = sanitizeTabStripState(state);
+        if (isTargetPinned) {
+          if (!next.pinnedIds.includes(draggedId)) {
+            next.pinnedIds.push(draggedId);
+          }
+          next.pinnedIds = reorderTabs(next.pinnedIds, draggedId, tab.id, placement);
+        } else {
+          if (next.pinnedIds.includes(draggedId)) {
+            next.pinnedIds = next.pinnedIds.filter((id) => id !== draggedId);
+          }
+          const currentOrder = getCurrentNonPinnedTabIds();
+          if (!currentOrder.includes(draggedId)) currentOrder.push(draggedId);
+          next.tabOrder = reorderTabs(currentOrder, draggedId, tab.id, placement);
+          const targetGroupId = next.tabGroupMap[tab.id];
+          if (targetGroupId && next.groups[targetGroupId]) {
+            next.tabGroupMap[draggedId] = targetGroupId;
+          } else {
+            delete next.tabGroupMap[draggedId];
+          }
+        }
+        dragState = null;
+        commitState(next);
+      });
+
+      tabEl.addEventListener("dragend", () => {
+        dragState = null;
+        clearDropIndicators();
+      });
+    }
+
+    function createTabElement(tab, { pinned = false, mmInfo }) {
+      const tabEl = document.createElement("div");
+      tabEl.className = pinned ? "agy-tab agy-tab--pinned" : "agy-tab";
+      tabEl.setAttribute("role", "tab");
+      tabEl.setAttribute("tabindex", "0");
+      tabEl.setAttribute("draggable", "true");
+      tabEl.dataset.convId = tab.id;
+      tabEl.dataset.active = tab.active ? "1" : "0";
+      tabEl.dataset.running = tab.running ? "1" : "0";
+      tabEl.setAttribute("aria-selected", tab.active ? "true" : "false");
+      if (pinned) tabEl.dataset.pinned = "1";
+      tabEl.title = tab.title || tab.id;
+
+      const dot = document.createElement("span");
+      dot.className = "agy-tab-dot";
+      dot.setAttribute("aria-hidden", "true");
+      tabEl.appendChild(dot);
+
+      if (pinned) {
+        const mono = document.createElement("span");
+        mono.className = "agy-tab-monogram";
+        mono.textContent = getMonogram(tab.title || tab.id);
+        tabEl.appendChild(mono);
+      } else {
+        const titleEl = document.createElement("span");
+        titleEl.className = "agy-tab-title";
+        titleEl.textContent = tab.title || tab.id;
+        tabEl.appendChild(titleEl);
+      }
+
+      const assignedMonitor =
+        (mmInfo.active && (tab.monitor || mmInfo.tabMonitors[tab.id])) || null;
+      if (assignedMonitor) {
+        const badge = document.createElement("span");
+        badge.className = "agy-tab-monitor-badge";
+        const num = String(assignedMonitor).replace(/^M/i, "");
+        badge.textContent = `M${num}`;
+        tabEl.appendChild(badge);
+      }
+
+      if (!pinned) {
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "agy-tab-close";
+        closeBtn.textContent = "\u00d7";
+        closeBtn.setAttribute("aria-label", `Close ${tab.title || "tab"}`);
+        closeBtn.title = "Close tab";
+        closeBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          handleCloseTab(tab);
+        });
+        tabEl.appendChild(closeBtn);
+      }
+
+      tabEl.addEventListener("click", () => handleSelectTab(tab));
+      tabEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          handleSelectTab(tab);
+        }
+      });
+
+      bindTabDragHandlers(tabEl, tab);
+      return tabEl;
+    }
+
+    function createGroupElement(entry, mmInfo) {
+      const { group, tabs } = entry;
+      const groupEl = document.createElement("div");
+      groupEl.className = "agy-tab-group";
+      groupEl.dataset.groupId = group.id;
+      groupEl.dataset.collapsed = group.collapsed ? "1" : "0";
+      groupEl.style.setProperty("--agy-group-color", getGroupColorHex(group.color));
+
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = "agy-tab-group-pill";
+      pill.dataset.groupId = group.id;
+      pill.setAttribute("aria-expanded", group.collapsed ? "false" : "true");
+      pill.title = group.folderPath ? `${group.name} (${group.folderPath})` : group.name;
+
+      const dot = document.createElement("span");
+      dot.className = "agy-tab-group-dot";
+      dot.setAttribute("aria-hidden", "true");
+      pill.appendChild(dot);
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "agy-tab-group-name";
+      nameEl.textContent = group.name;
+      pill.appendChild(nameEl);
+
+      const countEl = document.createElement("span");
+      countEl.className = "agy-tab-group-count";
+      countEl.textContent = String(tabs.length);
+      pill.appendChild(countEl);
+
+      pill.addEventListener("click", () => {
+        commitState(toggleGroupCollapsed(state, group.id));
+      });
+
+      pill.addEventListener("dragover", (ev) => {
+        const draggedId = readDraggedConvId(ev);
+        if (!draggedId) return;
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+        pill.setAttribute("data-drop-target", "1");
+      });
+
+      pill.addEventListener("dragleave", (ev) => {
+        if (!pill.contains(ev.relatedTarget)) {
+          pill.removeAttribute("data-drop-target");
+        }
+      });
+
+      pill.addEventListener("drop", (ev) => {
+        const draggedId = readDraggedConvId(ev);
+        if (!draggedId) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        clearDropIndicators();
+        let next = sanitizeTabStripState(state);
+        if (next.pinnedIds.includes(draggedId)) {
+          next.pinnedIds = next.pinnedIds.filter((id) => id !== draggedId);
+        }
+        next = assignTabToGroup(next, draggedId, group.id);
+        dragState = null;
+        commitState(next);
+      });
+
+      groupEl.appendChild(pill);
+
+      const membersEl = document.createElement("div");
+      membersEl.className = "agy-tab-group-members";
+      membersEl.hidden = Boolean(group.collapsed);
+      for (const tab of tabs) {
+        membersEl.appendChild(createTabElement(tab, { pinned: false, mmInfo }));
+      }
+      groupEl.appendChild(membersEl);
+      return groupEl;
+    }
+
+    function ensureElements() {
+      const parent = mountContainer || document.body;
+      if (!parent) return false;
+
+      if (!rootEl) {
+        rootEl = document.createElement("div");
+        rootEl.id = ROOT_ID;
+        rootEl.setAttribute("role", "tablist");
+        rootEl.setAttribute("aria-label", "Conversation tab bar");
+      }
+      if (!rootEl.parentNode) {
+        parent.appendChild(rootEl);
+      }
+
+      if (!restorePillEl) {
+        restorePillEl = document.createElement("button");
+        restorePillEl.type = "button";
+        restorePillEl.id = RESTORE_PILL_ID;
+        restorePillEl.className = "agy-sidebar-restore-pill";
+        restorePillEl.addEventListener("click", () => {
+          commitState({ ...state, visible: true });
+        });
+      }
+      if (!restorePillEl.parentNode) {
+        parent.appendChild(restorePillEl);
+      }
+
+      return true;
+    }
+
+    function render() {
+      if (!mounted || !ensureElements()) return;
+
+      const tabs = getEffectiveTabs();
+      lastRenderedTabs = tabs;
+      const model = buildOrderedTabRenderModel(tabs, state);
+      const mmInfo = getEffectiveMultiMonitor();
+      const profile = getEffectiveProfile();
+
+      rootEl.className = `agy-tabstrip agy-tabstrip--${state.position}`;
+      rootEl.dataset.pos = state.position;
+      rootEl.hidden = !state.visible;
+
+      restorePillEl.dataset.pos = state.position;
+      restorePillEl.hidden = state.visible;
+      restorePillEl.textContent = "";
+      restorePillEl.appendChild(makeRestoreIcon(state.position));
+      const restoreLabel = document.createElement("span");
+      restoreLabel.textContent =
+        state.position === "top" || state.position === "bottom" ? "Tabs" : "Sidebar";
+      restorePillEl.appendChild(restoreLabel);
+      restorePillEl.title =
+        state.position === "top" || state.position === "bottom"
+          ? "Show tab bar"
+          : "Show sidebar";
+
+      rootEl.textContent = "";
+
+      const tabsTrack = document.createElement("div");
+      tabsTrack.className = "agy-tabstrip-tabs";
+
+      if (model.pinned.length > 0) {
+        const pinnedEl = document.createElement("div");
+        pinnedEl.className = "agy-tabstrip-pinned";
+        for (const tab of model.pinned) {
+          pinnedEl.appendChild(createTabElement(tab, { pinned: true, mmInfo }));
+        }
+        pinnedEl.addEventListener("dragover", (ev) => {
+          const draggedId = readDraggedConvId(ev);
+          if (!draggedId) return;
+          ev.preventDefault();
+          pinnedEl.setAttribute("data-drop-target", "1");
+        });
+        pinnedEl.addEventListener("dragleave", (ev) => {
+          if (!pinnedEl.contains(ev.relatedTarget)) {
+            pinnedEl.removeAttribute("data-drop-target");
+          }
+        });
+        pinnedEl.addEventListener("drop", (ev) => {
+          const draggedId = readDraggedConvId(ev);
+          if (!draggedId) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          clearDropIndicators();
+          let next = sanitizeTabStripState(state);
+          if (!next.pinnedIds.includes(draggedId)) {
+            next.pinnedIds.push(draggedId);
+          }
+          dragState = null;
+          commitState(next);
+        });
+        tabsTrack.appendChild(pinnedEl);
+      }
+
+      for (const entry of model.entries) {
+        if (entry.kind === "group") {
+          tabsTrack.appendChild(createGroupElement(entry, mmInfo));
+        } else {
+          tabsTrack.appendChild(createTabElement(entry.tab, { pinned: false, mmInfo }));
+        }
+      }
+
+      const newBtn = document.createElement("button");
+      newBtn.type = "button";
+      newBtn.className = "agy-tabstrip-new";
+      newBtn.textContent = "+";
+      newBtn.title = "New chat";
+      newBtn.setAttribute("aria-label", "New chat");
+      newBtn.addEventListener("click", () => {
+        if (typeof callbacks.onNewChat === "function") {
+          callbacks.onNewChat();
+        }
+      });
+      tabsTrack.appendChild(newBtn);
+
+      const actionsEl = document.createElement("div");
+      actionsEl.className = "agy-tabstrip-actions";
+
+      const mmBtn = document.createElement("button");
+      mmBtn.type = "button";
+      mmBtn.className = "agy-tabstrip-action";
+      mmBtn.dataset.action = "multimonitor";
+      mmBtn.dataset.active = mmInfo.active ? "1" : "0";
+      mmBtn.title = mmInfo.active
+        ? "Multi-Monitor Bridge (Active)"
+        : "Multi-Monitor Bridge";
+      mmBtn.setAttribute("aria-label", "Multi-Monitor Bridge");
+      mmBtn.setAttribute("aria-pressed", mmInfo.active ? "true" : "false");
+      mmBtn.appendChild(makeMonitorIcon());
+      mmBtn.addEventListener("click", () => {
+        if (typeof callbacks.toggleMultiMonitor === "function") {
+          callbacks.toggleMultiMonitor();
+        }
+      });
+      mmBtn.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (typeof callbacks.openMultiMonitorSettings === "function") {
+          callbacks.openMultiMonitorSettings();
+        } else {
+          openContextMenu(ev, { kind: "bar" });
+        }
+      });
+      actionsEl.appendChild(mmBtn);
+
+      const sshBtn = document.createElement("button");
+      sshBtn.type = "button";
+      sshBtn.className = "agy-tabstrip-action";
+      sshBtn.dataset.action = "ssh";
+      sshBtn.title = "SSH / Remote";
+      sshBtn.setAttribute("aria-label", "SSH / Remote");
+      sshBtn.appendChild(makeSshIcon());
+      sshBtn.addEventListener("click", () => {
+        if (typeof callbacks.openSsh === "function") {
+          callbacks.openSsh();
+        }
+      });
+      actionsEl.appendChild(sshBtn);
+
+      const settingsBtn = document.createElement("button");
+      settingsBtn.type = "button";
+      settingsBtn.className = "agy-tabstrip-action";
+      settingsBtn.dataset.action = "settings";
+      settingsBtn.title = "Settings";
+      settingsBtn.setAttribute("aria-label", "Settings");
+      settingsBtn.appendChild(makeSettingsIcon());
+      settingsBtn.addEventListener("click", () => {
+        if (typeof callbacks.openSettings === "function") {
+          callbacks.openSettings();
+        }
+      });
+      actionsEl.appendChild(settingsBtn);
+
+      const profileBtn = document.createElement("button");
+      profileBtn.type = "button";
+      profileBtn.className = "agy-tabstrip-profile";
+      profileBtn.title = `${profile.name} \u00b7 ${profile.plan}`;
+      profileBtn.setAttribute("aria-label", `${profile.name} ${profile.plan}`);
+
+      if (profile.avatarUrl) {
+        const avatar = document.createElement("img");
+        avatar.className = "agy-tabstrip-profile-avatar";
+        avatar.src = profile.avatarUrl;
+        avatar.alt = profile.name;
+        profileBtn.appendChild(avatar);
+      } else {
+        const dot = document.createElement("span");
+        dot.className = "agy-tabstrip-profile-avatar-dot";
+        dot.textContent = profile.initial;
+        dot.setAttribute("aria-hidden", "true");
+        profileBtn.appendChild(dot);
+      }
+
+      const profileName = document.createElement("span");
+      profileName.className = "agy-tabstrip-profile-name";
+      profileName.textContent = profile.name;
+      profileBtn.appendChild(profileName);
+
+      const profilePlan = document.createElement("span");
+      profilePlan.className = "agy-tabstrip-profile-plan";
+      profilePlan.textContent = `\u00b7 ${profile.plan}`;
+      profileBtn.appendChild(profilePlan);
+
+      profileBtn.addEventListener("click", () => {
+        if (typeof callbacks.openProfileMenu === "function") {
+          callbacks.openProfileMenu(profileBtn);
+        }
+      });
+      actionsEl.appendChild(profileBtn);
+
+      rootEl.appendChild(tabsTrack);
+      rootEl.appendChild(actionsEl);
+    }
+
+    function isIgnoredContextTarget(target) {
+      if (!target || typeof target.closest !== "function") return true;
+      if (
+        target.closest(
+          'input, textarea, select, [contenteditable="true"], [contenteditable=""], pre, code, [role="dialog"], [aria-modal="true"], .modal'
+        )
+      ) {
+        return true;
+      }
+      if (menuEl && menuEl.contains(target)) return true;
+      return false;
+    }
+
+    function resolveContextTarget(el) {
+      if (!el || typeof el.closest !== "function") return null;
+
+      if (rootEl && rootEl.contains(el)) {
+        const pill = el.closest(".agy-tab-group-pill");
+        if (pill && pill.dataset.groupId) {
+          return { kind: "group", groupId: pill.dataset.groupId };
+        }
+        const tabEl = el.closest(".agy-tab");
+        if (tabEl && tabEl.dataset.convId) {
+          const convId = tabEl.dataset.convId;
+          const tab =
+            lastRenderedTabs.find((t) => normalizeId(t.id) === convId) || { id: convId };
+          return { kind: "tab", convId, tab };
+        }
+        return { kind: "bar" };
+      }
+
+      const sidebar = el.closest('aside, [data-testid*="sidebar" i], [class*="sidebar" i]');
+      if (!sidebar) return null;
+
+      const convEl = el.closest('a[href*="/c/"], [data-conv-id], [data-conversation-id]');
+      if (convEl) {
+        let convId =
+          normalizeId(convEl.getAttribute?.("data-conv-id")) ||
+          normalizeId(convEl.getAttribute?.("data-conversation-id"));
+        if (!convId) {
+          const parsed = parseConvIdsFromPathname(convEl.getAttribute?.("href") || "");
+          if (parsed.length > 0) convId = parsed[0];
+        }
+        if (convId) {
+          const tab =
+            lastRenderedTabs.find((t) => normalizeId(t.id) === convId) || {
+              id: convId,
+              title: String(convEl.textContent || "").trim() || convId,
+            };
+          return { kind: "tab", convId, tab };
+        }
+      }
+
+      return { kind: "bar" };
+    }
+
+    function closeContextMenu() {
+      if (menuEl && menuEl.parentNode) {
+        menuEl.parentNode.removeChild(menuEl);
+      }
+      menuEl = null;
+    }
+
+    function createMenuSectionLabel(text) {
+      const label = document.createElement("div");
+      label.className = "agy-ctx-label";
+      label.textContent = text;
+      return label;
+    }
+
+    function createMenuDivider() {
+      const div = document.createElement("div");
+      div.className = "agy-ctx-divider";
+      div.setAttribute("role", "separator");
+      return div;
+    }
+
+    function createMenuItem(label, { checked = false, dotHex = "", onClick } = {}) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "agy-ctx-item";
+      btn.setAttribute("role", "menuitem");
+      if (checked) btn.dataset.checked = "1";
+
+      const lead = document.createElement("span");
+      lead.className = "agy-ctx-lead";
+      if (dotHex) {
+        const dot = document.createElement("span");
+        dot.className = "agy-ctx-dot";
+        dot.style.backgroundColor = dotHex;
+        lead.appendChild(dot);
+      } else if (checked) {
+        lead.textContent = "\u2713";
+      }
+      btn.appendChild(lead);
+
+      const textEl = document.createElement("span");
+      textEl.className = "agy-ctx-text";
+      textEl.textContent = label;
+      btn.appendChild(textEl);
+
+      if (dotHex && checked) {
+        const check = document.createElement("span");
+        check.className = "agy-ctx-check";
+        check.textContent = "\u2713";
+        btn.appendChild(check);
+      }
+
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (typeof onClick === "function") onClick(ev);
+      });
+      return btn;
+    }
+
+    function positionMenuInViewport(el, x, y) {
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 720;
+      const margin = 8;
+      el.style.left = `${Math.max(margin, x)}px`;
+      el.style.top = `${Math.max(margin, y)}px`;
+      const rect = el.getBoundingClientRect();
+      const maxLeft = Math.max(margin, vw - rect.width - margin);
+      const maxTop = Math.max(margin, vh - rect.height - margin);
+      el.style.left = `${Math.min(Math.max(margin, x), maxLeft)}px`;
+      el.style.top = `${Math.min(Math.max(margin, y), maxTop)}px`;
+    }
+
+    function buildInlineGroupForm({ mode, convId, group, onDone }) {
+      const wrap = document.createElement("div");
+      wrap.className = "agy-ctx-inline-form";
+
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "agy-ctx-input";
+      input.placeholder = mode === "rename" ? "Group name" : "Folder group name";
+      input.value = mode === "rename" && group ? group.name : "";
+      wrap.appendChild(input);
+
+      let selectedColor = group ? group.color : "blue";
+      if (mode === "create") {
+        const swatchRow = document.createElement("div");
+        swatchRow.className = "agy-ctx-swatches";
+        for (const c of GROUP_COLORS) {
+          const sw = document.createElement("button");
+          sw.type = "button";
+          sw.className = "agy-ctx-swatch";
+          sw.style.backgroundColor = c.hex;
+          sw.dataset.color = c.id;
+          sw.dataset.active = c.id === selectedColor ? "1" : "0";
+          sw.setAttribute("aria-label", c.id);
+          sw.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            selectedColor = c.id;
+            for (const other of swatchRow.querySelectorAll(".agy-ctx-swatch")) {
+              other.dataset.active = other.dataset.color === selectedColor ? "1" : "0";
+            }
+          });
+          swatchRow.appendChild(sw);
+        }
+        wrap.appendChild(swatchRow);
+      }
+
+      const btnRow = document.createElement("div");
+      btnRow.className = "agy-ctx-form-actions";
+
+      const submitBtn = document.createElement("button");
+      submitBtn.type = "button";
+      submitBtn.className = "agy-ctx-form-btn agy-ctx-form-btn--primary";
+      submitBtn.textContent = mode === "rename" ? "Save" : "Create";
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "agy-ctx-form-btn";
+      cancelBtn.textContent = "Cancel";
+
+      const submit = () => {
+        const name = input.value.trim();
+        if (!name) {
+          input.focus();
+          return;
+        }
+        if (mode === "rename" && group) {
+          const res = createOrUpdateFolderGroup(state, { id: group.id, name });
+          commitState(res.state);
+        } else {
+          const res = createOrUpdateFolderGroup(state, { name, color: selectedColor });
+          let next = res.state;
+          if (convId) next = assignTabToGroup(next, convId, res.group.id);
+          commitState(next);
+        }
+        closeContextMenu();
+        if (typeof onDone === "function") onDone();
+      };
+
+      submitBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        submit();
+      });
+      cancelBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (typeof onDone === "function") onDone();
+        else closeContextMenu();
+      });
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          submit();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          if (typeof onDone === "function") onDone();
+          else closeContextMenu();
+        }
+      });
+
+      btnRow.appendChild(cancelBtn);
+      btnRow.appendChild(submitBtn);
+      wrap.appendChild(btnRow);
+      return { wrap, input };
+    }
+
+    function openContextMenu(eventOrPoint, targetInfo) {
+      closeContextMenu();
+      const target = isPlainObject(targetInfo) ? targetInfo : { kind: "bar" };
+      const kind = target.kind === "tab" || target.kind === "group" ? target.kind : "bar";
+      const x = Number(eventOrPoint?.clientX ?? eventOrPoint?.x ?? 24);
+      const y = Number(eventOrPoint?.clientY ?? eventOrPoint?.y ?? 24);
+      const mmInfo = getEffectiveMultiMonitor();
+
+      const el = document.createElement("div");
+      el.id = CONTEXT_MENU_ID;
+      el.className = "agy-ctx-menu";
+      el.setAttribute("role", "menu");
+      el.dataset.kind = kind;
+
+      if (kind === "tab" && target.convId) {
+        const convId = normalizeId(target.convId);
+        const tab = target.tab || { id: convId };
+        const isPinned = state.pinnedIds.includes(convId);
+        const currentGroupId = state.tabGroupMap[convId] || "";
+
+        el.appendChild(createMenuSectionLabel("Tab"));
+        el.appendChild(
+          createMenuItem(isPinned ? "Unpin Tab" : "Pin Tab", {
+            onClick: () => {
+              commitState(togglePinTab(state, convId));
+              closeContextMenu();
+            },
+          })
+        );
+
+        el.appendChild(createMenuSectionLabel("Assign to Folder Group"));
+        for (const group of Object.values(state.groups)) {
+          el.appendChild(
+            createMenuItem(group.name, {
+              dotHex: getGroupColorHex(group.color),
+              checked: currentGroupId === group.id,
+              onClick: () => {
+                commitState(assignTabToGroup(state, convId, group.id));
+                closeContextMenu();
+              },
+            })
+          );
+        }
+        el.appendChild(
+          createMenuItem("Ungroup", {
+            checked: !currentGroupId,
+            onClick: () => {
+              commitState(assignTabToGroup(state, convId, null));
+              closeContextMenu();
+            },
+          })
+        );
+
+        const newGroupBtn = createMenuItem("New Folder Group...", {
+          onClick: () => {
+            const formSlot = el.querySelector(".agy-ctx-inline-slot");
+            if (formSlot) {
+              formSlot.textContent = "";
+              const { wrap, input } = buildInlineGroupForm({
+                mode: "create",
+                convId,
+                onDone: () => closeContextMenu(),
+              });
+              formSlot.appendChild(wrap);
+              positionMenuInViewport(el, x, y);
+              input.focus();
+            }
+          },
+        });
+        el.appendChild(newGroupBtn);
+
+        const inlineSlot = document.createElement("div");
+        inlineSlot.className = "agy-ctx-inline-slot";
+        el.appendChild(inlineSlot);
+
+        if (mmInfo.active) {
+          el.appendChild(createMenuDivider());
+          el.appendChild(
+            createMenuItem("Move to Monitor 1", {
+              onClick: () => {
+                if (typeof callbacks.onMoveToMonitor === "function") {
+                  callbacks.onMoveToMonitor(convId, 1);
+                }
+                closeContextMenu();
+              },
+            })
+          );
+          el.appendChild(
+            createMenuItem("Move to Monitor 2", {
+              onClick: () => {
+                if (typeof callbacks.onMoveToMonitor === "function") {
+                  callbacks.onMoveToMonitor(convId, 2);
+                }
+                closeContextMenu();
+              },
+            })
+          );
+        }
+
+        el.appendChild(
+          createMenuItem("Open in Split Pane", {
+            onClick: () => {
+              if (typeof callbacks.onOpenSplitPane === "function") {
+                callbacks.onOpenSplitPane(convId, tab);
+              }
+              closeContextMenu();
+            },
+          })
+        );
+        el.appendChild(
+          createMenuItem("Close Tab", {
+            onClick: () => {
+              handleCloseTab(tab);
+              closeContextMenu();
+            },
+          })
+        );
+        el.appendChild(createMenuDivider());
+      } else if (kind === "group" && target.groupId && state.groups[target.groupId]) {
+        const group = state.groups[target.groupId];
+        el.appendChild(createMenuSectionLabel(`Group: ${group.name}`));
+        el.appendChild(
+          createMenuItem(group.collapsed ? "Expand" : "Collapse", {
+            onClick: () => {
+              commitState(toggleGroupCollapsed(state, group.id));
+              closeContextMenu();
+            },
+          })
+        );
+
+        const swatchRow = document.createElement("div");
+        swatchRow.className = "agy-ctx-swatches";
+        for (const c of GROUP_COLORS) {
+          const sw = document.createElement("button");
+          sw.type = "button";
+          sw.className = "agy-ctx-swatch";
+          sw.style.backgroundColor = c.hex;
+          sw.dataset.color = c.id;
+          sw.dataset.active = c.id === group.color ? "1" : "0";
+          sw.title = c.id;
+          sw.setAttribute("aria-label", `Color ${c.id}`);
+          sw.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            const res = createOrUpdateFolderGroup(state, { id: group.id, color: c.id });
+            commitState(res.state);
+            closeContextMenu();
+          });
+          swatchRow.appendChild(sw);
+        }
+        el.appendChild(swatchRow);
+
+        const inlineSlot = document.createElement("div");
+        inlineSlot.className = "agy-ctx-inline-slot";
+
+        el.appendChild(
+          createMenuItem("Rename Group", {
+            onClick: () => {
+              inlineSlot.textContent = "";
+              const { wrap, input } = buildInlineGroupForm({
+                mode: "rename",
+                group,
+                onDone: () => closeContextMenu(),
+              });
+              inlineSlot.appendChild(wrap);
+              positionMenuInViewport(el, x, y);
+              input.focus();
+              input.select?.();
+            },
+          })
+        );
+        el.appendChild(inlineSlot);
+
+        el.appendChild(
+          createMenuItem("Ungroup All", {
+            onClick: () => {
+              commitState(deleteFolderGroup(state, group.id));
+              closeContextMenu();
+            },
+          })
+        );
+        el.appendChild(createMenuDivider());
+      }
+
+      el.appendChild(createMenuSectionLabel("Position"));
+      for (const opt of POSITION_OPTIONS) {
+        el.appendChild(
+          createMenuItem(opt.label, {
+            checked: state.position === opt.id,
+            onClick: () => {
+              commitState({ ...state, position: opt.id });
+              closeContextMenu();
+            },
+          })
+        );
+      }
+
+      el.appendChild(createMenuDivider());
+      const isHorizontal = state.position === "top" || state.position === "bottom";
+      const visLabel = state.visible
+        ? isHorizontal
+          ? "Hide Tab Bar"
+          : "Hide Sidebar"
+        : isHorizontal
+          ? "Show Tab Bar"
+          : "Show Sidebar";
+      el.appendChild(
+        createMenuItem(visLabel, {
+          onClick: () => {
+            commitState({ ...state, visible: !state.visible });
+            closeContextMenu();
+          },
+        })
+      );
+
+      el.appendChild(createMenuDivider());
+      el.appendChild(createMenuSectionLabel("Quick Actions"));
+      el.appendChild(
+        createMenuItem("Multi-Monitor Bridge", {
+          checked: mmInfo.active,
+          onClick: () => {
+            if (typeof callbacks.toggleMultiMonitor === "function") {
+              callbacks.toggleMultiMonitor();
+            }
+            closeContextMenu();
+          },
+        })
+      );
+      el.appendChild(
+        createMenuItem("Multi-Monitor Settings", {
+          onClick: () => {
+            if (typeof callbacks.openMultiMonitorSettings === "function") {
+              callbacks.openMultiMonitorSettings();
+            }
+            closeContextMenu();
+          },
+        })
+      );
+
+      (document.body || document.documentElement).appendChild(el);
+      menuEl = el;
+      positionMenuInViewport(el, x, y);
+      return el;
+    }
+
+    function onDocumentContextMenu(ev) {
+      if (!mounted) return;
+      if (isIgnoredContextTarget(ev.target)) return;
+      const target = resolveContextTarget(ev.target);
+      if (!target) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      openContextMenu(ev, target);
+    }
+
+    function onDocumentPointerDown(ev) {
+      if (!menuEl) return;
+      if (menuEl.contains(ev.target)) return;
+      closeContextMenu();
+    }
+
+    function onDocumentKeyDown(ev) {
+      if (ev.key === "Escape" && menuEl) {
+        closeContextMenu();
+      }
+    }
+
+    function onWindowBlur() {
+      if (menuEl) closeContextMenu();
+    }
+
+    function scheduleRefresh() {
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        if (mounted) render();
+      }, 80);
+    }
+
+    function onLocationChange() {
+      const nextPath = String(window.location?.pathname || "");
+      if (nextPath !== lastPathname) {
+        lastPathname = nextPath;
+        scheduleRefresh();
+      }
+    }
+
+    function bindListeners() {
+      if (listenersBound) return;
+      listenersBound = true;
+      document.addEventListener("contextmenu", onDocumentContextMenu, true);
+      document.addEventListener("mousedown", onDocumentPointerDown, true);
+      document.addEventListener("keydown", onDocumentKeyDown, true);
+      window.addEventListener("blur", onWindowBlur);
+      window.addEventListener("popstate", onLocationChange);
+      lastPathname = String(window.location?.pathname || "");
+
+      if (typeof MutationObserver === "function" && document.body) {
+        observer = new MutationObserver((mutations) => {
+          if (dataOverride && Array.isArray(dataOverride.tabs)) return;
+          for (const m of mutations) {
+            const target = m.target;
+            if (
+              target &&
+              ((rootEl && rootEl.contains(target)) ||
+                (menuEl && menuEl.contains(target)) ||
+                (restorePillEl && restorePillEl.contains(target)))
+            ) {
+              continue;
+            }
+            scheduleRefresh();
+            return;
+          }
+        });
+        observer.observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["aria-current", "data-active", "data-running"],
+        });
+      }
+    }
+
+    function unbindListeners() {
+      if (!listenersBound) return;
+      listenersBound = false;
+      document.removeEventListener("contextmenu", onDocumentContextMenu, true);
+      document.removeEventListener("mousedown", onDocumentPointerDown, true);
+      document.removeEventListener("keydown", onDocumentKeyDown, true);
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("popstate", onLocationChange);
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+      if (refreshTimer) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
+    }
+
+    function mount(container) {
+      if (container) mountContainer = container;
+      mounted = true;
+      applyDocumentAttrs();
+      ensureElements();
+      bindListeners();
+      render();
+      return rootEl;
+    }
+
+    function init(options = {}) {
+      if (isPlainObject(options.callbacks)) {
+        callbacks = { ...callbacks, ...options.callbacks };
+      }
+      if (isPlainObject(options.initialState)) {
+        state = sanitizeTabStripState(options.initialState);
+      }
+      if (isPlainObject(options.multiMonitor)) {
+        multiMonitorInfo = { ...options.multiMonitor };
+      }
+      if (isPlainObject(options.profile)) {
+        profileInfo = { ...options.profile };
+      }
+      if (options.dataOverride !== undefined) {
+        setDataOverride(options.dataOverride);
+      }
+      return mount(options.container || null);
+    }
+
+    function setDataOverride(override) {
+      if (!override) {
+        dataOverride = null;
+        if (mounted) render();
+        return;
+      }
+      dataOverride = { ...override };
+      if (isPlainObject(override.groups)) {
+        const next = sanitizeTabStripState(state);
+        for (const [gid, g] of Object.entries(override.groups)) {
+          if (!isPlainObject(g)) continue;
+          const res = createOrUpdateFolderGroup(next, { ...g, id: g.id || gid });
+          next.groups[res.group.id] = res.group;
+        }
+        state = next;
+      }
+      if (Array.isArray(override.tabs)) {
+        const next = sanitizeTabStripState(state);
+        for (const t of override.tabs) {
+          if (!isPlainObject(t)) continue;
+          const cid = normalizeId(t.id);
+          const gid = normalizeId(t.groupId);
+          if (cid && gid && next.groups[gid]) {
+            next.tabGroupMap[cid] = gid;
+          }
+          if (cid && t.pinned && !next.pinnedIds.includes(cid)) {
+            next.pinnedIds.push(cid);
+          }
+        }
+        state = next;
+      }
+      if (mounted) render();
+    }
+
+    function destroy() {
+      closeContextMenu();
+      unbindListeners();
+      if (rootEl && rootEl.parentNode) rootEl.parentNode.removeChild(rootEl);
+      if (restorePillEl && restorePillEl.parentNode) {
+        restorePillEl.parentNode.removeChild(restorePillEl);
+      }
+      rootEl = null;
+      restorePillEl = null;
+      mounted = false;
+    }
+
+    return {
+      init,
+      mount,
+      refresh: () => render(),
+      getState: () => cloneState(state),
+      setState: (nextState) => commitState(nextState),
+      setPosition: (pos) => {
+        const clean = String(pos || "").trim().toLowerCase();
+        if (!VALID_POSITIONS.includes(clean)) return;
+        commitState({ ...state, position: clean });
+      },
+      setVisible: (visible) => commitState({ ...state, visible: Boolean(visible) }),
+      toggleVisible: () => commitState({ ...state, visible: !state.visible }),
+      togglePin: (convId) => commitState(togglePinTab(state, convId)),
+      assignGroup: (convId, groupId) => commitState(assignTabToGroup(state, convId, groupId)),
+      createGroup: (opts) => {
+        const res = createOrUpdateFolderGroup(state, opts);
+        commitState(res.state);
+        return res.group;
+      },
+      deleteGroup: (groupId) => commitState(deleteFolderGroup(state, groupId)),
+      toggleGroupCollapsed: (groupId) =>
+        commitState(toggleGroupCollapsed(state, groupId)),
+      openContextMenu,
+      closeContextMenu,
+      setCallbacks: (cbs) => {
+        callbacks = isPlainObject(cbs) ? { ...callbacks, ...cbs } : {};
+      },
+      setDataOverride,
+      setMultiMonitorInfo: (info) => {
+        multiMonitorInfo = isPlainObject(info) ? { ...info } : null;
+        if (mounted) render();
+      },
+      setProfileInfo: (info) => {
+        profileInfo = isPlainObject(info) ? { ...info } : null;
+        if (mounted) render();
+      },
+      destroy,
+      GROUP_COLORS,
+      VALID_POSITIONS,
+    };
+  }
+
+  const pureApi = {
+    STORAGE_KEY,
+    GROUP_COLORS,
+    VALID_POSITIONS,
+    DEFAULT_TAB_STRIP_STATE,
+    sanitizeTabStripState,
+    reorderTabs,
+    togglePinTab,
+    assignTabToGroup,
+    createOrUpdateFolderGroup,
+    deleteFolderGroup,
+    toggleGroupCollapsed,
+    buildOrderedTabRenderModel,
+  };
+
+  if (typeof window !== "undefined") {
+    window.__agyTabStrip = createBrowserController();
+  }
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = pureApi;
+  }
+})();

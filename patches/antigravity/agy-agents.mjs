@@ -31,24 +31,28 @@ export function discoverLs() {
   const candidates = [];
   if (fs.existsSync(daemonDir)) {
     for (const ent of fs.readdirSync(daemonDir)) {
-      if (!ent.startsWith("hub_") || !ent.endsWith(".json")) continue;
+      if (!(ent.startsWith("hub_") || ent.startsWith("ls_")) || !ent.endsWith(".json")) continue;
       const full = path.join(daemonDir, ent);
       try {
         const info = JSON.parse(fs.readFileSync(full, "utf8"));
-        if (!info.pid || !info.httpPort || !info.csrfToken) continue;
+        const port = info.httpPort || info.http_port;
+        const token = info.csrfToken || info.csrf_token;
+        if (!info.pid || !port || !token) continue;
         if (!isPidAlive(info.pid)) continue;
         const st = fs.statSync(full);
-        candidates.push({ mtimeMs: st.mtimeMs, addr: `localhost:${info.httpPort}`, token: String(info.csrfToken) });
+        // Prefer hub_*.json on ties, otherwise most recently modified live daemon.
+        const priority = ent.startsWith("hub_") ? 1 : 0;
+        candidates.push({ priority, mtimeMs: st.mtimeMs, addr: `localhost:${port}`, token: String(token) });
       } catch {}
     }
   }
 
   if (candidates.length === 0) {
     throw new Error(
-      "Cannot locate running Antigravity language server (ANTIGRAVITY_LS_ADDRESS/CSRF_TOKEN unset and no live hub_*.json found)"
+      "Cannot locate running Antigravity language server (ANTIGRAVITY_LS_ADDRESS/CSRF_TOKEN unset and no live hub_*.json or ls_*.json found)"
     );
   }
-  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || b.priority - a.priority);
   return {
     addr: envAddr || candidates[0].addr,
     token: envToken || candidates[0].token,
@@ -277,7 +281,20 @@ export async function runAgyAgents(argv = process.argv.slice(2)) {
       displayTitle: title || "Cross-project message",
       ...(senderId ? { senderId } : {}),
     };
-    await rpcCall(addr, token, "exa.language_server_pb.LanguageServerService", "SendAgentMessage", payload);
+    try {
+      await rpcCall(addr, token, "exa.language_server_pb.LanguageServerService", "SendAgentMessage", payload);
+    } catch (err) {
+      if (senderId && String(err?.message || "").includes("cross-project messaging is not allowed")) {
+        const fallbackPayload = {
+          recipient: target.conversationId,
+          content,
+          displayTitle: title || "Cross-project message",
+        };
+        await rpcCall(addr, token, "exa.language_server_pb.LanguageServerService", "SendAgentMessage", fallbackPayload);
+      } else {
+        throw err;
+      }
+    }
     console.log(asJson ? JSON.stringify({ ok: true, recipient: target.conversationId }) : `Delivered to ${target.conversationId}`);
     return 0;
   }

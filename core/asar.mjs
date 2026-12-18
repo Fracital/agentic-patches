@@ -93,6 +93,40 @@ try {
         },
     });
 } catch (_e) {}
+try {
+    electron_1.contextBridge.exposeInMainWorld('agyMultiMonitorBridge', {
+        getState: () => electron_1.ipcRenderer.invoke('agy-multimonitor:get-state'),
+        setEnabled: (enabled) => electron_1.ipcRenderer.invoke('agy-multimonitor:set-enabled', enabled),
+        updateConfig: (partial) => electron_1.ipcRenderer.invoke('agy-multimonitor:update-config', partial),
+        swapMonitors: () => electron_1.ipcRenderer.invoke('agy-multimonitor:swap'),
+        resnapWindows: () => electron_1.ipcRenderer.invoke('agy-multimonitor:resnap'),
+        reportActivity: (payload) => electron_1.ipcRenderer.invoke('agy-multimonitor:report-activity', payload),
+        reportWindowPanes: (payload) => electron_1.ipcRenderer.invoke('agy-multimonitor:report-panes', payload),
+        pinConversation: (conversationId, side) => electron_1.ipcRenderer.invoke('agy-multimonitor:pin', conversationId, side),
+        moveConversation: (conversationId, targetSide) => electron_1.ipcRenderer.invoke('agy-multimonitor:move', conversationId, targetSide),
+        rebalanceNow: () => electron_1.ipcRenderer.invoke('agy-multimonitor:rebalance'),
+        onStateChange: (callback) => {
+            if (typeof callback !== 'function') return () => {};
+            const handler = (_event, payload) => {
+                callback(payload);
+            };
+            electron_1.ipcRenderer.on('agy-multimonitor:state', handler);
+            return () => {
+                electron_1.ipcRenderer.removeListener('agy-multimonitor:state', handler);
+            };
+        },
+        onApplyPanes: (callback) => {
+            if (typeof callback !== 'function') return () => {};
+            const handler = (_event, payload) => {
+                callback(payload);
+            };
+            electron_1.ipcRenderer.on('agy-multimonitor:apply-panes', handler);
+            return () => {
+                electron_1.ipcRenderer.removeListener('agy-multimonitor:apply-panes', handler);
+            };
+        },
+    });
+} catch (_e) {}
 /* /agy-preload-bridge */
 `;
 

@@ -2,15 +2,45 @@
 
 Cross-platform patch suite for **Antigravity** and **Claude Code** (`linux`, `darwin`, `win32`). Pure Node.js 18+ ESM with zero runtime npm dependencies.
 
+## Screenshots
+
+All screenshots below are captured directly from the live Antigravity 2.41.3 IDE with `agentic-patches` applied (demo account handles are used in place of real emails).
+
+### Browser tab bar and folder tab groups
+
+Google-style horizontal tab strip with pinned tabs on the left, collapsible color-coded folder tab groups (`infra`, `holyWisp`, `agentic-patches`), drag-and-drop tab reordering, live running status dots, and a right-side action cluster for Multi-Monitor toggle, SSH, Settings, and the `Darcy Reed · Ultra` profile chip.
+
+![Top browser tab bar with pinned tabs, folder groups, and right-side actions in Antigravity 2.41.3](docs/screenshots/browser-tabs-top.png)
+
+### Repositionable vertical sidebar and right-click menu
+
+Right-click the tab strip or Antigravity sidebar to toggle visibility or dock it on any edge: `Top (Browser Tabs)`, `Vertical Left`, `Vertical Right`, or `Bottom (Browser Tabs)`. Includes inline folder group creation, color swatches, tab pinning, split-pane actions, and quick Multi-Monitor controls.
+
+![Vertical sidebar docked right with the reposition and quick-actions context menu open](docs/screenshots/sidebar-reposition-menu.png)
+
+### Multi-Monitor Bridge
+
+Opens two taskbar-aware (`display.workArea`) Antigravity windows with normal OS multitasking (no `alwaysOnTop`, `fullscreen`, or `kiosk` lock) and bridges open chat panes across both displays. Includes a live dual-monitor preview diagram, 4 workflow modes (`Active / Inactive Split`, `Even Bridge (50/50)`, `Focus + Dashboard`, `Custom Ratio`), automatic promotion to the Active monitor when you send a message or focus a pane, configurable idle demotion delay, per-pane monitor pinning (`M1` / `M2` / `Auto`), display pickers, and optional single-monitor 50/50 split.
+
+![Multi-Monitor Bridge Settings tab inside Antigravity 2.41.3 with dual-monitor preview and workflow modes](docs/screenshots/multi-monitor-settings.png)
+
+### Account pool, plan column, usage rings, and themes
+
+Redesigned account dropdown and Settings tab with a dedicated `Plan` column (`Ultra`, `Pro`, `Free`), 4 quota rings per account (`Gemini 5h`, `Gemini Wk`, `Claude 5h`, `Claude Wk`), inline editable nicknames, per-account pool toggles, delete buttons, and an `Auto-switch` switch. Pairs with live Mod Manager toggles and custom frosted glass themes/shaders (shown here with the Hot Pink preset and holiday snow cap).
+
+![Account pool dropdown with Plan column, usage rings, and Hot Pink frosted theme](docs/screenshots/account-pool-and-themes.png)
+
 ## Features
 
-- **Antigravity Material 3 account switcher and Accounts tab**: Integrates directly with Antigravity's native Google Account row, adds an **Accounts** tab inside Settings for managing local profiles or SSH remote sync (e.g. syncing profiles from `devbox` without overwriting chats), masks the displayed profile identity cleanly as `Darcy Reed` with a custom avatar when enabled, and prompts first-run setup when unconfigured.
-- **Combined account pool proxy**: Intercepts Google quota endpoints (`:retrieveUserQuotaSummary`, `:retrieveUserQuota`) in `accountProxy.js` so Antigravity's native chat bar quota popup reports combined pool headroom across all signed-in accounts, with a single restrained summary line inside the chat bar popup.
+- **Multi-Monitor Bridge (`multiMonitor.js`, `multiMonitorUi.js`)**: Two taskbar-aware windows using `display.workArea`, 4 workflow modes, live rearrangement on chat send and agent run-state changes, idle demotion timer, per-pane pinning, `Swap Monitors` / `Re-snap Windows`, and clean pre-split bounds restoration when disabled.
+- **Browser tab bar and repositionable sidebar (`tabStrip.js`)**: `top`, `left`, `right`, or `bottom` docking via right-click context menu, hide/restore pill, HTML5 drag-and-drop tab reordering, collapsible folder tab groups with 8 Material colors, pinned tabs, and right-side Settings, SSH, Multi-Monitor, and Profile controls.
+- **Antigravity account switcher, plan column, and nicknames**: Integrates with Antigravity's native sidebar and composer, adds **Accounts**, **Mods**, and **Multi-Monitor** tabs inside Settings, detects real account tiers (`Ultra`, `Pro`, `Free`) via `loadCodeAssist`, supports inline editable nicknames, and masks displayed identity cleanly as `Darcy Reed`.
+- **Combined account pool proxy**: Intercepts Google quota endpoints (`:retrieveUserQuotaSummary`, `:retrieveUserQuota`) in `accountProxy.js` so Antigravity's native chat bar quota popup reports combined pool headroom across all active accounts.
+- **Cross-project messaging (`agy-agents` and LS patch)**: Installs `agy-agents` symlinks into `~/.local/bin`, `~/bin`, and the patch runtime dir, discovers both `hub_*.json` and `ls_*.json` daemons, retries cleanly across unpatched servers, and atomically patches Linux ELF64 `language_server` binaries under both app installs and `~/.antigravity-hub-server/bin/*/language_server`.
 - **On-demand transparent stickers**: Tracks SHA-256 checksums for all 27 transparent GIF stickers in `stickers/manifest.json`, fetches missing GIFs from the `stickers-v1` GitHub release, and audits conversation artifact directories for opaque or mismatched GIFs.
-- **Claude Code and Antigravity prompt sync**: Keeps `~/.claude/CLAUDE.md` and Antigravity global rule files aligned while adapting IDE-specific sections (`trigger: always_on`, `SendUserFile` vs artifact image links) and preserving host-only subsections.
+- **Claude Code and Antigravity prompt sync**: Keeps `~/.claude/CLAUDE.md` and Antigravity global rule files aligned while adapting IDE-specific sections and preserving host-only subsections.
 - **Claude Code `prompt-editor` plugin**: Installs and enables `patches/claude/prompt-editor` in `~/.claude/settings.json` without overwriting existing API keys or unrelated settings.
-- **Onboarding and permission defaults**: Running `agentic-patches apply` pre-configures documented onboarding completion (`antigravity_state.pbtxt` and `.claude.json`), Antigravity Turbo permissions (`AGENT_PERMISSION_PRESET_TURBO`, `CASCADE_COMMANDS_AUTO_EXECUTION_EAGER`, `AGENT_SETTING_POLICY_ALLOW`, terminal sandbox disabled), and Claude Code `bypassPermissions` defaults (`skipDangerousModePermissionPrompt: true`, `skipWorkflowUsageWarning: true`).
-- **Cross-project messaging**: Pure Node.js ports of `agy-account` and `agy-agents`, plus ELF64 binary patch support for `language_server` on Linux.
+- **Onboarding and permission defaults**: Running `agentic-patches apply` pre-configures onboarding completion (`antigravity_state.pbtxt` and `.claude.json`), Antigravity Turbo permissions, and Claude Code `bypassPermissions` defaults.
 
 ## Quick install
 
@@ -51,4 +81,18 @@ agentic-patches accounts save <name>
 
 agentic-patches agy-account <status|list|switch|usage|auto-switch>
 agentic-patches agy-agents <list|get|whoami|send>
+```
+
+## Verification and screenshot capture
+
+Run the full unit and mock-DOM test suite:
+
+```sh
+npm test
+```
+
+Regenerate the live Antigravity IDE screenshots in `docs/screenshots/` (requires a running local Antigravity language server and headless Brave):
+
+```sh
+node tests/capture-docs-screenshots.mjs
 ```

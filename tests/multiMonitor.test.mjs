@@ -1,0 +1,489 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { patchPreloadJs } from "../core/asar.mjs";
+import { syncRuntimePatchDir } from "../patches/antigravity/index.mjs";
+
+const require = createRequire(import.meta.url);
+const {
+  DEFAULT_MULTI_MONITOR_CONFIG,
+  sanitizeMultiMonitorConfig,
+  parseHubUrlConversations,
+  buildHubUrlForConversations,
+  computeMonitorWindowBounds,
+  partitionConversations,
+  MultiMonitorController,
+} = require("../patches/antigravity/multiMonitor.js");
+
+function makeFakeWebContents(initialUrl = "http://127.0.0.1:4321/") {
+  const wc = new EventEmitter();
+  let url = initialUrl;
+  wc.sent = [];
+  wc.destroyed = false;
+  wc.getURL = () => url;
+  wc.setURL = (next) => {
+    url = next;
+  };
+  wc.isDestroyed = () => wc.destroyed;
+  wc.send = (channel, payload) => {
+    wc.sent.push({ channel, payload });
+  };
+  return wc;
+}
+
+function makeFakeWindow(initialBounds = { x: 100, y: 120, width: 1000, height: 700 }, initialUrl = "http://127.0.0.1:4321/") {
+  const win = new EventEmitter();
+  const wc = makeFakeWebContents(initialUrl);
+  let bounds = { ...initialBounds };
+  let maximized = false;
+  win.webContents = wc;
+  win.destroyed = false;
+  win.boundsHistory = [];
+  win.forbiddenCalls = [];
+  win.unmaximizedCount = 0;
+  win.isDestroyed = () => win.destroyed;
+  win.isMaximized = () => maximized;
+  win.setMaximized = (val) => {
+    maximized = Boolean(val);
+  };
+  win.unmaximize = () => {
+    maximized = false;
+    win.unmaximizedCount += 1;
+  };
+  win.getBounds = () => ({ ...bounds });
+  win.setBounds = (next) => {
+    bounds = { ...next };
+    win.boundsHistory.push({ ...next });
+  };
+  win.setAlwaysOnTop = (...args) => win.forbiddenCalls.push(["setAlwaysOnTop", args]);
+  win.setFullScreen = (...args) => win.forbiddenCalls.push(["setFullScreen", args]);
+  win.setKiosk = (...args) => win.forbiddenCalls.push(["setKiosk", args]);
+  win.destroy = () => {
+    win.destroyed = true;
+    wc.destroyed = true;
+    win.emit("closed");
+    wc.emit("destroyed");
+  };
+  return win;
+}
+
+function makeFakeElectron(displays) {
+  const screen = new EventEmitter();
+  let list = displays;
+  screen.getAllDisplays = () => list;
+  screen.getPrimaryDisplay = () => list.find((d) => d.isPrimary) || list[0];
+  screen.setDisplays = (next) => {
+    list = next;
+  };
+  return { screen };
+}
+
+test("sanitizeMultiMonitorConfig applies defaults and clamps all numeric and enum fields", () => {
+  const def = sanitizeMultiMonitorConfig({});
+  assert.deepEqual(def, DEFAULT_MULTI_MONITOR_CONFIG);
+
+  const clampedLow = sanitizeMultiMonitorConfig({
+    enabled: "yes",
+    workflowMode: "bogus-mode",
+    activeMonitor: "tertiary",
+    splitRatio: 0.05,
+    idleDemoteDelaySec: -20,
+    maxPanesPerMonitor: -5,
+    windowMarginPx: -10,
+    primaryDisplayId: "",
+    secondaryDisplayId: 2,
+    rearrangeOnChat: false,
+  });
+  assert.equal(clampedLow.enabled, false);
+  assert.equal(clampedLow.workflowMode, "active-vs-inactive");
+  assert.equal(clampedLow.activeMonitor, "primary");
+  assert.equal(clampedLow.splitRatio, 0.25);
+  assert.equal(clampedLow.idleDemoteDelaySec, 0);
+  assert.equal(clampedLow.maxPanesPerMonitor, 0);
+  assert.equal(clampedLow.windowMarginPx, 0);
+  assert.equal(clampedLow.primaryDisplayId, null);
+  assert.equal(clampedLow.secondaryDisplayId, 2);
+  assert.equal(clampedLow.rearrangeOnChat, false);
+
+  const clampedHigh = sanitizeMultiMonitorConfig({
+    workflowMode: "custom-ratio",
+    activeMonitor: "secondary",
+    splitRatio: 0.99,
+    idleDemoteDelaySec: 9999,
+    maxPanesPerMonitor: 4.9,
+    windowMarginPx: 120,
+    primaryDisplayId: "disp-a",
+  });
+  assert.equal(clampedHigh.workflowMode, "custom-ratio");
+  assert.equal(clampedHigh.activeMonitor, "secondary");
+  assert.equal(clampedHigh.splitRatio, 0.75);
+  assert.equal(clampedHigh.idleDemoteDelaySec, 600);
+  assert.equal(clampedHigh.maxPanesPerMonitor, 4);
+  assert.equal(clampedHigh.windowMarginPx, 32);
+  assert.equal(clampedHigh.primaryDisplayId, "disp-a");
+});
+
+test("parseHubUrlConversations and buildHubUrlForConversations handle deduping, encoding, and focused param", () => {
+  assert.deepEqual(
+    parseHubUrlConversations("http://127.0.0.1:4321/c/c1+c2+_new+c1+_new+c3?focused=c2"),
+    { ids: ["c1", "c2", "_new", "c3"], focusedId: "c2" }
+  );
+
+  assert.deepEqual(
+    parseHubUrlConversations("/c/alpha%201+beta/?focused=missing"),
+    { ids: ["alpha 1", "beta"], focusedId: null }
+  );
+
+  assert.deepEqual(parseHubUrlConversations("/"), { ids: [], focusedId: null });
+  assert.deepEqual(parseHubUrlConversations(""), { ids: [], focusedId: null });
+
+  assert.equal(
+    buildHubUrlForConversations("http://127.0.0.1:4321/", ["c1", "c2", "c1"], "c2"),
+    "http://127.0.0.1:4321/c/c1+c2?focused=c2"
+  );
+  assert.equal(
+    buildHubUrlForConversations("http://127.0.0.1:4321", ["c1", "c2"], "not-present"),
+    "http://127.0.0.1:4321/c/c1+c2"
+  );
+  assert.equal(
+    buildHubUrlForConversations("http://127.0.0.1:4321", [], "c1"),
+    "http://127.0.0.1:4321/"
+  );
+});
+
+test("computeMonitorWindowBounds handles dual monitors, taskbar awareness, margins, and single-monitor split", () => {
+  const displays = [
+    {
+      id: 1,
+      isPrimary: true,
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 0, y: 28, width: 1920, height: 1012 },
+    },
+    {
+      id: 2,
+      isPrimary: false,
+      bounds: { x: 1920, y: 0, width: 2560, height: 1440 },
+      workArea: { x: 1920, y: 0, width: 2560, height: 1400 },
+    },
+  ];
+
+  const dualWorkArea = computeMonitorWindowBounds(displays, {
+    taskbarAware: true,
+    windowMarginPx: 8,
+  });
+  assert.equal(dualWorkArea.singleMonitorSplit, false);
+  assert.deepEqual(dualWorkArea.primaryBounds, { x: 8, y: 36, width: 1904, height: 996 });
+  assert.deepEqual(dualWorkArea.secondaryBounds, { x: 1928, y: 8, width: 2544, height: 1384 });
+
+  const dualFullBounds = computeMonitorWindowBounds(displays, {
+    taskbarAware: false,
+    windowMarginPx: 0,
+    primaryDisplayId: 2,
+    secondaryDisplayId: 1,
+  });
+  assert.deepEqual(dualFullBounds.primaryBounds, { x: 1920, y: 0, width: 2560, height: 1440 });
+  assert.deepEqual(dualFullBounds.secondaryBounds, { x: 0, y: 0, width: 1920, height: 1080 });
+
+  const singleSplit = computeMonitorWindowBounds([displays[0]], {
+    taskbarAware: true,
+    windowMarginPx: 4,
+    allowSingleMonitorSplit: true,
+  });
+  assert.equal(singleSplit.singleMonitorSplit, true);
+  assert.deepEqual(singleSplit.primaryBounds, { x: 4, y: 32, width: 952, height: 1004 });
+  assert.deepEqual(singleSplit.secondaryBounds, { x: 964, y: 32, width: 952, height: 1004 });
+
+  const singleNoSplit = computeMonitorWindowBounds([displays[0]], {
+    taskbarAware: true,
+    windowMarginPx: 0,
+    allowSingleMonitorSplit: false,
+  });
+  assert.equal(singleNoSplit.singleMonitorSplit, false);
+  assert.equal(singleNoSplit.secondaryBounds, null);
+  assert.deepEqual(singleNoSplit.primaryBounds, { x: 0, y: 28, width: 1920, height: 1012 });
+
+  const empty = computeMonitorWindowBounds([], {});
+  assert.equal(empty.primaryBounds, null);
+  assert.equal(empty.secondaryBounds, null);
+});
+
+test("partitionConversations supports all 4 workflow modes, pinnedSide, idle demotion, and maxPanesPerMonitor", () => {
+  const now = 1_000_000;
+  const allIds = ["a", "b", "c", "d", "e"];
+
+  const even = partitionConversations({
+    allIds,
+    config: { workflowMode: "even-split" },
+    now,
+  });
+  assert.deepEqual(even.primaryIds, ["a", "b", "c"]);
+  assert.deepEqual(even.secondaryIds, ["d", "e"]);
+
+  const ratio = partitionConversations({
+    allIds: ["a", "b", "c", "d"],
+    config: { workflowMode: "custom-ratio", splitRatio: 0.75 },
+    now,
+  });
+  assert.deepEqual(ratio.primaryIds, ["a", "b", "c"]);
+  assert.deepEqual(ratio.secondaryIds, ["d"]);
+
+  const ratioTwo = partitionConversations({
+    allIds: ["a", "b"],
+    config: { workflowMode: "custom-ratio", splitRatio: 0.75 },
+    now,
+  });
+  assert.deepEqual(ratioTwo.primaryIds, ["a"]);
+  assert.deepEqual(ratioTwo.secondaryIds, ["b"]);
+
+  const focusedPrimary = partitionConversations({
+    allIds: ["a", "b", "c"],
+    activityMap: {
+      b: { lastChatAt: now - 2000 },
+      a: { lastFocusAt: now - 10_000 },
+    },
+    config: { workflowMode: "focused-primary", activeMonitor: "secondary" },
+    now,
+  });
+  assert.deepEqual(focusedPrimary.secondaryIds, ["b"]);
+  assert.deepEqual(focusedPrimary.primaryIds, ["a", "c"]);
+
+  const activeInactive = partitionConversations({
+    allIds: ["run", "chat", "stale", "focused", "pinSec"],
+    activityMap: {
+      run: { runState: "RUN_STATE_RUNNING", lastChatAt: now - 120_000 },
+      chat: { lastChatAt: now - 10_000 },
+      stale: { lastChatAt: now - 90_000 },
+      focused: { lastFocusAt: now - 5_000 },
+      pinSec: { runState: "RUN_STATE_RUNNING", pinnedSide: "secondary" },
+    },
+    config: {
+      workflowMode: "active-vs-inactive",
+      activeMonitor: "primary",
+      rearrangeOnChat: true,
+      rearrangeOnIdle: true,
+      idleDemoteDelaySec: 30,
+      pinFocusedToActive: true,
+    },
+    now,
+  });
+  assert.deepEqual(activeInactive.primaryIds, ["run", "chat", "focused"]);
+  assert.deepEqual(activeInactive.secondaryIds, ["stale", "pinSec"]);
+
+  const capped = partitionConversations({
+    allIds: ["r1", "r2", "r3", "i1"],
+    activityMap: {
+      r1: { runState: "RUN_STATE_RUNNING" },
+      r2: { runState: "RUN_STATE_CANCELLING" },
+      r3: { runState: "RUN_STATE_RUNNING" },
+    },
+    config: {
+      workflowMode: "active-vs-inactive",
+      maxPanesPerMonitor: 2,
+    },
+    now,
+  });
+  assert.deepEqual(capped.primaryIds, ["r1", "r2"]);
+  assert.deepEqual(capped.secondaryIds, ["i1", "r3"]);
+
+  const idleKeepFocused = partitionConversations({
+    allIds: ["f1", "other"],
+    activityMap: {
+      f1: { lastFocusAt: now - 500_000 },
+    },
+    config: {
+      workflowMode: "active-vs-inactive",
+      rearrangeOnIdle: false,
+      pinFocusedToActive: true,
+    },
+    now,
+  });
+  assert.deepEqual(idleKeepFocused.primaryIds, ["f1"]);
+  assert.deepEqual(idleKeepFocused.secondaryIds, ["other"]);
+});
+
+test("MultiMonitorController manages lifecycle, bounds, unmaximize, settle guard, display events, and syncCloseMerge", () => {
+  const displays = [
+    {
+      id: 1,
+      isPrimary: true,
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+    },
+    {
+      id: 2,
+      isPrimary: false,
+      bounds: { x: 1920, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 1920, y: 0, width: 1920, height: 1040 },
+    },
+  ];
+  const fakeElectron = makeFakeElectron(displays);
+  const primaryWin = makeFakeWindow(
+    { x: 100, y: 100, width: 1200, height: 800 },
+    "http://127.0.0.1:4321/c/c1+c2?focused=c1"
+  );
+  primaryWin.setMaximized(true);
+
+  let spawnedWin = null;
+  let spawnOpts = null;
+  let savedConfig = {};
+  const transientCalls = [];
+  const broadcasts = [];
+
+  const utilsMod = {
+    createWindow: (url, _arg2, opts) => {
+      spawnOpts = { url, opts };
+      spawnedWin = makeFakeWindow({ x: 200, y: 200, width: 900, height: 700 }, url);
+      return spawnedWin;
+    },
+    getHubWebContents: (win) => win.webContents,
+  };
+  const windowStateMod = {
+    setTransientWindowBoundsActive: (win, active) => {
+      transientCalls.push({ win, active });
+    },
+  };
+
+  const ctrl = new MultiMonitorController({
+    electron: fakeElectron,
+    utilsMod,
+    windowStateMod,
+    loadConfig: () => savedConfig,
+    saveConfig: (partial) => {
+      savedConfig = { ...savedConfig, ...partial };
+    },
+    broadcastFn: (st) => broadcasts.push(st),
+  });
+
+  ctrl.init();
+  ctrl.attachWindow(primaryWin, primaryWin.webContents);
+
+  const enabledState = ctrl.setEnabled(true);
+  assert.equal(enabledState.enabled, true);
+  assert.equal(savedConfig.multiMonitor.enabled, true);
+  assert.ok(spawnedWin);
+  assert.equal(spawnOpts.opts.cascade, false);
+  assert.equal(spawnOpts.opts.titleSuffix, " (Monitor 2)");
+  assert.equal(primaryWin.unmaximizedCount >= 1, true);
+  assert.deepEqual(primaryWin.getBounds(), { x: 0, y: 0, width: 1920, height: 1040 });
+  assert.deepEqual(spawnedWin.getBounds(), { x: 1920, y: 0, width: 1920, height: 1040 });
+  assert.deepEqual(primaryWin.forbiddenCalls, []);
+  assert.deepEqual(spawnedWin.forbiddenCalls, []);
+  assert.ok(transientCalls.some((c) => c.win === primaryWin && c.active === true));
+  assert.ok(transientCalls.some((c) => c.win === spawnedWin && c.active === true));
+  assert.ok(ctrl.idleTimer !== null);
+
+  // Settle guard skips rapid automatic reconcile, force bypasses it.
+  const epochBefore = ctrl.reconcileEpoch;
+  ctrl.reportActivity({ conversationId: "c2", runState: "RUN_STATE_RUNNING" });
+  assert.equal(ctrl.reconcileEpoch, epochBefore);
+
+  ctrl.pinConversation("c2", "primary");
+  assert.equal(ctrl.reconcileEpoch, epochBefore + 1);
+  assert.ok(ctrl.getState().partition.primaryIds.includes("c2"));
+
+  ctrl.moveConversation("c1", "secondary");
+  assert.ok(ctrl.getState().partition.secondaryIds.includes("c1"));
+
+  // Display metric changes resnap live windows.
+  fakeElectron.screen.setDisplays([
+    {
+      id: 1,
+      isPrimary: true,
+      bounds: { x: 0, y: 0, width: 1600, height: 900 },
+      workArea: { x: 0, y: 0, width: 1600, height: 860 },
+    },
+  ]);
+  fakeElectron.screen.emit("display-metrics-changed");
+  assert.deepEqual(primaryWin.getBounds(), { x: 0, y: 0, width: 800, height: 860 });
+  assert.deepEqual(spawnedWin.getBounds(), { x: 800, y: 0, width: 800, height: 860 });
+
+  // Closing secondary window merges panes back and restores primary pre-split bounds.
+  spawnedWin.destroy();
+  const mergedState = ctrl.getState();
+  assert.equal(mergedState.enabled, false);
+  assert.equal(ctrl.idleTimer, null);
+  assert.deepEqual(primaryWin.getBounds(), { x: 100, y: 100, width: 1200, height: 800 });
+  assert.ok(transientCalls.some((c) => c.win === primaryWin && c.active === false));
+  const mergeMsg = primaryWin.webContents.sent.find(
+    (m) => m.channel === "agy-multimonitor:apply-panes" && m.payload?.merged === true
+  );
+  assert.ok(mergeMsg);
+  assert.deepEqual(mergeMsg.payload.ids.sort(), ["c1", "c2"]);
+
+  ctrl.dispose();
+});
+
+test("MultiMonitorController swapMonitors swaps activeMonitor and display IDs in even-split mode", () => {
+  const displays = [
+    {
+      id: 10,
+      isPrimary: true,
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+    },
+    {
+      id: 20,
+      isPrimary: false,
+      bounds: { x: 1920, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 1920, y: 0, width: 1920, height: 1080 },
+    },
+  ];
+  const ctrl = new MultiMonitorController({
+    electron: makeFakeElectron(displays),
+    loadConfig: () => ({ multiMonitor: { workflowMode: "even-split", activeMonitor: "primary" } }),
+    saveConfig: () => {},
+  });
+  ctrl.init();
+  const swapped = ctrl.swapMonitors();
+  assert.equal(swapped.config.activeMonitor, "secondary");
+  assert.equal(swapped.config.primaryDisplayId, 20);
+  assert.equal(swapped.config.secondaryDisplayId, 10);
+  ctrl.dispose();
+});
+
+test("patchPreloadJs exposes window.agyMultiMonitorBridge with all required channels idempotently", () => {
+  const src = "electron_1.contextBridge.exposeInMainWorld('native', {});\n";
+  const patched = patchPreloadJs(src);
+
+  assert.match(patched, /agyMultiMonitorBridge/);
+  const requiredChannels = [
+    "agy-multimonitor:get-state",
+    "agy-multimonitor:set-enabled",
+    "agy-multimonitor:update-config",
+    "agy-multimonitor:swap",
+    "agy-multimonitor:resnap",
+    "agy-multimonitor:report-activity",
+    "agy-multimonitor:report-panes",
+    "agy-multimonitor:pin",
+    "agy-multimonitor:move",
+    "agy-multimonitor:rebalance",
+    "agy-multimonitor:state",
+    "agy-multimonitor:apply-panes",
+  ];
+  for (const ch of requiredChannels) {
+    assert.ok(patched.includes(ch), `missing channel ${ch}`);
+  }
+  assert.equal(patchPreloadJs(patched), patched);
+});
+
+test("syncRuntimePatchDir copies multiMonitor.js and prepends available live deps", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mm-sync-test-"));
+  try {
+    const res = syncRuntimePatchDir(dir);
+    assert.equal(res.patchDir, dir);
+    assert.equal(fs.existsSync(path.join(dir, "multiMonitor.js")), true);
+    assert.equal(fs.existsSync(path.join(dir, "live.js")), true);
+    const liveBundle = fs.readFileSync(path.join(dir, "live.js"), "utf8");
+    const themeSrcPath = path.resolve("patches/antigravity/themePresets.js");
+    if (fs.existsSync(themeSrcPath)) {
+      const themeHead = fs.readFileSync(themeSrcPath, "utf8").slice(0, 40);
+      assert.ok(liveBundle.includes(themeHead));
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

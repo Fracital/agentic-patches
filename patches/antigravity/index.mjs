@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +19,9 @@ const RUNTIME_ASSETS = [
   "live.css",
   "themePresets.js",
   "backgrounds.js",
+  "tabStrip.js",
+  "multiMonitor.js",
+  "multiMonitorUi.js",
   "mainLive.js",
   "accountProxy.js",
   "realBrowserAuth.js",
@@ -44,7 +48,64 @@ function copyFileAtomic(src, dst, mode = 0o644) {
   }
 }
 
-/** Sync live.js (with themePresets.js and backgrounds.js prepended for zero-restart hot reload), live.css, and runtime assets into AGY_PATCH_DIR. */
+/** Ensure agy-agents CLI symlinks resolve cleanly across ~/.local/bin, ~/bin, and patchDir. */
+export function ensureCliSymlinks(patchDir = getAntigravityPatchDir()) {
+  const target = path.join(SRC_DIR, "agy-agents.mjs");
+  if (!fs.existsSync(target)) return [];
+  try {
+    fs.chmodSync(target, 0o755);
+  } catch {}
+
+  const home = process.env.HOME || os.homedir();
+  const linkPaths = [
+    path.join(home, ".local", "bin", "agy-agents"),
+    path.join(patchDir, "agy-agents"),
+  ];
+  const homeBinDir = path.join(home, "bin");
+  if (fs.existsSync(homeBinDir)) {
+    linkPaths.push(path.join(homeBinDir, "agy-agents"));
+  }
+
+  const linked = [];
+  for (const linkPath of linkPaths) {
+    try {
+      fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+      let currentTarget = null;
+      try {
+        currentTarget = fs.readlinkSync(linkPath);
+      } catch {}
+      if (currentTarget === target) {
+        linked.push(linkPath);
+        continue;
+      }
+      try {
+        fs.lstatSync(linkPath);
+        fs.unlinkSync(linkPath);
+      } catch {}
+      fs.symlinkSync(target, linkPath);
+      linked.push(linkPath);
+    } catch {}
+  }
+  return linked;
+}
+
+/** Discover standalone SSH hub language_server binaries under ~/.antigravity-hub-server/bin/. */
+function discoverHubServerLanguageServers() {
+  const home = process.env.HOME || os.homedir();
+  const hubBinDir = path.join(home, ".antigravity-hub-server", "bin");
+  if (!fs.existsSync(hubBinDir)) return [];
+  const found = [];
+  try {
+    for (const ent of fs.readdirSync(hubBinDir, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      const lsPath = path.join(hubBinDir, ent.name, "language_server");
+      if (fs.existsSync(lsPath)) found.push(lsPath);
+    }
+  } catch {}
+  return found;
+}
+
+/** Sync live.js (with themePresets.js, backgrounds.js, tabStrip.js, and multiMonitorUi.js prepended for zero-restart hot reload), live.css, and runtime assets into AGY_PATCH_DIR. */
 export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
   const updated = [];
   for (const fname of RUNTIME_ASSETS) {
@@ -54,7 +115,7 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
     let srcBuf = fs.readFileSync(src);
     if (fname === "live.js") {
       const parts = [];
-      for (const dep of ["themePresets.js", "backgrounds.js"]) {
+      for (const dep of ["themePresets.js", "backgrounds.js", "tabStrip.js", "multiMonitorUi.js"]) {
         const depSrc = path.join(SRC_DIR, dep);
         if (fs.existsSync(depSrc)) {
           parts.push(fs.readFileSync(depSrc), Buffer.from("\n;\n"));
@@ -133,6 +194,7 @@ function patchChromeDevtoolsBrowserManager(resourcesDir) {
 export function applyAntigravityPatches(opts = {}) {
   const patchDir = opts.patchDir || getAntigravityPatchDir();
   const runtime = syncRuntimePatchDir(patchDir);
+  const cliSymlinks = opts.skipPrefs ? [] : ensureCliSymlinks(patchDir);
   const preferences = opts.skipPrefs ? null : applyAntigravityUserPreferences(opts);
   const mcpBridge = opts.skipPrefs ? null : registerMcpBridge();
 
@@ -167,8 +229,23 @@ export function applyAntigravityPatches(opts = {}) {
     }
   }
 
+  if (!opts.liveOnly && !opts.skipLs && !opts.asarPath) {
+    const seenLs = new Set(lsResults.map((r) => r.lsPath).filter(Boolean));
+    for (const hubLsPath of discoverHubServerLanguageServers()) {
+      const resolved = path.resolve(hubLsPath);
+      if (seenLs.has(resolved)) continue;
+      seenLs.add(resolved);
+      try {
+        lsResults.push(patchLanguageServer(hubLsPath));
+      } catch (err) {
+        lsResults.push({ status: "error", lsPath: hubLsPath, error: err.message });
+      }
+    }
+  }
+
   return {
     runtime,
+    cliSymlinks,
     preferences,
     mcpBridge,
     installs: installs.length,

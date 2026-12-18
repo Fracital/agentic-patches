@@ -42,6 +42,7 @@ const MAIN_LIVE_PATH = path.join(PATCH_DIR, "mainLive.js");
 const ACCOUNT_PROXY_PATH = path.join(PATCH_DIR, "accountProxy.js");
 const REAL_BROWSER_AUTH_PATH = path.join(PATCH_DIR, "realBrowserAuth.js");
 const REMOTE_SYNC_HUB_PATH = path.join(PATCH_DIR, "remoteSyncHub.js");
+const MULTI_MONITOR_PATH = path.join(PATCH_DIR, "multiMonitor.js");
 const ECHO_SUPPRESS_TTL_MS = 2500;
 
 const localClientId = `${os.hostname()}-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
@@ -227,6 +228,9 @@ let mainPatchesPromise = null;
 let proxyModule = null;
 let realBrowserAuthModule = null;
 let syncHubModule = null;
+let multiMonitorModule = null;
+let multiMonitorController = null;
+let multiMonitorReloadTimer;
 
 function getRealBrowserAuthModule() {
   if (realBrowserAuthModule) return realBrowserAuthModule;
@@ -273,6 +277,160 @@ function getProxyManager() {
   } catch (err) {
     console.warn("[CustomPatches] Failed to get AccountProxyManager:", err?.message || err);
     return null;
+  }
+}
+
+function getAgenticConfigFilePath() {
+  if (process.env.AGENTIC_PATCHES_CONFIG_DIR) {
+    return path.join(path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR), "config.json");
+  }
+  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+  if (process.platform === "win32") {
+    return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "agentic-patches", "config.json");
+  }
+  if (process.platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "agentic-patches", "config.json");
+  }
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches", "config.json");
+}
+
+function readAgenticConfigFallback() {
+  try {
+    const cfgPath = getAgenticConfigFilePath();
+    if (!fs.existsSync(cfgPath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveAgenticConfigFallback(partial) {
+  try {
+    const cfgPath = getAgenticConfigFilePath();
+    const cur = readAgenticConfigFallback();
+    const next = { ...cur, ...(partial && typeof partial === "object" ? partial : {}) };
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    const tmp = `${cfgPath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+    fs.renameSync(tmp, cfgPath);
+  } catch (err) {
+    console.warn("[CustomPatches] Failed to persist multi-monitor config:", err?.message || err);
+  }
+}
+
+function resolveWindowStateMod() {
+  try {
+    return require("./windowState");
+  } catch {
+    return null;
+  }
+}
+
+function resolveMultiMonitorRuntime() {
+  let utilsMod = trayRuntime?.utilsMod || null;
+  let lsMod = trayRuntime?.lsMod || null;
+  if (!utilsMod) {
+    try {
+      utilsMod = require("./utils");
+    } catch {}
+  }
+  if (!lsMod) {
+    try {
+      lsMod = require("./languageServer");
+    } catch {}
+  }
+  return {
+    utilsMod,
+    lsMod,
+    windowStateMod: resolveWindowStateMod(),
+  };
+}
+
+function broadcastMultiMonitorState(state) {
+  for (const entry of [...activeHubs]) {
+    const { win, hubContents } = entry;
+    if (win?.isDestroyed?.() || hubContents?.isDestroyed?.()) {
+      activeHubs.delete(entry);
+      continue;
+    }
+    try {
+      hubContents.send("agy-multimonitor:state", state);
+    } catch {}
+  }
+}
+
+function getMultiMonitorController(mgr = null, forceReload = false) {
+  if (!forceReload && multiMonitorController) return multiMonitorController;
+  const target = fs.existsSync(MULTI_MONITOR_PATH)
+    ? MULTI_MONITOR_PATH
+    : path.join(__dirname, "multiMonitor.js");
+  if (!fs.existsSync(target)) return multiMonitorController;
+  try {
+    const resolved = require.resolve(target);
+    if (forceReload && require.cache[resolved]) {
+      delete require.cache[resolved];
+    }
+    multiMonitorModule = require(resolved);
+  } catch (err) {
+    console.warn("[CustomPatches] Failed to load multiMonitor.js:", err?.message || err);
+    return multiMonitorController;
+  }
+  if (typeof multiMonitorModule?.MultiMonitorController !== "function") {
+    return multiMonitorController;
+  }
+  if (forceReload && multiMonitorController) {
+    try {
+      multiMonitorController.dispose();
+    } catch {}
+    multiMonitorController = null;
+  }
+  const activeMgr = mgr || getProxyManager();
+  let electronMod = null;
+  try {
+    electronMod = require("electron");
+  } catch {}
+  const runtime = resolveMultiMonitorRuntime();
+  multiMonitorController = new multiMonitorModule.MultiMonitorController({
+    electron: electronMod,
+    utilsMod: runtime.utilsMod,
+    lsMod: runtime.lsMod,
+    windowStateMod: runtime.windowStateMod,
+    loadConfig: () => {
+      if (activeMgr && typeof activeMgr.getAgenticConfig === "function") {
+        return activeMgr.getAgenticConfig();
+      }
+      return readAgenticConfigFallback();
+    },
+    saveConfig: (partial) => {
+      if (activeMgr && typeof activeMgr.saveAgenticConfig === "function") {
+        return activeMgr.saveAgenticConfig(partial);
+      }
+      return saveAgenticConfigFallback(partial);
+    },
+    broadcastFn: broadcastMultiMonitorState,
+    log: (...args) => console.warn(...args),
+  });
+  return multiMonitorController;
+}
+
+function reloadMultiMonitor() {
+  try {
+    const mm = getMultiMonitorController(getProxyManager(), true);
+    if (!mm) return false;
+    mm.init();
+    for (const entry of [...activeHubs]) {
+      if (entry.win?.isDestroyed?.() || entry.hubContents?.isDestroyed?.()) {
+        activeHubs.delete(entry);
+        continue;
+      }
+      mm.attachWindow(entry.win, entry.hubContents);
+    }
+    broadcastMultiMonitorState(mm.getState());
+    return true;
+  } catch (err) {
+    console.warn("[CustomPatches] Failed to hot-reload multiMonitor.js:", err?.message || err);
+    return false;
   }
 }
 
@@ -1052,6 +1210,53 @@ function registerIpcHandlers(mgr) {
         }
         return { ok: false, changes: {} };
       },
+      "agy-multimonitor:get-state": () => {
+        const mm = getMultiMonitorController(mgr);
+        return mm ? mm.getState() : { enabled: false, config: {} };
+      },
+      "agy-multimonitor:set-enabled": (_event, enabled) => {
+        const mm = getMultiMonitorController(mgr);
+        if (!mm) throw new Error("Multi-monitor controller unavailable");
+        return mm.setEnabled(Boolean(enabled));
+      },
+      "agy-multimonitor:update-config": (_event, partial) => {
+        const mm = getMultiMonitorController(mgr);
+        if (!mm) throw new Error("Multi-monitor controller unavailable");
+        return mm.updateConfig(partial && typeof partial === "object" ? partial : {});
+      },
+      "agy-multimonitor:swap": () => {
+        const mm = getMultiMonitorController(mgr);
+        if (!mm) throw new Error("Multi-monitor controller unavailable");
+        return mm.swapMonitors();
+      },
+      "agy-multimonitor:resnap": () => {
+        const mm = getMultiMonitorController(mgr);
+        if (!mm) throw new Error("Multi-monitor controller unavailable");
+        return mm.resnapWindows();
+      },
+      "agy-multimonitor:report-activity": (_event, payload) => {
+        const mm = getMultiMonitorController(mgr);
+        return mm ? mm.reportActivity(payload || {}) : null;
+      },
+      "agy-multimonitor:report-panes": (_event, payload) => {
+        const mm = getMultiMonitorController(mgr);
+        return mm ? mm.reportWindowPanes(payload || {}) : null;
+      },
+      "agy-multimonitor:pin": (_event, conversationId, side) => {
+        const mm = getMultiMonitorController(mgr);
+        if (!mm) throw new Error("Multi-monitor controller unavailable");
+        return mm.pinConversation(conversationId, side);
+      },
+      "agy-multimonitor:move": (_event, conversationId, targetSide) => {
+        const mm = getMultiMonitorController(mgr);
+        if (!mm) throw new Error("Multi-monitor controller unavailable");
+        return mm.moveConversation(conversationId, targetSide);
+      },
+      "agy-multimonitor:rebalance": () => {
+        const mm = getMultiMonitorController(mgr);
+        if (!mm) throw new Error("Multi-monitor controller unavailable");
+        return mm.rebalanceNow();
+      },
     };
 
     for (const [channel, handler] of Object.entries(channels)) {
@@ -1071,6 +1276,11 @@ function attachMainPatches() {
   const mgr = getProxyManager();
   const syncMod = getSyncHubModule();
   registerIpcHandlers(mgr);
+  try {
+    getMultiMonitorController(mgr)?.init?.();
+  } catch (err) {
+    console.warn("[CustomPatches] Failed to initialize multi-monitor controller:", err?.message || err);
+  }
 
   if (mgr) {
     mgr.onStateChange((status) => {
@@ -1158,6 +1368,15 @@ function loadMainLive(forceReload = false) {
 function registerTrayRuntime(ctx) {
   trayRuntime = ctx && typeof ctx === "object" ? ctx : null;
   if (trayRuntime) {
+    if (multiMonitorController) {
+      try {
+        multiMonitorController.setRuntime({
+          utilsMod: trayRuntime.utilsMod,
+          lsMod: trayRuntime.lsMod,
+          windowStateMod: resolveWindowStateMod(),
+        });
+      } catch {}
+    }
     ensureWatcher();
   }
 }
@@ -1867,7 +2086,22 @@ function ensureWatcher() {
         }, 120);
         return;
       }
-      if (filename && filename !== "live.css" && filename !== "live.js" && filename !== "backgrounds.js") {
+      if (filename === "multiMonitor.js") {
+        if (multiMonitorReloadTimer) clearTimeout(multiMonitorReloadTimer);
+        multiMonitorReloadTimer = setTimeout(() => {
+          multiMonitorReloadTimer = undefined;
+          reloadMultiMonitor();
+        }, 120);
+        return;
+      }
+      if (
+        filename &&
+        filename !== "live.css" &&
+        filename !== "live.js" &&
+        filename !== "backgrounds.js" &&
+        filename !== "tabStrip.js" &&
+        filename !== "multiMonitorUi.js"
+      ) {
         return;
       }
       livePatchCache = null;
@@ -1900,6 +2134,9 @@ function attachHubPatches(win, hubContents) {
   activeHubs.add(entry);
   ensureBlobWorkerCspForSession(hubContents.session);
   ensureWatcher();
+  try {
+    getMultiMonitorController(getProxyManager())?.attachWindow?.(win, hubContents);
+  } catch {}
 
   let lastVisState = null;
   const emitWindowVisibility = (force = false) => {
@@ -1934,6 +2171,9 @@ function attachHubPatches(win, hubContents) {
   };
   const cleanup = () => {
     activeHubs.delete(entry);
+    try {
+      multiMonitorController?.detachWindow?.(win);
+    } catch {}
     try {
       if (!hubContents.isDestroyed?.()) {
         hubContents.off?.("did-start-navigation", onStartNav);

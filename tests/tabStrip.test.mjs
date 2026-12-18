@@ -1,0 +1,752 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const TAB_STRIP_PATH = path.join(REPO_ROOT, "patches/antigravity/tabStrip.js");
+
+const tabStrip = require(TAB_STRIP_PATH);
+const {
+  STORAGE_KEY,
+  GROUP_COLORS,
+  VALID_POSITIONS,
+  DEFAULT_TAB_STRIP_STATE,
+  sanitizeTabStripState,
+  reorderTabs,
+  togglePinTab,
+  assignTabToGroup,
+  createOrUpdateFolderGroup,
+  deleteFolderGroup,
+  toggleGroupCollapsed,
+  buildOrderedTabRenderModel,
+} = tabStrip;
+
+function createMockDomEnv({ initialStorage = {}, saveConfigImpl = null, pathname = "/" } = {}) {
+  const storageMap = new Map(Object.entries(initialStorage));
+  const listeners = new Map();
+
+  function addEv(target, type, fn, capture = false) {
+    const key = `${type}:${capture ? "1" : "0"}`;
+    if (!target.has(key)) target.set(key, []);
+    target.get(key).push(fn);
+  }
+  function removeEv(target, type, fn, capture = false) {
+    const key = `${type}:${capture ? "1" : "0"}`;
+    const list = target.get(key);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+
+  class MockClassList {
+    constructor(el) {
+      this._el = el;
+      this._set = new Set();
+    }
+    _sync() {
+      this._el._attrs.set("class", [...this._set].join(" "));
+    }
+    setFromString(str) {
+      this._set = new Set(String(str || "").split(/\s+/).filter(Boolean));
+    }
+    add(...names) {
+      for (const n of names) if (n) this._set.add(n);
+      this._sync();
+    }
+    remove(...names) {
+      for (const n of names) this._set.delete(n);
+      this._sync();
+    }
+    contains(name) {
+      return this._set.has(name);
+    }
+  }
+
+  class MockStyle {
+    constructor() {
+      this._props = new Map();
+    }
+    setProperty(k, v) {
+      this._props.set(k, String(v));
+    }
+    getPropertyValue(k) {
+      return this._props.get(k) || "";
+    }
+  }
+
+  function matchesSingleSelector(el, sel) {
+    const s = sel.trim();
+    if (!s || !el || !el.tagName) return false;
+    const classAttrMatch = /^\.([a-zA-Z0-9_-]+)\[([a-zA-Z0-9_-]+)="([^"]*)"\]$/.exec(s);
+    if (classAttrMatch) {
+      return (
+        el.classList.contains(classAttrMatch[1]) &&
+        el.getAttribute(classAttrMatch[2]) === classAttrMatch[3]
+      );
+    }
+    if (s.startsWith("#")) return el.id === s.slice(1);
+    if (s.startsWith(".")) return el.classList.contains(s.slice(1));
+    const attrMatch = /^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/.exec(s);
+    if (attrMatch) {
+      const val = el.getAttribute(attrMatch[1]);
+      if (attrMatch[2] === undefined) return val !== null;
+      return val === attrMatch[2];
+    }
+    const attrContainsMatch = /^\[([a-zA-Z0-9_-]+)\*="([^"]*)"(?:\s+i)?\]$/i.exec(s);
+    if (attrContainsMatch) {
+      const val = el.getAttribute(attrContainsMatch[1]);
+      if (val === null) return false;
+      return val.toLowerCase().includes(attrContainsMatch[2].toLowerCase());
+    }
+    const tagAttrMatch = /^([a-zA-Z0-9]+)\[([a-zA-Z0-9_-]+)\*="([^"]*)"\]$/.exec(s);
+    if (tagAttrMatch) {
+      if (el.tagName.toLowerCase() !== tagAttrMatch[1].toLowerCase()) return false;
+      const val = el.getAttribute(tagAttrMatch[2]);
+      return val !== null && val.includes(tagAttrMatch[3]);
+    }
+    return el.tagName.toLowerCase() === s.toLowerCase();
+  }
+
+  function matchesSelectorList(el, selectorList) {
+    return String(selectorList || "")
+      .split(",")
+      .some((part) => matchesSingleSelector(el, part));
+  }
+
+  class MockElement {
+    constructor(tagName) {
+      this.tagName = String(tagName || "div").toUpperCase();
+      this._attrs = new Map();
+      this._listeners = new Map();
+      this.children = [];
+      this.parentNode = null;
+      this.hidden = false;
+      this.type = "";
+      this.value = "";
+      this.title = "";
+      this.src = "";
+      this.alt = "";
+      this.placeholder = "";
+      this._text = "";
+      this.style = new MockStyle();
+      this.classList = new MockClassList(this);
+      this.dataset = new Proxy(
+        {},
+        {
+          get: (_, prop) => {
+            const attr = "data-" + String(prop).replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+            return this._attrs.get(attr);
+          },
+          set: (_, prop, val) => {
+            const attr = "data-" + String(prop).replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+            this._attrs.set(attr, String(val));
+            return true;
+          },
+          deleteProperty: (_, prop) => {
+            const attr = "data-" + String(prop).replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+            this._attrs.delete(attr);
+            return true;
+          },
+        }
+      );
+    }
+    get id() {
+      return this._attrs.get("id") || "";
+    }
+    set id(val) {
+      this._attrs.set("id", String(val));
+    }
+    get className() {
+      return this._attrs.get("class") || "";
+    }
+    set className(val) {
+      this._attrs.set("class", String(val));
+      this.classList.setFromString(val);
+    }
+    get textContent() {
+      if (this.children.length === 0) return this._text;
+      return this._text + this.children.map((c) => c.textContent).join("");
+    }
+    set textContent(val) {
+      this._text = String(val ?? "");
+      this.children = [];
+    }
+    get parentElement() {
+      return this.parentNode;
+    }
+    get previousElementSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.children.indexOf(this);
+      return idx > 0 ? this.parentNode.children[idx - 1] : null;
+    }
+    setAttribute(k, v) {
+      this._attrs.set(k, String(v));
+      if (k === "class") this.classList.setFromString(v);
+    }
+    getAttribute(k) {
+      return this._attrs.has(k) ? this._attrs.get(k) : null;
+    }
+    removeAttribute(k) {
+      this._attrs.delete(k);
+    }
+    appendChild(child) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) {
+        this.children.splice(idx, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    closest(selector) {
+      let cur = this;
+      while (cur) {
+        if (matchesSelectorList(cur, selector)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+    querySelectorAll(selector) {
+      const results = [];
+      const walk = (node) => {
+        for (const child of node.children) {
+          if (matchesSelectorList(child, selector)) results.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return results;
+    }
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] || null;
+    }
+    getBoundingClientRect() {
+      return { left: 0, top: 0, width: 200, height: 180, right: 200, bottom: 180 };
+    }
+    focus() {}
+    select() {}
+    addEventListener(type, fn, capture = false) {
+      addEv(this._listeners, type, fn, capture);
+    }
+    removeEventListener(type, fn, capture = false) {
+      removeEv(this._listeners, type, fn, capture);
+    }
+    dispatch(type, extra = {}) {
+      let prevented = false;
+      let stopped = false;
+      const ev = {
+        type,
+        target: extra.target || this,
+        clientX: 0,
+        clientY: 0,
+        key: "",
+        relatedTarget: null,
+        preventDefault() {
+          prevented = true;
+        },
+        stopPropagation() {
+          stopped = true;
+        },
+        ...extra,
+      };
+      for (const fn of [...(this._listeners.get(`${type}:0`) || [])]) {
+        fn(ev);
+        if (stopped) break;
+      }
+      return { ev, prevented, stopped };
+    }
+  }
+
+  const documentElement = new MockElement("html");
+  const body = new MockElement("body");
+  documentElement.appendChild(body);
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const savedConfigs = [];
+
+  const document = {
+    documentElement,
+    body,
+    createElement: (tag) => new MockElement(tag),
+    createElementNS: (_, tag) => new MockElement(tag),
+    querySelectorAll: (sel) => documentElement.querySelectorAll(sel),
+    querySelector: (sel) => documentElement.querySelector(sel),
+    addEventListener: (type, fn, capture) => addEv(docListeners, type, fn, capture),
+    removeEventListener: (type, fn, capture) => removeEv(docListeners, type, fn, capture),
+    dispatchDocument(type, extra = {}) {
+      let prevented = false;
+      let stopped = false;
+      const ev = {
+        type,
+        target: extra.target || body,
+        clientX: 100,
+        clientY: 100,
+        key: "",
+        preventDefault() {
+          prevented = true;
+        },
+        stopPropagation() {
+          stopped = true;
+        },
+        ...extra,
+      };
+      for (const fn of [...(docListeners.get(`${type}:1`) || [])]) {
+        fn(ev);
+        if (stopped) break;
+      }
+      if (!stopped) {
+        for (const fn of [...(docListeners.get(`${type}:0`) || [])]) {
+          fn(ev);
+          if (stopped) break;
+        }
+      }
+      return { ev, prevented, stopped };
+    },
+  };
+
+  const localStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k),
+  };
+
+  const windowObj = {
+    document,
+    localStorage,
+    innerWidth: 1280,
+    innerHeight: 720,
+    location: { pathname },
+    history: {
+      pushState: (_, __, next) => {
+        windowObj.location.pathname = next;
+      },
+    },
+    PopStateEvent: class PopStateEvent {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+    dispatchEvent: () => true,
+    addEventListener: (type, fn, capture) => addEv(winListeners, type, fn, capture),
+    removeEventListener: (type, fn, capture) => removeEv(winListeners, type, fn, capture),
+    agyAccountBridge: {
+      saveConfig: (payload) => {
+        savedConfigs.push(payload);
+        if (saveConfigImpl) return saveConfigImpl(payload);
+        return Promise.resolve(payload);
+      },
+    },
+  };
+  windowObj.window = windowObj;
+
+  const sandbox = {
+    window: windowObj,
+    document,
+    localStorage,
+    setTimeout,
+    clearTimeout,
+    Promise,
+    console,
+    PopStateEvent: windowObj.PopStateEvent,
+    prompt: () => {
+      throw new Error("window.prompt must never be called");
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(TAB_STRIP_PATH, "utf8"), sandbox, {
+    filename: TAB_STRIP_PATH,
+  });
+
+  return {
+    window: windowObj,
+    document,
+    storageMap,
+    savedConfigs,
+    api: windowObj.__agyTabStrip,
+    createElement: (tag) => new MockElement(tag),
+  };
+}
+
+test("exports expected constants and defaults", () => {
+  assert.equal(STORAGE_KEY, "agy.tabStrip.v1");
+  assert.deepEqual(VALID_POSITIONS, ["top", "left", "right", "bottom"]);
+  assert.equal(GROUP_COLORS.length, 8);
+  assert.deepEqual(
+    GROUP_COLORS.map((c) => c.id),
+    ["blue", "pink", "green", "amber", "purple", "cyan", "orange", "teal"]
+  );
+  assert.deepEqual(
+    GROUP_COLORS.map((c) => c.hex),
+    [
+      "#4285f4",
+      "#f43f5e",
+      "#34a853",
+      "#fbbc04",
+      "#a855f7",
+      "#06b6d4",
+      "#fb923c",
+      "#14b8a6",
+    ]
+  );
+  assert.deepEqual(DEFAULT_TAB_STRIP_STATE, {
+    position: "left",
+    visible: true,
+    pinnedIds: [],
+    tabOrder: [],
+    groups: {},
+    tabGroupMap: {},
+  });
+});
+
+test("sanitizeTabStripState handles empty, invalid, duplicate, and dangling inputs", () => {
+  assert.deepEqual(sanitizeTabStripState(null), DEFAULT_TAB_STRIP_STATE);
+  assert.deepEqual(sanitizeTabStripState(undefined), DEFAULT_TAB_STRIP_STATE);
+  assert.deepEqual(sanitizeTabStripState("bad"), DEFAULT_TAB_STRIP_STATE);
+  assert.deepEqual(sanitizeTabStripState([]), DEFAULT_TAB_STRIP_STATE);
+
+  const raw = {
+    position: "diagonal",
+    visible: "no",
+    pinnedIds: [" a ", "b", "a", "", null, "b", "c"],
+    tabOrder: ["c", "c", "  ", "a", "b"],
+    groups: {
+      infra: { id: "infra", name: "  Infra ", folderPath: " ~/src/infra ", color: "PINK", collapsed: 1 },
+      hexed: { name: "", color: "#34a853", collapsed: 0 },
+      badColor: { id: "badColor", name: "Bad", color: "chartreuse" },
+      skipMe: "not-an-object",
+      skipArr: [],
+    },
+    tabGroupMap: {
+      a: "infra",
+      b: "ghost-group",
+      "": "infra",
+      c: "   ",
+      d: "hexed",
+    },
+  };
+
+  const clean = sanitizeTabStripState(raw);
+  assert.equal(clean.position, "left");
+  assert.equal(clean.visible, true);
+  assert.deepEqual(clean.pinnedIds, ["a", "b", "c"]);
+  assert.deepEqual(clean.tabOrder, ["c", "a", "b"]);
+  assert.deepEqual(clean.groups, {
+    infra: { id: "infra", name: "Infra", folderPath: "~/src/infra", color: "pink", collapsed: true },
+    hexed: { id: "hexed", name: "hexed", folderPath: "", color: "green", collapsed: false },
+    badColor: { id: "badColor", name: "Bad", folderPath: "", color: "blue", collapsed: false },
+  });
+  assert.deepEqual(clean.tabGroupMap, { a: "infra", d: "hexed" });
+
+  // Mutating returned object does not affect raw input.
+  clean.pinnedIds.push("z");
+  assert.deepEqual(raw.pinnedIds, [" a ", "b", "a", "", null, "b", "c"]);
+
+  // Explicit false visible and uppercase valid position are preserved.
+  const hiddenTop = sanitizeTabStripState({ position: " TOP ", visible: false });
+  assert.equal(hiddenTop.position, "top");
+  assert.equal(hiddenTop.visible, false);
+});
+
+test("reorderTabs places dragged tab before or after target without mutating", () => {
+  const initial = ["a", "b", "c", "d"];
+
+  assert.deepEqual(reorderTabs(initial, "d", "a", "before"), ["d", "a", "b", "c"]);
+  assert.deepEqual(reorderTabs(initial, "d", "a", "after"), ["a", "d", "b", "c"]);
+  assert.deepEqual(reorderTabs(initial, "a", "c", "before"), ["b", "a", "c", "d"]);
+  assert.deepEqual(reorderTabs(initial, "a", "c", "after"), ["b", "c", "a", "d"]);
+  assert.deepEqual(reorderTabs(initial, "b", "b", "before"), ["a", "b", "c", "d"]);
+  assert.deepEqual(reorderTabs(initial, "", "c", "before"), ["a", "b", "c", "d"]);
+  assert.deepEqual(reorderTabs(initial, "x", "b", "before"), ["a", "x", "b", "c", "d"]);
+  assert.deepEqual(reorderTabs(initial, "x", "missing", "after"), ["a", "b", "c", "d", "x"]);
+  assert.deepEqual(reorderTabs(["a", "a", "b", ""], "b", "a", "before"), ["b", "a"]);
+
+  assert.deepEqual(initial, ["a", "b", "c", "d"]);
+});
+
+test("togglePinTab pins and unpins immutably", () => {
+  const s0 = sanitizeTabStripState(DEFAULT_TAB_STRIP_STATE);
+  const s1 = togglePinTab(s0, "c1");
+  const s2 = togglePinTab(s1, "c2");
+  const s3 = togglePinTab(s2, "c1");
+  const s4 = togglePinTab(s3, "   ");
+
+  assert.deepEqual(s0.pinnedIds, []);
+  assert.deepEqual(s1.pinnedIds, ["c1"]);
+  assert.deepEqual(s2.pinnedIds, ["c1", "c2"]);
+  assert.deepEqual(s3.pinnedIds, ["c2"]);
+  assert.deepEqual(s4.pinnedIds, ["c2"]);
+});
+
+test("createOrUpdateFolderGroup creates slug ids, deduplicates slugs, updates and recolors", () => {
+  const r1 = createOrUpdateFolderGroup(DEFAULT_TAB_STRIP_STATE, {
+    name: "Holy Wisp",
+    folderPath: "~/src/holyWisp",
+    color: "cyan",
+  });
+  assert.equal(r1.group.id, "holy-wisp");
+  assert.equal(r1.group.color, "cyan");
+  assert.equal(r1.group.collapsed, false);
+
+  // Duplicate name without explicit id gets numeric suffix.
+  const r2 = createOrUpdateFolderGroup(r1.state, { name: "Holy Wisp", color: "teal" });
+  assert.equal(r2.group.id, "holy-wisp-2");
+  assert.equal(r2.group.color, "teal");
+
+  // Updating existing group preserves omitted fields.
+  const r3 = createOrUpdateFolderGroup(r2.state, {
+    id: "holy-wisp",
+    name: "holyWisp Core",
+  });
+  assert.equal(r3.group.id, "holy-wisp");
+  assert.equal(r3.group.name, "holyWisp Core");
+  assert.equal(r3.group.folderPath, "~/src/holyWisp");
+  assert.equal(r3.group.color, "cyan");
+
+  // Recolor by hex and fallback on invalid color.
+  const r4 = createOrUpdateFolderGroup(r3.state, { id: "holy-wisp", color: "#fb923c" });
+  assert.equal(r4.group.color, "orange");
+  const r5 = createOrUpdateFolderGroup(r4.state, { id: "holy-wisp", color: "nope" });
+  assert.equal(r5.group.color, "orange");
+
+  // Original state untouched.
+  assert.deepEqual(r1.state.groups["holy-wisp"].name, "Holy Wisp");
+});
+
+test("assignTabToGroup, toggleGroupCollapsed, and deleteFolderGroup manage membership cleanly", () => {
+  const { state: s1 } = createOrUpdateFolderGroup(DEFAULT_TAB_STRIP_STATE, {
+    id: "infra",
+    name: "infra",
+    color: "blue",
+  });
+  const { state: s2 } = createOrUpdateFolderGroup(s1, {
+    id: "vibeos",
+    name: "vibeOS",
+    color: "purple",
+  });
+
+  const s3 = assignTabToGroup(s2, "t1", "infra");
+  const s4 = assignTabToGroup(s3, "t2", "infra");
+  const s5 = assignTabToGroup(s4, "t3", "vibeos");
+  const s6 = assignTabToGroup(s5, "t4", "nonexistent");
+  assert.deepEqual(s6.tabGroupMap, { t1: "infra", t2: "infra", t3: "vibeos" });
+
+  // Clear assignment.
+  const s7 = assignTabToGroup(s6, "t2", null);
+  assert.deepEqual(s7.tabGroupMap, { t1: "infra", t3: "vibeos" });
+  const s8 = assignTabToGroup(s7, "t2", "infra");
+
+  // Collapse toggle.
+  const c1 = toggleGroupCollapsed(s8, "infra");
+  assert.equal(c1.groups.infra.collapsed, true);
+  assert.equal(s8.groups.infra.collapsed, false);
+  const c2 = toggleGroupCollapsed(c1, "infra");
+  assert.equal(c2.groups.infra.collapsed, false);
+  assert.deepEqual(toggleGroupCollapsed(c2, "missing"), c2);
+
+  // Delete group ungroups its tabs while preserving other groups.
+  const d1 = deleteFolderGroup(c1, "infra");
+  assert.equal(d1.groups.infra, undefined);
+  assert.ok(d1.groups.vibeos);
+  assert.deepEqual(d1.tabGroupMap, { t3: "vibeos" });
+  assert.deepEqual(deleteFolderGroup(d1, "missing"), d1);
+});
+
+test("buildOrderedTabRenderModel separates pinned, orders entries, clusters groups, and keeps collapsed tabs", () => {
+  const empty = buildOrderedTabRenderModel([], DEFAULT_TAB_STRIP_STATE);
+  assert.deepEqual(empty, { pinned: [], entries: [] });
+
+  const tabs = [
+    { id: "u1", title: "Ungrouped 1" },
+    { id: "p2", title: "Pinned 2" },
+    { id: "a1", title: "Infra 1" },
+    { id: "u2", title: "Ungrouped 2" },
+    { id: "a2", title: "Infra 2" },
+    { id: "p1", title: "Pinned 1" },
+    { id: "b1", title: "Vibe 1" },
+    { id: "a1", title: "Duplicate ignored" },
+    { title: "Missing id ignored" },
+    null,
+  ];
+
+  const state = {
+    position: "top",
+    visible: true,
+    pinnedIds: ["p1", "p2", "missing-pin"],
+    tabOrder: ["a2", "b1", "u2"],
+    groups: {
+      infra: { id: "infra", name: "infra", folderPath: "~/src/infra", color: "blue", collapsed: true },
+      vibe: { id: "vibe", name: "vibeOS", folderPath: "~/src/vibeos", color: "pink", collapsed: false },
+    },
+    tabGroupMap: {
+      a1: "infra",
+      a2: "infra",
+      b1: "vibe",
+      u2: "stale-group",
+    },
+  };
+
+  const model = buildOrderedTabRenderModel(tabs, state);
+  assert.deepEqual(
+    model.pinned.map((t) => t.id),
+    ["p1", "p2"]
+  );
+  assert.equal(model.entries.length, 4);
+
+  // First entry is infra group (because a2 is first in tabOrder), with a2 before a1 and still populated when collapsed.
+  assert.equal(model.entries[0].kind, "group");
+  assert.equal(model.entries[0].group.id, "infra");
+  assert.equal(model.entries[0].group.collapsed, true);
+  assert.deepEqual(
+    model.entries[0].tabs.map((t) => t.id),
+    ["a2", "a1"]
+  );
+
+  assert.equal(model.entries[1].kind, "group");
+  assert.equal(model.entries[1].group.id, "vibe");
+  assert.deepEqual(
+    model.entries[1].tabs.map((t) => t.id),
+    ["b1"]
+  );
+
+  // u2 had dangling group so it renders as ungrouped tab.
+  assert.equal(model.entries[2].kind, "tab");
+  assert.equal(model.entries[2].tab.id, "u2");
+
+  // u1 comes last from original order.
+  assert.equal(model.entries[3].kind, "tab");
+  assert.equal(model.entries[3].tab.id, "u1");
+});
+
+test("browser UI mounts, persists state, renders groups/pinned/actions, and handles context menu", () => {
+  const env = createMockDomEnv();
+  const calls = [];
+
+  env.api.init({
+    callbacks: {
+      toggleMultiMonitor: () => calls.push("toggleMultiMonitor"),
+      openMultiMonitorSettings: () => calls.push("openMultiMonitorSettings"),
+      openSsh: () => calls.push("openSsh"),
+      openSettings: () => calls.push("openSettings"),
+      openProfileMenu: () => calls.push("openProfileMenu"),
+      onOpenSplitPane: (id) => calls.push(`split:${id}`),
+      onMoveToMonitor: (id, m) => calls.push(`move:${id}:${m}`),
+      onNewChat: () => calls.push("newChat"),
+    },
+    dataOverride: {
+      tabs: [
+        { id: "c1", title: "Alpha Chat", active: true, running: true, pinned: true },
+        { id: "c2", title: "Beta Work", active: false, running: false, groupId: "infra" },
+        { id: "c3", title: "Gamma Debug", active: false, running: true, groupId: "infra" },
+        { id: "c4", title: "Delta Misc", active: false, running: false },
+      ],
+      groups: {
+        infra: { id: "infra", name: "infra", folderPath: "~/src/infra", color: "green", collapsed: false },
+      },
+      profile: { name: "Darcy Reed", plan: "Ultra", avatarUrl: "" },
+      multiMonitor: { active: true, tabMonitors: { c2: 1, c3: 2 } },
+    },
+  });
+
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const pill = env.document.querySelector("#agy-sidebar-restore-pill");
+  assert.ok(root);
+  assert.ok(pill);
+  assert.equal(root.dataset.pos, "left");
+  assert.equal(root.hidden, false);
+  assert.equal(pill.hidden, true);
+  assert.equal(env.document.documentElement.dataset.agySidebarPos, "left");
+  assert.equal(env.document.documentElement.dataset.agySidebarHidden, "0");
+
+  // Pinned, group, monitor badges, and right actions rendered.
+  assert.ok(root.querySelector(".agy-tabstrip-pinned"));
+  const groupEl = root.querySelector(".agy-tab-group");
+  assert.equal(groupEl.dataset.groupId, "infra");
+  assert.equal(groupEl.style.getPropertyValue("--agy-group-color"), "#34a853");
+  assert.equal(groupEl.querySelector(".agy-tab-group-count").textContent, "2");
+  assert.equal(
+    root.querySelector('.agy-tabstrip-action[data-action="multimonitor"]').dataset.active,
+    "1"
+  );
+  assert.ok(root.textContent.includes("Darcy Reed"));
+  assert.ok(root.textContent.includes("Ultra"));
+
+  // Position and visibility persist to localStorage and saveConfig bridge.
+  env.api.setPosition("top");
+  assert.equal(root.dataset.pos, "top");
+  assert.ok(root.classList.contains("agy-tabstrip--top"));
+  assert.equal(env.document.documentElement.dataset.agySidebarPos, "top");
+  assert.equal(JSON.parse(env.storageMap.get(STORAGE_KEY)).position, "top");
+  assert.equal(env.savedConfigs.at(-1).tabStrip.position, "top");
+
+  env.api.setVisible(false);
+  assert.equal(root.hidden, true);
+  assert.equal(pill.hidden, false);
+  assert.equal(env.document.documentElement.dataset.agySidebarHidden, "1");
+  pill.dispatch("click");
+  assert.equal(root.hidden, false);
+
+  // Right-click tab opens context menu with pin, group, inline New Folder Group, monitor move, split, close.
+  const tabMenu = env.api.openContextMenu({ x: 120, y: 80 }, { kind: "tab", convId: "c2", tab: { id: "c2" } });
+  assert.equal(tabMenu.id, "agy-sidebar-context-menu");
+  assert.ok(tabMenu.textContent.includes("Pin Tab"));
+  assert.ok(tabMenu.textContent.includes("New Folder Group..."));
+  assert.ok(tabMenu.textContent.includes("Move to Monitor 1"));
+  assert.ok(tabMenu.textContent.includes("Move to Monitor 2"));
+  assert.ok(tabMenu.textContent.includes("Hide Tab Bar"));
+  assert.ok(tabMenu.textContent.includes("Top (Browser Tabs)"));
+
+  // Clicking New Folder Group opens inline input (never window.prompt).
+  const newGroupBtn = tabMenu.querySelectorAll(".agy-ctx-item").find((b) => b.textContent.includes("New Folder Group..."));
+  newGroupBtn.dispatch("click");
+  const inlineInput = tabMenu.querySelector(".agy-ctx-input");
+  assert.ok(inlineInput);
+  inlineInput.value = "Fracital";
+  tabMenu.querySelector(".agy-ctx-form-btn--primary").dispatch("click");
+  assert.equal(env.api.getState().tabGroupMap.c2, "fracital");
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+
+  // Group context menu renders 8 swatches, rename, collapse, ungroup all.
+  const groupMenu = env.api.openContextMenu({ x: 50, y: 50 }, { kind: "group", groupId: "infra" });
+  assert.equal(groupMenu.querySelectorAll(".agy-ctx-swatch").length, 8);
+  assert.ok(groupMenu.textContent.includes("Collapse"));
+  assert.ok(groupMenu.textContent.includes("Rename Group"));
+  assert.ok(groupMenu.textContent.includes("Ungroup All"));
+
+  // Right-click inside an input is ignored.
+  env.api.closeContextMenu();
+  const inputEl = env.createElement("input");
+  env.document.body.appendChild(inputEl);
+  const ignored = env.document.dispatchDocument("contextmenu", { target: inputEl });
+  assert.equal(ignored.prevented, false);
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+
+  // Action buttons call callbacks.
+  root.querySelector('.agy-tabstrip-action[data-action="ssh"]').dispatch("click");
+  root.querySelector('.agy-tabstrip-action[data-action="settings"]').dispatch("click");
+  root.querySelector('.agy-tabstrip-action[data-action="multimonitor"]').dispatch("click");
+  root.querySelector(".agy-tabstrip-new").dispatch("click");
+  root.querySelector(".agy-tabstrip-profile").dispatch("click");
+  assert.deepEqual(calls, ["openSsh", "openSettings", "toggleMultiMonitor", "newChat", "openProfileMenu"]);
+
+  // Destroy cleans up DOM.
+  env.api.destroy();
+  assert.equal(env.document.querySelector("#agy-browser-tabstrip"), null);
+  assert.equal(env.document.querySelector("#agy-sidebar-restore-pill"), null);
+});

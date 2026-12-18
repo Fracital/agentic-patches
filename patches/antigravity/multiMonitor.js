@@ -1,0 +1,1231 @@
+"use strict";
+
+const VALID_WORKFLOW_MODES = new Set([
+  "active-vs-inactive",
+  "even-split",
+  "focused-primary",
+  "custom-ratio",
+]);
+
+const VALID_MONITORS = new Set(["primary", "secondary"]);
+
+const DEFAULT_MULTI_MONITOR_CONFIG = Object.freeze({
+  enabled: false,
+  workflowMode: "active-vs-inactive",
+  primaryDisplayId: null,
+  secondaryDisplayId: null,
+  activeMonitor: "primary",
+  splitRatio: 0.5,
+  rearrangeOnChat: true,
+  rearrangeOnIdle: true,
+  idleDemoteDelaySec: 45,
+  pinFocusedToActive: true,
+  maxPanesPerMonitor: 0,
+  hideSecondarySidebar: true,
+  taskbarAware: true,
+  windowMarginPx: 0,
+  allowSingleMonitorSplit: true,
+  autoEnableOnStartup: false,
+  syncCloseMerge: true,
+});
+
+function clampNumber(value, min, max, fallback) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  if (num < min) return min;
+  if (num > max) return max;
+  return num;
+}
+
+function normalizeDisplayId(value) {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+  }
+  return null;
+}
+
+function oppositeMonitor(side) {
+  return side === "secondary" ? "primary" : "secondary";
+}
+
+function sanitizeMultiMonitorConfig(raw) {
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const bool = (key) => (typeof src[key] === "boolean" ? src[key] : DEFAULT_MULTI_MONITOR_CONFIG[key]);
+
+  const workflowMode = VALID_WORKFLOW_MODES.has(src.workflowMode)
+    ? src.workflowMode
+    : DEFAULT_MULTI_MONITOR_CONFIG.workflowMode;
+  const activeMonitor = VALID_MONITORS.has(src.activeMonitor)
+    ? src.activeMonitor
+    : DEFAULT_MULTI_MONITOR_CONFIG.activeMonitor;
+  const maxPanesRaw = Number(src.maxPanesPerMonitor);
+  const maxPanesPerMonitor =
+    Number.isFinite(maxPanesRaw) && maxPanesRaw >= 0
+      ? Math.floor(maxPanesRaw)
+      : DEFAULT_MULTI_MONITOR_CONFIG.maxPanesPerMonitor;
+
+  return {
+    enabled: bool("enabled"),
+    workflowMode,
+    primaryDisplayId: normalizeDisplayId(src.primaryDisplayId),
+    secondaryDisplayId: normalizeDisplayId(src.secondaryDisplayId),
+    activeMonitor,
+    splitRatio: clampNumber(src.splitRatio, 0.25, 0.75, DEFAULT_MULTI_MONITOR_CONFIG.splitRatio),
+    rearrangeOnChat: bool("rearrangeOnChat"),
+    rearrangeOnIdle: bool("rearrangeOnIdle"),
+    idleDemoteDelaySec: Math.round(
+      clampNumber(src.idleDemoteDelaySec, 0, 600, DEFAULT_MULTI_MONITOR_CONFIG.idleDemoteDelaySec)
+    ),
+    pinFocusedToActive: bool("pinFocusedToActive"),
+    maxPanesPerMonitor,
+    hideSecondarySidebar: bool("hideSecondarySidebar"),
+    taskbarAware: bool("taskbarAware"),
+    windowMarginPx: Math.round(
+      clampNumber(src.windowMarginPx, 0, 32, DEFAULT_MULTI_MONITOR_CONFIG.windowMarginPx)
+    ),
+    allowSingleMonitorSplit: bool("allowSingleMonitorSplit"),
+    autoEnableOnStartup: bool("autoEnableOnStartup"),
+    syncCloseMerge: bool("syncCloseMerge"),
+  };
+}
+
+function safeDecodeURIComponent(str) {
+  try {
+    return decodeURIComponent(str);
+  } catch {
+    return str;
+  }
+}
+
+function dedupeConversationIds(rawIds) {
+  if (!Array.isArray(rawIds)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of rawIds) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+function parseHubUrlConversations(urlOrPath) {
+  if (typeof urlOrPath !== "string" || !urlOrPath.trim()) {
+    return { ids: [], focusedId: null };
+  }
+  let parsed;
+  try {
+    parsed = new URL(urlOrPath.trim(), "http://127.0.0.1");
+  } catch {
+    return { ids: [], focusedId: null };
+  }
+
+  const pathname = parsed.pathname || "/";
+  const match = /^\/c\/([^/?#]+)\/?$/.exec(pathname);
+  const rawIds = [];
+  if (match && match[1]) {
+    const decodedSegment = safeDecodeURIComponent(match[1]);
+    for (const part of decodedSegment.split("+")) {
+      const id = safeDecodeURIComponent(part).trim();
+      if (id) rawIds.push(id);
+    }
+  }
+
+  const ids = dedupeConversationIds(rawIds);
+  const rawFocused = parsed.searchParams.get("focused");
+  const trimmedFocused = typeof rawFocused === "string" ? rawFocused.trim() : "";
+  const focusedId = trimmedFocused && ids.includes(trimmedFocused) ? trimmedFocused : null;
+  return { ids, focusedId };
+}
+
+function buildHubUrlForConversations(baseOrigin, ids, focusedId) {
+  const origin =
+    typeof baseOrigin === "string" ? baseOrigin.trim().replace(/\/+$/, "") : "";
+  const uniqueIds = dedupeConversationIds(ids);
+  if (uniqueIds.length === 0) {
+    return `${origin}/`;
+  }
+  const encodedPath = uniqueIds.map((id) => encodeURIComponent(id)).join("+");
+  const focus = typeof focusedId === "string" ? focusedId.trim() : "";
+  if (focus && uniqueIds.includes(focus)) {
+    return `${origin}/c/${encodedPath}?focused=${encodeURIComponent(focus)}`;
+  }
+  return `${origin}/c/${encodedPath}`;
+}
+
+function isValidRect(rect) {
+  return Boolean(
+    rect &&
+      typeof rect === "object" &&
+      Number.isFinite(Number(rect.x)) &&
+      Number.isFinite(Number(rect.y)) &&
+      Number.isFinite(Number(rect.width)) &&
+      Number.isFinite(Number(rect.height)) &&
+      Number(rect.width) > 0 &&
+      Number(rect.height) > 0
+  );
+}
+
+function getBaseRect(display, taskbarAware) {
+  if (taskbarAware !== false && isValidRect(display?.workArea)) {
+    return {
+      x: Math.round(Number(display.workArea.x)),
+      y: Math.round(Number(display.workArea.y)),
+      width: Math.round(Number(display.workArea.width)),
+      height: Math.round(Number(display.workArea.height)),
+    };
+  }
+  if (isValidRect(display?.bounds)) {
+    return {
+      x: Math.round(Number(display.bounds.x)),
+      y: Math.round(Number(display.bounds.y)),
+      width: Math.round(Number(display.bounds.width)),
+      height: Math.round(Number(display.bounds.height)),
+    };
+  }
+  return { x: 0, y: 0, width: 1280, height: 800 };
+}
+
+function applyWindowMargin(rect, marginPx) {
+  const m = Math.round(clampNumber(marginPx, 0, 32, 0));
+  if (m <= 0) return { ...rect };
+  const insetX = rect.width > m * 2 ? m : 0;
+  const insetY = rect.height > m * 2 ? m : 0;
+  return {
+    x: rect.x + insetX,
+    y: rect.y + insetY,
+    width: rect.width - insetX * 2,
+    height: rect.height - insetY * 2,
+  };
+}
+
+function normalizeDisplayInfo(display, index) {
+  const id = display?.id !== undefined && display?.id !== null ? display.id : index;
+  const bounds = isValidRect(display?.bounds)
+    ? {
+        x: Math.round(Number(display.bounds.x)),
+        y: Math.round(Number(display.bounds.y)),
+        width: Math.round(Number(display.bounds.width)),
+        height: Math.round(Number(display.bounds.height)),
+      }
+    : { x: 0, y: 0, width: 1280, height: 800 };
+  const workArea = isValidRect(display?.workArea)
+    ? {
+        x: Math.round(Number(display.workArea.x)),
+        y: Math.round(Number(display.workArea.y)),
+        width: Math.round(Number(display.workArea.width)),
+        height: Math.round(Number(display.workArea.height)),
+      }
+    : { ...bounds };
+  return {
+    id,
+    label: typeof display?.label === "string" && display.label.trim() ? display.label.trim() : `Display ${index + 1}`,
+    isPrimary: Boolean(display?.isPrimary),
+    scaleFactor: Number.isFinite(Number(display?.scaleFactor)) ? Number(display.scaleFactor) : 1,
+    bounds,
+    workArea,
+  };
+}
+
+function computeMonitorWindowBounds(displays, config) {
+  const cfg = sanitizeMultiMonitorConfig(config);
+  const list = Array.isArray(displays)
+    ? displays.filter((d) => d && typeof d === "object").map(normalizeDisplayInfo)
+    : [];
+
+  if (list.length === 0) {
+    return {
+      primaryBounds: null,
+      secondaryBounds: null,
+      primaryDisplay: null,
+      secondaryDisplay: null,
+      singleMonitorSplit: false,
+      displays: [],
+    };
+  }
+
+  let primaryDisplay = null;
+  if (cfg.primaryDisplayId !== null) {
+    primaryDisplay = list.find((d) => String(d.id) === String(cfg.primaryDisplayId)) || null;
+  }
+  if (!primaryDisplay) {
+    primaryDisplay = list.find((d) => d.isPrimary) || list[0];
+  }
+
+  let secondaryDisplay = null;
+  if (cfg.secondaryDisplayId !== null) {
+    secondaryDisplay =
+      list.find(
+        (d) => d !== primaryDisplay && String(d.id) === String(cfg.secondaryDisplayId)
+      ) || null;
+  }
+  if (!secondaryDisplay) {
+    secondaryDisplay = list.find((d) => d !== primaryDisplay) || null;
+  }
+
+  if (secondaryDisplay) {
+    return {
+      primaryBounds: applyWindowMargin(getBaseRect(primaryDisplay, cfg.taskbarAware), cfg.windowMarginPx),
+      secondaryBounds: applyWindowMargin(getBaseRect(secondaryDisplay, cfg.taskbarAware), cfg.windowMarginPx),
+      primaryDisplay,
+      secondaryDisplay,
+      singleMonitorSplit: false,
+      displays: list,
+    };
+  }
+
+  const base = getBaseRect(primaryDisplay, cfg.taskbarAware);
+  if (cfg.allowSingleMonitorSplit) {
+    const leftWidth = Math.floor(base.width / 2);
+    const rightWidth = base.width - leftWidth;
+    const leftRect = { x: base.x, y: base.y, width: leftWidth, height: base.height };
+    const rightRect = { x: base.x + leftWidth, y: base.y, width: rightWidth, height: base.height };
+    return {
+      primaryBounds: applyWindowMargin(leftRect, cfg.windowMarginPx),
+      secondaryBounds: applyWindowMargin(rightRect, cfg.windowMarginPx),
+      primaryDisplay,
+      secondaryDisplay: primaryDisplay,
+      singleMonitorSplit: true,
+      displays: list,
+    };
+  }
+
+  return {
+    primaryBounds: applyWindowMargin(base, cfg.windowMarginPx),
+    secondaryBounds: null,
+    primaryDisplay,
+    secondaryDisplay: null,
+    singleMonitorSplit: false,
+    displays: list,
+  };
+}
+
+function getLatestTimestamp(entry) {
+  if (!entry || typeof entry !== "object") return 0;
+  const focus = Number(entry.lastFocusAt) || 0;
+  const chat = Number(entry.lastChatAt) || 0;
+  return Math.max(focus, chat);
+}
+
+function pickMostRecentId(ids, activityMap) {
+  let bestId = null;
+  let bestTs = -1;
+  for (const id of ids) {
+    const ts = getLatestTimestamp(activityMap[id]);
+    if (ts > bestTs) {
+      bestTs = ts;
+      bestId = id;
+    }
+  }
+  return bestId || ids[0] || null;
+}
+
+function partitionConversations({ allIds, activityMap, config, now } = {}) {
+  const cfg = sanitizeMultiMonitorConfig(config);
+  const ts = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  const map = activityMap && typeof activityMap === "object" ? activityMap : {};
+  const ids = dedupeConversationIds(allIds);
+
+  const idleWindowMs = Math.max(cfg.idleDemoteDelaySec, 15) * 1000;
+
+  let mostRecentFocusedId = null;
+  let maxFocusAt = 0;
+  let mostRecentActivityId = null;
+  let maxActivityAt = 0;
+  for (const id of ids) {
+    const entry = map[id];
+    const focusAt = Number(entry?.lastFocusAt) || 0;
+    const chatAt = Number(entry?.lastChatAt) || 0;
+    if (focusAt > maxFocusAt) {
+      maxFocusAt = focusAt;
+      mostRecentFocusedId = id;
+    }
+    const actAt = Math.max(focusAt, chatAt);
+    if (actAt > maxActivityAt) {
+      maxActivityAt = actAt;
+      mostRecentActivityId = id;
+    }
+  }
+
+  const activeIds = [];
+  const inactiveIds = [];
+  const isActiveById = new Map();
+
+  for (const id of ids) {
+    const entry = map[id] || {};
+    const isRunning =
+      entry.runState === "RUN_STATE_RUNNING" || entry.runState === "RUN_STATE_CANCELLING";
+    const lastChatAt = Number(entry.lastChatAt) || 0;
+    const lastFocusAt = Number(entry.lastFocusAt) || 0;
+    const isRecentChat =
+      cfg.rearrangeOnChat && lastChatAt > 0 && ts - lastChatAt <= idleWindowMs;
+    const isFocusedActive =
+      cfg.pinFocusedToActive &&
+      id === mostRecentFocusedId &&
+      (!cfg.rearrangeOnIdle || (lastFocusAt > 0 && ts - lastFocusAt <= idleWindowMs));
+    const isActive = Boolean(isRunning || isRecentChat || isFocusedActive);
+    isActiveById.set(id, isActive);
+    if (isActive) {
+      activeIds.push(id);
+    } else {
+      inactiveIds.push(id);
+    }
+  }
+
+  let primaryIds = [];
+  let secondaryIds = [];
+
+  if (cfg.workflowMode === "even-split") {
+    const splitIdx = Math.ceil(ids.length / 2);
+    primaryIds = ids.slice(0, splitIdx);
+    secondaryIds = ids.slice(splitIdx);
+  } else if (cfg.workflowMode === "custom-ratio") {
+    if (ids.length === 1) {
+      primaryIds = [ids[0]];
+    } else if (ids.length > 1) {
+      let count = Math.max(1, Math.round(ids.length * cfg.splitRatio));
+      if (count >= ids.length) count = ids.length - 1;
+      primaryIds = ids.slice(0, count);
+      secondaryIds = ids.slice(count);
+    }
+  } else if (cfg.workflowMode === "focused-primary") {
+    const focusId = mostRecentActivityId || ids[0] || null;
+    const target = cfg.activeMonitor;
+    for (const id of ids) {
+      const side = id === focusId ? target : oppositeMonitor(target);
+      if (side === "primary") primaryIds.push(id);
+      else secondaryIds.push(id);
+    }
+  } else {
+    // active-vs-inactive
+    const activeSide = cfg.activeMonitor;
+    const inactiveSide = oppositeMonitor(activeSide);
+    for (const id of ids) {
+      const entry = map[id];
+      let side;
+      if (entry && VALID_MONITORS.has(entry.pinnedSide)) {
+        side = entry.pinnedSide;
+      } else {
+        side = isActiveById.get(id) ? activeSide : inactiveSide;
+      }
+      if (side === "primary") primaryIds.push(id);
+      else secondaryIds.push(id);
+    }
+  }
+
+  if (cfg.maxPanesPerMonitor > 0) {
+    const cap = cfg.maxPanesPerMonitor;
+    if (primaryIds.length > cap) {
+      const overflow = primaryIds.splice(cap);
+      secondaryIds.push(...overflow);
+    } else if (secondaryIds.length > cap && primaryIds.length < cap) {
+      const room = cap - primaryIds.length;
+      const overflow = secondaryIds.splice(cap, room);
+      primaryIds.push(...overflow);
+    }
+  }
+
+  return {
+    primaryIds,
+    secondaryIds,
+    activeIds,
+    inactiveIds,
+    allIds: ids,
+    focusedPrimaryId: pickMostRecentId(primaryIds, map),
+    focusedSecondaryId: pickMostRecentId(secondaryIds, map),
+  };
+}
+
+function sameIdList(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+class MultiMonitorController {
+  constructor(opts = {}) {
+    this.electron = opts.electron || null;
+    this.utilsMod = opts.utilsMod || null;
+    this.lsMod = opts.lsMod || null;
+    this.windowStateMod = opts.windowStateMod || null;
+    this.loadConfig = typeof opts.loadConfig === "function" ? opts.loadConfig : () => ({});
+    this.saveConfig = typeof opts.saveConfig === "function" ? opts.saveConfig : () => {};
+    this.broadcastFn = typeof opts.broadcastFn === "function" ? opts.broadcastFn : () => {};
+    this.log = typeof opts.log === "function" ? opts.log : () => {};
+
+    const loaded = this._readPersistedConfig();
+    this.config = sanitizeMultiMonitorConfig(loaded);
+    this.activityMap = {};
+    this.knownIds = [];
+    this.primaryEntry = null;
+    this.secondaryEntry = null;
+    this.entriesByWin = new Map();
+    this.savedPreBounds = null;
+    this.reconcileEpoch = 0;
+    this.lastReconcileAt = 0;
+    this.settleMs = 500;
+    this.idleTimer = null;
+    this.screenBound = false;
+    this.disposed = false;
+    this.baseOrigin = "";
+
+    this._onDisplayChange = () => {
+      if (this.disposed || !this.config.enabled) return;
+      this.resnapWindows();
+    };
+  }
+
+  _readPersistedConfig() {
+    try {
+      const root = this.loadConfig();
+      if (root && typeof root === "object" && root.multiMonitor && typeof root.multiMonitor === "object") {
+        return root.multiMonitor;
+      }
+      return {};
+    } catch {
+      return {};
+    }
+  }
+
+  _persistConfig() {
+    try {
+      this.saveConfig({ multiMonitor: { ...this.config } });
+    } catch (err) {
+      this.log("[MultiMonitor] Failed to persist config:", err?.message || err);
+    }
+  }
+
+  _getElectron() {
+    if (this.electron) return this.electron;
+    try {
+      return require("electron");
+    } catch {
+      return null;
+    }
+  }
+
+  _getDisplays() {
+    const el = this._getElectron();
+    const screen = el?.screen;
+    if (!screen || typeof screen.getAllDisplays !== "function") return [];
+    let primaryId = null;
+    try {
+      primaryId = screen.getPrimaryDisplay?.()?.id ?? null;
+    } catch {}
+    try {
+      const raw = screen.getAllDisplays();
+      if (!Array.isArray(raw)) return [];
+      return raw.map((d, idx) => ({
+        ...d,
+        isPrimary: d?.isPrimary === true || (primaryId !== null && d?.id === primaryId),
+        id: d?.id !== undefined && d?.id !== null ? d.id : idx,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  _bindScreenListeners() {
+    if (this.screenBound || this.disposed) return;
+    const screen = this._getElectron()?.screen;
+    if (!screen || typeof screen.on !== "function") return;
+    try {
+      screen.on("display-added", this._onDisplayChange);
+      screen.on("display-removed", this._onDisplayChange);
+      screen.on("display-metrics-changed", this._onDisplayChange);
+      this.screenBound = true;
+    } catch {}
+  }
+
+  _unbindScreenListeners() {
+    if (!this.screenBound) return;
+    const screen = this._getElectron()?.screen;
+    if (screen && typeof screen.off === "function") {
+      try {
+        screen.off("display-added", this._onDisplayChange);
+        screen.off("display-removed", this._onDisplayChange);
+        screen.off("display-metrics-changed", this._onDisplayChange);
+      } catch {}
+    } else if (screen && typeof screen.removeListener === "function") {
+      try {
+        screen.removeListener("display-added", this._onDisplayChange);
+        screen.removeListener("display-removed", this._onDisplayChange);
+        screen.removeListener("display-metrics-changed", this._onDisplayChange);
+      } catch {}
+    }
+    this.screenBound = false;
+  }
+
+  init() {
+    if (this.disposed) return this.getState();
+    this._bindScreenListeners();
+    this._syncIdleTimer();
+    if (this.config.autoEnableOnStartup && !this.config.enabled) {
+      this.setEnabled(true);
+    }
+    return this.getState();
+  }
+
+  dispose() {
+    this.disposed = true;
+    this._stopIdleTimer();
+    this._unbindScreenListeners();
+    for (const entry of [...this.entriesByWin.values()]) {
+      this._cleanupEntryListeners(entry);
+    }
+    this.entriesByWin.clear();
+    this.primaryEntry = null;
+    this.secondaryEntry = null;
+  }
+
+  setRuntime({ utilsMod, lsMod, windowStateMod } = {}) {
+    if (utilsMod !== undefined) this.utilsMod = utilsMod;
+    if (lsMod !== undefined) this.lsMod = lsMod;
+    if (windowStateMod !== undefined) this.windowStateMod = windowStateMod;
+  }
+
+  _syncIdleTimer() {
+    const shouldRun =
+      !this.disposed &&
+      this.config.enabled &&
+      this.config.workflowMode === "active-vs-inactive" &&
+      this.config.rearrangeOnIdle;
+    if (shouldRun && !this.idleTimer) {
+      this.idleTimer = setInterval(() => {
+        this._reconcile({ force: false, reason: "idle-timer" });
+      }, 2000);
+      this.idleTimer.unref?.();
+    } else if (!shouldRun && this.idleTimer) {
+      this._stopIdleTimer();
+    }
+  }
+
+  _stopIdleTimer() {
+    if (this.idleTimer) {
+      clearInterval(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  _isLiveEntry(entry) {
+    return Boolean(entry && entry.win && !entry.win.isDestroyed?.());
+  }
+
+  _pruneEntries() {
+    for (const [win, entry] of [...this.entriesByWin.entries()]) {
+      if (!win || win.isDestroyed?.() || entry.hubContents?.isDestroyed?.()) {
+        this._cleanupEntryListeners(entry);
+        this.entriesByWin.delete(win);
+        if (this.primaryEntry === entry) this.primaryEntry = null;
+        if (this.secondaryEntry === entry) this.secondaryEntry = null;
+      }
+    }
+  }
+
+  _cleanupEntryListeners(entry) {
+    if (!entry || !entry._listeners) return;
+    const { win, hubContents, onNav, onClosed } = entry._listeners;
+    try {
+      if (hubContents && !hubContents.isDestroyed?.()) {
+        hubContents.off?.("did-navigate", onNav);
+        hubContents.off?.("did-navigate-in-page", onNav);
+        hubContents.off?.("destroyed", onClosed);
+      }
+      if (win && !win.isDestroyed?.()) {
+        win.off?.("closed", onClosed);
+      }
+    } catch {}
+    entry._listeners = null;
+  }
+
+  _registerKnownIds(ids) {
+    const next = dedupeConversationIds([...this.knownIds, ...(Array.isArray(ids) ? ids : [])]);
+    this.knownIds = next;
+  }
+
+  _recordOriginFromUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") {
+        this.baseOrigin = parsed.origin;
+      }
+    } catch {}
+  }
+
+  _resolveBaseOrigin() {
+    if (this.baseOrigin) return this.baseOrigin;
+    const primaryUrl = this.primaryEntry?.hubContents?.getURL?.();
+    if (primaryUrl) {
+      this._recordOriginFromUrl(primaryUrl);
+      if (this.baseOrigin) return this.baseOrigin;
+    }
+    const port = typeof this.lsMod?.getLsPort === "function" ? this.lsMod.getLsPort() : 0;
+    if (port > 0) return `http://127.0.0.1:${port}`;
+    return "http://127.0.0.1";
+  }
+
+  _ensureActivityEntry(id) {
+    if (!this.activityMap[id]) {
+      this.activityMap[id] = {
+        runState: null,
+        lastChatAt: 0,
+        lastFocusAt: 0,
+        pinnedSide: null,
+      };
+    }
+    return this.activityMap[id];
+  }
+
+  attachWindow(win, hubContents) {
+    if (this.disposed || !win) return null;
+    this._bindScreenListeners();
+    this._pruneEntries();
+
+    const existing = this.entriesByWin.get(win);
+    if (existing) {
+      if (hubContents && !existing.hubContents) {
+        existing.hubContents = hubContents;
+      }
+      return existing;
+    }
+
+    const role = !this.primaryEntry ? "primary" : !this.secondaryEntry ? "secondary" : "secondary";
+    const entry = {
+      win,
+      hubContents: hubContents || win.webContents || null,
+      role,
+      paneIds: [],
+      focusedId: null,
+      lastAppliedUrl: "",
+      _listeners: null,
+    };
+
+    const syncFromUrl = (rawUrl) => {
+      if (!rawUrl || typeof rawUrl !== "string") return;
+      this._recordOriginFromUrl(rawUrl);
+      const parsed = parseHubUrlConversations(rawUrl);
+      if (parsed.ids.length > 0) {
+        this._registerKnownIds(parsed.ids);
+        entry.paneIds = parsed.ids;
+        entry.focusedId = parsed.focusedId || parsed.ids[0];
+        if (parsed.focusedId) {
+          const act = this._ensureActivityEntry(parsed.focusedId);
+          if (!act.lastFocusAt) act.lastFocusAt = Date.now();
+        }
+      }
+    };
+
+    const initialUrl = typeof entry.hubContents?.getURL === "function" ? entry.hubContents.getURL() : "";
+    syncFromUrl(initialUrl);
+
+    const onNav = (_ev, navUrl) => syncFromUrl(navUrl);
+    const onClosed = () => this.detachWindow(win);
+    if (entry.hubContents && typeof entry.hubContents.on === "function") {
+      entry.hubContents.on("did-navigate", onNav);
+      entry.hubContents.on("did-navigate-in-page", onNav);
+      entry.hubContents.once?.("destroyed", onClosed);
+    }
+    win.once?.("closed", onClosed);
+    entry._listeners = { win, hubContents: entry.hubContents, onNav, onClosed };
+
+    this.entriesByWin.set(win, entry);
+    if (role === "primary" && !this.primaryEntry) {
+      this.primaryEntry = entry;
+    } else if (!this.secondaryEntry) {
+      entry.role = "secondary";
+      this.secondaryEntry = entry;
+    }
+
+    if (this.config.enabled) {
+      this.windowStateMod?.setTransientWindowBoundsActive?.(win, true);
+    } else if (this.config.autoEnableOnStartup && role === "primary") {
+      this.setEnabled(true);
+    }
+
+    return entry;
+  }
+
+  detachWindow(win) {
+    if (!win) return;
+    const entry = this.entriesByWin.get(win);
+    if (!entry) return;
+    this._cleanupEntryListeners(entry);
+    this.entriesByWin.delete(win);
+
+    const wasPrimary = this.primaryEntry === entry;
+    const wasSecondary = this.secondaryEntry === entry;
+    if (wasPrimary) this.primaryEntry = null;
+    if (wasSecondary) this.secondaryEntry = null;
+
+    if (wasSecondary && this.config.enabled && this.config.syncCloseMerge) {
+      const mergedIds = dedupeConversationIds([
+        ...(this.primaryEntry?.paneIds || []),
+        ...entry.paneIds,
+        ...this.knownIds,
+      ]);
+      const focusedId = this.primaryEntry?.focusedId || entry.focusedId || mergedIds[0] || null;
+
+      this.config.enabled = false;
+      this._persistConfig();
+      this._stopIdleTimer();
+
+      if (this._isLiveEntry(this.primaryEntry)) {
+        const pWin = this.primaryEntry.win;
+        this.windowStateMod?.setTransientWindowBoundsActive?.(pWin, false);
+        if (this.savedPreBounds) {
+          this._applyBounds(pWin, this.savedPreBounds);
+          this.savedPreBounds = null;
+        }
+        const mergedUrl = buildHubUrlForConversations(this._resolveBaseOrigin(), mergedIds, focusedId);
+        this.primaryEntry.paneIds = mergedIds;
+        this.primaryEntry.focusedId = focusedId;
+        this.primaryEntry.lastAppliedUrl = mergedUrl;
+        this._sendApplyPanes(this.primaryEntry, {
+          role: "primary",
+          ids: mergedIds,
+          focusedId,
+          url: mergedUrl,
+          hideSidebar: false,
+          epoch: ++this.reconcileEpoch,
+          merged: true,
+        });
+      } else {
+        this.savedPreBounds = null;
+      }
+
+      this._broadcastState();
+      return;
+    }
+
+    if (wasPrimary && this._isLiveEntry(this.secondaryEntry)) {
+      this.primaryEntry = this.secondaryEntry;
+      this.primaryEntry.role = "primary";
+      this.secondaryEntry = null;
+    }
+  }
+
+  _applyBounds(win, bounds) {
+    if (!win || win.isDestroyed?.() || !isValidRect(bounds)) return false;
+    try {
+      if (typeof win.isMaximized === "function" && win.isMaximized()) {
+        win.unmaximize?.();
+      }
+      if (typeof win.setBounds === "function") {
+        win.setBounds({
+          x: Math.round(Number(bounds.x)),
+          y: Math.round(Number(bounds.y)),
+          width: Math.round(Number(bounds.width)),
+          height: Math.round(Number(bounds.height)),
+        });
+        return true;
+      }
+    } catch (err) {
+      this.log("[MultiMonitor] setBounds failed:", err?.message || err);
+    }
+    return false;
+  }
+
+  _sendApplyPanes(entry, payload) {
+    if (!entry || !entry.hubContents || entry.hubContents.isDestroyed?.()) return;
+    try {
+      entry.hubContents.send?.("agy-multimonitor:apply-panes", payload);
+    } catch {}
+  }
+
+  _collectAllConversationIds() {
+    const collected = [...this.knownIds];
+    if (this.primaryEntry?.paneIds?.length) collected.push(...this.primaryEntry.paneIds);
+    if (this.secondaryEntry?.paneIds?.length) collected.push(...this.secondaryEntry.paneIds);
+    for (const id of Object.keys(this.activityMap)) {
+      collected.push(id);
+    }
+    return dedupeConversationIds(collected);
+  }
+
+  _computeCurrentPartition(now = Date.now()) {
+    return partitionConversations({
+      allIds: this._collectAllConversationIds(),
+      activityMap: this.activityMap,
+      config: this.config,
+      now,
+    });
+  }
+
+  _ensureSecondaryWindow(initialUrl) {
+    this._pruneEntries();
+    if (this._isLiveEntry(this.secondaryEntry)) {
+      return this.secondaryEntry;
+    }
+    if (typeof this.utilsMod?.createWindow !== "function") {
+      return null;
+    }
+    try {
+      const created = this.utilsMod.createWindow(initialUrl, undefined, {
+        cascade: false,
+        titleSuffix: " (Monitor 2)",
+      });
+      if (created && !created.isDestroyed?.()) {
+        const wc =
+          typeof this.utilsMod?.getHubWebContents === "function"
+            ? this.utilsMod.getHubWebContents(created)
+            : created.webContents;
+        const entry = this.attachWindow(created, wc);
+        if (entry) {
+          entry.role = "secondary";
+          this.secondaryEntry = entry;
+          entry.lastAppliedUrl = initialUrl;
+        }
+        return entry;
+      }
+    } catch (err) {
+      this.log("[MultiMonitor] Failed to create secondary window:", err?.message || err);
+    }
+    return null;
+  }
+
+  _broadcastState() {
+    try {
+      this.broadcastFn(this.getState());
+    } catch {}
+  }
+
+  getState() {
+    this._pruneEntries();
+    const displays = this._getDisplays();
+    const boundsInfo = computeMonitorWindowBounds(displays, this.config);
+    const partition = this._computeCurrentPartition();
+    return {
+      enabled: this.config.enabled,
+      config: { ...this.config },
+      displays: boundsInfo.displays,
+      singleMonitorSplit: boundsInfo.singleMonitorSplit,
+      bounds: {
+        primary: boundsInfo.primaryBounds,
+        secondary: boundsInfo.secondaryBounds,
+      },
+      partition,
+      windows: {
+        primary: this._isLiveEntry(this.primaryEntry)
+          ? {
+              alive: true,
+              paneIds: [...this.primaryEntry.paneIds],
+              focusedId: this.primaryEntry.focusedId,
+            }
+          : null,
+        secondary: this._isLiveEntry(this.secondaryEntry)
+          ? {
+              alive: true,
+              paneIds: [...this.secondaryEntry.paneIds],
+              focusedId: this.secondaryEntry.focusedId,
+            }
+          : null,
+      },
+      activity: { ...this.activityMap },
+      epoch: this.reconcileEpoch,
+    };
+  }
+
+  resnapWindows() {
+    this._pruneEntries();
+    const boundsInfo = computeMonitorWindowBounds(this._getDisplays(), this.config);
+    if (this._isLiveEntry(this.primaryEntry) && boundsInfo.primaryBounds) {
+      this._applyBounds(this.primaryEntry.win, boundsInfo.primaryBounds);
+    }
+    if (this._isLiveEntry(this.secondaryEntry) && boundsInfo.secondaryBounds) {
+      this._applyBounds(this.secondaryEntry.win, boundsInfo.secondaryBounds);
+    }
+    this._broadcastState();
+    return this.getState();
+  }
+
+  setEnabled(enabled) {
+    const next = Boolean(enabled);
+    this._pruneEntries();
+
+    if (next) {
+      const wasEnabled = this.config.enabled;
+      this.config.enabled = true;
+      this._persistConfig();
+
+      if (this._isLiveEntry(this.primaryEntry)) {
+        if (!wasEnabled && !this.savedPreBounds && typeof this.primaryEntry.win.getBounds === "function") {
+          try {
+            const b = this.primaryEntry.win.getBounds();
+            if (isValidRect(b)) this.savedPreBounds = { ...b };
+          } catch {}
+        }
+        this.windowStateMod?.setTransientWindowBoundsActive?.(this.primaryEntry.win, true);
+      }
+
+      const partition = this._computeCurrentPartition();
+      const baseOrigin = this._resolveBaseOrigin();
+      const secondaryUrl = buildHubUrlForConversations(
+        baseOrigin,
+        partition.secondaryIds,
+        partition.focusedSecondaryId
+      );
+
+      if (!this._isLiveEntry(this.secondaryEntry)) {
+        this._ensureSecondaryWindow(secondaryUrl);
+      }
+      if (this._isLiveEntry(this.secondaryEntry)) {
+        this.windowStateMod?.setTransientWindowBoundsActive?.(this.secondaryEntry.win, true);
+      }
+
+      this._syncIdleTimer();
+      this.resnapWindows();
+      this._reconcile({ force: true, reason: "enable" });
+      return this.getState();
+    }
+
+    // Disabling
+    this.config.enabled = false;
+    this._persistConfig();
+    this._stopIdleTimer();
+
+    if (this._isLiveEntry(this.primaryEntry)) {
+      this.windowStateMod?.setTransientWindowBoundsActive?.(this.primaryEntry.win, false);
+      if (this.savedPreBounds) {
+        this._applyBounds(this.primaryEntry.win, this.savedPreBounds);
+        this.savedPreBounds = null;
+      }
+    } else {
+      this.savedPreBounds = null;
+    }
+
+    if (this._isLiveEntry(this.secondaryEntry)) {
+      this.windowStateMod?.setTransientWindowBoundsActive?.(this.secondaryEntry.win, false);
+    }
+
+    this._broadcastState();
+    return this.getState();
+  }
+
+  updateConfig(partial) {
+    const incoming = partial && typeof partial === "object" ? partial : {};
+    const prevEnabled = this.config.enabled;
+    const merged = sanitizeMultiMonitorConfig({ ...this.config, ...incoming });
+    this.config = merged;
+    this._persistConfig();
+
+    if (Object.prototype.hasOwnProperty.call(incoming, "enabled") && merged.enabled !== prevEnabled) {
+      return this.setEnabled(merged.enabled);
+    }
+
+    this._syncIdleTimer();
+    if (this.config.enabled) {
+      this.resnapWindows();
+      this._reconcile({ force: true, reason: "config-update" });
+    } else {
+      this._broadcastState();
+    }
+    return this.getState();
+  }
+
+  swapMonitors() {
+    this.config.activeMonitor = oppositeMonitor(this.config.activeMonitor);
+
+    if (this.config.workflowMode === "even-split" || this.config.workflowMode === "custom-ratio") {
+      const boundsInfo = computeMonitorWindowBounds(this._getDisplays(), this.config);
+      if (
+        !boundsInfo.singleMonitorSplit &&
+        boundsInfo.primaryDisplay &&
+        boundsInfo.secondaryDisplay &&
+        boundsInfo.primaryDisplay !== boundsInfo.secondaryDisplay
+      ) {
+        this.config.primaryDisplayId = boundsInfo.secondaryDisplay.id;
+        this.config.secondaryDisplayId = boundsInfo.primaryDisplay.id;
+      }
+    }
+
+    this._persistConfig();
+    if (this.config.enabled) {
+      this.resnapWindows();
+      this._reconcile({ force: true, reason: "swap" });
+    } else {
+      this._broadcastState();
+    }
+    return this.getState();
+  }
+
+  reportActivity(payload) {
+    if (!payload || typeof payload !== "object") return this.getState();
+    const id = typeof payload.conversationId === "string" && payload.conversationId.trim()
+      ? payload.conversationId.trim()
+      : typeof payload.id === "string" && payload.id.trim()
+        ? payload.id.trim()
+        : "";
+    if (!id) return this.getState();
+
+    this._registerKnownIds([id]);
+    const entry = this._ensureActivityEntry(id);
+    const ts = Number.isFinite(Number(payload.timestamp)) ? Number(payload.timestamp) : Date.now();
+    const prevRunState = entry.runState;
+
+    if (payload.runState !== undefined) {
+      entry.runState = typeof payload.runState === "string" ? payload.runState : null;
+    }
+    if (payload.chatted) {
+      entry.lastChatAt = ts;
+    }
+    if (payload.focused) {
+      entry.lastFocusAt = ts;
+    }
+
+    if (this.config.enabled) {
+      const runStateChanged = payload.runState !== undefined && prevRunState !== entry.runState;
+      const shouldReconcile =
+        runStateChanged ||
+        (payload.chatted && this.config.rearrangeOnChat) ||
+        (payload.focused && this.config.pinFocusedToActive);
+      if (shouldReconcile) {
+        this._reconcile({ force: false, reason: "activity" });
+      }
+    }
+    return this.getState();
+  }
+
+  reportWindowPanes(payload) {
+    if (!payload || typeof payload !== "object") return this.getState();
+    const ids = dedupeConversationIds(payload.ids);
+    if (ids.length > 0) {
+      this._registerKnownIds(ids);
+    }
+    const role = VALID_MONITORS.has(payload.role) ? payload.role : "primary";
+    const entry = role === "secondary" ? this.secondaryEntry : this.primaryEntry;
+    if (entry) {
+      entry.paneIds = ids;
+      if (typeof payload.focusedId === "string" && payload.focusedId.trim()) {
+        entry.focusedId = payload.focusedId.trim();
+        const act = this._ensureActivityEntry(entry.focusedId);
+        act.lastFocusAt = Date.now();
+      }
+    }
+    return this.getState();
+  }
+
+  pinConversation(conversationId, side) {
+    const id = typeof conversationId === "string" ? conversationId.trim() : "";
+    if (!id) return this.getState();
+    this._registerKnownIds([id]);
+    const entry = this._ensureActivityEntry(id);
+    entry.pinnedSide = VALID_MONITORS.has(side) ? side : null;
+    if (this.config.enabled) {
+      this._reconcile({ force: true, reason: "pin" });
+    } else {
+      this._broadcastState();
+    }
+    return this.getState();
+  }
+
+  moveConversation(conversationId, targetSide) {
+    const id = typeof conversationId === "string" ? conversationId.trim() : "";
+    if (!id || !VALID_MONITORS.has(targetSide)) return this.getState();
+    this._registerKnownIds([id]);
+    const entry = this._ensureActivityEntry(id);
+    entry.pinnedSide = targetSide;
+    entry.lastFocusAt = Date.now();
+    if (this.config.enabled) {
+      this._reconcile({ force: true, reason: "move" });
+    } else {
+      this._broadcastState();
+    }
+    return this.getState();
+  }
+
+  rebalanceNow() {
+    if (this.config.enabled) {
+      this._reconcile({ force: true, reason: "manual" });
+    } else {
+      this._broadcastState();
+    }
+    return this.getState();
+  }
+
+  _reconcile({ force = false, reason = "auto" } = {}) {
+    if (!this.config.enabled || this.disposed) return false;
+    this._pruneEntries();
+
+    const now = Date.now();
+    if (!force && this.lastReconcileAt > 0 && now - this.lastReconcileAt < this.settleMs) {
+      return false;
+    }
+
+    const partition = this._computeCurrentPartition(now);
+    const primaryChanged =
+      this._isLiveEntry(this.primaryEntry) &&
+      !sameIdList(this.primaryEntry.paneIds, partition.primaryIds);
+    const secondaryChanged =
+      this._isLiveEntry(this.secondaryEntry) &&
+      !sameIdList(this.secondaryEntry.paneIds, partition.secondaryIds);
+
+    if (!force && !primaryChanged && !secondaryChanged) {
+      return false;
+    }
+
+    this.lastReconcileAt = now;
+    const epoch = ++this.reconcileEpoch;
+    const baseOrigin = this._resolveBaseOrigin();
+
+    if (this._isLiveEntry(this.primaryEntry) && (force || primaryChanged)) {
+      const url = buildHubUrlForConversations(
+        baseOrigin,
+        partition.primaryIds,
+        partition.focusedPrimaryId
+      );
+      this.primaryEntry.paneIds = [...partition.primaryIds];
+      this.primaryEntry.focusedId = partition.focusedPrimaryId;
+      this.primaryEntry.lastAppliedUrl = url;
+      this._sendApplyPanes(this.primaryEntry, {
+        role: "primary",
+        ids: [...partition.primaryIds],
+        focusedId: partition.focusedPrimaryId,
+        url,
+        hideSidebar: false,
+        epoch,
+        reason,
+      });
+    }
+
+    if (this._isLiveEntry(this.secondaryEntry) && (force || secondaryChanged)) {
+      const url = buildHubUrlForConversations(
+        baseOrigin,
+        partition.secondaryIds,
+        partition.focusedSecondaryId
+      );
+      this.secondaryEntry.paneIds = [...partition.secondaryIds];
+      this.secondaryEntry.focusedId = partition.focusedSecondaryId;
+      this.secondaryEntry.lastAppliedUrl = url;
+      this._sendApplyPanes(this.secondaryEntry, {
+        role: "secondary",
+        ids: [...partition.secondaryIds],
+        focusedId: partition.focusedSecondaryId,
+        url,
+        hideSidebar: this.config.hideSecondarySidebar,
+        epoch,
+        reason,
+      });
+    }
+
+    this._broadcastState();
+    return true;
+  }
+}
+
+module.exports = {
+  DEFAULT_MULTI_MONITOR_CONFIG,
+  sanitizeMultiMonitorConfig,
+  parseHubUrlConversations,
+  buildHubUrlForConversations,
+  computeMonitorWindowBounds,
+  partitionConversations,
+  MultiMonitorController,
+};
