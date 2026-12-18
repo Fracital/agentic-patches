@@ -3963,3 +3963,111 @@ test("RemoteSyncClient rediscovers hub port after SOCKS5 reply code 5 or ESOCKS5
   assert.equal(attempts, 2);
   assert.equal(discoverCalls, 1);
 });
+
+test("third-party 5h usage limit 429 retries automatically on gemini-4-neon-medium without global cooldown poisoning", async () => {
+  const { mgr, restore } = makeTwoAccountProxy("agy-3p-fallback-");
+  await mgr.disableProfile("acct-b");
+  const seenModels = [];
+  const upstream = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      seenModels.push(parsed.model);
+      if (parsed.model === "claude-sonnet-5-5-medium") {
+        res.writeHead(429, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: {
+              code: 429,
+              status: "RESOURCE_EXHAUSTED",
+              message:
+                "5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 30m.",
+            },
+          })
+        );
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, model: parsed.model }));
+    });
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const proxy = http.createServer((req, res) => {
+    void mgr.handleProxyRequest(`http://127.0.0.1:${upstream.address().port}`, req, res);
+  });
+  await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
+  try {
+    const resp = await fetch(`http://127.0.0.1:${proxy.address().port}/v1internal:streamGenerateContent?alt=sse`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "claude-sonnet-5-5-medium" }),
+    });
+    assert.equal(resp.status, 200);
+    const body = await resp.json();
+    assert.equal(body.model, "gemini-4-neon-medium");
+    assert.deepEqual(seenModels, ["claude-sonnet-5-5-medium", "gemini-4-neon-medium"]);
+    assert.equal(mgr.getCooldownUntil("acct-a"), 0, "third-party limit must not put account in Gemini cooldown");
+  } finally {
+    await new Promise((r) => proxy.close(r));
+    await new Promise((r) => upstream.close(r));
+    restore();
+  }
+});
+
+test("chooseCandidateOrder('thirdParty') ranks by Claude/GPT quota ahead of higher-Gemini accounts with 0% 3p quota", () => {
+  const { mgr, restore } = makeTwoAccountProxy("agy-3p-order-");
+  try {
+    mgr.quotaCache = {
+      fetchedAt: Date.now(),
+      data: {
+        activeProfile: "acct-a",
+        accounts: [
+          {
+            name: "acct-a",
+            groups: [
+              { displayName: "Gemini Models", buckets: [{ bucketId: "gemini-5h", remainingFraction: 0.95 }] },
+              { displayName: "Claude and GPT models", buckets: [{ bucketId: "3p-5h", remainingFraction: 0 }] },
+            ],
+          },
+          {
+            name: "acct-b",
+            groups: [
+              { displayName: "Gemini Models", buckets: [{ bucketId: "gemini-5h", remainingFraction: 0.4 }] },
+              { displayName: "Claude and GPT models", buckets: [{ bucketId: "3p-5h", remainingFraction: 0.8 }] },
+            ],
+          },
+        ],
+      },
+    };
+    assert.deepEqual(mgr.chooseCandidateOrder("gemini"), ["acct-a", "acct-b"]);
+    assert.deepEqual(mgr.chooseCandidateOrder("thirdParty"), ["acct-b", "acct-a"]);
+  } finally {
+    restore();
+  }
+});
+
+test("mergeAccountStatuses guarantees only one Antigravity profile keeps active: true after switch", () => {
+  const { mergeAccountStatuses } = require("../patches/antigravity/customPatches.js");
+  const merged = mergeAccountStatuses(
+    {
+      activeProfile: "acct-b",
+      activeEmail: "b@example.com",
+      profiles: [
+        { name: "acct-a", email: "a@example.com", hasCredentials: true, inPool: true, active: false },
+        { name: "acct-b", email: "b@example.com", hasCredentials: true, inPool: true, active: true },
+      ],
+    },
+    {
+      activeProfile: "acct-a",
+      activeEmail: "a@example.com",
+      profiles: [
+        { name: "acct-a", email: "a@example.com", hasCredentials: true, inPool: true, active: true },
+        { name: "acct-b", email: "b@example.com", hasCredentials: true, inPool: true, active: false },
+      ],
+    }
+  );
+  const activeAntigravity = merged.profiles.filter((p) => p.active);
+  assert.equal(activeAntigravity.length, 1);
+  assert.equal(activeAntigravity[0].name, "acct-b");
+});

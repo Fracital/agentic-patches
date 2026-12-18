@@ -25,6 +25,8 @@ const DEFAULT_COOLDOWN_MS = 60_000;
 const MAX_INSPECT_BYTES = 16 * 1024;
 
 const RATE_LIMIT_TEXT_RE = /RESOURCE_EXHAUSTED|MODEL_QUOTA_EXCEEDED|MODEL_RATE_LIMITED|QUOTA_EXCEEDED|RATE_LIMIT_EXCEEDED/i;
+const THIRD_PARTY_LIMIT_RE = /third[- ]party usage limit|switch to gemini models/i;
+const THIRD_PARTY_MODEL_RE = /^(?:models\/)?(?:claude|gpt|o1|o3|o4)/i;
 
 function getHome() {
   return process.env.HOME || process.env.USERPROFILE || os.homedir();
@@ -275,6 +277,62 @@ function rewriteLockedGenerateBody(reqUrl, reqBody) {
     changed = true;
   }
   return changed ? Buffer.from(JSON.stringify(parsed), "utf8") : reqBody;
+}
+
+function extractRequestModelFamily(reqUrl, reqBody) {
+  if (!reqBody || !reqBody.length) return "gemini";
+  let pathname = "";
+  try {
+    pathname = new URL(reqUrl || "/", "http://127.0.0.1").pathname;
+  } catch {
+    return "gemini";
+  }
+  if (!pathname.endsWith(":streamGenerateContent") && !pathname.endsWith(":generateContent")) {
+    return "gemini";
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(reqBody.toString("utf8"));
+  } catch {
+    return "gemini";
+  }
+  const candidate = parsed?.request?.model || parsed?.model || "";
+  return THIRD_PARTY_MODEL_RE.test(String(candidate).trim()) ? "thirdParty" : "gemini";
+}
+
+function rewriteThirdPartyFallbackBody(reqUrl, reqBody) {
+  if (!reqBody || !reqBody.length) return null;
+  let pathname = "";
+  try {
+    pathname = new URL(reqUrl || "/", "http://127.0.0.1").pathname;
+  } catch {
+    return null;
+  }
+  if (!pathname.endsWith(":streamGenerateContent") && !pathname.endsWith(":generateContent")) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(reqBody.toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+
+  const rewriteField = (obj) => {
+    if (!obj || typeof obj.model !== "string") return false;
+    const raw = obj.model.trim();
+    if (!THIRD_PARTY_MODEL_RE.test(raw)) return false;
+    obj.model = raw.startsWith("models/") ? `models/${NEON_LOCK_DEFAULT_MODEL}` : NEON_LOCK_DEFAULT_MODEL;
+    return true;
+  };
+
+  let changed = false;
+  if (rewriteField(parsed)) changed = true;
+  if (parsed.request && typeof parsed.request === "object" && rewriteField(parsed.request)) {
+    changed = true;
+  }
+  return changed ? Buffer.from(JSON.stringify(parsed), "utf8") : null;
 }
 
 const DEFAULT_AGENTIC_CONFIG = {
@@ -2617,28 +2675,36 @@ class AccountProxyManager {
     return this.getStatus();
   }
 
-  getCachedGeminiQuotaScore(profileName) {
+  getCachedQuotaScoreForFamily(profileName, family = "gemini") {
     const accounts = this.quotaCache?.data?.accounts;
     if (!Array.isArray(accounts)) return null;
     const acct = accounts.find((a) => a && a.name === profileName);
     if (!acct) return null;
     if (acct.error) return -1;
     const groups = Array.isArray(acct.groups) ? acct.groups : [];
-    const geminiGroup =
-      groups.find((g) => /gemini/i.test(String(g?.displayName || ""))) ||
-      groups.find((g) => /all models/i.test(String(g?.displayName || ""))) ||
-      null;
-    if (!geminiGroup || !Array.isArray(geminiGroup.buckets) || geminiGroup.buckets.length === 0) {
+    const targetGroup =
+      family === "thirdParty"
+        ? groups.find((g) => /claude|gpt|third[- ]?party|3p/i.test(String(g?.displayName || ""))) ||
+          groups.find((g) => /all models/i.test(String(g?.displayName || ""))) ||
+          null
+        : groups.find((g) => /gemini/i.test(String(g?.displayName || ""))) ||
+          groups.find((g) => /all models/i.test(String(g?.displayName || ""))) ||
+          null;
+    if (!targetGroup || !Array.isArray(targetGroup.buckets) || targetGroup.buckets.length === 0) {
       return null;
     }
-    const fracs = geminiGroup.buckets
+    const fracs = targetGroup.buckets
       .filter((b) => b && !b.disabled && typeof b.remainingFraction === "number")
       .map((b) => Math.max(0, Math.min(1, b.remainingFraction)));
     if (!fracs.length) return null;
     return Math.min(...fracs);
   }
 
-  chooseCandidateOrder() {
+  getCachedGeminiQuotaScore(profileName) {
+    return this.getCachedQuotaScoreForFamily(profileName, "gemini");
+  }
+
+  chooseCandidateOrder(family = "gemini") {
     const disc = discoverProfiles({
       disabledProfiles: this.disabledProfiles,
       disabledEmails: this.disabledEmails,
@@ -2659,8 +2725,8 @@ class AccountProxyManager {
 
     const rankCandidates = (list) =>
       [...list].sort((a, b) => {
-        const qa = this.getCachedGeminiQuotaScore(a.name);
-        const qb = this.getCachedGeminiQuotaScore(b.name);
+        const qa = this.getCachedQuotaScoreForFamily(a.name, family);
+        const qb = this.getCachedQuotaScoreForFamily(b.name, family);
         const ta = quotaTier(qa);
         const tb = quotaTier(qb);
         if (ta !== tb) return ta - tb;
@@ -2737,7 +2803,8 @@ class AccountProxyManager {
       reqBody = rewriteLockedGenerateBody(req.url || "/", reqBody);
     }
 
-    const candidates = this.chooseCandidateOrder();
+    const reqFamily = req.method === "POST" ? extractRequestModelFamily(req.url || "/", reqBody) : "gemini";
+    const candidates = this.chooseCandidateOrder(reqFamily);
     if (!candidates.length) {
       if (this.suspended.size > 0) return this.respondAccountUnavailable(req, res);
       // Pass through directly on unconfigured hosts, preserving incoming Authorization header.
@@ -2888,12 +2955,14 @@ class AccountProxyManager {
 
     let lastUpstream = null;
     const transientRetried = new Set();
+    let fellBackToGemini = false;
+    const profileByName = new Map(discoverProfiles().profiles.map((x) => [x.name, x]));
 
     for (let idx = 0; idx < candidates.length; idx++) {
       const profileName = candidates[idx];
       const hasMoreCandidates = this.autoSwitch && idx < candidates.length - 1;
 
-      const discEntry = discoverProfiles().profiles.find((x) => x.name === profileName);
+      const discEntry = profileByName.get(profileName);
       if (normalizeProviderKey(discEntry?.authMethod) !== "antigravity") {
         if (hasMoreCandidates) continue;
         break;
@@ -2976,6 +3045,8 @@ class AccountProxyManager {
       }
 
       const rateLimited = isRateLimitResponse(attempt.statusCode, attempt.initialDecodedText);
+      const isThirdPartyLimit =
+        rateLimited && THIRD_PARTY_LIMIT_RE.test(attempt.initialDecodedText || "");
       const transientBurstMs =
         attempt.statusCode === 429 || attempt.statusCode === 503
           ? parseBurstRetryMs(attempt.headers, attempt.initialDecodedText)
@@ -2984,12 +3055,23 @@ class AccountProxyManager {
         // Drain/abort old upstream stream if still open and fail over silently.
         attempt.abort?.();
         const cdMs = parseCooldownMs(attempt.headers, attempt.initialDecodedText);
-        if (!transientBurstMs || cdMs >= 5_000) {
+        // Never poison the account's global/Gemini cooldown for a third-party-only limit.
+        if (!isThirdPartyLimit && (!transientBurstMs || cdMs >= 5_000)) {
           this.setCooldown(profileName, Date.now() + cdMs);
         }
         const nextProfile = candidates[idx + 1];
         await this.switchProfile(nextProfile, { clearCooldown: false }).catch(() => {});
         continue;
+      }
+      if (isThirdPartyLimit && !hasMoreCandidates && !fellBackToGemini) {
+        const fallbackBody = rewriteThirdPartyFallbackBody(req.url || "/", reqBody);
+        if (fallbackBody) {
+          fellBackToGemini = true;
+          reqBody = fallbackBody;
+          attempt.abort?.();
+          idx -= 1;
+          continue;
+        }
       }
       if (
         (rateLimited || attempt.statusCode === 503) &&
@@ -5469,6 +5551,8 @@ module.exports = {
   mergeAvailableModelsQuota,
   applyNeonModelLockToAvailableModels,
   rewriteLockedGenerateBody,
+  extractRequestModelFamily,
+  rewriteThirdPartyFallbackBody,
   pickEarliestResetTime,
   buildOnboardingStoragePatch,
   buildLocalCredentialBundle,

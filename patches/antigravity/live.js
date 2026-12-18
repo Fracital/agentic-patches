@@ -984,11 +984,15 @@
   }
 
   const EMAIL_TEXT_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+  let lastDialogMaskAt = 0;
 
-  function maskSettingsDialogIdentity() {
+  function maskSettingsDialogIdentity(force = false) {
     if (!document.body) return;
+    const now = Date.now();
+    if (!force && now - lastDialogMaskAt < 350) return;
     const dialogs = document.querySelectorAll("[role='dialog'], [role='alertdialog']");
     if (!dialogs.length) return;
+    lastDialogMaskAt = now;
     const shouldMask = isModEnabled("darcyIdentity") && latestIdentity?.maskNativeIdentity !== false;
     const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
     const candidateEmails = getEmailSet(latestStatus);
@@ -5792,7 +5796,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     scanStickers();
     ensureSidebarProfileBar();
-    maskSettingsDialogIdentity();
+    maskSettingsDialogIdentity(shouldWalk);
 
     const sidebarProfileBar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
     const hasSidebarBar = Boolean(sidebarProfileBar && sidebarProfileBar.isConnected);
