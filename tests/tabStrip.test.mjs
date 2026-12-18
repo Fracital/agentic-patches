@@ -412,7 +412,11 @@ test("exports expected constants and defaults", () => {
     ]
   );
   assert.deepEqual(DEFAULT_TAB_STRIP_STATE, {
-    position: "left",
+    position: "top",
+    tabBarEnabled: true,
+    tabBarPosition: "top",
+    sidebarVisible: true,
+    sidebarPosition: "left",
     visible: true,
     pinnedIds: [],
     tabOrder: [],
@@ -449,9 +453,13 @@ test("sanitizeTabStripState handles empty, invalid, duplicate, and dangling inpu
   };
 
   const clean = sanitizeTabStripState(raw);
-  assert.equal(clean.position, "left");
+  assert.equal(clean.position, "top");
+  assert.equal(clean.tabBarEnabled, true);
+  assert.equal(clean.tabBarPosition, "top");
+  assert.equal(clean.sidebarVisible, true);
+  assert.equal(clean.sidebarPosition, "left");
   assert.equal(clean.visible, true);
-  assert.deepEqual(clean.pinnedIds, ["a", "b", "c"]);
+  assert.deepEqual(clean.pinnedIds, []);
   assert.deepEqual(clean.tabOrder, ["c", "a", "b"]);
   assert.deepEqual(clean.groups, {
     infra: { id: "infra", name: "Infra", folderPath: "~/src/infra", color: "pink", collapsed: true },
@@ -461,12 +469,21 @@ test("sanitizeTabStripState handles empty, invalid, duplicate, and dangling inpu
   assert.deepEqual(clean.tabGroupMap, { a: "infra", d: "hexed" });
 
   // Mutating returned object does not affect raw input.
-  clean.pinnedIds.push("z");
-  assert.deepEqual(raw.pinnedIds, [" a ", "b", "a", "", null, "b", "c"]);
+  clean.tabOrder.push("z");
+  assert.deepEqual(raw.tabOrder, ["c", "c", "  ", "a", "b"]);
 
-  // Explicit false visible is forced back to true (sidebar/tab bar cannot be hidden).
+  // Legacy left/right position migrates to tabBarEnabled=false + sidebarPosition.
+  const legacyLeft = sanitizeTabStripState({ position: " RIGHT ", visible: false });
+  assert.equal(legacyLeft.tabBarEnabled, false);
+  assert.equal(legacyLeft.sidebarPosition, "right");
+  assert.equal(legacyLeft.sidebarVisible, true);
+  assert.equal(legacyLeft.visible, true);
+
+  // Explicit false visible is forced back to true (legacy compatibility).
   const hiddenTop = sanitizeTabStripState({ position: " TOP ", visible: false });
   assert.equal(hiddenTop.position, "top");
+  assert.equal(hiddenTop.tabBarEnabled, true);
+  assert.equal(hiddenTop.tabBarPosition, "top");
   assert.equal(hiddenTop.visible, true);
 });
 
@@ -486,18 +503,11 @@ test("reorderTabs places dragged tab before or after target without mutating", (
   assert.deepEqual(initial, ["a", "b", "c", "d"]);
 });
 
-test("togglePinTab pins and unpins immutably", () => {
+test("togglePinTab clears custom pinnedIds (bar uses Antigravity pinned conversations only)", () => {
   const s0 = sanitizeTabStripState(DEFAULT_TAB_STRIP_STATE);
   const s1 = togglePinTab(s0, "c1");
-  const s2 = togglePinTab(s1, "c2");
-  const s3 = togglePinTab(s2, "c1");
-  const s4 = togglePinTab(s3, "   ");
-
   assert.deepEqual(s0.pinnedIds, []);
-  assert.deepEqual(s1.pinnedIds, ["c1"]);
-  assert.deepEqual(s2.pinnedIds, ["c1", "c2"]);
-  assert.deepEqual(s3.pinnedIds, ["c2"]);
-  assert.deepEqual(s4.pinnedIds, ["c2"]);
+  assert.deepEqual(s1.pinnedIds, []);
 });
 
 test("createOrUpdateFolderGroup creates slug ids, deduplicates slugs, updates and recolors", () => {
@@ -609,11 +619,9 @@ test("buildOrderedTabRenderModel separates pinned, orders entries, clusters grou
   };
 
   const model = buildOrderedTabRenderModel(tabs, state);
-  assert.deepEqual(
-    model.pinned.map((t) => t.id),
-    ["p1", "p2"]
-  );
-  assert.equal(model.entries.length, 4);
+  // Custom pinnedIds are cleared by sanitizeTabStripState; all tabs render in ordered entries.
+  assert.deepEqual(model.pinned, []);
+  assert.equal(model.entries.length, 6);
 
   // First entry is infra group (because a2 is first in tabOrder), with a2 before a1 and still populated when collapsed.
   assert.equal(model.entries[0].kind, "group");
@@ -635,9 +643,11 @@ test("buildOrderedTabRenderModel separates pinned, orders entries, clusters grou
   assert.equal(model.entries[2].kind, "tab");
   assert.equal(model.entries[2].tab.id, "u2");
 
-  // u1 comes last from original order.
-  assert.equal(model.entries[3].kind, "tab");
-  assert.equal(model.entries[3].tab.id, "u1");
+  // Remaining tabs follow original order.
+  assert.deepEqual(
+    model.entries.slice(3).map((e) => e.tab.id),
+    ["u1", "p2", "p1"]
+  );
 });
 
 test("browser UI mounts, persists state, renders groups/pinned/actions, and handles context menu", () => {
@@ -682,8 +692,9 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   assert.equal(env.document.documentElement.dataset.agyCustomSidebar, "1");
   assert.equal(env.document.documentElement.dataset.agySidebarHidden, "0");
 
-  // Pinned, group, zero monitor badges, and minimal profile pill rendered (no leading/ssh/settings/mm icon buttons).
-  assert.ok(root.querySelector(".agy-tabstrip-pinned"));
+  // No custom monogram pinned strip, zero monitor badges, sidebar toggle button, and minimal profile pill rendered.
+  assert.equal(root.querySelector(".agy-tabstrip-pinned"), null);
+  assert.ok(root.querySelector(".agy-tabstrip-sidebar-btn"));
   assert.equal(root.querySelector(".agy-tab-monitor-badge"), null);
   const groupEl = root.querySelector(".agy-tab-group");
   assert.equal(groupEl.dataset.groupId, "infra");
@@ -714,16 +725,20 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   assert.equal(pill.hidden, true);
   assert.equal(env.document.documentElement.dataset.agySidebarHidden, "0");
 
-  // Right-click tab opens context menu with pin, group, inline New Folder Group, monitor move, split, close.
+  // Right-click tab opens context menu without Pin Tab, with group, inline New Folder Group, monitor move, split, close.
   const tabMenu = env.api.openContextMenu({ x: 120, y: 80 }, { kind: "tab", convId: "c2", tab: { id: "c2" } });
   assert.equal(tabMenu.id, "agy-sidebar-context-menu");
-  assert.ok(tabMenu.textContent.includes("Pin Tab"));
+  assert.equal(tabMenu.textContent.includes("Pin Tab"), false);
+  assert.equal(tabMenu.textContent.includes("Unpin Tab"), false);
   assert.ok(tabMenu.textContent.includes("New Folder Group..."));
   assert.ok(tabMenu.textContent.includes("Move to Monitor 1"));
   assert.ok(tabMenu.textContent.includes("Move to Monitor 2"));
-  assert.equal(tabMenu.textContent.includes("Hide Tab Bar"), false);
-  assert.equal(tabMenu.textContent.includes("Hide Sidebar"), false);
-  assert.ok(tabMenu.textContent.includes("Top (Browser Tabs)"));
+  assert.ok(tabMenu.textContent.includes("Show Browser Tabs"));
+  assert.ok(tabMenu.textContent.includes("Tabs on Top"));
+  assert.ok(tabMenu.textContent.includes("Tabs on Bottom"));
+  assert.ok(tabMenu.textContent.includes("Show Sidebar"));
+  assert.ok(tabMenu.textContent.includes("Sidebar Left"));
+  assert.ok(tabMenu.textContent.includes("Sidebar Right"));
 
   // Clicking New Folder Group opens inline input (never window.prompt).
   const newGroupBtn = tabMenu.querySelectorAll(".agy-ctx-item").find((b) => b.textContent.includes("New Folder Group..."));
@@ -815,15 +830,16 @@ test("tabStrip uses native OG sidebar in left/right, browser tabs in top/bottom,
   env.api.init({ initialState: { position: "left", visible: true } });
   const root = env.document.querySelector("#agy-browser-tabstrip");
 
-  // Left/right keep the real OG native sidebar active and hide #agy-browser-tabstrip.
+  // Legacy left/right position keeps sidebar visible on that side and tab bar disabled.
   for (const pos of ["left", "right"]) {
     env.api.setPosition(pos);
-    assert.equal(env.document.documentElement.dataset.agyNativeMode, "1", `expected nativeMode in ${pos}`);
-    assert.equal(env.document.documentElement.dataset.agyCustomSidebar, undefined, `no customSidebar in ${pos}`);
+    assert.equal(env.document.documentElement.dataset.agySidebarVisible, "1", `expected sidebarVisible in ${pos}`);
+    assert.equal(env.document.documentElement.dataset.agySidebarSide, pos, `expected sidebarSide ${pos}`);
+    assert.equal(env.document.documentElement.dataset.agyTabbarEnabled, "0", `expected tabbar disabled in ${pos}`);
     assert.equal(root.hidden, true, `expected tabstrip hidden in ${pos}`);
   }
 
-  // Right-clicking empty space inside native sidebar opens our position menu, while conversation rows are untouched.
+  // Right-clicking empty space inside native sidebar opens our menu, while conversation rows are untouched.
   const rowRes = env.document.dispatchDocument("contextmenu", { target: nativeRow });
   assert.equal(rowRes.prevented, false);
   const navRes = env.document.dispatchDocument("contextmenu", { target: nativeNav });
@@ -831,12 +847,15 @@ test("tabStrip uses native OG sidebar in left/right, browser tabs in top/bottom,
   assert.ok(env.document.querySelector("#agy-sidebar-context-menu"));
   env.api.closeContextMenu();
 
-  // Top/bottom switch to custom browser tab bar with pinned + button.
+  // Top/bottom enable browser tabs independently while keeping sidebar toggleable.
   for (const pos of ["top", "bottom"]) {
-    env.api.setPosition(pos);
-    assert.equal(env.document.documentElement.dataset.agyCustomSidebar, "1", `expected customSidebar in ${pos}`);
-    assert.equal(env.document.documentElement.dataset.agyNativeMode, undefined, `no nativeMode in ${pos}`);
+    env.api.setTabBarPosition(pos);
+    assert.equal(env.document.documentElement.dataset.agyTabbarEnabled, "1", `expected tabbar enabled in ${pos}`);
+    assert.equal(env.document.documentElement.dataset.agyTabbarPos, pos, `expected tabbarPos ${pos}`);
+    assert.equal(env.document.documentElement.dataset.agySidebarVisible, "1", `sidebar stays visible in ${pos}`);
     assert.equal(root.hidden, false, `expected visible in ${pos}`);
+    const sidebarBtn = root.querySelector(".agy-tabstrip-sidebar-btn");
+    assert.ok(sidebarBtn, `expected sidebar toggle button in ${pos}`);
     const vp = root.querySelector(".agy-tabstrip-viewport");
     const track = root.querySelector(".agy-tabstrip-tabs");
     const newBtn = vp.querySelector(".agy-tabstrip-new");
@@ -844,6 +863,13 @@ test("tabStrip uses native OG sidebar in left/right, browser tabs in top/bottom,
     assert.equal(track.querySelector(".agy-tabstrip-new"), null);
     assert.equal(newBtn.parentNode, vp);
   }
+
+  // Clicking sidebar toggle button flips sidebar visibility independently of browser tab bar.
+  root.querySelector(".agy-tabstrip-sidebar-btn").dispatch("click");
+  assert.equal(env.document.documentElement.dataset.agySidebarVisible, "0");
+  assert.equal(env.document.documentElement.dataset.agyTabbarEnabled, "1");
+  root.querySelector(".agy-tabstrip-sidebar-btn").dispatch("click");
+  assert.equal(env.document.documentElement.dataset.agySidebarVisible, "1");
 
   // Right-clicking outside the custom bar (even inside bg-[var(--sidebar)]) must NOT trigger our menu.
   const outsideRes = env.document.dispatchDocument("contextmenu", { target: chatArea });
@@ -858,6 +884,8 @@ test("tabStrip uses native OG sidebar in left/right, browser tabs in top/bottom,
   env.api.destroy();
   assert.equal(env.document.documentElement.dataset.agyCustomSidebar, undefined);
   assert.equal(env.document.documentElement.dataset.agyNativeMode, undefined);
+  assert.equal(env.document.documentElement.dataset.agyTabbarEnabled, undefined);
+  assert.equal(env.document.documentElement.dataset.agySidebarVisible, undefined);
 });
 
 test("tabStrip converts vertical wheel to horizontal scroll, preserves scrollLeft across refresh, pins new button, and uses SVG close icon", () => {
@@ -1009,27 +1037,32 @@ test("titleCache persists real titles and prevents Chat <id> fallback when sideb
   const row = env.createElement("div");
   row.setAttribute("data-testid", "conversation-row-sidebar");
   row.setAttribute("data-cascade-id", convId);
+  row.setAttribute("data-pinned", "true");
   row.textContent = "infra / lil xan";
   nav.appendChild(row);
+  const unpinnedRow = env.createElement("div");
+  unpinnedRow.setAttribute("data-testid", "conversation-row-sidebar");
+  unpinnedRow.setAttribute("data-cascade-id", "unpinned-1111");
+  unpinnedRow.textContent = "Casual Greeting";
+  nav.appendChild(unpinnedRow);
   env.document.body.appendChild(nav);
 
   env.api.init({ initialState: { position: "top", visible: true } });
   const root = env.document.querySelector("#agy-browser-tabstrip");
+  // Strictly pinned conversations appear in the browser tab bar.
+  assert.equal(root.querySelectorAll(".agy-tab").length, 1);
   assert.equal(root.querySelector(".agy-tab-title").textContent, "infra / lil xan");
 
   // Stored in persistent title cache.
   const cached = JSON.parse(env.storageMap.get("agy.tabTitles.v1"));
   assert.equal(cached[convId], "infra / lil xan");
 
-  // Unmount sidebar row and replace with nothing; active tab must keep real title from cache.
-  nav.removeChild(row);
-  env.api.refresh();
-  assert.equal(root.querySelector(".agy-tab-title").textContent, "infra / lil xan");
-
   // Placeholder title must not overwrite real cached title.
+  nav.removeChild(row);
   const placeholderRow = env.createElement("div");
   placeholderRow.setAttribute("data-testid", "conversation-row-sidebar");
   placeholderRow.setAttribute("data-cascade-id", convId);
+  placeholderRow.setAttribute("data-pinned", "true");
   placeholderRow.textContent = "Chat cc2d73";
   nav.appendChild(placeholderRow);
   env.api.refresh();
@@ -1042,39 +1075,30 @@ test("live.css applies layout overlap, window-controls-reserve, flicker, guard, 
 
   assert.match(
     css,
-    /html\[data-agy-custom-sidebar="1"\]\s+\.agy-layout-vars[\s\S]*?--sidebar-width:\s*0px\s*!important;/
+    /html\[data-agy-sidebar-visible="0"\]\s+\.agy-layout-vars[\s\S]*?--sidebar-width:\s*0px\s*!important;/
   );
   assert.match(
     css,
-    /html\[data-agy-custom-sidebar="1"\]\[data-agy-sidebar-pos="top"\]:not\(\[data-agy-sidebar-hidden="1"\]\)\s+\[data-testid="window-controls-reserve"\][\s\S]*?display:\s*none\s*!important;/
+    /html\[data-agy-tabbar-enabled="1"\]\[data-agy-tabbar-pos="top"\]\s+\[data-testid="window-controls-reserve"\][\s\S]*?display:\s*none\s*!important;/
   );
   assert.doesNotMatch(css, /\.agy-tab:hover,\s*\.agy-tab\[data-active="1"\]\s*\{[^}]*padding-right:/);
   assert.doesNotMatch(css, /\.agy-tab\s*\{[^}]*transition:[^;]*padding-right/);
   assert.match(css, /\.agy-tabstrip-scroll-btn\s*\{[^}]*position:\s*absolute;/);
 
-  // Every html[data-agy-sidebar-pos=...] offset rule must be guarded by data-agy-custom-sidebar="1".
-  const unguardedPosRules = css
-    .split("\n")
-    .filter(
-      (line) =>
-        line.includes("html[data-agy-sidebar-pos=") &&
-        !line.includes('[data-agy-custom-sidebar="1"]')
-    );
-  assert.deepEqual(unguardedPosRules, []);
-
-  // Secondary tabstrip hiding must be scoped strictly to left/right positions.
+  // Secondary tabstrip hiding must be scoped strictly to left/right positions (never top/bottom).
   assert.doesNotMatch(
     css,
     /html\[data-agy-hide-secondary-sidebar="1"\]\s+#agy-browser-tabstrip\b/
   );
   assert.match(
     css,
-    /html\[data-agy-hide-secondary-sidebar="1"\]\[data-agy-sidebar-pos="left"\]\s+#agy-browser-tabstrip/
+    /html\[data-agy-hide-secondary-sidebar="1"\]\[data-agy-sidebar-side="left"\]\s+\[role="navigation"\]\[aria-label="Sidebar"\]/
   );
   assert.match(
     css,
-    /html\[data-agy-hide-secondary-sidebar="1"\]\[data-agy-sidebar-pos="right"\]\s+#agy-browser-tabstrip/
+    /html\[data-agy-hide-secondary-sidebar="1"\]\[data-agy-sidebar-side="right"\]\s+\[role="navigation"\]\[aria-label="Sidebar"\]/
   );
+  assert.match(css, /\.agy-tabstrip-sidebar-btn\s*\{/);
   assert.match(css, /\.agy-tabstrip-profile\s*\{[^}]*border:\s*0\s*!important;[^}]*background:\s*transparent\s*!important;/s);
   assert.match(css, /\.agy-tabstrip-profile-text\s*\{[^}]*align-items:\s*baseline;/s);
   assert.match(css, /#agy-browser-tabstrip\.agy-tabstrip--top\s+\.agy-tabstrip-viewport/);
@@ -1114,13 +1138,9 @@ test("dragging a tab onto the main viewport triggers onDropSplitPane and cleans 
   env.api.destroy();
 });
 
-test("settings views scroll cleanly, native toggle is hidden, and Appearance hosts Sidebar & Tab Bar settings", () => {
+test("settings views scroll cleanly and Appearance hosts independent Browser Tabs & Sidebar controls", () => {
   const css = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.css"), "utf8");
   const liveJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
-  assert.match(
-    css,
-    /html\[data-agy-native-mode="1"\]\s+\[aria-label="Toggle Sidebar"\]/
-  );
   assert.match(
     css,
     /#agy-settings-accounts-view,\s*#agy-settings-mods-view,\s*#agy-settings-multimonitor-view\s*\{[\s\S]*?min-height:\s*0;[\s\S]*?overflow-y:\s*auto\s*!important;/
@@ -1134,5 +1154,54 @@ test("settings views scroll cleanly, native toggle is hidden, and Appearance hos
     /\[role="dialog"\]\s+\*:has\(>\s*#agy-appearance-panel\)\s*\{[\s\S]*?overflow-y:\s*auto\s*!important;/
   );
   assert.match(liveJs, /data-agy-appearance-sidebar/);
+  assert.match(liveJs, /Browser Tabs \(Pinned\)/);
   assert.doesNotMatch(liveJs, /Hide Bar/);
+});
+
+test("browser tab bar shows only pinned conversations from DOM Pinned section and ListConversations", async () => {
+  const env = createMockDomEnv();
+  const nav = env.createElement("div");
+  nav.setAttribute("role", "navigation");
+  nav.setAttribute("aria-label", "Sidebar");
+
+  const pinnedHdr = env.createElement("h3");
+  pinnedHdr.textContent = "Pinned";
+  nav.appendChild(pinnedHdr);
+
+  const pRow = env.createElement("div");
+  pRow.setAttribute("data-testid", "conversation-row-sidebar");
+  pRow.setAttribute("data-cascade-id", "pin-dom-1");
+  pRow.textContent = "DOM Pinned Chat";
+  nav.appendChild(pRow);
+
+  const unreadHdr = env.createElement("h3");
+  unreadHdr.textContent = "Unread";
+  nav.appendChild(unreadHdr);
+
+  const uRow = env.createElement("div");
+  uRow.setAttribute("data-testid", "conversation-row-sidebar");
+  uRow.setAttribute("data-cascade-id", "unpin-dom-2");
+  uRow.textContent = "Unread Unpinned Chat";
+  nav.appendChild(uRow);
+
+  env.document.body.appendChild(nav);
+
+  env.window.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      conversations: [
+        { id: "pin-ls-3", annotations: { title: "LS Pinned", pinned: true }, state: { runState: "IDLE" } },
+        { id: "unpin-ls-4", annotations: { title: "LS Unpinned", pinned: false }, state: { runState: "IDLE" } },
+      ],
+    }),
+  });
+  globalThis.fetch = env.window.fetch;
+
+  env.api.init({ initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" } });
+  await new Promise((r) => setTimeout(r, 20));
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const titles = root.querySelectorAll(".agy-tab-title").map((el) => el.textContent);
+  assert.deepEqual(titles, ["DOM Pinned Chat", "LS Pinned"]);
+  env.api.destroy();
+  delete globalThis.fetch;
 });

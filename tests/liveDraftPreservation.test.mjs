@@ -30,8 +30,9 @@ test("live.css removes floating role badge, uses native mode for left/right, and
   const css = fs.readFileSync(LIVE_CSS_PATH, "utf8");
   assert.ok(css.includes("#agy-mm-role-badge"));
   assert.ok(css.includes("display: none !important"));
-  assert.ok(css.includes('html[data-agy-native-mode="1"] #agy-browser-tabstrip'));
-  assert.ok(css.includes('html[data-agy-native-mode="1"][data-agy-sidebar-pos="right"]'));
+  assert.ok(css.includes('html[data-agy-tabbar-enabled="0"] #agy-browser-tabstrip'));
+  assert.ok(css.includes('html[data-agy-sidebar-side="right"]:not([data-agy-sidebar-visible="0"])'));
+  assert.ok(css.includes(".agy-tabstrip-sidebar-btn"));
   assert.ok(css.includes(".agy-tabstrip-profile-text"));
   assert.ok(css.includes(".agy-tabstrip-profile-sep"));
   assert.ok(css.includes("align-items: baseline"));

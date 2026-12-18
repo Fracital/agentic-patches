@@ -111,7 +111,9 @@ test("account menu renders compact vertical list with Gemini weekly rings, Multi
   assert.ok(menuBody.includes('c.id === "gemini-weekly"'));
   assert.ok(menuBody.includes("if (frac === null || frac <= 0) continue;"));
   assert.ok(menuBody.includes('mkSubmenuWrap("Multi-Monitor"'));
-  assert.ok(menuBody.includes('mkSubmenuWrap("Tab Bar"'));
+  assert.ok(menuBody.includes('mkSubmenuWrap("Tabs & Sidebar"'));
+  assert.ok(menuBody.includes('mkItemBtn("Browser Tabs (Pinned)"'));
+  assert.ok(menuBody.includes('mkItemBtn("Sidebar"'));
   assert.ok(menuBody.includes('mkItemBtn("Settings"'));
   assert.ok(menuBody.includes('mkItemBtn("SSH / Remote"'));
 });

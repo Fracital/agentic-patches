@@ -2677,8 +2677,11 @@
     const mmEnabled = Boolean(mmState?.config?.enabled);
     const mmMode = mmState?.config?.workflowMode || "active-vs-inactive";
     const tabState = window.__agyTabStrip?.getState?.();
-    const curPos = tabState?.position || "left";
-    const nextSig = `${computeAccountListSignature()}|mm:${mmEnabled}:${mmMode}|tab:${curPos}`;
+    const curTabBarEnabled = tabState?.tabBarEnabled !== false;
+    const curTabBarPos = tabState?.tabBarPosition === "bottom" ? "bottom" : "top";
+    const curSidebarVisible = tabState?.sidebarVisible !== false;
+    const curSidebarSide = tabState?.sidebarPosition === "right" ? "right" : "left";
+    const nextSig = `${computeAccountListSignature()}|mm:${mmEnabled}:${mmMode}|tb:${curTabBarEnabled}:${curTabBarPos}|sb:${curSidebarVisible}:${curSidebarSide}`;
     if (!force && !menu.hidden && nextSig === lastMenuRenderSig && menu.childElementCount > 0) {
       return;
     }
@@ -2878,22 +2881,54 @@
       })
     );
 
-    // Tab Bar / Sidebar position row with submenu.
-    const posLabel =
-      curPos === "top" ? "Top" : curPos === "bottom" ? "Bottom" : curPos === "right" ? "Right" : "Left";
+    // Tabs & Sidebar controls row with submenu (independent toggle + dock side).
+    const tabsSummary = curTabBarEnabled ? (curTabBarPos === "bottom" ? "Bottom" : "Top") : "Off";
     list.appendChild(
-      mkSubmenuWrap("Tab Bar", posLabel, (sub) => {
+      mkSubmenuWrap("Tabs & Sidebar", tabsSummary, (sub) => {
+        sub.appendChild(
+          mkItemBtn("Browser Tabs (Pinned)", {
+            check: curTabBarEnabled,
+            onClick: () => {
+              window.__agyTabStrip?.toggleTabBar?.();
+              renderMenu(true);
+            },
+          })
+        );
         for (const [id, label] of [
-          ["top", "Top (Browser Tabs)"],
-          ["left", "Vertical Left"],
-          ["right", "Vertical Right"],
-          ["bottom", "Bottom (Browser Tabs)"],
+          ["top", "Tabs on Top"],
+          ["bottom", "Tabs on Bottom"],
         ]) {
           sub.appendChild(
             mkItemBtn(label, {
-              check: curPos === id,
+              check: curTabBarEnabled && curTabBarPos === id,
               onClick: () => {
-                window.__agyTabStrip?.setPosition?.(id);
+                window.__agyTabStrip?.setTabBarPosition?.(id);
+                renderMenu(true);
+              },
+            })
+          );
+        }
+        const dPos = document.createElement("div");
+        dPos.className = "agy-m3-divider";
+        sub.appendChild(dPos);
+        sub.appendChild(
+          mkItemBtn("Sidebar", {
+            check: curSidebarVisible,
+            onClick: () => {
+              window.__agyTabStrip?.toggleSidebar?.();
+              renderMenu(true);
+            },
+          })
+        );
+        for (const [id, label] of [
+          ["left", "Sidebar Left"],
+          ["right", "Sidebar Right"],
+        ]) {
+          sub.appendChild(
+            mkItemBtn(label, {
+              check: curSidebarVisible && curSidebarSide === id,
+              onClick: () => {
+                window.__agyTabStrip?.setSidebarPosition?.(id);
                 renderMenu(true);
               },
             })
@@ -4443,45 +4478,137 @@ html.agy-custom-theme-active .agy-btn-primary {
     const themeCfg = loadCustomTheme();
     panel.innerHTML = "";
 
-    // 0. Sidebar & Tab Bar position selector (always visible, no hide toggle)
+    // 0. Independent Browser Tabs (pinned only) & Sidebar controls
     const sidebarSection = document.createElement("div");
     sidebarSection.className = "agy-ap-sidebar-section";
     sidebarSection.setAttribute("data-agy-appearance-sidebar", "1");
-    const sidebarHead = document.createElement("div");
-    sidebarHead.className = "agy-ap-head";
     const sidebarTitle = document.createElement("div");
     sidebarTitle.className = "agy-bg-title";
     sidebarTitle.textContent = "Sidebar & Tab Bar";
-    const curSidebarPos = window.__agyTabStrip?.getState?.()?.position || "left";
-    const posSeg = document.createElement("div");
-    posSeg.className = "agy-bg-seg";
-    for (const [posId, posLabel] of [
-      ["top", "Top (Browser Tabs)"],
-      ["left", "Vertical Left"],
-      ["right", "Vertical Right"],
-      ["bottom", "Bottom (Browser Tabs)"],
+    sidebarSection.appendChild(sidebarTitle);
+
+    const getTs = () => window.__agyTabStrip?.getState?.() || {};
+
+    const syncControls = () => {
+      const s = getTs();
+      const tbOn = s.tabBarEnabled !== false;
+      const tbPos = s.tabBarPosition === "bottom" ? "bottom" : "top";
+      const sbOn = s.sidebarVisible !== false;
+      const sbPos = s.sidebarPosition === "right" ? "right" : "left";
+      for (const el of sidebarSection.querySelectorAll("[data-tb-enabled]")) {
+        el.classList.toggle("is-active", (el.dataset.tbEnabled === "1") === tbOn);
+      }
+      for (const el of sidebarSection.querySelectorAll("[data-tb-pos]")) {
+        el.classList.toggle("is-active", tbOn && el.dataset.tbPos === tbPos);
+      }
+      for (const el of sidebarSection.querySelectorAll("[data-sb-visible]")) {
+        el.classList.toggle("is-active", (el.dataset.sbVisible === "1") === sbOn);
+      }
+      for (const el of sidebarSection.querySelectorAll("[data-sb-pos]")) {
+        el.classList.toggle("is-active", sbOn && el.dataset.sbPos === sbPos);
+      }
+      lastMenuRenderSig = "";
+    };
+
+    const tbRow = document.createElement("div");
+    tbRow.className = "agy-ap-sidebar-row";
+    const tbLabel = document.createElement("span");
+    tbLabel.className = "agy-ap-sidebar-row-label";
+    tbLabel.textContent = "Browser Tabs (Pinned)";
+    const tbControls = document.createElement("div");
+    tbControls.className = "agy-ap-sidebar-controls";
+    const tbToggleSeg = document.createElement("div");
+    tbToggleSeg.className = "agy-bg-seg";
+    for (const [val, lbl] of [
+      [true, "On"],
+      [false, "Off"],
     ]) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `agy-bg-seg-btn${curSidebarPos === posId ? " is-active" : ""}`;
-      btn.dataset.sidebarPos = posId;
-      btn.textContent = posLabel;
-      btn.addEventListener("click", () => {
-        window.__agyTabStrip?.setPosition?.(posId);
-        for (const el of posSeg.querySelectorAll(".agy-bg-seg-btn")) {
-          el.classList.toggle("is-active", el.dataset.sidebarPos === posId);
-        }
-        lastMenuRenderSig = "";
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "agy-bg-seg-btn";
+      b.dataset.tbEnabled = val ? "1" : "0";
+      b.textContent = lbl;
+      b.addEventListener("click", () => {
+        window.__agyTabStrip?.setTabBarEnabled?.(val);
+        syncControls();
       });
-      posSeg.appendChild(btn);
+      tbToggleSeg.appendChild(b);
     }
-    sidebarHead.appendChild(sidebarTitle);
-    sidebarHead.appendChild(posSeg);
-    sidebarSection.appendChild(sidebarHead);
+    const tbPosSeg = document.createElement("div");
+    tbPosSeg.className = "agy-bg-seg";
+    for (const [posId, posLabel] of [
+      ["top", "Top"],
+      ["bottom", "Bottom"],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "agy-bg-seg-btn";
+      b.dataset.tbPos = posId;
+      b.textContent = posLabel;
+      b.addEventListener("click", () => {
+        window.__agyTabStrip?.setTabBarPosition?.(posId);
+        syncControls();
+      });
+      tbPosSeg.appendChild(b);
+    }
+    tbControls.appendChild(tbToggleSeg);
+    tbControls.appendChild(tbPosSeg);
+    tbRow.appendChild(tbLabel);
+    tbRow.appendChild(tbControls);
+    sidebarSection.appendChild(tbRow);
+
+    const sbRow = document.createElement("div");
+    sbRow.className = "agy-ap-sidebar-row";
+    const sbLabel = document.createElement("span");
+    sbLabel.className = "agy-ap-sidebar-row-label";
+    sbLabel.textContent = "Sidebar";
+    const sbControls = document.createElement("div");
+    sbControls.className = "agy-ap-sidebar-controls";
+    const sbToggleSeg = document.createElement("div");
+    sbToggleSeg.className = "agy-bg-seg";
+    for (const [val, lbl] of [
+      [true, "On"],
+      [false, "Off"],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "agy-bg-seg-btn";
+      b.dataset.sbVisible = val ? "1" : "0";
+      b.textContent = lbl;
+      b.addEventListener("click", () => {
+        window.__agyTabStrip?.setSidebarVisible?.(val);
+        syncControls();
+      });
+      sbToggleSeg.appendChild(b);
+    }
+    const sbPosSeg = document.createElement("div");
+    sbPosSeg.className = "agy-bg-seg";
+    for (const [posId, posLabel] of [
+      ["left", "Left"],
+      ["right", "Right"],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "agy-bg-seg-btn";
+      b.dataset.sbPos = posId;
+      b.textContent = posLabel;
+      b.addEventListener("click", () => {
+        window.__agyTabStrip?.setSidebarPosition?.(posId);
+        syncControls();
+      });
+      sbPosSeg.appendChild(b);
+    }
+    sbControls.appendChild(sbToggleSeg);
+    sbControls.appendChild(sbPosSeg);
+    sbRow.appendChild(sbLabel);
+    sbRow.appendChild(sbControls);
+    sidebarSection.appendChild(sbRow);
+
     const sidebarHint = document.createElement("div");
     sidebarHint.className = "agy-ap-sidebar-hint";
-    sidebarHint.textContent = "Left and Right use the native sidebar. Top and Bottom use browser tabs.";
+    sidebarHint.textContent = "Browser tabs show your pinned conversations. Sidebar can be toggled and docked left or right independently.";
     sidebarSection.appendChild(sidebarHint);
+    syncControls();
     panel.appendChild(sidebarSection);
 
     // 1. Compact Color Theme Strip (All / Light / Dark visual swatches)

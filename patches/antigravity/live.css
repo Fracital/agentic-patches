@@ -2152,6 +2152,27 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
   flex-wrap: wrap;
 }
 
+.agy-ap-sidebar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.agy-ap-sidebar-row-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--agy-m3-text);
+}
+
+.agy-ap-sidebar-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .agy-ap-sidebar-hint {
   font-size: 12px;
   color: var(--agy-m3-text-muted);
@@ -3847,85 +3868,72 @@ html.agy-theme-light {
   padding: 10px 8px;
 }
 
-html[data-agy-sidebar-hidden="1"] #agy-browser-tabstrip,
-html[data-agy-native-mode="1"] #agy-browser-tabstrip {
+html[data-agy-tabbar-enabled="0"] #agy-browser-tabstrip {
   display: none !important;
 }
 
-/* Native OG sidebar right-side flip (preserves native projects, pins, drag, and profile bar) */
-html[data-agy-native-mode="1"][data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) [data-agy-native-shell="1"],
-html[data-agy-native-mode="1"][data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) [data-testid="sidebar-split"] {
+/* Native OG sidebar right-side flip (independent of browser tab bar) */
+html[data-agy-sidebar-side="right"]:not([data-agy-sidebar-visible="0"]) [data-agy-native-shell="1"],
+html[data-agy-sidebar-side="right"]:not([data-agy-sidebar-visible="0"]) [data-testid="sidebar-split"] {
   flex-direction: row-reverse !important;
 }
 
-/* Completely hide the native sidebar on Monitor 2 in left/right split mode */
+/* Hide native sidebar only when toggled off or on secondary monitor in split mode */
+html[data-agy-sidebar-visible="0"] [role="navigation"][aria-label="Sidebar"],
+html[data-agy-sidebar-visible="0"] [data-agy-native-sidebar-wrap="1"],
+html[data-agy-sidebar-visible="0"] [data-agy-native-sidebar-resizer="1"],
+html[data-agy-sidebar-visible="0"] [data-testid="sidebar-peek-hot-zone"],
+html[data-agy-sidebar-visible="0"] [data-testid="sidebar-sash"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-side="left"] [role="navigation"][aria-label="Sidebar"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-side="left"] [data-agy-native-sidebar-wrap="1"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-side="left"] [data-agy-native-sidebar-resizer="1"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-side="left"] [data-testid="sidebar-sash"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-side="right"] [role="navigation"][aria-label="Sidebar"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-side="right"] [data-agy-native-sidebar-wrap="1"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-side="right"] [data-agy-native-sidebar-resizer="1"],
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-side="right"] [data-testid="sidebar-sash"],
 html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] [role="navigation"][aria-label="Sidebar"],
 html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] [data-agy-native-sidebar-wrap="1"],
 html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] [data-agy-native-sidebar-resizer="1"],
 html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] [data-testid="sidebar-sash"],
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] #agy-browser-tabstrip,
 html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] [role="navigation"][aria-label="Sidebar"],
 html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] [data-agy-native-sidebar-wrap="1"],
 html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] [data-agy-native-sidebar-resizer="1"],
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] [data-testid="sidebar-sash"],
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] #agy-browser-tabstrip {
+html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] [data-testid="sidebar-sash"] {
   display: none !important;
   width: 0 !important;
   min-width: 0 !important;
 }
 
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] .agy-layout-vars,
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] .agy-portaled-layout-vars,
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] .agy-layout-vars,
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] .agy-portaled-layout-vars {
+html[data-agy-sidebar-visible="0"] .agy-layout-vars,
+html[data-agy-sidebar-visible="0"] .agy-portaled-layout-vars,
+html[data-agy-hide-secondary-sidebar="1"] .agy-layout-vars,
+html[data-agy-hide-secondary-sidebar="1"] .agy-portaled-layout-vars {
   --sidebar-width: 0px !important;
 }
 
-/* Completely hide the native sidebar across all 4 positions when our custom bar is mounted */
-html[data-agy-custom-sidebar="1"] .agy-layout-vars,
-html[data-agy-custom-sidebar="1"] .agy-portaled-layout-vars {
-  --sidebar-width: 0px !important;
-}
-
-html[data-agy-custom-sidebar="1"] [data-testid="sidebar-peek-hot-zone"],
-html[data-agy-custom-sidebar="1"] [data-testid="sidebar-sash"] {
-  display: none !important;
-}
-
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) [data-testid="window-controls-reserve"],
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) [data-testid="legacy-window-controls-reserve"] {
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] [data-testid="window-controls-reserve"],
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] [data-testid="legacy-window-controls-reserve"] {
   display: none !important;
   width: 0 !important;
-}
-
-html[data-agy-custom-sidebar="1"] [role="navigation"][aria-label="Sidebar"],
-html[data-agy-custom-sidebar="1"] [data-agy-native-sidebar-wrap="1"],
-html[data-agy-custom-sidebar="1"] [data-agy-native-sidebar-resizer="1"],
-html[data-agy-custom-sidebar="1"] [aria-label="Toggle Sidebar"],
-html[data-agy-native-mode="1"] [aria-label="Toggle Sidebar"],
-html[data-agy-sidebar-hidden="1"] [data-agy-native-sidebar-wrap="1"],
-html[data-agy-sidebar-hidden="1"] [data-agy-native-sidebar-resizer="1"] {
-  display: none !important;
-  width: 0 !important;
-  min-width: 0 !important;
 }
 
 /* Prevent random horizontal scrollbars in threads while preserving code block scrolling */
-html[data-agy-custom-sidebar="1"] body {
+html[data-agy-tabbar-enabled="1"] body {
   overflow-x: hidden !important;
 }
 
-html[data-agy-custom-sidebar="1"] [data-agy-native-shell="1"],
-html[data-agy-custom-sidebar="1"] .agy-inset-shell,
-html[data-agy-custom-sidebar="1"] main,
-html[data-agy-custom-sidebar="1"] [role="main"] {
+html[data-agy-tabbar-enabled="1"] [data-agy-native-shell="1"],
+html[data-agy-tabbar-enabled="1"] .agy-inset-shell,
+html[data-agy-tabbar-enabled="1"] main,
+html[data-agy-tabbar-enabled="1"] [role="main"] {
   max-width: 100% !important;
   min-width: 0 !important;
   overflow-x: clip !important;
 }
 
-/* Offset app shell cleanly and clamp Antigravity's h-[100dvh] / w-screen root so nothing clips off-screen */
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) body {
+/* Offset app shell cleanly when Browser Tabs bar is enabled on top or bottom */
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] body {
   padding-top: var(--agy-tabstrip-h) !important;
   height: 100vh !important;
   max-height: 100vh !important;
@@ -3933,7 +3941,7 @@ html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-side
   overflow: hidden !important;
 }
 
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) body {
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="bottom"] body {
   padding-bottom: var(--agy-tabstrip-h) !important;
   height: 100vh !important;
   max-height: 100vh !important;
@@ -3941,14 +3949,14 @@ html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="bottom"]:not([data-agy-s
   overflow: hidden !important;
 }
 
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) #root,
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) #root > div:first-child,
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="h-[100dvh]"],
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="top"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="h-screen"],
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root,
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root > div:first-child,
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="h-[100dvh]"],
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="bottom"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="h-screen"] {
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] #root,
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] #root > div:first-child,
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] #root > div[class*="h-[100dvh]"],
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] #root > div[class*="h-screen"],
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="bottom"] #root,
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="bottom"] #root > div:first-child,
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="bottom"] #root > div[class*="h-[100dvh]"],
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="bottom"] #root > div[class*="h-screen"] {
   height: calc(100vh - var(--agy-tabstrip-h)) !important;
   height: calc(100dvh - var(--agy-tabstrip-h)) !important;
   max-height: calc(100vh - var(--agy-tabstrip-h)) !important;
@@ -3956,61 +3964,42 @@ html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="bottom"]:not([data-agy-s
   min-height: 0 !important;
 }
 
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="left"]:not([data-agy-sidebar-hidden="1"]) body {
-  padding-left: var(--agy-tabstrip-w) !important;
-  box-sizing: border-box !important;
-  overflow: hidden !important;
-}
-
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) body {
-  padding-right: var(--agy-tabstrip-w) !important;
-  box-sizing: border-box !important;
-  overflow: hidden !important;
-}
-
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="left"]:not([data-agy-sidebar-hidden="1"]) #root,
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="left"]:not([data-agy-sidebar-hidden="1"]) #root > div:first-child,
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="left"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="w-screen"],
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) #root,
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) #root > div:first-child,
-html[data-agy-custom-sidebar="1"][data-agy-sidebar-pos="right"]:not([data-agy-sidebar-hidden="1"]) #root > div[class*="w-screen"] {
-  width: calc(100vw - var(--agy-tabstrip-w)) !important;
-  max-width: calc(100vw - var(--agy-tabstrip-w)) !important;
-  min-width: 0 !important;
-}
-
 html[data-agy-hide-secondary-sidebar="1"] aside,
 html[data-agy-hide-secondary-sidebar="1"] [data-testid*="sidebar" i] {
   display: none !important;
 }
 
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] #agy-browser-tabstrip,
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] #agy-browser-tabstrip {
-  display: none !important;
+/* Sidebar toggle button at the left edge of the Browser Tabs bar */
+.agy-tabstrip-sidebar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--agy-tabstrip-fg);
+  cursor: pointer;
+  flex: 0 0 auto;
+  margin-right: 4px;
+  -webkit-app-region: no-drag;
+  transition: background 120ms ease, opacity 120ms ease;
 }
 
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] body,
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] body {
-  padding-left: 0 !important;
-  padding-right: 0 !important;
+.agy-tabstrip-sidebar-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
 }
 
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] #root,
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] #root > div:first-child,
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="left"] #root > div[class*="w-screen"],
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] #root,
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] #root > div:first-child,
-html[data-agy-hide-secondary-sidebar="1"][data-agy-sidebar-pos="right"] #root > div[class*="w-screen"] {
-  width: 100vw !important;
-  max-width: 100vw !important;
+.agy-tabstrip-sidebar-btn:hover {
+  background: var(--agy-tabstrip-surface-hover);
 }
 
-html[data-agy-sidebar-hidden="1"] #root,
-html[data-agy-sidebar-hidden="1"] #root > div:first-child {
-  width: 100vw !important;
-  max-width: 100vw !important;
-  height: 100dvh !important;
-  max-height: 100dvh !important;
+.agy-tabstrip-sidebar-btn[data-active="1"] {
+  background: color-mix(in srgb, var(--agy-tabstrip-fg) 14%, transparent);
 }
 
 /* Chromium-style viewport wrapping the scrolling tab track + pinned chevrons + New Chat button */

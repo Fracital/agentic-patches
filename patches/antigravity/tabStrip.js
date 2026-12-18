@@ -38,7 +38,11 @@
   ];
 
   const DEFAULT_TAB_STRIP_STATE = {
-    position: "left",
+    position: "top",
+    tabBarEnabled: true,
+    tabBarPosition: "top",
+    sidebarVisible: true,
+    sidebarPosition: "left",
     visible: true,
     pinnedIds: [],
     tabOrder: [],
@@ -121,8 +125,12 @@
     }
     return {
       position: state.position,
-      visible: Boolean(state.visible),
-      pinnedIds: [...(state.pinnedIds || [])],
+      tabBarEnabled: Boolean(state.tabBarEnabled),
+      tabBarPosition: state.tabBarPosition,
+      sidebarVisible: Boolean(state.sidebarVisible),
+      sidebarPosition: state.sidebarPosition,
+      visible: true,
+      pinnedIds: [],
       tabOrder: [...(state.tabOrder || [])],
       groups,
       tabGroupMap: { ...(state.tabGroupMap || {}) },
@@ -132,11 +140,34 @@
   function sanitizeTabStripState(raw) {
     const src = isPlainObject(raw) ? raw : {};
     const rawPos = String(src.position || "").trim().toLowerCase();
-    const position = VALID_POSITIONS.includes(rawPos)
-      ? rawPos
-      : DEFAULT_TAB_STRIP_STATE.position;
+    const validLegacyPos = VALID_POSITIONS.includes(rawPos) ? rawPos : "";
+    const rawTabBarPos = String(src.tabBarPosition || "").trim().toLowerCase();
+    const tabBarPosition =
+      rawTabBarPos === "top" || rawTabBarPos === "bottom"
+        ? rawTabBarPos
+        : validLegacyPos === "top" || validLegacyPos === "bottom"
+          ? validLegacyPos
+          : DEFAULT_TAB_STRIP_STATE.tabBarPosition;
+    const rawSidebarSide = String(src.sidebarPosition || "").trim().toLowerCase();
+    const sidebarPosition =
+      rawSidebarSide === "left" || rawSidebarSide === "right"
+        ? rawSidebarSide
+        : validLegacyPos === "left" || validLegacyPos === "right"
+          ? validLegacyPos
+          : DEFAULT_TAB_STRIP_STATE.sidebarPosition;
+    const tabBarEnabled =
+      typeof src.tabBarEnabled === "boolean"
+        ? src.tabBarEnabled
+        : validLegacyPos === "left" || validLegacyPos === "right"
+          ? false
+          : DEFAULT_TAB_STRIP_STATE.tabBarEnabled;
+    const sidebarVisible =
+      typeof src.sidebarVisible === "boolean"
+        ? src.sidebarVisible
+        : DEFAULT_TAB_STRIP_STATE.sidebarVisible;
+    const position = tabBarEnabled ? tabBarPosition : sidebarPosition;
     const visible = true;
-    const pinnedIds = uniqueStringList(src.pinnedIds);
+    const pinnedIds = [];
     const tabOrder = uniqueStringList(src.tabOrder);
 
     const groups = {};
@@ -164,7 +195,18 @@
       }
     }
 
-    return { position, visible, pinnedIds, tabOrder, groups, tabGroupMap };
+    return {
+      position,
+      tabBarEnabled,
+      tabBarPosition,
+      sidebarVisible,
+      sidebarPosition,
+      visible,
+      pinnedIds,
+      tabOrder,
+      groups,
+      tabGroupMap,
+    };
   }
 
   function reorderTabs(tabOrder, draggedId, targetId, placement = "before") {
@@ -186,17 +228,9 @@
     return withoutDragged;
   }
 
-  function togglePinTab(state, convId) {
-    const next = sanitizeTabStripState(state);
-    const id = normalizeId(convId);
-    if (!id) return next;
-    const idx = next.pinnedIds.indexOf(id);
-    if (idx >= 0) {
-      next.pinnedIds = next.pinnedIds.filter((item) => item !== id);
-    } else {
-      next.pinnedIds = [...next.pinnedIds, id];
-    }
-    return next;
+  function togglePinTab(state) {
+    // Custom "Pin Tab" is removed; the browser tab bar mirrors Antigravity's pinned conversations.
+    return sanitizeTabStripState(state);
   }
 
   function assignTabToGroup(state, convId, groupId) {
@@ -393,7 +427,7 @@
     let lastSplitDropZone = "";
 
     function isHorizontalMode() {
-      return state.position === "top" || state.position === "bottom";
+      return Boolean(state.tabBarEnabled);
     }
 
     function loadTitleCache() {
@@ -504,9 +538,15 @@
 
     function maybeFetchConversations(tabs, force = false) {
       if (dataOverride && Array.isArray(dataOverride.tabs)) return;
-      if (typeof fetch !== "function" || titleFetchInFlight) return;
+      const fetchFn =
+        typeof window !== "undefined" && typeof window.fetch === "function"
+          ? window.fetch
+          : typeof fetch === "function"
+            ? fetch
+            : null;
+      if (!fetchFn || titleFetchInFlight) return;
       const missing = tabs.some((t) => !isRealTitle(t.title));
-      const needsList = force || (isHorizontalMode() && lsConversations.length === 0) || missing;
+      const needsList = force || (Boolean(state.tabBarEnabled) && lsConversations.length === 0) || missing;
       if (!needsList) return;
       const now = Date.now();
       const minInterval = force ? 2000 : 10000;
@@ -518,11 +558,11 @@
         const csrf = typeof window !== "undefined" ? window.__agyCsrfToken : "";
         if (csrf) headers["x-codeium-csrf-token"] = String(csrf);
         Promise.resolve(
-          fetch("/product.v1.ConversationService/ListConversations", {
+          fetchFn("/product.v1.ConversationService/ListConversations", {
             method: "POST",
             credentials: "same-origin",
             headers,
-            body: JSON.stringify({ pageSize: 80, includeArchived: false }),
+            body: JSON.stringify({ pageSize: 200, includeArchived: false }),
           })
         )
           .then((res) => (res && res.ok ? res.json() : null))
@@ -615,24 +655,50 @@
     function applyDocumentAttrs() {
       const docEl = document.documentElement;
       if (!docEl) return;
-      const horiz = isHorizontalMode();
-      docEl.dataset.agySidebarPos = state.position;
-      docEl.dataset.agySidebarHidden = state.visible ? "0" : "1";
       if (!mounted) {
-        delete docEl.dataset.agyCustomSidebar;
-        delete docEl.dataset.agyNativeMode;
-        docEl.removeAttribute?.("data-agy-custom-sidebar");
-        docEl.removeAttribute?.("data-agy-native-mode");
+        for (const key of [
+          "agyCustomSidebar",
+          "agyNativeMode",
+          "agySidebarPos",
+          "agySidebarHidden",
+          "agyTabbarEnabled",
+          "agyTabbarPos",
+          "agySidebarVisible",
+          "agySidebarSide",
+        ]) {
+          delete docEl.dataset[key];
+        }
+        for (const attr of [
+          "data-agy-custom-sidebar",
+          "data-agy-native-mode",
+          "data-agy-sidebar-pos",
+          "data-agy-sidebar-hidden",
+          "data-agy-tabbar-enabled",
+          "data-agy-tabbar-pos",
+          "data-agy-sidebar-visible",
+          "data-agy-sidebar-side",
+        ]) {
+          docEl.removeAttribute?.(attr);
+        }
         return;
       }
-      if (horiz) {
+      docEl.dataset.agyTabbarEnabled = state.tabBarEnabled ? "1" : "0";
+      docEl.dataset.agyTabbarPos = state.tabBarPosition;
+      docEl.dataset.agySidebarVisible = state.sidebarVisible ? "1" : "0";
+      docEl.dataset.agySidebarSide = state.sidebarPosition;
+      docEl.dataset.agySidebarPos = state.tabBarEnabled ? state.tabBarPosition : state.sidebarPosition;
+      docEl.dataset.agySidebarHidden = state.sidebarVisible ? "0" : "1";
+      if (state.tabBarEnabled) {
         docEl.dataset.agyCustomSidebar = "1";
-        delete docEl.dataset.agyNativeMode;
-        docEl.removeAttribute?.("data-agy-native-mode");
       } else {
-        docEl.dataset.agyNativeMode = "1";
         delete docEl.dataset.agyCustomSidebar;
         docEl.removeAttribute?.("data-agy-custom-sidebar");
+      }
+      if (state.sidebarVisible) {
+        docEl.dataset.agyNativeMode = "1";
+      } else {
+        delete docEl.dataset.agyNativeMode;
+        docEl.removeAttribute?.("data-agy-native-mode");
       }
     }
 
@@ -922,8 +988,38 @@
       return "";
     }
 
+    function isInsidePinnedSidebarSection(row) {
+      let cur = row;
+      for (let depth = 0; depth < 8 && cur; depth += 1) {
+        let prev = cur.previousElementSibling;
+        while (prev) {
+          const text = String(prev.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+          if (text === "pinned") return true;
+          if (text === "unread" || text === "recent" || text === "archived" || text === "projects") {
+            return false;
+          }
+          const heading = prev.querySelector?.("h2, h3, h4, [role='heading']");
+          if (heading) {
+            const ht = String(heading.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+            if (ht === "pinned") return true;
+            if (ht === "unread" || ht === "recent" || ht === "archived" || ht === "projects") {
+              return false;
+            }
+          }
+          prev = prev.previousElementSibling;
+        }
+        if (cur.getAttribute?.("role") === "navigation") break;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+
     function discoverTabsFromDom() {
       const activeIds = new Set(parseConvIdsFromPathname(window.location?.pathname || ""));
+      const lsById = new Map();
+      for (const conv of lsConversations) {
+        if (conv && conv.id) lsById.set(conv.id, conv);
+      }
       const tabs = [];
       const seen = new Set();
       let cacheDirty = seedTitleCacheFromMultiMonitor();
@@ -949,6 +1045,7 @@
         if (!id || seen.has(id)) continue;
         seen.add(id);
 
+        const lsConv = lsById.get(id);
         const rawTitle =
           (link && (link.getAttribute?.("aria-label") || link.getAttribute?.("title"))) ||
           row.getAttribute?.("aria-label") ||
@@ -959,11 +1056,15 @@
         let title = cleanedTitle;
         if (isRealTitle(cleanedTitle)) {
           if (cacheTabTitle(id, cleanedTitle)) cacheDirty = true;
+        } else if (lsConv && isRealTitle(lsConv.title)) {
+          title = lsConv.title;
+          if (cacheTabTitle(id, lsConv.title)) cacheDirty = true;
         } else {
           title = titleCache.get(id) || cleanedTitle || `Chat ${id.slice(0, 6)}`;
         }
         const isRunning = Boolean(
-          row.getAttribute?.("data-running") === "true" ||
+          lsConv?.running ||
+            row.getAttribute?.("data-running") === "true" ||
             row.getAttribute?.("data-running") === "1" ||
             row.querySelector?.(
               '[data-testid="status-task-running"], [data-agent-state-caret], [data-running="true"], [data-running="1"], .animate-spin, [class*="spinner" i]'
@@ -979,8 +1080,12 @@
             row.getAttribute?.("data-active") === "true" ||
             (link && link.getAttribute?.("aria-current") === "page")
         );
-        const isPinned = row.getAttribute?.("data-pinned") === "true";
-        const folderPath = extractFolderHint(row);
+        const isPinned = Boolean(
+          lsConv?.pinned ||
+            row.getAttribute?.("data-pinned") === "true" ||
+            isInsidePinnedSidebarSection(row)
+        );
+        const folderPath = extractFolderHint(row) || lsConv?.projectId || "";
         tabs.push({
           id,
           title,
@@ -1110,7 +1215,8 @@
         persistTitleCache();
       }
       maybeFetchConversations(tabs);
-      return tabs;
+      // Reserve the browser tab bar strictly for Antigravity's pinned conversations.
+      return tabs.filter((t) => Boolean(t.pinned));
     }
 
     function getEffectiveMultiMonitor() {
@@ -1495,17 +1601,10 @@
       }
       applyDocumentAttrs();
 
-      const horiz = isHorizontalMode();
+      const horiz = Boolean(state.tabBarEnabled);
       if (!horiz) {
         rootEl.hidden = true;
-        restorePillEl.dataset.pos = state.position;
-        restorePillEl.hidden = state.visible;
-        restorePillEl.textContent = "";
-        restorePillEl.appendChild(makeRestoreIcon(state.position));
-        const restoreLabel = document.createElement("span");
-        restoreLabel.textContent = "Sidebar";
-        restorePillEl.appendChild(restoreLabel);
-        restorePillEl.title = "Show sidebar";
+        restorePillEl.hidden = true;
         lastRenderSignature = "";
         return;
       }
@@ -1514,8 +1613,9 @@
       lastRenderedTabs = tabs;
       const model = buildOrderedTabRenderModel(tabs, state);
       const profile = getEffectiveProfile();
+      const barPos = state.tabBarPosition === "bottom" ? "bottom" : "top";
       const hasWinControls = Boolean(
-        state.position === "top" &&
+        barPos === "top" &&
           typeof window !== "undefined" &&
           window.electronNative &&
           typeof window.electronNative.minimize === "function"
@@ -1540,9 +1640,10 @@
         .join(",");
       const profileSig = `${profile.name}|${profile.plan}|${profile.avatarUrl}|${profile.initial}`;
       const renderSig = [
-        state.position,
-        state.visible ? 1 : 0,
-        (state.pinnedIds || []).join(","),
+        barPos,
+        state.tabBarEnabled ? 1 : 0,
+        state.sidebarVisible ? 1 : 0,
+        state.sidebarPosition,
         (state.tabOrder || []).join(","),
         mapSig,
         groupsSig,
@@ -1556,22 +1657,10 @@
       }
       lastRenderSignature = renderSig;
 
-      rootEl.className = `agy-tabstrip agy-tabstrip--${state.position}`;
-      rootEl.dataset.pos = state.position;
-      rootEl.hidden = !state.visible;
-
-      restorePillEl.dataset.pos = state.position;
-      restorePillEl.hidden = state.visible;
-      restorePillEl.textContent = "";
-      restorePillEl.appendChild(makeRestoreIcon(state.position));
-      const restoreLabel = document.createElement("span");
-      restoreLabel.textContent =
-        state.position === "top" || state.position === "bottom" ? "Tabs" : "Sidebar";
-      restorePillEl.appendChild(restoreLabel);
-      restorePillEl.title =
-        state.position === "top" || state.position === "bottom"
-          ? "Show tab bar"
-          : "Show sidebar";
+      rootEl.className = `agy-tabstrip agy-tabstrip--${barPos}`;
+      rootEl.dataset.pos = barPos;
+      rootEl.hidden = !state.tabBarEnabled;
+      restorePillEl.hidden = true;
 
       if (currentTabsTrackEl) {
         if (Number.isFinite(currentTabsTrackEl.scrollLeft)) {
@@ -1587,39 +1676,9 @@
       const tabsTrack = document.createElement("div");
       tabsTrack.className = "agy-tabstrip-tabs";
 
-      if (model.pinned.length > 0) {
-        const pinnedEl = document.createElement("div");
-        pinnedEl.className = "agy-tabstrip-pinned";
-        for (const tab of model.pinned) {
-          pinnedEl.appendChild(createTabElement(tab, { pinned: true }));
-        }
-        pinnedEl.addEventListener("dragover", (ev) => {
-          const draggedId = readDraggedConvId(ev);
-          if (!draggedId) return;
-          ev.preventDefault();
-          pinnedEl.setAttribute("data-drop-target", "1");
-        });
-        pinnedEl.addEventListener("dragleave", (ev) => {
-          if (!pinnedEl.contains(ev.relatedTarget)) {
-            pinnedEl.removeAttribute("data-drop-target");
-          }
-        });
-        pinnedEl.addEventListener("drop", (ev) => {
-          const draggedId = readDraggedConvId(ev);
-          if (!draggedId) return;
-          ev.preventDefault();
-          ev.stopPropagation();
-          clearDropIndicators();
-          let next = sanitizeTabStripState(state);
-          if (!next.pinnedIds.includes(draggedId)) {
-            next.pinnedIds.push(draggedId);
-          }
-          dragState = null;
-          commitState(next);
-        });
-        tabsTrack.appendChild(pinnedEl);
+      for (const tab of model.pinned) {
+        tabsTrack.appendChild(createTabElement(tab, { pinned: false }));
       }
-
       for (const entry of model.entries) {
         if (entry.kind === "group") {
           tabsTrack.appendChild(createGroupElement(entry));
@@ -1831,6 +1890,21 @@
         actionsEl.appendChild(winControls);
       }
 
+      const sidebarBtn = document.createElement("button");
+      sidebarBtn.type = "button";
+      sidebarBtn.className = "agy-tabstrip-sidebar-btn";
+      sidebarBtn.dataset.active = state.sidebarVisible ? "1" : "0";
+      sidebarBtn.title = state.sidebarVisible ? "Hide sidebar" : "Show sidebar";
+      sidebarBtn.setAttribute("aria-label", "Toggle Sidebar");
+      sidebarBtn.setAttribute("aria-pressed", state.sidebarVisible ? "true" : "false");
+      sidebarBtn.appendChild(makeMenuIcon());
+      sidebarBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        commitState({ ...state, sidebarVisible: !state.sidebarVisible });
+      });
+
+      rootEl.appendChild(sidebarBtn);
       rootEl.appendChild(viewportEl);
       rootEl.appendChild(actionsEl);
 
@@ -1894,7 +1968,7 @@
         return { kind: "bar" };
       }
 
-      if (!isHorizontalMode()) {
+      {
         const nav = el.closest('[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"]');
         if (nav) {
           // Preserve native conversation row context menus and interactive inputs.
@@ -2093,18 +2167,7 @@
       if (kind === "tab" && target.convId) {
         const convId = normalizeId(target.convId);
         const tab = target.tab || { id: convId };
-        const isPinned = state.pinnedIds.includes(convId);
         const currentGroupId = state.tabGroupMap[convId] || "";
-
-        el.appendChild(createMenuSectionLabel("Tab"));
-        el.appendChild(
-          createMenuItem(isPinned ? "Unpin Tab" : "Pin Tab", {
-            onClick: () => {
-              commitState(togglePinTab(state, convId));
-              closeContextMenu();
-            },
-          })
-        );
 
         el.appendChild(createMenuSectionLabel("Assign to Folder Group"));
         for (const group of Object.values(state.groups)) {
@@ -2263,18 +2326,68 @@
         el.appendChild(createMenuDivider());
       }
 
-      el.appendChild(createMenuSectionLabel("Position"));
-      for (const opt of POSITION_OPTIONS) {
-        el.appendChild(
-          createMenuItem(opt.label, {
-            checked: state.position === opt.id,
-            onClick: () => {
-              commitState({ ...state, position: opt.id });
-              closeContextMenu();
-            },
-          })
-        );
-      }
+      el.appendChild(createMenuSectionLabel("Browser Tabs"));
+      el.appendChild(
+        createMenuItem("Show Browser Tabs", {
+          checked: Boolean(state.tabBarEnabled),
+          onClick: () => {
+            const nextEnabled = !state.tabBarEnabled;
+            commitState({ ...state, tabBarEnabled: nextEnabled });
+            if (nextEnabled) maybeFetchConversations(lastRenderedTabs, true);
+            closeContextMenu();
+          },
+        })
+      );
+      el.appendChild(
+        createMenuItem("Tabs on Top", {
+          checked: Boolean(state.tabBarEnabled) && state.tabBarPosition === "top",
+          onClick: () => {
+            commitState({ ...state, tabBarEnabled: true, tabBarPosition: "top", position: "top" });
+            maybeFetchConversations(lastRenderedTabs, true);
+            closeContextMenu();
+          },
+        })
+      );
+      el.appendChild(
+        createMenuItem("Tabs on Bottom", {
+          checked: Boolean(state.tabBarEnabled) && state.tabBarPosition === "bottom",
+          onClick: () => {
+            commitState({ ...state, tabBarEnabled: true, tabBarPosition: "bottom", position: "bottom" });
+            maybeFetchConversations(lastRenderedTabs, true);
+            closeContextMenu();
+          },
+        })
+      );
+
+      el.appendChild(createMenuDivider());
+      el.appendChild(createMenuSectionLabel("Sidebar"));
+      el.appendChild(
+        createMenuItem("Show Sidebar", {
+          checked: Boolean(state.sidebarVisible),
+          onClick: () => {
+            commitState({ ...state, sidebarVisible: !state.sidebarVisible });
+            closeContextMenu();
+          },
+        })
+      );
+      el.appendChild(
+        createMenuItem("Sidebar Left", {
+          checked: Boolean(state.sidebarVisible) && state.sidebarPosition === "left",
+          onClick: () => {
+            commitState({ ...state, sidebarVisible: true, sidebarPosition: "left" });
+            closeContextMenu();
+          },
+        })
+      );
+      el.appendChild(
+        createMenuItem("Sidebar Right", {
+          checked: Boolean(state.sidebarVisible) && state.sidebarPosition === "right",
+          onClick: () => {
+            commitState({ ...state, sidebarVisible: true, sidebarPosition: "right" });
+            closeContextMenu();
+          },
+        })
+      );
 
       el.appendChild(createMenuDivider());
       el.appendChild(createMenuSectionLabel("Quick Actions"));
@@ -2604,12 +2717,20 @@
           delete docEl.dataset.agyNativeMode;
           delete docEl.dataset.agySidebarPos;
           delete docEl.dataset.agySidebarHidden;
+          delete docEl.dataset.agyTabbarEnabled;
+          delete docEl.dataset.agyTabbarPos;
+          delete docEl.dataset.agySidebarVisible;
+          delete docEl.dataset.agySidebarSide;
         }
         if (typeof docEl.removeAttribute === "function") {
           docEl.removeAttribute("data-agy-custom-sidebar");
           docEl.removeAttribute("data-agy-native-mode");
           docEl.removeAttribute("data-agy-sidebar-pos");
           docEl.removeAttribute("data-agy-sidebar-hidden");
+          docEl.removeAttribute("data-agy-tabbar-enabled");
+          docEl.removeAttribute("data-agy-tabbar-pos");
+          docEl.removeAttribute("data-agy-sidebar-visible");
+          docEl.removeAttribute("data-agy-sidebar-side");
         }
       }
       if (typeof document.querySelectorAll === "function") {
@@ -2640,10 +2761,43 @@
       setPosition: (pos) => {
         const clean = String(pos || "").trim().toLowerCase();
         if (!VALID_POSITIONS.includes(clean)) return;
-        commitState({ ...state, position: clean });
         if (clean === "top" || clean === "bottom") {
+          commitState({ ...state, tabBarEnabled: true, tabBarPosition: clean, position: clean });
           maybeFetchConversations(lastRenderedTabs, true);
+        } else {
+          commitState({ ...state, sidebarVisible: true, sidebarPosition: clean });
         }
+      },
+      setTabBarEnabled: (enabled) => {
+        const nextEnabled = Boolean(enabled);
+        commitState({
+          ...state,
+          tabBarEnabled: nextEnabled,
+          position: nextEnabled ? state.tabBarPosition : state.sidebarPosition,
+        });
+        if (nextEnabled) maybeFetchConversations(lastRenderedTabs, true);
+      },
+      toggleTabBar: () => {
+        const nextEnabled = !state.tabBarEnabled;
+        commitState({
+          ...state,
+          tabBarEnabled: nextEnabled,
+          position: nextEnabled ? state.tabBarPosition : state.sidebarPosition,
+        });
+        if (nextEnabled) maybeFetchConversations(lastRenderedTabs, true);
+      },
+      setTabBarPosition: (pos) => {
+        const clean = String(pos || "").trim().toLowerCase();
+        if (clean !== "top" && clean !== "bottom") return;
+        commitState({ ...state, tabBarEnabled: true, tabBarPosition: clean, position: clean });
+        maybeFetchConversations(lastRenderedTabs, true);
+      },
+      setSidebarVisible: (visible) => commitState({ ...state, sidebarVisible: Boolean(visible) }),
+      toggleSidebar: () => commitState({ ...state, sidebarVisible: !state.sidebarVisible }),
+      setSidebarPosition: (pos) => {
+        const clean = String(pos || "").trim().toLowerCase();
+        if (clean !== "left" && clean !== "right") return;
+        commitState({ ...state, sidebarVisible: true, sidebarPosition: clean });
       },
       setVisible: () => commitState({ ...state, visible: true }),
       toggleVisible: () => commitState({ ...state, visible: true }),
