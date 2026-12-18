@@ -2461,7 +2461,7 @@
     }
     if (currentAnchor) openMenu();
     void Promise.all([refreshStatus(), refreshConfigAndIdentity(), refreshUsage(false)]).then(() => {
-      if (menuOpen && currentAnchor) renderMenu();
+      if (menuOpen && currentAnchor) renderMenu(true);
     });
   }
 
@@ -6007,6 +6007,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   void Promise.all([refreshStatus(), refreshConfigAndIdentity(), refreshUsage(false)]).then(() => {
     hydrateConfigAppearance(latestConfig, { forceTheme: true });
     ensureOnboardingStorageAccepted(latestStatus?.activeEmail || null);
+    scheduleAccountUiRender();
     if (modsTabActive) renderModsViewContent();
     runDomPass(true);
   });

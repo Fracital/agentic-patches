@@ -728,3 +728,11 @@ test("Hot Pink theme (default and bgOverride #b95085) emits sidebar/accent hover
     assert.doesNotMatch(glassBlock, /backdrop-filter:\s*blur/);
   }
 });
+
+test("backgrounds.js balanced and quality tiers run at full scale (1.0) with high DPR and adaptive floor >= 0.75", () => {
+  const bgSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/backgrounds.js"), "utf8");
+  assert.match(bgSrc, /quality:\s*\{\s*label:\s*"Quality",\s*scale:\s*1\.0,\s*dpr:\s*2\.0,\s*maxFps:\s*60\s*\}/);
+  assert.match(bgSrc, /balanced:\s*\{\s*label:\s*"Balanced",\s*scale:\s*1\.0,\s*dpr:\s*1\.5,\s*maxFps:\s*60\s*\}/);
+  assert.match(bgSrc, /adaptiveScale > 0\.75/);
+  assert.match(bgSrc, /Math\.max\(0\.75,/);
+});

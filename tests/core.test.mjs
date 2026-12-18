@@ -3934,3 +3934,32 @@ test("fetchAvailableModels caches without blocking on quota fan-out and switchPr
     restore();
   }
 });
+
+test("RemoteSyncClient rediscovers hub port after SOCKS5 reply code 5 or ESOCKS5 error", async () => {
+  const { RemoteSyncClient } = require("../patches/antigravity/remoteSyncHub.js");
+  let discoverCalls = 0;
+  const client = new RemoteSyncClient({
+    destination: "devbox",
+    socksPort: 1080,
+    hubInfo: { port: 31111, token: "old-tok" },
+    discoverFn: async () => {
+      discoverCalls += 1;
+      return { port: 29414, token: "new-tok" };
+    },
+  });
+  let attempts = 0;
+  client.performHttpJson = async (hub, method, reqPath) => {
+    attempts += 1;
+    if (hub.port === 31111) {
+      const err = new Error("SOCKS5 CONNECT failed with reply code 5");
+      err.code = "ESOCKS5";
+      throw err;
+    }
+    return { port: hub.port, method, reqPath, ok: true };
+  };
+  const res = await client.requestJson("GET", "/account/status");
+  assert.equal(res.ok, true);
+  assert.equal(res.port, 29414);
+  assert.equal(attempts, 2);
+  assert.equal(discoverCalls, 1);
+});

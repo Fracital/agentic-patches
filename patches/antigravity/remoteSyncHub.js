@@ -42,6 +42,7 @@ const CLAUDE_WATCH_DEBOUNCE_MS = 250;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_SSE_BACKPRESSURE_BYTES = 512 * 1024;
 const MAX_RECONNECT_BACKOFF_MS = 30_000;
+const DEFAULT_DAEMON_HUB_PORT = 29414;
 const SAFE_DESTINATION_RE = /^[A-Za-z0-9._@:\[\]-]+$/;
 
 /** Return true if a storage key belongs to the synced UI layout/project set. */
@@ -1004,18 +1005,32 @@ class RemoteSyncHubServer {
     });
 
     const rawEnvPort = process.env.AGY_SYNC_HUB_PORT;
-    const listenPort =
-      rawEnvPort !== undefined && rawEnvPort !== "" && Number.isInteger(Number(rawEnvPort)) && Number(rawEnvPort) >= 0
-        ? Number(rawEnvPort)
+    const hasExplicitPort =
+      rawEnvPort !== undefined && rawEnvPort !== "" && Number.isInteger(Number(rawEnvPort)) && Number(rawEnvPort) >= 0;
+    const preferredPort = hasExplicitPort
+      ? Number(rawEnvPort)
+      : this.isDaemon
+        ? DEFAULT_DAEMON_HUB_PORT
         : 0;
 
-    await new Promise((resolve, reject) => {
-      this.server.once("error", reject);
-      this.server.listen(listenPort, "127.0.0.1", () => {
-        this.server.off("error", reject);
-        resolve();
+    const listenOnce = (port) =>
+      new Promise((resolve, reject) => {
+        this.server.once("error", reject);
+        this.server.listen(port, "127.0.0.1", () => {
+          this.server.off("error", reject);
+          resolve();
+        });
       });
-    });
+
+    try {
+      await listenOnce(preferredPort);
+    } catch (err) {
+      if (!hasExplicitPort && preferredPort > 0 && (err?.code === "EADDRINUSE" || err?.code === "EACCES")) {
+        await listenOnce(0);
+      } else {
+        throw err;
+      }
+    }
 
     this.port = this.server.address().port;
     this.started = true;
@@ -1212,7 +1227,9 @@ function socks5Connect({
 
         if (rxBuf.length < totalLen) return;
         if (rep !== 0x00) {
-          fail(new Error(`SOCKS5 CONNECT failed with reply code ${rep}`));
+          const err = new Error(`SOCKS5 CONNECT failed with reply code ${rep}`);
+          err.code = rep === 0x05 ? "ECONNREFUSED" : "ESOCKS5";
+          fail(err);
           return;
         }
 
@@ -1414,10 +1431,16 @@ class RemoteSyncClient {
     try {
       return await this.performHttpJson(hub, method, reqPath, body, timeoutMs);
     } catch (err) {
+      const msg = String(err?.message || err || "");
       const shouldRetry =
         retryOnAuth &&
         this.destination &&
-        (err?.statusCode === 401 || err?.code === "ECONNREFUSED" || err?.code === "ECONNRESET");
+        (err?.statusCode === 401 ||
+          err?.code === "ECONNREFUSED" ||
+          err?.code === "ECONNRESET" ||
+          err?.code === "ETIMEDOUT" ||
+          err?.code === "ESOCKS5" ||
+          /SOCKS5|ECONNREFUSED|ECONNRESET|ETIMEDOUT|socket/i.test(msg));
       if (!shouldRetry) throw err;
       const freshHub = await this.ensureHubInfo(true);
       return this.performHttpJson(freshHub, method, reqPath, body, timeoutMs);

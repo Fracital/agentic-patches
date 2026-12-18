@@ -81,11 +81,10 @@
     { id: "web-threads", title: "Web Threads", description: "Glowing threads woven through luminous pinch points that light up under the cursor.", shader: "threads", p: [1.35, 0.45, 1.15] },
   ];
 
-  // Cap FPS by tier so ambient shaders do not trigger 120-240Hz full-window backdrop-filter re-blurs.
   const TIERS = {
-    quality: { label: "Quality", scale: 0.85, dpr: 1.25, maxFps: 60 },
-    balanced: { label: "Balanced", scale: 0.65, dpr: 1.0, maxFps: 30 },
-    saver: { label: "Saver", scale: 0.45, dpr: 1.0, maxFps: 20 },
+    quality: { label: "Quality", scale: 1.0, dpr: 2.0, maxFps: 60 },
+    balanced: { label: "Balanced", scale: 1.0, dpr: 1.5, maxFps: 60 },
+    saver: { label: "Saver", scale: 0.75, dpr: 1.0, maxFps: 30 },
   };
 
   const POINTER_MODES = ["off", "subtle", "normal", "reactive"];
@@ -1884,18 +1883,18 @@
         perfFrames = 0;
         perfWindowStart = now;
 
-        // Adaptive resolution scaling: downscale on real GPU/CPU overload.
+        // Adaptive resolution scaling: downscale only on sustained heavy load while keeping crisp detail.
         if (backend === "webgpu" || backend === "webgl2-worker") {
           const targetFrameMs = maxFps > 0 ? 1000 / maxFps : 16.67;
-          if (emaWorkMs > 4.5 || emaFrameMs > Math.max(22.0, targetFrameMs * 1.4)) {
+          if (emaWorkMs > 12.0 || emaFrameMs > Math.max(33.0, targetFrameMs * 1.8)) {
             slowWindows += 1;
             fastWindows = 0;
-            if (slowWindows >= 3 && adaptiveScale > 0.45) {
-              adaptiveScale = Math.max(0.45, Number((adaptiveScale - 0.1).toFixed(2)));
+            if (slowWindows >= 3 && adaptiveScale > 0.75) {
+              adaptiveScale = Math.max(0.75, Number((adaptiveScale - 0.08).toFixed(2)));
               slowWindows = 0;
               applyEffectiveCanvasSize();
             }
-          } else if (emaWorkMs < 2.0 && emaFrameMs < Math.max(18.0, targetFrameMs * 1.1)) {
+          } else if (emaWorkMs < 8.0 && emaFrameMs < Math.max(24.0, targetFrameMs * 1.25)) {
             fastWindows += 1;
             slowWindows = 0;
             if (fastWindows >= 6 && adaptiveScale < 1.0) {
