@@ -879,6 +879,18 @@ function registerIpcHandlers(mgr) {
         if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
         return mergeAccountStatuses(remoteSt, localSt);
       },
+      "agy-account:disableProfile": async (event, name) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (!client) return requireLocalMgr().disableProfile(name);
+        const [remoteRes, localRes] = await Promise.allSettled([
+          client.callAccount("POST", "/account/disable", { name }),
+          mgr ? Promise.resolve(mgr.disableProfile(name)) : Promise.resolve(null),
+        ]);
+        const remoteSt = remoteRes.status === "fulfilled" ? remoteRes.value : null;
+        const localSt = localRes.status === "fulfilled" ? localRes.value : null;
+        if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
+        return mergeAccountStatuses(remoteSt, localSt);
+      },
       "agy-account:enableProfile": async (event, name) => {
         const { client } = getRemoteContextForSender(event?.sender);
         if (!client) return requireLocalMgr().enableProfile(name);

@@ -3552,3 +3552,237 @@ test("respondAccountUnavailable never relays 401/403 and fakes a healthy loadCod
   assert.equal(gen.code, 429);
   assert.equal(gen.json.error.status, "RESOURCE_EXHAUSTED");
 });
+
+function loadRingHelpers() {
+  const src = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+  const a = src.indexOf("// agy-ring-helpers:start");
+  const b = src.indexOf("// agy-ring-helpers:end");
+  assert.ok(a > 0 && b > a, "ring helper markers present in live.js");
+  return new Function(
+    `${src.slice(a, b)}\nreturn { RING_COLUMNS, RING_CIRCUMFERENCE, ringStateForFraction, findRingBucket };`
+  )();
+}
+
+test("ring helpers map remaining fractions to level, percent and arc length", () => {
+  const { ringStateForFraction, RING_CIRCUMFERENCE, RING_COLUMNS } = loadRingHelpers();
+  assert.deepEqual(
+    RING_COLUMNS.map((c) => c.id),
+    ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
+  );
+  const full = ringStateForFraction(1);
+  assert.equal(full.level, "ok");
+  assert.equal(full.pct, 100);
+  assert.ok(Math.abs(full.dash - RING_CIRCUMFERENCE) < 0.02);
+  assert.equal(ringStateForFraction(0.5).level, "ok");
+  assert.equal(ringStateForFraction(0.35).level, "warn");
+  assert.equal(ringStateForFraction(0.35).pct, 35);
+  assert.equal(ringStateForFraction(0.19).level, "low");
+  const empty = ringStateForFraction(0);
+  assert.equal(empty.level, "low");
+  assert.equal(empty.dash, 0);
+  assert.equal(ringStateForFraction(7).pct, 100);
+  assert.equal(ringStateForFraction(-3).pct, 0);
+  for (const bad of [null, undefined, NaN, "0.5"]) {
+    const st = ringStateForFraction(bad);
+    assert.equal(st.known, false);
+    assert.equal(st.level, "unknown");
+    assert.equal(st.pct, null);
+  }
+});
+
+test("findRingBucket picks Gemini vs Claude group buckets by id, then by window", () => {
+  const { findRingBucket, RING_COLUMNS } = loadRingHelpers();
+  const acct = {
+    name: "a",
+    groups: [
+      {
+        displayName: "Gemini Models",
+        buckets: [
+          { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.4 },
+          { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0.9 },
+        ],
+      },
+      {
+        displayName: "Claude and GPT models",
+        buckets: [{ bucketId: "3p-5h", window: "5h", remainingFraction: 0.1 }, { window: "weekly", remainingFraction: 0.7 }],
+      },
+    ],
+  };
+  const by = Object.fromEntries(RING_COLUMNS.map((c) => [c.id, findRingBucket(acct, c)]));
+  assert.equal(by["gemini-5h"].remainingFraction, 0.4);
+  assert.equal(by["gemini-weekly"].remainingFraction, 0.9);
+  assert.equal(by["3p-5h"].remainingFraction, 0.1);
+  assert.equal(by["3p-weekly"].remainingFraction, 0.7);
+  assert.equal(findRingBucket({ groups: [] }, RING_COLUMNS[0]), null);
+});
+
+test("account switcher UI wires rows, rings, auto-switch and the full Accounts tab", () => {
+  const js = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+  const css = fs.readFileSync(path.resolve("patches/antigravity/live.css"), "utf8");
+  assert.doesNotMatch(js, /\u2014|\u2013|[\u2018\u2019\u201C\u201D]/);
+  // Per-row controls and ring header columns
+  for (const needle of ["buildAccountRow", "buildAccountHeaderRow", "agy-acct-toggle", "agy-acct-delete", "agy-acct-badge--suspended", "Suspended"]) {
+    assert.ok(js.includes(needle), `live.js has ${needle}`);
+  }
+  assert.match(js, /window\.confirm\(/);
+  assert.match(js, /toggle\.disabled = suspended/);
+  // Auto-switch is in the dropdown header and in the Accounts view, both via the bridge
+  assert.match(js, /menuHead\.appendChild\(\s*buildAutoSwitchControl/);
+  assert.match(js, /autoRow\.appendChild\(buildAutoSwitchControl/);
+  assert.match(js, /bridge\.setAutoSwitch\(Boolean\(next\)\)/);
+  assert.match(js, /latestStatus\?\.autoSwitch !== false/);
+  // Accounts tab is present and renders the shared rows plus sync controls
+  assert.match(js, /SETTINGS_TAB_ID = "agy-settings-tab-accounts"/);
+  assert.match(js, /ACCOUNTS_VIEW_ID = "agy-settings-accounts-view"/);
+  assert.match(js, /function renderAccountsViewContent/);
+  assert.match(js, /renderUnifiedProviderAccounts\(container/);
+  assert.match(js, /renderAccountRows\(list/);
+  assert.match(js, /addAntigravityAccountFlow\(\)/);
+  assert.match(js, /Sync with server/);
+  assert.match(css, /\.agy-ring--unknown/);
+  assert.match(css, /\.agy-acct-head \{[^}]*position: sticky/);
+  // Bridge plumbing for auto-switch and non-destructive disable, local and over the hub
+  const cp = fs.readFileSync(path.resolve("patches/antigravity/customPatches.js"), "utf8");
+  const hub = fs.readFileSync(path.resolve("patches/antigravity/remoteSyncHub.js"), "utf8");
+  const asar = fs.readFileSync(path.resolve("core/asar.mjs"), "utf8");
+  assert.match(cp, /"agy-account:setAutoSwitch"/);
+  assert.match(cp, /"agy-account:disableProfile"/);
+  assert.match(hub, /\/account\/auto-switch/);
+  assert.match(hub, /\/account\/disable/);
+  assert.match(asar, /setAutoSwitch: \(enabled\)/);
+  assert.match(asar, /disableProfile: \(name\)/);
+});
+
+function makeTwoAccountProxy(prefix) {
+  const prevHome = process.env.HOME;
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const stateDir = path.join(tmpRoot, ".local", "state", "agy-account");
+  process.env.HOME = tmpRoot;
+  process.env.AGY_ACCOUNT_STATE_DIR = stateDir;
+  for (const [name, email, access] of [
+    ["acct-a", "a@example.com", "ya29.token-a"],
+    ["acct-b", "b@example.com", "ya29.token-b"],
+  ]) {
+    const d = path.join(stateDir, "profiles", name);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(
+      path.join(d, "jetski-standalone-oauth-token"),
+      JSON.stringify({
+        token: { access_token: access, refresh_token: "1//mock", expiry: "2030-01-01T00:00:00Z" },
+        auth_method: "consumer",
+        id_token_email: email,
+      })
+    );
+  }
+  const mgr = new AccountProxyManager();
+  mgr.activeProfileOverride = "acct-a";
+  const restore = () => {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  };
+  return { mgr, restore };
+}
+
+test("autoSwitch=false routes only to the selected account, and enabled accounts rank normally when on", () => {
+  const { mgr, restore } = makeTwoAccountProxy("agy-autoswitch-order-");
+  try {
+    assert.equal(mgr.autoSwitch, true);
+    assert.deepEqual(mgr.chooseCandidateOrder().sort(), ["acct-a", "acct-b"]);
+    mgr.setAutoSwitch(false);
+    assert.equal(mgr.getStatus().autoSwitch, false);
+    assert.deepEqual(mgr.chooseCandidateOrder(), ["acct-a"]);
+    // Cooldown on the selected account must not promote another account
+    mgr.cooldowns.set("acct-a", Date.now() + 600_000);
+    assert.deepEqual(mgr.chooseCandidateOrder(), ["acct-a"]);
+    mgr.cooldowns.clear();
+    // Clicking another row makes it the only routed account
+    mgr.activeProfileOverride = "acct-b";
+    assert.deepEqual(mgr.chooseCandidateOrder(), ["acct-b"]);
+    // A suspended selected account yields no candidate instead of falling back
+    mgr.markSuspended("acct-b");
+    assert.deepEqual(mgr.chooseCandidateOrder(), []);
+    const st = mgr.getStatus();
+    assert.equal(st.profiles.find((p) => p.name === "acct-b").suspended, true);
+    assert.equal(st.profiles.find((p) => p.name === "acct-a").suspended, false);
+  } finally {
+    restore();
+  }
+});
+
+test("disableProfile toggles pool membership without deleting the saved login, removeProfile deletes it", () => {
+  const { mgr, restore } = makeTwoAccountProxy("agy-disable-profile-");
+  try {
+    const snap = (n) => path.join(process.env.AGY_ACCOUNT_STATE_DIR, "profiles", n);
+    const off = mgr.disableProfile("acct-b");
+    assert.equal(off.profiles.find((p) => p.name === "acct-b").inPool, false);
+    assert.equal(fs.existsSync(snap("acct-b")), true);
+    assert.deepEqual(mgr.chooseCandidateOrder(), ["acct-a"]);
+    const on = mgr.enableProfile("acct-b");
+    assert.equal(on.profiles.find((p) => p.name === "acct-b").inPool, true);
+    assert.deepEqual(mgr.chooseCandidateOrder().sort(), ["acct-a", "acct-b"]);
+    mgr.removeProfile("acct-b");
+    assert.equal(fs.existsSync(snap("acct-b")), false);
+  } finally {
+    restore();
+  }
+});
+
+test("switchProfile poolEnabled opt toggles pool membership for live-only bridges", async () => {
+  const { mgr, restore } = makeTwoAccountProxy("agy-pool-opt-");
+  try {
+    const off = await mgr.switchProfile("acct-b", { poolEnabled: false });
+    assert.equal(off.profiles.find((p) => p.name === "acct-b").inPool, false);
+    const on = await mgr.switchProfile("acct-b", { poolEnabled: true });
+    assert.equal(on.profiles.find((p) => p.name === "acct-b").inPool, true);
+  } finally {
+    restore();
+  }
+});
+
+test("autoSwitch=false never fails over to another account and never relays 403 from the selected one", async () => {
+  const { mgr, restore } = makeTwoAccountProxy("agy-autoswitch-proxy-");
+  const seen = [];
+  let mode = "429";
+  const upstream = http.createServer((req, res) => {
+    seen.push(req.headers.authorization);
+    if (mode === "403") {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { status: "PERMISSION_DENIED", message: "forbidden" } }));
+    } else {
+      res.writeHead(429, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { status: "RESOURCE_EXHAUSTED", message: "quota" } }));
+    }
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const proxy = http.createServer((req, res) => {
+    void mgr.handleProxyRequest(`http://127.0.0.1:${upstream.address().port}`, req, res);
+  });
+  await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
+  try {
+    mgr.setAutoSwitch(false);
+    const hit = () =>
+      fetch(`http://127.0.0.1:${proxy.address().port}/v1internal:streamGenerateContent?alt=sse`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+    const r429 = await hit();
+    await r429.arrayBuffer();
+    assert.deepEqual([...new Set(seen)], ["Bearer ya29.token-a"], "only the selected account is used");
+    assert.equal(mgr.activeProfileOverride, "acct-a", "active account is not switched away");
+    mode = "403";
+    const r403 = await hit();
+    await r403.arrayBuffer();
+    assert.notEqual(r403.status, 403, "403 is never relayed to the app");
+    assert.notEqual(r403.status, 401);
+    assert.deepEqual([...new Set(seen)], ["Bearer ya29.token-a"], "still no failover after 403");
+  } finally {
+    await new Promise((r) => proxy.close(r));
+    await new Promise((r) => upstream.close(r));
+    restore();
+  }
+});

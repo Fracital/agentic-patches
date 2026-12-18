@@ -541,11 +541,13 @@
           p.inPool === false ? "0" : "1",
           p.active ? "1" : "0",
           p.inCooldown ? String(Math.floor((p.cooldownRemainingSec || 0) / 30)) : "0",
+          p.suspended ? "1" : "0",
           q,
+          getProfileRingSig(p.name),
         ].join(":");
       })
       .join("|");
-    return `${active}#${menuError || ""}#${pSig}`;
+    return `${active}#${menuError || ""}#${latestStatus?.autoSwitch === false ? "m" : "a"}#${pSig}`;
   }
 
   // ---- Native Google Account Row Detection & Darcy Reed Mask ----
@@ -963,7 +965,7 @@
     const rect = anchor.getBoundingClientRect();
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
-    const width = Math.min(440, Math.max(340, rect.width));
+    const width = Math.min(560, Math.max(500, rect.width));
     menu.style.minWidth = `${Math.round(width)}px`;
 
     menu.hidden = false;
@@ -1425,41 +1427,403 @@
     } catch {}
   }
 
-  function renderUnifiedProviderAccounts(container, opts = {}) {
-    const { onMutate = null, onError = null } = opts;
-    const profiles = latestStatus?.profiles || [];
-    const activeName = String(latestStatus?.active || "").toLowerCase();
-    const enabledMap = loadProviderEnabledMap();
+  // agy-ring-helpers:start
+  const RING_COLUMNS = [
+    { id: "gemini-5h", family: "gemini", window: "5h", label: "5h", title: "Gemini 5-hour" },
+    { id: "gemini-weekly", family: "gemini", window: "weekly", label: "Wk", title: "Gemini weekly" },
+    { id: "3p-5h", family: "claude", window: "5h", label: "5h", title: "Claude and GPT 5-hour" },
+    { id: "3p-weekly", family: "claude", window: "weekly", label: "Wk", title: "Claude and GPT weekly" },
+  ];
+  const RING_RADIUS = 8;
+  const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-    const byProvider = new Map(ACCOUNT_PROVIDERS.map((p) => [p.id, { active: [], excluded: [] }]));
+  function ringStateForFraction(frac) {
+    if (typeof frac !== "number" || !Number.isFinite(frac)) {
+      return { known: false, level: "unknown", pct: null, dash: 0, circumference: RING_CIRCUMFERENCE };
+    }
+    const f = Math.max(0, Math.min(1, frac));
+    const level = f >= 0.5 ? "ok" : f >= 0.2 ? "warn" : "low";
+    return {
+      known: true,
+      level,
+      pct: Math.round(f * 100),
+      dash: Math.round(f * RING_CIRCUMFERENCE * 100) / 100,
+      circumference: RING_CIRCUMFERENCE,
+    };
+  }
+
+  function findRingBucket(acct, col) {
+    const groups = Array.isArray(acct?.groups) ? acct.groups : [];
+    const group = groups.find((g) => {
+      const isGemini = String(g?.displayName || "").toLowerCase().includes("gemini");
+      return col.family === "gemini" ? isGemini : !isGemini;
+    });
+    const buckets = Array.isArray(group?.buckets) ? group.buckets : [];
+    const byId = buckets.find((b) => b && b.bucketId === col.id);
+    if (byId) return byId;
+    return (
+      buckets.find((b) => {
+        if (!b) return false;
+        const hay = `${b.bucketId || ""} ${b.window || ""}`.toLowerCase();
+        return col.window === "5h" ? /5h/.test(hay) : /week/.test(hay);
+      }) || null
+    );
+  }
+  // agy-ring-helpers:end
+
+  function getProfileRingBuckets(profileName) {
+    const accounts = Array.isArray(latestUsage?.accounts) ? latestUsage.accounts : [];
+    const acct = accounts.find((a) => a && a.name === profileName);
+    return RING_COLUMNS.map((col) => ({ col, bucket: acct ? findRingBucket(acct, col) : null }));
+  }
+
+  function getProfileRingSig(profileName) {
+    return getProfileRingBuckets(profileName)
+      .map(({ bucket }) => {
+        const frac = bucket && !bucket.disabled ? bucket.remainingFraction : null;
+        return typeof frac === "number" ? Math.round(frac * 100) : "-";
+      })
+      .join(",");
+  }
+
+  function buildRingEl(col, bucket) {
+    const frac = bucket && !bucket.disabled && typeof bucket.remainingFraction === "number" ? bucket.remainingFraction : null;
+    const st = ringStateForFraction(frac);
+    const wrap = document.createElement("span");
+    wrap.className = `agy-ring agy-ring--${st.level}`;
+    wrap.dataset.ringId = col.id;
+    const reset = st.known ? formatResetShort(bucket?.resetTime) : "";
+    const tip = st.known
+      ? `${col.title}: ${st.pct}% left${reset ? `, resets in ${reset}` : ""}`
+      : `${col.title}: quota unknown`;
+    wrap.title = tip;
+    wrap.setAttribute("aria-label", tip);
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 22 22");
+    svg.setAttribute("width", "22");
+    svg.setAttribute("height", "22");
+    svg.setAttribute("aria-hidden", "true");
+    const track = document.createElementNS(NS, "circle");
+    track.setAttribute("class", "agy-ring-track");
+    track.setAttribute("cx", "11");
+    track.setAttribute("cy", "11");
+    track.setAttribute("r", String(RING_RADIUS));
+    track.setAttribute("fill", "none");
+    track.setAttribute("stroke-width", "3");
+    svg.appendChild(track);
+    if (st.known && st.dash > 0) {
+      const arc = document.createElementNS(NS, "circle");
+      arc.setAttribute("class", "agy-ring-arc");
+      arc.setAttribute("cx", "11");
+      arc.setAttribute("cy", "11");
+      arc.setAttribute("r", String(RING_RADIUS));
+      arc.setAttribute("fill", "none");
+      arc.setAttribute("stroke-width", "3");
+      arc.setAttribute("stroke-linecap", "round");
+      arc.setAttribute("stroke-dasharray", `${st.dash} ${st.circumference}`);
+      arc.setAttribute("transform", "rotate(-90 11 11)");
+      svg.appendChild(arc);
+    }
+    wrap.appendChild(svg);
+    return wrap;
+  }
+
+  function buildAccountHeaderRow() {
+    const head = document.createElement("div");
+    head.className = "agy-acct-head";
+    head.setAttribute("role", "presentation");
+    const lead = document.createElement("span");
+    lead.className = "agy-acct-head-lead";
+    lead.textContent = "Account";
+    head.appendChild(lead);
+    const rings = document.createElement("span");
+    rings.className = "agy-acct-rings";
+    for (const family of ["gemini", "claude"]) {
+      const g = document.createElement("span");
+      g.className = "agy-acct-head-group";
+      g.dataset.family = family;
+      const title = document.createElement("span");
+      title.className = "agy-acct-head-title";
+      title.textContent = family === "gemini" ? "Gemini" : "Claude";
+      title.title = family === "gemini" ? "Gemini models" : "Claude and GPT models";
+      const labels = document.createElement("span");
+      labels.className = "agy-acct-head-labels";
+      for (const col of RING_COLUMNS.filter((c) => c.family === family)) {
+        const l = document.createElement("span");
+        l.textContent = col.label;
+        l.title = col.title;
+        labels.appendChild(l);
+      }
+      g.appendChild(title);
+      g.appendChild(labels);
+      rings.appendChild(g);
+    }
+    head.appendChild(rings);
+    const tail = document.createElement("span");
+    tail.className = "agy-acct-head-tail";
+    tail.textContent = "On";
+    tail.title = "In pool";
+    head.appendChild(tail);
+    const del = document.createElement("span");
+    del.className = "agy-acct-head-del";
+    head.appendChild(del);
+    return head;
+  }
+
+  function isAutoSwitchOn() {
+    return latestStatus?.autoSwitch !== false;
+  }
+
+  async function setAutoSwitchFromUi(next, opts = {}) {
+    const { onMutate = null, onError = null } = opts;
+    const bridge = window.agyAccountBridge;
+    if (typeof bridge?.setAutoSwitch !== "function") return;
+    const prev = isAutoSwitchOn();
+    latestStatus = { ...(latestStatus || {}), autoSwitch: Boolean(next) };
+    if (onMutate) onMutate(true);
+    try {
+      const res = await bridge.setAutoSwitch(Boolean(next));
+      if (res && Array.isArray(res.profiles)) latestStatus = res;
+      else latestStatus = { ...(latestStatus || {}), autoSwitch: Boolean(next) };
+      if (onMutate) onMutate(true);
+      scheduleAccountUiRender();
+    } catch (err) {
+      latestStatus = { ...(latestStatus || {}), autoSwitch: prev };
+      if (onMutate) onMutate(true);
+      if (onError) onError(err?.message || "Failed to change auto-switch");
+    }
+  }
+
+  function buildAutoSwitchControl(opts = {}) {
+    const label = document.createElement("label");
+    label.className = "agy-autoswitch";
+    label.title =
+      "On: requests fail over to the next account when one hits a limit. Off: only the selected account is used.";
+    const text = document.createElement("span");
+    text.className = "agy-autoswitch-label";
+    text.textContent = "Auto-switch";
+    const sw = document.createElement("span");
+    sw.className = "agy-provider-switch";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.className = "agy-provider-toggle agy-autoswitch-toggle";
+    input.setAttribute("role", "switch");
+    input.setAttribute("aria-label", "Auto-switch accounts");
+    input.checked = isAutoSwitchOn();
+    input.setAttribute("aria-checked", input.checked ? "true" : "false");
+    input.disabled = typeof window.agyAccountBridge?.setAutoSwitch !== "function";
+    input.addEventListener("click", (ev) => ev.stopPropagation());
+    input.addEventListener("change", () => {
+      input.setAttribute("aria-checked", input.checked ? "true" : "false");
+      void setAutoSwitchFromUi(input.checked, opts);
+    });
+    const track = document.createElement("span");
+    track.className = "agy-provider-switch-track";
+    sw.appendChild(input);
+    sw.appendChild(track);
+    label.appendChild(text);
+    label.appendChild(sw);
+    label.addEventListener("click", (ev) => ev.stopPropagation());
+    return label;
+  }
+
+  function collectAccountProfiles() {
+    const profiles = latestStatus?.profiles || [];
     const seenActive = new Set();
     const seenActiveEmails = new Set();
-    const seenExcluded = new Set();
-
+    const pooled = [];
     for (const p of profiles) {
       if (!p || (!p.hasCredentials && !p.hasToken) || p.inPool === false) continue;
-      const providerId = getProfileProviderId(p);
+      const method = String(p.authMethod || "antigravity").toLowerCase();
       const emailKey = String(p.email || "").trim().toLowerCase();
-      const dedupKey = emailKey ? `${providerId}::${emailKey}` : `${providerId}::name:${String(p.name || "").toLowerCase()}`;
+      const dedupKey = emailKey ? `${method}::${emailKey}` : `${method}::name:${String(p.name || "").toLowerCase()}`;
       if (seenActive.has(dedupKey)) continue;
       seenActive.add(dedupKey);
-      if (emailKey) seenActiveEmails.add(`${providerId}::${emailKey}`);
-      byProvider.get(providerId)?.active.push(p);
+      if (emailKey) seenActiveEmails.add(emailKey);
+      pooled.push(p);
     }
-
+    const seenExcluded = new Set();
+    const excluded = [];
     for (const p of profiles) {
-      if (!p || (!p.hasCredentials && !p.hasToken) || p.inPool !== false) continue;
-      const providerId = getProfileProviderId(p);
+      if (!p || !p.hasCredentials || p.inPool !== false) continue;
+      const method = String(p.authMethod || "antigravity").toLowerCase();
       const emailKey = String(p.email || "").trim().toLowerCase();
-      if (emailKey && seenActiveEmails.has(`${providerId}::${emailKey}`)) continue;
-      const dedupKey = emailKey ? `${providerId}::${emailKey}` : `${providerId}::name:${String(p.name || "").toLowerCase()}`;
+      if (emailKey && seenActiveEmails.has(emailKey)) continue;
+      const dedupKey = emailKey ? `${method}::${emailKey}` : `${method}::name:${String(p.name || "").toLowerCase()}`;
       if (seenActive.has(dedupKey) || seenExcluded.has(dedupKey)) continue;
       seenExcluded.add(dedupKey);
-      byProvider.get(providerId)?.excluded.push(p);
+      excluded.push(p);
     }
+    return { pooled, excluded };
+  }
+
+  function isProfileActive(profile) {
+    const activeKey = String(latestStatus?.activeProfile || latestStatus?.activeEmail || "").toLowerCase();
+    return (
+      Boolean(profile.active) ||
+      (Boolean(activeKey) &&
+        (String(profile.name || "").toLowerCase() === activeKey ||
+          String(profile.email || "").toLowerCase() === activeKey))
+    );
+  }
+
+  async function runProfileBridgeCall(profile, fn, opts, failMsg) {
+    const { onMutate = null, onError = null } = opts;
+    try {
+      latestStatus = await fn();
+      usageFetchedAt = 0;
+      if (onMutate) onMutate(true);
+      void refreshUsage(true).then(() => scheduleAccountUiRender());
+      scheduleDomScan();
+      return true;
+    } catch (err) {
+      await refreshStatus();
+      if (onMutate) onMutate(true);
+      if (onError) onError(err?.message || failMsg);
+      return false;
+    }
+  }
+
+  function buildAccountRow(profile, opts = {}) {
+    const bridge = window.agyAccountBridge;
+    const inPool = profile.inPool !== false;
+    const suspended = Boolean(profile.suspended);
+    const label = profile.email || profile.name;
+    const isActive = inPool && isProfileActive(profile);
+
+    const row = document.createElement("div");
+    row.className = "agy-m3-pool-item agy-acct-row";
+    row.dataset.profile = profile.name || "";
+    if (isActive) row.setAttribute("data-active", "true");
+    if (!inPool) row.setAttribute("data-excluded", "true");
+    if (suspended) row.setAttribute("data-suspended", "true");
+
+    row.appendChild(buildProfileAvatarEl(profile, label));
+
+    const meta = document.createElement("div");
+    meta.className = "agy-m3-account-meta";
+    const emailEl = document.createElement("span");
+    emailEl.className = "agy-m3-email";
+    emailEl.textContent = label;
+    emailEl.title = label;
+    meta.appendChild(emailEl);
+    const badges = document.createElement("span");
+    badges.className = "agy-acct-badges";
+    const addBadge = (cls, text) => {
+      const b = document.createElement("span");
+      b.className = `agy-acct-badge ${cls}`;
+      b.textContent = text;
+      badges.appendChild(b);
+    };
+    if (suspended) addBadge("agy-acct-badge--suspended", "Suspended");
+    if (isActive) addBadge("agy-acct-badge--active", "Active");
+    if (!inPool) addBadge("agy-acct-badge--off", "Off");
+    if (profile.inCooldown && !suspended) {
+      addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(profile.cooldownRemainingSec)}`);
+    }
+    if (!badges.childElementCount) addBadge("agy-acct-badge--muted", getProfileTypeLabel(profile));
+    meta.appendChild(badges);
+    row.appendChild(meta);
+
+    const rings = document.createElement("span");
+    rings.className = "agy-acct-rings";
+    for (const { col, bucket } of getProfileRingBuckets(profile.name)) {
+      rings.appendChild(buildRingEl(col, bucket));
+    }
+    row.appendChild(rings);
+
+    const sw = document.createElement("label");
+    sw.className = "agy-provider-switch agy-acct-switch";
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.className = "agy-provider-toggle agy-acct-toggle";
+    toggle.setAttribute("role", "switch");
+    toggle.checked = inPool;
+    toggle.setAttribute("aria-checked", inPool ? "true" : "false");
+    toggle.setAttribute("aria-label", `${inPool ? "Disable" : "Enable"} ${label}`);
+    toggle.title = suspended
+      ? "Suspended by the provider, cannot be toggled"
+      : inPool
+        ? "In pool. Turn off to stop using this account."
+        : "Off. Turn on to use this account.";
+    toggle.disabled = suspended || typeof bridge?.enableProfile !== "function";
+    toggle.addEventListener("click", (ev) => ev.stopPropagation());
+    toggle.addEventListener("change", async () => {
+      const next = Boolean(toggle.checked);
+      toggle.setAttribute("aria-checked", next ? "true" : "false");
+      applyOptimisticProfileMutation(profile, next ? { inPool: true } : { inPool: false, active: false });
+      if (opts.onMutate) opts.onMutate(true);
+      if (next) {
+        await runProfileBridgeCall(profile, () => bridge.enableProfile(profile.name), opts, "Failed to enable account");
+      } else {
+        const off =
+          typeof bridge?.disableProfile === "function"
+            ? () => bridge.disableProfile(profile.name)
+            : () => bridge.switchProfile(profile.name, { poolEnabled: false });
+        await runProfileBridgeCall(profile, off, opts, "Failed to disable account");
+      }
+    });
+    const track = document.createElement("span");
+    track.className = "agy-provider-switch-track";
+    sw.appendChild(toggle);
+    sw.appendChild(track);
+    sw.addEventListener("click", (ev) => ev.stopPropagation());
+    row.appendChild(sw);
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "agy-m3-remove-btn agy-acct-delete";
+    rmBtn.title = `Delete ${label} permanently`;
+    rmBtn.setAttribute("aria-label", `Delete ${label} permanently`);
+    rmBtn.innerHTML =
+      '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8M7 7v3.5M9 7v3.5"/></svg>';
+    rmBtn.disabled = typeof bridge?.removeProfile !== "function";
+    rmBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const ok = typeof window.confirm === "function" ? window.confirm(`Delete ${label}? This removes its saved login and cannot be undone.`) : true;
+      if (!ok) return;
+      rmBtn.disabled = true;
+      applyOptimisticProfileMutation(profile, { inPool: false, active: false });
+      if (opts.onMutate) opts.onMutate(true);
+      const done = await runProfileBridgeCall(profile, () => bridge.removeProfile(profile.name), opts, "Failed to delete account");
+      if (!done) rmBtn.disabled = false;
+    });
+    row.appendChild(rmBtn);
+
+    if (inPool && !suspended && typeof bridge?.switchProfile === "function") {
+      row.dataset.clickable = "true";
+      row.title = isAutoSwitchOn() ? "Make this the active account" : "Use only this account";
+      row.addEventListener("click", async () => {
+        applyOptimisticProfileMutation(profile, { active: true });
+        if (opts.onMutate) opts.onMutate(true);
+        await runProfileBridgeCall(profile, () => bridge.switchProfile(profile.name), opts, "Failed to switch account");
+      });
+    }
+    return row;
+  }
+
+  function renderAccountRows(container, opts = {}) {
+    const { pooled, excluded } = collectAccountProfiles();
+    const list = document.createElement("div");
+    list.className = "agy-m3-account-list agy-acct-list";
+    if (pooled.length + excluded.length > 0) list.appendChild(buildAccountHeaderRow());
+    for (const p of pooled) list.appendChild(buildAccountRow(p, opts));
+    if (pooled.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "agy-m3-section-label agy-acct-empty";
+      empty.textContent = "No accounts in pool yet. Add or sync an account below.";
+      list.appendChild(empty);
+    }
+    for (const p of excluded) list.appendChild(buildAccountRow(p, opts));
+    container.appendChild(list);
+  }
+
+  function renderUnifiedProviderAccounts(container, opts = {}) {
+    const { onMutate = null, onError = null } = opts;
+    const enabledMap = loadProviderEnabledMap();
 
     for (const provider of ACCOUNT_PROVIDERS) {
-      const group = byProvider.get(provider.id) || { active: [], excluded: [] };
       const isEnabled = enabledMap[provider.id] !== false;
 
       const card = document.createElement("div");
@@ -1486,8 +1850,7 @@
           addBtn.disabled = true;
           try {
             await addAntigravityAccountFlow();
-            const accountsView = document.getElementById(ACCOUNTS_VIEW_ID);
-            if (accountsView) renderAccountsView(accountsView);
+            renderAccountsViewContent(true);
           } catch {
             openAddAccountModal("antigravity");
           } finally {
@@ -1528,142 +1891,26 @@
       header.appendChild(actions);
       card.appendChild(header);
 
+      const autoRow = document.createElement("div");
+      autoRow.className = "agy-autoswitch-row";
+      const autoCopy = document.createElement("div");
+      autoCopy.className = "agy-autoswitch-copy";
+      const autoTitle = document.createElement("div");
+      autoTitle.className = "agy-autoswitch-title";
+      autoTitle.textContent = "Auto-switch";
+      const autoSub = document.createElement("div");
+      autoSub.className = "agy-autoswitch-sub";
+      autoSub.textContent =
+        "On: when an account hits a limit, requests move to the next account with quota. Off: only the account you select is used, and a limit or suspension is reported instead of switching.";
+      autoCopy.appendChild(autoTitle);
+      autoCopy.appendChild(autoSub);
+      autoRow.appendChild(autoCopy);
+      autoRow.appendChild(buildAutoSwitchControl({ onMutate, onError }));
+      card.appendChild(autoRow);
+
       const list = document.createElement("div");
       list.className = "agy-provider-list";
-
-      for (const profile of group.active) {
-        const row = document.createElement("div");
-        row.className = "agy-m3-pool-item agy-provider-row";
-        const label = profile.email || profile.name;
-        const isActive =
-          activeName &&
-          (String(profile.email || "").toLowerCase() === activeName ||
-            String(profile.name || "").toLowerCase() === activeName);
-        if (isActive) row.setAttribute("data-active", "true");
-
-        row.appendChild(buildProfileAvatarEl(profile, label));
-
-        const meta = document.createElement("div");
-        meta.className = "agy-m3-account-meta";
-        const emailEl = document.createElement("span");
-        emailEl.className = "agy-m3-email";
-        emailEl.textContent = label;
-        meta.appendChild(emailEl);
-
-        const subParts = [];
-        if (isActive) subParts.push("Active");
-        if (profile.inCooldown) {
-          subParts.push(`Cooldown ${formatCooldown(profile.cooldownRemainingSec)}`);
-        }
-        const quotaLine = getProfileQuotaLine(profile.name);
-        if (quotaLine) subParts.push(quotaLine);
-        if (subParts.length === 0) subParts.push("Connected");
-
-        const subEl = document.createElement("span");
-        subEl.className = "agy-m3-sub";
-        subEl.textContent = subParts.join(" · ");
-        meta.appendChild(subEl);
-        row.appendChild(meta);
-
-        if (typeof window.agyAccountBridge?.switchProfile === "function") {
-          row.dataset.clickable = "true";
-          row.addEventListener("click", async () => {
-            applyOptimisticProfileMutation(profile, { active: true });
-            if (onMutate) onMutate(true);
-            try {
-              latestStatus = await window.agyAccountBridge.switchProfile(profile.name);
-              usageFetchedAt = 0;
-              if (onMutate) onMutate(true);
-              void refreshUsage(true).then(() => scheduleAccountUiRender());
-              scheduleDomScan();
-            } catch (err) {
-              if (onError) onError(err?.message || "Failed to activate account");
-            }
-          });
-        }
-
-        if (typeof window.agyAccountBridge?.removeProfile === "function") {
-          const rmBtn = document.createElement("button");
-          rmBtn.type = "button";
-          rmBtn.className = "agy-m3-remove-btn";
-          rmBtn.title = `Remove ${label} from pool`;
-          rmBtn.setAttribute("aria-label", `Remove ${label} from pool`);
-          rmBtn.textContent = "×";
-          rmBtn.addEventListener("click", async (ev) => {
-            ev.stopPropagation();
-            rmBtn.disabled = true;
-            applyOptimisticProfileMutation(profile, { inPool: false, active: false });
-            if (onMutate) onMutate(true);
-            try {
-              latestStatus = await window.agyAccountBridge.removeProfile(profile.name);
-              usageFetchedAt = 0;
-              if (onMutate) onMutate(true);
-              void refreshUsage(true).then(() => scheduleAccountUiRender());
-              scheduleDomScan();
-            } catch (err) {
-              rmBtn.disabled = false;
-              if (onError) onError(err?.message || "Failed to remove account");
-            }
-          });
-          row.appendChild(rmBtn);
-        }
-
-        list.appendChild(row);
-      }
-
-      for (const profile of group.excluded) {
-        const row = document.createElement("div");
-        row.className = "agy-m3-pool-item agy-provider-row";
-        row.setAttribute("data-excluded", "true");
-        const label = profile.email || profile.name;
-        row.appendChild(buildProfileAvatarEl(profile, label));
-
-        const meta = document.createElement("div");
-        meta.className = "agy-m3-account-meta";
-        const emailEl = document.createElement("span");
-        emailEl.className = "agy-m3-email";
-        emailEl.textContent = label;
-        const subEl = document.createElement("span");
-        subEl.className = "agy-m3-sub";
-        subEl.textContent = "Removed";
-        meta.appendChild(emailEl);
-        meta.appendChild(subEl);
-        row.appendChild(meta);
-
-        if (typeof window.agyAccountBridge?.enableProfile === "function") {
-          const addBackBtn = document.createElement("button");
-          addBackBtn.type = "button";
-          addBackBtn.className = "agy-m3-add-btn";
-          addBackBtn.textContent = "Add back";
-          addBackBtn.addEventListener("click", async (ev) => {
-            ev.stopPropagation();
-            addBackBtn.disabled = true;
-            applyOptimisticProfileMutation(profile, { inPool: true });
-            if (onMutate) onMutate(true);
-            try {
-              latestStatus = await window.agyAccountBridge.enableProfile(profile.name);
-              usageFetchedAt = 0;
-              if (onMutate) onMutate(true);
-              void refreshUsage(true).then(() => scheduleAccountUiRender());
-              scheduleDomScan();
-            } catch (err) {
-              addBackBtn.disabled = false;
-              if (onError) onError(err?.message || "Failed to re-add account");
-            }
-          });
-          row.appendChild(addBackBtn);
-        }
-
-        list.appendChild(row);
-      }
-
-      if (group.active.length === 0 && group.excluded.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "agy-provider-empty";
-        empty.textContent = "No accounts connected";
-        list.appendChild(empty);
-      }
-
+      renderAccountRows(list, { onMutate, onError });
       card.appendChild(list);
       container.appendChild(card);
     }
@@ -1676,177 +1923,7 @@
   }
 
   function renderPoolList(container, opts = {}) {
-    const { onMutate = null, onError = null } = opts;
-    const profiles = latestStatus?.profiles || [];
-    const seenActive = new Set();
-    const seenActiveEmails = new Set();
-    const pooled = [];
-    for (const p of profiles) {
-      if (!p || (!p.hasCredentials && !p.hasToken) || p.inPool === false) continue;
-      const method = String(p.authMethod || "antigravity").toLowerCase();
-      const emailKey = String(p.email || "").trim().toLowerCase();
-      const dedupKey = emailKey ? `${method}::${emailKey}` : `${method}::name:${String(p.name || "").toLowerCase()}`;
-      if (seenActive.has(dedupKey)) continue;
-      seenActive.add(dedupKey);
-      if (emailKey) seenActiveEmails.add(emailKey);
-      pooled.push(p);
-    }
-    const seenExcluded = new Set();
-    const excluded = [];
-    for (const p of profiles) {
-      if (!p || (!p.hasCredentials && !p.hasToken) || p.inPool !== false) continue;
-      const method = String(p.authMethod || "antigravity").toLowerCase();
-      const emailKey = String(p.email || "").trim().toLowerCase();
-      if (emailKey && seenActiveEmails.has(emailKey)) continue;
-      const dedupKey = emailKey ? `${method}::${emailKey}` : `${method}::name:${String(p.name || "").toLowerCase()}`;
-      if (seenActive.has(dedupKey) || seenExcluded.has(dedupKey)) continue;
-      seenExcluded.add(dedupKey);
-      excluded.push(p);
-    }
-
-    const list = document.createElement("div");
-    list.className = "agy-m3-account-list";
-
-    for (const profile of pooled) {
-      const row = document.createElement("div");
-      row.className = "agy-m3-pool-item";
-
-      const label = profile.email || profile.name;
-      row.appendChild(buildProfileAvatarEl(profile, label));
-
-      const meta = document.createElement("div");
-      meta.className = "agy-m3-account-meta";
-      const emailEl = document.createElement("span");
-      emailEl.className = "agy-m3-email";
-      emailEl.textContent = label;
-      meta.appendChild(emailEl);
-      const activeKey = String(latestStatus?.activeProfile || latestStatus?.activeEmail || "").toLowerCase();
-      const isActive =
-        Boolean(profile.active) ||
-        (Boolean(activeKey) &&
-          (String(profile.name || "").toLowerCase() === activeKey ||
-            String(profile.email || "").toLowerCase() === activeKey));
-      if (isActive) row.setAttribute("data-active", "true");
-
-      const subParts = [];
-      if (isActive) subParts.push("Active");
-      const typeLabel = getProfileTypeLabel(profile);
-      if (typeLabel) subParts.push(typeLabel);
-      if (profile.inCooldown) {
-        subParts.push(`Cooldown ${formatCooldown(profile.cooldownRemainingSec)}`);
-      }
-      const quotaLine = getProfileQuotaLine(profile.name);
-      if (quotaLine) subParts.push(quotaLine);
-      if (subParts.length > 0) {
-        const subEl = document.createElement("span");
-        subEl.className = "agy-m3-sub";
-        subEl.textContent = subParts.join(" · ");
-        meta.appendChild(subEl);
-      }
-      row.appendChild(meta);
-
-      if (typeof window.agyAccountBridge?.switchProfile === "function") {
-        row.dataset.clickable = "true";
-        row.addEventListener("click", async () => {
-          applyOptimisticProfileMutation(profile, { active: true });
-          if (onMutate) onMutate(true);
-          try {
-            latestStatus = await window.agyAccountBridge.switchProfile(profile.name);
-            usageFetchedAt = 0;
-            if (onMutate) onMutate(true);
-            void refreshUsage(true).then(() => scheduleAccountUiRender());
-            scheduleDomScan();
-          } catch (err) {
-            if (onError) onError(err?.message || "Failed to switch account");
-          }
-        });
-      }
-
-      if (typeof window.agyAccountBridge?.removeProfile === "function") {
-        const rmBtn = document.createElement("button");
-        rmBtn.type = "button";
-        rmBtn.className = "agy-m3-remove-btn";
-        rmBtn.title = `Remove ${label} from pool`;
-        rmBtn.setAttribute("aria-label", `Remove ${label} from pool`);
-        rmBtn.textContent = "×";
-        rmBtn.addEventListener("click", async (ev) => {
-          ev.stopPropagation();
-          rmBtn.disabled = true;
-          applyOptimisticProfileMutation(profile, { inPool: false, active: false });
-          if (onMutate) onMutate(true);
-          try {
-            latestStatus = await window.agyAccountBridge.removeProfile(profile.name);
-            usageFetchedAt = 0;
-            if (onMutate) onMutate(true);
-            void refreshUsage(true).then(() => scheduleAccountUiRender());
-            scheduleDomScan();
-          } catch (err) {
-            rmBtn.disabled = false;
-            if (onError) onError(err?.message || "Failed to remove account");
-          }
-        });
-        row.appendChild(rmBtn);
-      }
-
-      list.appendChild(row);
-    }
-
-    if (pooled.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "agy-m3-section-label";
-      empty.textContent = "No accounts in pool yet. Add or sync an account below.";
-      list.appendChild(empty);
-    }
-
-    for (const profile of excluded) {
-      if (!profile.hasCredentials) continue;
-      const row = document.createElement("div");
-      row.className = "agy-m3-pool-item";
-      row.setAttribute("data-excluded", "true");
-
-      const label = profile.email || profile.name;
-      row.appendChild(buildProfileAvatarEl(profile, label));
-
-      const meta = document.createElement("div");
-      meta.className = "agy-m3-account-meta";
-      const emailEl = document.createElement("span");
-      emailEl.className = "agy-m3-email";
-      emailEl.textContent = label;
-      const subEl = document.createElement("span");
-      subEl.className = "agy-m3-sub";
-      subEl.textContent = "removed";
-      meta.appendChild(emailEl);
-      meta.appendChild(subEl);
-      row.appendChild(meta);
-
-      if (typeof window.agyAccountBridge?.enableProfile === "function") {
-        const addBtn = document.createElement("button");
-        addBtn.type = "button";
-        addBtn.className = "agy-m3-add-btn";
-        addBtn.textContent = "Add back";
-        addBtn.addEventListener("click", async (ev) => {
-          ev.stopPropagation();
-          addBtn.disabled = true;
-          applyOptimisticProfileMutation(profile, { inPool: true });
-          if (onMutate) onMutate(true);
-          try {
-            latestStatus = await window.agyAccountBridge.enableProfile(profile.name);
-            usageFetchedAt = 0;
-            if (onMutate) onMutate(true);
-            void refreshUsage(true).then(() => scheduleAccountUiRender());
-            scheduleDomScan();
-          } catch (err) {
-            addBtn.disabled = false;
-            if (onError) onError(err?.message || "Failed to re-add account");
-          }
-        });
-        row.appendChild(addBtn);
-      }
-
-      list.appendChild(row);
-    }
-
-    container.appendChild(list);
+    renderAccountRows(container, opts);
   }
 
   function normalizeProviderModels(res) {
@@ -2273,10 +2350,22 @@
     lastMenuRenderSig = nextSig;
 
     const frag = document.createDocumentFragment();
+    const menuHead = document.createElement("div");
+    menuHead.className = "agy-menu-head";
     const headerLabel = document.createElement("div");
-    headerLabel.className = "agy-m3-section-label";
-    headerLabel.textContent = "Account pool";
-    frag.appendChild(headerLabel);
+    headerLabel.className = "agy-menu-title";
+    headerLabel.textContent = "Accounts";
+    menuHead.appendChild(headerLabel);
+    menuHead.appendChild(
+      buildAutoSwitchControl({
+        onMutate: (f) => renderMenu(Boolean(f)),
+        onError: (msg) => {
+          menuError = msg;
+          renderMenu(true);
+        },
+      })
+    );
+    frag.appendChild(menuHead);
 
     renderPoolList(frag, {
       onMutate: (f) => renderMenu(Boolean(f)),
@@ -2412,7 +2501,7 @@
       container.appendChild(idCard);
     } else {
       renderUnifiedProviderAccounts(container, {
-        onMutate: () => renderAccountsViewContent(),
+        onMutate: () => renderAccountsViewContent(true),
       });
     }
 

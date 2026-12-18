@@ -1199,6 +1199,7 @@ class AccountProxyManager {
         inPool,
         active: p.name === activeName,
         diskActive: p.diskActive,
+        suspended: this.isSuspendedProfile(p.name),
         inCooldown: cdUntil > now,
         cooldownUntil: cdUntil > now ? new Date(cdUntil).toISOString() : null,
         cooldownRemainingSec: cdUntil > now ? Math.ceil((cdUntil - now) / 1000) : 0,
@@ -1247,7 +1248,13 @@ class AccountProxyManager {
     };
   }
 
-  removeProfile(targetRaw) {
+  // Non-destructive pool toggle: same bookkeeping as removeProfile, but the saved login stays on disk.
+  disableProfile(targetRaw) {
+    return this.removeProfile(targetRaw, { keepSnapshots: true });
+  }
+
+  removeProfile(targetRaw, opts = {}) {
+    const keepSnapshots = opts?.keepSnapshots === true;
     const rawStr = String(targetRaw || "").trim();
     const rawLower = rawStr.toLowerCase();
     const looksLikeEmail = rawLower.includes("@");
@@ -1298,7 +1305,7 @@ class AccountProxyManager {
       this.disabledProfiles.add(name);
       this.cooldowns.delete(name);
       const snapDir = path.join(getProfilesSnapshotDir(), name);
-      if (fs.existsSync(snapDir)) {
+      if (!keepSnapshots && fs.existsSync(snapDir)) {
         try {
           fs.rmSync(snapDir, { recursive: true, force: true });
         } catch {}
@@ -2515,6 +2522,9 @@ class AccountProxyManager {
   }
 
   async switchProfile(targetRaw, opts = {}) {
+    // Pool membership rides on switch opts so a live-only patch works without a new preload bridge method.
+    if (opts?.poolEnabled === false) return this.disableProfile(targetRaw);
+    if (opts?.poolEnabled === true) return this.enableProfile(targetRaw);
     const target = normalizeProfileName(targetRaw);
     const disc = discoverProfiles();
     const entry = disc.profiles.find((p) => p.name === target);
@@ -2698,6 +2708,10 @@ class AccountProxyManager {
         res.writeHead(502, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: `Upstream network error: ${passthrough.networkError}` }));
         return;
+      }
+      if (passthrough.statusCode === 401 || passthrough.statusCode === 403) {
+        passthrough.abort?.();
+        return this.respondAccountUnavailable(req, res);
       }
       res.writeHead(passthrough.statusCode, sanitizeResponseHeaders(passthrough.headers));
       if (passthrough.initialRawBuffer?.length > 0) res.write(passthrough.initialRawBuffer);

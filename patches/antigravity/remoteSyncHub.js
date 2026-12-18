@@ -926,6 +926,11 @@ class RemoteSyncHubServer {
           sendJson(res, 200, await this.accountManager.removeProfile(body?.name));
           return;
         }
+        if (method === "POST" && pathname === "/account/disable") {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, await this.accountManager.disableProfile(body?.name));
+          return;
+        }
         if (method === "POST" && pathname === "/account/enable") {
           const body = await readJsonBody(req);
           sendJson(res, 200, await this.accountManager.enableProfile(body?.name));
