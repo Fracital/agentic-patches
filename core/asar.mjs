@@ -46,6 +46,7 @@ try {
         removeProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:removeProfile', name),
         disableProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:disableProfile', name),
         enableProfile: (name) => electron_1.ipcRenderer.invoke('agy-account:enableProfile', name),
+        setNickname: (name, nickname) => electron_1.ipcRenderer.invoke('agy-account:setNickname', name, nickname),
         getIdentity: () => electron_1.ipcRenderer.invoke('agy-account:getIdentity'),
         listProviderModels: (provider, opts) => electron_1.ipcRenderer.invoke('agy-account:listProviderModels', provider, opts),
         listUnifiedModels: (provider, opts) => electron_1.ipcRenderer.invoke('agy-account:listUnifiedModels', provider, opts),

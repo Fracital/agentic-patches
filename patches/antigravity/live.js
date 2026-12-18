@@ -529,6 +529,7 @@
   function computeAccountListSignature() {
     const profiles = Array.isArray(latestStatus?.profiles) ? latestStatus.profiles : [];
     const active = String(latestStatus?.activeProfile || "");
+    const activePlan = getActiveAccountPlanLabel();
     const pSig = profiles
       .map((p) => {
         if (!p) return "";
@@ -536,6 +537,8 @@
         return [
           p.name || "",
           p.email || "",
+          getProfileNickname(p),
+          getProfilePlanLabel(p) || "",
           p.authMethod || "",
           p.hasCredentials ? "1" : "0",
           p.inPool === false ? "0" : "1",
@@ -547,7 +550,7 @@
         ].join(":");
       })
       .join("|");
-    return `${active}#${menuError || ""}#${latestStatus?.autoSwitch === false ? "m" : "a"}#${pSig}`;
+    return `${active}#${activePlan}#${menuError || ""}#${latestStatus?.autoSwitch === false ? "m" : "a"}#${pSig}`;
   }
 
   // ---- Native Google Account Row Detection & Darcy Reed Mask ----
@@ -1178,6 +1181,7 @@
 
   function updateSidebarProfileBarContent(bar) {
     const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    const planLabel = getActiveAccountPlanLabel();
     const avatarUrl = getAvatarUrl();
     const img = bar.querySelector(".agy-sidebar-profile-avatar");
     if (img instanceof HTMLImageElement && avatarUrl && img.getAttribute("src") !== avatarUrl) {
@@ -1187,7 +1191,12 @@
     if (nameEl && nameEl.textContent !== displayName) {
       nameEl.textContent = displayName;
     }
-    bar.setAttribute("aria-label", `${displayName} · Ultra account menu`);
+    const planEl = bar.querySelector(".agy-sidebar-profile-plan");
+    const planText = `\u00b7 ${planLabel}`;
+    if (planEl && planEl.textContent !== planText) {
+      planEl.textContent = planText;
+    }
+    bar.setAttribute("aria-label", `${displayName} \u00b7 ${planLabel} account menu`);
     bar.setAttribute("aria-expanded", menuOpen && currentAnchor === bar ? "true" : "false");
   }
 
@@ -1220,7 +1229,7 @@
 
     const planEl = document.createElement("span");
     planEl.className = "agy-sidebar-profile-plan";
-    planEl.textContent = "\u00b7 Ultra";
+    planEl.textContent = `\u00b7 ${getActiveAccountPlanLabel()}`;
     textWrap.appendChild(planEl);
 
     const chev = document.createElement("span");
@@ -1533,6 +1542,134 @@
     return wrap;
   }
 
+  // agy-account-meta-helpers:start
+  function getPlanBucketKey(planLabel) {
+    const key = String(planLabel || "").trim().toLowerCase();
+    if (!key) return "unknown";
+    if (key.includes("ultra")) return "ultra";
+    if (key.includes("max")) return "max";
+    if (key.includes("enterprise")) return "enterprise";
+    if (key.includes("pro")) return "pro";
+    if (key.includes("standard")) return "standard";
+    if (key.includes("free")) return "free";
+    return "unknown";
+  }
+
+  function getProfilePlanLabel(profile) {
+    if (!profile) return null;
+    if (typeof profile.plan === "string" && profile.plan.trim()) {
+      return profile.plan.trim();
+    }
+    const accounts = Array.isArray(latestUsage?.accounts) ? latestUsage.accounts : [];
+    const targetName = String(profile.name || "").trim().toLowerCase();
+    const targetEmail = String(profile.email || "").trim().toLowerCase();
+    const acct = accounts.find((a) => {
+      if (!a) return false;
+      const aName = String(a.name || "").trim().toLowerCase();
+      const aEmail = String(a.email || "").trim().toLowerCase();
+      return (targetName && aName === targetName) || (targetEmail && aEmail === targetEmail);
+    });
+    if (acct && typeof acct.plan === "string" && acct.plan.trim()) {
+      return acct.plan.trim();
+    }
+    return null;
+  }
+
+  function getActiveAccountPlanLabel() {
+    if (typeof latestStatus?.activePlan === "string" && latestStatus.activePlan.trim()) {
+      return latestStatus.activePlan.trim();
+    }
+    const profiles = Array.isArray(latestStatus?.profiles) ? latestStatus.profiles : [];
+    const active = profiles.find((p) => p && isProfileActive(p)) || null;
+    const plan = active ? getProfilePlanLabel(active) : null;
+    return plan || "Ultra";
+  }
+
+  function getProfileNickname(profile) {
+    if (!profile) return "";
+    if (typeof profile.nickname === "string" && profile.nickname.trim()) {
+      return profile.nickname.trim();
+    }
+    const map = latestConfig && typeof latestConfig.accountNicknames === "object" ? latestConfig.accountNicknames : null;
+    if (map) {
+      const byName = profile.name ? map[profile.name] : undefined;
+      if (typeof byName === "string" && byName.trim()) return byName.trim();
+      const emailKey = String(profile.email || "").trim().toLowerCase();
+      const byEmail = emailKey ? map[emailKey] : undefined;
+      if (typeof byEmail === "string" && byEmail.trim()) return byEmail.trim();
+    }
+    return "";
+  }
+
+  function getProfileDisplayLabel(profile) {
+    if (!profile) return "";
+    const nickname = getProfileNickname(profile);
+    return nickname || profile.email || profile.name || "";
+  }
+  // agy-account-meta-helpers:end
+
+  async function saveProfileNicknameFromUi(profile, nextNickname, opts = {}) {
+    if (!profile || !profile.name) return false;
+    const { onMutate = null, onError = null } = opts;
+    const clean = String(nextNickname ?? "").trim().slice(0, 64);
+    const emailKey = String(profile.email || "").trim().toLowerCase();
+    const prevNickname = profile.nickname;
+    const prevMap =
+      latestConfig?.accountNicknames && typeof latestConfig.accountNicknames === "object"
+        ? { ...latestConfig.accountNicknames }
+        : null;
+    const nextMap = prevMap ? { ...prevMap } : {};
+    if (clean) {
+      nextMap[profile.name] = clean;
+      if (emailKey && nextMap[emailKey] !== undefined) nextMap[emailKey] = clean;
+    } else {
+      delete nextMap[profile.name];
+      if (emailKey) delete nextMap[emailKey];
+    }
+
+    profile.nickname = clean;
+    applyOptimisticProfileMutation(profile, { nickname: clean });
+    latestConfig =
+      latestConfig && typeof latestConfig === "object"
+        ? { ...latestConfig, accountNicknames: nextMap }
+        : { accountNicknames: nextMap };
+    if (onMutate) onMutate(true);
+
+    const bridge = window.agyAccountBridge;
+    try {
+      if (typeof bridge?.setNickname === "function") {
+        const res = await bridge.setNickname(profile.name, clean);
+        if (res && Array.isArray(res.profiles)) latestStatus = res;
+      } else if (typeof bridge?.switchProfile === "function") {
+        const res = await bridge.switchProfile(profile.name, { nickname: clean });
+        if (res && Array.isArray(res.profiles)) latestStatus = res;
+      } else if (typeof bridge?.saveConfig === "function") {
+        const saved = await bridge.saveConfig({ accountNicknames: nextMap });
+        if (saved && typeof saved === "object") {
+          latestConfig = { ...latestConfig, ...saved, accountNicknames: saved.accountNicknames || nextMap };
+        }
+      }
+      if (onMutate) onMutate(true);
+      scheduleAccountUiRender();
+      return true;
+    } catch (err) {
+      profile.nickname = prevNickname;
+      applyOptimisticProfileMutation(profile, { nickname: prevNickname || "" });
+      if (latestConfig && typeof latestConfig === "object") {
+        if (prevMap !== null) {
+          latestConfig = { ...latestConfig, accountNicknames: prevMap };
+        } else {
+          const restored = { ...latestConfig };
+          delete restored.accountNicknames;
+          latestConfig = restored;
+        }
+      }
+      if (onMutate) onMutate(true);
+      if (onError) onError(err?.message || "Failed to save nickname");
+      return false;
+    }
+  }
+
   function buildAccountHeaderRow() {
     const head = document.createElement("div");
     head.className = "agy-acct-head";
@@ -1541,6 +1678,10 @@
     lead.className = "agy-acct-head-lead";
     lead.textContent = "Account";
     head.appendChild(lead);
+    const planHead = document.createElement("span");
+    planHead.className = "agy-acct-head-plan";
+    planHead.textContent = "Plan";
+    head.appendChild(planHead);
     const rings = document.createElement("span");
     rings.className = "agy-acct-rings";
     for (const family of ["gemini", "claude"]) {
@@ -1701,7 +1842,12 @@
     const bridge = window.agyAccountBridge;
     const inPool = profile.inPool !== false;
     const suspended = Boolean(profile.suspended);
-    const label = profile.email || profile.name;
+    const rawEmail = profile.email || profile.name || "";
+    const nickname = getProfileNickname(profile);
+    const displayLabel = getProfileDisplayLabel(profile);
+    const label = nickname && rawEmail && nickname !== rawEmail ? `${nickname} (${rawEmail})` : displayLabel;
+    const planLabel = getProfilePlanLabel(profile);
+    const planKey = getPlanBucketKey(planLabel);
     const isActive = inPool && isProfileActive(profile);
 
     const row = document.createElement("div");
@@ -1711,15 +1857,88 @@
     if (!inPool) row.setAttribute("data-excluded", "true");
     if (suspended) row.setAttribute("data-suspended", "true");
 
-    row.appendChild(buildProfileAvatarEl(profile, label));
-
     const meta = document.createElement("div");
     meta.className = "agy-m3-account-meta";
+    const nameLine = document.createElement("div");
+    nameLine.className = "agy-acct-name-line";
     const emailEl = document.createElement("span");
     emailEl.className = "agy-m3-email";
-    emailEl.textContent = label;
+    emailEl.textContent = displayLabel;
     emailEl.title = label;
-    meta.appendChild(emailEl);
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "agy-acct-edit-btn";
+    editBtn.title = "Edit nickname";
+    editBtn.setAttribute("aria-label", "Edit nickname");
+    editBtn.innerHTML =
+      '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11.4 2.6a1.4 1.4 0 0 1 2 2L5.6 12.4 2.5 13.5l1.1-3.1z"/></svg>';
+
+    const startNicknameEdit = () => {
+      if (nameLine.dataset.editing === "true") return;
+      nameLine.dataset.editing = "true";
+      row.dataset.editing = "true";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "agy-acct-nick-input";
+      input.placeholder = "Nickname (empty to reset)";
+      input.maxLength = 64;
+      input.value = getProfileNickname(profile);
+      input.setAttribute("aria-label", `Nickname for ${rawEmail || displayLabel}`);
+      let finished = false;
+      const restore = () => {
+        delete nameLine.dataset.editing;
+        delete row.dataset.editing;
+        nameLine.replaceChildren(emailEl, editBtn);
+      };
+      const commit = () => {
+        if (finished) return;
+        finished = true;
+        const next = String(input.value || "").trim().slice(0, 64);
+        const current = getProfileNickname(profile);
+        restore();
+        if (next === current) return;
+        void saveProfileNicknameFromUi(profile, next, opts);
+      };
+      const cancel = () => {
+        if (finished) return;
+        finished = true;
+        restore();
+      };
+      input.addEventListener("click", (ev) => ev.stopPropagation());
+      input.addEventListener("dblclick", (ev) => ev.stopPropagation());
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          commit();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          cancel();
+        }
+      });
+      input.addEventListener("blur", () => {
+        commit();
+      });
+      nameLine.replaceChildren(input);
+      input.focus();
+      if (typeof input.select === "function") input.select();
+    };
+
+    editBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      startNicknameEdit();
+    });
+    emailEl.addEventListener("dblclick", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      startNicknameEdit();
+    });
+
+    nameLine.appendChild(emailEl);
+    nameLine.appendChild(editBtn);
+    meta.appendChild(nameLine);
     const badges = document.createElement("span");
     badges.className = "agy-acct-badges";
     const addBadge = (cls, text) => {
@@ -1737,6 +1956,13 @@
     if (!badges.childElementCount) addBadge("agy-acct-badge--muted", getProfileTypeLabel(profile));
     meta.appendChild(badges);
     row.appendChild(meta);
+
+    const planEl = document.createElement("span");
+    planEl.className = "agy-acct-plan";
+    planEl.dataset.plan = planKey;
+    planEl.textContent = planLabel ? `\u00b7 ${planLabel}` : "-";
+    planEl.title = planLabel ? `Plan: ${planLabel}` : "Plan unknown";
+    row.appendChild(planEl);
 
     const rings = document.createElement("span");
     rings.className = "agy-acct-rings";
@@ -1807,6 +2033,7 @@
       row.dataset.clickable = "true";
       row.title = isAutoSwitchOn() ? "Make this the active account" : "Use only this account";
       row.addEventListener("click", async () => {
+        if (row.dataset.editing === "true") return;
         applyOptimisticProfileMutation(profile, { active: true });
         if (opts.onMutate) opts.onMutate(true);
         await runProfileBridgeCall(profile, () => bridge.switchProfile(profile.name), opts, "Failed to switch account");
@@ -2342,6 +2569,8 @@
     if (accountUiRafId !== null) return;
     const run = () => {
       accountUiRafId = null;
+      const bar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
+      if (bar) updateSidebarProfileBarContent(bar);
       if (menuOpen) renderMenu();
       if (accountsTabActive) renderAccountsViewContent();
     };
@@ -2364,10 +2593,20 @@
     const frag = document.createDocumentFragment();
     const menuHead = document.createElement("div");
     menuHead.className = "agy-menu-head";
-    const headerLabel = document.createElement("div");
+    const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+    const activePlan = getActiveAccountPlanLabel();
+    const identity = document.createElement("div");
+    identity.className = "agy-menu-identity";
+    const headerLabel = document.createElement("span");
     headerLabel.className = "agy-menu-title";
-    headerLabel.textContent = "Accounts";
-    menuHead.appendChild(headerLabel);
+    headerLabel.textContent = displayName;
+    const planEl = document.createElement("span");
+    planEl.className = "agy-menu-plan";
+    planEl.dataset.plan = getPlanBucketKey(activePlan);
+    planEl.textContent = `\u00b7 ${activePlan}`;
+    identity.appendChild(headerLabel);
+    identity.appendChild(planEl);
+    menuHead.appendChild(identity);
     menuHead.appendChild(
       buildAutoSwitchControl({
         onMutate: (f) => renderMenu(Boolean(f)),

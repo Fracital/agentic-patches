@@ -937,6 +937,11 @@ class RemoteSyncHubServer {
           sendJson(res, 200, await this.accountManager.enableProfile(body?.name));
           return;
         }
+        if (method === "POST" && pathname === "/account/nickname") {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, await this.accountManager.setProfileNickname(body?.name, body?.nickname));
+          return;
+        }
         if (method === "POST" && pathname === "/account/save-local") {
           const body = await readJsonBody(req);
           sendJson(res, 200, await this.accountManager.saveLocalProfile(body?.name));

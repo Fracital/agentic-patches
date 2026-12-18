@@ -19,6 +19,7 @@ const DEFAULT_ANTIGRAVITY_USER_AGENT = "antigravity/hub/2.41.2 (aidev_client; os
 const DEFAULT_DAEMON_PROXY_PORT = 29413;
 const PROFILE_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const QUOTA_CACHE_TTL_MS = 60_000;
+const PLAN_CACHE_TTL_MS = 15 * 60_000;
 const AVAILABLE_MODELS_CACHE_TTL_MS = 60_000;
 const TOKEN_REFRESH_SKEW_MS = 120_000;
 const DEFAULT_COOLDOWN_MS = 60_000;
@@ -355,6 +356,8 @@ const DEFAULT_AGENTIC_CONFIG = {
     displayName: "Darcy Reed",
     maskNativeIdentity: true,
   },
+  accountNicknames: {},
+  accountPlans: {},
 };
 
 const ALLOWED_CRED_RELPATHS = [
@@ -517,6 +520,66 @@ function normalizeProfileName(raw) {
     throw new Error(`Invalid profile name: ${String(raw)}`);
   }
   return name;
+}
+
+function normalizePlanLabel(raw) {
+  if (raw == null) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const lower = s.toLowerCase();
+  if (/ultra/i.test(s) || lower === "g1-ultra-tier") return "Ultra";
+  if (/enterprise/i.test(s)) return "Enterprise";
+  if (/standard/i.test(s)) return "Standard";
+  if (/max/i.test(s)) return "Max";
+  if (/pro/i.test(s) || lower === "g1-pro-tier") return "Pro";
+  if (/free/i.test(s) || lower === "free-tier") return "Free";
+  return s.length <= 24 ? s : null;
+}
+
+function getAccountMapValue(mapObj, profile) {
+  if (!mapObj || typeof mapObj !== "object" || Array.isArray(mapObj) || !profile) return null;
+  const rawName = String(profile.name || "").trim();
+  let normName = "";
+  if (rawName) {
+    try {
+      normName = normalizeProfileName(rawName);
+    } catch {
+      normName = rawName;
+    }
+  }
+  const emailLower = typeof profile.email === "string" ? profile.email.trim().toLowerCase() : "";
+  for (const key of [normName, rawName, emailLower]) {
+    if (!key) continue;
+    const val = mapObj[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return null;
+}
+
+function extractClaudePlanFromObj(obj) {
+  if (!obj || typeof obj !== "object") return null;
+  const candidates = [
+    obj.plan,
+    obj.planName,
+    obj.active_plan,
+    obj.subscriptionType,
+    obj.rateLimitTier,
+    obj.rate_limit_tier,
+    obj.claudeAiOauth?.subscriptionType,
+    obj.claudeAiOauth?.rateLimitTier,
+    obj.claudeAiOauth?.plan,
+    obj.oauth?.subscriptionType,
+    obj.oauth?.rateLimitTier,
+    obj.oauth?.plan,
+    obj.token?.subscriptionType,
+    obj.token?.rateLimitTier,
+    obj.token?.plan,
+  ];
+  for (const cand of candidates) {
+    const normalized = normalizePlanLabel(cand);
+    if (normalized) return normalized;
+  }
+  return null;
 }
 
 function inspectTokenMeta(dirPath) {
@@ -823,6 +886,7 @@ function discoverClaudeDesktopProfiles() {
         claudeExcluded: excludedSet.has(rawName),
         claudeCooldownUntil: Number(cooldowns[rawName] || 0) || 0,
         claudeUsage: usageMap[rawName] || null,
+        plan: extractClaudePlanFromObj(sess) || extractClaudePlanFromObj(usageMap[rawName]) || null,
       });
     }
   }
@@ -871,6 +935,7 @@ function discoverClaudeDesktopProfiles() {
               claudeExcluded: false,
               claudeCooldownUntil: 0,
               claudeUsage: null,
+              plan: extractClaudePlanFromObj(parsed) || null,
             });
           }
         }
@@ -909,6 +974,7 @@ function discoverClaudeDesktopProfiles() {
         claudeExcluded: false,
         claudeCooldownUntil: 0,
         claudeUsage: null,
+        plan: extractClaudePlanFromObj(desktopCfgOAuth) || null,
       });
     }
   }
@@ -1126,6 +1192,7 @@ class AccountProxyManager {
     this.oauthClientsCache = null;
     this.quotaCache = null; // { fetchedAt, data }
     this.quotaInFlight = null;
+    this.planCache = new Map(); // profileName -> { fetchedAt, plan }
     this.availableModelsCache = null; // { fetchedAt, payloadBuf, lockEnabled }
     this.availableModelsInFlight = null;
     this.remoteSyncTimer = null;
@@ -1260,6 +1327,7 @@ class AccountProxyManager {
     });
     const activeName = this.getActiveProfileName(disc);
     const now = Date.now();
+    const cfg = this.getAgenticConfig();
     const claudeSnap = getClaudeDesktopQuotaSnapshot();
     const claudeResetMs = claudeSnap?.resetTime ? Date.parse(claudeSnap.resetTime) : 0;
     const mapped = disc.profiles.map((p) => {
@@ -1272,9 +1340,18 @@ class AccountProxyManager {
         }
       }
       const inPool = !this.isProfileDisabled(p) && !p.claudeExcluded;
+      const cachedPlan = this.planCache.get(p.name);
+      const plan =
+        (cachedPlan && cachedPlan.plan) ||
+        getAccountMapValue(cfg.accountPlans, p) ||
+        normalizePlanLabel(p.plan) ||
+        null;
+      const nickname = getAccountMapValue(cfg.accountNicknames, p);
       const entry = {
         name: p.name,
         email: p.email,
+        nickname,
+        plan,
         authMethod: p.authMethod,
         hasCredentials: p.hasCredentials,
         hasToken: Boolean(p.hasToken ?? p.hasCredentials),
@@ -1312,6 +1389,7 @@ class AccountProxyManager {
       activeProfile: activeName,
     }).map(({ mtimeMs: _mtime, externalReadOnly: _ext, ...rest }) => rest);
     const pooled = profiles.filter((p) => p.hasCredentials && p.inPool);
+    const activeProfileObj = profiles.find((p) => p.name === activeName) || null;
     return {
       proxyRunning: this.started,
       cloudCodePort: this.cloudCodePort,
@@ -1319,13 +1397,14 @@ class AccountProxyManager {
       autoSwitch: this.autoSwitch,
       mode: disc.mode,
       activeProfile: activeName,
-      activeEmail: profiles.find((p) => p.name === activeName)?.email || null,
+      activeEmail: activeProfileObj?.email || null,
+      activePlan: activeProfileObj?.plan || null,
       disabledProfiles: [...this.disabledProfiles],
       disabledEmails: [...this.disabledEmails],
       poolCount: pooled.length,
       readyCount: pooled.filter((p) => !p.inCooldown).length,
       // Hide "sync from devbox" when this machine IS the sync target (syncing to self).
-      isSyncSelf: isRemoteSyncSelf(this.getAgenticConfig()?.remoteSync?.host),
+      isSyncSelf: isRemoteSyncSelf(cfg?.remoteSync?.host),
       profiles,
     };
   }
@@ -1479,6 +1558,55 @@ class AccountProxyManager {
     return this.getStatus();
   }
 
+  setProfileNickname(targetRaw, nicknameRaw) {
+    const rawStr = String(targetRaw || "").trim();
+    if (!rawStr) {
+      throw new Error("Profile name or email is required");
+    }
+    const nickname = String(nicknameRaw ?? "").trim().slice(0, 64);
+    const rawLower = rawStr.toLowerCase();
+    const looksLikeEmail = rawLower.includes("@");
+    const normTarget = looksLikeEmail ? null : normalizeProfileName(rawStr);
+
+    const disc = discoverProfiles({
+      deduplicate: false,
+      disabledProfiles: this.disabledProfiles,
+      disabledEmails: this.disabledEmails,
+      activeProfile: this.activeProfileOverride,
+    });
+    const allRaw = Array.isArray(disc.rawProfiles) ? disc.rawProfiles : disc.profiles;
+    const matched = allRaw.find((p) => {
+      if (!p) return false;
+      if (normTarget && p.name === normTarget) return true;
+      if (looksLikeEmail && typeof p.email === "string" && p.email.trim().toLowerCase() === rawLower) return true;
+      return false;
+    });
+
+    const keys = new Set();
+    if (matched?.name) {
+      try {
+        keys.add(normalizeProfileName(matched.name));
+      } catch {
+        keys.add(String(matched.name).trim());
+      }
+    } else if (normTarget) {
+      keys.add(normTarget);
+    }
+    if (matched?.email && typeof matched.email === "string" && matched.email.trim()) {
+      keys.add(matched.email.trim().toLowerCase());
+    } else if (looksLikeEmail) {
+      keys.add(rawLower);
+    }
+
+    const patch = {};
+    for (const key of keys) {
+      if (!key) continue;
+      patch[key] = nickname ? nickname : null;
+    }
+    this.saveAgenticConfig({ accountNicknames: patch });
+    return this.getStatus();
+  }
+
   getAgenticConfig() {
     const saved = readJsonSafe(getAgenticConfigFile(), {});
     let accountMode = saved?.accountMode;
@@ -1505,11 +1633,34 @@ class AccountProxyManager {
         ...DEFAULT_AGENTIC_CONFIG.identity,
         ...(saved?.identity && typeof saved.identity === "object" ? saved.identity : {}),
       },
+      accountNicknames:
+        saved?.accountNicknames && typeof saved.accountNicknames === "object" && !Array.isArray(saved.accountNicknames)
+          ? { ...saved.accountNicknames }
+          : {},
+      accountPlans:
+        saved?.accountPlans && typeof saved.accountPlans === "object" && !Array.isArray(saved.accountPlans)
+          ? { ...saved.accountPlans }
+          : {},
     };
   }
 
   saveAgenticConfig(partial = {}) {
     const cur = this.getAgenticConfig();
+    const mergeStringMap = (baseObj, patchObj) => {
+      const out =
+        baseObj && typeof baseObj === "object" && !Array.isArray(baseObj) ? { ...baseObj } : {};
+      if (patchObj && typeof patchObj === "object" && !Array.isArray(patchObj)) {
+        for (const [k, v] of Object.entries(patchObj)) {
+          if (!k) continue;
+          if (v === null || v === undefined || String(v).trim() === "") {
+            delete out[k];
+          } else {
+            out[k] = String(v).trim();
+          }
+        }
+      }
+      return out;
+    };
     const next = {
       ...cur,
       ...(partial && typeof partial === "object" ? partial : {}),
@@ -1525,6 +1676,8 @@ class AccountProxyManager {
         ...(cur.claudeDesktop && typeof cur.claudeDesktop === "object" ? cur.claudeDesktop : {}),
         ...(partial?.claudeDesktop && typeof partial.claudeDesktop === "object" ? partial.claudeDesktop : {}),
       },
+      accountNicknames: mergeStringMap(cur.accountNicknames, partial?.accountNicknames),
+      accountPlans: mergeStringMap(cur.accountPlans, partial?.accountPlans),
     };
     if (next.mods && typeof next.mods === "object") {
       delete next.mods.modelPicker;
@@ -2614,6 +2767,7 @@ class AccountProxyManager {
     if (typeof opts?.autoSwitch === "boolean") return this.setAutoSwitch(opts.autoSwitch);
     if (opts?.poolEnabled === false) return this.disableProfile(targetRaw);
     if (opts?.poolEnabled === true) return this.enableProfile(targetRaw);
+    if (opts?.nickname !== undefined) return this.setProfileNickname(targetRaw, opts.nickname);
     const target = normalizeProfileName(targetRaw);
     const disc = discoverProfiles();
     const entry = disc.profiles.find((p) => p.name === target);
@@ -3272,6 +3426,11 @@ class AccountProxyManager {
       });
       const activeName = this.getActiveProfileName(disc);
       const ccUpstream = process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM;
+      const cfgSnapshot = this.getAgenticConfig();
+      const discoveredPlans = {};
+      const loadCodeAssistPayload = {
+        metadata: { ideType: "IDE_UNSPECIFIED", platform: "PLATFORM_UNSPECIFIED", pluginType: "GEMINI" },
+      };
 
       const accountResults = await Promise.all(
         disc.profiles
@@ -3281,9 +3440,20 @@ class AccountProxyManager {
           if (p.authMethod === "claude" && typeof p.claudeCooldownUntil === "number" && p.claudeCooldownUntil > cdUntil) {
             cdUntil = p.claudeCooldownUntil;
           }
+          const cachedPlanEntry = this.planCache.get(p.name);
+          const planFresh =
+            !forceRefresh &&
+            cachedPlanEntry &&
+            typeof cachedPlanEntry.fetchedAt === "number" &&
+            Date.now() - cachedPlanEntry.fetchedAt < PLAN_CACHE_TTL_MS;
           const base = {
             name: p.name,
             email: p.email,
+            plan:
+              (cachedPlanEntry && cachedPlanEntry.plan) ||
+              getAccountMapValue(cfgSnapshot.accountPlans, p) ||
+              normalizePlanLabel(p.plan) ||
+              null,
             active: p.name === activeName,
             hasCredentials: p.hasCredentials,
             inCooldown: cdUntil > Date.now(),
@@ -3301,6 +3471,15 @@ class AccountProxyManager {
           if (p.authMethod === "claude") {
             const snap = getClaudeDesktopQuotaSnapshot();
             const usage = p.claudeUsage && typeof p.claudeUsage === "object" ? p.claudeUsage : null;
+            const claudePlan =
+              extractClaudePlanFromObj(p) ||
+              extractClaudePlanFromObj(usage) ||
+              extractClaudePlanFromObj(snap) ||
+              base.plan ||
+              null;
+            if (claudePlan) {
+              base.plan = claudePlan;
+            }
             const claudeReset = usage?.resetAt || base.cooldownUntil || snap?.resetTime || null;
             let frac = base.inCooldown ? 0 : typeof snap?.frac === "number" ? snap.frac : 1;
             if (!base.inCooldown && usage) {
@@ -3350,17 +3529,54 @@ class AccountProxyManager {
                 timeoutMs: 10_000,
               });
 
-            let [summaryResp, quotaResp] = await Promise.all([
+            let [summaryResp, quotaResp, planResp] = await Promise.all([
               callCloud("/v1internal:retrieveUserQuotaSummary", {}, accessToken),
               callCloud("/v1internal:retrieveUserQuota", {}, accessToken),
+              planFresh
+                ? Promise.resolve(null)
+                : callCloud("/v1internal:loadCodeAssist", loadCodeAssistPayload, accessToken).catch(() => null),
             ]);
 
-            if (summaryResp.statusCode === 401 || quotaResp.statusCode === 401) {
+            if (
+              summaryResp.statusCode === 401 ||
+              quotaResp.statusCode === 401 ||
+              (!planFresh && planResp?.statusCode === 401)
+            ) {
               ({ accessToken } = await this.getFreshAccessToken(p.name, true));
-              [summaryResp, quotaResp] = await Promise.all([
-                callCloud("/v1internal:retrieveUserQuotaSummary", {}, accessToken),
-                callCloud("/v1internal:retrieveUserQuota", {}, accessToken),
+              const needQuotaRetry = summaryResp.statusCode === 401 || quotaResp.statusCode === 401;
+              const needPlanRetry = !planFresh && (!planResp || planResp.statusCode === 401);
+              [summaryResp, quotaResp, planResp] = await Promise.all([
+                needQuotaRetry
+                  ? callCloud("/v1internal:retrieveUserQuotaSummary", {}, accessToken)
+                  : Promise.resolve(summaryResp),
+                needQuotaRetry
+                  ? callCloud("/v1internal:retrieveUserQuota", {}, accessToken)
+                  : Promise.resolve(quotaResp),
+                needPlanRetry
+                  ? callCloud("/v1internal:loadCodeAssist", loadCodeAssistPayload, accessToken).catch(() => null)
+                  : Promise.resolve(planResp),
               ]);
+            }
+
+            if (planResp && planResp.statusCode >= 200 && planResp.statusCode < 300) {
+              try {
+                const pJson = JSON.parse(planResp.body.toString("utf8"));
+                const rawTier =
+                  pJson?.paidTier?.id ||
+                  pJson?.paidTier?.name ||
+                  pJson?.currentTier?.id ||
+                  pJson?.currentTier?.name ||
+                  null;
+                const normalizedPlan = normalizePlanLabel(rawTier);
+                if (normalizedPlan) {
+                  base.plan = normalizedPlan;
+                  this.planCache.set(p.name, { fetchedAt: Date.now(), plan: normalizedPlan });
+                  discoveredPlans[p.name] = normalizedPlan;
+                  if (typeof p.email === "string" && p.email.trim()) {
+                    discoveredPlans[p.email.trim().toLowerCase()] = normalizedPlan;
+                  }
+                }
+              } catch {}
             }
 
             if (summaryResp.statusCode >= 200 && summaryResp.statusCode < 300) {
@@ -3584,6 +3800,21 @@ class AccountProxyManager {
           return bucketObj;
         }),
       }));
+
+      if (Object.keys(discoveredPlans).length > 0) {
+        const curPlans = cfgSnapshot.accountPlans && typeof cfgSnapshot.accountPlans === "object"
+          ? cfgSnapshot.accountPlans
+          : {};
+        const changedPlans = {};
+        for (const [k, v] of Object.entries(discoveredPlans)) {
+          if (curPlans[k] !== v) changedPlans[k] = v;
+        }
+        if (Object.keys(changedPlans).length > 0) {
+          try {
+            this.saveAgenticConfig({ accountPlans: changedPlans });
+          } catch {}
+        }
+      }
 
       const data = {
         fetchedAt: new Date().toISOString(),
@@ -4305,6 +4536,7 @@ function readClaudeDesktopConfigOAuth(configDir = getClaudeDesktopConfigDir()) {
             (typeof cfg.lastKnownAccountUuid === "string" && cfg.lastKnownAccountUuid.trim()) ||
             "",
           orgUuid: typeof entry.orgUuid === "string" ? entry.orgUuid.trim() : "",
+          plan: extractClaudePlanFromObj(entry) || extractClaudePlanFromObj(cfg) || null,
           mtimeMs: st.mtimeMs || 0,
         };
       }
@@ -5525,6 +5757,7 @@ module.exports = {
   deduplicateProfiles,
   normalizeProviderKey,
   normalizeProfileName,
+  normalizePlanLabel,
   normalizeModelList,
   parseAnthropicModelsResponse,
   parseAntigravityModelsResponse,

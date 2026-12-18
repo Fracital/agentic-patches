@@ -597,17 +597,43 @@ function mergeAccountStatuses(remoteSt, localSt) {
       const normalized = disabled ? { ...p, inPool: false } : { ...p };
       const prev = byKey.get(k);
       if (!prev) {
-        byKey.set(k, normalized);
+        const nextEntry = { ...normalized };
+        if (Object.prototype.hasOwnProperty.call(normalized, "nickname")) {
+          nextEntry.nickname =
+            typeof normalized.nickname === "string" && normalized.nickname.trim()
+              ? normalized.nickname.trim()
+              : null;
+        }
+        if (Object.prototype.hasOwnProperty.call(normalized, "plan")) {
+          nextEntry.plan =
+            typeof normalized.plan === "string" && normalized.plan.trim()
+              ? normalized.plan.trim()
+              : null;
+        }
+        byKey.set(k, nextEntry);
       } else {
         const pHasCreds = Boolean(normalized.hasCredentials || normalized.hasToken);
         const prevHasCreds = Boolean(prev.hasCredentials || prev.hasToken);
+        const mergedNickname =
+          (typeof prev.nickname === "string" && prev.nickname.trim()) ||
+          (typeof normalized.nickname === "string" && normalized.nickname.trim()) ||
+          null;
+        const mergedPlan =
+          (typeof prev.plan === "string" && prev.plan.trim()) ||
+          (typeof normalized.plan === "string" && normalized.plan.trim()) ||
+          null;
         // Remote disabled state is authoritative so a stale local copy never resurrects a removed account.
         if (!isRemote && prev.inPool === false) {
-          byKey.set(k, { ...normalized, ...prev, inPool: false });
+          const merged = { ...normalized, ...prev, inPool: false };
+          merged.nickname = mergedNickname;
+          merged.plan = mergedPlan;
+          byKey.set(k, merged);
         } else {
           const pickNew = Boolean(pHasCreds && !prevHasCreds) || Boolean(normalized.active && !prev.active);
           const merged = pickNew ? { ...prev, ...normalized } : { ...normalized, ...prev };
           if (prev.inPool === false || normalized.inPool === false) merged.inPool = false;
+          merged.nickname = mergedNickname;
+          merged.plan = mergedPlan;
           byKey.set(k, merged);
         }
       }
@@ -630,9 +656,18 @@ function mergeAccountStatuses(remoteSt, localSt) {
   const mergedPoolCount = mergedProfiles.filter(
     (p) => p && (p.hasCredentials || p.hasToken) && p.inPool !== false
   ).length;
+  const activeMergedProfile = mergedProfiles.find((p) => p && p.active) || null;
+  const sameActive =
+    !winningActive || !localSt.activeProfile || localSt.activeProfile === winningActive;
+  const activePlan =
+    (typeof remoteSt.activePlan === "string" && remoteSt.activePlan.trim()) ||
+    (typeof activeMergedProfile?.plan === "string" && activeMergedProfile.plan.trim()) ||
+    (sameActive && typeof localSt.activePlan === "string" && localSt.activePlan.trim()) ||
+    null;
   return {
     ...localSt,
     ...remoteSt,
+    activePlan,
     disabledProfiles: Array.from(disabledProfiles),
     disabledEmails: Array.from(disabledEmails),
     profiles: mergedProfiles,
@@ -926,6 +961,18 @@ function registerIpcHandlers(mgr) {
         const [remoteRes, localRes] = await Promise.allSettled([
           client.callAccount("POST", "/account/enable", { name }),
           mgr ? Promise.resolve(mgr.enableProfile(name)) : Promise.resolve(null),
+        ]);
+        const remoteSt = remoteRes.status === "fulfilled" ? remoteRes.value : null;
+        const localSt = localRes.status === "fulfilled" ? localRes.value : null;
+        if (!remoteSt && !localSt) throw remoteRes.reason || localRes.reason;
+        return mergeAccountStatuses(remoteSt, localSt);
+      },
+      "agy-account:setNickname": async (event, name, nickname) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        if (!client) return requireLocalMgr().setProfileNickname(name, nickname);
+        const [remoteRes, localRes] = await Promise.allSettled([
+          client.callAccount("POST", "/account/nickname", { name, nickname }),
+          mgr ? Promise.resolve(mgr.setProfileNickname(name, nickname)) : Promise.resolve(null),
         ]);
         const remoteSt = remoteRes.status === "fulfilled" ? remoteRes.value : null;
         const localSt = localRes.status === "fulfilled" ? localRes.value : null;
