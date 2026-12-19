@@ -2796,6 +2796,9 @@ class AccountProxyManager {
         );
       }
       this.scheduleRemoteSyncTimer();
+      // Warm pooled quota cache immediately on startup so the first fetchAvailableModels
+      // call reports pooled headroom instead of a single depleted account's quota.
+      void this.getUsageSummary(false).catch(() => {});
       return {
         port: this.port,
         cloudCodePort: this.cloudCodePort,
@@ -4737,9 +4740,13 @@ class AccountProxyManager {
             if (this.availableModelsInFlight) return this.availableModelsInFlight;
             this.availableModelsInFlight = (async () => {
               const googleCandidates = this.chooseCandidateOrder();
-              // Use cached usage immediately so opening the model switcher never blocks on a quota fan-out.
-              const cachedSummary = this.quotaCache?.data || null;
-              if (!this.quotaCache || Date.now() - this.quotaCache.fetchedAt >= QUOTA_CACHE_TTL_MS) {
+              let effectiveSummary = this.quotaCache?.data || null;
+              if (!effectiveSummary && googleCandidates.length > 1) {
+                effectiveSummary = await Promise.race([
+                  this.getUsageSummary(false).catch(() => null),
+                  new Promise((r) => setTimeout(() => r(null), 2500)),
+                ]);
+              } else if (!this.quotaCache || Date.now() - this.quotaCache.fetchedAt >= QUOTA_CACHE_TTL_MS) {
                 void this.getUsageSummary(false).catch(() => {});
               }
               for (const pName of googleCandidates) {
@@ -4823,7 +4830,7 @@ class AccountProxyManager {
                       mergeMissingFamilies(parsed, prevParsed);
                     } catch {}
                   }
-                  let merged = mergeAvailableModelsQuota(parsed, cachedSummary);
+                  let merged = mergeAvailableModelsQuota(parsed, effectiveSummary);
                   merged = applyDefaultNeonMediumToAvailableModels(merged);
                   if (this.getAgenticConfig()?.mods?.neonModelLock !== false) {
                     merged = applyNeonModelLockToAvailableModels(merged);
@@ -4841,6 +4848,7 @@ class AccountProxyManager {
                     payloadBuf,
                     lockEnabled: this.getAgenticConfig()?.mods?.neonModelLock !== false,
                     configMtimeMs: curCfgMtime,
+                    hadQuotaSummary: Boolean(effectiveSummary),
                   };
                   return payloadBuf;
                 }
@@ -4864,7 +4872,8 @@ class AccountProxyManager {
             cached &&
             cached.lockEnabled === lockEnabled &&
             cached.configMtimeMs === curCfgMtime &&
-            Buffer.isBuffer(cached.payloadBuf)
+            Buffer.isBuffer(cached.payloadBuf) &&
+            (cached.hadQuotaSummary || !this.quotaCache?.data)
           ) {
             const age = Date.now() - cached.fetchedAt;
             const cacheStatus = age < AVAILABLE_MODELS_CACHE_TTL_MS ? "hit" : "stale";
@@ -5627,6 +5636,9 @@ class AccountProxyManager {
         cacheHit: false,
       };
       this.quotaCache = { fetchedAt: Date.now(), data };
+      if (this.availableModelsCache && !this.availableModelsCache.hadQuotaSummary) {
+        this.availableModelsCache = null;
+      }
       return data;
     })();
 

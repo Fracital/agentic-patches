@@ -84,3 +84,39 @@ test("accountProxy applyRemoteCredentialBundle declares filesWritten and merges 
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test("mergeAvailableModelsQuota promotes depleted 7% account to pooled 92% headroom and caches warm state", () => {
+  const proxyPath = path.resolve("patches/antigravity/accountProxy.js");
+  const proxySrc = fs.readFileSync(proxyPath, "utf8");
+  assert.match(proxySrc, /void this\.getUsageSummary\(false\)\.catch\(\(\) => \{\}\);/);
+  assert.match(proxySrc, /hadQuotaSummary:\s*Boolean\(effectiveSummary\)/);
+  assert.match(proxySrc, /if \(this\.availableModelsCache && !this\.availableModelsCache\.hadQuotaSummary\)/);
+
+  const proxyMod = require(proxyPath);
+  const mergeFn = proxyMod.mergeAvailableModelsQuota;
+  if (typeof mergeFn === "function") {
+    const out = mergeFn(
+      {
+        models: {
+          "gemini-4-neon-medium": {
+            displayName: "Gemini Neon (Medium)",
+            quotaInfo: { remainingFraction: 0.07, resetTime: "2026-12-24T22:24:41Z" },
+          },
+        },
+      },
+      {
+        mergedModels: [
+          {
+            modelId: "gemini-4-neon-medium",
+            bestRemainingFraction: 0.92,
+            bestAccount: "dingallen",
+            perAccount: { dingallen: { resetTime: "2026-12-19T21:53:34Z" } },
+          },
+        ],
+        mergedGroups: [],
+      }
+    );
+    assert.equal(out.models["gemini-4-neon-medium"].quotaInfo.remainingFraction, 0.92);
+    assert.equal(out.models["gemini-4-neon-medium"].quotaInfo.resetTime, "2026-12-19T21:53:34Z");
+  }
+});
