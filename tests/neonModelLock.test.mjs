@@ -26,7 +26,11 @@ test("isNeonLockAllowedModel accepts allowed models and orchestrators", () => {
     ["orchestrator-neon-medium", null],
     ["orchestrator", null],
     ["gemini-pro-orchestrator-neon", { displayName: "Orchestrator (Neon)" }],
-    ["gemini-flash-worker-agy", { displayName: "Gemini Helium (Orchestrator)" }],
+    // Non-Helium orchestrators are intentionally allowed by isOrchestratorModelEntry
+    // so Orchestrator stays visible under the neon lock (even with Carbon/Pro in id or label).
+    ["gemini-pro-orchestrator", { displayName: "Orchestrator (Carbon)" }],
+    ["orchestrator-gemini-carbon", null],
+    ["gemini-flash-worker-agy", null],
     ["gemini-helium-medium", { displayName: "Gemini Helium (Medium)" }],
     ["gemini-helium-low", { displayName: "Gemini Helium (Low)" }],
     ["gemini-4-hydrogen-medium", { displayName: "Gemini Hydrogen (Medium)" }],
@@ -41,12 +45,13 @@ test("isNeonLockAllowedModel accepts allowed models and orchestrators", () => {
   }
 });
 
-test("isNeonLockAllowedModel blocks higher-tier models, orchestrators, high thinking, and minimal/none/off", () => {
+test("isNeonLockAllowedModel blocks higher-tier models, helium orchestrators, high thinking, and minimal/none/off", () => {
   const blocked = [
     ["gemini-4-carbon", null],
     ["gemini-4-carbon-medium", null],
-    ["gemini-pro-orchestrator", { displayName: "Orchestrator (Carbon)" }],
-    ["orchestrator-gemini-carbon", null],
+    // Redundant Helium Orchestrator entries are intentionally hidden by NEON_LOCK_HELIUM_ORCHESTRATOR_RE.
+    ["gemini-flash-worker-agy", { displayName: "Gemini Helium (Orchestrator)" }],
+    ["gemini-helium-orchestrator", { displayName: "Gemini Helium (Orchestrator)" }],
     ["gemini-4-neon-high", null],
     ["gemini-4-neon-xhigh", null],
     ["gemini-4-neon-minimal", null],
@@ -54,8 +59,6 @@ test("isNeonLockAllowedModel blocks higher-tier models, orchestrators, high thin
     ["gemini-4-neon-off", null],
     ["gemini-helium-high", null],
     ["gemini-4-hydrogen-high", null],
-    ["orchestrator-high", null],
-    ["orchestrator-off", null],
     ["gemini-3-pro", null],
     ["claude-opus-4", null],
     ["claude-sonnet-4.5-high", null],
@@ -63,7 +66,6 @@ test("isNeonLockAllowedModel blocks higher-tier models, orchestrators, high thin
     ["custom-model-min", { displayName: "Gemini Neon (Minimal)" }],
     ["custom-model-none", { displayName: "Gemini Neon None" }],
     ["custom-model-off", { displayName: "Gemini Neon (Off)" }],
-    ["orchestrator-x", { displayName: "Orchestrator Carbon" }],
     ["custom-label", { label: "Gemini 4 Neon Deep" }],
     ["", null],
   ];
