@@ -339,6 +339,13 @@ test("Settings nav excludes right-hand Overview panel and keeps Mods in Settings
   assert.match(src, /Sign in with MiniMax/);
   assert.match(src, /function enhanceOpenModelDropdown\(\)/);
   assert.match(src, /data-agy-persona-group/);
+  assert.match(src, /MODELS_PERSONA_PANEL_ID/);
+  assert.match(src, /function syncModelsPersonaPanel\(/);
+  const pickerStart = src.indexOf("function enhanceOpenModelDropdown()");
+  const pickerEnd = src.indexOf("function buildPersonaModCard()");
+  const pickerBody = src.slice(pickerStart, pickerEnd);
+  assert.doesNotMatch(pickerBody, /createElement\("select"\)/);
+  assert.doesNotMatch(pickerBody, /textContent\s*=\s*"Personas"/);
   assert.equal((src.match(/let tabAutocompleteHandle = null;/g) || []).length, 1);
 });
 

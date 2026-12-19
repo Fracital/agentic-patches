@@ -713,6 +713,7 @@
         id === ACCOUNTS_VIEW_ID ||
         id === MODS_VIEW_ID ||
         id === APPEARANCE_PANEL_ID ||
+      id === MODELS_PERSONA_PANEL_ID ||
         id === SETUP_BACKDROP_ID ||
         id === ADD_ACCOUNT_BACKDROP_ID ||
         id === "agy-fx-bg-host")
@@ -4301,7 +4302,6 @@
       listCard.appendChild(row);
     });
     wrap.appendChild(listCard);
-    wrap.appendChild(buildPersonaModCard());
     return wrap;
   }
 
@@ -4457,60 +4457,37 @@
 
       const section = document.createElement("div");
       section.setAttribute("data-agy-persona-group", "1");
-      section.style.cssText =
-        "border-top:1px solid rgba(128,128,140,0.25);margin-top:6px;padding:6px 8px 4px;display:flex;flex-direction:column;gap:4px;";
-
-      const head = document.createElement("div");
-      head.style.cssText =
-        "font-size:10.5px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;opacity:0.65;padding:0 4px 2px;";
-      head.textContent = "Personas";
-      section.appendChild(head);
+      const section = document.createElement("div");
+      section.setAttribute("data-agy-persona-group", "1");
+      section.style.cssText = "display:flex;flex-direction:column;gap:2px;";
 
       const activeVariant = cachedPersonaState.activeVariantId || "";
       for (const persona of personas) {
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
-        const variantId = `${persona.id}@${chosenBase}`;
         const isActive = activeVariant.startsWith(`${persona.id}@`);
 
         const row = document.createElement("div");
         row.setAttribute("role", "option");
         row.setAttribute("aria-selected", isActive ? "true" : "false");
         row.style.cssText =
-          "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:6px;cursor:pointer;font-size:12px;" +
+          "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:6px;cursor:pointer;font-size:12.5px;" +
           (isActive ? "background:rgba(255,46,147,0.18);" : "");
 
         const left = document.createElement("div");
         left.style.cssText = "display:flex;align-items:center;gap:6px;min-width:0;flex:1;";
         const nameSpan = document.createElement("span");
         nameSpan.style.fontWeight = isActive ? "600" : "500";
-        nameSpan.textContent = isActive ? `✓ ${persona.name}` : persona.name;
+        nameSpan.textContent = isActive ? `\u2713 ${persona.name}` : persona.name;
         const baseTag = document.createElement("span");
-        baseTag.style.cssText = "font-size:10.5px;opacity:0.7;white-space:nowrap;";
+        baseTag.style.cssText = "font-size:11px;opacity:0.68;white-space:nowrap;";
         baseTag.textContent = `(${getPersonaBaseLabel(cachedPersonaState, chosenBase)})`;
         left.appendChild(nameSpan);
         left.appendChild(baseTag);
 
-        const sel = document.createElement("select");
-        sel.style.cssText =
-          "font-size:10.5px;padding:2px 4px;border-radius:4px;border:1px solid rgba(128,128,140,0.32);background:rgba(20,20,26,0.9);color:#f4f4f5;max-width:128px;";
-        populateBaseModelSelect(sel, cachedPersonaState, chosenBase);
-        for (const evName of ["pointerdown", "mousedown", "click"]) {
-          sel.addEventListener(evName, (ev) => ev.stopPropagation());
-        }
-        sel.addEventListener("change", async () => {
-          const nextBase = sel.value;
-          baseTag.textContent = `(${getPersonaBaseLabel(cachedPersonaState, nextBase)})`;
-          const patch = { personaBaseModels: { [persona.id]: nextBase } };
-          if (cachedPersonaState?.activeVariantId?.startsWith(`${persona.id}@`)) {
-            patch.activeVariantId = `${persona.id}@${nextBase}`;
-          }
-          await savePersonaConfigPatch(patch).catch(() => {});
-        });
-
         row.addEventListener("click", async (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          const curBase = sel.value || getPersonaChosenBase(cachedPersonaState, persona.id);
+          const curBase = getPersonaChosenBase(cachedPersonaState, persona.id);
           await savePersonaConfigPatch({ activeVariantId: `${persona.id}@${curBase}` }).catch(() => {});
           try {
             document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -4518,7 +4495,6 @@
         });
 
         row.appendChild(left);
-        row.appendChild(sel);
         section.appendChild(row);
       }
       pop.appendChild(section);
@@ -6397,6 +6373,45 @@ html.agy-custom-theme-active .agy-btn-primary {
     return false;
   }
 
+  const MODELS_PERSONA_PANEL_ID = "agy-models-persona-panel";
+
+  function isModelsPaneActive(info) {
+    if (!info || !info.contentPane || accountsTabActive || modsTabActive || mmTabActive) return false;
+    if (lastClickedSettingsTab === "models") return true;
+    const modBtn = info.siblingBtns?.find((b) => getCleanNavButtonLabel(b) === "models");
+    if (modBtn) {
+      if (
+        modBtn.getAttribute("aria-selected") === "true" ||
+        modBtn.getAttribute("data-state") === "active" ||
+        modBtn.getAttribute("aria-current") === "page" ||
+        modBtn.getAttribute("data-active") === "true"
+      ) {
+        return true;
+      }
+      const cls = String(modBtn.className || "").toLowerCase();
+      if (cls.includes("active") || cls.includes("selected")) return true;
+      const bg = getComputedStyle(modBtn).backgroundColor;
+      if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function syncModelsPersonaPanel(info) {
+    const existing = document.getElementById(MODELS_PERSONA_PANEL_ID);
+    if (!info || !info.contentPane || !isModelsPaneActive(info) || !isModEnabled("personaMod")) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing && info.contentPane.contains(existing)) return;
+    if (existing) existing.remove();
+    const panel = document.createElement("div");
+    panel.id = MODELS_PERSONA_PANEL_ID;
+    panel.appendChild(buildPersonaModCard());
+    insertPanelIntoNativeSettingsColumn(info.contentPane, panel, ["models"]);
+  }
+
   function syncAppearancePanel(info) {
     const existing = document.getElementById(APPEARANCE_PANEL_ID);
     if (!info || !info.contentPane || !isAppearancePaneActive(info)) {
@@ -6682,6 +6697,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
 
     syncAppearancePanel(info);
+    syncModelsPersonaPanel(info);
   }
 
   function openAccountsStandaloneOrSettings() {
@@ -7934,6 +7950,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       id === ACCOUNTS_VIEW_ID ||
       id === MODS_VIEW_ID ||
       id === APPEARANCE_PANEL_ID ||
+      id === MODELS_PERSONA_PANEL_ID ||
       id === SETUP_MODAL_ID ||
       id === ADD_ACCOUNT_MODAL_ID
     ) {
@@ -8476,6 +8493,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       MODS_VIEW_ID,
       MM_VIEW_ID,
       APPEARANCE_PANEL_ID,
+      MODELS_PERSONA_PANEL_ID,
       SNOW_MOD_STYLE_ID,
       SETUP_BACKDROP_ID,
       ADD_ACCOUNT_BACKDROP_ID,
