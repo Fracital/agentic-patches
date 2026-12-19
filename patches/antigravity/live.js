@@ -5598,6 +5598,7 @@
         cachedPersonaState = merged;
         syncComposerModelTriggerLabel();
       }
+      void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(merged);
       return merged;
     } catch {
       return cachedPersonaState;
@@ -5772,6 +5773,7 @@
       lastActiveConversationId = finalState.conversationId;
     }
     syncComposerModelTriggerLabel();
+    void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(finalState);
     return finalState;
   }
 
@@ -11062,14 +11064,147 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
 
     const origFetch = window.fetch;
+    const LS_SERVICE_PREFIX = "/exa.language_server_pb.LanguageServerService/";
+    const LS_PATH_JETBOX_WRITE_STATE = `${LS_SERVICE_PREFIX}JetboxWriteState`;
+    let capturedLsEndpoint = null;
+    let lastSwarmCustomModelsSig = "";
+    let swarmSyncInFlight = false;
+    let swarmSyncQueuedState = null;
+
+    function buildSwarmPersonaCustomModels(personaState) {
+      const personas = Array.isArray(personaState?.personas) ? personaState.personas : [];
+      const out = {};
+      for (const p of personas) {
+        const pid = String(p?.id || "").trim().toLowerCase();
+        if (!pid) continue;
+        const baseVal = String(getPersonaChosenBase(personaState, pid) || "minimax:MiniMax-M4").trim();
+        if (!baseVal) continue;
+        const modelName = `persona:${pid}@${baseVal}`;
+        const personaName = String(p?.name || pid).trim() || pid;
+        const baseLabel = getPersonaBaseLabel(personaState, baseVal);
+        const displayName = baseLabel ? `${personaName} (${baseLabel})` : personaName;
+        const maxTokens = Number(p?.context_window) > 0 ? Number(p.context_window) : 204800;
+        const maxOutputTokens = Number(p?.max_output) > 0 ? Number(p.max_output) : 65536;
+        out[modelName] = {
+          modelName,
+          displayName,
+          apiProvider: "API_PROVIDER_GOOGLE_GEMINI",
+          maxTokens,
+          maxOutputTokens,
+          modelFeatures: {
+            supportsImages: Boolean(p?.vision),
+            supportsToolCalls: true,
+          },
+        };
+      }
+      return out;
+    }
+
+    function extractLsRequestHeaders(input, init) {
+      const out = { "content-type": "application/json" };
+      const rawHeaders = init?.headers || (input && typeof input === "object" ? input.headers : null);
+      if (!rawHeaders) return out;
+      const keep = (k, v) => {
+        const lk = String(k || "").toLowerCase();
+        if (
+          lk === "x-codeium-csrf-token" ||
+          lk === "authorization" ||
+          lk === "connect-protocol-version" ||
+          lk === "x-codeium-session-id"
+        ) {
+          out[lk] = String(v);
+        }
+      };
+      try {
+        if (typeof Headers !== "undefined" && rawHeaders instanceof Headers) {
+          rawHeaders.forEach((v, k) => keep(k, v));
+        } else if (Array.isArray(rawHeaders)) {
+          for (const pair of rawHeaders) {
+            if (Array.isArray(pair) && pair.length >= 2) keep(pair[0], pair[1]);
+          }
+        } else if (typeof rawHeaders === "object") {
+          for (const [k, v] of Object.entries(rawHeaders)) {
+            if (v !== undefined && v !== null) keep(k, v);
+          }
+        }
+      } catch {}
+      return out;
+    }
+
+    async function syncSwarmPersonaCustomModels(personaStateOverride = null) {
+      if (!isModEnabled("personaMod")) return false;
+      const ep = capturedLsEndpoint;
+      if (!ep || !ep.origin) return false;
+      const state = personaStateOverride || cachedPersonaState;
+      if (!state || !Array.isArray(state.personas) || state.personas.length === 0) return false;
+      const customModels = buildSwarmPersonaCustomModels(state);
+      const keys = Object.keys(customModels);
+      if (keys.length === 0) return false;
+      const sig = JSON.stringify(customModels);
+      if (sig === lastSwarmCustomModelsSig) return true;
+      if (swarmSyncInFlight) {
+        swarmSyncQueuedState = state;
+        return false;
+      }
+      swarmSyncInFlight = true;
+      try {
+        const resp = await origFetch.call(window, `${ep.origin}${LS_PATH_JETBOX_WRITE_STATE}`, {
+          method: "POST",
+          headers: ep.headers,
+          body: JSON.stringify({
+            appState: {
+              customModelsConfig: {
+                customModels,
+              },
+            },
+          }),
+        });
+        if (resp && resp.ok) {
+          lastSwarmCustomModelsSig = sig;
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
+      } finally {
+        swarmSyncInFlight = false;
+        if (swarmSyncQueuedState) {
+          const nextState = swarmSyncQueuedState;
+          swarmSyncQueuedState = null;
+          void syncSwarmPersonaCustomModels(nextState);
+        }
+      }
+    }
+
     const patchedFetch = async function agyOrchestratorFetch(input, init) {
       const method = String(init?.method || (input && typeof input === "object" ? input.method : "") || "GET").toUpperCase();
       const rawUrl = typeof input === "string" ? input : (input && typeof input === "object" && input.url ? input.url : String(input || ""));
+      let parsedUrl = null;
       let pathname = "";
       try {
-        pathname = new URL(rawUrl, window.location.origin).pathname;
+        parsedUrl = new URL(rawUrl, window.location.origin);
+        pathname = parsedUrl.pathname;
       } catch {
         pathname = rawUrl.split("?")[0];
+      }
+      if (
+        method === "POST" &&
+        parsedUrl &&
+        pathname.includes(LS_SERVICE_PREFIX) &&
+        !pathname.endsWith(LS_PATH_JETBOX_WRITE_STATE)
+      ) {
+        const nextHeaders = extractLsRequestHeaders(input, init);
+        const hadEndpoint = Boolean(capturedLsEndpoint);
+        capturedLsEndpoint = { origin: parsedUrl.origin, headers: nextHeaders };
+        if (!hadEndpoint) {
+          if (cachedPersonaState?.personas?.length) {
+            void syncSwarmPersonaCustomModels(cachedPersonaState);
+          } else {
+            void ensurePersonaStateLoaded().then((st) => {
+              if (st?.personas?.length) void syncSwarmPersonaCustomModels(st);
+            });
+          }
+        }
       }
       const matchedPath =
         method === "POST"
@@ -11169,11 +11304,20 @@ html.agy-custom-theme-active .agy-btn-primary {
     };
 
     window.fetch = patchedFetch;
+    const swarmCatalogApi = {
+      buildSwarmPersonaCustomModels,
+      syncSwarmPersonaCustomModels,
+    };
+    window.__agySwarmCatalog = swarmCatalogApi;
     return {
+      syncSwarmPersonaCustomModels,
       cleanup: () => {
         try {
           if (window.fetch === patchedFetch) {
             window.fetch = origFetch;
+          }
+          if (window.__agySwarmCatalog === swarmCatalogApi) {
+            delete window.__agySwarmCatalog;
           }
         } catch {}
       },
