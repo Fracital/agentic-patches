@@ -26,9 +26,23 @@ const MINIMAX_BUILTIN_CATALOG = [
   { id: "MiniMax-M2.5", label: "MiniMax M2.5", contextWindow: 204800, maxOutput: 65536 },
 ];
 
-function getMinimaxModelContextWindow(_modelId) {
-  // MiniMax coding-plan managed Anthropic endpoint enforces a 204,800 token context window.
-  return 200000;
+function getMinimaxModelContextWindow(modelId, authMode = "") {
+  const raw = String(modelId || "")
+    .trim()
+    .replace(/^persona:[^@]+@minimax:/i, "")
+    .replace(/^minimax:/i, "")
+    .toLowerCase();
+  const norm = raw ? normalizeMinimaxModelId(raw).toLowerCase() : "";
+  const entry = MINIMAX_BUILTIN_CATALOG.find(
+    (m) => m.id.toLowerCase() === raw || (norm && m.id.toLowerCase() === norm)
+  );
+  const catalogWindow = Number(entry?.contextWindow) > 0 ? Number(entry.contextWindow) : 204800;
+  const mode = String(authMode || "").trim().toLowerCase();
+  if (mode === "oauth" || mode === "managed") {
+    // MiniMax coding-plan managed Anthropic endpoint enforces a 204,800 token ceiling; cap at 200k for safety.
+    return Math.min(catalogWindow, 200000);
+  }
+  return catalogWindow;
 }
 
 const CONTEXT_WINDOW_ERROR_RE =
@@ -2044,20 +2058,101 @@ function getMinimaxModelMaxOutput(modelId) {
   return found?.maxOutput || 65536;
 }
 
-function getProviderModelLimits(modelId) {
+function getClaudeModelLimits(modelId) {
   const raw = String(modelId || "").trim().toLowerCase();
-  const normMm = normalizeMinimaxModelId(modelId).toLowerCase();
-  const mm = MINIMAX_BUILTIN_CATALOG.find((m) => m.id.toLowerCase() === raw || m.id.toLowerCase() === normMm);
-  if (mm) return { contextWindow: mm.contextWindow || 200000, maxOutput: mm.maxOutput || 65536 };
+  if (!raw) return null;
   if (typeof CLAUDE_BUILTIN_CATALOG !== "undefined") {
-    const cl = CLAUDE_BUILTIN_CATALOG.find((m) => m.id.toLowerCase() === raw);
-    if (cl) return { contextWindow: cl.contextWindow || 200000, maxOutput: cl.maxOutput || 64000 };
+    const exact = CLAUDE_BUILTIN_CATALOG.find((m) => m.id.toLowerCase() === raw);
+    if (exact) return { contextWindow: exact.contextWindow || 200000, maxOutput: exact.maxOutput || 64000 };
+    const prefixed = CLAUDE_BUILTIN_CATALOG.find((m) => raw.startsWith(m.id.toLowerCase() + "-"));
+    if (prefixed) return { contextWindow: prefixed.contextWindow || 200000, maxOutput: prefixed.maxOutput || 64000 };
   }
+  if (/^claude-/i.test(raw)) {
+    if (/^claude-3-5-/i.test(raw)) return { contextWindow: 200000, maxOutput: 8192 };
+    if (/^claude-3-(?:opus|sonnet|haiku)/i.test(raw)) return { contextWindow: 200000, maxOutput: 4096 };
+    return { contextWindow: 200000, maxOutput: 64000 };
+  }
+  return null;
+}
+
+function getOpencodeModelLimits(modelId, includeOpencodeCache = true) {
+  const raw = String(modelId || "").trim().toLowerCase();
+  if (!raw) return null;
+  if (includeOpencodeCache && typeof loadOpencodeModelsCatalog === "function") {
+    try {
+      const catalog = loadOpencodeModelsCatalog();
+      const found = catalog.find((m) => m.id.toLowerCase() === raw);
+      if (found) return { contextWindow: Number(found.contextWindow) || 200000, maxOutput: Number(found.maxOutput) || 65536 };
+    } catch {}
+  }
+  if (typeof OPENCODE_FALLBACK_CATALOG !== "undefined") {
+    const fb = OPENCODE_FALLBACK_CATALOG.find((m) => m.id.toLowerCase() === raw);
+    if (fb) return { contextWindow: Number(fb.contextWindow) || 200000, maxOutput: Number(fb.maxOutput) || 65536 };
+  }
+  return null;
+}
+
+function getChatGptCosModelLimits(modelId) {
+  try {
+    const cg = require("./chatgptCos.js");
+    if (typeof cg.getChatGptModelLimits === "function") {
+      return cg.getChatGptModelLimits(modelId);
+    }
+  } catch {}
+  return null;
+}
+
+function getProviderModelLimits(modelId, opts = {}) {
+  const inputStr = String(modelId || "").trim();
+  const parsed = typeof parseVariantId === "function" ? parseVariantId(inputStr) : null;
+  const backend = String(opts?.backend || parsed?.backend || "").trim().toLowerCase();
+  const cleanId =
+    parsed && parsed.modelId && parsed.backend !== "native"
+      ? parsed.modelId
+      : inputStr.replace(/^(?:minimax|claude|aistudio|opencode|chatgpt):/i, "").trim();
+  const raw = cleanId.toLowerCase();
+  const includeOpencodeCache = opts?.includeOpencodeCache !== false;
+
+  if (backend === "opencode") {
+    const oc = getOpencodeModelLimits(cleanId, includeOpencodeCache);
+    if (oc) return oc;
+  }
+  if (backend === "chatgpt") {
+    const cg = getChatGptCosModelLimits(cleanId);
+    if (cg) return cg;
+  }
+  if (backend === "claude") {
+    const cl = getClaudeModelLimits(cleanId);
+    if (cl) return cl;
+  }
+
+  if (raw) {
+    const normMm = normalizeMinimaxModelId(cleanId).toLowerCase();
+    const mm = MINIMAX_BUILTIN_CATALOG.find((m) => m.id.toLowerCase() === raw || m.id.toLowerCase() === normMm);
+    if (mm) {
+      const cw = opts?.authMode ? getMinimaxModelContextWindow(mm.id, opts.authMode) : mm.contextWindow || 204800;
+      return { contextWindow: cw, maxOutput: mm.maxOutput || 65536 };
+    }
+  }
+
+  const cl = getClaudeModelLimits(cleanId);
+  if (cl) return cl;
+
   if (typeof AISTUDIO_BUILTIN_CATALOG !== "undefined") {
     const ais = AISTUDIO_BUILTIN_CATALOG.find((m) => m.id.toLowerCase() === raw);
     if (ais) return { contextWindow: ais.contextWindow || 1048576, maxOutput: ais.maxOutput || 65536 };
+    if (/^gemini-/i.test(raw)) return { contextWindow: 1048576, maxOutput: 65536 };
   }
-  return { contextWindow: getMinimaxModelContextWindow(modelId), maxOutput: 65536 };
+
+  if (/^(?:gpt-|o[134](?:-|$))/i.test(raw)) {
+    const cg = getChatGptCosModelLimits(cleanId);
+    if (cg) return cg;
+  }
+
+  const oc = getOpencodeModelLimits(cleanId, includeOpencodeCache);
+  if (oc) return oc;
+
+  return { contextWindow: getMinimaxModelContextWindow(cleanId, opts?.authMode), maxOutput: 65536 };
 }
 
 function parseRetryAfterMs(headerValue, nowMs = Date.now()) {
@@ -3028,7 +3123,7 @@ async function handleMinimaxProxyRequest({
       useMinimaxCodeToolDefs,
     });
     upstreamBody.stream = isStream;
-    toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
+    toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId, "oauth"), {
       protocol: "anthropic",
       headroom: 0.8,
       charsPerToken: 2.4,
@@ -3053,7 +3148,7 @@ async function handleMinimaxProxyRequest({
     });
     upstreamBody.stream = isStream;
     if (!isStream) delete upstreamBody.stream_options;
-    toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
+    toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId, "api-key"), {
       protocol: "openai",
       headroom: 0.8,
       charsPerToken: 2.4,
@@ -3113,7 +3208,7 @@ async function handleMinimaxProxyRequest({
       headers,
       upstreamBody,
       protocol,
-      contextWindowTokens: getMinimaxModelContextWindow(resolvedModelId),
+      contextWindowTokens: getMinimaxModelContextWindow(resolvedModelId, protocol === "anthropic" ? "oauth" : "api-key"),
       abortController,
       isClientAborted: () => clientAborted,
       initialResp: upstreamResp,
@@ -4378,11 +4473,18 @@ function createGenericProviderManager({
                 const id = typeof item?.id === "string" ? item.id.trim() : "";
                 if (!id || seen.has(id.toLowerCase())) continue;
                 seen.add(id.toLowerCase());
+                const limits = getProviderModelLimits(id, { backend: "claude" });
                 merged.push({
                   id,
                   label: typeof item.display_name === "string" && item.display_name.trim() ? item.display_name.trim() : id,
-                  contextWindow: 200000,
-                  maxOutput: 64000,
+                  contextWindow:
+                    Number(item.context_window || item.max_input_tokens || item.contextWindow) ||
+                    limits.contextWindow ||
+                    200000,
+                  maxOutput:
+                    Number(item.max_tokens || item.max_output_tokens || item.maxOutput) ||
+                    limits.maxOutput ||
+                    64000,
                   builtin: false,
                 });
               }
@@ -4533,7 +4635,7 @@ async function handleClaudeProxyRequest({
   if (Array.isArray(upstreamBody.tools)) {
     upstreamBody.tools = toolCompat.applyIdeToolConventions(upstreamBody.tools, "claude-code");
   }
-  const claudeContextWindow = getProviderModelLimits(resolvedModelId).contextWindow;
+  const claudeContextWindow = getProviderModelLimits(resolvedModelId, { backend: "claude" }).contextWindow;
   toolCompat.trimMessagesToContextBudget(upstreamBody, claudeContextWindow, {
     protocol: "anthropic",
   });
@@ -4756,7 +4858,7 @@ async function handleAiStudioProxyRequest({
       headers: profile.headers,
       upstreamBody: payload,
       protocol: "google",
-      contextWindowTokens: 1048576,
+      contextWindowTokens: getProviderModelLimits(resolvedModelId, { backend: "aistudio" }).contextWindow,
       abortController,
       isClientAborted: () => clientAborted,
       initialResp: upstreamResp,
@@ -4935,6 +5037,7 @@ function loadOpencodeModelsCatalog(modelsJsonPath = getDefaultOpencodeModelsPath
           : defaultProtocol;
         const isFree =
           Number(info.cost?.input) === 0 && Number(info.cost?.output) === 0;
+        const fallbackLimits = getProviderModelLimits(id, { includeOpencodeCache: false });
         catalog.push({
           id,
           name: typeof info.name === "string" && info.name.trim() ? info.name.trim() : id,
@@ -4942,8 +5045,14 @@ function loadOpencodeModelsCatalog(modelsJsonPath = getDefaultOpencodeModelsPath
           protocol,
           apiBase,
           reasoning: Boolean(info.reasoning),
-          contextWindow: Number(info.limit?.context) || 200000,
-          maxOutput: Number(info.limit?.output) || 65536,
+          contextWindow:
+            Number(info.limit?.context || info.contextWindow || info.context_window) ||
+            fallbackLimits.contextWindow ||
+            200000,
+          maxOutput:
+            Number(info.limit?.output || info.maxOutput || info.max_output_tokens) ||
+            fallbackLimits.maxOutput ||
+            65536,
           providerKey: provKey,
         });
       }
@@ -5206,7 +5315,7 @@ async function handleOpencodeProxyRequest({
   const opencodeContextWindow =
     Number(catalogEntry?.contextWindow) > 0
       ? Number(catalogEntry.contextWindow)
-      : getMinimaxModelContextWindow(resolvedModelId);
+      : getProviderModelLimits(resolvedModelId, { backend: "opencode" }).contextWindow;
 
   let upstreamUrl;
   let upstreamBody;
@@ -5405,6 +5514,7 @@ module.exports = {
   DEVICE_GRANT_TYPE,
   MINIMAX_BUILTIN_CATALOG,
   normalizeMinimaxModelId,
+  getMinimaxModelContextWindow,
   getMinimaxModelMaxOutput,
   getProviderModelLimits,
   parseRetryAfterMs,

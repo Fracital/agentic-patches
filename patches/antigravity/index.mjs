@@ -6,7 +6,11 @@ import { fileURLToPath } from "node:url";
 import { applyAsarPatch, inspectAsarStatus, restoreAsarPatch } from "../../core/asar.mjs";
 import { discoverAntigravityInstallations, discoverAntigravityUserPaths, getAntigravityPatchDir } from "../../core/platform.mjs";
 import { patchLanguageServer } from "./patch_ls_cross_project.mjs";
-import { patchLanguageServerCustomModels } from "./patch_ls_custom_models.mjs";
+import {
+  CUSTOM_MODELS_GUARD_NOT_FOUND,
+  CUSTOM_MODELS_SKIP_REASON,
+  patchLanguageServerCustomModels,
+} from "./patch_ls_custom_models.mjs";
 import { registerMcpBridge } from "../bridge/index.mjs";
 
 const require = createRequire(import.meta.url);
@@ -234,6 +238,21 @@ function patchChromeDevtoolsBrowserManager(resourcesDir) {
   return { status: "already_patched", bmPath };
 }
 
+function runCustomModelsPatch(lsPath, opts = {}) {
+  try {
+    return patchLanguageServerCustomModels(lsPath, opts);
+  } catch (err) {
+    if (err?.code === CUSTOM_MODELS_GUARD_NOT_FOUND) {
+      return {
+        status: "skipped",
+        reason: CUSTOM_MODELS_SKIP_REASON,
+        lsPath: path.resolve(lsPath),
+      };
+    }
+    return { status: "error", lsPath, error: err.message };
+  }
+}
+
 /** Apply Antigravity runtime files + app.asar hooks + language_server ELF patches. */
 export function applyAntigravityPatches(opts = {}) {
   const patchDir = opts.patchDir || getAntigravityPatchDir();
@@ -260,7 +279,17 @@ export function applyAntigravityPatches(opts = {}) {
 
   for (const inst of installs) {
     if (!opts.liveOnly) {
-      asarResults.push(applyAsarPatch(inst.asarPath, customPatchesPath, iconPath));
+      try {
+        asarResults.push(applyAsarPatch(inst.asarPath, customPatchesPath, iconPath));
+      } catch (err) {
+        if (opts.asarPath) throw err;
+        asarResults.push({
+          status: "error",
+          asarPath: inst.asarPath,
+          patched: false,
+          error: err.message,
+        });
+      }
       try {
         patchChromeDevtoolsBrowserManager(inst.resourcesDir);
       } catch {}
@@ -270,11 +299,7 @@ export function applyAntigravityPatches(opts = {}) {
         } catch (err) {
           lsResults.push({ status: "error", lsPath: inst.languageServerPath, error: err.message });
         }
-        try {
-          lsCustomModelsResults.push(patchLanguageServerCustomModels(inst.languageServerPath));
-        } catch (err) {
-          lsCustomModelsResults.push({ status: "error", lsPath: inst.languageServerPath, error: err.message });
-        }
+        lsCustomModelsResults.push(runCustomModelsPatch(inst.languageServerPath));
       }
     }
   }
@@ -290,11 +315,7 @@ export function applyAntigravityPatches(opts = {}) {
       } catch (err) {
         lsResults.push({ status: "error", lsPath: hubLsPath, error: err.message });
       }
-      try {
-        lsCustomModelsResults.push(patchLanguageServerCustomModels(hubLsPath));
-      } catch (err) {
-        lsCustomModelsResults.push({ status: "error", lsPath: hubLsPath, error: err.message });
-      }
+      lsCustomModelsResults.push(runCustomModelsPatch(hubLsPath));
     }
   }
 
@@ -329,11 +350,7 @@ export function getAntigravityStatus(opts = {}) {
       } catch (err) {
         ls = { status: "error", lsPath: inst.languageServerPath, error: err.message };
       }
-      try {
-        lsCustomModels = patchLanguageServerCustomModels(inst.languageServerPath, { checkOnly: true });
-      } catch (err) {
-        lsCustomModels = { status: "error", lsPath: inst.languageServerPath, error: err.message };
-      }
+      lsCustomModels = runCustomModelsPatch(inst.languageServerPath, { checkOnly: true });
     }
     return {
       resourcesDir: inst.resourcesDir,

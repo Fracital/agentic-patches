@@ -826,6 +826,34 @@
     return set;
   }
 
+  function getIdentityNameSet(status) {
+    const set = new Set();
+    const maskedName = String(latestIdentity?.displayName || DEFAULT_DISPLAY_NAME).trim().toLowerCase();
+    const maskedFirst = maskedName.split(/\s+/)[0] || "";
+    const addCandidate = (val) => {
+      const clean = String(val || "").trim();
+      if (!clean || clean.length < 2 || clean.includes("@")) return;
+      const lower = clean.toLowerCase();
+      if (lower === maskedName || lower === maskedFirst) return;
+      set.add(clean);
+      const first = clean.split(/\s+/)[0] || "";
+      if (first.length >= 2 && first.toLowerCase() !== maskedFirst && !GREETING_NON_NAMES.has(first.toLowerCase())) {
+        set.add(first);
+      }
+    };
+    addCandidate(status?.activeDisplayName);
+    addCandidate(status?.activeName);
+    for (const p of status?.profiles || []) {
+      addCandidate(p?.displayName);
+      addCandidate(p?.fullName);
+      addCandidate(p?.givenName);
+      if (p?.name && !String(p.name).includes("@") && !/^[a-z0-9_-]{20,}$/i.test(String(p.name))) {
+        addCandidate(p.name);
+      }
+    }
+    return set;
+  }
+
   const SKIP_WALK_TAGS = new Set([
     "PRE",
     "CODE",
@@ -1074,13 +1102,117 @@
     "to",
   ]);
   const GREETING_RE =
-    /^(Hey|Hi|Hello|Good\s+(?:morning|afternoon|evening)|Welcome(?:\s+back)?)(,?\s+)([A-Za-z0-9_.'-]{1,32}(?:\s+[A-Za-z0-9_.'-]{1,32})?)([,!?.]?.*)$/;
+    /^(Hey|Hi|Hello|Good\s+(?:morning|afternoon|evening)|Welcome(?:\s+back)?)(,?\s+)([^\s,!?.]{1,32}(?:\s+[^\s,!?.]{1,32})?)([,!?.]?.*)$/u;
+  const GREETING_SPLIT_SELECTOR =
+    "h1, h2, h3, h4, p, [class*='greeting' i], [class*='welcome' i], [class*='hero' i], [class*='empty' i], [data-testid*='greeting' i], [data-testid*='welcome' i]";
 
-  function maskNativeGreetings() {
+  function maskGreetingSplitElement(el, shouldMask, firstName) {
+    if (!el || isExcludedWalkContainer(el, true)) return;
+    if (el.children.length === 0 || el.children.length > 6) return;
+    const fullTxt = (el.textContent || "").trim();
+    if (!fullTxt || fullTxt.length > 120) return;
+    if (!shouldMask) {
+      if (el.dataset?.agyOrigGreeting) {
+        const textNodes = [];
+        const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let n;
+        while ((n = tw.nextNode())) {
+          if (n.parentElement?.dataset?.agyOrigGreetingPart !== undefined) {
+            n.nodeValue = n.parentElement.dataset.agyOrigGreetingPart;
+            delete n.parentElement.dataset.agyOrigGreetingPart;
+          }
+          textNodes.push(n);
+        }
+        delete el.dataset.agyOrigGreeting;
+      }
+      return;
+    }
+    const m = fullTxt.match(GREETING_RE);
+    if (!m) return;
+    const [, prefix, sep, foundName, tail] = m;
+    if (foundName.toLowerCase() === firstName.toLowerCase()) return;
+    if (GREETING_NON_NAMES.has(foundName.toLowerCase())) return;
+    if (!el.dataset.agyOrigGreeting) el.dataset.agyOrigGreeting = fullTxt;
+
+    // Prefer in-place child text-node mutation so React never hits removeChild errors or re-flashes the raw name.
+    const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let n;
+    while ((n = tw.nextNode())) nodes.push(n);
+    const nameLower = foundName.toLowerCase();
+    let replacedInPlace = false;
+    for (const node of nodes) {
+      const val = node.nodeValue || "";
+      const idx = val.toLowerCase().indexOf(nameLower);
+      if (idx !== -1) {
+        if (node.parentElement && node.parentElement.dataset.agyOrigGreetingPart === undefined) {
+          node.parentElement.dataset.agyOrigGreetingPart = val;
+        }
+        node.nodeValue = val.slice(0, idx) + firstName + val.slice(idx + foundName.length);
+        replacedInPlace = true;
+        break;
+      }
+    }
+    if (!replacedInPlace && nodes.length > 0) {
+      const targetText = `${prefix}${sep}${firstName}${tail}`;
+      if (nodes[0].parentElement && nodes[0].parentElement.dataset.agyOrigGreetingPart === undefined) {
+        nodes[0].parentElement.dataset.agyOrigGreetingPart = nodes[0].nodeValue || "";
+      }
+      nodes[0].nodeValue = targetText;
+      for (let i = 1; i < nodes.length; i += 1) {
+        if (nodes[i].parentElement && nodes[i].parentElement.dataset.agyOrigGreetingPart === undefined) {
+          nodes[i].parentElement.dataset.agyOrigGreetingPart = nodes[i].nodeValue || "";
+        }
+        nodes[i].nodeValue = "";
+      }
+    }
+  }
+
+  function maskNativeGreetings(fullWalk = true) {
     if (!document.body) return;
     const shouldMask = isModEnabled("darcyIdentity") && latestIdentity?.maskNativeIdentity !== false;
     const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
     const firstName = String(displayName).trim().split(/\s+/)[0] || "Darcy";
+
+    const maskSingleTextNode = (txtNode) => {
+      const parent = txtNode.parentElement;
+      if (!parent) return;
+      if (!shouldMask) {
+        if (parent.dataset?.agyOrigGreeting) {
+          txtNode.nodeValue = parent.dataset.agyOrigGreeting;
+          delete parent.dataset.agyOrigGreeting;
+        }
+        return;
+      }
+      const raw = txtNode.nodeValue || "";
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > 140) return;
+      const m = trimmed.match(GREETING_RE);
+      if (!m) return;
+      const [, prefix, sep, foundName, tail] = m;
+      if (foundName.toLowerCase() === firstName.toLowerCase()) return;
+      if (GREETING_NON_NAMES.has(foundName.toLowerCase())) return;
+      if (!parent.dataset.agyOrigGreeting) {
+        parent.dataset.agyOrigGreeting = raw;
+      }
+      const leadingWs = raw.slice(0, raw.indexOf(trimmed));
+      const trailingWs = raw.slice(raw.indexOf(trimmed) + trimmed.length);
+      txtNode.nodeValue = `${leadingWs}${prefix}${sep}${firstName}${tail}${trailingWs}`;
+    };
+
+    // Always run the fast greeting-container pass immediately (even outside fullWalk) so welcome screens never flash real names.
+    for (const el of document.querySelectorAll(GREETING_SPLIT_SELECTOR)) {
+      if (!(el instanceof HTMLElement) || isExcludedWalkContainer(el, true)) continue;
+      if (el.children.length === 0) {
+        for (const child of el.childNodes || []) {
+          if (child.nodeType === Node.TEXT_NODE) maskSingleTextNode(child);
+        }
+      } else {
+        maskGreetingSplitElement(el, shouldMask, firstName);
+      }
+    }
+
+    if (!fullWalk) return;
 
     const walker = document.createTreeWalker(
       document.body,
@@ -1096,45 +1228,7 @@
     );
     let txtNode;
     while ((txtNode = walker.nextNode())) {
-      const parent = txtNode.parentElement;
-      if (!parent) continue;
-      if (!shouldMask) {
-        if (parent.dataset?.agyOrigGreeting) {
-          txtNode.nodeValue = parent.dataset.agyOrigGreeting;
-          delete parent.dataset.agyOrigGreeting;
-        }
-        continue;
-      }
-      const raw = txtNode.nodeValue || "";
-      const trimmed = raw.trim();
-      if (!trimmed || trimmed.length > 140) continue;
-      const m = trimmed.match(GREETING_RE);
-      if (!m) continue;
-      const [, prefix, sep, foundName, tail] = m;
-      if (foundName.toLowerCase() === firstName.toLowerCase()) continue;
-      if (GREETING_NON_NAMES.has(foundName.toLowerCase())) continue;
-      if (!parent.dataset.agyOrigGreeting) {
-        parent.dataset.agyOrigGreeting = raw;
-      }
-      const leadingWs = raw.slice(0, raw.indexOf(trimmed));
-      const trailingWs = raw.slice(raw.indexOf(trimmed) + trimmed.length);
-      txtNode.nodeValue = `${leadingWs}${prefix}${sep}${firstName}${tail}${trailingWs}`;
-    }
-
-    // Also handle split-span greetings like <h1><span>Hey </span><span>Name</span></h1>.
-    for (const el of document.querySelectorAll("h1, h2, h3, [class*='greeting' i], [class*='welcome' i]")) {
-      if (!(el instanceof HTMLElement) || isExcludedWalkContainer(el, true)) continue;
-      if (el.children.length === 0 || el.children.length > 4) continue;
-      const fullTxt = (el.textContent || "").trim();
-      if (!fullTxt || fullTxt.length > 100) continue;
-      const m = fullTxt.match(GREETING_RE);
-      if (!m) continue;
-      const [, prefix, sep, foundName, tail] = m;
-      if (foundName.toLowerCase() === firstName.toLowerCase()) continue;
-      if (GREETING_NON_NAMES.has(foundName.toLowerCase())) continue;
-      if (!shouldMask) continue;
-      if (!el.dataset.agyOrigGreeting) el.dataset.agyOrigGreeting = fullTxt;
-      el.textContent = `${prefix}${sep}${firstName}${tail}`;
+      maskSingleTextNode(txtNode);
     }
   }
 
@@ -1344,14 +1438,35 @@
   function maskSettingsDialogIdentity(force = false) {
     if (!document.body) return;
     const now = Date.now();
-    if (!force && now - lastDialogMaskAt < 350) return;
+    if (!force && now - lastDialogMaskAt < 200) return;
 
-    const dialogs = document.querySelectorAll("[role='dialog'], [role='alertdialog']");
+    const dialogs = document.querySelectorAll(
+      "[role='dialog'], [role='alertdialog'], [data-modal-shell], [data-testid*='settings' i]"
+    );
     if (!dialogs.length) return;
     lastDialogMaskAt = now;
     const shouldMask = isModEnabled("darcyIdentity") && latestIdentity?.maskNativeIdentity !== false;
     const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
     const candidateEmails = getEmailSet(latestStatus);
+    const candidateNames = getIdentityNameSet(latestStatus);
+    const candidateNamesSorted = Array.from(candidateNames).sort((a, b) => b.length - a.length);
+
+    const findCompactProfileCard = (startEl, stopEl) => {
+      const matched = startEl.closest(
+        "[role='button'], button, .settings-row, .account-row, [class*='account' i], [class*='profile' i], [data-testid*='account' i], [data-testid*='profile' i]"
+      );
+      if (matched instanceof HTMLElement && matched !== stopEl) return matched;
+      let cur = startEl.parentElement;
+      for (let depth = 0; depth < 3 && cur && cur !== stopEl && cur !== document.body; depth += 1) {
+        const txtLen = (cur.textContent || "").trim().length;
+        const hasAvatar = Boolean(cur.querySelector("img, [class*='avatar' i]"));
+        if (txtLen > 0 && txtLen < 180 && (hasAvatar || (cur.children?.length || 0) <= 4)) {
+          return cur;
+        }
+        cur = cur.parentElement;
+      }
+      return null;
+    };
 
     for (const dlg of dialogs) {
       if (!(dlg instanceof HTMLElement)) continue;
@@ -1377,6 +1492,7 @@
         }
       );
       const emailNodes = [];
+      const nameNodes = [];
       let txtNode;
       while ((txtNode = walker.nextNode())) {
         const parent = txtNode.parentElement;
@@ -1407,6 +1523,16 @@
         }
         if (hasEmail) {
           emailNodes.push({ txtNode, parent, trimmed });
+          continue;
+        }
+        if (candidateNamesSorted.length > 0) {
+          for (const realName of candidateNamesSorted) {
+            const rnLower = realName.toLowerCase();
+            if (lower === rnLower || (realName.includes(" ") && lower.includes(rnLower))) {
+              nameNodes.push({ txtNode, parent, trimmed, realName });
+              break;
+            }
+          }
         }
       }
 
@@ -1414,9 +1540,7 @@
 
       for (const item of emailNodes) {
         const { txtNode: node, parent, trimmed } = item;
-        const card = parent.closest(
-          "[role='button'], button, .settings-row, .account-row, [class*='account' i], [data-testid*='account' i]"
-        );
+        const card = findCompactProfileCard(parent, dlg);
         if (card instanceof HTMLElement && !maskedCards.has(card) && card !== dlg) {
           maskedCards.add(card);
           applyIdentityMask(card);
@@ -1451,6 +1575,52 @@
             }
           }
           node.nodeValue = replaced;
+        }
+      }
+
+      for (const item of nameNodes) {
+        const { txtNode: node, parent, realName } = item;
+        const card = findCompactProfileCard(parent, dlg);
+        if (card instanceof HTMLElement && !maskedCards.has(card) && card !== dlg) {
+          maskedCards.add(card);
+          applyIdentityMask(card);
+        }
+        const currentVal = (node.nodeValue || "").trim();
+        if (!currentVal || parent.style.display === "none") continue;
+        if (!currentVal.toLowerCase().includes(realName.toLowerCase())) continue;
+        if (parent.dataset.agyOrigDialogEmail === undefined) {
+          parent.dataset.agyOrigDialogEmail = node.nodeValue || "";
+        }
+        parent.dataset.agyMaskedDialogEmail = "1";
+        const esc = realName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        node.nodeValue = (node.nodeValue || "").replace(new RegExp(esc, "gi"), displayName);
+      }
+
+      // Mask raw email or real name in title / aria-label tooltips inside Settings dialogs.
+      for (const attrEl of dlg.querySelectorAll("[title], [aria-label]")) {
+        if (!(attrEl instanceof HTMLElement) || isExcludedWalkContainer(attrEl, false)) continue;
+        for (const attr of ["title", "aria-label"]) {
+          const val = attrEl.getAttribute(attr);
+          if (!val || val.length > 240) continue;
+          EMAIL_TEXT_RE.lastIndex = 0;
+          let nextVal = val;
+          if (EMAIL_TEXT_RE.test(nextVal)) {
+            EMAIL_TEXT_RE.lastIndex = 0;
+            nextVal = nextVal.replace(EMAIL_TEXT_RE, displayName);
+          }
+          for (const email of candidateEmails) {
+            if (email && nextVal.toLowerCase().includes(email)) {
+              nextVal = nextVal.replace(new RegExp(email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), displayName);
+            }
+          }
+          for (const realName of candidateNamesSorted) {
+            if (realName && nextVal.toLowerCase().includes(realName.toLowerCase())) {
+              nextVal = nextVal.replace(new RegExp(realName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), displayName);
+            }
+          }
+          if (nextVal !== val) {
+            attrEl.setAttribute(attr, nextVal);
+          }
         }
       }
     }
@@ -2676,6 +2846,7 @@
     try {
       const st = await personaApiFetch("/_agy/providers/state");
       cachedProvidersState = st && typeof st === "object" ? st : null;
+      void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(cachedPersonaState, cachedProvidersState);
       return cachedProvidersState;
     } catch {
       return cachedProvidersState;
@@ -2692,12 +2863,23 @@
     return providersStatePromise;
   }
 
-  function getConnectedProviderModels(providerId) {
-    const entry = cachedProvidersState?.[providerId];
+  function getProviderCatalog(providerId, providersStateOverride = null) {
+    const provState = providersStateOverride || (typeof cachedProvidersState !== "undefined" ? cachedProvidersState : null);
+    const entry = provState?.[providerId];
+    if (!entry) return [];
+    if (providerId === "chatgpt" && Array.isArray(entry.models) && entry.models.length > 0) {
+      return entry.models;
+    }
+    return Array.isArray(entry.catalog) ? entry.catalog : [];
+  }
+
+  function getConnectedProviderModels(providerId, providersStateOverride = null) {
+    const provState = providersStateOverride || (typeof cachedProvidersState !== "undefined" ? cachedProvidersState : null);
+    const entry = provState?.[providerId];
     if (!entry) return [];
     const accounts = Array.isArray(entry.accounts) ? entry.accounts : [];
     const hasPooled = accounts.some((a) => a && a.inPool !== false);
-    const catalog = Array.isArray(entry.catalog) ? entry.catalog : [];
+    const catalog = getProviderCatalog(providerId, provState);
     if (providerId === "opencode") {
       const freeOn = entry.freeModelsEnabled === true;
       if (!hasPooled && !entry.connected && !freeOn) return [];
@@ -2707,17 +2889,80 @@
     return catalog;
   }
 
-  function getProviderModelLabel(providerId, modelId) {
-    const catalog = Array.isArray(cachedProvidersState?.[providerId]?.catalog)
-      ? cachedProvidersState[providerId].catalog
-      : [];
+  function humanizeModelId(providerId, modelId) {
+    const raw = String(modelId || "").trim();
+    if (!raw) {
+      if (providerId === "claude") return "Claude";
+      if (providerId === "opencode") return "OpenCode";
+      if (providerId === "chatgpt") return "ChatGPT";
+      if (providerId === "aistudio") return "AI Studio";
+      return "MiniMax";
+    }
+    const stripped = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+    if (/^minimax-/i.test(stripped)) {
+      return stripped.replace(/-/g, " ");
+    }
+    if (/^deepseek-/i.test(stripped)) {
+      return stripped.replace(/-/g, " ");
+    }
+    const claudeVer = stripped.match(/^claude-([a-z]+)-(\d+)-(\d+)(?:-(.+))?$/i);
+    if (claudeVer) {
+      const fam = claudeVer[1].charAt(0).toUpperCase() + claudeVer[1].slice(1).toLowerCase();
+      const tail = claudeVer[4] && !/^\d{8}$/.test(claudeVer[4]) ? ` ${claudeVer[4]}` : "";
+      return `Claude ${fam} ${claudeVer[2]}.${claudeVer[3]}${tail}`;
+    }
+    const gptMatch = stripped.match(/^gpt-([0-9]+(?:\.[0-9]+)?)(?:-(.+))?$/i);
+    if (gptMatch) {
+      const rest = gptMatch[2]
+        ? " " +
+          gptMatch[2]
+            .split(/[-_]+/)
+            .filter(Boolean)
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .join(" ")
+        : "";
+      return `GPT-${gptMatch[1]}${rest}`;
+    }
+    const gemMatch = stripped.match(/^gemini-([0-9]+(?:\.[0-9]+)?)(?:-(.+))?$/i);
+    if (gemMatch) {
+      const rest = gemMatch[2]
+        ? " " +
+          gemMatch[2]
+            .split(/[-_]+/)
+            .filter(Boolean)
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .join(" ")
+        : "";
+      return `Gemini ${gemMatch[1]}${rest}`;
+    }
+    return stripped
+      .split(/[-_]+/)
+      .filter(Boolean)
+      .map((w) => (/^[0-9.]+$/.test(w) || /^[A-Z0-9]{2,}$/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
+      .join(" ");
+  }
+
+  function getProviderModelLabel(providerId, modelId, providersStateOverride = null) {
+    const catalog = getProviderCatalog(providerId, providersStateOverride);
     const found = catalog.find((m) => String(m?.id || "").toLowerCase() === String(modelId || "").toLowerCase());
     if (found?.label) return found.label;
-    if (modelId) return modelId;
-    if (providerId === "claude") return "Claude";
-    if (providerId === "opencode") return "OpenCode";
-    if (providerId === "chatgpt") return "ChatGPT";
-    return "AI Studio";
+    if (found?.name) return found.name;
+    return humanizeModelId(providerId, modelId);
+  }
+
+  function formatClaudeTierLabel(acct) {
+    const rawPlan = String(acct?.plan || acct?.tier || acct?.subscriptionType || "").trim();
+    const cleaned = rawPlan.replace(/^claude\s+/i, "").trim();
+    if (cleaned) {
+      const titled = cleaned
+        .split(/[\s_-]+/)
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+        .join(" ");
+      return `Claude ${titled}`;
+    }
+    if (acct?.authMode === "api-key") return "Claude API";
+    return "Claude";
   }
 
   function buildProviderAccountRow(providerId, acct, opts = {}) {
@@ -2732,13 +2977,19 @@
     const inPool = acct?.inPool !== false;
     const isActive = inPool && Boolean(acct?.active);
     const inCooldown = Number(acct?.cooldownUntilMs || 0) > Date.now();
-    const displayLabel = acct?.label || acct?.email || acct?.id || providerName;
+    const isClaudeProvider = providerId === "claude";
+    const claudeTierLabel = isClaudeProvider ? formatClaudeTierLabel(acct) : "";
+    const rawEmailOrId = String(acct?.email || (acct?.label && String(acct.label).includes("@") ? acct.label : "") || acct?.label || acct?.id || "").trim();
+    const displayLabel = isClaudeProvider ? claudeTierLabel : (acct?.label || acct?.email || acct?.id || providerName);
     const authLabel = acct?.authMode === "oauth" ? "OAuth" : "API Key";
 
     const row = document.createElement("div");
     row.className = "agy-m3-pool-item agy-acct-row";
     row.dataset.profile = `${providerId}:${acct?.id || ""}`;
     row.dataset.provider = providerId;
+    if (isClaudeProvider && rawEmailOrId) {
+      row.title = `${claudeTierLabel} (${rawEmailOrId})`;
+    }
     if (inPool) row.setAttribute("data-clickable", "true");
     if (isActive) row.setAttribute("data-active", "true");
     if (!inPool) row.setAttribute("data-excluded", "true");
@@ -2765,7 +3016,9 @@
     const nameEl = document.createElement("span");
     nameEl.className = "agy-m3-email";
     nameEl.textContent = displayLabel;
-    nameEl.title = `${displayLabel} (${providerName} - ${authLabel})`;
+    nameEl.title = isClaudeProvider
+      ? (rawEmailOrId ? `${rawEmailOrId} (${authLabel})` : `${claudeTierLabel} (${authLabel})`)
+      : `${displayLabel} (${providerName} - ${authLabel})`;
     nameLine.appendChild(nameEl);
     meta.appendChild(nameLine);
 
@@ -5647,23 +5900,16 @@
   }
 
   function getPersonaBaseLabel(state, baseValue) {
-    if (baseValue === "native") return "Native Agent";
-    if (String(baseValue || "").startsWith("claude:")) {
-      return getProviderModelLabel("claude", String(baseValue).slice("claude:".length));
+    const raw = String(baseValue || "").trim();
+    if (raw === "native") return "Native Agent";
+    const provMatch = raw.match(/^(claude|aistudio|opencode|chatgpt):(.+)$/i);
+    if (provMatch) {
+      return getProviderModelLabel(provMatch[1].toLowerCase(), provMatch[2].trim());
     }
-    if (String(baseValue || "").startsWith("aistudio:")) {
-      return getProviderModelLabel("aistudio", String(baseValue).slice("aistudio:".length));
-    }
-    if (String(baseValue || "").startsWith("opencode:")) {
-      return getProviderModelLabel("opencode", String(baseValue).slice("opencode:".length));
-    }
-    const modelId = String(baseValue || "").replace(/^minimax:/i, "");
-    const found = (state?.catalog || []).find((m) => m.id.toLowerCase() === modelId.toLowerCase());
+    const modelId = raw.replace(/^minimax:/i, "");
+    const found = (state?.catalog || []).find((m) => String(m?.id || "").toLowerCase() === modelId.toLowerCase());
     if (found?.label) return found.label;
-    if (/^minimax-/i.test(modelId)) {
-      return modelId.replace(/-/g, " ");
-    }
-    return modelId || "MiniMax";
+    return humanizeModelId("minimax", modelId);
   }
 
   async function savePersonaConfigPatch(patch) {
@@ -5809,9 +6055,37 @@
     for (const m of catalog) {
       const opt = document.createElement("option");
       opt.value = `minimax:${m.id}`;
-      opt.textContent = m.label || m.id;
+      opt.textContent = m.label || humanizeModelId("minimax", m.id);
       selectEl.appendChild(opt);
     }
+
+    const extraProviders = [
+      ["claude", "Claude"],
+      ["chatgpt", "ChatGPT"],
+      ["aistudio", "AI Studio"],
+      ["opencode", "OpenCode"],
+    ];
+    for (const [pid, groupTitle] of extraProviders) {
+      const pModels = getConnectedProviderModels(pid);
+      if (!pModels.length) continue;
+      const limit = pid === "opencode" ? 24 : pModels.length;
+      const parentContainer =
+        typeof document.createElement === "function" ? document.createElement("optgroup") : selectEl;
+      if (parentContainer !== selectEl) {
+        parentContainer.label = groupTitle;
+      }
+      for (const m of pModels.slice(0, limit)) {
+        if (!m || !m.id) continue;
+        const opt = document.createElement("option");
+        opt.value = `${pid}:${m.id}`;
+        opt.textContent = m.label || m.name || humanizeModelId(pid, m.id);
+        parentContainer.appendChild(opt);
+      }
+      if (parentContainer !== selectEl && (parentContainer.children?.length || 0) > 0) {
+        selectEl.appendChild(parentContainer);
+      }
+    }
+
     const nativeOpt = document.createElement("option");
     nativeOpt.value = "native";
     nativeOpt.textContent = "Native Agent";
@@ -6044,39 +6318,58 @@
     return /^(?:minimax-(?:m4(?:-highspeed)?|m3\.1-flash)|deepseek-flash)$/i.test(String(modelId || "").replace(/^minimax:/i, ""));
   }
 
+  function getProviderModelThinkingLevels(providerId, modelId) {
+    const pid = String(providerId || "").toLowerCase();
+    const mId = String(modelId || "").trim().toLowerCase();
+    const catalog = getProviderCatalog(pid);
+    const found = catalog.find((m) => String(m?.id || "").toLowerCase() === mId);
+    if (pid === "chatgpt") {
+      if (!found) return [];
+      if (found.configurableThinkingEffort === false) return [];
+      if (Array.isArray(found.thinkingEfforts)) {
+        const filtered = found.thinkingEfforts
+          .map((l) => String(l || "").trim().toLowerCase())
+          .filter((l) => Boolean(THINKING_LEVEL_LABELS[l]));
+        if (filtered.length > 0) return filtered;
+      }
+      return found.configurableThinkingEffort === true ? ["standard", "extended"] : [];
+    }
+    if (found && Array.isArray(found.thinkingEfforts)) {
+      return found.thinkingEfforts
+        .map((l) => String(l || "").trim().toLowerCase())
+        .filter((l) => Boolean(THINKING_LEVEL_LABELS[l]));
+    }
+    return [];
+  }
+
   function getAvailableThinkingLevels(state, activeId) {
-    if (!activeId) return [];
-    if (activeId.startsWith("raw@minimax:")) {
-      const mId = activeId.slice("raw@minimax:".length);
+    const normalizedId = String(activeId || "").trim().replace(/^persona:/i, "");
+    if (!normalizedId) return [];
+    if (normalizedId.startsWith("raw@minimax:")) {
+      const mId = normalizedId.slice("raw@minimax:".length);
       return isMinimaxAdaptiveOnlyModel(mId)
         ? ["low", "medium", "high", "max"]
         : ["off", "low", "medium", "high", "max"];
     }
-    const provMatch = activeId.match(/^raw@(chatgpt|claude|aistudio|opencode):(.+)$/i);
+    const provMatch = normalizedId.match(/^raw@(chatgpt|claude|aistudio|opencode):(.+)$/i);
     if (provMatch) {
-      const pid = provMatch[1].toLowerCase();
-      const mId = provMatch[2].trim().toLowerCase();
-      const catalog = Array.isArray(cachedProvidersState?.[pid]?.catalog)
-        ? cachedProvidersState[pid].catalog
-        : [];
-      const found = catalog.find((m) => String(m?.id || "").toLowerCase() === mId);
-      if (found && Array.isArray(found.thinkingEfforts)) {
-        return found.thinkingEfforts
-          .map((l) => String(l || "").toLowerCase())
-          .filter((l) => THINKING_LEVEL_LABELS[l]);
-      }
-      return [];
+      return getProviderModelThinkingLevels(provMatch[1], provMatch[2]);
     }
-    const matchPersona = (state?.personas || []).find((p) => activeId.startsWith(`${p.id}@`));
-    if (matchPersona) {
-      const baseVal = activeId.endsWith("@native") ? "native" : activeId.replace(/^[^@]+@/, "");
+    const matchPersona = (state?.personas || []).find((p) => normalizedId.startsWith(`${p.id}@`));
+    const anyPersonaMatch = matchPersona || (!normalizedId.startsWith("raw@") && normalizedId.includes("@"));
+    if (anyPersonaMatch) {
+      const baseVal = normalizedId.endsWith("@native") ? "native" : normalizedId.replace(/^[^@]+@/, "");
+      const baseProvMatch = baseVal.match(/^(chatgpt|claude|aistudio|opencode):(.+)$/i);
+      if (baseProvMatch) {
+        return getProviderModelThinkingLevels(baseProvMatch[1], baseProvMatch[2]);
+      }
       const mId = baseVal.replace(/^minimax:/i, "");
       const adaptiveOnly = baseVal.startsWith("minimax:") && isMinimaxAdaptiveOnlyModel(mId);
-      const rawLevels = Array.isArray(matchPersona.levels) && matchPersona.levels.length > 0
+      const rawLevels = Array.isArray(matchPersona?.levels) && matchPersona.levels.length > 0
         ? matchPersona.levels.map((l) => String(l || "").toLowerCase()).filter((l) => THINKING_LEVEL_LABELS[l])
         : ["low", "medium", "high", "max"];
       const set = new Set(rawLevels);
-      if (matchPersona.thinking_off === true && !adaptiveOnly) {
+      if (matchPersona?.thinking_off === true && !adaptiveOnly) {
         set.add("off");
       }
       if (adaptiveOnly) {
@@ -6099,79 +6392,40 @@
   }
 
   function resolvePersonaDisplayInfo(state, activeId) {
-    if (!activeId) return null;
+    const normalizedId = String(activeId || "").trim().replace(/^persona:/i, "");
+    if (!normalizedId) return null;
     const rawLevel = String(state?.thinkingLevel || "").trim().toLowerCase();
-    const activeLevel = rawLevel ? getActiveThinkingLevel(state, activeId) : "";
+    const activeLevel = rawLevel ? getActiveThinkingLevel(state, normalizedId) : "";
     const levelLabel = activeLevel && THINKING_LEVEL_LABELS[activeLevel] ? THINKING_LEVEL_LABELS[activeLevel] : "";
-    if (activeId.startsWith("raw@minimax:")) {
-      const mId = activeId.slice("raw@minimax:".length);
-      const base = getPersonaBaseLabel(state, `minimax:${mId}`);
+    const providerAssets = {
+      minimax: { logoSvg: MINIMAX_LOGO_SVG, logoDataUri: MINIMAX_LOGO_DATA_URI },
+      claude: { logoSvg: CLAUDE_LOGO_SVG, logoDataUri: CLAUDE_LOGO_DATA_URI },
+      aistudio: { logoSvg: AISTUDIO_LOGO_SVG, logoDataUri: AISTUDIO_LOGO_DATA_URI },
+      chatgpt: { logoSvg: OPENAI_LOGO_SVG, logoDataUri: OPENAI_LOGO_DATA_URI },
+      opencode: { logoSvg: OPENCODE_LOGO_SVG, logoDataUri: OPENCODE_LOGO_DATA_URI },
+    };
+
+    const rawProvMatch = normalizedId.match(/^raw@(minimax|claude|aistudio|chatgpt|opencode):(.+)$/i);
+    if (rawProvMatch) {
+      const pid = rawProvMatch[1].toLowerCase();
+      const mId = rawProvMatch[2].trim();
+      const base = getPersonaBaseLabel(state, `${pid}:${mId}`);
+      const assets = providerAssets[pid] || providerAssets.minimax;
       return {
         label: levelLabel ? `${base} ${levelLabel}` : base,
         baseLabel: base,
         effortLabel: levelLabel,
-        logoSvg: MINIMAX_LOGO_SVG,
-        logoDataUri: MINIMAX_LOGO_DATA_URI,
-        kind: "minimax",
+        logoSvg: assets.logoSvg,
+        logoDataUri: assets.logoDataUri,
+        kind: pid,
         thinkingLevel: activeLevel,
       };
     }
-    if (activeId.startsWith("raw@claude:")) {
-      const mId = activeId.slice("raw@claude:".length);
-      const base = getPersonaBaseLabel(state, `claude:${mId}`);
-      return {
-        label: levelLabel ? `${base} ${levelLabel}` : base,
-        baseLabel: base,
-        effortLabel: levelLabel,
-        logoSvg: CLAUDE_LOGO_SVG,
-        logoDataUri: CLAUDE_LOGO_DATA_URI,
-        kind: "claude",
-        thinkingLevel: activeLevel,
-      };
-    }
-    if (activeId.startsWith("raw@aistudio:")) {
-      const mId = activeId.slice("raw@aistudio:".length);
-      const base = getPersonaBaseLabel(state, `aistudio:${mId}`);
-      return {
-        label: levelLabel ? `${base} ${levelLabel}` : base,
-        baseLabel: base,
-        effortLabel: levelLabel,
-        logoSvg: AISTUDIO_LOGO_SVG,
-        logoDataUri: AISTUDIO_LOGO_DATA_URI,
-        kind: "aistudio",
-        thinkingLevel: activeLevel,
-      };
-    }
-    if (activeId.startsWith("raw@chatgpt:")) {
-      const mId = activeId.slice("raw@chatgpt:".length);
-      const base = getPersonaBaseLabel(state, `chatgpt:${mId}`);
-      return {
-        label: levelLabel ? `${base} ${levelLabel}` : base,
-        baseLabel: base,
-        effortLabel: levelLabel,
-        logoSvg: OPENAI_LOGO_SVG,
-        logoDataUri: OPENAI_LOGO_DATA_URI,
-        kind: "chatgpt",
-        thinkingLevel: activeLevel,
-      };
-    }
-    if (activeId.startsWith("raw@opencode:")) {
-      const mId = activeId.slice("raw@opencode:".length);
-      const base = getPersonaBaseLabel(state, `opencode:${mId}`);
-      return {
-        label: levelLabel ? `${base} ${levelLabel}` : base,
-        baseLabel: base,
-        effortLabel: levelLabel,
-        logoSvg: OPENCODE_LOGO_SVG,
-        logoDataUri: OPENCODE_LOGO_DATA_URI,
-        kind: "opencode",
-        thinkingLevel: activeLevel,
-      };
-    }
-    const matchPersona = (state?.personas || []).find((p) => activeId.startsWith(`${p.id}@`));
-    const fallbackPersonaMatch = !matchPersona && !activeId.startsWith("raw@") ? activeId.match(/^([^@]+)@(.+)$/) : null;
+
+    const matchPersona = (state?.personas || []).find((p) => normalizedId.startsWith(`${p.id}@`));
+    const fallbackPersonaMatch = !matchPersona && !normalizedId.startsWith("raw@") ? normalizedId.match(/^([^@]+)@(.+)$/) : null;
     if (matchPersona || fallbackPersonaMatch) {
-      const baseVal = activeId.endsWith("@native") ? "native" : activeId.replace(/^[^@]+@/, "");
+      const baseVal = normalizedId.endsWith("@native") ? "native" : normalizedId.replace(/^[^@]+@/, "");
       const base = getPersonaBaseLabel(state, baseVal);
       const baseLabel = matchPersona
         ? matchPersona.name
@@ -6191,9 +6445,28 @@
         thinkingLevel: activeLevel,
       };
     }
+
+    const bareProvMatch = normalizedId.match(/^(minimax|claude|aistudio|chatgpt|opencode):(.+)$/i);
+    if (bareProvMatch) {
+      const pid = bareProvMatch[1].toLowerCase();
+      const mId = bareProvMatch[2].trim();
+      const base = getPersonaBaseLabel(state, `${pid}:${mId}`);
+      const assets = providerAssets[pid] || providerAssets.minimax;
+      return {
+        label: levelLabel ? `${base} ${levelLabel}` : base,
+        baseLabel: base,
+        effortLabel: levelLabel,
+        logoSvg: assets.logoSvg,
+        logoDataUri: assets.logoDataUri,
+        kind: pid,
+        thinkingLevel: activeLevel,
+      };
+    }
+
+    const humanized = humanizeModelId("minimax", normalizedId);
     return {
-      label: levelLabel ? `${activeId} ${levelLabel}` : activeId,
-      baseLabel: activeId,
+      label: levelLabel ? `${humanized} ${levelLabel}` : humanized,
+      baseLabel: humanized,
       effortLabel: levelLabel,
       logoSvg: MINIMAX_LOGO_SVG,
       logoDataUri: MINIMAX_LOGO_DATA_URI,
@@ -7137,8 +7410,27 @@
           const baseVal = `minimax:${m.id}`;
           const targetId = `${persona.id}@${baseVal}`;
           const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
-          const bRow = buildOptionRow(targetId, m.label || m.id, isBaseActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, flyEl, "", false, { personaBaseModels: { [persona.id]: baseVal } });
+          const bRow = buildOptionRow(targetId, m.label || humanizeModelId("minimax", m.id), isBaseActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, flyEl, "", false, { personaBaseModels: { [persona.id]: baseVal } });
           flyEl.appendChild(bRow);
+        }
+        const flyoutProviders = [
+          ["claude", CLAUDE_LOGO_SVG],
+          ["chatgpt", OPENAI_LOGO_SVG],
+          ["aistudio", AISTUDIO_LOGO_SVG],
+          ["opencode", OPENCODE_LOGO_SVG],
+        ];
+        for (const [pid, pLogo] of flyoutProviders) {
+          const pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
+          if (pModels.length === 0) continue;
+          const limit = pid === "opencode" ? 24 : pModels.length;
+          for (const m of pModels.slice(0, limit)) {
+            if (!m || !m.id) continue;
+            const baseVal = `${pid}:${m.id}`;
+            const targetId = `${persona.id}@${baseVal}`;
+            const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
+            const bRow = buildOptionRow(targetId, m.label || m.name || humanizeModelId(pid, m.id), isBaseActive, pLogo, isOrchestratorSubmenu, flyEl, "", false, { personaBaseModels: { [persona.id]: baseVal } });
+            flyEl.appendChild(bRow);
+          }
         }
         const nativeTarget = `${persona.id}@native`;
         const isNativeActive = highlightPersonaRows && (activeVariant === nativeTarget || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === "native"));
@@ -7210,6 +7502,148 @@
 
   let lastMinimaxLimitsFetchAt = 0;
   let minimaxLimitsInFlight = false;
+  let cachedChatGptUsage = null;
+  let lastChatGptUsageFetchAt = 0;
+  let chatGptUsageInFlight = false;
+
+  async function refreshChatGptUsageIfStale(force = false) {
+    const now = Date.now();
+    if (chatGptUsageInFlight) return;
+    if (!force && now - lastChatGptUsageFetchAt < 60_000) return;
+    chatGptUsageInFlight = true;
+    lastChatGptUsageFetchAt = now;
+    try {
+      const next = await personaApiFetch(force ? "/_agy/providers/chatgpt/usage?force=1" : "/_agy/providers/chatgpt/usage");
+      if (next && typeof next === "object") {
+        cachedChatGptUsage = next;
+        enhanceOpenUsagePopup();
+      }
+    } catch {} finally {
+      chatGptUsageInFlight = false;
+    }
+  }
+
+  function findUsagePopupContainer(panelEl) {
+    if (!panelEl) return null;
+    const direct =
+      panelEl.closest?.('[data-radix-popper-content-wrapper], [data-base-ui-positioner], [data-floating-ui-portal] > div') ||
+      null;
+    if (direct) return direct;
+    let cur = panelEl;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      let pos = cur.style?.position || "";
+      if (!pos && typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+        try {
+          pos = window.getComputedStyle(cur).position || "";
+        } catch {}
+      }
+      if (pos === "fixed" || pos === "absolute") return cur;
+      cur = cur.parentElement;
+    }
+    return panelEl;
+  }
+
+  function repositionUsagePopup(panelEl, triggerEl = null) {
+    if (!panelEl) return null;
+    const margin = 12;
+    const gap = 6;
+    const vw = typeof window !== "undefined" ? window.innerWidth || 1280 : 1280;
+    const vh = typeof window !== "undefined" ? window.innerHeight || 800 : 800;
+    const maxAllowedH = Math.min(Math.round(vh * 0.76), 680, Math.max(180, vh - margin * 2));
+
+    if (panelEl.style) {
+      panelEl.style.maxHeight = `${maxAllowedH}px`;
+      panelEl.style.overflowY = "auto";
+    }
+
+    const container = findUsagePopupContainer(panelEl) || panelEl;
+    const containerRect = container.getBoundingClientRect?.() || { left: margin, top: margin, width: 0, height: 0 };
+    const panelRect = panelEl.getBoundingClientRect?.() || containerRect;
+
+    let anchorEl = triggerEl;
+    if (!anchorEl && typeof document !== "undefined" && typeof document.querySelector === "function") {
+      const viewUsageBtn = document.querySelector('[data-testid="model-selector-view-usage"]');
+      const vuRect = viewUsageBtn?.getBoundingClientRect?.();
+      if (vuRect && (vuRect.width > 0 || vuRect.height > 0)) {
+        anchorEl = viewUsageBtn;
+      } else {
+        anchorEl = document.querySelector('button[data-testid="model-selector-trigger"]');
+      }
+    }
+    const anchorRect = anchorEl?.getBoundingClientRect?.() || null;
+    const hasAnchor = Boolean(anchorRect && (anchorRect.width > 0 || anchorRect.height > 0));
+
+    const measuredH = Math.max(
+      Number(panelEl.scrollHeight) || 0,
+      Number(panelEl.offsetHeight) || 0,
+      Number(panelRect.height) || 0,
+      Number(containerRect.height) || 0
+    );
+    const popH = Math.min(maxAllowedH, measuredH || 280);
+    const measuredW = Math.max(
+      Number(panelEl.offsetWidth) || 0,
+      Number(panelRect.width) || 0,
+      Number(containerRect.width) || 0
+    );
+    const popW = Math.min(vw - margin * 2, measuredW || 300);
+
+    let side = "bottom";
+    let top = containerRect.top;
+    let finalMaxH = maxAllowedH;
+
+    if (hasAnchor) {
+      const spaceBelow = vh - anchorRect.bottom - margin - gap;
+      const spaceAbove = anchorRect.top - margin - gap;
+      if (spaceBelow < popH && spaceAbove > spaceBelow) {
+        side = "top";
+        finalMaxH = Math.max(160, Math.min(maxAllowedH, Math.floor(spaceAbove)));
+        const effectiveH = Math.min(popH, finalMaxH);
+        top = Math.max(margin, anchorRect.top - effectiveH - gap);
+      } else {
+        side = "bottom";
+        if (spaceBelow >= popH) {
+          top = Math.max(margin, Math.min(anchorRect.bottom + gap, vh - popH - margin));
+        } else {
+          const clampedH = Math.min(popH, vh - margin * 2);
+          top = Math.max(margin, vh - clampedH - margin);
+          finalMaxH = Math.max(160, Math.min(maxAllowedH, Math.floor(vh - top - margin)));
+        }
+      }
+    } else {
+      const clampedH = Math.min(popH, vh - margin * 2);
+      top = Math.max(margin, Math.min(Number.isFinite(containerRect.top) ? containerRect.top : margin, vh - clampedH - margin));
+      finalMaxH = Math.max(160, Math.min(maxAllowedH, Math.floor(vh - top - margin)));
+    }
+
+    const baseLeft = Number.isFinite(containerRect.left) && containerRect.width > 0
+      ? containerRect.left
+      : hasAnchor
+        ? anchorRect.left
+        : margin;
+    const left = Math.max(margin, Math.min(baseLeft, vw - popW - margin));
+
+    if (panelEl.style) {
+      panelEl.style.maxHeight = `${finalMaxH}px`;
+      panelEl.style.overflowY = "auto";
+    }
+    if (container.style) {
+      container.style.position = "fixed";
+      container.style.transform = "none";
+      container.style.bottom = "auto";
+      container.style.right = "auto";
+      container.style.top = `${Math.round(top)}px`;
+      container.style.left = `${Math.round(left)}px`;
+    }
+    if (container.dataset) {
+      container.dataset.side = side;
+      container.dataset.agyUsageSide = side;
+    }
+    if (panelEl.dataset) {
+      panelEl.dataset.side = side;
+      panelEl.dataset.agyUsageSide = side;
+    }
+    return { side, top: Math.round(top), left: Math.round(left), maxHeight: finalMaxH };
+  }
 
   async function refreshMinimaxLimitsIfStale(force = false) {
     const now = Date.now();
@@ -7242,6 +7676,9 @@
   function enhanceOpenUsagePopup() {
     const panels = document.querySelectorAll('[data-testid="model-quota-panel"]');
     if (panels.length === 0) return;
+    for (const panel of panels) {
+      repositionUsagePopup(panel);
+    }
     if (!cachedPersonaState) {
       void ensurePersonaStateLoaded().then(() => enhanceOpenUsagePopup());
     }
@@ -7254,6 +7691,16 @@
       : [];
     if (accounts.some((a) => !a?.quota) || (accounts.length > 0 && Date.now() - lastMinimaxLimitsFetchAt >= 60_000)) {
       void refreshMinimaxLimitsIfStale(false);
+    }
+
+    const cgState = cachedProvidersState?.chatgpt;
+    const cgAccounts = Array.isArray(cgState?.accounts)
+      ? cgState.accounts.filter((a) => a && a.inPool !== false)
+      : [];
+    if (cgState?.connected || cgAccounts.length > 0) {
+      if (!cachedChatGptUsage || Date.now() - lastChatGptUsageFetchAt >= 60_000) {
+        void refreshChatGptUsageIfStale(false);
+      }
     }
 
     const sorted = [...accounts].sort((a, b) => Number(Boolean(b?.active)) - Number(Boolean(a?.active)));
@@ -7279,7 +7726,7 @@
       );
     };
 
-    const renderNativeQuotaRow = (label, win, nested = false, attrName = "data-agy-minimax-usage") => {
+    const renderNativeQuotaRow = (label, win, nested = false, attrName = "data-agy-minimax-usage", opts = null) => {
       const row = document.createElement("div");
       row.setAttribute(attrName, "1");
       row.className = "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-1 rounded-md text-sm";
@@ -7295,6 +7742,19 @@
 
       const rightEl = document.createElement("span");
       rightEl.className = "flex items-center justify-end gap-1.5";
+      if (opts?.cooldownSec > 0) {
+        const cdBadge = document.createElement("span");
+        cdBadge.className = "agy-usage-cooldown-badge";
+        cdBadge.setAttribute("data-agy-usage-cooldown", "1");
+        cdBadge.textContent = `Cooldown ${formatCooldown(opts.cooldownSec)}`;
+        rightEl.appendChild(cdBadge);
+      } else if (opts?.badgeText) {
+        const cdBadge = document.createElement("span");
+        cdBadge.className = "agy-usage-cooldown-badge";
+        cdBadge.setAttribute("data-agy-usage-cooldown", "1");
+        cdBadge.textContent = String(opts.badgeText);
+        rightEl.appendChild(cdBadge);
+      }
       const valEl = document.createElement("span");
       valEl.className = pct !== null && pct <= 20 ? "font-medium text-warning tabular-nums" : "text-muted-foreground tabular-nums";
       valEl.textContent = pct !== null ? `${pct}% left` : win?.label ? String(win.label) : "";
@@ -7373,6 +7833,147 @@
       if (ocUsage.weekly) {
         listContainer.appendChild(renderNativeQuotaRow("OpenCode \u00b7 Weekly", ocUsage.weekly, Boolean(ocUsage.fiveHour), "data-agy-opencode-usage"));
       }
+    }
+
+    const nowMs = Date.now();
+    const cgSummary = cachedChatGptUsage && cachedChatGptUsage.connected ? cachedChatGptUsage : null;
+    const cgHasAny = Boolean(cgSummary || cgState?.connected || cgAccounts.length > 0);
+    const cgSourceAccounts = Array.isArray(cgSummary?.accounts) && cgSummary.accounts.length > 0
+      ? cgSummary.accounts.filter((a) => a && a.inPool !== false)
+      : cgAccounts;
+    const cgUsageObj = cgSummary?.usage || cgSourceAccounts[0]?.usage || null;
+    const cgPlanRaw = String(cgSummary?.planType || cgUsageObj?.planType || cgSourceAccounts[0]?.planType || "").trim();
+    const cgPlanLabel = cgPlanRaw
+      ? cgPlanRaw
+          .replace(/^chatgpt[_\s-]*/i, "")
+          .replace(/[_-]+/g, " ")
+          .replace(/\b\w/g, (c) => c.toUpperCase())
+      : "";
+    const cgCooldownUntil = cgSourceAccounts.reduce((maxTs, a) => {
+      const ts = Number(a?.cooldownUntilMs || a?.usage?.cooldownUntilMs || 0);
+      return ts > maxTs ? ts : maxTs;
+    }, Number(cgUsageObj?.cooldownUntilMs || 0));
+    const cgCooldownSec = cgCooldownUntil > nowMs ? Math.max(1, Math.ceil((cgCooldownUntil - nowMs) / 1000)) : 0;
+    const cgInCooldownFlag =
+      cgCooldownSec === 0 &&
+      (Boolean(cgUsageObj?.inCooldown || cgUsageObj?.rateLimited) || cgSourceAccounts.some((a) => a?.inCooldown));
+    const cgTotal = Number(cgSummary?.totalCount ?? cgSourceAccounts.length) || 0;
+    const cgReady = Number(
+      cgSummary?.readyCount ??
+        cgSourceAccounts.filter((a) => !a?.inCooldown && !(Number(a?.cooldownUntilMs || 0) > nowMs)).length
+    ) || 0;
+
+    for (const panel of panels) {
+      for (const stale of panel.querySelectorAll('[data-agy-chatgpt-usage="1"]')) stale.remove();
+      if (!cgHasAny) continue;
+      const listContainer =
+        panel.querySelector('.overflow-y-auto.custom-scrollbar') ||
+        panel.querySelector('.flex.flex-col.gap-1') ||
+        panel;
+      const cgHeading = cgPlanLabel ? `ChatGPT (${cgPlanLabel})` : "ChatGPT";
+      const cgOpts = cgCooldownSec > 0
+        ? { cooldownSec: cgCooldownSec }
+        : cgInCooldownFlag
+          ? { badgeText: "Cooldown" }
+          : null;
+      if (cgUsageObj?.fiveHour || cgUsageObj?.weekly) {
+        if (cgUsageObj.fiveHour) {
+          listContainer.appendChild(renderNativeQuotaRow(`${cgHeading} \u00b7 5h`, cgUsageObj.fiveHour, false, "data-agy-chatgpt-usage", cgOpts));
+        }
+        if (cgUsageObj.weekly) {
+          listContainer.appendChild(renderNativeQuotaRow(`${cgHeading} \u00b7 Weekly`, cgUsageObj.weekly, Boolean(cgUsageObj.fiveHour), "data-agy-chatgpt-usage", cgUsageObj.fiveHour ? null : cgOpts));
+        }
+      } else {
+        const cgFrac =
+          typeof cgUsageObj?.remainingFraction === "number" && Number.isFinite(cgUsageObj.remainingFraction)
+            ? cgUsageObj.remainingFraction
+            : typeof cgUsageObj?.rateLimit?.remainingFraction === "number" && Number.isFinite(cgUsageObj.rateLimit.remainingFraction)
+              ? cgUsageObj.rateLimit.remainingFraction
+              : null;
+        const cgResetTime =
+          cgUsageObj?.resetTime ||
+          cgUsageObj?.resetAt ||
+          cgUsageObj?.rateLimit?.resetTime ||
+          (cgCooldownUntil > nowMs ? new Date(cgCooldownUntil).toISOString() : null);
+        const statusLabel =
+          cgFrac !== null
+            ? ""
+            : cgTotal > 1
+              ? `${cgReady}/${cgTotal} ready`
+              : cgUsageObj?.isActive === false
+                ? "Inactive"
+                : cgCooldownSec > 0 || cgInCooldownFlag
+                  ? ""
+                  : "Active";
+        listContainer.appendChild(
+          renderNativeQuotaRow(
+            cgHeading,
+            { remainingFraction: cgFrac, label: statusLabel, resetTime: cgResetTime },
+            false,
+            "data-agy-chatgpt-usage",
+            cgOpts
+          )
+        );
+      }
+    }
+
+    const claudeState = cachedProvidersState?.claude;
+    const claudeAccounts = Array.isArray(claudeState?.accounts)
+      ? claudeState.accounts.filter((a) => a && a.inPool !== false)
+      : [];
+    const claudeSnap = claudeState?.quotaSnapshot || null;
+    const claudeHasAny = Boolean(claudeAccounts.length > 0 || claudeSnap?.hasAccounts);
+    const claudeCooldownUntil = claudeAccounts.reduce((maxTs, a) => {
+      const ts = Number(a?.cooldownUntilMs || 0);
+      return ts > maxTs ? ts : maxTs;
+    }, 0);
+    const claudeCooldownSec = claudeCooldownUntil > nowMs ? Math.max(1, Math.ceil((claudeCooldownUntil - nowMs) / 1000)) : 0;
+
+    for (const panel of panels) {
+      for (const stale of panel.querySelectorAll('[data-agy-claude-usage="1"]')) stale.remove();
+      if (!claudeHasAny) continue;
+      const listContainer =
+        panel.querySelector('.overflow-y-auto.custom-scrollbar') ||
+        panel.querySelector('.flex.flex-col.gap-1') ||
+        panel;
+      const claudeFrac =
+        typeof claudeSnap?.remainingFraction === "number" && Number.isFinite(claudeSnap.remainingFraction)
+          ? claudeSnap.remainingFraction
+          : typeof claudeSnap?.frac === "number" && Number.isFinite(claudeSnap.frac)
+            ? claudeSnap.frac
+            : null;
+      const claudeTotal = Number(claudeSnap?.totalCount ?? claudeAccounts.length) || 0;
+      const claudeReady = Number(
+        claudeSnap?.readyCount ??
+          claudeAccounts.filter((a) => !(Number(a?.cooldownUntilMs || 0) > nowMs)).length
+      ) || 0;
+      const claudeLabel = claudeTotal > 1 ? `Claude (${claudeReady}/${claudeTotal} ready)` : "Claude";
+      const claudeResetTime = claudeSnap?.resetTime || (claudeCooldownUntil > nowMs ? new Date(claudeCooldownUntil).toISOString() : null);
+      const claudeOpts = claudeCooldownSec > 0 ? { cooldownSec: claudeCooldownSec } : null;
+      listContainer.appendChild(
+        renderNativeQuotaRow(
+          claudeLabel,
+          {
+            remainingFraction: claudeFrac,
+            label: claudeFrac === null && claudeCooldownSec === 0 ? "Ready" : "",
+            resetTime: claudeResetTime,
+          },
+          false,
+          "data-agy-claude-usage",
+          claudeOpts
+        )
+      );
+    }
+
+    for (const panel of panels) {
+      repositionUsagePopup(panel);
+    }
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        for (const panel of document.querySelectorAll('[data-testid="model-quota-panel"]')) {
+          repositionUsagePopup(panel);
+        }
+      });
     }
   }
 
@@ -7544,7 +8145,14 @@
       listEl.appendChild(ocFreeRow);
     };
 
-    void ensurePersonaStateLoaded().then((st) => { if (st) renderRows(st); });
+    void ensurePersonaStateLoaded().then((st) => {
+      if (st) renderRows(st);
+      if (!cachedProvidersState) {
+        void ensureProvidersStateLoaded().then(() => {
+          if (cachedPersonaState || st) renderRows(cachedPersonaState || st);
+        });
+      }
+    });
     return card;
   }
 
@@ -11174,9 +11782,111 @@ html.agy-custom-theme-active .agy-btn-primary {
     let swarmSyncRetryTimer = null;
     let swarmSyncLastEndpointKey = "";
 
-    function buildSwarmPersonaCustomModels(personaState) {
+    function buildSwarmPersonaCustomModels(personaState, providersStateOverride = null) {
       const personas = Array.isArray(personaState?.personas) ? personaState.personas : [];
+      const provState = providersStateOverride || (typeof cachedProvidersState !== "undefined" ? cachedProvidersState : null);
       const out = {};
+
+      const pickPositive = (...vals) => {
+        for (const v of vals) {
+          const n = Number(v);
+          if (Number.isFinite(n) && n > 0) return Math.round(n);
+        }
+        return 0;
+      };
+
+      const isAdaptiveMinimax = (id) =>
+        /^(?:minimax-(?:m4(?:-highspeed)?|m3\.1-flash)|deepseek-flash)$/i.test(String(id || "").replace(/^minimax:/i, ""));
+
+      const buildFeatures = (providerId, modelId, meta, personaMeta = null) => {
+        const pid = String(providerId || "").toLowerCase();
+        const mid = String(modelId || "");
+        if (pid === "chatgpt") {
+          const hasEffort = Boolean(
+            meta?.configurableThinkingEffort || (Array.isArray(meta?.thinkingEfforts) && meta.thinkingEfforts.length > 0)
+          );
+          return {
+            supportsImages: false,
+            supportsToolCalls: false,
+            supportsThinking: hasEffort,
+            supportsAdaptiveThinking: hasEffort,
+            supportsRawThinking: false,
+          };
+        }
+        if (personaMeta) {
+          const supportsThinking = personaMeta.reasoning !== false;
+          return {
+            supportsImages: Boolean(personaMeta.vision),
+            supportsToolCalls: personaMeta.tool_use !== false,
+            supportsThinking,
+            supportsAdaptiveThinking: pid === "minimax" ? isAdaptiveMinimax(mid) : supportsThinking,
+            supportsRawThinking: pid === "minimax" || pid === "claude",
+          };
+        }
+        if (pid === "minimax") {
+          const supportsImages =
+            typeof meta?.supportsImages === "boolean"
+              ? meta.supportsImages
+              : typeof meta?.vision === "boolean"
+                ? meta.vision
+                : !/deepseek-flash/i.test(mid);
+          return {
+            supportsImages,
+            supportsToolCalls: true,
+            supportsThinking: true,
+            supportsAdaptiveThinking: isAdaptiveMinimax(mid),
+            supportsRawThinking: true,
+          };
+        }
+        if (pid === "claude") {
+          return {
+            supportsImages: typeof meta?.supportsImages === "boolean" ? meta.supportsImages : true,
+            supportsToolCalls: typeof meta?.supportsToolCalls === "boolean" ? meta.supportsToolCalls : true,
+            supportsThinking: typeof meta?.supportsThinking === "boolean" ? meta.supportsThinking : true,
+            supportsAdaptiveThinking:
+              typeof meta?.supportsAdaptiveThinking === "boolean"
+                ? meta.supportsAdaptiveThinking
+                : /4-6|4\.6|opus|sonnet/i.test(mid),
+            supportsRawThinking: true,
+          };
+        }
+        if (pid === "aistudio") {
+          const hasThinking =
+            typeof meta?.supportsThinking === "boolean" ? meta.supportsThinking : /2\.5|3|thinking/i.test(mid);
+          return {
+            supportsImages: typeof meta?.supportsImages === "boolean" ? meta.supportsImages : true,
+            supportsToolCalls: typeof meta?.supportsToolCalls === "boolean" ? meta.supportsToolCalls : true,
+            supportsThinking: hasThinking,
+            supportsAdaptiveThinking:
+              typeof meta?.supportsAdaptiveThinking === "boolean" ? meta.supportsAdaptiveThinking : hasThinking,
+            supportsRawThinking: false,
+          };
+        }
+        const ocThinking =
+          typeof meta?.supportsThinking === "boolean"
+            ? meta.supportsThinking
+            : Boolean(meta?.reasoning || (Array.isArray(meta?.thinkingEfforts) && meta.thinkingEfforts.length > 0));
+        return {
+          supportsImages: typeof meta?.supportsImages === "boolean" ? meta.supportsImages : Boolean(meta?.vision),
+          supportsToolCalls: typeof meta?.supportsToolCalls === "boolean" ? meta.supportsToolCalls : true,
+          supportsThinking: ocThinking,
+          supportsAdaptiveThinking: Boolean(meta?.supportsAdaptiveThinking),
+          supportsRawThinking: Boolean(meta?.supportsRawThinking),
+        };
+      };
+
+      const defaultLimits = (providerId, modelId) => {
+        const pid = String(providerId || "").toLowerCase();
+        const mid = String(modelId || "");
+        if (pid === "aistudio") return { maxTokens: 1048576, maxOutputTokens: 65536 };
+        if (pid === "claude") return { maxTokens: 200000, maxOutputTokens: 64000 };
+        if (pid === "chatgpt") return { maxTokens: 128000, maxOutputTokens: 32768 };
+        if (pid === "opencode") return { maxTokens: 200000, maxOutputTokens: 32768 };
+        if (/m3\.1-flash|deepseek-flash/i.test(mid)) return { maxTokens: 1048576, maxOutputTokens: 131072 };
+        if (/minimax-m4/i.test(mid)) return { maxTokens: 262144, maxOutputTokens: 131072 };
+        return { maxTokens: 204800, maxOutputTokens: 65536 };
+      };
+
       for (const p of personas) {
         const pid = String(p?.id || "").trim().toLowerCase();
         if (!pid) continue;
@@ -11186,31 +11896,91 @@ html.agy-custom-theme-active .agy-btn-primary {
         const personaName = String(p?.name || pid).trim() || pid;
         const baseLabel = getPersonaBaseLabel(personaState, baseVal);
         const displayName = baseLabel ? `${personaName} (${baseLabel})` : personaName;
-        const maxTokens = Number(p?.context_window) > 0 ? Number(p.context_window) : 204800;
-        const maxOutputTokens = Number(p?.max_output) > 0 ? Number(p.max_output) : 65536;
+        const baseMatch = baseVal.match(/^(minimax|claude|chatgpt|aistudio|opencode):(.+)$/i);
+        const baseProv = baseMatch ? baseMatch[1].toLowerCase() : "native";
+        const baseModelId = baseMatch ? baseMatch[2].trim() : baseVal;
+        const defs = defaultLimits(baseProv, baseModelId);
+        const maxTokens = pickPositive(p?.context_window, defs.maxTokens) || 204800;
+        const maxOutputTokens = pickPositive(p?.max_output, defs.maxOutputTokens) || 65536;
         out[modelName] = {
           modelName,
           displayName,
           apiProvider: "API_PROVIDER_GOOGLE_GEMINI",
           maxTokens,
           maxOutputTokens,
-          modelFeatures: {
-            supportsImages: Boolean(p?.vision),
-            supportsToolCalls: true,
-          },
+          modelFeatures: buildFeatures(baseProv, baseModelId, null, p),
         };
       }
+
+      const mmCatalog = Array.isArray(personaState?.catalog) ? personaState.catalog : [];
+      for (const m of mmCatalog) {
+        const mid = String(m?.id || "").trim();
+        if (!mid || mid === "MiniMax-M4-Highspeed") continue;
+        const modelName = `persona:raw@minimax:${mid}`;
+        const defs = defaultLimits("minimax", mid);
+        out[modelName] = {
+          modelName,
+          displayName: String(m?.label || m?.name || mid).trim() || mid,
+          apiProvider: "API_PROVIDER_GOOGLE_GEMINI",
+          maxTokens: pickPositive(m?.contextWindow, m?.context_window, m?.maxTokens, m?.max_tokens, defs.maxTokens),
+          maxOutputTokens: pickPositive(m?.maxOutputTokens, m?.max_output, m?.maxOutput, defs.maxOutputTokens),
+          modelFeatures: buildFeatures("minimax", mid, m, null),
+        };
+      }
+
+      if (provState && typeof provState === "object") {
+        for (const pid of ["chatgpt", "claude", "aistudio", "opencode"]) {
+          const entry = provState[pid];
+          if (!entry) continue;
+          const accounts = Array.isArray(entry.accounts) ? entry.accounts : [];
+          const hasPooled = accounts.some((a) => a && a.inPool !== false);
+          const rawCatalog =
+            pid === "chatgpt" && Array.isArray(entry.models) && entry.models.length > 0
+              ? entry.models
+              : Array.isArray(entry.catalog)
+                ? entry.catalog
+                : [];
+          let models = [];
+          if (pid === "opencode") {
+            const freeOn = entry.freeModelsEnabled === true;
+            if (hasPooled || entry.connected || freeOn) {
+              models = rawCatalog.filter((m) => (m?.isFree ? freeOn : hasPooled || entry.connected)).slice(0, 24);
+            }
+          } else if (hasPooled || entry.connected) {
+            models = rawCatalog;
+          }
+          for (const m of models) {
+            const mid = String(m?.id || "").trim();
+            if (!mid) continue;
+            const modelName = `persona:raw@${pid}:${mid}`;
+            const defs = defaultLimits(pid, mid);
+            out[modelName] = {
+              modelName,
+              displayName: String(m?.label || m?.name || mid).trim() || mid,
+              apiProvider: "API_PROVIDER_GOOGLE_GEMINI",
+              maxTokens: pickPositive(m?.contextWindow, m?.context_window, m?.maxContextLength, m?.maxTokens, m?.max_tokens, defs.maxTokens),
+              maxOutputTokens: pickPositive(m?.maxOutputTokens, m?.max_output, m?.maxOutput, defs.maxOutputTokens),
+              modelFeatures: buildFeatures(pid, mid, m, null),
+            };
+          }
+        }
+      }
+
       return out;
     }
 
     function extractLsRequestHeaders(input, init) {
-      const out = { "content-type": "application/json" };
+      const out = {
+        "content-type": "application/json",
+        "connect-protocol-version": "1",
+      };
       const rawHeaders = init?.headers || (input && typeof input === "object" ? input.headers : null);
       if (!rawHeaders) return out;
       const keep = (k, v) => {
         const lk = String(k || "").toLowerCase();
         if (
           lk === "x-codeium-csrf-token" ||
+          lk === "x-antigravity-csrf-token" ||
           lk === "authorization" ||
           lk === "connect-protocol-version" ||
           lk === "x-codeium-session-id"
@@ -11231,23 +12001,78 @@ html.agy-custom-theme-active .agy-btn-primary {
           }
         }
       } catch {}
+      if (out["x-codeium-csrf-token"] && !out["x-antigravity-csrf-token"]) {
+        out["x-antigravity-csrf-token"] = out["x-codeium-csrf-token"];
+      } else if (out["x-antigravity-csrf-token"] && !out["x-codeium-csrf-token"]) {
+        out["x-codeium-csrf-token"] = out["x-antigravity-csrf-token"];
+      }
       return out;
     }
 
-    async function syncSwarmPersonaCustomModels(personaStateOverride = null, opts = null) {
+    function resolveFallbackLsEndpoint() {
+      if (typeof window === "undefined") return null;
+      const origin = String(window.location?.origin || "").trim();
+      if (!/^https?:\/\//i.test(origin)) return null;
+      let csrf = "";
+      try {
+        csrf = String(window.__APP_CONFIG__?.csrfToken || "").trim();
+      } catch {}
+      if (!csrf) {
+        try {
+          csrf = String(window.localStorage?.getItem?.("agy_session_csrf_token") || "").trim();
+        } catch {}
+      }
+      if (!csrf && typeof document !== "undefined") {
+        try {
+          const entry = String(document.cookie || "")
+            .split("; ")
+            .find((part) => part.startsWith("csrfToken="));
+          if (entry) csrf = decodeURIComponent(entry.slice("csrfToken=".length)).trim();
+        } catch {}
+      }
+      if (!csrf) {
+        csrf = String(window.__agyCsrfToken || window.__agyBootstrapCsrfToken || "").trim();
+      }
+      if (!csrf) return null;
+      return {
+        origin,
+        headers: {
+          "content-type": "application/json",
+          "connect-protocol-version": "1",
+          "x-codeium-csrf-token": csrf,
+          "x-antigravity-csrf-token": csrf,
+        },
+      };
+    }
+
+    async function syncSwarmPersonaCustomModels(personaStateOverride = null, providersStateOverride = null, opts = null) {
       if (!isModEnabled("personaMod")) return false;
-      const ep = capturedLsEndpoint;
+      // Backward compatibility: allow syncSwarmPersonaCustomModels(state, { bypassBackoff: true }) two-arg form.
+      if (
+        opts === null &&
+        providersStateOverride &&
+        typeof providersStateOverride === "object" &&
+        Object.prototype.hasOwnProperty.call(providersStateOverride, "bypassBackoff") &&
+        !providersStateOverride.chatgpt &&
+        !providersStateOverride.claude &&
+        !providersStateOverride.aistudio &&
+        !providersStateOverride.opencode
+      ) {
+        opts = providersStateOverride;
+        providersStateOverride = null;
+      }
+      const ep = capturedLsEndpoint || resolveFallbackLsEndpoint();
       if (!ep || !ep.origin) return false;
       const state = personaStateOverride || cachedPersonaState;
-      if (!state || !Array.isArray(state.personas) || state.personas.length === 0) return false;
-      const customModels = buildSwarmPersonaCustomModels(state);
+      const provState = providersStateOverride || (typeof cachedProvidersState !== "undefined" ? cachedProvidersState : null);
+      const customModels = buildSwarmPersonaCustomModels(state, provState);
       const keys = Object.keys(customModels);
       if (keys.length === 0) return false;
       const sig = JSON.stringify(customModels);
       if (sig === lastSwarmCustomModelsSig) return true;
 
       const epHeaders = ep.headers || {};
-      const endpointKey = `${ep.origin}|${epHeaders["x-codeium-csrf-token"] || ""}|${epHeaders.authorization || ""}`;
+      const endpointKey = `${ep.origin}|${epHeaders["x-codeium-csrf-token"] || ""}|${epHeaders["x-antigravity-csrf-token"] || ""}|${epHeaders.authorization || ""}`;
       if (typeof swarmSyncLastEndpointKey === "string" && endpointKey !== swarmSyncLastEndpointKey) {
         swarmSyncLastEndpointKey = endpointKey;
         swarmSyncFailCount = 0;
@@ -11260,7 +12085,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
 
       if (swarmSyncInFlight) {
-        swarmSyncQueuedState = state;
+        swarmSyncQueuedState = { personaState: state, providersState: provState };
         return false;
       }
 
@@ -11268,7 +12093,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       const bypassBackoff = Boolean(opts && opts.bypassBackoff);
       if (!bypassBackoff && swarmSyncNextAllowedAt > now) {
         // Avoid spamming JetboxWriteState during failure backoff; coalesce into one scheduled retry.
-        swarmSyncQueuedState = state;
+        swarmSyncQueuedState = { personaState: state, providersState: provState };
         if (!swarmSyncRetryTimer && typeof setTimeout === "function") {
           const delayMs = Math.max(50, swarmSyncNextAllowedAt - now);
           swarmSyncRetryTimer = setTimeout(() => {
@@ -11276,7 +12101,7 @@ html.agy-custom-theme-active .agy-btn-primary {
             const queued = swarmSyncQueuedState;
             swarmSyncQueuedState = null;
             if (queued) {
-              void syncSwarmPersonaCustomModels(queued, { bypassBackoff: true });
+              void syncSwarmPersonaCustomModels(queued.personaState, queued.providersState, { bypassBackoff: true });
             }
           }, delayMs);
         }
@@ -11293,6 +12118,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       try {
         const resp = await origFetch.call(window, `${ep.origin}${LS_PATH_JETBOX_WRITE_STATE}`, {
           method: "POST",
+          credentials: "same-origin",
           headers: ep.headers,
           body: JSON.stringify({
             appState: {
@@ -11333,7 +12159,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           const nextState = swarmSyncQueuedState;
           swarmSyncQueuedState = null;
           if (succeeded) {
-            void syncSwarmPersonaCustomModels(nextState);
+            void syncSwarmPersonaCustomModels(nextState.personaState, nextState.providersState);
           } else if (!swarmSyncRetryTimer && typeof setTimeout === "function") {
             const delayMs = Math.max(50, swarmSyncNextAllowedAt - Date.now());
             swarmSyncQueuedState = nextState;
@@ -11342,7 +12168,7 @@ html.agy-custom-theme-active .agy-btn-primary {
               const queued = swarmSyncQueuedState;
               swarmSyncQueuedState = null;
               if (queued) {
-                void syncSwarmPersonaCustomModels(queued, { bypassBackoff: true });
+                void syncSwarmPersonaCustomModels(queued.personaState, queued.providersState, { bypassBackoff: true });
               }
             }, delayMs);
           }
@@ -11368,15 +12194,27 @@ html.agy-custom-theme-active .agy-btn-primary {
         !pathname.endsWith(LS_PATH_JETBOX_WRITE_STATE)
       ) {
         const nextHeaders = extractLsRequestHeaders(input, init);
-        const hadEndpoint = Boolean(capturedLsEndpoint);
+        const prevKey = capturedLsEndpoint
+          ? `${capturedLsEndpoint.origin}|${capturedLsEndpoint.headers?.["x-codeium-csrf-token"] || ""}|${capturedLsEndpoint.headers?.["x-antigravity-csrf-token"] || ""}|${capturedLsEndpoint.headers?.authorization || ""}`
+          : "";
+        const nextKey = `${parsedUrl.origin}|${nextHeaders["x-codeium-csrf-token"] || ""}|${nextHeaders["x-antigravity-csrf-token"] || ""}|${nextHeaders.authorization || ""}`;
+        const endpointChanged = !capturedLsEndpoint || prevKey !== nextKey;
         capturedLsEndpoint = { origin: parsedUrl.origin, headers: nextHeaders };
-        if (!hadEndpoint) {
-          if (cachedPersonaState?.personas?.length) {
-            void syncSwarmPersonaCustomModels(cachedPersonaState);
+        if (endpointChanged || !lastSwarmCustomModelsSig) {
+          const triggerSync = () => {
+            void syncSwarmPersonaCustomModels(cachedPersonaState, cachedProvidersState);
+          };
+          if (cachedPersonaState && cachedProvidersState) {
+            triggerSync();
           } else {
-            void ensurePersonaStateLoaded().then((st) => {
-              if (st?.personas?.length) void syncSwarmPersonaCustomModels(st);
-            });
+            if (!cachedPersonaState) {
+              void ensurePersonaStateLoaded().then(() => triggerSync());
+            } else {
+              triggerSync();
+            }
+            if (!cachedProvidersState) {
+              void ensureProvidersStateLoaded().then(() => triggerSync());
+            }
           }
         }
       }
@@ -11583,9 +12421,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     const legacySidebarBrowser = document.getElementById("agy-sidebar-browser-btn");
     if (legacySidebarBrowser) legacySidebarBrowser.remove();
-    if (shouldWalk) {
-      maskNativeGreetings();
-    }
+    maskNativeGreetings(shouldWalk);
     ensureSettingsAccountsTab(shouldWalk);
     maybeOpenWelcomeSetupModal();
     collabSync.reposition();

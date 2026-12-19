@@ -29,6 +29,8 @@ const FALLBACK_CHATGPT_MODELS = [
     configurableThinkingEffort: true,
     thinkingEfforts: ["standard", "extended"],
     defaultThinkingLevel: "standard",
+    supportsToolCalls: false,
+    supportsImages: false,
     builtin: true,
   },
   {
@@ -39,6 +41,8 @@ const FALLBACK_CHATGPT_MODELS = [
     configurableThinkingEffort: true,
     thinkingEfforts: ["standard", "extended"],
     defaultThinkingLevel: "standard",
+    supportsToolCalls: false,
+    supportsImages: false,
     builtin: true,
   },
   {
@@ -49,6 +53,8 @@ const FALLBACK_CHATGPT_MODELS = [
     configurableThinkingEffort: true,
     thinkingEfforts: ["standard", "extended"],
     defaultThinkingLevel: "standard",
+    supportsToolCalls: false,
+    supportsImages: false,
     builtin: true,
   },
   {
@@ -59,9 +65,46 @@ const FALLBACK_CHATGPT_MODELS = [
     configurableThinkingEffort: false,
     thinkingEfforts: [],
     defaultThinkingLevel: "",
+    supportsToolCalls: false,
+    supportsImages: false,
     builtin: true,
   },
 ];
+
+function cloneFallbackChatGptModels() {
+  return FALLBACK_CHATGPT_MODELS.map((m) => ({
+    ...m,
+    thinkingEfforts: Array.isArray(m.thinkingEfforts) ? [...m.thinkingEfforts] : [],
+  }));
+}
+
+function getChatGptModelLimits(modelId) {
+  const raw = String(modelId || "")
+    .trim()
+    .replace(/^persona:[^@]+@chatgpt:/i, "")
+    .replace(/^chatgpt:/i, "")
+    .toLowerCase();
+  const found = FALLBACK_CHATGPT_MODELS.find((m) => m.id.toLowerCase() === raw);
+  if (found) {
+    return { contextWindow: found.contextWindow, maxOutput: found.maxOutput };
+  }
+  if (/^gpt-6(?:\.[1-9]|-[a-z]*pro)/i.test(raw)) {
+    return { contextWindow: 1050000, maxOutput: 128000 };
+  }
+  if (/^gpt-6(?:-|$)/i.test(raw) || /^gpt-5(?:\.|(?:-|$))/i.test(raw)) {
+    return { contextWindow: 400000, maxOutput: 128000 };
+  }
+  if (/^o[134](?:-|$)/i.test(raw)) {
+    return { contextWindow: 200000, maxOutput: 100000 };
+  }
+  if (/^gpt-4\.1/i.test(raw)) {
+    return { contextWindow: 1047576, maxOutput: 32768 };
+  }
+  if (/^gpt-4o/i.test(raw)) {
+    return { contextWindow: 128000, maxOutput: 16384 };
+  }
+  return { contextWindow: 200000, maxOutput: 64000 };
+}
 
 const stickyThreads =
   globalThis.__agyChatGptStickyThreads instanceof Map
@@ -391,43 +434,69 @@ function parseChatGptModelsResponse(rawData) {
     const id = String(item.slug || item.id || item.name || "").trim();
     if (!id || seen.has(id.toLowerCase())) continue;
     seen.add(id.toLowerCase());
-    const label = String(item.title || item.displayName || item.display_name || item.name || id).trim();
-    const rawEfforts = Array.isArray(item.thinkingEfforts || item.thinking_efforts)
-      ? item.thinkingEfforts || item.thinking_efforts
-      : [];
+    const fallback = FALLBACK_CHATGPT_MODELS.find((m) => m.id.toLowerCase() === id.toLowerCase()) || null;
+    const label = String(item.title || item.displayName || item.display_name || item.name || fallback?.label || id).trim();
+    const rawEffortsInput = Array.isArray(item.thinkingEfforts)
+      ? item.thinkingEfforts
+      : Array.isArray(item.thinking_efforts)
+        ? item.thinking_efforts
+        : null;
     const mappedEfforts = [];
-    for (const ef of rawEfforts) {
-      const eId = String(typeof ef === "string" ? ef : ef?.thinking_effort || ef?.id || "").trim().toLowerCase();
-      if (!eId) continue;
-      const norm = eId === "none" ? "off" : eId === "xhigh" ? "max" : eId;
-      if (
-        ["light", "standard", "extended", "heavy", "off", "low", "medium", "high", "max"].includes(norm) &&
-        !mappedEfforts.includes(norm)
-      ) {
-        mappedEfforts.push(norm);
+    if (rawEffortsInput) {
+      for (const ef of rawEffortsInput) {
+        const eId = String(typeof ef === "string" ? ef : ef?.thinking_effort || ef?.id || "").trim().toLowerCase();
+        if (!eId) continue;
+        const norm = eId === "none" ? "off" : eId === "xhigh" ? "max" : eId;
+        if (
+          ["light", "standard", "extended", "heavy", "off", "low", "medium", "high", "max"].includes(norm) &&
+          !mappedEfforts.includes(norm)
+        ) {
+          mappedEfforts.push(norm);
+        }
       }
+    } else if (fallback && item.configurableThinkingEffort !== false) {
+      mappedEfforts.push(...fallback.thinkingEfforts);
     }
+    const configurableThinkingEffort =
+      item.configurableThinkingEffort !== undefined
+        ? Boolean(item.configurableThinkingEffort)
+        : rawEffortsInput !== null
+          ? mappedEfforts.length > 0
+          : Boolean(fallback?.configurableThinkingEffort);
+    const effectiveEfforts = configurableThinkingEffort ? mappedEfforts : [];
     const rawDefault = String(item.default_thinking_effort || item.defaultThinkingEffort || "").trim().toLowerCase();
     const normDefault = rawDefault === "none" ? "off" : rawDefault === "xhigh" ? "max" : rawDefault;
-    const defaultThinkingLevel =
-      normDefault && mappedEfforts.includes(normDefault)
+    const defaultThinkingLevel = !configurableThinkingEffort
+      ? ""
+      : normDefault && effectiveEfforts.includes(normDefault)
         ? normDefault
-        : mappedEfforts.includes("standard")
-          ? "standard"
-          : mappedEfforts.includes("medium")
-            ? "medium"
-            : mappedEfforts.includes("high")
-              ? "high"
-              : mappedEfforts[0] || "";
+        : fallback?.defaultThinkingLevel && effectiveEfforts.includes(fallback.defaultThinkingLevel)
+          ? fallback.defaultThinkingLevel
+          : effectiveEfforts.includes("standard")
+            ? "standard"
+            : effectiveEfforts.includes("medium")
+              ? "medium"
+              : effectiveEfforts.includes("high")
+                ? "high"
+                : effectiveEfforts[0] || "";
+    const parsedContextWindow = Number(
+      item.context_window || item.contextWindow || item.max_tokens || item.maxTokens || 0
+    );
+    const parsedMaxOutput = Number(
+      item.max_output_tokens || item.maxOutputTokens || item.maxOutput || 0
+    );
+    const fallbackLimits = getChatGptModelLimits(id);
     out.push({
       id,
       label: label || id,
-      contextWindow: Number(item.max_tokens || item.contextWindow || 200000),
-      maxOutput: Number(item.max_output_tokens || item.maxOutput || 64000),
+      contextWindow: parsedContextWindow > 0 ? parsedContextWindow : fallbackLimits.contextWindow,
+      maxOutput: parsedMaxOutput > 0 ? parsedMaxOutput : fallbackLimits.maxOutput,
       description: typeof item.description === "string" ? item.description : "",
-      configurableThinkingEffort: Boolean(item.configurableThinkingEffort || mappedEfforts.length > 0),
-      thinkingEfforts: mappedEfforts,
+      configurableThinkingEffort,
+      thinkingEfforts: effectiveEfforts,
       defaultThinkingLevel,
+      supportsToolCalls: false,
+      supportsImages: false,
       builtin: false,
     });
   }
@@ -488,7 +557,7 @@ async function fetchChatGptModels(session, opts = {}) {
       } catch {}
     }
   }
-  if (!session?.accessToken && !session?.cookieHeader) return [...FALLBACK_CHATGPT_MODELS];
+  if (!session?.accessToken && !session?.cookieHeader) return cloneFallbackChatGptModels();
   try {
     const headers = {
       Accept: "application/json",
@@ -510,12 +579,195 @@ async function fetchChatGptModels(session, opts = {}) {
       if (parsed.length > 0) return parsed;
     }
   } catch {}
-  return [...FALLBACK_CHATGPT_MODELS];
+  return cloneFallbackChatGptModels();
+}
+
+function parseResetDurationMs(rawValue, nowMs = Date.now()) {
+  if (rawValue === null || rawValue === undefined) return 0;
+  if (typeof rawValue === "number" && Number.isFinite(rawValue)) {
+    if (rawValue <= 0) return 0;
+    // Treat epoch ms (> 1e12) or epoch seconds (> 1e9) as timestamps; smaller numbers as seconds.
+    if (rawValue > 1e12) return Math.max(0, Math.round(rawValue - nowMs));
+    if (rawValue > 1e9) return Math.max(0, Math.round(rawValue * 1000 - nowMs));
+    return Math.round(rawValue * 1000);
+  }
+  const s = String(rawValue).trim();
+  if (!s) return 0;
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    return parseResetDurationMs(Number(s), nowMs);
+  }
+  const durRe = /(\d+(?:\.\d+)?)(ms|s|m|h|d)/gi;
+  let totalMs = 0;
+  let matched = false;
+  let m;
+  while ((m = durRe.exec(s)) !== null) {
+    matched = true;
+    const val = Number(m[1]);
+    const unit = m[2].toLowerCase();
+    if (unit === "ms") totalMs += val;
+    else if (unit === "s") totalMs += val * 1000;
+    else if (unit === "m") totalMs += val * 60_000;
+    else if (unit === "h") totalMs += val * 3_600_000;
+    else if (unit === "d") totalMs += val * 86_400_000;
+  }
+  if (matched) return Math.max(0, Math.round(totalMs));
+  const parsedDate = Date.parse(s);
+  if (Number.isFinite(parsedDate)) {
+    return Math.max(0, Math.round(parsedDate - nowMs));
+  }
+  return 0;
+}
+
+function readHeaderValue(headers, name) {
+  if (!headers) return "";
+  if (typeof headers.get === "function") {
+    return String(headers.get(name) || "").trim();
+  }
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower && v !== undefined && v !== null) {
+      return String(v).trim();
+    }
+  }
+  return "";
+}
+
+function normalizeRateLimitEntry(name, raw, nowMs) {
+  if (!raw || typeof raw !== "object") return null;
+  const limitNum = Number(raw.limit ?? raw.max_requests ?? raw.message_cap ?? raw.total ?? NaN);
+  const remNum = Number(raw.remaining ?? raw.remaining_requests ?? raw.remaining_count ?? NaN);
+  const usedNum = Number(raw.used ?? raw.usage ?? raw.current_count ?? NaN);
+  const rawPct = raw.remaining_percent ?? raw.remainingPercent;
+  let limit = Number.isFinite(limitNum) && limitNum > 0 ? limitNum : null;
+  let remaining = Number.isFinite(remNum) && remNum >= 0 ? remNum : null;
+  let used = Number.isFinite(usedNum) && usedNum >= 0 ? usedNum : null;
+  if (limit !== null && remaining === null && used !== null) {
+    remaining = Math.max(0, limit - used);
+  } else if (limit !== null && used === null && remaining !== null) {
+    used = Math.max(0, limit - remaining);
+  }
+  let remainingFraction = null;
+  if (rawPct !== undefined && rawPct !== null && Number.isFinite(Number(rawPct))) {
+    remainingFraction = Math.max(0, Math.min(1, Number(rawPct) / 100));
+  } else if (limit !== null && limit > 0 && remaining !== null) {
+    remainingFraction = Math.max(0, Math.min(1, remaining / limit));
+  }
+  const resetSource =
+    raw.reset_at ?? raw.resets_at ?? raw.resetAt ?? raw.reset_after_seconds ?? raw.resetAfterSeconds ?? raw.window_seconds ?? null;
+  const resetInMs = parseResetDurationMs(resetSource, nowMs);
+  const resetAt =
+    resetInMs > 0
+      ? new Date(nowMs + resetInMs).toISOString()
+      : typeof raw.reset_at === "string" && raw.reset_at
+        ? raw.reset_at
+        : typeof raw.resets_at === "string" && raw.resets_at
+          ? raw.resets_at
+          : null;
+  if (limit === null && remaining === null && remainingFraction === null && !resetAt) return null;
+  return {
+    name: String(name || raw.name || raw.model || raw.window || "default"),
+    limit,
+    remaining,
+    used,
+    remainingFraction,
+    remainingPercent: remainingFraction !== null ? Math.round(remainingFraction * 100) : null,
+    resetAt,
+    resetInMs,
+  };
+}
+
+function extractChatGptRateLimits(json, defaultAcct, respHeaders, nowMs) {
+  const limits = [];
+  const seen = new Set();
+  const pushEntry = (entry) => {
+    if (!entry) return;
+    const key = entry.name.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    limits.push(entry);
+  };
+
+  const sources = [
+    defaultAcct?.rate_limits,
+    defaultAcct?.limits,
+    defaultAcct?.entitlement?.rate_limits,
+    json?.rate_limits,
+    json?.limits,
+  ];
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue;
+    if (Array.isArray(src)) {
+      for (const item of src) {
+        pushEntry(normalizeRateLimitEntry(item?.name || item?.model || item?.window || "quota", item, nowMs));
+      }
+    } else {
+      for (const [k, v] of Object.entries(src)) {
+        if (v && typeof v === "object") {
+          pushEntry(normalizeRateLimitEntry(k, v, nowMs));
+        }
+      }
+    }
+  }
+
+  const reqLimit = Number(readHeaderValue(respHeaders, "x-ratelimit-limit-requests") || NaN);
+  const reqRem = Number(readHeaderValue(respHeaders, "x-ratelimit-remaining-requests") || NaN);
+  const reqReset = readHeaderValue(respHeaders, "x-ratelimit-reset-requests");
+  if (Number.isFinite(reqLimit) || Number.isFinite(reqRem) || reqReset) {
+    pushEntry(
+      normalizeRateLimitEntry(
+        "requests",
+        {
+          limit: Number.isFinite(reqLimit) ? reqLimit : undefined,
+          remaining: Number.isFinite(reqRem) ? reqRem : undefined,
+          reset_at: reqReset || undefined,
+        },
+        nowMs
+      )
+    );
+  }
+
+  const tokLimit = Number(readHeaderValue(respHeaders, "x-ratelimit-limit-tokens") || NaN);
+  const tokRem = Number(readHeaderValue(respHeaders, "x-ratelimit-remaining-tokens") || NaN);
+  const tokReset = readHeaderValue(respHeaders, "x-ratelimit-reset-tokens");
+  if (Number.isFinite(tokLimit) || Number.isFinite(tokRem) || tokReset) {
+    pushEntry(
+      normalizeRateLimitEntry(
+        "tokens",
+        {
+          limit: Number.isFinite(tokLimit) ? tokLimit : undefined,
+          remaining: Number.isFinite(tokRem) ? tokRem : undefined,
+          reset_at: tokReset || undefined,
+        },
+        nowMs
+      )
+    );
+  }
+
+  return limits;
+}
+
+function buildCooldownInfo(sessionCooldownUntilMs, headerRetryAfterMs, nowMs, reason = "") {
+  const sessionUntil = Number(sessionCooldownUntilMs) || 0;
+  const headerUntil = headerRetryAfterMs > 0 ? nowMs + headerRetryAfterMs : 0;
+  const untilMs = Math.max(sessionUntil, headerUntil);
+  const active = untilMs > nowMs;
+  return {
+    cooldownUntilMs: active ? untilMs : 0,
+    cooldown: {
+      active,
+      untilMs: active ? untilMs : 0,
+      remainingMs: active ? Math.max(0, untilMs - nowMs) : 0,
+      reason: active ? reason || (headerUntil >= sessionUntil ? "rate_limited" : "cooldown") : "",
+    },
+  };
 }
 
 async function fetchChatGptWebUsage(session, opts = {}) {
   const fetchImpl = opts.fetchImpl || fetch;
+  const nowMs = typeof opts.now === "function" ? opts.now() : Date.now();
   if (!session?.accessToken && !session?.cookieHeader) return null;
+  const fallbackPlanType = String(session?.planType || "").trim();
+  const baseCooldown = buildCooldownInfo(session?.cooldownUntilMs, 0, nowMs);
   try {
     const headers = {
       Accept: "application/json",
@@ -532,18 +784,147 @@ async function fetchChatGptWebUsage(session, opts = {}) {
       fetchOpts.signal = AbortSignal.timeout(8_000);
     }
     const resp = await fetchImpl(opts.accountsCheckUrl || CHATGPT_ACCOUNTS_CHECK_URL, fetchOpts);
-    if (!resp || !resp.ok) return null;
+    if (!resp) {
+      return {
+        ok: false,
+        status: "error",
+        httpStatus: 0,
+        planType: fallbackPlanType,
+        isActive: true,
+        expiresAt: null,
+        rateLimited: baseCooldown.cooldown.active,
+        rateLimits: [],
+        remainingFraction: null,
+        remainingPercent: null,
+        resetAt: null,
+        cooldownUntilMs: baseCooldown.cooldownUntilMs,
+        cooldown: baseCooldown.cooldown,
+        error: "No response from ChatGPT usage endpoint.",
+        fetchedAt: new Date(nowMs).toISOString(),
+      };
+    }
+
+    const httpStatus = Number(resp.status) || 0;
+    const retryAfterMs = parseResetDurationMs(readHeaderValue(resp.headers, "retry-after"), nowMs);
+
+    if (httpStatus === 429) {
+      const effectiveRetryMs = retryAfterMs > 0 ? retryAfterMs : DEFAULT_COOLDOWN_MS;
+      const cd = buildCooldownInfo(session?.cooldownUntilMs, effectiveRetryMs, nowMs, "rate_limited");
+      const rateLimits = extractChatGptRateLimits(null, null, resp.headers, nowMs);
+      return {
+        ok: false,
+        status: "rate_limited",
+        httpStatus: 429,
+        planType: fallbackPlanType,
+        isActive: true,
+        expiresAt: null,
+        rateLimited: true,
+        rateLimits,
+        remainingFraction: 0,
+        remainingPercent: 0,
+        resetAt: cd.cooldownUntilMs > 0 ? new Date(cd.cooldownUntilMs).toISOString() : null,
+        cooldownUntilMs: cd.cooldownUntilMs,
+        cooldown: cd.cooldown,
+        error: "ChatGPT rate limit reached (HTTP 429).",
+        fetchedAt: new Date(nowMs).toISOString(),
+      };
+    }
+
+    if (httpStatus === 401 || httpStatus === 403) {
+      return {
+        ok: false,
+        status: "unauthorized",
+        httpStatus,
+        planType: fallbackPlanType,
+        isActive: false,
+        expiresAt: null,
+        rateLimited: baseCooldown.cooldown.active,
+        rateLimits: [],
+        remainingFraction: null,
+        remainingPercent: null,
+        resetAt: null,
+        cooldownUntilMs: baseCooldown.cooldownUntilMs,
+        cooldown: baseCooldown.cooldown,
+        error: `ChatGPT session unauthorized (HTTP ${httpStatus}).`,
+        fetchedAt: new Date(nowMs).toISOString(),
+      };
+    }
+
+    if (!resp.ok) {
+      return {
+        ok: false,
+        status: "error",
+        httpStatus,
+        planType: fallbackPlanType,
+        isActive: true,
+        expiresAt: null,
+        rateLimited: baseCooldown.cooldown.active,
+        rateLimits: [],
+        remainingFraction: null,
+        remainingPercent: null,
+        resetAt: null,
+        cooldownUntilMs: baseCooldown.cooldownUntilMs,
+        cooldown: baseCooldown.cooldown,
+        error: `ChatGPT usage check failed (HTTP ${httpStatus}).`,
+        fetchedAt: new Date(nowMs).toISOString(),
+      };
+    }
+
     const json = await resp.json();
     const defaultAcct = json?.accounts?.default || Object.values(json?.accounts || {})[0] || {};
     const ent = defaultAcct?.entitlement || {};
-    const planType = String(ent.subscription_plan || defaultAcct?.account?.plan_type || "").trim();
+    const planType = String(ent.subscription_plan || defaultAcct?.account?.plan_type || fallbackPlanType || "").trim();
+    const isActive = ent.has_active_subscription !== false && !defaultAcct?.account?.is_deactivated;
+    const expiresAt = typeof ent.expires_at === "string" && ent.expires_at.trim() ? ent.expires_at.trim() : null;
+    const rateLimits = extractChatGptRateLimits(json, defaultAcct, resp.headers, nowMs);
+    const exhaustedLimit = rateLimits.find(
+      (r) => (r.remaining !== null && r.remaining <= 0) || (r.remainingFraction !== null && r.remainingFraction <= 0)
+    );
+    const limitCooldownMs = exhaustedLimit?.resetInMs > 0 ? exhaustedLimit.resetInMs : retryAfterMs;
+    const cd = buildCooldownInfo(
+      session?.cooldownUntilMs,
+      limitCooldownMs,
+      nowMs,
+      exhaustedLimit ? "rate_limited" : ""
+    );
+    const primaryLimit = rateLimits.find((r) => r.remainingFraction !== null) || rateLimits[0] || null;
+    const rateLimited = Boolean(exhaustedLimit || cd.cooldown.active);
+
     return {
+      ok: true,
+      status: rateLimited ? "rate_limited" : "ok",
+      httpStatus: httpStatus || 200,
       planType,
-      isActive: ent.has_active_subscription !== false,
-      fetchedAt: new Date().toISOString(),
+      isActive,
+      expiresAt,
+      rateLimited,
+      rateLimits,
+      remainingFraction: primaryLimit?.remainingFraction ?? null,
+      remainingPercent: primaryLimit?.remainingPercent ?? null,
+      resetAt: primaryLimit?.resetAt || (cd.cooldownUntilMs > 0 ? new Date(cd.cooldownUntilMs).toISOString() : null),
+      cooldownUntilMs: cd.cooldownUntilMs,
+      cooldown: cd.cooldown,
+      error: null,
+      fetchedAt: new Date(nowMs).toISOString(),
     };
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      ok: false,
+      status: "error",
+      httpStatus: 0,
+      planType: fallbackPlanType,
+      isActive: true,
+      expiresAt: null,
+      rateLimited: baseCooldown.cooldown.active,
+      rateLimits: [],
+      remainingFraction: null,
+      remainingPercent: null,
+      resetAt: null,
+      cooldownUntilMs: baseCooldown.cooldownUntilMs,
+      cooldown: baseCooldown.cooldown,
+      error: String(err?.message || "ChatGPT usage request failed."),
+      fetchedAt: new Date(nowMs).toISOString(),
+    };
   }
 }
 
@@ -852,7 +1233,7 @@ function createChatGptProviderManager({
   now = () => Date.now(),
   autoSyncCos = true,
 } = {}) {
-  let cachedCatalog = [...FALLBACK_CHATGPT_MODELS];
+  let cachedCatalog = cloneFallbackChatGptModels();
   let lastCosSyncAtMs = 0;
   let lastCosMtimeMs = 0;
   let loginState = { status: "idle", message: "", browserProfileDir: "" };
@@ -1083,9 +1464,12 @@ function createChatGptProviderManager({
         target.accessToken = sess.accessToken;
         if (sess.email) target.email = sess.email;
         if (sess.name && (!target.label || target.label.startsWith("ChatGPT"))) target.label = sess.name;
-        if (usage) {
+        if (usage && (usage.ok !== false || usage.rateLimited)) {
           target.usage = usage;
           if (usage.planType) target.planType = usage.planType;
+          if (usage.rateLimited && usage.cooldownUntilMs > (Number(target.cooldownUntilMs) || 0)) {
+            target.cooldownUntilMs = usage.cooldownUntilMs;
+          }
         }
         target.updatedAtMs = now();
         writeStore(freshStore);
@@ -1393,6 +1777,7 @@ module.exports = {
   CHATGPT_AUTH_SESSION_URL,
   CHATGPT_ACCOUNTS_CHECK_URL,
   FALLBACK_CHATGPT_MODELS,
+  getChatGptModelLimits,
   getCosConfigDirs,
   findCosCookieDbPaths,
   readCosCookiesSafe,

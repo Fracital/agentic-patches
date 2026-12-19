@@ -10,6 +10,9 @@ const HUB_SUFFIX_CHECK = Buffer.from([0x80, 0x7a, 0x02, 0x62]); // cmpb $0x62, 2
 const NOP6 = Buffer.from([0x90, 0x90, 0x90, 0x90, 0x90, 0x90]);
 const PRECEDING_WINDOW = 32;
 
+export const CUSTOM_MODELS_GUARD_NOT_FOUND = "GUARD_NOT_FOUND";
+export const CUSTOM_MODELS_SKIP_REASON = "hubCustomModels guard not present in this build";
+
 export { parseElf64Sections };
 
 /** Locate the is_jetski early-return jne guard in language_server.(*hubCustomModels).watch. */
@@ -19,6 +22,9 @@ export function findCustomModelsPatchSite(data) {
   if (!textSec) throw new Error("Missing .text section");
 
   const { addr: textAddr, offset: textOff, size: textSize } = textSec;
+  if (textOff < 0 || textSize < 0 || textOff + textSize > data.length) {
+    throw new Error("Invalid .text section bounds");
+  }
   const rawText = data.subarray(textOff, textOff + textSize);
 
   const matches = [];
@@ -67,7 +73,9 @@ export function findCustomModelsPatchSite(data) {
   }
 
   if (matches.length === 0) {
-    throw new Error("Could not locate hubCustomModels is_jetski guard in .text");
+    const err = new Error("Could not locate hubCustomModels is_jetski guard in .text");
+    err.code = CUSTOM_MODELS_GUARD_NOT_FOUND;
+    throw err;
   }
   if (matches.length > 1) {
     throw new Error(`Ambiguous hubCustomModels is_jetski guard: found ${matches.length} matches`);
@@ -98,7 +106,19 @@ export function patchLanguageServerCustomModels(lsPath, opts = {}) {
     };
   }
 
-  const site = findCustomModelsPatchSite(data);
+  let site;
+  try {
+    site = findCustomModelsPatchSite(data);
+  } catch (err) {
+    if (err?.code === CUSTOM_MODELS_GUARD_NOT_FOUND) {
+      return {
+        status: "skipped",
+        reason: CUSTOM_MODELS_SKIP_REASON,
+        lsPath: resolved,
+      };
+    }
+    throw err;
+  }
   if (opts.checkOnly) {
     return { status: site.alreadyPatched ? "patched" : "unpatched", lsPath: resolved, ...site };
   }

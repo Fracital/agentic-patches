@@ -8,10 +8,13 @@ const {
   applyDefaultNeonMediumToAvailableModels,
   applyNeonModelLockToAvailableModels,
   rewriteLockedGenerateBody,
+  parseExplicitPersonaSpec,
+  extractRequestThinkingLevel,
 } = require("../patches/antigravity/accountProxy.js");
 const {
   reconcileAnthropicToolBlocks,
   trimMessagesToContextBudget,
+  estimatePayloadTokens,
 } = require("../patches/antigravity/toolCompat.js");
 
 const GENERATE_URL = "/v1internal:generateContent";
@@ -595,4 +598,66 @@ test("toolCompat reconcileAnthropicToolBlocks does not mutate caller content and
   );
   assert.ok(trimmed.messages.length < origLen);
   assert.equal(trimmed.messages[0].role, "user");
+});
+
+test("toolCompat estimatePayloadTokens supports Anthropic/OpenAI and Gemini-shaped payloads", () => {
+  const anthropicEst = estimatePayloadTokens({
+    system: "You are a helpful coding assistant.",
+    tools: [{ name: "read_file" }],
+    messages: [{ role: "user", content: "Hello world!" }],
+  });
+  assert.ok(anthropicEst > 0);
+
+  const geminiWrapped = {
+    model: "persona:raw@minimax:MiniMax-M4",
+    request: {
+      systemInstruction: { parts: [{ text: "You are a helpful coding assistant." }] },
+      tools: [{ functionDeclarations: [{ name: "read_file" }] }],
+      contents: [{ role: "user", parts: [{ text: "Hello world!" }] }],
+    },
+  };
+  const geminiEst = estimatePayloadTokens(geminiWrapped);
+  assert.ok(geminiEst > 0);
+  // Wrapper metadata like `model` should not inflate the estimate; payload with extra top-level metadata matches.
+  const geminiWithExtraMeta = {
+    ...geminiWrapped,
+    extraMetadata: "z".repeat(5000),
+  };
+  assert.equal(estimatePayloadTokens(geminiWithExtraMeta), geminiEst);
+
+  const genContentReqEst = estimatePayloadTokens({
+    generateContentRequest: {
+      contents: [{ role: "user", parts: [{ text: "Count these tokens please" }] }],
+    },
+  });
+  assert.ok(genContentReqEst > 0);
+});
+
+test("parseExplicitPersonaSpec parses optional :effort suffix while preserving model colons", () => {
+  assert.deepEqual(parseExplicitPersonaSpec("persona:raw@minimax:MiniMax-M4:high"), {
+    variantId: "raw@minimax:MiniMax-M4",
+    thinkingLevel: "high",
+  });
+  assert.deepEqual(parseExplicitPersonaSpec("persona:raw@chatgpt:gpt-5.4:xhigh"), {
+    variantId: "raw@chatgpt:gpt-5.4",
+    thinkingLevel: "max",
+  });
+  assert.deepEqual(parseExplicitPersonaSpec("persona:kali@native:low"), {
+    variantId: "kali@native",
+    thinkingLevel: "low",
+  });
+  assert.deepEqual(parseExplicitPersonaSpec("persona:raw@opencode:qwen3:32b:free"), {
+    variantId: "raw@opencode:qwen3:32b:free",
+    thinkingLevel: "",
+  });
+  assert.deepEqual(parseExplicitPersonaSpec("persona:raw@opencode:qwen3:32b:free:medium"), {
+    variantId: "raw@opencode:qwen3:32b:free",
+    thinkingLevel: "medium",
+  });
+  assert.equal(
+    extractRequestThinkingLevel({
+      request: { generationConfig: { thinkingConfig: { thinkingLevel: "HIGH" } } },
+    }),
+    "high"
+  );
 });

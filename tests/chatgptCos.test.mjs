@@ -250,3 +250,147 @@ test("ChatGPT effort clamping: gpt-6-luna omits thinking_effort and gpt-6.1-terr
   assert.equal(terra.thinking_effort, "extended");
   assert.notEqual(terra.thinking_effort, "xhigh");
 });
+
+test("ChatGPT/COS model metadata consistently exposes capability flags, thinking efforts, and context limits", () => {
+  for (const model of chatgptCos.FALLBACK_CHATGPT_MODELS) {
+    assert.equal(typeof model.configurableThinkingEffort, "boolean");
+    assert.equal(Array.isArray(model.thinkingEfforts), true);
+    assert.equal(model.supportsToolCalls, false);
+    assert.equal(model.supportsImages, false);
+    assert.ok(model.contextWindow >= 400000);
+    assert.ok(model.maxOutput >= 64000);
+  }
+
+  // Live response missing max_tokens / thinking_efforts inherits accurate COS limits and thinking config.
+  const parsed = chatgptCos.parseChatGptModelsResponse({
+    models: [
+      { slug: "gpt-6.3-astra", title: "GPT-6.3 Astra" },
+      { slug: "gpt-6-luna", title: "GPT-6 Luna" },
+      { slug: "gpt-6.2-sol", title: "GPT-6.2 Sol", configurableThinkingEffort: false },
+    ],
+  });
+  assert.equal(parsed.length, 3);
+  assert.equal(parsed[0].contextWindow, 1050000);
+  assert.equal(parsed[0].maxOutput, 128000);
+  assert.equal(parsed[0].configurableThinkingEffort, true);
+  assert.deepEqual(parsed[0].thinkingEfforts, ["standard", "extended"]);
+  assert.equal(parsed[0].supportsToolCalls, false);
+  assert.equal(parsed[0].supportsImages, false);
+
+  assert.equal(parsed[1].contextWindow, 400000);
+  assert.equal(parsed[1].maxOutput, 64000);
+  assert.equal(parsed[1].configurableThinkingEffort, false);
+  assert.deepEqual(parsed[1].thinkingEfforts, []);
+  assert.equal(parsed[1].supportsToolCalls, false);
+  assert.equal(parsed[1].supportsImages, false);
+
+  assert.equal(parsed[2].configurableThinkingEffort, false);
+  assert.deepEqual(parsed[2].thinkingEfforts, []);
+  assert.equal(parsed[2].supportsToolCalls, false);
+  assert.equal(parsed[2].supportsImages, false);
+
+  assert.deepEqual(chatgptCos.getChatGptModelLimits("gpt-6.3-astra"), {
+    contextWindow: 1050000,
+    maxOutput: 128000,
+  });
+  assert.deepEqual(chatgptCos.getChatGptModelLimits("gpt-6-luna"), {
+    contextWindow: 400000,
+    maxOutput: 64000,
+  });
+});
+
+test("fetchChatGptWebUsage returns structured quota, rate-limit, and cooldown metadata", async () => {
+  const fixedNow = 1_760_000_000_000;
+  assert.equal(await chatgptCos.fetchChatGptWebUsage({}), null);
+
+  // 200 OK with plan, rate_limits, and headers
+  const okUsage = await chatgptCos.fetchChatGptWebUsage(
+    { accessToken: "tok-ok", planType: "plus" },
+    {
+      now: () => fixedNow,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: new Map([
+          ["x-ratelimit-limit-requests", "80"],
+          ["x-ratelimit-remaining-requests", "60"],
+          ["x-ratelimit-reset-requests", "15m0s"],
+        ]),
+        json: async () => ({
+          accounts: {
+            default: {
+              account: { plan_type: "plus", is_deactivated: false },
+              entitlement: {
+                subscription_plan: "chatgptplusplan",
+                has_active_subscription: true,
+                expires_at: "2027-01-01T00:00:00Z",
+              },
+            },
+          },
+        }),
+      }),
+    }
+  );
+  assert.equal(okUsage.ok, true);
+  assert.equal(okUsage.status, "ok");
+  assert.equal(okUsage.planType, "chatgptplusplan");
+  assert.equal(okUsage.isActive, true);
+  assert.equal(okUsage.rateLimited, false);
+  assert.equal(okUsage.remainingFraction, 0.75);
+  assert.equal(okUsage.remainingPercent, 75);
+  assert.equal(okUsage.rateLimits.length, 1);
+  assert.equal(okUsage.rateLimits[0].name, "requests");
+  assert.equal(okUsage.rateLimits[0].limit, 80);
+  assert.equal(okUsage.rateLimits[0].remaining, 60);
+  assert.equal(okUsage.cooldown.active, false);
+
+  // 429 rate-limited with Retry-After
+  const limitedUsage = await chatgptCos.fetchChatGptWebUsage(
+    { accessToken: "tok-429", planType: "pro" },
+    {
+      now: () => fixedNow,
+      fetchImpl: async () => ({
+        ok: false,
+        status: 429,
+        headers: new Map([["retry-after", "120"]]),
+      }),
+    }
+  );
+  assert.equal(limitedUsage.ok, false);
+  assert.equal(limitedUsage.status, "rate_limited");
+  assert.equal(limitedUsage.httpStatus, 429);
+  assert.equal(limitedUsage.rateLimited, true);
+  assert.equal(limitedUsage.remainingFraction, 0);
+  assert.equal(limitedUsage.remainingPercent, 0);
+  assert.equal(limitedUsage.cooldown.active, true);
+  assert.equal(limitedUsage.cooldownUntilMs, fixedNow + 120_000);
+  assert.equal(limitedUsage.cooldown.remainingMs, 120_000);
+
+  // 401 unauthorized
+  const unauthUsage = await chatgptCos.fetchChatGptWebUsage(
+    { cookieHeader: "__Secure-next-auth.session-token=abc" },
+    {
+      now: () => fixedNow,
+      fetchImpl: async () => ({ ok: false, status: 401, headers: new Map() }),
+    }
+  );
+  assert.equal(unauthUsage.ok, false);
+  assert.equal(unauthUsage.status, "unauthorized");
+  assert.equal(unauthUsage.isActive, false);
+
+  // Network error preserves existing session cooldown without throwing
+  const errUsage = await chatgptCos.fetchChatGptWebUsage(
+    { accessToken: "tok-err", cooldownUntilMs: fixedNow + 45_000 },
+    {
+      now: () => fixedNow,
+      fetchImpl: async () => {
+        throw new Error("socket hang up");
+      },
+    }
+  );
+  assert.equal(errUsage.ok, false);
+  assert.equal(errUsage.status, "error");
+  assert.equal(errUsage.cooldown.active, true);
+  assert.equal(errUsage.cooldown.remainingMs, 45_000);
+  assert.equal(errUsage.rateLimited, true);
+});

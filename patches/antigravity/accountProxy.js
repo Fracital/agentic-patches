@@ -14,6 +14,7 @@ const toolCompatPath = path.join(path.dirname(personaModPath), "toolCompat.js");
 const chatgptCosPath = path.join(path.dirname(personaModPath), "chatgptCos.js");
 let loadedPersonaMod = null;
 let loadedChatgptCos = null;
+let loadedToolCompat = null;
 let loadedMtimeKey = "";
 let lastStatCheckMs = 0;
 let personaModGeneration = 0;
@@ -49,13 +50,20 @@ function reloadPersonaModIfChanged(force = false) {
     delete require.cache[personaModPath];
     const fresh = require(personaModPath);
     let freshCg = null;
+    let freshTc = null;
     try {
       freshCg = require(chatgptCosPath);
     } catch (cgErr) {
       try { console.error("[accountProxy] failed to load chatgptCos.js:", cgErr?.message || cgErr); } catch {}
     }
+    try {
+      freshTc = require(toolCompatPath);
+    } catch (tcErr) {
+      try { console.error("[accountProxy] failed to load toolCompat.js:", tcErr?.message || tcErr); } catch {}
+    }
     loadedPersonaMod = fresh;
     loadedChatgptCos = freshCg;
+    loadedToolCompat = freshTc;
     loadedMtimeKey = key;
     personaModGeneration += 1;
   } catch (err) {
@@ -65,6 +73,28 @@ function reloadPersonaModIfChanged(force = false) {
 }
 
 reloadPersonaModIfChanged(true);
+
+const toolCompat = new Proxy(
+  {},
+  {
+    get(_t, prop) {
+      reloadPersonaModIfChanged();
+      return loadedToolCompat ? loadedToolCompat[prop] : undefined;
+    },
+    has(_t, prop) {
+      reloadPersonaModIfChanged();
+      return Boolean(loadedToolCompat && prop in loadedToolCompat);
+    },
+    ownKeys() {
+      reloadPersonaModIfChanged();
+      return loadedToolCompat ? Reflect.ownKeys(loadedToolCompat) : [];
+    },
+    getOwnPropertyDescriptor(_t, prop) {
+      reloadPersonaModIfChanged();
+      return loadedToolCompat ? Object.getOwnPropertyDescriptor(loadedToolCompat, prop) : undefined;
+    },
+  }
+);
 
 const chatgptCos = new Proxy(
   {},
@@ -3781,11 +3811,24 @@ class AccountProxyManager {
     }
 
     const startedAt = Date.now();
+    const prompt = buildTabCompletePrompt(prefix, suffix, recentContext);
     const candidates = this.chooseCandidateOrder("gemini");
     if (!candidates.length) {
-      return sendJson(200, { suggestion: "", model: "", latencyMs: Date.now() - startedAt, error: "No Google account available" });
+      const fallback = await this.tryTabCompleteFastProviderFallback(prompt, prefix);
+      if (fallback?.ok) {
+        return sendJson(200, {
+          suggestion: fallback.suggestion,
+          model: fallback.model,
+          latencyMs: Date.now() - startedAt,
+        });
+      }
+      return sendJson(200, {
+        suggestion: "",
+        model: "",
+        latencyMs: Date.now() - startedAt,
+        error: fallback?.error || "No Google account available",
+      });
     }
-    const prompt = buildTabCompletePrompt(prefix, suffix, recentContext);
     const modelsToTry = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite"];
     const base = String(upstreamBase || DEFAULT_CLOUD_CODE_UPSTREAM).replace(/\/+$/, "");
 
@@ -3854,6 +3897,166 @@ class AccountProxyManager {
     });
   }
 
+  async tryTabCompleteFastProviderFallback(prompt, prefix) {
+    let lastErr = "";
+    const buildPayload = (modelId) => ({
+      model: modelId,
+      request: {
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.2,
+          maxOutputTokens: 48,
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+      },
+    });
+    const parseGeminiCompletion = (memRes) => {
+      if (!memRes || memRes.statusCode < 200 || memRes.statusCode >= 300) return null;
+      try {
+        const data = JSON.parse(memRes.getBodyText());
+        const parts =
+          data?.response?.candidates?.[0]?.content?.parts ||
+          data?.candidates?.[0]?.content?.parts ||
+          [];
+        const rawText = parts
+          .filter((part) => part && !part.thought && typeof part.text === "string")
+          .map((part) => part.text)
+          .join("");
+        return sanitizeTabCompletion(prefix, rawText);
+      } catch {
+        return null;
+      }
+    };
+
+    // 1. MiniMax fast models (MiniMax-M3.1-Flash, DeepSeek-Flash)
+    try {
+      const pSettings = this.getPersonaSettings("");
+      const loginMgr = this.getMinimaxLoginManager();
+      const mmCandidates = await loginMgr.getCandidateAccounts(pSettings.region);
+      if (mmCandidates.length === 0 && pSettings.apiKey) {
+        mmCandidates.push({
+          id: "__legacy_key__",
+          authMode: "api-key",
+          apiKey: pSettings.apiKey,
+          region: pSettings.region,
+          apiBaseUrl: pSettings.apiBaseUrl,
+        });
+      }
+      if (mmCandidates.length > 0) {
+        const acct = mmCandidates[0];
+        for (const modelId of ["MiniMax-M3.1-Flash", "DeepSeek-Flash"]) {
+          try {
+            const memRes = createMemoryJsonResponse();
+            const payload = buildPayload(modelId);
+            await personaMod.handleMinimaxProxyRequest({
+              reqUrl: "/v1internal:generateContent",
+              reqBody: Buffer.from(JSON.stringify(payload), "utf8"),
+              reqObj: payload,
+              persona: null,
+              modelId,
+              authMode: acct.authMode,
+              accessToken: acct.accessToken || "",
+              apiKey: acct.apiKey || "",
+              region: acct.region || pSettings.region,
+              apiBaseUrl: acct.apiBaseUrl || pSettings.apiBaseUrl,
+              req: null,
+              res: memRes,
+              thinkingLevel: "low",
+              useMinimaxCodePrompt: false,
+              useMinimaxCodeToolDefs: false,
+              conversationId: "",
+              accountId: acct.id || "",
+              role: "direct",
+              skipWriteOnStatus: [],
+            });
+            const suggestion = parseGeminiCompletion(memRes);
+            if (suggestion !== null) {
+              return { ok: true, suggestion, model: modelId };
+            }
+            lastErr = `MiniMax HTTP ${memRes.statusCode}`;
+          } catch (err) {
+            lastErr = String(err?.message || err);
+          }
+        }
+      }
+    } catch (err) {
+      lastErr = String(err?.message || err);
+    }
+
+    // 2. OpenCode fast model
+    try {
+      const ocMgr = this.getOpencodeProviderManager();
+      const freeEnabled = this.getOpencodeFreeModelsEnabled();
+      const ocCandidates = ocMgr.getCandidates();
+      const ocState = ocMgr.listAccounts();
+      const ocModels = Array.isArray(ocState?.models) ? ocState.models : [];
+      const eligible = ocModels.filter((m) => m && m.id && (!m.isFree || freeEnabled) && (ocCandidates.length > 0 || (m.isFree && freeEnabled)));
+      const fastEntry =
+        eligible.find((m) => /flash|fast|lite|mini|haiku/i.test(String(m.id))) ||
+        eligible[0] ||
+        null;
+      if (fastEntry) {
+        const acct = ocCandidates[0] || { id: "__opencode_public__", apiKey: "public" };
+        const memRes = createMemoryJsonResponse();
+        const payload = buildPayload(fastEntry.id);
+        await personaMod.handleOpencodeProxyRequest({
+          reqUrl: "/v1internal:generateContent",
+          reqBody: Buffer.from(JSON.stringify(payload), "utf8"),
+          reqObj: payload,
+          persona: null,
+          modelId: fastEntry.id,
+          catalogEntry: fastEntry,
+          apiKey: acct.apiKey || "public",
+          thinkingLevel: "off",
+          conversationId: "",
+          req: null,
+          res: memRes,
+          skipWriteOnStatus: [],
+        });
+        const suggestion = parseGeminiCompletion(memRes);
+        if (suggestion !== null) {
+          return { ok: true, suggestion, model: fastEntry.id };
+        }
+        lastErr = `OpenCode HTTP ${memRes.statusCode}`;
+      }
+    } catch (err) {
+      lastErr = String(err?.message || err);
+    }
+
+    // 3. AI Studio fast model
+    try {
+      const aisMgr = this.getAiStudioProviderManager();
+      const aisCandidates = aisMgr.getCandidates();
+      if (aisCandidates.length > 0) {
+        const acct = aisCandidates[0];
+        const modelId = "gemini-2.5-flash";
+        const memRes = createMemoryJsonResponse();
+        const payload = buildPayload(modelId);
+        await personaMod.handleAiStudioProxyRequest({
+          reqUrl: "/v1internal:generateContent",
+          reqBody: Buffer.from(JSON.stringify(payload), "utf8"),
+          reqObj: payload,
+          persona: null,
+          modelId,
+          apiKey: acct.apiKey || "",
+          thinkingLevel: "off",
+          req: null,
+          res: memRes,
+          skipWriteOnStatus: [],
+        });
+        const suggestion = parseGeminiCompletion(memRes);
+        if (suggestion !== null) {
+          return { ok: true, suggestion, model: modelId };
+        }
+        lastErr = `AI Studio HTTP ${memRes.statusCode}`;
+      }
+    } catch (err) {
+      lastErr = String(err?.message || err);
+    }
+
+    return { ok: false, error: lastErr || "No Google account available" };
+  }
+
   setRemoteSyncClient(client) {
     this.remoteSyncClient = client || null;
   }
@@ -3909,6 +4112,7 @@ class AccountProxyManager {
       this.aiStudioProviderManager = null;
       this.opencodeProviderManager = null;
       this.chatgptProviderManager = null;
+      this._chatgptUsageCache = null;
       this._personaModGen = personaModGeneration;
     }
   }
@@ -4059,11 +4263,122 @@ class AccountProxyManager {
     return value;
   }
 
+  async getChatGptUsageSummary(forceRefresh = false) {
+    const CACHE_TTL_MS = 60_000;
+    const nowMs = Date.now();
+    const cgMgr = this.getChatGptProviderManager();
+    const state = cgMgr.listAccounts();
+    const accounts = Array.isArray(state?.accounts) ? state.accounts : [];
+    const candidates = cgMgr.getCandidates();
+    const primary = candidates[0] || null;
+    const cacheKey = primary ? `${primary.id}:${primary.updatedAtMs || 0}:${accounts.length}` : "none";
+
+    if (
+      !forceRefresh &&
+      this._chatgptUsageCache &&
+      this._chatgptUsageCache.key === cacheKey &&
+      nowMs - this._chatgptUsageCache.atMs < CACHE_TTL_MS
+    ) {
+      return { ...this._chatgptUsageCache.value, cached: true };
+    }
+    if (!forceRefresh && this._chatgptUsageInFlight && this._chatgptUsageInFlightKey === cacheKey) {
+      return this._chatgptUsageInFlight;
+    }
+
+    const run = (async () => {
+      const pooled = accounts.filter((a) => a && a.inPool !== false);
+      const readyCount = pooled.filter((a) => !a.inCooldown && (Number(a.cooldownUntilMs) || 0) <= nowMs).length;
+      if (!primary) {
+        const emptyVal = {
+          ok: true,
+          connected: false,
+          activeAccountId: state?.activeId || "",
+          planType: "",
+          usage: null,
+          readyCount: 0,
+          totalCount: pooled.length,
+          accounts: [],
+          fetchedAt: new Date(nowMs).toISOString(),
+          cached: false,
+        };
+        this._chatgptUsageCache = { key: cacheKey, atMs: Date.now(), value: emptyVal };
+        return emptyVal;
+      }
+
+      let liveUsage = null;
+      let fetchError = "";
+      try {
+        if (typeof chatgptCos.fetchChatGptWebUsage === "function") {
+          liveUsage = await chatgptCos.fetchChatGptWebUsage(primary);
+        }
+      } catch (err) {
+        fetchError = String(err?.message || err);
+      }
+      const effectiveUsage = liveUsage || primary.usage || null;
+      const sanitizedAccounts = accounts.map((a) => {
+        const cdUntil = Number(a.cooldownUntilMs) || 0;
+        const isPrimary = a.id === primary.id;
+        return {
+          id: a.id,
+          label: a.label || "",
+          email: a.email || "",
+          planType: (isPrimary && effectiveUsage?.planType) || a.planType || "",
+          inPool: a.inPool !== false,
+          inCooldown: Boolean(a.inCooldown || cdUntil > nowMs),
+          cooldownUntilMs: cdUntil > nowMs ? cdUntil : 0,
+          usage: isPrimary ? effectiveUsage : a.usage || null,
+        };
+      });
+      const value = {
+        ok: true,
+        connected: true,
+        activeAccountId: state?.activeId || primary.id || "",
+        planType: effectiveUsage?.planType || primary.planType || "",
+        usage: effectiveUsage,
+        readyCount,
+        totalCount: pooled.length,
+        accounts: sanitizedAccounts,
+        fetchedAt: effectiveUsage?.fetchedAt || new Date().toISOString(),
+        cached: false,
+        ...(fetchError ? { error: fetchError } : {}),
+      };
+      this._chatgptUsageCache = { key: cacheKey, atMs: Date.now(), value };
+      return value;
+    })();
+
+    this._chatgptUsageInFlight = run;
+    this._chatgptUsageInFlightKey = cacheKey;
+    try {
+      return await run;
+    } finally {
+      if (this._chatgptUsageInFlight === run) {
+        this._chatgptUsageInFlight = null;
+        this._chatgptUsageInFlightKey = "";
+      }
+    }
+  }
+
   buildProvidersStatePayload() {
+    const claudeState = this.getClaudeProviderManager().listAccounts();
     const opencodeState = this.getOpencodeProviderManager().listAccounts();
     const freeModelsEnabled = this.getOpencodeFreeModelsEnabled();
+    const claudeSnap = getClaudeDesktopQuotaSnapshot();
+    const quotaSnapshot = claudeSnap
+      ? {
+          remainingFraction: typeof claudeSnap.frac === "number" ? claudeSnap.frac : 0,
+          frac: typeof claudeSnap.frac === "number" ? claudeSnap.frac : 0,
+          resetTime: claudeSnap.resetTime || null,
+          readyCount: Number(claudeSnap.readyCount) || 0,
+          totalCount: Number(claudeSnap.totalCount) || 0,
+          hasAccounts: Boolean(claudeSnap.hasAccounts),
+          description: claudeSnap.description || "",
+        }
+      : null;
     return {
-      claude: this.getClaudeProviderManager().listAccounts(),
+      claude: {
+        ...claudeState,
+        quotaSnapshot,
+      },
       aistudio: this.getAiStudioProviderManager().listAccounts(),
       opencode: {
         ...opencodeState,
@@ -4150,6 +4465,7 @@ class AccountProxyManager {
         const cgMgr = this.getChatGptProviderManager();
         cgMgr.syncFromCos({ force: true });
         await cgMgr.refreshModels().catch(() => {});
+        this._chatgptUsageCache = null;
         sendJson(200, this.buildProvidersStatePayload());
         return;
       }
@@ -4173,7 +4489,14 @@ class AccountProxyManager {
         });
         await cgMgr.refreshAccountSession(acct.id).catch(() => {});
         await cgMgr.refreshModels().catch(() => {});
+        this._chatgptUsageCache = null;
         sendJson(200, { account: acct, ...this.buildProvidersStatePayload() });
+        return;
+      }
+      if (earlyPath === "/_agy/providers/chatgpt/usage" && (req.method === "GET" || req.method === "POST")) {
+        const force = Boolean(body?.force) || /[?&]force=1(?:&|$)/i.test(String(req.url || ""));
+        const summary = await this.getChatGptUsageSummary(force);
+        sendJson(200, summary);
         return;
       }
       if (earlyPath === "/_agy/providers/chatgpt/models" && req.method === "POST") {
@@ -4195,6 +4518,7 @@ class AccountProxyManager {
         if (action === "active") mgr.setActiveAccount(String(body.id || ""));
         else if (action === "pool") mgr.setAccountInPool(String(body.id || ""), Boolean(body.inPool));
         else if (action === "remove") mgr.removeAccount(String(body.id || ""));
+        if (providerId === "chatgpt") this._chatgptUsageCache = null;
         sendJson(200, this.buildProvidersStatePayload());
         return;
       }
@@ -4789,17 +5113,48 @@ class AccountProxyManager {
     const isGenerateEndpoint = req.method === "POST" && /:(?:stream)?generateContent/i.test(earlyPath);
 
     if (req.method === "POST" && /:countTokens/i.test(earlyPath)) {
+      let parsedCount = null;
       let countModelStr = "";
       try {
-        const parsedCount = JSON.parse(reqBody.toString("utf8"));
-        countModelStr = String(parsedCount?.model || parsedCount?.request?.model || "").trim();
+        parsedCount = JSON.parse(reqBody.toString("utf8"));
+        countModelStr = String(
+          parsedCount?.model ||
+            parsedCount?.request?.model ||
+            parsedCount?.generateContentRequest?.model ||
+            ""
+        ).trim();
       } catch {}
       if (!countModelStr) {
         const urlMatch = earlyPath.match(/\/models\/([^/:]+):/i);
         if (urlMatch) countModelStr = decodeURIComponent(urlMatch[1]);
       }
-      if (/^persona:/i.test(countModelStr)) {
-        const est = Math.max(1, Math.ceil(reqBody.length / 4));
+      let shouldCountLocally = /^persona:/i.test(countModelStr);
+      if (!shouldCountLocally) {
+        const countConvId = personaMod.extractConversationId(parsedCount, req.headers || {});
+        if (countConvId) {
+          const pSettings = this.getPersonaSettings(countConvId);
+          if (pSettings.enabled) {
+            const tv = pSettings.threadVariants?.[countConvId];
+            const tvVariantRaw =
+              tv && typeof tv === "object" && typeof tv.activeVariantId === "string"
+                ? tv.activeVariantId.trim()
+                : "";
+            if (tvVariantRaw) {
+              const tvSpec = parseExplicitPersonaSpec(tvVariantRaw);
+              const parsedTvVariant = tvSpec.variantId ? personaMod.parseVariantId(tvSpec.variantId) : null;
+              if (parsedTvVariant && parsedTvVariant.backend && parsedTvVariant.backend !== "native") {
+                shouldCountLocally = true;
+              }
+            }
+          }
+        }
+      }
+      if (shouldCountLocally) {
+        const estimated =
+          parsedCount && typeof toolCompat.estimatePayloadTokens === "function"
+            ? toolCompat.estimatePayloadTokens(parsedCount)
+            : 0;
+        const est = Math.max(1, estimated > 0 ? estimated : Math.ceil((reqBody?.length || 0) / 4));
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ totalTokens: est }));
         return;
@@ -4838,13 +5193,28 @@ class AccountProxyManager {
         role: requestRole,
       });
 
-      const explicitPersonaVariant = /^persona:/i.test(requestModelStr)
-        ? requestModelStr.slice("persona:".length).trim()
-        : "";
+      const explicitPersonaSpec = /^persona:/i.test(requestModelStr)
+        ? parseExplicitPersonaSpec(requestModelStr)
+        : null;
+      const explicitPersonaVariant = explicitPersonaSpec?.variantId || "";
       let resolvedActiveVariantId = pSettings.activeVariantId;
       let resolvedThinkingLevel = pSettings.thinkingLevel;
-      if (
-        !explicitPersonaVariant &&
+      if (explicitPersonaVariant) {
+        // Explicit persona:* requests (e.g. swarm/subagent calls) must never be clobbered by pendingNewThreadVariant.
+        const matchingTv =
+          conversationId &&
+          pSettings.threadVariants &&
+          pSettings.threadVariants[conversationId] &&
+          typeof pSettings.threadVariants[conversationId] === "object" &&
+          String(pSettings.threadVariants[conversationId].activeVariantId || "").trim() === explicitPersonaVariant
+            ? pSettings.threadVariants[conversationId]
+            : null;
+        resolvedThinkingLevel =
+          explicitPersonaSpec.thinkingLevel ||
+          (matchingTv ? personaMod.normalizeThinkingLevel(matchingTv.thinkingLevel || "") : "") ||
+          extractRequestThinkingLevel(parsedReqObj) ||
+          "";
+      } else if (
         !isUtilityOrWorker &&
         pSettings.enabled &&
         conversationId &&
@@ -4889,6 +5259,9 @@ class AccountProxyManager {
           const personas = personaMod.loadPersonas(pDirs);
           const isRawMinimax = parsedVariant.personaId === "raw" && parsedVariant.backend === "minimax";
           const persona = isRawMinimax ? null : personaMod.resolvePersona(personas, parsedVariant.personaId);
+          if (explicitPersonaVariant && !pSettings.thinkingLevel) {
+            pSettings.thinkingLevel = personaMod.getDefaultThinkingLevel(persona, parsedVariant.modelId) || "";
+          }
           if ((isRawMinimax || persona) && parsedVariant.backend === "minimax") {
             const loginMgr = this.getMinimaxLoginManager();
             const candidates = await loginMgr.getCandidateAccounts(pSettings.region);
@@ -5075,6 +5448,7 @@ class AccountProxyManager {
                 persona,
                 modelId: parsedVariant.modelId,
                 apiKey: acct.apiKey || "",
+                thinkingLevel: pSettings.thinkingLevel,
                 req,
                 res,
                 skipWriteOnStatus: isLast ? [] : [429, 401],
@@ -5098,7 +5472,7 @@ class AccountProxyManager {
                 model: result?.modelVersion || parsedVariant.modelId,
                 provider: "aistudio",
                 personaId: persona?.id || "raw",
-                thinkingLevel: "",
+                thinkingLevel: pSettings.thinkingLevel || "",
                 role: requestRole,
               });
               return;
@@ -6463,6 +6837,68 @@ function rewriteFlagArg(spawnArgs, flagName, newValue) {
     }
   }
   spawnArgs.push(flagName, newValue);
+}
+
+function parseExplicitPersonaSpec(rawSpec) {
+  const cleaned = String(rawSpec || "").trim().replace(/^persona:/i, "").trim();
+  if (!cleaned) return { variantId: "", thinkingLevel: "" };
+  const lastColon = cleaned.lastIndexOf(":");
+  if (lastColon > 0) {
+    const suffix = cleaned.slice(lastColon + 1).trim();
+    const normEffort = personaMod.normalizeThinkingLevel(suffix);
+    if (normEffort) {
+      const candidateVariant = cleaned.slice(0, lastColon).trim();
+      if (candidateVariant && personaMod.parseVariantId(candidateVariant)) {
+        return { variantId: candidateVariant, thinkingLevel: normEffort };
+      }
+    }
+  }
+  return { variantId: cleaned, thinkingLevel: "" };
+}
+
+function extractRequestThinkingLevel(parsedReqObj) {
+  if (!parsedReqObj || typeof parsedReqObj !== "object") return "";
+  const target =
+    parsedReqObj.request && typeof parsedReqObj.request === "object"
+      ? parsedReqObj.request
+      : parsedReqObj;
+  const tc = target?.generationConfig?.thinkingConfig || target?.generation_config?.thinking_config;
+  if (!tc || typeof tc !== "object") return "";
+  const rawLevel = tc.thinkingLevel || tc.thinking_level || "";
+  if (rawLevel) {
+    return personaMod.normalizeThinkingLevel(rawLevel);
+  }
+  return "";
+}
+
+function createMemoryJsonResponse() {
+  const chunks = [];
+  return {
+    statusCode: 200,
+    headers: {},
+    headersSent: false,
+    writableEnded: false,
+    destroyed: false,
+    writeHead(status, headers = {}) {
+      this.statusCode = status;
+      this.headers = { ...this.headers, ...headers };
+      this.headersSent = true;
+    },
+    write(chunk) {
+      if (chunk != null) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8"));
+      return true;
+    },
+    end(chunk) {
+      if (chunk != null) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8"));
+      this.writableEnded = true;
+    },
+    on() {},
+    off() {},
+    removeListener() {},
+    getBodyText() {
+      return Buffer.concat(chunks).toString("utf8");
+    },
+  };
 }
 
 function sanitizeTabCompletion(prefix, rawSuggestion) {
@@ -8624,6 +9060,8 @@ module.exports = {
   rewriteLockedGenerateBody,
   extractRequestModelFamily,
   rewriteThirdPartyFallbackBody,
+  parseExplicitPersonaSpec,
+  extractRequestThinkingLevel,
   sanitizeTabCompletion,
   pickEarliestResetTime,
   buildOnboardingStoragePatch,

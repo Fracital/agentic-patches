@@ -835,9 +835,17 @@ function estimateValueChars(val) {
 function estimatePayloadTokens(payload, charsPerToken = 2.6) {
   if (!payload || typeof payload !== "object") return 0;
   const divisor = Number.isFinite(charsPerToken) && charsPerToken > 0 ? charsPerToken : 2.6;
-  const sysChars = estimateValueChars(payload.system);
-  const toolsChars = estimateValueChars(payload.tools);
-  const msgsChars = estimateValueChars(payload.messages);
+  const target =
+    payload.request && typeof payload.request === "object"
+      ? payload.request
+      : payload.generateContentRequest && typeof payload.generateContentRequest === "object"
+        ? payload.generateContentRequest
+        : payload;
+  const sysChars = estimateValueChars(
+    target.system ?? target.systemInstruction ?? target.system_instruction
+  );
+  const toolsChars = estimateValueChars(target.tools);
+  const msgsChars = estimateValueChars(target.messages ?? target.contents);
   return Math.ceil((sysChars + toolsChars + msgsChars) / divisor);
 }
 

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
 import vm from "node:vm";
 import { createRequire } from "node:module";
 
@@ -193,5 +194,303 @@ test("accountProxy.js guards statusSeq, unlocked fallback, cache invalidation ge
   } finally {
     hangingServer.closeAllConnections?.();
     await new Promise((resolve) => hangingServer.close(resolve));
+  }
+});
+
+test("accountProxy :countTokens routes locally for persona:* and non-native threadVariants using toolCompat.estimatePayloadTokens", async () => {
+  const { AccountProxyManager } = require(ACCOUNT_PROXY_PATH);
+  const { estimatePayloadTokens } = require(path.join(ROOT, "patches", "antigravity", "toolCompat.js"));
+  const mgr = new AccountProxyManager({ mode: "auto", autoSwitch: true });
+
+  const makeMockRes = () => {
+    const chunks = [];
+    return {
+      statusCode: 0,
+      headers: {},
+      headersSent: false,
+      writableEnded: false,
+      destroyed: false,
+      writeHead(code, hdrs = {}) {
+        this.statusCode = code;
+        this.headers = hdrs;
+        this.headersSent = true;
+      },
+      end(chunk) {
+        if (chunk != null) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8"));
+        this.writableEnded = true;
+      },
+      json() {
+        return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      },
+    };
+  };
+
+  const makeMockReq = (url, bodyObj, headers = {}) => {
+    const req = Readable.from([Buffer.from(JSON.stringify(bodyObj), "utf8")]);
+    req.method = "POST";
+    req.url = url;
+    req.headers = headers;
+    req.socket = { remoteAddress: "127.0.0.1" };
+    return req;
+  };
+
+  // 1. Explicit persona:* model routes locally via toolCompat.estimatePayloadTokens.
+  const personaPayload = {
+    model: "persona:raw@minimax:MiniMax-M4",
+    request: {
+      contents: [{ role: "user", parts: [{ text: "Estimate these tokens accurately." }] }],
+    },
+    extraIgnoredWrapperPadding: "x".repeat(4000),
+  };
+  const res1 = makeMockRes();
+  await mgr.handleProxyRequest(
+    "http://127.0.0.1:1",
+    makeMockReq("/v1internal:countTokens", personaPayload),
+    res1
+  );
+  assert.equal(res1.statusCode, 200);
+  const expectedEst1 = estimatePayloadTokens(personaPayload);
+  assert.equal(res1.json().totalTokens, expectedEst1);
+  assert.ok(expectedEst1 < 200, "should use estimatePayloadTokens instead of raw reqBody.length / 4");
+
+  // 2. Non-native active threadVariants entry routes :countTokens locally even when model is standard Gemini.
+  const convId = "conv-non-native-count-1";
+  mgr.getPersonaSettings = (cid) => ({
+    enabled: true,
+    conversationId: cid,
+    activeVariantId: cid === convId ? "raw@minimax:MiniMax-M4" : "",
+    thinkingLevel: "medium",
+    threadVariants: {
+      [convId]: { activeVariantId: "raw@minimax:MiniMax-M4", thinkingLevel: "medium", updatedAtMs: Date.now() },
+    },
+    pendingNewThreadVariant: null,
+  });
+  const threadPayload = {
+    model: "gemini-4-neon-medium",
+    request: {
+      sessionId: convId,
+      contents: [{ role: "user", parts: [{ text: "Thread routed to MiniMax backend." }] }],
+    },
+  };
+  const res2 = makeMockRes();
+  await mgr.handleProxyRequest(
+    "http://127.0.0.1:1",
+    makeMockReq("/v1internal:countTokens", threadPayload, { "x-conversation-id": convId }),
+    res2
+  );
+  assert.equal(res2.statusCode, 200);
+  assert.equal(res2.json().totalTokens, estimatePayloadTokens(threadPayload));
+});
+
+test("accountProxy explicit persona:* preserves thinkingLevel, forwards it to AI Studio, and ignores pendingNewThreadVariant", async () => {
+  const { AccountProxyManager } = require(ACCOUNT_PROXY_PATH);
+  const personaMod = require(path.join(ROOT, "patches", "antigravity", "personaMod.js"));
+  const mgr = new AccountProxyManager({ mode: "auto", autoSwitch: true });
+
+  const capturedCalls = [];
+  const origHandleAiStudio = personaMod.handleAiStudioProxyRequest;
+  personaMod.handleAiStudioProxyRequest = async (opts) => {
+    capturedCalls.push({ modelId: opts.modelId, thinkingLevel: opts.thinkingLevel });
+    opts.res.writeHead(200, { "Content-Type": "application/json" });
+    opts.res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }));
+    return { statusCode: 200, modelVersion: opts.modelId };
+  };
+
+  let savedConfigCalled = false;
+  mgr.saveAgenticConfig = () => {
+    savedConfigCalled = true;
+  };
+  mgr.getAiStudioProviderManager = () => ({
+    getCandidates: () => [{ id: "ais-1", apiKey: "test-key" }],
+    markCooldown() {},
+  });
+  // Simulate pendingNewThreadVariant set to a different variant with thinkingLevel "off".
+  mgr.getPersonaSettings = () => ({
+    enabled: true,
+    conversationId: "",
+    activeVariantId: "raw@claude:claude-sonnet-4-6",
+    thinkingLevel: "off",
+    threadVariants: {},
+    pendingNewThreadVariant: {
+      activeVariantId: "raw@claude:claude-sonnet-4-6",
+      thinkingLevel: "off",
+      updatedAtMs: Date.now(),
+    },
+    personaDir: "",
+  });
+
+  const makeMockRes = () => ({
+    statusCode: 0,
+    headersSent: false,
+    writableEnded: false,
+    destroyed: false,
+    writeHead(code) {
+      this.statusCode = code;
+      this.headersSent = true;
+    },
+    end() {
+      this.writableEnded = true;
+    },
+  });
+
+  const makeMockReq = (url, bodyObj) => {
+    const req = Readable.from([Buffer.from(JSON.stringify(bodyObj), "utf8")]);
+    req.method = "POST";
+    req.url = url;
+    req.headers = {};
+    req.socket = { remoteAddress: "127.0.0.1" };
+    return req;
+  };
+
+  try {
+    // Call 1: explicit :high suffix
+    const res1 = makeMockRes();
+    await mgr.handleProxyRequest(
+      "http://127.0.0.1:1",
+      makeMockReq("/v1internal:generateContent", {
+        model: "persona:raw@aistudio:gemini-2.5-pro:high",
+        request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] },
+      }),
+      res1
+    );
+    assert.equal(res1.statusCode, 200);
+    assert.equal(capturedCalls[0].modelId, "gemini-2.5-pro");
+    assert.equal(capturedCalls[0].thinkingLevel, "high");
+
+    // Call 2: no suffix -> falls back to per-model default ("medium"), NOT pendingNewThreadVariant ("off")
+    const res2 = makeMockRes();
+    await mgr.handleProxyRequest(
+      "http://127.0.0.1:1",
+      makeMockReq("/v1internal:generateContent", {
+        model: "persona:raw@aistudio:gemini-2.5-pro",
+        request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] },
+      }),
+      res2
+    );
+    assert.equal(res2.statusCode, 200);
+    assert.equal(capturedCalls[1].modelId, "gemini-2.5-pro");
+    assert.equal(capturedCalls[1].thinkingLevel, "medium");
+    assert.equal(savedConfigCalled, false, "pendingNewThreadVariant must not be consumed by explicit persona:* calls");
+  } finally {
+    personaMod.handleAiStudioProxyRequest = origHandleAiStudio;
+  }
+});
+
+test("accountProxy exposes Claude quotaSnapshot in /_agy/providers/state and cached error-tolerant /_agy/providers/chatgpt/usage", async () => {
+  const { AccountProxyManager } = require(ACCOUNT_PROXY_PATH);
+  const chatgptCos = require(path.join(ROOT, "patches", "antigravity", "chatgptCos.js"));
+  const mgr = new AccountProxyManager({ mode: "auto", autoSwitch: true });
+
+  // 1. /_agy/providers/state includes claude.quotaSnapshot
+  const statePayload = mgr.buildProvidersStatePayload();
+  assert.ok(statePayload.claude && typeof statePayload.claude === "object");
+  assert.ok(statePayload.claude.quotaSnapshot && typeof statePayload.claude.quotaSnapshot === "object");
+  assert.equal(typeof statePayload.claude.quotaSnapshot.remainingFraction, "number");
+  assert.equal(typeof statePayload.claude.quotaSnapshot.readyCount, "number");
+  assert.equal(typeof statePayload.claude.quotaSnapshot.totalCount, "number");
+
+  // 2. /_agy/providers/chatgpt/usage caches live fetch and stays error-tolerant
+  let fetchCalls = 0;
+  let shouldThrow = false;
+  const origFetchUsage = chatgptCos.fetchChatGptWebUsage;
+  chatgptCos.fetchChatGptWebUsage = async () => {
+    fetchCalls += 1;
+    if (shouldThrow) throw new Error("upstream timeout");
+    return { planType: "plus", isActive: true, fetchedAt: "2026-12-19T00:00:00.000Z" };
+  };
+  mgr.getChatGptProviderManager = () => ({
+    listAccounts: () => ({
+      activeId: "cg-1",
+      accounts: [{ id: "cg-1", label: "Work", email: "u@example.com", planType: "plus", inPool: true, usage: { planType: "plus", cachedFallback: true } }],
+    }),
+    getCandidates: () => [{ id: "cg-1", accessToken: "tok", updatedAtMs: 1234, usage: { planType: "plus", cachedFallback: true } }],
+  });
+
+  const callProvidersApi = async (urlPath, method = "GET", bodyObj = null) => {
+    const chunks = [];
+    const res = {
+      statusCode: 0,
+      writeHead(code) { this.statusCode = code; },
+      end(chunk) { if (chunk != null) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8")); },
+    };
+    const reqBody = bodyObj ? Buffer.from(JSON.stringify(bodyObj), "utf8") : Buffer.alloc(0);
+    await mgr.handleProvidersApiRequest(urlPath.split("?")[0], { method, url: urlPath }, res, reqBody);
+    return { statusCode: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+  };
+
+  try {
+    const r1 = await callProvidersApi("/_agy/providers/chatgpt/usage", "GET");
+    assert.equal(r1.statusCode, 200);
+    assert.equal(r1.json.ok, true);
+    assert.equal(r1.json.connected, true);
+    assert.equal(r1.json.planType, "plus");
+    assert.equal(r1.json.cached, false);
+    assert.equal(fetchCalls, 1);
+
+    const r2 = await callProvidersApi("/_agy/providers/chatgpt/usage", "GET");
+    assert.equal(r2.statusCode, 200);
+    assert.equal(r2.json.cached, true);
+    assert.equal(fetchCalls, 1, "second call within TTL should hit cache");
+
+    // Force refresh when upstream throws: still returns 200 with fallback usage.
+    shouldThrow = true;
+    const r3 = await callProvidersApi("/_agy/providers/chatgpt/usage?force=1", "GET");
+    assert.equal(r3.statusCode, 200);
+    assert.equal(r3.json.ok, true);
+    assert.equal(r3.json.usage?.cachedFallback, true);
+    assert.match(String(r3.json.error || ""), /upstream timeout/);
+    assert.equal(fetchCalls, 2);
+  } finally {
+    chatgptCos.fetchChatGptWebUsage = origFetchUsage;
+  }
+});
+
+test("accountProxy handleTabComplete falls back to connected fast provider when no Google account is available", async () => {
+  const { AccountProxyManager } = require(ACCOUNT_PROXY_PATH);
+  const personaMod = require(path.join(ROOT, "patches", "antigravity", "personaMod.js"));
+  const mgr = new AccountProxyManager({ mode: "auto", autoSwitch: true });
+
+  mgr.chooseCandidateOrder = () => [];
+  mgr.getPersonaSettings = () => ({ region: "en", apiKey: "", apiBaseUrl: "" });
+  mgr.getMinimaxLoginManager = () => ({
+    getCandidateAccounts: async () => [{ id: "mm-1", authMode: "oauth", accessToken: "tok", region: "en" }],
+  });
+
+  const origHandleMinimax = personaMod.handleMinimaxProxyRequest;
+  let calledModel = "";
+  personaMod.handleMinimaxProxyRequest = async (opts) => {
+    calledModel = opts.modelId;
+    opts.res.writeHead(200, { "Content-Type": "application/json" });
+    opts.res.end(
+      JSON.stringify({
+        response: {
+          candidates: [{ content: { parts: [{ text: "return a + b;" }] } }],
+        },
+      })
+    );
+    return { statusCode: 200, modelVersion: opts.modelId };
+  };
+
+  try {
+    const chunks = [];
+    const res = {
+      statusCode: 0,
+      headersSent: false,
+      writeHead(code) { this.statusCode = code; this.headersSent = true; },
+      end(chunk) { if (chunk != null) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8")); },
+    };
+    await mgr.handleTabComplete(
+      "http://127.0.0.1:1",
+      { socket: { remoteAddress: "127.0.0.1" } },
+      res,
+      Buffer.from(JSON.stringify({ prefix: "function add(a, b) { ", suffix: " }" }), "utf8")
+    );
+    assert.equal(res.statusCode, 200);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    assert.equal(calledModel, "MiniMax-M3.1-Flash");
+    assert.equal(body.model, "MiniMax-M3.1-Flash");
+    assert.equal(body.suggestion, "return a + b;");
+  } finally {
+    personaMod.handleMinimaxProxyRequest = origHandleMinimax;
   }
 });

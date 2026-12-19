@@ -3561,68 +3561,13 @@ html.light #agy-settings-accounts-view {
 
 .agy-acct-plan {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1.25;
   color: var(--agy-theme-fg-muted, var(--muted-foreground, var(--agy-m3-text-muted)));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
-}
-
-.agy-acct-plan[data-plan="ultra"] {
-  color: var(--agy-plan-ultra);
-}
-
-.agy-acct-plan[data-plan="pro"] {
-  color: var(--agy-plan-pro);
-}
-
-.agy-acct-plan[data-plan="max"] {
-  color: var(--agy-plan-max);
-}
-
-.agy-acct-plan[data-plan="enterprise"] {
-  color: var(--agy-plan-enterprise);
-}
-
-.agy-acct-plan[data-plan="standard"] {
-  color: var(--agy-plan-standard);
-}
-
-.agy-acct-plan[data-plan="free"] {
-  color: var(--agy-theme-fg-muted, var(--muted-foreground, var(--agy-m3-text-muted)));
-  opacity: 0.9;
-}
-
-.agy-acct-plan[data-plan="minimax"] {
-  color: #e23b7c;
-  font-weight: 500;
-}
-
-.agy-acct-plan[data-plan="claude"] {
-  color: #d97757;
-  font-weight: 500;
-}
-
-.agy-acct-plan[data-plan="aistudio"] {
-  color: #60a5fa;
-  font-weight: 500;
-}
-
-.agy-acct-plan[data-plan="opencode"] {
-  color: var(--agy-theme-fg-muted, #94a3b8);
-  font-weight: 500;
-}
-
-.agy-acct-plan[data-plan="chatgpt"] {
-  color: #10a37f;
-  font-weight: 500;
-}
-
-.agy-acct-plan[data-plan="tokenmaxxing"] {
-  color: #10b981;
-  font-weight: 500;
 }
 
 .agy-acct-tm-sync {
@@ -6268,4 +6213,32 @@ html.agy-theme-light .agy-mm-mode-svg {
 [data-agy-persona-active="1"] [data-testid="model-selector-effort-group-row"]:not([data-agy-persona-option="1"]) > span.opacity-50,
 [data-agy-persona-active="1"] [data-testid="model-selector-orchestrator"]:not([data-agy-persona-option="1"]) > span.opacity-50 {
   display: flex !important;
+}
+
+/* ---- View Usage / model quota popout viewport height and scroll ---- */
+
+[data-testid="model-quota-panel"] {
+  max-height: min(76vh, 680px) !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+}
+
+[data-testid="model-quota-panel"] .overflow-y-auto.custom-scrollbar {
+  max-height: none !important;
+  overflow-y: visible !important;
+}
+
+.agy-usage-cooldown-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.14);
+  white-space: nowrap;
+  flex-shrink: 0;
 }

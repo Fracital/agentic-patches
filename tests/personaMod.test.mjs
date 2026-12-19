@@ -2741,3 +2741,100 @@ test("mergeCredentialBundles prevents empty-string credential clobber, preserves
   assert.equal(merged.personaMod.personaBaseModels.estro, "DeepSeek-Flash");
   assert.equal(merged.personaMod.pendingNewThreadVariant.activeVariantId, "raw@minimax:DeepSeek-Flash");
 });
+
+test("getMinimaxModelContextWindow respects MINIMAX_BUILTIN_CATALOG for api-key and caps oauth at 200k", () => {
+  assert.equal(personaMod.getMinimaxModelContextWindow("MiniMax-M4"), 400000);
+  assert.equal(personaMod.getMinimaxModelContextWindow("MiniMax-M4", "api-key"), 400000);
+  assert.equal(personaMod.getMinimaxModelContextWindow("MiniMax-M4", "oauth"), 200000);
+  assert.equal(personaMod.getMinimaxModelContextWindow("MiniMax-M4", "managed"), 200000);
+  assert.equal(personaMod.getMinimaxModelContextWindow("MiniMax-M3.1-Flash", "api-key"), 512000);
+  assert.equal(personaMod.getMinimaxModelContextWindow("MiniMax-M3.1-Flash", "oauth"), 200000);
+  assert.equal(personaMod.getMinimaxModelContextWindow("MiniMax-M3", "api-key"), 512000);
+  assert.equal(personaMod.getMinimaxModelContextWindow("DeepSeek-Flash", "api-key"), 400000);
+  assert.equal(personaMod.getMinimaxModelContextWindow("DeepSeek-Flash", "oauth"), 200000);
+  assert.equal(personaMod.getMinimaxModelContextWindow("MiniMax-M2.7", "api-key"), 204800);
+  assert.equal(personaMod.getMinimaxModelContextWindow("MiniMax-M2.7", "oauth"), 200000);
+  assert.equal(personaMod.getMinimaxModelContextWindow("MiniMax-M2", "api-key"), 204800);
+  assert.equal(personaMod.getMinimaxModelContextWindow("persona:raw@minimax:MiniMax-M4", "api-key"), 400000);
+});
+
+test("getProviderModelLimits exposes accurate context windows for MiniMax, Claude, OpenCode, and ChatGPT/COS", () => {
+  // MiniMax direct vs managed OAuth
+  assert.deepEqual(personaMod.getProviderModelLimits("MiniMax-M3.1-Flash"), {
+    contextWindow: 512000,
+    maxOutput: 128000,
+  });
+  assert.deepEqual(personaMod.getProviderModelLimits("MiniMax-M3.1-Flash", { authMode: "oauth" }), {
+    contextWindow: 200000,
+    maxOutput: 128000,
+  });
+
+  // Claude exact, versioned, and legacy IDs
+  assert.deepEqual(personaMod.getProviderModelLimits("claude-opus-4-6"), {
+    contextWindow: 200000,
+    maxOutput: 64000,
+  });
+  assert.deepEqual(personaMod.getProviderModelLimits("claude-sonnet-4-6-20250929"), {
+    contextWindow: 200000,
+    maxOutput: 64000,
+  });
+  assert.deepEqual(personaMod.getProviderModelLimits("claude-haiku-4-5"), {
+    contextWindow: 200000,
+    maxOutput: 64000,
+  });
+  assert.deepEqual(personaMod.getProviderModelLimits("claude-3-5-sonnet-20241022"), {
+    contextWindow: 200000,
+    maxOutput: 8192,
+  });
+
+  // OpenCode fallback and variant IDs
+  assert.deepEqual(personaMod.getProviderModelLimits("minimax-m3.1-flash-free", { includeOpencodeCache: false }), {
+    contextWindow: 1000000,
+    maxOutput: 128000,
+  });
+  const liveOcLimits = personaMod.getProviderModelLimits("minimax-m3.1-flash-free");
+  assert.equal(liveOcLimits.contextWindow, 1000000);
+  assert.ok(liveOcLimits.maxOutput >= 128000);
+  assert.deepEqual(personaMod.getProviderModelLimits("raw@opencode:deepseek-v4.1-flash-free", { includeOpencodeCache: false }), {
+    contextWindow: 200000,
+    maxOutput: 65536,
+  });
+
+  // ChatGPT/COS models
+  assert.deepEqual(personaMod.getProviderModelLimits("gpt-6.3-astra"), {
+    contextWindow: 1050000,
+    maxOutput: 128000,
+  });
+  assert.deepEqual(personaMod.getProviderModelLimits("raw@chatgpt:gpt-6.2-sol"), {
+    contextWindow: 1050000,
+    maxOutput: 128000,
+  });
+  assert.deepEqual(personaMod.getProviderModelLimits("gpt-6-luna"), {
+    contextWindow: 400000,
+    maxOutput: 64000,
+  });
+
+  // OpenCode models.json without explicit limit falls back to accurate provider model limits
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-oc-limits-"));
+  try {
+    const modelsPath = path.join(tmpDir, "models.json");
+    fs.writeFileSync(
+      modelsPath,
+      JSON.stringify({
+        opencode: {
+          api: "https://opencode.ai/inference/openai/v1",
+          models: {
+            "gpt-6.2-sol": { id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
+          },
+        },
+      })
+    );
+    const catalog = personaMod.loadOpencodeModelsCatalog(modelsPath);
+    const sol = catalog.find((m) => m.id === "gpt-6.2-sol");
+    assert.ok(sol);
+    assert.equal(sol.contextWindow, 1050000);
+    assert.equal(sol.maxOutput, 128000);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

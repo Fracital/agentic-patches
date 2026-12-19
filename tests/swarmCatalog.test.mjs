@@ -62,12 +62,22 @@ function extractFunctionSource(src, fnName) {
   throw new Error(`Unterminated function ${fnName}`);
 }
 
-function createSwarmSyncHarness({ fetchImpl, personaModEnabled = true, startNow = 1_700_000_000_000 } = {}) {
+function createSwarmSyncHarness({
+  fetchImpl,
+  personaModEnabled = true,
+  startNow = 1_700_000_000_000,
+  windowObj = {},
+  providersState = null,
+} = {}) {
   const buildFn = extractFunctionSource(LIVE_SRC, "buildSwarmPersonaCustomModels");
   const headersFn = extractFunctionSource(LIVE_SRC, "extractLsRequestHeaders");
+  const fallbackEpFn = extractFunctionSource(LIVE_SRC, "resolveFallbackLsEndpoint");
   const syncFn = extractFunctionSource(LIVE_SRC, "syncSwarmPersonaCustomModels");
   const chosenBaseFn = extractFunctionSource(LIVE_SRC, "getPersonaChosenBase");
   const baseLabelFn = extractFunctionSource(LIVE_SRC, "getPersonaBaseLabel");
+  const humanizeFn = extractFunctionSource(LIVE_SRC, "humanizeModelId");
+  const getCatFn = extractFunctionSource(LIVE_SRC, "getProviderCatalog");
+  const getProvLabelFn = extractFunctionSource(LIVE_SRC, "getProviderModelLabel");
 
   let fakeNow = startNow;
   let nextTimerId = 1;
@@ -96,16 +106,21 @@ function createSwarmSyncHarness({ fetchImpl, personaModEnabled = true, startNow 
     let swarmSyncRetryTimer = null;
     let swarmSyncLastEndpointKey = "";
     let cachedPersonaState = null;
+    let cachedProvidersState = __initialProvidersState;
     function isModEnabled(id) { return id === "personaMod" ? __personaModEnabled : true; }
-    function getProviderModelLabel(_provider, modelId) { return String(modelId || ""); }
+    ${humanizeFn}
+    ${getCatFn}
+    ${getProvLabelFn}
     ${chosenBaseFn}
     ${baseLabelFn}
     ${buildFn}
     ${headersFn}
+    ${fallbackEpFn}
     ${syncFn}
     ({
       setEndpoint: (ep) => { capturedLsEndpoint = ep; },
       setCachedPersonaState: (st) => { cachedPersonaState = st; },
+      setCachedProvidersState: (st) => { cachedProvidersState = st; },
       getBackoffState: () => ({
         failCount: swarmSyncFailCount,
         nextAllowedAt: swarmSyncNextAllowedAt,
@@ -113,6 +128,7 @@ function createSwarmSyncHarness({ fetchImpl, personaModEnabled = true, startNow 
       }),
       buildSwarmPersonaCustomModels,
       extractLsRequestHeaders,
+      resolveFallbackLsEndpoint,
       syncSwarmPersonaCustomModels,
     });
   `;
@@ -126,9 +142,10 @@ function createSwarmSyncHarness({ fetchImpl, personaModEnabled = true, startNow 
     Date: FakeDate,
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
-    window: {},
+    window: windowObj,
     origFetch: fetchImpl,
     __personaModEnabled: personaModEnabled,
+    __initialProvidersState: providersState,
   });
   const api = vm.runInContext(code, ctx);
   api.advanceTime = async (ms) => {
@@ -220,9 +237,18 @@ test("syncSwarmPersonaCustomModels posts JetboxWriteState once per distinct stat
     },
   });
   assert.equal(headers["x-codeium-csrf-token"], "csrf-test-123");
+  assert.equal(headers["x-antigravity-csrf-token"], "csrf-test-123");
   assert.equal(headers["connect-protocol-version"], "1");
   assert.equal(headers["content-type"], "application/json");
   assert.equal(headers["x-unrelated"], undefined);
+
+  // Default Connect protocol header even when omitted in intercepted call.
+  const defaultHeaders = harness.extractLsRequestHeaders(null, {
+    headers: { "X-Antigravity-Csrf-Token": "agy-csrf-999" },
+  });
+  assert.equal(defaultHeaders["connect-protocol-version"], "1");
+  assert.equal(defaultHeaders["x-codeium-csrf-token"], "agy-csrf-999");
+  assert.equal(defaultHeaders["x-antigravity-csrf-token"], "agy-csrf-999");
 
   harness.setEndpoint({ origin: "http://127.0.0.1:43210", headers });
 
@@ -239,15 +265,19 @@ test("syncSwarmPersonaCustomModels posts JetboxWriteState once per distinct stat
   assert.equal(await harness.syncSwarmPersonaCustomModels(state1), true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "http://127.0.0.1:43210/exa.language_server_pb.LanguageServerService/JetboxWriteState");
+  assert.equal(calls[0].init.credentials, "same-origin");
   assert.equal(calls[0].init.headers["x-codeium-csrf-token"], "csrf-test-123");
-  assert.deepEqual(
-    Object.keys(calls[0].body.appState.customModelsConfig.customModels).sort(),
-    [
-      "persona:kali-beta@minimax:MiniMax-M4",
-      "persona:kali-epsilon@minimax:MiniMax-M4",
-      "persona:kali-gamma@minimax:MiniMax-M4",
-    ]
-  );
+  assert.equal(calls[0].init.headers["x-antigravity-csrf-token"], "csrf-test-123");
+  const syncedKeys = Object.keys(calls[0].body.appState.customModelsConfig.customModels).sort();
+  for (const expectedKey of [
+    "persona:kali-beta@minimax:MiniMax-M4",
+    "persona:kali-epsilon@minimax:MiniMax-M4",
+    "persona:kali-gamma@minimax:MiniMax-M4",
+    "persona:raw@minimax:MiniMax-M4",
+    "persona:raw@minimax:DeepSeek-Flash",
+  ]) {
+    assert.ok(syncedKeys.includes(expectedKey), `missing synced key ${expectedKey}`);
+  }
 
   // Unchanged state must not re-POST.
   assert.equal(await harness.syncSwarmPersonaCustomModels(state1), true);
@@ -365,4 +395,235 @@ test("live.js and live.css hot-path, flyout, auth-overlay, and sticker stability
   positionEffortFlyout(flyEl, rowEl, popEl);
   assert.equal(flyEl.dataset.side, "left");
   assert.equal(flyEl.style.left, "346px");
+
+  // View Usage popout CSS sets generous max-height and vertical scroll.
+  assert.ok(liveCss.includes('[data-testid="model-quota-panel"]'));
+  assert.ok(liveCss.includes("max-height: min(76vh, 680px) !important;"));
+  assert.ok(liveCss.includes("overflow-y: auto !important;"));
+
+  // Plan column uses neutral muted styling without per-plan rainbow color overrides.
+  assert.ok(!liveCss.includes('.agy-acct-plan[data-plan="ultra"]'));
+  assert.ok(!liveCss.includes('.agy-acct-plan[data-plan="claude"]'));
+  assert.ok(!liveCss.includes('.agy-acct-plan[data-plan="minimax"]'));
+
+  // Welcome greeting masking runs on every runDomPass without waiting for shouldWalk.
+  assert.ok(LIVE_SRC.includes("maskNativeGreetings(shouldWalk);"));
+  assert.ok(LIVE_SRC.includes("[data-modal-shell]"));
+});
+
+test("buildSwarmPersonaCustomModels registers raw provider models with accurate capabilities and limits", async () => {
+  const calls = [];
+  const providersState = {
+    chatgpt: {
+      connected: true,
+      accounts: [{ id: "cg-1", inPool: true }],
+      models: [
+        {
+          id: "gpt-6.3-astra",
+          label: "GPT-6.3 Astra",
+          contextWindow: 128000,
+          maxOutputTokens: 32768,
+          configurableThinkingEffort: true,
+          thinkingEfforts: ["standard", "extended"],
+          supportsToolCalls: false,
+          supportsImages: false,
+        },
+        {
+          id: "gpt-6-luna",
+          label: "GPT-6 Luna",
+          contextWindow: 128000,
+          maxOutputTokens: 16384,
+          configurableThinkingEffort: false,
+          thinkingEfforts: [],
+        },
+      ],
+    },
+    claude: {
+      connected: true,
+      accounts: [{ id: "cl-1", inPool: true }],
+      catalog: [{ id: "claude-opus-4-6", label: "Claude Opus 4.6", contextWindow: 200000, maxOutputTokens: 64000 }],
+    },
+    aistudio: {
+      connected: true,
+      accounts: [{ id: "ai-1", inPool: true }],
+      catalog: [{ id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", contextWindow: 1048576, maxOutputTokens: 65536 }],
+    },
+    opencode: {
+      connected: false,
+      freeModelsEnabled: true,
+      accounts: [],
+      catalog: [
+        { id: "big-pickle", label: "Big Pickle", isFree: true, contextWindow: 200000, maxOutputTokens: 32768 },
+        { id: "paid-only", label: "Paid Only", isFree: false },
+      ],
+    },
+  };
+
+  const harness = createSwarmSyncHarness({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init, body: JSON.parse(init.body) });
+      return { ok: true, status: 200 };
+    },
+    windowObj: {
+      location: { origin: "http://127.0.0.1:43210" },
+      __APP_CONFIG__: { csrfToken: "fallback-csrf-1" },
+    },
+    providersState,
+  });
+
+  const map = harness.buildSwarmPersonaCustomModels({ personas: [], catalog: [] }, providersState);
+  assert.ok(map["persona:raw@chatgpt:gpt-6.3-astra"]);
+  assert.equal(map["persona:raw@chatgpt:gpt-6.3-astra"].modelId, undefined);
+  assert.equal(map["persona:raw@chatgpt:gpt-6.3-astra"].modelFeatures.supportsToolCalls, false);
+  assert.equal(map["persona:raw@chatgpt:gpt-6.3-astra"].modelFeatures.supportsImages, false);
+  assert.equal(map["persona:raw@chatgpt:gpt-6.3-astra"].modelFeatures.supportsThinking, true);
+  assert.equal(map["persona:raw@chatgpt:gpt-6.3-astra"].modelFeatures.supportsAdaptiveThinking, true);
+  assert.equal(map["persona:raw@chatgpt:gpt-6.3-astra"].modelFeatures.supportsRawThinking, false);
+
+  assert.equal(map["persona:raw@chatgpt:gpt-6-luna"].modelFeatures.supportsThinking, false);
+  assert.equal(map["persona:raw@chatgpt:gpt-6-luna"].modelFeatures.supportsToolCalls, false);
+  assert.equal(map["persona:raw@chatgpt:gpt-6-luna"].modelFeatures.supportsImages, false);
+
+  assert.equal(map["persona:raw@claude:claude-opus-4-6"].maxTokens, 200000);
+  assert.equal(map["persona:raw@claude:claude-opus-4-6"].modelFeatures.supportsToolCalls, true);
+  assert.equal(map["persona:raw@claude:claude-opus-4-6"].modelFeatures.supportsImages, true);
+  assert.equal(map["persona:raw@claude:claude-opus-4-6"].modelFeatures.supportsRawThinking, true);
+
+  assert.equal(map["persona:raw@aistudio:gemini-2.5-pro"].maxTokens, 1048576);
+  assert.equal(map["persona:raw@aistudio:gemini-2.5-pro"].modelFeatures.supportsThinking, true);
+
+  assert.ok(map["persona:raw@opencode:big-pickle"], "free OpenCode model should register when freeModelsEnabled");
+  assert.equal(map["persona:raw@opencode:paid-only"], undefined, "paid OpenCode model should not register without account");
+
+  // Sync works via same-origin fallback endpoint even when personas list is empty.
+  assert.equal(await harness.syncSwarmPersonaCustomModels({ personas: [], catalog: [] }, providersState), true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.headers["x-antigravity-csrf-token"], "fallback-csrf-1");
+});
+
+test("repositionUsagePopup flies upward when bottom space is insufficient and clamps to viewport", () => {
+  const findFn = extractFunctionSource(LIVE_SRC, "findUsagePopupContainer");
+  const posFn = extractFunctionSource(LIVE_SRC, "repositionUsagePopup");
+  const ctx = vm.createContext({
+    window: { innerWidth: 1000, innerHeight: 700 },
+    document: { body: {}, documentElement: {}, querySelector: () => null },
+  });
+  const repositionUsagePopup = vm.runInContext(`(() => { ${findFn}\n ${posFn}\n return repositionUsagePopup; })()`, ctx);
+
+  const container = {
+    style: { position: "fixed" },
+    dataset: {},
+    parentElement: null,
+    getBoundingClientRect: () => ({ left: 820, top: 620, width: 320, height: 420 }),
+  };
+  const panel = {
+    style: {},
+    dataset: {},
+    parentElement: container,
+    scrollHeight: 420,
+    offsetHeight: 420,
+    offsetWidth: 320,
+    closest: () => container,
+    getBoundingClientRect: () => ({ left: 820, top: 620, width: 320, height: 420 }),
+  };
+  const trigger = {
+    getBoundingClientRect: () => ({ left: 820, right: 960, top: 610, bottom: 642, width: 140, height: 32 }),
+  };
+
+  const res = repositionUsagePopup(panel, trigger);
+  assert.equal(res.side, "top");
+  assert.equal(container.dataset.side, "top");
+  assert.ok(res.top >= 12, `expected top >= 12, got ${res.top}`);
+  assert.ok(res.top + 420 <= 610, `expected panel above trigger top 610, got ${res.top}`);
+  assert.equal(res.left, 1000 - 320 - 12);
+  assert.equal(panel.style.overflowY, "auto");
+  assert.ok(res.maxHeight <= Math.round(700 * 0.76));
+});
+
+test("resolvePersonaDisplayInfo humanizes raw/persona IDs before providers load and getAvailableThinkingLevels drives ChatGPT efforts", () => {
+  const humanizeFn = extractFunctionSource(LIVE_SRC, "humanizeModelId");
+  const getCatFn = extractFunctionSource(LIVE_SRC, "getProviderCatalog");
+  const getProvLabelFn = extractFunctionSource(LIVE_SRC, "getProviderModelLabel");
+  const baseLabelFn = extractFunctionSource(LIVE_SRC, "getPersonaBaseLabel");
+  const isAdaptiveFn = extractFunctionSource(LIVE_SRC, "isMinimaxAdaptiveOnlyModel");
+  const provThinkFn = extractFunctionSource(LIVE_SRC, "getProviderModelThinkingLevels");
+  const availThinkFn = extractFunctionSource(LIVE_SRC, "getAvailableThinkingLevels");
+  const activeThinkFn = extractFunctionSource(LIVE_SRC, "getActiveThinkingLevel");
+  const resolveFn = extractFunctionSource(LIVE_SRC, "resolvePersonaDisplayInfo");
+  const claudeTierFn = extractFunctionSource(LIVE_SRC, "formatClaudeTierLabel");
+
+  const ctx = vm.createContext({
+    MINIMAX_LOGO_SVG: "<svg-mm/>",
+    MINIMAX_LOGO_DATA_URI: "mm-uri",
+    KALI_LOGO_SVG: "<svg-kali/>",
+    KALI_LOGO_DATA_URI: "kali-uri",
+    CLAUDE_LOGO_SVG: "<svg-claude/>",
+    CLAUDE_LOGO_DATA_URI: "claude-uri",
+    AISTUDIO_LOGO_SVG: "<svg-ais/>",
+    AISTUDIO_LOGO_DATA_URI: "ais-uri",
+    OPENAI_LOGO_SVG: "<svg-cg/>",
+    OPENAI_LOGO_DATA_URI: "cg-uri",
+    OPENCODE_LOGO_SVG: "<svg-oc/>",
+    OPENCODE_LOGO_DATA_URI: "oc-uri",
+  });
+  const api = vm.runInContext(
+    `(() => {
+      let cachedProvidersState = null;
+      const THINKING_LEVEL_LABELS = { off: "Off", light: "Light", low: "Low", standard: "Standard", medium: "Medium", extended: "Extended", high: "High", heavy: "Heavy", max: "Max" };
+      const THINKING_LEVEL_ORDER = ["off", "light", "low", "standard", "medium", "extended", "high", "heavy", "max"];
+      ${humanizeFn}
+      ${getCatFn}
+      ${getProvLabelFn}
+      ${baseLabelFn}
+      ${isAdaptiveFn}
+      ${provThinkFn}
+      ${availThinkFn}
+      ${activeThinkFn}
+      ${resolveFn}
+      ${claudeTierFn}
+      return {
+        setProviders: (p) => { cachedProvidersState = p; },
+        resolvePersonaDisplayInfo,
+        getAvailableThinkingLevels,
+        formatClaudeTierLabel,
+      };
+    })()`,
+    ctx
+  );
+
+  // Before cachedProvidersState loads: raw IDs and persona: prefixes still humanize and pick the right provider icon.
+  const cgInfo = api.resolvePersonaDisplayInfo(null, "persona:raw@chatgpt:gpt-6.3-astra");
+  assert.equal(cgInfo.kind, "chatgpt");
+  assert.equal(cgInfo.logoSvg, "<svg-cg/>");
+  assert.equal(cgInfo.baseLabel, "GPT-6.3 Astra");
+
+  const clInfo = api.resolvePersonaDisplayInfo(null, "raw@claude:claude-opus-4-6");
+  assert.equal(clInfo.kind, "claude");
+  assert.equal(clInfo.logoSvg, "<svg-claude/>");
+  assert.equal(clInfo.baseLabel, "Claude Opus 4.6");
+
+  const kaliCgInfo = api.resolvePersonaDisplayInfo(null, "persona:kali-beta@chatgpt:gpt-6.3-astra");
+  assert.equal(kaliCgInfo.kind, "kali");
+  assert.equal(kaliCgInfo.logoSvg, "<svg-kali/>");
+  assert.equal(kaliCgInfo.label, "Kali Beta GPT-6.3 Astra");
+
+  // Live ChatGPT models drive effort flyout options.
+  api.setProviders({
+    chatgpt: {
+      models: [
+        { id: "gpt-6.3-astra", configurableThinkingEffort: true, thinkingEfforts: ["light", "standard", "extended", "heavy"] },
+        { id: "gpt-6-luna", configurableThinkingEffort: false, thinkingEfforts: ["standard"] },
+      ],
+    },
+  });
+  assert.deepEqual(
+    Array.from(api.getAvailableThinkingLevels(null, "raw@chatgpt:gpt-6.3-astra")),
+    ["light", "standard", "extended", "heavy"]
+  );
+  assert.deepEqual(Array.from(api.getAvailableThinkingLevels(null, "raw@chatgpt:gpt-6-luna")), []);
+
+  // Claude tier formatting hides email and produces platform/tier primary label.
+  assert.equal(api.formatClaudeTierLabel({ plan: "max", email: "user@example.com" }), "Claude Max");
+  assert.equal(api.formatClaudeTierLabel({ tier: "Claude Pro", email: "user@example.com" }), "Claude Pro");
+  assert.equal(api.formatClaudeTierLabel({ authMode: "api-key" }), "Claude API");
 });
