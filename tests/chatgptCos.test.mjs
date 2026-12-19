@@ -12,18 +12,36 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const chatgptCos = require("../patches/antigravity/chatgptCos.js");
 const personaMod = require("../patches/antigravity/personaMod.js");
 
+test("FALLBACK_CHATGPT_MODELS lists real COS models with accurate thinking efforts and defaults", () => {
+  const ids = chatgptCos.FALLBACK_CHATGPT_MODELS.map((m) => m.id);
+  assert.deepEqual(ids, ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]);
+  assert.equal(ids.includes("o3"), false);
+  assert.equal(ids.includes("gpt-4o"), false);
+  const astra = chatgptCos.FALLBACK_CHATGPT_MODELS[0];
+  assert.deepEqual(astra.thinkingEfforts, ["low", "medium", "high", "max"]);
+  assert.equal(astra.defaultThinkingLevel, "medium");
+  const sol = chatgptCos.FALLBACK_CHATGPT_MODELS[1];
+  assert.deepEqual(sol.thinkingEfforts, ["off", "low", "medium", "high", "max"]);
+  const terra = chatgptCos.FALLBACK_CHATGPT_MODELS[2];
+  assert.deepEqual(terra.thinkingEfforts, ["low", "medium", "high"]);
+  const luna = chatgptCos.FALLBACK_CHATGPT_MODELS[3];
+  assert.deepEqual(luna.thinkingEfforts, []);
+});
+
 test("parseChatGptModelsResponse parses real slugs and display names", () => {
   const models = chatgptCos.parseChatGptModelsResponse({
     models: [
-      { slug: "gpt-5.4", title: "GPT-5.4", max_tokens: 400000 },
-      { slug: "gpt-5.4-thinking", title: "GPT-5.4 Thinking", max_tokens: 400000 },
-      { slug: "gpt-5.4", title: "Duplicate should be skipped" },
+      { slug: "gpt-6.3-astra", title: "GPT-6.3 Astra", max_tokens: 1050000, thinkingEfforts: ["low", "medium", "high", "xhigh"] },
+      { slug: "gpt-6.2-sol", title: "GPT-6.2 Sol", max_tokens: 1050000, thinkingEfforts: ["none", "low", "medium", "high"] },
+      { slug: "gpt-6.3-astra", title: "Duplicate should be skipped" },
     ],
   });
   assert.equal(models.length, 2);
-  assert.equal(models[0].id, "gpt-5.4");
-  assert.equal(models[0].label, "GPT-5.4");
-  assert.equal(models[1].id, "gpt-5.4-thinking");
+  assert.equal(models[0].id, "gpt-6.3-astra");
+  assert.equal(models[0].label, "GPT-6.3 Astra");
+  assert.deepEqual(models[0].thinkingEfforts, ["low", "medium", "high", "max"]);
+  assert.equal(models[0].defaultThinkingLevel, "medium");
+  assert.deepEqual(models[1].thinkingEfforts, ["off", "low", "medium", "high"]);
 });
 
 test("translateGeminiToChatGptRequest strips foreign thoughtSignature and uses sticky thread", () => {

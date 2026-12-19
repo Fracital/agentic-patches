@@ -5584,6 +5584,21 @@
         ? ["low", "medium", "high", "max"]
         : ["off", "low", "medium", "high", "max"];
     }
+    const provMatch = activeId.match(/^raw@(chatgpt|claude|aistudio|opencode):(.+)$/i);
+    if (provMatch) {
+      const pid = provMatch[1].toLowerCase();
+      const mId = provMatch[2].trim().toLowerCase();
+      const catalog = Array.isArray(cachedProvidersState?.[pid]?.catalog)
+        ? cachedProvidersState[pid].catalog
+        : [];
+      const found = catalog.find((m) => String(m?.id || "").toLowerCase() === mId);
+      if (found && Array.isArray(found.thinkingEfforts)) {
+        return found.thinkingEfforts
+          .map((l) => String(l || "").toLowerCase())
+          .filter((l) => THINKING_LEVEL_LABELS[l]);
+      }
+      return [];
+    }
     const matchPersona = (state?.personas || []).find((p) => activeId.startsWith(`${p.id}@`));
     if (matchPersona) {
       const baseVal = activeId.endsWith("@native") ? "native" : activeId.replace(/^[^@]+@/, "");
@@ -6352,7 +6367,7 @@
         const orderMap = {
           minimax: ["minimax-m4", "minimax-m3.1-flash", "minimax-m3", "minimax-m2.7", "minimax-m2.5"],
           claude: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
-          chatgpt: ["gpt-5.4", "gpt-5.4-thinking", "gpt-5.3", "gpt-5.2", "gpt-5", "gpt-5-mini", "o3", "o4-mini", "gpt-4o"],
+          chatgpt: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
           aistudio: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
         };
         const order = orderMap[providerId] || [];

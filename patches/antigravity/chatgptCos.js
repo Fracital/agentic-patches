@@ -20,15 +20,46 @@ const DEFAULT_COOLDOWN_MS = 60_000;
 const COS_SYNC_THROTTLE_MS = 10_000;
 
 const FALLBACK_CHATGPT_MODELS = [
-  { id: "gpt-5.4", label: "GPT-5.4", contextWindow: 400000, maxOutput: 128000, builtin: true },
-  { id: "gpt-5.4-thinking", label: "GPT-5.4 Thinking", contextWindow: 400000, maxOutput: 128000, builtin: true },
-  { id: "gpt-5.3", label: "GPT-5.3", contextWindow: 400000, maxOutput: 128000, builtin: true },
-  { id: "gpt-5.2", label: "GPT-5.2", contextWindow: 400000, maxOutput: 128000, builtin: true },
-  { id: "gpt-5", label: "GPT-5", contextWindow: 400000, maxOutput: 128000, builtin: true },
-  { id: "gpt-5-mini", label: "GPT-5 mini", contextWindow: 400000, maxOutput: 128000, builtin: true },
-  { id: "o3", label: "o3", contextWindow: 200000, maxOutput: 100000, builtin: true },
-  { id: "o4-mini", label: "o4-mini", contextWindow: 200000, maxOutput: 100000, builtin: true },
-  { id: "gpt-4o", label: "GPT-4o", contextWindow: 128000, maxOutput: 16384, builtin: true },
+  {
+    id: "gpt-6.3-astra",
+    label: "GPT-6.3 Astra",
+    contextWindow: 1050000,
+    maxOutput: 128000,
+    configurableThinkingEffort: true,
+    thinkingEfforts: ["low", "medium", "high", "max"],
+    defaultThinkingLevel: "medium",
+    builtin: true,
+  },
+  {
+    id: "gpt-6.2-sol",
+    label: "GPT-6.2 Sol",
+    contextWindow: 1050000,
+    maxOutput: 128000,
+    configurableThinkingEffort: true,
+    thinkingEfforts: ["off", "low", "medium", "high", "max"],
+    defaultThinkingLevel: "medium",
+    builtin: true,
+  },
+  {
+    id: "gpt-6.1-terra",
+    label: "GPT-6.1 Terra",
+    contextWindow: 1050000,
+    maxOutput: 128000,
+    configurableThinkingEffort: true,
+    thinkingEfforts: ["low", "medium", "high"],
+    defaultThinkingLevel: "medium",
+    builtin: true,
+  },
+  {
+    id: "gpt-6-luna",
+    label: "GPT-6 Luna",
+    contextWindow: 400000,
+    maxOutput: 64000,
+    configurableThinkingEffort: false,
+    thinkingEfforts: [],
+    defaultThinkingLevel: "",
+    builtin: true,
+  },
 ];
 
 const stickyThreads = new Map();
@@ -318,12 +349,32 @@ function parseChatGptModelsResponse(rawData) {
     if (!id || seen.has(id.toLowerCase())) continue;
     seen.add(id.toLowerCase());
     const label = String(item.title || item.displayName || item.display_name || item.name || id).trim();
+    const rawEfforts = Array.isArray(item.thinkingEfforts || item.thinking_efforts)
+      ? item.thinkingEfforts || item.thinking_efforts
+      : [];
+    const mappedEfforts = [];
+    for (const ef of rawEfforts) {
+      const eId = String(typeof ef === "string" ? ef : ef?.id || "").trim().toLowerCase();
+      if (!eId) continue;
+      const norm = eId === "none" ? "off" : eId === "xhigh" ? "max" : eId;
+      if (["off", "low", "medium", "high", "max"].includes(norm) && !mappedEfforts.includes(norm)) {
+        mappedEfforts.push(norm);
+      }
+    }
+    const defaultThinkingLevel = mappedEfforts.includes("medium")
+      ? "medium"
+      : mappedEfforts.includes("high")
+        ? "high"
+        : mappedEfforts[0] || "";
     out.push({
       id,
       label: label || id,
       contextWindow: Number(item.max_tokens || item.contextWindow || 200000),
       maxOutput: Number(item.max_output_tokens || item.maxOutput || 64000),
       description: typeof item.description === "string" ? item.description : "",
+      configurableThinkingEffort: Boolean(item.configurableThinkingEffort || mappedEfforts.length > 0),
+      thinkingEfforts: mappedEfforts,
+      defaultThinkingLevel,
       builtin: false,
     });
   }
@@ -645,7 +696,10 @@ function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx
     userPrompt = transcript.join("\n\n") || " ";
   }
 
-  const model = String(modelOverride || parsed?.model || "gpt-5.4").replace(/^persona:[^@]+@chatgpt:/i, "").replace(/^chatgpt:/i, "");
+  const model =
+    String(modelOverride || parsed?.model || "gpt-6.3-astra")
+      .replace(/^persona:[^@]+@chatgpt:/i, "")
+      .replace(/^chatgpt:/i, "") || "gpt-6.3-astra";
   const payload = {
     action: "next",
     messages: [
