@@ -6347,32 +6347,136 @@
 
       const activeVariant = cachedPersonaState.activeVariantId || "";
       const highlightPersonaRows = isOrchestratorSubmenu || !isOrchestratorSelected;
-      for (const m of catalog) {
-        const targetId = `raw@minimax:${m.id}`;
-        const isActive = highlightPersonaRows && activeVariant === targetId;
-        listEl.appendChild(
-          buildOptionRow(targetId, m.label || m.id, isActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, pop)
-        );
+
+      const openProviderFamilyFlyout = (anchorEl, providerId, models, logoSvg, popEl) => {
+        closeAllModelFlyouts();
+        if (!popEl || !popEl.isConnected || !Array.isArray(models) || models.length === 0) return;
+        const flyEl = document.createElement("div");
+        flyEl.setAttribute("role", "menu");
+        flyEl.setAttribute("aria-label", `${providerId} models`);
+        flyEl.setAttribute("data-agy-provider-flyout", providerId);
+        flyEl.className =
+          "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px min-w-52 max-w-72 agy-effort-flyout";
+        flyEl.style.maxHeight = "360px";
+        flyEl.style.zIndex = "6000";
+        for (const m of models) {
+          const targetId = `raw@${providerId}:${m.id}`;
+          const isActive = highlightPersonaRows && activeVariant === targetId;
+          flyEl.appendChild(
+            buildOptionRow(targetId, m.label || m.id, isActive, logoSvg, isOrchestratorSubmenu, popEl)
+          );
+        }
+        document.body.appendChild(flyEl);
+        positionEffortFlyout(flyEl, anchorEl, popEl);
+        activeKaliFlyout = { el: flyEl, row: anchorEl, popEl };
+        flyEl.addEventListener("mouseenter", () => clearKaliFlyoutCloseTimer());
+        flyEl.addEventListener("mouseleave", () => scheduleKaliFlyoutClose());
+      };
+
+      const buildProviderFamilyRow = (providerId, title, models, logoSvg) => {
+        const prefix = `raw@${providerId}:`;
+        const isFamilyActive = highlightPersonaRows && activeVariant.startsWith(prefix);
+        const activeModelId = isFamilyActive ? activeVariant.slice(prefix.length) : "";
+        const activeModel = activeModelId
+          ? models.find((m) => String(m?.id || "").toLowerCase() === activeModelId.toLowerCase())
+          : null;
+        const fallbackModel = models[0];
+        const clickTargetId = activeModel ? `raw@${providerId}:${activeModel.id}` : `raw@${providerId}:${fallbackModel.id}`;
+
+        const row = document.createElement("button");
+        row.type = "button";
+        row.setAttribute("role", "menuitem");
+        row.setAttribute("data-testid", "model-selector-item");
+        row.setAttribute("data-agy-persona-option", "1");
+        row.setAttribute("data-agy-provider-family", providerId);
+        row.setAttribute("aria-selected", isFamilyActive ? "true" : "false");
+        row.setAttribute("aria-haspopup", "menu");
+        row.className =
+          "agy-overlay-item group w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
+          (isFamilyActive ? " bg-secondary text-foreground" : "");
+
+        const left = document.createElement("span");
+        left.className = "flex min-w-0 items-center gap-1.5";
+        const iconWrap = document.createElement("span");
+        iconWrap.setAttribute("aria-hidden", "true");
+        iconWrap.className = "flex h-3.5 w-3.5 shrink-0 items-center justify-center";
+        iconWrap.innerHTML = uniqueLogoSvg(logoSvg);
+        const lbl = document.createElement("span");
+        lbl.className = "truncate";
+        lbl.textContent = title;
+        left.appendChild(iconWrap);
+        left.appendChild(lbl);
+        if (isFamilyActive && activeModel) {
+          const subLbl = document.createElement("span");
+          subLbl.className = "truncate opacity-60";
+          subLbl.textContent = activeModel.label || activeModel.id;
+          left.appendChild(subLbl);
+        }
+        row.appendChild(left);
+
+        const right = document.createElement("span");
+        right.className = "ml-auto flex shrink-0 items-center gap-1";
+        if (isFamilyActive) {
+          const checkWrap = document.createElement("span");
+          checkWrap.setAttribute("data-testid", "agy-menu-item-check");
+          checkWrap.setAttribute("aria-hidden", "true");
+          checkWrap.className = "flex shrink-0 items-center justify-center";
+          checkWrap.style.cssText = "width:18px;height:18px;";
+          checkWrap.innerHTML = CHECK_ICON_SVG;
+          right.appendChild(checkWrap);
+        }
+        const chevWrap = document.createElement("span");
+        chevWrap.setAttribute("aria-hidden", "true");
+        chevWrap.className = "flex shrink-0 items-center justify-center opacity-50";
+        chevWrap.style.cssText = "width:18px;height:18px;";
+        chevWrap.innerHTML = CHEVRON_RIGHT_SVG;
+        right.appendChild(chevWrap);
+        row.appendChild(right);
+
+        row.addEventListener("mouseenter", () => {
+          clearKaliFlyoutCloseTimer();
+          openProviderFamilyFlyout(row, providerId, models, logoSvg, pop);
+        });
+        row.addEventListener("mouseleave", () => scheduleKaliFlyoutClose());
+        row.addEventListener("focus", () => openProviderFamilyFlyout(row, providerId, models, logoSvg, pop));
+        row.addEventListener("keydown", (ev) => {
+          if (ev.key === "ArrowRight") {
+            ev.preventDefault();
+            openProviderFamilyFlyout(row, providerId, models, logoSvg, pop);
+          }
+        });
+        row.addEventListener("click", async (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeAllModelFlyouts();
+          const lvl = getActiveThinkingLevel(cachedPersonaState, clickTargetId);
+          await savePersonaConfigPatch({ activeVariantId: clickTargetId, thinkingLevel: lvl }).catch(() => {});
+          syncComposerModelTriggerLabel();
+          if (isOrchestratorSubmenu) {
+            suppressNativePersonaClearUntil = Date.now() + 500;
+            clickOrchestratorSelectFallback(pop);
+          }
+        });
+        return row;
+      };
+
+      if (catalog.length > 0) {
+        listEl.appendChild(buildProviderFamilyRow("minimax", "MiniMax", catalog, MINIMAX_LOGO_SVG));
       }
 
       const providerGroups = [
-        ["claude", CLAUDE_LOGO_SVG],
-        ["chatgpt", OPENAI_LOGO_SVG],
-        ["aistudio", AISTUDIO_LOGO_SVG],
-        ["opencode", OPENCODE_LOGO_SVG],
+        ["claude", "Claude", CLAUDE_LOGO_SVG],
+        ["chatgpt", "ChatGPT", OPENAI_LOGO_SVG],
+        ["aistudio", "AI Studio", AISTUDIO_LOGO_SVG],
+        ["opencode", "OpenCode", OPENCODE_LOGO_SVG],
       ];
-      for (const [pid, pLogo] of providerGroups) {
+      for (const [pid, title, pLogo] of providerGroups) {
         let pModels = getConnectedProviderModels(pid);
         if (pid === "opencode" && pModels.length > 24) {
           pModels = pModels.slice(0, 24);
         }
-        for (const m of pModels) {
-          const targetId = `raw@${pid}:${m.id}`;
-          const isActive = highlightPersonaRows && activeVariant === targetId;
-          listEl.appendChild(
-            buildOptionRow(targetId, m.label || m.id, isActive, pLogo, isOrchestratorSubmenu, pop)
-          );
-        }
+        if (pModels.length === 0) continue;
+        listEl.appendChild(buildProviderFamilyRow(pid, title, pModels, pLogo));
       }
 
       for (const persona of personas) {
