@@ -232,6 +232,9 @@ function isNeonLockAllowedModel(modelId, entry = null) {
   ) {
     return false;
   }
+  if (isOrchestratorModelEntry(id, entry)) {
+    return true;
+  }
   if (
     NEON_LOCK_BLOCKED_TIER_RE.test(id) ||
     (display.length > 0 && NEON_LOCK_BLOCKED_TIER_RE.test(display))
@@ -505,6 +508,23 @@ function applyNeonModelLockToAvailableModels(payload) {
         out.models[id] = applyOrchestratorIconMetadata(entry, refGeminiModel);
       }
     }
+    const hasVisibleOrchestrator = Object.entries(out.models).some(
+      ([id, e]) =>
+        isOrchestratorModelEntry(id, e) &&
+        !NEON_LOCK_HELIUM_ORCHESTRATOR_RE.test(id) &&
+        !e?.isInternal
+    );
+    if (!hasVisibleOrchestrator && refGeminiModel) {
+      out.models["gemini-pro-orchestrator-neon"] = applyOrchestratorIconMetadata(
+        {
+          ...refGeminiModel,
+          displayName: "Orchestrator (Neon)",
+          isInternal: false,
+          isRecommended: false,
+        },
+        refGeminiModel
+      );
+    }
   }
 
   out.defaultAgentModelId = NEON_LOCK_DEFAULT_MODEL;
@@ -550,6 +570,16 @@ function applyNeonModelLockToAvailableModels(payload) {
           .filter((g) => !Array.isArray(g?.modelIds) || g.modelIds.length > 0),
       };
     });
+    const firstGroup = out.agentModelSorts[0]?.groups?.[0];
+    if (firstGroup && Array.isArray(firstGroup.modelIds)) {
+      const hasOrchInSort = firstGroup.modelIds.some((id) =>
+        isOrchestratorModelEntry(id, out.models?.[id])
+      );
+      if (!hasOrchInSort && out.models?.["gemini-pro-orchestrator-neon"]) {
+        firstGroup.modelIds.push("gemini-pro-orchestrator-neon");
+        firstGroup.modelIds.sort((a, b) => rankOf(a) - rankOf(b));
+      }
+    }
   }
 
   if (payload.groupedModels && typeof payload.groupedModels === "object" && !Array.isArray(payload.groupedModels)) {
@@ -4802,6 +4832,14 @@ class AccountProxyManager {
                       for (const [mid, mentry] of Object.entries(donor.models)) {
                         if (!Object.prototype.hasOwnProperty.call(target.models, mid) && isKeptFamily(mid, mentry)) {
                           target.models[mid] = mentry;
+                          if (
+                            isOrchestratorModelEntry(mid, mentry) &&
+                            !NEON_LOCK_HELIUM_ORCHESTRATOR_RE.test(mid) &&
+                            Array.isArray(target.agentModelSorts?.[0]?.groups?.[0]?.modelIds) &&
+                            !target.agentModelSorts[0].groups[0].modelIds.includes(mid)
+                          ) {
+                            target.agentModelSorts[0].groups[0].modelIds.push(mid);
+                          }
                           added = true;
                         }
                       }
@@ -4820,7 +4858,7 @@ class AccountProxyManager {
                   if (!hasOrchestrator(parsed) && Object.keys(parsed.models || {}).length >= 10) {
                     let extraProbes = 0;
                     for (const altName of googleCandidates) {
-                      if (altName === pName || extraProbes >= 2) continue;
+                      if (altName === pName || extraProbes >= 4) continue;
                       extraProbes += 1;
                       try {
                         const { accessToken: altTok } = await this.getFreshAccessToken(altName, false);
@@ -7692,7 +7730,19 @@ const REMOTE_SYNC_PY_SCRIPT = [
   "    if sb: claude_profiles[os.path.basename(d)] = sb",
   "ccfg_dir = os.environ.get('CLAUDE_DESKTOP_CONFIG_DIR') or os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.join(home, '.config'), 'Claude')",
   "claude_usage_b64 = read_b64(os.path.join(ccfg_dir, 'plan-usage-history.json'))",
-  "print(json.dumps({'profiles': profiles, 'claudeMd': claude_b64, 'claudeCredentials': claude_creds_b64, 'claudeState': claude_state_b64, 'claudeProfiles': claude_profiles, 'claudePlanUsageHistory': claude_usage_b64}))",
+  "acfg_dir = os.environ.get('AGENTIC_PATCHES_CONFIG_DIR') or os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.join(home, '.config'), 'agentic-patches')",
+  "def read_json(p):",
+  "  if os.path.isfile(p):",
+  "    try:",
+  "      with open(p, 'r', encoding='utf-8') as f: return json.load(f)",
+  "    except Exception: return None",
+  "  return None",
+  "minimax_accounts = read_json(os.path.join(acfg_dir, 'minimax-accounts.json'))",
+  "provider_stores = {}",
+  "for fname in ['minimax-accounts.json', 'minimax-auth.json', 'claude-providers.json', 'aistudio-accounts.json', 'opencode-accounts.json', 'chatgpt-accounts.json', 'tokenmaxxing-accounts.json']:",
+  "  val = read_json(os.path.join(acfg_dir, fname))",
+  "  if isinstance(val, dict): provider_stores[fname] = val",
+  "print(json.dumps({'profiles': profiles, 'claudeMd': claude_b64, 'claudeCredentials': claude_creds_b64, 'claudeState': claude_state_b64, 'claudeProfiles': claude_profiles, 'claudePlanUsageHistory': claude_usage_b64, 'minimaxAccounts': minimax_accounts, 'providerStores': provider_stores}))",
 ].join("\n");
 
 module.exports = {

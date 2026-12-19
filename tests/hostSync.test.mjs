@@ -129,7 +129,27 @@ test("PC sync preserves localCloudCodePort, includes minimax-accounts.json, and 
   assert.match(customSrc, /localCloudCodePort:\s*localSt\.cloudCodePort \|\| null,/);
   assert.match(proxySrc, /allowedStores = new Set\(\[[\s\S]*?"minimax-accounts\.json"/);
   assert.match(proxySrc, /const files = \[[\s\S]*?"minimax-accounts\.json"/);
+  assert.match(proxySrc, /'minimaxAccounts': minimax_accounts, 'providerStores': provider_stores/);
   assert.match(liveSrc, /async function resolvePersonaProxyBase\(/);
   assert.match(liveSrc, /latestStatus\?\.localCloudCodePort \|\| latestStatus\?\.cloudCodePort/);
   assert.match(liveSrc, /DEFAULT_PERSONA_PROXY_BASE = "http:\/\/127\.0\.0\.1:29413"/);
+});
+
+test("applyNeonModelLockToAvailableModels keeps/synthesizes visible Orchestrator model", () => {
+  const proxyMod = require(path.resolve("patches/antigravity/accountProxy.js"));
+  const applyLock = proxyMod.applyNeonModelLockToAvailableModels;
+  if (typeof applyLock === "function") {
+    const out = applyLock({
+      models: {
+        "gemini-4-neon-medium": { displayName: "Gemini Neon (Medium)", quotaInfo: { remainingFraction: 0.9 } },
+      },
+      agentModelSorts: [{ groups: [{ modelIds: ["gemini-4-neon-medium"] }] }],
+    });
+    const orch = out.models["gemini-pro-orchestrator-neon"];
+    assert.ok(orch && orch.isInternal !== true);
+    assert.ok(out.agentModelSorts[0].groups[0].modelIds.includes("gemini-pro-orchestrator-neon"));
+  }
+  const proxySrc = fs.readFileSync(path.resolve("patches/antigravity/accountProxy.js"), "utf8");
+  assert.match(proxySrc, /if \(isOrchestratorModelEntry\(id, entry\)\)\s*\{\s*return true;\s*\}/);
+  assert.match(proxySrc, /out\.models\["gemini-pro-orchestrator-neon"\] = applyOrchestratorIconMetadata/);
 });
