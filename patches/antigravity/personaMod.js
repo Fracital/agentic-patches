@@ -441,6 +441,10 @@ function parseVariantId(variantId) {
   if (aisMatch) {
     return { personaId: aisMatch[1].trim(), backend: "aistudio", modelId: aisMatch[2].trim() };
   }
+  const ocMatch = raw.match(/^([^@]+)@opencode:(.+)$/i);
+  if (ocMatch) {
+    return { personaId: ocMatch[1].trim(), backend: "opencode", modelId: ocMatch[2].trim() };
+  }
   return null;
 }
 
@@ -4182,6 +4186,7 @@ async function handleClaudeProxyRequest({
   accessToken = "",
   apiKey = "",
   thinkingLevel = "",
+  conversationId = "",
   req = null,
   res,
   fetchImpl = fetch,
@@ -4204,6 +4209,7 @@ async function handleClaudeProxyRequest({
     accessToken,
     apiKey,
     authMode,
+    conversationId,
   });
   const target = getGeminiRequestTarget(reqObj);
   if (target && Array.isArray(target.contents)) {
@@ -4225,6 +4231,9 @@ async function handleClaudeProxyRequest({
     upstreamBody.tools = toolCompat.applyIdeToolConventions(upstreamBody.tools, "claude-code");
   }
   toolCompat.applyAnthropicPromptCaching(upstreamBody, {
+    profile: "claude-code",
+    isOAuth: profile.isOAuth,
+    cliVersion: profile.cliVersion,
     prependClaudeCodePrompt: profile.isOAuth || !persona,
   });
 
@@ -4479,6 +4488,519 @@ async function handleAiStudioProxyRequest({
   return { statusCode: clientAborted ? 499 : 200, modelVersion: resolvedModelId };
 }
 
+const OPENCODE_FALLBACK_CATALOG = [
+  {
+    id: "minimax-m3.1-flash-free",
+    name: "MiniMax M3.1 Flash Free",
+    isFree: true,
+    protocol: "openai",
+    apiBase: "https://opencode.ai/inference/openai/v1",
+    reasoning: true,
+    contextWindow: 1000000,
+    maxOutput: 128000,
+    providerKey: "opencode",
+  },
+  {
+    id: "deepseek-v4.1-flash-free",
+    name: "DeepSeek V4.1 Flash Free",
+    isFree: true,
+    protocol: "openai",
+    apiBase: "https://opencode.ai/inference/openai/v1",
+    reasoning: true,
+    contextWindow: 200000,
+    maxOutput: 65536,
+    providerKey: "opencode",
+  },
+];
+
+function getDefaultOpencodeAccountsPath() {
+  const home = process.env.HOME || os.homedir();
+  return path.join(home, ".config", "agentic-patches", "opencode-accounts.json");
+}
+
+function getDefaultOpencodeAuthPath() {
+  const home = process.env.HOME || os.homedir();
+  return path.join(home, ".local", "share", "opencode", "auth.json");
+}
+
+function getDefaultOpencodeModelsPath() {
+  const home = process.env.HOME || os.homedir();
+  return path.join(home, ".cache", "opencode", "models.json");
+}
+
+const _opencodeCatalogCache = new Map();
+
+function mapOpencodeNpmToProtocol(npmPkg) {
+  const s = String(npmPkg || "").toLowerCase();
+  if (s.includes("anthropic")) return "anthropic";
+  if (s.includes("google")) return "google";
+  return "openai";
+}
+
+function loadOpencodeModelsCatalog(modelsJsonPath = getDefaultOpencodeModelsPath()) {
+  let statSig = "";
+  try {
+    const st = fs.statSync(modelsJsonPath);
+    statSig = `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return OPENCODE_FALLBACK_CATALOG.map((m) => ({ ...m }));
+  }
+  const cached = _opencodeCatalogCache.get(modelsJsonPath);
+  if (cached && cached.sig === statSig) return cached.catalog;
+
+  try {
+    const parsed = JSON.parse(fs.readFileSync(modelsJsonPath, "utf8"));
+    const catalog = [];
+    const seen = new Set();
+    for (const provKey of ["opencode", "opencode-go"]) {
+      const prov = parsed?.[provKey];
+      if (!prov || typeof prov !== "object" || !prov.models || typeof prov.models !== "object") continue;
+      const defaultApi =
+        typeof prov.api === "string" && prov.api.trim()
+          ? prov.api.trim()
+          : provKey === "opencode-go"
+            ? "https://opencode.ai/inference/go/openai/v1"
+            : "https://opencode.ai/inference/openai/v1";
+      const defaultProtocol = mapOpencodeNpmToProtocol(prov.npm);
+      for (const [modelKey, info] of Object.entries(prov.models)) {
+        if (!info || typeof info !== "object") continue;
+        const id = typeof info.id === "string" && info.id.trim() ? info.id.trim() : modelKey;
+        if (!id || seen.has(id.toLowerCase())) continue;
+        seen.add(id.toLowerCase());
+        const apiBase =
+          typeof info.provider?.api === "string" && info.provider.api.trim()
+            ? info.provider.api.trim()
+            : defaultApi;
+        const protocol = info.provider?.npm
+          ? mapOpencodeNpmToProtocol(info.provider.npm)
+          : defaultProtocol;
+        const isFree =
+          Number(info.cost?.input) === 0 && Number(info.cost?.output) === 0;
+        catalog.push({
+          id,
+          name: typeof info.name === "string" && info.name.trim() ? info.name.trim() : id,
+          isFree,
+          protocol,
+          apiBase,
+          reasoning: Boolean(info.reasoning),
+          contextWindow: Number(info.limit?.context) || 200000,
+          maxOutput: Number(info.limit?.output) || 65536,
+          providerKey: provKey,
+        });
+      }
+    }
+    const result = catalog.length > 0 ? catalog : OPENCODE_FALLBACK_CATALOG.map((m) => ({ ...m }));
+    _opencodeCatalogCache.set(modelsJsonPath, { sig: statSig, catalog: result });
+    return result;
+  } catch {
+    return OPENCODE_FALLBACK_CATALOG.map((m) => ({ ...m }));
+  }
+}
+
+function readOpencodeCliAuth(authPath = getDefaultOpencodeAuthPath()) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(authPath, "utf8"));
+    if (!parsed || typeof parsed !== "object") return null;
+    const oc = parsed.opencode || parsed["opencode-go"] || parsed;
+    const key =
+      (typeof oc?.key === "string" && oc.key.trim()) ||
+      (typeof oc?.access === "string" && oc.access.trim()) ||
+      (typeof oc?.token === "string" && oc.token.trim()) ||
+      "";
+    if (!key) return null;
+    return {
+      apiKey: key,
+      source: "opencode-cli",
+      email: typeof oc?.email === "string" ? oc.email : "",
+      label: "OpenCode CLI",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function createOpencodeProviderManager({
+  storePath = getDefaultOpencodeAccountsPath(),
+  cliAuthPath = getDefaultOpencodeAuthPath(),
+  modelsJsonPath = getDefaultOpencodeModelsPath(),
+  now = () => Date.now(),
+} = {}) {
+  function readStore() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.accounts)) {
+        return {
+          version: 1,
+          activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
+          accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
+        };
+      }
+    } catch {}
+    return { version: 1, activeId: "", accounts: [] };
+  }
+
+  function writeStore(store) {
+    return writeJsonFileAtomic0600(storePath, {
+      version: 1,
+      activeId: store.activeId || "",
+      accounts: Array.isArray(store.accounts) ? store.accounts : [],
+    });
+  }
+
+  function makeId(seed) {
+    return `oc_${md5Hex(`opencode:${seed}`).slice(0, 12)}`;
+  }
+
+  function syncActive(store) {
+    if (store.activeId && !store.accounts.some((a) => a.id === store.activeId)) {
+      store.activeId = store.accounts.find((a) => a.inPool !== false)?.id || store.accounts[0]?.id || "";
+      return true;
+    }
+    if (!store.activeId && store.accounts.length > 0) {
+      store.activeId = store.accounts.find((a) => a.inPool !== false)?.id || store.accounts[0].id;
+      return true;
+    }
+    return false;
+  }
+
+  function importCli() {
+    const cli = readOpencodeCliAuth(cliAuthPath);
+    if (!cli || !cli.apiKey) {
+      const err = new Error("No OpenCode CLI credentials found at ~/.local/share/opencode/auth.json.");
+      err.statusCode = 404;
+      throw err;
+    }
+    return addApiKey({ label: cli.label, apiKey: cli.apiKey, source: "opencode-cli", email: cli.email });
+  }
+
+  function addApiKey({ label = "", apiKey = "", source = "agentic-patches", email = "", setActive = true } = {}) {
+    const cleanKey = String(apiKey || "").trim();
+    if (!cleanKey) {
+      const err = new Error("API key is required.");
+      err.statusCode = 400;
+      throw err;
+    }
+    const store = readStore();
+    const id = makeId(`key:${cleanKey}`);
+    const idx = store.accounts.findIndex((a) => a.id === id || a.apiKey === cleanKey);
+    const record = {
+      id: idx >= 0 ? store.accounts[idx].id : id,
+      label: String(label || "").trim() || "OpenCode API Key",
+      authMode: "api-key",
+      source,
+      apiKey: cleanKey,
+      email: String(email || "").trim(),
+      inPool: true,
+      cooldownUntilMs: 0,
+      updatedAtMs: now(),
+    };
+    if (idx >= 0) store.accounts[idx] = record;
+    else store.accounts.push(record);
+    if (setActive || !store.activeId) store.activeId = record.id;
+    writeStore(store);
+    return sanitizeProviderAccount(record, store.activeId);
+  }
+
+  function listAccounts() {
+    const store = readStore();
+    if (syncActive(store)) writeStore(store);
+    const envKey = typeof process.env.OPENCODE_API_KEY === "string" ? process.env.OPENCODE_API_KEY.trim() : "";
+    const catalog = loadOpencodeModelsCatalog(modelsJsonPath);
+    return {
+      connected: store.accounts.some((a) => a.inPool !== false && a.apiKey) || Boolean(envKey),
+      activeAccountId: store.activeId || "",
+      accounts: store.accounts.map((a) => sanitizeProviderAccount(a, store.activeId)),
+      catalog,
+    };
+  }
+
+  function setActiveAccount(id) {
+    const store = readStore();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) {
+      const err = new Error("OpenCode account not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    target.inPool = true;
+    store.activeId = target.id;
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function setAccountInPool(id, inPool) {
+    const store = readStore();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) {
+      const err = new Error("OpenCode account not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    target.inPool = Boolean(inPool);
+    if (!target.inPool && store.activeId === target.id) {
+      store.activeId = store.accounts.find((a) => a.id !== target.id && a.inPool !== false)?.id || "";
+    }
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function removeAccount(id) {
+    const store = readStore();
+    const idx = store.accounts.findIndex((a) => a.id === id);
+    if (idx < 0) return listAccounts();
+    store.accounts.splice(idx, 1);
+    syncActive(store);
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function markCooldown(id, durationMs = DEFAULT_COOLDOWN_MS) {
+    const store = readStore();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) return;
+    target.cooldownUntilMs = now() + Math.max(5_000, durationMs);
+    writeStore(store);
+  }
+
+  function getCandidates() {
+    const store = readStore();
+    const nowMs = now();
+    const pooled = store.accounts.filter((a) => a.inPool !== false && a.apiKey);
+    const ordered = [];
+    const active = pooled.find((a) => a.id === store.activeId);
+    if (active) ordered.push(active);
+    for (const a of pooled) {
+      if (a.id !== store.activeId) ordered.push(a);
+    }
+    const ready = ordered.filter((a) => (Number(a.cooldownUntilMs) || 0) <= nowMs);
+    const list = ready.length > 0 ? ready : ordered;
+    if (list.length === 0) {
+      const envKey = typeof process.env.OPENCODE_API_KEY === "string" ? process.env.OPENCODE_API_KEY.trim() : "";
+      if (envKey) return [{ id: "__opencode_env__", apiKey: envKey, source: "env" }];
+    }
+    return list.map((a) => ({ ...a }));
+  }
+
+  function getCatalogEntry(modelId) {
+    const catalog = loadOpencodeModelsCatalog(modelsJsonPath);
+    const lower = String(modelId || "").trim().toLowerCase();
+    return catalog.find((m) => m.id.toLowerCase() === lower) || null;
+  }
+
+  return {
+    storePath,
+    modelsJsonPath,
+    importCli,
+    addApiKey,
+    listAccounts,
+    setActiveAccount,
+    setAccountInPool,
+    removeAccount,
+    markCooldown,
+    getCandidates,
+    getCatalogEntry,
+  };
+}
+
+async function handleOpencodeProxyRequest({
+  reqUrl,
+  reqBody,
+  reqObj: preParsedReqObj = null,
+  persona,
+  modelId,
+  catalogEntry = null,
+  apiKey = "",
+  thinkingLevel = "",
+  conversationId = "",
+  req = null,
+  res,
+  fetchImpl = fetch,
+  skipWriteOnStatus = [],
+}) {
+  const isStream = /:streamGenerateContent/i.test(String(reqUrl || ""));
+  let reqObj = preParsedReqObj && typeof preParsedReqObj === "object" ? preParsedReqObj : null;
+  if (!reqObj) {
+    try {
+      reqObj = JSON.parse(Buffer.isBuffer(reqBody) ? reqBody.toString("utf8") : String(reqBody));
+    } catch {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Invalid JSON request body for OpenCode proxy." }));
+      return { statusCode: 400 };
+    }
+  }
+  const resolvedModelId = String(modelId || catalogEntry?.id || "minimax-m3.1-flash-free").trim();
+  const protocol = catalogEntry?.protocol || "openai";
+  const apiBase = String(catalogEntry?.apiBase || "https://opencode.ai/inference/openai/v1").replace(/\/+$/, "");
+  const effectiveApiKey = apiKey || "public";
+  const target = getGeminiRequestTarget(reqObj);
+  if (target && Array.isArray(target.contents) && protocol !== "google") {
+    target.contents = toolCompat.stripCrossProviderSignatures(target.contents);
+  }
+  const effectivePersona = persona || {
+    id: "opencode",
+    system: toolCompat.OPENCODE_CODE_DEFAULT_SYSTEM_PROMPT,
+  };
+  const effectiveThinking = normalizeThinkingLevel(thinkingLevel) || getDefaultThinkingLevel(persona, resolvedModelId);
+
+  let upstreamUrl;
+  let upstreamBody;
+  if (protocol === "anthropic") {
+    upstreamUrl = `${apiBase}/messages`;
+    upstreamBody = geminiRequestToAnthropicMessages(reqObj, effectivePersona, resolvedModelId, {
+      thinkingLevel: effectiveThinking,
+      useMinimaxCodePrompt: false,
+      useMinimaxCodeToolDefs: true,
+    });
+    upstreamBody.model = resolvedModelId;
+    upstreamBody.stream = isStream;
+    toolCompat.applyAnthropicPromptCaching(upstreamBody);
+  } else if (protocol === "google") {
+    const method = isStream ? "streamGenerateContent?alt=sse" : "generateContent";
+    upstreamUrl = `${apiBase}/models/${encodeURIComponent(resolvedModelId)}:${method}`;
+    const rawTarget = { ...(target || {}) };
+    delete rawTarget.model;
+    if (Array.isArray(rawTarget.contents)) {
+      rawTarget.contents = toolCompat.reconcileGeminiToolTurns(rawTarget.contents);
+    }
+    upstreamBody = rawTarget;
+  } else {
+    upstreamUrl = `${apiBase}/chat/completions`;
+    upstreamBody = geminiRequestToOpenAIChat(reqObj, effectivePersona, resolvedModelId, {
+      thinkingLevel: effectiveThinking,
+      useMinimaxCodePrompt: false,
+      useMinimaxCodeToolDefs: true,
+    });
+    upstreamBody.model = resolvedModelId;
+    upstreamBody.stream = isStream;
+    if (!isStream) delete upstreamBody.stream_options;
+  }
+
+  const profile = toolCompat.getWireProfile("opencode", {
+    isStream,
+    apiKey: effectiveApiKey,
+    protocol,
+    conversationId,
+    url: upstreamUrl,
+  });
+
+  const abortController = typeof AbortController === "function" ? new AbortController() : null;
+  let clientAborted = false;
+  const onClientClose = () => {
+    if (res && res.writableEnded) return;
+    clientAborted = true;
+    try { abortController?.abort(); } catch {}
+  };
+  if (req && typeof req.on === "function") req.on("close", onClientClose);
+  if (res && typeof res.on === "function") res.on("close", onClientClose);
+  const cleanupListeners = () => {
+    if (req && typeof req.off === "function") req.off("close", onClientClose);
+    if (res && typeof res.off === "function") res.off("close", onClientClose);
+  };
+
+  let upstreamResp;
+  try {
+    const fetchOpts = { method: "POST", headers: profile.headers, body: JSON.stringify(upstreamBody) };
+    if (abortController) fetchOpts.signal = abortController.signal;
+    upstreamResp = await fetchImpl(profile.url, fetchOpts);
+  } catch (err) {
+    cleanupListeners();
+    if (clientAborted) return { statusCode: 499, aborted: true };
+    res.writeHead(502, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: `OpenCode upstream network error: ${String(err?.message || err)}` }));
+    return { statusCode: 502 };
+  }
+
+  if (!upstreamResp.ok) {
+    const errText = await upstreamResp.text().catch(() => "");
+    cleanupListeners();
+    if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
+      const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");
+      return { statusCode: upstreamResp.status, retryable: true, retryAfterMs, detail: errText.slice(0, 600) };
+    }
+    res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: `OpenCode upstream returned HTTP ${upstreamResp.status}`, detail: errText.slice(0, 600) }));
+    return { statusCode: upstreamResp.status || 502 };
+  }
+
+  if (!isStream) {
+    try {
+      const json = await upstreamResp.json();
+      let converted;
+      if (protocol === "anthropic") converted = anthropicResponseToGemini(json, resolvedModelId);
+      else if (protocol === "google") converted = json && json.response ? json : { response: json };
+      else converted = openAIResponseToGemini(json, resolvedModelId);
+      if (converted?.response && !converted.response.modelVersion) {
+        converted.response.modelVersion = resolvedModelId;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(converted));
+      return { statusCode: 200, modelVersion: converted?.response?.modelVersion || resolvedModelId };
+    } finally {
+      cleanupListeners();
+    }
+  }
+
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+  });
+  const state = { modelVersion: resolvedModelId };
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let currentEvent = "";
+  const handleSseLine = (line) => {
+    if (clientAborted || res.destroyed || res.writableEnded) return;
+    const trimmed = line.replace(/\r$/, "");
+    if (!trimmed) { currentEvent = ""; return; }
+    if (trimmed.startsWith("event:")) { currentEvent = trimmed.slice(6).trim(); return; }
+    if (!trimmed.startsWith("data:")) return;
+    const rawData = trimmed.slice(5).trim();
+    if (!rawData || rawData === "[DONE]") return;
+    let payload;
+    try { payload = JSON.parse(rawData); } catch { return; }
+    if (protocol === "google") {
+      const wrapped = payload && payload.response ? payload : { response: payload };
+      if (wrapped.response && !wrapped.response.modelVersion) wrapped.response.modelVersion = resolvedModelId;
+      res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
+      return;
+    }
+    const frame =
+      protocol === "anthropic"
+        ? anthropicSseEventToGeminiChunk(currentEvent, payload, state)
+        : openAIChunkToGeminiSse(payload, state);
+    if (frame && !res.destroyed && !res.writableEnded) res.write(frame);
+  };
+  try {
+    if (upstreamResp.body && typeof upstreamResp.body.getReader === "function") {
+      const reader = upstreamResp.body.getReader();
+      try {
+        while (!clientAborted) {
+          const { done, value } = await reader.read();
+          if (done || clientAborted) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nlIdx;
+          while ((nlIdx = buffer.indexOf("\n")) !== -1) {
+            handleSseLine(buffer.slice(0, nlIdx));
+            buffer = buffer.slice(nlIdx + 1);
+          }
+        }
+        if (!clientAborted && buffer.trim()) handleSseLine(buffer);
+        if (clientAborted) await reader.cancel().catch(() => {});
+      } finally {
+        reader.releaseLock();
+      }
+    } else {
+      const text = await upstreamResp.text();
+      for (const line of text.split("\n")) handleSseLine(line);
+    }
+  } finally {
+    cleanupListeners();
+    if (!res.writableEnded && !res.destroyed) res.end();
+  }
+  return { statusCode: state.streamError ? 500 : clientAborted ? 499 : 200, modelVersion: state.modelVersion || resolvedModelId };
+}
+
 module.exports = {
   MCODE_OAUTH_CLIENT_ID,
   MCODE_OAUTH_SCOPES,
@@ -4559,4 +5081,12 @@ module.exports = {
   createAiStudioProviderManager,
   handleClaudeProxyRequest,
   handleAiStudioProxyRequest,
+  OPENCODE_FALLBACK_CATALOG,
+  getDefaultOpencodeAccountsPath,
+  getDefaultOpencodeAuthPath,
+  getDefaultOpencodeModelsPath,
+  loadOpencodeModelsCatalog,
+  readOpencodeCliAuth,
+  createOpencodeProviderManager,
+  handleOpencodeProxyRequest,
 };

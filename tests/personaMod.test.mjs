@@ -1356,10 +1356,10 @@ test("toolCompat wire profiles, prompt caching, Gemini turn reconciliation, and 
     authMode: "oauth",
     cliVersion: "2.1.76",
   });
-  assert.equal(claudeOAuth.headers["User-Agent"], "claude-cli/2.1.76 (external, cli)");
+  assert.equal(claudeOAuth.headers["user-agent"], "claude-cli/2.1.76 (external, cli)");
   assert.equal(claudeOAuth.headers["x-app"], "cli");
   assert.ok(claudeOAuth.headers["anthropic-beta"].includes("oauth-2025-04-20"));
-  assert.equal(claudeOAuth.headers["User-Agent"].includes("claude-cli/1.0"), false);
+  assert.equal(claudeOAuth.headers["user-agent"].includes("claude-cli/1.0"), false);
 
   const claudeKey = toolCompat.getWireProfile("claude-code", {
     isStream: false,
@@ -1476,6 +1476,140 @@ test("parseVariantId and Claude/AI Studio provider managers work cleanly", () =>
     assert.equal(aisMgr.listAccounts().activeAccountId, aisAcct.id);
     aisMgr.removeAccount(aisAcct.id);
     assert.equal(aisMgr.listAccounts().connected, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Claude Code 2.1.333 Stainless headers, billing block, and OpenCode catalog/provider manager", () => {
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+
+  // 1. Exact Claude Code 2.1.333 Stainless headers + ?beta=true + deterministic session id
+  const claudeStream = toolCompat.getWireProfile("claude-code", {
+    isStream: true,
+    accessToken: "sk-ant-oat01-test",
+    authMode: "oauth",
+    cliVersion: "2.1.333",
+    conversationId: "conv-abc",
+  });
+  const claudeNonStream = toolCompat.getWireProfile("claude-code", {
+    isStream: false,
+    accessToken: "sk-ant-oat01-test",
+    authMode: "oauth",
+    cliVersion: "2.1.333",
+    conversationId: "conv-abc",
+  });
+  assert.equal(claudeStream.url, "https://api.anthropic.com/v1/messages?beta=true");
+  assert.equal(claudeStream.headers["anthropic-dangerous-direct-browser-access"], "true");
+  assert.equal(claudeStream.headers["x-stainless-lang"], "js");
+  assert.equal(claudeStream.headers["x-stainless-package-version"], "0.128.0");
+  assert.equal(claudeStream.headers["x-stainless-runtime"], "node");
+  assert.equal(claudeStream.headers["x-stainless-retry-count"], "0");
+  assert.equal(claudeStream.headers["x-stainless-timeout"], "600");
+  assert.equal(claudeStream.headers["x-stainless-helper-method"], "stream");
+  assert.equal("x-stainless-helper-method" in claudeNonStream.headers, false);
+  assert.equal(claudeStream.headers["x-claude-code-session-id"], claudeNonStream.headers["x-claude-code-session-id"]);
+  assert.ok(claudeStream.headers["anthropic-beta"].includes("effort-2025-11-24"));
+  assert.ok(claudeStream.headers["anthropic-beta"].includes("prompt-caching-scope-2026-01-05"));
+
+  const ccPayload = { system: "Workspace rules.", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] };
+  toolCompat.applyAnthropicPromptCaching(ccPayload, {
+    profile: "claude-code",
+    isOAuth: true,
+    cliVersion: "2.1.333",
+    prependClaudeCodePrompt: true,
+  });
+  assert.ok(ccPayload.system[0].text.startsWith("x-anthropic-billing-header: cc_version=2.1.333.cli; cc_entrypoint=cli;"));
+  assert.equal(ccPayload.system[1].text, "You are Claude Code, Anthropic's official CLI for Claude.");
+
+  // 2. OpenCode wire profile + parseVariantId
+  const ocOpenAI = toolCompat.getWireProfile("opencode", {
+    isStream: true,
+    apiKey: "",
+    protocol: "openai",
+    conversationId: "oc-thread-1",
+  });
+  assert.equal(ocOpenAI.headers["User-Agent"], "opencode/1.0");
+  assert.equal(ocOpenAI.headers["x-opencode-client"], "desktop");
+  assert.equal(ocOpenAI.headers["x-opencode-session"], "oc-thread-1");
+  assert.equal(ocOpenAI.headers.Authorization, "Bearer public");
+  assert.ok(ocOpenAI.headers["x-opencode-request"]);
+
+  const ocAnth = toolCompat.getWireProfile("opencode", {
+    apiKey: "oc_key",
+    protocol: "anthropic",
+    conversationId: "oc-thread-2",
+  });
+  assert.equal(ocAnth.headers["x-api-key"], "oc_key");
+  assert.equal(ocAnth.headers["anthropic-version"], "2023-06-01");
+
+  assert.deepEqual(personaMod.parseVariantId("raw@opencode:minimax-m3.1-flash-free"), {
+    personaId: "raw",
+    backend: "opencode",
+    modelId: "minimax-m3.1-flash-free",
+  });
+  assert.deepEqual(personaMod.parseVariantId("kali-gamma@opencode:claude-sonnet-4-6"), {
+    personaId: "kali-gamma",
+    backend: "opencode",
+    modelId: "claude-sonnet-4-6",
+  });
+
+  // 3. loadOpencodeModelsCatalog & createOpencodeProviderManager
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-oc-"));
+  try {
+    const modelsPath = path.join(tmpDir, "models.json");
+    fs.writeFileSync(
+      modelsPath,
+      JSON.stringify({
+        opencode: {
+          api: "https://opencode.ai/inference/openai/v1",
+          npm: "@ai-sdk/openai-compatible",
+          models: {
+            "free-m": { id: "free-m", name: "Free Model", cost: { input: 0, output: 0 }, limit: { context: 100000, output: 8192 }, reasoning: true },
+            "paid-a": {
+              id: "paid-a",
+              name: "Paid Anth",
+              cost: { input: 3, output: 15 },
+              provider: { api: "https://opencode.ai/inference/anthropic/v1", npm: "@ai-sdk/anthropic" },
+            },
+          },
+        },
+        "opencode-go": {
+          api: "https://opencode.ai/inference/go/openai/v1",
+          npm: "@ai-sdk/openai-compatible",
+          models: {
+            "go-g": {
+              id: "go-g",
+              name: "Go Google",
+              cost: { input: 1, output: 2 },
+              provider: { npm: "@ai-sdk/google" },
+            },
+          },
+        },
+      })
+    );
+    const catalog = personaMod.loadOpencodeModelsCatalog(modelsPath);
+    assert.equal(catalog.length, 3);
+    assert.equal(catalog.find((m) => m.id === "free-m").isFree, true);
+    assert.equal(catalog.find((m) => m.id === "paid-a").isFree, false);
+    assert.equal(catalog.find((m) => m.id === "paid-a").protocol, "anthropic");
+    assert.equal(catalog.find((m) => m.id === "go-g").protocol, "google");
+
+    const cliAuthPath = path.join(tmpDir, "auth.json");
+    fs.writeFileSync(cliAuthPath, JSON.stringify({ opencode: { key: "oc_cli_secret" } }));
+    const ocMgr = personaMod.createOpencodeProviderManager({
+      storePath: path.join(tmpDir, "opencode-accounts.json"),
+      cliAuthPath,
+      modelsJsonPath: modelsPath,
+    });
+    const imp = ocMgr.importCli();
+    assert.equal(imp.hasToken, true);
+    assert.equal("apiKey" in imp, false);
+    const listed = ocMgr.listAccounts();
+    assert.equal(listed.connected, true);
+    assert.equal(listed.accounts.length, 1);
+    ocMgr.removeAccount(listed.accounts[0].id);
+    assert.equal(ocMgr.listAccounts().accounts.length, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

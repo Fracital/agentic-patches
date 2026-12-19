@@ -41,6 +41,13 @@ const MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT = [
   "Lead with the outcome, then provide the necessary evidence.",
 ].join("\n");
 
+const OPENCODE_CODE_DEFAULT_SYSTEM_PROMPT = [
+  "You are OpenCode, an interactive CLI coding agent.",
+  "",
+  "Use the available tools to read context before editing, follow repository conventions, make targeted changes, and verify with tests before finishing.",
+  "Never expose or log secrets, tokens, or credentials.",
+].join("\n");
+
 const IDE_TOOL_GUIDANCE = {
   "minimax-code": [
     {
@@ -94,6 +101,20 @@ const IDE_TOOL_GUIDANCE = {
     {
       match: /^(?:edit|edit_file)$/i,
       note: "Copy exact Target lines before replacing; batch non-overlapping edits together.",
+    },
+  ],
+  opencode: [
+    {
+      match: /^(?:read|read_file)$/i,
+      note: "Read files before editing; use line ranges for large files.",
+    },
+    {
+      match: /^(?:edit|edit_file)$/i,
+      note: "Copy Target text verbatim including indentation; prefer targeted edits over full rewrites.",
+    },
+    {
+      match: /^(?:bash|run_command)$/i,
+      note: "Quote paths with spaces and keep shell commands non-interactive.",
     },
   ],
 };
@@ -434,6 +455,23 @@ function detectClaudeCliVersion() {
   return _cachedClaudeCliVersion;
 }
 
+function deterministicUuid(seed) {
+  const hex = crypto.createHash("sha256").update(String(seed || ""), "utf8").digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+function mapStainlessOs(platform = process.platform) {
+  if (platform === "darwin") return "MacOS";
+  if (platform === "win32") return "Windows";
+  return "Linux";
+}
+
+function mapStainlessArch(arch = process.arch) {
+  if (arch === "x64") return "x64";
+  if (arch === "arm64") return "arm64";
+  return arch;
+}
+
 function getWireProfile(profileId, opts = {}) {
   const isStream = Boolean(opts.isStream);
   const id = String(profileId || "").trim().toLowerCase();
@@ -443,26 +481,77 @@ function getWireProfile(profileId, opts = {}) {
     const accessToken = typeof opts.accessToken === "string" ? opts.accessToken.trim() : "";
     const apiKey = typeof opts.apiKey === "string" ? opts.apiKey.trim() : "";
     const isOAuth = Boolean(accessToken && (/^sk-ant-oat/i.test(accessToken) || opts.authMode === "oauth"));
+    const sessionId = opts.conversationId
+      ? deterministicUuid(`claude-code:${opts.conversationId}`)
+      : typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : deterministicUuid(`claude-code:${Date.now()}`);
     const headers = {
-      "Content-Type": "application/json",
-      Accept: isStream ? "text/event-stream" : "application/json",
+      accept: "application/json",
+      "content-type": "application/json",
       "anthropic-version": "2023-06-01",
-      "User-Agent": `claude-cli/${ver} (external, cli)`,
+      "anthropic-dangerous-direct-browser-access": "true",
+      "user-agent": `claude-cli/${ver} (external, cli)`,
       "x-app": "cli",
+      "x-claude-code-session-id": sessionId,
+      "x-stainless-lang": "js",
+      "x-stainless-package-version": "0.128.0",
+      "x-stainless-os": mapStainlessOs(),
+      "x-stainless-arch": mapStainlessArch(),
+      "x-stainless-runtime": "node",
+      "x-stainless-runtime-version": process.version,
+      "x-stainless-retry-count": "0",
+      "x-stainless-timeout": "600",
     };
+    if (isStream) {
+      headers["x-stainless-helper-method"] = "stream";
+    }
     if (isOAuth) {
-      headers.Authorization = `Bearer ${accessToken}`;
+      headers.authorization = `Bearer ${accessToken}`;
       headers["anthropic-beta"] =
-        "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14";
+        "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,effort-2025-11-24,prompt-caching-scope-2026-01-05";
     } else if (apiKey || accessToken) {
       headers["x-api-key"] = apiKey || accessToken;
-      headers["anthropic-beta"] = "interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14";
+      headers["anthropic-beta"] =
+        "interleaved-thinking-2025-05-14,effort-2025-11-24,prompt-caching-scope-2026-01-05";
     }
     return {
       profile: "claude-code",
-      url: opts.url || "https://api.anthropic.com/v1/messages",
+      url: opts.url || "https://api.anthropic.com/v1/messages?beta=true",
       headers,
       isOAuth,
+      sessionId,
+      cliVersion: ver,
+    };
+  }
+
+  if (id === "opencode") {
+    const apiKey = typeof opts.apiKey === "string" ? opts.apiKey.trim() : "";
+    const protocol = String(opts.protocol || "openai").toLowerCase();
+    const sessionId = opts.conversationId || opts.sessionId || deterministicUuid("opencode:default");
+    const requestId =
+      typeof crypto.randomUUID === "function" ? crypto.randomUUID() : deterministicUuid(`req:${Date.now()}`);
+    const headers = {
+      "Content-Type": "application/json",
+      Accept: isStream ? "text/event-stream" : "application/json",
+      "User-Agent": "opencode/1.0",
+      "x-opencode-client": "desktop",
+      "x-opencode-session": String(sessionId),
+      "x-opencode-request": requestId,
+    };
+    const token = apiKey || "public";
+    if (protocol === "anthropic") {
+      headers["x-api-key"] = token;
+      headers["anthropic-version"] = "2023-06-01";
+    } else {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return {
+      profile: "opencode",
+      url: opts.url || "https://opencode.ai/inference/openai/v1/chat/completions",
+      headers,
+      sessionId,
+      requestId,
     };
   }
 
@@ -519,6 +608,17 @@ function applyAnthropicPromptCaching(payload, opts = {}) {
 
   // 1. System blocks
   const sysBlocks = [];
+  if (opts.profile === "claude-code" && opts.isOAuth) {
+    const ver = opts.cliVersion || detectClaudeCliVersion();
+    const billingText = `x-anthropic-billing-header: cc_version=${ver}.cli; cc_entrypoint=cli;`;
+    const alreadyHasBilling =
+      (typeof payload.system === "string" && payload.system.includes("x-anthropic-billing-header:")) ||
+      (Array.isArray(payload.system) &&
+        payload.system.some((b) => b && typeof b.text === "string" && b.text.includes("x-anthropic-billing-header:")));
+    if (!alreadyHasBilling) {
+      sysBlocks.push({ type: "text", text: billingText });
+    }
+  }
   if (opts.prependClaudeCodePrompt) {
     sysBlocks.push({
       type: "text",
@@ -531,18 +631,22 @@ function applyAnthropicPromptCaching(payload, opts = {}) {
       !payload.system.trim().startsWith("You are Claude Code, Anthropic's official CLI for Claude.")
     ) {
       sysBlocks.push({ type: "text", text: payload.system });
-    } else if (sysBlocks.length === 1) {
-      sysBlocks[0].text = payload.system;
+    } else {
+      const idx = sysBlocks.findIndex((b) => b.text === "You are Claude Code, Anthropic's official CLI for Claude.");
+      if (idx >= 0) sysBlocks[idx].text = payload.system;
     }
   } else if (Array.isArray(payload.system)) {
     for (const block of payload.system) {
       if (block && typeof block === "object" && typeof block.text === "string" && block.text) {
         if (
           opts.prependClaudeCodePrompt &&
-          sysBlocks.length === 1 &&
           block.text.startsWith("You are Claude Code, Anthropic's official CLI for Claude.")
         ) {
-          sysBlocks[0] = { ...block };
+          const idx = sysBlocks.findIndex(
+            (b) => b.text === "You are Claude Code, Anthropic's official CLI for Claude."
+          );
+          if (idx >= 0) sysBlocks[idx] = { ...block };
+          else sysBlocks.push({ ...block });
         } else {
           sysBlocks.push({ ...block });
         }
@@ -550,10 +654,13 @@ function applyAnthropicPromptCaching(payload, opts = {}) {
     }
   }
   if (sysBlocks.length > 0) {
-    // Mark first (if Claude Code identity block and >1) and last system block, staying within budget
+    // Mark identity (when >1) and last system block, staying within budget
     for (let i = 0; i < sysBlocks.length; i += 1) {
       const isLast = i === sysBlocks.length - 1;
-      const isIdentity = i === 0 && opts.prependClaudeCodePrompt && sysBlocks.length > 1;
+      const isIdentity =
+        opts.prependClaudeCodePrompt &&
+        sysBlocks.length > 1 &&
+        sysBlocks[i].text.startsWith("You are Claude Code, Anthropic's official CLI for Claude.");
       if ((isLast || isIdentity) && usedBreakpoints < MAX_BREAKPOINTS) {
         sysBlocks[i].cache_control = { type: "ephemeral" };
         usedBreakpoints += 1;
@@ -599,6 +706,7 @@ function applyAnthropicPromptCaching(payload, opts = {}) {
 module.exports = {
   CLAUDE_CODE_DEFAULT_SYSTEM_PROMPT,
   MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT,
+  OPENCODE_CODE_DEFAULT_SYSTEM_PROMPT,
   normalizeJsonSchemaTypes,
   extractGeminiToolParts,
   stripCrossProviderSignatures,

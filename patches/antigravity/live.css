@@ -3584,6 +3584,12 @@ html.light #agy-settings-accounts-view {
   font-weight: 500;
 }
 
+.agy-acct-plan[data-plan="opencode"],
+.agy-menu-plan[data-plan="opencode"] {
+  color: var(--agy-theme-fg-muted, #94a3b8);
+  font-weight: 500;
+}
+
 .agy-acct-plan[data-plan="tokenmaxxing"],
 .agy-menu-plan[data-plan="tokenmaxxing"] {
   color: #10b981;

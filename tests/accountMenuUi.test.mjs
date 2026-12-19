@@ -848,8 +848,15 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(src, /id:\s*"tokenmaxxing"/);
   assert.match(src, /CLAUDE_LOGO_SVG/);
   assert.match(src, /AISTUDIO_LOGO_SVG/);
+  assert.match(src, /OPENCODE_LOGO_SVG/);
   assert.match(src, /CLAUDE_LOGO_DATA_URI/);
   assert.match(src, /AISTUDIO_LOGO_DATA_URI/);
+  assert.match(src, /OPENCODE_LOGO_DATA_URI/);
+  assert.match(src, /Sign in with OpenCode/);
+  assert.match(src, /OpenCode Free Models/);
+  assert.match(src, /data-agy-opencode-usage/);
+  assert.match(src, /\/_agy\/providers\/opencode\/free-models/);
+  assert.match(css, /\.agy-acct-plan\[data-plan="opencode"\]/);
   assert.match(src, /function buildProviderAccountRow\(/);
   for (const rowFn of ["buildMinimaxAccountRow", "buildProviderAccountRow", "buildTokenmaxxingAccountRow"]) {
     const start = src.indexOf(`function ${rowFn}(`);
@@ -859,7 +866,7 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
     assert.doesNotMatch(body, /_LOGO_SVG/, `${rowFn} must not inject provider SVGs`);
   }
   assert.match(src, /function ensureProvidersStateLoaded\(/);
-  assert.match(src, /Sign in to Gemini, Claude, AI Studio, MiniMax, or Tokenmaxxing\./);
+  assert.match(src, /Sign in to Gemini, Claude, AI Studio, OpenCode, MiniMax, or Tokenmaxxing\./);
   assert.match(src, /Sign in with Claude/);
   assert.match(src, /Sign in with AI Studio/);
   assert.match(src, /\/_agy\/providers\/state/);
@@ -983,13 +990,16 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
     "KALI_LOGO_SVG",
     "CLAUDE_LOGO_SVG",
     "AISTUDIO_LOGO_SVG",
+    "OPENCODE_LOGO_SVG",
     "MINIMAX_LOGO_DATA_URI",
     "KALI_LOGO_DATA_URI",
     "CLAUDE_LOGO_DATA_URI",
     "AISTUDIO_LOGO_DATA_URI",
+    "OPENCODE_LOGO_DATA_URI",
     `${src.slice(helperStart, helperEnd)}\nreturn { isMinimaxAdaptiveOnlyModel, getAvailableThinkingLevels, getActiveThinkingLevel, resolvePersonaDisplayInfo };`
   )(
-    (_s, b) => (b === "native" ? "Native Agent" : b.replace(/^(?:minimax|claude|aistudio):/, "")),
+    (_s, b) => (b === "native" ? "Native Agent" : b.replace(/^(?:minimax|claude|aistudio|opencode):/, "")),
+    "<svg/>",
     "<svg/>",
     "<svg/>",
     "<svg/>",
@@ -997,7 +1007,8 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
     "data:mm",
     "data:kali",
     "data:claude",
-    "data:ais"
+    "data:ais",
+    "data:oc"
   );
 
   const state = {

@@ -2559,8 +2559,14 @@
     if (!entry) return [];
     const accounts = Array.isArray(entry.accounts) ? entry.accounts : [];
     const hasPooled = accounts.some((a) => a && a.inPool !== false);
+    const catalog = Array.isArray(entry.catalog) ? entry.catalog : [];
+    if (providerId === "opencode") {
+      const freeOn = entry.freeModelsEnabled === true;
+      if (!hasPooled && !entry.connected && !freeOn) return [];
+      return catalog.filter((m) => (m?.isFree ? freeOn : hasPooled || entry.connected));
+    }
     if (!hasPooled && !entry.connected) return [];
-    return Array.isArray(entry.catalog) ? entry.catalog : [];
+    return catalog;
   }
 
   function getProviderModelLabel(providerId, modelId) {
@@ -2568,12 +2574,15 @@
       ? cachedProvidersState[providerId].catalog
       : [];
     const found = catalog.find((m) => String(m?.id || "").toLowerCase() === String(modelId || "").toLowerCase());
-    return found?.label || modelId || (providerId === "claude" ? "Claude" : "AI Studio");
+    if (found?.label) return found.label;
+    if (modelId) return modelId;
+    if (providerId === "claude") return "Claude";
+    if (providerId === "opencode") return "OpenCode";
+    return "AI Studio";
   }
 
   function buildProviderAccountRow(providerId, acct, opts = {}) {
-    const isClaude = providerId === "claude";
-    const providerName = isClaude ? "Claude" : "AI Studio";
+    const providerName = providerId === "claude" ? "Claude" : providerId === "opencode" ? "OpenCode" : "AI Studio";
     const inPool = acct?.inPool !== false;
     const isActive = inPool && Boolean(acct?.active);
     const inCooldown = Number(acct?.cooldownUntilMs || 0) > Date.now();
@@ -2641,10 +2650,28 @@
 
     const rings = document.createElement("span");
     rings.className = "agy-acct-rings";
-    const dash = document.createElement("span");
-    dash.className = "agy-acct-badge agy-acct-badge--muted";
-    dash.textContent = "--";
-    rings.appendChild(dash);
+    const opencodeUsageEnabled =
+      providerId === "opencode" &&
+      (inPool || cachedProvidersState?.opencode?.freeModelsEnabled === true);
+    const ocQuota = opencodeUsageEnabled ? acct?.quota || acct?.usage || cachedProvidersState?.opencode?.usage : null;
+    if (opencodeUsageEnabled && (ocQuota?.fiveHour || ocQuota?.weekly)) {
+      const ocCols = [
+        { id: "oc-5h", title: "OpenCode 5h", bucket: ocQuota?.fiveHour || null },
+        { id: "oc-wk", title: "OpenCode Weekly", bucket: ocQuota?.weekly || null },
+      ];
+      for (const col of ocCols) {
+        const bucket =
+          col.bucket && typeof col.bucket === "object"
+            ? { remainingFraction: col.bucket.remainingFraction, resetTime: col.bucket.resetTime, disabled: false }
+            : null;
+        rings.appendChild(buildRingEl({ id: col.id, title: col.title }, bucket));
+      }
+    } else {
+      const dash = document.createElement("span");
+      dash.className = "agy-acct-badge agy-acct-badge--muted";
+      dash.textContent = "--";
+      rings.appendChild(dash);
+    }
     row.appendChild(rings);
 
     const sw = document.createElement("label");
@@ -2888,10 +2915,13 @@
     const minimaxExcluded = minimaxAccounts.filter((a) => a && a.inPool === false);
     const claudeAccounts = Array.isArray(cachedProvidersState?.claude?.accounts) ? cachedProvidersState.claude.accounts : [];
     const aistudioAccounts = Array.isArray(cachedProvidersState?.aistudio?.accounts) ? cachedProvidersState.aistudio.accounts : [];
+    const opencodeAccounts = Array.isArray(cachedProvidersState?.opencode?.accounts) ? cachedProvidersState.opencode.accounts : [];
     const claudePooled = claudeAccounts.filter((a) => a && a.inPool !== false);
     const claudeExcluded = claudeAccounts.filter((a) => a && a.inPool === false);
     const aistudioPooled = aistudioAccounts.filter((a) => a && a.inPool !== false);
     const aistudioExcluded = aistudioAccounts.filter((a) => a && a.inPool === false);
+    const opencodePooled = opencodeAccounts.filter((a) => a && a.inPool !== false);
+    const opencodeExcluded = opencodeAccounts.filter((a) => a && a.inPool === false);
     const tmAccounts = Array.isArray(cachedTokenmaxxingState?.accounts) && cachedTokenmaxxingState.accounts.length > 0
       ? cachedTokenmaxxingState.accounts
       : cachedTokenmaxxingState?.connected
@@ -2922,6 +2952,7 @@
         minimaxAccounts.length +
         claudeAccounts.length +
         aistudioAccounts.length +
+        opencodeAccounts.length +
         tmAccounts.length >
       0
     ) {
@@ -2931,12 +2962,14 @@
     for (const acct of minimaxPooled) list.appendChild(buildMinimaxAccountRow(acct, opts));
     for (const acct of claudePooled) list.appendChild(buildProviderAccountRow("claude", acct, opts));
     for (const acct of aistudioPooled) list.appendChild(buildProviderAccountRow("aistudio", acct, opts));
+    for (const acct of opencodePooled) list.appendChild(buildProviderAccountRow("opencode", acct, opts));
     for (const tmAcct of tmAccounts) list.appendChild(buildTokenmaxxingAccountRow(tmAcct, cachedTokenmaxxingState, opts));
     if (
       pooled.length === 0 &&
       minimaxPooled.length === 0 &&
       claudePooled.length === 0 &&
       aistudioPooled.length === 0 &&
+      opencodePooled.length === 0 &&
       tmAccounts.length === 0
     ) {
       const empty = document.createElement("div");
@@ -2948,6 +2981,7 @@
     for (const acct of minimaxExcluded) list.appendChild(buildMinimaxAccountRow(acct, opts));
     for (const acct of claudeExcluded) list.appendChild(buildProviderAccountRow("claude", acct, opts));
     for (const acct of aistudioExcluded) list.appendChild(buildProviderAccountRow("aistudio", acct, opts));
+    for (const acct of opencodeExcluded) list.appendChild(buildProviderAccountRow("opencode", acct, opts));
     container.appendChild(list);
   }
 
@@ -3223,7 +3257,7 @@
     title.textContent = "Add Account";
     const subtitle = document.createElement("div");
     subtitle.className = "agy-card-sub";
-    subtitle.textContent = "Sign in to Gemini, Claude, AI Studio, MiniMax, or Tokenmaxxing.";
+    subtitle.textContent = "Sign in to Gemini, Claude, AI Studio, OpenCode, MiniMax, or Tokenmaxxing.";
     titleWrap.appendChild(title);
     titleWrap.appendChild(subtitle);
     const closeBtn = document.createElement("button");
@@ -3332,6 +3366,13 @@
     aistudioBtn.style.padding = "10px 14px";
     aistudioBtn.textContent = "Sign in with AI Studio";
 
+    const opencodeBtn = document.createElement("button");
+    opencodeBtn.type = "button";
+    opencodeBtn.className = "agy-btn-secondary";
+    opencodeBtn.style.width = "100%";
+    opencodeBtn.style.padding = "10px 14px";
+    opencodeBtn.textContent = "Sign in with OpenCode";
+
     const minimaxBtn = document.createElement("button");
     minimaxBtn.type = "button";
     minimaxBtn.className = "agy-btn-secondary";
@@ -3403,14 +3444,63 @@
     aisKeyRow.appendChild(aisKeySaveBtn);
     aistudioPanel.appendChild(aisKeyRow);
 
+    const opencodePanel = document.createElement("div");
+    opencodePanel.style.display = "none";
+    opencodePanel.style.flexDirection = "column";
+    opencodePanel.style.gap = "8px";
+    opencodePanel.style.marginTop = "10px";
+    const ocLoginBtn = document.createElement("button");
+    ocLoginBtn.type = "button";
+    ocLoginBtn.className = "agy-btn-primary";
+    ocLoginBtn.style.width = "100%";
+    ocLoginBtn.style.fontSize = "var(--text-sm, 12px)";
+    ocLoginBtn.textContent = "Open OpenCode Sign-In";
+    const ocImportBtn = document.createElement("button");
+    ocImportBtn.type = "button";
+    ocImportBtn.className = "agy-btn-secondary";
+    ocImportBtn.style.width = "100%";
+    ocImportBtn.style.fontSize = "var(--text-sm, 12px)";
+    ocImportBtn.textContent = "Import OpenCode auth";
+    const ocKeyDetails = document.createElement("details");
+    ocKeyDetails.style.fontSize = "var(--text-sm, 12px)";
+    const ocKeySummary = document.createElement("summary");
+    ocKeySummary.style.cursor = "pointer";
+    ocKeySummary.textContent = "Or add OpenCode API Key";
+    ocKeyDetails.appendChild(ocKeySummary);
+    const ocKeyRow = document.createElement("div");
+    ocKeyRow.style.display = "flex";
+    ocKeyRow.style.gap = "6px";
+    ocKeyRow.style.marginTop = "6px";
+    const ocKeyLabel = document.createElement("input");
+    ocKeyLabel.type = "text";
+    ocKeyLabel.placeholder = "Label";
+    ocKeyLabel.style.width = "100px";
+    const ocKeyInput = document.createElement("input");
+    ocKeyInput.type = "password";
+    ocKeyInput.placeholder = "OpenCode API key";
+    ocKeyInput.style.flex = "1";
+    const ocKeySaveBtn = document.createElement("button");
+    ocKeySaveBtn.type = "button";
+    ocKeySaveBtn.className = "agy-btn-secondary";
+    ocKeySaveBtn.textContent = "Add";
+    ocKeyRow.appendChild(ocKeyLabel);
+    ocKeyRow.appendChild(ocKeyInput);
+    ocKeyRow.appendChild(ocKeySaveBtn);
+    ocKeyDetails.appendChild(ocKeyRow);
+    opencodePanel.appendChild(ocLoginBtn);
+    opencodePanel.appendChild(ocImportBtn);
+    opencodePanel.appendChild(ocKeyDetails);
+
     btnCol.appendChild(geminiBtn);
     btnCol.appendChild(claudeBtn);
     btnCol.appendChild(aistudioBtn);
+    btnCol.appendChild(opencodeBtn);
     btnCol.appendChild(minimaxBtn);
     btnCol.appendChild(tokenmaxxingBtn);
     modal.appendChild(btnCol);
     modal.appendChild(claudePanel);
     modal.appendChild(aistudioPanel);
+    modal.appendChild(opencodePanel);
     modal.appendChild(regionRow);
 
     const codeBox = document.createElement("div");
@@ -3541,9 +3631,67 @@
     const collapseProviderPanels = () => {
       claudePanel.style.display = "none";
       aistudioPanel.style.display = "none";
+      opencodePanel.style.display = "none";
       regionRow.style.display = "none";
       keyDetails.style.display = "none";
     };
+
+    opencodeBtn.addEventListener("click", () => {
+      const open = opencodePanel.style.display === "flex";
+      collapseProviderPanels();
+      if (!open) opencodePanel.style.display = "flex";
+    });
+
+    ocLoginBtn.addEventListener("click", async () => {
+      showStatus("Starting OpenCode sign-in...");
+      try {
+        const res = await personaApiFetch("/_agy/providers/opencode/accounts/login-start", { method: "POST" });
+        const url = res?.verificationUriComplete || res?.verificationUri || res?.authUrl || res?.url || "";
+        if (url) {
+          try { window.open(url, "_blank"); } catch {}
+        }
+        if (res?.userCode) {
+          codeText.textContent = res.userCode;
+          openLink.href = url;
+          codeBox.style.display = "flex";
+          showStatus("Approve OpenCode sign-in in the browser with the code above.");
+        } else {
+          showStatus(res?.instructions || res?.message || "Paste your OpenCode API key below to finish connecting.");
+          ocKeyDetails.open = true;
+        }
+      } catch (err) {
+        showStatus(`OpenCode sign-in failed: ${String(err?.message || err)}`, true);
+      }
+    });
+
+    ocImportBtn.addEventListener("click", async () => {
+      try {
+        await personaApiFetch("/_agy/providers/opencode/accounts/import-cli", { method: "POST" });
+        await refreshProvidersStateCache();
+        if (accountsTabActive) renderAccountsViewContent(true);
+        stopPoll();
+        closeAddAccountModal();
+      } catch (err) {
+        showStatus(`OpenCode import failed: ${String(err?.message || err)}`, true);
+      }
+    });
+
+    ocKeySaveBtn.addEventListener("click", async () => {
+      const apiKey = ocKeyInput.value.trim();
+      if (!apiKey) return;
+      try {
+        await personaApiFetch("/_agy/providers/opencode/accounts/add-key", {
+          method: "POST",
+          body: { label: ocKeyLabel.value.trim(), apiKey },
+        });
+        await refreshProvidersStateCache();
+        if (accountsTabActive) renderAccountsViewContent(true);
+        stopPoll();
+        closeAddAccountModal();
+      } catch (err) {
+        showStatus(String(err?.message || err), true);
+      }
+    });
 
     claudeBtn.addEventListener("click", () => {
       const open = claudePanel.style.display === "flex";
@@ -5007,6 +5155,9 @@
     if (String(baseValue || "").startsWith("aistudio:")) {
       return getProviderModelLabel("aistudio", String(baseValue).slice("aistudio:".length));
     }
+    if (String(baseValue || "").startsWith("opencode:")) {
+      return getProviderModelLabel("opencode", String(baseValue).slice("opencode:".length));
+    }
     const modelId = String(baseValue || "").replace(/^minimax:/i, "");
     const found = (state?.catalog || []).find((m) => m.id.toLowerCase() === modelId.toLowerCase());
     return found?.label || modelId || "MiniMax";
@@ -5052,7 +5203,7 @@
       opt.textContent = m.label || m.id;
       selectEl.appendChild(opt);
     }
-    for (const [pid, label] of [["claude", "Claude"], ["aistudio", "AI Studio"]]) {
+    for (const [pid, label] of [["claude", "Claude"], ["aistudio", "AI Studio"], ["opencode", "OpenCode"]]) {
       const pModels = getConnectedProviderModels(pid);
       if (pModels.length > 0) {
         const grp = document.createElement("optgroup");
@@ -5107,10 +5258,17 @@
     '<path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z" fill="url(#agy-ais-g)"/>' +
     "</svg>";
 
+  const OPENCODE_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="opencode" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none" style="display:block;width:14px;height:14px;">' +
+    '<rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="2"/>' +
+    '<rect x="8.5" y="8.5" width="7" height="7" rx="1" fill="currentColor"/>' +
+    "</svg>";
+
   const MINIMAX_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MINIMAX_LOGO_SVG);
   const KALI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(KALI_LOGO_SVG);
   const CLAUDE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(CLAUDE_LOGO_SVG);
   const AISTUDIO_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(AISTUDIO_LOGO_SVG);
+  const OPENCODE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(OPENCODE_LOGO_SVG);
 
   let logoSvgSeq = 0;
   function uniqueLogoSvg(svg) {
@@ -5344,6 +5502,19 @@
         logoSvg: AISTUDIO_LOGO_SVG,
         logoDataUri: AISTUDIO_LOGO_DATA_URI,
         kind: "aistudio",
+        thinkingLevel: activeLevel,
+      };
+    }
+    if (activeId.startsWith("raw@opencode:")) {
+      const mId = activeId.slice("raw@opencode:".length);
+      const base = getPersonaBaseLabel(state, `opencode:${mId}`);
+      return {
+        label: levelLabel ? `${base} ${levelLabel}` : base,
+        baseLabel: base,
+        effortLabel: levelLabel,
+        logoSvg: OPENCODE_LOGO_SVG,
+        logoDataUri: OPENCODE_LOGO_DATA_URI,
+        kind: "opencode",
         thinkingLevel: activeLevel,
       };
     }
@@ -6017,7 +6188,7 @@
         );
       }
 
-      for (const [pid, pLogo] of [["claude", CLAUDE_LOGO_SVG], ["aistudio", AISTUDIO_LOGO_SVG]]) {
+      for (const [pid, pLogo] of [["claude", CLAUDE_LOGO_SVG], ["aistudio", AISTUDIO_LOGO_SVG], ["opencode", OPENCODE_LOGO_SVG]]) {
         const pModels = getConnectedProviderModels(pid);
         for (const m of pModels) {
           const targetId = `raw@${pid}:${m.id}`;
@@ -6170,6 +6341,30 @@
         }
       }
     }
+
+    const ocState = cachedProvidersState?.opencode;
+    const ocAccounts = Array.isArray(ocState?.accounts) ? ocState.accounts : [];
+    const ocEnabled = ocAccounts.some((a) => a && a.inPool !== false) || ocState?.freeModelsEnabled === true;
+    for (const panel of panels) {
+      for (const stale of panel.querySelectorAll('[data-agy-opencode-usage="1"]')) stale.remove();
+      if (!ocEnabled) continue;
+      const ocUsage = ocState?.usage;
+      if (!ocUsage || (!ocUsage.fiveHour && !ocUsage.weekly)) continue;
+      const listContainer =
+        panel.querySelector('.overflow-y-auto.custom-scrollbar') ||
+        panel.querySelector('.flex.flex-col.gap-1') ||
+        panel;
+      if (ocUsage.fiveHour) {
+        const r = renderNativeQuotaRow("OpenCode \u00b7 5h", ocUsage.fiveHour, false);
+        r.setAttribute("data-agy-opencode-usage", "1");
+        listContainer.appendChild(r);
+      }
+      if (ocUsage.weekly) {
+        const r = renderNativeQuotaRow("OpenCode \u00b7 Weekly", ocUsage.weekly, Boolean(ocUsage.fiveHour));
+        r.setAttribute("data-agy-opencode-usage", "1");
+        listContainer.appendChild(r);
+      }
+    }
   }
 
   function buildPersonaModCard() {
@@ -6290,6 +6485,54 @@
         row.appendChild(sw);
         listEl.appendChild(row);
       }
+
+      const ocFreeRow = document.createElement("div");
+      ocFreeRow.className = "agy-persona-mod-row agy-persona-mod-toggle-row";
+      const ocLeft = document.createElement("div");
+      ocLeft.className = "agy-persona-mod-toggle-meta";
+      const ocTitle = document.createElement("span");
+      ocTitle.className = "agy-persona-mod-name";
+      ocTitle.textContent = "OpenCode Free Models";
+      const ocSub = document.createElement("span");
+      ocSub.className = "agy-persona-mod-sub";
+      ocSub.textContent = "Show free OpenCode models in the model dropdown and usage panel";
+      ocLeft.appendChild(ocTitle);
+      ocLeft.appendChild(ocSub);
+
+      const ocSw = document.createElement("label");
+      ocSw.className = "agy-provider-switch";
+      ocSw.style.flexShrink = "0";
+      const ocToggle = document.createElement("input");
+      ocToggle.type = "checkbox";
+      ocToggle.setAttribute("role", "switch");
+      ocToggle.className = "agy-provider-toggle";
+      ocToggle.checked = cachedProvidersState?.opencode?.freeModelsEnabled === true;
+      ocToggle.setAttribute("aria-label", "OpenCode Free Models");
+      ocToggle.setAttribute("aria-checked", ocToggle.checked ? "true" : "false");
+      ocToggle.setAttribute("data-agy-opencode-free-toggle", "1");
+      ocToggle.addEventListener("change", async () => {
+        const next = Boolean(ocToggle.checked);
+        ocToggle.setAttribute("aria-checked", next ? "true" : "false");
+        try {
+          await personaApiFetch("/_agy/providers/opencode/free-models", {
+            method: "POST",
+            body: { enabled: next },
+          });
+          await refreshProvidersStateCache();
+          enhanceOpenModelDropdown();
+          enhanceOpenUsagePopup();
+        } catch {
+          ocToggle.checked = !next;
+          ocToggle.setAttribute("aria-checked", !next ? "true" : "false");
+        }
+      });
+      const ocTrack = document.createElement("span");
+      ocTrack.className = "agy-provider-switch-track";
+      ocSw.appendChild(ocToggle);
+      ocSw.appendChild(ocTrack);
+      ocFreeRow.appendChild(ocLeft);
+      ocFreeRow.appendChild(ocSw);
+      listEl.appendChild(ocFreeRow);
     };
 
     void ensurePersonaStateLoaded().then((st) => { if (st) renderRows(st); });

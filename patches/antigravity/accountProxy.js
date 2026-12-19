@@ -3360,10 +3360,39 @@ class AccountProxyManager {
     return this.aiStudioProviderManager;
   }
 
+  getOpencodeProviderManager() {
+    if (!this.opencodeProviderManager) {
+      this.opencodeProviderManager = personaMod.createOpencodeProviderManager({
+        storePath: path.join(getAgenticConfigDir(), "opencode-accounts.json"),
+      });
+    }
+    return this.opencodeProviderManager;
+  }
+
+  getOpencodeFreeModelsEnabled() {
+    const cfg = this.getAgenticConfig();
+    return Boolean(cfg?.personaMod?.opencodeFreeModelsEnabled);
+  }
+
+  getOpencodeUsageSummary() {
+    return {
+      source: "local",
+      fiveHour: null,
+      weekly: null,
+    };
+  }
+
   buildProvidersStatePayload() {
+    const opencodeState = this.getOpencodeProviderManager().listAccounts();
+    const freeModelsEnabled = this.getOpencodeFreeModelsEnabled();
     return {
       claude: this.getClaudeProviderManager().listAccounts(),
       aistudio: this.getAiStudioProviderManager().listAccounts(),
+      opencode: {
+        ...opencodeState,
+        freeModelsEnabled,
+        usage: this.getOpencodeUsageSummary(),
+      },
     };
   }
 
@@ -3406,10 +3435,48 @@ class AccountProxyManager {
         sendJson(200, { account: acct, ...this.buildProvidersStatePayload() });
         return;
       }
-      const actionMatch = earlyPath.match(/^\/_agy\/providers\/(claude|aistudio)\/accounts\/(active|pool|remove)$/);
+      if (earlyPath === "/_agy/providers/opencode/accounts/login-start" && req.method === "POST") {
+        sendJson(200, {
+          status: "manual_key",
+          mode: "manual_key",
+          authUrl: "https://opencode.ai/auth",
+          verificationUri: "https://opencode.ai/auth",
+          instructions: "Sign in at opencode.ai/auth and paste your API key below, or import ~/.local/share/opencode/auth.json.",
+        });
+        return;
+      }
+      if (earlyPath === "/_agy/providers/opencode/accounts/login-poll" && req.method === "POST") {
+        sendJson(200, { status: "manual_key", ...this.buildProvidersStatePayload() });
+        return;
+      }
+      if (earlyPath === "/_agy/providers/opencode/accounts/import-cli" && req.method === "POST") {
+        this.getOpencodeProviderManager().importCli();
+        sendJson(200, this.buildProvidersStatePayload());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/opencode/accounts/add-key" && req.method === "POST") {
+        const acct = this.getOpencodeProviderManager().addApiKey({ label: body.label, apiKey: body.apiKey, setActive: true });
+        sendJson(200, { account: acct, ...this.buildProvidersStatePayload() });
+        return;
+      }
+      if (earlyPath === "/_agy/providers/opencode/free-models" && req.method === "POST") {
+        this.saveAgenticConfig({ personaMod: { opencodeFreeModelsEnabled: Boolean(body.enabled) } });
+        sendJson(200, this.buildProvidersStatePayload());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/opencode/usage" && (req.method === "POST" || req.method === "GET")) {
+        sendJson(200, { ok: true, usage: this.getOpencodeUsageSummary(), ...this.buildProvidersStatePayload() });
+        return;
+      }
+      const actionMatch = earlyPath.match(/^\/_agy\/providers\/(claude|aistudio|opencode)\/accounts\/(active|pool|remove)$/);
       if (actionMatch && req.method === "POST") {
         const [, providerId, action] = actionMatch;
-        const mgr = providerId === "claude" ? this.getClaudeProviderManager() : this.getAiStudioProviderManager();
+        const mgr =
+          providerId === "claude"
+            ? this.getClaudeProviderManager()
+            : providerId === "opencode"
+              ? this.getOpencodeProviderManager()
+              : this.getAiStudioProviderManager();
         if (action === "active") mgr.setActiveAccount(String(body.id || ""));
         else if (action === "pool") mgr.setAccountInPool(String(body.id || ""), Boolean(body.inPool));
         else if (action === "remove") mgr.removeAccount(String(body.id || ""));
@@ -4050,6 +4117,7 @@ class AccountProxyManager {
                 accessToken: acct.accessToken || "",
                 apiKey: acct.apiKey || "",
                 thinkingLevel: pSettings.thinkingLevel,
+                conversationId,
                 req,
                 res,
                 skipWriteOnStatus: isLast ? [] : [429, 401],
@@ -4105,6 +4173,60 @@ class AccountProxyManager {
                 provider: "aistudio",
                 personaId: persona?.id || "raw",
                 thinkingLevel: "",
+                role: requestRole,
+              });
+              return;
+            }
+            return;
+          }
+          const isRawOpencode = parsedVariant.personaId === "raw" && parsedVariant.backend === "opencode";
+          if ((isRawOpencode || persona) && parsedVariant.backend === "opencode") {
+            const ocMgr = this.getOpencodeProviderManager();
+            const entry = ocMgr.getCatalogEntry(parsedVariant.modelId);
+            const freeEnabled = this.getOpencodeFreeModelsEnabled();
+            if (entry?.isFree && !freeEnabled) {
+              res.writeHead(403, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: "OpenCode free models are disabled. Enable them in Settings -> Models." }));
+              return;
+            }
+            const ocCandidates = ocMgr.getCandidates();
+            if (ocCandidates.length === 0) {
+              if (entry?.isFree && freeEnabled) {
+                ocCandidates.push({ id: "__opencode_public__", apiKey: "public", source: "public" });
+              } else {
+                res.writeHead(401, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({ error: "OpenCode account is not connected. Add one in Settings -> Accounts." }));
+                return;
+              }
+            }
+            for (let i = 0; i < ocCandidates.length; i += 1) {
+              const acct = ocCandidates[i];
+              const isLast = i === ocCandidates.length - 1;
+              const result = await personaMod.handleOpencodeProxyRequest({
+                reqUrl: req.url || "/",
+                reqBody,
+                reqObj: parsedReqObj,
+                persona,
+                modelId: parsedVariant.modelId,
+                catalogEntry: entry,
+                apiKey: acct.apiKey || "public",
+                thinkingLevel: pSettings.thinkingLevel,
+                conversationId,
+                req,
+                res,
+                skipWriteOnStatus: isLast ? [] : [429, 401],
+              });
+              if (result?.retryable && !isLast) {
+                if ((result.statusCode === 429 || result.statusCode === 401) && acct.id && acct.id !== "__opencode_public__" && acct.id !== "__opencode_env__") {
+                  ocMgr.markCooldown(acct.id, result.retryAfterMs);
+                }
+                continue;
+              }
+              this.recordLastRoute(conversationId, {
+                model: result?.modelVersion || parsedVariant.modelId,
+                provider: "opencode",
+                personaId: persona?.id || "raw",
+                thinkingLevel: pSettings.thinkingLevel || personaMod.getDefaultThinkingLevel(persona, parsedVariant.modelId),
                 role: requestRole,
               });
               return;
