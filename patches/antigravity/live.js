@@ -2931,12 +2931,30 @@
     tokenmaxxingBtn.style.padding = "10px 14px";
     tokenmaxxingBtn.textContent = "Sign in with Tokenmaxxing";
 
+    const tokenmaxxingMeta = document.createElement("div");
+    tokenmaxxingMeta.className = "agy-mod-sub-status";
+    tokenmaxxingMeta.setAttribute("data-agy-tokenmaxxing-status", "1");
+    tokenmaxxingMeta.style.display = "none";
+
     mmWrap.appendChild(regionSel);
     mmWrap.appendChild(minimaxBtn);
     btnCol.appendChild(geminiBtn);
     btnCol.appendChild(mmWrap);
     btnCol.appendChild(tokenmaxxingBtn);
+    btnCol.appendChild(tokenmaxxingMeta);
     modal.appendChild(btnCol);
+
+    void personaApiFetch("/_agy/tokenmaxxing/state")
+      .then((st) => {
+        if (!bd.isConnected || !st || typeof st !== "object") return;
+        if (st.connected) {
+          const handle = st.user?.login ? `@${st.user.login}` : "active";
+          tokenmaxxingBtn.textContent = `Tokenmaxxing connected (${handle})`;
+          tokenmaxxingMeta.textContent = formatTokenmaxxingStatusSummary(st);
+          tokenmaxxingMeta.style.display = "block";
+        }
+      })
+      .catch(() => {});
 
     const codeBox = document.createElement("div");
     codeBox.style.display = "none";
@@ -4328,9 +4346,79 @@
       row.appendChild(infoCol);
       row.appendChild(switchLabel);
       listCard.appendChild(row);
+
+      if (def.id === "tokenmaxxing") {
+        const subBar = document.createElement("div");
+        subBar.className = "agy-mod-sub-bar";
+        subBar.setAttribute("data-agy-tokenmaxxing-mod-bar", "1");
+        const statusText = document.createElement("span");
+        statusText.className = "agy-mod-sub-status";
+        statusText.textContent = "Checking Tokenmaxxing status...";
+        const syncBtn = document.createElement("button");
+        syncBtn.type = "button";
+        syncBtn.className = "agy-bg-seg-btn";
+        syncBtn.style.padding = "3px 10px";
+        syncBtn.style.fontSize = "11.5px";
+        syncBtn.style.flexShrink = "0";
+        syncBtn.textContent = "Sync Now";
+        syncBtn.addEventListener("click", async () => {
+          syncBtn.disabled = true;
+          syncBtn.textContent = "Syncing...";
+          try {
+            const res = await personaApiFetch("/_agy/tokenmaxxing/sync", { method: "POST" });
+            const n = Number(res?.days ?? 0);
+            statusText.textContent = `Synced ${n} day${n === 1 ? "" : "s"}.`;
+          } catch (err) {
+            statusText.textContent = `Sync failed: ${String(err?.message || err)}`;
+          } finally {
+            syncBtn.disabled = false;
+            syncBtn.textContent = "Sync Now";
+          }
+        });
+        subBar.appendChild(statusText);
+        subBar.appendChild(syncBtn);
+        listCard.appendChild(subBar);
+
+        void personaApiFetch("/_agy/tokenmaxxing/state")
+          .then((st) => {
+            if (!statusText.isConnected) return;
+            statusText.textContent = formatTokenmaxxingStatusSummary(st);
+          })
+          .catch(() => {
+            if (statusText.isConnected) {
+              statusText.textContent = "Tokenmaxxing status unavailable.";
+            }
+          });
+      }
     });
     wrap.appendChild(listCard);
     return wrap;
+  }
+
+  function formatTokenmaxxingStatusSummary(st) {
+    if (!st || typeof st !== "object") return "Not signed in";
+    const parts = [];
+    if (st.connected) {
+      parts.push(st.user?.login ? `Signed in as ${st.user.login}` : "Connected");
+    } else {
+      parts.push("Not signed in");
+    }
+    if (st.timerActive) parts.push("Daemon active");
+    else if (st.daemonInstalled) parts.push("Daemon installed");
+    else parts.push("Daemon not installed");
+    if (st.lastSyncAt) {
+      const ts = new Date(st.lastSyncAt);
+      if (!Number.isNaN(ts.getTime())) {
+        parts.push(`Last sync ${ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+      }
+    }
+    if (Number(st.syncedSessions) > 0) {
+      parts.push(`${Number(st.syncedSessions)} sessions`);
+    }
+    if (Number(st.syncedSpendUsd) > 0) {
+      parts.push(`$${Number(st.syncedSpendUsd).toFixed(2)}`);
+    }
+    return parts.join(" \u00b7 ");
   }
 
   const PERSONA_PROXY_BASE =

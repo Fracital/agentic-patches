@@ -857,6 +857,35 @@ test("createTokenmaxxingManager supports device login and strict usage/sync payl
     assert.equal(body.days[0].cacheReadTokens, 10);
     assert.equal(body.days[0].totalTokens, 160);
     assert.equal("personaId" in body.days[0], false);
+
+    // When daemon service.json / service-state.json exist, getLocalSummary detects them
+    // and syncUsage omits sourceStats so the daemon's real sessionCount is not clobbered.
+    fs.writeFileSync(path.join(tmpDir, "service.json"), JSON.stringify({ runnerVersion: "0.7.11" }));
+    fs.writeFileSync(
+      path.join(tmpDir, "service-state.json"),
+      JSON.stringify({
+        lastSchedulerActive: true,
+        lastSuccessAt: "2026-12-19T07:00:00.000Z",
+        lastSyncStatus: "ok",
+        lastCliVersion: "0.7.11",
+        lastSources: [{ source: "antigravity", sessions: 2483, spendUsd: 108.08 }],
+      })
+    );
+    const summary = mgr.getState();
+    assert.equal(summary.daemonInstalled, true);
+    assert.equal(summary.timerActive, true);
+    assert.equal(summary.lastSyncAt, "2026-12-19T07:00:00.000Z");
+    assert.equal(summary.lastSyncStatus, "ok");
+    assert.equal(summary.serviceVersion, "0.7.11");
+    assert.equal(summary.syncedSessions, 2483);
+    assert.equal(summary.syncedSpendUsd, 108.08);
+    assert.equal(summary.pendingRows, 1);
+
+    const syncedWithDaemon = await mgr.syncUsage();
+    assert.equal(syncedWithDaemon.ok, true);
+    assert.equal(syncBodies.length, 2);
+    assert.equal("sourceStats" in syncBodies[1], false);
+    assert.deepEqual(syncBodies[1].result, undefined);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

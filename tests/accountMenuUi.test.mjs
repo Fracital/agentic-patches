@@ -851,6 +851,11 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(src, /\/_agy\/tokenmaxxing\/login\/start/);
   assert.match(src, /\/_agy\/tokenmaxxing\/login\/status/);
   assert.match(src, /\/_agy\/tokenmaxxing\/login\/cancel/);
+  assert.match(src, /\/_agy\/tokenmaxxing\/state/);
+  assert.match(src, /\/_agy\/tokenmaxxing\/sync/);
+  assert.match(src, /function formatTokenmaxxingStatusSummary\(/);
+  assert.match(src, /Sync Now/);
+  assert.match(src, /Tokenmaxxing connected \(/);
   assert.match(src, /closeBtn\.setAttribute\("aria-label", "Close Add Account dialog"\)/);
 
   // Native effortGroup rows: no inline pill box, inline muted effort label + right-side submenu flyout

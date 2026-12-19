@@ -2903,15 +2903,55 @@ function createTokenmaxxingManager({
     }
   }
 
+  function readJsonFileOrNull(filePath) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function countPendingUsageRows() {
+    try {
+      const raw = fs.readFileSync(usageLogPath, "utf8");
+      let count = 0;
+      for (const line of raw.split("\n")) {
+        if (line.trim()) count += 1;
+      }
+      return count;
+    } catch {
+      return 0;
+    }
+  }
+
   function getLocalSummary() {
     const cfg = readTokenmaxxingConfig(configPath);
     const connected = Boolean(cfg?.token);
+    const cfgDir = path.dirname(configPath);
+    const serviceCfg = readJsonFileOrNull(path.join(cfgDir, "service.json"));
+    const serviceState = readJsonFileOrNull(path.join(cfgDir, "service-state.json"));
+    const lastSources = Array.isArray(serviceState?.lastSources) ? serviceState.lastSources : [];
+    const agySource =
+      lastSources.find((s) => s && typeof s === "object" && String(s.source || "").toLowerCase() === "antigravity") ||
+      null;
+    const daemonInstalled = Boolean(serviceCfg);
+    const timerActive = serviceState?.lastSchedulerActive === true;
     return {
       connected,
       apiUrl: cfg?.apiUrl || TOKENMAXXING_DEFAULT_API_URL,
       wwwUrl: cfg?.wwwUrl || TOKENMAXXING_DEFAULT_WWW_URL,
       deviceId: cfg?.deviceId || "",
       hasToken: connected,
+      daemonInstalled,
+      timerActive,
+      lastSyncAt: readString(serviceState, "lastSuccessAt") || "",
+      lastSyncStatus: readString(serviceState, "lastSyncStatus") || "",
+      serviceVersion:
+        readString(serviceState, "lastCliVersion") || readString(serviceCfg, "runnerVersion") || "",
+      syncedSessions: Number(agySource?.sessions) || 0,
+      syncedSpendUsd: Number(agySource?.spendUsd) || 0,
+      pendingRows: countPendingUsageRows(),
     };
   }
 
@@ -3114,6 +3154,7 @@ function createTokenmaxxingManager({
     if (days.length === 0) {
       return { ok: true, skipped: true, reason: "no_usage", days: 0 };
     }
+    const summary = getLocalSummary();
     const payload = {
       device: {
         name: os.hostname(),
@@ -3122,8 +3163,10 @@ function createTokenmaxxingManager({
         version: TOKENMAXXING_VERSION,
       },
       days,
-      sourceStats: [{ source: "antigravity", sessionCount: days.length }],
     };
+    if (!summary.daemonInstalled && !summary.timerActive) {
+      payload.sourceStats = [{ source: "antigravity", sessionCount: days.length }];
+    }
     const resp = await fetchImpl(`${cfg.apiUrl.replace(/\/+$/, "")}/usage/sync`, {
       method: "POST",
       headers: {
@@ -3138,13 +3181,18 @@ function createTokenmaxxingManager({
       const errText = await resp.text().catch(() => "");
       return { ok: false, statusCode: resp.status, error: errText.slice(0, 300) };
     }
-    return { ok: true, statusCode: resp.status, days: days.length };
+    let result = null;
+    try {
+      result = await resp.json();
+    } catch {}
+    return { ok: true, statusCode: resp.status, days: days.length, result };
   }
 
   return {
     configPath,
     usageLogPath,
     getLocalSummary,
+    getState: getLocalSummary,
     fetchMe,
     startLogin,
     pollOnce,
