@@ -1041,7 +1041,7 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.doesNotMatch(src, /agy-model-selector-kali-model/);
   assert.doesNotMatch(src, /agy-model-selector-kali-flyout/);
   assert.doesNotMatch(src, /data-testid", "agy-model-selector-kali"/);
-  assert.match(src, /buildOptionRow\(targetId, persona\.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel\)/);
+  assert.match(src, /buildOptionRow\(targetId, persona\.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel(?:, true)?\)/);
   assert.match(src, /function closeAllModelFlyouts\(/);
   assert.equal(helpers.resolvePersonaDisplayInfo(state, "raw@minimax:MiniMax-M4").label, "MiniMax-M4 High");
   assert.equal(helpers.resolvePersonaDisplayInfo(state, "kali-gamma@minimax:MiniMax-M4").label, "Kali Gamma MiniMax-M4 High");

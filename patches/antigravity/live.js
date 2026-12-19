@@ -6147,6 +6147,9 @@
       document.addEventListener("keydown", onDocKey, true);
 
       flyEl.setAttribute("data-starting-style", "");
+      if (activeKaliFlyout && activeKaliFlyout.el === popEl) {
+        flyEl.style.zIndex = "6010";
+      }
       document.body.appendChild(flyEl);
       positionEffortFlyout(flyEl, rowEl, popEl);
       if (typeof requestAnimationFrame === "function") {
@@ -6166,9 +6169,9 @@
       }
     };
 
-    const buildOptionRow = (targetId, displayLabel, isActive, logoSvg, isOrchestratorSubmenu, popEl, inlineBaseLabel = "") => {
+    const buildOptionRow = (targetId, displayLabel, isActive, logoSvg, isOrchestratorSubmenu, popEl, inlineBaseLabel = "", suppressEffortFlyout = false) => {
       const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
-      const hasEffort = levels.length > 0;
+      const hasEffort = levels.length > 0 && !suppressEffortFlyout;
       const row = document.createElement("div");
       row.setAttribute("role", "menuitem");
       row.setAttribute("tabindex", "-1");
@@ -6242,7 +6245,7 @@
           checkWrap.innerHTML = CHECK_ICON_SVG;
           trailingWrap.appendChild(checkWrap);
         }
-        if (hasEffort) {
+        if (hasEffort || suppressEffortFlyout) {
           const chevWrap = document.createElement("span");
           chevWrap.setAttribute("aria-hidden", "true");
           chevWrap.setAttribute("data-agy-effort-chevron", "1");
@@ -6398,7 +6401,7 @@
           const targetId = `raw@${providerId}:${m.id}`;
           const isActive = highlightPersonaRows && activeVariant === targetId;
           flyEl.appendChild(
-            buildOptionRow(targetId, m.label || m.id, isActive, logoSvg, isOrchestratorSubmenu, popEl)
+            buildOptionRow(targetId, m.label || m.id, isActive, logoSvg, isOrchestratorSubmenu, flyEl)
           );
         }
         document.body.appendChild(flyEl);
@@ -6544,7 +6547,7 @@
           const baseVal = `minimax:${m.id}`;
           const targetId = `${persona.id}@${baseVal}`;
           const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
-          const bRow = buildOptionRow(targetId, m.label || m.id, isBaseActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, popEl);
+          const bRow = buildOptionRow(targetId, m.label || m.id, isBaseActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, flyEl);
           bRow.addEventListener("click", () => {
             void savePersonaConfigPatch({ personaBaseModels: { [persona.id]: baseVal } }).catch(() => {});
           });
@@ -6552,7 +6555,7 @@
         }
         const nativeTarget = `${persona.id}@native`;
         const isNativeActive = highlightPersonaRows && (activeVariant === nativeTarget || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === "native"));
-        const nativeRow = buildOptionRow(nativeTarget, "Native Agent", isNativeActive, KALI_LOGO_SVG, isOrchestratorSubmenu, popEl);
+        const nativeRow = buildOptionRow(nativeTarget, "Native Agent", isNativeActive, KALI_LOGO_SVG, isOrchestratorSubmenu, flyEl);
         nativeRow.addEventListener("click", () => {
           void savePersonaConfigPatch({ personaBaseModels: { [persona.id]: "native" } }).catch(() => {});
         });
@@ -6569,7 +6572,7 @@
         const targetId = `${persona.id}@${chosenBase}`;
         const isActive = highlightPersonaRows && activeVariant.startsWith(`${persona.id}@`);
         const baseLabel = getPersonaBaseLabel(cachedPersonaState, chosenBase);
-        const pRow = buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel);
+        const pRow = buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel, true);
         pRow.setAttribute("aria-haspopup", "menu");
         pRow.addEventListener("mouseenter", () => {
           clearKaliFlyoutCloseTimer();
