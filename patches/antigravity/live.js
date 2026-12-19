@@ -10895,6 +10895,20 @@ html.agy-custom-theme-active .agy-btn-primary {
       scanStickers();
     }
     ensureSidebarProfileBar();
+    if (isModEnabled("browserTabBar") && window.__agyTabStrip) {
+      const tsState = window.__agyTabStrip.getState?.();
+      if (tsState?.tabBarEnabled !== false && document.body) {
+        const existingBar = document.getElementById("agy-browser-tabstrip");
+        if (!existingBar || !existingBar.isConnected || existingBar.hidden) {
+          if (!tabStripAndMmBound) {
+            initMultiMonitorAndTabStrip();
+          } else {
+            window.__agyTabStrip.mount?.();
+            window.__agyTabStrip.refresh?.();
+          }
+        }
+      }
+    }
     maskSettingsDialogIdentity(shouldWalk);
 
     const sidebarProfileBar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);

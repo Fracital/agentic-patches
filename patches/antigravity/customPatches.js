@@ -2242,7 +2242,14 @@ async function loadLivePatchBundle(forceRefresh = false) {
   return livePatchCache;
 }
 
-async function applyLivePatch(entry, preloadedBundle = null) {
+function applyLivePatch(entry, preloadedBundle = null) {
+  if (!entry) return Promise.resolve();
+  const next = () => applyLivePatchInner(entry, preloadedBundle);
+  entry.applyChain = (entry.applyChain || Promise.resolve()).then(next, next);
+  return entry.applyChain;
+}
+
+async function applyLivePatchInner(entry, preloadedBundle = null) {
   const { win, hubContents } = entry;
   if (win?.isDestroyed?.() || hubContents?.isDestroyed?.()) {
     activeHubs.delete(entry);

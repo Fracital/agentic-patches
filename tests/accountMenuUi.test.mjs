@@ -1249,3 +1249,17 @@ test("tabStrip persists knownPinnedTabs, renders them before ListConversations r
   assert.match(tabSrc, /lastRenderedTabs\.length > 0 && !isInsideNativeSidebar\(target\)/);
   assert.match(tabSrc, /let lsBootRetryTimer = null;/);
 });
+
+test("hot-reload destroys previous tabStrip/multiMonitorUi controllers, self-heals tab bar, and serializes applyLivePatch", () => {
+  const tabSrc = fs.readFileSync(new URL("../patches/antigravity/tabStrip.js", import.meta.url), "utf8");
+  const mmSrc = fs.readFileSync(new URL("../patches/antigravity/multiMonitorUi.js", import.meta.url), "utf8");
+  const liveSrc = fs.readFileSync(new URL("../patches/antigravity/live.js", import.meta.url), "utf8");
+  const customSrc = fs.readFileSync(new URL("../patches/antigravity/customPatches.js", import.meta.url), "utf8");
+
+  assert.match(tabSrc, /window\.__agyTabStrip\?\.destroy\?\.\(\)/);
+  assert.match(tabSrc, /function ensureBodyObserver\(/);
+  assert.match(tabSrc, /!rootEl\.isConnected/);
+  assert.match(mmSrc, /window\.__agyMultiMonitorUi\?\.destroy\?\.\(\)/);
+  assert.match(liveSrc, /const existingBar = document\.getElementById\("agy-browser-tabstrip"\);/);
+  assert.match(customSrc, /entry\.applyChain = /);
+});

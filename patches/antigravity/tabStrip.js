@@ -3001,7 +3001,12 @@
         rootEl.setAttribute("role", "tablist");
         rootEl.setAttribute("aria-label", "Conversation tab bar");
       }
-      if (!rootEl.parentNode) {
+      if (typeof document.querySelectorAll === "function") {
+        for (const el of document.querySelectorAll(`#${ROOT_ID}`)) {
+          if (el !== rootEl && el.parentNode) el.parentNode.removeChild(el);
+        }
+      }
+      if (!rootEl.parentNode || (typeof rootEl.isConnected === "boolean" && !rootEl.isConnected)) {
         parent.appendChild(rootEl);
       }
 
@@ -3014,7 +3019,15 @@
           commitState({ ...state, visible: true });
         });
       }
-      if (!restorePillEl.parentNode) {
+      if (typeof document.querySelectorAll === "function") {
+        for (const el of document.querySelectorAll(`#${RESTORE_PILL_ID}`)) {
+          if (el !== restorePillEl && el.parentNode) el.parentNode.removeChild(el);
+        }
+      }
+      if (
+        !restorePillEl.parentNode ||
+        (typeof restorePillEl.isConnected === "boolean" && !restorePillEl.isConnected)
+      ) {
         parent.appendChild(restorePillEl);
       }
 
@@ -4265,7 +4278,40 @@
       clearCrossWindowDragState();
     }
 
+    function ensureBodyObserver() {
+      if (observer || typeof MutationObserver !== "function" || !document.body) return;
+      observer = new MutationObserver((mutations) => {
+        if (dataOverride && Array.isArray(dataOverride.tabs)) return;
+        for (const m of mutations) {
+          const target = m.target;
+          if (
+            target &&
+            ((rootEl && rootEl.contains(target)) ||
+              (menuEl && menuEl.contains(target)) ||
+              (restorePillEl && restorePillEl.contains(target)))
+          ) {
+            continue;
+          }
+          if (target?.closest?.(".prose, .markdown")) {
+            continue;
+          }
+          if (lastRenderedTabs.length > 0 && !isInsideNativeSidebar(target)) {
+            continue;
+          }
+          scheduleRefresh();
+          return;
+        }
+      });
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["aria-current", "data-active", "data-running", "data-selected", "data-pinned"],
+      });
+    }
+
     function bindListeners() {
+      ensureBodyObserver();
       if (listenersBound) return;
       listenersBound = true;
       document.addEventListener("contextmenu", onDocumentContextMenu, true);
@@ -4314,36 +4360,7 @@
         periodicLsTimer.unref?.();
       }
 
-      if (typeof MutationObserver === "function" && document.body) {
-        observer = new MutationObserver((mutations) => {
-          if (dataOverride && Array.isArray(dataOverride.tabs)) return;
-          for (const m of mutations) {
-            const target = m.target;
-            if (
-              target &&
-              ((rootEl && rootEl.contains(target)) ||
-                (menuEl && menuEl.contains(target)) ||
-                (restorePillEl && restorePillEl.contains(target)))
-            ) {
-              continue;
-            }
-            if (target?.closest?.(".prose, .markdown")) {
-              continue;
-            }
-            if (lastRenderedTabs.length > 0 && !isInsideNativeSidebar(target)) {
-              continue;
-            }
-            scheduleRefresh();
-            return;
-          }
-        });
-        observer.observe(document.body, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ["aria-current", "data-active", "data-running", "data-selected", "data-pinned"],
-        });
-      }
+      ensureBodyObserver();
     }
 
     function unbindListeners() {
@@ -4392,6 +4409,7 @@
       applyDocumentAttrs();
       ensureElements();
       bindListeners();
+      ensureBodyObserver();
       render();
       return rootEl;
     }
@@ -4643,6 +4661,7 @@
   };
 
   if (typeof window !== "undefined") {
+    try { window.__agyTabStrip?.destroy?.(); } catch {}
     window.__agyTabStrip = createBrowserController();
   }
   if (typeof module !== "undefined" && module.exports) {

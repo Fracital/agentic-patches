@@ -1942,6 +1942,7 @@
   const controller = buildController();
 
   if (typeof window !== "undefined") {
+    try { window.__agyMultiMonitorUi?.destroy?.(); } catch {}
     window.__agyMultiMonitorUi = controller;
   }
   if (typeof module !== "undefined" && module.exports) {
