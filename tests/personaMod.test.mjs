@@ -1226,3 +1226,35 @@ test("MiniMax Code default system prompt and tool conventions apply cleanly with
   assert.equal(oai.tools[0].function.name, "read_file");
   assert.ok(oai.tools[0].function.description.includes("Read missing context before editing"));
 });
+
+test("extractConversationId and pruneThreadVariants support per-thread routing", () => {
+  const idA = "11111111-2222-3333-4444-555555555555";
+  const idB = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+  assert.equal(personaMod.extractConversationId({}, { "x-conversation-id": idA.toUpperCase() }), idA);
+  assert.equal(
+    personaMod.extractConversationId({
+      request: { systemInstruction: { parts: [{ text: `Context\nConversation ID: ${idB}` }] } },
+    }),
+    idB
+  );
+  assert.equal(
+    personaMod.extractConversationId({
+      request: { systemInstruction: { parts: [{ text: `Artifact dir: /home/dev/.gemini/brain/${idA}/scratch` }] } },
+    }),
+    idA
+  );
+  assert.equal(personaMod.extractConversationId({ request: { sessionId: idB } }), idB);
+  assert.equal(personaMod.extractConversationId({ user_prompt_id: "prompt-123" }), "prompt-123");
+  assert.equal(personaMod.extractConversationId({ request: { contents: [] } }), "");
+
+  const pruned = personaMod.pruneThreadVariants(
+    {
+      old: { activeVariantId: "raw@minimax:MiniMax-M4", updatedAtMs: 1 },
+      mid: { activeVariantId: "raw@minimax:MiniMax-M3", updatedAtMs: 2 },
+      new: { activeVariantId: "kali-gamma@minimax:MiniMax-M4", updatedAtMs: 3 },
+    },
+    2
+  );
+  assert.deepEqual(Object.keys(pruned).sort(), ["mid", "new"]);
+});

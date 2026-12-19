@@ -6120,3 +6120,14 @@ html.agy-theme-light .agy-mm-mode-svg {
 [data-agy-persona-active="1"] [data-testid="orchestrator-picker-effort"]:not(:hover) {
   background-color: transparent !important;
 }
+
+/* Native desktop sM rows (Gemini Neon, Orchestrator) render checkmark via mQb > span.ml-auto rather than data-testid="menu-item-check". */
+[data-agy-persona-active="1"] [data-testid="model-selector-effort-group-row"]:not([data-agy-persona-option="1"]) > span.ml-auto,
+[data-agy-persona-active="1"] [data-testid="model-selector-orchestrator"]:not([data-agy-persona-option="1"]) > span.ml-auto {
+  display: none !important;
+}
+
+[data-agy-persona-active="1"] [data-testid="model-selector-effort-group-row"]:not([data-agy-persona-option="1"]) > span.opacity-50,
+[data-agy-persona-active="1"] [data-testid="model-selector-orchestrator"]:not([data-agy-persona-option="1"]) > span.opacity-50 {
+  display: flex !important;
+}

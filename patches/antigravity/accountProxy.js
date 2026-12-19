@@ -3422,15 +3422,48 @@ class AccountProxyManager {
     }
   }
 
-  getPersonaSettings() {
+  recordLastRoute(conversationId, info) {
+    if (!this.lastRoutes) this.lastRoutes = new Map();
+    const key = String(conversationId || "").trim().toLowerCase() || "__global__";
+    this.lastRoutes.set(key, {
+      ...info,
+      conversationId: key === "__global__" ? "" : key,
+      at: new Date().toISOString(),
+    });
+    if (this.lastRoutes.size > 200) {
+      const oldestKey = this.lastRoutes.keys().next().value;
+      if (oldestKey !== undefined) this.lastRoutes.delete(oldestKey);
+    }
+  }
+
+  getPersonaSettings(conversationId = "") {
     const cfg = this.getAgenticConfig();
     const pm = cfg?.personaMod && typeof cfg.personaMod === "object" ? cfg.personaMod : {};
     const region = personaMod.resolveMinimaxRegion(pm.region || "en");
     const endpoints = personaMod.resolveMinimaxRegionEndpoints(region);
+    const cid = String(conversationId || "").trim().toLowerCase();
+    const threadVariants =
+      pm.threadVariants && typeof pm.threadVariants === "object" && !Array.isArray(pm.threadVariants)
+        ? pm.threadVariants
+        : {};
+    let activeVariantId = "";
+    let thinkingLevel = "";
+    if (cid) {
+      const tv = threadVariants[cid];
+      if (tv && typeof tv === "object") {
+        activeVariantId = typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "";
+        thinkingLevel = personaMod.normalizeThinkingLevel(tv.thinkingLevel || "");
+      }
+    } else {
+      activeVariantId = typeof pm.activeVariantId === "string" ? pm.activeVariantId.trim() : "";
+      thinkingLevel = personaMod.normalizeThinkingLevel(pm.thinkingLevel || "");
+    }
     return {
       enabled: cfg?.mods?.personaMod !== false,
-      activeVariantId: typeof pm.activeVariantId === "string" ? pm.activeVariantId.trim() : "",
-      thinkingLevel: personaMod.normalizeThinkingLevel(pm.thinkingLevel || ""),
+      conversationId: cid,
+      activeVariantId,
+      thinkingLevel,
+      threadVariants,
       useMinimaxCodePrompt: pm.useMinimaxCodePrompt !== false,
       useMinimaxCodeToolDefs: pm.useMinimaxCodeToolDefs !== false,
       personaDir: typeof pm.personaDir === "string" ? pm.personaDir.trim() : "",
@@ -3447,8 +3480,9 @@ class AccountProxyManager {
     };
   }
 
-  buildPersonaStatePayload(catalogOverride = null) {
-    const settings = this.getPersonaSettings();
+  buildPersonaStatePayload(catalogOverride = null, conversationId = "") {
+    const cid = String(conversationId || "").trim().toLowerCase();
+    const settings = this.getPersonaSettings(cid);
     const dirs = settings.personaDir
       ? [settings.personaDir, ...personaMod.getDefaultPersonaDirs()]
       : personaMod.getDefaultPersonaDirs();
@@ -3460,10 +3494,15 @@ class AccountProxyManager {
     const loginMgr = this.getMinimaxLoginManager();
     const authSummary = loginMgr.getAuthSummary(settings.region);
     const pool = loginMgr.listAccounts(settings.region);
+    const lastRoute = this.lastRoutes
+      ? (cid && this.lastRoutes.get(cid)) || this.lastRoutes.get("__global__") || null
+      : null;
     return {
       enabled: settings.enabled,
+      conversationId: cid,
       activeVariantId: settings.activeVariantId,
       thinkingLevel: settings.thinkingLevel,
+      lastRoute,
       useMinimaxCodePrompt: settings.useMinimaxCodePrompt,
       useMinimaxCodeToolDefs: settings.useMinimaxCodeToolDefs,
       personaDir: settings.personaDir,
@@ -3519,15 +3558,42 @@ class AccountProxyManager {
       const settings = this.getPersonaSettings();
 
       if (earlyPath === "/_agy/persona/state" && req.method === "GET") {
-        sendJson(200, this.buildPersonaStatePayload());
+        let queryCid = "";
+        try {
+          queryCid = new URL(req.url || "/", "http://127.0.0.1").searchParams.get("conversationId") || "";
+        } catch {}
+        sendJson(200, this.buildPersonaStatePayload(null, queryCid));
         return;
       }
 
       if (earlyPath === "/_agy/persona/config" && req.method === "POST") {
         const patch = {};
-        if (typeof body.activeVariantId === "string") patch.activeVariantId = body.activeVariantId.trim();
-        if (typeof body.thinkingLevel === "string") {
-          patch.thinkingLevel = personaMod.normalizeThinkingLevel(body.thinkingLevel);
+        const reqCid = typeof body.conversationId === "string" ? body.conversationId.trim().toLowerCase() : "";
+        if (reqCid && (typeof body.activeVariantId === "string" || typeof body.thinkingLevel === "string")) {
+          const curSettings = this.getPersonaSettings(reqCid);
+          const nextThreads = { ...curSettings.threadVariants };
+          const prevTv = nextThreads[reqCid] && typeof nextThreads[reqCid] === "object" ? nextThreads[reqCid] : {};
+          const nextVariant =
+            typeof body.activeVariantId === "string" ? body.activeVariantId.trim() : prevTv.activeVariantId || "";
+          const nextThinking =
+            typeof body.thinkingLevel === "string"
+              ? personaMod.normalizeThinkingLevel(body.thinkingLevel)
+              : personaMod.normalizeThinkingLevel(prevTv.thinkingLevel || "");
+          if (!nextVariant) {
+            delete nextThreads[reqCid];
+          } else {
+            nextThreads[reqCid] = {
+              activeVariantId: nextVariant,
+              thinkingLevel: nextThinking,
+              updatedAtMs: Date.now(),
+            };
+          }
+          patch.threadVariants = personaMod.pruneThreadVariants(nextThreads, 200);
+        } else {
+          if (typeof body.activeVariantId === "string") patch.activeVariantId = body.activeVariantId.trim();
+          if (typeof body.thinkingLevel === "string") {
+            patch.thinkingLevel = personaMod.normalizeThinkingLevel(body.thinkingLevel);
+          }
         }
         if (typeof body.useMinimaxCodePrompt === "boolean") {
           patch.useMinimaxCodePrompt = body.useMinimaxCodePrompt;
@@ -3561,7 +3627,7 @@ class AccountProxyManager {
           cfgPatch.mods = { ...(curMods && typeof curMods === "object" ? curMods : {}), personaMod: body.enabled };
         }
         this.saveAgenticConfig(cfgPatch);
-        sendJson(200, this.buildPersonaStatePayload());
+        sendJson(200, this.buildPersonaStatePayload(null, reqCid));
         return;
       }
 
@@ -3716,7 +3782,6 @@ class AccountProxyManager {
     }
 
     if (req.method === "POST" && /:(?:stream)?generateContent/i.test(earlyPath)) {
-      const pSettings = this.getPersonaSettings();
       let requestModelStr = "";
       let parsedReqObj = null;
       try {
@@ -3728,6 +3793,9 @@ class AccountProxyManager {
         if (urlMatch) requestModelStr = decodeURIComponent(urlMatch[1]);
       }
 
+      const conversationId = personaMod.extractConversationId(parsedReqObj, req.headers || {});
+      const pSettings = this.getPersonaSettings(conversationId);
+
       const cleanRequestModel = requestModelStr.replace(/^models\//, "");
       const isUtilityOrWorker = !/^persona:/i.test(requestModelStr) && NEON_LOCK_UTILITY_RE.test(cleanRequestModel);
       const requestRole = /orchestrator/i.test(cleanRequestModel)
@@ -3735,6 +3803,14 @@ class AccountProxyManager {
         : cleanRequestModel === "gemini-flash-worker-agy"
           ? "executor"
           : "direct";
+
+      this.recordLastRoute(conversationId, {
+        model: cleanRequestModel || NEON_LOCK_DEFAULT_MODEL,
+        provider: "native",
+        personaId: "",
+        thinkingLevel: "",
+        role: requestRole,
+      });
 
       const explicitPersonaVariant = /^persona:/i.test(requestModelStr)
         ? requestModelStr.slice("persona:".length).trim()
@@ -3845,6 +3921,15 @@ class AccountProxyManager {
                   })
                 );
               }
+              this.recordLastRoute(conversationId, {
+                model: result?.modelVersion || personaMod.normalizeMinimaxModelId(parsedVariant.modelId),
+                provider: "minimax",
+                personaId: persona?.id || "raw",
+                thinkingLevel:
+                  pSettings.thinkingLevel ||
+                  personaMod.getDefaultThinkingLevel(persona, personaMod.normalizeMinimaxModelId(parsedVariant.modelId)),
+                role: requestRole,
+              });
               return;
             }
             return;
@@ -3866,6 +3951,13 @@ class AccountProxyManager {
               reqBody = injected;
               bodyWasRewritten = true;
             }
+            this.recordLastRoute(conversationId, {
+              model: cleanRequestModel || NEON_LOCK_DEFAULT_MODEL,
+              provider: "native",
+              personaId: persona?.id || "",
+              thinkingLevel: "",
+              role: requestRole,
+            });
           }
         }
       }

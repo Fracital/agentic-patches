@@ -909,6 +909,12 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.doesNotMatch(triggerBody, /Orchestrator \\u00b7/);
   assert.doesNotMatch(triggerBody, /agyOrigModelText = attrLabel/);
   assert.match(src, /const isOrchestratorSelected =/);
+  assert.match(src, /function getActiveConversationId\(/);
+  assert.match(src, /conversationId=/);
+  assert.match(src, /Last routed:/);
+  assert.match(src, /popstate/);
+  assert.match(src, /hashchange/);
+  assert.match(css, /model-selector-effort-group-row"\]:not\(\[data-agy-persona-option="1"\]\) > span\.ml-auto/);
   assert.match(src, /const highlightPersonaRows = isOrchestratorSubmenu \|\| !isOrchestratorSelected;/);
   assert.match(triggerBody, /agyLastInjectedText/);
   assert.match(triggerBody, /agyLastInjectedSpanText/);

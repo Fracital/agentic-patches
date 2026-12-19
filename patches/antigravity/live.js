@@ -4592,9 +4592,57 @@
     return data;
   }
 
-  async function refreshPersonaStateCache() {
+  const CONV_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+  let lastActiveConversationId = "";
+
+  function getActiveConversationId(anchorEl = null) {
     try {
-      const st = await personaApiFetch("/_agy/persona/state");
+      let cur = anchorEl || document.querySelector?.('button[data-testid="model-selector-trigger"]');
+      for (let depth = 0; cur && depth < 10; depth += 1) {
+        if (typeof cur.getAttribute === "function") {
+          for (const attr of ["data-conversation-id", "data-cascade-id", "data-thread-id"]) {
+            const val = cur.getAttribute(attr);
+            if (val) {
+              const m = String(val).match(CONV_UUID_RE);
+              if (m) return m[0].toLowerCase();
+            }
+          }
+          const idMatch = String(cur.id || "").match(CONV_UUID_RE);
+          if (idMatch) return idMatch[0].toLowerCase();
+          const tidMatch = String(cur.getAttribute("data-testid") || "").match(CONV_UUID_RE);
+          if (tidMatch) return tidMatch[0].toLowerCase();
+        }
+        cur = cur.parentElement;
+      }
+      const activeTab = document.querySelector?.(
+        '#agy-browser-tabstrip .agy-tab.active, #agy-browser-tabstrip .agy-tab[aria-selected="true"]'
+      );
+      if (activeTab) {
+        for (const attr of ["data-conversation-id", "data-cascade-id", "data-tab-id", "href"]) {
+          const val = activeTab.getAttribute?.(attr);
+          if (val) {
+            const m = String(val).match(CONV_UUID_RE);
+            if (m) return m[0].toLowerCase();
+          }
+        }
+      }
+      const loc = window.location;
+      if (loc) {
+        const raw = `${loc.pathname || ""}${loc.search || ""}${loc.hash || ""}`;
+        const m = raw.match(CONV_UUID_RE);
+        if (m) return m[0].toLowerCase();
+      }
+    } catch {}
+    return "";
+  }
+
+  async function refreshPersonaStateCache(convIdOverride = null) {
+    try {
+      const convId =
+        typeof convIdOverride === "string" ? convIdOverride.trim().toLowerCase() : getActiveConversationId();
+      lastActiveConversationId = convId;
+      const qs = convId ? `?conversationId=${encodeURIComponent(convId)}` : "";
+      const st = await personaApiFetch(`/_agy/persona/state${qs}`);
       cachedPersonaState = st;
       syncComposerModelTriggerLabel();
       return st;
@@ -4604,9 +4652,12 @@
   }
 
   function ensurePersonaStateLoaded() {
-    if (cachedPersonaState) return Promise.resolve(cachedPersonaState);
+    const convId = getActiveConversationId();
+    if (cachedPersonaState && convId === lastActiveConversationId) {
+      return Promise.resolve(cachedPersonaState);
+    }
     if (!personaStatePromise) {
-      personaStatePromise = refreshPersonaStateCache().finally(() => { personaStatePromise = null; });
+      personaStatePromise = refreshPersonaStateCache(convId).finally(() => { personaStatePromise = null; });
     }
     return personaStatePromise;
   }
@@ -4624,10 +4675,22 @@
   }
 
   async function savePersonaConfigPatch(patch) {
-    const st = await personaApiFetch("/_agy/persona/config", { method: "POST", body: patch });
+    const body = patch && typeof patch === "object" ? { ...patch } : {};
+    if (
+      body.conversationId === undefined &&
+      (Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
+        Object.prototype.hasOwnProperty.call(body, "thinkingLevel"))
+    ) {
+      const convId = getActiveConversationId();
+      if (convId) body.conversationId = convId;
+    }
+    const st = await personaApiFetch("/_agy/persona/config", { method: "POST", body });
     cachedPersonaState = st;
+    if (typeof st?.conversationId === "string") {
+      lastActiveConversationId = st.conversationId;
+    }
     if (typeof window.agyAccountBridge?.saveConfig === "function") {
-      void Promise.resolve(window.agyAccountBridge.saveConfig({ personaMod: patch })).catch(() => {});
+      void Promise.resolve(window.agyAccountBridge.saveConfig({ personaMod: body })).catch(() => {});
     }
     syncComposerModelTriggerLabel();
     return st;
@@ -4971,6 +5034,32 @@
     const labelEl = modelBtn.querySelector?.('[data-testid="model-selector-trigger-label"]') || modelBtn;
     const textNode = findFirstTextNode(labelEl);
     if (!textNode) return;
+
+    const curConvId = getActiveConversationId(modelBtn);
+    if (curConvId !== lastActiveConversationId && !personaStatePromise && isModEnabled("personaMod")) {
+      personaStatePromise = refreshPersonaStateCache(curConvId).finally(() => { personaStatePromise = null; });
+    }
+
+    const lr = cachedPersonaState?.lastRoute;
+    if (lr && lr.model) {
+      if (modelBtn.dataset && modelBtn.dataset.agyOrigTitle === undefined) {
+        modelBtn.dataset.agyOrigTitle = modelBtn.getAttribute?.("title") || "";
+      }
+      const lrParts = [];
+      if (lr.provider) lrParts.push(lr.provider);
+      if (lr.thinkingLevel) lrParts.push(lr.thinkingLevel);
+      const nextTitle = lrParts.length > 0 ? `Last routed: ${lr.model} (${lrParts.join(", ")})` : `Last routed: ${lr.model}`;
+      if (modelBtn.getAttribute?.("title") !== nextTitle) {
+        modelBtn.setAttribute?.("title", nextTitle);
+      }
+    } else if (modelBtn.dataset?.agyOrigTitle !== undefined) {
+      if (modelBtn.dataset.agyOrigTitle) {
+        modelBtn.setAttribute?.("title", modelBtn.dataset.agyOrigTitle);
+      } else {
+        modelBtn.removeAttribute?.("title");
+      }
+      delete modelBtn.dataset.agyOrigTitle;
+    }
 
     const nativeImgs = modelBtn.querySelectorAll('img[data-testid="model-selector-icon"]');
 
@@ -5486,7 +5575,9 @@
         Boolean(
           orchRowEl &&
             (orchRowEl.getAttribute?.("aria-selected") === "true" ||
-              orchRowEl.querySelector?.('[data-testid="menu-item-check"]'))
+              orchRowEl.getAttribute?.("data-selected") === "true" ||
+              orchRowEl.querySelector?.('[data-testid="menu-item-check"]') ||
+              orchRowEl.querySelector?.(":scope > span.ml-auto"))
         );
 
       const shouldShowPersonaActiveOnContainer = Boolean(
@@ -9758,8 +9849,19 @@ html.agy-custom-theme-active .agy-btn-primary {
   };
   document.addEventListener("keydown", onPinnedTabShortcutKeyDown, true);
 
+  const onThreadUrlChange = () => {
+    const nextConvId = getActiveConversationId();
+    if (nextConvId !== lastActiveConversationId && isModEnabled("personaMod")) {
+      void refreshPersonaStateCache(nextConvId);
+    }
+  };
+  window.addEventListener("popstate", onThreadUrlChange);
+  window.addEventListener("hashchange", onThreadUrlChange);
+
   window.__agyPatchCleanup = () => {
     try { closeAllModelFlyouts(); } catch {}
+    window.removeEventListener("popstate", onThreadUrlChange);
+    window.removeEventListener("hashchange", onThreadUrlChange);
     document.removeEventListener("click", onNativeModelOptionClick, true);
     document.removeEventListener("keydown", onPinnedTabShortcutKeyDown, true);
     if (scanThrottleTimer) {

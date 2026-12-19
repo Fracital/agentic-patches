@@ -1639,6 +1639,58 @@ async function fetchMinimaxModels({ apiKey, baseUrl = REGION_ENDPOINTS.en.apiBas
   }
 }
 
+const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+const CONVO_ID_TEXT_RE = /Conversation ID:\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+const BRAIN_UUID_RE = /\/brain\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+
+function extractConversationId(reqObj, reqHeaders = {}) {
+  const hdrs = reqHeaders && typeof reqHeaders === "object" ? reqHeaders : {};
+  for (const key of ["x-conversation-id", "x-agy-conversation-id"]) {
+    const val = hdrs[key] || hdrs[key.toLowerCase()];
+    if (typeof val === "string" && val.trim()) {
+      return val.trim().toLowerCase();
+    }
+  }
+  if (reqObj && typeof reqObj === "object") {
+    const target = getGeminiRequestTarget(reqObj) || {};
+    const sysText = extractGeminiSystemText(target);
+    if (sysText) {
+      const m1 = sysText.match(CONVO_ID_TEXT_RE);
+      if (m1 && m1[1]) return m1[1].toLowerCase();
+      const m2 = sysText.match(BRAIN_UUID_RE);
+      if (m2 && m2[1]) return m2[1].toLowerCase();
+    }
+    for (const cand of [
+      target.conversationId,
+      reqObj.conversationId,
+      target.sessionId,
+      reqObj.sessionId,
+      reqObj.user_prompt_id,
+    ]) {
+      if (typeof cand === "string" && cand.trim()) {
+        const clean = cand.trim().toLowerCase();
+        const mu = clean.match(UUID_RE);
+        return mu ? mu[1].toLowerCase() : clean;
+      }
+    }
+  }
+  return "";
+}
+
+function pruneThreadVariants(threadVariants, maxEntries = 200) {
+  if (!threadVariants || typeof threadVariants !== "object" || Array.isArray(threadVariants)) {
+    return {};
+  }
+  const entries = Object.entries(threadVariants).filter(
+    ([k, v]) => typeof k === "string" && k.trim() && v && typeof v === "object"
+  );
+  if (entries.length <= maxEntries) {
+    return Object.fromEntries(entries);
+  }
+  entries.sort((a, b) => (Number(b[1].updatedAtMs) || 0) - (Number(a[1].updatedAtMs) || 0));
+  return Object.fromEntries(entries.slice(0, maxEntries));
+}
+
 function getGeminiRequestTarget(bodyObj) {
   if (bodyObj && bodyObj.request && typeof bodyObj.request === "object") {
     return bodyObj.request;
@@ -3612,6 +3664,8 @@ module.exports = {
   createMinimaxLoginManager,
   fetchMinimaxModels,
   applyPersonaToGeminiBody,
+  extractConversationId,
+  pruneThreadVariants,
   MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT,
   applyMinimaxCodeToolConventions,
   geminiRequestToAnthropicMessages,
