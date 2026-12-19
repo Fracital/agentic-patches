@@ -1200,7 +1200,7 @@ test("live.js syncComposerModelTriggerLabel resolves active convId before readin
   assert.match(liveSrc, /button\[aria-label\*='queue' i\]/);
   const fnStart = liveSrc.indexOf("function syncComposerModelTriggerLabel()");
   assert.ok(fnStart >= 0);
-  const fnSlice = liveSrc.slice(fnStart, fnStart + 2500);
+  const fnSlice = liveSrc.slice(fnStart, fnStart + 4000);
   assert.ok(
     fnSlice.indexOf("getActiveConversationId(modelBtn)") >= 0 &&
       fnSlice.indexOf("getActiveConversationId(modelBtn)") < fnSlice.indexOf("cachedPersonaState?.activeVariantId"),
@@ -1213,4 +1213,13 @@ test("live.css prevents squished shader picker cards in .agy-bg-grid-compact", (
   assert.match(css, /\.agy-bg-grid-compact\s*\{[^}]*grid-auto-rows:\s*max-content\s*!important;/s);
   assert.match(css, /\.agy-bg-grid-compact\s*\{[^}]*align-content:\s*start\s*!important;/s);
   assert.match(css, /\.agy-bg-grid-compact\s+\.agy-bg-card[^{]*\{[^}]*min-height:\s*62px\s*!important;/s);
+});
+
+test("live.js guards stale persona GETs with personaMutationSeq and defines COS standard/extended effort labels", () => {
+  const liveSrc = fs.readFileSync(new URL("../patches/antigravity/live.js", import.meta.url), "utf8");
+  assert.match(liveSrc, /let personaMutationSeq = 0;/);
+  assert.match(liveSrc, /if \(personaMutationSeq !== startSeq\)/);
+  assert.match(liveSrc, /if \(mySeq !== personaMutationSeq\)/);
+  assert.match(liveSrc, /standard:\s*"Standard"/);
+  assert.match(liveSrc, /extended:\s*"Extended"/);
 });

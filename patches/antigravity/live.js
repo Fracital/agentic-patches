@@ -5183,6 +5183,7 @@
   let cachedPersonaState = null;
   let personaStatePromise = null;
   let personaStateInFlightConvId = null;
+  let personaMutationSeq = 0;
 
   async function resolvePersonaProxyCandidates() {
     const out = [];
@@ -5456,6 +5457,7 @@
   }
 
   async function refreshPersonaStateCache(convIdOverride = null) {
+    const startSeq = personaMutationSeq;
     try {
       const convId =
         typeof convIdOverride === "string" ? convIdOverride.trim().toLowerCase() : getActiveConversationId();
@@ -5472,6 +5474,9 @@
           ? Promise.resolve(window.agyAccountBridge.getConfig()).catch(() => latestConfig)
           : Promise.resolve(latestConfig),
       ]);
+      if (personaMutationSeq !== startSeq) {
+        return cachedPersonaState;
+      }
       if (hostCfg && typeof hostCfg === "object") {
         latestConfig = hostCfg;
       }
@@ -5527,6 +5532,7 @@
   }
 
   async function savePersonaConfigPatch(patch) {
+    const mySeq = (personaMutationSeq += 1);
     const body = patch && typeof patch === "object" ? { ...patch } : {};
     if (
       body.conversationId === undefined &&
@@ -5535,6 +5541,27 @@
     ) {
       const convId = getActiveConversationId();
       if (convId) body.conversationId = convId;
+    }
+    const optimisticConvId = String(body.conversationId || "").trim().toLowerCase();
+    if (
+      cachedPersonaState &&
+      (Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
+        Object.prototype.hasOwnProperty.call(body, "thinkingLevel"))
+    ) {
+      const nextOpt = {
+        ...cachedPersonaState,
+        conversationId: optimisticConvId,
+        activeVariantId: Object.prototype.hasOwnProperty.call(body, "activeVariantId")
+          ? String(body.activeVariantId || "").trim()
+          : cachedPersonaState.activeVariantId || "",
+        thinkingLevel: Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
+          ? String(body.thinkingLevel || "").trim()
+          : cachedPersonaState.thinkingLevel || "",
+      };
+      cachedPersonaState = nextOpt;
+      lastActiveConversationId = optimisticConvId;
+      setCachedPersonaStateForConv(optimisticConvId, nextOpt);
+      syncComposerModelTriggerLabel();
     }
     const st = await personaApiFetch("/_agy/persona/config", { method: "POST", body });
     const savedConvId = typeof st?.conversationId === "string" ? st.conversationId.trim().toLowerCase() : String(body.conversationId || "").trim().toLowerCase();
@@ -5605,7 +5632,17 @@
       if (savedCfg && typeof savedCfg === "object") {
         latestConfig = savedCfg;
         finalState = overlayHostPersonaConfig(st, savedConvId, savedCfg);
+        if (
+          typeof st?.activeVariantId === "string" &&
+          st.activeVariantId.trim() &&
+          !String(finalState?.activeVariantId || "").trim()
+        ) {
+          finalState = { ...finalState, activeVariantId: st.activeVariantId.trim() };
+        }
       }
+    }
+    if (mySeq !== personaMutationSeq) {
+      return cachedPersonaState;
     }
     cachedPersonaState = finalState;
     personaStateCacheByConv.delete(savedConvId);
@@ -5843,12 +5880,16 @@
 
   const THINKING_LEVEL_LABELS = {
     off: "Off",
+    light: "Light",
     low: "Low",
+    standard: "Standard",
     medium: "Medium",
+    extended: "Extended",
     high: "High",
+    heavy: "Heavy",
     max: "Max",
   };
-  const THINKING_LEVEL_ORDER = ["off", "low", "medium", "high", "max"];
+  const THINKING_LEVEL_ORDER = ["off", "light", "low", "standard", "medium", "extended", "high", "heavy", "max"];
 
   function isMinimaxAdaptiveOnlyModel(modelId) {
     return /^minimax-(?:m4(?:-highspeed)?|m3\.1-flash)$/i.test(String(modelId || "").replace(/^minimax:/i, ""));
@@ -5902,6 +5943,7 @@
     if (allowed.length === 0) return "";
     const raw = String(state?.thinkingLevel || "").trim().toLowerCase();
     if (raw && allowed.includes(raw)) return raw;
+    if (allowed.includes("standard")) return "standard";
     if (allowed.includes("medium")) return "medium";
     if (allowed.includes("high")) return "high";
     return allowed[0];
@@ -6037,13 +6079,32 @@
               ? latestConfig.personaMod.threadVariants
               : {};
         const tv = curConvId && tvMap[curConvId] && typeof tvMap[curConvId] === "object" ? tvMap[curConvId] : null;
-        cachedPersonaState = {
-          ...cachedPersonaState,
-          conversationId: curConvId,
-          activeVariantId: tv && typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "",
-          thinkingLevel: tv && typeof tv.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "",
-          lastRoute: null,
-        };
+        if (curConvId) {
+          cachedPersonaState = {
+            ...cachedPersonaState,
+            conversationId: curConvId,
+            activeVariantId: tv && typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "",
+            thinkingLevel: tv && typeof tv.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "",
+            lastRoute: null,
+          };
+        } else {
+          const rawPending =
+            cachedPersonaState.pendingNewThreadVariant || latestConfig?.personaMod?.pendingNewThreadVariant || null;
+          const age = rawPending ? Date.now() - Number(rawPending.updatedAtMs || 0) : Infinity;
+          const fresh =
+            rawPending &&
+            typeof rawPending.activeVariantId === "string" &&
+            rawPending.activeVariantId.trim() &&
+            age >= 0 &&
+            age < 10 * 60_000;
+          cachedPersonaState = {
+            ...cachedPersonaState,
+            conversationId: "",
+            activeVariantId: fresh ? rawPending.activeVariantId.trim() : "",
+            thinkingLevel: fresh && typeof rawPending.thinkingLevel === "string" ? rawPending.thinkingLevel.trim() : "",
+            lastRoute: null,
+          };
+        }
       }
       if (!personaStatePromise || personaStateInFlightConvId !== curConvId) {
         personaStateInFlightConvId = curConvId;

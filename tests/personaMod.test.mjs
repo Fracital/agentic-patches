@@ -2127,6 +2127,12 @@ test("AccountProxy keeps Go keep-alive sockets alive and hands off pendingNewThr
   } finally {
     await mgr.stop();
   }
+  const proxySrcForStop = fs.readFileSync(
+    path.join(path.dirname(new URL(import.meta.url).pathname), "../patches/antigravity/accountProxy.js"),
+    "utf8"
+  );
+  assert.match(proxySrcForStop, /srv\.closeIdleConnections\?\.\(\)/);
+  assert.match(proxySrcForStop, /srv\.closeAllConnections\?\.\(\)/);
 
   // 2. Selecting MiniMax with no conversationId stores pendingNewThreadVariant (not global activeVariantId).
   const makeMockRes = () => {

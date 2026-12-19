@@ -26,8 +26,8 @@ const FALLBACK_CHATGPT_MODELS = [
     contextWindow: 1050000,
     maxOutput: 128000,
     configurableThinkingEffort: true,
-    thinkingEfforts: ["low", "medium", "high", "max"],
-    defaultThinkingLevel: "medium",
+    thinkingEfforts: ["standard", "extended"],
+    defaultThinkingLevel: "standard",
     builtin: true,
   },
   {
@@ -36,8 +36,8 @@ const FALLBACK_CHATGPT_MODELS = [
     contextWindow: 1050000,
     maxOutput: 128000,
     configurableThinkingEffort: true,
-    thinkingEfforts: ["off", "low", "medium", "high", "max"],
-    defaultThinkingLevel: "medium",
+    thinkingEfforts: ["standard", "extended"],
+    defaultThinkingLevel: "standard",
     builtin: true,
   },
   {
@@ -46,8 +46,8 @@ const FALLBACK_CHATGPT_MODELS = [
     contextWindow: 1050000,
     maxOutput: 128000,
     configurableThinkingEffort: true,
-    thinkingEfforts: ["low", "medium", "high"],
-    defaultThinkingLevel: "medium",
+    thinkingEfforts: ["standard", "extended"],
+    defaultThinkingLevel: "standard",
     builtin: true,
   },
   {
@@ -374,18 +374,28 @@ function parseChatGptModelsResponse(rawData) {
       : [];
     const mappedEfforts = [];
     for (const ef of rawEfforts) {
-      const eId = String(typeof ef === "string" ? ef : ef?.id || "").trim().toLowerCase();
+      const eId = String(typeof ef === "string" ? ef : ef?.thinking_effort || ef?.id || "").trim().toLowerCase();
       if (!eId) continue;
       const norm = eId === "none" ? "off" : eId === "xhigh" ? "max" : eId;
-      if (["off", "low", "medium", "high", "max"].includes(norm) && !mappedEfforts.includes(norm)) {
+      if (
+        ["light", "standard", "extended", "heavy", "off", "low", "medium", "high", "max"].includes(norm) &&
+        !mappedEfforts.includes(norm)
+      ) {
         mappedEfforts.push(norm);
       }
     }
-    const defaultThinkingLevel = mappedEfforts.includes("medium")
-      ? "medium"
-      : mappedEfforts.includes("high")
-        ? "high"
-        : mappedEfforts[0] || "";
+    const rawDefault = String(item.default_thinking_effort || item.defaultThinkingEffort || "").trim().toLowerCase();
+    const normDefault = rawDefault === "none" ? "off" : rawDefault === "xhigh" ? "max" : rawDefault;
+    const defaultThinkingLevel =
+      normDefault && mappedEfforts.includes(normDefault)
+        ? normDefault
+        : mappedEfforts.includes("standard")
+          ? "standard"
+          : mappedEfforts.includes("medium")
+            ? "medium"
+            : mappedEfforts.includes("high")
+              ? "high"
+              : mappedEfforts[0] || "";
     out.push({
       id,
       label: label || id,
@@ -673,6 +683,7 @@ function extractChatGptSseDelta(ev, lastText) {
 function normalizeChatGptThinkingEffort(thinkingLevel) {
   const norm = String(thinkingLevel || "").trim().toLowerCase();
   if (!norm) return "";
+  if (norm === "light" || norm === "standard" || norm === "extended" || norm === "heavy") return norm;
   if (norm === "off" || norm === "none" || norm === "disabled") return "none";
   if (norm === "max" || norm === "xhigh" || norm === "deep") return "xhigh";
   if (norm === "low" || norm === "medium" || norm === "high") return norm;
@@ -767,7 +778,17 @@ function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx
     if (catalogEntry && Array.isArray(catalogEntry.thinkingEfforts) && catalogEntry.thinkingEfforts.length > 0) {
       const allowed = catalogEntry.thinkingEfforts.map((e) => String(e).toLowerCase());
       if (!candidate || !allowed.includes(candidate)) {
-        if (candidate === "off" && allowed.includes("none")) {
+        if (candidate === "low" && allowed.includes("light")) {
+          candidate = "light";
+        } else if (candidate === "low" && allowed.includes("standard")) {
+          candidate = "standard";
+        } else if (candidate === "medium" && allowed.includes("standard")) {
+          candidate = "standard";
+        } else if ((candidate === "max" || candidate === "xhigh") && allowed.includes("heavy")) {
+          candidate = "heavy";
+        } else if ((candidate === "high" || candidate === "max" || candidate === "xhigh") && allowed.includes("extended")) {
+          candidate = "extended";
+        } else if (candidate === "off" && allowed.includes("none")) {
           candidate = "none";
         } else if (candidate === "max" && allowed.includes("xhigh")) {
           candidate = "xhigh";

@@ -3021,6 +3021,8 @@ class AccountProxyManager {
       new Promise((resolve) => {
         if (!srv) return resolve();
         srv.close(() => resolve());
+        srv.closeIdleConnections?.();
+        srv.closeAllConnections?.();
       });
     await Promise.all([closeServer(this.cloudCodeServer), closeServer(this.apiServer)]);
     this.cloudCodeServer = null;

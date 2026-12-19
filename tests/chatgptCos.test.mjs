@@ -18,12 +18,12 @@ test("FALLBACK_CHATGPT_MODELS lists real COS models with accurate thinking effor
   assert.equal(ids.includes("o3"), false);
   assert.equal(ids.includes("gpt-4o"), false);
   const astra = chatgptCos.FALLBACK_CHATGPT_MODELS[0];
-  assert.deepEqual(astra.thinkingEfforts, ["low", "medium", "high", "max"]);
-  assert.equal(astra.defaultThinkingLevel, "medium");
+  assert.deepEqual(astra.thinkingEfforts, ["standard", "extended"]);
+  assert.equal(astra.defaultThinkingLevel, "standard");
   const sol = chatgptCos.FALLBACK_CHATGPT_MODELS[1];
-  assert.deepEqual(sol.thinkingEfforts, ["off", "low", "medium", "high", "max"]);
+  assert.deepEqual(sol.thinkingEfforts, ["standard", "extended"]);
   const terra = chatgptCos.FALLBACK_CHATGPT_MODELS[2];
-  assert.deepEqual(terra.thinkingEfforts, ["low", "medium", "high"]);
+  assert.deepEqual(terra.thinkingEfforts, ["standard", "extended"]);
   const luna = chatgptCos.FALLBACK_CHATGPT_MODELS[3];
   assert.deepEqual(luna.thinkingEfforts, []);
 });
@@ -31,17 +31,26 @@ test("FALLBACK_CHATGPT_MODELS lists real COS models with accurate thinking effor
 test("parseChatGptModelsResponse parses real slugs and display names", () => {
   const models = chatgptCos.parseChatGptModelsResponse({
     models: [
-      { slug: "gpt-6.3-astra", title: "GPT-6.3 Astra", max_tokens: 1050000, thinkingEfforts: ["low", "medium", "high", "xhigh"] },
-      { slug: "gpt-6.2-sol", title: "GPT-6.2 Sol", max_tokens: 1050000, thinkingEfforts: ["none", "low", "medium", "high"] },
+      {
+        slug: "gpt-6.3-astra",
+        title: "GPT-6.3 Astra",
+        max_tokens: 1050000,
+        default_thinking_effort: "standard",
+        thinking_efforts: [
+          { thinking_effort: "standard", short_label: "Standard" },
+          { thinking_effort: "extended", short_label: "Extended" },
+        ],
+      },
+      { slug: "gpt-6.2-sol", title: "GPT-6.2 Sol", max_tokens: 1050000, thinkingEfforts: ["light", "standard", "extended", "heavy"] },
       { slug: "gpt-6.3-astra", title: "Duplicate should be skipped" },
     ],
   });
   assert.equal(models.length, 2);
   assert.equal(models[0].id, "gpt-6.3-astra");
   assert.equal(models[0].label, "GPT-6.3 Astra");
-  assert.deepEqual(models[0].thinkingEfforts, ["low", "medium", "high", "max"]);
-  assert.equal(models[0].defaultThinkingLevel, "medium");
-  assert.deepEqual(models[1].thinkingEfforts, ["off", "low", "medium", "high"]);
+  assert.deepEqual(models[0].thinkingEfforts, ["standard", "extended"]);
+  assert.equal(models[0].defaultThinkingLevel, "standard");
+  assert.deepEqual(models[1].thinkingEfforts, ["light", "standard", "extended", "heavy"]);
 });
 
 test("translateGeminiToChatGptRequest strips foreign thoughtSignature and uses sticky thread", () => {
@@ -159,6 +168,8 @@ test("MiniMax parseQuotaWindow prefers remaining_percent and exact end_time", ()
 });
 
 test("ChatGPT thinking effort forwarding and unified usage log schema", () => {
+  assert.equal(chatgptCos.normalizeChatGptThinkingEffort("standard"), "standard");
+  assert.equal(chatgptCos.normalizeChatGptThinkingEffort("extended"), "extended");
   assert.equal(chatgptCos.normalizeChatGptThinkingEffort("off"), "none");
   assert.equal(chatgptCos.normalizeChatGptThinkingEffort("max"), "xhigh");
   assert.equal(chatgptCos.normalizeChatGptThinkingEffort("medium"), "medium");
@@ -168,7 +179,7 @@ test("ChatGPT thinking effort forwarding and unified usage log schema", () => {
     { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
     "gpt-6.3-astra"
   );
-  assert.equal(payloadDefault.thinking_effort, "medium");
+  assert.equal(payloadDefault.thinking_effort, "standard");
 
   const payloadMax = chatgptCos.translateGeminiToChatGptRequest(
     { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
@@ -176,7 +187,7 @@ test("ChatGPT thinking effort forwarding and unified usage log schema", () => {
     null,
     "max"
   );
-  assert.equal(payloadMax.thinking_effort, "xhigh");
+  assert.equal(payloadMax.thinking_effort, "extended");
 
   const payloadOff = chatgptCos.translateGeminiToChatGptRequest(
     { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
@@ -184,15 +195,15 @@ test("ChatGPT thinking effort forwarding and unified usage log schema", () => {
     null,
     "off"
   );
-  assert.equal(payloadOff.thinking_effort, "none");
+  assert.equal(payloadOff.thinking_effort, "standard");
 
-  const payloadAstraOff = chatgptCos.translateGeminiToChatGptRequest(
+  const payloadAstraHigh = chatgptCos.translateGeminiToChatGptRequest(
     { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
     "gpt-6.3-astra",
     null,
-    "off"
+    "high"
   );
-  assert.equal(payloadAstraOff.thinking_effort, "medium");
+  assert.equal(payloadAstraHigh.thinking_effort, "extended");
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cg-usage-"));
   try {
@@ -221,7 +232,7 @@ test("ChatGPT thinking effort forwarding and unified usage log schema", () => {
   }
 });
 
-test("ChatGPT effort clamping: gpt-6-luna omits thinking_effort and gpt-6.1-terra clamps max", () => {
+test("ChatGPT effort clamping: gpt-6-luna omits thinking_effort and gpt-6.1-terra maps max to extended", () => {
   const luna = chatgptCos.translateGeminiToChatGptRequest(
     { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
     "gpt-6-luna",
@@ -236,6 +247,6 @@ test("ChatGPT effort clamping: gpt-6-luna omits thinking_effort and gpt-6.1-terr
     null,
     "max"
   );
-  assert.equal(terra.thinking_effort, "high");
+  assert.equal(terra.thinking_effort, "extended");
   assert.notEqual(terra.thinking_effort, "xhigh");
 });
