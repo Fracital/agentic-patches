@@ -6390,7 +6390,7 @@
         positionEffortFlyout(flyEl, anchorEl, popEl);
         activeKaliFlyout = { el: flyEl, row: anchorEl, popEl };
         flyEl.addEventListener("mouseenter", () => clearKaliFlyoutCloseTimer());
-        flyEl.addEventListener("mouseleave", () => scheduleKaliFlyoutClose());
+        flyEl.addEventListener("mouseleave", () => scheduleCloseKaliFlyout());
       };
 
       const buildProviderFamilyRow = (providerId, title, models, logoSvg) => {
@@ -6449,7 +6449,7 @@
         chevWrap.setAttribute("aria-hidden", "true");
         chevWrap.className = "flex shrink-0 items-center justify-center opacity-50";
         chevWrap.style.cssText = "width:18px;height:18px;";
-        chevWrap.innerHTML = CHEVRON_RIGHT_SVG;
+        chevWrap.innerHTML = RIGHT_CHEVRON_SVG;
         right.appendChild(chevWrap);
         row.appendChild(right);
 
@@ -6457,7 +6457,7 @@
           clearKaliFlyoutCloseTimer();
           openProviderFamilyFlyout(row, providerId, models, logoSvg, pop);
         });
-        row.addEventListener("mouseleave", () => scheduleKaliFlyoutClose());
+        row.addEventListener("mouseleave", () => scheduleCloseKaliFlyout());
         row.addEventListener("focus", () => openProviderFamilyFlyout(row, providerId, models, logoSvg, pop));
         row.addEventListener("keydown", (ev) => {
           if (ev.key === "ArrowRight") {
