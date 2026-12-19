@@ -853,19 +853,21 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(src, /\/_agy\/tokenmaxxing\/login\/cancel/);
   assert.match(src, /closeBtn\.setAttribute\("aria-label", "Close Add Account dialog"\)/);
 
-  // Thinking-level effort pills, hover/focus flyout submenu, and CSS
-  assert.match(src, /agy-model-selector-picker-effort-box/);
-  assert.match(src, /agy-model-selector-picker-effort-pill/);
+  // Native effortGroup rows: no inline pill box, inline muted effort label + right-side submenu flyout
+  assert.doesNotMatch(src, /agy-model-selector-picker-effort-box/);
+  assert.doesNotMatch(src, /agy-model-selector-picker-effort-pill/);
   assert.match(src, /agy-model-selector-effort-flyout/);
   assert.match(src, /agy-model-selector-effort-flyout-item/);
+  assert.match(src, /agy-model-selector-effort-header/);
+  assert.match(src, /agy-model-selector-effort-option/);
+  assert.match(src, /data-agy-effort-inline-label/);
   assert.match(src, /data-agy-effort-chevron/);
   assert.match(src, /RIGHT_CHEVRON_SVG/);
-  assert.match(src, /thinkingLevel:\s*lvl/);
   assert.match(src, /activeVariantId:\s*targetId,\s*thinkingLevel:\s*lvl/);
   assert.match(src, /function positionEffortFlyout\(/);
   assert.match(src, /closeActiveEffortFlyout\(\)/);
-  assert.match(css, /\.agy-effort-box\s*\{/);
-  assert.match(css, /\.agy-effort-pill\s*\{/);
+  assert.doesNotMatch(css, /\.agy-effort-box\s*\{/);
+  assert.doesNotMatch(css, /\.agy-effort-pill\s*\{/);
   assert.match(css, /\.agy-effort-flyout\s*\{/);
   assert.match(css, /\.agy-effort-flyout::before\s*\{/);
   assert.match(css, /\.agy-effort-flyout\[data-side="left"\]::before\s*\{/);
@@ -906,11 +908,16 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
     ],
   };
   assert.deepEqual(helpers.getAvailableThinkingLevels(state, "raw@minimax:MiniMax-M4"), ["low", "medium", "high", "max"]);
+  assert.deepEqual(helpers.getAvailableThinkingLevels(state, "raw@minimax:MiniMax-M3.1-Flash"), ["low", "medium", "high", "max"]);
+  assert.deepEqual(helpers.getAvailableThinkingLevels(state, "raw@minimax:MiniMax-M3"), ["off", "low", "medium", "high", "max"]);
+  assert.deepEqual(helpers.getAvailableThinkingLevels(state, "raw@minimax:MiniMax-M2.7"), ["off", "low", "medium", "high", "max"]);
   assert.deepEqual(helpers.getAvailableThinkingLevels(state, "raw@minimax:MiniMax-M2.5"), ["off", "low", "medium", "high", "max"]);
   assert.deepEqual(helpers.getAvailableThinkingLevels(state, "kali-gamma@minimax:MiniMax-M4"), ["low", "high", "max"]);
+  assert.deepEqual(helpers.getAvailableThinkingLevels(state, "kali-gamma@minimax:MiniMax-M3.1-Flash"), ["low", "high", "max"]);
   assert.deepEqual(helpers.getAvailableThinkingLevels(state, "kali-gamma@minimax:MiniMax-M2.5"), ["off", "low", "high", "max"]);
   assert.deepEqual(helpers.getAvailableThinkingLevels(state, "kali-epsilon@minimax:MiniMax-M2.5"), ["low", "high", "max"]);
   assert.equal(helpers.getActiveThinkingLevel({ thinkingLevel: "off", personas: state.personas }, "raw@minimax:MiniMax-M4"), "medium");
+  assert.equal(helpers.getActiveThinkingLevel({ thinkingLevel: "off", personas: state.personas }, "raw@minimax:MiniMax-M3.1-Flash"), "medium");
   assert.equal(helpers.resolvePersonaDisplayInfo(state, "raw@minimax:MiniMax-M4").label, "MiniMax-M4 (High)");
   assert.equal(helpers.resolvePersonaDisplayInfo(state, "kali-gamma@minimax:MiniMax-M4").label, "Kali Gamma (MiniMax-M4, High)");
 });

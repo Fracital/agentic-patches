@@ -125,10 +125,18 @@ const NEON_LOCK_UTILITY_RE =
   /(?:flash-lite|flash-image|nano-banana|proactive-observer|-tiered-|-sonar\b|gemini-flash-worker-agy|^tab_|^gemini-2\.5-flash|^gemini-3-flash$|^gemini-3\.8-flash)/i;
 const NEON_LOCK_DEFAULT_MODEL = "gemini-4-neon-medium";
 
+const NEON_LOCK_HELIUM_ORCHESTRATOR_RE = /helium.*orchestrator|orchestrator.*helium/i;
+
 function isNeonLockAllowedModel(modelId, entry = null) {
   const id = String(modelId || "").trim();
   const display = String(entry?.displayName || entry?.label || "").trim();
   if (!id) return false;
+  if (
+    NEON_LOCK_HELIUM_ORCHESTRATOR_RE.test(id) ||
+    (display.length > 0 && NEON_LOCK_HELIUM_ORCHESTRATOR_RE.test(display))
+  ) {
+    return false;
+  }
   if (
     NEON_LOCK_BLOCKED_TIER_RE.test(id) ||
     (display.length > 0 && NEON_LOCK_BLOCKED_TIER_RE.test(display))

@@ -1729,7 +1729,7 @@ function normalizeThinkingLevel(value) {
 }
 
 function modelRequiresAdaptiveThinking(modelId) {
-  return /^MiniMax-M4/i.test(normalizeMinimaxModelId(modelId));
+  return /^MiniMax-(?:M4|M3\.1-Flash)/i.test(normalizeMinimaxModelId(modelId));
 }
 
 function applyThinkingLevelToAnthropicPayload(payload, thinkingLevel, modelId) {

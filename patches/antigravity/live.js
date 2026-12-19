@@ -4449,7 +4449,7 @@
     '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><polyline points="20 6 9 17 4 12"/></svg>';
 
   const RIGHT_CHEVRON_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><polyline points="9 18 15 12 9 6"/></svg>';
+    '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><polyline points="9 18 15 12 9 6"/></svg>';
 
   let activeEffortFlyout = null;
 
@@ -4522,7 +4522,7 @@
   const THINKING_LEVEL_ORDER = ["off", "low", "medium", "high", "max"];
 
   function isMinimaxAdaptiveOnlyModel(modelId) {
-    return /^minimax-m4(?:-highspeed)?$/i.test(String(modelId || "").replace(/^minimax:/i, ""));
+    return /^minimax-(?:m4(?:-highspeed)?|m3\.1-flash)$/i.test(String(modelId || "").replace(/^minimax:/i, ""));
   }
 
   function getAvailableThinkingLevels(state, activeId) {
@@ -4725,68 +4725,6 @@
     const catalog = Array.isArray(cachedPersonaState.catalog) ? cachedPersonaState.catalog : [];
     if (personas.length === 0 && catalog.length === 0) return;
 
-    const buildEffortBox = (targetId) => {
-      const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
-      if (levels.length === 0) return null;
-      const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
-      const box = document.createElement("div");
-      box.setAttribute("data-testid", "agy-model-selector-picker-effort-box");
-      box.setAttribute("role", "group");
-      box.setAttribute("aria-label", "Thinking level");
-      box.className = "agy-effort-box flex cursor-default flex-col gap-1.5 pe-2 pb-1.5 pt-0.5 ps-[30px]";
-
-      const pillRow = document.createElement("div");
-      pillRow.className = "agy-effort-pills flex flex-wrap items-center gap-1";
-
-      const pills = [];
-      for (const lvl of levels) {
-        const pill = document.createElement("button");
-        pill.type = "button";
-        pill.setAttribute("data-testid", "agy-model-selector-picker-effort-pill");
-        pill.setAttribute("data-effort", lvl);
-        const isSel = lvl === currentLevel;
-        pill.setAttribute("aria-pressed", isSel ? "true" : "false");
-        pill.setAttribute("aria-label", `Thinking level: ${THINKING_LEVEL_LABELS[lvl]}`);
-        if (isSel) pill.setAttribute("data-selected", "true");
-        pill.className =
-          "agy-effort-pill rounded-md px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer" +
-          (isSel ? " bg-secondary text-foreground" : " text-muted-foreground hover:bg-secondary/60 hover:text-foreground");
-        pill.textContent = THINKING_LEVEL_LABELS[lvl];
-        pill.addEventListener("click", async (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          for (const other of pills) {
-            const match = other === pill;
-            other.setAttribute("aria-pressed", match ? "true" : "false");
-            if (match) other.setAttribute("data-selected", "true");
-            else other.removeAttribute("data-selected");
-            other.className =
-              "agy-effort-pill rounded-md px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer" +
-              (match ? " bg-secondary text-foreground" : " text-muted-foreground hover:bg-secondary/60 hover:text-foreground");
-          }
-          await savePersonaConfigPatch({ thinkingLevel: lvl }).catch(() => {});
-          syncComposerModelTriggerLabel();
-        });
-        pill.addEventListener("keydown", (ev) => {
-          const idx = pills.indexOf(pill);
-          if (idx < 0) return;
-          if (ev.key === "ArrowRight" || ev.key === "ArrowDown") {
-            ev.preventDefault();
-            ev.stopPropagation();
-            pills[(idx + 1) % pills.length]?.focus?.();
-          } else if (ev.key === "ArrowLeft" || ev.key === "ArrowUp") {
-            ev.preventDefault();
-            ev.stopPropagation();
-            pills[(idx - 1 + pills.length) % pills.length]?.focus?.();
-          }
-        });
-        pills.push(pill);
-        pillRow.appendChild(pill);
-      }
-      box.appendChild(pillRow);
-      return box;
-    };
-
     const openEffortFlyout = (rowEl, targetId, isActive, isOrchestratorSubmenu, popEl, focusFirst = false) => {
       const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
       if (levels.length === 0) return;
@@ -4804,10 +4742,16 @@
       const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
       const flyEl = document.createElement("div");
       flyEl.setAttribute("role", "menu");
-      flyEl.setAttribute("aria-label", "Thinking level");
+      flyEl.setAttribute("aria-label", "Reasoning effort");
       flyEl.setAttribute("data-testid", "agy-model-selector-effort-flyout");
       flyEl.setAttribute("data-agy-effort-flyout", "1");
-      flyEl.className = "agy-effort-flyout";
+      flyEl.className = "agy-effort-flyout min-w-40 max-w-60";
+
+      const header = document.createElement("div");
+      header.setAttribute("data-testid", "agy-model-selector-effort-header");
+      header.className = "flex select-none items-center justify-between gap-1.5 px-2 py-1 text-sm font-medium text-muted-foreground";
+      header.textContent = "Reasoning Effort";
+      flyEl.appendChild(header);
 
       const items = [];
       for (const lvl of levels) {
@@ -4824,6 +4768,8 @@
           (isChecked ? " bg-secondary/60 text-foreground" : "");
 
         const lbl = document.createElement("span");
+        lbl.setAttribute("data-testid", "agy-model-selector-effort-option");
+        lbl.setAttribute("data-effort", lvl);
         lbl.className = "truncate text-sm text-left";
         lbl.textContent = THINKING_LEVEL_LABELS[lvl];
         item.appendChild(lbl);
@@ -4936,11 +4882,22 @@
       labelSpan.textContent = displayLabel;
       row.appendChild(labelSpan);
 
+      if (hasEffort) {
+        const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
+        if (isActive && currentLevel && THINKING_LEVEL_LABELS[currentLevel]) {
+          const effortLbl = document.createElement("span");
+          effortLbl.setAttribute("data-agy-effort-inline-label", "1");
+          effortLbl.className = "shrink-0 opacity-70 text-sm";
+          effortLbl.textContent = THINKING_LEVEL_LABELS[currentLevel];
+          row.appendChild(effortLbl);
+        }
+      }
+
       if (isActive) {
         const checkWrap = document.createElement("span");
         checkWrap.setAttribute("aria-hidden", "true");
         checkWrap.className = "flex shrink-0 items-center justify-center";
-        checkWrap.style.cssText = "width:14px;height:14px;";
+        checkWrap.style.cssText = "width:18px;height:18px;";
         checkWrap.innerHTML = CHECK_ICON_SVG;
         row.appendChild(checkWrap);
       }
@@ -4949,8 +4906,8 @@
         const chevWrap = document.createElement("span");
         chevWrap.setAttribute("aria-hidden", "true");
         chevWrap.setAttribute("data-agy-effort-chevron", "1");
-        chevWrap.className = "agy-effort-row-chevron flex shrink-0 items-center justify-center opacity-60";
-        chevWrap.style.cssText = "width:12px;height:12px;";
+        chevWrap.className = "agy-effort-row-chevron flex shrink-0 items-center justify-center opacity-50";
+        chevWrap.style.cssText = "width:18px;height:18px;";
         chevWrap.innerHTML = RIGHT_CHEVRON_SVG;
         row.appendChild(chevWrap);
 
@@ -5039,10 +4996,6 @@
         listEl.appendChild(
           buildOptionRow(targetId, m.label || m.id, isActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, pop)
         );
-        if (isActive) {
-          const effortBox = buildEffortBox(targetId);
-          if (effortBox) listEl.appendChild(effortBox);
-        }
       }
       for (const persona of personas) {
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
@@ -5052,10 +5005,6 @@
         listEl.appendChild(
           buildOptionRow(targetId, displayLabel, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop)
         );
-        if (isActive) {
-          const effortBox = buildEffortBox(targetId);
-          if (effortBox) listEl.appendChild(effortBox);
-        }
       }
 
       targetContainer.appendChild(listEl);
@@ -5188,22 +5137,21 @@
   function buildPersonaModCard() {
     const card = document.createElement("div");
     card.className = "agy-card agy-persona-mod-card";
-    card.style.cssText = "margin-top:12px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;";
 
     const head = document.createElement("div");
-    head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;";
+    head.className = "agy-persona-mod-head";
     const title = document.createElement("div");
-    title.style.cssText = "font-size:13px;font-weight:600;";
+    title.className = "agy-persona-mod-title";
     title.textContent = "Persona Base Models";
     const sub = document.createElement("span");
-    sub.style.cssText = "font-size:11px;opacity:0.7;";
-    sub.textContent = "Pick personas directly from the model dropdown";
+    sub.className = "agy-persona-mod-sub";
+    sub.textContent = "Choose the underlying model for each persona";
     head.appendChild(title);
     head.appendChild(sub);
     card.appendChild(head);
 
     const listEl = document.createElement("div");
-    listEl.style.cssText = "display:flex;flex-direction:column;gap:6px;";
+    listEl.className = "agy-persona-mod-list";
     card.appendChild(listEl);
 
     const renderRows = (state) => {
@@ -5211,31 +5159,43 @@
       const personas = Array.isArray(state?.personas) ? state.personas : [];
       if (personas.length === 0) {
         const empty = document.createElement("div");
-        empty.style.cssText = "font-size:11.5px;opacity:0.75;";
+        empty.className = "agy-persona-mod-empty";
         empty.textContent = "No persona JSONs found in ~/.config/agentic-patches/personas or ~/src/estrohelp/internal/persona.";
         listEl.appendChild(empty);
         return;
       }
       for (const p of personas) {
         const row = document.createElement("div");
-        row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0;";
-        const label = document.createElement("div");
-        label.style.cssText = "font-size:12px;font-weight:500;";
+        row.className = "agy-persona-mod-row";
+
+        const left = document.createElement("div");
+        left.className = "agy-persona-mod-row-left";
+        const iconWrap = document.createElement("span");
+        iconWrap.setAttribute("aria-hidden", "true");
+        iconWrap.className = "agy-persona-mod-logo";
+        iconWrap.innerHTML = uniqueLogoSvg(KALI_LOGO_SVG);
+        const label = document.createElement("span");
+        label.className = "agy-persona-mod-name";
         const base = getPersonaChosenBase(state, p.id);
-        label.textContent = `${p.name} (${getPersonaBaseLabel(state, base)})`;
+        label.textContent = p.name;
+        label.title = `${p.name} (${getPersonaBaseLabel(state, base)})`;
+        left.appendChild(iconWrap);
+        left.appendChild(label);
+
         const sel = document.createElement("select");
-        sel.style.cssText = "font-size:11.5px;padding:3px 6px;border-radius:6px;border:1px solid var(--agy-m3-border, rgba(128,128,140,0.28));background:transparent;color:inherit;";
+        sel.className = "agy-persona-mod-select";
+        sel.setAttribute("aria-label", `Base model for ${p.name}`);
         populateBaseModelSelect(sel, state, base);
         sel.addEventListener("change", async () => {
           const nextBase = sel.value;
-          label.textContent = `${p.name} (${getPersonaBaseLabel(cachedPersonaState || state, nextBase)})`;
+          label.title = `${p.name} (${getPersonaBaseLabel(cachedPersonaState || state, nextBase)})`;
           const patch = { personaBaseModels: { [p.id]: nextBase } };
           if ((cachedPersonaState || state)?.activeVariantId?.startsWith(`${p.id}@`)) {
             patch.activeVariantId = `${p.id}@${nextBase}`;
           }
           await savePersonaConfigPatch(patch).catch(() => {});
         });
-        row.appendChild(label);
+        row.appendChild(left);
         row.appendChild(sel);
         listEl.appendChild(row);
       }

@@ -894,4 +894,44 @@ test("thinkingLevel translates safely for MiniMax-M4 (adaptive only) and other M
 
   const oaiM4Max = personaMod.geminiRequestToOpenAIChat(reqObj, null, "MiniMax-M4", { thinkingLevel: "max" });
   assert.equal(oaiM4Max.reasoning_effort, "high");
+
+  assert.equal(personaMod.modelRequiresAdaptiveThinking("MiniMax-M4"), true);
+  assert.equal(personaMod.modelRequiresAdaptiveThinking("MiniMax-M4-Highspeed"), true);
+  assert.equal(personaMod.modelRequiresAdaptiveThinking("MiniMax-M3.1-Flash"), true);
+  assert.equal(personaMod.modelRequiresAdaptiveThinking("MiniMax-M3"), false);
+  assert.equal(personaMod.modelRequiresAdaptiveThinking("MiniMax-M2.7"), false);
+  assert.equal(personaMod.modelRequiresAdaptiveThinking("MiniMax-M2.5"), false);
+
+  const m31Off = personaMod.geminiRequestToAnthropicMessages(reqObj, null, "MiniMax-M3.1-Flash", {
+    thinkingLevel: "off",
+  });
+  assert.equal(m31Off.thinking, undefined);
+  assert.equal(m31Off.output_config.effort, "low");
+
+  const oaiM31Off = personaMod.geminiRequestToOpenAIChat(reqObj, null, "MiniMax-M3.1-Flash", { thinkingLevel: "off" });
+  assert.equal(oaiM31Off.reasoning_effort, "low");
+});
+
+test("neonModelLock hides redundant Gemini Helium (Orchestrator) while keeping Neon Orchestrator and Helium", () => {
+  const accountProxy = require("../patches/antigravity/accountProxy.js");
+  assert.equal(
+    accountProxy.isNeonLockAllowedModel("gemini-helium-orchestrator", { displayName: "Gemini Helium (Orchestrator)" }),
+    false
+  );
+  assert.equal(
+    accountProxy.isNeonLockAllowedModel("orchestrator-helium", { displayName: "Orchestrator (Helium)" }),
+    false
+  );
+  assert.equal(
+    accountProxy.isNeonLockAllowedModel("gemini-4-neon-orchestrator", { displayName: "Orchestrator (Neon)" }),
+    true
+  );
+  assert.equal(
+    accountProxy.isNeonLockAllowedModel("gemini-helium-medium", { displayName: "Gemini Helium (Medium)" }),
+    true
+  );
+  assert.equal(
+    accountProxy.isNeonLockAllowedModel("gemini-helium-low", { displayName: "Gemini Helium (Low)" }),
+    true
+  );
 });
