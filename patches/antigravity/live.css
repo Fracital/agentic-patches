@@ -6112,16 +6112,6 @@ html.agy-theme-light .agy-mm-mode-svg {
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 
-.agy-persona-group-label {
-  padding: 6px 8px 2px;
-  font-size: var(--text-xs, 11px);
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  color: var(--agy-theme-fg-muted, rgba(160, 160, 175, 0.8));
-  user-select: none;
-  pointer-events: none;
-}
-
 .agy-persona-mod-select:hover {
   border-color: var(--agy-theme-accent, var(--agy-m3-accent));
 }
