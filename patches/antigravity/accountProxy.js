@@ -2078,6 +2078,81 @@ class AccountProxyManager {
       }
       return out;
     };
+    const curPm = cur.personaMod && typeof cur.personaMod === "object" ? cur.personaMod : {};
+    const patchPm =
+      partial?.personaMod && typeof partial.personaMod === "object" && !Array.isArray(partial.personaMod)
+        ? { ...partial.personaMod }
+        : null;
+    const nextPm = { ...curPm };
+    if (patchPm) {
+      const mergedThreads = {
+        ...(curPm.threadVariants && typeof curPm.threadVariants === "object" && !Array.isArray(curPm.threadVariants)
+          ? curPm.threadVariants
+          : {}),
+      };
+      if (
+        patchPm.threadVariants &&
+        typeof patchPm.threadVariants === "object" &&
+        !Array.isArray(patchPm.threadVariants)
+      ) {
+        for (const [k, v] of Object.entries(patchPm.threadVariants)) {
+          const key = String(k || "").trim().toLowerCase();
+          if (!key) continue;
+          if (!v || typeof v !== "object" || !String(v.activeVariantId || "").trim()) {
+            delete mergedThreads[key];
+          } else {
+            mergedThreads[key] = {
+              activeVariantId: String(v.activeVariantId).trim(),
+              thinkingLevel: personaMod.normalizeThinkingLevel(v.thinkingLevel || ""),
+              updatedAtMs: Number(v.updatedAtMs) || Date.now(),
+            };
+          }
+        }
+      }
+      if (typeof patchPm.conversationId === "string" && patchPm.conversationId.trim()) {
+        const cid = patchPm.conversationId.trim().toLowerCase();
+        const prevTv = mergedThreads[cid] && typeof mergedThreads[cid] === "object" ? mergedThreads[cid] : {};
+        const nextVariant =
+          typeof patchPm.activeVariantId === "string"
+            ? patchPm.activeVariantId.trim()
+            : String(prevTv.activeVariantId || "").trim();
+        const nextThinking =
+          typeof patchPm.thinkingLevel === "string"
+            ? personaMod.normalizeThinkingLevel(patchPm.thinkingLevel)
+            : personaMod.normalizeThinkingLevel(prevTv.thinkingLevel || "");
+        if (!nextVariant) {
+          delete mergedThreads[cid];
+        } else {
+          mergedThreads[cid] = {
+            activeVariantId: nextVariant,
+            thinkingLevel: nextThinking,
+            updatedAtMs: Date.now(),
+          };
+        }
+        delete patchPm.conversationId;
+        delete patchPm.activeVariantId;
+        delete patchPm.thinkingLevel;
+      } else {
+        delete patchPm.conversationId;
+      }
+      if (
+        patchPm.personaBaseModels &&
+        typeof patchPm.personaBaseModels === "object" &&
+        !Array.isArray(patchPm.personaBaseModels)
+      ) {
+        patchPm.personaBaseModels = {
+          ...(curPm.personaBaseModels &&
+          typeof curPm.personaBaseModels === "object" &&
+          !Array.isArray(curPm.personaBaseModels)
+            ? curPm.personaBaseModels
+            : {}),
+          ...patchPm.personaBaseModels,
+        };
+      }
+      Object.assign(nextPm, patchPm);
+      nextPm.threadVariants = personaMod.pruneThreadVariants(mergedThreads, 200);
+    }
+    delete nextPm.conversationId;
     const next = {
       ...cur,
       ...(partial && typeof partial === "object" ? partial : {}),
@@ -2093,10 +2168,7 @@ class AccountProxyManager {
         ...(cur.claudeDesktop && typeof cur.claudeDesktop === "object" ? cur.claudeDesktop : {}),
         ...(partial?.claudeDesktop && typeof partial.claudeDesktop === "object" ? partial.claudeDesktop : {}),
       },
-      personaMod: {
-        ...(cur.personaMod && typeof cur.personaMod === "object" ? cur.personaMod : {}),
-        ...(partial?.personaMod && typeof partial.personaMod === "object" ? partial.personaMod : {}),
-      },
+      personaMod: nextPm,
       accountNicknames: mergeStringMap(cur.accountNicknames, partial?.accountNicknames),
       accountPlans: mergeStringMap(cur.accountPlans, partial?.accountPlans),
     };

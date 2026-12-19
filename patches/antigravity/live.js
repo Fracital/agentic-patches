@@ -5335,6 +5335,35 @@
     personaStateCacheByConv.set(key, { state: st, at: Date.now() });
   }
 
+  function overlayHostPersonaConfig(st, convId, hostCfg) {
+    if (!st || typeof st !== "object" || !hostCfg?.personaMod || typeof hostCfg.personaMod !== "object") {
+      return st;
+    }
+    const out = { ...st };
+    const pm = hostCfg.personaMod;
+    const tvMap =
+      pm.threadVariants && typeof pm.threadVariants === "object" && !Array.isArray(pm.threadVariants)
+        ? pm.threadVariants
+        : {};
+    const cid = String(convId || "").trim().toLowerCase();
+    if (cid) {
+      const tv = tvMap[cid] && typeof tvMap[cid] === "object" ? tvMap[cid] : null;
+      out.conversationId = cid;
+      out.activeVariantId = typeof tv?.activeVariantId === "string" ? tv.activeVariantId.trim() : "";
+      out.thinkingLevel = typeof tv?.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "";
+      out.threadVariants = tvMap;
+    } else if (typeof pm.activeVariantId === "string") {
+      out.activeVariantId = pm.activeVariantId.trim();
+      if (typeof pm.thinkingLevel === "string") {
+        out.thinkingLevel = pm.thinkingLevel.trim();
+      }
+    }
+    if (pm.personaBaseModels && typeof pm.personaBaseModels === "object" && !Array.isArray(pm.personaBaseModels)) {
+      out.personaBaseModels = { ...(out.personaBaseModels || {}), ...pm.personaBaseModels };
+    }
+    return out;
+  }
+
   async function refreshPersonaStateCache(convIdOverride = null) {
     try {
       const convId =
@@ -5346,13 +5375,22 @@
         syncComposerModelTriggerLabel();
       }
       const qs = convId ? `?conversationId=${encodeURIComponent(convId)}` : "";
-      const st = await personaApiFetch(`/_agy/persona/state${qs}`);
-      setCachedPersonaStateForConv(convId, st);
+      const [st, hostCfg] = await Promise.all([
+        personaApiFetch(`/_agy/persona/state${qs}`),
+        typeof window.agyAccountBridge?.getConfig === "function"
+          ? Promise.resolve(window.agyAccountBridge.getConfig()).catch(() => latestConfig)
+          : Promise.resolve(latestConfig),
+      ]);
+      if (hostCfg && typeof hostCfg === "object") {
+        latestConfig = hostCfg;
+      }
+      const merged = overlayHostPersonaConfig(st, convId, hostCfg);
+      setCachedPersonaStateForConv(convId, merged);
       if (getActiveConversationId() === convId || convId === lastActiveConversationId) {
-        cachedPersonaState = st;
+        cachedPersonaState = merged;
         syncComposerModelTriggerLabel();
       }
-      return st;
+      return merged;
     } catch {
       return cachedPersonaState;
     }
@@ -5401,18 +5439,62 @@
       if (convId) body.conversationId = convId;
     }
     const st = await personaApiFetch("/_agy/persona/config", { method: "POST", body });
-    cachedPersonaState = st;
     const savedConvId = typeof st?.conversationId === "string" ? st.conversationId.trim().toLowerCase() : String(body.conversationId || "").trim().toLowerCase();
-    personaStateCacheByConv.delete(savedConvId);
-    setCachedPersonaStateForConv(savedConvId, st);
-    if (typeof st?.conversationId === "string") {
-      lastActiveConversationId = st.conversationId;
-    }
+    let finalState = st;
     if (typeof window.agyAccountBridge?.saveConfig === "function") {
-      void Promise.resolve(window.agyAccountBridge.saveConfig({ personaMod: body })).catch(() => {});
+      const remotePatch = { ...body };
+      if (
+        savedConvId &&
+        (Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
+          Object.prototype.hasOwnProperty.call(body, "thinkingLevel"))
+      ) {
+        const prevMap =
+          latestConfig?.personaMod?.threadVariants &&
+          typeof latestConfig.personaMod.threadVariants === "object" &&
+          !Array.isArray(latestConfig.personaMod.threadVariants)
+            ? latestConfig.personaMod.threadVariants
+            : {};
+        const nextThreads = { ...prevMap };
+        const nextVariant =
+          typeof st?.activeVariantId === "string"
+            ? st.activeVariantId.trim()
+            : typeof body.activeVariantId === "string"
+              ? body.activeVariantId.trim()
+              : "";
+        const nextThinking =
+          typeof st?.thinkingLevel === "string"
+            ? st.thinkingLevel.trim()
+            : typeof body.thinkingLevel === "string"
+              ? body.thinkingLevel.trim()
+              : "";
+        if (!nextVariant) {
+          delete nextThreads[savedConvId];
+        } else {
+          nextThreads[savedConvId] = {
+            activeVariantId: nextVariant,
+            thinkingLevel: nextThinking,
+            updatedAtMs: Date.now(),
+          };
+        }
+        remotePatch.threadVariants = nextThreads;
+        delete remotePatch.conversationId;
+        delete remotePatch.activeVariantId;
+        delete remotePatch.thinkingLevel;
+      }
+      const savedCfg = await Promise.resolve(window.agyAccountBridge.saveConfig({ personaMod: remotePatch })).catch(() => null);
+      if (savedCfg && typeof savedCfg === "object") {
+        latestConfig = savedCfg;
+        finalState = overlayHostPersonaConfig(st, savedConvId, savedCfg);
+      }
+    }
+    cachedPersonaState = finalState;
+    personaStateCacheByConv.delete(savedConvId);
+    setCachedPersonaStateForConv(savedConvId, finalState);
+    if (typeof finalState?.conversationId === "string") {
+      lastActiveConversationId = finalState.conversationId;
     }
     syncComposerModelTriggerLabel();
-    return st;
+    return finalState;
   }
 
   function populateBaseModelSelect(selectEl, state, selectedBase) {

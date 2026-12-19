@@ -302,3 +302,52 @@ test("mainLive IPC bridge routes __agy_proxy_api__ over local HTTP and delegates
     await new Promise((resolve) => srv.close(() => resolve()));
   }
 });
+
+test("saveAgenticConfig folds per-thread personaMod into threadVariants without clobbering top-level defaults", () => {
+  const tmpCfg = fs.mkdtempSync(path.join(os.tmpdir(), "agy-pm-cfg-"));
+  const prevCfg = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  try {
+    process.env.AGENTIC_PATCHES_CONFIG_DIR = tmpCfg;
+    const { AccountProxyManager } = require(accountProxyPath);
+    const mgr = new AccountProxyManager();
+
+    mgr.saveAgenticConfig({
+      personaMod: { activeVariantId: "raw@minimax:MiniMax-M4", thinkingLevel: "high" },
+    });
+    const savedThread = mgr.saveAgenticConfig({
+      personaMod: {
+        conversationId: "11111111-2222-3333-4444-555555555555",
+        activeVariantId: "kali-beta@minimax:MiniMax-M3.1-Flash",
+        thinkingLevel: "medium",
+      },
+    });
+    assert.equal(savedThread.personaMod.activeVariantId, "raw@minimax:MiniMax-M4");
+    assert.equal(savedThread.personaMod.conversationId, undefined);
+    assert.equal(
+      savedThread.personaMod.threadVariants["11111111-2222-3333-4444-555555555555"].activeVariantId,
+      "kali-beta@minimax:MiniMax-M3.1-Flash"
+    );
+    assert.equal(
+      savedThread.personaMod.threadVariants["11111111-2222-3333-4444-555555555555"].thinkingLevel,
+      "medium"
+    );
+
+    const cleared = mgr.saveAgenticConfig({
+      personaMod: {
+        threadVariants: {
+          "11111111-2222-3333-4444-555555555555": null,
+        },
+      },
+    });
+    assert.equal(cleared.personaMod.threadVariants["11111111-2222-3333-4444-555555555555"], undefined);
+
+    const liveSrc = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+    assert.match(liveSrc, /function overlayHostPersonaConfig\(/);
+    assert.match(liveSrc, /const merged = overlayHostPersonaConfig\(st, convId, hostCfg\);/);
+    assert.match(liveSrc, /finalState = overlayHostPersonaConfig\(st, savedConvId, savedCfg\);/);
+  } finally {
+    if (prevCfg === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfg;
+    fs.rmSync(tmpCfg, { recursive: true, force: true });
+  }
+});
