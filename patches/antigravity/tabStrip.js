@@ -2365,6 +2365,40 @@
       }
     }
 
+    function getOpenSplitIds() {
+      return parseConvIdsFromPathname(window.location?.pathname || "");
+    }
+
+    function navigateFallback(targetPath) {
+      if (!targetPath) return;
+      try {
+        window.history?.pushState?.(null, "", targetPath);
+        if (typeof PopStateEvent === "function") {
+          window.dispatchEvent?.(new PopStateEvent("popstate"));
+        }
+      } catch (_err) {
+        // Ignore navigation errors in synthetic DOMs.
+      }
+    }
+
+    function handleRemoveFromSplitView(tab) {
+      if (!tab || !tab.id) return;
+      if (typeof callbacks.onCloseSplitPane === "function") {
+        callbacks.onCloseSplitPane(tab.id, tab);
+        return;
+      }
+      const remaining = getOpenSplitIds().filter((id) => id !== tab.id);
+      if (remaining.length > 1) {
+        navigateFallback(
+          `/c/${remaining.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(remaining[0])}`
+        );
+      } else if (remaining.length === 1) {
+        navigateFallback(`/c/${encodeURIComponent(remaining[0])}`);
+      } else {
+        navigateFallback("/");
+      }
+    }
+
     function handleCloseTab(tab) {
       if (typeof callbacks.onCloseTab === "function") {
         callbacks.onCloseTab(tab.id, tab);
@@ -2472,6 +2506,9 @@
       tabEl.dataset.running = tab.running ? "1" : "0";
       tabEl.dataset.unread = tab.unread ? "1" : "0";
       tabEl.setAttribute("aria-selected", tab.active ? "true" : "false");
+      const splitIds = getOpenSplitIds();
+      const inSplitView = splitIds.length > 1 && splitIds.includes(tab.id);
+      tabEl.dataset.splitPane = inSplitView ? "1" : "0";
       if (pinned) tabEl.dataset.pinned = "1";
       const ageLabel =
         typeof tab.ageText === "string" && tab.ageText.trim()
@@ -2541,12 +2578,21 @@
         closeBtn.type = "button";
         closeBtn.className = "agy-tab-close";
         closeBtn.appendChild(makeCloseIcon());
-        closeBtn.setAttribute("aria-label", `Close ${tab.title || "tab"}`);
-        closeBtn.title = "Close tab (unpin)";
-        closeBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          handleCloseTab(tab);
-        });
+        if (inSplitView) {
+          closeBtn.setAttribute("aria-label", `Remove ${tab.title || "tab"} from split view`);
+          closeBtn.title = "Remove from split view";
+          closeBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            handleRemoveFromSplitView(tab);
+          });
+        } else {
+          closeBtn.setAttribute("aria-label", `Close ${tab.title || "tab"}`);
+          closeBtn.title = "Close tab (unpin)";
+          closeBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            handleCloseTab(tab);
+          });
+        }
         tabEl.appendChild(closeBtn);
       }
 
@@ -2749,9 +2795,11 @@
         .sort()
         .map((cid) => `${cid}:${state.tabGroupMap[cid]}`)
         .join(",");
+      const splitSig = getOpenSplitIds().join("+");
       const profileSig = `${profile.name}|${profile.plan}|${profile.avatarUrl}|${profile.initial}`;
       const renderSig = [
         barPos,
+        splitSig,
         state.tabBarEnabled ? 1 : 0,
         state.sidebarVisible ? 1 : 0,
         state.sidebarPosition,
@@ -3497,16 +3545,41 @@
           );
         }
 
-        el.appendChild(
-          createMenuItem("Open in Split Pane", {
-            onClick: () => {
-              if (typeof callbacks.onOpenSplitPane === "function") {
-                callbacks.onOpenSplitPane(convId, tab);
-              }
-              closeContextMenu();
-            },
-          })
-        );
+        const ctxSplitIds = getOpenSplitIds();
+        const ctxInSplitView = ctxSplitIds.length > 1 && ctxSplitIds.includes(convId);
+        if (ctxInSplitView) {
+          el.appendChild(
+            createMenuItem("Remove from Split View", {
+              onClick: () => {
+                handleRemoveFromSplitView(tab);
+                closeContextMenu();
+              },
+            })
+          );
+          el.appendChild(
+            createMenuItem("Focus Only This Tab", {
+              onClick: () => {
+                if (typeof callbacks.onFocusOnlyTab === "function") {
+                  callbacks.onFocusOnlyTab(convId, tab);
+                } else {
+                  navigateFallback(`/c/${encodeURIComponent(convId)}`);
+                }
+                closeContextMenu();
+              },
+            })
+          );
+        } else {
+          el.appendChild(
+            createMenuItem("Open in Split Pane", {
+              onClick: () => {
+                if (typeof callbacks.onOpenSplitPane === "function") {
+                  callbacks.onOpenSplitPane(convId, tab);
+                }
+                closeContextMenu();
+              },
+            })
+          );
+        }
         el.appendChild(
           createMenuItem("Close Tab", {
             onClick: () => {

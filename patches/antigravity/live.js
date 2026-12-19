@@ -7771,6 +7771,24 @@ html.agy-custom-theme-active .agy-btn-primary {
         navigateSpaPath(`/c/${merged.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(convId)}`);
       };
 
+      const handleCloseSplitPane = (convId) => {
+        if (!convId) return;
+        const { ids } = parseOpenSplitIds(window.location.pathname, window.location.search);
+        const remaining = ids.filter((id) => id !== convId);
+        if (remaining.length > 1) {
+          navigateSpaPath(`/c/${remaining.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(remaining[0])}`);
+        } else if (remaining.length === 1) {
+          navigateSpaPath(`/c/${encodeURIComponent(remaining[0])}`);
+        } else {
+          navigateSpaPath("/");
+        }
+      };
+
+      const handleFocusOnlyTab = (convId) => {
+        if (!convId) return;
+        navigateSpaPath(`/c/${encodeURIComponent(convId)}`);
+      };
+
       const handleCloseTab = (convId) => {
         if (!convId) return;
         const { ids } = parseOpenSplitIds(window.location.pathname, window.location.search);
@@ -7838,6 +7856,8 @@ html.agy-custom-theme-active .agy-btn-primary {
         onSelectTab: handleSelectConversation,
         openConversation: handleSelectConversation,
         onOpenSplitPane: handleOpenSplitPane,
+        onCloseSplitPane: handleCloseSplitPane,
+        onFocusOnlyTab: handleFocusOnlyTab,
         onDropSplitPane: (convId, zone) => {
           if (!convId) return;
           const { ids } = parseOpenSplitIds(window.location.pathname, window.location.search);

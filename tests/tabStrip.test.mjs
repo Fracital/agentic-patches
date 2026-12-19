@@ -1827,3 +1827,61 @@ test("tab bar omits profile chip when sidebar is visible and hides redundant sid
   assert.ok(root.querySelector(".agy-tabstrip-profile"));
   env.api.destroy();
 });
+
+test("split-view pinned tabs expose Remove from split view without unpinning", () => {
+  const env = createMockDomEnv();
+  const splitCloses = [];
+  const rpcCalls = [];
+  const focusOnly = [];
+  env.window.location.pathname = "/c/p1+p2";
+  env.window.__agyTabStripRpc = async (method, payload) => {
+    rpcCalls.push({ method, payload });
+    return {};
+  };
+
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+    dataOverride: {
+      tabs: [
+        { id: "p1", title: "Pin One", pinned: true, active: true },
+        { id: "p2", title: "Pin Two", pinned: true, active: true },
+      ],
+    },
+    callbacks: {
+      onCloseSplitPane: (id) => splitCloses.push(id),
+      onFocusOnlyTab: (id) => focusOnly.push(id),
+    },
+  });
+
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const tabs = root.querySelectorAll(".agy-tab");
+  assert.equal(tabs.length, 2);
+  assert.equal(tabs[0].dataset.splitPane, "1");
+  assert.equal(tabs[1].dataset.splitPane, "1");
+
+  const closeBtn = tabs[0].querySelector(".agy-tab-close");
+  assert.ok(closeBtn);
+  assert.equal(closeBtn.title, "Remove from split view");
+  closeBtn.dispatch("click");
+  assert.deepEqual(splitCloses, ["p1"]);
+  assert.equal(rpcCalls.filter((c) => c.method === "UpdateConversation").length, 0);
+  assert.equal(root.querySelectorAll(".agy-tab").length, 2);
+
+  // Context menu replaces "Open in Split Pane" with "Remove from Split View" + "Focus Only This Tab".
+  const menu = env.api.openContextMenu({ x: 80, y: 60 }, { kind: "tab", convId: "p1", tab: { id: "p1", title: "Pin One", pinned: true } });
+  const items = menu.querySelectorAll(".agy-ctx-item");
+  assert.equal(items.some((b) => b.textContent.includes("Open in Split Pane")), false);
+  const removeItem = items.find((b) => b.textContent.includes("Remove from Split View"));
+  const focusItem = items.find((b) => b.textContent.includes("Focus Only This Tab"));
+  assert.ok(removeItem);
+  assert.ok(focusItem);
+  removeItem.dispatch("click");
+  assert.deepEqual(splitCloses, ["p1", "p1"]);
+
+  const menu2 = env.api.openContextMenu({ x: 80, y: 60 }, { kind: "tab", convId: "p2", tab: { id: "p2", title: "Pin Two", pinned: true } });
+  menu2.querySelectorAll(".agy-ctx-item").find((b) => b.textContent.includes("Focus Only This Tab")).dispatch("click");
+  assert.deepEqual(focusOnly, ["p2"]);
+  assert.equal(rpcCalls.filter((c) => c.method === "UpdateConversation").length, 0);
+
+  env.api.destroy();
+});
