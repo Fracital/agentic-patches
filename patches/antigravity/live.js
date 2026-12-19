@@ -4451,6 +4451,9 @@
   const RIGHT_CHEVRON_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><polyline points="9 18 15 12 9 6"/></svg>';
 
+  const INFO_ICON_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>';
+
   let activeEffortFlyout = null;
 
   function clearEffortFlyoutCloseTimer() {
@@ -4504,7 +4507,7 @@
         left = Math.max(12, vw - flyW - 12);
       }
     }
-    const top = Math.max(12, Math.min(rowRect.top - 4, vh - flyH - 12));
+    const top = Math.max(12, Math.min(rowRect.top - 5, vh - flyH - 12));
     flyEl.dataset.side = side;
     flyEl.style.left = `${Math.round(left)}px`;
     flyEl.style.top = `${Math.round(top)}px`;
@@ -4768,12 +4771,25 @@
       flyEl.setAttribute("aria-label", "Reasoning effort");
       flyEl.setAttribute("data-testid", "agy-model-selector-effort-flyout");
       flyEl.setAttribute("data-agy-effort-flyout", "1");
-      flyEl.className = "agy-effort-flyout min-w-40 max-w-60";
+      flyEl.className =
+        "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px min-w-40 max-w-60 agy-effort-flyout";
 
       const header = document.createElement("div");
       header.setAttribute("data-testid", "agy-model-selector-effort-header");
       header.className = "flex select-none items-center justify-between gap-1.5 px-2 py-1 text-sm font-medium text-muted-foreground";
-      header.textContent = "Reasoning Effort";
+      const headerLabel = document.createElement("span");
+      headerLabel.className = "whitespace-nowrap";
+      headerLabel.textContent = "Reasoning Effort";
+      const infoIcon = document.createElement("span");
+      infoIcon.setAttribute("data-testid", "agy-model-selector-effort-info");
+      infoIcon.setAttribute("role", "img");
+      const infoText = "Controls how much thinking the model uses before answering.";
+      infoIcon.setAttribute("aria-label", infoText);
+      infoIcon.setAttribute("title", infoText);
+      infoIcon.className = "inline-flex shrink-0 cursor-default items-center text-muted-foreground hover:text-foreground";
+      infoIcon.innerHTML = INFO_ICON_SVG;
+      header.appendChild(headerLabel);
+      header.appendChild(infoIcon);
       flyEl.appendChild(header);
 
       const items = [];
@@ -4787,21 +4803,21 @@
         const isChecked = isActive && lvl === currentLevel;
         item.setAttribute("aria-selected", isChecked ? "true" : "false");
         item.className =
-          "agy-overlay-item agy-effort-flyout-item group w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1.5 gap-2 text-secondary-foreground hover:bg-secondary hover:text-foreground" +
-          (isChecked ? " bg-secondary/60 text-foreground" : "");
+          "agy-overlay-item agy-effort-flyout-item group w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
+          (isChecked ? " bg-secondary text-foreground" : "");
 
         const lbl = document.createElement("span");
         lbl.setAttribute("data-testid", "agy-model-selector-effort-option");
         lbl.setAttribute("data-effort", lvl);
-        lbl.className = "truncate text-sm text-left";
+        lbl.className = "truncate";
         lbl.textContent = THINKING_LEVEL_LABELS[lvl];
         item.appendChild(lbl);
 
         if (isChecked) {
           const checkWrap = document.createElement("span");
+          checkWrap.setAttribute("data-testid", "agy-menu-item-check");
           checkWrap.setAttribute("aria-hidden", "true");
-          checkWrap.className = "flex shrink-0 items-center justify-center";
-          checkWrap.style.cssText = "width:14px;height:14px;";
+          checkWrap.className = "ml-auto flex shrink-0 pl-1 items-center justify-center";
           checkWrap.innerHTML = CHECK_ICON_SVG;
           item.appendChild(checkWrap);
         }
@@ -4889,8 +4905,8 @@
         row.setAttribute("aria-expanded", "false");
       }
       row.className =
-        "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1.5 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground" +
-        (isActive ? " bg-secondary/60 text-foreground" : "");
+        "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
+        (isActive ? " bg-secondary text-foreground" : "");
 
       const iconWrap = document.createElement("span");
       iconWrap.setAttribute("data-icon", "");
@@ -4918,8 +4934,9 @@
 
       if (isActive) {
         const checkWrap = document.createElement("span");
+        checkWrap.setAttribute("data-testid", "agy-menu-item-check");
         checkWrap.setAttribute("aria-hidden", "true");
-        checkWrap.className = "flex shrink-0 items-center justify-center";
+        checkWrap.className = "ml-auto flex shrink-0 pl-1 items-center justify-center";
         checkWrap.style.cssText = "width:18px;height:18px;";
         checkWrap.innerHTML = CHECK_ICON_SVG;
         row.appendChild(checkWrap);

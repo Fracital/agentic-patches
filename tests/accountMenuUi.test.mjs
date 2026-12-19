@@ -859,6 +859,8 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(src, /agy-model-selector-effort-flyout/);
   assert.match(src, /agy-model-selector-effort-flyout-item/);
   assert.match(src, /agy-model-selector-effort-header/);
+  assert.match(src, /agy-model-selector-effort-info/);
+  assert.match(src, /INFO_ICON_SVG/);
   assert.match(src, /agy-model-selector-effort-option/);
   assert.match(src, /data-agy-effort-inline-label/);
   assert.match(src, /data-agy-effort-chevron/);
