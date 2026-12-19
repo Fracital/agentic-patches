@@ -4678,6 +4678,13 @@
         if (el.style) el.style.display = "";
         delete el.dataset.agyHiddenForPersona;
       }
+      for (const el of modelBtn.querySelectorAll?.("[data-agy-orig-span-text]") || []) {
+        const spNode = findFirstTextNode(el);
+        if (spNode && spNode.nodeValue !== el.dataset.agyOrigSpanText) {
+          spNode.nodeValue = el.dataset.agyOrigSpanText;
+        }
+        delete el.dataset.agyOrigSpanText;
+      }
     };
 
     if (!activeInfo) {
@@ -4702,7 +4709,7 @@
       return;
     }
 
-    // Hide any secondary native effort label span (e.g. "Medium") inside the trigger button.
+    // Hide any secondary native effort label span (e.g. "Medium") outside labelEl.
     for (const sp of modelBtn.querySelectorAll?.("span") || []) {
       if (sp === labelEl || sp.contains?.(labelEl) || labelEl.contains?.(sp)) continue;
       if (sp.querySelector?.('img[data-testid="model-selector-icon"], svg')) continue;
@@ -4723,15 +4730,52 @@
     const curIsExternalChange = Boolean(curText) && curText !== lastInjected && curText !== activeInfo.label;
     if (attrLabel) {
       modelBtn.dataset.agyOrigModelText = attrLabel;
-    } else if (!modelBtn.dataset.agyOrigModelText && curText && !/^orchestrator\s*\u00b7/i.test(curText)) {
+    } else if (!modelBtn.dataset.agyOrigModelText && curText && !/^orchestrator\b/i.test(curText)) {
       modelBtn.dataset.agyOrigModelText = curText;
-    } else if (curIsExternalChange && !/^orchestrator\s*\u00b7/i.test(curText)) {
+    } else if (curIsExternalChange && !/^orchestrator\b/i.test(curText)) {
       modelBtn.dataset.agyOrigModelText = curText;
     }
     const origText = attrLabel || modelBtn.dataset.agyOrigModelText || curText;
     const isOrchestrator = /^orchestrator\b/i.test(origText);
 
-    const nextText = isOrchestrator ? `Orchestrator \u00b7 ${activeInfo.label}` : activeInfo.label;
+    // Handle Antigravity 2.42.0's nested <span class="opacity-70"> children inside labelEl
+    // (span #1 = effort suffix va, span #2 = plannerLabel ka) without inserting/removing DOM nodes.
+    const labelSpans = Array.from(labelEl.querySelectorAll?.("span") || []);
+    let nextText;
+    if (isOrchestrator) {
+      if (labelSpans.length > 0) {
+        nextText = "Orchestrator";
+        const plannerSpan = labelSpans[labelSpans.length - 1];
+        for (const sp of labelSpans) {
+          if (sp === plannerSpan) {
+            if (sp.style && sp.style.display === "none") sp.style.display = "";
+            if (sp.dataset?.agyHiddenForPersona) delete sp.dataset.agyHiddenForPersona;
+            const spNode = findFirstTextNode(sp);
+            if (spNode) {
+              if (sp.dataset && sp.dataset.agyOrigSpanText === undefined) {
+                sp.dataset.agyOrigSpanText = spNode.nodeValue || "";
+              }
+              const nextSub = ` ${activeInfo.label}`;
+              if (spNode.nodeValue !== nextSub) {
+                spNode.nodeValue = nextSub;
+              }
+            }
+          } else {
+            if (sp.dataset) sp.dataset.agyHiddenForPersona = "1";
+            if (sp.style) sp.style.display = "none";
+          }
+        }
+      } else {
+        nextText = `Orchestrator ${activeInfo.label}`;
+      }
+    } else {
+      nextText = activeInfo.label;
+      for (const sp of labelSpans) {
+        if (sp.dataset) sp.dataset.agyHiddenForPersona = "1";
+        if (sp.style) sp.style.display = "none";
+      }
+    }
+
     if (textNode.nodeValue !== nextText) {
       textNode.nodeValue = nextText;
     }

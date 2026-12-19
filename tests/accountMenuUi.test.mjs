@@ -882,13 +882,15 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(usageBody, /class="w-4 h-4 shrink-0"/);
   assert.match(usageBody, /font-medium text-warning/);
 
-  // Composer trigger label update stays strictly React-safe (no DOM insertion/removal)
+  // Composer trigger label update stays strictly React-safe (no DOM insertion/removal, no fake bullet)
   const triggerBody = extractFunctionBody(src, "syncComposerModelTriggerLabel");
   assert.doesNotMatch(triggerBody, /\.appendChild\(/);
   assert.doesNotMatch(triggerBody, /\.insertBefore\(/);
   assert.doesNotMatch(triggerBody, /\.removeChild\(/);
+  assert.doesNotMatch(triggerBody, /Orchestrator \\u00b7/);
   assert.match(triggerBody, /agyLastInjectedText/);
   assert.match(triggerBody, /agyHiddenForPersona/);
+  assert.match(triggerBody, /agyOrigSpanText/);
 
   // Document-level capture click listener clears persona when picking a native model/effort option
   assert.match(src, /const onNativeModelOptionClick =/);
