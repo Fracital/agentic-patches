@@ -565,4 +565,333 @@ test("handleMinimaxProxyRequest supports skipWriteOnStatus for multi-account fai
   assert.equal(res200.statusCode, 200);
   assert.equal(res200.ended, true);
   assert.ok(res200.body().includes("hi back"));
+  assert.ok(res200.body().includes('"modelVersion":"MiniMax-M2.5"'));
+});
+
+test("quota parser handles *_remaining_percent and does not send realUserID as X-Group-Id", async () => {
+  const seenHeaders = [];
+  const quota = await personaMod.fetchMinimaxAccountQuota({
+    region: "en",
+    accessToken: "tok_test",
+    fetchImpl: async (_url, init) => {
+      seenHeaders.push(init?.headers || {});
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          base_resp: { status_code: 0, status_msg: "success" },
+          model_remains: [
+            {
+              model_name: "MiniMax-M4",
+              current_interval_total_count: 0,
+              current_interval_usage_count: 0,
+              current_interval_remaining_percent: 99,
+              remains_time: 17000000,
+              current_weekly_total_count: 0,
+              current_weekly_usage_count: 0,
+              current_weekly_remaining_percent: 87,
+              weekly_remains_time: 600000000,
+            },
+          ],
+        }),
+      };
+    },
+  });
+  assert.equal(seenHeaders[0]["X-Group-Id"], undefined);
+  assert.equal(quota.fiveHour.remainingFraction, 0.99);
+  assert.equal(quota.fiveHour.remainingPercent, 99);
+  assert.equal(quota.weekly.remainingFraction, 0.87);
+  assert.equal(quota.weekly.remainingPercent, 87);
+});
+
+test("multimodal inlineData/fileData images and tool edge cases translate for Anthropic and OpenAI", () => {
+  const reqObj = {
+    request: {
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { inlineData: { mimeType: "image/png", data: "aW1hZ2U=" } },
+          ],
+        },
+        {
+          role: "model",
+          parts: [
+            { functionCall: { name: "inspect", args: { id: 1 } } },
+          ],
+        },
+        {
+          role: "user",
+          parts: [
+            { functionResponse: { name: "inspect", response: { ok: true } } },
+            { text: "Now summarize." },
+            { fileData: { fileUri: "https://example.com/a.png" } },
+          ],
+        },
+      ],
+    },
+  };
+
+  const anth = personaMod.geminiRequestToAnthropicMessages(reqObj, null, "MiniMax-M4");
+  assert.equal(anth.messages[0].content[0].type, "image");
+  assert.equal(anth.messages[0].content[0].source.media_type, "image/png");
+  assert.equal(anth.messages[0].content[0].source.data, "aW1hZ2U=");
+  assert.equal(anth.messages[2].content[0].type, "tool_result");
+  assert.equal(anth.messages[2].content[0].tool_use_id, anth.messages[1].content[0].id);
+  assert.equal(anth.messages[2].content[1].type, "text");
+  assert.equal(anth.messages[2].content[2].type, "image");
+  assert.equal(anth.messages[2].content[2].source.url, "https://example.com/a.png");
+
+  const oai = personaMod.geminiRequestToOpenAIChat(reqObj, null, "MiniMax-M4");
+  assert.equal(oai.stream_options.include_usage, true);
+  assert.equal(Array.isArray(oai.messages[0].content), true);
+  assert.equal(oai.messages[0].content[0].type, "image_url");
+  assert.equal(oai.messages[0].content[0].image_url.url, "data:image/png;base64,aW1hZ2U=");
+  assert.equal(oai.messages[1].content, null);
+  assert.equal(oai.messages[2].role, "tool");
+  assert.equal(oai.messages[2].tool_call_id, oai.messages[1].tool_calls[0].id);
+  assert.equal(oai.messages[3].role, "user");
+  assert.equal(oai.messages[3].content[0].text, "Now summarize.");
+  assert.equal(oai.messages[3].content[1].image_url.url, "https://example.com/a.png");
+});
+
+test("Anthropic SSE tracks message_start usage, cache tokens, modelVersion, ping, error, and inline tool input", () => {
+  const state = {};
+  assert.equal(
+    personaMod.anthropicSseEventToGeminiChunk(
+      "message_start",
+      {
+        message: {
+          model: "MiniMax-M4",
+          usage: { input_tokens: 120, cache_read_input_tokens: 30, cache_creation_input_tokens: 10 },
+        },
+      },
+      state
+    ),
+    null
+  );
+  assert.equal(personaMod.anthropicSseEventToGeminiChunk("ping", {}, state), null);
+  personaMod.anthropicSseEventToGeminiChunk(
+    "content_block_start",
+    { index: 0, content_block: { type: "tool_use", id: "tu_1", name: "noop", input: { x: 42 } } },
+    state
+  );
+  const toolFrame = personaMod.anthropicSseEventToGeminiChunk("content_block_stop", { index: 0 }, state);
+  assert.ok(toolFrame.includes('"x":42'));
+  assert.ok(toolFrame.includes('"modelVersion":"MiniMax-M4"'));
+
+  const deltaFrame = personaMod.anthropicSseEventToGeminiChunk(
+    "message_delta",
+    { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 55 } },
+    state
+  );
+  const parsed = JSON.parse(deltaFrame.replace(/^data:\s*/, "").trim());
+  assert.equal(parsed.response.modelVersion, "MiniMax-M4");
+  assert.equal(parsed.response.usageMetadata.promptTokenCount, 120);
+  assert.equal(parsed.response.usageMetadata.candidatesTokenCount, 55);
+  assert.equal(parsed.response.usageMetadata.cachedContentTokenCount, 30);
+  assert.equal(parsed.response.usageMetadata.totalTokenCount, 215);
+
+  const errFrame = personaMod.anthropicSseEventToGeminiChunk(
+    "error",
+    { error: { type: "overloaded_error", message: "Upstream busy" } },
+    state
+  );
+  assert.ok(errFrame.includes("Upstream busy"));
+  assert.equal(state.streamError.type, "overloaded_error");
+});
+
+test("OpenAI SSE emits trailing usage-only chunks with modelVersion", () => {
+  const state = {};
+  const frame = personaMod.openAIChunkToGeminiSse(
+    {
+      model: "MiniMax-M4",
+      choices: [],
+      usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
+    },
+    state
+  );
+  const parsed = JSON.parse(frame.replace(/^data:\s*/, "").trim());
+  assert.equal(parsed.response.modelVersion, "MiniMax-M4");
+  assert.equal(parsed.response.usageMetadata.totalTokenCount, 30);
+  assert.equal(state.usage.totalTokens, 30);
+});
+
+test("handleMinimaxProxyRequest propagates client abort signal and forceRefreshAccount refreshes OAuth", async () => {
+  const { EventEmitter } = require("node:events");
+  const req = new EventEmitter();
+  const res = new EventEmitter();
+  res.writableEnded = false;
+  res.destroyed = false;
+  res.writeHead = () => {};
+  res.write = () => {};
+  res.end = () => {
+    res.writableEnded = true;
+  };
+  let seenSignal = null;
+  const r = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent",
+    reqBody: Buffer.from(JSON.stringify({ request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } })),
+    persona: null,
+    modelId: "MiniMax-M4",
+    authMode: "oauth",
+    accessToken: "tok_abort",
+    req,
+    res,
+    usageLogPath: null,
+    fetchImpl: async (_url, init) => {
+      seenSignal = init.signal;
+      req.emit("close");
+      throw new Error("aborted");
+    },
+  });
+  assert.equal(seenSignal.aborted, true);
+  assert.equal(r.aborted, true);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mm-force-"));
+  try {
+    const authPath = path.join(tmpDir, "minimax-auth.json");
+    let refreshCalls = 0;
+    const mgr = personaMod.createMinimaxLoginManager({
+      authPath,
+      homeDir: tmpDir,
+      fetchImpl: async (url) => {
+        if (String(url).endsWith("/oauth2/token")) {
+          refreshCalls += 1;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              access_token: makeJwt({ sub: "u1", scope: "agent.default" }),
+              refresh_token: "rt_refreshed",
+              token_type: "Bearer",
+              expires_in: 3600,
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      },
+    });
+    const acct = mgr.addOrUpdateAccount({
+      label: "Primary",
+      region: "en",
+      authMode: "oauth",
+      accessToken: "old_valid_looking_tok",
+      refreshToken: "rt_orig",
+      expiresAtMs: Date.now() + 3600_000,
+    });
+    const refreshed = await mgr.forceRefreshAccount(acct.id);
+    assert.equal(refreshCalls, 1);
+    assert.notEqual(refreshed.accessToken, "old_valid_looking_tok");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("createTokenmaxxingManager supports device login and strict usage/sync payload", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tmx-"));
+  const cfgPath = path.join(tmpDir, "config.json");
+  const usagePath = path.join(tmpDir, "minimax-usage.jsonl");
+  const syncBodies = [];
+  try {
+    personaMod.recordMinimaxUsage(
+      {
+        timestamp: "2026-12-19T05:00:00Z",
+        model: "MiniMax-M4",
+        personaId: "kali-gamma",
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: 10,
+      },
+      usagePath
+    );
+    const mgr = personaMod.createTokenmaxxingManager({
+      configPath: cfgPath,
+      usageLogPath: usagePath,
+      fetchImpl: async (url, init) => {
+        const u = String(url);
+        if (u.endsWith("/cli/login/start")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              code: "TMX-1234",
+              deviceCode: "dev_tmx_1",
+              userCode: "TMX-1234",
+              verificationUri: "https://tokenmaxxing.sh/device",
+              expiresAt: new Date(Date.now() + 300_000).toISOString(),
+              intervalSeconds: 30,
+            }),
+          };
+        }
+        if (u.endsWith("/cli/login/poll")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ status: "complete", token: "tmx_tok_abc", user: { email: "test@example.com" } }),
+          };
+        }
+        if (u.endsWith("/usage/sync")) {
+          syncBodies.push(JSON.parse(String(init.body)));
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      },
+    });
+    const started = await mgr.startLogin();
+    assert.equal(started.status, "pending");
+    assert.equal(started.userCode, "TMX-1234");
+    const polled = await mgr.pollOnce();
+    assert.equal(polled.status, "success");
+    assert.equal(polled.connected, true);
+
+    const synced = await mgr.syncUsage();
+    assert.equal(synced.ok, true);
+    assert.equal(syncBodies.length, 1);
+    const body = syncBodies[0];
+    assert.deepEqual(Object.keys(body).sort(), ["days", "device", "sourceStats"]);
+    assert.equal(body.days[0].source, "antigravity");
+    assert.equal(body.days[0].model, "MiniMax-M4");
+    assert.equal(body.days[0].inputTokens, 100);
+    assert.equal(body.days[0].outputTokens, 50);
+    assert.equal(body.days[0].cacheReadTokens, 10);
+    assert.equal(body.days[0].totalTokens, 160);
+    assert.equal("personaId" in body.days[0], false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("thinkingLevel translates safely for MiniMax-M4 (adaptive only) and other MiniMax models", () => {
+  assert.equal(personaMod.normalizeThinkingLevel("NONE"), "off");
+  assert.equal(personaMod.normalizeThinkingLevel("disabled"), "off");
+  assert.equal(personaMod.normalizeThinkingLevel("xhigh"), "max");
+  assert.equal(personaMod.normalizeThinkingLevel("invalid"), "");
+
+  const reqObj = { request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } };
+
+  const m4Off = personaMod.geminiRequestToAnthropicMessages(reqObj, null, "MiniMax-M4", { thinkingLevel: "off" });
+  assert.equal(m4Off.thinking, undefined);
+  assert.equal(m4Off.output_config.effort, "low");
+
+  const m4Low = personaMod.geminiRequestToAnthropicMessages(reqObj, null, "MiniMax-M4", { thinkingLevel: "low" });
+  assert.equal(m4Low.thinking, undefined);
+  assert.equal(m4Low.output_config.effort, "low");
+
+  const m4High = personaMod.geminiRequestToAnthropicMessages(reqObj, null, "MiniMax-M4", { thinkingLevel: "high" });
+  assert.equal(m4High.thinking.type, "enabled");
+  assert.equal(m4High.thinking.budget_tokens, 16384);
+  assert.ok(m4High.max_tokens > m4High.thinking.budget_tokens);
+
+  const m25Off = personaMod.geminiRequestToAnthropicMessages(reqObj, null, "MiniMax-M2.5", { thinkingLevel: "off" });
+  assert.equal(m25Off.thinking.type, "disabled");
+
+  const oaiM4Off = personaMod.geminiRequestToOpenAIChat(reqObj, null, "MiniMax-M4", { thinkingLevel: "off" });
+  assert.equal(oaiM4Off.reasoning_effort, "low");
+
+  const oaiM25Off = personaMod.geminiRequestToOpenAIChat(reqObj, null, "MiniMax-M2.5", { thinkingLevel: "off" });
+  assert.equal(oaiM25Off.reasoning_effort, "none");
+
+  const oaiM4Max = personaMod.geminiRequestToOpenAIChat(reqObj, null, "MiniMax-M4", { thinkingLevel: "max" });
+  assert.equal(oaiM4Max.reasoning_effort, "high");
 });

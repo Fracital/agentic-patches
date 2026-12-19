@@ -825,3 +825,81 @@ test("Settings nav helper extracts clean label without google-symbols ligature t
   assert.equal(fakeLabel.textContent, "Mods");
   assert.equal(replacedWith?.tagName, "SVG");
 });
+
+test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI cleanup helpers", () => {
+  const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  const css = fs.readFileSync(LIVE_CSS_PATH, "utf8");
+
+  // No stale MiniMax 2.0 copy
+  assert.doesNotMatch(src, /MiniMax 2\.0/);
+
+  // Unique gradient ID helper present and used
+  assert.match(src, /function uniqueLogoSvg\(/);
+  assert.match(src, /uniqueLogoSvg\(logoSvg\)/);
+  assert.match(src, /uniqueLogoSvg\(MINIMAX_LOGO_SVG\)/);
+
+  // Fallback catalog in populateBaseModelSelect has no duplicate IDs
+  const popBody = extractFunctionBody(src, "populateBaseModelSelect");
+  const fallbackIds = [...popBody.matchAll(/\{\s*id:\s*"([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(fallbackIds.length, new Set(fallbackIds).size, "fallback catalog IDs must be unique");
+
+  // tokenmaxxing mod toggle + Add Account modal sign-in button + always-enabled Close button
+  assert.match(src, /tokenmaxxing:\s*true/);
+  assert.match(src, /id:\s*"tokenmaxxing"/);
+  assert.match(src, /Sign in to Gemini, MiniMax, or Tokenmaxxing\./);
+  assert.match(src, /Sign in with Tokenmaxxing/);
+  assert.match(src, /\/_agy\/tokenmaxxing\/login\/start/);
+  assert.match(src, /\/_agy\/tokenmaxxing\/login\/status/);
+  assert.match(src, /\/_agy\/tokenmaxxing\/login\/cancel/);
+  assert.match(src, /closeBtn\.setAttribute\("aria-label", "Close Add Account dialog"\)/);
+
+  // Thinking-level effort pills and CSS
+  assert.match(src, /agy-model-selector-picker-effort-box/);
+  assert.match(src, /agy-model-selector-picker-effort-pill/);
+  assert.match(src, /thinkingLevel:\s*lvl/);
+  assert.match(css, /\.agy-effort-box\s*\{/);
+  assert.match(css, /\.agy-effort-pill\s*\{/);
+
+  // Unified native usage popup rows (no split border-t box or horizontal 4px bar)
+  const usageBody = extractFunctionBody(src, "enhanceOpenUsagePopup");
+  assert.doesNotMatch(usageBody, /border-t border-border/);
+  assert.match(usageBody, /grid grid-cols-\[minmax\(0,1fr\)_auto\] items-center gap-x-3 px-2 py-1 rounded-md text-sm/);
+  assert.match(usageBody, /class="w-4 h-4 shrink-0"/);
+  assert.match(usageBody, /font-medium text-warning/);
+
+  // Composer trigger label update stays strictly React-safe (no DOM insertion/removal)
+  const triggerBody = extractFunctionBody(src, "syncComposerModelTriggerLabel");
+  assert.doesNotMatch(triggerBody, /\.appendChild\(/);
+  assert.doesNotMatch(triggerBody, /\.insertBefore\(/);
+  assert.doesNotMatch(triggerBody, /\.removeChild\(/);
+  assert.match(triggerBody, /agyLastInjectedText/);
+
+  // Test getAvailableThinkingLevels / getActiveThinkingLevel / resolvePersonaDisplayInfo logic
+  const helperStart = src.indexOf("const THINKING_LEVEL_LABELS =");
+  const helperEnd = src.indexOf("\n  function findFirstTextNode(", helperStart);
+  assert.ok(helperStart > 0 && helperEnd > helperStart);
+  const helpers = new Function(
+    "getPersonaBaseLabel",
+    "MINIMAX_LOGO_SVG",
+    "KALI_LOGO_SVG",
+    "MINIMAX_LOGO_DATA_URI",
+    "KALI_LOGO_DATA_URI",
+    `${src.slice(helperStart, helperEnd)}\nreturn { isMinimaxAdaptiveOnlyModel, getAvailableThinkingLevels, getActiveThinkingLevel, resolvePersonaDisplayInfo };`
+  )((_s, b) => (b === "native" ? "Native Agent" : b.replace(/^minimax:/, "")), "<svg/>", "<svg/>", "data:mm", "data:kali");
+
+  const state = {
+    thinkingLevel: "high",
+    personas: [
+      { id: "kali-gamma", name: "Kali Gamma", levels: ["low", "high", "max"], thinking_off: true },
+      { id: "kali-epsilon", name: "Kali Epsilon", levels: ["low", "high", "max"], thinking_off: false },
+    ],
+  };
+  assert.deepEqual(helpers.getAvailableThinkingLevels(state, "raw@minimax:MiniMax-M4"), ["low", "medium", "high", "max"]);
+  assert.deepEqual(helpers.getAvailableThinkingLevels(state, "raw@minimax:MiniMax-M2.5"), ["off", "low", "medium", "high", "max"]);
+  assert.deepEqual(helpers.getAvailableThinkingLevels(state, "kali-gamma@minimax:MiniMax-M4"), ["low", "high", "max"]);
+  assert.deepEqual(helpers.getAvailableThinkingLevels(state, "kali-gamma@minimax:MiniMax-M2.5"), ["off", "low", "high", "max"]);
+  assert.deepEqual(helpers.getAvailableThinkingLevels(state, "kali-epsilon@minimax:MiniMax-M2.5"), ["low", "high", "max"]);
+  assert.equal(helpers.getActiveThinkingLevel({ thinkingLevel: "off", personas: state.personas }, "raw@minimax:MiniMax-M4"), "medium");
+  assert.equal(helpers.resolvePersonaDisplayInfo(state, "raw@minimax:MiniMax-M4").label, "MiniMax-M4 (High)");
+  assert.equal(helpers.resolvePersonaDisplayInfo(state, "kali-gamma@minimax:MiniMax-M4").label, "Kali Gamma (MiniMax-M4, High)");
+});

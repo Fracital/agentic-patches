@@ -3324,6 +3324,76 @@ class AccountProxyManager {
     return this.minimaxLoginManager;
   }
 
+  getTokenmaxxingManager() {
+    if (!this.tokenmaxxingManager) {
+      this.tokenmaxxingManager = personaMod.createTokenmaxxingManager({
+        usageLogPath: path.join(getAgenticConfigDir(), "minimax-usage.jsonl"),
+      });
+    }
+    return this.tokenmaxxingManager;
+  }
+
+  async handleTokenmaxxingApiRequest(earlyPath, req, res, reqBody) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
+    const sendJson = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
+      res.end(JSON.stringify(payload));
+    };
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+
+    try {
+      const mgr = this.getTokenmaxxingManager();
+      const cfg = this.getAgenticConfig();
+      const enabled = cfg?.mods?.tokenmaxxing !== false;
+
+      if (earlyPath === "/_agy/tokenmaxxing/state" && req.method === "GET") {
+        const summary = mgr.getLocalSummary();
+        const me = summary.connected ? await mgr.fetchMe().catch(() => null) : null;
+        sendJson(200, { enabled, ...summary, user: me?.user || me || null });
+        return;
+      }
+      if (earlyPath === "/_agy/tokenmaxxing/login/start" && req.method === "POST") {
+        const result = await mgr.startLogin();
+        sendJson(200, { enabled, ...result });
+        return;
+      }
+      if (earlyPath === "/_agy/tokenmaxxing/login/status" && req.method === "GET") {
+        sendJson(200, { enabled, ...mgr.getLoginStatus() });
+        return;
+      }
+      if (earlyPath === "/_agy/tokenmaxxing/login/cancel" && req.method === "POST") {
+        sendJson(200, { enabled, ...mgr.cancelLogin() });
+        return;
+      }
+      if (earlyPath === "/_agy/tokenmaxxing/logout" && req.method === "POST") {
+        const result = await mgr.logout();
+        sendJson(200, { enabled, ...result });
+        return;
+      }
+      if (earlyPath === "/_agy/tokenmaxxing/sync" && req.method === "POST") {
+        if (!enabled) {
+          sendJson(200, { ok: false, skipped: true, reason: "mod_disabled" });
+          return;
+        }
+        const result = await mgr.syncUsage();
+        sendJson(200, result);
+        return;
+      }
+      sendJson(404, { error: "Unknown tokenmaxxing endpoint" });
+    } catch (err) {
+      sendJson(Number(err?.statusCode) || 500, { error: String(err?.message || err) });
+    }
+  }
+
   getPersonaSettings() {
     const cfg = this.getAgenticConfig();
     const pm = cfg?.personaMod && typeof cfg.personaMod === "object" ? cfg.personaMod : {};
@@ -3332,6 +3402,7 @@ class AccountProxyManager {
     return {
       enabled: cfg?.mods?.personaMod !== false,
       activeVariantId: typeof pm.activeVariantId === "string" ? pm.activeVariantId.trim() : "",
+      thinkingLevel: personaMod.normalizeThinkingLevel(pm.thinkingLevel || ""),
       personaDir: typeof pm.personaDir === "string" ? pm.personaDir.trim() : "",
       region,
       authMode: pm.authMode === "api-key" ? "api-key" : "oauth",
@@ -3362,6 +3433,7 @@ class AccountProxyManager {
     return {
       enabled: settings.enabled,
       activeVariantId: settings.activeVariantId,
+      thinkingLevel: settings.thinkingLevel,
       personaDir: settings.personaDir,
       defaultPersonaDirs: personaMod.getDefaultPersonaDirs(),
       personaBaseModels: settings.personaBaseModels,
@@ -3422,6 +3494,9 @@ class AccountProxyManager {
       if (earlyPath === "/_agy/persona/config" && req.method === "POST") {
         const patch = {};
         if (typeof body.activeVariantId === "string") patch.activeVariantId = body.activeVariantId.trim();
+        if (typeof body.thinkingLevel === "string") {
+          patch.thinkingLevel = personaMod.normalizeThinkingLevel(body.thinkingLevel);
+        }
         if (typeof body.personaDir === "string") patch.personaDir = body.personaDir.trim();
         if (typeof body.region === "string") patch.region = personaMod.resolveMinimaxRegion(body.region);
         if (body.authMode === "oauth" || body.authMode === "api-key") patch.authMode = body.authMode;
@@ -3569,6 +3644,11 @@ class AccountProxyManager {
       return;
     }
 
+    if (earlyPath.startsWith("/_agy/tokenmaxxing/")) {
+      await this.handleTokenmaxxingApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
     if (req.method === "POST") {
       if (earlyPath === "/_agy/tab-complete") {
         await this.handleTabComplete(upstreamBase, req, res, reqBody);
@@ -3578,6 +3658,24 @@ class AccountProxyManager {
 
     const rawReqBody = reqBody;
     let bodyWasRewritten = false;
+
+    if (req.method === "POST" && /:countTokens/i.test(earlyPath)) {
+      let countModelStr = "";
+      try {
+        const parsedCount = JSON.parse(reqBody.toString("utf8"));
+        countModelStr = String(parsedCount?.model || parsedCount?.request?.model || "").trim();
+      } catch {}
+      if (!countModelStr) {
+        const urlMatch = earlyPath.match(/\/models\/([^/:]+):/i);
+        if (urlMatch) countModelStr = decodeURIComponent(urlMatch[1]);
+      }
+      if (/^persona:/i.test(countModelStr)) {
+        const est = Math.max(1, Math.ceil(reqBody.length / 4));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ totalTokens: est }));
+        return;
+      }
+    }
 
     if (req.method === "POST" && /:(?:stream)?generateContent/i.test(earlyPath)) {
       const pSettings = this.getPersonaSettings();
@@ -3591,10 +3689,19 @@ class AccountProxyManager {
         if (urlMatch) requestModelStr = decodeURIComponent(urlMatch[1]);
       }
 
+      const cleanRequestModel = requestModelStr.replace(/^models\//, "");
+      const isUtilityOrWorker = !/^persona:/i.test(requestModelStr) && NEON_LOCK_UTILITY_RE.test(cleanRequestModel);
+      const requestRole = /orchestrator/i.test(cleanRequestModel)
+        ? "planner"
+        : cleanRequestModel === "gemini-flash-worker-agy"
+          ? "executor"
+          : "direct";
+
       const explicitPersonaVariant = /^persona:/i.test(requestModelStr)
         ? requestModelStr.slice("persona:".length).trim()
         : "";
-      const activeVariantStr = explicitPersonaVariant || (pSettings.enabled ? pSettings.activeVariantId : "");
+      const activeVariantStr =
+        explicitPersonaVariant || (!isUtilityOrWorker && pSettings.enabled ? pSettings.activeVariantId : "");
 
       if (activeVariantStr) {
         const parsedVariant = personaMod.parseVariantId(activeVariantStr);
@@ -3629,24 +3736,69 @@ class AccountProxyManager {
             for (let i = 0; i < candidates.length; i += 1) {
               const acct = candidates[i];
               const isLast = i === candidates.length - 1;
-              const result = await personaMod.handleMinimaxProxyRequest({
+              let accessToken = acct.accessToken || "";
+              let result = await personaMod.handleMinimaxProxyRequest({
                 reqUrl: req.url || "/",
                 reqBody,
                 persona,
                 modelId: parsedVariant.modelId,
                 authMode: acct.authMode,
-                accessToken: acct.accessToken || "",
+                accessToken,
                 apiKey: acct.apiKey || "",
                 region: acct.region || pSettings.region,
                 apiBaseUrl: acct.apiBaseUrl || pSettings.apiBaseUrl,
+                req,
                 res,
-                skipWriteOnStatus: isLast ? [] : [429, 401],
+                thinkingLevel: pSettings.thinkingLevel,
+                accountId: acct.id || "",
+                role: requestRole,
+                skipWriteOnStatus: acct.authMode === "oauth" || !isLast ? [429, 401] : [],
               });
+              if (
+                result?.retryable &&
+                result.statusCode === 401 &&
+                acct.authMode === "oauth" &&
+                acct.id &&
+                acct.id !== "__legacy_key__"
+              ) {
+                try {
+                  const refreshed = await loginMgr.forceRefreshAccount(acct.id);
+                  if (refreshed?.accessToken) {
+                    accessToken = refreshed.accessToken;
+                    result = await personaMod.handleMinimaxProxyRequest({
+                      reqUrl: req.url || "/",
+                      reqBody,
+                      persona,
+                      modelId: parsedVariant.modelId,
+                      authMode: acct.authMode,
+                      accessToken,
+                      apiKey: acct.apiKey || "",
+                      region: refreshed.region || acct.region || pSettings.region,
+                      apiBaseUrl: acct.apiBaseUrl || pSettings.apiBaseUrl,
+                      req,
+                      res,
+                      thinkingLevel: pSettings.thinkingLevel,
+                      accountId: acct.id || "",
+                      role: requestRole,
+                      skipWriteOnStatus: isLast ? [] : [429, 401],
+                    });
+                  }
+                } catch {}
+              }
               if (result?.retryable && !isLast) {
-                if (result.statusCode === 429 && acct.id && acct.id !== "__legacy_key__") {
+                if ((result.statusCode === 429 || result.statusCode === 401) && acct.id && acct.id !== "__legacy_key__") {
                   loginMgr.markAccountCooldown(acct.id);
                 }
                 continue;
+              }
+              if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
+                res.writeHead(result.statusCode || 502, { "Content-Type": "application/json" });
+                res.end(
+                  JSON.stringify({
+                    error: `MiniMax upstream returned HTTP ${result.statusCode}`,
+                    detail: result.detail || "",
+                  })
+                );
               }
               return;
             }
@@ -3699,8 +3851,16 @@ class AccountProxyManager {
       }
       res.writeHead(passthrough.statusCode, sanitizeResponseHeaders(passthrough.headers));
       if (passthrough.initialRawBuffer?.length > 0) res.write(passthrough.initialRawBuffer);
-      if (passthrough.stream) passthrough.stream.pipe(res);
-      else res.end();
+      if (passthrough.stream) {
+        const onClose = () => {
+          if (!res.writableEnded) passthrough.abort?.();
+        };
+        res.on("close", onClose);
+        passthrough.stream.on("end", () => res.off?.("close", onClose));
+        passthrough.stream.pipe(res);
+      } else {
+        res.end();
+      }
       return;
     }
 
@@ -4061,6 +4221,11 @@ class AccountProxyManager {
         res.write(attempt.initialRawBuffer);
       }
       if (attempt.stream) {
+        const onClose = () => {
+          if (!res.writableEnded) attempt.abort?.();
+        };
+        res.on("close", onClose);
+        attempt.stream.on("end", () => res.off?.("close", onClose));
         attempt.stream.pipe(res);
       } else {
         res.end();

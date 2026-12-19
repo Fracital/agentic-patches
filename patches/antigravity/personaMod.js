@@ -296,6 +296,7 @@ function buildPersonaVariants(personas, minimaxCatalog) {
         modelLabel,
         contextWindow: model.contextWindow || 204800,
         maxOutput: model.maxOutput || 65536,
+        supportsImages: Boolean(persona.vision || model.vision),
         displayName: `${baseName} (${modelLabel})`,
       });
     }
@@ -308,6 +309,7 @@ function buildPersonaVariants(personas, minimaxCatalog) {
       modelLabel: "Native Agent",
       contextWindow: persona.context_window || 204800,
       maxOutput: persona.max_output || 65536,
+      supportsImages: Boolean(persona.vision),
       displayName: `${baseName} (Native Agent)`,
     });
   }
@@ -345,7 +347,7 @@ function injectPersonaVariantsIntoAvailableModels(payload, personas, minimaxCata
       isInternal: false,
       isRecommended: false,
       recommended: false,
-      supportsImages: false,
+      supportsImages: Boolean(variant.supportsImages),
       maxTokens: variant.contextWindow || 204800,
       maxOutputTokens: variant.maxOutput || 65536,
       modelProvider: refModel?.modelProvider || "MODEL_PROVIDER_GOOGLE",
@@ -737,16 +739,26 @@ function parseQuotaWindow(item, prefix, nowMs) {
   const totalKey = prefix === "weekly" ? "current_weekly_total_count" : "current_interval_total_count";
   const usageKey = prefix === "weekly" ? "current_weekly_usage_count" : "current_interval_usage_count";
   const remainsKey = prefix === "weekly" ? "weekly_remains_time" : "remains_time";
+  const pctKey = prefix === "weekly" ? "current_weekly_remaining_percent" : "current_interval_remaining_percent";
   const total = readFiniteNumber(item, totalKey);
   const rawUsage = readFiniteNumber(item, usageKey);
+  const rawPct = readFiniteNumber(item, pctKey);
   const remainsMs = readFiniteNumber(item, remainsKey);
-  if (total === undefined && rawUsage === undefined) return null;
+  if (total === undefined && rawUsage === undefined && rawPct === undefined) return null;
   const safeTotal = total !== undefined && total > 0 ? total : 0;
   const remaining = rawUsage !== undefined ? Math.max(0, rawUsage) : safeTotal;
   const used = safeTotal > 0 ? Math.max(0, safeTotal - remaining) : 0;
-  const remainingFraction = safeTotal > 0 ? Math.max(0, Math.min(1, remaining / safeTotal)) : 0;
+  let remainingFraction = 0;
+  let remainingPercent = 0;
+  if (safeTotal > 0) {
+    remainingFraction = Math.max(0, Math.min(1, remaining / safeTotal));
+    remainingPercent = Math.round(remainingFraction * 100);
+  } else if (rawPct !== undefined) {
+    remainingPercent = Math.max(0, Math.min(100, rawPct));
+    remainingFraction = remainingPercent / 100;
+  }
   const resetTime = remainsMs !== undefined && remainsMs > 0 ? new Date(nowMs + remainsMs).toISOString() : "";
-  return { used, total: safeTotal, remaining, remainingFraction, resetTime };
+  return { used, total: safeTotal, remaining, remainingFraction, remainingPercent, resetTime };
 }
 
 async function fetchMinimaxAccountQuota({
@@ -1231,15 +1243,17 @@ function createMinimaxLoginManager({
     return listAccounts();
   }
 
-  async function refreshAccountIfNeeded(account, store) {
+  async function refreshAccountIfNeeded(account, store, force = false) {
     if (!account) return null;
     if (account.authMode === "api-key") {
       return account.apiKey ? { ...account } : null;
     }
     const expiresAtMs = Number(account.expiresAtMs) || 0;
-    const needsRefresh = account.accessToken
-      ? expiresAtMs > 0 && expiresAtMs - now() < DEFAULT_REFRESH_MARGIN_MS
-      : Boolean(account.refreshToken);
+    const needsRefresh =
+      force ||
+      !account.accessToken ||
+      expiresAtMs <= 0 ||
+      expiresAtMs - now() < DEFAULT_REFRESH_MARGIN_MS;
     if (!needsRefresh && account.accessToken) {
       return { ...account };
     }
@@ -1275,6 +1289,13 @@ function createMinimaxLoginManager({
       updatedAtMs: account.updatedAtMs,
     });
     return { ...account };
+  }
+
+  async function forceRefreshAccount(id) {
+    const store = ensureMigrated();
+    const acct = store.accounts.find((a) => a.id === id);
+    if (!acct || acct.authMode !== "oauth" || !acct.refreshToken) return null;
+    return refreshAccountIfNeeded(acct, store, true);
   }
 
   async function getCandidateAccounts(preferredRegion = "en") {
@@ -1327,7 +1348,7 @@ function createMinimaxLoginManager({
           region: ready.region,
           accessToken: ready.authMode === "oauth" ? ready.accessToken : "",
           apiKey: ready.authMode === "api-key" ? ready.apiKey : "",
-          opGroupId: ready.accountId || "",
+          opGroupId: ready.opGroupId || "",
           fetchImpl,
           now,
         });
@@ -1412,7 +1433,7 @@ function createMinimaxLoginManager({
           const quota = await fetchMinimaxAccountQuota({
             region: session.region,
             accessToken: res.grant.accessToken,
-            opGroupId: ident?.realUserID || res.grant.accountId || "",
+            opGroupId: "",
             fetchImpl,
             now,
           });
@@ -1560,6 +1581,7 @@ function createMinimaxLoginManager({
     exportAccountsBundle,
     importAccountsBundle,
     getCandidateAccounts,
+    forceRefreshAccount,
     refreshAllQuotas,
   };
 }
@@ -1691,7 +1713,71 @@ function extractGeminiTools(reqObj) {
   return declarations;
 }
 
-function geminiRequestToAnthropicMessages(reqObj, persona, modelId) {
+const THINKING_LEVELS = ["off", "low", "medium", "high", "max"];
+const THINKING_BUDGET_MAP = {
+  low: 1024,
+  medium: 4096,
+  high: 16384,
+  max: 32768,
+};
+
+function normalizeThinkingLevel(value) {
+  const norm = String(value || "").trim().toLowerCase();
+  if (norm === "none" || norm === "disabled") return "off";
+  if (norm === "xhigh" || norm === "deep") return "max";
+  return THINKING_LEVELS.includes(norm) ? norm : "";
+}
+
+function modelRequiresAdaptiveThinking(modelId) {
+  return /^MiniMax-M4/i.test(normalizeMinimaxModelId(modelId));
+}
+
+function applyThinkingLevelToAnthropicPayload(payload, thinkingLevel, modelId) {
+  if (!payload || typeof payload !== "object") return payload;
+  const level = normalizeThinkingLevel(thinkingLevel);
+  if (!level) return payload;
+  const adaptiveOnly = modelRequiresAdaptiveThinking(modelId || payload.model);
+  if (level === "off") {
+    if (adaptiveOnly) {
+      payload.output_config = { ...(payload.output_config || {}), effort: "low" };
+      delete payload.thinking;
+    } else {
+      payload.thinking = { type: "disabled" };
+    }
+    return payload;
+  }
+  if (level === "low" && adaptiveOnly) {
+    payload.output_config = { ...(payload.output_config || {}), effort: "low" };
+    delete payload.thinking;
+    return payload;
+  }
+  const budget = THINKING_BUDGET_MAP[level] || 4096;
+  const maxTok = Number(payload.max_tokens) || 16384;
+  if (maxTok <= budget) {
+    payload.max_tokens = budget + 4096;
+  }
+  payload.thinking = { type: "enabled", budget_tokens: budget };
+  return payload;
+}
+
+function applyThinkingLevelToOpenAIPayload(payload, thinkingLevel, modelId) {
+  if (!payload || typeof payload !== "object") return payload;
+  const level = normalizeThinkingLevel(thinkingLevel);
+  if (!level) return payload;
+  const adaptiveOnly = modelRequiresAdaptiveThinking(modelId || payload.model);
+  if (level === "off") {
+    payload.reasoning_effort = adaptiveOnly ? "low" : "none";
+    return payload;
+  }
+  if (level === "max") {
+    payload.reasoning_effort = "high";
+    return payload;
+  }
+  payload.reasoning_effort = level;
+  return payload;
+}
+
+function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}) {
   const target = getGeminiRequestTarget(reqObj) || {};
   const existingSys = extractGeminiSystemText(target);
   const sysParts = [];
@@ -1740,6 +1826,28 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId) {
         } else if (part.text !== "") {
           blocks.push({ type: "text", text: part.text });
         }
+      } else if (part.inlineData || part.inline_data) {
+        const inline = part.inlineData || part.inline_data;
+        const data = typeof inline?.data === "string" ? inline.data.trim() : "";
+        const mediaType = String(inline?.mimeType || inline?.mime_type || "image/png").trim() || "image/png";
+        if (data) {
+          blocks.push({
+            type: "image",
+            source: { type: "base64", media_type: mediaType, data },
+          });
+        }
+      } else if (part.fileData || part.file_data) {
+        const fd = part.fileData || part.file_data;
+        const uri = String(fd?.fileUri || fd?.file_uri || "").trim();
+        if (/^https?:\/\//i.test(uri)) {
+          blocks.push({ type: "image", source: { type: "url", url: uri } });
+        } else if (/^data:([^;]+);base64,(.+)$/i.test(uri)) {
+          const m = uri.match(/^data:([^;]+);base64,(.+)$/i);
+          blocks.push({
+            type: "image",
+            source: { type: "base64", media_type: m[1].trim(), data: m[2].trim() },
+          });
+        }
       } else if (part.functionCall && part.functionCall.name) {
         const fnName = part.functionCall.name;
         const callId = part.functionCall.id || `toolu_${++toolIdSeq}`;
@@ -1787,6 +1895,9 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId) {
       input_schema: t.parameters,
     }));
   }
+  if (options?.thinkingLevel) {
+    applyThinkingLevelToAnthropicPayload(payload, options.thinkingLevel, modelId);
+  }
   return payload;
 }
 
@@ -1795,33 +1906,79 @@ function makeGeminiSseFrame(parts, extra = {}) {
   if (extra.finishReason) candidate.finishReason = extra.finishReason;
   const response = { candidates: [candidate] };
   if (extra.usageMetadata) response.usageMetadata = extra.usageMetadata;
+  if (extra.modelVersion) response.modelVersion = extra.modelVersion;
   return `data: ${JSON.stringify({ response })}\n\n`;
+}
+
+function buildGeminiUsageMetadata(inputTokens, outputTokens, cacheReadTokens = 0, cacheCreationTokens = 0) {
+  const inTok = Number(inputTokens) || 0;
+  const outTok = Number(outputTokens) || 0;
+  const cacheRead = Number(cacheReadTokens) || 0;
+  const cacheCreate = Number(cacheCreationTokens) || 0;
+  const usage = {
+    promptTokenCount: inTok,
+    candidatesTokenCount: outTok,
+    totalTokenCount: inTok + outTok + cacheRead + cacheCreate,
+  };
+  if (cacheRead > 0) usage.cachedContentTokenCount = cacheRead;
+  return usage;
 }
 
 function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
   if (!state.toolBlocks) state.toolBlocks = new Map();
   if (!payload || typeof payload !== "object") return null;
 
-  if (eventType === "content_block_start" || payload.type === "content_block_start") {
+  const evType = eventType || payload.type || "";
+
+  if (evType === "message_start") {
+    const msg = payload.message || {};
+    if (typeof msg.model === "string" && msg.model.trim()) {
+      state.modelVersion = normalizeMinimaxModelId(msg.model.trim());
+    }
+    const u = msg.usage || {};
+    if (typeof u.input_tokens === "number") state.inputTokens = u.input_tokens;
+    if (typeof u.cache_read_input_tokens === "number") state.cacheReadTokens = u.cache_read_input_tokens;
+    if (typeof u.cache_creation_input_tokens === "number") state.cacheCreationTokens = u.cache_creation_input_tokens;
+    return null;
+  }
+
+  if (evType === "ping") {
+    return null;
+  }
+
+  if (evType === "error") {
+    const errObj = payload.error && typeof payload.error === "object" ? payload.error : {};
+    const message = String(errObj.message || payload.message || "Upstream Anthropic stream error");
+    const type = String(errObj.type || "api_error");
+    state.streamError = { type, message };
+    return `data: ${JSON.stringify({ error: { code: 500, message, status: type.toUpperCase() } })}\n\n`;
+  }
+
+  if (evType === "content_block_start") {
     const block = payload.content_block;
     if (block && block.type === "tool_use") {
+      const initialInput =
+        block.input && typeof block.input === "object" && Object.keys(block.input).length > 0 ? block.input : null;
       state.toolBlocks.set(payload.index, {
         id: block.id || `call_${payload.index}`,
         name: block.name || "",
         jsonBuf: "",
+        initialInput,
       });
     }
     return null;
   }
 
-  if (eventType === "content_block_delta" || payload.type === "content_block_delta") {
+  const extraBase = state.modelVersion ? { modelVersion: state.modelVersion } : {};
+
+  if (evType === "content_block_delta") {
     const delta = payload.delta;
     if (!delta) return null;
     if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
-      return makeGeminiSseFrame([{ text: delta.thinking, thought: true }]);
+      return makeGeminiSseFrame([{ text: delta.thinking, thought: true }], extraBase);
     }
     if (delta.type === "text_delta" && typeof delta.text === "string") {
-      return makeGeminiSseFrame([{ text: delta.text }]);
+      return makeGeminiSseFrame([{ text: delta.text }], extraBase);
     }
     if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
       const tb = state.toolBlocks.get(payload.index);
@@ -1830,7 +1987,7 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
     }
   }
 
-  if (eventType === "content_block_stop" || payload.type === "content_block_stop") {
+  if (evType === "content_block_stop") {
     const tb = state.toolBlocks.get(payload.index);
     if (tb) {
       state.toolBlocks.delete(payload.index);
@@ -1841,37 +1998,58 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
         } catch {
           args = { raw: tb.jsonBuf };
         }
+      } else if (tb.initialInput) {
+        args = tb.initialInput;
       }
-      return makeGeminiSseFrame([
-        {
-          functionCall: {
-            id: tb.id,
-            name: tb.name,
-            args,
+      return makeGeminiSseFrame(
+        [
+          {
+            functionCall: {
+              id: tb.id,
+              name: tb.name,
+              args,
+            },
           },
-        },
-      ]);
+        ],
+        extraBase
+      );
     }
     return null;
   }
 
-  if (eventType === "message_delta" || payload.type === "message_delta") {
+  if (evType === "message_delta") {
     const stop = payload.delta?.stop_reason;
     const finishReason = stop === "tool_use" ? "STOP" : stop === "max_tokens" ? "MAX_TOKENS" : "STOP";
-    const usage = payload.usage
-      ? {
-          promptTokenCount: Number(payload.usage.input_tokens) || 0,
-          candidatesTokenCount: Number(payload.usage.output_tokens) || 0,
-          totalTokenCount: (Number(payload.usage.input_tokens) || 0) + (Number(payload.usage.output_tokens) || 0),
-        }
+    const u = payload.usage || null;
+    const hasUsage =
+      u !== null ||
+      typeof state.inputTokens === "number" ||
+      typeof state.cacheReadTokens === "number" ||
+      typeof state.cacheCreationTokens === "number";
+    const usage = hasUsage
+      ? buildGeminiUsageMetadata(
+          u?.input_tokens ?? state.inputTokens ?? 0,
+          u?.output_tokens ?? 0,
+          u?.cache_read_input_tokens ?? state.cacheReadTokens ?? 0,
+          u?.cache_creation_input_tokens ?? state.cacheCreationTokens ?? 0
+        )
       : undefined;
-    return makeGeminiSseFrame([{ text: "" }], { finishReason, usageMetadata: usage });
+    if (usage) {
+      state.usage = {
+        inputTokens: usage.promptTokenCount,
+        outputTokens: usage.candidatesTokenCount,
+        cacheReadTokens: u?.cache_read_input_tokens ?? state.cacheReadTokens ?? 0,
+        cacheCreationTokens: u?.cache_creation_input_tokens ?? state.cacheCreationTokens ?? 0,
+        totalTokens: usage.totalTokenCount,
+      };
+    }
+    return makeGeminiSseFrame([{ text: "" }], { finishReason, usageMetadata: usage, ...extraBase });
   }
 
   return null;
 }
 
-function anthropicResponseToGemini(respObj) {
+function anthropicResponseToGemini(respObj, modelId = "") {
   const parts = [];
   const blocks = Array.isArray(respObj?.content) ? respObj.content : [];
   for (const block of blocks) {
@@ -1891,12 +2069,12 @@ function anthropicResponseToGemini(respObj) {
     }
   }
   const usage = respObj?.usage
-    ? {
-        promptTokenCount: Number(respObj.usage.input_tokens) || 0,
-        candidatesTokenCount: Number(respObj.usage.output_tokens) || 0,
-        totalTokenCount:
-          (Number(respObj.usage.input_tokens) || 0) + (Number(respObj.usage.output_tokens) || 0),
-      }
+    ? buildGeminiUsageMetadata(
+        respObj.usage.input_tokens,
+        respObj.usage.output_tokens,
+        respObj.usage.cache_read_input_tokens,
+        respObj.usage.cache_creation_input_tokens
+      )
     : undefined;
   const response = {
     candidates: [
@@ -1907,10 +2085,12 @@ function anthropicResponseToGemini(respObj) {
     ],
   };
   if (usage) response.usageMetadata = usage;
+  const resolvedModel = respObj?.model || modelId;
+  if (resolvedModel) response.modelVersion = normalizeMinimaxModelId(resolvedModel);
   return { response };
 }
 
-function geminiRequestToOpenAIChat(reqObj, persona, modelId) {
+function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
   const target = getGeminiRequestTarget(reqObj) || {};
   const existingSys = extractGeminiSystemText(target);
   const sysParts = [];
@@ -1931,42 +2111,76 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId) {
     messages.push(assistantMsg);
   }
 
+  const pendingToolIdsByName = new Map();
+  let toolIdSeq = 0;
+
   for (const entry of clientContents) {
     const rawRole = String(entry?.role || "user").toLowerCase();
     const parts = Array.isArray(entry?.parts) ? entry.parts : [];
     const textParts = [];
+    const imageParts = [];
     const toolCalls = [];
     const toolResponses = [];
     for (const part of parts) {
       if (!part || typeof part !== "object") continue;
       if (typeof part.text === "string" && !part.thought) {
-        textParts.push(part.text);
+        if (part.text !== "") textParts.push(part.text);
+      } else if (part.inlineData || part.inline_data) {
+        const inline = part.inlineData || part.inline_data;
+        const data = typeof inline?.data === "string" ? inline.data.trim() : "";
+        const mediaType = String(inline?.mimeType || inline?.mime_type || "image/png").trim() || "image/png";
+        if (data) {
+          imageParts.push({
+            type: "image_url",
+            image_url: { url: `data:${mediaType};base64,${data}` },
+          });
+        }
+      } else if (part.fileData || part.file_data) {
+        const fd = part.fileData || part.file_data;
+        const uri = String(fd?.fileUri || fd?.file_uri || "").trim();
+        if (uri) {
+          imageParts.push({ type: "image_url", image_url: { url: uri } });
+        }
       } else if (part.functionCall && part.functionCall.name) {
+        const fnName = part.functionCall.name;
+        const callId = part.functionCall.id || `call_${++toolIdSeq}`;
+        const queue = pendingToolIdsByName.get(fnName) || [];
+        queue.push(callId);
+        pendingToolIdsByName.set(fnName, queue);
         toolCalls.push({
-          id: part.functionCall.id || `call_${crypto.randomBytes(6).toString("hex")}`,
+          id: callId,
           type: "function",
           function: {
-            name: part.functionCall.name,
+            name: fnName,
             arguments: JSON.stringify(part.functionCall.args || {}),
           },
         });
       } else if (part.functionResponse && part.functionResponse.name) {
+        const fnName = part.functionResponse.name;
+        const queue = pendingToolIdsByName.get(fnName);
+        const toolCallId = part.functionResponse.id || (queue && queue.length > 0 ? queue.shift() : fnName);
         toolResponses.push({
           role: "tool",
-          tool_call_id: part.functionResponse.id || part.functionResponse.name,
-          name: part.functionResponse.name,
+          tool_call_id: toolCallId,
+          name: fnName,
           content: JSON.stringify(part.functionResponse.response ?? {}),
         });
       }
     }
     if (toolResponses.length > 0) {
       for (const tr of toolResponses) messages.push(tr);
-      continue;
     }
     if (rawRole === "model" || rawRole === "assistant") {
-      const msg = { role: "assistant", content: textParts.join("\n") };
-      if (toolCalls.length > 0) msg.tool_calls = toolCalls;
-      messages.push(msg);
+      if (textParts.length > 0 || toolCalls.length > 0) {
+        const msg = { role: "assistant", content: textParts.length > 0 ? textParts.join("\n") : null };
+        if (toolCalls.length > 0) msg.tool_calls = toolCalls;
+        messages.push(msg);
+      }
+    } else if (imageParts.length > 0) {
+      const content = [];
+      for (const t of textParts) content.push({ type: "text", text: t });
+      for (const img of imageParts) content.push(img);
+      messages.push({ role: "user", content });
     } else if (textParts.length > 0) {
       messages.push({ role: "user", content: textParts.join("\n") });
     }
@@ -1977,6 +2191,7 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId) {
     model: normalizeMinimaxModelId(modelId),
     messages,
     stream: true,
+    stream_options: { include_usage: true },
     max_tokens: Number(genCfg.maxOutputTokens || genCfg.max_output_tokens) || 16384,
   };
   if (typeof genCfg.temperature === "number") payload.temperature = genCfg.temperature;
@@ -1987,13 +2202,37 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId) {
       function: { name: t.name, description: t.description, parameters: t.parameters },
     }));
   }
+  if (options?.thinkingLevel) {
+    applyThinkingLevelToOpenAIPayload(payload, options.thinkingLevel, modelId);
+  }
   return payload;
 }
 
 function openAIChunkToGeminiSse(chunkObj, state = {}) {
   if (!state.toolCalls) state.toolCalls = new Map();
+  if (typeof chunkObj?.model === "string" && chunkObj.model.trim()) {
+    state.modelVersion = normalizeMinimaxModelId(chunkObj.model.trim());
+  }
+  const extraBase = state.modelVersion ? { modelVersion: state.modelVersion } : {};
   const choice = Array.isArray(chunkObj?.choices) ? chunkObj.choices[0] : null;
-  if (!choice) return null;
+  if (!choice) {
+    if (chunkObj?.usage) {
+      const usage = {
+        promptTokenCount: Number(chunkObj.usage.prompt_tokens) || 0,
+        candidatesTokenCount: Number(chunkObj.usage.completion_tokens) || 0,
+        totalTokenCount: Number(chunkObj.usage.total_tokens) || 0,
+      };
+      state.usage = {
+        inputTokens: usage.promptTokenCount,
+        outputTokens: usage.candidatesTokenCount,
+        cacheReadTokens: Number(chunkObj.usage.prompt_tokens_details?.cached_tokens) || 0,
+        cacheCreationTokens: 0,
+        totalTokens: usage.totalTokenCount,
+      };
+      return makeGeminiSseFrame([{ text: "" }], { usageMetadata: usage, ...extraBase });
+    }
+    return null;
+  }
   const delta = choice.delta || {};
   const parts = [];
 
@@ -2040,15 +2279,28 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
           totalTokenCount: Number(chunkObj.usage.total_tokens) || 0,
         }
       : undefined;
+    if (usage) {
+      state.usage = {
+        inputTokens: usage.promptTokenCount,
+        outputTokens: usage.candidatesTokenCount,
+        cacheReadTokens: Number(chunkObj.usage.prompt_tokens_details?.cached_tokens) || 0,
+        cacheCreationTokens: 0,
+        totalTokens: usage.totalTokenCount,
+      };
+    }
     const finishReason = choice.finish_reason === "length" ? "MAX_TOKENS" : "STOP";
-    return makeGeminiSseFrame(parts.length > 0 ? parts : [{ text: "" }], { finishReason, usageMetadata: usage });
+    return makeGeminiSseFrame(parts.length > 0 ? parts : [{ text: "" }], {
+      finishReason,
+      usageMetadata: usage,
+      ...extraBase,
+    });
   }
 
   if (parts.length === 0) return null;
-  return makeGeminiSseFrame(parts);
+  return makeGeminiSseFrame(parts, extraBase);
 }
 
-function openAIResponseToGemini(respObj) {
+function openAIResponseToGemini(respObj, modelId = "") {
   const choice = Array.isArray(respObj?.choices) ? respObj.choices[0] : null;
   const msg = choice?.message || {};
   const parts = [];
@@ -2093,7 +2345,47 @@ function openAIResponseToGemini(respObj) {
     ],
   };
   if (usage) response.usageMetadata = usage;
+  const resolvedModel = respObj?.model || modelId;
+  if (resolvedModel) response.modelVersion = normalizeMinimaxModelId(resolvedModel);
   return { response };
+}
+
+const DEFAULT_MAVIS_SESSION_ID = crypto.randomBytes(8).toString("hex");
+
+function getDefaultMinimaxUsageLogPath() {
+  const home = process.env.HOME || os.homedir();
+  return path.join(home, ".config", "agentic-patches", "minimax-usage.jsonl");
+}
+
+function recordMinimaxUsage(entry, logPath = getDefaultMinimaxUsageLogPath()) {
+  try {
+    if (!entry || typeof entry !== "object") return false;
+    const nowDate = entry.timestamp ? new Date(entry.timestamp) : new Date();
+    const dateStr = nowDate.toISOString().slice(0, 10);
+    const inputTokens = Number(entry.inputTokens) || 0;
+    const outputTokens = Number(entry.outputTokens) || 0;
+    const cacheReadTokens = Number(entry.cacheReadTokens) || 0;
+    const cacheCreationTokens = Number(entry.cacheCreationTokens) || 0;
+    const totalTokens = Number(entry.totalTokens) || inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens;
+    const record = {
+      timestamp: nowDate.toISOString(),
+      date: dateStr,
+      model: normalizeMinimaxModelId(entry.model),
+      personaId: typeof entry.personaId === "string" ? entry.personaId : "",
+      accountId: typeof entry.accountId === "string" ? entry.accountId : "",
+      role: typeof entry.role === "string" && entry.role ? entry.role : "direct",
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheCreationTokens,
+      totalTokens,
+    };
+    fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
+    fs.appendFileSync(logPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function handleMinimaxProxyRequest({
@@ -2106,9 +2398,15 @@ async function handleMinimaxProxyRequest({
   apiKey = "",
   region = "en",
   apiBaseUrl = "",
+  req = null,
   res,
   fetchImpl = fetch,
   skipWriteOnStatus = [],
+  thinkingLevel = "",
+  sessionId = "",
+  accountId = "",
+  role = "direct",
+  usageLogPath = "",
 }) {
   const isStream = /:streamGenerateContent/i.test(String(reqUrl || ""));
   let reqObj;
@@ -2130,7 +2428,7 @@ async function handleMinimaxProxyRequest({
   if (authMode === "oauth" && accessToken) {
     protocol = "anthropic";
     upstreamUrl = endpoints.managedMessagesUrl;
-    upstreamBody = geminiRequestToAnthropicMessages(reqObj, persona, resolvedModelId);
+    upstreamBody = geminiRequestToAnthropicMessages(reqObj, persona, resolvedModelId, { thinkingLevel });
     upstreamBody.stream = isStream;
     headers = {
       "Content-Type": "application/json",
@@ -2139,7 +2437,7 @@ async function handleMinimaxProxyRequest({
       "x-api-key": MANAGED_API_KEY_PLACEHOLDER,
       "anthropic-version": "2023-06-01",
       "User-Agent": MANAGED_USER_AGENT,
-      "X-Mavis-Session-Id": crypto.randomBytes(8).toString("hex"),
+      "X-Mavis-Session-Id": sessionId || DEFAULT_MAVIS_SESSION_ID,
       "X-Mavis-Agent-Id": "main",
       "X-Mavis-Timezone-Offset": String(new Date().getTimezoneOffset() * -60),
     };
@@ -2147,11 +2445,13 @@ async function handleMinimaxProxyRequest({
     protocol = "openai";
     const base = String(apiBaseUrl || endpoints.apiBaseUrl).replace(/\/+$/, "");
     upstreamUrl = `${base}/chat/completions`;
-    upstreamBody = geminiRequestToOpenAIChat(reqObj, persona, resolvedModelId);
+    upstreamBody = geminiRequestToOpenAIChat(reqObj, persona, resolvedModelId, { thinkingLevel });
     upstreamBody.stream = isStream;
+    if (!isStream) delete upstreamBody.stream_options;
     headers = {
       "Content-Type": "application/json",
       Accept: isStream ? "text/event-stream" : "application/json",
+      "User-Agent": MANAGED_USER_AGENT,
       Authorization: `Bearer ${apiKey}`,
     };
   } else {
@@ -2164,14 +2464,37 @@ async function handleMinimaxProxyRequest({
     return { statusCode: 401 };
   }
 
+  const abortController = typeof AbortController === "function" ? new AbortController() : null;
+  let clientAborted = false;
+  const onClientClose = () => {
+    if (res && res.writableEnded) return;
+    clientAborted = true;
+    try {
+      abortController?.abort();
+    } catch {}
+  };
+  if (req && typeof req.on === "function") req.on("close", onClientClose);
+  if (res && typeof res.on === "function") res.on("close", onClientClose);
+
+  const cleanupListeners = () => {
+    if (req && typeof req.off === "function") req.off("close", onClientClose);
+    else if (req && typeof req.removeListener === "function") req.removeListener("close", onClientClose);
+    if (res && typeof res.off === "function") res.off("close", onClientClose);
+    else if (res && typeof res.removeListener === "function") res.removeListener("close", onClientClose);
+  };
+
   let upstreamResp;
   try {
-    upstreamResp = await fetchImpl(upstreamUrl, {
+    const fetchOpts = {
       method: "POST",
       headers,
       body: JSON.stringify(upstreamBody),
-    });
+    };
+    if (abortController) fetchOpts.signal = abortController.signal;
+    upstreamResp = await fetchImpl(upstreamUrl, fetchOpts);
   } catch (err) {
+    cleanupListeners();
+    if (clientAborted) return { statusCode: 499, aborted: true };
     res.writeHead(502, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: `MiniMax upstream network error: ${String(err?.message || err)}` }));
     return { statusCode: 502 };
@@ -2179,39 +2502,76 @@ async function handleMinimaxProxyRequest({
 
   if (!upstreamResp.ok) {
     const errText = await upstreamResp.text().catch(() => "");
+    cleanupListeners();
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
       return { statusCode: upstreamResp.status, retryable: true, detail: errText.slice(0, 600) };
     }
-    res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
-    res.end(
-      JSON.stringify({
-        error: `MiniMax upstream returned HTTP ${upstreamResp.status}`,
-        detail: errText.slice(0, 600),
-      })
-    );
+    if (!res.writableEnded && !res.destroyed) {
+      res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          error: `MiniMax upstream returned HTTP ${upstreamResp.status}`,
+          detail: errText.slice(0, 600),
+        })
+      );
+    }
     return { statusCode: upstreamResp.status || 502 };
   }
 
   if (!isStream) {
-    const json = await upstreamResp.json();
-    const converted = protocol === "anthropic" ? anthropicResponseToGemini(json) : openAIResponseToGemini(json);
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(converted));
-    return { statusCode: 200 };
+    try {
+      const json = await upstreamResp.json();
+      const converted =
+        protocol === "anthropic"
+          ? anthropicResponseToGemini(json, resolvedModelId)
+          : openAIResponseToGemini(json, resolvedModelId);
+      const um = converted?.response?.usageMetadata;
+      const usage = um
+        ? {
+            inputTokens: um.promptTokenCount || 0,
+            outputTokens: um.candidatesTokenCount || 0,
+            cacheReadTokens: um.cachedContentTokenCount || 0,
+            cacheCreationTokens: 0,
+            totalTokens: um.totalTokenCount || 0,
+          }
+        : null;
+      if (usage && usageLogPath !== null) {
+        recordMinimaxUsage(
+          {
+            model: converted?.response?.modelVersion || resolvedModelId,
+            personaId: persona?.id || "",
+            accountId,
+            role,
+            ...usage,
+          },
+          usageLogPath || getDefaultMinimaxUsageLogPath()
+        );
+      }
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(converted));
+      }
+      return { statusCode: 200, usage, modelVersion: converted?.response?.modelVersion || resolvedModelId };
+    } finally {
+      cleanupListeners();
+    }
   }
 
-  res.writeHead(200, {
-    "Content-Type": "text/event-stream",
-    "Cache-Control": "no-cache",
-    Connection: "keep-alive",
-  });
+  if (!res.writableEnded && !res.destroyed) {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+  }
 
-  const state = {};
+  const state = { modelVersion: resolvedModelId };
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
 
   const handleSseLine = (line) => {
+    if (clientAborted || res.destroyed || res.writableEnded) return;
     const trimmed = line.replace(/\r$/, "");
     if (!trimmed) {
       currentEvent = "";
@@ -2234,33 +2594,416 @@ async function handleMinimaxProxyRequest({
       protocol === "anthropic"
         ? anthropicSseEventToGeminiChunk(currentEvent, payload, state)
         : openAIChunkToGeminiSse(payload, state);
-    if (frame) res.write(frame);
+    if (frame && !res.destroyed && !res.writableEnded) res.write(frame);
   };
 
-  if (upstreamResp.body && typeof upstreamResp.body.getReader === "function") {
-    const reader = upstreamResp.body.getReader();
+  try {
+    if (upstreamResp.body && typeof upstreamResp.body.getReader === "function") {
+      const reader = upstreamResp.body.getReader();
+      try {
+        while (!clientAborted) {
+          const { done, value } = await reader.read();
+          if (done || clientAborted) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nlIdx;
+          while ((nlIdx = buffer.indexOf("\n")) !== -1) {
+            const line = buffer.slice(0, nlIdx);
+            buffer = buffer.slice(nlIdx + 1);
+            handleSseLine(line);
+          }
+        }
+        if (!clientAborted && buffer.trim()) handleSseLine(buffer);
+        if (clientAborted) {
+          await reader.cancel().catch(() => {});
+        }
+      } catch (err) {
+        if (!clientAborted) throw err;
+      } finally {
+        reader.releaseLock();
+      }
+    } else {
+      const text = await upstreamResp.text();
+      for (const line of text.split("\n")) {
+        if (clientAborted) break;
+        handleSseLine(line);
+      }
+    }
+    if (state.usage && usageLogPath !== null) {
+      recordMinimaxUsage(
+        {
+          model: state.modelVersion || resolvedModelId,
+          personaId: persona?.id || "",
+          accountId,
+          role,
+          ...state.usage,
+        },
+        usageLogPath || getDefaultMinimaxUsageLogPath()
+      );
+    }
+  } finally {
+    cleanupListeners();
+    if (!res.writableEnded && !res.destroyed) {
+      res.end();
+    }
+  }
+  return {
+    statusCode: state.streamError ? 500 : clientAborted ? 499 : 200,
+    aborted: clientAborted,
+    streamError: state.streamError || null,
+    usage: state.usage || null,
+    modelVersion: state.modelVersion || resolvedModelId,
+  };
+}
+
+const TOKENMAXXING_VERSION = "0.7.11";
+const TOKENMAXXING_DEFAULT_API_URL = "https://api.tokenmaxxing.sh";
+const TOKENMAXXING_DEFAULT_WWW_URL = "https://tokenmaxxing.sh";
+const TOKENMAXXING_USER_AGENT = `tokenmaxxing/${TOKENMAXXING_VERSION}`;
+
+function getDefaultTokenmaxxingConfigPath() {
+  const home = process.env.HOME || os.homedir();
+  return path.join(home, ".config", "tokenmaxxing", "config.json");
+}
+
+function readTokenmaxxingConfig(configPath = getDefaultTokenmaxxingConfigPath()) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      apiUrl: readString(parsed, "apiUrl") || TOKENMAXXING_DEFAULT_API_URL,
+      wwwUrl: readString(parsed, "wwwUrl") || TOKENMAXXING_DEFAULT_WWW_URL,
+      deviceId: readString(parsed, "deviceId") || "",
+      token: readString(parsed, "token") || "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeTokenmaxxingConfig(configPath = getDefaultTokenmaxxingConfigPath(), cfg) {
+  const safe = {
+    apiUrl: readString(cfg, "apiUrl") || TOKENMAXXING_DEFAULT_API_URL,
+    wwwUrl: readString(cfg, "wwwUrl") || TOKENMAXXING_DEFAULT_WWW_URL,
+    deviceId: readString(cfg, "deviceId") || crypto.randomUUID(),
+    token: readString(cfg, "token") || "",
+  };
+  return writeJsonFileAtomic0600(configPath, safe);
+}
+
+function aggregateUsageLogToTokenmaxxingDays(usageLogPath = getDefaultMinimaxUsageLogPath()) {
+  const byKey = new Map();
+  let raw = "";
+  try {
+    raw = fs.readFileSync(usageLogPath, "utf8");
+  } catch {
+    return [];
+  }
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let rec;
     try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let nlIdx;
-        while ((nlIdx = buffer.indexOf("\n")) !== -1) {
-          const line = buffer.slice(0, nlIdx);
-          buffer = buffer.slice(nlIdx + 1);
-          handleSseLine(line);
+      rec = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!rec || typeof rec !== "object") continue;
+    const date = typeof rec.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rec.date) ? rec.date : "";
+    const model = typeof rec.model === "string" && rec.model.trim() ? normalizeMinimaxModelId(rec.model) : "";
+    if (!date || !model) continue;
+    const key = `${date}|${model}`;
+    const cur = byKey.get(key) || {
+      source: "antigravity",
+      date,
+      model,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      totalTokens: 0,
+      costUsd: 0,
+    };
+    const inTok = Number(rec.inputTokens) || 0;
+    const outTok = Number(rec.outputTokens) || 0;
+    const cRead = Number(rec.cacheReadTokens) || 0;
+    const cCreate = Number(rec.cacheCreationTokens) || 0;
+    cur.inputTokens += inTok;
+    cur.outputTokens += outTok;
+    cur.cacheReadTokens += cRead;
+    cur.cacheCreationTokens += cCreate;
+    cur.totalTokens += Number(rec.totalTokens) || inTok + outTok + cRead + cCreate;
+    cur.costUsd += Number(rec.costUsd) || 0;
+    byKey.set(key, cur);
+  }
+  return Array.from(byKey.values());
+}
+
+function createTokenmaxxingManager({
+  configPath = getDefaultTokenmaxxingConfigPath(),
+  usageLogPath = getDefaultMinimaxUsageLogPath(),
+  fetchImpl = fetch,
+  now = () => Date.now(),
+} = {}) {
+  let activeLogin = null;
+  let pollTimer = null;
+
+  function stopPolling() {
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function getLocalSummary() {
+    const cfg = readTokenmaxxingConfig(configPath);
+    const connected = Boolean(cfg?.token);
+    return {
+      connected,
+      apiUrl: cfg?.apiUrl || TOKENMAXXING_DEFAULT_API_URL,
+      wwwUrl: cfg?.wwwUrl || TOKENMAXXING_DEFAULT_WWW_URL,
+      deviceId: cfg?.deviceId || "",
+      hasToken: connected,
+    };
+  }
+
+  async function fetchMe() {
+    const cfg = readTokenmaxxingConfig(configPath);
+    if (!cfg?.token) return null;
+    try {
+      const resp = await fetchImpl(`${cfg.apiUrl.replace(/\/+$/, "")}/me`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${cfg.token}`,
+          "User-Agent": TOKENMAXXING_USER_AGENT,
+        },
+      });
+      if (!resp.ok) return null;
+      return await resp.json();
+    } catch {
+      return null;
+    }
+  }
+
+  async function pollOnce() {
+    if (!activeLogin || activeLogin.status !== "pending") return getLoginStatus();
+    if (now() >= activeLogin.expiresAtMs) {
+      stopPolling();
+      activeLogin.status = "expired";
+      activeLogin.error = "Tokenmaxxing sign-in code expired.";
+      return getLoginStatus();
+    }
+    const base = activeLogin.apiUrl.replace(/\/+$/, "");
+    const payload = activeLogin.deviceCode
+      ? { deviceCode: activeLogin.deviceCode }
+      : { code: activeLogin.code };
+    const resp = await fetchImpl(`${base}/cli/login/poll`, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": TOKENMAXXING_USER_AGENT,
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => "");
+      activeLogin.status = "error";
+      activeLogin.error = errText.slice(0, 300) || `HTTP ${resp.status}`;
+      stopPolling();
+      return getLoginStatus();
+    }
+    const body = await resp.json();
+    if (body?.status === "complete" && typeof body.token === "string" && body.token.trim()) {
+      stopPolling();
+      writeTokenmaxxingConfig(configPath, {
+        apiUrl: activeLogin.apiUrl,
+        wwwUrl: activeLogin.wwwUrl,
+        deviceId: activeLogin.deviceId,
+        token: body.token.trim(),
+      });
+      activeLogin.status = "success";
+      activeLogin.error = "";
+      activeLogin.user = body.user || null;
+      return getLoginStatus();
+    }
+    if (body?.status === "expired" || body?.status === "denied") {
+      stopPolling();
+      activeLogin.status = body.status === "expired" ? "expired" : "error";
+      activeLogin.error = `Tokenmaxxing sign-in ${body.status}.`;
+      return getLoginStatus();
+    }
+    return getLoginStatus();
+  }
+
+  function schedulePoll(session) {
+    stopPolling();
+    pollTimer = setTimeout(async () => {
+      if (!activeLogin || activeLogin.loginId !== session.loginId || activeLogin.status !== "pending") return;
+      try {
+        await pollOnce();
+      } catch (err) {
+        if (activeLogin && activeLogin.loginId === session.loginId) {
+          activeLogin.status = "error";
+          activeLogin.error = String(err?.message || err);
         }
       }
-      if (buffer.trim()) handleSseLine(buffer);
-    } finally {
-      reader.releaseLock();
-    }
-  } else {
-    const text = await upstreamResp.text();
-    for (const line of text.split("\n")) handleSseLine(line);
+      if (activeLogin && activeLogin.loginId === session.loginId && activeLogin.status === "pending") {
+        schedulePoll(session);
+      }
+    }, Math.max(1000, session.intervalMs || 3000));
+    if (typeof pollTimer.unref === "function") pollTimer.unref();
   }
-  res.end();
-  return { statusCode: 200 };
+
+  async function startLogin() {
+    stopPolling();
+    const existing = readTokenmaxxingConfig(configPath);
+    const apiUrl = (existing?.apiUrl || TOKENMAXXING_DEFAULT_API_URL).replace(/\/+$/, "");
+    const wwwUrl = existing?.wwwUrl || TOKENMAXXING_DEFAULT_WWW_URL;
+    const deviceId = existing?.deviceId || crypto.randomUUID();
+    const resp = await fetchImpl(`${apiUrl}/cli/login/start`, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": TOKENMAXXING_USER_AGENT,
+      },
+      body: JSON.stringify({
+        deviceId,
+        deviceName: os.hostname(),
+        devicePlatform: process.platform,
+        deviceArch: process.arch,
+        deviceVersion: TOKENMAXXING_VERSION,
+      }),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => "");
+      const err = new Error(errText.slice(0, 300) || `Tokenmaxxing login start failed (HTTP ${resp.status}).`);
+      err.statusCode = resp.status || 502;
+      throw err;
+    }
+    const body = await resp.json();
+    const intervalSec = Number(body.intervalSeconds) || 3;
+    const expiresAtMs = body.expiresAt ? Date.parse(body.expiresAt) || now() + 300_000 : now() + 300_000;
+    activeLogin = {
+      loginId: crypto.randomBytes(12).toString("hex"),
+      status: "pending",
+      apiUrl,
+      wwwUrl,
+      deviceId,
+      code: readString(body, "code") || "",
+      deviceCode: readString(body, "deviceCode") || "",
+      userCode: readString(body, "userCode") || readString(body, "code") || "",
+      verificationUri: readString(body, "verificationUri") || `${wwwUrl}/device`,
+      expiresAtMs,
+      intervalSec,
+      intervalMs: Math.max(1000, Math.round(intervalSec * 1000)),
+      error: "",
+      user: null,
+    };
+    schedulePoll(activeLogin);
+    return getLoginStatus();
+  }
+
+  function getLoginStatus() {
+    const summary = getLocalSummary();
+    if (!activeLogin) {
+      return { status: "idle", error: "", ...summary };
+    }
+    return {
+      loginId: activeLogin.loginId,
+      status: activeLogin.status,
+      userCode: activeLogin.userCode,
+      verificationUri: activeLogin.verificationUri,
+      verificationUriComplete: activeLogin.verificationUri,
+      expiresAtMs: activeLogin.expiresAtMs,
+      intervalSec: activeLogin.intervalSec,
+      error: activeLogin.error || "",
+      user: activeLogin.user || null,
+      ...summary,
+    };
+  }
+
+  function cancelLogin() {
+    stopPolling();
+    if (activeLogin && activeLogin.status === "pending") {
+      activeLogin.status = "cancelled";
+      activeLogin.error = "Tokenmaxxing sign-in was cancelled.";
+    }
+    return getLoginStatus();
+  }
+
+  async function logout() {
+    stopPolling();
+    activeLogin = null;
+    const cfg = readTokenmaxxingConfig(configPath);
+    if (cfg?.token) {
+      await fetchImpl(`${cfg.apiUrl.replace(/\/+$/, "")}/cli/logout`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${cfg.token}`,
+          "User-Agent": TOKENMAXXING_USER_AGENT,
+        },
+      }).catch(() => {});
+      writeTokenmaxxingConfig(configPath, {
+        apiUrl: cfg.apiUrl,
+        wwwUrl: cfg.wwwUrl,
+        deviceId: cfg.deviceId,
+        token: "",
+      });
+    }
+    return { ok: true, ...getLocalSummary() };
+  }
+
+  async function syncUsage() {
+    const cfg = readTokenmaxxingConfig(configPath);
+    if (!cfg?.token) {
+      return { ok: false, skipped: true, reason: "not_signed_in" };
+    }
+    const days = aggregateUsageLogToTokenmaxxingDays(usageLogPath);
+    if (days.length === 0) {
+      return { ok: true, skipped: true, reason: "no_usage", days: 0 };
+    }
+    const payload = {
+      device: {
+        name: os.hostname(),
+        platform: process.platform,
+        arch: process.arch,
+        version: TOKENMAXXING_VERSION,
+      },
+      days,
+      sourceStats: [{ source: "antigravity", sessionCount: days.length }],
+    };
+    const resp = await fetchImpl(`${cfg.apiUrl.replace(/\/+$/, "")}/usage/sync`, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cfg.token}`,
+        "User-Agent": TOKENMAXXING_USER_AGENT,
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => "");
+      return { ok: false, statusCode: resp.status, error: errText.slice(0, 300) };
+    }
+    return { ok: true, statusCode: resp.status, days: days.length };
+  }
+
+  return {
+    configPath,
+    usageLogPath,
+    getLocalSummary,
+    fetchMe,
+    startLogin,
+    pollOnce,
+    getLoginStatus,
+    cancelLogin,
+    logout,
+    syncUsage,
+  };
 }
 
 module.exports = {
@@ -2270,12 +3013,19 @@ module.exports = {
   DEVICE_GRANT_TYPE,
   MINIMAX_BUILTIN_CATALOG,
   normalizeMinimaxModelId,
+  THINKING_LEVELS,
+  normalizeThinkingLevel,
+  modelRequiresAdaptiveThinking,
+  applyThinkingLevelToAnthropicPayload,
+  applyThinkingLevelToOpenAIPayload,
   DEFAULT_PERSONA_ORDER,
   resolveMinimaxRegion,
   resolveMinimaxRegionEndpoints,
   getDefaultPersonaDirs,
   getDefaultMinimaxAuthPath,
   getDefaultMinimaxAccountsPath,
+  getDefaultMinimaxUsageLogPath,
+  recordMinimaxUsage,
   significantWords,
   isPrimerRedundant,
   getPersonaPrimers,
@@ -2302,10 +3052,18 @@ module.exports = {
   fetchMinimaxModels,
   applyPersonaToGeminiBody,
   geminiRequestToAnthropicMessages,
+  buildGeminiUsageMetadata,
   anthropicSseEventToGeminiChunk,
   anthropicResponseToGemini,
   geminiRequestToOpenAIChat,
   openAIChunkToGeminiSse,
   openAIResponseToGemini,
   handleMinimaxProxyRequest,
+  TOKENMAXXING_VERSION,
+  TOKENMAXXING_USER_AGENT,
+  getDefaultTokenmaxxingConfigPath,
+  readTokenmaxxingConfig,
+  writeTokenmaxxingConfig,
+  aggregateUsageLogToTokenmaxxingDays,
+  createTokenmaxxingManager,
 };

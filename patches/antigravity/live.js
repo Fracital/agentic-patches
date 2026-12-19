@@ -76,6 +76,7 @@
     browserTabBar: true,
     tabAutocomplete: true,
     personaMod: true,
+    tokenmaxxing: true,
   };
   const MOD_DEFINITIONS = [
     {
@@ -131,7 +132,12 @@
     {
       id: "personaMod",
       title: "Persona Mod & MiniMax Account",
-      description: "Load estro.help personas and speak to agents via MiniMax Code OAuth (MiniMax 2.0-M4) or native agent.",
+      description: "Load estro.help personas and speak to agents via MiniMax Code OAuth (MiniMax M4) or native agent.",
+    },
+    {
+      id: "tokenmaxxing",
+      title: "Tokenmaxxing Usage Sync",
+      description: "Report Antigravity, MiniMax, and Kali underlying model token usage to tokenmaxxing.sh.",
     },
   ];
   const SAVED_BG_BEFORE_DISABLE_KEY = "agy.savedBgBeforeDisable.v1";
@@ -2399,7 +2405,7 @@
     const iconWrap = document.createElement("span");
     iconWrap.setAttribute("aria-hidden", "true");
     iconWrap.style.cssText = "display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex-shrink:0;";
-    iconWrap.innerHTML = MINIMAX_LOGO_SVG;
+    iconWrap.innerHTML = uniqueLogoSvg(MINIMAX_LOGO_SVG);
     nameLine.appendChild(iconWrap);
 
     const emailEl = document.createElement("span");
@@ -2799,7 +2805,10 @@
     const bd = document.createElement("div");
     bd.id = ADD_ACCOUNT_BACKDROP_ID;
     bd.addEventListener("click", (ev) => {
-      if (ev.target === bd && !busy) { stopPoll(); closeAddAccountModal(); }
+      if (ev.target === bd) {
+        stopPoll();
+        closeAddAccountModal();
+      }
     });
 
     const modal = document.createElement("div");
@@ -2817,15 +2826,17 @@
     title.textContent = "Add Account";
     const subtitle = document.createElement("div");
     subtitle.className = "agy-card-sub";
-    subtitle.textContent = "Sign in to Gemini or MiniMax.";
+    subtitle.textContent = "Sign in to Gemini, MiniMax, or Tokenmaxxing.";
     titleWrap.appendChild(title);
     titleWrap.appendChild(subtitle);
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "agy-bg-seg-btn";
     closeBtn.textContent = "Close";
+    closeBtn.setAttribute("aria-label", "Close Add Account dialog");
     closeBtn.addEventListener("click", () => {
-      if (!busy) { stopPoll(); closeAddAccountModal(); }
+      stopPoll();
+      closeAddAccountModal();
     });
     top.appendChild(titleWrap);
     top.appendChild(closeBtn);
@@ -2906,10 +2917,18 @@
     minimaxBtn.style.padding = "10px 14px";
     minimaxBtn.textContent = "Sign in with MiniMax";
 
+    const tokenmaxxingBtn = document.createElement("button");
+    tokenmaxxingBtn.type = "button";
+    tokenmaxxingBtn.className = "agy-btn-secondary";
+    tokenmaxxingBtn.style.width = "100%";
+    tokenmaxxingBtn.style.padding = "10px 14px";
+    tokenmaxxingBtn.textContent = "Sign in with Tokenmaxxing";
+
     mmWrap.appendChild(regionSel);
     mmWrap.appendChild(minimaxBtn);
     btnCol.appendChild(geminiBtn);
     btnCol.appendChild(mmWrap);
+    btnCol.appendChild(tokenmaxxingBtn);
     modal.appendChild(btnCol);
 
     const codeBox = document.createElement("div");
@@ -2983,20 +3002,29 @@
     modal.appendChild(keyDetails);
     modal.appendChild(statusMsg);
 
-    const pollMm = () => {
+    let activeDeviceFlow = "minimax";
+
+    const pollDeviceLogin = (kind) => {
       stopPoll();
+      const statusPath =
+        kind === "tokenmaxxing"
+          ? "/_agy/tokenmaxxing/login/status"
+          : "/_agy/persona/minimax/login/status";
       mmPollTimer = setTimeout(async () => {
         try {
-          const st = await personaApiFetch("/_agy/persona/minimax/login/status");
-          if (st.status === "pending") { pollMm(); return; }
+          const st = await personaApiFetch(statusPath);
+          if (st.status === "pending") { pollDeviceLogin(kind); return; }
           codeBox.style.display = "none";
-          if (st.status === "success") {
-            showStatus("MiniMax account connected.");
-            await refreshPersonaStateCache();
-            if (accountsTabActive) renderAccountsViewContent(true);
+          if (st.status === "success" || st.status === "complete") {
+            showStatus(kind === "tokenmaxxing" ? "Tokenmaxxing connected." : "MiniMax account connected.");
+            if (kind === "minimax") {
+              await refreshPersonaStateCache();
+              if (accountsTabActive) renderAccountsViewContent(true);
+            }
             setTimeout(() => closeAddAccountModal(), 500);
           } else {
-            showStatus(st.error || `MiniMax sign-in ended (${st.status}).`, true);
+            const label = kind === "tokenmaxxing" ? "Tokenmaxxing" : "MiniMax";
+            showStatus(st.error || `${label} sign-in ended (${st.status}).`, true);
           }
         } catch (err) {
           showStatus(String(err?.message || err), true);
@@ -3004,13 +3032,11 @@
       }, 2000);
     };
 
-    minimaxBtn.addEventListener("click", async () => {
-      showStatus("Starting MiniMax sign-in...");
+    const startDeviceLogin = async (kind, startPath, body, label) => {
+      activeDeviceFlow = kind;
+      showStatus(`Starting ${label} sign-in...`);
       try {
-        const st = await personaApiFetch("/_agy/persona/minimax/login/start", {
-          method: "POST",
-          body: { region: regionSel.value },
-        });
+        const st = await personaApiFetch(startPath, { method: "POST", body });
         codeText.textContent = st.userCode || "";
         openLink.href = st.verificationUriComplete || st.verificationUri || "";
         codeBox.style.display = "flex";
@@ -3022,17 +3048,29 @@
           } catch {}
         };
         if (openLink.href) { try { window.open(openLink.href, "_blank"); } catch {} }
-        showStatus("Approve sign-in in the browser with the code above.");
-        pollMm();
+        showStatus(`Approve ${label} sign-in in the browser with the code above.`);
+        pollDeviceLogin(kind);
       } catch (err) {
-        showStatus(`MiniMax sign-in failed: ${err.message}`, true);
+        showStatus(`${label} sign-in failed: ${err.message}`, true);
       }
+    };
+
+    minimaxBtn.addEventListener("click", () => {
+      void startDeviceLogin("minimax", "/_agy/persona/minimax/login/start", { region: regionSel.value }, "MiniMax");
+    });
+
+    tokenmaxxingBtn.addEventListener("click", () => {
+      void startDeviceLogin("tokenmaxxing", "/_agy/tokenmaxxing/login/start", {}, "Tokenmaxxing");
     });
 
     cancelMmBtn.addEventListener("click", async () => {
       stopPoll();
       codeBox.style.display = "none";
-      try { await personaApiFetch("/_agy/persona/minimax/login/cancel", { method: "POST" }); } catch {}
+      const cancelPath =
+        activeDeviceFlow === "tokenmaxxing"
+          ? "/_agy/tokenmaxxing/login/cancel"
+          : "/_agy/persona/minimax/login/cancel";
+      try { await personaApiFetch(cancelPath, { method: "POST" }); } catch {}
       showStatus("Cancelled.");
     });
 
@@ -4288,7 +4326,10 @@
     return wrap;
   }
 
-  const PERSONA_PROXY_BASE = "http://127.0.0.1:29413";
+  const PERSONA_PROXY_BASE =
+    (typeof window !== "undefined" && typeof window.__agyPersonaProxyBase === "string" && window.__agyPersonaProxyBase.trim())
+      ? window.__agyPersonaProxyBase.trim().replace(/\/+$/, "")
+      : "http://127.0.0.1:29413";
   let cachedPersonaState = null;
   let personaStatePromise = null;
 
@@ -4333,7 +4374,7 @@
     if (baseValue === "native") return "Native Agent";
     const modelId = String(baseValue || "").replace(/^minimax:/i, "");
     const found = (state?.catalog || []).find((m) => m.id.toLowerCase() === modelId.toLowerCase());
-    return found?.label || modelId || "MiniMax 2.0";
+    return found?.label || modelId || "MiniMax";
   }
 
   async function savePersonaConfigPatch(patch) {
@@ -4352,14 +4393,11 @@
       ? state.catalog
       : [
           { id: "MiniMax-M4", label: "MiniMax M4" },
+          { id: "MiniMax-M4-Highspeed", label: "MiniMax M4 Highspeed" },
           { id: "MiniMax-M3.1-Flash", label: "MiniMax M3.1 Flash" },
           { id: "MiniMax-M3", label: "MiniMax M3" },
           { id: "MiniMax-M2.7", label: "MiniMax M2.7" },
           { id: "MiniMax-M2.5", label: "MiniMax M2.5" },
-          { id: "MiniMax-M3", label: "MiniMax M3" },
-          { id: "MiniMax-M3.1-Flash", label: "MiniMax M3.1 Flash" },
-          { id: "MiniMax-M4", label: "MiniMax M4" },
-          { id: "MiniMax-M4-Highspeed", label: "MiniMax M4 Highspeed" },
         ];
     for (const m of catalog) {
       const opt = document.createElement("option");
@@ -4398,33 +4436,107 @@
   const MINIMAX_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MINIMAX_LOGO_SVG);
   const KALI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(KALI_LOGO_SVG);
 
+  let logoSvgSeq = 0;
+  function uniqueLogoSvg(svg) {
+    logoSvgSeq += 1;
+    const suffix = String(logoSvgSeq);
+    return String(svg || "")
+      .replace(/agy-mm-g/g, `agy-mm-g-${suffix}`)
+      .replace(/agy-kali-g/g, `agy-kali-g-${suffix}`);
+  }
+
   const CHECK_ICON_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><polyline points="20 6 9 17 4 12"/></svg>';
 
   let suppressNativePersonaClearUntil = 0;
 
-  function resolvePersonaDisplayInfo(state, activeId) {
-    if (!activeId) return null;
+  const THINKING_LEVEL_LABELS = {
+    off: "Off",
+    low: "Low",
+    medium: "Medium",
+    high: "High",
+    max: "Max",
+  };
+  const THINKING_LEVEL_ORDER = ["off", "low", "medium", "high", "max"];
+
+  function isMinimaxAdaptiveOnlyModel(modelId) {
+    return /^minimax-m4(?:-highspeed)?$/i.test(String(modelId || "").replace(/^minimax:/i, ""));
+  }
+
+  function getAvailableThinkingLevels(state, activeId) {
+    if (!activeId) return [];
     if (activeId.startsWith("raw@minimax:")) {
       const mId = activeId.slice("raw@minimax:".length);
+      return isMinimaxAdaptiveOnlyModel(mId)
+        ? ["low", "medium", "high", "max"]
+        : ["off", "low", "medium", "high", "max"];
+    }
+    const matchPersona = (state?.personas || []).find((p) => activeId.startsWith(`${p.id}@`));
+    if (matchPersona) {
+      const baseVal = activeId.endsWith("@native") ? "native" : activeId.replace(/^[^@]+@/, "");
+      const mId = baseVal.replace(/^minimax:/i, "");
+      const adaptiveOnly = baseVal.startsWith("minimax:") && isMinimaxAdaptiveOnlyModel(mId);
+      const rawLevels = Array.isArray(matchPersona.levels) && matchPersona.levels.length > 0
+        ? matchPersona.levels.map((l) => String(l || "").toLowerCase()).filter((l) => THINKING_LEVEL_LABELS[l])
+        : ["low", "medium", "high", "max"];
+      const set = new Set(rawLevels);
+      if (matchPersona.thinking_off === true && !adaptiveOnly) {
+        set.add("off");
+      }
+      if (adaptiveOnly) {
+        set.delete("off");
+      }
+      return THINKING_LEVEL_ORDER.filter((l) => set.has(l));
+    }
+    return ["off", "low", "medium", "high", "max"];
+  }
+
+  function getActiveThinkingLevel(state, activeId) {
+    const allowed = getAvailableThinkingLevels(state, activeId);
+    if (allowed.length === 0) return "";
+    const raw = String(state?.thinkingLevel || "").trim().toLowerCase();
+    if (raw && allowed.includes(raw)) return raw;
+    if (allowed.includes("medium")) return "medium";
+    if (allowed.includes("high")) return "high";
+    return allowed[0];
+  }
+
+  function resolvePersonaDisplayInfo(state, activeId) {
+    if (!activeId) return null;
+    const rawLevel = String(state?.thinkingLevel || "").trim().toLowerCase();
+    const activeLevel = rawLevel ? getActiveThinkingLevel(state, activeId) : "";
+    const levelLabel = activeLevel && THINKING_LEVEL_LABELS[activeLevel] ? THINKING_LEVEL_LABELS[activeLevel] : "";
+    if (activeId.startsWith("raw@minimax:")) {
+      const mId = activeId.slice("raw@minimax:".length);
+      const base = getPersonaBaseLabel(state, `minimax:${mId}`);
       return {
-        label: getPersonaBaseLabel(state, `minimax:${mId}`),
+        label: levelLabel ? `${base} (${levelLabel})` : base,
         logoSvg: MINIMAX_LOGO_SVG,
         logoDataUri: MINIMAX_LOGO_DATA_URI,
         kind: "minimax",
+        thinkingLevel: activeLevel,
       };
     }
     const matchPersona = (state?.personas || []).find((p) => activeId.startsWith(`${p.id}@`));
     if (matchPersona) {
       const baseVal = activeId.endsWith("@native") ? "native" : activeId.replace(/^[^@]+@/, "");
+      const base = getPersonaBaseLabel(state, baseVal);
+      const suffix = levelLabel ? `${base}, ${levelLabel}` : base;
       return {
-        label: `${matchPersona.name} (${getPersonaBaseLabel(state, baseVal)})`,
+        label: `${matchPersona.name} (${suffix})`,
         logoSvg: KALI_LOGO_SVG,
         logoDataUri: KALI_LOGO_DATA_URI,
         kind: "kali",
+        thinkingLevel: activeLevel,
       };
     }
-    return { label: activeId, logoSvg: MINIMAX_LOGO_SVG, logoDataUri: MINIMAX_LOGO_DATA_URI, kind: "minimax" };
+    return {
+      label: levelLabel ? `${activeId} (${levelLabel})` : activeId,
+      logoSvg: MINIMAX_LOGO_SVG,
+      logoDataUri: MINIMAX_LOGO_DATA_URI,
+      kind: "minimax",
+      thinkingLevel: activeLevel,
+    };
   }
 
   function findFirstTextNode(root) {
@@ -4494,21 +4606,31 @@
         }
         delete modelBtn.dataset.agyOrigModelText;
       }
+      if (modelBtn.dataset?.agyLastInjectedText) {
+        delete modelBtn.dataset.agyLastInjectedText;
+      }
       return;
     }
 
     const curText = (textNode.nodeValue || "").trim();
     const attrLabel = (modelBtn.getAttribute?.("data-model-label") || "").trim();
-    if (!modelBtn.dataset.agyOrigModelText && (attrLabel || curText)) {
-      modelBtn.dataset.agyOrigModelText = attrLabel || curText;
+    const lastInjected = modelBtn.dataset.agyLastInjectedText || "";
+    const curIsExternalChange = Boolean(curText) && curText !== lastInjected && curText !== activeInfo.label;
+    if (attrLabel) {
+      modelBtn.dataset.agyOrigModelText = attrLabel;
+    } else if (!modelBtn.dataset.agyOrigModelText && curText && !/^orchestrator\s*\u00b7/i.test(curText)) {
+      modelBtn.dataset.agyOrigModelText = curText;
+    } else if (curIsExternalChange && !/^orchestrator\s*\u00b7/i.test(curText)) {
+      modelBtn.dataset.agyOrigModelText = curText;
     }
     const origText = attrLabel || modelBtn.dataset.agyOrigModelText || curText;
-    const isOrchestrator = /^orchestrator/i.test(origText);
+    const isOrchestrator = /^orchestrator\b/i.test(origText);
 
     const nextText = isOrchestrator ? `Orchestrator \u00b7 ${activeInfo.label}` : activeInfo.label;
     if (textNode.nodeValue !== nextText) {
       textNode.nodeValue = nextText;
     }
+    modelBtn.dataset.agyLastInjectedText = nextText;
 
     for (const ic of nativeImgs) {
       if (ic.dataset.agyOrigSrc === undefined) {
@@ -4532,6 +4654,68 @@
     const catalog = Array.isArray(cachedPersonaState.catalog) ? cachedPersonaState.catalog : [];
     if (personas.length === 0 && catalog.length === 0) return;
 
+    const buildEffortBox = (targetId) => {
+      const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
+      if (levels.length === 0) return null;
+      const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
+      const box = document.createElement("div");
+      box.setAttribute("data-testid", "agy-model-selector-picker-effort-box");
+      box.setAttribute("role", "group");
+      box.setAttribute("aria-label", "Thinking level");
+      box.className = "agy-effort-box flex cursor-default flex-col gap-1.5 pe-2 pb-1.5 pt-0.5 ps-[30px]";
+
+      const pillRow = document.createElement("div");
+      pillRow.className = "agy-effort-pills flex flex-wrap items-center gap-1";
+
+      const pills = [];
+      for (const lvl of levels) {
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.setAttribute("data-testid", "agy-model-selector-picker-effort-pill");
+        pill.setAttribute("data-effort", lvl);
+        const isSel = lvl === currentLevel;
+        pill.setAttribute("aria-pressed", isSel ? "true" : "false");
+        pill.setAttribute("aria-label", `Thinking level: ${THINKING_LEVEL_LABELS[lvl]}`);
+        if (isSel) pill.setAttribute("data-selected", "true");
+        pill.className =
+          "agy-effort-pill rounded-md px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer" +
+          (isSel ? " bg-secondary text-foreground" : " text-muted-foreground hover:bg-secondary/60 hover:text-foreground");
+        pill.textContent = THINKING_LEVEL_LABELS[lvl];
+        pill.addEventListener("click", async (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          for (const other of pills) {
+            const match = other === pill;
+            other.setAttribute("aria-pressed", match ? "true" : "false");
+            if (match) other.setAttribute("data-selected", "true");
+            else other.removeAttribute("data-selected");
+            other.className =
+              "agy-effort-pill rounded-md px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer" +
+              (match ? " bg-secondary text-foreground" : " text-muted-foreground hover:bg-secondary/60 hover:text-foreground");
+          }
+          await savePersonaConfigPatch({ thinkingLevel: lvl }).catch(() => {});
+          syncComposerModelTriggerLabel();
+        });
+        pill.addEventListener("keydown", (ev) => {
+          const idx = pills.indexOf(pill);
+          if (idx < 0) return;
+          if (ev.key === "ArrowRight" || ev.key === "ArrowDown") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            pills[(idx + 1) % pills.length]?.focus?.();
+          } else if (ev.key === "ArrowLeft" || ev.key === "ArrowUp") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            pills[(idx - 1 + pills.length) % pills.length]?.focus?.();
+          }
+        });
+        pills.push(pill);
+        pillRow.appendChild(pill);
+      }
+      box.appendChild(pillRow);
+      return box;
+    };
+
     const buildOptionRow = (targetId, displayLabel, isActive, logoSvg, isOrchestratorSubmenu, popEl) => {
       const row = document.createElement("div");
       row.setAttribute("role", "menuitem");
@@ -4549,7 +4733,7 @@
       iconWrap.setAttribute("aria-hidden", "true");
       iconWrap.className = "flex shrink-0 items-center justify-center";
       iconWrap.style.cssText = "width:14px;height:14px;";
-      iconWrap.innerHTML = logoSvg;
+      iconWrap.innerHTML = uniqueLogoSvg(logoSvg);
       row.appendChild(iconWrap);
 
       const labelSpan = document.createElement("span");
@@ -4566,23 +4750,32 @@
         row.appendChild(checkWrap);
       }
 
-      row.addEventListener("click", async (ev) => {
+      const activateRow = async (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
         await savePersonaConfigPatch({ activeVariantId: targetId }).catch(() => {});
         syncComposerModelTriggerLabel();
         if (isOrchestratorSubmenu) {
           suppressNativePersonaClearUntil = Date.now() + 500;
-          const orchDefault = popEl.querySelector('[data-testid="orchestrator-picker-default"]');
+          const orchDefault = popEl.isConnected ? popEl.querySelector('[data-testid="orchestrator-picker-default"]') : null;
           if (orchDefault && typeof orchDefault.click === "function") {
             try {
               orchDefault.click();
             } catch {}
           }
         }
-        try {
-          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        } catch {}
+        if (popEl && popEl.isConnected) {
+          try {
+            popEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          } catch {}
+        }
+      };
+
+      row.addEventListener("click", activateRow);
+      row.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          void activateRow(ev);
+        }
       });
       return row;
     };
@@ -4628,6 +4821,10 @@
         listEl.appendChild(
           buildOptionRow(targetId, m.label || m.id, isActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, pop)
         );
+        if (isActive) {
+          const effortBox = buildEffortBox(targetId);
+          if (effortBox) listEl.appendChild(effortBox);
+        }
       }
       for (const persona of personas) {
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
@@ -4637,6 +4834,10 @@
         listEl.appendChild(
           buildOptionRow(targetId, displayLabel, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop)
         );
+        if (isActive) {
+          const effortBox = buildEffortBox(targetId);
+          if (effortBox) listEl.appendChild(effortBox);
+        }
       }
 
       targetContainer.appendChild(listEl);
@@ -4680,104 +4881,88 @@
     }
 
     const sorted = [...accounts].sort((a, b) => Number(Boolean(b?.active)) - Number(Boolean(a?.active)));
-    const renderUsageBar = (label, win) => {
+    const buildCircularRingSvg = (pct) => {
+      const clamped = pct === null ? 0 : Math.max(0, Math.min(100, pct));
+      const r = 6;
+      const c = 2 * Math.PI * r;
+      const offset = c * (1 - clamped / 100);
+      const stroke = pct === null ? "currentColor" : pct <= 20 ? "#f59e0b" : "currentColor";
+      return (
+        '<svg viewBox="0 0 16 16" class="w-4 h-4 shrink-0" aria-hidden="true">' +
+        `<circle cx="8" cy="8" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-width="2"/>` +
+        `<circle cx="8" cy="8" r="${r}" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" ` +
+        `stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 8 8)"/>` +
+        "</svg>"
+      );
+    };
+
+    const renderNativeQuotaRow = (label, win, nested = false) => {
       const row = document.createElement("div");
-      row.style.cssText = "display:flex;flex-direction:column;gap:2px;";
-      const pct = typeof win?.remainingFraction === "number" ? Math.max(0, Math.min(100, Math.round(win.remainingFraction * 100))) : null;
-      const top = document.createElement("div");
-      top.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;opacity:0.86;";
-      const lbl = document.createElement("span");
-      lbl.textContent = label;
-      const val = document.createElement("span");
-      val.textContent = pct !== null ? `${pct}% left` : `${win?.remaining ?? 0}/${win?.total ?? 0}`;
+      row.setAttribute("data-agy-minimax-usage", "1");
+      row.className = "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-1 rounded-md text-sm";
+
+      const pct =
+        typeof win?.remainingFraction === "number" && Number.isFinite(win.remainingFraction)
+          ? Math.max(0, Math.min(100, Math.round(win.remainingFraction * 100)))
+          : null;
+
+      const lblEl = document.createElement("span");
+      lblEl.className = nested ? "truncate text-muted-foreground" : "truncate text-foreground";
+      lblEl.textContent = label;
+
+      const rightEl = document.createElement("span");
+      rightEl.className = "flex items-center justify-end gap-1.5";
+      const valEl = document.createElement("span");
+      valEl.className = pct !== null && pct <= 20 ? "font-medium text-warning" : "text-muted-foreground";
+      valEl.textContent = pct !== null ? `${pct}% left` : "--";
+      const ringWrap = document.createElement("span");
+      ringWrap.className = "inline-flex items-center justify-center w-4 h-4 shrink-0";
+      ringWrap.innerHTML = buildCircularRingSvg(pct);
+      rightEl.appendChild(valEl);
+      rightEl.appendChild(ringWrap);
+
+      row.appendChild(lblEl);
+      row.appendChild(rightEl);
+
       if (win?.resetTime) {
         const r = formatResetShort(win.resetTime);
-        if (r) val.textContent += ` · ${r}`;
+        if (r) {
+          const resetEl = document.createElement("span");
+          resetEl.className = "col-span-2 truncate text-muted-foreground";
+          resetEl.textContent = `Resets in ${r}`;
+          row.appendChild(resetEl);
+        }
       }
-      top.appendChild(lbl);
-      top.appendChild(val);
-      row.appendChild(top);
-      const track = document.createElement("div");
-      track.style.cssText = "height:4px;border-radius:999px;background:rgba(128,128,140,0.22);overflow:hidden;";
-      const fill = document.createElement("div");
-      const color = pct === null ? "#a855f7" : pct <= 15 ? "#f87171" : pct <= 35 ? "#fbbf24" : "#34d399";
-      fill.style.cssText = `height:100%;width:${pct !== null ? pct : 0}%;border-radius:999px;background:${color};`;
-      track.appendChild(fill);
-      row.appendChild(track);
       return row;
     };
 
     const sig = sorted
-      .map((a) => `${a.id}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${a.quota?.fiveHour?.remainingFraction ?? ""}:${a.quota?.weekly?.remainingFraction ?? ""}`)
+      .map((a) => `${a.id}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${a.quota?.fiveHour?.remainingFraction ?? ""}:${a.quota?.fiveHour?.resetTime ?? ""}:${a.quota?.weekly?.remainingFraction ?? ""}:${a.quota?.weekly?.resetTime ?? ""}`)
       .join("|");
 
     for (const panel of panels) {
-      let section = panel.querySelector('[data-agy-minimax-usage="1"]');
-      if (section && section.dataset.agySig === sig) continue;
-      if (!section) {
-        section = document.createElement("div");
-        section.setAttribute("data-agy-minimax-usage", "1");
-        section.className = "flex flex-col gap-1.5 border-t border-border mt-2 pt-2";
-        panel.appendChild(section);
-      }
-      section.dataset.agySig = sig;
-      section.replaceChildren();
+      if (panel.dataset.agyMinimaxUsageSig === sig && panel.querySelector('[data-agy-minimax-usage="1"]')) continue;
+      for (const stale of panel.querySelectorAll('[data-agy-minimax-usage="1"]')) stale.remove();
 
-      const head = document.createElement("div");
-      head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;";
-      const left = document.createElement("div");
-      left.style.cssText = "display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;";
-      const iconWrap = document.createElement("span");
-      iconWrap.setAttribute("aria-hidden", "true");
-      iconWrap.style.cssText = "display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex-shrink:0;";
-      iconWrap.innerHTML = MINIMAX_LOGO_SVG;
-      const title = document.createElement("span");
-      title.textContent = "MiniMax";
-      left.appendChild(iconWrap);
-      left.appendChild(title);
+      const listContainer =
+        panel.querySelector('.overflow-y-auto.custom-scrollbar') ||
+        panel.querySelector('.flex.flex-col.gap-1') ||
+        panel;
 
-      const refreshBtn = document.createElement("button");
-      refreshBtn.type = "button";
-      refreshBtn.className = "text-xs opacity-75 hover:opacity-100 cursor-pointer";
-      refreshBtn.style.cssText = "background:transparent;border:none;padding:0;color:inherit;";
-      refreshBtn.textContent = "Refresh";
-      refreshBtn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        refreshBtn.textContent = "...";
-        void refreshMinimaxLimitsIfStale(true).finally(() => {
-          refreshBtn.textContent = "Refresh";
-        });
-      });
-
-      head.appendChild(left);
-      head.appendChild(refreshBtn);
-      section.appendChild(head);
-
+      panel.dataset.agyMinimaxUsageSig = sig;
+      const multiple = sorted.length > 1;
       for (const acct of sorted) {
-        const card = document.createElement("div");
-        card.style.cssText = "display:flex;flex-direction:column;gap:4px;padding:6px 8px;border-radius:6px;background:rgba(128,128,140,0.08);";
-        const nameLine = document.createElement("div");
-        nameLine.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;";
-        const nameSpan = document.createElement("span");
-        nameSpan.style.fontWeight = acct.active ? "600" : "500";
-        nameSpan.textContent = acct.label || acct.userName || acct.email || "MiniMax";
-        const stateSpan = document.createElement("span");
-        stateSpan.style.cssText = "font-size:10.5px;opacity:0.7;";
-        stateSpan.textContent = acct.active ? "Active" : acct.inPool !== false ? "Pooled" : "Off";
-        nameLine.appendChild(nameSpan);
-        nameLine.appendChild(stateSpan);
-        card.appendChild(nameLine);
-
-        if (acct.quota?.fiveHour) card.appendChild(renderUsageBar("5h", acct.quota.fiveHour));
-        if (acct.quota?.weekly) card.appendChild(renderUsageBar("Weekly", acct.quota.weekly));
-        if (!acct.quota?.fiveHour && !acct.quota?.weekly) {
-          const muted = document.createElement("div");
-          muted.style.cssText = "font-size:10.5px;opacity:0.65;";
-          muted.textContent = acct.active ? "Connected · active" : "Connected · pooled";
-          card.appendChild(muted);
+        const acctName = acct.label || acct.userName || acct.email || "MiniMax";
+        const headingPrefix = multiple ? `MiniMax (${acctName})` : "MiniMax";
+        if (acct.quota?.fiveHour) {
+          listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 5h`, acct.quota.fiveHour, false));
         }
-        section.appendChild(card);
+        if (acct.quota?.weekly) {
+          listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 Weekly`, acct.quota.weekly, Boolean(acct.quota?.fiveHour)));
+        }
+        if (!acct.quota?.fiveHour && !acct.quota?.weekly) {
+          listContainer.appendChild(renderNativeQuotaRow(headingPrefix, null, false));
+        }
       }
     }
   }
