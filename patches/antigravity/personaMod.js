@@ -3680,15 +3680,9 @@ function createTokenmaxxingManager({
 }
 
 const CLAUDE_BUILTIN_CATALOG = [
-  { id: "claude-opus-4-6", label: "Claude Opus 4.6", contextWindow: 200000, maxOutput: 64000 },
-  { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", contextWindow: 200000, maxOutput: 64000 },
-  { id: "claude-haiku-4-5", label: "Claude Haiku 4.5", contextWindow: 200000, maxOutput: 64000 },
-  { id: "claude-opus-5-5", label: "Claude Opus 5.5", contextWindow: 200000, maxOutput: 64000 },
-  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", contextWindow: 200000, maxOutput: 64000 },
-  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", contextWindow: 200000, maxOutput: 64000 },
-  { id: "claude-fable-5-2", label: "Claude Fable 5.2", contextWindow: 200000, maxOutput: 64000 },
-  { id: "claude-opus-4-8", label: "Claude Opus 4.8", contextWindow: 200000, maxOutput: 64000 },
-  { id: "claude-opus-4-7", label: "Claude Opus 4.7", contextWindow: 200000, maxOutput: 64000 },
+  { id: "claude-opus-4-6", label: "Claude Opus 4.6", family: "Opus", contextWindow: 200000, maxOutput: 64000 },
+  { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", family: "Sonnet", contextWindow: 200000, maxOutput: 64000 },
+  { id: "claude-haiku-4-5", label: "Claude Haiku 4.5", family: "Haiku", contextWindow: 200000, maxOutput: 64000 },
 ];
 
 const AISTUDIO_BUILTIN_CATALOG = [

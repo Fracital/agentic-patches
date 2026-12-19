@@ -5351,10 +5351,9 @@
   function populateBaseModelSelect(selectEl, state, selectedBase) {
     selectEl.innerHTML = "";
     const catalog = Array.isArray(state?.catalog) && state.catalog.length > 0
-      ? state.catalog
+      ? state.catalog.filter((m) => m && m.id && m.id !== "MiniMax-M4-Highspeed")
       : [
           { id: "MiniMax-M4", label: "MiniMax M4" },
-          { id: "MiniMax-M4-Highspeed", label: "MiniMax M4 Highspeed" },
           { id: "MiniMax-M3.1-Flash", label: "MiniMax M3.1 Flash" },
           { id: "MiniMax-M3", label: "MiniMax M3" },
           { id: "MiniMax-M2.7", label: "MiniMax M2.7" },
@@ -5366,25 +5365,19 @@
       opt.textContent = m.label || m.id;
       selectEl.appendChild(opt);
     }
-    for (const [pid, label] of [["claude", "Claude"], ["aistudio", "AI Studio"], ["opencode", "OpenCode"], ["chatgpt", "ChatGPT"]]) {
-      const pModels = getConnectedProviderModels(pid);
-      if (pModels.length > 0) {
-        const grp = document.createElement("optgroup");
-        grp.label = label;
-        for (const m of pModels) {
-          const opt = document.createElement("option");
-          opt.value = `${pid}:${m.id}`;
-          opt.textContent = m.label || m.id;
-          grp.appendChild(opt);
-        }
-        selectEl.appendChild(grp);
-      }
-    }
     const nativeOpt = document.createElement("option");
     nativeOpt.value = "native";
     nativeOpt.textContent = "Native Agent";
     selectEl.appendChild(nativeOpt);
-    selectEl.value = selectedBase || "minimax:MiniMax-M4";
+    const chosen = selectedBase || "minimax:MiniMax-M4";
+    const exists = Array.from(selectEl.options || []).some((o) => o.value === chosen);
+    if (!exists && chosen) {
+      const customOpt = document.createElement("option");
+      customOpt.value = chosen;
+      customOpt.textContent = getPersonaBaseLabel(state, chosen);
+      selectEl.appendChild(customOpt);
+    }
+    selectEl.value = chosen;
   }
 
   const MINIMAX_LOGO_SVG =
@@ -5428,9 +5421,8 @@
     "</svg>";
 
   const OPENAI_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="chatgpt" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none" style="display:block;width:14px;height:14px;color:#10a37f;">' +
-    '<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8"/>' +
-    '<path d="M12 6v12M6.8 9l10.4 6M17.2 9L6.8 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="chatgpt" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" class="shrink-0 select-none agy-openai-logo" style="display:block;width:14px;height:14px;">' +
+    '<path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855l-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023l-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135l-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.795.795 0 0 0-.393.681zm1.097-2.365l2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z"/>' +
     "</svg>";
 
   const MINIMAX_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MINIMAX_LOGO_SVG);
@@ -6364,16 +6356,36 @@
 
       const activeVariant = cachedPersonaState.activeVariantId || "";
       const highlightPersonaRows = isOrchestratorSubmenu || !isOrchestratorSelected;
-      for (const m of catalog) {
-        const targetId = `raw@minimax:${m.id}`;
-        const isActive = highlightPersonaRows && activeVariant === targetId;
-        listEl.appendChild(
-          buildOptionRow(targetId, m.label || m.id, isActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, pop)
-        );
+      const appendGroupLabel = (text) => {
+        const lbl = document.createElement("div");
+        lbl.className = "agy-persona-group-label";
+        lbl.textContent = text;
+        listEl.appendChild(lbl);
+      };
+      if (catalog.length > 0) {
+        appendGroupLabel("MiniMax");
+        for (const m of catalog) {
+          const targetId = `raw@minimax:${m.id}`;
+          const isActive = highlightPersonaRows && activeVariant === targetId;
+          listEl.appendChild(
+            buildOptionRow(targetId, m.label || m.id, isActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, pop)
+          );
+        }
       }
 
-      for (const [pid, pLogo] of [["claude", CLAUDE_LOGO_SVG], ["aistudio", AISTUDIO_LOGO_SVG], ["opencode", OPENCODE_LOGO_SVG], ["chatgpt", OPENAI_LOGO_SVG]]) {
-        const pModels = getConnectedProviderModels(pid);
+      const providerGroups = [
+        ["claude", "Claude", CLAUDE_LOGO_SVG],
+        ["chatgpt", "ChatGPT", OPENAI_LOGO_SVG],
+        ["aistudio", "AI Studio", AISTUDIO_LOGO_SVG],
+        ["opencode", "OpenCode", OPENCODE_LOGO_SVG],
+      ];
+      for (const [pid, groupTitle, pLogo] of providerGroups) {
+        let pModels = getConnectedProviderModels(pid);
+        if (pid === "opencode" && pModels.length > 24) {
+          pModels = pModels.slice(0, 24);
+        }
+        if (pModels.length === 0) continue;
+        appendGroupLabel(groupTitle);
         for (const m of pModels) {
           const targetId = `raw@${pid}:${m.id}`;
           const isActive = highlightPersonaRows && activeVariant === targetId;
@@ -6383,14 +6395,17 @@
         }
       }
 
-      for (const persona of personas) {
-        const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
-        const targetId = `${persona.id}@${chosenBase}`;
-        const isActive = highlightPersonaRows && activeVariant.startsWith(`${persona.id}@`);
-        const baseLabel = getPersonaBaseLabel(cachedPersonaState, chosenBase);
-        listEl.appendChild(
-          buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel)
-        );
+      if (personas.length > 0) {
+        appendGroupLabel("Personas");
+        for (const persona of personas) {
+          const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
+          const targetId = `${persona.id}@${chosenBase}`;
+          const isActive = highlightPersonaRows && activeVariant.startsWith(`${persona.id}@`);
+          const baseLabel = getPersonaBaseLabel(cachedPersonaState, chosenBase);
+          listEl.appendChild(
+            buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel)
+          );
+        }
       }
 
       targetContainer.appendChild(listEl);
