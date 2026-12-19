@@ -2131,6 +2131,10 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
     }
   }
   if (existingSys) sysParts.push(existingSys);
+  if (options?.useMinimaxCodePrompt !== false && existingSys && !existingSys.includes("<context_index>")) {
+    const ctxIndex = toolCompat.buildCompactWorkspaceContextIndex(existingSys);
+    if (ctxIndex) sysParts.push(ctxIndex);
+  }
   const systemText = sysParts.join("\n\n").trim();
 
   const clientContents = Array.isArray(target.contents) ? target.contents : [];
@@ -2518,6 +2522,10 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
     }
   }
   if (existingSys) sysParts.push(existingSys);
+  if (options?.useMinimaxCodePrompt !== false && existingSys && !existingSys.includes("<context_index>")) {
+    const ctxIndex = toolCompat.buildCompactWorkspaceContextIndex(existingSys);
+    if (ctxIndex) sysParts.push(ctxIndex);
+  }
   const messages = [];
   if (sysParts.length > 0) {
     messages.push({ role: "system", content: sysParts.join("\n\n").trim() });

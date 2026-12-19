@@ -1925,6 +1925,68 @@ test("createTokenmaxxingManager refreshLeaderboard exposes rank, spendUsd, total
   }
 });
 
+test("buildCompactWorkspaceContextIndex extracts sections and trimMessagesToContextBudget retains original task goal", () => {
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+  const sampleSys = [
+    "<user_information>",
+    "Active Workspaces:",
+    "- /home/dev/src/infra",
+    "Command Working Directory: /home/dev/src/infra",
+    "</user_information>",
+    "<RULE[/home/dev/src/infra/AGENTS.md]>rules</RULE[/home/dev/src/infra/AGENTS.md]>",
+    "<skills>",
+    "- vibeos-hard-gates (/path/SKILL.md): gates",
+    "- cross-project-messaging (/path2/SKILL.md): msg",
+    "</skills>",
+    "<subagents>",
+    "- research: Read-only research",
+    "- browser: Drives Chrome",
+    "</subagents>",
+    "<mcp_servers>",
+    "# holywisp-mcp",
+    "Eager:",
+    "</mcp_servers>",
+  ].join("\n");
+
+  const idx = toolCompat.buildCompactWorkspaceContextIndex(sampleSys);
+  assert.ok(idx.startsWith("<context_index>") && idx.endsWith("</context_index>"));
+  assert.ok(idx.includes("/home/dev/src/infra"));
+  assert.ok(idx.includes("/home/dev/src/infra/AGENTS.md"));
+  assert.ok(idx.includes("vibeos-hard-gates"));
+  assert.ok(idx.includes("research, browser"));
+  assert.ok(idx.includes("holywisp-mcp"));
+
+  // Original system prompt must stay intact with index appended for MiniMax.
+  const anth = personaMod.geminiRequestToAnthropicMessages(
+    { request: { systemInstruction: { parts: [{ text: sampleSys }] }, contents: [{ role: "user", parts: [{ text: "hi" }] }] } },
+    null,
+    "MiniMax-M4",
+    { useMinimaxCodePrompt: true }
+  );
+  assert.ok(anth.system.includes(sampleSys));
+  assert.ok(anth.system.includes("<context_index>"));
+
+  // Step 3 drops old messages and preserves [Original task context: ...] on surviving first user message.
+  const payload = {
+    model: "MiniMax-M4",
+    max_tokens: 4096,
+    system: "System",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Fix the auth token refresh race in proxy.js" }] },
+      { role: "assistant", content: [{ type: "text", text: "A".repeat(20000) }] },
+      { role: "user", content: [{ type: "text", text: "B".repeat(20000) }] },
+      { role: "assistant", content: [{ type: "text", text: "C".repeat(20000) }] },
+      { role: "user", content: [{ type: "text", text: "D".repeat(1000) }] },
+      { role: "assistant", content: [{ type: "text", text: "E".repeat(1000) }] },
+      { role: "user", content: [{ type: "text", text: "continue" }] },
+      { role: "assistant", content: [{ type: "text", text: "working" }] },
+    ],
+  };
+  toolCompat.trimMessagesToContextBudget(payload, 10000, { protocol: "anthropic", headroom: 0.65 });
+  const firstText = payload.messages[0]?.content?.[0]?.text || "";
+  assert.ok(firstText.includes("[Original task context: Fix the auth token refresh race in proxy.js]"));
+});
+
 test("trimMessagesToContextBudget truncates oversized tail tool_result and preserves non-context error detail", async () => {
   const toolCompat = require("../patches/antigravity/toolCompat.js");
 

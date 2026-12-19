@@ -893,6 +893,95 @@ function truncateMessageBlocks(msg, protocol, toolMaxChars, textMaxChars) {
   return msg;
 }
 
+function buildCompactWorkspaceContextIndex(systemText) {
+  const src = String(systemText || "");
+  if (!src) return "";
+  const lines = [];
+
+  const userInfoMatch = src.match(/<user_information>([\s\S]*?)<\/user_information>/i);
+  if (userInfoMatch) {
+    const body = userInfoMatch[1];
+    const workspaces = [];
+    const wsBlock = body.match(/Active Workspaces:\s*([\s\S]*?)(?:\n[A-Z][^\n:]*:|$)/i);
+    if (wsBlock) {
+      for (const m of wsBlock[1].matchAll(/^\s*-\s+([^\n]+)/gm)) {
+        const val = m[1].trim();
+        if (val) workspaces.push(val);
+      }
+    }
+    const cwdMatch = body.match(/Command Working Directory:\s*([^\n]+)/i);
+    if (workspaces.length > 0) lines.push(`- Workspaces: ${workspaces.slice(0, 6).join(", ")}`);
+    if (cwdMatch && cwdMatch[1].trim()) lines.push(`- CWD: ${cwdMatch[1].trim()}`);
+  }
+
+  const ruleNames = [];
+  for (const m of src.matchAll(/<RULE\[([^\]]+)\]>/g)) {
+    const p = m[1].trim();
+    if (p && !ruleNames.includes(p)) ruleNames.push(p);
+  }
+  if (ruleNames.length > 0) {
+    lines.push(`- Rules: ${ruleNames.slice(0, 8).join(", ")}`);
+  }
+
+  const skillsMatch = src.match(/<skills>([\s\S]*?)<\/skills>/i);
+  if (skillsMatch) {
+    const skillNames = [];
+    for (const m of skillsMatch[1].matchAll(/^\s*-\s+([a-zA-Z0-9._-]+)\s*\(/gm)) {
+      if (!skillNames.includes(m[1])) skillNames.push(m[1]);
+    }
+    if (skillNames.length > 0) lines.push(`- Skills: ${skillNames.slice(0, 20).join(", ")}`);
+  }
+
+  const subagentsMatch = src.match(/<subagents>([\s\S]*?)<\/subagents>/i);
+  if (subagentsMatch) {
+    const agentNames = [];
+    for (const m of subagentsMatch[1].matchAll(/^\s*-\s+([a-zA-Z0-9._-]+)\s*:/gm)) {
+      if (!agentNames.includes(m[1])) agentNames.push(m[1]);
+    }
+    if (agentNames.length > 0) lines.push(`- Subagents: ${agentNames.slice(0, 12).join(", ")}`);
+  }
+
+  const mcpMatch = src.match(/<mcp_servers>([\s\S]*?)<\/mcp_servers>/i);
+  if (mcpMatch) {
+    const mcpNames = [];
+    for (const m of mcpMatch[1].matchAll(/^#\s+([a-zA-Z0-9._-]+)\s*$/gm)) {
+      if (!mcpNames.includes(m[1])) mcpNames.push(m[1]);
+    }
+    if (mcpNames.length > 0) lines.push(`- MCP servers: ${mcpNames.slice(0, 12).join(", ")}`);
+  }
+
+  if (lines.length === 0) return "";
+  return [
+    "<context_index>",
+    ...lines,
+    "Stay anchored to the user's current request and workspace; check loaded rules/skills/agents above when relevant.",
+    "</context_index>",
+  ].join("\n");
+}
+
+function extractFirstUserGoalExcerpt(messages, maxChars = 600) {
+  if (!Array.isArray(messages)) return "";
+  for (const msg of messages) {
+    if (!msg || msg.role !== "user") continue;
+    let text = "";
+    if (typeof msg.content === "string") {
+      text = msg.content.trim();
+    } else if (Array.isArray(msg.content)) {
+      const parts = [];
+      for (const blk of msg.content) {
+        if (blk && blk.type === "text" && typeof blk.text === "string" && blk.text.trim()) {
+          parts.push(blk.text.trim());
+        }
+      }
+      text = parts.join("\n").trim();
+    }
+    if (!text) continue;
+    const clean = text.replace(/\s+/g, " ").trim();
+    return clean.length > maxChars ? clean.slice(0, maxChars).trim() + "..." : clean;
+  }
+  return "";
+}
+
 /**
  * Trim oversized prompt/tool_result history to stay safely within contextWindowTokens
  * (including max_tokens reserve) without breaking tool_use/tool_result pairing.
@@ -931,19 +1020,41 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
   }
 
   // 3. Drop oldest messages from the front (preserving at least minKeep messages).
+  const firstUserGoal = extractFirstUserGoalExcerpt(payload.messages, 600);
+  const initialFirstMsg = payload.messages[0];
+  let droppedFromFront = false;
   const minKeepOpt = typeof opts.minKeep === "number" && opts.minKeep >= 1 ? Math.floor(opts.minKeep) : 4;
   const minKeep = Math.min(minKeepOpt, payload.messages.length);
   while (payload.messages.length > minKeep && est() > targetPromptTokens) {
     payload.messages.shift();
+    droppedFromFront = true;
   }
   while (payload.messages.length > 1 && payload.messages[0]?.role !== "user") {
     payload.messages.shift();
+    droppedFromFront = true;
   }
   if (payload.messages.length === 1 && payload.messages[0]?.role !== "user") {
     payload.messages.unshift({
       role: "user",
       content: protocol === "openai" ? " " : [{ type: "text", text: " " }],
     });
+    droppedFromFront = true;
+  }
+  if (droppedFromFront && firstUserGoal && payload.messages[0] !== initialFirstMsg && payload.messages[0]?.role === "user") {
+    const marker = `[Original task context: ${firstUserGoal}]`;
+    const first = payload.messages[0];
+    if (protocol === "openai" && typeof first.content === "string") {
+      if (!first.content.includes("[Original task context:")) {
+        payload.messages[0] = { ...first, content: `${marker}\n\n${first.content}` };
+      }
+    } else if (Array.isArray(first.content)) {
+      const hasMarker = first.content.some(
+        (b) => b && b.type === "text" && typeof b.text === "string" && b.text.includes("[Original task context:")
+      );
+      if (!hasMarker) {
+        payload.messages[0] = { ...first, content: [{ type: "text", text: marker }, ...first.content] };
+      }
+    }
   }
 
   // 3b. Tail truncation fallback: if still over budget (e.g. giant file read in last 2-6 messages),
@@ -983,5 +1094,6 @@ module.exports = {
   applyAnthropicPromptCaching,
   stripAnthropicCacheControl,
   estimatePayloadTokens,
+  buildCompactWorkspaceContextIndex,
   trimMessagesToContextBudget,
 };
