@@ -6496,9 +6496,13 @@
       };
 
       if (catalog.length > 0) {
-        listEl.appendChild(
-          buildProviderFamilyRow("minimax", "MiniMax", sortModelsForProvider("minimax", catalog), MINIMAX_LOGO_SVG)
-        );
+        for (const m of sortModelsForProvider("minimax", catalog)) {
+          const targetId = `raw@minimax:${m.id}`;
+          const isActive = highlightPersonaRows && activeVariant === targetId;
+          listEl.appendChild(
+            buildOptionRow(targetId, m.label || m.id, isActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, pop)
+          );
+        }
       }
 
       const providerGroups = [
@@ -6509,21 +6513,77 @@
       ];
       for (const [pid, title, pLogo] of providerGroups) {
         let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
-        if (pid === "opencode" && pModels.length > 24) {
-          pModels = pModels.slice(0, 24);
-        }
         if (pModels.length === 0) continue;
-        listEl.appendChild(buildProviderFamilyRow(pid, title, pModels, pLogo));
+        if (pid === "opencode" && pModels.length > 6) {
+          listEl.appendChild(buildProviderFamilyRow(pid, title, pModels.slice(0, 24), pLogo));
+        } else {
+          for (const m of pModels) {
+            const targetId = `raw@${pid}:${m.id}`;
+            const isActive = highlightPersonaRows && activeVariant === targetId;
+            listEl.appendChild(
+              buildOptionRow(targetId, m.label || m.id, isActive, pLogo, isOrchestratorSubmenu, pop)
+            );
+          }
+        }
       }
+
+      const openKaliBaseModelFlyout = (anchorEl, persona, popEl) => {
+        closeAllModelFlyouts();
+        if (!popEl || !popEl.isConnected) return;
+        const flyEl = document.createElement("div");
+        flyEl.setAttribute("role", "menu");
+        flyEl.setAttribute("aria-label", `${persona.name} base model`);
+        flyEl.setAttribute("data-agy-kali-base-flyout", persona.id);
+        flyEl.className =
+          "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px min-w-52 max-w-72 agy-effort-flyout";
+        flyEl.style.maxHeight = "360px";
+        flyEl.style.zIndex = "6000";
+        const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
+        const sortedMm = sortModelsForProvider("minimax", catalog);
+        for (const m of sortedMm) {
+          const baseVal = `minimax:${m.id}`;
+          const targetId = `${persona.id}@${baseVal}`;
+          const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
+          const bRow = buildOptionRow(targetId, m.label || m.id, isBaseActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, popEl);
+          bRow.addEventListener("click", () => {
+            void savePersonaConfigPatch({ personaBaseModels: { [persona.id]: baseVal } }).catch(() => {});
+          });
+          flyEl.appendChild(bRow);
+        }
+        const nativeTarget = `${persona.id}@native`;
+        const isNativeActive = highlightPersonaRows && (activeVariant === nativeTarget || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === "native"));
+        const nativeRow = buildOptionRow(nativeTarget, "Native Agent", isNativeActive, KALI_LOGO_SVG, isOrchestratorSubmenu, popEl);
+        nativeRow.addEventListener("click", () => {
+          void savePersonaConfigPatch({ personaBaseModels: { [persona.id]: "native" } }).catch(() => {});
+        });
+        flyEl.appendChild(nativeRow);
+        document.body.appendChild(flyEl);
+        positionEffortFlyout(flyEl, anchorEl, popEl);
+        activeKaliFlyout = { el: flyEl, row: anchorEl, popEl };
+        flyEl.addEventListener("mouseenter", () => clearKaliFlyoutCloseTimer());
+        flyEl.addEventListener("mouseleave", () => scheduleCloseKaliFlyout());
+      };
 
       for (const persona of personas) {
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
         const targetId = `${persona.id}@${chosenBase}`;
         const isActive = highlightPersonaRows && activeVariant.startsWith(`${persona.id}@`);
         const baseLabel = getPersonaBaseLabel(cachedPersonaState, chosenBase);
-        listEl.appendChild(
-          buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel)
-        );
+        const pRow = buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel);
+        pRow.setAttribute("aria-haspopup", "menu");
+        pRow.addEventListener("mouseenter", () => {
+          clearKaliFlyoutCloseTimer();
+          openKaliBaseModelFlyout(pRow, persona, pop);
+        });
+        pRow.addEventListener("mouseleave", () => scheduleCloseKaliFlyout());
+        pRow.addEventListener("focus", () => openKaliBaseModelFlyout(pRow, persona, pop));
+        pRow.addEventListener("keydown", (ev) => {
+          if (ev.key === "ArrowRight") {
+            ev.preventDefault();
+            openKaliBaseModelFlyout(pRow, persona, pop);
+          }
+        });
+        listEl.appendChild(pRow);
       }
 
       const viewUsageEl = targetContainer.querySelector?.('[data-testid="model-selector-view-usage"]');
