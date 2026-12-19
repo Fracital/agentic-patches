@@ -3108,7 +3108,8 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
 [data-agy-hidden-native-settings="1"],
 [data-agy-hidden-native-settings-wrap="1"],
 html[data-agy-sidebar-visible="1"] .agy-tabstrip-profile,
-html[data-agy-tabbar-enabled="1"] [data-agy-hidden-sidebar-pinned="1"] {
+html[data-agy-tabbar-enabled="1"] [data-agy-hidden-sidebar-pinned="1"],
+html[data-agy-tabbar-enabled="1"] [data-testid="conversation-row-sidebar"][data-pinned="true"] {
   display: none !important;
 }
 #agy-sidebar-profile-bar {

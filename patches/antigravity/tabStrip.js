@@ -1498,16 +1498,19 @@
     }
 
     function syncNativeSidebarPinnedVisibility(nativeRows) {
-      clearHiddenSidebarPinned();
-      if (!state.tabBarEnabled) return;
+      if (!state.tabBarEnabled) {
+        clearHiddenSidebarPinned();
+        return;
+      }
       const rows = Array.isArray(nativeRows) ? nativeRows : [];
       const pinnedRows = [];
+      const nextHidden = new Set();
       for (const row of rows) {
         if (!row) continue;
         const rowPinned =
           row.getAttribute?.("data-pinned") === "true" || isInsidePinnedSidebarSection(row);
         if (rowPinned) {
-          markHiddenSidebarPinned(row);
+          nextHidden.add(row);
           pinnedRows.push(row);
         }
       }
@@ -1517,23 +1520,36 @@
           if (cur.getAttribute?.("role") === "navigation") break;
           const prev = cur.previousElementSibling;
           if (prev && isPinnedHeadingElement(prev)) {
-            markHiddenSidebarPinned(prev);
+            nextHidden.add(prev);
           }
           if (depth > 0 && typeof cur.querySelectorAll === "function") {
             const innerRows = Array.from(
               cur.querySelectorAll('[data-testid="conversation-row-sidebar"]')
             );
             const allPinned =
-              innerRows.length > 0 &&
-              innerRows.every((r) => r.getAttribute?.("data-agy-hidden-sidebar-pinned") === "1");
+              innerRows.length > 0 && innerRows.every((r) => nextHidden.has(r));
             const hasFooter =
               Boolean(cur.querySelector?.("#agy-sidebar-profile-bar")) ||
               /ssh:\s*\S+/i.test(String(cur.textContent || ""));
             if (allPinned && !hasFooter) {
-              markHiddenSidebarPinned(cur);
+              nextHidden.add(cur);
             }
           }
           cur = cur.parentElement;
+        }
+      }
+      // Diff-update attributes so pinned rows never flash visible for a frame during refresh.
+      for (const el of [...hiddenSidebarPinnedNodes]) {
+        if (!nextHidden.has(el)) {
+          el?.removeAttribute?.("data-agy-hidden-sidebar-pinned");
+          hiddenSidebarPinnedNodes.delete(el);
+        }
+      }
+      for (const el of nextHidden) {
+        if (el.getAttribute?.("data-agy-hidden-sidebar-pinned") !== "1") {
+          markHiddenSidebarPinned(el);
+        } else {
+          hiddenSidebarPinnedNodes.add(el);
         }
       }
     }

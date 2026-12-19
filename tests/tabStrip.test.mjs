@@ -1799,6 +1799,22 @@ test("tab bar omits profile chip when sidebar is visible and hides redundant sid
   assert.equal(pinnedHeading.getAttribute("data-agy-hidden-sidebar-pinned"), "1");
   assert.equal(recentRow.getAttribute("data-agy-hidden-sidebar-pinned"), null);
 
+  // Refreshing while tabBarEnabled stays true must not remove/re-add the attribute (prevents flicker).
+  let removeCalls = 0;
+  for (const el of [pinnedRow, pinnedHeading]) {
+    const orig = el.removeAttribute.bind(el);
+    el.removeAttribute = (k) => {
+      if (k === "data-agy-hidden-sidebar-pinned") removeCalls += 1;
+      return orig(k);
+    };
+  }
+  env.api.refresh();
+  assert.equal(removeCalls, 0);
+  assert.match(
+    fs.readFileSync(path.resolve("patches/antigravity/live.css"), "utf8"),
+    /html\[data-agy-tabbar-enabled="1"\]\s+\[data-testid="conversation-row-sidebar"\]\[data-pinned="true"\]/
+  );
+
   // Turning off the tab bar restores sidebar pinned rows and header.
   env.api.setTabBarEnabled(false);
   env.api.refresh();
