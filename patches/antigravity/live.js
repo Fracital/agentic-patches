@@ -10141,18 +10141,48 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
 
     // 4. Text fallback if Antigravity renames the post-onboarding terms data-testid.
+    const CONFLICT_COMPOSER_SEL =
+      'textarea, input, [contenteditable="true"], .surface-composer-card, [data-agy-role="composer"], [data-testid="model-selector-trigger"], form';
+    // Restore any previously over-hidden ancestor that actually wraps the chat composer.
+    for (const hiddenEl of document.querySelectorAll('[data-agy-hidden-conflict="1"]')) {
+      if (!(hiddenEl instanceof HTMLElement)) continue;
+      if (hiddenEl.querySelector?.(CONFLICT_COMPOSER_SEL)) {
+        hiddenEl.style.removeProperty("display");
+        hiddenEl.removeAttribute("data-agy-hidden-conflict");
+      }
+    }
+    const CONFLICT_PHRASE = "this conversation is also open in another app";
     const conflictBanners = document.querySelectorAll('[role="alert"], [role="status"], div, p, span');
     for (const el of conflictBanners) {
       if (!(el instanceof HTMLElement) || el.getAttribute("data-agy-hidden-conflict") === "1") continue;
       if (isOwnPatchElement(el)) continue;
       if (el.closest?.('[role="dialog"], .surface-composer-card, .prose, .markdown')) continue;
-      const raw = el.textContent || "";
+      if (el.querySelector?.(CONFLICT_COMPOSER_SEL)) continue;
+      const raw = (el.textContent || "").trim();
       if (raw.length < 40 || raw.length > 220) continue;
-      if (el.children.length > 4) continue;
-      if (raw.toLowerCase().includes("this conversation is also open in another app")) {
-        el.style.setProperty("display", "none", "important");
-        el.setAttribute("data-agy-hidden-conflict", "1");
+      if (!raw.toLowerCase().includes(CONFLICT_PHRASE)) continue;
+      // Only match the innermost element containing the phrase so ancestors wrapping the composer stay visible.
+      let childHasPhrase = false;
+      for (const ch of el.children) {
+        if ((ch.textContent || "").toLowerCase().includes(CONFLICT_PHRASE)) {
+          childHasPhrase = true;
+          break;
+        }
       }
+      if (childHasPhrase) continue;
+      let target = el;
+      const parent = el.parentElement;
+      if (
+        parent instanceof HTMLElement &&
+        !isOwnPatchElement(parent) &&
+        parent.children.length <= 2 &&
+        !parent.querySelector?.(CONFLICT_COMPOSER_SEL) &&
+        (parent.textContent || "").trim().length <= raw.length + 24
+      ) {
+        target = parent;
+      }
+      target.style.setProperty("display", "none", "important");
+      target.setAttribute("data-agy-hidden-conflict", "1");
     }
     const dialogs = document.querySelectorAll('[data-modal-shell], [role="dialog"]');
     for (const dlg of dialogs) {
