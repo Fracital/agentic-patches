@@ -4457,8 +4457,6 @@
 
       const section = document.createElement("div");
       section.setAttribute("data-agy-persona-group", "1");
-      const section = document.createElement("div");
-      section.setAttribute("data-agy-persona-group", "1");
       section.style.cssText = "display:flex;flex-direction:column;gap:2px;";
 
       const activeVariant = cachedPersonaState.activeVariantId || "";
