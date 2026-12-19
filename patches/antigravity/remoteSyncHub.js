@@ -1028,21 +1028,28 @@ class RemoteSyncHubServer {
           return;
         }
         if (
-          (pathname.startsWith("/account/persona/") ||
-            pathname.startsWith("/account/providers/") ||
-            pathname.startsWith("/account/tokenmaxxing/")) &&
-          typeof this.accountManager.handlePersonaApiRequest === "function"
+          pathname.startsWith("/account/persona/") ||
+          pathname.startsWith("/account/providers/") ||
+          pathname.startsWith("/account/tokenmaxxing/")
         ) {
-          const prefix = pathname.startsWith("/account/persona/")
-            ? ["/account/persona/", "/_agy/persona/"]
-            : pathname.startsWith("/account/providers/")
-              ? ["/account/providers/", "/_agy/providers/"]
-              : ["/account/tokenmaxxing/", "/_agy/tokenmaxxing/"];
-          const subPath = prefix[1] + pathname.slice(prefix[0].length);
-          const body = method === "POST" ? await readJsonBody(req) : null;
-          const bodyBuf = body ? Buffer.from(JSON.stringify(body), "utf8") : Buffer.alloc(0);
-          await this.accountManager.handlePersonaApiRequest(subPath, req, res, bodyBuf);
-          return;
+          let targetFn = null;
+          let subPath = "";
+          if (pathname.startsWith("/account/persona/")) {
+            targetFn = this.accountManager.handlePersonaApiRequest;
+            subPath = "/_agy/persona/" + pathname.slice("/account/persona/".length);
+          } else if (pathname.startsWith("/account/providers/")) {
+            targetFn = this.accountManager.handleProvidersApiRequest;
+            subPath = "/_agy/providers/" + pathname.slice("/account/providers/".length);
+          } else if (pathname.startsWith("/account/tokenmaxxing/")) {
+            targetFn = this.accountManager.handleTokenmaxxingApiRequest;
+            subPath = "/_agy/tokenmaxxing/" + pathname.slice("/account/tokenmaxxing/".length);
+          }
+          if (typeof targetFn === "function") {
+            const body = method === "POST" ? await readJsonBody(req) : null;
+            const bodyBuf = body ? Buffer.from(JSON.stringify(body), "utf8") : Buffer.alloc(0);
+            await targetFn.call(this.accountManager, subPath, req, res, bodyBuf);
+            return;
+          }
         }
       }
 

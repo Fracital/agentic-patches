@@ -2359,43 +2359,101 @@ class AccountProxyManager {
 
   applyRemoteCredentialBundle(bundle, opts = {}) {
     const syncClaude = opts.syncClaude !== false;
-  if (bundle.minimaxAccounts && typeof bundle.minimaxAccounts === "object") {
-    try {
-      const mgr = personaMod.createMinimaxLoginManager({
-        authPath: path.join(getAgenticConfigDir(), "minimax-auth.json"),
-      });
-      mgr.importAccountsBundle(bundle.minimaxAccounts);
-      filesWritten += 1;
-    } catch {}
-  }
-  if (bundle.providerStores && typeof bundle.providerStores === "object") {
-    const cfgDir = getAgenticConfigDir();
-    const allowedStores = new Set([
-      "minimax-auth.json",
-      "claude-providers.json",
-      "aistudio-accounts.json",
-      "opencode-accounts.json",
-      "chatgpt-accounts.json",
-      "tokenmaxxing-accounts.json",
-    ]);
-    for (const [fname, data] of Object.entries(bundle.providerStores)) {
-      if (!allowedStores.has(fname) || !data || typeof data !== "object") continue;
-      try {
-        const dest = path.join(cfgDir, fname);
-        const existing = readJsonSafe(dest, null);
-        const existingCount = Array.isArray(existing?.accounts) ? existing.accounts.length : 0;
-        const incomingCount = Array.isArray(data?.accounts) ? data.accounts.length : 0;
-        if (!existing || incomingCount >= existingCount) {
-          writeFileAtomic(dest, Buffer.from(JSON.stringify(data, null, 2) + "\n", "utf8"), 0o600);
-          filesWritten += 1;
+    let filesWritten = 0;
+    const mergeProviderStore = (existing, incoming) => {
+      if (!existing || typeof existing !== "object") return incoming;
+      if (!Array.isArray(incoming?.accounts)) {
+        const exTs = Number(existing.updatedAtMs || existing.expiresAtMs) || 0;
+        const inTs = Number(incoming?.updatedAtMs || incoming?.expiresAtMs) || 0;
+        return inTs >= exTs ? incoming : existing;
+      }
+      const byId = new Map();
+      const exList = Array.isArray(existing.accounts) ? existing.accounts : [];
+      for (const acct of exList) {
+        if (!acct || typeof acct !== "object") continue;
+        const key = acct.id || acct.email || acct.accountId;
+        if (!key) continue;
+        byId.set(String(key), acct);
+      }
+      for (const acct of incoming.accounts) {
+        if (!acct || typeof acct !== "object") continue;
+        const key = acct.id || acct.email || acct.accountId;
+        if (!key) continue;
+        const sk = String(key);
+        const prev = byId.get(sk);
+        if (!prev) {
+          byId.set(sk, acct);
+        } else {
+          const prevTs = Number(prev.updatedAtMs || prev.expiresAtMs) || 0;
+          const nextTs = Number(acct.updatedAtMs || acct.expiresAtMs) || 0;
+          byId.set(sk, nextTs > prevTs ? { ...prev, ...acct } : { ...acct, ...prev });
         }
-      } catch {}
+      }
+      const mergedAccounts = Array.from(byId.values());
+      const hasId = (id) => Boolean(id) && mergedAccounts.some((a) => a.id === id);
+      const activeId = hasId(existing.activeId)
+        ? existing.activeId
+        : hasId(incoming.activeId)
+          ? incoming.activeId
+          : mergedAccounts[0]?.id || "";
+      const out = { ...existing, ...incoming, accounts: mergedAccounts };
+      if ("activeId" in existing || "activeId" in incoming) out.activeId = activeId;
+      if ("activeAccountId" in existing || "activeAccountId" in incoming) {
+        out.activeAccountId = hasId(existing.activeAccountId)
+          ? existing.activeAccountId
+          : hasId(incoming.activeAccountId)
+            ? incoming.activeAccountId
+            : activeId;
+      }
+      return out;
+    };
+
+    if (bundle.minimaxAccounts && typeof bundle.minimaxAccounts === "object") {
+      try {
+        const mgr = personaMod.createMinimaxLoginManager({
+          authPath: path.join(getAgenticConfigDir(), "minimax-auth.json"),
+        });
+        mgr.importAccountsBundle(bundle.minimaxAccounts);
+        filesWritten += 1;
+      } catch (err) {
+        try { console.error("[accountProxy] minimaxAccounts import error:", err?.message || err); } catch {}
+      }
     }
-  }
-    const extracted = extractRemoteCredentialBundle(bundle, getProfilesSnapshotDir(), {
-      syncClaude,
-      homeDir: getHome(),
-    });
+    if (bundle.providerStores && typeof bundle.providerStores === "object") {
+      const cfgDir = getAgenticConfigDir();
+      const allowedStores = new Set([
+        "minimax-auth.json",
+        "claude-providers.json",
+        "aistudio-accounts.json",
+        "opencode-accounts.json",
+        "chatgpt-accounts.json",
+        "tokenmaxxing-accounts.json",
+      ]);
+      for (const [fname, data] of Object.entries(bundle.providerStores)) {
+        if (!allowedStores.has(fname) || !data || typeof data !== "object") continue;
+        try {
+          const dest = path.join(cfgDir, fname);
+          const existing = readJsonSafe(dest, null);
+          const merged = mergeProviderStore(existing, data);
+          writeFileAtomic(dest, Buffer.from(JSON.stringify(merged, null, 2) + "\n", "utf8"), 0o600);
+          filesWritten += 1;
+        } catch (err) {
+          try { console.error(`[accountProxy] providerStore merge error (${fname}):`, err?.message || err); } catch {}
+        }
+      }
+    }
+    const hasCoreProfiles = Boolean(
+      bundle && typeof bundle === "object" && bundle.profiles && typeof bundle.profiles === "object"
+    );
+    const extracted = hasCoreProfiles
+      ? extractRemoteCredentialBundle(bundle, getProfilesSnapshotDir(), {
+          syncClaude,
+          homeDir: getHome(),
+        })
+      : { syncedProfiles: [], filesWritten: 0 };
+    if (extracted && typeof extracted === "object") {
+      extracted.filesWritten = (Number(extracted.filesWritten) || 0) + filesWritten;
+    }
 
     if (Array.isArray(bundle?.disabledProfiles)) {
       for (const name of bundle.disabledProfiles) {

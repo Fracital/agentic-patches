@@ -1719,6 +1719,72 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
       (typeof remote.claudePlanUsageHistory === "string" && remote.claudePlanUsageHistory.trim()) ||
       null;
 
+  const mergeAccountsObject = (remoteObj, localObj) => {
+    if (!remoteObj && !localObj) return null;
+    if (!remoteObj) return localObj;
+    if (!localObj) return remoteObj;
+    if (!Array.isArray(remoteObj.accounts) && !Array.isArray(localObj.accounts)) {
+      const rTs = Number(remoteObj.updatedAtMs || remoteObj.expiresAtMs) || 0;
+      const lTs = Number(localObj.updatedAtMs || localObj.expiresAtMs) || 0;
+      return lTs >= rTs ? { ...remoteObj, ...localObj } : { ...localObj, ...remoteObj };
+    }
+    const byId = new Map();
+    for (const acct of Array.isArray(remoteObj.accounts) ? remoteObj.accounts : []) {
+      if (!acct || typeof acct !== "object") continue;
+      const key = acct.id || acct.email || acct.accountId;
+      if (!key) continue;
+      byId.set(String(key), acct);
+    }
+    for (const acct of Array.isArray(localObj.accounts) ? localObj.accounts : []) {
+      if (!acct || typeof acct !== "object") continue;
+      const key = acct.id || acct.email || acct.accountId;
+      if (!key) continue;
+      const sk = String(key);
+      const prev = byId.get(sk);
+      if (!prev) {
+        byId.set(sk, acct);
+      } else {
+        const prevTs = Number(prev.updatedAtMs || prev.expiresAtMs) || 0;
+        const nextTs = Number(acct.updatedAtMs || acct.expiresAtMs) || 0;
+        byId.set(sk, nextTs > prevTs ? { ...prev, ...acct } : { ...acct, ...prev });
+      }
+    }
+    const accounts = Array.from(byId.values());
+    const hasId = (id) => Boolean(id) && accounts.some((a) => a.id === id);
+    const activeId = hasId(localObj.activeId)
+      ? localObj.activeId
+      : hasId(remoteObj.activeId)
+        ? remoteObj.activeId
+        : accounts[0]?.id || "";
+    const out = { ...remoteObj, ...localObj, accounts };
+    if ("activeId" in remoteObj || "activeId" in localObj) out.activeId = activeId;
+    if ("activeAccountId" in remoteObj || "activeAccountId" in localObj) {
+      out.activeAccountId = hasId(localObj.activeAccountId)
+        ? localObj.activeAccountId
+        : hasId(remoteObj.activeAccountId)
+          ? remoteObj.activeAccountId
+          : activeId;
+    }
+    return out;
+  };
+
+  const minimaxAccounts = mergeAccountsObject(remote.minimaxAccounts, local.minimaxAccounts);
+  let providerStores = null;
+  if (
+    (remote.providerStores && typeof remote.providerStores === "object") ||
+    (local.providerStores && typeof local.providerStores === "object")
+  ) {
+    providerStores = {};
+    const storeNames = new Set([
+      ...Object.keys(remote.providerStores && typeof remote.providerStores === "object" ? remote.providerStores : {}),
+      ...Object.keys(local.providerStores && typeof local.providerStores === "object" ? local.providerStores : {}),
+    ]);
+    for (const fname of storeNames) {
+      const merged = mergeAccountsObject(remote.providerStores?.[fname], local.providerStores?.[fname]);
+      if (merged) providerStores[fname] = merged;
+    }
+  }
+
   return {
     profiles,
     claudeMd: local.claudeMd || remote.claudeMd || null,
@@ -1734,6 +1800,8 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
       claudeCredentialsJson,
       planUsageHistory,
     },
+    ...(minimaxAccounts ? { minimaxAccounts } : {}),
+    ...(providerStores ? { providerStores } : {}),
   };
 }
 
@@ -1758,7 +1826,14 @@ async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = t
       // so an uninitialized local host can never race with or clobber remote credentials.
       const remoteBundle = await client.getAccountBundle();
       let extracted = null;
-      if (remoteBundle && (remoteBundle.profiles || remoteBundle.claudePool || remoteBundle.claudeProfiles)) {
+      if (
+        remoteBundle &&
+        (remoteBundle.profiles ||
+          remoteBundle.claudePool ||
+          remoteBundle.claudeProfiles ||
+          remoteBundle.minimaxAccounts ||
+          remoteBundle.providerStores)
+      ) {
         if (typeof localMgr.applyRemoteCredentialBundle === "function") {
           extracted = localMgr.applyRemoteCredentialBundle(remoteBundle, { syncClaude: true });
         }

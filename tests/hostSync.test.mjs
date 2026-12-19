@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const remoteSyncHubPath = path.resolve("patches/antigravity/remoteSyncHub.js");
+const accountProxyPath = path.resolve("patches/antigravity/accountProxy.js");
+const customPatchesPath = path.resolve("patches/antigravity/customPatches.js");
+
+test("remoteSyncHub routes /account/persona, /account/providers, and /account/tokenmaxxing to dedicated handlers", () => {
+  const src = fs.readFileSync(remoteSyncHubPath, "utf8");
+  assert.ok(src.includes("targetFn = this.accountManager.handlePersonaApiRequest;"));
+  assert.ok(src.includes("targetFn = this.accountManager.handleProvidersApiRequest;"));
+  assert.ok(src.includes("targetFn = this.accountManager.handleTokenmaxxingApiRequest;"));
+  assert.ok(src.includes('subPath = "/_agy/providers/" + pathname.slice("/account/providers/".length);'));
+  assert.ok(src.includes('subPath = "/_agy/tokenmaxxing/" + pathname.slice("/account/tokenmaxxing/".length);'));
+  assert.ok(src.includes("await targetFn.call(this.accountManager, subPath, req, res, bodyBuf);"));
+});
+
+test("customPatches mergeCredentialBundles preserves and merges minimaxAccounts and providerStores by id/updatedAtMs", () => {
+  const src = fs.readFileSync(customPatchesPath, "utf8");
+  assert.ok(src.includes("mergeAccountsObject(remote.minimaxAccounts, local.minimaxAccounts)"));
+  assert.ok(src.includes("...(minimaxAccounts ? { minimaxAccounts } : {})"));
+  assert.ok(src.includes("...(providerStores ? { providerStores } : {})"));
+  assert.ok(src.includes("remoteBundle.minimaxAccounts ||"));
+  assert.ok(src.includes("remoteBundle.providerStores"));
+});
+
+test("accountProxy applyRemoteCredentialBundle declares filesWritten and merges providerStores per id", () => {
+  const tmpCfg = fs.mkdtempSync(path.join(os.tmpdir(), "agy-sync-cfg-"));
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "agy-sync-home-"));
+  const prevCfg = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  const prevHome = process.env.HOME;
+  try {
+    process.env.AGENTIC_PATCHES_CONFIG_DIR = tmpCfg;
+    process.env.HOME = tmpHome;
+
+    // Seed existing claude-providers.json with 1 account that is NEWER than incoming.
+    const existingStore = {
+      version: 1,
+      activeId: "cl_1",
+      accounts: [
+        { id: "cl_1", label: "Local Newer", apiKey: "sk-local-new", updatedAtMs: 2000 },
+        { id: "cl_2", label: "Local Only", apiKey: "sk-local-only", updatedAtMs: 1500 },
+      ],
+    };
+    fs.writeFileSync(path.join(tmpCfg, "claude-providers.json"), JSON.stringify(existingStore, null, 2));
+
+    const { AccountProxyManager } = require(accountProxyPath);
+    const mgr = new AccountProxyManager();
+    const res = mgr.applyRemoteCredentialBundle(
+      {
+        providerStores: {
+          "claude-providers.json": {
+            version: 1,
+            activeId: "cl_1",
+            accounts: [
+              { id: "cl_1", label: "Remote Older", apiKey: "sk-remote-old", updatedAtMs: 1000 },
+              { id: "cl_3", label: "Remote New", apiKey: "sk-remote-new", updatedAtMs: 3000 },
+            ],
+          },
+        },
+      },
+      { syncClaude: false }
+    );
+    assert.ok(res && typeof res === "object");
+    assert.ok(res.filesWritten >= 1);
+
+    const merged = JSON.parse(fs.readFileSync(path.join(tmpCfg, "claude-providers.json"), "utf8"));
+    assert.equal(merged.accounts.length, 3);
+    assert.equal(merged.accounts.find((a) => a.id === "cl_1").apiKey, "sk-local-new");
+    assert.equal(merged.accounts.find((a) => a.id === "cl_2").apiKey, "sk-local-only");
+    assert.equal(merged.accounts.find((a) => a.id === "cl_3").apiKey, "sk-remote-new");
+    assert.equal(merged.activeId, "cl_1");
+  } finally {
+    if (prevCfg === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfg;
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    fs.rmSync(tmpCfg, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
