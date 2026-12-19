@@ -1313,7 +1313,9 @@
   }
 
   // ---- Main Sidebar Bottom-Left Claude 1:1 Profile Bar (below Settings and SSH: devbox) ----
-  const SIDEBAR_SETTINGS_EXCLUDE_SELECTOR = `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`;
+  function getSidebarSettingsExcludeSelector() {
+    return `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`;
+  }
   const SIDEBAR_ICON_CLASS_RE = /\b(google-symbols|material-symbols-outlined|material-symbols-rounded)\b/;
 
   function readNonIconButtonText(el) {
@@ -1353,7 +1355,7 @@
   function isNativeSidebarSettingsButton(el) {
     if (!(el instanceof HTMLElement)) return false;
     if (el.dataset?.agyRole === "ssh-pill") return false;
-    if (typeof el.closest === "function" && el.closest(SIDEBAR_SETTINGS_EXCLUDE_SELECTOR)) {
+    if (typeof el.closest === "function" && el.closest(getSidebarSettingsExcludeSelector())) {
       return false;
     }
     if (el.dataset?.agyHiddenNativeSettings === "1") return true;
@@ -1404,7 +1406,7 @@
       const isSettings = isNativeSidebarSettingsButton(el);
       const isSsh = isSshRole || (/^ssh:\s*\S+/i.test(txt) && txt.length <= 48);
       if (!isSettings && !isSsh) continue;
-      if (el.closest(SIDEBAR_SETTINGS_EXCLUDE_SELECTOR)) {
+      if (el.closest(getSidebarSettingsExcludeSelector())) {
         continue;
       }
       if (!isAlreadyHiddenSettings) {

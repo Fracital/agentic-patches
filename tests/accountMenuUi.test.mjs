@@ -337,7 +337,7 @@ test("profile dropdown exposes Mods shortcut with modal fallback and Settings na
 
 test("isNativeSidebarSettingsButton matches icon-prefixed and aria-labeled Settings buttons without touching SSH pill", () => {
   const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
-  const start = src.indexOf("const SIDEBAR_SETTINGS_EXCLUDE_SELECTOR =");
+  const start = src.indexOf("function getSidebarSettingsExcludeSelector()");
   const end = src.indexOf("\n  function findMainSidebarFooterTarget()", start);
   assert.ok(start > 0 && end > start, "settings helper block present in live.js");
 
@@ -569,4 +569,142 @@ test("sticker styling uses descendant figure rules and strips nested card border
   assert.equal(figInner.getAttribute("data-agy-sticker-wrap"), "1");
   assert.equal(fig.getAttribute("data-agy-sticker-wrap"), "1");
   assert.equal(figCap.getAttribute("data-agy-sticker-caption"), "1");
+});
+
+test("live.js executes cleanly on initial load and hot-reload without ReferenceError or TypeError", async () => {
+  const vm = await import("node:vm");
+  const code = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  const mkEl = (tag) => ({
+    tagName: String(tag || "DIV").toUpperCase(),
+    dataset: {},
+    style: { setProperty() {}, removeProperty() {} },
+    classList: { add() {}, remove() {}, contains: () => false, toggle() {} },
+    children: [],
+    childNodes: [],
+    appendChild(c) {
+      this.children.push(c);
+      c.parentElement = this;
+      c.parentNode = this;
+      return c;
+    },
+    prepend(c) {
+      this.children.unshift(c);
+      c.parentElement = this;
+      c.parentNode = this;
+    },
+    insertBefore(c) {
+      this.children.push(c);
+      c.parentElement = this;
+      c.parentNode = this;
+      return c;
+    },
+    remove() {},
+    setAttribute() {},
+    getAttribute: () => "",
+    hasAttribute: () => false,
+    removeAttribute() {},
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+    getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }),
+    matches: () => false,
+    getContext: () => null,
+  });
+  const doc = {
+    documentElement: mkEl("HTML"),
+    body: mkEl("BODY"),
+    head: mkEl("HEAD"),
+    hidden: false,
+    readyState: "complete",
+    contains: () => true,
+    createElement: mkEl,
+    createElementNS: (_ns, t) => mkEl(t),
+    createDocumentFragment: () => mkEl("FRAG"),
+    createTreeWalker: () => ({ nextNode: () => null }),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {}, info() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    requestIdleCallback: () => 1,
+    cancelIdleCallback() {},
+    URL,
+    URLSearchParams,
+    CustomEvent: function () {},
+    Map,
+    Set,
+    WeakMap,
+    WeakSet,
+    Promise,
+    Date,
+    Math,
+    JSON,
+    RegExp,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    Error,
+    TypeError,
+    ReferenceError,
+    HTMLElement: function () {},
+    HTMLImageElement: function () {},
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    BroadcastChannel: class {
+      postMessage() {}
+      close() {}
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    getComputedStyle: () => ({
+      display: "block",
+      flexDirection: "column",
+      backgroundColor: "rgba(0,0,0,0)",
+      getPropertyValue: () => "",
+    }),
+    matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+    location: {
+      pathname: "/",
+      search: "",
+      hash: "",
+      origin: "http://127.0.0.1:40221",
+      href: "http://127.0.0.1:40221/",
+    },
+    history: { pushState() {}, replaceState() {} },
+    navigator: { userAgent: "Mozilla/5.0" },
+    innerWidth: 1280,
+    innerHeight: 800,
+    document: doc,
+  };
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  assert.doesNotThrow(() => vm.runInContext(code, ctx, { filename: "live.js" }));
+  assert.equal(typeof sandbox.__agyPatchCleanup, "function");
+  assert.doesNotThrow(() => vm.runInContext(code, ctx, { filename: "live.js" }));
 });
