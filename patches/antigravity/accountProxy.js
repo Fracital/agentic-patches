@@ -207,6 +207,14 @@ function getAgenticConfigFile() {
 const JOHN_BOOK_CONV_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
 const JOHN_BOOK_ENTRY_KINDS = new Set(["john", "john-of-all-johns", "idea", "note", "dispatch"]);
 const JOHN_BOOK_STATUS_VALUES = new Set(["shame", "grinding", "proud"]);
+const JOHN_BOOK_DEFAULT_SEATS = Object.freeze([
+  Object.freeze({ name: "diogenes", role: "Homeless Street Cynic", icon: "D" }),
+  Object.freeze({ name: "schizo", role: "Pattern-Seer / Conspiracy Architect", icon: "Z" }),
+  Object.freeze({ name: "socrates", role: "Philosopher / Gadfly", icon: "S" }),
+  Object.freeze({ name: "nietzsche", role: "Iconoclast / Will-to-Power Thinker", icon: "N" }),
+  Object.freeze({ name: "epictetus", role: "Stoic Pragmatist", icon: "E" }),
+  Object.freeze({ name: "dre", role: "Note-Taker & Swarm Dispatcher", icon: "R" }),
+]);
 
 function getBrainDir(overrideDir = null) {
   if (typeof overrideDir === "string" && overrideDir.trim()) {
@@ -5276,6 +5284,108 @@ class AccountProxyManager {
         if (typeof body.title === "string" && body.title.trim()) {
           targetEntry.title = body.title.trim();
         }
+      } else if (action === "pass") {
+        const rawTo = typeof body.to === "string" ? body.to.trim() : "";
+        if (!rawTo) {
+          sendJson(400, { ok: false, error: "Target seat 'to' is required" });
+          return;
+        }
+        const prevHolder = typeof data.activeHolder === "string" ? data.activeHolder.trim() : "";
+        const prevLower = prevHolder.toLowerCase();
+        const targetLower = rawTo.toLowerCase();
+        const prevIdx = prevLower
+          ? data.seats.findIndex((s) => s && typeof s.name === "string" && s.name.trim().toLowerCase() === prevLower)
+          : -1;
+        const nextIdx = data.seats.findIndex(
+          (s) => s && typeof s.name === "string" && s.name.trim().toLowerCase() === targetLower
+        );
+        const targetName = nextIdx >= 0 ? String(data.seats[nextIdx].name).trim() : rawTo;
+        const wrappedPastLast =
+          data.seats.length > 1 && prevIdx === data.seats.length - 1 && nextIdx >= 0 && nextIdx < prevIdx;
+        if (body.nextRound === true || wrappedPastLast) {
+          data.round = (typeof data.round === "number" && Number.isFinite(data.round) ? Math.floor(data.round) : 1) + 1;
+        }
+        data.activeHolder = targetName;
+
+        const passText = typeof body.text === "string" ? body.text.trim() : "";
+        if (passText) {
+          const rawKind =
+            typeof body.kind === "string" && body.kind.trim() ? body.kind.trim().toLowerCase() : "note";
+          if (rawKind !== "note" && rawKind !== "dispatch") {
+            sendJson(400, { ok: false, error: "Pass entry kind must be 'note' or 'dispatch'" });
+            return;
+          }
+          const passEntry = {
+            id: `jb-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`,
+            round: data.round,
+            seat: typeof body.seat === "string" && body.seat.trim() ? body.seat.trim() : prevHolder || targetName,
+            text: passText,
+            kind: rawKind,
+            timestamp: nowIso,
+          };
+          if (typeof body.title === "string" && body.title.trim()) {
+            passEntry.title = body.title.trim();
+          }
+          data.entries.push(passEntry);
+        }
+      } else if (action === "nextround") {
+        data.round = (typeof data.round === "number" && Number.isFinite(data.round) ? Math.floor(data.round) : 1) + 1;
+      } else if (action === "addseat") {
+        const seatName = typeof body.name === "string" ? body.name.trim() : "";
+        if (!seatName) {
+          sendJson(400, { ok: false, error: "Seat name is required" });
+          return;
+        }
+        const seatRole = typeof body.role === "string" ? body.role.trim() : "";
+        const hasIcon = typeof body.icon === "string" && body.icon.trim().length > 0;
+        const seatIcon = hasIcon ? body.icon.trim() : seatName.charAt(0).toUpperCase();
+        if (data.seats.length === 0 && (!existing || data.entries.length === 0)) {
+          data.seats = JOHN_BOOK_DEFAULT_SEATS.map((s) => ({ ...s }));
+          if (!data.activeHolder) {
+            data.activeHolder = data.seats[0].name;
+          }
+        }
+        const seatNameLower = seatName.toLowerCase();
+        const existingSeat = data.seats.find(
+          (s) => s && typeof s.name === "string" && s.name.trim().toLowerCase() === seatNameLower
+        );
+        if (existingSeat) {
+          if (seatRole) existingSeat.role = seatRole;
+          if (hasIcon) existingSeat.icon = seatIcon;
+        } else {
+          data.seats.push({ name: seatName, role: seatRole, icon: seatIcon });
+        }
+      } else if (action === "removeseat") {
+        const seatName = typeof body.name === "string" ? body.name.trim() : "";
+        if (!seatName) {
+          sendJson(400, { ok: false, error: "Seat name is required" });
+          return;
+        }
+        const seatNameLower = seatName.toLowerCase();
+        data.seats = data.seats.filter(
+          (s) => !(s && typeof s.name === "string" && s.name.trim().toLowerCase() === seatNameLower)
+        );
+        if (typeof data.activeHolder === "string" && data.activeHolder.trim().toLowerCase() === seatNameLower) {
+          data.activeHolder = data.seats.length > 0 && data.seats[0]?.name ? String(data.seats[0].name) : "";
+        }
+      } else if (action === "settargetbar") {
+        const src =
+          body.targetBar && typeof body.targetBar === "object" && !Array.isArray(body.targetBar)
+            ? { ...body.targetBar, ...body }
+            : body;
+        const nextBar = { ...data.targetBar };
+        if (typeof src.label === "string") nextBar.label = src.label;
+        if (src.current !== undefined && src.current !== null) nextBar.current = String(src.current);
+        if (src.target !== undefined && src.target !== null) nextBar.target = String(src.target);
+        if (src.status !== undefined && src.status !== null) {
+          const st = typeof src.status === "string" ? src.status.trim().toLowerCase() : "";
+          if (!JOHN_BOOK_STATUS_VALUES.has(st)) {
+            sendJson(400, { ok: false, error: "Invalid targetBar status" });
+            return;
+          }
+          nextBar.status = st;
+        }
+        data.targetBar = nextBar;
       } else {
         const nestedEntry =
           body.entry && typeof body.entry === "object" && !Array.isArray(body.entry) ? body.entry : null;
@@ -9420,6 +9530,7 @@ module.exports = {
   applyAntigravityPreferencesToDir,
   syncOnboardingAcceptanceToAppStorage,
   JOHN_BOOK_CONV_ID_RE,
+  JOHN_BOOK_DEFAULT_SEATS,
   getBrainDir,
   isValidJohnBookConvId,
   resolveJohnBookPath,
