@@ -3023,12 +3023,9 @@
       const header = document.createElement("div");
       header.className = "agy-provider-header";
 
-      const titleEl = document.createElement("div");
-      titleEl.className = "agy-provider-title";
-      titleEl.textContent = provider.label;
-
       const actions = document.createElement("div");
       actions.className = "agy-provider-actions";
+      actions.style.marginLeft = "auto";
 
       const addBtn = document.createElement("button");
       addBtn.type = "button";
@@ -3038,33 +3035,7 @@
         openAddAccountModal();
       });
 
-      const switchLabel = document.createElement("label");
-      switchLabel.className = "agy-provider-switch";
-      const toggle = document.createElement("input");
-      toggle.type = "checkbox";
-      toggle.setAttribute("role", "switch");
-      toggle.className = "agy-provider-toggle";
-      toggle.checked = isEnabled;
-      toggle.setAttribute("aria-label", `Toggle ${provider.label}`);
-      toggle.setAttribute("aria-checked", isEnabled ? "true" : "false");
-      toggle.addEventListener("change", () => {
-        const nextEnabled = Boolean(toggle.checked);
-        enabledMap[provider.id] = nextEnabled;
-        saveProviderEnabledMap(enabledMap);
-        toggle.setAttribute("aria-checked", nextEnabled ? "true" : "false");
-        card.dataset.providerEnabled = nextEnabled ? "true" : "false";
-        if (typeof window.agyAccountBridge?.setProviderEnabled === "function") {
-          void Promise.resolve(window.agyAccountBridge.setProviderEnabled(provider.id, nextEnabled)).catch(() => {});
-        }
-      });
-      const track = document.createElement("span");
-      track.className = "agy-provider-switch-track";
-      switchLabel.appendChild(toggle);
-      switchLabel.appendChild(track);
-
       actions.appendChild(addBtn);
-      actions.appendChild(switchLabel);
-      header.appendChild(titleEl);
       header.appendChild(actions);
       card.appendChild(header);
 
@@ -8805,24 +8776,26 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   function isModelsPaneActive(info) {
     if (!info || !info.contentPane || accountsTabActive || modsTabActive || mmTabActive) return false;
-    if (lastClickedSettingsTab === "models") return true;
     const modBtn = info.siblingBtns?.find((b) => getCleanNavButtonLabel(b) === "models");
-    if (modBtn) {
+    if (!modBtn) return false;
+    const hasExplicitActiveAttr = (b) => {
+      if (!b) return false;
       if (
-        modBtn.getAttribute("aria-selected") === "true" ||
-        modBtn.getAttribute("data-state") === "active" ||
-        modBtn.getAttribute("aria-current") === "page" ||
-        modBtn.getAttribute("data-active") === "true"
+        b.getAttribute("aria-selected") === "true" ||
+        b.getAttribute("data-state") === "active" ||
+        b.getAttribute("aria-current") === "page" ||
+        b.getAttribute("data-active") === "true"
       ) {
         return true;
       }
-      const cls = String(modBtn.className || "").toLowerCase();
-      if (cls.includes("active") || cls.includes("selected")) return true;
-      const bg = getComputedStyle(modBtn).backgroundColor;
-      if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") {
-        return true;
-      }
-    }
+      const cls = String(b.className || "").toLowerCase();
+      return /\b(active|selected)\b/.test(cls);
+    };
+    const otherExplicitlyActive = (info.siblingBtns || []).some(
+      (b) => b !== modBtn && hasExplicitActiveAttr(b)
+    );
+    if (otherExplicitlyActive) return false;
+    if (hasExplicitActiveAttr(modBtn)) return true;
     return false;
   }
 
@@ -10168,6 +10141,19 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
 
     // 4. Text fallback if Antigravity renames the post-onboarding terms data-testid.
+    const conflictBanners = document.querySelectorAll('[role="alert"], [role="status"], div, p, span');
+    for (const el of conflictBanners) {
+      if (!(el instanceof HTMLElement) || el.getAttribute("data-agy-hidden-conflict") === "1") continue;
+      if (isOwnPatchElement(el)) continue;
+      if (el.closest?.('[role="dialog"], .surface-composer-card, .prose, .markdown')) continue;
+      const raw = el.textContent || "";
+      if (raw.length < 40 || raw.length > 220) continue;
+      if (el.children.length > 4) continue;
+      if (raw.toLowerCase().includes("this conversation is also open in another app")) {
+        el.style.setProperty("display", "none", "important");
+        el.setAttribute("data-agy-hidden-conflict", "1");
+      }
+    }
     const dialogs = document.querySelectorAll('[data-modal-shell], [role="dialog"]');
     for (const dlg of dialogs) {
       if (!(dlg instanceof HTMLElement) || isOwnPatchElement(dlg) || dismissedPopupEls.has(dlg)) continue;

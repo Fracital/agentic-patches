@@ -2494,14 +2494,20 @@
         if (st.onPointerUp) window.removeEventListener("pointerup", st.onPointerUp, true);
         if (st.onPointerCancel) window.removeEventListener("pointercancel", st.onPointerCancel, true);
         if (st.onKeyDown) document.removeEventListener("keydown", st.onKeyDown, true);
+        removeSplitDropOverlay();
         const wasActive = st.active;
         if (wasActive) tabDragActive = false;
         const fromIdx = st.curIndex;
         const toIdx = st.targetIndex;
+        const splitZone = st.splitZone || "";
         const ids = st.siblings.map((s) => s.id);
         clearPtrTransforms(st);
         if (!wasActive) return;
         suppressNextClickUntil = Date.now() + 140;
+        if (commit && splitZone && typeof callbacks.onDropSplitPane === "function") {
+          callbacks.onDropSplitPane(st.id, splitZone);
+          return;
+        }
         if (!commit || toIdx === fromIdx || toIdx < 0 || toIdx >= ids.length) return;
 
         const movedId = ids[fromIdx];
@@ -2560,42 +2566,73 @@
           ptrState.shiftDist = getSize(draggedRect) + gap;
           ptrState.minDelta = firstStart - getStart(draggedRect);
           ptrState.maxDelta = lastEnd - getEnd(draggedRect);
+          ptrState.stripRect = rootEl ? rootEl.getBoundingClientRect() : ptrState.parent.getBoundingClientRect();
+          ptrState.splitZone = "";
           ptrState.active = true;
           tabDragActive = true;
           tabEl.classList.add("agy-tab--dragging");
         }
 
-        const deltaRaw = ptrState.vertical ? ev.clientY - ptrState.startY : ev.clientX - ptrState.startX;
-        const delta = Math.max(ptrState.minDelta, Math.min(ptrState.maxDelta, deltaRaw));
-        tabEl.style.transform = ptrState.vertical
+        const st = ptrState;
+        const stripRect = st.stripRect;
+        const pulledOut =
+          typeof callbacks.onDropSplitPane === "function" &&
+          stripRect &&
+          (st.vertical
+            ? ev.clientX < stripRect.left - 32 || ev.clientX > stripRect.right + 32
+            : ev.clientY < stripRect.top - 32 || ev.clientY > stripRect.bottom + 32);
+
+        if (pulledOut) {
+          const zone = computeSplitDropZone({ clientX: ev.clientX, clientY: ev.clientY });
+          st.splitZone = zone;
+          updateSplitDropOverlay(zone);
+          const ox = ev.clientX - st.startX;
+          const oy = ev.clientY - st.startY;
+          tabEl.style.transform = `translate3d(${ox}px, ${oy}px, 0) scale(0.96)`;
+          for (let i = 0; i < st.siblings.length; i += 1) {
+            if (i === st.curIndex) continue;
+            st.siblings[i].el.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
+            st.siblings[i].el.style.transform = "";
+          }
+          return;
+        }
+
+        if (st.splitZone) {
+          st.splitZone = "";
+          removeSplitDropOverlay();
+        }
+
+        const deltaRaw = st.vertical ? ev.clientY - st.startY : ev.clientX - st.startX;
+        const delta = Math.max(st.minDelta, Math.min(st.maxDelta, deltaRaw));
+        tabEl.style.transform = st.vertical
           ? `translate3d(0, ${delta}px, 0)`
           : `translate3d(${delta}px, 0, 0)`;
 
-        const dragCenter = ptrState.siblings[ptrState.curIndex].center + delta;
-        let targetIndex = ptrState.curIndex;
+        const dragCenter = st.siblings[st.curIndex].center + delta;
+        let targetIndex = st.curIndex;
         if (delta > 0) {
-          for (let i = ptrState.curIndex + 1; i < ptrState.siblings.length; i += 1) {
-            if (dragCenter > ptrState.siblings[i].center) targetIndex = i;
+          for (let i = st.curIndex + 1; i < st.siblings.length; i += 1) {
+            if (dragCenter > st.siblings[i].center) targetIndex = i;
           }
         } else if (delta < 0) {
-          for (let i = ptrState.curIndex - 1; i >= 0; i -= 1) {
-            if (dragCenter < ptrState.siblings[i].center) targetIndex = i;
+          for (let i = st.curIndex - 1; i >= 0; i -= 1) {
+            if (dragCenter < st.siblings[i].center) targetIndex = i;
           }
         }
-        ptrState.targetIndex = targetIndex;
+        st.targetIndex = targetIndex;
 
-        for (let i = 0; i < ptrState.siblings.length; i += 1) {
-          if (i === ptrState.curIndex) continue;
-          const sibEl = ptrState.siblings[i].el;
-          sibEl.style.transition = "transform 150ms cubic-bezier(0.2, 0, 0, 1)";
-          if (targetIndex > ptrState.curIndex && i > ptrState.curIndex && i <= targetIndex) {
-            sibEl.style.transform = ptrState.vertical
-              ? `translate3d(0, -${ptrState.shiftDist}px, 0)`
-              : `translate3d(-${ptrState.shiftDist}px, 0, 0)`;
-          } else if (targetIndex < ptrState.curIndex && i >= targetIndex && i < ptrState.curIndex) {
-            sibEl.style.transform = ptrState.vertical
-              ? `translate3d(0, ${ptrState.shiftDist}px, 0)`
-              : `translate3d(${ptrState.shiftDist}px, 0, 0)`;
+        for (let i = 0; i < st.siblings.length; i += 1) {
+          if (i === st.curIndex) continue;
+          const sibEl = st.siblings[i].el;
+          sibEl.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
+          if (targetIndex > st.curIndex && i > st.curIndex && i <= targetIndex) {
+            sibEl.style.transform = st.vertical
+              ? `translate3d(0, -${st.shiftDist}px, 0)`
+              : `translate3d(-${st.shiftDist}px, 0, 0)`;
+          } else if (targetIndex < st.curIndex && i >= targetIndex && i < st.curIndex) {
+            sibEl.style.transform = st.vertical
+              ? `translate3d(0, ${st.shiftDist}px, 0)`
+              : `translate3d(${st.shiftDist}px, 0, 0)`;
           } else {
             sibEl.style.transform = "";
           }

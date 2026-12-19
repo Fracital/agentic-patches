@@ -1064,6 +1064,12 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(src, /planEl\.textContent = hasLbRank \? `#\$\{lbRank\}` : "";/);
   assert.match(src, /addBadge\("agy-acct-badge--muted", "MiniMax"\);/);
   assert.match(src, /addBadge\("agy-acct-badge--muted", providerName\);/);
+  assert.match(tabStripSrc, /const pulledOut =/);
+  assert.match(tabStripSrc, /updateSplitDropOverlay\(zone\);/);
+  assert.match(tabStripSrc, /callbacks\.onDropSplitPane\(st\.id, splitZone\)/);
+  assert.doesNotMatch(src, /titleEl\.textContent = provider\.label;/);
+  assert.doesNotMatch(src, /if \(lastClickedSettingsTab === "models"\) return true;/);
+  assert.match(src, /data-agy-hidden-conflict/);
   assert.match(tabStripSrc, /applyActiveTabOptimistic,\s*\n\s*setMultiMonitorInfo:/);
   assert.match(tabStripSrc, /suppressNextClickUntil/);
   assert.match(tabStripSrc, /setAttribute\("draggable", "false"\)/);
@@ -1111,7 +1117,10 @@ test("bindTabDragHandlers drags horizontally and reorders tabOrder even when sta
   const tabA = makeEl("a", 0, 100);
   const tabB = makeEl("b", 104, 100);
   const tabC = makeEl("c", 208, 100);
-  const parent = { children: [tabA, tabB, tabC] };
+  const parent = {
+    children: [tabA, tabB, tabC],
+    getBoundingClientRect: () => ({ left: 0, right: 320, top: 0, bottom: 32, width: 320, height: 32 }),
+  };
   for (const el of parent.children) el.parentElement = parent;
 
   let committed = null;
@@ -1123,10 +1132,15 @@ test("bindTabDragHandlers drags horizontally and reorders tabOrder even when sta
     "window",
     "document",
     "state",
+    "rootEl",
+    "callbacks",
     "sanitizeTabStripState",
     "getCurrentNonPinnedTabIds",
     "commitState",
     "syncNativeSidebarPinnedOrder",
+    "removeSplitDropOverlay",
+    "computeSplitDropZone",
+    "updateSplitDropOverlay",
     "setTabDragActive",
     "setSuppressUntil",
     `${tabStripSrc
@@ -1143,10 +1157,15 @@ test("bindTabDragHandlers drags horizontally and reorders tabOrder even when sta
       removeEventListener: (type) => docListeners.delete(type),
     },
     mockState,
+    null,
+    {},
     (s) => ({ ...s, pinnedIds: [...s.pinnedIds], tabOrder: [...s.tabOrder] }),
     () => ["a", "b", "c"],
     (next) => { committed = next; },
     (order) => { syncedOrder = order; },
+    () => {},
+    () => "left",
+    () => {},
     (v) => { tabDragActive = v; },
     (v) => { suppressNextClickUntil = v; }
   );

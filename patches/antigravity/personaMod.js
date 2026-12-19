@@ -3618,6 +3618,13 @@ function createTokenmaxxingManager({
       null;
     const daemonInstalled = Boolean(serviceCfg);
     const timerActive = serviceState?.lastSchedulerActive === true;
+    if (
+      connected &&
+      !leaderboardCache.inFlight &&
+      (!leaderboardCache.fetchedAtMs || now() - leaderboardCache.fetchedAtMs >= LEADERBOARD_CACHE_TTL_MS)
+    ) {
+      void refreshLeaderboard(false).catch(() => {});
+    }
     return {
       connected,
       apiUrl: activeAcct?.apiUrl || cfg?.apiUrl || TOKENMAXXING_DEFAULT_API_URL,

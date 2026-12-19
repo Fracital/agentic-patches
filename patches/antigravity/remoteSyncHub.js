@@ -1027,8 +1027,18 @@ class RemoteSyncHubServer {
           sendJson(res, 200, await this.accountManager.setAutoSwitch(Boolean(body?.enabled)));
           return;
         }
-        if (pathname.startsWith("/account/persona/") && typeof this.accountManager.handlePersonaApiRequest === "function") {
-          const subPath = "/_agy/persona/" + pathname.slice("/account/persona/".length);
+        if (
+          (pathname.startsWith("/account/persona/") ||
+            pathname.startsWith("/account/providers/") ||
+            pathname.startsWith("/account/tokenmaxxing/")) &&
+          typeof this.accountManager.handlePersonaApiRequest === "function"
+        ) {
+          const prefix = pathname.startsWith("/account/persona/")
+            ? ["/account/persona/", "/_agy/persona/"]
+            : pathname.startsWith("/account/providers/")
+              ? ["/account/providers/", "/_agy/providers/"]
+              : ["/account/tokenmaxxing/", "/_agy/tokenmaxxing/"];
+          const subPath = prefix[1] + pathname.slice(prefix[0].length);
           const body = method === "POST" ? await readJsonBody(req) : null;
           const bodyBuf = body ? Buffer.from(JSON.stringify(body), "utf8") : Buffer.alloc(0);
           await this.accountManager.handlePersonaApiRequest(subPath, req, res, bodyBuf);

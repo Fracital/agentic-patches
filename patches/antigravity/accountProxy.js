@@ -2359,6 +2359,39 @@ class AccountProxyManager {
 
   applyRemoteCredentialBundle(bundle, opts = {}) {
     const syncClaude = opts.syncClaude !== false;
+  if (bundle.minimaxAccounts && typeof bundle.minimaxAccounts === "object") {
+    try {
+      const mgr = personaMod.createMinimaxLoginManager({
+        authPath: path.join(getAgenticConfigDir(), "minimax-auth.json"),
+      });
+      mgr.importAccountsBundle(bundle.minimaxAccounts);
+      filesWritten += 1;
+    } catch {}
+  }
+  if (bundle.providerStores && typeof bundle.providerStores === "object") {
+    const cfgDir = getAgenticConfigDir();
+    const allowedStores = new Set([
+      "minimax-auth.json",
+      "claude-providers.json",
+      "aistudio-accounts.json",
+      "opencode-accounts.json",
+      "chatgpt-accounts.json",
+      "tokenmaxxing-accounts.json",
+    ]);
+    for (const [fname, data] of Object.entries(bundle.providerStores)) {
+      if (!allowedStores.has(fname) || !data || typeof data !== "object") continue;
+      try {
+        const dest = path.join(cfgDir, fname);
+        const existing = readJsonSafe(dest, null);
+        const existingCount = Array.isArray(existing?.accounts) ? existing.accounts.length : 0;
+        const incomingCount = Array.isArray(data?.accounts) ? data.accounts.length : 0;
+        if (!existing || incomingCount >= existingCount) {
+          writeFileAtomic(dest, Buffer.from(JSON.stringify(data, null, 2) + "\n", "utf8"), 0o600);
+          filesWritten += 1;
+        }
+      } catch {}
+    }
+  }
     const extracted = extractRemoteCredentialBundle(bundle, getProfilesSnapshotDir(), {
       syncClaude,
       homeDir: getHome(),
@@ -7189,6 +7222,27 @@ function buildLocalCredentialBundle() {
       } catch {}
       return null;
     })(),
+    providerStores: (() => {
+      const cfgDir = getAgenticConfigDir();
+      const files = [
+        "minimax-auth.json",
+        "claude-providers.json",
+        "aistudio-accounts.json",
+        "opencode-accounts.json",
+        "chatgpt-accounts.json",
+        "tokenmaxxing-accounts.json",
+      ];
+      const out = {};
+      for (const fname of files) {
+        try {
+          const p = path.join(cfgDir, fname);
+          if (fs.existsSync(p)) {
+            out[fname] = JSON.parse(fs.readFileSync(p, "utf8"));
+          }
+        } catch {}
+      }
+      return out;
+    })(),
   };
 }
 
@@ -7233,6 +7287,39 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
   }
 
   const syncClaude = opts.syncClaude !== false;
+  if (bundle.minimaxAccounts && typeof bundle.minimaxAccounts === "object") {
+    try {
+      const mgr = personaMod.createMinimaxLoginManager({
+        authPath: path.join(getAgenticConfigDir(), "minimax-auth.json"),
+      });
+      mgr.importAccountsBundle(bundle.minimaxAccounts);
+      filesWritten += 1;
+    } catch {}
+  }
+  if (bundle.providerStores && typeof bundle.providerStores === "object") {
+    const cfgDir = getAgenticConfigDir();
+    const allowedStores = new Set([
+      "minimax-auth.json",
+      "claude-providers.json",
+      "aistudio-accounts.json",
+      "opencode-accounts.json",
+      "chatgpt-accounts.json",
+      "tokenmaxxing-accounts.json",
+    ]);
+    for (const [fname, data] of Object.entries(bundle.providerStores)) {
+      if (!allowedStores.has(fname) || !data || typeof data !== "object") continue;
+      try {
+        const dest = path.join(cfgDir, fname);
+        const existing = readJsonSafe(dest, null);
+        const existingCount = Array.isArray(existing?.accounts) ? existing.accounts.length : 0;
+        const incomingCount = Array.isArray(data?.accounts) ? data.accounts.length : 0;
+        if (!existing || incomingCount >= existingCount) {
+          writeFileAtomic(dest, Buffer.from(JSON.stringify(data, null, 2) + "\n", "utf8"), 0o600);
+          filesWritten += 1;
+        }
+      } catch {}
+    }
+  }
   const targetHome = opts.homeDir ? path.resolve(opts.homeDir) : null;
   const targetClaudeStateDir = opts.claudeStateDir
     ? path.resolve(opts.claudeStateDir)
@@ -7385,15 +7472,6 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
           writeClaudeProfile(pName, val);
         }
       }
-      if (bundle.minimaxAccounts && typeof bundle.minimaxAccounts === "object") {
-        try {
-          const mgr = personaMod.createMinimaxLoginManager({
-            authPath: path.join(getAgenticConfigDir(), "minimax-auth.json"),
-          });
-          mgr.importAccountsBundle(bundle.minimaxAccounts);
-        } catch {}
-      }
-
       if (bundle.claudeProfiles && typeof bundle.claudeProfiles === "object") {
         for (const [pName, b64] of Object.entries(bundle.claudeProfiles)) {
           if (syncedClaudeProfiles.includes(pName)) continue;
