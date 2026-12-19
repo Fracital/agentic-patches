@@ -3915,6 +3915,7 @@ html.agy-theme-light {
 #agy-browser-tabstrip.agy-tabstrip--top .agy-tab-group,
 #agy-browser-tabstrip.agy-tabstrip--top .agy-tab-group-members,
 #agy-browser-tabstrip.agy-tabstrip--top .agy-tab,
+#agy-browser-tabstrip.agy-tabstrip--top .agy-tab *,
 #agy-browser-tabstrip.agy-tabstrip--top .agy-tab-group-pill,
 #agy-browser-tabstrip.agy-tabstrip--top .agy-tabstrip-action,
 #agy-browser-tabstrip.agy-tabstrip--top .agy-tabstrip-actions,

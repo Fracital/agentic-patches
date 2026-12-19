@@ -1052,12 +1052,18 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   const cssSrc = fs.readFileSync(path.resolve("/home/dev/src/agentic-patches/patches/antigravity/live.css"), "utf8");
   assert.match(tabStripSrc, /addEventListener\("dragstart", \(ev\) => ev\.preventDefault\(\)\)/);
   assert.match(tabStripSrc, /window\.addEventListener\("pointermove", onPointerMove, true\)/);
-  assert.match(tabStripSrc, /const vertical = state\.position === "left" \|\| state\.position === "right";/);
+  assert.match(tabStripSrc, /Math\.abs\(rects\[1\]\.top - rects\[0\]\.top\) > Math\.abs\(rects\[1\]\.left - rects\[0\]\.left\)/);
   assert.match(tabStripSrc, /translate3d\(0,/);
   assert.match(tabStripSrc, /shiftDist/);
   assert.doesNotMatch(cssSrc, /\.agy-menu-plan\[data-plan="/);
   assert.match(cssSrc, /-webkit-user-drag:\s*none;/);
+  assert.match(cssSrc, /#agy-browser-tabstrip\.agy-tabstrip--top \.agy-tab \*,/);
   assert.doesNotMatch(cssSrc, /\.agy-tab--dragging\s*\{[^}]*pointer-events:\s*none;/);
+  assert.doesNotMatch(src, /Tokenmaxxing \\u00b7 Daemon/);
+  assert.doesNotMatch(src, /daemonActive \? "\\u00b7 Daemon"/);
+  assert.match(src, /planEl\.textContent = hasLbRank \? `#\$\{lbRank\}` : "";/);
+  assert.match(src, /addBadge\("agy-acct-badge--muted", "MiniMax"\);/);
+  assert.match(src, /addBadge\("agy-acct-badge--muted", providerName\);/);
   assert.match(tabStripSrc, /applyActiveTabOptimistic,\s*\n\s*setMultiMonitorInfo:/);
   assert.match(tabStripSrc, /suppressNextClickUntil/);
   assert.match(tabStripSrc, /setAttribute\("draggable", "false"\)/);
@@ -1075,4 +1081,86 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(src, /orchRowEl\.querySelector\?\.\(":scope > span\.ml-auto"\)/);
   assert.equal(helpers.resolvePersonaDisplayInfo(state, "raw@minimax:MiniMax-M4").label, "MiniMax-M4 High");
   assert.equal(helpers.resolvePersonaDisplayInfo(state, "kali-gamma@minimax:MiniMax-M4").label, "Kali Gamma MiniMax-M4 High");
+});
+
+test("bindTabDragHandlers drags horizontally and reorders tabOrder even when state.position is left", () => {
+  const tabStripSrc = fs.readFileSync(path.resolve("/home/dev/src/agentic-patches/patches/antigravity/tabStrip.js"), "utf8");
+  const start = tabStripSrc.indexOf("function bindTabDragHandlers(tabEl, tab)");
+  const end = tabStripSrc.indexOf("\n    function createTabElement(", start);
+  assert.ok(start > 0 && end > start);
+
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const makeEl = (id, left, width) => {
+    const listeners = new Map();
+    const classes = new Set(["agy-tab"]);
+    return {
+      dataset: { convId: id, pinned: "0" },
+      style: { transform: "", transition: "" },
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+      },
+      addEventListener: (type, fn) => listeners.set(type, fn),
+      getBoundingClientRect: () => ({ left, right: left + width, top: 0, bottom: 32, width, height: 32 }),
+      emit: (type, ev) => listeners.get(type)?.(ev),
+    };
+  };
+
+  const tabA = makeEl("a", 0, 100);
+  const tabB = makeEl("b", 104, 100);
+  const tabC = makeEl("c", 208, 100);
+  const parent = { children: [tabA, tabB, tabC] };
+  for (const el of parent.children) el.parentElement = parent;
+
+  let committed = null;
+  let syncedOrder = null;
+  let tabDragActive = false;
+  let suppressNextClickUntil = 0;
+  const mockState = { position: "left", tabBarEnabled: true, tabBarPosition: "top", pinnedIds: [], tabOrder: ["a", "b", "c"] };
+  const bindTabDragHandlers = new Function(
+    "window",
+    "document",
+    "state",
+    "sanitizeTabStripState",
+    "getCurrentNonPinnedTabIds",
+    "commitState",
+    "syncNativeSidebarPinnedOrder",
+    "setTabDragActive",
+    "setSuppressUntil",
+    `${tabStripSrc
+      .slice(start, end)
+      .replace(/tabDragActive = (true|false);/g, "setTabDragActive($1);")
+      .replace(/suppressNextClickUntil = ([^;]+);/g, "setSuppressUntil($1);")}\nreturn bindTabDragHandlers;`
+  )(
+    {
+      addEventListener: (type, fn) => winListeners.set(type, fn),
+      removeEventListener: (type) => winListeners.delete(type),
+    },
+    {
+      addEventListener: (type, fn) => docListeners.set(type, fn),
+      removeEventListener: (type) => docListeners.delete(type),
+    },
+    mockState,
+    (s) => ({ ...s, pinnedIds: [...s.pinnedIds], tabOrder: [...s.tabOrder] }),
+    () => ["a", "b", "c"],
+    (next) => { committed = next; },
+    (order) => { syncedOrder = order; },
+    (v) => { tabDragActive = v; },
+    (v) => { suppressNextClickUntil = v; }
+  );
+
+  bindTabDragHandlers(tabA, { id: "a" });
+  tabA.emit("pointerdown", { button: 0, pointerId: 1, clientX: 50, clientY: 16, target: tabA, preventDefault() {} });
+  winListeners.get("pointermove")?.({ pointerId: 1, clientX: 180, clientY: 16 });
+  assert.equal(tabDragActive, true);
+  assert.match(tabA.style.transform, /^translate3d\(130px, 0, 0\)$/);
+  assert.equal(tabB.style.transform, "translate3d(-104px, 0, 0)");
+
+  winListeners.get("pointerup")?.({ pointerId: 1 });
+  assert.equal(tabDragActive, false);
+  assert.ok(suppressNextClickUntil > 0);
+  assert.deepEqual(committed?.tabOrder, ["b", "a", "c"]);
+  assert.deepEqual(syncedOrder, ["b", "a", "c"]);
 });

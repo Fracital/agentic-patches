@@ -2422,7 +2422,7 @@
       b.textContent = text;
       badges.appendChild(b);
     };
-    addBadge("agy-acct-badge--muted", `MiniMax \u00b7 ${authLabel} \u00b7 ${regionLabel}`);
+    addBadge("agy-acct-badge--muted", "MiniMax");
     if (!inPool) addBadge("agy-acct-badge--off", "Off");
     if (inCooldown) {
       const remSec = Math.max(1, Math.ceil((Number(acct.cooldownUntilMs) - Date.now()) / 1000));
@@ -2434,8 +2434,8 @@
     const planEl = document.createElement("span");
     planEl.className = "agy-acct-plan";
     planEl.dataset.plan = "minimax";
-    planEl.textContent = `\u00b7 ${authLabel}`;
-    planEl.title = `MiniMax (${authLabel} - ${regionLabel})`;
+    planEl.textContent = String(acct?.plan || "").trim();
+    planEl.title = acct?.plan ? `MiniMax (${acct.plan})` : "MiniMax";
     row.appendChild(planEl);
 
     const rings = document.createElement("span");
@@ -2644,8 +2644,7 @@
       b.textContent = text;
       badges.appendChild(b);
     };
-    const providerSub = providerId === "opencode" ? "OpenCode" : `${providerName} \u00b7 ${authLabel}`;
-    addBadge("agy-acct-badge--muted", providerSub);
+    addBadge("agy-acct-badge--muted", providerName);
     if (!inPool) addBadge("agy-acct-badge--off", "Off");
     if (inCooldown) {
       const remSec = Math.max(1, Math.ceil((Number(acct.cooldownUntilMs) - Date.now()) / 1000));
@@ -2657,8 +2656,8 @@
     const planEl = document.createElement("span");
     planEl.className = "agy-acct-plan";
     planEl.dataset.plan = providerId;
-    planEl.textContent = providerId === "opencode" ? "" : `\u00b7 ${authLabel}`;
-    planEl.title = `${providerName} (${authLabel})`;
+    planEl.textContent = String(acct?.plan || "").trim();
+    planEl.title = acct?.plan ? `${providerName} (${acct.plan})` : providerName;
     row.appendChild(planEl);
 
     const rings = document.createElement("span");
@@ -2814,7 +2813,7 @@
     badges.className = "agy-acct-badges";
     const badge = document.createElement("span");
     badge.className = "agy-acct-badge agy-acct-badge--muted";
-    badge.textContent = daemonActive ? "Tokenmaxxing \u00b7 Daemon" : "Tokenmaxxing";
+    badge.textContent = "Tokenmaxxing";
     badges.appendChild(badge);
     if (!enabled) {
       const offBadge = document.createElement("span");
@@ -2828,8 +2827,16 @@
     const planEl = document.createElement("span");
     planEl.className = "agy-acct-plan";
     planEl.dataset.plan = "tokenmaxxing";
-    planEl.textContent = daemonActive ? "\u00b7 Daemon" : "";
-    planEl.title = "Tokenmaxxing usage sync";
+    const lbRank = Number(tmState?.leaderboardRank);
+    const hasLbRank = Number.isFinite(lbRank) && lbRank > 0;
+    const lbSpend = Number(tmState?.leaderboardSpendUsd);
+    const lbPeriod = String(tmState?.leaderboardPeriod || "30d").trim();
+    planEl.textContent = hasLbRank ? `#${lbRank}` : "";
+    planEl.title = hasLbRank
+      ? Number.isFinite(lbSpend)
+        ? `Rank #${lbRank} ($${lbSpend.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} spend, ${lbPeriod})`
+        : `Rank #${lbRank} (${lbPeriod})`
+      : "Tokenmaxxing usage sync";
     row.appendChild(planEl);
 
     const rings = document.createElement("span");

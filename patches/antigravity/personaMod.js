@@ -1076,6 +1076,87 @@ function createMinimaxLoginManager({
   const resolvedAccountsPath = accountsPath || path.join(path.dirname(authPath), "minimax-accounts.json");
   let activeLogin = null;
   let pollTimer = null;
+  let leaderboardCache = {
+    fetchedAtMs: 0,
+    loginKey: "",
+    rank: null,
+    spendUsd: null,
+    total: 0,
+    period: "30d",
+    inFlight: null,
+  };
+  const LEADERBOARD_CACHE_TTL_MS = 5 * 60_000;
+
+  async function refreshLeaderboard(force = false) {
+    const store = ensureMigrated();
+    const cfg = readTokenmaxxingConfig(configPath);
+    const activeAcct = store.accounts.find((a) => a.id === store.activeId) || null;
+    const login = String(activeAcct?.login || "").trim().toLowerCase();
+    const nowMs = now();
+    if (
+      !force &&
+      leaderboardCache.fetchedAtMs > 0 &&
+      leaderboardCache.loginKey === login &&
+      nowMs - leaderboardCache.fetchedAtMs < LEADERBOARD_CACHE_TTL_MS
+    ) {
+      return leaderboardCache;
+    }
+    if (leaderboardCache.inFlight) return leaderboardCache.inFlight;
+    const apiUrl = (activeAcct?.apiUrl || cfg?.apiUrl || TOKENMAXXING_DEFAULT_API_URL).replace(/\/+$/, "");
+    const headers = {
+      Accept: "application/json",
+      "User-Agent": TOKENMAXXING_USER_AGENT,
+    };
+    const token = activeAcct?.token || cfg?.token || "";
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const task = (async () => {
+      try {
+        const resp = await fetchImpl(`${apiUrl}/leaderboard`, { method: "GET", headers });
+        if (!resp.ok) return leaderboardCache;
+        const body = await resp.json();
+        const rawEntries = Array.isArray(body?.entries) ? body.entries : Array.isArray(body) ? body : [];
+        const entries = rawEntries
+          .filter((e) => e && typeof e === "object")
+          .slice()
+          .sort((a, b) => (Number(b.spendUsd) || 0) - (Number(a.spendUsd) || 0));
+        const total = Number(body?.total) || entries.length;
+        const period = readString(body, "window") || readString(body, "period") || "30d";
+        let rank = null;
+        let spendUsd = null;
+        if (login) {
+          const idx = entries.findIndex(
+            (e) => String(e?.user?.login || e?.login || "").trim().toLowerCase() === login
+          );
+          if (idx >= 0) {
+            const matched = entries[idx];
+            rank = Number.isFinite(Number(matched.rank)) && Number(matched.rank) > 0 ? Number(matched.rank) : idx + 1;
+            spendUsd = Number.isFinite(Number(matched.spendUsd)) ? Number(matched.spendUsd) : null;
+          }
+        }
+        if (rank === null && body?.viewerRank && typeof body.viewerRank === "object") {
+          const vr = Number(body.viewerRank.rank);
+          const vs = Number(body.viewerRank.spendUsd);
+          if (Number.isFinite(vr) && vr > 0) rank = vr;
+          if (Number.isFinite(vs)) spendUsd = vs;
+        }
+        leaderboardCache = {
+          fetchedAtMs: now(),
+          loginKey: login,
+          rank,
+          spendUsd,
+          total,
+          period,
+          inFlight: null,
+        };
+      } catch {
+        leaderboardCache.inFlight = null;
+      }
+      return leaderboardCache;
+    })();
+    leaderboardCache.inFlight = task;
+    return task;
+  }
 
   function stopPolling() {
     if (pollTimer) {
@@ -3197,6 +3278,87 @@ function createTokenmaxxingManager({
 } = {}) {
   let activeLogin = null;
   let pollTimer = null;
+  let leaderboardCache = {
+    fetchedAtMs: 0,
+    loginKey: "",
+    rank: null,
+    spendUsd: null,
+    total: 0,
+    period: "30d",
+    inFlight: null,
+  };
+  const LEADERBOARD_CACHE_TTL_MS = 5 * 60_000;
+
+  async function refreshLeaderboard(force = false) {
+    const store = ensureMigrated();
+    const cfg = readTokenmaxxingConfig(configPath);
+    const activeAcct = store.accounts.find((a) => a.id === store.activeId) || null;
+    const login = String(activeAcct?.login || "").trim().toLowerCase();
+    const nowMs = now();
+    if (
+      !force &&
+      leaderboardCache.fetchedAtMs > 0 &&
+      leaderboardCache.loginKey === login &&
+      nowMs - leaderboardCache.fetchedAtMs < LEADERBOARD_CACHE_TTL_MS
+    ) {
+      return leaderboardCache;
+    }
+    if (leaderboardCache.inFlight) return leaderboardCache.inFlight;
+    const apiUrl = (activeAcct?.apiUrl || cfg?.apiUrl || TOKENMAXXING_DEFAULT_API_URL).replace(/\/+$/, "");
+    const headers = {
+      Accept: "application/json",
+      "User-Agent": TOKENMAXXING_USER_AGENT,
+    };
+    const token = activeAcct?.token || cfg?.token || "";
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const task = (async () => {
+      try {
+        const resp = await fetchImpl(`${apiUrl}/leaderboard`, { method: "GET", headers });
+        if (!resp.ok) return leaderboardCache;
+        const body = await resp.json();
+        const rawEntries = Array.isArray(body?.entries) ? body.entries : Array.isArray(body) ? body : [];
+        const entries = rawEntries
+          .filter((e) => e && typeof e === "object")
+          .slice()
+          .sort((a, b) => (Number(b.spendUsd) || 0) - (Number(a.spendUsd) || 0));
+        const total = Number(body?.total) || entries.length;
+        const period = readString(body, "window") || readString(body, "period") || "30d";
+        let rank = null;
+        let spendUsd = null;
+        if (login) {
+          const idx = entries.findIndex(
+            (e) => String(e?.user?.login || e?.login || "").trim().toLowerCase() === login
+          );
+          if (idx >= 0) {
+            const matched = entries[idx];
+            rank = Number.isFinite(Number(matched.rank)) && Number(matched.rank) > 0 ? Number(matched.rank) : idx + 1;
+            spendUsd = Number.isFinite(Number(matched.spendUsd)) ? Number(matched.spendUsd) : null;
+          }
+        }
+        if (rank === null && body?.viewerRank && typeof body.viewerRank === "object") {
+          const vr = Number(body.viewerRank.rank);
+          const vs = Number(body.viewerRank.spendUsd);
+          if (Number.isFinite(vr) && vr > 0) rank = vr;
+          if (Number.isFinite(vs)) spendUsd = vs;
+        }
+        leaderboardCache = {
+          fetchedAtMs: now(),
+          loginKey: login,
+          rank,
+          spendUsd,
+          total,
+          period,
+          inFlight: null,
+        };
+      } catch {
+        leaderboardCache.inFlight = null;
+      }
+      return leaderboardCache;
+    })();
+    leaderboardCache.inFlight = task;
+    return task;
+  }
 
   function stopPolling() {
     if (pollTimer) {
@@ -3473,6 +3635,10 @@ function createTokenmaxxingManager({
       syncedSessions: Number(agySource?.sessions) || 0,
       syncedSpendUsd: Number(agySource?.spendUsd) || 0,
       pendingRows: countPendingUsageRows(),
+      leaderboardRank: leaderboardCache.rank,
+      leaderboardSpendUsd: leaderboardCache.spendUsd,
+      leaderboardTotal: leaderboardCache.total,
+      leaderboardPeriod: leaderboardCache.period,
     };
   }
 
@@ -3727,6 +3893,7 @@ function createTokenmaxxingManager({
     try {
       result = await resp.json();
     } catch {}
+    await refreshLeaderboard(true).catch(() => {});
     return { ok: true, statusCode: resp.status, days: days.length, result };
   }
 
@@ -3736,6 +3903,7 @@ function createTokenmaxxingManager({
     usageLogPath,
     getLocalSummary,
     getState: getLocalSummary,
+    refreshLeaderboard,
     listAccounts,
     addOrUpdateAccount,
     setActiveAccount,

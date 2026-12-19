@@ -1224,7 +1224,9 @@
       const vp = currentViewportEl;
       const track = currentTabsTrackEl;
       if (!vp || !track) return;
-      const horizontal = state.position === "top" || state.position === "bottom";
+      const horizontal = state.tabBarEnabled
+        ? state.tabBarPosition === "top" || state.tabBarPosition === "bottom"
+        : state.position === "top" || state.position === "bottom";
       if (!horizontal) {
         vp.dataset.canScrollLeft = "0";
         vp.dataset.canScrollRight = "0";
@@ -1951,7 +1953,9 @@
 
     function getDropPlacement(ev, el) {
       const rect = el.getBoundingClientRect();
-      const horizontal = state.position === "top" || state.position === "bottom";
+      const horizontal = state.tabBarEnabled
+        ? state.tabBarPosition === "top" || state.tabBarPosition === "bottom"
+        : state.position === "top" || state.position === "bottom";
       if (horizontal) {
         return ev.clientX >= rect.left + rect.width / 2 ? "after" : "before";
       }
@@ -2520,10 +2524,8 @@
 
       const onPointerMove = (ev) => {
         if (!ptrState || ev.pointerId !== ptrState.pointerId) return;
-        const coord = ptrState.vertical ? ev.clientY : ev.clientX;
-        const deltaRaw = coord - ptrState.startCoord;
         if (!ptrState.active) {
-          if (Math.abs(deltaRaw) < 4) return;
+          if (Math.hypot(ev.clientX - ptrState.startX, ev.clientY - ptrState.startY) < 4) return;
           const sibEls = Array.from(ptrState.parent.children).filter(
             (el) => el.classList?.contains?.("agy-tab") && (el.dataset?.pinned === "1") === ptrState.pinned
           );
@@ -2533,9 +2535,14 @@
             return;
           }
           const rects = sibEls.map((el) => el.getBoundingClientRect());
-          const getStart = (r) => (ptrState.vertical ? r.top : r.left);
-          const getEnd = (r) => (ptrState.vertical ? r.bottom : r.right);
-          const getSize = (r) => (ptrState.vertical ? r.height : r.width);
+          let vertical = false;
+          if (rects.length >= 2) {
+            vertical = Math.abs(rects[1].top - rects[0].top) > Math.abs(rects[1].left - rects[0].left);
+          }
+          ptrState.vertical = vertical;
+          const getStart = (r) => (vertical ? r.top : r.left);
+          const getEnd = (r) => (vertical ? r.bottom : r.right);
+          const getSize = (r) => (vertical ? r.height : r.width);
           const draggedRect = rects[curIndex];
           const firstStart = getStart(rects[0]);
           const lastEnd = getEnd(rects[rects.length - 1]);
@@ -2558,6 +2565,7 @@
           tabEl.classList.add("agy-tab--dragging");
         }
 
+        const deltaRaw = ptrState.vertical ? ev.clientY - ptrState.startY : ev.clientX - ptrState.startX;
         const delta = Math.max(ptrState.minDelta, Math.min(ptrState.maxDelta, deltaRaw));
         tabEl.style.transform = ptrState.vertical
           ? `translate3d(0, ${delta}px, 0)`
@@ -2611,13 +2619,13 @@
         if (!parent) return;
         ev.preventDefault();
         if (ptrState) finishPtrDrag(false);
-        const vertical = state.position === "left" || state.position === "right";
         ptrState = {
           id: tab.id,
           pinned: tabEl.dataset.pinned === "1",
-          vertical,
+          vertical: false,
           pointerId: ev.pointerId,
-          startCoord: vertical ? ev.clientY : ev.clientX,
+          startX: ev.clientX,
+          startY: ev.clientY,
           el: tabEl,
           parent,
           siblings: [],
@@ -3063,7 +3071,7 @@
       newBtn.type = "button";
       newBtn.className = "agy-tabstrip-new";
       newBtn.appendChild(makePlusIcon());
-      if (state.position === "left" || state.position === "right") {
+      if (!state.tabBarEnabled && (state.position === "left" || state.position === "right")) {
         const newLabel = document.createElement("span");
         newLabel.className = "agy-tabstrip-new-label";
         newLabel.textContent = "New Chat";
@@ -3102,7 +3110,9 @@
       tabsTrack.addEventListener(
         "wheel",
         (ev) => {
-          const horizontal = state.position === "top" || state.position === "bottom";
+          const horizontal = state.tabBarEnabled
+        ? state.tabBarPosition === "top" || state.tabBarPosition === "bottom"
+        : state.position === "top" || state.position === "bottom";
           if (!horizontal) return;
           const maxScroll = Math.max(0, (tabsTrack.scrollWidth || 0) - (tabsTrack.clientWidth || 0));
           if (maxScroll <= 0) return;

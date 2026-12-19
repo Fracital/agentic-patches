@@ -1879,6 +1879,52 @@ test("getProviderModelLimits and Anthropic fileData gs:// placeholder", () => {
   assert.ok(anth.messages[0].content[0].text.includes("gs://bucket/spec.pdf"));
 });
 
+test("createTokenmaxxingManager refreshLeaderboard exposes rank, spendUsd, total, and period", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tmx-lb-"));
+  const cfgPath = path.join(tmpDir, "config.json");
+  const acctsPath = path.join(tmpDir, "tokenmaxxing-accounts.json");
+  try {
+    personaMod.writeTokenmaxxingConfig(cfgPath, {
+      apiUrl: "https://api.tokenmaxxing.sh",
+      wwwUrl: "https://tokenmaxxing.sh",
+      deviceId: "dev-lb",
+      token: "tok_lb",
+    });
+    const mgr = personaMod.createTokenmaxxingManager({
+      configPath: cfgPath,
+      accountsPath: acctsPath,
+      usageLogPath: path.join(tmpDir, "usage.jsonl"),
+      fetchImpl: async (url) => {
+        if (String(url).endsWith("/leaderboard")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              window: "30d",
+              total: 325,
+              entries: [
+                { user: { login: "alice" }, spendUsd: 500 },
+                { user: { login: "e9x" }, spendUsd: 129.44 },
+                { user: { login: "bob" }, spendUsd: 50 },
+              ],
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      },
+    });
+    mgr.addOrUpdateAccount({ login: "e9x", name: "Susshi", token: "tok_lb", setActive: true });
+    await mgr.refreshLeaderboard(true);
+    const st = mgr.getState();
+    assert.equal(st.leaderboardRank, 2);
+    assert.equal(st.leaderboardSpendUsd, 129.44);
+    assert.equal(st.leaderboardTotal, 325);
+    assert.equal(st.leaderboardPeriod, "30d");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("trimMessagesToContextBudget truncates oversized tail tool_result and preserves non-context error detail", async () => {
   const toolCompat = require("../patches/antigravity/toolCompat.js");
 
