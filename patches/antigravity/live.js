@@ -4695,7 +4695,10 @@
     '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><polyline points="20 6 9 17 4 12"/></svg>';
 
   const RIGHT_CHEVRON_SVG =
-    '<span class="google-symbols shrink-0 opacity-50" aria-hidden="true" style="font-size:18px;width:18px;height:18px;line-height:18px;display:inline-flex;align-items:center;justify-content:center;">chevron_right</span>';
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="18" height="18" fill="currentColor" aria-hidden="true" class="shrink-0 opacity-50"><path d="M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z"/></svg>';
+
+  const NEW_BADGE_INFO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="12" height="12" fill="currentColor" aria-hidden="true" class="h-3 w-3 flex-none"><path d="M440-280h80v-240h-80v240Zm40-320q17 0 28.5-11.5T520-640q0-17-11.5-28.5T480-680q-17 0-28.5 11.5T440-640q0 17 11.5 28.5T480-600Zm0 520q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Zm0-80q134 0 227-93t93-227q0-134-93-227t-227-93q-134 0-227 93t-93 227q0 134 93 227t227 93Zm0-320Z"/></svg>';
 
   const INFO_ICON_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>';
@@ -5324,10 +5327,9 @@
         const newBadgeText = document.createElement("span");
         newBadgeText.textContent = "New";
         const newBadgeInfo = document.createElement("span");
-        newBadgeInfo.className = "google-symbols h-3 w-3 flex-none";
+        newBadgeInfo.className = "inline-flex h-3 w-3 flex-none items-center justify-center";
         newBadgeInfo.setAttribute("aria-hidden", "true");
-        newBadgeInfo.style.cssText = "font-size:12px;line-height:12px;display:inline-flex;align-items:center;justify-content:center;";
-        newBadgeInfo.textContent = "info";
+        newBadgeInfo.innerHTML = NEW_BADGE_INFO_SVG;
         newBadge.appendChild(newBadgeText);
         newBadge.appendChild(newBadgeInfo);
         row.appendChild(newBadge);

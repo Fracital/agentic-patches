@@ -913,7 +913,8 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(triggerBody, /agyHiddenForPersona/);
   assert.match(triggerBody, /agyOrigSpanText/);
   assert.match(triggerBody, /agyOrigAriaLabel/);
-  assert.match(src, /class="google-symbols shrink-0 opacity-50"[^>]*>chevron_right<\/span>/);
+  assert.match(src, /viewBox="0 -960 960 960" width="18" height="18"/);
+  assert.doesNotMatch(src, /<span class="google-symbols shrink-0 opacity-50"[^>]*>chevron_right<\/span>/);
 
   // Document-level capture click listener clears persona when picking a native model/effort option
   assert.match(src, /const onNativeModelOptionClick =/);
@@ -924,7 +925,9 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(src, /orchestrator-picker-effort/);
   assert.match(src, /function clickOrchestratorSelectFallback\(/);
   assert.match(src, /if \(!isOrchestratorSubmenu\) \{[\s\S]*data-agy-new-badge/);
-  assert.match(src, /google-symbols h-3 w-3 flex-none/);
+  assert.match(src, /NEW_BADGE_INFO_SVG/);
+  assert.match(src, /viewBox="0 -960 960 960" width="12" height="12"/);
+  assert.doesNotMatch(src, /newBadgeInfo\.className = "google-symbols/);
   assert.match(src, /data-agy-new-badge/);
   assert.match(css, /\[data-agy-new-badge="1"\]/);
   assert.match(css, /var\(--text-sm,\s*12px\)/);
