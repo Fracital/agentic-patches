@@ -221,11 +221,15 @@ const NEON_LOCK_UTILITY_RE =
 const NEON_LOCK_DEFAULT_MODEL = "gemini-4-neon-medium";
 
 const NEON_LOCK_HELIUM_ORCHESTRATOR_RE = /helium.*orchestrator|orchestrator.*helium/i;
+const NEON_LOCK_PERSONA_RE = /^persona:/i;
 
 function isNeonLockAllowedModel(modelId, entry = null) {
   const id = String(modelId || "").trim();
   const display = String(entry?.displayName || entry?.label || "").trim();
   if (!id) return false;
+  if (NEON_LOCK_PERSONA_RE.test(id)) {
+    return true;
+  }
   if (
     NEON_LOCK_HELIUM_ORCHESTRATOR_RE.test(id) ||
     (display.length > 0 && NEON_LOCK_HELIUM_ORCHESTRATOR_RE.test(display))

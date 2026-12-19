@@ -437,3 +437,97 @@ test("rewriteLockedGenerateBody skips model rewrite when thoughtSignature is pre
     assert.equal(res.model, helper);
   }
 });
+
+test("isNeonLockAllowedModel allows persona model ids regardless of backend", () => {
+  const personaModels = [
+    ["persona:kali-gamma@minimax:MiniMax-M2", null],
+    ["persona:kali-epsilon@native", null],
+    ["persona:kali-gamma@claude:claude-sonnet-5-5-medium", null],
+    ["persona:kali-gamma@minimax:DeepSeek-Flash", { displayName: "Kali Gamma (DeepSeek Flash)" }],
+  ];
+  for (const [id, entry] of personaModels) {
+    assert.equal(isNeonLockAllowedModel(id, entry), true, `expected persona allowed: ${id}`);
+  }
+});
+
+test("rewriteLockedGenerateBody preserves persona model ids unchanged", () => {
+  for (const personaId of [
+    "persona:kali-gamma@minimax:MiniMax-M2",
+    "persona:kali-epsilon@native",
+    "persona:kali-gamma@claude:claude-sonnet-5-5-medium",
+  ]) {
+    const topLevel = runRewrite(GENERATE_URL, { model: personaId });
+    assert.equal(topLevel.model, personaId, `top-level ${personaId}`);
+
+    const nested = runRewrite(STREAM_GENERATE_URL, {
+      request: { model: `models/${personaId}` },
+    });
+    assert.equal(nested.request.model, `models/${personaId}`, `prefixed ${personaId}`);
+  }
+
+  const clampedPersona = runRewrite(GENERATE_URL, {
+    model: "persona:kali-gamma@minimax:MiniMax-M2",
+    request: {
+      model: "persona:kali-gamma@minimax:MiniMax-M2",
+      generationConfig: {
+        thinkingConfig: {
+          thinkingBudget: 16384,
+        },
+      },
+    },
+  });
+  assert.equal(clampedPersona.model, "persona:kali-gamma@minimax:MiniMax-M2");
+  assert.equal(clampedPersona.request.model, "persona:kali-gamma@minimax:MiniMax-M2");
+  assert.equal(clampedPersona.request.generationConfig.thinkingConfig.thinkingBudget, 8192);
+});
+
+test("applyNeonModelLockToAvailableModels keeps persona models visible in models, agentModelSorts, and groupedModels", () => {
+  const personaMinimax = "persona:kali-gamma@minimax:MiniMax-M2";
+  const personaNative = "persona:kali-epsilon@native";
+  const payload = {
+    defaultAgentModelId: "gemini-4-carbon",
+    models: {
+      "gemini-4-neon-medium": { displayName: "Gemini 4 Neon Medium", isRecommended: true },
+      "gemini-4-carbon": { displayName: "Gemini 4 Carbon", isRecommended: false },
+      [personaMinimax]: { displayName: "Kali Gamma (MiniMax M2)", isInternal: false },
+      [personaNative]: { displayName: "Kali Epsilon (Native)" },
+    },
+    agentModelSorts: [
+      {
+        name: "default",
+        groups: [
+          {
+            name: "all",
+            modelIds: [
+              "gemini-4-carbon",
+              personaMinimax,
+              "gemini-4-neon-medium",
+              personaNative,
+            ],
+          },
+        ],
+      },
+    ],
+    groupedModels: {
+      "gemini-4-carbon": { displayName: "Gemini 4 Carbon" },
+      "gemini-4-neon-medium": { displayName: "Gemini 4 Neon Medium" },
+      [personaMinimax]: { displayName: "Kali Gamma (MiniMax M2)" },
+      [personaNative]: { displayName: "Kali Epsilon (Native)" },
+    },
+  };
+
+  const out = applyNeonModelLockToAvailableModels(payload);
+
+  assert.equal(out.models["gemini-4-carbon"].isInternal, true);
+  assert.notEqual(out.models[personaMinimax].isInternal, true);
+  assert.notEqual(out.models[personaNative].isInternal, true);
+
+  const sortedIds = out.agentModelSorts[0].groups[0].modelIds;
+  assert.equal(sortedIds.includes(personaMinimax), true);
+  assert.equal(sortedIds.includes(personaNative), true);
+  assert.equal(sortedIds.includes("gemini-4-carbon"), false);
+
+  assert.ok(Object.prototype.hasOwnProperty.call(out.groupedModels, personaMinimax));
+  assert.ok(Object.prototype.hasOwnProperty.call(out.groupedModels, personaNative));
+  assert.equal(Object.prototype.hasOwnProperty.call(out.groupedModels, "gemini-4-carbon"), false);
+});
