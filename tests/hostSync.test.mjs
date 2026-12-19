@@ -351,3 +351,12 @@ test("saveAgenticConfig folds per-thread personaMod into threadVariants without 
     fs.rmSync(tmpCfg, { recursive: true, force: true });
   }
 });
+
+test("getActiveConversationId checks data-conv-id, data-active tab, tabStrip state, and sidebar row fallbacks", () => {
+  const liveSrc = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+  assert.match(liveSrc, /\["data-conv-id", "data-conversation-id", "data-cascade-id", "data-thread-id"\]/);
+  assert.match(liveSrc, /#agy-browser-tabstrip \.agy-tab\[data-active="1"\]/);
+  assert.match(liveSrc, /\["data-conv-id", "data-conversation-id", "data-cascade-id", "data-tab-id", "href"\]/);
+  assert.match(liveSrc, /window\.__agyTabStrip\?\.getState\?\.\(\)\?\.activeId/);
+  assert.match(liveSrc, /\[data-testid="conversation-row-sidebar"\]\[aria-current="page"\]/);
+});

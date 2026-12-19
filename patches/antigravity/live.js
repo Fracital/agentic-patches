@@ -5270,7 +5270,7 @@
       let cur = anchorEl || document.querySelector?.('button[data-testid="model-selector-trigger"]');
       for (let depth = 0; cur && depth < 10; depth += 1) {
         if (typeof cur.getAttribute === "function") {
-          for (const attr of ["data-conversation-id", "data-cascade-id", "data-thread-id"]) {
+          for (const attr of ["data-conv-id", "data-conversation-id", "data-cascade-id", "data-thread-id"]) {
             const val = cur.getAttribute(attr);
             if (val) {
               const m = String(val).match(CONV_UUID_RE);
@@ -5285,11 +5285,28 @@
         cur = cur.parentElement;
       }
       const activeTab = document.querySelector?.(
-        '#agy-browser-tabstrip .agy-tab.active, #agy-browser-tabstrip .agy-tab[aria-selected="true"]'
+        '#agy-browser-tabstrip .agy-tab[data-active="1"], #agy-browser-tabstrip .agy-tab[aria-selected="true"], #agy-browser-tabstrip .agy-tab.active'
       );
       if (activeTab) {
-        for (const attr of ["data-conversation-id", "data-cascade-id", "data-tab-id", "href"]) {
+        for (const attr of ["data-conv-id", "data-conversation-id", "data-cascade-id", "data-tab-id", "href"]) {
           const val = activeTab.getAttribute?.(attr);
+          if (val) {
+            const m = String(val).match(CONV_UUID_RE);
+            if (m) return m[0].toLowerCase();
+          }
+        }
+      }
+      const tabStripActiveId = window.__agyTabStrip?.getState?.()?.activeId;
+      if (tabStripActiveId) {
+        const m = String(tabStripActiveId).match(CONV_UUID_RE);
+        if (m) return m[0].toLowerCase();
+      }
+      const activeSidebarRow = document.querySelector?.(
+        '[data-testid="conversation-row-sidebar"][aria-current="page"], [data-testid="conversation-row-sidebar"][data-active="true"], [data-testid="conversation-row-sidebar"][data-selected="true"]'
+      );
+      if (activeSidebarRow) {
+        for (const attr of ["data-conv-id", "data-cascade-id", "data-conversation-id"]) {
+          const val = activeSidebarRow.getAttribute?.(attr);
           if (val) {
             const m = String(val).match(CONV_UUID_RE);
             if (m) return m[0].toLowerCase();
