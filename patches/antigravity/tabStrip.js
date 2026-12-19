@@ -1151,7 +1151,7 @@
       const m = /\/c\/([^/?#]+)/.exec(String(pathname || ""));
       if (!m) return [];
       const out = [];
-      for (const part of m[1].split("+")) {
+      for (const part of m[1].split(/\+|%2b/i)) {
         let decoded = part;
         try {
           decoded = decodeURIComponent(part);
@@ -2366,7 +2366,9 @@
     }
 
     function getOpenSplitIds() {
-      return parseConvIdsFromPathname(window.location?.pathname || "");
+      const fromPath = parseConvIdsFromPathname(window.location?.pathname || "");
+      if (fromPath.length > 0) return fromPath;
+      return parseConvIdsFromPathname(window.location?.hash || "");
     }
 
     function navigateFallback(targetPath) {
@@ -3380,6 +3382,32 @@
         const convId = normalizeId(target.convId);
         const tab = target.tab || { id: convId };
         const currentGroupId = state.tabGroupMap[convId] || "";
+        const ctxSplitIds = getOpenSplitIds();
+        const ctxInSplitView = ctxSplitIds.length > 1 && ctxSplitIds.includes(convId);
+
+        if (ctxInSplitView) {
+          el.appendChild(
+            createMenuItem("Unsplit", {
+              onClick: () => {
+                handleRemoveFromSplitView(tab);
+                closeContextMenu();
+              },
+            })
+          );
+          el.appendChild(
+            createMenuItem("Unsplit to Only This Tab", {
+              onClick: () => {
+                if (typeof callbacks.onFocusOnlyTab === "function") {
+                  callbacks.onFocusOnlyTab(convId, tab);
+                } else {
+                  navigateFallback(`/c/${encodeURIComponent(convId)}`);
+                }
+                closeContextMenu();
+              },
+            })
+          );
+          el.appendChild(createMenuDivider());
+        }
 
         el.appendChild(createMenuSectionLabel("Conversation"));
         el.appendChild(
@@ -3545,30 +3573,7 @@
           );
         }
 
-        const ctxSplitIds = getOpenSplitIds();
-        const ctxInSplitView = ctxSplitIds.length > 1 && ctxSplitIds.includes(convId);
-        if (ctxInSplitView) {
-          el.appendChild(
-            createMenuItem("Remove from Split View", {
-              onClick: () => {
-                handleRemoveFromSplitView(tab);
-                closeContextMenu();
-              },
-            })
-          );
-          el.appendChild(
-            createMenuItem("Focus Only This Tab", {
-              onClick: () => {
-                if (typeof callbacks.onFocusOnlyTab === "function") {
-                  callbacks.onFocusOnlyTab(convId, tab);
-                } else {
-                  navigateFallback(`/c/${encodeURIComponent(convId)}`);
-                }
-                closeContextMenu();
-              },
-            })
-          );
-        } else {
+        if (!ctxInSplitView) {
           el.appendChild(
             createMenuItem("Open in Split Pane", {
               onClick: () => {

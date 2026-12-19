@@ -7631,10 +7631,13 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function parseOpenSplitIds(pathname, search) {
-    const m = /\/c\/([^/?#]+)/.exec(String(pathname || ""));
+    let m = /\/c\/([^/?#]+)/.exec(String(pathname || ""));
+    if (!m && typeof window !== "undefined") {
+      m = /\/c\/([^/?#]+)/.exec(String(window.location?.hash || ""));
+    }
     const ids = [];
     if (m && m[1]) {
-      for (const part of m[1].split("+")) {
+      for (const part of m[1].split(/\+|%2b/i)) {
         let dec = part;
         try {
           dec = decodeURIComponent(part);

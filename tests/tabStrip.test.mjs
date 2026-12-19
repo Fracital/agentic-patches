@@ -1867,19 +1867,21 @@ test("split-view pinned tabs expose Remove from split view without unpinning", (
   assert.equal(rpcCalls.filter((c) => c.method === "UpdateConversation").length, 0);
   assert.equal(root.querySelectorAll(".agy-tab").length, 2);
 
-  // Context menu replaces "Open in Split Pane" with "Remove from Split View" + "Focus Only This Tab".
+  // Context menu puts "Unsplit" and "Unsplit to Only This Tab" at the top and hides "Open in Split Pane".
   const menu = env.api.openContextMenu({ x: 80, y: 60 }, { kind: "tab", convId: "p1", tab: { id: "p1", title: "Pin One", pinned: true } });
   const items = menu.querySelectorAll(".agy-ctx-item");
   assert.equal(items.some((b) => b.textContent.includes("Open in Split Pane")), false);
-  const removeItem = items.find((b) => b.textContent.includes("Remove from Split View"));
-  const focusItem = items.find((b) => b.textContent.includes("Focus Only This Tab"));
-  assert.ok(removeItem);
-  assert.ok(focusItem);
-  removeItem.dispatch("click");
+  assert.ok(items[0].textContent.includes("Unsplit"));
+  assert.ok(items[1].textContent.includes("Unsplit to Only This Tab"));
+  items[0].dispatch("click");
   assert.deepEqual(splitCloses, ["p1", "p1"]);
 
+  // URL-encoded %2B split routes are also recognized as split view.
+  env.window.location.pathname = "/c/p1%2Bp2";
   const menu2 = env.api.openContextMenu({ x: 80, y: 60 }, { kind: "tab", convId: "p2", tab: { id: "p2", title: "Pin Two", pinned: true } });
-  menu2.querySelectorAll(".agy-ctx-item").find((b) => b.textContent.includes("Focus Only This Tab")).dispatch("click");
+  const items2 = menu2.querySelectorAll(".agy-ctx-item");
+  assert.ok(items2[1].textContent.includes("Unsplit to Only This Tab"));
+  items2[1].dispatch("click");
   assert.deepEqual(focusOnly, ["p2"]);
   assert.equal(rpcCalls.filter((c) => c.method === "UpdateConversation").length, 0);
 
