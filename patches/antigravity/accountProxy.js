@@ -9,7 +9,65 @@ const path = require("path");
 const { spawn, spawnSync } = require("child_process");
 const { URL } = require("url");
 const zlib = require("zlib");
-const personaMod = require("./personaMod.js");
+const personaModPath = require.resolve("./personaMod.js");
+const toolCompatPath = path.join(path.dirname(personaModPath), "toolCompat.js");
+let loadedPersonaMod = null;
+let loadedMtimeKey = "";
+let lastStatCheckMs = 0;
+let personaModGeneration = 0;
+
+function readPersonaModMtimeKey() {
+  const pmStat = fs.statSync(personaModPath);
+  let tcKey = "none";
+  try {
+    const tcStat = fs.statSync(toolCompatPath);
+    tcKey = `${tcStat.mtimeMs}:${tcStat.size}`;
+  } catch {}
+  return `${pmStat.mtimeMs}:${pmStat.size}:${tcKey}`;
+}
+
+function reloadPersonaModIfChanged(force = false) {
+  const now = Date.now();
+  if (!force && loadedPersonaMod && now - lastStatCheckMs < 500) {
+    return loadedPersonaMod;
+  }
+  lastStatCheckMs = now;
+  try {
+    const key = readPersonaModMtimeKey();
+    if (!force && loadedPersonaMod && key === loadedMtimeKey) {
+      return loadedPersonaMod;
+    }
+    delete require.cache[toolCompatPath];
+    delete require.cache[personaModPath];
+    const fresh = require(personaModPath);
+    loadedPersonaMod = fresh;
+    loadedMtimeKey = key;
+    personaModGeneration += 1;
+  } catch (err) {
+    if (!loadedPersonaMod) throw err;
+  }
+  return loadedPersonaMod;
+}
+
+reloadPersonaModIfChanged(true);
+
+const personaMod = new Proxy(
+  {},
+  {
+    get(_t, prop) {
+      return reloadPersonaModIfChanged()[prop];
+    },
+    has(_t, prop) {
+      return prop in reloadPersonaModIfChanged();
+    },
+    ownKeys() {
+      return Reflect.ownKeys(reloadPersonaModIfChanged());
+    },
+    getOwnPropertyDescriptor(_t, prop) {
+      return Object.getOwnPropertyDescriptor(reloadPersonaModIfChanged(), prop);
+    },
+  }
+);
 
 const DEFAULT_CLOUD_CODE_UPSTREAM = "https://daily-cloudcode-pa.googleapis.com";
 const DEFAULT_API_SERVER_UPSTREAM = "https://generativelanguage.googleapis.com";
@@ -3323,7 +3381,20 @@ class AccountProxyManager {
     });
   }
 
+  resetPersonaManagersIfReloaded() {
+    reloadPersonaModIfChanged();
+    if (this._personaModGen !== personaModGeneration) {
+      this.minimaxLoginManager = null;
+      this.tokenmaxxingManager = null;
+      this.claudeProviderManager = null;
+      this.aiStudioProviderManager = null;
+      this.opencodeProviderManager = null;
+      this._personaModGen = personaModGeneration;
+    }
+  }
+
   getMinimaxLoginManager() {
+    this.resetPersonaManagersIfReloaded();
     if (!this.minimaxLoginManager) {
       this.minimaxLoginManager = personaMod.createMinimaxLoginManager({
         authPath: path.join(getAgenticConfigDir(), "minimax-auth.json"),
@@ -3333,6 +3404,7 @@ class AccountProxyManager {
   }
 
   getTokenmaxxingManager() {
+    this.resetPersonaManagersIfReloaded();
     if (!this.tokenmaxxingManager) {
       this.tokenmaxxingManager = personaMod.createTokenmaxxingManager({
         accountsPath: path.join(getAgenticConfigDir(), "tokenmaxxing-accounts.json"),
@@ -3343,6 +3415,7 @@ class AccountProxyManager {
   }
 
   getClaudeProviderManager() {
+    this.resetPersonaManagersIfReloaded();
     if (!this.claudeProviderManager) {
       this.claudeProviderManager = personaMod.createClaudeProviderManager({
         storePath: path.join(getAgenticConfigDir(), "claude-providers.json"),
@@ -3352,6 +3425,7 @@ class AccountProxyManager {
   }
 
   getAiStudioProviderManager() {
+    this.resetPersonaManagersIfReloaded();
     if (!this.aiStudioProviderManager) {
       this.aiStudioProviderManager = personaMod.createAiStudioProviderManager({
         storePath: path.join(getAgenticConfigDir(), "aistudio-accounts.json"),
@@ -3361,6 +3435,7 @@ class AccountProxyManager {
   }
 
   getOpencodeProviderManager() {
+    this.resetPersonaManagersIfReloaded();
     if (!this.opencodeProviderManager) {
       this.opencodeProviderManager = personaMod.createOpencodeProviderManager({
         storePath: path.join(getAgenticConfigDir(), "opencode-accounts.json"),
@@ -3909,6 +3984,17 @@ class AccountProxyManager {
 
     if (earlyPath.startsWith("/_agy/providers/")) {
       await this.handleProvidersApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
+    if (earlyPath === "/_agy/hot-reload" && req.method === "POST") {
+      reloadPersonaModIfChanged(true);
+      this.resetPersonaManagersIfReloaded();
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        "Access-Control-Allow-Origin": "*",
+      });
+      res.end(JSON.stringify({ ok: true, generation: personaModGeneration }));
       return;
     }
 

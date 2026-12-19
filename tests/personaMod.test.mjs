@@ -1614,3 +1614,67 @@ test("Claude Code 2.1.333 Stainless headers, billing block, and OpenCode catalog
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("toolCompat prevents 2013 errors for functionResponse in model role and empty text alongside functionCall", () => {
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+
+  // 1. functionResponse inside role: "model" -> zero tool_result blocks in assistant messages or orphans
+  const frInModelReq = {
+    request: {
+      contents: [
+        { role: "user", parts: [{ text: "hi" }] },
+        {
+          role: "model",
+          parts: [
+            { functionResponse: { id: "call_16662656166076552779", name: "read_file", response: { ok: true } } },
+          ],
+        },
+        { role: "user", parts: [{ text: "say ok" }] },
+      ],
+    },
+  };
+  const anthFrInModel = personaMod.geminiRequestToAnthropicMessages(frInModelReq, null, "MiniMax-M4");
+  for (const msg of anthFrInModel.messages) {
+    if (!Array.isArray(msg.content)) continue;
+    for (const blk of msg.content) {
+      assert.notEqual(blk.type, "tool_result", "no orphaned or assistant-role tool_result should survive");
+    }
+  }
+
+  // 2. Part with text: "" alongside functionCall -> functionCall is NOT swallowed
+  const emptyTextFcReq = {
+    request: {
+      contents: [
+        { role: "user", parts: [{ text: "read it" }] },
+        {
+          role: "model",
+          parts: [{ text: "", functionCall: { id: "call_16662656166076552779", name: "read_file", args: {} } }],
+        },
+        {
+          role: "user",
+          parts: [
+            { functionResponse: { id: "call_16662656166076552779", name: "read_file", response: { ok: true } } },
+          ],
+        },
+      ],
+    },
+  };
+  const anthEmptyText = personaMod.geminiRequestToAnthropicMessages(emptyTextFcReq, null, "MiniMax-M4");
+  assert.equal(anthEmptyText.messages[1].role, "assistant");
+  assert.equal(anthEmptyText.messages[1].content[0].type, "tool_use");
+  assert.equal(anthEmptyText.messages[1].content[0].id, "call_16662656166076552779");
+  assert.equal(anthEmptyText.messages[2].role, "user");
+  assert.equal(anthEmptyText.messages[2].content[0].type, "tool_result");
+  assert.equal(anthEmptyText.messages[2].content[0].tool_use_id, "call_16662656166076552779");
+
+  // 3. Direct reconcileAnthropicToolBlocks converts tool_result inside assistant message to text
+  const trBlock = { type: "tool_result", tool_use_id: "call_16662656166076552779", content: '{"ok":true}' };
+  const names = new WeakMap();
+  names.set(trBlock, "read_file");
+  const direct = toolCompat.reconcileAnthropicToolBlocks(
+    [{ role: "assistant", content: [trBlock] }],
+    names
+  );
+  assert.equal(direct[0].content[0].type, "text");
+  assert.ok(direct[0].content[0].text.includes("read_file"));
+});

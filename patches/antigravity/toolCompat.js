@@ -192,6 +192,19 @@ function stripCrossProviderSignatures(contents) {
 
 function reconcileAnthropicToolBlocks(messages, toolResultNames) {
   const nameOf = (block) => (toolResultNames && toolResultNames.get(block)) || "";
+  const toolResultToText = (b) => {
+    const textBody = typeof b.content === "string" ? b.content : JSON.stringify(b.content ?? {});
+    return {
+      type: "text",
+      text: `[Tool result (${nameOf(b) || "tool"})]: ${textBody}`,
+    };
+  };
+  const toolUseToText = (b) => ({
+    type: "text",
+    text: `[Tool call (${b.name || "tool"})]: ${JSON.stringify(b.input ?? {})}`,
+  });
+
+  // Pass 1 & 2: enforce role purity, adjacency, and unique ID/name pairing
   const step1 = [];
   for (let i = 0; i < messages.length; i += 1) {
     const msg = messages[i];
@@ -199,7 +212,24 @@ function reconcileAnthropicToolBlocks(messages, toolResultNames) {
       step1.push(msg);
       continue;
     }
-    if (msg.role === "user" && msg.content.some((b) => b && b.type === "tool_result")) {
+    if (msg.role === "assistant") {
+      if (msg.content.some((b) => b && b.type === "tool_result")) {
+        step1.push({
+          ...msg,
+          content: msg.content.map((b) => (b && b.type === "tool_result" ? toolResultToText(b) : b)),
+        });
+      } else {
+        step1.push(msg);
+      }
+      continue;
+    }
+    if (msg.role === "user") {
+      const hasToolResult = msg.content.some((b) => b && b.type === "tool_result");
+      const hasToolUse = msg.content.some((b) => b && b.type === "tool_use");
+      if (!hasToolResult && !hasToolUse) {
+        step1.push(msg);
+        continue;
+      }
       const prev = step1[step1.length - 1];
       const prevToolUses =
         prev && prev.role === "assistant" && Array.isArray(prev.content)
@@ -216,7 +246,12 @@ function reconcileAnthropicToolBlocks(messages, toolResultNames) {
       }
       const nextContent = [];
       for (const b of msg.content) {
-        if (!b || b.type !== "tool_result" || exactMatches.has(b)) {
+        if (!b) continue;
+        if (b.type === "tool_use") {
+          nextContent.push(toolUseToText(b));
+          continue;
+        }
+        if (b.type !== "tool_result" || exactMatches.has(b)) {
           nextContent.push(b);
           continue;
         }
@@ -228,11 +263,7 @@ function reconcileAnthropicToolBlocks(messages, toolResultNames) {
           answeredIds.add(byName.id);
           nextContent.push({ ...b, tool_use_id: byName.id });
         } else {
-          const textBody = typeof b.content === "string" ? b.content : JSON.stringify(b.content ?? {});
-          nextContent.push({
-            type: "text",
-            text: `[Tool result (${fnName || "tool"})]: ${textBody}`,
-          });
+          nextContent.push(toolResultToText(b));
         }
       }
       step1.push({ ...msg, content: nextContent });
@@ -241,6 +272,7 @@ function reconcileAnthropicToolBlocks(messages, toolResultNames) {
     }
   }
 
+  // Pass 3: ensure every non-final assistant tool_use has a matching tool_result in the next user message
   const out = [];
   for (let i = 0; i < step1.length; i += 1) {
     const msg = step1[i];
@@ -269,6 +301,41 @@ function reconcileAnthropicToolBlocks(messages, toolResultNames) {
         }
       }
     }
+  }
+
+  // Pass 4: final safety invariant — every tool_result in out must sit in a user message
+  // immediately following an assistant message containing a unique matching tool_use.id
+  for (let i = 0; i < out.length; i += 1) {
+    const msg = out[i];
+    if (!msg || !Array.isArray(msg.content)) continue;
+    if (msg.role !== "user") {
+      if (msg.content.some((b) => b && b.type === "tool_result")) {
+        out[i] = {
+          ...msg,
+          content: msg.content.map((b) => (b && b.type === "tool_result" ? toolResultToText(b) : b)),
+        };
+      }
+      continue;
+    }
+    if (!msg.content.some((b) => b && b.type === "tool_result")) continue;
+    const prev = i > 0 ? out[i - 1] : null;
+    const validIds = new Set(
+      prev && prev.role === "assistant" && Array.isArray(prev.content)
+        ? prev.content.filter((b) => b && b.type === "tool_use" && b.id).map((b) => b.id)
+        : []
+    );
+    const seenIds = new Set();
+    let changed = false;
+    const safeContent = msg.content.map((b) => {
+      if (!b || b.type !== "tool_result") return b;
+      if (b.tool_use_id && validIds.has(b.tool_use_id) && !seenIds.has(b.tool_use_id)) {
+        seenIds.add(b.tool_use_id);
+        return b;
+      }
+      changed = true;
+      return toolResultToText(b);
+    });
+    if (changed) out[i] = { ...msg, content: safeContent };
   }
   return out;
 }
