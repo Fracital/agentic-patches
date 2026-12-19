@@ -1004,52 +1004,52 @@ html.agy-custom-theme-active [role="dialog"] [class*="text-gray-500"] {
 }
 
 html.agy-custom-theme-active [role="dialog"] .native-card,
-html.agy-custom-theme-active [role="dialog"] [class*="bg-card"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active [role="dialog"] [class*="bg-popover"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active [role="dialog"] [class*="bg-zinc-900"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active [role="dialog"] [class*="bg-zinc-800"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active [role="dialog"] [class*="bg-neutral-900"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active [role="dialog"] [class*="bg-neutral-800"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active [role="dialog"] [class*="bg-slate-900"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active [role="dialog"] [class*="bg-slate-800"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active [role="dialog"] [class*="bg-gray-900"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active [role="dialog"] [class*="bg-gray-800"]:not(#agy-appearance-panel *) {
+html.agy-custom-theme-active [role="dialog"] [class*="bg-card"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-popover"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-zinc-900"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-zinc-800"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-neutral-900"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-neutral-800"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-slate-900"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-slate-800"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-gray-900"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-gray-800"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *) {
   background-color: ${t.card} !important;
   border-color: ${t.border} !important;
   color: ${t.fg} !important;
 }
 
 html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] .native-card,
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-card"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-popover"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-zinc-900"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-zinc-800"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-neutral-900"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-neutral-800"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-slate-900"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-slate-800"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-gray-900"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-gray-800"]:not(#agy-appearance-panel *) {
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-card"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-popover"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-zinc-900"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-zinc-800"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-neutral-900"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-neutral-800"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-slate-900"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-slate-800"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-gray-900"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-gray-800"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *) {
   background-color: color-mix(in srgb, ${t.card} 60%, transparent) !important;
 }
 
-html.agy-custom-theme-active [role="dialog"] [class*="bg-secondary"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active [role="dialog"] [class*="bg-muted"]:not(#agy-appearance-panel *) {
+html.agy-custom-theme-active [role="dialog"] [class*="bg-secondary"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="bg-muted"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *) {
   background-color: ${t.secondary} !important;
   border-color: ${t.border} !important;
 }
 
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-secondary"]:not(#agy-appearance-panel *),
-html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-muted"]:not(#agy-appearance-panel *) {
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-secondary"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass [role="dialog"] [class*="bg-muted"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *) {
   background-color: color-mix(in srgb, ${t.secondary} 58%, transparent) !important;
 }
 
-html.agy-custom-theme-active [role="dialog"] [class*="border-zinc-"],
-html.agy-custom-theme-active [role="dialog"] [class*="border-neutral-"],
-html.agy-custom-theme-active [role="dialog"] [class*="border-slate-"],
-html.agy-custom-theme-active [role="dialog"] [class*="border-gray-"],
-html.agy-custom-theme-active [role="dialog"] [class*="border-white/"],
-html.agy-custom-theme-active [role="dialog"] [class*="border-black/"] {
+html.agy-custom-theme-active [role="dialog"] [class*="border-zinc-"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="border-neutral-"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="border-slate-"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="border-gray-"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="border-white/"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *),
+html.agy-custom-theme-active [role="dialog"] [class*="border-black/"]:not(#agy-appearance-panel *):not([id^="theme-light-"] *):not([id^="theme-dark-"] *) {
   border-color: ${t.border} !important;
 }
 

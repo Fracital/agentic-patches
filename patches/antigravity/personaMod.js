@@ -12,6 +12,7 @@ const DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
 const MANAGED_API_KEY_PLACEHOLDER = "sk-xxx";
 const MANAGED_USER_AGENT = "MiniMaxAgent";
 const DEFAULT_REFRESH_MARGIN_MS = 120_000;
+const DEFAULT_COOLDOWN_MS = 60_000;
 
 const DEFAULT_PERSONA_ORDER = ["kali-gamma", "kali-beta", "kali-epsilon"];
 
@@ -29,6 +30,8 @@ const REGION_ENDPOINTS = {
   en: {
     region: "en",
     accountOrigin: "https://account.minimax.io",
+    matrixOrigin: "https://agent.minimax.io",
+    openPlatformOrigin: "https://platform.minimax.io",
     deviceAuthorizationEndpoint: "https://account.minimax.io/oauth2/device/code",
     tokenEndpoint: "https://account.minimax.io/oauth2/token",
     revocationEndpoint: "https://account.minimax.io/oauth2/revoke",
@@ -38,6 +41,8 @@ const REGION_ENDPOINTS = {
   cn: {
     region: "cn",
     accountOrigin: "https://account.minimax.cn",
+    matrixOrigin: "https://agent.minimaxi.com",
+    openPlatformOrigin: "https://www.minimaxi.com",
     deviceAuthorizationEndpoint: "https://account.minimax.cn/oauth2/device/code",
     tokenEndpoint: "https://account.minimax.cn/oauth2/token",
     revocationEndpoint: "https://account.minimax.cn/oauth2/revoke",
@@ -45,6 +50,10 @@ const REGION_ENDPOINTS = {
     apiBaseUrl: "https://api.minimaxi.com/v1",
   },
 };
+
+function md5Hex(value) {
+  return crypto.createHash("md5").update(String(value || ""), "utf8").digest("hex");
+}
 
 function resolveMinimaxRegion(region) {
   const norm = String(region || "en").trim().toLowerCase();
@@ -67,6 +76,11 @@ function getDefaultPersonaDirs() {
 function getDefaultMinimaxAuthPath() {
   const home = process.env.HOME || os.homedir();
   return path.join(home, ".config", "agentic-patches", "minimax-auth.json");
+}
+
+function getDefaultMinimaxAccountsPath() {
+  const home = process.env.HOME || os.homedir();
+  return path.join(home, ".config", "agentic-patches", "minimax-accounts.json");
 }
 
 function significantWords(text) {
@@ -271,6 +285,8 @@ function buildPersonaVariants(personas, minimaxCatalog) {
         backend: "minimax",
         modelId: model.id,
         modelLabel,
+        contextWindow: model.contextWindow || 204800,
+        maxOutput: model.maxOutput || 65536,
         displayName: `${baseName} (${modelLabel})`,
       });
     }
@@ -281,14 +297,89 @@ function buildPersonaVariants(personas, minimaxCatalog) {
       backend: "native",
       modelId: "native",
       modelLabel: "Native Agent",
+      contextWindow: persona.context_window || 204800,
+      maxOutput: persona.max_output || 65536,
       displayName: `${baseName} (Native Agent)`,
     });
   }
   return variants;
 }
 
+function injectPersonaVariantsIntoAvailableModels(payload, personas, minimaxCatalog) {
+  if (!payload || typeof payload !== "object") return payload;
+  const variants = buildPersonaVariants(personas, minimaxCatalog);
+  if (variants.length === 0) return payload;
+
+  const out = { ...payload };
+  const baseModels = payload.models && typeof payload.models === "object" && !Array.isArray(payload.models)
+    ? payload.models
+    : {};
+  const nextModels = { ...baseModels };
+
+  let refModel = nextModels["gemini-4-neon-medium"] || null;
+  if (!refModel) {
+    for (const [k, v] of Object.entries(nextModels)) {
+      if (/neon|gemini/i.test(k) && v && typeof v === "object") {
+        refModel = v;
+        break;
+      }
+    }
+  }
+
+  const personaModelIds = [];
+  for (const variant of variants) {
+    const modelKey = `persona:${variant.id}`;
+    const entry = {
+      displayName: variant.displayName,
+      label: variant.displayName,
+      model: modelKey,
+      isInternal: false,
+      isRecommended: false,
+      recommended: false,
+      supportsImages: false,
+      maxTokens: variant.contextWindow || 204800,
+      maxOutputTokens: variant.maxOutput || 65536,
+      modelProvider: refModel?.modelProvider || "MODEL_PROVIDER_GOOGLE",
+      apiProvider: refModel?.apiProvider || "API_PROVIDER_GOOGLE_GEMINI",
+    };
+    if (refModel && typeof refModel === "object") {
+      for (const field of ["icon", "iconUrl", "logo", "logoUrl", "modelIcon", "providerIcon"]) {
+        if (field in refModel && !(field in entry)) {
+          entry[field] = refModel[field];
+        }
+      }
+    }
+    nextModels[modelKey] = entry;
+    personaModelIds.push(modelKey);
+  }
+  out.models = nextModels;
+
+  if (Array.isArray(payload.agentModelSorts) && payload.agentModelSorts.length > 0) {
+    out.agentModelSorts = payload.agentModelSorts.map((sort, idx) => {
+      if (!sort || typeof sort !== "object") return sort;
+      if (idx !== 0) return sort;
+      const groups = Array.isArray(sort.groups) ? [...sort.groups] : [];
+      const filtered = groups.filter((g) => g?.groupName !== "Personas");
+      filtered.push({
+        groupName: "Personas",
+        modelIds: personaModelIds,
+      });
+      return { ...sort, groups: filtered };
+    });
+  } else {
+    out.agentModelSorts = [
+      {
+        displayName: "Recommended",
+        groups: [{ groupName: "Personas", modelIds: personaModelIds }],
+      },
+    ];
+  }
+
+  return out;
+}
+
 function parseVariantId(variantId) {
-  const raw = String(variantId || "").trim();
+  const raw = String(variantId || "").trim().replace(/^persona:/i, "");
   if (!raw) return null;
   const nativeMatch = raw.match(/^([^@]+)@native$/i);
   if (nativeMatch) {
@@ -347,6 +438,11 @@ function parseScopes(value) {
 function readPositiveNumber(obj, key) {
   const v = obj?.[key];
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
+}
+
+function readFiniteNumber(obj, key) {
+  const v = obj?.[key];
+  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
 function readString(obj, key) {
@@ -569,6 +665,135 @@ async function revokeMinimaxOAuthToken({ region = "en", refreshToken, fetchImpl 
   ).catch(() => {});
 }
 
+async function fetchMinimaxAccountIdentity({ region = "en", accessToken, fetchImpl = fetch, now = () => Date.now() } = {}) {
+  if (!accessToken) return null;
+  const endpoints = resolveMinimaxRegionEndpoints(region);
+  const requestTime = now();
+  const language = endpoints.region === "cn" ? "zh" : "en";
+  const url = new URL("/v1/api/user/info", endpoints.matrixOrigin);
+  url.search = new URLSearchParams({
+    device_platform: "mcode",
+    biz_id: "3",
+    app_id: "3001",
+    version_code: "22201",
+    unix: String(requestTime),
+    timezone_offset: String(new Date().getTimezoneOffset() * -60),
+    sys_language: language,
+    lang: language,
+    device_id: "0",
+    os_name: process.platform,
+    browser_name: "mcode",
+    user_id: "0",
+    client: "mcode",
+  }).toString();
+  const pathWithSearch = `${url.pathname}${url.search}`;
+  const second = Math.floor(requestTime / 1000);
+  try {
+    const resp = await fetchImpl(url.toString(), {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "MiniMaxCode",
+        Authorization: `Bearer ${accessToken}`,
+        yy: md5Hex(`${encodeURIComponent(pathWithSearch)}_{}${md5Hex(String(requestTime))}ooui`),
+        "x-timestamp": String(second),
+        "x-signature": md5Hex(`${second}I*7Cf%WZ#S&%1RlZJ&C2`),
+      },
+    });
+    if (!resp.ok) return null;
+    const body = await resp.json();
+    const userInfo =
+      body?.data?.userInfo || body?.data?.user_info || body?.userInfo || body?.user_info || null;
+    if (!userInfo || typeof userInfo !== "object") return null;
+    return {
+      realUserID: readString(userInfo, "realUserID") || readString(userInfo, "real_user_id") || "",
+      email:
+        readString(userInfo, "email") ||
+        readString(userInfo, "userMail") ||
+        readString(userInfo, "user_email") ||
+        "",
+      userName:
+        readString(userInfo, "name") ||
+        readString(userInfo, "userName") ||
+        readString(userInfo, "user_name") ||
+        "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseQuotaWindow(item, prefix, nowMs) {
+  const totalKey = prefix === "weekly" ? "current_weekly_total_count" : "current_interval_total_count";
+  const usageKey = prefix === "weekly" ? "current_weekly_usage_count" : "current_interval_usage_count";
+  const remainsKey = prefix === "weekly" ? "weekly_remains_time" : "remains_time";
+  const total = readFiniteNumber(item, totalKey);
+  const rawUsage = readFiniteNumber(item, usageKey);
+  const remainsMs = readFiniteNumber(item, remainsKey);
+  if (total === undefined && rawUsage === undefined) return null;
+  const safeTotal = total !== undefined && total > 0 ? total : 0;
+  const remaining = rawUsage !== undefined ? Math.max(0, rawUsage) : safeTotal;
+  const used = safeTotal > 0 ? Math.max(0, safeTotal - remaining) : 0;
+  const remainingFraction = safeTotal > 0 ? Math.max(0, Math.min(1, remaining / safeTotal)) : 0;
+  const resetTime = remainsMs !== undefined && remainsMs > 0 ? new Date(nowMs + remainsMs).toISOString() : "";
+  return { used, total: safeTotal, remaining, remainingFraction, resetTime };
+}
+
+async function fetchMinimaxAccountQuota({
+  region = "en",
+  accessToken = "",
+  apiKey = "",
+  opGroupId = "",
+  fetchImpl = fetch,
+  now = () => Date.now(),
+} = {}) {
+  const token = accessToken || apiKey;
+  if (!token) return null;
+  const endpoints = resolveMinimaxRegionEndpoints(region);
+  const url = `${endpoints.openPlatformOrigin}/v1/api/openplatform/coding_plan/remains`;
+  try {
+    const headers = {
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    };
+    if (opGroupId) headers["X-Group-Id"] = opGroupId;
+    const resp = await fetchImpl(url, { method: "GET", headers });
+    if (!resp.ok) return null;
+    const body = await resp.json();
+    if (!body || typeof body !== "object") return null;
+    if (typeof body?.base_resp?.status_code === "number" && body.base_resp.status_code !== 0) {
+      return null;
+    }
+    const remainsList = Array.isArray(body.model_remains)
+      ? body.model_remains.filter((x) => x && typeof x === "object")
+      : [];
+    const primary = remainsList[0];
+    if (!primary) return null;
+    const nowMs = now();
+    return {
+      modelName: readString(primary, "model_name") || "",
+      fiveHour: parseQuotaWindow(primary, "interval", nowMs),
+      weekly: parseQuotaWindow(primary, "weekly", nowMs),
+      fetchedAt: new Date(nowMs).toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonFileAtomic0600(filePath, data) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(tmpPath, filePath);
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch {}
+  return data;
+}
+
 function readMinimaxOAuthStore(authPath = getDefaultMinimaxAuthPath()) {
   try {
     const parsed = JSON.parse(fs.readFileSync(authPath, "utf8"));
@@ -581,15 +806,7 @@ function readMinimaxOAuthStore(authPath = getDefaultMinimaxAuthPath()) {
 }
 
 function writeMinimaxOAuthStore(authPath = getDefaultMinimaxAuthPath(), record) {
-  const dir = path.dirname(authPath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmpPath = `${authPath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmpPath, authPath);
-  try {
-    fs.chmodSync(authPath, 0o600);
-  } catch {}
-  return record;
+  return writeJsonFileAtomic0600(authPath, record);
 }
 
 function clearMinimaxOAuthStore(authPath = getDefaultMinimaxAuthPath()) {
@@ -630,12 +847,48 @@ function discoverMcodeCliAuth(region = "en", homeDir = process.env.HOME || os.ho
   return null;
 }
 
+function makeAccountId(acct) {
+  if (acct.id && String(acct.id).trim()) return String(acct.id).trim();
+  const seed = acct.accountId || acct.subject || acct.email || acct.apiKey || crypto.randomBytes(8).toString("hex");
+  return `mm_${md5Hex(`${acct.region || "en"}:${acct.authMode || "oauth"}:${seed}`).slice(0, 12)}`;
+}
+
+function sanitizeAccountSummary(acct, activeId) {
+  const label =
+    acct.label ||
+    acct.email ||
+    acct.userName ||
+    acct.accountId ||
+    acct.subject ||
+    (acct.authMode === "api-key" ? "API Key Account" : "MiniMax Account");
+  return {
+    id: acct.id,
+    label,
+    region: resolveMinimaxRegion(acct.region),
+    authMode: acct.authMode === "api-key" ? "api-key" : "oauth",
+    source: acct.source || "agentic-patches",
+    subject: acct.subject || "",
+    accountId: acct.accountId || "",
+    email: acct.email || "",
+    userName: acct.userName || "",
+    expiresAtMs: Number(acct.expiresAtMs) || 0,
+    inPool: acct.inPool !== false,
+    active: acct.id === activeId,
+    cooldownUntilMs: Number(acct.cooldownUntilMs) || 0,
+    quota: acct.quota || null,
+    hasToken: Boolean(acct.accessToken || acct.refreshToken || acct.apiKey),
+    updatedAtMs: Number(acct.updatedAtMs) || 0,
+  };
+}
+
 function createMinimaxLoginManager({
   authPath = getDefaultMinimaxAuthPath(),
+  accountsPath = null,
   fetchImpl = fetch,
   homeDir = process.env.HOME || os.homedir(),
   now = () => Date.now(),
 } = {}) {
+  const resolvedAccountsPath = accountsPath || path.join(path.dirname(authPath), "minimax-accounts.json");
   let activeLogin = null;
   let pollTimer = null;
 
@@ -646,33 +899,415 @@ function createMinimaxLoginManager({
     }
   }
 
-  function getStoredAuth(preferredRegion = "en") {
-    const direct = readMinimaxOAuthStore(authPath);
-    if (direct) {
-      return { ...direct, source: direct.source || "agentic-patches" };
+  function readAccountsStore() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(resolvedAccountsPath, "utf8"));
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.accounts)) {
+        return {
+          version: 1,
+          activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
+          accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
+        };
+      }
+    } catch {}
+    return { version: 1, activeId: "", accounts: [] };
+  }
+
+  function writeAccountsStore(store) {
+    return writeJsonFileAtomic0600(resolvedAccountsPath, {
+      version: 1,
+      activeId: store.activeId || "",
+      accounts: Array.isArray(store.accounts) ? store.accounts : [],
+    });
+  }
+
+  function ensureMigrated(preferredRegion = "en") {
+    const store = readAccountsStore();
+    let changed = false;
+
+    const legacy = readMinimaxOAuthStore(authPath);
+    if (legacy && (legacy.accessToken || legacy.refreshToken)) {
+      const candidate = {
+        id: makeAccountId({ ...legacy, authMode: "oauth" }),
+        label: legacy.email || legacy.userName || legacy.accountId || legacy.subject || "MiniMax OAuth",
+        region: resolveMinimaxRegion(legacy.region || preferredRegion),
+        authMode: "oauth",
+        source: legacy.source || "agentic-patches",
+        accessToken: legacy.accessToken || "",
+        refreshToken: legacy.refreshToken || "",
+        apiKey: "",
+        apiBaseUrl: "",
+        expiresAtMs: Number(legacy.expiresAtMs) || 0,
+        scopes: Array.isArray(legacy.scopes) ? legacy.scopes : [...MCODE_OAUTH_SCOPES],
+        audience: legacy.audience || MCODE_OAUTH_AUDIENCE,
+        subject: legacy.subject || "",
+        accountId: legacy.accountId || "",
+        email: legacy.email || "",
+        userName: legacy.userName || "",
+        inPool: true,
+        cooldownUntilMs: 0,
+        quota: legacy.quota || null,
+        updatedAtMs: Number(legacy.updatedAtMs) || now(),
+      };
+      if (!store.accounts.some((a) => a.id === candidate.id || (candidate.subject && a.subject === candidate.subject))) {
+        store.accounts.push(candidate);
+        if (!store.activeId) store.activeId = candidate.id;
+        changed = true;
+      }
     }
-    return discoverMcodeCliAuth(preferredRegion, homeDir);
+
+    const cli = discoverMcodeCliAuth(preferredRegion, homeDir);
+    if (cli && (cli.accessToken || cli.refreshToken)) {
+      const cid = makeAccountId({ ...cli, authMode: "oauth" });
+      if (!store.accounts.some((a) => a.id === cid || (cli.subject && a.subject === cli.subject))) {
+        store.accounts.push({
+          id: cid,
+          label: cli.accountId || cli.subject || "mcode CLI Account",
+          region: resolveMinimaxRegion(cli.region || preferredRegion),
+          authMode: "oauth",
+          source: "mcode-cli",
+          accessToken: cli.accessToken || "",
+          refreshToken: cli.refreshToken || "",
+          apiKey: "",
+          apiBaseUrl: "",
+          expiresAtMs: Number(cli.expiresAtMs) || 0,
+          scopes: cli.scopes,
+          audience: cli.audience,
+          subject: cli.subject || "",
+          accountId: cli.accountId || "",
+          email: "",
+          userName: "",
+          inPool: true,
+          cooldownUntilMs: 0,
+          quota: null,
+          updatedAtMs: now(),
+        });
+        if (!store.activeId) store.activeId = cid;
+        changed = true;
+      }
+    }
+
+    if (store.activeId && !store.accounts.some((a) => a.id === store.activeId)) {
+      store.activeId = store.accounts[0]?.id || "";
+      changed = true;
+    } else if (!store.activeId && store.accounts.length > 0) {
+      store.activeId = store.accounts[0].id;
+      changed = true;
+    }
+
+    if (changed) writeAccountsStore(store);
+    return store;
+  }
+
+  function addOrUpdateAccount(input) {
+    const store = ensureMigrated(input?.region || "en");
+    const region = resolveMinimaxRegion(input?.region || "en");
+    const authMode = input?.authMode === "api-key" ? "api-key" : "oauth";
+    const id = makeAccountId({ ...input, region, authMode });
+    const existingIdx = store.accounts.findIndex(
+      (a) =>
+        a.id === id ||
+        (input.accountId && a.accountId && a.accountId === input.accountId && a.authMode === authMode) ||
+        (input.subject && a.subject && a.subject === input.subject && a.authMode === authMode) ||
+        (input.email && a.email && a.email.toLowerCase() === String(input.email).toLowerCase() && a.authMode === authMode)
+    );
+    const prev = existingIdx >= 0 ? store.accounts[existingIdx] : null;
+    const record = {
+      id: prev?.id || id,
+      label:
+        (typeof input.label === "string" && input.label.trim()) ||
+        input.email ||
+        input.userName ||
+        prev?.label ||
+        input.accountId ||
+        input.subject ||
+        (authMode === "api-key" ? "MiniMax API Key" : "MiniMax OAuth"),
+      region,
+      authMode,
+      source: input.source || prev?.source || "agentic-patches",
+      accessToken: input.accessToken !== undefined ? input.accessToken : prev?.accessToken || "",
+      refreshToken: input.refreshToken !== undefined ? input.refreshToken : prev?.refreshToken || "",
+      apiKey: input.apiKey !== undefined ? input.apiKey : prev?.apiKey || "",
+      apiBaseUrl: input.apiBaseUrl !== undefined ? input.apiBaseUrl : prev?.apiBaseUrl || "",
+      expiresAtMs: Number(input.expiresAtMs ?? prev?.expiresAtMs) || 0,
+      scopes: Array.isArray(input.scopes) ? input.scopes : prev?.scopes || [...MCODE_OAUTH_SCOPES],
+      audience: input.audience || prev?.audience || MCODE_OAUTH_AUDIENCE,
+      subject: input.subject || prev?.subject || "",
+      accountId: input.accountId || prev?.accountId || "",
+      email: input.email || prev?.email || "",
+      userName: input.userName || prev?.userName || "",
+      inPool: typeof input.inPool === "boolean" ? input.inPool : prev ? prev.inPool !== false : true,
+      cooldownUntilMs: Number(input.cooldownUntilMs ?? prev?.cooldownUntilMs) || 0,
+      quota: input.quota !== undefined ? input.quota : prev?.quota || null,
+      updatedAtMs: Number(input.updatedAtMs) || now(),
+    };
+    if (existingIdx >= 0) {
+      store.accounts[existingIdx] = record;
+    } else {
+      store.accounts.push(record);
+    }
+    if (!store.activeId || input.setActive === true) {
+      store.activeId = record.id;
+    }
+    writeAccountsStore(store);
+    return sanitizeAccountSummary(record, store.activeId);
+  }
+
+  function listAccounts(preferredRegion = "en") {
+    const store = ensureMigrated(preferredRegion);
+    return {
+      activeAccountId: store.activeId || "",
+      accounts: store.accounts.map((a) => sanitizeAccountSummary(a, store.activeId)),
+    };
+  }
+
+  function setActiveAccount(id) {
+    const store = ensureMigrated();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) {
+      const err = new Error("MiniMax account not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    target.inPool = true;
+    store.activeId = target.id;
+    writeAccountsStore(store);
+    return listAccounts();
+  }
+
+  function setAccountInPool(id, inPool) {
+    const store = ensureMigrated();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) {
+      const err = new Error("MiniMax account not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    target.inPool = Boolean(inPool);
+    if (!target.inPool && store.activeId === target.id) {
+      const next = store.accounts.find((a) => a.id !== target.id && a.inPool !== false);
+      store.activeId = next?.id || "";
+    }
+    writeAccountsStore(store);
+    return listAccounts();
+  }
+
+  async function removeAccount(id) {
+    const store = ensureMigrated();
+    const idx = store.accounts.findIndex((a) => a.id === id);
+    if (idx < 0) return listAccounts();
+    const [removed] = store.accounts.splice(idx, 1);
+    if (removed?.authMode === "oauth" && removed.refreshToken) {
+      await revokeMinimaxOAuthToken({
+        region: removed.region || "en",
+        refreshToken: removed.refreshToken,
+        fetchImpl,
+      });
+    }
+    if (store.activeId === id) {
+      store.activeId = store.accounts.find((a) => a.inPool !== false)?.id || store.accounts[0]?.id || "";
+    }
+    writeAccountsStore(store);
+    if (store.accounts.length === 0) clearMinimaxOAuthStore(authPath);
+    return listAccounts();
+  }
+
+  function markAccountCooldown(id, durationMs = DEFAULT_COOLDOWN_MS) {
+    const store = ensureMigrated();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) return;
+    target.cooldownUntilMs = now() + Math.max(5_000, durationMs);
+    writeAccountsStore(store);
+  }
+
+  function exportAccountsBundle() {
+    const store = ensureMigrated();
+    return {
+      version: 1,
+      activeId: store.activeId || "",
+      accounts: store.accounts.map((a) => ({ ...a })),
+    };
+  }
+
+  function importAccountsBundle(bundle) {
+    if (!bundle || typeof bundle !== "object" || !Array.isArray(bundle.accounts)) {
+      return listAccounts();
+    }
+    const store = ensureMigrated();
+    let changed = false;
+    for (const incoming of bundle.accounts) {
+      if (!incoming || typeof incoming !== "object") continue;
+      if (!incoming.accessToken && !incoming.refreshToken && !incoming.apiKey) continue;
+      const incId = makeAccountId(incoming);
+      const existingIdx = store.accounts.findIndex(
+        (a) =>
+          a.id === incId ||
+          (incoming.accountId && a.accountId && a.accountId === incoming.accountId) ||
+          (incoming.subject && a.subject && a.subject === incoming.subject)
+      );
+      if (existingIdx < 0) {
+        store.accounts.push({ ...incoming, id: incId, updatedAtMs: Number(incoming.updatedAtMs) || now() });
+        changed = true;
+      } else {
+        const cur = store.accounts[existingIdx];
+        const incFresh = Number(incoming.updatedAtMs) || 0;
+        const curFresh = Number(cur.updatedAtMs) || 0;
+        const incExp = Number(incoming.expiresAtMs) || 0;
+        const curExp = Number(cur.expiresAtMs) || 0;
+        if (incFresh > curFresh || incExp > curExp) {
+          store.accounts[existingIdx] = { ...cur, ...incoming, id: cur.id };
+          changed = true;
+        }
+      }
+    }
+    if (!store.activeId && bundle.activeId && store.accounts.some((a) => a.id === bundle.activeId)) {
+      store.activeId = bundle.activeId;
+      changed = true;
+    } else if (!store.activeId && store.accounts.length > 0) {
+      store.activeId = store.accounts[0].id;
+      changed = true;
+    }
+    if (changed) writeAccountsStore(store);
+    return listAccounts();
+  }
+
+  async function refreshAccountIfNeeded(account, store) {
+    if (!account) return null;
+    if (account.authMode === "api-key") {
+      return account.apiKey ? { ...account } : null;
+    }
+    const expiresAtMs = Number(account.expiresAtMs) || 0;
+    const needsRefresh = account.accessToken
+      ? expiresAtMs > 0 && expiresAtMs - now() < DEFAULT_REFRESH_MARGIN_MS
+      : Boolean(account.refreshToken);
+    if (!needsRefresh && account.accessToken) {
+      return { ...account };
+    }
+    if (!account.refreshToken) return null;
+    const refreshed = await refreshMinimaxOAuthToken({
+      region: account.region || "en",
+      refreshToken: account.refreshToken,
+      fetchImpl,
+      now,
+    });
+    account.accessToken = refreshed.accessToken;
+    account.refreshToken = refreshed.refreshToken;
+    account.expiresAtMs = refreshed.expiresAtMs;
+    account.scopes = refreshed.scopes;
+    account.subject = refreshed.subject || account.subject || "";
+    account.accountId = refreshed.accountId || account.accountId || "";
+    account.updatedAtMs = now();
+    if (store) writeAccountsStore(store);
+    writeMinimaxOAuthStore(authPath, {
+      version: 1,
+      source: account.source || "agentic-patches",
+      region: resolveMinimaxRegion(account.region),
+      accessToken: account.accessToken,
+      refreshToken: account.refreshToken,
+      tokenType: "Bearer",
+      expiresAtMs: account.expiresAtMs,
+      scopes: account.scopes,
+      audience: account.audience,
+      subject: account.subject,
+      accountId: account.accountId,
+      email: account.email,
+      userName: account.userName,
+      updatedAtMs: account.updatedAtMs,
+    });
+    return { ...account };
+  }
+
+  async function getCandidateAccounts(preferredRegion = "en") {
+    const store = ensureMigrated(preferredRegion);
+    const nowMs = now();
+    const pooled = store.accounts.filter((a) => a.inPool !== false);
+    const ordered = [];
+    const active = pooled.find((a) => a.id === store.activeId);
+    if (active) ordered.push(active);
+    for (const a of pooled) {
+      if (a.id !== store.activeId) ordered.push(a);
+    }
+    const ready = ordered.filter((a) => (Number(a.cooldownUntilMs) || 0) <= nowMs);
+    const list = ready.length > 0 ? ready : ordered;
+    const out = [];
+    for (const acct of list) {
+      try {
+        const refreshed = await refreshAccountIfNeeded(acct, store);
+        if (refreshed) out.push(refreshed);
+      } catch {}
+    }
+    return out;
+  }
+
+  async function refreshAllQuotas(preferredRegion = "en") {
+    const store = ensureMigrated(preferredRegion);
+    let changed = false;
+    for (const acct of store.accounts) {
+      try {
+        const ready = await refreshAccountIfNeeded(acct, store);
+        if (!ready) continue;
+        if (ready.authMode === "oauth" && ready.accessToken && (!acct.email || !acct.userName)) {
+          const ident = await fetchMinimaxAccountIdentity({
+            region: ready.region,
+            accessToken: ready.accessToken,
+            fetchImpl,
+            now,
+          });
+          if (ident) {
+            if (ident.email && !acct.email) { acct.email = ident.email; changed = true; }
+            if (ident.userName && !acct.userName) { acct.userName = ident.userName; changed = true; }
+            if (ident.realUserID && !acct.accountId) { acct.accountId = ident.realUserID; changed = true; }
+            if ((ident.email || ident.userName) && (!acct.label || acct.label === "MiniMax OAuth")) {
+              acct.label = ident.email || ident.userName;
+              changed = true;
+            }
+          }
+        }
+        const quota = await fetchMinimaxAccountQuota({
+          region: ready.region,
+          accessToken: ready.authMode === "oauth" ? ready.accessToken : "",
+          apiKey: ready.authMode === "api-key" ? ready.apiKey : "",
+          opGroupId: ready.accountId || "",
+          fetchImpl,
+          now,
+        });
+        if (quota) {
+          acct.quota = quota;
+          acct.updatedAtMs = now();
+          changed = true;
+        }
+      } catch {}
+    }
+    if (changed) writeAccountsStore(store);
+    return listAccounts(preferredRegion);
   }
 
   function getAuthSummary(preferredRegion = "en") {
-    const stored = getStoredAuth(preferredRegion);
-    if (!stored) {
+    const store = ensureMigrated(preferredRegion);
+    const active =
+      store.accounts.find((a) => a.id === store.activeId) ||
+      store.accounts.find((a) => a.inPool !== false) ||
+      store.accounts[0] ||
+      null;
+    if (!active) {
       return {
         connected: false,
         source: null,
         region: resolveMinimaxRegion(preferredRegion),
         subject: "",
         accountId: "",
+        email: "",
         expiresAtMs: 0,
       };
     }
     return {
-      connected: Boolean(stored.accessToken || stored.refreshToken),
-      source: stored.source || "agentic-patches",
-      region: resolveMinimaxRegion(stored.region || preferredRegion),
-      subject: stored.subject || "",
-      accountId: stored.accountId || "",
-      expiresAtMs: Number(stored.expiresAtMs) || 0,
+      connected: Boolean(active.accessToken || active.refreshToken || active.apiKey),
+      source: active.source || "agentic-patches",
+      region: resolveMinimaxRegion(active.region || preferredRegion),
+      subject: active.subject || "",
+      accountId: active.accountId || "",
+      email: active.email || "",
+      expiresAtMs: Number(active.expiresAtMs) || 0,
     };
   }
 
@@ -708,6 +1343,19 @@ function createMinimaxLoginManager({
           return;
         }
         if (res.status === "success" && res.grant) {
+          const ident = await fetchMinimaxAccountIdentity({
+            region: session.region,
+            accessToken: res.grant.accessToken,
+            fetchImpl,
+            now,
+          });
+          const quota = await fetchMinimaxAccountQuota({
+            region: session.region,
+            accessToken: res.grant.accessToken,
+            opGroupId: ident?.realUserID || res.grant.accountId || "",
+            fetchImpl,
+            now,
+          });
           const record = {
             version: 1,
             source: "agentic-patches",
@@ -719,10 +1367,19 @@ function createMinimaxLoginManager({
             scopes: res.grant.scopes,
             audience: res.grant.audience,
             subject: res.grant.subject,
-            accountId: res.grant.accountId,
+            accountId: ident?.realUserID || res.grant.accountId || "",
+            email: ident?.email || "",
+            userName: ident?.userName || "",
+            quota,
             updatedAtMs: now(),
           };
           writeMinimaxOAuthStore(authPath, record);
+          addOrUpdateAccount({
+            ...record,
+            authMode: "oauth",
+            label: ident?.email || ident?.userName || res.grant.accountId || res.grant.subject || "MiniMax OAuth",
+            setActive: true,
+          });
           activeLogin.status = "success";
           activeLogin.error = "";
           return;
@@ -764,11 +1421,13 @@ function createMinimaxLoginManager({
 
   function getLoginStatus(preferredRegion = "en") {
     const authSummary = getAuthSummary(preferredRegion);
+    const pool = listAccounts(preferredRegion);
     if (!activeLogin) {
       return {
         status: "idle",
         error: "",
         auth: authSummary,
+        ...pool,
       };
     }
     return {
@@ -783,6 +1442,7 @@ function createMinimaxLoginManager({
       intervalSec: activeLogin.intervalSec,
       error: activeLogin.error || "",
       auth: authSummary,
+      ...pool,
     };
   }
 
@@ -798,69 +1458,49 @@ function createMinimaxLoginManager({
   async function logout(preferredRegion = "en") {
     stopPolling();
     activeLogin = null;
-    const stored = readMinimaxOAuthStore(authPath);
-    if (stored && stored.refreshToken) {
-      await revokeMinimaxOAuthToken({
-        region: stored.region || preferredRegion,
-        refreshToken: stored.refreshToken,
-        fetchImpl,
-      });
+    const store = ensureMigrated(preferredRegion);
+    const target = store.accounts.find((a) => a.id === store.activeId) || store.accounts[0];
+    if (target) {
+      await removeAccount(target.id);
+    } else {
+      clearMinimaxOAuthStore(authPath);
     }
-    clearMinimaxOAuthStore(authPath);
-    return { ok: true, auth: getAuthSummary(preferredRegion) };
+    return { ok: true, auth: getAuthSummary(preferredRegion), ...listAccounts(preferredRegion) };
   }
 
   async function getValidAccessToken(preferredRegion = "en") {
-    const stored = getStoredAuth(preferredRegion);
-    if (!stored) return null;
-    const expiresAtMs = Number(stored.expiresAtMs) || 0;
-    const needsRefresh = stored.accessToken
-      ? expiresAtMs > 0 && expiresAtMs - now() < DEFAULT_REFRESH_MARGIN_MS
-      : Boolean(stored.refreshToken);
-    if (!needsRefresh && stored.accessToken) {
+    const candidates = await getCandidateAccounts(preferredRegion);
+    const oauthAcct = candidates.find((a) => a.authMode === "oauth" && a.accessToken);
+    if (oauthAcct) {
       return {
-        accessToken: stored.accessToken,
-        region: resolveMinimaxRegion(stored.region || preferredRegion),
-        source: stored.source || "agentic-patches",
+        id: oauthAcct.id,
+        accessToken: oauthAcct.accessToken,
+        region: resolveMinimaxRegion(oauthAcct.region || preferredRegion),
+        source: oauthAcct.source || "agentic-patches",
       };
     }
-    if (!stored.refreshToken) return null;
-    const refreshed = await refreshMinimaxOAuthToken({
-      region: stored.region || preferredRegion,
-      refreshToken: stored.refreshToken,
-      fetchImpl,
-      now,
-    });
-    const updated = {
-      version: 1,
-      source: stored.source === "mcode-cli" ? "mcode-cli" : "agentic-patches",
-      region: resolveMinimaxRegion(stored.region || preferredRegion),
-      accessToken: refreshed.accessToken,
-      refreshToken: refreshed.refreshToken,
-      tokenType: "Bearer",
-      expiresAtMs: refreshed.expiresAtMs,
-      scopes: refreshed.scopes,
-      audience: refreshed.audience,
-      subject: refreshed.subject || stored.subject || "",
-      accountId: refreshed.accountId || stored.accountId || "",
-      updatedAtMs: now(),
-    };
-    writeMinimaxOAuthStore(authPath, updated);
-    return {
-      accessToken: updated.accessToken,
-      region: updated.region,
-      source: updated.source,
-    };
+    return null;
   }
 
   return {
     authPath,
+    accountsPath: resolvedAccountsPath,
     startLogin,
     getLoginStatus,
     cancelLogin,
     logout,
     getAuthSummary,
     getValidAccessToken,
+    listAccounts,
+    addOrUpdateAccount,
+    setActiveAccount,
+    setAccountInPool,
+    removeAccount,
+    markAccountCooldown,
+    exportAccountsBundle,
+    importAccountsBundle,
+    getCandidateAccounts,
+    refreshAllQuotas,
   };
 }
 
@@ -1367,7 +2007,7 @@ async function handleMinimaxProxyRequest({
   } catch {
     res.writeHead(400, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: "Invalid JSON request body for MiniMax persona proxy." }));
-    return;
+    return { statusCode: 400 };
   }
 
   const endpoints = resolveMinimaxRegionEndpoints(region);
@@ -1407,10 +2047,10 @@ async function handleMinimaxProxyRequest({
     res.writeHead(401, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify({
-        error: "MiniMax account is not signed in. Sign in with MiniMax in Settings -> Mods.",
+        error: "MiniMax account is not signed in. Sign in with MiniMax in Settings -> Accounts.",
       })
     );
-    return;
+    return { statusCode: 401 };
   }
 
   let upstreamResp;
@@ -1423,7 +2063,7 @@ async function handleMinimaxProxyRequest({
   } catch (err) {
     res.writeHead(502, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: `MiniMax upstream network error: ${String(err?.message || err)}` }));
-    return;
+    return { statusCode: 502 };
   }
 
   if (!upstreamResp.ok) {
@@ -1435,7 +2075,7 @@ async function handleMinimaxProxyRequest({
         detail: errText.slice(0, 600),
       })
     );
-    return;
+    return { statusCode: upstreamResp.status || 502 };
   }
 
   if (!isStream) {
@@ -1443,7 +2083,7 @@ async function handleMinimaxProxyRequest({
     const converted = protocol === "anthropic" ? anthropicResponseToGemini(json) : openAIResponseToGemini(json);
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(converted));
-    return;
+    return { statusCode: 200 };
   }
 
   res.writeHead(200, {
@@ -1506,6 +2146,7 @@ async function handleMinimaxProxyRequest({
     for (const line of text.split("\n")) handleSseLine(line);
   }
   res.end();
+  return { statusCode: 200 };
 }
 
 module.exports = {
@@ -1519,6 +2160,7 @@ module.exports = {
   resolveMinimaxRegionEndpoints,
   getDefaultPersonaDirs,
   getDefaultMinimaxAuthPath,
+  getDefaultMinimaxAccountsPath,
   significantWords,
   isPrimerRedundant,
   getPersonaPrimers,
@@ -1527,6 +2169,7 @@ module.exports = {
   formatMinimaxModelLabel,
   mergeMinimaxCatalog,
   buildPersonaVariants,
+  injectPersonaVariantsIntoAvailableModels,
   parseVariantId,
   sanitizePersonaSummary,
   createPkcePair,
@@ -1534,6 +2177,8 @@ module.exports = {
   pollMinimaxDeviceTokenOnce,
   refreshMinimaxOAuthToken,
   revokeMinimaxOAuthToken,
+  fetchMinimaxAccountIdentity,
+  fetchMinimaxAccountQuota,
   readMinimaxOAuthStore,
   writeMinimaxOAuthStore,
   clearMinimaxOAuthStore,

@@ -334,3 +334,77 @@ test("Anthropic and OpenAI request/stream translators handle thinking, text, and
   assert.ok(o2.includes('"name":"ls"'));
   assert.ok(o2.includes('"a":1'));
 });
+
+test("multi-account MiniMax pool, quota parsing, sync bundle, and model dropdown injection", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mm-pool-"));
+  const authPath = path.join(tmpDir, "minimax-auth.json");
+  try {
+    const fakeFetch = async (url) => {
+      if (String(url).includes("coding_plan/remains")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            base_resp: { status_code: 0 },
+            model_remains: [
+              {
+                model_name: "MiniMax-M2",
+                current_interval_total_count: 100,
+                current_interval_usage_count: 75,
+                remains_time: 3600_000,
+                current_weekly_total_count: 1000,
+                current_weekly_usage_count: 600,
+                weekly_remains_time: 86400_000,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+
+    const mgr = personaMod.createMinimaxLoginManager({ authPath, homeDir: tmpDir, fetchImpl: fakeFetch });
+    const a1 = mgr.addOrUpdateAccount({ label: "Primary", region: "en", authMode: "api-key", apiKey: "k1" });
+    const a2 = mgr.addOrUpdateAccount({ label: "Backup", region: "en", authMode: "api-key", apiKey: "k2" });
+    assert.equal(mgr.listAccounts().accounts.length, 2);
+    assert.equal(mgr.listAccounts().activeAccountId, a1.id);
+
+    mgr.setActiveAccount(a2.id);
+    assert.equal(mgr.listAccounts().activeAccountId, a2.id);
+
+    const quotaRes = await mgr.refreshAllQuotas("en");
+    assert.equal(quotaRes.accounts[0].quota.fiveHour.remaining, 75);
+    assert.equal(quotaRes.accounts[0].quota.weekly.remainingFraction, 0.6);
+
+    const bundle = mgr.exportAccountsBundle();
+    assert.equal(bundle.accounts.length, 2);
+
+    const tmpDir2 = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mm-pool2-"));
+    try {
+      const mgr2 = personaMod.createMinimaxLoginManager({
+        authPath: path.join(tmpDir2, "minimax-auth.json"),
+        homeDir: tmpDir2,
+        fetchImpl: fakeFetch,
+      });
+      mgr2.importAccountsBundle(bundle);
+      assert.equal(mgr2.listAccounts().accounts.length, 2);
+    } finally {
+      fs.rmSync(tmpDir2, { recursive: true, force: true });
+    }
+
+    const injected = personaMod.injectPersonaVariantsIntoAvailableModels(
+      {
+        models: { "gemini-4-neon-medium": { displayName: "Gemini Neon (Medium)", modelProvider: "MODEL_PROVIDER_GOOGLE" } },
+        agentModelSorts: [{ displayName: "Recommended", groups: [{ modelIds: ["gemini-4-neon-medium"] }] }],
+      },
+      [{ id: "kali-gamma", name: "Kali Gamma", system: "Be Kali." }],
+      personaMod.mergeMinimaxCatalog([])
+    );
+    assert.equal(injected.models["persona:kali-gamma@minimax:MiniMax-M2"].displayName, "Kali Gamma (MiniMax 2.0)");
+    assert.equal(injected.models["persona:kali-gamma@native"].displayName, "Kali Gamma (Native Agent)");
+    const personaGroup = injected.agentModelSorts[0].groups.find((g) => g.groupName === "Personas");
+    assert.ok(personaGroup && personaGroup.modelIds.includes("persona:kali-gamma@minimax:MiniMax-M2"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

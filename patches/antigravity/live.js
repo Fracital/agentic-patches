@@ -2485,6 +2485,338 @@
       card.appendChild(list);
       container.appendChild(card);
     }
+
+    container.appendChild(buildMinimaxAccountsCard());
+  }
+
+  function formatMinimaxQuotaPill(label, win) {
+    if (!win || typeof win !== "object") return "";
+    const pct =
+      typeof win.remainingFraction === "number"
+        ? `${Math.round(win.remainingFraction * 100)}% left`
+        : `${win.remaining ?? 0}/${win.total ?? 0}`;
+    const resetText = win.resetTime ? ` · reset ${new Date(win.resetTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "";
+    return `${label}: ${pct}${resetText}`;
+  }
+
+  function buildMinimaxAccountsCard() {
+    const card = document.createElement("div");
+    card.className = "agy-card agy-provider-card";
+    card.dataset.providerId = "minimax";
+    card.dataset.providerEnabled = "true";
+
+    const header = document.createElement("div");
+    header.className = "agy-provider-header";
+    const titleWrap = document.createElement("div");
+    titleWrap.style.display = "flex";
+    titleWrap.style.flexDirection = "column";
+    titleWrap.style.gap = "2px";
+    const title = document.createElement("div");
+    title.className = "agy-provider-title";
+    title.textContent = "MiniMax Code";
+    const sub = document.createElement("div");
+    sub.className = "agy-provider-sub";
+    sub.textContent = "Multi-account pool for persona variants (MiniMax 2.0-M4) with 5h/weekly limits.";
+    titleWrap.appendChild(title);
+    titleWrap.appendChild(sub);
+    header.appendChild(titleWrap);
+    card.appendChild(header);
+
+    const actions = document.createElement("div");
+    actions.style.display = "flex";
+    actions.style.flexWrap = "wrap";
+    actions.style.gap = "6px";
+    actions.style.margin = "6px 0";
+
+    const regionSel = document.createElement("select");
+    regionSel.style.fontSize = "11.5px";
+    regionSel.style.padding = "3px 6px";
+    regionSel.style.borderRadius = "6px";
+    regionSel.style.border = "1px solid var(--agy-m3-border, rgba(128,128,140,0.28))";
+    regionSel.style.background = "transparent";
+    regionSel.style.color = "inherit";
+    const rEn = document.createElement("option");
+    rEn.value = "en";
+    rEn.textContent = "Global";
+    const rCn = document.createElement("option");
+    rCn.value = "cn";
+    rCn.textContent = "China";
+    regionSel.appendChild(rEn);
+    regionSel.appendChild(rCn);
+
+    const signInBtn = document.createElement("button");
+    signInBtn.type = "button";
+    signInBtn.className = "agy-btn agy-btn-primary";
+    signInBtn.style.fontSize = "11.5px";
+    signInBtn.textContent = "Sign in with MiniMax";
+
+    const limitsBtn = document.createElement("button");
+    limitsBtn.type = "button";
+    limitsBtn.className = "agy-btn agy-btn-secondary";
+    limitsBtn.style.fontSize = "11.5px";
+    limitsBtn.textContent = "Refresh Limits";
+
+    const syncBtn = document.createElement("button");
+    syncBtn.type = "button";
+    syncBtn.className = "agy-btn agy-btn-secondary";
+    syncBtn.style.fontSize = "11.5px";
+    syncBtn.textContent = "Sync Bundle";
+
+    actions.appendChild(regionSel);
+    actions.appendChild(signInBtn);
+    actions.appendChild(limitsBtn);
+    actions.appendChild(syncBtn);
+    card.appendChild(actions);
+
+    const feedback = document.createElement("div");
+    feedback.style.fontSize = "11.5px";
+    feedback.style.opacity = "0.85";
+    feedback.style.display = "none";
+    const setMsg = (txt, isErr = false) => {
+      feedback.style.display = txt ? "block" : "none";
+      feedback.style.color = isErr ? "#f87171" : "inherit";
+      feedback.textContent = txt || "";
+    };
+
+    const loginBox = document.createElement("div");
+    loginBox.style.display = "none";
+    loginBox.style.padding = "8px 10px";
+    loginBox.style.borderRadius = "8px";
+    loginBox.style.border = "1px solid var(--agy-m3-border, rgba(128,128,140,0.28))";
+    loginBox.style.marginBottom = "6px";
+    loginBox.style.gap = "8px";
+    loginBox.style.alignItems = "center";
+    loginBox.style.flexWrap = "wrap";
+    const codeEl = document.createElement("code");
+    codeEl.style.fontWeight = "700";
+    codeEl.style.letterSpacing = "0.08em";
+    const openLink = document.createElement("a");
+    openLink.target = "_blank";
+    openLink.rel = "noopener noreferrer";
+    openLink.style.textDecoration = "underline";
+    openLink.style.fontSize = "11.5px";
+    openLink.textContent = "Open Sign-In";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "agy-btn agy-btn-secondary";
+    cancelBtn.style.fontSize = "11px";
+    cancelBtn.textContent = "Cancel";
+    loginBox.appendChild(codeEl);
+    loginBox.appendChild(openLink);
+    loginBox.appendChild(cancelBtn);
+    card.appendChild(loginBox);
+
+    const listEl = document.createElement("div");
+    listEl.className = "agy-provider-list";
+    listEl.style.display = "flex";
+    listEl.style.flexDirection = "column";
+    listEl.style.gap = "6px";
+    card.appendChild(listEl);
+
+    const addKeyDetails = document.createElement("details");
+    addKeyDetails.style.marginTop = "8px";
+    addKeyDetails.style.fontSize = "11.5px";
+    const addKeySummary = document.createElement("summary");
+    addKeySummary.style.cursor = "pointer";
+    addKeySummary.textContent = "Add API Key Account";
+    addKeyDetails.appendChild(addKeySummary);
+    const keyRow = document.createElement("div");
+    keyRow.style.display = "flex";
+    keyRow.style.gap = "6px";
+    keyRow.style.marginTop = "6px";
+    const labelIn = document.createElement("input");
+    labelIn.type = "text";
+    labelIn.placeholder = "Label (optional)";
+    labelIn.style.width = "130px";
+    labelIn.style.fontSize = "11.5px";
+    const keyIn = document.createElement("input");
+    keyIn.type = "password";
+    keyIn.placeholder = "MiniMax API key";
+    keyIn.style.flex = "1";
+    keyIn.style.fontSize = "11.5px";
+    const addKeyBtn = document.createElement("button");
+    addKeyBtn.type = "button";
+    addKeyBtn.className = "agy-btn agy-btn-secondary";
+    addKeyBtn.style.fontSize = "11px";
+    addKeyBtn.textContent = "Add";
+    keyRow.appendChild(labelIn);
+    keyRow.appendChild(keyIn);
+    keyRow.appendChild(addKeyBtn);
+    addKeyDetails.appendChild(keyRow);
+    card.appendChild(addKeyDetails);
+    card.appendChild(feedback);
+
+    const renderList = (state) => {
+      if (!state) return;
+      regionSel.value = state.region === "cn" ? "cn" : "en";
+      const accounts = Array.isArray(state.accounts) ? state.accounts : [];
+      listEl.innerHTML = "";
+      if (accounts.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-m3-section-label";
+        empty.textContent = "No MiniMax accounts connected yet.";
+        listEl.appendChild(empty);
+        return;
+      }
+      for (const acct of accounts) {
+        const row = document.createElement("div");
+        row.style.display = "flex";
+        row.style.alignItems = "center";
+        row.style.justifyContent = "space-between";
+        row.style.gap = "8px";
+        row.style.padding = "6px 8px";
+        row.style.borderRadius = "8px";
+        row.style.border = acct.active
+          ? "1px solid var(--agy-theme-accent, #ff2e93)"
+          : "1px solid var(--agy-m3-border, rgba(128,128,140,0.22))";
+        row.style.cursor = "pointer";
+
+        const info = document.createElement("div");
+        info.style.display = "flex";
+        info.style.flexDirection = "column";
+        info.style.gap = "2px";
+        info.style.minWidth = "0";
+        const top = document.createElement("div");
+        top.style.fontSize = "12px";
+        top.style.fontWeight = acct.active ? "600" : "500";
+        top.textContent = `${acct.label} (${acct.authMode === "api-key" ? "API Key" : "OAuth"} · ${String(acct.region || "en").toUpperCase()})`;
+        const limParts = [];
+        if (acct.quota?.fiveHour) limParts.push(formatMinimaxQuotaPill("5h", acct.quota.fiveHour));
+        if (acct.quota?.weekly) limParts.push(formatMinimaxQuotaPill("wk", acct.quota.weekly));
+        const lim = document.createElement("div");
+        lim.style.fontSize = "10.5px";
+        lim.style.opacity = "0.78";
+        lim.textContent = limParts.length > 0 ? limParts.join("  |  ") : "Limits: click Refresh Limits";
+        info.appendChild(top);
+        info.appendChild(lim);
+
+        const ctrls = document.createElement("div");
+        ctrls.style.display = "flex";
+        ctrls.style.alignItems = "center";
+        ctrls.style.gap = "6px";
+        const poolChk = document.createElement("input");
+        poolChk.type = "checkbox";
+        poolChk.checked = acct.inPool !== false;
+        poolChk.title = "Include in rotation pool";
+        poolChk.addEventListener("click", (ev) => ev.stopPropagation());
+        poolChk.addEventListener("change", async () => {
+          try {
+            renderList(await personaApiFetch("/_agy/persona/minimax/accounts/pool", { method: "POST", body: { id: acct.id, inPool: poolChk.checked } }));
+          } catch (e) { setMsg(e.message, true); }
+        });
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "agy-btn agy-btn-secondary";
+        delBtn.style.fontSize = "10.5px";
+        delBtn.style.padding = "2px 6px";
+        delBtn.textContent = "Remove";
+        delBtn.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          try {
+            renderList(await personaApiFetch("/_agy/persona/minimax/accounts/remove", { method: "POST", body: { id: acct.id } }));
+          } catch (e) { setMsg(e.message, true); }
+        });
+        ctrls.appendChild(poolChk);
+        ctrls.appendChild(delBtn);
+
+        row.appendChild(info);
+        row.appendChild(ctrls);
+        row.addEventListener("click", async () => {
+          try {
+            renderList(await personaApiFetch("/_agy/persona/minimax/accounts/active", { method: "POST", body: { id: acct.id } }));
+          } catch (e) { setMsg(e.message, true); }
+        });
+        listEl.appendChild(row);
+      }
+    };
+
+    const loadState = async () => {
+      try {
+        renderList(await personaApiFetch("/_agy/persona/state"));
+      } catch (e) {
+        setMsg(`MiniMax proxy offline: ${e.message}`, true);
+      }
+    };
+
+    let mmPoll = null;
+    const pollMmLogin = () => {
+      if (mmPoll) clearTimeout(mmPoll);
+      mmPoll = setTimeout(async () => {
+        try {
+          const st = await personaApiFetch("/_agy/persona/minimax/login/status");
+          if (st.status === "pending") { pollMmLogin(); return; }
+          loginBox.style.display = "none";
+          if (st.status === "success") {
+            setMsg("MiniMax account added.");
+            await loadState();
+          } else {
+            setMsg(st.error || `Sign-in ended (${st.status}).`, true);
+          }
+        } catch (e) { setMsg(e.message, true); }
+      }, 2000);
+    };
+
+    signInBtn.addEventListener("click", async () => {
+      try {
+        const st = await personaApiFetch("/_agy/persona/minimax/login/start", { method: "POST", body: { region: regionSel.value } });
+        codeEl.textContent = st.userCode || "";
+        openLink.href = st.verificationUriComplete || st.verificationUri || "";
+        loginBox.style.display = "flex";
+        if (openLink.href) { try { window.open(openLink.href, "_blank"); } catch {} }
+        setMsg("Approve sign-in in the browser using the code above.");
+        pollMmLogin();
+      } catch (e) { setMsg(e.message, true); }
+    });
+
+    cancelBtn.addEventListener("click", async () => {
+      if (mmPoll) clearTimeout(mmPoll);
+      loginBox.style.display = "none";
+      try { await personaApiFetch("/_agy/persona/minimax/login/cancel", { method: "POST" }); } catch {}
+    });
+
+    limitsBtn.addEventListener("click", async () => {
+      setMsg("Refreshing MiniMax limits...");
+      try {
+        renderList(await personaApiFetch("/_agy/persona/minimax/accounts/limits", { method: "POST" }));
+        setMsg("Limits updated.");
+      } catch (e) { setMsg(e.message, true); }
+    });
+
+    syncBtn.addEventListener("click", async () => {
+      try {
+        const bundle = await personaApiFetch("/_agy/persona/minimax/accounts/bundle");
+        const count = Array.isArray(bundle.accounts) ? bundle.accounts.length : 0;
+        const raw = typeof window.prompt === "function"
+          ? window.prompt(`Exported ${count} MiniMax account(s). Paste a bundle JSON to merge, or leave blank to copy current:`, "")
+          : "";
+        if (raw && raw.trim()) {
+          const parsed = JSON.parse(raw.trim());
+          renderList(await personaApiFetch("/_agy/persona/minimax/accounts/sync", { method: "POST", body: parsed }));
+          setMsg("MiniMax accounts synced.");
+        } else {
+          try { await navigator.clipboard.writeText(JSON.stringify(bundle)); } catch {}
+          setMsg(`Copied ${count} MiniMax account(s) bundle to clipboard.`);
+        }
+      } catch (e) { setMsg(e.message, true); }
+    });
+
+    addKeyBtn.addEventListener("click", async () => {
+      const apiKey = keyIn.value.trim();
+      if (!apiKey) return;
+      try {
+        const res = await personaApiFetch("/_agy/persona/minimax/accounts/add-key", {
+          method: "POST",
+          body: { label: labelIn.value.trim(), region: regionSel.value, apiKey },
+        });
+        labelIn.value = "";
+        keyIn.value = "";
+        renderList(res.state);
+        setMsg("MiniMax API key account added.");
+      } catch (e) { setMsg(e.message, true); }
+    });
+
+    void loadState();
+    return card;
   }
 
   function getProfileTypeLabel(profile) {
@@ -3248,14 +3580,6 @@
       })
     );
     footList.appendChild(
-      mkItemBtn("Mods", {
-        onClick: () => {
-          closeMenu();
-          openModsFromMenu();
-        },
-      })
-    );
-    footList.appendChild(
       mkItemBtn("SSH / Remote", {
         onClick: () => {
           closeMenu();
@@ -3651,35 +3975,6 @@
 
   let cachedSettingsNavInfo = null;
 
-  const MODS_MODAL_BACKDROP_ID = "agy-mods-modal-backdrop";
-
-  function openModsModal() {
-    const existing = document.getElementById(MODS_MODAL_BACKDROP_ID);
-    if (existing) existing.remove();
-    const backdrop = document.createElement("div");
-    backdrop.id = MODS_MODAL_BACKDROP_ID;
-    backdrop.style.cssText =
-      "position:fixed;inset:0;z-index:999999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.58);backdrop-filter:blur(4px);padding:20px;";
-    const card = document.createElement("div");
-    card.style.cssText =
-      "width:min(640px,92vw);max-height:84vh;overflow-y:auto;border-radius:14px;border:1px solid var(--agy-border,rgba(255,255,255,0.14));background:var(--agy-bg,#18181b);color:var(--agy-fg,#f4f4f5);padding:18px;box-shadow:0 20px 60px rgba(0,0,0,0.5);";
-    const header = document.createElement("div");
-    header.style.cssText = "display:flex;justify-content:flex-end;margin-bottom:6px;";
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "agy-btn";
-    closeBtn.textContent = "Close";
-    closeBtn.addEventListener("click", () => backdrop.remove());
-    header.appendChild(closeBtn);
-    card.appendChild(header);
-    card.appendChild(buildModsManagerContent());
-    backdrop.appendChild(card);
-    backdrop.addEventListener("click", (ev) => {
-      if (ev.target === backdrop) backdrop.remove();
-    });
-    document.body.appendChild(backdrop);
-  }
-
   const ICON_SPAN_SELECTOR = ".google-symbols, .material-symbols-outlined, .material-icons, [aria-hidden='true'], svg";
 
   function getCleanNavButtonLabel(btn) {
@@ -3789,32 +4084,6 @@
     }
   }
 
-  function openModsFromMenu() {
-    const immediate = findSettingsNavInfo(true);
-    if (immediate && immediate.modalRow && immediate.contentPane) {
-      ensureSettingsAccountsTab(true);
-      showModsView(findSettingsNavInfo(true) || immediate);
-      return;
-    }
-    clickNativeSettingsButton();
-    let attempts = 0;
-    const tryOpen = () => {
-      attempts += 1;
-      const info = findSettingsNavInfo(true);
-      if (info && info.modalRow && info.contentPane) {
-        ensureSettingsAccountsTab(true);
-        showModsView(findSettingsNavInfo(true) || info);
-        return;
-      }
-      if (attempts < 10) {
-        setTimeout(tryOpen, 80);
-      } else {
-        openModsModal();
-      }
-    };
-    setTimeout(tryOpen, 80);
-  }
-
   function scanSettingsNavInRoots(roots) {
     const groups = new Map();
     const candidates = [];
@@ -3852,13 +4121,18 @@
     }
 
     // Prefer the most specific (deepest) container that holds vertically stacked settings nav buttons.
+    const SETTINGS_EXCLUSIVE_LABELS = new Set(["general", "appearance", "notifications", "shortcuts", "models"]);
     const validContainers = [...groups.entries()]
       .filter(([container, matched]) => {
         const insideSidebar = Boolean(
           container.matches?.("[data-testid='settings-sidebar']") ||
             container.closest?.("[data-testid='settings-sidebar']")
         );
-        return matched.length >= 3 || (insideSidebar && matched.length >= 2 && matched.some((m) => m.isNativeSettingsNavItem));
+        const insideDialog = Boolean(container.closest?.("[role='dialog'], [role='alertdialog']"));
+        const hasNativeItem = matched.some((m) => m.isNativeSettingsNavItem);
+        const hasExclusive = matched.some((m) => SETTINGS_EXCLUSIVE_LABELS.has(m.label));
+        if (!insideSidebar && !insideDialog && !hasNativeItem && !hasExclusive) return false;
+        return matched.length >= 3 || (insideSidebar && matched.length >= 2 && hasNativeItem);
       })
       .sort((a, b) => {
         const aHasAnchor = a[1].some((m) => m.label === "browser" || m.label === "models" || m.label === "general");
@@ -4696,10 +4970,7 @@
     modsTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_MODS_TAB_ID);
     if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
-    if (!navInfo?.modalRow || !navInfo?.contentPane) {
-      openModsModal();
-      return;
-    }
+    if (!navInfo?.modalRow || !navInfo?.contentPane) return;
     let view = document.getElementById(MODS_VIEW_ID);
     if (!view) {
       view = document.createElement("div");
@@ -5323,7 +5594,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   function isAppearancePaneActive(info) {
     if (!info || !info.contentPane || accountsTabActive) return false;
     if (lastClickedSettingsTab === "appearance") return true;
-    const appBtn = info.siblingBtns?.find((b) => (b.textContent || "").trim().toLowerCase() === "appearance");
+    const appBtn = info.siblingBtns?.find((b) => getCleanNavButtonLabel(b) === "appearance");
     if (appBtn) {
       if (
         appBtn.getAttribute("aria-selected") === "true" ||
@@ -8518,7 +8789,6 @@ html.agy-custom-theme-active .agy-btn-primary {
       SNOW_MOD_STYLE_ID,
       SETUP_BACKDROP_ID,
       ADD_ACCOUNT_BACKDROP_ID,
-      MODS_MODAL_BACKDROP_ID,
       "agy-browser-tabstrip",
       "agy-sidebar-context-menu",
       "agy-sidebar-restore-pill",

@@ -326,13 +326,15 @@ test("applyComposerText never calls focus() or blur() when composer is not alrea
   assert.doesNotMatch(block, /\.blur\(/);
 });
 
-test("profile dropdown exposes Mods shortcut with modal fallback and Settings nav scans document", () => {
+test("Settings nav excludes right-hand Overview panel and keeps Mods in Settings pane only", () => {
   const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
-  assert.match(src, /mkItemBtn\("Mods",\s*\{/);
-  assert.match(src, /function openModsFromMenu\(\)/);
-  assert.match(src, /function openModsModal\(\)/);
+  assert.doesNotMatch(src, /mkItemBtn\("Mods",\s*\{/);
+  assert.doesNotMatch(src, /function openModsFromMenu\(\)/);
+  assert.doesNotMatch(src, /function openModsModal\(\)/);
+  assert.match(src, /SETTINGS_EXCLUSIVE_LABELS/);
   assert.match(src, /function scanSettingsNavInRoots\(roots\)/);
   assert.match(src, /applyClonedNavLabelAndIcon\(\s*modsBtn,\s*"Mods",/);
+  assert.match(src, /buildMinimaxAccountsCard\(\)/);
   assert.equal((src.match(/let tabAutocompleteHandle = null;/g) || []).length, 1);
 });
 
@@ -717,10 +719,11 @@ test("Settings nav helper extracts clean label without google-symbols ligature t
   assert.match(src, /google-symbols/);
   assert.match(src, /\[data-testid='settings-sidebar'\]/);
   assert.match(src, /function applyClonedNavLabelAndIcon\(/);
-  assert.match(src, /openModsModal\(\)/);
+  assert.doesNotMatch(src, /openModsModal\(\)/);
+  assert.doesNotMatch(src, /mkItemBtn\("Mods"/);
 
   const fnStart = src.indexOf("const ICON_SPAN_SELECTOR =");
-  const fnEnd = src.indexOf("function openModsFromMenu(");
+  const fnEnd = src.indexOf("function scanSettingsNavInRoots(");
   const snippet = src.slice(fnStart, fnEnd);
 
   class FakeEl {

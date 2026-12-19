@@ -3354,6 +3354,7 @@ class AccountProxyManager {
     const variants = personaMod.buildPersonaVariants(personas, catalog);
     const loginMgr = this.getMinimaxLoginManager();
     const authSummary = loginMgr.getAuthSummary(settings.region);
+    const pool = loginMgr.listAccounts(settings.region);
     return {
       enabled: settings.enabled,
       activeVariantId: settings.activeVariantId,
@@ -3365,7 +3366,10 @@ class AccountProxyManager {
       oauthSource: authSummary.source,
       oauthSubject: authSummary.subject,
       oauthAccountId: authSummary.accountId,
+      oauthEmail: authSummary.email || "",
       oauthExpiresAtMs: authSummary.expiresAtMs,
+      activeAccountId: pool.activeAccountId,
+      accounts: pool.accounts,
       apiKeyConfigured: Boolean(settings.apiKey),
       apiBaseUrl: settings.apiBaseUrl,
       personas: personas.map((p) => personaMod.sanitizePersonaSummary(p)),
@@ -3465,6 +3469,62 @@ class AccountProxyManager {
         return;
       }
 
+      if (earlyPath === "/_agy/persona/minimax/accounts/active" && req.method === "POST") {
+        loginMgr.setActiveAccount(String(body.id || ""));
+        sendJson(200, this.buildPersonaStatePayload());
+        return;
+      }
+
+      if (earlyPath === "/_agy/persona/minimax/accounts/pool" && req.method === "POST") {
+        loginMgr.setAccountInPool(String(body.id || ""), Boolean(body.inPool));
+        sendJson(200, this.buildPersonaStatePayload());
+        return;
+      }
+
+      if (earlyPath === "/_agy/persona/minimax/accounts/remove" && req.method === "POST") {
+        await loginMgr.removeAccount(String(body.id || ""));
+        sendJson(200, this.buildPersonaStatePayload());
+        return;
+      }
+
+      if (earlyPath === "/_agy/persona/minimax/accounts/add-key" && req.method === "POST") {
+        const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+        if (!apiKey) {
+          sendJson(400, { error: "API key is required" });
+          return;
+        }
+        const region = personaMod.resolveMinimaxRegion(body.region || settings.region);
+        const endpoints = personaMod.resolveMinimaxRegionEndpoints(region);
+        const acct = loginMgr.addOrUpdateAccount({
+          label: typeof body.label === "string" && body.label.trim() ? body.label.trim() : "MiniMax API Key",
+          region,
+          authMode: "api-key",
+          apiKey,
+          apiBaseUrl: typeof body.apiBaseUrl === "string" && body.apiBaseUrl.trim() ? body.apiBaseUrl.trim() : endpoints.apiBaseUrl,
+          setActive: true,
+        });
+        sendJson(200, { account: acct, state: this.buildPersonaStatePayload() });
+        return;
+      }
+
+      if (earlyPath === "/_agy/persona/minimax/accounts/limits" && req.method === "POST") {
+        await loginMgr.refreshAllQuotas(settings.region);
+        sendJson(200, this.buildPersonaStatePayload());
+        return;
+      }
+
+      if (earlyPath === "/_agy/persona/minimax/accounts/bundle" && req.method === "GET") {
+        sendJson(200, loginMgr.exportAccountsBundle());
+        return;
+      }
+
+      if (earlyPath === "/_agy/persona/minimax/accounts/sync" && req.method === "POST") {
+        loginMgr.importAccountsBundle(body);
+        await loginMgr.refreshAllQuotas(settings.region);
+        sendJson(200, this.buildPersonaStatePayload());
+        return;
+      }
+
       sendJson(404, { error: "Unknown persona endpoint" });
     } catch (err) {
       sendJson(Number(err?.statusCode) || 500, { error: String(err?.message || err) });
@@ -3505,8 +3565,23 @@ class AccountProxyManager {
 
     if (req.method === "POST" && /:(?:stream)?generateContent/i.test(earlyPath)) {
       const pSettings = this.getPersonaSettings();
-      if (pSettings.enabled && pSettings.activeVariantId) {
-        const parsedVariant = personaMod.parseVariantId(pSettings.activeVariantId);
+      let requestModelStr = "";
+      try {
+        const parsedReq = JSON.parse(reqBody.toString("utf8"));
+        requestModelStr = String(parsedReq?.model || parsedReq?.request?.model || "").trim();
+      } catch {}
+      if (!requestModelStr) {
+        const urlMatch = earlyPath.match(/\/models\/([^/:]+):/i);
+        if (urlMatch) requestModelStr = decodeURIComponent(urlMatch[1]);
+      }
+
+      const explicitPersonaVariant = /^persona:/i.test(requestModelStr)
+        ? requestModelStr.slice("persona:".length).trim()
+        : "";
+      const activeVariantStr = explicitPersonaVariant || (pSettings.enabled ? pSettings.activeVariantId : "");
+
+      if (activeVariantStr) {
+        const parsedVariant = personaMod.parseVariantId(activeVariantStr);
         if (parsedVariant) {
           const pDirs = pSettings.personaDir
             ? [pSettings.personaDir, ...personaMod.getDefaultPersonaDirs()]
@@ -3514,45 +3589,84 @@ class AccountProxyManager {
           const personas = personaMod.loadPersonas(pDirs);
           const persona = personaMod.resolvePersona(personas, parsedVariant.personaId);
           if (persona && parsedVariant.backend === "minimax") {
-            let accessToken = "";
-            let effectiveAuthMode = pSettings.authMode;
-            let effectiveRegion = pSettings.region;
-            if (effectiveAuthMode === "oauth") {
-              try {
-                const tok = await this.getMinimaxLoginManager().getValidAccessToken(pSettings.region);
-                if (tok && tok.accessToken) {
-                  accessToken = tok.accessToken;
-                  effectiveRegion = tok.region || effectiveRegion;
-                }
-              } catch {}
-              if (!accessToken && pSettings.apiKey) {
-                effectiveAuthMode = "api-key";
-              }
+            const loginMgr = this.getMinimaxLoginManager();
+            const candidates = await loginMgr.getCandidateAccounts(pSettings.region);
+            if (candidates.length === 0 && pSettings.apiKey) {
+              candidates.push({
+                id: "__legacy_key__",
+                authMode: "api-key",
+                apiKey: pSettings.apiKey,
+                region: pSettings.region,
+                apiBaseUrl: pSettings.apiBaseUrl,
+              });
             }
-            if (!accessToken && !pSettings.apiKey) {
+            if (candidates.length === 0) {
               res.writeHead(401, { "Content-Type": "application/json" });
               res.end(
                 JSON.stringify({
-                  error: "MiniMax account is not signed in. Sign in with MiniMax in Settings -> Mods.",
+                  error: "MiniMax account is not signed in. Sign in with MiniMax in Settings -> Accounts.",
                 })
               );
               return;
             }
-            await personaMod.handleMinimaxProxyRequest({
-              reqUrl: req.url || "/",
-              reqBody,
-              persona,
-              modelId: parsedVariant.modelId,
-              authMode: effectiveAuthMode,
-              accessToken,
-              apiKey: pSettings.apiKey,
-              region: effectiveRegion,
-              apiBaseUrl: pSettings.apiBaseUrl,
-              res,
-            });
+            for (let i = 0; i < candidates.length; i += 1) {
+              const acct = candidates[i];
+              const isLast = i === candidates.length - 1;
+              if (!isLast) {
+                let bufferedStatus = 0;
+                const fakeRes = {
+                  headersSent: false,
+                  writeHead(code) { bufferedStatus = code; },
+                  write() {},
+                  end() {},
+                };
+                const probeRes = await personaMod.handleMinimaxProxyRequest({
+                  reqUrl: req.url || "/",
+                  reqBody,
+                  persona,
+                  modelId: parsedVariant.modelId,
+                  authMode: acct.authMode,
+                  accessToken: acct.accessToken || "",
+                  apiKey: acct.apiKey || "",
+                  region: acct.region || pSettings.region,
+                  apiBaseUrl: acct.apiBaseUrl || pSettings.apiBaseUrl,
+                  res: fakeRes,
+                });
+                const st = probeRes?.statusCode || bufferedStatus;
+                if (st === 429) {
+                  if (acct.id && acct.id !== "__legacy_key__") loginMgr.markAccountCooldown(acct.id);
+                  continue;
+                }
+                if (st === 200) return;
+              }
+              await personaMod.handleMinimaxProxyRequest({
+                reqUrl: req.url || "/",
+                reqBody,
+                persona,
+                modelId: parsedVariant.modelId,
+                authMode: acct.authMode,
+                accessToken: acct.accessToken || "",
+                apiKey: acct.apiKey || "",
+                region: acct.region || pSettings.region,
+                apiBaseUrl: acct.apiBaseUrl || pSettings.apiBaseUrl,
+                res,
+              });
+              return;
+            }
             return;
           }
           if (persona && parsedVariant.backend === "native") {
+            if (explicitPersonaVariant) {
+              try {
+                const parsedObj = JSON.parse(reqBody.toString("utf8"));
+                if (typeof parsedObj.model === "string") parsedObj.model = NEON_LOCK_DEFAULT_MODEL;
+                if (parsedObj.request && typeof parsedObj.request.model === "string") {
+                  parsedObj.request.model = NEON_LOCK_DEFAULT_MODEL;
+                }
+                reqBody = Buffer.from(JSON.stringify(parsedObj), "utf8");
+                bodyWasRewritten = true;
+              } catch {}
+            }
             const injected = personaMod.applyPersonaToGeminiBody(reqBody, persona);
             if (injected !== reqBody) {
               reqBody = injected;
@@ -3726,6 +3840,15 @@ class AccountProxyManager {
                   merged = applyDefaultNeonMediumToAvailableModels(merged);
                   if (this.getAgenticConfig()?.mods?.neonModelLock !== false) {
                     merged = applyNeonModelLockToAvailableModels(merged);
+                  }
+                  if (this.getAgenticConfig()?.mods?.personaMod !== false) {
+                    const pSettings = this.getPersonaSettings();
+                    const pDirs = pSettings.personaDir
+                      ? [pSettings.personaDir, ...personaMod.getDefaultPersonaDirs()]
+                      : personaMod.getDefaultPersonaDirs();
+                    const personas = personaMod.loadPersonas(pDirs);
+                    const catalog = personaMod.mergeMinimaxCatalog([]);
+                    merged = personaMod.injectPersonaVariantsIntoAvailableModels(merged, personas, catalog);
                   }
                   const payloadBuf = Buffer.from(JSON.stringify(merged), "utf8");
                   const curCfgMtime = (() => {
@@ -6165,6 +6288,15 @@ function buildLocalCredentialBundle() {
       claudeCredentialsJson,
       planUsageHistory: planUsageHistoryJson,
     },
+    minimaxAccounts: (() => {
+      try {
+        const mmPath = path.join(getAgenticConfigDir(), "minimax-accounts.json");
+        if (fs.existsSync(mmPath)) {
+          return JSON.parse(fs.readFileSync(mmPath, "utf8"));
+        }
+      } catch {}
+      return null;
+    })(),
   };
 }
 
@@ -6361,6 +6493,15 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
           writeClaudeProfile(pName, val);
         }
       }
+      if (bundle.minimaxAccounts && typeof bundle.minimaxAccounts === "object") {
+        try {
+          const mgr = personaMod.createMinimaxLoginManager({
+            authPath: path.join(getAgenticConfigDir(), "minimax-auth.json"),
+          });
+          mgr.importAccountsBundle(bundle.minimaxAccounts);
+        } catch {}
+      }
+
       if (bundle.claudeProfiles && typeof bundle.claudeProfiles === "object") {
         for (const [pName, b64] of Object.entries(bundle.claudeProfiles)) {
           if (syncedClaudeProfiles.includes(pName)) continue;
