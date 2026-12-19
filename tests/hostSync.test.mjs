@@ -175,6 +175,28 @@ test("applyNeonModelLockToAvailableModels keeps/synthesizes visible Orchestrator
   assert.match(proxySrc, /out\.models\["gemini-pro-orchestrator-neon"\] = applyOrchestratorIconMetadata/);
 });
 
+test("model unavailable failover, remote hub forwarding, conflict pill climb, and flyout pointer guard", () => {
+  const proxyMod = require(path.resolve("patches/antigravity/accountProxy.js"));
+  assert.equal(typeof proxyMod.isModelUnavailableResponse, "function");
+  assert.equal(proxyMod.isModelUnavailableResponse(503, "Service Unavailable"), true);
+  assert.equal(proxyMod.isModelUnavailableResponse(404, "Requested entity was not found (model)"), true);
+  assert.equal(proxyMod.isModelUnavailableResponse(400, "User does not have access to model foo"), true);
+  assert.equal(proxyMod.isModelUnavailableResponse(200, "ok"), false);
+  assert.equal(proxyMod.isModelUnavailableResponse(400, "Invalid JSON syntax"), false);
+
+  const proxySrc = fs.readFileSync(path.resolve("patches/antigravity/accountProxy.js"), "utf8");
+  const customSrc = fs.readFileSync(path.resolve("patches/antigravity/customPatches.js"), "utf8");
+  const liveSrc = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+
+  assert.match(proxySrc, /setRemoteSyncClient\(client\)/);
+  assert.match(proxySrc, /async tryForwardToRemoteHub\(/);
+  assert.match(proxySrc, /isModelUnavailableResponse\(attempt\.statusCode, attempt\.initialDecodedText\)/);
+  assert.match(customSrc, /getProxyManager\(\)\?\.setRemoteSyncClient\?\.\(client\);/);
+  assert.match(customSrc, /getProxyManager\(\)\?\.setRemoteSyncClient\?\.\(null\);/);
+  assert.match(liveSrc, /const climbConflictPill = \(startEl, baseLen\) =>/);
+  assert.match(liveSrc, /window\.addEventListener\("pointerdown", onFlyoutPointerGuard, true\);/);
+});
+
 test("modelUnavailable failover, sync broadcast, and settings pane non-clipping CSS", () => {
   const proxyMod = require(path.resolve("patches/antigravity/accountProxy.js"));
   assert.equal(proxyMod.isModelUnavailableResponse(503, ""), true);

@@ -10704,6 +10704,20 @@ html.agy-custom-theme-active .agy-btn-primary {
     subtree: true,
   });
 
+  function onFlyoutPointerGuard(ev) {
+    const t = ev?.target;
+    if (
+      t instanceof Element &&
+      t.closest('[data-agy-effort-flyout="1"], [data-agy-provider-flyout], [data-agy-kali-flyout]')
+    ) {
+      // Stop pointerdown/mousedown at window capture so Base-UI/Radix outside-click
+      // dismiss never tears down the submenu before the item's click handler runs.
+      ev.stopPropagation();
+    }
+  }
+
+  window.addEventListener("pointerdown", onFlyoutPointerGuard, true);
+  window.addEventListener("mousedown", onFlyoutPointerGuard, true);
   document.addEventListener("pointerdown", onGlobalPointerDown, true);
   document.addEventListener("keydown", onGlobalKeyDown, true);
   document.addEventListener("focusin", onComposerInteract, true);
@@ -11221,6 +11235,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     collabSync.cleanup();
     localDraftPersistence?.cleanup?.();
     observer.disconnect();
+    window.removeEventListener("pointerdown", onFlyoutPointerGuard, true);
+    window.removeEventListener("mousedown", onFlyoutPointerGuard, true);
     document.removeEventListener("pointerdown", onGlobalPointerDown, true);
     document.removeEventListener("keydown", onGlobalKeyDown, true);
     document.removeEventListener("focusin", onComposerInteract, true);
