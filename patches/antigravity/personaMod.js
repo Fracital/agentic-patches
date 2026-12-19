@@ -1876,6 +1876,22 @@ function getMinimaxModelMaxOutput(modelId) {
   return found?.maxOutput || 65536;
 }
 
+function getProviderModelLimits(modelId) {
+  const raw = String(modelId || "").trim().toLowerCase();
+  const normMm = normalizeMinimaxModelId(modelId).toLowerCase();
+  const mm = MINIMAX_BUILTIN_CATALOG.find((m) => m.id.toLowerCase() === raw || m.id.toLowerCase() === normMm);
+  if (mm) return { contextWindow: mm.contextWindow || 200000, maxOutput: mm.maxOutput || 65536 };
+  if (typeof CLAUDE_BUILTIN_CATALOG !== "undefined") {
+    const cl = CLAUDE_BUILTIN_CATALOG.find((m) => m.id.toLowerCase() === raw);
+    if (cl) return { contextWindow: cl.contextWindow || 200000, maxOutput: cl.maxOutput || 64000 };
+  }
+  if (typeof AISTUDIO_BUILTIN_CATALOG !== "undefined") {
+    const ais = AISTUDIO_BUILTIN_CATALOG.find((m) => m.id.toLowerCase() === raw);
+    if (ais) return { contextWindow: ais.contextWindow || 1048576, maxOutput: ais.maxOutput || 65536 };
+  }
+  return { contextWindow: getMinimaxModelContextWindow(modelId), maxOutput: 65536 };
+}
+
 function parseRetryAfterMs(headerValue, nowMs = Date.now()) {
   if (typeof headerValue !== "string" || !headerValue.trim()) return undefined;
   const raw = headerValue.trim();
@@ -1920,7 +1936,7 @@ function applyThinkingLevelToAnthropicPayload(payload, thinkingLevel, modelId) {
   if (!level) return payload;
   const resolvedModel = modelId || payload.model;
   const adaptiveOnly = modelRequiresAdaptiveThinking(resolvedModel);
-  const modelMaxOut = getMinimaxModelMaxOutput(resolvedModel);
+  const modelMaxOut = getProviderModelLimits(resolvedModel).maxOutput;
   if (level === "off") {
     if (adaptiveOnly) {
       payload.output_config = { ...(payload.output_config || {}), effort: "low" };
@@ -2103,6 +2119,9 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
             type: "image",
             source: { type: "base64", media_type: m[1].trim(), data: m[2].trim() },
           });
+        } else if (uri) {
+          const mime = String(fd?.mimeType || fd?.mime_type || "file").trim() || "file";
+          blocks.push({ type: "text", text: `[Attached file (${mime}): ${uri}]` });
         }
       }
       if ((part.functionCall || part.function_call) && (part.functionCall || part.function_call).name) {
@@ -2153,7 +2172,7 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
   }
 
   const genCfg = target.generationConfig || target.generation_config || {};
-  const modelMaxOut = getMinimaxModelMaxOutput(modelId);
+  const modelMaxOut = getProviderModelLimits(modelId).maxOutput;
   const rawMaxTokens = Number(genCfg.maxOutputTokens || genCfg.max_output_tokens) || 16384;
   const maxTokens = Math.min(modelMaxOut, Math.max(1, rawMaxTokens));
   const payload = {
@@ -2520,7 +2539,7 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
 
   const reconciledOpenAIMessages = reconcileOpenAIToolMessages(messages);
   const genCfg = target.generationConfig || target.generation_config || {};
-  const modelMaxOut = getMinimaxModelMaxOutput(modelId);
+  const modelMaxOut = getProviderModelLimits(modelId).maxOutput;
   const rawMaxTokens = Number(genCfg.maxOutputTokens || genCfg.max_output_tokens) || 16384;
   const payload = {
     model: normalizeMinimaxModelId(modelId),
@@ -4153,7 +4172,7 @@ async function handleClaudeProxyRequest({
       return { statusCode: 400 };
     }
   }
-  const resolvedModelId = String(modelId || "claude-sonnet-4-6").trim();
+  const resolvedModelId = String(modelId || CLAUDE_BUILTIN_CATALOG[0]?.id || "claude-sonnet-4-6").trim();
   const profile = toolCompat.getWireProfile("claude-code", {
     isStream,
     accessToken,
@@ -4222,7 +4241,7 @@ async function handleClaudeProxyRequest({
       headers: profile.headers,
       upstreamBody,
       protocol: "anthropic",
-      contextWindowTokens: getMinimaxModelContextWindow(resolvedModelId),
+      contextWindowTokens: getProviderModelLimits(resolvedModelId).contextWindow,
       abortController,
       isClientAborted: () => clientAborted,
       initialResp: upstreamResp,
@@ -5012,6 +5031,7 @@ module.exports = {
   MINIMAX_BUILTIN_CATALOG,
   normalizeMinimaxModelId,
   getMinimaxModelMaxOutput,
+  getProviderModelLimits,
   parseRetryAfterMs,
   THINKING_LEVELS,
   normalizeThinkingLevel,

@@ -1853,6 +1853,32 @@ test("AI Studio HTTP 400 avoids ReferenceError, normalizeJsonSchemaTypes cleans 
   assert.equal(seenClaudeBody.tools[0].description.includes("page through large files"), false);
 });
 
+test("getProviderModelLimits and Anthropic fileData gs:// placeholder", () => {
+  assert.equal(personaMod.getProviderModelLimits("MiniMax-M4").contextWindow, 400000);
+  assert.equal(personaMod.getProviderModelLimits("MiniMax-M4").maxOutput, 128000);
+  assert.equal(personaMod.getProviderModelLimits("claude-sonnet-4-6").maxOutput, 64000);
+  assert.equal(personaMod.getProviderModelLimits("gemini-2.5-pro").contextWindow, 1048576);
+
+  const anth = personaMod.geminiRequestToAnthropicMessages(
+    {
+      request: {
+        contents: [
+          {
+            role: "user",
+            parts: [{ fileData: { mimeType: "application/pdf", fileUri: "gs://bucket/spec.pdf" } }],
+          },
+        ],
+      },
+    },
+    null,
+    "claude-sonnet-4-6",
+    { useMinimaxCodePrompt: false }
+  );
+  assert.equal(anth.messages[0].content[0].type, "text");
+  assert.ok(anth.messages[0].content[0].text.includes("application/pdf"));
+  assert.ok(anth.messages[0].content[0].text.includes("gs://bucket/spec.pdf"));
+});
+
 test("trimMessagesToContextBudget truncates oversized tail tool_result and preserves non-context error detail", async () => {
   const toolCompat = require("../patches/antigravity/toolCompat.js");
 

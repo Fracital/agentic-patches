@@ -2066,6 +2066,7 @@
     }
 
     let suppressNextClickUntil = 0;
+    let tabDragActive = false;
 
     function applyActiveTabOptimistic(convId) {
       const normId = String(convId || "").trim();
@@ -2488,6 +2489,7 @@
           try { st.el.releasePointerCapture(st.pointerId); } catch {}
         }
         const wasActive = st.active;
+        if (wasActive) tabDragActive = false;
         const fromIdx = st.curIndex;
         const toIdx = st.targetIndex;
         const ids = st.siblings.map((s) => s.id);
@@ -2576,6 +2578,7 @@
           ptrState.minDx = firstLeft - draggedRect.left;
           ptrState.maxDx = lastRight - draggedRect.right;
           ptrState.active = true;
+          tabDragActive = true;
           tabEl.classList.add("agy-tab--dragging");
           if (typeof tabEl.setPointerCapture === "function") {
             try {
@@ -2621,6 +2624,11 @@
       });
 
       tabEl.addEventListener("pointercancel", (ev) => {
+        if (!ptrState || ev.pointerId !== ptrState.pointerId) return;
+        finishPtrDrag(false);
+      });
+
+      tabEl.addEventListener("lostpointercapture", (ev) => {
         if (!ptrState || ev.pointerId !== ptrState.pointerId) return;
         finishPtrDrag(false);
       });
@@ -2841,6 +2849,10 @@
     }
 
     function render() {
+      if (tabDragActive) {
+        scheduleRefresh();
+        return;
+      }
       if (!mounted || !ensureElements()) return;
 
       if (typeof tagNativeSidebarShell === "function") {
@@ -4370,6 +4382,7 @@
       },
       setDataOverride,
       getPinnedIds,
+      applyActiveTabOptimistic,
       setMultiMonitorInfo: (info) => {
         const next = isPlainObject(info) ? { ...info } : null;
         const nextKey = safeKey(next);

@@ -180,11 +180,19 @@ test("ChatGPT thinking effort forwarding and unified usage log schema", () => {
 
   const payloadOff = chatgptCos.translateGeminiToChatGptRequest(
     { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
-    "gpt-6.3-astra",
+    "gpt-6.2-sol",
     null,
     "off"
   );
   assert.equal(payloadOff.thinking_effort, "none");
+
+  const payloadAstraOff = chatgptCos.translateGeminiToChatGptRequest(
+    { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
+    "gpt-6.3-astra",
+    null,
+    "off"
+  );
+  assert.equal(payloadAstraOff.thinking_effort, "medium");
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cg-usage-"));
   try {
@@ -211,4 +219,23 @@ test("ChatGPT thinking effort forwarding and unified usage log schema", () => {
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("ChatGPT effort clamping: gpt-6-luna omits thinking_effort and gpt-6.1-terra clamps max", () => {
+  const luna = chatgptCos.translateGeminiToChatGptRequest(
+    { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
+    "gpt-6-luna",
+    null,
+    "high"
+  );
+  assert.equal("thinking_effort" in luna, false);
+
+  const terra = chatgptCos.translateGeminiToChatGptRequest(
+    { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
+    "gpt-6.1-terra",
+    null,
+    "max"
+  );
+  assert.equal(terra.thinking_effort, "high");
+  assert.notEqual(terra.thinking_effort, "xhigh");
 });

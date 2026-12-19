@@ -10224,6 +10224,12 @@ html.agy-custom-theme-active .agy-btn-primary {
         return url;
       }
       lastWorkspaceRoute = `${parsed.pathname}${parsed.search || ""}${parsed.hash || ""}`;
+      const convMatch = String(parsed.pathname || "").match(CONV_UUID_RE);
+      if (convMatch && typeof window.__agyTabStrip?.applyActiveTabOptimistic === "function") {
+        try {
+          window.__agyTabStrip.applyActiveTabOptimistic(convMatch[0].toLowerCase());
+        } catch {}
+      }
       return url;
     }
 
@@ -10263,6 +10269,133 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   const onboardingGuard = initOnboardingRouteGuard();
+
+  function initOrchestratorModelRolesPatch() {
+    if (typeof window.fetch !== "function" || typeof Response !== "function") {
+      return { cleanup: () => {} };
+    }
+    const ORCH_PATH_STATUS = "/exa.language_server_pb.LanguageServerService/GetUserStatus";
+    const ORCH_PATH_MENDEL = "/exa.language_server_pb.LanguageServerService/GetMendelFlags";
+    const REQUIRED_ORCHESTRATORS = [
+      "gemini-4-neon",
+      "claude-sonnet-5-5",
+      "gemini-helium",
+      "gemini-4-hydrogen",
+    ];
+    const REQUIRED_EXECUTORS = [
+      "gemini-helium",
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "claude-sonnet-5-5",
+    ];
+
+    function mergeUniqueStrings(existing, required) {
+      const out = [];
+      const seen = new Set();
+      for (const list of [Array.isArray(existing) ? existing : [], required]) {
+        for (const item of list) {
+          const clean = String(item || "").trim();
+          if (clean && !seen.has(clean)) {
+            seen.add(clean);
+            out.push(clean);
+          }
+        }
+      }
+      return out;
+    }
+
+    function rewriteOrchestratorPayload(pathName, data) {
+      if (!data || typeof data !== "object") return false;
+      if (pathName === ORCH_PATH_STATUS) {
+        const cfg = data?.userStatus?.cascadeModelConfigData;
+        if (!cfg || typeof cfg !== "object") return false;
+        const prev = cfg.orchestratorModelRoles && typeof cfg.orchestratorModelRoles === "object"
+          ? cfg.orchestratorModelRoles
+          : {};
+        cfg.orchestratorModelRoles = {
+          ...prev,
+          orchestrators: mergeUniqueStrings(prev.orchestrators, REQUIRED_ORCHESTRATORS),
+          executors: mergeUniqueStrings(prev.executors, REQUIRED_EXECUTORS),
+        };
+        return true;
+      }
+      if (pathName === ORCH_PATH_MENDEL) {
+        const exps = data?.experimentConfig?.experiments;
+        if (!Array.isArray(exps)) return false;
+        let entry = exps.find((e) => e && e.keyString === "orchestrator-model-roles");
+        if (!entry) {
+          entry = {
+            keyString: "orchestrator-model-roles",
+            string: "{}",
+            source: "EXPERIMENT_SOURCE_LANGUAGE_SERVER",
+          };
+          exps.push(entry);
+        }
+        let parsed = {};
+        if (typeof entry.string === "string" && entry.string.trim()) {
+          try {
+            const raw = JSON.parse(entry.string);
+            if (raw && typeof raw === "object") parsed = raw;
+          } catch {
+            parsed = {};
+          }
+        }
+        parsed.orchestrators = mergeUniqueStrings(parsed.orchestrators, REQUIRED_ORCHESTRATORS);
+        parsed.executors = mergeUniqueStrings(parsed.executors, REQUIRED_EXECUTORS);
+        entry.string = JSON.stringify(parsed);
+        return true;
+      }
+      return false;
+    }
+
+    const origFetch = window.fetch;
+    const patchedFetch = async function agyOrchestratorFetch(input, init) {
+      const resp = await origFetch.call(this, input, init);
+      try {
+        const method = String(init?.method || (input && typeof input === "object" ? input.method : "") || "GET").toUpperCase();
+        if (method !== "POST" || !resp || !resp.ok) return resp;
+        const rawUrl = typeof input === "string" ? input : (input && typeof input === "object" && input.url ? input.url : String(input || ""));
+        let pathname = "";
+        try {
+          pathname = new URL(rawUrl, window.location.origin).pathname;
+        } catch {
+          pathname = rawUrl.split("?")[0];
+        }
+        const matchedPath = pathname.endsWith(ORCH_PATH_STATUS)
+          ? ORCH_PATH_STATUS
+          : pathname.endsWith(ORCH_PATH_MENDEL)
+            ? ORCH_PATH_MENDEL
+            : "";
+        if (!matchedPath) return resp;
+        const ct = String(resp.headers?.get?.("content-type") || "").toLowerCase();
+        if (!ct.includes("application/json")) return resp;
+        const data = await resp.clone().json();
+        if (!rewriteOrchestratorPayload(matchedPath, data)) return resp;
+        const headers = new Headers(resp.headers);
+        headers.delete("content-length");
+        return new Response(JSON.stringify(data), {
+          status: resp.status,
+          statusText: resp.statusText,
+          headers,
+        });
+      } catch {
+        return resp;
+      }
+    };
+
+    window.fetch = patchedFetch;
+    return {
+      cleanup: () => {
+        try {
+          if (window.fetch === patchedFetch) {
+            window.fetch = origFetch;
+          }
+        } catch {}
+      },
+    };
+  }
+
+  const orchestratorModelRolesPatch = initOrchestratorModelRolesPatch();
 
   let scanThrottleTimer = null;
   let idleCallbackId = null;
@@ -10990,6 +11123,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     cachedSettingsNavInfo = null;
     onboardingGuard.cleanup();
+    orchestratorModelRolesPatch.cleanup();
     collabSync.cleanup();
     localDraftPersistence?.cleanup?.();
     observer.disconnect();

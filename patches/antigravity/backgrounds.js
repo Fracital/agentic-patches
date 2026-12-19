@@ -2222,6 +2222,7 @@
     const duration = Math.max(0, Math.min(5000, Number(ms) || 0));
     if (duration <= 0) return;
     const target = Date.now() + duration;
+    if (target <= pauseUntil && pauseForTimer) return;
     if (target > pauseUntil) pauseUntil = target;
     syncLoopState();
     if (pauseForTimer) {
@@ -3666,6 +3667,11 @@
     cancelPendingMediaLoad();
     cancelPendingWorker();
     clearWorkerReadyTimer();
+    if (pauseForTimer) {
+      clearTimeout(pauseForTimer);
+      pauseForTimer = null;
+    }
+    pauseUntil = 0;
     if (resizeTimer) {
       clearTimeout(resizeTimer);
       resizeTimer = null;

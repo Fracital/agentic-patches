@@ -679,6 +679,14 @@ function normalizeChatGptThinkingEffort(thinkingLevel) {
   return "";
 }
 
+function safeJsonStringify(value, fallback = "{}") {
+  try {
+    return JSON.stringify(value ?? {});
+  } catch {
+    return fallback;
+  }
+}
+
 function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx = null, thinkingLevel = "") {
   const target = parsed?.request || parsed || {};
   const contents = Array.isArray(target.contents)
@@ -700,7 +708,7 @@ function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx
       .map((p) => {
         if (typeof p?.text === "string") return p.text;
         const fr = p?.functionResponse || p?.function_response;
-        if (fr && fr.name) return `[Tool result (${fr.name})]: ${JSON.stringify(fr.response ?? {})}`;
+        if (fr && fr.name) return `[Tool result (${fr.name})]: ${safeJsonStringify(fr.response)}`;
         return "";
       })
       .filter(Boolean)
@@ -716,9 +724,9 @@ function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx
         if (!p || typeof p !== "object") continue;
         if (typeof p.text === "string" && !p.thought && p.text.trim()) chunks.push(p.text);
         const fc = p.functionCall || p.function_call;
-        if (fc && fc.name) chunks.push(`[Tool call (${fc.name})]: ${JSON.stringify(fc.args ?? {})}`);
+        if (fc && fc.name) chunks.push(`[Tool call (${fc.name})]: ${safeJsonStringify(fc.args)}`);
         const fr = p.functionResponse || p.function_response;
-        if (fr && fr.name) chunks.push(`[Tool result (${fr.name})]: ${JSON.stringify(fr.response ?? {})}`);
+        if (fr && fr.name) chunks.push(`[Tool result (${fr.name})]: ${safeJsonStringify(fr.response)}`);
       }
       if (chunks.length > 0) transcript.push(`${role}:\n${chunks.join("\n")}`);
     }
@@ -747,9 +755,37 @@ function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx
   const catalogEntry = FALLBACK_CHATGPT_MODELS.find(
     (m) => m.id.toLowerCase() === model.toLowerCase()
   );
-  const rawEffort = normalizeChatGptThinkingEffort(thinkingLevel || catalogEntry?.defaultThinkingLevel || "");
-  if (rawEffort) {
-    payload.thinking_effort = rawEffort;
+  if (
+    catalogEntry &&
+    (!catalogEntry.configurableThinkingEffort ||
+      !Array.isArray(catalogEntry.thinkingEfforts) ||
+      catalogEntry.thinkingEfforts.length === 0)
+  ) {
+    // Model does not accept configurable thinking_effort (e.g. gpt-6-luna).
+  } else {
+    let candidate = String(thinkingLevel || "").trim().toLowerCase();
+    if (catalogEntry && Array.isArray(catalogEntry.thinkingEfforts) && catalogEntry.thinkingEfforts.length > 0) {
+      const allowed = catalogEntry.thinkingEfforts.map((e) => String(e).toLowerCase());
+      if (!candidate || !allowed.includes(candidate)) {
+        if (candidate === "off" && allowed.includes("none")) {
+          candidate = "none";
+        } else if (candidate === "max" && allowed.includes("xhigh")) {
+          candidate = "xhigh";
+        } else if (candidate === "max" && allowed.includes("high")) {
+          candidate = "high";
+        } else if (catalogEntry.defaultThinkingLevel && allowed.includes(catalogEntry.defaultThinkingLevel.toLowerCase())) {
+          candidate = catalogEntry.defaultThinkingLevel.toLowerCase();
+        } else {
+          candidate = allowed[0];
+        }
+      }
+    } else if (!candidate) {
+      candidate = String(catalogEntry?.defaultThinkingLevel || "").trim().toLowerCase();
+    }
+    const rawEffort = normalizeChatGptThinkingEffort(candidate);
+    if (rawEffort) {
+      payload.thinking_effort = rawEffort;
+    }
   }
   return payload;
 }
@@ -1124,6 +1160,19 @@ async function handleChatGptProxyRequest({
         let nextConvId = stickyCtx?.conversationId || null;
         let nextAssistantId = stickyCtx?.parentMessageId || null;
 
+        upRes.on("error", (err) => {
+          cleanupClose();
+          if (!res.headersSent) {
+            if (!skipWriteOnStatus.includes(502)) {
+              res.writeHead(502, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: `ChatGPT upstream stream error: ${String(err?.message || err)}` }));
+            }
+          } else if (!res.writableEnded && !res.destroyed) {
+            res.end();
+          }
+          resolve({ statusCode: 502, retryable: true });
+        });
+
         upRes.on("data", (chunk) => {
           buf += chunk.toString("utf8");
           const lines = buf.split("\n");
@@ -1217,6 +1266,9 @@ async function handleChatGptProxyRequest({
       if (clientReq && typeof clientReq.off === "function") clientReq.off("close", onClientClose);
       if (res && typeof res.off === "function") res.off("close", onClientClose);
     };
+    req.on("timeout", () => {
+      req.destroy(new Error("ChatGPT upstream timeout"));
+    });
     req.on("close", cleanupClose);
     req.on("error", (err) => {
       cleanupClose();
