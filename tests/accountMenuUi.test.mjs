@@ -335,6 +335,10 @@ test("Settings nav excludes right-hand Overview panel and keeps Mods in Settings
   assert.match(src, /function scanSettingsNavInRoots\(roots\)/);
   assert.match(src, /applyClonedNavLabelAndIcon\(\s*modsBtn,\s*"Mods",/);
   assert.match(src, /buildMinimaxAccountsCard\(\)/);
+  assert.match(src, /Sign in with Gemini/);
+  assert.match(src, /Sign in with MiniMax/);
+  assert.match(src, /function enhanceOpenModelDropdown\(\)/);
+  assert.match(src, /data-agy-persona-group/);
   assert.equal((src.match(/let tabAutocompleteHandle = null;/g) || []).length, 1);
 });
 

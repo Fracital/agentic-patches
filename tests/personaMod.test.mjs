@@ -404,6 +404,29 @@ test("multi-account MiniMax pool, quota parsing, sync bundle, and model dropdown
     assert.equal(injected.models["persona:kali-gamma@native"].displayName, "Kali Gamma (Native Agent)");
     const personaGroup = injected.agentModelSorts[0].groups.find((g) => g.groupName === "Personas");
     assert.ok(personaGroup && personaGroup.modelIds.includes("persona:kali-gamma@minimax:MiniMax-M2"));
+
+    // Verify repeated migration with empty subject/accountId/email does not duplicate accounts.
+    const dupDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mm-dedup-"));
+    try {
+      const dupAuth = path.join(dupDir, "minimax-auth.json");
+      personaMod.writeMinimaxOAuthStore(dupAuth, {
+        version: 1,
+        region: "en",
+        accessToken: "same_at",
+        refreshToken: "same_rt",
+        tokenType: "Bearer",
+        expiresAtMs: Date.now() + 3600_000,
+        subject: "",
+        accountId: "",
+        email: "",
+      });
+      const dupMgr = personaMod.createMinimaxLoginManager({ authPath: dupAuth, homeDir: dupDir, fetchImpl: fakeFetch });
+      assert.equal(dupMgr.listAccounts().accounts.length, 1);
+      assert.equal(dupMgr.listAccounts().accounts.length, 1);
+      assert.equal(dupMgr.listAccounts().accounts.length, 1);
+    } finally {
+      fs.rmSync(dupDir, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

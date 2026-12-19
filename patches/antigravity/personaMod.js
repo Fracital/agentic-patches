@@ -849,8 +849,58 @@ function discoverMcodeCliAuth(region = "en", homeDir = process.env.HOME || os.ho
 
 function makeAccountId(acct) {
   if (acct.id && String(acct.id).trim()) return String(acct.id).trim();
-  const seed = acct.accountId || acct.subject || acct.email || acct.apiKey || crypto.randomBytes(8).toString("hex");
+  const seed =
+    acct.accountId ||
+    acct.subject ||
+    acct.email ||
+    acct.refreshToken ||
+    acct.accessToken ||
+    acct.apiKey ||
+    crypto.randomBytes(8).toString("hex");
   return `mm_${md5Hex(`${acct.region || "en"}:${acct.authMode || "oauth"}:${seed}`).slice(0, 12)}`;
+}
+
+function accountsMatch(a, b) {
+  if (!a || !b) return false;
+  if (a.id && b.id && a.id === b.id) return true;
+  if (a.authMode !== b.authMode) return false;
+  if (a.accountId && b.accountId && a.accountId === b.accountId) return true;
+  if (a.subject && b.subject && a.subject === b.subject) return true;
+  if (a.email && b.email && String(a.email).toLowerCase() === String(b.email).toLowerCase()) return true;
+  if (a.refreshToken && b.refreshToken && a.refreshToken === b.refreshToken) return true;
+  if (a.accessToken && b.accessToken && a.accessToken === b.accessToken) return true;
+  if (a.apiKey && b.apiKey && a.apiKey === b.apiKey) return true;
+  return false;
+}
+
+function deduplicateAccounts(accounts) {
+  const out = [];
+  for (const raw of Array.isArray(accounts) ? accounts : []) {
+    if (!raw || typeof raw !== "object") continue;
+    const idx = out.findIndex((existing) => accountsMatch(existing, raw));
+    if (idx < 0) {
+      out.push(raw);
+      continue;
+    }
+    const prev = out[idx];
+    const rawFresh = Number(raw.updatedAtMs) || 0;
+    const prevFresh = Number(prev.updatedAtMs) || 0;
+    const rawExp = Number(raw.expiresAtMs) || 0;
+    const prevExp = Number(prev.expiresAtMs) || 0;
+    const newer = rawFresh > prevFresh || rawExp > prevExp ? raw : prev;
+    const older = newer === raw ? prev : raw;
+    out[idx] = {
+      ...older,
+      ...newer,
+      id: prev.id,
+      email: newer.email || older.email || "",
+      userName: newer.userName || older.userName || "",
+      accountId: newer.accountId || older.accountId || "",
+      subject: newer.subject || older.subject || "",
+      quota: newer.quota || older.quota || null,
+    };
+  }
+  return out;
 }
 
 function sanitizeAccountSummary(acct, activeId) {
@@ -925,6 +975,12 @@ function createMinimaxLoginManager({
     const store = readAccountsStore();
     let changed = false;
 
+    const deduped = deduplicateAccounts(store.accounts);
+    if (deduped.length !== store.accounts.length) {
+      store.accounts = deduped;
+      changed = true;
+    }
+
     const legacy = readMinimaxOAuthStore(authPath);
     if (legacy && (legacy.accessToken || legacy.refreshToken)) {
       const candidate = {
@@ -949,7 +1005,7 @@ function createMinimaxLoginManager({
         quota: legacy.quota || null,
         updatedAtMs: Number(legacy.updatedAtMs) || now(),
       };
-      if (!store.accounts.some((a) => a.id === candidate.id || (candidate.subject && a.subject === candidate.subject))) {
+      if (!store.accounts.some((a) => accountsMatch(a, candidate))) {
         store.accounts.push(candidate);
         if (!store.activeId) store.activeId = candidate.id;
         changed = true;
@@ -959,29 +1015,30 @@ function createMinimaxLoginManager({
     const cli = discoverMcodeCliAuth(preferredRegion, homeDir);
     if (cli && (cli.accessToken || cli.refreshToken)) {
       const cid = makeAccountId({ ...cli, authMode: "oauth" });
-      if (!store.accounts.some((a) => a.id === cid || (cli.subject && a.subject === cli.subject))) {
-        store.accounts.push({
-          id: cid,
-          label: cli.accountId || cli.subject || "mcode CLI Account",
-          region: resolveMinimaxRegion(cli.region || preferredRegion),
-          authMode: "oauth",
-          source: "mcode-cli",
-          accessToken: cli.accessToken || "",
-          refreshToken: cli.refreshToken || "",
-          apiKey: "",
-          apiBaseUrl: "",
-          expiresAtMs: Number(cli.expiresAtMs) || 0,
-          scopes: cli.scopes,
-          audience: cli.audience,
-          subject: cli.subject || "",
-          accountId: cli.accountId || "",
-          email: "",
-          userName: "",
-          inPool: true,
-          cooldownUntilMs: 0,
-          quota: null,
-          updatedAtMs: now(),
-        });
+      const cliAcct = {
+        id: cid,
+        label: cli.accountId || cli.subject || "mcode CLI Account",
+        region: resolveMinimaxRegion(cli.region || preferredRegion),
+        authMode: "oauth",
+        source: "mcode-cli",
+        accessToken: cli.accessToken || "",
+        refreshToken: cli.refreshToken || "",
+        apiKey: "",
+        apiBaseUrl: "",
+        expiresAtMs: Number(cli.expiresAtMs) || 0,
+        scopes: cli.scopes,
+        audience: cli.audience,
+        subject: cli.subject || "",
+        accountId: cli.accountId || "",
+        email: "",
+        userName: "",
+        inPool: true,
+        cooldownUntilMs: 0,
+        quota: null,
+        updatedAtMs: now(),
+      };
+      if (!store.accounts.some((a) => accountsMatch(a, cliAcct))) {
+        store.accounts.push(cliAcct);
         if (!store.activeId) store.activeId = cid;
         changed = true;
       }
@@ -1004,13 +1061,7 @@ function createMinimaxLoginManager({
     const region = resolveMinimaxRegion(input?.region || "en");
     const authMode = input?.authMode === "api-key" ? "api-key" : "oauth";
     const id = makeAccountId({ ...input, region, authMode });
-    const existingIdx = store.accounts.findIndex(
-      (a) =>
-        a.id === id ||
-        (input.accountId && a.accountId && a.accountId === input.accountId && a.authMode === authMode) ||
-        (input.subject && a.subject && a.subject === input.subject && a.authMode === authMode) ||
-        (input.email && a.email && a.email.toLowerCase() === String(input.email).toLowerCase() && a.authMode === authMode)
-    );
+    const existingIdx = store.accounts.findIndex((a) => accountsMatch(a, { ...input, id, region, authMode }));
     const prev = existingIdx >= 0 ? store.accounts[existingIdx] : null;
     const record = {
       id: prev?.id || id,

@@ -3339,6 +3339,10 @@ class AccountProxyManager {
       apiBaseUrl: typeof pm.apiBaseUrl === "string" && pm.apiBaseUrl.trim()
         ? pm.apiBaseUrl.trim()
         : endpoints.apiBaseUrl,
+      personaBaseModels:
+        pm.personaBaseModels && typeof pm.personaBaseModels === "object" && !Array.isArray(pm.personaBaseModels)
+          ? { ...pm.personaBaseModels }
+          : {},
     };
   }
 
@@ -3360,6 +3364,7 @@ class AccountProxyManager {
       activeVariantId: settings.activeVariantId,
       personaDir: settings.personaDir,
       defaultPersonaDirs: personaMod.getDefaultPersonaDirs(),
+      personaBaseModels: settings.personaBaseModels,
       region: settings.region,
       authMode: settings.authMode,
       oauthConnected: authSummary.connected,
@@ -3421,6 +3426,17 @@ class AccountProxyManager {
         if (typeof body.region === "string") patch.region = personaMod.resolveMinimaxRegion(body.region);
         if (body.authMode === "oauth" || body.authMode === "api-key") patch.authMode = body.authMode;
         if (typeof body.apiBaseUrl === "string") patch.apiBaseUrl = body.apiBaseUrl.trim();
+        if (body.personaBaseModels && typeof body.personaBaseModels === "object" && !Array.isArray(body.personaBaseModels)) {
+          const curMap = settings.personaBaseModels || {};
+          const nextMap = { ...curMap };
+          for (const [k, v] of Object.entries(body.personaBaseModels)) {
+            if (!k) continue;
+            if (typeof v === "string" && v.trim()) {
+              nextMap[k.trim().toLowerCase()] = v.trim();
+            }
+          }
+          patch.personaBaseModels = nextMap;
+        }
         if (body.clearApiKey === true) {
           patch.apiKey = "";
         } else if (typeof body.apiKey === "string" && body.apiKey.trim()) {
@@ -3840,15 +3856,6 @@ class AccountProxyManager {
                   merged = applyDefaultNeonMediumToAvailableModels(merged);
                   if (this.getAgenticConfig()?.mods?.neonModelLock !== false) {
                     merged = applyNeonModelLockToAvailableModels(merged);
-                  }
-                  if (this.getAgenticConfig()?.mods?.personaMod !== false) {
-                    const pSettings = this.getPersonaSettings();
-                    const pDirs = pSettings.personaDir
-                      ? [pSettings.personaDir, ...personaMod.getDefaultPersonaDirs()]
-                      : personaMod.getDefaultPersonaDirs();
-                    const personas = personaMod.loadPersonas(pDirs);
-                    const catalog = personaMod.mergeMinimaxCatalog([]);
-                    merged = personaMod.injectPersonaVariantsIntoAvailableModels(merged, personas, catalog);
                   }
                   const payloadBuf = Buffer.from(JSON.stringify(merged), "utf8");
                   const curCfgMtime = (() => {
