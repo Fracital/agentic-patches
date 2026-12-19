@@ -4653,7 +4653,15 @@
 
     const nativeImgs = modelBtn.querySelectorAll('img[data-testid="model-selector-icon"]');
 
+    const restoreHiddenEffortSpans = () => {
+      for (const el of modelBtn.querySelectorAll?.('[data-agy-hidden-for-persona="1"]') || []) {
+        if (el.style) el.style.display = "";
+        delete el.dataset.agyHiddenForPersona;
+      }
+    };
+
     if (!activeInfo) {
+      restoreHiddenEffortSpans();
       for (const ic of nativeImgs) {
         if (ic.dataset?.agyOrigSrc !== undefined) {
           if (ic.getAttribute("src") !== ic.dataset.agyOrigSrc) {
@@ -4672,6 +4680,21 @@
         delete modelBtn.dataset.agyLastInjectedText;
       }
       return;
+    }
+
+    // Hide any secondary native effort label span (e.g. "Medium") inside the trigger button.
+    for (const sp of modelBtn.querySelectorAll?.("span") || []) {
+      if (sp === labelEl || sp.contains?.(labelEl) || labelEl.contains?.(sp)) continue;
+      if (sp.querySelector?.('img[data-testid="model-selector-icon"], svg')) continue;
+      const tid = sp.getAttribute?.("data-testid") || "";
+      const txt = (sp.textContent || "").trim();
+      const isEffortSpan =
+        /effort/i.test(tid) ||
+        /^(off|low|medium|high|max|minimal|xhigh|none|auto|fast|thinking)$/i.test(txt);
+      if (isEffortSpan) {
+        if (sp.dataset) sp.dataset.agyHiddenForPersona = "1";
+        if (sp.style) sp.style.display = "none";
+      }
     }
 
     const curText = (textNode.nodeValue || "").trim();
@@ -4955,8 +4978,8 @@
       return row;
     };
 
+    const activeVariantGlobal = cachedPersonaState.activeVariantId || "";
     for (const pop of popovers) {
-      if (pop.querySelector('[data-agy-persona-list="1"]')) continue;
       if (pop.closest?.(`#${MENU_ID}, #${APPEARANCE_PANEL_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}`)) continue;
       // Never inject model rows into the View usage / quota panel popup.
       if (pop.querySelector('[data-testid="model-quota-panel"], [data-testid="models-quota-section"]')) continue;
@@ -4966,6 +4989,13 @@
       if (!scrollContainer && !isOrchestratorSubmenu) continue;
 
       const targetContainer = scrollContainer || pop;
+      if (activeVariantGlobal) {
+        targetContainer.setAttribute("data-agy-persona-active", "1");
+      } else {
+        targetContainer.removeAttribute("data-agy-persona-active");
+      }
+
+      if (pop.querySelector('[data-agy-persona-list="1"]')) continue;
 
       // Bind native option click handler only on real native model rows (not View usage or Orchestrator submenu trigger).
       const nativeSelector =
@@ -9090,8 +9120,31 @@ html.agy-custom-theme-active .agy-btn-primary {
     runDomPass(true);
   });
 
+  const onNativeModelOptionClick = (ev) => {
+    if (!ev?.isTrusted || Date.now() <= suppressNativePersonaClearUntil) return;
+    if (!isModEnabled("personaMod") || !cachedPersonaState?.activeVariantId) return;
+    const target = ev.target;
+    if (!target || typeof target.closest !== "function") return;
+    if (target.closest('[data-agy-persona-list="1"], [data-testid="agy-model-selector-effort-flyout"], [data-testid="model-selector-view-usage"]')) {
+      return;
+    }
+    const matched = target.closest(
+      '[data-testid="model-selector-effort-option"], [data-testid="model-selector-item"], [data-testid="orchestrator-picker-default"], [data-testid="model-selector-picker-row"]'
+    );
+    if (!matched) return;
+    if (matched.getAttribute?.("data-testid") === "model-selector-orchestrator") return;
+    cachedPersonaState = { ...cachedPersonaState, activeVariantId: "" };
+    for (const activeEl of document.querySelectorAll('[data-agy-persona-active="1"]')) {
+      activeEl.removeAttribute("data-agy-persona-active");
+    }
+    syncComposerModelTriggerLabel();
+    void savePersonaConfigPatch({ activeVariantId: "" }).catch(() => {});
+  };
+  document.addEventListener("click", onNativeModelOptionClick, true);
+
   window.__agyPatchCleanup = () => {
     try { closeActiveEffortFlyout(); } catch {}
+    document.removeEventListener("click", onNativeModelOptionClick, true);
     if (scanThrottleTimer) {
       clearTimeout(scanThrottleTimer);
       scanThrottleTimer = null;

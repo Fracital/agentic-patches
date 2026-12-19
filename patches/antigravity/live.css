@@ -5982,3 +5982,23 @@ html.agy-theme-light .agy-mm-mode-svg {
   outline: 2px solid var(--agy-m3-accent);
   outline-offset: 1px;
 }
+
+/* ---- Suppress competing native checkmarks / active styles while a MiniMax/Kali persona is active ---- */
+
+[data-agy-persona-active="1"] :not([data-agy-persona-list="1"]) > [data-testid="model-selector-item"]:not([data-agy-persona-option="1"]) [data-testid="menu-item-check"],
+[data-agy-persona-active="1"] :not([data-agy-persona-list="1"]) > [data-testid="model-selector-effort-group-row"]:not([data-agy-persona-option="1"]) [data-testid="menu-item-check"],
+[data-agy-persona-active="1"] :not([data-agy-persona-list="1"]) > [data-testid="orchestrator-picker-default"] [data-testid="menu-item-check"] {
+  display: none !important;
+}
+
+[data-agy-persona-active="1"] > [data-testid="model-selector-item"]:not([data-agy-persona-option="1"]) [data-testid="menu-item-check"],
+[data-agy-persona-active="1"] > [data-testid="model-selector-effort-group-row"]:not([data-agy-persona-option="1"]) [data-testid="menu-item-check"],
+[data-agy-persona-active="1"] > [data-testid="orchestrator-picker-default"] [data-testid="menu-item-check"] {
+  display: none !important;
+}
+
+[data-agy-persona-active="1"] [data-testid="model-selector-item"]:not([data-agy-persona-option="1"]):not(:hover),
+[data-agy-persona-active="1"] [data-testid="model-selector-effort-group-row"]:not([data-agy-persona-option="1"]):not(:hover),
+[data-agy-persona-active="1"] [data-testid="orchestrator-picker-default"]:not(:hover) {
+  background-color: transparent !important;
+}

@@ -886,6 +886,14 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.doesNotMatch(triggerBody, /\.insertBefore\(/);
   assert.doesNotMatch(triggerBody, /\.removeChild\(/);
   assert.match(triggerBody, /agyLastInjectedText/);
+  assert.match(triggerBody, /agyHiddenForPersona/);
+
+  // Document-level capture click listener clears persona when picking a native model/effort option
+  assert.match(src, /const onNativeModelOptionClick =/);
+  assert.match(src, /document\.addEventListener\("click", onNativeModelOptionClick, true\)/);
+  assert.match(src, /document\.removeEventListener\("click", onNativeModelOptionClick, true\)/);
+  assert.match(src, /data-agy-persona-active/);
+  assert.match(css, /\[data-agy-persona-active="1"\][\s\S]*\[data-testid="menu-item-check"\]/);
 
   // Test getAvailableThinkingLevels / getActiveThinkingLevel / resolvePersonaDisplayInfo logic
   const helperStart = src.indexOf("const THINKING_LEVEL_LABELS =");
