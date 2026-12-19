@@ -13171,13 +13171,13 @@ html.agy-custom-theme-active .agy-btn-primary {
     'a[href^="sidecar://john-book"]',
   ].join(", ");
   const JOHN_BOOK_JOINT_SVG =
-    '<svg class="agy-jb-joint-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
-    '<path d="M4.2 19.8L6.8 14.9L9.1 17.2L4.2 19.8Z" fill="currentColor" opacity="0.55"></path>' +
-    '<path d="M6.8 14.9L15.4 6.3L17.7 8.6L9.1 17.2Z" fill="currentColor" opacity="0.22" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"></path>' +
-    '<path d="M15.4 6.3L17.4 4.8L19.2 6.6L17.7 8.6Z" fill="#f97316"></path>' +
-    '<circle cx="18.1" cy="5.9" r="1.4" fill="#ef4444"></circle>' +
-    '<path d="M19.4 3.7C20.2 2.9 19.6 2.0 20.5 1.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity="0.65"></path>' +
-    '<path d="M21.2 4.9C22.1 4.2 21.7 3.2 22.5 2.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity="0.45"></path>' +
+    '<svg class="agy-jb-joint-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+    '<path d="M3.2 20.8L6.2 14.8L9.2 17.8L3.2 20.8Z" fill="#d4a373" stroke="#5c3d2e" stroke-width="1.2" stroke-linejoin="round"></path>' +
+    '<path d="M6.2 14.8L15.2 5.8L18.2 8.8L9.2 17.8Z" fill="#faf7f2" stroke="#5c3d2e" stroke-width="1.2" stroke-linejoin="round"></path>' +
+    '<path d="M15.2 5.8L17.4 4.1L19.9 6.6L18.2 8.8Z" fill="#f97316"></path>' +
+    '<circle cx="18.1" cy="5.9" r="1.7" fill="#ef4444"></circle>' +
+    '<path d="M19.5 3.6C20.4 2.7 19.7 1.8 20.7 1.0" stroke="#e5e7eb" stroke-width="1.5" stroke-linecap="round" opacity="0.9"></path>' +
+    '<path d="M21.4 5.2C22.3 4.4 21.8 3.3 22.8 2.6" stroke="#e5e7eb" stroke-width="1.3" stroke-linecap="round" opacity="0.72"></path>' +
     "</svg>";
   const JOHN_BOOK_TABS = [
     { id: "overview", label: "Overview" },
@@ -13258,19 +13258,6 @@ html.agy-custom-theme-active .agy-btn-primary {
     function syncInlineTriggers() {
       if (destroyed || !document.body) return;
 
-      // Ensure inline markdown John Book links show the crisp joint SVG icon.
-      for (const link of document.querySelectorAll(JOHN_BOOK_LINK_SELECTOR)) {
-        if (!(link instanceof HTMLElement)) continue;
-        if (link.closest(`#${JOHN_BOOK_PANEL_ID}`)) continue;
-        if (!link.querySelector(".agy-jb-joint-icon")) {
-          const iconWrap = document.createElement("span");
-          iconWrap.className = "agy-jb-joint-wrap";
-          iconWrap.setAttribute("data-agy-jb-icon", "1");
-          iconWrap.innerHTML = JOHN_BOOK_JOINT_SVG;
-          link.prepend(iconWrap);
-        }
-      }
-
       if (!hasBook) {
         for (const el of document.querySelectorAll('[data-agy-jb-sibling="1"]')) {
           el.remove();
@@ -13306,7 +13293,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         btn.className = "agy-jb-inline-btn";
         btn.setAttribute("data-agy-jb-sibling", "1");
         btn.title = "Open the John Book UI (Alt+J)";
-        btn.innerHTML = `${JOHN_BOOK_JOINT_SVG}<span>Open the John Book UI</span>`;
+        btn.textContent = "Open the John Book UI";
         el.insertAdjacentElement("afterend", btn);
       }
     }
