@@ -3544,6 +3544,12 @@ html.light #agy-settings-accounts-view {
   opacity: 0.9;
 }
 
+.agy-acct-plan[data-plan="minimax"],
+.agy-menu-plan[data-plan="minimax"] {
+  color: #e23b7c;
+  font-weight: 500;
+}
+
 .agy-acct-plan[data-plan="unknown"],
 .agy-menu-plan[data-plan="unknown"] {
   color: var(--agy-theme-fg-muted, var(--muted-foreground, var(--agy-m3-text-muted)));

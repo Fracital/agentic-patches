@@ -3688,9 +3688,10 @@ class AccountProxyManager {
     if (req.method === "POST" && /:(?:stream)?generateContent/i.test(earlyPath)) {
       const pSettings = this.getPersonaSettings();
       let requestModelStr = "";
+      let parsedReqObj = null;
       try {
-        const parsedReq = JSON.parse(reqBody.toString("utf8"));
-        requestModelStr = String(parsedReq?.model || parsedReq?.request?.model || "").trim();
+        parsedReqObj = JSON.parse(reqBody.toString("utf8"));
+        requestModelStr = String(parsedReqObj?.model || parsedReqObj?.request?.model || "").trim();
       } catch {}
       if (!requestModelStr) {
         const urlMatch = earlyPath.match(/\/models\/([^/:]+):/i);
@@ -3748,6 +3749,7 @@ class AccountProxyManager {
               let result = await personaMod.handleMinimaxProxyRequest({
                 reqUrl: req.url || "/",
                 reqBody,
+                reqObj: parsedReqObj,
                 persona,
                 modelId: parsedVariant.modelId,
                 authMode: acct.authMode,
@@ -3776,6 +3778,7 @@ class AccountProxyManager {
                     result = await personaMod.handleMinimaxProxyRequest({
                       reqUrl: req.url || "/",
                       reqBody,
+                      reqObj: parsedReqObj,
                       persona,
                       modelId: parsedVariant.modelId,
                       authMode: acct.authMode,
@@ -3795,7 +3798,7 @@ class AccountProxyManager {
               }
               if (result?.retryable && !isLast) {
                 if ((result.statusCode === 429 || result.statusCode === 401) && acct.id && acct.id !== "__legacy_key__") {
-                  loginMgr.markAccountCooldown(acct.id);
+                  loginMgr.markAccountCooldown(acct.id, result.retryAfterMs);
                 }
                 continue;
               }

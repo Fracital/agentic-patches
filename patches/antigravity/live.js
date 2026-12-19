@@ -2765,7 +2765,13 @@
       });
   }
 
+  let activeAddAccountStopPoll = null;
+
   function closeAddAccountModal() {
+    if (typeof activeAddAccountStopPoll === "function") {
+      try { activeAddAccountStopPoll(); } catch {}
+      activeAddAccountStopPoll = null;
+    }
     const bd = document.getElementById(ADD_ACCOUNT_BACKDROP_ID);
     if (bd) bd.remove();
   }
@@ -2801,6 +2807,7 @@
     const stopPoll = () => {
       if (mmPollTimer) { clearTimeout(mmPollTimer); mmPollTimer = null; }
     };
+    activeAddAccountStopPoll = stopPoll;
 
     const bd = document.createElement("div");
     bd.id = ADD_ACCOUNT_BACKDROP_ID;
@@ -2847,7 +2854,7 @@
     statusMsg.style.display = "none";
     const showStatus = (msg, isErr = false) => {
       statusMsg.style.display = msg ? "block" : "none";
-      statusMsg.style.color = isErr ? "#f87171" : "inherit";
+      statusMsg.style.color = isErr ? "var(--agy-m3-error, #d93025)" : "inherit";
       statusMsg.textContent = msg || "";
     };
 
@@ -2899,8 +2906,8 @@
     regionSel.style.padding = "6px 8px";
     regionSel.style.borderRadius = "8px";
     regionSel.style.border = "1px solid var(--agy-m3-border, rgba(128,128,140,0.28))";
-    regionSel.style.background = "transparent";
-    regionSel.style.color = "inherit";
+    regionSel.style.background = "var(--agy-m3-input-bg, #28292d)";
+    regionSel.style.color = "var(--agy-m3-text, inherit)";
     const oEn = document.createElement("option");
     oEn.value = "en";
     oEn.textContent = "Global";
@@ -3021,7 +3028,7 @@
               await refreshPersonaStateCache();
               if (accountsTabActive) renderAccountsViewContent(true);
             }
-            setTimeout(() => closeAddAccountModal(), 500);
+            setTimeout(() => { if (bd.isConnected) closeAddAccountModal(); }, 500);
           } else {
             const label = kind === "tokenmaxxing" ? "Tokenmaxxing" : "MiniMax";
             showStatus(st.error || `${label} sign-in ended (${st.status}).`, true);
@@ -4593,6 +4600,8 @@
       const base = getPersonaBaseLabel(state, `minimax:${mId}`);
       return {
         label: levelLabel ? `${base} (${levelLabel})` : base,
+        baseLabel: base,
+        effortLabel: levelLabel,
         logoSvg: MINIMAX_LOGO_SVG,
         logoDataUri: MINIMAX_LOGO_DATA_URI,
         kind: "minimax",
@@ -4606,6 +4615,8 @@
       const suffix = levelLabel ? `${base}, ${levelLabel}` : base;
       return {
         label: `${matchPersona.name} (${suffix})`,
+        baseLabel: `${matchPersona.name} (${base})`,
+        effortLabel: levelLabel,
         logoSvg: KALI_LOGO_SVG,
         logoDataUri: KALI_LOGO_DATA_URI,
         kind: "kali",
@@ -4614,6 +4625,8 @@
     }
     return {
       label: levelLabel ? `${activeId} (${levelLabel})` : activeId,
+      baseLabel: activeId,
+      effortLabel: levelLabel,
       logoSvg: MINIMAX_LOGO_SVG,
       logoDataUri: MINIMAX_LOGO_DATA_URI,
       kind: "minimax",
@@ -4769,10 +4782,34 @@
         nextText = `Orchestrator ${activeInfo.label}`;
       }
     } else {
-      nextText = activeInfo.label;
-      for (const sp of labelSpans) {
-        if (sp.dataset) sp.dataset.agyHiddenForPersona = "1";
-        if (sp.style) sp.style.display = "none";
+      const effortSpan = activeInfo.effortLabel ? labelSpans[0] : null;
+      if (effortSpan) {
+        nextText = activeInfo.baseLabel || activeInfo.label;
+        for (const sp of labelSpans) {
+          if (sp === effortSpan) {
+            if (sp.style && sp.style.display === "none") sp.style.display = "";
+            if (sp.dataset?.agyHiddenForPersona) delete sp.dataset.agyHiddenForPersona;
+            const spNode = findFirstTextNode(sp);
+            if (spNode) {
+              if (sp.dataset && sp.dataset.agyOrigSpanText === undefined) {
+                sp.dataset.agyOrigSpanText = spNode.nodeValue || "";
+              }
+              const nextSub = ` ${activeInfo.effortLabel}`;
+              if (spNode.nodeValue !== nextSub) {
+                spNode.nodeValue = nextSub;
+              }
+            }
+          } else {
+            if (sp.dataset) sp.dataset.agyHiddenForPersona = "1";
+            if (sp.style) sp.style.display = "none";
+          }
+        }
+      } else {
+        nextText = activeInfo.label;
+        for (const sp of labelSpans) {
+          if (sp.dataset) sp.dataset.agyHiddenForPersona = "1";
+          if (sp.style) sp.style.display = "none";
+        }
       }
     }
 
@@ -4782,6 +4819,16 @@
     modelBtn.dataset.agyLastInjectedText = nextText;
 
     for (const ic of nativeImgs) {
+      if (isOrchestrator) {
+        // Keep the native Orchestrator icon when Orchestrator is active.
+        if (ic.dataset?.agyOrigSrc !== undefined) {
+          if (ic.getAttribute("src") !== ic.dataset.agyOrigSrc) {
+            ic.setAttribute("src", ic.dataset.agyOrigSrc);
+          }
+          delete ic.dataset.agyOrigSrc;
+        }
+        continue;
+      }
       if (ic.dataset.agyOrigSrc === undefined) {
         ic.dataset.agyOrigSrc = ic.getAttribute("src") || "";
       }
@@ -5155,15 +5202,22 @@
     const sorted = [...accounts].sort((a, b) => Number(Boolean(b?.active)) - Number(Boolean(a?.active)));
     const buildCircularRingSvg = (pct) => {
       const clamped = pct === null ? 0 : Math.max(0, Math.min(100, pct));
-      const r = 6;
+      const r = 13;
       const c = 2 * Math.PI * r;
       const offset = c * (1 - clamped / 100);
-      const stroke = pct === null ? "currentColor" : pct <= 20 ? "#f59e0b" : "currentColor";
+      const stroke =
+        pct === null
+          ? "currentColor"
+          : pct < 10
+            ? "#ef4444"
+            : pct < 25
+              ? "#eab308"
+              : "#22c55e";
       return (
-        '<svg viewBox="0 0 16 16" class="w-4 h-4 shrink-0" aria-hidden="true">' +
-        `<circle cx="8" cy="8" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-width="2"/>` +
-        `<circle cx="8" cy="8" r="${r}" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" ` +
-        `stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 8 8)"/>` +
+        '<svg viewBox="0 0 32 32" class="w-4 h-4 shrink-0" aria-hidden="true">' +
+        `<circle cx="16" cy="16" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.4" stroke-width="3"/>` +
+        `<circle cx="16" cy="16" r="${r}" fill="none" stroke="${stroke}" stroke-width="4" stroke-linecap="butt" ` +
+        `stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 16 16)"/>` +
         "</svg>"
       );
     };
@@ -5185,7 +5239,7 @@
       const rightEl = document.createElement("span");
       rightEl.className = "flex items-center justify-end gap-1.5";
       const valEl = document.createElement("span");
-      valEl.className = pct !== null && pct <= 20 ? "font-medium text-warning" : "text-muted-foreground";
+      valEl.className = pct !== null && pct <= 20 ? "font-medium text-warning tabular-nums" : "text-muted-foreground tabular-nums";
       valEl.textContent = pct !== null ? `${pct}% left` : "--";
       const ringWrap = document.createElement("span");
       ringWrap.className = "inline-flex items-center justify-center w-4 h-4 shrink-0";
@@ -8701,6 +8755,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       id === MODS_VIEW_ID ||
       id === APPEARANCE_PANEL_ID ||
       id === MODELS_PERSONA_PANEL_ID ||
+      id === MM_VIEW_ID ||
       id === SETUP_MODAL_ID ||
       id === ADD_ACCOUNT_MODAL_ID
     ) {
@@ -8710,13 +8765,19 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (tid === "holiday-snow-overlay" || tid === "holiday-frost-overlay") {
       return true;
     }
+    if (
+      node.getAttribute?.("data-agy-effort-flyout") === "1" ||
+      node.getAttribute?.("data-agy-minimax-usage") === "1"
+    ) {
+      return true;
+    }
     const cls = typeof node.className === "string" ? node.className : "";
     if (cls && (cls.includes("agy-collab-typing-pill") || IGNORED_ANIM_CLASS_RE.test(cls))) {
       return true;
     }
     if (
       node.closest?.(
-        `#agy-fx-bg-host, [data-testid='holiday-snow-overlay'], [data-testid='holiday-frost-overlay'], #${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, .agy-collab-typing-pill`
+        `#agy-fx-bg-host, [data-testid='holiday-snow-overlay'], [data-testid='holiday-frost-overlay'], #${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, [data-agy-effort-flyout='1'], [data-agy-minimax-usage='1'], .agy-collab-typing-pill`
       )
     ) {
       return true;
@@ -8783,7 +8844,13 @@ html.agy-custom-theme-active .agy-btn-primary {
   document.addEventListener("pointerdown", onGlobalPointerDown, true);
   document.addEventListener("keydown", onGlobalKeyDown, true);
   document.addEventListener("focusin", onComposerInteract, true);
-  document.addEventListener("click", () => {
+  document.addEventListener("click", (ev) => {
+    const t = ev?.target;
+    if (!t || typeof t.closest !== "function") return;
+    const relevant = t.closest(
+      '[data-testid="model-selector-trigger"], [data-testid="model-selector-view-usage"], [data-testid="model-selector-orchestrator"], [role="listbox"], [role="menu"], .surface-composer-card'
+    );
+    if (!relevant) return;
     setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 60);
     setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 180);
   }, true);

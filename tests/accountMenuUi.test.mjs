@@ -879,7 +879,10 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   const usageBody = extractFunctionBody(src, "enhanceOpenUsagePopup");
   assert.doesNotMatch(usageBody, /border-t border-border/);
   assert.match(usageBody, /grid grid-cols-\[minmax\(0,1fr\)_auto\] items-center gap-x-3 px-2 py-1 rounded-md text-sm/);
-  assert.match(usageBody, /class="w-4 h-4 shrink-0"/);
+  assert.match(usageBody, /viewBox="0 0 32 32"/);
+  assert.match(usageBody, /tabular-nums/);
+  assert.match(css, /\.agy-acct-plan\[data-plan="minimax"\]/);
+  assert.match(src, /activeAddAccountStopPoll/);
   assert.match(usageBody, /font-medium text-warning/);
 
   // Composer trigger label update stays strictly React-safe (no DOM insertion/removal, no fake bullet)

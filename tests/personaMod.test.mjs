@@ -935,3 +935,124 @@ test("neonModelLock hides redundant Gemini Helium (Orchestrator) while keeping N
     true
   );
 });
+
+test("backend parity: persona cache, maxOutput clamp, Retry-After, genCfg/toolConfig, thoughtsTokenCount, empty contents", async () => {
+  const estroDir = "/home/dev/src/estrohelp/internal/persona";
+  if (fs.existsSync(estroDir)) {
+    const first = personaMod.loadPersonas([estroDir]);
+    const second = personaMod.loadPersonas([estroDir]);
+    assert.equal(first, second);
+  }
+
+  assert.equal(personaMod.getMinimaxModelMaxOutput("MiniMax-M4"), 128000);
+  assert.equal(personaMod.getMinimaxModelMaxOutput("MiniMax-M2.5"), 65536);
+
+  assert.equal(personaMod.parseRetryAfterMs("15"), 15000);
+  assert.equal(personaMod.parseRetryAfterMs("1"), 5000);
+  assert.equal(personaMod.parseRetryAfterMs("9999"), 600000);
+  assert.equal(personaMod.parseRetryAfterMs("invalid"), undefined);
+
+  const reqObj = {
+    request: {
+      systemInstruction: { parts: [{ text: "System only." }] },
+      contents: [],
+      generationConfig: {
+        maxOutputTokens: 200000,
+        temperature: 0.3,
+        topP: 0.9,
+        topK: 40,
+        stopSequences: ["END"],
+      },
+      tools: [
+        {
+          functionDeclarations: [
+            { name: "ping", description: "Ping", parameters: { type: "OBJECT", properties: {} } },
+          ],
+        },
+      ],
+      toolConfig: {
+        functionCallingConfig: { mode: "ANY", allowedFunctionNames: ["ping"] },
+      },
+    },
+  };
+
+  const anth = personaMod.geminiRequestToAnthropicMessages(reqObj, null, "MiniMax-M2.5", { thinkingLevel: "max" });
+  assert.equal(anth.messages.length, 1);
+  assert.equal(anth.max_tokens, 65536);
+  assert.ok(anth.thinking.budget_tokens < anth.max_tokens);
+  assert.equal(anth.top_p, 0.9);
+  assert.equal(anth.top_k, 40);
+  assert.deepEqual(anth.stop_sequences, ["END"]);
+  assert.deepEqual(anth.tool_choice, { type: "tool", name: "ping" });
+
+  const oai = personaMod.geminiRequestToOpenAIChat(reqObj, null, "MiniMax-M2.5");
+  assert.equal(oai.max_tokens, 65536);
+  assert.equal(oai.top_p, 0.9);
+  assert.deepEqual(oai.stop, ["END"]);
+  assert.deepEqual(oai.tool_choice, { type: "function", function: { name: "ping" } });
+
+  const reqNone = {
+    request: {
+      contents: [{ role: "user", parts: [{ text: "hi" }] }],
+      tools: [{ functionDeclarations: [{ name: "ping", parameters: { type: "OBJECT" } }] }],
+      toolConfig: { functionCallingConfig: { mode: "NONE" } },
+    },
+  };
+  const anthNone = personaMod.geminiRequestToAnthropicMessages(reqNone, null, "MiniMax-M4");
+  assert.equal(anthNone.tools, undefined);
+  assert.deepEqual(anthNone.tool_choice, { type: "none" });
+  const oaiNone = personaMod.geminiRequestToOpenAIChat(reqNone, null, "MiniMax-M4");
+  assert.equal(oaiNone.tools, undefined);
+  assert.equal(oaiNone.tool_choice, "none");
+
+  const anthState = {};
+  const deltaFrame = personaMod.anthropicSseEventToGeminiChunk(
+    "message_delta",
+    {
+      delta: { stop_reason: "end_turn" },
+      usage: { input_tokens: 10, output_tokens: 20, output_tokens_details: { thinking_tokens: 8 } },
+    },
+    anthState
+  );
+  const parsedAnth = JSON.parse(deltaFrame.replace(/^data:\s*/, "").trim());
+  assert.equal(parsedAnth.response.usageMetadata.thoughtsTokenCount, 8);
+  assert.equal(anthState.usage.thinkingTokens, 8);
+
+  const oaiState = {};
+  const oaiFrame = personaMod.openAIChunkToGeminiSse(
+    {
+      model: "MiniMax-M4",
+      choices: [],
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 20,
+        total_tokens: 30,
+        completion_tokens_details: { reasoning_tokens: 7 },
+      },
+    },
+    oaiState
+  );
+  const parsedOai = JSON.parse(oaiFrame.replace(/^data:\s*/, "").trim());
+  assert.equal(parsedOai.response.usageMetadata.thoughtsTokenCount, 7);
+
+  const r429 = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent",
+    reqObj: { request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } },
+    persona: null,
+    modelId: "MiniMax-M4",
+    authMode: "oauth",
+    accessToken: "tok",
+    res: { writeHead() {}, write() {}, end() {} },
+    skipWriteOnStatus: [429],
+    usageLogPath: null,
+    fetchImpl: async () => ({
+      ok: false,
+      status: 429,
+      headers: { get: (k) => (k.toLowerCase() === "retry-after" ? "12" : null) },
+      text: async () => "rate limited",
+    }),
+  });
+  assert.equal(r429.statusCode, 429);
+  assert.equal(r429.retryable, true);
+  assert.equal(r429.retryAfterMs, 12000);
+});
