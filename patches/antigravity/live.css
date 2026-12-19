@@ -5205,9 +5205,26 @@ html:not([data-agy-sidebar-hidden="1"]) #agy-sidebar-restore-pill {
   transition: background-color 60ms ease, color 60ms ease;
 }
 
-.agy-ctx-item:hover {
+.agy-ctx-item:hover,
+.agy-ctx-item:focus-visible {
   background: var(--secondary, var(--agy-theme-hover-bg, var(--agy-m3-surface-hover)));
   color: var(--foreground, var(--agy-theme-hover-fg, var(--agy-theme-fg)));
+  outline: none;
+}
+
+.agy-tab-rename-input {
+  width: 100%;
+  min-width: 64px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--agy-tabstrip-accent, #8ab4f8);
+  border-radius: 4px;
+  background: var(--agy-tabstrip-surface-hover, rgba(255, 255, 255, 0.12));
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  outline: none;
 }
 
 .agy-ctx-item--danger {
@@ -5227,6 +5244,18 @@ html:not([data-agy-sidebar-hidden="1"]) #agy-sidebar-restore-pill {
   width: 16px;
   flex: 0 0 auto;
   font-size: 12px;
+}
+
+.agy-ctx-lead svg {
+  width: 15px;
+  height: 15px;
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+
+.agy-ctx-check {
+  margin-left: auto;
+  opacity: 0.9;
 }
 
 .agy-ctx-dot {

@@ -558,6 +558,7 @@
     let dragState = null;
     let activePtrDragAbort = null;
     let sidebarDragAbortController = null;
+    let inlineRenameConvId = "";
     let lastRenderedTabs = [];
     let listenersBound = false;
     let observer = null;
@@ -1416,6 +1417,7 @@
     }
 
     function onWindowResize() {
+      if (menuEl) closeContextMenu();
       updateScrollIndicators();
       syncStaticClusterOffset();
       if (currentViewportEl && typeof currentViewportEl.clientWidth === "number") {
@@ -3064,7 +3066,7 @@
     }
 
     function render() {
-      if (tabDragActive) {
+      if (tabDragActive || inlineRenameConvId) {
         scheduleRefresh();
         return;
       }
@@ -3577,7 +3579,93 @@
       return div;
     }
 
-    function createMenuItem(label, { checked = false, dotHex = "", danger = false, onClick } = {}) {
+    const CTX_ICONS = {
+      rename:
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+      unpin:
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 2l20 20"/><path d="M12 17v5"/><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/><path d="M15 9.34V6h1a2 2 0 0 0 0-4H7.89"/></svg>',
+      archive:
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>',
+      delete:
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>',
+      split:
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></svg>',
+      unsplit:
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m14 9-3 3 3 3"/></svg>',
+      folder:
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>',
+      monitor:
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>',
+      close:
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+    };
+
+    function startInlineTabRename(convId, initialTitle) {
+      const id = normalizeId(convId);
+      if (!id || !rootEl) return;
+      const tabEl = rootEl.querySelector?.(`.agy-tab[data-conv-id="${id}"]`);
+      const titleEl = tabEl?.querySelector?.(".agy-tab-title");
+      if (!tabEl || !titleEl) return;
+
+      const originalTitle = String(initialTitle || titleEl.textContent || "").trim();
+      inlineRenameConvId = id;
+      titleEl.textContent = "";
+
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "agy-tab-rename-input";
+      input.value = originalTitle;
+      input.setAttribute("aria-label", "Rename conversation");
+
+      const stop = (ev) => ev.stopPropagation();
+      input.addEventListener("pointerdown", stop);
+      input.addEventListener("mousedown", stop);
+      input.addEventListener("click", stop);
+      input.addEventListener("dblclick", stop);
+
+      let finished = false;
+      const finish = (commit) => {
+        if (finished) return;
+        finished = true;
+        const nextTitle = String(input.value || "").replace(/\s+/g, " ").trim();
+        inlineRenameConvId = "";
+        if (commit && nextTitle && nextTitle !== originalTitle) {
+          renameConversation(id, nextTitle);
+          return;
+        }
+        lastRenderSignature = "";
+        render();
+      };
+
+      input.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          finish(true);
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          finish(false);
+        }
+      });
+      input.addEventListener("blur", () => finish(true));
+
+      titleEl.appendChild(input);
+      const focusInput = () => {
+        if (finished) return;
+        input.focus();
+        input.select?.();
+      };
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(focusInput);
+      } else {
+        focusInput();
+      }
+    }
+
+    function createMenuItem(
+      label,
+      { iconSvg = "", checked = false, dotHex = "", danger = false, onClick } = {}
+    ) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = danger
@@ -3586,24 +3674,26 @@
       btn.setAttribute("role", "menuitem");
       if (checked) btn.dataset.checked = "1";
 
-      const lead = document.createElement("span");
-      lead.className = "agy-ctx-lead";
-      if (dotHex) {
-        const dot = document.createElement("span");
-        dot.className = "agy-ctx-dot";
-        dot.style.backgroundColor = dotHex;
-        lead.appendChild(dot);
-      } else if (checked) {
-        lead.textContent = "\u2713";
+      if (iconSvg || dotHex) {
+        const lead = document.createElement("span");
+        lead.className = "agy-ctx-lead";
+        if (dotHex) {
+          const dot = document.createElement("span");
+          dot.className = "agy-ctx-dot";
+          dot.style.backgroundColor = dotHex;
+          lead.appendChild(dot);
+        } else {
+          lead.innerHTML = iconSvg;
+        }
+        btn.appendChild(lead);
       }
-      btn.appendChild(lead);
 
       const textEl = document.createElement("span");
       textEl.className = "agy-ctx-text";
       textEl.textContent = label;
       btn.appendChild(textEl);
 
-      if (dotHex && checked) {
+      if (checked) {
         const check = document.createElement("span");
         check.className = "agy-ctx-check";
         check.textContent = "\u2713";
@@ -3745,9 +3835,38 @@
         const ctxSplitIds = getOpenSplitIds();
         const ctxInSplitView = ctxSplitIds.length > 1 && ctxSplitIds.includes(convId);
 
+        el.appendChild(
+          createMenuItem("Rename", {
+            iconSvg: CTX_ICONS.rename,
+            onClick: () => {
+              closeContextMenu();
+              startInlineTabRename(convId, tab.title || "");
+            },
+          })
+        );
+        el.appendChild(
+          createMenuItem("Unpin", {
+            iconSvg: CTX_ICONS.unpin,
+            onClick: () => {
+              unpinConversation(convId);
+              closeContextMenu();
+            },
+          })
+        );
+        el.appendChild(
+          createMenuItem("Archive", {
+            iconSvg: CTX_ICONS.archive,
+            onClick: () => {
+              archiveConversation(convId);
+              closeContextMenu();
+            },
+          })
+        );
+
         if (ctxInSplitView) {
           el.appendChild(
             createMenuItem("Unsplit", {
+              iconSvg: CTX_ICONS.unsplit,
               onClick: () => {
                 handleRemoveFromSplitView(tab);
                 closeContextMenu();
@@ -3756,6 +3875,7 @@
           );
           el.appendChild(
             createMenuItem("Unsplit to Only This Tab", {
+              iconSvg: CTX_ICONS.unsplit,
               onClick: () => {
                 if (typeof callbacks.onFocusOnlyTab === "function") {
                   callbacks.onFocusOnlyTab(convId, tab);
@@ -3766,109 +3886,51 @@
               },
             })
           );
-          el.appendChild(createMenuDivider());
+        } else {
+          el.appendChild(
+            createMenuItem("Open in Split Pane", {
+              iconSvg: CTX_ICONS.split,
+              onClick: () => {
+                if (typeof callbacks.onOpenSplitPane === "function") {
+                  callbacks.onOpenSplitPane(convId, tab);
+                }
+                closeContextMenu();
+              },
+            })
+          );
         }
 
-        el.appendChild(createMenuSectionLabel("Conversation"));
-        el.appendChild(
-          createMenuItem("Rename", {
-            onClick: () => {
-              let formSlot = el.querySelector(".agy-ctx-inline-slot");
-              if (!formSlot) {
-                formSlot = document.createElement("div");
-                formSlot.className = "agy-ctx-inline-slot";
-                el.appendChild(formSlot);
-              }
-              formSlot.textContent = "";
-              const wrap = document.createElement("div");
-              wrap.className = "agy-ctx-inline-form";
-              wrap.addEventListener("mousedown", (ev) => ev.stopPropagation());
-              wrap.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-              const input = document.createElement("input");
-              input.type = "text";
-              input.className = "agy-ctx-input";
-              input.placeholder = "Conversation title";
-              input.value = String(tab.title || "");
-              input.addEventListener("mousedown", (ev) => ev.stopPropagation());
-              input.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-              wrap.appendChild(input);
-              const btnRow = document.createElement("div");
-              btnRow.className = "agy-ctx-form-actions";
-              const cancelBtn = document.createElement("button");
-              cancelBtn.type = "button";
-              cancelBtn.className = "agy-ctx-form-btn";
-              cancelBtn.textContent = "Cancel";
-              cancelBtn.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                closeContextMenu();
-              });
-              const submit = () => {
-                const nextTitle = String(input.value || "").trim();
-                if (nextTitle) renameConversation(convId, nextTitle);
-                closeContextMenu();
-              };
-              const saveBtn = document.createElement("button");
-              saveBtn.type = "button";
-              saveBtn.className = "agy-ctx-form-btn agy-ctx-form-btn--primary";
-              saveBtn.textContent = "Save";
-              saveBtn.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                submit();
-              });
-              input.addEventListener("keydown", (ev) => {
-                ev.stopPropagation();
-                if (ev.key === "Enter") {
-                  ev.preventDefault();
-                  submit();
-                } else if (ev.key === "Escape") {
-                  ev.preventDefault();
-                  closeContextMenu();
+        if (mmInfo.active) {
+          el.appendChild(createMenuDivider());
+          el.appendChild(
+            createMenuItem("Move to Monitor 1", {
+              iconSvg: CTX_ICONS.monitor,
+              onClick: () => {
+                if (typeof callbacks.onMoveToMonitor === "function") {
+                  callbacks.onMoveToMonitor(convId, 1);
+                } else if (typeof callbacks.moveToMonitor === "function") {
+                  callbacks.moveToMonitor(convId, "primary");
                 }
-              });
-              btnRow.appendChild(cancelBtn);
-              btnRow.appendChild(saveBtn);
-              wrap.appendChild(btnRow);
-              formSlot.appendChild(wrap);
-              positionMenuInViewport(el, x, y);
-              input.focus();
-              input.select?.();
-            },
-          })
-        );
-        el.appendChild(
-          createMenuItem("Unpin", {
-            onClick: () => {
-              unpinConversation(convId);
-              closeContextMenu();
-            },
-          })
-        );
-        el.appendChild(
-          createMenuItem("Archive", {
-            onClick: () => {
-              archiveConversation(convId);
-              closeContextMenu();
-            },
-          })
-        );
-        let confirmDelete = false;
-        const deleteBtn = createMenuItem("Delete", {
-          danger: true,
-          onClick: () => {
-            if (!confirmDelete) {
-              confirmDelete = true;
-              const textNode = deleteBtn.querySelector(".agy-ctx-text");
-              if (textNode) textNode.textContent = "Confirm Delete?";
-              return;
-            }
-            deleteConversation(convId);
-            closeContextMenu();
-          },
-        });
-        el.appendChild(deleteBtn);
+                closeContextMenu();
+              },
+            })
+          );
+          el.appendChild(
+            createMenuItem("Move to Monitor 2", {
+              iconSvg: CTX_ICONS.monitor,
+              onClick: () => {
+                if (typeof callbacks.onMoveToMonitor === "function") {
+                  callbacks.onMoveToMonitor(convId, 2);
+                } else if (typeof callbacks.moveToMonitor === "function") {
+                  callbacks.moveToMonitor(convId, "secondary");
+                }
+                closeContextMenu();
+              },
+            })
+          );
+        }
 
         el.appendChild(createMenuDivider());
-        el.appendChild(createMenuSectionLabel("Assign to Folder Group"));
         for (const group of Object.values(state.groups)) {
           el.appendChild(
             createMenuItem(group.name, {
@@ -3881,17 +3943,20 @@
             })
           );
         }
-        el.appendChild(
-          createMenuItem("Ungroup", {
-            checked: !currentGroupId,
-            onClick: () => {
-              commitState(assignTabToGroup(state, convId, null));
-              closeContextMenu();
-            },
-          })
-        );
+        if (currentGroupId) {
+          el.appendChild(
+            createMenuItem("Ungroup", {
+              iconSvg: CTX_ICONS.close,
+              onClick: () => {
+                commitState(assignTabToGroup(state, convId, null));
+                closeContextMenu();
+              },
+            })
+          );
+        }
 
         const newGroupBtn = createMenuItem("New Folder Group...", {
+          iconSvg: CTX_ICONS.folder,
           onClick: () => {
             const formSlot = el.querySelector(".agy-ctx-inline-slot");
             if (formSlot) {
@@ -3913,55 +3978,23 @@
         inlineSlot.className = "agy-ctx-inline-slot";
         el.appendChild(inlineSlot);
 
-        if (mmInfo.active) {
-          el.appendChild(createMenuDivider());
-          el.appendChild(
-            createMenuItem("Move to Monitor 1", {
-              onClick: () => {
-                if (typeof callbacks.onMoveToMonitor === "function") {
-                  callbacks.onMoveToMonitor(convId, 1);
-                } else if (typeof callbacks.moveToMonitor === "function") {
-                  callbacks.moveToMonitor(convId, "primary");
-                }
-                closeContextMenu();
-              },
-            })
-          );
-          el.appendChild(
-            createMenuItem("Move to Monitor 2", {
-              onClick: () => {
-                if (typeof callbacks.onMoveToMonitor === "function") {
-                  callbacks.onMoveToMonitor(convId, 2);
-                } else if (typeof callbacks.moveToMonitor === "function") {
-                  callbacks.moveToMonitor(convId, "secondary");
-                }
-                closeContextMenu();
-              },
-            })
-          );
-        }
-
-        if (!ctxInSplitView) {
-          el.appendChild(
-            createMenuItem("Open in Split Pane", {
-              onClick: () => {
-                if (typeof callbacks.onOpenSplitPane === "function") {
-                  callbacks.onOpenSplitPane(convId, tab);
-                }
-                closeContextMenu();
-              },
-            })
-          );
-        }
-        el.appendChild(
-          createMenuItem("Close Tab", {
-            onClick: () => {
-              handleCloseTab(tab);
-              closeContextMenu();
-            },
-          })
-        );
         el.appendChild(createMenuDivider());
+        let confirmDelete = false;
+        const deleteBtn = createMenuItem("Delete", {
+          iconSvg: CTX_ICONS.delete,
+          danger: true,
+          onClick: () => {
+            if (!confirmDelete) {
+              confirmDelete = true;
+              const textNode = deleteBtn.querySelector(".agy-ctx-text");
+              if (textNode) textNode.textContent = "Confirm Delete?";
+              return;
+            }
+            deleteConversation(convId);
+            closeContextMenu();
+          },
+        });
+        el.appendChild(deleteBtn);
       } else if (kind === "group" && target.groupId && state.groups[target.groupId]) {
         const group = state.groups[target.groupId];
         el.appendChild(createMenuSectionLabel(`Group: ${group.name}`));
@@ -4024,10 +4057,10 @@
             },
           })
         );
-        el.appendChild(createMenuDivider());
       }
 
-      el.appendChild(createMenuSectionLabel("Browser Tabs"));
+      if (kind === "bar") {
+        el.appendChild(createMenuSectionLabel("Browser Tabs"));
       el.appendChild(
         createMenuItem("Show Browser Tabs", {
           checked: Boolean(state.tabBarEnabled),
@@ -4103,16 +4136,17 @@
           },
         })
       );
-      el.appendChild(
-        createMenuItem("Multi-Monitor Settings", {
-          onClick: () => {
-            if (typeof callbacks.openMultiMonitorSettings === "function") {
-              callbacks.openMultiMonitorSettings();
-            }
-            closeContextMenu();
-          },
-        })
-      );
+        el.appendChild(
+          createMenuItem("Multi-Monitor Settings", {
+            onClick: () => {
+              if (typeof callbacks.openMultiMonitorSettings === "function") {
+                callbacks.openMultiMonitorSettings();
+              }
+              closeContextMenu();
+            },
+          })
+        );
+      }
 
       (document.body || document.documentElement).appendChild(el);
       menuEl = el;
@@ -4137,8 +4171,26 @@
     }
 
     function onDocumentKeyDown(ev) {
-      if (ev.key === "Escape" && menuEl) {
+      if (!menuEl) return;
+      if (document.activeElement?.tagName === "INPUT") return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
         closeContextMenu();
+        return;
+      }
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp" || ev.key === "Home" || ev.key === "End") {
+        const items = Array.from(menuEl.querySelectorAll('[role="menuitem"]:not([disabled])'));
+        if (items.length === 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const curIdx = items.indexOf(document.activeElement);
+        let nextIdx = 0;
+        if (ev.key === "Home") nextIdx = 0;
+        else if (ev.key === "End") nextIdx = items.length - 1;
+        else if (ev.key === "ArrowDown") nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % items.length;
+        else nextIdx = curIdx < 0 ? items.length - 1 : (curIdx - 1 + items.length) % items.length;
+        items[nextIdx]?.focus?.();
       }
     }
 
@@ -4509,6 +4561,7 @@
         try { abort(); } catch {}
       }
       tabDragActive = false;
+      inlineRenameConvId = "";
       if (sidebarDragAbortController) {
         try { sidebarDragAbortController.abort(); } catch {}
         sidebarDragAbortController = null;

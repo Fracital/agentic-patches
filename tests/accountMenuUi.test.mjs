@@ -1048,7 +1048,7 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(tabStripSrc, /function applyActiveTabOptimistic\(/);
   assert.match(tabStripSrc, /function onDocumentSidebarClick\(/);
   assert.match(tabStripSrc, /let tabDragActive = false;/);
-  assert.match(tabStripSrc, /if \(tabDragActive\)\s*\{\s*scheduleRefresh\(\);\s*return;\s*\}/);
+  assert.match(tabStripSrc, /if \(tabDragActive \|\| inlineRenameConvId\)\s*\{\s*scheduleRefresh\(\);\s*return;\s*\}/);
   const cssSrc = fs.readFileSync(path.resolve("/home/dev/src/agentic-patches/patches/antigravity/live.css"), "utf8");
   assert.match(tabStripSrc, /addEventListener\("dragstart", \(ev\) => ev\.preventDefault\(\)\)/);
   assert.match(tabStripSrc, /window\.addEventListener\("pointermove", onPointerMove, true\)/);
@@ -1281,4 +1281,17 @@ test("tabStrip resolves LS CSRF token, sends cascadeIds proto payload, matches n
   assert.match(css, /#agy-sidebar-context-menu\.agy-ctx-menu[\s\S]*?var\(--card/);
   assert.match(css, /\.agy-tabstrip-actions:empty/);
   assert.match(css, /\.agy-tabstrip-actions:has\(> \.agy-tabstrip-wincontrols:first-child\)/);
+});
+
+test("tabStrip uses in-place inline tab rename, clean tab context menu with icons, and keyboard navigation", () => {
+  const tabSrc = fs.readFileSync(new URL("../patches/antigravity/tabStrip.js", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../patches/antigravity/live.css", import.meta.url), "utf8");
+
+  assert.match(tabSrc, /function startInlineTabRename\(/);
+  assert.match(tabSrc, /agy-tab-rename-input/);
+  assert.match(tabSrc, /inlineRenameConvId/);
+  assert.match(tabSrc, /const CTX_ICONS = \{/);
+  assert.match(tabSrc, /if \(kind === "bar"\)/);
+  assert.match(tabSrc, /ev\.key === "ArrowDown" \|\| ev\.key === "ArrowUp"/);
+  assert.match(css, /\.agy-tab-rename-input\s*\{/);
 });
