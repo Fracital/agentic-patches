@@ -1239,3 +1239,13 @@ test("zero-flash sticker CSS, humanized persona fallback, and tabStrip active/re
   assert.match(tabSrc, /agy-ctx-inline-slot/);
   assert.match(tabSrc, /UpdateConversationAnnotations/);
 });
+
+test("tabStrip persists knownPinnedTabs, renders them before ListConversations resolves, and retries on boot failure", () => {
+  const tabSrc = fs.readFileSync(new URL("../patches/antigravity/tabStrip.js", import.meta.url), "utf8");
+  assert.match(tabSrc, /const PINNED_CACHE_KEY = "agy\.tabStrip\.pinnedCache\.v1";/);
+  assert.match(tabSrc, /function loadKnownPinnedTabs\(/);
+  assert.match(tabSrc, /function persistKnownPinnedTabs\(/);
+  assert.match(tabSrc, /nativeRows\.length === 0 \|\| lsConversations\.length === 0/);
+  assert.match(tabSrc, /lastRenderedTabs\.length > 0 && !isInsideNativeSidebar\(target\)/);
+  assert.match(tabSrc, /let lsBootRetryTimer = null;/);
+});

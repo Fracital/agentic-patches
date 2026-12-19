@@ -3,6 +3,7 @@
 
   const STORAGE_KEY = "agy.tabStrip.v1";
   const TITLE_CACHE_KEY = "agy.tabTitles.v1";
+  const PINNED_CACHE_KEY = "agy.tabStrip.pinnedCache.v1";
   const MM_SHARED_TABS_KEY = "agy.tabStrip.sharedTabs.v1";
   const MM_SPAN_STATE_KEY = "agy.tabStrip.mmSpan.v1";
   const MM_SYNC_CHANNEL_NAME = "agy.tabStrip.mmSync.v1";
@@ -572,9 +573,12 @@
     let lastMmKey = "";
     let titleCache = loadTitleCache();
     let lsConversations = [];
-    let knownPinnedTabs = new Map();
+    let knownPinnedTabs = loadKnownPinnedTabs();
+    let lastPinnedCacheSig = "";
     let lastTitleFetchAt = 0;
     let titleFetchInFlight = false;
+    let lsBootRetryTimer = null;
+    let lsBootRetryCount = 0;
     let splitDropOverlayEl = null;
     let lastSplitDropZone = "";
     let cachedLeftTrackWidth = 0;
@@ -721,6 +725,57 @@
         // Ignore storage quota or sandbox errors.
       }
       postMmSyncMessage({ type: "shared-tabs", payload });
+    }
+
+    function loadKnownPinnedTabs() {
+      const map = new Map();
+      try {
+        const raw = window.localStorage?.getItem(PINNED_CACHE_KEY);
+        if (!raw) return map;
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return map;
+        const start = Math.max(0, parsed.length - 60);
+        for (let i = start; i < parsed.length; i += 1) {
+          const item = parsed[i];
+          if (!isPlainObject(item)) continue;
+          const id = normalizeId(item.id);
+          if (!id) continue;
+          const title = String(item.title || "").replace(/\s+/g, " ").trim();
+          const updatedAt = Number(item.updatedAt || 0);
+          map.set(id, {
+            id,
+            title: isRealTitle(title) ? title : "",
+            updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : 0,
+            folderPath: String(item.folderPath || ""),
+            pinned: true,
+          });
+        }
+      } catch (_err) {
+        // Ignore storage read errors in restricted contexts.
+      }
+      return map;
+    }
+
+    function persistKnownPinnedTabs() {
+      try {
+        const entries = [];
+        for (const [id, item] of knownPinnedTabs.entries()) {
+          if (!id) continue;
+          entries.push({
+            id,
+            title: isRealTitle(item?.title) ? String(item.title).replace(/\s+/g, " ").trim() : "",
+            updatedAt: Number(item?.updatedAt || 0) || 0,
+            folderPath: String(item?.folderPath || ""),
+          });
+        }
+        const trimmed = entries.length > 60 ? entries.slice(entries.length - 60) : entries;
+        const serialized = JSON.stringify(trimmed);
+        if (serialized === lastPinnedCacheSig) return;
+        lastPinnedCacheSig = serialized;
+        window.localStorage?.setItem(PINNED_CACHE_KEY, serialized);
+      } catch (_err) {
+        // Ignore storage quota or sandbox errors.
+      }
     }
 
     function persistTitleCache() {
@@ -876,6 +931,7 @@
       const id = normalizeId(convId);
       if (!id) return;
       knownPinnedTabs.delete(id);
+      persistKnownPinnedTabs();
       lsConversations = lsConversations.map((c) => (c.id === id ? { ...c, pinned: false } : c));
       if (dataOverride && Array.isArray(dataOverride.tabs)) {
         dataOverride = {
@@ -947,7 +1003,27 @@
       try {
         callConversationRpc("ListConversations", { pageSize: 100, includeArchived: false })
           .then((payload) => {
-            if (!payload || !isPlainObject(payload)) return;
+            if (!payload || !isPlainObject(payload)) {
+              if (lsConversations.length === 0) {
+                lastTitleFetchAt = 0;
+                if (mounted && state.tabBarEnabled && lsBootRetryCount < 6 && !lsBootRetryTimer) {
+                  lsBootRetryCount += 1;
+                  lsBootRetryTimer = setTimeout(() => {
+                    lsBootRetryTimer = null;
+                    if (mounted && state.tabBarEnabled && lsConversations.length === 0) {
+                      maybeFetchConversations(lastRenderedTabs, true);
+                    }
+                  }, 1200);
+                  lsBootRetryTimer.unref?.();
+                }
+              }
+              return;
+            }
+            lsBootRetryCount = 0;
+            if (lsBootRetryTimer) {
+              clearTimeout(lsBootRetryTimer);
+              lsBootRetryTimer = null;
+            }
             const convs = Array.isArray(payload.conversations) ? payload.conversations : [];
             let dirty = false;
             const nextList = [];
@@ -1004,9 +1080,24 @@
             if (dirty) {
               persistTitleCache();
             }
+            persistKnownPinnedTabs();
             if ((dirty || listChanged) && mounted) render();
           })
-          .catch(() => {})
+          .catch(() => {
+            if (lsConversations.length === 0) {
+              lastTitleFetchAt = 0;
+              if (mounted && state.tabBarEnabled && lsBootRetryCount < 6 && !lsBootRetryTimer) {
+                lsBootRetryCount += 1;
+                lsBootRetryTimer = setTimeout(() => {
+                  lsBootRetryTimer = null;
+                  if (mounted && state.tabBarEnabled && lsConversations.length === 0) {
+                    maybeFetchConversations(lastRenderedTabs, true);
+                  }
+                }, 1200);
+                lsBootRetryTimer.unref?.();
+              }
+            }
+          })
           .finally(() => {
             titleFetchInFlight = false;
           });
@@ -1824,8 +1915,8 @@
         });
       }
 
-      // Keep known pinned tabs intact when the native sidebar DOM is collapsed/unmounted.
-      if (nativeRows.length === 0) {
+      // Keep known pinned tabs intact when the native sidebar DOM is collapsed/unmounted or before ListConversations resolves.
+      if (nativeRows.length === 0 || lsConversations.length === 0) {
         for (const [pid, known] of knownPinnedTabs.entries()) {
           if (seen.has(pid)) continue;
           const lsConv = lsById.get(pid);
@@ -1854,6 +1945,7 @@
         const pid = normalizeId(pt.id);
         if (pid) knownPinnedTabs.set(pid, { ...pt, id: pid, pinned: true });
       }
+      persistKnownPinnedTabs();
       const mmInfo = getEffectiveMultiMonitor();
       if (mmInfo.active && mmInfo.windowRole === "secondary") {
         const shared = sharedTabsSnapshot || loadSharedTabs();
@@ -4238,7 +4330,7 @@
             if (target?.closest?.(".prose, .markdown")) {
               continue;
             }
-            if ((lastRenderedTabs.length > 0 || findNativeSidebarElement()) && !isInsideNativeSidebar(target)) {
+            if (lastRenderedTabs.length > 0 && !isInsideNativeSidebar(target)) {
               continue;
             }
             scheduleRefresh();
@@ -4279,6 +4371,10 @@
       if (periodicLsTimer) {
         clearInterval(periodicLsTimer);
         periodicLsTimer = null;
+      }
+      if (lsBootRetryTimer) {
+        clearTimeout(lsBootRetryTimer);
+        lsBootRetryTimer = null;
       }
       if (mmSyncChannel) {
         try {
