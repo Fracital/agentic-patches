@@ -887,13 +887,242 @@ function installProxyApiIpcBridge(electronOverride = null, portOverride = null) 
 
 installProxyApiIpcBridge();
 
+const SHARED_LS_DISCOVERY_FILENAME = "ls_14b5b8b4e06bc747.json";
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function mintSharedLsToken(httpPort, csrfToken, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const port = Number(httpPort || 0);
+    if (!Number.isInteger(port) || port <= 0 || port > 65535 || !csrfToken) {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: "/auth/mint",
+        method: "POST",
+        headers: { "x-codeium-csrf-token": String(csrfToken) },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          if (res.statusCode !== 200) return finish(null);
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            const tok = typeof parsed?.bootstrapToken === "string" ? parsed.bootstrapToken.trim() : "";
+            finish(tok || null);
+          } catch {
+            finish(null);
+          }
+        });
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      finish(null);
+    });
+    req.on("error", () => finish(null));
+    req.end();
+  });
+}
+
+async function discoverLiveSharedLanguageServer(opts = {}) {
+  const daemonDir =
+    typeof opts.daemonDir === "string" && opts.daemonDir.trim()
+      ? opts.daemonDir.trim()
+      : path.join(os.homedir(), ".gemini", "antigravity", "daemon");
+  const discPath = path.join(daemonDir, SHARED_LS_DISCOVERY_FILENAME);
+  let info = null;
+  try {
+    info = JSON.parse(fs.readFileSync(discPath, "utf8"));
+  } catch {
+    return null;
+  }
+  const pid = Number(info?.pid);
+  const httpPort = Number(info?.httpPort);
+  const csrfToken = typeof info?.csrfToken === "string" ? info.csrfToken.trim() : "";
+  if (!Number.isInteger(pid) || pid <= 1 || !isPidAlive(pid)) return null;
+  if (!Number.isInteger(httpPort) || httpPort <= 0 || httpPort > 65535) return null;
+  if (!csrfToken) return null;
+  const bootstrapToken = await mintSharedLsToken(httpPort, csrfToken, opts.timeoutMs || 1500);
+  if (!bootstrapToken) return null;
+  return { pid, httpPort, csrfToken, bootstrapToken };
+}
+
+function findCachedModuleBySuffix(suffix) {
+  try {
+    for (const [key, mod] of Object.entries(require.cache || {})) {
+      if (key.endsWith(suffix) && mod && mod.exports) return mod.exports;
+    }
+  } catch {}
+  return null;
+}
+
+function installSharedLsStartupAttach(lsMod, authBootstrapMod, opts = {}) {
+  if (!lsMod || typeof lsMod !== "object" || typeof lsMod.startAndMonitorLanguageServer !== "function") {
+    return false;
+  }
+  const discoverFn =
+    typeof opts.discoverFn === "function" ? opts.discoverFn : discoverLiveSharedLanguageServer;
+
+  if (!lsMod.startAndMonitorLanguageServer.__agySharedLsWrapped) {
+    const origStart = lsMod.startAndMonitorLanguageServer.bind(lsMod);
+    const wrappedStart = async function agyStartAndMonitorSharedLs(port, csrf, options = {}) {
+      const canAttach =
+        (opts.forcePlatform || process.platform) === "linux" &&
+        process.env.AGY_DISABLE_SHARED_LS !== "1" &&
+        !options?.wsl;
+      if (canAttach) {
+        const shared = await discoverFn().catch(() => null);
+        if (shared && shared.httpPort && shared.csrfToken) {
+          authBootstrapMod?.setActiveLanguageServerAuth?.({
+            port: shared.httpPort,
+            csrfToken: shared.csrfToken,
+          });
+          globalThis.__agyAttachedSharedLsPid = shared.pid;
+          if (typeof options?.onPortChanged === "function") {
+            try { options.onPortChanged(shared.httpPort); } catch {}
+          }
+          const exitPromise = new Promise((resolve) => {
+            const iv = setInterval(() => {
+              if (!isPidAlive(shared.pid)) {
+                clearInterval(iv);
+                if (globalThis.__agyAttachedSharedLsPid === shared.pid) {
+                  delete globalThis.__agyAttachedSharedLsPid;
+                }
+                resolve({ code: 0, signal: null, crashStackTrace: "" });
+              }
+            }, 3000);
+            if (typeof iv.unref === "function") iv.unref();
+          });
+          return { port: shared.httpPort, process: null, exitPromise };
+        }
+      }
+      return origStart(port, csrf, options);
+    };
+    wrappedStart.__agySharedLsWrapped = true;
+    lsMod.startAndMonitorLanguageServer = wrappedStart;
+  }
+
+  if (typeof lsMod.stopLanguageServer === "function" && !lsMod.stopLanguageServer.__agySharedLsWrapped) {
+    const origStop = lsMod.stopLanguageServer.bind(lsMod);
+    globalThis.__agyOrigStopLanguageServer = origStop;
+    const wrappedStop = async function agyStopSharedLsGuard(...args) {
+      const attachedPid = Number(globalThis.__agyAttachedSharedLsPid || 0);
+      if (attachedPid > 1 && isPidAlive(attachedPid)) {
+        // Keep the shared agy-hub-ssh language_server alive across Electron window quits.
+        return undefined;
+      }
+      return origStop(...args);
+    };
+    wrappedStop.__agySharedLsWrapped = true;
+    lsMod.stopLanguageServer = wrappedStop;
+  }
+  return true;
+}
+
+async function hotSwitchToSharedLanguageServer(opts = {}) {
+  const platform = opts.forcePlatform || process.platform;
+  if (platform !== "linux" || process.env.AGY_DISABLE_SHARED_LS === "1" || opts.dryRun === true) {
+    return { switched: false, reason: "skipped" };
+  }
+  const authBootstrapMod = opts.authBootstrapMod || findCachedModuleBySuffix("/authBootstrap.js");
+  const utilsMod = opts.utilsMod || findCachedModuleBySuffix("/utils.js");
+  const lsMod = opts.lsMod || findCachedModuleBySuffix("/languageServer.js");
+  if (!authBootstrapMod || !lsMod) {
+    return { switched: false, reason: "missing_modules" };
+  }
+  installSharedLsStartupAttach(lsMod, authBootstrapMod, {
+    discoverFn: opts.discoverFn,
+    forcePlatform: platform,
+  });
+
+  const discoverFn =
+    typeof opts.discoverFn === "function" ? opts.discoverFn : discoverLiveSharedLanguageServer;
+  const shared = await discoverFn().catch(() => null);
+  if (!shared || !shared.httpPort || !shared.csrfToken) {
+    return { switched: false, reason: "no_shared_ls" };
+  }
+
+  const curPort = Number(authBootstrapMod.getActiveLsPort?.() || 0);
+  if (curPort === shared.httpPort && globalThis.__agyAttachedSharedLsPid === shared.pid) {
+    return { switched: false, reason: "already_attached", port: shared.httpPort, pid: shared.pid };
+  }
+
+  const origStop = globalThis.__agyOrigStopLanguageServer || lsMod.stopLanguageServer;
+  authBootstrapMod.setActiveLanguageServerAuth?.({
+    port: shared.httpPort,
+    csrfToken: shared.csrfToken,
+  });
+
+  const windows = typeof utilsMod?.getLocalHubWindows === "function" ? utilsMod.getLocalHubWindows() : [];
+  const reloadedUrls = [];
+  for (let i = 0; i < windows.length; i += 1) {
+    const win = windows[i];
+    if (!win || win.isDestroyed?.() || win.webContents?.isDestroyed?.()) continue;
+    let pathname = "/";
+    let search = "";
+    try {
+      const curUrl = new URL(win.webContents.getURL() || "http://127.0.0.1/");
+      pathname = curUrl.pathname || "/";
+      search = curUrl.search || "";
+    } catch {}
+    const tok =
+      i === 0 && shared.bootstrapToken
+        ? shared.bootstrapToken
+        : (await mintSharedLsToken(shared.httpPort, shared.csrfToken)) || shared.bootstrapToken;
+    const nextUrl = `http://127.0.0.1:${shared.httpPort}${pathname}${search}#t=${encodeURIComponent(tok)}`;
+    try {
+      await Promise.resolve(win.loadURL(nextUrl));
+      reloadedUrls.push(`http://127.0.0.1:${shared.httpPort}${pathname}${search}`);
+    } catch {}
+  }
+
+  const prevChildPid = Number(globalThis.__agyAttachedSharedLsPid || 0);
+  if (prevChildPid !== shared.pid && typeof origStop === "function") {
+    try {
+      lsMod.setIntentionalTermination?.(true);
+      await Promise.resolve(origStop());
+    } catch {}
+  }
+  globalThis.__agyAttachedSharedLsPid = shared.pid;
+  return { switched: true, port: shared.httpPort, pid: shared.pid, reloadedUrls };
+}
+
+if (typeof process !== "undefined" && process.versions?.electron) {
+  void hotSwitchToSharedLanguageServer().catch(() => {});
+}
+
 module.exports = {
   HOT_STATE_FILENAME,
   BRIDGE_GLOBAL_NAME,
   BRIDGE_READY_EVENT,
+  SHARED_LS_DISCOVERY_FILENAME,
   extractSafeHubPath,
   forwardProxyApiHttp,
   installProxyApiIpcBridge,
+  discoverLiveSharedLanguageServer,
+  installSharedLsStartupAttach,
+  hotSwitchToSharedLanguageServer,
   toggleTray,
   buildTrayActions,
   rebuildTray,

@@ -3067,6 +3067,9 @@ class AccountProxyManager {
     ) {
       // Share the same --workspace_id as SSH remote windows (agy-hub-ssh -> ls_14b5b8b4e06bc747.json)
       // so devbox Electron and host PC attach to one language_server instead of running two stale caches.
+      if (!spawnArgs.includes("--persistent_mode")) {
+        spawnArgs.push("--persistent_mode");
+      }
       spawnArgs.push("--workspace_id", "agy-hub-ssh");
     }
     return { cloudCodeUrl: ccUrl, apiServerUrl: apiUrl };

@@ -1381,6 +1381,16 @@ function attachMainPatches() {
   const syncMod = getSyncHubModule();
   registerIpcHandlers(mgr);
   try {
+    const ml = loadMainLive();
+    let lsMod = null;
+    let authBootstrapMod = null;
+    try { lsMod = require("./languageServer"); } catch {}
+    try { authBootstrapMod = require("./authBootstrap"); } catch {}
+    ml?.installSharedLsStartupAttach?.(lsMod, authBootstrapMod);
+  } catch (err) {
+    console.warn("[CustomPatches] Failed to install shared LS attach:", err?.message || err);
+  }
+  try {
     getMultiMonitorController(mgr)?.init?.();
   } catch (err) {
     console.warn("[CustomPatches] Failed to initialize multi-monitor controller:", err?.message || err);

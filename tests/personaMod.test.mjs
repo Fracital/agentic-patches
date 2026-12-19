@@ -2223,6 +2223,7 @@ test("prepareLanguageServerSpawnSync uses live daemon port and shares agy-hub-ss
     if (process.platform === "linux") {
       const wsIdx = args1.indexOf("--workspace_id");
       assert.ok(wsIdx >= 0 && args1[wsIdx + 1] === "agy-hub-ssh");
+      assert.ok(args1.includes("--persistent_mode"));
     }
 
     const args2 = ["--standalone", "--workspace_id", "custom-ws"];

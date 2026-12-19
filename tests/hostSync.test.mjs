@@ -390,3 +390,92 @@ test("donor merge keeps neon/claude/helium/hydrogen, synthesized Orchestrator om
   assert.match(liveSrc, /function agyReplaceState\(/);
   assert.match(liveSrc, /const hostTs = Number\(tv\?\.updatedAtMs \|\| 0\);/);
 });
+
+test("mainLive installSharedLsStartupAttach and hotSwitchToSharedLanguageServer attach to shared agy-hub-ssh LS without killing it on quit", async () => {
+  const mainLive = require("../patches/antigravity/mainLive.js");
+  const prevAttached = globalThis.__agyAttachedSharedLsPid;
+  const prevOrigStop = globalThis.__agyOrigStopLanguageServer;
+  try {
+    delete globalThis.__agyAttachedSharedLsPid;
+    delete globalThis.__agyOrigStopLanguageServer;
+
+    let startCalled = 0;
+    let stopCalled = 0;
+    let authState = { port: 40307, csrfToken: "old" };
+    let portChangedTo = null;
+    const loadedUrls = [];
+
+    const lsMod = {
+      startAndMonitorLanguageServer: async () => {
+        startCalled += 1;
+        return { port: 40307, process: { pid: 999999 }, exitPromise: Promise.resolve({}) };
+      },
+      stopLanguageServer: async () => {
+        stopCalled += 1;
+      },
+      setIntentionalTermination() {},
+    };
+    const authBootstrapMod = {
+      getActiveLsPort: () => authState.port,
+      setActiveLanguageServerAuth: (next) => {
+        authState = { ...authState, ...next };
+      },
+    };
+    const utilsMod = {
+      getLocalHubWindows: () => [
+        {
+          isDestroyed: () => false,
+          webContents: {
+            isDestroyed: () => false,
+            getURL: () => "http://127.0.0.1:40307/c/11111111-2222-3333-4444-555555555555?tab=1",
+          },
+          loadURL: async (u) => {
+            loadedUrls.push(u);
+          },
+        },
+      ],
+    };
+    const fakeShared = {
+      pid: process.pid,
+      httpPort: 34223,
+      csrfToken: "shared-csrf",
+      bootstrapToken: "shared-tok",
+    };
+
+    const switched = await mainLive.hotSwitchToSharedLanguageServer({
+      forcePlatform: "linux",
+      lsMod,
+      authBootstrapMod,
+      utilsMod,
+      discoverFn: async () => fakeShared,
+    });
+    assert.equal(switched.switched, true);
+    assert.equal(switched.port, 34223);
+    assert.equal(authState.port, 34223);
+    assert.equal(authState.csrfToken, "shared-csrf");
+    assert.deepEqual(loadedUrls, [
+      "http://127.0.0.1:34223/c/11111111-2222-3333-4444-555555555555?tab=1#t=shared-tok",
+    ]);
+    assert.equal(stopCalled, 1, "redundant old child LS must be stopped once on hot switch");
+
+    // Calling stopLanguageServer later must NOT kill the attached shared LS.
+    await lsMod.stopLanguageServer();
+    assert.equal(stopCalled, 1, "shared LS must stay alive across Electron window quits");
+
+    // Subsequent startAndMonitorLanguageServer attaches instead of spawning a duplicate.
+    const attached = await lsMod.startAndMonitorLanguageServer(0, "ignored", {
+      onPortChanged: (p) => {
+        portChangedTo = p;
+      },
+    });
+    assert.equal(startCalled, 0);
+    assert.equal(attached.port, 34223);
+    assert.equal(attached.process, null);
+    assert.equal(portChangedTo, 34223);
+  } finally {
+    if (prevAttached === undefined) delete globalThis.__agyAttachedSharedLsPid;
+    else globalThis.__agyAttachedSharedLsPid = prevAttached;
+    if (prevOrigStop === undefined) delete globalThis.__agyOrigStopLanguageServer;
+    else globalThis.__agyOrigStopLanguageServer = prevOrigStop;
+  }
+});
