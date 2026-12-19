@@ -14254,6 +14254,19 @@ html.agy-custom-theme-active .agy-btn-primary {
       }, JOHN_BOOK_POLL_MS);
     }
 
+    function syncSplitLayout(openState, widthPx) {
+      const root = document.documentElement;
+      if (!root) return;
+      if (openState) {
+        root.dataset.agyJbOpen = "1";
+        if (typeof widthPx === "number" && Number.isFinite(widthPx) && widthPx > 0) {
+          root.style.setProperty("--agy-jb-width", `${Math.round(widthPx)}px`);
+        }
+      } else {
+        delete root.dataset.agyJbOpen;
+      }
+    }
+
     function stopPolling() {
       if (pollTimer !== null) {
         clearInterval(pollTimer);
@@ -14279,9 +14292,10 @@ html.agy-custom-theme-active .agy-btn-primary {
           ev.preventDefault();
           const onMove = (moveEv) => {
             if (!panelEl) return;
-            const maxW = Math.max(360, Math.min(760, window.innerWidth - 40));
+            const maxW = Math.max(360, Math.min(760, Math.floor(window.innerWidth * 0.65)));
             const nextW = Math.max(340, Math.min(maxW, window.innerWidth - moveEv.clientX));
-            panelEl.style.width = `${Math.round(nextW)}px`;
+            panelEl.style.width = "";
+            syncSplitLayout(isOpen, nextW);
           };
           const onUp = () => {
             window.removeEventListener("pointermove", onMove);
@@ -14397,6 +14411,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
       ensureDom();
       isOpen = true;
+      syncSplitLayout(true);
       if (panelEl) {
         panelEl.classList.add("agy-jb-open");
         panelEl.setAttribute("aria-hidden", "false");
@@ -14408,6 +14423,7 @@ html.agy-custom-theme-active .agy-btn-primary {
 
     function close() {
       isOpen = false;
+      syncSplitLayout(false);
       stopPolling();
       if (panelEl) {
         panelEl.classList.remove("agy-jb-open");
@@ -14451,6 +14467,8 @@ html.agy-custom-theme-active .agy-btn-primary {
 
     function cleanup() {
       destroyed = true;
+      syncSplitLayout(false);
+      document.documentElement?.style?.removeProperty("--agy-jb-width");
       stopPolling();
       if (resizeCleanup) {
         resizeCleanup();

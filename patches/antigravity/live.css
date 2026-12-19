@@ -6325,27 +6325,38 @@ a[href^="sidecar://john-book"]:focus-visible,
   top: 0;
   right: 0;
   bottom: 0;
-  width: min(480px, 92vw);
+  width: var(--agy-jb-width, min(520px, 46vw));
   min-width: 340px;
-  max-width: min(760px, 96vw);
-  z-index: 99990;
-  display: flex;
+  max-width: min(760px, 65vw);
+  z-index: 40;
+  display: none;
   flex-direction: column;
   background: var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface)));
   color: var(--agy-theme-fg, var(--agy-m3-text));
   border-left: 1px solid var(--agy-theme-border, var(--agy-m3-border));
-  box-shadow: -8px 0 28px rgba(0, 0, 0, 0.28);
-  transform: translateX(100%);
+  box-shadow: none;
   pointer-events: none;
   contain: layout style;
-  will-change: transform;
-  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1);
   box-sizing: border-box;
 }
 
 #agy-john-book-panel.agy-jb-open {
-  transform: translateX(0);
+  display: flex;
   pointer-events: auto;
+}
+
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] #agy-john-book-panel {
+  top: var(--agy-tabstrip-h, 36px);
+}
+
+html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="bottom"] #agy-john-book-panel {
+  bottom: var(--agy-tabstrip-h, 36px);
+}
+
+html[data-agy-jb-open="1"] #root {
+  width: calc(100vw - var(--agy-jb-width, min(520px, 46vw))) !important;
+  max-width: calc(100vw - var(--agy-jb-width, min(520px, 46vw))) !important;
+  min-width: 0 !important;
 }
 
 .agy-jb-resize-handle {

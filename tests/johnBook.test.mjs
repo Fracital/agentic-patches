@@ -364,6 +364,8 @@ test("live.js and live.css wire the 3-tab John Book docked pane, SVG rotation gr
   assert.match(jsSrc, /Whipped-Out Johns/);
   assert.match(jsSrc, /Swarm Spurts/);
   assert.match(jsSrc, /John Book Internals \(JSON\)/);
+  assert.match(jsSrc, /root\.dataset\.agyJbOpen = "1"/);
+  assert.match(jsSrc, /--agy-jb-width/);
   assert.match(jsSrc, /window\.__agyJohnBook = /);
   assert.match(jsSrc, /johnBookController\.cleanup\(\)/);
   assert.match(jsSrc, /delete window\.__agyJohnBook/);
@@ -375,6 +377,7 @@ test("live.js and live.css wire the 3-tab John Book docked pane, SVG rotation gr
   assert.doesNotMatch(cssSrc, /\.agy-jb-inline-btn\[data-agy-jb-sibling="1"\]\s*\{/);
   assert.match(cssSrc, /#agy-john-book-panel\s*\{/);
   assert.match(cssSrc, /#agy-john-book-panel\.agy-jb-open\s*\{/);
+  assert.match(cssSrc, /html\[data-agy-jb-open="1"\] #root\s*\{/);
   assert.match(cssSrc, /\.agy-jb-tabs\s*\{/);
   assert.match(cssSrc, /\.agy-jb-graph-svg\s*\{/);
   assert.match(cssSrc, /\.agy-jb-node-pulse\s*\{/);
