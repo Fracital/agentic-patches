@@ -1712,3 +1712,70 @@ test("trimMessagesToContextBudget shrinks oversized tool history without breakin
     }
   }
 });
+
+test("trimMessagesToContextBudget handles array tool_result blocks and reactive HTTP 400 context retry", async () => {
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+
+  const arrPayload = {
+    model: "MiniMax-M4",
+    max_tokens: 4096,
+    system: "System",
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "tu_1",
+            content: [{ type: "text", text: "X".repeat(25000) }],
+          },
+        ],
+      },
+      { role: "assistant", content: [{ type: "text", text: "ok" }] },
+      { role: "user", content: [{ type: "text", text: "1" }] },
+      { role: "assistant", content: [{ type: "text", text: "2" }] },
+      { role: "user", content: [{ type: "text", text: "3" }] },
+      { role: "assistant", content: [{ type: "text", text: "4" }] },
+      { role: "user", content: [{ type: "text", text: "5" }] },
+      { role: "assistant", content: [{ type: "text", text: "6" }] },
+    ],
+  };
+  toolCompat.trimMessagesToContextBudget(arrPayload, 10000, { protocol: "anthropic", headroom: 0.65 });
+  assert.ok(arrPayload.messages[0].content[0].content[0].text.includes("truncated for context limit"));
+
+  let attempts = 0;
+  const res = {
+    statusCode: 0,
+    writeHead(code) { this.statusCode = code; },
+    write() {},
+    end() {},
+  };
+  const out = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent",
+    reqObj: { request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } },
+    persona: null,
+    modelId: "MiniMax-M4",
+    authMode: "oauth",
+    accessToken: "tok_retry",
+    res,
+    usageLogPath: null,
+    fetchImpl: async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return {
+          ok: false,
+          status: 400,
+          text: async () => "context_length_exceeded: prompt is too long",
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"recovered"}}\n\n',
+      };
+    },
+  });
+  assert.equal(attempts, 2);
+  assert.equal(out.statusCode, 200);
+});

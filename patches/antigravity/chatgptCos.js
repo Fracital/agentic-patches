@@ -62,7 +62,10 @@ const FALLBACK_CHATGPT_MODELS = [
   },
 ];
 
-const stickyThreads = new Map();
+const stickyThreads =
+  globalThis.__agyChatGptStickyThreads instanceof Map
+    ? globalThis.__agyChatGptStickyThreads
+    : (globalThis.__agyChatGptStickyThreads = new Map());
 
 function getAgenticConfigDir() {
   const xdg = typeof process.env.XDG_CONFIG_HOME === "string" ? process.env.XDG_CONFIG_HOME.trim() : "";
@@ -111,11 +114,28 @@ function md5Hex(input) {
 function appendUsageRow(usageLogPath, row) {
   if (!usageLogPath) return;
   try {
-    fs.mkdirSync(path.dirname(usageLogPath), { recursive: true });
+    const nowDate = row?.timestamp ? new Date(row.timestamp) : new Date();
+    const dateStr = nowDate.toISOString().slice(0, 10);
+    const inputTokens = Number(row?.inputTokens) || 0;
+    const outputTokens = Number(row?.outputTokens) || 0;
+    const cacheReadTokens = Number(row?.cacheReadTokens) || 0;
+    const cacheCreationTokens = Number(row?.cacheCreationTokens) || 0;
+    const totalTokens = Number(row?.totalTokens) || inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens;
+    fs.mkdirSync(path.dirname(usageLogPath), { recursive: true, mode: 0o700 });
     const line = JSON.stringify({
-      ts: new Date().toISOString(),
-      provider: "chatgpt",
-      ...row,
+      timestamp: nowDate.toISOString(),
+      ts: nowDate.toISOString(),
+      date: dateStr,
+      provider: row?.provider || "chatgpt",
+      model: String(row?.model || ""),
+      personaId: typeof row?.personaId === "string" ? row.personaId : "",
+      accountId: typeof row?.accountId === "string" ? row.accountId : "",
+      role: typeof row?.role === "string" && row.role ? row.role : "direct",
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheCreationTokens,
+      totalTokens,
     });
     fs.appendFileSync(usageLogPath, line + "\n", { mode: 0o600 });
   } catch {}
@@ -650,7 +670,16 @@ function extractChatGptSseDelta(ev, lastText) {
   return { delta: "", nextText: lastText };
 }
 
-function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx = null) {
+function normalizeChatGptThinkingEffort(thinkingLevel) {
+  const norm = String(thinkingLevel || "").trim().toLowerCase();
+  if (!norm) return "";
+  if (norm === "off" || norm === "none" || norm === "disabled") return "none";
+  if (norm === "max" || norm === "xhigh" || norm === "deep") return "xhigh";
+  if (norm === "low" || norm === "medium" || norm === "high") return norm;
+  return "";
+}
+
+function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx = null, thinkingLevel = "") {
   const target = parsed?.request || parsed || {};
   const contents = Array.isArray(target.contents)
     ? toolCompat.stripCrossProviderSignatures(target.contents)
@@ -715,6 +744,13 @@ function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx
     history_and_training_disabled: false,
   };
   if (stickyCtx?.conversationId) payload.conversation_id = stickyCtx.conversationId;
+  const catalogEntry = FALLBACK_CHATGPT_MODELS.find(
+    (m) => m.id.toLowerCase() === model.toLowerCase()
+  );
+  const rawEffort = normalizeChatGptThinkingEffort(thinkingLevel || catalogEntry?.defaultThinkingLevel || "");
+  if (rawEffort) {
+    payload.thinking_effort = rawEffort;
+  }
   return payload;
 }
 
@@ -1013,6 +1049,10 @@ async function handleChatGptProxyRequest({
   modelId,
   account,
   conversationId = "",
+  thinkingLevel = "",
+  personaId = "",
+  role = "direct",
+  clientReq = null,
   res,
   usageLogPath = getDefaultUsageLogPath(),
   skipWriteOnStatus = [],
@@ -1021,7 +1061,7 @@ async function handleChatGptProxyRequest({
   const token = String(account?.accessToken || "").trim();
   const cookieHeader = String(account?.cookieHeader || "").trim();
   const oaiDid = account?.oaiDeviceId || crypto.randomUUID();
-  const resolvedModel = String(modelId || "gpt-5.4").trim() || "gpt-5.4";
+  const resolvedModel = String(modelId || "gpt-6.3-astra").trim() || "gpt-6.3-astra";
 
   if (!token && !cookieHeader) {
     if (!skipWriteOnStatus.includes(401)) {
@@ -1033,7 +1073,7 @@ async function handleChatGptProxyRequest({
 
   const stickyKey = conversationId ? `${account?.id || "default"}:${conversationId}` : "";
   const stickyCtx = stickyKey ? stickyThreads.get(stickyKey) || null : null;
-  const payload = translateGeminiToChatGptRequest(reqObj, resolvedModel, stickyCtx);
+  const payload = translateGeminiToChatGptRequest(reqObj, resolvedModel, stickyCtx, thinkingLevel);
   const bodyBuf = Buffer.from(JSON.stringify(payload), "utf8");
   const sentinelHeaders = token ? await fetchChatGptSentinelHeaders(token, cookieHeader, oaiDid) : {};
 
@@ -1125,10 +1165,14 @@ async function handleChatGptProxyRequest({
           appendUsageRow(usageLogPath, {
             provider: "chatgpt",
             model: resolvedModel,
+            personaId,
+            accountId: account?.id || "",
+            role,
             inputTokens: promptEst,
             outputTokens: outEst,
             cacheReadTokens: 0,
             cacheCreationTokens: 0,
+            totalTokens: promptEst + outEst,
           });
           const usageMetadata = {
             promptTokenCount: promptEst,
@@ -1162,7 +1206,20 @@ async function handleChatGptProxyRequest({
         });
       }
     );
+    const onClientClose = () => {
+      if (res && !res.writableEnded) {
+        try { req.destroy(); } catch {}
+      }
+    };
+    if (clientReq && typeof clientReq.on === "function") clientReq.on("close", onClientClose);
+    if (res && typeof res.on === "function") res.on("close", onClientClose);
+    const cleanupClose = () => {
+      if (clientReq && typeof clientReq.off === "function") clientReq.off("close", onClientClose);
+      if (res && typeof res.off === "function") res.off("close", onClientClose);
+    };
+    req.on("close", cleanupClose);
     req.on("error", (err) => {
+      cleanupClose();
       if (!res.writableEnded) {
         res.writeHead(502, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: `ChatGPT request failed: ${String(err?.message || err)}` }));
@@ -1194,6 +1251,8 @@ module.exports = {
   extractChatGptThreadMeta,
   extractChatGptSseDelta,
   translateGeminiToChatGptRequest,
+  normalizeChatGptThinkingEffort,
+  appendUsageRow,
   createChatGptProviderManager,
   handleChatGptProxyRequest,
 };

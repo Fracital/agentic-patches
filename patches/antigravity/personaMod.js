@@ -2721,10 +2721,14 @@ function recordMinimaxUsage(entry, logPath = getDefaultMinimaxUsageLogPath()) {
     const record = {
       timestamp: nowDate.toISOString(),
       date: dateStr,
-      model: normalizeMinimaxModelId(entry.model),
+      model:
+        entry.provider && entry.provider !== "minimax"
+          ? String(entry.model || "")
+          : normalizeMinimaxModelId(entry.model),
       personaId: typeof entry.personaId === "string" ? entry.personaId : "",
       accountId: typeof entry.accountId === "string" ? entry.accountId : "",
       role: typeof entry.role === "string" && entry.role ? entry.role : "direct",
+      ...(entry.conversationId ? { conversationId: String(entry.conversationId) } : {}),
       inputTokens,
       outputTokens,
       cacheReadTokens,
@@ -2879,6 +2883,29 @@ async function handleMinimaxProxyRequest({
 
   if (!upstreamResp.ok) {
     const errText = await upstreamResp.text().catch(() => "");
+    if (
+      upstreamResp.status === 400 &&
+      /(?:2013|context_length_exceeded|prompt is too long|token.*limit|too many tokens)/i.test(errText) &&
+      !clientAborted
+    ) {
+      toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
+        protocol,
+        headroom: 0.65,
+      });
+      try {
+        const retryOpts = {
+          method: "POST",
+          headers,
+          body: JSON.stringify(upstreamBody),
+        };
+        if (abortController) retryOpts.signal = abortController.signal;
+        upstreamResp = await fetchImpl(upstreamUrl, retryOpts);
+      } catch {}
+    }
+  }
+
+  if (!upstreamResp.ok) {
+    const errText = await upstreamResp.text().catch(() => "");
     cleanupListeners();
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
       const retryAfterHeader =
@@ -2927,6 +2954,7 @@ async function handleMinimaxProxyRequest({
             personaId: persona?.id || "",
             accountId,
             role,
+            conversationId,
             ...usage,
           },
           usageLogPath || getDefaultMinimaxUsageLogPath()
@@ -3020,6 +3048,7 @@ async function handleMinimaxProxyRequest({
           personaId: persona?.id || "",
           accountId,
           role,
+          conversationId,
           ...state.usage,
         },
         usageLogPath || getDefaultMinimaxUsageLogPath()
@@ -4175,6 +4204,29 @@ async function handleClaudeProxyRequest({
 
   if (!upstreamResp.ok) {
     const errText = await upstreamResp.text().catch(() => "");
+    if (
+      upstreamResp.status === 400 &&
+      /(?:2013|context_length_exceeded|prompt is too long|token.*limit|too many tokens)/i.test(errText) &&
+      !clientAborted
+    ) {
+      toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
+        protocol,
+        headroom: 0.65,
+      });
+      try {
+        const retryOpts = {
+          method: "POST",
+          headers,
+          body: JSON.stringify(upstreamBody),
+        };
+        if (abortController) retryOpts.signal = abortController.signal;
+        upstreamResp = await fetchImpl(upstreamUrl, retryOpts);
+      } catch {}
+    }
+  }
+
+  if (!upstreamResp.ok) {
+    const errText = await upstreamResp.text().catch(() => "");
     cleanupListeners();
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
       const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");
@@ -4317,6 +4369,29 @@ async function handleAiStudioProxyRequest({
     res.writeHead(502, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: `AI Studio upstream network error: ${String(err?.message || err)}` }));
     return { statusCode: 502 };
+  }
+
+  if (!upstreamResp.ok) {
+    const errText = await upstreamResp.text().catch(() => "");
+    if (
+      upstreamResp.status === 400 &&
+      /(?:2013|context_length_exceeded|prompt is too long|token.*limit|too many tokens)/i.test(errText) &&
+      !clientAborted
+    ) {
+      toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
+        protocol,
+        headroom: 0.65,
+      });
+      try {
+        const retryOpts = {
+          method: "POST",
+          headers,
+          body: JSON.stringify(upstreamBody),
+        };
+        if (abortController) retryOpts.signal = abortController.signal;
+        upstreamResp = await fetchImpl(upstreamUrl, retryOpts);
+      } catch {}
+    }
   }
 
   if (!upstreamResp.ok) {
@@ -4819,6 +4894,29 @@ async function handleOpencodeProxyRequest({
     res.writeHead(502, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: `OpenCode upstream network error: ${String(err?.message || err)}` }));
     return { statusCode: 502 };
+  }
+
+  if (!upstreamResp.ok) {
+    const errText = await upstreamResp.text().catch(() => "");
+    if (
+      upstreamResp.status === 400 &&
+      /(?:2013|context_length_exceeded|prompt is too long|token.*limit|too many tokens)/i.test(errText) &&
+      !clientAborted
+    ) {
+      toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
+        protocol,
+        headroom: 0.65,
+      });
+      try {
+        const retryOpts = {
+          method: "POST",
+          headers,
+          body: JSON.stringify(upstreamBody),
+        };
+        if (abortController) retryOpts.signal = abortController.signal;
+        upstreamResp = await fetchImpl(upstreamUrl, retryOpts);
+      } catch {}
+    }
   }
 
   if (!upstreamResp.ok) {

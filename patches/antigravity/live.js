@@ -4142,6 +4142,7 @@
                       body: { id: acct.id, inPool: !inPool },
                     });
                     await refreshProvidersStateCache();
+                    openSubmenuKey = "ChatGPT";
                     renderMenu(true);
                   } catch {}
                 },
@@ -6169,7 +6170,7 @@
       }
     };
 
-    const buildOptionRow = (targetId, displayLabel, isActive, logoSvg, isOrchestratorSubmenu, popEl, inlineBaseLabel = "", suppressEffortFlyout = false) => {
+    const buildOptionRow = (targetId, displayLabel, isActive, logoSvg, isOrchestratorSubmenu, popEl, inlineBaseLabel = "", suppressEffortFlyout = false, extraPatch = null) => {
       const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
       const hasEffort = levels.length > 0 && !suppressEffortFlyout;
       const row = document.createElement("div");
@@ -6268,8 +6269,11 @@
       const activateRow = async (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        closeActiveEffortFlyout();
-        await savePersonaConfigPatch({ activeVariantId: targetId }).catch(() => {});
+        closeAllModelFlyouts();
+        const patch = extraPatch && typeof extraPatch === "object"
+          ? { ...extraPatch, activeVariantId: targetId }
+          : { activeVariantId: targetId };
+        await savePersonaConfigPatch(patch).catch(() => {});
         syncComposerModelTriggerLabel();
         if (isOrchestratorSubmenu) {
           suppressNativePersonaClearUntil = Date.now() + 500;
@@ -6325,7 +6329,8 @@
           orchRowEl &&
             (orchRowEl.getAttribute?.("aria-selected") === "true" ||
               orchRowEl.getAttribute?.("data-selected") === "true" ||
-              orchRowEl.querySelector?.('[data-testid="menu-item-check"]'))
+              orchRowEl.querySelector?.('[data-testid="menu-item-check"]') ||
+              orchRowEl.querySelector?.(":scope > span.ml-auto"))
         );
 
       const shouldShowPersonaActiveOnContainer = Boolean(
@@ -6404,10 +6409,33 @@
             buildOptionRow(targetId, m.label || m.id, isActive, logoSvg, isOrchestratorSubmenu, flyEl)
           );
         }
+        const onDocKey = (ev) => {
+          if (ev.key === "Escape") closeAllModelFlyouts();
+        };
+        document.addEventListener("keydown", onDocKey, true);
+
+        flyEl.setAttribute("data-starting-style", "");
         document.body.appendChild(flyEl);
         positionEffortFlyout(flyEl, anchorEl, popEl);
-        activeKaliFlyout = { el: flyEl, row: anchorEl, popEl };
-        flyEl.addEventListener("mouseenter", () => clearKaliFlyoutCloseTimer());
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              if (flyEl.isConnected) flyEl.removeAttribute("data-starting-style");
+            });
+          });
+        } else {
+          flyEl.removeAttribute("data-starting-style");
+        }
+        anchorEl.setAttribute("aria-expanded", "true");
+        activeKaliFlyout = { el: flyEl, row: anchorEl, popEl, timer: null, onDocKey };
+        flyEl.addEventListener("pointerenter", (ev) => {
+          clearKaliFlyoutCloseTimer();
+          if (ev.target === flyEl) clearEffortFlyoutCloseTimer();
+        });
+        flyEl.addEventListener("mouseenter", (ev) => {
+          clearKaliFlyoutCloseTimer();
+          if (ev.target === flyEl) clearEffortFlyoutCloseTimer();
+        });
         flyEl.addEventListener("mouseleave", () => scheduleCloseKaliFlyout());
       };
 
@@ -6547,23 +6575,41 @@
           const baseVal = `minimax:${m.id}`;
           const targetId = `${persona.id}@${baseVal}`;
           const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
-          const bRow = buildOptionRow(targetId, m.label || m.id, isBaseActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, flyEl);
-          bRow.addEventListener("click", () => {
-            void savePersonaConfigPatch({ personaBaseModels: { [persona.id]: baseVal } }).catch(() => {});
-          });
+          const bRow = buildOptionRow(targetId, m.label || m.id, isBaseActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, flyEl, "", false, { personaBaseModels: { [persona.id]: baseVal } });
           flyEl.appendChild(bRow);
         }
         const nativeTarget = `${persona.id}@native`;
         const isNativeActive = highlightPersonaRows && (activeVariant === nativeTarget || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === "native"));
-        const nativeRow = buildOptionRow(nativeTarget, "Native Agent", isNativeActive, KALI_LOGO_SVG, isOrchestratorSubmenu, flyEl);
-        nativeRow.addEventListener("click", () => {
-          void savePersonaConfigPatch({ personaBaseModels: { [persona.id]: "native" } }).catch(() => {});
-        });
+        const nativeRow = buildOptionRow(nativeTarget, "Native Agent", isNativeActive, KALI_LOGO_SVG, isOrchestratorSubmenu, flyEl, "", false, { personaBaseModels: { [persona.id]: "native" } });
         flyEl.appendChild(nativeRow);
+
+        const onDocKey = (ev) => {
+          if (ev.key === "Escape") closeAllModelFlyouts();
+        };
+        document.addEventListener("keydown", onDocKey, true);
+
+        flyEl.setAttribute("data-starting-style", "");
         document.body.appendChild(flyEl);
         positionEffortFlyout(flyEl, anchorEl, popEl);
-        activeKaliFlyout = { el: flyEl, row: anchorEl, popEl };
-        flyEl.addEventListener("mouseenter", () => clearKaliFlyoutCloseTimer());
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              if (flyEl.isConnected) flyEl.removeAttribute("data-starting-style");
+            });
+          });
+        } else {
+          flyEl.removeAttribute("data-starting-style");
+        }
+        anchorEl.setAttribute("aria-expanded", "true");
+        activeKaliFlyout = { el: flyEl, row: anchorEl, popEl, timer: null, onDocKey };
+        flyEl.addEventListener("pointerenter", (ev) => {
+          clearKaliFlyoutCloseTimer();
+          if (ev.target === flyEl) clearEffortFlyoutCloseTimer();
+        });
+        flyEl.addEventListener("mouseenter", (ev) => {
+          clearKaliFlyoutCloseTimer();
+          if (ev.target === flyEl) clearEffortFlyoutCloseTimer();
+        });
         flyEl.addEventListener("mouseleave", () => scheduleCloseKaliFlyout());
       };
 
@@ -6678,7 +6724,7 @@
       valEl.className = pct !== null && pct <= 20 ? "font-medium text-warning tabular-nums" : "text-muted-foreground tabular-nums";
       valEl.textContent = pct !== null ? `${pct}% left` : win?.label ? String(win.label) : "";
       rightEl.appendChild(valEl);
-      if (pct !== null || !win?.label) {
+      if (pct !== null) {
         const ringWrap = document.createElement("span");
         ringWrap.className = "inline-flex items-center justify-center w-4 h-4 shrink-0";
         ringWrap.innerHTML = buildCircularRingSvg(pct);

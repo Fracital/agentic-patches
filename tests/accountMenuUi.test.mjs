@@ -1043,6 +1043,9 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.doesNotMatch(src, /data-testid", "agy-model-selector-kali"/);
   assert.match(src, /buildOptionRow\(targetId, persona\.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel(?:, true)?\)/);
   assert.match(src, /function closeAllModelFlyouts\(/);
+  assert.match(src, /extraPatch && typeof extraPatch === "object"/);
+  assert.match(src, /openSubmenuKey = "ChatGPT"/);
+  assert.match(src, /orchRowEl\.querySelector\?\.\(":scope > span\.ml-auto"\)/);
   assert.equal(helpers.resolvePersonaDisplayInfo(state, "raw@minimax:MiniMax-M4").label, "MiniMax-M4 High");
   assert.equal(helpers.resolvePersonaDisplayInfo(state, "kali-gamma@minimax:MiniMax-M4").label, "Kali Gamma MiniMax-M4 High");
 });

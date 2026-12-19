@@ -798,13 +798,16 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
   const budgetTokens = Math.max(8000, Math.floor(Number(contextWindowTokens || 196000) * headroom));
   const protocol = opts.protocol === "openai" ? "openai" : "anthropic";
 
-  // 1. Cap max_tokens so output reserve alone does not blow the window.
-  const maxOutReserve = Math.min(Number(payload.max_tokens) || 16384, Math.floor(budgetTokens * 0.25));
-  if (Number(payload.max_tokens) > maxOutReserve) {
-    payload.max_tokens = Math.max(4096, maxOutReserve);
-  }
-  if (payload.thinking && typeof payload.thinking === "object" && Number(payload.thinking.budget_tokens) >= payload.max_tokens) {
-    payload.thinking.budget_tokens = Math.max(1024, payload.max_tokens - 1024);
+  // 1. Cap max_tokens only when estimated prompt + output reserve exceeds the window.
+  const currentMaxTokens = Number(payload.max_tokens) || 16384;
+  if (estimatePayloadTokens(payload) + currentMaxTokens > budgetTokens) {
+    const maxOutReserve = Math.min(currentMaxTokens, Math.floor(budgetTokens * 0.25));
+    if (currentMaxTokens > maxOutReserve) {
+      payload.max_tokens = Math.max(4096, maxOutReserve);
+    }
+    if (payload.thinking && typeof payload.thinking === "object" && Number(payload.thinking.budget_tokens) >= payload.max_tokens) {
+      payload.thinking.budget_tokens = Math.max(1024, payload.max_tokens - 1024);
+    }
   }
 
   const targetPromptTokens = Math.max(4000, budgetTokens - (Number(payload.max_tokens) || 0));
@@ -832,6 +835,23 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
             content: blk.content.slice(0, 1200) + "\n...[truncated for context limit]...\n" + blk.content.slice(-400),
           };
         }
+        if (blk.type === "tool_result" && Array.isArray(blk.content)) {
+          let innerChanged = false;
+          const nextInner = blk.content.map((inner) => {
+            if (inner && inner.type === "text" && typeof inner.text === "string" && inner.text.length > 2000) {
+              innerChanged = true;
+              return {
+                ...inner,
+                text: inner.text.slice(0, 1200) + "\n...[truncated for context limit]...\n" + inner.text.slice(-400),
+              };
+            }
+            return inner;
+          });
+          if (innerChanged) {
+            changed = true;
+            return { ...blk, content: nextInner };
+          }
+        }
         return blk;
       });
       if (changed) payload.messages[i] = { ...msg, content: next };
@@ -846,6 +866,12 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
   }
   while (payload.messages.length > 1 && payload.messages[0]?.role !== "user") {
     payload.messages.shift();
+  }
+  if (payload.messages.length === 1 && payload.messages[0]?.role !== "user") {
+    payload.messages.unshift({
+      role: "user",
+      content: protocol === "openai" ? " " : [{ type: "text", text: " " }],
+    });
   }
 
   // 4. Re-reconcile tool blocks so zero orphaned tool_result / tool_call IDs survive.

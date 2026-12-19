@@ -51,7 +51,9 @@ function reloadPersonaModIfChanged(force = false) {
     let freshCg = null;
     try {
       freshCg = require(chatgptCosPath);
-    } catch {}
+    } catch (cgErr) {
+      try { console.error("[accountProxy] failed to load chatgptCos.js:", cgErr?.message || cgErr); } catch {}
+    }
     loadedPersonaMod = fresh;
     loadedChatgptCos = freshCg;
     loadedMtimeKey = key;
@@ -74,6 +76,14 @@ const chatgptCos = new Proxy(
     has(_t, prop) {
       reloadPersonaModIfChanged();
       return Boolean(loadedChatgptCos && prop in loadedChatgptCos);
+    },
+    ownKeys() {
+      reloadPersonaModIfChanged();
+      return loadedChatgptCos ? Reflect.ownKeys(loadedChatgptCos) : [];
+    },
+    getOwnPropertyDescriptor(_t, prop) {
+      reloadPersonaModIfChanged();
+      return loadedChatgptCos ? Object.getOwnPropertyDescriptor(loadedChatgptCos, prop) : undefined;
     },
   }
 );
@@ -4431,6 +4441,10 @@ class AccountProxyManager {
                 modelId: parsedVariant.modelId,
                 account: acct,
                 conversationId,
+                thinkingLevel: pSettings.thinkingLevel || "",
+                personaId: persona?.id || "raw",
+                role: requestRole,
+                clientReq: req,
                 res,
                 usageLogPath: path.join(getAgenticConfigDir(), "minimax-usage.jsonl"),
                 skipWriteOnStatus: isLast ? [] : [429, 401],

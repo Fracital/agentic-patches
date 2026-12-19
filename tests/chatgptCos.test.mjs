@@ -157,3 +157,58 @@ test("MiniMax parseQuotaWindow prefers remaining_percent and exact end_time", ()
   assert.ok(src.includes("const endTimeKey = prefix === \"weekly\" ? \"weekly_end_time\" : \"end_time\";"));
   assert.ok(src.includes("if (rawPct !== undefined) {"));
 });
+
+test("ChatGPT thinking effort forwarding and unified usage log schema", () => {
+  assert.equal(chatgptCos.normalizeChatGptThinkingEffort("off"), "none");
+  assert.equal(chatgptCos.normalizeChatGptThinkingEffort("max"), "xhigh");
+  assert.equal(chatgptCos.normalizeChatGptThinkingEffort("medium"), "medium");
+  assert.equal(chatgptCos.normalizeChatGptThinkingEffort("high"), "high");
+
+  const payloadDefault = chatgptCos.translateGeminiToChatGptRequest(
+    { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
+    "gpt-6.3-astra"
+  );
+  assert.equal(payloadDefault.thinking_effort, "medium");
+
+  const payloadMax = chatgptCos.translateGeminiToChatGptRequest(
+    { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
+    "gpt-6.3-astra",
+    null,
+    "max"
+  );
+  assert.equal(payloadMax.thinking_effort, "xhigh");
+
+  const payloadOff = chatgptCos.translateGeminiToChatGptRequest(
+    { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
+    "gpt-6.3-astra",
+    null,
+    "off"
+  );
+  assert.equal(payloadOff.thinking_effort, "none");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cg-usage-"));
+  try {
+    const logPath = path.join(tmpDir, "minimax-usage.jsonl");
+    chatgptCos.appendUsageRow(logPath, {
+      provider: "chatgpt",
+      model: "gpt-6.3-astra",
+      personaId: "raw",
+      accountId: "cg_1",
+      role: "direct",
+      inputTokens: 120,
+      outputTokens: 30,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+    });
+    const rec = JSON.parse(fs.readFileSync(logPath, "utf8").trim());
+    assert.match(rec.date, /^\d{4}-\d{2}-\d{2}$/);
+    assert.ok(rec.timestamp);
+    assert.equal(rec.model, "gpt-6.3-astra");
+    assert.equal(rec.totalTokens, 150);
+    assert.equal(rec.personaId, "raw");
+    assert.equal(rec.accountId, "cg_1");
+    assert.equal(rec.role, "direct");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
