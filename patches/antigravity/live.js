@@ -35,6 +35,12 @@
   }
 
   let latestStatus = null;
+  let lastKnownAuthedAt = 0;
+  let lastStatusSeq = -1;
+  let lastStatusAt = 0;
+  let consecutiveUnauthedCount = 0;
+  const AUTH_STATE_CACHE_KEY = "agy.authStateCache.v1";
+  const AUTH_STATE_GRACE_MS = 20_000;
   let latestUsage = null;
   let latestConfig = null;
   let lastLocalModsEditAt = 0;
@@ -568,17 +574,111 @@
   }
 
   // ---- Bridge Data Loading ----
+  function statusHasAuthedProfiles(status) {
+    if (!status || typeof status !== "object") return false;
+    if (typeof status.activeEmail === "string" && status.activeEmail.trim()) {
+      return true;
+    }
+    const profiles = Array.isArray(status.profiles) ? status.profiles : [];
+    return profiles.some((p) => p && p.hasCredentials);
+  }
+
+  function readCachedAuthStateFresh() {
+    try {
+      const raw = window.sessionStorage?.getItem(AUTH_STATE_CACHE_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.authed !== true) return false;
+      const at = Number(parsed.at || 0);
+      return Number.isFinite(at) && at > 0 && Date.now() - at < AUTH_STATE_GRACE_MS;
+    } catch {
+      return false;
+    }
+  }
+
+  function writeCachedAuthState(authed, email = "") {
+    try {
+      if (authed) {
+        window.sessionStorage?.setItem(
+          AUTH_STATE_CACHE_KEY,
+          JSON.stringify({ authed: true, at: Date.now(), email: String(email || "") })
+        );
+      } else {
+        window.sessionStorage?.removeItem(AUTH_STATE_CACHE_KEY);
+      }
+    } catch {}
+  }
+
+  // Guard against stale, out-of-order, or transient empty status snapshots flipping an authed session to signed out.
+  function applyStatusSnapshot(nextState, opts = {}) {
+    if (!nextState || typeof nextState !== "object") return latestStatus;
+    const explicitMutation = Boolean(opts && opts.explicitMutation);
+    const nextSeq = typeof nextState.statusSeq === "number" && Number.isFinite(nextState.statusSeq)
+      ? nextState.statusSeq
+      : null;
+    const nextAt = typeof nextState.statusAt === "number" && Number.isFinite(nextState.statusAt)
+      ? nextState.statusAt
+      : null;
+    if (!explicitMutation && latestStatus) {
+      if (nextSeq !== null && lastStatusSeq >= 0 && nextSeq < lastStatusSeq) {
+        return latestStatus;
+      }
+      if (nextAt !== null && lastStatusAt > 0 && nextAt < lastStatusAt - 500) {
+        return latestStatus;
+      }
+    }
+
+    const nextAuthed = statusHasAuthedProfiles(nextState);
+    const prevAuthed = statusHasAuthedProfiles(latestStatus);
+    const now = Date.now();
+
+    if (nextAuthed) {
+      consecutiveUnauthedCount = 0;
+      lastKnownAuthedAt = now;
+      writeCachedAuthState(true, nextState.activeEmail || "");
+      if (nextSeq !== null && nextSeq > lastStatusSeq) lastStatusSeq = nextSeq;
+      if (nextAt !== null && nextAt > lastStatusAt) lastStatusAt = nextAt;
+      latestStatus = nextState;
+      return latestStatus;
+    }
+
+    if (explicitMutation) {
+      consecutiveUnauthedCount = 0;
+      lastKnownAuthedAt = 0;
+      writeCachedAuthState(false);
+      if (nextSeq !== null) lastStatusSeq = Math.max(lastStatusSeq, nextSeq);
+      if (nextAt !== null) lastStatusAt = Math.max(lastStatusAt, nextAt);
+      latestStatus = nextState;
+      return latestStatus;
+    }
+
+    if (prevAuthed) {
+      consecutiveUnauthedCount += 1;
+      if (consecutiveUnauthedCount < 2 || now - lastKnownAuthedAt < AUTH_STATE_GRACE_MS) {
+        return latestStatus;
+      }
+      lastKnownAuthedAt = 0;
+      writeCachedAuthState(false);
+    }
+
+    if (nextSeq !== null && nextSeq > lastStatusSeq) lastStatusSeq = nextSeq;
+    if (nextAt !== null && nextAt > lastStatusAt) lastStatusAt = nextAt;
+    latestStatus = nextState;
+    return latestStatus;
+  }
+
   async function refreshStatus() {
     const bridge = window.agyAccountBridge;
     if (!bridge || typeof bridge.getStatus !== "function") return null;
     try {
-      latestStatus = await bridge.getStatus();
+      const fetched = await bridge.getStatus();
+      applyStatusSnapshot(fetched);
       if (!cachedPersonaState) void refreshPersonaStateCache?.();
       if (!cachedProvidersState) void refreshProvidersStateCache?.();
       if (!cachedTokenmaxxingState) void refreshTokenmaxxingStateCache?.();
       return latestStatus;
     } catch {
-      return null;
+      return latestStatus;
     }
   }
 
@@ -2178,7 +2278,7 @@
   async function runProfileBridgeCall(profile, fn, opts, failMsg) {
     const { onMutate = null, onError = null } = opts;
     try {
-      latestStatus = await fn();
+      applyStatusSnapshot(await fn(), { explicitMutation: true });
       usageFetchedAt = 0;
       if (onMutate) onMutate(true);
       void refreshUsage(true).then(() => scheduleAccountUiRender());
@@ -9569,7 +9669,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       modal = document.createElement("div");
       modal.id = SETUP_MODAL_ID;
       modal.setAttribute("role", "dialog");
-      modal.setAttribute("aria-modal", "true");
+      modal.setAttribute("aria-modal", "false");
       backdrop.appendChild(modal);
     }
     modal.innerHTML = "";
@@ -9655,7 +9755,9 @@ html.agy-custom-theme-active .agy-btn-primary {
   function maybeOpenWelcomeSetupModal() {
     if (setupDismissed || hasAuthedProfiles()) return;
     ensureWelcomeSyncButton();
-    if (latestConfig && latestConfig.accountMode !== "unconfigured") return;
+    // Wait until both config and status have loaded so startup never flashes a setup modal.
+    if (!latestConfig || !latestStatus) return;
+    if (latestConfig.accountMode !== "unconfigured") return;
     const authedCount = (latestStatus?.profiles || []).filter((p) => p.hasCredentials).length;
     if (authedCount > 0) return;
     const existingBackdrop = document.getElementById(SETUP_BACKDROP_ID);
@@ -10502,12 +10604,16 @@ html.agy-custom-theme-active .agy-btn-primary {
   let lastStorageSyncAt = 0;
 
   function hasAuthedProfiles() {
-    if (!latestStatus) return false;
-    if (typeof latestStatus.activeEmail === "string" && latestStatus.activeEmail.trim()) {
-      return true;
+    if (statusHasAuthedProfiles(latestStatus)) return true;
+    if (!window.__agyAllowManualSignIn) {
+      if (lastKnownAuthedAt > 0 && Date.now() - lastKnownAuthedAt < AUTH_STATE_GRACE_MS) {
+        return true;
+      }
+      if (!latestStatus && readCachedAuthStateFresh()) {
+        return true;
+      }
     }
-    const profiles = Array.isArray(latestStatus.profiles) ? latestStatus.profiles : [];
-    return profiles.some((p) => p && p.hasCredentials);
+    return false;
   }
 
   function ensureOnboardingStorageAccepted(emailOverride = null) {
@@ -10699,6 +10805,76 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
       }
     }
+
+    // 5. Suppress transient native "Signing in on <host>" / sign-in interstitial overlays when authed,
+    // and ensure legitimate sign-in overlays never block the workspace, tab bar, or composer behind them.
+    const AUTH_OVERLAY_RE =
+      /\bsigning\s+in(?:\s+on\s+\S+)?|\bsign\s+in\s+on\s+\S+|\bfinish\s+(?:this\s+)?sign[- ]?in\s+on\s+\S+|\bsign\s+in\s+to\s+antigravity\b|\bcontinue\s+with\s+google\b|\bsign\s+in\s+with\s+google\b/i;
+    const PROTECTED_UI_SEL =
+      `${CONFLICT_COMPOSER_SEL}, #agy-browser-tabstrip, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}`;
+    const isAuthInterstitialText = (rawText) => {
+      const text = String(rawText || "").replace(/\s+/g, " ").trim();
+      if (!text || text.length > 900) return false;
+      if (!AUTH_OVERLAY_RE.test(text)) return false;
+      const lower = text.toLowerCase();
+      if (lower.includes("settings") && (lower.includes("appearance") || lower.includes("mods") || lower.includes("keybindings"))) {
+        return false;
+      }
+      return true;
+    };
+    const shouldSuppressAuthOverlay = !window.__agyAllowManualSignIn && hasAuthedProfiles();
+    for (const hiddenEl of document.querySelectorAll('[data-agy-hidden-auth-overlay="1"]')) {
+      if (!(hiddenEl instanceof HTMLElement)) continue;
+      if (
+        !shouldSuppressAuthOverlay ||
+        hiddenEl.querySelector?.(PROTECTED_UI_SEL) ||
+        !isAuthInterstitialText(hiddenEl.textContent)
+      ) {
+        hiddenEl.style.removeProperty("display");
+        hiddenEl.removeAttribute("data-agy-hidden-auth-overlay");
+      }
+    }
+    const authOverlayCandidates = document.querySelectorAll(
+      '[data-modal-shell], [role="dialog"], [role="alertdialog"], [data-testid*="auth" i], [data-testid*="sign-in" i], [data-testid*="signin" i], [data-testid*="login" i], [data-testid*="onboarding" i]'
+    );
+    for (const el of authOverlayCandidates) {
+      if (!(el instanceof HTMLElement) || isOwnPatchElement(el)) continue;
+      if (el.querySelector?.(PROTECTED_UI_SEL)) continue;
+      if (!isAuthInterstitialText(el.textContent)) continue;
+      if (shouldSuppressAuthOverlay) {
+        el.style.setProperty("display", "none", "important");
+        el.setAttribute("data-agy-hidden-auth-overlay", "1");
+        const parent = el.parentElement;
+        if (
+          parent instanceof HTMLElement &&
+          parent !== document.body &&
+          parent !== document.documentElement &&
+          !isOwnPatchElement(parent) &&
+          !parent.querySelector?.(PROTECTED_UI_SEL) &&
+          parent.children.length <= 2
+        ) {
+          try {
+            const ps = window.getComputedStyle(parent);
+            if (ps && ps.position === "fixed") {
+              parent.style.setProperty("display", "none", "important");
+              parent.setAttribute("data-agy-hidden-auth-overlay", "1");
+            }
+          } catch {}
+        }
+      } else {
+        // Legitimate sign-in prompt: keep its backdrop non-blocking so the IDE remains usable behind it.
+        const backdrop = el.closest?.("[data-modal-shell]") || el.parentElement;
+        if (
+          backdrop instanceof HTMLElement &&
+          backdrop !== document.body &&
+          backdrop !== document.documentElement &&
+          !isOwnPatchElement(backdrop) &&
+          !backdrop.querySelector?.(PROTECTED_UI_SEL)
+        ) {
+          backdrop.setAttribute("data-agy-nonblocking-auth", "1");
+        }
+      }
+    }
   }
 
   function initOnboardingRouteGuard() {
@@ -10864,29 +11040,122 @@ html.agy-custom-theme-active .agy-btn-primary {
       return false;
     }
 
+    const USER_STATUS_CACHE_TTL_MS = 30_000;
+    let lastGoodUserStatus = null; // { data, cachedAt }
+
+    function hasPopulatedUserStatusModels(data) {
+      const cfg = data?.userStatus?.cascadeModelConfigData;
+      return Boolean(
+        cfg &&
+          typeof cfg === "object" &&
+          Array.isArray(cfg.clientModelConfigs) &&
+          cfg.clientModelConfigs.length > 0
+      );
+    }
+
+    function cloneJsonSafe(obj) {
+      try {
+        return JSON.parse(JSON.stringify(obj));
+      } catch {
+        return null;
+      }
+    }
+
     const origFetch = window.fetch;
     const patchedFetch = async function agyOrchestratorFetch(input, init) {
-      const resp = await origFetch.call(this, input, init);
+      const method = String(init?.method || (input && typeof input === "object" ? input.method : "") || "GET").toUpperCase();
+      const rawUrl = typeof input === "string" ? input : (input && typeof input === "object" && input.url ? input.url : String(input || ""));
+      let pathname = "";
       try {
-        const method = String(init?.method || (input && typeof input === "object" ? input.method : "") || "GET").toUpperCase();
-        if (method !== "POST" || !resp || !resp.ok) return resp;
-        const rawUrl = typeof input === "string" ? input : (input && typeof input === "object" && input.url ? input.url : String(input || ""));
-        let pathname = "";
-        try {
-          pathname = new URL(rawUrl, window.location.origin).pathname;
-        } catch {
-          pathname = rawUrl.split("?")[0];
+        pathname = new URL(rawUrl, window.location.origin).pathname;
+      } catch {
+        pathname = rawUrl.split("?")[0];
+      }
+      const matchedPath =
+        method === "POST"
+          ? pathname.endsWith(ORCH_PATH_STATUS)
+            ? ORCH_PATH_STATUS
+            : pathname.endsWith(ORCH_PATH_MENDEL)
+              ? ORCH_PATH_MENDEL
+              : ""
+          : "";
+
+      let resp;
+      try {
+        resp = await origFetch.call(this, input, init);
+      } catch (err) {
+        // On transient network failure for GetUserStatus while authed, serve cached userStatus briefly so auth and models do not flicker.
+        if (
+          matchedPath === ORCH_PATH_STATUS &&
+          !window.__agyAllowManualSignIn &&
+          hasAuthedProfiles() &&
+          lastGoodUserStatus &&
+          Date.now() - lastGoodUserStatus.cachedAt < USER_STATUS_CACHE_TTL_MS
+        ) {
+          return new Response(JSON.stringify(lastGoodUserStatus.data), {
+            status: 200,
+            statusText: "OK",
+            headers: { "content-type": "application/json" },
+          });
         }
-        const matchedPath = pathname.endsWith(ORCH_PATH_STATUS)
-          ? ORCH_PATH_STATUS
-          : pathname.endsWith(ORCH_PATH_MENDEL)
-            ? ORCH_PATH_MENDEL
-            : "";
-        if (!matchedPath) return resp;
+        throw err;
+      }
+
+      try {
+        if (!matchedPath || !resp) return resp;
+        if (!resp.ok) {
+          if (
+            matchedPath === ORCH_PATH_STATUS &&
+            !window.__agyAllowManualSignIn &&
+            hasAuthedProfiles() &&
+            lastGoodUserStatus &&
+            Date.now() - lastGoodUserStatus.cachedAt < USER_STATUS_CACHE_TTL_MS
+          ) {
+            return new Response(JSON.stringify(lastGoodUserStatus.data), {
+              status: 200,
+              statusText: "OK",
+              headers: { "content-type": "application/json" },
+            });
+          }
+          return resp;
+        }
         const ct = String(resp.headers?.get?.("content-type") || "").toLowerCase();
         if (!ct.includes("application/json")) return resp;
         const data = await resp.clone().json();
-        if (!rewriteOrchestratorPayload(matchedPath, data)) return resp;
+        let mutated = false;
+        if (matchedPath === ORCH_PATH_STATUS) {
+          const canUseCache =
+            !window.__agyAllowManualSignIn &&
+            hasAuthedProfiles() &&
+            lastGoodUserStatus &&
+            Date.now() - lastGoodUserStatus.cachedAt < USER_STATUS_CACHE_TTL_MS;
+          if (!data?.userStatus && canUseCache) {
+            const headers = new Headers(resp.headers);
+            headers.delete("content-length");
+            return new Response(JSON.stringify(lastGoodUserStatus.data), {
+              status: 200,
+              statusText: "OK",
+              headers,
+            });
+          }
+          if (data?.userStatus && !hasPopulatedUserStatusModels(data) && canUseCache && hasPopulatedUserStatusModels(lastGoodUserStatus.data)) {
+            const preservedCfg = cloneJsonSafe(lastGoodUserStatus.data.userStatus.cascadeModelConfigData);
+            if (preservedCfg) {
+              data.userStatus.cascadeModelConfigData = preservedCfg;
+              mutated = true;
+            }
+          }
+        }
+        if (rewriteOrchestratorPayload(matchedPath, data)) {
+          mutated = true;
+        }
+        if (matchedPath === ORCH_PATH_STATUS && data?.userStatus && hasPopulatedUserStatusModels(data)) {
+          const snap = cloneJsonSafe(data);
+          if (snap) {
+            lastGoodUserStatus = { data: snap, cachedAt: Date.now() };
+          }
+        }
+        if (!mutated) return resp;
         const headers = new Headers(resp.headers);
         headers.delete("content-length");
         return new Response(JSON.stringify(data), {
@@ -11226,12 +11495,12 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   if (window.agyAccountBridge?.onStateChange) {
     unsubscribeBridge = window.agyAccountBridge.onStateChange((nextState) => {
-      latestStatus = nextState;
+      const applied = applyStatusSnapshot(nextState);
       usageFetchedAt = 0;
       void refreshPersonaStateCache?.();
       void refreshProvidersStateCache?.();
       void refreshTokenmaxxingStateCache?.();
-      ensureOnboardingStorageAccepted(nextState?.activeEmail || null);
+      ensureOnboardingStorageAccepted(applied?.activeEmail || null);
       scheduleAccountUiRender();
       lastFullWalkAt = 0;
       scheduleDomScan();

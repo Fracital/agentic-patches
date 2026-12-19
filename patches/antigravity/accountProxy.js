@@ -1602,7 +1602,9 @@ class AccountProxyManager {
     this.quotaInFlight = null;
     this.planCache = new Map(); // profileName -> { fetchedAt, plan }
     this.availableModelsCache = null; // { fetchedAt, payloadBuf, lockEnabled }
+    this.lastGoodAvailableModels = null; // { fetchedAt, payloadBuf, lockEnabled }
     this.availableModelsInFlight = null;
+    this.statusSeq = 0;
     this.remoteSyncTimer = null;
     this.listeners = new Set();
 
@@ -1672,6 +1674,7 @@ class AccountProxyManager {
   }
 
   emitStateChange() {
+    this.statusSeq = (this.statusSeq || 0) + 1;
     const snapshot = this.getStatus();
     for (const fn of [...this.listeners]) {
       try {
@@ -1813,6 +1816,8 @@ class AccountProxyManager {
       readyCount: pooled.filter((p) => !p.inCooldown).length,
       // Hide "sync from devbox" when this machine IS the sync target (syncing to self).
       isSyncSelf: isRemoteSyncSelf(cfg?.remoteSync?.host),
+      statusSeq: this.statusSeq || 0,
+      statusAt: Date.now(),
       profiles,
     };
   }
@@ -3656,6 +3661,22 @@ class AccountProxyManager {
         done: true,
       });
     }
+    // Serve last-known-good models on transient auth failure so language_server does not clear the model picker.
+    if (
+      /:fetchAvailableModels$/.test(pathname) &&
+      Buffer.isBuffer(this.lastGoodAvailableModels?.payloadBuf) &&
+      Date.now() - (this.lastGoodAvailableModels.fetchedAt || 0) < 10 * 60_000
+    ) {
+      const buf = this.lastGoodAvailableModels.payloadBuf;
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": String(buf.length),
+        "X-Agy-Combined-Quota": "1",
+        "X-Agy-Models-Cache": "fallback",
+      });
+      res.end(buf);
+      return;
+    }
     return send(429, {
       error: {
         code: 429,
@@ -5257,12 +5278,18 @@ class AccountProxyManager {
                       return 0;
                     }
                   })();
-                  this.availableModelsCache = {
+                  const cacheEntry = {
                     fetchedAt: Date.now(),
                     payloadBuf,
                     lockEnabled: this.getAgenticConfig()?.mods?.neonModelLock !== false,
                     configMtimeMs: curCfgMtime,
                     hadQuotaSummary: Boolean(effectiveSummary),
+                  };
+                  this.availableModelsCache = cacheEntry;
+                  this.lastGoodAvailableModels = {
+                    fetchedAt: cacheEntry.fetchedAt,
+                    payloadBuf: cacheEntry.payloadBuf,
+                    lockEnabled: cacheEntry.lockEnabled,
                   };
                   return payloadBuf;
                 }
@@ -5315,6 +5342,23 @@ class AccountProxyManager {
             res.end(freshBuf);
             return;
           }
+          // Fall back to last-known-good models on transient auth/network failure so the model list stays intact.
+          const fallbackModels = this.lastGoodAvailableModels;
+          if (
+            fallbackModels &&
+            fallbackModels.lockEnabled === lockEnabled &&
+            Buffer.isBuffer(fallbackModels.payloadBuf) &&
+            Date.now() - (fallbackModels.fetchedAt || 0) < 10 * 60_000
+          ) {
+            res.writeHead(200, {
+              "Content-Type": "application/json; charset=utf-8",
+              "Content-Length": String(fallbackModels.payloadBuf.length),
+              "X-Agy-Combined-Quota": "1",
+              "X-Agy-Models-Cache": "fallback",
+            });
+            res.end(fallbackModels.payloadBuf);
+            return;
+          }
         } catch {}
       }
     }
@@ -5347,6 +5391,11 @@ class AccountProxyManager {
         if (req.headers?.authorization) {
           const passthrough = await this.forwardOnce(upstreamBase, req, reqBody, null);
           if (!passthrough.networkError) {
+            // Never relay 401/403 to language_server or it signs the user out and shows the sign-in overlay.
+            if (passthrough.statusCode === 401 || passthrough.statusCode === 403) {
+              passthrough.abort?.();
+              return this.respondAccountUnavailable(req, res);
+            }
             res.writeHead(passthrough.statusCode, sanitizeResponseHeaders(passthrough.headers));
             if (passthrough.initialRawBuffer?.length > 0) res.write(passthrough.initialRawBuffer);
             if (passthrough.stream) {

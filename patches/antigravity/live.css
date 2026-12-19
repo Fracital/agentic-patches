@@ -1388,17 +1388,17 @@ button[data-agy-custom-model-icon="1"] > :first-child svg:not(.agy-model-logo) {
   color: var(--agy-m3-text-muted);
 }
 
-/* First-run / unconfigured setup modal */
+/* First-run / unconfigured setup modal: non-blocking floating card so workspace, tab bar, and composer stay usable */
 #agy-setup-backdrop {
   position: fixed !important;
   inset: 0 !important;
   z-index: 99999 !important;
-  background: rgba(0, 0, 0, 0.52);
+  background: transparent !important;
   display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  pointer-events: auto !important;
-  padding: 16px;
+  align-items: flex-end !important;
+  justify-content: flex-end !important;
+  pointer-events: none !important;
+  padding: 20px;
 }
 
 #agy-setup-backdrop[hidden] {
@@ -1418,6 +1418,21 @@ button[data-agy-custom-model-icon="1"] > :first-child svg:not(.agy-model-logo) {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  pointer-events: auto !important;
+}
+
+/* Native auth overlays kept visible when truly signed out must not trap pointer events over the IDE */
+[data-agy-nonblocking-auth="1"] {
+  pointer-events: none !important;
+  background: transparent !important;
+}
+
+[data-agy-nonblocking-auth="1"] [role="dialog"],
+[data-agy-nonblocking-auth="1"] [role="alertdialog"],
+[data-agy-nonblocking-auth="1"] button,
+[data-agy-nonblocking-auth="1"] a,
+[data-agy-nonblocking-auth="1"] input {
+  pointer-events: auto !important;
 }
 
 /* Popup modal hiding */
