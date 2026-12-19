@@ -318,72 +318,31 @@ test("POST /_agy/john-book appends entries, updates state, crowns entries, and w
   }
 });
 
-test("live.js and live.css wire the 3-tab John Book docked pane, SVG rotation graph, joint icon, inline triggers, Alt+J toggle, and cleanup without floating corner chrome", () => {
+test("live.js and live.css remove custom John Book overlay/panel hacks while styling native sidecar://john-book links", () => {
   const jsSrc = fs.readFileSync(LIVE_JS_PATH, "utf8");
   const cssSrc = fs.readFileSync(LIVE_CSS_PATH, "utf8");
 
-  // Floating corner badge must NOT exist
+  // Custom overlay/panel, layout hack, inline click hijacker, Alt+J handler, and floating chrome must NOT exist
   assert.doesNotMatch(jsSrc, /agy-john-book-btn/);
   assert.doesNotMatch(cssSrc, /agy-john-book-btn/);
+  assert.doesNotMatch(jsSrc, /agy-john-book-panel/);
+  assert.doesNotMatch(cssSrc, /#agy-john-book-panel/);
+  assert.doesNotMatch(jsSrc, /createJohnBookPanelController/);
+  assert.doesNotMatch(jsSrc, /onJohnBookInlineClick/);
+  assert.doesNotMatch(jsSrc, /__agyJohnBook/);
+  assert.doesNotMatch(jsSrc, /johnBookController/);
+  assert.doesNotMatch(jsSrc, /agyJbOpen|data-agy-jb-open/);
+  assert.doesNotMatch(cssSrc, /data-agy-jb-open/);
+  assert.doesNotMatch(cssSrc, /\.agy-jb-/);
+  assert.doesNotMatch(
+    jsSrc,
+    /ev\.altKey && !ev\.ctrlKey && !ev\.metaKey && String\(ev\.key \|\| ""\)\.toLowerCase\(\) === "j"/
+  );
 
-  // live.js inline triggers & joint SVG icon checks
-  assert.match(jsSrc, /const JOHN_BOOK_PANEL_ID = "agy-john-book-panel"/);
-  assert.match(jsSrc, /const JOHN_BOOK_POLL_MS = 3000/);
-  assert.match(jsSrc, /\/_agy\/john-book/);
-  assert.match(jsSrc, /const JOHN_BOOK_JOINT_SVG =/);
-  assert.match(jsSrc, /class="agy-jb-joint-icon"/);
-  assert.match(jsSrc, /a\[href="#agy-john-book"\]/);
-  assert.match(jsSrc, /a\[href\^="#agy-john-book\?"\]/);
-  assert.match(jsSrc, /a\[href\^="https:\/\/agy\.local\/john-book"\]/);
-  assert.match(jsSrc, /a\[href\^="sidecar:\/\/john-book"\]/);
-  assert.match(jsSrc, /\.agy-jb-inline-btn/);
-  assert.doesNotMatch(jsSrc, /createElement\("button"\)[\s\S]{0,160}data-agy-jb-sibling/);
-  assert.match(jsSrc, /document\.addEventListener\("click",\s*onJohnBookInlineClick,\s*true\)/);
-  assert.match(jsSrc, /document\.removeEventListener\("click",\s*onJohnBookInlineClick,\s*true\)/);
-  assert.match(jsSrc, /johnBookController\.open\(convIdFromHref\)/);
-  assert.match(jsSrc, /ev\.altKey && !ev\.ctrlKey && !ev\.metaKey && String\(ev\.key \|\| ""\)\.toLowerCase\(\) === "j"/);
-
-  // 3 tabs (Overview, Board, Notes), SVG rotation graph, and rotation management actions
-  assert.match(jsSrc, /\{ id: "overview", label: "Overview" \}/);
-  assert.match(jsSrc, /\{ id: "board", label: "Board" \}/);
-  assert.match(jsSrc, /\{ id: "notes", label: "Notes" \}/);
-  assert.match(jsSrc, /agy-jb-graph-svg/);
-  assert.match(jsSrc, /agy-jb-node-pulse/);
-  assert.match(jsSrc, /agy-jb-graph-arrow/);
-  assert.match(jsSrc, /agy-jb-graph-builder-edge/);
-  assert.match(jsSrc, /action: "pass"/);
-  assert.match(jsSrc, /action: "nextRound"/);
-  assert.match(jsSrc, /action: "addSeat"/);
-  assert.match(jsSrc, /action: "removeSeat"/);
-  assert.match(jsSrc, /action: "setTargetBar"/);
-  assert.match(jsSrc, /action: "crown"/);
-  assert.match(jsSrc, /Crown John of all Johns/);
-  assert.match(jsSrc, /Target Bar/);
-  assert.match(jsSrc, /Members & Rotation/);
-  assert.match(jsSrc, /John of all Johns/);
-  assert.match(jsSrc, /Whipped-Out Johns/);
-  assert.match(jsSrc, /Swarm Spurts/);
-  assert.match(jsSrc, /John Book Internals \(JSON\)/);
-  assert.match(jsSrc, /root\.dataset\.agyJbOpen = "1"/);
-  assert.match(jsSrc, /--agy-jb-width/);
-  assert.match(jsSrc, /window\.__agyJohnBook = /);
-  assert.match(jsSrc, /johnBookController\.cleanup\(\)/);
-  assert.match(jsSrc, /delete window\.__agyJohnBook/);
-
-  // live.css wiring and theme-adaptive variables checks
-  assert.match(cssSrc, /a\[href="#agy-john-book"\]/);
-  assert.match(cssSrc, /\.agy-jb-inline-btn\s*\{/);
-  assert.match(cssSrc, /\.agy-jb-joint-icon\s*\{/);
-  assert.doesNotMatch(cssSrc, /\.agy-jb-inline-btn\[data-agy-jb-sibling="1"\]\s*\{/);
-  assert.match(cssSrc, /#agy-john-book-panel\s*\{/);
-  assert.match(cssSrc, /#agy-john-book-panel\.agy-jb-open\s*\{/);
-  assert.match(cssSrc, /html\[data-agy-jb-open="1"\] #root\s*\{/);
-  assert.match(cssSrc, /\.agy-jb-tabs\s*\{/);
-  assert.match(cssSrc, /\.agy-jb-graph-svg\s*\{/);
-  assert.match(cssSrc, /\.agy-jb-node-pulse\s*\{/);
-  assert.match(cssSrc, /var\(--agy-theme-card,\s*var\(--agy-theme-surface,\s*var\(--agy-m3-surface\)\)\)/);
-  assert.match(cssSrc, /\.agy-jb-pill-proud\s*\{/);
-  assert.match(cssSrc, /\.agy-jb-pill-grinding\s*\{/);
-  assert.match(cssSrc, /\.agy-jb-pill-shame\s*\{/);
-  assert.match(cssSrc, /\.agy-jb-seat-active\s*\{/);
+  // Native sidecar://john-book links keep bare link styling + ::before joint SVG icon
+  assert.match(cssSrc, /a\[href\^="sidecar:\/\/john-book"\]\s*\{/);
+  assert.match(cssSrc, /a\[href\^="sidecar:\/\/john-book"\]::before\s*\{/);
+  assert.match(cssSrc, /background-image:\s*url\("data:image\/svg\+xml,/);
+  assert.match(cssSrc, /a\[href\^="sidecar:\/\/john-book"\]:hover\s*\{/);
+  assert.match(cssSrc, /a\[href\^="sidecar:\/\/john-book"\]:focus-visible\s*\{/);
 });

@@ -2074,3 +2074,329 @@ test("destroy and re-init does not duplicate native sidebar drag listeners", () 
   assert.equal((rowA._listeners.get("dragover:0") || []).length, 1);
   env.api.destroy();
 });
+
+function loadLivePinnedTabShortcutHarness({ withGetComputedStyle = true, computedStyles = new WeakMap() } = {}) {
+  const liveJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
+  const startMarker = "  const isBlockingBackdropVisible = (id) => {";
+  const endMarker = '  window.addEventListener("keydown", onPinnedTabShortcutKeyDown, true);';
+  const startIdx = liveJs.indexOf(startMarker);
+  const endIdx = liveJs.indexOf(endMarker, startIdx);
+  assert.notEqual(startIdx, -1, "isBlockingBackdropVisible found in live.js");
+  assert.notEqual(endIdx, -1, "window keydown listener registration found in live.js");
+  const snippet = liveJs.slice(startIdx, endIdx + endMarker.length);
+
+  const elementsById = new Map();
+  let sidebarFallbackNodes = [];
+  const winListeners = [];
+  const documentObj = {
+    getElementById: (id) => elementsById.get(id) || null,
+    querySelectorAll: () => sidebarFallbackNodes,
+  };
+  const windowObj = {
+    addEventListener: (type, fn, capture) => {
+      winListeners.push({ type, fn, capture });
+    },
+    removeEventListener: (type, fn, capture) => {
+      const idx = winListeners.findIndex((l) => l.type === type && l.fn === fn && l.capture === capture);
+      if (idx >= 0) winListeners.splice(idx, 1);
+    },
+  };
+  const sandbox = {
+    ADD_ACCOUNT_BACKDROP_ID: "agy-add-account-backdrop",
+    SETUP_BACKDROP_ID: "agy-setup-backdrop",
+    document: documentObj,
+    window: windowObj,
+    Number,
+    Array,
+  };
+  if (withGetComputedStyle) {
+    sandbox.getComputedStyle = (el) => computedStyles.get(el) || { display: "block", visibility: "visible", position: "static" };
+  }
+  vm.createContext(sandbox);
+  vm.runInContext(snippet, sandbox, { filename: "live.js#pinnedTabShortcut" });
+
+  return {
+    liveJs,
+    window: windowObj,
+    elementsById,
+    setSidebarFallbackNodes: (nodes) => {
+      sidebarFallbackNodes = nodes;
+    },
+    dispatchKeyDown: (extra = {}) => {
+      let prevented = false;
+      let stopped = false;
+      let immediateStopped = false;
+      const ev = {
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        repeat: false,
+        code: "",
+        key: "",
+        keyCode: 0,
+        preventDefault() {
+          prevented = true;
+        },
+        stopPropagation() {
+          stopped = true;
+        },
+        stopImmediatePropagation() {
+          immediateStopped = true;
+        },
+        ...extra,
+      };
+      for (const l of [...winListeners]) {
+        if (l.type === "keydown") l.fn(ev);
+      }
+      return { ev, prevented, stopped, immediateStopped };
+    },
+    winListeners,
+  };
+}
+
+test("live.js Alt+1..0 shortcut handles activatePinnedTabIndex, visual sidebar ordering, Numpad/keyCode, and hidden backdrops", () => {
+  const computedStyles = new WeakMap();
+  const h = loadLivePinnedTabShortcutHarness({ withGetComputedStyle: true, computedStyles });
+
+  assert.equal(typeof h.window.__agyActivatePinnedTabIndex, "function");
+  assert.equal(h.winListeners.length, 1);
+  assert.equal(h.winListeners[0].type, "keydown");
+  assert.equal(h.winListeners[0].capture, true);
+  assert.match(
+    h.liveJs,
+    /window\.removeEventListener\("keydown", onPinnedTabShortcutKeyDown, true\)/
+  );
+  assert.match(
+    h.liveJs,
+    /if \(window\.__agyActivatePinnedTabIndex === activatePinnedTabIndex\) \{\s*delete window\.__agyActivatePinnedTabIndex;\s*\}/
+  );
+
+  // Set up tab strip with 10 tabs.
+  const clicked = [];
+  const tabs = Array.from({ length: 10 }, (_, i) => ({
+    click: () => clicked.push(`tab-${i}`),
+  }));
+  const strip = {
+    hidden: false,
+    querySelectorAll: (sel) => (sel === ".agy-tabstrip-pinned .agy-tab" ? tabs : []),
+  };
+  h.elementsById.set("agy-browser-tabstrip", strip);
+
+  // Digit1 -> idx 0, Numpad0 -> idx 9, keyCode 51 ('3') -> idx 2.
+  const r1 = h.dispatchKeyDown({ code: "Digit1", key: "1" });
+  assert.equal(r1.prevented, true);
+  assert.equal(r1.stopped, true);
+  assert.equal(r1.immediateStopped, true);
+
+  const r2 = h.dispatchKeyDown({ code: "Numpad0", key: "0" });
+  assert.equal(r2.prevented, true);
+
+  const r3 = h.dispatchKeyDown({ code: "", key: "", keyCode: 51 });
+  assert.equal(r3.prevented, true);
+
+  // ev.repeat is ignored.
+  const rRep = h.dispatchKeyDown({ code: "Digit2", key: "2", repeat: true });
+  assert.equal(rRep.prevented, false);
+
+  assert.deepEqual(clicked, ["tab-0", "tab-9", "tab-2"]);
+
+  // Hidden setup backdrop (hidden=true) does NOT block.
+  const setupBd = { hidden: true, offsetParent: {} };
+  h.elementsById.set("agy-setup-backdrop", setupBd);
+  assert.equal(h.window.__agyActivatePinnedTabIndex(1), true);
+  assert.equal(clicked.at(-1), "tab-1");
+
+  // display:none backdrop does NOT block.
+  setupBd.hidden = false;
+  computedStyles.set(setupBd, { display: "none", visibility: "visible", position: "fixed" });
+  assert.equal(h.window.__agyActivatePinnedTabIndex(3), true);
+  assert.equal(clicked.at(-1), "tab-3");
+
+  // Non-fixed backdrop with offsetParent=null does NOT block.
+  const addBd = { hidden: false, offsetParent: null };
+  computedStyles.set(addBd, { display: "flex", visibility: "visible", position: "static" });
+  h.elementsById.set("agy-add-account-backdrop", addBd);
+  assert.equal(h.window.__agyActivatePinnedTabIndex(4), true);
+  assert.equal(clicked.at(-1), "tab-4");
+
+  // Visible fixed backdrop DOES block.
+  computedStyles.set(addBd, { display: "flex", visibility: "visible", position: "fixed" });
+  assert.equal(h.window.__agyActivatePinnedTabIndex(5), false);
+  assert.equal(clicked.at(-1), "tab-4");
+  h.elementsById.delete("agy-add-account-backdrop");
+  h.elementsById.delete("agy-setup-backdrop");
+
+  // Fallback to sidebar pinned rows sorts by CSS order then getBoundingClientRect().top.
+  h.elementsById.delete("agy-browser-tabstrip");
+  const makeRow = (name, order, top) => {
+    const host = {
+      style: { order: order === undefined ? "" : String(order) },
+      getBoundingClientRect: () => ({ top }),
+    };
+    return {
+      closest: () => host,
+      click: () => clicked.push(name),
+    };
+  };
+  h.setSidebarFallbackNodes([
+    makeRow("row-c", 2, 10),
+    makeRow("row-b", 0, 80),
+    makeRow("row-a", 0, 20),
+    makeRow("row-d", 1, 50),
+  ]);
+  assert.equal(h.window.__agyActivatePinnedTabIndex(0), true);
+  assert.equal(h.window.__agyActivatePinnedTabIndex(1), true);
+  assert.equal(h.window.__agyActivatePinnedTabIndex(2), true);
+  assert.equal(h.window.__agyActivatePinnedTabIndex(3), true);
+  assert.equal(h.window.__agyActivatePinnedTabIndex(9), false);
+  assert.deepEqual(clicked.slice(-4), ["row-a", "row-b", "row-d", "row-c"]);
+});
+
+test("live.js Alt+number backdrop guard safely falls back when getComputedStyle is unavailable", () => {
+  const h = loadLivePinnedTabShortcutHarness({ withGetComputedStyle: false });
+  const clicked = [];
+  h.elementsById.set("agy-browser-tabstrip", {
+    hidden: false,
+    querySelectorAll: () => [{ click: () => clicked.push("t0") }],
+  });
+  h.elementsById.set("agy-setup-backdrop", { hidden: false, style: { display: "none" }, offsetParent: {} });
+  assert.equal(h.window.__agyActivatePinnedTabIndex(0), true);
+  assert.deepEqual(clicked, ["t0"]);
+
+  h.elementsById.set("agy-setup-backdrop", { hidden: false, style: { display: "flex" }, offsetParent: null });
+  assert.equal(h.window.__agyActivatePinnedTabIndex(0), true);
+  assert.deepEqual(clicked, ["t0", "t0"]);
+
+  h.elementsById.set("agy-setup-backdrop", { hidden: false, style: { display: "flex" }, offsetParent: {} });
+  assert.equal(h.window.__agyActivatePinnedTabIndex(0), false);
+  assert.deepEqual(clicked, ["t0", "t0"]);
+});
+
+test("mainLive.js before-input-event forwards Alt+1..0 to __agyActivatePinnedTabIndex and cleans up", async () => {
+  const mainLive = require(path.join(REPO_ROOT, "patches/antigravity/mainLive.js"));
+  const { EventEmitter } = require("node:events");
+  const os = require("node:os");
+
+  assert.equal(
+    mainLive.parsePinnedTabShortcutInput({ type: "keyDown", alt: true, control: false, meta: false, shift: false, isAutoRepeat: false, code: "Digit1" }),
+    0
+  );
+  assert.equal(
+    mainLive.parsePinnedTabShortcutInput({ type: "keyDown", alt: true, control: false, meta: false, shift: false, isAutoRepeat: false, code: "Numpad0" }),
+    9
+  );
+  assert.equal(
+    mainLive.parsePinnedTabShortcutInput({ type: "keyDown", alt: true, control: false, meta: false, shift: false, isAutoRepeat: false, key: "5" }),
+    4
+  );
+  assert.equal(
+    mainLive.parsePinnedTabShortcutInput({ type: "keyDown", alt: true, control: false, meta: false, shift: false, isAutoRepeat: true, code: "Digit1" }),
+    -1
+  );
+  assert.equal(
+    mainLive.parsePinnedTabShortcutInput({ type: "keyUp", alt: true, control: false, meta: false, shift: false, isAutoRepeat: false, code: "Digit1" }),
+    -1
+  );
+  assert.equal(
+    mainLive.parsePinnedTabShortcutInput({ type: "keyDown", alt: true, control: true, meta: false, shift: false, isAutoRepeat: false, code: "Digit1" }),
+    -1
+  );
+
+  // Deduplication and destroyed cleanup via attachPinnedTabShortcutListener.
+  const tracked = new Map();
+  const wc1 = new EventEmitter();
+  wc1.isDestroyed = () => false;
+  const execCalls = [];
+  wc1.executeJavaScript = (code, userGesture) => {
+    execCalls.push({ code, userGesture });
+    return Promise.resolve(true);
+  };
+  mainLive.attachPinnedTabShortcutListener(wc1, tracked);
+  mainLive.attachPinnedTabShortcutListener(wc1, tracked);
+  assert.equal(wc1.listenerCount("before-input-event"), 1);
+
+  let prevented = false;
+  wc1.emit(
+    "before-input-event",
+    { preventDefault: () => { prevented = true; } },
+    { type: "keyDown", alt: true, control: false, meta: false, shift: false, isAutoRepeat: false, code: "Digit2" }
+  );
+  assert.equal(prevented, true);
+  assert.equal(execCalls.length, 1);
+  assert.equal(execCalls[0].code, "window.__agyActivatePinnedTabIndex && window.__agyActivatePinnedTabIndex(1)");
+  assert.equal(execCalls[0].userGesture, true);
+
+  wc1.emit("destroyed");
+  assert.equal(wc1.listenerCount("before-input-event"), 0);
+  assert.equal(tracked.size, 0);
+
+  // Integration with createHotMultiMonitorService + dispose() cleanup.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-alt-num-mm-"));
+  fs.copyFileSync(
+    path.join(REPO_ROOT, "patches/antigravity/multiMonitor.js"),
+    path.join(tmpDir, "multiMonitor.js")
+  );
+  const wc2 = new EventEmitter();
+  wc2.id = 99;
+  wc2.isDestroyed = () => false;
+  wc2.getURL = () => "http://127.0.0.1:4123/c/chat-a";
+  wc2.send = () => {};
+  const svcExec = [];
+  wc2.executeJavaScript = (code, userGesture) => {
+    svcExec.push({ code, userGesture });
+    return Promise.resolve();
+  };
+  const win = new EventEmitter();
+  win.id = 99;
+  win.isDestroyed = () => false;
+  win.isMaximized = () => false;
+  win.getBounds = () => ({ x: 0, y: 0, width: 1200, height: 800 });
+  win.setBounds = () => {};
+  win.setTitle = () => {};
+  win.webContents = wc2;
+
+  const service = mainLive.createHotMultiMonitorService(
+    {
+      utilsMod: { getHubWindows: () => [win], getHubWebContents: (w) => w.webContents },
+      lsMod: { getLsPort: () => 4123 },
+      app: { on: () => {}, off: () => {} },
+    },
+    {
+      patchDir: tmpDir,
+      electron: {
+        screen: {
+          getAllDisplays: () => [
+            { id: 1, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+          ],
+          getPrimaryDisplay: () => ({ id: 1 }),
+        },
+      },
+      loadConfig: () => ({}),
+      saveConfig: () => {},
+      writeStateFile: false,
+    }
+  );
+  try {
+    await service.readyPromise;
+    assert.equal(wc2.listenerCount("before-input-event"), 1);
+    let svcPrevented = false;
+    wc2.emit(
+      "before-input-event",
+      { preventDefault: () => { svcPrevented = true; } },
+      { type: "keyDown", alt: true, control: false, meta: false, shift: false, isAutoRepeat: false, code: "Numpad3" }
+    );
+    assert.equal(svcPrevented, true);
+    assert.ok(
+      svcExec.some(
+        (c) =>
+          c.code === "window.__agyActivatePinnedTabIndex && window.__agyActivatePinnedTabIndex(2)" &&
+          c.userGesture === true
+      )
+    );
+  } finally {
+    service.dispose();
+    assert.equal(wc2.listenerCount("before-input-event"), 0);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

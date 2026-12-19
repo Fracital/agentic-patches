@@ -395,6 +395,68 @@ function getWindowId(win, wc) {
   return null;
 }
 
+function parsePinnedTabShortcutInput(input) {
+  if (!input || typeof input !== "object") return -1;
+  if (
+    input.type !== "keyDown" ||
+    !input.alt ||
+    input.control ||
+    input.meta ||
+    input.shift ||
+    input.isAutoRepeat
+  ) {
+    return -1;
+  }
+  if (typeof input.code === "string" && /^(?:Digit|Numpad)[0-9]$/.test(input.code)) {
+    const d = Number(input.code.slice(-1));
+    return d === 0 ? 9 : d - 1;
+  }
+  if (typeof input.key === "string" && /^[0-9]$/.test(input.key)) {
+    const d = Number(input.key);
+    return d === 0 ? 9 : d - 1;
+  }
+  return -1;
+}
+
+function attachPinnedTabShortcutListener(wc, trackedMap) {
+  if (!wc || wc.isDestroyed?.() || typeof wc.on !== "function") return null;
+  if (trackedMap && trackedMap.has(wc)) return trackedMap.get(wc);
+  const onBeforeInput = (event, input) => {
+    const idx = parsePinnedTabShortcutInput(input);
+    if (idx < 0 || idx > 9) return;
+    if (typeof event?.preventDefault === "function") {
+      try {
+        event.preventDefault();
+      } catch {}
+    }
+    if (wc.isDestroyed?.() || typeof wc.executeJavaScript !== "function") return;
+    try {
+      void Promise.resolve(
+        wc.executeJavaScript(
+          "window.__agyActivatePinnedTabIndex && window.__agyActivatePinnedTabIndex(" + idx + ")",
+          true
+        )
+      ).catch(() => {});
+    } catch {}
+  };
+  const cleanup = () => {
+    if (trackedMap && !trackedMap.delete(wc)) return;
+    try {
+      if (typeof wc.off === "function") {
+        wc.off("before-input-event", onBeforeInput);
+        wc.off("destroyed", cleanup);
+      } else if (typeof wc.removeListener === "function") {
+        wc.removeListener("before-input-event", onBeforeInput);
+        wc.removeListener("destroyed", cleanup);
+      }
+    } catch {}
+  };
+  wc.on("before-input-event", onBeforeInput);
+  wc.once?.("destroyed", cleanup);
+  if (trackedMap) trackedMap.set(wc, cleanup);
+  return cleanup;
+}
+
 function disposeHotMultiMonitor() {
   const existing = globalThis[HOT_GLOBAL_KEY];
   if (!existing) return;
@@ -461,6 +523,7 @@ function createHotMultiMonitorService(ctx, opts = {}) {
   const token = crypto.randomBytes(24).toString("hex");
   const sseClients = new Set();
   const hookedWebContents = new Map();
+  const pinnedTabShortcutContents = new Map();
   const pendingAttachTimers = new Set();
   let server = null;
   let baseUrl = "";
@@ -646,6 +709,7 @@ function createHotMultiMonitorService(ctx, opts = {}) {
     const wc = getHubContentsForWindow(utilsMod, win);
     if (!wc || wc.isDestroyed?.()) return;
     controller.attachWindow(win, wc);
+    attachPinnedTabShortcutListener(wc, pinnedTabShortcutContents);
     if (!hookedWebContents.has(wc)) {
       const onLoad = () => injectBridgeIntoWindow(win);
       const cleanup = () => {
@@ -758,6 +822,12 @@ function createHotMultiMonitorService(ctx, opts = {}) {
         } catch {}
       }
       hookedWebContents.clear();
+      for (const cleanup of [...pinnedTabShortcutContents.values()]) {
+        try {
+          cleanup();
+        } catch {}
+      }
+      pinnedTabShortcutContents.clear();
       for (const res of [...sseClients]) {
         try {
           res.end();
@@ -1256,6 +1326,8 @@ module.exports = {
   toggleTray,
   buildTrayActions,
   rebuildTray,
+  parsePinnedTabShortcutInput,
+  attachPinnedTabShortcutListener,
   ensureHotMultiMonitor,
   disposeHotMultiMonitor,
   createHotMultiMonitorService,

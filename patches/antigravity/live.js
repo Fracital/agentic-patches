@@ -12352,7 +12352,6 @@ html.agy-custom-theme-active .agy-btn-primary {
   const DOM_SCAN_THROTTLE_MS = 96;
   const FULL_WALK_INTERVAL_MS = 2500;
   let pendingStickerScan = true;
-  let johnBookController = null;
   let urgentPopupScan = false;
 
   function runDomPass(forceFullWalk = false) {
@@ -12429,7 +12428,6 @@ html.agy-custom-theme-active .agy-btn-primary {
     enhanceOpenModelDropdown();
     enhanceOpenUsagePopup();
     syncComposerModelTriggerLabel();
-    johnBookController?.syncInlineTriggers?.();
   }
 
   function scheduleDomScan(urgent = false) {
@@ -13124,27 +13122,44 @@ html.agy-custom-theme-active .agy-btn-primary {
   };
   document.addEventListener("click", onNativeModelOptionClick, true);
 
-  const onPinnedTabShortcutKeyDown = (ev) => {
-    if (!ev?.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
-    if (document.getElementById(ADD_ACCOUNT_BACKDROP_ID) || document.getElementById(SETUP_BACKDROP_ID)) {
-      return;
+  const isBlockingBackdropVisible = (id) => {
+    const el = document.getElementById(id);
+    if (!el || el.hidden) return false;
+    let cs = null;
+    try {
+      if (typeof getComputedStyle === "function") {
+        cs = getComputedStyle(el);
+      }
+    } catch {}
+    if (cs) {
+      if (cs.display === "none" || cs.visibility === "hidden") return false;
+      if (cs.position !== "fixed" && "offsetParent" in el && el.offsetParent === null) return false;
+      return true;
     }
-    let idx = -1;
-    if (typeof ev.code === "string" && /^Digit[0-9]$/.test(ev.code)) {
-      const d = Number(ev.code.slice(5));
-      idx = d === 0 ? 9 : d - 1;
-    } else if (typeof ev.key === "string" && /^[0-9]$/.test(ev.key)) {
-      const d = Number(ev.key);
-      idx = d === 0 ? 9 : d - 1;
-    }
-    if (idx < 0 || idx > 9) return;
+    if (el.style && el.style.display === "none") return false;
+    if ("offsetParent" in el && el.offsetParent === null) return false;
+    return true;
+  };
 
+  const activatePinnedTabIndex = (idx) => {
+    if (!Number.isInteger(idx) || idx < 0 || idx > 9) return false;
+    if (isBlockingBackdropVisible(ADD_ACCOUNT_BACKDROP_ID) || isBlockingBackdropVisible(SETUP_BACKDROP_ID)) {
+      return false;
+    }
     const strip = document.getElementById("agy-browser-tabstrip");
     let tabs = [];
-    if (strip) {
-      tabs = Array.from(strip.querySelectorAll?.(".agy-tabstrip-pinned .agy-tab") || []);
-      if (tabs.length === 0) {
-        tabs = Array.from(strip.querySelectorAll?.(".agy-tab") || []);
+    if (strip && !strip.hidden) {
+      let stripVisible = true;
+      try {
+        if (typeof getComputedStyle === "function" && getComputedStyle(strip)?.display === "none") {
+          stripVisible = false;
+        }
+      } catch {}
+      if (stripVisible) {
+        tabs = Array.from(strip.querySelectorAll?.(".agy-tabstrip-pinned .agy-tab") || []);
+        if (tabs.length === 0) {
+          tabs = Array.from(strip.querySelectorAll?.(".agy-tab") || []);
+        }
       }
     }
     if (tabs.length === 0) {
@@ -13153,1379 +13168,73 @@ html.agy-custom-theme-active .agy-btn-primary {
           '[data-agy-pinned-order="1"] a, [data-agy-pinned-order="1"] button, [data-agy-pinned-order="1"] [role="button"], [data-agy-hidden-sidebar-pinned="1"] a, [data-agy-hidden-sidebar-pinned="1"] button'
         ) || []
       );
+      if (tabs.length > 1) {
+        const readOrder = (node) => {
+          if (!node) return NaN;
+          let raw = node.style?.order;
+          if (raw === undefined || raw === "") {
+            raw = node.style?.getPropertyValue?.("order");
+          }
+          if ((raw === undefined || raw === "") && typeof getComputedStyle === "function") {
+            try {
+              raw = getComputedStyle(node)?.order;
+            } catch {}
+          }
+          if (raw === undefined || raw === null || raw === "") return NaN;
+          const n = Number(raw);
+          return Number.isFinite(n) ? n : NaN;
+        };
+        const getVisualOrder = (el) => {
+          const host = el.closest?.('[data-agy-pinned-order="1"], [data-agy-hidden-sidebar-pinned="1"]') || el;
+          const hostOrder = readOrder(host);
+          if (Number.isFinite(hostOrder)) return hostOrder;
+          const elOrder = readOrder(el);
+          return Number.isFinite(elOrder) ? elOrder : 0;
+        };
+        const getVisualTop = (el) => {
+          const host = el.closest?.('[data-agy-pinned-order="1"], [data-agy-hidden-sidebar-pinned="1"]') || el;
+          try {
+            const rect = typeof host.getBoundingClientRect === "function" ? host.getBoundingClientRect() : null;
+            if (rect && Number.isFinite(rect.top)) return rect.top;
+          } catch {}
+          return 0;
+        };
+        tabs = tabs
+          .map((el, domIdx) => ({ el, order: getVisualOrder(el), top: getVisualTop(el), domIdx }))
+          .sort((a, b) => a.order - b.order || a.top - b.top || a.domIdx - b.domIdx)
+          .map((item) => item.el);
+      }
     }
     const targetTab = tabs[idx];
-    if (!targetTab || typeof targetTab.click !== "function") return;
-    ev.preventDefault();
-    ev.stopPropagation();
+    if (!targetTab || typeof targetTab.click !== "function") return false;
     targetTab.click();
+    return true;
   };
-  document.addEventListener("keydown", onPinnedTabShortcutKeyDown, true);
+  window.__agyActivatePinnedTabIndex = activatePinnedTabIndex;
 
-  const JOHN_BOOK_PANEL_ID = "agy-john-book-panel";
-  const JOHN_BOOK_POLL_MS = 3000;
-  const JOHN_BOOK_LINK_SELECTOR = [
-    'a[href="#agy-john-book"]',
-    'a[href^="#agy-john-book?"]',
-    'a[href^="https://agy.local/john-book"]',
-    'a[href^="sidecar://john-book"]',
-  ].join(", ");
-  const JOHN_BOOK_JOINT_SVG =
-    '<svg class="agy-jb-joint-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
-    '<path d="M3.2 20.8L6.2 14.8L9.2 17.8L3.2 20.8Z" fill="#d4a373" stroke="#5c3d2e" stroke-width="1.2" stroke-linejoin="round"></path>' +
-    '<path d="M6.2 14.8L15.2 5.8L18.2 8.8L9.2 17.8Z" fill="#faf7f2" stroke="#5c3d2e" stroke-width="1.2" stroke-linejoin="round"></path>' +
-    '<path d="M15.2 5.8L17.4 4.1L19.9 6.6L18.2 8.8Z" fill="#f97316"></path>' +
-    '<circle cx="18.1" cy="5.9" r="1.7" fill="#ef4444"></circle>' +
-    '<path d="M19.5 3.6C20.4 2.7 19.7 1.8 20.7 1.0" stroke="#e5e7eb" stroke-width="1.5" stroke-linecap="round" opacity="0.9"></path>' +
-    '<path d="M21.4 5.2C22.3 4.4 21.8 3.3 22.8 2.6" stroke="#e5e7eb" stroke-width="1.3" stroke-linecap="round" opacity="0.72"></path>' +
-    "</svg>";
-  const JOHN_BOOK_TABS = [
-    { id: "overview", label: "Overview" },
-    { id: "board", label: "Board" },
-    { id: "notes", label: "Notes" },
-  ];
-  const JOHN_BOOK_FILTERS = [
-    { id: "all", label: "All" },
-    { id: "john-of-all-johns", label: "John of all Johns" },
-    { id: "john", label: "Johns" },
-    { id: "idea", label: "Ideas" },
-    { id: "dispatch", label: "Dispatches" },
-  ];
-  const SVG_NS = "http://www.w3.org/2000/svg";
-
-  function parseJohnBookConvIdFromHref(href) {
-    const raw = String(href || "").trim();
-    if (!raw) return "";
-    const qIdx = raw.indexOf("?");
-    if (qIdx < 0) return "";
-    try {
-      const params = new URLSearchParams(raw.slice(qIdx + 1));
-      return String(params.get("convId") || "").trim();
-    } catch {
-      return "";
+  const onPinnedTabShortcutKeyDown = (ev) => {
+    if (!ev?.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.repeat) return;
+    let idx = -1;
+    if (typeof ev.code === "string" && /^(?:Digit|Numpad)[0-9]$/.test(ev.code)) {
+      const d = Number(ev.code.slice(-1));
+      idx = d === 0 ? 9 : d - 1;
+    } else if (typeof ev.key === "string" && /^[0-9]$/.test(ev.key)) {
+      const d = Number(ev.key);
+      idx = d === 0 ? 9 : d - 1;
+    } else if (typeof ev.keyCode === "number" && ev.keyCode >= 48 && ev.keyCode <= 57) {
+      const d = ev.keyCode - 48;
+      idx = d === 0 ? 9 : d - 1;
+    } else if (typeof ev.keyCode === "number" && ev.keyCode >= 96 && ev.keyCode <= 105) {
+      const d = ev.keyCode - 96;
+      idx = d === 0 ? 9 : d - 1;
     }
-  }
-
-  function createJohnBookPanelController() {
-    let isOpen = false;
-    let hasBook = false;
-    let pollTimer = null;
-    let fetchInFlight = false;
-    let activeTab = "overview";
-    let activeFilter = "all";
-    let currentConvId = "";
-    let pinnedConvId = "";
-    let latestPayload = null;
-    let lastRenderSig = "";
-    let destroyed = false;
-    let statusMessage = "";
-    let resizeCleanup = null;
-
-    let panelEl = null;
-    let headerRoundEl = null;
-    let headerStatusEl = null;
-    let headerMetaEl = null;
-    let tabBarEl = null;
-    let bodyEl = null;
-    let statusLineEl = null;
-
-    function formatShortTime(ts) {
-      if (!ts) return "";
-      try {
-        const d = new Date(ts);
-        if (Number.isNaN(d.getTime())) return "";
-        const hh = String(d.getHours()).padStart(2, "0");
-        const mm = String(d.getMinutes()).padStart(2, "0");
-        return `${hh}:${mm}`;
-      } catch {
-        return "";
-      }
-    }
-
-    function getTargetConvId() {
-      if (pinnedConvId) return pinnedConvId;
-      const detected = getActiveConversationId();
-      if (detected) return detected;
-      return currentConvId || "";
-    }
-
-    function removeInjectedInlineUi() {
-      for (const el of document.querySelectorAll('[data-agy-jb-sibling="1"], [data-agy-jb-icon="1"]')) {
-        el.remove();
-      }
-    }
-
-    function syncInlineTriggers() {
-      if (destroyed || !document.body) return;
-      for (const el of document.querySelectorAll('[data-agy-jb-sibling="1"]')) {
-        el.remove();
-      }
-    }
-
-    function updateBookAvailability(payload) {
-      const nextHasBook = Boolean(payload?.exists && payload?.data);
-      const changed = nextHasBook !== hasBook;
-      hasBook = nextHasBook;
-      if (hasBook || changed) {
-        syncInlineTriggers();
-      }
-    }
-
-    function computeRenderSig(payload, tab, filter, msg) {
-      if (!payload) return `empty|${tab}|${filter}|${msg}`;
-      const d = payload.data || {};
-      const tb = d.targetBar || {};
-      const entries = Array.isArray(d.entries) ? d.entries : [];
-      const seats = Array.isArray(d.seats) ? d.seats : [];
-      const builders = Array.isArray(d.dispatchedBuilders) ? d.dispatchedBuilders : [];
-      return JSON.stringify([
-        payload.convId || "",
-        Boolean(payload.exists),
-        d.updatedAt || "",
-        d.title || "",
-        d.topic || "",
-        d.round || 0,
-        d.activeHolder || "",
-        tb.label || "",
-        tb.current || "",
-        tb.target || "",
-        tb.status || "",
-        seats.map((s) => `${s?.name || ""}:${s?.role || ""}`).join(","),
-        entries.length,
-        entries.map((e) => `${e?.id || ""}:${e?.kind || ""}`).join(","),
-        builders.length,
-        builders.map((b) => `${b?.name || ""}:${b?.status || ""}`).join(","),
-        tab,
-        filter,
-        msg,
-      ]);
-    }
-
-    function makeSection(titleText, extraClass = "", headerRightEl = null) {
-      const sec = document.createElement("section");
-      sec.className = extraClass ? `agy-jb-section ${extraClass}` : "agy-jb-section";
-      const head = document.createElement("div");
-      head.className = "agy-jb-section-head";
-      const h = document.createElement("div");
-      h.className = "agy-jb-section-title";
-      h.textContent = titleText;
-      head.appendChild(h);
-      if (headerRightEl) {
-        head.appendChild(headerRightEl);
-      }
-      sec.appendChild(head);
-      return sec;
-    }
-
-    async function postJohnBookAction(payloadBody, pendingText) {
-      const convId = latestPayload?.convId || getTargetConvId();
-      if (!convId) {
-        statusMessage = "No active conversation ID detected.";
-        renderPanel(true);
-        return false;
-      }
-      if (pendingText) {
-        statusMessage = pendingText;
-        renderPanel(true);
-      }
-      try {
-        const next = await personaApiFetch("/_agy/john-book", {
-          method: "POST",
-          body: { convId, ...payloadBody },
-        });
-        latestPayload = next;
-        if (next?.convId) currentConvId = next.convId;
-        statusMessage = "";
-        updateBookAvailability(next);
-        renderPanel(true);
-        return true;
-      } catch (err) {
-        statusMessage = `Action failed: ${err?.message || "request error"}`;
-        renderPanel(true);
-        return false;
-      }
-    }
-
-    function svgEl(tag, attrs = {}) {
-      const el = document.createElementNS(SVG_NS, tag);
-      for (const [k, v] of Object.entries(attrs)) {
-        el.setAttribute(k, String(v));
-      }
-      return el;
-    }
-
-    function renderRotationGraphSection(data) {
-      const sec = makeSection("Rotation Graph", "agy-jb-graph-section");
-      const seats = Array.isArray(data?.seats) ? data.seats.filter((s) => s && typeof s === "object") : [];
-      const builders = Array.isArray(data?.dispatchedBuilders)
-        ? data.dispatchedBuilders.filter((b) => b && typeof b === "object")
-        : [];
-
-      if (seats.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "agy-jb-muted";
-        empty.textContent = "No seats recorded yet. Add a seat below to start the circle.";
-        sec.appendChild(empty);
-        return sec;
-      }
-
-      const card = document.createElement("div");
-      card.className = "agy-jb-graph-card";
-
-      const width = 380;
-      const height = 248;
-      const cx = width / 2;
-      const cy = height / 2;
-      const radius = seats.length > 6 ? 82 : 76;
-      const nodeRadius = 21;
-
-      const svg = svgEl("svg", {
-        class: "agy-jb-graph-svg",
-        viewBox: `0 0 ${width} ${height}`,
-        role: "img",
-        "aria-label": "Blunt rotation seat graph",
-      });
-
-      const defs = svgEl("defs");
-      const marker = svgEl("marker", {
-        id: "agy-jb-arrow",
-        viewBox: "0 0 10 10",
-        refX: "8",
-        refY: "5",
-        markerWidth: "6",
-        markerHeight: "6",
-        orient: "auto-start-reverse",
-      });
-      marker.appendChild(svgEl("path", { d: "M 0 1 L 10 5 L 0 9 z", fill: "#f59e0b" }));
-      defs.appendChild(marker);
-      svg.appendChild(defs);
-
-      // Subtle dashed guide circle
-      svg.appendChild(
-        svgEl("circle", {
-          cx,
-          cy,
-          r: radius,
-          class: "agy-jb-graph-ring",
-        })
-      );
-
-      // Center round indicator
-      const centerLabel = svgEl("text", {
-        x: cx,
-        y: cy - 3,
-        "text-anchor": "middle",
-        class: "agy-jb-graph-center-title",
-      });
-      centerLabel.textContent = `Round ${Number(data?.round) || 1}`;
-      svg.appendChild(centerLabel);
-
-      const centerSub = svgEl("text", {
-        x: cx,
-        y: cy + 12,
-        "text-anchor": "middle",
-        class: "agy-jb-graph-center-sub",
-      });
-      centerSub.textContent = data?.activeHolder ? `${data.activeHolder} holding` : "idle circle";
-      svg.appendChild(centerSub);
-
-      const activeName = String(data?.activeHolder || "").trim().toLowerCase();
-      const coords = seats.map((seat, idx) => {
-        const angle = -Math.PI / 2 + (idx / seats.length) * Math.PI * 2;
-        return {
-          seat,
-          idx,
-          angle,
-          x: cx + Math.cos(angle) * radius,
-          y: cy + Math.sin(angle) * radius,
-        };
-      });
-
-      const activeIdx = coords.findIndex(
-        (c) => String(c.seat.name || "").trim().toLowerCase() === activeName
-      );
-
-      // Directed arrow from activeHolder to next seat in rotation
-      if (activeIdx >= 0 && coords.length > 1) {
-        const from = coords[activeIdx];
-        const to = coords[(activeIdx + 1) % coords.length];
-        const dx = to.x - from.x;
-        const dy = to.y - from.y;
-        const dist = Math.hypot(dx, dy) || 1;
-        const startX = from.x + (dx / dist) * (nodeRadius + 4);
-        const startY = from.y + (dy / dist) * (nodeRadius + 4);
-        const endX = to.x - (dx / dist) * (nodeRadius + 7);
-        const endY = to.y - (dy / dist) * (nodeRadius + 7);
-        svg.appendChild(
-          svgEl("line", {
-            x1: startX.toFixed(1),
-            y1: startY.toFixed(1),
-            x2: endX.toFixed(1),
-            y2: endY.toFixed(1),
-            class: "agy-jb-graph-arrow",
-            "marker-end": "url(#agy-jb-arrow)",
-          })
-        );
-      }
-
-      // Dashed edges from dre to dispatched builder spurts
-      if (builders.length > 0) {
-        const dreCoord =
-          coords.find((c) => String(c.seat.name || "").trim().toLowerCase() === "dre") ||
-          coords[coords.length - 1];
-        const maxBuilders = Math.min(builders.length, 4);
-        for (let i = 0; i < maxBuilders; i += 1) {
-          const b = builders[i];
-          const spread = (i - (maxBuilders - 1) / 2) * 0.42;
-          const bAngle = dreCoord.angle + spread;
-          const bx = Math.max(26, Math.min(width - 26, dreCoord.x + Math.cos(bAngle) * 44));
-          const by = Math.max(20, Math.min(height - 20, dreCoord.y + Math.sin(bAngle) * 44));
-          svg.appendChild(
-            svgEl("line", {
-              x1: dreCoord.x.toFixed(1),
-              y1: dreCoord.y.toFixed(1),
-              x2: bx.toFixed(1),
-              y2: by.toFixed(1),
-              class: "agy-jb-graph-builder-edge",
-            })
-          );
-          const bGroup = svgEl("g", { class: "agy-jb-graph-builder" });
-          bGroup.appendChild(svgEl("circle", { cx: bx.toFixed(1), cy: by.toFixed(1), r: "8" }));
-          const bTitle = svgEl("title");
-          bTitle.textContent = `${b.name || "builder"} (${b.status || "working"})`;
-          bGroup.appendChild(bTitle);
-          const bTxt = svgEl("text", {
-            x: bx.toFixed(1),
-            y: (by + 3).toFixed(1),
-            "text-anchor": "middle",
-            class: "agy-jb-graph-builder-label",
-          });
-          bTxt.textContent = "B";
-          bGroup.appendChild(bTxt);
-          svg.appendChild(bGroup);
-        }
-      }
-
-      // Seat nodes
-      for (const c of coords) {
-        const name = String(c.seat.name || "seat");
-        const isActive = c.idx === activeIdx;
-        const g = svgEl("g", {
-          class: isActive ? "agy-jb-graph-node agy-jb-graph-node-active" : "agy-jb-graph-node",
-          "data-jb-seat": name,
-          role: "button",
-          tabindex: "0",
-        });
-
-        const titleTag = svgEl("title");
-        titleTag.textContent = isActive
-          ? `${name} (holding blunt)`
-          : `Click to pass the blunt to ${name}`;
-        g.appendChild(titleTag);
-
-        if (isActive) {
-          g.appendChild(
-            svgEl("circle", {
-              cx: c.x.toFixed(1),
-              cy: c.y.toFixed(1),
-              r: String(nodeRadius + 5),
-              class: "agy-jb-node-pulse",
-            })
-          );
-        }
-
-        g.appendChild(
-          svgEl("circle", {
-            cx: c.x.toFixed(1),
-            cy: c.y.toFixed(1),
-            r: String(nodeRadius),
-            class: "agy-jb-node-circle",
-          })
-        );
-
-        const iconText = svgEl("text", {
-          x: c.x.toFixed(1),
-          y: (c.y + 4).toFixed(1),
-          "text-anchor": "middle",
-          class: "agy-jb-node-icon",
-        });
-        const badgeChar = c.seat.icon ? String(c.seat.icon).slice(0, 3) : name.slice(0, 2).toUpperCase();
-        iconText.textContent = badgeChar;
-        g.appendChild(iconText);
-
-        const labelY = c.y + nodeRadius + 13;
-        const nameText = svgEl("text", {
-          x: c.x.toFixed(1),
-          y: Math.min(height - 5, labelY).toFixed(1),
-          "text-anchor": "middle",
-          class: "agy-jb-node-name",
-        });
-        nameText.textContent = name.length > 11 ? `${name.slice(0, 10)}.` : name;
-        g.appendChild(nameText);
-
-        g.addEventListener("click", () => {
-          void postJohnBookAction({ action: "pass", to: name }, `Passing blunt to ${name}...`);
-        });
-        g.addEventListener("keydown", (ev) => {
-          if (ev.key === "Enter" || ev.key === " ") {
-            ev.preventDefault();
-            void postJohnBookAction({ action: "pass", to: name }, `Passing blunt to ${name}...`);
-          }
-        });
-
-        svg.appendChild(g);
-      }
-
-      card.appendChild(svg);
-
-      const hint = document.createElement("div");
-      hint.className = "agy-jb-graph-hint";
-      hint.textContent = "Click any seat node to pass the blunt.";
-      card.appendChild(hint);
-
-      sec.appendChild(card);
-      return sec;
-    }
-
-    function renderMembersRosterSection(data) {
-      const nextRoundBtn = document.createElement("button");
-      nextRoundBtn.type = "button";
-      nextRoundBtn.className = "agy-jb-mini-btn";
-      nextRoundBtn.textContent = "Next Round";
-      nextRoundBtn.addEventListener("click", () => {
-        void postJohnBookAction({ action: "nextRound" }, "Advancing round...");
-      });
-
-      const sec = makeSection("Members & Rotation", "agy-jb-roster-section", nextRoundBtn);
-      const seats = Array.isArray(data?.seats) ? data.seats.filter((s) => s && typeof s === "object") : [];
-      const entries = Array.isArray(data?.entries) ? data.entries : [];
-      const activeName = String(data?.activeHolder || "").trim().toLowerCase();
-
-      const hitCounts = new Map();
-      for (const e of entries) {
-        const s = String(e?.seat || "").trim().toLowerCase();
-        if (s) hitCounts.set(s, (hitCounts.get(s) || 0) + 1);
-      }
-
-      const list = document.createElement("div");
-      list.className = "agy-jb-roster-list";
-      if (seats.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "agy-jb-muted";
-        empty.textContent = "No seats in rotation yet.";
-        list.appendChild(empty);
-      } else {
-        for (const seat of seats) {
-          const name = String(seat.name || "seat");
-          const lower = name.trim().toLowerCase();
-          const isActive = Boolean(activeName && lower === activeName);
-          const hits = hitCounts.get(lower) || 0;
-
-          const row = document.createElement("div");
-          row.className = isActive ? "agy-jb-roster-row agy-jb-seat-active" : "agy-jb-roster-row";
-          if (isActive) row.setAttribute("data-active-holder", "1");
-
-          const left = document.createElement("div");
-          left.className = "agy-jb-roster-main";
-          const dot = document.createElement("span");
-          dot.className = "agy-jb-seat-dot";
-          left.appendChild(dot);
-
-          const info = document.createElement("div");
-          info.className = "agy-jb-seat-text";
-          const nameEl = document.createElement("div");
-          nameEl.className = "agy-jb-seat-name";
-          nameEl.textContent = seat.icon ? `${seat.icon} ${name}` : name;
-          info.appendChild(nameEl);
-
-          const metaEl = document.createElement("div");
-          metaEl.className = "agy-jb-seat-role";
-          const roleBits = [];
-          if (seat.role) roleBits.push(String(seat.role));
-          roleBits.push(isActive ? "holding blunt" : "listening & plotting");
-          roleBits.push(`${hits} ${hits === 1 ? "hit" : "hits"}`);
-          metaEl.textContent = roleBits.join(" | ");
-          info.appendChild(metaEl);
-
-          left.appendChild(info);
-          row.appendChild(left);
-
-          const actions = document.createElement("div");
-          actions.className = "agy-jb-roster-actions";
-
-          const passBtn = document.createElement("button");
-          passBtn.type = "button";
-          passBtn.className = "agy-jb-mini-btn";
-          passBtn.textContent = isActive ? "Holding" : "Pass";
-          passBtn.disabled = isActive;
-          passBtn.addEventListener("click", () => {
-            void postJohnBookAction({ action: "pass", to: name }, `Passing blunt to ${name}...`);
-          });
-          actions.appendChild(passBtn);
-
-          const rmBtn = document.createElement("button");
-          rmBtn.type = "button";
-          rmBtn.className = "agy-jb-mini-btn agy-jb-mini-danger";
-          rmBtn.textContent = "x";
-          rmBtn.title = `Remove ${name}`;
-          rmBtn.setAttribute("aria-label", `Remove ${name}`);
-          rmBtn.addEventListener("click", () => {
-            void postJohnBookAction({ action: "removeSeat", name }, `Removing ${name}...`);
-          });
-          actions.appendChild(rmBtn);
-
-          row.appendChild(actions);
-          list.appendChild(row);
-        }
-      }
-      sec.appendChild(list);
-
-      const addForm = document.createElement("form");
-      addForm.className = "agy-jb-add-seat-form";
-      const nameInput = document.createElement("input");
-      nameInput.type = "text";
-      nameInput.className = "agy-jb-input";
-      nameInput.placeholder = "Seat name (e.g. laozi)";
-      const roleInput = document.createElement("input");
-      roleInput.type = "text";
-      roleInput.className = "agy-jb-input agy-jb-input-grow";
-      roleInput.placeholder = "Role / persona";
-      const addBtn = document.createElement("button");
-      addBtn.type = "submit";
-      addBtn.className = "agy-jb-submit-btn";
-      addBtn.textContent = "Add Seat";
-
-      addForm.appendChild(nameInput);
-      addForm.appendChild(roleInput);
-      addForm.appendChild(addBtn);
-      addForm.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        const nm = nameInput.value.trim();
-        if (!nm) return;
-        const ok = await postJohnBookAction(
-          { action: "addSeat", name: nm, role: roleInput.value.trim() },
-          `Adding seat ${nm}...`
-        );
-        if (ok) {
-          nameInput.value = "";
-          roleInput.value = "";
-        }
-      });
-      sec.appendChild(addForm);
-
-      return sec;
-    }
-
-    function renderTargetBarSection(data) {
-      const sec = makeSection("Target Bar", "agy-jb-target-section");
-      const tb = data?.targetBar || {};
-      const statusRaw = String(tb.status || "grinding").toLowerCase();
-      const status = statusRaw === "proud" || statusRaw === "shame" ? statusRaw : "grinding";
-      const fillPct = status === "proud" ? 100 : status === "shame" ? 22 : 60;
-
-      const card = document.createElement("div");
-      card.className = `agy-jb-target-card agy-jb-status-${status}`;
-
-      const topRow = document.createElement("div");
-      topRow.className = "agy-jb-target-top";
-
-      const labelEl = document.createElement("div");
-      labelEl.className = "agy-jb-target-label";
-      labelEl.textContent = tb.label || "No target bar locked yet";
-      topRow.appendChild(labelEl);
-
-      const pillGroup = document.createElement("div");
-      pillGroup.className = "agy-jb-status-switcher";
-      for (const st of ["shame", "grinding", "proud"]) {
-        const pillBtn = document.createElement("button");
-        pillBtn.type = "button";
-        pillBtn.className = `agy-jb-status-pill agy-jb-pill-${st}${st === status ? " agy-jb-pill-active" : ""}`;
-        pillBtn.textContent = st === "proud" ? "PRIDE" : st.toUpperCase();
-        pillBtn.title = `Set target bar status to ${st}`;
-        pillBtn.addEventListener("click", () => {
-          if (st === status) return;
-          void postJohnBookAction({ action: "setTargetBar", status: st }, `Setting status to ${st}...`);
-        });
-        pillGroup.appendChild(pillBtn);
-      }
-      topRow.appendChild(pillGroup);
-      card.appendChild(topRow);
-
-      const metricsRow = document.createElement("div");
-      metricsRow.className = "agy-jb-target-metrics";
-      const curSpan = document.createElement("span");
-      curSpan.textContent = `Current: ${tb.current || "-"}`;
-      const tgtSpan = document.createElement("span");
-      tgtSpan.textContent = `Target: ${tb.target || "-"}`;
-      metricsRow.appendChild(curSpan);
-      metricsRow.appendChild(tgtSpan);
-      card.appendChild(metricsRow);
-
-      const track = document.createElement("div");
-      track.className = "agy-jb-meter-track";
-      const fill = document.createElement("div");
-      fill.className = `agy-jb-meter-fill agy-jb-fill-${status}`;
-      fill.style.width = `${fillPct}%`;
-      track.appendChild(fill);
-      card.appendChild(track);
-
-      sec.appendChild(card);
-      return sec;
-    }
-
-    function renderSpotlightSection(entries) {
-      const sec = makeSection("John of all Johns", "agy-jb-spotlight-section");
-      const crowned = entries.filter((e) => e && e.kind === "john-of-all-johns");
-      if (crowned.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "agy-jb-muted";
-        empty.textContent = "No crowned breakthroughs yet. Crown any hit on the Board tab.";
-        sec.appendChild(empty);
-        return sec;
-      }
-      const list = document.createElement("div");
-      list.className = "agy-jb-spotlight-list";
-      for (const entry of crowned) {
-        const card = document.createElement("div");
-        card.className = "agy-jb-spotlight-card";
-        const head = document.createElement("div");
-        head.className = "agy-jb-entry-head";
-        const badge = document.createElement("span");
-        badge.className = "agy-jb-kind-badge agy-jb-kind-john-of-all-johns";
-        badge.textContent = "[JOHN OF ALL JOHNS]";
-        head.appendChild(badge);
-        const meta = document.createElement("span");
-        meta.className = "agy-jb-entry-meta";
-        meta.textContent = `${entry.seat || "circle"} | R${entry.round ?? 1}${entry.timestamp ? " | " + formatShortTime(entry.timestamp) : ""}`;
-        head.appendChild(meta);
-        card.appendChild(head);
-        if (entry.title) {
-          const titleEl = document.createElement("div");
-          titleEl.className = "agy-jb-entry-title";
-          titleEl.textContent = String(entry.title);
-          card.appendChild(titleEl);
-        }
-        const textEl = document.createElement("div");
-        textEl.className = "agy-jb-entry-text";
-        textEl.textContent = String(entry.text || "");
-        card.appendChild(textEl);
-        list.appendChild(card);
-      }
-      sec.appendChild(list);
-      return sec;
-    }
-
-    function renderBoardTab(data, entries) {
-      const wrap = document.createElement("div");
-      wrap.className = "agy-jb-board-tab";
-
-      const filterRow = document.createElement("div");
-      filterRow.className = "agy-jb-filters";
-      for (const f of JOHN_BOOK_FILTERS) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = activeFilter === f.id ? "agy-jb-filter-pill agy-jb-filter-active" : "agy-jb-filter-pill";
-        btn.setAttribute("data-jb-filter", f.id);
-        btn.textContent = f.label;
-        btn.addEventListener("click", () => {
-          if (activeFilter === f.id) return;
-          activeFilter = f.id;
-          renderPanel(true);
-        });
-        filterRow.appendChild(btn);
-      }
-      wrap.appendChild(filterRow);
-
-      const filtered = entries.filter((e) => {
-        if (!e || typeof e !== "object") return false;
-        if (activeFilter === "all") return true;
-        return e.kind === activeFilter;
-      });
-
-      const list = document.createElement("div");
-      list.className = "agy-jb-feed-list";
-      if (filtered.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "agy-jb-muted";
-        empty.textContent = "No matching entries yet.";
-        list.appendChild(empty);
-      } else {
-        for (const entry of filtered) {
-          const item = document.createElement("div");
-          item.className = `agy-jb-entry agy-jb-entry-${entry.kind || "note"}`;
-
-          const head = document.createElement("div");
-          head.className = "agy-jb-entry-head";
-          const badge = document.createElement("span");
-          badge.className = `agy-jb-kind-badge agy-jb-kind-${entry.kind || "note"}`;
-          badge.textContent =
-            entry.kind === "john-of-all-johns"
-              ? "JOHN OF ALL JOHNS"
-              : String(entry.kind || "note").toUpperCase();
-          head.appendChild(badge);
-
-          const meta = document.createElement("span");
-          meta.className = "agy-jb-entry-meta";
-          meta.textContent = `${entry.seat || "circle"} | R${entry.round ?? 1}${entry.timestamp ? " | " + formatShortTime(entry.timestamp) : ""}`;
-          head.appendChild(meta);
-          item.appendChild(head);
-
-          if (entry.title) {
-            const titleEl = document.createElement("div");
-            titleEl.className = "agy-jb-entry-title";
-            titleEl.textContent = String(entry.title);
-            item.appendChild(titleEl);
-          }
-
-          const textEl = document.createElement("div");
-          textEl.className = "agy-jb-entry-text";
-          textEl.textContent = String(entry.text || "");
-          item.appendChild(textEl);
-
-          if (entry.kind !== "john-of-all-johns" && entry.id) {
-            const actions = document.createElement("div");
-            actions.className = "agy-jb-entry-actions";
-            const crownBtn = document.createElement("button");
-            crownBtn.type = "button";
-            crownBtn.className = "agy-jb-crown-btn";
-            crownBtn.textContent = "Crown John of all Johns";
-            crownBtn.addEventListener("click", () => {
-              void postJohnBookAction({ action: "crown", entryId: entry.id }, "Crowning entry...");
-            });
-            actions.appendChild(crownBtn);
-            item.appendChild(actions);
-          }
-
-          list.appendChild(item);
-        }
-      }
-      wrap.appendChild(list);
-
-      // Bottom composer
-      const form = document.createElement("form");
-      form.className = "agy-jb-quick-form";
-
-      const formTop = document.createElement("div");
-      formTop.className = "agy-jb-quick-row";
-
-      const seatSel = document.createElement("select");
-      seatSel.className = "agy-jb-select";
-      seatSel.setAttribute("aria-label", "Seat");
-      const seatNames = Array.isArray(data?.seats)
-        ? data.seats.map((s) => String(s?.name || "").trim()).filter(Boolean)
-        : [];
-      const composerSeats = Array.from(new Set([...seatNames, "dre", "user"]));
-      for (const sName of composerSeats) {
-        const opt = document.createElement("option");
-        opt.value = sName;
-        opt.textContent = sName;
-        if (data?.activeHolder && sName.toLowerCase() === String(data.activeHolder).toLowerCase()) {
-          opt.selected = true;
-        }
-        seatSel.appendChild(opt);
-      }
-      formTop.appendChild(seatSel);
-
-      const kindSel = document.createElement("select");
-      kindSel.className = "agy-jb-select";
-      kindSel.setAttribute("aria-label", "Entry kind");
-      for (const [val, lbl] of [
-        ["john", "John"],
-        ["idea", "Idea"],
-        ["note", "Note"],
-        ["dispatch", "Dispatch"],
-        ["john-of-all-johns", "John of all Johns"],
-      ]) {
-        const opt = document.createElement("option");
-        opt.value = val;
-        opt.textContent = lbl;
-        kindSel.appendChild(opt);
-      }
-      formTop.appendChild(kindSel);
-
-      const titleInput = document.createElement("input");
-      titleInput.type = "text";
-      titleInput.className = "agy-jb-input";
-      titleInput.placeholder = "Optional title...";
-      formTop.appendChild(titleInput);
-      form.appendChild(formTop);
-
-      const formBottom = document.createElement("div");
-      formBottom.className = "agy-jb-quick-row";
-
-      const textInput = document.createElement("input");
-      textInput.type = "text";
-      textInput.className = "agy-jb-input agy-jb-input-grow";
-      textInput.placeholder = "Drop a hit, john, myth-bust, or dispatch...";
-      formBottom.appendChild(textInput);
-
-      const addBtn = document.createElement("button");
-      addBtn.type = "submit";
-      addBtn.className = "agy-jb-submit-btn";
-      addBtn.textContent = "Post";
-      formBottom.appendChild(addBtn);
-      form.appendChild(formBottom);
-
-      form.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        const txt = textInput.value.trim();
-        if (!txt) return;
-        const entry = {
-          kind: kindSel.value || "john",
-          seat: seatSel.value || "user",
-          text: txt,
-        };
-        if (titleInput.value.trim()) entry.title = titleInput.value.trim();
-        const ok = await postJohnBookAction({ entry }, "Posting entry...");
-        if (ok) {
-          titleInput.value = "";
-          textInput.value = "";
-        }
-      });
-      wrap.appendChild(form);
-
-      return wrap;
-    }
-
-    function renderNotesTab(data, entries) {
-      const wrap = document.createElement("div");
-      wrap.className = "agy-jb-notes-tab";
-
-      // 1. dre's Structured Notes
-      const notesSec = makeSection("dre's Structured Notes", "agy-jb-notes-section");
-      const dreNotes = entries.filter(
-        (e) => e && (e.kind === "note" || String(e.seat || "").toLowerCase() === "dre")
-      );
-      if (dreNotes.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "agy-jb-muted";
-        empty.textContent = "No notes from dre yet.";
-        notesSec.appendChild(empty);
-      } else {
-        const list = document.createElement("div");
-        list.className = "agy-jb-feed-list";
-        for (const entry of dreNotes) {
-          const item = document.createElement("div");
-          item.className = "agy-jb-entry";
-          const head = document.createElement("div");
-          head.className = "agy-jb-entry-head";
-          const badge = document.createElement("span");
-          badge.className = `agy-jb-kind-badge agy-jb-kind-${entry.kind || "note"}`;
-          badge.textContent = String(entry.kind || "note").toUpperCase();
-          head.appendChild(badge);
-          const meta = document.createElement("span");
-          meta.className = "agy-jb-entry-meta";
-          meta.textContent = `${entry.seat || "dre"} | R${entry.round ?? 1}${entry.timestamp ? " | " + formatShortTime(entry.timestamp) : ""}`;
-          head.appendChild(meta);
-          item.appendChild(head);
-          if (entry.title) {
-            const titleEl = document.createElement("div");
-            titleEl.className = "agy-jb-entry-title";
-            titleEl.textContent = String(entry.title);
-            item.appendChild(titleEl);
-          }
-          const textEl = document.createElement("div");
-          textEl.className = "agy-jb-entry-text";
-          textEl.textContent = String(entry.text || "");
-          item.appendChild(textEl);
-          list.appendChild(item);
-        }
-        notesSec.appendChild(list);
-      }
-      wrap.appendChild(notesSec);
-
-      // 2. Whipped-Out Johns
-      const johnsSec = makeSection("Whipped-Out Johns", "agy-jb-johns-section");
-      const johns = entries.filter(
-        (e) => e && (e.kind === "john" || e.kind === "john-of-all-johns")
-      );
-      if (johns.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "agy-jb-muted";
-        empty.textContent = "No johns whipped out yet.";
-        johnsSec.appendChild(empty);
-      } else {
-        const list = document.createElement("div");
-        list.className = "agy-jb-feed-list";
-        for (const j of johns) {
-          const item = document.createElement("div");
-          item.className = `agy-jb-entry agy-jb-entry-${j.kind}`;
-          const head = document.createElement("div");
-          head.className = "agy-jb-entry-head";
-          const badge = document.createElement("span");
-          badge.className = `agy-jb-kind-badge agy-jb-kind-${j.kind}`;
-          badge.textContent = j.kind === "john-of-all-johns" ? "JOHN OF ALL JOHNS" : "JOHN";
-          head.appendChild(badge);
-          const meta = document.createElement("span");
-          meta.className = "agy-jb-entry-meta";
-          meta.textContent = `${j.seat || "circle"} | R${j.round ?? 1}`;
-          head.appendChild(meta);
-          item.appendChild(head);
-          if (j.title) {
-            const t = document.createElement("div");
-            t.className = "agy-jb-entry-title";
-            t.textContent = String(j.title);
-            item.appendChild(t);
-          }
-          const body = document.createElement("div");
-          body.className = "agy-jb-entry-text";
-          body.textContent = String(j.text || "");
-          item.appendChild(body);
-          list.appendChild(item);
-        }
-        johnsSec.appendChild(list);
-      }
-      wrap.appendChild(johnsSec);
-
-      // 3. Swarm Spurts table
-      const spurtsSec = makeSection("Swarm Spurts", "agy-jb-spurts-section");
-      const builders = Array.isArray(data?.dispatchedBuilders) ? data.dispatchedBuilders : [];
-      if (builders.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "agy-jb-muted";
-        empty.textContent = "No builder agents dispatched yet.";
-        spurtsSec.appendChild(empty);
-      } else {
-        const table = document.createElement("table");
-        table.className = "agy-jb-spurts-table";
-        const thead = document.createElement("thead");
-        const headRow = document.createElement("tr");
-        for (const col of ["Builder", "John", "Model", "Status"]) {
-          const th = document.createElement("th");
-          th.textContent = col;
-          headRow.appendChild(th);
-        }
-        thead.appendChild(headRow);
-        table.appendChild(thead);
-
-        const tbody = document.createElement("tbody");
-        for (const b of builders) {
-          if (!b || typeof b !== "object") continue;
-          const tr = document.createElement("tr");
-          const tdName = document.createElement("td");
-          tdName.className = "agy-jb-spurt-name";
-          tdName.textContent = String(b.name || "builder");
-          const tdJohn = document.createElement("td");
-          tdJohn.textContent = String(b.johnTitle || "-");
-          const tdModel = document.createElement("td");
-          tdModel.textContent = String(b.model || "default");
-          const tdStatus = document.createElement("td");
-          const stSpan = document.createElement("span");
-          stSpan.className = "agy-jb-spurt-status";
-          stSpan.textContent = String(b.status || "working");
-          tdStatus.appendChild(stSpan);
-          tr.append(tdName, tdJohn, tdModel, tdStatus);
-          tbody.appendChild(tr);
-        }
-        table.appendChild(tbody);
-        spurtsSec.appendChild(table);
-      }
-      wrap.appendChild(spurtsSec);
-
-      // 4. Collapsible John Book Internals (JSON)
-      const internalsSec = makeSection("John Book Internals (JSON)", "agy-jb-internals-section");
-      const details = document.createElement("details");
-      details.className = "agy-jb-internals";
-      const summary = document.createElement("summary");
-      summary.className = "agy-jb-internals-summary";
-      summary.textContent = "Inspect raw john-book.json";
-      details.appendChild(summary);
-
-      const jsonText = JSON.stringify(data || {}, null, 2);
-      const copyBar = document.createElement("div");
-      copyBar.className = "agy-jb-internals-bar";
-      const copyBtn = document.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "agy-jb-mini-btn";
-      copyBtn.textContent = "Copy JSON";
-      copyBtn.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard?.writeText?.(jsonText);
-          copyBtn.textContent = "Copied";
-          setTimeout(() => {
-            if (copyBtn.isConnected) copyBtn.textContent = "Copy JSON";
-          }, 1400);
-        } catch {
-          copyBtn.textContent = "Copy failed";
-        }
-      });
-      copyBar.appendChild(copyBtn);
-      details.appendChild(copyBar);
-
-      const pre = document.createElement("pre");
-      pre.className = "agy-jb-json-pre";
-      pre.textContent = jsonText;
-      details.appendChild(pre);
-      internalsSec.appendChild(details);
-      wrap.appendChild(internalsSec);
-
-      return wrap;
-    }
-
-    function syncTabBar() {
-      if (!tabBarEl) return;
-      for (const btn of tabBarEl.querySelectorAll("[data-jb-tab]")) {
-        const isCurrent = btn.getAttribute("data-jb-tab") === activeTab;
-        btn.classList.toggle("agy-jb-tab-active", isCurrent);
-        btn.setAttribute("aria-selected", isCurrent ? "true" : "false");
-      }
-    }
-
-    function renderPanel(force = false) {
-      if (!panelEl || !bodyEl) return;
-      const sig = computeRenderSig(latestPayload, activeTab, activeFilter, statusMessage);
-      if (!force && sig === lastRenderSig) return;
-      lastRenderSig = sig;
-
-      if (statusLineEl) {
-        statusLineEl.textContent = statusMessage;
-        statusLineEl.hidden = !statusMessage;
-      }
-
-      const data = latestPayload?.exists && latestPayload?.data ? latestPayload.data : null;
-      const tb = data?.targetBar || {};
-      const statusRaw = String(tb.status || "grinding").toLowerCase();
-      const status = statusRaw === "proud" || statusRaw === "shame" ? statusRaw : "grinding";
-
-      if (headerRoundEl) {
-        headerRoundEl.textContent = `R${Number(data?.round) || 1}`;
-      }
-      if (headerStatusEl) {
-        headerStatusEl.className = `agy-jb-status-pill agy-jb-pill-${status}`;
-        headerStatusEl.textContent = status === "proud" ? "PRIDE" : status.toUpperCase();
-      }
-      if (headerMetaEl) {
-        const bits = [];
-        if (data?.topic) bits.push(data.topic);
-        if (latestPayload?.convId) bits.push(latestPayload.convId.slice(0, 8));
-        if (data?.updatedAt) bits.push(`Updated ${formatShortTime(data.updatedAt)}`);
-        headerMetaEl.textContent = bits.join(" | ") || "Live session log";
-      }
-
-      syncTabBar();
-
-      const frag = document.createDocumentFragment();
-      const entries = Array.isArray(data?.entries) ? data.entries : [];
-      if (activeTab === "board") {
-        frag.appendChild(renderBoardTab(data, entries));
-      } else if (activeTab === "notes") {
-        frag.appendChild(renderNotesTab(data, entries));
-      } else {
-        frag.appendChild(renderRotationGraphSection(data));
-        frag.appendChild(renderMembersRosterSection(data));
-        frag.appendChild(renderTargetBarSection(data));
-        frag.appendChild(renderSpotlightSection(entries));
-      }
-
-      bodyEl.replaceChildren(frag);
-    }
-
-    async function fetchJohnBook(opts = {}) {
-      if (destroyed || fetchInFlight) return;
-      fetchInFlight = true;
-      try {
-        const explicitConvId = typeof opts.convId === "string" ? opts.convId.trim() : "";
-        const convId = explicitConvId || getTargetConvId();
-        const qs = convId ? `?convId=${encodeURIComponent(convId)}` : "";
-        const res = await personaApiFetch(`/_agy/john-book${qs}`);
-        if (destroyed) return;
-        latestPayload = res;
-        if (res?.convId) currentConvId = res.convId;
-        updateBookAvailability(res);
-        if (isOpen || opts.forceRender) {
-          renderPanel(Boolean(opts.forceRender));
-        }
-      } catch (err) {
-        if (isOpen && !destroyed) {
-          statusMessage = `Fetch failed: ${err?.message || "offline"}`;
-          renderPanel(true);
-        }
-      } finally {
-        fetchInFlight = false;
-      }
-    }
-
-    function startPolling() {
-      stopPolling();
-      pollTimer = setInterval(() => {
-        if (isOpen && !destroyed) {
-          void fetchJohnBook();
-        }
-      }, JOHN_BOOK_POLL_MS);
-    }
-
-    function syncSplitLayout(openState, widthPx) {
-      const root = document.documentElement;
-      if (!root) return;
-      if (openState) {
-        root.dataset.agyJbOpen = "1";
-        if (typeof widthPx === "number" && Number.isFinite(widthPx) && widthPx > 0) {
-          root.style.setProperty("--agy-jb-width", `${Math.round(widthPx)}px`);
-        }
-      } else {
-        delete root.dataset.agyJbOpen;
-      }
-    }
-
-    function stopPolling() {
-      if (pollTimer !== null) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-    }
-
-    function ensureDom() {
-      if (!document.body) return;
-      if (!panelEl || !document.body.contains(panelEl)) {
-        const existingPanel = document.getElementById(JOHN_BOOK_PANEL_ID);
-        if (existingPanel) existingPanel.remove();
-        panelEl = document.createElement("aside");
-        panelEl.id = JOHN_BOOK_PANEL_ID;
-        panelEl.setAttribute("role", "dialog");
-        panelEl.setAttribute("aria-label", "John Book");
-        panelEl.setAttribute("aria-hidden", "true");
-
-        const resizeHandle = document.createElement("div");
-        resizeHandle.className = "agy-jb-resize-handle";
-        resizeHandle.title = "Drag to resize John Book pane";
-        resizeHandle.addEventListener("pointerdown", (ev) => {
-          ev.preventDefault();
-          const onMove = (moveEv) => {
-            if (!panelEl) return;
-            const maxW = Math.max(360, Math.min(760, Math.floor(window.innerWidth * 0.65)));
-            const nextW = Math.max(340, Math.min(maxW, window.innerWidth - moveEv.clientX));
-            panelEl.style.width = "";
-            syncSplitLayout(isOpen, nextW);
-          };
-          const onUp = () => {
-            window.removeEventListener("pointermove", onMove);
-            window.removeEventListener("pointerup", onUp);
-            resizeCleanup = null;
-          };
-          resizeCleanup = onUp;
-          window.addEventListener("pointermove", onMove);
-          window.addEventListener("pointerup", onUp);
-        });
-        panelEl.appendChild(resizeHandle);
-
-        const header = document.createElement("header");
-        header.className = "agy-jb-header";
-
-        const titleWrap = document.createElement("div");
-        titleWrap.className = "agy-jb-header-titles";
-
-        const titleRow = document.createElement("div");
-        titleRow.className = "agy-jb-title-row";
-        const iconSpan = document.createElement("span");
-        iconSpan.className = "agy-jb-header-icon";
-        iconSpan.innerHTML = JOHN_BOOK_JOINT_SVG;
-        titleRow.appendChild(iconSpan);
-
-        const h2 = document.createElement("h2");
-        h2.className = "agy-jb-title";
-        h2.textContent = "John Book";
-        titleRow.appendChild(h2);
-
-        headerRoundEl = document.createElement("span");
-        headerRoundEl.className = "agy-jb-round-badge agy-jb-header-round";
-        headerRoundEl.textContent = "R1";
-        titleRow.appendChild(headerRoundEl);
-
-        headerStatusEl = document.createElement("span");
-        headerStatusEl.className = "agy-jb-status-pill agy-jb-pill-grinding";
-        headerStatusEl.textContent = "GRINDING";
-        titleRow.appendChild(headerStatusEl);
-        titleWrap.appendChild(titleRow);
-
-        headerMetaEl = document.createElement("div");
-        headerMetaEl.className = "agy-jb-subtitle";
-        headerMetaEl.textContent = "Live session log";
-        titleWrap.appendChild(headerMetaEl);
-        header.appendChild(titleWrap);
-
-        const controls = document.createElement("div");
-        controls.className = "agy-jb-header-controls";
-
-        const refreshBtn = document.createElement("button");
-        refreshBtn.type = "button";
-        refreshBtn.className = "agy-jb-icon-btn";
-        refreshBtn.textContent = "Refresh";
-        refreshBtn.addEventListener("click", () => {
-          void fetchJohnBook({ forceRender: true });
-        });
-        controls.appendChild(refreshBtn);
-
-        const closeBtn = document.createElement("button");
-        closeBtn.type = "button";
-        closeBtn.className = "agy-jb-icon-btn";
-        closeBtn.textContent = "Close";
-        closeBtn.title = "Close (Esc / Alt+J)";
-        closeBtn.addEventListener("click", () => {
-          close();
-        });
-        controls.appendChild(closeBtn);
-
-        header.appendChild(controls);
-        panelEl.appendChild(header);
-
-        tabBarEl = document.createElement("nav");
-        tabBarEl.className = "agy-jb-tabs";
-        tabBarEl.setAttribute("role", "tablist");
-        tabBarEl.setAttribute("aria-label", "John Book sections");
-        for (const tab of JOHN_BOOK_TABS) {
-          const tBtn = document.createElement("button");
-          tBtn.type = "button";
-          tBtn.className = "agy-jb-tab-btn";
-          tBtn.setAttribute("role", "tab");
-          tBtn.setAttribute("data-jb-tab", tab.id);
-          tBtn.setAttribute("aria-selected", tab.id === activeTab ? "true" : "false");
-          tBtn.textContent = tab.label;
-          tBtn.addEventListener("click", () => {
-            if (activeTab === tab.id) return;
-            activeTab = tab.id;
-            renderPanel(true);
-          });
-          tabBarEl.appendChild(tBtn);
-        }
-        panelEl.appendChild(tabBarEl);
-
-        statusLineEl = document.createElement("div");
-        statusLineEl.className = "agy-jb-status-line";
-        statusLineEl.hidden = true;
-        panelEl.appendChild(statusLineEl);
-
-        bodyEl = document.createElement("div");
-        bodyEl.className = "agy-jb-body";
-        panelEl.appendChild(bodyEl);
-
-        document.body.appendChild(panelEl);
-      }
-    }
-
-    function open(convIdOverride) {
-      if (destroyed) return;
-      const override = typeof convIdOverride === "string" ? convIdOverride.trim() : "";
-      pinnedConvId = override;
-      if (override) {
-        currentConvId = override;
-      }
-      ensureDom();
-      isOpen = true;
-      syncSplitLayout(true);
-      if (panelEl) {
-        panelEl.classList.add("agy-jb-open");
-        panelEl.setAttribute("aria-hidden", "false");
-      }
-      renderPanel(true);
-      void fetchJohnBook({ forceRender: true, convId: override || undefined });
-      startPolling();
-    }
-
-    function close() {
-      isOpen = false;
-      syncSplitLayout(false);
-      stopPolling();
-      if (panelEl) {
-        panelEl.classList.remove("agy-jb-open");
-        panelEl.setAttribute("aria-hidden", "true");
-      }
-    }
-
-    function toggle() {
-      if (isOpen) close();
-      else open();
-    }
-
-    function onKeyDown(ev) {
-      if (destroyed) return;
-      if (ev.altKey && !ev.ctrlKey && !ev.metaKey && String(ev.key || "").toLowerCase() === "j") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        toggle();
-        return;
-      }
-      if (isOpen && ev.key === "Escape") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        close();
-      }
-    }
-
-    function onConversationChange() {
-      if (destroyed) return;
-      pinnedConvId = "";
-      const next = getActiveConversationId();
-      if (next) currentConvId = next;
-      void fetchJohnBook({ forceRender: isOpen });
-    }
-
-    function init() {
-      ensureDom();
-      document.addEventListener("keydown", onKeyDown, true);
-      void fetchJohnBook();
-    }
-
-    function cleanup() {
-      destroyed = true;
-      syncSplitLayout(false);
-      document.documentElement?.style?.removeProperty("--agy-jb-width");
-      stopPolling();
-      if (resizeCleanup) {
-        resizeCleanup();
-        resizeCleanup = null;
-      }
-      document.removeEventListener("keydown", onKeyDown, true);
-      removeInjectedInlineUi();
-      if (panelEl) {
-        panelEl.remove();
-        panelEl = null;
-      }
-      headerRoundEl = null;
-      headerStatusEl = null;
-      headerMetaEl = null;
-      tabBarEl = null;
-      bodyEl = null;
-      statusLineEl = null;
-    }
-
-    return {
-      init,
-      open,
-      close,
-      toggle,
-      refresh: () => fetchJohnBook({ forceRender: true }),
-      isOpen: () => isOpen,
-      hasBook: () => hasBook,
-      syncInlineTriggers,
-      onConversationChange,
-      cleanup,
-    };
-  }
-
-  johnBookController = createJohnBookPanelController();
-  johnBookController.init();
-  const onJohnBookInlineClick = (ev) => {
-    const target = ev.target;
-    if (!(target instanceof Element)) return;
-    const triggerEl = target.closest(`${JOHN_BOOK_LINK_SELECTOR}, .agy-jb-inline-btn`);
-    if (!triggerEl) return;
-    const href = triggerEl.getAttribute("href") || "";
-    const convIdFromHref =
-      parseJohnBookConvIdFromHref(href) || triggerEl.getAttribute("data-conv-id") || "";
+    if (idx < 0 || idx > 9) return;
+    if (!activatePinnedTabIndex(idx)) return;
     ev.preventDefault();
     ev.stopPropagation();
-    johnBookController.open(convIdFromHref);
+    ev.stopImmediatePropagation?.();
   };
-  document.addEventListener("click", onJohnBookInlineClick, true);
-  window.__agyJohnBook = {
-    open: johnBookController.open,
-    close: johnBookController.close,
-    toggle: johnBookController.toggle,
-    refresh: johnBookController.refresh,
-    isOpen: johnBookController.isOpen,
-    hasBook: johnBookController.hasBook,
-    syncInlineTriggers: johnBookController.syncInlineTriggers,
-  };
+  window.addEventListener("keydown", onPinnedTabShortcutKeyDown, true);
 
   let lastThreadUrlKey = `${window.location?.pathname || ""}${window.location?.search || ""}${window.location?.hash || ""}`;
   const onThreadUrlChange = () => {
@@ -14537,9 +13246,6 @@ html.agy-custom-theme-active .agy-btn-primary {
     const convChanged = nextConvId !== lastActiveConversationId;
     if (convChanged && isModEnabled("personaMod")) {
       syncComposerModelTriggerLabel();
-    }
-    if (convChanged) {
-      johnBookController.onConversationChange();
     }
     scheduleDomScan(convChanged);
   };
@@ -14576,7 +13282,10 @@ html.agy-custom-theme-active .agy-btn-primary {
     window.removeEventListener("hashchange", onThreadUrlChange);
     document.removeEventListener("click", onNativeModelOptionClick, true);
     document.removeEventListener("click", onModelPickerClick, true);
-    document.removeEventListener("keydown", onPinnedTabShortcutKeyDown, true);
+    window.removeEventListener("keydown", onPinnedTabShortcutKeyDown, true);
+    if (window.__agyActivatePinnedTabIndex === activatePinnedTabIndex) {
+      delete window.__agyActivatePinnedTabIndex;
+    }
     clearModelPickerTimers();
     if (submenuCloseTimer) {
       clearTimeout(submenuCloseTimer);
@@ -14630,12 +13339,6 @@ html.agy-custom-theme-active .agy-btn-primary {
     window.__agyMultiMonitorUi?.destroy?.();
     tabAutocompleteHandle?.destroy?.();
     tabAutocompleteHandle = null;
-    document.removeEventListener("click", onJohnBookInlineClick, true);
-    johnBookController.cleanup();
-    for (const el of document.querySelectorAll('[data-agy-jb-sibling="1"], [data-agy-jb-icon="1"]')) {
-      el.remove();
-    }
-    delete window.__agyJohnBook;
     removeInjectedAccountsTab();
     restoreHiddenNativeSidebarSettings();
     closeAppearanceModal();
@@ -14662,7 +13365,6 @@ html.agy-custom-theme-active .agy-btn-primary {
       "agy-settings-backgrounds-tab",
       "agy-settings-backgrounds-view",
       "agy-tab-ghost-overlay",
-      JOHN_BOOK_PANEL_ID,
     ]) {
       const el = document.getElementById(id);
       if (el) el.remove();
