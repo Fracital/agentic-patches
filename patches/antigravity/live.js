@@ -5331,7 +5331,7 @@
       }
     };
 
-    const buildOptionRow = (targetId, displayLabel, isActive, logoSvg, isOrchestratorSubmenu, popEl) => {
+    const buildOptionRow = (targetId, displayLabel, isActive, logoSvg, isOrchestratorSubmenu, popEl, inlineBaseLabel = "") => {
       const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
       const hasEffort = levels.length > 0;
       const row = document.createElement("div");
@@ -5362,13 +5362,15 @@
       labelSpan.textContent = displayLabel;
       row.appendChild(labelSpan);
 
-      if (hasEffort) {
-        const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
-        if (currentLevel && THINKING_LEVEL_LABELS[currentLevel]) {
+      if (hasEffort || inlineBaseLabel) {
+        const currentLevel = hasEffort ? getActiveThinkingLevel(cachedPersonaState, targetId) : "";
+        const effortPart = currentLevel && THINKING_LEVEL_LABELS[currentLevel] ? THINKING_LEVEL_LABELS[currentLevel] : "";
+        const combined = [inlineBaseLabel, effortPart].filter(Boolean).join(" ");
+        if (combined) {
           const effortLbl = document.createElement("span");
           effortLbl.setAttribute("data-agy-effort-inline-label", "1");
           effortLbl.className = "shrink-0 opacity-70 text-sm";
-          effortLbl.textContent = THINKING_LEVEL_LABELS[currentLevel];
+          effortLbl.textContent = combined;
           row.appendChild(effortLbl);
         }
       }
@@ -5514,287 +5516,14 @@
         );
       }
 
-      if (personas.length > 0) {
-        const activePersona = personas.find((p) => activeVariant.startsWith(`${p.id}@`)) || null;
-        const defaultPersona = activePersona || personas[0];
-        const defaultBase = getPersonaChosenBase(cachedPersonaState, defaultPersona.id);
-        const defaultTargetId = `${defaultPersona.id}@${defaultBase}`;
-        const anyKaliActive = Boolean(activePersona);
-        const shortName = String(defaultPersona.name || "").replace(/^kali\s+/i, "");
-        const defaultBaseLabel = getPersonaBaseLabel(cachedPersonaState, defaultBase);
-
-        const openKaliFlyout = (kaliRowEl, popEl, focusFirst = false) => {
-          if (activeKaliFlyout?.row === kaliRowEl && activeKaliFlyout.el?.isConnected) {
-            clearKaliFlyoutCloseTimer();
-            positionEffortFlyout(activeKaliFlyout.el, kaliRowEl, popEl);
-            if (focusFirst) {
-              activeKaliFlyout.el.querySelector?.('[data-agy-kali-persona-row="1"]')?.focus?.();
-            }
-            return;
-          }
-          closeAllModelFlyouts();
-          if (!popEl || !popEl.isConnected) return;
-
-          const flyEl = document.createElement("div");
-          flyEl.setAttribute("role", "menu");
-          flyEl.setAttribute("aria-label", "Kali personas");
-          flyEl.setAttribute("data-testid", "agy-model-selector-kali-flyout");
-          flyEl.setAttribute("data-agy-effort-flyout", "1");
-          flyEl.className =
-            "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px min-w-56 agy-effort-flyout";
-
-          const pRows = [];
-          for (const persona of personas) {
-            const pBase = getPersonaChosenBase(cachedPersonaState, persona.id);
-            const pTargetId = `${persona.id}@${pBase}`;
-            const pBaseLabel = getPersonaBaseLabel(cachedPersonaState, pBase);
-            const pActive = activeVariant.startsWith(`${persona.id}@`);
-            const pLevels = getAvailableThinkingLevels(cachedPersonaState, pTargetId);
-            const pHasEffort = pLevels.length > 0;
-
-            const pRow = document.createElement("div");
-            pRow.setAttribute("role", "menuitem");
-            pRow.setAttribute("tabindex", "-1");
-            pRow.setAttribute("data-agy-kali-persona-row", "1");
-            pRow.setAttribute("data-agy-persona-option", "1");
-            pRow.setAttribute("aria-selected", pActive ? "true" : "false");
-            if (pHasEffort) {
-              pRow.setAttribute("aria-haspopup", "menu");
-              pRow.setAttribute("aria-expanded", "false");
-            }
-            pRow.className =
-              "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
-              (pActive ? " bg-secondary text-foreground" : "");
-
-            const pIcon = document.createElement("span");
-            pIcon.setAttribute("data-icon", "");
-            pIcon.setAttribute("aria-hidden", "true");
-            pIcon.className = "flex shrink-0 items-center justify-center";
-            pIcon.style.cssText = "width:14px;height:14px;";
-            pIcon.innerHTML = uniqueLogoSvg(KALI_LOGO_SVG);
-            pRow.appendChild(pIcon);
-
-            const pName = document.createElement("span");
-            pName.className = "min-w-0 truncate text-sm text-left";
-            pName.textContent = persona.name;
-            pRow.appendChild(pName);
-
-            const pBaseSpan = document.createElement("span");
-            pBaseSpan.className = "shrink-0 opacity-70 text-sm";
-            pBaseSpan.textContent = pBaseLabel;
-            pRow.appendChild(pBaseSpan);
-
-            const pTrail = document.createElement("span");
-            pTrail.className = "ml-auto flex shrink-0 items-center gap-1";
-            if (pActive) {
-              const pChk = document.createElement("span");
-              pChk.setAttribute("data-testid", "agy-menu-item-check");
-              pChk.setAttribute("aria-hidden", "true");
-              pChk.className = "flex shrink-0 items-center justify-center";
-              pChk.style.cssText = "width:18px;height:18px;";
-              pChk.innerHTML = CHECK_ICON_SVG;
-              pTrail.appendChild(pChk);
-            }
-            if (pHasEffort) {
-              const pChev = document.createElement("span");
-              pChev.setAttribute("aria-hidden", "true");
-              pChev.className = "agy-effort-row-chevron flex shrink-0 items-center justify-center opacity-50";
-              pChev.style.cssText = "width:18px;height:18px;";
-              pChev.innerHTML = RIGHT_CHEVRON_SVG;
-              pTrail.appendChild(pChev);
-            }
-            pRow.appendChild(pTrail);
-
-            const selectPersona = async (ev) => {
-              ev.preventDefault();
-              ev.stopPropagation();
-              closeAllModelFlyouts();
-              await savePersonaConfigPatch({ activeVariantId: pTargetId }).catch(() => {});
-              syncComposerModelTriggerLabel();
-              if (isOrchestratorSubmenu) {
-                suppressNativePersonaClearUntil = Date.now() + 500;
-                clickOrchestratorSelectFallback(popEl);
-              }
-              if (popEl && popEl.isConnected) {
-                try {
-                  popEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-                } catch {}
-              }
-            };
-
-            pRow.addEventListener("click", selectPersona);
-            if (pHasEffort) {
-              pRow.addEventListener("pointerenter", () => {
-                clearKaliFlyoutCloseTimer();
-                openEffortFlyout(pRow, pTargetId, pActive, isOrchestratorSubmenu, flyEl, false);
-              });
-              pRow.addEventListener("mouseenter", () => {
-                clearKaliFlyoutCloseTimer();
-                openEffortFlyout(pRow, pTargetId, pActive, isOrchestratorSubmenu, flyEl, false);
-              });
-              pRow.addEventListener("pointerleave", () => scheduleCloseEffortFlyout(160));
-              pRow.addEventListener("mouseleave", () => scheduleCloseEffortFlyout(160));
-              pRow.addEventListener("focus", () => {
-                clearKaliFlyoutCloseTimer();
-                openEffortFlyout(pRow, pTargetId, pActive, isOrchestratorSubmenu, flyEl, false);
-              });
-            }
-            pRow.addEventListener("keydown", (ev) => {
-              const idx = pRows.indexOf(pRow);
-              if (pHasEffort && ev.key === "ArrowRight") {
-                ev.preventDefault();
-                ev.stopPropagation();
-                openEffortFlyout(pRow, pTargetId, pActive, isOrchestratorSubmenu, flyEl, true);
-              } else if (ev.key === "ArrowDown") {
-                ev.preventDefault();
-                ev.stopPropagation();
-                pRows[(idx + 1) % pRows.length]?.focus?.();
-              } else if (ev.key === "ArrowUp") {
-                ev.preventDefault();
-                ev.stopPropagation();
-                pRows[(idx - 1 + pRows.length) % pRows.length]?.focus?.();
-              } else if (ev.key === "ArrowLeft" || ev.key === "Escape") {
-                ev.preventDefault();
-                ev.stopPropagation();
-                closeAllModelFlyouts();
-                kaliRowEl.focus?.();
-              } else if (ev.key === "Enter" || ev.key === " ") {
-                void selectPersona(ev);
-              }
-            });
-            pRows.push(pRow);
-            flyEl.appendChild(pRow);
-          }
-
-          flyEl.addEventListener("pointerenter", () => clearKaliFlyoutCloseTimer());
-          flyEl.addEventListener("mouseenter", () => clearKaliFlyoutCloseTimer());
-          flyEl.addEventListener("pointerleave", () => scheduleCloseKaliFlyout(180));
-          flyEl.addEventListener("mouseleave", () => scheduleCloseKaliFlyout(180));
-
-          const onDocKey = (ev) => {
-            if (ev.key === "Escape") closeAllModelFlyouts();
-          };
-          document.addEventListener("keydown", onDocKey, true);
-
-          flyEl.setAttribute("data-starting-style", "");
-          document.body.appendChild(flyEl);
-          positionEffortFlyout(flyEl, kaliRowEl, popEl);
-          if (typeof requestAnimationFrame === "function") {
-            requestAnimationFrame(() => {
-              requestAnimationFrame(() => {
-                if (flyEl.isConnected) flyEl.removeAttribute("data-starting-style");
-              });
-            });
-          } else {
-            flyEl.removeAttribute("data-starting-style");
-          }
-          kaliRowEl.setAttribute("aria-expanded", "true");
-          activeKaliFlyout = { el: flyEl, row: kaliRowEl, popEl, timer: null, onDocKey };
-          if (focusFirst && pRows[0]) pRows[0].focus?.();
-        };
-
-        const kaliRow = document.createElement("div");
-        kaliRow.setAttribute("role", "menuitem");
-        kaliRow.setAttribute("tabindex", "-1");
-        kaliRow.setAttribute("data-agy-persona-option", "1");
-        kaliRow.setAttribute("data-testid", "agy-model-selector-kali");
-        kaliRow.setAttribute("data-model-label", "Kali");
-        kaliRow.setAttribute("aria-selected", anyKaliActive ? "true" : "false");
-        kaliRow.setAttribute("aria-haspopup", "menu");
-        kaliRow.setAttribute("aria-expanded", "false");
-        kaliRow.className =
-          "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
-          (anyKaliActive ? " bg-secondary text-foreground" : "");
-
-        const kIcon = document.createElement("span");
-        kIcon.setAttribute("data-icon", "");
-        kIcon.setAttribute("aria-hidden", "true");
-        kIcon.className = "flex shrink-0 items-center justify-center";
-        kIcon.style.cssText = "width:14px;height:14px;";
-        kIcon.innerHTML = uniqueLogoSvg(KALI_LOGO_SVG);
-        kaliRow.appendChild(kIcon);
-
-        const kLabel = document.createElement("span");
-        kLabel.className = "shrink-0 text-sm text-left";
-        kLabel.textContent = "Kali";
-        kaliRow.appendChild(kLabel);
-
-        const kSub = document.createElement("span");
-        kSub.setAttribute("data-testid", "agy-model-selector-kali-model");
-        kSub.className = "min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap opacity-70 text-sm";
-        kSub.textContent = `${shortName} ${defaultBaseLabel}`.trim();
-        kaliRow.appendChild(kSub);
-
-        if (!isOrchestratorSubmenu) {
-          const newBadge = document.createElement("div");
-          newBadge.setAttribute("data-agy-new-badge", "1");
-          newBadge.className = "bg-secondary opacity-70 flex shrink-0 items-center gap-1 rounded-full px-1.5 text-sm whitespace-nowrap";
-          newBadge.setAttribute("title", "Kali personas via MiniMax");
-          const newBadgeText = document.createElement("span");
-          newBadgeText.textContent = "New";
-          const newBadgeInfo = document.createElement("span");
-          newBadgeInfo.className = "inline-flex h-3 w-3 flex-none items-center justify-center";
-          newBadgeInfo.setAttribute("aria-hidden", "true");
-          newBadgeInfo.innerHTML = NEW_BADGE_INFO_SVG;
-          newBadge.appendChild(newBadgeText);
-          newBadge.appendChild(newBadgeInfo);
-          kaliRow.appendChild(newBadge);
-        }
-
-        const kTrail = document.createElement("span");
-        kTrail.className = "ml-auto flex shrink-0 items-center gap-1";
-        if (anyKaliActive) {
-          const kChk = document.createElement("span");
-          kChk.setAttribute("data-testid", "agy-menu-item-check");
-          kChk.setAttribute("aria-hidden", "true");
-          kChk.className = "flex shrink-0 items-center justify-center";
-          kChk.style.cssText = "width:18px;height:18px;";
-          kChk.innerHTML = CHECK_ICON_SVG;
-          kTrail.appendChild(kChk);
-        }
-        const kChev = document.createElement("span");
-        kChev.setAttribute("aria-hidden", "true");
-        kChev.setAttribute("data-agy-effort-chevron", "1");
-        kChev.className = "agy-effort-row-chevron flex shrink-0 items-center justify-center opacity-50";
-        kChev.style.cssText = "width:18px;height:18px;";
-        kChev.innerHTML = RIGHT_CHEVRON_SVG;
-        kTrail.appendChild(kChev);
-        kaliRow.appendChild(kTrail);
-
-        kaliRow.addEventListener("pointerenter", () => openKaliFlyout(kaliRow, pop, false));
-        kaliRow.addEventListener("mouseenter", () => openKaliFlyout(kaliRow, pop, false));
-        kaliRow.addEventListener("pointerleave", () => scheduleCloseKaliFlyout(180));
-        kaliRow.addEventListener("mouseleave", () => scheduleCloseKaliFlyout(180));
-        kaliRow.addEventListener("focus", () => openKaliFlyout(kaliRow, pop, false));
-        kaliRow.addEventListener("click", async (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          closeAllModelFlyouts();
-          await savePersonaConfigPatch({ activeVariantId: defaultTargetId }).catch(() => {});
-          syncComposerModelTriggerLabel();
-          if (isOrchestratorSubmenu) {
-            suppressNativePersonaClearUntil = Date.now() + 500;
-            clickOrchestratorSelectFallback(pop);
-          }
-          if (pop && pop.isConnected) {
-            try {
-              pop.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-            } catch {}
-          }
-        });
-        kaliRow.addEventListener("keydown", (ev) => {
-          if (ev.key === "ArrowRight") {
-            ev.preventDefault();
-            ev.stopPropagation();
-            openKaliFlyout(kaliRow, pop, true);
-          } else if (ev.key === "Enter" || ev.key === " ") {
-            ev.preventDefault();
-            ev.stopPropagation();
-            kaliRow.click();
-          }
-        });
-
-        listEl.appendChild(kaliRow);
+      for (const persona of personas) {
+        const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
+        const targetId = `${persona.id}@${chosenBase}`;
+        const isActive = activeVariant.startsWith(`${persona.id}@`);
+        const baseLabel = getPersonaBaseLabel(cachedPersonaState, chosenBase);
+        listEl.appendChild(
+          buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel)
+        );
       }
 
       targetContainer.appendChild(listEl);
