@@ -58,25 +58,29 @@ test("significantWords and isPrimerRedundant match Go heuristic", () => {
   );
 });
 
-test("buildPersonaVariants includes MiniMax 2.0..M4 Highspeed and Native Agent", () => {
+test("buildPersonaVariants includes live MiniMax models and Native Agent", () => {
   const personas = [{ id: "kali-gamma", name: "Kali Gamma", system: "Be Kali Gamma." }];
   const catalog = personaMod.mergeMinimaxCatalog([{ id: "MiniMax-M5-Preview" }]);
   const variants = personaMod.buildPersonaVariants(personas, catalog);
   const names = variants.map((v) => v.displayName);
-  assert.ok(names.includes("Kali Gamma (MiniMax 2.0)"));
-  assert.ok(names.includes("Kali Gamma (MiniMax 2.5)"));
-  assert.ok(names.includes("Kali Gamma (MiniMax 2.7)"));
-  assert.ok(names.includes("Kali Gamma (MiniMax M3)"));
-  assert.ok(names.includes("Kali Gamma (MiniMax M3.1 Flash)"));
   assert.ok(names.includes("Kali Gamma (MiniMax M4)"));
-  assert.ok(names.includes("Kali Gamma (MiniMax M4 Highspeed)"));
+  assert.ok(names.includes("Kali Gamma (MiniMax M3.1 Flash)"));
+  assert.ok(names.includes("Kali Gamma (MiniMax M3)"));
+  assert.ok(names.includes("Kali Gamma (MiniMax M2.7)"));
+  assert.ok(names.includes("Kali Gamma (MiniMax M2.5)"));
   assert.ok(names.includes("Kali Gamma (MiniMax M5 Preview)"));
   assert.ok(names.includes("Kali Gamma (Native Agent)"));
+  assert.equal(names.includes("Kali Gamma (MiniMax 2.0)"), false);
+  assert.equal(names.includes("Kali Gamma (MiniMax M4 Highspeed)"), false);
 
-  assert.deepEqual(personaMod.parseVariantId("kali-gamma@minimax:MiniMax-M2"), {
+  assert.equal(personaMod.normalizeMinimaxModelId("MiniMax-M2"), "MiniMax-M2.5");
+  assert.equal(personaMod.normalizeMinimaxModelId("MiniMax-M4-Highspeed"), "MiniMax-M4");
+  assert.equal(personaMod.normalizeMinimaxModelId(""), "MiniMax-M4");
+
+  assert.deepEqual(personaMod.parseVariantId("kali-gamma@minimax:MiniMax-M4"), {
     personaId: "kali-gamma",
     backend: "minimax",
-    modelId: "MiniMax-M2",
+    modelId: "MiniMax-M4",
   });
   assert.deepEqual(personaMod.parseVariantId("kali-gamma@native"), {
     personaId: "kali-gamma",
@@ -307,7 +311,7 @@ test("Anthropic and OpenAI request/stream translators handle thinking, text, and
   assert.ok(t3.includes('"path":"."'));
 
   const oai = personaMod.geminiRequestToOpenAIChat(reqObj, persona, "MiniMax-M2");
-  assert.equal(oai.model, "MiniMax-M2");
+  assert.equal(oai.model, "MiniMax-M2.5");
   assert.equal(oai.messages[0].role, "system");
   assert.equal(oai.tools[0].function.name, "ls");
   const oaiState = {};
@@ -400,10 +404,10 @@ test("multi-account MiniMax pool, quota parsing, sync bundle, and model dropdown
       [{ id: "kali-gamma", name: "Kali Gamma", system: "Be Kali." }],
       personaMod.mergeMinimaxCatalog([])
     );
-    assert.equal(injected.models["persona:kali-gamma@minimax:MiniMax-M2"].displayName, "Kali Gamma (MiniMax 2.0)");
+    assert.equal(injected.models["persona:kali-gamma@minimax:MiniMax-M4"].displayName, "Kali Gamma (MiniMax M4)");
     assert.equal(injected.models["persona:kali-gamma@native"].displayName, "Kali Gamma (Native Agent)");
     const personaGroup = injected.agentModelSorts[0].groups.find((g) => g.groupName === "Personas");
-    assert.ok(personaGroup && personaGroup.modelIds.includes("persona:kali-gamma@minimax:MiniMax-M2"));
+    assert.ok(personaGroup && personaGroup.modelIds.includes("persona:kali-gamma@minimax:MiniMax-M4"));
 
     // Verify repeated migration with empty subject/accountId/email does not duplicate accounts.
     const dupDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mm-dedup-"));
@@ -430,4 +434,135 @@ test("multi-account MiniMax pool, quota parsing, sync bundle, and model dropdown
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("geminiRequestToAnthropicMessages normalizes uppercase schema types, correlates tool IDs, and merges same-role messages", () => {
+  const reqObj = {
+    request: {
+      contents: [
+        { role: "user", parts: [{ text: "First part" }] },
+        { role: "user", parts: [{ text: "Second part" }] },
+        {
+          role: "model",
+          parts: [
+            { text: "" },
+            { functionCall: { name: "run_cmd", args: { cmd: "ls" } } },
+          ],
+        },
+        {
+          role: "user",
+          parts: [
+            { functionResponse: { name: "run_cmd", response: { out: "ok" } } },
+          ],
+        },
+      ],
+      tools: [
+        {
+          functionDeclarations: [
+            {
+              name: "run_cmd",
+              description: "Run shell command",
+              parameters: {
+                type: "OBJECT",
+                properties: {
+                  cmd: { type: "STRING" },
+                  timeout: { type: "INTEGER" },
+                  flags: { type: "ARRAY", items: { type: "STRING" } },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    },
+  };
+
+  const anth = personaMod.geminiRequestToAnthropicMessages(reqObj, null, "MiniMax-M2");
+  assert.equal(anth.model, "MiniMax-M2.5");
+  assert.equal(anth.tools[0].input_schema.type, "object");
+  assert.equal(anth.tools[0].input_schema.properties.cmd.type, "string");
+  assert.equal(anth.tools[0].input_schema.properties.timeout.type, "integer");
+  assert.equal(anth.tools[0].input_schema.properties.flags.type, "array");
+  assert.equal(anth.tools[0].input_schema.properties.flags.items.type, "string");
+
+  assert.equal(anth.messages.length, 3);
+  assert.equal(anth.messages[0].role, "user");
+  assert.equal(anth.messages[0].content.length, 2);
+  assert.equal(anth.messages[1].role, "assistant");
+  assert.equal(anth.messages[1].content.length, 1);
+  assert.equal(anth.messages[1].content[0].type, "tool_use");
+  assert.equal(anth.messages[2].role, "user");
+  assert.equal(anth.messages[2].content[0].type, "tool_result");
+  assert.equal(anth.messages[2].content[0].tool_use_id, anth.messages[1].content[0].id);
+});
+
+test("handleMinimaxProxyRequest supports skipWriteOnStatus for multi-account failover and streams 200 directly", async () => {
+  const makeMockRes = () => {
+    const chunks = [];
+    return {
+      statusCode: 0,
+      headers: null,
+      ended: false,
+      writeHead(code, headers) {
+        this.statusCode = code;
+        this.headers = headers;
+      },
+      write(chunk) {
+        chunks.push(String(chunk));
+      },
+      end(chunk) {
+        if (chunk) chunks.push(String(chunk));
+        this.ended = true;
+      },
+      body() {
+        return chunks.join("");
+      },
+    };
+  };
+
+  const res429 = makeMockRes();
+  const r429 = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent",
+    reqBody: Buffer.from(JSON.stringify({ request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } })),
+    persona: null,
+    modelId: "MiniMax-M2",
+    authMode: "oauth",
+    accessToken: "tok_1",
+    region: "en",
+    res: res429,
+    skipWriteOnStatus: [429, 401],
+    fetchImpl: async () => ({
+      ok: false,
+      status: 429,
+      text: async () => "rate limited",
+    }),
+  });
+  assert.equal(r429.statusCode, 429);
+  assert.equal(r429.retryable, true);
+  assert.equal(res429.statusCode, 0);
+  assert.equal(res429.ended, false);
+
+  const res200 = makeMockRes();
+  const r200 = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent",
+    reqBody: Buffer.from(JSON.stringify({ request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } })),
+    persona: null,
+    modelId: "MiniMax-M2",
+    authMode: "oauth",
+    accessToken: "tok_2",
+    region: "en",
+    res: res200,
+    skipWriteOnStatus: [],
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      text: async () =>
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi back"}}\n\n' +
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n',
+    }),
+  });
+  assert.equal(r200.statusCode, 200);
+  assert.equal(res200.statusCode, 200);
+  assert.equal(res200.ended, true);
+  assert.ok(res200.body().includes("hi back"));
 });

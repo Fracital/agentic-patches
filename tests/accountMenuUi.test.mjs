@@ -338,7 +338,15 @@ test("Settings nav excludes right-hand Overview panel and keeps Mods in Settings
   assert.match(src, /Sign in with Gemini/);
   assert.match(src, /Sign in with MiniMax/);
   assert.match(src, /function enhanceOpenModelDropdown\(\)/);
-  assert.match(src, /data-agy-persona-group/);
+  assert.match(src, /data-agy-persona-option/);
+  assert.match(src, /data-agy-persona-list/);
+  assert.match(src, /MINIMAX_LOGO_SVG/);
+  assert.match(src, /KALI_LOGO_SVG/);
+  assert.match(src, /MINIMAX_LOGO_DATA_URI/);
+  assert.match(src, /model-selector-scroll-container/);
+  assert.match(src, /model-quota-panel/);
+  assert.match(src, /orchestrator-picker-default/);
+  assert.match(src, /agy-overlay-item/);
   assert.match(src, /MODELS_PERSONA_PANEL_ID/);
   assert.match(src, /function syncModelsPersonaPanel\(/);
   assert.match(src, /function syncComposerModelTriggerLabel\(/);

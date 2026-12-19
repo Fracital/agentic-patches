@@ -4343,7 +4343,7 @@
 
   function getPersonaChosenBase(state, personaId) {
     const map = state?.personaBaseModels && typeof state.personaBaseModels === "object" ? state.personaBaseModels : {};
-    return map[personaId] || "minimax:MiniMax-M2";
+    return map[personaId] || "minimax:MiniMax-M4";
   }
 
   function getPersonaBaseLabel(state, baseValue) {
@@ -4368,9 +4368,11 @@
     const catalog = Array.isArray(state?.catalog) && state.catalog.length > 0
       ? state.catalog
       : [
-          { id: "MiniMax-M2", label: "MiniMax 2.0" },
-          { id: "MiniMax-M2.5", label: "MiniMax 2.5" },
-          { id: "MiniMax-M2.7", label: "MiniMax 2.7" },
+          { id: "MiniMax-M4", label: "MiniMax M4" },
+          { id: "MiniMax-M3.1-Flash", label: "MiniMax M3.1 Flash" },
+          { id: "MiniMax-M3", label: "MiniMax M3" },
+          { id: "MiniMax-M2.7", label: "MiniMax M2.7" },
+          { id: "MiniMax-M2.5", label: "MiniMax M2.5" },
           { id: "MiniMax-M3", label: "MiniMax M3" },
           { id: "MiniMax-M3.1-Flash", label: "MiniMax M3.1 Flash" },
           { id: "MiniMax-M4", label: "MiniMax M4" },
@@ -4386,64 +4388,152 @@
     nativeOpt.value = "native";
     nativeOpt.textContent = "Native Agent";
     selectEl.appendChild(nativeOpt);
-    selectEl.value = selectedBase || "minimax:MiniMax-M2";
+    selectEl.value = selectedBase || "minimax:MiniMax-M4";
+  }
+
+  const MINIMAX_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="minimax" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" class="shrink-0 select-none" style="display:block;width:14px;height:14px;">' +
+    '<defs><linearGradient id="agy-mm-g" x1="0" y1="0" x2="1" y2="1">' +
+    '<stop offset="0%" stop-color="#ff6b6b"/><stop offset="50%" stop-color="#e23b7c"/><stop offset="100%" stop-color="#7c3aed"/>' +
+    "</linearGradient></defs>" +
+    '<rect x="2.5" y="9" width="2.6" height="6" rx="1.3" fill="url(#agy-mm-g)"/>' +
+    '<rect x="6.7" y="5.5" width="2.6" height="13" rx="1.3" fill="url(#agy-mm-g)"/>' +
+    '<rect x="10.9" y="8" width="2.6" height="8" rx="1.3" fill="url(#agy-mm-g)"/>' +
+    '<rect x="15.1" y="4" width="2.6" height="16" rx="1.3" fill="url(#agy-mm-g)"/>' +
+    '<rect x="19.3" y="8.5" width="2.6" height="7" rx="1.3" fill="url(#agy-mm-g)"/>' +
+    "</svg>";
+
+  const KALI_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="kali" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" class="shrink-0 select-none" style="display:block;width:14px;height:14px;">' +
+    '<defs><linearGradient id="agy-kali-g" x1="0" y1="0" x2="1" y2="1">' +
+    '<stop offset="0%" stop-color="#ff2e93"/><stop offset="100%" stop-color="#c084fc"/>' +
+    "</linearGradient></defs>" +
+    '<path d="M12 2.2L19.6 6.6V14.1L12 21.8L4.4 14.1V6.6L12 2.2Z" fill="url(#agy-kali-g)" fill-opacity="0.2" stroke="url(#agy-kali-g)" stroke-width="1.8" stroke-linejoin="round"/>' +
+    '<path d="M12 6.2L13.7 10.3L17.8 12L13.7 13.7L12 17.8L10.3 13.7L6.2 12L10.3 10.3L12 6.2Z" fill="url(#agy-kali-g)"/>' +
+    "</svg>";
+
+  const MINIMAX_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MINIMAX_LOGO_SVG);
+  const KALI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(KALI_LOGO_SVG);
+
+  const CHECK_ICON_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><polyline points="20 6 9 17 4 12"/></svg>';
+
+  let suppressNativePersonaClearUntil = 0;
+
+  function resolvePersonaDisplayInfo(state, activeId) {
+    if (!activeId) return null;
+    if (activeId.startsWith("raw@minimax:")) {
+      const mId = activeId.slice("raw@minimax:".length);
+      return {
+        label: getPersonaBaseLabel(state, `minimax:${mId}`),
+        logoSvg: MINIMAX_LOGO_SVG,
+        logoDataUri: MINIMAX_LOGO_DATA_URI,
+        kind: "minimax",
+      };
+    }
+    const matchPersona = (state?.personas || []).find((p) => activeId.startsWith(`${p.id}@`));
+    if (matchPersona) {
+      const baseVal = activeId.endsWith("@native") ? "native" : activeId.replace(/^[^@]+@/, "");
+      return {
+        label: `${matchPersona.name} (${getPersonaBaseLabel(state, baseVal)})`,
+        logoSvg: KALI_LOGO_SVG,
+        logoDataUri: KALI_LOGO_DATA_URI,
+        kind: "kali",
+      };
+    }
+    return { label: activeId, logoSvg: MINIMAX_LOGO_SVG, logoDataUri: MINIMAX_LOGO_DATA_URI, kind: "minimax" };
+  }
+
+  function findFirstTextNode(root) {
+    if (!root) return null;
+    try {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (node.parentElement && node.parentElement.closest?.("svg, .google-symbols")) continue;
+        if ((node.nodeValue || "").trim()) return node;
+      }
+    } catch {}
+    return null;
   }
 
   function syncComposerModelTriggerLabel() {
-    const staleBadge = document.getElementById("agy-active-persona-badge");
-    if (staleBadge) staleBadge.remove();
+    const activeId = isModEnabled("personaMod") ? (cachedPersonaState?.activeVariantId || "") : "";
+    const activeInfo = resolvePersonaDisplayInfo(cachedPersonaState, activeId);
 
-    const composer = document.querySelector('.surface-composer-card, [data-agy-role="composer"]');
-    if (!composer) return;
-    const modelBtn = composer.querySelector('button[aria-haspopup="listbox"], button[aria-haspopup="menu"]');
+    // Mutate only Text.nodeValue in place so React never throws removeChild on unmount/rerender.
+    const orchSubNodes = document.querySelectorAll('[data-testid="model-selector-orchestrator-model"]');
+    for (const sub of orchSubNodes) {
+      const tNode = findFirstTextNode(sub);
+      if (!tNode) continue;
+      if (!activeInfo) {
+        if (sub.dataset?.agyOrigOrchSubText) {
+          if (tNode.nodeValue !== sub.dataset.agyOrigOrchSubText) {
+            tNode.nodeValue = sub.dataset.agyOrigOrchSubText;
+          }
+          delete sub.dataset.agyOrigOrchSubText;
+        }
+      } else {
+        if (!sub.dataset.agyOrigOrchSubText && tNode.nodeValue) {
+          sub.dataset.agyOrigOrchSubText = tNode.nodeValue;
+        }
+        if (tNode.nodeValue !== activeInfo.label) {
+          tNode.nodeValue = activeInfo.label;
+        }
+      }
+    }
+
+    const modelBtn =
+      document.querySelector('button[data-testid="model-selector-trigger"]') ||
+      document
+        .querySelector('.surface-composer-card, [data-agy-role="composer"]')
+        ?.querySelector('button[aria-haspopup="listbox"], button[aria-haspopup="menu"]');
     if (!modelBtn) return;
 
-    const findLabelNode = (btn) => {
-      try {
-        const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
-        let node;
-        while ((node = walker.nextNode())) {
-          if (node.parentElement && node.parentElement.closest?.("svg")) continue;
-          if ((node.nodeValue || "").trim()) return node;
+    const labelEl = modelBtn.querySelector?.('[data-testid="model-selector-trigger-label"]') || modelBtn;
+    const textNode = findFirstTextNode(labelEl);
+    if (!textNode) return;
+
+    const nativeImgs = modelBtn.querySelectorAll('img[data-testid="model-selector-icon"]');
+
+    if (!activeInfo) {
+      for (const ic of nativeImgs) {
+        if (ic.dataset?.agyOrigSrc !== undefined) {
+          if (ic.getAttribute("src") !== ic.dataset.agyOrigSrc) {
+            ic.setAttribute("src", ic.dataset.agyOrigSrc);
+          }
+          delete ic.dataset.agyOrigSrc;
         }
-      } catch {}
-      return null;
-    };
-
-    const labelNode = findLabelNode(modelBtn);
-    if (!labelNode) return;
-
-    const activeId = isModEnabled("personaMod") ? (cachedPersonaState?.activeVariantId || "") : "";
-    if (!activeId) {
+      }
       if (modelBtn.dataset?.agyOrigModelText) {
-        labelNode.nodeValue = modelBtn.dataset.agyOrigModelText;
+        if (textNode.nodeValue !== modelBtn.dataset.agyOrigModelText) {
+          textNode.nodeValue = modelBtn.dataset.agyOrigModelText;
+        }
         delete modelBtn.dataset.agyOrigModelText;
       }
       return;
     }
 
-    const curText = (labelNode.nodeValue || "").trim();
-    if (!modelBtn.dataset.agyOrigModelText && curText) {
-      modelBtn.dataset.agyOrigModelText = curText;
+    const curText = (textNode.nodeValue || "").trim();
+    const attrLabel = (modelBtn.getAttribute?.("data-model-label") || "").trim();
+    if (!modelBtn.dataset.agyOrigModelText && (attrLabel || curText)) {
+      modelBtn.dataset.agyOrigModelText = attrLabel || curText;
     }
-    const origText = modelBtn.dataset.agyOrigModelText || curText;
+    const origText = attrLabel || modelBtn.dataset.agyOrigModelText || curText;
     const isOrchestrator = /^orchestrator/i.test(origText);
 
-    let customLabel = activeId;
-    if (activeId.startsWith("raw@minimax:")) {
-      const mId = activeId.slice("raw@minimax:".length);
-      customLabel = getPersonaBaseLabel(cachedPersonaState, `minimax:${mId}`);
-    } else {
-      const matchPersona = (cachedPersonaState?.personas || []).find((p) => activeId.startsWith(`${p.id}@`));
-      if (matchPersona) {
-        const baseVal = activeId.endsWith("@native") ? "native" : activeId.replace(/^[^@]+@/, "");
-        customLabel = `${matchPersona.name} (${getPersonaBaseLabel(cachedPersonaState, baseVal)})`;
-      }
+    const nextText = isOrchestrator ? `Orchestrator \u00b7 ${activeInfo.label}` : activeInfo.label;
+    if (textNode.nodeValue !== nextText) {
+      textNode.nodeValue = nextText;
     }
 
-    const nextText = isOrchestrator ? `Orchestrator \u00b7 ${customLabel}` : customLabel;
-    if (labelNode.nodeValue !== nextText) {
-      labelNode.nodeValue = nextText;
+    for (const ic of nativeImgs) {
+      if (ic.dataset.agyOrigSrc === undefined) {
+        ic.dataset.agyOrigSrc = ic.getAttribute("src") || "";
+      }
+      if (ic.getAttribute("src") !== activeInfo.logoDataUri) {
+        ic.setAttribute("src", activeInfo.logoDataUri);
+      }
     }
   }
 
@@ -4456,68 +4546,117 @@
       return;
     }
     const personas = Array.isArray(cachedPersonaState.personas) ? cachedPersonaState.personas : [];
-    if (personas.length === 0) return;
+    const catalog = Array.isArray(cachedPersonaState.catalog) ? cachedPersonaState.catalog : [];
+    if (personas.length === 0 && catalog.length === 0) return;
+
+    const buildOptionRow = (targetId, displayLabel, isActive, logoSvg, isOrchestratorSubmenu, popEl) => {
+      const row = document.createElement("div");
+      row.setAttribute("role", "menuitem");
+      row.setAttribute("tabindex", "-1");
+      row.setAttribute("data-agy-persona-option", "1");
+      row.setAttribute("data-testid", "agy-model-selector-item");
+      row.setAttribute("data-model-label", displayLabel);
+      row.setAttribute("aria-selected", isActive ? "true" : "false");
+      row.className =
+        "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1.5 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground" +
+        (isActive ? " bg-secondary/60 text-foreground" : "");
+
+      const iconWrap = document.createElement("span");
+      iconWrap.setAttribute("data-icon", "");
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.className = "flex shrink-0 items-center justify-center";
+      iconWrap.style.cssText = "width:14px;height:14px;";
+      iconWrap.innerHTML = logoSvg;
+      row.appendChild(iconWrap);
+
+      const labelSpan = document.createElement("span");
+      labelSpan.className = "min-w-0 flex-1 truncate text-sm text-left";
+      labelSpan.textContent = displayLabel;
+      row.appendChild(labelSpan);
+
+      if (isActive) {
+        const checkWrap = document.createElement("span");
+        checkWrap.setAttribute("aria-hidden", "true");
+        checkWrap.className = "flex shrink-0 items-center justify-center";
+        checkWrap.style.cssText = "width:14px;height:14px;";
+        checkWrap.innerHTML = CHECK_ICON_SVG;
+        row.appendChild(checkWrap);
+      }
+
+      row.addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        await savePersonaConfigPatch({ activeVariantId: targetId }).catch(() => {});
+        syncComposerModelTriggerLabel();
+        if (isOrchestratorSubmenu) {
+          suppressNativePersonaClearUntil = Date.now() + 500;
+          const orchDefault = popEl.querySelector('[data-testid="orchestrator-picker-default"]');
+          if (orchDefault && typeof orchDefault.click === "function") {
+            try {
+              orchDefault.click();
+            } catch {}
+          }
+        }
+        try {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        } catch {}
+      });
+      return row;
+    };
 
     for (const pop of popovers) {
-      if (pop.querySelector('[data-agy-persona-group="1"]')) continue;
+      if (pop.querySelector('[data-agy-persona-list="1"]')) continue;
       if (pop.closest?.(`#${MENU_ID}, #${APPEARANCE_PANEL_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}`)) continue;
-      const text = (pop.textContent || "").toLowerCase();
-      const looksLikeModelPicker =
-        (text.includes("gemini") && (text.includes("neon") || text.includes("helium") || text.includes("hydrogen"))) ||
-        (text.includes("claude") && text.includes("sonnet")) ||
-        text.includes("orchestrator");
-      if (!looksLikeModelPicker) continue;
+      // Never inject model rows into the View usage / quota panel popup.
+      if (pop.querySelector('[data-testid="model-quota-panel"], [data-testid="models-quota-section"]')) continue;
 
-      for (const opt of pop.querySelectorAll('[role="option"], [role="menuitem"], button')) {
+      const scrollContainer = pop.querySelector('[data-testid="model-selector-scroll-container"]');
+      const isOrchestratorSubmenu = !scrollContainer && Boolean(pop.querySelector('[data-testid="orchestrator-picker-default"]'));
+      if (!scrollContainer && !isOrchestratorSubmenu) continue;
+
+      const targetContainer = scrollContainer || pop;
+
+      // Bind native option click handler only on real native model rows (not View usage or Orchestrator submenu trigger).
+      const nativeSelector =
+        '[data-testid="model-selector-item"], [data-testid="orchestrator-picker-default"], [role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
+      for (const opt of targetContainer.querySelectorAll(nativeSelector)) {
         if (opt.dataset?.agyPersonaBound === "1") continue;
+        if (opt.getAttribute("data-agy-persona-option") === "1") continue;
+        if (opt.closest?.('[data-agy-persona-list="1"]')) continue;
+        if (opt.closest?.('[data-testid="model-selector-view-usage"]')) continue;
+        if (opt.getAttribute("data-testid") === "model-selector-orchestrator") continue;
         opt.dataset.agyPersonaBound = "1";
-        opt.addEventListener("click", () => {
+        opt.addEventListener("click", (ev) => {
+          if (!ev.isTrusted || Date.now() <= suppressNativePersonaClearUntil) return;
           if (cachedPersonaState?.activeVariantId) {
             void savePersonaConfigPatch({ activeVariantId: "" });
           }
         });
       }
 
-      const section = document.createElement("div");
-      section.setAttribute("data-agy-persona-group", "1");
-      section.style.cssText = "display:flex;flex-direction:column;gap:2px;";
+      const listEl = document.createElement("div");
+      listEl.setAttribute("data-agy-persona-list", "1");
+      listEl.className = "flex flex-col gap-px";
 
       const activeVariant = cachedPersonaState.activeVariantId || "";
-      const appendOptionRow = (targetId, displayLabel) => {
-        const isActive = activeVariant === targetId || (!targetId.startsWith("raw@") && activeVariant.startsWith(targetId.split("@")[0] + "@"));
-        const row = document.createElement("div");
-        row.setAttribute("role", "option");
-        row.setAttribute("aria-selected", isActive ? "true" : "false");
-        row.style.cssText =
-          "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:6px;cursor:pointer;font-size:12.5px;" +
-          (isActive ? "background:rgba(255,46,147,0.18);" : "");
-        const left = document.createElement("div");
-        left.style.cssText = "display:flex;align-items:center;gap:6px;min-width:0;flex:1;";
-        const nameSpan = document.createElement("span");
-        nameSpan.style.fontWeight = isActive ? "600" : "500";
-        nameSpan.textContent = isActive ? `\u2713 ${displayLabel}` : displayLabel;
-        left.appendChild(nameSpan);
-        row.appendChild(left);
-        row.addEventListener("click", async (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          await savePersonaConfigPatch({ activeVariantId: targetId }).catch(() => {});
-          try {
-            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-          } catch {}
-        });
-        section.appendChild(row);
-      };
-
-      const catalog = Array.isArray(cachedPersonaState.catalog) ? cachedPersonaState.catalog : [];
       for (const m of catalog) {
-        appendOptionRow(`raw@minimax:${m.id}`, m.label || m.id);
+        const targetId = `raw@minimax:${m.id}`;
+        const isActive = activeVariant === targetId;
+        listEl.appendChild(
+          buildOptionRow(targetId, m.label || m.id, isActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, pop)
+        );
       }
       for (const persona of personas) {
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
-        appendOptionRow(`${persona.id}@${chosenBase}`, `${persona.name} (${getPersonaBaseLabel(cachedPersonaState, chosenBase)})`);
+        const targetId = `${persona.id}@${chosenBase}`;
+        const isActive = activeVariant.startsWith(`${persona.id}@`);
+        const displayLabel = `${persona.name} (${getPersonaBaseLabel(cachedPersonaState, chosenBase)})`;
+        listEl.appendChild(
+          buildOptionRow(targetId, displayLabel, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop)
+        );
       }
-      pop.appendChild(section);
+
+      targetContainer.appendChild(listEl);
     }
   }
 

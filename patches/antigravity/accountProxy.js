@@ -3629,34 +3629,7 @@ class AccountProxyManager {
             for (let i = 0; i < candidates.length; i += 1) {
               const acct = candidates[i];
               const isLast = i === candidates.length - 1;
-              if (!isLast) {
-                let bufferedStatus = 0;
-                const fakeRes = {
-                  headersSent: false,
-                  writeHead(code) { bufferedStatus = code; },
-                  write() {},
-                  end() {},
-                };
-                const probeRes = await personaMod.handleMinimaxProxyRequest({
-                  reqUrl: req.url || "/",
-                  reqBody,
-                  persona,
-                  modelId: parsedVariant.modelId,
-                  authMode: acct.authMode,
-                  accessToken: acct.accessToken || "",
-                  apiKey: acct.apiKey || "",
-                  region: acct.region || pSettings.region,
-                  apiBaseUrl: acct.apiBaseUrl || pSettings.apiBaseUrl,
-                  res: fakeRes,
-                });
-                const st = probeRes?.statusCode || bufferedStatus;
-                if (st === 429) {
-                  if (acct.id && acct.id !== "__legacy_key__") loginMgr.markAccountCooldown(acct.id);
-                  continue;
-                }
-                if (st === 200) return;
-              }
-              await personaMod.handleMinimaxProxyRequest({
+              const result = await personaMod.handleMinimaxProxyRequest({
                 reqUrl: req.url || "/",
                 reqBody,
                 persona,
@@ -3667,7 +3640,14 @@ class AccountProxyManager {
                 region: acct.region || pSettings.region,
                 apiBaseUrl: acct.apiBaseUrl || pSettings.apiBaseUrl,
                 res,
+                skipWriteOnStatus: isLast ? [] : [429, 401],
               });
+              if (result?.retryable && !isLast) {
+                if (result.statusCode === 429 && acct.id && acct.id !== "__legacy_key__") {
+                  loginMgr.markAccountCooldown(acct.id);
+                }
+                continue;
+              }
               return;
             }
             return;

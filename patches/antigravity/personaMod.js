@@ -17,14 +17,23 @@ const DEFAULT_COOLDOWN_MS = 60_000;
 const DEFAULT_PERSONA_ORDER = ["kali-gamma", "kali-beta", "kali-epsilon"];
 
 const MINIMAX_BUILTIN_CATALOG = [
-  { id: "MiniMax-M2", label: "MiniMax 2.0", contextWindow: 204800, maxOutput: 65536 },
-  { id: "MiniMax-M2.5", label: "MiniMax 2.5", contextWindow: 204800, maxOutput: 65536 },
-  { id: "MiniMax-M2.7", label: "MiniMax 2.7", contextWindow: 204800, maxOutput: 65536 },
-  { id: "MiniMax-M3", label: "MiniMax M3", contextWindow: 512000, maxOutput: 128000 },
-  { id: "MiniMax-M3.1-Flash", label: "MiniMax M3.1 Flash", contextWindow: 512000, maxOutput: 128000 },
   { id: "MiniMax-M4", label: "MiniMax M4", contextWindow: 400000, maxOutput: 128000 },
-  { id: "MiniMax-M4-Highspeed", label: "MiniMax M4 Highspeed", contextWindow: 400000, maxOutput: 128000 },
+  { id: "MiniMax-M3.1-Flash", label: "MiniMax M3.1 Flash", contextWindow: 512000, maxOutput: 128000 },
+  { id: "MiniMax-M3", label: "MiniMax M3", contextWindow: 512000, maxOutput: 128000 },
+  { id: "MiniMax-M2.7", label: "MiniMax M2.7", contextWindow: 204800, maxOutput: 65536 },
+  { id: "MiniMax-M2.5", label: "MiniMax M2.5", contextWindow: 204800, maxOutput: 65536 },
 ];
+
+const MINIMAX_MODEL_REMAP = {
+  "MiniMax-M2": "MiniMax-M2.5",
+  "MiniMax-M4-Highspeed": "MiniMax-M4",
+};
+
+function normalizeMinimaxModelId(modelId) {
+  const raw = String(modelId || "").trim();
+  if (!raw) return "MiniMax-M4";
+  return MINIMAX_MODEL_REMAP[raw] || raw;
+}
 
 const REGION_ENDPOINTS = {
   en: {
@@ -1633,6 +1642,32 @@ function applyPersonaToGeminiBody(reqBody, persona) {
   return Buffer.from(JSON.stringify(parsed), "utf8");
 }
 
+function normalizeJsonSchemaTypes(schema) {
+  if (Array.isArray(schema)) {
+    return schema.map((item) => normalizeJsonSchemaTypes(item));
+  }
+  if (!schema || typeof schema !== "object") return schema;
+  const out = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === "type" && typeof v === "string") {
+      out[k] = v.toLowerCase();
+    } else if (k === "properties" && v && typeof v === "object" && !Array.isArray(v)) {
+      const props = {};
+      for (const [pk, pv] of Object.entries(v)) {
+        props[pk] = normalizeJsonSchemaTypes(pv);
+      }
+      out[k] = props;
+    } else if ((k === "items" || k === "additionalProperties") && v && typeof v === "object") {
+      out[k] = normalizeJsonSchemaTypes(v);
+    } else if ((k === "anyOf" || k === "oneOf" || k === "allOf") && Array.isArray(v)) {
+      out[k] = v.map((item) => normalizeJsonSchemaTypes(item));
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 function extractGeminiTools(reqObj) {
   const rawTools = Array.isArray(reqObj?.tools) ? reqObj.tools : [];
   const declarations = [];
@@ -1648,7 +1683,7 @@ function extractGeminiTools(reqObj) {
         name: fn.name,
         description: typeof fn.description === "string" ? fn.description : "",
         parameters: fn.parameters && typeof fn.parameters === "object"
-          ? fn.parameters
+          ? normalizeJsonSchemaTypes(fn.parameters)
           : { type: "object", properties: {} },
       });
     }
@@ -1666,16 +1701,31 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId) {
 
   const clientContents = Array.isArray(target.contents) ? target.contents : [];
   const messages = [];
+  const pushMergedMessage = (role, contentBlocks) => {
+    if (!Array.isArray(contentBlocks) || contentBlocks.length === 0) return;
+    const prev = messages[messages.length - 1];
+    if (prev && prev.role === role) {
+      const prevBlocks = Array.isArray(prev.content)
+        ? prev.content
+        : [{ type: "text", text: String(prev.content || "") }];
+      prev.content = prevBlocks.concat(contentBlocks);
+    } else {
+      messages.push({ role, content: contentBlocks });
+    }
+  };
 
   for (const pr of getPersonaPrimers(persona)) {
-    messages.push({ role: "user", content: pr.user });
+    pushMergedMessage("user", [{ type: "text", text: pr.user }]);
     const assistantContent = [];
     if (persona?.reasoning && pr.assistant?.reasoning && !isPrimerRedundant(pr, clientContents)) {
       assistantContent.push({ type: "thinking", thinking: pr.assistant.reasoning });
     }
     assistantContent.push({ type: "text", text: pr.assistant.content });
-    messages.push({ role: "assistant", content: assistantContent });
+    pushMergedMessage("assistant", assistantContent);
   }
+
+  const pendingToolIdsByName = new Map();
+  let toolIdSeq = 0;
 
   for (const entry of clientContents) {
     const rawRole = String(entry?.role || "user").toLowerCase();
@@ -1686,34 +1736,42 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId) {
       if (!part || typeof part !== "object") continue;
       if (typeof part.text === "string") {
         if (part.thought) {
-          blocks.push({ type: "thinking", thinking: part.text });
-        } else {
+          if (part.text) blocks.push({ type: "thinking", thinking: part.text });
+        } else if (part.text !== "") {
           blocks.push({ type: "text", text: part.text });
         }
       } else if (part.functionCall && part.functionCall.name) {
+        const fnName = part.functionCall.name;
+        const callId = part.functionCall.id || `toolu_${++toolIdSeq}`;
+        const queue = pendingToolIdsByName.get(fnName) || [];
+        queue.push(callId);
+        pendingToolIdsByName.set(fnName, queue);
         blocks.push({
           type: "tool_use",
-          id: part.functionCall.id || `toolu_${crypto.randomBytes(6).toString("hex")}`,
-          name: part.functionCall.name,
+          id: callId,
+          name: fnName,
           input: part.functionCall.args && typeof part.functionCall.args === "object" ? part.functionCall.args : {},
         });
       } else if (part.functionResponse && part.functionResponse.name) {
+        const fnName = part.functionResponse.name;
+        const queue = pendingToolIdsByName.get(fnName);
+        const toolUseId = part.functionResponse.id || (queue && queue.length > 0 ? queue.shift() : fnName);
         blocks.push({
           type: "tool_result",
-          tool_use_id: part.functionResponse.id || part.functionResponse.name,
+          tool_use_id: toolUseId,
           content: JSON.stringify(part.functionResponse.response ?? {}),
         });
       }
     }
     if (blocks.length > 0) {
-      messages.push({ role, content: blocks });
+      pushMergedMessage(role, blocks);
     }
   }
 
   const genCfg = target.generationConfig || target.generation_config || {};
   const maxTokens = Number(genCfg.maxOutputTokens || genCfg.max_output_tokens) || 16384;
   const payload = {
-    model: modelId || "MiniMax-M2",
+    model: normalizeMinimaxModelId(modelId),
     max_tokens: maxTokens,
     stream: true,
     messages,
@@ -1916,7 +1974,7 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId) {
 
   const genCfg = target.generationConfig || target.generation_config || {};
   const payload = {
-    model: modelId || "MiniMax-M2",
+    model: normalizeMinimaxModelId(modelId),
     messages,
     stream: true,
     max_tokens: Number(genCfg.maxOutputTokens || genCfg.max_output_tokens) || 16384,
@@ -2050,6 +2108,7 @@ async function handleMinimaxProxyRequest({
   apiBaseUrl = "",
   res,
   fetchImpl = fetch,
+  skipWriteOnStatus = [],
 }) {
   const isStream = /:streamGenerateContent/i.test(String(reqUrl || ""));
   let reqObj;
@@ -2067,10 +2126,11 @@ async function handleMinimaxProxyRequest({
   let upstreamBody;
   let protocol;
 
+  const resolvedModelId = normalizeMinimaxModelId(modelId);
   if (authMode === "oauth" && accessToken) {
     protocol = "anthropic";
     upstreamUrl = endpoints.managedMessagesUrl;
-    upstreamBody = geminiRequestToAnthropicMessages(reqObj, persona, modelId);
+    upstreamBody = geminiRequestToAnthropicMessages(reqObj, persona, resolvedModelId);
     upstreamBody.stream = isStream;
     headers = {
       "Content-Type": "application/json",
@@ -2087,7 +2147,7 @@ async function handleMinimaxProxyRequest({
     protocol = "openai";
     const base = String(apiBaseUrl || endpoints.apiBaseUrl).replace(/\/+$/, "");
     upstreamUrl = `${base}/chat/completions`;
-    upstreamBody = geminiRequestToOpenAIChat(reqObj, persona, modelId);
+    upstreamBody = geminiRequestToOpenAIChat(reqObj, persona, resolvedModelId);
     upstreamBody.stream = isStream;
     headers = {
       "Content-Type": "application/json",
@@ -2119,6 +2179,9 @@ async function handleMinimaxProxyRequest({
 
   if (!upstreamResp.ok) {
     const errText = await upstreamResp.text().catch(() => "");
+    if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
+      return { statusCode: upstreamResp.status, retryable: true, detail: errText.slice(0, 600) };
+    }
     res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify({
@@ -2206,6 +2269,7 @@ module.exports = {
   MCODE_OAUTH_AUDIENCE,
   DEVICE_GRANT_TYPE,
   MINIMAX_BUILTIN_CATALOG,
+  normalizeMinimaxModelId,
   DEFAULT_PERSONA_ORDER,
   resolveMinimaxRegion,
   resolveMinimaxRegionEndpoints,
