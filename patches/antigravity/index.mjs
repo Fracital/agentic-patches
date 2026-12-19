@@ -118,6 +118,23 @@ function discoverHubServerLanguageServers() {
   return found;
 }
 
+/** Read the local account proxy port from proxy.json if present so live.js works across origins without restart. */
+function readLocalProxyDiscoveryPort() {
+  const home = process.env.HOME || os.homedir();
+  const stateDir =
+    process.env.AGY_ACCOUNT_STATE_DIR ||
+    process.env.AGY_STATE_DIR ||
+    (process.platform === "win32"
+      ? path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agy-account")
+      : path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "agy-account"));
+  try {
+    const info = JSON.parse(fs.readFileSync(path.join(stateDir, "proxy.json"), "utf8"));
+    const port = Number(info?.port);
+    if (Number.isInteger(port) && port > 0 && port <= 65535) return port;
+  } catch {}
+  return null;
+}
+
 /** Sync live.js (with themePresets.js, backgrounds.js, tabStrip.js, tabAutocomplete.js, and multiMonitorUi.js prepended for zero-restart hot reload), live.css, and runtime assets into AGY_PATCH_DIR. */
 export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
   const updated = [];
@@ -128,6 +145,10 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
     let srcBuf = fs.readFileSync(src);
     if (fname === "live.js") {
       const parts = [];
+      const discoveredPort = readLocalProxyDiscoveryPort();
+      if (discoveredPort !== null) {
+        parts.push(Buffer.from(`window.__agyDiscoveredProxyPort = ${discoveredPort};\n`));
+      }
       for (const dep of ["themePresets.js", "backgrounds.js", "tabStrip.js", "tabAutocomplete.js", "multiMonitorUi.js"]) {
         const depSrc = path.join(SRC_DIR, dep);
         if (fs.existsSync(depSrc)) {

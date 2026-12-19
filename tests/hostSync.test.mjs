@@ -226,3 +226,28 @@ test("modelUnavailable failover, sync broadcast, and settings pane non-clipping 
   assert.match(customSrc, /setRemoteSyncClient\?\.\(null\)/);
   assert.match(liveSrc, /const climbConflictPill = \(startEl, baseLen\) =>/);
 });
+
+test("syncRuntimePatchDir embeds discovered local proxy port into live.js for cross-origin remote windows", async () => {
+  const { syncRuntimePatchDir } = await import("../patches/antigravity/index.mjs");
+  const tmpState = fs.mkdtempSync(path.join(os.tmpdir(), "agy-proxy-state-"));
+  const tmpPatch = fs.mkdtempSync(path.join(os.tmpdir(), "agy-patch-dir-"));
+  const prevState = process.env.AGY_ACCOUNT_STATE_DIR;
+  try {
+    process.env.AGY_ACCOUNT_STATE_DIR = tmpState;
+    fs.writeFileSync(path.join(tmpState, "proxy.json"), JSON.stringify({ port: 31999 }));
+    syncRuntimePatchDir(tmpPatch);
+    const syncedLive = fs.readFileSync(path.join(tmpPatch, "live.js"), "utf8");
+    assert.ok(syncedLive.startsWith("window.__agyDiscoveredProxyPort = 31999;\n"));
+
+    const liveSrc = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+    assert.match(liveSrc, /addPort\(window\.__agyDiscoveredProxyPort\);/);
+
+    const customSrc = fs.readFileSync(path.resolve("patches/antigravity/customPatches.js"), "utf8");
+    assert.match(customSrc, /if \(mgr && !mgr\.started && typeof mgr\.ensureStarted === "function"\)/);
+  } finally {
+    if (prevState === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevState;
+    fs.rmSync(tmpState, { recursive: true, force: true });
+    fs.rmSync(tmpPatch, { recursive: true, force: true });
+  }
+});

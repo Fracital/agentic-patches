@@ -2173,7 +2173,11 @@ async function applyLivePatch(entry, preloadedBundle = null) {
 
   if (js) {
     try {
-      const localPort = Number(getProxyManager()?.cloudCodePort || 0);
+      const mgr = getProxyManager();
+      if (mgr && !mgr.started && typeof mgr.ensureStarted === "function") {
+        await mgr.ensureStarted().catch(() => {});
+      }
+      const localPort = Number(mgr?.cloudCodePort || 0);
       if (Number.isFinite(localPort) && localPort > 0 && localPort <= 65535) {
         await hubContents.executeJavaScript(
           `window.__agyPersonaProxyBase = "http://127.0.0.1:${localPort}";`,

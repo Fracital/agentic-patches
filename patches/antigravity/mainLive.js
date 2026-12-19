@@ -101,10 +101,13 @@ function writeAgenticConfig(partial) {
 const DEFAULT_TAB_COMPLETE_PROXY_PORT = 29413;
 
 function readAccountProxyPort() {
+  const home = os.homedir();
   const stateDir =
     process.env.AGY_ACCOUNT_STATE_DIR ||
     process.env.AGY_STATE_DIR ||
-    path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "agy-account");
+    (process.platform === "win32"
+      ? path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agy-account")
+      : path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "agy-account"));
   try {
     const info = JSON.parse(fs.readFileSync(path.join(stateDir, "proxy.json"), "utf8"));
     const port = Number(info?.port);

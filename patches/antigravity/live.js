@@ -5177,6 +5177,7 @@
 
     if (typeof window !== "undefined") {
       add(window.__agyPersonaProxyBase);
+      addPort(window.__agyDiscoveredProxyPort);
     }
     add(lastWorkingPersonaProxyBase);
     addPort(latestStatus?.localCloudCodePort);
