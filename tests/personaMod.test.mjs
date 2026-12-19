@@ -2304,3 +2304,91 @@ test("accountProxy clear-to-native tombstone, tokenCache, and stream error guard
   assert.match(proxySrc, /stream\.on\("error"/);
   assert.match(proxySrc, /cancelLogin\?\.\(\)/);
 });
+
+test("mergeCredentialBundles preserves and merges personaMod threadVariants, tombstones, and pendingNewThreadVariant", () => {
+  const { mergeCredentialBundles } = require("../patches/antigravity/customPatches.js");
+  const remoteBundle = {
+    personaMod: {
+      threadVariants: {
+        "conv-remote-newer": { activeVariantId: "raw@minimax:MiniMax-M4", thinkingLevel: "high", updatedAtMs: 5000 },
+        "conv-local-newer": { activeVariantId: "raw@minimax:MiniMax-M4", thinkingLevel: "", updatedAtMs: 1000 },
+        "conv-cleared": { activeVariantId: "kali@minimax:MiniMax-M4", thinkingLevel: "", updatedAtMs: 2000 },
+      },
+      personaBaseModels: { kali: "MiniMax-M4" },
+      pendingNewThreadVariant: { activeVariantId: "raw@minimax:MiniMax-M4", thinkingLevel: "", updatedAtMs: 1000 },
+    },
+  };
+  const localBundle = {
+    personaMod: {
+      threadVariants: {
+        "conv-remote-newer": { activeVariantId: "", thinkingLevel: "", updatedAtMs: 2000 },
+        "conv-local-newer": { activeVariantId: "raw@minimax:DeepSeek-Flash", thinkingLevel: "low", updatedAtMs: 4000 },
+        "conv-cleared": { activeVariantId: "", thinkingLevel: "", updatedAtMs: 6000 },
+      },
+      personaBaseModels: { estro: "MiniMax-M4" },
+      pendingNewThreadVariant: { activeVariantId: "raw@minimax:DeepSeek-Flash", thinkingLevel: "", updatedAtMs: 3000 },
+    },
+  };
+
+  const merged = mergeCredentialBundles(remoteBundle, localBundle);
+  assert.ok(merged.personaMod, "merged bundle must retain personaMod");
+  assert.equal(merged.personaMod.threadVariants["conv-remote-newer"].activeVariantId, "raw@minimax:MiniMax-M4");
+  assert.equal(merged.personaMod.threadVariants["conv-local-newer"].activeVariantId, "raw@minimax:DeepSeek-Flash");
+  assert.equal(merged.personaMod.threadVariants["conv-cleared"].activeVariantId, "");
+  assert.equal(merged.personaMod.threadVariants["conv-cleared"].updatedAtMs, 6000);
+  assert.equal(merged.personaMod.personaBaseModels.kali, "MiniMax-M4");
+  assert.equal(merged.personaMod.personaBaseModels.estro, "MiniMax-M4");
+  assert.equal(merged.personaMod.pendingNewThreadVariant.activeVariantId, "raw@minimax:DeepSeek-Flash");
+});
+
+test("saveAgenticConfig does not let stale threadVariants clobber newer entries", () => {
+  const { AccountProxyManager } = require("../patches/antigravity/accountProxy.js");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cfg-merge-"));
+  const prevStateDir = process.env.AGY_ACCOUNT_STATE_DIR;
+  try {
+    process.env.AGY_ACCOUNT_STATE_DIR = tmpDir;
+    const mgr = Object.create(AccountProxyManager.prototype);
+    mgr.scheduleRemoteSyncTimer = () => {};
+    mgr.emitStateChange = () => {};
+
+    mgr.saveAgenticConfig({
+      personaMod: {
+        threadVariants: {
+          "conv-a": { activeVariantId: "raw@minimax:MiniMax-M4", thinkingLevel: "high", updatedAtMs: 5000 },
+          "conv-b": { activeVariantId: "", thinkingLevel: "", updatedAtMs: 1000 },
+        },
+      },
+    });
+
+    // Simulate another window saving conv-b with a stale snapshot of conv-a.
+    const saved = mgr.saveAgenticConfig({
+      personaMod: {
+        threadVariants: {
+          "conv-a": { activeVariantId: "", thinkingLevel: "", updatedAtMs: 1000 },
+          "conv-b": { activeVariantId: "kali@minimax:MiniMax-M4", thinkingLevel: "", updatedAtMs: 6000 },
+        },
+      },
+    });
+
+    assert.equal(saved.personaMod.threadVariants["conv-a"].activeVariantId, "raw@minimax:MiniMax-M4");
+    assert.equal(saved.personaMod.threadVariants["conv-a"].updatedAtMs, 5000);
+    assert.equal(saved.personaMod.threadVariants["conv-b"].activeVariantId, "kali@minimax:MiniMax-M4");
+    assert.equal(saved.personaMod.threadVariants["conv-b"].updatedAtMs, 6000);
+  } finally {
+    if (prevStateDir === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevStateDir;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("startMinimaxDeviceAuth fails fast with 504 on OAuth timeout", async () => {
+  const timeoutFetch = async () => {
+    const err = new Error("The operation was aborted due to timeout");
+    err.name = "TimeoutError";
+    throw err;
+  };
+  await assert.rejects(
+    () => personaMod.startMinimaxDeviceAuth({ region: "en", fetchImpl: timeoutFetch }),
+    (err) => err && err.statusCode === 504 && err.code === "oauth_timeout" && /timed out/i.test(err.message)
+  );
+});

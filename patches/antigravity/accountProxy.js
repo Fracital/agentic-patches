@@ -2092,11 +2092,18 @@ class AccountProxyManager {
           if (v === null || v === undefined) {
             delete mergedThreads[key];
           } else if (typeof v === "object") {
+            const prev = mergedThreads[key];
+            const prevTs = Number(prev?.updatedAtMs || 0);
+            const rawNextTs = Number(v.updatedAtMs || 0);
+            // Ignore stale entries from cached client maps so switching chats cannot clobber a newer selection.
+            if (prev && rawNextTs > 0 && rawNextTs < prevTs) {
+              continue;
+            }
             const av = String(v.activeVariantId || "").trim();
             mergedThreads[key] = {
               activeVariantId: av,
               thinkingLevel: av ? personaMod.normalizeThinkingLevel(v.thinkingLevel || "") : "",
-              updatedAtMs: Number(v.updatedAtMs) || Date.now(),
+              updatedAtMs: rawNextTs || Date.now(),
             };
           }
         }
@@ -2637,6 +2644,7 @@ class AccountProxyManager {
       this.aiStudioProviderManager = null;
       this.opencodeProviderManager = null;
       this.chatgptProviderManager = null;
+      this.emitStateChange();
     }
 
     if (Array.isArray(bundle?.disabledProfiles)) {
@@ -5485,13 +5493,27 @@ class AccountProxyManager {
           try {
             const parsed = JSON.parse(reqBody.toString("utf8"));
             let changed = false;
-            if (typeof parsed?.model === "string" && /orchestrator/i.test(parsed.model)) {
-              parsed.model = NEON_LOCK_DEFAULT_MODEL;
+            const rewriteFallbackModel = (obj) => {
+              if (!obj || typeof obj.model !== "string") return false;
+              const raw = obj.model.trim();
+              const prefix = raw.startsWith("models/") ? "models/" : "";
+              const clean = raw.replace(/^models\//, "");
+              if (!clean || clean === NEON_LOCK_DEFAULT_MODEL || NEON_LOCK_UTILITY_RE.test(clean)) {
+                return false;
+              }
+              obj.model = prefix + NEON_LOCK_DEFAULT_MODEL;
+              return true;
+            };
+            if (rewriteFallbackModel(parsed)) changed = true;
+            if (parsed.request && typeof parsed.request === "object" && rewriteFallbackModel(parsed.request)) {
               changed = true;
             }
-            if (typeof parsed?.request?.model === "string" && /orchestrator/i.test(parsed.request.model)) {
-              parsed.request.model = NEON_LOCK_DEFAULT_MODEL;
-              changed = true;
+            if (typeof req.url === "string" && /\/models\/([^/:]+):/i.test(req.url)) {
+              const urlModel = decodeURIComponent(req.url.match(/\/models\/([^/:]+):/i)[1] || "").trim();
+              if (urlModel && urlModel !== NEON_LOCK_DEFAULT_MODEL && !NEON_LOCK_UTILITY_RE.test(urlModel)) {
+                req.url = req.url.replace(/\/models\/[^/:]+:/i, `/models/${encodeURIComponent(NEON_LOCK_DEFAULT_MODEL)}:`);
+                changed = true;
+              }
             }
             if (changed) {
               fellBackToGemini = true;

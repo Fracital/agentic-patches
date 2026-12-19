@@ -611,9 +611,20 @@ async function postOAuthForm(endpoint, params, fetchImpl = fetch) {
     body: new URLSearchParams(params).toString(),
   };
   if (typeof AbortSignal?.timeout === "function") {
-    fetchOpts.signal = AbortSignal.timeout(10_000);
+    fetchOpts.signal = AbortSignal.timeout(8_000);
   }
-  const resp = await fetchImpl(endpoint, fetchOpts);
+  let resp;
+  try {
+    resp = await fetchImpl(endpoint, fetchOpts);
+  } catch (err) {
+    if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+      const timeoutErr = new Error(`MiniMax OAuth request timed out (${endpoint}).`);
+      timeoutErr.code = "oauth_timeout";
+      timeoutErr.statusCode = 504;
+      throw timeoutErr;
+    }
+    throw err;
+  }
   let body = null;
   try {
     body = await resp.json();
@@ -812,7 +823,7 @@ async function fetchMinimaxAccountIdentity({ region = "en", accessToken, fetchIm
   const pathWithSearch = `${url.pathname}${url.search}`;
   const second = Math.floor(requestTime / 1000);
   try {
-    const resp = await fetchImpl(url.toString(), {
+    const fetchOpts = {
       method: "GET",
       headers: {
         Accept: "application/json",
@@ -823,7 +834,11 @@ async function fetchMinimaxAccountIdentity({ region = "en", accessToken, fetchIm
         "x-timestamp": String(second),
         "x-signature": md5Hex(`${second}I*7Cf%WZ#S&%1RlZJ&C2`),
       },
-    });
+    };
+    if (typeof AbortSignal?.timeout === "function") {
+      fetchOpts.signal = AbortSignal.timeout(8_000);
+    }
+    const resp = await fetchImpl(url.toString(), fetchOpts);
     if (!resp.ok) return null;
     const body = await resp.json();
     const userInfo =
@@ -898,7 +913,11 @@ async function fetchMinimaxAccountQuota({
       Authorization: `Bearer ${token}`,
     };
     if (opGroupId) headers["X-Group-Id"] = opGroupId;
-    const resp = await fetchImpl(url, { method: "GET", headers });
+    const fetchOpts = { method: "GET", headers };
+    if (typeof AbortSignal?.timeout === "function") {
+      fetchOpts.signal = AbortSignal.timeout(8_000);
+    }
+    const resp = await fetchImpl(url, fetchOpts);
     if (!resp.ok) return null;
     const body = await resp.json();
     if (!body || typeof body !== "object") return null;
@@ -1624,19 +1643,21 @@ function createMinimaxLoginManager({
           return;
         }
         if (res.status === "success" && res.grant) {
-          const ident = await fetchMinimaxAccountIdentity({
-            region: session.region,
-            accessToken: res.grant.accessToken,
-            fetchImpl,
-            now,
-          });
-          const quota = await fetchMinimaxAccountQuota({
-            region: session.region,
-            accessToken: res.grant.accessToken,
-            opGroupId: "",
-            fetchImpl,
-            now,
-          });
+          const [ident, quota] = await Promise.all([
+            fetchMinimaxAccountIdentity({
+              region: session.region,
+              accessToken: res.grant.accessToken,
+              fetchImpl,
+              now,
+            }).catch(() => null),
+            fetchMinimaxAccountQuota({
+              region: session.region,
+              accessToken: res.grant.accessToken,
+              opGroupId: "",
+              fetchImpl,
+              now,
+            }).catch(() => null),
+          ]);
           const record = {
             version: 1,
             source: "agentic-patches",

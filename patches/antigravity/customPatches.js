@@ -1066,10 +1066,19 @@ function registerIpcHandlers(mgr) {
         callRemoteOrLocal(event, "GET", "/account/config", undefined, () =>
           requireLocalMgr().getAgenticConfig()
         ),
-      "agy-account:saveConfig": (event, partial) =>
-        callRemoteOrLocal(event, "POST", "/account/config", partial || {}, () =>
+      "agy-account:saveConfig": async (event, partial) => {
+        const { client } = getRemoteContextForSender(event?.sender);
+        const result = await callRemoteOrLocal(event, "POST", "/account/config", partial || {}, () =>
           requireLocalMgr().saveAgenticConfig(partial || {})
-        ),
+        );
+        // Push local personaMod changes immediately so devbox/PC thread models do not wait for the 5m timer.
+        if (!client && partial?.personaMod && remoteClientsByHostId.size > 0) {
+          for (const [hId, rClient] of remoteClientsByHostId.entries()) {
+            void syncRemoteAccountBundleFromClient(hId, rClient, { pushLocal: true });
+          }
+        }
+        return result;
+      },
       // Remote profile sync always pulls from the configured SSH server onto the local machine.
       "agy-account:syncRemote": (_event, opts) => requireLocalMgr().syncRemoteProfiles(opts || {}),
       "agy-account:saveLocalProfile": (event, name) =>
@@ -1166,7 +1175,8 @@ function registerIpcHandlers(mgr) {
           if (!apiPath.startsWith("/_agy/")) {
             return { __agyProxyApi: true, ok: false, status: 400, data: null, error: "Invalid proxy API path" };
           }
-          const forwardLocal = (port) =>
+          const isLoginStart = apiPath.endsWith("/login/start");
+          const forwardLocal = (port, extraHeaders = {}) =>
             new Promise((resolve) => {
               const targetPort = Number(port || 0);
               if (!Number.isInteger(targetPort) || targetPort <= 0 || targetPort > 65535) {
@@ -1174,7 +1184,7 @@ function registerIpcHandlers(mgr) {
                 return;
               }
               let payload = null;
-              const headers = {};
+              const headers = { ...extraHeaders };
               if (reqOpts.body !== undefined && reqOpts.body !== null && method !== "GET" && method !== "HEAD") {
                 try {
                   payload = Buffer.from(
@@ -1184,7 +1194,7 @@ function registerIpcHandlers(mgr) {
                   headers["Content-Type"] = "application/json";
                   headers["Content-Length"] = String(payload.length);
                 } catch (err) {
-                  resolve({ __agyProxyApi: true, ok: false, status: 400, data: null, error: String(err?.message || err) });
+                  resolve({ __agyProxyApi: true, ok: false, status: 400, data: null, error: `HTTP 400: ${String(err?.message || err)}` });
                   return;
                 }
               }
@@ -1195,7 +1205,7 @@ function registerIpcHandlers(mgr) {
                   path: apiPath,
                   method,
                   headers,
-                  timeout: 15000,
+                  timeout: isLoginStart ? 10000 : 15000,
                 },
                 (res) => {
                   const chunks = [];
@@ -1212,19 +1222,20 @@ function registerIpcHandlers(mgr) {
                     }
                     const status = Number(res.statusCode || 200);
                     const ok = status >= 200 && status < 300;
+                    const errDetail = data?.error ? String(data.error) : "";
                     resolve({
                       __agyProxyApi: true,
                       ok,
                       status,
                       data,
-                      error: ok ? null : String(data?.error || `HTTP ${status}`),
+                      error: ok ? null : errDetail ? `HTTP ${status}: ${errDetail}` : `HTTP ${status}`,
                     });
                   });
                 }
               );
               req.on("timeout", () => {
                 try { req.destroy(); } catch {}
-                resolve({ __agyProxyApi: true, ok: false, status: 504, data: null, error: "Proxy API timeout" });
+                resolve({ __agyProxyApi: true, ok: false, status: 504, data: null, error: "HTTP 504: Proxy API timeout" });
               });
               req.on("error", (err) => {
                 resolve({ __agyProxyApi: true, ok: false, status: 502, data: null, error: String(err?.message || err) });
@@ -1234,22 +1245,42 @@ function registerIpcHandlers(mgr) {
             });
 
           const { client } = getRemoteContextForSender(event?.sender);
+          let triedRemoteHub = false;
           if (client) {
             let remotePath = null;
             if (apiPath.startsWith("/_agy/persona/")) remotePath = "/account/persona/" + apiPath.slice("/_agy/persona/".length);
             else if (apiPath.startsWith("/_agy/providers/")) remotePath = "/account/providers/" + apiPath.slice("/_agy/providers/".length);
             else if (apiPath.startsWith("/_agy/tokenmaxxing/")) remotePath = "/account/tokenmaxxing/" + apiPath.slice("/_agy/tokenmaxxing/".length);
             if (remotePath) {
+              triedRemoteHub = true;
               try {
-                const data = await client.callAccount(method, remotePath, reqOpts.body ?? undefined);
+                const data = await client.callAccount(method, remotePath, reqOpts.body ?? undefined, {
+                  timeoutMs: isLoginStart ? 8000 : 6000,
+                  retryOnAuth: false,
+                });
                 return { __agyProxyApi: true, ok: true, status: 200, data, error: null };
-              } catch {}
+              } catch (err) {
+                const status = Number(err?.statusCode || 0);
+                // Surface upstream HTTP errors from the remote hub immediately instead of retrying locally.
+                if (status >= 400 && status < 600 && status !== 404) {
+                  const detail = String(err?.message || "").trim();
+                  return {
+                    __agyProxyApi: true,
+                    ok: false,
+                    status,
+                    data: null,
+                    error: detail ? `HTTP ${status}: ${detail}` : `HTTP ${status}`,
+                  };
+                }
+              }
             }
           }
           if (mgr && !mgr.started && typeof mgr.ensureStarted === "function") {
             await mgr.ensureStarted().catch(() => {});
           }
-          return forwardLocal(mgr?.cloudCodePort || 29413);
+          // Mark already-tried remote calls so accountProxy does not bounce back to the same hub.
+          const extraHeaders = triedRemoteHub ? { "x-agy-remote-forwarded": "1" } : {};
+          return forwardLocal(mgr?.cloudCodePort || 29413, extraHeaders);
         }
         const prov = encodeURIComponent(String(provider || "antigravity"));
         const force = opts?.forceRefresh ? "&force=1" : "";
@@ -1669,7 +1700,25 @@ function hasSyncableBundleCredentials(bundle) {
   const hasClaudePlanUsage =
     Boolean(bundle.claudePool?.planUsageHistory) ||
     (typeof bundle.claudePlanUsageHistory === "string" && bundle.claudePlanUsageHistory.length > 0);
-  return Boolean(hasProfiles || hasClaudeProfiles || hasClaudeCreds || hasClaudePlanUsage);
+  const hasMinimaxAccounts =
+    bundle.minimaxAccounts && typeof bundle.minimaxAccounts === "object" && Object.keys(bundle.minimaxAccounts).length > 0;
+  const hasProviderStores =
+    bundle.providerStores && typeof bundle.providerStores === "object" && Object.keys(bundle.providerStores).length > 0;
+  const hasPersonaMod =
+    bundle.personaMod &&
+    typeof bundle.personaMod === "object" &&
+    ((bundle.personaMod.threadVariants && Object.keys(bundle.personaMod.threadVariants).length > 0) ||
+      (bundle.personaMod.personaBaseModels && Object.keys(bundle.personaMod.personaBaseModels).length > 0) ||
+      Boolean(bundle.personaMod.pendingNewThreadVariant));
+  return Boolean(
+    hasProfiles ||
+      hasClaudeProfiles ||
+      hasClaudeCreds ||
+      hasClaudePlanUsage ||
+      hasMinimaxAccounts ||
+      hasProviderStores ||
+      hasPersonaMod
+  );
 }
 
 function hasValidClaudeSessionObj(obj) {
@@ -1899,6 +1948,67 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
     }
   }
 
+  const mergePersonaMod = (remotePm, localPm) => {
+    const rPm = remotePm && typeof remotePm === "object" && !Array.isArray(remotePm) ? remotePm : null;
+    const lPm = localPm && typeof localPm === "object" && !Array.isArray(localPm) ? localPm : null;
+    if (!rPm && !lPm) return null;
+
+    const mergedThreads = {};
+    const applyThreadMap = (src) => {
+      if (!src || typeof src !== "object" || Array.isArray(src)) return;
+      for (const [k, v] of Object.entries(src)) {
+        const key = String(k || "").trim().toLowerCase();
+        if (!key || !v || typeof v !== "object") continue;
+        const prev = mergedThreads[key];
+        const prevTs = Number(prev?.updatedAtMs || 0);
+        const nextTs = Number(v.updatedAtMs || 0);
+        if (!prev || nextTs >= prevTs) {
+          const av = typeof v.activeVariantId === "string" ? v.activeVariantId.trim() : "";
+          mergedThreads[key] = {
+            activeVariantId: av,
+            thinkingLevel: av && typeof v.thinkingLevel === "string" ? v.thinkingLevel.trim() : "",
+            updatedAtMs: nextTs || prevTs || Date.now(),
+          };
+        }
+      }
+    };
+    applyThreadMap(rPm?.threadVariants);
+    applyThreadMap(lPm?.threadVariants);
+
+    const personaBaseModels = {
+      ...(rPm?.personaBaseModels && typeof rPm.personaBaseModels === "object" && !Array.isArray(rPm.personaBaseModels)
+        ? rPm.personaBaseModels
+        : {}),
+      ...(lPm?.personaBaseModels && typeof lPm.personaBaseModels === "object" && !Array.isArray(lPm.personaBaseModels)
+        ? lPm.personaBaseModels
+        : {}),
+    };
+
+    const rPending =
+      rPm?.pendingNewThreadVariant && typeof rPm.pendingNewThreadVariant === "object"
+        ? rPm.pendingNewThreadVariant
+        : null;
+    const lPending =
+      lPm?.pendingNewThreadVariant && typeof lPm.pendingNewThreadVariant === "object"
+        ? lPm.pendingNewThreadVariant
+        : null;
+    let pendingNewThreadVariant = null;
+    if (rPending && lPending) {
+      pendingNewThreadVariant =
+        Number(lPending.updatedAtMs || 0) >= Number(rPending.updatedAtMs || 0) ? lPending : rPending;
+    } else {
+      pendingNewThreadVariant = lPending || rPending || null;
+    }
+
+    return {
+      threadVariants: mergedThreads,
+      personaBaseModels,
+      pendingNewThreadVariant,
+    };
+  };
+
+  const personaMod = mergePersonaMod(remote.personaMod, local.personaMod);
+
   return {
     profiles,
     claudeMd: local.claudeMd || remote.claudeMd || null,
@@ -1916,6 +2026,7 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
     },
     ...(minimaxAccounts ? { minimaxAccounts } : {}),
     ...(providerStores ? { providerStores } : {}),
+    ...(personaMod ? { personaMod } : {}),
   };
 }
 
@@ -1946,7 +2057,8 @@ async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = t
           remoteBundle.claudePool ||
           remoteBundle.claudeProfiles ||
           remoteBundle.minimaxAccounts ||
-          remoteBundle.providerStores)
+          remoteBundle.providerStores ||
+          remoteBundle.personaMod)
       ) {
         if (typeof localMgr.applyRemoteCredentialBundle === "function") {
           extracted = localMgr.applyRemoteCredentialBundle(remoteBundle, { syncClaude: true });
@@ -2267,8 +2379,6 @@ async function applyLivePatchInner(entry, preloadedBundle = null) {
   if (entry.lastAppliedRev === rev && entry.lastAppliedUrl === currentUrl && !preloadedBundle) {
     return;
   }
-  entry.lastAppliedRev = rev;
-  entry.lastAppliedUrl = currentUrl;
 
   const prevKey = cssKeyByContents.get(hubContents);
   if (css) {
@@ -2295,6 +2405,7 @@ async function applyLivePatchInner(entry, preloadedBundle = null) {
     }
   }
 
+  let jsApplied = true;
   if (js) {
     try {
       const mgr = getProxyManager();
@@ -2310,8 +2421,13 @@ async function applyLivePatchInner(entry, preloadedBundle = null) {
       }
       await hubContents.executeJavaScript(js, true);
     } catch (err) {
+      jsApplied = false;
       console.warn("[CustomPatches] Failed to inject live.js:", err?.message || err);
     }
+  }
+  if (jsApplied) {
+    entry.lastAppliedRev = rev;
+    entry.lastAppliedUrl = currentUrl;
   }
 }
 
