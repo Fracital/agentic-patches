@@ -337,9 +337,7 @@ test("live.js and live.css wire the 3-tab John Book docked pane, SVG rotation gr
   assert.match(jsSrc, /a\[href\^="https:\/\/agy\.local\/john-book"\]/);
   assert.match(jsSrc, /a\[href\^="sidecar:\/\/john-book"\]/);
   assert.match(jsSrc, /\.agy-jb-inline-btn/);
-  assert.match(jsSrc, /data-agy-jb-sibling/);
-  assert.match(jsSrc, /open the swarm ui/);
-  assert.match(jsSrc, /Open the John Book UI/);
+  assert.doesNotMatch(jsSrc, /createElement\("button"\)[\s\S]{0,160}data-agy-jb-sibling/);
   assert.match(jsSrc, /document\.addEventListener\("click",\s*onJohnBookInlineClick,\s*true\)/);
   assert.match(jsSrc, /document\.removeEventListener\("click",\s*onJohnBookInlineClick,\s*true\)/);
   assert.match(jsSrc, /johnBookController\.open\(convIdFromHref\)/);
@@ -374,7 +372,7 @@ test("live.js and live.css wire the 3-tab John Book docked pane, SVG rotation gr
   assert.match(cssSrc, /a\[href="#agy-john-book"\]/);
   assert.match(cssSrc, /\.agy-jb-inline-btn\s*\{/);
   assert.match(cssSrc, /\.agy-jb-joint-icon\s*\{/);
-  assert.match(cssSrc, /\.agy-jb-inline-btn\[data-agy-jb-sibling="1"\]\s*\{/);
+  assert.doesNotMatch(cssSrc, /\.agy-jb-inline-btn\[data-agy-jb-sibling="1"\]\s*\{/);
   assert.match(cssSrc, /#agy-john-book-panel\s*\{/);
   assert.match(cssSrc, /#agy-john-book-panel\.agy-jb-open\s*\{/);
   assert.match(cssSrc, /\.agy-jb-tabs\s*\{/);

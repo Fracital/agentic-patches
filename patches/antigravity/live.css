@@ -6320,10 +6320,6 @@ a[href^="sidecar://john-book"]:focus-visible,
   display: block;
 }
 
-.agy-jb-inline-btn[data-agy-jb-sibling="1"] {
-  margin-left: 10px;
-}
-
 #agy-john-book-panel {
   position: fixed;
   top: 0;

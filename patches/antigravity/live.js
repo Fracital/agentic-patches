@@ -13257,44 +13257,8 @@ html.agy-custom-theme-active .agy-btn-primary {
 
     function syncInlineTriggers() {
       if (destroyed || !document.body) return;
-
-      if (!hasBook) {
-        for (const el of document.querySelectorAll('[data-agy-jb-sibling="1"]')) {
-          el.remove();
-        }
-        return;
-      }
-
-      const candidates = document.querySelectorAll('a[href^="sidecar://swarm"], a, button');
-      for (const el of candidates) {
-        if (!(el instanceof HTMLElement)) continue;
-        if (el.closest(`#${JOHN_BOOK_PANEL_ID}, #${MENU_ID}, #${ACCOUNTS_VIEW_ID}`)) continue;
-        if (el.getAttribute("data-agy-jb-sibling") === "1") continue;
-        const href = (el.getAttribute("href") || "").trim().toLowerCase();
-        const text = (el.textContent || "").trim().toLowerCase();
-        const isSwarmTrigger =
-          href.startsWith("sidecar://swarm") || text === "open the swarm ui";
-        if (!isSwarmTrigger) continue;
-
-        const msgRoot =
-          el.closest("article, [data-testid*='message' i], .prose, .markdown") ||
-          el.parentElement;
-        if (!msgRoot) continue;
-        if (
-          msgRoot.querySelector(
-            `${JOHN_BOOK_LINK_SELECTOR}, .agy-jb-inline-btn, [data-agy-jb-sibling="1"]`
-          )
-        ) {
-          continue;
-        }
-
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "agy-jb-inline-btn";
-        btn.setAttribute("data-agy-jb-sibling", "1");
-        btn.title = "Open the John Book UI (Alt+J)";
-        btn.textContent = "Open the John Book UI";
-        el.insertAdjacentElement("afterend", btn);
+      for (const el of document.querySelectorAll('[data-agy-jb-sibling="1"]')) {
+        el.remove();
       }
     }
 
