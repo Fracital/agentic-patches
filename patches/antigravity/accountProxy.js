@@ -3518,7 +3518,23 @@ class AccountProxyManager {
     let requestsWeekly = 0;
     let tokensWeekly = 0;
     try {
-      const lines = fs.readFileSync(usagePath, "utf8").split("\n");
+      const maxTailBytes = 256 * 1024;
+      let rawText;
+      if (st.size > maxTailBytes) {
+        const fd = fs.openSync(usagePath, "r");
+        try {
+          const buf = Buffer.alloc(maxTailBytes);
+          const bytesRead = fs.readSync(fd, buf, 0, maxTailBytes, st.size - maxTailBytes);
+          rawText = buf.subarray(0, bytesRead).toString("utf8");
+          const firstNl = rawText.indexOf("\n");
+          rawText = firstNl >= 0 ? rawText.slice(firstNl + 1) : "";
+        } finally {
+          fs.closeSync(fd);
+        }
+      } else {
+        rawText = fs.readFileSync(usagePath, "utf8");
+      }
+      const lines = rawText.split("\n");
       for (const line of lines) {
         if (!line || !line.includes('"opencode"')) continue;
         try {

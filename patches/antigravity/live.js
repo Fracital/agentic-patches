@@ -5271,15 +5271,52 @@
     return "";
   }
 
+  const PERSONA_STATE_CACHE_TTL_MS = 20_000;
+  const PERSONA_STATE_CACHE_MAX = 64;
+  const personaStateCacheByConv = new Map();
+
+  function getCachedPersonaStateForConv(convId) {
+    const key = String(convId || "").trim().toLowerCase();
+    const entry = personaStateCacheByConv.get(key);
+    if (!entry) return null;
+    if (Date.now() - entry.at > PERSONA_STATE_CACHE_TTL_MS) {
+      personaStateCacheByConv.delete(key);
+      return null;
+    }
+    personaStateCacheByConv.delete(key);
+    personaStateCacheByConv.set(key, entry);
+    return entry.state;
+  }
+
+  function setCachedPersonaStateForConv(convId, st) {
+    if (!st || typeof st !== "object") return;
+    const key = String(convId || "").trim().toLowerCase();
+    if (personaStateCacheByConv.has(key)) {
+      personaStateCacheByConv.delete(key);
+    } else if (personaStateCacheByConv.size >= PERSONA_STATE_CACHE_MAX) {
+      const oldest = personaStateCacheByConv.keys().next().value;
+      if (oldest !== undefined) personaStateCacheByConv.delete(oldest);
+    }
+    personaStateCacheByConv.set(key, { state: st, at: Date.now() });
+  }
+
   async function refreshPersonaStateCache(convIdOverride = null) {
     try {
       const convId =
         typeof convIdOverride === "string" ? convIdOverride.trim().toLowerCase() : getActiveConversationId();
       lastActiveConversationId = convId;
+      const hit = getCachedPersonaStateForConv(convId);
+      if (hit) {
+        cachedPersonaState = hit;
+        syncComposerModelTriggerLabel();
+      }
       const qs = convId ? `?conversationId=${encodeURIComponent(convId)}` : "";
       const st = await personaApiFetch(`/_agy/persona/state${qs}`);
-      cachedPersonaState = st;
-      syncComposerModelTriggerLabel();
+      setCachedPersonaStateForConv(convId, st);
+      if (getActiveConversationId() === convId || convId === lastActiveConversationId) {
+        cachedPersonaState = st;
+        syncComposerModelTriggerLabel();
+      }
       return st;
     } catch {
       return cachedPersonaState;
@@ -5330,6 +5367,9 @@
     }
     const st = await personaApiFetch("/_agy/persona/config", { method: "POST", body });
     cachedPersonaState = st;
+    const savedConvId = typeof st?.conversationId === "string" ? st.conversationId.trim().toLowerCase() : String(body.conversationId || "").trim().toLowerCase();
+    personaStateCacheByConv.delete(savedConvId);
+    setCachedPersonaStateForConv(savedConvId, st);
     if (typeof st?.conversationId === "string") {
       lastActiveConversationId = st.conversationId;
     }
@@ -9982,7 +10022,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         for (const mut of mutations) {
           const target = mut && mut.target;
           const el = target && target.nodeType === 1 ? target : target?.parentElement;
-          if (el && typeof el.closest === "function" && el.closest("#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host")) {
+          if (el && typeof el.closest === "function" && el.closest("#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host, .prose, .markdown")) {
             continue;
           }
           relevant = true;
@@ -10260,8 +10300,10 @@ html.agy-custom-theme-active .agy-btn-primary {
   let idleFallbackTimer = null;
   let lastDomPassAt = 0;
   let lastFullWalkAt = 0;
-  const DOM_SCAN_THROTTLE_MS = 16;
+  const DOM_SCAN_THROTTLE_MS = 96;
   const FULL_WALK_INTERVAL_MS = 2500;
+  let pendingStickerScan = true;
+  let urgentPopupScan = false;
 
   function runDomPass(forceFullWalk = false) {
     if (document.hidden) return;
@@ -10279,7 +10321,10 @@ html.agy-custom-theme-active .agy-btn-primary {
       suppressIntrusivePopups();
       onboardingGuard.recoverIfStuck();
     }
-    scanStickers();
+    if (shouldWalk || pendingStickerScan) {
+      pendingStickerScan = false;
+      scanStickers();
+    }
     ensureSidebarProfileBar();
     maskSettingsDialogIdentity(shouldWalk);
 
@@ -10318,10 +10363,12 @@ html.agy-custom-theme-active .agy-btn-primary {
     syncComposerModelTriggerLabel();
   }
 
-  function scheduleDomScan() {
-    if (document.hidden || scanScheduled) return;
+  function scheduleDomScan(urgent = false) {
+    if (document.hidden) return;
+    if (urgent) urgentPopupScan = true;
+    if (scanScheduled) return;
     const elapsed = Date.now() - lastDomPassAt;
-    if (elapsed < DOM_SCAN_THROTTLE_MS) {
+    if (!urgentPopupScan && elapsed < DOM_SCAN_THROTTLE_MS) {
       if (!scanThrottleTimer) {
         scanThrottleTimer = setTimeout(() => {
           scanThrottleTimer = null;
@@ -10330,6 +10377,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
       return;
     }
+    urgentPopupScan = false;
     scanScheduled = true;
     const run = () => {
       scanScheduled = false;
@@ -10391,6 +10439,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     ) {
       return true;
     }
+    if (tag !== "IMG" && node.closest?.(".prose, .markdown")) {
+      return true;
+    }
     return false;
   }
 
@@ -10419,15 +10470,23 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   const observer = new MutationObserver((mutations) => {
-    if (document.hidden || scanScheduled || scanThrottleTimer) return;
+    if (document.hidden) return;
+    let shouldSchedule = false;
+    let isUrgent = false;
     for (const m of mutations) {
       if (isIgnoredMutationNode(m.target)) continue;
       if (m.type === "childList") {
         let hasRelevantChild = false;
         for (const n of m.addedNodes) {
+          if (n && n.nodeType === 1) {
+            if (n.tagName === "IMG") pendingStickerScan = true;
+            const role = n.getAttribute?.("role");
+            if (role === "listbox" || role === "menu" || role === "dialog") {
+              isUrgent = true;
+            }
+          }
           if (!isIgnoredMutationNode(n)) {
             hasRelevantChild = true;
-            break;
           }
         }
         if (!hasRelevantChild) {
@@ -10440,8 +10499,10 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
         if (!hasRelevantChild) continue;
       }
-      scheduleDomScan();
-      break;
+      shouldSchedule = true;
+    }
+    if (shouldSchedule && (!scanScheduled && (!scanThrottleTimer || isUrgent))) {
+      scheduleDomScan(isUrgent);
     }
   });
 

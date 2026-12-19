@@ -3783,7 +3783,7 @@
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
         if (mounted) render();
-      }, 200);
+      }, 320);
     }
 
     function onStorageChange(ev) {
