@@ -59,18 +59,22 @@ function isSyncedStorageKey(key) {
   return false;
 }
 
+function resolveAgenticConfigPath() {
+  const cfgDir = process.env.AGENTIC_PATCHES_CONFIG_DIR
+    ? path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR)
+    : process.platform === "win32"
+      ? path.join(process.env.APPDATA || path.join(getHome(), "AppData", "Roaming"), "agentic-patches")
+      : process.platform === "darwin"
+        ? path.join(getHome(), "Library", "Application Support", "agentic-patches")
+        : path.join(process.env.XDG_CONFIG_HOME || path.join(getHome(), ".config"), "agentic-patches");
+  return path.join(cfgDir, "config.json");
+}
+
 function mergeSyncedModsIntoAgenticConfig(rawModsJson) {
   try {
     const parsedMods = typeof rawModsJson === "string" ? JSON.parse(rawModsJson) : rawModsJson;
     if (!parsedMods || typeof parsedMods !== "object" || Array.isArray(parsedMods)) return false;
-    const cfgDir = process.env.AGENTIC_PATCHES_CONFIG_DIR
-      ? path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR)
-      : process.platform === "win32"
-        ? path.join(process.env.APPDATA || path.join(getHome(), "AppData", "Roaming"), "agentic-patches")
-        : process.platform === "darwin"
-          ? path.join(getHome(), "Library", "Application Support", "agentic-patches")
-          : path.join(process.env.XDG_CONFIG_HOME || path.join(getHome(), ".config"), "agentic-patches");
-    const cfgPath = path.join(cfgDir, "config.json");
+    const cfgPath = resolveAgenticConfigPath();
     const cur = readJsonObjectSafe(cfgPath) || {};
     const curMods = cur.mods && typeof cur.mods === "object" && !Array.isArray(cur.mods) ? cur.mods : {};
     const cleanMods = { ...curMods };
@@ -83,6 +87,29 @@ function mergeSyncedModsIntoAgenticConfig(rawModsJson) {
     }
     if (!changed) return false;
     writeJsonAtomic(cfgPath, { ...cur, mods: cleanMods }, 0o600);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function mergeSyncedModsIntoAgenticConfigAsync(rawModsJson) {
+  try {
+    const parsedMods = typeof rawModsJson === "string" ? JSON.parse(rawModsJson) : rawModsJson;
+    if (!parsedMods || typeof parsedMods !== "object" || Array.isArray(parsedMods)) return false;
+    const cfgPath = resolveAgenticConfigPath();
+    const cur = (await readJsonObjectSafeAsync(cfgPath)) || {};
+    const curMods = cur.mods && typeof cur.mods === "object" && !Array.isArray(cur.mods) ? cur.mods : {};
+    const cleanMods = { ...curMods };
+    let changed = false;
+    for (const [k, v] of Object.entries(parsedMods)) {
+      if (typeof v === "boolean" && cleanMods[k] !== v) {
+        cleanMods[k] = v;
+        changed = true;
+      }
+    }
+    if (!changed) return false;
+    await writeJsonAtomicAsync(cfgPath, { ...cur, mods: cleanMods }, 0o600);
     return true;
   } catch {
     return false;
@@ -280,9 +307,12 @@ function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
+    let settled = false;
     req.on("data", (chunk) => {
+      if (settled) return;
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
+        settled = true;
         req.destroy();
         reject(Object.assign(new Error("Request body too large"), { statusCode: 413 }));
         return;
@@ -290,6 +320,8 @@ function readJsonBody(req) {
       chunks.push(chunk);
     });
     req.on("end", () => {
+      if (settled) return;
+      settled = true;
       const raw = Buffer.concat(chunks).toString("utf8").trim();
       if (!raw) {
         resolve({});
@@ -301,11 +333,16 @@ function readJsonBody(req) {
         reject(Object.assign(new Error("Invalid JSON body"), { statusCode: 400 }));
       }
     });
-    req.on("error", (err) => reject(err));
+    req.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 
 function sendJson(res, statusCode, payload) {
+  if (!res || res.headersSent || res.destroyed || res.writableEnded) return;
   const body = Buffer.from(JSON.stringify(payload), "utf8");
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
@@ -350,6 +387,7 @@ class RemoteSyncHubServer {
     this.diskChangeInFlight = false;
     this.diskChangeQueued = false;
     this.storageWriteChain = Promise.resolve();
+    this.storageWritePending = 0;
     this.drafts = new Map();
     this.draftTypingTimers = new Map();
     this.sseClients = new Set();
@@ -424,6 +462,9 @@ class RemoteSyncHubServer {
   }
 
   async refreshSnapshotFromDiskAsync() {
+    if (this.storageWritePending > 0) {
+      await this.storageWriteChain;
+    }
     if (this.diskRefreshPromise) {
       return this.diskRefreshPromise;
     }
@@ -521,12 +562,14 @@ class RemoteSyncHubServer {
       for (const res of this.sseClients) {
         if (res.destroyed || res.writableEnded || (res.writableLength || 0) > MAX_SSE_BACKPRESSURE_BYTES) {
           this.sseClients.delete(res);
+          try { res.destroy(); } catch {}
           continue;
         }
         try {
           res.write(": ping\n\n");
         } catch {
           this.sseClients.delete(res);
+          try { res.destroy(); } catch {}
         }
       }
       if (this.sseClients.size === 0) {
@@ -550,12 +593,14 @@ class RemoteSyncHubServer {
     for (const res of this.sseClients) {
       if (res.destroyed || res.writableEnded || (res.writableLength || 0) > MAX_SSE_BACKPRESSURE_BYTES) {
         this.sseClients.delete(res);
+        try { res.destroy(); } catch {}
         continue;
       }
       try {
         res.write(frame);
       } catch {
         this.sseClients.delete(res);
+        try { res.destroy(); } catch {}
       }
     }
     if (this.sseClients.size === 0) {
@@ -628,47 +673,68 @@ class RemoteSyncHubServer {
 
   applyIncomingStorageAsync(changes, clientId = null) {
     // Validate synchronously so malformed payloads fail fast with 400.
-    const prechecked = this.computeEffectiveStorageChanges(changes);
-    if (Object.keys(prechecked).length === 0) {
-      return Promise.resolve({ ok: true, rev: this.rev, changes: {} });
+    if (!changes || typeof changes !== "object" || Array.isArray(changes)) {
+      throw Object.assign(new Error("Invalid changes object"), { statusCode: 400 });
+    }
+    // Only short-circuit against the cached snapshot when no prior write is queued or in flight;
+    // otherwise a quick revert back to the pre-write value would be dropped.
+    if (this.storageWritePending === 0) {
+      const prechecked = this.computeEffectiveStorageChanges(changes);
+      if (Object.keys(prechecked).length === 0) {
+        return Promise.resolve({ ok: true, rev: this.rev, changes: {} });
+      }
     }
 
+    this.storageWritePending += 1;
     const run = async () => {
-      const filteredChanges = this.computeEffectiveStorageChanges(changes);
-      if (Object.keys(filteredChanges).length === 0) {
-        return { ok: true, rev: this.rev, changes: {} };
-      }
-
-      const fullObj = (await readJsonObjectSafeAsync(this.storagePath)) || {};
-      for (const [k, v] of Object.entries(filteredChanges)) {
-        if (v === null || v === undefined) {
-          delete fullObj[k];
-        } else {
-          fullObj[k] = v;
+      try {
+        const filteredChanges = this.computeEffectiveStorageChanges(changes);
+        if (Object.keys(filteredChanges).length === 0) {
+          return { ok: true, rev: this.rev, changes: {} };
         }
-      }
 
-      await writeJsonAtomicAsync(this.storagePath, fullObj, 0o600);
-      this.lastSyncedSnapshot = extractSyncedStorage(fullObj);
-      this.snapshotLoaded = true;
-      this.lastStorageStatSig = await statSigAsync(this.storagePath);
-      if (Object.prototype.hasOwnProperty.call(filteredChanges, "agy.mods.v1")) {
-        mergeSyncedModsIntoAgenticConfig(filteredChanges["agy.mods.v1"]);
-      }
+        const fullObj = (await readJsonObjectSafeAsync(this.storagePath)) || {};
+        for (const [k, v] of Object.entries(filteredChanges)) {
+          if (v === null || v === undefined) {
+            delete fullObj[k];
+          } else {
+            fullObj[k] = v;
+          }
+        }
 
-      if (this.onLocalStorageUpdate) {
+        // Update snapshot before disk write so fs.watch callbacks see zero diff (rollback on write error).
+        const prevSnapshot = this.lastSyncedSnapshot;
+        const prevLoaded = this.snapshotLoaded;
+        this.lastSyncedSnapshot = extractSyncedStorage(fullObj);
+        this.snapshotLoaded = true;
         try {
-          this.onLocalStorageUpdate(filteredChanges);
-        } catch {}
-      }
+          await writeJsonAtomicAsync(this.storagePath, fullObj, 0o600);
+        } catch (err) {
+          this.lastSyncedSnapshot = prevSnapshot;
+          this.snapshotLoaded = prevLoaded;
+          throw err;
+        }
+        this.lastStorageStatSig = await statSigAsync(this.storagePath);
+        if (Object.prototype.hasOwnProperty.call(filteredChanges, "agy.mods.v1")) {
+          await mergeSyncedModsIntoAgenticConfigAsync(filteredChanges["agy.mods.v1"]);
+        }
 
-      this.rev += 1;
-      this.broadcastSse("storage", {
-        rev: this.rev,
-        changes: filteredChanges,
-        clientId: clientId || null,
-      });
-      return { ok: true, rev: this.rev, changes: filteredChanges };
+        if (this.onLocalStorageUpdate) {
+          try {
+            this.onLocalStorageUpdate(filteredChanges);
+          } catch {}
+        }
+
+        this.rev += 1;
+        this.broadcastSse("storage", {
+          rev: this.rev,
+          changes: filteredChanges,
+          clientId: clientId || null,
+        });
+        return { ok: true, rev: this.rev, changes: filteredChanges };
+      } finally {
+        this.storageWritePending = Math.max(0, this.storageWritePending - 1);
+      }
     };
 
     const next = this.storageWriteChain.then(run, run);
@@ -753,6 +819,9 @@ class RemoteSyncHubServer {
     try {
       do {
         this.diskChangeQueued = false;
+        if (this.storageWritePending > 0) {
+          await this.storageWriteChain;
+        }
         const sig = await statSigAsync(this.storagePath);
         if (this.snapshotLoaded && sig !== null && sig === this.lastStorageStatSig) {
           continue;
@@ -1094,8 +1163,14 @@ class RemoteSyncHubServer {
       await listenOnce(preferredPort);
     } catch (err) {
       if (!hasExplicitPort && preferredPort > 0 && (err?.code === "EADDRINUSE" || err?.code === "EACCES")) {
-        await listenOnce(0);
+        try {
+          await listenOnce(0);
+        } catch (fallbackErr) {
+          this.server = null;
+          throw fallbackErr;
+        }
       } else {
+        this.server = null;
         throw err;
       }
     }
@@ -1396,6 +1471,8 @@ class RemoteSyncClient {
     this.backoffMs = 500;
     this.rpcAgent = null;
     this.rpcAgentPort = null;
+    this.rpcAgentSocksPort = null;
+    this.sseAgent = null;
     this.rejectAgent = null;
     this.discoverPromise = null;
   }
@@ -1447,7 +1524,7 @@ class RemoteSyncClient {
     }
     const socksPort = this.socksPort;
     if (keepAlive) {
-      if (this.rpcAgent && this.rpcAgentPort === port) {
+      if (this.rpcAgent && this.rpcAgentPort === port && this.rpcAgentSocksPort === socksPort) {
         return { agent: this.rpcAgent };
       }
       if (this.rpcAgent) {
@@ -1473,6 +1550,7 @@ class RemoteSyncClient {
       };
       this.rpcAgent = poolAgent;
       this.rpcAgentPort = port;
+      this.rpcAgentSocksPort = socksPort;
       return { agent: poolAgent };
     }
     const socksAgent = new http.Agent({ keepAlive: false });
@@ -1665,7 +1743,6 @@ class RemoteSyncClient {
           return;
         }
         this.sseRes = res;
-        this.backoffMs = 500;
 
         let buffer = "";
         let eventName = "message";
@@ -1676,6 +1753,8 @@ class RemoteSyncClient {
             eventName = "message";
             return;
           }
+          // Reset backoff only after a valid SSE frame arrives so immediate post-header drops still back off.
+          this.backoffMs = 500;
           const rawData = dataLines.join("\n");
           let parsed = rawData;
           try {
@@ -1689,6 +1768,10 @@ class RemoteSyncClient {
         res.setEncoding("utf8");
         res.on("data", (chunk) => {
           buffer += chunk;
+          if (buffer.length > MAX_BODY_BYTES) {
+            failOnce();
+            return;
+          }
           let start = 0;
           let idx;
           while ((idx = buffer.indexOf("\n", start)) !== -1) {
@@ -1704,6 +1787,7 @@ class RemoteSyncClient {
               continue;
             }
             if (line.charCodeAt(0) === 58) {
+              this.backoffMs = 500;
               continue;
             }
             const colonIdx = line.indexOf(":");
@@ -1733,6 +1817,9 @@ class RemoteSyncClient {
       req.destroy(new Error("SSE idle timeout"));
     });
     req.on("error", failOnce);
+    req.on("close", () => {
+      if (!this.sseRes) failOnce();
+    });
     req.end();
   }
 
@@ -1741,13 +1828,16 @@ class RemoteSyncClient {
     this.started = true;
     this.backoffMs = 500;
     await this.ensureHubInfo(false);
-    void this.connectSse(false);
+    if (!this.stopped) {
+      void this.connectSse(false);
+    }
     return this;
   }
 
   stop() {
     this.stopped = true;
     this.started = false;
+    this.sseGen = (this.sseGen || 0) + 1;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -1764,12 +1854,19 @@ class RemoteSyncClient {
       } catch {}
       this.sseReq = null;
     }
+    if (this.sseAgent) {
+      try {
+        this.sseAgent.destroy();
+      } catch {}
+      this.sseAgent = null;
+    }
     if (this.rpcAgent) {
       try {
         this.rpcAgent.destroy();
       } catch {}
       this.rpcAgent = null;
       this.rpcAgentPort = null;
+      this.rpcAgentSocksPort = null;
     }
     if (this.rejectAgent) {
       try {

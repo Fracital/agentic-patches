@@ -9,6 +9,10 @@ const {
   applyNeonModelLockToAvailableModels,
   rewriteLockedGenerateBody,
 } = require("../patches/antigravity/accountProxy.js");
+const {
+  reconcileAnthropicToolBlocks,
+  trimMessagesToContextBudget,
+} = require("../patches/antigravity/toolCompat.js");
 
 const GENERATE_URL = "/v1internal:generateContent";
 const STREAM_GENERATE_URL = "/v1internal:streamGenerateContent";
@@ -532,4 +536,63 @@ test("applyNeonModelLockToAvailableModels keeps persona models visible in models
   assert.ok(Object.prototype.hasOwnProperty.call(out.groupedModels, personaMinimax));
   assert.ok(Object.prototype.hasOwnProperty.call(out.groupedModels, personaNative));
   assert.equal(Object.prototype.hasOwnProperty.call(out.groupedModels, "gemini-4-carbon"), false);
+});
+
+test("rewriteLockedGenerateBody accepts pre-parsed opts without altering behavior", () => {
+  const payload = {
+    model: "gemini-4-carbon",
+    request: {
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel: "HIGH",
+          thinkingBudget: 24576,
+        },
+      },
+    },
+  };
+  const buf = Buffer.from(JSON.stringify(payload), "utf8");
+  const out = rewriteLockedGenerateBody(GENERATE_URL, buf, {
+    pathname: GENERATE_URL,
+    parsed: JSON.parse(buf.toString("utf8")),
+  });
+  const parsedOut = JSON.parse(out.toString("utf8"));
+  assert.equal(parsedOut.model, "gemini-4-neon-medium");
+  assert.equal(parsedOut.request.generationConfig.thinkingConfig.thinkingLevel, "MEDIUM");
+  assert.equal(parsedOut.request.generationConfig.thinkingConfig.thinkingBudget, 8192);
+});
+
+test("toolCompat reconcileAnthropicToolBlocks does not mutate caller content and trimMessagesToContextBudget trims large history cleanly", () => {
+  const userContent = [{ type: "text", text: "continue" }];
+  const inputMessages = [
+    { role: "assistant", content: [{ type: "tool_use", id: "tu_1", name: "read_file", input: {} }] },
+    { role: "user", content: userContent },
+  ];
+  const reconciled = reconcileAnthropicToolBlocks(inputMessages);
+  assert.equal(userContent.length, 1, "caller userContent array must not be mutated in place");
+  assert.equal(reconciled[1].content[0].type, "tool_result");
+  assert.equal(reconciled[1].content[0].tool_use_id, "tu_1");
+
+  const bigMessages = [{ role: "user", content: [{ type: "text", text: "Initial task goal" }] }];
+  for (let i = 0; i < 40; i += 1) {
+    bigMessages.push({
+      role: "assistant",
+      content: [{ type: "tool_use", id: `tu_${i}`, name: "read_file", input: { path: `f${i}.js` } }],
+    });
+    bigMessages.push({
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: `tu_${i}`, content: "x".repeat(6000) }],
+    });
+  }
+  const origLen = bigMessages.length;
+  const trimmed = trimMessagesToContextBudget(
+    {
+      system: "System prompt",
+      tools: [{ name: "read_file", input_schema: { type: "object", properties: {} } }],
+      max_tokens: 4096,
+      messages: bigMessages,
+    },
+    16000
+  );
+  assert.ok(trimmed.messages.length < origLen);
+  assert.equal(trimmed.messages[0].role, "user");
 });

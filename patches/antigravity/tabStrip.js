@@ -570,11 +570,13 @@
     let currentTabsTrackEl = null;
     let lastActiveConvId = "";
     let lastRenderSignature = "";
+    let lastStructureSignature = "";
     let lastProfileKey = "";
     let lastMmKey = "";
     let titleCache = loadTitleCache();
     let lsConversations = [];
     let knownPinnedTabs = loadKnownPinnedTabs();
+    let pendingRemovedTabs = new Map();
     let lastPinnedCacheSig = "";
     let lastTitleFetchAt = 0;
     let titleFetchInFlight = false;
@@ -593,6 +595,12 @@
     let periodicLsTimer = null;
     let spanMeasureAdjustments = 0;
     let lastSpanAdjustSig = "";
+    let layoutRafId = null;
+    let lastStaticClusterW = "";
+    let cachedSidebarShell = null;
+    let lastSidebarDropEl = null;
+    let lastSidebarDropPos = "";
+    let tabRefsById = new Map();
 
     function isHorizontalMode() {
       return Boolean(state.tabBarEnabled);
@@ -951,9 +959,30 @@
       }).catch(() => {});
     }
 
+    const PENDING_REMOVE_TTL_MS = 8000;
+
+    function markPendingRemoved(convId, kind) {
+      const id = normalizeId(convId);
+      if (!id) return;
+      pendingRemovedTabs.set(id, { kind, expiresAt: Date.now() + PENDING_REMOVE_TTL_MS });
+    }
+
+    function getPendingRemoval(convId) {
+      const id = normalizeId(convId);
+      if (!id || pendingRemovedTabs.size === 0) return null;
+      const entry = pendingRemovedTabs.get(id);
+      if (!entry) return null;
+      if (Date.now() >= entry.expiresAt) {
+        pendingRemovedTabs.delete(id);
+        return null;
+      }
+      return entry;
+    }
+
     function unpinConversation(convId) {
       const id = normalizeId(convId);
       if (!id) return;
+      markPendingRemoved(id, "unpin");
       knownPinnedTabs.delete(id);
       persistKnownPinnedTabs();
       lsConversations = lsConversations.map((c) => (c.id === id ? { ...c, pinned: false } : c));
@@ -974,6 +1003,9 @@
     function archiveConversation(convId) {
       const id = normalizeId(convId);
       if (!id) return;
+      markPendingRemoved(id, "archive");
+      knownPinnedTabs.delete(id);
+      persistKnownPinnedTabs();
       lsConversations = lsConversations.filter((c) => c.id !== id);
       if (dataOverride && Array.isArray(dataOverride.tabs)) {
         dataOverride = {
@@ -992,6 +1024,9 @@
     function deleteConversation(convId) {
       const id = normalizeId(convId);
       if (!id) return;
+      markPendingRemoved(id, "delete");
+      knownPinnedTabs.delete(id);
+      persistKnownPinnedTabs();
       lsConversations = lsConversations.filter((c) => c.id !== id);
       if (dataOverride && Array.isArray(dataOverride.tabs)) {
         dataOverride = {
@@ -1066,9 +1101,13 @@
                 "";
               const parsedUpdated = rawUpdated ? Date.parse(String(rawUpdated)) : 0;
               const updatedAt = Number.isFinite(parsedUpdated) && parsedUpdated > 0 ? parsedUpdated : 0;
-              const isPinned = Boolean(conv.annotations?.pinned || conv.pinned);
+              const pendingRem = getPendingRemoval(id);
+              const isPinned = Boolean(conv.annotations?.pinned || conv.pinned) && !pendingRem;
               if (!isPinned) {
                 knownPinnedTabs.delete(id);
+              }
+              if (pendingRem && (pendingRem.kind === "archive" || pendingRem.kind === "delete")) {
+                continue;
               }
               nextList.push({
                 id,
@@ -1202,21 +1241,24 @@
         }
         return;
       }
-      docEl.dataset.agyTabbarEnabled = state.tabBarEnabled ? "1" : "0";
-      docEl.dataset.agyTabbarPos = state.tabBarPosition;
-      docEl.dataset.agySidebarVisible = state.sidebarVisible ? "1" : "0";
-      docEl.dataset.agySidebarSide = state.sidebarPosition;
-      docEl.dataset.agySidebarPos = state.tabBarEnabled ? state.tabBarPosition : state.sidebarPosition;
-      docEl.dataset.agySidebarHidden = state.sidebarVisible ? "0" : "1";
+      const setDocAttr = (key, val) => {
+        if (docEl.dataset[key] !== val) docEl.dataset[key] = val;
+      };
+      setDocAttr("agyTabbarEnabled", state.tabBarEnabled ? "1" : "0");
+      setDocAttr("agyTabbarPos", state.tabBarPosition);
+      setDocAttr("agySidebarVisible", state.sidebarVisible ? "1" : "0");
+      setDocAttr("agySidebarSide", state.sidebarPosition);
+      setDocAttr("agySidebarPos", state.tabBarEnabled ? state.tabBarPosition : state.sidebarPosition);
+      setDocAttr("agySidebarHidden", state.sidebarVisible ? "0" : "1");
       if (state.tabBarEnabled) {
-        docEl.dataset.agyCustomSidebar = "1";
-      } else {
+        setDocAttr("agyCustomSidebar", "1");
+      } else if (docEl.dataset.agyCustomSidebar !== undefined) {
         delete docEl.dataset.agyCustomSidebar;
         docEl.removeAttribute?.("data-agy-custom-sidebar");
       }
       if (state.sidebarVisible) {
-        docEl.dataset.agyNativeMode = "1";
-      } else {
+        setDocAttr("agyNativeMode", "1");
+      } else if (docEl.dataset.agyNativeMode !== undefined) {
         delete docEl.dataset.agyNativeMode;
         docEl.removeAttribute?.("data-agy-native-mode");
       }
@@ -1391,7 +1433,10 @@
         overlay = null;
       }
       if (!overlay) {
-        docEl.style.removeProperty?.("--agy-static-cluster-w");
+        if (lastStaticClusterW !== "") {
+          lastStaticClusterW = "";
+          docEl.style.removeProperty?.("--agy-static-cluster-w");
+        }
         return;
       }
       const shell =
@@ -1409,15 +1454,21 @@
         const baseLeft = sRect ? sRect.left : 0;
         const width = Math.ceil(oRect.right - baseLeft + 8);
         if (width > 0) {
-          docEl.style.setProperty("--agy-static-cluster-w", `${width}px`);
+          const val = `${width}px`;
+          if (lastStaticClusterW !== val) {
+            lastStaticClusterW = val;
+            docEl.style.setProperty("--agy-static-cluster-w", val);
+          }
           return;
         }
       }
-      docEl.style.removeProperty?.("--agy-static-cluster-w");
+      if (lastStaticClusterW !== "") {
+        lastStaticClusterW = "";
+        docEl.style.removeProperty?.("--agy-static-cluster-w");
+      }
     }
 
-    function onWindowResize() {
-      if (menuEl) closeContextMenu();
+    function runResizeLayoutSync() {
       updateScrollIndicators();
       syncStaticClusterOffset();
       if (currentViewportEl && typeof currentViewportEl.clientWidth === "number") {
@@ -1437,6 +1488,22 @@
             render();
           }
         }
+      }
+    }
+
+    function onWindowResize() {
+      if (menuEl) closeContextMenu();
+      if (typeof window.requestAnimationFrame === "function") {
+        if (layoutRafId !== null && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(layoutRafId);
+        }
+        layoutRafId = window.requestAnimationFrame(() => {
+          layoutRafId = null;
+          if (!mounted) return;
+          runResizeLayoutSync();
+        });
+      } else {
+        runResizeLayoutSync();
       }
     }
 
@@ -1463,6 +1530,20 @@
     function tagNativeSidebarShell() {
       if (typeof document === "undefined" || typeof document.querySelector !== "function") {
         return null;
+      }
+      if (cachedSidebarShell) {
+        const { shell, wrap, nav } = cachedSidebarShell;
+        const navAlive =
+          nav &&
+          (typeof nav.isConnected === "boolean" ? nav.isConnected : Boolean(nav.parentNode));
+        if (
+          navAlive &&
+          wrap?.dataset?.agyNativeSidebarWrap === "1" &&
+          (!shell || shell.dataset?.agyNativeShell === "1")
+        ) {
+          return cachedSidebarShell;
+        }
+        cachedSidebarShell = null;
       }
       let nav = null;
       try {
@@ -1502,22 +1583,24 @@
           }
         }
         if (hasMainSibling) {
-          if (parent.dataset) parent.dataset.agyNativeShell = "1";
-          if (wrap.dataset) wrap.dataset.agyNativeSidebarWrap = "1";
+          if (parent.dataset && parent.dataset.agyNativeShell !== "1") parent.dataset.agyNativeShell = "1";
+          if (wrap.dataset && wrap.dataset.agyNativeSidebarWrap !== "1") wrap.dataset.agyNativeSidebarWrap = "1";
           const nextSib = wrap.nextElementSibling;
           if (nextSib && nextSib.dataset) {
             const nr = typeof nextSib.getBoundingClientRect === "function" ? nextSib.getBoundingClientRect() : null;
             const nCls = String(nextSib.className || "");
-            if ((nr && nr.width <= 12) || /w-\[1px\]|resize/i.test(nCls)) {
+            if (((nr && nr.width <= 12) || /w-\[1px\]|resize/i.test(nCls)) && nextSib.dataset.agyNativeSidebarResizer !== "1") {
               nextSib.dataset.agyNativeSidebarResizer = "1";
             }
           }
-          return { shell: parent, wrap, nav };
+          cachedSidebarShell = { shell: parent, wrap, nav };
+          return cachedSidebarShell;
         }
         wrap = parent;
       }
-      if (nav.dataset) nav.dataset.agyNativeSidebarWrap = "1";
-      return { shell: nav.parentElement || null, wrap: nav, nav };
+      if (nav.dataset && nav.dataset.agyNativeSidebarWrap !== "1") nav.dataset.agyNativeSidebarWrap = "1";
+      cachedSidebarShell = { shell: nav.parentElement || null, wrap: nav, nav };
+      return cachedSidebarShell;
     }
 
     function getNativeSidebarElements() {
@@ -1764,11 +1847,16 @@
             row.getAttribute?.("data-active") === "true" ||
             (link && link.getAttribute?.("aria-current") === "page")
         );
+        const pendingRem = getPendingRemoval(id);
+        if (pendingRem && (pendingRem.kind === "archive" || pendingRem.kind === "delete")) {
+          continue;
+        }
         const isPinned = Boolean(
-          lsConv?.pinned ||
-            row.getAttribute?.("data-pinned") === "true" ||
-            isInsidePinnedSidebarSection(row) ||
-            knownPinnedTabs.has(id)
+          !pendingRem &&
+            (lsConv?.pinned ||
+              row.getAttribute?.("data-pinned") === "true" ||
+              isInsidePinnedSidebarSection(row) ||
+              knownPinnedTabs.has(id))
         );
         const rowAge = extractRowAgeText(row);
         const updatedAt = Number(lsConv?.updatedAt || rowAge.updatedAt || knownPinnedTabs.get(id)?.updatedAt || 0);
@@ -1847,11 +1935,16 @@
               el.getAttribute?.("data-active") === "true" ||
               el.getAttribute?.("data-active") === "1"
           );
+          const pendingRem = getPendingRemoval(id);
+          if (pendingRem && (pendingRem.kind === "archive" || pendingRem.kind === "delete")) {
+            continue;
+          }
           const isPinned = Boolean(
-            lsConv?.pinned ||
-              el.getAttribute?.("data-pinned") === "true" ||
-              isInsidePinnedSidebarSection(el) ||
-              Boolean(known)
+            !pendingRem &&
+              (lsConv?.pinned ||
+                el.getAttribute?.("data-pinned") === "true" ||
+                isInsidePinnedSidebarSection(el) ||
+                Boolean(known))
           );
           const rowAge = extractRowAgeText(el);
           const updatedAt = Number(lsConv?.updatedAt || rowAge.updatedAt || known?.updatedAt || 0);
@@ -1940,24 +2033,23 @@
         });
       }
 
-      // Keep known pinned tabs intact when the native sidebar DOM is collapsed/unmounted or before ListConversations resolves.
-      if (nativeRows.length === 0 || lsConversations.length === 0) {
-        for (const [pid, known] of knownPinnedTabs.entries()) {
-          if (seen.has(pid)) continue;
-          const lsConv = lsById.get(pid);
-          if (lsConv && !lsConv.pinned) continue;
-          seen.add(pid);
-          const updatedAt = Number(lsConv?.updatedAt || known.updatedAt || 0);
-          tabs.push({
-            ...known,
-            active: activeIds.has(pid),
-            running: Boolean(lsConv ? lsConv.running : known.running),
-            hasTasks: Boolean(lsConv ? lsConv.hasTasks : known.hasTasks),
-            pinned: true,
-            updatedAt,
-            ageText: updatedAt > 0 ? formatCompactAge(updatedAt) : known.ageText || "",
-          });
-        }
+      // Keep known pinned tabs intact when sidebar DOM is collapsed/virtualized or older than ListConversations pageSize.
+      for (const [pid, known] of knownPinnedTabs.entries()) {
+        if (seen.has(pid)) continue;
+        if (getPendingRemoval(pid)) continue;
+        const lsConv = lsById.get(pid);
+        if (lsConv && !lsConv.pinned) continue;
+        seen.add(pid);
+        const updatedAt = Number(lsConv?.updatedAt || known.updatedAt || 0);
+        tabs.push({
+          ...known,
+          active: activeIds.has(pid),
+          running: Boolean(lsConv ? lsConv.running : known.running),
+          hasTasks: Boolean(lsConv ? lsConv.hasTasks : known.hasTasks),
+          pinned: true,
+          updatedAt,
+          ageText: updatedAt > 0 ? formatCompactAge(updatedAt) : known.ageText || "",
+        });
       }
 
       if (cacheDirty) {
@@ -1965,7 +2057,7 @@
       }
       maybeFetchConversations(tabs);
       // Reserve the browser tab bar strictly for Antigravity's pinned conversations.
-      const localPinned = tabs.filter((t) => Boolean(t.pinned));
+      const localPinned = tabs.filter((t) => Boolean(t.pinned) && !getPendingRemoval(t.id));
       for (const pt of localPinned) {
         const pid = normalizeId(pt.id);
         if (pid) knownPinnedTabs.set(pid, { ...pt, id: pid, pinned: true });
@@ -2208,14 +2300,27 @@
     let suppressNextClickUntil = 0;
     let tabDragActive = false;
 
-    function applyActiveTabOptimistic(convId) {
-      const normId = String(convId || "").trim();
-      if (!normId || !rootEl) return;
+    function applyActiveTabOptimistic(convIdOrIds) {
+      if (!rootEl) return;
+      const matchSet = new Set();
+      if (Array.isArray(convIdOrIds) || convIdOrIds instanceof Set) {
+        for (const item of convIdOrIds) {
+          const id = normalizeId(item);
+          if (id) matchSet.add(id);
+        }
+      } else {
+        const id = normalizeId(convIdOrIds);
+        if (id) matchSet.add(id);
+      }
+      if (matchSet.size === 0) return;
       const tabs = rootEl.querySelectorAll?.(".agy-tab[data-conv-id]") || [];
       for (const el of tabs) {
-        const isMatch = el.dataset?.convId === normId;
-        el.dataset.active = isMatch ? "1" : "0";
-        el.setAttribute("aria-selected", isMatch ? "true" : "false");
+        const isMatch = matchSet.has(el.dataset?.convId || "");
+        const nextActive = isMatch ? "1" : "0";
+        if (el.dataset.active !== nextActive) {
+          el.dataset.active = nextActive;
+          el.setAttribute("aria-selected", isMatch ? "true" : "false");
+        }
       }
       if (typeof window.__agyBackgrounds?.pauseFor === "function") {
         window.__agyBackgrounds.pauseFor(350);
@@ -2383,6 +2488,12 @@
     }
 
     function clearSidebarDropIndicators() {
+      if (lastSidebarDropEl) {
+        if (lastSidebarDropEl.dataset) delete lastSidebarDropEl.dataset.agySidebarDrop;
+        lastSidebarDropEl.removeAttribute?.("data-agy-sidebar-drop");
+        lastSidebarDropEl = null;
+        lastSidebarDropPos = "";
+      }
       if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
       try {
         for (const el of document.querySelectorAll("[data-agy-sidebar-drop]")) {
@@ -2485,15 +2596,22 @@
           if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
           const rect = row.getBoundingClientRect?.();
           const placement = rect && ev.clientY >= rect.top + rect.height / 2 ? "after" : "before";
+          if (lastSidebarDropEl === row && lastSidebarDropPos === placement) return;
           clearSidebarDropIndicators();
+          lastSidebarDropEl = row;
+          lastSidebarDropPos = placement;
           if (row.dataset) row.dataset.agySidebarDrop = placement;
           else row.setAttribute?.("data-agy-sidebar-drop", placement);
-        });
+        }, dragListenOpts);
 
         row.addEventListener("dragleave", () => {
+          if (lastSidebarDropEl === row) {
+            lastSidebarDropEl = null;
+            lastSidebarDropPos = "";
+          }
           if (row.dataset) delete row.dataset.agySidebarDrop;
           row.removeAttribute?.("data-agy-sidebar-drop");
-        });
+        }, dragListenOpts);
 
         row.addEventListener("drop", (ev) => {
           const draggedId = readDraggedConvId(ev);
@@ -2536,7 +2654,7 @@
             saveSidebarOrder(nextOrder);
             applySidebarOrderToRows(nextOrder);
           }
-        });
+        }, dragListenOpts);
 
         row.addEventListener("dragend", () => {
           row.classList?.remove?.("agy-sidebar-row--dragging");
@@ -2544,7 +2662,7 @@
           removeSplitDropOverlay();
           dragState = null;
           clearCrossWindowDragState();
-        });
+        }, dragListenOpts);
       }
       const savedUnpinned = loadSidebarOrder();
       if (savedUnpinned.length >= 2) {
@@ -2610,7 +2728,7 @@
       unpinConversation(tab.id);
     }
 
-    function bindTabDragHandlers(tabEl, tab) {
+    function bindTabDragHandlers(tabEl, tabRef) {
       let ptrState = null;
 
       tabEl.addEventListener("dragstart", (ev) => ev.preventDefault());
@@ -2630,6 +2748,7 @@
         const st = ptrState;
         if (!st) return;
         ptrState = null;
+        if (activePtrDragAbort === st.abortFn) activePtrDragAbort = null;
         if (st.onPointerMove) window.removeEventListener("pointermove", st.onPointerMove, true);
         if (st.onPointerUp) window.removeEventListener("pointerup", st.onPointerUp, true);
         if (st.onPointerCancel) window.removeEventListener("pointercancel", st.onPointerCancel, true);
@@ -2648,7 +2767,10 @@
           callbacks.onDropSplitPane(st.id, splitZone);
           return;
         }
-        if (!commit || toIdx === fromIdx || toIdx < 0 || toIdx >= ids.length) return;
+        if (!commit || toIdx === fromIdx || toIdx < 0 || toIdx >= ids.length) {
+          scheduleRefresh();
+          return;
+        }
 
         const movedId = ids[fromIdx];
         const reordered = ids.slice();
@@ -2676,7 +2798,8 @@
             (el) => el.classList?.contains?.("agy-tab") && (el.dataset?.pinned === "1") === ptrState.pinned
           );
           const curIndex = sibEls.indexOf(tabEl);
-          if (curIndex < 0 || sibEls.length < 2) {
+          const canSplitPull = typeof callbacks.onDropSplitPane === "function";
+          if (curIndex < 0 || (sibEls.length < 2 && !canSplitPull)) {
             finishPtrDrag(false);
             return;
           }
@@ -2703,6 +2826,7 @@
           }));
           ptrState.curIndex = curIndex;
           ptrState.targetIndex = curIndex;
+          ptrState.lastRenderedTargetIndex = curIndex;
           ptrState.shiftDist = getSize(draggedRect) + gap;
           ptrState.minDelta = firstStart - getStart(draggedRect);
           ptrState.maxDelta = lastEnd - getEnd(draggedRect);
@@ -2724,15 +2848,19 @@
 
         if (pulledOut) {
           const zone = computeSplitDropZone({ clientX: ev.clientX, clientY: ev.clientY });
+          const wasPulledOut = Boolean(st.splitZone);
           st.splitZone = zone;
           updateSplitDropOverlay(zone);
           const ox = ev.clientX - st.startX;
           const oy = ev.clientY - st.startY;
           tabEl.style.transform = `translate3d(${ox}px, ${oy}px, 0) scale(0.96)`;
-          for (let i = 0; i < st.siblings.length; i += 1) {
-            if (i === st.curIndex) continue;
-            st.siblings[i].el.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
-            st.siblings[i].el.style.transform = "";
+          if (!wasPulledOut) {
+            st.lastRenderedTargetIndex = -1;
+            for (let i = 0; i < st.siblings.length; i += 1) {
+              if (i === st.curIndex) continue;
+              st.siblings[i].el.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
+              st.siblings[i].el.style.transform = "";
+            }
           }
           return;
         }
@@ -2767,20 +2895,23 @@
         }
         st.targetIndex = targetIndex;
 
-        for (let i = 0; i < st.siblings.length; i += 1) {
-          if (i === st.curIndex) continue;
-          const sibEl = st.siblings[i].el;
-          sibEl.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
-          if (targetIndex > st.curIndex && i > st.curIndex && i <= targetIndex) {
-            sibEl.style.transform = st.vertical
-              ? `translate3d(0, -${st.shiftDist}px, 0)`
-              : `translate3d(-${st.shiftDist}px, 0, 0)`;
-          } else if (targetIndex < st.curIndex && i >= targetIndex && i < st.curIndex) {
-            sibEl.style.transform = st.vertical
-              ? `translate3d(0, ${st.shiftDist}px, 0)`
-              : `translate3d(${st.shiftDist}px, 0, 0)`;
-          } else {
-            sibEl.style.transform = "";
+        if (targetIndex !== st.lastRenderedTargetIndex) {
+          st.lastRenderedTargetIndex = targetIndex;
+          for (let i = 0; i < st.siblings.length; i += 1) {
+            if (i === st.curIndex) continue;
+            const sibEl = st.siblings[i].el;
+            sibEl.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
+            if (targetIndex > st.curIndex && i > st.curIndex && i <= targetIndex) {
+              sibEl.style.transform = st.vertical
+                ? `translate3d(0, -${st.shiftDist}px, 0)`
+                : `translate3d(-${st.shiftDist}px, 0, 0)`;
+            } else if (targetIndex < st.curIndex && i >= targetIndex && i < st.curIndex) {
+              sibEl.style.transform = st.vertical
+                ? `translate3d(0, ${st.shiftDist}px, 0)`
+                : `translate3d(${st.shiftDist}px, 0, 0)`;
+            } else {
+              sibEl.style.transform = "";
+            }
           }
         }
       };
@@ -2797,13 +2928,15 @@
 
       tabEl.addEventListener("pointerdown", (ev) => {
         if (ev.button !== 0) return;
-        if (ev.target?.closest?.(".agy-tab-close")) return;
+        if (inlineRenameConvId) return;
+        if (ev.target?.closest?.(".agy-tab-close, .agy-tab-rename-input")) return;
         const parent = tabEl.parentElement;
         if (!parent) return;
         ev.preventDefault();
         if (ptrState) finishPtrDrag(false);
+        const abortFn = () => finishPtrDrag(false);
         ptrState = {
-          id: tab.id,
+          id: tabRef.current.id,
           pinned: tabEl.dataset.pinned === "1",
           vertical: false,
           pointerId: ev.pointerId,
@@ -2814,10 +2947,12 @@
           siblings: [],
           curIndex: -1,
           targetIndex: -1,
+          lastRenderedTargetIndex: -1,
           shiftDist: 0,
           minDelta: 0,
           maxDelta: 0,
           active: false,
+          abortFn,
           onPointerMove,
           onPointerUp,
           onPointerCancel,
@@ -2834,11 +2969,140 @@
         window.addEventListener("pointerup", onPointerUp, true);
         window.addEventListener("pointercancel", onPointerCancel, true);
         document.addEventListener("keydown", ptrState.onKeyDown, true);
-        activePtrDragAbort = () => finishPtrDrag(false);
+        activePtrDragAbort = abortFn;
       });
     }
 
-    function createTabElement(tab, { pinned = false } = {}) {
+    function getTabStatusDescriptor(tab) {
+      const ageLabel =
+        typeof tab.ageText === "string" && tab.ageText.trim()
+          ? tab.ageText.trim()
+          : tab.updatedAt > 0
+            ? formatCompactAge(tab.updatedAt)
+            : "";
+      if (tab.running) {
+        return { kind: "working", label: "Working", ageLabel };
+      }
+      if (tab.hasTasks) {
+        return { kind: "tasks", label: "Background tasks running", ageLabel };
+      }
+      if (tab.unread) {
+        return { kind: "unread", label: "Unread", ageLabel };
+      }
+      if (ageLabel) {
+        return { kind: `age:${ageLabel}`, label: `Idle ${ageLabel}`, ageLabel };
+      }
+      return { kind: "none", label: "", ageLabel: "" };
+    }
+
+    function createTabStatusElement(status) {
+      if (status.kind === "working") {
+        const spin = makeSvg("0 0 16 16", [
+          { tag: "circle", cx: "8", cy: "8", r: "6", opacity: "0.25", "stroke-width": "2" },
+          { d: "M14 8a6 6 0 0 0-6-6", "stroke-width": "2" },
+        ]);
+        spin.setAttribute("width", "11");
+        spin.setAttribute("height", "11");
+        spin.setAttribute("class", "agy-tab-status agy-tab-status--working");
+        spin.setAttribute("data-status", "working");
+        return spin;
+      }
+      if (status.kind === "tasks") {
+        const taskIcon = makeSvg("0 0 16 16", [
+          { d: "M3 5l3 3-3 3" },
+          { d: "M8.5 11H13" },
+        ]);
+        taskIcon.setAttribute("width", "11");
+        taskIcon.setAttribute("height", "11");
+        taskIcon.setAttribute("class", "agy-tab-status agy-tab-status--tasks");
+        taskIcon.setAttribute("data-status", "tasks");
+        return taskIcon;
+      }
+      if (status.kind === "unread") {
+        const statusDot = document.createElement("span");
+        statusDot.className = "agy-tab-status agy-tab-status--unread";
+        statusDot.dataset.status = "unread";
+        statusDot.setAttribute("aria-hidden", "true");
+        return statusDot;
+      }
+      if (status.kind.startsWith("age:")) {
+        const ageEl = document.createElement("span");
+        ageEl.className = "agy-tab-age";
+        ageEl.textContent = status.ageLabel;
+        ageEl.setAttribute("aria-hidden", "true");
+        return ageEl;
+      }
+      return null;
+    }
+
+    function patchTabElement(entry, tab, inSplitView) {
+      entry.tabRef.current = tab;
+      const { el: tabEl, titleEl, closeBtn } = entry;
+      const nextActive = tab.active ? "1" : "0";
+      if (tabEl.dataset.active !== nextActive) {
+        tabEl.dataset.active = nextActive;
+        tabEl.setAttribute("aria-selected", tab.active ? "true" : "false");
+      }
+      const nextRunning = tab.running ? "1" : "0";
+      if (tabEl.dataset.running !== nextRunning) tabEl.dataset.running = nextRunning;
+      const nextUnread = tab.unread ? "1" : "0";
+      if (tabEl.dataset.unread !== nextUnread) tabEl.dataset.unread = nextUnread;
+      const nextSplit = inSplitView ? "1" : "0";
+      if (tabEl.dataset.splitPane !== nextSplit) tabEl.dataset.splitPane = nextSplit;
+      if (tab.hasTasks) {
+        if (tabEl.dataset.hasTasks !== "1") tabEl.dataset.hasTasks = "1";
+      } else if (tabEl.dataset.hasTasks !== undefined) {
+        delete tabEl.dataset.hasTasks;
+        tabEl.removeAttribute?.("data-has-tasks");
+      }
+
+      const status = getTabStatusDescriptor(tab);
+      const nextTooltip = status.label ? `${tab.title || tab.id} (${status.label})` : tab.title || tab.id;
+      if (tabEl.title !== nextTooltip) tabEl.title = nextTooltip;
+
+      if (titleEl && inlineRenameConvId !== tab.id) {
+        const nextTitleText = tab.title || tab.id;
+        if (titleEl.textContent !== nextTitleText) titleEl.textContent = nextTitleText;
+      }
+
+      if (!entry.pinned && entry.statusKind !== status.kind) {
+        if (entry.statusEl && entry.statusEl.parentNode === tabEl) {
+          tabEl.removeChild(entry.statusEl);
+        }
+        const nextStatusEl = createTabStatusElement(status);
+        if (nextStatusEl) {
+          if (closeBtn && closeBtn.parentNode === tabEl && typeof tabEl.insertBefore === "function") {
+            tabEl.insertBefore(nextStatusEl, closeBtn);
+          } else if (closeBtn && closeBtn.parentNode === tabEl && Array.isArray(tabEl.children)) {
+            const closeIdx = tabEl.children.indexOf(closeBtn);
+            if (closeIdx >= 0) {
+              nextStatusEl.parentNode = tabEl;
+              tabEl.children.splice(closeIdx, 0, nextStatusEl);
+            } else {
+              tabEl.appendChild(nextStatusEl);
+            }
+          } else {
+            tabEl.appendChild(nextStatusEl);
+          }
+        }
+        entry.statusEl = nextStatusEl;
+        entry.statusKind = status.kind;
+      }
+
+      if (closeBtn) {
+        const nextAria = inSplitView
+          ? `Remove ${tab.title || "tab"} from split view`
+          : `Close ${tab.title || "tab"}`;
+        const nextCloseTitle = inSplitView ? "Remove from split view" : "Close tab (unpin)";
+        if (closeBtn.getAttribute("aria-label") !== nextAria) {
+          closeBtn.setAttribute("aria-label", nextAria);
+        }
+        if (closeBtn.title !== nextCloseTitle) closeBtn.title = nextCloseTitle;
+      }
+    }
+
+    function createTabElement(tab, { pinned = false, splitIds = null } = {}) {
+      const tabRef = { current: tab };
       const tabEl = document.createElement("div");
       tabEl.className = pinned ? "agy-tab agy-tab--pinned" : "agy-tab";
       tabEl.setAttribute("role", "tab");
@@ -2849,27 +3113,17 @@
       tabEl.dataset.running = tab.running ? "1" : "0";
       tabEl.dataset.unread = tab.unread ? "1" : "0";
       tabEl.setAttribute("aria-selected", tab.active ? "true" : "false");
-      const splitIds = getOpenSplitIds();
-      const inSplitView = splitIds.length > 1 && splitIds.includes(tab.id);
+      const openSplitIds = Array.isArray(splitIds) ? splitIds : getOpenSplitIds();
+      const inSplitView = openSplitIds.length > 1 && openSplitIds.includes(tab.id);
       tabEl.dataset.splitPane = inSplitView ? "1" : "0";
       if (pinned) tabEl.dataset.pinned = "1";
-      const ageLabel =
-        typeof tab.ageText === "string" && tab.ageText.trim()
-          ? tab.ageText.trim()
-          : tab.updatedAt > 0
-            ? formatCompactAge(tab.updatedAt)
-            : "";
-      const statusSummary = tab.running
-        ? "Working"
-        : tab.hasTasks
-          ? "Background tasks running"
-          : tab.unread
-            ? "Unread"
-            : ageLabel
-              ? `Idle ${ageLabel}`
-              : "";
-      tabEl.title = statusSummary ? `${tab.title || tab.id} (${statusSummary})` : tab.title || tab.id;
+      const status = getTabStatusDescriptor(tab);
+      tabEl.title = status.label ? `${tab.title || tab.id} (${status.label})` : tab.title || tab.id;
       if (tab.hasTasks) tabEl.dataset.hasTasks = "1";
+
+      let titleEl = null;
+      let statusEl = null;
+      let closeBtn = null;
 
       if (pinned) {
         const mono = document.createElement("span");
@@ -2877,77 +3131,55 @@
         mono.textContent = getMonogram(tab.title || tab.id);
         tabEl.appendChild(mono);
       } else {
-        const titleEl = document.createElement("span");
+        titleEl = document.createElement("span");
         titleEl.className = "agy-tab-title";
         titleEl.textContent = tab.title || tab.id;
         tabEl.appendChild(titleEl);
-        if (tab.running) {
-          const spin = makeSvg("0 0 16 16", [
-            { tag: "circle", cx: "8", cy: "8", r: "6", opacity: "0.25", "stroke-width": "2" },
-            { d: "M14 8a6 6 0 0 0-6-6", "stroke-width": "2" },
-          ]);
-          spin.setAttribute("width", "11");
-          spin.setAttribute("height", "11");
-          spin.setAttribute("class", "agy-tab-status agy-tab-status--working");
-          spin.setAttribute("data-status", "working");
-          tabEl.appendChild(spin);
-        } else if (tab.hasTasks) {
-          const taskIcon = makeSvg("0 0 16 16", [
-            { d: "M3 5l3 3-3 3" },
-            { d: "M8.5 11H13" },
-          ]);
-          taskIcon.setAttribute("width", "11");
-          taskIcon.setAttribute("height", "11");
-          taskIcon.setAttribute("class", "agy-tab-status agy-tab-status--tasks");
-          taskIcon.setAttribute("data-status", "tasks");
-          tabEl.appendChild(taskIcon);
-        } else if (tab.unread) {
-          const statusDot = document.createElement("span");
-          statusDot.className = "agy-tab-status agy-tab-status--unread";
-          statusDot.dataset.status = "unread";
-          statusDot.setAttribute("aria-hidden", "true");
-          tabEl.appendChild(statusDot);
-        } else if (ageLabel) {
-          const ageEl = document.createElement("span");
-          ageEl.className = "agy-tab-age";
-          ageEl.textContent = ageLabel;
-          ageEl.setAttribute("aria-hidden", "true");
-          tabEl.appendChild(ageEl);
-        }
+        statusEl = createTabStatusElement(status);
+        if (statusEl) tabEl.appendChild(statusEl);
       }
 
       if (!pinned) {
-        const closeBtn = document.createElement("button");
+        closeBtn = document.createElement("button");
         closeBtn.type = "button";
         closeBtn.className = "agy-tab-close";
         closeBtn.appendChild(makeCloseIcon());
         if (inSplitView) {
           closeBtn.setAttribute("aria-label", `Remove ${tab.title || "tab"} from split view`);
           closeBtn.title = "Remove from split view";
-          closeBtn.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            handleRemoveFromSplitView(tab);
-          });
         } else {
           closeBtn.setAttribute("aria-label", `Close ${tab.title || "tab"}`);
           closeBtn.title = "Close tab (unpin)";
-          closeBtn.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            handleCloseTab(tab);
-          });
         }
+        closeBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (tabEl.dataset.splitPane === "1") {
+            handleRemoveFromSplitView(tabRef.current);
+          } else {
+            handleCloseTab(tabRef.current);
+          }
+        });
         tabEl.appendChild(closeBtn);
       }
 
-      tabEl.addEventListener("click", (ev) => handleSelectTab(tab, ev));
+      tabEl.addEventListener("click", (ev) => handleSelectTab(tabRef.current, ev));
       tabEl.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
           ev.preventDefault();
-          handleSelectTab(tab, ev);
+          handleSelectTab(tabRef.current, ev);
         }
       });
 
-      bindTabDragHandlers(tabEl, tab);
+      bindTabDragHandlers(tabEl, tabRef);
+      tabRefsById.set(tab.id, {
+        el: tabEl,
+        tabRef,
+        titleEl,
+        statusEl,
+        statusKind: status.kind,
+        closeBtn,
+        pinned: Boolean(pinned),
+      });
       return tabEl;
     }
 
@@ -3081,7 +3313,6 @@
       if (typeof tagNativeSidebarShell === "function") {
         tagNativeSidebarShell();
       }
-      syncStaticClusterOffset();
       applyDocumentAttrs();
 
       const horiz = Boolean(state.tabBarEnabled);
@@ -3090,6 +3321,8 @@
         rootEl.hidden = true;
         restorePillEl.hidden = true;
         lastRenderSignature = "";
+        lastStructureSignature = "";
+        tabRefsById.clear();
         return;
       }
 
@@ -3161,11 +3394,17 @@
         .sort()
         .map((cid) => `${cid}:${state.tabGroupMap[cid]}`)
         .join(",");
-      const splitSig = getOpenSplitIds().join("+");
+      const openSplitIds = getOpenSplitIds();
+      const splitSig = openSplitIds.join("+");
       const profileSig = `${profile.name}|${profile.plan}|${profile.avatarUrl}|${profile.initial}`;
-      const renderSig = [
+      const modelOrderSig = [
+        model.pinned.map((t) => t.id).join(","),
+        model.entries
+          .map((e) => (e.kind === "group" ? `g:${e.group.id}:${e.tabs.map((t) => t.id).join(",")}` : `t:${e.tab.id}`))
+          .join(";"),
+      ].join("|");
+      const structureSig = [
         barPos,
-        splitSig,
         state.tabBarEnabled ? 1 : 0,
         state.sidebarVisible ? 1 : 0,
         state.sidebarPosition,
@@ -3179,10 +3418,11 @@
         (state.tabOrder || []).join(","),
         mapSig,
         groupsSig,
-        tabsSig,
         profileSig,
         hasWinControls ? 1 : 0,
+        modelOrderSig,
       ].join("\n");
+      const renderSig = `${structureSig}\n${splitSig}\n${tabsSig}`;
       const existingChildCount = rootEl.childElementCount ?? rootEl.children?.length ?? 0;
       if (
         renderSig === lastRenderSignature &&
@@ -3192,7 +3432,61 @@
       ) {
         return;
       }
+
+      // Fast path: when tab structure, order, groups, and chrome are unchanged (e.g. rapid thread
+      // switches or status ticks), patch existing tab elements in place without tearing down DOM.
+      const canPatchInPlace =
+        structureSig === lastStructureSignature &&
+        existingChildCount > 0 &&
+        currentTabsTrackEl &&
+        rootEl.hidden === !state.tabBarEnabled &&
+        rootEl.dataset?.pos === barPos &&
+        tabs.every((t) => tabRefsById.has(normalizeId(t.id)));
+
+      if (canPatchInPlace) {
+        lastRenderSignature = renderSig;
+        const splitSet = openSplitIds.length > 1 ? new Set(openSplitIds) : null;
+        for (const tab of tabs) {
+          const id = normalizeId(tab.id);
+          const entry = tabRefsById.get(id);
+          if (entry) {
+            patchTabElement(entry, tab, Boolean(splitSet && splitSet.has(id)));
+          }
+        }
+        const activeTabObj = tabs.find((t) => t.active);
+        const activeId = activeTabObj ? normalizeId(activeTabObj.id) : "";
+        if (activeId && activeId !== lastActiveConvId) {
+          lastActiveConvId = activeId;
+          const activeEl = tabRefsById.get(activeId)?.el || null;
+          if (activeEl && typeof activeEl.scrollIntoView === "function") {
+            const scrollIntoViewSafe = () => {
+              try {
+                activeEl.scrollIntoView({ inline: "nearest", block: "nearest" });
+              } catch (_err) {
+                // Ignore scrollIntoView errors in synthetic DOMs.
+              }
+            };
+            if (typeof window.requestAnimationFrame === "function") {
+              if (layoutRafId !== null && typeof window.cancelAnimationFrame === "function") {
+                window.cancelAnimationFrame(layoutRafId);
+              }
+              layoutRafId = window.requestAnimationFrame(() => {
+                layoutRafId = null;
+                if (!mounted) return;
+                scrollIntoViewSafe();
+                updateScrollIndicators();
+              });
+            } else {
+              scrollIntoViewSafe();
+              updateScrollIndicators();
+            }
+          }
+        }
+        return;
+      }
+
       lastRenderSignature = renderSig;
+      lastStructureSignature = structureSig;
 
       rootEl.className = `agy-tabstrip agy-tabstrip--${barPos}`;
       rootEl.dataset.pos = barPos;
@@ -3220,19 +3514,20 @@
         }
       }
 
+      tabRefsById.clear();
       rootEl.textContent = "";
 
       const tabsTrack = document.createElement("div");
       tabsTrack.className = "agy-tabstrip-tabs";
 
       for (const tab of model.pinned) {
-        tabsTrack.appendChild(createTabElement(tab, { pinned: false }));
+        tabsTrack.appendChild(createTabElement(tab, { pinned: false, splitIds: openSplitIds }));
       }
       for (const entry of model.entries) {
         if (entry.kind === "group") {
           tabsTrack.appendChild(createGroupElement(entry));
         } else {
-          tabsTrack.appendChild(createTabElement(entry.tab, { pinned: false }));
+          tabsTrack.appendChild(createTabElement(entry.tab, { pinned: false, splitIds: openSplitIds }));
         }
       }
 
@@ -3497,8 +3792,6 @@
         }
       };
 
-      updateScrollIndicators();
-      measureLeftSpanAndSync();
       const orderedSidebarIds =
         Array.isArray(state.tabOrder) && state.tabOrder.length > 0
           ? [
@@ -3511,10 +3804,20 @@
       }
       bindNativeSidebarDragReorder();
       if (typeof window.requestAnimationFrame === "function") {
-        window.requestAnimationFrame(() => {
+        if (layoutRafId !== null && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(layoutRafId);
+        }
+        layoutRafId = window.requestAnimationFrame(() => {
+          layoutRafId = null;
+          if (!mounted) return;
+          syncStaticClusterOffset();
           updateScrollIndicators();
           measureLeftSpanAndSync();
         });
+      } else {
+        syncStaticClusterOffset();
+        updateScrollIndicators();
+        measureLeftSpanAndSync();
       }
     }
 
@@ -3614,7 +3917,9 @@
     function startInlineTabRename(convId, initialTitle) {
       const id = normalizeId(convId);
       if (!id || !rootEl) return;
-      const tabEl = rootEl.querySelector?.(`.agy-tab[data-conv-id="${id}"]`);
+      const escapedId = id.replace(/["\\]/g, "\\$&");
+      const tabEl =
+        tabRefsById.get(id)?.el || rootEl.querySelector?.(`.agy-tab[data-conv-id="${escapedId}"]`);
       const titleEl = tabEl?.querySelector?.(".agy-tab-title");
       if (!tabEl || !titleEl) return;
 
@@ -3639,11 +3944,15 @@
         if (finished) return;
         finished = true;
         const nextTitle = String(input.value || "").replace(/\s+/g, " ").trim();
+        if (input.parentNode === titleEl) {
+          titleEl.removeChild(input);
+        }
         inlineRenameConvId = "";
         if (commit && nextTitle && nextTitle !== originalTitle) {
           renameConversation(id, nextTitle);
           return;
         }
+        titleEl.textContent = originalTitle;
         lastRenderSignature = "";
         render();
       };
@@ -3722,8 +4031,6 @@
       const vw = window.innerWidth || 1280;
       const vh = window.innerHeight || 720;
       const margin = 8;
-      el.style.left = `${Math.max(margin, x)}px`;
-      el.style.top = `${Math.max(margin, y)}px`;
       const rect = el.getBoundingClientRect();
       const maxLeft = Math.max(margin, vw - rect.width - margin);
       const maxTop = Math.max(margin, vh - rect.height - margin);
@@ -4207,6 +4514,9 @@
 
     function onWindowBlur() {
       if (menuEl) closeContextMenu();
+      removeSplitDropOverlay();
+      clearDropIndicators();
+      clearSidebarDropIndicators();
       if (typeof activePtrDragAbort === "function") {
         const abort = activePtrDragAbort;
         activePtrDragAbort = null;
@@ -4282,10 +4592,15 @@
       const nextPath = String(window.location?.pathname || "");
       if (nextPath !== lastPathname) {
         lastPathname = nextPath;
-        const m = `${nextPath}${window.location?.search || ""}${window.location?.hash || ""}`.match(
-          /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
-        );
-        if (m) applyActiveTabOptimistic(m[0].toLowerCase());
+        const routeIds = parseConvIdsFromPathname(nextPath);
+        if (routeIds.length > 0) {
+          applyActiveTabOptimistic(routeIds);
+        } else {
+          const m = `${nextPath}${window.location?.search || ""}${window.location?.hash || ""}`.match(
+            /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+          );
+          if (m) applyActiveTabOptimistic(m[0].toLowerCase());
+        }
         scheduleRefresh();
       }
     }
@@ -4510,6 +4825,7 @@
       if (container) mountContainer = container;
       mounted = true;
       lastRenderSignature = "";
+      lastStructureSignature = "";
       applyDocumentAttrs();
       ensureElements();
       bindListeners();
@@ -4593,6 +4909,10 @@
           r.removeAttribute?.("data-agy-sidebar-drag-bound");
         }
       }
+      if (layoutRafId !== null && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(layoutRafId);
+        layoutRafId = null;
+      }
       unbindListeners();
       if (rootEl && rootEl.parentNode) rootEl.parentNode.removeChild(rootEl);
       if (restorePillEl && restorePillEl.parentNode) {
@@ -4604,10 +4924,17 @@
       currentTabsTrackEl = null;
       mounted = false;
       lastRenderSignature = "";
+      lastStructureSignature = "";
       lastProfileKey = "";
       lastMmKey = "";
       cachedLeftTrackWidth = 0;
       measuredTabWidths.clear();
+      pendingRemovedTabs.clear();
+      tabRefsById.clear();
+      cachedSidebarShell = null;
+      lastStaticClusterW = "";
+      lastSidebarDropEl = null;
+      lastSidebarDropPos = "";
       spanMeasureAdjustments = 0;
       lastSpanAdjustSig = "";
       const docEl = document.documentElement;

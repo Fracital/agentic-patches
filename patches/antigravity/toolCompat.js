@@ -255,11 +255,13 @@ function reconcileAnthropicToolBlocks(messages, toolResultNames) {
         prev && prev.role === "assistant" && Array.isArray(prev.content)
           ? prev.content.filter((b) => b && b.type === "tool_use" && b.id)
           : [];
+      const prevToolUseIds = new Set();
+      for (const tu of prevToolUses) prevToolUseIds.add(tu.id);
       const answeredIds = new Set();
       const exactMatches = new Set();
       for (const b of msg.content) {
         if (!b || b.type !== "tool_result") continue;
-        if (prevToolUses.some((tu) => tu.id === b.tool_use_id && !answeredIds.has(tu.id))) {
+        if (b.tool_use_id && prevToolUseIds.has(b.tool_use_id) && !answeredIds.has(b.tool_use_id)) {
           answeredIds.add(b.tool_use_id);
           exactMatches.add(b);
         }
@@ -315,7 +317,7 @@ function reconcileAnthropicToolBlocks(messages, toolResultNames) {
           content: '{"status":"ok"}',
         }));
         if (nextIsUser) {
-          next.content = synthetics.concat(next.content);
+          step1[i + 1] = { ...next, content: synthetics.concat(next.content) };
         } else {
           out.push({ role: "user", content: synthetics });
         }
@@ -992,7 +994,20 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
   const charsPerToken = typeof opts.charsPerToken === "number" && opts.charsPerToken > 0 ? opts.charsPerToken : 2.6;
   const budgetTokens = Math.max(8000, Math.floor(Number(contextWindowTokens || 196000) * headroom));
   const protocol = opts.protocol === "openai" ? "openai" : "anthropic";
-  const est = () => estimatePayloadTokens(payload, charsPerToken);
+
+  // Precompute fixed system/tools chars and per-message chars once so trimming is O(N) instead of O(N^2) JSON.stringify.
+  const fixedChars = estimateValueChars(payload.system) + estimateValueChars(payload.tools);
+  const msgChars = new Array(payload.messages.length);
+  let totalMsgChars = 0;
+  for (let i = 0; i < payload.messages.length; i += 1) {
+    const c = estimateValueChars(payload.messages[i]);
+    msgChars[i] = c;
+    totalMsgChars += c;
+  }
+  const est = () => {
+    const arrayOverhead = payload.messages.length > 0 ? payload.messages.length + 1 : 2;
+    return Math.ceil((fixedChars + totalMsgChars + arrayOverhead) / charsPerToken);
+  };
 
   // 1. Cap max_tokens only when estimated prompt + output reserve exceeds the window.
   const currentMaxTokens = Number(payload.max_tokens) || 16384;
@@ -1015,8 +1030,14 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
   for (let i = 0; i < truncateEnd; i += 1) {
     const prev = payload.messages[i];
     if (!prev) continue;
-    payload.messages[i] = truncateMessageBlocks(prev, protocol, 2000, 8000);
-    if (est() <= targetPromptTokens) return payload;
+    const next = truncateMessageBlocks(prev, protocol, 2000, 8000);
+    if (next !== prev) {
+      payload.messages[i] = next;
+      const nextChars = estimateValueChars(next);
+      totalMsgChars += nextChars - msgChars[i];
+      msgChars[i] = nextChars;
+      if (est() <= targetPromptTokens) return payload;
+    }
   }
 
   // 3. Drop oldest messages from the front (preserving at least minKeep messages).
@@ -1025,35 +1046,57 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
   let droppedFromFront = false;
   const minKeepOpt = typeof opts.minKeep === "number" && opts.minKeep >= 1 ? Math.floor(opts.minKeep) : 4;
   const minKeep = Math.min(minKeepOpt, payload.messages.length);
-  while (payload.messages.length > minKeep && est() > targetPromptTokens) {
-    payload.messages.shift();
+  let dropCount = 0;
+  const totalLen = payload.messages.length;
+  while (totalLen - dropCount > minKeep) {
+    const remaining = totalLen - dropCount;
+    const estTokens = Math.ceil((fixedChars + totalMsgChars + (remaining > 0 ? remaining + 1 : 2)) / charsPerToken);
+    if (estTokens <= targetPromptTokens) break;
+    totalMsgChars -= msgChars[dropCount];
+    dropCount += 1;
     droppedFromFront = true;
   }
-  while (payload.messages.length > 1 && payload.messages[0]?.role !== "user") {
-    payload.messages.shift();
+  while (totalLen - dropCount > 1 && payload.messages[dropCount]?.role !== "user") {
+    totalMsgChars -= msgChars[dropCount];
+    dropCount += 1;
     droppedFromFront = true;
+  }
+  if (dropCount > 0) {
+    payload.messages.splice(0, dropCount);
+    msgChars.splice(0, dropCount);
   }
   if (payload.messages.length === 1 && payload.messages[0]?.role !== "user") {
-    payload.messages.unshift({
+    const padMsg = {
       role: "user",
       content: protocol === "openai" ? " " : [{ type: "text", text: " " }],
-    });
+    };
+    const padChars = estimateValueChars(padMsg);
+    payload.messages.unshift(padMsg);
+    msgChars.unshift(padChars);
+    totalMsgChars += padChars;
     droppedFromFront = true;
   }
   if (droppedFromFront && firstUserGoal && payload.messages[0] !== initialFirstMsg && payload.messages[0]?.role === "user") {
     const marker = `[Original task context: ${firstUserGoal}]`;
     const first = payload.messages[0];
+    let updatedFirst = first;
     if (protocol === "openai" && typeof first.content === "string") {
       if (!first.content.includes("[Original task context:")) {
-        payload.messages[0] = { ...first, content: `${marker}\n\n${first.content}` };
+        updatedFirst = { ...first, content: `${marker}\n\n${first.content}` };
       }
     } else if (Array.isArray(first.content)) {
       const hasMarker = first.content.some(
         (b) => b && b.type === "text" && typeof b.text === "string" && b.text.includes("[Original task context:")
       );
       if (!hasMarker) {
-        payload.messages[0] = { ...first, content: [{ type: "text", text: marker }, ...first.content] };
+        updatedFirst = { ...first, content: [{ type: "text", text: marker }, ...first.content] };
       }
+    }
+    if (updatedFirst !== first) {
+      payload.messages[0] = updatedFirst;
+      const nextChars = estimateValueChars(updatedFirst);
+      totalMsgChars += nextChars - msgChars[0];
+      msgChars[0] = nextChars;
     }
   }
 
@@ -1064,8 +1107,14 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
     for (let i = 0; i < payload.messages.length; i += 1) {
       const prev = payload.messages[i];
       if (!prev) continue;
-      payload.messages[i] = truncateMessageBlocks(prev, protocol, maxTailChars, maxTailChars * 2);
-      if (est() <= targetPromptTokens) break;
+      const next = truncateMessageBlocks(prev, protocol, maxTailChars, maxTailChars * 2);
+      if (next !== prev) {
+        payload.messages[i] = next;
+        const nextChars = estimateValueChars(next);
+        totalMsgChars += nextChars - msgChars[i];
+        msgChars[i] = nextChars;
+        if (est() <= targetPromptTokens) break;
+      }
     }
   }
 

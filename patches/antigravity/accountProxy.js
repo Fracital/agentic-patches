@@ -608,26 +608,68 @@ function applyNeonModelLockToAvailableModels(payload) {
   return out;
 }
 
-function rewriteLockedGenerateBody(reqUrl, reqBody) {
+function stripThoughtSignaturesFromParsedBody(parsed) {
+  if (!parsed || typeof parsed !== "object") return false;
+  let stripped = false;
+  const cleanContents = (contents) => {
+    if (!Array.isArray(contents)) return;
+    for (const entry of contents) {
+      if (!entry || typeof entry !== "object" || !Array.isArray(entry.parts)) continue;
+      for (const part of entry.parts) {
+        if (!part || typeof part !== "object") continue;
+        if ("thoughtSignature" in part) {
+          delete part.thoughtSignature;
+          stripped = true;
+        }
+        if ("thought_signature" in part) {
+          delete part.thought_signature;
+          stripped = true;
+        }
+      }
+    }
+  };
+  cleanContents(parsed.contents);
+  if (parsed.request && typeof parsed.request === "object") {
+    cleanContents(parsed.request.contents);
+  }
+  return stripped;
+}
+
+function rewriteLockedGenerateBody(reqUrl, reqBody, opts = null) {
   if (!reqBody || !reqBody.length) return reqBody;
-  let pathname = "";
-  try {
-    pathname = new URL(reqUrl || "/", "http://127.0.0.1").pathname;
-  } catch {
-    return reqBody;
+  let pathname = typeof opts?.pathname === "string" ? opts.pathname : "";
+  if (!pathname) {
+    try {
+      pathname = new URL(reqUrl || "/", "http://127.0.0.1").pathname;
+    } catch {
+      return reqBody;
+    }
   }
   if (!pathname.endsWith(":streamGenerateContent") && !pathname.endsWith(":generateContent")) {
     return reqBody;
   }
-  let parsed;
-  try {
-    parsed = JSON.parse(reqBody.toString("utf8"));
-  } catch {
-    return reqBody;
+  let parsed = opts?.parsed && typeof opts.parsed === "object" ? opts.parsed : null;
+  let hasThoughtSignature;
+  if (typeof opts?.hasThoughtSignature === "boolean") {
+    hasThoughtSignature = opts.hasThoughtSignature;
+  } else if (Buffer.isBuffer(reqBody)) {
+    hasThoughtSignature = reqBody.includes('"thoughtSignature"');
+  }
+  if (!parsed) {
+    const rawStr = reqBody.toString("utf8");
+    if (hasThoughtSignature === undefined) {
+      hasThoughtSignature = rawStr.includes('"thoughtSignature"');
+    }
+    try {
+      parsed = JSON.parse(rawStr);
+    } catch {
+      return reqBody;
+    }
   }
   if (!parsed || typeof parsed !== "object") return reqBody;
-  const rawStr = reqBody.toString("utf8");
-  const hasThoughtSignature = rawStr.includes('"thoughtSignature"');
+  if (hasThoughtSignature === undefined) {
+    hasThoughtSignature = reqBody.toString("utf8").includes('"thoughtSignature"');
+  }
 
   const rewriteField = (obj) => {
     if (!obj || typeof obj.model !== "string") return false;
@@ -690,34 +732,40 @@ function rewriteLockedGenerateBody(reqUrl, reqBody) {
   return changed ? Buffer.from(JSON.stringify(parsed), "utf8") : reqBody;
 }
 
-function extractRequestModelFamily(reqUrl, reqBody) {
+function extractRequestModelFamily(reqUrl, reqBody, opts = null) {
   if (!reqBody || !reqBody.length) return "gemini";
-  let pathname = "";
-  try {
-    pathname = new URL(reqUrl || "/", "http://127.0.0.1").pathname;
-  } catch {
-    return "gemini";
+  let pathname = typeof opts?.pathname === "string" ? opts.pathname : "";
+  if (!pathname) {
+    try {
+      pathname = new URL(reqUrl || "/", "http://127.0.0.1").pathname;
+    } catch {
+      return "gemini";
+    }
   }
   if (!pathname.endsWith(":streamGenerateContent") && !pathname.endsWith(":generateContent")) {
     return "gemini";
   }
-  let parsed;
-  try {
-    parsed = JSON.parse(reqBody.toString("utf8"));
-  } catch {
-    return "gemini";
+  let parsed = opts?.parsed && typeof opts.parsed === "object" ? opts.parsed : null;
+  if (!parsed) {
+    try {
+      parsed = JSON.parse(reqBody.toString("utf8"));
+    } catch {
+      return "gemini";
+    }
   }
   const candidate = parsed?.request?.model || parsed?.model || "";
   return THIRD_PARTY_MODEL_RE.test(String(candidate).trim()) ? "thirdParty" : "gemini";
 }
 
-function rewriteThirdPartyFallbackBody(reqUrl, reqBody) {
+function rewriteThirdPartyFallbackBody(reqUrl, reqBody, opts = null) {
   if (!reqBody || !reqBody.length) return null;
-  let pathname = "";
-  try {
-    pathname = new URL(reqUrl || "/", "http://127.0.0.1").pathname;
-  } catch {
-    return null;
+  let pathname = typeof opts?.pathname === "string" ? opts.pathname : "";
+  if (!pathname) {
+    try {
+      pathname = new URL(reqUrl || "/", "http://127.0.0.1").pathname;
+    } catch {
+      return null;
+    }
   }
   if (!pathname.endsWith(":streamGenerateContent") && !pathname.endsWith(":generateContent")) {
     return null;
@@ -742,6 +790,9 @@ function rewriteThirdPartyFallbackBody(reqUrl, reqBody) {
   if (rewriteField(parsed)) changed = true;
   if (parsed.request && typeof parsed.request === "object" && rewriteField(parsed.request)) {
     changed = true;
+  }
+  if (changed) {
+    stripThoughtSignaturesFromParsedBody(parsed);
   }
   return changed ? Buffer.from(JSON.stringify(parsed), "utf8") : null;
 }
@@ -1600,10 +1651,14 @@ class AccountProxyManager {
     this.oauthClientsCache = null;
     this.quotaCache = null; // { fetchedAt, data }
     this.quotaInFlight = null;
+    this.quotaFetchSeq = 0;
+    this.quotaAppliedSeq = 0;
     this.planCache = new Map(); // profileName -> { fetchedAt, plan }
     this.availableModelsCache = null; // { fetchedAt, payloadBuf, lockEnabled }
     this.lastGoodAvailableModels = null; // { fetchedAt, payloadBuf, lockEnabled }
     this.availableModelsInFlight = null;
+    this.availableModelsInFlightMeta = null;
+    this.availableModelsGen = 0;
     this.statusSeq = 0;
     this.remoteSyncTimer = null;
     this.listeners = new Set();
@@ -1673,14 +1728,25 @@ class AccountProxyManager {
     return () => this.listeners.delete(fn);
   }
 
-  emitStateChange() {
+  invalidateAvailableModelsCache() {
+    this.availableModelsGen = (this.availableModelsGen || 0) + 1;
+    this.availableModelsCache = null;
+    this.availableModelsInFlight = null;
+    this.availableModelsInFlightMeta = null;
+  }
+
+  emitStateChange(returnSnapshot = false) {
     this.statusSeq = (this.statusSeq || 0) + 1;
+    if (this.listeners.size === 0 && !returnSnapshot) {
+      return null;
+    }
     const snapshot = this.getStatus();
     for (const fn of [...this.listeners]) {
       try {
         fn(snapshot);
       } catch {}
     }
+    return snapshot;
   }
 
   getActiveProfileName(discovered = null) {
@@ -1706,6 +1772,7 @@ class AccountProxyManager {
 
   markSuspended(name, ms = 12 * 3600_000) {
     this.suspended.set(name, Date.now() + ms);
+    this.statusSeq = (this.statusSeq || 0) + 1;
     this.saveProxyState();
   }
 
@@ -1722,6 +1789,7 @@ class AccountProxyManager {
     const prev = this.cooldowns.get(name) || 0;
     if (untilMs > prev) {
       this.cooldowns.set(name, untilMs);
+      this.statusSeq = (this.statusSeq || 0) + 1;
       this.saveProxyState();
     }
   }
@@ -1912,9 +1980,8 @@ class AccountProxyManager {
 
     this.saveProxyState();
     this.quotaCache = null;
-    this.availableModelsCache = null;
-    this.emitStateChange();
-    return this.getStatus();
+    this.invalidateAvailableModelsCache();
+    return this.emitStateChange(true);
   }
 
   enableProfile(targetRaw) {
@@ -1959,16 +2026,14 @@ class AccountProxyManager {
 
     this.saveProxyState();
     this.quotaCache = null;
-    this.availableModelsCache = null;
-    this.emitStateChange();
-    return this.getStatus();
+    this.invalidateAvailableModelsCache();
+    return this.emitStateChange(true);
   }
 
   setAutoSwitch(enabled) {
     this.autoSwitch = Boolean(enabled);
     this.saveProxyState();
-    this.emitStateChange();
-    return this.getStatus();
+    return this.emitStateChange(true);
   }
 
   setProfileNickname(targetRaw, nicknameRaw) {
@@ -2189,7 +2254,7 @@ class AccountProxyManager {
       return cur;
     }
     if ((cur?.mods?.neonModelLock !== false) !== (next?.mods?.neonModelLock !== false)) {
-      this.availableModelsCache = null;
+      this.invalidateAvailableModelsCache();
     }
     writeJsonAtomic(getAgenticConfigFile(), next, 0o600);
     this.scheduleRemoteSyncTimer();
@@ -2737,12 +2802,12 @@ class AccountProxyManager {
     this.saveProxyState();
     this.saveAgenticConfig({ accountMode: "local" });
     this.quotaCache = null;
-    this.availableModelsCache = null;
-    this.emitStateChange();
+    this.invalidateAvailableModelsCache();
+    const status = this.emitStateChange(true);
     return {
       profile: profileName,
       filesCopied: copied,
-      status: this.getStatus(),
+      status,
     };
   }
 
@@ -3662,9 +3727,11 @@ class AccountProxyManager {
       });
     }
     // Serve last-known-good models on transient auth failure so language_server does not clear the model picker.
+    const lockEnabled = this.getAgenticConfig()?.mods?.neonModelLock !== false;
     if (
       /:fetchAvailableModels$/.test(pathname) &&
       Buffer.isBuffer(this.lastGoodAvailableModels?.payloadBuf) &&
+      (!lockEnabled || this.lastGoodAvailableModels.lockEnabled !== false) &&
       Date.now() - (this.lastGoodAvailableModels.fetchedAt || 0) < 10 * 60_000
     ) {
       const buf = this.lastGoodAvailableModels.payloadBuf;
@@ -4600,6 +4667,69 @@ class AccountProxyManager {
     }
   }
 
+  commitUpstreamResponse(res, attempt) {
+    if (!res || res.destroyed || res.writableEnded) {
+      attempt?.abort?.();
+      return;
+    }
+    res.writeHead(attempt.statusCode, sanitizeResponseHeaders(attempt.headers));
+    if (attempt.initialRawBuffer && attempt.initialRawBuffer.length > 0) {
+      res.write(attempt.initialRawBuffer);
+    }
+    if (attempt.stream) {
+      const stream = attempt.stream;
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        res.off?.("close", onResClose);
+        stream.off?.("end", onStreamEnd);
+        stream.off?.("error", onStreamError);
+        stream.off?.("close", onStreamClose);
+      };
+      const onResClose = () => {
+        cleanup();
+        if (!res.writableEnded) attempt.abort?.();
+      };
+      const onStreamEnd = () => cleanup();
+      const onStreamError = () => {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) res.end();
+      };
+      const onStreamClose = () => {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) res.end();
+      };
+      res.on("close", onResClose);
+      stream.on("end", onStreamEnd);
+      stream.on("error", onStreamError);
+      stream.on("close", onStreamClose);
+      stream.pipe(res);
+    } else {
+      res.end();
+    }
+  }
+
+  waitWithDisconnectAbort(res, ms) {
+    if (!res || res.destroyed || res.writableEnded) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let done = false;
+      const onClose = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(false);
+      };
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        res.off?.("close", onClose);
+        resolve(!res.destroyed && !res.writableEnded);
+      }, ms);
+      res.on?.("close", onClose);
+    });
+  }
+
   async handleProxyRequest(upstreamBase, req, res) {
     let reqBody;
     try {
@@ -4655,6 +4785,8 @@ class AccountProxyManager {
 
     const rawReqBody = reqBody;
     let bodyWasRewritten = false;
+    let parsedGenerateObj = null;
+    const isGenerateEndpoint = req.method === "POST" && /:(?:stream)?generateContent/i.test(earlyPath);
 
     if (req.method === "POST" && /:countTokens/i.test(earlyPath)) {
       let countModelStr = "";
@@ -4674,11 +4806,12 @@ class AccountProxyManager {
       }
     }
 
-    if (req.method === "POST" && /:(?:stream)?generateContent/i.test(earlyPath)) {
+    if (isGenerateEndpoint) {
       let requestModelStr = "";
       let parsedReqObj = null;
       try {
         parsedReqObj = JSON.parse(reqBody.toString("utf8"));
+        parsedGenerateObj = parsedReqObj;
         requestModelStr = String(parsedReqObj?.model || parsedReqObj?.request?.model || "").trim();
       } catch {}
       if (!requestModelStr) {
@@ -4778,6 +4911,7 @@ class AccountProxyManager {
               return;
             }
             for (let i = 0; i < candidates.length; i += 1) {
+              if (res.destroyed || res.writableEnded) return;
               const acct = candidates[i];
               const isLast = i === candidates.length - 1;
               let accessToken = acct.accessToken || "";
@@ -4803,6 +4937,8 @@ class AccountProxyManager {
                 skipWriteOnStatus: acct.authMode === "oauth" || !isLast ? [429, 401] : [],
               });
               if (
+                !res.destroyed &&
+                !res.writableEnded &&
                 result?.retryable &&
                 result.statusCode === 401 &&
                 acct.authMode === "oauth" &&
@@ -4811,7 +4947,7 @@ class AccountProxyManager {
               ) {
                 try {
                   const refreshed = await loginMgr.forceRefreshAccount(acct.id);
-                  if (refreshed?.accessToken) {
+                  if (refreshed?.accessToken && !res.destroyed && !res.writableEnded) {
                     accessToken = refreshed.accessToken;
                     result = await personaMod.handleMinimaxProxyRequest({
                       reqUrl: req.url || "/",
@@ -4875,6 +5011,7 @@ class AccountProxyManager {
               return;
             }
             for (let i = 0; i < claudeCandidates.length; i += 1) {
+              if (res.destroyed || res.writableEnded) return;
               const acct = claudeCandidates[i];
               const isLast = i === claudeCandidates.length - 1;
               const result = await personaMod.handleClaudeProxyRequest({
@@ -4898,6 +5035,15 @@ class AccountProxyManager {
                 }
                 continue;
               }
+              if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
+                res.writeHead(result.statusCode || 502, { "Content-Type": "application/json" });
+                res.end(
+                  JSON.stringify({
+                    error: `Claude upstream returned HTTP ${result.statusCode}`,
+                    detail: result.detail || "",
+                  })
+                );
+              }
               this.recordLastRoute(conversationId, {
                 model: result?.modelVersion || parsedVariant.modelId,
                 provider: "claude",
@@ -4919,6 +5065,7 @@ class AccountProxyManager {
               return;
             }
             for (let i = 0; i < aisCandidates.length; i += 1) {
+              if (res.destroyed || res.writableEnded) return;
               const acct = aisCandidates[i];
               const isLast = i === aisCandidates.length - 1;
               const result = await personaMod.handleAiStudioProxyRequest({
@@ -4937,6 +5084,15 @@ class AccountProxyManager {
                   aisMgr.markCooldown(acct.id, result.retryAfterMs);
                 }
                 continue;
+              }
+              if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
+                res.writeHead(result.statusCode || 502, { "Content-Type": "application/json" });
+                res.end(
+                  JSON.stringify({
+                    error: `AI Studio upstream returned HTTP ${result.statusCode}`,
+                    detail: result.detail || "",
+                  })
+                );
               }
               this.recordLastRoute(conversationId, {
                 model: result?.modelVersion || parsedVariant.modelId,
@@ -4959,6 +5115,7 @@ class AccountProxyManager {
               return;
             }
             for (let i = 0; i < cgCandidates.length; i += 1) {
+              if (res.destroyed || res.writableEnded) return;
               const acct = cgCandidates[i];
               const isLast = i === cgCandidates.length - 1;
               const result = await chatgptCos.handleChatGptProxyRequest({
@@ -4977,9 +5134,18 @@ class AccountProxyManager {
               });
               if (result?.retryable && !isLast) {
                 if (result.statusCode === 429 || result.statusCode === 401) {
-                  cgMgr.markCooldown(acct.id, 60_000);
+                  cgMgr.markCooldown(acct.id, result.retryAfterMs || 60_000);
                 }
                 continue;
+              }
+              if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
+                res.writeHead(result.statusCode || 502, { "Content-Type": "application/json" });
+                res.end(
+                  JSON.stringify({
+                    error: `ChatGPT upstream returned HTTP ${result.statusCode}`,
+                    detail: result.detail || "",
+                  })
+                );
               }
               this.recordLastRoute(conversationId, {
                 model: parsedVariant.modelId,
@@ -5013,6 +5179,7 @@ class AccountProxyManager {
               }
             }
             for (let i = 0; i < ocCandidates.length; i += 1) {
+              if (res.destroyed || res.writableEnded) return;
               const acct = ocCandidates[i];
               const isLast = i === ocCandidates.length - 1;
               const result = await personaMod.handleOpencodeProxyRequest({
@@ -5035,6 +5202,15 @@ class AccountProxyManager {
                 }
                 continue;
               }
+              if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
+                res.writeHead(result.statusCode || 502, { "Content-Type": "application/json" });
+                res.end(
+                  JSON.stringify({
+                    error: `OpenCode upstream returned HTTP ${result.statusCode}`,
+                    detail: result.detail || "",
+                  })
+                );
+              }
               this.recordLastRoute(conversationId, {
                 model: result?.modelVersion || parsedVariant.modelId,
                 provider: "opencode",
@@ -5049,11 +5225,12 @@ class AccountProxyManager {
           if (persona && parsedVariant.backend === "native") {
             if (explicitPersonaVariant) {
               try {
-                const parsedObj = JSON.parse(reqBody.toString("utf8"));
+                const parsedObj = parsedReqObj || JSON.parse(reqBody.toString("utf8"));
                 if (typeof parsedObj.model === "string") parsedObj.model = NEON_LOCK_DEFAULT_MODEL;
                 if (parsedObj.request && typeof parsedObj.request.model === "string") {
                   parsedObj.request.model = NEON_LOCK_DEFAULT_MODEL;
                 }
+                parsedGenerateObj = parsedObj;
                 reqBody = Buffer.from(JSON.stringify(parsedObj), "utf8");
                 bodyWasRewritten = true;
               } catch {}
@@ -5061,6 +5238,7 @@ class AccountProxyManager {
             const injected = personaMod.applyPersonaToGeminiBody(reqBody, persona);
             if (injected !== reqBody) {
               reqBody = injected;
+              parsedGenerateObj = null;
               bodyWasRewritten = true;
             }
             this.recordLastRoute(conversationId, {
@@ -5075,53 +5253,47 @@ class AccountProxyManager {
       }
     }
 
-    if (req.method === "POST" && this.getAgenticConfig()?.mods?.neonModelLock !== false) {
-      const nextBody = rewriteLockedGenerateBody(req.url || "/", reqBody);
+    const agenticCfg = req.method === "POST" ? this.getAgenticConfig() : null;
+    const neonModelLockEnabled = agenticCfg?.mods?.neonModelLock !== false;
+    if (isGenerateEndpoint && neonModelLockEnabled) {
+      const nextBody = rewriteLockedGenerateBody(req.url || "/", reqBody, {
+        pathname: earlyPath,
+        parsed: parsedGenerateObj,
+      });
       if (nextBody !== reqBody) {
         reqBody = nextBody;
         bodyWasRewritten = true;
       }
     }
 
-    const reqFamily = req.method === "POST" ? extractRequestModelFamily(req.url || "/", reqBody) : "gemini";
+    const reqFamily = isGenerateEndpoint
+      ? extractRequestModelFamily(req.url || "/", reqBody, {
+          pathname: earlyPath,
+          parsed: parsedGenerateObj,
+        })
+      : "gemini";
     const candidates = this.chooseCandidateOrder(reqFamily);
     if (!candidates.length) {
       if (this.suspended.size > 0) return this.respondAccountUnavailable(req, res);
       // Pass through directly on unconfigured hosts, preserving incoming Authorization header.
-      const passthrough = await this.forwardOnce(upstreamBase, req, reqBody, null);
+      const passthrough = await this.forwardOnce(upstreamBase, req, reqBody, null, { clientRes: res });
       if (passthrough.networkError) {
-        res.writeHead(502, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: `Upstream network error: ${passthrough.networkError}` }));
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+          res.writeHead(502, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: `Upstream network error: ${passthrough.networkError}` }));
+        }
         return;
       }
       if (passthrough.statusCode === 401 || passthrough.statusCode === 403) {
         passthrough.abort?.();
         return this.respondAccountUnavailable(req, res);
       }
-      res.writeHead(passthrough.statusCode, sanitizeResponseHeaders(passthrough.headers));
-      if (passthrough.initialRawBuffer?.length > 0) res.write(passthrough.initialRawBuffer);
-      if (passthrough.stream) {
-        const onClose = () => {
-          if (!res.writableEnded) passthrough.abort?.();
-        };
-        res.on("close", onClose);
-        passthrough.stream.on("end", () => res.off?.("close", onClose));
-        passthrough.stream.on("error", () => {
-          res.off?.("close", onClose);
-          if (!res.writableEnded && !res.destroyed) res.end();
-        });
-        passthrough.stream.pipe(res);
-      } else {
-        res.end();
-      }
+      this.commitUpstreamResponse(res, passthrough);
       return;
     }
 
     if (req.method === "POST" && candidates.length >= 1) {
-      let reqPathname = "";
-      try {
-        reqPathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
-      } catch {}
+      const reqPathname = earlyPath;
       const endpointKind = reqPathname.endsWith(":retrieveUserQuotaSummary")
         ? "summary"
         : reqPathname.endsWith(":retrieveUserQuota")
@@ -5147,7 +5319,7 @@ class AccountProxyManager {
       }
       if (endpointKind === "availableModels") {
         try {
-          const lockEnabled = this.getAgenticConfig()?.mods?.neonModelLock !== false;
+          const lockEnabled = neonModelLockEnabled;
           const reqUrl = req.url || "/v1internal:fetchAvailableModels";
           const effectiveUa = resolveAntigravityUserAgent(req.headers?.["user-agent"]);
           const accountTrack =
@@ -5155,17 +5327,40 @@ class AccountProxyManager {
               ? req.headers["x-aicode-account-track"].trim()
               : "consumer";
           const fetchModelsPayload = reqBody && reqBody.length ? reqBody : Buffer.from("{}", "utf8");
+          const readConfigMtimeMs = () => {
+            try {
+              return fs.statSync(getAgenticConfigFile()).mtimeMs || 0;
+            } catch {
+              return 0;
+            }
+          };
+          const curCfgMtime = readConfigMtimeMs();
 
           const refreshAvailableModels = () => {
-            if (this.availableModelsInFlight) return this.availableModelsInFlight;
-            this.availableModelsInFlight = (async () => {
+            const myGen = this.availableModelsGen || 0;
+            const meta = this.availableModelsInFlightMeta;
+            if (
+              this.availableModelsInFlight &&
+              meta &&
+              meta.lockEnabled === lockEnabled &&
+              meta.configMtimeMs === curCfgMtime &&
+              meta.gen === myGen
+            ) {
+              return this.availableModelsInFlight;
+            }
+            const inFlightPromise = (async () => {
               const googleCandidates = this.chooseCandidateOrder();
               let effectiveSummary = this.quotaCache?.data || null;
               if (!effectiveSummary && googleCandidates.length > 1) {
+                let raceTimer = null;
                 effectiveSummary = await Promise.race([
                   this.getUsageSummary(false).catch(() => null),
-                  new Promise((r) => setTimeout(() => r(null), 2500)),
-                ]);
+                  new Promise((r) => {
+                    raceTimer = setTimeout(() => r(null), 2500);
+                  }),
+                ]).finally(() => {
+                  if (raceTimer) clearTimeout(raceTimer);
+                });
               } else if (!this.quotaCache || Date.now() - this.quotaCache.fetchedAt >= QUOTA_CACHE_TTL_MS) {
                 void this.getUsageSummary(false).catch(() => {});
               }
@@ -5265,50 +5460,47 @@ class AccountProxyManager {
                       mergeMissingFamilies(parsed, prevParsed);
                     } catch {}
                   }
-                  let merged = mergeAvailableModelsQuota(parsed, effectiveSummary);
+                  const finalSummary = effectiveSummary || this.quotaCache?.data || null;
+                  const effectiveLockEnabled = this.getAgenticConfig()?.mods?.neonModelLock !== false;
+                  const finalCfgMtime = readConfigMtimeMs();
+                  let merged = mergeAvailableModelsQuota(parsed, finalSummary);
                   merged = applyDefaultNeonMediumToAvailableModels(merged);
-                  if (this.getAgenticConfig()?.mods?.neonModelLock !== false) {
+                  if (effectiveLockEnabled) {
                     merged = applyNeonModelLockToAvailableModels(merged);
                   }
                   const payloadBuf = Buffer.from(JSON.stringify(merged), "utf8");
-                  const curCfgMtime = (() => {
-                    try {
-                      return fs.statSync(getAgenticConfigFile()).mtimeMs || 0;
-                    } catch {
-                      return 0;
-                    }
-                  })();
                   const cacheEntry = {
                     fetchedAt: Date.now(),
                     payloadBuf,
-                    lockEnabled: this.getAgenticConfig()?.mods?.neonModelLock !== false,
-                    configMtimeMs: curCfgMtime,
-                    hadQuotaSummary: Boolean(effectiveSummary),
+                    lockEnabled: effectiveLockEnabled,
+                    configMtimeMs: finalCfgMtime,
+                    hadQuotaSummary: Boolean(finalSummary),
                   };
-                  this.availableModelsCache = cacheEntry;
-                  this.lastGoodAvailableModels = {
-                    fetchedAt: cacheEntry.fetchedAt,
-                    payloadBuf: cacheEntry.payloadBuf,
-                    lockEnabled: cacheEntry.lockEnabled,
-                  };
+                  // Guard against stale overwrites if config or profiles changed while this fetch was in flight.
+                  if (myGen === (this.availableModelsGen || 0)) {
+                    this.availableModelsCache = cacheEntry;
+                    this.lastGoodAvailableModels = {
+                      fetchedAt: cacheEntry.fetchedAt,
+                      payloadBuf: cacheEntry.payloadBuf,
+                      lockEnabled: cacheEntry.lockEnabled,
+                    };
+                  }
                   return payloadBuf;
                 }
               }
               return null;
             })().finally(() => {
-              this.availableModelsInFlight = null;
+              if (this.availableModelsInFlight === inFlightPromise) {
+                this.availableModelsInFlight = null;
+                this.availableModelsInFlightMeta = null;
+              }
             });
-            return this.availableModelsInFlight;
+            this.availableModelsInFlight = inFlightPromise;
+            this.availableModelsInFlightMeta = { lockEnabled, configMtimeMs: curCfgMtime, gen: myGen };
+            return inFlightPromise;
           };
 
           const cached = this.availableModelsCache;
-          const curCfgMtime = (() => {
-            try {
-              return fs.statSync(getAgenticConfigFile()).mtimeMs || 0;
-            } catch {
-              return 0;
-            }
-          })();
           if (
             cached &&
             cached.lockEnabled === lockEnabled &&
@@ -5370,6 +5562,7 @@ class AccountProxyManager {
     const profileByName = new Map(discoverProfiles().profiles.map((x) => [x.name, x]));
 
     for (let idx = 0; idx < candidates.length; idx++) {
+      if (res.destroyed || res.writableEnded) return;
       const profileName = candidates[idx];
       const hasMoreCandidates = this.autoSwitch && idx < candidates.length - 1;
 
@@ -5389,32 +5582,21 @@ class AccountProxyManager {
         }
         // If native Authorization header came in from language_server, pass it through cleanly.
         if (req.headers?.authorization) {
-          const passthrough = await this.forwardOnce(upstreamBase, req, reqBody, null);
+          const passthrough = await this.forwardOnce(upstreamBase, req, reqBody, null, { clientRes: res });
           if (!passthrough.networkError) {
             // Never relay 401/403 to language_server or it signs the user out and shows the sign-in overlay.
             if (passthrough.statusCode === 401 || passthrough.statusCode === 403) {
               passthrough.abort?.();
               return this.respondAccountUnavailable(req, res);
             }
-            res.writeHead(passthrough.statusCode, sanitizeResponseHeaders(passthrough.headers));
-            if (passthrough.initialRawBuffer?.length > 0) res.write(passthrough.initialRawBuffer);
-            if (passthrough.stream) {
-              const onClose = () => {
-                if (!res.writableEnded) passthrough.abort?.();
-              };
-              res.on("close", onClose);
-              passthrough.stream.on("end", () => res.off?.("close", onClose));
-              passthrough.stream.on("error", () => {
-                res.off?.("close", onClose);
-                if (!res.writableEnded && !res.destroyed) res.end();
-              });
-              passthrough.stream.pipe(res);
-            } else res.end();
+            this.commitUpstreamResponse(res, passthrough);
             return;
           }
         }
-        res.writeHead(502, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Account proxy authentication failed" }));
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+          res.writeHead(502, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Account proxy authentication failed" }));
+        }
         return;
       }
 
@@ -5426,12 +5608,16 @@ class AccountProxyManager {
 
       let attempt = await this.forwardOnce(upstreamBase, req, reqBody, accessToken, {
         authMethod: discEntry?.authMethod,
+        clientRes: res,
       });
       if (attempt.statusCode === 401) {
         try {
-          ({ accessToken } = await this.getFreshAccessToken(profileName, true));
+          const refreshed = await this.getFreshAccessToken(profileName, true);
+          accessToken = refreshed.accessToken;
+          attempt.abort?.();
           attempt = await this.forwardOnce(upstreamBase, req, reqBody, accessToken, {
             authMethod: discEntry?.authMethod,
+            clientRes: res,
           });
         } catch {}
       }
@@ -5439,6 +5625,7 @@ class AccountProxyManager {
         attempt.abort?.();
         attempt = await this.forwardOnce(upstreamBase, req, rawReqBody, accessToken, {
           authMethod: discEntry?.authMethod,
+          clientRes: res,
         });
       }
 
@@ -5496,7 +5683,7 @@ class AccountProxyManager {
         continue;
       }
       if (isThirdPartyLimit && !hasMoreCandidates && !fellBackToGemini) {
-        const fallbackBody = rewriteThirdPartyFallbackBody(req.url || "/", reqBody);
+        const fallbackBody = rewriteThirdPartyFallbackBody(req.url || "/", reqBody, { pathname: earlyPath });
         if (fallbackBody) {
           fellBackToGemini = true;
           reqBody = fallbackBody;
@@ -5514,7 +5701,11 @@ class AccountProxyManager {
       ) {
         transientRetried.add(profileName);
         attempt.abort?.();
-        await new Promise((r) => setTimeout(r, Math.min(Math.max(transientBurstMs, 350), 2_000)));
+        const stillConnected = await this.waitWithDisconnectAbort(
+          res,
+          Math.min(Math.max(transientBurstMs, 350), 2_000)
+        );
+        if (!stillConnected) return;
         idx -= 1;
         continue;
       }
@@ -5533,15 +5724,21 @@ class AccountProxyManager {
           if (prevCount < 2) {
             transient503Count.set(profileName, prevCount + 1);
             attempt.abort?.();
-            await new Promise((r) => setTimeout(r, prevCount === 0 ? 600 : 1500));
+            const stillConnected = await this.waitWithDisconnectAbort(res, prevCount === 0 ? 600 : 1500);
+            if (!stillConnected) return;
             idx -= 1;
             continue;
           }
         }
-        if (!fellBackToGemini && reqBody && reqBody.length > 0) {
-          try {
-            const parsed = JSON.parse(reqBody.toString("utf8"));
-            let changed = false;
+        if (!fellBackToGemini && isGenerateEndpoint) {
+          let changed = false;
+          let parsed = null;
+          if (reqBody && reqBody.length > 0) {
+            try {
+              parsed = JSON.parse(reqBody.toString("utf8"));
+            } catch {}
+          }
+          if (parsed && typeof parsed === "object") {
             const rewriteFallbackModel = (obj) => {
               if (!obj || typeof obj.model !== "string") return false;
               const raw = obj.model.trim();
@@ -5557,21 +5754,31 @@ class AccountProxyManager {
             if (parsed.request && typeof parsed.request === "object" && rewriteFallbackModel(parsed.request)) {
               changed = true;
             }
-            if (typeof req.url === "string" && /\/models\/([^/:]+):/i.test(req.url)) {
-              const urlModel = decodeURIComponent(req.url.match(/\/models\/([^/:]+):/i)[1] || "").trim();
+          }
+          if (typeof req.url === "string") {
+            const urlModelMatch = req.url.match(/\/models\/([^/:]+):/i);
+            if (urlModelMatch) {
+              let urlModel = urlModelMatch[1] || "";
+              try {
+                urlModel = decodeURIComponent(urlModel);
+              } catch {}
+              urlModel = urlModel.trim();
               if (urlModel && urlModel !== NEON_LOCK_DEFAULT_MODEL && !NEON_LOCK_UTILITY_RE.test(urlModel)) {
                 req.url = req.url.replace(/\/models\/[^/:]+:/i, `/models/${encodeURIComponent(NEON_LOCK_DEFAULT_MODEL)}:`);
                 changed = true;
               }
             }
-            if (changed) {
-              fellBackToGemini = true;
+          }
+          if (changed) {
+            fellBackToGemini = true;
+            if (parsed && typeof parsed === "object") {
+              stripThoughtSignaturesFromParsedBody(parsed);
               reqBody = Buffer.from(JSON.stringify(parsed), "utf8");
-              attempt.abort?.();
-              idx -= 1;
-              continue;
             }
-          } catch {}
+            attempt.abort?.();
+            idx -= 1;
+            continue;
+          }
         }
       }
 
@@ -5584,28 +5791,11 @@ class AccountProxyManager {
       }
 
       // Commit response cleanly back to language_server.
-      const outHeaders = sanitizeResponseHeaders(attempt.headers);
-      res.writeHead(attempt.statusCode, outHeaders);
-      if (attempt.initialRawBuffer && attempt.initialRawBuffer.length > 0) {
-        res.write(attempt.initialRawBuffer);
-      }
-      if (attempt.stream) {
-        const onClose = () => {
-          if (!res.writableEnded) attempt.abort?.();
-        };
-        res.on("close", onClose);
-        attempt.stream.on("end", () => res.off?.("close", onClose));
-        attempt.stream.on("error", () => {
-          res.off?.("close", onClose);
-          if (!res.writableEnded && !res.destroyed) res.end();
-        });
-        attempt.stream.pipe(res);
-      } else {
-        res.end();
-      }
+      this.commitUpstreamResponse(res, attempt);
       return;
     }
 
+    if (res.destroyed || res.writableEnded) return;
     if (lastUpstream) {
       res.writeHead(lastUpstream.statusCode, sanitizeResponseHeaders(lastUpstream.headers));
       res.end(lastUpstream.body);
@@ -5658,6 +5848,35 @@ class AccountProxyManager {
       headers["content-length"] = String(reqBody.length);
       headers["accept-encoding"] = "identity";
 
+      let settled = false;
+      let activeUpRes = null;
+      const clientRes = opts?.clientRes || null;
+      const abortBoth = () => {
+        try {
+          if (activeUpRes) activeUpRes.destroy();
+        } catch {}
+        try {
+          upReq.destroy();
+        } catch {}
+      };
+      const onClientClose = () => {
+        if (clientRes && !clientRes.writableEnded && !settled) {
+          settled = true;
+          cleanupClientListener();
+          abortBoth();
+          resolve({ networkError: "Client disconnected" });
+        }
+      };
+      const cleanupClientListener = () => {
+        clientRes?.off?.("close", onClientClose);
+      };
+      const settle = (value) => {
+        if (settled) return;
+        settled = true;
+        cleanupClientListener();
+        resolve(value);
+      };
+
       const upReq = mod.request(
         {
           protocol: targetUrl.protocol,
@@ -5668,21 +5887,27 @@ class AccountProxyManager {
           headers,
         },
         (upRes) => {
+          activeUpRes = upRes;
+          if (settled) {
+            abortBoth();
+            return;
+          }
           const statusCode = upRes.statusCode || 502;
           const resHeaders = upRes.headers || {};
           const encoding = String(resHeaders["content-encoding"] || "").toLowerCase();
+          const isCompressed = encoding.includes("gzip") || encoding.includes("deflate");
           const contentType = String(resHeaders["content-type"] || "").toLowerCase();
           const isSse = contentType.includes("text/event-stream");
           const mustInspectBody = statusCode === 429 || statusCode === 403 || statusCode === 503 || isSse || statusCode >= 400;
 
           if (!mustInspectBody) {
-            resolve({
+            settle({
               statusCode,
               headers: resHeaders,
               initialRawBuffer: null,
               initialDecodedText: "",
               stream: upRes,
-              abort: () => upRes.destroy(),
+              abort: abortBoth,
             });
             return;
           }
@@ -5691,58 +5916,90 @@ class AccountProxyManager {
           // can be retried transparently on another profile.
           const chunks = [];
           let totalBytes = 0;
-          let settled = false;
 
-          const finishInspection = (ended) => {
-            if (settled) return;
-            settled = true;
+          const detachInspectListeners = () => {
             upRes.removeListener("data", onData);
             upRes.removeListener("end", onEnd);
             upRes.removeListener("error", onErr);
-            const rawBuf = Buffer.concat(chunks);
-            const decodedText = decodeMaybeGzip(rawBuf, encoding);
+            upRes.removeListener("close", onClose);
+          };
+
+          const finishInspection = (ended, preConcatBuf = null, preDecodedText = null) => {
+            if (settled) return;
+            detachInspectListeners();
+            const rawBuf =
+              preConcatBuf ||
+              (chunks.length === 0 ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks));
+            const decodedText = preDecodedText !== null ? preDecodedText : decodeMaybeGzip(rawBuf, encoding);
             if (!ended) {
               upRes.pause();
             }
-            resolve({
+            settle({
               statusCode,
               headers: resHeaders,
               initialRawBuffer: rawBuf,
               initialDecodedText: decodedText,
               stream: ended ? null : upRes,
-              abort: () => upRes.destroy(),
+              abort: abortBoth,
             });
           };
 
           const onData = (chunk) => {
             chunks.push(chunk);
             totalBytes += chunk.length;
-            if (isSse || totalBytes >= MAX_INSPECT_BYTES) {
-              // For SSE, inspect the first event frame immediately to avoid stalling streams.
-              const curText = decodeMaybeGzip(Buffer.concat(chunks), encoding);
-              if (!isSse || curText.includes("\n") || totalBytes >= MAX_INSPECT_BYTES) {
-                finishInspection(false);
+            if (isSse) {
+              if (!isCompressed) {
+                // Fast path: check for newline byte directly in the incoming chunk with zero copies.
+                if (chunk.includes(0x0a) || totalBytes >= MAX_INSPECT_BYTES) {
+                  finishInspection(false);
+                }
+              } else {
+                const rawBuf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+                const curText = decodeMaybeGzip(rawBuf, encoding);
+                if (curText.includes("\n") || totalBytes >= MAX_INSPECT_BYTES) {
+                  finishInspection(false, rawBuf, curText);
+                }
               }
+            } else if (totalBytes >= MAX_INSPECT_BYTES) {
+              finishInspection(false);
             }
           };
           const onEnd = () => finishInspection(true);
           const onErr = (err) => {
+            detachInspectListeners();
+            settle({ networkError: err?.message || "upstream read error" });
+          };
+          const onClose = () => {
             if (settled) return;
-            settled = true;
-            resolve({ networkError: err?.message || "upstream read error" });
+            detachInspectListeners();
+            if (chunks.length > 0) {
+              finishInspection(true);
+            } else {
+              settle({ networkError: "upstream closed prematurely" });
+            }
           };
 
           upRes.on("data", onData);
           upRes.on("end", onEnd);
           upRes.on("error", onErr);
+          upRes.on("close", onClose);
         }
       );
+
+      if (clientRes) {
+        if (clientRes.destroyed || clientRes.writableEnded) {
+          abortBoth();
+          settle({ networkError: "Client disconnected" });
+          return;
+        }
+        clientRes.on("close", onClientClose);
+      }
 
       upReq.setTimeout(120_000, () => {
         upReq.destroy(new Error("Upstream timeout"));
       });
       upReq.on("error", (err) => {
-        resolve({ networkError: err?.message || "upstream connection failed" });
+        settle({ networkError: err?.message || "upstream connection failed" });
       });
 
       if (reqBody.length > 0) {
@@ -5761,7 +6018,8 @@ class AccountProxyManager {
       return this.quotaInFlight;
     }
 
-    this.quotaInFlight = (async () => {
+    const fetchSeq = (this.quotaFetchSeq = (this.quotaFetchSeq || 0) + 1);
+    const inFlightPromise = (async () => {
       const disc = discoverProfiles({
         disabledProfiles: this.disabledProfiles,
         disabledEmails: this.disabledEmails,
@@ -6169,17 +6427,23 @@ class AccountProxyManager {
         mergedModels,
         cacheHit: false,
       };
-      this.quotaCache = { fetchedAt: Date.now(), data };
-      if (this.availableModelsCache && !this.availableModelsCache.hadQuotaSummary) {
-        this.availableModelsCache = null;
+      if (fetchSeq >= (this.quotaAppliedSeq || 0)) {
+        this.quotaAppliedSeq = fetchSeq;
+        this.quotaCache = { fetchedAt: Date.now(), data };
+        if (this.availableModelsCache && !this.availableModelsCache.hadQuotaSummary) {
+          this.invalidateAvailableModelsCache();
+        }
       }
       return data;
     })();
+    this.quotaInFlight = inFlightPromise;
 
     try {
-      return await this.quotaInFlight;
+      return await inFlightPromise;
     } finally {
-      this.quotaInFlight = null;
+      if (this.quotaInFlight === inFlightPromise) {
+        this.quotaInFlight = null;
+      }
     }
   }
 }
@@ -6265,9 +6529,38 @@ function isLoopbackRemoteAddress(remoteAddress) {
 function readStreamBuffer(stream) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    stream.on("data", (c) => chunks.push(c));
-    stream.on("end", () => resolve(Buffer.concat(chunks)));
-    stream.on("error", reject);
+    let settled = false;
+    const cleanup = () => {
+      stream.off?.("data", onData);
+      stream.off?.("end", onEnd);
+      stream.off?.("error", onError);
+      stream.off?.("aborted", onAborted);
+      stream.off?.("close", onClose);
+    };
+    const onData = (c) => chunks.push(c);
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(chunks.length === 0 ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks));
+    };
+    const onError = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const onAborted = () => onError(new Error("Request stream aborted"));
+    const onClose = () => {
+      if (!settled && !stream.complete) {
+        onError(new Error("Request stream closed prematurely"));
+      }
+    };
+    stream.on("data", onData);
+    stream.on("end", onEnd);
+    stream.on("error", onError);
+    stream.on("aborted", onAborted);
+    stream.on("close", onClose);
   });
 }
 
@@ -7259,8 +7552,19 @@ function sanitizeResponseHeaders(headers) {
 
 function httpRequest(urlStr, opts = {}) {
   return new Promise((resolve, reject) => {
+    let settled = false;
     const u = new URL(urlStr);
     const mod = u.protocol === "https:" ? https : http;
+    const settleResolve = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const settleReject = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
     const req = mod.request(
       {
         protocol: u.protocol,
@@ -7274,19 +7578,29 @@ function httpRequest(urlStr, opts = {}) {
         const chunks = [];
         res.on("data", (c) => chunks.push(c));
         res.on("end", () => {
-          resolve({
+          settleResolve({
             statusCode: res.statusCode || 0,
             headers: res.headers,
-            body: Buffer.concat(chunks),
+            body: chunks.length === 0 ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks),
           });
         });
-        res.on("error", reject);
+        res.on("error", (err) => {
+          try {
+            req.destroy();
+          } catch {}
+          settleReject(err);
+        });
+        res.on("close", () => {
+          if (!settled) {
+            settleReject(new Error("Upstream response closed prematurely"));
+          }
+        });
       }
     );
     req.setTimeout(opts.timeoutMs || 10_000, () => {
       req.destroy(new Error("Request timeout"));
     });
-    req.on("error", reject);
+    req.on("error", settleReject);
     if (opts.body) req.write(opts.body);
     req.end();
   });

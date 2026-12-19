@@ -32,7 +32,46 @@ function getMinimaxModelContextWindow(_modelId) {
 }
 
 const CONTEXT_WINDOW_ERROR_RE =
-  /(?:context\s*window|context_length_exceeded|prompt is too long|exceeds?\s+(?:the\s+)?(?:context|token|max)|token.*limit|too many tokens|maximum context length)/i;
+  /(?:context[\s_-]*window|context_length_exceeded|prompt is too long|exceeds?\s+(?:the\s+)?(?:context|token|max)|token.*limit|too many tokens|maximum context length|\(2013\))/i;
+
+function truncateSystemForContextLimit(systemVal, maxChars) {
+  const cut = (str) => {
+    if (typeof str !== "string" || str.length <= maxChars) return str;
+    const head = Math.max(1000, Math.floor(maxChars * 0.65));
+    const tail = Math.max(500, Math.floor(maxChars * 0.25));
+    if (str.length <= head + tail + 64) return str;
+    return str.slice(0, head) + "\n...[system truncated for context limit]...\n" + str.slice(-tail);
+  };
+  if (typeof systemVal === "string") return cut(systemVal);
+  if (Array.isArray(systemVal)) {
+    const total = systemVal.reduce((acc, b) => acc + (typeof b?.text === "string" ? b.text.length : 0), 0);
+    if (total <= maxChars) return systemVal;
+    const perBlock = Math.max(2000, Math.floor(maxChars / Math.max(1, systemVal.length)));
+    return systemVal.map((b) =>
+      b && typeof b === "object" && typeof b.text === "string" && b.text.length > perBlock
+        ? { ...b, text: cut(b.text) }
+        : b
+    );
+  }
+  return systemVal;
+}
+
+function stripThinkingForContextRetry(upstreamBody, protocol, stripAll) {
+  if (!upstreamBody || !Array.isArray(upstreamBody.messages)) return;
+  const limitIdx = stripAll ? upstreamBody.messages.length : Math.max(0, upstreamBody.messages.length - 2);
+  for (let i = 0; i < limitIdx; i += 1) {
+    const msg = upstreamBody.messages[i];
+    if (!msg || typeof msg !== "object") continue;
+    if (protocol === "anthropic" && Array.isArray(msg.content)) {
+      const filtered = msg.content.filter((blk) => blk && blk.type !== "thinking" && blk.type !== "redacted_thinking");
+      if (filtered.length !== msg.content.length) {
+        msg.content = filtered.length > 0 ? filtered : [{ type: "text", text: " " }];
+      }
+    } else if (protocol === "openai" && typeof msg.reasoning_content === "string") {
+      delete msg.reasoning_content;
+    }
+  }
+}
 
 async function readAndRetryContextWindow({
   fetchImpl,
@@ -44,12 +83,22 @@ async function readAndRetryContextWindow({
   abortController,
   isClientAborted,
   initialResp,
+  cacheOpts = null,
 }) {
   let resp = initialResp;
   let lastErrText = "";
   const stages = [
-    { headroom: 0.62, charsPerToken: 2.2, allowTruncateTail: true },
-    { headroom: 0.42, charsPerToken: 1.8, allowTruncateTail: true, minKeep: 2 },
+    { headroom: 0.62, charsPerToken: 2.2, allowTruncateTail: true, maxOutCap: 16384, stripAllThinking: false },
+    { headroom: 0.42, charsPerToken: 1.8, allowTruncateTail: true, minKeep: 2, maxOutCap: 8192, stripAllThinking: true },
+    {
+      headroom: 0.26,
+      charsPerToken: 1.4,
+      allowTruncateTail: true,
+      minKeep: 1,
+      maxOutCap: 4096,
+      stripAllThinking: true,
+      maxSystemChars: 32000,
+    },
   ];
   for (let i = 0; i <= stages.length; i += 1) {
     if (resp.ok) return { upstreamResp: resp, lastErrText: "" };
@@ -59,12 +108,28 @@ async function readAndRetryContextWindow({
       break;
     }
     if (protocol === "anthropic" || protocol === "openai") {
+      const stage = stages[i];
+      stripThinkingForContextRetry(upstreamBody, protocol, stage.stripAllThinking);
+      if (stage.maxSystemChars && upstreamBody.system) {
+        upstreamBody.system = truncateSystemForContextLimit(upstreamBody.system, stage.maxSystemChars);
+      }
+      if (stage.maxOutCap && Number(upstreamBody.max_tokens) > stage.maxOutCap) {
+        upstreamBody.max_tokens = stage.maxOutCap;
+      }
+      if (
+        upstreamBody.thinking &&
+        typeof upstreamBody.thinking === "object" &&
+        upstreamBody.thinking.type === "enabled" &&
+        Number(upstreamBody.thinking.budget_tokens) >= Number(upstreamBody.max_tokens || 0)
+      ) {
+        upstreamBody.thinking.budget_tokens = Math.max(1024, Number(upstreamBody.max_tokens || 2048) - 1024);
+      }
       toolCompat.trimMessagesToContextBudget(upstreamBody, contextWindowTokens, {
         protocol,
-        ...stages[i],
+        ...stage,
       });
       if (protocol === "anthropic") {
-        toolCompat.applyAnthropicPromptCaching(upstreamBody);
+        toolCompat.applyAnthropicPromptCaching(upstreamBody, cacheOpts || undefined);
       }
     } else {
       break;
@@ -89,10 +154,20 @@ const MINIMAX_MODEL_REMAP = {
   "MiniMax-M4-Highspeed": "MiniMax-M4",
 };
 
+const MINIMAX_MODEL_REMAP_LOWER = new Map(
+  Object.entries(MINIMAX_MODEL_REMAP).map(([k, v]) => [k.toLowerCase(), v])
+);
+const MINIMAX_BUILTIN_ID_LOWER = new Map(
+  MINIMAX_BUILTIN_CATALOG.map((m) => [m.id.toLowerCase(), m.id])
+);
+
 function normalizeMinimaxModelId(modelId) {
   const raw = String(modelId || "").trim();
   if (!raw) return "MiniMax-M4";
-  return MINIMAX_MODEL_REMAP[raw] || raw;
+  const lower = raw.toLowerCase();
+  if (MINIMAX_MODEL_REMAP_LOWER.has(lower)) return MINIMAX_MODEL_REMAP_LOWER.get(lower);
+  if (MINIMAX_BUILTIN_ID_LOWER.has(lower)) return MINIMAX_BUILTIN_ID_LOWER.get(lower);
+  return raw;
 }
 
 const REGION_ENDPOINTS = {
@@ -944,13 +1019,20 @@ async function fetchMinimaxAccountQuota({
 function writeJsonFileAtomic0600(filePath, data) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmpPath, filePath);
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   try {
-    fs.chmodSync(filePath, 0o600);
-  } catch {}
-  return data;
+    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {}
+    return data;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    throw err;
+  }
 }
 
 function readMinimaxOAuthStore(authPath = getDefaultMinimaxAuthPath()) {
@@ -1100,87 +1182,9 @@ function createMinimaxLoginManager({
   const resolvedAccountsPath = accountsPath || path.join(path.dirname(authPath), "minimax-accounts.json");
   let activeLogin = null;
   let pollTimer = null;
-  let leaderboardCache = {
-    fetchedAtMs: 0,
-    loginKey: "",
-    rank: null,
-    spendUsd: null,
-    total: 0,
-    period: "30d",
-    inFlight: null,
-  };
-  const LEADERBOARD_CACHE_TTL_MS = 5 * 60_000;
-
-  async function refreshLeaderboard(force = false) {
-    const store = ensureMigrated();
-    const cfg = readTokenmaxxingConfig(configPath);
-    const activeAcct = store.accounts.find((a) => a.id === store.activeId) || null;
-    const login = String(activeAcct?.login || "").trim().toLowerCase();
-    const nowMs = now();
-    if (
-      !force &&
-      leaderboardCache.fetchedAtMs > 0 &&
-      leaderboardCache.loginKey === login &&
-      nowMs - leaderboardCache.fetchedAtMs < LEADERBOARD_CACHE_TTL_MS
-    ) {
-      return leaderboardCache;
-    }
-    if (leaderboardCache.inFlight) return leaderboardCache.inFlight;
-    const apiUrl = (activeAcct?.apiUrl || cfg?.apiUrl || TOKENMAXXING_DEFAULT_API_URL).replace(/\/+$/, "");
-    const headers = {
-      Accept: "application/json",
-      "User-Agent": TOKENMAXXING_USER_AGENT,
-    };
-    const token = activeAcct?.token || cfg?.token || "";
-    if (token) headers.Authorization = `Bearer ${token}`;
-
-    const task = (async () => {
-      try {
-        const resp = await fetchImpl(`${apiUrl}/leaderboard`, { method: "GET", headers });
-        if (!resp.ok) return leaderboardCache;
-        const body = await resp.json();
-        const rawEntries = Array.isArray(body?.entries) ? body.entries : Array.isArray(body) ? body : [];
-        const entries = rawEntries
-          .filter((e) => e && typeof e === "object")
-          .slice()
-          .sort((a, b) => (Number(b.spendUsd) || 0) - (Number(a.spendUsd) || 0));
-        const total = Number(body?.total) || entries.length;
-        const period = readString(body, "window") || readString(body, "period") || "30d";
-        let rank = null;
-        let spendUsd = null;
-        if (login) {
-          const idx = entries.findIndex(
-            (e) => String(e?.user?.login || e?.login || "").trim().toLowerCase() === login
-          );
-          if (idx >= 0) {
-            const matched = entries[idx];
-            rank = Number.isFinite(Number(matched.rank)) && Number(matched.rank) > 0 ? Number(matched.rank) : idx + 1;
-            spendUsd = Number.isFinite(Number(matched.spendUsd)) ? Number(matched.spendUsd) : null;
-          }
-        }
-        if (rank === null && body?.viewerRank && typeof body.viewerRank === "object") {
-          const vr = Number(body.viewerRank.rank);
-          const vs = Number(body.viewerRank.spendUsd);
-          if (Number.isFinite(vr) && vr > 0) rank = vr;
-          if (Number.isFinite(vs)) spendUsd = vs;
-        }
-        leaderboardCache = {
-          fetchedAtMs: now(),
-          loginKey: login,
-          rank,
-          spendUsd,
-          total,
-          period,
-          inFlight: null,
-        };
-      } catch {
-        leaderboardCache.inFlight = null;
-      }
-      return leaderboardCache;
-    })();
-    leaderboardCache.inFlight = task;
-    return task;
-  }
+  let loginSeq = 0;
+  const refreshInFlightById = new Map();
+  let refreshQuotasInFlight = null;
 
   function stopPolling() {
     if (pollTimer) {
@@ -1388,6 +1392,11 @@ function createMinimaxLoginManager({
     const idx = store.accounts.findIndex((a) => a.id === id);
     if (idx < 0) return listAccounts();
     const [removed] = store.accounts.splice(idx, 1);
+    if (store.activeId === id) {
+      store.activeId = store.accounts.find((a) => a.inPool !== false)?.id || store.accounts[0]?.id || "";
+    }
+    writeAccountsStore(store);
+    if (store.accounts.length === 0) clearMinimaxOAuthStore(authPath);
     if (removed?.authMode === "oauth" && removed.refreshToken) {
       await revokeMinimaxOAuthToken({
         region: removed.region || "en",
@@ -1395,11 +1404,6 @@ function createMinimaxLoginManager({
         fetchImpl,
       });
     }
-    if (store.activeId === id) {
-      store.activeId = store.accounts.find((a) => a.inPool !== false)?.id || store.accounts[0]?.id || "";
-    }
-    writeAccountsStore(store);
-    if (store.accounts.length === 0) clearMinimaxOAuthStore(authPath);
     return listAccounts();
   }
 
@@ -1462,7 +1466,7 @@ function createMinimaxLoginManager({
     return listAccounts();
   }
 
-  async function refreshAccountIfNeeded(account, store, force = false) {
+  async function refreshAccountIfNeeded(account, _store, force = false) {
     if (!account) return null;
     if (account.authMode === "api-key") {
       return account.apiKey ? { ...account } : null;
@@ -1477,37 +1481,56 @@ function createMinimaxLoginManager({
       return { ...account };
     }
     if (!account.refreshToken) return null;
-    const refreshed = await refreshMinimaxOAuthToken({
-      region: account.region || "en",
-      refreshToken: account.refreshToken,
-      fetchImpl,
-      now,
-    });
-    account.accessToken = refreshed.accessToken;
-    account.refreshToken = refreshed.refreshToken;
-    account.expiresAtMs = refreshed.expiresAtMs;
-    account.scopes = refreshed.scopes;
-    account.subject = refreshed.subject || account.subject || "";
-    account.accountId = refreshed.accountId || account.accountId || "";
-    account.updatedAtMs = now();
-    if (store) writeAccountsStore(store);
-    writeMinimaxOAuthStore(authPath, {
-      version: 1,
-      source: account.source || "agentic-patches",
-      region: resolveMinimaxRegion(account.region),
-      accessToken: account.accessToken,
-      refreshToken: account.refreshToken,
-      tokenType: "Bearer",
-      expiresAtMs: account.expiresAtMs,
-      scopes: account.scopes,
-      audience: account.audience,
-      subject: account.subject,
-      accountId: account.accountId,
-      email: account.email,
-      userName: account.userName,
-      updatedAtMs: account.updatedAtMs,
-    });
-    return { ...account };
+    const acctKey = account.id || account.refreshToken;
+    const existingRefresh = refreshInFlightById.get(acctKey);
+    if (existingRefresh) return existingRefresh;
+
+    const refreshTask = (async () => {
+      try {
+        const refreshed = await refreshMinimaxOAuthToken({
+          region: account.region || "en",
+          refreshToken: account.refreshToken,
+          fetchImpl,
+          now,
+        });
+        const updatedAt = now();
+        const freshStore = ensureMigrated(account.region || "en");
+        const target = freshStore.accounts.find((a) => a.id === account.id) || account;
+        target.accessToken = refreshed.accessToken;
+        target.refreshToken = refreshed.refreshToken;
+        target.expiresAtMs = refreshed.expiresAtMs;
+        target.scopes = refreshed.scopes;
+        target.subject = refreshed.subject || target.subject || "";
+        target.accountId = refreshed.accountId || target.accountId || "";
+        target.updatedAtMs = updatedAt;
+        if (freshStore.accounts.includes(target)) {
+          writeAccountsStore(freshStore);
+        }
+        writeMinimaxOAuthStore(authPath, {
+          version: 1,
+          source: target.source || "agentic-patches",
+          region: resolveMinimaxRegion(target.region),
+          accessToken: target.accessToken,
+          refreshToken: target.refreshToken,
+          tokenType: "Bearer",
+          expiresAtMs: target.expiresAtMs,
+          scopes: target.scopes,
+          audience: target.audience,
+          subject: target.subject,
+          accountId: target.accountId,
+          email: target.email,
+          userName: target.userName,
+          updatedAtMs: target.updatedAtMs,
+        });
+        return { ...target };
+      } finally {
+        if (refreshInFlightById.get(acctKey) === refreshTask) {
+          refreshInFlightById.delete(acctKey);
+        }
+      }
+    })();
+    refreshInFlightById.set(acctKey, refreshTask);
+    return refreshTask;
   }
 
   async function forceRefreshAccount(id) {
@@ -1540,46 +1563,70 @@ function createMinimaxLoginManager({
   }
 
   async function refreshAllQuotas(preferredRegion = "en") {
-    const store = ensureMigrated(preferredRegion);
-    let changed = false;
-    for (const acct of store.accounts) {
+    if (refreshQuotasInFlight) return refreshQuotasInFlight;
+    const task = (async () => {
       try {
-        const ready = await refreshAccountIfNeeded(acct, store);
-        if (!ready) continue;
-        if (ready.authMode === "oauth" && ready.accessToken && (!acct.email || !acct.userName)) {
-          const ident = await fetchMinimaxAccountIdentity({
-            region: ready.region,
-            accessToken: ready.accessToken,
-            fetchImpl,
-            now,
-          });
-          if (ident) {
-            if (ident.email && !acct.email) { acct.email = ident.email; changed = true; }
-            if (ident.userName && !acct.userName) { acct.userName = ident.userName; changed = true; }
-            if (ident.realUserID && !acct.accountId) { acct.accountId = ident.realUserID; changed = true; }
-            if ((ident.email || ident.userName) && (!acct.label || acct.label === "MiniMax OAuth")) {
-              acct.label = ident.email || ident.userName;
+        const snapshot = ensureMigrated(preferredRegion);
+        const accountsCopy = snapshot.accounts.map((a) => ({ ...a }));
+        const updates = await Promise.all(
+          accountsCopy.map(async (acct) => {
+            try {
+              const ready = await refreshAccountIfNeeded(acct, null);
+              if (!ready) return null;
+              let ident = null;
+              if (ready.authMode === "oauth" && ready.accessToken && (!acct.email || !acct.userName)) {
+                ident = await fetchMinimaxAccountIdentity({
+                  region: ready.region,
+                  accessToken: ready.accessToken,
+                  fetchImpl,
+                  now,
+                });
+              }
+              const quota = await fetchMinimaxAccountQuota({
+                region: ready.region,
+                accessToken: ready.authMode === "oauth" ? ready.accessToken : "",
+                apiKey: ready.authMode === "api-key" ? ready.apiKey : "",
+                opGroupId: ready.opGroupId || "",
+                fetchImpl,
+                now,
+              });
+              return { id: acct.id, ident, quota };
+            } catch {
+              return null;
+            }
+          })
+        );
+        const freshStore = ensureMigrated(preferredRegion);
+        let changed = false;
+        for (const upd of updates) {
+          if (!upd) continue;
+          const acct = freshStore.accounts.find((a) => a.id === upd.id);
+          if (!acct) continue;
+          if (upd.ident) {
+            if (upd.ident.email && !acct.email) { acct.email = upd.ident.email; changed = true; }
+            if (upd.ident.userName && !acct.userName) { acct.userName = upd.ident.userName; changed = true; }
+            if (upd.ident.realUserID && !acct.accountId) { acct.accountId = upd.ident.realUserID; changed = true; }
+            if ((upd.ident.email || upd.ident.userName) && (!acct.label || acct.label === "MiniMax OAuth")) {
+              acct.label = upd.ident.email || upd.ident.userName;
               changed = true;
             }
           }
+          if (upd.quota) {
+            acct.quota = upd.quota;
+            acct.updatedAtMs = now();
+            changed = true;
+          }
         }
-        const quota = await fetchMinimaxAccountQuota({
-          region: ready.region,
-          accessToken: ready.authMode === "oauth" ? ready.accessToken : "",
-          apiKey: ready.authMode === "api-key" ? ready.apiKey : "",
-          opGroupId: ready.opGroupId || "",
-          fetchImpl,
-          now,
-        });
-        if (quota) {
-          acct.quota = quota;
-          acct.updatedAtMs = now();
-          changed = true;
+        if (changed) writeAccountsStore(freshStore);
+        return listAccounts(preferredRegion);
+      } finally {
+        if (refreshQuotasInFlight === task) {
+          refreshQuotasInFlight = null;
         }
-      } catch {}
-    }
-    if (changed) writeAccountsStore(store);
-    return listAccounts(preferredRegion);
+      }
+    })();
+    refreshQuotasInFlight = task;
+    return task;
   }
 
   function getAuthSummary(preferredRegion = "en") {
@@ -1614,6 +1661,7 @@ function createMinimaxLoginManager({
   function schedulePoll(session, delayMs) {
     stopPolling();
     pollTimer = setTimeout(async () => {
+      pollTimer = null;
       if (!activeLogin || activeLogin.loginId !== session.loginId || activeLogin.status !== "pending") {
         return;
       }
@@ -1698,8 +1746,13 @@ function createMinimaxLoginManager({
   }
 
   async function startLogin({ region = "en" } = {}) {
+    const seq = ++loginSeq;
     stopPolling();
     const auth = await startMinimaxDeviceAuth({ region, fetchImpl, now });
+    if (seq !== loginSeq) {
+      return getLoginStatus(region);
+    }
+    stopPolling();
     const loginId = crypto.randomBytes(12).toString("hex");
     activeLogin = {
       loginId,
@@ -1804,6 +1857,7 @@ function createMinimaxLoginManager({
     getCandidateAccounts,
     forceRefreshAccount,
     refreshAllQuotas,
+    dispose: stopPolling,
   };
 }
 
@@ -1812,13 +1866,17 @@ async function fetchMinimaxModels({ apiKey, baseUrl = REGION_ENDPOINTS.en.apiBas
   const cleanBase = String(baseUrl || REGION_ENDPOINTS.en.apiBaseUrl).replace(/\/+$/, "");
   const url = `${cleanBase}/models`;
   try {
-    const resp = await fetchImpl(url, {
+    const fetchOpts = {
       method: "GET",
       headers: {
         Authorization: `Bearer ${apiKey}`,
         Accept: "application/json",
       },
-    });
+    };
+    if (typeof AbortSignal?.timeout === "function") {
+      fetchOpts.signal = AbortSignal.timeout(8_000);
+    }
+    const resp = await fetchImpl(url, fetchOpts);
     if (!resp.ok) return mergeMinimaxCatalog([]);
     const data = await resp.json();
     const list = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
@@ -1973,7 +2031,10 @@ const THINKING_BUDGET_MAP = {
 function normalizeThinkingLevel(value) {
   const norm = String(value || "").trim().toLowerCase();
   if (norm === "none" || norm === "disabled") return "off";
-  if (norm === "xhigh" || norm === "deep") return "max";
+  if (norm === "light") return "low";
+  if (norm === "standard") return "medium";
+  if (norm === "extended") return "high";
+  if (norm === "xhigh" || norm === "deep" || norm === "heavy") return "max";
   return THINKING_LEVELS.includes(norm) ? norm : "";
 }
 
@@ -2028,6 +2089,7 @@ function getDefaultThinkingLevel(persona, modelId) {
     }
     if (adaptiveOnly) {
       levels = levels.filter((l) => l !== "off");
+      if (levels.length === 0) return "low";
     }
   } else {
     levels = adaptiveOnly ? ["low", "medium", "high", "max"] : ["off", "low", "medium", "high", "max"];
@@ -2068,6 +2130,12 @@ function applyThinkingLevelToAnthropicPayload(payload, thinkingLevel, modelId) {
   }
   payload.max_tokens = maxTok;
   payload.thinking = { type: "enabled", budget_tokens: budget };
+  if (payload.output_config && typeof payload.output_config === "object" && "effort" in payload.output_config) {
+    const nextCfg = { ...payload.output_config };
+    delete nextCfg.effort;
+    if (Object.keys(nextCfg).length === 0) delete payload.output_config;
+    else payload.output_config = nextCfg;
+  }
   return payload;
 }
 
@@ -2075,7 +2143,7 @@ function applyThinkingLevelToOpenAIPayload(payload, thinkingLevel, modelId) {
   if (!payload || typeof payload !== "object") return payload;
   const level = normalizeThinkingLevel(thinkingLevel);
   if (!level) return payload;
-  const targetModel = String(modelId || payload.model || "");
+  const targetModel = normalizeMinimaxModelId(String(modelId || payload.model || "").trim());
   const isMinimax = /^(?:MiniMax-|DeepSeek-Flash)/i.test(targetModel);
   const adaptiveOnly = isMinimax && modelRequiresAdaptiveThinking(targetModel);
   if (level === "off") {
@@ -2083,7 +2151,7 @@ function applyThinkingLevelToOpenAIPayload(payload, thinkingLevel, modelId) {
     return payload;
   }
   if (level === "max") {
-    payload.reasoning_effort = isMinimax ? "high" : "high";
+    payload.reasoning_effort = "high";
     return payload;
   }
   payload.reasoning_effort = level;
@@ -2962,6 +3030,8 @@ async function handleMinimaxProxyRequest({
     upstreamBody.stream = isStream;
     toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
       protocol: "anthropic",
+      headroom: 0.8,
+      charsPerToken: 2.4,
     });
     toolCompat.applyAnthropicPromptCaching(upstreamBody);
     headers = profile.headers;
@@ -2985,6 +3055,8 @@ async function handleMinimaxProxyRequest({
     if (!isStream) delete upstreamBody.stream_options;
     toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
       protocol: "openai",
+      headroom: 0.8,
+      charsPerToken: 2.4,
     });
     headers = profile.headers;
   } else {
@@ -3312,6 +3384,8 @@ function createTokenmaxxingManager({
 } = {}) {
   let activeLogin = null;
   let pollTimer = null;
+  let loginSeq = 0;
+  let pollInFlight = null;
   let leaderboardCache = {
     fetchedAtMs: 0,
     loginKey: "",
@@ -3348,7 +3422,11 @@ function createTokenmaxxingManager({
 
     const task = (async () => {
       try {
-        const resp = await fetchImpl(`${apiUrl}/leaderboard`, { method: "GET", headers });
+        const fetchOpts = { method: "GET", headers };
+        if (typeof AbortSignal?.timeout === "function") {
+          fetchOpts.signal = AbortSignal.timeout(8_000);
+        }
+        const resp = await fetchImpl(`${apiUrl}/leaderboard`, fetchOpts);
         if (!resp.ok) return leaderboardCache;
         const body = await resp.json();
         const rawEntries = Array.isArray(body?.entries) ? body.entries : Array.isArray(body) ? body : [];
@@ -3386,7 +3464,10 @@ function createTokenmaxxingManager({
           inFlight: null,
         };
       } catch {
-        leaderboardCache.inFlight = null;
+      } finally {
+        if (leaderboardCache.inFlight === task) {
+          leaderboardCache.inFlight = null;
+        }
       }
       return leaderboardCache;
     })();
@@ -3720,63 +3801,78 @@ function createTokenmaxxingManager({
 
   async function pollOnce() {
     if (!activeLogin || activeLogin.status !== "pending") return getLoginStatus();
-    if (now() >= activeLogin.expiresAtMs) {
-      stopPolling();
-      activeLogin.status = "expired";
-      activeLogin.error = "Tokenmaxxing sign-in code expired.";
+    if (pollInFlight) return pollInFlight;
+    const task = (async () => {
+      if (!activeLogin || activeLogin.status !== "pending") return getLoginStatus();
+      if (now() >= activeLogin.expiresAtMs) {
+        stopPolling();
+        activeLogin.status = "expired";
+        activeLogin.error = "Tokenmaxxing sign-in code expired.";
+        return getLoginStatus();
+      }
+      const base = activeLogin.apiUrl.replace(/\/+$/, "");
+      const payload = activeLogin.deviceCode
+        ? { deviceCode: activeLogin.deviceCode }
+        : { code: activeLogin.code };
+      const fetchOpts = {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "User-Agent": TOKENMAXXING_USER_AGENT,
+        },
+        body: JSON.stringify(payload),
+      };
+      if (typeof AbortSignal?.timeout === "function") {
+        fetchOpts.signal = AbortSignal.timeout(8_000);
+      }
+      const resp = await fetchImpl(`${base}/cli/login/poll`, fetchOpts);
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => "");
+        activeLogin.status = "error";
+        activeLogin.error = errText.slice(0, 300) || `HTTP ${resp.status}`;
+        stopPolling();
+        return getLoginStatus();
+      }
+      const body = await resp.json();
+      if (body?.status === "complete" && typeof body.token === "string" && body.token.trim()) {
+        stopPolling();
+        const userObj = body.user && typeof body.user === "object" ? body.user : {};
+        addOrUpdateAccount({
+          login: userObj.login || "",
+          name: userObj.name || "",
+          email: userObj.email || "",
+          apiUrl: activeLogin.apiUrl,
+          wwwUrl: activeLogin.wwwUrl,
+          deviceId: activeLogin.deviceId,
+          token: body.token.trim(),
+          setActive: true,
+        });
+        activeLogin.status = "success";
+        activeLogin.error = "";
+        activeLogin.user = body.user || null;
+        return getLoginStatus();
+      }
+      if (body?.status === "expired" || body?.status === "denied") {
+        stopPolling();
+        activeLogin.status = body.status === "expired" ? "expired" : "error";
+        activeLogin.error = `Tokenmaxxing sign-in ${body.status}.`;
+        return getLoginStatus();
+      }
       return getLoginStatus();
+    })();
+    pollInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (pollInFlight === task) pollInFlight = null;
     }
-    const base = activeLogin.apiUrl.replace(/\/+$/, "");
-    const payload = activeLogin.deviceCode
-      ? { deviceCode: activeLogin.deviceCode }
-      : { code: activeLogin.code };
-    const resp = await fetchImpl(`${base}/cli/login/poll`, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        "User-Agent": TOKENMAXXING_USER_AGENT,
-      },
-      body: JSON.stringify(payload),
-    });
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => "");
-      activeLogin.status = "error";
-      activeLogin.error = errText.slice(0, 300) || `HTTP ${resp.status}`;
-      stopPolling();
-      return getLoginStatus();
-    }
-    const body = await resp.json();
-    if (body?.status === "complete" && typeof body.token === "string" && body.token.trim()) {
-      stopPolling();
-      const userObj = body.user && typeof body.user === "object" ? body.user : {};
-      addOrUpdateAccount({
-        login: userObj.login || "",
-        name: userObj.name || "",
-        email: userObj.email || "",
-        apiUrl: activeLogin.apiUrl,
-        wwwUrl: activeLogin.wwwUrl,
-        deviceId: activeLogin.deviceId,
-        token: body.token.trim(),
-        setActive: true,
-      });
-      activeLogin.status = "success";
-      activeLogin.error = "";
-      activeLogin.user = body.user || null;
-      return getLoginStatus();
-    }
-    if (body?.status === "expired" || body?.status === "denied") {
-      stopPolling();
-      activeLogin.status = body.status === "expired" ? "expired" : "error";
-      activeLogin.error = `Tokenmaxxing sign-in ${body.status}.`;
-      return getLoginStatus();
-    }
-    return getLoginStatus();
   }
 
   function schedulePoll(session) {
     stopPolling();
     pollTimer = setTimeout(async () => {
+      pollTimer = null;
       if (!activeLogin || activeLogin.loginId !== session.loginId || activeLogin.status !== "pending") return;
       try {
         await pollOnce();
@@ -3794,12 +3890,13 @@ function createTokenmaxxingManager({
   }
 
   async function startLogin() {
+    const seq = ++loginSeq;
     stopPolling();
     const existing = readTokenmaxxingConfig(configPath);
     const apiUrl = (existing?.apiUrl || TOKENMAXXING_DEFAULT_API_URL).replace(/\/+$/, "");
     const wwwUrl = existing?.wwwUrl || TOKENMAXXING_DEFAULT_WWW_URL;
     const deviceId = existing?.deviceId || crypto.randomUUID();
-    const resp = await fetchImpl(`${apiUrl}/cli/login/start`, {
+    const fetchOpts = {
       method: "POST",
       headers: {
         Accept: "application/json",
@@ -3813,7 +3910,11 @@ function createTokenmaxxingManager({
         deviceArch: process.arch,
         deviceVersion: TOKENMAXXING_VERSION,
       }),
-    });
+    };
+    if (typeof AbortSignal?.timeout === "function") {
+      fetchOpts.signal = AbortSignal.timeout(8_000);
+    }
+    const resp = await fetchImpl(`${apiUrl}/cli/login/start`, fetchOpts);
     if (!resp.ok) {
       const errText = await resp.text().catch(() => "");
       const err = new Error(errText.slice(0, 300) || `Tokenmaxxing login start failed (HTTP ${resp.status}).`);
@@ -3821,6 +3922,10 @@ function createTokenmaxxingManager({
       throw err;
     }
     const body = await resp.json();
+    if (seq !== loginSeq) {
+      return getLoginStatus();
+    }
+    stopPolling();
     const intervalSec = Number(body.intervalSeconds) || 3;
     const expiresAtMs = body.expiresAt ? Date.parse(body.expiresAt) || now() + 300_000 : now() + 300_000;
     activeLogin = {
@@ -3956,6 +4061,7 @@ function createTokenmaxxingManager({
     cancelLogin,
     logout,
     syncUsage,
+    dispose: stopPolling,
   };
 }
 
@@ -4034,6 +4140,7 @@ function createGenericProviderManager({
   now = () => Date.now(),
 }) {
   let cachedCatalog = defaultCatalog.map((m) => ({ ...m, builtin: true }));
+  let refreshModelsInFlight = null;
 
   function readStore() {
     try {
@@ -4242,71 +4349,89 @@ function createGenericProviderManager({
   }
 
   async function refreshModels() {
-    const candidates = getCandidates();
-    const acct = candidates[0];
-    if (!acct) return cachedCatalog;
-    try {
-      if (providerId === "claude") {
-        const profile = toolCompat.getWireProfile("claude-code", {
-          isStream: false,
-          accessToken: acct.accessToken || "",
-          apiKey: acct.apiKey || "",
-          authMode: acct.authMode,
-          url: "https://api.anthropic.com/v1/models",
-        });
-        const resp = await fetchImpl(profile.url, { method: "GET", headers: profile.headers });
-        if (resp.ok) {
-          const data = await resp.json();
-          const list = Array.isArray(data?.data) ? data.data : [];
-          if (list.length > 0) {
-            const seen = new Set(defaultCatalog.map((m) => m.id.toLowerCase()));
-            const merged = defaultCatalog.map((m) => ({ ...m, builtin: true }));
-            for (const item of list) {
-              const id = typeof item?.id === "string" ? item.id.trim() : "";
-              if (!id || seen.has(id.toLowerCase())) continue;
-              seen.add(id.toLowerCase());
-              merged.push({
-                id,
-                label: typeof item.display_name === "string" && item.display_name.trim() ? item.display_name.trim() : id,
-                contextWindow: 200000,
-                maxOutput: 64000,
-                builtin: false,
+    if (refreshModelsInFlight) return refreshModelsInFlight;
+    const task = (async () => {
+      try {
+        const candidates = getCandidates();
+        const acct = candidates[0];
+        if (!acct) return cachedCatalog;
+        if (providerId === "claude") {
+          const profile = toolCompat.getWireProfile("claude-code", {
+            isStream: false,
+            accessToken: acct.accessToken || "",
+            apiKey: acct.apiKey || "",
+            authMode: acct.authMode,
+            url: "https://api.anthropic.com/v1/models",
+          });
+          const fetchOpts = { method: "GET", headers: profile.headers };
+          if (typeof AbortSignal?.timeout === "function") {
+            fetchOpts.signal = AbortSignal.timeout(8_000);
+          }
+          const resp = await fetchImpl(profile.url, fetchOpts);
+          if (resp.ok) {
+            const data = await resp.json();
+            const list = Array.isArray(data?.data) ? data.data : [];
+            if (list.length > 0) {
+              const seen = new Set(defaultCatalog.map((m) => m.id.toLowerCase()));
+              const merged = defaultCatalog.map((m) => ({ ...m, builtin: true }));
+              for (const item of list) {
+                const id = typeof item?.id === "string" ? item.id.trim() : "";
+                if (!id || seen.has(id.toLowerCase())) continue;
+                seen.add(id.toLowerCase());
+                merged.push({
+                  id,
+                  label: typeof item.display_name === "string" && item.display_name.trim() ? item.display_name.trim() : id,
+                  contextWindow: 200000,
+                  maxOutput: 64000,
+                  builtin: false,
+                });
+              }
+              cachedCatalog = merged;
+            }
+          }
+        } else if (providerId === "aistudio" && acct.apiKey) {
+          const profile = toolCompat.getWireProfile("ai-studio", {
+            isStream: false,
+            apiKey: acct.apiKey,
+            url: "https://generativelanguage.googleapis.com/v1beta/models",
+          });
+          const fetchOpts = { method: "GET", headers: profile.headers };
+          if (typeof AbortSignal?.timeout === "function") {
+            fetchOpts.signal = AbortSignal.timeout(8_000);
+          }
+          const resp = await fetchImpl(profile.url, fetchOpts);
+          if (resp.ok) {
+            const data = await resp.json();
+            const list = Array.isArray(data?.models) ? data.models : [];
+            const usable = list.filter(
+              (m) =>
+                Array.isArray(m?.supportedGenerationMethods) &&
+                m.supportedGenerationMethods.includes("generateContent")
+            );
+            if (usable.length > 0) {
+              cachedCatalog = usable.map((m) => {
+                const id = String(m.name || "").replace(/^models\//, "");
+                return {
+                  id,
+                  label: m.displayName || id,
+                  contextWindow: Number(m.inputTokenLimit) || 1048576,
+                  maxOutput: Number(m.outputTokenLimit) || 65536,
+                  builtin: false,
+                };
               });
             }
-            cachedCatalog = merged;
           }
         }
-      } else if (providerId === "aistudio" && acct.apiKey) {
-        const profile = toolCompat.getWireProfile("ai-studio", {
-          isStream: false,
-          apiKey: acct.apiKey,
-          url: "https://generativelanguage.googleapis.com/v1beta/models",
-        });
-        const resp = await fetchImpl(profile.url, { method: "GET", headers: profile.headers });
-        if (resp.ok) {
-          const data = await resp.json();
-          const list = Array.isArray(data?.models) ? data.models : [];
-          const usable = list.filter(
-            (m) =>
-              Array.isArray(m?.supportedGenerationMethods) &&
-              m.supportedGenerationMethods.includes("generateContent")
-          );
-          if (usable.length > 0) {
-            cachedCatalog = usable.map((m) => {
-              const id = String(m.name || "").replace(/^models\//, "");
-              return {
-                id,
-                label: m.displayName || id,
-                contextWindow: Number(m.inputTokenLimit) || 1048576,
-                maxOutput: Number(m.outputTokenLimit) || 65536,
-                builtin: false,
-              };
-            });
-          }
+      } catch {
+      } finally {
+        if (refreshModelsInFlight === task) {
+          refreshModelsInFlight = null;
         }
       }
-    } catch {}
-    return cachedCatalog;
+      return cachedCatalog;
+    })();
+    refreshModelsInFlight = task;
+    return task;
   }
 
   return {
@@ -4408,12 +4533,17 @@ async function handleClaudeProxyRequest({
   if (Array.isArray(upstreamBody.tools)) {
     upstreamBody.tools = toolCompat.applyIdeToolConventions(upstreamBody.tools, "claude-code");
   }
-  toolCompat.applyAnthropicPromptCaching(upstreamBody, {
+  const claudeContextWindow = getProviderModelLimits(resolvedModelId).contextWindow;
+  toolCompat.trimMessagesToContextBudget(upstreamBody, claudeContextWindow, {
+    protocol: "anthropic",
+  });
+  const claudeCacheOpts = {
     profile: "claude-code",
     isOAuth: profile.isOAuth,
     cliVersion: profile.cliVersion,
     prependClaudeCodePrompt: profile.isOAuth || !persona,
-  });
+  };
+  toolCompat.applyAnthropicPromptCaching(upstreamBody, claudeCacheOpts);
 
   const abortController = typeof AbortController === "function" ? new AbortController() : null;
   let clientAborted = false;
@@ -4426,7 +4556,9 @@ async function handleClaudeProxyRequest({
   if (res && typeof res.on === "function") res.on("close", onClientClose);
   const cleanupListeners = () => {
     if (req && typeof req.off === "function") req.off("close", onClientClose);
+    else if (req && typeof req.removeListener === "function") req.removeListener("close", onClientClose);
     if (res && typeof res.off === "function") res.off("close", onClientClose);
+    else if (res && typeof res.removeListener === "function") res.removeListener("close", onClientClose);
   };
 
   let upstreamResp;
@@ -4437,8 +4569,10 @@ async function handleClaudeProxyRequest({
   } catch (err) {
     cleanupListeners();
     if (clientAborted) return { statusCode: 499, aborted: true };
-    res.writeHead(502, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: `Claude upstream network error: ${String(err?.message || err)}` }));
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(502, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: `Claude upstream network error: ${String(err?.message || err)}` }));
+    }
     return { statusCode: 502 };
   }
 
@@ -4450,10 +4584,11 @@ async function handleClaudeProxyRequest({
       headers: profile.headers,
       upstreamBody,
       protocol: "anthropic",
-      contextWindowTokens: getProviderModelLimits(resolvedModelId).contextWindow,
+      contextWindowTokens: claudeContextWindow,
       abortController,
       isClientAborted: () => clientAborted,
       initialResp: upstreamResp,
+      cacheOpts: claudeCacheOpts,
     });
     upstreamResp = retried.upstreamResp;
     lastErrText = retried.lastErrText;
@@ -4466,8 +4601,10 @@ async function handleClaudeProxyRequest({
       const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");
       return { statusCode: upstreamResp.status, retryable: true, retryAfterMs, detail: errText.slice(0, 600) };
     }
-    res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: `Claude upstream returned HTTP ${upstreamResp.status}`, detail: errText.slice(0, 600) }));
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: `Claude upstream returned HTTP ${upstreamResp.status}`, detail: errText.slice(0, 600) }));
+    }
     return { statusCode: upstreamResp.status || 502 };
   }
 
@@ -4591,7 +4728,9 @@ async function handleAiStudioProxyRequest({
   if (res && typeof res.on === "function") res.on("close", onClientClose);
   const cleanupListeners = () => {
     if (req && typeof req.off === "function") req.off("close", onClientClose);
+    else if (req && typeof req.removeListener === "function") req.removeListener("close", onClientClose);
     if (res && typeof res.off === "function") res.off("close", onClientClose);
+    else if (res && typeof res.removeListener === "function") res.removeListener("close", onClientClose);
   };
 
   let upstreamResp;
@@ -4602,8 +4741,10 @@ async function handleAiStudioProxyRequest({
   } catch (err) {
     cleanupListeners();
     if (clientAborted) return { statusCode: 499, aborted: true };
-    res.writeHead(502, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: `AI Studio upstream network error: ${String(err?.message || err)}` }));
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(502, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: `AI Studio upstream network error: ${String(err?.message || err)}` }));
+    }
     return { statusCode: 502 };
   }
 
@@ -4631,8 +4772,10 @@ async function handleAiStudioProxyRequest({
       const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");
       return { statusCode: upstreamResp.status, retryable: true, retryAfterMs, detail: errText.slice(0, 600) };
     }
-    res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: `AI Studio upstream returned HTTP ${upstreamResp.status}`, detail: errText.slice(0, 600) }));
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: `AI Studio upstream returned HTTP ${upstreamResp.status}`, detail: errText.slice(0, 600) }));
+    }
     return { statusCode: upstreamResp.status || 502 };
   }
 
@@ -5060,6 +5203,11 @@ async function handleOpencodeProxyRequest({
   };
   const effectiveThinking = normalizeThinkingLevel(thinkingLevel) || getDefaultThinkingLevel(persona, resolvedModelId);
 
+  const opencodeContextWindow =
+    Number(catalogEntry?.contextWindow) > 0
+      ? Number(catalogEntry.contextWindow)
+      : getMinimaxModelContextWindow(resolvedModelId);
+
   let upstreamUrl;
   let upstreamBody;
   if (protocol === "anthropic") {
@@ -5071,6 +5219,9 @@ async function handleOpencodeProxyRequest({
     });
     upstreamBody.model = resolvedModelId;
     upstreamBody.stream = isStream;
+    toolCompat.trimMessagesToContextBudget(upstreamBody, opencodeContextWindow, {
+      protocol: "anthropic",
+    });
     toolCompat.applyAnthropicPromptCaching(upstreamBody);
   } else if (protocol === "google") {
     const method = isStream ? "streamGenerateContent?alt=sse" : "generateContent";
@@ -5091,6 +5242,9 @@ async function handleOpencodeProxyRequest({
     upstreamBody.model = resolvedModelId;
     upstreamBody.stream = isStream;
     if (!isStream) delete upstreamBody.stream_options;
+    toolCompat.trimMessagesToContextBudget(upstreamBody, opencodeContextWindow, {
+      protocol: "openai",
+    });
   }
 
   const profile = toolCompat.getWireProfile("opencode", {
@@ -5112,7 +5266,9 @@ async function handleOpencodeProxyRequest({
   if (res && typeof res.on === "function") res.on("close", onClientClose);
   const cleanupListeners = () => {
     if (req && typeof req.off === "function") req.off("close", onClientClose);
+    else if (req && typeof req.removeListener === "function") req.removeListener("close", onClientClose);
     if (res && typeof res.off === "function") res.off("close", onClientClose);
+    else if (res && typeof res.removeListener === "function") res.removeListener("close", onClientClose);
   };
 
   let upstreamResp;
@@ -5123,8 +5279,10 @@ async function handleOpencodeProxyRequest({
   } catch (err) {
     cleanupListeners();
     if (clientAborted) return { statusCode: 499, aborted: true };
-    res.writeHead(502, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: `OpenCode upstream network error: ${String(err?.message || err)}` }));
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(502, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: `OpenCode upstream network error: ${String(err?.message || err)}` }));
+    }
     return { statusCode: 502 };
   }
 
@@ -5136,7 +5294,7 @@ async function handleOpencodeProxyRequest({
       headers: profile.headers,
       upstreamBody,
       protocol,
-      contextWindowTokens: getMinimaxModelContextWindow(resolvedModelId),
+      contextWindowTokens: opencodeContextWindow,
       abortController,
       isClientAborted: () => clientAborted,
       initialResp: upstreamResp,
@@ -5152,8 +5310,10 @@ async function handleOpencodeProxyRequest({
       const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");
       return { statusCode: upstreamResp.status, retryable: true, retryAfterMs, detail: errText.slice(0, 600) };
     }
-    res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: `OpenCode upstream returned HTTP ${upstreamResp.status}`, detail: errText.slice(0, 600) }));
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: `OpenCode upstream returned HTTP ${upstreamResp.status}`, detail: errText.slice(0, 600) }));
+    }
     return { statusCode: upstreamResp.status || 502 };
   }
 

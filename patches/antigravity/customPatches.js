@@ -497,7 +497,11 @@ function hydrateHostStore(hostId, rawChanges) {
     suppressMap = new Map();
     suppressEchoByHostId.set(hostId, suppressMap);
   }
-  const until = Date.now() + ECHO_SUPPRESS_TTL_MS;
+  const now = Date.now();
+  for (const [sk, entry] of suppressMap.entries()) {
+    if (!entry || now > entry.until) suppressMap.delete(sk);
+  }
+  const until = now + ECHO_SUPPRESS_TTL_MS;
   for (const [k, v] of Object.entries(filtered)) {
     suppressMap.set(k, { until, value: v });
   }
@@ -675,6 +679,12 @@ function ensureExternalSyncHubBridge() {
   externalHubSsePort = info.port;
   try {
     const http = require("node:http");
+    const resetBridge = () => {
+      if (externalHubSseReq === req) {
+        externalHubSseReq = null;
+        externalHubSsePort = 0;
+      }
+    };
     const req = http.request(
       {
         hostname: "127.0.0.1",
@@ -686,6 +696,7 @@ function ensureExternalSyncHubBridge() {
       (res) => {
         if ((res.statusCode || 0) !== 200) {
           res.resume();
+          resetBridge();
           return;
         }
         let buf = "";
@@ -710,16 +721,12 @@ function ensureExternalSyncHubBridge() {
             }
           }
         });
-        res.on("end", () => {
-          externalHubSseReq = null;
-          externalHubSsePort = 0;
-        });
+        res.on("end", resetBridge);
+        res.on("close", resetBridge);
+        res.on("error", resetBridge);
       }
     );
-    req.on("error", () => {
-      externalHubSseReq = null;
-      externalHubSsePort = 0;
-    });
+    req.on("error", resetBridge);
     req.end();
     externalHubSseReq = req;
   } catch {
@@ -1743,6 +1750,24 @@ function hasValidClaudeSessionObj(obj) {
   return typeof tok === "string" && tok.trim().length > 0;
 }
 
+function pickFresherOAuthObj(baseOAuth, overrideOAuth) {
+  const bValid = Boolean(baseOAuth && typeof baseOAuth === "object" && String(baseOAuth.accessToken || "").trim());
+  const oValid = Boolean(overrideOAuth && typeof overrideOAuth === "object" && String(overrideOAuth.accessToken || "").trim());
+  if (!bValid && !oValid) return overrideOAuth || baseOAuth || undefined;
+  if (!oValid) return { ...baseOAuth };
+  if (!bValid) return { ...overrideOAuth };
+  const bExp = Number(baseOAuth.expiresAt ?? baseOAuth.expiresAtMs ?? 0) || 0;
+  const oExp = Number(overrideOAuth.expiresAt ?? overrideOAuth.expiresAtMs ?? 0) || 0;
+  const newer = oExp >= bExp ? overrideOAuth : baseOAuth;
+  const older = newer === overrideOAuth ? baseOAuth : overrideOAuth;
+  return {
+    ...older,
+    ...newer,
+    accessToken: String(newer.accessToken || "").trim() || String(older.accessToken || "").trim(),
+    refreshToken: String(newer.refreshToken || "").trim() || String(older.refreshToken || "").trim(),
+  };
+}
+
 function mergeClaudeSessionObj(baseObj, overrideObj) {
   const baseValid = hasValidClaudeSessionObj(baseObj);
   const overrideValid = hasValidClaudeSessionObj(overrideObj);
@@ -1756,15 +1781,23 @@ function mergeClaudeSessionObj(baseObj, overrideObj) {
   if ((!overrideObj.label || !String(overrideObj.label).trim()) && baseObj.label) {
     merged.label = baseObj.label;
   }
-  if (!overrideObj.oauth && baseObj.oauth) merged.oauth = baseObj.oauth;
-  if (!overrideObj.claudeAiOauth && baseObj.claudeAiOauth) merged.claudeAiOauth = baseObj.claudeAiOauth;
-  if (!overrideObj.sessionKey && baseObj.sessionKey) merged.sessionKey = baseObj.sessionKey;
+  if (baseObj.oauth || overrideObj.oauth) {
+    merged.oauth = pickFresherOAuthObj(baseObj.oauth, overrideObj.oauth);
+  }
+  if (baseObj.claudeAiOauth || overrideObj.claudeAiOauth) {
+    merged.claudeAiOauth = pickFresherOAuthObj(baseObj.claudeAiOauth, overrideObj.claudeAiOauth);
+  }
+  if ((!overrideObj.sessionKey || !String(overrideObj.sessionKey).trim()) && baseObj.sessionKey) {
+    merged.sessionKey = baseObj.sessionKey;
+  }
   if (!overrideObj.lastActiveOrg && baseObj.lastActiveOrg) merged.lastActiveOrg = baseObj.lastActiveOrg;
   if (!overrideObj.routingHint && baseObj.routingHint) merged.routingHint = baseObj.routingHint;
   if ((!Array.isArray(overrideObj.cookies) || overrideObj.cookies.length === 0) && Array.isArray(baseObj.cookies) && baseObj.cookies.length > 0) {
     merged.cookies = baseObj.cookies;
   }
-  if (!overrideObj.cookieHeader && baseObj.cookieHeader) merged.cookieHeader = baseObj.cookieHeader;
+  if ((!overrideObj.cookieHeader || !String(overrideObj.cookieHeader).trim()) && baseObj.cookieHeader) {
+    merged.cookieHeader = baseObj.cookieHeader;
+  }
   return merged;
 }
 
@@ -1816,8 +1849,9 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
         const parsed = JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
         if (hasValidClaudeSessionObj(parsed)) {
           claudeProfiles[pName] = b64;
-          if (!claudePoolProfiles[pName]) {
-            claudePoolProfiles[pName] = parsed;
+          const mergedFromB64 = mergeClaudeSessionObj(claudePoolProfiles[pName], parsed);
+          if (mergedFromB64) {
+            claudePoolProfiles[pName] = mergedFromB64;
           }
         }
       } catch {}
@@ -1843,13 +1877,20 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
     ]) {
       if (typeof n === "string" && n && !order.includes(n)) order.push(n);
     }
+    const hasPoolProfiles = Object.keys(claudePoolProfiles).length > 0;
+    const isValidActive = (name) => Boolean(name && (!hasPoolProfiles || claudePoolProfiles[name]));
     const remoteActive = typeof remoteState?.active === "string" && remoteState.active.trim() ? remoteState.active.trim() : null;
     const localActive = typeof localState?.active === "string" && localState.active.trim() ? localState.active.trim() : null;
     mergedStateJson = {
       ...(remoteState || {}),
       ...(localState || {}),
       ...(order.length > 0 ? { order } : {}),
-      active: remoteActive || localActive || order[0] || null,
+      active:
+        (isValidActive(remoteActive) ? remoteActive : null) ||
+        (isValidActive(localActive) ? localActive : null) ||
+        order.find((n) => isValidActive(n)) ||
+        order[0] ||
+        null,
     };
     if (remoteState?.cooldowns || localState?.cooldowns) {
       mergedStateJson.cooldowns = { ...(remoteState?.cooldowns || {}), ...(localState?.cooldowns || {}) };
@@ -1882,50 +1923,121 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
       (typeof remote.claudePlanUsageHistory === "string" && remote.claudePlanUsageHistory.trim()) ||
       null;
 
+  const preserveNonEmptyFields = (older, newer) => {
+    const out = { ...older, ...newer };
+    for (const field of [
+      "token",
+      "accessToken",
+      "refreshToken",
+      "apiKey",
+      "cookieHeader",
+      "email",
+      "userName",
+      "accountId",
+      "subject",
+      "label",
+      "planType",
+      "login",
+      "name",
+      "deviceId",
+    ]) {
+      const nv = newer[field];
+      const ov = older[field];
+      if ((nv === undefined || nv === null || (typeof nv === "string" && !nv.trim())) && typeof ov === "string" && ov.trim()) {
+        out[field] = ov;
+      }
+    }
+    for (const objField of ["quota", "usage"]) {
+      if (!newer[objField] && older[objField]) {
+        out[objField] = older[objField];
+      }
+    }
+    return out;
+  };
+
+  const hasAnyCredValue = (obj) =>
+    Boolean(
+      obj &&
+        typeof obj === "object" &&
+        ((typeof obj.token === "string" && obj.token.trim()) ||
+          (typeof obj.accessToken === "string" && obj.accessToken.trim()) ||
+          (typeof obj.refreshToken === "string" && obj.refreshToken.trim()) ||
+          (typeof obj.apiKey === "string" && obj.apiKey.trim()) ||
+          (typeof obj.cookieHeader === "string" && obj.cookieHeader.trim()))
+    );
+
+  const accountFreshnessTs = (obj) => {
+    const upd = Number(obj?.updatedAtMs) || 0;
+    const exp = Number(obj?.expiresAtMs) || 0;
+    return upd > 0 ? upd : exp;
+  };
+
   const mergeAccountsObject = (remoteObj, localObj) => {
-    if (!remoteObj && !localObj) return null;
-    if (!remoteObj) return localObj;
-    if (!localObj) return remoteObj;
-    if (!Array.isArray(remoteObj.accounts) && !Array.isArray(localObj.accounts)) {
-      const rTs = Number(remoteObj.updatedAtMs || remoteObj.expiresAtMs) || 0;
-      const lTs = Number(localObj.updatedAtMs || localObj.expiresAtMs) || 0;
-      return lTs >= rTs ? { ...remoteObj, ...localObj } : { ...localObj, ...remoteObj };
+    const rObj = remoteObj && typeof remoteObj === "object" && !Array.isArray(remoteObj) ? remoteObj : null;
+    const lObj = localObj && typeof localObj === "object" && !Array.isArray(localObj) ? localObj : null;
+    if (!rObj && !lObj) return null;
+    if (!rObj) return lObj;
+    if (!lObj) return rObj;
+    if (!Array.isArray(rObj.accounts) && !Array.isArray(lObj.accounts)) {
+      const rTs = accountFreshnessTs(rObj);
+      const lTs = accountFreshnessTs(lObj);
+      if (lTs > rTs) return preserveNonEmptyFields(rObj, lObj);
+      if (rTs > lTs) return preserveNonEmptyFields(lObj, rObj);
+      const lHasCred = hasAnyCredValue(lObj);
+      const rHasCred = hasAnyCredValue(rObj);
+      if (rHasCred && !lHasCred) return preserveNonEmptyFields(lObj, rObj);
+      return preserveNonEmptyFields(rObj, lObj);
     }
     const byId = new Map();
-    for (const acct of Array.isArray(remoteObj.accounts) ? remoteObj.accounts : []) {
+    const accountKey = (acct) => {
+      if (acct.id && String(acct.id).trim()) return `id:${String(acct.id).trim()}`;
+      if (acct.email && String(acct.email).trim()) return `email:${String(acct.email).trim().toLowerCase()}`;
+      if (acct.accountId && String(acct.accountId).trim()) return `acct:${String(acct.accountId).trim()}`;
+      return "";
+    };
+    for (const acct of Array.isArray(rObj.accounts) ? rObj.accounts : []) {
       if (!acct || typeof acct !== "object") continue;
-      const key = acct.id || acct.email || acct.accountId;
-      if (!key) continue;
-      byId.set(String(key), acct);
+      const sk = accountKey(acct);
+      if (!sk) continue;
+      byId.set(sk, acct);
     }
-    for (const acct of Array.isArray(localObj.accounts) ? localObj.accounts : []) {
+    for (const acct of Array.isArray(lObj.accounts) ? lObj.accounts : []) {
       if (!acct || typeof acct !== "object") continue;
-      const key = acct.id || acct.email || acct.accountId;
-      if (!key) continue;
-      const sk = String(key);
+      const sk = accountKey(acct);
+      if (!sk) continue;
       const prev = byId.get(sk);
       if (!prev) {
         byId.set(sk, acct);
       } else {
-        const prevTs = Number(prev.updatedAtMs || prev.expiresAtMs) || 0;
-        const nextTs = Number(acct.updatedAtMs || acct.expiresAtMs) || 0;
-        byId.set(sk, nextTs > prevTs ? { ...prev, ...acct } : { ...acct, ...prev });
+        const prevTs = accountFreshnessTs(prev);
+        const nextTs = accountFreshnessTs(acct);
+        const merged =
+          nextTs > prevTs
+            ? preserveNonEmptyFields(prev, acct)
+            : prevTs > nextTs
+              ? preserveNonEmptyFields(acct, prev)
+              : hasAnyCredValue(acct) && !hasAnyCredValue(prev)
+                ? preserveNonEmptyFields(prev, acct)
+                : preserveNonEmptyFields(acct, prev);
+        if (prev.id) merged.id = prev.id;
+        byId.set(sk, merged);
       }
     }
     const accounts = Array.from(byId.values());
     const hasId = (id) => Boolean(id) && accounts.some((a) => a.id === id);
-    const activeId = hasId(localObj.activeId)
-      ? localObj.activeId
-      : hasId(remoteObj.activeId)
-        ? remoteObj.activeId
-        : accounts[0]?.id || "";
-    const out = { ...remoteObj, ...localObj, accounts };
-    if ("activeId" in remoteObj || "activeId" in localObj) out.activeId = activeId;
-    if ("activeAccountId" in remoteObj || "activeAccountId" in localObj) {
-      out.activeAccountId = hasId(localObj.activeAccountId)
-        ? localObj.activeAccountId
-        : hasId(remoteObj.activeAccountId)
-          ? remoteObj.activeAccountId
+    const fallbackActiveId = accounts.find((a) => a.inPool !== false)?.id || accounts[0]?.id || "";
+    const activeId = hasId(lObj.activeId)
+      ? lObj.activeId
+      : hasId(rObj.activeId)
+        ? rObj.activeId
+        : fallbackActiveId;
+    const out = { ...rObj, ...lObj, accounts };
+    if ("activeId" in rObj || "activeId" in lObj) out.activeId = activeId;
+    if ("activeAccountId" in rObj || "activeAccountId" in lObj) {
+      out.activeAccountId = hasId(lObj.activeAccountId)
+        ? lObj.activeAccountId
+        : hasId(rObj.activeAccountId)
+          ? rObj.activeAccountId
           : activeId;
     }
     return out;
@@ -1962,8 +2074,12 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
         const prev = mergedThreads[key];
         const prevTs = Number(prev?.updatedAtMs || 0);
         const nextTs = Number(v.updatedAtMs || 0);
-        if (!prev || nextTs >= prevTs) {
-          const av = typeof v.activeVariantId === "string" ? v.activeVariantId.trim() : "";
+        const av = typeof v.activeVariantId === "string" ? v.activeVariantId.trim() : "";
+        const shouldTake =
+          !prev ||
+          nextTs > prevTs ||
+          (nextTs === prevTs && (Boolean(av) || !prev.activeVariantId));
+        if (shouldTake) {
           mergedThreads[key] = {
             activeVariantId: av,
             thinkingLevel: av && typeof v.thinkingLevel === "string" ? v.thinkingLevel.trim() : "",
@@ -1975,14 +2091,25 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
     applyThreadMap(rPm?.threadVariants);
     applyThreadMap(lPm?.threadVariants);
 
-    const personaBaseModels = {
-      ...(rPm?.personaBaseModels && typeof rPm.personaBaseModels === "object" && !Array.isArray(rPm.personaBaseModels)
-        ? rPm.personaBaseModels
-        : {}),
-      ...(lPm?.personaBaseModels && typeof lPm.personaBaseModels === "object" && !Array.isArray(lPm.personaBaseModels)
-        ? lPm.personaBaseModels
-        : {}),
-    };
+    const threadEntries = Object.entries(mergedThreads);
+    const prunedThreads =
+      threadEntries.length > 200
+        ? Object.fromEntries(
+            threadEntries
+              .sort((a, b) => (Number(b[1]?.updatedAtMs) || 0) - (Number(a[1]?.updatedAtMs) || 0))
+              .slice(0, 200)
+          )
+        : mergedThreads;
+
+    const personaBaseModels = {};
+    for (const src of [rPm?.personaBaseModels, lPm?.personaBaseModels]) {
+      if (!src || typeof src !== "object" || Array.isArray(src)) continue;
+      for (const [k, v] of Object.entries(src)) {
+        if (typeof k === "string" && k.trim() && typeof v === "string" && v.trim()) {
+          personaBaseModels[k] = v.trim();
+        }
+      }
+    }
 
     const rPending =
       rPm?.pendingNewThreadVariant && typeof rPm.pendingNewThreadVariant === "object"
@@ -1994,14 +2121,17 @@ function mergeCredentialBundles(remoteBundle, localBundle) {
         : null;
     let pendingNewThreadVariant = null;
     if (rPending && lPending) {
-      pendingNewThreadVariant =
-        Number(lPending.updatedAtMs || 0) >= Number(rPending.updatedAtMs || 0) ? lPending : rPending;
+      const lTs = Number(lPending.updatedAtMs || 0);
+      const rTs = Number(rPending.updatedAtMs || 0);
+      if (lTs > rTs) pendingNewThreadVariant = lPending;
+      else if (rTs > lTs) pendingNewThreadVariant = rPending;
+      else pendingNewThreadVariant = lPending.activeVariantId ? lPending : rPending.activeVariantId ? rPending : lPending;
     } else {
       pendingNewThreadVariant = lPending || rPending || null;
     }
 
     return {
-      threadVariants: mergedThreads,
+      threadVariants: prunedThreads,
       personaBaseModels,
       pendingNewThreadVariant,
     };
@@ -2151,16 +2281,26 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
     }
     for (const wc of wcs) {
       hostIdByContents.set(wc, hostId);
-      wcSet.add(wc);
-      const removeWindowRef = () => {
-        const set = remoteWindowsByHostId.get(hostId);
-        if (set) {
-          set.delete(wc);
-        }
-        hostIdByContents.delete(wc);
-      };
-      win?.once?.("closed", removeWindowRef);
-      wc.once?.("destroyed", removeWindowRef);
+      if (!wcSet.has(wc)) {
+        wcSet.add(wc);
+        let removed = false;
+        const removeWindowRef = () => {
+          if (removed) return;
+          removed = true;
+          const set = remoteWindowsByHostId.get(hostId);
+          if (set) {
+            set.delete(wc);
+            if (set.size === 0) remoteWindowsByHostId.delete(hostId);
+          }
+          hostIdByContents.delete(wc);
+          try {
+            if (win && !win.isDestroyed?.()) win.off?.("closed", removeWindowRef);
+            if (wc && !wc.isDestroyed?.()) wc.off?.("destroyed", removeWindowRef);
+          } catch {}
+        };
+        win?.once?.("closed", removeWindowRef);
+        wc.once?.("destroyed", removeWindowRef);
+      }
     }
     if (primaryWc) {
       attachHubPatches(win, primaryWc);
@@ -2228,6 +2368,10 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
 
     try {
       await client.start();
+      if (remoteClientsByHostId.get(hostId) !== client) {
+        try { client.stop?.(); } catch {}
+        return;
+      }
       getProxyManager()?.setRemoteSyncClient?.(client);
     } catch (err) {
       console.warn("[CustomPatches] Remote sync client failed to start:", err?.message || err);
@@ -2239,6 +2383,11 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
       return;
     }
 
+    const existingTimer = remoteBundleSyncTimersByHostId.get(hostId);
+    if (existingTimer) {
+      clearInterval(existingTimer);
+      remoteBundleSyncTimersByHostId.delete(hostId);
+    }
     const periodicTimer = setInterval(() => {
       void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: true });
     }, REMOTE_BUNDLE_SYNC_INTERVAL_MS);
@@ -2532,7 +2681,10 @@ function attachHubPatches(win, hubContents) {
   const onClose = () => {
     recordLocalHubUrl(hubContents);
   };
+  let cleanedUp = false;
   const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
     activeHubs.delete(entry);
     try {
       multiMonitorController?.detachWindow?.(win);
@@ -2544,9 +2696,11 @@ function attachHubPatches(win, hubContents) {
         hubContents.off?.("did-finish-load", onLoad);
         hubContents.off?.("did-navigate", onNav);
         hubContents.off?.("did-navigate-in-page", onNav);
+        hubContents.off?.("destroyed", cleanup);
       }
       if (win && !win.isDestroyed?.()) {
         win.off?.("close", onClose);
+        win.off?.("closed", cleanup);
         win.off?.("minimize", onVisEvent);
         win.off?.("restore", onVisEvent);
         win.off?.("hide", onVisEvent);

@@ -621,8 +621,13 @@
     let panesReportTimer = null;
     let pollTimer = null;
     let pollInFlight = false;
+    let pollAbortController = null;
     let lastAppliedEpoch = null;
+    let lastIncomingEpoch = null;
     let lastIncomingStateKey = "";
+    let lastReportedPanesKey = "";
+    let lastFocusReportedId = "";
+    let lastFocusReportedAt = 0;
     let knownWindowRole = null;
     let lastRunStates = new Map();
     const convMetaCache = new Map();
@@ -654,17 +659,28 @@
       if (!bridge || bridge === boundBridge) return false;
       clearBridgeSubs();
       boundBridge = bridge;
+      lastIncomingEpoch = null;
+      lastReportedPanesKey = "";
       if (typeof bridge.onStateChange === "function") {
-        const unsub = bridge.onStateChange((next) => applyIncomingState(next));
+        const unsub = bridge.onStateChange((next) => {
+          if (!initialized || boundBridge !== bridge) return;
+          applyIncomingState(next);
+        });
         if (typeof unsub === "function") bridgeUnsubs.push(unsub);
       }
       if (typeof bridge.onApplyPanes === "function") {
-        const unsub = bridge.onApplyPanes((payload) => applyPanesLocally(payload));
+        const unsub = bridge.onApplyPanes((payload) => {
+          if (!initialized || boundBridge !== bridge) return;
+          applyPanesLocally(payload);
+        });
         if (typeof unsub === "function") bridgeUnsubs.push(unsub);
       }
       if (typeof bridge.getState === "function") {
         void Promise.resolve(bridge.getState())
-          .then((next) => applyIncomingState(next))
+          .then((next) => {
+            if (!initialized || boundBridge !== bridge) return;
+            applyIncomingState(next);
+          })
           .catch(() => {});
       }
       return true;
@@ -1511,15 +1527,22 @@
           typeof window.__agyTabStrip?.getPinnedIds === "function"
             ? window.__agyTabStrip.getPinnedIds()
             : [];
+        const focusedId = parsed.focusedId || parsed.ids[0] || "";
+        const url = `${window.location.pathname}${window.location.search}`;
+        const panesKey = `${state.windowRole}|${url}|${focusedId}|${parsed.ids.join(",")}|${Array.isArray(pinnedIds) ? pinnedIds.join(",") : ""}`;
+        if (panesKey === lastReportedPanesKey) return;
+        lastReportedPanesKey = panesKey;
         void Promise.resolve(
           bridge.reportWindowPanes({
             role: state.windowRole,
             ids: parsed.ids,
-            focusedId: parsed.focusedId || parsed.ids[0] || "",
+            focusedId,
             pinnedIds,
-            url: `${window.location.pathname}${window.location.search}`,
+            url,
           })
-        ).catch(() => {});
+        ).catch(() => {
+          if (lastReportedPanesKey === panesKey) lastReportedPanesKey = "";
+        });
       }, PANES_REPORT_DEBOUNCE_MS);
     }
 
@@ -1612,7 +1635,7 @@
     }
 
     function handleClick(ev) {
-      if (!ev || !ev.target || isInsideSettingsView(ev.target)) return;
+      if (!ev || !ev.target || !getEffectiveState().config.enabled || isInsideSettingsView(ev.target)) return;
       const btn = findSendButton(ev.target);
       if (!btn) return;
       const conversationId = resolvePaneConversationId(btn, window.location);
@@ -1622,7 +1645,7 @@
     }
 
     function handleFocusOrPointer(ev) {
-      if (!ev || !ev.target || isInsideSettingsView(ev.target)) return;
+      if (!ev || !ev.target || !getEffectiveState().config.enabled || isInsideSettingsView(ev.target)) return;
       let conversationId = resolvePaneConversationId(ev.target, null);
       if (!conversationId && (isInsideMainArea(ev.target) || isComposerEditable(ev.target))) {
         conversationId = resolvePaneConversationId(ev.target, window.location);
@@ -1631,6 +1654,11 @@
       if (focusDebounceTimer) clearTimeout(focusDebounceTimer);
       focusDebounceTimer = setTimeout(() => {
         focusDebounceTimer = null;
+        if (!initialized || !getEffectiveState().config.enabled) return;
+        const now = Date.now();
+        if (conversationId === lastFocusReportedId && now - lastFocusReportedAt < 1000) return;
+        lastFocusReportedId = conversationId;
+        lastFocusReportedAt = now;
         reportActivity({ conversationId, kind: "focused" });
       }, FOCUS_DEBOUNCE_MS);
     }
@@ -1681,6 +1709,9 @@
       }
 
       pollInFlight = true;
+      let pollTimeoutId = null;
+      const ac = typeof AbortController === "function" ? new AbortController() : null;
+      pollAbortController = ac;
       try {
         const bridge = getBridge();
         let conversations = null;
@@ -1693,10 +1724,16 @@
           if (window.__agyCsrfToken) {
             headers["x-codeium-csrf-token"] = String(window.__agyCsrfToken);
           }
+          if (ac) {
+            pollTimeoutId = setTimeout(() => {
+              try { ac.abort(); } catch {}
+            }, 4000);
+          }
           const resp = await fetch(url, {
             method: "POST",
             headers,
             body: JSON.stringify({ pageSize: 50, includeArchived: false }),
+            signal: ac ? ac.signal : undefined,
           });
           if (resp && resp.ok) {
             const json = await resp.json();
@@ -1704,7 +1741,7 @@
           }
         }
 
-        if (!Array.isArray(conversations)) return;
+        if (!initialized || !Array.isArray(conversations)) return;
 
         const changed = {};
         let hasChanges = false;
@@ -1717,6 +1754,10 @@
           );
           const title = String(conv?.annotations?.title || conv?.title || "").trim();
           convMetaCache.set(id, { runState, title: title || convMetaCache.get(id)?.title || "" });
+          if (convMetaCache.size > 200) {
+            const oldestKey = convMetaCache.keys().next().value;
+            if (oldestKey !== undefined) convMetaCache.delete(oldestKey);
+          }
           nextMap.set(id, runState);
           if (lastRunStates.get(id) !== runState) {
             changed[id] = runState;
@@ -1730,12 +1771,20 @@
       } catch {
         // Ignore transient poll errors when the LS endpoint is unavailable
       } finally {
+        if (pollTimeoutId) clearTimeout(pollTimeoutId);
+        if (pollAbortController === ac) pollAbortController = null;
         pollInFlight = false;
       }
     }
 
     function applyIncomingState(nextState) {
       if (!nextState || typeof nextState !== "object") return;
+      if (typeof nextState.epoch === "number") {
+        if (lastIncomingEpoch !== null && nextState.epoch < lastIncomingEpoch) {
+          return;
+        }
+        lastIncomingEpoch = nextState.epoch;
+      }
       if (nextState.windowRole === "primary" || nextState.windowRole === "secondary") {
         knownWindowRole = nextState.windowRole;
       } else if (knownWindowRole === null) {
@@ -1889,6 +1938,10 @@
         clearInterval(pollTimer);
         pollTimer = null;
       }
+      if (pollAbortController) {
+        try { pollAbortController.abort(); } catch {}
+        pollAbortController = null;
+      }
       while (listenerRemovers.length > 0) {
         const remove = listenerRemovers.pop();
         try {
@@ -1912,11 +1965,17 @@
         try { badge.parentNode.removeChild(badge); } catch {}
       }
       unhookHistory();
+      convMetaCache.clear();
+      lastRunStates.clear();
       mountedContainer = null;
       reconciling = false;
       pollInFlight = false;
       lastAppliedEpoch = null;
+      lastIncomingEpoch = null;
       lastIncomingStateKey = "";
+      lastReportedPanesKey = "";
+      lastFocusReportedId = "";
+      lastFocusReportedAt = 0;
       knownWindowRole = null;
       initialized = false;
     }

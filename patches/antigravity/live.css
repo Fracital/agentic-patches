@@ -37,16 +37,8 @@ img[src*="/brain/" i][src$=".gif" i] {
 }
 
 [data-agy-sticker-wrap="1"],
-figure:has(img[alt^="sticker" i]),
-figure:has(img[src*="/stickers/" i]),
-figure:has(img[src*="NekoWaifu" i]),
-figure:has(img[src*="file_4486" i]),
-figure:has(img[src*="/brain/" i][src$=".gif" i]),
-:is(.prose, .markdown, article) :is(figure, div, button, a, p):has(> img[alt^="sticker" i]),
-:is(.prose, .markdown, article) :is(figure, div, button, a, p):has(> img[src*="/stickers/" i]),
-:is(.prose, .markdown, article) :is(figure, div, button, a, p):has(> img[src*="NekoWaifu" i]),
-:is(.prose, .markdown, article) :is(figure, div, button, a, p):has(> img[src*="file_4486" i]),
-:is(.prose, .markdown, article) :is(figure, div, button, a, p):has(> img[src*="/brain/" i][src$=".gif" i]) {
+figure:has(img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i])),
+:is(.prose, .markdown, article) :is(figure, div, button, a, p):has(> img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i])) {
   display: inline-flex !important;
   align-items: center !important;
   width: auto !important;
@@ -61,6 +53,7 @@ figure:has(img[src*="/brain/" i][src$=".gif" i]),
   background-color: transparent !important;
   box-shadow: none !important;
   transition: none !important;
+  contain: layout style !important;
   pointer-events: none !important;
   user-select: none !important;
   -webkit-user-select: none !important;
@@ -71,26 +64,10 @@ figure:has(img[src*="/brain/" i][src$=".gif" i]),
 [data-agy-sticker-caption="1"],
 [data-agy-sticker-wrap="1"] figcaption,
 [data-agy-sticker-wrap="1"] > :not(:has(img)):not(img),
-figure:has(img[alt^="sticker" i]) figcaption,
-figure:has(img[alt^="sticker" i]) > :not(:has(img)):not(img),
-figure:has(img[src*="/stickers/" i]) figcaption,
-figure:has(img[src*="/stickers/" i]) > :not(:has(img)):not(img),
-figure:has(img[src*="NekoWaifu" i]) figcaption,
-figure:has(img[src*="NekoWaifu" i]) > :not(:has(img)):not(img),
-figure:has(img[src*="file_4486" i]) figcaption,
-figure:has(img[src*="file_4486" i]) > :not(:has(img)):not(img),
-figure:has(img[src*="/brain/" i][src$=".gif" i]) figcaption,
-figure:has(img[src*="/brain/" i][src$=".gif" i]) > :not(:has(img)):not(img),
-img[alt^="sticker" i] + :is(figcaption, span, p, div, small),
-img[src*="/stickers/" i] + :is(figcaption, span, p, div, small),
-img[src*="NekoWaifu" i] + :is(figcaption, span, p, div, small),
-img[src*="file_4486" i] + :is(figcaption, span, p, div, small),
-img[src*="/brain/" i][src$=".gif" i] + :is(figcaption, span, p, div, small),
-:is(button, a):has(> img[alt^="sticker" i]) + :is(figcaption, span, p, div, small),
-:is(button, a):has(> img[src*="/stickers/" i]) + :is(figcaption, span, p, div, small),
-:is(button, a):has(> img[src*="NekoWaifu" i]) + :is(figcaption, span, p, div, small),
-:is(button, a):has(> img[src*="file_4486" i]) + :is(figcaption, span, p, div, small),
-:is(button, a):has(> img[src*="/brain/" i][src$=".gif" i]) + :is(figcaption, span, p, div, small) {
+figure:has(img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i])) figcaption,
+figure:has(img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i])) > :not(:has(img)):not(img),
+img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i]) + :is(figcaption, span, p, div, small),
+:is(button, a):has(> img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i])) + :is(figcaption, span, p, div, small) {
   display: none !important;
 }
 
@@ -279,6 +256,7 @@ body[data-theme="dark"] {
 
 #agy-account-menu[hidden] {
   display: none !important;
+  will-change: auto;
 }
 
 .agy-m3-section-label {
@@ -5554,6 +5532,18 @@ html:not([data-agy-sidebar-hidden="1"]) #agy-sidebar-restore-pill {
   animation: agy-pulse-dot 1.3s ease-in-out infinite;
 }
 
+@keyframes agy-pulse-dot {
+  0%,
+  100% {
+    opacity: 0.5;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
 .agy-mm-mini-empty {
   font-size: 11px;
   color: var(--agy-tabstrip-muted);
@@ -6000,9 +5990,10 @@ html.agy-theme-light .agy-mm-mode-svg {
 
 .agy-effort-flyout {
   position: fixed;
-  z-index: 6000;
-  min-width: 160px;
-  max-width: 240px;
+  z-index: 2147482100 !important;
+  width: max-content;
+  min-width: 172px;
+  max-width: min(260px, calc(100vw - 24px));
   padding: 4px;
   border-radius: 10px;
   background: var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface)));
@@ -6012,8 +6003,27 @@ html.agy-theme-light .agy-mm-mode-svg {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  contain: layout style;
   transform-origin: var(--transform-origin, left top);
   transition: opacity 150ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1)), transform 150ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.agy-effort-flyout[data-agy-provider-flyout],
+.agy-effort-flyout[data-agy-kali-flyout],
+.agy-effort-flyout[data-agy-kali-base-flyout] {
+  width: max-content !important;
+  min-width: 252px !important;
+  max-width: min(380px, calc(100vw - 24px)) !important;
+}
+
+.agy-effort-flyout[data-agy-provider-flyout] [data-agy-persona-option="1"],
+.agy-effort-flyout[data-agy-kali-flyout] [data-agy-persona-option="1"],
+.agy-effort-flyout[data-agy-kali-base-flyout] [data-agy-persona-option="1"] {
+  white-space: nowrap;
+}
+
+.agy-effort-flyout[data-agy-effort-flyout="1"] {
+  z-index: 2147482200 !important;
 }
 
 .agy-effort-flyout[data-side="right"] {
@@ -6027,11 +6037,13 @@ html.agy-theme-light .agy-mm-mode-svg {
 .agy-effort-flyout[data-starting-style] {
   opacity: 0;
   transform: translateX(-8px) scaleX(0.95);
+  will-change: transform, opacity;
 }
 
 .agy-effort-flyout[data-side="left"][data-starting-style] {
   opacity: 0;
   transform: translateX(8px) scaleX(0.95);
+  will-change: transform, opacity;
 }
 
 .agy-effort-flyout::before {
@@ -6072,7 +6084,10 @@ html.agy-theme-light .agy-mm-mode-svg {
   .agy-effort-flyout,
   .agy-effort-flyout-item,
   #agy-add-account-backdrop,
-  #agy-add-account-modal {
+  #agy-add-account-modal,
+  .agy-collab-typing-dot,
+  .agy-tab-status--working,
+  .agy-mm-mini-dot {
     animation: none !important;
     transition: none !important;
   }

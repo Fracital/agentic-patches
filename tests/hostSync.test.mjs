@@ -89,7 +89,7 @@ test("mergeAvailableModelsQuota promotes depleted 7% account to pooled 92% headr
   const proxyPath = path.resolve("patches/antigravity/accountProxy.js");
   const proxySrc = fs.readFileSync(proxyPath, "utf8");
   assert.match(proxySrc, /void this\.getUsageSummary\(false\)\.catch\(\(\) => \{\}\);/);
-  assert.match(proxySrc, /hadQuotaSummary:\s*Boolean\(effectiveSummary\)/);
+  assert.match(proxySrc, /hadQuotaSummary:\s*Boolean\((?:effective|final)Summary\)/);
   assert.match(proxySrc, /if \(this\.availableModelsCache && !this\.availableModelsCache\.hadQuotaSummary\)/);
 
   const proxyMod = require(proxyPath);

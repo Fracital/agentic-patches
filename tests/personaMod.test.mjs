@@ -2392,3 +2392,352 @@ test("startMinimaxDeviceAuth fails fast with 504 on OAuth timeout", async () => 
     (err) => err && err.statusCode === 504 && err.code === "oauth_timeout" && /timed out/i.test(err.message)
   );
 });
+
+test("DeepSeek-Flash and adaptive-thinking edge cases: canonicalization, off-only persona fallback, and effort mapping", () => {
+  assert.equal(personaMod.normalizeMinimaxModelId("deepseek-flash"), "DeepSeek-Flash");
+  assert.equal(personaMod.normalizeMinimaxModelId("minimax-m4-highspeed"), "MiniMax-M4");
+  assert.equal(personaMod.normalizeMinimaxModelId("minimax-m3.1-flash"), "MiniMax-M3.1-Flash");
+
+  assert.equal(personaMod.normalizeThinkingLevel("light"), "low");
+  assert.equal(personaMod.normalizeThinkingLevel("standard"), "medium");
+  assert.equal(personaMod.normalizeThinkingLevel("extended"), "high");
+  assert.equal(personaMod.normalizeThinkingLevel("heavy"), "max");
+
+  assert.equal(personaMod.getDefaultThinkingLevel({ levels: ["off"] }, "DeepSeek-Flash"), "low");
+  assert.equal(personaMod.getDefaultThinkingLevel({ levels: ["none"] }, "MiniMax-M4"), "low");
+
+  const payload = { model: "DeepSeek-Flash", max_tokens: 16384 };
+  personaMod.applyThinkingLevelToAnthropicPayload(payload, "off", "deepseek-flash");
+  assert.equal(payload.thinking, undefined);
+  assert.equal(payload.output_config?.effort, "low");
+
+  personaMod.applyThinkingLevelToAnthropicPayload(payload, "high", "deepseek-flash");
+  assert.equal(payload.thinking?.type, "enabled");
+  assert.equal(payload.output_config, undefined);
+
+  const oaiPayload = { model: "deepseek-flash" };
+  personaMod.applyThinkingLevelToOpenAIPayload(oaiPayload, "off", "deepseek-flash");
+  assert.equal(oaiPayload.reasoning_effort, "low");
+});
+
+test("handleMinimaxProxyRequest recovers from HTTP 400 (2013) with multi-stage thinking strip and system truncation", async () => {
+  const sentBodies = [];
+  let attempts = 0;
+  const res = {
+    statusCode: 0,
+    writeHead(code) { this.statusCode = code; },
+    write() {},
+    end() {},
+  };
+  const hugeSystem = "R".repeat(80000);
+  const out = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent",
+    reqObj: {
+      request: {
+        systemInstruction: { parts: [{ text: hugeSystem }] },
+        generationConfig: { maxOutputTokens: 65536 },
+        contents: [
+          { role: "user", parts: [{ text: "Initial task" }] },
+          { role: "model", parts: [{ text: "T".repeat(12000), thought: true }, { text: "ok" }] },
+          { role: "user", parts: [{ text: "Follow up" }] },
+        ],
+      },
+    },
+    persona: null,
+    modelId: "DeepSeek-Flash",
+    authMode: "oauth",
+    accessToken: "tok_2013",
+    res,
+    usageLogPath: null,
+    fetchImpl: async (_url, opts) => {
+      attempts += 1;
+      sentBodies.push(JSON.parse(opts.body));
+      if (attempts <= 3) {
+        return {
+          ok: false,
+          status: 400,
+          text: async () => "invalid params, context window exceeds limit (2013)",
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n',
+      };
+    },
+  });
+  assert.equal(attempts, 4);
+  assert.equal(out.statusCode, 200);
+  const finalBody = sentBodies[sentBodies.length - 1];
+  assert.ok(finalBody.max_tokens <= 4096, `expected max_tokens <= 4096, got ${finalBody.max_tokens}`);
+  const finalSysText = Array.isArray(finalBody.system)
+    ? finalBody.system.map((b) => b.text || "").join("")
+    : String(finalBody.system || "");
+  assert.ok(finalSysText.includes("system truncated for context limit"));
+  for (const msg of finalBody.messages) {
+    if (Array.isArray(msg.content)) {
+      assert.equal(msg.content.some((b) => b.type === "thinking"), false);
+    }
+  }
+});
+
+test("createMinimaxLoginManager deduplicates concurrent refreshAllQuotas and OAuth token refreshes", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mm-dedup-"));
+  try {
+    let tokenRefreshCalls = 0;
+    let quotaCalls = 0;
+    const fetchImpl = async (url) => {
+      await new Promise((r) => setTimeout(r, 15));
+      if (String(url).includes("/oauth2/token")) {
+        tokenRefreshCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            access_token: `new_at_${tokenRefreshCalls}`,
+            refresh_token: `new_rt_${tokenRefreshCalls}`,
+            token_type: "Bearer",
+            expires_in: 3600,
+          }),
+        };
+      }
+      if (String(url).includes("/coding_plan/remains")) {
+        quotaCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            base_resp: { status_code: 0 },
+            model_remains: [
+              { model_name: "MiniMax-M4", current_interval_remaining_percent: 88, current_weekly_remaining_percent: 77 },
+            ],
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+    const mgr = personaMod.createMinimaxLoginManager({
+      authPath: path.join(tmpDir, "minimax-auth.json"),
+      accountsPath: path.join(tmpDir, "minimax-accounts.json"),
+      homeDir: tmpDir,
+      fetchImpl,
+      now: () => 1_700_000_000_000,
+    });
+    const acct = mgr.addOrUpdateAccount({
+      authMode: "oauth",
+      accessToken: "expired_at",
+      refreshToken: "rt_1",
+      email: "user@example.com",
+      userName: "User",
+      expiresAtMs: 1_699_999_000_000,
+      setActive: true,
+    });
+
+    const [r1, r2] = await Promise.all([
+      mgr.forceRefreshAccount(acct.id),
+      mgr.forceRefreshAccount(acct.id),
+    ]);
+    assert.equal(tokenRefreshCalls, 1);
+    assert.equal(r1.accessToken, "new_at_1");
+    assert.equal(r2.accessToken, "new_at_1");
+
+    const [q1, q2] = await Promise.all([mgr.refreshAllQuotas("en"), mgr.refreshAllQuotas("en")]);
+    assert.equal(quotaCalls, 1);
+    assert.equal(q1.accounts[0].quota.fiveHour.remainingPercent, 88);
+    assert.equal(q2.accounts[0].quota.weekly.remainingPercent, 77);
+    mgr.dispose();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("createTokenmaxxingManager refreshLeaderboard clears inFlight on non-200 and recovers", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tm-lb-"));
+  try {
+    let calls = 0;
+    const fetchImpl = async (url) => {
+      if (String(url).endsWith("/leaderboard")) {
+        calls += 1;
+        if (calls === 1) {
+          return { ok: false, status: 503, json: async () => ({}) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            total: 10,
+            window: "30d",
+            entries: [{ user: { login: "alice" }, rank: 2, spendUsd: 42.5 }],
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+    const mgr = personaMod.createTokenmaxxingManager({
+      configPath: path.join(tmpDir, "config.json"),
+      accountsPath: path.join(tmpDir, "accounts.json"),
+      usageLogPath: path.join(tmpDir, "usage.jsonl"),
+      fetchImpl,
+      now: () => 1_700_000_000_000,
+    });
+    mgr.addOrUpdateAccount({ login: "alice", token: "tm_tok_1", setActive: true });
+
+    const first = await mgr.refreshLeaderboard(true);
+    assert.equal(first.rank, null);
+    assert.equal(calls, 1);
+
+    const second = await mgr.refreshLeaderboard(true);
+    assert.equal(calls, 2);
+    assert.equal(second.rank, 2);
+    assert.equal(second.spendUsd, 42.5);
+    mgr.dispose();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("createChatGptProviderManager deduplicates concurrent refreshModels and refreshAccountSession calls", async () => {
+  const chatgptCos = require("../patches/antigravity/chatgptCos.js");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cg-dedup-"));
+  try {
+    let modelsCalls = 0;
+    let sessionCalls = 0;
+    const fetchImpl = async (url) => {
+      await new Promise((r) => setTimeout(r, 15));
+      if (String(url).includes("/backend-api/models")) {
+        modelsCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ models: [{ slug: "gpt-6.3-astra", title: "GPT-6.3 Astra" }] }),
+        };
+      }
+      if (String(url).includes("/api/auth/session")) {
+        sessionCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ accessToken: "cg_at_fresh", user: { email: "cg@example.com", name: "CG User" } }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+    const mgr = chatgptCos.createChatGptProviderManager({
+      storePath: path.join(tmpDir, "chatgpt-accounts.json"),
+      cosDirs: [path.join(tmpDir, "missing-cos")],
+      usageLogPath: path.join(tmpDir, "usage.jsonl"),
+      fetchImpl,
+      autoSyncCos: false,
+    });
+    const acct = mgr.addOrUpdateSession({ cookieHeader: "__Secure-next-auth.session-token=abc123", setActive: true });
+
+    const [m1, m2] = await Promise.all([mgr.refreshModels(), mgr.refreshModels()]);
+    assert.equal(modelsCalls, 1);
+    assert.equal(m1[0].id, "gpt-6.3-astra");
+    assert.equal(m2[0].id, "gpt-6.3-astra");
+
+    const [s1, s2] = await Promise.all([
+      mgr.refreshAccountSession(acct.id),
+      mgr.refreshAccountSession(acct.id),
+    ]);
+    assert.equal(sessionCalls, 1);
+    assert.equal(s1.accessToken, "cg_at_fresh");
+    assert.equal(s2.accessToken, "cg_at_fresh");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("mergeCredentialBundles prevents empty-string credential clobber, preserves fresher OAuth, and prunes threadVariants", () => {
+  const { mergeCredentialBundles } = require("../patches/antigravity/customPatches.js");
+
+  const manyThreads = {};
+  for (let i = 0; i < 230; i += 1) {
+    manyThreads[`conv-${i}`] = { activeVariantId: "raw@minimax:MiniMax-M4", thinkingLevel: "", updatedAtMs: 1000 + i };
+  }
+
+  const remoteBundle = {
+    claudePool: {
+      profiles: {
+        main: {
+          email: "claude@example.com",
+          claudeAiOauth: { accessToken: "fresh_remote_tok", refreshToken: "rt_remote", expiresAt: 9_000_000 },
+        },
+      },
+      stateJson: { active: "deleted-profile", order: ["deleted-profile", "main"] },
+    },
+    minimaxAccounts: {
+      version: 1,
+      activeId: "mm_1",
+      accounts: [
+        {
+          id: "mm_1",
+          email: "mm@example.com",
+          accessToken: "mm_at_remote",
+          refreshToken: "mm_rt_remote",
+          updatedAtMs: 2000,
+        },
+      ],
+    },
+    providerStores: {
+      "tokenmaxxing-config.json": { token: "tm_valid_remote", apiUrl: "https://api.tokenmaxxing.sh" },
+    },
+    personaMod: {
+      threadVariants: {
+        ...manyThreads,
+        "conv-tie": { activeVariantId: "raw@minimax:DeepSeek-Flash", thinkingLevel: "low", updatedAtMs: 5000 },
+      },
+      personaBaseModels: { kali: "MiniMax-M4" },
+      pendingNewThreadVariant: { activeVariantId: "raw@minimax:DeepSeek-Flash", thinkingLevel: "", updatedAtMs: 5000 },
+    },
+  };
+
+  const localBundle = {
+    claudePool: {
+      profiles: {
+        main: {
+          email: "",
+          claudeAiOauth: { accessToken: "stale_local_tok", refreshToken: "", expiresAt: 1_000_000 },
+        },
+      },
+    },
+    minimaxAccounts: {
+      version: 1,
+      activeId: "mm_1",
+      accounts: [
+        {
+          id: "mm_1",
+          email: "",
+          accessToken: "mm_at_local_newer",
+          refreshToken: "",
+          updatedAtMs: 4000,
+        },
+      ],
+    },
+    providerStores: {
+      "tokenmaxxing-config.json": { token: "", apiUrl: "https://api.tokenmaxxing.sh" },
+    },
+    personaMod: {
+      threadVariants: {
+        "conv-tie": { activeVariantId: "", thinkingLevel: "", updatedAtMs: 5000 },
+      },
+      personaBaseModels: { kali: "", estro: "DeepSeek-Flash" },
+      pendingNewThreadVariant: { activeVariantId: "", thinkingLevel: "", updatedAtMs: 5000 },
+    },
+  };
+
+  const merged = mergeCredentialBundles(remoteBundle, localBundle);
+  assert.equal(merged.claudePool.profiles.main.claudeAiOauth.accessToken, "fresh_remote_tok");
+  assert.equal(merged.claudePool.profiles.main.email, "claude@example.com");
+  assert.equal(merged.claudePool.stateJson.active, "main");
+  assert.equal(merged.minimaxAccounts.accounts[0].accessToken, "mm_at_local_newer");
+  assert.equal(merged.minimaxAccounts.accounts[0].refreshToken, "mm_rt_remote");
+  assert.equal(merged.minimaxAccounts.accounts[0].email, "mm@example.com");
+  assert.equal(merged.providerStores["tokenmaxxing-config.json"].token, "tm_valid_remote");
+  assert.equal(merged.personaMod.threadVariants["conv-tie"].activeVariantId, "raw@minimax:DeepSeek-Flash");
+  assert.equal(Object.keys(merged.personaMod.threadVariants).length, 200);
+  assert.equal(merged.personaMod.personaBaseModels.kali, "MiniMax-M4");
+  assert.equal(merged.personaMod.personaBaseModels.estro, "DeepSeek-Flash");
+  assert.equal(merged.personaMod.pendingNewThreadVariant.activeVariantId, "raw@minimax:DeepSeek-Flash");
+});

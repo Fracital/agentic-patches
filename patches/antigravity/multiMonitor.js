@@ -704,19 +704,26 @@ class MultiMonitorController {
 
   _cleanupEntryListeners(entry) {
     if (!entry || !entry._listeners) return;
-    const { win, hubContents, onNav, onLoad, onClosed } = entry._listeners;
+    const { win, hubContents, onNav, onLoad, onClosed, onSecondaryLoaded } = entry._listeners;
+    const detach = (emitter, event, fn) => {
+      if (!emitter || !fn) return;
+      if (typeof emitter.off === "function") {
+        emitter.off(event, fn);
+      } else if (typeof emitter.removeListener === "function") {
+        emitter.removeListener(event, fn);
+      }
+    };
     try {
       if (hubContents && !hubContents.isDestroyed?.()) {
-        hubContents.off?.("did-navigate", onNav);
-        hubContents.off?.("did-navigate-in-page", onNav);
-        if (onLoad) {
-          hubContents.off?.("dom-ready", onLoad);
-          hubContents.off?.("did-finish-load", onLoad);
-        }
-        hubContents.off?.("destroyed", onClosed);
+        detach(hubContents, "did-navigate", onNav);
+        detach(hubContents, "did-navigate-in-page", onNav);
+        detach(hubContents, "dom-ready", onLoad);
+        detach(hubContents, "did-finish-load", onLoad);
+        detach(hubContents, "did-finish-load", onSecondaryLoaded);
+        detach(hubContents, "destroyed", onClosed);
       }
       if (win && !win.isDestroyed?.()) {
-        win.off?.("closed", onClosed);
+        detach(win, "closed", onClosed);
       }
     } catch {}
     entry._listeners = null;
@@ -751,7 +758,7 @@ class MultiMonitorController {
   }
 
   _syncAllWindowRoles(opts = {}) {
-    const boundsInfo = computeMonitorWindowBounds(this._getDisplays(), this.config);
+    const boundsInfo = opts.boundsInfo || computeMonitorWindowBounds(this._getDisplays(), this.config);
     if (this._isLiveEntry(this.primaryEntry)) {
       this._syncWindowRole(this.primaryEntry, { ...opts, boundsInfo });
     }
@@ -797,8 +804,30 @@ class MultiMonitorController {
     return "http://127.0.0.1";
   }
 
+  _pruneActivityMapIfNeeded() {
+    const keys = Object.keys(this.activityMap);
+    if (keys.length <= 200) return;
+    const protectedIds = new Set(this.knownIds);
+    for (const id of this.primaryEntry?.paneIds || []) protectedIds.add(id);
+    for (const id of this.secondaryEntry?.paneIds || []) protectedIds.add(id);
+    const evictable = [];
+    for (const k of keys) {
+      const entry = this.activityMap[k];
+      if (!entry || protectedIds.has(k) || VALID_MONITORS.has(entry.pinnedSide)) continue;
+      if (entry.runState === "RUN_STATE_RUNNING" || entry.runState === "RUN_STATE_CANCELLING") continue;
+      evictable.push({ id: k, ts: getLatestTimestamp(entry) });
+    }
+    evictable.sort((a, b) => a.ts - b.ts);
+    let excess = keys.length - 200;
+    for (let i = 0; i < evictable.length && excess > 0; i += 1) {
+      delete this.activityMap[evictable[i].id];
+      excess -= 1;
+    }
+  }
+
   _ensureActivityEntry(id) {
     if (!this.activityMap[id]) {
+      this._pruneActivityMapIfNeeded();
       this.activityMap[id] = {
         runState: null,
         lastChatAt: 0,
@@ -819,6 +848,15 @@ class MultiMonitorController {
     if (existing) {
       if (hubContents && !existing.hubContents) {
         existing.hubContents = hubContents;
+        if (existing._listeners && !existing._listeners.hubContents && typeof hubContents.on === "function") {
+          const { onNav, onLoad, onClosed } = existing._listeners;
+          hubContents.on("did-navigate", onNav);
+          hubContents.on("did-navigate-in-page", onNav);
+          hubContents.on("dom-ready", onLoad);
+          hubContents.on("did-finish-load", onLoad);
+          hubContents.once?.("destroyed", onClosed);
+          existing._listeners.hubContents = hubContents;
+        }
       }
       return existing;
     }
@@ -1222,6 +1260,9 @@ class MultiMonitorController {
               }
             };
             wc.once("did-finish-load", onLoaded);
+            if (entry._listeners) {
+              entry._listeners.onSecondaryLoaded = onLoaded;
+            }
           }
         }
         return entry;
@@ -1232,10 +1273,12 @@ class MultiMonitorController {
     return null;
   }
 
-  _broadcastState(force = false) {
+  _broadcastState(force = false, precomputedBoundsInfo = null) {
     try {
-      this._syncAllWindowRoles({ force: false });
-      const state = this.getState();
+      this._pruneEntries();
+      const boundsInfo = precomputedBoundsInfo || computeMonitorWindowBounds(this._getDisplays(), this.config);
+      this._syncAllWindowRoles({ force: false, boundsInfo });
+      const state = this.getState(boundsInfo);
       const key = JSON.stringify({
         enabled: state.enabled,
         config: state.config,
@@ -1248,16 +1291,21 @@ class MultiMonitorController {
         windows: state.windows,
         epoch: state.epoch,
       });
-      if (!force && key === this._lastBroadcastKey) return;
+      if (!force && key === this._lastBroadcastKey) return state;
       this._lastBroadcastKey = key;
       this.broadcastFn(state);
-    } catch {}
+      return state;
+    } catch {
+      return null;
+    }
   }
 
-  getState() {
-    this._pruneEntries();
-    const displays = this._getDisplays();
-    const boundsInfo = computeMonitorWindowBounds(displays, this.config);
+  getState(precomputedBoundsInfo = null) {
+    if (!precomputedBoundsInfo) {
+      this._pruneEntries();
+    }
+    const boundsInfo =
+      precomputedBoundsInfo || computeMonitorWindowBounds(this._getDisplays(), this.config);
     const partition = this._computeCurrentPartition();
     return {
       enabled: this.config.enabled,
@@ -1311,8 +1359,7 @@ class MultiMonitorController {
     if (this._isLiveEntry(this.secondaryEntry) && boundsInfo.secondaryBounds) {
       this._applyBounds(this.secondaryEntry.win, boundsInfo.secondaryBounds, { maximize: shouldMaximize });
     }
-    this._broadcastState();
-    return this.getState();
+    return this._broadcastState(false, boundsInfo) || this.getState(boundsInfo);
   }
 
   setEnabled(enabled, opts = {}) {
@@ -1440,29 +1487,41 @@ class MultiMonitorController {
 
     this._syncWindowTitles();
     this._syncAllWindowRoles({ force: true });
-    this._broadcastState();
-    return this.getState();
+    return this._broadcastState() || this.getState();
   }
 
   updateConfig(partial) {
     const incoming = partial && typeof partial === "object" ? partial : {};
     const prevEnabled = this.config.enabled;
     const merged = sanitizeMultiMonitorConfig({ ...this.config, ...incoming });
-    this.config = merged;
-    this._persistConfig();
+    let configChanged = false;
+    for (const key of Object.keys(DEFAULT_MULTI_MONITOR_CONFIG)) {
+      if (this.config[key] !== merged[key]) {
+        configChanged = true;
+        break;
+      }
+    }
+    if (!configChanged) {
+      return this.getState();
+    }
 
     if (Object.prototype.hasOwnProperty.call(incoming, "enabled") && merged.enabled !== prevEnabled) {
+      // Preserve prevEnabled while delegating to setEnabled so savedPreBounds is captured on enable
+      // and config is persisted once instead of twice.
+      this.config = { ...merged, enabled: prevEnabled };
       return this.setEnabled(merged.enabled);
     }
+
+    this.config = merged;
+    this._persistConfig();
 
     this._syncIdleTimer();
     if (this.config.enabled) {
       this.resnapWindows();
       this._reconcile({ force: true, reason: "config-update" });
-    } else {
-      this._broadcastState();
+      return this.getState();
     }
-    return this.getState();
+    return this._broadcastState() || this.getState();
   }
 
   swapMonitors() {

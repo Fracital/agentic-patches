@@ -81,6 +81,7 @@ function readAgenticConfig() {
 }
 
 function writeAgenticConfig(partial) {
+  let tmp = "";
   try {
     const cfgPath = getAgenticConfigFile();
     const cur = readAgenticConfig();
@@ -89,18 +90,27 @@ function writeAgenticConfig(partial) {
       ...(partial && typeof partial === "object" ? partial : {}),
     };
     fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
-    const tmp = `${cfgPath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+    tmp = `${cfgPath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, cfgPath);
+    tmp = "";
     return next;
   } catch {
     return {};
+  } finally {
+    if (tmp) {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {}
+    }
   }
 }
 
 const DEFAULT_TAB_COMPLETE_PROXY_PORT = 29413;
+const MAX_SSE_BACKPRESSURE_BYTES = 512 * 1024;
+let cachedProxyPortState = { filePath: "", sig: "", port: DEFAULT_TAB_COMPLETE_PROXY_PORT };
 
-function readAccountProxyPort() {
+function resolveAccountProxyJsonPath() {
   const home = os.homedir();
   const stateDir =
     process.env.AGY_ACCOUNT_STATE_DIR ||
@@ -108,17 +118,37 @@ function readAccountProxyPort() {
     (process.platform === "win32"
       ? path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agy-account")
       : path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "agy-account"));
+  return path.join(stateDir, "proxy.json");
+}
+
+async function readAccountProxyPortAsync() {
+  const proxyPath = resolveAccountProxyJsonPath();
   try {
-    const info = JSON.parse(fs.readFileSync(path.join(stateDir, "proxy.json"), "utf8"));
+    const st = await fs.promises.stat(proxyPath);
+    const sig = `${st.mtimeMs}:${st.size}:${st.ino}`;
+    if (cachedProxyPortState.filePath === proxyPath && cachedProxyPortState.sig === sig) {
+      return cachedProxyPortState.port;
+    }
+    const raw = await fs.promises.readFile(proxyPath, "utf8");
+    const info = JSON.parse(raw);
     const port = Number(info?.port);
-    if (Number.isInteger(port) && port > 0 && port < 65536) return port;
+    if (Number.isInteger(port) && port > 0 && port < 65536) {
+      cachedProxyPortState = { filePath: proxyPath, sig, port };
+      return port;
+    }
   } catch {}
   return DEFAULT_TAB_COMPLETE_PROXY_PORT;
 }
 
-function forwardTabCompleteToProxy(body) {
+async function forwardTabCompleteToProxy(body) {
+  const port = await readAccountProxyPortAsync();
   return new Promise((resolve) => {
-    const port = readAccountProxyPort();
+    let settled = false;
+    const finish = (out) => {
+      if (settled) return;
+      settled = true;
+      resolve(out);
+    };
     const payload = Buffer.from(JSON.stringify(body && typeof body === "object" ? body : {}), "utf8");
     const req = http.request(
       {
@@ -138,10 +168,13 @@ function forwardTabCompleteToProxy(body) {
         res.on("end", () => {
           try {
             const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-            resolve({ status: res.statusCode || 200, data: parsed });
+            finish({ status: res.statusCode || 200, data: parsed });
           } catch {
-            resolve({ status: 200, data: { suggestion: "", error: "Invalid proxy JSON" } });
+            finish({ status: 200, data: { suggestion: "", error: "Invalid proxy JSON" } });
           }
+        });
+        res.on("error", (err) => {
+          finish({ status: 200, data: { suggestion: "", error: String(err?.message || err) } });
         });
       }
     );
@@ -149,7 +182,7 @@ function forwardTabCompleteToProxy(body) {
       req.destroy(new Error("timeout"));
     });
     req.on("error", (err) => {
-      resolve({ status: 200, data: { suggestion: "", error: String(err?.message || err) } });
+      finish({ status: 200, data: { suggestion: "", error: String(err?.message || err) } });
     });
     req.write(payload);
     req.end();
@@ -427,23 +460,36 @@ function createHotMultiMonitorService(ctx, opts = {}) {
 
   const token = crypto.randomBytes(24).toString("hex");
   const sseClients = new Set();
-  const windowHookCleanups = [];
+  const hookedWebContents = new Map();
+  const pendingAttachTimers = new Set();
   let server = null;
   let baseUrl = "";
   let port = 0;
   let disposed = false;
 
-  const writeSseEvent = (res, eventName, data) => {
+  const writeSseFrame = (res, frame) => {
+    if (!res || res.destroyed || res.writableEnded || (res.writableLength || 0) > MAX_SSE_BACKPRESSURE_BYTES) {
+      sseClients.delete(res);
+      try { res?.destroy?.(); } catch {}
+      return;
+    }
     try {
-      res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+      res.write(frame);
     } catch {
       sseClients.delete(res);
+      try { res.destroy?.(); } catch {}
     }
   };
 
+  const writeSseEvent = (res, eventName, data) => {
+    writeSseFrame(res, `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
   const broadcastSse = (eventName, data) => {
+    if (sseClients.size === 0) return;
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of [...sseClients]) {
-      writeSseEvent(res, eventName, data);
+      writeSseFrame(res, frame);
     }
   };
 
@@ -525,13 +571,17 @@ function createHotMultiMonitorService(ctx, opts = {}) {
       res.write(": ok\n\n");
       sseClients.add(res);
       writeSseEvent(res, "state", controller.getState());
-      req.on("close", () => {
+      const cleanupSse = () => {
         sseClients.delete(res);
-      });
+      };
+      req.on("close", cleanupSse);
+      res.on("close", cleanupSse);
+      res.on("error", cleanupSse);
       return;
     }
 
     const sendJson = (status, data) => {
+      if (res.headersSent || res.destroyed || res.writableEnded) return;
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(data));
     };
@@ -594,18 +644,38 @@ function createHotMultiMonitorService(ctx, opts = {}) {
   const attachWindowAndHook = (win) => {
     if (disposed || !win || win.isDestroyed?.()) return;
     const wc = getHubContentsForWindow(utilsMod, win);
-    if (!wc) return;
+    if (!wc || wc.isDestroyed?.()) return;
     controller.attachWindow(win, wc);
-    const onLoad = () => injectBridgeIntoWindow(win);
-    if (typeof wc.on === "function") {
-      wc.on("dom-ready", onLoad);
-      wc.on("did-finish-load", onLoad);
-      windowHookCleanups.push(() => {
+    if (!hookedWebContents.has(wc)) {
+      const onLoad = () => injectBridgeIntoWindow(win);
+      const cleanup = () => {
+        if (!hookedWebContents.delete(wc)) return;
         try {
-          wc.off?.("dom-ready", onLoad);
-          wc.off?.("did-finish-load", onLoad);
+          if (typeof wc.off === "function") {
+            wc.off("dom-ready", onLoad);
+            wc.off("did-finish-load", onLoad);
+            wc.off("destroyed", cleanup);
+          } else if (typeof wc.removeListener === "function") {
+            wc.removeListener("dom-ready", onLoad);
+            wc.removeListener("did-finish-load", onLoad);
+            wc.removeListener("destroyed", cleanup);
+          }
         } catch {}
-      });
+        try {
+          if (typeof win.off === "function") {
+            win.off("closed", cleanup);
+          } else if (typeof win.removeListener === "function") {
+            win.removeListener("closed", cleanup);
+          }
+        } catch {}
+      };
+      if (typeof wc.on === "function") {
+        wc.on("dom-ready", onLoad);
+        wc.on("did-finish-load", onLoad);
+        wc.once?.("destroyed", cleanup);
+      }
+      win.once?.("closed", cleanup);
+      hookedWebContents.set(wc, cleanup);
     }
     if (baseUrl) {
       injectBridgeIntoWindow(win);
@@ -614,9 +684,12 @@ function createHotMultiMonitorService(ctx, opts = {}) {
 
   const onBrowserWindowCreated = (_event, win) => {
     if (disposed) return;
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      pendingAttachTimers.delete(timer);
       attachWindowAndHook(win);
     }, 60);
+    timer.unref?.();
+    pendingAttachTimers.add(timer);
   };
 
   if (app && typeof app.on === "function") {
@@ -675,15 +748,22 @@ function createHotMultiMonitorService(ctx, opts = {}) {
           app.removeListener("browser-window-created", onBrowserWindowCreated);
         } catch {}
       }
-      while (windowHookCleanups.length > 0) {
-        const fn = windowHookCleanups.pop();
+      for (const timer of pendingAttachTimers) {
+        clearTimeout(timer);
+      }
+      pendingAttachTimers.clear();
+      for (const cleanup of [...hookedWebContents.values()]) {
         try {
-          fn();
+          cleanup();
         } catch {}
       }
+      hookedWebContents.clear();
       for (const res of [...sseClients]) {
         try {
           res.end();
+        } catch {}
+        try {
+          res.destroy?.();
         } catch {}
       }
       sseClients.clear();
@@ -692,6 +772,7 @@ function createHotMultiMonitorService(ctx, opts = {}) {
       } catch {}
       try {
         server.close();
+        server.closeAllConnections?.();
       } catch {}
     },
   };
@@ -833,6 +914,9 @@ function forwardProxyApiHttp(port, opts = {}) {
             error: ok ? null : String(data?.error || `HTTP ${status}`),
           });
         });
+        res.on("error", (err) => {
+          finish({ __agyProxyApi: true, ok: false, status: 502, data: null, error: String(err?.message || err) });
+        });
       }
     );
     req.on("timeout", () => {
@@ -871,7 +955,7 @@ function installProxyApiIpcBridge(electronOverride = null, portOverride = null) 
     }
     const wrappedHandler = async (event, provider, opts) => {
       if (provider === "__agy_proxy_api__") {
-        const port = portOverride !== null ? Number(portOverride) : readAccountProxyPort();
+        const port = portOverride !== null ? Number(portOverride) : await readAccountProxyPortAsync();
         return forwardProxyApiHttp(port, opts || {});
       }
       const orig = globalThis.__agyOrigListProviderModelsHandler;
@@ -938,6 +1022,7 @@ function mintSharedLsToken(httpPort, csrfToken, timeoutMs = 1500) {
             finish(null);
           }
         });
+        res.on("error", () => finish(null));
       }
     );
     req.on("timeout", () => {
@@ -957,7 +1042,7 @@ async function discoverLiveSharedLanguageServer(opts = {}) {
   const discPath = path.join(daemonDir, SHARED_LS_DISCOVERY_FILENAME);
   let info = null;
   try {
-    info = JSON.parse(fs.readFileSync(discPath, "utf8"));
+    info = JSON.parse(await fs.promises.readFile(discPath, "utf8"));
   } catch {
     return null;
   }

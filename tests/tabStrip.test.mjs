@@ -34,9 +34,14 @@ function createMockDomEnv({ initialStorage = {}, saveConfigImpl = null, pathname
 
   function addEv(target, type, fn, capture = false) {
     const isCap = typeof capture === "object" && capture !== null ? Boolean(capture.capture) : Boolean(capture);
+    const signal = typeof capture === "object" && capture !== null ? capture.signal : null;
+    if (signal?.aborted) return;
     const key = `${type}:${isCap ? "1" : "0"}`;
     if (!target.has(key)) target.set(key, []);
     target.get(key).push(fn);
+    if (signal && typeof signal.addEventListener === "function") {
+      signal.addEventListener("abort", () => removeEv(target, type, fn, isCap), { once: true });
+    }
   }
   function removeEv(target, type, fn, capture = false) {
     const isCap = typeof capture === "object" && capture !== null ? Boolean(capture.capture) : Boolean(capture);
@@ -355,6 +360,37 @@ function createMockDomEnv({ initialStorage = {}, saveConfigImpl = null, pathname
     dispatchEvent: () => true,
     addEventListener: (type, fn, capture) => addEv(winListeners, type, fn, capture),
     removeEventListener: (type, fn, capture) => removeEv(winListeners, type, fn, capture),
+    dispatchWindow(type, extra = {}) {
+      let prevented = false;
+      let stopped = false;
+      const ev = {
+        type,
+        target: extra.target || windowObj,
+        clientX: 0,
+        clientY: 0,
+        pointerId: 1,
+        button: 0,
+        key: "",
+        preventDefault() {
+          prevented = true;
+        },
+        stopPropagation() {
+          stopped = true;
+        },
+        ...extra,
+      };
+      for (const fn of [...(winListeners.get(`${type}:1`) || [])]) {
+        fn(ev);
+        if (stopped) break;
+      }
+      if (!stopped) {
+        for (const fn of [...(winListeners.get(`${type}:0`) || [])]) {
+          fn(ev);
+          if (stopped) break;
+        }
+      }
+      return { ev, prevented, stopped };
+    },
     agyAccountBridge: {
       saveConfig: (payload) => {
         savedConfigs.push(payload);
@@ -371,6 +407,7 @@ function createMockDomEnv({ initialStorage = {}, saveConfigImpl = null, pathname
     localStorage,
     setTimeout,
     clearTimeout,
+    AbortController: globalThis.AbortController,
     Promise,
     console,
     PopStateEvent: windowObj.PopStateEvent,
@@ -736,12 +773,6 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   assert.ok(tabMenu.textContent.includes("New Folder Group..."));
   assert.ok(tabMenu.textContent.includes("Move to Monitor 1"));
   assert.ok(tabMenu.textContent.includes("Move to Monitor 2"));
-  assert.ok(tabMenu.textContent.includes("Show Browser Tabs"));
-  assert.ok(tabMenu.textContent.includes("Tabs on Top"));
-  assert.ok(tabMenu.textContent.includes("Tabs on Bottom"));
-  assert.ok(tabMenu.textContent.includes("Show Sidebar"));
-  assert.ok(tabMenu.textContent.includes("Sidebar Left"));
-  assert.ok(tabMenu.textContent.includes("Sidebar Right"));
 
   // Clicking New Folder Group opens inline input (never window.prompt).
   const newGroupBtn = tabMenu.querySelectorAll(".agy-ctx-item").find((b) => b.textContent.includes("New Folder Group..."));
@@ -752,6 +783,16 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   tabMenu.querySelector(".agy-ctx-form-btn--primary").dispatch("click");
   assert.equal(env.api.getState().tabGroupMap.c2, "fracital");
   assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+
+  // Right-click bar exposes Browser Tabs and Sidebar layout options.
+  const barMenu = env.api.openContextMenu({ x: 120, y: 80 }, { kind: "bar" });
+  assert.ok(barMenu.textContent.includes("Show Browser Tabs"));
+  assert.ok(barMenu.textContent.includes("Tabs on Top"));
+  assert.ok(barMenu.textContent.includes("Tabs on Bottom"));
+  assert.ok(barMenu.textContent.includes("Show Sidebar"));
+  assert.ok(barMenu.textContent.includes("Sidebar Left"));
+  assert.ok(barMenu.textContent.includes("Sidebar Right"));
+  env.api.closeContextMenu();
 
   // Group context menu renders 8 swatches, rename, collapse, ungroup all.
   const groupMenu = env.api.openContextMenu({ x: 50, y: 50 }, { kind: "group", groupId: "infra" });
@@ -1143,17 +1184,20 @@ test("dragging a tab onto the main viewport triggers onDropSplitPane and cleans 
     },
   });
   const root = env.document.querySelector("#agy-browser-tabstrip");
-  const tab = root.querySelector(".agy-tab");
-  const outside = env.createElement("div");
-  env.document.body.appendChild(outside);
+  root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 36, right: 1000, bottom: 36 });
+  const tabs = root.querySelectorAll(".agy-tab");
+  tabs[0].getBoundingClientRect = () => ({ left: 10, top: 4, width: 120, height: 28, right: 130, bottom: 32 });
+  tabs[1].getBoundingClientRect = () => ({ left: 134, top: 4, width: 120, height: 28, right: 254, bottom: 32 });
 
-  tab.dispatch("dragstart", { dataTransfer: { effectAllowed: "", setData() {} } });
-  env.document.dispatchDocument("dragover", { target: outside, clientX: 120 });
+  tabs[0].dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 50, clientY: 16 });
+  env.window.dispatchWindow("pointermove", { pointerId: 1, clientX: 120, clientY: 140 });
   const overlay = env.document.querySelector("#agy-split-drop-overlay");
   assert.ok(overlay);
   assert.equal(overlay.dataset.zone, "left");
 
-  env.document.dispatchDocument("drop", { target: outside, clientX: 880 });
+  env.window.dispatchWindow("pointermove", { pointerId: 1, clientX: 880, clientY: 140 });
+  assert.equal(overlay.dataset.zone, "right");
+  env.window.dispatchWindow("pointerup", { pointerId: 1, clientX: 880, clientY: 140 });
   assert.equal(env.document.querySelector("#agy-split-drop-overlay"), null);
   assert.deepEqual(drops, [["c1", "right"]]);
   env.api.destroy();
@@ -1172,7 +1216,7 @@ test("settings views scroll cleanly and Appearance hosts independent Browser Tab
   );
   assert.match(
     css,
-    /\[role="dialog"\]\s+\*:has\(>\s*#agy-appearance-panel\)\s*\{[\s\S]*?overflow-y:\s*auto\s*!important;/
+    /\[role="dialog"\]\s+\*:has\(>\s*#agy-appearance-panel\)[^{]*\{[\s\S]*?overflow-y:\s*auto\s*!important;/
   );
   assert.match(liveJs, /data-agy-appearance-sidebar/);
   assert.match(liveJs, /Browser Tabs \(Pinned\)/);
@@ -1244,20 +1288,28 @@ test("tab context menu supports Rename, Unpin, Archive, and two-click Delete", a
     },
   });
   const menu = env.api.openContextMenu({ x: 80, y: 60 }, { kind: "tab", convId: "t1", tab: { id: "t1", title: "Old Name" } });
-  assert.ok(menu.textContent.includes("Rename..."));
+  assert.ok(menu.textContent.includes("Rename"));
   assert.ok(menu.textContent.includes("Unpin"));
   assert.ok(menu.textContent.includes("Archive"));
   assert.ok(menu.textContent.includes("Delete"));
 
-  // Inline rename flow.
-  const renameBtn = menu.querySelectorAll(".agy-ctx-item").find((b) => b.textContent.includes("Rename..."));
+  // Inline tab rename flow inside the tab strip.
+  const renameBtn = menu.querySelectorAll(".agy-ctx-item").find((b) => b.textContent.trim() === "Rename");
+  assert.ok(renameBtn);
   renameBtn.dispatch("click");
-  const input = menu.querySelector(".agy-ctx-input");
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const input = root.querySelector(".agy-tab-rename-input");
+  assert.ok(input);
   assert.equal(input.value, "Old Name");
   input.value = "Renamed Chat";
-  menu.querySelector(".agy-ctx-form-btn--primary").dispatch("click");
+  input.dispatch("keydown", { key: "Enter" });
   assert.equal(rpcs[0].url, "/product.v1.ConversationService/UpdateConversation");
   assert.deepEqual(rpcs[0].body, { conversationId: "t1", annotations: { title: "Renamed Chat" } });
+  assert.equal(
+    root.querySelector('[data-conv-id="t1"]').querySelector(".agy-tab-title").textContent,
+    "Renamed Chat"
+  );
 
   // Two-click delete guard.
   const delMenu = env.api.openContextMenu({ x: 80, y: 60 }, { kind: "tab", convId: "t2", tab: { id: "t2", title: "Keep Me" } });
@@ -1867,23 +1919,158 @@ test("split-view pinned tabs expose Remove from split view without unpinning", (
   assert.equal(rpcCalls.filter((c) => c.method === "UpdateConversation").length, 0);
   assert.equal(root.querySelectorAll(".agy-tab").length, 2);
 
-  // Context menu puts "Unsplit" and "Unsplit to Only This Tab" at the top and hides "Open in Split Pane".
+  // Context menu exposes "Unsplit" and "Unsplit to Only This Tab" and hides "Open in Split Pane".
   const menu = env.api.openContextMenu({ x: 80, y: 60 }, { kind: "tab", convId: "p1", tab: { id: "p1", title: "Pin One", pinned: true } });
   const items = menu.querySelectorAll(".agy-ctx-item");
   assert.equal(items.some((b) => b.textContent.includes("Open in Split Pane")), false);
-  assert.ok(items[0].textContent.includes("Unsplit"));
-  assert.ok(items[1].textContent.includes("Unsplit to Only This Tab"));
-  items[0].dispatch("click");
+  const unsplitBtn = items.find((b) => b.textContent.trim() === "Unsplit");
+  const unsplitOnlyBtn = items.find((b) => b.textContent.includes("Unsplit to Only This Tab"));
+  assert.ok(unsplitBtn);
+  assert.ok(unsplitOnlyBtn);
+  unsplitBtn.dispatch("click");
   assert.deepEqual(splitCloses, ["p1", "p1"]);
 
   // URL-encoded %2B split routes are also recognized as split view.
   env.window.location.pathname = "/c/p1%2Bp2";
   const menu2 = env.api.openContextMenu({ x: 80, y: 60 }, { kind: "tab", convId: "p2", tab: { id: "p2", title: "Pin Two", pinned: true } });
   const items2 = menu2.querySelectorAll(".agy-ctx-item");
-  assert.ok(items2[1].textContent.includes("Unsplit to Only This Tab"));
-  items2[1].dispatch("click");
+  const unsplitOnlyBtn2 = items2.find((b) => b.textContent.includes("Unsplit to Only This Tab"));
+  assert.ok(unsplitOnlyBtn2);
+  unsplitOnlyBtn2.dispatch("click");
   assert.deepEqual(focusOnly, ["p2"]);
   assert.equal(rpcCalls.filter((c) => c.method === "UpdateConversation").length, 0);
 
+  env.api.destroy();
+});
+
+test("rapid thread switches patch existing tab DOM nodes in place without full rebuild", () => {
+  const env = createMockDomEnv();
+  const baseTabs = [
+    { id: "c1", title: "Alpha", active: true, running: false, pinned: true },
+    { id: "c2", title: "Beta", active: false, running: false, pinned: true },
+    { id: "c3", title: "Gamma", active: false, running: true, pinned: true },
+  ];
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+    dataOverride: { tabs: baseTabs },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const initialNodes = root.querySelectorAll(".agy-tab");
+  assert.equal(initialNodes.length, 3);
+
+  // Switch active tab and status multiple times rapidly.
+  env.api.setDataOverride({
+    tabs: [
+      { id: "c1", title: "Alpha", active: false, running: false, pinned: true },
+      { id: "c2", title: "Beta Updated", active: true, running: true, pinned: true },
+      { id: "c3", title: "Gamma", active: false, running: false, unread: true, pinned: true },
+    ],
+  });
+  const afterNodes = root.querySelectorAll(".agy-tab");
+  assert.strictEqual(afterNodes[0], initialNodes[0]);
+  assert.strictEqual(afterNodes[1], initialNodes[1]);
+  assert.strictEqual(afterNodes[2], initialNodes[2]);
+  assert.equal(afterNodes[0].dataset.active, "0");
+  assert.equal(afterNodes[1].dataset.active, "1");
+  assert.equal(afterNodes[1].querySelector(".agy-tab-title").textContent, "Beta Updated");
+  assert.ok(afterNodes[1].querySelector('[data-status="working"]'));
+  assert.ok(afterNodes[2].querySelector('[data-status="unread"]'));
+  env.api.destroy();
+});
+
+test("optimistic unpin/archive/delete does not resurrect tab from stale sidebar DOM row", () => {
+  const env = createMockDomEnv();
+  env.window.fetch = async () => ({ ok: true, json: async () => ({}) });
+  const nav = env.document.createElement("div");
+  nav.setAttribute("role", "navigation");
+  nav.setAttribute("aria-label", "Sidebar");
+  const rowA = env.document.createElement("div");
+  rowA.setAttribute("data-testid", "conversation-row-sidebar");
+  rowA.setAttribute("data-cascade-id", "pin-a");
+  rowA.setAttribute("data-pinned", "true");
+  rowA.textContent = "Pinned A";
+  const rowB = env.document.createElement("div");
+  rowB.setAttribute("data-testid", "conversation-row-sidebar");
+  rowB.setAttribute("data-cascade-id", "pin-b");
+  rowB.setAttribute("data-pinned", "true");
+  rowB.textContent = "Pinned B";
+  nav.appendChild(rowA);
+  nav.appendChild(rowB);
+  env.document.body.appendChild(nav);
+
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  assert.equal(root.querySelectorAll(".agy-tab").length, 2);
+
+  // Close/unpin pin-a while the stale sidebar DOM row still has data-pinned="true".
+  const closeA = root.querySelector('[data-conv-id="pin-a"]').querySelector(".agy-tab-close");
+  closeA.dispatch("click");
+  assert.deepEqual(
+    root.querySelectorAll(".agy-tab").map((el) => el.dataset.convId),
+    ["pin-b"]
+  );
+  // A subsequent refresh while RPC is still in-flight must not resurrect pin-a.
+  env.api.refresh();
+  assert.deepEqual(
+    root.querySelectorAll(".agy-tab").map((el) => el.dataset.convId),
+    ["pin-b"]
+  );
+  env.api.destroy();
+});
+
+test("single-tab pull-out triggers split drop and window blur cleans up drag overlay cleanly", () => {
+  const env = createMockDomEnv();
+  const drops = [];
+  env.window.innerWidth = 1000;
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+    callbacks: { onDropSplitPane: (id, zone) => drops.push([id, zone]) },
+    dataOverride: {
+      tabs: [{ id: "solo", title: "Solo Tab", active: true, pinned: true }],
+    },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 36, right: 1000, bottom: 36 });
+  const tab = root.querySelector(".agy-tab");
+  tab.getBoundingClientRect = () => ({ left: 10, top: 4, width: 120, height: 28, right: 130, bottom: 32 });
+
+  // Pull out then blur cancels cleanly without firing drop.
+  tab.dispatch("pointerdown", { button: 0, pointerId: 2, clientX: 40, clientY: 16 });
+  env.window.dispatchWindow("pointermove", { pointerId: 2, clientX: 200, clientY: 120 });
+  assert.ok(env.document.querySelector("#agy-split-drop-overlay"));
+  env.window.dispatchWindow("blur");
+  assert.equal(env.document.querySelector("#agy-split-drop-overlay"), null);
+  assert.deepEqual(drops, []);
+  assert.equal(root.querySelectorAll(".agy-tab").length, 1);
+
+  // Pull out and release commits split drop even with a single tab.
+  tab.dispatch("pointerdown", { button: 0, pointerId: 3, clientX: 40, clientY: 16 });
+  env.window.dispatchWindow("pointermove", { pointerId: 3, clientX: 900, clientY: 120 });
+  env.window.dispatchWindow("pointerup", { pointerId: 3, clientX: 900, clientY: 120 });
+  assert.equal(env.document.querySelector("#agy-split-drop-overlay"), null);
+  assert.deepEqual(drops, [["solo", "right"]]);
+  env.api.destroy();
+});
+
+test("destroy and re-init does not duplicate native sidebar drag listeners", () => {
+  const env = createMockDomEnv();
+  const listWrap = env.document.createElement("div");
+  const rowA = env.document.createElement("div");
+  rowA.setAttribute("data-testid", "conversation-row-sidebar");
+  rowA.setAttribute("data-cascade-id", "sa");
+  rowA.setAttribute("data-pinned", "true");
+  rowA.textContent = "A";
+  listWrap.appendChild(rowA);
+  env.document.body.appendChild(listWrap);
+
+  env.api.init({ initialState: { tabBarEnabled: true, tabBarPosition: "top" } });
+  const countAfterFirst = (rowA._listeners.get("dragover:0") || []).length;
+  assert.equal(countAfterFirst, 1);
+  env.api.destroy();
+  assert.equal((rowA._listeners.get("dragover:0") || []).length, 0);
+  env.api.init({ initialState: { tabBarEnabled: true, tabBarPosition: "top" } });
+  assert.equal((rowA._listeners.get("dragover:0") || []).length, 1);
   env.api.destroy();
 });

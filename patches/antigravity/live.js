@@ -433,18 +433,23 @@
     }
   }
 
+  const stickerStyledParent = new WeakMap();
+
   function markStickerWrap(el) {
     if (!(el instanceof HTMLElement)) return;
-    el.setAttribute("data-agy-sticker-wrap", "1");
-    el.draggable = false;
-    el.setAttribute("draggable", "false");
-    if (el.style) {
-      el.style.border = "0";
-      el.style.outline = "0";
-      el.style.background = "transparent";
-      el.style.backgroundColor = "transparent";
-      el.style.borderColor = "transparent";
-      el.style.boxShadow = "none";
+    const alreadyMarked = el.getAttribute("data-agy-sticker-wrap") === "1";
+    if (!alreadyMarked) {
+      el.setAttribute("data-agy-sticker-wrap", "1");
+      el.draggable = false;
+      el.setAttribute("draggable", "false");
+      if (el.style) {
+        el.style.border = "0";
+        el.style.outline = "0";
+        el.style.background = "transparent";
+        el.style.backgroundColor = "transparent";
+        el.style.borderColor = "transparent";
+        el.style.boxShadow = "none";
+      }
     }
     if (el.dataset?.agyStickerBound !== "1") {
       if (el.dataset) el.dataset.agyStickerBound = "1";
@@ -455,17 +460,20 @@
 
   function styleSticker(img) {
     if (!isStickerImg(img)) return;
-    const alreadyStyled = img.getAttribute("data-agy-sticker") === "1";
-    const parentWrapped = img.parentElement?.getAttribute?.("data-agy-sticker-wrap") === "1";
-    if (alreadyStyled && parentWrapped) return;
+    const parent = img.parentElement;
+    if (img.getAttribute("data-agy-sticker") === "1" && stickerStyledParent.get(img) === parent) {
+      return;
+    }
     const altLower = (img.getAttribute("alt") || "").trim().toLowerCase();
     img.setAttribute("data-agy-sticker", "1");
+    stickerStyledParent.set(img, parent);
     img.draggable = false;
     img.setAttribute("draggable", "false");
     if (img.hasAttribute("title")) img.removeAttribute("title");
 
     let outerWrap = null;
-    let node = img.parentElement;
+    let highestVisited = null;
+    let node = parent;
     for (let depth = 0; node && depth <= 4; depth += 1) {
       if (
         node.closest &&
@@ -484,7 +492,7 @@
         /message/i.test(node.getAttribute("data-testid") || "");
       if (isMessageRoot) break;
 
-      hideStickerCaptionsIn(node, altLower);
+      highestVisited = node;
 
       const isInteractiveWrap = tag === "FIGURE" || tag === "BUTTON" || tag === "A" || role === "button";
       const trimmedText = (node.textContent || "").trim();
@@ -511,6 +519,11 @@
       node = node.parentElement;
     }
 
+    // Run caption scan once at the outermost non-message container instead of once per ancestor depth.
+    if (highestVisited) {
+      hideStickerCaptionsIn(highestVisited, altLower);
+    }
+
     const sibling = img.nextElementSibling;
     if (sibling instanceof HTMLElement && !sibling.querySelector("img") && isStickerCaptionText(sibling.textContent, altLower)) {
       sibling.setAttribute("data-agy-sticker-caption", "1");
@@ -531,7 +544,9 @@
       return;
     }
     if (typeof node.querySelectorAll !== "function") return;
-    for (const img of node.querySelectorAll("img")) {
+    const imgs = node.querySelectorAll("img");
+    for (let i = 0; i < imgs.length; i += 1) {
+      const img = imgs[i];
       if (img instanceof HTMLImageElement) styleSticker(img);
     }
   }
@@ -544,7 +559,7 @@
     }
     for (const img of root.querySelectorAll("img[data-agy-sticker='1']")) {
       if (!(img instanceof HTMLImageElement)) continue;
-      if (img.parentElement?.getAttribute?.("data-agy-sticker-wrap") !== "1") {
+      if (stickerStyledParent.get(img) !== img.parentElement) {
         styleSticker(img);
       }
     }
@@ -1330,11 +1345,6 @@
     if (!document.body) return;
     const now = Date.now();
     if (!force && now - lastDialogMaskAt < 350) return;
-    const settingsSidebar = document.querySelector("[data-testid='settings-sidebar']");
-    if (settingsSidebar) {
-      const sidebarMatch = scanSettingsNavInRoots([settingsSidebar]);
-      if (sidebarMatch) return sidebarMatch;
-    }
 
     const dialogs = document.querySelectorAll("[role='dialog'], [role='alertdialog']");
     if (!dialogs.length) return;
@@ -1609,19 +1619,27 @@
     }
   }
 
-  function syncNativeSidebarSettingsVisibility(settingsBtn) {
+  function syncNativeSidebarSettingsVisibility(settingsBtn, forceScan = false) {
     const shouldHide = isModEnabled("darcyIdentity") || isModEnabled("browserTabBar");
     if (!shouldHide) {
       restoreHiddenNativeSidebarSettings();
       return;
     }
+    if (!forceScan && !settingsBtn) {
+      const existingHidden = document.querySelector("[data-agy-hidden-native-settings='1']");
+      if (existingHidden && existingHidden.isConnected) {
+        return;
+      }
+    }
     const matches = new Set();
     if (settingsBtn instanceof HTMLElement) {
       matches.add(settingsBtn);
     }
-    for (const el of document.querySelectorAll("button, a, [role='button'], [data-testid*='settings' i]")) {
-      if (isNativeSidebarSettingsButton(el)) {
-        matches.add(el);
+    if (forceScan || matches.size === 0) {
+      for (const el of document.querySelectorAll("button, a, [role='button'], [data-testid*='settings' i]")) {
+        if (isNativeSidebarSettingsButton(el)) {
+          matches.add(el);
+        }
       }
     }
     for (const targetBtn of matches) {
@@ -1717,34 +1735,34 @@
     return bar;
   }
 
-  function ensureSidebarProfileBar() {
+  function ensureSidebarProfileBar(forceSettingsScan = false) {
     let bar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
     if (!isModEnabled("darcyIdentity")) {
       if (bar) bar.remove();
-      syncNativeSidebarSettingsVisibility(null);
+      syncNativeSidebarSettingsVisibility(null, forceSettingsScan);
       return;
     }
     if (bar && bar.isConnected && bar.nextElementSibling === null) {
       updateSidebarProfileBarContent(bar);
-      syncNativeSidebarSettingsVisibility(null);
+      syncNativeSidebarSettingsVisibility(null, forceSettingsScan);
       return;
     }
     const target = findMainSidebarFooterTarget();
     if (!target) {
-      syncNativeSidebarSettingsVisibility(null);
+      syncNativeSidebarSettingsVisibility(null, forceSettingsScan);
       return;
     }
     if (!bar) {
       bar = buildSidebarProfileBar();
       target.parent.appendChild(bar);
-      syncNativeSidebarSettingsVisibility(target.settingsBtn);
+      syncNativeSidebarSettingsVisibility(target.settingsBtn, true);
       return;
     }
     if (bar.parentElement !== target.parent || bar.nextElementSibling !== null) {
       target.parent.appendChild(bar);
     }
     updateSidebarProfileBarContent(bar);
-    syncNativeSidebarSettingsVisibility(target.settingsBtn);
+    syncNativeSidebarSettingsVisibility(target.settingsBtn, forceSettingsScan);
   }
 
   function buildProfileAvatarEl(profile, fallbackLabel) {
@@ -5959,11 +5977,19 @@
   function positionEffortFlyout(flyEl, rowEl, popEl) {
     const rowRect = rowEl?.getBoundingClientRect?.() || { left: 0, right: 200, top: 80, bottom: 112 };
     const popRect = popEl?.getBoundingClientRect?.() || rowRect;
-    const flyRect = flyEl?.getBoundingClientRect?.() || { width: 156, height: 180 };
-    const flyW = flyRect.width || 156;
-    const flyH = flyRect.height || 180;
+    const isSubmodelFlyout = Boolean(
+      flyEl?.hasAttribute?.("data-agy-provider-flyout") ||
+        flyEl?.hasAttribute?.("data-agy-kali-flyout") ||
+        flyEl?.hasAttribute?.("data-agy-kali-base-flyout")
+    );
+    const flyRect = flyEl?.getBoundingClientRect?.() || { width: 0, height: 0 };
     const vw = typeof window !== "undefined" ? window.innerWidth || 1280 : 1280;
     const vh = typeof window !== "undefined" ? window.innerHeight || 800 : 800;
+    // Prefer offsetWidth/offsetHeight so data-starting-style scaleX(0.95) never underestimates flyout width.
+    const measuredW = Math.max(Number(flyEl?.offsetWidth) || 0, Number(flyRect.width) || 0);
+    const measuredH = Math.max(Number(flyEl?.offsetHeight) || 0, Number(flyRect.height) || 0);
+    const flyW = Math.min(vw - 24, measuredW || (isSubmodelFlyout ? 260 : 172));
+    const flyH = Math.min(vh - 24, measuredH || 180);
 
     let left = popRect.right + 4;
     let side = "right";
@@ -6788,13 +6814,23 @@
       };
 
       row.addEventListener("pointerdown", (ev) => {
-        if (popEl?.hasAttribute?.("data-agy-effort-flyout") || popEl?.hasAttribute?.("data-agy-provider-flyout") || popEl?.hasAttribute?.("data-agy-kali-flyout")) {
+        if (
+          popEl?.hasAttribute?.("data-agy-effort-flyout") ||
+          popEl?.hasAttribute?.("data-agy-provider-flyout") ||
+          popEl?.hasAttribute?.("data-agy-kali-flyout") ||
+          popEl?.hasAttribute?.("data-agy-kali-base-flyout")
+        ) {
           ev.stopPropagation();
           ev.preventDefault();
         }
       });
       row.addEventListener("mousedown", (ev) => {
-        if (popEl?.hasAttribute?.("data-agy-effort-flyout") || popEl?.hasAttribute?.("data-agy-provider-flyout") || popEl?.hasAttribute?.("data-agy-kali-flyout")) {
+        if (
+          popEl?.hasAttribute?.("data-agy-effort-flyout") ||
+          popEl?.hasAttribute?.("data-agy-provider-flyout") ||
+          popEl?.hasAttribute?.("data-agy-kali-flyout") ||
+          popEl?.hasAttribute?.("data-agy-kali-base-flyout")
+        ) {
           ev.stopPropagation();
           ev.preventDefault();
         }
@@ -6905,6 +6941,11 @@
       };
 
       const openProviderFamilyFlyout = (anchorEl, providerId, models, logoSvg, popEl) => {
+        if (activeKaliFlyout?.row === anchorEl && activeKaliFlyout.el?.isConnected) {
+          clearKaliFlyoutCloseTimer();
+          positionEffortFlyout(activeKaliFlyout.el, anchorEl, popEl);
+          return;
+        }
         closeAllModelFlyouts();
         if (!popEl || !popEl.isConnected || !Array.isArray(models) || models.length === 0) return;
         const flyEl = document.createElement("div");
@@ -6912,7 +6953,7 @@
         flyEl.setAttribute("aria-label", `${providerId} models`);
         flyEl.setAttribute("data-agy-provider-flyout", providerId);
         flyEl.className =
-          "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px min-w-52 max-w-72 agy-effort-flyout";
+          "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px agy-effort-flyout";
         flyEl.style.maxHeight = "360px";
         flyEl.style.zIndex = "6000";
         for (const m of models) {
@@ -7074,14 +7115,20 @@
       }
 
       const openKaliBaseModelFlyout = (anchorEl, persona, popEl) => {
+        if (activeKaliFlyout?.row === anchorEl && activeKaliFlyout.el?.isConnected) {
+          clearKaliFlyoutCloseTimer();
+          positionEffortFlyout(activeKaliFlyout.el, anchorEl, popEl);
+          return;
+        }
         closeAllModelFlyouts();
         if (!popEl || !popEl.isConnected) return;
         const flyEl = document.createElement("div");
         flyEl.setAttribute("role", "menu");
         flyEl.setAttribute("aria-label", `${persona.name} base model`);
+        flyEl.setAttribute("data-agy-kali-flyout", "1");
         flyEl.setAttribute("data-agy-kali-base-flyout", persona.id);
         flyEl.className =
-          "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px min-w-52 max-w-72 agy-effort-flyout";
+          "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px agy-effort-flyout";
         flyEl.style.maxHeight = "360px";
         flyEl.style.zIndex = "6000";
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
@@ -8040,6 +8087,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   let lastTagScanAt = 0;
+  let lastSshButtonScanAt = 0;
 
   function tagThemeSurfaces(force = false) {
     const now = Date.now();
@@ -8050,7 +8098,9 @@ html.agy-custom-theme-active .agy-btn-primary {
       // even when native elements omit aria-label or data-testid attributes.
       const hasNewChat = Boolean(document.querySelector("[data-agy-role='new-chat']"));
       const hasSshPill = Boolean(document.querySelector("[data-agy-role='ssh-pill']"));
-      if (force || !hasNewChat || !hasSshPill) {
+      const needSshFallbackScan = !hasSshPill && now - lastSshButtonScanAt >= 10_000;
+      if (force || !hasNewChat || needSshFallbackScan) {
+        lastSshButtonScanAt = now;
         const buttons = document.querySelectorAll("button:not([data-agy-role]), [role='button']:not([data-agy-role])");
         for (const el of buttons) {
           if (!(el instanceof HTMLElement)) continue;
@@ -8122,32 +8172,51 @@ html.agy-custom-theme-active .agy-btn-primary {
           }
         }
         if (!taggedSubmit && btns.length > 0) {
+          const fallbackCandidates = [];
           for (let i = btns.length - 1; i >= 0; i--) {
             const btn = btns[i];
             if (!(btn instanceof HTMLElement)) continue;
+            if (!force && btn.dataset?.agySubmitChecked === "1") continue;
             const txt = (btn.textContent || "").trim();
-            if (txt.length > 0) continue;
+            if (txt.length > 0) {
+              btn.dataset.agySubmitChecked = "1";
+              continue;
+            }
             const testId = (btn.getAttribute("data-testid") || "").toLowerCase();
             if (
               testId.includes("voice") ||
               testId.includes("cancel") ||
               btn.closest("[data-testid='voice-live-pill']")
             ) {
+              btn.dataset.agySubmitChecked = "1";
               continue;
             }
             const aria = (btn.getAttribute("aria-label") || btn.getAttribute("title") || "").toLowerCase();
-            if (/\bclose\b|\bremove\b|\bdelete\b|\bcancel\b|\bmic\b|\bvoice\b|\battach\b|\brecord\b/.test(aria)) continue;
-            const rect = btn.getBoundingClientRect();
-            const cs = getComputedStyle(btn);
-            const br = parseFloat(cs.borderTopLeftRadius) || 0;
-            const isCircular =
-              rect.width >= 24 &&
-              rect.width <= 48 &&
-              Math.abs(rect.width - rect.height) <= 6 &&
-              (br >= 12 || /\brounded-full\b/.test(btn.className || ""));
-            if (isCircular) {
-              btn.dataset.agyRole = "composer-submit";
-              break;
+            if (/\bclose\b|\bremove\b|\bdelete\b|\bcancel\b|\bmic\b|\bvoice\b|\battach\b|\brecord\b/.test(aria)) {
+              btn.dataset.agySubmitChecked = "1";
+              continue;
+            }
+            fallbackCandidates.push(btn);
+          }
+          if (fallbackCandidates.length > 0) {
+            const measuredBtns = fallbackCandidates.map((btn) => {
+              const rect = btn.getBoundingClientRect();
+              const cs = getComputedStyle(btn);
+              return { btn, rect, br: parseFloat(cs.borderTopLeftRadius) || 0 };
+            });
+            for (const { btn, rect, br } of measuredBtns) {
+              const isCircular =
+                rect.width >= 24 &&
+                rect.width <= 48 &&
+                Math.abs(rect.width - rect.height) <= 6 &&
+                (br >= 12 || /\brounded-full\b/.test(btn.className || ""));
+              if (isCircular) {
+                btn.dataset.agyRole = "composer-submit";
+                break;
+              }
+              if (rect.width > 0 || rect.height > 0) {
+                btn.dataset.agySubmitChecked = "1";
+              }
             }
           }
         }
@@ -10531,8 +10600,13 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
     }
 
+    let popStateTimer = null;
     const onPopState = () => {
-      setTimeout(restoreAllVisible, 60);
+      if (popStateTimer) clearTimeout(popStateTimer);
+      popStateTimer = setTimeout(() => {
+        popStateTimer = null;
+        if (hasSavedDrafts) restoreAllVisible();
+      }, 60);
     };
 
     document.addEventListener("input", onInput, true);
@@ -10541,7 +10615,10 @@ html.agy-custom-theme-active .agy-btn-primary {
     document.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("click", onClick, true);
     window.addEventListener("popstate", onPopState);
-    setTimeout(restoreAllVisible, 120);
+    let initRestoreTimer = setTimeout(() => {
+      initRestoreTimer = null;
+      if (hasSavedDrafts) restoreAllVisible();
+    }, 120);
 
     let mo = null;
     let moTimer = null;
@@ -10582,6 +10659,14 @@ html.agy-custom-theme-active .agy-btn-primary {
         document.removeEventListener("keydown", onKeyDown, true);
         document.removeEventListener("click", onClick, true);
         window.removeEventListener("popstate", onPopState);
+        if (popStateTimer) {
+          clearTimeout(popStateTimer);
+          popStateTimer = null;
+        }
+        if (initRestoreTimer) {
+          clearTimeout(initRestoreTimer);
+          initRestoreTimer = null;
+        }
         if (moTimer) {
           clearTimeout(moTimer);
           moTimer = null;
@@ -10836,14 +10921,22 @@ html.agy-custom-theme-active .agy-btn-primary {
         hiddenEl.removeAttribute("data-agy-hidden-auth-overlay");
       }
     }
+    for (const nbEl of document.querySelectorAll('[data-agy-nonblocking-auth="1"]')) {
+      if (!(nbEl instanceof HTMLElement)) continue;
+      if (shouldSuppressAuthOverlay || !isAuthInterstitialText(nbEl.textContent)) {
+        nbEl.removeAttribute("data-agy-nonblocking-auth");
+      }
+    }
     const authOverlayCandidates = document.querySelectorAll(
       '[data-modal-shell], [role="dialog"], [role="alertdialog"], [data-testid*="auth" i], [data-testid*="sign-in" i], [data-testid*="signin" i], [data-testid*="login" i], [data-testid*="onboarding" i]'
     );
     for (const el of authOverlayCandidates) {
       if (!(el instanceof HTMLElement) || isOwnPatchElement(el)) continue;
+      if (shouldSuppressAuthOverlay && el.getAttribute("data-agy-hidden-auth-overlay") === "1") continue;
       if (el.querySelector?.(PROTECTED_UI_SEL)) continue;
       if (!isAuthInterstitialText(el.textContent)) continue;
       if (shouldSuppressAuthOverlay) {
+        el.removeAttribute("data-agy-nonblocking-auth");
         el.style.setProperty("display", "none", "important");
         el.setAttribute("data-agy-hidden-auth-overlay", "1");
         const parent = el.parentElement;
@@ -10851,6 +10944,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           parent instanceof HTMLElement &&
           parent !== document.body &&
           parent !== document.documentElement &&
+          parent.getAttribute("data-agy-hidden-auth-overlay") !== "1" &&
           !isOwnPatchElement(parent) &&
           !parent.querySelector?.(PROTECTED_UI_SEL) &&
           parent.children.length <= 2
@@ -10858,6 +10952,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           try {
             const ps = window.getComputedStyle(parent);
             if (ps && ps.position === "fixed") {
+              parent.removeAttribute("data-agy-nonblocking-auth");
               parent.style.setProperty("display", "none", "important");
               parent.setAttribute("data-agy-hidden-auth-overlay", "1");
             }
@@ -10870,6 +10965,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           backdrop instanceof HTMLElement &&
           backdrop !== document.body &&
           backdrop !== document.documentElement &&
+          backdrop.getAttribute("data-agy-nonblocking-auth") !== "1" &&
           !isOwnPatchElement(backdrop) &&
           !backdrop.querySelector?.(PROTECTED_UI_SEL)
         ) {
@@ -11066,10 +11162,17 @@ html.agy-custom-theme-active .agy-btn-primary {
     const origFetch = window.fetch;
     const LS_SERVICE_PREFIX = "/exa.language_server_pb.LanguageServerService/";
     const LS_PATH_JETBOX_WRITE_STATE = `${LS_SERVICE_PREFIX}JetboxWriteState`;
+    const SWARM_SYNC_BACKOFF_BASE_MS = 1000;
+    const SWARM_SYNC_BACKOFF_MAX_MS = 60_000;
     let capturedLsEndpoint = null;
     let lastSwarmCustomModelsSig = "";
     let swarmSyncInFlight = false;
     let swarmSyncQueuedState = null;
+    let swarmSyncFailCount = 0;
+    let swarmSyncNextAllowedAt = 0;
+    let swarmSyncLastFailedSig = "";
+    let swarmSyncRetryTimer = null;
+    let swarmSyncLastEndpointKey = "";
 
     function buildSwarmPersonaCustomModels(personaState) {
       const personas = Array.isArray(personaState?.personas) ? personaState.personas : [];
@@ -11131,7 +11234,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       return out;
     }
 
-    async function syncSwarmPersonaCustomModels(personaStateOverride = null) {
+    async function syncSwarmPersonaCustomModels(personaStateOverride = null, opts = null) {
       if (!isModEnabled("personaMod")) return false;
       const ep = capturedLsEndpoint;
       if (!ep || !ep.origin) return false;
@@ -11142,11 +11245,51 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (keys.length === 0) return false;
       const sig = JSON.stringify(customModels);
       if (sig === lastSwarmCustomModelsSig) return true;
+
+      const epHeaders = ep.headers || {};
+      const endpointKey = `${ep.origin}|${epHeaders["x-codeium-csrf-token"] || ""}|${epHeaders.authorization || ""}`;
+      if (typeof swarmSyncLastEndpointKey === "string" && endpointKey !== swarmSyncLastEndpointKey) {
+        swarmSyncLastEndpointKey = endpointKey;
+        swarmSyncFailCount = 0;
+        swarmSyncNextAllowedAt = 0;
+        swarmSyncLastFailedSig = "";
+        if (swarmSyncRetryTimer) {
+          clearTimeout(swarmSyncRetryTimer);
+          swarmSyncRetryTimer = null;
+        }
+      }
+
       if (swarmSyncInFlight) {
         swarmSyncQueuedState = state;
         return false;
       }
+
+      const now = Date.now();
+      const bypassBackoff = Boolean(opts && opts.bypassBackoff);
+      if (!bypassBackoff && swarmSyncNextAllowedAt > now) {
+        // Avoid spamming JetboxWriteState during failure backoff; coalesce into one scheduled retry.
+        swarmSyncQueuedState = state;
+        if (!swarmSyncRetryTimer && typeof setTimeout === "function") {
+          const delayMs = Math.max(50, swarmSyncNextAllowedAt - now);
+          swarmSyncRetryTimer = setTimeout(() => {
+            swarmSyncRetryTimer = null;
+            const queued = swarmSyncQueuedState;
+            swarmSyncQueuedState = null;
+            if (queued) {
+              void syncSwarmPersonaCustomModels(queued, { bypassBackoff: true });
+            }
+          }, delayMs);
+        }
+        return false;
+      }
+
+      if (swarmSyncRetryTimer) {
+        clearTimeout(swarmSyncRetryTimer);
+        swarmSyncRetryTimer = null;
+      }
+
       swarmSyncInFlight = true;
+      let succeeded = false;
       try {
         const resp = await origFetch.call(window, `${ep.origin}${LS_PATH_JETBOX_WRITE_STATE}`, {
           method: "POST",
@@ -11161,17 +11304,48 @@ html.agy-custom-theme-active .agy-btn-primary {
         });
         if (resp && resp.ok) {
           lastSwarmCustomModelsSig = sig;
+          swarmSyncFailCount = 0;
+          swarmSyncNextAllowedAt = 0;
+          swarmSyncLastFailedSig = "";
+          succeeded = true;
           return true;
         }
+        swarmSyncFailCount += 1;
+        swarmSyncLastFailedSig = sig;
+        const backoffMs = Math.min(
+          SWARM_SYNC_BACKOFF_MAX_MS,
+          SWARM_SYNC_BACKOFF_BASE_MS * Math.pow(2, Math.min(swarmSyncFailCount - 1, 6))
+        );
+        swarmSyncNextAllowedAt = Date.now() + backoffMs;
         return false;
       } catch {
+        swarmSyncFailCount += 1;
+        swarmSyncLastFailedSig = sig;
+        const backoffMs = Math.min(
+          SWARM_SYNC_BACKOFF_MAX_MS,
+          SWARM_SYNC_BACKOFF_BASE_MS * Math.pow(2, Math.min(swarmSyncFailCount - 1, 6))
+        );
+        swarmSyncNextAllowedAt = Date.now() + backoffMs;
         return false;
       } finally {
         swarmSyncInFlight = false;
         if (swarmSyncQueuedState) {
           const nextState = swarmSyncQueuedState;
           swarmSyncQueuedState = null;
-          void syncSwarmPersonaCustomModels(nextState);
+          if (succeeded) {
+            void syncSwarmPersonaCustomModels(nextState);
+          } else if (!swarmSyncRetryTimer && typeof setTimeout === "function") {
+            const delayMs = Math.max(50, swarmSyncNextAllowedAt - Date.now());
+            swarmSyncQueuedState = nextState;
+            swarmSyncRetryTimer = setTimeout(() => {
+              swarmSyncRetryTimer = null;
+              const queued = swarmSyncQueuedState;
+              swarmSyncQueuedState = null;
+              if (queued) {
+                void syncSwarmPersonaCustomModels(queued, { bypassBackoff: true });
+              }
+            }, delayMs);
+          }
         }
       }
     }
@@ -11313,6 +11487,11 @@ html.agy-custom-theme-active .agy-btn-primary {
       syncSwarmPersonaCustomModels,
       cleanup: () => {
         try {
+          if (swarmSyncRetryTimer) {
+            clearTimeout(swarmSyncRetryTimer);
+            swarmSyncRetryTimer = null;
+          }
+          swarmSyncQueuedState = null;
           if (window.fetch === patchedFetch) {
             window.fetch = origFetch;
           }
@@ -11357,7 +11536,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       pendingStickerScan = false;
       scanStickers();
     }
-    ensureSidebarProfileBar();
+    ensureSidebarProfileBar(shouldWalk);
     if (isModEnabled("browserTabBar") && window.__agyTabStrip) {
       const tsState = window.__agyTabStrip.getState?.();
       if (tsState?.tabBarEnabled !== false && document.body) {
@@ -11477,7 +11656,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     if (
       node.getAttribute?.("data-agy-effort-flyout") === "1" ||
-      node.getAttribute?.("data-agy-minimax-usage") === "1"
+      node.getAttribute?.("data-agy-minimax-usage") === "1" ||
+      node.hasAttribute?.("data-agy-provider-flyout") ||
+      node.hasAttribute?.("data-agy-kali-base-flyout")
     ) {
       return true;
     }
@@ -11487,7 +11668,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     if (
       node.closest?.(
-        `#agy-fx-bg-host, [data-testid='holiday-snow-overlay'], [data-testid='holiday-frost-overlay'], #${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, [data-agy-effort-flyout='1'], [data-agy-minimax-usage='1'], .agy-collab-typing-pill`
+        `#agy-fx-bg-host, [data-testid='holiday-snow-overlay'], [data-testid='holiday-frost-overlay'], #${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, [data-agy-effort-flyout='1'], [data-agy-provider-flyout], [data-agy-kali-base-flyout], [data-agy-minimax-usage='1'], .agy-collab-typing-pill`
       )
     ) {
       return true;
@@ -11526,37 +11707,48 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (document.hidden) return;
     let shouldSchedule = false;
     let isUrgent = false;
-    for (const m of mutations) {
+    const ignoredTargetCache = new Map();
+    const isTargetIgnored = (target) => {
+      if (ignoredTargetCache.has(target)) return ignoredTargetCache.get(target);
+      const ignored = isIgnoredMutationNode(target);
+      ignoredTargetCache.set(target, ignored);
+      return ignored;
+    };
+    for (let i = 0; i < mutations.length; i += 1) {
+      const m = mutations[i];
       if (m.type === "childList" && m.addedNodes && m.addedNodes.length > 0) {
-        for (const n of m.addedNodes) {
+        for (let j = 0; j < m.addedNodes.length; j += 1) {
+          const n = m.addedNodes[j];
           if (n && n.nodeType === 1) {
-            if (n.tagName === "IMG" || Boolean(n.querySelector?.("img"))) {
+            if (n.tagName === "IMG") {
+              styleSticker(n);
+            } else if (n.firstElementChild) {
               scanStickersInNode(n);
             }
           }
         }
       }
-      if (isIgnoredMutationNode(m.target)) continue;
+      if (shouldSchedule && isUrgent) continue;
+      if (isTargetIgnored(m.target)) continue;
       if (m.type === "childList") {
         let hasRelevantChild = false;
-        for (const n of m.addedNodes) {
+        for (let j = 0; j < m.addedNodes.length; j += 1) {
+          const n = m.addedNodes[j];
           if (n && n.nodeType === 1) {
-            if (n.tagName === "IMG" || Boolean(n.querySelector?.("img"))) {
-              pendingStickerScan = true;
-              shouldSchedule = true;
-            }
             const role = n.getAttribute?.("role");
             if (role === "listbox" || role === "menu" || role === "dialog") {
               isUrgent = true;
+              hasRelevantChild = true;
+              break;
             }
           }
-          if (!isIgnoredMutationNode(n)) {
+          if (!hasRelevantChild && !isIgnoredMutationNode(n)) {
             hasRelevantChild = true;
           }
         }
-        if (!hasRelevantChild) {
-          for (const n of m.removedNodes) {
-            if (!isIgnoredMutationNode(n)) {
+        if (!hasRelevantChild && m.removedNodes && m.removedNodes.length > 0) {
+          for (let j = 0; j < m.removedNodes.length; j += 1) {
+            if (!isIgnoredMutationNode(m.removedNodes[j])) {
               hasRelevantChild = true;
               break;
             }
@@ -11580,7 +11772,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     const t = ev?.target;
     if (
       t instanceof Element &&
-      t.closest('[data-agy-effort-flyout="1"], [data-agy-provider-flyout], [data-agy-kali-flyout]')
+      t.closest(
+        '[data-agy-effort-flyout="1"], [data-agy-provider-flyout], [data-agy-kali-flyout], [data-agy-kali-base-flyout]'
+      )
     ) {
       // Stop pointerdown/mousedown at window capture so Base-UI/Radix outside-click
       // dismiss never tears down the submenu before the item's click handler runs.
@@ -11593,6 +11787,12 @@ html.agy-custom-theme-active .agy-btn-primary {
   document.addEventListener("pointerdown", onGlobalPointerDown, true);
   document.addEventListener("keydown", onGlobalKeyDown, true);
   document.addEventListener("focusin", onComposerInteract, true);
+  const modelPickerTimers = [];
+  const clearModelPickerTimers = () => {
+    while (modelPickerTimers.length > 0) {
+      clearTimeout(modelPickerTimers.pop());
+    }
+  };
   const onModelPickerClick = (ev) => {
     const t = ev?.target;
     if (!t || typeof t.closest !== "function") return;
@@ -11600,8 +11800,11 @@ html.agy-custom-theme-active .agy-btn-primary {
       '[data-testid="model-selector-trigger"], [data-testid="model-selector-view-usage"], [data-testid="model-selector-orchestrator"], [role="listbox"], [role="menu"], .surface-composer-card'
     );
     if (!relevant) return;
-    setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 60);
-    setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 180);
+    clearModelPickerTimers();
+    modelPickerTimers.push(
+      setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 60),
+      setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 180)
+    );
   };
   document.addEventListener("click", onModelPickerClick, true);
 
@@ -12121,14 +12324,18 @@ html.agy-custom-theme-active .agy-btn-primary {
   };
   document.addEventListener("keydown", onPinnedTabShortcutKeyDown, true);
 
+  let lastThreadUrlKey = `${window.location?.pathname || ""}${window.location?.search || ""}${window.location?.hash || ""}`;
   const onThreadUrlChange = () => {
+    const urlKey = `${window.location?.pathname || ""}${window.location?.search || ""}${window.location?.hash || ""}`;
+    if (urlKey === lastThreadUrlKey) return;
+    lastThreadUrlKey = urlKey;
     pendingStickerScan = true;
-    scanStickers();
-    scheduleDomScan(true);
     const nextConvId = getActiveConversationId();
-    if (nextConvId !== lastActiveConversationId && isModEnabled("personaMod")) {
+    const convChanged = nextConvId !== lastActiveConversationId;
+    if (convChanged && isModEnabled("personaMod")) {
       syncComposerModelTriggerLabel();
     }
+    scheduleDomScan(convChanged);
   };
   const origPushState = typeof window.history?.pushState === "function" ? window.history.pushState : null;
   const origReplaceState = typeof window.history?.replaceState === "function" ? window.history.replaceState : null;
@@ -12164,6 +12371,19 @@ html.agy-custom-theme-active .agy-btn-primary {
     document.removeEventListener("click", onNativeModelOptionClick, true);
     document.removeEventListener("click", onModelPickerClick, true);
     document.removeEventListener("keydown", onPinnedTabShortcutKeyDown, true);
+    clearModelPickerTimers();
+    if (submenuCloseTimer) {
+      clearTimeout(submenuCloseTimer);
+      submenuCloseTimer = null;
+    }
+    if (accountUiRafId !== null) {
+      if (typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(accountUiRafId);
+      } else {
+        clearTimeout(accountUiRafId);
+      }
+      accountUiRafId = null;
+    }
     if (scanThrottleTimer) {
       clearTimeout(scanThrottleTimer);
       scanThrottleTimer = null;
