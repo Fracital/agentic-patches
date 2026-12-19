@@ -1027,6 +1027,13 @@ class RemoteSyncHubServer {
           sendJson(res, 200, await this.accountManager.setAutoSwitch(Boolean(body?.enabled)));
           return;
         }
+        if (pathname.startsWith("/account/persona/") && typeof this.accountManager.handlePersonaApiRequest === "function") {
+          const subPath = "/_agy/persona/" + pathname.slice("/account/persona/".length);
+          const body = method === "POST" ? await readJsonBody(req) : null;
+          const bodyBuf = body ? Buffer.from(JSON.stringify(body), "utf8") : Buffer.alloc(0);
+          await this.accountManager.handlePersonaApiRequest(subPath, req, res, bodyBuf);
+          return;
+        }
       }
 
       sendJson(res, 404, { error: "Not found" });

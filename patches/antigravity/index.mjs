@@ -25,6 +25,7 @@ const RUNTIME_ASSETS = [
   "multiMonitorUi.js",
   "mainLive.js",
   "accountProxy.js",
+  "personaMod.js",
   "realBrowserAuth.js",
   "remoteSyncHub.js",
   "customPatches.js",

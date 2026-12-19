@@ -75,6 +75,7 @@
     multiMonitor: true,
     browserTabBar: true,
     tabAutocomplete: true,
+    personaMod: true,
   };
   const MOD_DEFINITIONS = [
     {
@@ -126,6 +127,11 @@
       id: "tabAutocomplete",
       title: "Tab Autocomplete",
       description: "Inline ghost-text completion in the chat composer (Tab to accept, Alt+Right for next word).",
+    },
+    {
+      id: "personaMod",
+      title: "Persona Mod & MiniMax Account",
+      description: "Load estro.help personas and speak to agents via MiniMax Code OAuth (MiniMax 2.0-M4) or native agent.",
     },
   ];
   const SAVED_BG_BEFORE_DISABLE_KEY = "agy.savedBgBeforeDisable.v1";
@@ -4032,7 +4038,457 @@
       listCard.appendChild(row);
     });
     wrap.appendChild(listCard);
+    wrap.appendChild(buildPersonaModCard());
     return wrap;
+  }
+
+  const PERSONA_PROXY_BASE = "http://127.0.0.1:29413";
+  let personaPollTimer = null;
+
+  function stopPersonaLoginPolling() {
+    if (personaPollTimer) {
+      clearTimeout(personaPollTimer);
+      personaPollTimer = null;
+    }
+  }
+
+  async function personaApiFetch(apiPath, opts = {}) {
+    const resp = await fetch(`${PERSONA_PROXY_BASE}${apiPath}`, {
+      method: opts.method || "GET",
+      headers: opts.body ? { "Content-Type": "application/json" } : undefined,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data?.error || `HTTP ${resp.status}`);
+    }
+    return data;
+  }
+
+  function buildPersonaModCard() {
+    const card = document.createElement("div");
+    card.className = "agy-card agy-persona-mod-card";
+    card.style.marginTop = "12px";
+    card.style.padding = "12px 14px";
+    card.style.display = "flex";
+    card.style.flexDirection = "column";
+    card.style.gap = "10px";
+
+    const titleRow = document.createElement("div");
+    titleRow.style.display = "flex";
+    titleRow.style.alignItems = "center";
+    titleRow.style.justifyContent = "space-between";
+    titleRow.style.gap = "8px";
+
+    const heading = document.createElement("div");
+    heading.style.fontSize = "13px";
+    heading.style.fontWeight = "600";
+    heading.textContent = "Persona Mod & MiniMax Account";
+
+    const statusBadge = document.createElement("span");
+    statusBadge.style.fontSize = "11px";
+    statusBadge.style.padding = "2px 8px";
+    statusBadge.style.borderRadius = "999px";
+    statusBadge.style.background = "rgba(128,128,140,0.16)";
+    statusBadge.textContent = "Loading...";
+
+    titleRow.appendChild(heading);
+    titleRow.appendChild(statusBadge);
+    card.appendChild(titleRow);
+
+    const feedbackEl = document.createElement("div");
+    feedbackEl.style.fontSize = "11.5px";
+    feedbackEl.style.opacity = "0.85";
+    feedbackEl.style.display = "none";
+
+    function showFeedback(text, isError = false) {
+      if (!text) {
+        feedbackEl.style.display = "none";
+        feedbackEl.textContent = "";
+        return;
+      }
+      feedbackEl.style.display = "block";
+      feedbackEl.style.color = isError ? "#f87171" : "inherit";
+      feedbackEl.textContent = text;
+    }
+
+    const variantRow = document.createElement("div");
+    variantRow.style.display = "flex";
+    variantRow.style.alignItems = "center";
+    variantRow.style.justifyContent = "space-between";
+    variantRow.style.gap = "10px";
+
+    const variantLabel = document.createElement("label");
+    variantLabel.style.fontSize = "12px";
+    variantLabel.textContent = "Active Persona Variant";
+
+    const variantSelect = document.createElement("select");
+    variantSelect.style.fontSize = "12px";
+    variantSelect.style.padding = "4px 8px";
+    variantSelect.style.borderRadius = "6px";
+    variantSelect.style.border = "1px solid var(--agy-m3-border, rgba(128,128,140,0.28))";
+    variantSelect.style.background = "transparent";
+    variantSelect.style.color = "inherit";
+    variantSelect.style.maxWidth = "320px";
+
+    variantRow.appendChild(variantLabel);
+    variantRow.appendChild(variantSelect);
+    card.appendChild(variantRow);
+
+    const authRow = document.createElement("div");
+    authRow.style.display = "flex";
+    authRow.style.flexWrap = "wrap";
+    authRow.style.alignItems = "center";
+    authRow.style.gap = "8px";
+
+    const regionSelect = document.createElement("select");
+    regionSelect.style.fontSize = "11.5px";
+    regionSelect.style.padding = "4px 8px";
+    regionSelect.style.borderRadius = "6px";
+    regionSelect.style.border = "1px solid var(--agy-m3-border, rgba(128,128,140,0.28))";
+    regionSelect.style.background = "transparent";
+    regionSelect.style.color = "inherit";
+    const optEn = document.createElement("option");
+    optEn.value = "en";
+    optEn.textContent = "Global (minimax.io)";
+    const optCn = document.createElement("option");
+    optCn.value = "cn";
+    optCn.textContent = "China (minimax.cn)";
+    regionSelect.appendChild(optEn);
+    regionSelect.appendChild(optCn);
+
+    const signInBtn = document.createElement("button");
+    signInBtn.type = "button";
+    signInBtn.className = "agy-btn agy-btn-primary";
+    signInBtn.style.fontSize = "11.5px";
+    signInBtn.style.padding = "4px 10px";
+    signInBtn.textContent = "Sign in with MiniMax";
+
+    const signOutBtn = document.createElement("button");
+    signOutBtn.type = "button";
+    signOutBtn.className = "agy-btn agy-btn-secondary";
+    signOutBtn.style.fontSize = "11.5px";
+    signOutBtn.style.padding = "4px 10px";
+    signOutBtn.style.display = "none";
+    signOutBtn.textContent = "Sign Out";
+
+    const reloadBtn = document.createElement("button");
+    reloadBtn.type = "button";
+    reloadBtn.className = "agy-btn agy-btn-secondary";
+    reloadBtn.style.fontSize = "11.5px";
+    reloadBtn.style.padding = "4px 10px";
+    reloadBtn.textContent = "Reload";
+
+    authRow.appendChild(regionSelect);
+    authRow.appendChild(signInBtn);
+    authRow.appendChild(signOutBtn);
+    authRow.appendChild(reloadBtn);
+    card.appendChild(authRow);
+
+    const loginBox = document.createElement("div");
+    loginBox.style.display = "none";
+    loginBox.style.padding = "10px 12px";
+    loginBox.style.borderRadius = "8px";
+    loginBox.style.border = "1px solid var(--agy-m3-border, rgba(128,128,140,0.28))";
+    loginBox.style.background = "rgba(128,128,140,0.08)";
+    loginBox.style.flexDirection = "column";
+    loginBox.style.gap = "8px";
+
+    const codeRow = document.createElement("div");
+    codeRow.style.display = "flex";
+    codeRow.style.alignItems = "center";
+    codeRow.style.gap = "8px";
+    codeRow.style.flexWrap = "wrap";
+
+    const codeLabel = document.createElement("span");
+    codeLabel.style.fontSize = "11.5px";
+    codeLabel.textContent = "Device code:";
+
+    const codeValue = document.createElement("code");
+    codeValue.style.fontSize = "14px";
+    codeValue.style.fontWeight = "700";
+    codeValue.style.letterSpacing = "0.08em";
+    codeValue.style.padding = "2px 8px";
+    codeValue.style.borderRadius = "4px";
+    codeValue.style.background = "rgba(0,0,0,0.25)";
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "agy-btn agy-btn-secondary";
+    copyBtn.style.fontSize = "11px";
+    copyBtn.style.padding = "3px 8px";
+    copyBtn.textContent = "Copy Code";
+
+    const openLink = document.createElement("a");
+    openLink.target = "_blank";
+    openLink.rel = "noopener noreferrer";
+    openLink.style.fontSize = "11.5px";
+    openLink.style.textDecoration = "underline";
+    openLink.textContent = "Open Sign-In Page";
+
+    const cancelLoginBtn = document.createElement("button");
+    cancelLoginBtn.type = "button";
+    cancelLoginBtn.className = "agy-btn agy-btn-secondary";
+    cancelLoginBtn.style.fontSize = "11px";
+    cancelLoginBtn.style.padding = "3px 8px";
+    cancelLoginBtn.textContent = "Cancel";
+
+    codeRow.appendChild(codeLabel);
+    codeRow.appendChild(codeValue);
+    codeRow.appendChild(copyBtn);
+    codeRow.appendChild(openLink);
+    codeRow.appendChild(cancelLoginBtn);
+    loginBox.appendChild(codeRow);
+    card.appendChild(loginBox);
+
+    const keyDetails = document.createElement("details");
+    keyDetails.style.fontSize = "11.5px";
+    const keySummary = document.createElement("summary");
+    keySummary.style.cursor = "pointer";
+    keySummary.textContent = "API Key Fallback (optional)";
+    keyDetails.appendChild(keySummary);
+
+    const keyRow = document.createElement("div");
+    keyRow.style.display = "flex";
+    keyRow.style.alignItems = "center";
+    keyRow.style.gap = "8px";
+    keyRow.style.marginTop = "6px";
+
+    const keyInput = document.createElement("input");
+    keyInput.type = "password";
+    keyInput.placeholder = "Enter MiniMax API key";
+    keyInput.style.flex = "1";
+    keyInput.style.fontSize = "11.5px";
+    keyInput.style.padding = "4px 8px";
+    keyInput.style.borderRadius = "6px";
+    keyInput.style.border = "1px solid var(--agy-m3-border, rgba(128,128,140,0.28))";
+    keyInput.style.background = "transparent";
+    keyInput.style.color = "inherit";
+
+    const saveKeyBtn = document.createElement("button");
+    saveKeyBtn.type = "button";
+    saveKeyBtn.className = "agy-btn agy-btn-secondary";
+    saveKeyBtn.style.fontSize = "11px";
+    saveKeyBtn.style.padding = "4px 10px";
+    saveKeyBtn.textContent = "Save Key";
+
+    const clearKeyBtn = document.createElement("button");
+    clearKeyBtn.type = "button";
+    clearKeyBtn.className = "agy-btn agy-btn-secondary";
+    clearKeyBtn.style.fontSize = "11px";
+    clearKeyBtn.style.padding = "4px 10px";
+    clearKeyBtn.textContent = "Clear";
+
+    keyRow.appendChild(keyInput);
+    keyRow.appendChild(saveKeyBtn);
+    keyRow.appendChild(clearKeyBtn);
+    keyDetails.appendChild(keyRow);
+    card.appendChild(keyDetails);
+
+    const dirInfo = document.createElement("div");
+    dirInfo.style.fontSize = "11px";
+    dirInfo.style.opacity = "0.7";
+    dirInfo.textContent = "Persona dir: ~/.config/agentic-patches/personas, ~/src/estrohelp/internal/persona";
+    card.appendChild(dirInfo);
+    card.appendChild(feedbackEl);
+
+    function applyState(state) {
+      if (!state || typeof state !== "object") return;
+      regionSelect.value = state.region === "cn" ? "cn" : "en";
+      if (state.oauthConnected) {
+        statusBadge.textContent =
+          state.oauthSource === "mcode-cli"
+            ? "Imported from mcode CLI"
+            : "Connected via MiniMax Code OAuth";
+        statusBadge.style.background = "rgba(34,197,94,0.2)";
+        signOutBtn.style.display = "";
+      } else if (state.apiKeyConfigured) {
+        statusBadge.textContent = "Connected via API Key";
+        statusBadge.style.background = "rgba(59,130,246,0.2)";
+        signOutBtn.style.display = "none";
+      } else {
+        statusBadge.textContent = "Not signed in";
+        statusBadge.style.background = "rgba(128,128,140,0.16)";
+        signOutBtn.style.display = "none";
+      }
+
+      variantSelect.innerHTML = "";
+      const offOpt = document.createElement("option");
+      offOpt.value = "";
+      offOpt.textContent = "Off (No Persona)";
+      variantSelect.appendChild(offOpt);
+
+      const variants = Array.isArray(state.variants) ? state.variants : [];
+      const groups = new Map();
+      for (const v of variants) {
+        const key = v.personaName || v.personaId;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(v);
+      }
+      for (const [groupName, items] of groups.entries()) {
+        const optgroup = document.createElement("optgroup");
+        optgroup.label = groupName;
+        for (const item of items) {
+          const opt = document.createElement("option");
+          opt.value = item.id;
+          opt.textContent = item.displayName;
+          optgroup.appendChild(opt);
+        }
+        variantSelect.appendChild(optgroup);
+      }
+      variantSelect.value = state.activeVariantId || "";
+      if (Array.isArray(state.defaultPersonaDirs) && state.defaultPersonaDirs.length > 0) {
+        const activeDirs = state.personaDir
+          ? [state.personaDir, ...state.defaultPersonaDirs]
+          : state.defaultPersonaDirs;
+        dirInfo.textContent = `Persona dir: ${activeDirs.join(", ")} (${(state.personas || []).length} loaded)`;
+      }
+    }
+
+    async function refreshPersonaState() {
+      try {
+        const state = await personaApiFetch("/_agy/persona/state");
+        applyState(state);
+      } catch (err) {
+        statusBadge.textContent = "Proxy offline";
+        showFeedback(`Could not reach proxy persona API: ${err.message}`, true);
+      }
+    }
+
+    function pollLogin() {
+      stopPersonaLoginPolling();
+      personaPollTimer = setTimeout(async () => {
+        try {
+          const st = await personaApiFetch("/_agy/persona/minimax/login/status");
+          if (st.status === "pending") {
+            pollLogin();
+            return;
+          }
+          loginBox.style.display = "none";
+          if (st.status === "success") {
+            showFeedback("Signed in with MiniMax Code OAuth.");
+            await refreshPersonaState();
+          } else {
+            showFeedback(st.error || `MiniMax sign-in ended (${st.status}).`, true);
+          }
+        } catch (err) {
+          showFeedback(`Login poll error: ${err.message}`, true);
+        }
+      }, 2000);
+    }
+
+    variantSelect.addEventListener("change", async () => {
+      try {
+        const state = await personaApiFetch("/_agy/persona/config", {
+          method: "POST",
+          body: { activeVariantId: variantSelect.value },
+        });
+        applyState(state);
+        showFeedback(variantSelect.value ? `Active persona updated.` : "Persona disabled.");
+      } catch (err) {
+        showFeedback(err.message, true);
+      }
+    });
+
+    regionSelect.addEventListener("change", async () => {
+      try {
+        const state = await personaApiFetch("/_agy/persona/config", {
+          method: "POST",
+          body: { region: regionSelect.value },
+        });
+        applyState(state);
+      } catch (err) {
+        showFeedback(err.message, true);
+      }
+    });
+
+    signInBtn.addEventListener("click", async () => {
+      showFeedback("");
+      try {
+        const st = await personaApiFetch("/_agy/persona/minimax/login/start", {
+          method: "POST",
+          body: { region: regionSelect.value },
+        });
+        codeValue.textContent = st.userCode || "";
+        const targetUrl = st.verificationUriComplete || st.verificationUri || "";
+        openLink.href = targetUrl;
+        loginBox.style.display = "flex";
+        copyBtn.onclick = () => {
+          try {
+            navigator.clipboard.writeText(st.userCode || "");
+            copyBtn.textContent = "Copied";
+            setTimeout(() => {
+              copyBtn.textContent = "Copy Code";
+            }, 1500);
+          } catch {}
+        };
+        if (targetUrl) {
+          try {
+            window.open(targetUrl, "_blank");
+          } catch {}
+        }
+        showFeedback("Finish sign-in in the browser tab using the code above.");
+        pollLogin();
+      } catch (err) {
+        showFeedback(`Failed to start MiniMax login: ${err.message}`, true);
+      }
+    });
+
+    cancelLoginBtn.addEventListener("click", async () => {
+      stopPersonaLoginPolling();
+      loginBox.style.display = "none";
+      try {
+        await personaApiFetch("/_agy/persona/minimax/login/cancel", { method: "POST" });
+        showFeedback("MiniMax sign-in cancelled.");
+      } catch {}
+    });
+
+    signOutBtn.addEventListener("click", async () => {
+      stopPersonaLoginPolling();
+      try {
+        const res = await personaApiFetch("/_agy/persona/minimax/logout", { method: "POST" });
+        applyState(res.state);
+        showFeedback("Signed out of MiniMax Code OAuth.");
+      } catch (err) {
+        showFeedback(err.message, true);
+      }
+    });
+
+    reloadBtn.addEventListener("click", () => {
+      void refreshPersonaState();
+    });
+
+    saveKeyBtn.addEventListener("click", async () => {
+      const val = keyInput.value.trim();
+      if (!val) return;
+      try {
+        const state = await personaApiFetch("/_agy/persona/config", {
+          method: "POST",
+          body: { apiKey: val, authMode: "api-key" },
+        });
+        keyInput.value = "";
+        applyState(state);
+        showFeedback("MiniMax API key saved.");
+      } catch (err) {
+        showFeedback(err.message, true);
+      }
+    });
+
+    clearKeyBtn.addEventListener("click", async () => {
+      try {
+        const state = await personaApiFetch("/_agy/persona/config", {
+          method: "POST",
+          body: { clearApiKey: true, authMode: "oauth" },
+        });
+        applyState(state);
+        showFeedback("MiniMax API key cleared.");
+      } catch (err) {
+        showFeedback(err.message, true);
+      }
+    });
+
+    void refreshPersonaState();
+    return card;
   }
 
   let modsTabActive = false;

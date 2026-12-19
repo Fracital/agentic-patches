@@ -1,0 +1,336 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const personaMod = require("../patches/antigravity/personaMod.js");
+
+function makeJwt(payload) {
+  const hdr = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${hdr}.${body}.sig`;
+}
+
+test("loadPersonas loads estro.help personas in expected order", () => {
+  const estroDir = "/home/dev/src/estrohelp/internal/persona";
+  if (!fs.existsSync(estroDir)) return;
+  const personas = personaMod.loadPersonas([estroDir]);
+  const ids = personas.map((p) => p.id);
+  assert.ok(ids.includes("kali-gamma"));
+  assert.ok(ids.includes("kali-beta"));
+  assert.ok(ids.includes("kali-epsilon"));
+  assert.equal(ids[0], "kali-gamma");
+  assert.equal(ids[1], "kali-beta");
+  assert.equal(ids[2], "kali-epsilon");
+  const resolved = personaMod.resolvePersona(personas, "Kali Gamma");
+  assert.equal(resolved?.id, "kali-gamma");
+  assert.ok(resolved.system.length > 20);
+});
+
+test("significantWords and isPrimerRedundant match Go heuristic", () => {
+  const words = personaMod.significantWords("Hello world, alpha beta testing debugging proxy!");
+  assert.ok(words.has("hello"));
+  assert.ok(words.has("world"));
+  assert.ok(words.has("alpha"));
+  assert.ok(words.has("testing"));
+  assert.ok(words.has("debugging"));
+  assert.ok(words.has("proxy"));
+  assert.ok(!words.has("beta"));
+
+  const primer = {
+    user: "Explain proxy routing architecture carefully please",
+    assistant: { content: "Sure.", reasoning: "Think about routing." },
+  };
+  assert.equal(
+    personaMod.isPrimerRedundant(primer, [
+      { role: "user", parts: [{ text: "Can you explain proxy routing architecture today?" }] },
+    ]),
+    true
+  );
+  assert.equal(
+    personaMod.isPrimerRedundant(primer, [
+      { role: "user", parts: [{ text: "What is the weather?" }] },
+    ]),
+    false
+  );
+});
+
+test("buildPersonaVariants includes MiniMax 2.0..M4 Highspeed and Native Agent", () => {
+  const personas = [{ id: "kali-gamma", name: "Kali Gamma", system: "Be Kali Gamma." }];
+  const catalog = personaMod.mergeMinimaxCatalog([{ id: "MiniMax-M5-Preview" }]);
+  const variants = personaMod.buildPersonaVariants(personas, catalog);
+  const names = variants.map((v) => v.displayName);
+  assert.ok(names.includes("Kali Gamma (MiniMax 2.0)"));
+  assert.ok(names.includes("Kali Gamma (MiniMax 2.5)"));
+  assert.ok(names.includes("Kali Gamma (MiniMax 2.7)"));
+  assert.ok(names.includes("Kali Gamma (MiniMax M3)"));
+  assert.ok(names.includes("Kali Gamma (MiniMax M3.1 Flash)"));
+  assert.ok(names.includes("Kali Gamma (MiniMax M4)"));
+  assert.ok(names.includes("Kali Gamma (MiniMax M4 Highspeed)"));
+  assert.ok(names.includes("Kali Gamma (MiniMax M5 Preview)"));
+  assert.ok(names.includes("Kali Gamma (Native Agent)"));
+
+  assert.deepEqual(personaMod.parseVariantId("kali-gamma@minimax:MiniMax-M2"), {
+    personaId: "kali-gamma",
+    backend: "minimax",
+    modelId: "MiniMax-M2",
+  });
+  assert.deepEqual(personaMod.parseVariantId("kali-gamma@native"), {
+    personaId: "kali-gamma",
+    backend: "native",
+    modelId: "native",
+  });
+});
+
+test("MiniMax Code OAuth device flow, PKCE, polling, refresh, and revocation", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-minimax-test-"));
+  const authPath = path.join(tmpDir, "minimax-auth.json");
+  const calls = [];
+  let pollCount = 0;
+
+  const fakeFetch = async (url, init) => {
+    calls.push({ url: String(url), body: String(init?.body || "") });
+    if (String(url).endsWith("/oauth2/device/code")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          device_code: "dev_123",
+          user_code: "ABCD-EFGH",
+          verification_uri: "https://account.minimax.io/oauth-authorize",
+          verification_uri_complete: "https://account.minimax.io/oauth-authorize?user_code=ABCD-EFGH",
+          expires_in: 300,
+          interval: 3,
+        }),
+      };
+    }
+    if (String(url).endsWith("/oauth2/token")) {
+      const params = new URLSearchParams(String(init?.body || ""));
+      if (params.get("grant_type") === "refresh_token") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            access_token: makeJwt({ sub: "user_1", scope: "agent.default" }),
+            refresh_token: "rt_new",
+            token_type: "Bearer",
+            expires_in: 3600,
+          }),
+        };
+      }
+      pollCount += 1;
+      if (pollCount === 1) {
+        return { ok: false, status: 400, json: async () => ({ error: "authorization_pending" }) };
+      }
+      if (pollCount === 2) {
+        return { ok: false, status: 400, json: async () => ({ error: "slow_down" }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          access_token: makeJwt({ sub: "user_1", account_id: "acct_1", scope: "agent.default" }),
+          refresh_token: "rt_1",
+          token_type: "Bearer",
+          expires_in: 3600,
+        }),
+      };
+    }
+    if (String(url).endsWith("/oauth2/revoke")) {
+      return { ok: true, status: 200, json: async () => ({}) };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    const start = await personaMod.startMinimaxDeviceAuth({ region: "en", fetchImpl: fakeFetch });
+    assert.equal(start.userCode, "ABCD-EFGH");
+    assert.equal(start.deviceCode, "dev_123");
+    assert.ok(start.codeVerifier.length > 20);
+    assert.ok(calls[0].body.includes("client_id=mcode-public"));
+    assert.ok(calls[0].body.includes("code_challenge_method=S256"));
+    assert.ok(calls[0].body.includes("scope=agent.default"));
+    assert.ok(calls[0].body.includes("audience=agent-backend"));
+
+    const r1 = await personaMod.pollMinimaxDeviceTokenOnce({
+      region: "en",
+      deviceCode: start.deviceCode,
+      codeVerifier: start.codeVerifier,
+      fetchImpl: fakeFetch,
+    });
+    assert.equal(r1.status, "pending");
+
+    const r2 = await personaMod.pollMinimaxDeviceTokenOnce({
+      region: "en",
+      deviceCode: start.deviceCode,
+      codeVerifier: start.codeVerifier,
+      fetchImpl: fakeFetch,
+    });
+    assert.equal(r2.status, "slow_down");
+
+    const r3 = await personaMod.pollMinimaxDeviceTokenOnce({
+      region: "en",
+      deviceCode: start.deviceCode,
+      codeVerifier: start.codeVerifier,
+      fetchImpl: fakeFetch,
+    });
+    assert.equal(r3.status, "success");
+    assert.equal(r3.grant.subject, "user_1");
+    assert.equal(r3.grant.accountId, "acct_1");
+
+    const mgr = personaMod.createMinimaxLoginManager({
+      authPath,
+      fetchImpl: fakeFetch,
+      homeDir: tmpDir,
+      now: () => 10_000,
+    });
+    personaMod.writeMinimaxOAuthStore(authPath, {
+      version: 1,
+      region: "en",
+      accessToken: "old_at",
+      refreshToken: "rt_1",
+      tokenType: "Bearer",
+      expiresAtMs: 50_000,
+      subject: "user_1",
+    });
+    const refreshed = await mgr.getValidAccessToken("en");
+    assert.ok(refreshed?.accessToken);
+    assert.notEqual(refreshed.accessToken, "old_at");
+
+    await mgr.logout("en");
+    assert.equal(personaMod.readMinimaxOAuthStore(authPath), null);
+    assert.ok(calls.some((c) => c.url.endsWith("/oauth2/revoke")));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("discoverMcodeCliAuth reads existing mcode CLI auth.json", () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mcode-home-"));
+  try {
+    const authDir = path.join(tmpHome, ".minimax", "auth", "prod", "en", "mcode-public");
+    fs.mkdirSync(authDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(authDir, "auth.json"),
+      JSON.stringify({
+        accessToken: makeJwt({ sub: "cli_user", scope: "agent.default" }),
+        refreshToken: "cli_rt",
+        tokenType: "Bearer",
+        expiresAtMs: Date.now() + 3600_000,
+      })
+    );
+    const found = personaMod.discoverMcodeCliAuth("en", tmpHome);
+    assert.equal(found?.source, "mcode-cli");
+    assert.equal(found?.subject, "cli_user");
+    assert.equal(found?.refreshToken, "cli_rt");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("applyPersonaToGeminiBody injects systemInstruction and primers for Cloud Code requests", () => {
+  const persona = {
+    id: "kali-gamma",
+    name: "Kali Gamma",
+    system: "You are Kali Gamma.",
+    primers: [{ user: "Hi there", assistant: { content: "Ready to help." } }],
+  };
+  const wrapped = Buffer.from(
+    JSON.stringify({
+      request: {
+        systemInstruction: { parts: [{ text: "Base system." }] },
+        contents: [{ role: "user", parts: [{ text: "Solve this." }] }],
+      },
+    })
+  );
+  const out = JSON.parse(personaMod.applyPersonaToGeminiBody(wrapped, persona).toString("utf8"));
+  assert.equal(out.request.systemInstruction.parts[0].text, "You are Kali Gamma.\n\nBase system.");
+  assert.equal(out.request.contents.length, 3);
+  assert.equal(out.request.contents[0].parts[0].text, "Hi there");
+  assert.equal(out.request.contents[1].role, "model");
+  assert.equal(out.request.contents[2].parts[0].text, "Solve this.");
+});
+
+test("Anthropic and OpenAI request/stream translators handle thinking, text, and tool calls", () => {
+  const persona = {
+    id: "kali-beta",
+    name: "Kali Beta",
+    system: "You are Kali Beta.",
+    reasoning: true,
+    primers: [{ user: "Ping", assistant: { content: "Pong", reasoning: "Quick check" } }],
+  };
+  const reqObj = {
+    request: {
+      contents: [{ role: "user", parts: [{ text: "List files" }] }],
+      tools: [
+        {
+          functionDeclarations: [
+            { name: "ls", description: "List directory", parameters: { type: "object", properties: {} } },
+          ],
+        },
+      ],
+    },
+  };
+
+  const anth = personaMod.geminiRequestToAnthropicMessages(reqObj, persona, "MiniMax-M4");
+  assert.equal(anth.model, "MiniMax-M4");
+  assert.equal(anth.system, "You are Kali Beta.");
+  assert.equal(anth.tools[0].name, "ls");
+  const anthState = {};
+  const t1 = personaMod.anthropicSseEventToGeminiChunk(
+    "content_block_delta",
+    { index: 0, delta: { type: "thinking_delta", thinking: "hmm" } },
+    anthState
+  );
+  assert.ok(t1.includes('"thought":true'));
+  const t2 = personaMod.anthropicSseEventToGeminiChunk(
+    "content_block_delta",
+    { index: 1, delta: { type: "text_delta", text: "hello" } },
+    anthState
+  );
+  assert.ok(t2.includes('"text":"hello"'));
+  personaMod.anthropicSseEventToGeminiChunk(
+    "content_block_start",
+    { index: 2, content_block: { type: "tool_use", id: "tool_1", name: "ls" } },
+    anthState
+  );
+  personaMod.anthropicSseEventToGeminiChunk(
+    "content_block_delta",
+    { index: 2, delta: { type: "input_json_delta", partial_json: '{"path":"."}' } },
+    anthState
+  );
+  const t3 = personaMod.anthropicSseEventToGeminiChunk("content_block_stop", { index: 2 }, anthState);
+  assert.ok(t3.includes('"name":"ls"'));
+  assert.ok(t3.includes('"path":"."'));
+
+  const oai = personaMod.geminiRequestToOpenAIChat(reqObj, persona, "MiniMax-M2");
+  assert.equal(oai.model, "MiniMax-M2");
+  assert.equal(oai.messages[0].role, "system");
+  assert.equal(oai.tools[0].function.name, "ls");
+  const oaiState = {};
+  const o1 = personaMod.openAIChunkToGeminiSse(
+    { choices: [{ delta: { reasoning_content: "plan", content: "ok" } }] },
+    oaiState
+  );
+  assert.ok(o1.includes('"thought":true'));
+  assert.ok(o1.includes('"text":"ok"'));
+  personaMod.openAIChunkToGeminiSse(
+    {
+      choices: [
+        {
+          delta: { tool_calls: [{ index: 0, id: "call_1", function: { name: "ls", arguments: '{"a":1}' } }] },
+        },
+      ],
+    },
+    oaiState
+  );
+  const o2 = personaMod.openAIChunkToGeminiSse(
+    { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+    oaiState
+  );
+  assert.ok(o2.includes('"name":"ls"'));
+  assert.ok(o2.includes('"a":1'));
+});
