@@ -3603,8 +3603,9 @@ class AccountProxyManager {
             ? [pSettings.personaDir, ...personaMod.getDefaultPersonaDirs()]
             : personaMod.getDefaultPersonaDirs();
           const personas = personaMod.loadPersonas(pDirs);
-          const persona = personaMod.resolvePersona(personas, parsedVariant.personaId);
-          if (persona && parsedVariant.backend === "minimax") {
+          const isRawMinimax = parsedVariant.personaId === "raw" && parsedVariant.backend === "minimax";
+          const persona = isRawMinimax ? null : personaMod.resolvePersona(personas, parsedVariant.personaId);
+          if ((isRawMinimax || persona) && parsedVariant.backend === "minimax") {
             const loginMgr = this.getMinimaxLoginManager();
             const candidates = await loginMgr.getCandidateAccounts(pSettings.region);
             if (candidates.length === 0 && pSettings.apiKey) {

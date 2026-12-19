@@ -341,6 +341,9 @@ test("Settings nav excludes right-hand Overview panel and keeps Mods in Settings
   assert.match(src, /data-agy-persona-group/);
   assert.match(src, /MODELS_PERSONA_PANEL_ID/);
   assert.match(src, /function syncModelsPersonaPanel\(/);
+  assert.match(src, /function syncComposerModelTriggerLabel\(/);
+  assert.match(src, /raw@minimax:/);
+  assert.doesNotMatch(src, /badge\.id\s*=\s*"agy-active-persona-badge"/);
   const pickerStart = src.indexOf("function enhanceOpenModelDropdown()");
   const pickerEnd = src.indexOf("function buildPersonaModCard()");
   const pickerBody = src.slice(pickerStart, pickerEnd);

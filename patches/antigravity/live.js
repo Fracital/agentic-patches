@@ -4326,7 +4326,7 @@
     try {
       const st = await personaApiFetch("/_agy/persona/state");
       cachedPersonaState = st;
-      syncActivePersonaBadge();
+      syncComposerModelTriggerLabel();
       return st;
     } catch {
       return cachedPersonaState;
@@ -4359,7 +4359,7 @@
     if (typeof window.agyAccountBridge?.saveConfig === "function") {
       void Promise.resolve(window.agyAccountBridge.saveConfig({ personaMod: patch })).catch(() => {});
     }
-    syncActivePersonaBadge();
+    syncComposerModelTriggerLabel();
     return st;
   }
 
@@ -4389,38 +4389,61 @@
     selectEl.value = selectedBase || "minimax:MiniMax-M2";
   }
 
-  function syncActivePersonaBadge() {
-    const existing = document.getElementById("agy-active-persona-badge");
-    const activeId = cachedPersonaState?.activeVariantId || "";
-    if (!activeId || !isModEnabled("personaMod")) {
-      if (existing) existing.remove();
-      return;
-    }
+  function syncComposerModelTriggerLabel() {
+    const staleBadge = document.getElementById("agy-active-persona-badge");
+    if (staleBadge) staleBadge.remove();
+
     const composer = document.querySelector('.surface-composer-card, [data-agy-role="composer"]');
     if (!composer) return;
-    const matchPersona = (cachedPersonaState?.personas || []).find((p) => activeId.startsWith(`${p.id}@`));
-    const baseVal = activeId.endsWith("@native") ? "native" : activeId.replace(/^[^@]+@/, "");
-    const label = matchPersona
-      ? `${matchPersona.name} (${getPersonaBaseLabel(cachedPersonaState, baseVal)})`
-      : activeId;
-    let badge = existing;
-    if (!badge) {
-      badge = document.createElement("span");
-      badge.id = "agy-active-persona-badge";
-      badge.style.cssText =
-        "display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:rgba(255,46,147,0.18);border:1px solid rgba(255,46,147,0.45);margin-left:6px;cursor:pointer;white-space:nowrap;";
-      badge.title = "Click to clear active persona";
-      badge.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        void savePersonaConfigPatch({ activeVariantId: "" });
-      });
-    }
-    badge.textContent = `${label} x`;
-    if (!composer.contains(badge)) {
-      const modelBtn = composer.querySelector('button[aria-haspopup="listbox"], button[aria-haspopup="menu"]');
-      if (modelBtn && modelBtn.parentElement) {
-        modelBtn.insertAdjacentElement("afterend", badge);
+    const modelBtn = composer.querySelector('button[aria-haspopup="listbox"], button[aria-haspopup="menu"]');
+    if (!modelBtn) return;
+
+    const findLabelNode = (btn) => {
+      try {
+        const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          if (node.parentElement && node.parentElement.closest?.("svg")) continue;
+          if ((node.nodeValue || "").trim()) return node;
+        }
+      } catch {}
+      return null;
+    };
+
+    const labelNode = findLabelNode(modelBtn);
+    if (!labelNode) return;
+
+    const activeId = isModEnabled("personaMod") ? (cachedPersonaState?.activeVariantId || "") : "";
+    if (!activeId) {
+      if (modelBtn.dataset?.agyOrigModelText) {
+        labelNode.nodeValue = modelBtn.dataset.agyOrigModelText;
+        delete modelBtn.dataset.agyOrigModelText;
       }
+      return;
+    }
+
+    const curText = (labelNode.nodeValue || "").trim();
+    if (!modelBtn.dataset.agyOrigModelText && curText) {
+      modelBtn.dataset.agyOrigModelText = curText;
+    }
+    const origText = modelBtn.dataset.agyOrigModelText || curText;
+    const isOrchestrator = /^orchestrator/i.test(origText);
+
+    let customLabel = activeId;
+    if (activeId.startsWith("raw@minimax:")) {
+      const mId = activeId.slice("raw@minimax:".length);
+      customLabel = getPersonaBaseLabel(cachedPersonaState, `minimax:${mId}`);
+    } else {
+      const matchPersona = (cachedPersonaState?.personas || []).find((p) => activeId.startsWith(`${p.id}@`));
+      if (matchPersona) {
+        const baseVal = activeId.endsWith("@native") ? "native" : activeId.replace(/^[^@]+@/, "");
+        customLabel = `${matchPersona.name} (${getPersonaBaseLabel(cachedPersonaState, baseVal)})`;
+      }
+    }
+
+    const nextText = isOrchestrator ? `Orchestrator \u00b7 ${customLabel}` : customLabel;
+    if (labelNode.nodeValue !== nextText) {
+      labelNode.nodeValue = nextText;
     }
   }
 
@@ -4460,40 +4483,39 @@
       section.style.cssText = "display:flex;flex-direction:column;gap:2px;";
 
       const activeVariant = cachedPersonaState.activeVariantId || "";
-      for (const persona of personas) {
-        const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
-        const isActive = activeVariant.startsWith(`${persona.id}@`);
-
+      const appendOptionRow = (targetId, displayLabel) => {
+        const isActive = activeVariant === targetId || (!targetId.startsWith("raw@") && activeVariant.startsWith(targetId.split("@")[0] + "@"));
         const row = document.createElement("div");
         row.setAttribute("role", "option");
         row.setAttribute("aria-selected", isActive ? "true" : "false");
         row.style.cssText =
           "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:6px;cursor:pointer;font-size:12.5px;" +
           (isActive ? "background:rgba(255,46,147,0.18);" : "");
-
         const left = document.createElement("div");
         left.style.cssText = "display:flex;align-items:center;gap:6px;min-width:0;flex:1;";
         const nameSpan = document.createElement("span");
         nameSpan.style.fontWeight = isActive ? "600" : "500";
-        nameSpan.textContent = isActive ? `\u2713 ${persona.name}` : persona.name;
-        const baseTag = document.createElement("span");
-        baseTag.style.cssText = "font-size:11px;opacity:0.68;white-space:nowrap;";
-        baseTag.textContent = `(${getPersonaBaseLabel(cachedPersonaState, chosenBase)})`;
+        nameSpan.textContent = isActive ? `\u2713 ${displayLabel}` : displayLabel;
         left.appendChild(nameSpan);
-        left.appendChild(baseTag);
-
+        row.appendChild(left);
         row.addEventListener("click", async (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          const curBase = getPersonaChosenBase(cachedPersonaState, persona.id);
-          await savePersonaConfigPatch({ activeVariantId: `${persona.id}@${curBase}` }).catch(() => {});
+          await savePersonaConfigPatch({ activeVariantId: targetId }).catch(() => {});
           try {
             document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
           } catch {}
         });
-
-        row.appendChild(left);
         section.appendChild(row);
+      };
+
+      const catalog = Array.isArray(cachedPersonaState.catalog) ? cachedPersonaState.catalog : [];
+      for (const m of catalog) {
+        appendOptionRow(`raw@minimax:${m.id}`, m.label || m.id);
+      }
+      for (const persona of personas) {
+        const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
+        appendOptionRow(`${persona.id}@${chosenBase}`, `${persona.name} (${getPersonaBaseLabel(cachedPersonaState, chosenBase)})`);
       }
       pop.appendChild(section);
     }
@@ -7900,7 +7922,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     maybeOpenWelcomeSetupModal();
     collabSync.reposition();
     enhanceOpenModelDropdown();
-    syncActivePersonaBadge();
+    syncComposerModelTriggerLabel();
   }
 
   function scheduleDomScan() {
