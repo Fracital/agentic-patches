@@ -2375,19 +2375,183 @@
     return row;
   }
 
+  function buildMinimaxAccountRow(acct, opts = {}) {
+    const inPool = acct?.inPool !== false;
+    const isActive = inPool && Boolean(acct?.active);
+    const inCooldown = Number(acct?.cooldownUntilMs || 0) > Date.now();
+    const displayLabel = acct?.label || acct?.userName || acct?.email || acct?.accountId || "MiniMax Account";
+    const authLabel = acct?.authMode === "api-key" ? "API Key" : "OAuth";
+    const regionLabel = String(acct?.region || "en").toUpperCase();
+
+    const row = document.createElement("div");
+    row.className = "agy-m3-pool-item agy-acct-row";
+    row.dataset.profile = `minimax:${acct?.id || ""}`;
+    row.dataset.provider = "minimax";
+    if (isActive) row.setAttribute("data-active", "true");
+    if (!inPool) row.setAttribute("data-excluded", "true");
+
+    const meta = document.createElement("div");
+    meta.className = "agy-m3-account-meta";
+    const nameLine = document.createElement("div");
+    nameLine.className = "agy-acct-name-line";
+    nameLine.style.gap = "6px";
+
+    const iconWrap = document.createElement("span");
+    iconWrap.setAttribute("aria-hidden", "true");
+    iconWrap.style.cssText = "display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex-shrink:0;";
+    iconWrap.innerHTML = MINIMAX_LOGO_SVG;
+    nameLine.appendChild(iconWrap);
+
+    const emailEl = document.createElement("span");
+    emailEl.className = "agy-m3-email";
+    emailEl.textContent = displayLabel;
+    emailEl.title = `${displayLabel} (${authLabel} - ${regionLabel})`;
+    nameLine.appendChild(emailEl);
+    meta.appendChild(nameLine);
+
+    const badges = document.createElement("span");
+    badges.className = "agy-acct-badges";
+    const addBadge = (cls, text) => {
+      const b = document.createElement("span");
+      b.className = `agy-acct-badge ${cls}`;
+      b.textContent = text;
+      badges.appendChild(b);
+    };
+    if (isActive) addBadge("agy-acct-badge--active", "Active");
+    if (!inPool) addBadge("agy-acct-badge--off", "Off");
+    if (inCooldown) {
+      const remSec = Math.max(1, Math.ceil((Number(acct.cooldownUntilMs) - Date.now()) / 1000));
+      addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(remSec)}`);
+    }
+    if (!badges.childElementCount) addBadge("agy-acct-badge--muted", `${authLabel} · ${regionLabel}`);
+    meta.appendChild(badges);
+    row.appendChild(meta);
+
+    const planEl = document.createElement("span");
+    planEl.className = "agy-acct-plan";
+    planEl.dataset.plan = "minimax";
+    planEl.textContent = "\u00b7 MiniMax";
+    planEl.title = `MiniMax (${authLabel} - ${regionLabel})`;
+    row.appendChild(planEl);
+
+    const rings = document.createElement("span");
+    rings.className = "agy-acct-rings";
+    const mmCols = [
+      { id: "mm-5h", title: "MiniMax 5h", bucket: acct?.quota?.fiveHour || null },
+      { id: "mm-wk", title: "MiniMax Weekly", bucket: acct?.quota?.weekly || null },
+    ];
+    for (const col of mmCols) {
+      const bucket = col.bucket && typeof col.bucket === "object"
+        ? { remainingFraction: col.bucket.remainingFraction, resetTime: col.bucket.resetTime, disabled: false }
+        : null;
+      rings.appendChild(buildRingEl({ id: col.id, title: col.title }, bucket));
+    }
+    row.appendChild(rings);
+
+    const sw = document.createElement("label");
+    sw.className = "agy-provider-switch agy-acct-switch";
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.className = "agy-provider-toggle agy-acct-toggle";
+    toggle.setAttribute("role", "switch");
+    toggle.checked = inPool;
+    toggle.setAttribute("aria-checked", inPool ? "true" : "false");
+    toggle.setAttribute("aria-label", `${inPool ? "Disable" : "Enable"} ${displayLabel}`);
+    toggle.title = inPool ? "In pool. Turn off to stop using this account." : "Off. Turn on to use this account.";
+    toggle.addEventListener("click", (ev) => ev.stopPropagation());
+    toggle.addEventListener("change", async () => {
+      const next = Boolean(toggle.checked);
+      toggle.setAttribute("aria-checked", next ? "true" : "false");
+      try {
+        cachedPersonaState = await personaApiFetch("/_agy/persona/minimax/accounts/pool", {
+          method: "POST",
+          body: { id: acct.id, inPool: next },
+        });
+        if (opts.onMutate) opts.onMutate(true);
+        else renderAccountsViewContent(true);
+      } catch (e) {
+        if (opts.onError) opts.onError(String(e?.message || e || "Failed to update MiniMax account"));
+      }
+    });
+    const track = document.createElement("span");
+    track.className = "agy-provider-switch-track";
+    sw.appendChild(toggle);
+    sw.appendChild(track);
+    sw.addEventListener("click", (ev) => ev.stopPropagation());
+    row.appendChild(sw);
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "agy-m3-remove-btn agy-acct-delete";
+    rmBtn.title = `Delete ${displayLabel} permanently`;
+    rmBtn.setAttribute("aria-label", `Delete ${displayLabel} permanently`);
+    rmBtn.innerHTML =
+      '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8M7 7v3.5M9 7v3.5"/></svg>';
+    rmBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const ok = typeof window.confirm === "function"
+        ? window.confirm(`Delete ${displayLabel}? This removes its saved MiniMax login and cannot be undone.`)
+        : true;
+      if (!ok) return;
+      rmBtn.disabled = true;
+      try {
+        cachedPersonaState = await personaApiFetch("/_agy/persona/minimax/accounts/remove", {
+          method: "POST",
+          body: { id: acct.id },
+        });
+        if (opts.onMutate) opts.onMutate(true);
+        else renderAccountsViewContent(true);
+      } catch (e) {
+        rmBtn.disabled = false;
+        if (opts.onError) opts.onError(String(e?.message || e || "Failed to delete MiniMax account"));
+      }
+    });
+    row.appendChild(rmBtn);
+
+    if (inPool) {
+      row.dataset.clickable = "true";
+      row.title = "Make this the active MiniMax account";
+      row.addEventListener("click", async () => {
+        try {
+          cachedPersonaState = await personaApiFetch("/_agy/persona/minimax/accounts/active", {
+            method: "POST",
+            body: { id: acct.id },
+          });
+          if (opts.onMutate) opts.onMutate(true);
+          else renderAccountsViewContent(true);
+        } catch (e) {
+          if (opts.onError) opts.onError(String(e?.message || e || "Failed to switch MiniMax account"));
+        }
+      });
+    }
+    return row;
+  }
+
   function renderAccountRows(container, opts = {}) {
     const { pooled, excluded } = collectAccountProfiles();
+    const minimaxAccounts = Array.isArray(cachedPersonaState?.accounts) ? cachedPersonaState.accounts : [];
+    const minimaxPooled = minimaxAccounts.filter((a) => a && a.inPool !== false);
+    const minimaxExcluded = minimaxAccounts.filter((a) => a && a.inPool === false);
+
+    if (!cachedPersonaState) {
+      void ensurePersonaStateLoaded().then(() => {
+        if (opts.onMutate) opts.onMutate(false);
+      });
+    }
+
     const list = document.createElement("div");
     list.className = "agy-m3-account-list agy-acct-list";
-    if (pooled.length + excluded.length > 0) list.appendChild(buildAccountHeaderRow());
+    if (pooled.length + excluded.length + minimaxAccounts.length > 0) list.appendChild(buildAccountHeaderRow());
     for (const p of pooled) list.appendChild(buildAccountRow(p, opts));
-    if (pooled.length === 0) {
+    for (const acct of minimaxPooled) list.appendChild(buildMinimaxAccountRow(acct, opts));
+    if (pooled.length === 0 && minimaxPooled.length === 0) {
       const empty = document.createElement("div");
       empty.className = "agy-m3-section-label agy-acct-empty";
       empty.textContent = "No accounts in pool yet. Add or sync an account below.";
       list.appendChild(empty);
     }
     for (const p of excluded) list.appendChild(buildAccountRow(p, opts));
+    for (const acct of minimaxExcluded) list.appendChild(buildMinimaxAccountRow(acct, opts));
     container.appendChild(list);
   }
 
@@ -2417,20 +2581,8 @@
       addBtn.type = "button";
       addBtn.className = "agy-provider-add-btn";
       addBtn.textContent = "+ Add";
-      addBtn.addEventListener("click", async () => {
-        if (provider.id === "antigravity") {
-          addBtn.disabled = true;
-          try {
-            await addAntigravityAccountFlow();
-            renderAccountsViewContent(true);
-          } catch {
-            openAddAccountModal("antigravity");
-          } finally {
-            addBtn.disabled = false;
-          }
-          return;
-        }
-        openAddAccountModal(provider.id);
+      addBtn.addEventListener("click", () => {
+        openAddAccountModal();
       });
 
       const switchLabel = document.createElement("label");
@@ -2486,8 +2638,6 @@
       card.appendChild(list);
       container.appendChild(card);
     }
-
-    container.appendChild(buildMinimaxAccountsCard());
   }
 
   function formatMinimaxQuotaPill(label, win) {
@@ -2498,173 +2648,6 @@
         : `${win.remaining ?? 0}/${win.total ?? 0}`;
     const resetText = win.resetTime ? ` · reset ${new Date(win.resetTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "";
     return `${label}: ${pct}${resetText}`;
-  }
-
-  function buildMinimaxAccountsCard() {
-    const card = document.createElement("div");
-    card.className = "agy-card agy-provider-card";
-    card.dataset.providerId = "minimax";
-    card.dataset.providerEnabled = "true";
-
-    const header = document.createElement("div");
-    header.className = "agy-provider-header";
-    const titleWrap = document.createElement("div");
-    titleWrap.style.display = "flex";
-    titleWrap.style.flexDirection = "column";
-    titleWrap.style.gap = "2px";
-    const title = document.createElement("div");
-    title.className = "agy-provider-title";
-    title.textContent = "MiniMax";
-    const sub = document.createElement("div");
-    sub.className = "agy-provider-sub";
-    sub.textContent = "Accounts used for Kali personas with 5h/weekly limits.";
-    titleWrap.appendChild(title);
-    titleWrap.appendChild(sub);
-
-    const actions = document.createElement("div");
-    actions.style.display = "flex";
-    actions.style.alignItems = "center";
-    actions.style.gap = "6px";
-
-    const limitsBtn = document.createElement("button");
-    limitsBtn.type = "button";
-    limitsBtn.className = "agy-btn agy-btn-secondary";
-    limitsBtn.style.fontSize = "11.5px";
-    limitsBtn.textContent = "Refresh Limits";
-
-    const addBtn = document.createElement("button");
-    addBtn.type = "button";
-    addBtn.className = "agy-btn agy-btn-primary";
-    addBtn.style.fontSize = "11.5px";
-    addBtn.textContent = "Add Account";
-    addBtn.addEventListener("click", () => openAddAccountModal("minimax"));
-
-    actions.appendChild(limitsBtn);
-    actions.appendChild(addBtn);
-    header.appendChild(titleWrap);
-    header.appendChild(actions);
-    card.appendChild(header);
-
-    const feedback = document.createElement("div");
-    feedback.style.fontSize = "11.5px";
-    feedback.style.opacity = "0.85";
-    feedback.style.display = "none";
-    const setMsg = (txt, isErr = false) => {
-      feedback.style.display = txt ? "block" : "none";
-      feedback.style.color = isErr ? "#f87171" : "inherit";
-      feedback.textContent = txt || "";
-    };
-
-    const listEl = document.createElement("div");
-    listEl.className = "agy-provider-list";
-    listEl.style.display = "flex";
-    listEl.style.flexDirection = "column";
-    listEl.style.gap = "6px";
-    card.appendChild(listEl);
-    card.appendChild(feedback);
-
-    const renderList = (state) => {
-      if (!state) return;
-      cachedPersonaState = state;
-      const accounts = Array.isArray(state.accounts) ? state.accounts : [];
-      listEl.innerHTML = "";
-      if (accounts.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "agy-m3-section-label";
-        empty.textContent = "No MiniMax accounts yet. Click Add Account to sign in with MiniMax.";
-        listEl.appendChild(empty);
-        return;
-      }
-      for (const acct of accounts) {
-        const row = document.createElement("div");
-        row.style.display = "flex";
-        row.style.alignItems = "center";
-        row.style.justifyContent = "space-between";
-        row.style.gap = "8px";
-        row.style.padding = "7px 10px";
-        row.style.borderRadius = "8px";
-        row.style.border = acct.active
-          ? "1px solid var(--agy-theme-accent, #ff2e93)"
-          : "1px solid var(--agy-m3-border, rgba(128,128,140,0.22))";
-        row.style.cursor = "pointer";
-
-        const info = document.createElement("div");
-        info.style.display = "flex";
-        info.style.flexDirection = "column";
-        info.style.gap = "2px";
-        info.style.minWidth = "0";
-        const top = document.createElement("div");
-        top.style.fontSize = "12px";
-        top.style.fontWeight = acct.active ? "600" : "500";
-        top.textContent = `${acct.label} (${acct.authMode === "api-key" ? "API Key" : "OAuth"} - ${String(acct.region || "en").toUpperCase()})`;
-        const limParts = [];
-        if (acct.quota?.fiveHour) limParts.push(formatMinimaxQuotaPill("5h", acct.quota.fiveHour));
-        if (acct.quota?.weekly) limParts.push(formatMinimaxQuotaPill("wk", acct.quota.weekly));
-        const lim = document.createElement("div");
-        lim.style.fontSize = "10.5px";
-        lim.style.opacity = "0.78";
-        lim.textContent = limParts.length > 0 ? limParts.join("  |  ") : "Click Refresh Limits to load quota";
-        info.appendChild(top);
-        info.appendChild(lim);
-
-        const ctrls = document.createElement("div");
-        ctrls.style.display = "flex";
-        ctrls.style.alignItems = "center";
-        ctrls.style.gap = "6px";
-        const poolChk = document.createElement("input");
-        poolChk.type = "checkbox";
-        poolChk.checked = acct.inPool !== false;
-        poolChk.title = "Include in rotation pool";
-        poolChk.addEventListener("click", (ev) => ev.stopPropagation());
-        poolChk.addEventListener("change", async () => {
-          try {
-            renderList(await personaApiFetch("/_agy/persona/minimax/accounts/pool", { method: "POST", body: { id: acct.id, inPool: poolChk.checked } }));
-          } catch (e) { setMsg(e.message, true); }
-        });
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "agy-btn agy-btn-secondary";
-        delBtn.style.fontSize = "10.5px";
-        delBtn.style.padding = "2px 6px";
-        delBtn.textContent = "Remove";
-        delBtn.addEventListener("click", async (ev) => {
-          ev.stopPropagation();
-          try {
-            renderList(await personaApiFetch("/_agy/persona/minimax/accounts/remove", { method: "POST", body: { id: acct.id } }));
-          } catch (e) { setMsg(e.message, true); }
-        });
-        ctrls.appendChild(poolChk);
-        ctrls.appendChild(delBtn);
-
-        row.appendChild(info);
-        row.appendChild(ctrls);
-        row.addEventListener("click", async () => {
-          try {
-            renderList(await personaApiFetch("/_agy/persona/minimax/accounts/active", { method: "POST", body: { id: acct.id } }));
-          } catch (e) { setMsg(e.message, true); }
-        });
-        listEl.appendChild(row);
-      }
-    };
-
-    const loadState = async () => {
-      try {
-        renderList(await personaApiFetch("/_agy/persona/state"));
-      } catch (e) {
-        setMsg(`MiniMax proxy offline: ${e.message}`, true);
-      }
-    };
-
-    limitsBtn.addEventListener("click", async () => {
-      setMsg("Refreshing MiniMax limits...");
-      try {
-        renderList(await personaApiFetch("/_agy/persona/minimax/accounts/limits", { method: "POST" }));
-        setMsg("Limits updated.");
-      } catch (e) { setMsg(e.message, true); }
-    });
-
-    void loadState();
-    return card;
   }
 
   function getProfileTypeLabel(profile) {
@@ -4657,6 +4640,145 @@
       }
 
       targetContainer.appendChild(listEl);
+    }
+  }
+
+  let lastMinimaxLimitsFetchAt = 0;
+  let minimaxLimitsInFlight = false;
+
+  async function refreshMinimaxLimitsIfStale(force = false) {
+    const now = Date.now();
+    if (minimaxLimitsInFlight) return;
+    if (!force && now - lastMinimaxLimitsFetchAt < 60_000) return;
+    minimaxLimitsInFlight = true;
+    lastMinimaxLimitsFetchAt = now;
+    try {
+      const next = await personaApiFetch("/_agy/persona/minimax/accounts/limits", { method: "POST" });
+      if (next && typeof next === "object") {
+        cachedPersonaState = next;
+        enhanceOpenUsagePopup();
+      }
+    } catch {} finally {
+      minimaxLimitsInFlight = false;
+    }
+  }
+
+  function enhanceOpenUsagePopup() {
+    const panels = document.querySelectorAll('[data-testid="model-quota-panel"]');
+    if (panels.length === 0) return;
+    if (!cachedPersonaState) {
+      void ensurePersonaStateLoaded().then(() => enhanceOpenUsagePopup());
+      return;
+    }
+    const accounts = Array.isArray(cachedPersonaState.accounts) ? cachedPersonaState.accounts : [];
+    if (accounts.length === 0) {
+      for (const stale of document.querySelectorAll('[data-agy-minimax-usage="1"]')) stale.remove();
+      return;
+    }
+    if (accounts.some((a) => !a?.quota)) {
+      void refreshMinimaxLimitsIfStale(false);
+    }
+
+    const sorted = [...accounts].sort((a, b) => Number(Boolean(b?.active)) - Number(Boolean(a?.active)));
+    const renderUsageBar = (label, win) => {
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;flex-direction:column;gap:2px;";
+      const pct = typeof win?.remainingFraction === "number" ? Math.max(0, Math.min(100, Math.round(win.remainingFraction * 100))) : null;
+      const top = document.createElement("div");
+      top.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;opacity:0.86;";
+      const lbl = document.createElement("span");
+      lbl.textContent = label;
+      const val = document.createElement("span");
+      val.textContent = pct !== null ? `${pct}% left` : `${win?.remaining ?? 0}/${win?.total ?? 0}`;
+      if (win?.resetTime) {
+        const r = formatResetShort(win.resetTime);
+        if (r) val.textContent += ` · ${r}`;
+      }
+      top.appendChild(lbl);
+      top.appendChild(val);
+      row.appendChild(top);
+      const track = document.createElement("div");
+      track.style.cssText = "height:4px;border-radius:999px;background:rgba(128,128,140,0.22);overflow:hidden;";
+      const fill = document.createElement("div");
+      const color = pct === null ? "#a855f7" : pct <= 15 ? "#f87171" : pct <= 35 ? "#fbbf24" : "#34d399";
+      fill.style.cssText = `height:100%;width:${pct !== null ? pct : 0}%;border-radius:999px;background:${color};`;
+      track.appendChild(fill);
+      row.appendChild(track);
+      return row;
+    };
+
+    const sig = sorted
+      .map((a) => `${a.id}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${a.quota?.fiveHour?.remainingFraction ?? ""}:${a.quota?.weekly?.remainingFraction ?? ""}`)
+      .join("|");
+
+    for (const panel of panels) {
+      let section = panel.querySelector('[data-agy-minimax-usage="1"]');
+      if (section && section.dataset.agySig === sig) continue;
+      if (!section) {
+        section = document.createElement("div");
+        section.setAttribute("data-agy-minimax-usage", "1");
+        section.className = "flex flex-col gap-1.5 border-t border-border mt-2 pt-2";
+        panel.appendChild(section);
+      }
+      section.dataset.agySig = sig;
+      section.replaceChildren();
+
+      const head = document.createElement("div");
+      head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;";
+      const left = document.createElement("div");
+      left.style.cssText = "display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;";
+      const iconWrap = document.createElement("span");
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.style.cssText = "display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex-shrink:0;";
+      iconWrap.innerHTML = MINIMAX_LOGO_SVG;
+      const title = document.createElement("span");
+      title.textContent = "MiniMax";
+      left.appendChild(iconWrap);
+      left.appendChild(title);
+
+      const refreshBtn = document.createElement("button");
+      refreshBtn.type = "button";
+      refreshBtn.className = "text-xs opacity-75 hover:opacity-100 cursor-pointer";
+      refreshBtn.style.cssText = "background:transparent;border:none;padding:0;color:inherit;";
+      refreshBtn.textContent = "Refresh";
+      refreshBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        refreshBtn.textContent = "...";
+        void refreshMinimaxLimitsIfStale(true).finally(() => {
+          refreshBtn.textContent = "Refresh";
+        });
+      });
+
+      head.appendChild(left);
+      head.appendChild(refreshBtn);
+      section.appendChild(head);
+
+      for (const acct of sorted) {
+        const card = document.createElement("div");
+        card.style.cssText = "display:flex;flex-direction:column;gap:4px;padding:6px 8px;border-radius:6px;background:rgba(128,128,140,0.08);";
+        const nameLine = document.createElement("div");
+        nameLine.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;";
+        const nameSpan = document.createElement("span");
+        nameSpan.style.fontWeight = acct.active ? "600" : "500";
+        nameSpan.textContent = acct.label || acct.userName || acct.email || "MiniMax";
+        const stateSpan = document.createElement("span");
+        stateSpan.style.cssText = "font-size:10.5px;opacity:0.7;";
+        stateSpan.textContent = acct.active ? "Active" : acct.inPool !== false ? "Pooled" : "Off";
+        nameLine.appendChild(nameSpan);
+        nameLine.appendChild(stateSpan);
+        card.appendChild(nameLine);
+
+        if (acct.quota?.fiveHour) card.appendChild(renderUsageBar("5h", acct.quota.fiveHour));
+        if (acct.quota?.weekly) card.appendChild(renderUsageBar("Weekly", acct.quota.weekly));
+        if (!acct.quota?.fiveHour && !acct.quota?.weekly) {
+          const muted = document.createElement("div");
+          muted.style.cssText = "font-size:10.5px;opacity:0.65;";
+          muted.textContent = acct.active ? "Connected · active" : "Connected · pooled";
+          card.appendChild(muted);
+        }
+        section.appendChild(card);
+      }
     }
   }
 
@@ -8061,6 +8183,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     maybeOpenWelcomeSetupModal();
     collabSync.reposition();
     enhanceOpenModelDropdown();
+    enhanceOpenUsagePopup();
     syncComposerModelTriggerLabel();
   }
 
@@ -8193,8 +8316,8 @@ html.agy-custom-theme-active .agy-btn-primary {
   document.addEventListener("keydown", onGlobalKeyDown, true);
   document.addEventListener("focusin", onComposerInteract, true);
   document.addEventListener("click", () => {
-    setTimeout(() => enhanceOpenModelDropdown(), 60);
-    setTimeout(() => enhanceOpenModelDropdown(), 180);
+    setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 60);
+    setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 180);
   }, true);
 
   function hydrateConfigAppearance(cfg, { forceTheme = false } = {}) {

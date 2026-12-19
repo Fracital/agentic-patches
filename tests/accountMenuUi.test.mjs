@@ -334,7 +334,10 @@ test("Settings nav excludes right-hand Overview panel and keeps Mods in Settings
   assert.match(src, /SETTINGS_EXCLUSIVE_LABELS/);
   assert.match(src, /function scanSettingsNavInRoots\(roots\)/);
   assert.match(src, /applyClonedNavLabelAndIcon\(\s*modsBtn,\s*"Mods",/);
-  assert.match(src, /buildMinimaxAccountsCard\(\)/);
+  assert.doesNotMatch(src, /function buildMinimaxAccountsCard\(\)/);
+  assert.match(src, /function buildMinimaxAccountRow\(/);
+  assert.match(src, /function enhanceOpenUsagePopup\(/);
+  assert.match(src, /data-agy-minimax-usage/);
   assert.match(src, /Sign in with Gemini/);
   assert.match(src, /Sign in with MiniMax/);
   assert.match(src, /function enhanceOpenModelDropdown\(\)/);
