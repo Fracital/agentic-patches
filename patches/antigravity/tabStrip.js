@@ -1462,6 +1462,82 @@
       return false;
     }
 
+    const hiddenSidebarPinnedNodes = new Set();
+
+    function markHiddenSidebarPinned(el) {
+      if (!el) return;
+      el.setAttribute?.("data-agy-hidden-sidebar-pinned", "1");
+      hiddenSidebarPinnedNodes.add(el);
+    }
+
+    function clearHiddenSidebarPinned() {
+      for (const el of hiddenSidebarPinnedNodes) {
+        el?.removeAttribute?.("data-agy-hidden-sidebar-pinned");
+      }
+      hiddenSidebarPinnedNodes.clear();
+      if (typeof document.querySelectorAll !== "function") return;
+      try {
+        for (const el of document.querySelectorAll("[data-agy-hidden-sidebar-pinned]")) {
+          el.removeAttribute?.("data-agy-hidden-sidebar-pinned");
+        }
+      } catch (_err) {
+        // Ignore selector failures in minimal synthetic DOMs.
+      }
+    }
+
+    function isPinnedHeadingElement(el) {
+      if (!el || typeof el.getAttribute !== "function") return false;
+      const text = String(el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (text === "pinned") return true;
+      const heading = el.querySelector?.("h2, h3, h4, [role='heading']");
+      if (heading) {
+        const ht = String(heading.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+        if (ht === "pinned") return true;
+      }
+      return false;
+    }
+
+    function syncNativeSidebarPinnedVisibility(nativeRows) {
+      clearHiddenSidebarPinned();
+      if (!state.tabBarEnabled) return;
+      const rows = Array.isArray(nativeRows) ? nativeRows : [];
+      const pinnedRows = [];
+      for (const row of rows) {
+        if (!row) continue;
+        const rowPinned =
+          row.getAttribute?.("data-pinned") === "true" || isInsidePinnedSidebarSection(row);
+        if (rowPinned) {
+          markHiddenSidebarPinned(row);
+          pinnedRows.push(row);
+        }
+      }
+      for (const row of pinnedRows) {
+        let cur = row;
+        for (let depth = 0; depth < 4 && cur && cur !== document.body; depth += 1) {
+          if (cur.getAttribute?.("role") === "navigation") break;
+          const prev = cur.previousElementSibling;
+          if (prev && isPinnedHeadingElement(prev)) {
+            markHiddenSidebarPinned(prev);
+          }
+          if (depth > 0 && typeof cur.querySelectorAll === "function") {
+            const innerRows = Array.from(
+              cur.querySelectorAll('[data-testid="conversation-row-sidebar"]')
+            );
+            const allPinned =
+              innerRows.length > 0 &&
+              innerRows.every((r) => r.getAttribute?.("data-agy-hidden-sidebar-pinned") === "1");
+            const hasFooter =
+              Boolean(cur.querySelector?.("#agy-sidebar-profile-bar")) ||
+              /ssh:\s*\S+/i.test(String(cur.textContent || ""));
+            if (allPinned && !hasFooter) {
+              markHiddenSidebarPinned(cur);
+            }
+          }
+          cur = cur.parentElement;
+        }
+      }
+    }
+
     function discoverTabsFromDom() {
       const activeIds = new Set(parseConvIdsFromPathname(window.location?.pathname || ""));
       const lsById = new Map();
@@ -1475,10 +1551,11 @@
       // Primary path: real Antigravity 2.41.x sidebar conversation rows.
       let nativeRows = [];
       try {
-        nativeRows = document.querySelectorAll('[data-testid="conversation-row-sidebar"]');
+        nativeRows = Array.from(document.querySelectorAll('[data-testid="conversation-row-sidebar"]'));
       } catch (_err) {
         nativeRows = [];
       }
+      syncNativeSidebarPinnedVisibility(nativeRows);
       for (const row of nativeRows) {
         if (!row) continue;
         const link = row.querySelector?.('a[href*="/c/"]');
@@ -2581,6 +2658,7 @@
 
       const horiz = Boolean(state.tabBarEnabled);
       if (!horiz) {
+        clearHiddenSidebarPinned();
         rootEl.hidden = true;
         restorePillEl.hidden = true;
         lastRenderSignature = "";
@@ -2693,6 +2771,9 @@
         rootEl.removeAttribute?.("data-mm-has-overflow");
       }
       rootEl.hidden = !state.tabBarEnabled;
+      if (!state.tabBarEnabled) {
+        clearHiddenSidebarPinned();
+      }
       restorePillEl.hidden = true;
 
       if (currentTabsTrackEl) {
@@ -2833,55 +2914,57 @@
       const actionsEl = document.createElement("div");
       actionsEl.className = "agy-tabstrip-actions";
 
-      const profileBtn = document.createElement("button");
-      profileBtn.type = "button";
-      profileBtn.className = "agy-tabstrip-profile";
-      profileBtn.title = `${profile.name} \u00b7 ${profile.plan}`;
-      profileBtn.setAttribute("aria-label", `${profile.name} ${profile.plan}`);
+      if (!state.sidebarVisible) {
+        const profileBtn = document.createElement("button");
+        profileBtn.type = "button";
+        profileBtn.className = "agy-tabstrip-profile";
+        profileBtn.title = `${profile.name} \u00b7 ${profile.plan}`;
+        profileBtn.setAttribute("aria-label", `${profile.name} ${profile.plan}`);
 
-      if (profile.avatarUrl) {
-        const avatar = document.createElement("img");
-        avatar.className = "agy-tabstrip-profile-avatar";
-        avatar.src = profile.avatarUrl;
-        avatar.alt = profile.name;
-        profileBtn.appendChild(avatar);
-      } else {
-        const dot = document.createElement("span");
-        dot.className = "agy-tabstrip-profile-avatar-dot";
-        dot.textContent = profile.initial;
-        dot.setAttribute("aria-hidden", "true");
-        profileBtn.appendChild(dot);
-      }
-
-      const profileText = document.createElement("span");
-      profileText.className = "agy-tabstrip-profile-text";
-
-      const profileName = document.createElement("span");
-      profileName.className = "agy-tabstrip-profile-name";
-      profileName.textContent = profile.name;
-      profileText.appendChild(profileName);
-
-      const profileSep = document.createElement("span");
-      profileSep.className = "agy-tabstrip-profile-sep";
-      profileSep.setAttribute("aria-hidden", "true");
-      profileSep.textContent = "\u00b7";
-      profileText.appendChild(profileSep);
-
-      const profilePlan = document.createElement("span");
-      profilePlan.className = "agy-tabstrip-profile-plan";
-      profilePlan.textContent = profile.plan;
-      profileText.appendChild(profilePlan);
-
-      profileBtn.appendChild(profileText);
-
-      profileBtn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (typeof callbacks.openProfileMenu === "function") {
-          callbacks.openProfileMenu(profileBtn);
+        if (profile.avatarUrl) {
+          const avatar = document.createElement("img");
+          avatar.className = "agy-tabstrip-profile-avatar";
+          avatar.src = profile.avatarUrl;
+          avatar.alt = profile.name;
+          profileBtn.appendChild(avatar);
+        } else {
+          const dot = document.createElement("span");
+          dot.className = "agy-tabstrip-profile-avatar-dot";
+          dot.textContent = profile.initial;
+          dot.setAttribute("aria-hidden", "true");
+          profileBtn.appendChild(dot);
         }
-      });
-      actionsEl.appendChild(profileBtn);
+
+        const profileText = document.createElement("span");
+        profileText.className = "agy-tabstrip-profile-text";
+
+        const profileName = document.createElement("span");
+        profileName.className = "agy-tabstrip-profile-name";
+        profileName.textContent = profile.name;
+        profileText.appendChild(profileName);
+
+        const profileSep = document.createElement("span");
+        profileSep.className = "agy-tabstrip-profile-sep";
+        profileSep.setAttribute("aria-hidden", "true");
+        profileSep.textContent = "\u00b7";
+        profileText.appendChild(profileSep);
+
+        const profilePlan = document.createElement("span");
+        profilePlan.className = "agy-tabstrip-profile-plan";
+        profilePlan.textContent = profile.plan;
+        profileText.appendChild(profilePlan);
+
+        profileBtn.appendChild(profileText);
+
+        profileBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (typeof callbacks.openProfileMenu === "function") {
+            callbacks.openProfileMenu(profileBtn);
+          }
+        });
+        actionsEl.appendChild(profileBtn);
+      }
 
       if (hasWinControls) {
         const winControls = document.createElement("div");
@@ -3971,11 +4054,13 @@
         }
         docEl.style?.removeProperty?.("--agy-static-cluster-w");
       }
+      clearHiddenSidebarPinned();
       if (typeof document.querySelectorAll === "function") {
         const taggedAttrs = [
           "data-agy-native-sidebar-wrap",
           "data-agy-native-sidebar-resizer",
           "data-agy-native-shell",
+          "data-agy-hidden-sidebar-pinned",
         ];
         for (const attr of taggedAttrs) {
           try {

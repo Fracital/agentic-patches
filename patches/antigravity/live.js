@@ -393,6 +393,8 @@
     const clean = String(text || "").trim().toLowerCase();
     if (!clean) return false;
     if (/^sticker\s*\d+$/.test(clean)) return true;
+    if (clean.length <= 48 && /^sticker\b/.test(clean)) return true;
+    if (/^file_44861\d+\.gif$/i.test(clean)) return true;
     if (altLower && /^sticker\b/.test(altLower) && clean === altLower) return true;
     return false;
   }
@@ -413,18 +415,40 @@
     }
   }
 
+  function markStickerWrap(el) {
+    if (!(el instanceof HTMLElement)) return;
+    el.setAttribute("data-agy-sticker-wrap", "1");
+    el.draggable = false;
+    el.setAttribute("draggable", "false");
+    if (el.style) {
+      el.style.border = "0";
+      el.style.outline = "0";
+      el.style.background = "transparent";
+      el.style.backgroundColor = "transparent";
+      el.style.borderColor = "transparent";
+      el.style.boxShadow = "none";
+    }
+    if (el.dataset?.agyStickerBound !== "1") {
+      if (el.dataset) el.dataset.agyStickerBound = "1";
+      el.addEventListener("click", blockStickerInteraction, true);
+      el.addEventListener("dragstart", blockStickerInteraction, true);
+    }
+  }
+
   function styleSticker(img) {
     if (!isStickerImg(img)) return;
-    if (img.getAttribute("data-agy-sticker") === "1") return;
+    const alreadyStyled = img.getAttribute("data-agy-sticker") === "1";
+    const parentWrapped = img.parentElement?.getAttribute?.("data-agy-sticker-wrap") === "1";
+    if (alreadyStyled && parentWrapped) return;
     const altLower = (img.getAttribute("alt") || "").trim().toLowerCase();
     img.setAttribute("data-agy-sticker", "1");
     img.draggable = false;
     img.setAttribute("draggable", "false");
     if (img.hasAttribute("title")) img.removeAttribute("title");
 
-    let wrap = null;
+    let outerWrap = null;
     let node = img.parentElement;
-    for (let depth = 0; node && depth < 4; depth += 1) {
+    for (let depth = 0; node && depth <= 4; depth += 1) {
       if (
         node.closest &&
         (node.closest(`#${MENU_ID}`) || node.closest(`#${ACCOUNTS_VIEW_ID}`))
@@ -445,18 +469,22 @@
       hideStickerCaptionsIn(node, altLower);
 
       const isInteractiveWrap = tag === "FIGURE" || tag === "BUTTON" || tag === "A" || role === "button";
-      const isSmallImgContainer =
+      const trimmedText = (node.textContent || "").trim();
+      const isStickerOnlyContainer =
         node.querySelectorAll("img").length === 1 &&
-        (node.textContent || "").trim().length <= 40;
-      if (isInteractiveWrap || (depth === 0 && isSmallImgContainer)) {
-        wrap = node;
-      }
-      if (
+        (trimmedText === "" || isStickerCaptionText(trimmedText, altLower));
+
+      if (isInteractiveWrap || isStickerOnlyContainer) {
+        markStickerWrap(node);
+        outerWrap = node;
+      } else if (
         cls.includes("bg-") ||
         cls.includes("rounded") ||
         cls.includes("border") ||
         styleAttr.includes("background")
       ) {
+        node.style.border = "0";
+        node.style.outline = "0";
         node.style.background = "transparent";
         node.style.backgroundColor = "transparent";
         node.style.borderColor = "transparent";
@@ -470,16 +498,8 @@
       sibling.setAttribute("data-agy-sticker-caption", "1");
     }
 
-    if (wrap instanceof HTMLElement) {
-      wrap.setAttribute("data-agy-sticker-wrap", "1");
-      wrap.draggable = false;
-      wrap.setAttribute("draggable", "false");
-      if (wrap.dataset.agyStickerBound !== "1") {
-        wrap.dataset.agyStickerBound = "1";
-        wrap.addEventListener("click", blockStickerInteraction, true);
-        wrap.addEventListener("dragstart", blockStickerInteraction, true);
-      }
-      const wrapNext = wrap.nextElementSibling;
+    if (outerWrap instanceof HTMLElement) {
+      const wrapNext = outerWrap.nextElementSibling;
       if (wrapNext instanceof HTMLElement && !wrapNext.querySelector("img") && isStickerCaptionText(wrapNext.textContent, altLower)) {
         wrapNext.setAttribute("data-agy-sticker-caption", "1");
       }
@@ -488,11 +508,15 @@
 
   function scanStickers(root = document) {
     if (!root || !root.querySelectorAll) return;
-    const imgs = root.querySelectorAll("img:not([data-agy-sticker-checked='1'])");
-    for (const img of imgs) {
+    for (const img of root.querySelectorAll("img:not([data-agy-sticker='1'])")) {
       if (!(img instanceof HTMLImageElement)) continue;
-      img.dataset.agyStickerChecked = "1";
       styleSticker(img);
+    }
+    for (const img of root.querySelectorAll("img[data-agy-sticker='1']")) {
+      if (!(img instanceof HTMLImageElement)) continue;
+      if (img.parentElement?.getAttribute?.("data-agy-sticker-wrap") !== "1") {
+        styleSticker(img);
+      }
     }
   }
 
@@ -1289,10 +1313,83 @@
   }
 
   // ---- Main Sidebar Bottom-Left Claude 1:1 Profile Bar (below Settings and SSH: devbox) ----
+  const SIDEBAR_SETTINGS_EXCLUDE_SELECTOR = `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`;
+  const SIDEBAR_ICON_CLASS_RE = /\b(google-symbols|material-symbols-outlined|material-symbols-rounded)\b/;
+
+  function readNonIconButtonText(el) {
+    if (!el || typeof el !== "object") return "";
+    if (el.childNodes && el.childNodes.length > 0 && typeof Node !== "undefined") {
+      const parts = [];
+      const walk = (node) => {
+        if (!node) return;
+        if (node.nodeType === 3) {
+          parts.push(node.nodeValue || "");
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        const tag = String(node.tagName || "").toUpperCase();
+        if (tag === "SVG") return;
+        const cls = typeof node.className === "string" ? node.className : "";
+        if (SIDEBAR_ICON_CLASS_RE.test(cls)) return;
+        if (node.getAttribute && node.getAttribute("aria-hidden") === "true") return;
+        for (const child of node.childNodes || []) walk(child);
+      };
+      walk(el);
+      return parts.join(" ").replace(/\s+/g, " ").trim();
+    }
+    return String(el.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function stripSettingsLabelNoise(text) {
+    return String(text || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/\s+(?:ctrl|cmd|meta|alt)\s*\+\s*[^\s]+$/i, "")
+      .replace(/^(?:settings|tune|gear|manage_accounts)\s+/i, "")
+      .replace(/\s+(?:settings|tune|gear|manage_accounts)$/i, "")
+      .trim();
+  }
+
+  function isNativeSidebarSettingsButton(el) {
+    if (!(el instanceof HTMLElement)) return false;
+    if (el.dataset?.agyRole === "ssh-pill") return false;
+    if (typeof el.closest === "function" && el.closest(SIDEBAR_SETTINGS_EXCLUDE_SELECTOR)) {
+      return false;
+    }
+    if (el.dataset?.agyHiddenNativeSettings === "1") return true;
+
+    const rawTxt = String(el.textContent || "").replace(/\s+/g, " ").trim();
+    const nonIconTxt = readNonIconButtonText(el);
+    const cleanTxt = stripSettingsLabelNoise(nonIconTxt || rawTxt);
+    const aria = String(el.getAttribute?.("aria-label") || "").trim();
+    const title = String(el.getAttribute?.("title") || "").trim();
+    const testId = String(el.getAttribute?.("data-testid") || "").trim();
+    const matches =
+      /^settings$/i.test(cleanTxt) ||
+      /^(?:settings\s+)+settings$/i.test(rawTxt) ||
+      /^(?:open\s+)?settings(?:\s*\(.*\))?$/i.test(aria) ||
+      /^(?:open\s+)?settings(?:\s*\(.*\))?$/i.test(title) ||
+      /(?:^|[-_])settings(?:$|[-_]|button)/i.test(testId);
+    if (!matches) return false;
+
+    if (typeof el.getBoundingClientRect === "function") {
+      const rect = el.getBoundingClientRect();
+      if (rect && (rect.width > 0 || rect.height > 0)) {
+        const vw = (typeof window !== "undefined" && window.innerWidth) || 1280;
+        const inSideEdge =
+          (rect.left >= 0 && rect.right <= 460) ||
+          (rect.left >= vw - 460 && rect.right <= vw + 4);
+        if (!inSideEdge) return false;
+      }
+    }
+    return true;
+  }
+
   function findMainSidebarFooterTarget() {
     if (!document.body) return null;
     const vh = window.innerHeight || 800;
-    const candidates = document.querySelectorAll("button, a, [role='button']");
+    const vw = window.innerWidth || 1280;
+    const candidates = document.querySelectorAll("button, a, [role='button'], [data-testid*='settings' i]");
     let settingsBtn = null;
     let settingsBottom = -1;
     let sshBtn = null;
@@ -1303,23 +1400,20 @@
       // Cheap text/role check first to avoid forcing layout via getBoundingClientRect on every button.
       const isSshRole = el.dataset?.agyRole === "ssh-pill";
       const txt = isSshRole ? "" : (el.textContent || "").replace(/\s+/g, " ").trim();
-      const aria = isSshRole ? "" : (el.getAttribute("aria-label") || "").trim();
       const isAlreadyHiddenSettings = el.dataset?.agyHiddenNativeSettings === "1";
-      const isSettings =
-        isAlreadyHiddenSettings || (!isSshRole && (/^settings$/i.test(txt) || /^settings$/i.test(aria)));
+      const isSettings = isNativeSidebarSettingsButton(el);
       const isSsh = isSshRole || (/^ssh:\s*\S+/i.test(txt) && txt.length <= 48);
       if (!isSettings && !isSsh) continue;
-      if (
-        el.closest(
-          `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`
-        )
-      ) {
+      if (el.closest(SIDEBAR_SETTINGS_EXCLUDE_SELECTOR)) {
         continue;
       }
       if (!isAlreadyHiddenSettings) {
         const rect = el.getBoundingClientRect();
         if (rect.width < 20 || rect.height < 16 || rect.height > 80) continue;
-        if (rect.left < 0 || rect.right > 420) continue;
+        const inSideEdge =
+          (rect.left >= 0 && rect.right <= 420) ||
+          (rect.left >= vw - 420 && rect.right <= vw + 4);
+        if (!inSideEdge) continue;
         if (rect.top < vh * 0.45) continue;
 
         if (isSettings) {
@@ -1385,24 +1479,27 @@
       restoreHiddenNativeSidebarSettings();
       return;
     }
-    const targetBtn =
-      settingsBtn ||
-      findNativeSidebarButton((el) => {
-        if (el.dataset?.agyHiddenNativeSettings === "1") return true;
-        const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
-        const aria = (el.getAttribute("aria-label") || "").trim();
-        return /^settings$/i.test(txt) || /^settings$/i.test(aria);
-      });
-    if (!(targetBtn instanceof HTMLElement)) return;
-    targetBtn.dataset.agyHiddenNativeSettings = "1";
-    const parent = targetBtn.parentElement;
-    if (
-      parent &&
-      parent !== document.body &&
-      parent.children.length === 1 &&
-      !parent.querySelector(`#${SIDEBAR_PROFILE_BAR_ID}`)
-    ) {
-      parent.dataset.agyHiddenNativeSettingsWrap = "1";
+    const matches = new Set();
+    if (settingsBtn instanceof HTMLElement) {
+      matches.add(settingsBtn);
+    }
+    for (const el of document.querySelectorAll("button, a, [role='button'], [data-testid*='settings' i]")) {
+      if (isNativeSidebarSettingsButton(el)) {
+        matches.add(el);
+      }
+    }
+    for (const targetBtn of matches) {
+      targetBtn.dataset.agyHiddenNativeSettings = "1";
+      const parent = targetBtn.parentElement;
+      if (
+        parent &&
+        parent !== document.body &&
+        parent.children.length === 1 &&
+        !parent.querySelector(`#${SIDEBAR_PROFILE_BAR_ID}`) &&
+        !/ssh:\s*\S+/i.test(String(parent.textContent || ""))
+      ) {
+        parent.dataset.agyHiddenNativeSettingsWrap = "1";
+      }
     }
   }
 
@@ -7488,11 +7585,9 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function clickNativeSettingsButton() {
-    const btn = findNativeSidebarButton((el) => {
-      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
-      const aria = (el.getAttribute("aria-label") || "").trim();
-      return /^settings$/i.test(txt) || /^settings$/i.test(aria);
-    });
+    const btn =
+      document.querySelector("[data-agy-hidden-native-settings='1']") ||
+      findNativeSidebarButton(isNativeSidebarSettingsButton);
     if (btn) btn.click();
     return Boolean(btn);
   }
@@ -7629,6 +7724,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       window.__agyMultiMonitorUi.setCallbacks?.({
         onStateChange: () => {
           syncTabStripProfileAndMm();
+          ensureSidebarProfileBar();
           if (mmTabActive) renderMultiMonitorViewContent();
         },
         onRender: () => {
@@ -7638,6 +7734,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       window.__agyMultiMonitorUi.init({
         onStateChange: () => {
           syncTabStripProfileAndMm();
+          ensureSidebarProfileBar();
           if (mmTabActive) renderMultiMonitorViewContent();
         },
         onRender: () => {
@@ -7758,6 +7855,9 @@ html.agy-custom-theme-active .agy-btn-primary {
           planLabel: plan,
           avatarUrl: getAvatarUrl(),
         }),
+        onStateChange: () => {
+          ensureSidebarProfileBar();
+        },
       });
       if (!tabStripAndMmBound) {
         tabStripAndMmBound = true;

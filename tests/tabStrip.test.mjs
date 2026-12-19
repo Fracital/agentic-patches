@@ -658,7 +658,7 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   const calls = [];
 
   env.api.init({
-    initialState: { position: "top", visible: true },
+    initialState: { position: "top", visible: true, sidebarVisible: false },
     callbacks: {
       toggleMultiMonitor: () => calls.push("toggleMultiMonitor"),
       openMultiMonitorSettings: () => calls.push("openMultiMonitorSettings"),
@@ -693,7 +693,7 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   assert.equal(pill.hidden, true);
   assert.equal(env.document.documentElement.dataset.agySidebarPos, "top");
   assert.equal(env.document.documentElement.dataset.agyCustomSidebar, "1");
-  assert.equal(env.document.documentElement.dataset.agySidebarHidden, "0");
+  assert.equal(env.document.documentElement.dataset.agySidebarHidden, "1");
 
   // No custom monogram pinned strip, zero monitor badges, no duplicate sidebar toggle button, and minimal profile pill rendered.
   assert.equal(root.querySelector(".agy-tabstrip-pinned"), null);
@@ -726,7 +726,7 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   env.api.setVisible(false);
   assert.equal(root.hidden, false);
   assert.equal(pill.hidden, true);
-  assert.equal(env.document.documentElement.dataset.agySidebarHidden, "0");
+  assert.equal(env.document.documentElement.dataset.agySidebarHidden, "1");
 
   // Right-click tab opens context menu without Pin Tab, with group, inline New Folder Group, monitor move, split, close.
   const tabMenu = env.api.openContextMenu({ x: 120, y: 80 }, { kind: "tab", convId: "c2", tab: { id: "c2" } });
@@ -783,7 +783,7 @@ test("tabStrip renders zero dots on idle/running/unread tabs and keeps legacy ca
   const env = createMockDomEnv({ initialStorage: {} });
   const events = [];
   env.api.init({
-    initialState: { position: "top", visible: true },
+    initialState: { position: "top", visible: true, sidebarVisible: false },
     callbacks: {
       openConversation: (id) => events.push(`open:${id}`),
       newConversation: () => events.push("new"),
@@ -899,7 +899,7 @@ test("tabStrip converts vertical wheel to horizontal scroll, preserves scrollLef
   const env = createMockDomEnv({ initialStorage: {} });
   const events = [];
   env.api.init({
-    initialState: { position: "top", visible: true },
+    initialState: { position: "top", visible: true, sidebarVisible: false },
     callbacks: {
       onNewChat: () => events.push("new"),
       onCloseTab: (id) => events.push(`close:${id}`),
@@ -983,7 +983,7 @@ test("render memoization keeps the same tab DOM node when data, profile, and mul
   const profile = { name: "Darcy Reed", plan: "Ultra", avatarUrl: "" };
   const mm = { active: true, tabMonitors: { t1: 1 } };
   env.api.init({
-    initialState: { position: "top", visible: true },
+    initialState: { position: "top", visible: true, sidebarVisible: false },
     profile,
     multiMonitor: mm,
     dataOverride: {
@@ -1131,7 +1131,7 @@ test("dragging a tab onto the main viewport triggers onDropSplitPane and cleans 
   const drops = [];
   env.window.innerWidth = 1000;
   env.api.init({
-    initialState: { position: "top", visible: true },
+    initialState: { position: "top", visible: true, sidebarVisible: false },
     callbacks: {
       onDropSplitPane: (id, zone) => drops.push([id, zone]),
     },
@@ -1764,5 +1764,50 @@ test("native sidebar rows are directly draggable and reorder both sidebar CSS or
   assert.deepEqual([...env.api.getState().tabOrder], ["sb", "sa"]);
   assert.equal(rowB.style.order, "0");
   assert.equal(rowA.style.order, "1");
+  env.api.destroy();
+});
+
+test("tab bar omits profile chip when sidebar is visible and hides redundant sidebar pinned rows", () => {
+  const env = createMockDomEnv();
+  const nav = env.document.createElement("div");
+  nav.setAttribute("role", "navigation");
+  const pinnedHeading = env.document.createElement("h3");
+  pinnedHeading.textContent = "Pinned";
+  const pinnedRow = env.document.createElement("div");
+  pinnedRow.setAttribute("data-testid", "conversation-row-sidebar");
+  pinnedRow.setAttribute("data-cascade-id", "pin-1");
+  pinnedRow.setAttribute("data-pinned", "true");
+  pinnedRow.textContent = "Pinned Chat";
+  const recentHeading = env.document.createElement("h3");
+  recentHeading.textContent = "Recent";
+  const recentRow = env.document.createElement("div");
+  recentRow.setAttribute("data-testid", "conversation-row-sidebar");
+  recentRow.setAttribute("data-cascade-id", "rec-1");
+  recentRow.textContent = "Recent Chat";
+  nav.appendChild(pinnedHeading);
+  nav.appendChild(pinnedRow);
+  nav.appendChild(recentHeading);
+  nav.appendChild(recentRow);
+  env.document.body.appendChild(nav);
+
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  assert.equal(root.querySelector(".agy-tabstrip-profile"), null);
+  assert.equal(pinnedRow.getAttribute("data-agy-hidden-sidebar-pinned"), "1");
+  assert.equal(pinnedHeading.getAttribute("data-agy-hidden-sidebar-pinned"), "1");
+  assert.equal(recentRow.getAttribute("data-agy-hidden-sidebar-pinned"), null);
+
+  // Turning off the tab bar restores sidebar pinned rows and header.
+  env.api.setTabBarEnabled(false);
+  env.api.refresh();
+  assert.equal(pinnedRow.getAttribute("data-agy-hidden-sidebar-pinned"), null);
+  assert.equal(pinnedHeading.getAttribute("data-agy-hidden-sidebar-pinned"), null);
+
+  // Re-enabling the tab bar with sidebar hidden restores the tab-bar profile chip.
+  env.api.setTabBarEnabled(true);
+  env.api.setSidebarVisible(false);
+  assert.ok(root.querySelector(".agy-tabstrip-profile"));
   env.api.destroy();
 });

@@ -334,3 +334,239 @@ test("profile dropdown exposes Mods shortcut with modal fallback and Settings na
   assert.match(src, /const modsWalker = document\.createTreeWalker\(modsBtn, NodeFilter\.SHOW_TEXT\)/);
   assert.equal((src.match(/let tabAutocompleteHandle = null;/g) || []).length, 1);
 });
+
+test("isNativeSidebarSettingsButton matches icon-prefixed and aria-labeled Settings buttons without touching SSH pill", () => {
+  const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  const start = src.indexOf("const SIDEBAR_SETTINGS_EXCLUDE_SELECTOR =");
+  const end = src.indexOf("\n  function findMainSidebarFooterTarget()", start);
+  assert.ok(start > 0 && end > start, "settings helper block present in live.js");
+
+  class MockHTMLElement {
+    constructor({ textContent = "", ariaLabel = "", title = "", testId = "", dataset = {}, childNodes = [], rect = null } = {}) {
+      this.textContent = textContent;
+      this.dataset = { ...dataset };
+      this.childNodes = childNodes;
+      this._attrs = { "aria-label": ariaLabel, title, "data-testid": testId };
+      this._rect = rect || { left: 10, right: 200, top: 700, bottom: 736, width: 190, height: 36 };
+    }
+    getAttribute(name) {
+      return this._attrs[name] || "";
+    }
+    closest() {
+      return null;
+    }
+    getBoundingClientRect() {
+      return this._rect;
+    }
+  }
+
+  const fn = new Function(
+    "HTMLElement",
+    "Node",
+    "window",
+    "MENU_ID",
+    "SIDEBAR_PROFILE_BAR_ID",
+    "ACCOUNTS_VIEW_ID",
+    "MODS_VIEW_ID",
+    "MM_VIEW_ID",
+    "APPEARANCE_PANEL_ID",
+    "SETUP_BACKDROP_ID",
+    "ADD_ACCOUNT_BACKDROP_ID",
+    `${src.slice(start, end)}\nreturn { isNativeSidebarSettingsButton };`
+  );
+  const { isNativeSidebarSettingsButton } = fn(
+    MockHTMLElement,
+    { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    { innerWidth: 1280 },
+    "agy-menu",
+    "agy-sidebar-profile-bar",
+    "agy-accounts",
+    "agy-mods",
+    "agy-mm",
+    "agy-appearance",
+    "agy-setup",
+    "agy-add-account"
+  );
+
+  // Material Symbols icon + label ("settings Settings")
+  const iconBtn = new MockHTMLElement({
+    textContent: "settings Settings",
+    childNodes: [
+      { nodeType: 1, tagName: "SPAN", className: "google-symbols", getAttribute: () => "", childNodes: [{ nodeType: 3, nodeValue: "settings" }] },
+      { nodeType: 1, tagName: "SPAN", className: "", getAttribute: () => "", childNodes: [{ nodeType: 3, nodeValue: "Settings" }] },
+    ],
+  });
+  assert.equal(isNativeSidebarSettingsButton(iconBtn), true);
+
+  // Aria-labeled button with empty visible text
+  const ariaBtn = new MockHTMLElement({ textContent: "", ariaLabel: "Open Settings" });
+  assert.equal(isNativeSidebarSettingsButton(ariaBtn), true);
+
+  // Shortcut suffix
+  const shortcutBtn = new MockHTMLElement({ textContent: "Settings Ctrl+," });
+  assert.equal(isNativeSidebarSettingsButton(shortcutBtn), true);
+
+  // Right-docked sidebar Settings button with data-testid
+  const rightBtn = new MockHTMLElement({
+    textContent: "",
+    testId: "settings-button",
+    rect: { left: 1080, right: 1260, top: 700, bottom: 736, width: 180, height: 36 },
+  });
+  assert.equal(isNativeSidebarSettingsButton(rightBtn), true);
+
+  // SSH: devbox pill must never match
+  const sshBtn = new MockHTMLElement({ textContent: "SSH: devbox", dataset: { agyRole: "ssh-pill" } });
+  assert.equal(isNativeSidebarSettingsButton(sshBtn), false);
+  const sshPlainBtn = new MockHTMLElement({ textContent: "SSH: devbox" });
+  assert.equal(isNativeSidebarSettingsButton(sshPlainBtn), false);
+
+  // Button in the middle main editor area must not match
+  const mainAreaBtn = new MockHTMLElement({
+    textContent: "Settings",
+    rect: { left: 560, right: 680, top: 20, bottom: 52, width: 120, height: 32 },
+  });
+  assert.equal(isNativeSidebarSettingsButton(mainAreaBtn), false);
+
+  // Already-hidden button stays matched regardless of geometry
+  const hiddenBtn = new MockHTMLElement({
+    textContent: "Settings",
+    dataset: { agyHiddenNativeSettings: "1" },
+    rect: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
+  });
+  assert.equal(isNativeSidebarSettingsButton(hiddenBtn), true);
+});
+
+test("sidebar keeps Darcy Reed profile bar while hiding tab-bar profile chip and redundant pinned rows", () => {
+  const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  const css = fs.readFileSync(LIVE_CSS_PATH, "utf8");
+
+  assert.match(
+    css,
+    /html\[data-agy-sidebar-visible="1"\]\s+\.agy-tabstrip-profile[^{]*\{[^}]*display:\s*none\s*!important;/s
+  );
+  assert.match(
+    css,
+    /html\[data-agy-tabbar-enabled="1"\]\s+\[data-agy-hidden-sidebar-pinned="1"\][^{]*\{[^}]*display:\s*none\s*!important;/s
+  );
+  assert.doesNotMatch(
+    css,
+    /html\[data-agy-tabbar-enabled="1"\]\[data-agy-tabbar-pos="top"\]\s+#agy-sidebar-profile-bar/
+  );
+  assert.match(src, /function ensureSidebarProfileBar\(\)\s*\{\s*let bar = document\.getElementById\(SIDEBAR_PROFILE_BAR_ID\);\s*if\s*\(!isModEnabled\("darcyIdentity"\)\)/);
+  assert.match(src, /document\.querySelector\("\[data-agy-hidden-native-settings='1'\]"\)/);
+});
+
+test("sticker styling uses descendant figure rules and strips nested card borders and filename captions", () => {
+  const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  const css = fs.readFileSync(LIVE_CSS_PATH, "utf8");
+
+  assert.match(css, /figure:has\(img\[src\*="file_44861"\]\)/);
+  assert.match(css, /\[data-agy-sticker-wrap="1"\]\s*>\s*:not\(:has\(img\)\):not\(img\)/);
+  assert.match(css, /figure:has\(img\[src\*="file_44861"\]\)\s+figcaption/);
+
+  const start = src.indexOf("function isStickerImg(img)");
+  const end = src.indexOf("\n  // ---- Formatting & Avatar Helpers ----", start);
+  assert.ok(start > 0 && end > start, "sticker helpers present in live.js");
+
+  class MockEl {
+    constructor(tag, { attrs = {}, className = "", textContent = "", children = [] } = {}) {
+      this.tagName = tag.toUpperCase();
+      this._attrs = { ...attrs };
+      this.className = className;
+      this._textContent = textContent;
+      this.children = [];
+      this.parentElement = null;
+      this.dataset = {};
+      this.style = {};
+      this.draggable = true;
+      for (const c of children) this.appendChild(c);
+    }
+    appendChild(child) {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    get textContent() {
+      return this.children.length > 0 ? this.children.map((c) => c.textContent).join(" ") : this._textContent;
+    }
+    getAttribute(k) {
+      return this._attrs[k] ?? null;
+    }
+    setAttribute(k, v) {
+      this._attrs[k] = String(v);
+    }
+    hasAttribute(k) {
+      return Object.prototype.hasOwnProperty.call(this._attrs, k);
+    }
+    removeAttribute(k) {
+      delete this._attrs[k];
+    }
+    closest() {
+      return null;
+    }
+    addEventListener() {}
+    get nextElementSibling() {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return this.parentElement.children[idx + 1] || null;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    querySelectorAll(sel) {
+      const tags = new Set(sel.split(",").map((s) => s.trim().toUpperCase()));
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (tags.has(c.tagName)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+  }
+  class MockImg extends MockEl {
+    constructor(attrs) {
+      super("img", { attrs });
+    }
+  }
+
+  const fn = new Function(
+    "HTMLElement",
+    "HTMLImageElement",
+    "MENU_ID",
+    "ACCOUNTS_VIEW_ID",
+    `${src.slice(start, end)}\nreturn { isStickerCaptionText, styleSticker };`
+  );
+  const { isStickerCaptionText, styleSticker } = fn(MockEl, MockImg, "agy-menu", "agy-accounts");
+
+  assert.equal(isStickerCaptionText("Sticker 2", "sticker 2"), true);
+  assert.equal(isStickerCaptionText("file_4486136.gif", "sticker 2"), true);
+  assert.equal(isStickerCaptionText("Normal prose sentence", "sticker 2"), false);
+
+  const img1 = new MockImg({ alt: "Sticker 2", src: "/brain/file_4486136.gif" });
+  const innerDiv = new MockEl("div", { className: "border rounded", children: [img1] });
+  const capDiv = new MockEl("div", { textContent: "Sticker 2" });
+  const card = new MockEl("div", { className: "border bg-card", children: [innerDiv, capDiv] });
+  const proseMsg = new MockEl("div", {
+    className: "prose",
+    children: [new MockEl("p", { textContent: "Hello master!" }), card],
+  });
+  styleSticker(img1);
+  assert.equal(innerDiv.getAttribute("data-agy-sticker-wrap"), "1");
+  assert.equal(card.getAttribute("data-agy-sticker-wrap"), "1");
+  assert.equal(card.style.border, "0");
+  assert.equal(card.style.background, "transparent");
+  assert.equal(capDiv.getAttribute("data-agy-sticker-caption"), "1");
+  assert.equal(proseMsg.getAttribute("data-agy-sticker-wrap"), null);
+
+  const img2 = new MockImg({ alt: "Sticker 5", src: "/brain/file_4486135.gif" });
+  const figInner = new MockEl("div", { children: [img2] });
+  const figCap = new MockEl("figcaption", { textContent: "file_4486135.gif" });
+  const fig = new MockEl("figure", { children: [figInner, figCap] });
+  styleSticker(img2);
+  assert.equal(figInner.getAttribute("data-agy-sticker-wrap"), "1");
+  assert.equal(fig.getAttribute("data-agy-sticker-wrap"), "1");
+  assert.equal(figCap.getAttribute("data-agy-sticker-caption"), "1");
+});

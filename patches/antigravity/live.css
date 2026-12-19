@@ -34,10 +34,10 @@ img[src*="/stickers/"] {
 }
 
 [data-agy-sticker-wrap="1"],
-figure:has(> img[alt^="Sticker "]),
-figure:has(> img[src*="/stickers/"]),
-figure:has(> img[src*="NekoWaifu"]),
-figure:has(> img[src*="file_44861"]) {
+figure:has(img[alt^="Sticker "]),
+figure:has(img[src*="/stickers/"]),
+figure:has(img[src*="NekoWaifu"]),
+figure:has(img[src*="file_44861"]) {
   display: inline-flex !important;
   align-items: center !important;
   width: auto !important;
@@ -59,9 +59,15 @@ figure:has(> img[src*="file_44861"]) {
 
 [data-agy-sticker-caption="1"],
 [data-agy-sticker-wrap="1"] figcaption,
-figure:has(> img[alt^="Sticker "]) figcaption,
-figure:has(> img[src*="/stickers/"]) figcaption,
-figure:has(> img[src*="NekoWaifu"]) figcaption,
+[data-agy-sticker-wrap="1"] > :not(:has(img)):not(img),
+figure:has(img[alt^="Sticker "]) figcaption,
+figure:has(img[alt^="Sticker "]) > :not(:has(img)):not(img),
+figure:has(img[src*="/stickers/"]) figcaption,
+figure:has(img[src*="/stickers/"]) > :not(:has(img)):not(img),
+figure:has(img[src*="NekoWaifu"]) figcaption,
+figure:has(img[src*="NekoWaifu"]) > :not(:has(img)):not(img),
+figure:has(img[src*="file_44861"]) figcaption,
+figure:has(img[src*="file_44861"]) > :not(:has(img)):not(img),
 img[alt^="Sticker "] + figcaption,
 img[src*="/stickers/"] + figcaption {
   display: none !important;
@@ -3100,7 +3106,9 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
 
 /* Main sidebar bottom-left Claude 1:1 profile bar (below Settings and SSH: devbox) */
 [data-agy-hidden-native-settings="1"],
-[data-agy-hidden-native-settings-wrap="1"] {
+[data-agy-hidden-native-settings-wrap="1"],
+html[data-agy-sidebar-visible="1"] .agy-tabstrip-profile,
+html[data-agy-tabbar-enabled="1"] [data-agy-hidden-sidebar-pinned="1"] {
   display: none !important;
 }
 #agy-sidebar-profile-bar {
