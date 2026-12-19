@@ -1192,3 +1192,17 @@ test("live.js conflict pill climbs up to 6 levels and unhides reused non-conflic
   assert.match(liveSrc, /hiddenEl\.removeAttribute\("data-agy-hidden-conflict"\)/);
   assert.match(liveSrc, /AbortSignal\.timeout\(8000\)/);
 });
+
+test("live.js syncComposerModelTriggerLabel resolves active convId before reading cache and preserves newer proxy state", () => {
+  const liveSrc = fs.readFileSync(new URL("../patches/antigravity/live.js", import.meta.url), "utf8");
+  assert.match(liveSrc, /let personaStateInFlightConvId = null;/);
+  assert.match(liveSrc, /if \(tv && hostTs > stTs\)/);
+  assert.match(liveSrc, /button\[aria-label\*='queue' i\]/);
+  const fnStart = liveSrc.indexOf("function syncComposerModelTriggerLabel()");
+  assert.ok(fnStart >= 0);
+  const fnSlice = liveSrc.slice(fnStart, fnStart + 1800);
+  assert.ok(
+    fnSlice.indexOf("getActiveConversationId(modelBtn)") < fnSlice.indexOf("cachedPersonaState?.activeVariantId"),
+    "curConvId must be resolved before reading cachedPersonaState?.activeVariantId"
+  );
+});

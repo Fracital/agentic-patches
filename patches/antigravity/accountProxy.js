@@ -515,13 +515,17 @@ function applyNeonModelLockToAvailableModels(payload) {
         !e?.isInternal
     );
     if (!hasVisibleOrchestrator && refGeminiModel) {
+      const synth = {
+        ...refGeminiModel,
+        displayName: "Orchestrator (Neon)",
+        isInternal: false,
+        isRecommended: false,
+      };
+      // Do not copy MODEL_PLACEHOLDER_M533 onto the synthesized entry, or
+      // language_server sees a duplicate model key collision.
+      delete synth.model;
       out.models["gemini-pro-orchestrator-neon"] = applyOrchestratorIconMetadata(
-        {
-          ...refGeminiModel,
-          displayName: "Orchestrator (Neon)",
-          isInternal: false,
-          isRecommended: false,
-        },
+        synth,
         refGeminiModel
       );
     }
@@ -2545,6 +2549,64 @@ class AccountProxyManager {
         }
       }
     }
+    if (bundle.personaMod && typeof bundle.personaMod === "object") {
+      try {
+        const curPm = this.getAgenticConfig()?.personaMod || {};
+        const mergedThreads = {
+          ...(curPm.threadVariants && typeof curPm.threadVariants === "object" && !Array.isArray(curPm.threadVariants)
+            ? curPm.threadVariants
+            : {}),
+        };
+        if (
+          bundle.personaMod.threadVariants &&
+          typeof bundle.personaMod.threadVariants === "object" &&
+          !Array.isArray(bundle.personaMod.threadVariants)
+        ) {
+          for (const [k, v] of Object.entries(bundle.personaMod.threadVariants)) {
+            const key = String(k || "").trim().toLowerCase();
+            if (!key || !v || typeof v !== "object") continue;
+            const prev = mergedThreads[key];
+            const prevTs = Number(prev?.updatedAtMs || 0);
+            const nextTs = Number(v.updatedAtMs || 0);
+            if (!prev || nextTs >= prevTs) {
+              if (String(v.activeVariantId || "").trim()) {
+                mergedThreads[key] = {
+                  activeVariantId: String(v.activeVariantId).trim(),
+                  thinkingLevel: personaMod.normalizeThinkingLevel(v.thinkingLevel || ""),
+                  updatedAtMs: nextTs || Date.now(),
+                };
+              } else {
+                delete mergedThreads[key];
+              }
+            }
+          }
+        }
+        const pmPatch = {
+          threadVariants: personaMod.pruneThreadVariants(mergedThreads, 200),
+        };
+        if (
+          bundle.personaMod.personaBaseModels &&
+          typeof bundle.personaMod.personaBaseModels === "object" &&
+          !Array.isArray(bundle.personaMod.personaBaseModels)
+        ) {
+          pmPatch.personaBaseModels = {
+            ...(curPm.personaBaseModels && typeof curPm.personaBaseModels === "object" ? curPm.personaBaseModels : {}),
+            ...bundle.personaMod.personaBaseModels,
+          };
+        }
+        if (bundle.personaMod.pendingNewThreadVariant && typeof bundle.personaMod.pendingNewThreadVariant === "object") {
+          const curPendingTs = Number(curPm.pendingNewThreadVariant?.updatedAtMs || 0);
+          const nextPendingTs = Number(bundle.personaMod.pendingNewThreadVariant.updatedAtMs || 0);
+          if (nextPendingTs >= curPendingTs) {
+            pmPatch.pendingNewThreadVariant = bundle.personaMod.pendingNewThreadVariant;
+          }
+        }
+        this.saveAgenticConfig({ personaMod: pmPatch });
+        filesWritten += 1;
+      } catch (err) {
+        try { console.error("[accountProxy] personaMod merge error:", err?.message || err); } catch {}
+      }
+    }
     const hasCoreProfiles = Boolean(
       bundle && typeof bundle === "object" && bundle.profiles && typeof bundle.profiles === "object"
     );
@@ -4185,6 +4247,14 @@ class AccountProxyManager {
       conversationId: cid,
       activeVariantId: settings.activeVariantId,
       thinkingLevel: settings.thinkingLevel,
+      threadUpdatedAtMs:
+        cid && settings.threadVariants?.[cid]
+          ? Number(settings.threadVariants[cid].updatedAtMs || 0)
+          : !cid && settings.pendingNewThreadVariant
+            ? Number(settings.pendingNewThreadVariant.updatedAtMs || 0)
+            : 0,
+      threadVariants: settings.threadVariants || {},
+      pendingNewThreadVariant: settings.pendingNewThreadVariant || null,
       lastRoute,
       useMinimaxCodePrompt: settings.useMinimaxCodePrompt,
       useMinimaxCodeToolDefs: settings.useMinimaxCodeToolDefs,
@@ -4347,6 +4417,7 @@ class AccountProxyManager {
           cfgPatch.mods = { ...(curMods && typeof curMods === "object" ? curMods : {}), personaMod: body.enabled };
         }
         this.saveAgenticConfig(cfgPatch);
+        this.emitStateChange();
         sendJson(200, this.buildPersonaStatePayload(null, reqCid));
         return;
       }
@@ -5043,20 +5114,27 @@ class AccountProxyManager {
                     Object.entries(obj?.models || {}).some(([id, entry]) =>
                       isOrchestratorModelEntry(id, entry)
                     );
+                  const hasCoreNeonModels = (obj) =>
+                    Boolean(obj?.models?.[NEON_LOCK_DEFAULT_MODEL]) &&
+                    Object.keys(obj?.models || {}).some((id) => /helium/i.test(id)) &&
+                    Object.keys(obj?.models || {}).some((id) => /claude[-_]?sonnet/i.test(id));
                   const isKeptFamily = (id, entry) =>
                     isOrchestratorModelEntry(id, entry) ||
-                    /(?:helium|hydrogen)/i.test(String(id || "")) ||
-                    /(?:helium|hydrogen)/i.test(String(entry?.displayName || ""));
+                    /(?:neon|helium|hydrogen|claude)/i.test(String(id || "")) ||
+                    /(?:neon|helium|hydrogen|claude)/i.test(String(entry?.displayName || ""));
                   const mergeMissingFamilies = (target, donor) => {
                     if (!donor || typeof donor !== "object") return false;
                     let added = false;
                     if (donor.models && typeof donor.models === "object") {
                       if (!target.models || typeof target.models !== "object") target.models = {};
                       for (const [mid, mentry] of Object.entries(donor.models)) {
-                        if (!Object.prototype.hasOwnProperty.call(target.models, mid) && isKeptFamily(mid, mentry)) {
+                        const shouldMerge =
+                          isKeptFamily(mid, mentry) ||
+                          mid === NEON_LOCK_DEFAULT_MODEL ||
+                          isNeonLockAllowedModel(mid, mentry);
+                        if (!Object.prototype.hasOwnProperty.call(target.models, mid) && shouldMerge) {
                           target.models[mid] = mentry;
                           if (
-                            isOrchestratorModelEntry(mid, mentry) &&
                             !NEON_LOCK_HELIUM_ORCHESTRATOR_RE.test(mid) &&
                             Array.isArray(target.agentModelSorts?.[0]?.groups?.[0]?.modelIds) &&
                             !target.agentModelSorts[0].groups[0].modelIds.includes(mid)
@@ -5078,7 +5156,7 @@ class AccountProxyManager {
                     }
                     return added;
                   };
-                  if (!hasOrchestrator(parsed) && Object.keys(parsed.models || {}).length >= 10) {
+                  if ((!hasOrchestrator(parsed) || !hasCoreNeonModels(parsed)) && Object.keys(parsed.models || {}).length >= 1) {
                     let extraProbes = 0;
                     for (const altName of googleCandidates) {
                       if (altName === pName || extraProbes >= 4) continue;
@@ -5089,12 +5167,12 @@ class AccountProxyManager {
                         if (altResp.statusCode >= 200 && altResp.statusCode < 300) {
                           const altParsed = JSON.parse(altResp.body.toString("utf8"));
                           mergeMissingFamilies(parsed, altParsed);
-                          if (hasOrchestrator(parsed)) break;
+                          if (hasOrchestrator(parsed) && hasCoreNeonModels(parsed)) break;
                         }
                       } catch {}
                     }
                   }
-                  if (!hasOrchestrator(parsed) && Buffer.isBuffer(this.availableModelsCache?.payloadBuf)) {
+                  if ((!hasOrchestrator(parsed) || !hasCoreNeonModels(parsed)) && Buffer.isBuffer(this.availableModelsCache?.payloadBuf)) {
                     try {
                       const prevParsed = JSON.parse(this.availableModelsCache.payloadBuf.toString("utf8"));
                       mergeMissingFamilies(parsed, prevParsed);
@@ -6071,7 +6149,7 @@ function isRateLimitResponse(statusCode, bodyText) {
 
 const MODEL_UNAVAILABLE_404_RE = /model|not[_\s-]?found|unavailable|requested entity/i;
 const MODEL_UNAVAILABLE_400_RE =
-  /model.*(?:unavailable|not found|not supported)|does not have access to model|requested entity was not found/i;
+  /model.*(?:unavailable|not[_\s-]?available|not[_\s-]?found|not[_\s-]?supported)|(?:unsupported|invalid|unavailable)\s+model|does not have access to model|requested entity was not found|model[_\s-]?unavailable/i;
 
 function isModelUnavailableResponse(statusCode, bodyText) {
   if (statusCode === 503) return true;
@@ -7641,6 +7719,28 @@ function buildLocalCredentialBundle() {
         } catch {}
       }
       return out;
+    })(),
+    personaMod: (() => {
+      try {
+        const cfg = readJsonSafe(getAgenticConfigFile(), {});
+        const pm = cfg?.personaMod && typeof cfg.personaMod === "object" ? cfg.personaMod : null;
+        if (!pm) return null;
+        return {
+          threadVariants:
+            pm.threadVariants && typeof pm.threadVariants === "object" && !Array.isArray(pm.threadVariants)
+              ? pm.threadVariants
+              : {},
+          personaBaseModels:
+            pm.personaBaseModels && typeof pm.personaBaseModels === "object" && !Array.isArray(pm.personaBaseModels)
+              ? pm.personaBaseModels
+              : {},
+          pendingNewThreadVariant:
+            pm.pendingNewThreadVariant && typeof pm.pendingNewThreadVariant === "object"
+              ? pm.pendingNewThreadVariant
+              : null,
+        };
+      } catch {}
+      return null;
     })(),
   };
 }
