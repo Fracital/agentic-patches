@@ -13,8 +13,70 @@ if [[ -L "${ACTIVE_PORT_FILE}" ]]; then
   rm -f "${ACTIVE_PORT_FILE}"
 fi
 
-export DISPLAY="${DISPLAY:-:11}"
-export XAUTHORITY="${XAUTHORITY:-/home/dev/.Xauthority}"
+XVFB_PID=""
+CHROME_PID=""
+
+cleanup() {
+  rm -f "${ACTIVE_PORT_FILE}" 2>/dev/null || true
+  if [[ -n "${CHROME_PID}" ]]; then
+    kill "${CHROME_PID}" 2>/dev/null || true
+    wait "${CHROME_PID}" 2>/dev/null || true
+  fi
+  if [[ -n "${XVFB_PID}" ]]; then
+    kill "${XVFB_PID}" 2>/dev/null || true
+    wait "${XVFB_PID}" 2>/dev/null || true
+  fi
+}
+trap cleanup INT TERM EXIT
+
+if [[ "${AGY_CDP_USE_XVFB:-1}" != "0" ]]; then
+  if ! command -v Xvfb >/dev/null 2>&1; then
+    echo "agy-chrome-cdp: Xvfb not found; set AGY_CDP_USE_XVFB=0 to use DISPLAY" >&2
+    exit 1
+  fi
+  if [[ -n "${AGY_CDP_DISPLAY:-}" ]]; then
+    XVFB_DISPLAY="${AGY_CDP_DISPLAY}"
+    DISPLAY_NUM="${XVFB_DISPLAY#:}"
+    DISPLAY_NUM="${DISPLAY_NUM%%.*}"
+  else
+    XVFB_DISPLAY=""
+    DISPLAY_NUM=""
+    for n in $(seq 250 400); do
+      if [[ ! -e "/tmp/.X${n}-lock" && ! -S "/tmp/.X11-unix/X${n}" ]]; then
+        XVFB_DISPLAY=":${n}"
+        DISPLAY_NUM="${n}"
+        break
+      fi
+    done
+    if [[ -z "${XVFB_DISPLAY}" ]]; then
+      echo "agy-chrome-cdp: no free Xvfb display found in :250..:400" >&2
+      exit 1
+    fi
+  fi
+  Xvfb "${XVFB_DISPLAY}" -screen 0 "${XVFB_SCREEN:-1280x900x24}" -nolisten tcp -noreset </dev/null >/dev/null 2>&1 &
+  XVFB_PID=$!
+  XVFB_READY=0
+  for _ in $(seq 1 100); do
+    if ! kill -0 "${XVFB_PID}" 2>/dev/null; then
+      echo "agy-chrome-cdp: Xvfb exited early on ${XVFB_DISPLAY}" >&2
+      exit 1
+    fi
+    if [[ -S "/tmp/.X11-unix/X${DISPLAY_NUM}" ]]; then
+      XVFB_READY=1
+      break
+    fi
+    sleep 0.05
+  done
+  if [[ "${XVFB_READY}" -ne 1 ]]; then
+    echo "agy-chrome-cdp: timed out waiting for Xvfb socket /tmp/.X11-unix/X${DISPLAY_NUM}" >&2
+    exit 1
+  fi
+  export DISPLAY="${XVFB_DISPLAY}"
+  unset XAUTHORITY
+else
+  export DISPLAY="${DISPLAY:-:11}"
+  export XAUTHORITY="${XAUTHORITY:-/home/dev/.Xauthority}"
+fi
 
 # Respect AMD Raphael Xorg safety guard and software GL for Xvnc/Xvfb.
 /usr/local/libexec/devbox-browser-display-guard || exit $?
@@ -27,8 +89,20 @@ export GALLIUM_DRIVER=llvmpipe
   --remote-debugging-address=127.0.0.1 \
   --disable-gpu \
   --disable-gpu-compositing \
-  --disable-features=Vulkan,VulkanFromANGLE,WebGPU,VaapiVideoDecoder \
+  --disable-features=Vulkan,VulkanFromANGLE,WebGPU,VaapiVideoDecoder,Translate,MediaRouter,OptimizationHints \
   --disable-blink-features=AutomationControlled \
+  --disable-extensions \
+  --disable-sync \
+  --disable-background-networking \
+  --disable-component-update \
+  --disable-default-apps \
+  --disable-breakpad \
+  --disable-crash-reporter \
+  --mute-audio \
+  --no-pings \
+  --metrics-recording-only \
+  --disk-cache-size=67108864 \
+  --renderer-process-limit=4 \
   --window-size=1280,900 \
   --no-first-run \
   --no-default-browser-check \
@@ -37,13 +111,6 @@ export GALLIUM_DRIVER=llvmpipe
   --password-store=basic \
   about:blank </dev/null &
 CHROME_PID=$!
-
-cleanup() {
-  rm -f "${ACTIVE_PORT_FILE}" 2>/dev/null || true
-  kill "${CHROME_PID}" 2>/dev/null || true
-  wait "${CHROME_PID}" 2>/dev/null || true
-}
-trap cleanup INT TERM EXIT
 
 # Publish DevToolsActivePort atomically from /json/version so chrome-devtools-mcp --autoConnect
 # always finds the live loopback WebSocket endpoint (Chromium 158 skips writing the file when
