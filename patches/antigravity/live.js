@@ -1208,6 +1208,12 @@
     if (!document.body) return;
     const now = Date.now();
     if (!force && now - lastDialogMaskAt < 350) return;
+    const settingsSidebar = document.querySelector("[data-testid='settings-sidebar']");
+    if (settingsSidebar) {
+      const sidebarMatch = scanSettingsNavInRoots([settingsSidebar]);
+      if (sidebarMatch) return sidebarMatch;
+    }
+
     const dialogs = document.querySelectorAll("[role='dialog'], [role='alertdialog']");
     if (!dialogs.length) return;
     lastDialogMaskAt = now;
@@ -3674,9 +3680,118 @@
     document.body.appendChild(backdrop);
   }
 
+  const ICON_SPAN_SELECTOR = ".google-symbols, .material-symbols-outlined, .material-icons, [aria-hidden='true'], svg";
+
+  function getCleanNavButtonLabel(btn) {
+    if (!btn || !(btn instanceof HTMLElement)) return "";
+    const testId = String(btn.getAttribute?.("data-testid") || "").trim();
+    if (testId.startsWith("settings-nav-item-")) {
+      const suffix = testId.slice("settings-nav-item-".length).trim().toLowerCase();
+      if (suffix) return suffix;
+    }
+    const spans = btn.querySelectorAll ? btn.querySelectorAll("span") : [];
+    for (const span of spans) {
+      if (
+        span.getAttribute?.("aria-hidden") === "true" ||
+        span.classList?.contains("google-symbols") ||
+        span.classList?.contains("material-symbols-outlined") ||
+        span.classList?.contains("material-icons")
+      ) {
+        continue;
+      }
+      if (span.closest?.(ICON_SPAN_SELECTOR)) continue;
+      const txt = (span.textContent || "").trim().toLowerCase();
+      if (txt) return txt;
+    }
+    try {
+      const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const parent = node.parentElement;
+        if (parent && parent.closest?.(ICON_SPAN_SELECTOR)) continue;
+        const txt = (node.nodeValue || "").trim().toLowerCase();
+        if (txt) return txt;
+      }
+    } catch {}
+    return (btn.textContent || "").trim().toLowerCase();
+  }
+
+  function applyClonedNavLabelAndIcon(btn, labelText, svgInnerHtml) {
+    if (!btn) return;
+    btn.removeAttribute?.("data-testid");
+    let replacedText = false;
+    const spans = btn.querySelectorAll ? btn.querySelectorAll("span") : [];
+    for (const span of spans) {
+      if (
+        span.getAttribute?.("aria-hidden") === "true" ||
+        span.classList?.contains("google-symbols") ||
+        span.classList?.contains("material-symbols-outlined") ||
+        span.classList?.contains("material-icons")
+      ) {
+        continue;
+      }
+      if (span.closest?.(ICON_SPAN_SELECTOR)) continue;
+      if ((span.textContent || "").trim()) {
+        span.textContent = labelText;
+        replacedText = true;
+        break;
+      }
+    }
+    if (!replacedText) {
+      try {
+        const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+        let txtNode;
+        while ((txtNode = walker.nextNode())) {
+          const parent = txtNode.parentElement;
+          if (parent && parent.closest?.(ICON_SPAN_SELECTOR)) continue;
+          if ((txtNode.nodeValue || "").trim()) {
+            txtNode.nodeValue = labelText;
+            replacedText = true;
+            break;
+          }
+        }
+      } catch {}
+    }
+    if (!replacedText) {
+      btn.textContent = labelText;
+    }
+
+    const createIconSvg = () => {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("width", "16");
+      svg.setAttribute("height", "16");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "2");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.setAttribute("aria-hidden", "true");
+      svg.style.flexShrink = "0";
+      svg.innerHTML = svgInnerHtml;
+      return svg;
+    };
+
+    const existingSvg = btn.querySelector?.("svg");
+    if (existingSvg) {
+      existingSvg.setAttribute("viewBox", "0 0 24 24");
+      existingSvg.setAttribute("fill", "none");
+      existingSvg.setAttribute("stroke", "currentColor");
+      existingSvg.setAttribute("stroke-width", "2");
+      existingSvg.setAttribute("stroke-linecap", "round");
+      existingSvg.setAttribute("stroke-linejoin", "round");
+      existingSvg.innerHTML = svgInnerHtml;
+      return;
+    }
+    const existingGlyph = btn.querySelector?.(".google-symbols, .material-symbols-outlined, .material-icons");
+    if (existingGlyph && existingGlyph.parentElement) {
+      existingGlyph.replaceWith(createIconSvg());
+    }
+  }
+
   function openModsFromMenu() {
     const immediate = findSettingsNavInfo(true);
-    if (immediate) {
+    if (immediate && immediate.modalRow && immediate.contentPane) {
       ensureSettingsAccountsTab(true);
       showModsView(findSettingsNavInfo(true) || immediate);
       return;
@@ -3686,12 +3801,12 @@
     const tryOpen = () => {
       attempts += 1;
       const info = findSettingsNavInfo(true);
-      if (info) {
+      if (info && info.modalRow && info.contentPane) {
         ensureSettingsAccountsTab(true);
         showModsView(findSettingsNavInfo(true) || info);
         return;
       }
-      if (attempts < 6) {
+      if (attempts < 10) {
         setTimeout(tryOpen, 80);
       } else {
         openModsModal();
@@ -3710,8 +3825,10 @@
     }
     for (const btn of candidates) {
       if (!(btn instanceof HTMLElement)) continue;
-      const label = (btn.textContent || "").trim().toLowerCase();
-      if (!SETTINGS_NAV_LABELS.has(label)) continue;
+      const testId = String(btn.getAttribute?.("data-testid") || "").trim();
+      const isNativeSettingsNavItem = testId.startsWith("settings-nav-item-");
+      const label = getCleanNavButtonLabel(btn);
+      if (!isNativeSettingsNavItem && !SETTINGS_NAV_LABELS.has(label)) continue;
       if (
         btn.id === SETTINGS_TAB_ID ||
         btn.id === SETTINGS_MODS_TAB_ID ||
@@ -3728,16 +3845,25 @@
         if (!groups.has(anc)) groups.set(anc, []);
         const list = groups.get(anc);
         if (!list.some((x) => x.btn === btn)) {
-          list.push({ btn, label });
+          list.push({ btn, label, isNativeSettingsNavItem });
         }
         anc = anc.parentElement;
       }
     }
 
-    // Prefer the most specific (deepest) container that holds >= 3 vertically stacked settings nav buttons.
+    // Prefer the most specific (deepest) container that holds vertically stacked settings nav buttons.
     const validContainers = [...groups.entries()]
-      .filter(([, matched]) => matched.length >= 3)
+      .filter(([container, matched]) => {
+        const insideSidebar = Boolean(
+          container.matches?.("[data-testid='settings-sidebar']") ||
+            container.closest?.("[data-testid='settings-sidebar']")
+        );
+        return matched.length >= 3 || (insideSidebar && matched.length >= 2 && matched.some((m) => m.isNativeSettingsNavItem));
+      })
       .sort((a, b) => {
+        const aHasAnchor = a[1].some((m) => m.label === "browser" || m.label === "models" || m.label === "general");
+        const bHasAnchor = b[1].some((m) => m.label === "browser" || m.label === "models" || m.label === "general");
+        if (aHasAnchor !== bHasAnchor) return bHasAnchor ? 1 : -1;
         if (b[0].contains(a[0])) return -1;
         if (a[0].contains(b[0])) return 1;
         return b[1].length - a[1].length;
@@ -3751,7 +3877,11 @@
         .map((m) => ({ ...m, rect: m.btn.getBoundingClientRect() }))
         .filter((m) => m.rect.width >= 50 && m.rect.height >= 16)
         .sort((a, b) => a.rect.top - b.rect.top);
-      if (items.length < 3) continue;
+      const insideSidebar = Boolean(
+        listContainer.matches?.("[data-testid='settings-sidebar']") ||
+          listContainer.closest?.("[data-testid='settings-sidebar']")
+      );
+      if (items.length < (insideSidebar ? 2 : 3)) continue;
 
       let verticalOk = true;
       for (let i = 1; i < items.length; i += 1) {
@@ -3775,7 +3905,7 @@
       let sidebarCol = listContainer;
       let modalRow = null;
       let contentPane = null;
-      for (let depth = 0; depth < 8 && sidebarCol && sidebarCol.parentElement; depth += 1) {
+      for (let depth = 0; depth < 10 && sidebarCol && sidebarCol.parentElement; depth += 1) {
         const parentEl = sidebarCol.parentElement;
         const sideRect = sidebarCol.getBoundingClientRect();
         for (const sibling of parentEl.children) {
@@ -3863,6 +3993,12 @@
       return cachedSettingsNavInfo;
     }
     cachedSettingsNavInfo = null;
+
+    const settingsSidebar = document.querySelector("[data-testid='settings-sidebar']");
+    if (settingsSidebar) {
+      const sidebarMatch = scanSettingsNavInRoots([settingsSidebar]);
+      if (sidebarMatch) return sidebarMatch;
+    }
 
     const dialogs = document.querySelectorAll("[role='dialog'], [role='alertdialog']");
     if (dialogs.length > 0) {
@@ -4560,7 +4696,10 @@
     modsTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_MODS_TAB_ID);
     if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
-    if (!navInfo?.modalRow || !navInfo?.contentPane) return;
+    if (!navInfo?.modalRow || !navInfo?.contentPane) {
+      openModsModal();
+      return;
+    }
     let view = document.getElementById(MODS_VIEW_ID);
     if (!view) {
       view = document.createElement("div");
@@ -6365,36 +6504,15 @@ html.agy-custom-theme-active .agy-btn-primary {
     tabBtn.removeAttribute("data-agy-bound-tab-reset");
     tabBtn.setAttribute("data-agy-tab-active", accountsTabActive ? "true" : "false");
 
-    // Replace the cloned label text node in-place so exact typography/padding/alignment is preserved.
-    let replacedText = false;
-    const walker = document.createTreeWalker(tabBtn, NodeFilter.SHOW_TEXT);
-    let txtNode;
-    while ((txtNode = walker.nextNode())) {
-      if ((txtNode.nodeValue || "").trim()) {
-        txtNode.nodeValue = "Accounts";
-        replacedText = true;
-        break;
-      }
-    }
-    if (!replacedText) {
-      tabBtn.textContent = "Accounts";
-    }
-
-    // If the cloned nav button includes an icon SVG, swap its inner paths to a matching account icon.
-    const svg = tabBtn.querySelector("svg");
-    if (svg) {
-      svg.setAttribute("viewBox", "0 0 24 24");
-      svg.setAttribute("fill", "none");
-      svg.setAttribute("stroke", "currentColor");
-      svg.setAttribute("stroke-width", "2");
-      svg.setAttribute("stroke-linecap", "round");
-      svg.setAttribute("stroke-linejoin", "round");
-      svg.innerHTML =
-        '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>' +
+    // Replace the cloned label text and icon in-place so exact typography/padding/alignment is preserved.
+    applyClonedNavLabelAndIcon(
+      tabBtn,
+      "Accounts",
+      '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>' +
         '<circle cx="9" cy="7" r="4"/>' +
         '<path d="M22 21v-2a4 4 0 0 0-3-3.87"/>' +
-        '<path d="M16 3.13a4 4 0 0 1 0 7.75"/>';
-    }
+        '<path d="M16 3.13a4 4 0 0 1 0 7.75"/>'
+    );
 
     return { itemNode: clonedItem, tabBtn };
   }
@@ -6463,27 +6581,10 @@ html.agy-custom-theme-active .agy-btn-primary {
       modsBtn.removeAttribute("aria-current");
       modsBtn.setAttribute("aria-selected", "false");
       modsBtn.classList.remove("is-active");
-      let modsReplacedText = false;
-      const modsWalker = document.createTreeWalker(modsBtn, NodeFilter.SHOW_TEXT);
-      let modsTxtNode;
-      while ((modsTxtNode = modsWalker.nextNode())) {
-        if ((modsTxtNode.nodeValue || "").trim()) {
-          modsTxtNode.nodeValue = "Mods";
-          modsReplacedText = true;
-          break;
-        }
-      }
-      if (!modsReplacedText) modsBtn.textContent = "Mods";
-      const modsSvg = modsBtn.querySelector("svg");
-      if (modsSvg) {
-        modsSvg.setAttribute("viewBox", "0 0 24 24");
-        modsSvg.setAttribute("fill", "none");
-        modsSvg.setAttribute("stroke", "currentColor");
-        modsSvg.setAttribute("stroke-width", "2");
-        modsSvg.setAttribute("stroke-linecap", "round");
-        modsSvg.setAttribute("stroke-linejoin", "round");
-        modsSvg.innerHTML =
-          '<line x1="4" y1="6" x2="14" y2="6"/>' +
+      applyClonedNavLabelAndIcon(
+        modsBtn,
+        "Mods",
+        '<line x1="4" y1="6" x2="14" y2="6"/>' +
           '<line x1="18" y1="6" x2="20" y2="6"/>' +
           '<circle cx="16" cy="6" r="2"/>' +
           '<line x1="4" y1="12" x2="6" y2="12"/>' +
@@ -6491,8 +6592,8 @@ html.agy-custom-theme-active .agy-btn-primary {
           '<circle cx="8" cy="12" r="2"/>' +
           '<line x1="4" y1="18" x2="12" y2="18"/>' +
           '<line x1="16" y1="18" x2="20" y2="18"/>' +
-          '<circle cx="14" cy="18" r="2"/>';
-      }
+          '<circle cx="14" cy="18" r="2"/>'
+      );
       modsBtn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -6534,30 +6635,13 @@ html.agy-custom-theme-active .agy-btn-primary {
       mmBtn.removeAttribute("aria-current");
       mmBtn.setAttribute("aria-selected", "false");
       mmBtn.classList.remove("is-active");
-      let mmReplacedText = false;
-      const mmWalker = document.createTreeWalker(mmBtn, NodeFilter.SHOW_TEXT);
-      let mmTxtNode;
-      while ((mmTxtNode = mmWalker.nextNode())) {
-        if ((mmTxtNode.nodeValue || "").trim()) {
-          mmTxtNode.nodeValue = "Multi-Monitor";
-          mmReplacedText = true;
-          break;
-        }
-      }
-      if (!mmReplacedText) mmBtn.textContent = "Multi-Monitor";
-      const mmSvg = mmBtn.querySelector("svg");
-      if (mmSvg) {
-        mmSvg.setAttribute("viewBox", "0 0 24 24");
-        mmSvg.setAttribute("fill", "none");
-        mmSvg.setAttribute("stroke", "currentColor");
-        mmSvg.setAttribute("stroke-width", "2");
-        mmSvg.setAttribute("stroke-linecap", "round");
-        mmSvg.setAttribute("stroke-linejoin", "round");
-        mmSvg.innerHTML =
-          '<rect x="2" y="4" width="9" height="12" rx="1.5"/>' +
+      applyClonedNavLabelAndIcon(
+        mmBtn,
+        "Multi-Monitor",
+        '<rect x="2" y="4" width="9" height="12" rx="1.5"/>' +
           '<rect x="13" y="4" width="9" height="12" rx="1.5"/>' +
-          '<path d="M5 20h3M16 20h3M11 10h2"/>';
-      }
+          '<path d="M5 20h3M16 20h3M11 10h2"/>'
+      );
       mmBtn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();

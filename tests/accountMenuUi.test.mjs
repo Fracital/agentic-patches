@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import vm from "node:vm";
 
 const LIVE_JS_PATH = path.resolve("/home/dev/src/agentic-patches/patches/antigravity/live.js");
 const LIVE_CSS_PATH = path.resolve("/home/dev/src/agentic-patches/patches/antigravity/live.css");
@@ -331,7 +332,7 @@ test("profile dropdown exposes Mods shortcut with modal fallback and Settings na
   assert.match(src, /function openModsFromMenu\(\)/);
   assert.match(src, /function openModsModal\(\)/);
   assert.match(src, /function scanSettingsNavInRoots\(roots\)/);
-  assert.match(src, /const modsWalker = document\.createTreeWalker\(modsBtn, NodeFilter\.SHOW_TEXT\)/);
+  assert.match(src, /applyClonedNavLabelAndIcon\(\s*modsBtn,\s*"Mods",/);
   assert.equal((src.match(/let tabAutocompleteHandle = null;/g) || []).length, 1);
 });
 
@@ -707,4 +708,92 @@ test("live.js executes cleanly on initial load and hot-reload without ReferenceE
   assert.doesNotThrow(() => vm.runInContext(code, ctx, { filename: "live.js" }));
   assert.equal(typeof sandbox.__agyPatchCleanup, "function");
   assert.doesNotThrow(() => vm.runInContext(code, ctx, { filename: "live.js" }));
+});
+
+test("Settings nav helper extracts clean label without google-symbols ligature text and falls back to modal", () => {
+  const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  assert.match(src, /function getCleanNavButtonLabel\(/);
+  assert.match(src, /settings-nav-item-/);
+  assert.match(src, /google-symbols/);
+  assert.match(src, /\[data-testid='settings-sidebar'\]/);
+  assert.match(src, /function applyClonedNavLabelAndIcon\(/);
+  assert.match(src, /openModsModal\(\)/);
+
+  const fnStart = src.indexOf("const ICON_SPAN_SELECTOR =");
+  const fnEnd = src.indexOf("function openModsFromMenu(");
+  const snippet = src.slice(fnStart, fnEnd);
+
+  class FakeEl {
+    constructor(tag, attrs = {}, children = [], text = "") {
+      this.tagName = tag.toUpperCase();
+      this.attrs = { ...attrs };
+      this.children = children;
+      this.textContent = text || children.map((c) => c.textContent).join("");
+      this.classList = {
+        contains: (cls) => String(this.attrs.class || "").split(/\s+/).includes(cls),
+      };
+      this.style = {};
+      for (const c of children) c.parentElement = this;
+    }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (sel.includes(".google-symbols") && cur.classList.contains("google-symbols")) return cur;
+        if (sel.includes("[aria-hidden='true']") && cur.attrs["aria-hidden"] === "true") return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelectorAll(tag) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children || []) {
+          if (c.tagName === tag.toUpperCase()) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      if (sel.includes("google-symbols")) {
+        return this.querySelectorAll("span").find((s) => s.classList.contains("google-symbols")) || null;
+      }
+      if (sel === "svg") return this.querySelectorAll("svg")[0] || null;
+      return null;
+    }
+  }
+
+  const fakeGlyph = new FakeEl("span", { class: "google-symbols", "aria-hidden": "true" }, [], "tune");
+  let replacedWith = null;
+  fakeGlyph.replaceWith = (node) => { replacedWith = node; };
+  const fakeLabel = new FakeEl("span", {}, [], "General");
+  const fakeBtn = new FakeEl(
+    "button",
+    { "data-testid": "settings-nav-item-General" },
+    [fakeGlyph, fakeLabel]
+  );
+
+  const ctx = vm.createContext({
+    HTMLElement: FakeEl,
+    NodeFilter: { SHOW_TEXT: 4 },
+    document: {
+      createTreeWalker: () => ({ nextNode: () => null }),
+      createElementNS: (_ns, tag) => ({
+        tagName: tag.toUpperCase(),
+        style: {},
+        attrs: {},
+        setAttribute(k, v) { this.attrs[k] = v; },
+      }),
+    },
+  });
+  vm.runInContext(snippet, ctx);
+  assert.equal(ctx.getCleanNavButtonLabel(fakeBtn), "general");
+
+  ctx.applyClonedNavLabelAndIcon(fakeBtn, "Mods", "<circle cx='12' cy='12' r='4'/>");
+  assert.equal(fakeBtn.getAttribute("data-testid"), null);
+  assert.equal(fakeLabel.textContent, "Mods");
+  assert.equal(replacedWith?.tagName, "SVG");
 });
