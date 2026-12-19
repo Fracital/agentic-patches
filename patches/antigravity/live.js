@@ -561,6 +561,9 @@
     if (!bridge || typeof bridge.getStatus !== "function") return null;
     try {
       latestStatus = await bridge.getStatus();
+      if (!cachedPersonaState) void refreshPersonaStateCache?.();
+      if (!cachedProvidersState) void refreshProvidersStateCache?.();
+      if (!cachedTokenmaxxingState) void refreshTokenmaxxingStateCache?.();
       return latestStatus;
     } catch {
       return null;
@@ -5154,19 +5157,51 @@
     return parts.join(" \u00b7 ");
   }
 
-  const PERSONA_PROXY_BASE =
-    (typeof window !== "undefined" && typeof window.__agyPersonaProxyBase === "string" && window.__agyPersonaProxyBase.trim())
-      ? window.__agyPersonaProxyBase.trim().replace(/\/+$/, "")
-      : "http://127.0.0.1:29413";
+  const DEFAULT_PERSONA_PROXY_BASE = "http://127.0.0.1:29413";
   let cachedPersonaState = null;
   let personaStatePromise = null;
 
+  async function resolvePersonaProxyBase() {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.__agyPersonaProxyBase === "string" &&
+      window.__agyPersonaProxyBase.trim()
+    ) {
+      return window.__agyPersonaProxyBase.trim().replace(/\/+$/, "");
+    }
+    let port = Number(latestStatus?.localCloudCodePort || latestStatus?.cloudCodePort || 0);
+    if ((!Number.isFinite(port) || port <= 0) && typeof window !== "undefined" && typeof window.agyAccountBridge?.getStatus === "function") {
+      try {
+        const st = await window.agyAccountBridge.getStatus();
+        if (st && typeof st === "object") {
+          if (!latestStatus) latestStatus = st;
+          port = Number(st.localCloudCodePort || st.cloudCodePort || 0);
+        }
+      } catch {}
+    }
+    if (Number.isFinite(port) && port > 0 && port <= 65535) {
+      return `http://127.0.0.1:${port}`;
+    }
+    return DEFAULT_PERSONA_PROXY_BASE;
+  }
+
   async function personaApiFetch(apiPath, opts = {}) {
-    const resp = await fetch(`${PERSONA_PROXY_BASE}${apiPath}`, {
+    const primaryBase = await resolvePersonaProxyBase();
+    const fetchInit = {
       method: opts.method || "GET",
       headers: opts.body ? { "Content-Type": "application/json" } : undefined,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
-    });
+    };
+    let resp;
+    try {
+      resp = await fetch(`${primaryBase}${apiPath}`, fetchInit);
+    } catch (err) {
+      if (primaryBase !== DEFAULT_PERSONA_PROXY_BASE) {
+        resp = await fetch(`${DEFAULT_PERSONA_PROXY_BASE}${apiPath}`, fetchInit);
+      } else {
+        throw err;
+      }
+    }
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       throw new Error(data?.error || `HTTP ${resp.status}`);
@@ -10686,6 +10721,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     unsubscribeBridge = window.agyAccountBridge.onStateChange((nextState) => {
       latestStatus = nextState;
       usageFetchedAt = 0;
+      if (!cachedPersonaState) void refreshPersonaStateCache?.();
+      if (!cachedProvidersState) void refreshProvidersStateCache?.();
+      if (!cachedTokenmaxxingState) void refreshTokenmaxxingStateCache?.();
       ensureOnboardingStorageAccepted(nextState?.activeEmail || null);
       scheduleAccountUiRender();
       lastFullWalkAt = 0;

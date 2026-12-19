@@ -120,3 +120,16 @@ test("mergeAvailableModelsQuota promotes depleted 7% account to pooled 92% headr
     assert.equal(out.models["gemini-4-neon-medium"].quotaInfo.resetTime, "2026-12-19T21:53:34Z");
   }
 });
+
+test("PC sync preserves localCloudCodePort, includes minimax-accounts.json, and resolves proxy base dynamically", () => {
+  const customSrc = fs.readFileSync(path.resolve("patches/antigravity/customPatches.js"), "utf8");
+  const proxySrc = fs.readFileSync(path.resolve("patches/antigravity/accountProxy.js"), "utf8");
+  const liveSrc = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+
+  assert.match(customSrc, /localCloudCodePort:\s*localSt\.cloudCodePort \|\| null,/);
+  assert.match(proxySrc, /allowedStores = new Set\(\[[\s\S]*?"minimax-accounts\.json"/);
+  assert.match(proxySrc, /const files = \[[\s\S]*?"minimax-accounts\.json"/);
+  assert.match(liveSrc, /async function resolvePersonaProxyBase\(/);
+  assert.match(liveSrc, /latestStatus\?\.localCloudCodePort \|\| latestStatus\?\.cloudCodePort/);
+  assert.match(liveSrc, /DEFAULT_PERSONA_PROXY_BASE = "http:\/\/127\.0\.0\.1:29413"/);
+});

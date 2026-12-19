@@ -834,6 +834,7 @@ function mergeAccountStatuses(remoteSt, localSt) {
   return {
     ...localSt,
     ...remoteSt,
+    localCloudCodePort: localSt.cloudCodePort || null,
     activePlan,
     disabledProfiles: Array.from(disabledProfiles),
     disabledEmails: Array.from(disabledEmails),

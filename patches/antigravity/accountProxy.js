@@ -2422,6 +2422,7 @@ class AccountProxyManager {
     if (bundle.providerStores && typeof bundle.providerStores === "object") {
       const cfgDir = getAgenticConfigDir();
       const allowedStores = new Set([
+        "minimax-accounts.json",
         "minimax-auth.json",
         "claude-providers.json",
         "aistudio-accounts.json",
@@ -2453,6 +2454,14 @@ class AccountProxyManager {
       : { syncedProfiles: [], filesWritten: 0 };
     if (extracted && typeof extracted === "object") {
       extracted.filesWritten = (Number(extracted.filesWritten) || 0) + filesWritten;
+    }
+    if (filesWritten > 0) {
+      this.minimaxLoginManager = null;
+      this.tokenmaxxingManager = null;
+      this.claudeProviderManager = null;
+      this.aiStudioProviderManager = null;
+      this.opencodeProviderManager = null;
+      this.chatgptProviderManager = null;
     }
 
     if (Array.isArray(bundle?.disabledProfiles)) {
@@ -7295,6 +7304,7 @@ function buildLocalCredentialBundle() {
     providerStores: (() => {
       const cfgDir = getAgenticConfigDir();
       const files = [
+        "minimax-accounts.json",
         "minimax-auth.json",
         "claude-providers.json",
         "aistudio-accounts.json",
