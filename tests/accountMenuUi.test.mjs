@@ -907,6 +907,9 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.doesNotMatch(triggerBody, /\.insertBefore\(/);
   assert.doesNotMatch(triggerBody, /\.removeChild\(/);
   assert.doesNotMatch(triggerBody, /Orchestrator \\u00b7/);
+  assert.doesNotMatch(triggerBody, /agyOrigModelText = attrLabel/);
+  assert.match(src, /const isOrchestratorSelected =/);
+  assert.match(src, /const highlightPersonaRows = isOrchestratorSubmenu \|\| !isOrchestratorSelected;/);
   assert.match(triggerBody, /agyLastInjectedText/);
   assert.match(triggerBody, /agyLastInjectedSpanText/);
   assert.match(triggerBody, /agyLastInjectedOrchSubText/);

@@ -5043,15 +5043,15 @@
     const attrLabel = (modelBtn.getAttribute?.("data-model-label") || "").trim();
     const lastInjected = modelBtn.dataset.agyLastInjectedText || "";
     const curIsExternalChange = Boolean(curText) && curText !== lastInjected && curText !== activeInfo.label;
-    if (attrLabel) {
-      modelBtn.dataset.agyOrigModelText = attrLabel;
-    } else if (!modelBtn.dataset.agyOrigModelText && curText && !/^orchestrator\b/i.test(curText)) {
-      modelBtn.dataset.agyOrigModelText = curText;
-    } else if (curIsExternalChange && !/^orchestrator\b/i.test(curText)) {
-      modelBtn.dataset.agyOrigModelText = curText;
+    // Never stash attrLabel ("Orchestrator Gemini Neon") into agyOrigModelText:
+    // restoring it would duplicate React's sibling planner <span>.
+    if (modelBtn.dataset.agyOrigModelText === undefined && curText) {
+      modelBtn.dataset.agyOrigModelText = textNode.nodeValue || curText;
+    } else if (curIsExternalChange && curText) {
+      modelBtn.dataset.agyOrigModelText = textNode.nodeValue || curText;
     }
-    const origText = attrLabel || modelBtn.dataset.agyOrigModelText || curText;
-    const isOrchestrator = /^orchestrator\b/i.test(origText);
+    const origText = modelBtn.dataset.agyOrigModelText || curText;
+    const isOrchestrator = /^orchestrator\b/i.test(attrLabel || origText);
 
     // Handle Antigravity 2.42.0's nested <span class="opacity-70"> children inside labelEl
     // (span #1 = effort suffix va, span #2 = plannerLabel ka) without inserting/removing DOM nodes.
@@ -5477,7 +5477,22 @@
       if (!scrollContainer && !isOrchestratorSubmenu) continue;
 
       const targetContainer = scrollContainer || pop;
-      if (activeVariantGlobal) {
+      const triggerAttrLabel = (
+        document.querySelector?.('button[data-testid="model-selector-trigger"]')?.getAttribute?.("data-model-label") || ""
+      ).trim();
+      const orchRowEl = pop.querySelector?.('[data-testid="model-selector-orchestrator"]');
+      const isOrchestratorSelected =
+        /^orchestrator\b/i.test(triggerAttrLabel) ||
+        Boolean(
+          orchRowEl &&
+            (orchRowEl.getAttribute?.("aria-selected") === "true" ||
+              orchRowEl.querySelector?.('[data-testid="menu-item-check"]'))
+        );
+
+      const shouldShowPersonaActiveOnContainer = Boolean(
+        activeVariantGlobal && (isOrchestratorSubmenu || !isOrchestratorSelected)
+      );
+      if (shouldShowPersonaActiveOnContainer) {
         targetContainer.setAttribute("data-agy-persona-active", "1");
       } else {
         targetContainer.removeAttribute("data-agy-persona-active");
@@ -5508,9 +5523,10 @@
       listEl.className = "flex flex-col gap-px";
 
       const activeVariant = cachedPersonaState.activeVariantId || "";
+      const highlightPersonaRows = isOrchestratorSubmenu || !isOrchestratorSelected;
       for (const m of catalog) {
         const targetId = `raw@minimax:${m.id}`;
-        const isActive = activeVariant === targetId;
+        const isActive = highlightPersonaRows && activeVariant === targetId;
         listEl.appendChild(
           buildOptionRow(targetId, m.label || m.id, isActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, pop)
         );
@@ -5519,7 +5535,7 @@
       for (const persona of personas) {
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
         const targetId = `${persona.id}@${chosenBase}`;
-        const isActive = activeVariant.startsWith(`${persona.id}@`);
+        const isActive = highlightPersonaRows && activeVariant.startsWith(`${persona.id}@`);
         const baseLabel = getPersonaBaseLabel(cachedPersonaState, chosenBase);
         listEl.appendChild(
           buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel)
