@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { Readable } from "node:stream";
 import { createRequire } from "node:module";
 
@@ -342,7 +343,121 @@ test("live.js and live.css remove custom John Book overlay/panel hacks while sty
   // Native sidecar://john-book links keep bare link styling + ::before joint SVG icon
   assert.match(cssSrc, /a\[href\^="sidecar:\/\/john-book"\]\s*\{/);
   assert.match(cssSrc, /a\[href\^="sidecar:\/\/john-book"\]::before\s*\{/);
-  assert.match(cssSrc, /background-image:\s*url\("data:image\/svg\+xml,/);
+  assert.match(cssSrc, /background-image:\s*url\("data:image\/(?:png;base64|svg\+xml),/);
   assert.match(cssSrc, /a\[href\^="sidecar:\/\/john-book"\]:hover\s*\{/);
   assert.match(cssSrc, /a\[href\^="sidecar:\/\/john-book"\]:focus-visible\s*\{/);
+});
+
+test("enhanceBluntRotationSlashItems marks /blunt-rotation slash items and live.css wires [data-agy-blunt-slash='1']", () => {
+  const jsSrc = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  const cssSrc = fs.readFileSync(LIVE_CSS_PATH, "utf8");
+
+  // CSS wiring for /blunt-rotation slash items and bare sidecar://john-book link
+  assert.match(cssSrc, /\[data-agy-blunt-slash="1"\]\s*\{/);
+  assert.match(cssSrc, /\[data-agy-blunt-slash="1"\]::before\s*\{[^}]*background-image:\s*url\("data:image\/(?:png;base64|svg\+xml),/s);
+  assert.match(cssSrc, /\[data-agy-blunt-slash="1"\]:hover/);
+  assert.match(cssSrc, /\[data-agy-blunt-slash="1"\]\[aria-selected="true"\]/);
+  assert.match(cssSrc, /a\[href\^="sidecar:\/\/john-book"\]\s*\{[^}]*border:\s*none;[^}]*background:\s*transparent !important;/s);
+
+  // JS wiring: enhancer exists and is guarded by slash/listbox/option presence
+  assert.match(jsSrc, /function enhanceBluntRotationSlashItems\(root = document\)/);
+  assert.match(jsSrc, /SLASH_MENU_CONTAINER_SELECTOR/);
+  assert.match(jsSrc, /enhanceBluntRotationSlashItems\(target\)/);
+
+  // Extract and execute the slash-item enhancer block against lightweight mock DOM nodes
+  const startIdx = jsSrc.indexOf("// ---- /blunt-rotation Slash-Command Menu Enhancer ----");
+  const endIdx = jsSrc.indexOf("// ---- Formatting & Avatar Helpers ----");
+  assert.ok(startIdx !== -1 && endIdx > startIdx, "failed to locate slash enhancer block in live.js");
+
+  const blockSrc = jsSrc.slice(startIdx, endIdx);
+  const sandbox = {
+    MENU_ID: "agy-account-menu",
+    ACCOUNTS_VIEW_ID: "agy-settings-accounts-view",
+    MODS_VIEW_ID: "agy-settings-mods-view",
+    document: null,
+  };
+  vm.runInNewContext(`${blockSrc}\nthis.enhanceBluntRotationSlashItems = enhanceBluntRotationSlashItems;`, sandbox);
+  const { enhanceBluntRotationSlashItems } = sandbox;
+  assert.equal(typeof enhanceBluntRotationSlashItems, "function");
+
+  function makeEl({ tagName = "DIV", role = null, text = "", children = [], closestMatch = null } = {}) {
+    const attrs = new Map();
+    if (role) attrs.set("role", role);
+    return {
+      nodeType: 1,
+      tagName,
+      textContent: text,
+      children,
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      hasAttribute(k) {
+        return attrs.has(k);
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      closest(sel) {
+        return closestMatch && sel.includes(closestMatch) ? {} : null;
+      },
+      matches(sel) {
+        if (role && sel.includes(`[role="${role}"]`)) return true;
+        return false;
+      },
+      querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (nodes) => {
+          for (const child of nodes) {
+            const childRole = child.getAttribute("role");
+            if (
+              (childRole && sel.includes(`[role="${childRole}"]`)) ||
+              (sel.includes("button") && child.tagName === "BUTTON") ||
+              (sel.includes("li") && child.tagName === "LI")
+            ) {
+              out.push(child);
+            }
+            if (child.children && child.children.length > 0) walk(child.children);
+          }
+        };
+        walk(this.children);
+        return out;
+      },
+    };
+  }
+
+  const optSlash = makeEl({ role: "option", text: "/blunt-rotation  Start a blunt rotation" });
+  const optAdjacentSpans = makeEl({ role: "option", text: "/blunt-rotationStart a session" });
+  const optBareName = makeEl({ role: "option", text: "blunt-rotation" });
+  const optOther = makeEl({ role: "option", text: "/swarm  Launch a swarm" });
+  const optSimilar = makeEl({ role: "option", text: "/blunt-rotation-extra" });
+  const optFilePath = makeEl({ role: "option", text: "skills/blunt-rotation/SKILL.md" });
+
+  const listbox = makeEl({
+    role: "listbox",
+    children: [optSlash, optAdjacentSpans, optBareName, optOther, optSimilar, optFilePath],
+  });
+  const docRoot = makeEl({ children: [listbox] });
+
+  const marked = enhanceBluntRotationSlashItems(docRoot);
+  assert.equal(marked, 3);
+  assert.equal(optSlash.getAttribute("data-agy-blunt-slash"), "1");
+  assert.equal(optAdjacentSpans.getAttribute("data-agy-blunt-slash"), "1");
+  assert.equal(optBareName.getAttribute("data-agy-blunt-slash"), "1");
+  assert.equal(optOther.getAttribute("data-agy-blunt-slash"), null);
+  assert.equal(optSimilar.getAttribute("data-agy-blunt-slash"), null);
+  assert.equal(optFilePath.getAttribute("data-agy-blunt-slash"), null);
+
+  // Recycled DOM option changing to another command removes the attribute
+  optSlash.textContent = "/swarm";
+  assert.equal(enhanceBluntRotationSlashItems(listbox), 0);
+  assert.equal(optSlash.getAttribute("data-agy-blunt-slash"), null);
+
+  // Empty root without menu/listbox returns 0
+  assert.equal(enhanceBluntRotationSlashItems(makeEl({ children: [] })), 0);
 });

@@ -565,6 +565,93 @@
     }
   }
 
+  // ---- /blunt-rotation Slash-Command Menu Enhancer ----
+  const SLASH_MENU_CONTAINER_SELECTOR =
+    '[role="listbox"], [role="menu"], [cmdk-list], [data-testid*="slash"], [data-testid*="command-menu"]';
+  const SLASH_MENU_EXPLICIT_ITEM_SELECTOR =
+    '[role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [cmdk-item], [data-radix-collection-item]';
+  const SLASH_MENU_FALLBACK_ITEM_SELECTOR = "li, button";
+  const BLUNT_ROTATION_CMD_START_RE = /^\/?blunt-rotation(?=$|[\s:.,;)\]}]|[A-Z])/;
+  const BLUNT_ROTATION_CMD_RE = /(?:^|[\s/])blunt-rotation(?=$|[\s:.,;)\]}])/i;
+
+  function isBluntRotationCommandText(text) {
+    const clean = String(text || "").trim();
+    if (!clean || clean.length > 260) return false;
+    return BLUNT_ROTATION_CMD_START_RE.test(clean) || BLUNT_ROTATION_CMD_RE.test(clean);
+  }
+
+  function markBluntRotationSlashItem(item) {
+    if (!item || item.nodeType !== 1) return false;
+    if (item.closest?.(`#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}`)) return false;
+    const text = String(item.textContent || "").trim();
+    if (isBluntRotationCommandText(text)) {
+      if (item.getAttribute("data-agy-blunt-slash") !== "1") {
+        item.setAttribute("data-agy-blunt-slash", "1");
+        return true;
+      }
+      return false;
+    }
+    if (item.hasAttribute("data-agy-blunt-slash")) {
+      item.removeAttribute("data-agy-blunt-slash");
+    }
+    return false;
+  }
+
+  function enhanceBluntRotationSlashItems(root = document) {
+    if (!root || typeof root.querySelectorAll !== "function") return 0;
+    let marked = 0;
+    const seen = new Set();
+
+    const processItem = (item) => {
+      if (!item || seen.has(item)) return;
+      seen.add(item);
+      if (markBluntRotationSlashItem(item)) marked += 1;
+    };
+
+    const processContainer = (container) => {
+      if (!container || container.nodeType !== 1) return;
+      if (container.closest?.(`#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}`)) return;
+      const explicitItems = container.querySelectorAll(SLASH_MENU_EXPLICIT_ITEM_SELECTOR);
+      if (explicitItems.length > 0) {
+        for (let i = 0; i < explicitItems.length; i += 1) {
+          processItem(explicitItems[i]);
+        }
+        return;
+      }
+      const fallbackItems = container.querySelectorAll(SLASH_MENU_FALLBACK_ITEM_SELECTOR);
+      for (let i = 0; i < fallbackItems.length; i += 1) {
+        const el = fallbackItems[i];
+        if (el.tagName === "LI" && el.querySelector?.("button, li")) continue;
+        processItem(el);
+      }
+    };
+
+    if (root.nodeType === 1) {
+      if (root.matches?.(SLASH_MENU_EXPLICIT_ITEM_SELECTOR)) {
+        processItem(root);
+        return marked;
+      }
+      if (root.matches?.(SLASH_MENU_CONTAINER_SELECTOR)) {
+        processContainer(root);
+        return marked;
+      }
+    }
+
+    const containers = root.querySelectorAll(SLASH_MENU_CONTAINER_SELECTOR);
+    if (containers.length > 0) {
+      for (let i = 0; i < containers.length; i += 1) {
+        processContainer(containers[i]);
+      }
+      return marked;
+    }
+
+    const looseOptions = root.querySelectorAll(SLASH_MENU_EXPLICIT_ITEM_SELECTOR);
+    for (let i = 0; i < looseOptions.length; i += 1) {
+      processItem(looseOptions[i]);
+    }
+    return marked;
+  }
+
   // ---- Formatting & Avatar Helpers ----
   function avatarColorFor(text) {
     let hash = 0;
@@ -12427,6 +12514,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     collabSync.reposition();
     enhanceOpenModelDropdown();
     enhanceOpenUsagePopup();
+    if (document.querySelector(`${SLASH_MENU_CONTAINER_SELECTOR}, ${SLASH_MENU_EXPLICIT_ITEM_SELECTOR}`)) {
+      enhanceBluntRotationSlashItems(document);
+    }
     syncComposerModelTriggerLabel();
   }
 
@@ -12543,6 +12633,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (document.hidden) return;
     let shouldSchedule = false;
     let isUrgent = false;
+    let slashMenuTargets = null;
     const ignoredTargetCache = new Map();
     const isTargetIgnored = (target) => {
       if (ignoredTargetCache.has(target)) return ignoredTargetCache.get(target);
@@ -12564,8 +12655,31 @@ html.agy-custom-theme-active .agy-btn-primary {
           }
         }
       }
-      if (shouldSchedule && isUrgent) continue;
       if (isTargetIgnored(m.target)) continue;
+      if (m.target instanceof Element) {
+        const targetSlashContainer =
+          m.target.closest?.(SLASH_MENU_CONTAINER_SELECTOR) ||
+          (m.target.matches?.(SLASH_MENU_EXPLICIT_ITEM_SELECTOR) ? m.target : null);
+        if (targetSlashContainer) {
+          if (!slashMenuTargets) slashMenuTargets = new Set();
+          slashMenuTargets.add(targetSlashContainer);
+        }
+      }
+      if (m.type === "childList" && m.addedNodes && m.addedNodes.length > 0) {
+        for (let j = 0; j < m.addedNodes.length; j += 1) {
+          const n = m.addedNodes[j];
+          if (!n || n.nodeType !== 1) continue;
+          if (
+            n.matches?.(SLASH_MENU_CONTAINER_SELECTOR) ||
+            n.matches?.(SLASH_MENU_EXPLICIT_ITEM_SELECTOR) ||
+            (n.firstElementChild && n.querySelector?.(SLASH_MENU_CONTAINER_SELECTOR))
+          ) {
+            if (!slashMenuTargets) slashMenuTargets = new Set();
+            slashMenuTargets.add(n);
+          }
+        }
+      }
+      if (shouldSchedule && isUrgent) continue;
       if (m.type === "childList") {
         let hasRelevantChild = false;
         for (let j = 0; j < m.addedNodes.length; j += 1) {
@@ -12593,6 +12707,11 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (!hasRelevantChild) continue;
       }
       shouldSchedule = true;
+    }
+    if (slashMenuTargets && slashMenuTargets.size > 0) {
+      for (const target of slashMenuTargets) {
+        enhanceBluntRotationSlashItems(target);
+      }
     }
     if (shouldSchedule && (!scanScheduled && (!scanThrottleTimer || isUrgent))) {
       scheduleDomScan(isUrgent);
