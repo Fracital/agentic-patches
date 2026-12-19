@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { applyAsarPatch, inspectAsarStatus, restoreAsarPatch } from "../../core/asar.mjs";
 import { discoverAntigravityInstallations, discoverAntigravityUserPaths, getAntigravityPatchDir } from "../../core/platform.mjs";
 import { patchLanguageServer } from "./patch_ls_cross_project.mjs";
+import { patchLanguageServerCustomModels } from "./patch_ls_custom_models.mjs";
 import { registerMcpBridge } from "../bridge/index.mjs";
 
 const require = createRequire(import.meta.url);
@@ -233,7 +234,7 @@ function patchChromeDevtoolsBrowserManager(resourcesDir) {
   return { status: "already_patched", bmPath };
 }
 
-/** Apply Antigravity runtime files + app.asar hooks + cross-project LS patch. */
+/** Apply Antigravity runtime files + app.asar hooks + language_server ELF patches. */
 export function applyAntigravityPatches(opts = {}) {
   const patchDir = opts.patchDir || getAntigravityPatchDir();
   const runtime = syncRuntimePatchDir(patchDir);
@@ -253,6 +254,7 @@ export function applyAntigravityPatches(opts = {}) {
 
   const asarResults = [];
   const lsResults = [];
+  const lsCustomModelsResults = [];
   const customPatchesPath = path.join(SRC_DIR, "customPatches.js");
   const iconPath = path.join(SRC_DIR, "icon-2.0.png");
 
@@ -267,6 +269,11 @@ export function applyAntigravityPatches(opts = {}) {
           lsResults.push(patchLanguageServer(inst.languageServerPath));
         } catch (err) {
           lsResults.push({ status: "error", lsPath: inst.languageServerPath, error: err.message });
+        }
+        try {
+          lsCustomModelsResults.push(patchLanguageServerCustomModels(inst.languageServerPath));
+        } catch (err) {
+          lsCustomModelsResults.push({ status: "error", lsPath: inst.languageServerPath, error: err.message });
         }
       }
     }
@@ -283,6 +290,11 @@ export function applyAntigravityPatches(opts = {}) {
       } catch (err) {
         lsResults.push({ status: "error", lsPath: hubLsPath, error: err.message });
       }
+      try {
+        lsCustomModelsResults.push(patchLanguageServerCustomModels(hubLsPath));
+      } catch (err) {
+        lsCustomModelsResults.push({ status: "error", lsPath: hubLsPath, error: err.message });
+      }
     }
   }
 
@@ -294,6 +306,7 @@ export function applyAntigravityPatches(opts = {}) {
     installs: installs.length,
     asarResults,
     lsResults,
+    lsCustomModelsResults,
   };
 }
 
@@ -309,11 +322,17 @@ export function getAntigravityStatus(opts = {}) {
   const installations = installs.map((inst) => {
     const asar = inspectAsarStatus(inst.asarPath);
     let ls = { exists: Boolean(inst.languageServerPath) };
+    let lsCustomModels = { exists: Boolean(inst.languageServerPath) };
     if (inst.languageServerPath && fs.existsSync(inst.languageServerPath)) {
       try {
         ls = patchLanguageServer(inst.languageServerPath, { checkOnly: true });
       } catch (err) {
         ls = { status: "error", lsPath: inst.languageServerPath, error: err.message };
+      }
+      try {
+        lsCustomModels = patchLanguageServerCustomModels(inst.languageServerPath, { checkOnly: true });
+      } catch (err) {
+        lsCustomModels = { status: "error", lsPath: inst.languageServerPath, error: err.message };
       }
     }
     return {
@@ -321,6 +340,7 @@ export function getAntigravityStatus(opts = {}) {
       asarPath: inst.asarPath,
       asar,
       languageServer: ls,
+      languageServerCustomModels: lsCustomModels,
     };
   });
 
@@ -338,10 +358,24 @@ export function restoreAntigravityPatches(opts = {}) {
     : discoverAntigravityInstallations();
 
   const restored = [];
+  const seenLs = new Set();
   for (const inst of installs) {
     restored.push(restoreAsarPatch(inst.asarPath));
     if (inst.languageServerPath && fs.existsSync(`${inst.languageServerPath}.orig`)) {
+      seenLs.add(path.resolve(inst.languageServerPath));
       restored.push(patchLanguageServer(inst.languageServerPath, { restore: true }));
+      restored.push(patchLanguageServerCustomModels(inst.languageServerPath, { restore: true }));
+    }
+  }
+  if (!opts.asarPath) {
+    for (const hubLsPath of discoverHubServerLanguageServers()) {
+      const resolved = path.resolve(hubLsPath);
+      if (seenLs.has(resolved)) continue;
+      seenLs.add(resolved);
+      if (fs.existsSync(`${hubLsPath}.orig`)) {
+        restored.push(patchLanguageServer(hubLsPath, { restore: true }));
+        restored.push(patchLanguageServerCustomModels(hubLsPath, { restore: true }));
+      }
     }
   }
   return restored;
