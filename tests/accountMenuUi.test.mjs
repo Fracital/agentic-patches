@@ -854,8 +854,16 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(src, /\/_agy\/tokenmaxxing\/state/);
   assert.match(src, /\/_agy\/tokenmaxxing\/sync/);
   assert.match(src, /function formatTokenmaxxingStatusSummary\(/);
-  assert.match(src, /Sync Now/);
-  assert.match(src, /Tokenmaxxing connected \(/);
+  assert.match(src, /function buildTokenmaxxingAccountRow\(/);
+  assert.match(src, /function ensureTokenmaxxingStateLoaded\(/);
+  assert.match(src, /\/_agy\/tokenmaxxing\/accounts\/active/);
+  assert.match(src, /\/_agy\/tokenmaxxing\/accounts\/remove/);
+  assert.doesNotMatch(src, /agy-btn-pill/);
+  assert.doesNotMatch(src, /agy-mod-sub-bar/);
+  assert.match(css, /\.agy-acct-plan\[data-plan="tokenmaxxing"\]/);
+  assert.match(css, /\[data-agy-persona-option="1"\]\[aria-expanded="true"\]/);
+  assert.doesNotMatch(css, /\.agy-btn-pill\s*\{/);
+  assert.doesNotMatch(css, /\.agy-mod-sub-bar\s*\{/);
   assert.match(src, /closeBtn\.setAttribute\("aria-label", "Close Add Account dialog"\)/);
 
   // Native effortGroup rows: no inline pill box, inline muted effort label + right-side submenu flyout
@@ -877,7 +885,10 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.doesNotMatch(css, /\.agy-effort-pill\s*\{/);
   assert.match(css, /\.agy-effort-flyout\s*\{/);
   assert.match(css, /\.agy-effort-flyout::before\s*\{/);
-  assert.match(css, /\.agy-effort-flyout\[data-side="left"\]::before\s*\{/);
+  assert.match(css, /\.agy-effort-flyout\[data-starting-style\]/);
+  assert.match(css, /@keyframes agy-dialog-in/);
+  assert.match(css, /prefers-reduced-motion:\s*reduce/);
+  assert.match(src, /data-starting-style/);
   assert.match(css, /\.agy-effort-row-chevron\s*\{/);
 
   // Unified native usage popup rows (no split border-t box or horizontal 4px bar)
@@ -899,6 +910,7 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(triggerBody, /agyLastInjectedText/);
   assert.match(triggerBody, /agyHiddenForPersona/);
   assert.match(triggerBody, /agyOrigSpanText/);
+  assert.match(triggerBody, /agyOrigAriaLabel/);
 
   // Document-level capture click listener clears persona when picking a native model/effort option
   assert.match(src, /const onNativeModelOptionClick =/);
@@ -908,6 +920,11 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(src, /orchestrator-picker-row/);
   assert.match(src, /orchestrator-picker-effort/);
   assert.match(src, /function clickOrchestratorSelectFallback\(/);
+  assert.match(src, /data-agy-new-badge/);
+  assert.match(src, /const onPinnedTabShortcutKeyDown =/);
+  assert.match(src, /document\.addEventListener\("keydown", onPinnedTabShortcutKeyDown, true\)/);
+  assert.match(src, /document\.removeEventListener\("keydown", onPinnedTabShortcutKeyDown, true\)/);
+  assert.match(src, /agy-tabstrip-pinned \.agy-tab/);
   assert.match(css, /\[data-agy-persona-active="1"\][\s\S]*\[data-testid="menu-item-check"\]/);
 
   // Test getAvailableThinkingLevels / getActiveThinkingLevel / resolvePersonaDisplayInfo logic
@@ -941,6 +958,8 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.deepEqual(helpers.getAvailableThinkingLevels(state, "kali-epsilon@minimax:MiniMax-M2.5"), ["low", "high", "max"]);
   assert.equal(helpers.getActiveThinkingLevel({ thinkingLevel: "off", personas: state.personas }, "raw@minimax:MiniMax-M4"), "medium");
   assert.equal(helpers.getActiveThinkingLevel({ thinkingLevel: "off", personas: state.personas }, "raw@minimax:MiniMax-M3.1-Flash"), "medium");
+  assert.equal(helpers.getActiveThinkingLevel({ thinkingLevel: "", personas: state.personas }, "raw@minimax:MiniMax-M4"), "medium");
+  assert.equal(helpers.getActiveThinkingLevel({ thinkingLevel: "", personas: state.personas }, "kali-gamma@minimax:MiniMax-M4"), "high");
   assert.equal(helpers.resolvePersonaDisplayInfo(state, "raw@minimax:MiniMax-M4").label, "MiniMax-M4 (High)");
   assert.equal(helpers.resolvePersonaDisplayInfo(state, "kali-gamma@minimax:MiniMax-M4").label, "Kali Gamma (MiniMax-M4, High)");
 });

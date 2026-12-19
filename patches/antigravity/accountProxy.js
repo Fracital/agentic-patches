@@ -3335,6 +3335,7 @@ class AccountProxyManager {
   getTokenmaxxingManager() {
     if (!this.tokenmaxxingManager) {
       this.tokenmaxxingManager = personaMod.createTokenmaxxingManager({
+        accountsPath: path.join(getAgenticConfigDir(), "tokenmaxxing-accounts.json"),
         usageLogPath: path.join(getAgenticConfigDir(), "minimax-usage.jsonl"),
       });
     }
@@ -3364,9 +3365,28 @@ class AccountProxyManager {
       const enabled = cfg?.mods?.tokenmaxxing !== false;
 
       if (earlyPath === "/_agy/tokenmaxxing/state" && req.method === "GET") {
-        const summary = mgr.getLocalSummary();
-        const me = summary.connected ? await mgr.fetchMe().catch(() => null) : null;
+        const initialSummary = mgr.getLocalSummary();
+        const me = initialSummary.connected ? await mgr.fetchMe().catch(() => null) : null;
+        const summary = me ? mgr.getLocalSummary() : initialSummary;
         sendJson(200, { enabled, ...summary, user: me?.user || me || null });
+        return;
+      }
+      if (earlyPath === "/_agy/tokenmaxxing/accounts/active" && req.method === "POST") {
+        let body = {};
+        if (reqBody && reqBody.length > 0) {
+          try { body = JSON.parse(reqBody.toString("utf8")); } catch {}
+        }
+        const summary = mgr.setActiveAccount(String(body.id || ""));
+        sendJson(200, { enabled, ...summary });
+        return;
+      }
+      if (earlyPath === "/_agy/tokenmaxxing/accounts/remove" && req.method === "POST") {
+        let body = {};
+        if (reqBody && reqBody.length > 0) {
+          try { body = JSON.parse(reqBody.toString("utf8")); } catch {}
+        }
+        const summary = mgr.removeAccount(String(body.id || ""));
+        sendJson(200, { enabled, ...summary });
         return;
       }
       if (earlyPath === "/_agy/tokenmaxxing/login/start" && req.method === "POST") {

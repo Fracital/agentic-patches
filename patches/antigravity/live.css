@@ -719,24 +719,6 @@ body[data-theme="dark"] {
   color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
 }
 
-.agy-mod-sub-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 0 14px 9px;
-}
-
-.agy-mod-sub-status {
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .agy-card {
   background: var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface)));
   border: 1px solid var(--agy-theme-border, var(--agy-m3-border));
@@ -2392,6 +2374,7 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
   pointer-events: auto !important;
   padding: 20px;
   background: rgba(0, 0, 0, 0.62);
+  animation: agy-fade-in 150ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
 #agy-add-account-modal {
@@ -2407,6 +2390,27 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
   background: var(--agy-m3-surface);
   color: var(--agy-m3-text);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
+  animation: agy-dialog-in 200ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+@keyframes agy-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes agy-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
 }
 
 .agy-add-modal-top {
@@ -3566,6 +3570,37 @@ html.light #agy-settings-accounts-view {
 .agy-menu-plan[data-plan="minimax"] {
   color: #e23b7c;
   font-weight: 500;
+}
+
+.agy-acct-plan[data-plan="tokenmaxxing"],
+.agy-menu-plan[data-plan="tokenmaxxing"] {
+  color: #10b981;
+  font-weight: 500;
+}
+
+.agy-acct-tm-sync {
+  appearance: none;
+  border: 1px solid var(--agy-theme-border, var(--agy-m3-border));
+  background: transparent;
+  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
+  border-radius: 999px;
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.agy-acct-tm-sync:hover:not(:disabled) {
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover));
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
+}
+
+.agy-acct-tm-sync:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .agy-acct-plan[data-plan="unknown"],
@@ -5830,6 +5865,11 @@ html.agy-theme-light .agy-mm-mode-svg {
   flex-shrink: 0;
 }
 
+[data-agy-persona-option="1"][aria-expanded="true"] {
+  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover)) !important;
+  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text))) !important;
+}
+
 .agy-effort-flyout {
   position: fixed;
   z-index: 6000;
@@ -5844,6 +5884,26 @@ html.agy-theme-light .agy-mm-mode-svg {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  transform-origin: var(--transform-origin, left top);
+  transition: opacity 150ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1)), transform 150ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.agy-effort-flyout[data-side="right"] {
+  --transform-origin: left top;
+}
+
+.agy-effort-flyout[data-side="left"] {
+  --transform-origin: right top;
+}
+
+.agy-effort-flyout[data-starting-style] {
+  opacity: 0;
+  transform: translateX(-8px) scaleX(0.95);
+}
+
+.agy-effort-flyout[data-side="left"][data-starting-style] {
+  opacity: 0;
+  transform: translateX(8px) scaleX(0.95);
 }
 
 .agy-effort-flyout::before {
@@ -5877,7 +5937,17 @@ html.agy-theme-light .agy-mm-mode-svg {
   justify-content: space-between;
   gap: 6px;
   text-align: left;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 150ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1)), color 150ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agy-effort-flyout,
+  .agy-effort-flyout-item,
+  #agy-add-account-backdrop,
+  #agy-add-account-modal {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 .agy-effort-flyout-item:hover,

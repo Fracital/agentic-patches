@@ -1785,6 +1785,25 @@ function modelRequiresAdaptiveThinking(modelId) {
   return /^MiniMax-(?:M4|M3\.1-Flash)/i.test(normalizeMinimaxModelId(modelId));
 }
 
+function getDefaultThinkingLevel(persona, modelId) {
+  const adaptiveOnly = modelRequiresAdaptiveThinking(modelId);
+  let levels = [];
+  if (persona && Array.isArray(persona.levels) && persona.levels.length > 0) {
+    levels = persona.levels.map((l) => normalizeThinkingLevel(l)).filter(Boolean);
+    if (persona.thinking_off === true && !adaptiveOnly && !levels.includes("off")) {
+      levels.unshift("off");
+    }
+    if (adaptiveOnly) {
+      levels = levels.filter((l) => l !== "off");
+    }
+  } else {
+    levels = adaptiveOnly ? ["low", "medium", "high", "max"] : ["off", "low", "medium", "high", "max"];
+  }
+  if (levels.includes("medium")) return "medium";
+  if (levels.includes("high")) return "high";
+  return levels[0] || "";
+}
+
 function applyThinkingLevelToAnthropicPayload(payload, thinkingLevel, modelId) {
   if (!payload || typeof payload !== "object") return payload;
   const level = normalizeThinkingLevel(thinkingLevel);
@@ -2566,10 +2585,14 @@ async function handleMinimaxProxyRequest({
   let protocol;
 
   const resolvedModelId = normalizeMinimaxModelId(modelId);
+  const effectiveThinkingLevel =
+    normalizeThinkingLevel(thinkingLevel) || getDefaultThinkingLevel(persona, resolvedModelId);
   if (authMode === "oauth" && accessToken) {
     protocol = "anthropic";
     upstreamUrl = endpoints.managedMessagesUrl;
-    upstreamBody = geminiRequestToAnthropicMessages(reqObj, persona, resolvedModelId, { thinkingLevel });
+    upstreamBody = geminiRequestToAnthropicMessages(reqObj, persona, resolvedModelId, {
+      thinkingLevel: effectiveThinkingLevel,
+    });
     upstreamBody.stream = isStream;
     headers = {
       "Content-Type": "application/json",
@@ -2586,7 +2609,9 @@ async function handleMinimaxProxyRequest({
     protocol = "openai";
     const base = String(apiBaseUrl || endpoints.apiBaseUrl).replace(/\/+$/, "");
     upstreamUrl = `${base}/chat/completions`;
-    upstreamBody = geminiRequestToOpenAIChat(reqObj, persona, resolvedModelId, { thinkingLevel });
+    upstreamBody = geminiRequestToOpenAIChat(reqObj, persona, resolvedModelId, {
+      thinkingLevel: effectiveThinkingLevel,
+    });
     upstreamBody.stream = isStream;
     if (!isStream) delete upstreamBody.stream_options;
     headers = {
@@ -2814,6 +2839,11 @@ function getDefaultTokenmaxxingConfigPath() {
   return path.join(home, ".config", "tokenmaxxing", "config.json");
 }
 
+function getDefaultTokenmaxxingAccountsPath() {
+  const home = process.env.HOME || os.homedir();
+  return path.join(home, ".config", "agentic-patches", "tokenmaxxing-accounts.json");
+}
+
 function readTokenmaxxingConfig(configPath = getDefaultTokenmaxxingConfigPath()) {
   try {
     const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
@@ -2889,6 +2919,7 @@ function aggregateUsageLogToTokenmaxxingDays(usageLogPath = getDefaultMinimaxUsa
 
 function createTokenmaxxingManager({
   configPath = getDefaultTokenmaxxingConfigPath(),
+  accountsPath = getDefaultTokenmaxxingAccountsPath(),
   usageLogPath = getDefaultMinimaxUsageLogPath(),
   fetchImpl = fetch,
   now = () => Date.now(),
@@ -2912,6 +2943,221 @@ function createTokenmaxxingManager({
     }
   }
 
+  function makeTmAccountId({ login = "", token = "" } = {}) {
+    const cleanLogin = String(login || "").trim().toLowerCase();
+    const seed = cleanLogin ? `login:${cleanLogin}` : `tok:${md5Hex(String(token || ""))}`;
+    return `tm_${md5Hex(seed).slice(0, 12)}`;
+  }
+
+  function tmAccountsMatch(a, b) {
+    if (!a || !b) return false;
+    if (a.id && b.id && a.id === b.id) return true;
+    const al = String(a.login || "").trim().toLowerCase();
+    const bl = String(b.login || "").trim().toLowerCase();
+    if (al && bl && al === bl) return true;
+    if (a.token && b.token && a.token === b.token) return true;
+    return false;
+  }
+
+  function readAccountsStore() {
+    const parsed = readJsonFileOrNull(accountsPath);
+    if (parsed && Array.isArray(parsed.accounts)) {
+      return {
+        version: 1,
+        activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
+        accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id && a.token),
+      };
+    }
+    return { version: 1, activeId: "", accounts: [] };
+  }
+
+  function writeAccountsStore(store) {
+    return writeJsonFileAtomic0600(accountsPath, {
+      version: 1,
+      activeId: store.activeId || "",
+      accounts: Array.isArray(store.accounts) ? store.accounts : [],
+    });
+  }
+
+  function sanitizeTmAccount(acct, activeId) {
+    return {
+      id: acct.id,
+      login: acct.login || "",
+      name: acct.name || "",
+      email: acct.email || "",
+      apiUrl: acct.apiUrl || TOKENMAXXING_DEFAULT_API_URL,
+      wwwUrl: acct.wwwUrl || TOKENMAXXING_DEFAULT_WWW_URL,
+      deviceId: acct.deviceId || "",
+      active: acct.id === activeId,
+      hasToken: Boolean(acct.token),
+      updatedAtMs: Number(acct.updatedAtMs) || 0,
+    };
+  }
+
+  function ensureMigrated() {
+    const store = readAccountsStore();
+    let changed = false;
+
+    const deduped = [];
+    for (const raw of store.accounts) {
+      const idx = deduped.findIndex((existing) => tmAccountsMatch(existing, raw));
+      if (idx < 0) {
+        deduped.push(raw);
+      } else {
+        const prev = deduped[idx];
+        const newer = (Number(raw.updatedAtMs) || 0) >= (Number(prev.updatedAtMs) || 0) ? raw : prev;
+        const older = newer === raw ? prev : raw;
+        deduped[idx] = {
+          ...older,
+          ...newer,
+          id: prev.id,
+          login: newer.login || older.login || "",
+          name: newer.name || older.name || "",
+          email: newer.email || older.email || "",
+        };
+        changed = true;
+      }
+    }
+    store.accounts = deduped;
+
+    const cfg = readTokenmaxxingConfig(configPath);
+    if (cfg?.token) {
+      const existing = store.accounts.find((a) => a.token === cfg.token);
+      if (!existing) {
+        const candidate = {
+          id: makeTmAccountId({ token: cfg.token }),
+          login: "",
+          name: "",
+          email: "",
+          apiUrl: cfg.apiUrl || TOKENMAXXING_DEFAULT_API_URL,
+          wwwUrl: cfg.wwwUrl || TOKENMAXXING_DEFAULT_WWW_URL,
+          deviceId: cfg.deviceId || "",
+          token: cfg.token,
+          updatedAtMs: now(),
+        };
+        store.accounts.push(candidate);
+        if (!store.activeId) store.activeId = candidate.id;
+        changed = true;
+      } else if (!store.activeId) {
+        store.activeId = existing.id;
+        changed = true;
+      }
+    }
+
+    if (store.activeId && !store.accounts.some((a) => a.id === store.activeId)) {
+      store.activeId = store.accounts[0]?.id || "";
+      changed = true;
+    } else if (!store.activeId && store.accounts.length > 0) {
+      store.activeId = store.accounts[0].id;
+      changed = true;
+    }
+
+    if (changed) writeAccountsStore(store);
+    return store;
+  }
+
+  function addOrUpdateAccount({ login = "", name = "", email = "", apiUrl, wwwUrl, deviceId, token, setActive = false }) {
+    if (!token) return null;
+    const store = ensureMigrated();
+    const cleanLogin = String(login || "").trim();
+    const candidate = {
+      id: makeTmAccountId({ login: cleanLogin, token }),
+      login: cleanLogin,
+      name: String(name || "").trim(),
+      email: String(email || "").trim(),
+      apiUrl: apiUrl || TOKENMAXXING_DEFAULT_API_URL,
+      wwwUrl: wwwUrl || TOKENMAXXING_DEFAULT_WWW_URL,
+      deviceId: deviceId || "",
+      token: String(token).trim(),
+      updatedAtMs: now(),
+    };
+    const idx = store.accounts.findIndex((a) => tmAccountsMatch(a, candidate));
+    if (idx >= 0) {
+      const prev = store.accounts[idx];
+      store.accounts[idx] = {
+        ...prev,
+        ...candidate,
+        id: cleanLogin ? makeTmAccountId({ login: cleanLogin, token }) : prev.id,
+        login: candidate.login || prev.login || "",
+        name: candidate.name || prev.name || "",
+        email: candidate.email || prev.email || "",
+      };
+      if (setActive || !store.activeId) store.activeId = store.accounts[idx].id;
+    } else {
+      store.accounts.push(candidate);
+      if (setActive || !store.activeId) store.activeId = candidate.id;
+    }
+    writeAccountsStore(store);
+    const active = store.accounts.find((a) => a.id === store.activeId);
+    if (active && setActive) {
+      writeTokenmaxxingConfig(configPath, {
+        apiUrl: active.apiUrl,
+        wwwUrl: active.wwwUrl,
+        deviceId: active.deviceId,
+        token: active.token,
+      });
+    }
+    return sanitizeTmAccount(store.accounts.find((a) => a.id === store.activeId) || candidate, store.activeId);
+  }
+
+  function listAccounts() {
+    const store = ensureMigrated();
+    return {
+      activeAccountId: store.activeId || "",
+      accounts: store.accounts.map((a) => sanitizeTmAccount(a, store.activeId)),
+    };
+  }
+
+  function setActiveAccount(id) {
+    const store = ensureMigrated();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) {
+      const err = new Error("Tokenmaxxing account not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    store.activeId = target.id;
+    writeAccountsStore(store);
+    writeTokenmaxxingConfig(configPath, {
+      apiUrl: target.apiUrl,
+      wwwUrl: target.wwwUrl,
+      deviceId: target.deviceId,
+      token: target.token,
+    });
+    return getLocalSummary();
+  }
+
+  function removeAccount(id) {
+    const store = ensureMigrated();
+    const idx = store.accounts.findIndex((a) => a.id === id);
+    if (idx < 0) return getLocalSummary();
+    const [removed] = store.accounts.splice(idx, 1);
+    if (store.activeId === removed.id) {
+      const next = store.accounts[0] || null;
+      store.activeId = next ? next.id : "";
+      if (next) {
+        writeTokenmaxxingConfig(configPath, {
+          apiUrl: next.apiUrl,
+          wwwUrl: next.wwwUrl,
+          deviceId: next.deviceId,
+          token: next.token,
+        });
+      } else {
+        const cfg = readTokenmaxxingConfig(configPath);
+        if (cfg) {
+          writeTokenmaxxingConfig(configPath, {
+            apiUrl: cfg.apiUrl,
+            wwwUrl: cfg.wwwUrl,
+            deviceId: cfg.deviceId,
+            token: "",
+          });
+        }
+      }
+    }
+    writeAccountsStore(store);
+    return getLocalSummary();
+  }
+
   function countPendingUsageRows() {
     try {
       const raw = fs.readFileSync(usageLogPath, "utf8");
@@ -2926,8 +3172,10 @@ function createTokenmaxxingManager({
   }
 
   function getLocalSummary() {
+    const store = ensureMigrated();
     const cfg = readTokenmaxxingConfig(configPath);
-    const connected = Boolean(cfg?.token);
+    const activeAcct = store.accounts.find((a) => a.id === store.activeId) || null;
+    const connected = Boolean(activeAcct?.token || cfg?.token);
     const cfgDir = path.dirname(configPath);
     const serviceCfg = readJsonFileOrNull(path.join(cfgDir, "service.json"));
     const serviceState = readJsonFileOrNull(path.join(cfgDir, "service-state.json"));
@@ -2939,10 +3187,12 @@ function createTokenmaxxingManager({
     const timerActive = serviceState?.lastSchedulerActive === true;
     return {
       connected,
-      apiUrl: cfg?.apiUrl || TOKENMAXXING_DEFAULT_API_URL,
-      wwwUrl: cfg?.wwwUrl || TOKENMAXXING_DEFAULT_WWW_URL,
-      deviceId: cfg?.deviceId || "",
+      apiUrl: activeAcct?.apiUrl || cfg?.apiUrl || TOKENMAXXING_DEFAULT_API_URL,
+      wwwUrl: activeAcct?.wwwUrl || cfg?.wwwUrl || TOKENMAXXING_DEFAULT_WWW_URL,
+      deviceId: activeAcct?.deviceId || cfg?.deviceId || "",
       hasToken: connected,
+      activeAccountId: store.activeId || "",
+      accounts: store.accounts.map((a) => sanitizeTmAccount(a, store.activeId)),
       daemonInstalled,
       timerActive,
       lastSyncAt: readString(serviceState, "lastSuccessAt") || "",
@@ -2968,7 +3218,23 @@ function createTokenmaxxingManager({
         },
       });
       if (!resp.ok) return null;
-      return await resp.json();
+      const data = await resp.json();
+      const u = data?.user || data || null;
+      if (u && (u.login || u.name || u.email)) {
+        const store = ensureMigrated();
+        const active = store.accounts.find((a) => a.token === cfg.token) || store.accounts.find((a) => a.id === store.activeId);
+        if (active) {
+          let dirty = false;
+          if (u.login && active.login !== String(u.login).trim()) { active.login = String(u.login).trim(); dirty = true; }
+          if (u.name && active.name !== String(u.name).trim()) { active.name = String(u.name).trim(); dirty = true; }
+          if (u.email && active.email !== String(u.email).trim()) { active.email = String(u.email).trim(); dirty = true; }
+          if (dirty) {
+            active.updatedAtMs = now();
+            writeAccountsStore(store);
+          }
+        }
+      }
+      return data;
     } catch {
       return null;
     }
@@ -3005,11 +3271,16 @@ function createTokenmaxxingManager({
     const body = await resp.json();
     if (body?.status === "complete" && typeof body.token === "string" && body.token.trim()) {
       stopPolling();
-      writeTokenmaxxingConfig(configPath, {
+      const userObj = body.user && typeof body.user === "object" ? body.user : {};
+      addOrUpdateAccount({
+        login: userObj.login || "",
+        name: userObj.name || "",
+        email: userObj.email || "",
         apiUrl: activeLogin.apiUrl,
         wwwUrl: activeLogin.wwwUrl,
         deviceId: activeLogin.deviceId,
         token: body.token.trim(),
+        setActive: true,
       });
       activeLogin.status = "success";
       activeLogin.error = "";
@@ -3190,9 +3461,14 @@ function createTokenmaxxingManager({
 
   return {
     configPath,
+    accountsPath,
     usageLogPath,
     getLocalSummary,
     getState: getLocalSummary,
+    listAccounts,
+    addOrUpdateAccount,
+    setActiveAccount,
+    removeAccount,
     fetchMe,
     startLogin,
     pollOnce,
@@ -3215,6 +3491,7 @@ module.exports = {
   THINKING_LEVELS,
   normalizeThinkingLevel,
   modelRequiresAdaptiveThinking,
+  getDefaultThinkingLevel,
   applyThinkingLevelToAnthropicPayload,
   applyThinkingLevelToOpenAIPayload,
   DEFAULT_PERSONA_ORDER,
@@ -3261,6 +3538,7 @@ module.exports = {
   TOKENMAXXING_VERSION,
   TOKENMAXXING_USER_AGENT,
   getDefaultTokenmaxxingConfigPath,
+  getDefaultTokenmaxxingAccountsPath,
   readTokenmaxxingConfig,
   writeTokenmaxxingConfig,
   aggregateUsageLogToTokenmaxxingDays,

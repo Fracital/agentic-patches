@@ -2533,24 +2533,222 @@
     return row;
   }
 
+  const TOKENMAXXING_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="tokenmaxxing" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none" style="display:block;width:14px;height:14px;color:#10b981;">' +
+    '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>' +
+    "</svg>";
+
+  let cachedTokenmaxxingState = null;
+  let tokenmaxxingStatePromise = null;
+
+  async function refreshTokenmaxxingStateCache() {
+    try {
+      const st = await personaApiFetch("/_agy/tokenmaxxing/state");
+      cachedTokenmaxxingState = st && typeof st === "object" ? st : null;
+      return cachedTokenmaxxingState;
+    } catch {
+      return cachedTokenmaxxingState;
+    }
+  }
+
+  function ensureTokenmaxxingStateLoaded() {
+    if (cachedTokenmaxxingState) return Promise.resolve(cachedTokenmaxxingState);
+    if (!tokenmaxxingStatePromise) {
+      tokenmaxxingStatePromise = refreshTokenmaxxingStateCache().finally(() => {
+        tokenmaxxingStatePromise = null;
+      });
+    }
+    return tokenmaxxingStatePromise;
+  }
+
+  function buildTokenmaxxingAccountRow(acct, tmState, opts = {}) {
+    const enabled = isModEnabled("tokenmaxxing");
+    const login = acct?.user?.login || acct?.login || tmState?.user?.login || "";
+    const displayLabel = login ? `@${login}` : "Tokenmaxxing";
+    const acctId = String(acct?.id || "");
+    const activeId = String(tmState?.activeAccountId || "");
+    const isActive = acctId ? acctId === activeId : true;
+    const daemonActive = isActive && Boolean(tmState?.timerActive);
+    const sessions = Number(isActive ? tmState?.syncedSessions || 0 : acct?.syncedSessions || 0);
+
+    const row = document.createElement("div");
+    row.className = "agy-m3-pool-item agy-acct-row";
+    row.dataset.profile = `tokenmaxxing:${acctId || "main"}`;
+    row.dataset.provider = "tokenmaxxing";
+    row.setAttribute("data-clickable", "true");
+    if (isActive) row.setAttribute("data-active", "true");
+    if (!enabled) row.setAttribute("data-excluded", "true");
+
+    row.addEventListener("click", async () => {
+      if (!acctId || isActive) return;
+      try {
+        await personaApiFetch("/_agy/tokenmaxxing/accounts/active", {
+          method: "POST",
+          body: { id: acctId },
+        });
+        await refreshTokenmaxxingStateCache();
+        if (opts.onMutate) opts.onMutate(true);
+      } catch (err) {
+        if (opts.onError) opts.onError(String(err?.message || err));
+      }
+    });
+
+    const meta = document.createElement("div");
+    meta.className = "agy-m3-account-meta";
+    const nameLine = document.createElement("div");
+    nameLine.className = "agy-acct-name-line";
+    nameLine.style.gap = "6px";
+
+    const iconWrap = document.createElement("span");
+    iconWrap.setAttribute("aria-hidden", "true");
+    iconWrap.style.cssText = "display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex-shrink:0;";
+    iconWrap.innerHTML = TOKENMAXXING_LOGO_SVG;
+    nameLine.appendChild(iconWrap);
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "agy-m3-email";
+    nameEl.textContent = displayLabel;
+    nameEl.title = isActive ? formatTokenmaxxingStatusSummary(tmState) : displayLabel;
+    nameLine.appendChild(nameEl);
+    meta.appendChild(nameLine);
+
+    const badges = document.createElement("span");
+    badges.className = "agy-acct-badges";
+    const badge = document.createElement("span");
+    if (daemonActive) {
+      badge.className = "agy-acct-badge agy-acct-badge--active";
+      badge.textContent = "Daemon active";
+    } else if (isActive) {
+      badge.className = "agy-acct-badge agy-acct-badge--active";
+      badge.textContent = "Active";
+    } else {
+      badge.className = "agy-acct-badge agy-acct-badge--muted";
+      badge.textContent = "Connected";
+    }
+    badges.appendChild(badge);
+    meta.appendChild(badges);
+    row.appendChild(meta);
+
+    const planEl = document.createElement("span");
+    planEl.className = "agy-acct-plan";
+    planEl.dataset.plan = "tokenmaxxing";
+    planEl.textContent = "\u00b7 Tokenmaxxing";
+    planEl.title = "Tokenmaxxing usage sync";
+    row.appendChild(planEl);
+
+    const rings = document.createElement("span");
+    rings.className = "agy-acct-rings agy-acct-tm-rings";
+    const syncBtn = document.createElement("button");
+    syncBtn.type = "button";
+    syncBtn.className = "agy-acct-tm-sync";
+    syncBtn.textContent = sessions > 0 ? `${sessions} \u00b7 Sync` : "Sync";
+    syncBtn.title = "Sync Tokenmaxxing usage now";
+    syncBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      syncBtn.disabled = true;
+      syncBtn.textContent = "Syncing...";
+      try {
+        await personaApiFetch("/_agy/tokenmaxxing/sync", { method: "POST" });
+        await refreshTokenmaxxingStateCache();
+        if (opts.onMutate) opts.onMutate(false);
+      } catch (err) {
+        if (opts.onError) opts.onError(String(err?.message || err));
+      } finally {
+        syncBtn.disabled = false;
+        const latestSess = Number(isActive ? cachedTokenmaxxingState?.syncedSessions || sessions : sessions);
+        syncBtn.textContent = latestSess > 0 ? `${latestSess} \u00b7 Sync` : "Sync";
+      }
+    });
+    rings.appendChild(syncBtn);
+    row.appendChild(rings);
+
+    const sw = document.createElement("label");
+    sw.className = "agy-provider-switch agy-acct-switch";
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.className = "agy-provider-toggle agy-acct-toggle";
+    toggle.setAttribute("role", "switch");
+    toggle.checked = enabled;
+    toggle.setAttribute("aria-checked", enabled ? "true" : "false");
+    toggle.setAttribute("aria-label", `${enabled ? "Disable" : "Enable"} Tokenmaxxing sync`);
+    toggle.addEventListener("click", (ev) => ev.stopPropagation());
+    toggle.addEventListener("change", async () => {
+      const next = Boolean(toggle.checked);
+      toggle.setAttribute("aria-checked", next ? "true" : "false");
+      await setModEnabled("tokenmaxxing", next);
+      if (opts.onMutate) opts.onMutate(false);
+    });
+    const track = document.createElement("span");
+    track.className = "agy-provider-switch-track";
+    sw.appendChild(toggle);
+    sw.appendChild(track);
+    row.appendChild(sw);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "agy-m3-remove-btn agy-acct-remove";
+    delBtn.textContent = "\u00d7";
+    delBtn.title = "Disconnect Tokenmaxxing";
+    delBtn.setAttribute("aria-label", `Disconnect ${displayLabel}`);
+    delBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      if (typeof window.confirm === "function" && !window.confirm(`Disconnect ${displayLabel}?`)) {
+        return;
+      }
+      delBtn.disabled = true;
+      try {
+        if (acctId) {
+          await personaApiFetch("/_agy/tokenmaxxing/accounts/remove", {
+            method: "POST",
+            body: { id: acctId },
+          });
+        } else {
+          await personaApiFetch("/_agy/tokenmaxxing/logout", { method: "POST" });
+        }
+        cachedTokenmaxxingState = null;
+        await refreshTokenmaxxingStateCache();
+        if (opts.onMutate) opts.onMutate(true);
+      } catch (err) {
+        delBtn.disabled = false;
+        if (opts.onError) opts.onError(String(err?.message || err));
+      }
+    });
+    row.appendChild(delBtn);
+
+    return row;
+  }
+
   function renderAccountRows(container, opts = {}) {
     const { pooled, excluded } = collectAccountProfiles();
     const minimaxAccounts = Array.isArray(cachedPersonaState?.accounts) ? cachedPersonaState.accounts : [];
     const minimaxPooled = minimaxAccounts.filter((a) => a && a.inPool !== false);
     const minimaxExcluded = minimaxAccounts.filter((a) => a && a.inPool === false);
+    const tmAccounts = Array.isArray(cachedTokenmaxxingState?.accounts) && cachedTokenmaxxingState.accounts.length > 0
+      ? cachedTokenmaxxingState.accounts
+      : cachedTokenmaxxingState?.connected
+        ? [cachedTokenmaxxingState]
+        : [];
 
     if (!cachedPersonaState) {
       void ensurePersonaStateLoaded().then(() => {
         if (opts.onMutate) opts.onMutate(false);
       });
     }
+    if (!cachedTokenmaxxingState) {
+      void ensureTokenmaxxingStateLoaded().then(() => {
+        if (opts.onMutate) opts.onMutate(false);
+      });
+    }
 
     const list = document.createElement("div");
     list.className = "agy-m3-account-list agy-acct-list";
-    if (pooled.length + excluded.length + minimaxAccounts.length > 0) list.appendChild(buildAccountHeaderRow());
+    if (pooled.length + excluded.length + minimaxAccounts.length + tmAccounts.length > 0) {
+      list.appendChild(buildAccountHeaderRow());
+    }
     for (const p of pooled) list.appendChild(buildAccountRow(p, opts));
     for (const acct of minimaxPooled) list.appendChild(buildMinimaxAccountRow(acct, opts));
-    if (pooled.length === 0 && minimaxPooled.length === 0) {
+    for (const tmAcct of tmAccounts) list.appendChild(buildTokenmaxxingAccountRow(tmAcct, cachedTokenmaxxingState, opts));
+    if (pooled.length === 0 && minimaxPooled.length === 0 && tmAccounts.length === 0) {
       const empty = document.createElement("div");
       empty.className = "agy-m3-section-label agy-acct-empty";
       empty.textContent = "No accounts in pool yet. Add or sync an account below.";
@@ -2901,9 +3099,18 @@
     mmWrap.style.display = "flex";
     mmWrap.style.gap = "6px";
 
+    const regionRow = document.createElement("div");
+    regionRow.style.display = "none";
+    regionRow.style.alignItems = "center";
+    regionRow.style.gap = "8px";
+    regionRow.style.marginTop = "10px";
+    const regionLbl = document.createElement("span");
+    regionLbl.style.fontSize = "12px";
+    regionLbl.style.opacity = "0.75";
+    regionLbl.textContent = "MiniMax region:";
     const regionSel = document.createElement("select");
     regionSel.style.fontSize = "12px";
-    regionSel.style.padding = "6px 8px";
+    regionSel.style.padding = "5px 8px";
     regionSel.style.borderRadius = "8px";
     regionSel.style.border = "1px solid var(--agy-m3-border, rgba(128,128,140,0.28))";
     regionSel.style.background = "var(--agy-m3-input-bg, #28292d)";
@@ -2916,11 +3123,13 @@
     oCn.textContent = "China";
     regionSel.appendChild(oEn);
     regionSel.appendChild(oCn);
+    regionRow.appendChild(regionLbl);
+    regionRow.appendChild(regionSel);
 
     const minimaxBtn = document.createElement("button");
     minimaxBtn.type = "button";
     minimaxBtn.className = "agy-btn-secondary";
-    minimaxBtn.style.flex = "1";
+    minimaxBtn.style.width = "100%";
     minimaxBtn.style.padding = "10px 14px";
     minimaxBtn.textContent = "Sign in with MiniMax";
 
@@ -2931,30 +3140,11 @@
     tokenmaxxingBtn.style.padding = "10px 14px";
     tokenmaxxingBtn.textContent = "Sign in with Tokenmaxxing";
 
-    const tokenmaxxingMeta = document.createElement("div");
-    tokenmaxxingMeta.className = "agy-mod-sub-status";
-    tokenmaxxingMeta.setAttribute("data-agy-tokenmaxxing-status", "1");
-    tokenmaxxingMeta.style.display = "none";
-
-    mmWrap.appendChild(regionSel);
-    mmWrap.appendChild(minimaxBtn);
     btnCol.appendChild(geminiBtn);
-    btnCol.appendChild(mmWrap);
+    btnCol.appendChild(minimaxBtn);
     btnCol.appendChild(tokenmaxxingBtn);
-    btnCol.appendChild(tokenmaxxingMeta);
     modal.appendChild(btnCol);
-
-    void personaApiFetch("/_agy/tokenmaxxing/state")
-      .then((st) => {
-        if (!bd.isConnected || !st || typeof st !== "object") return;
-        if (st.connected) {
-          const handle = st.user?.login ? `@${st.user.login}` : "active";
-          tokenmaxxingBtn.textContent = `Tokenmaxxing connected (${handle})`;
-          tokenmaxxingMeta.textContent = formatTokenmaxxingStatusSummary(st);
-          tokenmaxxingMeta.style.display = "block";
-        }
-      })
-      .catch(() => {});
+    modal.appendChild(regionRow);
 
     const codeBox = document.createElement("div");
     codeBox.style.display = "none";
@@ -2998,7 +3188,8 @@
     modal.appendChild(codeBox);
 
     const keyDetails = document.createElement("details");
-    keyDetails.style.marginTop = "12px";
+    keyDetails.style.display = "none";
+    keyDetails.style.marginTop = "10px";
     keyDetails.style.fontSize = "11.5px";
     const keySummary = document.createElement("summary");
     keySummary.style.cursor = "pointer";
@@ -3081,10 +3272,14 @@
     };
 
     minimaxBtn.addEventListener("click", () => {
+      regionRow.style.display = "flex";
+      keyDetails.style.display = "block";
       void startDeviceLogin("minimax", "/_agy/persona/minimax/login/start", { region: regionSel.value }, "MiniMax");
     });
 
     tokenmaxxingBtn.addEventListener("click", () => {
+      regionRow.style.display = "none";
+      keyDetails.style.display = "none";
       void startDeviceLogin("tokenmaxxing", "/_agy/tokenmaxxing/login/start", {}, "Tokenmaxxing");
     });
 
@@ -4346,50 +4541,6 @@
       row.appendChild(infoCol);
       row.appendChild(switchLabel);
       listCard.appendChild(row);
-
-      if (def.id === "tokenmaxxing") {
-        const subBar = document.createElement("div");
-        subBar.className = "agy-mod-sub-bar";
-        subBar.setAttribute("data-agy-tokenmaxxing-mod-bar", "1");
-        const statusText = document.createElement("span");
-        statusText.className = "agy-mod-sub-status";
-        statusText.textContent = "Checking Tokenmaxxing status...";
-        const syncBtn = document.createElement("button");
-        syncBtn.type = "button";
-        syncBtn.className = "agy-bg-seg-btn";
-        syncBtn.style.padding = "3px 10px";
-        syncBtn.style.fontSize = "11.5px";
-        syncBtn.style.flexShrink = "0";
-        syncBtn.textContent = "Sync Now";
-        syncBtn.addEventListener("click", async () => {
-          syncBtn.disabled = true;
-          syncBtn.textContent = "Syncing...";
-          try {
-            const res = await personaApiFetch("/_agy/tokenmaxxing/sync", { method: "POST" });
-            const n = Number(res?.days ?? 0);
-            statusText.textContent = `Synced ${n} day${n === 1 ? "" : "s"}.`;
-          } catch (err) {
-            statusText.textContent = `Sync failed: ${String(err?.message || err)}`;
-          } finally {
-            syncBtn.disabled = false;
-            syncBtn.textContent = "Sync Now";
-          }
-        });
-        subBar.appendChild(statusText);
-        subBar.appendChild(syncBtn);
-        listCard.appendChild(subBar);
-
-        void personaApiFetch("/_agy/tokenmaxxing/state")
-          .then((st) => {
-            if (!statusText.isConnected) return;
-            statusText.textContent = formatTokenmaxxingStatusSummary(st);
-          })
-          .catch(() => {
-            if (statusText.isConnected) {
-              statusText.textContent = "Tokenmaxxing status unavailable.";
-            }
-          });
-      }
     });
     wrap.appendChild(listCard);
     return wrap;
@@ -4804,6 +4955,14 @@
         }
         delete modelBtn.dataset.agyOrigModelText;
       }
+      if (modelBtn.dataset?.agyOrigAriaLabel !== undefined) {
+        if (modelBtn.dataset.agyOrigAriaLabel) {
+          modelBtn.setAttribute("aria-label", modelBtn.dataset.agyOrigAriaLabel);
+        } else {
+          modelBtn.removeAttribute?.("aria-label");
+        }
+        delete modelBtn.dataset.agyOrigAriaLabel;
+      }
       if (modelBtn.dataset?.agyLastInjectedText) {
         delete modelBtn.dataset.agyLastInjectedText;
       }
@@ -4905,6 +5064,13 @@
       textNode.nodeValue = nextText;
     }
     modelBtn.dataset.agyLastInjectedText = nextText;
+    if (modelBtn.dataset && modelBtn.dataset.agyOrigAriaLabel === undefined) {
+      modelBtn.dataset.agyOrigAriaLabel = modelBtn.getAttribute?.("aria-label") || "";
+    }
+    const ariaNext = isOrchestrator ? `Orchestrator ${activeInfo.label}` : activeInfo.label;
+    if (modelBtn.getAttribute?.("aria-label") !== ariaNext) {
+      modelBtn.setAttribute?.("aria-label", ariaNext);
+    }
 
     for (const ic of nativeImgs) {
       if (isOrchestrator) {
@@ -5071,8 +5237,18 @@
       };
       document.addEventListener("keydown", onDocKey, true);
 
+      flyEl.setAttribute("data-starting-style", "");
       document.body.appendChild(flyEl);
       positionEffortFlyout(flyEl, rowEl, popEl);
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (flyEl.isConnected) flyEl.removeAttribute("data-starting-style");
+          });
+        });
+      } else {
+        flyEl.removeAttribute("data-starting-style");
+      }
       rowEl.setAttribute("aria-expanded", "true");
       activeEffortFlyout = { el: flyEl, row: rowEl, popEl, timer: null, onDocKey };
 
@@ -5108,13 +5284,13 @@
       row.appendChild(iconWrap);
 
       const labelSpan = document.createElement("span");
-      labelSpan.className = "min-w-0 flex-1 truncate text-sm text-left";
+      labelSpan.className = "min-w-0 truncate text-sm text-left";
       labelSpan.textContent = displayLabel;
       row.appendChild(labelSpan);
 
       if (hasEffort) {
         const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
-        if (isActive && currentLevel && THINKING_LEVEL_LABELS[currentLevel]) {
+        if (currentLevel && THINKING_LEVEL_LABELS[currentLevel]) {
           const effortLbl = document.createElement("span");
           effortLbl.setAttribute("data-agy-effort-inline-label", "1");
           effortLbl.className = "shrink-0 opacity-70 text-sm";
@@ -5123,25 +5299,39 @@
         }
       }
 
-      if (isActive) {
-        const checkWrap = document.createElement("span");
-        checkWrap.setAttribute("data-testid", "agy-menu-item-check");
-        checkWrap.setAttribute("aria-hidden", "true");
-        checkWrap.className = "ml-auto flex shrink-0 pl-1 items-center justify-center";
-        checkWrap.style.cssText = "width:18px;height:18px;";
-        checkWrap.innerHTML = CHECK_ICON_SVG;
-        row.appendChild(checkWrap);
+      if (/^raw@minimax:(?:MiniMax-M4|MiniMax-M3\.1-Flash)$/i.test(targetId)) {
+        const newBadge = document.createElement("div");
+        newBadge.setAttribute("data-agy-new-badge", "1");
+        newBadge.className = "bg-secondary rounded-full px-1.5 text-sm";
+        newBadge.textContent = "New";
+        row.appendChild(newBadge);
+      }
+
+      if (isActive || hasEffort) {
+        const trailingWrap = document.createElement("span");
+        trailingWrap.className = "ml-auto flex shrink-0 items-center gap-1";
+        if (isActive) {
+          const checkWrap = document.createElement("span");
+          checkWrap.setAttribute("data-testid", "agy-menu-item-check");
+          checkWrap.setAttribute("aria-hidden", "true");
+          checkWrap.className = "flex shrink-0 items-center justify-center";
+          checkWrap.style.cssText = "width:18px;height:18px;";
+          checkWrap.innerHTML = CHECK_ICON_SVG;
+          trailingWrap.appendChild(checkWrap);
+        }
+        if (hasEffort) {
+          const chevWrap = document.createElement("span");
+          chevWrap.setAttribute("aria-hidden", "true");
+          chevWrap.setAttribute("data-agy-effort-chevron", "1");
+          chevWrap.className = "agy-effort-row-chevron flex shrink-0 items-center justify-center opacity-50";
+          chevWrap.style.cssText = "width:18px;height:18px;";
+          chevWrap.innerHTML = RIGHT_CHEVRON_SVG;
+          trailingWrap.appendChild(chevWrap);
+        }
+        row.appendChild(trailingWrap);
       }
 
       if (hasEffort) {
-        const chevWrap = document.createElement("span");
-        chevWrap.setAttribute("aria-hidden", "true");
-        chevWrap.setAttribute("data-agy-effort-chevron", "1");
-        chevWrap.className = "agy-effort-row-chevron flex shrink-0 items-center justify-center opacity-50";
-        chevWrap.style.cssText = "width:18px;height:18px;";
-        chevWrap.innerHTML = RIGHT_CHEVRON_SVG;
-        row.appendChild(chevWrap);
-
         row.addEventListener("pointerenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
         row.addEventListener("mouseenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
         row.addEventListener("pointerleave", () => scheduleCloseEffortFlyout(160));
@@ -9372,9 +9562,48 @@ html.agy-custom-theme-active .agy-btn-primary {
   };
   document.addEventListener("click", onNativeModelOptionClick, true);
 
+  const onPinnedTabShortcutKeyDown = (ev) => {
+    if (!ev?.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    if (document.getElementById(ADD_ACCOUNT_BACKDROP_ID) || document.getElementById(SETUP_BACKDROP_ID)) {
+      return;
+    }
+    let idx = -1;
+    if (typeof ev.code === "string" && /^Digit[0-9]$/.test(ev.code)) {
+      const d = Number(ev.code.slice(5));
+      idx = d === 0 ? 9 : d - 1;
+    } else if (typeof ev.key === "string" && /^[0-9]$/.test(ev.key)) {
+      const d = Number(ev.key);
+      idx = d === 0 ? 9 : d - 1;
+    }
+    if (idx < 0 || idx > 9) return;
+
+    const strip = document.getElementById("agy-browser-tabstrip");
+    let tabs = [];
+    if (strip) {
+      tabs = Array.from(strip.querySelectorAll?.(".agy-tabstrip-pinned .agy-tab") || []);
+      if (tabs.length === 0) {
+        tabs = Array.from(strip.querySelectorAll?.(".agy-tab") || []);
+      }
+    }
+    if (tabs.length === 0) {
+      tabs = Array.from(
+        document.querySelectorAll?.(
+          '[data-agy-pinned-order="1"] a, [data-agy-pinned-order="1"] button, [data-agy-pinned-order="1"] [role="button"], [data-agy-hidden-sidebar-pinned="1"] a, [data-agy-hidden-sidebar-pinned="1"] button'
+        ) || []
+      );
+    }
+    const targetTab = tabs[idx];
+    if (!targetTab || typeof targetTab.click !== "function") return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    targetTab.click();
+  };
+  document.addEventListener("keydown", onPinnedTabShortcutKeyDown, true);
+
   window.__agyPatchCleanup = () => {
     try { closeActiveEffortFlyout(); } catch {}
     document.removeEventListener("click", onNativeModelOptionClick, true);
+    document.removeEventListener("keydown", onPinnedTabShortcutKeyDown, true);
     if (scanThrottleTimer) {
       clearTimeout(scanThrottleTimer);
       scanThrottleTimer = null;

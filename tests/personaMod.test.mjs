@@ -807,6 +807,7 @@ test("createTokenmaxxingManager supports device login and strict usage/sync payl
     );
     const mgr = personaMod.createTokenmaxxingManager({
       configPath: cfgPath,
+      accountsPath: path.join(tmpDir, "tokenmaxxing-accounts.json"),
       usageLogPath: usagePath,
       fetchImpl: async (url, init) => {
         const u = String(url);
@@ -891,6 +892,67 @@ test("createTokenmaxxingManager supports device login and strict usage/sync payl
   }
 });
 
+test("createTokenmaxxingManager supports multi-account seeding, dedup, switch, and remove without leaking tokens", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tmx-multi-"));
+  const cfgPath = path.join(tmpDir, "config.json");
+  const acctsPath = path.join(tmpDir, "tokenmaxxing-accounts.json");
+  try {
+    personaMod.writeTokenmaxxingConfig(cfgPath, {
+      apiUrl: "https://api.tokenmaxxing.sh",
+      wwwUrl: "https://tokenmaxxing.sh",
+      deviceId: "dev-1",
+      token: "secret_tok_1",
+    });
+    const mgr = personaMod.createTokenmaxxingManager({
+      configPath: cfgPath,
+      accountsPath: acctsPath,
+      usageLogPath: path.join(tmpDir, "usage.jsonl"),
+    });
+    const seeded = mgr.getState();
+    assert.equal(seeded.accounts.length, 1);
+    assert.equal(seeded.accounts[0].active, true);
+    assert.equal(seeded.accounts[0].hasToken, true);
+    assert.equal("token" in seeded.accounts[0], false);
+
+    // Add second account and make active
+    const acct2 = mgr.addOrUpdateAccount({
+      login: "alice",
+      name: "Alice",
+      token: "secret_tok_2",
+      setActive: true,
+    });
+    const afterAdd = mgr.getState();
+    assert.equal(afterAdd.accounts.length, 2);
+    assert.equal(afterAdd.activeAccountId, acct2.id);
+    assert.equal(personaMod.readTokenmaxxingConfig(cfgPath).token, "secret_tok_2");
+
+    // Deduplicate by login
+    mgr.addOrUpdateAccount({ login: "ALICE", name: "Alice Updated", token: "secret_tok_2b", setActive: true });
+    const afterDedup = mgr.getState();
+    assert.equal(afterDedup.accounts.length, 2);
+    assert.equal(personaMod.readTokenmaxxingConfig(cfgPath).token, "secret_tok_2b");
+
+    // Switch back to first account
+    const firstId = afterDedup.accounts.find((a) => a.id !== afterDedup.activeAccountId).id;
+    mgr.setActiveAccount(firstId);
+    assert.equal(mgr.getState().activeAccountId, firstId);
+    assert.equal(personaMod.readTokenmaxxingConfig(cfgPath).token, "secret_tok_1");
+
+    // Remove active first account -> promotes second account
+    mgr.removeAccount(firstId);
+    assert.equal(mgr.getState().accounts.length, 1);
+    assert.equal(personaMod.readTokenmaxxingConfig(cfgPath).token, "secret_tok_2b");
+
+    // Remove last account -> clears token in config.json
+    const lastId = mgr.getState().accounts[0].id;
+    mgr.removeAccount(lastId);
+    assert.equal(mgr.getState().accounts.length, 0);
+    assert.equal(personaMod.readTokenmaxxingConfig(cfgPath).token, "");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("thinkingLevel translates safely for MiniMax-M4 (adaptive only) and other MiniMax models", () => {
   assert.equal(personaMod.normalizeThinkingLevel("NONE"), "off");
   assert.equal(personaMod.normalizeThinkingLevel("disabled"), "off");
@@ -939,6 +1001,17 @@ test("thinkingLevel translates safely for MiniMax-M4 (adaptive only) and other M
 
   const oaiM31Off = personaMod.geminiRequestToOpenAIChat(reqObj, null, "MiniMax-M3.1-Flash", { thinkingLevel: "off" });
   assert.equal(oaiM31Off.reasoning_effort, "low");
+
+  assert.equal(personaMod.getDefaultThinkingLevel(null, "MiniMax-M4"), "medium");
+  assert.equal(personaMod.getDefaultThinkingLevel(null, "MiniMax-M2.5"), "medium");
+  assert.equal(
+    personaMod.getDefaultThinkingLevel({ levels: ["low", "high", "max"], thinking_off: true }, "MiniMax-M4"),
+    "high"
+  );
+  assert.equal(
+    personaMod.getDefaultThinkingLevel({ levels: ["low", "max"], thinking_off: false }, "MiniMax-M4"),
+    "low"
+  );
 });
 
 test("neonModelLock hides redundant Gemini Helium (Orchestrator) while keeping Neon Orchestrator and Helium", () => {
