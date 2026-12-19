@@ -10721,9 +10721,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     unsubscribeBridge = window.agyAccountBridge.onStateChange((nextState) => {
       latestStatus = nextState;
       usageFetchedAt = 0;
-      if (!cachedPersonaState) void refreshPersonaStateCache?.();
-      if (!cachedProvidersState) void refreshProvidersStateCache?.();
-      if (!cachedTokenmaxxingState) void refreshTokenmaxxingStateCache?.();
+      void refreshPersonaStateCache?.();
+      void refreshProvidersStateCache?.();
+      void refreshTokenmaxxingStateCache?.();
       ensureOnboardingStorageAccepted(nextState?.activeEmail || null);
       scheduleAccountUiRender();
       lastFullWalkAt = 0;

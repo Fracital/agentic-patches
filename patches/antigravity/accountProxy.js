@@ -703,6 +703,21 @@ function extractRequestModelFamily(reqUrl, reqBody) {
   return THIRD_PARTY_MODEL_RE.test(String(candidate).trim()) ? "thirdParty" : "gemini";
 }
 
+function isModelUnavailableResponse(statusCode, decodedText) {
+  const code = Number(statusCode || 0);
+  const text = String(decodedText || "");
+  if (code === 503) return true;
+  if (code === 404) {
+    return /model|not_found|not found|unavailable|requested entity/i.test(text);
+  }
+  if (code === 400) {
+    return /model.*(?:unavailable|not found|not supported)|does not have access to model|requested entity was not found/i.test(
+      text
+    );
+  }
+  return false;
+}
+
 function rewriteThirdPartyFallbackBody(reqUrl, reqBody) {
   if (!reqBody || !reqBody.length) return null;
   let pathname = "";
@@ -5092,6 +5107,45 @@ class AccountProxyManager {
         continue;
       }
 
+      const modelUnavailable =
+        !rateLimited &&
+        !suspended &&
+        isModelUnavailableResponse(attempt.statusCode, attempt.initialDecodedText);
+      if (modelUnavailable && hasMoreCandidates) {
+        attempt.abort?.();
+        continue;
+      }
+      if (modelUnavailable && !hasMoreCandidates) {
+        if (attempt.statusCode === 503 && !transientRetried.has(profileName)) {
+          transientRetried.add(profileName);
+          attempt.abort?.();
+          await new Promise((r) => setTimeout(r, 600));
+          idx -= 1;
+          continue;
+        }
+        if (!fellBackToGemini && reqBody && reqBody.length > 0) {
+          try {
+            const parsed = JSON.parse(reqBody.toString("utf8"));
+            let changed = false;
+            if (typeof parsed?.model === "string" && /orchestrator/i.test(parsed.model)) {
+              parsed.model = NEON_LOCK_DEFAULT_MODEL;
+              changed = true;
+            }
+            if (typeof parsed?.request?.model === "string" && /orchestrator/i.test(parsed.request.model)) {
+              parsed.request.model = NEON_LOCK_DEFAULT_MODEL;
+              changed = true;
+            }
+            if (changed) {
+              fellBackToGemini = true;
+              reqBody = Buffer.from(JSON.stringify(parsed), "utf8");
+              attempt.abort?.();
+              idx -= 1;
+              continue;
+            }
+          } catch {}
+        }
+      }
+
       if (attempt.statusCode >= 200 && attempt.statusCode < 300 && !rateLimited && !suspended) {
         if (this.cooldowns.has(profileName)) {
           this.cooldowns.delete(profileName);
@@ -7777,6 +7831,7 @@ module.exports = {
   discoverClaudeDesktopCookiesSession,
   readClaudePlanUsageHistoryFallback,
   isSuspendedAccountResponse,
+  isModelUnavailableResponse,
   mergeAvailableModelsQuota,
   isNeonLockAllowedModel,
   applyDefaultNeonMediumToAvailableModels,

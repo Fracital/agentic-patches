@@ -1837,6 +1837,15 @@ async function syncRemoteAccountBundleFromClient(hostId, client, { pushLocal = t
       ) {
         if (typeof localMgr.applyRemoteCredentialBundle === "function") {
           extracted = localMgr.applyRemoteCredentialBundle(remoteBundle, { syncClaude: true });
+          if (extracted && Number(extracted.filesWritten) > 0) {
+            try {
+              const updated = localMgr.getStatus?.();
+              if (updated) {
+                sendToLiveRemoteWindows(hostId, "agy-account:state-changed", updated);
+                broadcastStateChange(updated);
+              }
+            } catch {}
+          }
         }
       }
       // If the remote hub is an older running process that did not include claudeProfiles

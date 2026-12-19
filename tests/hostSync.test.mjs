@@ -153,3 +153,22 @@ test("applyNeonModelLockToAvailableModels keeps/synthesizes visible Orchestrator
   assert.match(proxySrc, /if \(isOrchestratorModelEntry\(id, entry\)\)\s*\{\s*return true;\s*\}/);
   assert.match(proxySrc, /out\.models\["gemini-pro-orchestrator-neon"\] = applyOrchestratorIconMetadata/);
 });
+
+test("modelUnavailable failover, sync broadcast, and settings pane non-clipping CSS", () => {
+  const proxyMod = require(path.resolve("patches/antigravity/accountProxy.js"));
+  assert.equal(proxyMod.isModelUnavailableResponse(503, ""), true);
+  assert.equal(proxyMod.isModelUnavailableResponse(404, '{"error":"Requested entity was not found"}'), true);
+  assert.equal(proxyMod.isModelUnavailableResponse(400, "model gemini-pro-orchestrator-neon is unavailable"), true);
+  assert.equal(proxyMod.isModelUnavailableResponse(200, '{"ok":true}'), false);
+  assert.equal(proxyMod.isModelUnavailableResponse(400, "invalid JSON syntax"), false);
+
+  const customSrc = fs.readFileSync(path.resolve("patches/antigravity/customPatches.js"), "utf8");
+  assert.match(customSrc, /if \(extracted && Number\(extracted\.filesWritten\) > 0\)/);
+
+  const liveSrc = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+  assert.match(liveSrc, /usageFetchedAt = 0;\s*\n\s*void refreshPersonaStateCache\?\.\(\);/);
+
+  const cssSrc = fs.readFileSync(path.resolve("patches/antigravity/live.css"), "utf8");
+  assert.match(cssSrc, /#agy-appearance-panel\s*\{[^}]*flex:\s*0 0 auto;[^}]*overflow:\s*visible;/);
+  assert.match(cssSrc, /#agy-models-persona-panel\s*\{[^}]*overflow:\s*visible;/);
+});

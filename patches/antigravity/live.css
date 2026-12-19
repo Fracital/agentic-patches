@@ -657,9 +657,11 @@ body[data-theme="dark"] {
   padding: 0;
 }
 
-[role="dialog"] *:has(> #agy-appearance-panel) {
+[role="dialog"] *:has(> #agy-appearance-panel),
+[role="dialog"] *:has(> #agy-models-persona-panel) {
   min-height: 0 !important;
   overflow-y: auto !important;
+  overflow-x: hidden;
 }
 
 #agy-settings-mods-view {
@@ -2126,10 +2128,12 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 0 0 auto;
   width: 100%;
+  height: auto;
   min-width: 0;
   max-width: 100%;
-  overflow: hidden;
+  overflow: visible;
   padding: 14px 16px;
   margin: 0 0 16px;
   border-radius: 12px;
@@ -2138,6 +2142,17 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
   color: var(--agy-m3-text);
   box-sizing: border-box;
   contain: layout style;
+}
+
+#agy-appearance-panel > *,
+#agy-settings-accounts-view > *,
+#agy-settings-mods-view > * {
+  flex-shrink: 0;
+}
+
+#agy-models-persona-panel {
+  flex: 0 0 auto;
+  overflow: visible;
 }
 
 #agy-appearance-panel[data-agy-prepended="1"] {
