@@ -76,7 +76,7 @@ test("buildAccountRow omits avatar, adds Plan cell, and keeps sidebar avatar int
   assert.ok(metaIdx > 0 && planIdx > metaIdx && ringsIdx > planIdx, "plan cell sits between meta and rings");
   assert.match(rowBody, /planEl\.className = "agy-acct-plan"/);
   assert.match(rowBody, /planEl\.dataset\.plan = planKey/);
-  assert.match(rowBody, /planLabel \? `\\u00b7 \$\{planLabel\}` : "-"/);
+  assert.match(rowBody, /planLabel \? `\\u00b7 \$\{planLabel\}` : ""/);
 
   const sidebarBody = extractFunctionBody(js, "buildSidebarProfileBar");
   assert.ok(sidebarBody.includes("agy-sidebar-profile-avatar"), "sidebar profile bar keeps its avatar");
@@ -864,6 +864,13 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
     const body = src.slice(start, end);
     assert.doesNotMatch(body, /iconWrap/, `${rowFn} must not inject iconWrap`);
     assert.doesNotMatch(body, /_LOGO_SVG/, `${rowFn} must not inject provider SVGs`);
+  }
+  for (const rowFn of ["buildAccountRow", "buildMinimaxAccountRow", "buildProviderAccountRow", "buildTokenmaxxingAccountRow"]) {
+    const start = src.indexOf(`function ${rowFn}(`);
+    const end = src.indexOf("\n    return row;\n  }", start);
+    const body = src.slice(start, end);
+    assert.doesNotMatch(body, /agy-acct-badge--active/, `${rowFn} must not render redundant Active pill`);
+    assert.doesNotMatch(body, /textContent = "--"/, `${rowFn} must not render stray -- placeholder`);
   }
   assert.match(src, /function ensureProvidersStateLoaded\(/);
   assert.match(src, /Sign in to Gemini, Claude, AI Studio, OpenCode, MiniMax, or Tokenmaxxing\./);

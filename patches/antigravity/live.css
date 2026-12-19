@@ -3793,7 +3793,7 @@ html.light .agy-acct-nick-input {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 6px;
   min-height: 16px;
 }
 
@@ -3802,17 +3802,18 @@ html.light .agy-acct-nick-input {
   align-items: center;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: var(--text-xs, 11px);
   font-weight: 500;
   line-height: 1.4;
   white-space: nowrap;
   color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
-  background: rgba(128, 128, 140, 0.16);
+  background: var(--agy-m3-surface-hover, rgba(128, 128, 140, 0.16));
 }
 
 .agy-acct-badge--muted {
-  padding-left: 0;
+  padding: 0;
   background: transparent;
+  font-weight: 400;
 }
 
 .agy-acct-badge--active {
@@ -3844,7 +3845,7 @@ html.light .agy-acct-nick-input {
 }
 
 .agy-acct-row[data-active="true"] {
-  box-shadow: inset 3px 0 0 var(--agy-theme-accent, var(--agy-m3-accent));
+  box-shadow: inset 2px 0 0 var(--agy-theme-accent, var(--agy-m3-accent));
 }
 
 .agy-acct-switch {
