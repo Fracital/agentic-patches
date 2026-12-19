@@ -3105,11 +3105,11 @@
     regionRow.style.gap = "8px";
     regionRow.style.marginTop = "10px";
     const regionLbl = document.createElement("span");
-    regionLbl.style.fontSize = "12px";
+    regionLbl.style.fontSize = "var(--text-sm, 12px)";
     regionLbl.style.opacity = "0.75";
     regionLbl.textContent = "MiniMax region:";
     const regionSel = document.createElement("select");
-    regionSel.style.fontSize = "12px";
+    regionSel.style.fontSize = "var(--text-sm, 12px)";
     regionSel.style.padding = "5px 8px";
     regionSel.style.borderRadius = "8px";
     regionSel.style.border = "1px solid var(--agy-m3-border, rgba(128,128,140,0.28))";
@@ -3161,24 +3161,24 @@
     codeTop.style.gap = "8px";
     codeTop.style.flexWrap = "wrap";
     const codeText = document.createElement("code");
-    codeText.style.fontSize = "16px";
+    codeText.style.fontSize = "var(--text-lg, 16px)";
     codeText.style.fontWeight = "700";
     codeText.style.letterSpacing = "0.08em";
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "agy-btn-secondary";
-    copyBtn.style.fontSize = "11px";
+    copyBtn.style.fontSize = "var(--text-xs, 11px)";
     copyBtn.textContent = "Copy Code";
     const openLink = document.createElement("a");
     openLink.target = "_blank";
     openLink.rel = "noopener noreferrer";
-    openLink.style.fontSize = "12px";
+    openLink.style.fontSize = "var(--text-sm, 12px)";
     openLink.style.textDecoration = "underline";
     openLink.textContent = "Open Sign-In Page";
     const cancelMmBtn = document.createElement("button");
     cancelMmBtn.type = "button";
     cancelMmBtn.className = "agy-btn-secondary";
-    cancelMmBtn.style.fontSize = "11px";
+    cancelMmBtn.style.fontSize = "var(--text-xs, 11px)";
     cancelMmBtn.textContent = "Cancel";
     codeTop.appendChild(codeText);
     codeTop.appendChild(copyBtn);
@@ -3190,7 +3190,7 @@
     const keyDetails = document.createElement("details");
     keyDetails.style.display = "none";
     keyDetails.style.marginTop = "10px";
-    keyDetails.style.fontSize = "11.5px";
+    keyDetails.style.fontSize = "var(--text-sm, 12px)";
     const keySummary = document.createElement("summary");
     keySummary.style.cursor = "pointer";
     keySummary.textContent = "Or add MiniMax API Key";
@@ -4434,7 +4434,7 @@
     hdr.textContent = "Mod Manager";
 
     const countPill = document.createElement("span");
-    countPill.style.fontSize = "11px";
+    countPill.style.fontSize = "var(--text-xs, 11px)";
     countPill.style.fontWeight = "600";
     countPill.style.padding = "2px 7px";
     countPill.style.borderRadius = "999px";
@@ -4464,7 +4464,7 @@
     enableAllBtn.type = "button";
     enableAllBtn.className = "agy-bg-seg-btn";
     enableAllBtn.style.padding = "4px 10px";
-    enableAllBtn.style.fontSize = "12px";
+    enableAllBtn.style.fontSize = "var(--text-sm, 12px)";
     enableAllBtn.textContent = "Enable all";
     enableAllBtn.disabled = enabledCount === MOD_DEFINITIONS.length;
     enableAllBtn.addEventListener("click", () => {
@@ -4475,7 +4475,7 @@
     resetBtn.type = "button";
     resetBtn.className = "agy-bg-seg-btn";
     resetBtn.style.padding = "4px 10px";
-    resetBtn.style.fontSize = "12px";
+    resetBtn.style.fontSize = "var(--text-sm, 12px)";
     resetBtn.textContent = "Reset";
     resetBtn.title = "Restore default Antigravity mod states";
     resetBtn.addEventListener("click", () => {
@@ -4508,12 +4508,12 @@
       infoCol.style.gap = "1px";
       const titleEl = document.createElement("div");
       titleEl.className = "agy-mod-title";
-      titleEl.style.fontSize = "13px";
+      titleEl.style.fontSize = "var(--text-compact, 13px)";
       titleEl.style.lineHeight = "1.3";
       titleEl.textContent = def.title;
       const descEl = document.createElement("div");
       descEl.className = "agy-mod-desc";
-      descEl.style.fontSize = "11.5px";
+      descEl.style.fontSize = "var(--text-sm, 12px)";
       descEl.style.lineHeight = "1.35";
       descEl.textContent = def.description;
       infoCol.appendChild(titleEl);
@@ -4695,7 +4695,7 @@
     '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><polyline points="20 6 9 17 4 12"/></svg>';
 
   const RIGHT_CHEVRON_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><polyline points="9 18 15 12 9 6"/></svg>';
+    '<span class="google-symbols shrink-0 opacity-50" aria-hidden="true" style="font-size:18px;width:18px;height:18px;line-height:18px;display:inline-flex;align-items:center;justify-content:center;">chevron_right</span>';
 
   const INFO_ICON_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>';
@@ -4838,7 +4838,7 @@
       const mId = activeId.slice("raw@minimax:".length);
       const base = getPersonaBaseLabel(state, `minimax:${mId}`);
       return {
-        label: levelLabel ? `${base} (${levelLabel})` : base,
+        label: levelLabel ? `${base} ${levelLabel}` : base,
         baseLabel: base,
         effortLabel: levelLabel,
         logoSvg: MINIMAX_LOGO_SVG,
@@ -4851,10 +4851,10 @@
     if (matchPersona) {
       const baseVal = activeId.endsWith("@native") ? "native" : activeId.replace(/^[^@]+@/, "");
       const base = getPersonaBaseLabel(state, baseVal);
-      const suffix = levelLabel ? `${base}, ${levelLabel}` : base;
+      const baseLabel = `${matchPersona.name} (${base})`;
       return {
-        label: `${matchPersona.name} (${suffix})`,
-        baseLabel: `${matchPersona.name} (${base})`,
+        label: levelLabel ? `${baseLabel} ${levelLabel}` : baseLabel,
+        baseLabel,
         effortLabel: levelLabel,
         logoSvg: KALI_LOGO_SVG,
         logoDataUri: KALI_LOGO_DATA_URI,
@@ -4863,7 +4863,7 @@
       };
     }
     return {
-      label: levelLabel ? `${activeId} (${levelLabel})` : activeId,
+      label: levelLabel ? `${activeId} ${levelLabel}` : activeId,
       baseLabel: activeId,
       effortLabel: levelLabel,
       logoSvg: MINIMAX_LOGO_SVG,
@@ -4896,19 +4896,24 @@
       const tNode = findFirstTextNode(sub);
       if (!tNode) continue;
       if (!activeInfo) {
-        if (sub.dataset?.agyOrigOrchSubText) {
-          if (tNode.nodeValue !== sub.dataset.agyOrigOrchSubText) {
+        if (sub.dataset?.agyOrigOrchSubText !== undefined) {
+          const lastOrchSub = sub.dataset.agyLastInjectedOrchSubText;
+          if (lastOrchSub !== undefined && tNode.nodeValue === lastOrchSub) {
             tNode.nodeValue = sub.dataset.agyOrigOrchSubText;
           }
           delete sub.dataset.agyOrigOrchSubText;
         }
+        if (sub.dataset?.agyLastInjectedOrchSubText !== undefined) {
+          delete sub.dataset.agyLastInjectedOrchSubText;
+        }
       } else {
-        if (!sub.dataset.agyOrigOrchSubText && tNode.nodeValue) {
+        if (sub.dataset.agyOrigOrchSubText === undefined && tNode.nodeValue) {
           sub.dataset.agyOrigOrchSubText = tNode.nodeValue;
         }
         if (tNode.nodeValue !== activeInfo.label) {
           tNode.nodeValue = activeInfo.label;
         }
+        sub.dataset.agyLastInjectedOrchSubText = activeInfo.label;
       }
     }
 
@@ -4932,10 +4937,15 @@
       }
       for (const el of modelBtn.querySelectorAll?.("[data-agy-orig-span-text]") || []) {
         const spNode = findFirstTextNode(el);
-        if (spNode && spNode.nodeValue !== el.dataset.agyOrigSpanText) {
+        const lastSpan = el.dataset.agyLastInjectedSpanText;
+        if (spNode && lastSpan !== undefined && spNode.nodeValue === lastSpan) {
           spNode.nodeValue = el.dataset.agyOrigSpanText;
         }
         delete el.dataset.agyOrigSpanText;
+        delete el.dataset.agyLastInjectedSpanText;
+      }
+      for (const el of modelBtn.querySelectorAll?.("[data-agy-last-injected-span-text]") || []) {
+        delete el.dataset.agyLastInjectedSpanText;
       }
     };
 
@@ -4949,8 +4959,9 @@
           delete ic.dataset.agyOrigSrc;
         }
       }
-      if (modelBtn.dataset?.agyOrigModelText) {
-        if (textNode.nodeValue !== modelBtn.dataset.agyOrigModelText) {
+      if (modelBtn.dataset?.agyOrigModelText !== undefined) {
+        const lastText = modelBtn.dataset.agyLastInjectedText;
+        if (lastText !== undefined && textNode.nodeValue === lastText) {
           textNode.nodeValue = modelBtn.dataset.agyOrigModelText;
         }
         delete modelBtn.dataset.agyOrigModelText;
@@ -5005,7 +5016,7 @@
     if (isOrchestrator) {
       if (labelSpans.length > 0) {
         nextText = "Orchestrator";
-        const plannerSpan = labelSpans[labelSpans.length - 1];
+        const plannerSpan = labelSpans[0];
         for (const sp of labelSpans) {
           if (sp === plannerSpan) {
             if (sp.style && sp.style.display === "none") sp.style.display = "";
@@ -5019,6 +5030,7 @@
               if (spNode.nodeValue !== nextSub) {
                 spNode.nodeValue = nextSub;
               }
+              if (sp.dataset) sp.dataset.agyLastInjectedSpanText = nextSub;
             }
           } else {
             if (sp.dataset) sp.dataset.agyHiddenForPersona = "1";
@@ -5045,6 +5057,7 @@
               if (spNode.nodeValue !== nextSub) {
                 spNode.nodeValue = nextSub;
               }
+              if (sp.dataset) sp.dataset.agyLastInjectedSpanText = nextSub;
             }
           } else {
             if (sp.dataset) sp.dataset.agyHiddenForPersona = "1";
@@ -5299,11 +5312,24 @@
         }
       }
 
-      if (/^raw@minimax:(?:MiniMax-M4|MiniMax-M3\.1-Flash)$/i.test(targetId)) {
+      if (!isOrchestratorSubmenu) {
         const newBadge = document.createElement("div");
         newBadge.setAttribute("data-agy-new-badge", "1");
-        newBadge.className = "bg-secondary rounded-full px-1.5 text-sm";
-        newBadge.textContent = "New";
+        newBadge.className = "bg-secondary opacity-70 flex shrink-0 items-center gap-1 rounded-full px-1.5 text-sm whitespace-nowrap";
+        const isMinimaxRow = targetId.startsWith("raw@minimax:");
+        const tipText = isMinimaxRow
+          ? `${displayLabel} via MiniMax`
+          : `${displayLabel} persona`;
+        newBadge.setAttribute("title", tipText);
+        const newBadgeText = document.createElement("span");
+        newBadgeText.textContent = "New";
+        const newBadgeInfo = document.createElement("span");
+        newBadgeInfo.className = "google-symbols h-3 w-3 flex-none";
+        newBadgeInfo.setAttribute("aria-hidden", "true");
+        newBadgeInfo.style.cssText = "font-size:12px;line-height:12px;display:inline-flex;align-items:center;justify-content:center;";
+        newBadgeInfo.textContent = "info";
+        newBadge.appendChild(newBadgeText);
+        newBadge.appendChild(newBadgeInfo);
         row.appendChild(newBadge);
       }
 

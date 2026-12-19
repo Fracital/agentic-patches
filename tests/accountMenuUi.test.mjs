@@ -908,9 +908,12 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.doesNotMatch(triggerBody, /\.removeChild\(/);
   assert.doesNotMatch(triggerBody, /Orchestrator \\u00b7/);
   assert.match(triggerBody, /agyLastInjectedText/);
+  assert.match(triggerBody, /agyLastInjectedSpanText/);
+  assert.match(triggerBody, /agyLastInjectedOrchSubText/);
   assert.match(triggerBody, /agyHiddenForPersona/);
   assert.match(triggerBody, /agyOrigSpanText/);
   assert.match(triggerBody, /agyOrigAriaLabel/);
+  assert.match(src, /class="google-symbols shrink-0 opacity-50"[^>]*>chevron_right<\/span>/);
 
   // Document-level capture click listener clears persona when picking a native model/effort option
   assert.match(src, /const onNativeModelOptionClick =/);
@@ -920,7 +923,14 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(src, /orchestrator-picker-row/);
   assert.match(src, /orchestrator-picker-effort/);
   assert.match(src, /function clickOrchestratorSelectFallback\(/);
+  assert.match(src, /if \(!isOrchestratorSubmenu\) \{[\s\S]*data-agy-new-badge/);
+  assert.match(src, /google-symbols h-3 w-3 flex-none/);
   assert.match(src, /data-agy-new-badge/);
+  assert.match(css, /\[data-agy-new-badge="1"\]/);
+  assert.match(css, /var\(--text-sm,\s*12px\)/);
+  assert.match(css, /var\(--text-compact,\s*13px\)/);
+  assert.match(css, /var\(--text-xs,\s*11px\)/);
+  assert.match(src, /var\(--text-sm,\s*12px\)/);
   assert.match(src, /const onPinnedTabShortcutKeyDown =/);
   assert.match(src, /document\.addEventListener\("keydown", onPinnedTabShortcutKeyDown, true\)/);
   assert.match(src, /document\.removeEventListener\("keydown", onPinnedTabShortcutKeyDown, true\)/);
@@ -960,6 +970,6 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.equal(helpers.getActiveThinkingLevel({ thinkingLevel: "off", personas: state.personas }, "raw@minimax:MiniMax-M3.1-Flash"), "medium");
   assert.equal(helpers.getActiveThinkingLevel({ thinkingLevel: "", personas: state.personas }, "raw@minimax:MiniMax-M4"), "medium");
   assert.equal(helpers.getActiveThinkingLevel({ thinkingLevel: "", personas: state.personas }, "kali-gamma@minimax:MiniMax-M4"), "high");
-  assert.equal(helpers.resolvePersonaDisplayInfo(state, "raw@minimax:MiniMax-M4").label, "MiniMax-M4 (High)");
-  assert.equal(helpers.resolvePersonaDisplayInfo(state, "kali-gamma@minimax:MiniMax-M4").label, "Kali Gamma (MiniMax-M4, High)");
+  assert.equal(helpers.resolvePersonaDisplayInfo(state, "raw@minimax:MiniMax-M4").label, "MiniMax-M4 High");
+  assert.equal(helpers.resolvePersonaDisplayInfo(state, "kali-gamma@minimax:MiniMax-M4").label, "Kali Gamma (MiniMax-M4) High");
 });
