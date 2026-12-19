@@ -500,6 +500,45 @@
     };
   }
 
+  function formatCompactAge(timestampMs, nowMs = Date.now()) {
+    const ts = Number(timestampMs);
+    if (!Number.isFinite(ts) || ts <= 0) return "";
+    const diffMs = Math.max(0, Number(nowMs) - ts);
+    const sec = Math.floor(diffMs / 1000);
+    if (sec < 60) return "now";
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}h`;
+    const day = Math.floor(hr / 24);
+    if (day < 30) return `${day}d`;
+    const mo = Math.floor(day / 30);
+    return `${mo}mo`;
+  }
+
+  function extractRowAgeText(row) {
+    if (!row || typeof row.querySelectorAll !== "function") return { ageText: "", updatedAt: 0 };
+    try {
+      const timeEl = row.querySelector?.("time[datetime]");
+      if (timeEl) {
+        const dt = Date.parse(timeEl.getAttribute?.("datetime") || "");
+        if (Number.isFinite(dt) && dt > 0) {
+          return { ageText: formatCompactAge(dt), updatedAt: dt };
+        }
+      }
+      const spans = row.querySelectorAll("span, time, small");
+      for (let i = spans.length - 1; i >= 0; i -= 1) {
+        const txt = String(spans[i]?.textContent || "").trim();
+        if (/^(?:now|\d+[smhdw]|\d+mo)$/i.test(txt)) {
+          return { ageText: txt.toLowerCase(), updatedAt: 0 };
+        }
+      }
+    } catch (_err) {
+      // Ignore DOM scan errors in synthetic DOMs.
+    }
+    return { ageText: "", updatedAt: 0 };
+  }
+
   function createBrowserController() {
     const SVG_NS = "http://www.w3.org/2000/svg";
     let state = loadState();
@@ -528,6 +567,7 @@
     let lastMmKey = "";
     let titleCache = loadTitleCache();
     let lsConversations = [];
+    let knownPinnedTabs = new Map();
     let lastTitleFetchAt = 0;
     let titleFetchInFlight = false;
     let splitDropOverlayEl = null;
@@ -812,6 +852,7 @@
     function unpinConversation(convId) {
       const id = normalizeId(convId);
       if (!id) return;
+      knownPinnedTabs.delete(id);
       lsConversations = lsConversations.map((c) => (c.id === id ? { ...c, pinned: false } : c));
       if (dataOverride && Array.isArray(dataOverride.tabs)) {
         dataOverride = {
@@ -894,19 +935,44 @@
               const rawTitle = String(conv.annotations?.title || conv.title || "").replace(/\s+/g, " ").trim();
               if (isRealTitle(rawTitle) && cacheTabTitle(id, rawTitle)) dirty = true;
               const runState = String(conv.state?.runState || conv.runState || "").toUpperCase();
+              const rawUpdated =
+                conv.updateTime ||
+                conv.metadata?.updateTime ||
+                conv.state?.updateTime ||
+                conv.lastModifiedTime ||
+                "";
+              const parsedUpdated = rawUpdated ? Date.parse(String(rawUpdated)) : 0;
+              const updatedAt = Number.isFinite(parsedUpdated) && parsedUpdated > 0 ? parsedUpdated : 0;
+              const isPinned = Boolean(conv.annotations?.pinned || conv.pinned);
+              if (!isPinned) {
+                knownPinnedTabs.delete(id);
+              }
               nextList.push({
                 id,
                 title: isRealTitle(rawTitle) ? rawTitle : titleCache.get(id) || "",
-                pinned: Boolean(conv.annotations?.pinned || conv.pinned),
+                pinned: isPinned,
                 running: runState.includes("RUNNING"),
+                hasTasks: Boolean(
+                  conv.state?.activeTasksCount > 0 ||
+                    conv.state?.runningTerminalsCount > 0 ||
+                    conv.hasRunningTasks ||
+                    conv.hasRunningTerminals
+                ),
+                updatedAt,
                 projectId: normalizeId(conv.metadata?.projectId || conv.projectId || ""),
               });
             }
             const prevKey = lsConversations
-              .map((c) => `${c.id}|${c.title}|${c.pinned ? 1 : 0}|${c.running ? 1 : 0}`)
+              .map(
+                (c) =>
+                  `${c.id}|${c.title}|${c.pinned ? 1 : 0}|${c.running ? 1 : 0}|${c.hasTasks ? 1 : 0}|${c.updatedAt || 0}`
+              )
               .join(";");
             const nextKey = nextList
-              .map((c) => `${c.id}|${c.title}|${c.pinned ? 1 : 0}|${c.running ? 1 : 0}`)
+              .map(
+                (c) =>
+                  `${c.id}|${c.title}|${c.pinned ? 1 : 0}|${c.running ? 1 : 0}|${c.hasTasks ? 1 : 0}|${c.updatedAt || 0}`
+              )
               .join(";");
             const listChanged = prevKey !== nextKey;
             if (listChanged) {
@@ -1234,19 +1300,23 @@
     }
 
     function makeWindowControlSvg(action) {
+      let svg;
       if (action === "minimize") {
-        return makeSvg("0 0 13 13", [{ d: "M2 6.5h9" }]);
-      }
-      if (action === "maximize") {
-        return makeSvg("0 0 13 13", [{ tag: "rect", x: "2", y: "2", width: "9", height: "9", rx: "1.4" }]);
-      }
-      if (action === "restore") {
-        return makeSvg("0 0 13 13", [
-          { tag: "rect", x: "1.8", y: "3.8", width: "7.2", height: "7.2", rx: "1.2" },
-          { d: "M4.2 3.8V2.5a1 1 0 0 1 1-1h5.3a1 1 0 0 1 1 1v5.3a1 1 0 0 1-1 1H9" },
+        svg = makeSvg("0 0 12 12", [{ d: "M2 6h8" }]);
+      } else if (action === "maximize") {
+        svg = makeSvg("0 0 12 12", [{ tag: "rect", x: "2", y: "2", width: "8", height: "8", rx: "0.75" }]);
+      } else if (action === "restore") {
+        svg = makeSvg("0 0 12 12", [
+          { tag: "rect", x: "2", y: "3.5", width: "6.5", height: "6.5", rx: "0.75" },
+          { d: "M3.8 3.5V2.2h6v6H8.5" },
         ]);
+      } else {
+        svg = makeSvg("0 0 12 12", [{ d: "M2.5 2.5l7 7M9.5 2.5l-7 7" }]);
       }
-      return makeSvg("0 0 13 13", [{ d: "M2.5 2.5l8 8M10.5 2.5l-8 8" }]);
+      svg.setAttribute("width", "12");
+      svg.setAttribute("height", "12");
+      svg.setAttribute("stroke-width", "1.2");
+      return svg;
     }
 
     function tagNativeSidebarShell() {
@@ -1441,7 +1511,13 @@
             row.getAttribute?.("data-running") === "true" ||
             row.getAttribute?.("data-running") === "1" ||
             row.querySelector?.(
-              '[data-testid="status-task-running"], [data-agent-state-caret], [data-running="true"], [data-running="1"], .animate-spin, [class*="spinner" i]'
+              '[data-agent-state-caret], [data-running="true"], [data-running="1"], .animate-spin, [class*="spinner" i]'
+            )
+        );
+        const hasTasks = Boolean(
+          lsConv?.hasTasks ||
+            row.querySelector?.(
+              '[data-testid="status-task-running"], [data-testid*="terminal" i], [aria-label*="terminal" i], [aria-label*="background task" i]'
             )
         );
         const isUnread = Boolean(
@@ -1457,16 +1533,23 @@
         const isPinned = Boolean(
           lsConv?.pinned ||
             row.getAttribute?.("data-pinned") === "true" ||
-            isInsidePinnedSidebarSection(row)
+            isInsidePinnedSidebarSection(row) ||
+            knownPinnedTabs.has(id)
         );
+        const rowAge = extractRowAgeText(row);
+        const updatedAt = Number(lsConv?.updatedAt || rowAge.updatedAt || knownPinnedTabs.get(id)?.updatedAt || 0);
+        const ageText = rowAge.ageText || (updatedAt > 0 ? formatCompactAge(updatedAt) : "");
         const folderPath = extractFolderHint(row) || lsConv?.projectId || "";
         tabs.push({
           id,
           title,
           active: isActive,
           running: isRunning,
+          hasTasks,
           unread: isUnread,
           pinned: isPinned,
+          updatedAt,
+          ageText,
           folderPath,
         });
       }
@@ -1505,11 +1588,20 @@
           } else {
             title = titleCache.get(id) || cleanedTitle || `Chat ${id.slice(0, 6)}`;
           }
+          const lsConv = lsById.get(id);
+          const known = knownPinnedTabs.get(id);
           const isRunning = Boolean(
-            el.getAttribute?.("data-running") === "true" ||
+            lsConv?.running ||
+              el.getAttribute?.("data-running") === "true" ||
               el.getAttribute?.("data-running") === "1" ||
               el.querySelector?.(
-                '[data-testid="status-task-running"], [data-agent-state-caret], [data-running="true"], [data-running="1"], .animate-spin, [class*="spinner" i], [aria-label*="running" i]'
+                '[data-agent-state-caret], [data-running="true"], [data-running="1"], .animate-spin, [class*="spinner" i], [aria-label*="running" i]'
+              )
+          );
+          const hasTasks = Boolean(
+            lsConv?.hasTasks ||
+              el.querySelector?.(
+                '[data-testid="status-task-running"], [data-testid*="terminal" i], [aria-label*="terminal" i], [aria-label*="background task" i]'
               )
           );
           const isUnread = Boolean(
@@ -1521,13 +1613,26 @@
               el.getAttribute?.("data-active") === "true" ||
               el.getAttribute?.("data-active") === "1"
           );
-          const folderPath = extractFolderHint(el);
+          const isPinned = Boolean(
+            lsConv?.pinned ||
+              el.getAttribute?.("data-pinned") === "true" ||
+              isInsidePinnedSidebarSection(el) ||
+              Boolean(known)
+          );
+          const rowAge = extractRowAgeText(el);
+          const updatedAt = Number(lsConv?.updatedAt || rowAge.updatedAt || known?.updatedAt || 0);
+          const ageText = rowAge.ageText || (updatedAt > 0 ? formatCompactAge(updatedAt) : "");
+          const folderPath = extractFolderHint(el) || lsConv?.projectId || known?.folderPath || "";
           tabs.push({
             id,
             title,
             active: isActive,
             running: isRunning,
+            hasTasks,
             unread: isUnread,
+            pinned: isPinned,
+            updatedAt,
+            ageText,
             folderPath,
           });
         }
@@ -1555,13 +1660,25 @@
       for (const activeId of activeIds) {
         if (!seen.has(activeId)) {
           seen.add(activeId);
+          const lsConv = lsById.get(activeId);
+          const known = knownPinnedTabs.get(activeId);
+          const title =
+            (lsConv && isRealTitle(lsConv.title) ? lsConv.title : "") ||
+            (known && isRealTitle(known.title) ? known.title : "") ||
+            titleCache.get(activeId) ||
+            `Chat ${activeId.slice(0, 6)}`;
+          const updatedAt = Number(lsConv?.updatedAt || known?.updatedAt || 0);
           tabs.push({
             id: activeId,
-            title: titleCache.get(activeId) || `Chat ${activeId.slice(0, 6)}`,
+            title,
             active: true,
-            running: false,
-            unread: false,
-            folderPath: "",
+            running: Boolean(lsConv ? lsConv.running : known?.running),
+            hasTasks: Boolean(lsConv ? lsConv.hasTasks : known?.hasTasks),
+            unread: Boolean(known?.unread && !(lsConv?.running)),
+            pinned: Boolean(lsConv ? lsConv.pinned : known),
+            updatedAt,
+            ageText: updatedAt > 0 ? formatCompactAge(updatedAt) : known?.ageText || "",
+            folderPath: lsConv?.projectId || known?.folderPath || "",
           });
         }
       }
@@ -1574,15 +1691,39 @@
         const title = isRealTitle(conv.title)
           ? conv.title
           : titleCache.get(conv.id) || `Chat ${conv.id.slice(0, 6)}`;
+        const updatedAt = Number(conv.updatedAt || 0);
         tabs.push({
           id: conv.id,
           title,
           active: activeIds.has(conv.id),
           running: Boolean(conv.running),
+          hasTasks: Boolean(conv.hasTasks),
           unread: false,
           pinned: Boolean(conv.pinned),
+          updatedAt,
+          ageText: updatedAt > 0 ? formatCompactAge(updatedAt) : "",
           folderPath: conv.projectId || "",
         });
+      }
+
+      // Keep known pinned tabs intact when the native sidebar DOM is collapsed/unmounted.
+      if (nativeRows.length === 0) {
+        for (const [pid, known] of knownPinnedTabs.entries()) {
+          if (seen.has(pid)) continue;
+          const lsConv = lsById.get(pid);
+          if (lsConv && !lsConv.pinned) continue;
+          seen.add(pid);
+          const updatedAt = Number(lsConv?.updatedAt || known.updatedAt || 0);
+          tabs.push({
+            ...known,
+            active: activeIds.has(pid),
+            running: Boolean(lsConv ? lsConv.running : known.running),
+            hasTasks: Boolean(lsConv ? lsConv.hasTasks : known.hasTasks),
+            pinned: true,
+            updatedAt,
+            ageText: updatedAt > 0 ? formatCompactAge(updatedAt) : known.ageText || "",
+          });
+        }
       }
 
       if (cacheDirty) {
@@ -1591,6 +1732,10 @@
       maybeFetchConversations(tabs);
       // Reserve the browser tab bar strictly for Antigravity's pinned conversations.
       const localPinned = tabs.filter((t) => Boolean(t.pinned));
+      for (const pt of localPinned) {
+        const pid = normalizeId(pt.id);
+        if (pid) knownPinnedTabs.set(pid, { ...pt, id: pid, pinned: true });
+      }
       const mmInfo = getEffectiveMultiMonitor();
       if (mmInfo.active && mmInfo.windowRole === "secondary") {
         const shared = sharedTabsSnapshot || loadSharedTabs();
@@ -1756,6 +1901,109 @@
       }
     }
 
+    function syncNativeSidebarPinnedOrder(orderedIds) {
+      if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+      const list = Array.isArray(orderedIds) ? orderedIds.map((x) => normalizeId(x)).filter(Boolean) : [];
+      if (list.length === 0) return;
+
+      let rows = [];
+      try {
+        rows = Array.from(
+          document.querySelectorAll(
+            '[data-testid="conversation-row-sidebar"], [data-testid="conversation-list-row"], [data-cascade-id], [data-conv-id], [data-conversation-id]'
+          )
+        );
+      } catch (_err) {
+        rows = [];
+      }
+      if (!rows.length) return;
+
+      const pinnedEntries = [];
+      const seenIds = new Set();
+      for (const row of rows) {
+        if (!row) continue;
+        if (rootEl && rootEl.contains?.(row)) continue;
+        const id =
+          normalizeId(row.getAttribute?.("data-cascade-id")) ||
+          normalizeId(row.getAttribute?.("data-conv-id")) ||
+          normalizeId(row.getAttribute?.("data-conversation-id"));
+        if (!id || seenIds.has(id)) continue;
+        const isPinned = Boolean(
+          row.getAttribute?.("data-pinned") === "true" ||
+            isInsidePinnedSidebarSection(row) ||
+            knownPinnedTabs.has(id)
+        );
+        if (!isPinned) continue;
+        seenIds.add(id);
+        pinnedEntries.push({ id, row });
+      }
+      if (pinnedEntries.length < 2) return;
+
+      const rankMap = new Map();
+      let rank = 0;
+      for (const id of list) {
+        if (!rankMap.has(id)) {
+          rankMap.set(id, rank);
+          rank += 1;
+        }
+      }
+      for (const entry of pinnedEntries) {
+        if (!rankMap.has(entry.id)) {
+          rankMap.set(entry.id, rank);
+          rank += 1;
+        }
+      }
+
+      // Group rows by their shared parent container (walking up at most 1 level for <li> wrappers).
+      const directParents = new Map();
+      for (const entry of pinnedEntries) {
+        const p = entry.row.parentElement;
+        if (!p) continue;
+        directParents.set(p, (directParents.get(p) || 0) + 1);
+      }
+      let container = null;
+      let bestCount = 0;
+      for (const [p, count] of directParents.entries()) {
+        if (count > bestCount) {
+          container = p;
+          bestCount = count;
+        }
+      }
+      const resolved = pinnedEntries.map((entry) => {
+        let item = entry.row;
+        const p = item.parentElement;
+        if (container && p && p !== container && p.parentElement === container && p.children?.length === 1) {
+          item = p;
+        }
+        return { id: entry.id, item, parent: item.parentElement };
+      });
+      if (!container) {
+        for (const r of resolved) {
+          if (r.parent) {
+            container = r.parent;
+            break;
+          }
+        }
+      }
+      if (!container) return;
+
+      const matching = resolved.filter((r) => r.parent === container);
+      if (matching.length < 2) return;
+
+      // Use CSS flex order so React's DOM child list is never mutated.
+      if (container.dataset) {
+        container.dataset.agyPinnedOrder = "1";
+      } else if (typeof container.setAttribute === "function") {
+        container.setAttribute("data-agy-pinned-order", "1");
+      }
+      for (const { id, item } of matching) {
+        const orderVal = rankMap.get(id);
+        if (item.style && orderVal !== undefined) {
+          item.style.order = String(orderVal);
+        }
+      }
+    }
+
     function handleCloseTab(tab) {
       if (typeof callbacks.onCloseTab === "function") {
         callbacks.onCloseTab(tab.id, tab);
@@ -1772,6 +2020,7 @@
       next.tabOrder = next.tabOrder.filter((id) => id !== tab.id);
       delete next.tabGroupMap[tab.id];
       commitState(next);
+      unpinConversation(tab.id);
     }
 
     function bindTabDragHandlers(tabEl, tab) {
@@ -1837,6 +2086,7 @@
         }
         dragState = null;
         commitState(next);
+        syncNativeSidebarPinnedOrder(next.tabOrder);
       });
 
       tabEl.addEventListener("dragend", () => {
@@ -1857,7 +2107,23 @@
       tabEl.dataset.unread = tab.unread ? "1" : "0";
       tabEl.setAttribute("aria-selected", tab.active ? "true" : "false");
       if (pinned) tabEl.dataset.pinned = "1";
-      tabEl.title = tab.title || tab.id;
+      const ageLabel =
+        typeof tab.ageText === "string" && tab.ageText.trim()
+          ? tab.ageText.trim()
+          : tab.updatedAt > 0
+            ? formatCompactAge(tab.updatedAt)
+            : "";
+      const statusSummary = tab.running
+        ? "Working"
+        : tab.hasTasks
+          ? "Background tasks running"
+          : tab.unread
+            ? "Unread"
+            : ageLabel
+              ? `Idle ${ageLabel}`
+              : "";
+      tabEl.title = statusSummary ? `${tab.title || tab.id} (${statusSummary})` : tab.title || tab.id;
+      if (tab.hasTasks) tabEl.dataset.hasTasks = "1";
 
       if (pinned) {
         const mono = document.createElement("span");
@@ -1869,12 +2135,38 @@
         titleEl.className = "agy-tab-title";
         titleEl.textContent = tab.title || tab.id;
         tabEl.appendChild(titleEl);
-        if (tab.running || tab.unread) {
+        if (tab.running) {
+          const spin = makeSvg("0 0 16 16", [
+            { tag: "circle", cx: "8", cy: "8", r: "6", opacity: "0.25", "stroke-width": "2" },
+            { d: "M14 8a6 6 0 0 0-6-6", "stroke-width": "2" },
+          ]);
+          spin.setAttribute("width", "11");
+          spin.setAttribute("height", "11");
+          spin.setAttribute("class", "agy-tab-status agy-tab-status--working");
+          spin.setAttribute("data-status", "working");
+          tabEl.appendChild(spin);
+        } else if (tab.hasTasks) {
+          const taskIcon = makeSvg("0 0 16 16", [
+            { d: "M3 5l3 3-3 3" },
+            { d: "M8.5 11H13" },
+          ]);
+          taskIcon.setAttribute("width", "11");
+          taskIcon.setAttribute("height", "11");
+          taskIcon.setAttribute("class", "agy-tab-status agy-tab-status--tasks");
+          taskIcon.setAttribute("data-status", "tasks");
+          tabEl.appendChild(taskIcon);
+        } else if (tab.unread) {
           const statusDot = document.createElement("span");
-          statusDot.className = "agy-tab-status";
-          statusDot.dataset.status = tab.running ? "running" : "unread";
+          statusDot.className = "agy-tab-status agy-tab-status--unread";
+          statusDot.dataset.status = "unread";
           statusDot.setAttribute("aria-hidden", "true");
           tabEl.appendChild(statusDot);
+        } else if (ageLabel) {
+          const ageEl = document.createElement("span");
+          ageEl.className = "agy-tab-age";
+          ageEl.textContent = ageLabel;
+          ageEl.setAttribute("aria-hidden", "true");
+          tabEl.appendChild(ageEl);
         }
       }
 
@@ -1884,7 +2176,7 @@
         closeBtn.className = "agy-tab-close";
         closeBtn.appendChild(makeCloseIcon());
         closeBtn.setAttribute("aria-label", `Close ${tab.title || "tab"}`);
-        closeBtn.title = "Close tab";
+        closeBtn.title = "Close tab (unpin)";
         closeBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           handleCloseTab(tab);
@@ -1960,6 +2252,7 @@
         next = assignTabToGroup(next, draggedId, group.id);
         dragState = null;
         commitState(next);
+        syncNativeSidebarPinnedOrder(next.tabOrder);
       });
 
       groupEl.appendChild(pill);
@@ -2075,7 +2368,7 @@
       const tabsSig = tabs
         .map(
           (t) =>
-            `${normalizeId(t.id)}|${t.title || ""}|${t.active ? 1 : 0}|${t.running ? 1 : 0}|${t.unread ? 1 : 0}|${t.pinned ? 1 : 0}`
+            `${normalizeId(t.id)}|${t.title || ""}|${t.active ? 1 : 0}|${t.running ? 1 : 0}|${t.hasTasks ? 1 : 0}|${t.unread ? 1 : 0}|${t.pinned ? 1 : 0}|${t.ageText || ""}`
         )
         .join(";");
       const groupsSig = Object.keys(state.groups || {})
@@ -2230,6 +2523,7 @@
         next.tabOrder = currentOrder;
         dragState = null;
         commitState(next);
+        syncNativeSidebarPinnedOrder(next.tabOrder);
       });
 
       tabsTrack.addEventListener(
@@ -2357,21 +2651,6 @@
         actionsEl.appendChild(winControls);
       }
 
-      const sidebarBtn = document.createElement("button");
-      sidebarBtn.type = "button";
-      sidebarBtn.className = "agy-tabstrip-sidebar-btn";
-      sidebarBtn.dataset.active = state.sidebarVisible ? "1" : "0";
-      sidebarBtn.title = state.sidebarVisible ? "Hide sidebar" : "Show sidebar";
-      sidebarBtn.setAttribute("aria-label", "Toggle Sidebar");
-      sidebarBtn.setAttribute("aria-pressed", state.sidebarVisible ? "true" : "false");
-      sidebarBtn.appendChild(makeMenuIcon());
-      sidebarBtn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        commitState({ ...state, sidebarVisible: !state.sidebarVisible });
-      });
-
-      rootEl.appendChild(sidebarBtn);
       rootEl.appendChild(viewportEl);
       rootEl.appendChild(actionsEl);
 
@@ -2427,6 +2706,16 @@
 
       updateScrollIndicators();
       measureLeftSpanAndSync();
+      const orderedSidebarIds =
+        Array.isArray(state.tabOrder) && state.tabOrder.length > 0
+          ? [
+              ...state.tabOrder,
+              ...tabs.map((t) => normalizeId(t.id)).filter((id) => id && !state.tabOrder.includes(id)),
+            ]
+          : [];
+      if (orderedSidebarIds.length > 0) {
+        syncNativeSidebarPinnedOrder(orderedSidebarIds);
+      }
       if (typeof window.requestAnimationFrame === "function") {
         window.requestAnimationFrame(() => {
           updateScrollIndicators();
@@ -3513,6 +3802,7 @@
     estimateTabWidthPx,
     orderTabsForSpan,
     computeMultiMonitorTabSlice,
+    formatCompactAge,
   };
 
   if (typeof window !== "undefined") {

@@ -74,6 +74,7 @@
     instantSettings: true,
     multiMonitor: true,
     browserTabBar: true,
+    tabAutocomplete: true,
   };
   const MOD_DEFINITIONS = [
     {
@@ -83,8 +84,8 @@
     },
     {
       id: "neonModelLock",
-      title: "Model Lock (Orchestrator / Neon Medium + Sonnet Medium)",
-      description: "Lock the model picker to Orchestrator with Gemini 4 Neon (Medium/Low) and Claude Sonnet (Medium/Low).",
+      title: "Model Lock (Orchestrator / Neon / Helium / Hydrogen + Sonnet)",
+      description: "Lock the model picker to Orchestrator, Gemini Neon/Helium/Hydrogen (Medium/Low), and Claude Sonnet (Medium/Low), defaulting to Gemini Neon (Medium).",
     },
     {
       id: "darcyIdentity",
@@ -120,6 +121,11 @@
       id: "browserTabBar",
       title: "Browser Tab Bar & Repositionable Sidebar",
       description: "Google-style top/bottom/left/right tab strip with folder groups, pinned tabs, drag reorder, and right-click menu.",
+    },
+    {
+      id: "tabAutocomplete",
+      title: "Tab Autocomplete",
+      description: "Inline ghost-text completion in the chat composer (Tab to accept, Alt+Right for next word).",
     },
   ];
   const SAVED_BG_BEFORE_DISABLE_KEY = "agy.savedBgBeforeDisable.v1";
@@ -274,12 +280,48 @@
       window.__agyMultiMonitorUi?.destroy?.();
     } else if (window.__agyMultiMonitorUi) {
       initMultiMonitorAndTabStrip();
+  let tabAutocompleteHandle = null;
+  if (window.__agyTabAutocomplete && typeof window.__agyTabAutocomplete.createTabAutocomplete === "function") {
+    try {
+      tabAutocompleteHandle = window.__agyTabAutocomplete.createTabAutocomplete({
+        isEnabled: () => isModEnabled("tabAutocomplete"),
+        requestCompletion: async (payload, signal) => {
+          const hot = window.__agyMmHotBridge;
+          if (hot && typeof hot.tabComplete === "function") {
+            return hot.tabComplete(payload, signal);
+          }
+          if (typeof window.electronNative?.agyTabComplete === "function") {
+            return window.electronNative.agyTabComplete(payload);
+          }
+          return { suggestion: "" };
+        },
+      });
+    } catch {}
+  }
     }
     if (!isModEnabled("browserTabBar")) {
       window.__agyTabStrip?.destroy?.();
       tabStripAndMmBound = false;
     } else if (window.__agyTabStrip) {
       initMultiMonitorAndTabStrip();
+  let tabAutocompleteHandle = null;
+  if (window.__agyTabAutocomplete && typeof window.__agyTabAutocomplete.createTabAutocomplete === "function") {
+    try {
+      tabAutocompleteHandle = window.__agyTabAutocomplete.createTabAutocomplete({
+        isEnabled: () => isModEnabled("tabAutocomplete"),
+        requestCompletion: async (payload, signal) => {
+          const hot = window.__agyMmHotBridge;
+          if (hot && typeof hot.tabComplete === "function") {
+            return hot.tabComplete(payload, signal);
+          }
+          if (typeof window.electronNative?.agyTabComplete === "function") {
+            return window.electronNative.agyTabComplete(payload);
+          }
+          return { suggestion: "" };
+        },
+      });
+    } catch {}
+  }
     }
   }
 
@@ -3367,6 +3409,23 @@
     "models",
     "environment",
     "browser",
+    "agents",
+    "agent",
+    "customizations",
+    "plugins",
+    "mcp",
+    "skills",
+    "rules",
+    "hooks",
+    "extensions",
+    "privacy",
+    "billing",
+    "account",
+    "advanced",
+    "keyboard shortcuts",
+    "editor",
+    "terminal",
+    "chat",
   ]);
 
   let cachedSettingsNavInfo = null;
@@ -3497,12 +3556,44 @@
         sampleItemNode = sampleItemNode.parentElement;
       }
 
+      const allSidebarBtns = [];
+      const seenSidebarBtns = new Set();
+      const collectNativeBtns = (rootEl) => {
+        if (!rootEl || typeof rootEl.querySelectorAll !== "function") return;
+        for (const el of rootEl.querySelectorAll("button, [role='tab'], a, [role='button']")) {
+          if (!(el instanceof HTMLElement) || seenSidebarBtns.has(el)) continue;
+          if (
+            el.id === SETTINGS_TAB_ID ||
+            el.id === SETTINGS_MODS_TAB_ID ||
+            el.id === SETTINGS_MM_TAB_ID ||
+            el.closest?.(
+              `#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, [data-agy-role="settings-search"]`
+            )
+          ) {
+            continue;
+          }
+          const ariaLabel = String(el.getAttribute?.("aria-label") || "").trim().toLowerCase();
+          if (ariaLabel === "close" || ariaLabel === "close settings" || ariaLabel === "clear search") {
+            continue;
+          }
+          seenSidebarBtns.add(el);
+          allSidebarBtns.push(el);
+        }
+      };
+      collectNativeBtns(listContainer);
+      if (sidebarCol && sidebarCol !== listContainer) {
+        collectNativeBtns(sidebarCol);
+      }
+      if (allSidebarBtns.length === 0) {
+        for (const m of items) allSidebarBtns.push(m.btn);
+      }
+
       cachedSettingsNavInfo = {
         listContainer,
         insertAfterBtn: insertAfterNode,
         inactiveSampleBtn: sampleBtn,
         sampleItemNode,
-        siblingBtns: items.map((m) => m.btn),
+        siblingBtns: allSidebarBtns,
         sidebarCol,
         modalRow,
         contentPane,
@@ -3709,16 +3800,29 @@
     renderMultiMonitorViewContent();
   }
 
+  function restoreHiddenSettingsContentPane(attrName) {
+    for (const hidden of document.querySelectorAll(`[${attrName}='1']`)) {
+      hidden.style.display = "";
+      hidden.removeAttribute(attrName);
+    }
+    if (
+      !accountsTabActive &&
+      !modsTabActive &&
+      !mmTabActive &&
+      cachedSettingsNavInfo?.contentPane &&
+      cachedSettingsNavInfo.contentPane.style?.display === "none"
+    ) {
+      cachedSettingsNavInfo.contentPane.style.display = "";
+    }
+  }
+
   function hideMultiMonitorView() {
     mmTabActive = false;
     const tabBtn = document.getElementById(SETTINGS_MM_TAB_ID);
     if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "false");
     const view = document.getElementById(MM_VIEW_ID);
     if (view) view.hidden = true;
-    for (const hidden of document.querySelectorAll("[data-agy-hidden-by-mm='1']")) {
-      hidden.style.display = "";
-      delete hidden.dataset.agyHiddenByMm;
-    }
+    restoreHiddenSettingsContentPane("data-agy-hidden-by-mm");
   }
 
   function showModsView(navInfo) {
@@ -3746,10 +3850,7 @@
     if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "false");
     const view = document.getElementById(MODS_VIEW_ID);
     if (view) view.hidden = true;
-    for (const hidden of document.querySelectorAll("[data-agy-hidden-by-mods='1']")) {
-      hidden.style.display = "";
-      delete hidden.dataset.agyHiddenByMods;
-    }
+    restoreHiddenSettingsContentPane("data-agy-hidden-by-mods");
   }
 
   function showAccountsView(navInfo) {
@@ -3782,10 +3883,7 @@
     if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "false");
     const view = document.getElementById(ACCOUNTS_VIEW_ID);
     if (view) view.hidden = true;
-    for (const hidden of document.querySelectorAll("[data-agy-hidden-by-accounts='1']")) {
-      hidden.style.display = "";
-      delete hidden.dataset.agyHiddenByAccounts;
-    }
+    restoreHiddenSettingsContentPane("data-agy-hidden-by-accounts");
   }
 
   const APPEARANCE_PANEL_ID = "agy-appearance-panel";
@@ -5737,19 +5835,49 @@ html.agy-custom-theme-active .agy-btn-primary {
       mountedAccountsTab.setAttribute("data-agy-tab-active", accountsTabActive ? "true" : "false");
     }
 
+    const handleNativeSettingsTabClick = (clickedBtn) => {
+      lastClickedSettingsTab = (clickedBtn.textContent || "").trim().toLowerCase();
+      hideAccountsView();
+      hideModsView();
+      hideMultiMonitorView();
+      requestAnimationFrame(() => {
+        const latest = findSettingsNavInfo() || info;
+        syncAppearancePanel(latest);
+        scheduleDomScan();
+      });
+    };
+
+    if (info.sidebarCol && !info.sidebarCol.dataset.agyBoundSidebarReset) {
+      info.sidebarCol.dataset.agyBoundSidebarReset = "1";
+      info.sidebarCol.addEventListener(
+        "click",
+        (ev) => {
+          const target = ev.target instanceof Element ? ev.target : null;
+          if (!target) return;
+          if (
+            target.closest(
+              `#${SETTINGS_TAB_ID}, #${SETTINGS_MODS_TAB_ID}, #${SETTINGS_MM_TAB_ID}, [data-agy-role="settings-search"]`
+            )
+          ) {
+            return;
+          }
+          const clickedBtn = target.closest("button, [role='tab'], a, [role='button']");
+          if (!clickedBtn || !info.sidebarCol.contains(clickedBtn)) return;
+          const ariaLabel = String(clickedBtn.getAttribute("aria-label") || "").trim().toLowerCase();
+          if (ariaLabel === "close" || ariaLabel === "close settings" || ariaLabel === "clear search") {
+            return;
+          }
+          handleNativeSettingsTabClick(clickedBtn);
+        },
+        true
+      );
+    }
+
     for (const sib of info.siblingBtns) {
       if (!sib.dataset.agyBoundTabReset) {
         sib.dataset.agyBoundTabReset = "1";
         sib.addEventListener("click", () => {
-          lastClickedSettingsTab = (sib.textContent || "").trim().toLowerCase();
-          hideAccountsView();
-          hideModsView();
-          hideMultiMonitorView();
-          requestAnimationFrame(() => {
-            const latest = findSettingsNavInfo() || info;
-            syncAppearancePanel(latest);
-            scheduleDomScan();
-          });
+          handleNativeSettingsTabClick(sib);
         });
       }
     }
@@ -7453,6 +7581,24 @@ html.agy-custom-theme-active .agy-btn-primary {
   ensureOnboardingStorageAccepted(null);
   runDomPass(true);
   initMultiMonitorAndTabStrip();
+  let tabAutocompleteHandle = null;
+  if (window.__agyTabAutocomplete && typeof window.__agyTabAutocomplete.createTabAutocomplete === "function") {
+    try {
+      tabAutocompleteHandle = window.__agyTabAutocomplete.createTabAutocomplete({
+        isEnabled: () => isModEnabled("tabAutocomplete"),
+        requestCompletion: async (payload, signal) => {
+          const hot = window.__agyMmHotBridge;
+          if (hot && typeof hot.tabComplete === "function") {
+            return hot.tabComplete(payload, signal);
+          }
+          if (typeof window.electronNative?.agyTabComplete === "function") {
+            return window.electronNative.agyTabComplete(payload);
+          }
+          return { suggestion: "" };
+        },
+      });
+    } catch {}
+  }
   void Promise.all([refreshStatus(), refreshConfigAndIdentity(), refreshUsage(false)]).then(() => {
     hydrateConfigAppearance(latestConfig, { forceTheme: true });
     ensureOnboardingStorageAccepted(latestStatus?.activeEmail || null);
@@ -7495,6 +7641,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     hideMultiMonitorView();
     window.__agyTabStrip?.destroy?.();
     window.__agyMultiMonitorUi?.destroy?.();
+    tabAutocompleteHandle?.destroy?.();
+    tabAutocompleteHandle = null;
     removeInjectedAccountsTab();
     closeAppearanceModal();
     for (const id of [
@@ -7518,6 +7666,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       "agy-welcome-sync-btn",
       "agy-settings-backgrounds-tab",
       "agy-settings-backgrounds-view",
+      "agy-tab-ghost-overlay",
     ]) {
       const el = document.getElementById(id);
       if (el) el.remove();

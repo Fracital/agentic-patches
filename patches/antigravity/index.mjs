@@ -20,6 +20,7 @@ const RUNTIME_ASSETS = [
   "themePresets.js",
   "backgrounds.js",
   "tabStrip.js",
+  "tabAutocomplete.js",
   "multiMonitor.js",
   "multiMonitorUi.js",
   "mainLive.js",
@@ -114,7 +115,7 @@ function discoverHubServerLanguageServers() {
   return found;
 }
 
-/** Sync live.js (with themePresets.js, backgrounds.js, tabStrip.js, and multiMonitorUi.js prepended for zero-restart hot reload), live.css, and runtime assets into AGY_PATCH_DIR. */
+/** Sync live.js (with themePresets.js, backgrounds.js, tabStrip.js, tabAutocomplete.js, and multiMonitorUi.js prepended for zero-restart hot reload), live.css, and runtime assets into AGY_PATCH_DIR. */
 export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
   const updated = [];
   for (const fname of RUNTIME_ASSETS) {
@@ -124,7 +125,7 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
     let srcBuf = fs.readFileSync(src);
     if (fname === "live.js") {
       const parts = [];
-      for (const dep of ["themePresets.js", "backgrounds.js", "tabStrip.js", "multiMonitorUi.js"]) {
+      for (const dep of ["themePresets.js", "backgrounds.js", "tabStrip.js", "tabAutocomplete.js", "multiMonitorUi.js"]) {
         const depSrc = path.join(SRC_DIR, dep);
         if (fs.existsSync(depSrc)) {
           parts.push(fs.readFileSync(depSrc), Buffer.from("\n;\n"));

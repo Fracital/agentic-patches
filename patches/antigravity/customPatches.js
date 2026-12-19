@@ -2111,6 +2111,7 @@ function ensureWatcher() {
         filename !== "live.js" &&
         filename !== "backgrounds.js" &&
         filename !== "tabStrip.js" &&
+        filename !== "tabAutocomplete.js" &&
         filename !== "multiMonitorUi.js"
       ) {
         return;

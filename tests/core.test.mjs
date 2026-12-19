@@ -3483,7 +3483,7 @@ test("neonModelLock locks picker to Orchestrator, Gemini Neon Medium/Low, and Cl
   assert.ok(locked.models["gemini-nano-banana-3"], "image generation models must be preserved");
   assert.equal(locked.models["gemini-4-neon-high"], undefined);
   assert.equal(locked.models["gemini-4-neon-xhigh"], undefined);
-  assert.equal(locked.models["gemini-4-hydrogen-medium"], undefined);
+  assert.ok(locked.models["gemini-4-hydrogen-medium"]);
   assert.equal(locked.models["gemini-4-orchestrator-high"], undefined);
   assert.equal(locked.models["gemini-4-carbon-medium"], undefined);
   assert.equal(locked.models["claude-sonnet-5-5-high"], undefined);
@@ -3495,8 +3495,9 @@ test("neonModelLock locks picker to Orchestrator, Gemini Neon Medium/Low, and Cl
     "gemini-4-neon-low",
     "claude-sonnet-5-5-medium",
     "claude-sonnet-5-5-low",
+    "gemini-4-hydrogen-medium",
   ]);
-  assert.deepEqual(Object.keys(locked.groupedModels).sort(), ["claude-sonnet-5-5", "gemini-4-neon"]);
+  assert.deepEqual(Object.keys(locked.groupedModels).sort(), ["claude-sonnet-5-5", "gemini-4-hydrogen", "gemini-4-neon"]);
   assert.deepEqual(
     locked.groupedModels["gemini-4-neon"].supportedThinkingLevels.map((l) => l.thinkingSuffix),
     ["low", "medium"]

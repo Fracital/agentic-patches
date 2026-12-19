@@ -13,7 +13,7 @@ const zlib = require("zlib");
 const DEFAULT_CLOUD_CODE_UPSTREAM = "https://daily-cloudcode-pa.googleapis.com";
 const DEFAULT_API_SERVER_UPSTREAM = "https://generativelanguage.googleapis.com";
 const DEFAULT_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
-const DEFAULT_ANTIGRAVITY_USER_AGENT = "antigravity/hub/2.41.2 (aidev_client; os_type=linux; arch=amd64)";
+const DEFAULT_ANTIGRAVITY_USER_AGENT = "antigravity/hub/2.42.0 (aidev_client; os_type=linux; arch=amd64)";
 // Outside Linux's default ephemeral range (32768-60999) so persistent SSH language_server
 // processes keep a stable --cloud_code_endpoint across daemon restarts.
 const DEFAULT_DAEMON_PROXY_PORT = 29413;
@@ -110,16 +110,16 @@ function extractTokenRecordEmail(obj, tokenResp = null) {
 }
 
 const NEON_LOCK_BLOCKED_TIER_RE =
-  /(?:^|[-_/\s(])(carbon|hydrogen|helium|lithium|beryllium|boron|nitrogen|oxygen|fluorine|opus|ultra|pro(?!active))(?=$|[-_/\s).])/i;
+  /(?:^|[-_/\s(])(carbon|lithium|beryllium|boron|nitrogen|oxygen|fluorine|opus|ultra|pro(?!active)(?!-orchestrator))(?=$|[-_/\s).])/i;
 const NEON_LOCK_HIGH_THINKING_RE =
   /(?:^|[-_/\s(])(high|xhigh|extra[-_\s]?high|max|deep)(?=$|[-_/\s).])/i;
 const NEON_LOCK_DISALLOWED_THINKING_RE =
   /(?:^|[-_/\s(])(high|xhigh|extra[-_\s]?high|max|deep|minimal|none|off)(?=$|[-_/\s).])/i;
 const NEON_LOCK_ALLOWED_FAMILY_RE =
-  /(?:(?:^|[-_/\s(])(?:neon|orchestrator|flash|flash[-_]?lite|nano)(?=$|[-_/\s)])|claude[-_\s]?sonnet)/i;
+  /(?:(?:^|[-_/\s(])(?:neon|helium|hydrogen|orchestrator|flash|flash[-_]?lite|nano)(?=$|[-_/\s)])|claude[-_\s]?sonnet)/i;
 const NEON_LOCK_ALLOWED_THINKING_LEVELS = new Set(["low", "medium"]);
 const NEON_LOCK_MAX_THINKING_BUDGET = 8192;
-const ORCHESTRATOR_ICON_FIELDS = ["provider", "icon", "iconName", "logoUrl", "modelIcon"];
+const ORCHESTRATOR_ICON_FIELDS = ["provider", "icon", "iconName", "logoUrl", "modelIcon", "iconDetails"];
 const NEON_LOCK_UTILITY_RE =
   /(?:flash-lite|flash-image|nano-banana|proactive-observer|-tiered-|^tab_|^gemini-2\.5-flash|^gemini-3-flash$|^gemini-3\.8-flash)/i;
 const NEON_LOCK_DEFAULT_MODEL = "gemini-4-neon-medium";
@@ -175,7 +175,113 @@ function isAllowedThinkingItem(item) {
 
 function isOrchestratorModelEntry(id, entry) {
   const display = String(entry?.displayName || entry?.label || "");
-  return /orchestrator/i.test(String(id || "")) || /orchestrator/i.test(display);
+  return (
+    /orchestrator/i.test(String(id || "")) ||
+    /orchestrator/i.test(display) ||
+    String(id || "").trim() === "gemini-flash-worker-agy"
+  );
+}
+
+function applyDefaultNeonMediumToAvailableModels(payload) {
+  if (!payload || typeof payload !== "object") return payload;
+  const out = { ...payload };
+  const refGeminiModel =
+    (payload.models && payload.models[NEON_LOCK_DEFAULT_MODEL] && typeof payload.models[NEON_LOCK_DEFAULT_MODEL] === "object"
+      ? payload.models[NEON_LOCK_DEFAULT_MODEL]
+      : null) ||
+    Object.entries(payload.models || {}).find(
+      ([id, entry]) => /neon/i.test(id) && entry && typeof entry === "object"
+    )?.[1] ||
+    null;
+
+  if (payload.models && typeof payload.models === "object" && !Array.isArray(payload.models)) {
+    const nextModels = {};
+    for (const [id, entry] of Object.entries(payload.models)) {
+      if (!entry || typeof entry !== "object") {
+        nextModels[id] = entry;
+        continue;
+      }
+      let nextEntry = entry;
+      const desiredRecommended = id === NEON_LOCK_DEFAULT_MODEL;
+      if (
+        Object.prototype.hasOwnProperty.call(nextEntry, "isRecommended") &&
+        nextEntry.isRecommended !== desiredRecommended
+      ) {
+        nextEntry = { ...nextEntry, isRecommended: desiredRecommended };
+      }
+      if (
+        Object.prototype.hasOwnProperty.call(nextEntry, "recommended") &&
+        nextEntry.recommended !== desiredRecommended
+      ) {
+        nextEntry = { ...nextEntry, recommended: desiredRecommended };
+      }
+      if (isOrchestratorModelEntry(id, nextEntry)) {
+        nextEntry = applyOrchestratorIconMetadata(nextEntry, refGeminiModel);
+      }
+      nextModels[id] = nextEntry;
+    }
+    out.models = nextModels;
+  }
+
+  out.defaultAgentModelId = NEON_LOCK_DEFAULT_MODEL;
+  if (Object.prototype.hasOwnProperty.call(payload, "defaultModelId")) {
+    out.defaultModelId = NEON_LOCK_DEFAULT_MODEL;
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, "defaultAgentModelOverride")) {
+    out.defaultAgentModelOverride = NEON_LOCK_DEFAULT_MODEL;
+  }
+  if (
+    payload.defaultOverrideModelConfig &&
+    typeof payload.defaultOverrideModelConfig === "object" &&
+    Object.prototype.hasOwnProperty.call(payload.defaultOverrideModelConfig, "modelId")
+  ) {
+    out.defaultOverrideModelConfig = {
+      ...payload.defaultOverrideModelConfig,
+      modelId: NEON_LOCK_DEFAULT_MODEL,
+    };
+  }
+
+  const orchestratorIds = out.models && typeof out.models === "object"
+    ? Object.entries(out.models)
+        .filter(([id, entry]) => isOrchestratorModelEntry(id, entry))
+        .map(([id]) => id)
+        .sort((a, b) => {
+          const score = (x) => (/neon/i.test(x) ? 0 : /worker/i.test(x) ? 1 : 2);
+          return score(a) - score(b);
+        })
+    : [];
+
+  if (Array.isArray(payload.agentModelSorts)) {
+    out.agentModelSorts = payload.agentModelSorts.map((sort, sortIdx) => {
+      if (!sort || !Array.isArray(sort.groups)) return sort;
+      return {
+        ...sort,
+        groups: sort.groups.map((g, grpIdx) => {
+          if (!g || !Array.isArray(g.modelIds)) return g;
+          const nextIds = [...g.modelIds];
+          if (sortIdx === 0 && grpIdx === 0) {
+            if (out.models?.[NEON_LOCK_DEFAULT_MODEL]) {
+              const defIdx = nextIds.indexOf(NEON_LOCK_DEFAULT_MODEL);
+              if (defIdx >= 0) nextIds.splice(defIdx, 1);
+              nextIds.unshift(NEON_LOCK_DEFAULT_MODEL);
+            }
+            let insertAt = nextIds[0] === NEON_LOCK_DEFAULT_MODEL ? 1 : 0;
+            for (const oid of orchestratorIds) {
+              const existingIdx = nextIds.indexOf(oid);
+              if (existingIdx >= 0) {
+                nextIds.splice(existingIdx, 1);
+              }
+              nextIds.splice(insertAt, 0, oid);
+              insertAt += 1;
+            }
+          }
+          return { ...g, modelIds: nextIds };
+        }),
+      };
+    });
+  }
+
+  return out;
 }
 
 function applyOrchestratorIconMetadata(entry, ref) {
@@ -3089,6 +3195,107 @@ class AccountProxyManager {
     });
   }
 
+  async handleTabComplete(upstreamBase, req, res, reqBody) {
+    const sendJson = (status, obj) => {
+      if (res.headersSent) return;
+      const buf = Buffer.from(JSON.stringify(obj), "utf8");
+      res.writeHead(status, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": String(buf.length),
+      });
+      res.end(buf);
+    };
+    if (!isLoopbackRemoteAddress(req.socket?.remoteAddress)) {
+      return sendJson(403, { suggestion: "", error: "Loopback only" });
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse((reqBody && reqBody.length ? reqBody : Buffer.from("{}")).toString("utf8"));
+    } catch {
+      return sendJson(400, { suggestion: "", error: "Invalid JSON body" });
+    }
+    const rawPrefix = typeof parsed?.prefix === "string" ? parsed.prefix : "";
+    const prefix = rawPrefix.length > 2000 ? rawPrefix.slice(-2000) : rawPrefix;
+    const suffix = typeof parsed?.suffix === "string" ? parsed.suffix.slice(0, 500) : "";
+    const recentContext = typeof parsed?.recentContext === "string" ? parsed.recentContext.slice(-600) : "";
+    if (prefix.trim().length < 3) {
+      return sendJson(200, { suggestion: "", model: "", latencyMs: 0 });
+    }
+
+    const startedAt = Date.now();
+    const candidates = this.chooseCandidateOrder("gemini");
+    if (!candidates.length) {
+      return sendJson(200, { suggestion: "", model: "", latencyMs: Date.now() - startedAt, error: "No Google account available" });
+    }
+    const prompt = buildTabCompletePrompt(prefix, suffix, recentContext);
+    const modelsToTry = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite"];
+    const base = String(upstreamBase || DEFAULT_CLOUD_CODE_UPSTREAM).replace(/\/+$/, "");
+
+    let lastErr = "";
+    for (const pName of candidates.slice(0, 2)) {
+      let accessToken = "";
+      try {
+        ({ accessToken } = await this.getFreshAccessToken(pName, false));
+      } catch (err) {
+        lastErr = String(err?.message || err);
+        continue;
+      }
+      for (const model of modelsToTry) {
+        try {
+          const payload = {
+            model,
+            project: "aicode-consumers",
+            request: {
+              contents: [{ role: "user", parts: [{ text: prompt }] }],
+              generationConfig: {
+                temperature: 0.2,
+                maxOutputTokens: 48,
+                thinkingConfig: { thinkingBudget: 0 },
+              },
+            },
+          };
+          const resp = await httpRequest(`${base}/v1internal:generateContent`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "User-Agent": DEFAULT_ANTIGRAVITY_USER_AGENT,
+              "X-Aicode-Account-Track": "consumer",
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: Buffer.from(JSON.stringify(payload), "utf8"),
+            timeoutMs: 2500,
+          });
+          if (resp.statusCode >= 200 && resp.statusCode < 300) {
+            const data = JSON.parse(resp.body.toString("utf8"));
+            const parts =
+              data?.response?.candidates?.[0]?.content?.parts ||
+              data?.candidates?.[0]?.content?.parts ||
+              [];
+            const rawText = parts
+              .filter((part) => part && !part.thought && typeof part.text === "string")
+              .map((part) => part.text)
+              .join("");
+            const suggestion = sanitizeTabCompletion(prefix, rawText);
+            return sendJson(200, {
+              suggestion,
+              model,
+              latencyMs: Date.now() - startedAt,
+            });
+          }
+          lastErr = `HTTP ${resp.statusCode}`;
+        } catch (err) {
+          lastErr = String(err?.message || err);
+        }
+      }
+    }
+    return sendJson(200, {
+      suggestion: "",
+      model: "",
+      latencyMs: Date.now() - startedAt,
+      error: lastErr || "Completion failed",
+    });
+  }
+
   async handleProxyRequest(upstreamBase, req, res) {
     let reqBody;
     try {
@@ -3099,6 +3306,17 @@ class AccountProxyManager {
         res.end(JSON.stringify({ error: "Failed to read request body" }));
       }
       return;
+    }
+
+    if (req.method === "POST") {
+      let earlyPath = "";
+      try {
+        earlyPath = new URL(req.url || "/", "http://127.0.0.1").pathname;
+      } catch {}
+      if (earlyPath === "/_agy/tab-complete") {
+        await this.handleTabComplete(upstreamBase, req, res, reqBody);
+        return;
+      }
     }
 
     if (req.method === "POST" && this.getAgenticConfig()?.mods?.neonModelLock !== false) {
@@ -3202,8 +3420,62 @@ class AccountProxyManager {
                   } catch {}
                 }
                 if (modelsResp.statusCode >= 200 && modelsResp.statusCode < 300) {
-                  const parsed = JSON.parse(modelsResp.body.toString("utf8"));
+                  let parsed = JSON.parse(modelsResp.body.toString("utf8"));
+                  const hasOrchestrator = (obj) =>
+                    Object.entries(obj?.models || {}).some(([id, entry]) =>
+                      isOrchestratorModelEntry(id, entry)
+                    );
+                  const isKeptFamily = (id, entry) =>
+                    isOrchestratorModelEntry(id, entry) ||
+                    /(?:helium|hydrogen)/i.test(String(id || "")) ||
+                    /(?:helium|hydrogen)/i.test(String(entry?.displayName || ""));
+                  const mergeMissingFamilies = (target, donor) => {
+                    if (!donor || typeof donor !== "object") return false;
+                    let added = false;
+                    if (donor.models && typeof donor.models === "object") {
+                      if (!target.models || typeof target.models !== "object") target.models = {};
+                      for (const [mid, mentry] of Object.entries(donor.models)) {
+                        if (!Object.prototype.hasOwnProperty.call(target.models, mid) && isKeptFamily(mid, mentry)) {
+                          target.models[mid] = mentry;
+                          added = true;
+                        }
+                      }
+                    }
+                    if (donor.groupedModels && typeof donor.groupedModels === "object") {
+                      if (!target.groupedModels || typeof target.groupedModels !== "object") target.groupedModels = {};
+                      for (const [gid, gentry] of Object.entries(donor.groupedModels)) {
+                        if (!Object.prototype.hasOwnProperty.call(target.groupedModels, gid) && isKeptFamily(gid, gentry)) {
+                          target.groupedModels[gid] = gentry;
+                          added = true;
+                        }
+                      }
+                    }
+                    return added;
+                  };
+                  if (!hasOrchestrator(parsed) && Object.keys(parsed.models || {}).length >= 10) {
+                    let extraProbes = 0;
+                    for (const altName of googleCandidates) {
+                      if (altName === pName || extraProbes >= 2) continue;
+                      extraProbes += 1;
+                      try {
+                        const { accessToken: altTok } = await this.getFreshAccessToken(altName, false);
+                        const altResp = await callFetchModels(altTok);
+                        if (altResp.statusCode >= 200 && altResp.statusCode < 300) {
+                          const altParsed = JSON.parse(altResp.body.toString("utf8"));
+                          mergeMissingFamilies(parsed, altParsed);
+                          if (hasOrchestrator(parsed)) break;
+                        }
+                      } catch {}
+                    }
+                  }
+                  if (!hasOrchestrator(parsed) && Buffer.isBuffer(this.availableModelsCache?.payloadBuf)) {
+                    try {
+                      const prevParsed = JSON.parse(this.availableModelsCache.payloadBuf.toString("utf8"));
+                      mergeMissingFamilies(parsed, prevParsed);
+                    } catch {}
+                  }
                   let merged = mergeAvailableModelsQuota(parsed, cachedSummary);
+                  merged = applyDefaultNeonMediumToAvailableModels(merged);
                   if (this.getAgenticConfig()?.mods?.neonModelLock !== false) {
                     merged = applyNeonModelLockToAvailableModels(merged);
                   }
@@ -4001,6 +4273,67 @@ function rewriteFlagArg(spawnArgs, flagName, newValue) {
     }
   }
   spawnArgs.push(flagName, newValue);
+}
+
+function sanitizeTabCompletion(prefix, rawSuggestion) {
+  let text = String(rawSuggestion || "");
+  if (!text) return "";
+  text = text.replace(/\r\n/g, "\n");
+  // Strip wrapping markdown code fences if the model returned one despite instructions.
+  const fenceMatch = text.match(/^\s*```[a-zA-Z0-9_-]*\n?([\s\S]*?)\n?```\s*$/);
+  if (fenceMatch) {
+    text = fenceMatch[1];
+  }
+  // Strip matching outer straight quotes.
+  const trimmed = text.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    text = trimmed.slice(1, -1);
+  }
+  const p = String(prefix || "");
+  const midLine = p.length > 0 && !p.endsWith("\n");
+  if (midLine) {
+    text = text.replace(/^\n+/, "");
+  }
+  // Drop accidental prefix overlap where the model echoed the tail of the prompt.
+  const tailMax = Math.min(p.length, 160);
+  for (let len = Math.min(tailMax, text.length); len >= 4; len -= 1) {
+    if (p.endsWith(text.slice(0, len))) {
+      text = text.slice(len);
+      break;
+    }
+  }
+  // Avoid duplicating a leading space when prefix already ends with whitespace.
+  if (/\s$/.test(p)) {
+    text = text.replace(/^[ \t]+/, "");
+  }
+  if (text.length > 240) {
+    text = text.slice(0, 240);
+  }
+  return text.replace(/[ \t]+$/, "");
+}
+
+function buildTabCompletePrompt(prefix, suffix, recentContext) {
+  const parts = [
+    "You are an inline prompt autocomplete engine for a software engineering chat composer.",
+    "Continue the user's draft naturally with at most one short phrase or clause (max 15 words).",
+    "Return ONLY the exact continuation text to insert at <CURSOR>, with no quotes, no markdown fences, and no explanation.",
+    "Do not repeat text that is already before <CURSOR>.",
+  ];
+  if (recentContext) {
+    parts.push("", `Recent context:\n${String(recentContext).slice(-600)}`);
+  }
+  const suf = String(suffix || "").slice(0, 500);
+  parts.push("", `Draft:\n${prefix}<CURSOR>${suf}`);
+  return parts.join("\n");
+}
+
+function isLoopbackRemoteAddress(remoteAddress) {
+  const addr = String(remoteAddress || "").trim();
+  return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
 }
 
 function readStreamBuffer(stream) {
@@ -5931,10 +6264,12 @@ module.exports = {
   isSuspendedAccountResponse,
   mergeAvailableModelsQuota,
   isNeonLockAllowedModel,
+  applyDefaultNeonMediumToAvailableModels,
   applyNeonModelLockToAvailableModels,
   rewriteLockedGenerateBody,
   extractRequestModelFamily,
   rewriteThirdPartyFallbackBody,
+  sanitizeTabCompletion,
   pickEarliestResetTime,
   buildOnboardingStoragePatch,
   buildLocalCredentialBundle,

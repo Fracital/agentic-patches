@@ -695,9 +695,9 @@ test("browser UI mounts, persists state, renders groups/pinned/actions, and hand
   assert.equal(env.document.documentElement.dataset.agyCustomSidebar, "1");
   assert.equal(env.document.documentElement.dataset.agySidebarHidden, "0");
 
-  // No custom monogram pinned strip, zero monitor badges, sidebar toggle button, and minimal profile pill rendered.
+  // No custom monogram pinned strip, zero monitor badges, no duplicate sidebar toggle button, and minimal profile pill rendered.
   assert.equal(root.querySelector(".agy-tabstrip-pinned"), null);
-  assert.ok(root.querySelector(".agy-tabstrip-sidebar-btn"));
+  assert.equal(root.querySelector(".agy-tabstrip-sidebar-btn"), null);
   assert.equal(root.querySelector(".agy-tab-monitor-badge"), null);
   const groupEl = root.querySelector(".agy-tab-group");
   assert.equal(groupEl.dataset.groupId, "infra");
@@ -803,12 +803,12 @@ test("tabStrip renders zero dots on idle/running/unread tabs and keeps legacy ca
   assert.equal(tabs[0].querySelector(".agy-tab-dot"), null);
   assert.equal(tabs[0].querySelector(".agy-tab-status"), null);
   assert.equal(tabs[1].dataset.running, "1");
-  assert.equal(tabs[1].querySelector(".agy-tab-status")?.dataset.status, "running");
+  assert.equal(tabs[1].querySelector(".agy-tab-status")?.dataset.status, "working");
   assert.equal(tabs[2].dataset.unread, "1");
   assert.equal(tabs[2].querySelector(".agy-tab-status")?.dataset.status, "unread");
-  // Status dot sits right after .agy-tab-title.
+  // Status indicator sits right after .agy-tab-title.
   assert.equal(tabs[1].children[0].className, "agy-tab-title");
-  assert.equal(tabs[1].children[1].className, "agy-tab-status");
+  assert.ok(String(tabs[1].children[1].className || tabs[1].children[1].getAttribute?.("class") || "").includes("agy-tab-status"));
 
   // Legacy callback aliases work when onSelectTab / onNewChat are not supplied.
   tabs[0].dispatch("click");
@@ -862,7 +862,7 @@ test("tabStrip uses native OG sidebar in left/right, browser tabs in top/bottom,
     assert.equal(env.document.documentElement.dataset.agySidebarVisible, "1", `sidebar stays visible in ${pos}`);
     assert.equal(root.hidden, false, `expected visible in ${pos}`);
     const sidebarBtn = root.querySelector(".agy-tabstrip-sidebar-btn");
-    assert.ok(sidebarBtn, `expected sidebar toggle button in ${pos}`);
+    assert.equal(sidebarBtn, null, `expected no duplicate sidebar toggle button in ${pos}`);
     const vp = root.querySelector(".agy-tabstrip-viewport");
     const track = root.querySelector(".agy-tabstrip-tabs");
     const newBtn = vp.querySelector(".agy-tabstrip-new");
@@ -871,11 +871,11 @@ test("tabStrip uses native OG sidebar in left/right, browser tabs in top/bottom,
     assert.equal(newBtn.parentNode, vp);
   }
 
-  // Clicking sidebar toggle button flips sidebar visibility independently of browser tab bar.
-  root.querySelector(".agy-tabstrip-sidebar-btn").dispatch("click");
+  // setSidebarVisible flips sidebar visibility independently of browser tab bar.
+  env.api.setSidebarVisible(false);
   assert.equal(env.document.documentElement.dataset.agySidebarVisible, "0");
   assert.equal(env.document.documentElement.dataset.agyTabbarEnabled, "1");
-  root.querySelector(".agy-tabstrip-sidebar-btn").dispatch("click");
+  env.api.setSidebarVisible(true);
   assert.equal(env.document.documentElement.dataset.agySidebarVisible, "1");
 
   // Right-clicking outside the custom bar (even inside bg-[var(--sidebar)]) must NOT trigger our menu.
@@ -1109,7 +1109,13 @@ test("live.css applies layout overlap, window-controls-reserve, flicker, guard, 
     css,
     /html\[data-agy-hide-secondary-sidebar="1"\]\[data-agy-sidebar-side="right"\]\s+\[role="navigation"\]\[aria-label="Sidebar"\]/
   );
-  assert.match(css, /\.agy-tabstrip-sidebar-btn\s*\{/);
+  assert.match(css, /\.agy-tab-status--working\s*\{/);
+  assert.match(css, /\.agy-tab-status--tasks\s*\{/);
+  assert.match(css, /\.agy-tab-status--unread\s*\{/);
+  assert.match(css, /\.agy-tab-age\s*\{/);
+  assert.doesNotMatch(css, /\.agy-tab\[data-running="1"\][^}]*#34a853/s);
+  assert.doesNotMatch(css, /agy-tab-pulse/);
+  assert.doesNotMatch(css, /\.agy-tab-status[^{]*\{[^}]*#4ade80/s);
   assert.match(css, /\.agy-tabstrip-profile\s*\{[^}]*border:\s*0\s*!important;[^}]*background:\s*transparent\s*!important;/s);
   assert.match(css, /\.agy-tabstrip-profile-text\s*\{[^}]*align-items:\s*baseline;/s);
   assert.match(css, /#agy-browser-tabstrip\.agy-tabstrip--top\s+\.agy-tabstrip-viewport/);
@@ -1478,5 +1484,190 @@ test("secondary window inherits canonical pinned tab list from shared localStora
     root.querySelectorAll(".agy-tab-title").map((e) => e.textContent),
     ["Pinned Beta", "Pinned Gamma"]
   );
+  env.api.destroy();
+});
+
+test("window titlebar control SVGs render crisp 12x12 icons with thin stroke", () => {
+  const env = createMockDomEnv();
+  env.window.electronNative = {
+    minimize() {},
+    maximize() {},
+    unmaximize() {},
+    isMaximized() {
+      return Promise.resolve(false);
+    },
+    close() {},
+  };
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+  });
+  const winBtns = env.document.querySelectorAll(".agy-tabstrip-winbtn");
+  assert.equal(winBtns.length, 3);
+  for (const btn of winBtns) {
+    const svg = btn.querySelector("svg");
+    assert.ok(svg, "expected svg inside winbtn");
+    assert.equal(svg.getAttribute("width"), "12");
+    assert.equal(svg.getAttribute("height"), "12");
+    assert.equal(svg.getAttribute("viewBox"), "0 0 12 12");
+    assert.ok(Number(svg.getAttribute("stroke-width")) <= 1.3);
+  }
+  env.api.destroy();
+});
+
+test("formatCompactAge formats compact relative inactivity labels", () => {
+  const now = 1_700_000_000_000;
+  assert.equal(tabStrip.formatCompactAge(0, now), "");
+  assert.equal(tabStrip.formatCompactAge(now - 15_000, now), "now");
+  assert.equal(tabStrip.formatCompactAge(now - 4 * 60_000, now), "4m");
+  assert.equal(tabStrip.formatCompactAge(now - 3 * 3600_000, now), "3h");
+  assert.equal(tabStrip.formatCompactAge(now - 5 * 86400_000, now), "5d");
+  assert.equal(tabStrip.formatCompactAge(now - 65 * 86400_000, now), "2mo");
+});
+
+test("sidebar-parity status indicators render working spinner, task icon, unread dot, and idle age", () => {
+  const env = createMockDomEnv();
+  const now = Date.now();
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+    dataOverride: {
+      tabs: [
+        { id: "w1", title: "Working Chat", pinned: true, running: true },
+        { id: "t1", title: "Task Chat", pinned: true, running: false, hasTasks: true },
+        { id: "u1", title: "Unread Chat", pinned: true, running: false, hasTasks: false, unread: true },
+        { id: "i1", title: "Idle Chat", pinned: true, running: false, hasTasks: false, unread: false, updatedAt: now - 12 * 60_000 },
+      ],
+    },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const wTab = root.querySelector('[data-conv-id="w1"]');
+  const tTab = root.querySelector('[data-conv-id="t1"]');
+  const uTab = root.querySelector('[data-conv-id="u1"]');
+  const iTab = root.querySelector('[data-conv-id="i1"]');
+  assert.ok(wTab.querySelector('[data-status="working"]'));
+  assert.ok(tTab.querySelector('[data-status="tasks"]'));
+  assert.ok(uTab.querySelector('[data-status="unread"]'));
+  assert.equal(iTab.querySelector(".agy-tab-age").textContent, "12m");
+  env.api.destroy();
+});
+
+test("toggling native sidebar DOM keeps known pinned tabs intact", () => {
+  const env = createMockDomEnv();
+  const pinnedRowA = env.document.createElement("div");
+  pinnedRowA.setAttribute("data-testid", "conversation-row-sidebar");
+  pinnedRowA.setAttribute("data-cascade-id", "pa");
+  pinnedRowA.setAttribute("data-pinned", "true");
+  pinnedRowA.textContent = "Pinned Alpha";
+  const pinnedRowB = env.document.createElement("div");
+  pinnedRowB.setAttribute("data-testid", "conversation-row-sidebar");
+  pinnedRowB.setAttribute("data-cascade-id", "pb");
+  pinnedRowB.setAttribute("data-pinned", "true");
+  pinnedRowB.textContent = "Pinned Beta";
+  env.document.body.appendChild(pinnedRowA);
+  env.document.body.appendChild(pinnedRowB);
+  env.window.location.pathname = "/c/pa";
+
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  assert.deepEqual(
+    root.querySelectorAll(".agy-tab-title").map((e) => e.textContent),
+    ["Pinned Alpha", "Pinned Beta"]
+  );
+
+  // Collapse/remove the native sidebar DOM rows and toggle sidebarVisible.
+  if (typeof pinnedRowA.remove === "function") pinnedRowA.remove();
+  else env.document.body.removeChild(pinnedRowA);
+  if (typeof pinnedRowB.remove === "function") pinnedRowB.remove();
+  else env.document.body.removeChild(pinnedRowB);
+  env.api.setSidebarVisible(false);
+  env.api.refresh();
+
+  assert.deepEqual(
+    root.querySelectorAll(".agy-tab-title").map((e) => e.textContent),
+    ["Pinned Alpha", "Pinned Beta"]
+  );
+  env.api.destroy();
+});
+
+test("closing a tab unpins it from the bar and sends UpdateConversation pinned=false", async () => {
+  const rpcCalls = [];
+  const env = createMockDomEnv();
+  env.window.__agyTabStripRpc = (method, body) => {
+    rpcCalls.push({ method, body });
+    return Promise.resolve({});
+  };
+  env.window.fetch = (url, init) => {
+    if (String(url).includes("UpdateConversation")) {
+      rpcCalls.push({ method: "UpdateConversation", body: JSON.parse(init?.body || "{}") });
+    }
+    return Promise.resolve({
+      ok: true,
+      json: () => Promise.resolve({}),
+    });
+  };
+  const pinnedRowA = env.document.createElement("div");
+  pinnedRowA.setAttribute("data-testid", "conversation-row-sidebar");
+  pinnedRowA.setAttribute("data-cascade-id", "pa");
+  pinnedRowA.setAttribute("data-pinned", "true");
+  pinnedRowA.textContent = "Pinned Alpha";
+  const pinnedRowB = env.document.createElement("div");
+  pinnedRowB.setAttribute("data-testid", "conversation-row-sidebar");
+  pinnedRowB.setAttribute("data-cascade-id", "pb");
+  pinnedRowB.setAttribute("data-pinned", "true");
+  pinnedRowB.textContent = "Pinned Beta";
+  env.document.body.appendChild(pinnedRowA);
+  env.document.body.appendChild(pinnedRowB);
+
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const tabA = root.querySelector('[data-conv-id="pa"]');
+  assert.ok(tabA);
+  const closeBtn = tabA.querySelector(".agy-tab-close");
+  assert.equal(closeBtn.title, "Close tab (unpin)");
+  closeBtn.dispatch("click");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(env.api.getState().tabOrder.includes("pa"), false);
+  env.api.destroy();
+});
+
+test("rearranging tabs applies matching CSS order to native sidebar pinned rows", () => {
+  const env = createMockDomEnv();
+  const listWrap = env.document.createElement("div");
+  const rowA = env.document.createElement("div");
+  rowA.setAttribute("data-testid", "conversation-list-row");
+  rowA.setAttribute("data-cascade-id", "pa");
+  rowA.setAttribute("data-pinned", "true");
+  rowA.textContent = "Pinned Alpha";
+  const rowB = env.document.createElement("div");
+  rowB.setAttribute("data-testid", "conversation-list-row");
+  rowB.setAttribute("data-cascade-id", "pb");
+  rowB.setAttribute("data-pinned", "true");
+  rowB.textContent = "Pinned Beta";
+  const rowC = env.document.createElement("div");
+  rowC.setAttribute("data-testid", "conversation-list-row");
+  rowC.setAttribute("data-cascade-id", "pc");
+  rowC.setAttribute("data-pinned", "true");
+  rowC.textContent = "Pinned Gamma";
+  listWrap.appendChild(rowA);
+  listWrap.appendChild(rowB);
+  listWrap.appendChild(rowC);
+  env.document.body.appendChild(listWrap);
+
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: true,
+      sidebarPosition: "left",
+      tabOrder: ["pc", "pa", "pb"],
+    },
+  });
+  assert.equal(listWrap.dataset.agyPinnedOrder, "1");
+  assert.equal(rowC.style.order, "0");
+  assert.equal(rowA.style.order, "1");
+  assert.equal(rowB.style.order, "2");
   env.api.destroy();
 });

@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const {
   isNeonLockAllowedModel,
+  applyDefaultNeonMediumToAvailableModels,
   applyNeonModelLockToAvailableModels,
   rewriteLockedGenerateBody,
 } = require("../patches/antigravity/accountProxy.js");
@@ -20,17 +21,23 @@ function runRewrite(url, payload) {
 
 test("isNeonLockAllowedModel accepts allowed models and orchestrators", () => {
   const allowed = [
-    "gemini-4-neon-medium",
-    "gemini-4-neon-low",
-    "orchestrator-neon-medium",
-    "orchestrator",
-    "gemini-3-flash",
-    "gemini-3-flash-lite",
-    "claude-sonnet-4.5-medium",
-    "claude-sonnet-4.5-low",
+    ["gemini-4-neon-medium", null],
+    ["gemini-4-neon-low", null],
+    ["orchestrator-neon-medium", null],
+    ["orchestrator", null],
+    ["gemini-pro-orchestrator-neon", { displayName: "Orchestrator (Neon)" }],
+    ["gemini-flash-worker-agy", { displayName: "Gemini Helium (Orchestrator)" }],
+    ["gemini-helium-medium", { displayName: "Gemini Helium (Medium)" }],
+    ["gemini-helium-low", { displayName: "Gemini Helium (Low)" }],
+    ["gemini-4-hydrogen-medium", { displayName: "Gemini Hydrogen (Medium)" }],
+    ["gemini-4-hydrogen-low", { displayName: "Gemini Hydrogen (Low)" }],
+    ["gemini-3-flash", null],
+    ["gemini-3-flash-lite", null],
+    ["claude-sonnet-4.5-medium", null],
+    ["claude-sonnet-4.5-low", null],
   ];
-  for (const id of allowed) {
-    assert.equal(isNeonLockAllowedModel(id), true, `expected allowed: ${id}`);
+  for (const [id, entry] of allowed) {
+    assert.equal(isNeonLockAllowedModel(id, entry), true, `expected allowed: ${id}`);
   }
 });
 
@@ -38,15 +45,15 @@ test("isNeonLockAllowedModel blocks higher-tier models, orchestrators, high thin
   const blocked = [
     ["gemini-4-carbon", null],
     ["gemini-4-carbon-medium", null],
-    ["gemini-4-hydrogen", null],
-    ["gemini-4-helium", null],
+    ["gemini-pro-orchestrator", { displayName: "Orchestrator (Carbon)" }],
     ["orchestrator-gemini-carbon", null],
-    ["orchestrator-gemini-hydrogen", null],
     ["gemini-4-neon-high", null],
     ["gemini-4-neon-xhigh", null],
     ["gemini-4-neon-minimal", null],
     ["gemini-4-neon-none", null],
     ["gemini-4-neon-off", null],
+    ["gemini-helium-high", null],
+    ["gemini-4-hydrogen-high", null],
     ["orchestrator-high", null],
     ["orchestrator-off", null],
     ["gemini-3-pro", null],
@@ -173,12 +180,14 @@ test("applyNeonModelLockToAvailableModels keeps only low/medium thinking, forces
     "gemini-3-flash",
     "gemini-4-neon-low",
     "gemini-4-neon-medium",
+    "orchestrator-gemini-hydrogen",
     "orchestrator-neon-medium",
     "proactive-observer",
   ]);
   assert.equal(out.models["gemini-4-neon-medium"].isRecommended, true);
   assert.equal(out.models["gemini-4-neon-low"].isRecommended, false);
   assert.equal(out.models["orchestrator-neon-medium"].isRecommended, false);
+  assert.equal(out.models["orchestrator-gemini-hydrogen"].isRecommended, false);
   assert.equal(out.models["gemini-3-flash"].isRecommended, false);
   assert.equal(out.models["claude-sonnet-4.5-medium"].isRecommended, false);
   assert.equal(out.models["proactive-observer"].isRecommended, undefined);
@@ -240,7 +249,6 @@ test("applyNeonModelLockToAvailableModels keeps only low/medium thinking, forces
 test("rewriteLockedGenerateBody rewrites blocked models and downgrades high sonnet", () => {
   for (const blocked of [
     "gemini-4-carbon",
-    "orchestrator-gemini-hydrogen",
     "gemini-4-neon-high",
     "gemini-4-neon-minimal",
     "gemini-4-neon-none",
@@ -305,4 +313,46 @@ test("rewriteLockedGenerateBody clamps high thinking levels and budgets while ke
   const input = Buffer.from(JSON.stringify(untouchedPayload), "utf8");
   const out = rewriteLockedGenerateBody(GENERATE_URL, input);
   assert.equal(out, input);
+});
+
+test("applyDefaultNeonMediumToAvailableModels defaults to neon medium and includes orchestrators even when unlocked", () => {
+  const payload = {
+    defaultAgentModelId: "gemini-4-neon-high",
+    models: {
+      "gemini-4-neon-high": { displayName: "Gemini Neon (High)", recommended: true },
+      "gemini-4-neon-medium": {
+        displayName: "Gemini Neon (Medium)",
+        recommended: false,
+        modelProvider: "MODEL_PROVIDER_GOOGLE",
+        iconDetails: { uri: "https://example.invalid/gemini.png" },
+      },
+      "gemini-pro-orchestrator-neon": { displayName: "Orchestrator (Neon)", recommended: true },
+      "gemini-pro-orchestrator": { displayName: "Orchestrator (Carbon)", recommended: true },
+      "gemini-flash-worker-agy": { displayName: "Gemini Helium (Orchestrator)" },
+      "gemini-4-carbon-high": { displayName: "Gemini Carbon (High)", recommended: true },
+    },
+    agentModelSorts: [
+      {
+        displayName: "Recommended",
+        groups: [{ modelIds: ["gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-carbon-high"] }],
+      },
+    ],
+  };
+
+  const out = applyDefaultNeonMediumToAvailableModels(payload);
+  assert.equal(out.defaultAgentModelId, "gemini-4-neon-medium");
+  assert.equal(out.models["gemini-4-neon-medium"].recommended, true);
+  assert.equal(out.models["gemini-4-neon-high"].recommended, false);
+  assert.equal(out.models["gemini-pro-orchestrator-neon"].recommended, false);
+  assert.deepEqual(out.models["gemini-pro-orchestrator-neon"].iconDetails, {
+    uri: "https://example.invalid/gemini.png",
+  });
+  assert.deepEqual(out.agentModelSorts[0].groups[0].modelIds, [
+    "gemini-4-neon-medium",
+    "gemini-pro-orchestrator-neon",
+    "gemini-flash-worker-agy",
+    "gemini-pro-orchestrator",
+    "gemini-4-neon-high",
+    "gemini-4-carbon-high",
+  ]);
 });

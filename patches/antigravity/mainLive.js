@@ -98,6 +98,61 @@ function writeAgenticConfig(partial) {
   }
 }
 
+const DEFAULT_TAB_COMPLETE_PROXY_PORT = 29413;
+
+function readAccountProxyPort() {
+  const stateDir =
+    process.env.AGY_ACCOUNT_STATE_DIR ||
+    process.env.AGY_STATE_DIR ||
+    path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "agy-account");
+  try {
+    const info = JSON.parse(fs.readFileSync(path.join(stateDir, "proxy.json"), "utf8"));
+    const port = Number(info?.port);
+    if (Number.isInteger(port) && port > 0 && port < 65536) return port;
+  } catch {}
+  return DEFAULT_TAB_COMPLETE_PROXY_PORT;
+}
+
+function forwardTabCompleteToProxy(body) {
+  return new Promise((resolve) => {
+    const port = readAccountProxyPort();
+    const payload = Buffer.from(JSON.stringify(body && typeof body === "object" ? body : {}), "utf8");
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: "/_agy/tab-complete",
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(payload.length),
+        },
+        timeout: 3200,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            resolve({ status: res.statusCode || 200, data: parsed });
+          } catch {
+            resolve({ status: 200, data: { suggestion: "", error: "Invalid proxy JSON" } });
+          }
+        });
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("timeout"));
+    });
+    req.on("error", (err) => {
+      resolve({ status: 200, data: { suggestion: "", error: String(err?.message || err) } });
+    });
+    req.write(payload);
+    req.end();
+  });
+}
+
 function isAllowedLoopbackOrigin(origin) {
   if (!origin || typeof origin !== "string") return false;
   try {
@@ -212,11 +267,14 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
       } catch {}
     }
 
-    async function callApi(method, pathname, body) {
+    async function callApi(method, pathname, body, signal) {
       const headers = {
         Authorization: "Bearer " + TOKEN,
       };
       const init = { method, headers };
+      if (signal) {
+        init.signal = signal;
+      }
       if (body !== undefined) {
         headers["Content-Type"] = "application/json";
         init.body = JSON.stringify(body);
@@ -246,6 +304,8 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
       pinConversation: (conversationId, side) => callApi("POST", "/pin", { conversationId, side }),
       moveConversation: (conversationId, targetSide) => callApi("POST", "/move", { conversationId, targetSide }),
       rebalanceNow: () => callApi("POST", "/rebalance", {}),
+      tabComplete: (payload, signal) =>
+        callApi("POST", "/tab-complete", payload && typeof payload === "object" ? payload : {}, signal),
       onStateChange: (cb) => {
         if (typeof cb !== "function") return () => {};
         stateListeners.add(cb);
@@ -484,6 +544,11 @@ function createHotMultiMonitorService(ctx, opts = {}) {
           case "/rebalance":
             sendJson(200, controller.rebalanceNow());
             return;
+          case "/tab-complete": {
+            const proxied = await forwardTabCompleteToProxy(body);
+            sendJson(proxied.status, proxied.data);
+            return;
+          }
           default:
             break;
         }
