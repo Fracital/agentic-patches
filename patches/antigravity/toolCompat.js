@@ -770,6 +770,93 @@ function applyAnthropicPromptCaching(payload, opts = {}) {
   return payload;
 }
 
+function estimateValueChars(val) {
+  if (val == null) return 0;
+  if (typeof val === "string") return val.length;
+  try {
+    return JSON.stringify(val).length;
+  } catch {
+    return 0;
+  }
+}
+
+function estimatePayloadTokens(payload) {
+  if (!payload || typeof payload !== "object") return 0;
+  const sysChars = estimateValueChars(payload.system);
+  const toolsChars = estimateValueChars(payload.tools);
+  const msgsChars = estimateValueChars(payload.messages);
+  return Math.ceil((sysChars + toolsChars + msgsChars) / 3.2);
+}
+
+/**
+ * Trim oversized prompt/tool_result history to stay safely within contextWindowTokens
+ * (including max_tokens reserve) without breaking tool_use/tool_result pairing.
+ */
+function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts = {}) {
+  if (!payload || typeof payload !== "object" || !Array.isArray(payload.messages)) return payload;
+  const headroom = typeof opts.headroom === "number" ? opts.headroom : 0.88;
+  const budgetTokens = Math.max(8000, Math.floor(Number(contextWindowTokens || 196000) * headroom));
+  const protocol = opts.protocol === "openai" ? "openai" : "anthropic";
+
+  // 1. Cap max_tokens so output reserve alone does not blow the window.
+  const maxOutReserve = Math.min(Number(payload.max_tokens) || 16384, Math.floor(budgetTokens * 0.25));
+  if (Number(payload.max_tokens) > maxOutReserve) {
+    payload.max_tokens = Math.max(4096, maxOutReserve);
+  }
+  if (payload.thinking && typeof payload.thinking === "object" && Number(payload.thinking.budget_tokens) >= payload.max_tokens) {
+    payload.thinking.budget_tokens = Math.max(1024, payload.max_tokens - 1024);
+  }
+
+  const targetPromptTokens = Math.max(4000, budgetTokens - (Number(payload.max_tokens) || 0));
+  if (estimatePayloadTokens(payload) <= targetPromptTokens) return payload;
+
+  // 2. Truncate oversized old tool outputs (keep the last 6 messages intact).
+  const keepTail = 6;
+  const truncateEnd = Math.max(0, payload.messages.length - keepTail);
+  for (let i = 0; i < truncateEnd; i += 1) {
+    const msg = payload.messages[i];
+    if (!msg) continue;
+    if (protocol === "openai" && msg.role === "tool" && typeof msg.content === "string" && msg.content.length > 2000) {
+      payload.messages[i] = {
+        ...msg,
+        content: msg.content.slice(0, 1200) + "\n...[truncated for context limit]...\n" + msg.content.slice(-400),
+      };
+    } else if (Array.isArray(msg.content)) {
+      let changed = false;
+      const next = msg.content.map((blk) => {
+        if (!blk || typeof blk !== "object") return blk;
+        if (blk.type === "tool_result" && typeof blk.content === "string" && blk.content.length > 2000) {
+          changed = true;
+          return {
+            ...blk,
+            content: blk.content.slice(0, 1200) + "\n...[truncated for context limit]...\n" + blk.content.slice(-400),
+          };
+        }
+        return blk;
+      });
+      if (changed) payload.messages[i] = { ...msg, content: next };
+    }
+    if (estimatePayloadTokens(payload) <= targetPromptTokens) return payload;
+  }
+
+  // 3. Drop oldest messages from the front (preserving at least the last 4 messages).
+  const minKeep = Math.min(4, payload.messages.length);
+  while (payload.messages.length > minKeep && estimatePayloadTokens(payload) > targetPromptTokens) {
+    payload.messages.shift();
+  }
+  while (payload.messages.length > 1 && payload.messages[0]?.role !== "user") {
+    payload.messages.shift();
+  }
+
+  // 4. Re-reconcile tool blocks so zero orphaned tool_result / tool_call IDs survive.
+  if (protocol === "openai") {
+    payload.messages = reconcileOpenAIToolMessages(payload.messages);
+  } else {
+    payload.messages = reconcileAnthropicToolBlocks(payload.messages);
+  }
+  return payload;
+}
+
 module.exports = {
   CLAUDE_CODE_DEFAULT_SYSTEM_PROMPT,
   MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT,
@@ -784,4 +871,6 @@ module.exports = {
   detectClaudeCliVersion,
   getWireProfile,
   applyAnthropicPromptCaching,
+  estimatePayloadTokens,
+  trimMessagesToContextBudget,
 };

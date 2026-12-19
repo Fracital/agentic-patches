@@ -25,6 +25,11 @@ const MINIMAX_BUILTIN_CATALOG = [
   { id: "MiniMax-M2.5", label: "MiniMax M2.5", contextWindow: 204800, maxOutput: 65536 },
 ];
 
+function getMinimaxModelContextWindow(_modelId) {
+  // MiniMax coding-plan managed Anthropic endpoint enforces a 204,800 token context window.
+  return 200000;
+}
+
 const MINIMAX_MODEL_REMAP = {
   "MiniMax-M2": "MiniMax-M2.5",
   "MiniMax-M4-Highspeed": "MiniMax-M4",
@@ -2799,6 +2804,9 @@ async function handleMinimaxProxyRequest({
       useMinimaxCodeToolDefs,
     });
     upstreamBody.stream = isStream;
+    toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
+      protocol: "anthropic",
+    });
     toolCompat.applyAnthropicPromptCaching(upstreamBody);
     headers = profile.headers;
   } else if (apiKey) {
@@ -2819,6 +2827,9 @@ async function handleMinimaxProxyRequest({
     });
     upstreamBody.stream = isStream;
     if (!isStream) delete upstreamBody.stream_options;
+    toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
+      protocol: "openai",
+    });
     headers = profile.headers;
   } else {
     res.writeHead(401, { "Content-Type": "application/json" });

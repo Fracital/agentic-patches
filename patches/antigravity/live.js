@@ -6348,6 +6348,26 @@
       const activeVariant = cachedPersonaState.activeVariantId || "";
       const highlightPersonaRows = isOrchestratorSubmenu || !isOrchestratorSelected;
 
+      const sortModelsForProvider = (providerId, models) => {
+        const orderMap = {
+          minimax: ["minimax-m4", "minimax-m3.1-flash", "minimax-m3", "minimax-m2.7", "minimax-m2.5"],
+          claude: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
+          chatgpt: ["gpt-5.4", "gpt-5.4-thinking", "gpt-5.3", "gpt-5.2", "gpt-5", "gpt-5-mini", "o3", "o4-mini", "gpt-4o"],
+          aistudio: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
+        };
+        const order = orderMap[providerId] || [];
+        return [...models].sort((a, b) => {
+          const aid = String(a?.id || "").toLowerCase();
+          const bid = String(b?.id || "").toLowerCase();
+          const ai = order.indexOf(aid);
+          const bi = order.indexOf(bid);
+          if (ai >= 0 && bi >= 0) return ai - bi;
+          if (ai >= 0) return -1;
+          if (bi >= 0) return 1;
+          return String(a?.label || a?.name || aid).localeCompare(String(b?.label || b?.name || bid));
+        });
+      };
+
       const openProviderFamilyFlyout = (anchorEl, providerId, models, logoSvg, popEl) => {
         closeAllModelFlyouts();
         if (!popEl || !popEl.isConnected || !Array.isArray(models) || models.length === 0) return;
@@ -6461,7 +6481,9 @@
       };
 
       if (catalog.length > 0) {
-        listEl.appendChild(buildProviderFamilyRow("minimax", "MiniMax", catalog, MINIMAX_LOGO_SVG));
+        listEl.appendChild(
+          buildProviderFamilyRow("minimax", "MiniMax", sortModelsForProvider("minimax", catalog), MINIMAX_LOGO_SVG)
+        );
       }
 
       const providerGroups = [
@@ -6471,7 +6493,7 @@
         ["opencode", "OpenCode", OPENCODE_LOGO_SVG],
       ];
       for (const [pid, title, pLogo] of providerGroups) {
-        let pModels = getConnectedProviderModels(pid);
+        let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
         if (pid === "opencode" && pModels.length > 24) {
           pModels = pModels.slice(0, 24);
         }
@@ -6489,7 +6511,12 @@
         );
       }
 
-      targetContainer.appendChild(listEl);
+      const viewUsageEl = targetContainer.querySelector?.('[data-testid="model-selector-view-usage"]');
+      if (viewUsageEl && viewUsageEl.parentNode === targetContainer) {
+        targetContainer.insertBefore(listEl, viewUsageEl);
+      } else {
+        targetContainer.appendChild(listEl);
+      }
     }
   }
 

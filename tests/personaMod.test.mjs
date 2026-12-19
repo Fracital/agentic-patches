@@ -1678,3 +1678,37 @@ test("toolCompat prevents 2013 errors for functionResponse in model role and emp
   assert.equal(direct[0].content[0].type, "text");
   assert.ok(direct[0].content[0].text.includes("read_file"));
 });
+
+test("trimMessagesToContextBudget shrinks oversized tool history without breaking tool pairing", () => {
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+  const bigOutput = "x".repeat(600000);
+  const payload = {
+    max_tokens: 64000,
+    system: "System rules",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "start" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "tu_1", name: "read_file", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_1", content: bigOutput }] },
+      { role: "assistant", content: [{ type: "text", text: "done 1" }] },
+      { role: "user", content: [{ type: "text", text: "next 1" }] },
+      { role: "assistant", content: [{ type: "text", text: "done 2" }] },
+      { role: "user", content: [{ type: "text", text: "next 2" }] },
+      { role: "assistant", content: [{ type: "text", text: "done 3" }] },
+      { role: "user", content: [{ type: "text", text: "latest" }] },
+    ],
+  };
+  toolCompat.trimMessagesToContextBudget(payload, 200000, { protocol: "anthropic" });
+  const est = toolCompat.estimatePayloadTokens(payload) + payload.max_tokens;
+  assert.ok(est <= 200000, `expected <= 200000 tokens, got ${est}`);
+  assert.equal(payload.messages[0].role, "user");
+  for (let i = 0; i < payload.messages.length; i += 1) {
+    const m = payload.messages[i];
+    if (!Array.isArray(m.content)) continue;
+    for (const blk of m.content) {
+      if (blk.type === "tool_result") {
+        assert.equal(m.role, "user");
+        assert.ok(i > 0 && payload.messages[i - 1].role === "assistant");
+      }
+    }
+  }
+});
