@@ -5986,18 +5986,24 @@ html.agy-theme-light .agy-mm-mode-svg {
 
 [data-agy-persona-active="1"] :not([data-agy-persona-list="1"]) > [data-testid="model-selector-item"]:not([data-agy-persona-option="1"]) [data-testid="menu-item-check"],
 [data-agy-persona-active="1"] :not([data-agy-persona-list="1"]) > [data-testid="model-selector-effort-group-row"]:not([data-agy-persona-option="1"]) [data-testid="menu-item-check"],
-[data-agy-persona-active="1"] :not([data-agy-persona-list="1"]) > [data-testid="orchestrator-picker-default"] [data-testid="menu-item-check"] {
+[data-agy-persona-active="1"] :not([data-agy-persona-list="1"]) > [data-testid="orchestrator-picker-default"] [data-testid="menu-item-check"],
+[data-agy-persona-active="1"] :not([data-agy-persona-list="1"]) > [data-testid="orchestrator-picker-row"] [data-testid="menu-item-check"],
+[data-agy-persona-active="1"] :not([data-agy-persona-list="1"]) > [data-testid="orchestrator-picker-effort"] [data-testid="menu-item-check"] {
   display: none !important;
 }
 
 [data-agy-persona-active="1"] > [data-testid="model-selector-item"]:not([data-agy-persona-option="1"]) [data-testid="menu-item-check"],
 [data-agy-persona-active="1"] > [data-testid="model-selector-effort-group-row"]:not([data-agy-persona-option="1"]) [data-testid="menu-item-check"],
-[data-agy-persona-active="1"] > [data-testid="orchestrator-picker-default"] [data-testid="menu-item-check"] {
+[data-agy-persona-active="1"] > [data-testid="orchestrator-picker-default"] [data-testid="menu-item-check"],
+[data-agy-persona-active="1"] > [data-testid="orchestrator-picker-row"] [data-testid="menu-item-check"],
+[data-agy-persona-active="1"] > [data-testid="orchestrator-picker-effort"] [data-testid="menu-item-check"] {
   display: none !important;
 }
 
 [data-agy-persona-active="1"] [data-testid="model-selector-item"]:not([data-agy-persona-option="1"]):not(:hover),
 [data-agy-persona-active="1"] [data-testid="model-selector-effort-group-row"]:not([data-agy-persona-option="1"]):not(:hover),
-[data-agy-persona-active="1"] [data-testid="orchestrator-picker-default"]:not(:hover) {
+[data-agy-persona-active="1"] [data-testid="orchestrator-picker-default"]:not(:hover),
+[data-agy-persona-active="1"] [data-testid="orchestrator-picker-row"]:not(:hover),
+[data-agy-persona-active="1"] [data-testid="orchestrator-picker-effort"]:not(:hover) {
   background-color: transparent !important;
 }

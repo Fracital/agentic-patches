@@ -895,6 +895,9 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(src, /document\.addEventListener\("click", onNativeModelOptionClick, true\)/);
   assert.match(src, /document\.removeEventListener\("click", onNativeModelOptionClick, true\)/);
   assert.match(src, /data-agy-persona-active/);
+  assert.match(src, /orchestrator-picker-row/);
+  assert.match(src, /orchestrator-picker-effort/);
+  assert.match(src, /function clickOrchestratorSelectFallback\(/);
   assert.match(css, /\[data-agy-persona-active="1"\][\s\S]*\[data-testid="menu-item-check"\]/);
 
   // Test getAvailableThinkingLevels / getActiveThinkingLevel / resolvePersonaDisplayInfo logic

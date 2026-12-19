@@ -4513,6 +4513,23 @@
     flyEl.style.top = `${Math.round(top)}px`;
   }
 
+  function clickOrchestratorSelectFallback(popEl) {
+    const candidates = [
+      popEl?.isConnected ? popEl.querySelector?.('[data-testid="orchestrator-picker-default"]') : null,
+      document.querySelector?.('[data-testid="model-selector-orchestrator"]'),
+      popEl?.isConnected ? popEl.querySelector?.('[data-testid="orchestrator-picker-row"]') : null,
+    ];
+    for (const el of candidates) {
+      if (el && typeof el.click === "function") {
+        try {
+          el.click();
+          return true;
+        } catch {}
+      }
+    }
+    return false;
+  }
+
   let suppressNativePersonaClearUntil = 0;
 
   const THINKING_LEVEL_LABELS = {
@@ -4830,12 +4847,7 @@
           syncComposerModelTriggerLabel();
           if (isOrchestratorSubmenu) {
             suppressNativePersonaClearUntil = Date.now() + 500;
-            const orchDefault = popEl.isConnected ? popEl.querySelector('[data-testid="orchestrator-picker-default"]') : null;
-            if (orchDefault && typeof orchDefault.click === "function") {
-              try {
-                orchDefault.click();
-              } catch {}
-            }
+            clickOrchestratorSelectFallback(popEl);
           }
           if (popEl && popEl.isConnected) {
             try {
@@ -4966,12 +4978,7 @@
         syncComposerModelTriggerLabel();
         if (isOrchestratorSubmenu) {
           suppressNativePersonaClearUntil = Date.now() + 500;
-          const orchDefault = popEl.isConnected ? popEl.querySelector('[data-testid="orchestrator-picker-default"]') : null;
-          if (orchDefault && typeof orchDefault.click === "function") {
-            try {
-              orchDefault.click();
-            } catch {}
-          }
+          clickOrchestratorSelectFallback(popEl);
         }
         if (popEl && popEl.isConnected) {
           try {
@@ -5002,7 +5009,14 @@
       if (pop.querySelector('[data-testid="model-quota-panel"], [data-testid="models-quota-section"]')) continue;
 
       const scrollContainer = pop.querySelector('[data-testid="model-selector-scroll-container"]');
-      const isOrchestratorSubmenu = !scrollContainer && Boolean(pop.querySelector('[data-testid="orchestrator-picker-default"]'));
+      const isOrchestratorSubmenu =
+        !scrollContainer &&
+        !pop.querySelector('[data-testid="model-selector-effort-header"]') &&
+        !pop.querySelector('[data-testid="orchestrator-picker-effort"]') &&
+        Boolean(
+          pop.querySelector('[data-testid="orchestrator-picker-default"]') ||
+            pop.querySelector('[data-testid="orchestrator-picker-row"]')
+        );
       if (!scrollContainer && !isOrchestratorSubmenu) continue;
 
       const targetContainer = scrollContainer || pop;
@@ -9146,7 +9160,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       return;
     }
     const matched = target.closest(
-      '[data-testid="model-selector-effort-option"], [data-testid="model-selector-item"], [data-testid="orchestrator-picker-default"], [data-testid="model-selector-picker-row"]'
+      '[data-testid="model-selector-effort-option"], [data-testid="model-selector-item"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"], [data-testid="orchestrator-picker-effort"], [data-testid="model-selector-picker-row"]'
     );
     if (!matched) return;
     if (matched.getAttribute?.("data-testid") === "model-selector-orchestrator") return;
