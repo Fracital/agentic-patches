@@ -1200,9 +1200,10 @@ test("live.js syncComposerModelTriggerLabel resolves active convId before readin
   assert.match(liveSrc, /button\[aria-label\*='queue' i\]/);
   const fnStart = liveSrc.indexOf("function syncComposerModelTriggerLabel()");
   assert.ok(fnStart >= 0);
-  const fnSlice = liveSrc.slice(fnStart, fnStart + 1800);
+  const fnSlice = liveSrc.slice(fnStart, fnStart + 2500);
   assert.ok(
-    fnSlice.indexOf("getActiveConversationId(modelBtn)") < fnSlice.indexOf("cachedPersonaState?.activeVariantId"),
+    fnSlice.indexOf("getActiveConversationId(modelBtn)") >= 0 &&
+      fnSlice.indexOf("getActiveConversationId(modelBtn)") < fnSlice.indexOf("cachedPersonaState?.activeVariantId"),
     "curConvId must be resolved before reading cachedPersonaState?.activeVariantId"
   );
 });
