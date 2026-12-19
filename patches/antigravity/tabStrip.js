@@ -2469,6 +2469,8 @@
     function bindTabDragHandlers(tabEl, tab) {
       let ptrState = null;
 
+      tabEl.addEventListener("dragstart", (ev) => ev.preventDefault());
+
       const clearPtrTransforms = (st) => {
         if (!st) return;
         st.el.classList.remove("agy-tab--dragging");
@@ -2484,10 +2486,10 @@
         const st = ptrState;
         if (!st) return;
         ptrState = null;
+        if (st.onPointerMove) window.removeEventListener("pointermove", st.onPointerMove, true);
+        if (st.onPointerUp) window.removeEventListener("pointerup", st.onPointerUp, true);
+        if (st.onPointerCancel) window.removeEventListener("pointercancel", st.onPointerCancel, true);
         if (st.onKeyDown) document.removeEventListener("keydown", st.onKeyDown, true);
-        if (st.captured && typeof st.el.releasePointerCapture === "function") {
-          try { st.el.releasePointerCapture(st.pointerId); } catch {}
-        }
         const wasActive = st.active;
         if (wasActive) tabDragActive = false;
         const fromIdx = st.curIndex;
@@ -2516,39 +2518,7 @@
         syncNativeSidebarPinnedOrder(next.tabOrder);
       };
 
-      tabEl.addEventListener("pointerdown", (ev) => {
-        if (ev.button !== 0) return;
-        if (ev.target?.closest?.(".agy-tab-close")) return;
-        const parent = tabEl.parentElement;
-        if (!parent) return;
-        ptrState = {
-          id: tab.id,
-          pinned: tabEl.dataset.pinned === "1",
-          pointerId: ev.pointerId,
-          startX: ev.clientX,
-          el: tabEl,
-          parent,
-          siblings: [],
-          curIndex: -1,
-          targetIndex: -1,
-          draggedWidth: 0,
-          minDx: 0,
-          maxDx: 0,
-          active: false,
-          captured: false,
-          onKeyDown: null,
-        };
-        ptrState.onKeyDown = (kEv) => {
-          if (kEv.key === "Escape" && ptrState) {
-            kEv.preventDefault();
-            kEv.stopPropagation();
-            finishPtrDrag(false);
-          }
-        };
-        document.addEventListener("keydown", ptrState.onKeyDown, true);
-      });
-
-      tabEl.addEventListener("pointermove", (ev) => {
+      const onPointerMove = (ev) => {
         if (!ptrState || ev.pointerId !== ptrState.pointerId) return;
         const dxRaw = ev.clientX - ptrState.startX;
         if (!ptrState.active) {
@@ -2580,12 +2550,6 @@
           ptrState.active = true;
           tabDragActive = true;
           tabEl.classList.add("agy-tab--dragging");
-          if (typeof tabEl.setPointerCapture === "function") {
-            try {
-              tabEl.setPointerCapture(ev.pointerId);
-              ptrState.captured = true;
-            } catch {}
-          }
         }
 
         const dx = Math.max(ptrState.minDx, Math.min(ptrState.maxDx, dxRaw));
@@ -2616,21 +2580,55 @@
             sibEl.style.transform = "";
           }
         }
-      });
+      };
 
-      tabEl.addEventListener("pointerup", (ev) => {
+      const onPointerUp = (ev) => {
         if (!ptrState || ev.pointerId !== ptrState.pointerId) return;
         finishPtrDrag(true);
-      });
+      };
 
-      tabEl.addEventListener("pointercancel", (ev) => {
+      const onPointerCancel = (ev) => {
         if (!ptrState || ev.pointerId !== ptrState.pointerId) return;
         finishPtrDrag(false);
-      });
+      };
 
-      tabEl.addEventListener("lostpointercapture", (ev) => {
-        if (!ptrState || ev.pointerId !== ptrState.pointerId) return;
-        finishPtrDrag(false);
+      tabEl.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0) return;
+        if (ev.target?.closest?.(".agy-tab-close")) return;
+        const parent = tabEl.parentElement;
+        if (!parent) return;
+        ev.preventDefault();
+        if (ptrState) finishPtrDrag(false);
+        ptrState = {
+          id: tab.id,
+          pinned: tabEl.dataset.pinned === "1",
+          pointerId: ev.pointerId,
+          startX: ev.clientX,
+          el: tabEl,
+          parent,
+          siblings: [],
+          curIndex: -1,
+          targetIndex: -1,
+          draggedWidth: 0,
+          minDx: 0,
+          maxDx: 0,
+          active: false,
+          onPointerMove,
+          onPointerUp,
+          onPointerCancel,
+          onKeyDown: null,
+        };
+        ptrState.onKeyDown = (kEv) => {
+          if (kEv.key === "Escape" && ptrState) {
+            kEv.preventDefault();
+            kEv.stopPropagation();
+            finishPtrDrag(false);
+          }
+        };
+        window.addEventListener("pointermove", onPointerMove, true);
+        window.addEventListener("pointerup", onPointerUp, true);
+        window.addEventListener("pointercancel", onPointerCancel, true);
+        document.addEventListener("keydown", ptrState.onKeyDown, true);
       });
     }
 

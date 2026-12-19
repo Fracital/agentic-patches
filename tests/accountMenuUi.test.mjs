@@ -1049,9 +1049,12 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(tabStripSrc, /function onDocumentSidebarClick\(/);
   assert.match(tabStripSrc, /let tabDragActive = false;/);
   assert.match(tabStripSrc, /if \(tabDragActive\)\s*\{\s*scheduleRefresh\(\);\s*return;\s*\}/);
-  assert.match(tabStripSrc, /addEventListener\("lostpointercapture"/);
+  const cssSrc = fs.readFileSync(path.resolve("/home/dev/src/agentic-patches/patches/antigravity/live.css"), "utf8");
+  assert.match(tabStripSrc, /addEventListener\("dragstart", \(ev\) => ev\.preventDefault\(\)\)/);
+  assert.match(tabStripSrc, /window\.addEventListener\("pointermove", onPointerMove, true\)/);
+  assert.match(cssSrc, /-webkit-user-drag:\s*none;/);
+  assert.doesNotMatch(cssSrc, /\.agy-tab--dragging\s*\{[^}]*pointer-events:\s*none;/);
   assert.match(tabStripSrc, /applyActiveTabOptimistic,\s*\n\s*setMultiMonitorInfo:/);
-  assert.match(tabStripSrc, /setPointerCapture/);
   assert.match(tabStripSrc, /suppressNextClickUntil/);
   assert.match(tabStripSrc, /setAttribute\("draggable", "false"\)/);
   assert.match(bgSrc, /function pauseFor\(/);

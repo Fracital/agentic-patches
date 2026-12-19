@@ -4467,7 +4467,8 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid*="sidebar" i] {
   white-space: nowrap;
   flex: 0 1 auto;
   overflow: hidden;
-  -webkit-user-drag: element;
+  -webkit-user-drag: none;
+  touch-action: none;
   transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 
@@ -4541,7 +4542,7 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid*="sidebar" i] {
   position: relative;
   z-index: 20;
   opacity: 0.96;
-  pointer-events: none;
+  cursor: grabbing;
   will-change: transform;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
 }
