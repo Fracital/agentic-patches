@@ -132,6 +132,12 @@ function normalizeJsonSchemaTypes(schema) {
   for (const [k, v] of Object.entries(schema)) {
     if (k === "type" && typeof v === "string") {
       out[k] = v.toLowerCase();
+    } else if (k === "type" && Array.isArray(v)) {
+      const lowered = v
+        .filter((item) => typeof item === "string" && item.trim())
+        .map((item) => item.trim().toLowerCase());
+      const nonNull = lowered.find((item) => item !== "null");
+      out[k] = nonNull || lowered[0] || "string";
     } else if (k === "properties" && v && typeof v === "object" && !Array.isArray(v)) {
       const props = {};
       for (const [pk, pv] of Object.entries(v)) {
@@ -144,6 +150,20 @@ function normalizeJsonSchemaTypes(schema) {
       out[k] = v.map((item) => normalizeJsonSchemaTypes(item));
     } else {
       out[k] = v;
+    }
+  }
+  if (out.type === "object" && (!out.properties || typeof out.properties !== "object" || Array.isArray(out.properties))) {
+    out.properties = {};
+  }
+  if (Array.isArray(out.required)) {
+    if (out.properties && typeof out.properties === "object" && !Array.isArray(out.properties)) {
+      const validReq = out.required.filter(
+        (key) => typeof key === "string" && Object.prototype.hasOwnProperty.call(out.properties, key)
+      );
+      if (validReq.length > 0) out.required = validReq;
+      else delete out.required;
+    } else {
+      delete out.required;
     }
   }
   return out;

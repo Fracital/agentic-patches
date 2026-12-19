@@ -1830,31 +1830,7 @@ function applyPersonaToGeminiBody(reqBody, persona) {
   return Buffer.from(JSON.stringify(parsed), "utf8");
 }
 
-function normalizeJsonSchemaTypes(schema) {
-  if (Array.isArray(schema)) {
-    return schema.map((item) => normalizeJsonSchemaTypes(item));
-  }
-  if (!schema || typeof schema !== "object") return schema;
-  const out = {};
-  for (const [k, v] of Object.entries(schema)) {
-    if (k === "type" && typeof v === "string") {
-      out[k] = v.toLowerCase();
-    } else if (k === "properties" && v && typeof v === "object" && !Array.isArray(v)) {
-      const props = {};
-      for (const [pk, pv] of Object.entries(v)) {
-        props[pk] = normalizeJsonSchemaTypes(pv);
-      }
-      out[k] = props;
-    } else if ((k === "items" || k === "additionalProperties") && v && typeof v === "object") {
-      out[k] = normalizeJsonSchemaTypes(v);
-    } else if ((k === "anyOf" || k === "oneOf" || k === "allOf") && Array.isArray(v)) {
-      out[k] = v.map((item) => normalizeJsonSchemaTypes(item));
-    } else {
-      out[k] = v;
-    }
-  }
-  return out;
-}
+const { normalizeJsonSchemaTypes } = toolCompat;
 
 function extractGeminiTools(reqObj) {
   const rawTools = Array.isArray(reqObj?.tools) ? reqObj.tools : [];
@@ -1976,13 +1952,15 @@ function applyThinkingLevelToOpenAIPayload(payload, thinkingLevel, modelId) {
   if (!payload || typeof payload !== "object") return payload;
   const level = normalizeThinkingLevel(thinkingLevel);
   if (!level) return payload;
-  const adaptiveOnly = modelRequiresAdaptiveThinking(modelId || payload.model);
+  const targetModel = String(modelId || payload.model || "");
+  const isMinimax = /^MiniMax-/i.test(targetModel);
+  const adaptiveOnly = isMinimax && modelRequiresAdaptiveThinking(targetModel);
   if (level === "off") {
     payload.reasoning_effort = adaptiveOnly ? "low" : "none";
     return payload;
   }
   if (level === "max") {
-    payload.reasoning_effort = "high";
+    payload.reasoning_effort = isMinimax ? "high" : "high";
     return payload;
   }
   payload.reasoning_effort = level;
@@ -2038,18 +2016,7 @@ const MINIMAX_CODE_TOOL_GUIDANCE = [
 ];
 
 function applyMinimaxCodeToolConventions(tools) {
-  if (!Array.isArray(tools)) return tools;
-  return tools.map((tool) => {
-    if (!tool || typeof tool !== "object" || !tool.name) return tool;
-    const rule = MINIMAX_CODE_TOOL_GUIDANCE.find((r) => r.match.test(String(tool.name)));
-    if (!rule) return tool;
-    const desc = typeof tool.description === "string" ? tool.description.trim() : "";
-    if (desc.includes(rule.note)) return tool;
-    return {
-      ...tool,
-      description: desc ? `${desc}\n\n${rule.note}` : rule.note,
-    };
-  });
+  return toolCompat.applyIdeToolConventions(tools, "minimax-code");
 }
 
 const { reconcileAnthropicToolBlocks, reconcileOpenAIToolMessages } = toolCompat;
@@ -2230,8 +2197,6 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
     } else if (fcMode === "AUTO") {
       payload.tool_choice = { type: "auto" };
     }
-  } else if (fcMode === "NONE") {
-    payload.tool_choice = { type: "none" };
   }
   if (options?.thinkingLevel) {
     applyThinkingLevelToAnthropicPayload(payload, options.thinkingLevel, modelId);
@@ -4208,7 +4173,7 @@ async function handleClaudeProxyRequest({
   const upstreamBody = geminiRequestToAnthropicMessages(reqObj, effectivePersona, resolvedModelId, {
     thinkingLevel: effectiveThinking,
     useMinimaxCodePrompt: false,
-    useMinimaxCodeToolDefs: true,
+    useMinimaxCodeToolDefs: false,
   });
   upstreamBody.model = resolvedModelId;
   upstreamBody.stream = isStream;
@@ -4418,9 +4383,9 @@ async function handleAiStudioProxyRequest({
       fetchImpl,
       upstreamUrl: profile.url,
       headers: profile.headers,
-      upstreamBody,
+      upstreamBody: payload,
       protocol: "google",
-      contextWindowTokens: getMinimaxModelContextWindow(resolvedModelId),
+      contextWindowTokens: 1048576,
       abortController,
       isClientAborted: () => clientAborted,
       initialResp: upstreamResp,

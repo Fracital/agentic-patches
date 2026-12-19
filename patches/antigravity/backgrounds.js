@@ -2206,12 +2206,37 @@
       : POINTER_STRENGTHS.subtle;
   }
 
+  let pauseUntil = 0;
+  let pauseForTimer = null;
+
   function isPaused() {
     if (!modEnabled || config.id === "none") return true;
     if (!windowVisible || document.hidden) return true;
     if (config.pauseOnBlur && !windowFocused) return true;
     if (prefersReducedMotion) return true;
+    if (pauseUntil > 0 && Date.now() < pauseUntil) return true;
     return false;
+  }
+
+  function pauseFor(ms = 350) {
+    const duration = Math.max(0, Math.min(5000, Number(ms) || 0));
+    if (duration <= 0) return;
+    const target = Date.now() + duration;
+    if (target > pauseUntil) pauseUntil = target;
+    syncLoopState();
+    if (pauseForTimer) {
+      clearTimeout(pauseForTimer);
+      pauseForTimer = null;
+    }
+    pauseForTimer = setTimeout(() => {
+      pauseForTimer = null;
+      if (Date.now() < pauseUntil) {
+        pauseFor(pauseUntil - Date.now());
+        return;
+      }
+      pauseUntil = 0;
+      syncLoopState();
+    }, Math.max(1, pauseUntil - Date.now()));
   }
 
   function isLightTheme() {
@@ -3599,6 +3624,7 @@
     POINTER_MODES,
     getConfig: () => ({ ...config }),
     isPaused,
+    pauseFor,
     getRuntimeInfo,
     getPerfStats,
     isModEnabled: () => modEnabled,

@@ -2065,7 +2065,49 @@
       return ids;
     }
 
+    let suppressNextClickUntil = 0;
+
+    function applyActiveTabOptimistic(convId) {
+      const normId = String(convId || "").trim();
+      if (!normId || !rootEl) return;
+      const tabs = rootEl.querySelectorAll?.(".agy-tab[data-conv-id]") || [];
+      for (const el of tabs) {
+        const isMatch = el.dataset?.convId === normId;
+        el.dataset.active = isMatch ? "1" : "0";
+        el.setAttribute("aria-selected", isMatch ? "true" : "false");
+      }
+      if (typeof window.__agyBackgrounds?.pauseFor === "function") {
+        window.__agyBackgrounds.pauseFor(350);
+      }
+    }
+
+    function onDocumentSidebarClick(ev) {
+      const t = ev?.target;
+      if (!t || typeof t.closest !== "function") return;
+      if (rootEl && rootEl.contains?.(t)) return;
+      const row = t.closest('[data-testid="conversation-row-sidebar"], [data-cascade-id]');
+      if (!row) return;
+      const raw =
+        row.getAttribute?.("data-conversation-id") ||
+        row.getAttribute?.("data-cascade-id") ||
+        row.getAttribute?.("data-thread-id") ||
+        row.id ||
+        "";
+      const m = String(raw).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+      if (m) {
+        applyActiveTabOptimistic(m[0].toLowerCase());
+      } else if (typeof window.__agyBackgrounds?.pauseFor === "function") {
+        window.__agyBackgrounds.pauseFor(350);
+      }
+    }
+
     function handleSelectTab(tab, ev) {
+      if (Date.now() < suppressNextClickUntil) {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        return;
+      }
+      applyActiveTabOptimistic(tab.id);
       if (typeof callbacks.onSelectTab === "function") {
         callbacks.onSelectTab(tab.id, tab, ev);
         return;
@@ -2424,76 +2466,163 @@
     }
 
     function bindTabDragHandlers(tabEl, tab) {
-      tabEl.addEventListener("dragstart", (ev) => {
-        dragState = { convId: tab.id };
-        tabEl.classList.add("agy-tab--dragging");
-        if (ev.dataTransfer) {
-          ev.dataTransfer.effectAllowed = "move";
-          try {
-            ev.dataTransfer.setData("application/x-agy-conv-id", tab.id);
-            ev.dataTransfer.setData("text/plain", tab.id);
-          } catch (_err) {
-            // Ignore restricted dataTransfer writes.
-          }
+      let ptrState = null;
+
+      const clearPtrTransforms = (st) => {
+        if (!st) return;
+        st.el.classList.remove("agy-tab--dragging");
+        st.el.style.transform = "";
+        st.el.style.transition = "";
+        for (const s of st.siblings || []) {
+          s.el.style.transform = "";
+          s.el.style.transition = "";
         }
-        publishDragState(tab.id);
-      });
+      };
 
-      tabEl.addEventListener("dragover", (ev) => {
-        const draggedId = readDraggedConvId(ev);
-        if (!draggedId || draggedId === tab.id) return;
-        ev.preventDefault();
-        if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
-        const placement = getDropPlacement(ev, tabEl);
-        for (const el of rootEl.querySelectorAll("[data-drop-pos]")) {
-          if (el !== tabEl) el.removeAttribute("data-drop-pos");
+      const finishPtrDrag = (commit) => {
+        const st = ptrState;
+        if (!st) return;
+        ptrState = null;
+        if (st.onKeyDown) document.removeEventListener("keydown", st.onKeyDown, true);
+        if (st.captured && typeof st.el.releasePointerCapture === "function") {
+          try { st.el.releasePointerCapture(st.pointerId); } catch {}
         }
-        tabEl.setAttribute("data-drop-pos", placement);
-      });
+        const wasActive = st.active;
+        const fromIdx = st.curIndex;
+        const toIdx = st.targetIndex;
+        const ids = st.siblings.map((s) => s.id);
+        clearPtrTransforms(st);
+        if (!wasActive) return;
+        suppressNextClickUntil = Date.now() + 140;
+        if (!commit || toIdx === fromIdx || toIdx < 0 || toIdx >= ids.length) return;
 
-      tabEl.addEventListener("dragleave", (ev) => {
-        if (!tabEl.contains(ev.relatedTarget)) {
-          tabEl.removeAttribute("data-drop-pos");
-        }
-      });
+        const movedId = ids[fromIdx];
+        const reordered = ids.slice();
+        reordered.splice(fromIdx, 1);
+        reordered.splice(toIdx, 0, movedId);
 
-      tabEl.addEventListener("drop", (ev) => {
-        const draggedId = readDraggedConvId(ev);
-        if (!draggedId || draggedId === tab.id) return;
-        ev.preventDefault();
-        ev.stopPropagation();
-        const placement = getDropPlacement(ev, tabEl);
-        clearDropIndicators();
-
-        const isTargetPinned = state.pinnedIds.includes(tab.id);
-        let next = sanitizeTabStripState(state);
-        if (isTargetPinned) {
-          if (!next.pinnedIds.includes(draggedId)) {
-            next.pinnedIds.push(draggedId);
-          }
-          next.pinnedIds = reorderTabs(next.pinnedIds, draggedId, tab.id, placement);
+        const next = sanitizeTabStripState(state);
+        if (st.pinned) {
+          next.pinnedIds = reordered;
         } else {
-          if (next.pinnedIds.includes(draggedId)) {
-            next.pinnedIds = next.pinnedIds.filter((id) => id !== draggedId);
-          }
-          const currentOrder = getCurrentNonPinnedTabIds();
-          if (!currentOrder.includes(draggedId)) currentOrder.push(draggedId);
-          next.tabOrder = reorderTabs(currentOrder, draggedId, tab.id, placement);
-          const targetGroupId = next.tabGroupMap[tab.id];
-          if (targetGroupId && next.groups[targetGroupId]) {
-            next.tabGroupMap[draggedId] = targetGroupId;
-          } else {
-            delete next.tabGroupMap[draggedId];
-          }
+          const allNonPinned = getCurrentNonPinnedTabIds();
+          const subsetSet = new Set(reordered);
+          let cursor = 0;
+          next.tabOrder = allNonPinned.map((id) => (subsetSet.has(id) ? reordered[cursor++] : id));
         }
-        dragState = null;
         commitState(next);
         syncNativeSidebarPinnedOrder(next.tabOrder);
+      };
+
+      tabEl.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0) return;
+        if (ev.target?.closest?.(".agy-tab-close")) return;
+        const parent = tabEl.parentElement;
+        if (!parent) return;
+        ptrState = {
+          id: tab.id,
+          pinned: tabEl.dataset.pinned === "1",
+          pointerId: ev.pointerId,
+          startX: ev.clientX,
+          el: tabEl,
+          parent,
+          siblings: [],
+          curIndex: -1,
+          targetIndex: -1,
+          draggedWidth: 0,
+          minDx: 0,
+          maxDx: 0,
+          active: false,
+          captured: false,
+          onKeyDown: null,
+        };
+        ptrState.onKeyDown = (kEv) => {
+          if (kEv.key === "Escape" && ptrState) {
+            kEv.preventDefault();
+            kEv.stopPropagation();
+            finishPtrDrag(false);
+          }
+        };
+        document.addEventListener("keydown", ptrState.onKeyDown, true);
       });
 
-      tabEl.addEventListener("dragend", () => {
-        dragState = null;
-        clearDropIndicators();
+      tabEl.addEventListener("pointermove", (ev) => {
+        if (!ptrState || ev.pointerId !== ptrState.pointerId) return;
+        const dxRaw = ev.clientX - ptrState.startX;
+        if (!ptrState.active) {
+          if (Math.abs(dxRaw) < 4) return;
+          const sibEls = Array.from(ptrState.parent.children).filter(
+            (el) => el.classList?.contains?.("agy-tab") && (el.dataset?.pinned === "1") === ptrState.pinned
+          );
+          const curIndex = sibEls.indexOf(tabEl);
+          if (curIndex < 0 || sibEls.length < 2) {
+            finishPtrDrag(false);
+            return;
+          }
+          const rects = sibEls.map((el) => el.getBoundingClientRect());
+          const draggedRect = rects[curIndex];
+          const firstLeft = rects[0].left;
+          const lastRight = rects[rects.length - 1].right;
+          ptrState.siblings = sibEls.map((el, i) => ({
+            el,
+            id: el.dataset.convId || "",
+            left: rects[i].left,
+            width: rects[i].width,
+            center: rects[i].left + rects[i].width / 2,
+          }));
+          ptrState.curIndex = curIndex;
+          ptrState.targetIndex = curIndex;
+          ptrState.draggedWidth = draggedRect.width;
+          ptrState.minDx = firstLeft - draggedRect.left;
+          ptrState.maxDx = lastRight - draggedRect.right;
+          ptrState.active = true;
+          tabEl.classList.add("agy-tab--dragging");
+          if (typeof tabEl.setPointerCapture === "function") {
+            try {
+              tabEl.setPointerCapture(ev.pointerId);
+              ptrState.captured = true;
+            } catch {}
+          }
+        }
+
+        const dx = Math.max(ptrState.minDx, Math.min(ptrState.maxDx, dxRaw));
+        tabEl.style.transform = `translate3d(${dx}px, 0, 0)`;
+
+        const dragCenter = ptrState.siblings[ptrState.curIndex].center + dx;
+        let targetIndex = ptrState.curIndex;
+        if (dx > 0) {
+          for (let i = ptrState.curIndex + 1; i < ptrState.siblings.length; i += 1) {
+            if (dragCenter > ptrState.siblings[i].center) targetIndex = i;
+          }
+        } else if (dx < 0) {
+          for (let i = ptrState.curIndex - 1; i >= 0; i -= 1) {
+            if (dragCenter < ptrState.siblings[i].center) targetIndex = i;
+          }
+        }
+        ptrState.targetIndex = targetIndex;
+
+        for (let i = 0; i < ptrState.siblings.length; i += 1) {
+          if (i === ptrState.curIndex) continue;
+          const sibEl = ptrState.siblings[i].el;
+          sibEl.style.transition = "transform 150ms cubic-bezier(0.2, 0, 0, 1)";
+          if (targetIndex > ptrState.curIndex && i > ptrState.curIndex && i <= targetIndex) {
+            sibEl.style.transform = `translate3d(-${ptrState.draggedWidth}px, 0, 0)`;
+          } else if (targetIndex < ptrState.curIndex && i >= targetIndex && i < ptrState.curIndex) {
+            sibEl.style.transform = `translate3d(${ptrState.draggedWidth}px, 0, 0)`;
+          } else {
+            sibEl.style.transform = "";
+          }
+        }
+      });
+
+      tabEl.addEventListener("pointerup", (ev) => {
+        if (!ptrState || ev.pointerId !== ptrState.pointerId) return;
+        finishPtrDrag(true);
+      });
+
+      tabEl.addEventListener("pointercancel", (ev) => {
+        if (!ptrState || ev.pointerId !== ptrState.pointerId) return;
+        finishPtrDrag(false);
       });
     }
 
@@ -2502,7 +2631,7 @@
       tabEl.className = pinned ? "agy-tab agy-tab--pinned" : "agy-tab";
       tabEl.setAttribute("role", "tab");
       tabEl.setAttribute("tabindex", "0");
-      tabEl.setAttribute("draggable", "true");
+      tabEl.setAttribute("draggable", "false");
       tabEl.dataset.convId = tab.id;
       tabEl.dataset.active = tab.active ? "1" : "0";
       tabEl.dataset.running = tab.running ? "1" : "0";
@@ -3842,6 +3971,10 @@
       const nextPath = String(window.location?.pathname || "");
       if (nextPath !== lastPathname) {
         lastPathname = nextPath;
+        const m = `${nextPath}${window.location?.search || ""}${window.location?.hash || ""}`.match(
+          /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+        );
+        if (m) applyActiveTabOptimistic(m[0].toLowerCase());
         scheduleRefresh();
       }
     }
@@ -3931,6 +4064,7 @@
       if (listenersBound) return;
       listenersBound = true;
       document.addEventListener("contextmenu", onDocumentContextMenu, true);
+      document.addEventListener("click", onDocumentSidebarClick, true);
       document.addEventListener("mousedown", onDocumentPointerDown, true);
       document.addEventListener("keydown", onDocumentKeyDown, true);
       document.addEventListener("dragover", onDocumentDragOver, true);
@@ -4008,6 +4142,7 @@
       if (!listenersBound) return;
       listenersBound = false;
       document.removeEventListener("contextmenu", onDocumentContextMenu, true);
+      document.removeEventListener("click", onDocumentSidebarClick, true);
       document.removeEventListener("mousedown", onDocumentPointerDown, true);
       document.removeEventListener("keydown", onDocumentKeyDown, true);
       document.removeEventListener("dragover", onDocumentDragOver, true);

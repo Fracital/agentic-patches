@@ -4538,8 +4538,12 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid*="sidebar" i] {
 }
 
 .agy-tab--dragging {
-  opacity: 0.45;
-  transform: scale(0.97);
+  position: relative;
+  z-index: 20;
+  opacity: 0.96;
+  pointer-events: none;
+  will-change: transform;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
 }
 
 .agy-tab[data-drop-pos="before"]::before,

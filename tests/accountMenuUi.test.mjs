@@ -1043,8 +1043,16 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.doesNotMatch(src, /data-testid", "agy-model-selector-kali"/);
   assert.match(src, /buildOptionRow\(targetId, persona\.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel(?:, true)?\)/);
   assert.match(src, /function closeAllModelFlyouts\(/);
+  const tabStripSrc = fs.readFileSync(path.resolve("/home/dev/src/agentic-patches/patches/antigravity/tabStrip.js"), "utf8");
+  const bgSrc = fs.readFileSync(path.resolve("/home/dev/src/agentic-patches/patches/antigravity/backgrounds.js"), "utf8");
+  assert.match(tabStripSrc, /function applyActiveTabOptimistic\(/);
+  assert.match(tabStripSrc, /function onDocumentSidebarClick\(/);
+  assert.match(tabStripSrc, /setPointerCapture/);
+  assert.match(tabStripSrc, /suppressNextClickUntil/);
+  assert.match(tabStripSrc, /setAttribute\("draggable", "false"\)/);
+  assert.match(bgSrc, /function pauseFor\(/);
+  assert.match(bgSrc, /pauseFor,/);
   assert.match(src, /extraPatch && typeof extraPatch === "object"/);
-  assert.match(src, /openSubmenuKey = "ChatGPT"/);
   assert.match(src, /orchRowEl\.querySelector\?\.\(":scope > span\.ml-auto"\)/);
   assert.equal(helpers.resolvePersonaDisplayInfo(state, "raw@minimax:MiniMax-M4").label, "MiniMax-M4 High");
   assert.equal(helpers.resolvePersonaDisplayInfo(state, "kali-gamma@minimax:MiniMax-M4").label, "Kali Gamma MiniMax-M4 High");

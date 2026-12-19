@@ -4122,37 +4122,6 @@
       })
     );
 
-    const cgMenuAccounts = Array.isArray(cachedProvidersState?.chatgpt?.accounts)
-      ? cachedProvidersState.chatgpt.accounts
-      : [];
-    const cgMenuCount = cgMenuAccounts.filter((a) => a && a.inPool !== false).length;
-    if (cgMenuAccounts.length > 0) {
-      list.appendChild(
-        mkSubmenuWrap("ChatGPT", `${cgMenuCount}/${cgMenuAccounts.length}`, (sub) => {
-          for (const acct of cgMenuAccounts) {
-            const inPool = acct.inPool !== false;
-            const lbl = acct.label || acct.email || acct.id || "ChatGPT";
-            sub.appendChild(
-              mkItemBtn(lbl, {
-                check: inPool,
-                onClick: async () => {
-                  try {
-                    await personaApiFetch("/_agy/providers/chatgpt/accounts/pool", {
-                      method: "POST",
-                      body: { id: acct.id, inPool: !inPool },
-                    });
-                    await refreshProvidersStateCache();
-                    openSubmenuKey = "ChatGPT";
-                    renderMenu(true);
-                  } catch {}
-                },
-              })
-            );
-          }
-        })
-      );
-    }
-
     // Multi-Monitor row with submenu for all dual-display controls.
     list.appendChild(
       mkSubmenuWrap("Multi-Monitor", mmEnabled ? "On" : "", (sub) => {

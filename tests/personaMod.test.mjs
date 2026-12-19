@@ -1102,7 +1102,7 @@ test("backend parity: persona cache, maxOutput clamp, Retry-After, genCfg/toolCo
   };
   const anthNone = personaMod.geminiRequestToAnthropicMessages(reqNone, null, "MiniMax-M4");
   assert.equal(anthNone.tools, undefined);
-  assert.deepEqual(anthNone.tool_choice, { type: "none" });
+  assert.equal(anthNone.tool_choice, undefined);
   const oaiNone = personaMod.geminiRequestToOpenAIChat(reqNone, null, "MiniMax-M4");
   assert.equal(oaiNone.tools, undefined);
   assert.equal(oaiNone.tool_choice, "none");
@@ -1778,6 +1778,79 @@ test("trimMessagesToContextBudget handles array tool_result blocks and reactive 
   });
   assert.equal(attempts, 2);
   assert.equal(out.statusCode, 200);
+});
+
+test("AI Studio HTTP 400 avoids ReferenceError, normalizeJsonSchemaTypes cleans required/properties, Claude omits MiniMax notes", async () => {
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+
+  // 1. normalizeJsonSchemaTypes strips dangling required, adds properties: {}, handles type arrays
+  const cleaned = toolCompat.normalizeJsonSchemaTypes({
+    type: "OBJECT",
+    required: ["a", "missing"],
+    properties: { a: { type: ["STRING", "NULL"] } },
+  });
+  assert.equal(cleaned.type, "object");
+  assert.deepEqual(cleaned.required, ["a"]);
+  assert.equal(cleaned.properties.a.type, "string");
+
+  const emptyObj = toolCompat.normalizeJsonSchemaTypes({ type: "OBJECT", required: ["nope"] });
+  assert.deepEqual(emptyObj.properties, {});
+  assert.equal("required" in emptyObj, false);
+
+  // 2. handleAiStudioProxyRequest returns 400 cleanly without ReferenceError
+  let aisStatus = 0;
+  let aisBody = "";
+  const aisRes = {
+    writeHead(code) { aisStatus = code; },
+    end(chunk) { aisBody = String(chunk || ""); },
+  };
+  const aisOut = await personaMod.handleAiStudioProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqObj: { request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } },
+    persona: null,
+    modelId: "gemini-2.5-flash",
+    apiKey: "AIzaFake",
+    res: aisRes,
+    fetchImpl: async () => ({
+      ok: false,
+      status: 400,
+      text: async () => "bad request",
+    }),
+  });
+  assert.equal(aisOut.statusCode, 400);
+  assert.equal(aisStatus, 400);
+  assert.ok(aisBody.includes("bad request"));
+
+  // 3. handleClaudeProxyRequest does not append MiniMax Code tool notes
+  let seenClaudeBody = null;
+  const clRes = {
+    writeHead() {},
+    write() {},
+    end() {},
+  };
+  await personaMod.handleClaudeProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqObj: {
+      request: {
+        contents: [{ role: "user", parts: [{ text: "hi" }] }],
+        tools: [{ functionDeclarations: [{ name: "read_file", description: "Read file.", parameters: { type: "OBJECT" } }] }],
+      },
+    },
+    persona: null,
+    modelId: "claude-sonnet-4-6",
+    apiKey: "sk-ant-test",
+    res: clRes,
+    fetchImpl: async (_url, init) => {
+      seenClaudeBody = JSON.parse(String(init.body));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ model: "claude-sonnet-4-6", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" }),
+      };
+    },
+  });
+  assert.ok(seenClaudeBody.tools[0].description.includes("StartLine/EndLine"));
+  assert.equal(seenClaudeBody.tools[0].description.includes("page through large files"), false);
 });
 
 test("trimMessagesToContextBudget truncates oversized tail tool_result and preserves non-context error detail", async () => {
