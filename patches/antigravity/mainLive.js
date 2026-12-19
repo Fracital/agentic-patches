@@ -770,11 +770,130 @@ function rebuildTray(ctx) {
   return true;
 }
 
+function forwardProxyApiHttp(port, opts = {}) {
+  return new Promise((resolve) => {
+    const targetPort = Number(port || 0);
+    const apiPath = typeof opts.apiPath === "string" ? opts.apiPath.trim() : "";
+    const method = String(opts.method || "GET").trim().toUpperCase();
+    if (!Number.isInteger(targetPort) || targetPort <= 0 || targetPort > 65535) {
+      resolve({ __agyProxyApi: true, ok: false, status: 503, data: null, error: "Invalid proxy port" });
+      return;
+    }
+    if (!apiPath.startsWith("/_agy/")) {
+      resolve({ __agyProxyApi: true, ok: false, status: 400, data: null, error: "Invalid proxy API path" });
+      return;
+    }
+    let payload = null;
+    const headers = {};
+    if (opts.body !== undefined && opts.body !== null && method !== "GET" && method !== "HEAD") {
+      try {
+        payload = Buffer.from(typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body), "utf8");
+        headers["Content-Type"] = "application/json";
+        headers["Content-Length"] = String(payload.length);
+      } catch (err) {
+        resolve({ __agyProxyApi: true, ok: false, status: 400, data: null, error: String(err?.message || err) });
+        return;
+      }
+    }
+    let settled = false;
+    const finish = (out) => {
+      if (settled) return;
+      settled = true;
+      resolve(out);
+    };
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: targetPort,
+        path: apiPath,
+        method,
+        headers,
+        timeout: 15000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let data = {};
+          if (text) {
+            try {
+              data = JSON.parse(text);
+            } catch {
+              data = { raw: text };
+            }
+          }
+          const status = Number(res.statusCode || 200);
+          const ok = status >= 200 && status < 300;
+          finish({
+            __agyProxyApi: true,
+            ok,
+            status,
+            data,
+            error: ok ? null : String(data?.error || `HTTP ${status}`),
+          });
+        });
+      }
+    );
+    req.on("timeout", () => {
+      try { req.destroy(); } catch {}
+      finish({ __agyProxyApi: true, ok: false, status: 504, data: null, error: "Proxy API timeout" });
+    });
+    req.on("error", (err) => {
+      finish({ __agyProxyApi: true, ok: false, status: 502, data: null, error: String(err?.message || err) });
+    });
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+function installProxyApiIpcBridge(electronOverride = null, portOverride = null) {
+  try {
+    const electronMod = electronOverride || require("electron");
+    const ipcMain = electronMod?.ipcMain;
+    if (!ipcMain || typeof ipcMain.handle !== "function" || typeof ipcMain.removeHandler !== "function") {
+      return false;
+    }
+    const channel = "agy-account:listProviderModels";
+    if (
+      typeof globalThis.__agyOrigListProviderModelsHandler !== "function" &&
+      ipcMain._invokeHandlers &&
+      typeof ipcMain._invokeHandlers.get === "function"
+    ) {
+      const existing = ipcMain._invokeHandlers.get(channel);
+      if (typeof existing === "function" && !existing.__agyProxyApiWrapper) {
+        globalThis.__agyOrigListProviderModelsHandler = existing;
+      }
+    }
+    const wrappedHandler = async (event, provider, opts) => {
+      if (provider === "__agy_proxy_api__") {
+        const port = portOverride !== null ? Number(portOverride) : readAccountProxyPort();
+        return forwardProxyApiHttp(port, opts || {});
+      }
+      const orig = globalThis.__agyOrigListProviderModelsHandler;
+      if (typeof orig === "function") {
+        return orig(event, provider, opts);
+      }
+      return { ok: false, models: [] };
+    };
+    wrappedHandler.__agyProxyApiWrapper = true;
+    try { ipcMain.removeHandler(channel); } catch {}
+    ipcMain.handle(channel, wrappedHandler);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+installProxyApiIpcBridge();
+
 module.exports = {
   HOT_STATE_FILENAME,
   BRIDGE_GLOBAL_NAME,
   BRIDGE_READY_EVENT,
   extractSafeHubPath,
+  forwardProxyApiHttp,
+  installProxyApiIpcBridge,
   toggleTray,
   buildTrayActions,
   rebuildTray,

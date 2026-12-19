@@ -1151,7 +1151,99 @@ function registerIpcHandlers(mgr) {
         callRemoteOrLocal(event, "GET", "/account/identity", undefined, () =>
           requireLocalMgr().getIdentity()
         ),
-      "agy-account:listProviderModels": (event, provider, opts) => {
+      "agy-account:listProviderModels": async (event, provider, opts) => {
+        if (provider === "__agy_proxy_api__") {
+          const reqOpts = opts && typeof opts === "object" ? opts : {};
+          const apiPath = typeof reqOpts.apiPath === "string" ? reqOpts.apiPath.trim() : "";
+          const method = String(reqOpts.method || "GET").trim().toUpperCase();
+          if (!apiPath.startsWith("/_agy/")) {
+            return { __agyProxyApi: true, ok: false, status: 400, data: null, error: "Invalid proxy API path" };
+          }
+          const forwardLocal = (port) =>
+            new Promise((resolve) => {
+              const targetPort = Number(port || 0);
+              if (!Number.isInteger(targetPort) || targetPort <= 0 || targetPort > 65535) {
+                resolve({ __agyProxyApi: true, ok: false, status: 503, data: null, error: "Local proxy unavailable" });
+                return;
+              }
+              let payload = null;
+              const headers = {};
+              if (reqOpts.body !== undefined && reqOpts.body !== null && method !== "GET" && method !== "HEAD") {
+                try {
+                  payload = Buffer.from(
+                    typeof reqOpts.body === "string" ? reqOpts.body : JSON.stringify(reqOpts.body),
+                    "utf8"
+                  );
+                  headers["Content-Type"] = "application/json";
+                  headers["Content-Length"] = String(payload.length);
+                } catch (err) {
+                  resolve({ __agyProxyApi: true, ok: false, status: 400, data: null, error: String(err?.message || err) });
+                  return;
+                }
+              }
+              const req = require("node:http").request(
+                {
+                  hostname: "127.0.0.1",
+                  port: targetPort,
+                  path: apiPath,
+                  method,
+                  headers,
+                  timeout: 15000,
+                },
+                (res) => {
+                  const chunks = [];
+                  res.on("data", (chunk) => chunks.push(chunk));
+                  res.on("end", () => {
+                    const text = Buffer.concat(chunks).toString("utf8");
+                    let data = {};
+                    if (text) {
+                      try {
+                        data = JSON.parse(text);
+                      } catch {
+                        data = { raw: text };
+                      }
+                    }
+                    const status = Number(res.statusCode || 200);
+                    const ok = status >= 200 && status < 300;
+                    resolve({
+                      __agyProxyApi: true,
+                      ok,
+                      status,
+                      data,
+                      error: ok ? null : String(data?.error || `HTTP ${status}`),
+                    });
+                  });
+                }
+              );
+              req.on("timeout", () => {
+                try { req.destroy(); } catch {}
+                resolve({ __agyProxyApi: true, ok: false, status: 504, data: null, error: "Proxy API timeout" });
+              });
+              req.on("error", (err) => {
+                resolve({ __agyProxyApi: true, ok: false, status: 502, data: null, error: String(err?.message || err) });
+              });
+              if (payload) req.write(payload);
+              req.end();
+            });
+
+          const { client } = getRemoteContextForSender(event?.sender);
+          if (client) {
+            let remotePath = null;
+            if (apiPath.startsWith("/_agy/persona/")) remotePath = "/account/persona/" + apiPath.slice("/_agy/persona/".length);
+            else if (apiPath.startsWith("/_agy/providers/")) remotePath = "/account/providers/" + apiPath.slice("/_agy/providers/".length);
+            else if (apiPath.startsWith("/_agy/tokenmaxxing/")) remotePath = "/account/tokenmaxxing/" + apiPath.slice("/_agy/tokenmaxxing/".length);
+            if (remotePath) {
+              try {
+                const data = await client.callAccount(method, remotePath, reqOpts.body ?? undefined);
+                return { __agyProxyApi: true, ok: true, status: 200, data, error: null };
+              } catch {}
+            }
+          }
+          if (mgr && !mgr.started && typeof mgr.ensureStarted === "function") {
+            await mgr.ensureStarted().catch(() => {});
+          }
+          return forwardLocal(mgr?.cloudCodePort || 29413);
+        }
         const prov = encodeURIComponent(String(provider || "antigravity"));
         const force = opts?.forceRefresh ? "&force=1" : "";
         return callRemoteOrLocal(

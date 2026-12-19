@@ -251,3 +251,54 @@ test("syncRuntimePatchDir embeds discovered local proxy port into live.js for cr
     fs.rmSync(tmpPatch, { recursive: true, force: true });
   }
 });
+
+test("mainLive IPC bridge routes __agy_proxy_api__ over local HTTP and delegates normal listProviderModels calls", async () => {
+  const http = require("node:http");
+  const mainLive = require(path.resolve("patches/antigravity/mainLive.js"));
+  assert.equal(typeof mainLive.forwardProxyApiHttp, "function");
+  assert.equal(typeof mainLive.installProxyApiIpcBridge, "function");
+
+  const srv = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, path: req.url, method: req.method }));
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const { port } = srv.address();
+
+  const origSaved = globalThis.__agyOrigListProviderModelsHandler;
+  delete globalThis.__agyOrigListProviderModelsHandler;
+  try {
+    const handlers = new Map();
+    handlers.set("agy-account:listProviderModels", async (_ev, provider) => ({
+      ok: true,
+      delegated: provider,
+    }));
+    const mockElectron = {
+      ipcMain: {
+        _invokeHandlers: handlers,
+        removeHandler: (ch) => handlers.delete(ch),
+        handle: (ch, fn) => handlers.set(ch, fn),
+      },
+    };
+    const installed = mainLive.installProxyApiIpcBridge(mockElectron, port);
+    assert.equal(installed, true);
+
+    const handler = handlers.get("agy-account:listProviderModels");
+    const proxyRes = await handler({}, "__agy_proxy_api__", { apiPath: "/_agy/persona/state", method: "GET" });
+    assert.equal(proxyRes.__agyProxyApi, true);
+    assert.equal(proxyRes.ok, true);
+    assert.equal(proxyRes.data.path, "/_agy/persona/state");
+
+    const delegatedRes = await handler({}, "antigravity", {});
+    assert.equal(delegatedRes.delegated, "antigravity");
+
+    const liveSrc = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+    assert.match(liveSrc, /window\.agyAccountBridge\.listProviderModels\("__agy_proxy_api__"/);
+    const customSrc = fs.readFileSync(path.resolve("patches/antigravity/customPatches.js"), "utf8");
+    assert.match(customSrc, /if \(provider === "__agy_proxy_api__"\)/);
+  } finally {
+    if (origSaved === undefined) delete globalThis.__agyOrigListProviderModelsHandler;
+    else globalThis.__agyOrigListProviderModelsHandler = origSaved;
+    await new Promise((resolve) => srv.close(() => resolve()));
+  }
+});

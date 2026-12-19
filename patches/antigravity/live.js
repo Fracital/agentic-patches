@@ -5201,6 +5201,25 @@
   }
 
   async function personaApiFetch(apiPath, opts = {}) {
+    if (typeof window !== "undefined" && typeof window.agyAccountBridge?.listProviderModels === "function") {
+      try {
+        const ipcRes = await window.agyAccountBridge.listProviderModels("__agy_proxy_api__", {
+          apiPath,
+          method: opts.method || "GET",
+          body: opts.body || null,
+        });
+        if (ipcRes && ipcRes.__agyProxyApi === true) {
+          if (!ipcRes.ok) {
+            throw new Error(ipcRes.error || ipcRes.data?.error || `HTTP ${ipcRes.status || 500}`);
+          }
+          return ipcRes.data ?? {};
+        }
+      } catch (err) {
+        if (err && typeof err.message === "string" && /^HTTP \d+/.test(err.message)) {
+          throw err;
+        }
+      }
+    }
     const candidates = await resolvePersonaProxyCandidates();
     const fetchInit = {
       method: opts.method || "GET",
@@ -5208,21 +5227,27 @@
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     };
     let resp = null;
+    let lastResp = null;
     let lastErr = null;
     let usedBase = "";
     for (const base of candidates) {
       try {
-        resp = await fetch(`${base}${apiPath}`, fetchInit);
-        usedBase = base;
-        break;
+        const candidateResp = await fetch(`${base}${apiPath}`, fetchInit);
+        if (candidateResp.ok) {
+          resp = candidateResp;
+          usedBase = base;
+          break;
+        }
+        lastResp = candidateResp;
       } catch (err) {
         lastErr = err;
       }
     }
+    if (!resp) resp = lastResp;
     if (!resp) {
       throw lastErr || new Error("Proxy unreachable");
     }
-    if (/^http:\/\/127\.0\.0\.1:\d+$/.test(usedBase)) {
+    if (resp.ok && /^http:\/\/127\.0\.0\.1:\d+$/.test(usedBase)) {
       lastWorkingPersonaProxyBase = usedBase;
       try {
         if (typeof window !== "undefined" && window.localStorage) {
