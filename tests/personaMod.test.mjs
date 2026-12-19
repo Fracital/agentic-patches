@@ -642,7 +642,7 @@ test("multimodal inlineData/fileData images and tool edge cases translate for An
   assert.equal(anth.messages[2].content[2].type, "image");
   assert.equal(anth.messages[2].content[2].source.url, "https://example.com/a.png");
 
-  const oai = personaMod.geminiRequestToOpenAIChat(reqObj, null, "MiniMax-M4");
+  const oai = personaMod.geminiRequestToOpenAIChat(reqObj, null, "MiniMax-M4", { useMinimaxCodePrompt: false });
   assert.equal(oai.stream_options.include_usage, true);
   assert.equal(Array.isArray(oai.messages[0].content), true);
   assert.equal(oai.messages[0].content[0].type, "image_url");
@@ -1157,4 +1157,72 @@ test("backend parity: persona cache, maxOutput clamp, Retry-After, genCfg/toolCo
   assert.equal(r429.statusCode, 429);
   assert.equal(r429.retryable, true);
   assert.equal(r429.retryAfterMs, 12000);
+});
+
+test("MiniMax Code default system prompt and tool conventions apply cleanly without renaming tools", () => {
+  const reqObj = {
+    request: {
+      systemInstruction: { parts: [{ text: "Workspace rule." }] },
+      contents: [{ role: "user", parts: [{ text: "Check package.json" }] }],
+      tools: [
+        {
+          functionDeclarations: [
+            {
+              name: "read_file",
+              description: "Read a file.",
+              parameters: { type: "OBJECT", properties: { Path: { type: "STRING" } }, required: ["Path"] },
+            },
+            {
+              name: "run_command",
+              description: "Run bash.",
+              parameters: { type: "OBJECT", properties: { CommandLine: { type: "STRING" } } },
+            },
+            {
+              name: "edit_file",
+              description: "Edit a file.",
+              parameters: { type: "OBJECT", properties: { Path: { type: "STRING" } } },
+            },
+          ],
+        },
+      ],
+    },
+  };
+
+  // Direct MiniMax (persona: null) gets default prompt before workspace rule + enriched tool descriptions
+  const anth = personaMod.geminiRequestToAnthropicMessages(reqObj, null, "MiniMax-M4");
+  assert.ok(anth.system.startsWith("# Harness"));
+  assert.ok(anth.system.endsWith("Workspace rule."));
+  assert.equal(anth.tools[0].name, "read_file");
+  assert.deepEqual(anth.tools[0].input_schema.required, ["Path"]);
+  assert.ok(anth.tools[0].description.includes("Read missing context before editing"));
+  assert.ok(anth.tools[1].description.includes("fresh shell"));
+  assert.ok(anth.tools[2].description.includes("copy target text verbatim"));
+
+  // Idempotent tool enrichment
+  const once = personaMod.applyMinimaxCodeToolConventions([
+    { name: "read_file", description: "Read a file.", parameters: { type: "object" } },
+  ]);
+  const twice = personaMod.applyMinimaxCodeToolConventions(once);
+  assert.equal(twice[0].description, once[0].description);
+
+  // Disabled toggles omit prompt and enrichment
+  const anthOff = personaMod.geminiRequestToAnthropicMessages(reqObj, null, "MiniMax-M4", {
+    useMinimaxCodePrompt: false,
+    useMinimaxCodeToolDefs: false,
+  });
+  assert.equal(anthOff.system, "Workspace rule.");
+  assert.equal(anthOff.tools[0].description, "Read a file.");
+
+  // Kali persona keeps its own system prompt (does not inject MiniMax Code prompt)
+  const kali = { id: "kali-gamma", name: "Kali Gamma", system: "You are Kali Gamma." };
+  const anthKali = personaMod.geminiRequestToAnthropicMessages(reqObj, kali, "MiniMax-M4");
+  assert.ok(anthKali.system.startsWith("You are Kali Gamma."));
+  assert.equal(anthKali.system.includes("# Harness"), false);
+
+  // OpenAI path mirrors the same defaults
+  const oai = personaMod.geminiRequestToOpenAIChat(reqObj, null, "MiniMax-M4");
+  assert.equal(oai.messages[0].role, "system");
+  assert.ok(oai.messages[0].content.startsWith("# Harness"));
+  assert.equal(oai.tools[0].function.name, "read_file");
+  assert.ok(oai.tools[0].function.description.includes("Read missing context before editing"));
 });

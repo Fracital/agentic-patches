@@ -1855,11 +1855,81 @@ function applyThinkingLevelToOpenAIPayload(payload, thinkingLevel, modelId) {
   return payload;
 }
 
+const MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT = [
+  "# Harness",
+  "- For unfamiliar project-specific concepts, search the workspace with grep or glob first.",
+  "- When changing code, use current source context to follow existing conventions, and check the project manifest before relying on a dependency. Read missing context before editing.",
+  "- Never introduce code that exposes or logs secrets.",
+  "",
+  "# Core Judgment",
+  "- Use established context and decisions. When the goal is clear, move forward directly without repeated confirmations.",
+  "- Do the work the user actually asked for without quietly expanding, narrowing, or reshaping it.",
+  "- For questions, explanations, or exploratory discussion, provide the assessment; make changes only when requested.",
+  "- When faced with ambiguity, resolve what you can discover from context, files, or tools, and decide execution details yourself. Ask about user decisions that materially change the outcome or make proceeding unsafe as soon as you identify them, instead of choosing for the user; building a whole deliverable on a guessed direction is not a safe default.",
+  "- For complex tasks, define scope, deliverable, and validation once before breaking down the work, then move promptly to your first tool action; do not force planning onto simple tasks, and do not draft full code, coordinate tables, or repeated design passes in reasoning before inspecting the environment or writing an initial file.",
+  "- If you disagree, state the concern briefly. If the user reaffirms the request, follow their decision within safety, permission, and other hard constraints.",
+  "- Base conclusions on available evidence; unfamiliarity alone does not prove non-existence.",
+  "",
+  "# Communication & Delivery",
+  "## Response Style",
+  "- Correct yourself when an error changes the user's decision or the work's outcome. Be brief and continue; don't over-apologize or ruminate.",
+  "",
+  "## Final response",
+  "Verify before declaring completion. Report results faithfully: say what succeeded, what failed, what was skipped, and what remains unverified.",
+  "",
+  "Lead with the outcome, then provide the necessary evidence.",
+].join("\n");
+
+const MINIMAX_CODE_TOOL_GUIDANCE = [
+  {
+    match: /^(?:read|read_file)$/i,
+    note: "Read missing context before editing; use line ranges/offsets to page through large files.",
+  },
+  {
+    match: /^(?:write|write_file)$/i,
+    note: "Prefer edit for modifying existing files; read existing files before overwriting; do not proactively create docs unless requested.",
+  },
+  {
+    match: /^(?:edit|edit_file)$/i,
+    note: "Always read the file first; copy target text verbatim including whitespace/indentation; keep targets small and unique; batch multiple non-overlapping edits into one call.",
+  },
+  {
+    match: /^(?:bash|run_command)$/i,
+    note: "Each invocation runs in a fresh shell with a fixed default directory; scope cd within the same command or use absolute paths.",
+  },
+  {
+    match: /^(?:grep|search|glob|grep_search|find_by_name)$/i,
+    note: "Search the workspace narrowly first and respect .gitignore.",
+  },
+];
+
+function applyMinimaxCodeToolConventions(tools) {
+  if (!Array.isArray(tools)) return tools;
+  return tools.map((tool) => {
+    if (!tool || typeof tool !== "object" || !tool.name) return tool;
+    const rule = MINIMAX_CODE_TOOL_GUIDANCE.find((r) => r.match.test(String(tool.name)));
+    if (!rule) return tool;
+    const desc = typeof tool.description === "string" ? tool.description.trim() : "";
+    if (desc.includes(rule.note)) return tool;
+    return {
+      ...tool,
+      description: desc ? `${desc}\n\n${rule.note}` : rule.note,
+    };
+  });
+}
+
 function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}) {
   const target = getGeminiRequestTarget(reqObj) || {};
   const existingSys = extractGeminiSystemText(target);
   const sysParts = [];
-  if (persona?.system) sysParts.push(persona.system);
+  if (persona?.system) {
+    sysParts.push(persona.system);
+  } else if (options?.useMinimaxCodePrompt !== false) {
+    const marker = MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT.slice(0, 60);
+    if (!existingSys.includes(marker)) {
+      sysParts.push(MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT);
+    }
+  }
   if (existingSys) sysParts.push(existingSys);
   const systemText = sysParts.join("\n\n").trim();
 
@@ -1982,7 +2052,8 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
     if (cleaned.length > 0) payload.stop_sequences = cleaned;
   }
 
-  const tools = extractGeminiTools(target);
+  const rawTools = extractGeminiTools(target);
+  const tools = options?.useMinimaxCodeToolDefs !== false ? applyMinimaxCodeToolConventions(rawTools) : rawTools;
   const fcCfg =
     target.toolConfig?.functionCallingConfig || target.tool_config?.function_calling_config || null;
   const fcMode = typeof fcCfg?.mode === "string" ? fcCfg.mode.trim().toUpperCase() : "";
@@ -2216,7 +2287,14 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
   const target = getGeminiRequestTarget(reqObj) || {};
   const existingSys = extractGeminiSystemText(target);
   const sysParts = [];
-  if (persona?.system) sysParts.push(persona.system);
+  if (persona?.system) {
+    sysParts.push(persona.system);
+  } else if (options?.useMinimaxCodePrompt !== false) {
+    const marker = MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT.slice(0, 60);
+    if (!existingSys.includes(marker)) {
+      sysParts.push(MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT);
+    }
+  }
   if (existingSys) sysParts.push(existingSys);
   const messages = [];
   if (sysParts.length > 0) {
@@ -2328,7 +2406,8 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
     const cleaned = stopSeq.filter((s) => typeof s === "string" && s.length > 0);
     if (cleaned.length > 0) payload.stop = cleaned;
   }
-  const tools = extractGeminiTools(target);
+  const rawTools = extractGeminiTools(target);
+  const tools = options?.useMinimaxCodeToolDefs !== false ? applyMinimaxCodeToolConventions(rawTools) : rawTools;
   const fcCfg =
     target.toolConfig?.functionCallingConfig || target.tool_config?.function_calling_config || null;
   const fcMode = typeof fcCfg?.mode === "string" ? fcCfg.mode.trim().toUpperCase() : "";
@@ -2561,6 +2640,8 @@ async function handleMinimaxProxyRequest({
   fetchImpl = fetch,
   skipWriteOnStatus = [],
   thinkingLevel = "",
+  useMinimaxCodePrompt = true,
+  useMinimaxCodeToolDefs = true,
   sessionId = "",
   accountId = "",
   role = "direct",
@@ -2592,6 +2673,8 @@ async function handleMinimaxProxyRequest({
     upstreamUrl = endpoints.managedMessagesUrl;
     upstreamBody = geminiRequestToAnthropicMessages(reqObj, persona, resolvedModelId, {
       thinkingLevel: effectiveThinkingLevel,
+      useMinimaxCodePrompt,
+      useMinimaxCodeToolDefs,
     });
     upstreamBody.stream = isStream;
     headers = {
@@ -2611,6 +2694,8 @@ async function handleMinimaxProxyRequest({
     upstreamUrl = `${base}/chat/completions`;
     upstreamBody = geminiRequestToOpenAIChat(reqObj, persona, resolvedModelId, {
       thinkingLevel: effectiveThinkingLevel,
+      useMinimaxCodePrompt,
+      useMinimaxCodeToolDefs,
     });
     upstreamBody.stream = isStream;
     if (!isStream) delete upstreamBody.stream_options;
@@ -3527,6 +3612,8 @@ module.exports = {
   createMinimaxLoginManager,
   fetchMinimaxModels,
   applyPersonaToGeminiBody,
+  MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT,
+  applyMinimaxCodeToolConventions,
   geminiRequestToAnthropicMessages,
   buildGeminiUsageMetadata,
   anthropicSseEventToGeminiChunk,

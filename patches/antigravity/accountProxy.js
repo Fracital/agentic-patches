@@ -3431,6 +3431,8 @@ class AccountProxyManager {
       enabled: cfg?.mods?.personaMod !== false,
       activeVariantId: typeof pm.activeVariantId === "string" ? pm.activeVariantId.trim() : "",
       thinkingLevel: personaMod.normalizeThinkingLevel(pm.thinkingLevel || ""),
+      useMinimaxCodePrompt: pm.useMinimaxCodePrompt !== false,
+      useMinimaxCodeToolDefs: pm.useMinimaxCodeToolDefs !== false,
       personaDir: typeof pm.personaDir === "string" ? pm.personaDir.trim() : "",
       region,
       authMode: pm.authMode === "api-key" ? "api-key" : "oauth",
@@ -3462,6 +3464,8 @@ class AccountProxyManager {
       enabled: settings.enabled,
       activeVariantId: settings.activeVariantId,
       thinkingLevel: settings.thinkingLevel,
+      useMinimaxCodePrompt: settings.useMinimaxCodePrompt,
+      useMinimaxCodeToolDefs: settings.useMinimaxCodeToolDefs,
       personaDir: settings.personaDir,
       defaultPersonaDirs: personaMod.getDefaultPersonaDirs(),
       personaBaseModels: settings.personaBaseModels,
@@ -3524,6 +3528,12 @@ class AccountProxyManager {
         if (typeof body.activeVariantId === "string") patch.activeVariantId = body.activeVariantId.trim();
         if (typeof body.thinkingLevel === "string") {
           patch.thinkingLevel = personaMod.normalizeThinkingLevel(body.thinkingLevel);
+        }
+        if (typeof body.useMinimaxCodePrompt === "boolean") {
+          patch.useMinimaxCodePrompt = body.useMinimaxCodePrompt;
+        }
+        if (typeof body.useMinimaxCodeToolDefs === "boolean") {
+          patch.useMinimaxCodeToolDefs = body.useMinimaxCodeToolDefs;
         }
         if (typeof body.personaDir === "string") patch.personaDir = body.personaDir.trim();
         if (typeof body.region === "string") patch.region = personaMod.resolveMinimaxRegion(body.region);
@@ -3780,6 +3790,8 @@ class AccountProxyManager {
                 req,
                 res,
                 thinkingLevel: pSettings.thinkingLevel,
+                useMinimaxCodePrompt: pSettings.useMinimaxCodePrompt,
+                useMinimaxCodeToolDefs: pSettings.useMinimaxCodeToolDefs,
                 accountId: acct.id || "",
                 role: requestRole,
                 skipWriteOnStatus: acct.authMode === "oauth" || !isLast ? [429, 401] : [],
@@ -3809,6 +3821,8 @@ class AccountProxyManager {
                       req,
                       res,
                       thinkingLevel: pSettings.thinkingLevel,
+                      useMinimaxCodePrompt: pSettings.useMinimaxCodePrompt,
+                      useMinimaxCodeToolDefs: pSettings.useMinimaxCodeToolDefs,
                       accountId: acct.id || "",
                       role: requestRole,
                       skipWriteOnStatus: isLast ? [] : [429, 401],

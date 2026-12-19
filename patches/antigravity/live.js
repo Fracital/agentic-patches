@@ -5996,6 +5996,59 @@
         row.appendChild(sel);
         listEl.appendChild(row);
       }
+
+      const mmToggles = [
+        {
+          key: "useMinimaxCodePrompt",
+          title: "MiniMax Code system prompt",
+          sub: "Use mavis Harness, Judgment & Delivery prompt for direct MiniMax models",
+        },
+        {
+          key: "useMinimaxCodeToolDefs",
+          title: "MiniMax Code tool conventions",
+          sub: "Enrich tool descriptions with MiniMax Code guidance (preserves native schemas)",
+        },
+      ];
+      for (const item of mmToggles) {
+        const row = document.createElement("div");
+        row.className = "agy-persona-mod-row agy-persona-mod-toggle-row";
+
+        const left = document.createElement("div");
+        left.className = "agy-persona-mod-toggle-meta";
+        const t = document.createElement("span");
+        t.className = "agy-persona-mod-name";
+        t.textContent = item.title;
+        const s = document.createElement("span");
+        s.className = "agy-persona-mod-sub";
+        s.textContent = item.sub;
+        left.appendChild(t);
+        left.appendChild(s);
+
+        const sw = document.createElement("label");
+        sw.className = "agy-provider-switch";
+        sw.style.flexShrink = "0";
+        const toggle = document.createElement("input");
+        toggle.type = "checkbox";
+        toggle.setAttribute("role", "switch");
+        toggle.className = "agy-provider-toggle";
+        toggle.checked = state?.[item.key] !== false;
+        toggle.setAttribute("aria-label", item.title);
+        toggle.setAttribute("aria-checked", toggle.checked ? "true" : "false");
+        toggle.setAttribute("data-agy-minimax-code-toggle", item.key);
+        toggle.addEventListener("change", () => {
+          const next = Boolean(toggle.checked);
+          toggle.setAttribute("aria-checked", next ? "true" : "false");
+          void savePersonaConfigPatch({ [item.key]: next }).catch(() => {});
+        });
+        const track = document.createElement("span");
+        track.className = "agy-provider-switch-track";
+        sw.appendChild(toggle);
+        sw.appendChild(track);
+
+        row.appendChild(left);
+        row.appendChild(sw);
+        listEl.appendChild(row);
+      }
     };
 
     void ensurePersonaStateLoaded().then((st) => { if (st) renderRows(st); });

@@ -6045,6 +6045,13 @@ html.agy-theme-light .agy-mm-mode-svg {
   min-width: 0;
 }
 
+.agy-persona-mod-toggle-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
 .agy-persona-mod-logo {
   display: inline-flex;
   align-items: center;

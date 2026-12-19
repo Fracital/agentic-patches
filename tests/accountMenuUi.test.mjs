@@ -933,7 +933,12 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(css, /var\(--text-sm,\s*12px\)/);
   assert.match(css, /var\(--text-compact,\s*13px\)/);
   assert.match(css, /var\(--text-xs,\s*11px\)/);
-  assert.match(src, /var\(--text-sm,\s*12px\)/);
+  assert.match(src, /useMinimaxCodePrompt/);
+  assert.match(src, /useMinimaxCodeToolDefs/);
+  assert.match(src, /MiniMax Code system prompt/);
+  assert.match(src, /MiniMax Code tool conventions/);
+  assert.match(src, /data-agy-minimax-code-toggle/);
+  assert.match(css, /\.agy-persona-mod-toggle-meta\s*\{/);
   assert.match(src, /const onPinnedTabShortcutKeyDown =/);
   assert.match(src, /document\.addEventListener\("keydown", onPinnedTabShortcutKeyDown, true\)/);
   assert.match(src, /document\.removeEventListener\("keydown", onPinnedTabShortcutKeyDown, true\)/);
