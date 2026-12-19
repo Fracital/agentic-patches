@@ -30,6 +30,59 @@ function getMinimaxModelContextWindow(_modelId) {
   return 200000;
 }
 
+const CONTEXT_WINDOW_ERROR_RE =
+  /(?:context\s*window|context_length_exceeded|prompt is too long|exceeds?\s+(?:the\s+)?(?:context|token|max)|token.*limit|too many tokens|maximum context length)/i;
+
+async function readAndRetryContextWindow({
+  fetchImpl,
+  upstreamUrl,
+  headers,
+  upstreamBody,
+  protocol,
+  contextWindowTokens,
+  abortController,
+  isClientAborted,
+  initialResp,
+}) {
+  let resp = initialResp;
+  let lastErrText = "";
+  const stages = [
+    { headroom: 0.62, charsPerToken: 2.2, allowTruncateTail: true },
+    { headroom: 0.42, charsPerToken: 1.8, allowTruncateTail: true, minKeep: 2 },
+  ];
+  for (let i = 0; i <= stages.length; i += 1) {
+    if (resp.ok) return { upstreamResp: resp, lastErrText: "" };
+    lastErrText = await resp.text().catch(() => "");
+    if (i === stages.length) break;
+    if (resp.status !== 400 || !CONTEXT_WINDOW_ERROR_RE.test(lastErrText) || isClientAborted()) {
+      break;
+    }
+    if (protocol === "anthropic" || protocol === "openai") {
+      toolCompat.trimMessagesToContextBudget(upstreamBody, contextWindowTokens, {
+        protocol,
+        ...stages[i],
+      });
+      if (protocol === "anthropic") {
+        toolCompat.applyAnthropicPromptCaching(upstreamBody);
+      }
+    } else {
+      break;
+    }
+    try {
+      const retryOpts = {
+        method: "POST",
+        headers,
+        body: JSON.stringify(upstreamBody),
+      };
+      if (abortController) retryOpts.signal = abortController.signal;
+      resp = await fetchImpl(upstreamUrl, retryOpts);
+    } catch {
+      break;
+    }
+  }
+  return { upstreamResp: resp, lastErrText };
+}
+
 const MINIMAX_MODEL_REMAP = {
   "MiniMax-M2": "MiniMax-M2.5",
   "MiniMax-M4-Highspeed": "MiniMax-M4",
@@ -2881,31 +2934,25 @@ async function handleMinimaxProxyRequest({
     return { statusCode: 502 };
   }
 
+  let lastErrText = "";
   if (!upstreamResp.ok) {
-    const errText = await upstreamResp.text().catch(() => "");
-    if (
-      upstreamResp.status === 400 &&
-      /(?:2013|context_length_exceeded|prompt is too long|token.*limit|too many tokens)/i.test(errText) &&
-      !clientAborted
-    ) {
-      toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
-        protocol,
-        headroom: 0.65,
-      });
-      try {
-        const retryOpts = {
-          method: "POST",
-          headers,
-          body: JSON.stringify(upstreamBody),
-        };
-        if (abortController) retryOpts.signal = abortController.signal;
-        upstreamResp = await fetchImpl(upstreamUrl, retryOpts);
-      } catch {}
-    }
+    const retried = await readAndRetryContextWindow({
+      fetchImpl,
+      upstreamUrl,
+      headers,
+      upstreamBody,
+      protocol,
+      contextWindowTokens: getMinimaxModelContextWindow(resolvedModelId),
+      abortController,
+      isClientAborted: () => clientAborted,
+      initialResp: upstreamResp,
+    });
+    upstreamResp = retried.upstreamResp;
+    lastErrText = retried.lastErrText;
   }
 
   if (!upstreamResp.ok) {
-    const errText = await upstreamResp.text().catch(() => "");
+    const errText = lastErrText;
     cleanupListeners();
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
       const retryAfterHeader =
@@ -4202,31 +4249,25 @@ async function handleClaudeProxyRequest({
     return { statusCode: 502 };
   }
 
+  let lastErrText = "";
   if (!upstreamResp.ok) {
-    const errText = await upstreamResp.text().catch(() => "");
-    if (
-      upstreamResp.status === 400 &&
-      /(?:2013|context_length_exceeded|prompt is too long|token.*limit|too many tokens)/i.test(errText) &&
-      !clientAborted
-    ) {
-      toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
-        protocol,
-        headroom: 0.65,
-      });
-      try {
-        const retryOpts = {
-          method: "POST",
-          headers,
-          body: JSON.stringify(upstreamBody),
-        };
-        if (abortController) retryOpts.signal = abortController.signal;
-        upstreamResp = await fetchImpl(upstreamUrl, retryOpts);
-      } catch {}
-    }
+    const retried = await readAndRetryContextWindow({
+      fetchImpl,
+      upstreamUrl: profile.url,
+      headers: profile.headers,
+      upstreamBody,
+      protocol: "anthropic",
+      contextWindowTokens: getMinimaxModelContextWindow(resolvedModelId),
+      abortController,
+      isClientAborted: () => clientAborted,
+      initialResp: upstreamResp,
+    });
+    upstreamResp = retried.upstreamResp;
+    lastErrText = retried.lastErrText;
   }
 
   if (!upstreamResp.ok) {
-    const errText = await upstreamResp.text().catch(() => "");
+    const errText = lastErrText;
     cleanupListeners();
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
       const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");
@@ -4371,31 +4412,25 @@ async function handleAiStudioProxyRequest({
     return { statusCode: 502 };
   }
 
+  let lastErrText = "";
   if (!upstreamResp.ok) {
-    const errText = await upstreamResp.text().catch(() => "");
-    if (
-      upstreamResp.status === 400 &&
-      /(?:2013|context_length_exceeded|prompt is too long|token.*limit|too many tokens)/i.test(errText) &&
-      !clientAborted
-    ) {
-      toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
-        protocol,
-        headroom: 0.65,
-      });
-      try {
-        const retryOpts = {
-          method: "POST",
-          headers,
-          body: JSON.stringify(upstreamBody),
-        };
-        if (abortController) retryOpts.signal = abortController.signal;
-        upstreamResp = await fetchImpl(upstreamUrl, retryOpts);
-      } catch {}
-    }
+    const retried = await readAndRetryContextWindow({
+      fetchImpl,
+      upstreamUrl: profile.url,
+      headers: profile.headers,
+      upstreamBody,
+      protocol: "google",
+      contextWindowTokens: getMinimaxModelContextWindow(resolvedModelId),
+      abortController,
+      isClientAborted: () => clientAborted,
+      initialResp: upstreamResp,
+    });
+    upstreamResp = retried.upstreamResp;
+    lastErrText = retried.lastErrText;
   }
 
   if (!upstreamResp.ok) {
-    const errText = await upstreamResp.text().catch(() => "");
+    const errText = lastErrText;
     cleanupListeners();
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
       const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");
@@ -4896,31 +4931,25 @@ async function handleOpencodeProxyRequest({
     return { statusCode: 502 };
   }
 
+  let lastErrText = "";
   if (!upstreamResp.ok) {
-    const errText = await upstreamResp.text().catch(() => "");
-    if (
-      upstreamResp.status === 400 &&
-      /(?:2013|context_length_exceeded|prompt is too long|token.*limit|too many tokens)/i.test(errText) &&
-      !clientAborted
-    ) {
-      toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId), {
-        protocol,
-        headroom: 0.65,
-      });
-      try {
-        const retryOpts = {
-          method: "POST",
-          headers,
-          body: JSON.stringify(upstreamBody),
-        };
-        if (abortController) retryOpts.signal = abortController.signal;
-        upstreamResp = await fetchImpl(upstreamUrl, retryOpts);
-      } catch {}
-    }
+    const retried = await readAndRetryContextWindow({
+      fetchImpl,
+      upstreamUrl: profile.url,
+      headers: profile.headers,
+      upstreamBody,
+      protocol,
+      contextWindowTokens: getMinimaxModelContextWindow(resolvedModelId),
+      abortController,
+      isClientAborted: () => clientAborted,
+      initialResp: upstreamResp,
+    });
+    upstreamResp = retried.upstreamResp;
+    lastErrText = retried.lastErrText;
   }
 
   if (!upstreamResp.ok) {
-    const errText = await upstreamResp.text().catch(() => "");
+    const errText = lastErrText;
     cleanupListeners();
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
       const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");

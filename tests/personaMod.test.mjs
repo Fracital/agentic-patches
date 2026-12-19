@@ -1779,3 +1779,112 @@ test("trimMessagesToContextBudget handles array tool_result blocks and reactive 
   assert.equal(attempts, 2);
   assert.equal(out.statusCode, 200);
 });
+
+test("trimMessagesToContextBudget truncates oversized tail tool_result and preserves non-context error detail", async () => {
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+
+  // 1. Giant tool_result in the very last message (Step 3b tail fallback).
+  const tailPayload = {
+    model: "MiniMax-M4",
+    max_tokens: 4096,
+    system: "System",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "read big.log" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "tu_tail", name: "read_file", input: { path: "big.log" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_tail", content: "Z".repeat(60000) }] },
+    ],
+  };
+  toolCompat.trimMessagesToContextBudget(tailPayload, 12000, {
+    protocol: "anthropic",
+    headroom: 0.62,
+    charsPerToken: 2.2,
+    allowTruncateTail: true,
+  });
+  const tailText = tailPayload.messages
+    .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
+    .find((b) => b && b.type === "tool_result")?.content;
+  assert.ok(typeof tailText === "string" && tailText.includes("truncated for context limit"));
+  assert.ok(tailText.length < 5000);
+
+  // 2. One-shot upstreamResp.text() body must not be double-read on non-context HTTP 400.
+  let writtenBody = "";
+  const errRes = {
+    statusCode: 0,
+    writableEnded: false,
+    destroyed: false,
+    writeHead(code) { this.statusCode = code; },
+    write() {},
+    end(chunk) { writtenBody = String(chunk || ""); this.writableEnded = true; },
+  };
+  let errAttempts = 0;
+  const errOut = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent",
+    reqObj: { request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } },
+    persona: null,
+    modelId: "MiniMax-M4",
+    authMode: "oauth",
+    accessToken: "tok_err",
+    res: errRes,
+    usageLogPath: null,
+    fetchImpl: async () => {
+      errAttempts += 1;
+      let consumed = false;
+      return {
+        ok: false,
+        status: 400,
+        text: async () => {
+          if (consumed) throw new Error("body stream already read");
+          consumed = true;
+          return '{"error":"invalid_param_2013_unrelated"}';
+        },
+      };
+    },
+  });
+  assert.equal(errAttempts, 1);
+  assert.equal(errOut.statusCode, 400);
+  assert.ok(writtenBody.includes("invalid_param_2013_unrelated"));
+
+  // 3. 2-stage progressive reactive retry recovers on 3rd attempt.
+  let stageAttempts = 0;
+  const okRes = {
+    statusCode: 0,
+    writableEnded: false,
+    destroyed: false,
+    writeHead(code) { this.statusCode = code; },
+    write() {},
+    end() { this.writableEnded = true; },
+  };
+  const okOut = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent",
+    reqObj: { request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } },
+    persona: null,
+    modelId: "MiniMax-M4",
+    authMode: "oauth",
+    accessToken: "tok_stage",
+    res: okRes,
+    usageLogPath: null,
+    fetchImpl: async () => {
+      stageAttempts += 1;
+      if (stageAttempts <= 2) {
+        let consumed = false;
+        return {
+          ok: false,
+          status: 400,
+          text: async () => {
+            if (consumed) throw new Error("body stream already read");
+            consumed = true;
+            return '{"type":"error","error":{"message":"invalid params, context window exceeds limit (2013)"}}';
+          },
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n',
+      };
+    },
+  });
+  assert.equal(stageAttempts, 3);
+  assert.equal(okOut.statusCode, 200);
+});

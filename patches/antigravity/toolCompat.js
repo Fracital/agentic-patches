@@ -668,8 +668,38 @@ function getWireProfile(profileId, opts = {}) {
   };
 }
 
+function stripAnthropicCacheControl(payload) {
+  if (!payload || typeof payload !== "object") return payload;
+  if (Array.isArray(payload.system)) {
+    for (const blk of payload.system) {
+      if (blk && typeof blk === "object" && blk.cache_control !== undefined) {
+        delete blk.cache_control;
+      }
+    }
+  }
+  if (Array.isArray(payload.tools)) {
+    for (const tool of payload.tools) {
+      if (tool && typeof tool === "object" && tool.cache_control !== undefined) {
+        delete tool.cache_control;
+      }
+    }
+  }
+  if (Array.isArray(payload.messages)) {
+    for (const msg of payload.messages) {
+      if (!msg || !Array.isArray(msg.content)) continue;
+      for (const blk of msg.content) {
+        if (blk && typeof blk === "object" && blk.cache_control !== undefined) {
+          delete blk.cache_control;
+        }
+      }
+    }
+  }
+  return payload;
+}
+
 function applyAnthropicPromptCaching(payload, opts = {}) {
   if (!payload || typeof payload !== "object") return payload;
+  stripAnthropicCacheControl(payload);
   const MAX_BREAKPOINTS = 4;
   let usedBreakpoints = 0;
 
@@ -780,12 +810,67 @@ function estimateValueChars(val) {
   }
 }
 
-function estimatePayloadTokens(payload) {
+function estimatePayloadTokens(payload, charsPerToken = 2.6) {
   if (!payload || typeof payload !== "object") return 0;
+  const divisor = Number.isFinite(charsPerToken) && charsPerToken > 0 ? charsPerToken : 2.6;
   const sysChars = estimateValueChars(payload.system);
   const toolsChars = estimateValueChars(payload.tools);
   const msgsChars = estimateValueChars(payload.messages);
-  return Math.ceil((sysChars + toolsChars + msgsChars) / 3.2);
+  return Math.ceil((sysChars + toolsChars + msgsChars) / divisor);
+}
+
+function truncateTextMiddle(str, maxChars, headChars, tailChars) {
+  if (typeof str !== "string" || str.length <= maxChars) return str;
+  const head = Math.max(200, headChars);
+  const tail = Math.max(100, tailChars);
+  if (str.length <= head + tail + 64) return str;
+  return str.slice(0, head) + "\n...[truncated for context limit]...\n" + str.slice(-tail);
+}
+
+function truncateMessageBlocks(msg, protocol, toolMaxChars, textMaxChars) {
+  if (!msg || typeof msg !== "object") return msg;
+  const toolHead = Math.floor(toolMaxChars * 0.7);
+  const toolTail = Math.max(150, Math.floor(toolMaxChars * 0.25));
+  const textHead = Math.floor(textMaxChars * 0.7);
+  const textTail = Math.max(150, Math.floor(textMaxChars * 0.25));
+
+  if (protocol === "openai" && msg.role === "tool" && typeof msg.content === "string" && msg.content.length > toolMaxChars) {
+    return { ...msg, content: truncateTextMiddle(msg.content, toolMaxChars, toolHead, toolTail) };
+  }
+  if (typeof msg.content === "string" && msg.content.length > textMaxChars) {
+    return { ...msg, content: truncateTextMiddle(msg.content, textMaxChars, textHead, textTail) };
+  }
+  if (Array.isArray(msg.content)) {
+    let changed = false;
+    const next = msg.content.map((blk) => {
+      if (!blk || typeof blk !== "object") return blk;
+      if (blk.type === "tool_result" && typeof blk.content === "string" && blk.content.length > toolMaxChars) {
+        changed = true;
+        return { ...blk, content: truncateTextMiddle(blk.content, toolMaxChars, toolHead, toolTail) };
+      }
+      if (blk.type === "tool_result" && Array.isArray(blk.content)) {
+        let innerChanged = false;
+        const nextInner = blk.content.map((inner) => {
+          if (inner && inner.type === "text" && typeof inner.text === "string" && inner.text.length > toolMaxChars) {
+            innerChanged = true;
+            return { ...inner, text: truncateTextMiddle(inner.text, toolMaxChars, toolHead, toolTail) };
+          }
+          return inner;
+        });
+        if (innerChanged) {
+          changed = true;
+          return { ...blk, content: nextInner };
+        }
+      }
+      if (blk.type === "text" && typeof blk.text === "string" && blk.text.length > textMaxChars) {
+        changed = true;
+        return { ...blk, text: truncateTextMiddle(blk.text, textMaxChars, textHead, textTail) };
+      }
+      return blk;
+    });
+    if (changed) return { ...msg, content: next };
+  }
+  return msg;
 }
 
 /**
@@ -795,12 +880,14 @@ function estimatePayloadTokens(payload) {
 function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts = {}) {
   if (!payload || typeof payload !== "object" || !Array.isArray(payload.messages)) return payload;
   const headroom = typeof opts.headroom === "number" ? opts.headroom : 0.88;
+  const charsPerToken = typeof opts.charsPerToken === "number" && opts.charsPerToken > 0 ? opts.charsPerToken : 2.6;
   const budgetTokens = Math.max(8000, Math.floor(Number(contextWindowTokens || 196000) * headroom));
   const protocol = opts.protocol === "openai" ? "openai" : "anthropic";
+  const est = () => estimatePayloadTokens(payload, charsPerToken);
 
   // 1. Cap max_tokens only when estimated prompt + output reserve exceeds the window.
   const currentMaxTokens = Number(payload.max_tokens) || 16384;
-  if (estimatePayloadTokens(payload) + currentMaxTokens > budgetTokens) {
+  if (est() + currentMaxTokens > budgetTokens) {
     const maxOutReserve = Math.min(currentMaxTokens, Math.floor(budgetTokens * 0.25));
     if (currentMaxTokens > maxOutReserve) {
       payload.max_tokens = Math.max(4096, maxOutReserve);
@@ -811,57 +898,22 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
   }
 
   const targetPromptTokens = Math.max(4000, budgetTokens - (Number(payload.max_tokens) || 0));
-  if (estimatePayloadTokens(payload) <= targetPromptTokens) return payload;
+  if (est() <= targetPromptTokens) return payload;
 
-  // 2. Truncate oversized old tool outputs (keep the last 6 messages intact).
-  const keepTail = 6;
+  // 2. Truncate oversized old tool outputs and text blocks (keep the last keepTail messages intact).
+  const keepTail = typeof opts.keepTail === "number" && opts.keepTail >= 0 ? opts.keepTail : 6;
   const truncateEnd = Math.max(0, payload.messages.length - keepTail);
   for (let i = 0; i < truncateEnd; i += 1) {
-    const msg = payload.messages[i];
-    if (!msg) continue;
-    if (protocol === "openai" && msg.role === "tool" && typeof msg.content === "string" && msg.content.length > 2000) {
-      payload.messages[i] = {
-        ...msg,
-        content: msg.content.slice(0, 1200) + "\n...[truncated for context limit]...\n" + msg.content.slice(-400),
-      };
-    } else if (Array.isArray(msg.content)) {
-      let changed = false;
-      const next = msg.content.map((blk) => {
-        if (!blk || typeof blk !== "object") return blk;
-        if (blk.type === "tool_result" && typeof blk.content === "string" && blk.content.length > 2000) {
-          changed = true;
-          return {
-            ...blk,
-            content: blk.content.slice(0, 1200) + "\n...[truncated for context limit]...\n" + blk.content.slice(-400),
-          };
-        }
-        if (blk.type === "tool_result" && Array.isArray(blk.content)) {
-          let innerChanged = false;
-          const nextInner = blk.content.map((inner) => {
-            if (inner && inner.type === "text" && typeof inner.text === "string" && inner.text.length > 2000) {
-              innerChanged = true;
-              return {
-                ...inner,
-                text: inner.text.slice(0, 1200) + "\n...[truncated for context limit]...\n" + inner.text.slice(-400),
-              };
-            }
-            return inner;
-          });
-          if (innerChanged) {
-            changed = true;
-            return { ...blk, content: nextInner };
-          }
-        }
-        return blk;
-      });
-      if (changed) payload.messages[i] = { ...msg, content: next };
-    }
-    if (estimatePayloadTokens(payload) <= targetPromptTokens) return payload;
+    const prev = payload.messages[i];
+    if (!prev) continue;
+    payload.messages[i] = truncateMessageBlocks(prev, protocol, 2000, 8000);
+    if (est() <= targetPromptTokens) return payload;
   }
 
-  // 3. Drop oldest messages from the front (preserving at least the last 4 messages).
-  const minKeep = Math.min(4, payload.messages.length);
-  while (payload.messages.length > minKeep && estimatePayloadTokens(payload) > targetPromptTokens) {
+  // 3. Drop oldest messages from the front (preserving at least minKeep messages).
+  const minKeepOpt = typeof opts.minKeep === "number" && opts.minKeep >= 1 ? Math.floor(opts.minKeep) : 4;
+  const minKeep = Math.min(minKeepOpt, payload.messages.length);
+  while (payload.messages.length > minKeep && est() > targetPromptTokens) {
     payload.messages.shift();
   }
   while (payload.messages.length > 1 && payload.messages[0]?.role !== "user") {
@@ -872,6 +924,18 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
       role: "user",
       content: protocol === "openai" ? " " : [{ type: "text", text: " " }],
     });
+  }
+
+  // 3b. Tail truncation fallback: if still over budget (e.g. giant file read in last 2-6 messages),
+  // truncate oversized tool_result and text blocks across all remaining messages.
+  if (opts.allowTruncateTail || est() > targetPromptTokens) {
+    const maxTailChars = headroom < 0.5 ? 1500 : 4000;
+    for (let i = 0; i < payload.messages.length; i += 1) {
+      const prev = payload.messages[i];
+      if (!prev) continue;
+      payload.messages[i] = truncateMessageBlocks(prev, protocol, maxTailChars, maxTailChars * 2);
+      if (est() <= targetPromptTokens) break;
+    }
   }
 
   // 4. Re-reconcile tool blocks so zero orphaned tool_result / tool_call IDs survive.
@@ -897,6 +961,7 @@ module.exports = {
   detectClaudeCliVersion,
   getWireProfile,
   applyAnthropicPromptCaching,
+  stripAnthropicCacheControl,
   estimatePayloadTokens,
   trimMessagesToContextBudget,
 };
