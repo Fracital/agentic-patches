@@ -48,44 +48,53 @@ function copyFileAtomic(src, dst, mode = 0o644) {
   }
 }
 
-/** Ensure agy-agents CLI symlinks resolve cleanly across ~/.local/bin, ~/bin, and patchDir. */
+/** Ensure agy-agents and Linux agy-chrome-cdp CLI symlinks resolve cleanly across ~/.local/bin, ~/bin, and patchDir. */
 export function ensureCliSymlinks(patchDir = getAntigravityPatchDir()) {
-  const target = path.join(SRC_DIR, "agy-agents.mjs");
-  if (!fs.existsSync(target)) return [];
-  try {
-    fs.chmodSync(target, 0o755);
-  } catch {}
-
   const home = process.env.HOME || os.homedir();
-  const linkPaths = [
+  const homeBinDir = path.join(home, "bin");
+  const linked = [];
+
+  const linkOne = (target, linkPaths) => {
+    if (!fs.existsSync(target)) return;
+    try {
+      fs.chmodSync(target, 0o755);
+    } catch {}
+    for (const linkPath of linkPaths) {
+      try {
+        fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+        let currentTarget = null;
+        try {
+          currentTarget = fs.readlinkSync(linkPath);
+        } catch {}
+        if (currentTarget === target) {
+          linked.push(linkPath);
+          continue;
+        }
+        try {
+          fs.lstatSync(linkPath);
+          fs.unlinkSync(linkPath);
+        } catch {}
+        fs.symlinkSync(target, linkPath);
+        linked.push(linkPath);
+      } catch {}
+    }
+  };
+
+  const agentLinks = [
     path.join(home, ".local", "bin", "agy-agents"),
     path.join(patchDir, "agy-agents"),
   ];
-  const homeBinDir = path.join(home, "bin");
   if (fs.existsSync(homeBinDir)) {
-    linkPaths.push(path.join(homeBinDir, "agy-agents"));
+    agentLinks.push(path.join(homeBinDir, "agy-agents"));
+  }
+  linkOne(path.join(SRC_DIR, "agy-agents.mjs"), agentLinks);
+
+  if (process.platform === "linux") {
+    linkOne(path.join(SRC_DIR, "agy-chrome-cdp.sh"), [
+      path.join(home, ".local", "bin", "agy-chrome-cdp"),
+    ]);
   }
 
-  const linked = [];
-  for (const linkPath of linkPaths) {
-    try {
-      fs.mkdirSync(path.dirname(linkPath), { recursive: true });
-      let currentTarget = null;
-      try {
-        currentTarget = fs.readlinkSync(linkPath);
-      } catch {}
-      if (currentTarget === target) {
-        linked.push(linkPath);
-        continue;
-      }
-      try {
-        fs.lstatSync(linkPath);
-        fs.unlinkSync(linkPath);
-      } catch {}
-      fs.symlinkSync(target, linkPath);
-      linked.push(linkPath);
-    } catch {}
-  }
   return linked;
 }
 

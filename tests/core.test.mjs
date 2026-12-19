@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -4070,4 +4070,16 @@ test("mergeAccountStatuses guarantees only one Antigravity profile keeps active:
   const activeAntigravity = merged.profiles.filter((p) => p.active);
   assert.equal(activeAntigravity.length, 1);
   assert.equal(activeAntigravity[0].name, "acct-b");
+});
+
+test("agy-chrome-cdp.sh passes bash -n, writes DevToolsActivePort atomically, and detaches stdin", () => {
+  const scriptPath = path.resolve("patches/antigravity/agy-chrome-cdp.sh");
+  assert.ok(fs.existsSync(scriptPath));
+  const src = fs.readFileSync(scriptPath, "utf8");
+  assert.match(src, /DevToolsActivePort/);
+  assert.match(src, /os\.replace\(tmp,\s*out_path\)/);
+  assert.match(src, /<\/dev\/null/);
+  assert.match(src, /--remote-debugging-address=127\.0\.0\.1/);
+  const check = execFileSync("bash", ["-n", scriptPath], { encoding: "utf8" });
+  assert.equal(check, "");
 });

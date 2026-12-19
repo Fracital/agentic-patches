@@ -3934,6 +3934,16 @@ html[data-agy-hide-secondary-sidebar="1"] .agy-portaled-layout-vars {
   --sidebar-width: 0px !important;
 }
 
+/* Keep the native breadcrumb clear of the floating top-left logo/button cluster
+   immediately when the sidebar is hidden or on a secondary split monitor. */
+html[data-agy-sidebar-visible="0"] [class*="container/titlebar"] > .agy-layout-vars:first-child,
+html[data-agy-sidebar-visible="0"] .agy-layout-vars:has(nav[aria-label="Breadcrumb"]),
+html[data-agy-hide-secondary-sidebar="1"] [class*="container/titlebar"] > .agy-layout-vars:first-child,
+html[data-agy-hide-secondary-sidebar="1"] .agy-layout-vars:has(nav[aria-label="Breadcrumb"]) {
+  padding-left: max(8px, var(--static-cluster-width, 168px), var(--agy-static-cluster-w, 0px)) !important;
+  transition: none !important;
+}
+
 html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] [data-testid="window-controls-reserve"],
 html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] [data-testid="legacy-window-controls-reserve"] {
   display: none !important;

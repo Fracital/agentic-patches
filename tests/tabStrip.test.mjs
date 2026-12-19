@@ -1083,6 +1083,10 @@ test("live.css applies layout overlap, window-controls-reserve, flicker, guard, 
   );
   assert.match(
     css,
+    /html\[data-agy-sidebar-visible="0"\]\s+\[class\*="container\/titlebar"\]\s*>\s*\.agy-layout-vars:first-child[\s\S]*?padding-left:\s*max\(8px,\s*var\(--static-cluster-width,\s*168px\),\s*var\(--agy-static-cluster-w,\s*0px\)\)\s*!important;[\s\S]*?transition:\s*none\s*!important;/
+  );
+  assert.match(
+    css,
     /html\[data-agy-tabbar-enabled="1"\]\[data-agy-tabbar-pos="top"\]\s+\[data-testid="window-controls-reserve"\][\s\S]*?display:\s*none\s*!important;/
   );
   assert.doesNotMatch(css, /\.agy-tab:hover,\s*\.agy-tab\[data-active="1"\]\s*\{[^}]*padding-right:/);

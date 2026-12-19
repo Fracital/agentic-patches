@@ -944,8 +944,48 @@
       if (prevRight !== nextRight) vp.dataset.canScrollRight = nextRight;
     }
 
+    function syncStaticClusterOffset(shellOverride) {
+      const docEl = document.documentElement;
+      if (!docEl || !docEl.style || typeof docEl.style.setProperty !== "function") return;
+      if (typeof document.querySelector !== "function") return;
+      let overlay = null;
+      try {
+        const anchor =
+          document.querySelector('[data-testid="sidebar-toggle"]') ||
+          document.querySelector('[data-testid="sidebar-search-button"]');
+        overlay = anchor?.closest?.("div.absolute.left-0.top-0") || null;
+      } catch (_err) {
+        overlay = null;
+      }
+      if (!overlay) {
+        docEl.style.removeProperty?.("--agy-static-cluster-w");
+        return;
+      }
+      const shell =
+        shellOverride ||
+        overlay.closest?.(".agy-inset-shell") ||
+        overlay.parentElement ||
+        null;
+      const oRect =
+        typeof overlay.getBoundingClientRect === "function" ? overlay.getBoundingClientRect() : null;
+      const sRect =
+        shell && typeof shell.getBoundingClientRect === "function"
+          ? shell.getBoundingClientRect()
+          : null;
+      if (oRect && oRect.width > 0) {
+        const baseLeft = sRect ? sRect.left : 0;
+        const width = Math.ceil(oRect.right - baseLeft + 8);
+        if (width > 0) {
+          docEl.style.setProperty("--agy-static-cluster-w", `${width}px`);
+          return;
+        }
+      }
+      docEl.style.removeProperty?.("--agy-static-cluster-w");
+    }
+
     function onWindowResize() {
       updateScrollIndicators();
+      syncStaticClusterOffset();
     }
 
     function makeWindowControlSvg(action) {
@@ -1698,6 +1738,7 @@
       if (typeof tagNativeSidebarShell === "function") {
         tagNativeSidebarShell();
       }
+      syncStaticClusterOffset();
       applyDocumentAttrs();
 
       const horiz = Boolean(state.tabBarEnabled);
@@ -2950,6 +2991,7 @@
           docEl.removeAttribute("data-agy-sidebar-visible");
           docEl.removeAttribute("data-agy-sidebar-side");
         }
+        docEl.style?.removeProperty?.("--agy-static-cluster-w");
       }
       if (typeof document.querySelectorAll === "function") {
         const taggedAttrs = [
