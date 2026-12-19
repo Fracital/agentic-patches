@@ -2932,6 +2932,10 @@
       void ensurePersonaStateLoaded().then(() => {
         if (opts.onMutate) opts.onMutate(false);
       });
+    } else if (minimaxPooled.some((a) => !a?.quota)) {
+      void refreshMinimaxLimitsIfStale(false).then(() => {
+        if (opts.onMutate) opts.onMutate(false);
+      });
     }
     if (!cachedProvidersState) {
       void ensureProvidersStateLoaded().then(() => {
@@ -6238,14 +6242,15 @@
     if (panels.length === 0) return;
     if (!cachedPersonaState) {
       void ensurePersonaStateLoaded().then(() => enhanceOpenUsagePopup());
-      return;
     }
-    const accounts = Array.isArray(cachedPersonaState.accounts) ? cachedPersonaState.accounts : [];
-    if (accounts.length === 0) {
-      for (const stale of document.querySelectorAll('[data-agy-minimax-usage="1"]')) stale.remove();
-      return;
+    if (!cachedProvidersState) {
+      void ensureProvidersStateLoaded().then(() => enhanceOpenUsagePopup());
     }
-    if (accounts.some((a) => !a?.quota)) {
+    if (!cachedPersonaState && !cachedProvidersState) return;
+    const accounts = Array.isArray(cachedPersonaState?.accounts)
+      ? cachedPersonaState.accounts.filter((a) => a && a.inPool !== false)
+      : [];
+    if (accounts.some((a) => !a?.quota) || (accounts.length > 0 && Date.now() - lastMinimaxLimitsFetchAt >= 60_000)) {
       void refreshMinimaxLimitsIfStale(false);
     }
 
@@ -6272,9 +6277,9 @@
       );
     };
 
-    const renderNativeQuotaRow = (label, win, nested = false) => {
+    const renderNativeQuotaRow = (label, win, nested = false, attrName = "data-agy-minimax-usage") => {
       const row = document.createElement("div");
-      row.setAttribute("data-agy-minimax-usage", "1");
+      row.setAttribute(attrName, "1");
       row.className = "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-1 rounded-md text-sm";
 
       const pct =
@@ -6290,12 +6295,14 @@
       rightEl.className = "flex items-center justify-end gap-1.5";
       const valEl = document.createElement("span");
       valEl.className = pct !== null && pct <= 20 ? "font-medium text-warning tabular-nums" : "text-muted-foreground tabular-nums";
-      valEl.textContent = pct !== null ? `${pct}% left` : "--";
-      const ringWrap = document.createElement("span");
-      ringWrap.className = "inline-flex items-center justify-center w-4 h-4 shrink-0";
-      ringWrap.innerHTML = buildCircularRingSvg(pct);
+      valEl.textContent = pct !== null ? `${pct}% left` : win?.label ? String(win.label) : "--";
       rightEl.appendChild(valEl);
-      rightEl.appendChild(ringWrap);
+      if (pct !== null || !win?.label) {
+        const ringWrap = document.createElement("span");
+        ringWrap.className = "inline-flex items-center justify-center w-4 h-4 shrink-0";
+        ringWrap.innerHTML = buildCircularRingSvg(pct);
+        rightEl.appendChild(ringWrap);
+      }
 
       row.appendChild(lblEl);
       row.appendChild(rightEl);
@@ -6317,27 +6324,31 @@
       .join("|");
 
     for (const panel of panels) {
-      if (panel.dataset.agyMinimaxUsageSig === sig && panel.querySelector('[data-agy-minimax-usage="1"]')) continue;
-      for (const stale of panel.querySelectorAll('[data-agy-minimax-usage="1"]')) stale.remove();
+      if (accounts.length === 0) {
+        for (const stale of panel.querySelectorAll('[data-agy-minimax-usage="1"]')) stale.remove();
+        delete panel.dataset.agyMinimaxUsageSig;
+      } else if (panel.dataset.agyMinimaxUsageSig !== sig || !panel.querySelector('[data-agy-minimax-usage="1"]')) {
+        for (const stale of panel.querySelectorAll('[data-agy-minimax-usage="1"]')) stale.remove();
 
-      const listContainer =
-        panel.querySelector('.overflow-y-auto.custom-scrollbar') ||
-        panel.querySelector('.flex.flex-col.gap-1') ||
-        panel;
+        const listContainer =
+          panel.querySelector('.overflow-y-auto.custom-scrollbar') ||
+          panel.querySelector('.flex.flex-col.gap-1') ||
+          panel;
 
-      panel.dataset.agyMinimaxUsageSig = sig;
-      const multiple = sorted.length > 1;
-      for (const acct of sorted) {
-        const acctName = acct.label || acct.userName || acct.email || "MiniMax";
-        const headingPrefix = multiple ? `MiniMax (${acctName})` : "MiniMax";
-        if (acct.quota?.fiveHour) {
-          listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 5h`, acct.quota.fiveHour, false));
-        }
-        if (acct.quota?.weekly) {
-          listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 Weekly`, acct.quota.weekly, Boolean(acct.quota?.fiveHour)));
-        }
-        if (!acct.quota?.fiveHour && !acct.quota?.weekly) {
-          listContainer.appendChild(renderNativeQuotaRow(headingPrefix, null, false));
+        panel.dataset.agyMinimaxUsageSig = sig;
+        const multiple = sorted.length > 1;
+        for (const acct of sorted) {
+          const acctName = acct.label || acct.userName || acct.email || "MiniMax";
+          const headingPrefix = multiple ? `MiniMax (${acctName})` : "MiniMax";
+          if (acct.quota?.fiveHour) {
+            listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 5h`, acct.quota.fiveHour, false, "data-agy-minimax-usage"));
+          }
+          if (acct.quota?.weekly) {
+            listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 Weekly`, acct.quota.weekly, Boolean(acct.quota?.fiveHour), "data-agy-minimax-usage"));
+          }
+          if (!acct.quota?.fiveHour && !acct.quota?.weekly) {
+            listContainer.appendChild(renderNativeQuotaRow(headingPrefix, null, false, "data-agy-minimax-usage"));
+          }
         }
       }
     }
@@ -6355,14 +6366,10 @@
         panel.querySelector('.flex.flex-col.gap-1') ||
         panel;
       if (ocUsage.fiveHour) {
-        const r = renderNativeQuotaRow("OpenCode \u00b7 5h", ocUsage.fiveHour, false);
-        r.setAttribute("data-agy-opencode-usage", "1");
-        listContainer.appendChild(r);
+        listContainer.appendChild(renderNativeQuotaRow("OpenCode \u00b7 5h", ocUsage.fiveHour, false, "data-agy-opencode-usage"));
       }
       if (ocUsage.weekly) {
-        const r = renderNativeQuotaRow("OpenCode \u00b7 Weekly", ocUsage.weekly, Boolean(ocUsage.fiveHour));
-        r.setAttribute("data-agy-opencode-usage", "1");
-        listContainer.appendChild(r);
+        listContainer.appendChild(renderNativeQuotaRow("OpenCode \u00b7 Weekly", ocUsage.weekly, Boolean(ocUsage.fiveHour), "data-agy-opencode-usage"));
       }
     }
   }

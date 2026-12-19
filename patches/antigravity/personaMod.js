@@ -3757,17 +3757,19 @@ function createGenericProviderManager({
         return {
           version: 1,
           activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
+          cliAutoImported: Boolean(parsed.cliAutoImported),
           accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
         };
       }
     } catch {}
-    return { version: 1, activeId: "", accounts: [] };
+    return { version: 1, activeId: "", cliAutoImported: false, accounts: [] };
   }
 
   function writeStore(store) {
     return writeJsonFileAtomic0600(storePath, {
       version: 1,
       activeId: store.activeId || "",
+      cliAutoImported: Boolean(store.cliAutoImported),
       accounts: Array.isArray(store.accounts) ? store.accounts : [],
     });
   }
@@ -3822,8 +3824,22 @@ function createGenericProviderManager({
     if (idx >= 0) store.accounts[idx] = record;
     else store.accounts.push(record);
     if (!store.activeId) store.activeId = record.id;
+    store.cliAutoImported = true;
     writeStore(store);
     return listAccounts();
+  }
+
+  // Auto-discover existing Claude Code CLI credentials once on first load (read-only).
+  if (providerId === "claude" && typeof cliCredsReader === "function") {
+    const initial = readStore();
+    if (!initial.cliAutoImported && initial.accounts.length === 0) {
+      const cli = cliCredsReader();
+      if (cli && cli.accessToken) {
+        try {
+          importCliCredentials();
+        } catch {}
+      }
+    }
   }
 
   function addApiKey({ label = "", apiKey = "", setActive = true } = {}) {
@@ -4509,17 +4525,19 @@ function createOpencodeProviderManager({
         return {
           version: 1,
           activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
+          cliAutoImported: Boolean(parsed.cliAutoImported),
           accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
         };
       }
     } catch {}
-    return { version: 1, activeId: "", accounts: [] };
+    return { version: 1, activeId: "", cliAutoImported: false, accounts: [] };
   }
 
   function writeStore(store) {
     return writeJsonFileAtomic0600(storePath, {
       version: 1,
       activeId: store.activeId || "",
+      cliAutoImported: Boolean(store.cliAutoImported),
       accounts: Array.isArray(store.accounts) ? store.accounts : [],
     });
   }

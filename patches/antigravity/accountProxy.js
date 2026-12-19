@@ -3450,11 +3450,66 @@ class AccountProxyManager {
   }
 
   getOpencodeUsageSummary() {
-    return {
+    const usagePath = path.join(getAgenticConfigDir(), "minimax-usage.jsonl");
+    const nowMs = Date.now();
+    const fiveHourMs = 5 * 60 * 60 * 1000;
+    const weeklyMs = 7 * 24 * 60 * 60 * 1000;
+    let st;
+    try {
+      st = fs.statSync(usagePath);
+    } catch {
+      return { source: "local", requests5h: 0, tokens5h: 0, requestsWeekly: 0, tokensWeekly: 0, fiveHour: null, weekly: null };
+    }
+    const cacheKey = `${st.mtimeMs}:${st.size}`;
+    if (this._ocUsageCache && this._ocUsageCache.key === cacheKey && nowMs - this._ocUsageCache.atMs < 5_000) {
+      return this._ocUsageCache.value;
+    }
+    let requests5h = 0;
+    let tokens5h = 0;
+    let requestsWeekly = 0;
+    let tokensWeekly = 0;
+    try {
+      const lines = fs.readFileSync(usagePath, "utf8").split("\n");
+      for (const line of lines) {
+        if (!line || !line.includes('"opencode"')) continue;
+        try {
+          const row = JSON.parse(line);
+          if (row?.provider !== "opencode") continue;
+          const ts = Date.parse(row.ts || row.timestamp || "") || 0;
+          const age = nowMs - ts;
+          if (!ts || age < 0 || age > weeklyMs) continue;
+          const toks =
+            (Number(row.inputTokens) || 0) +
+            (Number(row.outputTokens) || 0) +
+            (Number(row.cacheReadTokens) || 0) +
+            (Number(row.cacheCreationTokens) || 0);
+          requestsWeekly += 1;
+          tokensWeekly += toks;
+          if (age <= fiveHourMs) {
+            requests5h += 1;
+            tokens5h += toks;
+          }
+        } catch {}
+      }
+    } catch {}
+    const fmtTok = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}k` : `${n}`);
+    const value = {
       source: "local",
-      fiveHour: null,
-      weekly: null,
+      requests5h,
+      tokens5h,
+      requestsWeekly,
+      tokensWeekly,
+      fiveHour:
+        requests5h > 0
+          ? { used: requests5h, total: 0, remainingFraction: null, label: `${requests5h} req · ${fmtTok(tokens5h)} tok` }
+          : null,
+      weekly:
+        requestsWeekly > 0
+          ? { used: requestsWeekly, total: 0, remainingFraction: null, label: `${requestsWeekly} req · ${fmtTok(tokensWeekly)} tok` }
+          : null,
     };
+    this._ocUsageCache = { key: cacheKey, atMs: nowMs, value };
+    return value;
   }
 
   buildProvidersStatePayload() {
@@ -3540,7 +3595,7 @@ class AccountProxyManager {
         return;
       }
       if (earlyPath === "/_agy/providers/opencode/usage" && (req.method === "POST" || req.method === "GET")) {
-        sendJson(200, { ok: true, usage: this.getOpencodeUsageSummary(), ...this.buildProvidersStatePayload() });
+        sendJson(200, { ok: true, usage: this.getOpencodeUsageSummary() });
         return;
       }
       const actionMatch = earlyPath.match(/^\/_agy\/providers\/(claude|aistudio|opencode)\/accounts\/(active|pool|remove)$/);
@@ -3791,7 +3846,23 @@ class AccountProxyManager {
         try {
           queryCid = new URL(req.url || "/", "http://127.0.0.1").searchParams.get("conversationId") || "";
         } catch {}
-        sendJson(200, this.buildPersonaStatePayload(null, queryCid));
+        const payload = this.buildPersonaStatePayload(null, queryCid);
+        const nowMs = Date.now();
+        if (
+          !this._minimaxLimitsWarmInFlight &&
+          nowMs - (this._minimaxLimitsWarmAtMs || 0) >= 60_000 &&
+          Array.isArray(payload.accounts) &&
+          payload.accounts.some((a) => a && a.inPool !== false && a.authMode === "oauth" && !a.quota)
+        ) {
+          this._minimaxLimitsWarmInFlight = true;
+          this._minimaxLimitsWarmAtMs = nowMs;
+          Promise.resolve(loginMgr.refreshAllLimits?.())
+            .catch(() => {})
+            .finally(() => {
+              this._minimaxLimitsWarmInFlight = false;
+            });
+        }
+        sendJson(200, payload);
         return;
       }
 
