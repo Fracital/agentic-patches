@@ -632,7 +632,7 @@ test("mainLive hot multi-monitor loopback bridge serves state, updates config, a
     const { baseUrl, port } = await service.readyPromise;
     assert.ok(port > 0);
     assert.equal(injected.length >= 1, true);
-    assert.ok(injected[0].includes("__agyMmHotBridge"));
+    assert.ok(injected.some((s) => s.includes("__agyMmHotBridge")));
 
     // State file must NOT expose bearer token.
     const stateFile = JSON.parse(fs.readFileSync(path.join(tmpDir, mainLive.HOT_STATE_FILENAME), "utf8"));
@@ -941,5 +941,34 @@ test("background idle-timer and activity reconciles never yank Monitor 1 off / (
   mm._reconcile({ force: false, reason: "idle-timer" });
   mm._reconcile({ force: false, reason: "activity" });
   assert.equal(applied.some((e) => e.role === "primary"), false);
+  mm.dispose();
+});
+
+test("MultiMonitorController stamps windowRole via executeJavaScript and computes swapMonitors", () => {
+  const displays = [
+    { id: 1, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+  ];
+  const pExec = [];
+  const sExec = [];
+  const primaryWin = makeFakeWindow({ x: 0, y: 0, width: 960, height: 1040 }, "http://127.0.0.1:4000/c/a");
+  const secondaryWin = makeFakeWindow({ x: 960, y: 0, width: 960, height: 1040 }, "http://127.0.0.1:4000/c/b");
+  primaryWin.webContents.executeJavaScript = (js) => { pExec.push(js); return Promise.resolve(); };
+  secondaryWin.webContents.executeJavaScript = (js) => { sExec.push(js); return Promise.resolve(); };
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron(displays),
+    loadConfig: () => ({ multiMonitor: { enabled: true, workflowMode: "even-split", allowSingleMonitorSplit: true } }),
+    saveConfig: () => {},
+  });
+  mm.attachWindow(primaryWin, primaryWin.webContents);
+  mm.attachWindow(secondaryWin, secondaryWin.webContents);
+  assert.ok(pExec.some((js) => js.includes('window.__agyWindowRole="primary"')));
+  assert.ok(sExec.some((js) => js.includes('window.__agyWindowRole="secondary"')));
+  assert.equal(mm.getState().swapMonitors, false);
+
+  const swapped = mm.swapMonitors();
+  assert.equal(swapped.config.swapMonitors, true);
+  assert.equal(swapped.swapMonitors, true);
+  assert.ok(swapped.bounds.primary.x > swapped.bounds.secondary.x);
+  assert.ok(sExec.at(-1).includes('"swapMonitors":true'));
   mm.dispose();
 });

@@ -623,6 +623,7 @@
     let pollInFlight = false;
     let lastAppliedEpoch = null;
     let lastIncomingStateKey = "";
+    let knownWindowRole = null;
     let lastRunStates = new Map();
     const convMetaCache = new Map();
     const unsubs = [];
@@ -677,6 +678,21 @@
       }
     }
 
+    function readHintedWindowRole() {
+      if (typeof window !== "undefined") {
+        const hint = window.__agyWindowRole;
+        if (hint === "primary" || hint === "secondary") return hint;
+        const mmHintRole = window.__agyMmHint?.role;
+        if (mmHintRole === "primary" || mmHintRole === "secondary") return mmHintRole;
+      }
+      const doc = getDoc();
+      const title = doc && typeof doc.title === "string" ? doc.title : "";
+      if (title && /\(Secondary\)|\(Monitor 2\)/i.test(title)) {
+        return "secondary";
+      }
+      return null;
+    }
+
     function getEffectiveState(explicitOverride) {
       const source =
         explicitOverride !== undefined
@@ -685,10 +701,21 @@
             ? stateOverride
             : currentState;
       const src = source && typeof source === "object" ? source : {};
+      let resolvedRole = "primary";
+      if (explicitOverride !== undefined) {
+        resolvedRole = src.windowRole === "secondary" ? "secondary" : "primary";
+      } else if (src.windowRole === "primary" || src.windowRole === "secondary") {
+        resolvedRole = src.windowRole;
+      } else if (knownWindowRole === "primary" || knownWindowRole === "secondary") {
+        resolvedRole = knownWindowRole;
+      } else {
+        const hinted = readHintedWindowRole();
+        if (hinted) resolvedRole = hinted;
+      }
       return {
         ...src,
         config: normalizeConfig(src.config),
-        windowRole: src.windowRole === "secondary" ? "secondary" : "primary",
+        windowRole: resolvedRole,
         displays: Array.isArray(src.displays) ? src.displays : [],
       };
     }
@@ -1380,6 +1407,20 @@
       if (allowStaleDisabled && currentState && currentState.config && !currentState.config.enabled) {
         currentState = { ...currentState, enabled: true, config: { ...currentState.config, enabled: true } };
       }
+      if (payload.merged === true) {
+        knownWindowRole = "primary";
+        currentState = { ...currentState, windowRole: "primary" };
+        syncHtmlDataAttributes(getEffectiveState());
+        notifyRender();
+      } else if (payload.role === "primary" || payload.role === "secondary") {
+        const roleChanged = knownWindowRole !== payload.role || currentState?.windowRole !== payload.role;
+        knownWindowRole = payload.role;
+        currentState = { ...currentState, windowRole: payload.role };
+        if (roleChanged) {
+          syncHtmlDataAttributes(getEffectiveState());
+          notifyRender();
+        }
+      }
       const { ids, focusedId, epoch } = payload;
       if (typeof epoch === "number") {
         if (lastAppliedEpoch !== null && epoch < lastAppliedEpoch) return false;
@@ -1690,7 +1731,18 @@
 
     function applyIncomingState(nextState) {
       if (!nextState || typeof nextState !== "object") return;
-      currentState = nextState;
+      if (nextState.windowRole === "primary" || nextState.windowRole === "secondary") {
+        knownWindowRole = nextState.windowRole;
+      } else if (knownWindowRole === null) {
+        const hinted = readHintedWindowRole();
+        if (hinted) knownWindowRole = hinted;
+      }
+      currentState =
+        nextState.windowRole === "primary" || nextState.windowRole === "secondary"
+          ? nextState
+          : knownWindowRole
+            ? { ...nextState, windowRole: knownWindowRole }
+            : nextState;
       const effective = getEffectiveState();
       syncHtmlDataAttributes(effective);
       syncPollTimer();
@@ -1699,6 +1751,8 @@
         key = JSON.stringify({
           enabled: effective.enabled,
           windowRole: effective.windowRole,
+          swapMonitors: effective.swapMonitors,
+          bounds: effective.bounds,
           config: effective.config,
           singleMonitorSplit: effective.singleMonitorSplit,
           partition: effective.partition,
@@ -1723,6 +1777,24 @@
       const doc = getDoc();
       initialized = true;
 
+      const initialHint = readHintedWindowRole();
+      if (initialHint) {
+        knownWindowRole = initialHint;
+        currentState = { ...currentState, windowRole: initialHint };
+      }
+      if (window.__agyMmHint && typeof window.__agyMmHint === "object") {
+        if (typeof window.__agyMmHint.enabled === "boolean") {
+          currentState = {
+            ...currentState,
+            enabled: window.__agyMmHint.enabled,
+            config: { ...currentState.config, enabled: window.__agyMmHint.enabled },
+          };
+        }
+        if (typeof window.__agyMmHint.swapMonitors === "boolean") {
+          currentState = { ...currentState, swapMonitors: window.__agyMmHint.swapMonitors };
+        }
+      }
+
       syncHtmlDataAttributes(getEffectiveState());
 
       bindBridgeIfNeeded();
@@ -1733,6 +1805,39 @@
         };
         window.addEventListener("agy-mm-bridge-ready", onBridgeReady);
         listenerRemovers.push(() => window.removeEventListener("agy-mm-bridge-ready", onBridgeReady));
+
+        const onRoleHint = (ev) => {
+          const detail = ev?.detail;
+          if (!detail || typeof detail !== "object") return;
+          let changed = false;
+          if (detail.role === "primary" || detail.role === "secondary") {
+            if (knownWindowRole !== detail.role || currentState?.windowRole !== detail.role) {
+              knownWindowRole = detail.role;
+              currentState = { ...currentState, windowRole: detail.role };
+              changed = true;
+            }
+          }
+          if (typeof detail.enabled === "boolean" && Boolean(currentState?.config?.enabled) !== detail.enabled) {
+            currentState = {
+              ...currentState,
+              enabled: detail.enabled,
+              config: { ...currentState.config, enabled: detail.enabled },
+            };
+            changed = true;
+          }
+          if (typeof detail.swapMonitors === "boolean" && currentState?.swapMonitors !== detail.swapMonitors) {
+            currentState = { ...currentState, swapMonitors: detail.swapMonitors };
+            changed = true;
+          }
+          if (changed) {
+            lastIncomingStateKey = "";
+            syncHtmlDataAttributes(getEffectiveState());
+            syncPollTimer();
+            notifyRender();
+          }
+        };
+        window.addEventListener("agy-mm-role", onRoleHint);
+        listenerRemovers.push(() => window.removeEventListener("agy-mm-role", onRoleHint));
       }
 
       if (doc && typeof doc.addEventListener === "function") {
@@ -1807,6 +1912,7 @@
       pollInFlight = false;
       lastAppliedEpoch = null;
       lastIncomingStateKey = "";
+      knownWindowRole = null;
       initialized = false;
     }
 

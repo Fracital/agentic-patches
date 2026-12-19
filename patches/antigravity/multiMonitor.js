@@ -27,6 +27,7 @@ const DEFAULT_MULTI_MONITOR_CONFIG = Object.freeze({
   allowSingleMonitorSplit: true,
   autoEnableOnStartup: false,
   syncCloseMerge: true,
+  swapMonitors: false,
 });
 
 function clampNumber(value, min, max, fallback) {
@@ -118,6 +119,7 @@ function sanitizeMultiMonitorConfig(raw) {
     allowSingleMonitorSplit: bool("allowSingleMonitorSplit"),
     autoEnableOnStartup: bool("autoEnableOnStartup"),
     syncCloseMerge: bool("syncCloseMerge", "mergeOnSecondaryClose"),
+    swapMonitors: bool("swapMonitors"),
   };
 }
 
@@ -326,9 +328,11 @@ function computeMonitorWindowBounds(displays, config) {
     const rightWidth = base.width - leftWidth;
     const leftRect = { x: base.x, y: base.y, width: leftWidth, height: base.height };
     const rightRect = { x: base.x + leftWidth, y: base.y, width: rightWidth, height: base.height };
+    const primaryRect = cfg.swapMonitors ? rightRect : leftRect;
+    const secondaryRect = cfg.swapMonitors ? leftRect : rightRect;
     return {
-      primaryBounds: applyWindowMargin(leftRect, cfg.windowMarginPx),
-      secondaryBounds: applyWindowMargin(rightRect, cfg.windowMarginPx),
+      primaryBounds: applyWindowMargin(primaryRect, cfg.windowMarginPx),
+      secondaryBounds: applyWindowMargin(secondaryRect, cfg.windowMarginPx),
       primaryDisplay,
       secondaryDisplay: primaryDisplay,
       singleMonitorSplit: true,
@@ -695,11 +699,15 @@ class MultiMonitorController {
 
   _cleanupEntryListeners(entry) {
     if (!entry || !entry._listeners) return;
-    const { win, hubContents, onNav, onClosed } = entry._listeners;
+    const { win, hubContents, onNav, onLoad, onClosed } = entry._listeners;
     try {
       if (hubContents && !hubContents.isDestroyed?.()) {
         hubContents.off?.("did-navigate", onNav);
         hubContents.off?.("did-navigate-in-page", onNav);
+        if (onLoad) {
+          hubContents.off?.("dom-ready", onLoad);
+          hubContents.off?.("did-finish-load", onLoad);
+        }
         hubContents.off?.("destroyed", onClosed);
       }
       if (win && !win.isDestroyed?.()) {
@@ -707,6 +715,44 @@ class MultiMonitorController {
       }
     } catch {}
     entry._listeners = null;
+  }
+
+  _isSwapped(boundsInfo) {
+    const px = Number(boundsInfo?.primaryBounds?.x);
+    const sx = Number(boundsInfo?.secondaryBounds?.x);
+    if (Number.isFinite(px) && Number.isFinite(sx) && px !== sx) {
+      return px > sx;
+    }
+    return Boolean(this.config.swapMonitors);
+  }
+
+  _syncWindowRole(entry, { force = false, boundsInfo = null } = {}) {
+    if (!this._isLiveEntry(entry)) return;
+    const wc = entry.hubContents;
+    if (!wc || wc.isDestroyed?.() || typeof wc.executeJavaScript !== "function") return;
+    const role = entry === this.secondaryEntry ? "secondary" : "primary";
+    entry.role = role;
+    const bi = boundsInfo || computeMonitorWindowBounds(this._getDisplays(), this.config);
+    const swapMonitors = this._isSwapped(bi);
+    const enabled = Boolean(this.config.enabled);
+    const key = `${role}|${enabled ? 1 : 0}|${swapMonitors ? 1 : 0}`;
+    if (!force && entry._lastSyncedRoleKey === key) return;
+    entry._lastSyncedRoleKey = key;
+    const payload = JSON.stringify({ role, enabled, swapMonitors });
+    const js = `try{window.__agyWindowRole=${JSON.stringify(role)};window.__agyMmHint=${payload};if(typeof CustomEvent==="function"&&typeof window.dispatchEvent==="function"){window.dispatchEvent(new CustomEvent("agy-mm-role",{detail:${payload}}));}}catch{}`;
+    try {
+      void Promise.resolve(wc.executeJavaScript(js, true)).catch(() => {});
+    } catch {}
+  }
+
+  _syncAllWindowRoles(opts = {}) {
+    const boundsInfo = computeMonitorWindowBounds(this._getDisplays(), this.config);
+    if (this._isLiveEntry(this.primaryEntry)) {
+      this._syncWindowRole(this.primaryEntry, { ...opts, boundsInfo });
+    }
+    if (this._isLiveEntry(this.secondaryEntry)) {
+      this._syncWindowRole(this.secondaryEntry, { ...opts, boundsInfo });
+    }
   }
 
   _registerKnownIds(ids) {
@@ -827,14 +873,19 @@ class MultiMonitorController {
         }
       }
     };
+    const onLoad = () => {
+      this._syncWindowRole(entry, { force: true });
+    };
     const onClosed = () => this.detachWindow(win);
     if (entry.hubContents && typeof entry.hubContents.on === "function") {
       entry.hubContents.on("did-navigate", onNav);
       entry.hubContents.on("did-navigate-in-page", onNav);
+      entry.hubContents.on("dom-ready", onLoad);
+      entry.hubContents.on("did-finish-load", onLoad);
       entry.hubContents.once?.("destroyed", onClosed);
     }
     win.once?.("closed", onClosed);
-    entry._listeners = { win, hubContents: entry.hubContents, onNav, onClosed };
+    entry._listeners = { win, hubContents: entry.hubContents, onNav, onLoad, onClosed };
 
     this.entriesByWin.set(win, entry);
     if (role === "primary" && !this.primaryEntry) {
@@ -843,6 +894,8 @@ class MultiMonitorController {
       entry.role = "secondary";
       this.secondaryEntry = entry;
     }
+
+    this._syncWindowRole(entry, { force: true });
 
     if (this.config.enabled) {
       this.windowStateMod?.setTransientWindowBoundsActive?.(win, true);
@@ -925,6 +978,7 @@ class MultiMonitorController {
         this.primaryEntry = survivor;
         survivor.role = "primary";
         this.secondaryEntry = null;
+        this._syncWindowRole(survivor, { force: true });
         const sWin = survivor.win;
         this.windowStateMod?.setTransientWindowBoundsActive?.(sWin, false);
         if (this.savedPreBounds) {
@@ -958,6 +1012,7 @@ class MultiMonitorController {
       this.primaryEntry.role = "primary";
       this.secondaryEntry = null;
       this._syncWindowTitles();
+      this._syncAllWindowRoles({ force: true });
     }
   }
 
@@ -1102,6 +1157,7 @@ class MultiMonitorController {
         if (entry) {
           entry.role = "secondary";
           this.secondaryEntry = entry;
+          this._syncWindowRole(entry, { force: true });
           entry.lastAppliedUrl = initialUrl;
           if (Array.isArray(initialPaneIds) && initialPaneIds.length > 0) {
             entry.paneIds = [...initialPaneIds];
@@ -1147,10 +1203,13 @@ class MultiMonitorController {
 
   _broadcastState(force = false) {
     try {
+      this._syncAllWindowRoles({ force: false });
       const state = this.getState();
       const key = JSON.stringify({
         enabled: state.enabled,
         config: state.config,
+        swapMonitors: state.swapMonitors,
+        bounds: state.bounds,
         singleMonitorSplit: state.singleMonitorSplit,
         partition: state.partition,
         primaryWindowId: state.primaryWindowId,
@@ -1172,6 +1231,7 @@ class MultiMonitorController {
     return {
       enabled: this.config.enabled,
       config: serializeConfigWithAliases(this.config),
+      swapMonitors: this._isSwapped(boundsInfo),
       displays: boundsInfo.displays,
       singleMonitorSplit: boundsInfo.singleMonitorSplit,
       bounds: {
@@ -1266,6 +1326,7 @@ class MultiMonitorController {
 
       this._syncIdleTimer();
       this._syncWindowTitles();
+      this._syncAllWindowRoles({ force: true });
       this.resnapWindows();
       this._broadcastState(true);
       // Only reconcile Monitor 1 when Monitor 2 is actually alive so we never strip panes into the void.
@@ -1330,6 +1391,7 @@ class MultiMonitorController {
     }
 
     this._syncWindowTitles();
+    this._syncAllWindowRoles({ force: true });
     this._broadcastState();
     return this.getState();
   }
@@ -1368,10 +1430,13 @@ class MultiMonitorController {
       ) {
         this.config.primaryDisplayId = boundsInfo.secondaryDisplay.id;
         this.config.secondaryDisplayId = boundsInfo.primaryDisplay.id;
+      } else {
+        this.config.swapMonitors = !this.config.swapMonitors;
       }
     }
 
     this._persistConfig();
+    this._syncAllWindowRoles({ force: true });
     if (this.config.enabled) {
       this.resnapWindows();
       this._reconcile({ force: true, reason: "swap" });

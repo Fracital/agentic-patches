@@ -7282,11 +7282,24 @@ html.agy-custom-theme-active .agy-btn-primary {
       const tabMonitors = {};
       for (const id of mmState.partition?.primaryIds || mmState.primaryIds || []) tabMonitors[id] = 1;
       for (const id of mmState.partition?.secondaryIds || mmState.secondaryIds || []) tabMonitors[id] = 2;
+      const enabled = Boolean(mmState.config?.enabled || mmState.enabled);
+      const px = Number(mmState.bounds?.primary?.x);
+      const sx = Number(mmState.bounds?.secondary?.x);
+      const swapMonitors =
+        Number.isFinite(px) && Number.isFinite(sx) && px !== sx
+          ? px > sx
+          : Boolean(mmState.swapMonitors || mmState.config?.swapMonitors || window.__agyMmHint?.swapMonitors);
+      const windowRole =
+        mmState.windowRole === "primary" || mmState.windowRole === "secondary"
+          ? mmState.windowRole
+          : window.__agyWindowRole === "primary" || window.__agyWindowRole === "secondary"
+            ? window.__agyWindowRole
+            : "primary";
       strip.setMultiMonitorInfo({
-        active: Boolean(mmState.config?.enabled),
-        windowRole: mmState.windowRole || "primary",
-        swapMonitors: Boolean(mmState.config?.swapMonitors),
-        enabled: Boolean(mmState.config?.enabled),
+        active: enabled,
+        windowRole,
+        swapMonitors,
+        enabled,
         tabMonitors,
         paneAssignments: tabMonitors,
       });

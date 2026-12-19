@@ -23,6 +23,9 @@ const {
   deleteFolderGroup,
   toggleGroupCollapsed,
   buildOrderedTabRenderModel,
+  MM_SHARED_TABS_KEY,
+  MM_SPAN_STATE_KEY,
+  computeMultiMonitorTabSlice,
 } = tabStrip;
 
 function createMockDomEnv({ initialStorage = {}, saveConfigImpl = null, pathname = "/" } = {}) {
@@ -1283,5 +1286,197 @@ test("browser tab bar stretches across Monitor 1 and Monitor 2 in multi-monitor 
   });
   assert.equal(root.dataset.mmSpan, "right");
   assert.deepEqual(root.querySelectorAll(".agy-tab-title").map((e) => e.textContent), ["C", "D"]);
+  env.api.destroy();
+});
+
+test("multi-monitor span handles swapMonitors, 1-tab non-duplication, tabOrder before split, and capacity overflow", () => {
+  const oneTab = [{ id: "only", title: "Solo Chat", pinned: true }];
+
+  // 1-tab non-duplication: left shows it, right is empty continuation.
+  const leftOne = computeMultiMonitorTabSlice({
+    allTabs: oneTab,
+    state: DEFAULT_TAB_STRIP_STATE,
+    windowRole: "primary",
+    swapMonitors: false,
+    leftTrackWidth: 800,
+  });
+  const rightOne = computeMultiMonitorTabSlice({
+    allTabs: oneTab,
+    state: DEFAULT_TAB_STRIP_STATE,
+    windowRole: "secondary",
+    swapMonitors: false,
+    leftTrackWidth: 0,
+    syncedSplit: { splitIdx: leftOne.splitIdx, tabIdsKey: leftOne.tabIdsKey },
+  });
+  assert.equal(leftOne.mmSpanSide, "left");
+  assert.equal(leftOne.hasOverflow, false);
+  assert.deepEqual(leftOne.tabs.map((t) => t.id), ["only"]);
+  assert.equal(rightOne.mmSpanSide, "right");
+  assert.equal(rightOne.hasOverflow, false);
+  assert.deepEqual(rightOne.tabs, []);
+
+  // swapMonitors flips which window gets left vs right.
+  const swappedPrimary = computeMultiMonitorTabSlice({
+    allTabs: oneTab,
+    state: DEFAULT_TAB_STRIP_STATE,
+    windowRole: "primary",
+    swapMonitors: true,
+    leftTrackWidth: 0,
+  });
+  const swappedSecondary = computeMultiMonitorTabSlice({
+    allTabs: oneTab,
+    state: DEFAULT_TAB_STRIP_STATE,
+    windowRole: "secondary",
+    swapMonitors: true,
+    leftTrackWidth: 800,
+  });
+  assert.equal(swappedPrimary.mmSpanSide, "right");
+  assert.deepEqual(swappedPrimary.tabs, []);
+  assert.equal(swappedSecondary.mmSpanSide, "left");
+  assert.deepEqual(swappedSecondary.tabs.map((t) => t.id), ["only"]);
+
+  // Multi-tab capacity overflow respects tabOrder and never duplicates or drops tabs.
+  const fiveTabs = [
+    { id: "t1", title: "One", pinned: true },
+    { id: "t2", title: "Two", pinned: true },
+    { id: "t3", title: "Three", pinned: true },
+    { id: "t4", title: "Four", pinned: true },
+    { id: "t5", title: "Five", pinned: true },
+  ];
+  const reorderedState = {
+    ...DEFAULT_TAB_STRIP_STATE,
+    tabOrder: ["t5", "t3", "t1", "t2", "t4"],
+  };
+  const fixedWidths = () => 100;
+  // Track width 304 fits exactly 3 x 100 + 2 x 2 = 304px on left (no room for + or tab 4).
+  const leftCap = computeMultiMonitorTabSlice({
+    allTabs: fiveTabs,
+    state: reorderedState,
+    windowRole: "primary",
+    swapMonitors: false,
+    leftTrackWidth: 304,
+    measureTabWidth: fixedWidths,
+  });
+  const rightCap = computeMultiMonitorTabSlice({
+    allTabs: fiveTabs,
+    state: reorderedState,
+    windowRole: "secondary",
+    swapMonitors: false,
+    leftTrackWidth: 0,
+    syncedSplit: { splitIdx: leftCap.splitIdx, tabIdsKey: leftCap.tabIdsKey },
+  });
+  assert.equal(leftCap.hasOverflow, true);
+  assert.equal(rightCap.hasOverflow, true);
+  assert.equal(leftCap.splitIdx, 3);
+  assert.deepEqual(leftCap.tabs.map((t) => t.id), ["t5", "t3", "t1"]);
+  assert.deepEqual(rightCap.tabs.map((t) => t.id), ["t2", "t4"]);
+
+  // When all 5 tabs + '+' button fit on Monitor 1, Monitor 2 renders empty continuation.
+  const leftAllFit = computeMultiMonitorTabSlice({
+    allTabs: fiveTabs,
+    state: reorderedState,
+    windowRole: "primary",
+    swapMonitors: false,
+    leftTrackWidth: 800,
+    measureTabWidth: fixedWidths,
+  });
+  const rightAllFit = computeMultiMonitorTabSlice({
+    allTabs: fiveTabs,
+    state: reorderedState,
+    windowRole: "secondary",
+    swapMonitors: false,
+    leftTrackWidth: 0,
+    syncedSplit: { splitIdx: leftAllFit.splitIdx, tabIdsKey: leftAllFit.tabIdsKey },
+  });
+  assert.equal(leftAllFit.hasOverflow, false);
+  assert.equal(rightAllFit.hasOverflow, false);
+  assert.deepEqual(leftAllFit.tabs.map((t) => t.id), ["t5", "t3", "t1", "t2", "t4"]);
+  assert.deepEqual(rightAllFit.tabs, []);
+
+  // Verify DOM data-mm-has-overflow, click/context menu on Monitor 2, and CSS '+' visibility rules.
+  const env = createMockDomEnv({
+    initialStorage: {
+      [MM_SPAN_STATE_KEY]: JSON.stringify({
+        splitIdx: 3,
+        totalCount: 5,
+        tabIdsKey: "t5,t3,t1,t2,t4",
+        leftTrackWidth: 304,
+        updatedAt: Date.now(),
+      }),
+    },
+  });
+  const selected = [];
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left", tabOrder: reorderedState.tabOrder },
+    callbacks: { onSelectTab: (id) => selected.push(id) },
+    dataOverride: {
+      tabs: fiveTabs,
+      multiMonitor: { active: true, windowRole: "secondary", swapMonitors: false },
+    },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  assert.equal(root.dataset.mmSpan, "right");
+  assert.equal(root.dataset.mmHasOverflow, "1");
+  const rightTabEls = root.querySelectorAll(".agy-tab");
+  assert.deepEqual(rightTabEls.map((el) => el.dataset.convId), ["t2", "t4"]);
+  rightTabEls[0].dispatch("click");
+  assert.deepEqual(selected, ["t2"]);
+  const ctx = env.document.dispatchDocument("contextmenu", { target: rightTabEls[1] });
+  assert.equal(ctx.prevented, true);
+  assert.ok(env.document.querySelector("#agy-sidebar-context-menu"));
+  env.api.closeContextMenu();
+
+  // Switch to 1 tab on secondary -> empty continuation, zero duplicates, data-mm-has-overflow="0".
+  env.api.setDataOverride({
+    tabs: oneTab,
+    multiMonitor: { active: true, windowRole: "secondary", swapMonitors: false },
+  });
+  assert.equal(root.dataset.mmSpan, "right");
+  assert.equal(root.dataset.mmHasOverflow, "0");
+  assert.equal(root.querySelectorAll(".agy-tab").length, 0);
+  env.api.destroy();
+
+  // Verify live.css keeps '+' visible when tabs fit on Monitor 1 and removes inner seam borders/padding.
+  const css = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.css"), "utf8");
+  assert.match(css, /#agy-browser-tabstrip\[data-mm-span="left"\]\[data-mm-has-overflow="1"\]\s+\.agy-tabstrip-new\s*\{[^}]*display:\s*none\s*!important;/);
+  assert.match(css, /#agy-browser-tabstrip\[data-mm-span="right"\]\[data-mm-has-overflow="0"\]\s+\.agy-tabstrip-new\s*\{[^}]*display:\s*none\s*!important;/);
+  assert.match(css, /#agy-browser-tabstrip\[data-mm-span="left"\]\s*\{[^}]*border-right:\s*0\s*!important;[^}]*padding-right:\s*0\s*!important;/s);
+  assert.match(css, /#agy-browser-tabstrip\[data-mm-span="right"\]\s*\{[^}]*border-left:\s*0\s*!important;[^}]*padding-left:\s*0\s*!important;/s);
+  assert.match(css, /\.agy-tabstrip--top\s+\.agy-tabstrip-tabs,\s*\.agy-tabstrip--bottom\s+\.agy-tabstrip-tabs\s*\{[^}]*flex:\s*0\s+1\s+auto;/);
+});
+
+test("secondary window inherits canonical pinned tab list from shared localStorage even with hidden empty sidebar", () => {
+  const shared = {
+    tabs: [
+      { id: "p1", title: "Pinned Alpha", pinned: true, running: true },
+      { id: "p2", title: "Pinned Beta", pinned: true, running: false },
+      { id: "p3", title: "Pinned Gamma", pinned: true, running: false },
+    ],
+    updatedAt: Date.now(),
+  };
+  const env = createMockDomEnv({
+    initialStorage: {
+      [MM_SHARED_TABS_KEY]: JSON.stringify(shared),
+      [MM_SPAN_STATE_KEY]: JSON.stringify({
+        splitIdx: 1,
+        totalCount: 3,
+        tabIdsKey: "p1,p2,p3",
+        leftTrackWidth: 160,
+        updatedAt: Date.now(),
+      }),
+    },
+  });
+  env.document.documentElement.dataset.agyHideSecondarySidebar = "1";
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+    multiMonitor: { active: true, windowRole: "secondary", swapMonitors: false },
+  });
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  assert.equal(root.dataset.mmSpan, "right");
+  assert.equal(root.dataset.mmHasOverflow, "1");
+  assert.deepEqual(
+    root.querySelectorAll(".agy-tab-title").map((e) => e.textContent),
+    ["Pinned Beta", "Pinned Gamma"]
+  );
   env.api.destroy();
 });

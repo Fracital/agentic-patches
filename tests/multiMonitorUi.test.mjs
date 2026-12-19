@@ -681,3 +681,62 @@ test("multiMonitorUi binds hot bridge via agy-mm-bridge-ready and ignores non-me
     else globalThis.document = prevDoc;
   }
 });
+
+test("multiMonitorUi preserves secondary windowRole across role-less broadcasts and handles agy-mm-role", async () => {
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const doc = createMockDocument();
+  const winListeners = new Map();
+  let stateCb = null;
+  const win = {
+    __agyWindowRole: "secondary",
+    __agyMmHint: { role: "secondary", enabled: true, swapMonitors: false },
+    location: { pathname: "/c/b", search: "?focused=b" },
+    history: { pushState: () => {}, replaceState: () => {} },
+    agyMultiMonitorBridge: {
+      getState: async () => ({ config: { enabled: true, hideSecondarySidebar: true }, displays: [] }),
+      onStateChange: (cb) => { stateCb = cb; return () => {}; },
+      onApplyPanes: () => () => {},
+      reportActivity() {},
+      reportWindowPanes() {},
+    },
+    addEventListener: (t, fn) => {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+    removeEventListener: (t, fn) => {
+      const list = winListeners.get(t);
+      if (!list) return;
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    },
+    dispatchEvent: (ev) => {
+      for (const fn of [...(winListeners.get(ev.type) || [])]) fn(ev);
+    },
+  };
+  globalThis.window = win;
+  globalThis.document = doc;
+  try {
+    ui.init();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(ui.getState().windowRole, "secondary");
+    assert.equal(doc.documentElement.dataset.agyMultimonitorRole, "secondary");
+
+    // Role-less broadcast must NOT clobber secondary back to primary.
+    stateCb({ config: { enabled: true, hideSecondarySidebar: true }, displays: [] });
+    assert.equal(ui.getState().windowRole, "secondary");
+    assert.equal(doc.documentElement.dataset.agyMultimonitorRole, "secondary");
+
+    // agy-mm-role updates swapMonitors and role live.
+    win.dispatchEvent({ type: "agy-mm-role", detail: { role: "primary", enabled: true, swapMonitors: true } });
+    assert.equal(ui.getState().windowRole, "primary");
+    assert.equal(ui.getState().swapMonitors, true);
+    assert.equal(doc.documentElement.dataset.agyMultimonitorRole, "primary");
+  } finally {
+    ui.destroy();
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+});

@@ -3,6 +3,11 @@
 
   const STORAGE_KEY = "agy.tabStrip.v1";
   const TITLE_CACHE_KEY = "agy.tabTitles.v1";
+  const MM_SHARED_TABS_KEY = "agy.tabStrip.sharedTabs.v1";
+  const MM_SPAN_STATE_KEY = "agy.tabStrip.mmSpan.v1";
+  const MM_SYNC_CHANNEL_NAME = "agy.tabStrip.mmSync.v1";
+  const MM_TAB_GAP_PX = 2;
+  const MM_NEW_BTN_WIDTH_PX = 29;
   const TITLE_CACHE_MAX = 200;
   const TITLE_FETCH_INTERVAL_MS = 15000;
   const PLACEHOLDER_TITLE_RE = /^Chat [0-9a-f]{4,8}$/i;
@@ -393,6 +398,108 @@
     return { pinned, entries };
   }
 
+  function estimateTabWidthPx(tab) {
+    const titleLen = String(tab?.title || tab?.id || "").trim().length;
+    return Math.min(132, Math.max(60, Math.round(titleLen * 6.8 + 34)));
+  }
+
+  function orderTabsForSpan(tabs, state) {
+    const model = buildOrderedTabRenderModel(tabs, state);
+    const ordered = [];
+    for (const tab of model.pinned) {
+      ordered.push(tab);
+    }
+    for (const entry of model.entries) {
+      if (entry.kind === "group") {
+        for (const tab of entry.tabs) {
+          ordered.push(tab);
+        }
+      } else {
+        ordered.push(entry.tab);
+      }
+    }
+    return ordered;
+  }
+
+  function computeMultiMonitorTabSlice({
+    allTabs,
+    state,
+    windowRole,
+    swapMonitors = false,
+    leftTrackWidth = 0,
+    syncedSplit = null,
+    measureTabWidth = null,
+  } = {}) {
+    const isLeftHalf = swapMonitors ? windowRole === "secondary" : windowRole === "primary";
+    const mmSpanSide = isLeftHalf ? "left" : "right";
+    const orderedTabs = orderTabsForSpan(allTabs, state);
+    const n = orderedTabs.length;
+    const tabIdsKey = orderedTabs.map((t) => normalizeId(t.id)).join(",");
+
+    let splitIdx = 0;
+    let hasOverflow = false;
+
+    if (n === 0) {
+      splitIdx = 0;
+      hasOverflow = false;
+    } else if (n === 1) {
+      // Never duplicate a single tab onto both monitors.
+      splitIdx = 1;
+      hasOverflow = false;
+    } else if (Number(leftTrackWidth) > 0) {
+      const trackW = Number(leftTrackWidth);
+      const widths = orderedTabs.map((tab) => {
+        if (typeof measureTabWidth === "function") {
+          const measured = Number(measureTabWidth(tab));
+          if (Number.isFinite(measured) && measured > 0) return measured;
+        }
+        return estimateTabWidthPx(tab);
+      });
+      let totalW = 0;
+      for (let i = 0; i < n; i += 1) {
+        totalW += (i > 0 ? MM_TAB_GAP_PX : 0) + widths[i];
+      }
+      if (totalW + MM_NEW_BTN_WIDTH_PX <= trackW) {
+        splitIdx = n;
+        hasOverflow = false;
+      } else {
+        let used = 0;
+        let fitted = 0;
+        for (let i = 0; i < n; i += 1) {
+          const nextUsed = used + (i > 0 ? MM_TAB_GAP_PX : 0) + widths[i];
+          if (nextUsed > trackW) break;
+          used = nextUsed;
+          fitted = i + 1;
+        }
+        // Keep at least 1 tab on left and spill at least 1 tab to right when '+' cannot fit on left.
+        splitIdx = Math.max(1, Math.min(n - 1, fitted));
+        hasOverflow = true;
+      }
+    } else if (
+      !isLeftHalf &&
+      isPlainObject(syncedSplit) &&
+      syncedSplit.tabIdsKey === tabIdsKey &&
+      Number.isFinite(Number(syncedSplit.splitIdx))
+    ) {
+      splitIdx = Math.max(0, Math.min(n, Math.floor(Number(syncedSplit.splitIdx))));
+      hasOverflow = splitIdx < n;
+    } else {
+      splitIdx = Math.ceil(n / 2);
+      hasOverflow = splitIdx < n;
+    }
+
+    const tabs = isLeftHalf ? orderedTabs.slice(0, splitIdx) : orderedTabs.slice(splitIdx);
+    return {
+      mmSpanSide,
+      isLeftHalf,
+      orderedTabs,
+      tabs,
+      splitIdx,
+      hasOverflow,
+      tabIdsKey,
+    };
+  }
+
   function createBrowserController() {
     const SVG_NS = "http://www.w3.org/2000/svg";
     let state = loadState();
@@ -425,6 +532,16 @@
     let titleFetchInFlight = false;
     let splitDropOverlayEl = null;
     let lastSplitDropZone = "";
+    let cachedLeftTrackWidth = 0;
+    let measuredTabWidths = new Map();
+    let syncedMmSpan = loadMmSpanState();
+    let sharedTabsSnapshot = loadSharedTabs();
+    let lastPublishedMmSpanKey = "";
+    let lastPublishedSharedTabsKey = "";
+    let mmSyncChannel = null;
+    let periodicLsTimer = null;
+    let spanMeasureAdjustments = 0;
+    let lastSpanAdjustSig = "";
 
     function isHorizontalMode() {
       return Boolean(state.tabBarEnabled);
@@ -449,6 +566,115 @@
         // Ignore storage read errors in restricted contexts.
       }
       return map;
+    }
+
+    function loadMmSpanState() {
+      try {
+        const raw = window.localStorage?.getItem(MM_SPAN_STATE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!isPlainObject(parsed)) return null;
+        if (!Number.isFinite(Number(parsed.splitIdx))) return null;
+        return {
+          splitIdx: Math.max(0, Math.floor(Number(parsed.splitIdx))),
+          totalCount: Number.isFinite(Number(parsed.totalCount)) ? Math.max(0, Math.floor(Number(parsed.totalCount))) : 0,
+          tabIdsKey: String(parsed.tabIdsKey || ""),
+          leftTrackWidth: Number.isFinite(Number(parsed.leftTrackWidth)) ? Math.max(0, Math.round(Number(parsed.leftTrackWidth))) : 0,
+          updatedAt: Number.isFinite(Number(parsed.updatedAt)) ? Number(parsed.updatedAt) : 0,
+        };
+      } catch (_err) {
+        return null;
+      }
+    }
+
+    function loadSharedTabs() {
+      try {
+        const raw = window.localStorage?.getItem(MM_SHARED_TABS_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!isPlainObject(parsed) || !Array.isArray(parsed.tabs)) return null;
+        const tabs = [];
+        const seen = new Set();
+        for (const item of parsed.tabs) {
+          if (!isPlainObject(item)) continue;
+          const id = normalizeId(item.id);
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          tabs.push({
+            id,
+            title: String(item.title || "").replace(/\s+/g, " ").trim() || titleCache.get(id) || `Chat ${id.slice(0, 6)}`,
+            active: Boolean(item.active),
+            running: Boolean(item.running),
+            unread: Boolean(item.unread),
+            pinned: true,
+            folderPath: String(item.folderPath || ""),
+          });
+        }
+        return {
+          tabs,
+          updatedAt: Number.isFinite(Number(parsed.updatedAt)) ? Number(parsed.updatedAt) : 0,
+        };
+      } catch (_err) {
+        return null;
+      }
+    }
+
+    function postMmSyncMessage(msg) {
+      if (!mmSyncChannel) return;
+      try {
+        mmSyncChannel.postMessage(msg);
+      } catch (_err) {
+        // Ignore closed or unsupported BroadcastChannel writes.
+      }
+    }
+
+    function publishMmSpanState(slice, trackWidth) {
+      const cleanW = Math.max(0, Math.round(Number(trackWidth) || 0));
+      const key = `${slice.splitIdx}|${slice.orderedTabs.length}|${slice.tabIdsKey}|${cleanW > 0 ? 1 : 0}`;
+      if (key === lastPublishedMmSpanKey) return;
+      lastPublishedMmSpanKey = key;
+      const payload = {
+        splitIdx: slice.splitIdx,
+        totalCount: slice.orderedTabs.length,
+        tabIdsKey: slice.tabIdsKey,
+        leftTrackWidth: cleanW,
+        updatedAt: Date.now(),
+      };
+      try {
+        window.localStorage?.setItem(MM_SPAN_STATE_KEY, JSON.stringify(payload));
+      } catch (_err) {
+        // Ignore storage quota or sandbox errors.
+      }
+      postMmSyncMessage({ type: "mm-span", payload });
+    }
+
+    function publishSharedTabs(tabs) {
+      const clean = [];
+      for (const t of Array.isArray(tabs) ? tabs : []) {
+        if (!isPlainObject(t)) continue;
+        const id = normalizeId(t.id);
+        if (!id) continue;
+        clean.push({
+          id,
+          title: String(t.title || "").replace(/\s+/g, " ").trim(),
+          running: Boolean(t.running),
+          unread: Boolean(t.unread),
+          pinned: true,
+          folderPath: String(t.folderPath || ""),
+        });
+      }
+      const key = clean
+        .map((t) => `${t.id}|${t.title}|${t.running ? 1 : 0}|${t.unread ? 1 : 0}|${t.folderPath}`)
+        .join(";");
+      if (key === lastPublishedSharedTabsKey) return;
+      lastPublishedSharedTabsKey = key;
+      const payload = { tabs: clean, updatedAt: Date.now() };
+      try {
+        window.localStorage?.setItem(MM_SHARED_TABS_KEY, JSON.stringify(payload));
+      } catch (_err) {
+        // Ignore storage quota or sandbox errors.
+      }
+      postMmSyncMessage({ type: "shared-tabs", payload });
     }
 
     function persistTitleCache() {
@@ -646,9 +872,10 @@
             : null;
       if (!fetchFn || titleFetchInFlight) return;
       const missing = tabs.some((t) => !isRealTitle(t.title));
-      const needsList = force || (Boolean(state.tabBarEnabled) && lsConversations.length === 0) || missing;
-      if (!needsList) return;
       const now = Date.now();
+      const stale = Boolean(state.tabBarEnabled) && (lastTitleFetchAt === 0 || now - lastTitleFetchAt >= TITLE_FETCH_INTERVAL_MS);
+      const needsList = force || (Boolean(state.tabBarEnabled) && lsConversations.length === 0) || missing || stale;
+      if (!needsList) return;
       const minInterval = force ? 2000 : 10000;
       if (lastTitleFetchAt > 0 && now - lastTitleFetchAt < minInterval) return;
       lastTitleFetchAt = now;
@@ -986,6 +1213,24 @@
     function onWindowResize() {
       updateScrollIndicators();
       syncStaticClusterOffset();
+      if (currentViewportEl && typeof currentViewportEl.clientWidth === "number") {
+        const mmInfo = getEffectiveMultiMonitor();
+        const isLeftHalf = mmInfo.swapMonitors
+          ? mmInfo.windowRole === "secondary"
+          : mmInfo.windowRole === "primary";
+        if (
+          mmInfo.active &&
+          state.tabBarEnabled &&
+          (mmInfo.windowRole === "primary" || mmInfo.windowRole === "secondary") &&
+          isLeftHalf
+        ) {
+          const nextW = Math.max(0, Math.floor(currentViewportEl.clientWidth || 0));
+          if (nextW > 0 && nextW !== cachedLeftTrackWidth) {
+            cachedLeftTrackWidth = nextW;
+            render();
+          }
+        }
+      }
     }
 
     function makeWindowControlSvg(action) {
@@ -1345,7 +1590,34 @@
       }
       maybeFetchConversations(tabs);
       // Reserve the browser tab bar strictly for Antigravity's pinned conversations.
-      return tabs.filter((t) => Boolean(t.pinned));
+      const localPinned = tabs.filter((t) => Boolean(t.pinned));
+      const mmInfo = getEffectiveMultiMonitor();
+      if (mmInfo.active && mmInfo.windowRole === "secondary") {
+        const shared = sharedTabsSnapshot || loadSharedTabs();
+        if (shared && Array.isArray(shared.tabs) && (shared.tabs.length > 0 || localPinned.length === 0)) {
+          const localById = new Map();
+          for (const t of tabs) localById.set(normalizeId(t.id), t);
+          return shared.tabs.map((st) => {
+            const local = localById.get(st.id);
+            const title =
+              local && isRealTitle(local.title)
+                ? local.title
+                : isRealTitle(st.title)
+                  ? st.title
+                  : titleCache.get(st.id) || `Chat ${st.id.slice(0, 6)}`;
+            return {
+              ...st,
+              title,
+              active: activeIds.has(st.id),
+              running: Boolean(local ? local.running : st.running),
+              unread: Boolean(local ? local.unread : st.unread),
+              pinned: true,
+              folderPath: local?.folderPath || st.folderPath || "",
+            };
+          });
+        }
+      }
+      return localPinned;
     }
 
     function getEffectiveMultiMonitor() {
@@ -1756,16 +2028,37 @@
           state.tabBarEnabled &&
           (mmInfo.windowRole === "primary" || mmInfo.windowRole === "secondary")
       );
+      if (mmSpanActive && mmInfo.windowRole === "primary" && !(dataOverride && Array.isArray(dataOverride.tabs))) {
+        publishSharedTabs(allTabs);
+      }
       let mmSpanSide = "";
+      let mmHasOverflow = false;
+      let mmSplitIdx = allTabs.length;
+      let mmOrderedIdsKey = "";
+      let mmSlice = null;
       let tabs = allTabs;
       if (mmSpanActive) {
         const isLeftHalf = mmInfo.swapMonitors
           ? mmInfo.windowRole === "secondary"
           : mmInfo.windowRole === "primary";
-        mmSpanSide = isLeftHalf ? "left" : "right";
-        if (allTabs.length >= 2) {
-          const splitIdx = Math.ceil(allTabs.length / 2);
-          tabs = isLeftHalf ? allTabs.slice(0, splitIdx) : allTabs.slice(splitIdx);
+        const effectiveTrackW = isLeftHalf ? cachedLeftTrackWidth : 0;
+        const effectiveSynced = isLeftHalf ? null : syncedMmSpan || loadMmSpanState();
+        mmSlice = computeMultiMonitorTabSlice({
+          allTabs,
+          state,
+          windowRole: mmInfo.windowRole,
+          swapMonitors: mmInfo.swapMonitors,
+          leftTrackWidth: effectiveTrackW,
+          syncedSplit: effectiveSynced,
+          measureTabWidth: (tab) => measuredTabWidths.get(normalizeId(tab.id)) || 0,
+        });
+        mmSpanSide = mmSlice.mmSpanSide;
+        mmHasOverflow = mmSlice.hasOverflow;
+        mmSplitIdx = mmSlice.splitIdx;
+        mmOrderedIdsKey = mmSlice.tabIdsKey;
+        tabs = mmSlice.tabs;
+        if (mmSlice.isLeftHalf) {
+          publishMmSpanState(mmSlice, effectiveTrackW);
         }
       }
       lastRenderedTabs = tabs;
@@ -1806,6 +2099,9 @@
         mmInfo.windowRole,
         mmInfo.swapMonitors ? 1 : 0,
         mmSpanSide,
+        mmHasOverflow ? 1 : 0,
+        mmSplitIdx,
+        mmOrderedIdsKey,
         (state.tabOrder || []).join(","),
         mapSig,
         groupsSig,
@@ -1823,9 +2119,12 @@
       rootEl.dataset.pos = barPos;
       if (mmSpanSide) {
         rootEl.dataset.mmSpan = mmSpanSide;
+        rootEl.dataset.mmHasOverflow = mmHasOverflow ? "1" : "0";
       } else {
         delete rootEl.dataset.mmSpan;
+        delete rootEl.dataset.mmHasOverflow;
         rootEl.removeAttribute?.("data-mm-span");
+        rootEl.removeAttribute?.("data-mm-has-overflow");
       }
       rootEl.hidden = !state.tabBarEnabled;
       restorePillEl.hidden = true;
@@ -2095,9 +2394,44 @@
         }
       }
 
+      const measureLeftSpanAndSync = () => {
+        if (!mmSpanActive || !mmSlice || !mmSlice.isLeftHalf || !currentViewportEl) return;
+        let dirty = false;
+        const nextW = Math.max(0, Math.floor(currentViewportEl.clientWidth || 0));
+        if (nextW > 0 && nextW !== cachedLeftTrackWidth) {
+          cachedLeftTrackWidth = nextW;
+          dirty = true;
+        }
+        if (currentTabsTrackEl && typeof currentTabsTrackEl.querySelectorAll === "function") {
+          for (const el of currentTabsTrackEl.querySelectorAll(".agy-tab")) {
+            const cid = normalizeId(el?.dataset?.convId);
+            if (!cid || typeof el.getBoundingClientRect !== "function") continue;
+            const rect = el.getBoundingClientRect();
+            const w = rect && Number.isFinite(rect.width) ? Math.ceil(rect.width) : 0;
+            if (w > 24 && w <= 220 && measuredTabWidths.get(cid) !== w) {
+              measuredTabWidths.set(cid, w);
+              dirty = true;
+            }
+          }
+        }
+        const adjustKey = `${mmSlice.tabIdsKey}|${cachedLeftTrackWidth}`;
+        if (adjustKey !== lastSpanAdjustSig) {
+          lastSpanAdjustSig = adjustKey;
+          spanMeasureAdjustments = 0;
+        }
+        if (dirty && spanMeasureAdjustments < 2) {
+          spanMeasureAdjustments += 1;
+          render();
+        }
+      };
+
       updateScrollIndicators();
+      measureLeftSpanAndSync();
       if (typeof window.requestAnimationFrame === "function") {
-        window.requestAnimationFrame(() => updateScrollIndicators());
+        window.requestAnimationFrame(() => {
+          updateScrollIndicators();
+          measureLeftSpanAndSync();
+        });
       }
     }
 
@@ -2713,14 +3047,32 @@
     }
 
     function onStorageChange(ev) {
-      if (!ev || ev.key !== STORAGE_KEY || typeof ev.newValue !== "string" || !ev.newValue) {
+      if (!ev || typeof ev.newValue !== "string" || !ev.newValue) {
         return;
       }
-      try {
-        const next = sanitizeTabStripState(JSON.parse(ev.newValue));
-        commitState(next, { persist: false, notify: true });
-      } catch (_err) {
-        // Ignore malformed cross-window storage updates.
+      if (ev.key === STORAGE_KEY) {
+        try {
+          const next = sanitizeTabStripState(JSON.parse(ev.newValue));
+          commitState(next, { persist: false, notify: true });
+        } catch (_err) {
+          // Ignore malformed cross-window storage updates.
+        }
+        return;
+      }
+      if (ev.key === MM_SPAN_STATE_KEY) {
+        const nextSpan = loadMmSpanState();
+        if (nextSpan) {
+          syncedMmSpan = nextSpan;
+          if (mounted) render();
+        }
+        return;
+      }
+      if (ev.key === MM_SHARED_TABS_KEY) {
+        const nextShared = loadSharedTabs();
+        if (nextShared) {
+          sharedTabsSnapshot = nextShared;
+          if (mounted) render();
+        }
       }
     }
 
@@ -2836,6 +3188,34 @@
       window.addEventListener("storage", onStorageChange);
       lastPathname = String(window.location?.pathname || "");
 
+      if (typeof BroadcastChannel === "function" && !mmSyncChannel) {
+        try {
+          mmSyncChannel = new BroadcastChannel(MM_SYNC_CHANNEL_NAME);
+          mmSyncChannel.onmessage = (ev) => {
+            const msg = ev?.data;
+            if (!isPlainObject(msg)) return;
+            if (msg.type === "mm-span" && isPlainObject(msg.payload)) {
+              syncedMmSpan = msg.payload;
+              if (mounted) render();
+            } else if (msg.type === "shared-tabs" && isPlainObject(msg.payload) && Array.isArray(msg.payload.tabs)) {
+              sharedTabsSnapshot = msg.payload;
+              if (mounted) render();
+            }
+          };
+        } catch (_err) {
+          mmSyncChannel = null;
+        }
+      }
+
+      if (!periodicLsTimer && typeof setInterval === "function") {
+        periodicLsTimer = setInterval(() => {
+          if (!mounted || !state.tabBarEnabled) return;
+          if (dataOverride && Array.isArray(dataOverride.tabs)) return;
+          maybeFetchConversations(lastRenderedTabs, false);
+        }, TITLE_FETCH_INTERVAL_MS);
+        periodicLsTimer.unref?.();
+      }
+
       if (typeof MutationObserver === "function" && document.body) {
         observer = new MutationObserver((mutations) => {
           if (dataOverride && Array.isArray(dataOverride.tabs)) return;
@@ -2885,6 +3265,18 @@
       if (refreshTimer) {
         clearTimeout(refreshTimer);
         refreshTimer = null;
+      }
+      if (periodicLsTimer) {
+        clearInterval(periodicLsTimer);
+        periodicLsTimer = null;
+      }
+      if (mmSyncChannel) {
+        try {
+          mmSyncChannel.close();
+        } catch (_err) {
+          // Ignore close errors.
+        }
+        mmSyncChannel = null;
       }
     }
 
@@ -2969,6 +3361,10 @@
       lastRenderSignature = "";
       lastProfileKey = "";
       lastMmKey = "";
+      cachedLeftTrackWidth = 0;
+      measuredTabWidths.clear();
+      spanMeasureAdjustments = 0;
+      lastSpanAdjustSig = "";
       const docEl = document.documentElement;
       if (docEl) {
         if (docEl.dataset) {
@@ -3101,6 +3497,8 @@
 
   const pureApi = {
     STORAGE_KEY,
+    MM_SHARED_TABS_KEY,
+    MM_SPAN_STATE_KEY,
     GROUP_COLORS,
     VALID_POSITIONS,
     DEFAULT_TAB_STRIP_STATE,
@@ -3112,6 +3510,9 @@
     deleteFolderGroup,
     toggleGroupCollapsed,
     buildOrderedTabRenderModel,
+    estimateTabWidthPx,
+    orderTabsForSpan,
+    computeMultiMonitorTabSlice,
   };
 
   if (typeof window !== "undefined") {

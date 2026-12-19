@@ -347,6 +347,14 @@ function resolveMultiMonitorRuntime() {
   };
 }
 
+function getWindowRoleForContents(mm, hubContents) {
+  if (!mm || !hubContents) return "primary";
+  if (mm.secondaryEntry && mm.secondaryEntry.hubContents === hubContents) {
+    return "secondary";
+  }
+  return "primary";
+}
+
 function broadcastMultiMonitorState(state) {
   for (const entry of [...activeHubs]) {
     const { win, hubContents } = entry;
@@ -355,7 +363,8 @@ function broadcastMultiMonitorState(state) {
       continue;
     }
     try {
-      hubContents.send("agy-multimonitor:state", state);
+      const windowRole = getWindowRoleForContents(multiMonitorController, hubContents);
+      hubContents.send("agy-multimonitor:state", { ...state, windowRole });
     } catch {}
   }
 }
@@ -1210,9 +1219,10 @@ function registerIpcHandlers(mgr) {
         }
         return { ok: false, changes: {} };
       },
-      "agy-multimonitor:get-state": () => {
+      "agy-multimonitor:get-state": (event) => {
         const mm = getMultiMonitorController(mgr);
-        return mm ? mm.getState() : { enabled: false, config: {} };
+        if (!mm) return { enabled: false, config: {}, windowRole: "primary" };
+        return { ...mm.getState(), windowRole: getWindowRoleForContents(mm, event?.sender) };
       },
       "agy-multimonitor:set-enabled": (_event, enabled) => {
         const mm = getMultiMonitorController(mgr);
