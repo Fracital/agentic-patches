@@ -5901,7 +5901,7 @@
   const THINKING_LEVEL_ORDER = ["off", "light", "low", "standard", "medium", "extended", "high", "heavy", "max"];
 
   function isMinimaxAdaptiveOnlyModel(modelId) {
-    return /^minimax-(?:m4(?:-highspeed)?|m3\.1-flash)$/i.test(String(modelId || "").replace(/^minimax:/i, ""));
+    return /^(?:minimax-(?:m4(?:-highspeed)?|m3\.1-flash)|deepseek-flash)$/i.test(String(modelId || "").replace(/^minimax:/i, ""));
   }
 
   function getAvailableThinkingLevels(state, activeId) {
@@ -6772,7 +6772,7 @@
 
       const sortModelsForProvider = (providerId, models) => {
         const orderMap = {
-          minimax: ["minimax-m4", "minimax-m3.1-flash", "minimax-m3", "minimax-m2.7", "minimax-m2.5"],
+          minimax: ["minimax-m4", "minimax-m3.1-flash", "minimax-m3", "deepseek-flash", "minimax-m2.7", "minimax-m2.5"],
           claude: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
           chatgpt: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
           aistudio: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
