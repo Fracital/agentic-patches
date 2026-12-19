@@ -3629,6 +3629,7 @@
     modal.appendChild(statusMsg);
 
     let activeDeviceFlow = "minimax";
+    let deviceLoginStarting = false;
 
     const pollDeviceLogin = (kind) => {
       stopPoll();
@@ -3659,25 +3660,44 @@
     };
 
     const startDeviceLogin = async (kind, startPath, body, label) => {
+      if (deviceLoginStarting) return;
+      deviceLoginStarting = true;
       activeDeviceFlow = kind;
       showStatus(`Starting ${label} sign-in...`);
       try {
         const st = await personaApiFetch(startPath, { method: "POST", body });
-        codeText.textContent = st.userCode || "";
-        openLink.href = st.verificationUriComplete || st.verificationUri || "";
+        const userCode = String(st?.userCode || "").trim();
+        const verifyUrl = String(st?.verificationUriComplete || st?.verificationUri || "").trim();
+        if (!userCode && !verifyUrl) {
+          throw new Error(st?.error || "Did not receive a sign-in URL or code from proxy.");
+        }
+        codeText.textContent = userCode;
+        openLink.href = verifyUrl;
         codeBox.style.display = "flex";
         copyBtn.onclick = () => {
           try {
-            navigator.clipboard.writeText(st.userCode || "");
+            navigator.clipboard.writeText(userCode);
             copyBtn.textContent = "Copied";
             setTimeout(() => { copyBtn.textContent = "Copy Code"; }, 1200);
           } catch {}
         };
-        if (openLink.href) { try { window.open(openLink.href, "_blank"); } catch {} }
         showStatus(`Approve ${label} sign-in in the browser with the code above.`);
+        if (verifyUrl) {
+          setTimeout(() => {
+            if (typeof window.agyAccountBridge?.openExternal === "function") {
+              Promise.resolve(window.agyAccountBridge.openExternal(verifyUrl)).catch(() => {
+                try { window.open(verifyUrl, "_blank", "noopener,noreferrer"); } catch {}
+              });
+            } else {
+              try { window.open(verifyUrl, "_blank", "noopener,noreferrer"); } catch {}
+            }
+          }, 0);
+        }
         pollDeviceLogin(kind);
       } catch (err) {
         showStatus(`${label} sign-in failed: ${err.message}`, true);
+      } finally {
+        deviceLoginStarting = false;
       }
     };
 
@@ -5226,13 +5246,20 @@
       headers: opts.body ? { "Content-Type": "application/json" } : undefined,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     };
+    if (typeof AbortSignal?.timeout === "function") {
+      fetchInit.signal = AbortSignal.timeout(8000);
+    }
     let resp = null;
     let lastResp = null;
     let lastErr = null;
     let usedBase = "";
     for (const base of candidates) {
       try {
-        const candidateResp = await fetch(`${base}${apiPath}`, fetchInit);
+        const candidateInit =
+          typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+            ? { ...fetchInit, signal: AbortSignal.timeout(8000) }
+            : fetchInit;
+        const candidateResp = await fetch(`${base}${apiPath}`, candidateInit);
         if (candidateResp.ok) {
           resp = candidateResp;
           usedBase = base;
@@ -5369,10 +5396,26 @@
       out.activeVariantId = typeof tv?.activeVariantId === "string" ? tv.activeVariantId.trim() : "";
       out.thinkingLevel = typeof tv?.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "";
       out.threadVariants = tvMap;
-    } else if (typeof pm.activeVariantId === "string") {
-      out.activeVariantId = pm.activeVariantId.trim();
-      if (typeof pm.thinkingLevel === "string") {
-        out.thinkingLevel = pm.thinkingLevel.trim();
+    } else {
+      const rawPending =
+        pm.pendingNewThreadVariant && typeof pm.pendingNewThreadVariant === "object"
+          ? pm.pendingNewThreadVariant
+          : null;
+      const pendingAgeMs = rawPending ? Date.now() - Number(rawPending.updatedAtMs || 0) : Infinity;
+      const hasFreshPending =
+        rawPending &&
+        typeof rawPending.activeVariantId === "string" &&
+        rawPending.activeVariantId.trim() &&
+        pendingAgeMs >= 0 &&
+        pendingAgeMs < 10 * 60_000;
+      if (hasFreshPending) {
+        out.activeVariantId = rawPending.activeVariantId.trim();
+        out.thinkingLevel = typeof rawPending.thinkingLevel === "string" ? rawPending.thinkingLevel.trim() : "";
+      } else if (typeof pm.activeVariantId === "string") {
+        out.activeVariantId = pm.activeVariantId.trim();
+        if (typeof pm.thinkingLevel === "string") {
+          out.thinkingLevel = pm.thinkingLevel.trim();
+        }
       }
     }
     if (pm.personaBaseModels && typeof pm.personaBaseModels === "object" && !Array.isArray(pm.personaBaseModels)) {
@@ -10352,7 +10395,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       'textarea, input, [contenteditable="true"], .surface-composer-card, [data-agy-role="composer"], [data-testid="model-selector-trigger"], form';
     const climbConflictPill = (startEl, baseLen) => {
       let cur = startEl;
-      for (let depth = 0; depth < 4; depth += 1) {
+      for (let depth = 0; depth < 6; depth += 1) {
         const parent = cur.parentElement;
         if (!(parent instanceof HTMLElement)) break;
         const tag = parent.tagName;
@@ -10365,23 +10408,24 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
       return cur;
     };
-    // Restore any previously over-hidden ancestor wrapping the chat composer, and
-    // upgrade already-hidden inner text spans to hide their outer [warning X] pill too.
+    const CONFLICT_PHRASE = "this conversation is also open in another app";
+    // Restore any previously over-hidden ancestor wrapping the chat composer, or any
+    // element React reused for a non-conflict message (such as a real error banner),
+    // and upgrade already-hidden inner text spans to hide their outer [warning X] pill too.
     for (const hiddenEl of document.querySelectorAll('[data-agy-hidden-conflict="1"]')) {
       if (!(hiddenEl instanceof HTMLElement)) continue;
-      if (hiddenEl.querySelector?.(CONFLICT_COMPOSER_SEL)) {
+      const rawText = (hiddenEl.textContent || "").trim();
+      if (hiddenEl.querySelector?.(CONFLICT_COMPOSER_SEL) || !rawText.toLowerCase().includes(CONFLICT_PHRASE)) {
         hiddenEl.style.removeProperty("display");
         hiddenEl.removeAttribute("data-agy-hidden-conflict");
         continue;
       }
-      const rawLen = (hiddenEl.textContent || "").trim().length;
-      const pill = climbConflictPill(hiddenEl, rawLen);
+      const pill = climbConflictPill(hiddenEl, rawText.length);
       if (pill !== hiddenEl && pill.getAttribute("data-agy-hidden-conflict") !== "1") {
         pill.style.setProperty("display", "none", "important");
         pill.setAttribute("data-agy-hidden-conflict", "1");
       }
     }
-    const CONFLICT_PHRASE = "this conversation is also open in another app";
     const conflictBanners = document.querySelectorAll('[role="alert"], [role="status"], div, p, span');
     for (const el of conflictBanners) {
       if (!(el instanceof HTMLElement) || el.getAttribute("data-agy-hidden-conflict") === "1") continue;

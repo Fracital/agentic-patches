@@ -1183,3 +1183,12 @@ test("bindTabDragHandlers drags horizontally and reorders tabOrder even when sta
   assert.deepEqual(committed?.tabOrder, ["b", "a", "c"]);
   assert.deepEqual(syncedOrder, ["b", "a", "c"]);
 });
+
+test("live.js conflict pill climbs up to 6 levels and unhides reused non-conflict alert slots", () => {
+  const liveSrc = fs.readFileSync(new URL("../patches/antigravity/live.js", import.meta.url), "utf8");
+  assert.match(liveSrc, /for \(let depth = 0; depth < 6; depth \+= 1\)/);
+  assert.match(liveSrc, /!rawText\.toLowerCase\(\)\.includes\(CONFLICT_PHRASE\)/);
+  assert.match(liveSrc, /hiddenEl\.style\.removeProperty\("display"\)/);
+  assert.match(liveSrc, /hiddenEl\.removeAttribute\("data-agy-hidden-conflict"\)/);
+  assert.match(liveSrc, /AbortSignal\.timeout\(8000\)/);
+});

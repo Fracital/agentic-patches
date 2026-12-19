@@ -2095,3 +2095,98 @@ test("trimMessagesToContextBudget truncates oversized tail tool_result and prese
   assert.equal(stageAttempts, 3);
   assert.equal(okOut.statusCode, 200);
 });
+
+test("AccountProxy keeps Go keep-alive sockets alive and hands off pendingNewThreadVariant to brand-new threads only", async () => {
+  const { AccountProxyManager } = require("../patches/antigravity/accountProxy.js");
+  const mgr = new AccountProxyManager({ port: 0 });
+  const savedConfig = { mods: { personaMod: true }, personaMod: {} };
+  mgr.getAgenticConfig = () => savedConfig;
+  mgr.saveAgenticConfig = (patch) => {
+    if (patch?.personaMod) {
+      savedConfig.personaMod = { ...savedConfig.personaMod, ...patch.personaMod };
+    }
+    return savedConfig;
+  };
+  mgr.buildPersonaStatePayload = (_cat, cid) => mgr.getPersonaSettings(cid);
+  mgr.getMinimaxLoginManager = () => ({
+    getCandidateAccounts: async () => [],
+    getAuthSummary: () => ({ connected: false }),
+    listAccounts: () => ({ activeAccountId: "", accounts: [] }),
+  });
+
+  // 1. Server timeouts must outlive Go http.Transport 90s idle pool.
+  const started = await mgr.ensureStarted();
+  try {
+    assert.ok(mgr.cloudCodeServer.keepAliveTimeout >= 120_000);
+    assert.ok(mgr.cloudCodeServer.headersTimeout > mgr.cloudCodeServer.keepAliveTimeout);
+    assert.equal(mgr.cloudCodeServer.requestTimeout, 0);
+    assert.ok(mgr.apiServer.keepAliveTimeout >= 120_000);
+    assert.ok(mgr.apiServer.headersTimeout > mgr.apiServer.keepAliveTimeout);
+    assert.equal(mgr.apiServer.requestTimeout, 0);
+    assert.ok(started.cloudCodePort > 0);
+  } finally {
+    await mgr.stop();
+  }
+
+  // 2. Selecting MiniMax with no conversationId stores pendingNewThreadVariant (not global activeVariantId).
+  const makeMockRes = () => {
+    const out = { status: 0, body: "", headers: {} };
+    out.writeHead = (code, h) => { out.status = code; out.headers = h || {}; };
+    out.write = () => {};
+    out.end = (chunk) => { out.body = String(chunk || ""); };
+    return out;
+  };
+  const cfgRes = makeMockRes();
+  await mgr.handlePersonaApiRequest(
+    "/_agy/persona/config",
+    { method: "POST", url: "/_agy/persona/config" },
+    cfgRes,
+    Buffer.from(JSON.stringify({ activeVariantId: "raw@minimax:MiniMax-M4", thinkingLevel: "medium" }), "utf8")
+  );
+  assert.equal(cfgRes.status, 200);
+  assert.equal(savedConfig.personaMod.activeVariantId, "");
+  assert.equal(savedConfig.personaMod.pendingNewThreadVariant?.activeVariantId, "raw@minimax:MiniMax-M4");
+  assert.equal(mgr.getPersonaSettings("").activeVariantId, "raw@minimax:MiniMax-M4");
+  assert.equal(mgr.getPersonaSettings("existing-conv-1").activeVariantId, "");
+
+  // 3. Existing multi-turn native thread must NOT consume pendingNewThreadVariant.
+  mgr.chooseCandidateOrder = () => [];
+  mgr.forwardOnce = async () => ({ statusCode: 200, headers: {}, initialRawBuffer: Buffer.from("{}") });
+  const makeReq = (url, cid, bodyObj) => {
+    const { Readable } = require("node:stream");
+    const r = Readable.from([Buffer.from(JSON.stringify(bodyObj), "utf8")]);
+    r.method = "POST";
+    r.url = url;
+    r.headers = cid ? { "x-conversation-id": cid } : {};
+    return r;
+  };
+  const existingReqRes = makeMockRes();
+  await mgr.handleProxyRequest(
+    "http://127.0.0.1:1",
+    makeReq("/v1internal:generateContent", "existing-conv-1", {
+      request: {
+        contents: [
+          { role: "user", parts: [{ text: "first" }] },
+          { role: "model", parts: [{ text: "reply" }] },
+          { role: "user", parts: [{ text: "second" }] },
+        ],
+      },
+    }),
+    existingReqRes
+  );
+  assert.equal(savedConfig.personaMod.pendingNewThreadVariant?.activeVariantId, "raw@minimax:MiniMax-M4");
+  assert.equal(savedConfig.personaMod.threadVariants?.["existing-conv-1"], undefined);
+
+  // 4. First turn of a brand-new thread promotes pendingNewThreadVariant into threadVariants[newCid] and clears pending.
+  const newThreadRes = makeMockRes();
+  await mgr.handleProxyRequest(
+    "http://127.0.0.1:1",
+    makeReq("/v1internal:generateContent", "new-conv-2", {
+      request: { contents: [{ role: "user", parts: [{ text: "hello minimax" }] }] },
+    }),
+    newThreadRes
+  );
+  assert.equal(savedConfig.personaMod.threadVariants?.["new-conv-2"]?.activeVariantId, "raw@minimax:MiniMax-M4");
+  assert.equal(savedConfig.personaMod.pendingNewThreadVariant, null);
+  assert.equal(newThreadRes.status, 401);
+});

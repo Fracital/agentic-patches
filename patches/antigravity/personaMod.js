@@ -601,14 +601,18 @@ function parseOAuthTokenGrant(body, previousRefreshToken, nowMs = Date.now()) {
 }
 
 async function postOAuthForm(endpoint, params, fetchImpl = fetch) {
-  const resp = await fetchImpl(endpoint, {
+  const fetchOpts = {
     method: "POST",
     headers: {
       Accept: "application/json",
       "Content-Type": "application/x-www-form-urlencoded",
     },
     body: new URLSearchParams(params).toString(),
-  });
+  };
+  if (typeof AbortSignal?.timeout === "function") {
+    fetchOpts.signal = AbortSignal.timeout(10_000);
+  }
+  const resp = await fetchImpl(endpoint, fetchOpts);
   let body = null;
   try {
     body = await resp.json();

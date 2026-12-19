@@ -703,21 +703,6 @@ function extractRequestModelFamily(reqUrl, reqBody) {
   return THIRD_PARTY_MODEL_RE.test(String(candidate).trim()) ? "thirdParty" : "gemini";
 }
 
-function isModelUnavailableResponse(statusCode, decodedText) {
-  const code = Number(statusCode || 0);
-  const text = String(decodedText || "");
-  if (code === 503) return true;
-  if (code === 404) {
-    return /model|not_found|not found|unavailable|requested entity/i.test(text);
-  }
-  if (code === 400) {
-    return /model.*(?:unavailable|not found|not supported)|does not have access to model|requested entity was not found/i.test(
-      text
-    );
-  }
-  return false;
-}
-
 function rewriteThirdPartyFallbackBody(reqUrl, reqBody) {
   if (!reqBody || !reqBody.length) return null;
   let pathname = "";
@@ -2892,12 +2877,37 @@ class AccountProxyManager {
       const preferredApiPort =
         Number.isInteger(envApiPort) && envApiPort > 0 && envApiPort <= 65535 ? envApiPort : 0;
 
+      const safeHandleProxyRequest = (upstream, req, res) => {
+        Promise.resolve(this.handleProxyRequest(upstream, req, res)).catch((err) => {
+          try {
+            if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+              const payload = JSON.stringify({
+                error: `Proxy request error: ${String(err?.message || err)}`,
+              });
+              res.writeHead(502, {
+                "Content-Type": "application/json",
+                "Content-Length": String(Buffer.byteLength(payload)),
+              });
+              res.end(payload);
+            } else if (!res.writableEnded && !res.destroyed) {
+              res.end();
+            }
+          } catch {}
+        });
+      };
+
       this.cloudCodeServer = http.createServer((req, res) => {
-        void this.handleProxyRequest(ccUpstream, req, res);
+        safeHandleProxyRequest(ccUpstream, req, res);
       });
       this.apiServer = http.createServer((req, res) => {
-        void this.handleProxyRequest(apiUpstream, req, res);
+        safeHandleProxyRequest(apiUpstream, req, res);
       });
+      for (const srv of [this.cloudCodeServer, this.apiServer]) {
+        // Outlive Go http.Transport's 90s idle keep-alive pool so pooled sockets are not reset mid-reuse.
+        srv.keepAliveTimeout = 120_000;
+        srv.headersTimeout = 125_000;
+        srv.requestTimeout = 0;
+      }
 
       await this.listenServerWithFallback(this.cloudCodeServer, preferredCcPort);
       await this.listenServerWithFallback(this.apiServer, preferredApiPort);
@@ -3643,6 +3653,7 @@ class AccountProxyManager {
   }
 
   async tryForwardToRemoteHub(earlyPath, req, res, reqBody) {
+    if (this.isDaemon) return false;
     if (!this.remoteSyncClient || typeof this.remoteSyncClient.callAccount !== "function") return false;
     if (req.headers?.["x-agy-remote-forwarded"] === "1") return false;
     if (req.method === "OPTIONS") return false;
@@ -3664,7 +3675,10 @@ class AccountProxyManager {
       }
     }
     try {
-      const data = await this.remoteSyncClient.callAccount(req.method || "GET", remotePath, parsedBody);
+      const fwdOpts = earlyPath.endsWith("/login/start")
+        ? { timeoutMs: 6000, retryOnAuth: false }
+        : { timeoutMs: 4500, retryOnAuth: false };
+      const data = await this.remoteSyncClient.callAccount(req.method || "GET", remotePath, parsedBody, fwdOpts);
       res.writeHead(200, {
         "Content-Type": "application/json",
         "Access-Control-Allow-Origin": "*",
@@ -4093,6 +4107,24 @@ class AccountProxyManager {
       pm.threadVariants && typeof pm.threadVariants === "object" && !Array.isArray(pm.threadVariants)
         ? pm.threadVariants
         : {};
+    const PENDING_NEW_THREAD_TTL_MS = 10 * 60_000;
+    const rawPending =
+      pm.pendingNewThreadVariant && typeof pm.pendingNewThreadVariant === "object"
+        ? pm.pendingNewThreadVariant
+        : null;
+    const pendingAgeMs = rawPending ? Date.now() - Number(rawPending.updatedAtMs || 0) : Infinity;
+    const pendingNewThreadVariant =
+      rawPending &&
+      typeof rawPending.activeVariantId === "string" &&
+      rawPending.activeVariantId.trim() &&
+      pendingAgeMs >= 0 &&
+      pendingAgeMs < PENDING_NEW_THREAD_TTL_MS
+        ? {
+            activeVariantId: rawPending.activeVariantId.trim(),
+            thinkingLevel: personaMod.normalizeThinkingLevel(rawPending.thinkingLevel || ""),
+            updatedAtMs: Number(rawPending.updatedAtMs || 0),
+          }
+        : null;
     let activeVariantId = "";
     let thinkingLevel = "";
     if (cid) {
@@ -4101,6 +4133,9 @@ class AccountProxyManager {
         activeVariantId = typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "";
         thinkingLevel = personaMod.normalizeThinkingLevel(tv.thinkingLevel || "");
       }
+    } else if (pendingNewThreadVariant) {
+      activeVariantId = pendingNewThreadVariant.activeVariantId;
+      thinkingLevel = pendingNewThreadVariant.thinkingLevel;
     } else {
       activeVariantId = typeof pm.activeVariantId === "string" ? pm.activeVariantId.trim() : "";
       thinkingLevel = personaMod.normalizeThinkingLevel(pm.thinkingLevel || "");
@@ -4111,6 +4146,7 @@ class AccountProxyManager {
       activeVariantId,
       thinkingLevel,
       threadVariants,
+      pendingNewThreadVariant,
       useMinimaxCodePrompt: pm.useMinimaxCodePrompt !== false,
       useMinimaxCodeToolDefs: pm.useMinimaxCodeToolDefs !== false,
       personaDir: typeof pm.personaDir === "string" ? pm.personaDir.trim() : "",
@@ -4252,6 +4288,27 @@ class AccountProxyManager {
             };
           }
           patch.threadVariants = personaMod.pruneThreadVariants(nextThreads, 200);
+        } else if (typeof body.activeVariantId === "string" || typeof body.thinkingLevel === "string") {
+          const curSettings = this.getPersonaSettings("");
+          const nextVariant =
+            typeof body.activeVariantId === "string" ? body.activeVariantId.trim() : curSettings.activeVariantId || "";
+          const nextThinking =
+            typeof body.thinkingLevel === "string"
+              ? personaMod.normalizeThinkingLevel(body.thinkingLevel)
+              : personaMod.normalizeThinkingLevel(curSettings.thinkingLevel || "");
+          if (!nextVariant) {
+            patch.activeVariantId = "";
+            patch.thinkingLevel = "";
+            patch.pendingNewThreadVariant = null;
+          } else {
+            patch.activeVariantId = "";
+            patch.thinkingLevel = "";
+            patch.pendingNewThreadVariant = {
+              activeVariantId: nextVariant,
+              thinkingLevel: nextThinking,
+              updatedAtMs: Date.now(),
+            };
+          }
         } else {
           if (typeof body.activeVariantId === "string") patch.activeVariantId = body.activeVariantId.trim();
           if (typeof body.thinkingLevel === "string") {
@@ -4497,8 +4554,44 @@ class AccountProxyManager {
       const explicitPersonaVariant = /^persona:/i.test(requestModelStr)
         ? requestModelStr.slice("persona:".length).trim()
         : "";
+      let resolvedActiveVariantId = pSettings.activeVariantId;
+      let resolvedThinkingLevel = pSettings.thinkingLevel;
+      if (
+        !explicitPersonaVariant &&
+        !isUtilityOrWorker &&
+        pSettings.enabled &&
+        conversationId &&
+        !resolvedActiveVariantId &&
+        !Object.prototype.hasOwnProperty.call(pSettings.threadVariants || {}, conversationId) &&
+        pSettings.pendingNewThreadVariant?.activeVariantId
+      ) {
+        const targetObj = parsedReqObj?.request && typeof parsedReqObj.request === "object" ? parsedReqObj.request : parsedReqObj;
+        const contents = Array.isArray(targetObj?.contents) ? targetObj.contents : [];
+        const hasPriorModelTurn = contents.some((c) => c && c.role === "model");
+        if (contents.length <= 2 || !hasPriorModelTurn) {
+          resolvedActiveVariantId = pSettings.pendingNewThreadVariant.activeVariantId;
+          resolvedThinkingLevel = pSettings.pendingNewThreadVariant.thinkingLevel || "";
+          const nextThreads = {
+            ...(pSettings.threadVariants || {}),
+            [conversationId]: {
+              activeVariantId: resolvedActiveVariantId,
+              thinkingLevel: resolvedThinkingLevel,
+              updatedAtMs: Date.now(),
+            },
+          };
+          this.saveAgenticConfig({
+            personaMod: {
+              threadVariants: personaMod.pruneThreadVariants(nextThreads, 200),
+              pendingNewThreadVariant: null,
+            },
+          });
+        }
+      }
       const activeVariantStr =
-        explicitPersonaVariant || (!isUtilityOrWorker && pSettings.enabled ? pSettings.activeVariantId : "");
+        explicitPersonaVariant || (!isUtilityOrWorker && pSettings.enabled ? resolvedActiveVariantId : "");
+      if (resolvedThinkingLevel !== pSettings.thinkingLevel) {
+        pSettings.thinkingLevel = resolvedThinkingLevel;
+      }
 
       if (activeVariantStr) {
         const parsedVariant = personaMod.parseVariantId(activeVariantStr);
@@ -5084,6 +5177,7 @@ class AccountProxyManager {
 
     let lastUpstream = null;
     const transientRetried = new Set();
+    const transient503Count = new Map();
     let fellBackToGemini = false;
     const profileByName = new Map(discoverProfiles().profiles.map((x) => [x.name, x]));
 
@@ -5231,12 +5325,15 @@ class AccountProxyManager {
         continue;
       }
       if (modelUnavailable && !hasMoreCandidates) {
-        if (attempt.statusCode === 503 && !transientRetried.has(profileName)) {
-          transientRetried.add(profileName);
-          attempt.abort?.();
-          await new Promise((r) => setTimeout(r, 600));
-          idx -= 1;
-          continue;
+        if (attempt.statusCode === 503) {
+          const prevCount = transient503Count.get(profileName) || 0;
+          if (prevCount < 2) {
+            transient503Count.set(profileName, prevCount + 1);
+            attempt.abort?.();
+            await new Promise((r) => setTimeout(r, prevCount === 0 ? 600 : 1500));
+            idx -= 1;
+            continue;
+          }
         }
         if (!fellBackToGemini && reqBody && reqBody.length > 0) {
           try {

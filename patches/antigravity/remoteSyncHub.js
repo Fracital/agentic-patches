@@ -1766,8 +1766,8 @@ class RemoteSyncClient {
     return this.requestJson("POST", "/account/bundle", bundle);
   }
 
-  callAccount(method, reqPath, body = null) {
-    return this.requestJson(method, reqPath, body);
+  callAccount(method, reqPath, body = null, opts = undefined) {
+    return this.requestJson(method, reqPath, body, opts);
   }
 
   onEvent(cb) {
