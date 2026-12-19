@@ -1999,6 +1999,7 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
 
     try {
       await client.start();
+      getProxyManager()?.setRemoteSyncClient?.(client);
     } catch (err) {
       console.warn("[CustomPatches] Remote sync client failed to start:", err?.message || err);
       triggerHeadlessSshBundleFallback(hostId, destination);
@@ -2065,6 +2066,9 @@ function onRemoteDisconnected(hostId) {
   if (client) {
     client.stop();
     remoteClientsByHostId.delete(hostId);
+  }
+  if (remoteClientsByHostId.size === 0) {
+    getProxyManager()?.setRemoteSyncClient?.(null);
   }
   suppressEchoByHostId.delete(hostId);
 }

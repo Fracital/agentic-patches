@@ -6121,6 +6121,8 @@
           }
         };
 
+        item.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
+        item.addEventListener("mousedown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
         item.addEventListener("click", selectLevel);
         item.addEventListener("keydown", (ev) => {
           const idx = items.indexOf(item);
@@ -6145,6 +6147,8 @@
         flyEl.appendChild(item);
       }
 
+      flyEl.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
+      flyEl.addEventListener("mousedown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
       flyEl.addEventListener("pointerenter", () => {
         clearEffortFlyoutCloseTimer();
         if (activeKaliFlyout && activeKaliFlyout.el === popEl) clearKaliFlyoutCloseTimer();
@@ -6308,6 +6312,18 @@
         }
       };
 
+      row.addEventListener("pointerdown", (ev) => {
+        if (popEl?.hasAttribute?.("data-agy-effort-flyout") || popEl?.hasAttribute?.("data-agy-provider-flyout") || popEl?.hasAttribute?.("data-agy-kali-flyout")) {
+          ev.stopPropagation();
+          ev.preventDefault();
+        }
+      });
+      row.addEventListener("mousedown", (ev) => {
+        if (popEl?.hasAttribute?.("data-agy-effort-flyout") || popEl?.hasAttribute?.("data-agy-provider-flyout") || popEl?.hasAttribute?.("data-agy-kali-flyout")) {
+          ev.stopPropagation();
+          ev.preventDefault();
+        }
+      });
       row.addEventListener("click", activateRow);
       row.addEventListener("keydown", (ev) => {
         if (hasEffort && ev.key === "ArrowRight") {
@@ -6450,6 +6466,8 @@
         }
         anchorEl.setAttribute("aria-expanded", "true");
         activeKaliFlyout = { el: flyEl, row: anchorEl, popEl, timer: null, onDocKey };
+        flyEl.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
+        flyEl.addEventListener("mousedown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
         flyEl.addEventListener("pointerenter", (ev) => {
           clearKaliFlyoutCloseTimer();
           if (ev.target === flyEl) clearEffortFlyoutCloseTimer();
@@ -6624,6 +6642,8 @@
         }
         anchorEl.setAttribute("aria-expanded", "true");
         activeKaliFlyout = { el: flyEl, row: anchorEl, popEl, timer: null, onDocKey };
+        flyEl.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
+        flyEl.addEventListener("mousedown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
         flyEl.addEventListener("pointerenter", (ev) => {
           clearKaliFlyoutCloseTimer();
           if (ev.target === flyEl) clearEffortFlyoutCloseTimer();
@@ -10178,12 +10198,35 @@ html.agy-custom-theme-active .agy-btn-primary {
     // 4. Text fallback if Antigravity renames the post-onboarding terms data-testid.
     const CONFLICT_COMPOSER_SEL =
       'textarea, input, [contenteditable="true"], .surface-composer-card, [data-agy-role="composer"], [data-testid="model-selector-trigger"], form';
-    // Restore any previously over-hidden ancestor that actually wraps the chat composer.
+    const climbConflictPill = (startEl, baseLen) => {
+      let cur = startEl;
+      for (let depth = 0; depth < 4; depth += 1) {
+        const parent = cur.parentElement;
+        if (!(parent instanceof HTMLElement)) break;
+        const tag = parent.tagName;
+        if (tag === "BODY" || tag === "HTML" || tag === "MAIN") break;
+        if (isOwnPatchElement(parent)) break;
+        if (parent.children.length > 4) break;
+        if (parent.querySelector?.(CONFLICT_COMPOSER_SEL)) break;
+        if ((parent.textContent || "").trim().length > baseLen + 24) break;
+        cur = parent;
+      }
+      return cur;
+    };
+    // Restore any previously over-hidden ancestor wrapping the chat composer, and
+    // upgrade already-hidden inner text spans to hide their outer [warning X] pill too.
     for (const hiddenEl of document.querySelectorAll('[data-agy-hidden-conflict="1"]')) {
       if (!(hiddenEl instanceof HTMLElement)) continue;
       if (hiddenEl.querySelector?.(CONFLICT_COMPOSER_SEL)) {
         hiddenEl.style.removeProperty("display");
         hiddenEl.removeAttribute("data-agy-hidden-conflict");
+        continue;
+      }
+      const rawLen = (hiddenEl.textContent || "").trim().length;
+      const pill = climbConflictPill(hiddenEl, rawLen);
+      if (pill !== hiddenEl && pill.getAttribute("data-agy-hidden-conflict") !== "1") {
+        pill.style.setProperty("display", "none", "important");
+        pill.setAttribute("data-agy-hidden-conflict", "1");
       }
     }
     const CONFLICT_PHRASE = "this conversation is also open in another app";
@@ -10205,17 +10248,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
       }
       if (childHasPhrase) continue;
-      let target = el;
-      const parent = el.parentElement;
-      if (
-        parent instanceof HTMLElement &&
-        !isOwnPatchElement(parent) &&
-        parent.children.length <= 2 &&
-        !parent.querySelector?.(CONFLICT_COMPOSER_SEL) &&
-        (parent.textContent || "").trim().length <= raw.length + 24
-      ) {
-        target = parent;
-      }
+      const target = climbConflictPill(el, raw.length);
       target.style.setProperty("display", "none", "important");
       target.setAttribute("data-agy-hidden-conflict", "1");
     }

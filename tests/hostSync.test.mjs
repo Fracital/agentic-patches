@@ -135,6 +135,27 @@ test("PC sync preserves localCloudCodePort, includes minimax-accounts.json, and 
   assert.match(liveSrc, /DEFAULT_PERSONA_PROXY_BASE = "http:\/\/127\.0\.0\.1:29413"/);
 });
 
+test("model unavailable failover, remoteSyncClient forwarding, conflict pill climb, and flyout pointerdown guard", () => {
+  const proxyPath = path.resolve("patches/antigravity/accountProxy.js");
+  const proxyMod = require(proxyPath);
+  const proxySrc = fs.readFileSync(proxyPath, "utf8");
+  const customSrc = fs.readFileSync(path.resolve("patches/antigravity/customPatches.js"), "utf8");
+  const liveSrc = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+
+  assert.equal(proxyMod.isModelUnavailableResponse(503, "Service unavailable"), true);
+  assert.equal(proxyMod.isModelUnavailableResponse(404, "Requested entity was not found"), true);
+  assert.equal(proxyMod.isModelUnavailableResponse(400, "model is unavailable for this account"), true);
+  assert.equal(proxyMod.isModelUnavailableResponse(200, "ok"), false);
+  assert.equal(proxyMod.isModelUnavailableResponse(400, "invalid JSON syntax"), false);
+
+  assert.match(proxySrc, /setRemoteSyncClient\(client\)/);
+  assert.match(proxySrc, /tryForwardToRemoteHub\(/);
+  assert.match(customSrc, /setRemoteSyncClient\?\.\(client\)/);
+  assert.match(customSrc, /setRemoteSyncClient\?\.\(null\)/);
+  assert.match(liveSrc, /const climbConflictPill = /);
+  assert.match(liveSrc, /flyEl\.addEventListener\("pointerdown", \(ev\) => \{ ev\.stopPropagation\(\); ev\.preventDefault\(\); \}\)/);
+});
+
 test("applyNeonModelLockToAvailableModels keeps/synthesizes visible Orchestrator model", () => {
   const proxyMod = require(path.resolve("patches/antigravity/accountProxy.js"));
   const applyLock = proxyMod.applyNeonModelLockToAvailableModels;
@@ -158,6 +179,7 @@ test("modelUnavailable failover, sync broadcast, and settings pane non-clipping 
   const proxyMod = require(path.resolve("patches/antigravity/accountProxy.js"));
   assert.equal(proxyMod.isModelUnavailableResponse(503, ""), true);
   assert.equal(proxyMod.isModelUnavailableResponse(404, '{"error":"Requested entity was not found"}'), true);
+  assert.equal(proxyMod.isModelUnavailableResponse(400, '{"error":"Model does not exist or is unavailable"}'), true);
   assert.equal(proxyMod.isModelUnavailableResponse(400, "model gemini-pro-orchestrator-neon is unavailable"), true);
   assert.equal(proxyMod.isModelUnavailableResponse(200, '{"ok":true}'), false);
   assert.equal(proxyMod.isModelUnavailableResponse(400, "invalid JSON syntax"), false);
@@ -171,4 +193,11 @@ test("modelUnavailable failover, sync broadcast, and settings pane non-clipping 
   const cssSrc = fs.readFileSync(path.resolve("patches/antigravity/live.css"), "utf8");
   assert.match(cssSrc, /#agy-appearance-panel\s*\{[^}]*flex:\s*0 0 auto;[^}]*overflow:\s*visible;/);
   assert.match(cssSrc, /#agy-models-persona-panel\s*\{[^}]*overflow:\s*visible;/);
+
+  const proxySrc = fs.readFileSync(path.resolve("patches/antigravity/accountProxy.js"), "utf8");
+  assert.match(proxySrc, /setRemoteSyncClient\(client\)/);
+  assert.match(proxySrc, /tryForwardToRemoteHub\(earlyPath, req, res, reqBody\)/);
+  assert.match(customSrc, /setRemoteSyncClient\?\.\(client\)/);
+  assert.match(customSrc, /setRemoteSyncClient\?\.\(null\)/);
+  assert.match(liveSrc, /const climbConflictPill = \(startEl, baseLen\) =>/);
 });

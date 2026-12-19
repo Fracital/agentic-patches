@@ -3566,6 +3566,46 @@ class AccountProxyManager {
     });
   }
 
+  setRemoteSyncClient(client) {
+    this.remoteSyncClient = client || null;
+  }
+
+  async tryForwardToRemoteHub(earlyPath, req, res, reqBody) {
+    if (!this.remoteSyncClient || typeof this.remoteSyncClient.callAccount !== "function") return false;
+    if (req.headers?.["x-agy-remote-forwarded"] === "1") return false;
+    if (req.method === "OPTIONS") return false;
+    let remotePrefix = null;
+    if (earlyPath.startsWith("/_agy/persona/")) remotePrefix = "/account/persona/";
+    else if (earlyPath.startsWith("/_agy/providers/")) remotePrefix = "/account/providers/";
+    else if (earlyPath.startsWith("/_agy/tokenmaxxing/")) remotePrefix = "/account/tokenmaxxing/";
+    if (!remotePrefix) return false;
+    const origPrefix = remotePrefix.replace(/^\/account\//, "/_agy/");
+    const qsIdx = String(req.url || "").indexOf("?");
+    const qs = qsIdx >= 0 ? String(req.url).slice(qsIdx) : "";
+    const remotePath = `${remotePrefix}${earlyPath.slice(origPrefix.length)}${qs}`;
+    let parsedBody = null;
+    if (reqBody && reqBody.length > 0 && req.method !== "GET" && req.method !== "HEAD") {
+      try {
+        parsedBody = JSON.parse(reqBody.toString("utf8"));
+      } catch {
+        return false;
+      }
+    }
+    try {
+      const data = await this.remoteSyncClient.callAccount(req.method || "GET", remotePath, parsedBody);
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      });
+      res.end(JSON.stringify(data ?? {}));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   resetPersonaManagersIfReloaded() {
     reloadPersonaModIfChanged();
     if (this._personaModGen !== personaModGeneration) {
@@ -4295,16 +4335,19 @@ class AccountProxyManager {
     } catch {}
 
     if (earlyPath.startsWith("/_agy/persona/")) {
+      if (await this.tryForwardToRemoteHub(earlyPath, req, res, reqBody)) return;
       await this.handlePersonaApiRequest(earlyPath, req, res, reqBody);
       return;
     }
 
     if (earlyPath.startsWith("/_agy/tokenmaxxing/")) {
+      if (await this.tryForwardToRemoteHub(earlyPath, req, res, reqBody)) return;
       await this.handleTokenmaxxingApiRequest(earlyPath, req, res, reqBody);
       return;
     }
 
     if (earlyPath.startsWith("/_agy/providers/")) {
+      if (await this.tryForwardToRemoteHub(earlyPath, req, res, reqBody)) return;
       await this.handleProvidersApiRequest(earlyPath, req, res, reqBody);
       return;
     }
@@ -5855,6 +5898,21 @@ function isRateLimitResponse(statusCode, bodyText) {
   if (statusCode === 429) return true;
   if (!bodyText) return false;
   return RATE_LIMIT_TEXT_RE.test(bodyText);
+}
+
+const MODEL_UNAVAILABLE_404_RE = /model|not[_\s-]?found|unavailable|requested entity/i;
+const MODEL_UNAVAILABLE_400_RE =
+  /model.*(?:unavailable|not found|not supported)|does not have access to model|requested entity was not found/i;
+
+function isModelUnavailableResponse(statusCode, bodyText) {
+  if (statusCode === 503) return true;
+  if (statusCode === 404) {
+    return !bodyText || MODEL_UNAVAILABLE_404_RE.test(bodyText);
+  }
+  if (statusCode === 400 && bodyText) {
+    return MODEL_UNAVAILABLE_400_RE.test(bodyText);
+  }
+  return false;
 }
 
 const SUSPENDED_TEXT_RE =
@@ -7817,6 +7875,7 @@ module.exports = {
   FALLBACK_OPENCODE_MODELS,
   decryptChromiumLinuxCookieValue,
   isRateLimitResponse,
+  isModelUnavailableResponse,
   parseCooldownMs,
   buildCombinedQuotaResponse,
   buildMergedBucketDescription,
