@@ -130,9 +130,12 @@ test("PC sync preserves localCloudCodePort, includes minimax-accounts.json, and 
   assert.match(proxySrc, /allowedStores = new Set\(\[[\s\S]*?"minimax-accounts\.json"/);
   assert.match(proxySrc, /const files = \[[\s\S]*?"minimax-accounts\.json"/);
   assert.match(proxySrc, /'minimaxAccounts': minimax_accounts, 'providerStores': provider_stores/);
-  assert.match(liveSrc, /async function resolvePersonaProxyBase\(/);
-  assert.match(liveSrc, /latestStatus\?\.localCloudCodePort \|\| latestStatus\?\.cloudCodePort/);
+  assert.match(liveSrc, /async function resolvePersonaProxyCandidates\(/);
+  assert.match(liveSrc, /LOCAL_PROXY_BASE_STORAGE_KEY = "agy\.localPersonaProxyBase\.v1"/);
+  assert.match(liveSrc, /latestStatus\?\.localCloudCodePort/);
   assert.match(liveSrc, /DEFAULT_PERSONA_PROXY_BASE = "http:\/\/127\.0\.0\.1:29413"/);
+  assert.match(customSrc, /window\.__agyPersonaProxyBase = "http:\/\/127\.0\.0\.1:/);
+  assert.match(customSrc, /localCloudCodePort:\s*localPort/);
 });
 
 test("model unavailable failover, remoteSyncClient forwarding, conflict pill climb, and flyout pointerdown guard", () => {

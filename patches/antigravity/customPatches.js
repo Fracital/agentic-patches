@@ -1990,7 +1990,11 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
           ...(evt.data && typeof evt.data === "object" ? evt.data : {}),
         });
       } else if (evt.type === "account") {
-        sendToLiveRemoteWindows(hostId, "agy-account:state-changed", evt.data);
+        const localPort = getProxyManager()?.cloudCodePort || null;
+        const enriched = evt.data && typeof evt.data === "object"
+          ? { ...evt.data, localCloudCodePort: localPort }
+          : evt.data;
+        sendToLiveRemoteWindows(hostId, "agy-account:state-changed", enriched);
         void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: false });
       } else if (evt.type === "hello") {
         void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: true });
@@ -2025,7 +2029,11 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
     } catch {}
     if (state?.accountStatus && primaryWc && !primaryWc.isDestroyed?.()) {
       try {
-        primaryWc.send("agy-account:state-changed", state.accountStatus);
+        const localPort = getProxyManager()?.cloudCodePort || null;
+        primaryWc.send("agy-account:state-changed", {
+          ...state.accountStatus,
+          localCloudCodePort: localPort,
+        });
       } catch {}
     }
     // Automatically pull devbox's Claude Desktop pool, plan-usage-history, and credentials by default on connect.
@@ -2165,6 +2173,13 @@ async function applyLivePatch(entry, preloadedBundle = null) {
 
   if (js) {
     try {
+      const localPort = Number(getProxyManager()?.cloudCodePort || 0);
+      if (Number.isFinite(localPort) && localPort > 0 && localPort <= 65535) {
+        await hubContents.executeJavaScript(
+          `window.__agyPersonaProxyBase = "http://127.0.0.1:${localPort}";`,
+          true
+        );
+      }
       await hubContents.executeJavaScript(js, true);
     } catch (err) {
       console.warn("[CustomPatches] Failed to inject live.js:", err?.message || err);

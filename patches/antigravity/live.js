@@ -5158,49 +5158,76 @@
   }
 
   const DEFAULT_PERSONA_PROXY_BASE = "http://127.0.0.1:29413";
+  const LOCAL_PROXY_BASE_STORAGE_KEY = "agy.localPersonaProxyBase.v1";
+  let lastWorkingPersonaProxyBase = "";
   let cachedPersonaState = null;
   let personaStatePromise = null;
 
-  async function resolvePersonaProxyBase() {
-    if (
-      typeof window !== "undefined" &&
-      typeof window.__agyPersonaProxyBase === "string" &&
-      window.__agyPersonaProxyBase.trim()
-    ) {
-      return window.__agyPersonaProxyBase.trim().replace(/\/+$/, "");
+  async function resolvePersonaProxyCandidates() {
+    const out = [];
+    const add = (raw) => {
+      if (typeof raw !== "string") return;
+      const clean = raw.trim().replace(/\/+$/, "");
+      if (clean && !out.includes(clean)) out.push(clean);
+    };
+    const addPort = (val) => {
+      const p = Number(val || 0);
+      if (Number.isFinite(p) && p > 0 && p <= 65535) add(`http://127.0.0.1:${p}`);
+    };
+
+    if (typeof window !== "undefined") {
+      add(window.__agyPersonaProxyBase);
     }
-    let port = Number(latestStatus?.localCloudCodePort || latestStatus?.cloudCodePort || 0);
-    if ((!Number.isFinite(port) || port <= 0) && typeof window !== "undefined" && typeof window.agyAccountBridge?.getStatus === "function") {
+    add(lastWorkingPersonaProxyBase);
+    addPort(latestStatus?.localCloudCodePort);
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        add(window.localStorage.getItem(LOCAL_PROXY_BASE_STORAGE_KEY) || "");
+      }
+    } catch {}
+    if (!latestStatus && typeof window !== "undefined" && typeof window.agyAccountBridge?.getStatus === "function") {
       try {
         const st = await window.agyAccountBridge.getStatus();
         if (st && typeof st === "object") {
-          if (!latestStatus) latestStatus = st;
-          port = Number(st.localCloudCodePort || st.cloudCodePort || 0);
+          latestStatus = st;
         }
       } catch {}
     }
-    if (Number.isFinite(port) && port > 0 && port <= 65535) {
-      return `http://127.0.0.1:${port}`;
-    }
-    return DEFAULT_PERSONA_PROXY_BASE;
+    addPort(latestStatus?.localCloudCodePort);
+    addPort(latestStatus?.cloudCodePort);
+    add(DEFAULT_PERSONA_PROXY_BASE);
+    return out;
   }
 
   async function personaApiFetch(apiPath, opts = {}) {
-    const primaryBase = await resolvePersonaProxyBase();
+    const candidates = await resolvePersonaProxyCandidates();
     const fetchInit = {
       method: opts.method || "GET",
       headers: opts.body ? { "Content-Type": "application/json" } : undefined,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     };
-    let resp;
-    try {
-      resp = await fetch(`${primaryBase}${apiPath}`, fetchInit);
-    } catch (err) {
-      if (primaryBase !== DEFAULT_PERSONA_PROXY_BASE) {
-        resp = await fetch(`${DEFAULT_PERSONA_PROXY_BASE}${apiPath}`, fetchInit);
-      } else {
-        throw err;
+    let resp = null;
+    let lastErr = null;
+    let usedBase = "";
+    for (const base of candidates) {
+      try {
+        resp = await fetch(`${base}${apiPath}`, fetchInit);
+        usedBase = base;
+        break;
+      } catch (err) {
+        lastErr = err;
       }
+    }
+    if (!resp) {
+      throw lastErr || new Error("Proxy unreachable");
+    }
+    if (/^http:\/\/127\.0\.0\.1:\d+$/.test(usedBase)) {
+      lastWorkingPersonaProxyBase = usedBase;
+      try {
+        if (typeof window !== "undefined" && window.localStorage) {
+          window.localStorage.setItem(LOCAL_PROXY_BASE_STORAGE_KEY, usedBase);
+        }
+      } catch {}
     }
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
