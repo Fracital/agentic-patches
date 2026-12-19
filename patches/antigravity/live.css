@@ -3535,69 +3535,57 @@ html.light #agy-settings-accounts-view {
   min-width: 0;
 }
 
-.agy-acct-plan[data-plan="ultra"],
-.agy-menu-plan[data-plan="ultra"] {
+.agy-acct-plan[data-plan="ultra"] {
   color: var(--agy-plan-ultra);
 }
 
-.agy-acct-plan[data-plan="pro"],
-.agy-menu-plan[data-plan="pro"] {
+.agy-acct-plan[data-plan="pro"] {
   color: var(--agy-plan-pro);
 }
 
-.agy-acct-plan[data-plan="max"],
-.agy-menu-plan[data-plan="max"] {
+.agy-acct-plan[data-plan="max"] {
   color: var(--agy-plan-max);
 }
 
-.agy-acct-plan[data-plan="enterprise"],
-.agy-menu-plan[data-plan="enterprise"] {
+.agy-acct-plan[data-plan="enterprise"] {
   color: var(--agy-plan-enterprise);
 }
 
-.agy-acct-plan[data-plan="standard"],
-.agy-menu-plan[data-plan="standard"] {
+.agy-acct-plan[data-plan="standard"] {
   color: var(--agy-plan-standard);
 }
 
-.agy-acct-plan[data-plan="free"],
-.agy-menu-plan[data-plan="free"] {
+.agy-acct-plan[data-plan="free"] {
   color: var(--agy-theme-fg-muted, var(--muted-foreground, var(--agy-m3-text-muted)));
   opacity: 0.9;
 }
 
-.agy-acct-plan[data-plan="minimax"],
-.agy-menu-plan[data-plan="minimax"] {
+.agy-acct-plan[data-plan="minimax"] {
   color: #e23b7c;
   font-weight: 500;
 }
 
-.agy-acct-plan[data-plan="claude"],
-.agy-menu-plan[data-plan="claude"] {
+.agy-acct-plan[data-plan="claude"] {
   color: #d97757;
   font-weight: 500;
 }
 
-.agy-acct-plan[data-plan="aistudio"],
-.agy-menu-plan[data-plan="aistudio"] {
+.agy-acct-plan[data-plan="aistudio"] {
   color: #60a5fa;
   font-weight: 500;
 }
 
-.agy-acct-plan[data-plan="opencode"],
-.agy-menu-plan[data-plan="opencode"] {
+.agy-acct-plan[data-plan="opencode"] {
   color: var(--agy-theme-fg-muted, #94a3b8);
   font-weight: 500;
 }
 
-.agy-acct-plan[data-plan="chatgpt"],
-.agy-menu-plan[data-plan="chatgpt"] {
+.agy-acct-plan[data-plan="chatgpt"] {
   color: #10a37f;
   font-weight: 500;
 }
 
-.agy-acct-plan[data-plan="tokenmaxxing"],
-.agy-menu-plan[data-plan="tokenmaxxing"] {
+.agy-acct-plan[data-plan="tokenmaxxing"] {
   color: #10b981;
   font-weight: 500;
 }
@@ -3627,8 +3615,7 @@ html.light #agy-settings-accounts-view {
   cursor: default;
 }
 
-.agy-acct-plan[data-plan="unknown"],
-.agy-menu-plan[data-plan="unknown"] {
+.agy-acct-plan[data-plan="unknown"] {
   color: var(--agy-theme-fg-muted, var(--muted-foreground, var(--agy-m3-text-muted)));
   opacity: 0.72;
 }

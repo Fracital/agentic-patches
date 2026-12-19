@@ -2520,9 +2520,10 @@
 
       const onPointerMove = (ev) => {
         if (!ptrState || ev.pointerId !== ptrState.pointerId) return;
-        const dxRaw = ev.clientX - ptrState.startX;
+        const coord = ptrState.vertical ? ev.clientY : ev.clientX;
+        const deltaRaw = coord - ptrState.startCoord;
         if (!ptrState.active) {
-          if (Math.abs(dxRaw) < 4) return;
+          if (Math.abs(deltaRaw) < 4) return;
           const sibEls = Array.from(ptrState.parent.children).filter(
             (el) => el.classList?.contains?.("agy-tab") && (el.dataset?.pinned === "1") === ptrState.pinned
           );
@@ -2532,36 +2533,43 @@
             return;
           }
           const rects = sibEls.map((el) => el.getBoundingClientRect());
+          const getStart = (r) => (ptrState.vertical ? r.top : r.left);
+          const getEnd = (r) => (ptrState.vertical ? r.bottom : r.right);
+          const getSize = (r) => (ptrState.vertical ? r.height : r.width);
           const draggedRect = rects[curIndex];
-          const firstLeft = rects[0].left;
-          const lastRight = rects[rects.length - 1].right;
+          const firstStart = getStart(rects[0]);
+          const lastEnd = getEnd(rects[rects.length - 1]);
+          const gap =
+            rects.length >= 2 ? Math.max(0, getStart(rects[1]) - getEnd(rects[0])) : 0;
           ptrState.siblings = sibEls.map((el, i) => ({
             el,
             id: el.dataset.convId || "",
-            left: rects[i].left,
-            width: rects[i].width,
-            center: rects[i].left + rects[i].width / 2,
+            start: getStart(rects[i]),
+            size: getSize(rects[i]),
+            center: getStart(rects[i]) + getSize(rects[i]) / 2,
           }));
           ptrState.curIndex = curIndex;
           ptrState.targetIndex = curIndex;
-          ptrState.draggedWidth = draggedRect.width;
-          ptrState.minDx = firstLeft - draggedRect.left;
-          ptrState.maxDx = lastRight - draggedRect.right;
+          ptrState.shiftDist = getSize(draggedRect) + gap;
+          ptrState.minDelta = firstStart - getStart(draggedRect);
+          ptrState.maxDelta = lastEnd - getEnd(draggedRect);
           ptrState.active = true;
           tabDragActive = true;
           tabEl.classList.add("agy-tab--dragging");
         }
 
-        const dx = Math.max(ptrState.minDx, Math.min(ptrState.maxDx, dxRaw));
-        tabEl.style.transform = `translate3d(${dx}px, 0, 0)`;
+        const delta = Math.max(ptrState.minDelta, Math.min(ptrState.maxDelta, deltaRaw));
+        tabEl.style.transform = ptrState.vertical
+          ? `translate3d(0, ${delta}px, 0)`
+          : `translate3d(${delta}px, 0, 0)`;
 
-        const dragCenter = ptrState.siblings[ptrState.curIndex].center + dx;
+        const dragCenter = ptrState.siblings[ptrState.curIndex].center + delta;
         let targetIndex = ptrState.curIndex;
-        if (dx > 0) {
+        if (delta > 0) {
           for (let i = ptrState.curIndex + 1; i < ptrState.siblings.length; i += 1) {
             if (dragCenter > ptrState.siblings[i].center) targetIndex = i;
           }
-        } else if (dx < 0) {
+        } else if (delta < 0) {
           for (let i = ptrState.curIndex - 1; i >= 0; i -= 1) {
             if (dragCenter < ptrState.siblings[i].center) targetIndex = i;
           }
@@ -2573,9 +2581,13 @@
           const sibEl = ptrState.siblings[i].el;
           sibEl.style.transition = "transform 150ms cubic-bezier(0.2, 0, 0, 1)";
           if (targetIndex > ptrState.curIndex && i > ptrState.curIndex && i <= targetIndex) {
-            sibEl.style.transform = `translate3d(-${ptrState.draggedWidth}px, 0, 0)`;
+            sibEl.style.transform = ptrState.vertical
+              ? `translate3d(0, -${ptrState.shiftDist}px, 0)`
+              : `translate3d(-${ptrState.shiftDist}px, 0, 0)`;
           } else if (targetIndex < ptrState.curIndex && i >= targetIndex && i < ptrState.curIndex) {
-            sibEl.style.transform = `translate3d(${ptrState.draggedWidth}px, 0, 0)`;
+            sibEl.style.transform = ptrState.vertical
+              ? `translate3d(0, ${ptrState.shiftDist}px, 0)`
+              : `translate3d(${ptrState.shiftDist}px, 0, 0)`;
           } else {
             sibEl.style.transform = "";
           }
@@ -2599,19 +2611,21 @@
         if (!parent) return;
         ev.preventDefault();
         if (ptrState) finishPtrDrag(false);
+        const vertical = state.position === "left" || state.position === "right";
         ptrState = {
           id: tab.id,
           pinned: tabEl.dataset.pinned === "1",
+          vertical,
           pointerId: ev.pointerId,
-          startX: ev.clientX,
+          startCoord: vertical ? ev.clientY : ev.clientX,
           el: tabEl,
           parent,
           siblings: [],
           curIndex: -1,
           targetIndex: -1,
-          draggedWidth: 0,
-          minDx: 0,
-          maxDx: 0,
+          shiftDist: 0,
+          minDelta: 0,
+          maxDelta: 0,
           active: false,
           onPointerMove,
           onPointerUp,

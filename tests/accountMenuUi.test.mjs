@@ -1052,6 +1052,10 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   const cssSrc = fs.readFileSync(path.resolve("/home/dev/src/agentic-patches/patches/antigravity/live.css"), "utf8");
   assert.match(tabStripSrc, /addEventListener\("dragstart", \(ev\) => ev\.preventDefault\(\)\)/);
   assert.match(tabStripSrc, /window\.addEventListener\("pointermove", onPointerMove, true\)/);
+  assert.match(tabStripSrc, /const vertical = state\.position === "left" \|\| state\.position === "right";/);
+  assert.match(tabStripSrc, /translate3d\(0,/);
+  assert.match(tabStripSrc, /shiftDist/);
+  assert.doesNotMatch(cssSrc, /\.agy-menu-plan\[data-plan="/);
   assert.match(cssSrc, /-webkit-user-drag:\s*none;/);
   assert.doesNotMatch(cssSrc, /\.agy-tab--dragging\s*\{[^}]*pointer-events:\s*none;/);
   assert.match(tabStripSrc, /applyActiveTabOptimistic,\s*\n\s*setMultiMonitorInfo:/);
