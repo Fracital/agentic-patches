@@ -293,7 +293,11 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
     const bridge = {
       isHotBridge: true,
       getState: () => callApi("GET", "/state"),
-      setEnabled: (enabled) => callApi("POST", "/set-enabled", { enabled: Boolean(enabled) }),
+      setEnabled: (enabled, opts) =>
+        callApi("POST", "/set-enabled", {
+          ...(opts && typeof opts === "object" ? opts : {}),
+          enabled: Boolean(enabled),
+        }),
       updateConfig: (partial) => callApi("POST", "/update-config", partial && typeof partial === "object" ? partial : {}),
       saveConfig: (partial) => callApi("POST", "/update-config", partial && typeof partial === "object" ? partial : {}),
       swapMonitors: () => callApi("POST", "/swap", {}),
@@ -379,6 +383,25 @@ function createHotMultiMonitorService(ctx, opts = {}) {
   const utilsMod = ctx?.utilsMod || null;
   const lsMod = ctx?.lsMod || null;
   const app = ctx?.app || null;
+  let windowBackendsMod = ctx?.windowBackendsMod || null;
+  let remoteWindowSecurityMod = ctx?.remoteWindowSecurityMod || null;
+  if (!windowBackendsMod || !remoteWindowSecurityMod) {
+    try {
+      const appPath = typeof app?.getAppPath === "function" ? app.getAppPath() : "";
+      if (appPath) {
+        if (!windowBackendsMod) {
+          try {
+            windowBackendsMod = require(path.join(appPath, "dist", "remote", "windowBackends.js"));
+          } catch {}
+        }
+        if (!remoteWindowSecurityMod) {
+          try {
+            remoteWindowSecurityMod = require(path.join(appPath, "dist", "remote", "remoteWindowSecurity.js"));
+          } catch {}
+        }
+      }
+    } catch {}
+  }
 
   const mmPath = path.join(patchDir, "multiMonitor.js");
   if (!fs.existsSync(mmPath)) {
@@ -436,6 +459,8 @@ function createHotMultiMonitorService(ctx, opts = {}) {
     electron: electronMod,
     utilsMod,
     lsMod,
+    windowBackendsMod,
+    remoteWindowSecurityMod,
     loadConfig,
     saveConfig,
     broadcastFn: (state) => {
@@ -518,7 +543,7 @@ function createHotMultiMonitorService(ctx, opts = {}) {
         const body = await readJsonBody(req);
         switch (urlObj.pathname) {
           case "/set-enabled":
-            sendJson(200, controller.setEnabled(Boolean(body.enabled)));
+            sendJson(200, controller.setEnabled(Boolean(body.enabled), body));
             return;
           case "/update-config":
             sendJson(200, controller.updateConfig(body));

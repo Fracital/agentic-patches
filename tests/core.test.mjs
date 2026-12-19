@@ -3481,13 +3481,19 @@ test("neonModelLock locks picker to Orchestrator, Gemini Neon Medium/Low, and Cl
   assert.ok(locked.models["gemini-4-hydrogen-tiered-high"], "tiered orchestrator helper model must be preserved");
   assert.ok(locked.models["gemini-3-flash"], "utility models must be preserved");
   assert.ok(locked.models["gemini-nano-banana-3"], "image generation models must be preserved");
-  assert.equal(locked.models["gemini-4-neon-high"], undefined);
-  assert.equal(locked.models["gemini-4-neon-xhigh"], undefined);
+  for (const blockedId of [
+    "gemini-4-neon-high",
+    "gemini-4-neon-xhigh",
+    "gemini-4-orchestrator-high",
+    "gemini-4-carbon-medium",
+    "claude-sonnet-5-5-high",
+    "claude-opus-5-5-high",
+  ]) {
+    assert.ok(locked.models[blockedId], `${blockedId} must stay in models catalog for key resolution`);
+    assert.equal(locked.models[blockedId].isInternal, true, `${blockedId} must be marked isInternal`);
+    assert.equal(locked.models[blockedId].isRecommended, false, `${blockedId} must not be recommended`);
+  }
   assert.ok(locked.models["gemini-4-hydrogen-medium"]);
-  assert.equal(locked.models["gemini-4-orchestrator-high"], undefined);
-  assert.equal(locked.models["gemini-4-carbon-medium"], undefined);
-  assert.equal(locked.models["claude-sonnet-5-5-high"], undefined);
-  assert.equal(locked.models["claude-opus-5-5-high"], undefined);
 
   assert.deepEqual(locked.agentModelSorts[0].groups[0].modelIds, [
     "gemini-4-neon-medium",

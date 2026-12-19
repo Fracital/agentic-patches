@@ -1396,7 +1396,7 @@
     function applyPanesLocally(payload) {
       if (typeof window === "undefined" || !payload || typeof payload !== "object") return false;
       const effectiveCfg = getEffectiveState().config;
-      const forceReasons = new Set(["enable", "secondary-loaded", "nav", "manual", "pane-report"]);
+      const forceReasons = new Set(["enable", "secondary-loaded", "manual"]);
       const allowStaleDisabled =
         payload.merged !== true &&
         (payload.role === "primary" || payload.role === "secondary") &&
@@ -1507,11 +1507,16 @@
         if (!bridge || typeof bridge.reportWindowPanes !== "function") return;
         const state = getEffectiveState();
         const parsed = parseConversationsFromPath(window.location.pathname, window.location.search);
+        const pinnedIds =
+          typeof window.__agyTabStrip?.getPinnedIds === "function"
+            ? window.__agyTabStrip.getPinnedIds()
+            : [];
         void Promise.resolve(
           bridge.reportWindowPanes({
             role: state.windowRole,
             ids: parsed.ids,
             focusedId: parsed.focusedId || parsed.ids[0] || "",
+            pinnedIds,
             url: `${window.location.pathname}${window.location.search}`,
           })
         ).catch(() => {});

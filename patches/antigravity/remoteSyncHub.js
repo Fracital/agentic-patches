@@ -48,11 +48,45 @@ const SAFE_DESTINATION_RE = /^[A-Za-z0-9._@:\[\]-]+$/;
 /** Return true if a storage key belongs to the synced UI layout/project set. */
 function isSyncedStorageKey(key) {
   if (typeof key !== "string" || !key) return false;
+  if (key === "agy.mods.v1") return true;
   if (SYNC_STORAGE_EXACT_KEY_SET.has(key)) return true;
   for (let i = 0; i < SYNC_STORAGE_PREFIXES.length; i += 1) {
     if (key.startsWith(SYNC_STORAGE_PREFIXES[i])) return true;
   }
+  if (/(?:model|thinking)/i.test(key) && !/(?:token|secret|auth|cookie|key|password)/i.test(key)) {
+    return true;
+  }
   return false;
+}
+
+function mergeSyncedModsIntoAgenticConfig(rawModsJson) {
+  try {
+    const parsedMods = typeof rawModsJson === "string" ? JSON.parse(rawModsJson) : rawModsJson;
+    if (!parsedMods || typeof parsedMods !== "object" || Array.isArray(parsedMods)) return false;
+    const cfgDir = process.env.AGENTIC_PATCHES_CONFIG_DIR
+      ? path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR)
+      : process.platform === "win32"
+        ? path.join(process.env.APPDATA || path.join(getHome(), "AppData", "Roaming"), "agentic-patches")
+        : process.platform === "darwin"
+          ? path.join(getHome(), "Library", "Application Support", "agentic-patches")
+          : path.join(process.env.XDG_CONFIG_HOME || path.join(getHome(), ".config"), "agentic-patches");
+    const cfgPath = path.join(cfgDir, "config.json");
+    const cur = readJsonObjectSafe(cfgPath) || {};
+    const curMods = cur.mods && typeof cur.mods === "object" && !Array.isArray(cur.mods) ? cur.mods : {};
+    const cleanMods = { ...curMods };
+    let changed = false;
+    for (const [k, v] of Object.entries(parsedMods)) {
+      if (typeof v === "boolean" && cleanMods[k] !== v) {
+        cleanMods[k] = v;
+        changed = true;
+      }
+    }
+    if (!changed) return false;
+    writeJsonAtomic(cfgPath, { ...cur, mods: cleanMods }, 0o600);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function getHome() {
@@ -573,6 +607,9 @@ class RemoteSyncHubServer {
     this.snapshotLoaded = true;
     writeJsonAtomic(this.storagePath, fullObj, 0o600);
     this.lastStorageStatSig = statSigSync(this.storagePath);
+    if (Object.prototype.hasOwnProperty.call(filteredChanges, "agy.mods.v1")) {
+      mergeSyncedModsIntoAgenticConfig(filteredChanges["agy.mods.v1"]);
+    }
 
     if (this.onLocalStorageUpdate) {
       try {

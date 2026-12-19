@@ -83,6 +83,7 @@ test("applyNeonModelLockToAvailableModels keeps only low/medium thinking, forces
       "gemini-4-carbon": { displayName: "Gemini 4 Carbon", isRecommended: true },
       "orchestrator-gemini-hydrogen": { displayName: "Orchestrator Hydrogen" },
       "gemini-4-neon-high": { displayName: "Gemini 4 Neon High" },
+      "gemini-helium-high": { displayName: "Gemini Helium (High)", model: "MODEL_PLACEHOLDER_M556" },
       "gemini-4-neon-minimal": { displayName: "Gemini 4 Neon Minimal" },
       "gemini-4-neon-none": { displayName: "Gemini 4 Neon None" },
       "gemini-4-neon-off": { displayName: "Gemini 4 Neon Off" },
@@ -175,7 +176,7 @@ test("applyNeonModelLockToAvailableModels keeps only low/medium thinking, forces
   assert.equal(out.defaultOverrideModelConfig.temperature, 0.2);
   assert.equal(originalOverrideConfig.modelId, "gemini-4-carbon");
 
-  assert.deepEqual(Object.keys(out.models).sort(), [
+  const allowedIds = [
     "claude-sonnet-4.5-medium",
     "gemini-3-flash",
     "gemini-4-neon-low",
@@ -183,7 +184,25 @@ test("applyNeonModelLockToAvailableModels keeps only low/medium thinking, forces
     "orchestrator-gemini-hydrogen",
     "orchestrator-neon-medium",
     "proactive-observer",
-  ]);
+  ];
+  const blockedIds = [
+    "claude-opus-4",
+    "claude-sonnet-4.5-high",
+    "custom-model",
+    "gemini-3-pro",
+    "gemini-4-carbon",
+    "gemini-4-neon-high",
+    "gemini-4-neon-minimal",
+    "gemini-4-neon-none",
+    "gemini-4-neon-off",
+    "gemini-helium-high",
+  ];
+  assert.deepEqual(Object.keys(out.models).sort(), [...allowedIds, ...blockedIds].sort());
+  for (const id of blockedIds) {
+    assert.equal(out.models[id].isInternal, true, `expected isInternal=true for ${id}`);
+    assert.equal(out.models[id].isRecommended, false, `expected isRecommended=false for ${id}`);
+  }
+  assert.equal(out.models["gemini-helium-high"].model, "MODEL_PLACEHOLDER_M556");
   assert.equal(out.models["gemini-4-neon-medium"].isRecommended, true);
   assert.equal(out.models["gemini-4-neon-low"].isRecommended, false);
   assert.equal(out.models["orchestrator-neon-medium"].isRecommended, false);
@@ -315,6 +334,47 @@ test("rewriteLockedGenerateBody clamps high thinking levels and budgets while ke
   assert.equal(out, input);
 });
 
+test("rewriteLockedGenerateBody skips model rewrite when thoughtSignature is present and exempts sonar/worker", () => {
+  const signedPayload = {
+    model: "gemini-4-carbon-medium",
+    request: {
+      contents: [
+        { role: "model", parts: [{ thought: true, thoughtSignature: "sig-abc123", text: "" }] },
+      ],
+    },
+  };
+  const signedIn = Buffer.from(JSON.stringify(signedPayload), "utf8");
+  const signedOut = JSON.parse(rewriteLockedGenerateBody(GENERATE_URL, signedIn).toString("utf8"));
+  assert.equal(signedOut.model, "gemini-4-carbon-medium");
+
+  for (const helper of ["gemini-4-hydrogen-sonar", "gemini-flash-worker-agy"]) {
+    const out = runRewrite(GENERATE_URL, { model: helper });
+    assert.equal(out.model, helper, `expected exempt helper: ${helper}`);
+  }
+});
+
+test("rewriteLockedGenerateBody skips model swap when thoughtSignature is present and allows worker/sonar models", () => {
+  assert.equal(isNeonLockAllowedModel("gemini-4-hydrogen-sonar"), true);
+  assert.equal(isNeonLockAllowedModel("gemini-flash-worker-agy"), true);
+
+  const signedBody = Buffer.from(
+    JSON.stringify({
+      model: "gemini-4-neon-high",
+      request: {
+        contents: [
+          {
+            role: "model",
+            parts: [{ thoughtSignature: "abc123sig", text: "prior turn" }],
+          },
+        ],
+      },
+    }),
+    "utf8"
+  );
+  const out = rewriteLockedGenerateBody(GENERATE_URL, signedBody);
+  assert.equal(JSON.parse(out.toString("utf8")).model, "gemini-4-neon-high");
+});
+
 test("applyDefaultNeonMediumToAvailableModels defaults to neon medium and includes orchestrators even when unlocked", () => {
   const payload = {
     defaultAgentModelId: "gemini-4-neon-high",
@@ -355,4 +415,25 @@ test("applyDefaultNeonMediumToAvailableModels defaults to neon medium and includ
     "gemini-4-neon-high",
     "gemini-4-carbon-high",
   ]);
+});
+
+test("rewriteLockedGenerateBody skips model rewrite when thoughtSignature is present and preserves sonar/worker helpers", () => {
+  const multiTurn = {
+    model: "gemini-4-carbon-high",
+    request: {
+      contents: [
+        {
+          role: "model",
+          parts: [{ thoughtSignature: "opaque-sig-abc", text: "prior step" }],
+        },
+      ],
+    },
+  };
+  const out = runRewrite(STREAM_GENERATE_URL, multiTurn);
+  assert.equal(out.model, "gemini-4-carbon-high");
+
+  for (const helper of ["gemini-4-hydrogen-sonar", "gemini-flash-worker-agy"]) {
+    const res = runRewrite(GENERATE_URL, { model: helper });
+    assert.equal(res.model, helper);
+  }
 });

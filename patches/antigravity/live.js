@@ -280,48 +280,12 @@
       window.__agyMultiMonitorUi?.destroy?.();
     } else if (window.__agyMultiMonitorUi) {
       initMultiMonitorAndTabStrip();
-  let tabAutocompleteHandle = null;
-  if (window.__agyTabAutocomplete && typeof window.__agyTabAutocomplete.createTabAutocomplete === "function") {
-    try {
-      tabAutocompleteHandle = window.__agyTabAutocomplete.createTabAutocomplete({
-        isEnabled: () => isModEnabled("tabAutocomplete"),
-        requestCompletion: async (payload, signal) => {
-          const hot = window.__agyMmHotBridge;
-          if (hot && typeof hot.tabComplete === "function") {
-            return hot.tabComplete(payload, signal);
-          }
-          if (typeof window.electronNative?.agyTabComplete === "function") {
-            return window.electronNative.agyTabComplete(payload);
-          }
-          return { suggestion: "" };
-        },
-      });
-    } catch {}
-  }
     }
     if (!isModEnabled("browserTabBar")) {
       window.__agyTabStrip?.destroy?.();
       tabStripAndMmBound = false;
     } else if (window.__agyTabStrip) {
       initMultiMonitorAndTabStrip();
-  let tabAutocompleteHandle = null;
-  if (window.__agyTabAutocomplete && typeof window.__agyTabAutocomplete.createTabAutocomplete === "function") {
-    try {
-      tabAutocompleteHandle = window.__agyTabAutocomplete.createTabAutocomplete({
-        isEnabled: () => isModEnabled("tabAutocomplete"),
-        requestCompletion: async (payload, signal) => {
-          const hot = window.__agyMmHotBridge;
-          if (hot && typeof hot.tabComplete === "function") {
-            return hot.tabComplete(payload, signal);
-          }
-          if (typeof window.electronNative?.agyTabComplete === "function") {
-            return window.electronNative.agyTabComplete(payload);
-          }
-          return { suggestion: "" };
-        },
-      });
-    } catch {}
-  }
     }
   }
 
@@ -341,6 +305,14 @@
     if (modsTabActive) renderModsViewContent();
     lastFullWalkAt = 0;
     runDomPass(true);
+
+    try {
+      const modsJson = JSON.stringify(cleanMods);
+      window.localStorage?.setItem?.("agy.mods.v1", modsJson);
+      if (typeof window.agyAccountBridge?.pushStorage === "function") {
+        void Promise.resolve(window.agyAccountBridge.pushStorage({ "agy.mods.v1": modsJson })).catch(() => {});
+      }
+    } catch {}
 
     if (typeof window.agyAccountBridge?.saveConfig === "function") {
       try {
@@ -1119,11 +1091,84 @@
     menu.style.left = `${Math.round(left)}px`;
     menu.style.top = `${Math.round(top)}px`;
 
-    // Flip floating submenus left when close to the right edge so they never clip off-screen.
-    const subSide = left + mRect.width + 230 > vw ? "left" : "right";
+    // Flip floating submenus left/right and clamp vertically so they never clip off-screen.
+    const menuRect = menu.getBoundingClientRect();
+    const defaultPlacement = computeSubmenuPlacement({
+      menuRect,
+      wrapRect: menuRect,
+      subWidth: 240,
+      subHeight: 200,
+      viewportWidth: vw,
+      viewportHeight: vh,
+    });
+    menu.dataset.subSide = defaultPlacement.side;
     for (const sub of menu.querySelectorAll(".agy-menu-submenu")) {
-      sub.dataset.side = subSide;
+      positionSubmenu(sub.parentElement, sub);
     }
+  }
+
+  // agy-submenu-placement:start
+  function computeSubmenuPlacement({
+    menuRect,
+    wrapRect,
+    subWidth = 236,
+    subHeight = 200,
+    viewportWidth = 1280,
+    viewportHeight = 800,
+    gap = 6,
+    margin = 12,
+  }) {
+    const mLeft = Number(menuRect?.left || 0);
+    const mRight = Number(menuRect?.right || 0);
+    const wTop = Number(wrapRect?.top ?? menuRect?.top ?? 0);
+    const vw = Math.max(1, Number(viewportWidth || 1280));
+    const vh = Math.max(1, Number(viewportHeight || 800));
+    const sw = Math.max(0, Number(subWidth || 236));
+    const sh = Math.max(0, Number(subHeight || 200));
+
+    const spaceRight = vw - mRight - margin;
+    const spaceLeft = mLeft - margin;
+    let side = "right";
+    if (spaceRight >= sw + gap) {
+      side = "right";
+    } else if (spaceLeft >= sw + gap) {
+      side = "left";
+    } else {
+      side = spaceLeft > spaceRight ? "left" : "right";
+    }
+
+    const maxHeight = Math.max(160, vh - margin * 2);
+    const effHeight = Math.min(sh, maxHeight);
+    let top = -6;
+    if (wTop + top + effHeight > vh - margin) {
+      top = vh - margin - effHeight - wTop;
+    }
+    if (wTop + top < margin) {
+      top = margin - wTop;
+    }
+    return { side, top, maxHeight };
+  }
+  // agy-submenu-placement:end
+
+  function positionSubmenu(wrap, sub) {
+    if (!sub || !wrap) return;
+    const hostMenu = document.getElementById(MENU_ID);
+    if (!hostMenu) return;
+    const menuRect = hostMenu.getBoundingClientRect();
+    const wrapRect = wrap.getBoundingClientRect();
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const placement = computeSubmenuPlacement({
+      menuRect,
+      wrapRect,
+      subWidth: sub.offsetWidth || 236,
+      subHeight: sub.offsetHeight || 200,
+      viewportWidth: vw,
+      viewportHeight: vh,
+    });
+    sub.dataset.side = placement.side;
+    sub.style.top = `${Math.round(placement.top)}px`;
+    sub.style.maxHeight = `${Math.round(placement.maxHeight)}px`;
   }
 
   const EMAIL_TEXT_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
@@ -1259,7 +1304,9 @@
       const isSshRole = el.dataset?.agyRole === "ssh-pill";
       const txt = isSshRole ? "" : (el.textContent || "").replace(/\s+/g, " ").trim();
       const aria = isSshRole ? "" : (el.getAttribute("aria-label") || "").trim();
-      const isSettings = !isSshRole && (/^settings$/i.test(txt) || /^settings$/i.test(aria));
+      const isAlreadyHiddenSettings = el.dataset?.agyHiddenNativeSettings === "1";
+      const isSettings =
+        isAlreadyHiddenSettings || (!isSshRole && (/^settings$/i.test(txt) || /^settings$/i.test(aria)));
       const isSsh = isSshRole || (/^ssh:\s*\S+/i.test(txt) && txt.length <= 48);
       if (!isSettings && !isSsh) continue;
       if (
@@ -1269,21 +1316,25 @@
       ) {
         continue;
       }
-      const rect = el.getBoundingClientRect();
-      if (rect.width < 20 || rect.height < 16 || rect.height > 80) continue;
-      if (rect.left < 0 || rect.right > 420) continue;
-      if (rect.top < vh * 0.45) continue;
+      if (!isAlreadyHiddenSettings) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 20 || rect.height < 16 || rect.height > 80) continue;
+        if (rect.left < 0 || rect.right > 420) continue;
+        if (rect.top < vh * 0.45) continue;
 
-      if (isSettings) {
-        if (rect.bottom > settingsBottom) {
-          settingsBottom = rect.bottom;
-          settingsBtn = el;
+        if (isSettings) {
+          if (rect.bottom > settingsBottom) {
+            settingsBottom = rect.bottom;
+            settingsBtn = el;
+          }
+        } else {
+          if (rect.bottom > sshBottom) {
+            sshBottom = rect.bottom;
+            sshBtn = el;
+          }
         }
-      } else {
-        if (rect.bottom > sshBottom) {
-          sshBottom = rect.bottom;
-          sshBtn = el;
-        }
+      } else if (!settingsBtn) {
+        settingsBtn = el;
       }
     }
 
@@ -1316,7 +1367,43 @@
     }
 
     if (!target.parentElement || target.parentElement === document.body) return null;
-    return { parent: target.parentElement };
+    return { parent: target.parentElement, settingsBtn };
+  }
+
+  function restoreHiddenNativeSidebarSettings() {
+    for (const el of document.querySelectorAll("[data-agy-hidden-native-settings='1']")) {
+      el.removeAttribute("data-agy-hidden-native-settings");
+    }
+    for (const wrap of document.querySelectorAll("[data-agy-hidden-native-settings-wrap='1']")) {
+      wrap.removeAttribute("data-agy-hidden-native-settings-wrap");
+    }
+  }
+
+  function syncNativeSidebarSettingsVisibility(settingsBtn) {
+    const shouldHide = isModEnabled("darcyIdentity") || isModEnabled("browserTabBar");
+    if (!shouldHide) {
+      restoreHiddenNativeSidebarSettings();
+      return;
+    }
+    const targetBtn =
+      settingsBtn ||
+      findNativeSidebarButton((el) => {
+        if (el.dataset?.agyHiddenNativeSettings === "1") return true;
+        const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+        const aria = (el.getAttribute("aria-label") || "").trim();
+        return /^settings$/i.test(txt) || /^settings$/i.test(aria);
+      });
+    if (!(targetBtn instanceof HTMLElement)) return;
+    targetBtn.dataset.agyHiddenNativeSettings = "1";
+    const parent = targetBtn.parentElement;
+    if (
+      parent &&
+      parent !== document.body &&
+      parent.children.length === 1 &&
+      !parent.querySelector(`#${SIDEBAR_PROFILE_BAR_ID}`)
+    ) {
+      parent.dataset.agyHiddenNativeSettingsWrap = "1";
+    }
   }
 
   function updateSidebarProfileBarContent(bar) {
@@ -1401,23 +1488,30 @@
     let bar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
     if (!isModEnabled("darcyIdentity")) {
       if (bar) bar.remove();
+      syncNativeSidebarSettingsVisibility(null);
       return;
     }
     if (bar && bar.isConnected && bar.nextElementSibling === null) {
       updateSidebarProfileBarContent(bar);
+      syncNativeSidebarSettingsVisibility(null);
       return;
     }
     const target = findMainSidebarFooterTarget();
-    if (!target) return;
+    if (!target) {
+      syncNativeSidebarSettingsVisibility(null);
+      return;
+    }
     if (!bar) {
       bar = buildSidebarProfileBar();
       target.parent.appendChild(bar);
+      syncNativeSidebarSettingsVisibility(target.settingsBtn);
       return;
     }
     if (bar.parentElement !== target.parent || bar.nextElementSibling !== null) {
       target.parent.appendChild(bar);
     }
     updateSidebarProfileBarContent(bar);
+    syncNativeSidebarSettingsVisibility(target.settingsBtn);
   }
 
   function buildProfileAvatarEl(profile, fallbackLabel) {
@@ -2805,6 +2899,7 @@
           openSubmenuKey = isOpen ? null : label;
           wrap.dataset.open = isOpen ? "0" : "1";
           trigger.setAttribute("aria-expanded", isOpen ? "false" : "true");
+          if (!isOpen) positionSubmenu(wrap, sub);
         },
       });
       trigger.setAttribute("aria-haspopup", "menu");
@@ -2813,6 +2908,7 @@
       const sub = document.createElement("div");
       sub.className = "agy-menu-submenu";
       sub.setAttribute("role", "menu");
+      sub.dataset.side = document.getElementById(MENU_ID)?.dataset?.subSide || "right";
       buildItems(sub);
       if (openSubmenuKey === label) {
         wrap.dataset.open = "1";
@@ -2833,9 +2929,11 @@
         openSubmenuKey = label;
         wrap.dataset.open = "1";
         trigger.setAttribute("aria-expanded", "true");
+        positionSubmenu(wrap, sub);
       };
 
       wrap.addEventListener("mouseenter", openThisSub);
+      wrap.addEventListener("focusin", () => positionSubmenu(wrap, sub));
       sub.addEventListener("mouseenter", openThisSub);
       wrap.addEventListener("mouseleave", () => {
         if (submenuCloseTimer) clearTimeout(submenuCloseTimer);
@@ -2893,7 +2991,11 @@
             onClick: () => {
               const bridge = getActiveMultiMonitorBridge();
               if (bridge && typeof bridge.setEnabled === "function") {
-                void Promise.resolve(bridge.setEnabled(!mmEnabled))
+                const pinnedIds =
+                  !mmEnabled && typeof window.__agyTabStrip?.getPinnedIds === "function"
+                    ? window.__agyTabStrip.getPinnedIds()
+                    : undefined;
+                void Promise.resolve(bridge.setEnabled(!mmEnabled, pinnedIds ? { pinnedIds } : undefined))
                   .then(() => renderMenu(true))
                   .catch(() => {});
               } else {
@@ -3031,6 +3133,14 @@
         onClick: () => {
           closeMenu();
           clickNativeSettingsButton();
+        },
+      })
+    );
+    footList.appendChild(
+      mkItemBtn("Mods", {
+        onClick: () => {
+          closeMenu();
+          openModsFromMenu();
         },
       })
     );
@@ -3430,30 +3540,66 @@
 
   let cachedSettingsNavInfo = null;
 
-  function findSettingsNavInfo(allowFullDocScan = true) {
-    if (
-      cachedSettingsNavInfo &&
-      cachedSettingsNavInfo.listContainer?.isConnected &&
-      (!cachedSettingsNavInfo.contentPane || cachedSettingsNavInfo.contentPane.isConnected)
-    ) {
-      return cachedSettingsNavInfo;
-    }
-    cachedSettingsNavInfo = null;
+  const MODS_MODAL_BACKDROP_ID = "agy-mods-modal-backdrop";
 
-    const dialogs = document.querySelectorAll("[role='dialog'], [role='alertdialog']");
-    if (dialogs.length === 0 && !allowFullDocScan) {
-      return null;
+  function openModsModal() {
+    const existing = document.getElementById(MODS_MODAL_BACKDROP_ID);
+    if (existing) existing.remove();
+    const backdrop = document.createElement("div");
+    backdrop.id = MODS_MODAL_BACKDROP_ID;
+    backdrop.style.cssText =
+      "position:fixed;inset:0;z-index:999999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.58);backdrop-filter:blur(4px);padding:20px;";
+    const card = document.createElement("div");
+    card.style.cssText =
+      "width:min(640px,92vw);max-height:84vh;overflow-y:auto;border-radius:14px;border:1px solid var(--agy-border,rgba(255,255,255,0.14));background:var(--agy-bg,#18181b);color:var(--agy-fg,#f4f4f5);padding:18px;box-shadow:0 20px 60px rgba(0,0,0,0.5);";
+    const header = document.createElement("div");
+    header.style.cssText = "display:flex;justify-content:flex-end;margin-bottom:6px;";
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "agy-btn";
+    closeBtn.textContent = "Close";
+    closeBtn.addEventListener("click", () => backdrop.remove());
+    header.appendChild(closeBtn);
+    card.appendChild(header);
+    card.appendChild(buildModsManagerContent());
+    backdrop.appendChild(card);
+    backdrop.addEventListener("click", (ev) => {
+      if (ev.target === backdrop) backdrop.remove();
+    });
+    document.body.appendChild(backdrop);
+  }
+
+  function openModsFromMenu() {
+    const immediate = findSettingsNavInfo(true);
+    if (immediate) {
+      ensureSettingsAccountsTab(true);
+      showModsView(findSettingsNavInfo(true) || immediate);
+      return;
     }
+    clickNativeSettingsButton();
+    let attempts = 0;
+    const tryOpen = () => {
+      attempts += 1;
+      const info = findSettingsNavInfo(true);
+      if (info) {
+        ensureSettingsAccountsTab(true);
+        showModsView(findSettingsNavInfo(true) || info);
+        return;
+      }
+      if (attempts < 6) {
+        setTimeout(tryOpen, 80);
+      } else {
+        openModsModal();
+      }
+    };
+    setTimeout(tryOpen, 80);
+  }
+
+  function scanSettingsNavInRoots(roots) {
     const groups = new Map();
-    const roots = dialogs.length > 0 ? Array.from(dialogs) : [document];
     const candidates = [];
     for (const root of roots) {
       for (const el of root.querySelectorAll("button, [role='tab'], a, [role='button']")) {
-        candidates.push(el);
-      }
-    }
-    if (candidates.length === 0 && dialogs.length > 0 && allowFullDocScan) {
-      for (const el of document.querySelectorAll("button, [role='tab'], a, [role='button']")) {
         candidates.push(el);
       }
     }
@@ -3599,6 +3745,34 @@
         contentPane,
       };
       return cachedSettingsNavInfo;
+    }
+    return null;
+  }
+
+  function findSettingsNavInfo(allowFullDocScan = true) {
+    if (
+      cachedSettingsNavInfo &&
+      cachedSettingsNavInfo.listContainer?.isConnected &&
+      (!cachedSettingsNavInfo.contentPane || cachedSettingsNavInfo.contentPane.isConnected)
+    ) {
+      return cachedSettingsNavInfo;
+    }
+    cachedSettingsNavInfo = null;
+
+    const dialogs = document.querySelectorAll("[role='dialog'], [role='alertdialog']");
+    if (dialogs.length > 0) {
+      const dialogMatch = scanSettingsNavInRoots(Array.from(dialogs));
+      if (dialogMatch) return dialogMatch;
+    }
+    const hasSettingsHint =
+      /settings/i.test(String(window.location?.pathname || "") + String(window.location?.hash || "")) ||
+      Boolean(
+        document.getElementById(SETTINGS_TAB_ID) ||
+          document.getElementById(SETTINGS_MODS_TAB_ID) ||
+          document.getElementById(SETTINGS_MM_TAB_ID)
+      );
+    if (allowFullDocScan || hasSettingsHint) {
+      return scanSettingsNavInRoots([document]);
     }
     return null;
   }
@@ -5680,6 +5854,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     closeAppearanceModal();
 
     if (!info) {
+      if (!allowFullDocScan && document.getElementById(SETTINGS_MODS_TAB_ID)?.isConnected) {
+        return;
+      }
       lastClickedSettingsTab = "";
       removeInjectedAccountsTab();
       const ap = document.getElementById(APPEARANCE_PANEL_ID);
@@ -5731,8 +5908,36 @@ html.agy-custom-theme-active .agy-btn-primary {
       modsBtn.removeAttribute("aria-current");
       modsBtn.setAttribute("aria-selected", "false");
       modsBtn.classList.remove("is-active");
-      const labelTarget = modsBtn.querySelector("span") || modsBtn;
-      labelTarget.textContent = "Mods";
+      let modsReplacedText = false;
+      const modsWalker = document.createTreeWalker(modsBtn, NodeFilter.SHOW_TEXT);
+      let modsTxtNode;
+      while ((modsTxtNode = modsWalker.nextNode())) {
+        if ((modsTxtNode.nodeValue || "").trim()) {
+          modsTxtNode.nodeValue = "Mods";
+          modsReplacedText = true;
+          break;
+        }
+      }
+      if (!modsReplacedText) modsBtn.textContent = "Mods";
+      const modsSvg = modsBtn.querySelector("svg");
+      if (modsSvg) {
+        modsSvg.setAttribute("viewBox", "0 0 24 24");
+        modsSvg.setAttribute("fill", "none");
+        modsSvg.setAttribute("stroke", "currentColor");
+        modsSvg.setAttribute("stroke-width", "2");
+        modsSvg.setAttribute("stroke-linecap", "round");
+        modsSvg.setAttribute("stroke-linejoin", "round");
+        modsSvg.innerHTML =
+          '<line x1="4" y1="6" x2="14" y2="6"/>' +
+          '<line x1="18" y1="6" x2="20" y2="6"/>' +
+          '<circle cx="16" cy="6" r="2"/>' +
+          '<line x1="4" y1="12" x2="6" y2="12"/>' +
+          '<line x1="10" y1="12" x2="20" y2="12"/>' +
+          '<circle cx="8" cy="12" r="2"/>' +
+          '<line x1="4" y1="18" x2="12" y2="18"/>' +
+          '<line x1="16" y1="18" x2="20" y2="18"/>' +
+          '<circle cx="14" cy="18" r="2"/>';
+      }
       modsBtn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -6172,34 +6377,30 @@ html.agy-custom-theme-active .agy-btn-primary {
             el.dispatchEvent(new Event("input", { bubbles: true }));
           }
         } else {
+          // agy-apply-composer-text:start
           // Lexical/ProseMirror contenteditable editors sync selection asynchronously;
-          // use selectAll + delete before insertText so Lexical never appends duplicates.
+          // only touch focus/execCommand when the user is already focused inside this composer.
           const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-          const wasFocusedInside = prevActive && (prevActive === el || el.contains(prevActive));
-          const sel = window.getSelection?.();
-          const savedRanges = [];
-          if (!wasFocusedInside && sel && sel.rangeCount > 0) {
-            for (let i = 0; i < sel.rangeCount; i += 1) {
-              savedRanges.push(sel.getRangeAt(i).cloneRange());
-            }
-          }
+          const wasFocusedInside = Boolean(prevActive && (prevActive === el || el.contains(prevActive)));
           let updatedViaExec = false;
-          try {
-            el.focus({ preventScroll: true });
-            document.execCommand("selectAll", false);
-            document.execCommand("delete", false);
-            if (getComposerText(el) !== "" && sel) {
-              const range = document.createRange();
-              range.selectNodeContents(el);
-              sel.removeAllRanges();
-              sel.addRange(range);
+          if (wasFocusedInside) {
+            const sel = window.getSelection?.();
+            try {
+              document.execCommand("selectAll", false);
               document.execCommand("delete", false);
-            }
-            if (text !== "") {
-              document.execCommand("insertText", false, text);
-            }
-            updatedViaExec = getComposerText(el) === text;
-          } catch {}
+              if (getComposerText(el) !== "" && sel) {
+                const range = document.createRange();
+                range.selectNodeContents(el);
+                sel.removeAllRanges();
+                sel.addRange(range);
+                document.execCommand("delete", false);
+              }
+              if (text !== "") {
+                document.execCommand("insertText", false, text);
+              }
+              updatedViaExec = getComposerText(el) === text;
+            } catch {}
+          }
           if (!updatedViaExec) {
             el.textContent = text;
             try {
@@ -6215,19 +6416,7 @@ html.agy-custom-theme-active .agy-btn-primary {
               el.dispatchEvent(new Event("input", { bubbles: true }));
             }
           }
-          if (!wasFocusedInside) {
-            try {
-              if (prevActive && document.contains(prevActive)) {
-                prevActive.focus({ preventScroll: true });
-              } else {
-                el.blur();
-              }
-              if (sel && savedRanges.length > 0) {
-                sel.removeAllRanges();
-                for (const r of savedRanges) sel.addRange(r);
-              }
-            } catch {}
-          }
+          // agy-apply-composer-text:end
         }
       } finally {
         applyingRemoteDraft = false;
@@ -6354,7 +6543,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       const targets = findComposersForConversation(conversationId);
       for (const composer of targets) {
         const lastTyped = lastLocalInputAt.get(composer) || 0;
-        const isLocallyIdle = Date.now() - lastTyped >= 250;
+        const isLocallyIdle = Date.now() - lastTyped >= 1000;
         if (typing) {
           const preview = !isLocallyIdle && text ? `"${text.slice(-40)}"` : "";
           showTypingPill(composer, conversationId, clientId, clientLabel, preview);
@@ -7535,7 +7724,11 @@ html.agy-custom-theme-active .agy-btn-primary {
           const bridge = getActiveMultiMonitorBridge();
           const cur = Boolean(window.__agyMultiMonitorUi?.getState?.()?.config?.enabled);
           if (bridge && typeof bridge.setEnabled === "function") {
-            void Promise.resolve(bridge.setEnabled(!cur)).catch(() => {});
+            const pinnedIds =
+              !cur && typeof window.__agyTabStrip?.getPinnedIds === "function"
+                ? window.__agyTabStrip.getPinnedIds()
+                : undefined;
+            void Promise.resolve(bridge.setEnabled(!cur, pinnedIds ? { pinnedIds } : undefined)).catch(() => {});
           } else {
             openMultiMonitorSettingsFromUi();
           }
@@ -7644,6 +7837,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     tabAutocompleteHandle?.destroy?.();
     tabAutocompleteHandle = null;
     removeInjectedAccountsTab();
+    restoreHiddenNativeSidebarSettings();
     closeAppearanceModal();
     for (const id of [
       MENU_ID,
@@ -7659,6 +7853,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       SNOW_MOD_STYLE_ID,
       SETUP_BACKDROP_ID,
       ADD_ACCOUNT_BACKDROP_ID,
+      MODS_MODAL_BACKDROP_ID,
       "agy-browser-tabstrip",
       "agy-sidebar-context-menu",
       "agy-sidebar-restore-pill",

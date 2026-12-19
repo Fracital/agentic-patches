@@ -104,7 +104,7 @@ test("sanitizeMultiMonitorConfig applies defaults and clamps all numeric and enu
     rearrangeOnChat: false,
   });
   assert.equal(clampedLow.enabled, false);
-  assert.equal(clampedLow.workflowMode, "active-vs-inactive");
+  assert.equal(clampedLow.workflowMode, "even-split");
   assert.equal(clampedLow.activeMonitor, "primary");
   assert.equal(clampedLow.splitRatio, 0.25);
   assert.equal(clampedLow.idleDemoteDelaySec, 0);
@@ -379,6 +379,8 @@ test("MultiMonitorController manages lifecycle, bounds, unmaximize, settle guard
   assert.deepEqual(spawnedWin.forbiddenCalls, []);
   assert.ok(transientCalls.some((c) => c.win === primaryWin && c.active === true));
   assert.ok(transientCalls.some((c) => c.win === spawnedWin && c.active === true));
+  assert.equal(ctrl.idleTimer, null);
+  ctrl.updateConfig({ workflowMode: "active-vs-inactive", rearrangeOnIdle: true });
   assert.ok(ctrl.idleTimer !== null);
 
   // Settle guard skips rapid automatic reconcile, force bypasses it.
@@ -727,15 +729,18 @@ test("multiMonitor splits only live open panes across both monitors, ignores clo
   }
   mm.setEnabled(true);
   const st = mm.getState();
-  // Default active-vs-inactive mode keeps focused "a" on primary and idle chats on secondary.
+  // Default even-split mode divides the 4 live panes evenly in order (a, b on M1; c, d on M2).
   assert.deepEqual([...st.partition.allIds].sort(), ["a", "b", "c", "d"]);
-  assert.ok(st.partition.primaryIds.length >= 1 && st.partition.secondaryIds.length >= 1);
-  assert.deepEqual([...st.partition.primaryIds, ...st.partition.secondaryIds].sort(), ["a", "b", "c", "d"]);
-  assert.ok(st.partition.primaryIds.includes("a"));
-  assert.ok(st.partition.secondaryIds.includes("b"));
-  assert.ok(st.partition.secondaryIds.includes("c"));
-  assert.ok(st.partition.secondaryIds.includes("d"));
+  assert.deepEqual(st.partition.primaryIds, ["a", "b"]);
+  assert.deepEqual(st.partition.secondaryIds, ["c", "d"]);
   assert.ok(createdWin);
+
+  // Explicit active-vs-inactive keeps focused "a" on primary and idle chats on secondary.
+  const activeSt = mm.updateConfig({ workflowMode: "active-vs-inactive" });
+  assert.ok(activeSt.partition.primaryIds.includes("a"));
+  assert.ok(activeSt.partition.secondaryIds.includes("b"));
+  assert.ok(activeSt.partition.secondaryIds.includes("c"));
+  assert.ok(activeSt.partition.secondaryIds.includes("d"));
 
   // Switching to even-split divides the 4 live panes evenly (2 on primary, 2 on secondary).
   const evenSt = mm.updateConfig({ workflowMode: "even-split" });
@@ -898,7 +903,7 @@ test("resnapWindows does not maximize on multi-display when windowMarginPx > 0",
   mm.dispose();
 });
 
-test("did-navigate-in-page with 2+ chats on Monitor 1 auto-splits onto Monitor 2", () => {
+test("did-navigate-in-page never hijacks navigation in multi-monitor mode", () => {
   const displays = [
     { id: 1, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
     { id: 2, isPrimary: false, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, workArea: { x: 1920, y: 0, width: 1920, height: 1040 } },
@@ -915,7 +920,50 @@ test("did-navigate-in-page with 2+ chats on Monitor 1 auto-splits onto Monitor 2
   mm.attachWindow(primaryWin, primaryWin.webContents);
   mm.attachWindow(secondaryWin, secondaryWin.webContents);
   primaryWin.webContents.emit("did-navigate-in-page", {}, "http://127.0.0.1:4000/c/a+b?focused=b");
-  assert.ok(applied.some((e) => e.role === "secondary" && e.ids.includes("b")));
+  assert.equal(applied.length, 0);
+  mm.dispose();
+});
+
+test("SSH secondary window inherits partition, --agy-backend=ssh, registers remote backend, and splits pinnedIds", () => {
+  const displays = [
+    { id: 1, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+    { id: 2, isPrimary: false, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, workArea: { x: 1920, y: 0, width: 1920, height: 1040 } },
+  ];
+  const primaryWin = makeFakeWindow({ x: 0, y: 0, width: 1920, height: 1040 }, "http://127.0.0.1:51234/c/p1?focused=p1");
+  const registered = [];
+  let spawnArgs = null;
+  const backendInfo = { kind: "ssh", hostId: "host-devbox", label: "devbox" };
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron(displays),
+    loadConfig: () => ({ multiMonitor: { enabled: false } }),
+    saveConfig: () => {},
+    windowBackendsMod: {
+      remoteBackendOfWindow: (win) => (win === primaryWin ? backendInfo : undefined),
+      registerRemoteWindow: (win, info) => registered.push({ win, info }),
+    },
+    utilsMod: {
+      createWindow: (url, _storage, opts) => {
+        spawnArgs = { url, opts };
+        return makeFakeWindow({ x: 1920, y: 0, width: 1920, height: 1040 }, url);
+      },
+      getHubWebContents: (w) => w.webContents,
+    },
+  });
+  mm.attachWindow(primaryWin, primaryWin.webContents);
+  const st = mm.setEnabled(true, { pinnedIds: ["p1", "p2", "p3", "p4"] });
+  assert.equal(spawnArgs.opts.partition, "persist:ssh-host-devbox");
+  assert.deepEqual(spawnArgs.opts.additionalArguments, ["--agy-backend=ssh"]);
+  assert.equal(spawnArgs.opts.builtInBrowser, false);
+  assert.ok(spawnArgs.url.startsWith("http://127.0.0.1:51234/c/p3+p4"));
+  assert.equal(registered.length, 1);
+  assert.deepEqual(registered[0].info, backendInfo);
+  assert.deepEqual(st.partition.primaryIds, ["p1", "p2"]);
+  assert.deepEqual(st.partition.secondaryIds, ["p3", "p4"]);
+
+  // Origin change clears stale pinned/known IDs from previous host.
+  mm._recordOriginFromUrl("http://127.0.0.1:60000/");
+  assert.deepEqual(mm.pinnedOrder, []);
+  assert.deepEqual(mm.knownIds, []);
   mm.dispose();
 });
 

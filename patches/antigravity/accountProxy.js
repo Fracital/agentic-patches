@@ -121,7 +121,7 @@ const NEON_LOCK_ALLOWED_THINKING_LEVELS = new Set(["low", "medium"]);
 const NEON_LOCK_MAX_THINKING_BUDGET = 8192;
 const ORCHESTRATOR_ICON_FIELDS = ["provider", "icon", "iconName", "logoUrl", "modelIcon", "iconDetails"];
 const NEON_LOCK_UTILITY_RE =
-  /(?:flash-lite|flash-image|nano-banana|proactive-observer|-tiered-|^tab_|^gemini-2\.5-flash|^gemini-3-flash$|^gemini-3\.8-flash)/i;
+  /(?:flash-lite|flash-image|nano-banana|proactive-observer|-tiered-|-sonar\b|gemini-flash-worker-agy|^tab_|^gemini-2\.5-flash|^gemini-3-flash$|^gemini-3\.8-flash)/i;
 const NEON_LOCK_DEFAULT_MODEL = "gemini-4-neon-medium";
 
 function isNeonLockAllowedModel(modelId, entry = null) {
@@ -356,22 +356,33 @@ function applyNeonModelLockToAvailableModels(payload) {
   const out = { ...payload };
 
   if (payload.models && typeof payload.models === "object" && !Array.isArray(payload.models)) {
-    const filteredModels = {};
+    const nextModels = {};
     for (const [id, entry] of Object.entries(payload.models)) {
       const allowed = isNeonLockAllowedModel(id, entry);
-      if (allowed || utilityIds.has(id) || NEON_LOCK_UTILITY_RE.test(id)) {
-        let nextEntry = allowed ? stripDisallowedThinkingFromEntry(entry) : entry;
-        if (allowed && nextEntry && typeof nextEntry === "object") {
+      const utility = utilityIds.has(id) || NEON_LOCK_UTILITY_RE.test(id);
+      if (allowed) {
+        let nextEntry = stripDisallowedThinkingFromEntry(entry);
+        if (nextEntry && typeof nextEntry === "object") {
           const desiredRecommended = id === NEON_LOCK_DEFAULT_MODEL;
           if (nextEntry.isRecommended !== desiredRecommended) {
             nextEntry = { ...nextEntry, isRecommended: desiredRecommended };
           }
         }
-        filteredModels[id] = nextEntry;
+        nextModels[id] = nextEntry;
+      } else if (utility) {
+        nextModels[id] = entry;
+      } else {
+        // Keep disallowed models in payload.models so language_server can still resolve
+        // MODEL_PLACEHOLDER_M* keys in staticCatalog.GetModelInfoFromKey; hide them from
+        // fallback UI lists with isInternal: true while agentModelSorts/groupedModels omit them.
+        nextModels[id] =
+          entry && typeof entry === "object"
+            ? { ...entry, isInternal: true, isRecommended: false }
+            : entry;
       }
     }
-    if (Object.keys(filteredModels).length > 0) {
-      out.models = filteredModels;
+    if (Object.keys(nextModels).length > 0) {
+      out.models = nextModels;
     }
   }
 
@@ -473,9 +484,12 @@ function rewriteLockedGenerateBody(reqUrl, reqBody) {
     return reqBody;
   }
   if (!parsed || typeof parsed !== "object") return reqBody;
+  const rawStr = reqBody.toString("utf8");
+  const hasThoughtSignature = rawStr.includes('"thoughtSignature"');
 
   const rewriteField = (obj) => {
     if (!obj || typeof obj.model !== "string") return false;
+    if (hasThoughtSignature) return false;
     const raw = obj.model.trim();
     const prefix = raw.startsWith("models/") ? "models/" : "";
     const clean = raw.replace(/^models\//, "");
@@ -3319,8 +3333,14 @@ class AccountProxyManager {
       }
     }
 
+    const rawReqBody = reqBody;
+    let bodyWasRewritten = false;
     if (req.method === "POST" && this.getAgenticConfig()?.mods?.neonModelLock !== false) {
-      reqBody = rewriteLockedGenerateBody(req.url || "/", reqBody);
+      const nextBody = rewriteLockedGenerateBody(req.url || "/", reqBody);
+      if (nextBody !== reqBody) {
+        reqBody = nextBody;
+        bodyWasRewritten = true;
+      }
     }
 
     const reqFamily = req.method === "POST" ? extractRequestModelFamily(req.url || "/", reqBody) : "gemini";
@@ -3480,10 +3500,18 @@ class AccountProxyManager {
                     merged = applyNeonModelLockToAvailableModels(merged);
                   }
                   const payloadBuf = Buffer.from(JSON.stringify(merged), "utf8");
+                  const curCfgMtime = (() => {
+                    try {
+                      return fs.statSync(getAgenticConfigFile()).mtimeMs || 0;
+                    } catch {
+                      return 0;
+                    }
+                  })();
                   this.availableModelsCache = {
                     fetchedAt: Date.now(),
                     payloadBuf,
                     lockEnabled: this.getAgenticConfig()?.mods?.neonModelLock !== false,
+                    configMtimeMs: curCfgMtime,
                   };
                   return payloadBuf;
                 }
@@ -3496,7 +3524,19 @@ class AccountProxyManager {
           };
 
           const cached = this.availableModelsCache;
-          if (cached && cached.lockEnabled === lockEnabled && Buffer.isBuffer(cached.payloadBuf)) {
+          const curCfgMtime = (() => {
+            try {
+              return fs.statSync(getAgenticConfigFile()).mtimeMs || 0;
+            } catch {
+              return 0;
+            }
+          })();
+          if (
+            cached &&
+            cached.lockEnabled === lockEnabled &&
+            cached.configMtimeMs === curCfgMtime &&
+            Buffer.isBuffer(cached.payloadBuf)
+          ) {
             const age = Date.now() - cached.fetchedAt;
             const cacheStatus = age < AVAILABLE_MODELS_CACHE_TTL_MS ? "hit" : "stale";
             if (cacheStatus === "stale") {
@@ -3582,6 +3622,12 @@ class AccountProxyManager {
             authMethod: discEntry?.authMethod,
           });
         } catch {}
+      }
+      if (attempt.statusCode === 400 && bodyWasRewritten) {
+        attempt.abort?.();
+        attempt = await this.forwardOnce(upstreamBase, req, rawReqBody, accessToken, {
+          authMethod: discEntry?.authMethod,
+        });
       }
 
       if (attempt.networkError) {

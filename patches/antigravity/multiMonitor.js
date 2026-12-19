@@ -11,13 +11,13 @@ const VALID_MONITORS = new Set(["primary", "secondary"]);
 
 const DEFAULT_MULTI_MONITOR_CONFIG = Object.freeze({
   enabled: false,
-  workflowMode: "active-vs-inactive",
+  workflowMode: "even-split",
   primaryDisplayId: null,
   secondaryDisplayId: null,
   activeMonitor: "primary",
   splitRatio: 0.5,
-  rearrangeOnChat: true,
-  rearrangeOnIdle: true,
+  rearrangeOnChat: false,
+  rearrangeOnIdle: false,
   idleDemoteDelaySec: 45,
   pinFocusedToActive: true,
   maxPanesPerMonitor: 0,
@@ -520,6 +520,8 @@ class MultiMonitorController {
     this.utilsMod = opts.utilsMod || null;
     this.lsMod = opts.lsMod || null;
     this.windowStateMod = opts.windowStateMod || null;
+    this.windowBackendsMod = opts.windowBackendsMod || null;
+    this.remoteWindowSecurityMod = opts.remoteWindowSecurityMod || null;
     this.loadConfig = typeof opts.loadConfig === "function" ? opts.loadConfig : () => ({});
     this.saveConfig = typeof opts.saveConfig === "function" ? opts.saveConfig : () => {};
     this.broadcastFn = typeof opts.broadcastFn === "function" ? opts.broadcastFn : () => {};
@@ -530,6 +532,7 @@ class MultiMonitorController {
     this.config = sanitizeMultiMonitorConfig(loaded);
     this.activityMap = {};
     this.knownIds = [];
+    this.pinnedOrder = [];
     this.primaryEntry = null;
     this.secondaryEntry = null;
     this.entriesByWin = new Map();
@@ -653,10 +656,12 @@ class MultiMonitorController {
     this.secondaryEntry = null;
   }
 
-  setRuntime({ utilsMod, lsMod, windowStateMod } = {}) {
+  setRuntime({ utilsMod, lsMod, windowStateMod, windowBackendsMod, remoteWindowSecurityMod } = {}) {
     if (utilsMod !== undefined) this.utilsMod = utilsMod;
     if (lsMod !== undefined) this.lsMod = lsMod;
     if (windowStateMod !== undefined) this.windowStateMod = windowStateMod;
+    if (windowBackendsMod !== undefined) this.windowBackendsMod = windowBackendsMod;
+    if (remoteWindowSecurityMod !== undefined) this.remoteWindowSecurityMod = remoteWindowSecurityMod;
   }
 
   _syncIdleTimer() {
@@ -765,18 +770,28 @@ class MultiMonitorController {
     try {
       const parsed = new URL(rawUrl);
       if (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") {
+        if (this.baseOrigin && this.baseOrigin !== parsed.origin) {
+          // Switching between local and SSH tunnel origins invalidates cached conversation IDs.
+          this.knownIds = [];
+          this.pinnedOrder = [];
+        }
         this.baseOrigin = parsed.origin;
       }
     } catch {}
   }
 
   _resolveBaseOrigin() {
-    if (this.baseOrigin) return this.baseOrigin;
     const primaryUrl = this.primaryEntry?.hubContents?.getURL?.();
     if (primaryUrl) {
       this._recordOriginFromUrl(primaryUrl);
-      if (this.baseOrigin) return this.baseOrigin;
+      try {
+        const parsed = new URL(primaryUrl);
+        if (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") {
+          return parsed.origin;
+        }
+      } catch {}
     }
+    if (this.baseOrigin) return this.baseOrigin;
     const port = typeof this.lsMod?.getLsPort === "function" ? this.lsMod.getLsPort() : 0;
     if (port > 0) return `http://127.0.0.1:${port}`;
     return "http://127.0.0.1";
@@ -856,22 +871,7 @@ class MultiMonitorController {
 
     const onNav = (_ev, navUrl) => {
       syncFromUrl(navUrl);
-      if (
-        this.config.enabled &&
-        this._isLiveEntry(this.secondaryEntry) &&
-        typeof navUrl === "string" &&
-        navUrl !== entry.lastAppliedUrl
-      ) {
-        const allIds = this._collectAllConversationIds();
-        const needsSplit =
-          allIds.length >= 2 &&
-          (this.secondaryEntry.paneIds.length === 0 ||
-            entry.paneIds.length > Math.ceil(allIds.length / 2) ||
-            this.config.workflowMode === "active-vs-inactive");
-        if (needsSplit) {
-          this._reconcile({ force: false, reason: "nav" });
-        }
-      }
+      this._broadcastState();
     };
     const onLoad = () => {
       this._syncWindowRole(entry, { force: true });
@@ -1026,21 +1026,25 @@ class MultiMonitorController {
       height: Math.round(Number(bounds.height)),
     };
     try {
-      if (typeof win.isMaximized === "function" && win.isMaximized()) {
-        const tol = 16;
-        let onTargetRect = false;
-        if (typeof win.getBounds === "function") {
-          const cur = win.getBounds();
-          if (isValidRect(cur)) {
-            onTargetRect =
-              Math.abs(cur.x - target.x) <= tol &&
-              Math.abs(cur.y - target.y) <= tol &&
-              Math.abs(cur.width - target.width) <= tol &&
-              Math.abs(cur.height - target.height) <= tol;
-          }
+      const tol = 10;
+      let alreadyMatched = false;
+      const isMax = typeof win.isMaximized === "function" && win.isMaximized();
+      if (typeof win.getBounds === "function") {
+        const cur = win.getBounds();
+        if (isValidRect(cur)) {
+          alreadyMatched =
+            Math.abs(cur.x - target.x) <= tol &&
+            Math.abs(cur.y - target.y) <= tol &&
+            Math.abs(cur.width - target.width) <= tol &&
+            Math.abs(cur.height - target.height) <= tol;
         }
+      }
+      if (alreadyMatched && Boolean(isMax) === shouldMaximize) {
+        return false;
+      }
+      if (isMax) {
         // Unmaximize before moving across monitors or leaving maximized state; skip when already matched to avoid flicker.
-        if (!shouldMaximize || !onTargetRect) {
+        if (!shouldMaximize || !alreadyMatched) {
           win.unmaximize?.();
         }
       }
@@ -1110,6 +1114,9 @@ class MultiMonitorController {
   _collectAllConversationIds() {
     this._syncEntryFromLiveUrl(this.primaryEntry);
     this._syncEntryFromLiveUrl(this.secondaryEntry);
+    if (Array.isArray(this.pinnedOrder) && this.pinnedOrder.length > 0) {
+      return dedupeConversationIds(this.pinnedOrder);
+    }
     const openIds = [];
     if (this._isLiveEntry(this.primaryEntry) && this.primaryEntry.paneIds?.length) {
       openIds.push(...this.primaryEntry.paneIds);
@@ -1143,11 +1150,35 @@ class MultiMonitorController {
       return null;
     }
     try {
-      const created = this.utilsMod.createWindow(initialUrl, undefined, {
-        cascade: false,
-        titleSuffix: " (Monitor 2)",
-      });
+      const primaryWin = this.primaryEntry?.win || null;
+      const remoteBackend =
+        primaryWin && typeof this.windowBackendsMod?.remoteBackendOfWindow === "function"
+          ? this.windowBackendsMod.remoteBackendOfWindow(primaryWin)
+          : null;
+      const isSshRemote = Boolean(remoteBackend && remoteBackend.kind === "ssh" && remoteBackend.hostId);
+      const createOpts = isSshRemote
+        ? {
+            cascade: false,
+            persistBounds: false,
+            partition: `persist:ssh-${remoteBackend.hostId}`,
+            additionalArguments: ["--agy-backend=ssh"],
+            builtInBrowser: false,
+            titleSuffix: ` (SSH: ${remoteBackend.label || remoteBackend.hostId} - Monitor 2)`,
+          }
+        : {
+            cascade: false,
+            titleSuffix: " (Monitor 2)",
+          };
+      const created = this.utilsMod.createWindow(initialUrl, undefined, createOpts);
       if (created && !created.isDestroyed?.()) {
+        if (isSshRemote) {
+          try {
+            this.windowBackendsMod?.registerRemoteWindow?.(created, remoteBackend);
+          } catch {}
+          try {
+            this.remoteWindowSecurityMod?.hardenRemoteWindow?.(created);
+          } catch {}
+        }
         const wc =
           typeof this.utilsMod?.getHubWebContents === "function"
             ? this.utilsMod.getHubWebContents(created)
@@ -1284,7 +1315,7 @@ class MultiMonitorController {
     return this.getState();
   }
 
-  setEnabled(enabled) {
+  setEnabled(enabled, opts = {}) {
     const next = Boolean(enabled);
     this._pruneEntries();
 
@@ -1292,6 +1323,23 @@ class MultiMonitorController {
       const wasEnabled = this.config.enabled;
       this._syncEntryFromLiveUrl(this.primaryEntry);
       this._syncEntryFromLiveUrl(this.secondaryEntry);
+
+      if (opts && Array.isArray(opts.pinnedIds) && opts.pinnedIds.length > 0) {
+        this.pinnedOrder = dedupeConversationIds(opts.pinnedIds);
+        this.knownIds = dedupeConversationIds([
+          ...this.pinnedOrder,
+          ...(this.primaryEntry?.paneIds || []),
+          ...(this.secondaryEntry?.paneIds || []),
+        ]);
+      } else {
+        const liveOpen = dedupeConversationIds([
+          ...(this.primaryEntry?.paneIds || []),
+          ...(this.secondaryEntry?.paneIds || []),
+        ]);
+        if (liveOpen.length > 0 && this.pinnedOrder.length === 0) {
+          this.knownIds = liveOpen;
+        }
+      }
 
       if (this._isLiveEntry(this.primaryEntry)) {
         if (!wasEnabled && !this.savedPreBounds && typeof this.primaryEntry.win.getBounds === "function") {
@@ -1461,7 +1509,12 @@ class MultiMonitorController {
           changed = true;
         }
       }
-      if (this.config.enabled && changed) {
+      if (
+        this.config.enabled &&
+        changed &&
+        this.config.workflowMode === "active-vs-inactive" &&
+        this.config.rearrangeOnChat
+      ) {
         this._reconcile({ force: false, reason: "activity" });
       }
       return this.getState();
@@ -1490,12 +1543,11 @@ class MultiMonitorController {
       entry.lastFocusAt = ts;
     }
 
-    if (this.config.enabled) {
+    if (this.config.enabled && this.config.workflowMode === "active-vs-inactive") {
       const runStateChanged = payload.runState !== undefined && prevRunState !== entry.runState;
       const shouldReconcile =
-        runStateChanged ||
-        (chatted && this.config.rearrangeOnChat) ||
-        (focused && this.config.pinFocusedToActive);
+        (runStateChanged && this.config.rearrangeOnChat) ||
+        (chatted && this.config.rearrangeOnChat);
       if (shouldReconcile) {
         this._reconcile({ force: false, reason: "activity" });
       }
@@ -1508,6 +1560,9 @@ class MultiMonitorController {
     const ids = dedupeConversationIds(payload.ids);
     if (ids.length > 0) {
       this._registerKnownIds(ids);
+    }
+    if (Array.isArray(payload.pinnedIds)) {
+      this.pinnedOrder = dedupeConversationIds(payload.pinnedIds);
     }
     const role = VALID_MONITORS.has(payload.role) ? payload.role : "primary";
     const entry = role === "secondary" ? this.secondaryEntry : this.primaryEntry;
@@ -1523,12 +1578,6 @@ class MultiMonitorController {
         entry.focusedId = payload.focusedId.trim();
         const act = this._ensureActivityEntry(entry.focusedId);
         act.lastFocusAt = Date.now();
-      }
-    }
-    if (this.config.enabled && this._isLiveEntry(this.secondaryEntry)) {
-      const allIds = this._collectAllConversationIds();
-      if (allIds.length >= 2 && this.secondaryEntry.paneIds.length === 0) {
-        this._reconcile({ force: false, reason: "pane-report" });
       }
     }
     return this.getState();

@@ -3099,6 +3099,10 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
 }
 
 /* Main sidebar bottom-left Claude 1:1 profile bar (below Settings and SSH: devbox) */
+[data-agy-hidden-native-settings="1"],
+[data-agy-hidden-native-settings-wrap="1"] {
+  display: none !important;
+}
 #agy-sidebar-profile-bar {
   display: flex;
   align-items: center;
@@ -4804,6 +4808,8 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid*="sidebar" i] {
   top: -6px;
   left: calc(100% + 6px);
   min-width: 216px;
+  max-width: calc(100vw - 24px);
+  overflow-y: auto;
   padding: 6px;
   border-radius: 12px;
   background: var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface)));
@@ -5662,6 +5668,30 @@ html.agy-theme-light .agy-mm-mode-svg {
 [data-agy-pinned-order="1"] {
   display: flex !important;
   flex-direction: column !important;
+}
+
+.agy-sidebar-row--dragging {
+  opacity: 0.45 !important;
+}
+
+[data-agy-sidebar-drop="before"] {
+  box-shadow: inset 0 2px 0 var(--agy-tabstrip-accent, #8ab4f8) !important;
+}
+
+[data-agy-sidebar-drop="after"] {
+  box-shadow: inset 0 -2px 0 var(--agy-tabstrip-accent, #8ab4f8) !important;
+}
+
+.agy-sidebar-row--dragging {
+  opacity: 0.45 !important;
+}
+
+[data-agy-sidebar-drop="before"] {
+  box-shadow: inset 0 2px 0 var(--agy-tabstrip-accent, #8ab4f8) !important;
+}
+
+[data-agy-sidebar-drop="after"] {
+  box-shadow: inset 0 -2px 0 var(--agy-tabstrip-accent, #8ab4f8) !important;
 }
 
 /* ---- Tab Autocomplete ghost-text overlay ---- */

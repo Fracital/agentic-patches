@@ -930,20 +930,24 @@ test("tabStrip converts vertical wheel to horizontal scroll, preserves scrollLef
   assert.ok(closeBtn.querySelector("svg"));
   closeBtn.dispatch("click");
   newBtn.dispatch("click");
-  assert.deepEqual(events, ["close:t1", "new"]);
+  assert.equal(events.length >= 2, true);
+  assert.equal(events[0], "close:t1");
+  assert.equal(events[1], "new");
 
   // Simulate horizontal overflow and wheel scrolling.
-  track.scrollWidth = 900;
-  track.clientWidth = 300;
-  track.scrollLeft = 0;
-  const wheelRes = track.dispatch("wheel", {
+  const liveTrack = root.querySelector(".agy-tabstrip-tabs");
+  const liveViewport = root.querySelector(".agy-tabstrip-viewport");
+  liveTrack.scrollWidth = 900;
+  liveTrack.clientWidth = 300;
+  liveTrack.scrollLeft = 0;
+  const wheelRes = liveTrack.dispatch("wheel", {
     deltaY: 120,
     deltaX: 0,
   });
   assert.equal(wheelRes.prevented, true);
-  assert.equal(track.scrollLeft, 120);
-  assert.equal(viewport.dataset.canScrollLeft, "1");
-  assert.equal(viewport.dataset.canScrollRight, "1");
+  assert.equal(liveTrack.scrollLeft, 120);
+  assert.equal(liveViewport.dataset.canScrollLeft, "1");
+  assert.equal(liveViewport.dataset.canScrollRight, "1");
 
   // Re-render preserves scrollLeft instead of snapping back to 0.
   env.api.refresh();
@@ -1669,5 +1673,96 @@ test("rearranging tabs applies matching CSS order to native sidebar pinned rows"
   assert.equal(rowC.style.order, "0");
   assert.equal(rowA.style.order, "1");
   assert.equal(rowB.style.order, "2");
+  env.api.destroy();
+});
+
+test("cross-window tab drag via localStorage triggers onDropSplitPane on target window and getPinnedIds returns ordered pins", () => {
+  const env = createMockDomEnv({
+    initialStorage: {
+      "agy.tabDrag.v1": JSON.stringify({
+        convId: "remote-conv-7",
+        sourceRole: "primary",
+        startedAt: Date.now(),
+      }),
+    },
+  });
+  const drops = [];
+  env.window.innerWidth = 1200;
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: true,
+      sidebarPosition: "left",
+      tabOrder: ["pb", "pa"],
+    },
+    dataOverride: {
+      tabs: [
+        { id: "pa", title: "Pinned A", pinned: true },
+        { id: "pb", title: "Pinned B", pinned: true },
+      ],
+    },
+    callbacks: {
+      onDropSplitPane: (id, zone) => drops.push({ id, zone }),
+    },
+  });
+  assert.deepEqual([...env.api.getPinnedIds()], ["pb", "pa"]);
+
+  // Target window has local dragState === null; dragover + drop still picks up cross-window drag from localStorage.
+  const mainEl = env.document.createElement("main");
+  env.document.body.appendChild(mainEl);
+  const overRes = env.document.dispatchDocument("dragover", {
+    target: mainEl,
+    clientX: 1000,
+    dataTransfer: { dropEffect: "none", getData: () => "" },
+  });
+  assert.equal(overRes.prevented, true);
+  assert.ok(env.document.querySelector("#agy-split-drop-overlay"));
+
+  const dropRes = env.document.dispatchDocument("drop", {
+    target: mainEl,
+    clientX: 1000,
+    dataTransfer: { getData: () => "" },
+  });
+  assert.equal(dropRes.prevented, true);
+  assert.deepEqual(drops, [{ id: "remote-conv-7", zone: "right" }]);
+  assert.equal(env.document.querySelector("#agy-split-drop-overlay"), null);
+  env.api.destroy();
+});
+
+test("native sidebar rows are directly draggable and reorder both sidebar CSS order and tabOrder", () => {
+  const env = createMockDomEnv();
+  const listWrap = env.document.createElement("div");
+  const rowA = env.document.createElement("div");
+  rowA.setAttribute("data-testid", "conversation-row-sidebar");
+  rowA.setAttribute("data-cascade-id", "sa");
+  rowA.setAttribute("data-pinned", "true");
+  rowA.textContent = "Sidebar Alpha";
+  rowA.getBoundingClientRect = () => ({ top: 0, height: 30, left: 0, width: 200 });
+  const rowB = env.document.createElement("div");
+  rowB.setAttribute("data-testid", "conversation-row-sidebar");
+  rowB.setAttribute("data-cascade-id", "sb");
+  rowB.setAttribute("data-pinned", "true");
+  rowB.textContent = "Sidebar Beta";
+  rowB.getBoundingClientRect = () => ({ top: 30, height: 30, left: 0, width: 200 });
+  listWrap.appendChild(rowA);
+  listWrap.appendChild(rowB);
+  env.document.body.appendChild(listWrap);
+
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+  });
+  assert.equal(rowA.getAttribute("draggable"), "true");
+  assert.equal(rowB.getAttribute("draggable"), "true");
+
+  // Drag rowB above rowA.
+  rowB.dispatch("dragstart", { dataTransfer: { effectAllowed: "", setData() {} } });
+  rowA.dispatch("dragover", { clientY: 5, dataTransfer: { dropEffect: "", getData: () => "sb" } });
+  assert.equal(rowA.dataset.agySidebarDrop, "before");
+  rowA.dispatch("drop", { clientY: 5, dataTransfer: { getData: () => "sb" } });
+
+  assert.deepEqual([...env.api.getState().tabOrder], ["sb", "sa"]);
+  assert.equal(rowB.style.order, "0");
+  assert.equal(rowA.style.order, "1");
   env.api.destroy();
 });

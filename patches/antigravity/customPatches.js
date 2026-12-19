@@ -1224,10 +1224,10 @@ function registerIpcHandlers(mgr) {
         if (!mm) return { enabled: false, config: {}, windowRole: "primary" };
         return { ...mm.getState(), windowRole: getWindowRoleForContents(mm, event?.sender) };
       },
-      "agy-multimonitor:set-enabled": (_event, enabled) => {
+      "agy-multimonitor:set-enabled": (_event, enabled, opts) => {
         const mm = getMultiMonitorController(mgr);
         if (!mm) throw new Error("Multi-monitor controller unavailable");
-        return mm.setEnabled(Boolean(enabled));
+        return mm.setEnabled(Boolean(enabled), opts && typeof opts === "object" ? opts : {});
       },
       "agy-multimonitor:update-config": (_event, partial) => {
         const mm = getMultiMonitorController(mgr);

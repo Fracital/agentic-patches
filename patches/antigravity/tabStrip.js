@@ -6,6 +6,9 @@
   const MM_SHARED_TABS_KEY = "agy.tabStrip.sharedTabs.v1";
   const MM_SPAN_STATE_KEY = "agy.tabStrip.mmSpan.v1";
   const MM_SYNC_CHANNEL_NAME = "agy.tabStrip.mmSync.v1";
+  const DRAG_STATE_KEY = "agy.tabDrag.v1";
+  const SIDEBAR_ORDER_KEY = "agy.sidebarOrder.v1";
+  const DRAG_STATE_TTL_MS = 15000;
   const MM_TAB_GAP_PX = 2;
   const MM_NEW_BTN_WIDTH_PX = 29;
   const TITLE_CACHE_MAX = 200;
@@ -579,6 +582,7 @@
     let lastPublishedMmSpanKey = "";
     let lastPublishedSharedTabsKey = "";
     let mmSyncChannel = null;
+    let remoteDragState = null;
     let periodicLsTimer = null;
     let spanMeasureAdjustments = 0;
     let lastSpanAdjustSig = "";
@@ -1861,13 +1865,111 @@
       return ev.clientY >= rect.top + rect.height / 2 ? "after" : "before";
     }
 
+    function publishDragState(convId) {
+      const id = normalizeId(convId);
+      if (!id) return;
+      const payload = {
+        convId: id,
+        sourceRole: getEffectiveMultiMonitor().windowRole,
+        startedAt: Date.now(),
+      };
+      remoteDragState = payload;
+      try {
+        window.localStorage?.setItem(DRAG_STATE_KEY, JSON.stringify(payload));
+      } catch (_err) {
+        // Ignore storage errors.
+      }
+      postMmSyncMessage({ type: "tab-drag", payload });
+    }
+
+    function clearCrossWindowDragState() {
+      remoteDragState = null;
+      try {
+        window.localStorage?.removeItem(DRAG_STATE_KEY);
+      } catch (_err) {
+        // Ignore storage errors.
+      }
+      postMmSyncMessage({ type: "tab-drag-end", payload: {} });
+    }
+
+    function loadCrossWindowDragConvId() {
+      const now = Date.now();
+      if (
+        remoteDragState &&
+        remoteDragState.convId &&
+        now - Number(remoteDragState.startedAt || 0) <= DRAG_STATE_TTL_MS
+      ) {
+        return normalizeId(remoteDragState.convId);
+      }
+      try {
+        const raw = window.localStorage?.getItem(DRAG_STATE_KEY);
+        if (!raw) return "";
+        const parsed = JSON.parse(raw);
+        if (
+          parsed &&
+          parsed.convId &&
+          now - Number(parsed.startedAt || 0) <= DRAG_STATE_TTL_MS
+        ) {
+          remoteDragState = parsed;
+          return normalizeId(parsed.convId);
+        }
+      } catch (_err) {
+        // Ignore malformed drag state.
+      }
+      return "";
+    }
+
     function readDraggedConvId(ev) {
       if (dragState && dragState.convId) return dragState.convId;
       try {
-        return normalizeId(ev.dataTransfer?.getData("text/plain"));
+        const custom = normalizeId(ev?.dataTransfer?.getData?.("application/x-agy-conv-id"));
+        if (custom) return custom;
+      } catch (_err) {}
+      try {
+        const plain = normalizeId(ev?.dataTransfer?.getData?.("text/plain"));
+        if (plain) return plain;
+      } catch (_err) {}
+      return loadCrossWindowDragConvId();
+    }
+
+    function loadSidebarOrder() {
+      try {
+        const raw = window.localStorage?.getItem(SIDEBAR_ORDER_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? uniqueStringList(parsed) : [];
       } catch (_err) {
-        return "";
+        return [];
       }
+    }
+
+    function saveSidebarOrder(ids) {
+      try {
+        window.localStorage?.setItem(SIDEBAR_ORDER_KEY, JSON.stringify(uniqueStringList(ids)));
+      } catch (_err) {
+        // Ignore storage errors.
+      }
+    }
+
+    function getPinnedIds() {
+      const tabs = getEffectiveTabs();
+      const ids = [];
+      const seen = new Set();
+      for (const id of state.tabOrder || []) {
+        const clean = normalizeId(id);
+        if (clean && tabs.some((t) => normalizeId(t.id) === clean) && !seen.has(clean)) {
+          seen.add(clean);
+          ids.push(clean);
+        }
+      }
+      for (const tab of tabs) {
+        const clean = normalizeId(tab.id);
+        if (clean && !seen.has(clean)) {
+          seen.add(clean);
+          ids.push(clean);
+        }
+      }
+      return ids;
     }
 
     function handleSelectTab(tab, ev) {
@@ -2004,9 +2106,178 @@
       }
     }
 
+    function clearSidebarDropIndicators() {
+      if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+      try {
+        for (const el of document.querySelectorAll("[data-agy-sidebar-drop]")) {
+          if (el.dataset) delete el.dataset.agySidebarDrop;
+          el.removeAttribute?.("data-agy-sidebar-drop");
+        }
+      } catch (_err) {}
+    }
+
+    function applySidebarOrderToRows(orderedIds) {
+      if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+      const list = Array.isArray(orderedIds) ? uniqueStringList(orderedIds) : [];
+      if (list.length < 2) return;
+      let rows = [];
+      try {
+        rows = Array.from(
+          document.querySelectorAll(
+            '[data-testid="conversation-row-sidebar"], [data-testid="conversation-list-row"]'
+          )
+        );
+      } catch (_err) {
+        return;
+      }
+      const rankMap = new Map();
+      list.forEach((id, i) => rankMap.set(id, i));
+      const byParent = new Map();
+      for (const row of rows) {
+        if (!row || (rootEl && rootEl.contains?.(row))) continue;
+        const id =
+          normalizeId(row.getAttribute?.("data-cascade-id")) ||
+          normalizeId(row.getAttribute?.("data-conv-id")) ||
+          normalizeId(row.getAttribute?.("data-conversation-id"));
+        if (!id || !rankMap.has(id)) continue;
+        const p = row.parentElement;
+        if (!p) continue;
+        if (!byParent.has(p)) byParent.set(p, []);
+        byParent.get(p).push({ id, row });
+      }
+      for (const [parent, entries] of byParent.entries()) {
+        if (entries.length < 2) continue;
+        if (parent.dataset) parent.dataset.agyPinnedOrder = "1";
+        else parent.setAttribute?.("data-agy-pinned-order", "1");
+        for (const { id, row } of entries) {
+          if (row.style) row.style.order = String(rankMap.get(id));
+        }
+      }
+    }
+
+    function bindNativeSidebarDragReorder() {
+      if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+      let rows = [];
+      try {
+        rows = Array.from(
+          document.querySelectorAll(
+            '[data-testid="conversation-row-sidebar"], [data-testid="conversation-list-row"]'
+          )
+        );
+      } catch (_err) {
+        return;
+      }
+      for (const row of rows) {
+        if (!row || (rootEl && rootEl.contains?.(row))) continue;
+        if (row.dataset?.agySidebarDragBound === "1") continue;
+        let id =
+          normalizeId(row.getAttribute?.("data-cascade-id")) ||
+          normalizeId(row.getAttribute?.("data-conv-id")) ||
+          normalizeId(row.getAttribute?.("data-conversation-id"));
+        if (!id) {
+          const link = row.querySelector?.('a[href*="/c/"]');
+          if (link) {
+            const parsed = parseConvIdsFromPathname(link.getAttribute?.("href") || "");
+            if (parsed.length > 0) id = parsed[0];
+          }
+        }
+        if (!id) continue;
+        if (row.dataset) row.dataset.agySidebarDragBound = "1";
+        row.setAttribute?.("draggable", "true");
+
+        row.addEventListener("dragstart", (ev) => {
+          dragState = { convId: id, fromSidebar: true };
+          row.classList?.add?.("agy-sidebar-row--dragging");
+          if (ev.dataTransfer) {
+            ev.dataTransfer.effectAllowed = "move";
+            try {
+              ev.dataTransfer.setData("application/x-agy-conv-id", id);
+              ev.dataTransfer.setData("text/plain", id);
+            } catch (_err) {}
+          }
+          publishDragState(id);
+        });
+
+        row.addEventListener("dragover", (ev) => {
+          const draggedId = readDraggedConvId(ev);
+          if (!draggedId || draggedId === id) return;
+          ev.preventDefault();
+          if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+          const rect = row.getBoundingClientRect?.();
+          const placement = rect && ev.clientY >= rect.top + rect.height / 2 ? "after" : "before";
+          clearSidebarDropIndicators();
+          if (row.dataset) row.dataset.agySidebarDrop = placement;
+          else row.setAttribute?.("data-agy-sidebar-drop", placement);
+        });
+
+        row.addEventListener("dragleave", () => {
+          if (row.dataset) delete row.dataset.agySidebarDrop;
+          row.removeAttribute?.("data-agy-sidebar-drop");
+        });
+
+        row.addEventListener("drop", (ev) => {
+          const draggedId = readDraggedConvId(ev);
+          if (!draggedId || draggedId === id) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          const rect = row.getBoundingClientRect?.();
+          const placement = rect && ev.clientY >= rect.top + rect.height / 2 ? "after" : "before";
+          clearSidebarDropIndicators();
+          removeSplitDropOverlay();
+          const parent = row.parentElement;
+          const siblingIds = [];
+          if (parent && parent.children) {
+            for (const sib of Array.from(parent.children)) {
+              const sid =
+                normalizeId(sib.getAttribute?.("data-cascade-id")) ||
+                normalizeId(sib.getAttribute?.("data-conv-id")) ||
+                normalizeId(sib.getAttribute?.("data-conversation-id"));
+              if (sid && !siblingIds.includes(sid)) siblingIds.push(sid);
+            }
+          }
+          const isPinnedGroup =
+            row.getAttribute?.("data-pinned") === "true" ||
+            isInsidePinnedSidebarSection(row) ||
+            knownPinnedTabs.has(id) ||
+            knownPinnedTabs.has(draggedId);
+          dragState = null;
+          clearCrossWindowDragState();
+          if (isPinnedGroup) {
+            const next = sanitizeTabStripState(state);
+            const baseOrder = uniqueStringList([...(next.tabOrder || []), ...siblingIds]);
+            if (!baseOrder.includes(draggedId)) baseOrder.push(draggedId);
+            next.tabOrder = reorderTabs(baseOrder, draggedId, id, placement);
+            commitState(next);
+            syncNativeSidebarPinnedOrder(next.tabOrder);
+          } else {
+            const currentOrder = uniqueStringList([...loadSidebarOrder(), ...siblingIds]);
+            if (!currentOrder.includes(draggedId)) currentOrder.push(draggedId);
+            const nextOrder = reorderTabs(currentOrder, draggedId, id, placement);
+            saveSidebarOrder(nextOrder);
+            applySidebarOrderToRows(nextOrder);
+          }
+        });
+
+        row.addEventListener("dragend", () => {
+          row.classList?.remove?.("agy-sidebar-row--dragging");
+          clearSidebarDropIndicators();
+          removeSplitDropOverlay();
+          dragState = null;
+          clearCrossWindowDragState();
+        });
+      }
+      const savedUnpinned = loadSidebarOrder();
+      if (savedUnpinned.length >= 2) {
+        applySidebarOrderToRows(savedUnpinned);
+      }
+    }
+
     function handleCloseTab(tab) {
       if (typeof callbacks.onCloseTab === "function") {
         callbacks.onCloseTab(tab.id, tab);
+        if (typeof window.__agyTabStripRpc === "function" || tab.pinned) {
+          unpinConversation(tab.id);
+        }
         return;
       }
       if (dataOverride && Array.isArray(dataOverride.tabs)) {
@@ -2030,11 +2301,13 @@
         if (ev.dataTransfer) {
           ev.dataTransfer.effectAllowed = "move";
           try {
+            ev.dataTransfer.setData("application/x-agy-conv-id", tab.id);
             ev.dataTransfer.setData("text/plain", tab.id);
           } catch (_err) {
             // Ignore restricted dataTransfer writes.
           }
         }
+        publishDragState(tab.id);
       });
 
       tabEl.addEventListener("dragover", (ev) => {
@@ -2716,6 +2989,7 @@
       if (orderedSidebarIds.length > 0) {
         syncNativeSidebarPinnedOrder(orderedSidebarIds);
       }
+      bindNativeSidebarDragReorder();
       if (typeof window.requestAnimationFrame === "function") {
         window.requestAnimationFrame(() => {
           updateScrollIndicators();
@@ -3356,6 +3630,15 @@
         }
         return;
       }
+      if (ev.key === DRAG_STATE_KEY) {
+        try {
+          remoteDragState = ev.newValue ? JSON.parse(ev.newValue) : null;
+        } catch (_err) {
+          remoteDragState = null;
+        }
+        if (!remoteDragState) removeSplitDropOverlay();
+        return;
+      }
       if (ev.key === MM_SHARED_TABS_KEY) {
         const nextShared = loadSharedTabs();
         if (nextShared) {
@@ -3427,7 +3710,8 @@
     }
 
     function onDocumentDragOver(ev) {
-      if (!dragState || !dragState.convId) return;
+      const draggedId = readDraggedConvId(ev);
+      if (!draggedId) return;
       if (rootEl && rootEl.contains(ev.target)) {
         removeSplitDropOverlay();
         return;
@@ -3438,17 +3722,19 @@
     }
 
     function onDocumentDrop(ev) {
-      if (!dragState || !dragState.convId) return;
+      const draggedId = readDraggedConvId(ev);
+      if (!draggedId) return;
       if (rootEl && rootEl.contains(ev.target)) {
         removeSplitDropOverlay();
         return;
       }
       ev.preventDefault();
-      const draggedId = dragState.convId;
       const zone = computeSplitDropZone(ev);
       removeSplitDropOverlay();
       clearDropIndicators();
+      clearSidebarDropIndicators();
       dragState = null;
+      clearCrossWindowDragState();
       if (typeof callbacks.onDropSplitPane === "function") {
         callbacks.onDropSplitPane(draggedId, zone);
       } else if (typeof callbacks.onOpenSplitPane === "function") {
@@ -3459,7 +3745,9 @@
     function onDocumentDragEnd() {
       removeSplitDropOverlay();
       clearDropIndicators();
+      clearSidebarDropIndicators();
       dragState = null;
+      clearCrossWindowDragState();
     }
 
     function bindListeners() {
@@ -3489,6 +3777,11 @@
             } else if (msg.type === "shared-tabs" && isPlainObject(msg.payload) && Array.isArray(msg.payload.tabs)) {
               sharedTabsSnapshot = msg.payload;
               if (mounted) render();
+            } else if (msg.type === "tab-drag" && isPlainObject(msg.payload)) {
+              remoteDragState = msg.payload;
+            } else if (msg.type === "tab-drag-end") {
+              remoteDragState = null;
+              removeSplitDropOverlay();
             }
           };
         } catch (_err) {
@@ -3762,6 +4055,7 @@
         callbacks = isPlainObject(cbs) ? { ...callbacks, ...cbs } : {};
       },
       setDataOverride,
+      getPinnedIds,
       setMultiMonitorInfo: (info) => {
         const next = isPlainObject(info) ? { ...info } : null;
         const nextKey = safeKey(next);
