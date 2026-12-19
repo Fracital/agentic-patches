@@ -1207,3 +1207,10 @@ test("live.js syncComposerModelTriggerLabel resolves active convId before readin
     "curConvId must be resolved before reading cachedPersonaState?.activeVariantId"
   );
 });
+
+test("live.css prevents squished shader picker cards in .agy-bg-grid-compact", () => {
+  const css = fs.readFileSync(new URL("../patches/antigravity/live.css", import.meta.url), "utf8");
+  assert.match(css, /\.agy-bg-grid-compact\s*\{[^}]*grid-auto-rows:\s*max-content\s*!important;/s);
+  assert.match(css, /\.agy-bg-grid-compact\s*\{[^}]*align-content:\s*start\s*!important;/s);
+  assert.match(css, /\.agy-bg-grid-compact\s+\.agy-bg-card[^{]*\{[^}]*min-height:\s*62px\s*!important;/s);
+});
