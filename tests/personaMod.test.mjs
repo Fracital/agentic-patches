@@ -89,6 +89,58 @@ test("buildPersonaVariants includes live MiniMax models and Native Agent", () =>
   });
 });
 
+test("DeepSeek-Flash is in MINIMAX_BUILTIN_CATALOG and survives live merge with expected variant id", () => {
+  const builtin = personaMod.MINIMAX_BUILTIN_CATALOG.find((m) => m.id === "DeepSeek-Flash");
+  assert.deepEqual(builtin, {
+    id: "DeepSeek-Flash",
+    label: "DeepSeek Flash",
+    contextWindow: 400000,
+    maxOutput: 128000,
+  });
+
+  const merged = personaMod.mergeMinimaxCatalog([
+    { id: "DeepSeek-Flash", contextWindow: 128000, maxOutput: 8192 },
+    { id: "MiniMax-M5-Preview" },
+  ]);
+  const deepseekEntries = merged.filter((m) => m.id === "DeepSeek-Flash");
+  assert.equal(deepseekEntries.length, 1);
+  assert.equal(deepseekEntries[0].label, "DeepSeek Flash");
+  assert.equal(deepseekEntries[0].contextWindow, 400000);
+  assert.equal(deepseekEntries[0].maxOutput, 128000);
+  assert.equal(deepseekEntries[0].builtin, true);
+
+  assert.equal(personaMod.formatMinimaxModelLabel("DeepSeek-Flash"), "DeepSeek Flash");
+  assert.equal(personaMod.modelRequiresAdaptiveThinking("DeepSeek-Flash"), true);
+
+  const personas = [{ id: "kali-gamma", name: "Kali Gamma", system: "Be Kali Gamma." }];
+  const variants = personaMod.buildPersonaVariants(personas, merged);
+  const dsVariant = variants.find((v) => v.id === "kali-gamma@minimax:DeepSeek-Flash");
+  assert.ok(dsVariant);
+  assert.equal(dsVariant.displayName, "Kali Gamma (DeepSeek Flash)");
+  assert.equal(dsVariant.contextWindow, 400000);
+  assert.equal(dsVariant.maxOutput, 128000);
+
+  assert.deepEqual(personaMod.parseVariantId("kali-gamma@minimax:DeepSeek-Flash"), {
+    personaId: "kali-gamma",
+    backend: "minimax",
+    modelId: "DeepSeek-Flash",
+  });
+
+  const injected = personaMod.injectPersonaVariantsIntoAvailableModels(
+    {
+      models: { "gemini-4-neon-medium": { displayName: "Gemini Neon (Medium)", modelProvider: "MODEL_PROVIDER_GOOGLE" } },
+      agentModelSorts: [{ displayName: "Recommended", groups: [{ modelIds: ["gemini-4-neon-medium"] }] }],
+    },
+    personas,
+    merged
+  );
+  const dsInjected = injected.models["persona:kali-gamma@minimax:DeepSeek-Flash"];
+  assert.ok(dsInjected);
+  assert.equal(dsInjected.displayName, "Kali Gamma (DeepSeek Flash)");
+  assert.equal(dsInjected.maxTokens, 400000);
+  assert.equal(dsInjected.maxOutputTokens, 128000);
+});
+
 test("MiniMax Code OAuth device flow, PKCE, polling, refresh, and revocation", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-minimax-test-"));
   const authPath = path.join(tmpDir, "minimax-auth.json");

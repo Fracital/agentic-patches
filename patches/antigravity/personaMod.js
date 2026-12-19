@@ -21,6 +21,7 @@ const MINIMAX_BUILTIN_CATALOG = [
   { id: "MiniMax-M4", label: "MiniMax M4", contextWindow: 400000, maxOutput: 128000 },
   { id: "MiniMax-M3.1-Flash", label: "MiniMax M3.1 Flash", contextWindow: 512000, maxOutput: 128000 },
   { id: "MiniMax-M3", label: "MiniMax M3", contextWindow: 512000, maxOutput: 128000 },
+  { id: "DeepSeek-Flash", label: "DeepSeek Flash", contextWindow: 400000, maxOutput: 128000 },
   { id: "MiniMax-M2.7", label: "MiniMax M2.7", contextWindow: 204800, maxOutput: 65536 },
   { id: "MiniMax-M2.5", label: "MiniMax M2.5", contextWindow: 204800, maxOutput: 65536 },
 ];
@@ -1993,7 +1994,7 @@ function parseRetryAfterMs(headerValue, nowMs = Date.now()) {
 }
 
 function modelRequiresAdaptiveThinking(modelId) {
-  return /^MiniMax-(?:M4|M3\.1-Flash)/i.test(normalizeMinimaxModelId(modelId));
+  return /^(?:MiniMax-(?:M4|M3\.1-Flash)|DeepSeek-Flash)/i.test(normalizeMinimaxModelId(modelId));
 }
 
 function getDefaultThinkingLevel(persona, modelId) {
@@ -2054,7 +2055,7 @@ function applyThinkingLevelToOpenAIPayload(payload, thinkingLevel, modelId) {
   const level = normalizeThinkingLevel(thinkingLevel);
   if (!level) return payload;
   const targetModel = String(modelId || payload.model || "");
-  const isMinimax = /^MiniMax-/i.test(targetModel);
+  const isMinimax = /^(?:MiniMax-|DeepSeek-Flash)/i.test(targetModel);
   const adaptiveOnly = isMinimax && modelRequiresAdaptiveThinking(targetModel);
   if (level === "off") {
     payload.reasoning_effort = adaptiveOnly ? "low" : "none";
