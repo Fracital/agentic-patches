@@ -853,12 +853,23 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   assert.match(src, /\/_agy\/tokenmaxxing\/login\/cancel/);
   assert.match(src, /closeBtn\.setAttribute\("aria-label", "Close Add Account dialog"\)/);
 
-  // Thinking-level effort pills and CSS
+  // Thinking-level effort pills, hover/focus flyout submenu, and CSS
   assert.match(src, /agy-model-selector-picker-effort-box/);
   assert.match(src, /agy-model-selector-picker-effort-pill/);
+  assert.match(src, /agy-model-selector-effort-flyout/);
+  assert.match(src, /agy-model-selector-effort-flyout-item/);
+  assert.match(src, /data-agy-effort-chevron/);
+  assert.match(src, /RIGHT_CHEVRON_SVG/);
   assert.match(src, /thinkingLevel:\s*lvl/);
+  assert.match(src, /activeVariantId:\s*targetId,\s*thinkingLevel:\s*lvl/);
+  assert.match(src, /function positionEffortFlyout\(/);
+  assert.match(src, /closeActiveEffortFlyout\(\)/);
   assert.match(css, /\.agy-effort-box\s*\{/);
   assert.match(css, /\.agy-effort-pill\s*\{/);
+  assert.match(css, /\.agy-effort-flyout\s*\{/);
+  assert.match(css, /\.agy-effort-flyout::before\s*\{/);
+  assert.match(css, /\.agy-effort-flyout\[data-side="left"\]::before\s*\{/);
+  assert.match(css, /\.agy-effort-row-chevron\s*\{/);
 
   // Unified native usage popup rows (no split border-t box or horizontal 4px bar)
   const usageBody = extractFunctionBody(src, "enhanceOpenUsagePopup");

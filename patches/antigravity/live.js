@@ -4448,6 +4448,68 @@
   const CHECK_ICON_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><polyline points="20 6 9 17 4 12"/></svg>';
 
+  const RIGHT_CHEVRON_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><polyline points="9 18 15 12 9 6"/></svg>';
+
+  let activeEffortFlyout = null;
+
+  function clearEffortFlyoutCloseTimer() {
+    if (activeEffortFlyout?.timer) {
+      clearTimeout(activeEffortFlyout.timer);
+      activeEffortFlyout.timer = null;
+    }
+  }
+
+  function closeActiveEffortFlyout() {
+    if (!activeEffortFlyout) return;
+    clearEffortFlyoutCloseTimer();
+    const { el, row, onDocKey } = activeEffortFlyout;
+    activeEffortFlyout = null;
+    if (row && typeof row.setAttribute === "function") {
+      row.setAttribute("aria-expanded", "false");
+    }
+    if (onDocKey && typeof document.removeEventListener === "function") {
+      document.removeEventListener("keydown", onDocKey, true);
+    }
+    if (el && typeof el.remove === "function") {
+      el.remove();
+    }
+  }
+
+  function scheduleCloseEffortFlyout(delayMs = 160) {
+    if (!activeEffortFlyout) return;
+    clearEffortFlyoutCloseTimer();
+    activeEffortFlyout.timer = setTimeout(() => {
+      closeActiveEffortFlyout();
+    }, delayMs);
+  }
+
+  function positionEffortFlyout(flyEl, rowEl, popEl) {
+    const rowRect = rowEl?.getBoundingClientRect?.() || { left: 0, right: 200, top: 80, bottom: 112 };
+    const popRect = popEl?.getBoundingClientRect?.() || rowRect;
+    const flyRect = flyEl?.getBoundingClientRect?.() || { width: 156, height: 180 };
+    const flyW = flyRect.width || 156;
+    const flyH = flyRect.height || 180;
+    const vw = typeof window !== "undefined" ? window.innerWidth || 1280 : 1280;
+    const vh = typeof window !== "undefined" ? window.innerHeight || 800 : 800;
+
+    let left = popRect.right + 4;
+    let side = "right";
+    if (left + flyW > vw - 12) {
+      const leftCandidate = popRect.left - flyW - 4;
+      if (leftCandidate >= 12) {
+        left = leftCandidate;
+        side = "left";
+      } else {
+        left = Math.max(12, vw - flyW - 12);
+      }
+    }
+    const top = Math.max(12, Math.min(rowRect.top - 4, vh - flyH - 12));
+    flyEl.dataset.side = side;
+    flyEl.style.left = `${Math.round(left)}px`;
+    flyEl.style.top = `${Math.round(top)}px`;
+  }
+
   let suppressNativePersonaClearUntil = 0;
 
   const THINKING_LEVEL_LABELS = {
@@ -4643,9 +4705,18 @@
   }
 
   function enhanceOpenModelDropdown() {
-    if (!isModEnabled("personaMod")) return;
+    if (!isModEnabled("personaMod")) {
+      closeActiveEffortFlyout();
+      return;
+    }
     const popovers = document.querySelectorAll('[role="listbox"], [role="menu"]');
-    if (popovers.length === 0) return;
+    if (popovers.length === 0) {
+      closeActiveEffortFlyout();
+      return;
+    }
+    if (activeEffortFlyout?.popEl && !activeEffortFlyout.popEl.isConnected) {
+      closeActiveEffortFlyout();
+    }
     if (!cachedPersonaState) {
       void ensurePersonaStateLoaded().then(() => enhanceOpenModelDropdown());
       return;
@@ -4716,7 +4787,127 @@
       return box;
     };
 
+    const openEffortFlyout = (rowEl, targetId, isActive, isOrchestratorSubmenu, popEl, focusFirst = false) => {
+      const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
+      if (levels.length === 0) return;
+      if (activeEffortFlyout?.row === rowEl && activeEffortFlyout.el?.isConnected) {
+        clearEffortFlyoutCloseTimer();
+        positionEffortFlyout(activeEffortFlyout.el, rowEl, popEl);
+        if (focusFirst) {
+          activeEffortFlyout.el.querySelector?.('[data-testid="agy-model-selector-effort-flyout-item"]')?.focus?.();
+        }
+        return;
+      }
+      closeActiveEffortFlyout();
+      if (!popEl || !popEl.isConnected) return;
+
+      const currentLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
+      const flyEl = document.createElement("div");
+      flyEl.setAttribute("role", "menu");
+      flyEl.setAttribute("aria-label", "Thinking level");
+      flyEl.setAttribute("data-testid", "agy-model-selector-effort-flyout");
+      flyEl.setAttribute("data-agy-effort-flyout", "1");
+      flyEl.className = "agy-effort-flyout";
+
+      const items = [];
+      for (const lvl of levels) {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.setAttribute("role", "menuitem");
+        item.setAttribute("tabindex", "-1");
+        item.setAttribute("data-testid", "agy-model-selector-effort-flyout-item");
+        item.setAttribute("data-effort", lvl);
+        const isChecked = isActive && lvl === currentLevel;
+        item.setAttribute("aria-selected", isChecked ? "true" : "false");
+        item.className =
+          "agy-overlay-item agy-effort-flyout-item group w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1.5 gap-2 text-secondary-foreground hover:bg-secondary hover:text-foreground" +
+          (isChecked ? " bg-secondary/60 text-foreground" : "");
+
+        const lbl = document.createElement("span");
+        lbl.className = "truncate text-sm text-left";
+        lbl.textContent = THINKING_LEVEL_LABELS[lvl];
+        item.appendChild(lbl);
+
+        if (isChecked) {
+          const checkWrap = document.createElement("span");
+          checkWrap.setAttribute("aria-hidden", "true");
+          checkWrap.className = "flex shrink-0 items-center justify-center";
+          checkWrap.style.cssText = "width:14px;height:14px;";
+          checkWrap.innerHTML = CHECK_ICON_SVG;
+          item.appendChild(checkWrap);
+        }
+
+        const selectLevel = async (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeActiveEffortFlyout();
+          await savePersonaConfigPatch({ activeVariantId: targetId, thinkingLevel: lvl }).catch(() => {});
+          syncComposerModelTriggerLabel();
+          if (isOrchestratorSubmenu) {
+            suppressNativePersonaClearUntil = Date.now() + 500;
+            const orchDefault = popEl.isConnected ? popEl.querySelector('[data-testid="orchestrator-picker-default"]') : null;
+            if (orchDefault && typeof orchDefault.click === "function") {
+              try {
+                orchDefault.click();
+              } catch {}
+            }
+          }
+          if (popEl && popEl.isConnected) {
+            try {
+              popEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            } catch {}
+          }
+        };
+
+        item.addEventListener("click", selectLevel);
+        item.addEventListener("keydown", (ev) => {
+          const idx = items.indexOf(item);
+          if (ev.key === "ArrowDown") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            items[(idx + 1) % items.length]?.focus?.();
+          } else if (ev.key === "ArrowUp") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            items[(idx - 1 + items.length) % items.length]?.focus?.();
+          } else if (ev.key === "ArrowLeft" || ev.key === "Escape") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeActiveEffortFlyout();
+            rowEl.focus?.();
+          } else if (ev.key === "Enter" || ev.key === " ") {
+            void selectLevel(ev);
+          }
+        });
+        items.push(item);
+        flyEl.appendChild(item);
+      }
+
+      flyEl.addEventListener("pointerenter", () => clearEffortFlyoutCloseTimer());
+      flyEl.addEventListener("mouseenter", () => clearEffortFlyoutCloseTimer());
+      flyEl.addEventListener("pointerleave", () => scheduleCloseEffortFlyout(160));
+      flyEl.addEventListener("mouseleave", () => scheduleCloseEffortFlyout(160));
+
+      const onDocKey = (ev) => {
+        if (ev.key === "Escape") {
+          closeActiveEffortFlyout();
+        }
+      };
+      document.addEventListener("keydown", onDocKey, true);
+
+      document.body.appendChild(flyEl);
+      positionEffortFlyout(flyEl, rowEl, popEl);
+      rowEl.setAttribute("aria-expanded", "true");
+      activeEffortFlyout = { el: flyEl, row: rowEl, popEl, timer: null, onDocKey };
+
+      if (focusFirst && items[0]) {
+        items[0].focus?.();
+      }
+    };
+
     const buildOptionRow = (targetId, displayLabel, isActive, logoSvg, isOrchestratorSubmenu, popEl) => {
+      const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
+      const hasEffort = levels.length > 0;
       const row = document.createElement("div");
       row.setAttribute("role", "menuitem");
       row.setAttribute("tabindex", "-1");
@@ -4724,6 +4915,10 @@
       row.setAttribute("data-testid", "agy-model-selector-item");
       row.setAttribute("data-model-label", displayLabel);
       row.setAttribute("aria-selected", isActive ? "true" : "false");
+      if (hasEffort) {
+        row.setAttribute("aria-haspopup", "menu");
+        row.setAttribute("aria-expanded", "false");
+      }
       row.className =
         "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1.5 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground" +
         (isActive ? " bg-secondary/60 text-foreground" : "");
@@ -4750,9 +4945,26 @@
         row.appendChild(checkWrap);
       }
 
+      if (hasEffort) {
+        const chevWrap = document.createElement("span");
+        chevWrap.setAttribute("aria-hidden", "true");
+        chevWrap.setAttribute("data-agy-effort-chevron", "1");
+        chevWrap.className = "agy-effort-row-chevron flex shrink-0 items-center justify-center opacity-60";
+        chevWrap.style.cssText = "width:12px;height:12px;";
+        chevWrap.innerHTML = RIGHT_CHEVRON_SVG;
+        row.appendChild(chevWrap);
+
+        row.addEventListener("pointerenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
+        row.addEventListener("mouseenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
+        row.addEventListener("pointerleave", () => scheduleCloseEffortFlyout(160));
+        row.addEventListener("mouseleave", () => scheduleCloseEffortFlyout(160));
+        row.addEventListener("focus", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
+      }
+
       const activateRow = async (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        closeActiveEffortFlyout();
         await savePersonaConfigPatch({ activeVariantId: targetId }).catch(() => {});
         syncComposerModelTriggerLabel();
         if (isOrchestratorSubmenu) {
@@ -4773,6 +4985,12 @@
 
       row.addEventListener("click", activateRow);
       row.addEventListener("keydown", (ev) => {
+        if (hasEffort && ev.key === "ArrowRight") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, true);
+          return;
+        }
         if (ev.key === "Enter" || ev.key === " ") {
           void activateRow(ev);
         }
@@ -8913,6 +9131,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   });
 
   window.__agyPatchCleanup = () => {
+    try { closeActiveEffortFlyout(); } catch {}
     if (scanThrottleTimer) {
       clearTimeout(scanThrottleTimer);
       scanThrottleTimer = null;
