@@ -360,3 +360,33 @@ test("getActiveConversationId checks data-conv-id, data-active tab, tabStrip sta
   assert.match(liveSrc, /window\.__agyTabStrip\?\.getState\?\.\(\)\?\.activeId/);
   assert.match(liveSrc, /\[data-testid="conversation-row-sidebar"\]\[aria-current="page"\]/);
 });
+
+test("donor merge keeps neon/claude/helium/hydrogen, synthesized Orchestrator omits duplicate model key, and live.js prioritizes location + wraps history", () => {
+  const proxyMod = require("../patches/antigravity/accountProxy.js");
+  const locked = proxyMod.applyNeonModelLockToAvailableModels({
+    models: {
+      "gemini-4-neon-medium": { displayName: "Gemini Neon (Medium)", model: "MODEL_PLACEHOLDER_M533" },
+      "gemini-helium-medium": { displayName: "Gemini Helium (Medium)", model: "MODEL_PLACEHOLDER_M557" },
+    },
+    agentModelSorts: [{ groups: [{ modelIds: ["gemini-4-neon-medium", "gemini-helium-medium"] }] }],
+  });
+  assert.equal(locked.models["gemini-4-neon-medium"].model, "MODEL_PLACEHOLDER_M533");
+  assert.ok(locked.models["gemini-pro-orchestrator-neon"]);
+  assert.equal(
+    locked.models["gemini-pro-orchestrator-neon"].model,
+    undefined,
+    "synthesized Orchestrator must not collide with MODEL_PLACEHOLDER_M533"
+  );
+
+  const proxySrc = fs.readFileSync(path.resolve("patches/antigravity/accountProxy.js"), "utf8");
+  assert.match(proxySrc, /\(\?:neon\|helium\|hydrogen\|claude\)\/i/);
+  assert.match(proxySrc, /bundle\.personaMod/);
+
+  const liveSrc = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
+  const locIdx = liveSrc.indexOf("const loc = window.location;", liveSrc.indexOf("function getActiveConversationId("));
+  const tabIdx = liveSrc.indexOf("const activeTab = document.querySelector", liveSrc.indexOf("function getActiveConversationId("));
+  assert.ok(locIdx > 0 && tabIdx > 0 && locIdx < tabIdx, "window.location must be checked before #agy-browser-tabstrip");
+  assert.match(liveSrc, /function agyPushState\(/);
+  assert.match(liveSrc, /function agyReplaceState\(/);
+  assert.match(liveSrc, /const hostTs = Number\(tv\?\.updatedAtMs \|\| 0\);/);
+});

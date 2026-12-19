@@ -5312,8 +5312,14 @@
         }
         cur = cur.parentElement;
       }
+      const loc = window.location;
+      if (loc) {
+        const raw = `${loc.pathname || ""}${loc.search || ""}${loc.hash || ""}`;
+        const m = raw.match(CONV_UUID_RE);
+        if (m) return m[0].toLowerCase();
+      }
       const activeTab = document.querySelector?.(
-        '#agy-browser-tabstrip .agy-tab[data-active="1"], #agy-browser-tabstrip .agy-tab[aria-selected="true"], #agy-browser-tabstrip .agy-tab.active'
+        '#agy-browser-tabstrip .agy-tab--active, #agy-browser-tabstrip .agy-tab[data-active="1"], #agy-browser-tabstrip .agy-tab[data-active="true"], #agy-browser-tabstrip .agy-tab[aria-selected="true"], #agy-browser-tabstrip .agy-tab.active'
       );
       if (activeTab) {
         for (const attr of ["data-conv-id", "data-conversation-id", "data-cascade-id", "data-tab-id", "href"]) {
@@ -5340,12 +5346,6 @@
             if (m) return m[0].toLowerCase();
           }
         }
-      }
-      const loc = window.location;
-      if (loc) {
-        const raw = `${loc.pathname || ""}${loc.search || ""}${loc.hash || ""}`;
-        const m = raw.match(CONV_UUID_RE);
-        if (m) return m[0].toLowerCase();
       }
     } catch {}
     return "";
@@ -11490,14 +11490,38 @@ html.agy-custom-theme-active .agy-btn-primary {
   const onThreadUrlChange = () => {
     const nextConvId = getActiveConversationId();
     if (nextConvId !== lastActiveConversationId && isModEnabled("personaMod")) {
-      void refreshPersonaStateCache(nextConvId);
+      syncComposerModelTriggerLabel();
     }
   };
+  const origPushState = typeof window.history?.pushState === "function" ? window.history.pushState : null;
+  const origReplaceState = typeof window.history?.replaceState === "function" ? window.history.replaceState : null;
+  const wrappedPushState = origPushState
+    ? function agyPushState(...args) {
+        const ret = origPushState.apply(this, args);
+        try { onThreadUrlChange(); } catch {}
+        return ret;
+      }
+    : null;
+  const wrappedReplaceState = origReplaceState
+    ? function agyReplaceState(...args) {
+        const ret = origReplaceState.apply(this, args);
+        try { onThreadUrlChange(); } catch {}
+        return ret;
+      }
+    : null;
+  if (wrappedPushState) window.history.pushState = wrappedPushState;
+  if (wrappedReplaceState) window.history.replaceState = wrappedReplaceState;
   window.addEventListener("popstate", onThreadUrlChange);
   window.addEventListener("hashchange", onThreadUrlChange);
 
   window.__agyPatchCleanup = () => {
     try { closeAllModelFlyouts(); } catch {}
+    if (wrappedPushState && window.history?.pushState === wrappedPushState) {
+      window.history.pushState = origPushState;
+    }
+    if (wrappedReplaceState && window.history?.replaceState === wrappedReplaceState) {
+      window.history.replaceState = origReplaceState;
+    }
     window.removeEventListener("popstate", onThreadUrlChange);
     window.removeEventListener("hashchange", onThreadUrlChange);
     document.removeEventListener("click", onNativeModelOptionClick, true);
