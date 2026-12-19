@@ -445,6 +445,10 @@ function parseVariantId(variantId) {
   if (ocMatch) {
     return { personaId: ocMatch[1].trim(), backend: "opencode", modelId: ocMatch[2].trim() };
   }
+  const cgMatch = raw.match(/^([^@]+)@chatgpt:(.+)$/i);
+  if (cgMatch) {
+    return { personaId: cgMatch[1].trim(), backend: "chatgpt", modelId: cgMatch[2].trim() };
+  }
   return null;
 }
 
@@ -784,25 +788,32 @@ function parseQuotaWindow(item, prefix, nowMs) {
   const totalKey = prefix === "weekly" ? "current_weekly_total_count" : "current_interval_total_count";
   const usageKey = prefix === "weekly" ? "current_weekly_usage_count" : "current_interval_usage_count";
   const remainsKey = prefix === "weekly" ? "weekly_remains_time" : "remains_time";
+  const endTimeKey = prefix === "weekly" ? "weekly_end_time" : "end_time";
   const pctKey = prefix === "weekly" ? "current_weekly_remaining_percent" : "current_interval_remaining_percent";
   const total = readFiniteNumber(item, totalKey);
   const rawUsage = readFiniteNumber(item, usageKey);
   const rawPct = readFiniteNumber(item, pctKey);
   const remainsMs = readFiniteNumber(item, remainsKey);
+  const endTimeMs = readFiniteNumber(item, endTimeKey);
   if (total === undefined && rawUsage === undefined && rawPct === undefined) return null;
   const safeTotal = total !== undefined && total > 0 ? total : 0;
   const remaining = rawUsage !== undefined ? Math.max(0, rawUsage) : safeTotal;
   const used = safeTotal > 0 ? Math.max(0, safeTotal - remaining) : 0;
   let remainingFraction = 0;
   let remainingPercent = 0;
-  if (safeTotal > 0) {
-    remainingFraction = Math.max(0, Math.min(1, remaining / safeTotal));
-    remainingPercent = Math.round(remainingFraction * 100);
-  } else if (rawPct !== undefined) {
+  if (rawPct !== undefined) {
     remainingPercent = Math.max(0, Math.min(100, rawPct));
     remainingFraction = remainingPercent / 100;
+  } else if (safeTotal > 0) {
+    remainingFraction = Math.max(0, Math.min(1, remaining / safeTotal));
+    remainingPercent = Math.round(remainingFraction * 100);
   }
-  const resetTime = remainsMs !== undefined && remainsMs > 0 ? new Date(nowMs + remainsMs).toISOString() : "";
+  const resetTime =
+    endTimeMs !== undefined && endTimeMs > 0
+      ? new Date(endTimeMs).toISOString()
+      : remainsMs !== undefined && remainsMs > 0
+        ? new Date(nowMs + remainsMs).toISOString()
+        : "";
   return { used, total: safeTotal, remaining, remainingFraction, remainingPercent, resetTime };
 }
 

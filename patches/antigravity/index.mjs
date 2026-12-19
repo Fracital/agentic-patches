@@ -26,6 +26,7 @@ const RUNTIME_ASSETS = [
   "mainLive.js",
   "accountProxy.js",
   "toolCompat.js",
+  "chatgptCos.js",
   "personaMod.js",
   "realBrowserAuth.js",
   "remoteSyncHub.js",

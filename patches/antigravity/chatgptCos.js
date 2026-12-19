@@ -1,0 +1,1145 @@
+"use strict";
+
+const { spawnSync } = require("child_process");
+const crypto = require("crypto");
+const fs = require("fs");
+const https = require("https");
+const os = require("os");
+const path = require("path");
+const toolCompat = require("./toolCompat.js");
+
+const CHROME_USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const CHATGPT_MODELS_URL = "https://chatgpt.com/backend-api/models";
+const CHATGPT_AUTH_SESSION_URL = "https://chatgpt.com/api/auth/session";
+const CHATGPT_ACCOUNTS_CHECK_URL = "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27";
+const CHATGPT_CONVERSATION_URL = "https://chatgpt.com/backend-api/conversation";
+
+const DEFAULT_COOLDOWN_MS = 60_000;
+const COS_SYNC_THROTTLE_MS = 10_000;
+
+const FALLBACK_CHATGPT_MODELS = [
+  { id: "gpt-5.4", label: "GPT-5.4", contextWindow: 400000, maxOutput: 128000, builtin: true },
+  { id: "gpt-5.4-thinking", label: "GPT-5.4 Thinking", contextWindow: 400000, maxOutput: 128000, builtin: true },
+  { id: "gpt-5.3", label: "GPT-5.3", contextWindow: 400000, maxOutput: 128000, builtin: true },
+  { id: "gpt-5.2", label: "GPT-5.2", contextWindow: 400000, maxOutput: 128000, builtin: true },
+  { id: "gpt-5", label: "GPT-5", contextWindow: 400000, maxOutput: 128000, builtin: true },
+  { id: "gpt-5-mini", label: "GPT-5 mini", contextWindow: 400000, maxOutput: 128000, builtin: true },
+  { id: "o3", label: "o3", contextWindow: 200000, maxOutput: 100000, builtin: true },
+  { id: "o4-mini", label: "o4-mini", contextWindow: 200000, maxOutput: 100000, builtin: true },
+  { id: "gpt-4o", label: "GPT-4o", contextWindow: 128000, maxOutput: 16384, builtin: true },
+];
+
+const stickyThreads = new Map();
+
+function getAgenticConfigDir() {
+  const xdg = typeof process.env.XDG_CONFIG_HOME === "string" ? process.env.XDG_CONFIG_HOME.trim() : "";
+  return path.join(xdg || path.join(os.homedir(), ".config"), "agentic-patches");
+}
+
+function getDefaultChatGptAccountsPath() {
+  return path.join(getAgenticConfigDir(), "chatgpt-accounts.json");
+}
+
+function getDefaultUsageLogPath() {
+  return path.join(getAgenticConfigDir(), "minimax-usage.jsonl");
+}
+
+function getCosConfigDirs(homeDir = os.homedir()) {
+  const xdg = typeof process.env.XDG_CONFIG_HOME === "string" ? process.env.XDG_CONFIG_HOME.trim() : "";
+  const dirs = [];
+  if (xdg) dirs.push(path.join(xdg, "chat-on-steroids"));
+  dirs.push(path.join(homeDir, ".config", "chat-on-steroids"));
+  return [...new Set(dirs)];
+}
+
+function writeJsonFileAtomic0600(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+  const body = JSON.stringify(data, null, 2) + "\n";
+  try {
+    fs.writeFileSync(tmp, body, { mode: 0o600 });
+    fs.renameSync(tmp, filePath);
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {}
+    return true;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {}
+    throw err;
+  }
+}
+
+function md5Hex(input) {
+  return crypto.createHash("md5").update(String(input || "")).digest("hex");
+}
+
+function appendUsageRow(usageLogPath, row) {
+  if (!usageLogPath) return;
+  try {
+    fs.mkdirSync(path.dirname(usageLogPath), { recursive: true });
+    const line = JSON.stringify({
+      ts: new Date().toISOString(),
+      provider: "chatgpt",
+      ...row,
+    });
+    fs.appendFileSync(usageLogPath, line + "\n", { mode: 0o600 });
+  } catch {}
+}
+
+function decryptChromiumLinuxCookieValue(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return "";
+  const prefix = buf.subarray(0, 3).toString("latin1");
+  if (prefix !== "v10" && prefix !== "v11") return "";
+  const ciphertext = buf.subarray(3);
+  if (ciphertext.length === 0 || ciphertext.length % 16 !== 0) return "";
+  try {
+    const key = crypto.pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1");
+    const iv = Buffer.alloc(16, 0x20);
+    const decipher = crypto.createDecipheriv("aes-128-cbc", key, iv);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    const text = decrypted.toString("utf8");
+    // Chromium 130+ prepends a 32-byte SHA-256 host hash inside the encrypted payload.
+    const clean = text.replace(/[^\x20-\x7e]/g, "");
+    return clean.length > 0 ? clean : "";
+  } catch {
+    return "";
+  }
+}
+
+function buildCookieHeaderFromList(cookies) {
+  if (!Array.isArray(cookies)) return "";
+  const seen = new Map();
+  for (const c of cookies) {
+    if (!c || !c.name || !c.value) continue;
+    seen.set(c.name, `${c.name}=${c.value}`);
+  }
+  return [...seen.values()].join("; ");
+}
+
+function findCosCookieDbPaths(dirs = getCosConfigDirs()) {
+  const paths = [];
+  for (const dir of dirs) {
+    if (!dir || !fs.existsSync(dir)) continue;
+    const rootCookies = path.join(dir, "Cookies");
+    if (fs.existsSync(rootCookies)) paths.push(rootCookies);
+    const partRoot = path.join(dir, "Partitions");
+    try {
+      if (fs.existsSync(partRoot)) {
+        for (const ent of fs.readdirSync(partRoot, { withFileTypes: true })) {
+          if (!ent.isDirectory()) continue;
+          const pCookies = path.join(partRoot, ent.name, "Cookies");
+          if (fs.existsSync(pCookies)) paths.push(pCookies);
+        }
+      }
+    } catch {}
+  }
+  return paths;
+}
+
+/**
+ * Copy COS SQLite Cookies DB (and WAL/SHM) into a private temp directory before
+ * reading so we never lock or conflict with a live COS Chromium instance.
+ */
+function readCosCookiesSafe(dirs = getCosConfigDirs()) {
+  const dbPaths = findCosCookieDbPaths(dirs);
+  let best = null;
+  for (const dbPath of dbPaths) {
+    let mtimeMs = 0;
+    try {
+      const st = fs.statSync(dbPath);
+      if (!st.isFile()) continue;
+      mtimeMs = st.mtimeMs || 0;
+    } catch {
+      continue;
+    }
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cos-ck-"));
+    try {
+      const tmpDb = path.join(tmpDir, "Cookies");
+      fs.copyFileSync(dbPath, tmpDb);
+      for (const suffix of ["-wal", "-shm"]) {
+        if (fs.existsSync(dbPath + suffix)) {
+          try {
+            fs.copyFileSync(dbPath + suffix, tmpDb + suffix);
+          } catch {}
+        }
+      }
+      const pyScript = [
+        "import json, sqlite3, sys",
+        "p = sys.argv[1]",
+        "con = sqlite3.connect(f'file:{p}?mode=ro', uri=True)",
+        "rows = con.execute(\"SELECT host_key, name, path, is_secure, is_httponly, value, hex(encrypted_value) FROM cookies WHERE host_key LIKE '%chatgpt.com%' OR host_key LIKE '%openai.com%'\").fetchall()",
+        "con.close()",
+        "print(json.dumps(rows))",
+      ].join("\n");
+      const res = spawnSync("python3", ["-c", pyScript, tmpDb], {
+        encoding: "utf8",
+        timeout: 5000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      if (res.status !== 0 || !res.stdout) continue;
+      let rows = [];
+      try {
+        rows = JSON.parse(res.stdout);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(rows) || rows.length === 0) continue;
+      const cookies = [];
+      for (const r of rows) {
+        if (!Array.isArray(r) || r.length < 7) continue;
+        const [hostKey, name, cookiePath, isSecure, isHttpOnly, plainVal, encHex] = r;
+        if (!name || typeof name !== "string") continue;
+        let val = typeof plainVal === "string" ? plainVal : "";
+        if (!val && typeof encHex === "string" && encHex.length > 0) {
+          val = decryptChromiumLinuxCookieValue(Buffer.from(encHex, "hex"));
+        }
+        if (!val) continue;
+        cookies.push({
+          name,
+          value: val,
+          domain: String(hostKey || ""),
+          path: String(cookiePath || "/"),
+          secure: Boolean(isSecure),
+          httpOnly: Boolean(isHttpOnly),
+        });
+      }
+      const hasSessionToken = cookies.some((c) => c.name.startsWith("__Secure-next-auth.session-token"));
+      if (!hasSessionToken) continue;
+      if (!best || mtimeMs >= best.mtimeMs) {
+        best = {
+          cookies,
+          cookieHeader: buildCookieHeaderFromList(cookies),
+          sourcePath: dbPath,
+          mtimeMs,
+        };
+      }
+    } catch {
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+  return best;
+}
+
+/**
+ * Non-destructive sidecar mirror for Chat-on-Steroids storage.
+ * Never mutates COS config.json or live SQLite Cookies DB.
+ */
+function syncAccountsToCosStorage(accounts, dirs = getCosConfigDirs()) {
+  const cosDir = dirs.find((d) => {
+    try {
+      return d && fs.existsSync(d) && fs.statSync(d).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+  if (!cosDir) return false;
+  const sidecarPath = path.join(cosDir, "agy-synced-accounts.json");
+  const sanitized = (Array.isArray(accounts) ? accounts : []).map((a) => ({
+    id: a.id,
+    label: a.label || a.email || a.id,
+    email: a.email || "",
+    planType: a.planType || "",
+    source: a.source || "agentic-patches",
+    inPool: a.inPool !== false,
+    updatedAtMs: Number(a.updatedAtMs) || Date.now(),
+  }));
+  try {
+    writeJsonFileAtomic0600(sidecarPath, {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      accounts: sanitized,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readLiveCosControlApi(dirs = getCosConfigDirs(), fetchImpl = fetch) {
+  for (const dir of dirs) {
+    const base = path.join(dir, "control-api");
+    const epPath = path.join(base, "endpoint.json");
+    const tokPath = path.join(base, "token");
+    if (!fs.existsSync(epPath) || !fs.existsSync(tokPath)) continue;
+    try {
+      const ep = JSON.parse(fs.readFileSync(epPath, "utf8"));
+      const token = fs.readFileSync(tokPath, "utf8").trim();
+      const port = Number(ep?.port);
+      if (!port || !token) continue;
+      const host = typeof ep?.host === "string" && ep.host.trim() ? ep.host.trim() : "127.0.0.1";
+      const baseUrl = `http://${host}:${port}`;
+      const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 1500) : null;
+      try {
+        const resp = await fetchImpl(`${baseUrl}/v1/health`, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${token}` },
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (resp && resp.ok) {
+          return { running: true, baseUrl, token, port };
+        }
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } catch {}
+  }
+  return { running: false, baseUrl: "", token: "", port: 0 };
+}
+
+function parseChatGptModelsResponse(rawData) {
+  let obj = rawData;
+  if (typeof rawData === "string") {
+    try {
+      obj = JSON.parse(rawData);
+    } catch {
+      return [];
+    }
+  }
+  const list = Array.isArray(obj?.models)
+    ? obj.models
+    : Array.isArray(obj?.data)
+      ? obj.data
+      : Array.isArray(obj)
+        ? obj
+        : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const id = String(item.slug || item.id || item.name || "").trim();
+    if (!id || seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+    const label = String(item.title || item.displayName || item.display_name || item.name || id).trim();
+    out.push({
+      id,
+      label: label || id,
+      contextWindow: Number(item.max_tokens || item.contextWindow || 200000),
+      maxOutput: Number(item.max_output_tokens || item.maxOutput || 64000),
+      description: typeof item.description === "string" ? item.description : "",
+      builtin: false,
+    });
+  }
+  return out;
+}
+
+async function fetchChatGptAuthSession(cookieHeader, opts = {}) {
+  const fetchImpl = opts.fetchImpl || fetch;
+  if (!cookieHeader) return null;
+  try {
+    const resp = await fetchImpl(opts.authSessionUrl || CHATGPT_AUTH_SESSION_URL, {
+      method: "GET",
+      headers: {
+        Cookie: cookieHeader,
+        "User-Agent": CHROME_USER_AGENT,
+        Accept: "application/json",
+        Origin: "https://chatgpt.com",
+        Referer: "https://chatgpt.com/",
+      },
+    });
+    if (!resp || !resp.ok) return null;
+    const json = await resp.json();
+    if (!json || typeof json !== "object") return null;
+    return {
+      accessToken: typeof json.accessToken === "string" ? json.accessToken.trim() : "",
+      email: typeof json.user?.email === "string" ? json.user.email.trim() : "",
+      name: typeof json.user?.name === "string" ? json.user.name.trim() : "",
+      expires: typeof json.expires === "string" ? json.expires : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchChatGptModels(session, opts = {}) {
+  const fetchImpl = opts.fetchImpl || fetch;
+  // Prefer live COS Control API if running.
+  if (!opts.skipCosApi) {
+    const cos = await readLiveCosControlApi(opts.cosDirs, fetchImpl);
+    if (cos.running) {
+      try {
+        const resp = await fetchImpl(`${cos.baseUrl}/v1/models`, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${cos.token}` },
+        });
+        if (resp && resp.ok) {
+          const parsed = parseChatGptModelsResponse(await resp.json());
+          if (parsed.length > 0) return parsed;
+        }
+      } catch {}
+    }
+  }
+  if (!session?.accessToken && !session?.cookieHeader) return [...FALLBACK_CHATGPT_MODELS];
+  try {
+    const headers = {
+      Accept: "application/json",
+      "User-Agent": CHROME_USER_AGENT,
+      Origin: "https://chatgpt.com",
+      Referer: "https://chatgpt.com/",
+      "oai-device-id": session.oaiDeviceId || crypto.randomUUID(),
+      "oai-language": "en-US",
+    };
+    if (session.accessToken) headers.Authorization = `Bearer ${session.accessToken}`;
+    if (session.cookieHeader) headers.Cookie = session.cookieHeader;
+    const resp = await fetchImpl(opts.modelsUrl || CHATGPT_MODELS_URL, {
+      method: "GET",
+      headers,
+    });
+    if (resp && resp.ok) {
+      const parsed = parseChatGptModelsResponse(await resp.json());
+      if (parsed.length > 0) return parsed;
+    }
+  } catch {}
+  return [...FALLBACK_CHATGPT_MODELS];
+}
+
+async function fetchChatGptWebUsage(session, opts = {}) {
+  const fetchImpl = opts.fetchImpl || fetch;
+  if (!session?.accessToken && !session?.cookieHeader) return null;
+  try {
+    const headers = {
+      Accept: "application/json",
+      "User-Agent": CHROME_USER_AGENT,
+      Origin: "https://chatgpt.com",
+      Referer: "https://chatgpt.com/",
+      "oai-device-id": session.oaiDeviceId || crypto.randomUUID(),
+      "oai-language": "en-US",
+    };
+    if (session.accessToken) headers.Authorization = `Bearer ${session.accessToken}`;
+    if (session.cookieHeader) headers.Cookie = session.cookieHeader;
+    const resp = await fetchImpl(opts.accountsCheckUrl || CHATGPT_ACCOUNTS_CHECK_URL, {
+      method: "GET",
+      headers,
+    });
+    if (!resp || !resp.ok) return null;
+    const json = await resp.json();
+    const defaultAcct = json?.accounts?.default || Object.values(json?.accounts || {})[0] || {};
+    const ent = defaultAcct?.entitlement || {};
+    const planType = String(ent.subscription_plan || defaultAcct?.account?.plan_type || "").trim();
+    return {
+      planType,
+      isActive: ent.has_active_subscription !== false,
+      fetchedAt: new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function solveChatGptSentinelPow(seed, difficulty) {
+  const s = String(seed || "");
+  const diff = String(difficulty || "0");
+  const diffLen = diff.length;
+  const config = [
+    3000,
+    new Date().toString(),
+    4294705152,
+    0,
+    CHROME_USER_AGENT,
+    "",
+    "",
+    "en-US",
+    "en-US",
+    0,
+    "webkitGetUserMedia",
+    "location",
+    "ontouchstart",
+    28,
+    Math.random(),
+    0,
+  ];
+  const t0 = Date.now();
+  for (let i = 0; i < 400000; i += 1) {
+    config[3] = i;
+    config[9] = Date.now() - t0;
+    const b64 = Buffer.from(JSON.stringify(config)).toString("base64");
+    const h = crypto.createHash("sha3-512").update(s + b64).digest("hex");
+    if (h.slice(0, diffLen) <= diff) return `gAAAAAB${b64}`;
+  }
+  return `gAAAAABwQ8Lk5FbGpA2NcR9dShT6gYjU7VxZ4D${Buffer.from(JSON.stringify(config)).toString("base64")}`;
+}
+
+async function fetchChatGptSentinelHeaders(accessToken, cookieHeader, oaiDid) {
+  const initPow = solveChatGptSentinelPow(`0.${Math.random()}`, "0");
+  const bodyBuf = Buffer.from(JSON.stringify({ p: initPow }), "utf8");
+  const sentinelJson = await new Promise((resolve) => {
+    const req = https.request(
+      {
+        hostname: "chatgpt.com",
+        port: 443,
+        path: "/backend-api/sentinel/chat-requirements",
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(bodyBuf.length),
+          Authorization: `Bearer ${accessToken}`,
+          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+          "oai-device-id": oaiDid,
+          "oai-language": "en-US",
+          "User-Agent": CHROME_USER_AGENT,
+          Origin: "https://chatgpt.com",
+          Referer: "https://chatgpt.com/",
+        },
+        timeout: 15_000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          } catch {
+            resolve(null);
+          }
+        });
+      }
+    );
+    req.on("error", () => resolve(null));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.write(bodyBuf);
+    req.end();
+  });
+  const out = {
+    "oai-device-id": oaiDid,
+    "oai-language": "en-US",
+  };
+  if (sentinelJson?.token) {
+    out["OpenAI-Sentinel-Chat-Requirements-Token"] = String(sentinelJson.token);
+  }
+  if (sentinelJson?.proofofwork?.required && sentinelJson.proofofwork.seed) {
+    out["OpenAI-Sentinel-Proof-Token"] = solveChatGptSentinelPow(
+      sentinelJson.proofofwork.seed,
+      sentinelJson.proofofwork.difficulty || "0"
+    );
+  }
+  return out;
+}
+
+function extractChatGptThreadMeta(ev, currentConvId, currentAssistantMsgId) {
+  let conversationId = currentConvId || null;
+  let assistantMsgId = currentAssistantMsgId || null;
+  if (!ev || typeof ev !== "object") return { conversationId, assistantMsgId };
+
+  const pickConv = (v) => {
+    if (typeof v === "string" && v.trim()) conversationId = v.trim();
+  };
+  const pickMsg = (msg) => {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.author?.role === "assistant" && typeof msg.id === "string" && msg.id.trim()) {
+      assistantMsgId = msg.id.trim();
+    }
+  };
+
+  pickConv(ev.conversation_id);
+  pickMsg(ev.message);
+  if (ev.v && typeof ev.v === "object" && !Array.isArray(ev.v)) {
+    pickConv(ev.v.conversation_id);
+    pickMsg(ev.v.message);
+  }
+  if (Array.isArray(ev.v)) {
+    for (const patch of ev.v) {
+      if (!patch || typeof patch !== "object") continue;
+      if (patch.p === "/conversation_id") pickConv(patch.v);
+      if (patch.p === "/message") pickMsg(patch.v);
+    }
+  }
+  return { conversationId, assistantMsgId };
+}
+
+function extractChatGptSseDelta(ev, lastText) {
+  if (!ev || typeof ev !== "object") return { delta: "", nextText: lastText };
+
+  if (ev.message && typeof ev.message === "object") {
+    const role = ev.message.author?.role;
+    if (role && role !== "assistant") return { delta: "", nextText: lastText };
+    const parts = ev.message.content?.parts;
+    if (Array.isArray(parts)) {
+      const fullText = parts.filter((x) => typeof x === "string").join("");
+      if (fullText.length > lastText.length && fullText.startsWith(lastText)) {
+        return { delta: fullText.slice(lastText.length), nextText: fullText };
+      }
+      if (fullText && fullText !== lastText && !lastText) {
+        return { delta: fullText, nextText: fullText };
+      }
+    }
+    return { delta: "", nextText: lastText };
+  }
+
+  if (typeof ev.v === "string" && (ev.o === "append" || !ev.p || String(ev.p).includes("/content/parts"))) {
+    return { delta: ev.v, nextText: lastText + ev.v };
+  }
+
+  if (ev.v && typeof ev.v === "object" && !Array.isArray(ev.v) && ev.v.message) {
+    return extractChatGptSseDelta({ message: ev.v.message }, lastText);
+  }
+
+  if (Array.isArray(ev.v)) {
+    let delta = "";
+    let nextText = lastText;
+    for (const op of ev.v) {
+      if (!op || typeof op !== "object") continue;
+      if (typeof op.v === "string" && (op.o === "append" || String(op.p || "").includes("/content/parts"))) {
+        delta += op.v;
+        nextText += op.v;
+      }
+    }
+    return { delta, nextText };
+  }
+
+  return { delta: "", nextText: lastText };
+}
+
+function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx = null) {
+  const target = parsed?.request || parsed || {};
+  const contents = Array.isArray(target.contents)
+    ? toolCompat.stripCrossProviderSignatures(target.contents)
+    : [];
+  const sysParts = target.systemInstruction?.parts || target.system_instruction?.parts || [];
+  const sysText = Array.isArray(sysParts)
+    ? sysParts
+        .filter((p) => p && typeof p.text === "string" && p.text.trim())
+        .map((p) => p.text)
+        .join("\n\n")
+    : "";
+
+  let userPrompt = "";
+  if (stickyCtx?.conversationId && contents.length > 0) {
+    const last = contents[contents.length - 1];
+    const parts = Array.isArray(last?.parts) ? last.parts : [];
+    userPrompt = parts
+      .map((p) => {
+        if (typeof p?.text === "string") return p.text;
+        const fr = p?.functionResponse || p?.function_response;
+        if (fr && fr.name) return `[Tool result (${fr.name})]: ${JSON.stringify(fr.response ?? {})}`;
+        return "";
+      })
+      .filter(Boolean)
+      .join("\n");
+  } else {
+    const transcript = [];
+    if (sysText) transcript.push(`System:\n${sysText}`);
+    for (const entry of contents) {
+      const role = String(entry?.role || "user").toLowerCase() === "model" ? "Assistant" : "User";
+      const parts = Array.isArray(entry?.parts) ? entry.parts : [];
+      const chunks = [];
+      for (const p of parts) {
+        if (!p || typeof p !== "object") continue;
+        if (typeof p.text === "string" && !p.thought && p.text.trim()) chunks.push(p.text);
+        const fc = p.functionCall || p.function_call;
+        if (fc && fc.name) chunks.push(`[Tool call (${fc.name})]: ${JSON.stringify(fc.args ?? {})}`);
+        const fr = p.functionResponse || p.function_response;
+        if (fr && fr.name) chunks.push(`[Tool result (${fr.name})]: ${JSON.stringify(fr.response ?? {})}`);
+      }
+      if (chunks.length > 0) transcript.push(`${role}:\n${chunks.join("\n")}`);
+    }
+    userPrompt = transcript.join("\n\n") || " ";
+  }
+
+  const model = String(modelOverride || parsed?.model || "gpt-5.4").replace(/^persona:[^@]+@chatgpt:/i, "").replace(/^chatgpt:/i, "");
+  const payload = {
+    action: "next",
+    messages: [
+      {
+        id: crypto.randomUUID(),
+        author: { role: "user" },
+        content: { content_type: "text", parts: [userPrompt] },
+      },
+    ],
+    parent_message_id: stickyCtx?.parentMessageId || crypto.randomUUID(),
+    model,
+    timezone_offset_min: new Date().getTimezoneOffset(),
+    history_and_training_disabled: false,
+  };
+  if (stickyCtx?.conversationId) payload.conversation_id = stickyCtx.conversationId;
+  return payload;
+}
+
+function createChatGptProviderManager({
+  storePath = getDefaultChatGptAccountsPath(),
+  cosDirs = getCosConfigDirs(),
+  usageLogPath = getDefaultUsageLogPath(),
+  fetchImpl = fetch,
+  now = () => Date.now(),
+  autoSyncCos = true,
+} = {}) {
+  let cachedCatalog = [...FALLBACK_CHATGPT_MODELS];
+  let lastCosSyncAtMs = 0;
+  let lastCosMtimeMs = 0;
+  let loginState = { status: "idle", message: "", browserProfileDir: "" };
+
+  function readStore() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.accounts)) {
+        return {
+          version: 1,
+          activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
+          accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
+        };
+      }
+    } catch {}
+    return { version: 1, activeId: "", accounts: [] };
+  }
+
+  function writeStore(store) {
+    const clean = {
+      version: 1,
+      activeId: store.activeId || "",
+      accounts: Array.isArray(store.accounts) ? store.accounts : [],
+    };
+    writeJsonFileAtomic0600(storePath, clean);
+    syncAccountsToCosStorage(clean.accounts, cosDirs);
+    return clean;
+  }
+
+  function makeId(seed) {
+    return `cg_${md5Hex(`chatgpt:${seed}`).slice(0, 12)}`;
+  }
+
+  function syncActive(store) {
+    if (store.activeId && !store.accounts.some((a) => a.id === store.activeId && a.inPool !== false)) {
+      store.activeId = store.accounts.find((a) => a.inPool !== false)?.id || "";
+    }
+    if (!store.activeId && store.accounts.length > 0) {
+      store.activeId = store.accounts.find((a) => a.inPool !== false)?.id || "";
+    }
+  }
+
+  function sanitizeAccount(a, activeId) {
+    return {
+      id: a.id,
+      label: a.label || a.email || a.id,
+      email: a.email || "",
+      planType: a.planType || "",
+      source: a.source || "agentic-patches",
+      authMode: a.accessToken ? "oauth" : "cookie",
+      inPool: a.inPool !== false,
+      active: a.inPool !== false && a.id === activeId,
+      cooldownUntilMs: Number(a.cooldownUntilMs) || 0,
+      hasToken: Boolean(a.accessToken || a.cookieHeader),
+      usage: a.usage || null,
+      updatedAtMs: Number(a.updatedAtMs) || 0,
+    };
+  }
+
+  function addOrUpdateSession({
+    label = "",
+    email = "",
+    accessToken = "",
+    cookieHeader = "",
+    planType = "",
+    source = "agentic-patches",
+    oaiDeviceId = "",
+    setActive = true,
+    usage = null,
+  } = {}) {
+    const cleanTok = String(accessToken || "").trim();
+    const cleanCookie = String(cookieHeader || "").trim();
+    if (!cleanTok && !cleanCookie) {
+      const err = new Error("ChatGPT access token or cookie header is required.");
+      err.statusCode = 400;
+      throw err;
+    }
+    const store = readStore();
+    const seed = email || (source === "chat-on-steroids" ? "cos-primary" : cleanTok || cleanCookie);
+    const id = makeId(seed);
+    const idx = store.accounts.findIndex(
+      (a) => a.id === id || (source === "chat-on-steroids" && a.source === "chat-on-steroids") || (email && a.email && a.email.toLowerCase() === email.toLowerCase())
+    );
+    const prev = idx >= 0 ? store.accounts[idx] : null;
+    const record = {
+      id: prev ? prev.id : id,
+      label: String(label || "").trim() || email || prev?.label || (source === "chat-on-steroids" ? "ChatGPT (COS)" : "ChatGPT Account"),
+      email: String(email || prev?.email || "").trim(),
+      planType: String(planType || prev?.planType || "").trim(),
+      source,
+      accessToken: cleanTok || prev?.accessToken || "",
+      cookieHeader: cleanCookie || prev?.cookieHeader || "",
+      oaiDeviceId: oaiDeviceId || prev?.oaiDeviceId || crypto.randomUUID(),
+      inPool: prev ? prev.inPool !== false : true,
+      cooldownUntilMs: prev ? Number(prev.cooldownUntilMs) || 0 : 0,
+      usage: usage || prev?.usage || null,
+      updatedAtMs: now(),
+    };
+    if (idx >= 0) store.accounts[idx] = record;
+    else store.accounts.push(record);
+    if (setActive || !store.activeId) store.activeId = record.id;
+    syncActive(store);
+    writeStore(store);
+    return sanitizeAccount(record, store.activeId);
+  }
+
+  function syncFromCos({ force = false } = {}) {
+    const nowMs = now();
+    if (!force && nowMs - lastCosSyncAtMs < COS_SYNC_THROTTLE_MS) return null;
+    lastCosSyncAtMs = nowMs;
+    const extracted = readCosCookiesSafe(cosDirs);
+    if (!extracted || !extracted.cookieHeader) return null;
+    if (!force && extracted.mtimeMs <= lastCosMtimeMs) return null;
+    lastCosMtimeMs = extracted.mtimeMs;
+    return addOrUpdateSession({
+      label: "ChatGPT (COS)",
+      cookieHeader: extracted.cookieHeader,
+      source: "chat-on-steroids",
+      setActive: false,
+    });
+  }
+
+  if (autoSyncCos) {
+    try {
+      syncFromCos({ force: false });
+    } catch {}
+  }
+
+  function listAccounts() {
+    if (autoSyncCos) {
+      try {
+        syncFromCos({ force: false });
+      } catch {}
+    }
+    const store = readStore();
+    syncActive(store);
+    const accounts = store.accounts.map((a) => sanitizeAccount(a, store.activeId));
+    return {
+      connected: accounts.some((a) => a.inPool !== false && a.hasToken),
+      activeAccountId: store.activeId || "",
+      accounts,
+      catalog: cachedCatalog,
+    };
+  }
+
+  function setActiveAccount(id) {
+    const store = readStore();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) {
+      const err = new Error("ChatGPT account not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    target.inPool = true;
+    store.activeId = target.id;
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function setAccountInPool(id, inPool) {
+    const store = readStore();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) {
+      const err = new Error("ChatGPT account not found.");
+      err.statusCode = 404;
+      throw err;
+    }
+    target.inPool = Boolean(inPool);
+    syncActive(store);
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function removeAccount(id) {
+    const store = readStore();
+    const idx = store.accounts.findIndex((a) => a.id === id);
+    if (idx < 0) return listAccounts();
+    store.accounts.splice(idx, 1);
+    syncActive(store);
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function markCooldown(id, durationMs = DEFAULT_COOLDOWN_MS) {
+    const store = readStore();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) return;
+    target.cooldownUntilMs = now() + Math.max(5_000, durationMs);
+    writeStore(store);
+  }
+
+  function getCandidates() {
+    const store = readStore();
+    const nowMs = now();
+    const pooled = store.accounts.filter((a) => a.inPool !== false && (a.accessToken || a.cookieHeader));
+    const ordered = [];
+    const active = pooled.find((a) => a.id === store.activeId);
+    if (active) ordered.push(active);
+    for (const a of pooled) {
+      if (a.id !== store.activeId) ordered.push(a);
+    }
+    const ready = ordered.filter((a) => (Number(a.cooldownUntilMs) || 0) <= nowMs);
+    return (ready.length > 0 ? ready : ordered).map((a) => ({ ...a }));
+  }
+
+  async function refreshAccountSession(id) {
+    const store = readStore();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target || !target.cookieHeader) return null;
+    const sess = await fetchChatGptAuthSession(target.cookieHeader, { fetchImpl });
+    if (sess?.accessToken) {
+      target.accessToken = sess.accessToken;
+      if (sess.email) target.email = sess.email;
+      if (sess.name && (!target.label || target.label.startsWith("ChatGPT"))) target.label = sess.name;
+      const usage = await fetchChatGptWebUsage(target, { fetchImpl });
+      if (usage) {
+        target.usage = usage;
+        if (usage.planType) target.planType = usage.planType;
+      }
+      target.updatedAtMs = now();
+      writeStore(store);
+    }
+    return target;
+  }
+
+  async function refreshModels() {
+    const candidates = getCandidates();
+    const acct = candidates[0] || null;
+    const models = await fetchChatGptModels(acct, { cosDirs, fetchImpl });
+    if (models.length > 0) cachedCatalog = models;
+    return cachedCatalog;
+  }
+
+  async function startBrowserLogin() {
+    const profileDir = path.join(getAgenticConfigDir(), "chatgpt-browser-profile");
+    fs.mkdirSync(profileDir, { recursive: true });
+    loginState = {
+      status: "pending",
+      message: "Sign in to ChatGPT in the opened browser window, then paste your session or click Sync.",
+      browserProfileDir: profileDir,
+      authUrl: "https://chatgpt.com/",
+    };
+    try {
+      const rba = require("./realBrowserAuth.js");
+      if (typeof rba.openUrlInRealBrowser === "function") {
+        await rba.openUrlInRealBrowser("https://chatgpt.com/", { profileDir });
+      }
+    } catch {}
+    return loginState;
+  }
+
+  function pollBrowserLogin() {
+    try {
+      const synced = syncFromCos({ force: true });
+      if (synced) {
+        loginState = { status: "complete", account: synced, message: "Synced ChatGPT session." };
+        return loginState;
+      }
+    } catch {}
+    return loginState;
+  }
+
+  return {
+    storePath,
+    usageLogPath,
+    syncFromCos,
+    addOrUpdateSession,
+    listAccounts,
+    setActiveAccount,
+    setAccountInPool,
+    removeAccount,
+    markCooldown,
+    getCandidates,
+    refreshAccountSession,
+    refreshModels,
+    startBrowserLogin,
+    pollBrowserLogin,
+  };
+}
+
+async function handleChatGptProxyRequest({
+  reqUrl,
+  reqObj,
+  modelId,
+  account,
+  conversationId = "",
+  res,
+  usageLogPath = getDefaultUsageLogPath(),
+  skipWriteOnStatus = [],
+} = {}) {
+  const isStream = String(reqUrl || "").includes("streamGenerateContent");
+  const token = String(account?.accessToken || "").trim();
+  const cookieHeader = String(account?.cookieHeader || "").trim();
+  const oaiDid = account?.oaiDeviceId || crypto.randomUUID();
+  const resolvedModel = String(modelId || "gpt-5.4").trim() || "gpt-5.4";
+
+  if (!token && !cookieHeader) {
+    if (!skipWriteOnStatus.includes(401)) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "ChatGPT account is not signed in." }));
+    }
+    return { statusCode: 401, retryable: false };
+  }
+
+  const stickyKey = conversationId ? `${account?.id || "default"}:${conversationId}` : "";
+  const stickyCtx = stickyKey ? stickyThreads.get(stickyKey) || null : null;
+  const payload = translateGeminiToChatGptRequest(reqObj, resolvedModel, stickyCtx);
+  const bodyBuf = Buffer.from(JSON.stringify(payload), "utf8");
+  const sentinelHeaders = token ? await fetchChatGptSentinelHeaders(token, cookieHeader, oaiDid) : {};
+
+  return new Promise((resolve) => {
+    const req = https.request(
+      CHATGPT_CONVERSATION_URL,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(bodyBuf.length),
+          Accept: "text/event-stream",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+          "User-Agent": CHROME_USER_AGENT,
+          Origin: "https://chatgpt.com",
+          Referer: "https://chatgpt.com/",
+          ...sentinelHeaders,
+        },
+        timeout: 120_000,
+      },
+      (upRes) => {
+        const status = Number(upRes.statusCode) || 502;
+        if (status < 200 || status >= 300) {
+          const errChunks = [];
+          upRes.on("data", (c) => errChunks.push(c));
+          upRes.on("end", () => {
+            const detail = Buffer.concat(errChunks).toString("utf8");
+            if (!skipWriteOnStatus.includes(status)) {
+              res.writeHead(status, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: `ChatGPT upstream returned HTTP ${status}`, detail }));
+            }
+            resolve({ statusCode: status, retryable: status === 429 || status === 401 || status >= 500 });
+          });
+          return;
+        }
+
+        if (isStream) {
+          res.writeHead(200, {
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            Connection: "keep-alive",
+          });
+        }
+
+        let buf = "";
+        let lastText = "";
+        let nextConvId = stickyCtx?.conversationId || null;
+        let nextAssistantId = stickyCtx?.parentMessageId || null;
+
+        upRes.on("data", (chunk) => {
+          buf += chunk.toString("utf8");
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith("data:")) continue;
+            const data = line.slice(5).trim();
+            if (!data || data === "[DONE]") continue;
+            let ev;
+            try {
+              ev = JSON.parse(data);
+            } catch {
+              continue;
+            }
+            const meta = extractChatGptThreadMeta(ev, nextConvId, nextAssistantId);
+            nextConvId = meta.conversationId;
+            nextAssistantId = meta.assistantMsgId;
+            const { delta, nextText } = extractChatGptSseDelta(ev, lastText);
+            lastText = nextText;
+            if (isStream && delta) {
+              const frame = {
+                response: {
+                  candidates: [{ content: { role: "model", parts: [{ text: delta }] } }],
+                  modelVersion: resolvedModel,
+                },
+              };
+              res.write(`data: ${JSON.stringify(frame)}\n\n`);
+            }
+          }
+        });
+
+        upRes.on("end", () => {
+          if (stickyKey && nextConvId && nextAssistantId) {
+            stickyThreads.set(stickyKey, { conversationId: nextConvId, parentMessageId: nextAssistantId });
+          }
+          const promptEst = Math.max(1, Math.ceil(bodyBuf.length / 4));
+          const outEst = Math.max(1, Math.ceil(lastText.length / 4));
+          appendUsageRow(usageLogPath, {
+            provider: "chatgpt",
+            model: resolvedModel,
+            inputTokens: promptEst,
+            outputTokens: outEst,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+          });
+          const usageMetadata = {
+            promptTokenCount: promptEst,
+            candidatesTokenCount: outEst,
+            totalTokenCount: promptEst + outEst,
+          };
+          if (isStream) {
+            res.write(
+              `data: ${JSON.stringify({
+                response: {
+                  candidates: [{ content: { role: "model", parts: [] }, finishReason: "STOP" }],
+                  usageMetadata,
+                  modelVersion: resolvedModel,
+                },
+              })}\n\n`
+            );
+            res.end();
+          } else {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                response: {
+                  candidates: [{ content: { role: "model", parts: [{ text: lastText }] }, finishReason: "STOP" }],
+                  usageMetadata,
+                  modelVersion: resolvedModel,
+                },
+              })
+            );
+          }
+          resolve({ statusCode: 200, retryable: false, usage: { inputTokens: promptEst, outputTokens: outEst } });
+        });
+      }
+    );
+    req.on("error", (err) => {
+      if (!res.writableEnded) {
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: `ChatGPT request failed: ${String(err?.message || err)}` }));
+      }
+      resolve({ statusCode: 502, retryable: true });
+    });
+    req.write(bodyBuf);
+    req.end();
+  });
+}
+
+module.exports = {
+  CHROME_USER_AGENT,
+  CHATGPT_MODELS_URL,
+  CHATGPT_AUTH_SESSION_URL,
+  CHATGPT_ACCOUNTS_CHECK_URL,
+  FALLBACK_CHATGPT_MODELS,
+  getCosConfigDirs,
+  findCosCookieDbPaths,
+  readCosCookiesSafe,
+  syncAccountsToCosStorage,
+  readLiveCosControlApi,
+  parseChatGptModelsResponse,
+  fetchChatGptAuthSession,
+  fetchChatGptModels,
+  fetchChatGptWebUsage,
+  solveChatGptSentinelPow,
+  fetchChatGptSentinelHeaders,
+  extractChatGptThreadMeta,
+  extractChatGptSseDelta,
+  translateGeminiToChatGptRequest,
+  createChatGptProviderManager,
+  handleChatGptProxyRequest,
+};

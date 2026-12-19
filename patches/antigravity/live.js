@@ -2324,7 +2324,10 @@
       : inPool
         ? "In pool. Turn off to stop using this account."
         : "Off. Turn on to use this account.";
-    toggle.disabled = suspended || typeof bridge?.enableProfile !== "function";
+    const canEnable = typeof bridge?.enableProfile === "function" || typeof bridge?.switchProfile === "function";
+    const canDisable = typeof bridge?.disableProfile === "function" || typeof bridge?.switchProfile === "function";
+    toggle.disabled = inPool ? !canDisable : suspended || !canEnable;
+    sw.addEventListener("click", (ev) => ev.stopPropagation());
     toggle.addEventListener("click", (ev) => ev.stopPropagation());
     toggle.addEventListener("change", async () => {
       const next = Boolean(toggle.checked);
@@ -2332,7 +2335,11 @@
       applyOptimisticProfileMutation(profile, next ? { inPool: true } : { inPool: false, active: false });
       if (opts.onMutate) opts.onMutate(true);
       if (next) {
-        await runProfileBridgeCall(profile, () => bridge.enableProfile(profile.name), opts, "Failed to enable account");
+        const on =
+          typeof bridge?.enableProfile === "function"
+            ? () => bridge.enableProfile(profile.name)
+            : () => bridge.switchProfile(profile.name, { poolEnabled: true });
+        await runProfileBridgeCall(profile, on, opts, "Failed to enable account");
       } else {
         const off =
           typeof bridge?.disableProfile === "function"
@@ -2578,11 +2585,19 @@
     if (modelId) return modelId;
     if (providerId === "claude") return "Claude";
     if (providerId === "opencode") return "OpenCode";
+    if (providerId === "chatgpt") return "ChatGPT";
     return "AI Studio";
   }
 
   function buildProviderAccountRow(providerId, acct, opts = {}) {
-    const providerName = providerId === "claude" ? "Claude" : providerId === "opencode" ? "OpenCode" : "AI Studio";
+    const providerName =
+      providerId === "claude"
+        ? "Claude"
+        : providerId === "opencode"
+          ? "OpenCode"
+          : providerId === "chatgpt"
+            ? "ChatGPT"
+            : "AI Studio";
     const inPool = acct?.inPool !== false;
     const isActive = inPool && Boolean(acct?.active);
     const inCooldown = Number(acct?.cooldownUntilMs || 0) > Date.now();
@@ -2916,12 +2931,15 @@
     const claudeAccounts = Array.isArray(cachedProvidersState?.claude?.accounts) ? cachedProvidersState.claude.accounts : [];
     const aistudioAccounts = Array.isArray(cachedProvidersState?.aistudio?.accounts) ? cachedProvidersState.aistudio.accounts : [];
     const opencodeAccounts = Array.isArray(cachedProvidersState?.opencode?.accounts) ? cachedProvidersState.opencode.accounts : [];
+    const chatgptAccounts = Array.isArray(cachedProvidersState?.chatgpt?.accounts) ? cachedProvidersState.chatgpt.accounts : [];
     const claudePooled = claudeAccounts.filter((a) => a && a.inPool !== false);
     const claudeExcluded = claudeAccounts.filter((a) => a && a.inPool === false);
     const aistudioPooled = aistudioAccounts.filter((a) => a && a.inPool !== false);
     const aistudioExcluded = aistudioAccounts.filter((a) => a && a.inPool === false);
     const opencodePooled = opencodeAccounts.filter((a) => a && a.inPool !== false);
     const opencodeExcluded = opencodeAccounts.filter((a) => a && a.inPool === false);
+    const chatgptPooled = chatgptAccounts.filter((a) => a && a.inPool !== false);
+    const chatgptExcluded = chatgptAccounts.filter((a) => a && a.inPool === false);
     const tmAccounts = Array.isArray(cachedTokenmaxxingState?.accounts) && cachedTokenmaxxingState.accounts.length > 0
       ? cachedTokenmaxxingState.accounts
       : cachedTokenmaxxingState?.connected
@@ -2967,6 +2985,7 @@
     for (const acct of claudePooled) list.appendChild(buildProviderAccountRow("claude", acct, opts));
     for (const acct of aistudioPooled) list.appendChild(buildProviderAccountRow("aistudio", acct, opts));
     for (const acct of opencodePooled) list.appendChild(buildProviderAccountRow("opencode", acct, opts));
+    for (const acct of chatgptPooled) list.appendChild(buildProviderAccountRow("chatgpt", acct, opts));
     for (const tmAcct of tmAccounts) list.appendChild(buildTokenmaxxingAccountRow(tmAcct, cachedTokenmaxxingState, opts));
     if (
       pooled.length === 0 &&
@@ -2974,6 +2993,7 @@
       claudePooled.length === 0 &&
       aistudioPooled.length === 0 &&
       opencodePooled.length === 0 &&
+      chatgptPooled.length === 0 &&
       tmAccounts.length === 0
     ) {
       const empty = document.createElement("div");
@@ -2986,6 +3006,7 @@
     for (const acct of claudeExcluded) list.appendChild(buildProviderAccountRow("claude", acct, opts));
     for (const acct of aistudioExcluded) list.appendChild(buildProviderAccountRow("aistudio", acct, opts));
     for (const acct of opencodeExcluded) list.appendChild(buildProviderAccountRow("opencode", acct, opts));
+    for (const acct of chatgptExcluded) list.appendChild(buildProviderAccountRow("chatgpt", acct, opts));
     container.appendChild(list);
   }
 
@@ -3370,6 +3391,13 @@
     aistudioBtn.style.padding = "10px 14px";
     aistudioBtn.textContent = "Sign in with AI Studio";
 
+    const chatgptBtn = document.createElement("button");
+    chatgptBtn.type = "button";
+    chatgptBtn.className = "agy-btn-secondary";
+    chatgptBtn.style.width = "100%";
+    chatgptBtn.style.padding = "10px 14px";
+    chatgptBtn.textContent = "Sign in with ChatGPT";
+
     const opencodeBtn = document.createElement("button");
     opencodeBtn.type = "button";
     opencodeBtn.className = "agy-btn-secondary";
@@ -3495,15 +3523,64 @@
     opencodePanel.appendChild(ocImportBtn);
     opencodePanel.appendChild(ocKeyDetails);
 
+    const chatgptPanel = document.createElement("div");
+    chatgptPanel.style.display = "none";
+    chatgptPanel.style.flexDirection = "column";
+    chatgptPanel.style.gap = "8px";
+    chatgptPanel.style.marginTop = "10px";
+    const cgLoginBtn = document.createElement("button");
+    cgLoginBtn.type = "button";
+    cgLoginBtn.className = "agy-btn-primary";
+    cgLoginBtn.style.width = "100%";
+    cgLoginBtn.style.fontSize = "var(--text-sm, 12px)";
+    cgLoginBtn.textContent = "Open ChatGPT sign-in";
+    const cgSyncBtn = document.createElement("button");
+    cgSyncBtn.type = "button";
+    cgSyncBtn.className = "agy-btn-secondary";
+    cgSyncBtn.style.width = "100%";
+    cgSyncBtn.style.fontSize = "var(--text-sm, 12px)";
+    cgSyncBtn.textContent = "Sync from Chat-on-Steroids";
+    const cgSessionDetails = document.createElement("details");
+    cgSessionDetails.style.fontSize = "var(--text-sm, 12px)";
+    const cgSessionSummary = document.createElement("summary");
+    cgSessionSummary.style.cursor = "pointer";
+    cgSessionSummary.textContent = "Or paste access token / cookie header";
+    cgSessionDetails.appendChild(cgSessionSummary);
+    const cgKeyRow = document.createElement("div");
+    cgKeyRow.style.display = "flex";
+    cgKeyRow.style.gap = "6px";
+    cgKeyRow.style.marginTop = "6px";
+    const cgLabel = document.createElement("input");
+    cgLabel.type = "text";
+    cgLabel.placeholder = "Label";
+    cgLabel.style.width = "90px";
+    const cgTokenInput = document.createElement("input");
+    cgTokenInput.type = "password";
+    cgTokenInput.placeholder = "Access token or cookie";
+    cgTokenInput.style.flex = "1";
+    const cgSaveBtn = document.createElement("button");
+    cgSaveBtn.type = "button";
+    cgSaveBtn.className = "agy-btn-secondary";
+    cgSaveBtn.textContent = "Add";
+    cgKeyRow.appendChild(cgLabel);
+    cgKeyRow.appendChild(cgTokenInput);
+    cgKeyRow.appendChild(cgSaveBtn);
+    cgSessionDetails.appendChild(cgKeyRow);
+    chatgptPanel.appendChild(cgLoginBtn);
+    chatgptPanel.appendChild(cgSyncBtn);
+    chatgptPanel.appendChild(cgSessionDetails);
+
     btnCol.appendChild(geminiBtn);
     btnCol.appendChild(claudeBtn);
     btnCol.appendChild(aistudioBtn);
+    btnCol.appendChild(chatgptBtn);
     btnCol.appendChild(opencodeBtn);
     btnCol.appendChild(minimaxBtn);
     btnCol.appendChild(tokenmaxxingBtn);
     modal.appendChild(btnCol);
     modal.appendChild(claudePanel);
     modal.appendChild(aistudioPanel);
+    modal.appendChild(chatgptPanel);
     modal.appendChild(opencodePanel);
     modal.appendChild(regionRow);
 
@@ -3635,10 +3712,62 @@
     const collapseProviderPanels = () => {
       claudePanel.style.display = "none";
       aistudioPanel.style.display = "none";
+      chatgptPanel.style.display = "none";
       opencodePanel.style.display = "none";
       regionRow.style.display = "none";
       keyDetails.style.display = "none";
     };
+
+    chatgptBtn.addEventListener("click", () => {
+      const open = chatgptPanel.style.display === "flex";
+      collapseProviderPanels();
+      if (!open) chatgptPanel.style.display = "flex";
+    });
+
+    cgLoginBtn.addEventListener("click", async () => {
+      showStatus("Opening ChatGPT sign-in browser...");
+      try {
+        const res = await personaApiFetch("/_agy/providers/chatgpt/accounts/login-start", { method: "POST" });
+        showStatus(res?.message || "Sign in to ChatGPT in the opened browser window, then click Sync from Chat-on-Steroids.");
+      } catch (err) {
+        showStatus(`ChatGPT sign-in failed: ${String(err?.message || err)}`, true);
+      }
+    });
+
+    cgSyncBtn.addEventListener("click", async () => {
+      showStatus("Syncing accounts from Chat-on-Steroids...");
+      try {
+        await personaApiFetch("/_agy/providers/chatgpt/accounts/sync-cos", { method: "POST" });
+        await refreshProvidersStateCache();
+        if (accountsTabActive) renderAccountsViewContent(true);
+        stopPoll();
+        closeAddAccountModal();
+      } catch (err) {
+        showStatus(`COS sync failed: ${String(err?.message || err)}`, true);
+      }
+    });
+
+    cgSaveBtn.addEventListener("click", async () => {
+      const raw = cgTokenInput.value.trim();
+      if (!raw) return;
+      const isCookie = raw.includes("=") && raw.includes(";");
+      try {
+        await personaApiFetch("/_agy/providers/chatgpt/accounts/add-session", {
+          method: "POST",
+          body: {
+            label: cgLabel.value.trim(),
+            accessToken: isCookie ? "" : raw,
+            cookieHeader: isCookie ? raw : "",
+          },
+        });
+        await refreshProvidersStateCache();
+        if (accountsTabActive) renderAccountsViewContent(true);
+        stopPoll();
+        closeAddAccountModal();
+      } catch (err) {
+        showStatus(String(err?.message || err), true);
+      }
+    });
 
     opencodeBtn.addEventListener("click", () => {
       const open = opencodePanel.style.display === "flex";
@@ -4001,6 +4130,36 @@
         },
       })
     );
+
+    const cgMenuAccounts = Array.isArray(cachedProvidersState?.chatgpt?.accounts)
+      ? cachedProvidersState.chatgpt.accounts
+      : [];
+    const cgMenuCount = cgMenuAccounts.filter((a) => a && a.inPool !== false).length;
+    if (cgMenuAccounts.length > 0) {
+      list.appendChild(
+        mkSubmenuWrap("ChatGPT", `${cgMenuCount}/${cgMenuAccounts.length}`, (sub) => {
+          for (const acct of cgMenuAccounts) {
+            const inPool = acct.inPool !== false;
+            const lbl = acct.label || acct.email || acct.id || "ChatGPT";
+            sub.appendChild(
+              mkItemBtn(lbl, {
+                check: inPool,
+                onClick: async () => {
+                  try {
+                    await personaApiFetch("/_agy/providers/chatgpt/accounts/pool", {
+                      method: "POST",
+                      body: { id: acct.id, inPool: !inPool },
+                    });
+                    await refreshProvidersStateCache();
+                    renderMenu(true);
+                  } catch {}
+                },
+              })
+            );
+          }
+        })
+      );
+    }
 
     // Multi-Monitor row with submenu for all dual-display controls.
     list.appendChild(
@@ -5207,7 +5366,7 @@
       opt.textContent = m.label || m.id;
       selectEl.appendChild(opt);
     }
-    for (const [pid, label] of [["claude", "Claude"], ["aistudio", "AI Studio"], ["opencode", "OpenCode"]]) {
+    for (const [pid, label] of [["claude", "Claude"], ["aistudio", "AI Studio"], ["opencode", "OpenCode"], ["chatgpt", "ChatGPT"]]) {
       const pModels = getConnectedProviderModels(pid);
       if (pModels.length > 0) {
         const grp = document.createElement("optgroup");
@@ -5268,11 +5427,18 @@
     '<rect x="8.5" y="8.5" width="7" height="7" rx="1" fill="currentColor"/>' +
     "</svg>";
 
+  const OPENAI_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="chatgpt" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none" style="display:block;width:14px;height:14px;color:#10a37f;">' +
+    '<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8"/>' +
+    '<path d="M12 6v12M6.8 9l10.4 6M17.2 9L6.8 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+    "</svg>";
+
   const MINIMAX_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MINIMAX_LOGO_SVG);
   const KALI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(KALI_LOGO_SVG);
   const CLAUDE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(CLAUDE_LOGO_SVG);
   const AISTUDIO_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(AISTUDIO_LOGO_SVG);
   const OPENCODE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(OPENCODE_LOGO_SVG);
+  const OPENAI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(OPENAI_LOGO_SVG);
 
   let logoSvgSeq = 0;
   function uniqueLogoSvg(svg) {
@@ -5506,6 +5672,19 @@
         logoSvg: AISTUDIO_LOGO_SVG,
         logoDataUri: AISTUDIO_LOGO_DATA_URI,
         kind: "aistudio",
+        thinkingLevel: activeLevel,
+      };
+    }
+    if (activeId.startsWith("raw@chatgpt:")) {
+      const mId = activeId.slice("raw@chatgpt:".length);
+      const base = getPersonaBaseLabel(state, `chatgpt:${mId}`);
+      return {
+        label: levelLabel ? `${base} ${levelLabel}` : base,
+        baseLabel: base,
+        effortLabel: levelLabel,
+        logoSvg: OPENAI_LOGO_SVG,
+        logoDataUri: OPENAI_LOGO_DATA_URI,
+        kind: "chatgpt",
         thinkingLevel: activeLevel,
       };
     }
@@ -6145,8 +6324,7 @@
           orchRowEl &&
             (orchRowEl.getAttribute?.("aria-selected") === "true" ||
               orchRowEl.getAttribute?.("data-selected") === "true" ||
-              orchRowEl.querySelector?.('[data-testid="menu-item-check"]') ||
-              orchRowEl.querySelector?.(":scope > span.ml-auto"))
+              orchRowEl.querySelector?.('[data-testid="menu-item-check"]'))
         );
 
       const shouldShowPersonaActiveOnContainer = Boolean(
@@ -6154,8 +6332,10 @@
       );
       if (shouldShowPersonaActiveOnContainer) {
         targetContainer.setAttribute("data-agy-persona-active", "1");
+        pop.setAttribute("data-agy-persona-active", "1");
       } else {
         targetContainer.removeAttribute("data-agy-persona-active");
+        pop.removeAttribute("data-agy-persona-active");
       }
 
       if (pop.querySelector('[data-agy-persona-list="1"]')) continue;
@@ -6192,7 +6372,7 @@
         );
       }
 
-      for (const [pid, pLogo] of [["claude", CLAUDE_LOGO_SVG], ["aistudio", AISTUDIO_LOGO_SVG], ["opencode", OPENCODE_LOGO_SVG]]) {
+      for (const [pid, pLogo] of [["claude", CLAUDE_LOGO_SVG], ["aistudio", AISTUDIO_LOGO_SVG], ["opencode", OPENCODE_LOGO_SVG], ["chatgpt", OPENAI_LOGO_SVG]]) {
         const pModels = getConnectedProviderModels(pid);
         for (const m of pModels) {
           const targetId = `raw@${pid}:${m.id}`;

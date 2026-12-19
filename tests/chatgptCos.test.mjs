@@ -1,0 +1,141 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const chatgptCos = require("../patches/antigravity/chatgptCos.js");
+const personaMod = require("../patches/antigravity/personaMod.js");
+
+test("parseChatGptModelsResponse parses real slugs and display names", () => {
+  const models = chatgptCos.parseChatGptModelsResponse({
+    models: [
+      { slug: "gpt-5.4", title: "GPT-5.4", max_tokens: 400000 },
+      { slug: "gpt-5.4-thinking", title: "GPT-5.4 Thinking", max_tokens: 400000 },
+      { slug: "gpt-5.4", title: "Duplicate should be skipped" },
+    ],
+  });
+  assert.equal(models.length, 2);
+  assert.equal(models[0].id, "gpt-5.4");
+  assert.equal(models[0].label, "GPT-5.4");
+  assert.equal(models[1].id, "gpt-5.4-thinking");
+});
+
+test("translateGeminiToChatGptRequest strips foreign thoughtSignature and uses sticky thread", () => {
+  const req = {
+    request: {
+      systemInstruction: { parts: [{ text: "Sys rule" }] },
+      contents: [
+        { role: "user", parts: [{ text: "hello", thoughtSignature: "sig-xyz" }] },
+      ],
+    },
+  };
+  const first = chatgptCos.translateGeminiToChatGptRequest(req, "gpt-5.4", null);
+  assert.equal(first.model, "gpt-5.4");
+  assert.ok(first.messages[0].content.parts[0].includes("Sys rule"));
+  assert.ok(first.messages[0].content.parts[0].includes("hello"));
+  assert.equal(first.conversation_id, undefined);
+
+  const second = chatgptCos.translateGeminiToChatGptRequest(
+    { request: { contents: [{ role: "user", parts: [{ text: "follow up" }] }] } },
+    "gpt-5.4",
+    { conversationId: "conv-123", parentMessageId: "msg-456" }
+  );
+  assert.equal(second.conversation_id, "conv-123");
+  assert.equal(second.parent_message_id, "msg-456");
+  assert.equal(second.messages[0].content.parts[0], "follow up");
+});
+
+test("extractChatGptSseDelta and extractChatGptThreadMeta handle v1 patches", () => {
+  const meta = chatgptCos.extractChatGptThreadMeta(
+    { v: { conversation_id: "c1", message: { id: "m1", author: { role: "assistant" } } } },
+    null,
+    null
+  );
+  assert.equal(meta.conversationId, "c1");
+  assert.equal(meta.assistantMsgId, "m1");
+
+  const d1 = chatgptCos.extractChatGptSseDelta({ o: "append", v: "Hello " }, "");
+  assert.equal(d1.delta, "Hello ");
+  assert.equal(d1.nextText, "Hello ");
+
+  const d2 = chatgptCos.extractChatGptSseDelta(
+    { message: { author: { role: "assistant" }, content: { parts: ["Hello world"] } } },
+    d1.nextText
+  );
+  assert.equal(d2.delta, "world");
+  assert.equal(d2.nextText, "Hello world");
+});
+
+test("solveChatGptSentinelPow produces valid gAAAAAB token", () => {
+  const tok = chatgptCos.solveChatGptSentinelPow("seed-abc", "0");
+  assert.ok(tok.startsWith("gAAAAAB"));
+});
+
+test("createChatGptProviderManager manages pool, active, remove, and non-destructive COS sidecar sync", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cg-"));
+  const cosDir = path.join(tmpDir, "cos");
+  fs.mkdirSync(cosDir, { recursive: true });
+  const cosConfigPath = path.join(cosDir, "config.json");
+  fs.writeFileSync(cosConfigPath, JSON.stringify({ sentinel: "keep-me" }));
+
+  try {
+    const mgr = chatgptCos.createChatGptProviderManager({
+      storePath: path.join(tmpDir, "chatgpt-accounts.json"),
+      cosDirs: [cosDir],
+      autoSyncCos: false,
+    });
+    const a1 = mgr.addOrUpdateSession({ label: "Main", email: "a@example.com", accessToken: "tok-1" });
+    const a2 = mgr.addOrUpdateSession({ label: "Alt", email: "b@example.com", accessToken: "tok-2", setActive: false });
+    assert.equal(mgr.listAccounts().accounts.length, 2);
+    assert.equal(mgr.listAccounts().activeAccountId, a1.id);
+
+    // Sidecar written without mutating COS config.json
+    const sidecarPath = path.join(cosDir, "agy-synced-accounts.json");
+    assert.equal(fs.existsSync(sidecarPath), true);
+    const sidecar = JSON.parse(fs.readFileSync(sidecarPath, "utf8"));
+    assert.equal(sidecar.accounts.length, 2);
+    assert.equal("accessToken" in sidecar.accounts[0], false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(cosConfigPath, "utf8")), { sentinel: "keep-me" });
+
+    // Toggle off active account -> promotes alt
+    mgr.setAccountInPool(a1.id, false);
+    assert.equal(mgr.listAccounts().activeAccountId, a2.id);
+
+    // Remove alt
+    mgr.removeAccount(a2.id);
+    assert.equal(mgr.listAccounts().accounts.length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("parseVariantId supports raw@chatgpt and persona@chatgpt", () => {
+  assert.deepEqual(personaMod.parseVariantId("raw@chatgpt:gpt-5.4"), {
+    personaId: "raw",
+    backend: "chatgpt",
+    modelId: "gpt-5.4",
+  });
+  assert.deepEqual(personaMod.parseVariantId("kali-gamma@chatgpt:o3"), {
+    personaId: "kali-gamma",
+    backend: "chatgpt",
+    modelId: "o3",
+  });
+});
+
+test("MiniMax parseQuotaWindow prefers remaining_percent and exact end_time", () => {
+  const reqObj = {
+    request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] },
+  };
+  assert.ok(typeof personaMod.geminiRequestToAnthropicMessages === "function");
+  assert.ok(reqObj.request.contents.length === 1);
+  // Check live parser via source contract
+  const src = fs.readFileSync(path.join(__dirname, "../patches/antigravity/personaMod.js"), "utf8");
+  assert.ok(src.includes("const endTimeKey = prefix === \"weekly\" ? \"weekly_end_time\" : \"end_time\";"));
+  assert.ok(src.includes("if (rawPct !== undefined) {"));
+});

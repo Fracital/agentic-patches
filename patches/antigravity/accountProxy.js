@@ -11,7 +11,9 @@ const { URL } = require("url");
 const zlib = require("zlib");
 const personaModPath = require.resolve("./personaMod.js");
 const toolCompatPath = path.join(path.dirname(personaModPath), "toolCompat.js");
+const chatgptCosPath = path.join(path.dirname(personaModPath), "chatgptCos.js");
 let loadedPersonaMod = null;
+let loadedChatgptCos = null;
 let loadedMtimeKey = "";
 let lastStatCheckMs = 0;
 let personaModGeneration = 0;
@@ -23,7 +25,12 @@ function readPersonaModMtimeKey() {
     const tcStat = fs.statSync(toolCompatPath);
     tcKey = `${tcStat.mtimeMs}:${tcStat.size}`;
   } catch {}
-  return `${pmStat.mtimeMs}:${pmStat.size}:${tcKey}`;
+  let cgKey = "none";
+  try {
+    const cgStat = fs.statSync(chatgptCosPath);
+    cgKey = `${cgStat.mtimeMs}:${cgStat.size}`;
+  } catch {}
+  return `${pmStat.mtimeMs}:${pmStat.size}:${tcKey}:${cgKey}`;
 }
 
 function reloadPersonaModIfChanged(force = false) {
@@ -38,9 +45,15 @@ function reloadPersonaModIfChanged(force = false) {
       return loadedPersonaMod;
     }
     delete require.cache[toolCompatPath];
+    delete require.cache[chatgptCosPath];
     delete require.cache[personaModPath];
     const fresh = require(personaModPath);
+    let freshCg = null;
+    try {
+      freshCg = require(chatgptCosPath);
+    } catch {}
     loadedPersonaMod = fresh;
+    loadedChatgptCos = freshCg;
     loadedMtimeKey = key;
     personaModGeneration += 1;
   } catch (err) {
@@ -50,6 +63,20 @@ function reloadPersonaModIfChanged(force = false) {
 }
 
 reloadPersonaModIfChanged(true);
+
+const chatgptCos = new Proxy(
+  {},
+  {
+    get(_t, prop) {
+      reloadPersonaModIfChanged();
+      return loadedChatgptCos ? loadedChatgptCos[prop] : undefined;
+    },
+    has(_t, prop) {
+      reloadPersonaModIfChanged();
+      return Boolean(loadedChatgptCos && prop in loadedChatgptCos);
+    },
+  }
+);
 
 const personaMod = new Proxy(
   {},
@@ -3389,8 +3416,20 @@ class AccountProxyManager {
       this.claudeProviderManager = null;
       this.aiStudioProviderManager = null;
       this.opencodeProviderManager = null;
+      this.chatgptProviderManager = null;
       this._personaModGen = personaModGeneration;
     }
+  }
+
+  getChatGptProviderManager() {
+    this.resetPersonaManagersIfReloaded();
+    if (!this.chatgptProviderManager) {
+      this.chatgptProviderManager = chatgptCos.createChatGptProviderManager({
+        storePath: path.join(getAgenticConfigDir(), "chatgpt-accounts.json"),
+        usageLogPath: path.join(getAgenticConfigDir(), "minimax-usage.jsonl"),
+      });
+    }
+    return this.chatgptProviderManager;
   }
 
   getMinimaxLoginManager() {
@@ -3523,6 +3562,7 @@ class AccountProxyManager {
         freeModelsEnabled,
         usage: this.getOpencodeUsageSummary(),
       },
+      chatgpt: this.getChatGptProviderManager().listAccounts(),
     };
   }
 
@@ -3598,7 +3638,42 @@ class AccountProxyManager {
         sendJson(200, { ok: true, usage: this.getOpencodeUsageSummary() });
         return;
       }
-      const actionMatch = earlyPath.match(/^\/_agy\/providers\/(claude|aistudio|opencode)\/accounts\/(active|pool|remove)$/);
+      if (earlyPath === "/_agy/providers/chatgpt/accounts/sync-cos" && req.method === "POST") {
+        const cgMgr = this.getChatGptProviderManager();
+        cgMgr.syncFromCos({ force: true });
+        await cgMgr.refreshModels().catch(() => {});
+        sendJson(200, this.buildProvidersStatePayload());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/chatgpt/accounts/login-start" && req.method === "POST") {
+        const started = await this.getChatGptProviderManager().startBrowserLogin();
+        sendJson(200, started);
+        return;
+      }
+      if (earlyPath === "/_agy/providers/chatgpt/accounts/login-poll" && req.method === "POST") {
+        sendJson(200, this.getChatGptProviderManager().pollBrowserLogin());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/chatgpt/accounts/add-session" && req.method === "POST") {
+        const cgMgr = this.getChatGptProviderManager();
+        const acct = cgMgr.addOrUpdateSession({
+          label: body.label,
+          email: body.email,
+          accessToken: body.accessToken,
+          cookieHeader: body.cookieHeader,
+          setActive: true,
+        });
+        await cgMgr.refreshAccountSession(acct.id).catch(() => {});
+        await cgMgr.refreshModels().catch(() => {});
+        sendJson(200, { account: acct, ...this.buildProvidersStatePayload() });
+        return;
+      }
+      if (earlyPath === "/_agy/providers/chatgpt/models" && req.method === "POST") {
+        await this.getChatGptProviderManager().refreshModels().catch(() => {});
+        sendJson(200, this.buildProvidersStatePayload());
+        return;
+      }
+      const actionMatch = earlyPath.match(/^\/_agy\/providers\/(claude|aistudio|opencode|chatgpt)\/accounts\/(active|pool|remove)$/);
       if (actionMatch && req.method === "POST") {
         const [, providerId, action] = actionMatch;
         const mgr =
@@ -3606,7 +3681,9 @@ class AccountProxyManager {
             ? this.getClaudeProviderManager()
             : providerId === "opencode"
               ? this.getOpencodeProviderManager()
-              : this.getAiStudioProviderManager();
+              : providerId === "chatgpt"
+                ? this.getChatGptProviderManager()
+                : this.getAiStudioProviderManager();
         if (action === "active") mgr.setActiveAccount(String(body.id || ""));
         else if (action === "pool") mgr.setAccountInPool(String(body.id || ""), Boolean(body.inPool));
         else if (action === "remove") mgr.removeAccount(String(body.id || ""));
@@ -4330,6 +4407,45 @@ class AccountProxyManager {
                 provider: "aistudio",
                 personaId: persona?.id || "raw",
                 thinkingLevel: "",
+                role: requestRole,
+              });
+              return;
+            }
+            return;
+          }
+          const isRawChatGpt = parsedVariant.personaId === "raw" && parsedVariant.backend === "chatgpt";
+          if ((isRawChatGpt || persona) && parsedVariant.backend === "chatgpt") {
+            const cgMgr = this.getChatGptProviderManager();
+            const cgCandidates = cgMgr.getCandidates();
+            if (cgCandidates.length === 0) {
+              res.writeHead(401, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: "ChatGPT account is not connected. Sign in with ChatGPT or sync COS in Settings -> Accounts." }));
+              return;
+            }
+            for (let i = 0; i < cgCandidates.length; i += 1) {
+              const acct = cgCandidates[i];
+              const isLast = i === cgCandidates.length - 1;
+              const result = await chatgptCos.handleChatGptProxyRequest({
+                reqUrl: req.url || "/",
+                reqObj: parsedReqObj,
+                modelId: parsedVariant.modelId,
+                account: acct,
+                conversationId,
+                res,
+                usageLogPath: path.join(getAgenticConfigDir(), "minimax-usage.jsonl"),
+                skipWriteOnStatus: isLast ? [] : [429, 401],
+              });
+              if (result?.retryable && !isLast) {
+                if (result.statusCode === 429 || result.statusCode === 401) {
+                  cgMgr.markCooldown(acct.id, 60_000);
+                }
+                continue;
+              }
+              this.recordLastRoute(conversationId, {
+                model: parsedVariant.modelId,
+                provider: "chatgpt",
+                personaId: persona?.id || "raw",
+                thinkingLevel: pSettings.thinkingLevel || "",
                 role: requestRole,
               });
               return;

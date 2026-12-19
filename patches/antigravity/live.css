@@ -3590,6 +3590,12 @@ html.light #agy-settings-accounts-view {
   font-weight: 500;
 }
 
+.agy-acct-plan[data-plan="chatgpt"],
+.agy-menu-plan[data-plan="chatgpt"] {
+  color: #10a37f;
+  font-weight: 500;
+}
+
 .agy-acct-plan[data-plan="tokenmaxxing"],
 .agy-menu-plan[data-plan="tokenmaxxing"] {
   color: #10b981;
@@ -6140,11 +6146,17 @@ html.agy-theme-light .agy-mm-mode-svg {
 }
 
 /* Native desktop sM rows (Gemini Neon, Orchestrator) render checkmark via mQb > span.ml-auto rather than data-testid="menu-item-check". */
+[data-agy-persona-active="1"] [data-testid="model-selector-item"]:not([data-agy-persona-option="1"]) > span.ml-auto,
 [data-agy-persona-active="1"] [data-testid="model-selector-effort-group-row"]:not([data-agy-persona-option="1"]) > span.ml-auto,
-[data-agy-persona-active="1"] [data-testid="model-selector-orchestrator"]:not([data-agy-persona-option="1"]) > span.ml-auto {
+[data-agy-persona-active="1"] [data-testid="model-selector-orchestrator"]:not([data-agy-persona-option="1"]) > span.ml-auto,
+[data-agy-persona-active="1"] [data-testid="model-selector-item"]:not([data-agy-persona-option="1"]) > svg.ml-auto,
+[data-agy-persona-active="1"] [data-testid="model-selector-effort-group-row"]:not([data-agy-persona-option="1"]) > svg.ml-auto,
+[data-agy-persona-active="1"] [data-testid="orchestrator-picker-row"]:not([data-agy-persona-option="1"]) > span.ml-auto,
+[data-agy-persona-active="1"] [data-testid="orchestrator-picker-default"]:not([data-agy-persona-option="1"]) > span.ml-auto {
   display: none !important;
 }
 
+[data-agy-persona-active="1"] [data-testid="model-selector-item"]:not([data-agy-persona-option="1"]) > span.opacity-50,
 [data-agy-persona-active="1"] [data-testid="model-selector-effort-group-row"]:not([data-agy-persona-option="1"]) > span.opacity-50,
 [data-agy-persona-active="1"] [data-testid="model-selector-orchestrator"]:not([data-agy-persona-option="1"]) > span.opacity-50 {
   display: flex !important;
