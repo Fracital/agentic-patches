@@ -863,6 +863,27 @@
       return "";
     }
 
+    function getLsCsrfToken() {
+      if (typeof window === "undefined") return "";
+      try {
+        const appTok = window.__APP_CONFIG__?.csrfToken;
+        if (typeof appTok === "string" && appTok.trim()) return appTok.trim();
+      } catch {}
+      try {
+        const stored = window.localStorage?.getItem("agy_session_csrf_token");
+        if (typeof stored === "string" && stored.trim()) return stored.trim();
+      } catch {}
+      try {
+        const cookieStr = typeof document !== "undefined" ? String(document.cookie || "") : "";
+        const entry = cookieStr.split("; ").find((part) => part.startsWith("csrfToken="));
+        if (entry) {
+          const val = decodeURIComponent(entry.slice("csrfToken=".length)).trim();
+          if (val) return val;
+        }
+      } catch {}
+      return String(window.__agyCsrfToken || window.__agyBootstrapCsrfToken || "").trim();
+    }
+
     function callConversationRpc(method, body) {
       const fetchFn =
         typeof window !== "undefined" && typeof window.fetch === "function"
@@ -875,10 +896,7 @@
         "Content-Type": "application/json",
         "Connect-Protocol-Version": "1",
       };
-      const csrf =
-        typeof window !== "undefined"
-          ? window.__agyCsrfToken || window.__agyBootstrapCsrfToken || ""
-          : "";
+      const csrf = getLsCsrfToken();
       if (csrf) {
         headers["x-codeium-csrf-token"] = String(csrf);
         headers["x-antigravity-csrf-token"] = String(csrf);
@@ -898,8 +916,9 @@
             credentials: "same-origin",
             headers,
             body: JSON.stringify({
-              cascadeId: body.conversationId,
+              cascadeIds: [body.conversationId],
               annotations: body.annotations,
+              mergeAnnotations: true,
             }),
           }).then((r2) => (r2 && r2.ok ? r2.json() : null));
         }
@@ -912,6 +931,10 @@
       const clean = String(newTitle || "").replace(/\s+/g, " ").trim();
       if (!id || !clean) return;
       if (cacheTabTitle(id, clean)) persistTitleCache();
+      if (knownPinnedTabs.has(id)) {
+        knownPinnedTabs.set(id, { ...knownPinnedTabs.get(id), title: clean });
+        persistKnownPinnedTabs();
+      }
       lsConversations = lsConversations.map((c) => (c.id === id ? { ...c, title: clean } : c));
       if (dataOverride && Array.isArray(dataOverride.tabs)) {
         dataOverride = {
@@ -2723,15 +2746,21 @@
           ? `translate3d(0, ${delta}px, 0)`
           : `translate3d(${delta}px, 0, 0)`;
 
-        const dragCenter = st.siblings[st.curIndex].center + delta;
+        const dragCenterRaw = st.siblings[st.curIndex].center + deltaRaw;
         let targetIndex = st.curIndex;
-        if (delta > 0) {
+        if (deltaRaw > 0) {
           for (let i = st.curIndex + 1; i < st.siblings.length; i += 1) {
-            if (dragCenter > st.siblings[i].center) targetIndex = i;
+            if (dragCenterRaw > st.siblings[i].center) targetIndex = i;
           }
-        } else if (delta < 0) {
+          if (delta >= st.maxDelta - 1 && deltaRaw > st.maxDelta) {
+            targetIndex = st.siblings.length - 1;
+          }
+        } else if (deltaRaw < 0) {
           for (let i = st.curIndex - 1; i >= 0; i -= 1) {
-            if (dragCenter < st.siblings[i].center) targetIndex = i;
+            if (dragCenterRaw < st.siblings[i].center) targetIndex = i;
+          }
+          if (delta <= st.minDelta + 1 && deltaRaw < st.minDelta) {
+            targetIndex = 0;
           }
         }
         st.targetIndex = targetIndex;
@@ -3551,7 +3580,9 @@
     function createMenuItem(label, { checked = false, dotHex = "", danger = false, onClick } = {}) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = danger ? "agy-ctx-item agy-ctx-item--danger" : "agy-ctx-item";
+      btn.className = danger
+        ? "agy-ctx-item agy-overlay-item agy-ctx-item--danger"
+        : "agy-ctx-item agy-overlay-item";
       btn.setAttribute("role", "menuitem");
       if (checked) btn.dataset.checked = "1";
 
@@ -3703,7 +3734,7 @@
 
       const el = document.createElement("div");
       el.id = CONTEXT_MENU_ID;
-      el.className = "agy-ctx-menu";
+      el.className = "agy-ctx-menu agy-overlay surface-glass";
       el.setAttribute("role", "menu");
       el.dataset.kind = kind;
 
@@ -3740,7 +3771,7 @@
 
         el.appendChild(createMenuSectionLabel("Conversation"));
         el.appendChild(
-          createMenuItem("Rename...", {
+          createMenuItem("Rename", {
             onClick: () => {
               let formSlot = el.querySelector(".agy-ctx-inline-slot");
               if (!formSlot) {

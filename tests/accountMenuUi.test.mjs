@@ -1263,3 +1263,22 @@ test("hot-reload destroys previous tabStrip/multiMonitorUi controllers, self-hea
   assert.match(liveSrc, /const existingBar = document\.getElementById\("agy-browser-tabstrip"\);/);
   assert.match(customSrc, /entry\.applyChain = /);
 });
+
+test("tabStrip resolves LS CSRF token, sends cascadeIds proto payload, matches native menu styling, and snaps edge drags", () => {
+  const tabSrc = fs.readFileSync(new URL("../patches/antigravity/tabStrip.js", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../patches/antigravity/live.css", import.meta.url), "utf8");
+
+  assert.match(tabSrc, /function getLsCsrfToken\(/);
+  assert.match(tabSrc, /agy_session_csrf_token/);
+  assert.match(tabSrc, /csrfToken=/);
+  assert.match(tabSrc, /cascadeIds:\s*\[body\.conversationId\]/);
+  assert.match(tabSrc, /mergeAnnotations:\s*true/);
+  assert.match(tabSrc, /agy-overlay surface-glass/);
+  assert.match(tabSrc, /dragCenterRaw/);
+  assert.match(tabSrc, /targetIndex = st\.siblings\.length - 1/);
+  assert.match(tabSrc, /targetIndex = 0/);
+  assert.match(css, /#agy-sidebar-context-menu\.agy-ctx-menu[\s\S]*?border-radius:\s*10px/);
+  assert.match(css, /#agy-sidebar-context-menu\.agy-ctx-menu[\s\S]*?var\(--card/);
+  assert.match(css, /\.agy-tabstrip-actions:empty/);
+  assert.match(css, /\.agy-tabstrip-actions:has\(> \.agy-tabstrip-wincontrols:first-child\)/);
+});

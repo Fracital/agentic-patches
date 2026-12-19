@@ -4772,6 +4772,16 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid*="sidebar" i] {
   border-left: 1px solid var(--agy-tabstrip-border);
 }
 
+.agy-tabstrip-actions:empty {
+  display: none;
+}
+
+.agy-tabstrip-actions:has(> .agy-tabstrip-wincontrols:first-child),
+html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstrip-action)) {
+  border-left: 0;
+  padding-left: 0;
+}
+
 .agy-tabstrip--left .agy-tabstrip-actions,
 .agy-tabstrip--right .agy-tabstrip-actions {
   border-left: 0;
@@ -5148,54 +5158,56 @@ html:not([data-agy-sidebar-hidden="1"]) #agy-sidebar-restore-pill {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
 }
 
-/* Right-click context menu (unified with #agy-account-menu Google Material 3 styling) */
+/* Right-click context menu (matches native Antigravity jM/kM overlay styling) */
 #agy-sidebar-context-menu.agy-ctx-menu {
   position: fixed;
   z-index: 2147483000;
-  min-width: 184px;
+  min-width: 180px;
   max-width: 240px;
   padding: 4px;
-  border: 1px solid var(--agy-theme-border, var(--agy-m3-border));
-  border-radius: 8px;
-  background: var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface)));
-  color: var(--agy-theme-fg, var(--agy-m3-text));
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+  border: 1px solid var(--border, var(--agy-theme-border, var(--agy-m3-border)));
+  border-radius: 10px;
+  background: var(--card, var(--agy-theme-card, var(--agy-m3-surface)));
+  color: var(--foreground, var(--agy-theme-fg, var(--agy-m3-text)));
+  box-shadow:
+    0 4px 6px -1px rgba(0, 0, 0, 0.22),
+    0 2px 4px -2px rgba(0, 0, 0, 0.14);
   font-family: "Google Sans", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 12px;
-  line-height: 1.35;
+  font-size: 13px;
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
 
 .agy-ctx-label {
-  padding: 6px 10px 4px;
+  padding: 4px 8px 2px;
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.02em;
-  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
+  color: var(--muted-foreground, var(--agy-theme-fg-muted));
 }
 
 .agy-ctx-item {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 6px;
   width: 100%;
-  padding: 7px 10px;
+  padding: 4px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
-  color: var(--agy-theme-fg, var(--agy-m3-text));
+  color: var(--secondary-foreground, var(--agy-theme-fg, var(--agy-m3-text)));
   font: inherit;
   font-size: 13px;
   font-weight: 400;
   text-align: left;
   cursor: pointer;
-  transition: background-color 110ms ease;
+  transition: background-color 60ms ease, color 60ms ease;
 }
 
 .agy-ctx-item:hover {
-  background: var(--agy-theme-hover-bg, var(--agy-m3-surface-hover));
-  color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text)));
+  background: var(--secondary, var(--agy-theme-hover-bg, var(--agy-m3-surface-hover)));
+  color: var(--foreground, var(--agy-theme-hover-fg, var(--agy-theme-fg)));
 }
 
 .agy-ctx-item--danger {
@@ -5230,8 +5242,8 @@ html:not([data-agy-sidebar-hidden="1"]) #agy-sidebar-restore-pill {
 
 .agy-ctx-divider {
   height: 1px;
-  margin: 5px 6px;
-  background: var(--agy-tabstrip-border);
+  margin: 4px 0;
+  background: var(--border, var(--agy-tabstrip-border));
 }
 
 .agy-ctx-swatches {
