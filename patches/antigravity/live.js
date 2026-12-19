@@ -406,8 +406,8 @@
     if (!clean) return false;
     if (/^sticker\s*\d+$/.test(clean)) return true;
     if (clean.length <= 48 && /^sticker\b/.test(clean)) return true;
-    if (/^file_44861\d+\.gif$/i.test(clean)) return true;
-    if (altLower && /^sticker\b/.test(altLower) && clean === altLower) return true;
+    if (/^file_\d+\.gif$/i.test(clean)) return true;
+    if (altLower && clean === altLower) return true;
     return false;
   }
 
@@ -515,6 +515,18 @@
       if (wrapNext instanceof HTMLElement && !wrapNext.querySelector("img") && isStickerCaptionText(wrapNext.textContent, altLower)) {
         wrapNext.setAttribute("data-agy-sticker-caption", "1");
       }
+    }
+  }
+
+  function scanStickersInNode(node) {
+    if (!node || node.nodeType !== 1) return;
+    if (node.tagName === "IMG") {
+      styleSticker(node);
+      return;
+    }
+    if (typeof node.querySelectorAll !== "function") return;
+    for (const img of node.querySelectorAll("img")) {
+      if (img instanceof HTMLImageElement) styleSticker(img);
     }
   }
 
@@ -9677,6 +9689,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     const validatedComposers = new WeakSet();
     const lastSentDraftByConv = new Map();
     const pendingSendTimers = new Map();
+    const lastSubmitAtByConv = new Map();
+    const SUBMIT_COOLDOWN_MS = 1200;
     const deferredApplyTimers = new WeakMap();
     const pillByKey = new Map(); // `${conversationId}:${clientId}` -> { el, composer, fadeTimer, removeTimer }
     let repositionRafId = 0;
@@ -9839,7 +9853,10 @@ html.agy-custom-theme-active .agy-btn-primary {
               updatedViaExec = getComposerText(el) === text;
             } catch {}
           }
-          if (!updatedViaExec) {
+          const isManagedRichEditor =
+            el.getAttribute?.("data-lexical-editor") === "true" ||
+            Boolean(el.classList?.contains?.("ProseMirror"));
+          if (!updatedViaExec && !isManagedRichEditor) {
             el.textContent = text;
             try {
               el.dispatchEvent(
@@ -9992,6 +10009,9 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (shouldBlockRemoteClear(composer, text)) {
           continue;
         }
+        if (text.length > 0 && Date.now() - (lastSubmitAtByConv.get(conversationId) || 0) < SUBMIT_COOLDOWN_MS) {
+          continue;
+        }
         if (isLocallyIdle) {
           applyComposerText(composer, text);
         } else {
@@ -10018,6 +10038,9 @@ html.agy-custom-theme-active .agy-btn-primary {
         return;
       }
       const conversationId = resolveConversationId(composer);
+      if (Date.now() - (lastSubmitAtByConv.get(conversationId) || 0) < SUBMIT_COOLDOWN_MS) {
+        return;
+      }
       lastLocalInputAt.set(composer, Date.now());
 
       const prev = pendingSendTimers.get(conversationId);
@@ -10046,6 +10069,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     function clearDraftOnSubmit(composer) {
       if (typeof bridge.updateDraft !== "function") return;
       const conversationId = resolveConversationId(composer);
+      lastSubmitAtByConv.set(conversationId, Date.now());
       lastSentDraftByConv.set(conversationId, "");
       lastAppliedRemoteText.delete(composer);
       const prev = pendingSendTimers.get(conversationId);
@@ -10083,7 +10107,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     function onDocClick(ev) {
       const btn =
         ev.target instanceof Element
-          ? ev.target.closest("button[type='submit'], button[aria-label*='send' i], button[aria-label*='submit' i], [data-testid*='send' i]")
+          ? ev.target.closest("button[type='submit'], button[aria-label*='send' i], button[aria-label*='queue' i], button[aria-label*='submit' i], [data-testid*='send' i]")
           : null;
       if (!btn) return;
       if (btn.closest(`#${MENU_ID}`) || btn.closest(`#${ACCOUNTS_VIEW_ID}`) || btn.closest(`#${SETUP_BACKDROP_ID}`)) {
@@ -10168,6 +10192,8 @@ html.agy-custom-theme-active .agy-btn-primary {
       "textarea, [contenteditable='true'][role='textbox'], .ProseMirror, [data-lexical-editor='true']";
     const ATTR_KEYS = ["data-cascade-id", "data-conversation-id", "data-thread-id"];
     const saveTimers = new Map();
+    const lastSubmitAtByThread = new Map();
+    const SUBMIT_COOLDOWN_MS = 1200;
     const restoredComposers = new WeakSet();
     let restoringDraft = false;
     let hasSavedDrafts = false;
@@ -10260,6 +10286,22 @@ html.agy-custom-theme-active .agy-btn-primary {
         composer.dispatchEvent(new Event("input", { bubbles: true }));
         return true;
       }
+      const isManagedRichEditor =
+        composer.getAttribute?.("data-lexical-editor") === "true" ||
+        Boolean(composer.classList?.contains?.("ProseMirror"));
+      if (isManagedRichEditor) {
+        const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const wasFocusedInside = Boolean(prevActive && (prevActive === composer || composer.contains(prevActive)));
+        if (wasFocusedInside && typeof document.execCommand === "function") {
+          try {
+            document.execCommand("selectAll", false);
+            document.execCommand("delete", false);
+            if (text !== "") document.execCommand("insertText", false, text);
+            return getText(composer) === text;
+          } catch {}
+        }
+        return false;
+      }
       composer.textContent = text;
       composer.dispatchEvent(new Event("input", { bubbles: true }));
       return true;
@@ -10335,9 +10377,13 @@ html.agy-custom-theme-active .agy-btn-primary {
 
     function onInput(ev) {
       if (restoringDraft) return;
+      if (ev.type === "keyup" && ev.key === "Enter") return;
       const composer = ev.target instanceof Element ? ev.target.closest(COMPOSER_SELECTOR) : null;
       if (!composer || !isEligibleComposer(composer)) return;
       const threadId = resolveThreadId(composer);
+      if (Date.now() - (lastSubmitAtByThread.get(threadId) || 0) < SUBMIT_COOLDOWN_MS) {
+        return;
+      }
       const text = getText(composer);
       const prev = saveTimers.get(threadId);
       if (prev) clearTimeout(prev);
@@ -10361,7 +10407,9 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
       const composer = ev.target instanceof Element ? ev.target.closest(COMPOSER_SELECTOR) : null;
       if (!composer || !isEligibleComposer(composer)) return;
-      clearDraft(resolveThreadId(composer));
+      const threadId = resolveThreadId(composer);
+      lastSubmitAtByThread.set(threadId, Date.now());
+      clearDraft(threadId);
     }
 
     function onClick(ev) {
@@ -10373,7 +10421,9 @@ html.agy-custom-theme-active .agy-btn-primary {
       const pane = btn.closest("form, [data-conversation-id], [data-cascade-id], [data-thread-id]") || btn.parentElement?.parentElement;
       const composer = pane?.querySelector?.(COMPOSER_SELECTOR);
       if (composer && isEligibleComposer(composer)) {
-        clearDraft(resolveThreadId(composer));
+        const threadId = resolveThreadId(composer);
+        lastSubmitAtByThread.set(threadId, Date.now());
+        clearDraft(threadId);
       }
     }
 
@@ -10899,7 +10949,13 @@ html.agy-custom-theme-active .agy-btn-primary {
       const tsState = window.__agyTabStrip.getState?.();
       if (tsState?.tabBarEnabled !== false && document.body) {
         const existingBar = document.getElementById("agy-browser-tabstrip");
-        if (!existingBar || !existingBar.isConnected || existingBar.hidden) {
+        const barMissingOrStale =
+          !existingBar ||
+          !existingBar.isConnected ||
+          existingBar.hidden ||
+          (existingBar.childElementCount ?? existingBar.children?.length ?? 0) === 0 ||
+          document.documentElement?.dataset?.agyTabbarEnabled !== "1";
+        if (barMissingOrStale) {
           if (!tabStripAndMmBound) {
             initMultiMonitorAndTabStrip();
           } else {
@@ -11058,6 +11114,15 @@ html.agy-custom-theme-active .agy-btn-primary {
     let shouldSchedule = false;
     let isUrgent = false;
     for (const m of mutations) {
+      if (m.type === "childList" && m.addedNodes && m.addedNodes.length > 0) {
+        for (const n of m.addedNodes) {
+          if (n && n.nodeType === 1) {
+            if (n.tagName === "IMG" || Boolean(n.querySelector?.("img"))) {
+              scanStickersInNode(n);
+            }
+          }
+        }
+      }
       if (isIgnoredMutationNode(m.target)) continue;
       if (m.type === "childList") {
         let hasRelevantChild = false;
@@ -11645,6 +11710,7 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   const onThreadUrlChange = () => {
     pendingStickerScan = true;
+    scanStickers();
     scheduleDomScan(true);
     const nextConvId = getActiveConversationId();
     if (nextConvId !== lastActiveConversationId && isModEnabled("personaMod")) {

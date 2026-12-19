@@ -1295,3 +1295,39 @@ test("tabStrip uses in-place inline tab rename, clean tab context menu with icon
   assert.match(tabSrc, /ev\.key === "ArrowDown" \|\| ev\.key === "ArrowUp"/);
   assert.match(css, /\.agy-tab-rename-input\s*\{/);
 });
+
+test("sticker observer styles added sticker imgs synchronously before prose ignore and disables border transitions", () => {
+  const liveSrc = fs.readFileSync(new URL("../patches/antigravity/live.js", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../patches/antigravity/live.css", import.meta.url), "utf8");
+
+  assert.match(liveSrc, /function scanStickersInNode\(/);
+  const obsIdx = liveSrc.indexOf("const observer = new MutationObserver");
+  const syncScanIdx = liveSrc.indexOf("scanStickersInNode(n);", obsIdx);
+  const ignoreTargetIdx = liveSrc.indexOf("if (isIgnoredMutationNode(m.target)) continue;", obsIdx);
+  assert.ok(obsIdx > 0 && syncScanIdx > obsIdx && syncScanIdx < ignoreTargetIdx);
+  assert.match(css, /transition:\s*none\s*!important;/);
+  assert.match(css, /:is\(button, a\):has\(> img\[alt\^="sticker" i\]\) \+ :is\(figcaption, span, p, div, small\)/);
+});
+
+test("tabStrip repairs hidden rootEl on render, aborts drag on window blur, clears stale rename lock, and retries failed live injection", () => {
+  const tabSrc = fs.readFileSync(new URL("../patches/antigravity/tabStrip.js", import.meta.url), "utf8");
+  const liveSrc = fs.readFileSync(new URL("../patches/antigravity/live.js", import.meta.url), "utf8");
+  const customSrc = fs.readFileSync(new URL("../patches/antigravity/customPatches.js", import.meta.url), "utf8");
+
+  assert.match(tabSrc, /rootEl\.hidden === !state\.tabBarEnabled/);
+  assert.match(tabSrc, /function onWindowBlur\(\)[\s\S]*?tabDragActive = false;/);
+  assert.match(tabSrc, /const renameInput = rootEl\?\.querySelector\?\.\("\.agy-tab-rename-input"\);/);
+  assert.match(tabSrc, /function mount\(container\)[\s\S]*?lastRenderSignature = "";/);
+  assert.match(liveSrc, /barMissingOrStale/);
+  assert.match(customSrc, /if \(jsApplied\) \{\s*entry\.lastAppliedRev = rev;/);
+});
+
+test("draft persistence and collab sync avoid Lexical textContent clobbering and suppress post-submit re-saves", () => {
+  const liveSrc = fs.readFileSync(new URL("../patches/antigravity/live.js", import.meta.url), "utf8");
+
+  assert.match(liveSrc, /if \(!updatedViaExec && !isManagedRichEditor\)/);
+  assert.match(liveSrc, /if \(ev\.type === "keyup" && ev\.key === "Enter"\) return;/);
+  assert.match(liveSrc, /lastSubmitAtByThread\.set\(threadId, Date\.now\(\)\)/);
+  assert.match(liveSrc, /lastSubmitAtByConv\.set\(conversationId, Date\.now\(\)\)/);
+  assert.match(liveSrc, /button\[aria-label\*='queue' i\], button\[aria-label\*='submit' i\]/);
+});

@@ -3066,6 +3066,12 @@
     }
 
     function render() {
+      if (inlineRenameConvId) {
+        const renameInput = rootEl?.querySelector?.(".agy-tab-rename-input");
+        if (!renameInput || (typeof renameInput.isConnected === "boolean" && !renameInput.isConnected)) {
+          inlineRenameConvId = "";
+        }
+      }
       if (tabDragActive || inlineRenameConvId) {
         scheduleRefresh();
         return;
@@ -3178,7 +3184,12 @@
         hasWinControls ? 1 : 0,
       ].join("\n");
       const existingChildCount = rootEl.childElementCount ?? rootEl.children?.length ?? 0;
-      if (renderSig === lastRenderSignature && existingChildCount > 0) {
+      if (
+        renderSig === lastRenderSignature &&
+        existingChildCount > 0 &&
+        rootEl.hidden === !state.tabBarEnabled &&
+        rootEl.dataset?.pos === barPos
+      ) {
         return;
       }
       lastRenderSignature = renderSig;
@@ -4196,6 +4207,15 @@
 
     function onWindowBlur() {
       if (menuEl) closeContextMenu();
+      if (typeof activePtrDragAbort === "function") {
+        const abort = activePtrDragAbort;
+        activePtrDragAbort = null;
+        try { abort(); } catch {}
+      }
+      if (tabDragActive) {
+        tabDragActive = false;
+        scheduleRefresh();
+      }
     }
 
     function scheduleRefresh() {
@@ -4489,6 +4509,7 @@
     function mount(container) {
       if (container) mountContainer = container;
       mounted = true;
+      lastRenderSignature = "";
       applyDocumentAttrs();
       ensureElements();
       bindListeners();

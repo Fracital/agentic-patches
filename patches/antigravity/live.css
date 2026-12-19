@@ -11,9 +11,11 @@ img[src*="/brain/" i][src$=".gif" i] {
   background: transparent !important;
   background-color: transparent !important;
   border: 0 !important;
+  border-color: transparent !important;
   outline: 0 !important;
   box-shadow: none !important;
   border-radius: 0 !important;
+  transition: none !important;
   mix-blend-mode: normal !important;
   max-width: 96px !important;
   max-height: 96px !important;
@@ -52,11 +54,13 @@ figure:has(img[src*="/brain/" i][src$=".gif" i]),
   margin: 4px 0 !important;
   padding: 0 !important;
   border: 0 !important;
+  border-color: transparent !important;
   outline: 0 !important;
   border-radius: 0 !important;
   background: transparent !important;
   background-color: transparent !important;
   box-shadow: none !important;
+  transition: none !important;
   pointer-events: none !important;
   user-select: none !important;
   -webkit-user-select: none !important;
@@ -81,7 +85,12 @@ img[alt^="sticker" i] + :is(figcaption, span, p, div, small),
 img[src*="/stickers/" i] + :is(figcaption, span, p, div, small),
 img[src*="NekoWaifu" i] + :is(figcaption, span, p, div, small),
 img[src*="file_4486" i] + :is(figcaption, span, p, div, small),
-img[src*="/brain/" i][src$=".gif" i] + :is(figcaption, span, p, div, small) {
+img[src*="/brain/" i][src$=".gif" i] + :is(figcaption, span, p, div, small),
+:is(button, a):has(> img[alt^="sticker" i]) + :is(figcaption, span, p, div, small),
+:is(button, a):has(> img[src*="/stickers/" i]) + :is(figcaption, span, p, div, small),
+:is(button, a):has(> img[src*="NekoWaifu" i]) + :is(figcaption, span, p, div, small),
+:is(button, a):has(> img[src*="file_4486" i]) + :is(figcaption, span, p, div, small),
+:is(button, a):has(> img[src*="/brain/" i][src$=".gif" i]) + :is(figcaption, span, p, div, small) {
   display: none !important;
 }
 
