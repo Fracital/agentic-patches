@@ -13160,6 +13160,774 @@ html.agy-custom-theme-active .agy-btn-primary {
   };
   document.addEventListener("keydown", onPinnedTabShortcutKeyDown, true);
 
+  const JOHN_BOOK_BTN_ID = "agy-john-book-btn";
+  const JOHN_BOOK_PANEL_ID = "agy-john-book-panel";
+  const JOHN_BOOK_POLL_MS = 3000;
+  const JOHN_BOOK_FILTERS = [
+    { id: "all", label: "All" },
+    { id: "john-of-all-johns", label: "John of all Johns" },
+    { id: "john", label: "Johns" },
+    { id: "idea", label: "Ideas" },
+    { id: "dispatch", label: "Dispatches" },
+  ];
+
+  function createJohnBookPanelController() {
+    let isOpen = false;
+    let pollTimer = null;
+    let fetchInFlight = false;
+    let activeFilter = "all";
+    let currentConvId = "";
+    let latestPayload = null;
+    let lastRenderSig = "";
+    let destroyed = false;
+    let statusMessage = "";
+
+    let triggerBtn = null;
+    let triggerBadge = null;
+    let panelEl = null;
+    let headerMetaEl = null;
+    let bodyEl = null;
+    let statusLineEl = null;
+
+    function formatShortTime(ts) {
+      if (!ts) return "";
+      try {
+        const d = new Date(ts);
+        if (Number.isNaN(d.getTime())) return "";
+        const hh = String(d.getHours()).padStart(2, "0");
+        const mm = String(d.getMinutes()).padStart(2, "0");
+        return `${hh}:${mm}`;
+      } catch {
+        return "";
+      }
+    }
+
+    function getTargetConvId() {
+      const detected = getActiveConversationId();
+      if (detected) return detected;
+      return currentConvId || "";
+    }
+
+    function updateTriggerBadge(payload) {
+      if (!triggerBadge || !triggerBtn) return;
+      const exists = Boolean(payload?.exists && payload?.data);
+      const count = exists && Array.isArray(payload.data.entries) ? payload.data.entries.length : 0;
+      if (exists && count > 0) {
+        triggerBadge.textContent = String(count);
+        triggerBadge.hidden = false;
+        triggerBtn.setAttribute("data-has-book", "1");
+      } else {
+        triggerBadge.textContent = "";
+        triggerBadge.hidden = true;
+        triggerBtn.removeAttribute("data-has-book");
+      }
+    }
+
+    function computeRenderSig(payload, filter, msg) {
+      if (!payload) return `empty|${filter}|${msg}`;
+      const d = payload.data || {};
+      const tb = d.targetBar || {};
+      const entries = Array.isArray(d.entries) ? d.entries : [];
+      const seats = Array.isArray(d.seats) ? d.seats : [];
+      const builders = Array.isArray(d.dispatchedBuilders) ? d.dispatchedBuilders : [];
+      return JSON.stringify([
+        payload.convId || "",
+        Boolean(payload.exists),
+        d.updatedAt || "",
+        d.title || "",
+        d.topic || "",
+        d.round || 0,
+        d.activeHolder || "",
+        tb.label || "",
+        tb.current || "",
+        tb.target || "",
+        tb.status || "",
+        seats.length,
+        entries.length,
+        entries.map((e) => `${e?.id || ""}:${e?.kind || ""}`).join(","),
+        builders.length,
+        builders.map((b) => `${b?.name || ""}:${b?.status || ""}`).join(","),
+        filter,
+        msg,
+      ]);
+    }
+
+    function makeSection(titleText, extraClass = "") {
+      const sec = document.createElement("section");
+      sec.className = extraClass ? `agy-jb-section ${extraClass}` : "agy-jb-section";
+      const h = document.createElement("div");
+      h.className = "agy-jb-section-title";
+      h.textContent = titleText;
+      sec.appendChild(h);
+      return sec;
+    }
+
+    function renderTargetBarSection(data) {
+      const sec = makeSection("Target Bar", "agy-jb-target-section");
+      const tb = data?.targetBar || {};
+      const statusRaw = String(tb.status || "grinding").toLowerCase();
+      const status = statusRaw === "proud" || statusRaw === "shame" ? statusRaw : "grinding";
+      const statusLabel = status === "proud" ? "PRIDE" : status === "shame" ? "SHAME" : "GRINDING";
+      const fillPct = status === "proud" ? 100 : status === "shame" ? 22 : 60;
+
+      const card = document.createElement("div");
+      card.className = `agy-jb-target-card agy-jb-status-${status}`;
+
+      const topRow = document.createElement("div");
+      topRow.className = "agy-jb-target-top";
+
+      const labelEl = document.createElement("div");
+      labelEl.className = "agy-jb-target-label";
+      labelEl.textContent = tb.label || "No target bar locked yet";
+      topRow.appendChild(labelEl);
+
+      const pill = document.createElement("span");
+      pill.className = `agy-jb-status-pill agy-jb-pill-${status}`;
+      pill.textContent = statusLabel;
+      topRow.appendChild(pill);
+      card.appendChild(topRow);
+
+      const metricsRow = document.createElement("div");
+      metricsRow.className = "agy-jb-target-metrics";
+      const curSpan = document.createElement("span");
+      curSpan.textContent = `Current: ${tb.current || "-"}`;
+      const tgtSpan = document.createElement("span");
+      tgtSpan.textContent = `Target: ${tb.target || "-"}`;
+      metricsRow.appendChild(curSpan);
+      metricsRow.appendChild(tgtSpan);
+      card.appendChild(metricsRow);
+
+      const track = document.createElement("div");
+      track.className = "agy-jb-meter-track";
+      const fill = document.createElement("div");
+      fill.className = `agy-jb-meter-fill agy-jb-fill-${status}`;
+      fill.style.width = `${fillPct}%`;
+      track.appendChild(fill);
+      card.appendChild(track);
+
+      sec.appendChild(card);
+      return sec;
+    }
+
+    function renderRotationRingSection(data) {
+      const sec = makeSection("Rotation Ring", "agy-jb-ring-section");
+      const metaRow = document.createElement("div");
+      metaRow.className = "agy-jb-ring-meta";
+
+      const roundBadge = document.createElement("span");
+      roundBadge.className = "agy-jb-round-badge";
+      roundBadge.textContent = `Round ${Number(data?.round) || 1}`;
+      metaRow.appendChild(roundBadge);
+
+      const holderBadge = document.createElement("span");
+      holderBadge.className = "agy-jb-holder-text";
+      holderBadge.textContent = data?.activeHolder ? `Holding: ${data.activeHolder}` : "No active holder";
+      metaRow.appendChild(holderBadge);
+      sec.appendChild(metaRow);
+
+      const ringGrid = document.createElement("div");
+      ringGrid.className = "agy-jb-ring-grid";
+      const seats = Array.isArray(data?.seats) ? data.seats : [];
+      if (seats.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-jb-muted";
+        empty.textContent = "No seats recorded yet.";
+        ringGrid.appendChild(empty);
+      } else {
+        const activeName = String(data?.activeHolder || "").trim().toLowerCase();
+        for (const seat of seats) {
+          if (!seat || typeof seat !== "object") continue;
+          const name = String(seat.name || "seat");
+          const isActive = activeName && name.trim().toLowerCase() === activeName;
+          const chip = document.createElement("div");
+          chip.className = isActive ? "agy-jb-seat agy-jb-seat-active" : "agy-jb-seat";
+          if (isActive) chip.setAttribute("data-active-holder", "1");
+
+          const dot = document.createElement("span");
+          dot.className = "agy-jb-seat-dot";
+          chip.appendChild(dot);
+
+          const textWrap = document.createElement("div");
+          textWrap.className = "agy-jb-seat-text";
+          const nameEl = document.createElement("div");
+          nameEl.className = "agy-jb-seat-name";
+          nameEl.textContent = seat.icon ? `${seat.icon} ${name}` : name;
+          textWrap.appendChild(nameEl);
+          if (seat.role) {
+            const roleEl = document.createElement("div");
+            roleEl.className = "agy-jb-seat-role";
+            roleEl.textContent = String(seat.role);
+            textWrap.appendChild(roleEl);
+          }
+          chip.appendChild(textWrap);
+          ringGrid.appendChild(chip);
+        }
+      }
+      sec.appendChild(ringGrid);
+      return sec;
+    }
+
+    function renderSpotlightSection(entries) {
+      const sec = makeSection("John of all Johns", "agy-jb-spotlight-section");
+      const crowned = entries.filter((e) => e && e.kind === "john-of-all-johns");
+      if (crowned.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-jb-muted";
+        empty.textContent = "No crowned breakthroughs yet. Crown any entry below.";
+        sec.appendChild(empty);
+        return sec;
+      }
+      const list = document.createElement("div");
+      list.className = "agy-jb-spotlight-list";
+      for (const entry of crowned) {
+        const card = document.createElement("div");
+        card.className = "agy-jb-spotlight-card";
+        const head = document.createElement("div");
+        head.className = "agy-jb-entry-head";
+        const badge = document.createElement("span");
+        badge.className = "agy-jb-kind-badge agy-jb-kind-john-of-all-johns";
+        badge.textContent = "[JOHN OF ALL JOHNS]";
+        head.appendChild(badge);
+        const meta = document.createElement("span");
+        meta.className = "agy-jb-entry-meta";
+        meta.textContent = `${entry.seat || "circle"} | R${entry.round ?? 1}${entry.timestamp ? " | " + formatShortTime(entry.timestamp) : ""}`;
+        head.appendChild(meta);
+        card.appendChild(head);
+        if (entry.title) {
+          const titleEl = document.createElement("div");
+          titleEl.className = "agy-jb-entry-title";
+          titleEl.textContent = String(entry.title);
+          card.appendChild(titleEl);
+        }
+        const textEl = document.createElement("div");
+        textEl.className = "agy-jb-entry-text";
+        textEl.textContent = String(entry.text || "");
+        card.appendChild(textEl);
+        list.appendChild(card);
+      }
+      sec.appendChild(list);
+      return sec;
+    }
+
+    async function handleCrownEntry(entryId) {
+      const convId = latestPayload?.convId || getTargetConvId();
+      if (!convId || !entryId) return;
+      statusMessage = "Crowning entry...";
+      renderPanel(true);
+      try {
+        const next = await personaApiFetch("/_agy/john-book", {
+          method: "POST",
+          body: { convId, action: "crown", entryId },
+        });
+        latestPayload = next;
+        if (next?.convId) currentConvId = next.convId;
+        statusMessage = "";
+        updateTriggerBadge(next);
+        renderPanel(true);
+      } catch (err) {
+        statusMessage = `Crown failed: ${err?.message || "request error"}`;
+        renderPanel(true);
+      }
+    }
+
+    async function handleQuickAppend(kind, title, text) {
+      const trimmedText = String(text || "").trim();
+      if (!trimmedText) return false;
+      const convId = latestPayload?.convId || getTargetConvId();
+      if (!convId) {
+        statusMessage = "No active conversation ID detected.";
+        renderPanel(true);
+        return false;
+      }
+      statusMessage = "Saving entry...";
+      renderPanel(true);
+      try {
+        const body = {
+          convId,
+          entry: {
+            kind: kind || "john",
+            text: trimmedText,
+            seat: "user",
+          },
+        };
+        if (title && String(title).trim()) {
+          body.entry.title = String(title).trim();
+        }
+        const next = await personaApiFetch("/_agy/john-book", {
+          method: "POST",
+          body,
+        });
+        latestPayload = next;
+        if (next?.convId) currentConvId = next.convId;
+        statusMessage = "";
+        updateTriggerBadge(next);
+        renderPanel(true);
+        return true;
+      } catch (err) {
+        statusMessage = `Save failed: ${err?.message || "request error"}`;
+        renderPanel(true);
+        return false;
+      }
+    }
+
+    function renderFeedSection(entries) {
+      const sec = makeSection("Johns & Notes", "agy-jb-feed-section");
+
+      const filterRow = document.createElement("div");
+      filterRow.className = "agy-jb-filters";
+      for (const f of JOHN_BOOK_FILTERS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = activeFilter === f.id ? "agy-jb-filter-pill agy-jb-filter-active" : "agy-jb-filter-pill";
+        btn.setAttribute("data-jb-filter", f.id);
+        btn.textContent = f.label;
+        btn.addEventListener("click", () => {
+          if (activeFilter === f.id) return;
+          activeFilter = f.id;
+          renderPanel(true);
+        });
+        filterRow.appendChild(btn);
+      }
+      sec.appendChild(filterRow);
+
+      const form = document.createElement("form");
+      form.className = "agy-jb-quick-form";
+
+      const formTop = document.createElement("div");
+      formTop.className = "agy-jb-quick-row";
+
+      const kindSel = document.createElement("select");
+      kindSel.className = "agy-jb-select";
+      kindSel.setAttribute("aria-label", "Entry kind");
+      for (const [val, lbl] of [
+        ["john", "John"],
+        ["idea", "Idea"],
+        ["note", "Note"],
+        ["dispatch", "Dispatch"],
+        ["john-of-all-johns", "John of all Johns"],
+      ]) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = lbl;
+        kindSel.appendChild(opt);
+      }
+      formTop.appendChild(kindSel);
+
+      const titleInput = document.createElement("input");
+      titleInput.type = "text";
+      titleInput.className = "agy-jb-input";
+      titleInput.placeholder = "Optional title...";
+      formTop.appendChild(titleInput);
+      form.appendChild(formTop);
+
+      const formBottom = document.createElement("div");
+      formBottom.className = "agy-jb-quick-row";
+
+      const textInput = document.createElement("input");
+      textInput.type = "text";
+      textInput.className = "agy-jb-input agy-jb-input-grow";
+      textInput.placeholder = "Drop a john, idea, or note...";
+      formBottom.appendChild(textInput);
+
+      const addBtn = document.createElement("button");
+      addBtn.type = "submit";
+      addBtn.className = "agy-jb-submit-btn";
+      addBtn.textContent = "Add";
+      formBottom.appendChild(addBtn);
+      form.appendChild(formBottom);
+
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const ok = await handleQuickAppend(kindSel.value, titleInput.value, textInput.value);
+        if (ok) {
+          titleInput.value = "";
+          textInput.value = "";
+        }
+      });
+      sec.appendChild(form);
+
+      const filtered = entries.filter((e) => {
+        if (!e || typeof e !== "object") return false;
+        if (activeFilter === "all") return true;
+        return e.kind === activeFilter;
+      });
+
+      const list = document.createElement("div");
+      list.className = "agy-jb-feed-list";
+      if (filtered.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-jb-muted";
+        empty.textContent = "No matching entries yet.";
+        list.appendChild(empty);
+      } else {
+        for (let i = filtered.length - 1; i >= 0; i -= 1) {
+          const entry = filtered[i];
+          const item = document.createElement("div");
+          item.className = `agy-jb-entry agy-jb-entry-${entry.kind || "note"}`;
+
+          const head = document.createElement("div");
+          head.className = "agy-jb-entry-head";
+          const badge = document.createElement("span");
+          badge.className = `agy-jb-kind-badge agy-jb-kind-${entry.kind || "note"}`;
+          badge.textContent =
+            entry.kind === "john-of-all-johns"
+              ? "JOHN OF ALL JOHNS"
+              : String(entry.kind || "note").toUpperCase();
+          head.appendChild(badge);
+
+          const meta = document.createElement("span");
+          meta.className = "agy-jb-entry-meta";
+          meta.textContent = `${entry.seat || "circle"} | R${entry.round ?? 1}${entry.timestamp ? " | " + formatShortTime(entry.timestamp) : ""}`;
+          head.appendChild(meta);
+          item.appendChild(head);
+
+          if (entry.title) {
+            const titleEl = document.createElement("div");
+            titleEl.className = "agy-jb-entry-title";
+            titleEl.textContent = String(entry.title);
+            item.appendChild(titleEl);
+          }
+
+          const textEl = document.createElement("div");
+          textEl.className = "agy-jb-entry-text";
+          textEl.textContent = String(entry.text || "");
+          item.appendChild(textEl);
+
+          if (entry.kind !== "john-of-all-johns" && entry.id) {
+            const actions = document.createElement("div");
+            actions.className = "agy-jb-entry-actions";
+            const crownBtn = document.createElement("button");
+            crownBtn.type = "button";
+            crownBtn.className = "agy-jb-crown-btn";
+            crownBtn.textContent = "Crown John of all Johns";
+            crownBtn.addEventListener("click", () => {
+              void handleCrownEntry(entry.id);
+            });
+            actions.appendChild(crownBtn);
+            item.appendChild(actions);
+          }
+
+          list.appendChild(item);
+        }
+      }
+      sec.appendChild(list);
+      return sec;
+    }
+
+    function renderSwarmSpurtsSection(data) {
+      const sec = makeSection("Swarm Spurts (dre)", "agy-jb-spurts-section");
+      const builders = Array.isArray(data?.dispatchedBuilders) ? data.dispatchedBuilders : [];
+      if (builders.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-jb-muted";
+        empty.textContent = "No builder agents dispatched yet.";
+        sec.appendChild(empty);
+        return sec;
+      }
+      const list = document.createElement("div");
+      list.className = "agy-jb-spurt-list";
+      for (const b of builders) {
+        if (!b || typeof b !== "object") continue;
+        const row = document.createElement("div");
+        row.className = "agy-jb-spurt-row";
+
+        const top = document.createElement("div");
+        top.className = "agy-jb-spurt-top";
+        const nameEl = document.createElement("span");
+        nameEl.className = "agy-jb-spurt-name";
+        nameEl.textContent = String(b.name || "builder");
+        top.appendChild(nameEl);
+
+        const stEl = document.createElement("span");
+        stEl.className = "agy-jb-spurt-status";
+        stEl.textContent = String(b.status || "working");
+        top.appendChild(stEl);
+        row.appendChild(top);
+
+        if (b.johnTitle) {
+          const titleEl = document.createElement("div");
+          titleEl.className = "agy-jb-spurt-title";
+          titleEl.textContent = String(b.johnTitle);
+          row.appendChild(titleEl);
+        }
+
+        const sub = document.createElement("div");
+        sub.className = "agy-jb-spurt-sub";
+        const parts = [];
+        if (b.model) parts.push(String(b.model));
+        if (b.timestamp) parts.push(formatShortTime(b.timestamp));
+        sub.textContent = parts.join(" | ");
+        if (sub.textContent) row.appendChild(sub);
+
+        list.appendChild(row);
+      }
+      sec.appendChild(list);
+      return sec;
+    }
+
+    function renderPanel(force = false) {
+      if (!panelEl || !bodyEl) return;
+      const sig = computeRenderSig(latestPayload, activeFilter, statusMessage);
+      if (!force && sig === lastRenderSig) return;
+      lastRenderSig = sig;
+
+      if (statusLineEl) {
+        statusLineEl.textContent = statusMessage;
+        statusLineEl.hidden = !statusMessage;
+      }
+
+      const data = latestPayload?.exists && latestPayload?.data ? latestPayload.data : null;
+      if (headerMetaEl) {
+        const bits = [];
+        if (data?.topic) bits.push(data.topic);
+        if (latestPayload?.convId) bits.push(latestPayload.convId.slice(0, 8));
+        if (data?.updatedAt) bits.push(`Updated ${formatShortTime(data.updatedAt)}`);
+        headerMetaEl.textContent = bits.join(" | ") || "Live session log";
+      }
+
+      const frag = document.createDocumentFragment();
+      const entries = Array.isArray(data?.entries) ? data.entries : [];
+      frag.appendChild(renderTargetBarSection(data));
+      frag.appendChild(renderRotationRingSection(data));
+      frag.appendChild(renderSpotlightSection(entries));
+      frag.appendChild(renderFeedSection(entries));
+      frag.appendChild(renderSwarmSpurtsSection(data));
+
+      bodyEl.replaceChildren(frag);
+    }
+
+    async function fetchJohnBook(opts = {}) {
+      if (destroyed || fetchInFlight) return;
+      fetchInFlight = true;
+      try {
+        const convId = getTargetConvId();
+        const qs = convId ? `?convId=${encodeURIComponent(convId)}` : "";
+        const res = await personaApiFetch(`/_agy/john-book${qs}`);
+        if (destroyed) return;
+        latestPayload = res;
+        if (res?.convId) currentConvId = res.convId;
+        updateTriggerBadge(res);
+        if (isOpen || opts.forceRender) {
+          renderPanel(Boolean(opts.forceRender));
+        }
+      } catch (err) {
+        if (isOpen && !destroyed) {
+          statusMessage = `Fetch failed: ${err?.message || "offline"}`;
+          renderPanel(true);
+        }
+      } finally {
+        fetchInFlight = false;
+      }
+    }
+
+    function startPolling() {
+      stopPolling();
+      pollTimer = setInterval(() => {
+        if (isOpen && !destroyed) {
+          void fetchJohnBook();
+        }
+      }, JOHN_BOOK_POLL_MS);
+    }
+
+    function stopPolling() {
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function ensureDom() {
+      if (!document.body) return;
+      if (!triggerBtn || !document.body.contains(triggerBtn)) {
+        const existingBtn = document.getElementById(JOHN_BOOK_BTN_ID);
+        if (existingBtn) existingBtn.remove();
+        triggerBtn = document.createElement("button");
+        triggerBtn.id = JOHN_BOOK_BTN_ID;
+        triggerBtn.type = "button";
+        triggerBtn.title = "Toggle John Book (Alt+J)";
+        triggerBtn.setAttribute("aria-label", "Toggle John Book");
+        triggerBtn.setAttribute("aria-expanded", "false");
+
+        const labelSpan = document.createElement("span");
+        labelSpan.className = "agy-jb-btn-label";
+        labelSpan.textContent = "John Book";
+        triggerBtn.appendChild(labelSpan);
+
+        triggerBadge = document.createElement("span");
+        triggerBadge.className = "agy-jb-btn-badge";
+        triggerBadge.hidden = true;
+        triggerBtn.appendChild(triggerBadge);
+
+        triggerBtn.addEventListener("click", () => {
+          toggle();
+        });
+        document.body.appendChild(triggerBtn);
+      }
+
+      if (!panelEl || !document.body.contains(panelEl)) {
+        const existingPanel = document.getElementById(JOHN_BOOK_PANEL_ID);
+        if (existingPanel) existingPanel.remove();
+        panelEl = document.createElement("aside");
+        panelEl.id = JOHN_BOOK_PANEL_ID;
+        panelEl.setAttribute("role", "dialog");
+        panelEl.setAttribute("aria-label", "John Book");
+        panelEl.setAttribute("aria-hidden", "true");
+
+        const header = document.createElement("header");
+        header.className = "agy-jb-header";
+
+        const titleWrap = document.createElement("div");
+        titleWrap.className = "agy-jb-header-titles";
+        const h2 = document.createElement("h2");
+        h2.className = "agy-jb-title";
+        h2.textContent = "John Book";
+        titleWrap.appendChild(h2);
+
+        headerMetaEl = document.createElement("div");
+        headerMetaEl.className = "agy-jb-subtitle";
+        headerMetaEl.textContent = "Live session log";
+        titleWrap.appendChild(headerMetaEl);
+        header.appendChild(titleWrap);
+
+        const controls = document.createElement("div");
+        controls.className = "agy-jb-header-controls";
+
+        const refreshBtn = document.createElement("button");
+        refreshBtn.type = "button";
+        refreshBtn.className = "agy-jb-icon-btn";
+        refreshBtn.textContent = "Refresh";
+        refreshBtn.addEventListener("click", () => {
+          void fetchJohnBook({ forceRender: true });
+        });
+        controls.appendChild(refreshBtn);
+
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "agy-jb-icon-btn";
+        closeBtn.textContent = "Close";
+        closeBtn.title = "Close (Esc / Alt+J)";
+        closeBtn.addEventListener("click", () => {
+          close();
+        });
+        controls.appendChild(closeBtn);
+
+        header.appendChild(controls);
+        panelEl.appendChild(header);
+
+        statusLineEl = document.createElement("div");
+        statusLineEl.className = "agy-jb-status-line";
+        statusLineEl.hidden = true;
+        panelEl.appendChild(statusLineEl);
+
+        bodyEl = document.createElement("div");
+        bodyEl.className = "agy-jb-body";
+        panelEl.appendChild(bodyEl);
+
+        document.body.appendChild(panelEl);
+      }
+    }
+
+    function open() {
+      if (destroyed) return;
+      ensureDom();
+      isOpen = true;
+      if (panelEl) {
+        panelEl.classList.add("agy-jb-open");
+        panelEl.setAttribute("aria-hidden", "false");
+      }
+      if (triggerBtn) {
+        triggerBtn.setAttribute("aria-expanded", "true");
+      }
+      renderPanel(true);
+      void fetchJohnBook({ forceRender: true });
+      startPolling();
+    }
+
+    function close() {
+      isOpen = false;
+      stopPolling();
+      if (panelEl) {
+        panelEl.classList.remove("agy-jb-open");
+        panelEl.setAttribute("aria-hidden", "true");
+      }
+      if (triggerBtn) {
+        triggerBtn.setAttribute("aria-expanded", "false");
+      }
+    }
+
+    function toggle() {
+      if (isOpen) close();
+      else open();
+    }
+
+    function onKeyDown(ev) {
+      if (destroyed) return;
+      if (ev.altKey && !ev.ctrlKey && !ev.metaKey && String(ev.key || "").toLowerCase() === "j") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggle();
+        return;
+      }
+      if (isOpen && ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        close();
+      }
+    }
+
+    function onConversationChange() {
+      if (destroyed) return;
+      const next = getActiveConversationId();
+      if (next) currentConvId = next;
+      void fetchJohnBook({ forceRender: isOpen });
+    }
+
+    function init() {
+      ensureDom();
+      document.addEventListener("keydown", onKeyDown, true);
+      void fetchJohnBook();
+    }
+
+    function cleanup() {
+      destroyed = true;
+      stopPolling();
+      document.removeEventListener("keydown", onKeyDown, true);
+      if (triggerBtn) {
+        triggerBtn.remove();
+        triggerBtn = null;
+      }
+      if (panelEl) {
+        panelEl.remove();
+        panelEl = null;
+      }
+      triggerBadge = null;
+      headerMetaEl = null;
+      bodyEl = null;
+      statusLineEl = null;
+    }
+
+    return {
+      init,
+      open,
+      close,
+      toggle,
+      refresh: () => fetchJohnBook({ forceRender: true }),
+      isOpen: () => isOpen,
+      onConversationChange,
+      cleanup,
+    };
+  }
+
+  const johnBookController = createJohnBookPanelController();
+  johnBookController.init();
+  window.__agyJohnBook = {
+    open: johnBookController.open,
+    close: johnBookController.close,
+    toggle: johnBookController.toggle,
+    refresh: johnBookController.refresh,
+    isOpen: johnBookController.isOpen,
+  };
+
   let lastThreadUrlKey = `${window.location?.pathname || ""}${window.location?.search || ""}${window.location?.hash || ""}`;
   const onThreadUrlChange = () => {
     const urlKey = `${window.location?.pathname || ""}${window.location?.search || ""}${window.location?.hash || ""}`;
@@ -13170,6 +13938,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     const convChanged = nextConvId !== lastActiveConversationId;
     if (convChanged && isModEnabled("personaMod")) {
       syncComposerModelTriggerLabel();
+    }
+    if (convChanged) {
+      johnBookController.onConversationChange();
     }
     scheduleDomScan(convChanged);
   };
@@ -13260,6 +14031,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     window.__agyMultiMonitorUi?.destroy?.();
     tabAutocompleteHandle?.destroy?.();
     tabAutocompleteHandle = null;
+    johnBookController.cleanup();
+    delete window.__agyJohnBook;
     removeInjectedAccountsTab();
     restoreHiddenNativeSidebarSettings();
     closeAppearanceModal();
@@ -13286,6 +14059,8 @@ html.agy-custom-theme-active .agy-btn-primary {
       "agy-settings-backgrounds-tab",
       "agy-settings-backgrounds-view",
       "agy-tab-ghost-overlay",
+      JOHN_BOOK_BTN_ID,
+      JOHN_BOOK_PANEL_ID,
     ]) {
       const el = document.getElementById(id);
       if (el) el.remove();

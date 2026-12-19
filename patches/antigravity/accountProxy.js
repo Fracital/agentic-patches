@@ -204,6 +204,103 @@ function getAgenticConfigFile() {
   return path.join(getAgenticConfigDir(), "config.json");
 }
 
+const JOHN_BOOK_CONV_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
+const JOHN_BOOK_ENTRY_KINDS = new Set(["john", "john-of-all-johns", "idea", "note", "dispatch"]);
+const JOHN_BOOK_STATUS_VALUES = new Set(["shame", "grinding", "proud"]);
+
+function getBrainDir(overrideDir = null) {
+  if (typeof overrideDir === "string" && overrideDir.trim()) {
+    return path.resolve(overrideDir.trim());
+  }
+  if (process.env.AGY_BRAIN_DIR) {
+    return path.resolve(process.env.AGY_BRAIN_DIR);
+  }
+  return path.join(getHome(), ".gemini", "antigravity", "brain");
+}
+
+function isValidJohnBookConvId(convId) {
+  return typeof convId === "string" && JOHN_BOOK_CONV_ID_RE.test(convId);
+}
+
+function resolveJohnBookPath(brainDir, convId) {
+  if (!isValidJohnBookConvId(convId)) return null;
+  const base = path.resolve(brainDir);
+  const target = path.resolve(base, convId, "john-book.json");
+  if (!target.startsWith(base + path.sep)) return null;
+  return target;
+}
+
+function findLatestJohnBookConvId(brainDir) {
+  const base = path.resolve(brainDir);
+  let entries;
+  try {
+    entries = fs.readdirSync(base, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  let best = null;
+  for (const ent of entries) {
+    if (!ent.isDirectory() || !isValidJohnBookConvId(ent.name)) continue;
+    const filePath = resolveJohnBookPath(base, ent.name);
+    if (!filePath) continue;
+    try {
+      const st = fs.statSync(filePath);
+      if (!st.isFile()) continue;
+      if (!best || st.mtimeMs > best.mtimeMs) {
+        best = { convId: ent.name, filePath, mtimeMs: st.mtimeMs };
+      }
+    } catch {}
+  }
+  return best;
+}
+
+function createEmptyJohnBook() {
+  return {
+    title: "John Book",
+    topic: "",
+    targetBar: {
+      label: "",
+      current: "",
+      target: "",
+      status: "grinding",
+    },
+    round: 1,
+    activeHolder: "",
+    updatedAt: new Date().toISOString(),
+    seats: [],
+    entries: [],
+    dispatchedBuilders: [],
+  };
+}
+
+function normalizeJohnBookData(raw) {
+  const base = createEmptyJohnBook();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return base;
+  }
+  const rawBar = raw.targetBar && typeof raw.targetBar === "object" && !Array.isArray(raw.targetBar) ? raw.targetBar : {};
+  const rawStatus = typeof rawBar.status === "string" ? rawBar.status.trim().toLowerCase() : "grinding";
+  const status = JOHN_BOOK_STATUS_VALUES.has(rawStatus) ? rawStatus : "grinding";
+  return {
+    ...raw,
+    title: typeof raw.title === "string" && raw.title.trim() ? raw.title : base.title,
+    topic: typeof raw.topic === "string" ? raw.topic : "",
+    targetBar: {
+      ...rawBar,
+      label: typeof rawBar.label === "string" ? rawBar.label : "",
+      current: rawBar.current != null ? String(rawBar.current) : "",
+      target: rawBar.target != null ? String(rawBar.target) : "",
+      status,
+    },
+    round: typeof raw.round === "number" && Number.isFinite(raw.round) && raw.round >= 0 ? Math.floor(raw.round) : 1,
+    activeHolder: typeof raw.activeHolder === "string" ? raw.activeHolder : "",
+    updatedAt: typeof raw.updatedAt === "string" && raw.updatedAt ? raw.updatedAt : base.updatedAt,
+    seats: Array.isArray(raw.seats) ? raw.seats : [],
+    entries: Array.isArray(raw.entries) ? raw.entries : [],
+    dispatchedBuilders: Array.isArray(raw.dispatchedBuilders) ? raw.dispatchedBuilders : [],
+  };
+}
+
 function resolveAntigravityUserAgent(incomingUa) {
   const ua = typeof incomingUa === "string" ? incomingUa.trim() : "";
   return /^antigravity\//i.test(ua) ? ua : DEFAULT_ANTIGRAVITY_USER_AGENT;
@@ -5054,6 +5151,254 @@ class AccountProxyManager {
     });
   }
 
+  async handleJohnBookApiRequest(_earlyPath, req, res, reqBody) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
+    const sendJson = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+
+    let urlObj;
+    try {
+      urlObj = new URL(req.url || "/_agy/john-book", "http://127.0.0.1");
+    } catch {
+      sendJson(400, { ok: false, error: "Invalid request URL" });
+      return;
+    }
+    const brainDir = getBrainDir(this.brainDir);
+
+    if (req.method === "GET") {
+      const rawConvId = urlObj.searchParams.get("convId");
+      if (rawConvId !== null && rawConvId !== "") {
+        if (!isValidJohnBookConvId(rawConvId)) {
+          sendJson(400, { ok: false, error: "Invalid convId" });
+          return;
+        }
+        const filePath = resolveJohnBookPath(brainDir, rawConvId);
+        if (!filePath) {
+          sendJson(400, { ok: false, error: "Invalid convId" });
+          return;
+        }
+        if (!fs.existsSync(filePath)) {
+          sendJson(200, { ok: true, convId: rawConvId, exists: false, data: null });
+          return;
+        }
+        const parsed = readJsonSafe(filePath, null);
+        if (!parsed || typeof parsed !== "object") {
+          sendJson(200, { ok: true, convId: rawConvId, exists: false, data: null });
+          return;
+        }
+        sendJson(200, { ok: true, convId: rawConvId, exists: true, data: normalizeJohnBookData(parsed) });
+        return;
+      }
+
+      const latest = findLatestJohnBookConvId(brainDir);
+      if (!latest) {
+        sendJson(200, { ok: true, convId: null, exists: false, data: null });
+        return;
+      }
+      const parsed = readJsonSafe(latest.filePath, null);
+      if (!parsed || typeof parsed !== "object") {
+        sendJson(200, { ok: true, convId: latest.convId, exists: false, data: null });
+        return;
+      }
+      sendJson(200, { ok: true, convId: latest.convId, exists: true, data: normalizeJohnBookData(parsed) });
+      return;
+    }
+
+    if (req.method === "POST") {
+      let body = {};
+      if (reqBody && reqBody.length > 0) {
+        try {
+          body = JSON.parse(reqBody.toString("utf8"));
+        } catch {
+          sendJson(400, { ok: false, error: "Invalid JSON body" });
+          return;
+        }
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        sendJson(400, { ok: false, error: "Expected JSON object body" });
+        return;
+      }
+
+      const rawConvId =
+        body.convId !== undefined && body.convId !== null
+          ? String(body.convId)
+          : urlObj.searchParams.get("convId");
+      let convId = "";
+      if (rawConvId !== null && rawConvId !== "") {
+        if (!isValidJohnBookConvId(rawConvId)) {
+          sendJson(400, { ok: false, error: "Invalid convId" });
+          return;
+        }
+        convId = rawConvId;
+      } else {
+        const latest = findLatestJohnBookConvId(brainDir);
+        if (!latest) {
+          sendJson(400, { ok: false, error: "Missing convId" });
+          return;
+        }
+        convId = latest.convId;
+      }
+
+      const filePath = resolveJohnBookPath(brainDir, convId);
+      if (!filePath) {
+        sendJson(400, { ok: false, error: "Invalid convId" });
+        return;
+      }
+
+      const existing = fs.existsSync(filePath) ? readJsonSafe(filePath, null) : null;
+      const data = normalizeJohnBookData(existing);
+      const nowIso = new Date().toISOString();
+      const action = typeof body.action === "string" ? body.action.trim().toLowerCase() : "";
+
+      if (action === "crown") {
+        const entryId = typeof body.entryId === "string" ? body.entryId.trim() : "";
+        if (!entryId) {
+          sendJson(400, { ok: false, error: "Missing entryId" });
+          return;
+        }
+        const targetEntry = data.entries.find((e) => e && String(e.id) === entryId);
+        if (!targetEntry) {
+          sendJson(404, { ok: false, error: "Entry not found" });
+          return;
+        }
+        targetEntry.kind = "john-of-all-johns";
+        if (typeof body.title === "string" && body.title.trim()) {
+          targetEntry.title = body.title.trim();
+        }
+      } else {
+        const nestedEntry =
+          body.entry && typeof body.entry === "object" && !Array.isArray(body.entry) ? body.entry : null;
+        const hasFlatEntry = !nestedEntry && typeof body.text === "string" && body.text.trim().length > 0;
+        const entryInput = nestedEntry || (hasFlatEntry ? body : null);
+
+        if (typeof body.bookTitle === "string") {
+          data.title = body.bookTitle.trim() || data.title;
+        } else if (typeof body.title === "string" && !hasFlatEntry) {
+          data.title = body.title.trim() || data.title;
+        }
+        if (typeof body.topic === "string") {
+          data.topic = body.topic;
+        }
+        if (typeof body.activeHolder === "string") {
+          data.activeHolder = body.activeHolder;
+        }
+        if (typeof body.round === "number" && Number.isFinite(body.round) && body.round >= 0) {
+          data.round = Math.floor(body.round);
+        }
+        if (body.targetBar && typeof body.targetBar === "object" && !Array.isArray(body.targetBar)) {
+          const tb = body.targetBar;
+          const nextBar = { ...data.targetBar };
+          if (typeof tb.label === "string") nextBar.label = tb.label;
+          if (tb.current !== undefined && tb.current !== null) nextBar.current = String(tb.current);
+          if (tb.target !== undefined && tb.target !== null) nextBar.target = String(tb.target);
+          if (typeof tb.status === "string") {
+            const st = tb.status.trim().toLowerCase();
+            if (!JOHN_BOOK_STATUS_VALUES.has(st)) {
+              sendJson(400, { ok: false, error: "Invalid targetBar status" });
+              return;
+            }
+            nextBar.status = st;
+          }
+          data.targetBar = nextBar;
+        }
+        if (Array.isArray(body.seats)) {
+          data.seats = body.seats;
+        }
+        if (Array.isArray(body.dispatchedBuilders)) {
+          data.dispatchedBuilders = body.dispatchedBuilders;
+        }
+        if (
+          body.dispatchedBuilder &&
+          typeof body.dispatchedBuilder === "object" &&
+          !Array.isArray(body.dispatchedBuilder)
+        ) {
+          data.dispatchedBuilders.push({
+            name: String(body.dispatchedBuilder.name || "builder"),
+            johnTitle: String(body.dispatchedBuilder.johnTitle || ""),
+            status: String(body.dispatchedBuilder.status || "working"),
+            model: String(body.dispatchedBuilder.model || ""),
+            timestamp:
+              typeof body.dispatchedBuilder.timestamp === "string" && body.dispatchedBuilder.timestamp
+                ? body.dispatchedBuilder.timestamp
+                : nowIso,
+          });
+        }
+
+        if (entryInput) {
+          const text = typeof entryInput.text === "string" ? entryInput.text.trim() : "";
+          if (!text) {
+            sendJson(400, { ok: false, error: "Entry text is required" });
+            return;
+          }
+          const rawKind = typeof entryInput.kind === "string" && entryInput.kind.trim()
+            ? entryInput.kind.trim().toLowerCase()
+            : "note";
+          if (!JOHN_BOOK_ENTRY_KINDS.has(rawKind)) {
+            sendJson(400, { ok: false, error: "Invalid entry kind" });
+            return;
+          }
+          const entryTitle =
+            typeof entryInput.entryTitle === "string" && entryInput.entryTitle.trim()
+              ? entryInput.entryTitle.trim()
+              : typeof entryInput.title === "string" && entryInput.title.trim()
+                ? entryInput.title.trim()
+                : "";
+          const entryId =
+            typeof entryInput.id === "string" && entryInput.id.trim()
+              ? entryInput.id.trim()
+              : `jb-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
+          const entryRound =
+            typeof entryInput.round === "number" && Number.isFinite(entryInput.round) && entryInput.round >= 0
+              ? Math.floor(entryInput.round)
+              : data.round;
+          const entrySeat =
+            typeof entryInput.seat === "string" && entryInput.seat.trim()
+              ? entryInput.seat.trim()
+              : data.activeHolder || "user";
+          const newEntry = {
+            id: entryId,
+            round: entryRound,
+            seat: entrySeat,
+            text,
+            kind: rawKind,
+            timestamp:
+              typeof entryInput.timestamp === "string" && entryInput.timestamp
+                ? entryInput.timestamp
+                : nowIso,
+          };
+          if (entryTitle) newEntry.title = entryTitle;
+          data.entries.push(newEntry);
+        } else if (action === "append") {
+          sendJson(400, { ok: false, error: "Entry text is required" });
+          return;
+        }
+      }
+
+      data.updatedAt = nowIso;
+      try {
+        writeJsonAtomic(filePath, data, 0o600);
+      } catch (err) {
+        sendJson(500, { ok: false, error: err?.message || "Failed to write john-book.json" });
+        return;
+      }
+      sendJson(200, { ok: true, convId, exists: true, data });
+      return;
+    }
+
+    sendJson(405, { ok: false, error: "Method not allowed" });
+  }
+
   async handleProxyRequest(upstreamBase, req, res) {
     let reqBody;
     try {
@@ -5086,6 +5431,11 @@ class AccountProxyManager {
     if (earlyPath.startsWith("/_agy/providers/")) {
       if (await this.tryForwardToRemoteHub(earlyPath, req, res, reqBody)) return;
       await this.handleProvidersApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
+    if (earlyPath === "/_agy/john-book") {
+      await this.handleJohnBookApiRequest(earlyPath, req, res, reqBody);
       return;
     }
 
@@ -9069,5 +9419,11 @@ module.exports = {
   extractRemoteCredentialBundle,
   applyAntigravityPreferencesToDir,
   syncOnboardingAcceptanceToAppStorage,
+  JOHN_BOOK_CONV_ID_RE,
+  getBrainDir,
+  isValidJohnBookConvId,
+  resolveJohnBookPath,
+  findLatestJohnBookConvId,
+  normalizeJohnBookData,
   REMOTE_SYNC_PY: REMOTE_SYNC_PY_SCRIPT,
 };
