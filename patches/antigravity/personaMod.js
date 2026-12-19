@@ -1970,6 +1970,147 @@ function applyMinimaxCodeToolConventions(tools) {
   });
 }
 
+function reconcileAnthropicToolBlocks(messages, toolResultNames) {
+  const nameOf = (block) => (toolResultNames && toolResultNames.get(block)) || "";
+  const step1 = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (!msg || !Array.isArray(msg.content)) {
+      step1.push(msg);
+      continue;
+    }
+    if (msg.role === "user" && msg.content.some((b) => b && b.type === "tool_result")) {
+      const prev = step1[step1.length - 1];
+      const prevToolUses =
+        prev && prev.role === "assistant" && Array.isArray(prev.content)
+          ? prev.content.filter((b) => b && b.type === "tool_use" && b.id)
+          : [];
+      const answeredIds = new Set();
+      // Pass 1: exact ID matches
+      const exactMatches = new Set();
+      for (const b of msg.content) {
+        if (!b || b.type !== "tool_result") continue;
+        if (prevToolUses.some((tu) => tu.id === b.tool_use_id && !answeredIds.has(tu.id))) {
+          answeredIds.add(b.tool_use_id);
+          exactMatches.add(b);
+        }
+      }
+      // Pass 2: rewrite mismatched IDs by function name or convert orphans to text
+      const nextContent = [];
+      for (const b of msg.content) {
+        if (!b || b.type !== "tool_result" || exactMatches.has(b)) {
+          nextContent.push(b);
+          continue;
+        }
+        const fnName = nameOf(b);
+        const byName = fnName
+          ? prevToolUses.find((tu) => tu.name === fnName && !answeredIds.has(tu.id))
+          : null;
+        if (byName) {
+          answeredIds.add(byName.id);
+          nextContent.push({ ...b, tool_use_id: byName.id });
+        } else {
+          const textBody = typeof b.content === "string" ? b.content : JSON.stringify(b.content ?? {});
+          nextContent.push({
+            type: "text",
+            text: `[Tool result (${fnName || "tool"})]: ${textBody}`,
+          });
+        }
+      }
+      step1.push({ ...msg, content: nextContent });
+    } else {
+      step1.push(msg);
+    }
+  }
+
+  // Pass 3: ensure every non-final assistant tool_use has a matching tool_result in the next user message
+  const out = [];
+  for (let i = 0; i < step1.length; i += 1) {
+    const msg = step1[i];
+    out.push(msg);
+    if (
+      msg &&
+      msg.role === "assistant" &&
+      Array.isArray(msg.content) &&
+      i < step1.length - 1
+    ) {
+      const toolUses = msg.content.filter((b) => b && b.type === "tool_use" && b.id);
+      if (toolUses.length === 0) continue;
+      const next = step1[i + 1];
+      const nextIsUser = next && next.role === "user" && Array.isArray(next.content);
+      const presentIds = new Set(
+        nextIsUser
+          ? next.content.filter((b) => b && b.type === "tool_result").map((b) => b.tool_use_id)
+          : []
+      );
+      const missing = toolUses.filter((tu) => !presentIds.has(tu.id));
+      if (missing.length > 0) {
+        const synthetics = missing.map((tu) => ({
+          type: "tool_result",
+          tool_use_id: tu.id,
+          content: '{"status":"ok"}',
+        }));
+        if (nextIsUser) {
+          next.content = synthetics.concat(next.content);
+        } else {
+          out.push({ role: "user", content: synthetics });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function reconcileOpenAIToolMessages(messages) {
+  const out = [];
+  let pending = [];
+  const flushUnanswered = () => {
+    for (const tc of pending) {
+      if (!tc.answered) {
+        out.push({
+          role: "tool",
+          tool_call_id: tc.id,
+          name: tc.name,
+          content: '{"status":"ok"}',
+        });
+        tc.answered = true;
+      }
+    }
+    pending = [];
+  };
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (!msg) continue;
+    if (msg.role === "tool") {
+      const exact = pending.find((tc) => !tc.answered && tc.id === msg.tool_call_id);
+      if (exact) {
+        exact.answered = true;
+        out.push(msg);
+        continue;
+      }
+      const byName = msg.name ? pending.find((tc) => !tc.answered && tc.name === msg.name) : null;
+      if (byName) {
+        byName.answered = true;
+        out.push({ ...msg, tool_call_id: byName.id });
+        continue;
+      }
+      out.push({
+        role: "user",
+        content: `[Tool result (${msg.name || "tool"})]: ${msg.content}`,
+      });
+      continue;
+    }
+    if (pending.length > 0) flushUnanswered();
+    out.push(msg);
+    if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+      pending = msg.tool_calls
+        .filter((tc) => tc && tc.id)
+        .map((tc) => ({ id: tc.id, name: tc.function?.name || "", answered: false }));
+    }
+  }
+  return out;
+}
+
 function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}) {
   const target = getGeminiRequestTarget(reqObj) || {};
   const existingSys = extractGeminiSystemText(target);
@@ -2011,6 +2152,7 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
   }
 
   const pendingToolIdsByName = new Map();
+  const toolResultNames = new WeakMap();
   let toolIdSeq = 0;
 
   for (const entry of clientContents) {
@@ -2048,9 +2190,10 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
             source: { type: "base64", media_type: m[1].trim(), data: m[2].trim() },
           });
         }
-      } else if (part.functionCall && part.functionCall.name) {
-        const fnName = part.functionCall.name;
-        const callId = part.functionCall.id || `toolu_${++toolIdSeq}`;
+      } else if ((part.functionCall || part.function_call) && (part.functionCall || part.function_call).name) {
+        const fc = part.functionCall || part.function_call;
+        const fnName = fc.name;
+        const callId = fc.id || `toolu_${++toolIdSeq}`;
         const queue = pendingToolIdsByName.get(fnName) || [];
         queue.push(callId);
         pendingToolIdsByName.set(fnName, queue);
@@ -2058,17 +2201,23 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
           type: "tool_use",
           id: callId,
           name: fnName,
-          input: part.functionCall.args && typeof part.functionCall.args === "object" ? part.functionCall.args : {},
+          input: fc.args && typeof fc.args === "object" ? fc.args : {},
         });
-      } else if (part.functionResponse && part.functionResponse.name) {
-        const fnName = part.functionResponse.name;
+      } else if (
+        (part.functionResponse || part.function_response) &&
+        (part.functionResponse || part.function_response).name
+      ) {
+        const fr = part.functionResponse || part.function_response;
+        const fnName = fr.name;
         const queue = pendingToolIdsByName.get(fnName);
-        const toolUseId = part.functionResponse.id || (queue && queue.length > 0 ? queue.shift() : fnName);
-        blocks.push({
+        const toolUseId = fr.id || (queue && queue.length > 0 ? queue.shift() : fnName);
+        const trBlock = {
           type: "tool_result",
           tool_use_id: toolUseId,
-          content: JSON.stringify(part.functionResponse.response ?? {}),
-        });
+          content: JSON.stringify(fr.response ?? {}),
+        };
+        toolResultNames.set(trBlock, fnName);
+        blocks.push(trBlock);
       }
     }
     if (blocks.length > 0) {
@@ -2076,8 +2225,9 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
     }
   }
 
-  if (messages.length === 0) {
-    messages.push({ role: "user", content: [{ type: "text", text: " " }] });
+  const reconciledMessages = reconcileAnthropicToolBlocks(messages, toolResultNames);
+  if (reconciledMessages.length === 0) {
+    reconciledMessages.push({ role: "user", content: [{ type: "text", text: " " }] });
   }
 
   const genCfg = target.generationConfig || target.generation_config || {};
@@ -2088,7 +2238,7 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
     model: normalizeMinimaxModelId(modelId),
     max_tokens: maxTokens,
     stream: true,
-    messages,
+    messages: reconciledMessages,
   };
   if (systemText) payload.system = systemText;
   if (typeof genCfg.temperature === "number" && Number.isFinite(genCfg.temperature)) {
@@ -2364,6 +2514,7 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
   }
 
   const pendingToolIdsByName = new Map();
+  const toolResultNames = new WeakMap();
   let toolIdSeq = 0;
 
   for (const entry of clientContents) {
@@ -2393,9 +2544,10 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
         if (uri) {
           imageParts.push({ type: "image_url", image_url: { url: uri } });
         }
-      } else if (part.functionCall && part.functionCall.name) {
-        const fnName = part.functionCall.name;
-        const callId = part.functionCall.id || `call_${++toolIdSeq}`;
+      } else if ((part.functionCall || part.function_call) && (part.functionCall || part.function_call).name) {
+        const fc = part.functionCall || part.function_call;
+        const fnName = fc.name;
+        const callId = fc.id || `call_${++toolIdSeq}`;
         const queue = pendingToolIdsByName.get(fnName) || [];
         queue.push(callId);
         pendingToolIdsByName.set(fnName, queue);
@@ -2404,18 +2556,22 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
           type: "function",
           function: {
             name: fnName,
-            arguments: JSON.stringify(part.functionCall.args || {}),
+            arguments: JSON.stringify(fc.args || {}),
           },
         });
-      } else if (part.functionResponse && part.functionResponse.name) {
-        const fnName = part.functionResponse.name;
+      } else if (
+        (part.functionResponse || part.function_response) &&
+        (part.functionResponse || part.function_response).name
+      ) {
+        const fr = part.functionResponse || part.function_response;
+        const fnName = fr.name;
         const queue = pendingToolIdsByName.get(fnName);
-        const toolCallId = part.functionResponse.id || (queue && queue.length > 0 ? queue.shift() : fnName);
+        const toolCallId = fr.id || (queue && queue.length > 0 ? queue.shift() : fnName);
         toolResponses.push({
           role: "tool",
           tool_call_id: toolCallId,
           name: fnName,
-          content: JSON.stringify(part.functionResponse.response ?? {}),
+          content: JSON.stringify(fr.response ?? {}),
         });
       }
     }
@@ -2438,12 +2594,13 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
     }
   }
 
+  const reconciledOpenAIMessages = reconcileOpenAIToolMessages(messages);
   const genCfg = target.generationConfig || target.generation_config || {};
   const modelMaxOut = getMinimaxModelMaxOutput(modelId);
   const rawMaxTokens = Number(genCfg.maxOutputTokens || genCfg.max_output_tokens) || 16384;
   const payload = {
     model: normalizeMinimaxModelId(modelId),
-    messages,
+    messages: reconciledOpenAIMessages,
     stream: true,
     stream_options: { include_usage: true },
     max_tokens: Math.min(modelMaxOut, Math.max(1, rawMaxTokens)),
@@ -3668,6 +3825,8 @@ module.exports = {
   pruneThreadVariants,
   MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT,
   applyMinimaxCodeToolConventions,
+  reconcileAnthropicToolBlocks,
+  reconcileOpenAIToolMessages,
   geminiRequestToAnthropicMessages,
   buildGeminiUsageMetadata,
   anthropicSseEventToGeminiChunk,

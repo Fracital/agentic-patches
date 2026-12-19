@@ -1258,3 +1258,90 @@ test("extractConversationId and pruneThreadVariants support per-thread routing",
   );
   assert.deepEqual(Object.keys(pruned).sort(), ["mid", "new"]);
 });
+
+test("tool reconciliation fixes mismatched/orphaned IDs (2013), unanswered tool_use, and snake_case calls", () => {
+  // 1. Mismatched ID (functionCall omitted id, functionResponse has call_16662656166076552779)
+  const mismatchedReq = {
+    request: {
+      contents: [
+        { role: "user", parts: [{ text: "Check" }] },
+        { role: "model", parts: [{ functionCall: { name: "read_file", args: { Path: "a.txt" } } }] },
+        {
+          role: "user",
+          parts: [
+            { functionResponse: { id: "call_16662656166076552779", name: "read_file", response: { ok: true } } },
+          ],
+        },
+      ],
+    },
+  };
+  const anthMismatch = personaMod.geminiRequestToAnthropicMessages(mismatchedReq, null, "MiniMax-M4");
+  assert.equal(anthMismatch.messages[1].content[0].type, "tool_use");
+  assert.equal(anthMismatch.messages[2].content[0].type, "tool_result");
+  assert.equal(anthMismatch.messages[2].content[0].tool_use_id, anthMismatch.messages[1].content[0].id);
+  assert.equal("tool_name" in anthMismatch.messages[2].content[0], false);
+
+  const oaiMismatch = personaMod.geminiRequestToOpenAIChat(mismatchedReq, null, "MiniMax-M4", {
+    useMinimaxCodePrompt: false,
+  });
+  assert.equal(oaiMismatch.messages[1].tool_calls[0].id, oaiMismatch.messages[2].tool_call_id);
+
+  // 2. Orphaned functionResponse with no preceding tool_use -> converted to plain text
+  const orphanReq = {
+    request: {
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { functionResponse: { id: "call_16662656166076552779", name: "read_file", response: { data: "hello" } } },
+          ],
+        },
+      ],
+    },
+  };
+  const anthOrphan = personaMod.geminiRequestToAnthropicMessages(orphanReq, null, "MiniMax-M4");
+  assert.equal(anthOrphan.messages[0].content[0].type, "text");
+  assert.ok(anthOrphan.messages[0].content[0].text.includes("read_file"));
+  assert.ok(anthOrphan.messages[0].content[0].text.includes("hello"));
+
+  const oaiOrphan = personaMod.geminiRequestToOpenAIChat(orphanReq, null, "MiniMax-M4", {
+    useMinimaxCodePrompt: false,
+  });
+  assert.equal(oaiOrphan.messages[0].role, "user");
+  assert.ok(oaiOrphan.messages[0].content.includes("read_file"));
+
+  // 3. Unanswered tool_use followed by user text -> synthetic tool_result inserted
+  const unansweredReq = {
+    request: {
+      contents: [
+        { role: "user", parts: [{ text: "Go" }] },
+        { role: "model", parts: [{ functionCall: { id: "tu_unans", name: "ls", args: {} } }] },
+        { role: "user", parts: [{ text: "Never mind, answer directly." }] },
+      ],
+    },
+  };
+  const anthUnans = personaMod.geminiRequestToAnthropicMessages(unansweredReq, null, "MiniMax-M4");
+  assert.equal(anthUnans.messages[2].content[0].type, "tool_result");
+  assert.equal(anthUnans.messages[2].content[0].tool_use_id, "tu_unans");
+  assert.equal(anthUnans.messages[2].content[1].type, "text");
+
+  // 4. snake_case function_call / function_response handled identically
+  const snakeReq = {
+    request: {
+      contents: [
+        { role: "user", parts: [{ text: "Run" }] },
+        { role: "model", parts: [{ function_call: { name: "run_cmd", args: { cmd: "pwd" } } }] },
+        { role: "user", parts: [{ function_response: { id: "call_snake_99", name: "run_cmd", response: { out: "/" } } }] },
+      ],
+    },
+  };
+  const anthSnake = personaMod.geminiRequestToAnthropicMessages(snakeReq, null, "MiniMax-M4");
+  assert.equal(anthSnake.messages[1].content[0].type, "tool_use");
+  assert.equal(anthSnake.messages[2].content[0].type, "tool_result");
+  assert.equal(anthSnake.messages[2].content[0].tool_use_id, anthSnake.messages[1].content[0].id);
+
+  const oaiSnake = personaMod.geminiRequestToOpenAIChat(snakeReq, null, "MiniMax-M4", {
+    useMinimaxCodePrompt: false,
+  });
+  assert.equal(oaiSnake.messages[1].tool_calls[0].id, oaiSnake.messages[2].tool_call_id);
+});
