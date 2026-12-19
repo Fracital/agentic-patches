@@ -3047,10 +3047,28 @@ class AccountProxyManager {
 
   prepareLanguageServerSpawnSync(spawnArgs) {
     if (!this.started) return null;
-    const ccUrl = `http://127.0.0.1:${this.cloudCodePort}`;
+    let effectiveCcPort = this.cloudCodePort;
+    if (this.hasLiveDaemonDiscovery()) {
+      const daemonInfo = readJsonSafe(getProxyDiscoveryFile(), null);
+      const daemonPort = Number(daemonInfo?.port || 0);
+      if (Number.isInteger(daemonPort) && daemonPort > 0 && daemonPort <= 65535) {
+        effectiveCcPort = daemonPort;
+      }
+    }
+    const ccUrl = `http://127.0.0.1:${effectiveCcPort}`;
     const apiUrl = `http://127.0.0.1:${this.apiServerPort}`;
     rewriteFlagArg(spawnArgs, "--cloud_code_endpoint", ccUrl);
     rewriteFlagArg(spawnArgs, "--api_server_url", apiUrl);
+    if (
+      process.platform === "linux" &&
+      process.env.AGY_DISABLE_SHARED_LS !== "1" &&
+      Array.isArray(spawnArgs) &&
+      !spawnArgs.some((a) => typeof a === "string" && (a === "--workspace_id" || a.startsWith("--workspace_id=")))
+    ) {
+      // Share the same --workspace_id as SSH remote windows (agy-hub-ssh -> ls_14b5b8b4e06bc747.json)
+      // so devbox Electron and host PC attach to one language_server instead of running two stale caches.
+      spawnArgs.push("--workspace_id", "agy-hub-ssh");
+    }
     return { cloudCodeUrl: ccUrl, apiServerUrl: apiUrl };
   }
 

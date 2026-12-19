@@ -2205,3 +2205,37 @@ test("AccountProxy keeps Go keep-alive sockets alive and hands off pendingNewThr
   assert.ok(stPayload.threadVariants?.["new-conv-2"]);
   assert.equal(typeof mgr.buildPersonaStatePayload, "function");
 });
+
+test("prepareLanguageServerSpawnSync uses live daemon port and shares agy-hub-ssh workspace_id on Linux", () => {
+  const { AccountProxyManager } = require("../patches/antigravity/accountProxy.js");
+  const mgr = Object.create(AccountProxyManager.prototype);
+  mgr.started = true;
+  mgr.cloudCodePort = 39507;
+  mgr.apiServerPort = 43021;
+  mgr.hasLiveDaemonDiscovery = () => true;
+
+  const prevDisable = process.env.AGY_DISABLE_SHARED_LS;
+  try {
+    delete process.env.AGY_DISABLE_SHARED_LS;
+    const args1 = ["--standalone", "--cloud_code_endpoint", "http://127.0.0.1:1"];
+    const out1 = mgr.prepareLanguageServerSpawnSync(args1);
+    assert.ok(out1.cloudCodeUrl.startsWith("http://127.0.0.1:"));
+    if (process.platform === "linux") {
+      const wsIdx = args1.indexOf("--workspace_id");
+      assert.ok(wsIdx >= 0 && args1[wsIdx + 1] === "agy-hub-ssh");
+    }
+
+    const args2 = ["--standalone", "--workspace_id", "custom-ws"];
+    mgr.prepareLanguageServerSpawnSync(args2);
+    assert.equal(args2.filter((a) => a === "--workspace_id").length, 1);
+    assert.equal(args2[args2.indexOf("--workspace_id") + 1], "custom-ws");
+
+    process.env.AGY_DISABLE_SHARED_LS = "1";
+    const args3 = ["--standalone"];
+    mgr.prepareLanguageServerSpawnSync(args3);
+    assert.equal(args3.includes("--workspace_id"), false);
+  } finally {
+    if (prevDisable === undefined) delete process.env.AGY_DISABLE_SHARED_LS;
+    else process.env.AGY_DISABLE_SHARED_LS = prevDisable;
+  }
+});
