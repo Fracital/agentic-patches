@@ -1154,12 +1154,17 @@ async function handleChatGptProxyRequest({
       },
       (upRes) => {
         const status = Number(upRes.statusCode) || 502;
+        upRes.on("error", () => {
+          cleanupClose();
+          if (!res.writableEnded && !res.destroyed) res.end();
+          resolve({ statusCode: status >= 400 ? status : 502, retryable: true });
+        });
         if (status < 200 || status >= 300) {
           const errChunks = [];
           upRes.on("data", (c) => errChunks.push(c));
           upRes.on("end", () => {
             const detail = Buffer.concat(errChunks).toString("utf8");
-            if (!skipWriteOnStatus.includes(status)) {
+            if (!skipWriteOnStatus.includes(status) && !res.headersSent && !res.writableEnded && !res.destroyed) {
               res.writeHead(status, { "Content-Type": "application/json" });
               res.end(JSON.stringify({ error: `ChatGPT upstream returned HTTP ${status}`, detail }));
             }
@@ -1293,9 +1298,11 @@ async function handleChatGptProxyRequest({
     req.on("close", cleanupClose);
     req.on("error", (err) => {
       cleanupClose();
-      if (!res.writableEnded) {
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
         res.writeHead(502, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: `ChatGPT request failed: ${String(err?.message || err)}` }));
+      } else if (!res.writableEnded && !res.destroyed) {
+        res.end();
       }
       resolve({ statusCode: 502, retryable: true });
     });

@@ -4501,6 +4501,8 @@ async function handleClaudeProxyRequest({
         }
         if (!clientAborted && buffer.trim()) handleSseLine(buffer);
         if (clientAborted) await reader.cancel().catch(() => {});
+      } catch (err) {
+        if (!clientAborted) throw err;
       } finally {
         reader.releaseLock();
       }
@@ -4664,6 +4666,8 @@ async function handleAiStudioProxyRequest({
         }
         if (!clientAborted && buffer.trim()) handleSseLine(buffer);
         if (clientAborted) await reader.cancel().catch(() => {});
+      } catch (err) {
+        if (!clientAborted) throw err;
       } finally {
         reader.releaseLock();
       }
@@ -5196,6 +5200,8 @@ async function handleOpencodeProxyRequest({
         }
         if (!clientAborted && buffer.trim()) handleSseLine(buffer);
         if (clientAborted) await reader.cancel().catch(() => {});
+      } catch (err) {
+        if (!clientAborted) throw err;
       } finally {
         reader.releaseLock();
       }

@@ -2240,3 +2240,15 @@ test("prepareLanguageServerSpawnSync uses live daemon port and shares agy-hub-ss
     else process.env.AGY_DISABLE_SHARED_LS = prevDisable;
   }
 });
+
+test("accountProxy clear-to-native tombstone, tokenCache, and stream error guards", () => {
+  const proxySrc = fs.readFileSync(
+    new URL("../patches/antigravity/accountProxy.js", import.meta.url),
+    "utf8"
+  );
+  assert.match(proxySrc, /this\.tokenCache = new Map\(\)/);
+  assert.match(proxySrc, /this\.warnedTokenMismatchKeys/);
+  assert.match(proxySrc, /activeVariantId:\s*""/);
+  assert.match(proxySrc, /stream\.on\("error"/);
+  assert.match(proxySrc, /cancelLogin\?\.\(\)/);
+});

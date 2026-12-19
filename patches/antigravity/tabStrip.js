@@ -555,6 +555,8 @@
     let restorePillEl = null;
     let menuEl = null;
     let dragState = null;
+    let activePtrDragAbort = null;
+    let sidebarDragAbortController = null;
     let lastRenderedTabs = [];
     let listenersBound = false;
     let observer = null;
@@ -818,7 +820,10 @@
         "Content-Type": "application/json",
         "Connect-Protocol-Version": "1",
       };
-      const csrf = typeof window !== "undefined" ? window.__agyCsrfToken : "";
+      const csrf =
+        typeof window !== "undefined"
+          ? window.__agyCsrfToken || window.__agyBootstrapCsrfToken || ""
+          : "";
       if (csrf) {
         headers["x-codeium-csrf-token"] = String(csrf);
         headers["x-antigravity-csrf-token"] = String(csrf);
@@ -830,7 +835,21 @@
           headers,
           body: JSON.stringify(body || {}),
         })
-      ).then((res) => (res && res.ok ? res.json() : null));
+      ).then((res) => {
+        if (res && res.ok) return res.json();
+        if (method === "UpdateConversation" && body?.conversationId && body?.annotations) {
+          return fetchFn("/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations", {
+            method: "POST",
+            credentials: "same-origin",
+            headers,
+            body: JSON.stringify({
+              cascadeId: body.conversationId,
+              annotations: body.annotations,
+            }),
+          }).then((r2) => (r2 && r2.ok ? r2.json() : null));
+        }
+        return null;
+      });
     }
 
     function renameConversation(convId, newTitle) {
@@ -1871,7 +1890,7 @@
           : null) ||
         (isPlainObject(multiMonitorInfo) ? multiMonitorInfo : null) ||
         {};
-      const active = Boolean(src.active || src.enabled);
+      const active = Boolean(src.active);
       const tabMonitors = isPlainObject(src.tabMonitors) ? src.tabMonitors : {};
       const windowRole =
         src.windowRole === "primary" || src.windowRole === "secondary" ? src.windowRole : "";
@@ -2324,6 +2343,10 @@
         if (!id) continue;
         if (row.dataset) row.dataset.agySidebarDragBound = "1";
         row.setAttribute?.("draggable", "true");
+        if (!sidebarDragAbortController && typeof AbortController === "function") {
+          sidebarDragAbortController = new AbortController();
+        }
+        const dragListenOpts = sidebarDragAbortController ? { signal: sidebarDragAbortController.signal } : undefined;
 
         row.addEventListener("dragstart", (ev) => {
           dragState = { convId: id, fromSidebar: true };
@@ -2336,7 +2359,7 @@
             } catch (_err) {}
           }
           publishDragState(id);
-        });
+        }, dragListenOpts);
 
         row.addEventListener("dragover", (ev) => {
           const draggedId = readDraggedConvId(ev);
@@ -2688,6 +2711,7 @@
         window.addEventListener("pointerup", onPointerUp, true);
         window.addEventListener("pointercancel", onPointerCancel, true);
         document.addEventListener("keydown", ptrState.onKeyDown, true);
+        activePtrDragAbort = () => finishPtrDrag(false);
       });
     }
 
@@ -3613,16 +3637,24 @@
         el.appendChild(
           createMenuItem("Rename...", {
             onClick: () => {
-              const formSlot = el.querySelector(".agy-ctx-inline-slot");
-              if (!formSlot) return;
+              let formSlot = el.querySelector(".agy-ctx-inline-slot");
+              if (!formSlot) {
+                formSlot = document.createElement("div");
+                formSlot.className = "agy-ctx-inline-slot";
+                el.appendChild(formSlot);
+              }
               formSlot.textContent = "";
               const wrap = document.createElement("div");
               wrap.className = "agy-ctx-inline-form";
+              wrap.addEventListener("mousedown", (ev) => ev.stopPropagation());
+              wrap.addEventListener("pointerdown", (ev) => ev.stopPropagation());
               const input = document.createElement("input");
               input.type = "text";
               input.className = "agy-ctx-input";
               input.placeholder = "Conversation title";
               input.value = String(tab.title || "");
+              input.addEventListener("mousedown", (ev) => ev.stopPropagation());
+              input.addEventListener("pointerdown", (ev) => ev.stopPropagation());
               wrap.appendChild(input);
               const btnRow = document.createElement("div");
               btnRow.className = "agy-ctx-form-actions";
@@ -4114,6 +4146,11 @@
       removeSplitDropOverlay();
       clearDropIndicators();
       clearSidebarDropIndicators();
+      if (typeof activePtrDragAbort === "function") {
+        const abort = activePtrDragAbort;
+        activePtrDragAbort = null;
+        try { abort(); } catch {}
+      }
       dragState = null;
       clearCrossWindowDragState();
       if (typeof callbacks.onDropSplitPane === "function") {
@@ -4127,6 +4164,11 @@
       removeSplitDropOverlay();
       clearDropIndicators();
       clearSidebarDropIndicators();
+      if (typeof activePtrDragAbort === "function") {
+        const abort = activePtrDragAbort;
+        activePtrDragAbort = null;
+        try { abort(); } catch {}
+      }
       dragState = null;
       clearCrossWindowDragState();
     }
@@ -4193,7 +4235,10 @@
             ) {
               continue;
             }
-            if (lastRenderedTabs.length > 0 && !isInsideNativeSidebar(target)) {
+            if (target?.closest?.(".prose, .markdown")) {
+              continue;
+            }
+            if ((lastRenderedTabs.length > 0 || findNativeSidebarElement()) && !isInsideNativeSidebar(target)) {
               continue;
             }
             scheduleRefresh();
@@ -4313,6 +4358,22 @@
     function destroy() {
       closeContextMenu();
       removeSplitDropOverlay();
+      if (typeof activePtrDragAbort === "function") {
+        const abort = activePtrDragAbort;
+        activePtrDragAbort = null;
+        try { abort(); } catch {}
+      }
+      tabDragActive = false;
+      if (sidebarDragAbortController) {
+        try { sidebarDragAbortController.abort(); } catch {}
+        sidebarDragAbortController = null;
+      }
+      if (typeof document.querySelectorAll === "function") {
+        for (const r of document.querySelectorAll("[data-agy-sidebar-drag-bound]")) {
+          if (r.dataset) delete r.dataset.agySidebarDragBound;
+          r.removeAttribute?.("data-agy-sidebar-drag-bound");
+        }
+      }
       unbindListeners();
       if (rootEl && rootEl.parentNode) rootEl.parentNode.removeChild(rootEl);
       if (restorePillEl && restorePillEl.parentNode) {

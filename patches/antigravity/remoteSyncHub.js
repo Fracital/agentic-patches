@@ -648,11 +648,13 @@ class RemoteSyncHubServer {
         }
       }
 
-      // Update snapshot before disk write so our own fs.watch callback sees zero diff.
+      await writeJsonAtomicAsync(this.storagePath, fullObj, 0o600);
       this.lastSyncedSnapshot = extractSyncedStorage(fullObj);
       this.snapshotLoaded = true;
-      await writeJsonAtomicAsync(this.storagePath, fullObj, 0o600);
       this.lastStorageStatSig = await statSigAsync(this.storagePath);
+      if (Object.prototype.hasOwnProperty.call(filteredChanges, "agy.mods.v1")) {
+        mergeSyncedModsIntoAgenticConfig(filteredChanges["agy.mods.v1"]);
+      }
 
       if (this.onLocalStorageUpdate) {
         try {
@@ -1594,14 +1596,50 @@ class RemoteSyncClient {
 
   async connectSse(forceRediscover = false) {
     if (this.stopped) return;
+    const gen = (this.sseGen = (this.sseGen || 0) + 1);
+    if (this.sseRes) {
+      try { this.sseRes.destroy(); } catch {}
+      this.sseRes = null;
+    }
+    if (this.sseReq) {
+      try { this.sseReq.destroy(); } catch {}
+      this.sseReq = null;
+    }
+    if (this.sseAgent) {
+      try { this.sseAgent.destroy(); } catch {}
+      this.sseAgent = null;
+    }
     let hub;
     try {
       hub = await this.ensureHubInfo(forceRediscover);
     } catch {
-      this.scheduleReconnect(true);
+      if (this.sseGen === gen) this.scheduleReconnect(true);
       return;
     }
-    if (this.stopped) return;
+    if (this.stopped || this.sseGen !== gen) return;
+
+    const connOpts = this.buildConnectionOption(hub.port, 5000);
+    if (connOpts.agent) this.sseAgent = connOpts.agent;
+    let settled = false;
+    const failOnce = () => {
+      if (settled || this.sseGen !== gen) return;
+      settled = true;
+      if (this.sseRes) {
+        try { this.sseRes.destroy(); } catch {}
+        this.sseRes = null;
+      }
+      if (this.sseReq) {
+        try { this.sseReq.destroy(); } catch {}
+        this.sseReq = null;
+      }
+      if (connOpts.agent) {
+        try { connOpts.agent.destroy(); } catch {}
+        if (this.sseAgent === connOpts.agent) this.sseAgent = null;
+      }
+      if (!this.stopped) {
+        this.scheduleReconnect(true);
+      }
+    };
 
     const req = http.request(
       {
@@ -1613,16 +1651,19 @@ class RemoteSyncClient {
           Authorization: `Bearer ${hub.token}`,
           Accept: "text/event-stream",
         },
-        ...this.buildConnectionOption(hub.port, 5000),
+        ...connOpts,
       },
       (res) => {
         if ((res.statusCode || 0) >= 400) {
           res.resume();
-          if (this.sseReq === req) this.sseReq = null;
-          this.scheduleReconnect(true);
+          failOnce();
           return;
         }
 
+        if (this.stopped || this.sseGen !== gen) {
+          res.destroy();
+          return;
+        }
         this.sseRes = res;
         this.backoffMs = 500;
 
@@ -1681,25 +1722,17 @@ class RemoteSyncClient {
           }
         });
 
-        const onStreamDone = () => {
-          if (this.sseRes === res) this.sseRes = null;
-          if (this.sseReq === req) this.sseReq = null;
-          if (!this.stopped) {
-            this.scheduleReconnect(true);
-          }
-        };
-        res.on("end", onStreamDone);
-        res.on("error", onStreamDone);
+        res.on("end", failOnce);
+        res.on("close", failOnce);
+        res.on("error", failOnce);
       }
     );
 
     this.sseReq = req;
-    req.on("error", () => {
-      if (this.sseReq === req) this.sseReq = null;
-      if (!this.stopped) {
-        this.scheduleReconnect(true);
-      }
+    req.setTimeout(45_000, () => {
+      req.destroy(new Error("SSE idle timeout"));
     });
+    req.on("error", failOnce);
     req.end();
   }
 

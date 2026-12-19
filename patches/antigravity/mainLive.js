@@ -861,6 +861,10 @@ function installProxyApiIpcBridge(electronOverride = null, portOverride = null) 
       typeof ipcMain._invokeHandlers.get === "function"
     ) {
       const existing = ipcMain._invokeHandlers.get(channel);
+      if (typeof existing === "function" && existing.__agySupportsProxyApi === true) {
+        // customPatches already routes __agy_proxy_api__ per-sender (remote hub vs local proxy).
+        return true;
+      }
       if (typeof existing === "function" && !existing.__agyProxyApiWrapper) {
         globalThis.__agyOrigListProviderModelsHandler = existing;
       }
@@ -1045,67 +1049,108 @@ async function hotSwitchToSharedLanguageServer(opts = {}) {
   if (platform !== "linux" || process.env.AGY_DISABLE_SHARED_LS === "1" || opts.dryRun === true) {
     return { switched: false, reason: "skipped" };
   }
-  const authBootstrapMod = opts.authBootstrapMod || findCachedModuleBySuffix("/authBootstrap.js");
-  const utilsMod = opts.utilsMod || findCachedModuleBySuffix("/utils.js");
-  const lsMod = opts.lsMod || findCachedModuleBySuffix("/languageServer.js");
-  if (!authBootstrapMod || !lsMod) {
-    return { switched: false, reason: "missing_modules" };
+  if (globalThis.__agyHotSwitchSharedLsPromise && !opts.lsMod) {
+    return globalThis.__agyHotSwitchSharedLsPromise;
   }
-  installSharedLsStartupAttach(lsMod, authBootstrapMod, {
-    discoverFn: opts.discoverFn,
-    forcePlatform: platform,
+  const run = async () => {
+    const authBootstrapMod = opts.authBootstrapMod || findCachedModuleBySuffix("/authBootstrap.js");
+    const utilsMod = opts.utilsMod || findCachedModuleBySuffix("/utils.js");
+    const lsMod = opts.lsMod || findCachedModuleBySuffix("/languageServer.js");
+    if (!authBootstrapMod || !lsMod) {
+      return { switched: false, reason: "missing_modules" };
+    }
+    installSharedLsStartupAttach(lsMod, authBootstrapMod, {
+      discoverFn: opts.discoverFn,
+      forcePlatform: platform,
+    });
+
+    const discoverFn =
+      typeof opts.discoverFn === "function" ? opts.discoverFn : discoverLiveSharedLanguageServer;
+    const shared = await discoverFn().catch(() => null);
+    if (!shared || !shared.httpPort || !shared.csrfToken) {
+      return { switched: false, reason: "no_shared_ls" };
+    }
+
+    const curPort = Number(authBootstrapMod.getActiveLsPort?.() || 0);
+    if (curPort === shared.httpPort && globalThis.__agyAttachedSharedLsPid === shared.pid) {
+      return { switched: false, reason: "already_attached", port: shared.httpPort, pid: shared.pid };
+    }
+
+    const origStop = globalThis.__agyOrigStopLanguageServer || lsMod.stopLanguageServer;
+    authBootstrapMod.setActiveLanguageServerAuth?.({
+      port: shared.httpPort,
+      csrfToken: shared.csrfToken,
+    });
+
+    const windows = typeof utilsMod?.getLocalHubWindows === "function" ? utilsMod.getLocalHubWindows() : [];
+    const reloadedUrls = [];
+    for (let i = 0; i < windows.length; i += 1) {
+      const win = windows[i];
+      if (!win || win.isDestroyed?.()) continue;
+      const wc =
+        (typeof utilsMod?.getHubContentsForWindow === "function"
+          ? utilsMod.getHubContentsForWindow(win)
+          : null) || win.webContents;
+      if (!wc || wc.isDestroyed?.()) continue;
+      let pathname = "/";
+      let search = "";
+      try {
+        const curUrl = new URL((typeof wc.getURL === "function" ? wc.getURL() : "") || "http://127.0.0.1/");
+        pathname = curUrl.pathname || "/";
+        search = curUrl.search || "";
+      } catch {}
+      const tok =
+        i === 0 && shared.bootstrapToken
+          ? shared.bootstrapToken
+          : (await mintSharedLsToken(shared.httpPort, shared.csrfToken)) || shared.bootstrapToken;
+      const nextUrl = `http://127.0.0.1:${shared.httpPort}${pathname}${search}#t=${encodeURIComponent(tok)}`;
+      try {
+        const loadTarget = typeof wc.loadURL === "function" ? wc : win;
+        await Promise.resolve(loadTarget.loadURL(nextUrl));
+        reloadedUrls.push(`http://127.0.0.1:${shared.httpPort}${pathname}${search}`);
+      } catch {}
+    }
+
+    if (reloadedUrls.length === 0 && windows.length > 0) {
+      return { switched: false, reason: "reload_failed", port: shared.httpPort, pid: shared.pid };
+    }
+
+    const prevChildPid = Number(globalThis.__agyAttachedSharedLsPid || 0);
+    if (prevChildPid !== shared.pid && typeof origStop === "function") {
+      try {
+        lsMod.setIntentionalTermination?.(true);
+        await Promise.resolve(origStop());
+      } catch {}
+    }
+    globalThis.__agyAttachedSharedLsPid = shared.pid;
+    if (globalThis.__agySharedLsWatchTimer) {
+      clearInterval(globalThis.__agySharedLsWatchTimer);
+      globalThis.__agySharedLsWatchTimer = null;
+    }
+    const watchTimer = setInterval(() => {
+      if (!isPidAlive(shared.pid)) {
+        clearInterval(watchTimer);
+        if (globalThis.__agySharedLsWatchTimer === watchTimer) {
+          globalThis.__agySharedLsWatchTimer = null;
+        }
+        if (globalThis.__agyAttachedSharedLsPid === shared.pid) {
+          delete globalThis.__agyAttachedSharedLsPid;
+        }
+      }
+    }, 3000);
+    if (typeof watchTimer.unref === "function") watchTimer.unref();
+    globalThis.__agySharedLsWatchTimer = watchTimer;
+    return { switched: true, port: shared.httpPort, pid: shared.pid, reloadedUrls };
+  };
+
+  if (opts.lsMod) return run();
+  const p = run().finally(() => {
+    if (globalThis.__agyHotSwitchSharedLsPromise === p) {
+      globalThis.__agyHotSwitchSharedLsPromise = null;
+    }
   });
-
-  const discoverFn =
-    typeof opts.discoverFn === "function" ? opts.discoverFn : discoverLiveSharedLanguageServer;
-  const shared = await discoverFn().catch(() => null);
-  if (!shared || !shared.httpPort || !shared.csrfToken) {
-    return { switched: false, reason: "no_shared_ls" };
-  }
-
-  const curPort = Number(authBootstrapMod.getActiveLsPort?.() || 0);
-  if (curPort === shared.httpPort && globalThis.__agyAttachedSharedLsPid === shared.pid) {
-    return { switched: false, reason: "already_attached", port: shared.httpPort, pid: shared.pid };
-  }
-
-  const origStop = globalThis.__agyOrigStopLanguageServer || lsMod.stopLanguageServer;
-  authBootstrapMod.setActiveLanguageServerAuth?.({
-    port: shared.httpPort,
-    csrfToken: shared.csrfToken,
-  });
-
-  const windows = typeof utilsMod?.getLocalHubWindows === "function" ? utilsMod.getLocalHubWindows() : [];
-  const reloadedUrls = [];
-  for (let i = 0; i < windows.length; i += 1) {
-    const win = windows[i];
-    if (!win || win.isDestroyed?.() || win.webContents?.isDestroyed?.()) continue;
-    let pathname = "/";
-    let search = "";
-    try {
-      const curUrl = new URL(win.webContents.getURL() || "http://127.0.0.1/");
-      pathname = curUrl.pathname || "/";
-      search = curUrl.search || "";
-    } catch {}
-    const tok =
-      i === 0 && shared.bootstrapToken
-        ? shared.bootstrapToken
-        : (await mintSharedLsToken(shared.httpPort, shared.csrfToken)) || shared.bootstrapToken;
-    const nextUrl = `http://127.0.0.1:${shared.httpPort}${pathname}${search}#t=${encodeURIComponent(tok)}`;
-    try {
-      await Promise.resolve(win.loadURL(nextUrl));
-      reloadedUrls.push(`http://127.0.0.1:${shared.httpPort}${pathname}${search}`);
-    } catch {}
-  }
-
-  const prevChildPid = Number(globalThis.__agyAttachedSharedLsPid || 0);
-  if (prevChildPid !== shared.pid && typeof origStop === "function") {
-    try {
-      lsMod.setIntentionalTermination?.(true);
-      await Promise.resolve(origStop());
-    } catch {}
-  }
-  globalThis.__agyAttachedSharedLsPid = shared.pid;
-  return { switched: true, port: shared.httpPort, pid: shared.pid, reloadedUrls };
+  globalThis.__agyHotSwitchSharedLsPromise = p;
+  return p;
 }
 
 if (typeof process !== "undefined" && process.versions?.electron) {

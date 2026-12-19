@@ -595,7 +595,10 @@ function broadcastLocalSyncEvent(eventPayload, excludeSender = null, targetHostI
 
 function readExternalSyncHubInfo() {
   try {
-    const syncHubPath = path.join(getAgyAccountStateDir(), "sync-hub.json");
+    const stateDir =
+      getSyncHubModule()?.resolveStateDir?.() ||
+      path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "agy-account");
+    const syncHubPath = path.join(stateDir, "sync-hub.json");
     if (!fs.existsSync(syncHubPath)) return null;
     const info = JSON.parse(fs.readFileSync(syncHubPath, "utf8"));
     if (!info?.port || !info?.token || !info?.pid || Number(info.pid) === process.pid) return null;
@@ -626,7 +629,7 @@ async function forwardDraftToExternalSyncHub(draftPayload) {
           headers: {
             "Content-Type": "application/json",
             "Content-Length": String(body.length),
-            "x-agy-sync-token": info.token,
+            Authorization: `Bearer ${info.token}`,
           },
           timeout: 2000,
         },
@@ -678,9 +681,13 @@ function ensureExternalSyncHubBridge() {
         port: info.port,
         path: "/sync/events",
         method: "GET",
-        headers: { "x-agy-sync-token": info.token },
+        headers: { Authorization: `Bearer ${info.token}` },
       },
       (res) => {
+        if ((res.statusCode || 0) !== 200) {
+          res.resume();
+          return;
+        }
         let buf = "";
         res.on("data", (chunk) => {
           buf += chunk.toString("utf8");
@@ -1361,6 +1368,10 @@ function registerIpcHandlers(mgr) {
         return mm.rebalanceNow();
       },
     };
+
+    if (channels["agy-account:listProviderModels"]) {
+      channels["agy-account:listProviderModels"].__agySupportsProxyApi = true;
+    }
 
     for (const [channel, handler] of Object.entries(channels)) {
       try {
@@ -2108,6 +2119,10 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
       getProxyManager()?.setRemoteSyncClient?.(client);
     } catch (err) {
       console.warn("[CustomPatches] Remote sync client failed to start:", err?.message || err);
+      try { client.stop?.(); } catch {}
+      if (remoteClientsByHostId.get(hostId) === client) {
+        remoteClientsByHostId.delete(hostId);
+      }
       triggerHeadlessSshBundleFallback(hostId, destination);
       return;
     }
@@ -2297,7 +2312,7 @@ function ensureWatcher() {
   if (watcherStarted) return;
   watcherStarted = true;
   try {
-    fs.watch(PATCH_DIR, (_eventType, filename) => {
+    const watcher = fs.watch(PATCH_DIR, (_eventType, filename) => {
       if (filename === "mainLive.js") {
         mainLiveChecked = false;
         if (mainReloadTimer) clearTimeout(mainReloadTimer);
@@ -2336,6 +2351,9 @@ function ensureWatcher() {
           }
         });
       }, 120);
+    });
+    watcher.on("error", (err) => {
+      console.warn("[CustomPatches] patch dir watcher error:", err?.message || err);
     });
   } catch (err) {
     console.warn("[CustomPatches] Live watcher failed:", err?.message || err);

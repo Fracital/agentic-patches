@@ -479,3 +479,17 @@ test("mainLive installSharedLsStartupAttach and hotSwitchToSharedLanguageServer 
     else globalThis.__agyOrigStopLanguageServer = prevOrigStop;
   }
 });
+
+test("customPatches marks listProviderModels with __agySupportsProxyApi and attaches watcher error handler", () => {
+  const mainLiveSrc = fs.readFileSync(
+    new URL("../patches/antigravity/mainLive.js", import.meta.url),
+    "utf8"
+  );
+  const customSrc = fs.readFileSync(
+    new URL("../patches/antigravity/customPatches.js", import.meta.url),
+    "utf8"
+  );
+  assert.match(mainLiveSrc, /existing\.__agySupportsProxyApi === true/);
+  assert.match(customSrc, /channels\["agy-account:listProviderModels"\]\.__agySupportsProxyApi = true;/);
+  assert.match(customSrc, /watcher\.on\("error"/);
+});

@@ -488,9 +488,9 @@ test("sticker styling uses descendant figure rules and strips nested card border
   const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
   const css = fs.readFileSync(LIVE_CSS_PATH, "utf8");
 
-  assert.match(css, /figure:has\(img\[src\*="file_44861"\]\)/);
+  assert.match(css, /figure:has\(img\[src\*="file_4486" i\]\)/);
   assert.match(css, /\[data-agy-sticker-wrap="1"\]\s*>\s*:not\(:has\(img\)\):not\(img\)/);
-  assert.match(css, /figure:has\(img\[src\*="file_44861"\]\)\s+figcaption/);
+  assert.match(css, /figure:has\(img\[src\*="file_4486" i\]\)\s+figcaption/);
 
   const start = src.indexOf("function isStickerImg(img)");
   const end = src.indexOf("\n  // ---- Formatting & Avatar Helpers ----", start);
@@ -1219,7 +1219,23 @@ test("live.js guards stale persona GETs with personaMutationSeq and defines COS 
   const liveSrc = fs.readFileSync(new URL("../patches/antigravity/live.js", import.meta.url), "utf8");
   assert.match(liveSrc, /let personaMutationSeq = 0;/);
   assert.match(liveSrc, /if \(personaMutationSeq !== startSeq\)/);
-  assert.match(liveSrc, /if \(mySeq !== personaMutationSeq\)/);
+  assert.match(liveSrc, /if \(mySeq !== personaMutationSeq \|\| getActiveConversationId\(\) !== savedConvId\)/);
   assert.match(liveSrc, /standard:\s*"Standard"/);
   assert.match(liveSrc, /extended:\s*"Extended"/);
+});
+
+test("zero-flash sticker CSS, humanized persona fallback, and tabStrip active/rename hardening", () => {
+  const css = fs.readFileSync(new URL("../patches/antigravity/live.css", import.meta.url), "utf8");
+  const liveSrc = fs.readFileSync(new URL("../patches/antigravity/live.js", import.meta.url), "utf8");
+  const tabSrc = fs.readFileSync(new URL("../patches/antigravity/tabStrip.js", import.meta.url), "utf8");
+
+  assert.match(css, /img\[alt\^="sticker" i\]/);
+  assert.match(css, /:is\(figure, div, button, a, p\):has\(> img\[/);
+  assert.match(css, /#agy-sidebar-context-menu\.agy-ctx-menu/);
+  assert.match(liveSrc, /window\.cancelAnimationFrame\(rafCallbackId\)/);
+  assert.match(liveSrc, /activeVariantId:\s*"",\s*thinkingLevel:\s*"",\s*updatedAtMs:/);
+  assert.match(tabSrc, /Boolean\(src\.active\)/);
+  assert.doesNotMatch(tabSrc, /Boolean\(src\.active \|\| src\.enabled\)/);
+  assert.match(tabSrc, /agy-ctx-inline-slot/);
+  assert.match(tabSrc, /UpdateConversationAnnotations/);
 });

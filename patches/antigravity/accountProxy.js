@@ -1392,9 +1392,7 @@ function discoverProfiles(opts = {}) {
   const home = getHome();
   const geminiDir = path.join(home, ".gemini");
   const defaultDir = path.join(home, ".gemini-default");
-  try {
-    discoverClaudeDesktopCookiesSession();
-  } catch {}
+  // discoverClaudeDesktopProfiles() already invokes discoverClaudeDesktopCookiesSession().
 
   const snapRoot = getProfilesSnapshotDir();
 
@@ -2087,12 +2085,13 @@ class AccountProxyManager {
         for (const [k, v] of Object.entries(patchPm.threadVariants)) {
           const key = String(k || "").trim().toLowerCase();
           if (!key) continue;
-          if (!v || typeof v !== "object" || !String(v.activeVariantId || "").trim()) {
+          if (v === null || v === undefined) {
             delete mergedThreads[key];
-          } else {
+          } else if (typeof v === "object") {
+            const av = String(v.activeVariantId || "").trim();
             mergedThreads[key] = {
-              activeVariantId: String(v.activeVariantId).trim(),
-              thinkingLevel: personaMod.normalizeThinkingLevel(v.thinkingLevel || ""),
+              activeVariantId: av,
+              thinkingLevel: av ? personaMod.normalizeThinkingLevel(v.thinkingLevel || "") : "",
               updatedAtMs: Number(v.updatedAtMs) || Date.now(),
             };
           }
@@ -2110,7 +2109,11 @@ class AccountProxyManager {
             ? personaMod.normalizeThinkingLevel(patchPm.thinkingLevel)
             : personaMod.normalizeThinkingLevel(prevTv.thinkingLevel || "");
         if (!nextVariant) {
-          delete mergedThreads[cid];
+          mergedThreads[cid] = {
+            activeVariantId: "",
+            thinkingLevel: "",
+            updatedAtMs: Date.now(),
+          };
         } else {
           mergedThreads[cid] = {
             activeVariantId: nextVariant,
@@ -2576,7 +2579,11 @@ class AccountProxyManager {
                   updatedAtMs: nextTs || Date.now(),
                 };
               } else {
-                delete mergedThreads[key];
+                mergedThreads[key] = {
+                  activeVariantId: "",
+                  thinkingLevel: "",
+                  updatedAtMs: nextTs || Date.now(),
+                };
               }
             }
           }
@@ -3178,9 +3185,14 @@ class AccountProxyManager {
       if (!isLiveActiveSync && fs.existsSync(targetFile)) {
         const existingEmail = extractTokenRecordEmail(readJsonSafe(targetFile, null));
         if (existingEmail && incomingEmail && existingEmail !== incomingEmail) {
-          console.warn(
-            `[AccountProxy] Refusing to overwrite ${targetFile} (${existingEmail}) with refreshed token for ${incomingEmail}`
-          );
+          if (!this.warnedTokenMismatchKeys) this.warnedTokenMismatchKeys = new Set();
+          const warnKey = `${targetFile}:${existingEmail}:${incomingEmail}`;
+          if (!this.warnedTokenMismatchKeys.has(warnKey)) {
+            this.warnedTokenMismatchKeys.add(warnKey);
+            console.warn(
+              `[AccountProxy] Refusing to overwrite ${targetFile} (${existingEmail}) with refreshed token for ${incomingEmail}`
+            );
+          }
           return false;
         }
       }
@@ -3273,6 +3285,13 @@ class AccountProxyManager {
   }
 
   async getFreshAccessToken(profileName, forceRefresh = false) {
+    if (!this.tokenCache) this.tokenCache = new Map();
+    const cachedTok = !forceRefresh ? this.tokenCache.get(profileName) : null;
+    if (cachedTok && cachedTok.accessToken && cachedTok.expiryMs - Date.now() >= TOKEN_REFRESH_SKEW_MS) {
+      return { accessToken: cachedTok.accessToken, entry: cachedTok.entry };
+    }
+    if (forceRefresh) this.tokenCache.delete(profileName);
+
     const disc = discoverProfiles();
     const entry = disc.profiles.find((p) => p.name === profileName);
     if (!entry) {
@@ -3367,6 +3386,8 @@ class AccountProxyManager {
         if (resp.statusCode >= 200 && resp.statusCode < 300) {
           const parsed = JSON.parse(resp.body.toString("utf8"));
           if (typeof parsed?.access_token === "string" && parsed.access_token) {
+            const newExpiryMs = Date.now() + (Number(parsed.expires_in) || 3599) * 1000;
+            this.tokenCache.set(profileName, { accessToken: parsed.access_token, expiryMs: newExpiryMs, entry });
             this.persistRefreshedToken(entry, rec, parsed);
             try {
               writeJsonAtomic(getOAuthMatchFile(), { cidIndex: ci, csecIndex: si });
@@ -3780,6 +3801,8 @@ class AccountProxyManager {
   resetPersonaManagersIfReloaded() {
     reloadPersonaModIfChanged();
     if (this._personaModGen !== personaModGeneration) {
+      try { this.minimaxLoginManager?.cancelLogin?.(); } catch {}
+      try { this.tokenmaxxingManager?.cancelLogin?.(); } catch {}
       this.minimaxLoginManager = null;
       this.tokenmaxxingManager = null;
       this.claudeProviderManager = null;
@@ -4372,7 +4395,11 @@ class AccountProxyManager {
               ? personaMod.normalizeThinkingLevel(body.thinkingLevel)
               : personaMod.normalizeThinkingLevel(prevTv.thinkingLevel || "");
           if (!nextVariant) {
-            delete nextThreads[reqCid];
+            nextThreads[reqCid] = {
+              activeVariantId: "",
+              thinkingLevel: "",
+              updatedAtMs: Date.now(),
+            };
           } else {
             nextThreads[reqCid] = {
               activeVariantId: nextVariant,
@@ -5046,6 +5073,10 @@ class AccountProxyManager {
         };
         res.on("close", onClose);
         passthrough.stream.on("end", () => res.off?.("close", onClose));
+        passthrough.stream.on("error", () => {
+          res.off?.("close", onClose);
+          if (!res.writableEnded && !res.destroyed) res.end();
+        });
         passthrough.stream.pipe(res);
       } else {
         res.end();
@@ -5306,8 +5337,18 @@ class AccountProxyManager {
           if (!passthrough.networkError) {
             res.writeHead(passthrough.statusCode, sanitizeResponseHeaders(passthrough.headers));
             if (passthrough.initialRawBuffer?.length > 0) res.write(passthrough.initialRawBuffer);
-            if (passthrough.stream) passthrough.stream.pipe(res);
-            else res.end();
+            if (passthrough.stream) {
+              const onClose = () => {
+                if (!res.writableEnded) passthrough.abort?.();
+              };
+              res.on("close", onClose);
+              passthrough.stream.on("end", () => res.off?.("close", onClose));
+              passthrough.stream.on("error", () => {
+                res.off?.("close", onClose);
+                if (!res.writableEnded && !res.destroyed) res.end();
+              });
+              passthrough.stream.pipe(res);
+            } else res.end();
             return;
           }
         }
@@ -5479,6 +5520,10 @@ class AccountProxyManager {
         };
         res.on("close", onClose);
         attempt.stream.on("end", () => res.off?.("close", onClose));
+        attempt.stream.on("error", () => {
+          res.off?.("close", onClose);
+          if (!res.writableEnded && !res.destroyed) res.end();
+        });
         attempt.stream.pipe(res);
       } else {
         res.end();

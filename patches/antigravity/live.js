@@ -5528,7 +5528,11 @@
     }
     const modelId = String(baseValue || "").replace(/^minimax:/i, "");
     const found = (state?.catalog || []).find((m) => m.id.toLowerCase() === modelId.toLowerCase());
-    return found?.label || modelId || "MiniMax";
+    if (found?.label) return found.label;
+    if (/^minimax-/i.test(modelId)) {
+      return modelId.replace(/-/g, " ");
+    }
+    return modelId || "MiniMax";
   }
 
   async function savePersonaConfigPatch(patch) {
@@ -5593,7 +5597,12 @@
               ? body.thinkingLevel.trim()
               : "";
         if (!nextVariant) {
-          delete nextThreads[savedConvId];
+          // Keep a timestamped empty tombstone so stale local/remote MiniMax entries cannot resurrect it.
+          nextThreads[savedConvId] = {
+            activeVariantId: "",
+            thinkingLevel: "",
+            updatedAtMs: Date.now(),
+          };
         } else {
           nextThreads[savedConvId] = {
             activeVariantId: nextVariant,
@@ -5641,7 +5650,7 @@
         }
       }
     }
-    if (mySeq !== personaMutationSeq) {
+    if (mySeq !== personaMutationSeq || getActiveConversationId() !== savedConvId) {
       return cachedPersonaState;
     }
     cachedPersonaState = finalState;
@@ -6020,10 +6029,17 @@
       };
     }
     const matchPersona = (state?.personas || []).find((p) => activeId.startsWith(`${p.id}@`));
-    if (matchPersona) {
+    const fallbackPersonaMatch = !matchPersona && !activeId.startsWith("raw@") ? activeId.match(/^([^@]+)@(.+)$/) : null;
+    if (matchPersona || fallbackPersonaMatch) {
       const baseVal = activeId.endsWith("@native") ? "native" : activeId.replace(/^[^@]+@/, "");
       const base = getPersonaBaseLabel(state, baseVal);
-      const baseLabel = matchPersona.name;
+      const baseLabel = matchPersona
+        ? matchPersona.name
+        : fallbackPersonaMatch[1]
+            .split(/[-_]+/)
+            .filter(Boolean)
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .join(" ");
       const effortLabel = levelLabel ? `${base} ${levelLabel}` : base;
       return {
         label: levelLabel ? `${baseLabel} ${base} ${levelLabel}` : `${baseLabel} ${base}`,
@@ -7043,7 +7059,18 @@
     try {
       const next = await personaApiFetch("/_agy/persona/minimax/accounts/limits", { method: "POST" });
       if (next && typeof next === "object") {
-        cachedPersonaState = next;
+        // Merge only account/quota fields so active thread persona state is never clobbered.
+        if (cachedPersonaState && typeof cachedPersonaState === "object") {
+          cachedPersonaState = {
+            ...cachedPersonaState,
+            accounts: Array.isArray(next.accounts) ? next.accounts : cachedPersonaState.accounts,
+            activeAccountId: next.activeAccountId ?? cachedPersonaState.activeAccountId,
+            oauthConnected: next.oauthConnected ?? cachedPersonaState.oauthConnected,
+            oauthExpiresAtMs: next.oauthExpiresAtMs ?? cachedPersonaState.oauthExpiresAtMs,
+          };
+        } else {
+          cachedPersonaState = next;
+        }
         enhanceOpenUsagePopup();
       }
     } catch {} finally {
@@ -10576,7 +10603,9 @@ html.agy-custom-theme-active .agy-btn-primary {
         pill.setAttribute("data-agy-hidden-conflict", "1");
       }
     }
-    const conflictBanners = document.querySelectorAll('[role="alert"], [role="status"], div, p, span');
+    const conflictBanners = document.querySelectorAll(
+      '[role="alert"], [role="status"], [data-testid*="conflict" i], [data-testid*="banner" i], [data-testid*="warning" i]'
+    );
     for (const el of conflictBanners) {
       if (!(el instanceof HTMLElement) || el.getAttribute("data-agy-hidden-conflict") === "1") continue;
       if (isOwnPatchElement(el)) continue;
@@ -10836,6 +10865,7 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   let scanThrottleTimer = null;
   let idleCallbackId = null;
+  let rafCallbackId = null;
   let idleFallbackTimer = null;
   let lastDomPassAt = 0;
   let lastFullWalkAt = 0;
@@ -10921,11 +10951,12 @@ html.agy-custom-theme-active .agy-btn-primary {
     const run = () => {
       scanScheduled = false;
       idleCallbackId = null;
+      rafCallbackId = null;
       idleFallbackTimer = null;
       runDomPass(false);
     };
     if (isModEnabled("instantSettings") && typeof window.requestAnimationFrame === "function") {
-      idleFallbackTimer = window.requestAnimationFrame(run);
+      rafCallbackId = window.requestAnimationFrame(run);
     } else if (typeof window.requestIdleCallback === "function") {
       idleCallbackId = window.requestIdleCallback(run, { timeout: 120 });
     } else {
@@ -11018,7 +11049,10 @@ html.agy-custom-theme-active .agy-btn-primary {
         let hasRelevantChild = false;
         for (const n of m.addedNodes) {
           if (n && n.nodeType === 1) {
-            if (n.tagName === "IMG") pendingStickerScan = true;
+            if (n.tagName === "IMG" || Boolean(n.querySelector?.("img"))) {
+              pendingStickerScan = true;
+              shouldSchedule = true;
+            }
             const role = n.getAttribute?.("role");
             if (role === "listbox" || role === "menu" || role === "dialog") {
               isUrgent = true;
@@ -11067,7 +11101,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   document.addEventListener("pointerdown", onGlobalPointerDown, true);
   document.addEventListener("keydown", onGlobalKeyDown, true);
   document.addEventListener("focusin", onComposerInteract, true);
-  document.addEventListener("click", (ev) => {
+  const onModelPickerClick = (ev) => {
     const t = ev?.target;
     if (!t || typeof t.closest !== "function") return;
     const relevant = t.closest(
@@ -11076,7 +11110,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (!relevant) return;
     setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 60);
     setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 180);
-  }, true);
+  };
+  document.addEventListener("click", onModelPickerClick, true);
 
   function hydrateConfigAppearance(cfg, { forceTheme = false } = {}) {
     if (cfg?.theme && typeof cfg.theme === "object") {
@@ -11273,8 +11308,17 @@ html.agy-custom-theme-active .agy-btn-primary {
           : window.__agyWindowRole === "primary" || window.__agyWindowRole === "secondary"
             ? window.__agyWindowRole
             : "primary";
+      const hasTwoWindows = Boolean(
+        enabled &&
+          mmState.secondaryOpen !== false &&
+          (!Array.isArray(mmState.displays) || mmState.displays.length >= 2) &&
+          (mmState.secondaryOpen ||
+            mmState.windows?.secondary ||
+            mmState.secondaryWindowId ||
+            (Array.isArray(mmState.partition?.secondaryIds) && mmState.partition.secondaryIds.length > 0))
+      );
       strip.setMultiMonitorInfo({
-        active: enabled,
+        active: hasTwoWindows,
         windowRole,
         swapMonitors,
         enabled,
@@ -11493,20 +11537,57 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (!isModEnabled("personaMod") || !cachedPersonaState?.activeVariantId) return;
     const target = ev.target;
     if (!target || typeof target.closest !== "function") return;
-    if (target.closest('[data-agy-persona-list="1"], [data-testid="agy-model-selector-effort-flyout"], [data-testid="model-selector-view-usage"]')) {
+    if (
+      target.closest(
+        '[data-agy-persona-list="1"], [data-agy-persona-option="1"], [data-testid="agy-model-selector-effort-flyout"], [data-testid="model-selector-view-usage"]'
+      )
+    ) {
       return;
     }
     const matched = target.closest(
-      '[data-testid="model-selector-effort-option"], [data-testid="model-selector-item"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"], [data-testid="orchestrator-picker-effort"], [data-testid="model-selector-picker-row"]'
+      '[data-testid="model-selector-effort-option"], [data-testid="model-selector-item"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"], [data-testid="orchestrator-picker-effort"], [data-testid="model-selector-picker-row"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]'
     );
     if (!matched) return;
     if (matched.getAttribute?.("data-testid") === "model-selector-orchestrator") return;
-    cachedPersonaState = { ...cachedPersonaState, activeVariantId: "" };
+    if (
+      !matched.hasAttribute?.("data-testid") &&
+      !matched.closest?.('[data-testid="model-selector-scroll-container"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"]')
+    ) {
+      return;
+    }
+    const curConvId = getActiveConversationId();
+    personaMutationSeq += 1;
+    const clearTs = Date.now();
+    if (curConvId) {
+      personaStateCacheByConv.delete(curConvId);
+      if (latestConfig?.personaMod?.threadVariants && typeof latestConfig.personaMod.threadVariants === "object") {
+        const nextTv = { ...latestConfig.personaMod.threadVariants };
+        nextTv[curConvId] = { activeVariantId: "", thinkingLevel: "", updatedAtMs: clearTs };
+        latestConfig = {
+          ...latestConfig,
+          personaMod: { ...latestConfig.personaMod, threadVariants: nextTv },
+        };
+      }
+    }
+    const nextThreadVariants =
+      cachedPersonaState?.threadVariants && typeof cachedPersonaState.threadVariants === "object"
+        ? { ...cachedPersonaState.threadVariants }
+        : {};
+    if (curConvId) {
+      nextThreadVariants[curConvId] = { activeVariantId: "", thinkingLevel: "", updatedAtMs: clearTs };
+    }
+    cachedPersonaState = {
+      ...cachedPersonaState,
+      activeVariantId: "",
+      thinkingLevel: "",
+      threadVariants: nextThreadVariants,
+      pendingNewThreadVariant: curConvId ? cachedPersonaState.pendingNewThreadVariant : null,
+    };
     for (const activeEl of document.querySelectorAll('[data-agy-persona-active="1"]')) {
       activeEl.removeAttribute("data-agy-persona-active");
     }
     syncComposerModelTriggerLabel();
-    void savePersonaConfigPatch({ activeVariantId: "" }).catch(() => {});
+    void savePersonaConfigPatch({ activeVariantId: "", thinkingLevel: "", conversationId: curConvId }).catch(() => {});
   };
   document.addEventListener("click", onNativeModelOptionClick, true);
 
@@ -11549,6 +11630,8 @@ html.agy-custom-theme-active .agy-btn-primary {
   document.addEventListener("keydown", onPinnedTabShortcutKeyDown, true);
 
   const onThreadUrlChange = () => {
+    pendingStickerScan = true;
+    scheduleDomScan(true);
     const nextConvId = getActiveConversationId();
     if (nextConvId !== lastActiveConversationId && isModEnabled("personaMod")) {
       syncComposerModelTriggerLabel();
@@ -11586,6 +11669,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     window.removeEventListener("popstate", onThreadUrlChange);
     window.removeEventListener("hashchange", onThreadUrlChange);
     document.removeEventListener("click", onNativeModelOptionClick, true);
+    document.removeEventListener("click", onModelPickerClick, true);
     document.removeEventListener("keydown", onPinnedTabShortcutKeyDown, true);
     if (scanThrottleTimer) {
       clearTimeout(scanThrottleTimer);
@@ -11594,6 +11678,10 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (idleCallbackId !== null && typeof window.cancelIdleCallback === "function") {
       window.cancelIdleCallback(idleCallbackId);
       idleCallbackId = null;
+    }
+    if (rafCallbackId !== null && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(rafCallbackId);
+      rafCallbackId = null;
     }
     if (idleFallbackTimer) {
       clearTimeout(idleFallbackTimer);
