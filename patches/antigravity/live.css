@@ -3572,6 +3572,18 @@ html.light #agy-settings-accounts-view {
   font-weight: 500;
 }
 
+.agy-acct-plan[data-plan="claude"],
+.agy-menu-plan[data-plan="claude"] {
+  color: #d97757;
+  font-weight: 500;
+}
+
+.agy-acct-plan[data-plan="aistudio"],
+.agy-menu-plan[data-plan="aistudio"] {
+  color: #60a5fa;
+  font-weight: 500;
+}
+
 .agy-acct-plan[data-plan="tokenmaxxing"],
 .agy-menu-plan[data-plan="tokenmaxxing"] {
   color: #10b981;

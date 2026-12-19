@@ -2400,13 +2400,6 @@
     meta.className = "agy-m3-account-meta";
     const nameLine = document.createElement("div");
     nameLine.className = "agy-acct-name-line";
-    nameLine.style.gap = "6px";
-
-    const iconWrap = document.createElement("span");
-    iconWrap.setAttribute("aria-hidden", "true");
-    iconWrap.style.cssText = "display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex-shrink:0;";
-    iconWrap.innerHTML = uniqueLogoSvg(MINIMAX_LOGO_SVG);
-    nameLine.appendChild(iconWrap);
 
     const emailEl = document.createElement("span");
     emailEl.className = "agy-m3-email";
@@ -2538,6 +2531,183 @@
     '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>' +
     "</svg>";
 
+  let cachedProvidersState = null;
+  let providersStatePromise = null;
+
+  async function refreshProvidersStateCache() {
+    try {
+      const st = await personaApiFetch("/_agy/providers/state");
+      cachedProvidersState = st && typeof st === "object" ? st : null;
+      return cachedProvidersState;
+    } catch {
+      return cachedProvidersState;
+    }
+  }
+
+  function ensureProvidersStateLoaded() {
+    if (cachedProvidersState) return Promise.resolve(cachedProvidersState);
+    if (!providersStatePromise) {
+      providersStatePromise = refreshProvidersStateCache().finally(() => {
+        providersStatePromise = null;
+      });
+    }
+    return providersStatePromise;
+  }
+
+  function getConnectedProviderModels(providerId) {
+    const entry = cachedProvidersState?.[providerId];
+    if (!entry) return [];
+    const accounts = Array.isArray(entry.accounts) ? entry.accounts : [];
+    const hasPooled = accounts.some((a) => a && a.inPool !== false);
+    if (!hasPooled && !entry.connected) return [];
+    return Array.isArray(entry.catalog) ? entry.catalog : [];
+  }
+
+  function getProviderModelLabel(providerId, modelId) {
+    const catalog = Array.isArray(cachedProvidersState?.[providerId]?.catalog)
+      ? cachedProvidersState[providerId].catalog
+      : [];
+    const found = catalog.find((m) => String(m?.id || "").toLowerCase() === String(modelId || "").toLowerCase());
+    return found?.label || modelId || (providerId === "claude" ? "Claude" : "AI Studio");
+  }
+
+  function buildProviderAccountRow(providerId, acct, opts = {}) {
+    const isClaude = providerId === "claude";
+    const providerName = isClaude ? "Claude" : "AI Studio";
+    const inPool = acct?.inPool !== false;
+    const isActive = inPool && Boolean(acct?.active);
+    const inCooldown = Number(acct?.cooldownUntilMs || 0) > Date.now();
+    const displayLabel = acct?.label || acct?.email || acct?.id || providerName;
+    const authLabel = acct?.authMode === "oauth" ? "OAuth" : "API Key";
+
+    const row = document.createElement("div");
+    row.className = "agy-m3-pool-item agy-acct-row";
+    row.dataset.profile = `${providerId}:${acct?.id || ""}`;
+    row.dataset.provider = providerId;
+    if (inPool) row.setAttribute("data-clickable", "true");
+    if (isActive) row.setAttribute("data-active", "true");
+    if (!inPool) row.setAttribute("data-excluded", "true");
+
+    row.addEventListener("click", async () => {
+      if (!inPool || isActive || !acct?.id) return;
+      try {
+        await personaApiFetch(`/_agy/providers/${providerId}/accounts/active`, {
+          method: "POST",
+          body: { id: acct.id },
+        });
+        await refreshProvidersStateCache();
+        if (opts.onMutate) opts.onMutate(true);
+      } catch (err) {
+        if (opts.onError) opts.onError(String(err?.message || err));
+      }
+    });
+
+    const meta = document.createElement("div");
+    meta.className = "agy-m3-account-meta";
+    const nameLine = document.createElement("div");
+    nameLine.className = "agy-acct-name-line";
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "agy-m3-email";
+    nameEl.textContent = displayLabel;
+    nameEl.title = `${displayLabel} (${providerName} - ${authLabel})`;
+    nameLine.appendChild(nameEl);
+    meta.appendChild(nameLine);
+
+    const badges = document.createElement("span");
+    badges.className = "agy-acct-badges";
+    const addBadge = (cls, text) => {
+      const b = document.createElement("span");
+      b.className = `agy-acct-badge ${cls}`;
+      b.textContent = text;
+      badges.appendChild(b);
+    };
+    if (isActive) addBadge("agy-acct-badge--active", "Active");
+    if (!inPool) addBadge("agy-acct-badge--off", "Off");
+    if (inCooldown) {
+      const remSec = Math.max(1, Math.ceil((Number(acct.cooldownUntilMs) - Date.now()) / 1000));
+      addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(remSec)}`);
+    }
+    if (!badges.childElementCount) addBadge("agy-acct-badge--muted", authLabel);
+    meta.appendChild(badges);
+    row.appendChild(meta);
+
+    const planEl = document.createElement("span");
+    planEl.className = "agy-acct-plan";
+    planEl.dataset.plan = providerId;
+    planEl.textContent = `\u00b7 ${providerName}`;
+    planEl.title = `${providerName} (${authLabel})`;
+    row.appendChild(planEl);
+
+    const rings = document.createElement("span");
+    rings.className = "agy-acct-rings";
+    const dash = document.createElement("span");
+    dash.className = "agy-acct-badge agy-acct-badge--muted";
+    dash.textContent = "--";
+    rings.appendChild(dash);
+    row.appendChild(rings);
+
+    const sw = document.createElement("label");
+    sw.className = "agy-provider-switch agy-acct-switch";
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.className = "agy-provider-toggle agy-acct-toggle";
+    toggle.setAttribute("role", "switch");
+    toggle.checked = inPool;
+    toggle.setAttribute("aria-checked", inPool ? "true" : "false");
+    toggle.setAttribute("aria-label", `${inPool ? "Disable" : "Enable"} ${displayLabel}`);
+    toggle.addEventListener("click", (ev) => ev.stopPropagation());
+    toggle.addEventListener("change", async () => {
+      const next = Boolean(toggle.checked);
+      toggle.setAttribute("aria-checked", next ? "true" : "false");
+      try {
+        await personaApiFetch(`/_agy/providers/${providerId}/accounts/pool`, {
+          method: "POST",
+          body: { id: acct.id, inPool: next },
+        });
+        await refreshProvidersStateCache();
+        if (opts.onMutate) opts.onMutate(false);
+      } catch (err) {
+        toggle.checked = !next;
+        toggle.setAttribute("aria-checked", !next ? "true" : "false");
+        if (opts.onError) opts.onError(String(err?.message || err));
+      }
+    });
+    const track = document.createElement("span");
+    track.className = "agy-provider-switch-track";
+    sw.appendChild(toggle);
+    sw.appendChild(track);
+    row.appendChild(sw);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "agy-m3-remove-btn agy-acct-remove";
+    delBtn.textContent = "\u00d7";
+    delBtn.title = `Remove ${displayLabel}`;
+    delBtn.setAttribute("aria-label", `Remove ${displayLabel}`);
+    delBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      if (typeof window.confirm === "function" && !window.confirm(`Remove ${displayLabel}?`)) {
+        return;
+      }
+      delBtn.disabled = true;
+      try {
+        await personaApiFetch(`/_agy/providers/${providerId}/accounts/remove`, {
+          method: "POST",
+          body: { id: acct.id },
+        });
+        await refreshProvidersStateCache();
+        if (opts.onMutate) opts.onMutate(true);
+      } catch (err) {
+        delBtn.disabled = false;
+        if (opts.onError) opts.onError(String(err?.message || err));
+      }
+    });
+    row.appendChild(delBtn);
+
+    return row;
+  }
+
   let cachedTokenmaxxingState = null;
   let tokenmaxxingStatePromise = null;
 
@@ -2597,13 +2767,6 @@
     meta.className = "agy-m3-account-meta";
     const nameLine = document.createElement("div");
     nameLine.className = "agy-acct-name-line";
-    nameLine.style.gap = "6px";
-
-    const iconWrap = document.createElement("span");
-    iconWrap.setAttribute("aria-hidden", "true");
-    iconWrap.style.cssText = "display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex-shrink:0;";
-    iconWrap.innerHTML = TOKENMAXXING_LOGO_SVG;
-    nameLine.appendChild(iconWrap);
 
     const nameEl = document.createElement("span");
     nameEl.className = "agy-m3-email";
@@ -2723,6 +2886,12 @@
     const minimaxAccounts = Array.isArray(cachedPersonaState?.accounts) ? cachedPersonaState.accounts : [];
     const minimaxPooled = minimaxAccounts.filter((a) => a && a.inPool !== false);
     const minimaxExcluded = minimaxAccounts.filter((a) => a && a.inPool === false);
+    const claudeAccounts = Array.isArray(cachedProvidersState?.claude?.accounts) ? cachedProvidersState.claude.accounts : [];
+    const aistudioAccounts = Array.isArray(cachedProvidersState?.aistudio?.accounts) ? cachedProvidersState.aistudio.accounts : [];
+    const claudePooled = claudeAccounts.filter((a) => a && a.inPool !== false);
+    const claudeExcluded = claudeAccounts.filter((a) => a && a.inPool === false);
+    const aistudioPooled = aistudioAccounts.filter((a) => a && a.inPool !== false);
+    const aistudioExcluded = aistudioAccounts.filter((a) => a && a.inPool === false);
     const tmAccounts = Array.isArray(cachedTokenmaxxingState?.accounts) && cachedTokenmaxxingState.accounts.length > 0
       ? cachedTokenmaxxingState.accounts
       : cachedTokenmaxxingState?.connected
@@ -2734,6 +2903,11 @@
         if (opts.onMutate) opts.onMutate(false);
       });
     }
+    if (!cachedProvidersState) {
+      void ensureProvidersStateLoaded().then(() => {
+        if (opts.onMutate) opts.onMutate(false);
+      });
+    }
     if (!cachedTokenmaxxingState) {
       void ensureTokenmaxxingStateLoaded().then(() => {
         if (opts.onMutate) opts.onMutate(false);
@@ -2742,13 +2916,29 @@
 
     const list = document.createElement("div");
     list.className = "agy-m3-account-list agy-acct-list";
-    if (pooled.length + excluded.length + minimaxAccounts.length + tmAccounts.length > 0) {
+    if (
+      pooled.length +
+        excluded.length +
+        minimaxAccounts.length +
+        claudeAccounts.length +
+        aistudioAccounts.length +
+        tmAccounts.length >
+      0
+    ) {
       list.appendChild(buildAccountHeaderRow());
     }
     for (const p of pooled) list.appendChild(buildAccountRow(p, opts));
     for (const acct of minimaxPooled) list.appendChild(buildMinimaxAccountRow(acct, opts));
+    for (const acct of claudePooled) list.appendChild(buildProviderAccountRow("claude", acct, opts));
+    for (const acct of aistudioPooled) list.appendChild(buildProviderAccountRow("aistudio", acct, opts));
     for (const tmAcct of tmAccounts) list.appendChild(buildTokenmaxxingAccountRow(tmAcct, cachedTokenmaxxingState, opts));
-    if (pooled.length === 0 && minimaxPooled.length === 0 && tmAccounts.length === 0) {
+    if (
+      pooled.length === 0 &&
+      minimaxPooled.length === 0 &&
+      claudePooled.length === 0 &&
+      aistudioPooled.length === 0 &&
+      tmAccounts.length === 0
+    ) {
       const empty = document.createElement("div");
       empty.className = "agy-m3-section-label agy-acct-empty";
       empty.textContent = "No accounts in pool yet. Add or sync an account below.";
@@ -2756,6 +2946,8 @@
     }
     for (const p of excluded) list.appendChild(buildAccountRow(p, opts));
     for (const acct of minimaxExcluded) list.appendChild(buildMinimaxAccountRow(acct, opts));
+    for (const acct of claudeExcluded) list.appendChild(buildProviderAccountRow("claude", acct, opts));
+    for (const acct of aistudioExcluded) list.appendChild(buildProviderAccountRow("aistudio", acct, opts));
     container.appendChild(list);
   }
 
@@ -3031,7 +3223,7 @@
     title.textContent = "Add Account";
     const subtitle = document.createElement("div");
     subtitle.className = "agy-card-sub";
-    subtitle.textContent = "Sign in to Gemini, MiniMax, or Tokenmaxxing.";
+    subtitle.textContent = "Sign in to Gemini, Claude, AI Studio, MiniMax, or Tokenmaxxing.";
     titleWrap.appendChild(title);
     titleWrap.appendChild(subtitle);
     const closeBtn = document.createElement("button");
@@ -3126,6 +3318,20 @@
     regionRow.appendChild(regionLbl);
     regionRow.appendChild(regionSel);
 
+    const claudeBtn = document.createElement("button");
+    claudeBtn.type = "button";
+    claudeBtn.className = "agy-btn-secondary";
+    claudeBtn.style.width = "100%";
+    claudeBtn.style.padding = "10px 14px";
+    claudeBtn.textContent = "Sign in with Claude";
+
+    const aistudioBtn = document.createElement("button");
+    aistudioBtn.type = "button";
+    aistudioBtn.className = "agy-btn-secondary";
+    aistudioBtn.style.width = "100%";
+    aistudioBtn.style.padding = "10px 14px";
+    aistudioBtn.textContent = "Sign in with AI Studio";
+
     const minimaxBtn = document.createElement("button");
     minimaxBtn.type = "button";
     minimaxBtn.className = "agy-btn-secondary";
@@ -3140,10 +3346,71 @@
     tokenmaxxingBtn.style.padding = "10px 14px";
     tokenmaxxingBtn.textContent = "Sign in with Tokenmaxxing";
 
+    const claudePanel = document.createElement("div");
+    claudePanel.style.display = "none";
+    claudePanel.style.flexDirection = "column";
+    claudePanel.style.gap = "8px";
+    claudePanel.style.marginTop = "10px";
+    const claudeImportBtn = document.createElement("button");
+    claudeImportBtn.type = "button";
+    claudeImportBtn.className = "agy-btn-secondary";
+    claudeImportBtn.style.width = "100%";
+    claudeImportBtn.style.fontSize = "var(--text-sm, 12px)";
+    claudeImportBtn.textContent = "Import ~/.claude/.credentials.json";
+    const claudeKeyRow = document.createElement("div");
+    claudeKeyRow.style.display = "flex";
+    claudeKeyRow.style.gap = "6px";
+    const claudeKeyLabel = document.createElement("input");
+    claudeKeyLabel.type = "text";
+    claudeKeyLabel.placeholder = "Label";
+    claudeKeyLabel.style.width = "100px";
+    const claudeKeyInput = document.createElement("input");
+    claudeKeyInput.type = "password";
+    claudeKeyInput.placeholder = "sk-ant-...";
+    claudeKeyInput.style.flex = "1";
+    const claudeKeySaveBtn = document.createElement("button");
+    claudeKeySaveBtn.type = "button";
+    claudeKeySaveBtn.className = "agy-btn-secondary";
+    claudeKeySaveBtn.textContent = "Add";
+    claudeKeyRow.appendChild(claudeKeyLabel);
+    claudeKeyRow.appendChild(claudeKeyInput);
+    claudeKeyRow.appendChild(claudeKeySaveBtn);
+    claudePanel.appendChild(claudeImportBtn);
+    claudePanel.appendChild(claudeKeyRow);
+
+    const aistudioPanel = document.createElement("div");
+    aistudioPanel.style.display = "none";
+    aistudioPanel.style.flexDirection = "column";
+    aistudioPanel.style.gap = "8px";
+    aistudioPanel.style.marginTop = "10px";
+    const aisKeyRow = document.createElement("div");
+    aisKeyRow.style.display = "flex";
+    aisKeyRow.style.gap = "6px";
+    const aisKeyLabel = document.createElement("input");
+    aisKeyLabel.type = "text";
+    aisKeyLabel.placeholder = "Label";
+    aisKeyLabel.style.width = "100px";
+    const aisKeyInput = document.createElement("input");
+    aisKeyInput.type = "password";
+    aisKeyInput.placeholder = "AIza...";
+    aisKeyInput.style.flex = "1";
+    const aisKeySaveBtn = document.createElement("button");
+    aisKeySaveBtn.type = "button";
+    aisKeySaveBtn.className = "agy-btn-secondary";
+    aisKeySaveBtn.textContent = "Add";
+    aisKeyRow.appendChild(aisKeyLabel);
+    aisKeyRow.appendChild(aisKeyInput);
+    aisKeyRow.appendChild(aisKeySaveBtn);
+    aistudioPanel.appendChild(aisKeyRow);
+
     btnCol.appendChild(geminiBtn);
+    btnCol.appendChild(claudeBtn);
+    btnCol.appendChild(aistudioBtn);
     btnCol.appendChild(minimaxBtn);
     btnCol.appendChild(tokenmaxxingBtn);
     modal.appendChild(btnCol);
+    modal.appendChild(claudePanel);
+    modal.appendChild(aistudioPanel);
     modal.appendChild(regionRow);
 
     const codeBox = document.createElement("div");
@@ -3271,15 +3538,80 @@
       }
     };
 
+    const collapseProviderPanels = () => {
+      claudePanel.style.display = "none";
+      aistudioPanel.style.display = "none";
+      regionRow.style.display = "none";
+      keyDetails.style.display = "none";
+    };
+
+    claudeBtn.addEventListener("click", () => {
+      const open = claudePanel.style.display === "flex";
+      collapseProviderPanels();
+      if (!open) claudePanel.style.display = "flex";
+    });
+
+    claudeImportBtn.addEventListener("click", async () => {
+      try {
+        await personaApiFetch("/_agy/providers/claude/accounts/import-cli", { method: "POST" });
+        await refreshProvidersStateCache();
+        if (accountsTabActive) renderAccountsViewContent(true);
+        stopPoll();
+        closeAddAccountModal();
+      } catch (err) {
+        showStatus(`Claude import failed: ${String(err?.message || err)}`, true);
+      }
+    });
+
+    claudeKeySaveBtn.addEventListener("click", async () => {
+      const apiKey = claudeKeyInput.value.trim();
+      if (!apiKey) return;
+      try {
+        await personaApiFetch("/_agy/providers/claude/accounts/add-key", {
+          method: "POST",
+          body: { label: claudeKeyLabel.value.trim(), apiKey },
+        });
+        await refreshProvidersStateCache();
+        if (accountsTabActive) renderAccountsViewContent(true);
+        stopPoll();
+        closeAddAccountModal();
+      } catch (err) {
+        showStatus(String(err?.message || err), true);
+      }
+    });
+
+    aistudioBtn.addEventListener("click", () => {
+      const open = aistudioPanel.style.display === "flex";
+      collapseProviderPanels();
+      if (!open) aistudioPanel.style.display = "flex";
+    });
+
+    aisKeySaveBtn.addEventListener("click", async () => {
+      const apiKey = aisKeyInput.value.trim();
+      if (!apiKey) return;
+      try {
+        await personaApiFetch("/_agy/providers/aistudio/accounts/add-key", {
+          method: "POST",
+          body: { label: aisKeyLabel.value.trim(), apiKey },
+        });
+        await refreshProvidersStateCache();
+        if (accountsTabActive) renderAccountsViewContent(true);
+        stopPoll();
+        closeAddAccountModal();
+      } catch (err) {
+        showStatus(String(err?.message || err), true);
+      }
+    });
+
     minimaxBtn.addEventListener("click", () => {
+      collapseProviderPanels();
       regionRow.style.display = "flex";
       keyDetails.style.display = "block";
       void startDeviceLogin("minimax", "/_agy/persona/minimax/login/start", { region: regionSel.value }, "MiniMax");
     });
 
     tokenmaxxingBtn.addEventListener("click", () => {
-      regionRow.style.display = "none";
-      keyDetails.style.display = "none";
+      collapseProviderPanels();
       void startDeviceLogin("tokenmaxxing", "/_agy/tokenmaxxing/login/start", {}, "Tokenmaxxing");
     });
 
@@ -4669,6 +5001,12 @@
 
   function getPersonaBaseLabel(state, baseValue) {
     if (baseValue === "native") return "Native Agent";
+    if (String(baseValue || "").startsWith("claude:")) {
+      return getProviderModelLabel("claude", String(baseValue).slice("claude:".length));
+    }
+    if (String(baseValue || "").startsWith("aistudio:")) {
+      return getProviderModelLabel("aistudio", String(baseValue).slice("aistudio:".length));
+    }
     const modelId = String(baseValue || "").replace(/^minimax:/i, "");
     const found = (state?.catalog || []).find((m) => m.id.toLowerCase() === modelId.toLowerCase());
     return found?.label || modelId || "MiniMax";
@@ -4714,6 +5052,20 @@
       opt.textContent = m.label || m.id;
       selectEl.appendChild(opt);
     }
+    for (const [pid, label] of [["claude", "Claude"], ["aistudio", "AI Studio"]]) {
+      const pModels = getConnectedProviderModels(pid);
+      if (pModels.length > 0) {
+        const grp = document.createElement("optgroup");
+        grp.label = label;
+        for (const m of pModels) {
+          const opt = document.createElement("option");
+          opt.value = `${pid}:${m.id}`;
+          opt.textContent = m.label || m.id;
+          grp.appendChild(opt);
+        }
+        selectEl.appendChild(grp);
+      }
+    }
     const nativeOpt = document.createElement("option");
     nativeOpt.value = "native";
     nativeOpt.textContent = "Native Agent";
@@ -4742,8 +5094,23 @@
     '<path d="M12 6.2L13.7 10.3L17.8 12L13.7 13.7L12 17.8L10.3 13.7L6.2 12L10.3 10.3L12 6.2Z" fill="url(#agy-kali-g)"/>' +
     "</svg>";
 
+  const CLAUDE_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="claude" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none" style="display:block;width:14px;height:14px;color:#d97757;">' +
+    '<path d="M12 2.5v19M2.5 12h19M5.28 5.28l13.44 13.44M18.72 5.28L5.28 18.72M8.36 3.22l7.28 17.56M20.78 8.36L3.22 15.64" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+    "</svg>";
+
+  const AISTUDIO_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="aistudio" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none" style="display:block;width:14px;height:14px;">' +
+    '<defs><linearGradient id="agy-ais-g" x1="0" y1="0" x2="1" y2="1">' +
+    '<stop offset="0%" stop-color="#4285f4"/><stop offset="100%" stop-color="#9b72cb"/>' +
+    "</linearGradient></defs>" +
+    '<path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z" fill="url(#agy-ais-g)"/>' +
+    "</svg>";
+
   const MINIMAX_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MINIMAX_LOGO_SVG);
   const KALI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(KALI_LOGO_SVG);
+  const CLAUDE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(CLAUDE_LOGO_SVG);
+  const AISTUDIO_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(AISTUDIO_LOGO_SVG);
 
   let logoSvgSeq = 0;
   function uniqueLogoSvg(svg) {
@@ -4751,7 +5118,8 @@
     const suffix = String(logoSvgSeq);
     return String(svg || "")
       .replace(/agy-mm-g/g, `agy-mm-g-${suffix}`)
-      .replace(/agy-kali-g/g, `agy-kali-g-${suffix}`);
+      .replace(/agy-kali-g/g, `agy-kali-g-${suffix}`)
+      .replace(/agy-ais-g/g, `agy-ais-g-${suffix}`);
   }
 
   const CHECK_ICON_SVG =
@@ -4950,6 +5318,32 @@
         logoSvg: MINIMAX_LOGO_SVG,
         logoDataUri: MINIMAX_LOGO_DATA_URI,
         kind: "minimax",
+        thinkingLevel: activeLevel,
+      };
+    }
+    if (activeId.startsWith("raw@claude:")) {
+      const mId = activeId.slice("raw@claude:".length);
+      const base = getPersonaBaseLabel(state, `claude:${mId}`);
+      return {
+        label: levelLabel ? `${base} ${levelLabel}` : base,
+        baseLabel: base,
+        effortLabel: levelLabel,
+        logoSvg: CLAUDE_LOGO_SVG,
+        logoDataUri: CLAUDE_LOGO_DATA_URI,
+        kind: "claude",
+        thinkingLevel: activeLevel,
+      };
+    }
+    if (activeId.startsWith("raw@aistudio:")) {
+      const mId = activeId.slice("raw@aistudio:".length);
+      const base = getPersonaBaseLabel(state, `aistudio:${mId}`);
+      return {
+        label: levelLabel ? `${base} ${levelLabel}` : base,
+        baseLabel: base,
+        effortLabel: levelLabel,
+        logoSvg: AISTUDIO_LOGO_SVG,
+        logoDataUri: AISTUDIO_LOGO_DATA_URI,
+        kind: "aistudio",
         thinkingLevel: activeLevel,
       };
     }
@@ -5621,6 +6015,17 @@
         listEl.appendChild(
           buildOptionRow(targetId, m.label || m.id, isActive, MINIMAX_LOGO_SVG, isOrchestratorSubmenu, pop)
         );
+      }
+
+      for (const [pid, pLogo] of [["claude", CLAUDE_LOGO_SVG], ["aistudio", AISTUDIO_LOGO_SVG]]) {
+        const pModels = getConnectedProviderModels(pid);
+        for (const m of pModels) {
+          const targetId = `raw@${pid}:${m.id}`;
+          const isActive = highlightPersonaRows && activeVariant === targetId;
+          listEl.appendChild(
+            buildOptionRow(targetId, m.label || m.id, isActive, pLogo, isOrchestratorSubmenu, pop)
+          );
+        }
       }
 
       for (const persona of personas) {

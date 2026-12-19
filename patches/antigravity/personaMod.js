@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const toolCompat = require("./toolCompat.js");
 
 const MCODE_OAUTH_CLIENT_ID = "mcode-public";
 const MCODE_OAUTH_SCOPES = ["agent.default"];
@@ -431,6 +432,14 @@ function parseVariantId(variantId) {
   const mmMatch = raw.match(/^([^@]+)@minimax:(.+)$/i);
   if (mmMatch) {
     return { personaId: mmMatch[1].trim(), backend: "minimax", modelId: mmMatch[2].trim() };
+  }
+  const claudeMatch = raw.match(/^([^@]+)@claude:(.+)$/i);
+  if (claudeMatch) {
+    return { personaId: claudeMatch[1].trim(), backend: "claude", modelId: claudeMatch[2].trim() };
+  }
+  const aisMatch = raw.match(/^([^@]+)@aistudio:(.+)$/i);
+  if (aisMatch) {
+    return { personaId: aisMatch[1].trim(), backend: "aistudio", modelId: aisMatch[2].trim() };
   }
   return null;
 }
@@ -2851,6 +2860,7 @@ async function handleMinimaxProxyRequest({
   thinkingLevel = "",
   useMinimaxCodePrompt = true,
   useMinimaxCodeToolDefs = true,
+  conversationId = "",
   sessionId = "",
   accountId = "",
   role = "direct",
@@ -2879,28 +2889,37 @@ async function handleMinimaxProxyRequest({
     normalizeThinkingLevel(thinkingLevel) || getDefaultThinkingLevel(persona, resolvedModelId);
   if (authMode === "oauth" && accessToken) {
     protocol = "anthropic";
-    upstreamUrl = endpoints.managedMessagesUrl;
+    const profile = toolCompat.getWireProfile("minimax-code", {
+      isStream,
+      accessToken,
+      conversationId,
+      sessionId,
+      url: endpoints.managedMessagesUrl,
+    });
+    upstreamUrl = profile.url;
+    const target = getGeminiRequestTarget(reqObj);
+    if (target && Array.isArray(target.contents)) {
+      target.contents = toolCompat.stripCrossProviderSignatures(target.contents);
+    }
     upstreamBody = geminiRequestToAnthropicMessages(reqObj, persona, resolvedModelId, {
       thinkingLevel: effectiveThinkingLevel,
       useMinimaxCodePrompt,
       useMinimaxCodeToolDefs,
     });
     upstreamBody.stream = isStream;
-    headers = {
-      "Content-Type": "application/json",
-      Accept: isStream ? "text/event-stream" : "application/json",
-      Authorization: `Bearer ${accessToken}`,
-      "x-api-key": MANAGED_API_KEY_PLACEHOLDER,
-      "anthropic-version": "2023-06-01",
-      "User-Agent": MANAGED_USER_AGENT,
-      "X-Mavis-Session-Id": sessionId || DEFAULT_MAVIS_SESSION_ID,
-      "X-Mavis-Agent-Id": "main",
-      "X-Mavis-Timezone-Offset": String(new Date().getTimezoneOffset() * -60),
-    };
+    toolCompat.applyAnthropicPromptCaching(upstreamBody);
+    headers = profile.headers;
   } else if (apiKey) {
     protocol = "openai";
     const base = String(apiBaseUrl || endpoints.apiBaseUrl).replace(/\/+$/, "");
-    upstreamUrl = `${base}/chat/completions`;
+    const profile = toolCompat.getWireProfile("minimax-code", {
+      isStream,
+      apiKey,
+      conversationId,
+      sessionId,
+      url: `${base}/chat/completions`,
+    });
+    upstreamUrl = profile.url;
     upstreamBody = geminiRequestToOpenAIChat(reqObj, persona, resolvedModelId, {
       thinkingLevel: effectiveThinkingLevel,
       useMinimaxCodePrompt,
@@ -2908,12 +2927,7 @@ async function handleMinimaxProxyRequest({
     });
     upstreamBody.stream = isStream;
     if (!isStream) delete upstreamBody.stream_options;
-    headers = {
-      "Content-Type": "application/json",
-      Accept: isStream ? "text/event-stream" : "application/json",
-      "User-Agent": MANAGED_USER_AGENT,
-      Authorization: `Bearer ${apiKey}`,
-    };
+    headers = profile.headers;
   } else {
     res.writeHead(401, { "Content-Type": "application/json" });
     res.end(
@@ -3773,6 +3787,698 @@ function createTokenmaxxingManager({
   };
 }
 
+const CLAUDE_BUILTIN_CATALOG = [
+  { id: "claude-opus-4-6", label: "Claude Opus 4.6", contextWindow: 200000, maxOutput: 64000 },
+  { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", contextWindow: 200000, maxOutput: 64000 },
+  { id: "claude-haiku-4-5", label: "Claude Haiku 4.5", contextWindow: 200000, maxOutput: 64000 },
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5", contextWindow: 200000, maxOutput: 64000 },
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", contextWindow: 200000, maxOutput: 64000 },
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", contextWindow: 200000, maxOutput: 64000 },
+  { id: "claude-fable-5-2", label: "Claude Fable 5.2", contextWindow: 200000, maxOutput: 64000 },
+  { id: "claude-opus-4-8", label: "Claude Opus 4.8", contextWindow: 200000, maxOutput: 64000 },
+  { id: "claude-opus-4-7", label: "Claude Opus 4.7", contextWindow: 200000, maxOutput: 64000 },
+];
+
+const AISTUDIO_BUILTIN_CATALOG = [
+  { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", contextWindow: 1048576, maxOutput: 65536 },
+  { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", contextWindow: 1048576, maxOutput: 65536 },
+  { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite", contextWindow: 1048576, maxOutput: 65536 },
+  { id: "gemini-2.0-flash", label: "Gemini 2.0 Flash", contextWindow: 1048576, maxOutput: 8192 },
+];
+
+function getDefaultClaudeProvidersPath() {
+  const home = process.env.HOME || os.homedir();
+  return path.join(home, ".config", "agentic-patches", "claude-providers.json");
+}
+
+function getDefaultClaudeCliCredentialsPath() {
+  const home = process.env.HOME || os.homedir();
+  return path.join(home, ".claude", ".credentials.json");
+}
+
+function getDefaultAiStudioAccountsPath() {
+  const home = process.env.HOME || os.homedir();
+  return path.join(home, ".config", "agentic-patches", "aistudio-accounts.json");
+}
+
+function readClaudeCliCredentials(credsPath = getDefaultClaudeCliCredentialsPath()) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(credsPath, "utf8"));
+    const oauth = parsed?.claudeAiOauth;
+    if (!oauth || typeof oauth !== "object" || !oauth.accessToken) return null;
+    return {
+      accessToken: String(oauth.accessToken).trim(),
+      refreshToken: typeof oauth.refreshToken === "string" ? oauth.refreshToken.trim() : "",
+      expiresAtMs: Number(oauth.expiresAt) || 0,
+      subscriptionType: typeof oauth.subscriptionType === "string" ? oauth.subscriptionType : "",
+      rateLimitTier: typeof oauth.rateLimitTier === "string" ? oauth.rateLimitTier : "",
+      accountId: typeof oauth.accountUuid === "string" ? oauth.accountUuid : "",
+      email: typeof oauth.email === "string" ? oauth.email : "",
+      source: "claude-cli",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeProviderAccount(acct, activeId) {
+  return {
+    id: acct.id,
+    label: acct.label || acct.email || acct.accountId || (acct.authMode === "oauth" ? "Claude OAuth" : "API Key"),
+    authMode: acct.authMode === "oauth" ? "oauth" : "api-key",
+    source: acct.source || "agentic-patches",
+    email: acct.email || "",
+    accountId: acct.accountId || "",
+    subscriptionType: acct.subscriptionType || "",
+    expiresAtMs: Number(acct.expiresAtMs) || 0,
+    inPool: acct.inPool !== false,
+    active: acct.id === activeId,
+    cooldownUntilMs: Number(acct.cooldownUntilMs) || 0,
+    hasToken: Boolean(acct.accessToken || acct.apiKey),
+    updatedAtMs: Number(acct.updatedAtMs) || 0,
+  };
+}
+
+function createGenericProviderManager({
+  providerId,
+  storePath,
+  defaultCatalog,
+  cliCredsReader = null,
+  fetchImpl = fetch,
+  now = () => Date.now(),
+}) {
+  let cachedCatalog = defaultCatalog.map((m) => ({ ...m, builtin: true }));
+
+  function readStore() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.accounts)) {
+        return {
+          version: 1,
+          activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
+          accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id),
+        };
+      }
+    } catch {}
+    return { version: 1, activeId: "", accounts: [] };
+  }
+
+  function writeStore(store) {
+    return writeJsonFileAtomic0600(storePath, {
+      version: 1,
+      activeId: store.activeId || "",
+      accounts: Array.isArray(store.accounts) ? store.accounts : [],
+    });
+  }
+
+  function makeId(seed) {
+    const prefix = providerId === "claude" ? "cl" : "as";
+    return `${prefix}_${md5Hex(`${providerId}:${seed}`).slice(0, 12)}`;
+  }
+
+  function syncActiveFromStore(store) {
+    if (store.activeId && !store.accounts.some((a) => a.id === store.activeId)) {
+      store.activeId = store.accounts.find((a) => a.inPool !== false)?.id || store.accounts[0]?.id || "";
+      return true;
+    }
+    if (!store.activeId && store.accounts.length > 0) {
+      store.activeId = store.accounts.find((a) => a.inPool !== false)?.id || store.accounts[0].id;
+      return true;
+    }
+    return false;
+  }
+
+  function importCliCredentials() {
+    if (typeof cliCredsReader !== "function") return listAccounts();
+    const cli = cliCredsReader();
+    if (!cli || !cli.accessToken) {
+      const err = new Error("No Claude Code CLI credentials found at ~/.claude/.credentials.json.");
+      err.statusCode = 404;
+      throw err;
+    }
+    const store = readStore();
+    const seed = cli.accountId || cli.email || cli.accessToken;
+    const id = makeId(`oauth:${seed}`);
+    const idx = store.accounts.findIndex(
+      (a) => a.id === id || a.source === "claude-cli" || (cli.accountId && a.accountId === cli.accountId)
+    );
+    const record = {
+      id: idx >= 0 ? store.accounts[idx].id : id,
+      label: cli.email || cli.subscriptionType ? `Claude CLI (${cli.subscriptionType || cli.email})` : "Claude CLI OAuth",
+      authMode: "oauth",
+      source: "claude-cli",
+      accessToken: cli.accessToken,
+      refreshToken: cli.refreshToken || "",
+      apiKey: "",
+      email: cli.email || "",
+      accountId: cli.accountId || "",
+      subscriptionType: cli.subscriptionType || "",
+      expiresAtMs: Number(cli.expiresAtMs) || 0,
+      inPool: idx >= 0 ? store.accounts[idx].inPool !== false : true,
+      cooldownUntilMs: 0,
+      updatedAtMs: now(),
+    };
+    if (idx >= 0) store.accounts[idx] = record;
+    else store.accounts.push(record);
+    if (!store.activeId) store.activeId = record.id;
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function addApiKey({ label = "", apiKey = "", setActive = true } = {}) {
+    const cleanKey = String(apiKey || "").trim();
+    if (!cleanKey) {
+      const err = new Error("API key is required.");
+      err.statusCode = 400;
+      throw err;
+    }
+    const store = readStore();
+    const id = makeId(`key:${cleanKey}`);
+    const existingIdx = store.accounts.findIndex((a) => a.id === id || a.apiKey === cleanKey);
+    const record = {
+      id: existingIdx >= 0 ? store.accounts[existingIdx].id : id,
+      label: String(label || "").trim() || (providerId === "claude" ? "Claude API Key" : "AI Studio API Key"),
+      authMode: "api-key",
+      source: "agentic-patches",
+      accessToken: "",
+      refreshToken: "",
+      apiKey: cleanKey,
+      email: "",
+      accountId: "",
+      subscriptionType: "",
+      expiresAtMs: 0,
+      inPool: true,
+      cooldownUntilMs: 0,
+      updatedAtMs: now(),
+    };
+    if (existingIdx >= 0) store.accounts[existingIdx] = record;
+    else store.accounts.push(record);
+    if (setActive || !store.activeId) store.activeId = record.id;
+    writeStore(store);
+    return sanitizeProviderAccount(record, store.activeId);
+  }
+
+  function listAccounts() {
+    const store = readStore();
+    if (syncActiveFromStore(store)) writeStore(store);
+    return {
+      connected: store.accounts.some((a) => a.inPool !== false && (a.accessToken || a.apiKey)),
+      activeAccountId: store.activeId || "",
+      accounts: store.accounts.map((a) => sanitizeProviderAccount(a, store.activeId)),
+      catalog: cachedCatalog,
+    };
+  }
+
+  function setActiveAccount(id) {
+    const store = readStore();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) {
+      const err = new Error(`${providerId} account not found.`);
+      err.statusCode = 404;
+      throw err;
+    }
+    target.inPool = true;
+    store.activeId = target.id;
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function setAccountInPool(id, inPool) {
+    const store = readStore();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) {
+      const err = new Error(`${providerId} account not found.`);
+      err.statusCode = 404;
+      throw err;
+    }
+    target.inPool = Boolean(inPool);
+    if (!target.inPool && store.activeId === target.id) {
+      store.activeId = store.accounts.find((a) => a.id !== target.id && a.inPool !== false)?.id || "";
+    }
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function removeAccount(id) {
+    const store = readStore();
+    const idx = store.accounts.findIndex((a) => a.id === id);
+    if (idx < 0) return listAccounts();
+    store.accounts.splice(idx, 1);
+    syncActiveFromStore(store);
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function markCooldown(id, durationMs = DEFAULT_COOLDOWN_MS) {
+    const store = readStore();
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) return;
+    target.cooldownUntilMs = now() + Math.max(5_000, durationMs);
+    writeStore(store);
+  }
+
+  function getCandidates() {
+    const store = readStore();
+    const nowMs = now();
+    const pooled = store.accounts.filter((a) => a.inPool !== false && (a.accessToken || a.apiKey));
+    const ordered = [];
+    const active = pooled.find((a) => a.id === store.activeId);
+    if (active) ordered.push(active);
+    for (const a of pooled) {
+      if (a.id !== store.activeId) ordered.push(a);
+    }
+    const ready = ordered.filter((a) => (Number(a.cooldownUntilMs) || 0) <= nowMs);
+    return (ready.length > 0 ? ready : ordered).map((a) => {
+      if (a.source === "claude-cli" && typeof cliCredsReader === "function") {
+        const fresh = cliCredsReader();
+        if (fresh?.accessToken && fresh.accessToken !== a.accessToken) {
+          return { ...a, accessToken: fresh.accessToken, expiresAtMs: fresh.expiresAtMs || a.expiresAtMs };
+        }
+      }
+      return { ...a };
+    });
+  }
+
+  async function refreshModels() {
+    const candidates = getCandidates();
+    const acct = candidates[0];
+    if (!acct) return cachedCatalog;
+    try {
+      if (providerId === "claude") {
+        const profile = toolCompat.getWireProfile("claude-code", {
+          isStream: false,
+          accessToken: acct.accessToken || "",
+          apiKey: acct.apiKey || "",
+          authMode: acct.authMode,
+          url: "https://api.anthropic.com/v1/models",
+        });
+        const resp = await fetchImpl(profile.url, { method: "GET", headers: profile.headers });
+        if (resp.ok) {
+          const data = await resp.json();
+          const list = Array.isArray(data?.data) ? data.data : [];
+          if (list.length > 0) {
+            const seen = new Set(defaultCatalog.map((m) => m.id.toLowerCase()));
+            const merged = defaultCatalog.map((m) => ({ ...m, builtin: true }));
+            for (const item of list) {
+              const id = typeof item?.id === "string" ? item.id.trim() : "";
+              if (!id || seen.has(id.toLowerCase())) continue;
+              seen.add(id.toLowerCase());
+              merged.push({
+                id,
+                label: typeof item.display_name === "string" && item.display_name.trim() ? item.display_name.trim() : id,
+                contextWindow: 200000,
+                maxOutput: 64000,
+                builtin: false,
+              });
+            }
+            cachedCatalog = merged;
+          }
+        }
+      } else if (providerId === "aistudio" && acct.apiKey) {
+        const profile = toolCompat.getWireProfile("ai-studio", {
+          isStream: false,
+          apiKey: acct.apiKey,
+          url: "https://generativelanguage.googleapis.com/v1beta/models",
+        });
+        const resp = await fetchImpl(profile.url, { method: "GET", headers: profile.headers });
+        if (resp.ok) {
+          const data = await resp.json();
+          const list = Array.isArray(data?.models) ? data.models : [];
+          const usable = list.filter(
+            (m) =>
+              Array.isArray(m?.supportedGenerationMethods) &&
+              m.supportedGenerationMethods.includes("generateContent")
+          );
+          if (usable.length > 0) {
+            cachedCatalog = usable.map((m) => {
+              const id = String(m.name || "").replace(/^models\//, "");
+              return {
+                id,
+                label: m.displayName || id,
+                contextWindow: Number(m.inputTokenLimit) || 1048576,
+                maxOutput: Number(m.outputTokenLimit) || 65536,
+                builtin: false,
+              };
+            });
+          }
+        }
+      }
+    } catch {}
+    return cachedCatalog;
+  }
+
+  return {
+    storePath,
+    importCliCredentials,
+    addApiKey,
+    listAccounts,
+    setActiveAccount,
+    setAccountInPool,
+    removeAccount,
+    markCooldown,
+    getCandidates,
+    refreshModels,
+  };
+}
+
+function createClaudeProviderManager({
+  storePath = getDefaultClaudeProvidersPath(),
+  cliCredsPath = getDefaultClaudeCliCredentialsPath(),
+  fetchImpl = fetch,
+  now = () => Date.now(),
+} = {}) {
+  return createGenericProviderManager({
+    providerId: "claude",
+    storePath,
+    defaultCatalog: CLAUDE_BUILTIN_CATALOG,
+    cliCredsReader: () => readClaudeCliCredentials(cliCredsPath),
+    fetchImpl,
+    now,
+  });
+}
+
+function createAiStudioProviderManager({
+  storePath = getDefaultAiStudioAccountsPath(),
+  fetchImpl = fetch,
+  now = () => Date.now(),
+} = {}) {
+  return createGenericProviderManager({
+    providerId: "aistudio",
+    storePath,
+    defaultCatalog: AISTUDIO_BUILTIN_CATALOG,
+    cliCredsReader: null,
+    fetchImpl,
+    now,
+  });
+}
+
+async function handleClaudeProxyRequest({
+  reqUrl,
+  reqBody,
+  reqObj: preParsedReqObj = null,
+  persona,
+  modelId,
+  authMode = "api-key",
+  accessToken = "",
+  apiKey = "",
+  thinkingLevel = "",
+  req = null,
+  res,
+  fetchImpl = fetch,
+  skipWriteOnStatus = [],
+}) {
+  const isStream = /:streamGenerateContent/i.test(String(reqUrl || ""));
+  let reqObj = preParsedReqObj && typeof preParsedReqObj === "object" ? preParsedReqObj : null;
+  if (!reqObj) {
+    try {
+      reqObj = JSON.parse(Buffer.isBuffer(reqBody) ? reqBody.toString("utf8") : String(reqBody));
+    } catch {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Invalid JSON request body for Claude proxy." }));
+      return { statusCode: 400 };
+    }
+  }
+  const resolvedModelId = String(modelId || "claude-sonnet-4-6").trim();
+  const profile = toolCompat.getWireProfile("claude-code", {
+    isStream,
+    accessToken,
+    apiKey,
+    authMode,
+  });
+  const target = getGeminiRequestTarget(reqObj);
+  if (target && Array.isArray(target.contents)) {
+    target.contents = toolCompat.stripCrossProviderSignatures(target.contents);
+  }
+  const effectivePersona = persona || {
+    id: "claude-code",
+    system: toolCompat.CLAUDE_CODE_DEFAULT_SYSTEM_PROMPT,
+  };
+  const effectiveThinking = normalizeThinkingLevel(thinkingLevel) || getDefaultThinkingLevel(persona, resolvedModelId);
+  const upstreamBody = geminiRequestToAnthropicMessages(reqObj, effectivePersona, resolvedModelId, {
+    thinkingLevel: effectiveThinking,
+    useMinimaxCodePrompt: false,
+    useMinimaxCodeToolDefs: true,
+  });
+  upstreamBody.model = resolvedModelId;
+  upstreamBody.stream = isStream;
+  if (Array.isArray(upstreamBody.tools)) {
+    upstreamBody.tools = toolCompat.applyIdeToolConventions(upstreamBody.tools, "claude-code");
+  }
+  toolCompat.applyAnthropicPromptCaching(upstreamBody, {
+    prependClaudeCodePrompt: profile.isOAuth || !persona,
+  });
+
+  const abortController = typeof AbortController === "function" ? new AbortController() : null;
+  let clientAborted = false;
+  const onClientClose = () => {
+    if (res && res.writableEnded) return;
+    clientAborted = true;
+    try { abortController?.abort(); } catch {}
+  };
+  if (req && typeof req.on === "function") req.on("close", onClientClose);
+  if (res && typeof res.on === "function") res.on("close", onClientClose);
+  const cleanupListeners = () => {
+    if (req && typeof req.off === "function") req.off("close", onClientClose);
+    if (res && typeof res.off === "function") res.off("close", onClientClose);
+  };
+
+  let upstreamResp;
+  try {
+    const fetchOpts = { method: "POST", headers: profile.headers, body: JSON.stringify(upstreamBody) };
+    if (abortController) fetchOpts.signal = abortController.signal;
+    upstreamResp = await fetchImpl(profile.url, fetchOpts);
+  } catch (err) {
+    cleanupListeners();
+    if (clientAborted) return { statusCode: 499, aborted: true };
+    res.writeHead(502, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: `Claude upstream network error: ${String(err?.message || err)}` }));
+    return { statusCode: 502 };
+  }
+
+  if (!upstreamResp.ok) {
+    const errText = await upstreamResp.text().catch(() => "");
+    cleanupListeners();
+    if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
+      const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");
+      return { statusCode: upstreamResp.status, retryable: true, retryAfterMs, detail: errText.slice(0, 600) };
+    }
+    res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: `Claude upstream returned HTTP ${upstreamResp.status}`, detail: errText.slice(0, 600) }));
+    return { statusCode: upstreamResp.status || 502 };
+  }
+
+  if (!isStream) {
+    try {
+      const json = await upstreamResp.json();
+      const converted = anthropicResponseToGemini(json, resolvedModelId);
+      if (converted?.response) converted.response.modelVersion = json?.model || resolvedModelId;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(converted));
+      return { statusCode: 200, modelVersion: json?.model || resolvedModelId };
+    } finally {
+      cleanupListeners();
+    }
+  }
+
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+  });
+  const state = { modelVersion: resolvedModelId };
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let currentEvent = "";
+  const handleSseLine = (line) => {
+    if (clientAborted || res.destroyed || res.writableEnded) return;
+    const trimmed = line.replace(/\r$/, "");
+    if (!trimmed) { currentEvent = ""; return; }
+    if (trimmed.startsWith("event:")) { currentEvent = trimmed.slice(6).trim(); return; }
+    if (!trimmed.startsWith("data:")) return;
+    const rawData = trimmed.slice(5).trim();
+    if (!rawData || rawData === "[DONE]") return;
+    let payload;
+    try { payload = JSON.parse(rawData); } catch { return; }
+    const frame = anthropicSseEventToGeminiChunk(currentEvent, payload, state);
+    if (frame && !res.destroyed && !res.writableEnded) res.write(frame);
+  };
+
+  try {
+    if (upstreamResp.body && typeof upstreamResp.body.getReader === "function") {
+      const reader = upstreamResp.body.getReader();
+      try {
+        while (!clientAborted) {
+          const { done, value } = await reader.read();
+          if (done || clientAborted) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nlIdx;
+          while ((nlIdx = buffer.indexOf("\n")) !== -1) {
+            handleSseLine(buffer.slice(0, nlIdx));
+            buffer = buffer.slice(nlIdx + 1);
+          }
+        }
+        if (!clientAborted && buffer.trim()) handleSseLine(buffer);
+        if (clientAborted) await reader.cancel().catch(() => {});
+      } finally {
+        reader.releaseLock();
+      }
+    } else {
+      const text = await upstreamResp.text();
+      for (const line of text.split("\n")) handleSseLine(line);
+    }
+  } finally {
+    cleanupListeners();
+    if (!res.writableEnded && !res.destroyed) res.end();
+  }
+  return { statusCode: state.streamError ? 500 : clientAborted ? 499 : 200, modelVersion: state.modelVersion || resolvedModelId };
+}
+
+async function handleAiStudioProxyRequest({
+  reqUrl,
+  reqBody,
+  reqObj: preParsedReqObj = null,
+  persona,
+  modelId,
+  apiKey = "",
+  req = null,
+  res,
+  fetchImpl = fetch,
+  skipWriteOnStatus = [],
+}) {
+  const isStream = /:streamGenerateContent/i.test(String(reqUrl || ""));
+  let reqObj = preParsedReqObj && typeof preParsedReqObj === "object" ? preParsedReqObj : null;
+  if (!reqObj) {
+    try {
+      reqObj = JSON.parse(Buffer.isBuffer(reqBody) ? reqBody.toString("utf8") : String(reqBody));
+    } catch {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Invalid JSON request body for AI Studio proxy." }));
+      return { statusCode: 400 };
+    }
+  }
+  const resolvedModelId = String(modelId || "gemini-2.5-flash").replace(/^models\//, "").trim();
+  const method = isStream ? "streamGenerateContent?alt=sse" : "generateContent";
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(resolvedModelId)}:${method}`;
+  const profile = toolCompat.getWireProfile("ai-studio", { isStream, apiKey, url });
+  const rawTarget = getGeminiRequestTarget(reqObj) || {};
+  const payload = { ...rawTarget };
+  delete payload.model;
+  if (persona?.system) {
+    const existingSys = extractGeminiSystemText(payload);
+    payload.systemInstruction = {
+      parts: [{ text: existingSys ? `${persona.system}\n\n${existingSys}` : persona.system }],
+    };
+    delete payload.system_instruction;
+  }
+  if (Array.isArray(payload.contents)) {
+    payload.contents = toolCompat.reconcileGeminiToolTurns(payload.contents);
+  }
+
+  const abortController = typeof AbortController === "function" ? new AbortController() : null;
+  let clientAborted = false;
+  const onClientClose = () => {
+    if (res && res.writableEnded) return;
+    clientAborted = true;
+    try { abortController?.abort(); } catch {}
+  };
+  if (req && typeof req.on === "function") req.on("close", onClientClose);
+  if (res && typeof res.on === "function") res.on("close", onClientClose);
+  const cleanupListeners = () => {
+    if (req && typeof req.off === "function") req.off("close", onClientClose);
+    if (res && typeof res.off === "function") res.off("close", onClientClose);
+  };
+
+  let upstreamResp;
+  try {
+    const fetchOpts = { method: "POST", headers: profile.headers, body: JSON.stringify(payload) };
+    if (abortController) fetchOpts.signal = abortController.signal;
+    upstreamResp = await fetchImpl(profile.url, fetchOpts);
+  } catch (err) {
+    cleanupListeners();
+    if (clientAborted) return { statusCode: 499, aborted: true };
+    res.writeHead(502, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: `AI Studio upstream network error: ${String(err?.message || err)}` }));
+    return { statusCode: 502 };
+  }
+
+  if (!upstreamResp.ok) {
+    const errText = await upstreamResp.text().catch(() => "");
+    cleanupListeners();
+    if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
+      const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");
+      return { statusCode: upstreamResp.status, retryable: true, retryAfterMs, detail: errText.slice(0, 600) };
+    }
+    res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: `AI Studio upstream returned HTTP ${upstreamResp.status}`, detail: errText.slice(0, 600) }));
+    return { statusCode: upstreamResp.status || 502 };
+  }
+
+  if (!isStream) {
+    try {
+      const json = await upstreamResp.json();
+      const wrapped = json && json.response ? json : { response: json };
+      if (wrapped.response && !wrapped.response.modelVersion) {
+        wrapped.response.modelVersion = resolvedModelId;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(wrapped));
+      return { statusCode: 200, modelVersion: wrapped.response?.modelVersion || resolvedModelId };
+    } finally {
+      cleanupListeners();
+    }
+  }
+
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+  });
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const handleSseLine = (line) => {
+    if (clientAborted || res.destroyed || res.writableEnded) return;
+    const trimmed = line.replace(/\r$/, "");
+    if (!trimmed.startsWith("data:")) return;
+    const rawData = trimmed.slice(5).trim();
+    if (!rawData || rawData === "[DONE]") return;
+    let chunk;
+    try { chunk = JSON.parse(rawData); } catch { return; }
+    const wrapped = chunk && chunk.response ? chunk : { response: chunk };
+    if (wrapped.response && !wrapped.response.modelVersion) {
+      wrapped.response.modelVersion = resolvedModelId;
+    }
+    res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
+  };
+  try {
+    if (upstreamResp.body && typeof upstreamResp.body.getReader === "function") {
+      const reader = upstreamResp.body.getReader();
+      try {
+        while (!clientAborted) {
+          const { done, value } = await reader.read();
+          if (done || clientAborted) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nlIdx;
+          while ((nlIdx = buffer.indexOf("\n")) !== -1) {
+            handleSseLine(buffer.slice(0, nlIdx));
+            buffer = buffer.slice(nlIdx + 1);
+          }
+        }
+        if (!clientAborted && buffer.trim()) handleSseLine(buffer);
+        if (clientAborted) await reader.cancel().catch(() => {});
+      } finally {
+        reader.releaseLock();
+      }
+    } else {
+      const text = await upstreamResp.text();
+      for (const line of text.split("\n")) handleSseLine(line);
+    }
+  } finally {
+    cleanupListeners();
+    if (!res.writableEnded && !res.destroyed) res.end();
+  }
+  return { statusCode: clientAborted ? 499 : 200, modelVersion: resolvedModelId };
+}
+
 module.exports = {
   MCODE_OAUTH_CLIENT_ID,
   MCODE_OAUTH_SCOPES,
@@ -3843,4 +4549,14 @@ module.exports = {
   writeTokenmaxxingConfig,
   aggregateUsageLogToTokenmaxxingDays,
   createTokenmaxxingManager,
+  CLAUDE_BUILTIN_CATALOG,
+  AISTUDIO_BUILTIN_CATALOG,
+  getDefaultClaudeProvidersPath,
+  getDefaultClaudeCliCredentialsPath,
+  getDefaultAiStudioAccountsPath,
+  readClaudeCliCredentials,
+  createClaudeProviderManager,
+  createAiStudioProviderManager,
+  handleClaudeProxyRequest,
+  handleAiStudioProxyRequest,
 };

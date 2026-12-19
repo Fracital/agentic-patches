@@ -1345,3 +1345,138 @@ test("tool reconciliation fixes mismatched/orphaned IDs (2013), unanswered tool_
   });
   assert.equal(oaiSnake.messages[1].tool_calls[0].id, oaiSnake.messages[2].tool_call_id);
 });
+
+test("toolCompat wire profiles, prompt caching, Gemini turn reconciliation, and cross-provider signature stripping", () => {
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+
+  // 1. Wire profiles: no fake claude-cli/1.0 or agentic-patches-* strings
+  const claudeOAuth = toolCompat.getWireProfile("claude-code", {
+    isStream: true,
+    accessToken: "sk-ant-oat01-test",
+    authMode: "oauth",
+    cliVersion: "2.1.76",
+  });
+  assert.equal(claudeOAuth.headers["User-Agent"], "claude-cli/2.1.76 (external, cli)");
+  assert.equal(claudeOAuth.headers["x-app"], "cli");
+  assert.ok(claudeOAuth.headers["anthropic-beta"].includes("oauth-2025-04-20"));
+  assert.equal(claudeOAuth.headers["User-Agent"].includes("claude-cli/1.0"), false);
+
+  const claudeKey = toolCompat.getWireProfile("claude-code", {
+    isStream: false,
+    apiKey: "sk-ant-api03-test",
+    cliVersion: "2.1.76",
+  });
+  assert.equal(claudeKey.headers["x-api-key"], "sk-ant-api03-test");
+  assert.equal(claudeKey.headers["anthropic-beta"].includes("oauth-2025-04-20"), false);
+
+  const mm1 = toolCompat.getWireProfile("minimax-code", { accessToken: "mm_tok", conversationId: "thread-1" });
+  const mm2 = toolCompat.getWireProfile("minimax-code", { accessToken: "mm_tok", conversationId: "thread-1" });
+  const mm3 = toolCompat.getWireProfile("minimax-code", { accessToken: "mm_tok", conversationId: "thread-2" });
+  assert.equal(mm1.headers["User-Agent"], "MiniMaxAgent");
+  assert.equal(mm1.headers["X-Mavis-Session-Id"], mm2.headers["X-Mavis-Session-Id"]);
+  assert.notEqual(mm1.headers["X-Mavis-Session-Id"], mm3.headers["X-Mavis-Session-Id"]);
+
+  const ais = toolCompat.getWireProfile("ai-studio", { apiKey: "AIzaTest" });
+  assert.equal(ais.headers["x-goog-api-key"], "AIzaTest");
+  assert.ok(ais.headers["x-goog-api-client"].startsWith("google-genai-sdk/"));
+  assert.equal(JSON.stringify(ais.headers).includes("agentic-patches"), false);
+
+  // 2. stripCrossProviderSignatures
+  const stripped = toolCompat.stripCrossProviderSignatures([
+    { role: "model", parts: [{ text: "hi", thoughtSignature: "sig1", thought_signature: "sig2" }] },
+  ]);
+  assert.equal("thoughtSignature" in stripped[0].parts[0], false);
+  assert.equal("thought_signature" in stripped[0].parts[0], false);
+
+  // 3. reconcileGeminiToolTurns
+  const reconciled = toolCompat.reconcileGeminiToolTurns([
+    { role: "model", parts: [{ functionCall: { name: "ls", args: {} } }] },
+    { role: "user", parts: [{ functionResponse: { id: "wrong", name: "ls", response: { ok: true } } }] },
+    { role: "user", parts: [{ functionResponse: { id: "orphan_id", name: "foo", response: { x: 1 } } }] },
+    { role: "model", parts: [{ functionCall: { id: "miss_1", name: "pwd", args: {} } }] },
+    { role: "user", parts: [{ text: "continue" }] },
+  ]);
+  assert.equal(reconciled[1].parts[0].functionResponse.id, reconciled[0].parts[0].functionCall.id);
+  assert.ok(reconciled[2].parts[0].text.includes("[Tool result (foo)]"));
+  assert.equal(reconciled[4].parts[0].functionResponse.id, "miss_1");
+
+  // 4. applyAnthropicPromptCaching keeps <= 4 breakpoints
+  const payload = {
+    system: "Workspace rules.",
+    tools: [{ name: "a" }, { name: "b" }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "first" }] },
+      { role: "assistant", content: [{ type: "text", text: "second" }] },
+      { role: "user", content: [{ type: "text", text: "third" }] },
+    ],
+  };
+  toolCompat.applyAnthropicPromptCaching(payload, { prependClaudeCodePrompt: true });
+  let count = 0;
+  for (const s of payload.system) if (s.cache_control) count += 1;
+  for (const t of payload.tools) if (t.cache_control) count += 1;
+  for (const m of payload.messages) {
+    if (Array.isArray(m.content)) for (const b of m.content) if (b.cache_control) count += 1;
+  }
+  assert.ok(count >= 3 && count <= 4);
+  assert.equal(payload.system[0].text, "You are Claude Code, Anthropic's official CLI for Claude.");
+  assert.ok(payload.tools[1].cache_control);
+  assert.ok(payload.messages[1].content[0].cache_control);
+});
+
+test("parseVariantId and Claude/AI Studio provider managers work cleanly", () => {
+  assert.deepEqual(personaMod.parseVariantId("raw@claude:claude-sonnet-4-6"), {
+    personaId: "raw",
+    backend: "claude",
+    modelId: "claude-sonnet-4-6",
+  });
+  assert.deepEqual(personaMod.parseVariantId("kali-gamma@aistudio:gemini-2.5-pro"), {
+    personaId: "kali-gamma",
+    backend: "aistudio",
+    modelId: "gemini-2.5-pro",
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-prov-"));
+  try {
+    const cliCreds = path.join(tmpDir, ".credentials.json");
+    fs.writeFileSync(
+      cliCreds,
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: "sk-ant-oat01-cli",
+          refreshToken: "rt-cli",
+          expiresAt: Date.now() + 3600_000,
+          subscriptionType: "max",
+          accountUuid: "acct-uuid-1",
+        },
+      })
+    );
+    const claudeMgr = personaMod.createClaudeProviderManager({
+      storePath: path.join(tmpDir, "claude-providers.json"),
+      cliCredsPath: cliCreds,
+    });
+    const imp = claudeMgr.importCliCredentials();
+    assert.equal(imp.connected, true);
+    assert.equal(imp.accounts.length, 1);
+    assert.equal("accessToken" in imp.accounts[0], false);
+
+    const kAcct = claudeMgr.addApiKey({ label: "Work Key", apiKey: "sk-ant-api03-work" });
+    assert.equal(claudeMgr.listAccounts().accounts.length, 2);
+    claudeMgr.setActiveAccount(kAcct.id);
+    assert.equal(claudeMgr.listAccounts().activeAccountId, kAcct.id);
+    claudeMgr.setAccountInPool(kAcct.id, false);
+    assert.notEqual(claudeMgr.listAccounts().activeAccountId, kAcct.id);
+    claudeMgr.removeAccount(kAcct.id);
+    assert.equal(claudeMgr.listAccounts().accounts.length, 1);
+
+    const aisMgr = personaMod.createAiStudioProviderManager({
+      storePath: path.join(tmpDir, "aistudio-accounts.json"),
+    });
+    const aisAcct = aisMgr.addApiKey({ label: "Studio 1", apiKey: "AIzaKey1" });
+    assert.equal(aisMgr.listAccounts().connected, true);
+    assert.equal(aisMgr.listAccounts().activeAccountId, aisAcct.id);
+    aisMgr.removeAccount(aisAcct.id);
+    assert.equal(aisMgr.listAccounts().connected, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

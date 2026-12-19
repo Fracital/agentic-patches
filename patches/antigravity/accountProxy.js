@@ -3342,6 +3342,93 @@ class AccountProxyManager {
     return this.tokenmaxxingManager;
   }
 
+  getClaudeProviderManager() {
+    if (!this.claudeProviderManager) {
+      this.claudeProviderManager = personaMod.createClaudeProviderManager({
+        storePath: path.join(getAgenticConfigDir(), "claude-providers.json"),
+      });
+    }
+    return this.claudeProviderManager;
+  }
+
+  getAiStudioProviderManager() {
+    if (!this.aiStudioProviderManager) {
+      this.aiStudioProviderManager = personaMod.createAiStudioProviderManager({
+        storePath: path.join(getAgenticConfigDir(), "aistudio-accounts.json"),
+      });
+    }
+    return this.aiStudioProviderManager;
+  }
+
+  buildProvidersStatePayload() {
+    return {
+      claude: this.getClaudeProviderManager().listAccounts(),
+      aistudio: this.getAiStudioProviderManager().listAccounts(),
+    };
+  }
+
+  async handleProvidersApiRequest(earlyPath, req, res, reqBody) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
+    const sendJson = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+    let body = {};
+    if (reqBody && reqBody.length > 0) {
+      try { body = JSON.parse(reqBody.toString("utf8")); } catch { sendJson(400, { error: "Invalid JSON body" }); return; }
+    }
+    try {
+      if (earlyPath === "/_agy/providers/state" && req.method === "GET") {
+        sendJson(200, this.buildProvidersStatePayload());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/claude/accounts/import-cli" && req.method === "POST") {
+        this.getClaudeProviderManager().importCliCredentials();
+        sendJson(200, this.buildProvidersStatePayload());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/claude/accounts/add-key" && req.method === "POST") {
+        const acct = this.getClaudeProviderManager().addApiKey({ label: body.label, apiKey: body.apiKey, setActive: true });
+        sendJson(200, { account: acct, ...this.buildProvidersStatePayload() });
+        return;
+      }
+      if (earlyPath === "/_agy/providers/aistudio/accounts/add-key" && req.method === "POST") {
+        const acct = this.getAiStudioProviderManager().addApiKey({ label: body.label, apiKey: body.apiKey, setActive: true });
+        sendJson(200, { account: acct, ...this.buildProvidersStatePayload() });
+        return;
+      }
+      const actionMatch = earlyPath.match(/^\/_agy\/providers\/(claude|aistudio)\/accounts\/(active|pool|remove)$/);
+      if (actionMatch && req.method === "POST") {
+        const [, providerId, action] = actionMatch;
+        const mgr = providerId === "claude" ? this.getClaudeProviderManager() : this.getAiStudioProviderManager();
+        if (action === "active") mgr.setActiveAccount(String(body.id || ""));
+        else if (action === "pool") mgr.setAccountInPool(String(body.id || ""), Boolean(body.inPool));
+        else if (action === "remove") mgr.removeAccount(String(body.id || ""));
+        sendJson(200, this.buildProvidersStatePayload());
+        return;
+      }
+      const modelsMatch = earlyPath.match(/^\/_agy\/providers\/(claude|aistudio)\/models$/);
+      if (modelsMatch && req.method === "POST") {
+        const mgr = modelsMatch[1] === "claude" ? this.getClaudeProviderManager() : this.getAiStudioProviderManager();
+        await mgr.refreshModels();
+        sendJson(200, this.buildProvidersStatePayload());
+        return;
+      }
+      sendJson(404, { error: "Unknown providers endpoint" });
+    } catch (err) {
+      sendJson(Number(err?.statusCode) || 500, { error: String(err?.message || err) });
+    }
+  }
+
   async handleTokenmaxxingApiRequest(earlyPath, req, res, reqBody) {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
@@ -3753,6 +3840,11 @@ class AccountProxyManager {
       return;
     }
 
+    if (earlyPath.startsWith("/_agy/providers/")) {
+      await this.handleProvidersApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
     if (req.method === "POST") {
       if (earlyPath === "/_agy/tab-complete") {
         await this.handleTabComplete(upstreamBase, req, res, reqBody);
@@ -3868,6 +3960,7 @@ class AccountProxyManager {
                 thinkingLevel: pSettings.thinkingLevel,
                 useMinimaxCodePrompt: pSettings.useMinimaxCodePrompt,
                 useMinimaxCodeToolDefs: pSettings.useMinimaxCodeToolDefs,
+                conversationId,
                 accountId: acct.id || "",
                 role: requestRole,
                 skipWriteOnStatus: acct.authMode === "oauth" || !isLast ? [429, 401] : [],
@@ -3899,6 +3992,7 @@ class AccountProxyManager {
                       thinkingLevel: pSettings.thinkingLevel,
                       useMinimaxCodePrompt: pSettings.useMinimaxCodePrompt,
                       useMinimaxCodeToolDefs: pSettings.useMinimaxCodeToolDefs,
+                      conversationId,
                       accountId: acct.id || "",
                       role: requestRole,
                       skipWriteOnStatus: isLast ? [] : [429, 401],
@@ -3928,6 +4022,89 @@ class AccountProxyManager {
                 thinkingLevel:
                   pSettings.thinkingLevel ||
                   personaMod.getDefaultThinkingLevel(persona, personaMod.normalizeMinimaxModelId(parsedVariant.modelId)),
+                role: requestRole,
+              });
+              return;
+            }
+            return;
+          }
+          const isRawClaude = parsedVariant.personaId === "raw" && parsedVariant.backend === "claude";
+          if ((isRawClaude || persona) && parsedVariant.backend === "claude") {
+            const claudeMgr = this.getClaudeProviderManager();
+            const claudeCandidates = claudeMgr.getCandidates();
+            if (claudeCandidates.length === 0) {
+              res.writeHead(401, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: "Claude account is not connected. Add one in Settings -> Accounts." }));
+              return;
+            }
+            for (let i = 0; i < claudeCandidates.length; i += 1) {
+              const acct = claudeCandidates[i];
+              const isLast = i === claudeCandidates.length - 1;
+              const result = await personaMod.handleClaudeProxyRequest({
+                reqUrl: req.url || "/",
+                reqBody,
+                reqObj: parsedReqObj,
+                persona,
+                modelId: parsedVariant.modelId,
+                authMode: acct.authMode,
+                accessToken: acct.accessToken || "",
+                apiKey: acct.apiKey || "",
+                thinkingLevel: pSettings.thinkingLevel,
+                req,
+                res,
+                skipWriteOnStatus: isLast ? [] : [429, 401],
+              });
+              if (result?.retryable && !isLast) {
+                if (result.statusCode === 429 || result.statusCode === 401) {
+                  claudeMgr.markCooldown(acct.id, result.retryAfterMs);
+                }
+                continue;
+              }
+              this.recordLastRoute(conversationId, {
+                model: result?.modelVersion || parsedVariant.modelId,
+                provider: "claude",
+                personaId: persona?.id || "raw",
+                thinkingLevel: pSettings.thinkingLevel || personaMod.getDefaultThinkingLevel(persona, parsedVariant.modelId),
+                role: requestRole,
+              });
+              return;
+            }
+            return;
+          }
+          const isRawAiStudio = parsedVariant.personaId === "raw" && parsedVariant.backend === "aistudio";
+          if ((isRawAiStudio || persona) && parsedVariant.backend === "aistudio") {
+            const aisMgr = this.getAiStudioProviderManager();
+            const aisCandidates = aisMgr.getCandidates();
+            if (aisCandidates.length === 0) {
+              res.writeHead(401, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: "AI Studio account is not connected. Add an API key in Settings -> Accounts." }));
+              return;
+            }
+            for (let i = 0; i < aisCandidates.length; i += 1) {
+              const acct = aisCandidates[i];
+              const isLast = i === aisCandidates.length - 1;
+              const result = await personaMod.handleAiStudioProxyRequest({
+                reqUrl: req.url || "/",
+                reqBody,
+                reqObj: parsedReqObj,
+                persona,
+                modelId: parsedVariant.modelId,
+                apiKey: acct.apiKey || "",
+                req,
+                res,
+                skipWriteOnStatus: isLast ? [] : [429, 401],
+              });
+              if (result?.retryable && !isLast) {
+                if (result.statusCode === 429 || result.statusCode === 401) {
+                  aisMgr.markCooldown(acct.id, result.retryAfterMs);
+                }
+                continue;
+              }
+              this.recordLastRoute(conversationId, {
+                model: result?.modelVersion || parsedVariant.modelId,
+                provider: "aistudio",
+                personaId: persona?.id || "raw",
+                thinkingLevel: "",
                 role: requestRole,
               });
               return;

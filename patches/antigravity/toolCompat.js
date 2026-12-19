@@ -1,0 +1,612 @@
+"use strict";
+
+const crypto = require("crypto");
+const { execFileSync } = require("child_process");
+
+const CLAUDE_CODE_DEFAULT_SYSTEM_PROMPT = [
+  "You are Claude Code, Anthropic's official CLI for Claude.",
+  "",
+  "You are an interactive CLI tool that helps users with software engineering tasks. Use the instructions below and the tools available to you to assist the user.",
+  "",
+  "# Core Principles",
+  "- Read missing context before editing files. Prefer targeted edits over full rewrites.",
+  "- Follow existing repository conventions, naming, and patterns.",
+  "- Never expose, print, or commit secrets, tokens, or credentials.",
+  "- Verify changes with relevant tests or checks before reporting completion.",
+  "- Keep responses concise, accurate, and grounded in observed tool output.",
+].join("\n");
+
+const MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT = [
+  "# Harness",
+  "- For unfamiliar project-specific concepts, search the workspace with grep or glob first.",
+  "- When changing code, use current source context to follow existing conventions, and check the project manifest before relying on a dependency. Read missing context before editing.",
+  "- Never introduce code that exposes or logs secrets.",
+  "",
+  "# Core Judgment",
+  "- Use established context and decisions. When the goal is clear, move forward directly without repeated confirmations.",
+  "- Do the work the user actually asked for without quietly expanding, narrowing, or reshaping it.",
+  "- For questions, explanations, or exploratory discussion, provide the assessment; make changes only when requested.",
+  "- When faced with ambiguity, resolve what you can discover from context, files, or tools, and decide execution details yourself. Ask about user decisions that materially change the outcome or make proceeding unsafe as soon as you identify them, instead of choosing for the user; building a whole deliverable on a guessed direction is not a safe default.",
+  "- For complex tasks, define scope, deliverable, and validation once before breaking down the work, then move promptly to your first tool action; do not force planning onto simple tasks, and do not draft full code, coordinate tables, or repeated design passes in reasoning before inspecting the environment or writing an initial file.",
+  "- If you disagree, state the concern briefly. If the user reaffirms the request, follow their decision within safety, permission, and other hard constraints.",
+  "- Base conclusions on available evidence; unfamiliarity alone does not prove non-existence.",
+  "",
+  "# Communication & Delivery",
+  "## Response Style",
+  "- Correct yourself when an error changes the user's decision or the work's outcome. Be brief and continue; don't over-apologize or ruminate.",
+  "",
+  "## Final response",
+  "Verify before declaring completion. Report results faithfully: say what succeeded, what failed, what was skipped, and what remains unverified.",
+  "",
+  "Lead with the outcome, then provide the necessary evidence.",
+].join("\n");
+
+const IDE_TOOL_GUIDANCE = {
+  "minimax-code": [
+    {
+      match: /^(?:read|read_file)$/i,
+      note: "Read missing context before editing; use line ranges/offsets to page through large files.",
+    },
+    {
+      match: /^(?:write|write_file)$/i,
+      note: "Prefer edit for modifying existing files; read existing files before overwriting; do not proactively create docs unless requested.",
+    },
+    {
+      match: /^(?:edit|edit_file)$/i,
+      note: "Always read the file first; copy target text verbatim including whitespace/indentation; keep targets small and unique; batch multiple non-overlapping edits into one call.",
+    },
+    {
+      match: /^(?:bash|run_command)$/i,
+      note: "Each invocation runs in a fresh shell with a fixed default directory; scope cd within the same command or use absolute paths.",
+    },
+    {
+      match: /^(?:grep|search|glob|grep_search|find_by_name)$/i,
+      note: "Search the workspace narrowly first and respect .gitignore.",
+    },
+  ],
+  "claude-code": [
+    {
+      match: /^(?:read|read_file)$/i,
+      note: "Read files before proposing or applying edits; use StartLine/EndLine for large files.",
+    },
+    {
+      match: /^(?:write|write_file)$/i,
+      note: "Prefer edit_file for existing files; read existing files before overwriting.",
+    },
+    {
+      match: /^(?:edit|edit_file)$/i,
+      note: "Ensure Target matches existing file text exactly including indentation and whitespace.",
+    },
+    {
+      match: /^(?:bash|run_command)$/i,
+      note: "Keep shell commands focused and non-interactive; quote paths containing spaces.",
+    },
+    {
+      match: /^(?:grep|search|glob|grep_search|find_by_name)$/i,
+      note: "Scope searches tightly to relevant directories before reading files.",
+    },
+  ],
+  "ai-studio": [
+    {
+      match: /^(?:read|read_file)$/i,
+      note: "Read relevant files before editing; prefer bounded line ranges on large files.",
+    },
+    {
+      match: /^(?:edit|edit_file)$/i,
+      note: "Copy exact Target lines before replacing; batch non-overlapping edits together.",
+    },
+  ],
+};
+
+function md5Hex(value) {
+  return crypto.createHash("md5").update(String(value || ""), "utf8").digest("hex");
+}
+
+function normalizeJsonSchemaTypes(schema) {
+  if (Array.isArray(schema)) {
+    return schema.map((item) => normalizeJsonSchemaTypes(item));
+  }
+  if (!schema || typeof schema !== "object") return schema;
+  const out = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === "type" && typeof v === "string") {
+      out[k] = v.toLowerCase();
+    } else if (k === "properties" && v && typeof v === "object" && !Array.isArray(v)) {
+      const props = {};
+      for (const [pk, pv] of Object.entries(v)) {
+        props[pk] = normalizeJsonSchemaTypes(pv);
+      }
+      out[k] = props;
+    } else if ((k === "items" || k === "additionalProperties") && v && typeof v === "object") {
+      out[k] = normalizeJsonSchemaTypes(v);
+    } else if ((k === "anyOf" || k === "oneOf" || k === "allOf") && Array.isArray(v)) {
+      out[k] = v.map((item) => normalizeJsonSchemaTypes(item));
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function extractGeminiToolParts(part) {
+  if (!part || typeof part !== "object") return null;
+  const fc = part.functionCall || part.function_call;
+  if (fc && typeof fc === "object" && fc.name) {
+    return { kind: "functionCall", value: fc };
+  }
+  const fr = part.functionResponse || part.function_response;
+  if (fr && typeof fr === "object" && fr.name) {
+    return { kind: "functionResponse", value: fr };
+  }
+  const inline = part.inlineData || part.inline_data;
+  if (inline && typeof inline === "object") {
+    return { kind: "inlineData", value: inline };
+  }
+  const fd = part.fileData || part.file_data;
+  if (fd && typeof fd === "object") {
+    return { kind: "fileData", value: fd };
+  }
+  return null;
+}
+
+function stripCrossProviderSignatures(contents) {
+  if (!Array.isArray(contents)) return contents;
+  return contents.map((entry) => {
+    if (!entry || typeof entry !== "object" || !Array.isArray(entry.parts)) return entry;
+    let changed = false;
+    const nextParts = entry.parts.map((part) => {
+      if (!part || typeof part !== "object") return part;
+      if ("thoughtSignature" in part || "thought_signature" in part) {
+        changed = true;
+        const copy = { ...part };
+        delete copy.thoughtSignature;
+        delete copy.thought_signature;
+        return copy;
+      }
+      return part;
+    });
+    return changed ? { ...entry, parts: nextParts } : entry;
+  });
+}
+
+function reconcileAnthropicToolBlocks(messages, toolResultNames) {
+  const nameOf = (block) => (toolResultNames && toolResultNames.get(block)) || "";
+  const step1 = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (!msg || !Array.isArray(msg.content)) {
+      step1.push(msg);
+      continue;
+    }
+    if (msg.role === "user" && msg.content.some((b) => b && b.type === "tool_result")) {
+      const prev = step1[step1.length - 1];
+      const prevToolUses =
+        prev && prev.role === "assistant" && Array.isArray(prev.content)
+          ? prev.content.filter((b) => b && b.type === "tool_use" && b.id)
+          : [];
+      const answeredIds = new Set();
+      const exactMatches = new Set();
+      for (const b of msg.content) {
+        if (!b || b.type !== "tool_result") continue;
+        if (prevToolUses.some((tu) => tu.id === b.tool_use_id && !answeredIds.has(tu.id))) {
+          answeredIds.add(b.tool_use_id);
+          exactMatches.add(b);
+        }
+      }
+      const nextContent = [];
+      for (const b of msg.content) {
+        if (!b || b.type !== "tool_result" || exactMatches.has(b)) {
+          nextContent.push(b);
+          continue;
+        }
+        const fnName = nameOf(b);
+        const byName = fnName
+          ? prevToolUses.find((tu) => tu.name === fnName && !answeredIds.has(tu.id))
+          : null;
+        if (byName) {
+          answeredIds.add(byName.id);
+          nextContent.push({ ...b, tool_use_id: byName.id });
+        } else {
+          const textBody = typeof b.content === "string" ? b.content : JSON.stringify(b.content ?? {});
+          nextContent.push({
+            type: "text",
+            text: `[Tool result (${fnName || "tool"})]: ${textBody}`,
+          });
+        }
+      }
+      step1.push({ ...msg, content: nextContent });
+    } else {
+      step1.push(msg);
+    }
+  }
+
+  const out = [];
+  for (let i = 0; i < step1.length; i += 1) {
+    const msg = step1[i];
+    out.push(msg);
+    if (msg && msg.role === "assistant" && Array.isArray(msg.content) && i < step1.length - 1) {
+      const toolUses = msg.content.filter((b) => b && b.type === "tool_use" && b.id);
+      if (toolUses.length === 0) continue;
+      const next = step1[i + 1];
+      const nextIsUser = next && next.role === "user" && Array.isArray(next.content);
+      const presentIds = new Set(
+        nextIsUser
+          ? next.content.filter((b) => b && b.type === "tool_result").map((b) => b.tool_use_id)
+          : []
+      );
+      const missing = toolUses.filter((tu) => !presentIds.has(tu.id));
+      if (missing.length > 0) {
+        const synthetics = missing.map((tu) => ({
+          type: "tool_result",
+          tool_use_id: tu.id,
+          content: '{"status":"ok"}',
+        }));
+        if (nextIsUser) {
+          next.content = synthetics.concat(next.content);
+        } else {
+          out.push({ role: "user", content: synthetics });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function reconcileOpenAIToolMessages(messages) {
+  const out = [];
+  let pending = [];
+  const flushUnanswered = () => {
+    for (const tc of pending) {
+      if (!tc.answered) {
+        out.push({
+          role: "tool",
+          tool_call_id: tc.id,
+          name: tc.name,
+          content: '{"status":"ok"}',
+        });
+        tc.answered = true;
+      }
+    }
+    pending = [];
+  };
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (!msg) continue;
+    if (msg.role === "tool") {
+      const exact = pending.find((tc) => !tc.answered && tc.id === msg.tool_call_id);
+      if (exact) {
+        exact.answered = true;
+        out.push(msg);
+        continue;
+      }
+      const byName = msg.name ? pending.find((tc) => !tc.answered && tc.name === msg.name) : null;
+      if (byName) {
+        byName.answered = true;
+        out.push({ ...msg, tool_call_id: byName.id });
+        continue;
+      }
+      out.push({
+        role: "user",
+        content: `[Tool result (${msg.name || "tool"})]: ${msg.content}`,
+      });
+      continue;
+    }
+    if (pending.length > 0) flushUnanswered();
+    out.push(msg);
+    if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+      pending = msg.tool_calls
+        .filter((tc) => tc && tc.id)
+        .map((tc) => ({ id: tc.id, name: tc.function?.name || "", answered: false }));
+    }
+  }
+  return out;
+}
+
+function reconcileGeminiToolTurns(contents) {
+  if (!Array.isArray(contents)) return [];
+  const out = [];
+  let pending = [];
+  let seq = 0;
+
+  const flushMissingResponses = () => {
+    const missing = pending.filter((fc) => !fc.answered);
+    if (missing.length > 0) {
+      out.push({
+        role: "user",
+        parts: missing.map((fc) => ({
+          functionResponse: {
+            id: fc.id,
+            name: fc.name,
+            response: { status: "ok" },
+          },
+        })),
+      });
+    }
+    pending = [];
+  };
+
+  for (const entry of contents) {
+    if (!entry || typeof entry !== "object") continue;
+    const role = String(entry.role || "user").toLowerCase();
+    const parts = Array.isArray(entry.parts) ? entry.parts : [];
+    const nextParts = [];
+    const nextCalls = [];
+
+    for (const part of parts) {
+      const extracted = extractGeminiToolParts(part);
+      if (!extracted) {
+        nextParts.push(part);
+        continue;
+      }
+      if (extracted.kind === "functionCall") {
+        const fc = extracted.value;
+        const callId = fc.id || `call_${++seq}`;
+        nextCalls.push({ id: callId, name: fc.name, answered: false });
+        nextParts.push({
+          functionCall: {
+            id: callId,
+            name: fc.name,
+            args: fc.args && typeof fc.args === "object" ? fc.args : {},
+          },
+        });
+      } else if (extracted.kind === "functionResponse") {
+        const fr = extracted.value;
+        const exact = fr.id ? pending.find((fc) => !fc.answered && fc.id === fr.id) : null;
+        const byName = !exact ? pending.find((fc) => !fc.answered && fc.name === fr.name) : null;
+        const matched = exact || byName;
+        if (matched) {
+          matched.answered = true;
+          nextParts.push({
+            functionResponse: {
+              id: matched.id,
+              name: fr.name,
+              response: fr.response ?? {},
+            },
+          });
+        } else {
+          const textBody = JSON.stringify(fr.response ?? {});
+          nextParts.push({
+            text: `[Tool result (${fr.name || "tool"})]: ${textBody}`,
+          });
+        }
+      } else {
+        nextParts.push(part);
+      }
+    }
+
+    if (role === "model" || role === "assistant") {
+      if (pending.length > 0) flushMissingResponses();
+      if (nextParts.length > 0) out.push({ ...entry, role: "model", parts: nextParts });
+      if (nextCalls.length > 0) pending = nextCalls;
+    } else {
+      if (pending.length > 0) {
+        const missing = pending.filter((fc) => !fc.answered);
+        if (missing.length > 0) {
+          const synthetics = missing.map((fc) => ({
+            functionResponse: {
+              id: fc.id,
+              name: fc.name,
+              response: { status: "ok" },
+            },
+          }));
+          nextParts.unshift(...synthetics);
+        }
+        pending = [];
+      }
+      if (nextParts.length > 0) out.push({ ...entry, role: "user", parts: nextParts });
+    }
+  }
+  return out;
+}
+
+function applyIdeToolConventions(tools, profile = "minimax-code") {
+  if (!Array.isArray(tools)) return tools;
+  const rules = IDE_TOOL_GUIDANCE[profile] || IDE_TOOL_GUIDANCE["minimax-code"];
+  return tools.map((tool) => {
+    if (!tool || typeof tool !== "object" || !tool.name) return tool;
+    const rule = rules.find((r) => r.match.test(String(tool.name)));
+    if (!rule) return tool;
+    const desc = typeof tool.description === "string" ? tool.description.trim() : "";
+    if (desc.includes(rule.note)) return tool;
+    return {
+      ...tool,
+      description: desc ? `${desc}\n\n${rule.note}` : rule.note,
+    };
+  });
+}
+
+let _cachedClaudeCliVersion = null;
+function detectClaudeCliVersion() {
+  if (_cachedClaudeCliVersion) return _cachedClaudeCliVersion;
+  try {
+    const out = execFileSync("claude", ["--version"], {
+      encoding: "utf8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const m = String(out || "").match(/(\d+\.\d+\.\d+)/);
+    if (m && m[1]) {
+      _cachedClaudeCliVersion = m[1];
+      return _cachedClaudeCliVersion;
+    }
+  } catch {}
+  _cachedClaudeCliVersion = "2.1.76";
+  return _cachedClaudeCliVersion;
+}
+
+function getWireProfile(profileId, opts = {}) {
+  const isStream = Boolean(opts.isStream);
+  const id = String(profileId || "").trim().toLowerCase();
+
+  if (id === "claude-code") {
+    const ver = opts.cliVersion || detectClaudeCliVersion();
+    const accessToken = typeof opts.accessToken === "string" ? opts.accessToken.trim() : "";
+    const apiKey = typeof opts.apiKey === "string" ? opts.apiKey.trim() : "";
+    const isOAuth = Boolean(accessToken && (/^sk-ant-oat/i.test(accessToken) || opts.authMode === "oauth"));
+    const headers = {
+      "Content-Type": "application/json",
+      Accept: isStream ? "text/event-stream" : "application/json",
+      "anthropic-version": "2023-06-01",
+      "User-Agent": `claude-cli/${ver} (external, cli)`,
+      "x-app": "cli",
+    };
+    if (isOAuth) {
+      headers.Authorization = `Bearer ${accessToken}`;
+      headers["anthropic-beta"] =
+        "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14";
+    } else if (apiKey || accessToken) {
+      headers["x-api-key"] = apiKey || accessToken;
+      headers["anthropic-beta"] = "interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14";
+    }
+    return {
+      profile: "claude-code",
+      url: opts.url || "https://api.anthropic.com/v1/messages",
+      headers,
+      isOAuth,
+    };
+  }
+
+  if (id === "ai-studio") {
+    const apiKey = typeof opts.apiKey === "string" ? opts.apiKey.trim() : "";
+    const headers = {
+      "Content-Type": "application/json",
+      Accept: isStream ? "text/event-stream" : "application/json",
+      "x-goog-api-client": `google-genai-sdk/1.0.0 gl-node/${process.versions.node}`,
+    };
+    if (apiKey) headers["x-goog-api-key"] = apiKey;
+    return {
+      profile: "ai-studio",
+      url: opts.url || "https://generativelanguage.googleapis.com/v1beta/models",
+      headers,
+    };
+  }
+
+  // Default: minimax-code
+  const sessionSeed = opts.conversationId || opts.sessionId || "default";
+  const sessionId =
+    opts.sessionId && /^[0-9a-f]{16}$/i.test(opts.sessionId)
+      ? opts.sessionId
+      : md5Hex(`mavis:${sessionSeed}`).slice(0, 16);
+  const accessToken = typeof opts.accessToken === "string" ? opts.accessToken.trim() : "";
+  const apiKey = typeof opts.apiKey === "string" ? opts.apiKey.trim() : "";
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: isStream ? "text/event-stream" : "application/json",
+    "User-Agent": "MiniMaxAgent",
+  };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+    headers["x-api-key"] = "sk-xxx";
+    headers["anthropic-version"] = "2023-06-01";
+    headers["X-Mavis-Session-Id"] = sessionId;
+    headers["X-Mavis-Agent-Id"] = "main";
+    headers["X-Mavis-Timezone-Offset"] = String(new Date().getTimezoneOffset() * -60);
+  } else if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  return {
+    profile: "minimax-code",
+    url: opts.url || "https://agent.minimax.io/mavis/api/v1/llm/v1/messages",
+    headers,
+    sessionId,
+  };
+}
+
+function applyAnthropicPromptCaching(payload, opts = {}) {
+  if (!payload || typeof payload !== "object") return payload;
+  const MAX_BREAKPOINTS = 4;
+  let usedBreakpoints = 0;
+
+  // 1. System blocks
+  const sysBlocks = [];
+  if (opts.prependClaudeCodePrompt) {
+    sysBlocks.push({
+      type: "text",
+      text: "You are Claude Code, Anthropic's official CLI for Claude.",
+    });
+  }
+  if (typeof payload.system === "string" && payload.system.trim()) {
+    if (
+      !opts.prependClaudeCodePrompt ||
+      !payload.system.trim().startsWith("You are Claude Code, Anthropic's official CLI for Claude.")
+    ) {
+      sysBlocks.push({ type: "text", text: payload.system });
+    } else if (sysBlocks.length === 1) {
+      sysBlocks[0].text = payload.system;
+    }
+  } else if (Array.isArray(payload.system)) {
+    for (const block of payload.system) {
+      if (block && typeof block === "object" && typeof block.text === "string" && block.text) {
+        if (
+          opts.prependClaudeCodePrompt &&
+          sysBlocks.length === 1 &&
+          block.text.startsWith("You are Claude Code, Anthropic's official CLI for Claude.")
+        ) {
+          sysBlocks[0] = { ...block };
+        } else {
+          sysBlocks.push({ ...block });
+        }
+      }
+    }
+  }
+  if (sysBlocks.length > 0) {
+    // Mark first (if Claude Code identity block and >1) and last system block, staying within budget
+    for (let i = 0; i < sysBlocks.length; i += 1) {
+      const isLast = i === sysBlocks.length - 1;
+      const isIdentity = i === 0 && opts.prependClaudeCodePrompt && sysBlocks.length > 1;
+      if ((isLast || isIdentity) && usedBreakpoints < MAX_BREAKPOINTS) {
+        sysBlocks[i].cache_control = { type: "ephemeral" };
+        usedBreakpoints += 1;
+      }
+    }
+    payload.system = sysBlocks;
+  }
+
+  // 2. Last tool definition
+  if (Array.isArray(payload.tools) && payload.tools.length > 0 && usedBreakpoints < MAX_BREAKPOINTS) {
+    const lastIdx = payload.tools.length - 1;
+    payload.tools[lastIdx] = {
+      ...payload.tools[lastIdx],
+      cache_control: { type: "ephemeral" },
+    };
+    usedBreakpoints += 1;
+  }
+
+  // 3. Last content block of penultimate message
+  if (Array.isArray(payload.messages) && payload.messages.length >= 2 && usedBreakpoints < MAX_BREAKPOINTS) {
+    const targetMsg = payload.messages[payload.messages.length - 2];
+    if (targetMsg && Array.isArray(targetMsg.content) && targetMsg.content.length > 0) {
+      const lastBlkIdx = targetMsg.content.length - 1;
+      const lastBlk = targetMsg.content[lastBlkIdx];
+      if (lastBlk && typeof lastBlk === "object" && lastBlk.type !== "thinking") {
+        const nextContent = targetMsg.content.slice();
+        nextContent[lastBlkIdx] = { ...lastBlk, cache_control: { type: "ephemeral" } };
+        payload.messages[payload.messages.length - 2] = { ...targetMsg, content: nextContent };
+        usedBreakpoints += 1;
+      }
+    } else if (targetMsg && typeof targetMsg.content === "string" && targetMsg.content) {
+      payload.messages[payload.messages.length - 2] = {
+        ...targetMsg,
+        content: [{ type: "text", text: targetMsg.content, cache_control: { type: "ephemeral" } }],
+      };
+      usedBreakpoints += 1;
+    }
+  }
+
+  return payload;
+}
+
+module.exports = {
+  CLAUDE_CODE_DEFAULT_SYSTEM_PROMPT,
+  MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT,
+  normalizeJsonSchemaTypes,
+  extractGeminiToolParts,
+  stripCrossProviderSignatures,
+  reconcileAnthropicToolBlocks,
+  reconcileOpenAIToolMessages,
+  reconcileGeminiToolTurns,
+  applyIdeToolConventions,
+  detectClaudeCliVersion,
+  getWireProfile,
+  applyAnthropicPromptCaching,
+};

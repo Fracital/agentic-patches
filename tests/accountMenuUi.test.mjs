@@ -836,7 +836,7 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   // Unique gradient ID helper present and used
   assert.match(src, /function uniqueLogoSvg\(/);
   assert.match(src, /uniqueLogoSvg\(logoSvg\)/);
-  assert.match(src, /uniqueLogoSvg\(MINIMAX_LOGO_SVG\)/);
+  assert.match(src, /uniqueLogoSvg\(KALI_LOGO_SVG\)/);
 
   // Fallback catalog in populateBaseModelSelect has no duplicate IDs
   const popBody = extractFunctionBody(src, "populateBaseModelSelect");
@@ -846,7 +846,26 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
   // tokenmaxxing mod toggle + Add Account modal sign-in button + always-enabled Close button
   assert.match(src, /tokenmaxxing:\s*true/);
   assert.match(src, /id:\s*"tokenmaxxing"/);
-  assert.match(src, /Sign in to Gemini, MiniMax, or Tokenmaxxing\./);
+  assert.match(src, /CLAUDE_LOGO_SVG/);
+  assert.match(src, /AISTUDIO_LOGO_SVG/);
+  assert.match(src, /CLAUDE_LOGO_DATA_URI/);
+  assert.match(src, /AISTUDIO_LOGO_DATA_URI/);
+  assert.match(src, /function buildProviderAccountRow\(/);
+  for (const rowFn of ["buildMinimaxAccountRow", "buildProviderAccountRow", "buildTokenmaxxingAccountRow"]) {
+    const start = src.indexOf(`function ${rowFn}(`);
+    const end = src.indexOf("\n    return row;\n  }", start);
+    const body = src.slice(start, end);
+    assert.doesNotMatch(body, /iconWrap/, `${rowFn} must not inject iconWrap`);
+    assert.doesNotMatch(body, /_LOGO_SVG/, `${rowFn} must not inject provider SVGs`);
+  }
+  assert.match(src, /function ensureProvidersStateLoaded\(/);
+  assert.match(src, /Sign in to Gemini, Claude, AI Studio, MiniMax, or Tokenmaxxing\./);
+  assert.match(src, /Sign in with Claude/);
+  assert.match(src, /Sign in with AI Studio/);
+  assert.match(src, /\/_agy\/providers\/state/);
+  assert.match(src, /Import ~\/\.claude\/\.credentials\.json/);
+  assert.match(css, /\.agy-acct-plan\[data-plan="claude"\]/);
+  assert.match(css, /\.agy-acct-plan\[data-plan="aistudio"\]/);
   assert.match(src, /Sign in with Tokenmaxxing/);
   assert.match(src, /\/_agy\/tokenmaxxing\/login\/start/);
   assert.match(src, /\/_agy\/tokenmaxxing\/login\/status/);
@@ -962,10 +981,24 @@ test("thinking-level selector, unified usage rows, tokenmaxxing mod, and UI clea
     "getPersonaBaseLabel",
     "MINIMAX_LOGO_SVG",
     "KALI_LOGO_SVG",
+    "CLAUDE_LOGO_SVG",
+    "AISTUDIO_LOGO_SVG",
     "MINIMAX_LOGO_DATA_URI",
     "KALI_LOGO_DATA_URI",
+    "CLAUDE_LOGO_DATA_URI",
+    "AISTUDIO_LOGO_DATA_URI",
     `${src.slice(helperStart, helperEnd)}\nreturn { isMinimaxAdaptiveOnlyModel, getAvailableThinkingLevels, getActiveThinkingLevel, resolvePersonaDisplayInfo };`
-  )((_s, b) => (b === "native" ? "Native Agent" : b.replace(/^minimax:/, "")), "<svg/>", "<svg/>", "data:mm", "data:kali");
+  )(
+    (_s, b) => (b === "native" ? "Native Agent" : b.replace(/^(?:minimax|claude|aistudio):/, "")),
+    "<svg/>",
+    "<svg/>",
+    "<svg/>",
+    "<svg/>",
+    "data:mm",
+    "data:kali",
+    "data:claude",
+    "data:ais"
+  );
 
   const state = {
     thinkingLevel: "high",
