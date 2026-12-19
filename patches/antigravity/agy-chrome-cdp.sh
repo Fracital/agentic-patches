@@ -5,7 +5,15 @@ PROFILE_DIR="/home/dev/.local/share/agy-chrome-cdp-chromium"
 CHROME_CFG_DIR="/home/dev/.config/google-chrome"
 ACTIVE_PORT_FILE="${CHROME_CFG_DIR}/DevToolsActivePort"
 CDP_PORT="9222"
-CHROME_BIN="/home/dev/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome"
+PATCHRIGHT_DIR="${AGY_CDP_PATCHRIGHT_DIR:-/home/dev/.local/share/agy-patchright}"
+NODE_BIN="$(command -v node || echo /home/dev/.local/opt/node/bin/node)"
+if [[ -n "${AGY_CDP_CHROME_BIN:-}" ]]; then
+  CHROME_BIN="${AGY_CDP_CHROME_BIN}"
+elif [[ -x "/usr/bin/google-chrome-stable" ]]; then
+  CHROME_BIN="/usr/bin/google-chrome-stable"
+else
+  CHROME_BIN="/home/dev/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome"
+fi
 
 mkdir -p "${PROFILE_DIR}" "${CHROME_CFG_DIR}"
 rm -f "${PROFILE_DIR}/SingletonLock" "${PROFILE_DIR}/SingletonCookie" "${PROFILE_DIR}/SingletonSocket" 2>/dev/null || true
@@ -83,34 +91,77 @@ fi
 export LIBGL_ALWAYS_SOFTWARE=1
 export GALLIUM_DRIVER=llvmpipe
 
-"${CHROME_BIN}" \
-  --user-data-dir="${PROFILE_DIR}" \
-  --remote-debugging-port="${CDP_PORT}" \
-  --remote-debugging-address=127.0.0.1 \
-  --disable-gpu \
-  --disable-gpu-compositing \
-  --disable-features=Vulkan,VulkanFromANGLE,WebGPU,VaapiVideoDecoder,Translate,MediaRouter,OptimizationHints \
-  --disable-blink-features=AutomationControlled \
-  --disable-extensions \
-  --disable-sync \
-  --disable-background-networking \
-  --disable-component-update \
-  --disable-default-apps \
-  --disable-breakpad \
-  --disable-crash-reporter \
-  --mute-audio \
-  --no-pings \
-  --metrics-recording-only \
-  --disk-cache-size=67108864 \
-  --renderer-process-limit=4 \
-  --window-size=1280,900 \
-  --no-first-run \
-  --no-default-browser-check \
-  --disable-dev-shm-usage \
-  --disable-background-timer-throttling \
-  --password-store=basic \
-  about:blank </dev/null &
-CHROME_PID=$!
+CHROME_ARGS=(
+  --remote-debugging-port="${CDP_PORT}"
+  --remote-debugging-address=127.0.0.1
+  --disable-gpu
+  --disable-gpu-compositing
+  --disable-features=Vulkan,VulkanFromANGLE,WebGPU,VaapiVideoDecoder,Translate,MediaRouter,OptimizationHints
+  --disable-blink-features=AutomationControlled
+  --disable-extensions
+  --disable-sync
+  --disable-background-networking
+  --disable-component-update
+  --disable-default-apps
+  --disable-breakpad
+  --disable-crash-reporter
+  --mute-audio
+  --no-pings
+  --metrics-recording-only
+  --disk-cache-size=67108864
+  --renderer-process-limit=4
+  --window-size=1280,900
+  --no-first-run
+  --no-default-browser-check
+  --disable-dev-shm-usage
+  --disable-background-timer-throttling
+  --password-store=basic
+)
+
+if [[ "${AGY_CDP_USE_PATCHRIGHT:-1}" != "0" && -d "${PATCHRIGHT_DIR}/node_modules/patchright" && -x "${NODE_BIN}" ]]; then
+  echo "agy-chrome-cdp: launching via Patchright (${CHROME_BIN}) on DISPLAY=${DISPLAY}" >&2
+  NODE_PATH="${PATCHRIGHT_DIR}/node_modules" \
+  AGY_CDP_PROFILE_DIR="${PROFILE_DIR}" \
+  AGY_CDP_EXEC_PATH="${CHROME_BIN}" \
+  "${NODE_BIN}" -e '
+const { chromium } = require("patchright");
+(async () => {
+  const profileDir = process.env.AGY_CDP_PROFILE_DIR;
+  const executablePath = process.env.AGY_CDP_EXEC_PATH;
+  const args = process.argv.slice(1);
+  const context = await chromium.launchPersistentContext(profileDir, {
+    executablePath,
+    headless: false,
+    viewport: null,
+    ignoreDefaultArgs: ["--enable-automation"],
+    args,
+  });
+  let closing = false;
+  const shutdown = async () => {
+    if (closing) return;
+    closing = true;
+    try { await context.close(); } catch {}
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  context.on("close", () => {
+    if (!closing) process.exit(0);
+  });
+})().catch((err) => {
+  console.error("agy-chrome-cdp: patchright launch failed:", err && err.stack ? err.stack : err);
+  process.exit(1);
+});
+' -- "${CHROME_ARGS[@]}" </dev/null &
+  CHROME_PID=$!
+else
+  echo "agy-chrome-cdp: launching directly (${CHROME_BIN}) on DISPLAY=${DISPLAY}" >&2
+  "${CHROME_BIN}" \
+    --user-data-dir="${PROFILE_DIR}" \
+    "${CHROME_ARGS[@]}" \
+    about:blank </dev/null &
+  CHROME_PID=$!
+fi
 
 # Publish DevToolsActivePort atomically from /json/version so chrome-devtools-mcp --autoConnect
 # always finds the live loopback WebSocket endpoint (Chromium 158 skips writing the file when
