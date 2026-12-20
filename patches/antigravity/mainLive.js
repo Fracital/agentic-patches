@@ -266,6 +266,42 @@ function buildNativeMenuTemplate(items, onSelect) {
   return out;
 }
 
+function popupNativeContextMenu(electronMod, items, targetWin = null, req = null) {
+  const menuApi = electronMod?.Menu;
+  if (!menuApi || typeof menuApi.buildFromTemplate !== "function") {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = (id) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      resolve(id || null);
+    };
+    if (req && typeof req.once === "function") {
+      req.once("close", () => finish(null));
+    }
+    timer = setTimeout(() => finish(null), 60_000);
+    timer.unref?.();
+    try {
+      const template = buildNativeMenuTemplate(items, (id) => finish(id));
+      const menu = menuApi.buildFromTemplate(template);
+      const popupOpts = { callback: () => finish(null) };
+      if (targetWin && !targetWin.isDestroyed?.()) {
+        popupOpts.window = targetWin;
+      }
+      menu.popup(popupOpts);
+    } catch {
+      finish(null);
+    }
+  });
+}
+
 function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
   return `(() => {
     const BASE = ${JSON.stringify(baseUrl)};
@@ -977,33 +1013,7 @@ function createHotMultiMonitorService(ctx, opts = {}) {
             if (!targetWin) {
               targetWin = candidateWins.find((w) => w && !w.isDestroyed?.()) || null;
             }
-            const clickedId = await new Promise((resolve) => {
-              let settled = false;
-              let timer = null;
-              const finish = (id) => {
-                if (settled) return;
-                settled = true;
-                if (timer) {
-                  clearTimeout(timer);
-                  timer = null;
-                }
-                resolve(id || null);
-              };
-              req.once("close", () => finish(null));
-              timer = setTimeout(() => finish(null), 60_000);
-              timer.unref?.();
-              try {
-                const template = buildNativeMenuTemplate(items, (id) => finish(id));
-                const menu = menuApi.buildFromTemplate(template);
-                const popupOpts = { callback: () => finish(null) };
-                if (targetWin && !targetWin.isDestroyed?.()) {
-                  popupOpts.window = targetWin;
-                }
-                menu.popup(popupOpts);
-              } catch {
-                finish(null);
-              }
-            });
+            const clickedId = await popupNativeContextMenu(electronMod, items, targetWin, req);
             if (!res.writableEnded) {
               sendJson(200, { ok: true, clickedId });
             }
@@ -1376,16 +1386,29 @@ function installProxyApiIpcBridge(electronOverride = null, portOverride = null) 
       typeof ipcMain._invokeHandlers.get === "function"
     ) {
       const existing = ipcMain._invokeHandlers.get(channel);
-      if (typeof existing === "function" && existing.__agySupportsProxyApi === true) {
-        // customPatches already routes __agy_proxy_api__ per-sender (remote hub vs local proxy).
-        return true;
-      }
       if (typeof existing === "function" && !existing.__agyProxyApiWrapper) {
         globalThis.__agyOrigListProviderModelsHandler = existing;
       }
     }
     const wrappedHandler = async (event, provider, opts) => {
+      if (provider === "__agy_native_context_menu__") {
+        let senderWin = null;
+        try {
+          if (event?.sender && typeof electronMod?.BrowserWindow?.fromWebContents === "function") {
+            senderWin = electronMod.BrowserWindow.fromWebContents(event.sender);
+          }
+          if (!senderWin && typeof electronMod?.BrowserWindow?.getFocusedWindow === "function") {
+            senderWin = electronMod.BrowserWindow.getFocusedWindow();
+          }
+        } catch {}
+        const clickedId = await popupNativeContextMenu(electronMod, opts?.items || [], senderWin);
+        return { ok: true, clickedId };
+      }
       if (provider === "__agy_proxy_api__") {
+        const orig = globalThis.__agyOrigListProviderModelsHandler;
+        if (typeof orig === "function" && orig.__agySupportsProxyApi === true) {
+          return orig(event, provider, opts);
+        }
         const port = portOverride !== null ? Number(portOverride) : await readAccountProxyPortAsync();
         return forwardProxyApiHttp(port, opts || {});
       }
@@ -1396,6 +1419,8 @@ function installProxyApiIpcBridge(electronOverride = null, portOverride = null) 
       return { ok: false, models: [] };
     };
     wrappedHandler.__agyProxyApiWrapper = true;
+    wrappedHandler.__agySupportsProxyApi = true;
+    wrappedHandler.__agySupportsNativeContextMenu = true;
     try { ipcMain.removeHandler(channel); } catch {}
     ipcMain.handle(channel, wrappedHandler);
     return true;
@@ -1692,6 +1717,7 @@ module.exports = {
   attachPinnedTabShortcutListener,
   buildHotBridgeInjectScript,
   buildNativeMenuTemplate,
+  popupNativeContextMenu,
   ensureHotMultiMonitor,
   disposeHotMultiMonitor,
   createHotMultiMonitorService,

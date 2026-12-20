@@ -579,6 +579,7 @@
     let lsConversations = [];
     let knownPinnedTabs = loadKnownPinnedTabs();
     let pendingRemovedTabs = new Map();
+    let pendingRenames = new Map();
     let lastPinnedCacheSig = "";
     let lastTitleFetchAt = 0;
     let titleFetchInFlight = false;
@@ -944,10 +945,32 @@
       });
     }
 
+    const PENDING_RENAME_TTL_MS = 10000;
+
+    function markPendingRename(convId, title) {
+      const id = normalizeId(convId);
+      const clean = String(title || "").replace(/\s+/g, " ").trim();
+      if (!id || !clean) return;
+      pendingRenames.set(id, { title: clean, expiresAt: Date.now() + PENDING_RENAME_TTL_MS });
+    }
+
+    function getPendingRename(convId) {
+      const id = normalizeId(convId);
+      if (!id || pendingRenames.size === 0) return "";
+      const entry = pendingRenames.get(id);
+      if (!entry) return "";
+      if (Date.now() >= entry.expiresAt) {
+        pendingRenames.delete(id);
+        return "";
+      }
+      return entry.title;
+    }
+
     function renameConversation(convId, newTitle) {
       const id = normalizeId(convId);
       const clean = String(newTitle || "").replace(/\s+/g, " ").trim();
       if (!id || !clean) return;
+      markPendingRename(id, clean);
       if (cacheTabTitle(id, clean)) persistTitleCache();
       if (knownPinnedTabs.has(id)) {
         knownPinnedTabs.set(id, { ...knownPinnedTabs.get(id), title: clean });
@@ -960,12 +983,37 @@
           tabs: dataOverride.tabs.map((t) => (normalizeId(t.id) === id ? { ...t, title: clean } : t)),
         };
       }
+      const store = getConversationStore();
+      let nextRev = 0;
+      if (store && typeof store.applyDelta === "function") {
+        try {
+          nextRev = (typeof store.getRev === "function" ? store.getRev() : 0) + 1;
+          store.applyDelta({ id, title: clean, annotations: { title: clean } }, nextRev);
+        } catch {}
+      }
       lastRenderSignature = "";
       render();
       void callConversationRpc("UpdateConversation", {
         conversationId: id,
         annotations: { title: clean },
-      }).catch(() => {});
+      })
+        .then((res) => {
+          if (res && typeof window !== "undefined") {
+            try {
+              const mmBridge = window.agyMultiMonitorBridge;
+              if (mmBridge && typeof mmBridge.publishConversationDelta === "function") {
+                void Promise.resolve(
+                  mmBridge.publishConversationDelta({
+                    type: "delta",
+                    rev: nextRev || (typeof store?.getRev === "function" ? store.getRev() + 1 : 1),
+                    delta: { id, title: clean, annotations: { title: clean } },
+                  })
+                ).catch(() => {});
+              }
+            } catch {}
+          }
+        })
+        .catch(() => {});
     }
 
     const PENDING_REMOVE_TTL_MS = 8000;
@@ -1081,7 +1129,16 @@
         const id = normalizeId(conv.id || conv.cascadeId || conv.conversationId);
         if (!id) continue;
         const rawTitle = String(conv.annotations?.title || conv.title || "").replace(/\s+/g, " ").trim();
-        if (isRealTitle(rawTitle) && cacheTabTitle(id, rawTitle)) dirty = true;
+        const pendingTitle = getPendingRename(id);
+        let effectiveTitle = rawTitle;
+        if (pendingTitle) {
+          if (rawTitle === pendingTitle) {
+            pendingRenames.delete(id);
+          } else {
+            effectiveTitle = pendingTitle;
+          }
+        }
+        if (isRealTitle(effectiveTitle) && cacheTabTitle(id, effectiveTitle)) dirty = true;
         const runState = String(conv.state?.runState || conv.runState || "").toUpperCase();
         const rawUpdated =
           conv.updateTime ||
@@ -1106,7 +1163,7 @@
         }
         nextList.push({
           id,
-          title: isRealTitle(rawTitle) ? rawTitle : titleCache.get(id) || "",
+          title: isRealTitle(effectiveTitle) ? effectiveTitle : titleCache.get(id) || "",
           pinned: isPinned,
           running: Boolean(conv.running) || runState.includes("RUNNING"),
           hasTasks: Boolean(
@@ -4618,8 +4675,15 @@
     }
 
     function openNativeContextMenu(target, { kind, mmInfo, orderedPinnedIds }) {
-      const bridge = typeof window !== "undefined" ? window.agyMultiMonitorBridge : null;
-      if (!bridge || typeof bridge.showNativeContextMenu !== "function") return false;
+      const mmBridge = typeof window !== "undefined" ? window.agyMultiMonitorBridge : null;
+      const acctBridge = typeof window !== "undefined" ? window.agyAccountBridge : null;
+      const invokeNativeMenu =
+        mmBridge && typeof mmBridge.showNativeContextMenu === "function"
+          ? (menuItems) => mmBridge.showNativeContextMenu(menuItems)
+          : acctBridge && typeof acctBridge.listProviderModels === "function"
+            ? (menuItems) => acctBridge.listProviderModels("__agy_native_context_menu__", { items: menuItems })
+            : null;
+      if (!invokeNativeMenu) return false;
       const items = [];
       const actions = new Map();
       let seq = 0;
@@ -4795,7 +4859,7 @@
       }
 
       try {
-        void Promise.resolve(bridge.showNativeContextMenu(items))
+        void Promise.resolve(invokeNativeMenu(items))
           .then((res) => {
             const clickedId = res && typeof res.clickedId === "string" ? res.clickedId : "";
             if (clickedId && actions.has(clickedId)) {
@@ -5901,6 +5965,7 @@
       cachedLeftTrackWidth = 0;
       measuredTabWidths.clear();
       pendingRemovedTabs.clear();
+      pendingRenames.clear();
       tabRefsById.clear();
       cachedSidebarShell = null;
       lastStaticClusterW = "";

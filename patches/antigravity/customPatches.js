@@ -1180,6 +1180,23 @@ function registerIpcHandlers(mgr) {
           requireLocalMgr().getIdentity()
         ),
       "agy-account:listProviderModels": async (event, provider, opts) => {
+        if (provider === "__agy_native_context_menu__") {
+          const ml = loadMainLive();
+          let senderWin = null;
+          try {
+            if (event?.sender && typeof electron?.BrowserWindow?.fromWebContents === "function") {
+              senderWin = electron.BrowserWindow.fromWebContents(event.sender);
+            }
+            if (!senderWin && typeof electron?.BrowserWindow?.getFocusedWindow === "function") {
+              senderWin = electron.BrowserWindow.getFocusedWindow();
+            }
+          } catch {}
+          if (ml && typeof ml.popupNativeContextMenu === "function") {
+            const clickedId = await ml.popupNativeContextMenu(electron, opts?.items || [], senderWin);
+            return { ok: true, clickedId };
+          }
+          return { ok: false, clickedId: null };
+        }
         if (provider === "__agy_proxy_api__") {
           const reqOpts = opts && typeof opts === "object" ? opts : {};
           const apiPath = typeof reqOpts.apiPath === "string" ? reqOpts.apiPath.trim() : "";

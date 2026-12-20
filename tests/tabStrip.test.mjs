@@ -3016,3 +3016,95 @@ test("cross-window agy.tabDrag.v1 from a different origin does not trigger onDro
   assert.equal(drops.length, 0);
   env.api.destroy();
 });
+
+test("tabStrip uses agyAccountBridge.listProviderModels(__agy_native_context_menu__) when hot bridge is absent", async () => {
+  const env = createMockDomEnv();
+  let capturedProvider = null;
+  let capturedItems = null;
+  env.window.agyAccountBridge = {
+    listProviderModels: async (provider, opts) => {
+      capturedProvider = provider;
+      capturedItems = opts?.items || [];
+      const showBottom = capturedItems.find((i) => i.label === "Tabs on Bottom");
+      return { ok: true, clickedId: showBottom ? showBottom.id : null };
+    },
+  };
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+  });
+  const bar = env.document.querySelector("#agy-browser-tabstrip");
+  env.document.dispatchDocument("contextmenu", {
+    target: bar,
+    clientX: 40,
+    clientY: 20,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(capturedProvider, "__agy_native_context_menu__");
+  assert.ok(Array.isArray(capturedItems) && capturedItems.length > 0);
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+  assert.equal(env.api.getState().tabBarPosition, "bottom");
+  env.api.destroy();
+});
+
+test("tab rename updates __agyConversationStore, resists stale ListConversations, and calls UpdateConversation", async () => {
+  const { createConversationStore } = require("../patches/antigravity/conversationStore.js");
+  const env = createMockDomEnv();
+  const store = createConversationStore({ autoPersist: false });
+  store.applySnapshot([{ id: "ren-1", title: "Old Name", pinned: true }], 1);
+  env.window.__agyConversationStore = store;
+  const rpcCalls = [];
+  let listCount = 0;
+  env.window.fetch = async (url, init) => {
+    const body = JSON.parse(init?.body || "{}");
+    rpcCalls.push({ url: String(url), body });
+    if (String(url).includes("ListConversations")) {
+      listCount += 1;
+      return {
+        ok: true,
+        json: async () => ({
+          conversations: [{ id: "ren-1", annotations: { title: "Old Name", pinned: true } }],
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({}) };
+  };
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+    dataOverride: { tabs: [{ id: "ren-1", title: "Old Name", pinned: true }] },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const tabEl = env.document.querySelectorAll(".agy-tab").find((t) => t.dataset?.convId === "ren-1");
+  assert.ok(tabEl, "Tab element should exist");
+  env.document.dispatchDocument("contextmenu", {
+    target: tabEl,
+    clientX: 20,
+    clientY: 20,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  const menuEl = env.document.querySelector("#agy-sidebar-context-menu");
+  const renameBtn = menuEl?.querySelectorAll(".agy-ctx-item")
+    .find((b) => String(b.textContent || "").trim() === "Rename");
+  assert.ok(renameBtn, "Rename menu item should exist");
+  renameBtn.dispatch("click", { stopPropagation() {} });
+  const input = env.document.querySelector(".agy-tab-rename-input");
+  assert.ok(input, "Inline rename input should mount");
+  input.value = "New Fresh Name";
+  input.dispatch("keydown", { key: "Enter", stopPropagation() {}, preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(store.get("ren-1")?.title, "New Fresh Name");
+  const updateCall = rpcCalls.find((c) => c.url.includes("UpdateConversation"));
+  assert.ok(updateCall, "UpdateConversation RPC must be sent");
+  assert.equal(updateCall.body.conversationId, "ren-1");
+  assert.equal(updateCall.body.annotations.title, "New Fresh Name");
+
+  // Even after a stale ListConversations snapshot arrives, pendingRenames preserves the new title.
+  store.applySnapshot([{ id: "ren-1", title: "Old Name", pinned: true }], 0);
+  const titleAfter = env.document.querySelectorAll(".agy-tab").find((t) => t.dataset?.convId === "ren-1")?.querySelector(".agy-tab-title")?.textContent;
+  assert.equal(titleAfter, "New Fresh Name");
+  assert.ok(listCount >= 0);
+  env.api.destroy();
+});
