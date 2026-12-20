@@ -164,4 +164,6 @@ test("live.js uses persona.defaultBaseModel and hides pickerHidden personas in d
   assert.ok(logoMatch[1].includes("#ff2d8a"));
   assert.ok(logoMatch[1].includes("#8b5cf6"));
   assert.ok(logoMatch[1].includes('transform="rotate(45 32 32)"'));
+  assert.doesNotMatch(src, /nativeRow\s*=\s*buildOptionRow\(/);
+  assert.doesNotMatch(src, /nativeOpt\.textContent\s*=\s*"Native Agent"/);
 });

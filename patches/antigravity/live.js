@@ -6789,10 +6789,6 @@
       }
     }
 
-    const nativeOpt = document.createElement("option");
-    nativeOpt.value = "native";
-    nativeOpt.textContent = "Native Agent";
-    selectEl.appendChild(nativeOpt);
     const chosen = selectedBase || "minimax:MiniMax-M4";
     const exists = Array.from(selectEl.options || []).some((o) => o.value === chosen);
     if (!exists && chosen) {
@@ -8166,11 +8162,6 @@
             flyEl.appendChild(bRow);
           }
         }
-        const nativeTarget = `${persona.id}@native`;
-        const isNativeActive = highlightPersonaRows && (activeVariant === nativeTarget || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === "native"));
-        const nativeRow = buildOptionRow(nativeTarget, "Native Agent", isNativeActive, KALI_LOGO_SVG, isOrchestratorSubmenu, flyEl, "", false, { personaBaseModels: { [persona.id]: "native" } });
-        flyEl.appendChild(nativeRow);
-
         const onDocKey = (ev) => {
           if (ev.key === "Escape") closeAllModelFlyouts();
         };
