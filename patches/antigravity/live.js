@@ -14278,6 +14278,19 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   window.addEventListener("pointerdown", onFlyoutPointerGuard, true);
   window.addEventListener("mousedown", onFlyoutPointerGuard, true);
+  const SETTINGS_WHEEL_SCROLLER_SELECTOR =
+    "#agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, [role='dialog'] [data-agy-settings-host='panel']";
+
+  function onSettingsWheelGuard(ev) {
+    if (!ev || ev.ctrlKey) return;
+    const target = ev.target;
+    if (!target || typeof target.closest !== "function") return;
+    const scroller = target.closest(SETTINGS_WHEEL_SCROLLER_SELECTOR);
+    if (!scroller) return;
+    ev.stopPropagation();
+  }
+
+  document.addEventListener("wheel", onSettingsWheelGuard, { capture: true, passive: true });
   document.addEventListener("pointerdown", onGlobalPointerDown, true);
   document.addEventListener("keydown", onGlobalKeyDown, true);
   document.addEventListener("focusin", onComposerInteract, true);
@@ -15093,6 +15106,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     unsubMainChildList();
     window.removeEventListener("pointerdown", onFlyoutPointerGuard, true);
     window.removeEventListener("mousedown", onFlyoutPointerGuard, true);
+    document.removeEventListener("wheel", onSettingsWheelGuard, { capture: true });
     document.removeEventListener("pointerdown", onGlobalPointerDown, true);
     document.removeEventListener("keydown", onGlobalKeyDown, true);
     document.removeEventListener("focusin", onComposerInteract, true);

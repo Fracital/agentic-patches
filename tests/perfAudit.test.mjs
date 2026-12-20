@@ -692,3 +692,12 @@ test("static perf gate: live.js stamps info.contentPane and filters split IDs ag
   assert.match(liveJs, /function filterValidSplitIds\(/);
   assert.match(liveJs, /window\.__agyConversationStore\?\.getList\?\.\(\)/);
 });
+
+test("static perf gate: live.js wires capture-phase passive onSettingsWheelGuard and removes it on cleanup", () => {
+  const liveJs = readPatchFile("live.js");
+  assert.match(liveJs, /function onSettingsWheelGuard\(ev\)/);
+  assert.match(liveJs, /#agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, \[role='dialog'\] \[data-agy-settings-host='panel'\]/);
+  assert.match(liveJs, /document\.addEventListener\("wheel",\s*onSettingsWheelGuard,\s*\{\s*capture:\s*true,\s*passive:\s*true\s*\}\)/);
+  assert.match(liveJs, /document\.removeEventListener\("wheel",\s*onSettingsWheelGuard,\s*\{\s*capture:\s*true\s*\}\)/);
+  assert.match(liveJs, /ev\.stopPropagation\(\)/);
+});
