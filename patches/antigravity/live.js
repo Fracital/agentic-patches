@@ -2513,8 +2513,17 @@
     const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
     const planLabel = getActiveAccountPlanLabel();
     const avatarUrl = getAvatarUrl();
-    const img = bar.querySelector(".agy-sidebar-profile-avatar");
-    if (img instanceof HTMLImageElement && avatarUrl && img.getAttribute("src") !== avatarUrl) {
+    let img = bar.querySelector(".agy-sidebar-profile-avatar");
+    if (avatarUrl && !img) {
+      const leftEl = bar.querySelector(".agy-sidebar-profile-left");
+      if (leftEl && typeof leftEl.prepend === "function") {
+        img = document.createElement("img");
+        img.className = "agy-sidebar-profile-avatar";
+        img.src = avatarUrl;
+        img.alt = "";
+        leftEl.prepend(img);
+      }
+    } else if (img instanceof HTMLImageElement && avatarUrl && img.getAttribute("src") !== avatarUrl) {
       img.src = avatarUrl;
     }
     const nameEl = bar.querySelector(".agy-sidebar-profile-name");
@@ -5717,6 +5726,8 @@
     "shortcuts",
     "notifications",
     "models",
+    "models & usage",
+    "models and usage",
     "environment",
     "browser",
     "agents",
@@ -12141,6 +12152,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const isIgnored = (el) =>
       Boolean(
         el.closest(`#${APPEARANCE_PANEL_ID}`) ||
+          el.closest(`#${MODELS_PERSONA_PANEL_ID}`) ||
           el.closest(`#${ACCOUNTS_VIEW_ID}`) ||
           el.closest(`#${MODS_VIEW_ID}`)
       );
@@ -12242,10 +12254,23 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   const MODELS_PERSONA_PANEL_ID = "agy-models-persona-panel";
+  const MODELS_HEADER_TITLES = ["models & usage", "models and usage", "models"];
+
+  function isModelsNavLabel(label) {
+    const clean = String(label || "").trim().toLowerCase();
+    if (!clean) return false;
+    return (
+      clean === "models" ||
+      clean === "models & usage" ||
+      clean === "models and usage" ||
+      clean.startsWith("models ") ||
+      clean.startsWith("models&")
+    );
+  }
 
   function isModelsPaneActive(info) {
     if (!info || !info.contentPane || accountsTabActive || modsTabActive || mmTabActive) return false;
-    const modBtn = info.siblingBtns?.find((b) => getCleanNavButtonLabel(b) === "models");
+    const modBtn = info.siblingBtns?.find((b) => isModelsNavLabel(getCleanNavButtonLabel(b)));
     if (!modBtn) return false;
     const hasExplicitActiveAttr = (b) => {
       if (!b) return false;
@@ -12265,12 +12290,13 @@ html.agy-custom-theme-active .agy-btn-primary {
     );
     if (otherExplicitlyActive) return false;
     if (hasExplicitActiveAttr(modBtn)) return true;
-    return false;
+    if (isModelsNavLabel(lastClickedSettingsTab)) return true;
+    return Boolean(findNativeSettingsHeaderBlock(info.contentPane, MODELS_HEADER_TITLES));
   }
 
   function syncModelsPersonaPanel(info) {
     const existing = document.getElementById(MODELS_PERSONA_PANEL_ID);
-    if (!info || !info.contentPane || !isModelsPaneActive(info) || !isModEnabled("personaMod")) {
+    if (!info || !info.contentPane || !isModelsPaneActive(info)) {
       if (existing) existing.remove();
       return;
     }
@@ -12281,9 +12307,11 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (existing) existing.remove();
     const panel = document.createElement("div");
     panel.id = MODELS_PERSONA_PANEL_ID;
-    panel.appendChild(buildPersonaModCard());
+    if (isModEnabled("personaMod")) {
+      panel.appendChild(buildPersonaModCard());
+    }
     panel.appendChild(buildSystemPromptsCard());
-    insertPanelIntoNativeSettingsColumn(info.contentPane, panel, ["models"]);
+    insertPanelIntoNativeSettingsColumn(info.contentPane, panel, MODELS_HEADER_TITLES);
     stampSettingsHost(info.contentPane, "panel");
   }
 

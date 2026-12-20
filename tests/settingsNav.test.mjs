@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 
 const LIVE_JS_PATH = path.resolve("/home/dev/src/agentic-patches/patches/antigravity/live.js");
+const LIVE_CSS_PATH = path.resolve("/home/dev/src/agentic-patches/patches/antigravity/live.css");
 
 test("SETTINGS_NAV_LABELS includes Agents, Customizations, and modern settings tabs", () => {
   const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
@@ -184,4 +185,42 @@ test("delegated sidebar click handler resets custom view for dynamically added A
   fire(closeBtn);
 
   assert.deepEqual(calls, ["Agents", "Customizations"]);
+});
+
+test("Settings Accounts .agy-acct-list disables overflow trapping and overscroll contain", () => {
+  const css = fs.readFileSync(LIVE_CSS_PATH, "utf8");
+  const match = css.match(/#agy-settings-accounts-view\s+\.agy-acct-list\s*\{([^}]*)\}/);
+  assert.ok(match, "#agy-settings-accounts-view .agy-acct-list rule must exist");
+  const block = match[1];
+  assert.match(block, /overflow:\s*visible\s*;/);
+  assert.match(block, /overscroll-behavior:\s*auto\s*;/);
+});
+
+test("System Prompts mounts under Models & Usage even when personaMod is off", () => {
+  const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  const fnMatch = src.match(/function isModelsNavLabel\(label\) \{[\s\S]*?\n  \}/);
+  assert.ok(fnMatch, "isModelsNavLabel must exist in live.js");
+  const isModelsNavLabel = new Function(`${fnMatch[0]}\nreturn isModelsNavLabel;`)();
+  assert.equal(isModelsNavLabel("models"), true);
+  assert.equal(isModelsNavLabel("Models & Usage"), true);
+  assert.equal(isModelsNavLabel("Models and Usage"), true);
+  assert.equal(isModelsNavLabel("appearance"), false);
+
+  const syncMatch = src.match(/function syncModelsPersonaPanel\(info\) \{[\s\S]*?\n  \}/);
+  assert.ok(syncMatch, "syncModelsPersonaPanel must exist in live.js");
+  const syncBody = syncMatch[0];
+  assert.match(syncBody, /panel\.appendChild\(buildSystemPromptsCard\(\)\);/);
+  assert.match(syncBody, /if \(isModEnabled\("personaMod"\)\)/);
+  assert.match(syncBody, /insertPanelIntoNativeSettingsColumn\(info\.contentPane,\s*panel,\s*MODELS_HEADER_TITLES\)/);
+  assert.match(src, /const MODELS_HEADER_TITLES = \["models & usage",\s*"models and usage",\s*"models"\];/);
+});
+
+test("Darcy Reed sidebar profile bar enforces horizontal row layout", () => {
+  const css = fs.readFileSync(LIVE_CSS_PATH, "utf8");
+  for (const sel of ["#agy-sidebar-profile-bar", "\\.agy-sidebar-profile-left", "\\.agy-sidebar-profile-text"]) {
+    const m = css.match(new RegExp(`${sel}\\s*\\{([^}]*)\\}`));
+    assert.ok(m, `${sel} CSS rule must exist`);
+    assert.match(m[1], /flex-direction:\s*row\s*!important\s*;/);
+    assert.match(m[1], /flex-wrap:\s*nowrap\s*!important\s*;/);
+  }
 });
