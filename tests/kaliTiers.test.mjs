@@ -67,6 +67,8 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.ok(neon.system.includes("Verify before relaying"));
     assert.ok(neon.system.includes("manage_subagents"));
     assert.ok(neon.system.includes("Discovery-first takeover"));
+    assert.ok(neon.system.includes('TypeName "self"'));
+    assert.ok(neon.system.includes("conversationIds"));
 
     assert.equal(helium.name, "Kali Helium");
     assert.equal(helium.defaultBaseModel, "minimax:MiniMax-M3.1-Flash");
