@@ -3720,3 +3720,113 @@ test("handleMinimaxProxyRequest triggers Stage 3 structural sanitization on pers
   assert.ok(flatText.includes("[Tool call: read_file"));
   assert.ok(flatText.includes("[Tool result:"));
 });
+
+test("createToolNameSanitizer remaps invalid tool names bidirectionally for MiniMax requests and responses", () => {
+  const payload = personaMod.geminiRequestToAnthropicMessages(
+    {
+      request: {
+        contents: [
+          { role: "user", parts: [{ text: "run tools" }] },
+          { role: "model", parts: [{ functionCall: { id: "c1", name: "mcp.read_file", args: { path: "/a" } } }] },
+          { role: "user", parts: [{ functionResponse: { id: "c1", name: "mcp.read_file", response: { ok: true } } }] },
+        ],
+        tools: [
+          {
+            functionDeclarations: [
+              { name: "mcp.read_file", description: "read", parameters: { type: "object", properties: {} } },
+              { name: "ns:run", description: "run", parameters: { type: "object", properties: {} } },
+            ],
+          },
+        ],
+        toolConfig: {
+          functionCallingConfig: { mode: "ANY", allowedFunctionNames: ["mcp.read_file"] },
+        },
+      },
+    },
+    "DeepSeek-Flash"
+  );
+
+  assert.equal(payload.tools[0].name, "mcp_read_file");
+  assert.equal(payload.tools[1].name, "ns_run");
+  assert.equal(payload.tool_choice.name, "mcp_read_file");
+  assert.equal(payload.messages[1].content[0].name, "mcp_read_file");
+  assert.ok(payload.__toolNameMap && payload.__toolNameMap.hasRemaps);
+  assert.equal(JSON.stringify(payload).includes("__toolNameMap"), false);
+
+  const nonStream = personaMod.anthropicResponseToGemini(
+    {
+      content: [{ type: "tool_use", id: "u1", name: "ns_run", input: { cmd: "ls" } }],
+      stop_reason: "tool_use",
+    },
+    "DeepSeek-Flash",
+    payload.__toolNameMap
+  );
+  assert.equal(nonStream.response.candidates[0].content.parts[0].functionCall.name, "ns:run");
+
+  const sseState = { modelVersion: "DeepSeek-Flash", toolNameSanitizer: payload.__toolNameMap };
+  personaMod.anthropicSseEventToGeminiChunk(
+    "content_block_start",
+    { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "u2", name: "mcp_read_file", input: {} } },
+    sseState
+  );
+  const sseEnd = personaMod.anthropicSseEventToGeminiChunk(
+    "content_block_stop",
+    { type: "content_block_stop", index: 0 },
+    sseState
+  );
+  assert.ok(sseEnd && sseEnd.includes('"name":"mcp.read_file"'));
+});
+
+test("handleMinimaxProxyRequest drops tools in Stage 4 rescue when HTTP 400 (2013) persists past Stage 3", async () => {
+  const sentBodies = [];
+  let attempts = 0;
+  const res = {
+    statusCode: 0,
+    writeHead(code) { this.statusCode = code; },
+    write() {},
+    end() {},
+  };
+  const out = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent",
+    reqObj: {
+      request: {
+        contents: [{ role: "user", parts: [{ text: "hello" }] }],
+        tools: [
+          {
+            functionDeclarations: [
+              { name: "mcp.weird_tool", description: "d", parameters: { type: "object", properties: {} } },
+            ],
+          },
+        ],
+      },
+    },
+    persona: null,
+    modelId: "DeepSeek-Flash",
+    authMode: "oauth",
+    accessToken: "tok_2013_stage4",
+    res,
+    usageLogPath: null,
+    fetchImpl: async (_url, opts) => {
+      attempts += 1;
+      sentBodies.push(JSON.parse(opts.body));
+      if (attempts <= 5) {
+        return {
+          ok: false,
+          status: 400,
+          text: async () => '{"type":"error","error":{"type":"invalid_request_error","message":"invalid params, 400 (2013)"}}',
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n',
+      };
+    },
+  });
+  assert.equal(attempts, 6);
+  assert.equal(out.statusCode, 200);
+  const finalBody = sentBodies[sentBodies.length - 1];
+  assert.equal(finalBody.tools, undefined);
+  assert.equal(finalBody.tool_choice, undefined);
+});

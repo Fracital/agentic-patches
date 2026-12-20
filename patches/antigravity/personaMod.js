@@ -88,6 +88,57 @@ function stripThinkingForContextRetry(upstreamBody, protocol, stripAll) {
   }
 }
 
+const VALID_TOOL_NAME_RE = /^[a-zA-Z0-9_-]+$/;
+
+function createToolNameSanitizer(tools = []) {
+  const origToSafe = new Map();
+  const safeToOrig = new Map();
+  const usedSafe = new Set();
+  let hasRemaps = false;
+
+  const register = (rawName) => {
+    const orig = typeof rawName === "string" ? rawName.trim() : "";
+    if (!orig) return "";
+    if (origToSafe.has(orig)) return origToSafe.get(orig);
+    let candidate = VALID_TOOL_NAME_RE.test(orig)
+      ? orig
+      : orig.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/^_+/, "") || "tool";
+    if (usedSafe.has(candidate)) {
+      let n = 2;
+      while (usedSafe.has(`${candidate}_${n}`)) n += 1;
+      candidate = `${candidate}_${n}`;
+    }
+    if (candidate !== orig) hasRemaps = true;
+    usedSafe.add(candidate);
+    origToSafe.set(orig, candidate);
+    safeToOrig.set(candidate, orig);
+    return candidate;
+  };
+
+  if (Array.isArray(tools)) {
+    for (const t of tools) {
+      const name = typeof t === "string" ? t : t?.name || t?.function?.name || "";
+      if (name) register(name);
+    }
+  }
+
+  return {
+    get hasRemaps() {
+      return hasRemaps;
+    },
+    toSafe(name) {
+      const orig = typeof name === "string" ? name.trim() : "";
+      if (!orig) return "";
+      return register(orig);
+    },
+    toOrig(name) {
+      const safe = typeof name === "string" ? name : "";
+      if (!safe) return "";
+      return safeToOrig.get(safe) || safe;
+    },
+  };
+}
+
 function sanitizeUpstreamBodyFor2013(upstreamBody, protocol) {
   if (!upstreamBody || typeof upstreamBody !== "object") return upstreamBody;
   for (const key of ["thinking", "output_config", "reasoning_effort", "tool_choice", "top_k", "top_p", "temperature"]) {
@@ -103,13 +154,14 @@ function sanitizeUpstreamBodyFor2013(upstreamBody, protocol) {
       });
   }
   if (Array.isArray(upstreamBody.tools)) {
+    const sanitizer = createToolNameSanitizer(upstreamBody.tools);
     const cleanedTools = [];
     for (const tool of upstreamBody.tools) {
       if (!tool || typeof tool !== "object") continue;
       if (protocol === "openai") {
         const fn = tool.function && typeof tool.function === "object" ? tool.function : null;
         if (!fn || typeof fn.name !== "string" || !fn.name.trim()) continue;
-        const copyFn = { ...fn };
+        const copyFn = { ...fn, name: sanitizer.toSafe(fn.name) };
         if (!copyFn.parameters || typeof copyFn.parameters !== "object" || Array.isArray(copyFn.parameters)) {
           copyFn.parameters = { type: "object", properties: {} };
         }
@@ -118,7 +170,7 @@ function sanitizeUpstreamBodyFor2013(upstreamBody, protocol) {
         cleanedTools.push(copyTool);
       } else {
         if (typeof tool.name !== "string" || !tool.name.trim()) continue;
-        const copyTool = { ...tool };
+        const copyTool = { ...tool, name: sanitizer.toSafe(tool.name) };
         delete copyTool.cache_control;
         if (!copyTool.input_schema || typeof copyTool.input_schema !== "object" || Array.isArray(copyTool.input_schema)) {
           copyTool.input_schema = { type: "object", properties: {} };
@@ -258,8 +310,11 @@ function writeMinimax2013Diagnostic(upstreamBody, protocol, errText) {
     console.warn(
       `[MiniMax 400 (2013)] model=${summary.model} protocol=${summary.protocol} msgCount=${summary.msgCount} toolsCount=${summary.toolsCount} sysLen=${summary.sysLen} blockTypes=${summary.blockTypes.join(",")}`
     );
-    fs.writeFileSync("/tmp/minimax-2013-last.json", JSON.stringify(summary, null, 2), { mode: 0o600 });
-  } catch {}
+    fs.writeFileSync("/tmp/minimax-2013-last.json", JSON.stringify(summary, null, 2), { mode: 0o644 });
+    return summary;
+  } catch {
+    return null;
+  }
 }
 
 async function readAndRetryContextWindow({
@@ -276,6 +331,7 @@ async function readAndRetryContextWindow({
 }) {
   let resp = initialResp;
   let lastErrText = "";
+  let diagSummary = null;
   const stages = [
     { headroom: 0.62, charsPerToken: 2.2, allowTruncateTail: true, maxOutCap: 16384, stripAllThinking: false },
     { headroom: 0.42, charsPerToken: 1.8, allowTruncateTail: true, minKeep: 2, maxOutCap: 8192, stripAllThinking: true },
@@ -298,13 +354,24 @@ async function readAndRetryContextWindow({
       maxSystemChars: 24000,
       structuralSanitize: true,
     },
+    {
+      headroom: 0.22,
+      charsPerToken: 1.4,
+      allowTruncateTail: true,
+      minKeep: 1,
+      maxOutCap: 4096,
+      stripAllThinking: true,
+      maxSystemChars: 24000,
+      structuralSanitize: true,
+      dropTools: true,
+    },
   ];
   for (let i = 0; i <= stages.length; i += 1) {
-    if (resp.ok) return { upstreamResp: resp, lastErrText: "" };
+    if (resp.ok) return { upstreamResp: resp, lastErrText: "", diagSummary: null };
     lastErrText = await resp.text().catch(() => "");
     if (i === stages.length) {
       if (resp.status === 400 && /\(2013\)/.test(lastErrText)) {
-        writeMinimax2013Diagnostic(upstreamBody, protocol, lastErrText);
+        diagSummary = writeMinimax2013Diagnostic(upstreamBody, protocol, lastErrText);
       }
       break;
     }
@@ -337,6 +404,10 @@ async function readAndRetryContextWindow({
       } else if (protocol === "anthropic") {
         toolCompat.applyAnthropicPromptCaching(upstreamBody, cacheOpts || undefined);
       }
+      if (stage.dropTools) {
+        delete upstreamBody.tools;
+        delete upstreamBody.tool_choice;
+      }
     } else {
       break;
     }
@@ -352,7 +423,7 @@ async function readAndRetryContextWindow({
       break;
     }
   }
-  return { upstreamResp: resp, lastErrText };
+  return { upstreamResp: resp, lastErrText, diagSummary };
 }
 
 const MINIMAX_MODEL_REMAP = {
@@ -2694,6 +2765,7 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
 
   const rawTools = extractGeminiTools(target);
   const tools = options?.useMinimaxCodeToolDefs !== false ? applyMinimaxCodeToolConventions(rawTools) : rawTools;
+  const toolNameSanitizer = createToolNameSanitizer(tools);
   const fcCfg =
     target.toolConfig?.functionCallingConfig || target.tool_config?.function_calling_config || null;
   const fcMode = typeof fcCfg?.mode === "string" ? fcCfg.mode.trim().toUpperCase() : "";
@@ -2701,18 +2773,38 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
     ? (fcCfg.allowedFunctionNames || fcCfg.allowed_function_names).filter((s) => typeof s === "string" && s.trim())
     : [];
 
+  if (Array.isArray(payload.messages)) {
+    for (const msg of payload.messages) {
+      if (!msg || !Array.isArray(msg.content)) continue;
+      for (const blk of msg.content) {
+        if (blk && blk.type === "tool_use" && typeof blk.name === "string" && blk.name.trim()) {
+          blk.name = toolNameSanitizer.toSafe(blk.name);
+        }
+      }
+    }
+  }
+
   if (tools.length > 0 && fcMode !== "NONE") {
     payload.tools = tools.map((t) => ({
-      name: t.name,
+      name: toolNameSanitizer.toSafe(t.name),
       description: t.description,
       input_schema: t.parameters,
     }));
     if (fcMode === "ANY") {
       payload.tool_choice =
-        allowedNames.length === 1 ? { type: "tool", name: allowedNames[0] } : { type: "any" };
+        allowedNames.length === 1
+          ? { type: "tool", name: toolNameSanitizer.toSafe(allowedNames[0]) }
+          : { type: "any" };
     } else if (fcMode === "AUTO") {
       payload.tool_choice = { type: "auto" };
     }
+  }
+  if (toolNameSanitizer.hasRemaps) {
+    Object.defineProperty(payload, "__toolNameMap", {
+      value: toolNameSanitizer,
+      enumerable: false,
+      configurable: true,
+    });
   }
   if (options?.thinkingLevel) {
     applyThinkingLevelToAnthropicPayload(payload, options.thinkingLevel, modelId);
@@ -2833,7 +2925,7 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
           {
             functionCall: {
               id: tb.id,
-              name: tb.name,
+              name: state.toolNameSanitizer ? state.toolNameSanitizer.toOrig(tb.name) : tb.name,
               args,
             },
           },
@@ -2879,7 +2971,7 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
   return null;
 }
 
-function anthropicResponseToGemini(respObj, modelId = "") {
+function anthropicResponseToGemini(respObj, modelId = "", toolNameSanitizer = null) {
   const parts = [];
   const blocks = Array.isArray(respObj?.content) ? respObj.content : [];
   for (const block of blocks) {
@@ -2892,7 +2984,7 @@ function anthropicResponseToGemini(respObj, modelId = "") {
       parts.push({
         functionCall: {
           id: block.id || `toolu_${crypto.randomBytes(6).toString("hex")}`,
-          name: block.name,
+          name: toolNameSanitizer ? toolNameSanitizer.toOrig(block.name) : block.name,
           args: block.input && typeof block.input === "object" ? block.input : {},
         },
       });
@@ -3061,27 +3153,45 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
   }
   const rawTools = extractGeminiTools(target);
   const tools = options?.useMinimaxCodeToolDefs !== false ? applyMinimaxCodeToolConventions(rawTools) : rawTools;
+  const toolNameSanitizer = createToolNameSanitizer(tools);
   const fcCfg =
     target.toolConfig?.functionCallingConfig || target.tool_config?.function_calling_config || null;
   const fcMode = typeof fcCfg?.mode === "string" ? fcCfg.mode.trim().toUpperCase() : "";
   const allowedNames = Array.isArray(fcCfg?.allowedFunctionNames || fcCfg?.allowed_function_names)
     ? (fcCfg.allowedFunctionNames || fcCfg.allowed_function_names).filter((s) => typeof s === "string" && s.trim())
     : [];
+  if (Array.isArray(payload.messages)) {
+    for (const msg of payload.messages) {
+      if (!msg || !Array.isArray(msg.tool_calls)) continue;
+      for (const tc of msg.tool_calls) {
+        if (tc?.function?.name) {
+          tc.function.name = toolNameSanitizer.toSafe(tc.function.name);
+        }
+      }
+    }
+  }
   if (tools.length > 0 && fcMode !== "NONE") {
     payload.tools = tools.map((t) => ({
       type: "function",
-      function: { name: t.name, description: t.description, parameters: t.parameters },
+      function: { name: toolNameSanitizer.toSafe(t.name), description: t.description, parameters: t.parameters },
     }));
     if (fcMode === "ANY") {
       payload.tool_choice =
         allowedNames.length === 1
-          ? { type: "function", function: { name: allowedNames[0] } }
+          ? { type: "function", function: { name: toolNameSanitizer.toSafe(allowedNames[0]) } }
           : "required";
     } else if (fcMode === "AUTO") {
       payload.tool_choice = "auto";
     }
   } else if (fcMode === "NONE") {
     payload.tool_choice = "none";
+  }
+  if (toolNameSanitizer.hasRemaps) {
+    Object.defineProperty(payload, "__toolNameMap", {
+      value: toolNameSanitizer,
+      enumerable: false,
+      configurable: true,
+    });
   }
   if (options?.thinkingLevel) {
     applyThinkingLevelToOpenAIPayload(payload, options.thinkingLevel, modelId);
@@ -3150,7 +3260,7 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
       parts.push({
         functionCall: {
           id: tc.id || `call_${crypto.randomBytes(6).toString("hex")}`,
-          name: tc.name,
+          name: state.toolNameSanitizer ? state.toolNameSanitizer.toOrig(tc.name) : tc.name,
           args,
         },
       });
@@ -3187,7 +3297,7 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
   return makeGeminiSseFrame(parts, extraBase);
 }
 
-function openAIResponseToGemini(respObj, modelId = "") {
+function openAIResponseToGemini(respObj, modelId = "", toolNameSanitizer = null) {
   const choice = Array.isArray(respObj?.choices) ? respObj.choices[0] : null;
   const msg = choice?.message || {};
   const parts = [];
@@ -3210,7 +3320,7 @@ function openAIResponseToGemini(respObj, modelId = "") {
       parts.push({
         functionCall: {
           id: tc.id || `call_${crypto.randomBytes(6).toString("hex")}`,
-          name: tc.function?.name || "",
+          name: toolNameSanitizer ? toolNameSanitizer.toOrig(tc.function?.name || "") : tc.function?.name || "",
           args,
         },
       });
@@ -3907,6 +4017,7 @@ async function handleMinimaxProxyRequest({
   }
 
   let lastErrText = "";
+  let lastDiagSummary = null;
   if (!upstreamResp.ok) {
     const retried = await readAndRetryContextWindow({
       fetchImpl,
@@ -3921,6 +4032,7 @@ async function handleMinimaxProxyRequest({
     });
     upstreamResp = retried.upstreamResp;
     lastErrText = retried.lastErrText;
+    lastDiagSummary = retried.diagSummary || null;
   }
 
   const extractSafeRespHeaders = (resp) => {
@@ -4137,19 +4249,22 @@ async function handleMinimaxProxyRequest({
         JSON.stringify({
           error: `MiniMax upstream returned HTTP ${upstreamResp.status}`,
           detail: errText.slice(0, 600),
+          ...(lastDiagSummary ? { diag: lastDiagSummary } : {}),
         })
       );
     }
     return { statusCode: upstreamResp.status || 502 };
   }
 
+  const toolNameSanitizer = upstreamBody?.__toolNameMap || null;
+
   if (!isStream) {
     try {
       const json = await upstreamResp.json();
       const converted =
         protocol === "anthropic"
-          ? anthropicResponseToGemini(json, resolvedModelId)
-          : openAIResponseToGemini(json, resolvedModelId);
+          ? anthropicResponseToGemini(json, resolvedModelId, toolNameSanitizer)
+          : openAIResponseToGemini(json, resolvedModelId, toolNameSanitizer);
       const um = converted?.response?.usageMetadata;
       const usage = um
         ? {
@@ -4191,7 +4306,7 @@ async function handleMinimaxProxyRequest({
     });
   }
 
-  const state = { modelVersion: resolvedModelId };
+  const state = { modelVersion: resolvedModelId, toolNameSanitizer };
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -5628,7 +5743,7 @@ async function handleClaudeProxyRequest({
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
   });
-  const state = { modelVersion: resolvedModelId };
+  const state = { modelVersion: resolvedModelId, toolNameSanitizer };
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -6349,7 +6464,7 @@ async function handleOpencodeProxyRequest({
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
   });
-  const state = { modelVersion: resolvedModelId };
+  const state = { modelVersion: resolvedModelId, toolNameSanitizer };
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -6473,6 +6588,7 @@ module.exports = {
   isAliyunWaf405,
   isTransientEdgeHtml400,
   sanitizeUpstreamBodyFor2013,
+  createToolNameSanitizer,
   stringifyWafSafeJson,
   stringifyWafSafeJsonDeep,
   windBackWafBlockedPayload,
