@@ -4166,8 +4166,10 @@ html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="bottom"] #root > div[clas
   min-height: 0 !important;
 }
 
-html[data-agy-hide-secondary-sidebar="1"] aside,
-html[data-agy-hide-secondary-sidebar="1"] [data-testid*="sidebar" i] {
+html[data-agy-hide-secondary-sidebar="1"] aside[aria-label="Sidebar"],
+html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar"],
+html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-sash"],
+html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] {
   display: none !important;
 }
 

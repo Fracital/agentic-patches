@@ -983,6 +983,10 @@ class MultiMonitorController {
     if (!win) return;
     const entry = this.entriesByWin.get(win);
     if (!entry) return;
+    if (entry._secondaryRetryTimer) {
+      clearTimeout(entry._secondaryRetryTimer);
+      entry._secondaryRetryTimer = null;
+    }
     this._cleanupEntryListeners(entry);
     this.entriesByWin.delete(win);
 
@@ -1258,6 +1262,39 @@ class MultiMonitorController {
                   this._reconcile({ force: true, reason: "secondary-loaded" });
                 }
               }
+              if (entry._secondaryRetryTimer) {
+                clearTimeout(entry._secondaryRetryTimer);
+                entry._secondaryRetryTimer = null;
+              }
+              entry._secondaryRetryTimer = setTimeout(() => {
+                entry._secondaryRetryTimer = null;
+                if (this.disposed || !this.config.enabled || !this._isLiveEntry(entry)) return;
+                const retryUrl = typeof wc.getURL === "function" ? wc.getURL() : "";
+                const retryParsed = parseHubUrlConversations(retryUrl);
+                const retryExpected =
+                  Array.isArray(entry.paneIds) && entry.paneIds.length > 0
+                    ? entry.paneIds
+                    : this._computeCurrentPartition().secondaryIds || [];
+                if (
+                  retryExpected.length > 0 &&
+                  (retryParsed.ids.length === 0 || !sameIdList(retryParsed.ids, retryExpected))
+                ) {
+                  this._sendApplyPanes(entry, {
+                    role: "secondary",
+                    ids: [...retryExpected],
+                    focusedId: entry.focusedId || retryExpected[0],
+                    url: buildHubUrlForConversations(
+                      this._resolveBaseOrigin(),
+                      retryExpected,
+                      entry.focusedId || retryExpected[0]
+                    ),
+                    hideSidebar: this.config.hideSecondarySidebar,
+                    epoch: ++this.reconcileEpoch,
+                    reason: "secondary-loaded",
+                  });
+                }
+              }, 750);
+              entry._secondaryRetryTimer.unref?.();
             };
             wc.once("did-finish-load", onLoaded);
             if (entry._listeners) {

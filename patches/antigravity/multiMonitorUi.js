@@ -1800,6 +1800,24 @@
       const effective = getEffectiveState();
       syncHtmlDataAttributes(effective);
       syncPollTimer();
+      if (
+        effective.enabled &&
+        effective.windowRole === "secondary" &&
+        Array.isArray(effective.partition?.secondaryIds) &&
+        effective.partition.secondaryIds.length > 0 &&
+        typeof window !== "undefined" &&
+        window.location
+      ) {
+        const curParsed = parseConversationsFromPath(window.location.pathname, window.location.search);
+        if (curParsed.ids.length === 0) {
+          applyPanesLocally({
+            role: "secondary",
+            ids: effective.partition.secondaryIds,
+            focusedId: effective.partition.focusedSecondaryId || effective.partition.secondaryIds[0],
+            reason: "secondary-loaded",
+          });
+        }
+      }
       let key = "";
       try {
         key = JSON.stringify({
