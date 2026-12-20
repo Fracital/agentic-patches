@@ -8,8 +8,21 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const HOST_DIAG_MCP_SCRIPT_PATH = path.join(__dirname, "server.mjs");
 export const HOST_DIAG_BRIDGE_SCRIPT_PATH = path.join(__dirname, "bridge.mjs");
 export const HOST_DIAG_SERVICE_NAME = "agy-host-diag-bridge.service";
-export const HOST_DIAG_DEFAULT_TUNNEL = "wisp.baby";
+export const HOST_DIAG_DEFAULT_TUNNEL = "dev@wisp.baby";
 export const HOST_DIAG_DEFAULT_PORT = 17421;
+
+export function detectDefaultDiagTunnelHost(homeDir = os.homedir()) {
+  try {
+    const sshCfgPath = path.join(homeDir, ".ssh", "config");
+    if (fs.existsSync(sshCfgPath)) {
+      const raw = fs.readFileSync(sshCfgPath, "utf8");
+      if (/^\s*Host\s+(?:[^\n]*\s)?devbox(?:\s|$)/im.test(raw)) {
+        return "devbox";
+      }
+    }
+  } catch {}
+  return HOST_DIAG_DEFAULT_TUNNEL;
+}
 
 function upsertMcpServerInFile(filePath, serverName, entry) {
   let obj = {};
@@ -101,7 +114,7 @@ export function installHostDiagBridgeService(opts = {}) {
   const unitDir = path.join(homeDir, ".config", "systemd", "user");
   const unitPath = path.join(unitDir, HOST_DIAG_SERVICE_NAME);
   const port = Number(opts.port) || HOST_DIAG_DEFAULT_PORT;
-  const tunnelHost = opts.tunnelHost !== undefined ? opts.tunnelHost : HOST_DIAG_DEFAULT_TUNNEL;
+  const tunnelHost = opts.tunnelHost !== undefined ? opts.tunnelHost : detectDefaultDiagTunnelHost(homeDir);
   const nodeBin = opts.nodeBin || process.execPath || "node";
   const bridgeScriptPath = opts.bridgeScriptPath || HOST_DIAG_BRIDGE_SCRIPT_PATH;
 

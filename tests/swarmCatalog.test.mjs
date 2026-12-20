@@ -1174,3 +1174,20 @@ test("refreshStickerProxyUrls rewrites stale 29413 sticker imgs onto discovered 
   assert.equal(resolveStickerFallbackTarget(img.attrs.src, img.attrs.alt), "");
   assert.equal(refreshStickerProxyUrls(), 0);
 });
+
+test("resolveStickerCdnUrl maps numeric IDs, sticker URIs, and proxy URLs to GitHub Release GIFs", () => {
+  const cdnFn = extractFunctionSource(LIVE_SRC, "resolveStickerCdnUrl");
+  const ctx = vm.createContext({});
+  const arrMatch = LIVE_SRC.match(/const STICKER_ID_TO_GIF = \[[\s\S]*?\];/);
+  assert.ok(arrMatch, "STICKER_ID_TO_GIF must exist in live.js");
+  const resolveStickerCdnUrl = vm.runInContext(
+    `const STICKER_RELEASE_BASE = "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1";\n${arrMatch[0]}\n${cdnFn}\nresolveStickerCdnUrl;`,
+    ctx
+  );
+  const expected = "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1/file_4486159.gif";
+  assert.equal(resolveStickerCdnUrl("24"), expected);
+  assert.equal(resolveStickerCdnUrl("sticker://24"), expected);
+  assert.equal(resolveStickerCdnUrl("Sticker 24"), expected);
+  assert.equal(resolveStickerCdnUrl("http://127.0.0.1:36219/_agy/stickers/24"), expected);
+  assert.equal(resolveStickerCdnUrl("http://127.0.0.1:36219/_agy/stickers/file_4486159.gif"), expected);
+});

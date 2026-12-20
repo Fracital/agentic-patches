@@ -393,6 +393,47 @@
   }
 
   // ---- Transparent Compact Non-Interactive Sticker Styling ----
+  const STICKER_RELEASE_BASE = "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1";
+  const STICKER_ID_TO_GIF = [
+    "file_4486138.gif","file_4486139.gif","file_4486136.gif","file_4486140.gif","file_4486137.gif",
+    "file_4486135.gif","file_4486142.gif","file_4486141.gif","file_4486145.gif","file_4486144.gif",
+    "file_4486143.gif","file_4486146.gif","file_4486147.gif","file_4486148.gif","file_4486149.gif",
+    "file_4486150.gif","file_4486151.gif","file_4486152.gif","file_4486153.gif","file_4486154.gif",
+    "file_4486155.gif","file_4486156.gif","file_4486157.gif","file_4486158.gif","file_4486159.gif",
+    "file_4486161.gif","file_4486160.gif",
+  ];
+
+  function resolveStickerCdnUrl(idOrSrc) {
+    const raw = String(idOrSrc ?? "").trim();
+    if (!raw) return "";
+    if (/^\d+$/.test(raw)) {
+      const gif = STICKER_ID_TO_GIF[Number(raw)];
+      return gif ? `${STICKER_RELEASE_BASE}/${gif}` : "";
+    }
+    const uriMatch = raw.match(/^sticker:\/\/(\d+)(?:[/?#].*)?$/i);
+    if (uriMatch) {
+      const gif = STICKER_ID_TO_GIF[Number(uriMatch[1])];
+      return gif ? `${STICKER_RELEASE_BASE}/${gif}` : "";
+    }
+    const altMatch = raw.match(/^sticker\s*(\d+)$/i);
+    if (altMatch) {
+      const gif = STICKER_ID_TO_GIF[Number(altMatch[1])];
+      return gif ? `${STICKER_RELEASE_BASE}/${gif}` : "";
+    }
+    const proxyMatch = raw.match(/\/_agy\/stickers\/([^/?#]+)/i);
+    if (proxyMatch) {
+      const seg = decodeURIComponent(proxyMatch[1]);
+      if (/^\d+$/.test(seg)) {
+        const gif = STICKER_ID_TO_GIF[Number(seg)];
+        return gif ? `${STICKER_RELEASE_BASE}/${gif}` : "";
+      }
+      if (/^file_\d+\.gif$/i.test(seg)) return `${STICKER_RELEASE_BASE}/${seg}`;
+    }
+    const fileMatch = raw.match(/(file_44861\d+\.gif|file_\d+\.gif)/i);
+    if (fileMatch) return `${STICKER_RELEASE_BASE}/${fileMatch[1]}`;
+    return "";
+  }
+
   function resolveStickerProxyUrl(idOrSrc) {
     let base = "";
     const tryBase = (raw) => {
@@ -577,33 +618,41 @@
       }
     }
 
-    if (img.dataset && img.dataset.agyStickerFallback !== "1" && typeof img.addEventListener === "function") {
-      img.dataset.agyStickerFallback = "1";
-      img.addEventListener(
-        "error",
-        () => {
-          const curSrc = img.getAttribute?.("src") || "";
-          const curAlt = img.getAttribute?.("alt") || "";
-          const target = resolveStickerFallbackTarget(curSrc, curAlt);
-          if (!target) return;
+    const applyStickerErrorFallback = () => {
+      const curSrc = img.getAttribute?.("src") || "";
+      const curAlt = img.getAttribute?.("alt") || "";
+      const step = Number((img.dataset && img.dataset.agyStickerErrStep) || 0);
+      if (step < 1) {
+        const target = resolveStickerFallbackTarget(curSrc, curAlt);
+        if (target) {
           const fallbackUrl = resolveStickerProxyUrl(target);
           if (fallbackUrl && curSrc !== fallbackUrl) {
+            if (img.dataset) img.dataset.agyStickerErrStep = "1";
             img.setAttribute("src", fallbackUrl);
+            return true;
           }
-        },
-        { once: true }
-      );
+        }
+      }
+      if (step < 2) {
+        const cdnUrl = resolveStickerCdnUrl(curSrc) || resolveStickerCdnUrl(curAlt);
+        if (cdnUrl && curSrc !== cdnUrl) {
+          if (img.dataset) img.dataset.agyStickerErrStep = "2";
+          img.setAttribute("src", cdnUrl);
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (img.dataset && img.dataset.agyStickerFallback !== "1" && typeof img.addEventListener === "function") {
+      img.dataset.agyStickerFallback = "1";
+      img.addEventListener("error", () => {
+        applyStickerErrorFallback();
+      });
     }
 
     if (img.complete === true && img.naturalWidth === 0) {
-      const curSrc = img.getAttribute?.("src") || "";
-      const target = resolveStickerFallbackTarget(curSrc, img.getAttribute?.("alt") || "");
-      if (target) {
-        const fallbackUrl = resolveStickerProxyUrl(target);
-        if (fallbackUrl && curSrc !== fallbackUrl) {
-          img.setAttribute("src", fallbackUrl);
-        }
-      }
+      applyStickerErrorFallback();
     }
 
     const parent = img.parentElement;
