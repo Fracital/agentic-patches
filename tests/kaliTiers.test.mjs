@@ -168,12 +168,13 @@ test("live.js uses persona.defaultBaseModel and hides pickerHidden personas in d
   assert.match(src, /const visiblePersonas = personas\.filter\(\(p\) => !p\?\.pickerHidden\);/);
   assert.match(src, /const preferredDefault = String\(matchPersona\?\.defaultThinkingLevel \|\| ""\)\.trim\(\)\.toLowerCase\(\);/);
 
-  const logoMatch = src.match(/const KALI_LOGO_SVG =([\s\S]*?)\n\n/);
-  assert.ok(logoMatch, "KALI_LOGO_SVG must exist in live.js");
-  assert.ok(logoMatch[1].includes('viewBox="0 0 64 64"'));
-  assert.ok(logoMatch[1].includes("#ff2d8a"));
-  assert.ok(logoMatch[1].includes("#8b5cf6"));
-  assert.ok(logoMatch[1].includes('transform="rotate(45 32 32)"'));
+  const dataUriMatch = src.match(/const KALI_LOGO_DATA_URI =\s*"(data:image\/webp;base64,[^"]+)"/);
+  assert.ok(dataUriMatch, "KALI_LOGO_DATA_URI must embed the estro.help webp data URI");
+  const logoMatch = src.match(/const KALI_LOGO_SVG =\s*`([^`]+)`/);
+  assert.ok(logoMatch, "KALI_LOGO_SVG must render an img element");
+  assert.ok(logoMatch[1].includes("<img "));
+  assert.ok(logoMatch[1].includes('data-agy-model-logo="kali"'));
+  assert.ok(logoMatch[1].includes("${KALI_LOGO_DATA_URI}"));
   assert.doesNotMatch(src, /nativeRow\s*=\s*buildOptionRow\(/);
   assert.doesNotMatch(src, /nativeOpt\.textContent\s*=\s*"Native Agent"/);
 });

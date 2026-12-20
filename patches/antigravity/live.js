@@ -6846,15 +6846,10 @@
     '<rect x="17.9" y="8.5" width="2.4" height="7" rx="1.2" fill="url(#agy-mm-g)"/>' +
     "</svg>";
 
+  const KALI_LOGO_DATA_URI =
+    "data:image/webp;base64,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";
   const KALI_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="kali" aria-hidden="true" width="14" height="14" viewBox="0 0 64 64" class="shrink-0 select-none" style="display:block;width:14px;height:14px;">' +
-    '<defs><linearGradient id="agy-kali-g" x1="0" y1="0" x2="1" y2="1">' +
-    '<stop offset="0%" stop-color="#ff2d8a"/><stop offset="100%" stop-color="#8b5cf6"/>' +
-    "</linearGradient></defs>" +
-    '<rect width="64" height="64" rx="16" fill="url(#agy-kali-g)"/>' +
-    '<g fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" transform="rotate(45 32 32)">' +
-    '<path d="M32 12v6"/><path d="M26 18h12"/><path d="M32 18v4"/><rect x="25" y="22" width="14" height="22" rx="2"/><path d="M25 30h14M25 36h14"/><path d="M32 44v6"/><path d="M32 50l-3 6h6z" fill="#fff" stroke="none"/>' +
-    "</g></svg>";
+    `<img src="${KALI_LOGO_DATA_URI}" data-icon="" data-agy-model-logo="kali" aria-hidden="true" alt="" width="14" height="14" draggable="false" class="shrink-0 select-none" style="display:block;width:14px;height:14px;object-fit:contain;" />`;
 
   const CLAUDE_LOGO_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="claude" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none" style="display:block;width:14px;height:14px;color:#d97757;">' +
@@ -6886,7 +6881,6 @@
     "</svg>";
 
   const MINIMAX_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MINIMAX_LOGO_SVG);
-  const KALI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(KALI_LOGO_SVG);
   const CLAUDE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(CLAUDE_LOGO_SVG);
   const AISTUDIO_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(AISTUDIO_LOGO_SVG);
   const OPENCODE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(OPENCODE_LOGO_SVG);
