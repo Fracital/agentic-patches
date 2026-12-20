@@ -6818,13 +6818,14 @@
     "</svg>";
 
   const KALI_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="kali" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" class="shrink-0 select-none" style="display:block;width:14px;height:14px;">' +
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="kali" aria-hidden="true" width="14" height="14" viewBox="0 0 64 64" class="shrink-0 select-none" style="display:block;width:14px;height:14px;">' +
     '<defs><linearGradient id="agy-kali-g" x1="0" y1="0" x2="1" y2="1">' +
-    '<stop offset="0%" stop-color="#ff2e93"/><stop offset="100%" stop-color="#c084fc"/>' +
+    '<stop offset="0%" stop-color="#ff2d8a"/><stop offset="100%" stop-color="#8b5cf6"/>' +
     "</linearGradient></defs>" +
-    '<path d="M12 2.2L19.6 6.6V14.1L12 21.8L4.4 14.1V6.6L12 2.2Z" fill="url(#agy-kali-g)" fill-opacity="0.2" stroke="url(#agy-kali-g)" stroke-width="1.8" stroke-linejoin="round"/>' +
-    '<path d="M12 6.2L13.7 10.3L17.8 12L13.7 13.7L12 17.8L10.3 13.7L6.2 12L10.3 10.3L12 6.2Z" fill="url(#agy-kali-g)"/>' +
-    "</svg>";
+    '<rect width="64" height="64" rx="16" fill="url(#agy-kali-g)"/>' +
+    '<g fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" transform="rotate(45 32 32)">' +
+    '<path d="M32 12v6"/><path d="M26 18h12"/><path d="M32 18v4"/><rect x="25" y="22" width="14" height="22" rx="2"/><path d="M25 30h14M25 36h14"/><path d="M32 44v6"/><path d="M32 50l-3 6h6z" fill="#fff" stroke="none"/>' +
+    "</g></svg>";
 
   const CLAUDE_LOGO_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="claude" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none" style="display:block;width:14px;height:14px;color:#d97757;">' +

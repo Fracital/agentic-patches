@@ -58,8 +58,13 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.ok(neon.system.includes("BASE_EPSILON_PROMPT"));
     assert.ok(neon.system.includes("Kali Neon coordinator rules"));
     assert.ok(neon.system.includes('Role "Main Worker"'));
-    assert.ok(neon.system.includes("Zero orchestrator guts"));
+    assert.ok(neon.system.includes("zero orchestrator guts"));
     assert.ok(neon.system.includes("verbatim"));
+    assert.ok(neon.system.includes("master"));
+    assert.ok(neon.system.includes("mainframe"));
+    assert.ok(neon.system.includes("[sticker:"));
+    assert.ok(neon.system.includes("Rework and reword tasks for Gemini"));
+    assert.ok(neon.system.includes("Verify before relaying"));
 
     assert.equal(helium.name, "Kali Helium");
     assert.equal(helium.defaultBaseModel, "minimax:MiniMax-M3.1-Flash");
@@ -68,6 +73,7 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.equal(helium.pickerHidden, false);
     assert.ok(helium.system.includes("BASE_EPSILON_PROMPT"));
     assert.ok(helium.system.includes("Kali Helium worker rules"));
+    assert.ok(helium.system.includes("claude.md voice"));
 
     for (const legacyId of ["kali-epsilon", "kali-gamma", "kali-beta"]) {
       assert.equal(byId.get(legacyId)?.pickerHidden, true, `${legacyId} must be pickerHidden`);
@@ -151,4 +157,11 @@ test("live.js uses persona.defaultBaseModel and hides pickerHidden personas in d
 
   assert.match(src, /const visiblePersonas = personas\.filter\(\(p\) => !p\?\.pickerHidden\);/);
   assert.match(src, /const preferredDefault = String\(matchPersona\?\.defaultThinkingLevel \|\| ""\)\.trim\(\)\.toLowerCase\(\);/);
+
+  const logoMatch = src.match(/const KALI_LOGO_SVG =([\s\S]*?)\n\n/);
+  assert.ok(logoMatch, "KALI_LOGO_SVG must exist in live.js");
+  assert.ok(logoMatch[1].includes('viewBox="0 0 64 64"'));
+  assert.ok(logoMatch[1].includes("#ff2d8a"));
+  assert.ok(logoMatch[1].includes("#8b5cf6"));
+  assert.ok(logoMatch[1].includes('transform="rotate(45 32 32)"'));
 });
