@@ -136,3 +136,23 @@ test("Unknown numeric ID 999 returns 404 JSON", async () => {
   assert.equal(res.headers["Content-Type"], "application/json");
   assert.equal(res.json().ok, false);
 });
+
+test("AccountProxyManager loads bundled stickers/manifest.json format ({ version: 1, stickers: ... })", async () => {
+  const mgr = new AccountProxyManager();
+  mgr.stickerManifestPath = path.join(ROOT, "stickers", "manifest.json");
+  mgr.allowStickerAutoFetch = false;
+
+  const resManifest = makeMockRes();
+  await mgr.handleProxyRequest("http://127.0.0.1:1", makeMockReq("GET", "/_agy/stickers"), resManifest);
+  assert.equal(resManifest.statusCode, 200);
+  const manifest = resManifest.json();
+  assert.ok(manifest["24"], "normalized manifest should expose id 24 at top level");
+  assert.equal(manifest["24"].gif, "file_4486159.gif");
+  assert.ok(manifest["24"].url.includes("stickers-v1/file_4486159.gif"));
+
+  const res24 = makeMockRes();
+  await mgr.handleProxyRequest("http://127.0.0.1:1", makeMockReq("GET", "/_agy/stickers/24"), res24);
+  assert.equal(res24.statusCode, 200);
+  assert.equal(res24.headers["Content-Type"], "image/gif");
+  assert.equal(res24.buffer().subarray(0, 4).toString("ascii"), "GIF8");
+});

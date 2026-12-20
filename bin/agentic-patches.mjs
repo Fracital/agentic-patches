@@ -168,6 +168,27 @@ async function cmdApply(argv) {
       };
     }
   }
+  if (!claudeOnly && !opencodeOnly) {
+    try {
+      const stickerDir = path.join(getAntigravityPatchDir(), "stickers");
+      const stickersJsonPath = path.join(stickerDir, "stickers.json");
+      fs.mkdirSync(stickerDir, { recursive: true });
+      const manifest = loadManifest();
+      const flatMap = {};
+      let missingCount = 0;
+      for (const item of Object.values(manifest.stickers || {})) {
+        flatMap[String(item.id)] = { emoji: item.emoji, gif: item.gif, url: item.url, sha256: item.sha256 };
+        if (!fs.existsSync(path.join(stickerDir, item.gif))) missingCount += 1;
+      }
+      fs.writeFileSync(stickersJsonPath, `${JSON.stringify(flatMap, null, 2)}\n`);
+      if (missingCount > 0 && !liveOnly) {
+        await syncAllStickers({ mirrorDirs: [stickerDir], writeStickersJsonTo: stickersJsonPath });
+      }
+      results.stickers = { dir: stickerDir, manifestPath: stickersJsonPath, missingAfter: missingCount === 0 ? 0 : "synced" };
+    } catch (err) {
+      results.stickers = { error: String(err?.message || err) };
+    }
+  }
   if (!opencodeOnly) {
     results.hostDesktopMcp = registerHostDesktopMcp({ includeClaude: !agyOnly });
     results.hostDiagMcp = registerHostDiagMcp({ includeClaude: !agyOnly });

@@ -211,9 +211,13 @@ let cachedStickerManifest = null;
 let cachedStickerManifestKey = "";
 let cachedStickerManifestRaw = "";
 
+const STICKER_RELEASE_BASE_URL = "https://github.com/Fracital/agentic-patches/releases/download/stickers-v1";
+const stickerInflightDownloads = new Map();
+
 function getDefaultStickerDirs() {
   return [
     path.join(getPatchDir(), "stickers"),
+    path.join(getHome(), ".local", "share", "agentic-patches", "stickers"),
     path.join(getHome(), "NekoWaifu-gif"),
   ];
 }
@@ -222,6 +226,9 @@ function getDefaultStickerManifestPaths() {
   return [
     path.join(getHome(), "NekoWaifu-gif", "stickers.json"),
     path.join(getPatchDir(), "stickers", "stickers.json"),
+    path.join(getHome(), ".local", "share", "agentic-patches", "stickers", "stickers.json"),
+    path.join(getHome(), ".local", "share", "agentic-patches-repo", "stickers", "manifest.json"),
+    path.resolve(__dirname, "..", "..", "stickers", "manifest.json"),
   ];
 }
 
@@ -246,16 +253,63 @@ function loadCachedStickerManifest(overridePath = null) {
       const rawText = fs.readFileSync(manifestPath, "utf8");
       const parsed = JSON.parse(rawText);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-      const serialized = JSON.stringify(parsed);
-      cachedStickerManifest = parsed;
+      // Support both legacy flat map ({ "0": { gif, emoji } }) and bundled manifest ({ version: 1, stickers: { ... } }).
+      const normalized =
+        parsed.stickers && typeof parsed.stickers === "object" && !Array.isArray(parsed.stickers)
+          ? parsed.stickers
+          : parsed;
+      const serialized = JSON.stringify(normalized);
+      cachedStickerManifest = normalized;
       cachedStickerManifestKey = cacheKey;
       cachedStickerManifestRaw = serialized;
-      return { manifest: parsed, raw: serialized, path: manifestPath };
+      return { manifest: normalized, raw: serialized, path: manifestPath };
     } catch {
       continue;
     }
   }
   return null;
+}
+
+async function fetchAndCacheStickerGif(gifFile, urlHint = "", cacheDir = path.join(getPatchDir(), "stickers")) {
+  if (typeof gifFile !== "string" || !STICKER_MANIFEST_SAFE_GIF_RE.test(gifFile)) return null;
+  if (gifFile.includes("..") || gifFile.includes("/") || gifFile.includes("\\") || gifFile.includes("\0")) {
+    return null;
+  }
+  const existing = stickerInflightDownloads.get(gifFile);
+  if (existing) return existing;
+
+  const task = (async () => {
+    const targetUrl =
+      typeof urlHint === "string" && /^https:\/\/github\.com\/Fracital\/agentic-patches\//i.test(urlHint)
+        ? urlHint
+        : `${STICKER_RELEASE_BASE_URL}/${encodeURIComponent(gifFile)}`;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 10_000) : null;
+    try {
+      const resp = await fetch(targetUrl, controller ? { signal: controller.signal } : undefined);
+      if (!resp.ok) return null;
+      const arr = await resp.arrayBuffer();
+      const buf = Buffer.from(arr);
+      // Verify GIF87a/GIF89a magic bytes so an HTML error page never poisons the cache.
+      if (buf.length < 16 || buf.subarray(0, 4).toString("ascii") !== "GIF8") return null;
+      try {
+        await fs.promises.mkdir(cacheDir, { recursive: true });
+        const dest = path.join(cacheDir, gifFile);
+        const tmp = `${dest}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+        await fs.promises.writeFile(tmp, buf);
+        await fs.promises.rename(tmp, dest);
+      } catch {}
+      return buf;
+    } catch {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+      stickerInflightDownloads.delete(gifFile);
+    }
+  })();
+
+  stickerInflightDownloads.set(gifFile, task);
+  return task;
 }
 
 function resolveStickerGifPath(gifFile, overrideDirs = null) {
@@ -6354,6 +6408,7 @@ class AccountProxyManager {
     }
 
     let gifFile = null;
+    let urlHint = "";
     const numericMatch = decodedSegment.match(STICKER_NUMERIC_RE);
     if (numericMatch) {
       const id = numericMatch[1];
@@ -6365,6 +6420,7 @@ class AccountProxyManager {
         return;
       }
       gifFile = entry.gif.trim();
+      if (typeof entry.url === "string") urlHint = entry.url.trim();
     } else if (STICKER_SAFE_FILE_RE.test(decodedSegment)) {
       gifFile = decodedSegment;
     } else {
@@ -6373,16 +6429,19 @@ class AccountProxyManager {
     }
 
     const resolvedPath = resolveStickerGifPath(gifFile, this.stickerDirs);
-    if (!resolvedPath) {
-      if (await this.tryForwardToRemoteHub(rawEarlyPath, req, res, reqBody)) return;
-      sendJson(404, { ok: false, error: "Sticker file not found" });
-      return;
+    let buf = null;
+    if (resolvedPath) {
+      try {
+        buf = await fs.promises.readFile(resolvedPath);
+      } catch {
+        buf = null;
+      }
     }
-
-    let buf;
-    try {
-      buf = await fs.promises.readFile(resolvedPath);
-    } catch {
+    if (!buf && this.allowStickerAutoFetch !== false && !this.stickerDirs) {
+      buf = await fetchAndCacheStickerGif(gifFile, urlHint);
+    }
+    if (!buf) {
+      if (await this.tryForwardToRemoteHub(rawEarlyPath, req, res, reqBody)) return;
       sendJson(404, { ok: false, error: "Sticker file not found" });
       return;
     }
