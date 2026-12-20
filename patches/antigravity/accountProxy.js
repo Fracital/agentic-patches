@@ -6833,7 +6833,16 @@ class AccountProxyManager {
       return { statusCode: 503, headers: { "content-type": "application/json" }, rawBody: JSON.stringify({ error: "No native Antigravity profile available" }) };
     }
     const chosen = usable[0];
-    const { accessToken } = await this.getFreshAccessToken(chosen.name, false);
+    let accessToken;
+    try {
+      ({ accessToken } = await this.getFreshAccessToken(chosen.name, false));
+    } catch (err) {
+      return {
+        statusCode: 503,
+        headers: { "content-type": "application/json" },
+        rawBody: JSON.stringify({ error: `Native token refresh failed: ${err?.message || err}` }),
+      };
+    }
     const attempt = await this.forwardOnce(upstreamBase, req, nativeBuf, accessToken, {
       authMethod: chosen.authMethod,
       inspectRefusal: true,
@@ -6955,16 +6964,120 @@ class AccountProxyManager {
           firstUsed = true;
           return firstResult;
         }
-        return this.dispatchFallbackCandidate(candidate, payloadObj, {
-          req,
-          upstreamBase,
-          conversationId,
-          pSettings,
-          requestRole,
-        });
+        try {
+          return await this.dispatchFallbackCandidate(candidate, payloadObj, {
+            req,
+            upstreamBase,
+            conversationId,
+            pSettings,
+            requestRole,
+          });
+        } catch (err) {
+          return { networkError: err?.message || "fallback dispatch failed" };
+        }
       },
     });
 
+    this.commitFallbackOutcome(res, outcome, conversationId, requestRole);
+    return true;
+  }
+
+  async tryFallbackForNonNativeFailure({
+    req,
+    res,
+    upstreamBase,
+    rawReqBody,
+    parsedReqObj,
+    requestedProvider,
+    requestedBackend,
+    requestedModel,
+    requestedPersonaId = "",
+    requestedVariantId = "",
+    failureStatusCode = 502,
+    failureDetail = "",
+    failureHeaders = null,
+    conversationId = "",
+    requestRole = "direct",
+    pSettings = null,
+    fallbackCfg = null,
+  }) {
+    const cfg = fallbackCfg || this.getFallbackConfig();
+    if (!cfg?.enabled) return false;
+    const settings = pSettings || this.getPersonaSettings(conversationId);
+    const available = await this.collectAvailableFallbackCandidates(settings);
+    const threadVariant =
+      conversationId && settings.threadVariants && typeof settings.threadVariants[conversationId] === "object"
+        ? settings.threadVariants[conversationId]
+        : null;
+    const requestedCandidate = {
+      provider: requestedProvider || requestedBackend || "minimax",
+      backend: requestedBackend || requestedProvider || "minimax",
+      modelId: requestedModel || NEON_LOCK_DEFAULT_MODEL,
+      personaId: requestedPersonaId || "",
+      variantId: requestedVariantId || "",
+      label: requestedModel || requestedBackend || "unknown",
+    };
+    const reqPin = modelFallback.resolveModelPin({
+      requestedModel: requestedCandidate.modelId,
+      activeVariantId: requestedCandidate.variantId,
+      conversationId,
+      reqHeaders: req?.headers || {},
+      parsedBody: parsedReqObj,
+      fallbackConfig: cfg,
+      threadVariant,
+    });
+    if (reqPin.pinned) return false;
+
+    const firstResult = {
+      statusCode: Number(failureStatusCode || 502),
+      headers: failureHeaders || { "content-type": "application/json" },
+      rawBody:
+        typeof failureDetail === "string" && failureDetail
+          ? failureDetail
+          : JSON.stringify({ error: `Upstream returned HTTP ${failureStatusCode || 502}` }),
+    };
+
+    let originalObj = parsedReqObj;
+    if (!originalObj && rawReqBody && rawReqBody.length > 0) {
+      try {
+        originalObj = JSON.parse(rawReqBody.toString("utf8"));
+      } catch {
+        originalObj = {};
+      }
+    }
+
+    let firstUsed = false;
+    const outcome = await modelFallback.executeWithModelFallback({
+      requested: requestedCandidate,
+      available,
+      originalBody: originalObj || {},
+      reqHeaders: req?.headers || {},
+      conversationId,
+      config: cfg,
+      threadVariant,
+      artifactDir: this.getFallbackArtifactsDir(),
+      invokeCandidate: async (candidate, payloadObj, ctx) => {
+        if (!firstUsed && ctx.attemptIndex === 0) {
+          firstUsed = true;
+          return firstResult;
+        }
+        try {
+          return await this.dispatchFallbackCandidate(candidate, payloadObj, {
+            req,
+            upstreamBase,
+            conversationId,
+            pSettings: settings,
+            requestRole,
+          });
+        } catch (err) {
+          return { networkError: err?.message || "fallback dispatch failed" };
+        }
+      },
+    });
+
+    if (!outcome.ok && outcome.attempts.length <= 1) {
+      return false;
+    }
     this.commitFallbackOutcome(res, outcome, conversationId, requestRole);
     return true;
   }
@@ -7520,6 +7633,24 @@ class AccountProxyManager {
                 continue;
               }
               if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
+                const fellBack = await this.tryFallbackForNonNativeFailure({
+                  req,
+                  res,
+                  upstreamBase,
+                  rawReqBody,
+                  parsedReqObj,
+                  requestedProvider: minimaxPersona && isKaliPersona(minimaxPersona) ? "kali" : "minimax",
+                  requestedBackend: "minimax",
+                  requestedModel: parsedVariant.modelId,
+                  requestedPersonaId: minimaxPersona?.id || "raw",
+                  requestedVariantId: activeVariantStr || "",
+                  failureStatusCode: result.wafBlocked ? 503 : result.statusCode || 502,
+                  failureDetail: result.detail || "",
+                  conversationId,
+                  requestRole,
+                  pSettings,
+                });
+                if (fellBack) return;
                 if (result.wafBlocked) {
                   res.writeHead(503, { "Content-Type": "application/json" });
                   res.end(
@@ -8500,19 +8631,21 @@ class AccountProxyManager {
       if (
         isGenerateEndpoint &&
         fallbackCfg?.enabled &&
-        !rateLimited &&
         !suspended &&
-        !modelUnavailable
+        (!hasMoreCandidates || (!rateLimited && !modelUnavailable))
       ) {
-        const refusalCheck = modelFallback.classifyUpstreamOutcome(
-          {
-            statusCode: attempt.statusCode,
-            headers: attempt.headers,
-            rawBody: attempt.initialDecodedText || "",
-          },
-          fallbackCfg
-        );
-        if (refusalCheck.kind === "refusal") {
+        const shouldFallbackForCapacity = !hasMoreCandidates && (modelUnavailable || rateLimited);
+        const refusalCheck = shouldFallbackForCapacity
+          ? null
+          : modelFallback.classifyUpstreamOutcome(
+              {
+                statusCode: attempt.statusCode,
+                headers: attempt.headers,
+                rawBody: attempt.initialDecodedText || "",
+              },
+              fallbackCfg
+            );
+        if (shouldFallbackForCapacity || refusalCheck?.kind === "refusal") {
           const requestedModelForFallback = String(
             parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""
           )

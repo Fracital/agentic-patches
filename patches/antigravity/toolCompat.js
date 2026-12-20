@@ -153,12 +153,70 @@ function normalizeSchemaTypeValue(raw) {
   return "";
 }
 
+const JSON_SCHEMA_INT_KEYWORDS = new Set([
+  "minItems",
+  "maxItems",
+  "minLength",
+  "maxLength",
+  "minProperties",
+  "maxProperties",
+]);
+
+const JSON_SCHEMA_NUM_KEYWORDS = new Set([
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "multipleOf",
+]);
+
+const JSON_SCHEMA_MAP_KEYWORDS = new Set([
+  "properties",
+  "$defs",
+  "definitions",
+  "patternProperties",
+  "dependentSchemas",
+]);
+
+const JSON_SCHEMA_SINGLE_KEYWORDS = new Set([
+  "items",
+  "additionalProperties",
+  "not",
+  "if",
+  "then",
+  "else",
+  "contains",
+  "propertyNames",
+]);
+
+function coerceJsonSchemaNumber(value, integerOnly = false) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    if (integerOnly) return Number.isInteger(value) && value >= 0 ? value : undefined;
+    return value;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    if (integerOnly) {
+      if (!/^\d+$/.test(trimmed)) return undefined;
+      const parsed = Number.parseInt(trimmed, 10);
+      return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+    }
+    if (!/^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(trimmed)) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
 function normalizeJsonSchemaTypes(schema) {
   if (Array.isArray(schema)) {
     return schema.map((item) => normalizeJsonSchemaTypes(item));
   }
   if (!schema || typeof schema !== "object") return schema;
   const out = {};
+  let draft04ExclMin;
+  let draft04ExclMax;
   for (const [k, v] of Object.entries(schema)) {
     if (k === "type" && typeof v === "string") {
       // Strict validators (such as MiniMax DeepSeek-Flash) reject non-standard types like
@@ -170,32 +228,54 @@ function normalizeJsonSchemaTypes(schema) {
       const nonNull = normalized.find((item) => item !== "null");
       const chosen = nonNull || normalized[0] || "";
       if (chosen) out[k] = chosen;
-    } else if (
-      (k === "properties" || k === "$defs" || k === "definitions") &&
-      v &&
-      typeof v === "object" &&
-      !Array.isArray(v)
-    ) {
+    } else if (JSON_SCHEMA_MAP_KEYWORDS.has(k) && v && typeof v === "object" && !Array.isArray(v)) {
       const props = {};
       for (const [pk, pv] of Object.entries(v)) {
         props[pk] = pv && typeof pv === "object" ? normalizeJsonSchemaTypes(pv) : {};
       }
       out[k] = props;
-    } else if ((k === "items" || k === "additionalProperties") && v && typeof v === "object") {
+    } else if (k === "items" && Array.isArray(v)) {
+      // Draft 2020-12 validators (DeepSeek-Flash) reject tuple items arrays with 400 (2013); use prefixItems.
+      const cleaned = v
+        .filter((item) => item && typeof item === "object")
+        .map((item) => normalizeJsonSchemaTypes(item));
+      if (cleaned.length > 0) out.prefixItems = cleaned;
+    } else if (JSON_SCHEMA_SINGLE_KEYWORDS.has(k) && v && typeof v === "object") {
       out[k] = normalizeJsonSchemaTypes(v);
     } else if ((k === "anyOf" || k === "oneOf" || k === "allOf" || k === "prefixItems") && Array.isArray(v)) {
       const cleaned = v
         .filter((item) => item && typeof item === "object")
         .map((item) => normalizeJsonSchemaTypes(item));
       if (cleaned.length > 0) out[k] = cleaned;
+    } else if (JSON_SCHEMA_INT_KEYWORDS.has(k)) {
+      // Protobuf JSON encodes int64 schema bounds (minItems, maxItems, minLength, etc.) as strings,
+      // which DeepSeek-Flash rejects with HTTP 400 (2013).
+      const num = coerceJsonSchemaNumber(v, true);
+      if (num !== undefined) out[k] = num;
+    } else if (JSON_SCHEMA_NUM_KEYWORDS.has(k)) {
+      if ((k === "exclusiveMinimum" || k === "exclusiveMaximum") && typeof v === "boolean") {
+        if (k === "exclusiveMinimum") draft04ExclMin = v;
+        else draft04ExclMax = v;
+        continue;
+      }
+      const num = coerceJsonSchemaNumber(v, false);
+      if (num !== undefined) out[k] = num;
     } else {
       out[k] = v;
     }
   }
+  if (draft04ExclMin === true && typeof out.minimum === "number") {
+    out.exclusiveMinimum = out.minimum;
+    delete out.minimum;
+  }
+  if (draft04ExclMax === true && typeof out.maximum === "number") {
+    out.exclusiveMaximum = out.maximum;
+    delete out.maximum;
+  }
   if (!out.type) {
     if (out.properties && typeof out.properties === "object" && !Array.isArray(out.properties)) {
       out.type = "object";
-    } else if (out.items && typeof out.items === "object") {
+    } else if ((out.items && typeof out.items === "object") || Array.isArray(out.prefixItems)) {
       out.type = "array";
     }
   }
@@ -204,9 +284,14 @@ function normalizeJsonSchemaTypes(schema) {
   }
   if (Array.isArray(out.required)) {
     if (out.properties && typeof out.properties === "object" && !Array.isArray(out.properties)) {
-      const validReq = out.required.filter(
-        (key) => typeof key === "string" && Object.prototype.hasOwnProperty.call(out.properties, key)
-      );
+      const seenReq = new Set();
+      const validReq = [];
+      for (const key of out.required) {
+        if (typeof key !== "string" || seenReq.has(key)) continue;
+        if (!Object.prototype.hasOwnProperty.call(out.properties, key)) continue;
+        seenReq.add(key);
+        validReq.push(key);
+      }
       if (validReq.length > 0) out.required = validReq;
       else delete out.required;
     } else {
@@ -228,9 +313,14 @@ function normalizeToolInputSchema(schema) {
     normalized.properties = {};
   }
   if (Array.isArray(normalized.required)) {
-    const validReq = normalized.required.filter(
-      (key) => typeof key === "string" && Object.prototype.hasOwnProperty.call(normalized.properties, key)
-    );
+    const seenReq = new Set();
+    const validReq = [];
+    for (const key of normalized.required) {
+      if (typeof key !== "string" || seenReq.has(key)) continue;
+      if (!Object.prototype.hasOwnProperty.call(normalized.properties, key)) continue;
+      seenReq.add(key);
+      validReq.push(key);
+    }
     if (validReq.length > 0) normalized.required = validReq;
     else delete normalized.required;
   }

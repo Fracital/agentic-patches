@@ -549,3 +549,149 @@ test("/_agy/fallback API reads and persists fallback config without breaking exi
     cleanup();
   }
 });
+
+test("buildFallbackChain diversifies kali slot by backend so one exhausted provider cannot starve others", () => {
+  const available = {
+    kaliCandidates: [
+      { provider: "kali", backend: "minimax", modelId: "MiniMax-M3.1-Flash", personaId: "kali-helium", variantId: "kali-helium@minimax:MiniMax-M3.1-Flash" },
+      { provider: "kali", backend: "minimax", modelId: "MiniMax-M3.1-Flash", personaId: "kali-epsilon", variantId: "kali-epsilon@minimax:MiniMax-M3.1-Flash" },
+      { provider: "kali", backend: "minimax", modelId: "MiniMax-M3.1-Flash", personaId: "kali-gamma", variantId: "kali-gamma@minimax:MiniMax-M3.1-Flash" },
+    ],
+    providerCandidates: {
+      minimax: [
+        { provider: "minimax", backend: "minimax", modelId: "MiniMax-M3.1-Flash", personaId: "raw", variantId: "raw@minimax:MiniMax-M3.1-Flash" },
+      ],
+      chatgpt: [
+        { provider: "chatgpt", backend: "chatgpt", modelId: "gpt-5.4", personaId: "raw", variantId: "raw@chatgpt:gpt-5.4" },
+      ],
+      native: [
+        { provider: "native", backend: "native", modelId: "gemini-4-neon-medium", personaId: "", variantId: "" },
+      ],
+    },
+  };
+
+  const chain = buildFallbackChain({
+    requested: { provider: "native", backend: "native", modelId: "gemini-4-neon-medium" },
+    available,
+    config: { maxAttempts: 4 },
+  });
+
+  assert.equal(chain.length, 4);
+  assert.equal(chain[0].backend, "native");
+  assert.equal(chain[1].backend, "minimax");
+  assert.equal(chain[1].provider, "kali");
+  // ChatGPT must not be starved behind 3 duplicate MiniMax Kali personas.
+  assert.ok(chain.some((c) => c.backend === "chatgpt"));
+});
+
+test("executeWithModelFallback skips remaining same-backend candidates after 429 or 503 exhaustion", async () => {
+  const invoked = [];
+  const outcome = await executeWithModelFallback({
+    requested: { provider: "kali", backend: "minimax", modelId: "MiniMax-M3.1-Flash", personaId: "kali-helium" },
+    available: {
+      kaliCandidates: [
+        { provider: "kali", backend: "minimax", modelId: "MiniMax-M3.1-Flash", personaId: "kali-epsilon" },
+      ],
+      providerCandidates: {
+        minimax: [
+          { provider: "minimax", backend: "minimax", modelId: "MiniMax-M4", personaId: "raw" },
+        ],
+        chatgpt: [
+          { provider: "chatgpt", backend: "chatgpt", modelId: "gpt-5.4", personaId: "raw" },
+        ],
+      },
+    },
+    originalBody: { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
+    config: { maxAttempts: 4 },
+    invokeCandidate: async (candidate) => {
+      invoked.push(`${candidate.provider}:${candidate.backend}:${candidate.modelId}`);
+      if (candidate.backend === "minimax") {
+        return {
+          statusCode: 429,
+          headers: { "content-type": "application/json" },
+          rawBody: JSON.stringify({ error: { type: "rate_limit_error", message: "Token Plan usage limit reached (2056)" } }),
+        };
+      }
+      return {
+        statusCode: 200,
+        headers: { "content-type": "application/json" },
+        rawBody: JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: "Recovered via ChatGPT" } }] }),
+      };
+    },
+  });
+
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.fallbackUsed, true);
+  assert.equal(outcome.providerUsed, "chatgpt");
+  assert.deepEqual(invoked, [
+    "kali:minimax:MiniMax-M3.1-Flash",
+    "chatgpt:chatgpt:gpt-5.4",
+  ]);
+  assert.ok(outcome.attempts.some((a) => a.outcome === "backend_exhausted_skipped"));
+});
+
+test("tryFallbackForNonNativeFailure recovers MiniMax 429 quota exhaustion using alternate backend and respects pins", async () => {
+  const mgr = new AccountProxyManager();
+  mgr.collectAvailableFallbackCandidates = async () => ({
+    kaliCandidates: [
+      { provider: "kali", backend: "minimax", modelId: "MiniMax-M3.1-Flash", personaId: "kali-helium", variantId: "kali-helium@minimax:MiniMax-M3.1-Flash" },
+    ],
+    providerCandidates: {
+      minimax: [
+        { provider: "minimax", backend: "minimax", modelId: "MiniMax-M3.1-Flash", personaId: "raw", variantId: "raw@minimax:MiniMax-M3.1-Flash" },
+      ],
+      chatgpt: [
+        { provider: "chatgpt", backend: "chatgpt", modelId: "gpt-5.4", personaId: "raw", variantId: "raw@chatgpt:gpt-5.4" },
+      ],
+    },
+  });
+  mgr.dispatchFallbackCandidate = async (candidate) => ({
+    statusCode: 200,
+    headers: { "content-type": "application/json" },
+    rawBody: JSON.stringify({
+      response: { candidates: [{ finishReason: "STOP", content: { parts: [{ text: `ok from ${candidate.backend}` }] } }] },
+    }),
+  });
+
+  const res = makeMockRes();
+  const ok = await mgr.tryFallbackForNonNativeFailure({
+    req: makeMockReq("POST", "/v1internal:streamGenerateContent?alt=sse"),
+    res,
+    upstreamBase: "http://127.0.0.1:1",
+    rawReqBody: Buffer.from(JSON.stringify({ request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } }), "utf8"),
+    parsedReqObj: { request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } },
+    requestedProvider: "minimax",
+    requestedBackend: "minimax",
+    requestedModel: "MiniMax-M3.1-Flash",
+    failureStatusCode: 429,
+    failureDetail: JSON.stringify({ error: { message: "Token Plan usage limit reached (2056)" } }),
+    conversationId: "conv-mm-429",
+    requestRole: "direct",
+  });
+
+  assert.equal(ok, true);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.headers["X-Agy-Provider-Used"], "chatgpt");
+  assert.equal(res.headers["X-Agy-Fallback-Used"], "1");
+
+  // Pinned request must not silently fall back.
+  const pinnedReq = makeMockReq("POST", "/v1internal:streamGenerateContent?alt=sse");
+  pinnedReq.headers["x-agy-model-pin"] = "1";
+  const pinnedRes = makeMockRes();
+  const pinnedOk = await mgr.tryFallbackForNonNativeFailure({
+    req: pinnedReq,
+    res: pinnedRes,
+    upstreamBase: "http://127.0.0.1:1",
+    rawReqBody: Buffer.from(JSON.stringify({ request: { contents: [] } }), "utf8"),
+    parsedReqObj: { request: { contents: [] } },
+    requestedProvider: "minimax",
+    requestedBackend: "minimax",
+    requestedModel: "MiniMax-M3.1-Flash",
+    failureStatusCode: 429,
+    failureDetail: "limit reached",
+    conversationId: "conv-mm-429-pinned",
+    requestRole: "direct",
+  });
+  assert.equal(pinnedOk, false);
+  assert.equal(pinnedRes.writableEnded, false);
+});

@@ -595,14 +595,18 @@ function sanitizeUpstreamBodyFor2013(upstreamBody, protocol) {
   if (Array.isArray(upstreamBody.tools)) {
     const sanitizer = createToolNameSanitizer(upstreamBody.tools);
     const cleanedTools = [];
+    const seenToolNames = new Set();
     for (const tool of upstreamBody.tools) {
       if (!tool || typeof tool !== "object") continue;
       if (protocol === "openai") {
         const fn = tool.function && typeof tool.function === "object" ? tool.function : null;
         if (!fn || typeof fn.name !== "string" || !fn.name.trim()) continue;
+        const safeName = sanitizer.toSafe(fn.name);
+        if (!safeName || seenToolNames.has(safeName)) continue;
+        seenToolNames.add(safeName);
         const copyFn = {
           ...fn,
-          name: sanitizer.toSafe(fn.name),
+          name: safeName,
           parameters: toolCompat.normalizeToolInputSchema(fn.parameters),
         };
         const copyTool = { ...tool, type: "function", function: copyFn };
@@ -610,9 +614,12 @@ function sanitizeUpstreamBodyFor2013(upstreamBody, protocol) {
         cleanedTools.push(copyTool);
       } else {
         if (typeof tool.name !== "string" || !tool.name.trim()) continue;
+        const safeName = sanitizer.toSafe(tool.name);
+        if (!safeName || seenToolNames.has(safeName)) continue;
+        seenToolNames.add(safeName);
         const copyTool = {
           ...tool,
-          name: sanitizer.toSafe(tool.name),
+          name: safeName,
           input_schema: toolCompat.normalizeToolInputSchema(tool.input_schema),
         };
         delete copyTool.cache_control;

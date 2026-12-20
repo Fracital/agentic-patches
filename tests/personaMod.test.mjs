@@ -4033,3 +4033,69 @@ test("DeepSeek-Flash tool schemas strip TYPE_UNSPECIFIED, empty combinators, and
   assert.equal("type" in sanitizedAnthropic.tools[0].input_schema.properties.x, false);
   assert.equal("anyOf" in sanitizedAnthropic.tools[0].input_schema, false);
 });
+
+test("DeepSeek-Flash tool schemas coerce string numeric bounds, Draft-04 exclusiveMinimum, tuple items, and dedupe required/tools", () => {
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+
+  const norm = toolCompat.normalizeJsonSchemaTypes({
+    type: "OBJECT",
+    properties: {
+      ids: { type: "ARRAY", items: { type: "STRING" }, minItems: "1", maxItems: "20" },
+      name: { type: "STRING", minLength: "2", maxLength: "80" },
+      meta: { type: "OBJECT", minProperties: "1", maxProperties: "5", properties: { k: { type: "STRING" } } },
+      score: { type: "NUMBER", minimum: "0", maximum: "100", multipleOf: "0.5" },
+      strictLow: { type: "NUMBER", minimum: 10, exclusiveMinimum: true },
+      strictHigh: { type: "NUMBER", maximum: "50", exclusiveMaximum: true },
+      tuple: { type: "ARRAY", items: [{ type: "STRING" }, { type: "INTEGER" }] },
+      nested: { not: { type: "TYPE_UNSPECIFIED", minLength: "3" } },
+    },
+    required: ["ids", "ids", "name", "missing"],
+  });
+  assert.equal(norm.properties.ids.minItems, 1);
+  assert.equal(norm.properties.ids.maxItems, 20);
+  assert.equal(norm.properties.name.minLength, 2);
+  assert.equal(norm.properties.name.maxLength, 80);
+  assert.equal(norm.properties.meta.minProperties, 1);
+  assert.equal(norm.properties.meta.maxProperties, 5);
+  assert.equal(norm.properties.score.minimum, 0);
+  assert.equal(norm.properties.score.maximum, 100);
+  assert.equal(norm.properties.score.multipleOf, 0.5);
+  assert.equal(norm.properties.strictLow.exclusiveMinimum, 10);
+  assert.equal("minimum" in norm.properties.strictLow, false);
+  assert.equal(norm.properties.strictHigh.exclusiveMaximum, 50);
+  assert.equal("maximum" in norm.properties.strictHigh, false);
+  assert.equal("items" in norm.properties.tuple, false);
+  assert.deepEqual(norm.properties.tuple.prefixItems, [{ type: "string" }, { type: "integer" }]);
+  assert.equal("type" in norm.properties.nested.not, false);
+  assert.equal(norm.properties.nested.not.minLength, 3);
+  assert.deepEqual(norm.required, ["ids", "name"]);
+
+  const sanitized = personaMod.sanitizeUpstreamBodyFor2013(
+    {
+      model: "DeepSeek-Flash",
+      max_tokens: 4096,
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      tools: [
+        {
+          name: "dup_tool",
+          description: "first",
+          input_schema: {
+            type: "OBJECT",
+            properties: { arr: { type: "ARRAY", items: { type: "STRING" }, minItems: "1", maxItems: "5" } },
+            required: ["arr", "arr"],
+          },
+        },
+        {
+          name: "dup_tool",
+          description: "second duplicate",
+          input_schema: { type: "object", properties: {} },
+        },
+      ],
+    },
+    "anthropic"
+  );
+  assert.equal(sanitized.tools.length, 1);
+  assert.equal(sanitized.tools[0].input_schema.properties.arr.minItems, 1);
+  assert.equal(sanitized.tools[0].input_schema.properties.arr.maxItems, 5);
+  assert.deepEqual(sanitized.tools[0].input_schema.required, ["arr"]);
+});

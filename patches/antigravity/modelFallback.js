@@ -355,6 +355,12 @@ function buildFallbackChain({ requested, available = {}, config = null, pinInfo 
     pushCandidate(reqCand);
   }
 
+  // Defer duplicate-backend Kali personas so a single exhausted backend (e.g. multiple
+  // Kali tiers backed by MiniMax) cannot consume every slot in maxAttempts and starve
+  // other healthy providers like chatgpt or native.
+  const deferredKali = [];
+  const seenKaliBackends = new Set();
+
   for (const slot of cfg.providerOrder) {
     if (chain.length >= cfg.maxAttempts) break;
     if (slot === "requested") {
@@ -363,7 +369,14 @@ function buildFallbackChain({ requested, available = {}, config = null, pinInfo 
     }
     if (slot === "kali") {
       for (const kc of kaliList) {
-        pushCandidate(kc);
+        const normKc = normalizeCandidate(kc);
+        if (!normKc) continue;
+        if (normKc.backend === reqCand.backend || seenKaliBackends.has(normKc.backend)) {
+          deferredKali.push(normKc);
+          continue;
+        }
+        seenKaliBackends.add(normKc.backend);
+        pushCandidate(normKc);
         if (chain.length >= cfg.maxAttempts) break;
       }
       continue;
@@ -373,6 +386,11 @@ function buildFallbackChain({ requested, available = {}, config = null, pinInfo 
       pushCandidate(pc);
       if (chain.length >= cfg.maxAttempts) break;
     }
+  }
+
+  for (const dk of deferredKali) {
+    if (chain.length >= cfg.maxAttempts) break;
+    pushCandidate(dk);
   }
 
   return chain;
@@ -1012,6 +1030,7 @@ async function executeWithModelFallback({
   });
 
   const attempts = [];
+  const exhaustedBackends = new Set();
   let currentPayload = originalBody;
   let lastResult = null;
   let lastCandidate = reqCand;
@@ -1020,6 +1039,40 @@ async function executeWithModelFallback({
     const candidate = chain[i];
     const isLast = i === chain.length - 1;
     lastCandidate = candidate;
+
+    // Skip further candidates on a backend that already returned 429/503/529 so
+    // multiple personas sharing one exhausted provider account do not burn retries.
+    if (!pinInfo.pinned && exhaustedBackends.has(candidate.backend)) {
+      attempts.push({
+        attemptIndex: i,
+        provider: candidate.provider,
+        backend: candidate.backend,
+        modelId: candidate.modelId,
+        personaId: candidate.personaId,
+        variantId: candidate.variantId,
+        outcome: "backend_exhausted_skipped",
+        reason: "backend_rate_limited_or_unavailable",
+        dispatchedReplacement: !isLast,
+        replacementCandidate: !isLast
+          ? { provider: chain[i + 1].provider, modelId: chain[i + 1].modelId, variantId: chain[i + 1].variantId }
+          : null,
+        at: new Date().toISOString(),
+      });
+      if (!isLast) continue;
+      return {
+        ok: false,
+        refused: false,
+        fatal: false,
+        pinned: false,
+        pinReason: "",
+        modelUsed: lastCandidate.modelId,
+        providerUsed: lastCandidate.provider,
+        candidateUsed: lastCandidate,
+        fallbackUsed: attempts.length > 1,
+        attempts,
+        response: lastResult,
+      };
+    }
 
     // Pre-send check: skip candidates that match a configured precheck refusal pattern
     // without feeding the prompt to that model at all.
@@ -1199,6 +1252,10 @@ async function executeWithModelFallback({
     }
 
     if (classification.kind === "retryable_error") {
+      const statusNum = Number(rawResult?.statusCode || 0);
+      if (statusNum === 429 || statusNum === 503 || statusNum === 529) {
+        exhaustedBackends.add(candidate.backend);
+      }
       const willRetry = !isLast && !pinInfo.pinned;
       const nextCand = willRetry ? chain[i + 1] : null;
       attempts.push({
@@ -1209,7 +1266,7 @@ async function executeWithModelFallback({
         personaId: candidate.personaId,
         variantId: candidate.variantId,
         outcome: "retryable_error",
-        statusCode: Number(rawResult?.statusCode || 0),
+        statusCode: statusNum,
         reason: classification.reason,
         detail: String(classification.detail || "").slice(0, 300),
         dispatchedReplacement: willRetry,
