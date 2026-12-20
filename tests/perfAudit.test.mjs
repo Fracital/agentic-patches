@@ -513,3 +513,10 @@ test("static perf gate: customPatches.js ensureWatcher hot-reloads themePresets.
     "customPatches.js must export reloadRemoteSyncHub()"
   );
 });
+
+test("static perf gate: live.js autoRecoverGenerationErrors covers connect-websocket and language server", () => {
+  const src = readPatchFile("live.js");
+  assert.match(src, /AUTO_RETRY_ERR_RE[\s\S]*connect-websocket/);
+  assert.match(src, /AUTO_RETRY_ERR_RE[\s\S]*language server/);
+  assert.match(src, /AUTO_RELOAD_LS_RE\s*=\s*\/connect-websocket\|lost connection to the language server\/i/);
+});
