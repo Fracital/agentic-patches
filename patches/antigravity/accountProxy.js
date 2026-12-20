@@ -1505,31 +1505,37 @@ function applyNeonModelLockToAvailableModels(payload) {
   return out;
 }
 
-function stripThoughtSignaturesFromParsedBody(parsed) {
+function sanitizeThoughtSignaturesFromParsedBody(parsed, opts = null) {
   if (!parsed || typeof parsed !== "object") return false;
-  let stripped = false;
-  const cleanContents = (contents) => {
-    if (!Array.isArray(contents)) return;
-    for (const entry of contents) {
-      if (!entry || typeof entry !== "object" || !Array.isArray(entry.parts)) continue;
-      for (const part of entry.parts) {
-        if (!part || typeof part !== "object") continue;
-        if ("thoughtSignature" in part) {
-          delete part.thoughtSignature;
-          stripped = true;
-        }
-        if ("thought_signature" in part) {
-          delete part.thought_signature;
-          stripped = true;
-        }
+  if (typeof toolCompat?.sanitizeGeminiThoughtSignatures === "function") {
+    const sanitizeOpts = { ...(opts || {}), inPlace: true };
+    let changed = false;
+    if (Array.isArray(parsed.contents)) {
+      if (toolCompat.sanitizeGeminiThoughtSignatures(parsed.contents, sanitizeOpts).changed) {
+        changed = true;
       }
     }
-  };
-  cleanContents(parsed.contents);
-  if (parsed.request && typeof parsed.request === "object") {
-    cleanContents(parsed.request.contents);
+    if (parsed.request && typeof parsed.request === "object" && Array.isArray(parsed.request.contents)) {
+      if (toolCompat.sanitizeGeminiThoughtSignatures(parsed.request.contents, sanitizeOpts).changed) {
+        changed = true;
+      }
+    }
+    return changed;
   }
-  return stripped;
+  return false;
+}
+
+function stripThoughtSignaturesFromParsedBody(parsed, opts = null) {
+  return sanitizeThoughtSignaturesFromParsedBody(parsed, opts);
+}
+
+function bodyMentionsThoughtSignature(reqBody) {
+  if (!reqBody) return false;
+  if (Buffer.isBuffer(reqBody)) {
+    return reqBody.includes('"thoughtSignature"') || reqBody.includes('"thought_signature"');
+  }
+  const str = String(reqBody);
+  return str.includes('"thoughtSignature"') || str.includes('"thought_signature"');
 }
 
 function rewriteLockedGenerateBody(reqUrl, reqBody, opts = null) {
@@ -1550,12 +1556,12 @@ function rewriteLockedGenerateBody(reqUrl, reqBody, opts = null) {
   if (typeof opts?.hasThoughtSignature === "boolean") {
     hasThoughtSignature = opts.hasThoughtSignature;
   } else if (Buffer.isBuffer(reqBody)) {
-    hasThoughtSignature = reqBody.includes('"thoughtSignature"');
+    hasThoughtSignature = bodyMentionsThoughtSignature(reqBody);
   }
   if (!parsed) {
     const rawStr = reqBody.toString("utf8");
     if (hasThoughtSignature === undefined) {
-      hasThoughtSignature = rawStr.includes('"thoughtSignature"');
+      hasThoughtSignature = bodyMentionsThoughtSignature(rawStr);
     }
     try {
       parsed = JSON.parse(rawStr);
@@ -1565,7 +1571,7 @@ function rewriteLockedGenerateBody(reqUrl, reqBody, opts = null) {
   }
   if (!parsed || typeof parsed !== "object") return reqBody;
   if (hasThoughtSignature === undefined) {
-    hasThoughtSignature = reqBody.toString("utf8").includes('"thoughtSignature"');
+    hasThoughtSignature = bodyMentionsThoughtSignature(reqBody.toString("utf8"));
   }
 
   const rewriteField = (obj) => {
@@ -1689,7 +1695,7 @@ function rewriteThirdPartyFallbackBody(reqUrl, reqBody, opts = null) {
     changed = true;
   }
   if (changed) {
-    stripThoughtSignaturesFromParsedBody(parsed);
+    sanitizeThoughtSignaturesFromParsedBody(parsed, { crossModelFallback: true });
   }
   return changed ? Buffer.from(JSON.stringify(parsed), "utf8") : null;
 }
@@ -2549,6 +2555,7 @@ class AccountProxyManager {
     this.quotaCache = null; // { fetchedAt, data }
     this.quotaInFlight = null;
     this.quotaFetchSeq = 0;
+    this.thoughtSignatureCache = new Map(); // conversationId + call key -> valid Gemini thoughtSignature
     this.quotaAppliedSeq = 0;
     this.planCache = new Map(); // profileName -> { fetchedAt, plan }
     this.availableModelsCache = null; // { fetchedAt, payloadBuf, lockEnabled }
@@ -6587,6 +6594,7 @@ class AccountProxyManager {
       }
     }
 
+    let requestConversationId = "";
     if (isGenerateEndpoint) {
       let requestModelStr = "";
       let parsedReqObj = null;
@@ -6601,6 +6609,7 @@ class AccountProxyManager {
       }
 
       const conversationId = personaMod.extractConversationId(parsedReqObj, req.headers || {});
+      requestConversationId = conversationId;
       const pSettings = this.getPersonaSettings(conversationId);
 
       const cleanRequestModel = requestModelStr.replace(/^models\//, "");
@@ -7148,6 +7157,37 @@ class AccountProxyManager {
           parsed: parsedGenerateObj,
         })
       : "gemini";
+    // Sanitize Gemini-bound requests AFTER rewriteLockedGenerateBody so hasThoughtSignature
+    // gating still sees the original body, while stripping foreign/hex signatures and repairing
+    // signature-less functionCall parts before they hit Gemini's 400 validator.
+    if (isGenerateEndpoint && reqFamily === "gemini" && reqBody && reqBody.length > 0) {
+      const mayNeedSigCheck =
+        parsedGenerateObj ||
+        reqBody.includes('"thoughtSignature"') ||
+        reqBody.includes('"thought_signature"') ||
+        reqBody.includes('"functionCall"') ||
+        reqBody.includes('"function_call"');
+      if (mayNeedSigCheck) {
+        let sigParsed = parsedGenerateObj;
+        if (!sigParsed) {
+          try {
+            sigParsed = JSON.parse(reqBody.toString("utf8"));
+          } catch {}
+        }
+        if (sigParsed && typeof sigParsed === "object") {
+          const sigChanged = sanitizeThoughtSignaturesFromParsedBody(sigParsed, {
+            crossModelFallback: false,
+            signatureCache: this.thoughtSignatureCache,
+            conversationId: requestConversationId,
+          });
+          if (sigChanged) {
+            reqBody = Buffer.from(JSON.stringify(sigParsed), "utf8");
+            parsedGenerateObj = sigParsed;
+            bodyWasRewritten = true;
+          }
+        }
+      }
+    }
     const candidates = this.chooseCandidateOrder(reqFamily);
     if (!candidates.length) {
       if (this.suspended.size > 0) return this.respondAccountUnavailable(req, res);
@@ -7646,6 +7686,7 @@ class AccountProxyManager {
         }
         if (!fellBackToGemini && isGenerateEndpoint) {
           let changed = false;
+          let wasThirdPartyModel = false;
           let parsed = null;
           if (reqBody && reqBody.length > 0) {
             try {
@@ -7661,6 +7702,7 @@ class AccountProxyManager {
               if (!clean || clean === NEON_LOCK_DEFAULT_MODEL || NEON_LOCK_UTILITY_RE.test(clean)) {
                 return false;
               }
+              if (THIRD_PARTY_MODEL_RE.test(raw)) wasThirdPartyModel = true;
               obj.model = prefix + NEON_LOCK_DEFAULT_MODEL;
               return true;
             };
@@ -7678,6 +7720,7 @@ class AccountProxyManager {
               } catch {}
               urlModel = urlModel.trim();
               if (urlModel && urlModel !== NEON_LOCK_DEFAULT_MODEL && !NEON_LOCK_UTILITY_RE.test(urlModel)) {
+                if (THIRD_PARTY_MODEL_RE.test(urlModel)) wasThirdPartyModel = true;
                 req.url = req.url.replace(/\/models\/[^/:]+:/i, `/models/${encodeURIComponent(NEON_LOCK_DEFAULT_MODEL)}:`);
                 changed = true;
               }
@@ -7686,7 +7729,11 @@ class AccountProxyManager {
           if (changed) {
             fellBackToGemini = true;
             if (parsed && typeof parsed === "object") {
-              stripThoughtSignaturesFromParsedBody(parsed);
+              sanitizeThoughtSignaturesFromParsedBody(parsed, {
+                crossModelFallback: wasThirdPartyModel,
+                signatureCache: this.thoughtSignatureCache,
+                conversationId: requestConversationId,
+              });
               reqBody = Buffer.from(JSON.stringify(parsed), "utf8");
             }
             attempt.abort?.();
@@ -7709,8 +7756,17 @@ class AccountProxyManager {
           try {
             const parsed = JSON.parse(reqBody.toString("utf8"));
             if (parsed && typeof parsed === "object") {
-              stripThoughtSignaturesFromParsedBody(parsed);
-              reqBody = Buffer.from(JSON.stringify(parsed), "utf8");
+              // Never strip valid Gemini thoughtSignature values on a Gemini retry; doing so
+              // causes Gemini to reject functionCall parts with HTTP 400 INVALID_ARGUMENT.
+              if (
+                sanitizeThoughtSignaturesFromParsedBody(parsed, {
+                  crossModelFallback: false,
+                  signatureCache: this.thoughtSignatureCache,
+                  conversationId: requestConversationId,
+                })
+              ) {
+                reqBody = Buffer.from(JSON.stringify(parsed), "utf8");
+              }
             }
           } catch {}
         }
@@ -10833,6 +10889,7 @@ module.exports = {
   applyDefaultNeonMediumToAvailableModels,
   applyNeonModelLockToAvailableModels,
   rewriteLockedGenerateBody,
+  sanitizeThoughtSignaturesFromParsedBody,
   extractRequestModelFamily,
   rewriteThirdPartyFallbackBody,
   parseExplicitPersonaSpec,

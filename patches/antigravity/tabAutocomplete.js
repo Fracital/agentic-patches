@@ -7,6 +7,7 @@
   const EXCLUDE_SELECTOR =
     "#agy-account-menu, #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-setup-backdrop, #agy-add-account-modal, [role='dialog'], .monaco-editor";
   const POPUP_SELECTOR = "[role='listbox'], [role='menu'], [data-radix-popper-content-wrapper]";
+  const MENTION_TRIGGER_RE = /(?:^|\s)@[^\s]*$/;
   const DEFAULT_DEBOUNCE_MS = 260;
   const MIN_PREFIX_LENGTH = 4;
   const MAX_CACHE_ENTRIES = 64;
@@ -292,6 +293,16 @@
         }
       } catch {}
       if (!inserted) {
+        const isManagedRichEditor =
+          el.getAttribute?.("data-lexical-editor") === "true" ||
+          Boolean(el.classList?.contains?.("ProseMirror")) ||
+          Boolean(el.isContentEditable) ||
+          el.getAttribute?.("contenteditable") === "true";
+        if (isManagedRichEditor) {
+          // Never clobber textContent on managed rich editors (Lexical/ProseMirror/React contenteditable).
+          // Replacing child nodes breaks React reconciliation and triggers removeChild NotFoundError.
+          return;
+        }
         el.textContent = String(el.textContent || "") + chunk;
         try {
           const EventCtor = win?.InputEvent || win?.Event;
@@ -318,7 +329,7 @@
     }
 
     async function fetchSuggestion(el, prefix) {
-      if (destroyed || !isEnabled() || isPopupVisible(doc)) return;
+      if (destroyed || !isEnabled() || isPopupVisible(doc) || MENTION_TRIGGER_RE.test(String(prefix || ""))) return;
       const cached = getCache(prefix);
       if (cached !== undefined) {
         if (activeComposer !== el || !cached) return;
@@ -364,6 +375,10 @@
       }
       const state = getTextAndCaret(target);
       if (!state || !state.collapsedAtEnd || state.text.trim().length < MIN_PREFIX_LENGTH) {
+        dismiss();
+        return;
+      }
+      if (MENTION_TRIGGER_RE.test(state.text.slice(0, state.end))) {
         dismiss();
         return;
       }

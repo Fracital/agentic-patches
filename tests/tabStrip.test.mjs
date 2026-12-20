@@ -86,6 +86,11 @@ function createMockDomEnv({ initialStorage = {}, saveConfigImpl = null, pathname
     getPropertyValue(k) {
       return this._props.get(k) || "";
     }
+    removeProperty(k) {
+      const prev = this._props.get(k) || "";
+      this._props.delete(k);
+      return prev;
+    }
   }
 
   function matchesSingleSelector(el, sel) {
@@ -3107,4 +3112,61 @@ test("tab rename updates __agyConversationStore, resists stale ListConversations
   assert.equal(titleAfter, "New Fresh Name");
   assert.ok(listCount >= 0);
   env.api.destroy();
+});
+
+test("syncRightClusterClearance sets --agy-right-cluster-w, stamps colliding headers, and cleans up on destroy", () => {
+  const env = createMockDomEnv();
+  const makeEl = (tag, opts = {}) => {
+    const el = env.document.createElement(tag);
+    if (opts.className) el.className = opts.className;
+    if (opts.attrs) {
+      for (const [k, v] of Object.entries(opts.attrs)) el.setAttribute(k, v);
+    }
+    if (opts.rect) {
+      el.getBoundingClientRect = () => ({ ...opts.rect });
+    }
+    return el;
+  };
+
+  const shell = makeEl("div", {
+    className: "agy-inset-shell",
+    rect: { left: 0, top: 0, right: 1200, bottom: 800, width: 1200, height: 800 },
+  });
+  const overlay = makeEl("div", {
+    className: "absolute right-0 top-0 flex",
+    rect: { left: 1148, top: 36, right: 1196, bottom: 72, width: 48, height: 36 },
+  });
+  const overlayBtn = makeEl("button", {
+    rect: { left: 1156, top: 40, right: 1188, bottom: 68, width: 32, height: 28 },
+  });
+  overlay.appendChild(overlayBtn);
+
+  const collidingHeader = makeEl("div", {
+    className: "flex items-center container/titlebar",
+    rect: { left: 640, top: 36, right: 1200, bottom: 72, width: 560, height: 36 },
+  });
+  const fullViewBtn = makeEl("button", {
+    rect: { left: 1100, top: 40, right: 1170, bottom: 68, width: 70, height: 28 },
+  });
+  collidingHeader.appendChild(fullViewBtn);
+
+  const safeHeader = makeEl("div", {
+    className: "flex items-center container/titlebar",
+    rect: { left: 200, top: 36, right: 640, bottom: 72, width: 440, height: 36 },
+  });
+
+  shell.appendChild(overlay);
+  shell.appendChild(collidingHeader);
+  shell.appendChild(safeHeader);
+  env.document.body.appendChild(shell);
+
+  env.api.syncRightClusterClearance(shell);
+
+  assert.equal(env.document.documentElement.style.getPropertyValue("--agy-right-cluster-w"), "60px");
+  assert.equal(collidingHeader.getAttribute("data-agy-right-cluster-clear"), "1");
+  assert.equal(safeHeader.getAttribute("data-agy-right-cluster-clear"), null);
+
+  env.api.destroy();
+  assert.equal(env.document.documentElement.style.getPropertyValue("--agy-right-cluster-w"), "");
+  assert.equal(collidingHeader.getAttribute("data-agy-right-cluster-clear"), null);
 });

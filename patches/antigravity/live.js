@@ -28,6 +28,35 @@
     "#d81b60",
   ];
 
+  function installReactDomSafetyGuard() {
+    if (typeof window === "undefined" || typeof Node !== "function" || !Node.prototype) return;
+    if (window.__agyReactDomGuardInstalled) return;
+    window.__agyReactDomGuardInstalled = true;
+    const origRemoveChild = Node.prototype.removeChild;
+    if (typeof origRemoveChild === "function") {
+      Node.prototype.removeChild = function removeChildGuarded(child) {
+        if (child && child.parentNode !== this) {
+          return child;
+        }
+        return origRemoveChild.call(this, child);
+      };
+    }
+    const origInsertBefore = Node.prototype.insertBefore;
+    if (typeof origInsertBefore === "function") {
+      Node.prototype.insertBefore = function insertBeforeGuarded(newNode, referenceNode) {
+        if (referenceNode && referenceNode.parentNode !== this) {
+          try {
+            return origInsertBefore.call(this, newNode, null);
+          } catch {
+            return newNode;
+          }
+        }
+        return origInsertBefore.call(this, newNode, referenceNode);
+      };
+    }
+  }
+  installReactDomSafetyGuard();
+
   if (typeof window.__agyPatchCleanup === "function") {
     try {
       window.__agyPatchCleanup();
@@ -958,7 +987,7 @@
     if (
       typeof el.closest === "function" &&
       el.closest(
-        `code, pre, textarea, input, script, style, [contenteditable="true"], #${menuId}, #${accountsId}, #${modsId}`
+        `code, pre, textarea, input, script, style, [contenteditable], [role="textbox"], .ProseMirror, [data-lexical-editor="true"], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"], [cmdk-list], [cmdk-item], [data-radix-popper-content-wrapper], #${menuId}, #${accountsId}, #${modsId}`
       )
     ) {
       return true;
@@ -9033,6 +9062,118 @@
   let activeSystemPromptProvider = "gemini";
   let systemPromptsInFlight = null;
   let systemPromptsError = "";
+  let systemPromptDiffState = new Map();
+
+  function getSystemPromptProviderDiffMap(providerId) {
+    let map = systemPromptDiffState.get(providerId);
+    if (!map) {
+      map = new Map();
+      systemPromptDiffState.set(providerId, map);
+    }
+    return map;
+  }
+
+  function calcSystemPromptEditorRows(text) {
+    const raw = String(text || "");
+    const byBreaks = raw.split("\n").length;
+    const byWrap = Math.ceil((raw.length || 1) / 88);
+    return Math.min(8, Math.max(1, byBreaks, byWrap));
+  }
+
+  function getSystemPromptDiffMark(kind) {
+    if (kind === "added") return "+";
+    if (kind === "removed" || kind === "disabled") return "-";
+    if (kind === "modified") return "~";
+    return " ";
+  }
+
+  function syncSystemPromptDiffState(providerId, entry) {
+    const diffMap = getSystemPromptProviderDiffMap(providerId);
+    const validKeys = new Set();
+
+    for (const line of entry.effectiveLines) {
+      const idx = Number(line.index);
+      validKeys.add(idx);
+      const builtin = String(line.builtin ?? "");
+      const isDisabled = Boolean(line.disabled);
+      const isModified = Boolean(line.modified) && !isDisabled;
+      const serverNext = isDisabled ? "" : String(line.effective ?? builtin);
+      const existing = diffMap.get(idx);
+
+      // Keep unsaved local drafts intact across re-renders until saved or reverted.
+      if (existing && existing.dirty) {
+        const draftKind = isDisabled
+          ? "removed"
+          : existing.next !== builtin
+            ? "modified"
+            : "modified";
+        diffMap.set(idx, {
+          base: builtin,
+          next: existing.next,
+          kind: draftKind,
+          dirty: true,
+        });
+        continue;
+      }
+
+      if (isDisabled) {
+        diffMap.set(idx, { base: builtin, next: "", kind: "removed", dirty: false });
+      } else if (isModified || serverNext !== builtin) {
+        diffMap.set(idx, { base: builtin, next: serverNext, kind: "modified", dirty: false });
+      } else {
+        diffMap.delete(idx);
+      }
+    }
+
+    for (const app of entry.appended) {
+      const appId = String(app?.id || "");
+      if (!appId) continue;
+      validKeys.add(appId);
+      const appText = String(app?.text ?? "");
+      const isDisabled = Boolean(app?.disabled);
+      const existing = diffMap.get(appId);
+
+      if (existing && existing.dirty) {
+        diffMap.set(appId, {
+          base: "",
+          next: existing.next,
+          kind: isDisabled ? "disabled" : "added",
+          dirty: true,
+        });
+        continue;
+      }
+
+      diffMap.set(appId, {
+        base: "",
+        next: appText,
+        kind: isDisabled ? "disabled" : "added",
+        dirty: false,
+      });
+    }
+
+    for (const key of Array.from(diffMap.keys())) {
+      if (!validKeys.has(key)) {
+        diffMap.delete(key);
+      }
+    }
+    return diffMap;
+  }
+
+  function summarizeSystemPromptDiff(diffMap) {
+    let added = 0;
+    let removed = 0;
+    let modified = 0;
+    let dirty = 0;
+    if (!diffMap) return { added, removed, modified, dirty };
+    for (const item of diffMap.values()) {
+      if (!item) continue;
+      if (item.kind === "added") added += 1;
+      else if (item.kind === "removed" || item.kind === "disabled") removed += 1;
+      else if (item.kind === "modified") modified += 1;
+      if (item.dirty) dirty += 1;
+    }
+    return { added, removed, modified, dirty };
+  }
 
   function normalizeSystemPromptsResponse(res) {
     if (!res || typeof res !== "object") return null;
@@ -9100,12 +9241,21 @@
     titleWrap.appendChild(title);
     titleWrap.appendChild(sub);
 
+    const headRight = document.createElement("div");
+    headRight.className = "agy-sysprompt-head-right";
+
     const syncBadge = document.createElement("div");
     syncBadge.className = "agy-sysprompt-sync-badge";
     syncBadge.setAttribute("data-agy-sysprompt-sync", "1");
 
+    const diffSummaryEl = document.createElement("div");
+    diffSummaryEl.className = "agy-sysprompt-diff-summary";
+    diffSummaryEl.setAttribute("data-agy-sysprompt-diff-summary", "1");
+
+    headRight.appendChild(syncBadge);
+    headRight.appendChild(diffSummaryEl);
     head.appendChild(titleWrap);
-    head.appendChild(syncBadge);
+    head.appendChild(headRight);
     card.appendChild(head);
 
     const tabsEl = document.createElement("div");
@@ -9116,6 +9266,70 @@
     const toolbar = document.createElement("div");
     toolbar.className = "agy-sysprompt-toolbar";
     card.appendChild(toolbar);
+
+    // Keep toolbar controls mounted across renders so the search input never loses focus.
+    const leftTools = document.createElement("div");
+    leftTools.className = "agy-sysprompt-toolbar-group";
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-primary";
+    addBtn.setAttribute("data-agy-sysprompt-action", "add-line");
+    addBtn.textContent = "+ Add Line";
+
+    const refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "agy-sysprompt-btn";
+    refreshBtn.textContent = "Refresh";
+
+    leftTools.appendChild(addBtn);
+    leftTools.appendChild(refreshBtn);
+
+    const searchWrap = document.createElement("div");
+    searchWrap.className = "agy-sysprompt-search-wrap";
+
+    const searchInput = document.createElement("input");
+    searchInput.type = "search";
+    searchInput.className = "agy-sysprompt-search";
+    searchInput.setAttribute("data-agy-sysprompt-search", "1");
+    searchInput.placeholder = "Filter lines...";
+    searchInput.setAttribute("aria-label", "Filter system prompt lines");
+
+    const searchCountEl = document.createElement("span");
+    searchCountEl.className = "agy-sysprompt-search-count";
+    searchCountEl.textContent = "0/0";
+
+    const searchClearBtn = document.createElement("button");
+    searchClearBtn.type = "button";
+    searchClearBtn.className = "agy-sysprompt-search-clear";
+    searchClearBtn.textContent = "Clear";
+    searchClearBtn.hidden = true;
+
+    searchWrap.appendChild(searchInput);
+    searchWrap.appendChild(searchCountEl);
+    searchWrap.appendChild(searchClearBtn);
+
+    const rightTools = document.createElement("div");
+    rightTools.className = "agy-sysprompt-toolbar-group";
+
+    const resetProviderBtn = document.createElement("button");
+    resetProviderBtn.type = "button";
+    resetProviderBtn.className = "agy-sysprompt-btn";
+    resetProviderBtn.setAttribute("data-agy-sysprompt-action", "reset-provider");
+    resetProviderBtn.textContent = "Reset Provider to Default";
+
+    const resetAllBtn = document.createElement("button");
+    resetAllBtn.type = "button";
+    resetAllBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-danger";
+    resetAllBtn.setAttribute("data-agy-sysprompt-action", "reset-all");
+    resetAllBtn.textContent = "Reset All";
+
+    rightTools.appendChild(resetProviderBtn);
+    rightTools.appendChild(resetAllBtn);
+
+    toolbar.appendChild(leftTools);
+    toolbar.appendChild(searchWrap);
+    toolbar.appendChild(rightTools);
 
     const addComposer = document.createElement("div");
     addComposer.className = "agy-sysprompt-add-composer";
@@ -9135,6 +9349,10 @@
     let busy = false;
     let feedbackText = "";
     let feedbackIsError = false;
+    let searchQuery = "";
+    let editingKey = null;
+    let rowLookup = new Map();
+    let noMatchEl = null;
 
     const setFeedback = (text, isErr = false) => {
       feedbackText = String(text || "");
@@ -9171,7 +9389,7 @@
             return {
               index,
               builtin: line,
-              effective: modified ? String(ov.replacement) : line,
+              effective: disabled ? "" : modified ? String(ov.replacement) : line,
               modified,
               disabled,
               overrideId: ov?.id || "",
@@ -9194,12 +9412,169 @@
       };
     };
 
-    const runAction = async (payload, okMsg) => {
+    const updateDiffSummary = () => {
+      const diffMap = getSystemPromptProviderDiffMap(activeSystemPromptProvider);
+      const summary = summarizeSystemPromptDiff(diffMap);
+      const parts = [
+        `${summary.added} added`,
+        `${summary.removed} removed`,
+        `${summary.modified} modified`,
+      ];
+      diffSummaryEl.textContent =
+        summary.dirty > 0 ? `${parts.join(", ")} | ${summary.dirty} unsaved` : parts.join(", ");
+      diffSummaryEl.setAttribute("data-has-diff", summary.added + summary.removed + summary.modified > 0 ? "1" : "0");
+      diffSummaryEl.setAttribute("data-dirty", summary.dirty > 0 ? "1" : "0");
+    };
+
+    const applySearchFilter = () => {
+      const q = searchQuery.trim().toLowerCase();
+      let visibleCount = 0;
+      const totalCount = rowLookup.size;
+      for (const item of rowLookup.values()) {
+        const matched =
+          !q ||
+          item.builtin.toLowerCase().includes(q) ||
+          item.effective.toLowerCase().includes(q) ||
+          item.currentText.toLowerCase().includes(q);
+        item.rowEl.hidden = !matched;
+        if (matched) visibleCount += 1;
+      }
+      searchCountEl.textContent = `${visibleCount}/${totalCount}`;
+      searchClearBtn.hidden = !searchQuery;
+      if (noMatchEl) {
+        noMatchEl.hidden = !(totalCount > 0 && visibleCount === 0);
+      }
+    };
+
+    const syncRowVisual = (item, diffEntry) => {
+      const isDirty = Boolean(diffEntry?.dirty);
+      const diffKind = diffEntry ? diffEntry.kind : "none";
+      const displayKind = diffKind === "disabled" ? "removed" : diffKind;
+      item.rowEl.setAttribute("data-diff", displayKind);
+      item.rowEl.setAttribute("data-dirty", isDirty ? "1" : "0");
+      item.diffMarkEl.setAttribute("data-diff", displayKind);
+      item.diffMarkEl.textContent = getSystemPromptDiffMark(diffKind);
+      item.dirtyEl.hidden = !isDirty;
+      item.codeEl.textContent = item.currentText || "(empty line)";
+      if (item.revertBtn) {
+        item.revertBtn.disabled =
+          busy || (item.kind === "builtin" && item.statusKey === "default" && !isDirty);
+      }
+    };
+
+    const closeInlineEditor = (discardDraft = false) => {
+      if (!editingKey) return;
+      const item = rowLookup.get(editingKey);
+      editingKey = null;
+      if (!item) return;
+      const existingEditor = item.rowEl.querySelector(".agy-sysprompt-inline-editor");
+      if (existingEditor) existingEditor.remove();
+      item.rowEl.setAttribute("data-editing", "0");
+
+      if (discardDraft) {
+        const diffMap = getSystemPromptProviderDiffMap(activeSystemPromptProvider);
+        if (item.kind === "builtin") {
+          item.currentText = item.disabled ? item.builtin : item.effective;
+          if (item.disabled) {
+            diffMap.set(item.index, { base: item.builtin, next: "", kind: "removed", dirty: false });
+          } else if (item.modified || item.effective !== item.builtin) {
+            diffMap.set(item.index, {
+              base: item.builtin,
+              next: item.effective,
+              kind: "modified",
+              dirty: false,
+            });
+          } else {
+            diffMap.delete(item.index);
+          }
+          syncRowVisual(item, diffMap.get(item.index) || null);
+        } else {
+          item.currentText = item.effective;
+          const cleanEntry = {
+            base: "",
+            next: item.effective,
+            kind: item.disabled ? "disabled" : "added",
+            dirty: false,
+          };
+          diffMap.set(item.id, cleanEntry);
+          syncRowVisual(item, cleanEntry);
+        }
+        updateDiffSummary();
+      }
+    };
+
+    const openInlineEditor = (rowKey) => {
+      if (busy) return;
+      if (editingKey === rowKey) return;
+      closeInlineEditor(false);
+      const item = rowLookup.get(rowKey);
+      if (!item) return;
+      editingKey = rowKey;
+      item.rowEl.setAttribute("data-editing", "1");
+
+      const editorWrap = document.createElement("div");
+      editorWrap.className = "agy-sysprompt-inline-editor";
+
+      const textarea = document.createElement("textarea");
+      textarea.className = "agy-sysprompt-input";
+      textarea.rows = calcSystemPromptEditorRows(item.currentText);
+      textarea.value = item.currentText;
+      textarea.placeholder =
+        item.kind === "builtin" ? "Edit system prompt line..." : "Edit appended prompt line...";
+      textarea.disabled = busy;
+
+      const actionsRow = document.createElement("div");
+      actionsRow.className = "agy-sysprompt-inline-actions";
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-primary";
+      saveBtn.setAttribute("data-row-action", "save");
+      saveBtn.textContent = "Save";
+      saveBtn.disabled = busy;
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "agy-sysprompt-btn";
+      cancelBtn.setAttribute("data-row-action", "cancel");
+      cancelBtn.textContent = "Cancel";
+
+      const revertBtn = document.createElement("button");
+      revertBtn.type = "button";
+      revertBtn.className =
+        item.kind === "appended"
+          ? "agy-sysprompt-btn agy-sysprompt-btn-danger"
+          : "agy-sysprompt-btn";
+      revertBtn.setAttribute("data-row-action", "revert");
+      revertBtn.textContent = item.kind === "appended" ? "Remove" : "Revert";
+      const diffMap = getSystemPromptProviderDiffMap(activeSystemPromptProvider);
+      const diffEntry = diffMap.get(item.kind === "builtin" ? item.index : item.id);
+      revertBtn.disabled =
+        busy || (item.kind === "builtin" && item.statusKey === "default" && !diffEntry?.dirty);
+
+      const hint = document.createElement("span");
+      hint.className = "agy-sysprompt-editor-hint";
+      hint.textContent = "Ctrl+Enter to save, Esc to close";
+
+      actionsRow.appendChild(saveBtn);
+      actionsRow.appendChild(cancelBtn);
+      actionsRow.appendChild(revertBtn);
+      actionsRow.appendChild(hint);
+
+      editorWrap.appendChild(textarea);
+      editorWrap.appendChild(actionsRow);
+      item.rowEl.appendChild(editorWrap);
+      textarea.focus();
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    };
+
+    const runAction = async (payload, okMsg, onSuccess = null) => {
       if (busy) return;
       busy = true;
       setFeedback("Saving...", false);
       try {
         await postSystemPromptAction(payload);
+        if (typeof onSuccess === "function") onSuccess();
         setFeedback(okMsg || "Saved", false);
       } catch (err) {
         setFeedback(err?.message || "Failed to update system prompt", true);
@@ -9247,6 +9622,7 @@
       cancelBtn.textContent = "Cancel";
       cancelBtn.addEventListener("click", () => {
         addOpen = false;
+        addBtn.textContent = "+ Add Line";
         renderAddComposer();
       });
 
@@ -9263,8 +9639,304 @@
       addComposer.appendChild(btnRow);
     };
 
+    addBtn.addEventListener("click", () => {
+      addOpen = !addOpen;
+      renderAddComposer();
+      addBtn.textContent = addOpen ? "Close Composer" : "+ Add Line";
+    });
+
+    refreshBtn.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      setFeedback("Refreshing...", false);
+      await fetchSystemPromptsState(true);
+      busy = false;
+      setFeedback(systemPromptsError || "", Boolean(systemPromptsError));
+      renderCard();
+    });
+
+    resetProviderBtn.addEventListener("click", () => {
+      const prov = activeSystemPromptProvider;
+      void runAction(
+        { action: "resetProvider", provider: prov },
+        `Reset ${prov} to built-in defaults`,
+        () => {
+          getSystemPromptProviderDiffMap(prov).clear();
+          editingKey = null;
+        }
+      );
+    });
+
+    resetAllBtn.addEventListener("click", () => {
+      void runAction(
+        { action: "resetAll" },
+        "Reset all providers to built-in defaults",
+        () => {
+          systemPromptDiffState.clear();
+          editingKey = null;
+        }
+      );
+    });
+
+    searchInput.addEventListener("input", () => {
+      searchQuery = searchInput.value;
+      applySearchFilter();
+    });
+
+    searchInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && searchQuery) {
+        ev.preventDefault();
+        searchQuery = "";
+        searchInput.value = "";
+        applySearchFilter();
+      }
+    });
+
+    searchClearBtn.addEventListener("click", () => {
+      searchQuery = "";
+      searchInput.value = "";
+      applySearchFilter();
+      searchInput.focus();
+    });
+
+    const saveRowItem = (item) => {
+      if (!item || busy) return;
+      const editorTextarea = item.rowEl.querySelector(".agy-sysprompt-inline-editor .agy-sysprompt-input");
+      const nextText = editorTextarea ? editorTextarea.value : item.currentText;
+      const prov = activeSystemPromptProvider;
+      const diffMap = getSystemPromptProviderDiffMap(prov);
+
+      if (item.kind === "builtin") {
+        void runAction(
+          {
+            action: "setLine",
+            provider: prov,
+            lineIndex: item.index,
+            text: nextText,
+          },
+          `Saved line #${item.index + 1}`,
+          () => {
+            diffMap.delete(item.index);
+            editingKey = null;
+          }
+        );
+        return;
+      }
+
+      void runAction(
+        {
+          action: "appendLine",
+          provider: prov,
+          id: item.id,
+          text: nextText,
+          disabled: item.disabled,
+        },
+        `Saved appended line A${item.appIndex + 1}`,
+        () => {
+          const existing = diffMap.get(item.id);
+          if (existing) existing.dirty = false;
+          editingKey = null;
+        }
+      );
+    };
+
+    // Single delegated listener handles all row interactions without per-row closures.
+    listEl.addEventListener("input", (ev) => {
+      const target = ev.target;
+      if (!(target instanceof HTMLTextAreaElement)) return;
+      if (!target.classList.contains("agy-sysprompt-input")) return;
+      const rowEl = target.closest(".agy-sysprompt-row");
+      const rowKey = rowEl?.getAttribute("data-row-key");
+      const item = rowKey ? rowLookup.get(rowKey) : null;
+      if (!item) return;
+
+      target.rows = calcSystemPromptEditorRows(target.value);
+      item.currentText = target.value;
+      const diffMap = getSystemPromptProviderDiffMap(activeSystemPromptProvider);
+
+      if (item.kind === "builtin") {
+        const baseText = item.disabled ? item.builtin : item.effective;
+        const isDirty = target.value !== baseText;
+        if (!isDirty && item.statusKey === "default") {
+          diffMap.delete(item.index);
+        } else {
+          const kind = item.disabled && !isDirty ? "removed" : "modified";
+          diffMap.set(item.index, {
+            base: item.builtin,
+            next: target.value,
+            kind,
+            dirty: isDirty,
+          });
+        }
+        syncRowVisual(item, diffMap.get(item.index) || null);
+      } else {
+        const isDirty = target.value !== item.effective;
+        const nextEntry = {
+          base: "",
+          next: target.value,
+          kind: item.disabled ? "disabled" : "added",
+          dirty: isDirty,
+        };
+        diffMap.set(item.id, nextEntry);
+        syncRowVisual(item, nextEntry);
+      }
+
+      const inlineRevertBtn = rowEl.querySelector('.agy-sysprompt-inline-editor [data-row-action="revert"]');
+      if (inlineRevertBtn) {
+        const d = diffMap.get(item.kind === "builtin" ? item.index : item.id);
+        inlineRevertBtn.disabled =
+          busy || (item.kind === "builtin" && item.statusKey === "default" && !d?.dirty);
+      }
+      updateDiffSummary();
+    });
+
+    listEl.addEventListener("click", (ev) => {
+      const target = ev.target;
+      if (!(target instanceof Element)) return;
+
+      const actionEl = target.closest("[data-row-action]");
+      if (actionEl) {
+        ev.stopPropagation();
+        const rowEl = actionEl.closest(".agy-sysprompt-row");
+        const rowKey = rowEl?.getAttribute("data-row-key");
+        const item = rowKey ? rowLookup.get(rowKey) : null;
+        if (!item) return;
+        const action = actionEl.getAttribute("data-row-action");
+        const prov = activeSystemPromptProvider;
+        const diffMap = getSystemPromptProviderDiffMap(prov);
+
+        if (action === "save") {
+          saveRowItem(item);
+          return;
+        }
+        if (action === "cancel") {
+          closeInlineEditor(true);
+          return;
+        }
+        if (action === "toggle") {
+          if (item.kind === "builtin") {
+            void runAction(
+              {
+                action: "disableLine",
+                provider: prov,
+                lineIndex: item.index,
+                disabled: !item.disabled,
+              },
+              item.disabled ? `Enabled line #${item.index + 1}` : `Disabled line #${item.index + 1}`,
+              () => {
+                const existing = diffMap.get(item.index);
+                if (existing) existing.dirty = false;
+              }
+            );
+          } else {
+            void runAction(
+              {
+                action: "appendLine",
+                provider: prov,
+                id: item.id,
+                text: item.currentText,
+                disabled: !item.disabled,
+              },
+              item.disabled
+                ? `Enabled appended line A${item.appIndex + 1}`
+                : `Disabled appended line A${item.appIndex + 1}`,
+              () => {
+                const existing = diffMap.get(item.id);
+                if (existing) existing.dirty = false;
+              }
+            );
+          }
+          return;
+        }
+        if (action === "revert") {
+          if (item.kind === "builtin") {
+            if (item.statusKey === "default") {
+              diffMap.delete(item.index);
+              if (editingKey === rowKey) {
+                closeInlineEditor(true);
+              } else {
+                item.currentText = item.builtin;
+                syncRowVisual(item, null);
+                updateDiffSummary();
+              }
+              setFeedback(`Reverted unsaved edit on line #${item.index + 1}`, false);
+              return;
+            }
+            void runAction(
+              {
+                action: "resetLine",
+                provider: prov,
+                lineIndex: item.index,
+              },
+              `Reverted line #${item.index + 1} to default`,
+              () => {
+                diffMap.delete(item.index);
+                if (editingKey === rowKey) editingKey = null;
+              }
+            );
+            return;
+          }
+          void runAction(
+            {
+              action: "removeAppended",
+              provider: prov,
+              id: item.id,
+            },
+            `Removed appended line A${item.appIndex + 1}`,
+            () => {
+              diffMap.delete(item.id);
+              if (editingKey === rowKey) editingKey = null;
+            }
+          );
+          return;
+        }
+        return;
+      }
+
+      if (target.closest(".agy-sysprompt-inline-editor")) return;
+      const rowEl = target.closest(".agy-sysprompt-row");
+      if (!rowEl) return;
+      const rowKey = rowEl.getAttribute("data-row-key");
+      if (!rowKey) return;
+      if (editingKey === rowKey) {
+        closeInlineEditor(false);
+      } else {
+        openInlineEditor(rowKey);
+      }
+    });
+
+    listEl.addEventListener("keydown", (ev) => {
+      const target = ev.target;
+      if (!(target instanceof Element)) return;
+
+      if (target.classList.contains("agy-sysprompt-input") && target.closest(".agy-sysprompt-inline-editor")) {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          const rowEl = target.closest(".agy-sysprompt-row");
+          const rowKey = rowEl?.getAttribute("data-row-key");
+          const item = rowKey ? rowLookup.get(rowKey) : null;
+          if (item) saveRowItem(item);
+          return;
+        }
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          closeInlineEditor(false);
+          return;
+        }
+        return;
+      }
+
+      if (target.classList.contains("agy-sysprompt-code") && (ev.key === "Enter" || ev.key === " ")) {
+        ev.preventDefault();
+        const rowEl = target.closest(".agy-sysprompt-row");
+        const rowKey = rowEl?.getAttribute("data-row-key");
+        if (rowKey) openInlineEditor(rowKey);
+      }
+    });
+
     const renderCard = () => {
       const entry = getProviderEntry(activeSystemPromptProvider);
+      const diffMap = syncSystemPromptDiffState(activeSystemPromptProvider, entry);
       const shortHash = entry.builtinHash ? entry.builtinHash.slice(0, 8) : "unseen";
       const customCount = entry.overrideCount;
 
@@ -9276,6 +9948,8 @@
       labelSpan.textContent = `Auto-sync built-in defaults | ${shortHash} | ${customCount} custom`;
       syncBadge.appendChild(dot);
       syncBadge.appendChild(labelSpan);
+
+      updateDiffSummary();
 
       tabsEl.innerHTML = "";
       for (const prov of SYSTEM_PROMPT_PROVIDERS) {
@@ -9303,88 +9977,37 @@
         btn.addEventListener("click", () => {
           activeSystemPromptProvider = prov.id;
           addOpen = false;
+          editingKey = null;
           setFeedback("", false);
           renderCard();
         });
         tabsEl.appendChild(btn);
       }
 
-      toolbar.innerHTML = "";
-      const leftTools = document.createElement("div");
-      leftTools.className = "agy-sysprompt-toolbar-group";
-
-      const addBtn = document.createElement("button");
-      addBtn.type = "button";
-      addBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-primary";
-      addBtn.setAttribute("data-agy-sysprompt-action", "add-line");
       addBtn.textContent = addOpen ? "Close Composer" : "+ Add Line";
       addBtn.disabled = busy;
-      addBtn.addEventListener("click", () => {
-        addOpen = !addOpen;
-        renderAddComposer();
-        addBtn.textContent = addOpen ? "Close Composer" : "+ Add Line";
-      });
-
-      const refreshBtn = document.createElement("button");
-      refreshBtn.type = "button";
-      refreshBtn.className = "agy-sysprompt-btn";
-      refreshBtn.textContent = "Refresh";
       refreshBtn.disabled = busy;
-      refreshBtn.addEventListener("click", async () => {
-        busy = true;
-        setFeedback("Refreshing...", false);
-        await fetchSystemPromptsState(true);
-        busy = false;
-        setFeedback(systemPromptsError || "", Boolean(systemPromptsError));
-        renderCard();
-      });
-
-      leftTools.appendChild(addBtn);
-      leftTools.appendChild(refreshBtn);
-
-      const rightTools = document.createElement("div");
-      rightTools.className = "agy-sysprompt-toolbar-group";
-
-      const resetProviderBtn = document.createElement("button");
-      resetProviderBtn.type = "button";
-      resetProviderBtn.className = "agy-sysprompt-btn";
-      resetProviderBtn.setAttribute("data-agy-sysprompt-action", "reset-provider");
-      resetProviderBtn.textContent = "Reset Provider to Default";
       resetProviderBtn.disabled = busy || customCount === 0;
-      resetProviderBtn.addEventListener("click", () => {
-        void runAction(
-          { action: "resetProvider", provider: activeSystemPromptProvider },
-          `Reset ${activeSystemPromptProvider} to built-in defaults`
-        );
-      });
-
-      const resetAllBtn = document.createElement("button");
-      resetAllBtn.type = "button";
-      resetAllBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-danger";
-      resetAllBtn.setAttribute("data-agy-sysprompt-action", "reset-all");
-      resetAllBtn.textContent = "Reset All";
       const totalCustom = SYSTEM_PROMPT_PROVIDERS.reduce(
         (sum, p) => sum + getProviderEntry(p.id).overrideCount,
         0
       );
       resetAllBtn.disabled = busy || totalCustom === 0;
-      resetAllBtn.addEventListener("click", () => {
-        void runAction({ action: "resetAll" }, "Reset all providers to built-in defaults");
-      });
-
-      rightTools.appendChild(resetProviderBtn);
-      rightTools.appendChild(resetAllBtn);
-      toolbar.appendChild(leftTools);
-      toolbar.appendChild(rightTools);
 
       renderAddComposer();
 
+      const prevEditingKey = editingKey;
+      editingKey = null;
+      rowLookup = new Map();
+      noMatchEl = null;
       listEl.innerHTML = "";
+
       if (!cachedSystemPromptsState && systemPromptsInFlight) {
         const loading = document.createElement("div");
         loading.className = "agy-sysprompt-empty";
         loading.textContent = "Loading system prompts...";
         listEl.appendChild(loading);
+        searchCountEl.textContent = "0/0";
         return;
       }
       if (!cachedSystemPromptsState && systemPromptsError) {
@@ -9392,6 +10015,7 @@
         errBox.className = "agy-sysprompt-empty";
         errBox.textContent = `Could not load system prompts: ${systemPromptsError}`;
         listEl.appendChild(errBox);
+        searchCountEl.textContent = "0/0";
         return;
       }
 
@@ -9401,224 +10025,265 @@
         empty.textContent =
           "No built-in lines captured for this provider yet. Built-in defaults auto-sync on the first live request, or click Add Line to append custom instructions now.";
         listEl.appendChild(empty);
+        searchCountEl.textContent = "0/0";
         return;
       }
 
+      const frag = document.createDocumentFragment();
+
       for (const line of entry.effectiveLines) {
         const idx = Number(line.index);
+        const rowKey = `b:${idx}`;
+        const builtinText = String(line.builtin ?? "");
         const isDisabled = Boolean(line.disabled);
         const isModified = Boolean(line.modified) && !isDisabled;
         const statusKey = isDisabled ? "disabled" : isModified ? "modified" : "default";
         const statusLabel = isDisabled ? "Disabled" : isModified ? "Modified" : "Default";
+        const effectiveText = isDisabled ? "" : String(line.effective ?? builtinText);
+        const diffEntry = diffMap.get(idx) || null;
+        const isDirty = Boolean(diffEntry?.dirty);
+        // Show builtin text on disabled lines so the user can see what was removed.
+        const currentText = isDirty
+          ? String(diffEntry.next ?? "")
+          : isDisabled
+            ? builtinText
+            : effectiveText;
+        const diffKind = diffEntry ? diffEntry.kind : "none";
+        const displayDiff = diffKind === "disabled" ? "removed" : diffKind;
 
         const row = document.createElement("div");
         row.className = "agy-sysprompt-row";
-        row.setAttribute("data-status", statusKey);
+        row.setAttribute("data-row-kind", "builtin");
+        row.setAttribute("data-row-key", rowKey);
         row.setAttribute("data-line-index", String(idx));
+        row.setAttribute("data-status", statusKey);
+        row.setAttribute("data-diff", displayDiff);
+        row.setAttribute("data-dirty", isDirty ? "1" : "0");
+        row.setAttribute("data-editing", "0");
 
-        const meta = document.createElement("div");
-        meta.className = "agy-sysprompt-row-meta";
+        const main = document.createElement("div");
+        main.className = "agy-sysprompt-row-main";
 
-        const metaLeft = document.createElement("div");
-        metaLeft.className = "agy-sysprompt-row-meta-left";
+        const gutter = document.createElement("div");
+        gutter.className = "agy-sysprompt-gutter agy-sysprompt-row-meta-left";
+
         const num = document.createElement("span");
         num.className = "agy-sysprompt-line-num";
         num.textContent = `#${idx + 1}`;
-        const pill = document.createElement("span");
-        pill.className = "agy-sysprompt-pill";
-        pill.setAttribute("data-status", statusKey);
-        pill.textContent = statusLabel;
-        metaLeft.appendChild(num);
-        metaLeft.appendChild(pill);
 
-        const actions = document.createElement("div");
-        actions.className = "agy-sysprompt-row-actions";
+        const diffMark = document.createElement("span");
+        diffMark.className = "agy-sysprompt-diff-mark";
+        diffMark.setAttribute("data-diff", displayDiff);
+        diffMark.textContent = getSystemPromptDiffMark(diffKind);
 
-        const initialText = isDisabled
-          ? String(line.effective ?? line.builtin ?? "")
-          : String(line.effective ?? line.builtin ?? "");
+        gutter.appendChild(num);
+        gutter.appendChild(diffMark);
 
-        const textarea = document.createElement("textarea");
-        textarea.className = "agy-sysprompt-input";
-        textarea.rows = Math.min(5, Math.max(1, Math.ceil((initialText.length || 1) / 88)));
-        textarea.value = initialText;
-        textarea.placeholder = "Edit system prompt line...";
-        textarea.disabled = busy;
-
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "button";
-        saveBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-primary";
-        saveBtn.textContent = "Save";
-        saveBtn.disabled = busy;
-        saveBtn.addEventListener("click", () => {
-          void runAction(
-            {
-              action: "setLine",
-              provider: activeSystemPromptProvider,
-              lineIndex: idx,
-              text: textarea.value,
-            },
-            `Saved line #${idx + 1}`
-          );
-        });
-
-        const toggleBtn = document.createElement("button");
-        toggleBtn.type = "button";
-        toggleBtn.className = "agy-sysprompt-btn";
-        toggleBtn.textContent = isDisabled ? "Enable" : "Disable";
-        toggleBtn.disabled = busy;
-        toggleBtn.addEventListener("click", () => {
-          void runAction(
-            {
-              action: "disableLine",
-              provider: activeSystemPromptProvider,
-              lineIndex: idx,
-              disabled: !isDisabled,
-            },
-            isDisabled ? `Enabled line #${idx + 1}` : `Disabled line #${idx + 1}`
-          );
-        });
-
-        const resetBtn = document.createElement("button");
-        resetBtn.type = "button";
-        resetBtn.className = "agy-sysprompt-btn";
-        resetBtn.textContent = "Reset";
-        resetBtn.disabled = busy || statusKey === "default";
-        resetBtn.addEventListener("click", () => {
-          void runAction(
-            {
-              action: "resetLine",
-              provider: activeSystemPromptProvider,
-              lineIndex: idx,
-            },
-            `Reset line #${idx + 1} to default`
-          );
-        });
-
-        textarea.addEventListener("keydown", (ev) => {
-          if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
-            ev.preventDefault();
-            saveBtn.click();
-          }
-        });
-
-        actions.appendChild(saveBtn);
-        actions.appendChild(toggleBtn);
-        actions.appendChild(resetBtn);
-        meta.appendChild(metaLeft);
-        meta.appendChild(actions);
-
-        row.appendChild(meta);
-        row.appendChild(textarea);
-        listEl.appendChild(row);
-      }
-
-      entry.appended.forEach((app, appIdx) => {
-        const isDisabled = Boolean(app?.disabled);
-        const statusKey = isDisabled ? "disabled" : "appended";
-        const statusLabel = isDisabled ? "Disabled" : "Appended";
-
-        const row = document.createElement("div");
-        row.className = "agy-sysprompt-row";
-        row.setAttribute("data-status", statusKey);
-        row.setAttribute("data-appended-id", String(app?.id || ""));
+        const codeEl = document.createElement("div");
+        codeEl.className = "agy-sysprompt-code";
+        codeEl.setAttribute("role", "button");
+        codeEl.setAttribute("tabindex", "0");
+        codeEl.title = "Click to edit line";
+        codeEl.textContent = currentText || "(empty line)";
 
         const meta = document.createElement("div");
         meta.className = "agy-sysprompt-row-meta";
 
-        const metaLeft = document.createElement("div");
-        metaLeft.className = "agy-sysprompt-row-meta-left";
-        const num = document.createElement("span");
-        num.className = "agy-sysprompt-line-num";
-        num.textContent = `+${appIdx + 1}`;
+        const dirtyDot = document.createElement("span");
+        dirtyDot.className = "agy-sysprompt-dirty-dot";
+        dirtyDot.title = "Unsaved edit";
+        dirtyDot.textContent = "*";
+        dirtyDot.hidden = !isDirty;
+
         const pill = document.createElement("span");
         pill.className = "agy-sysprompt-pill";
         pill.setAttribute("data-status", statusKey);
         pill.textContent = statusLabel;
-        metaLeft.appendChild(num);
-        metaLeft.appendChild(pill);
 
         const actions = document.createElement("div");
         actions.className = "agy-sysprompt-row-actions";
 
-        const appText = String(app?.text ?? "");
-        const textarea = document.createElement("textarea");
-        textarea.className = "agy-sysprompt-input";
-        textarea.rows = Math.min(5, Math.max(1, Math.ceil((appText.length || 1) / 88)));
-        textarea.value = appText;
-        textarea.placeholder = "Edit appended prompt line...";
-        textarea.disabled = busy;
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-compact";
+        toggleBtn.setAttribute("data-row-action", "toggle");
+        toggleBtn.textContent = isDisabled ? "Enable" : "Remove";
+        toggleBtn.title = isDisabled ? "Re-enable built-in line" : "Disable built-in line";
+        toggleBtn.disabled = busy;
 
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "button";
-        saveBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-primary";
-        saveBtn.textContent = "Save";
-        saveBtn.disabled = busy;
-        saveBtn.addEventListener("click", () => {
-          void runAction(
-            {
-              action: "appendLine",
-              provider: activeSystemPromptProvider,
-              id: app?.id,
-              text: textarea.value,
-              disabled: isDisabled,
-            },
-            `Saved appended line +${appIdx + 1}`
-          );
+        const revertBtn = document.createElement("button");
+        revertBtn.type = "button";
+        revertBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-compact";
+        revertBtn.setAttribute("data-row-action", "revert");
+        revertBtn.textContent = "Revert";
+        revertBtn.title = "Revert line to built-in default";
+        revertBtn.disabled = busy || (statusKey === "default" && !isDirty);
+
+        actions.appendChild(toggleBtn);
+        actions.appendChild(revertBtn);
+        meta.appendChild(dirtyDot);
+        meta.appendChild(pill);
+        meta.appendChild(actions);
+
+        main.appendChild(gutter);
+        main.appendChild(codeEl);
+        main.appendChild(meta);
+        row.appendChild(main);
+        frag.appendChild(row);
+
+        rowLookup.set(rowKey, {
+          kind: "builtin",
+          rowKey,
+          index: idx,
+          id: "",
+          appIndex: -1,
+          builtin: builtinText,
+          effective: effectiveText,
+          currentText,
+          disabled: isDisabled,
+          modified: isModified,
+          statusKey,
+          rowEl: row,
+          codeEl,
+          diffMarkEl: diffMark,
+          dirtyEl: dirtyDot,
+          pillEl: pill,
+          toggleBtn,
+          revertBtn,
         });
+      }
+
+      entry.appended.forEach((app, appIdx) => {
+        const appId = String(app?.id || "");
+        const rowKey = `a:${appId || appIdx}`;
+        const isDisabled = Boolean(app?.disabled);
+        const statusKey = isDisabled ? "disabled" : "appended";
+        const statusLabel = isDisabled ? "Disabled" : "Appended";
+        const appText = String(app?.text ?? "");
+        const diffEntry = diffMap.get(appId) || {
+          base: "",
+          next: appText,
+          kind: isDisabled ? "disabled" : "added",
+          dirty: false,
+        };
+        const isDirty = Boolean(diffEntry.dirty);
+        const currentText = isDirty ? String(diffEntry.next ?? "") : appText;
+        const diffKind = diffEntry.kind;
+        const displayDiff = diffKind === "disabled" ? "removed" : diffKind;
+
+        const row = document.createElement("div");
+        row.className = "agy-sysprompt-row";
+        row.setAttribute("data-row-kind", "appended");
+        row.setAttribute("data-row-key", rowKey);
+        row.setAttribute("data-appended-id", appId);
+        row.setAttribute("data-status", statusKey);
+        row.setAttribute("data-diff", displayDiff);
+        row.setAttribute("data-dirty", isDirty ? "1" : "0");
+        row.setAttribute("data-editing", "0");
+
+        const main = document.createElement("div");
+        main.className = "agy-sysprompt-row-main";
+
+        const gutter = document.createElement("div");
+        gutter.className = "agy-sysprompt-gutter agy-sysprompt-row-meta-left";
+
+        const num = document.createElement("span");
+        num.className = "agy-sysprompt-line-num";
+        num.textContent = `A${appIdx + 1}`;
+
+        const diffMark = document.createElement("span");
+        diffMark.className = "agy-sysprompt-diff-mark";
+        diffMark.setAttribute("data-diff", displayDiff);
+        diffMark.textContent = getSystemPromptDiffMark(diffKind);
+
+        gutter.appendChild(num);
+        gutter.appendChild(diffMark);
+
+        const codeEl = document.createElement("div");
+        codeEl.className = "agy-sysprompt-code";
+        codeEl.setAttribute("role", "button");
+        codeEl.setAttribute("tabindex", "0");
+        codeEl.title = "Click to edit appended line";
+        codeEl.textContent = currentText || "(empty line)";
+
+        const meta = document.createElement("div");
+        meta.className = "agy-sysprompt-row-meta";
+
+        const dirtyDot = document.createElement("span");
+        dirtyDot.className = "agy-sysprompt-dirty-dot";
+        dirtyDot.title = "Unsaved edit";
+        dirtyDot.textContent = "*";
+        dirtyDot.hidden = !isDirty;
+
+        const pill = document.createElement("span");
+        pill.className = "agy-sysprompt-pill";
+        pill.setAttribute("data-status", statusKey);
+        pill.textContent = statusLabel;
+
+        const actions = document.createElement("div");
+        actions.className = "agy-sysprompt-row-actions";
 
         const toggleBtn = document.createElement("button");
         toggleBtn.type = "button";
-        toggleBtn.className = "agy-sysprompt-btn";
+        toggleBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-compact";
+        toggleBtn.setAttribute("data-row-action", "toggle");
         toggleBtn.textContent = isDisabled ? "Enable" : "Disable";
         toggleBtn.disabled = busy;
-        toggleBtn.addEventListener("click", () => {
-          void runAction(
-            {
-              action: "appendLine",
-              provider: activeSystemPromptProvider,
-              id: app?.id,
-              text: textarea.value,
-              disabled: !isDisabled,
-            },
-            isDisabled ? `Enabled appended line +${appIdx + 1}` : `Disabled appended line +${appIdx + 1}`
-          );
-        });
 
-        const removeBtn = document.createElement("button");
-        removeBtn.type = "button";
-        removeBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-danger";
-        removeBtn.textContent = "Reset";
-        removeBtn.title = "Remove appended line";
-        removeBtn.disabled = busy;
-        removeBtn.addEventListener("click", () => {
-          void runAction(
-            {
-              action: "removeAppended",
-              provider: activeSystemPromptProvider,
-              id: app?.id,
-            },
-            `Removed appended line +${appIdx + 1}`
-          );
-        });
+        const revertBtn = document.createElement("button");
+        revertBtn.type = "button";
+        revertBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-compact agy-sysprompt-btn-danger";
+        revertBtn.setAttribute("data-row-action", "revert");
+        revertBtn.textContent = "Revert";
+        revertBtn.title = "Remove appended line";
+        revertBtn.disabled = busy;
 
-        textarea.addEventListener("keydown", (ev) => {
-          if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
-            ev.preventDefault();
-            saveBtn.click();
-          }
-        });
-
-        actions.appendChild(saveBtn);
         actions.appendChild(toggleBtn);
-        actions.appendChild(removeBtn);
-        meta.appendChild(metaLeft);
+        actions.appendChild(revertBtn);
+        meta.appendChild(dirtyDot);
+        meta.appendChild(pill);
         meta.appendChild(actions);
 
-        row.appendChild(meta);
-        row.appendChild(textarea);
-        listEl.appendChild(row);
+        main.appendChild(gutter);
+        main.appendChild(codeEl);
+        main.appendChild(meta);
+        row.appendChild(main);
+        frag.appendChild(row);
+
+        rowLookup.set(rowKey, {
+          kind: "appended",
+          rowKey,
+          index: -1,
+          id: appId,
+          appIndex: appIdx,
+          builtin: "",
+          effective: appText,
+          currentText,
+          disabled: isDisabled,
+          modified: false,
+          statusKey,
+          rowEl: row,
+          codeEl,
+          diffMarkEl: diffMark,
+          dirtyEl: dirtyDot,
+          pillEl: pill,
+          toggleBtn,
+          revertBtn,
+        });
       });
+
+      noMatchEl = document.createElement("div");
+      noMatchEl.className = "agy-sysprompt-empty agy-sysprompt-no-matches";
+      noMatchEl.textContent = "No lines match the current filter.";
+      noMatchEl.hidden = true;
+      frag.appendChild(noMatchEl);
+
+      listEl.appendChild(frag);
+      applySearchFilter();
+
+      if (prevEditingKey && rowLookup.has(prevEditingKey)) {
+        openInlineEditor(prevEditingKey);
+      }
     };
 
     renderCard();
@@ -9655,7 +10320,7 @@
         : el.parentElement;
     if (host && typeof host.setAttribute === "function") {
       host.setAttribute("data-agy-settings-host", kind);
-      if (kind === "panel") {
+      if (kind === "panel" || kind === "view") {
         let cur = host.parentElement;
         for (let depth = 0; depth < 5 && cur; depth += 1) {
           if (cur === document.body || cur === document.documentElement) break;

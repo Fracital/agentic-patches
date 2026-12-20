@@ -607,6 +607,7 @@
     let lastSpanAdjustSig = "";
     let layoutRafId = null;
     let lastStaticClusterW = "";
+    let lastRightClusterW = "";
     let cachedSidebarShell = null;
     let lastSidebarDropEl = null;
     let lastSidebarDropPos = "";
@@ -1672,6 +1673,7 @@
       if (!overlay) {
         if (lastStaticClusterW !== "") {
           lastStaticClusterW = "";
+      clearRightClusterClearance();
           docEl.style.removeProperty?.("--agy-static-cluster-w");
         }
         return;
@@ -1701,13 +1703,155 @@
       }
       if (lastStaticClusterW !== "") {
         lastStaticClusterW = "";
+      clearRightClusterClearance();
         docEl.style.removeProperty?.("--agy-static-cluster-w");
+      }
+    }
+
+    function clearRightClusterClearance() {
+      const docEl = document.documentElement;
+      if (lastRightClusterW !== "") {
+        lastRightClusterW = "";
+        docEl?.style?.removeProperty?.("--agy-right-cluster-w");
+      }
+      if (typeof document.querySelectorAll === "function") {
+        try {
+          const stamped = document.querySelectorAll("[data-agy-right-cluster-clear]");
+          for (const node of stamped) {
+            node.removeAttribute?.("data-agy-right-cluster-clear");
+          }
+        } catch (_err) {
+          // Ignore selector failures in minimal synthetic DOMs.
+        }
+      }
+    }
+
+    function syncRightClusterClearance(shellOverride) {
+      const docEl = document.documentElement;
+      if (!docEl || !docEl.style || typeof docEl.style.setProperty !== "function") return;
+      if (typeof document.querySelectorAll !== "function") return;
+
+      let overlay = null;
+      let oRect = null;
+      try {
+        const candidates = document.querySelectorAll(
+          'div.absolute.right-0.top-0, [class*="absolute"][class*="right-0"][class*="top-0"]'
+        );
+        for (const el of candidates) {
+          if (!el || el.id === ROOT_ID) continue;
+          if (el.closest?.(`#${ROOT_ID}, [id^="agy-"]`)) continue;
+          if (typeof el.querySelector === "function" && !el.querySelector("button")) continue;
+          const r = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+          if (!r || r.width < 20 || r.width > 220 || r.height < 20 || r.height > 64) continue;
+          overlay = el;
+          oRect = r;
+          break;
+        }
+      } catch (_err) {
+        overlay = null;
+        oRect = null;
+      }
+
+      if (!overlay || !oRect) {
+        clearRightClusterClearance();
+        return;
+      }
+
+      const shell =
+        shellOverride ||
+        overlay.closest?.(".agy-inset-shell") ||
+        overlay.parentElement ||
+        null;
+      const sRect =
+        shell && typeof shell.getBoundingClientRect === "function"
+          ? shell.getBoundingClientRect()
+          : null;
+      const baseRight = sRect && sRect.right > 0 ? sRect.right : (typeof window.innerWidth === "number" ? window.innerWidth : oRect.right);
+      const clearance = Math.ceil(baseRight - oRect.left + 8);
+      if (clearance > 0) {
+        const val = `${clearance}px`;
+        if (lastRightClusterW !== val) {
+          lastRightClusterW = val;
+          docEl.style.setProperty("--agy-right-cluster-w", val);
+        }
+      } else if (lastRightClusterW !== "") {
+        lastRightClusterW = "";
+        docEl.style.removeProperty?.("--agy-right-cluster-w");
+      }
+
+      const colliding = new Set();
+      const intersectsRightCluster = (rect) =>
+        Boolean(
+          rect &&
+            rect.width > 0 &&
+            rect.height > 0 &&
+            rect.top < oRect.bottom &&
+            rect.bottom > oRect.top &&
+            rect.right > oRect.left - 4
+        );
+
+      try {
+        const headerCandidates = document.querySelectorAll(
+          '[class*="container/titlebar"], [data-testid="pane-titlebar-toolbar"]'
+        );
+        for (const el of headerCandidates) {
+          if (!el || el === overlay || el.contains?.(overlay) || overlay.contains?.(el)) continue;
+          if (el.closest?.(`#${ROOT_ID}, [id^="agy-"]`)) continue;
+          const hRect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+          if (intersectsRightCluster(hRect) && hRect.height <= 64 && hRect.width >= 120) {
+            colliding.add(el);
+          }
+        }
+      } catch (_err) {
+        // Ignore selector errors in minimal synthetic DOMs.
+      }
+
+      try {
+        const buttons = document.querySelectorAll("button");
+        for (const btn of buttons) {
+          if (!btn || btn === overlay || overlay.contains?.(btn)) continue;
+          if (btn.closest?.(`#${ROOT_ID}, [id^="agy-"]`)) continue;
+          const bRect = typeof btn.getBoundingClientRect === "function" ? btn.getBoundingClientRect() : null;
+          if (!intersectsRightCluster(bRect)) continue;
+          let cur = btn.parentElement;
+          let targetRow = null;
+          while (cur && cur !== document.body && cur !== document.documentElement) {
+            if (cur.contains?.(overlay)) break;
+            const cRect = typeof cur.getBoundingClientRect === "function" ? cur.getBoundingClientRect() : null;
+            if (!cRect || cRect.height > 64) break;
+            if (cRect.width >= 120) {
+              targetRow = cur;
+            }
+            cur = cur.parentElement;
+          }
+          if (targetRow) colliding.add(targetRow);
+        }
+      } catch (_err) {
+        // Ignore selector errors in minimal synthetic DOMs.
+      }
+
+      try {
+        const prevStamped = document.querySelectorAll("[data-agy-right-cluster-clear]");
+        for (const node of prevStamped) {
+          if (!colliding.has(node)) {
+            node.removeAttribute?.("data-agy-right-cluster-clear");
+          }
+        }
+      } catch (_err) {
+        // Ignore selector errors in minimal synthetic DOMs.
+      }
+
+      for (const node of colliding) {
+        if (node.getAttribute?.("data-agy-right-cluster-clear") !== "1") {
+          node.setAttribute?.("data-agy-right-cluster-clear", "1");
+        }
       }
     }
 
     function runResizeLayoutSync() {
       updateScrollIndicators();
       syncStaticClusterOffset();
+      syncRightClusterClearance();
       if (currentViewportEl && typeof currentViewportEl.clientWidth === "number") {
         const mmInfo = getEffectiveMultiMonitor();
         const isLeftHalf = mmInfo.swapMonitors
@@ -4278,11 +4422,13 @@
           layoutRafId = null;
           if (!mounted) return;
           syncStaticClusterOffset();
+          syncRightClusterClearance();
           updateScrollIndicators();
           measureLeftSpanAndSync();
         });
       } else {
         syncStaticClusterOffset();
+        syncRightClusterClearance();
         updateScrollIndicators();
         measureLeftSpanAndSync();
       }
@@ -5969,6 +6115,7 @@
       tabRefsById.clear();
       cachedSidebarShell = null;
       lastStaticClusterW = "";
+      clearRightClusterClearance();
       lastSidebarDropEl = null;
       lastSidebarDropPos = "";
       spanMeasureAdjustments = 0;
@@ -6024,6 +6171,7 @@
     return {
       init,
       mount,
+      syncRightClusterClearance,
       refresh: () => render(),
       getState: () => cloneState(state),
       setState: (nextState) => commitState(nextState),

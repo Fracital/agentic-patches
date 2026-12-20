@@ -6098,6 +6098,7 @@ async function handleAiStudioProxyRequest({
   }
   if (Array.isArray(payload.contents)) {
     payload.contents = toolCompat.reconcileGeminiToolTurns(payload.contents);
+    payload.contents = toolCompat.sanitizeGeminiThoughtSignatures(payload.contents).contents;
   }
 
   const abortController = typeof AbortController === "function" ? new AbortController() : null;
@@ -6620,6 +6621,7 @@ async function handleOpencodeProxyRequest({
     delete rawTarget.model;
     if (Array.isArray(rawTarget.contents)) {
       rawTarget.contents = toolCompat.reconcileGeminiToolTurns(rawTarget.contents);
+      rawTarget.contents = toolCompat.sanitizeGeminiThoughtSignatures(rawTarget.contents).contents;
     }
     upstreamBody = rawTarget;
   } else {

@@ -190,6 +190,180 @@ function extractGeminiToolParts(part) {
   return null;
 }
 
+const GEMINI_THOUGHT_SIG_BYPASS = "skip_thought_signature_validator";
+const GEMINI_THOUGHT_SIG_BYPASS_TOKENS = new Set([
+  GEMINI_THOUGHT_SIG_BYPASS,
+  "context_engineering_is_the_way_to_go",
+]);
+const GEMINI_THOUGHT_SIG_BASE64_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
+const GEMINI_THOUGHT_SIG_HEX_RE = /^[0-9a-f]+$/i;
+const MIN_GEMINI_THOUGHT_SIG_LEN = 16;
+const MAX_THOUGHT_SIG_CACHE_ENTRIES = 500;
+
+function isValidGeminiThoughtSignature(sig) {
+  if (typeof sig !== "string") return false;
+  const trimmed = sig.trim();
+  if (!trimmed) return false;
+  if (GEMINI_THOUGHT_SIG_BYPASS_TOKENS.has(trimmed)) return true;
+  if (trimmed.length < MIN_GEMINI_THOUGHT_SIG_LEN) return false;
+  if (trimmed.length % 4 === 1) return false;
+  if (trimmed.includes("=") && trimmed.length % 4 !== 0) return false;
+  if (!GEMINI_THOUGHT_SIG_BASE64_RE.test(trimmed)) return false;
+  // MiniMax and other non-Gemini providers emit hex strings (a subset of base64 chars)
+  // that fail Gemini protobuf bytes validation.
+  if (GEMINI_THOUGHT_SIG_HEX_RE.test(trimmed)) return false;
+  const normalized = trimmed.replace(/-/g, "+").replace(/_/g, "/");
+  const padded =
+    normalized.length % 4 === 0 ? normalized : normalized + "=".repeat(4 - (normalized.length % 4));
+  const decoded = Buffer.from(padded, "base64");
+  if (decoded.length < 12) return false;
+  return true;
+}
+
+function buildThoughtSigCacheKeys(conversationId, fc) {
+  if (!fc || typeof fc !== "object") return [];
+  const prefix = conversationId ? `${conversationId}:` : "";
+  const keys = [];
+  if (typeof fc.id === "string" && fc.id.trim()) {
+    keys.push(`${prefix}id:${fc.id.trim()}`);
+  }
+  if (typeof fc.name === "string" && fc.name.trim()) {
+    let argsStr = "";
+    try {
+      argsStr = JSON.stringify(fc.args ?? {});
+    } catch {
+      argsStr = "";
+    }
+    if (argsStr.length <= 2048) {
+      keys.push(`${prefix}call:${fc.name.trim()}:${argsStr}`);
+    }
+  }
+  return keys;
+}
+
+function setThoughtSigCache(cache, keys, sig) {
+  if (!(cache instanceof Map) || !keys.length || !sig) return;
+  for (const key of keys) {
+    if (cache.has(key)) cache.delete(key);
+    cache.set(key, sig);
+  }
+  while (cache.size > MAX_THOUGHT_SIG_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+function lookupThoughtSigCache(cache, keys) {
+  if (!(cache instanceof Map) || !keys.length) return "";
+  for (const key of keys) {
+    const hit = cache.get(key);
+    if (hit && isValidGeminiThoughtSignature(hit)) return hit;
+  }
+  return "";
+}
+
+function sanitizeGeminiThoughtSignatures(contents, opts = {}) {
+  if (!Array.isArray(contents)) return { changed: false, contents };
+  const crossModelFallback = Boolean(opts?.crossModelFallback);
+  const repairMissing = opts?.repairMissingFunctionCallSignature !== false;
+  const signatureCache = opts?.signatureCache instanceof Map ? opts.signatureCache : null;
+  const conversationId = typeof opts?.conversationId === "string" ? opts.conversationId : "";
+  const inPlace = Boolean(opts?.inPlace);
+
+  let anyChanged = false;
+  const nextContents = inPlace ? contents : contents.slice();
+
+  for (let ei = 0; ei < contents.length; ei += 1) {
+    const entry = contents[ei];
+    if (!entry || typeof entry !== "object" || !Array.isArray(entry.parts)) continue;
+    let entryChanged = false;
+    let turnHasValidFunctionCallSig = false;
+    const nextParts = inPlace ? entry.parts : entry.parts.slice();
+
+    for (let pi = 0; pi < entry.parts.length; pi += 1) {
+      const part = entry.parts[pi];
+      if (!part || typeof part !== "object") continue;
+
+      const fc =
+        (part.functionCall && typeof part.functionCall === "object" && part.functionCall) ||
+        (part.function_call && typeof part.function_call === "object" && part.function_call) ||
+        null;
+      const isFunctionCall = Boolean(fc);
+      const hasCamel = "thoughtSignature" in part;
+      const hasSnake = "thought_signature" in part;
+
+      const camelVal = hasCamel && typeof part.thoughtSignature === "string" ? part.thoughtSignature.trim() : "";
+      const snakeVal = hasSnake && typeof part.thought_signature === "string" ? part.thought_signature.trim() : "";
+
+      // When falling back from a non-Gemini model (e.g. Claude), existing non-bypass
+      // signatures belong to that other model family and must not be forwarded to Gemini.
+      const camelValid =
+        hasCamel &&
+        isValidGeminiThoughtSignature(camelVal) &&
+        (!crossModelFallback || GEMINI_THOUGHT_SIG_BYPASS_TOKENS.has(camelVal));
+      const snakeValid =
+        hasSnake &&
+        isValidGeminiThoughtSignature(snakeVal) &&
+        (!crossModelFallback || GEMINI_THOUGHT_SIG_BYPASS_TOKENS.has(snakeVal));
+
+      let partObj = part;
+      const ensureMutablePart = () => {
+        if (!inPlace && partObj === part) {
+          partObj = { ...part };
+        }
+        entryChanged = true;
+      };
+
+      if (hasCamel && !camelValid) {
+        ensureMutablePart();
+        delete partObj.thoughtSignature;
+      }
+      if (hasSnake && !snakeValid) {
+        ensureMutablePart();
+        delete partObj.thought_signature;
+      }
+
+      if (isFunctionCall) {
+        const validSig = camelValid ? camelVal : snakeValid ? snakeVal : "";
+        const cacheKeys = signatureCache ? buildThoughtSigCacheKeys(conversationId, fc) : [];
+        if (validSig) {
+          turnHasValidFunctionCallSig = true;
+          if (signatureCache && !GEMINI_THOUGHT_SIG_BYPASS_TOKENS.has(validSig)) {
+            setThoughtSigCache(signatureCache, cacheKeys, validSig);
+          }
+        } else if (repairMissing && !turnHasValidFunctionCallSig) {
+          // Gemini requires a thoughtSignature on the first functionCall in each model turn.
+          // Restore an exact cached signature if available; otherwise use the documented bypass token
+          // so cross-provider or stripped tool turns do not hard-fail with HTTP 400.
+          const restored = !crossModelFallback ? lookupThoughtSigCache(signatureCache, cacheKeys) : "";
+          const replacement = restored || GEMINI_THOUGHT_SIG_BYPASS;
+          ensureMutablePart();
+          if (part.function_call && !part.functionCall) {
+            partObj.thought_signature = replacement;
+          } else {
+            partObj.thoughtSignature = replacement;
+          }
+          turnHasValidFunctionCallSig = true;
+        }
+      }
+
+      if (partObj !== part) {
+        nextParts[pi] = partObj;
+      }
+    }
+
+    if (entryChanged) {
+      anyChanged = true;
+      if (!inPlace) {
+        nextContents[ei] = { ...entry, parts: nextParts };
+      }
+    }
+  }
+
+  return { changed: anyChanged, contents: anyChanged ? nextContents : contents };
+}
+
 function stripCrossProviderSignatures(contents) {
   if (!Array.isArray(contents)) return contents;
   return contents.map((entry) => {
@@ -452,13 +626,21 @@ function reconcileGeminiToolTurns(contents) {
         const fc = extracted.value;
         const callId = fc.id || `call_${++seq}`;
         nextCalls.push({ id: callId, name: fc.name, answered: false });
-        nextParts.push({
+        const nextPart = {
           functionCall: {
             id: callId,
             name: fc.name,
             args: fc.args && typeof fc.args === "object" ? fc.args : {},
           },
-        });
+        };
+        // Preserve valid Gemini thought signatures so rebuilt functionCall parts do not fail
+        // Gemini's strict thought_signature validation with HTTP 400.
+        if (typeof part.thoughtSignature === "string" && isValidGeminiThoughtSignature(part.thoughtSignature)) {
+          nextPart.thoughtSignature = part.thoughtSignature;
+        } else if (typeof part.thought_signature === "string" && isValidGeminiThoughtSignature(part.thought_signature)) {
+          nextPart.thought_signature = part.thought_signature;
+        }
+        nextParts.push(nextPart);
       } else if (extracted.kind === "functionResponse") {
         const fr = extracted.value;
         const exact = fr.id ? pending.find((fc) => !fc.answered && fc.id === fr.id) : null;
@@ -1176,6 +1358,9 @@ module.exports = {
   OPENCODE_CODE_DEFAULT_SYSTEM_PROMPT,
   normalizeJsonSchemaTypes,
   extractGeminiToolParts,
+  GEMINI_THOUGHT_SIG_BYPASS,
+  isValidGeminiThoughtSignature,
+  sanitizeGeminiThoughtSignatures,
   stripCrossProviderSignatures,
   reconcileAnthropicToolBlocks,
   reconcileOpenAIToolMessages,
