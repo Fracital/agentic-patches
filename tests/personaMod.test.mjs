@@ -3471,10 +3471,12 @@ test("handleMinimaxProxyRequest escalates to stage 3 and caches winning stage pe
   assert.equal(r1.statusCode, 200);
   assert.equal(callsTurn1, 4);
 
-  // Turn 2: cached stage 3 is applied up front, succeeds in 1 fetch call with 0 WAF 405s.
+  // Turn 2: cached stage 3 is applied up front, succeeds in 1 fetch call with 0 WAF 405s and no repeat interjection noise.
   let callsTurn2 = 0;
-  const fetchTurn2 = async () => {
+  let turn2BodyStr = "";
+  const fetchTurn2 = async (_url, opts) => {
     callsTurn2 += 1;
+    turn2BodyStr = typeof opts?.body === "string" ? opts.body : "";
     return okResponse();
   };
   const res2 = makeMockRes();
@@ -3492,5 +3494,36 @@ test("handleMinimaxProxyRequest escalates to stage 3 and caches winning stage pe
   });
   assert.equal(r2.statusCode, 200);
   assert.equal(callsTurn2, 1);
+  assert.equal(JSON.stringify(JSON.parse(turn2BodyStr)).includes("[Proxy WAF Interjection:"), false);
   personaMod.clearWafSessionStageCache();
+});
+
+test("windBackWafBlockedPayload line-redacts exit_plan_mode.plan instead of wiping the whole plan", () => {
+  const body = {
+    model: "MiniMax-M3.1-Flash",
+    messages: [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "call_plan_1",
+            name: "exit_plan_mode",
+            input: {
+              plan: "Step 1: port gaggle probe\nStep 2: ssh edge 'cat /etc/holywisp/holt.json'\nStep 3: run unit tests",
+            },
+          },
+        ],
+      },
+      { role: "user", content: [{ type: "text", text: "execute" }] },
+    ],
+  };
+
+  const s2 = personaMod.windBackWafBlockedPayload(body, "anthropic", 2, { includeInterjection: false });
+  const plan = s2.messages[0].content[0].input.plan;
+  assert.ok(plan.includes("Step 1: port gaggle probe"));
+  assert.ok(plan.includes("Step 3: run unit tests"));
+  assert.ok(plan.includes("line wound back by proxy"));
+  assert.equal(plan.includes("ssh edge"), false);
+  assert.equal(s2.messages[1].content.some((b) => String(b.text || "").includes("[Proxy WAF Interjection:")), false);
 });

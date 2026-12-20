@@ -3287,7 +3287,7 @@ function scrubTextForWaf(text, stage, { isFlattenedTool = false, isFinalUser = f
   return { text, changed: false };
 }
 
-function sanitizeToolInputForWaf(input, stage, depth = 0) {
+function sanitizeToolInputForWaf(input, stage, depth = 0, toolName = "") {
   if (depth > 8 || !input || typeof input !== "object") return { input, changed: false };
   if (Array.isArray(input)) {
     let changed = false;
@@ -3300,7 +3300,7 @@ function sanitizeToolInputForWaf(input, stage, depth = 0) {
         return item;
       }
       if (item && typeof item === "object") {
-        const res = sanitizeToolInputForWaf(item, stage, depth + 1);
+        const res = sanitizeToolInputForWaf(item, stage, depth + 1, toolName);
         if (res.changed) {
           changed = true;
           return res.input;
@@ -3314,6 +3314,14 @@ function sanitizeToolInputForWaf(input, stage, depth = 0) {
   const next = { ...input };
   for (const [k, v] of Object.entries(input)) {
     if (depth === 0 && WAF_SAFE_META_KEYS.has(k)) continue;
+    if (depth === 0 && toolName === "exit_plan_mode" && k === "plan" && typeof v === "string") {
+      const scrubbed = scrubTextForWaf(v, 2, { isFinalUser: true });
+      if (scrubbed.changed) {
+        next[k] = scrubbed.text;
+        changed = true;
+      }
+      continue;
+    }
     if (typeof v === "string") {
       if (stage >= 2 && v.length > 64) {
         next[k] = WAF_WOUND_BACK_CALL_TEXT;
@@ -3323,7 +3331,7 @@ function sanitizeToolInputForWaf(input, stage, depth = 0) {
         changed = true;
       }
     } else if (v && typeof v === "object") {
-      const res = sanitizeToolInputForWaf(v, stage, depth + 1);
+      const res = sanitizeToolInputForWaf(v, stage, depth + 1, toolName);
       if (res.changed) {
         next[k] = res.input;
         changed = true;
@@ -3333,7 +3341,7 @@ function sanitizeToolInputForWaf(input, stage, depth = 0) {
   return { input: changed ? next : input, changed };
 }
 
-function windBackWafBlockedPayload(upstreamBody, protocol, stage = 1) {
+function windBackWafBlockedPayload(upstreamBody, protocol, stage = 1, { includeInterjection = true } = {}) {
   if (!upstreamBody || typeof upstreamBody !== "object") return upstreamBody;
   const origMsgs = Array.isArray(upstreamBody.messages) ? upstreamBody.messages : [];
   let lastUserIdx = -1;
@@ -3381,7 +3389,7 @@ function windBackWafBlockedPayload(upstreamBody, protocol, stage = 1) {
             parsed = JSON.parse(tc.function.arguments);
           } catch {}
           if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            const res = sanitizeToolInputForWaf(parsed, stage);
+            const res = sanitizeToolInputForWaf(parsed, stage, 0, tc.function.name || "");
             if (res.changed) {
               tcChanged = true;
               woundBackCount += 1;
@@ -3440,7 +3448,7 @@ function windBackWafBlockedPayload(upstreamBody, protocol, stage = 1) {
           rawInput = JSON.stringify(blk.input);
         } catch {}
         if (stage >= 2 || WAF_SENSITIVE_VALUE_RE.test(rawInput)) {
-          const res = sanitizeToolInputForWaf(blk.input, stage);
+          const res = sanitizeToolInputForWaf(blk.input, stage, 0, blk.name || "");
           if (res.changed) {
             contentChanged = true;
             woundBackCount += 1;
@@ -3485,28 +3493,30 @@ function windBackWafBlockedPayload(upstreamBody, protocol, stage = 1) {
   });
 
   // Append hidden model-only WAF interjection to the last user message (never shown in UI).
-  if (lastUserIdx >= 0) {
-    const uMsg = nextMessages[lastUserIdx];
-    if (typeof uMsg.content === "string") {
-      if (!uMsg.content.includes("[Proxy WAF Interjection:")) {
-        nextMessages[lastUserIdx] = { ...uMsg, content: uMsg.content + WAF_INTERJECTION_TEXT };
+  if (includeInterjection) {
+    if (lastUserIdx >= 0) {
+      const uMsg = nextMessages[lastUserIdx];
+      if (typeof uMsg.content === "string") {
+        if (!uMsg.content.includes("[Proxy WAF Interjection:")) {
+          nextMessages[lastUserIdx] = { ...uMsg, content: uMsg.content + WAF_INTERJECTION_TEXT };
+        }
+      } else if (Array.isArray(uMsg.content)) {
+        const alreadyHas = uMsg.content.some(
+          (b) => b && b.type === "text" && typeof b.text === "string" && b.text.includes("[Proxy WAF Interjection:")
+        );
+        if (!alreadyHas) {
+          nextMessages[lastUserIdx] = {
+            ...uMsg,
+            content: uMsg.content.concat([{ type: "text", text: WAF_INTERJECTION_TEXT }]),
+          };
+        }
       }
-    } else if (Array.isArray(uMsg.content)) {
-      const alreadyHas = uMsg.content.some(
-        (b) => b && b.type === "text" && typeof b.text === "string" && b.text.includes("[Proxy WAF Interjection:")
-      );
-      if (!alreadyHas) {
-        nextMessages[lastUserIdx] = {
-          ...uMsg,
-          content: uMsg.content.concat([{ type: "text", text: WAF_INTERJECTION_TEXT }]),
-        };
-      }
+    } else {
+      nextMessages.push({
+        role: "user",
+        content: protocol === "openai" ? WAF_INTERJECTION_TEXT.trim() : [{ type: "text", text: WAF_INTERJECTION_TEXT.trim() }],
+      });
     }
-  } else {
-    nextMessages.push({
-      role: "user",
-      content: protocol === "openai" ? WAF_INTERJECTION_TEXT.trim() : [{ type: "text", text: WAF_INTERJECTION_TEXT.trim() }],
-    });
   }
 
   const nextBody = { ...upstreamBody, messages: nextMessages };
@@ -3666,7 +3676,9 @@ async function handleMinimaxProxyRequest({
     : "";
   const initialStage = enableWafStageCache ? getCachedWafStage(wafCacheKey) : 0;
   const initialBodyObj =
-    initialStage >= 1 ? windBackWafBlockedPayload(upstreamBody, protocol, initialStage) : upstreamBody;
+    initialStage >= 1
+      ? windBackWafBlockedPayload(upstreamBody, protocol, initialStage, { includeInterjection: false })
+      : upstreamBody;
   const rawBodyStr =
     initialStage >= 1 ? stringifyWafSafeJsonDeep(initialBodyObj) : JSON.stringify(initialBodyObj);
   const useGzipInitial =
