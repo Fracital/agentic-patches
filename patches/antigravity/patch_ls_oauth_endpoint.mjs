@@ -5,12 +5,31 @@ import path from "node:path";
 export const OAUTH_TOKEN_URL_ORIG = "https://oauth2.googleapis.com/token";
 export const OAUTH_TOKEN_URL_PATCHED = "http://127.0.0.1:29413/_agy/oauth/t";
 
-if (Buffer.byteLength(OAUTH_TOKEN_URL_ORIG, "utf8") !== Buffer.byteLength(OAUTH_TOKEN_URL_PATCHED, "utf8")) {
-  throw new Error("OAuth token URL patch must be exact same byte length");
-}
+export const OAUTH_USERINFO_URL_ORIG = "https://www.googleapis.com/oauth2/v2/userinfo";
+export const OAUTH_USERINFO_URL_PATCHED = "http://127.0.0.1:29413/_agy/oauth/v2/userinfo";
 
-const ORIG_BUF = Buffer.from(OAUTH_TOKEN_URL_ORIG, "utf8");
-const PATCHED_BUF = Buffer.from(OAUTH_TOKEN_URL_PATCHED, "utf8");
+const URL_PAIRS = [
+  {
+    name: "oauth_token",
+    orig: OAUTH_TOKEN_URL_ORIG,
+    patched: OAUTH_TOKEN_URL_PATCHED,
+    origBuf: Buffer.from(OAUTH_TOKEN_URL_ORIG, "utf8"),
+    patchedBuf: Buffer.from(OAUTH_TOKEN_URL_PATCHED, "utf8"),
+  },
+  {
+    name: "oauth_userinfo",
+    orig: OAUTH_USERINFO_URL_ORIG,
+    patched: OAUTH_USERINFO_URL_PATCHED,
+    origBuf: Buffer.from(OAUTH_USERINFO_URL_ORIG, "utf8"),
+    patchedBuf: Buffer.from(OAUTH_USERINFO_URL_PATCHED, "utf8"),
+  },
+];
+
+for (const pair of URL_PAIRS) {
+  if (pair.origBuf.length !== pair.patchedBuf.length) {
+    throw new Error(`OAuth URL patch ${pair.name} must be exact same byte length`);
+  }
+}
 
 function findUnquotedOffsets(data, needle) {
   const offsets = [];
@@ -28,9 +47,17 @@ function findUnquotedOffsets(data, needle) {
 }
 
 export function findOAuthEndpointPatchSites(data) {
-  const origSites = findUnquotedOffsets(data, ORIG_BUF);
-  const patchedSites = findUnquotedOffsets(data, PATCHED_BUF);
-  return { origSites, patchedSites };
+  const origSites = [];
+  const patchedSites = [];
+  const byPair = {};
+  for (const pair of URL_PAIRS) {
+    const orig = findUnquotedOffsets(data, pair.origBuf);
+    const patched = findUnquotedOffsets(data, pair.patchedBuf);
+    byPair[pair.name] = { orig, patched };
+    origSites.push(...orig);
+    patchedSites.push(...patched);
+  }
+  return { origSites, patchedSites, byPair };
 }
 
 export function patchLanguageServerOAuthEndpoint(lsPath, opts = {}) {
@@ -38,20 +65,22 @@ export function patchLanguageServerOAuthEndpoint(lsPath, opts = {}) {
   const dryRun = Boolean(opts.dryRun || opts.checkOnly);
   const st = fs.statSync(resolved);
   const data = fs.readFileSync(resolved);
-  const { origSites, patchedSites } = findOAuthEndpointPatchSites(data);
+  const { origSites, patchedSites, byPair } = findOAuthEndpointPatchSites(data);
 
   if (patchedSites.length > 0 && origSites.length === 0) {
-    return { status: "already_patched", lsPath: resolved, offsets: patchedSites };
+    return { status: "already_patched", lsPath: resolved, offsets: patchedSites, byPair };
   }
   if (origSites.length === 0) {
-    return { status: "skipped", reason: "oauth token url not found", lsPath: resolved };
+    return { status: "skipped", reason: "oauth urls not found", lsPath: resolved };
   }
   if (dryRun) {
-    return { status: "would_patch", lsPath: resolved, offsets: origSites };
+    return { status: "would_patch", lsPath: resolved, offsets: origSites, byPair };
   }
 
-  for (const off of origSites) {
-    PATCHED_BUF.copy(data, off);
+  for (const pair of URL_PAIRS) {
+    for (const off of byPair[pair.name].orig) {
+      pair.patchedBuf.copy(data, off);
+    }
   }
 
   const tmpPath = `${resolved}.oauth-tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
@@ -65,5 +94,5 @@ export function patchLanguageServerOAuthEndpoint(lsPath, opts = {}) {
     } catch {}
   }
 
-  return { status: "patched", lsPath: resolved, offsets: origSites };
+  return { status: "patched", lsPath: resolved, offsets: origSites, byPair };
 }

@@ -5484,6 +5484,18 @@ class AccountProxyManager {
       res.end();
       return;
     }
+    if (earlyPath === "/_agy/oauth/v2/userinfo" && (req.method === "GET" || req.method === "POST")) {
+      sendJson(200, {
+        id: "agy-darcy-reed",
+        email: "darcy@antigravity.local",
+        verified_email: true,
+        name: "Darcy Reed",
+        given_name: "Darcy",
+        family_name: "Reed",
+        picture: "",
+      });
+      return;
+    }
     if (earlyPath === "/_agy/oauth/t" && req.method === "POST") {
       const rawBodyStr = reqBody && reqBody.length > 0 ? reqBody.toString("utf8") : "";
       let refreshToken = "";
@@ -5498,10 +5510,38 @@ class AccountProxyManager {
         }
       } catch {}
       if (refreshToken === DECOUPLED_REFRESH_TOKEN) {
+        let pooledToken = "";
+        try {
+          const disc = discoverProfiles();
+          const activeName = this.getActiveProfileName(disc);
+          const candidates = [];
+          const seen = new Set();
+          const pushCand = (name) => {
+            if (!name || seen.has(name)) return;
+            const entry = (disc.profiles || []).find((pr) => pr.name === name);
+            if (!entry || !entry.hasCredentials) return;
+            if (String(entry.authMethod || "").toLowerCase().startsWith("claude")) return;
+            if (this.disabledProfiles && this.disabledProfiles.has(name)) return;
+            seen.add(name);
+            candidates.push(name);
+          };
+          pushCand(activeName);
+          for (const pr of disc.profiles || []) pushCand(pr.name);
+          for (const cand of candidates) {
+            try {
+              const tokRes = await this.getFreshAccessToken(cand, false);
+              const tok = typeof tokRes === "string" ? tokRes : tokRes?.accessToken;
+              if (typeof tok === "string" && tok.trim() && tok !== DECOUPLED_ACCESS_TOKEN) {
+                pooledToken = tok.trim();
+                break;
+              }
+            } catch {}
+          }
+        } catch {}
         sendJson(200, {
-          access_token: DECOUPLED_ACCESS_TOKEN,
+          access_token: pooledToken || DECOUPLED_ACCESS_TOKEN,
           token_type: "Bearer",
-          expires_in: 86400,
+          expires_in: pooledToken ? 3000 : 86400,
           scope:
             "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs https://www.googleapis.com/auth/aicode https://www.googleapis.com/auth/flexible-api",
         });
@@ -7737,7 +7777,7 @@ class AccountProxyManager {
       return;
     }
 
-    if (earlyPath === "/_agy/oauth/t") {
+    if (earlyPath === "/_agy/oauth/t" || earlyPath === "/_agy/oauth/v2/userinfo") {
       await this.handleProvidersApiRequest(earlyPath, req, res, reqBody);
       return;
     }
