@@ -48,7 +48,6 @@ const SAFE_DESTINATION_RE = /^[A-Za-z0-9._@:\[\]-]+$/;
 /** Return true if a storage key belongs to the synced UI layout/project set. */
 function isSyncedStorageKey(key) {
   if (typeof key !== "string" || !key) return false;
-  if (key === "agy.mods.v1") return true;
   if (SYNC_STORAGE_EXACT_KEY_SET.has(key)) return true;
   for (let i = 0; i < SYNC_STORAGE_PREFIXES.length; i += 1) {
     if (key.startsWith(SYNC_STORAGE_PREFIXES[i])) return true;

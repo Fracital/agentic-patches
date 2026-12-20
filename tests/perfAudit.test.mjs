@@ -426,3 +426,12 @@ test("remoteSyncHub.js configures TCP keepalive, SSH ServerAlive, and 90s SSE id
   assert.ok(src.includes("ServerAliveInterval=15"));
   assert.ok(src.includes("ServerAliveCountMax=4"));
 });
+
+test("mods, theme, and background stay local per machine and respect explicit none background", () => {
+  assert.equal(isSyncedStorageKey("agy.mods.v1"), false);
+  const liveSrc = readPatchFile("live.js");
+  assert.ok(liveSrc.includes("hasExplicitLocalNone"));
+  assert.ok(liveSrc.includes("if (prevThemeJson === null)"));
+  assert.ok(liveSrc.includes("if (existingLocalBg === null)"));
+  assert.equal(liveSrc.includes('pushStorage({ "agy.mods.v1"'), false);
+});

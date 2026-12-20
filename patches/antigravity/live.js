@@ -422,9 +422,21 @@
     if (engine && typeof engine.getConfig === "function" && typeof engine.setConfig === "function") {
       const curBg = engine.getConfig();
       if (!curBg || curBg.id === "none") {
-        const restored = getActiveBackgroundBackup();
-        if (restored && restored.id && restored.id !== "none") {
-          engine.setConfig(restored, { persist: false });
+        let hasExplicitLocalNone = false;
+        try {
+          const rawLocalBg = window.localStorage?.getItem("agy.customBackground.v1");
+          if (rawLocalBg) {
+            const parsedLocalBg = JSON.parse(rawLocalBg);
+            if (parsedLocalBg && typeof parsedLocalBg === "object" && parsedLocalBg.id === "none") {
+              hasExplicitLocalNone = true;
+            }
+          }
+        } catch {}
+        if (opts.restoreFromDisabled === true || !hasExplicitLocalNone) {
+          const restored = getActiveBackgroundBackup();
+          if (restored && restored.id && restored.id !== "none") {
+            engine.setConfig(restored, { persist: false });
+          }
         }
       }
     }
@@ -440,8 +452,12 @@
     if (modsTabActive) renderModsViewContent();
   }
 
-  function syncModsRuntime() {
-    syncCustomThemeModState({ syncNative: false, persistBg: false });
+  function syncModsRuntime(opts = {}) {
+    syncCustomThemeModState({
+      syncNative: false,
+      persistBg: false,
+      restoreFromDisabled: Boolean(opts.restoreFromDisabled),
+    });
     applySnowEffectModState();
     if (!isModEnabled("accountSwitcher")) {
       closeMenu();
@@ -477,6 +493,7 @@
   async function applyModsState(nextMods) {
     const cleanMods = sanitizeModsObject(nextMods);
     const editAt = Date.now();
+    const wasCustomThemeEnabled = isModEnabled("customTheme");
     lastLocalModsEditAt = editAt;
     localModsSnapshot = { ...cleanMods };
     writeModsCache(cleanMods);
@@ -486,7 +503,7 @@
         : { mods: cleanMods };
 
     // Apply UI side effects before awaiting saveConfig so toggles stay responsive over SSH.
-    syncModsRuntime();
+    syncModsRuntime({ restoreFromDisabled: Boolean(!wasCustomThemeEnabled && cleanMods.customTheme) });
     if (modsTabActive) renderModsViewContent();
     lastFullWalkAt = 0;
     runDomPass(true);
@@ -494,9 +511,6 @@
     try {
       const modsJson = JSON.stringify(cleanMods);
       window.localStorage?.setItem?.("agy.mods.v1", modsJson);
-      if (typeof window.agyAccountBridge?.pushStorage === "function") {
-        void Promise.resolve(window.agyAccountBridge.pushStorage({ "agy.mods.v1": modsJson })).catch(() => {});
-      }
     } catch {}
 
     if (typeof window.agyAccountBridge?.saveConfig === "function") {
@@ -14162,29 +14176,42 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   function hydrateConfigAppearance(cfg, { forceTheme = false } = {}) {
     if (cfg?.theme && typeof cfg.theme === "object") {
-      const nextThemeJson = JSON.stringify(cfg.theme);
       let prevThemeJson = null;
       try {
         prevThemeJson = window.localStorage?.getItem(THEME_STORAGE_KEY);
       } catch {}
-      if (forceTheme || prevThemeJson !== nextThemeJson) {
+      // Seed theme only when this host has no local theme yet so desktop/laptop/devbox keep separate themes.
+      if (prevThemeJson === null) {
         try {
-          window.localStorage?.setItem(THEME_STORAGE_KEY, nextThemeJson);
+          window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(cfg.theme));
+        } catch {}
+      } else if (forceTheme) {
+        try {
+          const parsedLocal = JSON.parse(prevThemeJson);
+          if (!parsedLocal || typeof parsedLocal !== "object") {
+            window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(cfg.theme));
+          }
         } catch {}
       }
     }
     if (cfg?.background && typeof cfg.background === "object") {
-      if (cfg.background.id && cfg.background.id !== "none") {
-        try {
-          window.localStorage?.setItem(SAVED_BG_BEFORE_DISABLE_KEY, JSON.stringify(cfg.background));
-        } catch {}
-      }
-      if (isModEnabled("customTheme")) {
-        try {
-          window.localStorage?.setItem("agy.customBackground.v1", JSON.stringify(cfg.background));
-        } catch {}
-        if (window.__agyBackgrounds && typeof window.__agyBackgrounds.setConfig === "function") {
-          window.__agyBackgrounds.setConfig(cfg.background, { persist: false });
+      let existingLocalBg = null;
+      try {
+        existingLocalBg = window.localStorage?.getItem("agy.customBackground.v1");
+      } catch {}
+      if (existingLocalBg === null) {
+        if (cfg.background.id && cfg.background.id !== "none") {
+          try {
+            window.localStorage?.setItem(SAVED_BG_BEFORE_DISABLE_KEY, JSON.stringify(cfg.background));
+          } catch {}
+        }
+        if (isModEnabled("customTheme")) {
+          try {
+            window.localStorage?.setItem("agy.customBackground.v1", JSON.stringify(cfg.background));
+          } catch {}
+          if (window.__agyBackgrounds && typeof window.__agyBackgrounds.setConfig === "function") {
+            window.__agyBackgrounds.setConfig(cfg.background, { persist: false });
+          }
         }
       }
     }
