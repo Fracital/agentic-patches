@@ -1216,7 +1216,7 @@ test("settings views scroll cleanly and Appearance hosts independent Browser Tab
   );
   assert.match(
     css,
-    /\[role="dialog"\]\s+\*:has\(>\s*#agy-appearance-panel\)[^{]*\{[\s\S]*?overflow-y:\s*auto\s*!important;/
+    /\[role="dialog"\]\s+\[data-agy-settings-host="panel"\][^{]*\{[\s\S]*?overflow-y:\s*auto\s*!important;/
   );
   assert.match(liveJs, /data-agy-appearance-sidebar/);
   assert.match(liveJs, /Browser Tabs \(Pinned\)/);

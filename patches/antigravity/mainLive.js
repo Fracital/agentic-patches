@@ -248,6 +248,7 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
     const stateListeners = new Set();
     const applyListeners = new Set();
     const hydrateAckListeners = new Set();
+    const conversationListeners = new Set();
     let es = null;
     let disposed = false;
 
@@ -281,6 +282,40 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
       if (!payload || typeof payload !== "object") return;
       for (const fn of [...hydrateAckListeners]) {
         try { fn(payload); } catch {}
+      }
+    }
+
+    function emitConversations(payload) {
+      if (!payload || typeof payload !== "object") return;
+      try {
+        const store = window.__agyConversationStore;
+        if (store && typeof store.applySnapshot === "function") {
+          const list = Array.isArray(payload.conversations)
+            ? payload.conversations
+            : Array.isArray(payload.list)
+              ? payload.list
+              : null;
+          if (list !== null) {
+            store.applySnapshot(list, payload.rev);
+          }
+        }
+      } catch {}
+      for (const fn of [...conversationListeners]) {
+        try { fn({ type: "snapshot", ...payload }); } catch {}
+      }
+    }
+
+    function emitConversationDelta(payload) {
+      if (!payload || typeof payload !== "object") return;
+      try {
+        const store = window.__agyConversationStore;
+        if (store && typeof store.applyDelta === "function") {
+          const delta = payload.delta !== undefined ? payload.delta : payload;
+          store.applyDelta(delta, payload.rev);
+        }
+      } catch {}
+      for (const fn of [...conversationListeners]) {
+        try { fn({ type: "delta", ...payload }); } catch {}
       }
     }
 
@@ -321,6 +356,16 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
               return;
             }
             emitHydrateAck(msg.payload || msg);
+          } catch {}
+        });
+        es.addEventListener("conversations", (ev) => {
+          try {
+            emitConversations(JSON.parse(ev.data));
+          } catch {}
+        });
+        es.addEventListener("conversation-delta", (ev) => {
+          try {
+            emitConversationDelta(JSON.parse(ev.data));
           } catch {}
         });
       } catch {}
@@ -375,6 +420,8 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
       rebalanceNow: () => callApi("POST", "/rebalance", {}),
       tabComplete: (payload, signal) =>
         callApi("POST", "/tab-complete", payload && typeof payload === "object" ? payload : {}, signal),
+      publishConversationDelta: (payload) =>
+        callApi("POST", "/conversation-delta", payload && typeof payload === "object" ? payload : {}),
       onStateChange: (cb) => {
         if (typeof cb !== "function") return () => {};
         stateListeners.add(cb);
@@ -390,14 +437,22 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
         hydrateAckListeners.add(cb);
         return () => hydrateAckListeners.delete(cb);
       },
+      onConversationChange: (cb) => {
+        if (typeof cb !== "function") return () => {};
+        conversationListeners.add(cb);
+        return () => conversationListeners.delete(cb);
+      },
       _dispatchApplyPanes: emitApplyPanes,
       _dispatchPaneHydrateAck: emitHydrateAck,
+      _dispatchConversations: emitConversations,
+      _dispatchConversationDelta: emitConversationDelta,
       _dispatchState: emitState,
       _dispose: () => {
         disposed = true;
         stateListeners.clear();
         applyListeners.clear();
         hydrateAckListeners.clear();
+        conversationListeners.clear();
         if (es) {
           try { es.close(); } catch {}
           es = null;
@@ -565,6 +620,7 @@ function createHotMultiMonitorService(ctx, opts = {}) {
   let baseUrl = "";
   let port = 0;
   let disposed = false;
+  let lastConversationsSnapshot = null;
 
   const writeSseFrame = (res, frame) => {
     if (!res || res.destroyed || res.writableEnded || (res.writableLength || 0) > MAX_SSE_BACKPRESSURE_BYTES) {
@@ -590,6 +646,15 @@ function createHotMultiMonitorService(ctx, opts = {}) {
     for (const res of [...sseClients]) {
       writeSseFrame(res, frame);
     }
+  };
+
+  const publishConversationEvent = (eventName, payload) => {
+    if (!payload || typeof payload !== "object") return false;
+    if (eventName === "conversations") {
+      lastConversationsSnapshot = payload;
+    }
+    broadcastSse(eventName, payload);
+    return true;
   };
 
   const injectBridgeIntoWindow = (win) => {
@@ -681,6 +746,9 @@ function createHotMultiMonitorService(ctx, opts = {}) {
       res.write(": ok\n\n");
       sseClients.add(res);
       writeSseEvent(res, "state", controller.getState());
+      if (lastConversationsSnapshot) {
+        writeSseEvent(res, "conversations", lastConversationsSnapshot);
+      }
       const cleanupSse = () => {
         sseClients.delete(res);
       };
@@ -745,6 +813,17 @@ function createHotMultiMonitorService(ctx, opts = {}) {
           case "/tab-complete": {
             const proxied = await forwardTabCompleteToProxy(body);
             sendJson(proxied.status, proxied.data);
+            return;
+          }
+          case "/conversation-delta": {
+            const eventName =
+              body.event === "conversations" ||
+              body.type === "snapshot" ||
+              (Array.isArray(body.conversations) && body.delta === undefined && body.type !== "delta")
+                ? "conversations"
+                : "conversation-delta";
+            publishConversationEvent(eventName, body);
+            sendJson(200, { ok: true, event: eventName });
             return;
           }
           default:
@@ -857,6 +936,9 @@ function createHotMultiMonitorService(ctx, opts = {}) {
     getPort: () => port,
     getBaseUrl: () => baseUrl,
     getToken: () => token,
+    broadcastSse,
+    publishConversations: (payload) => publishConversationEvent("conversations", payload),
+    publishConversationDelta: (payload) => publishConversationEvent("conversation-delta", payload),
     dispose: () => {
       if (disposed) return;
       disposed = true;
@@ -1385,6 +1467,7 @@ module.exports = {
   rebuildTray,
   parsePinnedTabShortcutInput,
   attachPinnedTabShortcutListener,
+  buildHotBridgeInjectScript,
   ensureHotMultiMonitor,
   disposeHotMultiMonitor,
   createHotMultiMonitorService,

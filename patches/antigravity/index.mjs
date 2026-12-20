@@ -25,6 +25,7 @@ const RUNTIME_ASSETS = [
   "live.js",
   "live.css",
   "domBus.js",
+  "conversationStore.js",
   "themePresets.js",
   "backgrounds.js",
   "tabStrip.js",
@@ -157,7 +158,7 @@ export function syncRuntimePatchDir(patchDir = getAntigravityPatchDir()) {
       if (discoveredPort !== null) {
         parts.push(Buffer.from(`window.__agyDiscoveredProxyPort = ${discoveredPort};\n`));
       }
-      for (const dep of ["domBus.js", "themePresets.js", "backgrounds.js", "tabStrip.js", "tabAutocomplete.js", "multiMonitorUi.js"]) {
+      for (const dep of ["domBus.js", "conversationStore.js", "themePresets.js", "backgrounds.js", "tabStrip.js", "tabAutocomplete.js", "multiMonitorUi.js"]) {
         const depSrc = path.join(SRC_DIR, dep);
         if (fs.existsSync(depSrc)) {
           parts.push(fs.readFileSync(depSrc), Buffer.from("\n;\n"));

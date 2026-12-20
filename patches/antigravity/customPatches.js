@@ -2666,6 +2666,7 @@ function ensureWatcher() {
         filename !== "live.css" &&
         filename !== "live.js" &&
         filename !== "domBus.js" &&
+        filename !== "conversationStore.js" &&
         filename !== "backgrounds.js" &&
         filename !== "tabStrip.js" &&
         filename !== "tabAutocomplete.js" &&

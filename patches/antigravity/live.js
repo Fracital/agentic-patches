@@ -9646,6 +9646,13 @@
     view.textContent = "Multi-Monitor UI module is not loaded yet.";
   }
 
+  function stampSettingsHost(el, kind) {
+    const parent = el && el.parentElement;
+    if (parent && typeof parent.setAttribute === "function") {
+      parent.setAttribute("data-agy-settings-host", kind);
+    }
+  }
+
   function showMultiMonitorView(navInfo) {
     hideAccountsView();
     hideModsView();
@@ -9661,6 +9668,7 @@
     navInfo.contentPane.style.display = "none";
     navInfo.contentPane.dataset.agyHiddenByMm = "1";
     navInfo.contentPane.after(view);
+    stampSettingsHost(view, "view");
     view.hidden = false;
     renderMultiMonitorViewContent();
   }
@@ -9705,6 +9713,7 @@
     navInfo.contentPane.style.display = "none";
     navInfo.contentPane.dataset.agyHiddenByMods = "1";
     navInfo.contentPane.after(view);
+    stampSettingsHost(view, "view");
     view.hidden = false;
     renderModsViewContent();
   }
@@ -9741,6 +9750,7 @@
     navInfo.contentPane.style.display = "none";
     navInfo.contentPane.dataset.agyHiddenByAccounts = "1";
     navInfo.contentPane.after(view);
+    stampSettingsHost(view, "view");
     view.hidden = false;
     renderAccountsViewContent();
   }
@@ -11445,6 +11455,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (headerBlock && headerBlock.parentElement && contentPane.contains(headerBlock)) {
       panel.removeAttribute("data-agy-prepended");
       headerBlock.insertAdjacentElement("afterend", panel);
+      stampSettingsHost(panel, "panel");
       return true;
     }
 
@@ -11461,6 +11472,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     panel.setAttribute("data-agy-prepended", "1");
     container.prepend(panel);
+    stampSettingsHost(panel, "panel");
     return false;
   }
 
@@ -11497,13 +11509,17 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (existing) existing.remove();
       return;
     }
-    if (existing && info.contentPane.contains(existing)) return;
+    if (existing && info.contentPane.contains(existing)) {
+      stampSettingsHost(existing, "panel");
+      return;
+    }
     if (existing) existing.remove();
     const panel = document.createElement("div");
     panel.id = MODELS_PERSONA_PANEL_ID;
     panel.appendChild(buildPersonaModCard());
     panel.appendChild(buildSystemPromptsCard());
     insertPanelIntoNativeSettingsColumn(info.contentPane, panel, ["models"]);
+    stampSettingsHost(panel, "panel");
   }
 
   function syncAppearancePanel(info) {
@@ -11520,12 +11536,14 @@ html.agy-custom-theme-active .agy-btn-primary {
           headerBlock.insertAdjacentElement("afterend", existing);
         }
       }
+      stampSettingsHost(existing, "panel");
       return;
     }
     if (existing) existing.remove();
     const panel = document.createElement("div");
     panel.id = APPEARANCE_PANEL_ID;
     insertPanelIntoNativeSettingsColumn(info.contentPane, panel, ["appearance"]);
+    stampSettingsHost(panel, "panel");
     renderAppearancePanel(panel);
   }
 

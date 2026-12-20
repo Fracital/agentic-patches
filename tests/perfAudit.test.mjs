@@ -435,3 +435,63 @@ test("mods, theme, and background stay local per machine and respect explicit no
   assert.ok(liveSrc.includes("if (existingLocalBg === null)"));
   assert.equal(liveSrc.includes('pushStorage({ "agy.mods.v1"'), false);
 });
+
+test("static perf gate: live.css has zero bare *:has( selectors", () => {
+  const src = readPatchFile("live.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const matches = [...src.matchAll(/(?:^|[,;\r\n{}])\s*\*:has\(/gm)];
+  assert.equal(
+    matches.length,
+    0,
+    `live.css must not use bare *:has( selectors, found ${matches.length}`
+  );
+});
+
+test("static perf gate: index.mjs and customPatches.js wire domBus.js and conversationStore.js", () => {
+  const indexSrc = readPatchFile("index.mjs");
+  const runtimeAssetsMatch = indexSrc.match(/const\s+RUNTIME_ASSETS\s*=\s*\[([\s\S]*?)\];/);
+  assert.ok(runtimeAssetsMatch, "index.mjs must define RUNTIME_ASSETS array");
+  const prependMatch = indexSrc.match(/for\s*\(\s*const\s+dep\s+of\s*\[([\s\S]*?)\]\s*\)/);
+  assert.ok(prependMatch, "index.mjs must define live.js prepend dep array");
+
+  const customPatchesSrc = readPatchFile("customPatches.js");
+  const watcherMatch = customPatchesSrc.match(/function\s+ensureWatcher\s*\([\s\S]*?\n\}/);
+  assert.ok(watcherMatch, "customPatches.js must define ensureWatcher()");
+
+  for (const dep of ["domBus.js", "conversationStore.js"]) {
+    assert.ok(
+      runtimeAssetsMatch[1].includes(`"${dep}"`),
+      `index.mjs RUNTIME_ASSETS must include "${dep}"`
+    );
+    assert.ok(
+      prependMatch[1].includes(`"${dep}"`),
+      `index.mjs prepend array must include "${dep}"`
+    );
+    assert.ok(
+      watcherMatch[0].includes(`filename !== "${dep}"`),
+      `customPatches.js ensureWatcher must watch "${dep}"`
+    );
+  }
+});
+
+test("static perf gate: remoteSyncHub.js configures SSH ControlMaster multiplexing", () => {
+  const src = readPatchFile("remoteSyncHub.js");
+  assert.ok(src.includes("ControlMaster="), "remoteSyncHub.js must configure SSH ControlMaster");
+  assert.ok(src.includes("ControlPath="), "remoteSyncHub.js must configure SSH ControlPath");
+  assert.ok(src.includes("ControlPersist="), "remoteSyncHub.js must configure SSH ControlPersist");
+});
+
+test("static perf gate: multiMonitorUi.js pauses polling on hidden visibility and subscribes to agy:route-change", () => {
+  const src = readPatchFile("multiMonitorUi.js");
+  assert.ok(
+    /function\s+isDocumentVisible\s*\(/.test(src) && src.includes("doc.hidden === true") && src.includes('doc.visibilityState === "visible"'),
+    "multiMonitorUi.js must check document hidden/visibilityState"
+  );
+  assert.ok(
+    src.includes('"visibilitychange"') && /["']visibilitychange["'][\s\S]{0,120}syncPollTimer\s*\(/.test(src),
+    "multiMonitorUi.js must pause/resume polling on visibilitychange via syncPollTimer()"
+  );
+  assert.ok(
+    /addEventListener\(\s*["']agy:route-change["']/.test(src),
+    "multiMonitorUi.js must subscribe to agy:route-change"
+  );
+});

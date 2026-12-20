@@ -1460,6 +1460,9 @@
       if (view && typeof container.appendChild === "function") {
         container.appendChild(view);
       }
+      if (container.id === VIEW_ID && container.parentElement && typeof container.parentElement.setAttribute === "function") {
+        container.parentElement.setAttribute("data-agy-settings-host", "view");
+      }
       return view;
     }
 
@@ -1789,11 +1792,23 @@
       pollAbortController = ac;
       try {
         const bridge = getBridge();
+        const store = typeof window !== "undefined" ? window.__agyConversationStore : null;
         let conversations = null;
-        if (bridge && typeof bridge.listConversations === "function") {
+        if (
+          store &&
+          typeof store.isFresh === "function" &&
+          typeof store.getList === "function" &&
+          store.isFresh(LIST_POLL_INTERVAL_MS)
+        ) {
+          const cached = store.getList();
+          if (Array.isArray(cached)) {
+            conversations = cached;
+          }
+        }
+        if (conversations === null && bridge && typeof bridge.listConversations === "function") {
           const resp = await bridge.listConversations({ pageSize: 50, includeArchived: false });
           conversations = Array.isArray(resp) ? resp : resp?.conversations || null;
-        } else if (typeof fetch === "function" && typeof window !== "undefined") {
+        } else if (conversations === null && typeof fetch === "function" && typeof window !== "undefined") {
           const url = window.__agyListConversationsUrl || "/product.v1.ConversationService/ListConversations";
           const headers = { "Content-Type": "application/json" };
           if (window.__agyCsrfToken) {

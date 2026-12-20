@@ -41,6 +41,7 @@ const WATCH_DEBOUNCE_MS = 120;
 const CLAUDE_WATCH_DEBOUNCE_MS = 250;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_SSE_BACKPRESSURE_BYTES = 512 * 1024;
+const DELTA_RING_BUFFER_SIZE = 64;
 const MAX_RECONNECT_BACKOFF_MS = 30_000;
 const DEFAULT_DAEMON_HUB_PORT = 29414;
 const SAFE_DESTINATION_RE = /^[A-Za-z0-9._@:\[\]-]+$/;
@@ -351,6 +352,25 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
+function parseSinceRev(raw) {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  if (!s || !/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+function formatSseFrame(eventName, data, id = null) {
+  const rev =
+    id !== null && id !== undefined && Number.isInteger(id) && id >= 0
+      ? id
+      : data && typeof data === "object" && Number.isInteger(data.rev) && data.rev >= 0
+        ? data.rev
+        : null;
+  const idLine = rev !== null ? `id: ${rev}\n` : "";
+  return `${idLine}event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
 /** Local HTTP + SSE hub exposing storage, draft, and account RPCs on 127.0.0.1. */
 class RemoteSyncHubServer {
   constructor({
@@ -379,6 +399,8 @@ class RemoteSyncHubServer {
     this.token = null;
     this.proxyPort = accountManager?.port || accountManager?.cloudCodePort || null;
     this.rev = 0;
+    this.deltaRing = [];
+    this.deltaRingMax = DELTA_RING_BUFFER_SIZE;
     this.lastSyncedSnapshot = {};
     this.lastStorageStatSig = null;
     this.snapshotLoaded = false;
@@ -586,9 +608,44 @@ class RemoteSyncHubServer {
     }
   }
 
+  recordDeltaFrame(rev, frame) {
+    if (!Number.isInteger(rev) || rev <= 0) return;
+    this.deltaRing.push({ rev, frame });
+    if (this.deltaRing.length > this.deltaRingMax) {
+      this.deltaRing.splice(0, this.deltaRing.length - this.deltaRingMax);
+    }
+  }
+
+  getReplayPlan(sinceRev) {
+    if (sinceRev === null || sinceRev >= this.rev) {
+      return { resync: false, frames: [] };
+    }
+    if (this.deltaRing.length === 0) {
+      return { resync: true, rev: this.rev, oldestRev: null, frames: [] };
+    }
+    const oldestRev = this.deltaRing[0].rev;
+    if (sinceRev + 1 < oldestRev) {
+      return { resync: true, rev: this.rev, oldestRev, frames: [] };
+    }
+    const frames = [];
+    for (let i = 0; i < this.deltaRing.length; i += 1) {
+      if (this.deltaRing[i].rev > sinceRev) {
+        frames.push(this.deltaRing[i].frame);
+      }
+    }
+    return { resync: false, frames };
+  }
+
   broadcastSse(eventName, data) {
+    const rev =
+      data && typeof data === "object" && Number.isInteger(data.rev) && data.rev >= 0
+        ? data.rev
+        : null;
+    const frame = formatSseFrame(eventName, data, rev);
+    if (rev !== null && rev > 0) {
+      this.recordDeltaFrame(rev, frame);
+    }
     if (this.sseClients.size === 0) return;
-    const frame = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of this.sseClients) {
       if (res.destroyed || res.writableEnded || (res.writableLength || 0) > MAX_SSE_BACKPRESSURE_BYTES) {
         this.sseClients.delete(res);
@@ -609,6 +666,30 @@ class RemoteSyncHubServer {
 
   broadcastAccount(status) {
     this.broadcastSse("account", status);
+  }
+
+  publishConversationDelta(payload) {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw Object.assign(new Error("Invalid conversation delta payload"), { statusCode: 400 });
+    }
+    const conversationId =
+      typeof payload.conversationId === "string" ? payload.conversationId.trim() : "";
+    if (!conversationId) {
+      throw Object.assign(new Error("conversationId is required"), { statusCode: 400 });
+    }
+
+    this.rev += 1;
+    const event = {
+      rev: this.rev,
+      conversationId,
+      clientId: typeof payload.clientId === "string" ? payload.clientId : null,
+      kind: typeof payload.kind === "string" && payload.kind.trim() ? payload.kind.trim() : "update",
+      delta: payload.delta !== undefined ? payload.delta : null,
+      ts: typeof payload.ts === "number" && Number.isFinite(payload.ts) ? payload.ts : Date.now(),
+    };
+
+    this.broadcastSse("conversation-delta", event);
+    return { ok: true, rev: this.rev, event };
   }
 
   computeEffectiveStorageChanges(changes) {
@@ -965,7 +1046,18 @@ class RemoteSyncHubServer {
         return;
       }
 
+      if (method === "POST" && pathname === "/sync/conversation-delta") {
+        const body = await readJsonBody(req);
+        const result = this.publishConversationDelta(body);
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (method === "GET" && pathname === "/sync/events") {
+        const rawSinceRev = url.searchParams.has("sinceRev")
+          ? url.searchParams.get("sinceRev")
+          : req.headers["last-event-id"];
+        const sinceRev = parseSinceRev(rawSinceRev);
         res.writeHead(200, {
           "Content-Type": "text/event-stream; charset=utf-8",
           "Cache-Control": "no-cache, no-transform",
@@ -975,12 +1067,30 @@ class RemoteSyncHubServer {
         this.sseClients.add(res);
         this.ensurePingTimer();
         res.write(
-          `event: hello\ndata: ${JSON.stringify({
-            hostName: this.hostName,
-            rev: this.rev,
-            proxyPort: this.proxyPort || null,
-          })}\n\n`
+          formatSseFrame(
+            "hello",
+            {
+              hostName: this.hostName,
+              rev: this.rev,
+              proxyPort: this.proxyPort || null,
+            },
+            this.rev
+          )
         );
+        const replay = this.getReplayPlan(sinceRev);
+        if (replay.resync) {
+          res.write(
+            formatSseFrame(
+              "resync",
+              { rev: replay.rev, oldestRev: replay.oldestRev },
+              replay.rev
+            )
+          );
+        } else if (replay.frames.length > 0) {
+          for (let i = 0; i < replay.frames.length; i += 1) {
+            res.write(replay.frames[i]);
+          }
+        }
         const cleanup = () => {
           this.sseClients.delete(res);
           this.stopPingTimerIfIdle();
@@ -1419,21 +1529,70 @@ function validateSshDestination(destination) {
   return trimmed;
 }
 
-/** Read ~/.local/state/agy-account/sync-hub.json on a remote host via SSH. */
-function discoverRemoteHub({ destination, socksPort: _socksPort } = {}) {
+function resolveSshControlPath(destination, baseDir = os.tmpdir()) {
   const safeDest = validateSshDestination(destination);
+  const hash = crypto.createHash("sha256").update(safeDest).digest("hex").slice(0, 16);
+  const uid = typeof process.getuid === "function" ? String(process.getuid()) : "u";
+  const dir = path.join(baseDir, `agy-ssh-${uid}`);
+  return path.join(dir, hash);
+}
+
+function buildSshDiscoveryArgs({ destination, controlPath = null, platform = process.platform } = {}) {
+  const safeDest = validateSshDestination(destination);
+  const args = [
+    "-o", "BatchMode=yes",
+    "-o", "ConnectTimeout=6",
+  ];
+  if (platform !== "win32") {
+    const sockPath = controlPath || resolveSshControlPath(safeDest);
+    args.push(
+      "-o", "ControlMaster=auto",
+      "-o", "ControlPersist=120",
+      "-o", `ControlPath=${sockPath}`
+    );
+  }
+  args.push(
+    "-o", "ServerAliveInterval=15",
+    "-o", "ServerAliveCountMax=4",
+    "--",
+    safeDest,
+    "cat ~/.local/state/agy-account/sync-hub.json"
+  );
+  return args;
+}
+
+function resolveRemoteHubCachePath(destination, stateDir = resolveStateDir()) {
+  const safeDest = typeof destination === "string" ? destination.trim() : "";
+  if (!safeDest) return null;
+  const hash = crypto.createHash("sha256").update(safeDest).digest("hex").slice(0, 16);
+  return path.join(stateDir, "remote-hub-cache", `${hash}.json`);
+}
+
+function isValidHubInfo(info) {
+  return Boolean(
+    info &&
+    typeof info === "object" &&
+    Number(info.port) > 0 &&
+    typeof info.token === "string" &&
+    info.token.length > 0
+  );
+}
+
+/** Read ~/.local/state/agy-account/sync-hub.json on a remote host via SSH. */
+function discoverRemoteHub({ destination, socksPort: _socksPort, controlPath = null } = {}) {
+  const safeDest = validateSshDestination(destination);
+  let resolvedControlPath = controlPath;
+  if (process.platform !== "win32") {
+    resolvedControlPath = controlPath || resolveSshControlPath(safeDest);
+    try {
+      fs.mkdirSync(path.dirname(resolvedControlPath), { recursive: true, mode: 0o700 });
+    } catch {}
+  }
+  const args = buildSshDiscoveryArgs({ destination: safeDest, controlPath: resolvedControlPath });
   return new Promise((resolve, reject) => {
     execFile(
       "ssh",
-      [
-        "-o", "BatchMode=yes",
-        "-o", "ConnectTimeout=6",
-        "-o", "ServerAliveInterval=15",
-        "-o", "ServerAliveCountMax=4",
-        "--",
-        safeDest,
-        "cat ~/.local/state/agy-account/sync-hub.json",
-      ],
+      args,
       { timeout: 10_000, maxBuffer: 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) {
@@ -1442,7 +1601,7 @@ function discoverRemoteHub({ destination, socksPort: _socksPort } = {}) {
         }
         try {
           const parsed = JSON.parse(String(stdout || "").trim());
-          if (!parsed || typeof parsed !== "object" || !Number(parsed.port) || typeof parsed.token !== "string" || !parsed.token) {
+          if (!isValidHubInfo(parsed)) {
             reject(new Error("Invalid remote sync-hub.json payload"));
             return;
           }
@@ -1462,18 +1621,36 @@ function discoverRemoteHub({ destination, socksPort: _socksPort } = {}) {
 
 /** Client for a remote host's RemoteSyncHubServer (over SOCKS5 or direct TCP). */
 class RemoteSyncClient {
-  constructor({ destination = null, hostId = null, socksPort = null, hubInfo = null, discoverFn = null } = {}) {
+  constructor({
+    destination = null,
+    hostId = null,
+    socksPort = null,
+    hubInfo = null,
+    discoverFn = null,
+    probeFn = null,
+    cachePath = undefined,
+    probeTimeoutMs = 1500,
+  } = {}) {
     this.destination = destination ? String(destination).trim() : null;
     this.hostId = hostId || this.destination || "remote";
     this.socksPort = socksPort ? Number(socksPort) : null;
     this.hubInfo = hubInfo ? { ...hubInfo } : null;
     this.discoverFn = typeof discoverFn === "function" ? discoverFn : discoverRemoteHub;
+    this.probeFn = typeof probeFn === "function" ? probeFn : null;
+    this.probeTimeoutMs = Number(probeTimeoutMs) > 0 ? Number(probeTimeoutMs) : 1500;
+    this.cachePath =
+      cachePath === undefined
+        ? this.destination
+          ? resolveRemoteHubCachePath(this.destination)
+          : null
+        : cachePath || null;
 
     this.listeners = new Set();
     this.stopped = false;
     this.started = false;
     this.sseReq = null;
     this.sseRes = null;
+    this.lastRev = null;
     this.reconnectTimer = null;
     this.backoffMs = 500;
     this.rpcAgent = null;
@@ -1484,26 +1661,80 @@ class RemoteSyncClient {
     this.discoverPromise = null;
   }
 
+  loadCachedHubInfo() {
+    if (!this.cachePath) return null;
+    const parsed = readJsonObjectSafe(this.cachePath);
+    if (!isValidHubInfo(parsed)) return null;
+    return {
+      port: Number(parsed.port),
+      token: parsed.token,
+      hostName: parsed.hostName || this.destination || "remote",
+      proxyPort: parsed.proxyPort || null,
+    };
+  }
+
+  saveCachedHubInfo(info) {
+    if (!this.cachePath || !isValidHubInfo(info)) return;
+    try {
+      writeJsonAtomic(
+        this.cachePath,
+        {
+          port: Number(info.port),
+          token: info.token,
+          hostName: info.hostName || this.destination || "remote",
+          proxyPort: info.proxyPort || null,
+          updatedAt: Date.now(),
+        },
+        0o600
+      );
+    } catch {}
+  }
+
+  async probeHubInfo(candidate) {
+    if (!isValidHubInfo(candidate)) return false;
+    if (this.probeFn) {
+      return Boolean(await this.probeFn(candidate, this.probeTimeoutMs));
+    }
+    if (this.destination && !this.socksPort) {
+      return false;
+    }
+    await this.performHttpJson(candidate, "GET", "/sync/state", null, this.probeTimeoutMs);
+    return true;
+  }
+
   async ensureHubInfo(forceRediscover = false) {
-    if (!forceRediscover && this.hubInfo && Number(this.hubInfo.port) > 0 && this.hubInfo.token) {
+    if (!forceRediscover && isValidHubInfo(this.hubInfo)) {
       return this.hubInfo;
     }
     if (!this.destination) {
-      if (this.hubInfo && Number(this.hubInfo.port) > 0 && this.hubInfo.token) {
+      if (isValidHubInfo(this.hubInfo)) {
         return this.hubInfo;
       }
       throw new Error("Remote destination or hubInfo is required");
     }
-    // Single-flight deduplication prevents concurrent RPCs/reconnects from spawning duplicate SSH processes.
+    // Single-flight deduplication prevents concurrent RPCs/reconnects from spawning duplicate probes or SSH processes.
     if (this.discoverPromise) {
       return this.discoverPromise;
     }
-    const task = Promise.resolve(
-      this.discoverFn({ destination: this.destination, socksPort: this.socksPort })
-    ).then((info) => {
+    const task = (async () => {
+      const candidate = isValidHubInfo(this.hubInfo) ? this.hubInfo : this.loadCachedHubInfo();
+      if (isValidHubInfo(candidate) && (this.probeFn || this.socksPort)) {
+        try {
+          const ok = await this.probeHubInfo(candidate);
+          if (ok) {
+            this.hubInfo = candidate;
+            this.saveCachedHubInfo(candidate);
+            return candidate;
+          }
+        } catch {
+          // Probe failed (401, timeout, or connection error); fall back to SSH discovery.
+        }
+      }
+      const info = await this.discoverFn({ destination: this.destination, socksPort: this.socksPort });
       this.hubInfo = info;
+      this.saveCachedHubInfo(info);
       return info;
-    });
+    })();
     this.discoverPromise = task;
     try {
       return await task;
@@ -1730,16 +1961,23 @@ class RemoteSyncClient {
       }
     };
 
+    const headers = {
+      Authorization: `Bearer ${hub.token}`,
+      Accept: "text/event-stream",
+    };
+    let reqPath = "/sync/events";
+    if (Number.isInteger(this.lastRev) && this.lastRev >= 0) {
+      headers["Last-Event-ID"] = String(this.lastRev);
+      reqPath = `/sync/events?sinceRev=${encodeURIComponent(String(this.lastRev))}`;
+    }
+
     const req = http.request(
       {
         hostname: "127.0.0.1",
         port: hub.port,
-        path: "/sync/events",
+        path: reqPath,
         method: "GET",
-        headers: {
-          Authorization: `Bearer ${hub.token}`,
-          Accept: "text/event-stream",
-        },
+        headers,
         ...connOpts,
       },
       (res) => {
@@ -1757,11 +1995,13 @@ class RemoteSyncClient {
 
         let buffer = "";
         let eventName = "message";
+        let eventId = null;
         let dataLines = [];
 
         const flushFrame = () => {
           if (dataLines.length === 0) {
             eventName = "message";
+            eventId = null;
             return;
           }
           // Reset backoff only after a valid SSE frame arrives so immediate post-header drops still back off.
@@ -1771,8 +2011,22 @@ class RemoteSyncClient {
           try {
             parsed = JSON.parse(rawData);
           } catch {}
+          const parsedId = parseSinceRev(eventId);
+          const payloadRev =
+            parsed && typeof parsed === "object" && Number.isInteger(parsed.rev) && parsed.rev >= 0
+              ? parsed.rev
+              : null;
+          const frameRev = parsedId !== null ? parsedId : payloadRev;
+          if (frameRev !== null) {
+            if (eventName === "hello") {
+              if (this.lastRev === null) this.lastRev = frameRev;
+            } else if (this.lastRev === null || frameRev > this.lastRev) {
+              this.lastRev = frameRev;
+            }
+          }
           this.emitEvent(eventName, parsed);
           eventName = "message";
+          eventId = null;
           dataLines = [];
         };
 
@@ -1808,6 +2062,8 @@ class RemoteSyncClient {
 
             if (field === "event") {
               eventName = value || "message";
+            } else if (field === "id") {
+              eventId = value;
             } else if (field === "data") {
               dataLines.push(value);
             }
@@ -1899,6 +2155,10 @@ class RemoteSyncClient {
     return this.requestJson("POST", "/sync/draft", draft);
   }
 
+  publishConversationDelta(payload) {
+    return this.requestJson("POST", "/sync/conversation-delta", payload);
+  }
+
   getAccountBundle() {
     return this.requestJson("GET", "/account/bundle");
   }
@@ -1929,6 +2189,9 @@ module.exports = {
   RemoteSyncHubServer,
   socks5Connect,
   discoverRemoteHub,
+  buildSshDiscoveryArgs,
+  resolveSshControlPath,
+  resolveRemoteHubCachePath,
   RemoteSyncClient,
   deepEqual,
 };

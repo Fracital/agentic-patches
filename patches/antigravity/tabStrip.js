@@ -584,6 +584,12 @@
     let titleFetchInFlight = false;
     let lsBootRetryTimer = null;
     let lsBootRetryCount = 0;
+    let lsFallbackRetryUsed = false;
+    let unsubConversationStore = null;
+    const HOVER_PREFETCH_DELAY_MS = 80;
+    let hoverPrefetchTimer = null;
+    let hoverPrefetchConvId = "";
+    let hoverPrefetchBoundRoot = null;
     let splitDropOverlayEl = null;
     let lastSplitDropZone = "";
     let cachedLeftTrackWidth = 0;
@@ -1043,8 +1049,245 @@
       }).catch(() => {});
     }
 
+    function getConversationStore() {
+      try {
+        if (typeof window !== "undefined") {
+          const store = window.__agyConversationStore;
+          if (
+            store &&
+            typeof store.getList === "function" &&
+            typeof store.applySnapshot === "function" &&
+            typeof store.subscribe === "function"
+          ) {
+            return store;
+          }
+        }
+      } catch (_err) {
+        // Ignore restricted global access.
+      }
+      return null;
+    }
+
+    function applyNormalizedConversationList(rawList) {
+      if (!Array.isArray(rawList)) return { dirty: false, listChanged: false, nextList: lsConversations };
+      let dirty = false;
+      const nextList = [];
+      for (const conv of rawList) {
+        if (!isPlainObject(conv)) continue;
+        const id = normalizeId(conv.id || conv.cascadeId || conv.conversationId);
+        if (!id) continue;
+        const rawTitle = String(conv.annotations?.title || conv.title || "").replace(/\s+/g, " ").trim();
+        if (isRealTitle(rawTitle) && cacheTabTitle(id, rawTitle)) dirty = true;
+        const runState = String(conv.state?.runState || conv.runState || "").toUpperCase();
+        const rawUpdated =
+          conv.updateTime ||
+          conv.metadata?.updateTime ||
+          conv.state?.updateTime ||
+          conv.lastModifiedTime ||
+          "";
+        const parsedUpdated = rawUpdated ? Date.parse(String(rawUpdated)) : 0;
+        const updatedAt =
+          typeof conv.updatedAt === "number" && Number.isFinite(conv.updatedAt) && conv.updatedAt > 0
+            ? conv.updatedAt
+            : Number.isFinite(parsedUpdated) && parsedUpdated > 0
+              ? parsedUpdated
+              : 0;
+        const pendingRem = getPendingRemoval(id);
+        const isPinned = Boolean(conv.annotations?.pinned || conv.pinned) && !pendingRem;
+        if (!isPinned) {
+          knownPinnedTabs.delete(id);
+        }
+        if (pendingRem && (pendingRem.kind === "archive" || pendingRem.kind === "delete")) {
+          continue;
+        }
+        nextList.push({
+          id,
+          title: isRealTitle(rawTitle) ? rawTitle : titleCache.get(id) || "",
+          pinned: isPinned,
+          running: Boolean(conv.running) || runState.includes("RUNNING"),
+          hasTasks: Boolean(
+            conv.hasTasks ||
+              conv.state?.activeTasksCount > 0 ||
+              conv.state?.runningTerminalsCount > 0 ||
+              conv.hasRunningTasks ||
+              conv.hasRunningTerminals
+          ),
+          updatedAt,
+          projectId: normalizeId(conv.metadata?.projectId || conv.projectId || ""),
+        });
+      }
+      const prevKey = lsConversations
+        .map(
+          (c) =>
+            `${c.id}|${c.title}|${c.pinned ? 1 : 0}|${c.running ? 1 : 0}|${c.hasTasks ? 1 : 0}|${c.updatedAt || 0}`
+        )
+        .join(";");
+      const nextKey = nextList
+        .map(
+          (c) =>
+            `${c.id}|${c.title}|${c.pinned ? 1 : 0}|${c.running ? 1 : 0}|${c.hasTasks ? 1 : 0}|${c.updatedAt || 0}`
+        )
+        .join(";");
+      const listChanged = prevKey !== nextKey;
+      if (listChanged) {
+        lsConversations = nextList;
+      }
+      if (dirty) {
+        persistTitleCache();
+      }
+      persistKnownPinnedTabs();
+      return { dirty, listChanged, nextList };
+    }
+
+    function hydrateFromConversationStore(store) {
+      if (!store) return false;
+      let cached = null;
+      try {
+        cached = store.getList();
+      } catch (_err) {
+        return false;
+      }
+      if (!Array.isArray(cached) || cached.length === 0) return false;
+      const { dirty, listChanged } = applyNormalizedConversationList(cached);
+      if (typeof store.syncPrefetchPins === "function") {
+        try {
+          store.syncPrefetchPins(lsConversations.filter((c) => c.pinned).map((c) => c.id));
+        } catch {}
+      }
+      return dirty || listChanged;
+    }
+
+    function clearBootRetryTimer() {
+      lsBootRetryCount = 0;
+      lsFallbackRetryUsed = false;
+      if (lsBootRetryTimer) {
+        clearTimeout(lsBootRetryTimer);
+        lsBootRetryTimer = null;
+      }
+    }
+
+    function scheduleSingleFallbackRetry() {
+      if (lsConversations.length !== 0) return;
+      lastTitleFetchAt = 0;
+      if (mounted && state.tabBarEnabled && !lsFallbackRetryUsed && !lsBootRetryTimer) {
+        lsFallbackRetryUsed = true;
+        lsBootRetryCount = 1;
+        lsBootRetryTimer = setTimeout(() => {
+          lsBootRetryTimer = null;
+          if (mounted && state.tabBarEnabled && lsConversations.length === 0) {
+            maybeFetchConversations(lastRenderedTabs, true);
+          }
+        }, 1200);
+        lsBootRetryTimer.unref?.();
+      }
+    }
+
+    function ensureConversationStoreSubscription() {
+      if (unsubConversationStore) return;
+      const store = getConversationStore();
+      if (!store) return;
+      unsubConversationStore = store.subscribe(() => {
+        if (!mounted) return;
+        const changed = hydrateFromConversationStore(store);
+        if (lsConversations.length > 0) {
+          clearBootRetryTimer();
+        }
+        if (changed) {
+          render();
+        }
+      });
+    }
+
+    function clearHoverPrefetchTimer() {
+      hoverPrefetchConvId = "";
+      if (hoverPrefetchTimer) {
+        clearTimeout(hoverPrefetchTimer);
+        hoverPrefetchTimer = null;
+      }
+    }
+
+    function prefetchConversationById(rawId) {
+      const id = normalizeId(rawId);
+      if (!id) return;
+      const store = getConversationStore();
+      if (!store || typeof store.prefetch !== "function") return;
+      if (typeof store.isPrefetchFresh === "function" && store.isPrefetchFresh(id)) return;
+      try {
+        void Promise.resolve(
+          store.prefetch(id, (targetId) =>
+            callConversationRpc("GetConversation", { conversationId: targetId })
+          )
+        ).catch(() => {});
+      } catch (_err) {
+        // Hover prefetch is best-effort and must not disrupt navigation.
+      }
+    }
+
+    function onTabStripPointerEnter(ev) {
+      const target = ev?.target;
+      const tabEl =
+        target && typeof target.closest === "function"
+          ? target.closest(".agy-tab[data-conv-id]")
+          : null;
+      if (!tabEl) return;
+      const convId = normalizeId(tabEl.dataset?.convId || tabEl.getAttribute?.("data-conv-id"));
+      if (!convId) return;
+      if (hoverPrefetchConvId === convId && hoverPrefetchTimer) return;
+      clearHoverPrefetchTimer();
+      hoverPrefetchConvId = convId;
+      hoverPrefetchTimer = setTimeout(() => {
+        hoverPrefetchTimer = null;
+        const targetId = hoverPrefetchConvId;
+        hoverPrefetchConvId = "";
+        if (mounted && targetId) {
+          prefetchConversationById(targetId);
+        }
+      }, HOVER_PREFETCH_DELAY_MS);
+      hoverPrefetchTimer.unref?.();
+    }
+
+    function onTabStripPointerLeave(ev) {
+      if (!hoverPrefetchConvId) return;
+      const target = ev?.target;
+      const tabEl =
+        target && typeof target.closest === "function"
+          ? target.closest(".agy-tab[data-conv-id]")
+          : null;
+      if (!tabEl) return;
+      const convId = normalizeId(tabEl.dataset?.convId || tabEl.getAttribute?.("data-conv-id"));
+      if (convId && convId === hoverPrefetchConvId) {
+        clearHoverPrefetchTimer();
+      }
+    }
+
+    function unbindHoverPrefetchListener() {
+      clearHoverPrefetchTimer();
+      if (hoverPrefetchBoundRoot) {
+        hoverPrefetchBoundRoot.removeEventListener?.("pointerenter", onTabStripPointerEnter, true);
+        hoverPrefetchBoundRoot.removeEventListener?.("pointerleave", onTabStripPointerLeave, true);
+        hoverPrefetchBoundRoot = null;
+      }
+    }
+
+    function bindHoverPrefetchListener() {
+      if (!rootEl || typeof rootEl.addEventListener !== "function") return;
+      if (hoverPrefetchBoundRoot === rootEl) return;
+      unbindHoverPrefetchListener();
+      rootEl.addEventListener("pointerenter", onTabStripPointerEnter, true);
+      rootEl.addEventListener("pointerleave", onTabStripPointerLeave, true);
+      hoverPrefetchBoundRoot = rootEl;
+    }
+
     function maybeFetchConversations(tabs, force = false) {
       if (dataOverride && Array.isArray(dataOverride.tabs)) return;
+      const store = getConversationStore();
+      if (store) {
+        ensureConversationStoreSubscription();
+        if (lsConversations.length === 0) {
+          const hydrated = hydrateFromConversationStore(store);
+          if (hydrated && mounted) render();
+        }
+      }
       const fetchFn =
         typeof window !== "undefined" && typeof window.fetch === "function"
           ? window.fetch
@@ -1053,8 +1296,13 @@
             : null;
       if (!fetchFn || titleFetchInFlight) return;
       const missing = tabs.some((t) => !isRealTitle(t.title));
+      const storeFresh =
+        store && typeof store.isFresh === "function" ? store.isFresh(TITLE_FETCH_INTERVAL_MS) : false;
       const now = Date.now();
-      const stale = Boolean(state.tabBarEnabled) && (lastTitleFetchAt === 0 || now - lastTitleFetchAt >= TITLE_FETCH_INTERVAL_MS);
+      const stale =
+        Boolean(state.tabBarEnabled) &&
+        !storeFresh &&
+        (lastTitleFetchAt === 0 || now - lastTitleFetchAt >= TITLE_FETCH_INTERVAL_MS);
       const needsList = force || (Boolean(state.tabBarEnabled) && lsConversations.length === 0) || missing || stale;
       if (!needsList) return;
       const minInterval = force ? 2000 : 10000;
@@ -1065,103 +1313,24 @@
         callConversationRpc("ListConversations", { pageSize: 100, includeArchived: false })
           .then((payload) => {
             if (!payload || !isPlainObject(payload)) {
-              if (lsConversations.length === 0) {
-                lastTitleFetchAt = 0;
-                if (mounted && state.tabBarEnabled && lsBootRetryCount < 6 && !lsBootRetryTimer) {
-                  lsBootRetryCount += 1;
-                  lsBootRetryTimer = setTimeout(() => {
-                    lsBootRetryTimer = null;
-                    if (mounted && state.tabBarEnabled && lsConversations.length === 0) {
-                      maybeFetchConversations(lastRenderedTabs, true);
-                    }
-                  }, 1200);
-                  lsBootRetryTimer.unref?.();
-                }
-              }
+              scheduleSingleFallbackRetry();
               return;
             }
-            lsBootRetryCount = 0;
-            if (lsBootRetryTimer) {
-              clearTimeout(lsBootRetryTimer);
-              lsBootRetryTimer = null;
-            }
+            clearBootRetryTimer();
             const convs = Array.isArray(payload.conversations) ? payload.conversations : [];
-            let dirty = false;
-            const nextList = [];
-            for (const conv of convs) {
-              if (!isPlainObject(conv)) continue;
-              const id = normalizeId(conv.id || conv.cascadeId || conv.conversationId);
-              if (!id) continue;
-              const rawTitle = String(conv.annotations?.title || conv.title || "").replace(/\s+/g, " ").trim();
-              if (isRealTitle(rawTitle) && cacheTabTitle(id, rawTitle)) dirty = true;
-              const runState = String(conv.state?.runState || conv.runState || "").toUpperCase();
-              const rawUpdated =
-                conv.updateTime ||
-                conv.metadata?.updateTime ||
-                conv.state?.updateTime ||
-                conv.lastModifiedTime ||
-                "";
-              const parsedUpdated = rawUpdated ? Date.parse(String(rawUpdated)) : 0;
-              const updatedAt = Number.isFinite(parsedUpdated) && parsedUpdated > 0 ? parsedUpdated : 0;
-              const pendingRem = getPendingRemoval(id);
-              const isPinned = Boolean(conv.annotations?.pinned || conv.pinned) && !pendingRem;
-              if (!isPinned) {
-                knownPinnedTabs.delete(id);
-              }
-              if (pendingRem && (pendingRem.kind === "archive" || pendingRem.kind === "delete")) {
-                continue;
-              }
-              nextList.push({
-                id,
-                title: isRealTitle(rawTitle) ? rawTitle : titleCache.get(id) || "",
-                pinned: isPinned,
-                running: runState.includes("RUNNING"),
-                hasTasks: Boolean(
-                  conv.state?.activeTasksCount > 0 ||
-                    conv.state?.runningTerminalsCount > 0 ||
-                    conv.hasRunningTasks ||
-                    conv.hasRunningTerminals
-                ),
-                updatedAt,
-                projectId: normalizeId(conv.metadata?.projectId || conv.projectId || ""),
-              });
+            const { dirty, listChanged, nextList } = applyNormalizedConversationList(convs);
+            if (store) {
+              try {
+                store.applySnapshot(nextList);
+                if (typeof store.syncPrefetchPins === "function") {
+                  store.syncPrefetchPins(nextList.filter((c) => c.pinned).map((c) => c.id));
+                }
+              } catch {}
             }
-            const prevKey = lsConversations
-              .map(
-                (c) =>
-                  `${c.id}|${c.title}|${c.pinned ? 1 : 0}|${c.running ? 1 : 0}|${c.hasTasks ? 1 : 0}|${c.updatedAt || 0}`
-              )
-              .join(";");
-            const nextKey = nextList
-              .map(
-                (c) =>
-                  `${c.id}|${c.title}|${c.pinned ? 1 : 0}|${c.running ? 1 : 0}|${c.hasTasks ? 1 : 0}|${c.updatedAt || 0}`
-              )
-              .join(";");
-            const listChanged = prevKey !== nextKey;
-            if (listChanged) {
-              lsConversations = nextList;
-            }
-            if (dirty) {
-              persistTitleCache();
-            }
-            persistKnownPinnedTabs();
             if ((dirty || listChanged) && mounted) render();
           })
           .catch(() => {
-            if (lsConversations.length === 0) {
-              lastTitleFetchAt = 0;
-              if (mounted && state.tabBarEnabled && lsBootRetryCount < 6 && !lsBootRetryTimer) {
-                lsBootRetryCount += 1;
-                lsBootRetryTimer = setTimeout(() => {
-                  lsBootRetryTimer = null;
-                  if (mounted && state.tabBarEnabled && lsConversations.length === 0) {
-                    maybeFetchConversations(lastRenderedTabs, true);
-                  }
-                }, 1200);
-                lsBootRetryTimer.unref?.();
-              }
-            }
+            scheduleSingleFallbackRetry();
           })
           .finally(() => {
             titleFetchInFlight = false;
@@ -5145,6 +5314,7 @@
       window.addEventListener(ROUTE_CHANGE_EVENT, onLocationChange);
       window.addEventListener("resize", onWindowResize);
       window.addEventListener("storage", onStorageChange);
+      bindHoverPrefetchListener();
       lastPathname = String(window.location?.pathname || "");
 
       if (typeof BroadcastChannel === "function" && !mmSyncChannel) {
@@ -5206,6 +5376,7 @@
       }
       window.removeEventListener("resize", onWindowResize);
       window.removeEventListener("storage", onStorageChange);
+      unbindHoverPrefetchListener();
       if (observer) {
         observer.disconnect();
         observer = null;
@@ -5221,6 +5392,12 @@
       if (lsBootRetryTimer) {
         clearTimeout(lsBootRetryTimer);
         lsBootRetryTimer = null;
+      }
+      if (unsubConversationStore) {
+        try {
+          unsubConversationStore();
+        } catch {}
+        unsubConversationStore = null;
       }
       if (mmSyncChannel) {
         try {
@@ -5241,6 +5418,11 @@
       ensureElements();
       bindListeners();
       ensureBodyObserver();
+      const store = getConversationStore();
+      if (store) {
+        ensureConversationStoreSubscription();
+        hydrateFromConversationStore(store);
+      }
       render();
       return rootEl;
     }
