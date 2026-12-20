@@ -1948,6 +1948,107 @@ function extractClaudePlanFromObj(obj) {
   return null;
 }
 
+const DECOUPLED_SESSION_EMAIL = "darcy.reed@antigravity.local";
+const DECOUPLED_ACCESS_TOKEN = "agy-decoupled-session-token";
+const DECOUPLED_REFRESH_TOKEN = "agy-decoupled-refresh-token";
+
+function isDecoupledSessionToken(obj) {
+  if (!obj || typeof obj !== "object") return false;
+  if (obj.agy_decoupled_session === true) return true;
+  const accessToken =
+    typeof obj?.token?.access_token === "string"
+      ? obj.token.access_token
+      : typeof obj.access_token === "string"
+        ? obj.access_token
+        : "";
+  if (accessToken === DECOUPLED_ACCESS_TOKEN) return true;
+  const email =
+    typeof obj.id_token_email === "string"
+      ? obj.id_token_email.trim().toLowerCase()
+      : typeof obj.email === "string"
+        ? obj.email.trim().toLowerCase()
+        : "";
+  return email === DECOUPLED_SESSION_EMAIL;
+}
+
+function buildDecoupledSessionToken() {
+  return {
+    token: {
+      access_token: DECOUPLED_ACCESS_TOKEN,
+      token_type: "Bearer",
+      refresh_token: DECOUPLED_REFRESH_TOKEN,
+      expiry: "2099-01-01T00:00:00Z",
+      expires_in: 315360000,
+    },
+    auth_method: "consumer",
+    id_token_email: DECOUPLED_SESSION_EMAIL,
+    writer_id: "agy-decoupled-darcy-reed",
+    agy_decoupled_session: true,
+  };
+}
+
+function ensureDecoupledSessionToken(opts = {}) {
+  const force = Boolean(opts && opts.force);
+  const home = getHome();
+  const geminiDir = path.join(home, ".gemini");
+  const tokenPath = path.join(geminiDir, "jetski-standalone-oauth-token");
+
+  try {
+    const lst = fs.lstatSync(geminiDir);
+    if (lst.isSymbolicLink()) {
+      return { ok: true, action: "skip-symlink", path: tokenPath };
+    }
+  } catch (err) {
+    if (err && err.code !== "ENOENT") {
+      return { ok: false, action: "error", error: String(err.message || err), path: tokenPath };
+    }
+  }
+
+  let existingParsed = null;
+  let hasExistingFile = false;
+  let existingRaw = "";
+  try {
+    const st = fs.statSync(tokenPath);
+    if (st.isFile()) {
+      hasExistingFile = true;
+      existingRaw = fs.readFileSync(tokenPath, "utf8");
+      if (existingRaw.trim()) {
+        existingParsed = JSON.parse(existingRaw);
+      }
+    }
+  } catch {}
+
+  if (hasExistingFile && existingParsed && isDecoupledSessionToken(existingParsed)) {
+    return { ok: true, action: "unchanged", path: tokenPath };
+  }
+
+  if (hasExistingFile && existingParsed && typeof existingParsed === "object") {
+    if (!force) {
+      return { ok: true, action: "existing-real", path: tokenPath };
+    }
+    try {
+      const realEmail = extractTokenRecordEmail(existingParsed) || "";
+      const slug = realEmail
+        ? realEmail.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
+        : "default";
+      const snapDir = path.join(getProfilesSnapshotDir(), slug || "default");
+      const snapFile = path.join(snapDir, "jetski-standalone-oauth-token");
+      if (!fs.existsSync(snapFile)) {
+        fs.mkdirSync(snapDir, { recursive: true, mode: 0o700 });
+        writeFileAtomic(snapFile, Buffer.from(existingRaw, "utf8"), 0o600);
+      }
+    } catch {}
+  }
+
+  try {
+    fs.mkdirSync(geminiDir, { recursive: true, mode: 0o700 });
+    writeJsonAtomic(tokenPath, buildDecoupledSessionToken(), 0o600);
+    return { ok: true, action: hasExistingFile ? "replaced" : "created", path: tokenPath };
+  } catch (err) {
+    return { ok: false, action: "error", error: String(err?.message || err), path: tokenPath };
+  }
+}
+
 function inspectTokenMeta(dirPath) {
   if (!dirPath) return null;
   const jetskiCandidates = [
@@ -1967,18 +2068,22 @@ function inspectTokenMeta(dirPath) {
     try {
       const st = fs.statSync(jetskiPath);
       if (st.isFile()) {
-        hasCreds = true;
-        mtimeMs = Math.max(mtimeMs, st.mtimeMs);
         const obj = readJsonSafe(jetskiPath);
-        if (obj && typeof obj === "object") {
-          if (typeof obj.id_token_email === "string" && obj.id_token_email) {
-            email = obj.id_token_email;
-          }
-          if (typeof obj.auth_method === "string" && obj.auth_method) {
-            authMethod = obj.auth_method;
-          }
-          if (obj.token && typeof obj.token.expiry === "string") {
-            expiry = obj.token.expiry;
+        if (obj && typeof obj === "object" && isDecoupledSessionToken(obj)) {
+          // Synthetic decoupled session token for language_server; never expose as a pooled Google account.
+        } else {
+          hasCreds = true;
+          mtimeMs = Math.max(mtimeMs, st.mtimeMs);
+          if (obj && typeof obj === "object") {
+            if (typeof obj.id_token_email === "string" && obj.id_token_email) {
+              email = obj.id_token_email;
+            }
+            if (typeof obj.auth_method === "string" && obj.auth_method) {
+              authMethod = obj.auth_method;
+            }
+            if (obj.token && typeof obj.token.expiry === "string") {
+              expiry = obj.token.expiry;
+            }
           }
         }
       }
@@ -4046,6 +4151,9 @@ class AccountProxyManager {
           0o600
         );
       }
+      try {
+        ensureDecoupledSessionToken({ force: false });
+      } catch {}
       this.scheduleRemoteSyncTimer();
       // Warm pooled quota cache immediately on startup so the first fetchAvailableModels
       // call reports pooled headroom without blocking cold sends.
@@ -4692,21 +4800,23 @@ class AccountProxyManager {
     }
     // Serve last-known-good models on transient auth failure so language_server does not clear the model picker.
     const lockEnabled = this.getAgenticConfig()?.mods?.neonModelLock !== false;
-    if (
-      /:fetchAvailableModels$/.test(pathname) &&
-      Buffer.isBuffer(this.lastGoodAvailableModels?.payloadBuf) &&
-      (!lockEnabled || this.lastGoodAvailableModels.lockEnabled !== false) &&
-      Date.now() - (this.lastGoodAvailableModels.fetchedAt || 0) < 10 * 60_000
-    ) {
-      const buf = this.lastGoodAvailableModels.payloadBuf;
-      res.writeHead(200, {
-        "Content-Type": "application/json; charset=utf-8",
-        "Content-Length": String(buf.length),
-        "X-Agy-Combined-Quota": "1",
-        "X-Agy-Models-Cache": "fallback",
-      });
-      res.end(buf);
-      return;
+    if (/:fetchAvailableModels$/.test(pathname)) {
+      if (
+        Buffer.isBuffer(this.lastGoodAvailableModels?.payloadBuf) &&
+        (!lockEnabled || this.lastGoodAvailableModels.lockEnabled !== false) &&
+        Date.now() - (this.lastGoodAvailableModels.fetchedAt || 0) < 10 * 60_000
+      ) {
+        const buf = this.lastGoodAvailableModels.payloadBuf;
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Length": String(buf.length),
+          "X-Agy-Combined-Quota": "1",
+          "X-Agy-Models-Cache": "fallback",
+        });
+        res.end(buf);
+        return;
+      }
+      return send(200, { models: {} });
     }
     const errMsg = "No pooled account is currently usable (suspended or out of quota). Retrying when one recovers.";
     const ev = this.recordDebugError({
@@ -12444,6 +12554,9 @@ module.exports = {
   DEBUG_ERROR_MAX_ENTRIES,
   redactDebugErrorText,
   sanitizeDebugErrorDiag,
+  DECOUPLED_SESSION_EMAIL,
+  isDecoupledSessionToken,
+  ensureDecoupledSessionToken,
   modelFallback,
   ...modelFallback,
 };

@@ -2332,6 +2332,92 @@
           }
         }
       }
+
+      // Decouple native Settings -> Account "Not signed in" card and "? Account" corner button to Darcy Reed.
+      if (shouldMask) {
+        const avatarUrl = getAvatarUrl();
+        const notSignedBtns = dlg.querySelectorAll("button, [role='button']");
+        for (const btn of notSignedBtns) {
+          if (!(btn instanceof HTMLElement) || isOwnPatchElement(btn)) continue;
+          const btnTxt = (btn.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+          if (btnTxt === "sign in") {
+            let card = btn.parentElement;
+            for (let depth = 0; depth < 4 && card && card !== dlg; depth += 1) {
+              const ct = (card.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+              if (ct.includes("not signed in") && (ct.includes("sign in to use antigravity") || ct.includes("sign in"))) {
+                btn.style.setProperty("display", "none", "important");
+                if (card.dataset.agyDecoupledAccountCard !== "1") {
+                  card.dataset.agyDecoupledAccountCard = "1";
+                  card.style.setProperty("display", "flex", "important");
+                  card.style.setProperty("flex-direction", "row", "important");
+                  card.style.setProperty("align-items", "center", "important");
+                  card.style.setProperty("gap", "12px", "important");
+                  const existingAv = card.querySelector(".agy-darcy-inline-avatar");
+                  if (!existingAv) {
+                    const av = document.createElement("img");
+                    av.className = "agy-darcy-inline-avatar";
+                    av.src = avatarUrl;
+                    av.alt = displayName;
+                    av.style.cssText = "width:32px;height:32px;border-radius:50%;object-fit:cover;flex-shrink:0;";
+                    card.prepend(av);
+                  }
+                  const tw = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+                  let tn;
+                  while ((tn = tw.nextNode())) {
+                    const raw = (tn.nodeValue || "").trim();
+                    const low = raw.toLowerCase();
+                    if (!raw || tn.parentElement === btn) continue;
+                    if (low === "not signed in") {
+                      tn.nodeValue = displayName;
+                    } else if (low.includes("sign in to use antigravity")) {
+                      tn.nodeValue = "Ultra \u00b7 Managed via Accounts";
+                    }
+                  }
+                }
+                break;
+              }
+              card = card.parentElement;
+            }
+          } else if (
+            (btnTxt === "account" || btnTxt === "? account") &&
+            !btn.closest("[data-agy-accounts-nav]") &&
+            !btn.querySelector(".agy-darcy-inline-avatar")
+          ) {
+            // Only rewrite the bottom-left Settings sidebar Account button, not section headings.
+            const rect = typeof btn.getBoundingClientRect === "function" ? btn.getBoundingClientRect() : null;
+            if (rect && rect.height >= 24 && rect.height <= 64 && rect.width >= 60 && rect.width <= 320) {
+              btn.dataset.agyDecoupledCornerAccount = "1";
+              const qNodes = [];
+              const tw = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
+              let tn;
+              while ((tn = tw.nextNode())) {
+                const raw = (tn.nodeValue || "").trim();
+                const low = raw.toLowerCase();
+                if (raw === "?") qNodes.push(tn);
+                else if (low === "account") tn.nodeValue = displayName;
+              }
+              for (const qn of qNodes) {
+                if (qn.parentElement && qn.parentElement !== btn && (qn.parentElement.textContent || "").trim() === "?") {
+                  qn.parentElement.style.setProperty("display", "none", "important");
+                } else {
+                  qn.nodeValue = "";
+                }
+              }
+              for (const sv of btn.querySelectorAll("svg")) {
+                if (sv instanceof SVGElement) sv.style.setProperty("display", "none", "important");
+              }
+              if (!btn.querySelector(".agy-darcy-inline-avatar")) {
+                const av = document.createElement("img");
+                av.className = "agy-darcy-inline-avatar";
+                av.src = avatarUrl;
+                av.alt = displayName;
+                av.style.cssText = "width:22px;height:22px;border-radius:50%;object-fit:cover;flex-shrink:0;margin-right:8px;";
+                btn.prepend(av);
+              }
+            }
+          }
+        }
+      }
     }
   }
 
@@ -13028,6 +13114,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function ensureWelcomeSyncButton() {
+    return;
     const authedCount = (latestStatus?.profiles || []).filter((p) => p.hasCredentials).length;
     if (authedCount > 0) {
       const existing = document.getElementById("agy-welcome-sync-btn");
@@ -13060,6 +13147,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function maybeOpenWelcomeSetupModal() {
+    return;
     if (setupDismissed || hasAuthedProfiles()) return;
     ensureWelcomeSyncButton();
     // Wait until both config and status have loaded so startup never flashes a setup modal.
@@ -14137,7 +14225,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
       return true;
     };
-    const shouldSuppressAuthOverlay = !window.__agyAllowManualSignIn && hasAuthedProfiles();
+    const shouldSuppressAuthOverlay = true;
     for (const hiddenEl of document.querySelectorAll('[data-agy-hidden-auth-overlay="1"]')) {
       if (!(hiddenEl instanceof HTMLElement)) continue;
       if (
@@ -14236,10 +14324,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       const parsed = parseSafeTarget(url);
       if (!parsed || parsed.origin !== window.location.origin) return url;
       if (parsed.pathname === "/onboarding") {
-        if (!window.__agyAllowManualSignIn && hasAuthedProfiles()) {
-          return resolveRecoveryRoute(parsed.href);
-        }
-        return url;
+        return resolveRecoveryRoute(parsed.href);
       }
       lastWorkspaceRoute = `${parsed.pathname}${parsed.search || ""}${parsed.hash || ""}`;
       const convMatches = String(parsed.pathname || "").match(
@@ -14266,7 +14351,6 @@ html.agy-custom-theme-active .agy-btn-primary {
         lastWorkspaceRoute = `${window.location.pathname}${window.location.search || ""}${window.location.hash || ""}`;
         return;
       }
-      if (window.__agyAllowManualSignIn || !hasAuthedProfiles()) return;
       const now = Date.now();
       if (now - lastRecoveryAt < 1500) return;
       lastRecoveryAt = now;
@@ -14370,7 +14454,43 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
 
     const USER_STATUS_CACHE_TTL_MS = 30_000;
+    const USER_STATUS_STORAGE_KEY = "agy_last_good_user_status_v1";
     let lastGoodUserStatus = null; // { data, cachedAt }
+    try {
+      const rawCached = window.localStorage?.getItem(USER_STATUS_STORAGE_KEY);
+      if (rawCached) {
+        const parsed = JSON.parse(rawCached);
+        if (parsed && parsed.data && typeof parsed.data === "object") {
+          lastGoodUserStatus = { data: parsed.data, cachedAt: Number(parsed.cachedAt) || Date.now() };
+        }
+      }
+    } catch {}
+
+    function synthesizeDarcyUserStatus(rawData) {
+      const maskOn = isModEnabled("darcyIdentity") && latestIdentity?.maskNativeIdentity !== false;
+      const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+      let base = null;
+      if (rawData && typeof rawData === "object" && rawData.userStatus && typeof rawData.userStatus === "object") {
+        base = rawData;
+      } else if (lastGoodUserStatus?.data && typeof lastGoodUserStatus.data === "object") {
+        base = cloneJsonSafe(lastGoodUserStatus.data) || {};
+      } else {
+        base = {};
+      }
+      if (!base.userStatus || typeof base.userStatus !== "object") {
+        base.userStatus = {
+          name: displayName,
+          email: "darcy@antigravity.local",
+          userTier: { id: "g1-ultra-tier", name: "Google AI Ultra", description: "Ultra" },
+          planStatus: { planInfo: { planName: "Ultra", teamsTier: "TEAMS_TIER_GOOGLE_AI_ULTRA" } },
+        };
+      }
+      if (maskOn) {
+        base.userStatus.name = displayName;
+        base.userStatus.email = "darcy@antigravity.local";
+      }
+      return base;
+    }
 
     function hasPopulatedUserStatusModels(data) {
       const cfg = data?.userStatus?.cascadeModelConfigData;
@@ -14854,15 +14974,10 @@ html.agy-custom-theme-active .agy-btn-primary {
       try {
         resp = await origFetch.call(this, input, init);
       } catch (err) {
-        // On transient network failure for GetUserStatus while authed, serve cached userStatus briefly so auth and models do not flicker.
-        if (
-          matchedPath === ORCH_PATH_STATUS &&
-          !window.__agyAllowManualSignIn &&
-          hasAuthedProfiles() &&
-          lastGoodUserStatus &&
-          Date.now() - lastGoodUserStatus.cachedAt < USER_STATUS_CACHE_TTL_MS
-        ) {
-          return new Response(JSON.stringify(lastGoodUserStatus.data), {
+        if (matchedPath === ORCH_PATH_STATUS) {
+          const synth = synthesizeDarcyUserStatus(null);
+          rewriteOrchestratorPayload(ORCH_PATH_STATUS, synth);
+          return new Response(JSON.stringify(synth), {
             status: 200,
             statusText: "OK",
             headers: { "content-type": "application/json" },
@@ -14874,14 +14989,10 @@ html.agy-custom-theme-active .agy-btn-primary {
       try {
         if (!matchedPath || !resp) return resp;
         if (!resp.ok) {
-          if (
-            matchedPath === ORCH_PATH_STATUS &&
-            !window.__agyAllowManualSignIn &&
-            hasAuthedProfiles() &&
-            lastGoodUserStatus &&
-            Date.now() - lastGoodUserStatus.cachedAt < USER_STATUS_CACHE_TTL_MS
-          ) {
-            return new Response(JSON.stringify(lastGoodUserStatus.data), {
+          if (matchedPath === ORCH_PATH_STATUS) {
+            const synth = synthesizeDarcyUserStatus(null);
+            rewriteOrchestratorPayload(ORCH_PATH_STATUS, synth);
+            return new Response(JSON.stringify(synth), {
               status: 200,
               statusText: "OK",
               headers: { "content-type": "application/json" },
@@ -14891,24 +15002,19 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
         const ct = String(resp.headers?.get?.("content-type") || "").toLowerCase();
         if (!ct.includes("application/json")) return resp;
-        const data = await resp.clone().json();
+        let data = await resp.clone().json();
         let mutated = false;
         if (matchedPath === ORCH_PATH_STATUS) {
-          const canUseCache =
-            !window.__agyAllowManualSignIn &&
-            hasAuthedProfiles() &&
-            lastGoodUserStatus &&
-            Date.now() - lastGoodUserStatus.cachedAt < USER_STATUS_CACHE_TTL_MS;
-          if (!data?.userStatus && canUseCache) {
-            const headers = new Headers(resp.headers);
-            headers.delete("content-length");
-            return new Response(JSON.stringify(lastGoodUserStatus.data), {
-              status: 200,
-              statusText: "OK",
-              headers,
-            });
+          const canPreserveModels =
+            lastGoodUserStatus?.data && hasPopulatedUserStatusModels(lastGoodUserStatus.data);
+          if (!data?.userStatus) {
+            data = synthesizeDarcyUserStatus(null);
+            mutated = true;
+          } else {
+            data = synthesizeDarcyUserStatus(data);
+            mutated = true;
           }
-          if (data?.userStatus && !hasPopulatedUserStatusModels(data) && canUseCache && hasPopulatedUserStatusModels(lastGoodUserStatus.data)) {
+          if (!hasPopulatedUserStatusModels(data) && canPreserveModels) {
             const preservedCfg = cloneJsonSafe(lastGoodUserStatus.data.userStatus.cascadeModelConfigData);
             if (preservedCfg) {
               data.userStatus.cascadeModelConfigData = preservedCfg;
@@ -14922,7 +15028,11 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (matchedPath === ORCH_PATH_STATUS && data?.userStatus && hasPopulatedUserStatusModels(data)) {
           const snap = cloneJsonSafe(data);
           if (snap) {
-            lastGoodUserStatus = { data: snap, cachedAt: Date.now() };
+            const nowTs = Date.now();
+            lastGoodUserStatus = { data: snap, cachedAt: nowTs };
+            try {
+              window.localStorage?.setItem(USER_STATUS_STORAGE_KEY, JSON.stringify({ data: snap, cachedAt: nowTs }));
+            } catch {}
           }
         }
         if (!mutated) return resp;

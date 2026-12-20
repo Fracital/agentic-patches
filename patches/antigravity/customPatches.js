@@ -2584,6 +2584,11 @@ function prepareLanguageServerSpawn(spawnArgs, env) {
   }
   const startPromise = attachMainPatches();
   const mgr = getProxyManager();
+  try {
+    if (proxyModule && typeof proxyModule.ensureDecoupledSessionToken === "function") {
+      proxyModule.ensureDecoupledSessionToken({ force: false });
+    }
+  } catch {}
   if (!mgr) return startPromise;
   try {
     if (mgr.started) {
