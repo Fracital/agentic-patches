@@ -9651,6 +9651,25 @@
     const parent = el && el.parentElement;
     if (parent && typeof parent.setAttribute === "function") {
       parent.setAttribute("data-agy-settings-host", kind);
+      if (kind === "panel") {
+        let cur = parent.parentElement;
+        for (let depth = 0; depth < 4 && cur; depth += 1) {
+          if (cur === document.body || cur === document.documentElement) break;
+          if (cur.getAttribute?.("role") === "dialog") break;
+          if (typeof cur.setAttribute === "function") {
+            cur.setAttribute("data-agy-settings-ancestor", "1");
+          }
+          cur = cur.parentElement;
+        }
+      }
+    }
+  }
+
+  function clearSettingsViewHost() {
+    if (accountsTabActive || modsTabActive || mmTabActive) return;
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+    for (const host of document.querySelectorAll('[data-agy-settings-host="view"]')) {
+      host.removeAttribute?.("data-agy-settings-host");
     }
   }
 
@@ -9697,6 +9716,7 @@
     const view = document.getElementById(MM_VIEW_ID);
     if (view) view.hidden = true;
     restoreHiddenSettingsContentPane("data-agy-hidden-by-mm");
+    clearSettingsViewHost();
   }
 
   function showModsView(navInfo) {
@@ -9726,6 +9746,7 @@
     const view = document.getElementById(MODS_VIEW_ID);
     if (view) view.hidden = true;
     restoreHiddenSettingsContentPane("data-agy-hidden-by-mods");
+    clearSettingsViewHost();
   }
 
   function showAccountsView(navInfo) {
@@ -9763,6 +9784,7 @@
     const view = document.getElementById(ACCOUNTS_VIEW_ID);
     if (view) view.hidden = true;
     restoreHiddenSettingsContentPane("data-agy-hidden-by-accounts");
+    clearSettingsViewHost();
   }
 
   const APPEARANCE_PANEL_ID = "agy-appearance-panel";

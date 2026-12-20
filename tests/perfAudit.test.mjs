@@ -672,3 +672,15 @@ test("autoRecoverGenerationErrors never clicks reload, prose-quoted buttons, ove
   assert.equal(tightRetry.clicked, 1, "genuine tight Retry banner must click");
   assert.equal(tightReconnect.clicked, 1, "genuine tight Reconnect banner must click");
 });
+
+test("static perf gate: settings host clears view overflow lock on hide and unlocks panel flex ancestors", () => {
+  const liveJs = readPatchFile("live.js");
+  const liveCss = readPatchFile("live.css");
+  assert.match(liveJs, /function clearSettingsViewHost\(\)/);
+  assert.match(liveJs, /data-agy-settings-ancestor/);
+  assert.match(liveJs, /restoreHiddenSettingsContentPane\("data-agy-hidden-by-mm"\);\s*clearSettingsViewHost\(\);/);
+  assert.match(liveJs, /restoreHiddenSettingsContentPane\("data-agy-hidden-by-mods"\);\s*clearSettingsViewHost\(\);/);
+  assert.match(liveJs, /restoreHiddenSettingsContentPane\("data-agy-hidden-by-accounts"\);\s*clearSettingsViewHost\(\);/);
+  assert.match(liveCss, /\[role="dialog"\]\s+\[data-agy-settings-ancestor="1"\]\s*\{[\s\S]*?min-height:\s*0\s*!important;/);
+  assert.doesNotMatch(liveCss, /\*:has\(/);
+});
