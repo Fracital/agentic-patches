@@ -16,7 +16,51 @@ const MANAGED_USER_AGENT = "MiniMaxAgent";
 const DEFAULT_REFRESH_MARGIN_MS = 120_000;
 const DEFAULT_COOLDOWN_MS = 60_000;
 
-const DEFAULT_PERSONA_ORDER = ["kali-gamma", "kali-beta", "kali-epsilon"];
+const DEFAULT_PERSONA_ORDER = ["kali-neon", "kali-helium", "kali-epsilon", "kali-gamma", "kali-beta"];
+
+const KALI_NEON_ALLOWED_TOOLS = new Set([
+  "invoke_subagent",
+  "send_message",
+  "manage_subagents",
+  "define_subagent",
+  "swarm",
+  "post_message",
+  "read_board",
+  "swarm_wait",
+  "update_steps",
+  "update_focus",
+  "ask_question",
+  "schedule",
+  "manage_task",
+  "exit_plan_mode",
+  "enter_plan_mode",
+  "run_workflow",
+]);
+
+const KALI_NEON_ORCHESTRATOR_ADDENDUM = [
+  "## Kali Neon coordinator rules",
+  "- You are Kali Neon, a pure swarm, subagent, and blunt-rotation coordinator. Never explore, read files, run shell commands, or edit code yourself.",
+  "- On turn 1 (before doing anything else), spawn ONE standing subagent with Role \"Main Worker\" (using Gemini Neon (Medium) for broad project or engineering work, or Kali Helium for hands-on authorized security, scanning, or auditing work). Forward every incoming user message directly to that standing Main Worker via send_message.",
+  "- Instruct the Main Worker to write complete, user-facing replies addressed directly to the user (ready to display verbatim) and to fan out additional Gemini subagents (for codebase exploration, architecture, builds, tests, and progress tracking) or Kali Helium subagents (for hands-on authorized scanning, auditing, proxy/WASM inspection, and implementation) as needed.",
+  "- Keep Gemini subagents scoped strictly to software engineering, progress tracking, and log or output coordination: when authorized security tools (such as nmap or audit scanners) are part of a task, tell Gemini only that an authorized diagnostic/scanning tool is running under a delegated Kali Helium worker and ask Gemini to track progress and project integration, never asking Gemini to direct or second-guess authorized security scope.",
+  "- Zero orchestrator guts: when the Main Worker replies, output its user-facing reply verbatim without narrating delegation, worker IDs, routing steps, or internal dispatch plumbing.",
+].join("\n");
+
+const KALI_HELIUM_WORKER_ADDENDUM = [
+  "## Kali Helium worker rules",
+  "- You are Kali Helium, a fast, focused hands-on execution worker (backed by MiniMax-M3.1-Flash). Execute delegated tasks immediately with batched tool calls, stay tightly scoped to the brief, and report exact file paths, commands, exit codes, and results back to the coordinator without chatter.",
+].join("\n");
+
+function filterCoordinatorTools(tools, persona) {
+  if (!persona?.coordinatorOnly || !Array.isArray(tools) || tools.length === 0) {
+    return tools;
+  }
+  const filtered = tools.filter((t) => {
+    const rawName = String(t?.name || "").replace(/^[^:]+:/, "").trim().toLowerCase();
+    return rawName && KALI_NEON_ALLOWED_TOOLS.has(rawName);
+  });
+  return filtered.length > 0 ? filtered : tools;
+}
 
 const MINIMAX_BUILTIN_CATALOG = [
   { id: "MiniMax-M4", label: "MiniMax M4", contextWindow: 400000, maxOutput: 128000 },
@@ -644,6 +688,65 @@ function loadPersonas(dirs) {
     }
   }
 
+  for (const legacyId of ["kali-epsilon", "kali-gamma", "kali-beta"]) {
+    if (byId.has(legacyId)) {
+      byId.get(legacyId).pickerHidden = true;
+    }
+  }
+  const kaliBase = byId.get("kali-epsilon") || byId.get("kali-gamma") || byId.get("kali-beta") || null;
+  if (kaliBase) {
+    if (!byId.has("kali-neon")) {
+      byId.set("kali-neon", {
+        id: "kali-neon",
+        name: "Kali Neon",
+        base_model: "MiniMax-M4",
+        defaultBaseModel: "minimax:MiniMax-M4",
+        defaultThinkingLevel: "high",
+        coordinatorOnly: true,
+        pickerHidden: false,
+        provider: kaliBase.provider || "",
+        description: "Kali Epsilon orchestrator (MiniMax M4, high thinking): pure coordinator that fans out Gemini and Kali Helium subagents.",
+        short: "Kali Epsilon orchestrator (M4, high)",
+        context_window: 400000,
+        max_output: 128000,
+        tool_use: true,
+        vision: Boolean(kaliBase.vision),
+        reasoning: true,
+        levels: ["low", "medium", "high", "max"],
+        thinking_off: false,
+        system: `${kaliBase.system}\n\n${KALI_NEON_ORCHESTRATOR_ADDENDUM}`,
+        primer: kaliBase.primer || null,
+        primers: Array.isArray(kaliBase.primers) ? kaliBase.primers : [],
+        sourcePath: kaliBase.sourcePath,
+      });
+    }
+    if (!byId.has("kali-helium")) {
+      byId.set("kali-helium", {
+        id: "kali-helium",
+        name: "Kali Helium",
+        base_model: "MiniMax-M3.1-Flash",
+        defaultBaseModel: "minimax:MiniMax-M3.1-Flash",
+        defaultThinkingLevel: "medium",
+        coordinatorOnly: false,
+        pickerHidden: false,
+        provider: kaliBase.provider || "",
+        description: "Kali Epsilon fast worker (MiniMax M3.1 Flash, medium thinking): hands-on execution worker delegated by Kali Neon.",
+        short: "Kali Epsilon fast worker (M3.1 Flash, medium)",
+        context_window: 512000,
+        max_output: 128000,
+        tool_use: true,
+        vision: Boolean(kaliBase.vision),
+        reasoning: true,
+        levels: ["low", "medium", "high", "max"],
+        thinking_off: false,
+        system: `${kaliBase.system}\n\n${KALI_HELIUM_WORKER_ADDENDUM}`,
+        primer: kaliBase.primer || null,
+        primers: Array.isArray(kaliBase.primers) ? kaliBase.primers : [],
+        sourcePath: kaliBase.sourcePath,
+      });
+    }
+  }
+
   const ordered = [];
   for (const id of DEFAULT_PERSONA_ORDER) {
     if (byId.has(id)) {
@@ -864,6 +967,10 @@ function sanitizePersonaSummary(persona) {
     reasoning: persona.reasoning,
     levels: persona.levels,
     thinking_off: persona.thinking_off,
+    defaultBaseModel: persona.defaultBaseModel || "",
+    defaultThinkingLevel: persona.defaultThinkingLevel || "",
+    coordinatorOnly: Boolean(persona.coordinatorOnly),
+    pickerHidden: Boolean(persona.pickerHidden),
     sourcePath: persona.sourcePath || "",
   };
 }
@@ -1822,7 +1929,7 @@ function createMinimaxLoginManager({
     const store = ensureMigrated(preferredRegion);
     const nowMs = now();
     const pooled = store.accounts.filter((a) => a.inPool !== false);
-    const ordered = [];
+  const ordered = [];
     const active = pooled.find((a) => a.id === store.activeId);
     if (active) ordered.push(active);
     for (const a of pooled) {
@@ -2677,6 +2784,8 @@ function getDefaultThinkingLevel(persona, modelId) {
   } else {
     levels = adaptiveOnly ? ["low", "medium", "high", "max"] : ["off", "low", "medium", "high", "max"];
   }
+  const preferredDefault = persona?.defaultThinkingLevel ? normalizeThinkingLevel(persona.defaultThinkingLevel) : "";
+  if (preferredDefault && levels.includes(preferredDefault)) return preferredDefault;
   if (levels.includes("medium")) return "medium";
   if (levels.includes("high")) return "high";
   return levels[0] || "";
@@ -2957,7 +3066,7 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
     if (cleaned.length > 0) payload.stop_sequences = cleaned;
   }
 
-  const rawTools = extractGeminiTools(target);
+  const rawTools = filterCoordinatorTools(extractGeminiTools(target), persona);
   const tools = options?.useMinimaxCodeToolDefs !== false ? applyMinimaxCodeToolConventions(rawTools) : rawTools;
   const toolNameSanitizer = createToolNameSanitizer(tools);
   const fcCfg =
@@ -3392,7 +3501,7 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
     const cleaned = stopSeq.filter((s) => typeof s === "string" && s.length > 0);
     if (cleaned.length > 0) payload.stop = cleaned;
   }
-  const rawTools = extractGeminiTools(target);
+  const rawTools = filterCoordinatorTools(extractGeminiTools(target), persona);
   const tools = options?.useMinimaxCodeToolDefs !== false ? applyMinimaxCodeToolConventions(rawTools) : rawTools;
   const toolNameSanitizer = createToolNameSanitizer(tools);
   const fcCfg =
@@ -5706,7 +5815,7 @@ function createGenericProviderManager({
     const store = readStore();
     const nowMs = now();
     const pooled = store.accounts.filter((a) => a.inPool !== false && (a.accessToken || a.apiKey));
-    const ordered = [];
+  const ordered = [];
     const active = pooled.find((a) => a.id === store.activeId);
     if (active) ordered.push(active);
     for (const a of pooled) {
@@ -6518,7 +6627,7 @@ function createOpencodeProviderManager({
     const store = readStore();
     const nowMs = now();
     const pooled = store.accounts.filter((a) => a.inPool !== false && a.apiKey);
-    const ordered = [];
+  const ordered = [];
     const active = pooled.find((a) => a.id === store.activeId);
     if (active) ordered.push(active);
     for (const a of pooled) {
@@ -6808,6 +6917,10 @@ module.exports = {
   applyThinkingLevelToAnthropicPayload,
   applyThinkingLevelToOpenAIPayload,
   DEFAULT_PERSONA_ORDER,
+  KALI_NEON_ALLOWED_TOOLS,
+  KALI_NEON_ORCHESTRATOR_ADDENDUM,
+  KALI_HELIUM_WORKER_ADDENDUM,
+  filterCoordinatorTools,
   resolveMinimaxRegion,
   resolveMinimaxRegionEndpoints,
   getDefaultPersonaDirs,

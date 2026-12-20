@@ -19,12 +19,16 @@ test("loadPersonas loads estro.help personas in expected order", () => {
   if (!fs.existsSync(estroDir)) return;
   const personas = personaMod.loadPersonas([estroDir]);
   const ids = personas.map((p) => p.id);
+  assert.ok(ids.includes("kali-neon"));
+  assert.ok(ids.includes("kali-helium"));
   assert.ok(ids.includes("kali-gamma"));
   assert.ok(ids.includes("kali-beta"));
   assert.ok(ids.includes("kali-epsilon"));
-  assert.equal(ids[0], "kali-gamma");
-  assert.equal(ids[1], "kali-beta");
+  assert.equal(ids[0], "kali-neon");
+  assert.equal(ids[1], "kali-helium");
   assert.equal(ids[2], "kali-epsilon");
+  assert.equal(ids[3], "kali-gamma");
+  assert.equal(ids[4], "kali-beta");
   const resolved = personaMod.resolvePersona(personas, "Kali Gamma");
   assert.equal(resolved?.id, "kali-gamma");
   assert.ok(resolved.system.length > 20);

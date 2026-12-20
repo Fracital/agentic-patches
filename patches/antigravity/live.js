@@ -6593,7 +6593,12 @@
 
   function getPersonaChosenBase(state, personaId) {
     const map = state?.personaBaseModels && typeof state.personaBaseModels === "object" ? state.personaBaseModels : {};
-    return map[personaId] || "minimax:MiniMax-M4";
+    if (map[personaId]) return map[personaId];
+    const persona = Array.isArray(state?.personas)
+      ? state.personas.find((p) => String(p?.id || "").trim().toLowerCase() === String(personaId || "").trim().toLowerCase())
+      : null;
+    if (persona?.defaultBaseModel) return persona.defaultBaseModel;
+    return "minimax:MiniMax-M4";
   }
 
   function getPersonaBaseLabel(state, baseValue) {
@@ -7095,6 +7100,12 @@
     if (allowed.length === 0) return "";
     const raw = String(state?.thinkingLevel || "").trim().toLowerCase();
     if (raw && allowed.includes(raw)) return raw;
+    const normalizedId = String(activeId || "").trim().replace(/^persona:/i, "");
+    const matchPersona = Array.isArray(state?.personas)
+      ? state.personas.find((p) => normalizedId.startsWith(`${p.id}@`))
+      : null;
+    const preferredDefault = String(matchPersona?.defaultThinkingLevel || "").trim().toLowerCase();
+    if (preferredDefault && allowed.includes(preferredDefault)) return preferredDefault;
     if (allowed.includes("standard")) return "standard";
     if (allowed.includes("medium")) return "medium";
     if (allowed.includes("high")) return "high";
@@ -8191,7 +8202,9 @@
         flyEl.addEventListener("mouseleave", () => scheduleCloseKaliFlyout());
       };
 
-      for (const persona of personas) {
+      const visiblePersonas = personas.filter((p) => !p?.pickerHidden);
+      const pickerPersonas = visiblePersonas.length > 0 ? visiblePersonas : personas;
+      for (const persona of pickerPersonas) {
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
         const targetId = `${persona.id}@${chosenBase}`;
         const isActive = highlightPersonaRows && activeVariant.startsWith(`${persona.id}@`);
