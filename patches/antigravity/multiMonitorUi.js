@@ -11,6 +11,7 @@
   const FOCUS_DEBOUNCE_MS = 250;
   const PANES_REPORT_DEBOUNCE_MS = 120;
   const LIST_POLL_INTERVAL_MS = 5000;
+  const LIST_POLL_MAX_BACKOFF_MS = 60000;
   const HISTORY_HOOK_KEY = "__agyMultiMonitorHistoryHooked";
 
   const WORKFLOW_MODES = Object.freeze([
@@ -622,6 +623,8 @@
     let pollTimer = null;
     let pollInFlight = false;
     let pollAbortController = null;
+    let pollFailureCount = 0;
+    let lastSseRunStateAt = 0;
     let lastAppliedEpoch = null;
     let lastIncomingEpoch = null;
     let lastIncomingStateKey = "";
@@ -768,17 +771,68 @@
       }
     }
 
+    function isDocumentVisible(doc) {
+      if (!doc) return false;
+      if (doc.hidden === true) return false;
+      return doc.visibilityState === "visible";
+    }
+
+    function markSseRunState(ts) {
+      const value = typeof ts === "number" && Number.isFinite(ts) && ts > 0 ? ts : Date.now();
+      if (value > lastSseRunStateAt) lastSseRunStateAt = value;
+    }
+
+    function hasFreshSseRunState() {
+      return lastSseRunStateAt > 0 && Date.now() - lastSseRunStateAt < LIST_POLL_INTERVAL_MS;
+    }
+
+    function getPollDelayMs() {
+      if (pollFailureCount <= 0) return LIST_POLL_INTERVAL_MS;
+      return Math.min(
+        LIST_POLL_MAX_BACKOFF_MS,
+        LIST_POLL_INTERVAL_MS * Math.pow(2, pollFailureCount)
+      );
+    }
+
+    function clearPollTimer() {
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function scheduleNextPoll(delayMs) {
+      clearPollTimer();
+      const state = getEffectiveState();
+      if (
+        !initialized ||
+        !state.config.enabled ||
+        state.windowRole !== "primary" ||
+        !isDocumentVisible(getDoc())
+      ) {
+        return;
+      }
+      pollTimer = setTimeout(() => {
+        pollTimer = null;
+        void pollRunStatesOnce().finally(() => {
+          scheduleNextPoll(getPollDelayMs());
+        });
+      }, delayMs);
+    }
+
     function syncPollTimer() {
       const state = getEffectiveState();
       const shouldPoll =
-        initialized && state.config.enabled && state.windowRole === "primary";
-      if (shouldPoll && !pollTimer) {
-        pollTimer = setInterval(() => {
-          void pollRunStatesOnce();
-        }, LIST_POLL_INTERVAL_MS);
-      } else if (!shouldPoll && pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
+        initialized &&
+        state.config.enabled &&
+        state.windowRole === "primary" &&
+        isDocumentVisible(getDoc());
+      if (!shouldPoll) {
+        clearPollTimer();
+        return;
+      }
+      if (!pollTimer) {
+        scheduleNextPoll(getPollDelayMs());
       }
     }
 
@@ -1702,8 +1756,8 @@
         pollInFlight ||
         !state.config.enabled ||
         state.windowRole !== "primary" ||
-        !doc ||
-        doc.visibilityState !== "visible"
+        !isDocumentVisible(doc) ||
+        hasFreshSseRunState()
       ) {
         return;
       }
@@ -1738,10 +1792,18 @@
           if (resp && resp.ok) {
             const json = await resp.json();
             conversations = Array.isArray(json?.conversations) ? json.conversations : null;
+          } else {
+            pollFailureCount += 1;
+            return;
           }
         }
 
-        if (!initialized || !Array.isArray(conversations)) return;
+        if (!initialized) return;
+        if (!Array.isArray(conversations)) {
+          pollFailureCount += 1;
+          return;
+        }
+        pollFailureCount = 0;
 
         const changed = {};
         let hasChanges = false;
@@ -1770,6 +1832,7 @@
         }
       } catch {
         // Ignore transient poll errors when the LS endpoint is unavailable
+        pollFailureCount += 1;
       } finally {
         if (pollTimeoutId) clearTimeout(pollTimeoutId);
         if (pollAbortController === ac) pollAbortController = null;
@@ -1779,6 +1842,9 @@
 
     function applyIncomingState(nextState) {
       if (!nextState || typeof nextState !== "object") return;
+      if (typeof nextState.lastSseRunStateAt === "number" && Number.isFinite(nextState.lastSseRunStateAt)) {
+        markSseRunState(nextState.lastSseRunStateAt);
+      }
       if (typeof nextState.epoch === "number") {
         if (lastIncomingEpoch !== null && nextState.epoch < lastIncomingEpoch) {
           return;
@@ -1922,7 +1988,8 @@
         addDocListener("pointerdown", handleFocusOrPointer, true);
         addDocListener("focusin", handleFocusOrPointer, true);
         addDocListener("visibilitychange", () => {
-          if (doc.visibilityState === "visible") {
+          syncPollTimer();
+          if (isDocumentVisible(doc)) {
             void pollRunStatesOnce();
           }
         }, false);
@@ -1931,6 +1998,13 @@
       if (typeof window.addEventListener === "function") {
         window.addEventListener("popstate", scheduleReportWindowPanes);
         listenerRemovers.push(() => window.removeEventListener("popstate", scheduleReportWindowPanes));
+        window.addEventListener("agy:route-change", scheduleReportWindowPanes);
+        listenerRemovers.push(() => window.removeEventListener("agy:route-change", scheduleReportWindowPanes));
+        const onSseRunState = () => {
+          markSseRunState();
+        };
+        window.addEventListener("agy:run-state", onSseRunState);
+        listenerRemovers.push(() => window.removeEventListener("agy:run-state", onSseRunState));
       }
 
       hookHistory();
@@ -1952,10 +2026,9 @@
         clearTimeout(panesReportTimer);
         panesReportTimer = null;
       }
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
+      clearPollTimer();
+      pollFailureCount = 0;
+      lastSseRunStateAt = 0;
       if (pollAbortController) {
         try { pollAbortController.abort(); } catch {}
         pollAbortController = null;

@@ -321,3 +321,54 @@ test("RemoteSyncClient deduplicates concurrent ensureHubInfo discovery calls (si
   }
   client.stop();
 });
+
+const PATCH_DIR = path.resolve(import.meta.dirname, "../patches/antigravity");
+
+function readPatchFile(name) {
+  return fs.readFileSync(path.join(PATCH_DIR, name), "utf8");
+}
+
+test("static perf gate: tabStrip.js has no synthetic PopStateEvent('popstate') blasts", () => {
+  const src = readPatchFile("tabStrip.js");
+  const matches = [...src.matchAll(/new\s+PopStateEvent\(\s*["']popstate["'][^)]*\)/g)];
+  assert.equal(
+    matches.length,
+    0,
+    `tabStrip.js must not dispatch synthetic PopStateEvent('popstate'), found ${matches.length}`
+  );
+});
+
+test("static perf gate: live.js and tabStrip.js integrate domBus / __agyDomBus", () => {
+  const re = /\b(?:domBus|__agyDomBus)\b/;
+  for (const file of ["live.js", "tabStrip.js"]) {
+    const src = readPatchFile(file);
+    assert.equal(
+      re.test(src),
+      true,
+      `${file} must integrate budgeted observer domBus / __agyDomBus`
+    );
+  }
+});
+
+test("static perf gate: accountProxy.js has no blocking 2500ms getUsageSummary race", () => {
+  const src = readPatchFile("accountProxy.js");
+  assert.equal(
+    /setTimeout\s*\(\s*\(\)\s*=>\s*r\(\s*null\s*\)\s*,\s*2500\s*\)/.test(src),
+    false,
+    "accountProxy.js must not use blocking setTimeout(() => r(null), 2500)"
+  );
+  assert.equal(
+    /getUsageSummary\s*\([^)]*\)[\s\S]{0,200}setTimeout\s*\([^,]+,\s*2500\s*\)/.test(src),
+    false,
+    "accountProxy.js must not race getUsageSummary against a 2500ms timeout"
+  );
+});
+
+test("static perf gate: multiMonitor.js has no blind 150ms linux move timer", () => {
+  const src = readPatchFile("multiMonitor.js");
+  assert.equal(
+    /!this\.electron\s*&&\s*process\.platform\s*===\s*["']linux["'][\s\S]{0,400},\s*150\s*\)/.test(src),
+    false,
+    "multiMonitor.js must not use a blind 150ms !this.electron && process.platform === 'linux' move timer"
+  );
+});

@@ -34,6 +34,173 @@
     } catch {}
   }
 
+  function ensureAgyDomBus() {
+    if (window.__agyDomBus && typeof window.__agyDomBus.subscribeChildList === "function") {
+      return window.__agyDomBus;
+    }
+    const IGNORE_SELECTOR = "#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host";
+    const ROUTE_CHANGE_EVENT = "agy:route-change";
+    const FRAME_BUDGET_MS = 12;
+    const queue = [];
+    let scheduled = false;
+    const childListSubs = new Set();
+    const characterDataSubs = new Set();
+    const pendingCharNodes = new Set();
+    let charFlushQueued = false;
+    let sharedObserver = null;
+    const nowFn =
+      typeof performance !== "undefined" && typeof performance.now === "function"
+        ? () => performance.now()
+        : () => Date.now();
+    const isIgnoredNode = (node, extraSelector) => {
+      if (!node || typeof node !== "object") return true;
+      const el = node.nodeType === 1 ? node : node.parentElement || node.parentNode || null;
+      if (!el || typeof el.closest !== "function") return false;
+      try {
+        if (el.closest(IGNORE_SELECTOR)) return true;
+        if (extraSelector && el.closest(extraSelector)) return true;
+      } catch {}
+      return false;
+    };
+    const flush = () => {
+      scheduled = false;
+      const start = nowFn();
+      let ran = 0;
+      while (queue.length > 0) {
+        if (ran > 0 && nowFn() - start >= FRAME_BUDGET_MS) break;
+        const fn = queue.shift();
+        ran += 1;
+        try { fn(); } catch {}
+      }
+      if (queue.length > 0) schedule();
+    };
+    const schedule = () => {
+      if (scheduled || queue.length === 0) return;
+      scheduled = true;
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(flush);
+      } else {
+        setTimeout(flush, 16);
+      }
+    };
+    const enqueue = (fn) => {
+      if (typeof fn !== "function") return;
+      queue.push(fn);
+      schedule();
+    };
+    const ensureSharedObserver = () => {
+      if (sharedObserver || typeof MutationObserver !== "function" || !document.documentElement) return;
+      sharedObserver = new MutationObserver((mutations) => {
+        if (document.hidden) return;
+        const added = [];
+        let sawChar = false;
+        for (let i = 0; i < mutations.length; i += 1) {
+          const m = mutations[i];
+          if (m.type === "characterData") {
+            if (characterDataSubs.size > 0 && m.target && m.target.nodeType === 3 && !isIgnoredNode(m.target)) {
+              pendingCharNodes.add(m.target);
+              sawChar = true;
+            }
+          } else if (m.type === "childList" && childListSubs.size > 0 && m.addedNodes?.length > 0) {
+            for (let j = 0; j < m.addedNodes.length; j += 1) {
+              const n = m.addedNodes[j];
+              if (n && !isIgnoredNode(n)) added.push(n);
+            }
+          }
+        }
+        if (added.length > 0) {
+          for (const sub of childListSubs) {
+            const out = sub.ignoreSelector ? added.filter((n) => !isIgnoredNode(n, sub.ignoreSelector)) : added;
+            if (out.length === 0) continue;
+            const copy = out.slice();
+            enqueue(() => sub.cb(copy));
+          }
+        }
+        if (sawChar && !charFlushQueued) {
+          charFlushQueued = true;
+          enqueue(() => {
+            charFlushQueued = false;
+            const batch = Array.from(pendingCharNodes);
+            pendingCharNodes.clear();
+            for (const sub of characterDataSubs) {
+              const out = [];
+              for (let i = 0; i < batch.length; i += 1) {
+                const node = batch[i];
+                if (!node || isIgnoredNode(node, sub.ignoreSelector)) continue;
+                if (sub.filter && !sub.filter(node)) continue;
+                out.push(node);
+              }
+              if (out.length > 0) {
+                try { sub.cb(out); } catch {}
+              }
+            }
+          });
+        }
+      });
+      sharedObserver.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    };
+    const maybeDisconnect = () => {
+      if (childListSubs.size === 0 && characterDataSubs.size === 0 && sharedObserver) {
+        try { sharedObserver.disconnect(); } catch {}
+        sharedObserver = null;
+      }
+    };
+    const bus = {
+      IGNORE_SELECTOR,
+      ROUTE_CHANGE_EVENT,
+      FRAME_BUDGET_MS,
+      isIgnoredNode,
+      enqueue,
+      flush,
+      subscribeChildList: (cb, opts = {}) => {
+        if (typeof cb !== "function") return () => {};
+        const sub = { cb, ignoreSelector: typeof opts.ignoreSelector === "string" ? opts.ignoreSelector : "" };
+        childListSubs.add(sub);
+        ensureSharedObserver();
+        return () => {
+          childListSubs.delete(sub);
+          maybeDisconnect();
+        };
+      },
+      subscribeCharacterData: (cb, opts = {}) => {
+        if (typeof cb !== "function") return () => {};
+        const sub = {
+          cb,
+          ignoreSelector: typeof opts.ignoreSelector === "string" ? opts.ignoreSelector : "",
+          filter: typeof opts.filter === "function" ? opts.filter : null,
+        };
+        characterDataSubs.add(sub);
+        ensureSharedObserver();
+        return () => {
+          characterDataSubs.delete(sub);
+          maybeDisconnect();
+        };
+      },
+      emitRouteChange: (detail) => {
+        if (typeof window.dispatchEvent !== "function") return false;
+        const ev =
+          typeof CustomEvent === "function"
+            ? new CustomEvent(ROUTE_CHANGE_EVENT, { detail: detail ?? null })
+            : { type: ROUTE_CHANGE_EVENT, detail: detail ?? null };
+        window.dispatchEvent(ev);
+        return ev;
+      },
+      onRouteChange: (handler) => {
+        if (typeof handler !== "function") return () => {};
+        window.addEventListener(ROUTE_CHANGE_EVENT, handler);
+        return () => window.removeEventListener(ROUTE_CHANGE_EVENT, handler);
+      },
+    };
+    window.__agyDomBus = bus;
+    return bus;
+  }
+
+  const agyDomBus = ensureAgyDomBus();
+
   let latestStatus = null;
   let lastKnownAuthedAt = 0;
   let lastStatusSeq = -1;
@@ -910,13 +1077,13 @@
     if (!root || !root.querySelectorAll) return;
     hideJohnBookArtifactPills(root);
     scanStickerTokensInRoot(root);
-    for (const img of root.querySelectorAll("img:not([data-agy-sticker='1'])")) {
+    for (const img of root.querySelectorAll("img")) {
       if (!(img instanceof HTMLImageElement)) continue;
-      styleSticker(img);
-    }
-    for (const img of root.querySelectorAll("img[data-agy-sticker='1']")) {
-      if (!(img instanceof HTMLImageElement)) continue;
-      if (stickerStyledParent.get(img) !== img.parentElement) {
+      if (img.getAttribute("data-agy-sticker") === "1") {
+        if (stickerStyledParent.get(img) !== img.parentElement) {
+          styleSticker(img);
+        }
+      } else {
         styleSticker(img);
       }
     }
@@ -2224,7 +2391,7 @@
     }
 
     if (!target.parentElement || target.parentElement === document.body) return null;
-    return { parent: target.parentElement, settingsBtn };
+    return { parent: target.parentElement, settingsBtn, candidates };
   }
 
   function restoreHiddenNativeSidebarSettings() {
@@ -2236,7 +2403,7 @@
     }
   }
 
-  function syncNativeSidebarSettingsVisibility(settingsBtn, forceScan = false) {
+  function syncNativeSidebarSettingsVisibility(settingsBtn, forceScan = false, prefetchedCandidates = null) {
     const shouldHide = isModEnabled("darcyIdentity") || isModEnabled("browserTabBar");
     if (!shouldHide) {
       restoreHiddenNativeSidebarSettings();
@@ -2253,7 +2420,9 @@
       matches.add(settingsBtn);
     }
     if (forceScan || matches.size === 0) {
-      for (const el of document.querySelectorAll("button, a, [role='button'], [data-testid*='settings' i]")) {
+      const scanList =
+        prefetchedCandidates || document.querySelectorAll("button, a, [role='button'], [data-testid*='settings' i]");
+      for (const el of scanList) {
         if (isNativeSidebarSettingsButton(el)) {
           matches.add(el);
         }
@@ -2372,14 +2541,14 @@
     if (!bar) {
       bar = buildSidebarProfileBar();
       target.parent.appendChild(bar);
-      syncNativeSidebarSettingsVisibility(target.settingsBtn, true);
+      syncNativeSidebarSettingsVisibility(target.settingsBtn, true, target.candidates);
       return;
     }
     if (bar.parentElement !== target.parent || bar.nextElementSibling !== null) {
       target.parent.appendChild(bar);
     }
     updateSidebarProfileBarContent(bar);
-    syncNativeSidebarSettingsVisibility(target.settingsBtn, forceSettingsScan);
+    syncNativeSidebarSettingsVisibility(target.settingsBtn, forceSettingsScan, target.candidates);
   }
 
   function buildProfileAvatarEl(profile, fallbackLabel) {
@@ -5744,9 +5913,10 @@
       const allSidebarBtns = [];
       const seenSidebarBtns = new Set();
       const collectNativeBtns = (rootEl) => {
-        if (!rootEl || typeof rootEl.querySelectorAll !== "function") return;
-        for (const el of rootEl.querySelectorAll("button, [role='tab'], a, [role='button']")) {
+        if (!rootEl || typeof rootEl.contains !== "function") return;
+        for (const el of candidates) {
           if (!(el instanceof HTMLElement) || seenSidebarBtns.has(el)) continue;
+          if (!rootEl.contains(el)) continue;
           if (
             el.id === SETTINGS_TAB_ID ||
             el.id === SETTINGS_MODS_TAB_ID ||
@@ -12478,29 +12648,21 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (hasSavedDrafts) restoreAllVisible();
     }, 120);
 
-    let mo = null;
+    let unsubDraftChildList = null;
     let moTimer = null;
-    if (typeof MutationObserver === "function" && document.body) {
-      mo = new MutationObserver((mutations) => {
-        if (!hasSavedDrafts) return;
-        let relevant = false;
-        for (const mut of mutations) {
-          const target = mut && mut.target;
-          const el = target && target.nodeType === 1 ? target : target?.parentElement;
-          if (el && typeof el.closest === "function" && el.closest("#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host, .prose, .markdown")) {
-            continue;
-          }
-          relevant = true;
-          break;
-        }
-        if (!relevant) return;
-        if (moTimer) clearTimeout(moTimer);
-        moTimer = setTimeout(() => {
-          moTimer = null;
-          if (hasSavedDrafts) restoreAllVisible();
-        }, 250);
-      });
-      mo.observe(document.body, { childList: true, subtree: true });
+    if (document.body && typeof agyDomBus?.subscribeChildList === "function") {
+      // Ignore #agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host (enforced by domBus) plus prose/markdown.
+      unsubDraftChildList = agyDomBus.subscribeChildList(
+        (addedNodes) => {
+          if (!hasSavedDrafts || !addedNodes || addedNodes.length === 0) return;
+          if (moTimer) clearTimeout(moTimer);
+          moTimer = setTimeout(() => {
+            moTimer = null;
+            if (hasSavedDrafts) restoreAllVisible();
+          }, 250);
+        },
+        { ignoreSelector: ".prose, .markdown" }
+      );
     }
 
     const api = {
@@ -12529,9 +12691,9 @@ html.agy-custom-theme-active .agy-btn-primary {
           clearTimeout(moTimer);
           moTimer = null;
         }
-        if (mo) {
-          mo.disconnect();
-          mo = null;
+        if (unsubDraftChildList) {
+          unsubDraftChildList();
+          unsubDraftChildList = null;
         }
         for (const t of saveTimers.values()) clearTimeout(t);
         saveTimers.clear();
@@ -13792,8 +13954,21 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
   }
 
-  const observer = new MutationObserver((mutations) => {
-    if (document.hidden) return;
+  const unsubStickerCharData = agyDomBus.subscribeCharacterData(
+    (nodes) => {
+      if (document.hidden) return;
+      for (let i = 0; i < nodes.length; i += 1) {
+        const node = nodes[i];
+        if (node && node.nodeType === 3 && node.nodeValue && node.nodeValue.includes("[sticker:")) {
+          replaceStickerTokensInTextNode(node);
+        }
+      }
+    },
+    { filter: (node) => Boolean(node && node.nodeValue && node.nodeValue.includes("[sticker:")) }
+  );
+
+  const unsubMainChildList = agyDomBus.subscribeChildList((addedNodes) => {
+    if (document.hidden || !addedNodes || addedNodes.length === 0) return;
     let shouldSchedule = false;
     let isUrgent = false;
     let slashMenuTargets = null;
@@ -13804,76 +13979,38 @@ html.agy-custom-theme-active .agy-btn-primary {
       ignoredTargetCache.set(target, ignored);
       return ignored;
     };
-    for (let i = 0; i < mutations.length; i += 1) {
-      const m = mutations[i];
-      if (m.type === "characterData" && m.target && m.target.nodeType === 3 && m.target.nodeValue && m.target.nodeValue.includes("[sticker:")) {
-        replaceStickerTokensInTextNode(m.target);
-        continue;
-      }
-      if (m.type === "childList" && m.addedNodes && m.addedNodes.length > 0) {
-        for (let j = 0; j < m.addedNodes.length; j += 1) {
-          const n = m.addedNodes[j];
-          if (n && n.nodeType === 1) {
-            if (n.tagName === "IMG") {
-              styleSticker(n);
-            } else if (n.firstElementChild || (n.textContent && n.textContent.includes("[sticker:"))) {
-              scanStickersInNode(n);
-            }
-          } else if (n && n.nodeType === 3 && n.nodeValue && n.nodeValue.includes("[sticker:")) {
+    for (let j = 0; j < addedNodes.length; j += 1) {
+      const n = addedNodes[j];
+      if (!n) continue;
+      if (n.nodeType === 1) {
+        if (n.tagName === "IMG") {
+          styleSticker(n);
+        } else if (n.firstElementChild || (n.textContent && n.textContent.includes("[sticker:"))) {
+          scanStickersInNode(n);
+        }
+      } else if (n.nodeType === 3 && n.nodeValue && n.nodeValue.includes("[sticker:")) {
+        agyDomBus.enqueue(() => {
+          if (n.nodeValue && n.nodeValue.includes("[sticker:")) {
             replaceStickerTokensInTextNode(n);
           }
-        }
+        });
       }
-      if (isTargetIgnored(m.target)) continue;
-      if (m.target instanceof Element) {
+      if (isTargetIgnored(n)) continue;
+      if (n instanceof Element) {
         const targetSlashContainer =
-          m.target.closest?.(SLASH_MENU_CONTAINER_SELECTOR) ||
-          (m.target.matches?.(SLASH_MENU_EXPLICIT_ITEM_SELECTOR) ? m.target : null);
+          n.closest?.(SLASH_MENU_CONTAINER_SELECTOR) ||
+          (n.matches?.(SLASH_MENU_EXPLICIT_ITEM_SELECTOR) ? n : null);
         if (targetSlashContainer) {
           if (!slashMenuTargets) slashMenuTargets = new Set();
           slashMenuTargets.add(targetSlashContainer);
+        } else if (n.firstElementChild && n.querySelector?.(SLASH_MENU_CONTAINER_SELECTOR)) {
+          if (!slashMenuTargets) slashMenuTargets = new Set();
+          slashMenuTargets.add(n);
         }
-      }
-      if (m.type === "childList" && m.addedNodes && m.addedNodes.length > 0) {
-        for (let j = 0; j < m.addedNodes.length; j += 1) {
-          const n = m.addedNodes[j];
-          if (!n || n.nodeType !== 1) continue;
-          if (
-            n.matches?.(SLASH_MENU_CONTAINER_SELECTOR) ||
-            n.matches?.(SLASH_MENU_EXPLICIT_ITEM_SELECTOR) ||
-            (n.firstElementChild && n.querySelector?.(SLASH_MENU_CONTAINER_SELECTOR))
-          ) {
-            if (!slashMenuTargets) slashMenuTargets = new Set();
-            slashMenuTargets.add(n);
-          }
+        const role = n.getAttribute?.("role");
+        if (role === "listbox" || role === "menu" || role === "dialog") {
+          isUrgent = true;
         }
-      }
-      if (shouldSchedule && isUrgent) continue;
-      if (m.type === "childList") {
-        let hasRelevantChild = false;
-        for (let j = 0; j < m.addedNodes.length; j += 1) {
-          const n = m.addedNodes[j];
-          if (n && n.nodeType === 1) {
-            const role = n.getAttribute?.("role");
-            if (role === "listbox" || role === "menu" || role === "dialog") {
-              isUrgent = true;
-              hasRelevantChild = true;
-              break;
-            }
-          }
-          if (!hasRelevantChild && !isIgnoredMutationNode(n)) {
-            hasRelevantChild = true;
-          }
-        }
-        if (!hasRelevantChild && m.removedNodes && m.removedNodes.length > 0) {
-          for (let j = 0; j < m.removedNodes.length; j += 1) {
-            if (!isIgnoredMutationNode(m.removedNodes[j])) {
-              hasRelevantChild = true;
-              break;
-            }
-          }
-        }
-        if (!hasRelevantChild) continue;
       }
       shouldSchedule = true;
     }
@@ -13885,12 +14022,6 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (shouldSchedule && (!scanScheduled && (!scanThrottleTimer || isUrgent))) {
       scheduleDomScan(isUrgent);
     }
-  });
-
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-    characterData: true,
   });
 
   function onFlyoutPointerGuard(ev) {
@@ -14640,7 +14771,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     orchestratorModelRolesPatch.cleanup();
     collabSync.cleanup();
     localDraftPersistence?.cleanup?.();
-    observer.disconnect();
+    unsubStickerCharData();
+    unsubMainChildList();
     window.removeEventListener("pointerdown", onFlyoutPointerGuard, true);
     window.removeEventListener("mousedown", onFlyoutPointerGuard, true);
     document.removeEventListener("pointerdown", onGlobalPointerDown, true);

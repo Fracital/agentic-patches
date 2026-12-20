@@ -247,6 +247,7 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
 
     const stateListeners = new Set();
     const applyListeners = new Set();
+    const hydrateAckListeners = new Set();
     let es = null;
     let disposed = false;
 
@@ -276,6 +277,13 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
       }
     }
 
+    function emitHydrateAck(payload) {
+      if (!payload || typeof payload !== "object") return;
+      for (const fn of [...hydrateAckListeners]) {
+        try { fn(payload); } catch {}
+      }
+    }
+
     function connectSse() {
       if (disposed || typeof EventSource !== "function") return;
       try {
@@ -298,6 +306,21 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
               return;
             }
             emitApplyPanes(msg.payload || msg);
+          } catch {}
+        });
+        es.addEventListener("pane-hydrate-ack", (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (!msg || typeof msg !== "object") return;
+            if (
+              msg.windowId !== undefined &&
+              msg.windowId !== null &&
+              WIN_ID !== null &&
+              String(msg.windowId) !== String(WIN_ID)
+            ) {
+              return;
+            }
+            emitHydrateAck(msg.payload || msg);
           } catch {}
         });
       } catch {}
@@ -341,6 +364,7 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
       resnapWindows: () => callApi("POST", "/resnap", {}),
       reportActivity: (payload) => callApi("POST", "/report-activity", payload && typeof payload === "object" ? payload : {}),
       reportWindowPanes: (payload) => callApi("POST", "/report-panes", payload && typeof payload === "object" ? payload : {}),
+      ackPaneHydrate: (payload) => callApi("POST", "/pane-hydrate-ack", payload && typeof payload === "object" ? payload : {}),
       pinConversation: (conversationId, side) => callApi("POST", "/pin", { conversationId, side }),
       moveConversation: (conversationId, targetSide) => callApi("POST", "/move", { conversationId, targetSide }),
       rebalanceNow: () => callApi("POST", "/rebalance", {}),
@@ -356,12 +380,19 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
         applyListeners.add(cb);
         return () => applyListeners.delete(cb);
       },
+      onPaneHydrateAck: (cb) => {
+        if (typeof cb !== "function") return () => {};
+        hydrateAckListeners.add(cb);
+        return () => hydrateAckListeners.delete(cb);
+      },
       _dispatchApplyPanes: emitApplyPanes,
+      _dispatchPaneHydrateAck: emitHydrateAck,
       _dispatchState: emitState,
       _dispose: () => {
         disposed = true;
         stateListeners.clear();
         applyListeners.clear();
+        hydrateAckListeners.clear();
         if (es) {
           try { es.close(); } catch {}
           es = null;
@@ -589,6 +620,17 @@ function createHotMultiMonitorService(ctx, opts = {}) {
         } catch {}
       }
     },
+    onHydrateAckFn: (entry, payload) => {
+      const windowId = getWindowId(entry?.win, entry?.hubContents);
+      broadcastSse("pane-hydrate-ack", { windowId, payload });
+      const wc = entry?.hubContents;
+      if (wc && !wc.isDestroyed?.() && typeof wc.executeJavaScript === "function") {
+        const js = `window.${BRIDGE_GLOBAL_NAME}?._dispatchPaneHydrateAck?.(${JSON.stringify(payload)});`;
+        try {
+          void Promise.resolve(wc.executeJavaScript(js, true)).catch(() => {});
+        } catch {}
+      }
+    },
     log: (...args) => console.warn(...args),
   });
 
@@ -675,6 +717,9 @@ function createHotMultiMonitorService(ctx, opts = {}) {
             return;
           case "/report-panes":
             sendJson(200, controller.reportWindowPanes(body));
+            return;
+          case "/pane-hydrate-ack":
+            sendJson(200, controller.ackPaneHydrate(body));
             return;
           case "/pin":
             sendJson(200, controller.pinConversation(body.conversationId, body.side));

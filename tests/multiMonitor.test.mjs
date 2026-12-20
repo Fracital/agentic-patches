@@ -1048,3 +1048,223 @@ test("MultiMonitorController.setEnabled with replaceKnown distributes only pinne
   assert.equal(sIds.length, 2);
   mm.dispose();
 });
+
+test("boundsAck verifies win.getBounds() on moved/resize before maximizing (without relying on !this.electron)", () => {
+  const displays = [
+    { id: 1, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+    { id: 2, isPrimary: false, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, workArea: { x: 1920, y: 0, width: 1920, height: 1040 } },
+  ];
+  const primaryWin = makeFakeWindow({ x: 0, y: 0, width: 1920, height: 1040 }, "http://127.0.0.1:4000/c/a");
+  primaryWin.setMaximized(true);
+
+  const secondaryWin = makeFakeWindow({ x: 100, y: 100, width: 1000, height: 700 }, "http://127.0.0.1:4000/c/b");
+  let actualSecBounds = { x: 100, y: 100, width: 1000, height: 700 };
+  // Simulate async WM move: setBounds records the call without immediately updating getBounds().
+  secondaryWin.getBounds = () => ({ ...actualSecBounds });
+  secondaryWin.setBounds = (next) => {
+    secondaryWin.boundsHistory.push({ ...next });
+  };
+
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron(displays),
+    boundsAckFallbackMs: 5000,
+    boundsAckMaxRetries: 2,
+    loadConfig: () => ({ multiMonitor: { enabled: true, windowMarginPx: 0 } }),
+    saveConfig: () => {},
+  });
+  mm.attachWindow(primaryWin, primaryWin.webContents);
+  mm.attachWindow(secondaryWin, secondaryWin.webContents);
+
+  mm.resnapWindows();
+  assert.equal(secondaryWin.maximizedCount, 0);
+  assert.equal(secondaryWin.boundsHistory.length, 1);
+  assert.equal(mm._pendingBoundsAcks.size, 1);
+
+  // Stale moved event triggers a bounded retry without maximizing.
+  secondaryWin.emit("moved");
+  assert.equal(secondaryWin.maximizedCount, 0);
+  assert.equal(secondaryWin.boundsHistory.length, 2);
+
+  // Once the WM commits the target bounds and fires resize, maximize proceeds and cleans up.
+  actualSecBounds = { x: 1920, y: 0, width: 1920, height: 1040 };
+  secondaryWin.emit("resize");
+  assert.equal(secondaryWin.maximizedCount, 1);
+  assert.equal(secondaryWin.isMaximized(), true);
+  assert.equal(mm._pendingBoundsAcks.size, 0);
+
+  mm.dispose();
+});
+
+test("boundsAck fallback timer retries and maximizes when WM emits no moved/resize events", async () => {
+  const displays = [
+    { id: 1, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+    { id: 2, isPrimary: false, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, workArea: { x: 1920, y: 0, width: 1920, height: 1040 } },
+  ];
+  const secondaryWin = makeFakeWindow({ x: 100, y: 100, width: 1000, height: 700 }, "http://127.0.0.1:4000/c/b");
+  secondaryWin.getBounds = () => ({ x: 100, y: 100, width: 1000, height: 700 });
+  secondaryWin.setBounds = (next) => {
+    secondaryWin.boundsHistory.push({ ...next });
+  };
+
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron(displays),
+    boundsAckFallbackMs: 20,
+    boundsAckMaxRetries: 1,
+    loadConfig: () => ({ multiMonitor: { enabled: true, windowMarginPx: 0 } }),
+    saveConfig: () => {},
+  });
+  mm.attachWindow(secondaryWin, secondaryWin.webContents);
+  mm._applyBounds(secondaryWin, { x: 1920, y: 0, width: 1920, height: 1040 }, { maximize: true });
+  assert.equal(secondaryWin.maximizedCount, 0);
+
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(secondaryWin.maximizedCount, 1);
+  assert.equal(secondaryWin.boundsHistory.length, 2);
+  assert.equal(mm._pendingBoundsAcks.size, 0);
+
+  mm.dispose();
+});
+
+test("epoch-tagged pane-hydrate-ack ignores stale epochs, retries after post-load auth redirect, and cancels on matching ack", async () => {
+  const displays = [
+    { id: 1, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+    { id: 2, isPrimary: false, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, workArea: { x: 1920, y: 0, width: 1920, height: 1040 } },
+  ];
+  const primaryWin = makeFakeWindow({ x: 0, y: 0, width: 1920, height: 1040 }, "http://127.0.0.1:4000/c/c1+c2?focused=c1");
+  let secondaryWin = null;
+  const applied = [];
+  const acks = [];
+
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron(displays),
+    hydrateAckTimeoutMs: 25,
+    hydrateAckMaxRetries: 3,
+    loadConfig: () => ({ multiMonitor: { enabled: false, workflowMode: "even-split" } }),
+    saveConfig: () => {},
+    sendApplyPanesFn: (entry, payload) => {
+      applied.push({ role: entry.role, epoch: payload.epoch, ids: [...payload.ids], reason: payload.reason });
+    },
+    onHydrateAckFn: (entry, payload) => {
+      acks.push({ role: entry.role, ...payload });
+    },
+    utilsMod: {
+      createWindow: (url) => {
+        secondaryWin = makeFakeWindow({ x: 1920, y: 0, width: 1920, height: 1040 }, url);
+        return secondaryWin;
+      },
+      getHubWebContents: (w) => w.webContents,
+    },
+  });
+
+  mm.attachWindow(primaryWin, primaryWin.webContents);
+  mm.setEnabled(true);
+  assert.ok(secondaryWin);
+
+  // Simulate post-load auth redirect to /onboarding then / after did-finish-load.
+  secondaryWin.webContents.setURL("http://127.0.0.1:4000/onboarding");
+  secondaryWin.webContents.emit("did-finish-load");
+  const secSentBeforeRetry = applied.filter((e) => e.role === "secondary");
+  assert.ok(secSentBeforeRetry.length >= 1);
+  const currentEpoch = secSentBeforeRetry.at(-1).epoch;
+
+  // Stale ack from an older epoch must NOT cancel the pending hydrate retry.
+  mm.ackPaneHydrate({ role: "secondary", epoch: currentEpoch - 1, ids: ["c2"] });
+  assert.equal(acks.length, 0);
+
+  // Wait for the hydrate retry timer to fire after redirect.
+  await new Promise((r) => setTimeout(r, 45));
+  const secSentAfterRetry = applied.filter((e) => e.role === "secondary");
+  assert.ok(secSentAfterRetry.length > secSentBeforeRetry.length);
+  const retryEpoch = secSentAfterRetry.at(-1).epoch;
+  assert.ok(retryEpoch > currentEpoch);
+
+  // Matching epoch ack cancels further retries and notifies onHydrateAckFn.
+  secondaryWin.webContents.setURL("http://127.0.0.1:4000/c/c2?focused=c2");
+  mm.ackPaneHydrate({ role: "secondary", epoch: retryEpoch, ids: ["c2"] });
+  assert.equal(acks.length, 1);
+  assert.equal(acks[0].epoch, retryEpoch);
+  assert.equal(acks[0].acked, true);
+
+  const countAtAck = applied.filter((e) => e.role === "secondary").length;
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(applied.filter((e) => e.role === "secondary").length, countAtAck);
+
+  mm.dispose();
+});
+
+test("mainLive hot bridge handles POST /pane-hydrate-ack and broadcasts SSE pane-hydrate-ack", async () => {
+  const mainLive = require(path.resolve("patches/antigravity/mainLive.js"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-hot-mm-ack-test-"));
+  fs.copyFileSync(
+    path.resolve("patches/antigravity/multiMonitor.js"),
+    path.join(tmpDir, "multiMonitor.js")
+  );
+  const injected = [];
+  const win = {
+    id: 77,
+    isDestroyed: () => false,
+    isMaximized: () => false,
+    getBounds: () => ({ x: 0, y: 0, width: 1200, height: 800 }),
+    setBounds: () => {},
+    setTitle: () => {},
+    once: () => {},
+    off: () => {},
+    webContents: {
+      id: 77,
+      isDestroyed: () => false,
+      getURL: () => "http://127.0.0.1:4123/c/chat-a",
+      on: () => {},
+      off: () => {},
+      once: () => {},
+      send: () => {},
+      executeJavaScript: (code) => { injected.push(code); return Promise.resolve(); },
+    },
+  };
+  const service = mainLive.createHotMultiMonitorService(
+    {
+      utilsMod: { getHubWindows: () => [win], getHubWebContents: (w) => w.webContents },
+      lsMod: { getLsPort: () => 4123 },
+      app: { on: () => {}, off: () => {} },
+    },
+    {
+      patchDir: tmpDir,
+      electron: {
+        screen: {
+          getAllDisplays: () => [
+            { id: 1, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+          ],
+          getPrimaryDisplay: () => ({ id: 1 }),
+        },
+      },
+      loadConfig: () => ({}),
+      saveConfig: () => {},
+      writeStateFile: false,
+    }
+  );
+  try {
+    const { baseUrl } = await service.readyPromise;
+    assert.ok(injected.some((s) => s.includes("pane-hydrate-ack") && s.includes("ackPaneHydrate")));
+
+    // Track a pending hydrate on primary entry so ack triggers broadcast.
+    service.controller._trackPendingHydrate(service.controller.primaryEntry, {
+      role: "primary",
+      epoch: 9,
+      ids: ["chat-a"],
+      reason: "manual",
+    });
+
+    const res = await fetch(`${baseUrl}/pane-hydrate-ack`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${service.getToken()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ role: "primary", epoch: 9, ids: ["chat-a"] }),
+    });
+    assert.equal(res.status, 200);
+    assert.ok(injected.some((s) => s.includes("_dispatchPaneHydrateAck") && s.includes('"epoch":9')));
+  } finally {
+    service.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

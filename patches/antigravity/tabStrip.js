@@ -2365,7 +2365,7 @@
       const nextPath = `/c/${encodeURIComponent(tab.id)}`;
       if (window.location?.pathname !== nextPath && window.history?.pushState) {
         window.history.pushState({}, "", nextPath);
-        window.dispatchEvent(new PopStateEvent("popstate"));
+        emitRouteChange({ pathname: nextPath, source: "tabStrip:selectTab", tabId: tab.id });
       }
     }
 
@@ -2380,7 +2380,7 @@
       }
       if (window.history?.pushState) {
         window.history.pushState({}, "", "/");
-        window.dispatchEvent(new PopStateEvent("popstate"));
+        emitRouteChange({ pathname: "/", source: "tabStrip:newChat" });
       }
     }
 
@@ -2680,9 +2680,7 @@
       if (!targetPath) return;
       try {
         window.history?.pushState?.(null, "", targetPath);
-        if (typeof PopStateEvent === "function") {
-          window.dispatchEvent?.(new PopStateEvent("popstate"));
-        }
+        emitRouteChange({ pathname: targetPath, source: "tabStrip:navigateFallback" });
       } catch (_err) {
         // Ignore navigation errors in synthetic DOMs.
       }
@@ -4776,36 +4774,166 @@
       clearCrossWindowDragState();
     }
 
+    const ROUTE_CHANGE_EVENT = "agy:route-change";
+    let unsubBodyChildList = null;
+    let unsubBodyAttributes = null;
+
+    function getOrInitDomBus() {
+      if (typeof window !== "undefined" && window.__agyDomBus && typeof window.__agyDomBus.subscribeChildList === "function") {
+        return window.__agyDomBus;
+      }
+      if (typeof window === "undefined") return null;
+      const IGNORE_SELECTOR = "#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host";
+      const isIgnoredNode = (node, extraSelector) => {
+        if (!node || typeof node !== "object") return true;
+        const el = node.nodeType === 1 ? node : node.parentElement || node.parentNode || null;
+        if (!el || typeof el.closest !== "function") return false;
+        try {
+          if (el.closest(IGNORE_SELECTOR)) return true;
+          if (extraSelector && el.closest(extraSelector)) return true;
+        } catch {}
+        return false;
+      };
+      const bus = {
+        IGNORE_SELECTOR,
+        ROUTE_CHANGE_EVENT,
+        isIgnoredNode,
+        emitRouteChange: (detail) => {
+          if (typeof window.dispatchEvent !== "function") return false;
+          const ev =
+            typeof CustomEvent === "function"
+              ? new CustomEvent(ROUTE_CHANGE_EVENT, { detail: detail ?? null })
+              : { type: ROUTE_CHANGE_EVENT, detail: detail ?? null };
+          window.dispatchEvent(ev);
+          return ev;
+        },
+        onRouteChange: (handler) => {
+          if (typeof handler !== "function") return () => {};
+          window.addEventListener(ROUTE_CHANGE_EVENT, handler);
+          return () => window.removeEventListener(ROUTE_CHANGE_EVENT, handler);
+        },
+        subscribeChildList: (cb, opts = {}) => {
+          if (typeof cb !== "function" || typeof MutationObserver !== "function" || !document.body) return () => {};
+          const mo = new MutationObserver((mutations) => {
+            const added = [];
+            for (const m of mutations) {
+              if (m.type !== "childList" || !m.addedNodes) continue;
+              for (let j = 0; j < m.addedNodes.length; j += 1) {
+                const n = m.addedNodes[j];
+                if (n && !isIgnoredNode(n, opts.ignoreSelector)) added.push(n);
+              }
+            }
+            if (added.length > 0) cb(added);
+          });
+          mo.observe(document.body, { childList: true, subtree: true });
+          return () => mo.disconnect();
+        },
+        subscribeAttributes: (cb, opts = {}) => {
+          if (typeof cb !== "function" || typeof MutationObserver !== "function" || !document.body) return () => {};
+          const mo = new MutationObserver((mutations) => {
+            const matched = [];
+            for (const m of mutations) {
+              if (m.type !== "attributes") continue;
+              if (isIgnoredNode(m.target, opts.ignoreSelector)) continue;
+              matched.push(m);
+            }
+            if (matched.length > 0) cb(matched);
+          });
+          const obsOpts = { attributes: true, subtree: true };
+          if (Array.isArray(opts.attributeFilter) && opts.attributeFilter.length > 0) {
+            obsOpts.attributeFilter = opts.attributeFilter;
+          }
+          mo.observe(document.body, obsOpts);
+          return () => mo.disconnect();
+        },
+      };
+      window.__agyDomBus = bus;
+      return bus;
+    }
+
+    function emitRouteChange(detail) {
+      const bus = getOrInitDomBus();
+      if (bus && typeof bus.emitRouteChange === "function") {
+        return bus.emitRouteChange(detail);
+      }
+      if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+        const ev =
+          typeof CustomEvent === "function"
+            ? new CustomEvent(ROUTE_CHANGE_EVENT, { detail: detail ?? null })
+            : { type: ROUTE_CHANGE_EVENT, detail: detail ?? null };
+        window.dispatchEvent(ev);
+        return ev;
+      }
+      return false;
+    }
+
+    function isRelevantSidebarTarget(target) {
+      if (!target) return false;
+      if (
+        (rootEl && rootEl.contains(target)) ||
+        (menuEl && menuEl.contains(target)) ||
+        (restorePillEl && restorePillEl.contains(target))
+      ) {
+        return false;
+      }
+      if (target?.closest?.(".prose, .markdown")) {
+        return false;
+      }
+      if (lastRenderedTabs.length > 0 && !isInsideNativeSidebar(target)) {
+        return false;
+      }
+      return true;
+    }
+
     function ensureBodyObserver() {
-      if (observer || typeof MutationObserver !== "function" || !document.body) return;
-      observer = new MutationObserver((mutations) => {
-        if (dataOverride && Array.isArray(dataOverride.tabs)) return;
-        for (const m of mutations) {
-          const target = m.target;
-          if (
-            target &&
-            ((rootEl && rootEl.contains(target)) ||
-              (menuEl && menuEl.contains(target)) ||
-              (restorePillEl && restorePillEl.contains(target)))
-          ) {
-            continue;
+      if (!document.body) return;
+      if (unsubBodyChildList || unsubBodyAttributes || observer) return;
+      const bus = getOrInitDomBus();
+      const attrFilter = ["aria-current", "data-active", "data-running", "data-selected", "data-pinned"];
+      if (bus && typeof bus.subscribeChildList === "function") {
+        unsubBodyChildList = bus.subscribeChildList(
+          (addedNodes) => {
+            if (dataOverride && Array.isArray(dataOverride.tabs)) return;
+            for (let i = 0; i < addedNodes.length; i += 1) {
+              if (isRelevantSidebarTarget(addedNodes[i])) {
+                scheduleRefresh();
+                return;
+              }
+            }
+          },
+          { ignoreSelector: ".prose, .markdown" }
+        );
+      }
+      if (bus && typeof bus.subscribeAttributes === "function") {
+        unsubBodyAttributes = bus.subscribeAttributes(
+          (mutations) => {
+            if (dataOverride && Array.isArray(dataOverride.tabs)) return;
+            for (let i = 0; i < mutations.length; i += 1) {
+              if (isRelevantSidebarTarget(mutations[i]?.target)) {
+                scheduleRefresh();
+                return;
+              }
+            }
+          },
+          { ignoreSelector: ".prose, .markdown", attributeFilter: attrFilter }
+        );
+      } else if (typeof MutationObserver === "function") {
+        observer = new MutationObserver((mutations) => {
+          if (dataOverride && Array.isArray(dataOverride.tabs)) return;
+          for (const m of mutations) {
+            if (m.type !== "attributes") continue;
+            if (isRelevantSidebarTarget(m.target)) {
+              scheduleRefresh();
+              return;
+            }
           }
-          if (target?.closest?.(".prose, .markdown")) {
-            continue;
-          }
-          if (lastRenderedTabs.length > 0 && !isInsideNativeSidebar(target)) {
-            continue;
-          }
-          scheduleRefresh();
-          return;
-        }
-      });
-      observer.observe(document.body, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ["aria-current", "data-active", "data-running", "data-selected", "data-pinned"],
-      });
+        });
+        observer.observe(document.body, {
+          attributes: true,
+          subtree: true,
+          attributeFilter: attrFilter,
+        });
+      }
     }
 
     function bindListeners() {
@@ -4821,6 +4949,7 @@
       document.addEventListener("dragend", onDocumentDragEnd, true);
       window.addEventListener("blur", onWindowBlur);
       window.addEventListener("popstate", onLocationChange);
+      window.addEventListener(ROUTE_CHANGE_EVENT, onLocationChange);
       window.addEventListener("resize", onWindowResize);
       window.addEventListener("storage", onStorageChange);
       lastPathname = String(window.location?.pathname || "");
@@ -4873,6 +5002,15 @@
       document.removeEventListener("dragend", onDocumentDragEnd, true);
       window.removeEventListener("blur", onWindowBlur);
       window.removeEventListener("popstate", onLocationChange);
+      window.removeEventListener(ROUTE_CHANGE_EVENT, onLocationChange);
+      if (unsubBodyChildList) {
+        unsubBodyChildList();
+        unsubBodyChildList = null;
+      }
+      if (unsubBodyAttributes) {
+        unsubBodyAttributes();
+        unsubBodyAttributes = null;
+      }
       window.removeEventListener("resize", onWindowResize);
       window.removeEventListener("storage", onStorageChange);
       if (observer) {

@@ -526,6 +526,7 @@ class MultiMonitorController {
     this.saveConfig = typeof opts.saveConfig === "function" ? opts.saveConfig : () => {};
     this.broadcastFn = typeof opts.broadcastFn === "function" ? opts.broadcastFn : () => {};
     this.sendApplyPanesFn = typeof opts.sendApplyPanesFn === "function" ? opts.sendApplyPanesFn : null;
+    this.onHydrateAckFn = typeof opts.onHydrateAckFn === "function" ? opts.onHydrateAckFn : null;
     this.log = typeof opts.log === "function" ? opts.log : () => {};
 
     const loaded = this._readPersistedConfig();
@@ -540,6 +541,20 @@ class MultiMonitorController {
     this.reconcileEpoch = 0;
     this.lastReconcileAt = 0;
     this.settleMs = 500;
+    this.boundsAckFallbackMs = Number.isFinite(Number(opts.boundsAckFallbackMs))
+      ? Math.max(10, Number(opts.boundsAckFallbackMs))
+      : 150;
+    this.boundsAckMaxRetries = Number.isFinite(Number(opts.boundsAckMaxRetries))
+      ? Math.max(0, Math.floor(Number(opts.boundsAckMaxRetries)))
+      : 3;
+    this.hydrateAckTimeoutMs = Number.isFinite(Number(opts.hydrateAckTimeoutMs))
+      ? Math.max(10, Number(opts.hydrateAckTimeoutMs))
+      : 750;
+    this.hydrateAckMaxRetries = Number.isFinite(Number(opts.hydrateAckMaxRetries))
+      ? Math.max(0, Math.floor(Number(opts.hydrateAckMaxRetries)))
+      : 3;
+    this._pendingBoundsAcks = new Map();
+    this._pendingHydrateAcks = new Map();
     this.idleTimer = null;
     this.screenBound = false;
     this.disposed = false;
@@ -648,7 +663,14 @@ class MultiMonitorController {
     this.disposed = true;
     this._stopIdleTimer();
     this._unbindScreenListeners();
+    this._cancelAllPendingBoundsAcks();
+    this._pendingHydrateAcks.clear();
     for (const entry of [...this.entriesByWin.values()]) {
+      if (entry._secondaryRetryTimer) {
+        clearTimeout(entry._secondaryRetryTimer);
+        entry._secondaryRetryTimer = null;
+      }
+      entry._pendingHydrate = null;
       this._cleanupEntryListeners(entry);
     }
     this.entriesByWin.clear();
@@ -909,6 +931,18 @@ class MultiMonitorController {
 
     const onNav = (_ev, navUrl) => {
       syncFromUrl(navUrl);
+      if (
+        this.config.enabled &&
+        entry._pendingHydrate &&
+        !entry._pendingHydrate.acked &&
+        Array.isArray(entry._pendingHydrate.ids) &&
+        entry._pendingHydrate.ids.length > 0
+      ) {
+        const navParsed = parseHubUrlConversations(navUrl);
+        if (navParsed.ids.length === 0 || !sameIdList(navParsed.ids, entry._pendingHydrate.ids)) {
+          this._scheduleHydrateRetry(entry);
+        }
+      }
       this._broadcastState();
     };
     const onLoad = () => {
@@ -981,12 +1015,14 @@ class MultiMonitorController {
 
   detachWindow(win) {
     if (!win) return;
+    this._cancelPendingBoundsAck(win);
     const entry = this.entriesByWin.get(win);
     if (!entry) return;
     if (entry._secondaryRetryTimer) {
       clearTimeout(entry._secondaryRetryTimer);
       entry._secondaryRetryTimer = null;
     }
+    this._clearPendingHydrateForEntry(entry);
     this._cleanupEntryListeners(entry);
     this.entriesByWin.delete(win);
 
@@ -1058,8 +1094,141 @@ class MultiMonitorController {
     }
   }
 
+  _boundsMatch(actual, target, tol = 10) {
+    if (!isValidRect(actual) || !isValidRect(target)) return false;
+    return (
+      Math.abs(actual.x - target.x) <= tol &&
+      Math.abs(actual.y - target.y) <= tol &&
+      Math.abs(actual.width - target.width) <= tol &&
+      Math.abs(actual.height - target.height) <= tol
+    );
+  }
+
+  _cancelPendingBoundsAck(win) {
+    if (!win || !this._pendingBoundsAcks) return;
+    const pending = this._pendingBoundsAcks.get(win);
+    if (!pending) return;
+    this._pendingBoundsAcks.delete(win);
+    if (pending.timer) {
+      clearTimeout(pending.timer);
+      pending.timer = null;
+    }
+    const detach = (emitter, event, fn) => {
+      if (!emitter || !fn) return;
+      if (typeof emitter.off === "function") {
+        emitter.off(event, fn);
+      } else if (typeof emitter.removeListener === "function") {
+        emitter.removeListener(event, fn);
+      }
+    };
+    try {
+      if (!win.isDestroyed?.()) {
+        detach(win, "moved", pending.onEvent);
+        detach(win, "resize", pending.onEvent);
+        detach(win, "closed", pending.onClosed);
+      }
+    } catch {}
+  }
+
+  _cancelAllPendingBoundsAcks() {
+    if (!this._pendingBoundsAcks) return;
+    for (const win of [...this._pendingBoundsAcks.keys()]) {
+      this._cancelPendingBoundsAck(win);
+    }
+  }
+
+  _scheduleBoundsAck(win, target, opts = {}) {
+    this._cancelPendingBoundsAck(win);
+    const tol = Number.isFinite(Number(opts.tol)) ? Number(opts.tol) : 10;
+    const maxRetries = Number.isFinite(Number(opts.maxRetries))
+      ? Math.max(0, Math.floor(Number(opts.maxRetries)))
+      : this.boundsAckMaxRetries;
+    const fallbackMs = Number.isFinite(Number(opts.fallbackMs))
+      ? Math.max(10, Number(opts.fallbackMs))
+      : this.boundsAckFallbackMs;
+    const shouldMaximize = Boolean(opts.maximize);
+
+    const pending = {
+      target,
+      retries: 0,
+      timer: null,
+      onEvent: null,
+      onClosed: null,
+    };
+
+    const finishMaximize = () => {
+      this._cancelPendingBoundsAck(win);
+      if (this.disposed || !win || win.isDestroyed?.()) return;
+      if (shouldMaximize && typeof win.maximize === "function") {
+        try {
+          win.maximize();
+        } catch {}
+      }
+    };
+
+    const armFallback = () => {
+      if (pending.timer) clearTimeout(pending.timer);
+      pending.timer = setTimeout(() => {
+        pending.timer = null;
+        verify("timeout");
+      }, fallbackMs);
+      pending.timer.unref?.();
+    };
+
+    const verify = () => {
+      if (this._pendingBoundsAcks.get(win) !== pending) return;
+      if (this.disposed || !win || win.isDestroyed?.()) {
+        this._cancelPendingBoundsAck(win);
+        return;
+      }
+      if (pending.timer) {
+        clearTimeout(pending.timer);
+        pending.timer = null;
+      }
+      try {
+        const cur = typeof win.getBounds === "function" ? win.getBounds() : null;
+        if (cur && this._boundsMatch(cur, target, tol)) {
+          finishMaximize();
+          return;
+        }
+      } catch {}
+      if (pending.retries < maxRetries) {
+        pending.retries += 1;
+        try {
+          win.setBounds?.(target);
+        } catch {}
+        try {
+          const curAfter = typeof win.getBounds === "function" ? win.getBounds() : null;
+          if (curAfter && this._boundsMatch(curAfter, target, tol)) {
+            finishMaximize();
+            return;
+          }
+        } catch {}
+        armFallback();
+        return;
+      }
+      finishMaximize();
+    };
+
+    pending.onEvent = () => verify("event");
+    pending.onClosed = () => this._cancelPendingBoundsAck(win);
+
+    this._pendingBoundsAcks.set(win, pending);
+    try {
+      if (typeof win.on === "function") {
+        win.on("moved", pending.onEvent);
+        win.on("resize", pending.onEvent);
+      }
+      if (typeof win.once === "function") {
+        win.once("closed", pending.onClosed);
+      }
+    } catch {}
+    armFallback();
+  }
+
   _applyBounds(win, bounds, opts = {}) {
     if (!win || win.isDestroyed?.() || !isValidRect(bounds)) return false;
+    this._cancelPendingBoundsAck(win);
     const shouldMaximize = Boolean(opts && opts.maximize);
     const target = {
       x: Math.round(Number(bounds.x)),
@@ -1074,11 +1243,7 @@ class MultiMonitorController {
       if (typeof win.getBounds === "function") {
         const cur = win.getBounds();
         if (isValidRect(cur)) {
-          alreadyMatched =
-            Math.abs(cur.x - target.x) <= tol &&
-            Math.abs(cur.y - target.y) <= tol &&
-            Math.abs(cur.width - target.width) <= tol &&
-            Math.abs(cur.height - target.height) <= tol;
+          alreadyMatched = this._boundsMatch(cur, target, tol);
         }
       }
       if (alreadyMatched && Boolean(isMax) === shouldMaximize) {
@@ -1096,18 +1261,24 @@ class MultiMonitorController {
         applied = true;
       }
       if (shouldMaximize && typeof win.maximize === "function") {
-        if (!this.electron && process.platform === "linux" && !alreadyMatched) {
-          // On Linux X11/XWayland/KWin, let the WM finish moving the window to Display 2 before maximizing.
-          const deferredTimer = setTimeout(() => {
-            try {
-              if (!win || win.isDestroyed?.()) return;
-              win.setBounds?.(target);
-              win.maximize?.();
-            } catch {}
-          }, 150);
-          deferredTimer.unref?.();
-        } else {
+        let verifiedNow = typeof win.getBounds !== "function";
+        if (!verifiedNow) {
+          try {
+            verifiedNow = this._boundsMatch(win.getBounds(), target, tol);
+          } catch {
+            verifiedNow = true;
+          }
+        }
+        if (verifiedNow) {
           win.maximize();
+        } else {
+          // Wait for moved/resize events (with bounded retries and fallback timer) before maximizing.
+          this._scheduleBoundsAck(win, target, {
+            maximize: true,
+            tol,
+            maxRetries: opts.maxRetries,
+            fallbackMs: opts.fallbackMs,
+          });
         }
         applied = true;
       }
@@ -1118,8 +1289,154 @@ class MultiMonitorController {
     return false;
   }
 
+  _hydrateAckKey(role, epoch) {
+    return `${role || "primary"}:${epoch}`;
+  }
+
+  _clearPendingHydrateForEntry(entry) {
+    if (!entry || !entry._pendingHydrate) return;
+    const prev = entry._pendingHydrate;
+    entry._pendingHydrate = null;
+    if (this._pendingHydrateAcks && Number.isFinite(prev.epoch)) {
+      this._pendingHydrateAcks.delete(this._hydrateAckKey(prev.role || entry.role, prev.epoch));
+    }
+  }
+
+  _trackPendingHydrate(entry, payload) {
+    if (!entry || !payload || typeof payload !== "object") return;
+    const epoch = Number(payload.epoch);
+    const ids = Array.isArray(payload.ids) ? dedupeConversationIds(payload.ids) : [];
+    if (!Number.isFinite(epoch) || epoch <= 0 || ids.length === 0) return;
+    const role = VALID_MONITORS.has(payload.role) ? payload.role : entry.role || "primary";
+    const prevRetries =
+      entry._pendingHydrate &&
+      !entry._pendingHydrate.acked &&
+      payload.reason === entry._pendingHydrate.reason &&
+      sameIdList(entry._pendingHydrate.ids, ids)
+        ? entry._pendingHydrate.retries
+        : 0;
+    this._clearPendingHydrateForEntry(entry);
+    const record = {
+      role,
+      epoch,
+      ids,
+      focusedId: payload.focusedId || ids[0] || null,
+      url: payload.url || "",
+      hideSidebar: Boolean(payload.hideSidebar),
+      reason: payload.reason || "apply",
+      acked: false,
+      retries: prevRetries,
+      sentAt: Date.now(),
+      ackedAt: 0,
+    };
+    entry._pendingHydrate = record;
+    this._pendingHydrateAcks.set(this._hydrateAckKey(role, epoch), record);
+  }
+
+  _scheduleHydrateRetry(entry) {
+    if (!entry || this.disposed || !this.config.enabled || !this._isLiveEntry(entry)) return;
+    if (entry._secondaryRetryTimer) return;
+    entry._secondaryRetryTimer = setTimeout(() => {
+      entry._secondaryRetryTimer = null;
+      if (this.disposed || !this.config.enabled || !this._isLiveEntry(entry)) return;
+      const pending = entry._pendingHydrate;
+      const wc = entry.hubContents;
+      const retryUrl = typeof wc?.getURL === "function" ? wc.getURL() : "";
+      const retryParsed = parseHubUrlConversations(retryUrl);
+      const retryExpected =
+        pending && Array.isArray(pending.ids) && pending.ids.length > 0
+          ? pending.ids
+          : Array.isArray(entry.paneIds) && entry.paneIds.length > 0
+            ? entry.paneIds
+            : entry.role === "secondary"
+              ? this._computeCurrentPartition().secondaryIds || []
+              : [];
+      if (retryExpected.length === 0) return;
+      const urlMatches = retryParsed.ids.length > 0 && sameIdList(retryParsed.ids, retryExpected);
+      if (pending && pending.acked && urlMatches) {
+        return;
+      }
+      if (urlMatches && !pending) {
+        return;
+      }
+      if (pending && pending.retries >= this.hydrateAckMaxRetries) {
+        return;
+      }
+      const nextRetries = pending ? pending.retries + 1 : 1;
+      const focusedId = pending?.focusedId || entry.focusedId || retryExpected[0];
+      const nextRole = entry.role === "secondary" ? "secondary" : "primary";
+      const nextPayload = {
+        role: nextRole,
+        ids: [...retryExpected],
+        focusedId,
+        url: buildHubUrlForConversations(this._resolveBaseOrigin(), retryExpected, focusedId),
+        hideSidebar: nextRole === "secondary" ? this.config.hideSecondarySidebar : false,
+        epoch: ++this.reconcileEpoch,
+        reason: nextRole === "secondary" ? "secondary-loaded" : pending?.reason || "hydrate-retry",
+      };
+      this._sendApplyPanes(entry, nextPayload);
+      if (entry._pendingHydrate) {
+        entry._pendingHydrate.retries = nextRetries;
+      }
+      if (nextRetries < this.hydrateAckMaxRetries) {
+        this._scheduleHydrateRetry(entry);
+      }
+    }, this.hydrateAckTimeoutMs);
+    entry._secondaryRetryTimer.unref?.();
+  }
+
+  ackPaneHydrate(payload) {
+    if (!payload || typeof payload !== "object") return this.getState();
+    const epoch = Number(payload.epoch);
+    if (!Number.isFinite(epoch) || epoch <= 0) return this.getState();
+    const reqRole = VALID_MONITORS.has(payload.role) ? payload.role : null;
+    const reqWinId = payload.windowId !== undefined && payload.windowId !== null ? String(payload.windowId) : null;
+
+    const candidates = [];
+    if (reqRole === "primary" && this.primaryEntry) {
+      candidates.push(this.primaryEntry);
+    } else if (reqRole === "secondary" && this.secondaryEntry) {
+      candidates.push(this.secondaryEntry);
+    } else if (reqWinId !== null) {
+      for (const e of [this.primaryEntry, this.secondaryEntry]) {
+        if (e && String(this._getWindowId(e)) === reqWinId) {
+          candidates.push(e);
+        }
+      }
+    } else {
+      if (this.primaryEntry) candidates.push(this.primaryEntry);
+      if (this.secondaryEntry) candidates.push(this.secondaryEntry);
+    }
+
+    for (const entry of candidates) {
+      const pending = entry._pendingHydrate;
+      if (!pending || pending.epoch !== epoch) continue;
+      pending.acked = true;
+      pending.ackedAt = Date.now();
+      const ackIds = Array.isArray(payload.ids) ? dedupeConversationIds(payload.ids) : pending.ids;
+      this._pendingHydrateAcks.delete(this._hydrateAckKey(pending.role, epoch));
+      if (entry._secondaryRetryTimer) {
+        clearTimeout(entry._secondaryRetryTimer);
+        entry._secondaryRetryTimer = null;
+      }
+      if (this.onHydrateAckFn) {
+        try {
+          this.onHydrateAckFn(entry, {
+            role: pending.role,
+            epoch,
+            ids: ackIds,
+            acked: true,
+            ackedAt: pending.ackedAt,
+          });
+        } catch {}
+      }
+    }
+    return this.getState();
+  }
+
   _sendApplyPanes(entry, payload) {
     if (!entry || !entry.hubContents || entry.hubContents.isDestroyed?.()) return;
+    this._trackPendingHydrate(entry, payload);
     try {
       entry.hubContents.send?.("agy-multimonitor:apply-panes", payload);
     } catch {}
@@ -1298,35 +1615,7 @@ class MultiMonitorController {
                 clearTimeout(entry._secondaryRetryTimer);
                 entry._secondaryRetryTimer = null;
               }
-              entry._secondaryRetryTimer = setTimeout(() => {
-                entry._secondaryRetryTimer = null;
-                if (this.disposed || !this.config.enabled || !this._isLiveEntry(entry)) return;
-                const retryUrl = typeof wc.getURL === "function" ? wc.getURL() : "";
-                const retryParsed = parseHubUrlConversations(retryUrl);
-                const retryExpected =
-                  Array.isArray(entry.paneIds) && entry.paneIds.length > 0
-                    ? entry.paneIds
-                    : this._computeCurrentPartition().secondaryIds || [];
-                if (
-                  retryExpected.length > 0 &&
-                  (retryParsed.ids.length === 0 || !sameIdList(retryParsed.ids, retryExpected))
-                ) {
-                  this._sendApplyPanes(entry, {
-                    role: "secondary",
-                    ids: [...retryExpected],
-                    focusedId: entry.focusedId || retryExpected[0],
-                    url: buildHubUrlForConversations(
-                      this._resolveBaseOrigin(),
-                      retryExpected,
-                      entry.focusedId || retryExpected[0]
-                    ),
-                    hideSidebar: this.config.hideSecondarySidebar,
-                    epoch: ++this.reconcileEpoch,
-                    reason: "secondary-loaded",
-                  });
-                }
-              }, 750);
-              entry._secondaryRetryTimer.unref?.();
+              this._scheduleHydrateRetry(entry);
             };
             wc.once("did-finish-load", onLoaded);
             if (entry._listeners) {

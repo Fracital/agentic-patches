@@ -39,7 +39,6 @@ img[src*="/brain/" i][src$=".gif" i] {
 }
 
 [data-agy-sticker-wrap="1"],
-figure:has(img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i])),
 :is(.prose, .markdown, article) :is(figure, div, button, a, p):has(> img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i])) {
   display: inline-flex !important;
   align-items: center !important;
@@ -66,10 +65,9 @@ figure:has(img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i
 [data-agy-sticker-caption="1"],
 [data-agy-sticker-wrap="1"] figcaption,
 [data-agy-sticker-wrap="1"] > :not(:has(img)):not(img),
-figure:has(img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i])) figcaption,
-figure:has(img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i])) > :not(:has(img)):not(img),
+:is(.prose, .markdown, article) figure:has(> img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i])) figcaption,
 img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i]) + :is(figcaption, span, p, div, small),
-:is(button, a):has(> img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i])) + :is(figcaption, span, p, div, small) {
+:is(.prose, .markdown, article) :is(button, a):has(> img:is([alt^="sticker" i], [src*="/stickers/" i], [src*="NekoWaifu" i], [src*="file_4486" i], [src*="/brain/" i][src$=".gif" i])) + :is(figcaption, span, p, div, small) {
   display: none !important;
 }
 
@@ -653,6 +651,7 @@ body[data-theme="dark"] {
   overflow-y: auto !important;
   overflow-x: hidden;
   overscroll-behavior: contain;
+  contain: layout style;
   padding: 20px 24px;
 }
 
@@ -2185,6 +2184,7 @@ html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
 #agy-models-persona-panel {
   flex: 0 0 auto;
   overflow: visible;
+  contain: layout style;
 }
 
 #agy-appearance-panel[data-agy-prepended="1"] {

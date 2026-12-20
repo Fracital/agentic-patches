@@ -3981,8 +3981,8 @@ class AccountProxyManager {
       }
       this.scheduleRemoteSyncTimer();
       // Warm pooled quota cache immediately on startup so the first fetchAvailableModels
-      // call reports pooled headroom instead of a single depleted account's quota.
-      void this.getUsageSummary(false).catch(() => {});
+      // call reports pooled headroom without blocking cold sends.
+      this.warmCachesOnBoot();
       return {
         port: this.port,
         cloudCodePort: this.cloudCodePort,
@@ -7195,6 +7195,7 @@ class AccountProxyManager {
       }
       if (endpointKind === "availableModels") {
         try {
+          const availStartMs = Date.now();
           const lockEnabled = neonModelLockEnabled;
           const reqUrl = req.url || "/v1internal:fetchAvailableModels";
           const effectiveUa = resolveAntigravityUserAgent(req.headers?.["user-agent"]);
@@ -7226,145 +7227,158 @@ class AccountProxyManager {
             }
             const inFlightPromise = (async () => {
               const googleCandidates = this.chooseCandidateOrder();
-              let effectiveSummary = this.quotaCache?.data || null;
-              if (!effectiveSummary && googleCandidates.length > 1) {
-                let raceTimer = null;
-                effectiveSummary = await Promise.race([
-                  this.getUsageSummary(false).catch(() => null),
-                  new Promise((r) => {
-                    raceTimer = setTimeout(() => r(null), 2500);
-                  }),
-                ]).finally(() => {
-                  if (raceTimer) clearTimeout(raceTimer);
+              // Pure fire-and-forget SWR: never block cold sends waiting on quota summary.
+              const effectiveSummary = this.quotaCache?.data || null;
+              const quotaState = this.triggerQuotaRefreshIfStale();
+              const callFetchModels = (tok, signal) =>
+                httpRequest(`${upstreamBase}${reqUrl}`, {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "User-Agent": effectiveUa,
+                    "X-Aicode-Account-Track": accountTrack,
+                    Authorization: `Bearer ${tok}`,
+                  },
+                  body: fetchModelsPayload,
+                  timeoutMs: AVAILABLE_MODELS_FETCH_TIMEOUT_MS,
+                  signal,
                 });
-              } else if (!this.quotaCache || Date.now() - this.quotaCache.fetchedAt >= QUOTA_CACHE_TTL_MS) {
-                void this.getUsageSummary(false).catch(() => {});
-              }
-              for (const pName of googleCandidates) {
-                let accessToken = null;
-                try {
-                  ({ accessToken } = await this.getFreshAccessToken(pName, false));
-                } catch {
-                  continue;
-                }
-                const callFetchModels = (tok) =>
-                  httpRequest(`${upstreamBase}${reqUrl}`, {
-                    method: "POST",
-                    headers: {
-                      "Content-Type": "application/json",
-                      "User-Agent": effectiveUa,
-                      "X-Aicode-Account-Track": accountTrack,
-                      Authorization: `Bearer ${tok}`,
-                    },
-                    body: fetchModelsPayload,
-                    timeoutMs: 12_000,
-                  });
-                let modelsResp = await callFetchModels(accessToken);
-                if (modelsResp.statusCode === 401) {
+              const hedgeResult = await hedgeFirstSuccess(
+                googleCandidates,
+                async (pName, { signal }) => {
+                  if (signal?.aborted) return null;
+                  let accessToken = null;
                   try {
-                    ({ accessToken } = await this.getFreshAccessToken(pName, true));
-                    modelsResp = await callFetchModels(accessToken);
-                  } catch {}
-                }
-                if (modelsResp.statusCode >= 200 && modelsResp.statusCode < 300) {
-                  let parsed = JSON.parse(modelsResp.body.toString("utf8"));
-                  const hasOrchestrator = (obj) =>
-                    Object.entries(obj?.models || {}).some(([id, entry]) =>
-                      isOrchestratorModelEntry(id, entry)
-                    );
-                  const hasCoreNeonModels = (obj) =>
-                    Boolean(obj?.models?.[NEON_LOCK_DEFAULT_MODEL]) &&
-                    Object.keys(obj?.models || {}).some((id) => /helium/i.test(id)) &&
-                    Object.keys(obj?.models || {}).some((id) => /claude[-_]?sonnet/i.test(id));
-                  const isKeptFamily = (id, entry) =>
-                    isOrchestratorModelEntry(id, entry) ||
-                    /(?:neon|helium|hydrogen|claude)/i.test(String(id || "")) ||
-                    /(?:neon|helium|hydrogen|claude)/i.test(String(entry?.displayName || ""));
-                  const mergeMissingFamilies = (target, donor) => {
-                    if (!donor || typeof donor !== "object") return false;
-                    let added = false;
-                    if (donor.models && typeof donor.models === "object") {
-                      if (!target.models || typeof target.models !== "object") target.models = {};
-                      for (const [mid, mentry] of Object.entries(donor.models)) {
-                        const shouldMerge =
-                          isKeptFamily(mid, mentry) ||
-                          mid === NEON_LOCK_DEFAULT_MODEL ||
-                          isNeonLockAllowedModel(mid, mentry);
-                        if (!Object.prototype.hasOwnProperty.call(target.models, mid) && shouldMerge) {
-                          target.models[mid] = mentry;
-                          if (
-                            !NEON_LOCK_HELIUM_ORCHESTRATOR_RE.test(mid) &&
-                            Array.isArray(target.agentModelSorts?.[0]?.groups?.[0]?.modelIds) &&
-                            !target.agentModelSorts[0].groups[0].modelIds.includes(mid)
-                          ) {
-                            target.agentModelSorts[0].groups[0].modelIds.push(mid);
-                          }
-                          added = true;
-                        }
-                      }
-                    }
-                    if (donor.groupedModels && typeof donor.groupedModels === "object") {
-                      if (!target.groupedModels || typeof target.groupedModels !== "object") target.groupedModels = {};
-                      for (const [gid, gentry] of Object.entries(donor.groupedModels)) {
-                        if (!Object.prototype.hasOwnProperty.call(target.groupedModels, gid) && isKeptFamily(gid, gentry)) {
-                          target.groupedModels[gid] = gentry;
-                          added = true;
-                        }
-                      }
-                    }
-                    return added;
-                  };
-                  if ((!hasOrchestrator(parsed) || !hasCoreNeonModels(parsed)) && Object.keys(parsed.models || {}).length >= 1) {
-                    let extraProbes = 0;
-                    for (const altName of googleCandidates) {
-                      if (altName === pName || extraProbes >= 4) continue;
-                      extraProbes += 1;
-                      try {
-                        const { accessToken: altTok } = await this.getFreshAccessToken(altName, false);
-                        const altResp = await callFetchModels(altTok);
-                        if (altResp.statusCode >= 200 && altResp.statusCode < 300) {
-                          const altParsed = JSON.parse(altResp.body.toString("utf8"));
-                          mergeMissingFamilies(parsed, altParsed);
-                          if (hasOrchestrator(parsed) && hasCoreNeonModels(parsed)) break;
-                        }
-                      } catch {}
-                    }
+                    ({ accessToken } = await this.getFreshAccessToken(pName, false));
+                  } catch {
+                    return null;
                   }
-                  if ((!hasOrchestrator(parsed) || !hasCoreNeonModels(parsed)) && Buffer.isBuffer(this.availableModelsCache?.payloadBuf)) {
+                  if (signal?.aborted) return null;
+                  let modelsResp = await callFetchModels(accessToken, signal);
+                  if (modelsResp.statusCode === 401 && !signal?.aborted) {
                     try {
-                      const prevParsed = JSON.parse(this.availableModelsCache.payloadBuf.toString("utf8"));
-                      mergeMissingFamilies(parsed, prevParsed);
+                      ({ accessToken } = await this.getFreshAccessToken(pName, true));
+                      if (!signal?.aborted) {
+                        modelsResp = await callFetchModels(accessToken, signal);
+                      }
                     } catch {}
                   }
-                  const finalSummary = effectiveSummary || this.quotaCache?.data || null;
-                  const effectiveLockEnabled = this.getAgenticConfig()?.mods?.neonModelLock !== false;
-                  const finalCfgMtime = readConfigMtimeMs();
-                  let merged = mergeAvailableModelsQuota(parsed, finalSummary);
-                  merged = applyDefaultNeonMediumToAvailableModels(merged);
-                  if (effectiveLockEnabled) {
-                    merged = applyNeonModelLockToAvailableModels(merged);
+                  if (modelsResp.statusCode >= 200 && modelsResp.statusCode < 300) {
+                    return { pName, modelsResp };
                   }
-                  const payloadBuf = Buffer.from(JSON.stringify(merged), "utf8");
-                  const cacheEntry = {
-                    fetchedAt: Date.now(),
-                    payloadBuf,
-                    lockEnabled: effectiveLockEnabled,
-                    configMtimeMs: finalCfgMtime,
-                    hadQuotaSummary: Boolean(finalSummary),
-                  };
-                  // Guard against stale overwrites if config or profiles changed while this fetch was in flight.
-                  if (myGen === (this.availableModelsGen || 0)) {
-                    this.availableModelsCache = cacheEntry;
-                    this.lastGoodAvailableModels = {
-                      fetchedAt: cacheEntry.fetchedAt,
-                      payloadBuf: cacheEntry.payloadBuf,
-                      lockEnabled: cacheEntry.lockEnabled,
-                    };
-                  }
-                  return payloadBuf;
+                  return null;
+                },
+                {
+                  staggerMs: AVAILABLE_MODELS_HEDGE_STAGGER_MS,
+                  maxParallel: AVAILABLE_MODELS_HEDGE_MAX_PARALLEL,
+                  isSuccess: (r) => Boolean(r && r.modelsResp && r.modelsResp.statusCode >= 200 && r.modelsResp.statusCode < 300),
                 }
+              );
+              const timing = {
+                quota: quotaState,
+                hedge: hedgeResult.attempts,
+                winnerMs: hedgeResult.winnerMs,
+                durationMs: hedgeResult.durationMs,
+              };
+              if (hedgeResult.ok && hedgeResult.value) {
+                const { pName, modelsResp } = hedgeResult.value;
+                let parsed = JSON.parse(modelsResp.body.toString("utf8"));
+                const hasOrchestrator = (obj) =>
+                  Object.entries(obj?.models || {}).some(([id, entry]) =>
+                    isOrchestratorModelEntry(id, entry)
+                  );
+                const hasCoreNeonModels = (obj) =>
+                  Boolean(obj?.models?.[NEON_LOCK_DEFAULT_MODEL]) &&
+                  Object.keys(obj?.models || {}).some((id) => /helium/i.test(id)) &&
+                  Object.keys(obj?.models || {}).some((id) => /claude[-_]?sonnet/i.test(id));
+                const isKeptFamily = (id, entry) =>
+                  isOrchestratorModelEntry(id, entry) ||
+                  /(?:neon|helium|hydrogen|claude)/i.test(String(id || "")) ||
+                  /(?:neon|helium|hydrogen|claude)/i.test(String(entry?.displayName || ""));
+                const mergeMissingFamilies = (target, donor) => {
+                  if (!donor || typeof donor !== "object") return false;
+                  let added = false;
+                  if (donor.models && typeof donor.models === "object") {
+                    if (!target.models || typeof target.models !== "object") target.models = {};
+                    for (const [mid, mentry] of Object.entries(donor.models)) {
+                      const shouldMerge =
+                        isKeptFamily(mid, mentry) ||
+                        mid === NEON_LOCK_DEFAULT_MODEL ||
+                        isNeonLockAllowedModel(mid, mentry);
+                      if (!Object.prototype.hasOwnProperty.call(target.models, mid) && shouldMerge) {
+                        target.models[mid] = mentry;
+                        if (
+                          !NEON_LOCK_HELIUM_ORCHESTRATOR_RE.test(mid) &&
+                          Array.isArray(target.agentModelSorts?.[0]?.groups?.[0]?.modelIds) &&
+                          !target.agentModelSorts[0].groups[0].modelIds.includes(mid)
+                        ) {
+                          target.agentModelSorts[0].groups[0].modelIds.push(mid);
+                        }
+                        added = true;
+                      }
+                    }
+                  }
+                  if (donor.groupedModels && typeof donor.groupedModels === "object") {
+                    if (!target.groupedModels || typeof target.groupedModels !== "object") target.groupedModels = {};
+                    for (const [gid, gentry] of Object.entries(donor.groupedModels)) {
+                      if (!Object.prototype.hasOwnProperty.call(target.groupedModels, gid) && isKeptFamily(gid, gentry)) {
+                        target.groupedModels[gid] = gentry;
+                        added = true;
+                      }
+                    }
+                  }
+                  return added;
+                };
+                if ((!hasOrchestrator(parsed) || !hasCoreNeonModels(parsed)) && Object.keys(parsed.models || {}).length >= 1) {
+                  let extraProbes = 0;
+                  for (const altName of googleCandidates) {
+                    if (altName === pName || extraProbes >= 4) continue;
+                    extraProbes += 1;
+                    try {
+                      const { accessToken: altTok } = await this.getFreshAccessToken(altName, false);
+                      const altResp = await callFetchModels(altTok);
+                      if (altResp.statusCode >= 200 && altResp.statusCode < 300) {
+                        const altParsed = JSON.parse(altResp.body.toString("utf8"));
+                        mergeMissingFamilies(parsed, altParsed);
+                        if (hasOrchestrator(parsed) && hasCoreNeonModels(parsed)) break;
+                      }
+                    } catch {}
+                  }
+                }
+                if ((!hasOrchestrator(parsed) || !hasCoreNeonModels(parsed)) && Buffer.isBuffer(this.availableModelsCache?.payloadBuf)) {
+                  try {
+                    const prevParsed = JSON.parse(this.availableModelsCache.payloadBuf.toString("utf8"));
+                    mergeMissingFamilies(parsed, prevParsed);
+                  } catch {}
+                }
+                const finalSummary = effectiveSummary || this.quotaCache?.data || null;
+                const effectiveLockEnabled = this.getAgenticConfig()?.mods?.neonModelLock !== false;
+                const finalCfgMtime = readConfigMtimeMs();
+                let merged = mergeAvailableModelsQuota(parsed, finalSummary);
+                merged = applyDefaultNeonMediumToAvailableModels(merged);
+                if (effectiveLockEnabled) {
+                  merged = applyNeonModelLockToAvailableModels(merged);
+                }
+                const payloadBuf = Buffer.from(JSON.stringify(merged), "utf8");
+                const cacheEntry = {
+                  fetchedAt: Date.now(),
+                  payloadBuf,
+                  lockEnabled: effectiveLockEnabled,
+                  configMtimeMs: finalCfgMtime,
+                  hadQuotaSummary: Boolean(finalSummary),
+                };
+                // Guard against stale overwrites if config or profiles changed while this fetch was in flight.
+                if (myGen === (this.availableModelsGen || 0)) {
+                  this.availableModelsCache = cacheEntry;
+                  this.lastGoodAvailableModels = {
+                    fetchedAt: cacheEntry.fetchedAt,
+                    payloadBuf: cacheEntry.payloadBuf,
+                    lockEnabled: cacheEntry.lockEnabled,
+                  };
+                }
+                return { payloadBuf, timing };
               }
-              return null;
+              return { payloadBuf: null, timing };
             })().finally(() => {
               if (this.availableModelsInFlight === inFlightPromise) {
                 this.availableModelsInFlight = null;
@@ -7389,23 +7403,39 @@ class AccountProxyManager {
             if (cacheStatus === "stale") {
               void refreshAvailableModels().catch(() => {});
             }
+            const quotaState = this.triggerQuotaRefreshIfStale();
+            const timingHeader = formatAgyTimingHeader({
+              cache: cacheStatus,
+              total: Date.now() - availStartMs,
+              quota: quotaState,
+            });
             res.writeHead(200, {
               "Content-Type": "application/json; charset=utf-8",
               "Content-Length": String(cached.payloadBuf.length),
               "X-Agy-Combined-Quota": "1",
               "X-Agy-Models-Cache": cacheStatus,
+              ...(timingHeader ? { "X-Agy-Timing": timingHeader } : {}),
             });
             res.end(cached.payloadBuf);
             return;
           }
 
-          const freshBuf = await refreshAvailableModels();
+          const freshResult = await refreshAvailableModels();
+          const freshBuf = freshResult?.payloadBuf || null;
           if (freshBuf) {
+            const timingHeader = formatAgyTimingHeader({
+              cache: "miss",
+              total: Date.now() - availStartMs,
+              quota: freshResult?.timing?.quota,
+              hedge: freshResult?.timing?.hedge,
+              winnerMs: freshResult?.timing?.winnerMs,
+            });
             res.writeHead(200, {
               "Content-Type": "application/json; charset=utf-8",
               "Content-Length": String(freshBuf.length),
               "X-Agy-Combined-Quota": "1",
               "X-Agy-Models-Cache": "miss",
+              ...(timingHeader ? { "X-Agy-Timing": timingHeader } : {}),
             });
             res.end(freshBuf);
             return;
@@ -7418,11 +7448,18 @@ class AccountProxyManager {
             Buffer.isBuffer(fallbackModels.payloadBuf) &&
             Date.now() - (fallbackModels.fetchedAt || 0) < 10 * 60_000
           ) {
+            const timingHeader = formatAgyTimingHeader({
+              cache: "fallback",
+              total: Date.now() - availStartMs,
+              quota: freshResult?.timing?.quota,
+              hedge: freshResult?.timing?.hedge,
+            });
             res.writeHead(200, {
               "Content-Type": "application/json; charset=utf-8",
               "Content-Length": String(fallbackModels.payloadBuf.length),
               "X-Agy-Combined-Quota": "1",
               "X-Agy-Models-Cache": "fallback",
+              ...(timingHeader ? { "X-Agy-Timing": timingHeader } : {}),
             });
             res.end(fallbackModels.payloadBuf);
             return;
@@ -7883,6 +7920,21 @@ class AccountProxyManager {
       }
       upReq.end();
     });
+  }
+
+  triggerQuotaRefreshIfStale() {
+    const cache = this.quotaCache;
+    if (cache && Date.now() - cache.fetchedAt < QUOTA_CACHE_TTL_MS) {
+      return "hit";
+    }
+    if (!this.quotaInFlight) {
+      void this.getUsageSummary(false).catch(() => {});
+    }
+    return cache?.data ? "stale" : "miss";
+  }
+
+  warmCachesOnBoot() {
+    return this.triggerQuotaRefreshIfStale();
   }
 
   async getUsageSummary(forceRefresh = false) {
@@ -9488,19 +9540,181 @@ function sanitizeResponseHeaders(headers) {
   return out;
 }
 
+const AVAILABLE_MODELS_FETCH_TIMEOUT_MS = 12_000;
+const AVAILABLE_MODELS_HEDGE_STAGGER_MS = 250;
+const AVAILABLE_MODELS_HEDGE_MAX_PARALLEL = 3;
+
+function formatAgyTimingHeader(timing) {
+  if (!timing || typeof timing !== "object") return "";
+  const parts = [];
+  for (const [k, v] of Object.entries(timing)) {
+    if (v === undefined || v === null || v === "") continue;
+    const key = String(k).replace(/[^a-zA-Z0-9_-]/g, "");
+    if (!key) continue;
+    if (typeof v === "number" && Number.isFinite(v)) {
+      parts.push(`${key}=${Math.max(0, Math.round(v))}`);
+    } else {
+      const val = String(v).replace(/[;,\s=]+/g, "_");
+      if (val) parts.push(`${key}=${val}`);
+    }
+  }
+  return parts.join("; ");
+}
+
+function hedgeFirstSuccess(candidates, worker, opts = {}) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  if (list.length === 0) {
+    return Promise.resolve({
+      ok: false,
+      value: null,
+      winner: null,
+      winnerIndex: -1,
+      attempts: 0,
+      winnerMs: 0,
+      durationMs: 0,
+    });
+  }
+  const staggerMs = Math.max(0, Number.isFinite(opts.staggerMs) ? opts.staggerMs : AVAILABLE_MODELS_HEDGE_STAGGER_MS);
+  const maxParallel = Math.max(
+    1,
+    Math.min(list.length, Number.isFinite(opts.maxParallel) ? Math.floor(opts.maxParallel) : AVAILABLE_MODELS_HEDGE_MAX_PARALLEL)
+  );
+  const isSuccess = typeof opts.isSuccess === "function" ? opts.isSuccess : (val) => Boolean(val);
+  const startedAt = Date.now();
+
+  return new Promise((resolve) => {
+    const controllers = new Map();
+    let inFlight = 0;
+    let nextIdx = 0;
+    let completed = 0;
+    let attempts = 0;
+    let settled = false;
+    let staggerTimer = null;
+
+    const clearStagger = () => {
+      if (staggerTimer !== null) {
+        clearTimeout(staggerTimer);
+        staggerTimer = null;
+      }
+    };
+
+    const abortLosers = (keepIdx) => {
+      for (const [idx, ctrl] of controllers.entries()) {
+        if (idx !== keepIdx && !ctrl.signal.aborted) {
+          try {
+            ctrl.abort();
+          } catch {}
+        }
+      }
+    };
+
+    const scheduleNext = () => {
+      if (settled || staggerTimer !== null) return;
+      if (nextIdx >= list.length || inFlight >= maxParallel) return;
+      staggerTimer = setTimeout(() => {
+        staggerTimer = null;
+        launchNext();
+      }, staggerMs);
+      if (typeof staggerTimer.unref === "function") {
+        staggerTimer.unref();
+      }
+    };
+
+    const finishFailure = () => {
+      if (settled) return;
+      settled = true;
+      clearStagger();
+      resolve({
+        ok: false,
+        value: null,
+        winner: null,
+        winnerIndex: -1,
+        attempts,
+        winnerMs: 0,
+        durationMs: Date.now() - startedAt,
+      });
+    };
+
+    const onCandidateDone = (idx, candidate, ok, val) => {
+      inFlight -= 1;
+      completed += 1;
+      if (settled) return;
+      if (ok) {
+        settled = true;
+        clearStagger();
+        abortLosers(idx);
+        const elapsed = Date.now() - startedAt;
+        resolve({
+          ok: true,
+          value: val,
+          winner: candidate,
+          winnerIndex: idx,
+          attempts,
+          winnerMs: elapsed,
+          durationMs: elapsed,
+        });
+        return;
+      }
+      clearStagger();
+      if (nextIdx < list.length && inFlight < maxParallel) {
+        launchNext();
+      } else if (completed >= list.length && nextIdx >= list.length) {
+        finishFailure();
+      }
+    };
+
+    const launchNext = () => {
+      if (settled || nextIdx >= list.length || inFlight >= maxParallel) return;
+      const idx = nextIdx++;
+      const candidate = list[idx];
+      attempts += 1;
+      inFlight += 1;
+      const ctrl = new AbortController();
+      controllers.set(idx, ctrl);
+      scheduleNext();
+      Promise.resolve()
+        .then(() => worker(candidate, { index: idx, attempt: attempts, signal: ctrl.signal }))
+        .then(
+          (val) => onCandidateDone(idx, candidate, Boolean(isSuccess(val)), val),
+          () => onCandidateDone(idx, candidate, false, null)
+        );
+    };
+
+    launchNext();
+  });
+}
+
 function httpRequest(urlStr, opts = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
+    const signal = opts.signal || null;
+    if (signal?.aborted) {
+      const err = new Error("Request aborted");
+      err.name = "AbortError";
+      reject(err);
+      return;
+    }
     const u = new URL(urlStr);
     const mod = u.protocol === "https:" ? https : http;
+    let onAbort = null;
+    const cleanupAbort = () => {
+      if (signal && onAbort) {
+        try {
+          signal.removeEventListener("abort", onAbort);
+        } catch {}
+        onAbort = null;
+      }
+    };
     const settleResolve = (val) => {
       if (settled) return;
       settled = true;
+      cleanupAbort();
       resolve(val);
     };
     const settleReject = (err) => {
       if (settled) return;
       settled = true;
+      cleanupAbort();
       reject(err);
     };
     const req = mod.request(
@@ -9535,6 +9749,17 @@ function httpRequest(urlStr, opts = {}) {
         });
       }
     );
+    if (signal) {
+      onAbort = () => {
+        const err = new Error("Request aborted");
+        err.name = "AbortError";
+        try {
+          req.destroy(err);
+        } catch {}
+        settleReject(err);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
     req.setTimeout(opts.timeoutMs || 10_000, () => {
       req.destroy(new Error("Request timeout"));
     });
@@ -10595,5 +10820,9 @@ module.exports = {
   applySystemPromptOverrides,
   applySystemPromptOverridesToGeminiBody,
   mutateSystemPromptsStore,
+  formatAgyTimingHeader,
+  hedgeFirstSuccess,
+  AVAILABLE_MODELS_HEDGE_STAGGER_MS,
+  AVAILABLE_MODELS_HEDGE_MAX_PARALLEL,
   REMOTE_SYNC_PY: REMOTE_SYNC_PY_SCRIPT,
 };
