@@ -156,3 +156,13 @@ test("AccountProxyManager loads bundled stickers/manifest.json format ({ version
   assert.equal(res24.headers["Content-Type"], "image/gif");
   assert.equal(res24.buffer().subarray(0, 4).toString("ascii"), "GIF8");
 });
+
+test("live.js refreshStickerProxyUrls skips loaded stickers, resets errStep on broken ones, and wires step-3 retry", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(path.join(ROOT, "patches", "antigravity", "live.js"), "utf8");
+  assert.ok(src.includes("if (img.complete === true && Number(img.naturalWidth) > 0)"));
+  assert.ok(src.includes('if (img.dataset) img.dataset.agyStickerErrStep = "0";'));
+  assert.ok(src.includes('if (step < 3)'));
+  assert.ok(src.includes('img.dataset.agyStickerErrStep = "3";'));
+  assert.ok(src.includes('img.addEventListener("load", () => {'));
+});

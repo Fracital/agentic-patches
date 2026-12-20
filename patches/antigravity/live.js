@@ -669,12 +669,16 @@
     const imgs = root.querySelectorAll('img[data-agy-sticker="1"], img[src*="/_agy/stickers/"]');
     for (let i = 0; i < imgs.length; i += 1) {
       const img = imgs[i];
+      if (img.complete === true && Number(img.naturalWidth) > 0) {
+        continue;
+      }
       const curSrc = img.getAttribute?.("src") || "";
       const proxyMatch = curSrc.match(/\/_agy\/stickers\/([^/?#]+)/i);
       const target = proxyMatch ? proxyMatch[1] : resolveStickerFallbackTarget(curSrc, img.getAttribute?.("alt") || "");
       if (!target) continue;
       const nextUrl = resolveStickerProxyUrl(target);
       if (nextUrl && curSrc !== nextUrl) {
+        if (img.dataset) img.dataset.agyStickerErrStep = "0";
         img.setAttribute("src", nextUrl);
         updated += 1;
       }
@@ -808,6 +812,21 @@
           return true;
         }
       }
+      if (step < 3) {
+        const target = resolveStickerFallbackTarget(curSrc, curAlt) || curAlt;
+        const proxyRetryBase = resolveStickerProxyUrl(target);
+        const cdnRetry = resolveStickerCdnUrl(curSrc) || resolveStickerCdnUrl(curAlt);
+        const retryUrl = proxyRetryBase ? `${proxyRetryBase}?_r=1` : cdnRetry;
+        if (retryUrl && typeof setTimeout === "function") {
+          if (img.dataset) img.dataset.agyStickerErrStep = "3";
+          setTimeout(() => {
+            if (img.isConnected !== false && img.complete && Number(img.naturalWidth) === 0) {
+              img.setAttribute("src", retryUrl);
+            }
+          }, 1500);
+          return true;
+        }
+      }
       return false;
     };
 
@@ -815,6 +834,9 @@
       img.dataset.agyStickerFallback = "1";
       img.addEventListener("error", () => {
         applyStickerErrorFallback();
+      });
+      img.addEventListener("load", () => {
+        if (img.dataset) img.dataset.agyStickerErrStep = "0";
       });
     }
 
