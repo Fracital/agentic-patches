@@ -372,3 +372,47 @@ test("static perf gate: multiMonitor.js has no blind 150ms linux move timer", ()
     "multiMonitor.js must not use a blind 150ms !this.electron && process.platform === 'linux' move timer"
   );
 });
+
+test("isDiscardedGenerationResponse detects discarded finishReason, blockReason, and empty candidates", async () => {
+  const { isDiscardedGenerationResponse } = await import("../patches/antigravity/accountProxy.js");
+  assert.equal(
+    isDiscardedGenerationResponse(200, '{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL"}]}'),
+    true
+  );
+  assert.equal(
+    isDiscardedGenerationResponse(200, 'data: {"response":{"candidates":[{"finishReason":"UNEXPECTED_TOOL_CALL"}]}}'),
+    true
+  );
+  assert.equal(
+    isDiscardedGenerationResponse(200, '{"promptFeedback":{"blockReason":"SAFETY"}}'),
+    true
+  );
+  assert.equal(
+    isDiscardedGenerationResponse(200, '{"candidates":[]}'),
+    true
+  );
+  assert.equal(
+    isDiscardedGenerationResponse(200, '{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'),
+    false
+  );
+  assert.equal(
+    isDiscardedGenerationResponse(200, '{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"cut"}]}}]}'),
+    false
+  );
+  assert.equal(
+    isDiscardedGenerationResponse(200, '{"promptFeedback":{"blockReason":"BLOCK_REASON_UNSPECIFIED"}}'),
+    false
+  );
+  assert.equal(
+    isDiscardedGenerationResponse(500, '{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL"}]}'),
+    false
+  );
+});
+
+test("live.js wires bounded autoRecoverGenerationErrors watchdog", () => {
+  const src = readPatchFile("live.js");
+  assert.ok(src.includes("function autoRecoverGenerationErrors()"));
+  assert.ok(src.includes("autoRecoverGenerationErrors();"));
+  assert.ok(src.includes("AUTO_RETRY_MAX_PER_WINDOW = 3"));
+  assert.ok(src.includes("AUTO_RETRY_WINDOW_MS = 5 * 60 * 1000"));
+});

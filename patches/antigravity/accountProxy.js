@@ -7472,6 +7472,7 @@ class AccountProxyManager {
     const transientRetried = new Set();
     const transient503Count = new Map();
     let fellBackToGemini = false;
+    let discardedGenRetries = 0;
     const profileByName = new Map(discoverProfiles().profiles.map((x) => [x.name, x]));
 
     for (let idx = 0; idx < candidates.length; idx++) {
@@ -7693,6 +7694,37 @@ class AccountProxyManager {
             continue;
           }
         }
+      }
+
+      if (
+        isGenerateEndpoint &&
+        !rateLimited &&
+        !suspended &&
+        !modelUnavailable &&
+        discardedGenRetries < 2 &&
+        isDiscardedGenerationResponse(attempt.statusCode, attempt.initialDecodedText)
+      ) {
+        discardedGenRetries += 1;
+        if (reqBody && reqBody.length > 0) {
+          try {
+            const parsed = JSON.parse(reqBody.toString("utf8"));
+            if (parsed && typeof parsed === "object") {
+              stripThoughtSignaturesFromParsedBody(parsed);
+              reqBody = Buffer.from(JSON.stringify(parsed), "utf8");
+            }
+          } catch {}
+        }
+        attempt.abort?.();
+        const stillConnected = await this.waitWithDisconnectAbort(
+          res,
+          discardedGenRetries === 1 ? 350 : 700
+        );
+        if (!stillConnected) return;
+        if (hasMoreCandidates) {
+          continue;
+        }
+        idx -= 1;
+        continue;
       }
 
       if (attempt.statusCode >= 200 && attempt.statusCode < 300 && !rateLimited && !suspended) {
@@ -8585,6 +8617,21 @@ function isModelUnavailableResponse(statusCode, bodyText) {
   if (statusCode === 400 && bodyText) {
     return MODEL_UNAVAILABLE_400_RE.test(bodyText);
   }
+  return false;
+}
+
+const DISCARDED_FINISH_REASON_RE =
+  /"finishReason"\s*:\s*"(MALFORMED_FUNCTION_CALL|UNEXPECTED_TOOL_CALL|RECITATION|SAFETY|OTHER|PROHIBITED_CONTENT|BLOCKLIST|SPII)"/i;
+const DISCARDED_BLOCK_REASON_RE =
+  /"blockReason"\s*:\s*"(?!BLOCK_REASON_UNSPECIFIED)[^"]+"/i;
+const EMPTY_CANDIDATES_RE = /"candidates"\s*:\s*\[\s*\]/;
+
+function isDiscardedGenerationResponse(statusCode, bodyText) {
+  if (statusCode < 200 || statusCode >= 300) return false;
+  if (!bodyText || typeof bodyText !== "string") return false;
+  if (DISCARDED_FINISH_REASON_RE.test(bodyText)) return true;
+  if (DISCARDED_BLOCK_REASON_RE.test(bodyText)) return true;
+  if (EMPTY_CANDIDATES_RE.test(bodyText) && !bodyText.includes('"parts"')) return true;
   return false;
 }
 
@@ -10765,6 +10812,7 @@ module.exports = {
   decryptChromiumLinuxCookieValue,
   isRateLimitResponse,
   isModelUnavailableResponse,
+  isDiscardedGenerationResponse,
   parseCooldownMs,
   buildCombinedQuotaResponse,
   buildMergedBucketDescription,

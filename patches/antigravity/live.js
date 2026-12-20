@@ -13861,10 +13861,62 @@ html.agy-custom-theme-active .agy-btn-primary {
     collabSync.reposition();
     enhanceOpenModelDropdown();
     enhanceOpenUsagePopup();
+    autoRecoverGenerationErrors();
     if (document.querySelector(`${SLASH_MENU_CONTAINER_SELECTOR}, ${SLASH_MENU_EXPLICIT_ITEM_SELECTOR}`)) {
       enhanceBluntRotationSlashItems(document);
     }
     syncComposerModelTriggerLabel();
+  }
+
+  const autoRetryHistoryByConv = new Map();
+  const AUTO_RETRY_MAX_PER_WINDOW = 3;
+  const AUTO_RETRY_WINDOW_MS = 5 * 60 * 1000;
+  const AUTO_RETRY_ERR_RE =
+    /A response attempt was discarded due to a generation error|Output retries exhausted|agent executor error/i;
+
+  function autoRecoverGenerationErrors() {
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+    const buttons = document.querySelectorAll("button");
+    if (!buttons || buttons.length === 0) return;
+    const retryButtons = [];
+    for (const btn of buttons) {
+      if (!btn || btn.disabled || btn.hidden) continue;
+      if (!/^retry$/i.test(String(btn.textContent || "").trim())) continue;
+      retryButtons.push(btn);
+    }
+    if (retryButtons.length === 0) return;
+
+    const convKey = (typeof getActiveConversationId === "function" ? getActiveConversationId() : "") || "__global__";
+    const now = Date.now();
+    const recent = (autoRetryHistoryByConv.get(convKey) || []).filter((ts) => now - ts < AUTO_RETRY_WINDOW_MS);
+
+    for (const btn of retryButtons) {
+      let container = null;
+      let cur = btn.parentElement;
+      for (let depth = 0; depth < 6 && cur; depth += 1) {
+        const text = String(cur.textContent || "");
+        if (text.length > 10 && text.length < 4000 && AUTO_RETRY_ERR_RE.test(text)) {
+          container = cur;
+          break;
+        }
+        cur = cur.parentElement;
+      }
+      if (!container) continue;
+      if (container.dataset?.agyAutoRetried === "1" || container.dataset?.agyAutoRetried === "cap") continue;
+      if (recent.length >= AUTO_RETRY_MAX_PER_WINDOW) {
+        if (container.dataset) container.dataset.agyAutoRetried = "cap";
+        autoRetryHistoryByConv.set(convKey, recent);
+        return;
+      }
+      recent.push(now);
+      autoRetryHistoryByConv.set(convKey, recent);
+      if (container.dataset) container.dataset.agyAutoRetried = "1";
+      setTimeout(() => {
+        if (btn.isConnected && !btn.disabled) {
+          btn.click();
+        }
+      }, 1200);
+    }
   }
 
   function scheduleDomScan(urgent = false) {
