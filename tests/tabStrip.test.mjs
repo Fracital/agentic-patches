@@ -2422,3 +2422,81 @@ test("tabStrip cross-monitor pointer drag and anti-accidental split-pull guards 
   assert.ok(src.includes("stripRect.bottom + 64"));
   assert.ok(src.includes("Unsplit to Only This Tab"));
 });
+
+test("syncNativeSidebarPinnedOrder skips bare outside elements and mixed heading containers", () => {
+  const env = createMockDomEnv();
+  // Bare [data-cascade-id] elements outside any sidebar must never be reordered.
+  const mainPane = env.document.createElement("div");
+  const paneA = env.document.createElement("div");
+  paneA.setAttribute("data-cascade-id", "oa");
+  paneA.setAttribute("data-pinned", "true");
+  const paneB = env.document.createElement("div");
+  paneB.setAttribute("data-cascade-id", "ob");
+  paneB.setAttribute("data-pinned", "true");
+  mainPane.appendChild(paneA);
+  mainPane.appendChild(paneB);
+  env.document.body.appendChild(mainPane);
+
+  // Mixed container with heading + pinned rows inside sidebar must never receive data-agy-pinned-order.
+  const nav = env.document.createElement("div");
+  nav.setAttribute("role", "navigation");
+  nav.setAttribute("aria-label", "Sidebar");
+  const mixedWrap = env.document.createElement("div");
+  const heading = env.document.createElement("h3");
+  heading.textContent = "Pinned";
+  const rowA = env.document.createElement("div");
+  rowA.setAttribute("data-testid", "conversation-list-row");
+  rowA.setAttribute("data-cascade-id", "ma");
+  rowA.setAttribute("data-pinned", "true");
+  const rowB = env.document.createElement("div");
+  rowB.setAttribute("data-testid", "conversation-list-row");
+  rowB.setAttribute("data-cascade-id", "mb");
+  rowB.setAttribute("data-pinned", "true");
+  mixedWrap.appendChild(heading);
+  mixedWrap.appendChild(rowA);
+  mixedWrap.appendChild(rowB);
+  nav.appendChild(mixedWrap);
+  env.document.body.appendChild(nav);
+
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: true,
+      sidebarPosition: "left",
+      tabOrder: ["mb", "ma", "ob", "oa"],
+    },
+  });
+  assert.equal(mainPane.dataset.agyPinnedOrder, undefined);
+  assert.equal(mixedWrap.dataset.agyPinnedOrder, undefined);
+  assert.equal(rowA.style.order, undefined);
+  assert.equal(rowB.style.order, undefined);
+  env.api.destroy();
+});
+
+test("destroy({ preserveLayout: true }) keeps html layout attrs while bare destroy() clears them", () => {
+  const env = createMockDomEnv();
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: true,
+      sidebarPosition: "left",
+    },
+  });
+  const docEl = env.document.documentElement;
+  assert.equal(docEl.dataset.agyTabbarEnabled, "1");
+  assert.equal(docEl.dataset.agySidebarVisible, "1");
+  assert.equal(docEl.dataset.agySidebarSide, "left");
+
+  env.api.destroy({ preserveLayout: true });
+  assert.equal(docEl.dataset.agyTabbarEnabled, "1");
+  assert.equal(docEl.dataset.agySidebarVisible, "1");
+  assert.equal(docEl.dataset.agySidebarSide, "left");
+
+  env.api.init();
+  env.api.destroy();
+  assert.equal(docEl.dataset.agyTabbarEnabled, undefined);
+  assert.equal(docEl.dataset.agySidebarVisible, undefined);
+  assert.equal(docEl.dataset.agySidebarSide, undefined);
+});

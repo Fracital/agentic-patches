@@ -1754,7 +1754,36 @@
           }
         }
         if (hasMainSibling) {
-          if (parent.dataset && parent.dataset.agyNativeShell !== "1") parent.dataset.agyNativeShell = "1";
+          const isUnsafeShell =
+            parent === document.body ||
+            parent === document.documentElement ||
+            parent.id === "root" ||
+            parent.getAttribute?.("role") === "dialog";
+          let isHorizontalShell = parent.getAttribute?.("data-testid") === "sidebar-split";
+          if (!isHorizontalShell && typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+            try {
+              const pStyle = window.getComputedStyle(parent);
+              const display = String(pStyle?.display || "");
+              const flexDir = String(pStyle?.flexDirection || "");
+              if ((display.includes("flex") && flexDir.startsWith("row")) || display.includes("grid")) {
+                isHorizontalShell = true;
+              }
+            } catch (_err) {}
+          } else if (!isHorizontalShell) {
+            isHorizontalShell = true;
+          }
+          if (!isUnsafeShell && !isHorizontalShell) {
+            for (const sib of siblings) {
+              if (sib === wrap) continue;
+              if (sib.querySelector?.('[data-testid="pane-titlebar-toolbar"], main, [role="main"]')) {
+                isHorizontalShell = true;
+                break;
+              }
+            }
+          }
+          if (!isUnsafeShell && isHorizontalShell && parent.dataset && parent.dataset.agyNativeShell !== "1") {
+            parent.dataset.agyNativeShell = "1";
+          }
           if (wrap.dataset && wrap.dataset.agyNativeSidebarWrap !== "1") wrap.dataset.agyNativeSidebarWrap = "1";
           const nextSib = wrap.nextElementSibling;
           if (nextSib && nextSib.dataset) {
@@ -1764,7 +1793,7 @@
               nextSib.dataset.agyNativeSidebarResizer = "1";
             }
           }
-          cachedSidebarShell = { shell: parent, wrap, nav };
+          cachedSidebarShell = { shell: !isUnsafeShell && isHorizontalShell ? parent : null, wrap, nav };
           return cachedSidebarShell;
         }
         wrap = parent;
@@ -2563,16 +2592,76 @@
       const list = Array.isArray(orderedIds) ? orderedIds.map((x) => normalizeId(x)).filter(Boolean) : [];
       if (list.length === 0) return;
 
-      let rows = [];
-      try {
-        rows = Array.from(
-          document.querySelectorAll(
-            '[data-testid="conversation-row-sidebar"], [data-testid="conversation-list-row"], [data-cascade-id], [data-conv-id], [data-conversation-id]'
-          )
-        );
-      } catch (_err) {
-        rows = [];
+      function querySidebarRows() {
+        const rowSelector =
+          '[data-testid="conversation-row-sidebar"], [data-testid="conversation-list-row"]';
+        const fallbackSelector =
+          '[data-cascade-id], [data-conv-id], [data-conversation-id]';
+        const sidebarRoots = getNativeSidebarElements();
+        const collected = [];
+        const seenEl = new Set();
+        const pushFrom = (root, sel) => {
+          if (!root || typeof root.querySelectorAll !== "function") return;
+          let found = [];
+          try {
+            found = Array.from(root.querySelectorAll(sel));
+          } catch (_err) {
+            found = [];
+          }
+          for (const el of found) {
+            if (!el || seenEl.has(el)) continue;
+            seenEl.add(el);
+            collected.push(el);
+          }
+        };
+        if (sidebarRoots.length > 0) {
+          for (const sr of sidebarRoots) {
+            pushFrom(sr, rowSelector);
+          }
+          if (collected.length === 0) {
+            for (const sr of sidebarRoots) {
+              pushFrom(sr, fallbackSelector);
+            }
+          }
+          return collected;
+        }
+        // Synthetic test DOMs may mount rows directly without [role="navigation"]; never match bare [data-cascade-id] globally.
+        pushFrom(document, rowSelector);
+        return collected;
       }
+
+      function isSafeReorderContainer(container, matchedItems) {
+        if (!container) return false;
+        if (
+          container === document.body ||
+          container === document.documentElement ||
+          container.getAttribute?.("role") === "navigation" ||
+          container.getAttribute?.("role") === "dialog" ||
+          container.dataset?.agyNativeShell === "1" ||
+          container.dataset?.agyNativeSidebarWrap === "1"
+        ) {
+          return false;
+        }
+        const kids = container.children;
+        if (kids && kids.length > 0) {
+          const allowed = matchedItems instanceof Set ? matchedItems : new Set(matchedItems);
+          for (let i = 0; i < kids.length; i += 1) {
+            const child = kids[i];
+            if (child && !allowed.has(child)) {
+              return false;
+            }
+          }
+        }
+        if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+          try {
+            const flexDir = String(window.getComputedStyle(container)?.flexDirection || "");
+            if (flexDir.startsWith("row")) return false;
+          } catch (_err) {}
+        }
+        return true;
+      }
+
+      const rows = querySidebarRows();
       if (!rows.length) return;
 
       const pinnedEntries = [];
@@ -2646,6 +2735,8 @@
 
       const matching = resolved.filter((r) => r.parent === container);
       if (matching.length < 2) return;
+      const matchedItemSet = new Set(matching.map((m) => m.item));
+      if (!isSafeReorderContainer(container, matchedItemSet)) return;
 
       // Use CSS flex order so React's DOM child list is never mutated.
       if (container.dataset) {
@@ -2681,13 +2772,24 @@
       if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
       const list = Array.isArray(orderedIds) ? uniqueStringList(orderedIds) : [];
       if (list.length < 2) return;
+      const rowSelector =
+        '[data-testid="conversation-row-sidebar"], [data-testid="conversation-list-row"]';
+      const sidebarRoots = getNativeSidebarElements();
       let rows = [];
       try {
-        rows = Array.from(
-          document.querySelectorAll(
-            '[data-testid="conversation-row-sidebar"], [data-testid="conversation-list-row"]'
-          )
-        );
+        if (sidebarRoots.length > 0) {
+          const seenEl = new Set();
+          for (const sr of sidebarRoots) {
+            if (!sr || typeof sr.querySelectorAll !== "function") continue;
+            for (const el of sr.querySelectorAll(rowSelector)) {
+              if (!el || seenEl.has(el)) continue;
+              seenEl.add(el);
+              rows.push(el);
+            }
+          }
+        } else {
+          rows = Array.from(document.querySelectorAll(rowSelector));
+        }
       } catch (_err) {
         return;
       }
@@ -2708,6 +2810,34 @@
       }
       for (const [parent, entries] of byParent.entries()) {
         if (entries.length < 2) continue;
+        if (
+          parent === document.body ||
+          parent === document.documentElement ||
+          parent.getAttribute?.("role") === "navigation" ||
+          parent.getAttribute?.("role") === "dialog" ||
+          parent.dataset?.agyNativeShell === "1" ||
+          parent.dataset?.agyNativeSidebarWrap === "1"
+        ) {
+          continue;
+        }
+        const matchedRowSet = new Set(entries.map((e) => e.row));
+        if (parent.children && parent.children.length > 0) {
+          let hasNonRowChild = false;
+          for (let i = 0; i < parent.children.length; i += 1) {
+            const child = parent.children[i];
+            if (child && !matchedRowSet.has(child)) {
+              hasNonRowChild = true;
+              break;
+            }
+          }
+          if (hasNonRowChild) continue;
+        }
+        if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+          try {
+            const flexDir = String(window.getComputedStyle(parent)?.flexDirection || "");
+            if (flexDir.startsWith("row")) continue;
+          } catch (_err) {}
+        }
         if (parent.dataset) parent.dataset.agyPinnedOrder = "1";
         else parent.setAttribute?.("data-agy-pinned-order", "1");
         for (const { id, row } of entries) {
@@ -5482,7 +5612,8 @@
       if (mounted) render();
     }
 
-    function destroy() {
+    function destroy(opts = {}) {
+      const preserveLayout = Boolean(opts && opts.preserveLayout === true);
       closeContextMenu();
       removeSplitDropOverlay();
       if (typeof activePtrDragAbort === "function") {
@@ -5540,6 +5671,9 @@
       spanMeasureAdjustments = 0;
       lastSpanAdjustSig = "";
       const docEl = document.documentElement;
+      if (preserveLayout) {
+        return;
+      }
       if (docEl) {
         if (docEl.dataset) {
           delete docEl.dataset.agyCustomSidebar;
@@ -5695,7 +5829,7 @@
   };
 
   if (typeof window !== "undefined") {
-    try { window.__agyTabStrip?.destroy?.(); } catch {}
+    try { window.__agyTabStrip?.destroy?.({ preserveLayout: true }); } catch {}
     window.__agyTabStrip = createBrowserController();
   }
   if (typeof module !== "undefined" && module.exports) {

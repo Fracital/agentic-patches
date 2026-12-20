@@ -14976,7 +14976,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     hideAccountsView();
     hideModsView();
     hideMultiMonitorView();
-    window.__agyTabStrip?.destroy?.();
+    window.__agyTabStrip?.destroy?.({ preserveLayout: true });
     window.__agyMultiMonitorUi?.destroy?.();
     tabAutocompleteHandle?.destroy?.();
     tabAutocompleteHandle = null;
