@@ -415,4 +415,14 @@ test("live.js wires bounded autoRecoverGenerationErrors watchdog", () => {
   assert.ok(src.includes("autoRecoverGenerationErrors();"));
   assert.ok(src.includes("AUTO_RETRY_MAX_PER_WINDOW = 3"));
   assert.ok(src.includes("AUTO_RETRY_WINDOW_MS = 5 * 60 * 1000"));
+  assert.ok(src.includes("retry|reconnect"));
+  assert.ok(src.includes("lost connection"));
+});
+
+test("remoteSyncHub.js configures TCP keepalive, SSH ServerAlive, and 90s SSE idle timeout", () => {
+  const src = readPatchFile("remoteSyncHub.js");
+  assert.ok(src.includes("sock.setKeepAlive?.(true, 15_000)"));
+  assert.ok(src.includes("req.setTimeout(90_000"));
+  assert.ok(src.includes("ServerAliveInterval=15"));
+  assert.ok(src.includes("ServerAliveCountMax=4"));
 });

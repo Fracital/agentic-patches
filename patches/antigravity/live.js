@@ -13894,7 +13894,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   const AUTO_RETRY_MAX_PER_WINDOW = 3;
   const AUTO_RETRY_WINDOW_MS = 5 * 60 * 1000;
   const AUTO_RETRY_ERR_RE =
-    /A response attempt was discarded due to a generation error|Output retries exhausted|agent executor error/i;
+    /A response attempt was discarded due to a generation error|Output retries exhausted|agent executor error|agent server.*(?:fail|lost|disconnect|unavailable|error)|lost connection|connection (?:lost|failed|closed|reset)/i;
 
   function autoRecoverGenerationErrors() {
     if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
@@ -13903,7 +13903,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const retryButtons = [];
     for (const btn of buttons) {
       if (!btn || btn.disabled || btn.hidden) continue;
-      if (!/^retry$/i.test(String(btn.textContent || "").trim())) continue;
+      if (!/^(?:retry|reconnect)$/i.test(String(btn.textContent || "").trim())) continue;
       retryButtons.push(btn);
     }
     if (retryButtons.length === 0) return;

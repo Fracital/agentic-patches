@@ -1426,7 +1426,15 @@ function discoverRemoteHub({ destination, socksPort: _socksPort } = {}) {
   return new Promise((resolve, reject) => {
     execFile(
       "ssh",
-      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "--", safeDest, "cat ~/.local/state/agy-account/sync-hub.json"],
+      [
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=6",
+        "-o", "ServerAliveInterval=15",
+        "-o", "ServerAliveCountMax=4",
+        "--",
+        safeDest,
+        "cat ~/.local/state/agy-account/sync-hub.json",
+      ],
       { timeout: 10_000, maxBuffer: 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) {
@@ -1542,6 +1550,8 @@ class RemoteSyncClient {
           timeoutMs,
         }).then(
           (sock) => {
+            sock.setKeepAlive?.(true, 15_000);
+            sock.setNoDelay?.(true);
             cb(null, sock);
             sock.resume();
           },
@@ -1563,6 +1573,8 @@ class RemoteSyncClient {
         timeoutMs,
       }).then(
         (sock) => {
+          sock.setKeepAlive?.(true, 15_000);
+          sock.setNoDelay?.(true);
           cb(null, sock);
           sock.resume();
         },
@@ -1813,7 +1825,7 @@ class RemoteSyncClient {
     );
 
     this.sseReq = req;
-    req.setTimeout(45_000, () => {
+    req.setTimeout(90_000, () => {
       req.destroy(new Error("SSE idle timeout"));
     });
     req.on("error", failOnce);
