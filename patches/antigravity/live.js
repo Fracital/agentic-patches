@@ -6659,11 +6659,19 @@
       if (convId) body.conversationId = convId;
     }
     const optimisticConvId = String(body.conversationId || "").trim().toLowerCase();
-    if (
+    const prevPersonaState = cachedPersonaState;
+    const prevActiveConversationId = lastActiveConversationId;
+    const hasOptimisticUpdate = Boolean(
       cachedPersonaState &&
       (Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
-        Object.prototype.hasOwnProperty.call(body, "thinkingLevel"))
-    ) {
+        Object.prototype.hasOwnProperty.call(body, "thinkingLevel") ||
+        (body.personaBaseModels && typeof body.personaBaseModels === "object" && !Array.isArray(body.personaBaseModels)))
+    );
+    if (hasOptimisticUpdate) {
+      const mergedBaseModels =
+        body.personaBaseModels && typeof body.personaBaseModels === "object" && !Array.isArray(body.personaBaseModels)
+          ? { ...(cachedPersonaState.personaBaseModels || {}), ...body.personaBaseModels }
+          : cachedPersonaState.personaBaseModels;
       const nextOpt = {
         ...cachedPersonaState,
         conversationId: optimisticConvId,
@@ -6673,13 +6681,33 @@
         thinkingLevel: Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
           ? String(body.thinkingLevel || "").trim()
           : cachedPersonaState.thinkingLevel || "",
+        ...(mergedBaseModels !== undefined ? { personaBaseModels: mergedBaseModels } : {}),
       };
       cachedPersonaState = nextOpt;
       lastActiveConversationId = optimisticConvId;
       setCachedPersonaStateForConv(optimisticConvId, nextOpt);
       syncComposerModelTriggerLabel();
+      if (typeof enhanceOpenModelDropdown === "function") {
+        enhanceOpenModelDropdown(true);
+      }
     }
-    const st = await personaApiFetch("/_agy/persona/config", { method: "POST", body });
+    let st;
+    try {
+      st = await personaApiFetch("/_agy/persona/config", { method: "POST", body });
+    } catch (err) {
+      if (hasOptimisticUpdate && mySeq === personaMutationSeq) {
+        cachedPersonaState = prevPersonaState;
+        lastActiveConversationId = prevActiveConversationId;
+        if (prevPersonaState) {
+          setCachedPersonaStateForConv(prevActiveConversationId, prevPersonaState);
+        }
+        syncComposerModelTriggerLabel();
+        if (typeof enhanceOpenModelDropdown === "function") {
+          enhanceOpenModelDropdown(true);
+        }
+      }
+      throw err;
+    }
     const savedConvId = typeof st?.conversationId === "string" ? st.conversationId.trim().toLowerCase() : String(body.conversationId || "").trim().toLowerCase();
     let finalState = st;
     if (typeof window.agyAccountBridge?.saveConfig === "function") {
@@ -6772,6 +6800,9 @@
       lastActiveConversationId = finalState.conversationId;
     }
     syncComposerModelTriggerLabel();
+    if (typeof enhanceOpenModelDropdown === "function") {
+      enhanceOpenModelDropdown(true);
+    }
     void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(finalState);
     return finalState;
   }
@@ -6852,12 +6883,12 @@
     `<img src="${KALI_LOGO_DATA_URI}" data-icon="" data-agy-model-logo="kali" aria-hidden="true" alt="" width="14" height="14" draggable="false" class="shrink-0 select-none" style="display:block;width:14px;height:14px;object-fit:contain;" />`;
 
   const CLAUDE_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="claude" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none" style="display:block;width:14px;height:14px;color:#d97757;">' +
-    '<path d="M12 2.5v19M2.5 12h19M5.28 5.28l13.44 13.44M18.72 5.28L5.28 18.72M8.36 3.22l7.28 17.56M20.78 8.36L3.22 15.64" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="claude" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-claude-logo" style="display:block;width:14px;height:14px;color:#d97757;">' +
+    '<path d="M12 2.5v19M2.5 12h19M5.28 5.28l13.44 13.44M18.72 5.28L5.28 18.72M8.36 3.22l7.28 17.56M20.78 8.36L3.22 15.64" stroke="#d97757" stroke-width="2" stroke-linecap="round"/>' +
     "</svg>";
 
   const AISTUDIO_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="aistudio" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none" style="display:block;width:14px;height:14px;">' +
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="gemini" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-gemini-logo" style="display:block;width:14px;height:14px;">' +
     '<defs><linearGradient id="agy-ais-g" x1="0" y1="0" x2="1" y2="1">' +
     '<stop offset="0%" stop-color="#4285f4"/><stop offset="100%" stop-color="#9b72cb"/>' +
     "</linearGradient></defs>" +
@@ -6865,30 +6896,104 @@
     "</svg>";
 
   const OPENCODE_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="opencode" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none" style="display:block;width:14px;height:14px;">' +
-    '<rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="2"/>' +
-    '<rect x="8.5" y="8.5" width="7" height="7" rx="1" fill="currentColor"/>' +
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="opencode" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-opencode-logo" style="display:block;width:14px;height:14px;color:#8b5cf6;">' +
+    '<rect x="3" y="3" width="18" height="18" rx="4" stroke="#8b5cf6" stroke-width="2"/>' +
+    '<rect x="8.5" y="8.5" width="7" height="7" rx="1" fill="#8b5cf6"/>' +
     "</svg>";
 
   const OPENAI_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="chatgpt" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" class="shrink-0 select-none agy-openai-logo" style="display:block;width:14px;height:14px;">' +
-    '<path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855l-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023l-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135l-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.795.795 0 0 0-.393.681zm1.097-2.365l2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z"/>' +
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="chatgpt" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="#10a37f" class="shrink-0 select-none agy-openai-logo" style="display:block;width:14px;height:14px;color:#10a37f;">' +
+    '<path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855l-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023l-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135l-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.795.795 0 0 0-.393.681zm1.097-2.365l2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z" fill="#10a37f"/>' +
     "</svg>";
 
   const DEEPSEEK_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="deepseek" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" class="shrink-0 select-none agy-deepseek-logo" style="display:block;width:14px;height:14px;color:#4d6bfe;">' +
-    '<path d="M21.4 10.6c-.9-.2-1.8.1-2.5.7-.4.3-.8.3-1.1 0-1.2-1.1-2.9-1.9-5.1-2.2-.8-.1-1.3-.7-1.1-1.5.2-.6.7-1 1.3-1 .5 0 .9-.4.9-.9s-.4-.9-.9-.9c-1.5 0-2.8 1-3.1 2.5-.1.6-.7 1.1-1.3 1.1-3.1.2-5.7 2.2-6.6 5.2-.5 1.8-.3 3.7.7 5.2.9 1.4 2.4 2.4 4.2 2.7 1.2.2 2.5.3 3.8.3 4.3 0 8.1-2 10.2-5.5.4-.7.8-1.5 1-2.3.3-.9.7-1.5 1.3-2 .4-.3.4-1-.1-1.2-.5-.2-1-.2-1.6-.2zM9.2 14.3c-.7 0-1.2-.5-1.2-1.2s.5-1.2 1.2-1.2 1.2.5 1.2 1.2-.5 1.2-1.2 1.2zm6.8 2.4c-1.2 1.5-3.1 2.3-5.2 2.3-1.1 0-2.2-.1-3.2-.4-.4-.1-.6-.5-.5-.9.1-.4.5-.6.9-.5.9.2 1.8.3 2.8.3 1.7 0 3.2-.6 4.1-1.7.3-.3.7-.4 1-.1.3.3.4.7.1 1z"/>' +
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="deepseek" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="#4d6bfe" class="shrink-0 select-none agy-deepseek-logo" style="display:block;width:14px;height:14px;color:#4d6bfe;">' +
+    '<path d="M21.4 10.6c-.9-.2-1.8.1-2.5.7-.4.3-.8.3-1.1 0-1.2-1.1-2.9-1.9-5.1-2.2-.8-.1-1.3-.7-1.1-1.5.2-.6.7-1 1.3-1 .5 0 .9-.4.9-.9s-.4-.9-.9-.9c-1.5 0-2.8 1-3.1 2.5-.1.6-.7 1.1-1.3 1.1-3.1.2-5.7 2.2-6.6 5.2-.5 1.8-.3 3.7.7 5.2.9 1.4 2.4 2.4 4.2 2.7 1.2.2 2.5.3 3.8.3 4.3 0 8.1-2 10.2-5.5.4-.7.8-1.5 1-2.3.3-.9.7-1.5 1.3-2 .4-.3.4-1-.1-1.2-.5-.2-1-.2-1.6-.2zM9.2 14.3c-.7 0-1.2-.5-1.2-1.2s.5-1.2 1.2-1.2 1.2.5 1.2 1.2-.5 1.2-1.2 1.2zm6.8 2.4c-1.2 1.5-3.1 2.3-5.2 2.3-1.1 0-2.2-.1-3.2-.4-.4-.1-.6-.5-.5-.9.1-.4.5-.6.9-.5.9.2 1.8.3 2.8.3 1.7 0 3.2-.6 4.1-1.7.3-.3.7-.4 1-.1.3.3.4.7.1 1z" fill="#4d6bfe"/>' +
     "</svg>";
+
+  const QWEN_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="qwen" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-qwen-logo" style="display:block;width:14px;height:14px;color:#7c5cff;">' +
+    '<path d="M12 2.5L20 7.1v9.8L12 21.5 4 16.9V7.1L12 2.5z" stroke="#7c5cff" stroke-width="2" stroke-linejoin="round"/>' +
+    '<path d="M12 7.5a4.5 4.5 0 1 0 3.2 7.7l1.8 1.8" stroke="#7c5cff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    "</svg>";
+
+  const GLM_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="glm" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-glm-logo" style="display:block;width:14px;height:14px;color:#3b82f6;">' +
+    '<rect x="2.5" y="2.5" width="19" height="19" rx="5" fill="#3b82f6"/>' +
+    '<path d="M7.5 8h9L8 16h8.5" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    "</svg>";
+
+  const MISTRAL_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="mistral" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-mistral-logo" style="display:block;width:14px;height:14px;color:#f57c20;">' +
+    '<path d="M3 5h4v4h3v4h4V9h3V5h4v14h-4v-6h-3v3h-4v-3H7v6H3V5z" fill="#f57c20"/>' +
+    "</svg>";
+
+  const GEMINI_LOGO_SVG = AISTUDIO_LOGO_SVG;
 
   const MINIMAX_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MINIMAX_LOGO_SVG);
   const CLAUDE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(CLAUDE_LOGO_SVG);
   const AISTUDIO_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(AISTUDIO_LOGO_SVG);
+  const GEMINI_LOGO_DATA_URI = AISTUDIO_LOGO_DATA_URI;
   const OPENCODE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(OPENCODE_LOGO_SVG);
   const OPENAI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(OPENAI_LOGO_SVG);
   const DEEPSEEK_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(DEEPSEEK_LOGO_SVG);
+  const QWEN_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(QWEN_LOGO_SVG);
+  const GLM_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(GLM_LOGO_SVG);
+  const MISTRAL_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MISTRAL_LOGO_SVG);
 
-  function pickModelLogoSvg(_providerId, modelId, fallbackSvg) {
-    if (/deepseek/i.test(String(modelId || ""))) return DEEPSEEK_LOGO_SVG;
+  function resolveModelFamily(providerId, modelId) {
+    const pid = String(providerId || "").trim().toLowerCase();
+    const mid = String(modelId || "").trim().toLowerCase();
+    if (pid === "kali" || /^kali(?:\b|[-_@])/i.test(mid) || /^persona:kali/i.test(mid)) return "kali";
+    if (/deepseek/i.test(mid)) return "deepseek";
+    if (/qwen/i.test(mid)) return "qwen";
+    if (/(?:^|[-_/:])glm(?:[-_0-9.]|$)|chatglm|zhipu/i.test(mid)) return "glm";
+    if (/mistral|codestral|mixtral|pixtral/i.test(mid)) return "mistral";
+    if (/claude|sonnet|opus|haiku|anthropic/i.test(mid)) return "claude";
+    if (/gemini|(?:^|[-_/:])(?:neon|helium|carbon|hydrogen)(?:[-_0-9.]|$)|aistudio/i.test(mid)) return "gemini";
+    if (/chatgpt|openai|(?:^|[-_/:])gpt[-_0-9]|(?:^|[-_/:])o[134](?:[-_]|$)|codex/i.test(mid)) return "chatgpt";
+    if (/minimax/i.test(mid)) return "minimax";
+    if (pid === "claude") return "claude";
+    if (pid === "aistudio" || pid === "gemini") return "gemini";
+    if (pid === "chatgpt" || pid === "openai") return "chatgpt";
+    if (pid === "opencode") return "opencode";
+    if (pid === "minimax") return "minimax";
+    return "";
+  }
+
+  function getFamilyLogoAssets(family) {
+    switch (String(family || "").toLowerCase()) {
+      case "kali":
+        return { logoSvg: KALI_LOGO_SVG, logoDataUri: KALI_LOGO_DATA_URI };
+      case "deepseek":
+        return { logoSvg: DEEPSEEK_LOGO_SVG, logoDataUri: DEEPSEEK_LOGO_DATA_URI };
+      case "minimax":
+        return { logoSvg: MINIMAX_LOGO_SVG, logoDataUri: MINIMAX_LOGO_DATA_URI };
+      case "claude":
+        return { logoSvg: CLAUDE_LOGO_SVG, logoDataUri: CLAUDE_LOGO_DATA_URI };
+      case "gemini":
+      case "aistudio":
+        return { logoSvg: GEMINI_LOGO_SVG, logoDataUri: GEMINI_LOGO_DATA_URI };
+      case "chatgpt":
+      case "openai":
+        return { logoSvg: OPENAI_LOGO_SVG, logoDataUri: OPENAI_LOGO_DATA_URI };
+      case "opencode":
+        return { logoSvg: OPENCODE_LOGO_SVG, logoDataUri: OPENCODE_LOGO_DATA_URI };
+      case "qwen":
+        return { logoSvg: QWEN_LOGO_SVG, logoDataUri: QWEN_LOGO_DATA_URI };
+      case "glm":
+        return { logoSvg: GLM_LOGO_SVG, logoDataUri: GLM_LOGO_DATA_URI };
+      case "mistral":
+        return { logoSvg: MISTRAL_LOGO_SVG, logoDataUri: MISTRAL_LOGO_DATA_URI };
+      default:
+        return null;
+    }
+  }
+
+  function pickModelLogoSvg(providerId, modelId, fallbackSvg) {
+    const family = resolveModelFamily(providerId, modelId);
+    const assets = getFamilyLogoAssets(family);
+    if (assets?.logoSvg) return assets.logoSvg;
     return fallbackSvg;
   }
 
@@ -7145,8 +7250,28 @@
       minimax: { logoSvg: MINIMAX_LOGO_SVG, logoDataUri: MINIMAX_LOGO_DATA_URI },
       claude: { logoSvg: CLAUDE_LOGO_SVG, logoDataUri: CLAUDE_LOGO_DATA_URI },
       aistudio: { logoSvg: AISTUDIO_LOGO_SVG, logoDataUri: AISTUDIO_LOGO_DATA_URI },
-      chatgpt: { logoSvg: OPENAI_LOGO_SVG, logoDataUri: OPENAI_LOGO_DATA_URI },
+      gemini: { logoSvg: AISTUDIO_LOGO_SVG, logoDataUri: AISTUDIO_LOGO_DATA_URI },
+      chatgpt: { logoSvg: typeof OPENAI_LOGO_SVG !== "undefined" ? OPENAI_LOGO_SVG : MINIMAX_LOGO_SVG, logoDataUri: typeof OPENAI_LOGO_DATA_URI !== "undefined" ? OPENAI_LOGO_DATA_URI : MINIMAX_LOGO_DATA_URI },
       opencode: { logoSvg: OPENCODE_LOGO_SVG, logoDataUri: OPENCODE_LOGO_DATA_URI },
+      deepseek: { logoSvg: typeof DEEPSEEK_LOGO_SVG !== "undefined" ? DEEPSEEK_LOGO_SVG : MINIMAX_LOGO_SVG, logoDataUri: typeof DEEPSEEK_LOGO_DATA_URI !== "undefined" ? DEEPSEEK_LOGO_DATA_URI : MINIMAX_LOGO_DATA_URI },
+      qwen: { logoSvg: typeof QWEN_LOGO_SVG !== "undefined" ? QWEN_LOGO_SVG : OPENCODE_LOGO_SVG, logoDataUri: typeof QWEN_LOGO_DATA_URI !== "undefined" ? QWEN_LOGO_DATA_URI : OPENCODE_LOGO_DATA_URI },
+      glm: { logoSvg: typeof GLM_LOGO_SVG !== "undefined" ? GLM_LOGO_SVG : OPENCODE_LOGO_SVG, logoDataUri: typeof GLM_LOGO_DATA_URI !== "undefined" ? GLM_LOGO_DATA_URI : OPENCODE_LOGO_DATA_URI },
+      mistral: { logoSvg: typeof MISTRAL_LOGO_SVG !== "undefined" ? MISTRAL_LOGO_SVG : OPENCODE_LOGO_SVG, logoDataUri: typeof MISTRAL_LOGO_DATA_URI !== "undefined" ? MISTRAL_LOGO_DATA_URI : OPENCODE_LOGO_DATA_URI },
+      kali: { logoSvg: KALI_LOGO_SVG, logoDataUri: KALI_LOGO_DATA_URI },
+    };
+    const pickAssets = (pid, mId) => {
+      const family =
+        typeof resolveModelFamily === "function"
+          ? resolveModelFamily(pid, mId)
+          : /deepseek/i.test(String(mId || ""))
+            ? "deepseek"
+            : pid;
+      const assets = (family && providerAssets[family]) || (pid && providerAssets[pid]) || providerAssets.minimax;
+      const kind =
+        family === "deepseek" || family === "qwen" || family === "glm" || family === "mistral" || family === "kali"
+          ? family
+          : pid || family || "minimax";
+      return { assets, kind };
     };
 
     const rawProvMatch = normalizedId.match(/^raw@(minimax|claude|aistudio|chatgpt|opencode):(.+)$/i);
@@ -7154,17 +7279,14 @@
       const pid = rawProvMatch[1].toLowerCase();
       const mId = rawProvMatch[2].trim();
       const base = getPersonaBaseLabel(state, `${pid}:${mId}`);
-      const isDeepseek = /deepseek/i.test(mId);
-      const assets = isDeepseek
-        ? { logoSvg: DEEPSEEK_LOGO_SVG, logoDataUri: DEEPSEEK_LOGO_DATA_URI }
-        : providerAssets[pid] || providerAssets.minimax;
+      const { assets, kind } = pickAssets(pid, mId);
       return {
         label: levelLabel ? `${base} ${levelLabel}` : base,
         baseLabel: base,
         effortLabel: levelLabel,
         logoSvg: assets.logoSvg,
         logoDataUri: assets.logoDataUri,
-        kind: isDeepseek ? "deepseek" : pid,
+        kind,
         thinkingLevel: activeLevel,
       };
     }
@@ -7198,30 +7320,27 @@
       const pid = bareProvMatch[1].toLowerCase();
       const mId = bareProvMatch[2].trim();
       const base = getPersonaBaseLabel(state, `${pid}:${mId}`);
-      const isDeepseek = /deepseek/i.test(mId);
-      const assets = isDeepseek
-        ? { logoSvg: DEEPSEEK_LOGO_SVG, logoDataUri: DEEPSEEK_LOGO_DATA_URI }
-        : providerAssets[pid] || providerAssets.minimax;
+      const { assets, kind } = pickAssets(pid, mId);
       return {
         label: levelLabel ? `${base} ${levelLabel}` : base,
         baseLabel: base,
         effortLabel: levelLabel,
         logoSvg: assets.logoSvg,
         logoDataUri: assets.logoDataUri,
-        kind: isDeepseek ? "deepseek" : pid,
+        kind,
         thinkingLevel: activeLevel,
       };
     }
 
     const humanized = humanizeModelId("minimax", normalizedId);
-    const isDeepseek = /deepseek/i.test(normalizedId);
+    const { assets, kind } = pickAssets("", normalizedId);
     return {
       label: levelLabel ? `${humanized} ${levelLabel}` : humanized,
       baseLabel: humanized,
       effortLabel: levelLabel,
-      logoSvg: isDeepseek ? DEEPSEEK_LOGO_SVG : MINIMAX_LOGO_SVG,
-      logoDataUri: isDeepseek ? DEEPSEEK_LOGO_DATA_URI : MINIMAX_LOGO_DATA_URI,
-      kind: isDeepseek ? "deepseek" : "minimax",
+      logoSvg: assets.logoSvg,
+      logoDataUri: assets.logoDataUri,
+      kind,
       thinkingLevel: activeLevel,
     };
   }
@@ -7301,7 +7420,83 @@
     const activeId = isModEnabled("personaMod") ? (cachedPersonaState?.activeVariantId || "") : "";
     const activeInfo = resolvePersonaDisplayInfo(cachedPersonaState, activeId);
 
+    const applyModelIconToImgs = (imgs, info) => {
+      for (const ic of imgs) {
+        if (ic.getAttribute?.("data-agy-orch-family-icon") === "1") continue;
+        if (!info) {
+          if (ic.dataset?.agyOrigSrc !== undefined) {
+            if (ic.getAttribute("src") !== ic.dataset.agyOrigSrc) {
+              ic.setAttribute("src", ic.dataset.agyOrigSrc);
+            }
+            delete ic.dataset.agyOrigSrc;
+          }
+          if (ic.getAttribute?.("data-agy-model-logo")) {
+            ic.removeAttribute?.("data-agy-model-logo");
+          }
+        } else if (info.logoDataUri) {
+          if (ic.dataset && ic.dataset.agyOrigSrc === undefined) {
+            ic.dataset.agyOrigSrc = ic.getAttribute("src") || "";
+          }
+          if (ic.getAttribute("src") !== info.logoDataUri) {
+            ic.setAttribute("src", info.logoDataUri);
+          }
+          if (info.kind) {
+            ic.setAttribute?.("data-agy-model-logo", info.kind);
+          }
+        }
+      }
+    };
+
+    const syncFallbackSvgIcon = (containerEl, hasNativeImg, info) => {
+      if (!containerEl) return;
+      const existingInjected = containerEl.querySelector?.('img[data-agy-orch-family-icon="1"]') || null;
+      const hiddenSvg = containerEl.querySelector?.('svg[data-agy-hidden-orig-icon="1"]') || null;
+      if (!info || !info.logoDataUri || hasNativeImg) {
+        if (hiddenSvg) {
+          if (hiddenSvg.style) hiddenSvg.style.display = "";
+          hiddenSvg.removeAttribute?.("data-agy-hidden-orig-icon");
+        }
+        if (existingInjected && existingInjected.style) {
+          existingInjected.style.display = "none";
+        }
+        return;
+      }
+      if (existingInjected) {
+        if (existingInjected.getAttribute("src") !== info.logoDataUri) {
+          existingInjected.setAttribute("src", info.logoDataUri);
+        }
+        if (info.kind) existingInjected.setAttribute("data-agy-model-logo", info.kind);
+        if (existingInjected.style) existingInjected.style.display = "block";
+        return;
+      }
+      const svgs = Array.from(containerEl.querySelectorAll?.("svg") || []);
+      const candidateSvg = svgs.find(
+        (sv) =>
+          !sv.classList?.contains?.("google-symbols") &&
+          !sv.closest?.(".google-symbols") &&
+          !sv.getAttribute?.("data-agy-model-logo") &&
+          sv.getAttribute?.("aria-label") !== "chevron" &&
+          !/chevron/i.test(sv.getAttribute?.("class") || "")
+      );
+      if (!candidateSvg || !candidateSvg.parentNode || typeof document.createElement !== "function") return;
+      const img = document.createElement("img");
+      img.setAttribute("src", info.logoDataUri);
+      img.setAttribute("data-agy-orch-family-icon", "1");
+      if (info.kind) img.setAttribute("data-agy-model-logo", info.kind);
+      img.setAttribute("aria-hidden", "true");
+      img.setAttribute("alt", "");
+      img.setAttribute("width", "14");
+      img.setAttribute("height", "14");
+      img.setAttribute("draggable", "false");
+      img.className = "shrink-0 select-none agy-orch-family-icon";
+      img.style.cssText = "display:block;width:14px;height:14px;object-fit:contain;flex-shrink:0;";
+      candidateSvg.setAttribute?.("data-agy-hidden-orig-icon", "1");
+      if (candidateSvg.style) candidateSvg.style.display = "none";
+      candidateSvg.parentNode.insertBefore(img, candidateSvg);
+    };
+
     // Mutate only Text.nodeValue in place so React never throws removeChild on unmount/rerender.
+    const syncedOrchRows = new Set();
     const orchSubNodes = document.querySelectorAll('[data-testid="model-selector-orchestrator-model"]');
     for (const sub of orchSubNodes) {
       const tNode = findFirstTextNode(sub);
@@ -7330,24 +7525,22 @@
       const orchRow = sub.closest?.(
         '[data-testid="model-selector-orchestrator"], [data-testid="orchestrator-picker-row"], [role="menuitem"], button'
       );
+      if (orchRow) syncedOrchRows.add(orchRow);
       const orchImgs = orchRow?.querySelectorAll?.('img[data-testid="model-selector-icon"], img') || [];
-      for (const ic of orchImgs) {
-        if (!activeInfo) {
-          if (ic.dataset?.agyOrigSrc !== undefined) {
-            if (ic.getAttribute("src") !== ic.dataset.agyOrigSrc) {
-              ic.setAttribute("src", ic.dataset.agyOrigSrc);
-            }
-            delete ic.dataset.agyOrigSrc;
-          }
-        } else if (activeInfo.logoDataUri) {
-          if (ic.dataset.agyOrigSrc === undefined) {
-            ic.dataset.agyOrigSrc = ic.getAttribute("src") || "";
-          }
-          if (ic.getAttribute("src") !== activeInfo.logoDataUri) {
-            ic.setAttribute("src", activeInfo.logoDataUri);
-          }
-        }
-      }
+      applyModelIconToImgs(orchImgs, activeInfo);
+      const hasNativeOrchImg = Array.from(orchImgs).some(
+        (ic) => ic.getAttribute?.("data-agy-orch-family-icon") !== "1"
+      );
+      syncFallbackSvgIcon(orchRow, hasNativeOrchImg, activeInfo);
+    }
+    for (const orchRow of document.querySelectorAll?.('[data-testid="model-selector-orchestrator"]') || []) {
+      if (syncedOrchRows.has(orchRow)) continue;
+      const orchImgs = orchRow?.querySelectorAll?.('img[data-testid="model-selector-icon"], img') || [];
+      applyModelIconToImgs(orchImgs, activeInfo);
+      const hasNativeOrchImg = Array.from(orchImgs).some(
+        (ic) => ic.getAttribute?.("data-agy-orch-family-icon") !== "1"
+      );
+      syncFallbackSvgIcon(orchRow, hasNativeOrchImg, activeInfo);
     }
 
     if (!modelBtn) return;
@@ -7400,14 +7593,8 @@
 
     if (!activeInfo) {
       restoreHiddenEffortSpans();
-      for (const ic of nativeImgs) {
-        if (ic.dataset?.agyOrigSrc !== undefined) {
-          if (ic.getAttribute("src") !== ic.dataset.agyOrigSrc) {
-            ic.setAttribute("src", ic.dataset.agyOrigSrc);
-          }
-          delete ic.dataset.agyOrigSrc;
-        }
-      }
+      applyModelIconToImgs(nativeImgs, null);
+      syncFallbackSvgIcon(modelBtn, false, null);
       if (modelBtn.dataset?.agyOrigModelText !== undefined) {
         const lastText = modelBtn.dataset.agyLastInjectedText;
         if (lastText !== undefined && textNode.nodeValue === lastText) {
@@ -7534,17 +7721,14 @@
       modelBtn.setAttribute?.("aria-label", ariaNext);
     }
 
-    for (const ic of nativeImgs) {
-      if (ic.dataset.agyOrigSrc === undefined) {
-        ic.dataset.agyOrigSrc = ic.getAttribute("src") || "";
-      }
-      if (activeInfo.logoDataUri && ic.getAttribute("src") !== activeInfo.logoDataUri) {
-        ic.setAttribute("src", activeInfo.logoDataUri);
-      }
-    }
+    applyModelIconToImgs(nativeImgs, activeInfo);
+    const hasNativeTriggerImg = Array.from(nativeImgs).some(
+      (ic) => ic.getAttribute?.("data-agy-orch-family-icon") !== "1"
+    );
+    syncFallbackSvgIcon(modelBtn, hasNativeTriggerImg, activeInfo);
   }
 
-  function enhanceOpenModelDropdown() {
+  function enhanceOpenModelDropdown(forceRefresh = false) {
     if (!isModEnabled("personaMod")) {
       closeAllModelFlyouts();
       return;
@@ -7935,7 +8119,11 @@
         pop.removeAttribute("data-agy-persona-active");
       }
 
-      if (pop.querySelector('[data-agy-persona-list="1"]')) continue;
+      const existingList = pop.querySelector('[data-agy-persona-list="1"]');
+      if (existingList) {
+        if (!forceRefresh) continue;
+        existingList.remove();
+      }
 
       // Bind native option click handler only on real native model rows (not View usage or Orchestrator submenu trigger).
       const nativeSelector =

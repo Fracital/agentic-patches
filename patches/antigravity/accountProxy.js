@@ -7003,6 +7003,11 @@ class AccountProxyManager {
   }) {
     const cfg = fallbackCfg || this.getFallbackConfig();
     if (!cfg?.enabled) return false;
+    const reqProvNorm = String(requestedProvider || requestedBackend || "").trim().toLowerCase();
+    const reqBackNorm = String(requestedBackend || "").trim().toLowerCase();
+    if (reqProvNorm === "kali" || reqProvNorm === "minimax" || reqBackNorm === "minimax") {
+      return false;
+    }
     const settings = pSettings || this.getPersonaSettings(conversationId);
     const available = await this.collectAvailableFallbackCandidates(settings);
     const threadVariant =
@@ -7633,24 +7638,9 @@ class AccountProxyManager {
                 continue;
               }
               if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
-                const fellBack = await this.tryFallbackForNonNativeFailure({
-                  req,
-                  res,
-                  upstreamBase,
-                  rawReqBody,
-                  parsedReqObj,
-                  requestedProvider: minimaxPersona && isKaliPersona(minimaxPersona) ? "kali" : "minimax",
-                  requestedBackend: "minimax",
-                  requestedModel: parsedVariant.modelId,
-                  requestedPersonaId: minimaxPersona?.id || "raw",
-                  requestedVariantId: activeVariantStr || "",
-                  failureStatusCode: result.wafBlocked ? 503 : result.statusCode || 502,
-                  failureDetail: result.detail || "",
-                  conversationId,
-                  requestRole,
-                  pSettings,
-                });
-                if (fellBack) return;
+                if ((result.statusCode === 429 || result.statusCode === 401) && acct.id && acct.id !== "__legacy_key__") {
+                  loginMgr.markAccountCooldown(acct.id, result.retryAfterMs);
+                }
                 if (result.wafBlocked) {
                   res.writeHead(503, { "Content-Type": "application/json" });
                   res.end(

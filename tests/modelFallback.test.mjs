@@ -550,6 +550,12 @@ test("/_agy/fallback API reads and persists fallback config without breaking exi
   }
 });
 
+test("default providerOrder does not include chatgpt", () => {
+  assert.equal(modelFallback.DEFAULT_PROVIDER_ORDER.includes("chatgpt"), false);
+  assert.equal(modelFallback.DEFAULT_FALLBACK_CONFIG.providerOrder.includes("chatgpt"), false);
+  assert.equal(normalizeFallbackConfig({}).providerOrder.includes("chatgpt"), false);
+});
+
 test("buildFallbackChain diversifies kali slot by backend so one exhausted provider cannot starve others", () => {
   const available = {
     kaliCandidates: [
@@ -560,6 +566,9 @@ test("buildFallbackChain diversifies kali slot by backend so one exhausted provi
     providerCandidates: {
       minimax: [
         { provider: "minimax", backend: "minimax", modelId: "MiniMax-M3.1-Flash", personaId: "raw", variantId: "raw@minimax:MiniMax-M3.1-Flash" },
+      ],
+      claude: [
+        { provider: "claude", backend: "claude", modelId: "claude-sonnet-5-5", personaId: "raw", variantId: "raw@claude:claude-sonnet-5-5" },
       ],
       chatgpt: [
         { provider: "chatgpt", backend: "chatgpt", modelId: "gpt-5.4", personaId: "raw", variantId: "raw@chatgpt:gpt-5.4" },
@@ -580,11 +589,12 @@ test("buildFallbackChain diversifies kali slot by backend so one exhausted provi
   assert.equal(chain[0].backend, "native");
   assert.equal(chain[1].backend, "minimax");
   assert.equal(chain[1].provider, "kali");
-  // ChatGPT must not be starved behind 3 duplicate MiniMax Kali personas.
-  assert.ok(chain.some((c) => c.backend === "chatgpt"));
+  // Claude must not be starved behind 3 duplicate MiniMax Kali personas, and ChatGPT must not be auto-selected.
+  assert.ok(chain.some((c) => c.backend === "claude"));
+  assert.equal(chain.some((c) => c.backend === "chatgpt"), false);
 });
 
-test("executeWithModelFallback skips remaining same-backend candidates after 429 or 503 exhaustion", async () => {
+test("executeWithModelFallback never routes Kali or MiniMax 429 to chatgpt or native and surfaces real error", async () => {
   const invoked = [];
   const outcome = await executeWithModelFallback({
     requested: { provider: "kali", backend: "minimax", modelId: "MiniMax-M3.1-Flash", personaId: "kali-helium" },
@@ -599,38 +609,36 @@ test("executeWithModelFallback skips remaining same-backend candidates after 429
         chatgpt: [
           { provider: "chatgpt", backend: "chatgpt", modelId: "gpt-5.4", personaId: "raw" },
         ],
+        native: [
+          { provider: "native", backend: "native", modelId: "gemini-4-neon-medium", personaId: "" },
+        ],
       },
     },
     originalBody: { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
-    config: { maxAttempts: 4 },
+    config: { maxAttempts: 4, providerOrder: ["requested", "kali", "minimax", "chatgpt", "native"] },
     invokeCandidate: async (candidate) => {
       invoked.push(`${candidate.provider}:${candidate.backend}:${candidate.modelId}`);
-      if (candidate.backend === "minimax") {
-        return {
-          statusCode: 429,
-          headers: { "content-type": "application/json" },
-          rawBody: JSON.stringify({ error: { type: "rate_limit_error", message: "Token Plan usage limit reached (2056)" } }),
-        };
-      }
       return {
-        statusCode: 200,
+        statusCode: 429,
         headers: { "content-type": "application/json" },
-        rawBody: JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: "Recovered via ChatGPT" } }] }),
+        rawBody: JSON.stringify({ error: { type: "rate_limit_error", message: "Token Plan usage limit reached (2056)" } }),
       };
     },
   });
 
-  assert.equal(outcome.ok, true);
+  assert.equal(outcome.ok, false);
   assert.equal(outcome.fallbackUsed, true);
-  assert.equal(outcome.providerUsed, "chatgpt");
+  assert.equal(outcome.providerUsed, "kali");
+  assert.equal(outcome.candidateUsed.backend, "minimax");
+  assert.equal(outcome.response.statusCode, 429);
+  assert.ok(outcome.response.rawBody.includes("2056"));
   assert.deepEqual(invoked, [
     "kali:minimax:MiniMax-M3.1-Flash",
-    "chatgpt:chatgpt:gpt-5.4",
   ]);
   assert.ok(outcome.attempts.some((a) => a.outcome === "backend_exhausted_skipped"));
 });
 
-test("tryFallbackForNonNativeFailure recovers MiniMax 429 quota exhaustion using alternate backend and respects pins", async () => {
+test("tryFallbackForNonNativeFailure refuses to hijack MiniMax or Kali 429 to chatgpt or native", async () => {
   const mgr = new AccountProxyManager();
   mgr.collectAvailableFallbackCandidates = async () => ({
     kaliCandidates: [
@@ -643,55 +651,44 @@ test("tryFallbackForNonNativeFailure recovers MiniMax 429 quota exhaustion using
       chatgpt: [
         { provider: "chatgpt", backend: "chatgpt", modelId: "gpt-5.4", personaId: "raw", variantId: "raw@chatgpt:gpt-5.4" },
       ],
+      native: [
+        { provider: "native", backend: "native", modelId: "gemini-4-neon-medium", personaId: "", variantId: "" },
+      ],
     },
   });
-  mgr.dispatchFallbackCandidate = async (candidate) => ({
-    statusCode: 200,
-    headers: { "content-type": "application/json" },
-    rawBody: JSON.stringify({
-      response: { candidates: [{ finishReason: "STOP", content: { parts: [{ text: `ok from ${candidate.backend}` }] } }] },
-    }),
-  });
+  let dispatched = 0;
+  mgr.dispatchFallbackCandidate = async () => {
+    dispatched += 1;
+    return {
+      statusCode: 200,
+      headers: { "content-type": "application/json" },
+      rawBody: JSON.stringify({
+        response: { candidates: [{ finishReason: "STOP", content: { parts: [{ text: "should not happen" }] } }] },
+      }),
+    };
+  };
 
-  const res = makeMockRes();
-  const ok = await mgr.tryFallbackForNonNativeFailure({
-    req: makeMockReq("POST", "/v1internal:streamGenerateContent?alt=sse"),
-    res,
-    upstreamBase: "http://127.0.0.1:1",
-    rawReqBody: Buffer.from(JSON.stringify({ request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } }), "utf8"),
-    parsedReqObj: { request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } },
-    requestedProvider: "minimax",
-    requestedBackend: "minimax",
-    requestedModel: "MiniMax-M3.1-Flash",
-    failureStatusCode: 429,
-    failureDetail: JSON.stringify({ error: { message: "Token Plan usage limit reached (2056)" } }),
-    conversationId: "conv-mm-429",
-    requestRole: "direct",
-  });
-
-  assert.equal(ok, true);
-  assert.equal(res.statusCode, 200);
-  assert.equal(res.headers["X-Agy-Provider-Used"], "chatgpt");
-  assert.equal(res.headers["X-Agy-Fallback-Used"], "1");
-
-  // Pinned request must not silently fall back.
-  const pinnedReq = makeMockReq("POST", "/v1internal:streamGenerateContent?alt=sse");
-  pinnedReq.headers["x-agy-model-pin"] = "1";
-  const pinnedRes = makeMockRes();
-  const pinnedOk = await mgr.tryFallbackForNonNativeFailure({
-    req: pinnedReq,
-    res: pinnedRes,
-    upstreamBase: "http://127.0.0.1:1",
-    rawReqBody: Buffer.from(JSON.stringify({ request: { contents: [] } }), "utf8"),
-    parsedReqObj: { request: { contents: [] } },
-    requestedProvider: "minimax",
-    requestedBackend: "minimax",
-    requestedModel: "MiniMax-M3.1-Flash",
-    failureStatusCode: 429,
-    failureDetail: "limit reached",
-    conversationId: "conv-mm-429-pinned",
-    requestRole: "direct",
-  });
-  assert.equal(pinnedOk, false);
-  assert.equal(pinnedRes.writableEnded, false);
+  for (const [provider, backend] of [
+    ["minimax", "minimax"],
+    ["kali", "minimax"],
+  ]) {
+    const res = makeMockRes();
+    const ok = await mgr.tryFallbackForNonNativeFailure({
+      req: makeMockReq("POST", "/v1internal:streamGenerateContent?alt=sse"),
+      res,
+      upstreamBase: "http://127.0.0.1:1",
+      rawReqBody: Buffer.from(JSON.stringify({ request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } }), "utf8"),
+      parsedReqObj: { request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } },
+      requestedProvider: provider,
+      requestedBackend: backend,
+      requestedModel: "MiniMax-M3.1-Flash",
+      failureStatusCode: 429,
+      failureDetail: JSON.stringify({ error: { message: "Token Plan usage limit reached (2056)" } }),
+      conversationId: `conv-${provider}-429`,
+      requestRole: "direct",
+    });
+    assert.equal(ok, false);
+    assert.equal(res.writableEnded, false);
+  }
+  assert.equal(dispatched, 0);
 });

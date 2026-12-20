@@ -997,7 +997,18 @@ body[data-theme="dark"] {
   width: 16px;
   height: 16px;
   display: block;
+  object-fit: contain;
+  flex-shrink: 0;
   shape-rendering: geometricPrecision;
+}
+
+img[data-testid="model-selector-icon"][data-agy-model-logo],
+img[data-agy-orch-family-icon="1"] {
+  display: block;
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  flex-shrink: 0;
 }
 
 .agy-claude-logo {
@@ -1014,6 +1025,14 @@ body[data-theme="dark"] {
 
 .agy-qwen-logo {
   color: #7c5cff;
+}
+
+.agy-glm-logo {
+  color: #3b82f6;
+}
+
+.agy-opencode-logo {
+  color: #8b5cf6;
 }
 
 .agy-mistral-logo {

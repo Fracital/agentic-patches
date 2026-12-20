@@ -24,7 +24,6 @@ const DEFAULT_PROVIDER_ORDER = [
   "claude",
   "aistudio",
   "opencode",
-  "chatgpt",
   "native",
 ];
 
@@ -332,12 +331,22 @@ function buildFallbackChain({ requested, available = {}, config = null, pinInfo 
     return [reqCand];
   }
 
+  const isKaliOrMinimaxRequest =
+    reqCand.provider === "kali" || reqCand.provider === "minimax" || reqCand.backend === "minimax";
+  const isDisallowedAutoTarget = (cand) => {
+    if (!isKaliOrMinimaxRequest) return false;
+    const p = String(cand?.provider || "").toLowerCase();
+    const b = String(cand?.backend || "").toLowerCase();
+    return p === "chatgpt" || b === "chatgpt" || p === "native" || b === "native";
+  };
+
   const chain = [];
   const seen = new Set();
   const pushCandidate = (rawCand) => {
     if (chain.length >= cfg.maxAttempts) return;
     const cand = normalizeCandidate(rawCand);
     if (!cand) return;
+    if (chain.length > 0 && isDisallowedAutoTarget(cand)) return;
     const key = candidateCanonicalKey(cand);
     if (seen.has(key)) return;
     seen.add(key);
@@ -357,7 +366,7 @@ function buildFallbackChain({ requested, available = {}, config = null, pinInfo 
 
   // Defer duplicate-backend Kali personas so a single exhausted backend (e.g. multiple
   // Kali tiers backed by MiniMax) cannot consume every slot in maxAttempts and starve
-  // other healthy providers like chatgpt or native.
+  // other healthy providers.
   const deferredKali = [];
   const seenKaliBackends = new Set();
 
