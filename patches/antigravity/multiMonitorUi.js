@@ -1801,7 +1801,7 @@
           store.isFresh(LIST_POLL_INTERVAL_MS)
         ) {
           const cached = store.getList();
-          if (Array.isArray(cached)) {
+          if (Array.isArray(cached) && cached.length > 0) {
             conversations = cached;
           }
         }
@@ -1839,6 +1839,9 @@
           pollFailureCount += 1;
           return;
         }
+        if (conversations.length === 0 && lastRunStates.size > 0) {
+          return;
+        }
         pollFailureCount = 0;
 
         const changed = {};
@@ -1862,7 +1865,9 @@
             hasChanges = true;
           }
         }
-        lastRunStates = nextMap;
+        if (nextMap.size > 0 || lastRunStates.size === 0) {
+          lastRunStates = nextMap;
+        }
         if (hasChanges) {
           reportActivity({ kind: "run-states", states: changed });
         }

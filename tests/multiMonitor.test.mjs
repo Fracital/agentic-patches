@@ -1349,3 +1349,137 @@ test("moveConversation respects pinnedSide in even-split mode and moves unpinned
 
   mm.dispose();
 });
+
+test("moveConversation with autoEnable: true does not auto-enable multi-monitor when disabled", () => {
+  const primaryWin = makeFakeWindow({ x: 0, y: 0, width: 1200, height: 800 }, "http://127.0.0.1:4000/c/p1+p2?focused=p1");
+  let spawnCount = 0;
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron([
+      { id: 1, isPrimary: true, workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { id: 2, isPrimary: false, workArea: { x: 1920, y: 0, width: 1920, height: 1080 } },
+    ]),
+    utilsMod: {
+      createWindow: (url) => {
+        spawnCount += 1;
+        return makeFakeWindow({ x: 1920, y: 0, width: 1200, height: 800 }, url);
+      },
+      getHubWebContents: (w) => w.webContents,
+    },
+    loadConfig: () => ({ multiMonitor: { enabled: false, workflowMode: "even-split" } }),
+    saveConfig: () => {},
+  });
+
+  mm.attachWindow(primaryWin, primaryWin.webContents);
+  const st = mm.moveConversation("p2", "secondary", { autoEnable: true });
+  assert.equal(st.enabled, false);
+  assert.equal(mm.config.enabled, false);
+  assert.equal(spawnCount, 0);
+  assert.equal(mm.secondaryEntry, null);
+
+  mm.dispose();
+});
+
+test("attachWindow refuses a second window with a conflicting origin and does not hijack its role or bounds", () => {
+  const localWin = makeFakeWindow({ x: 0, y: 0, width: 1200, height: 800 }, "http://127.0.0.1:4000/c/local-1?focused=local-1");
+  const sshWin = makeFakeWindow({ x: 200, y: 200, width: 1100, height: 750 }, "http://127.0.0.1:51234/c/ssh-1?focused=ssh-1");
+  const sshExec = [];
+  sshWin.webContents.executeJavaScript = (js) => {
+    sshExec.push(js);
+    return Promise.resolve();
+  };
+  const transientCalls = [];
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron([
+      { id: 1, isPrimary: true, workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { id: 2, isPrimary: false, workArea: { x: 1920, y: 0, width: 1920, height: 1080 } },
+    ]),
+    windowStateMod: {
+      setTransientWindowBoundsActive: (win, active) => transientCalls.push({ win, active }),
+    },
+    loadConfig: () => ({ multiMonitor: { enabled: true, workflowMode: "even-split" } }),
+    saveConfig: () => {},
+  });
+
+  const primaryEntry = mm.attachWindow(localWin, localWin.webContents);
+  assert.ok(primaryEntry);
+  assert.equal(mm.baseOrigin, "http://127.0.0.1:4000");
+
+  const rejected = mm.attachWindow(sshWin, sshWin.webContents);
+  assert.equal(rejected, null);
+  assert.equal(mm.secondaryEntry, null);
+  assert.equal(mm.entriesByWin.has(sshWin), false);
+  assert.equal(mm.baseOrigin, "http://127.0.0.1:4000");
+  assert.deepEqual(mm.knownIds, ["local-1"]);
+  assert.equal(sshExec.length, 0);
+  assert.equal(transientCalls.some((c) => c.win === sshWin), false);
+  assert.deepEqual(sshWin.boundsHistory, []);
+
+  mm.dispose();
+});
+
+test("setEnabled(false) closes spawnedByMultiMonitor windows but detaches user-opened windows without closing them", () => {
+  const displays = [
+    { id: 1, isPrimary: true, workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, isPrimary: false, workArea: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+
+  // Case 1: user-opened secondary window is detached, never closed.
+  const primaryA = makeFakeWindow({ x: 0, y: 0, width: 1200, height: 800 }, "http://127.0.0.1:4000/c/a1?focused=a1");
+  const userSec = makeFakeWindow({ x: 1920, y: 0, width: 1200, height: 800 }, "http://127.0.0.1:4000/c/a2?focused=a2");
+  let userSecCloseCalls = 0;
+  userSec.close = () => {
+    userSecCloseCalls += 1;
+    userSec.destroyed = true;
+    userSec.webContents.destroyed = true;
+  };
+  let userSecTitle = "Antigravity";
+  userSec.setTitle = (t) => {
+    userSecTitle = t;
+  };
+  const mmA = new MultiMonitorController({
+    electron: makeFakeElectron(displays),
+    loadConfig: () => ({ multiMonitor: { enabled: true, workflowMode: "even-split" } }),
+    saveConfig: () => {},
+  });
+  mmA.attachWindow(primaryA, primaryA.webContents);
+  const userSecEntry = mmA.attachWindow(userSec, userSec.webContents);
+  assert.notEqual(userSecEntry.spawnedByMultiMonitor, true);
+  mmA.setEnabled(false);
+  assert.equal(userSecCloseCalls, 0);
+  assert.equal(userSec.isDestroyed(), false);
+  assert.equal(mmA.secondaryEntry, null);
+  assert.equal(mmA.entriesByWin.has(userSec), false);
+  assert.equal(userSecTitle, "Antigravity");
+  mmA.dispose();
+
+  // Case 2: multi-monitor spawned secondary window is stamped and closed on disable.
+  const primaryB = makeFakeWindow({ x: 0, y: 0, width: 1200, height: 800 }, "http://127.0.0.1:4000/c/b1+b2?focused=b1");
+  let spawnedSec = null;
+  let spawnedCloseCalls = 0;
+  const mmB = new MultiMonitorController({
+    electron: makeFakeElectron(displays),
+    utilsMod: {
+      createWindow: (url) => {
+        spawnedSec = makeFakeWindow({ x: 1920, y: 0, width: 1200, height: 800 }, url);
+        spawnedSec.close = () => {
+          spawnedCloseCalls += 1;
+          spawnedSec.destroyed = true;
+          spawnedSec.webContents.destroyed = true;
+        };
+        return spawnedSec;
+      },
+      getHubWebContents: (w) => w.webContents,
+    },
+    loadConfig: () => ({ multiMonitor: { enabled: false, workflowMode: "even-split" } }),
+    saveConfig: () => {},
+  });
+  mmB.attachWindow(primaryB, primaryB.webContents);
+  mmB.setEnabled(true);
+  assert.ok(spawnedSec);
+  assert.equal(mmB.secondaryEntry.spawnedByMultiMonitor, true);
+  mmB.setEnabled(false);
+  assert.equal(spawnedCloseCalls, 1);
+  assert.equal(spawnedSec.isDestroyed(), true);
+  assert.equal(mmB.secondaryEntry, null);
+  mmB.dispose();
+});

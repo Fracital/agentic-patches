@@ -897,9 +897,38 @@ class MultiMonitorController {
     }
 
     const role = !this.primaryEntry ? "primary" : !this.secondaryEntry ? "secondary" : "secondary";
+    const resolvedHubContents = hubContents || win.webContents || null;
+    const initialUrl = typeof resolvedHubContents?.getURL === "function" ? resolvedHubContents.getURL() : "";
+    if (this._isLiveEntry(this.primaryEntry) && this.primaryEntry.win !== win) {
+      const primaryUrl =
+        typeof this.primaryEntry.hubContents?.getURL === "function"
+          ? this.primaryEntry.hubContents.getURL()
+          : this.primaryEntry.lastNavUrl || "";
+      if (primaryUrl && initialUrl) {
+        let primaryOrigin = null;
+        let incomingOrigin = null;
+        try {
+          const parsedPrimary = new URL(primaryUrl);
+          if (parsedPrimary.origin && parsedPrimary.origin !== "null") {
+            primaryOrigin = parsedPrimary.origin;
+          }
+        } catch {}
+        try {
+          const parsedIncoming = new URL(initialUrl);
+          if (parsedIncoming.origin && parsedIncoming.origin !== "null") {
+            incomingOrigin = parsedIncoming.origin;
+          }
+        } catch {}
+        // Never adopt a window from a different origin (e.g. Local desktop vs SSH devbox).
+        if (primaryOrigin && incomingOrigin && incomingOrigin !== primaryOrigin) {
+          return null;
+        }
+      }
+    }
+
     const entry = {
       win,
-      hubContents: hubContents || win.webContents || null,
+      hubContents: resolvedHubContents,
       role,
       paneIds: [],
       focusedId: null,
@@ -939,7 +968,6 @@ class MultiMonitorController {
       }
     };
 
-    const initialUrl = typeof entry.hubContents?.getURL === "function" ? entry.hubContents.getURL() : "";
     syncFromUrl(initialUrl);
 
     const onNav = (_ev, navUrl) => {
@@ -1591,6 +1619,7 @@ class MultiMonitorController {
         const entry = this.attachWindow(created, wc, { stampFocus: false });
         if (entry) {
           entry.role = "secondary";
+          entry.spawnedByMultiMonitor = true;
           this.secondaryEntry = entry;
           this._syncWindowRole(entry, { force: true });
           entry.lastAppliedUrl = initialUrl;
@@ -1871,13 +1900,19 @@ class MultiMonitorController {
 
     if (this._isLiveEntry(this.secondaryEntry)) {
       const secWin = this.secondaryEntry.win;
+      const shouldClose = this.secondaryEntry.spawnedByMultiMonitor === true;
       this.windowStateMod?.setTransientWindowBoundsActive?.(secWin, false);
-      this._closingSecondaryForDisable = true;
-      try {
-        secWin.close?.();
-      } catch {}
-      this._closingSecondaryForDisable = false;
-      this.secondaryEntry = null;
+      if (shouldClose) {
+        this._closingSecondaryForDisable = true;
+        try {
+          secWin.close?.();
+        } catch {}
+        this._closingSecondaryForDisable = false;
+        this.secondaryEntry = null;
+      } else {
+        this._setWindowTitle(secWin, "Antigravity");
+        this.detachWindow(secWin);
+      }
     }
 
     this._syncWindowTitles();
@@ -2072,9 +2107,6 @@ class MultiMonitorController {
     const entry = this._ensureActivityEntry(id);
     entry.pinnedSide = targetSide;
     entry.lastFocusAt = Date.now();
-    if (!this.config.enabled && opts && opts.autoEnable) {
-      this.setEnabled(true);
-    }
     if (this.config.enabled) {
       this._reconcile({ force: true, reason: "move" });
     } else {

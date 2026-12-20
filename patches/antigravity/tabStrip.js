@@ -582,6 +582,7 @@
     let lastPinnedCacheSig = "";
     let lastTitleFetchAt = 0;
     let titleFetchInFlight = false;
+    const LS_RETRY_BACKOFF_MS = [1200, 2500, 5000, 10000];
     let lsBootRetryTimer = null;
     let lsBootRetryCount = 0;
     let lsFallbackRetryUsed = false;
@@ -1069,7 +1070,10 @@
     }
 
     function applyNormalizedConversationList(rawList) {
-      if (!Array.isArray(rawList)) return { dirty: false, listChanged: false, nextList: lsConversations };
+      if (!Array.isArray(rawList)) return { dirty: false, listChanged: false, nextList: lsConversations, ignoredEmpty: false };
+      if (rawList.length === 0 && lsConversations.length > 0) {
+        return { dirty: false, listChanged: false, nextList: lsConversations, ignoredEmpty: true };
+      }
       let dirty = false;
       const nextList = [];
       for (const conv of rawList) {
@@ -1166,20 +1170,20 @@
       }
     }
 
-    function scheduleSingleFallbackRetry() {
-      if (lsConversations.length !== 0) return;
+    function scheduleLsRetryBackoff() {
+      if (lsBootRetryCount >= LS_RETRY_BACKOFF_MS.length) return;
+      if (!mounted || !state.tabBarEnabled || lsBootRetryTimer) return;
+      const delayMs = LS_RETRY_BACKOFF_MS[lsBootRetryCount];
+      lsBootRetryCount += 1;
+      lsFallbackRetryUsed = lsBootRetryCount >= LS_RETRY_BACKOFF_MS.length;
       lastTitleFetchAt = 0;
-      if (mounted && state.tabBarEnabled && !lsFallbackRetryUsed && !lsBootRetryTimer) {
-        lsFallbackRetryUsed = true;
-        lsBootRetryCount = 1;
-        lsBootRetryTimer = setTimeout(() => {
-          lsBootRetryTimer = null;
-          if (mounted && state.tabBarEnabled && lsConversations.length === 0) {
-            maybeFetchConversations(lastRenderedTabs, true);
-          }
-        }, 1200);
-        lsBootRetryTimer.unref?.();
-      }
+      lsBootRetryTimer = setTimeout(() => {
+        lsBootRetryTimer = null;
+        if (mounted && state.tabBarEnabled) {
+          maybeFetchConversations(lastRenderedTabs, true);
+        }
+      }, delayMs);
+      lsBootRetryTimer.unref?.();
     }
 
     function ensureConversationStoreSubscription() {
@@ -1313,12 +1317,17 @@
         callConversationRpc("ListConversations", { pageSize: 100, includeArchived: false })
           .then((payload) => {
             if (!payload || !isPlainObject(payload)) {
-              scheduleSingleFallbackRetry();
+              scheduleLsRetryBackoff();
+              return;
+            }
+            const convs = Array.isArray(payload.conversations) ? payload.conversations : [];
+            if (convs.length === 0 && lsConversations.length > 0) {
+              scheduleLsRetryBackoff();
               return;
             }
             clearBootRetryTimer();
-            const convs = Array.isArray(payload.conversations) ? payload.conversations : [];
-            const { dirty, listChanged, nextList } = applyNormalizedConversationList(convs);
+            const { dirty, listChanged, nextList, ignoredEmpty } = applyNormalizedConversationList(convs);
+            if (ignoredEmpty) return;
             if (store) {
               try {
                 store.applySnapshot(nextList);
@@ -1330,7 +1339,7 @@
             if ((dirty || listChanged) && mounted) render();
           })
           .catch(() => {
-            scheduleSingleFallbackRetry();
+            scheduleLsRetryBackoff();
           })
           .finally(() => {
             titleFetchInFlight = false;
@@ -3073,13 +3082,9 @@
         suppressNextClickUntil = Date.now() + 140;
         if (commit && crossMonitorTarget) {
           if (typeof callbacks.onMoveToMonitor === "function") {
-            callbacks.onMoveToMonitor(st.id, crossMonitorTarget.monitorNum, {
-              autoEnable: Boolean(crossMonitorTarget.autoEnable),
-            });
+            callbacks.onMoveToMonitor(st.id, crossMonitorTarget.monitorNum);
           } else if (typeof callbacks.moveToMonitor === "function") {
-            callbacks.moveToMonitor(st.id, crossMonitorTarget.targetSide, {
-              autoEnable: Boolean(crossMonitorTarget.autoEnable),
-            });
+            callbacks.moveToMonitor(st.id, crossMonitorTarget.targetSide);
           }
           scheduleImmediateRender();
           return;
@@ -4834,7 +4839,6 @@
       }
 
       if (kind === "bar") {
-        el.appendChild(createMenuSectionLabel("Browser Tabs"));
       el.appendChild(
         createMenuItem("Show Browser Tabs", {
           checked: Boolean(state.tabBarEnabled),
@@ -4868,7 +4872,6 @@
       );
 
       el.appendChild(createMenuDivider());
-      el.appendChild(createMenuSectionLabel("Sidebar"));
       el.appendChild(
         createMenuItem("Show Sidebar", {
           checked: Boolean(state.sidebarVisible),
@@ -4898,7 +4901,6 @@
       );
 
       el.appendChild(createMenuDivider());
-      el.appendChild(createMenuSectionLabel("Quick Actions"));
       appendPinnedBulkActions(el, orderedPinnedIds);
       el.appendChild(
         createMenuItem("Multi-Monitor Bridge", {
@@ -4931,6 +4933,9 @@
 
     function onDocumentContextMenu(ev) {
       if (!mounted) return;
+      if (menuEl && !menuEl.contains(ev.target)) {
+        closeContextMenu();
+      }
       if (isIgnoredContextTarget(ev.target)) return;
       const target = resolveContextTarget(ev.target);
       if (!target) return;
@@ -4940,6 +4945,24 @@
     }
 
     function onDocumentPointerDown(ev) {
+      if (!menuEl) return;
+      if (menuEl.contains(ev.target)) return;
+      closeContextMenu();
+    }
+
+    function onDocumentMenuClick(ev) {
+      if (!menuEl) return;
+      if (menuEl.contains(ev.target)) return;
+      closeContextMenu();
+    }
+
+    function onDocumentWheel(ev) {
+      if (!menuEl) return;
+      if (menuEl.contains(ev.target)) return;
+      closeContextMenu();
+    }
+
+    function onDocumentScroll(ev) {
       if (!menuEl) return;
       if (menuEl.contains(ev.target)) return;
       closeContextMenu();
@@ -5038,27 +5061,7 @@
         return {
           targetSide: otherRole,
           monitorNum: otherRole === "secondary" ? 2 : 1,
-          autoEnable: !mmInfo.enabled,
         };
-      }
-
-      if (!mmInfo.enabled && Array.isArray(mmInfo.displays) && mmInfo.displays.length >= 2) {
-        const curDisplay =
-          mmInfo.displays.find((d) => {
-            const b = d?.workArea || d?.bounds;
-            return b && myBounds && Math.abs(Number(b.x) - Number(myBounds.x)) < 20 && Math.abs(Number(b.y) - Number(myBounds.y)) < 20;
-          }) || mmInfo.displays.find((d) => d?.isPrimary) || mmInfo.displays[0];
-        for (const d of mmInfo.displays) {
-          if (d === curDisplay) continue;
-          const b = d?.workArea || d?.bounds;
-          if (b && pointInRect(sx, sy, b)) {
-            return {
-              targetSide: "secondary",
-              monitorNum: 2,
-              autoEnable: true,
-            };
-          }
-        }
       }
 
       if (mmInfo.active && typeof window !== "undefined") {
@@ -5091,7 +5094,6 @@
           return {
             targetSide: otherRole,
             monitorNum: otherRole === "secondary" ? 2 : 1,
-            autoEnable: !mmInfo.enabled,
           };
         }
       }
@@ -5151,6 +5153,7 @@
     }
 
     function onLocationChange() {
+      if (menuEl) closeContextMenu();
       const nextPath = String(window.location?.pathname || "");
       if (nextPath !== lastPathname) {
         lastPathname = nextPath;
@@ -5433,8 +5436,12 @@
       if (listenersBound) return;
       listenersBound = true;
       document.addEventListener("contextmenu", onDocumentContextMenu, true);
+      document.addEventListener("click", onDocumentMenuClick, true);
       document.addEventListener("click", onDocumentSidebarClick, true);
+      document.addEventListener("pointerdown", onDocumentPointerDown, true);
       document.addEventListener("mousedown", onDocumentPointerDown, true);
+      document.addEventListener("wheel", onDocumentWheel, true);
+      document.addEventListener("scroll", onDocumentScroll, true);
       document.addEventListener("keydown", onDocumentKeyDown, true);
       document.addEventListener("dragover", onDocumentDragOver, true);
       document.addEventListener("drop", onDocumentDrop, true);
@@ -5487,8 +5494,12 @@
       if (!listenersBound) return;
       listenersBound = false;
       document.removeEventListener("contextmenu", onDocumentContextMenu, true);
+      document.removeEventListener("click", onDocumentMenuClick, true);
       document.removeEventListener("click", onDocumentSidebarClick, true);
+      document.removeEventListener("pointerdown", onDocumentPointerDown, true);
       document.removeEventListener("mousedown", onDocumentPointerDown, true);
+      document.removeEventListener("wheel", onDocumentWheel, true);
+      document.removeEventListener("scroll", onDocumentScroll, true);
       document.removeEventListener("keydown", onDocumentKeyDown, true);
       document.removeEventListener("dragover", onDocumentDragOver, true);
       document.removeEventListener("drop", onDocumentDrop, true);

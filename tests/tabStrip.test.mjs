@@ -2500,3 +2500,283 @@ test("destroy({ preserveLayout: true }) keeps html layout attrs while bare destr
   assert.equal(docEl.dataset.agySidebarVisible, undefined);
   assert.equal(docEl.dataset.agySidebarSide, undefined);
 });
+
+test("tab drag never passes autoEnable while explicit menu item stays intact", () => {
+  const src = fs.readFileSync(TAB_STRIP_PATH, "utf8");
+  assert.equal(src.includes("autoEnable"), false);
+  assert.ok(src.includes("Open All Pinned Across 2 Monitors"));
+
+  const moveCalls = [];
+  const env = createMockDomEnv();
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+    multiMonitor: {
+      active: true,
+      enabled: true,
+      windowRole: "primary",
+      bounds: {
+        primary: { x: 0, y: 0, width: 1280, height: 720 },
+        secondary: { x: 1280, y: 0, width: 1280, height: 720 },
+      },
+    },
+    callbacks: {
+      onMoveToMonitor: (...args) => moveCalls.push(args),
+    },
+    dataOverride: {
+      tabs: [
+        { id: "drag-1", title: "Tab One", active: true, pinned: true },
+        { id: "drag-2", title: "Tab Two", active: false, pinned: true },
+        { id: "drag-3", title: "Tab Three", active: false, pinned: true },
+      ],
+    },
+  });
+  const tabEl = env.document.querySelector('[data-conv-id="drag-1"]');
+  assert.ok(tabEl);
+  const tabTwo = env.document.querySelector('[data-conv-id="drag-2"]');
+  assert.ok(tabTwo);
+  tabEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 120, bottom: 32, width: 120, height: 32 });
+  tabTwo.getBoundingClientRect = () => ({ left: 124, top: 0, right: 244, bottom: 32, width: 120, height: 32 });
+  tabEl.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 40, clientY: 16, screenX: 40, screenY: 16 });
+  env.window.dispatchWindow("pointermove", { pointerId: 1, clientX: 1320, clientY: 16, screenX: 1320, screenY: 16 });
+  env.window.dispatchWindow("pointerup", { pointerId: 1, clientX: 1320, clientY: 16, screenX: 1320, screenY: 16 });
+  assert.equal(moveCalls.length, 1);
+  assert.deepEqual(moveCalls[0], ["drag-1", 2]);
+  env.api.destroy();
+});
+
+test("transient empty ListConversations response does not wipe lsConversations or pinned cache", async () => {
+  const env = createMockDomEnv();
+  let callCount = 0;
+  let fakeNow = Date.now();
+  const FakeDate = class extends Date {
+    static now() {
+      return fakeNow;
+    }
+  };
+  const win = env.window;
+  win.fetch = async () => {
+    callCount += 1;
+    if (callCount === 1) {
+      return {
+        ok: true,
+        json: async () => ({
+          conversations: [
+            { id: "keep-1", annotations: { title: "Keep Pinned", pinned: true }, state: { runState: "IDLE" } },
+          ],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      json: async () => ({ conversations: [] }),
+    };
+  };
+  const sandbox = {
+    window: win,
+    document: env.document,
+    localStorage: env.window.localStorage,
+    Date: FakeDate,
+    setTimeout,
+    clearTimeout,
+    AbortController: globalThis.AbortController,
+    Promise,
+    console,
+    PopStateEvent: win.PopStateEvent,
+    prompt: () => {
+      throw new Error("window.prompt must never be called");
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(TAB_STRIP_PATH, "utf8"), sandbox, {
+    filename: TAB_STRIP_PATH,
+  });
+  const api = win.__agyTabStrip;
+  try {
+    api.init({
+      initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const root = env.document.querySelector("#agy-browser-tabstrip");
+    assert.deepEqual(root.querySelectorAll(".agy-tab-title").map((el) => el.textContent), ["Keep Pinned"]);
+    const pinnedBefore = env.storageMap.get("agy.tabStrip.pinnedCache.v1");
+    assert.ok(pinnedBefore && pinnedBefore.includes("keep-1"));
+
+    // Advance past minInterval and force a refresh that returns an empty [] payload.
+    fakeNow += 20000;
+    api.openContextMenu({ x: 20, y: 20 }, { kind: "bar" });
+    const topBtn = env.document
+      .querySelector("#agy-sidebar-context-menu")
+      .querySelectorAll(".agy-ctx-item")
+      .find((b) => b.textContent.includes("Tabs on Top"));
+    assert.ok(topBtn);
+    topBtn.dispatch("click");
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.ok(callCount >= 2);
+    assert.deepEqual(root.querySelectorAll(".agy-tab-title").map((el) => el.textContent), ["Keep Pinned"]);
+    const pinnedAfter = env.storageMap.get("agy.tabStrip.pinnedCache.v1");
+    assert.equal(pinnedAfter, pinnedBefore);
+  } finally {
+    api.destroy();
+  }
+});
+
+test("failed ListConversations schedules bounded backoff retries [1200, 2500, 5000, 10000]", async () => {
+  const scheduledDelays = [];
+  const callbacks = [];
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  let nextTimerId = 1;
+  const activeTimers = new Map();
+  let fetchCount = 0;
+
+  const env = createMockDomEnv();
+  const fakeSetTimeout = (fn, ms, ...args) => {
+    if (ms === 1200 || ms === 2500 || ms === 5000 || ms === 10000) {
+      const id = nextTimerId++;
+      scheduledDelays.push(ms);
+      const entry = { fn: () => fn(...args), cleared: false };
+      activeTimers.set(id, entry);
+      callbacks.push(() => {
+        if (!entry.cleared) {
+          activeTimers.delete(id);
+          entry.fn();
+        }
+      });
+      return { id, unref() {} };
+    }
+    return origSetTimeout(fn, ms, ...args);
+  };
+  const fakeClearTimeout = (handle) => {
+    if (handle && typeof handle === "object" && "id" in handle) {
+      const entry = activeTimers.get(handle.id);
+      if (entry) entry.cleared = true;
+      activeTimers.delete(handle.id);
+      return;
+    }
+    return origClearTimeout(handle);
+  };
+
+  // Re-run tabStrip in a fresh VM with instrumented setTimeout/clearTimeout.
+  const win = env.window;
+  win.fetch = async () => {
+    fetchCount += 1;
+    throw new Error("network down");
+  };
+  const sandbox = {
+    window: win,
+    document: env.document,
+    localStorage: env.window.localStorage,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    AbortController: globalThis.AbortController,
+    Promise,
+    console,
+    PopStateEvent: win.PopStateEvent,
+    prompt: () => {
+      throw new Error("window.prompt must never be called");
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(TAB_STRIP_PATH, "utf8"), sandbox, {
+    filename: TAB_STRIP_PATH,
+  });
+  const api = win.__agyTabStrip;
+  api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+  });
+
+  const flush = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((r) => origSetTimeout(r, 5));
+  };
+
+  await flush();
+  assert.deepEqual(scheduledDelays, [1200]);
+
+  callbacks.shift()();
+  await flush();
+  assert.deepEqual(scheduledDelays, [1200, 2500]);
+
+  callbacks.shift()();
+  await flush();
+  assert.deepEqual(scheduledDelays, [1200, 2500, 5000]);
+
+  callbacks.shift()();
+  await flush();
+  assert.deepEqual(scheduledDelays, [1200, 2500, 5000, 10000]);
+
+  callbacks.shift()();
+  await flush();
+  // Bounded: no 5th retry scheduled.
+  assert.deepEqual(scheduledDelays, [1200, 2500, 5000, 10000]);
+  assert.equal(fetchCount, 5);
+  api.destroy();
+});
+
+test("#agy-sidebar-context-menu auto-closes on pointerdown, click, wheel, scroll, Escape, blur, contextmenu, and agy:route-change", () => {
+  const env = createMockDomEnv();
+  const outside = env.document.createElement("div");
+  outside.id = "outside-area";
+  env.document.body.appendChild(outside);
+
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+    dataOverride: {
+      tabs: [{ id: "t1", title: "Tab 1", active: true, pinned: true }],
+    },
+  });
+
+  const openMenu = () => {
+    const el = env.api.openContextMenu({ x: 40, y: 40 }, { kind: "bar" });
+    assert.ok(el);
+    assert.ok(env.document.querySelector("#agy-sidebar-context-menu"));
+    return el;
+  };
+
+  // Outside pointerdown
+  openMenu();
+  env.document.dispatchDocument("pointerdown", { target: outside });
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+
+  // Outside click
+  openMenu();
+  env.document.dispatchDocument("click", { target: outside });
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+
+  // Outside wheel
+  openMenu();
+  env.document.dispatchDocument("wheel", { target: outside });
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+
+  // Outside scroll
+  openMenu();
+  env.document.dispatchDocument("scroll", { target: outside });
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+
+  // Escape
+  openMenu();
+  env.document.dispatchDocument("keydown", { key: "Escape", target: outside });
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+
+  // Window blur
+  openMenu();
+  env.window.dispatchWindow("blur");
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+
+  // Outside contextmenu
+  openMenu();
+  env.document.dispatchDocument("contextmenu", { target: outside });
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+
+  // agy:route-change
+  openMenu();
+  env.window.dispatchWindow("agy:route-change");
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+
+  // Bar menu trims invented section labels
+  const barMenu = openMenu();
+  assert.equal(barMenu.querySelectorAll(".agy-ctx-label").length, 0);
+  env.api.destroy();
+});

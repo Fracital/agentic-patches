@@ -13927,7 +13927,8 @@ html.agy-custom-theme-active .agy-btn-primary {
   const AUTO_RETRY_WINDOW_MS = 5 * 60 * 1000;
   const AUTO_RETRY_ERR_RE =
     /A response attempt was discarded due to a generation error|Output retries exhausted|agent executor error|agent server.*(?:fail|lost|disconnect|unavailable|error)|lost connection|connection (?:lost|failed|closed|reset)|connect-websocket|timed out after \d+ms|language server/i;
-  const AUTO_RELOAD_LS_RE = /connect-websocket|lost connection to the language server/i;
+  const AUTO_RETRY_SKIP_ANCESTOR_SELECTOR = '.prose, .markdown, article, [data-testid*="message"]';
+  const AUTO_RETRY_NESTED_CONTENT_SELECTOR = ".prose, .markdown, article";
 
   function autoRecoverGenerationErrors() {
     if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
@@ -13937,8 +13938,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     for (const btn of buttons) {
       if (!btn || btn.disabled || btn.hidden) continue;
       const label = String(btn.textContent || "").trim();
-      if (!/^(?:retry|reconnect|reload)$/i.test(label)) continue;
-      retryButtons.push({ btn, isReload: /^reload$/i.test(label) });
+      if (!/^(?:retry|reconnect)$/i.test(label)) continue;
+      if (typeof btn.closest === "function" && btn.closest(AUTO_RETRY_SKIP_ANCESTOR_SELECTOR)) continue;
+      retryButtons.push(btn);
     }
     if (retryButtons.length === 0) return;
 
@@ -13946,13 +13948,15 @@ html.agy-custom-theme-active .agy-btn-primary {
     const now = Date.now();
     const recent = (autoRetryHistoryByConv.get(convKey) || []).filter((ts) => now - ts < AUTO_RETRY_WINDOW_MS);
 
-    for (const { btn, isReload } of retryButtons) {
+    for (const btn of retryButtons) {
       let container = null;
       let cur = btn.parentElement;
-      const matchRe = isReload ? AUTO_RELOAD_LS_RE : AUTO_RETRY_ERR_RE;
-      for (let depth = 0; depth < 6 && cur; depth += 1) {
+      for (let depth = 0; depth < 4 && cur; depth += 1) {
+        if (typeof cur.querySelector === "function" && cur.querySelector(AUTO_RETRY_NESTED_CONTENT_SELECTOR)) {
+          break;
+        }
         const text = String(cur.textContent || "");
-        if (text.length > 10 && text.length < 4000 && matchRe.test(text)) {
+        if (text.length > 10 && text.length < 500 && AUTO_RETRY_ERR_RE.test(text)) {
           container = cur;
           break;
         }

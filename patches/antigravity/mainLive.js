@@ -285,6 +285,25 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
       }
     }
 
+    function getWindowOrigin() {
+      try {
+        return typeof window !== "undefined" &&
+          window.location &&
+          typeof window.location.origin === "string"
+          ? window.location.origin.trim()
+          : "";
+      } catch {
+        return "";
+      }
+    }
+
+    function matchesWindowOrigin(msg) {
+      if (!msg || typeof msg !== "object") return false;
+      const winOrigin = getWindowOrigin();
+      const msgOrigin = typeof msg.origin === "string" ? msg.origin.trim() : "";
+      return msgOrigin === winOrigin;
+    }
+
     function emitConversations(payload) {
       if (!payload || typeof payload !== "object") return;
       try {
@@ -360,12 +379,16 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
         });
         es.addEventListener("conversations", (ev) => {
           try {
-            emitConversations(JSON.parse(ev.data));
+            const msg = JSON.parse(ev.data);
+            if (!matchesWindowOrigin(msg)) return;
+            emitConversations(msg);
           } catch {}
         });
         es.addEventListener("conversation-delta", (ev) => {
           try {
-            emitConversationDelta(JSON.parse(ev.data));
+            const msg = JSON.parse(ev.data);
+            if (!matchesWindowOrigin(msg)) return;
+            emitConversationDelta(msg);
           } catch {}
         });
       } catch {}
@@ -620,7 +643,7 @@ function createHotMultiMonitorService(ctx, opts = {}) {
   let baseUrl = "";
   let port = 0;
   let disposed = false;
-  let lastConversationsSnapshot = null;
+  const lastConversationsSnapshot = new Map();
 
   const writeSseFrame = (res, frame) => {
     if (!res || res.destroyed || res.writableEnded || (res.writableLength || 0) > MAX_SSE_BACKPRESSURE_BYTES) {
@@ -648,12 +671,22 @@ function createHotMultiMonitorService(ctx, opts = {}) {
     }
   };
 
-  const publishConversationEvent = (eventName, payload) => {
+  const publishConversationEvent = (eventName, payload, eventOrigin) => {
     if (!payload || typeof payload !== "object") return false;
+    const resolvedOrigin =
+      typeof eventOrigin === "string" && eventOrigin.trim()
+        ? eventOrigin.trim()
+        : typeof payload.origin === "string" && payload.origin.trim()
+          ? payload.origin.trim()
+          : "";
+    const stampedPayload = {
+      ...payload,
+      origin: resolvedOrigin,
+    };
     if (eventName === "conversations") {
-      lastConversationsSnapshot = payload;
+      lastConversationsSnapshot.set(resolvedOrigin, stampedPayload);
     }
-    broadcastSse(eventName, payload);
+    broadcastSse(eventName, stampedPayload);
     return true;
   };
 
@@ -746,8 +779,19 @@ function createHotMultiMonitorService(ctx, opts = {}) {
       res.write(": ok\n\n");
       sseClients.add(res);
       writeSseEvent(res, "state", controller.getState());
-      if (lastConversationsSnapshot) {
-        writeSseEvent(res, "conversations", lastConversationsSnapshot);
+      const clientOrigin =
+        typeof origin === "string" && origin.trim()
+          ? origin.trim()
+          : String(urlObj.searchParams.get("origin") || "").trim();
+      if (clientOrigin) {
+        const snap = lastConversationsSnapshot.get(clientOrigin);
+        if (snap) {
+          writeSseEvent(res, "conversations", snap);
+        }
+      } else {
+        for (const snap of lastConversationsSnapshot.values()) {
+          writeSseEvent(res, "conversations", snap);
+        }
       }
       const cleanupSse = () => {
         sseClients.delete(res);
@@ -802,8 +846,7 @@ function createHotMultiMonitorService(ctx, opts = {}) {
               200,
               controller.moveConversation(
                 body.conversationId,
-                body.targetSide,
-                body.autoEnable ? { autoEnable: true } : undefined
+                body.targetSide
               )
             );
             return;
@@ -822,8 +865,14 @@ function createHotMultiMonitorService(ctx, opts = {}) {
               (Array.isArray(body.conversations) && body.delta === undefined && body.type !== "delta")
                 ? "conversations"
                 : "conversation-delta";
-            publishConversationEvent(eventName, body);
-            sendJson(200, { ok: true, event: eventName });
+            const eventOrigin =
+              typeof body.origin === "string" && body.origin.trim()
+                ? body.origin.trim()
+                : typeof origin === "string" && origin.trim()
+                  ? origin.trim()
+                  : "";
+            publishConversationEvent(eventName, body, eventOrigin);
+            sendJson(200, { ok: true, event: eventName, origin: eventOrigin });
             return;
           }
           default:

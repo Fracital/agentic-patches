@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import test from "node:test";
+import vm from "node:vm";
 
 const require = createRequire(import.meta.url);
 const mainLive = require("../patches/antigravity/mainLive.js");
@@ -514,9 +515,160 @@ test("static perf gate: customPatches.js ensureWatcher hot-reloads themePresets.
   );
 });
 
-test("static perf gate: live.js autoRecoverGenerationErrors covers connect-websocket and language server", () => {
+test("static perf gate: live.js autoRecoverGenerationErrors covers connect-websocket and language server without reload", () => {
   const src = readPatchFile("live.js");
   assert.match(src, /AUTO_RETRY_ERR_RE[\s\S]*connect-websocket/);
   assert.match(src, /AUTO_RETRY_ERR_RE[\s\S]*language server/);
-  assert.match(src, /AUTO_RELOAD_LS_RE\s*=\s*\/connect-websocket\|lost connection to the language server\/i/);
+  assert.doesNotMatch(src, /AUTO_RELOAD_LS_RE/);
+  assert.doesNotMatch(src, /\(\?:retry\|reconnect\|reload\)/i);
+});
+
+test("autoRecoverGenerationErrors never clicks reload, prose-quoted buttons, oversized, deep, or nested-content containers", () => {
+  const src = readPatchFile("live.js");
+  const start = src.indexOf("const autoRetryHistoryByConv = new Map();");
+  const end = src.indexOf("function scheduleDomScan(", start);
+  assert.ok(start > 0 && end > start, "could not extract autoRecoverGenerationErrors block");
+  const snippet = `${src.slice(start, end)}\n;autoRecoverGenerationErrors;`;
+
+  function makeMatcher(selector) {
+    const parts = selector.split(",").map((s) => s.trim());
+    return (node) => {
+      if (!node || !node.attrs) return false;
+      return parts.some((p) => {
+        if (p.startsWith(".")) {
+          const cls = p.slice(1);
+          return String(node.attrs.class || "").split(/\s+/).includes(cls);
+        }
+        if (p === '[data-testid*="message"]') {
+          return String(node.attrs["data-testid"] || "").includes("message");
+        }
+        return node.tag === p;
+      });
+    };
+  }
+
+  function makeNode({ tag = "div", attrs = {}, text = "", children = [], parent = null } = {}) {
+    const node = {
+      tag,
+      attrs,
+      textContent: text,
+      dataset: {},
+      children,
+      parentElement: parent,
+      isConnected: true,
+      disabled: false,
+      hidden: false,
+      clicked: 0,
+      click() {
+        this.clicked += 1;
+      },
+      closest(selector) {
+        const matches = makeMatcher(selector);
+        let cur = this;
+        while (cur) {
+          if (matches(cur)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelector(selector) {
+        const matches = makeMatcher(selector);
+        const stack = [...this.children];
+        while (stack.length > 0) {
+          const cur = stack.shift();
+          if (matches(cur)) return cur;
+          if (cur.children && cur.children.length > 0) {
+            stack.push(...cur.children);
+          }
+        }
+        return null;
+      },
+    };
+    for (const child of children) {
+      child.parentElement = node;
+    }
+    return node;
+  }
+
+  function runWithButtons(buttons) {
+    const scheduled = [];
+    const context = vm.createContext({
+      document: {
+        querySelectorAll(sel) {
+          return sel === "button" ? buttons : [];
+        },
+      },
+      getActiveConversationId: () => "conv-test",
+      Date,
+      Map,
+      setTimeout(fn) {
+        scheduled.push(fn);
+        return scheduled.length;
+      },
+    });
+    const fn = vm.runInContext(snippet, context);
+    fn();
+    for (const cb of scheduled) cb();
+  }
+
+  // 1. Reload button in a tight banner must never be clicked.
+  const reloadBtn = makeNode({ tag: "button", text: "Reload" });
+  makeNode({ text: "lost connection to the language server (connect-websocket)", children: [reloadBtn] });
+  runWithButtons([reloadBtn]);
+  assert.equal(reloadBtn.clicked, 0, "Reload button must never be auto-clicked");
+
+  // 2. Buttons inside .prose, .markdown, article, or [data-testid*="message"] must never be clicked.
+  for (const attrs of [
+    { class: "prose" },
+    { class: "markdown" },
+    { tag: "article" },
+    { "data-testid": "user-message-1" },
+  ]) {
+    const btn = makeNode({ tag: "button", text: "Retry" });
+    const inner = makeNode({ text: "connect-websocket failed to language server", children: [btn] });
+    makeNode({ tag: attrs.tag || "div", attrs, text: "connect-websocket failed to language server", children: [inner] });
+    runWithButtons([btn]);
+    assert.equal(btn.clicked, 0, `button inside ${JSON.stringify(attrs)} must not be clicked`);
+  }
+
+  // 3. Oversized container (>= 500 chars) must never trigger a click.
+  const bigBtn = makeNode({ tag: "button", text: "Retry" });
+  makeNode({
+    text: `connect-websocket error ${"x".repeat(500)}`,
+    children: [bigBtn],
+  });
+  runWithButtons([bigBtn]);
+  assert.equal(bigBtn.clicked, 0, "oversized container must not trigger click");
+
+  // 4. Container at depth >= 4 must never trigger a click.
+  const deepBtn = makeNode({ tag: "button", text: "Reconnect" });
+  const d0 = makeNode({ text: "wrap0", children: [deepBtn] });
+  const d1 = makeNode({ text: "wrap1", children: [d0] });
+  const d2 = makeNode({ text: "wrap2", children: [d1] });
+  const d3 = makeNode({ text: "wrap3", children: [d2] });
+  makeNode({ text: "lost connection to the language server", children: [d3] });
+  runWithButtons([deepBtn]);
+  assert.equal(deepBtn.clicked, 0, "container at depth >= 4 must not trigger click");
+
+  // 5. Container with nested .prose/.markdown/article must never trigger a click.
+  for (const nestedSpec of [
+    { tag: "div", attrs: { class: "prose" } },
+    { tag: "div", attrs: { class: "markdown" } },
+    { tag: "article", attrs: {} },
+  ]) {
+    const sibBtn = makeNode({ tag: "button", text: "Retry" });
+    const nested = makeNode({ ...nestedSpec, text: "quoted text" });
+    makeNode({ text: "connect-websocket error", children: [sibBtn, nested] });
+    runWithButtons([sibBtn]);
+    assert.equal(sibBtn.clicked, 0, `container with nested ${JSON.stringify(nestedSpec)} must not trigger click`);
+  }
+
+  // 6. Genuine tight banners with Retry and Reconnect must still click.
+  const tightRetry = makeNode({ tag: "button", text: "Retry" });
+  makeNode({ text: "Error: connect-websocket timed out", children: [tightRetry] });
+  const tightReconnect = makeNode({ tag: "button", text: "Reconnect" });
+  makeNode({ text: "Lost connection to the language server", children: [tightReconnect] });
+  runWithButtons([tightRetry, tightReconnect]);
+  assert.equal(tightRetry.clicked, 1, "genuine tight Retry banner must click");
+  assert.equal(tightReconnect.clicked, 1, "genuine tight Reconnect banner must click");
 });

@@ -421,7 +421,8 @@ test("tabStrip.js routes ListConversations through __agyConversationStore and dr
   assert.match(src, /window\.__agyConversationStore/);
   assert.match(src, /store\.applySnapshot\(/);
   assert.match(src, /store\.subscribe\(/);
-  assert.match(src, /scheduleSingleFallbackRetry/);
+  assert.match(src, /scheduleLsRetryBackoff/);
+  assert.match(src, /LS_RETRY_BACKOFF_MS\s*=\s*\[1200,\s*2500,\s*5000,\s*10000\]/);
   assert.equal(/lsBootRetryCount\s*<\s*6/.test(src), false);
 });
 
@@ -536,4 +537,321 @@ test("hot-reloading conversationStore.js upgrades legacy window.__agyConversatio
   upgraded.subscribe(sentinel);
   vm.runInNewContext(code, { window: win, module: { exports: {} }, exports: {} });
   assert.equal(win.__agyConversationStore, upgraded);
+});
+
+test("mainLive server keeps separate snapshots per origin, stamps origin on broadcasts, and drops autoEnable on /move", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-convstore-origin-"));
+  const mmPath = path.join(tmpDir, "multiMonitor.js");
+  const moveCalls = [];
+  globalThis.__testMoveCalls = moveCalls;
+  fs.writeFileSync(
+    mmPath,
+    `class MultiMonitorController {
+      init() {}
+      dispose() {}
+      getState() { return { enabled: false }; }
+      attachWindow() {}
+      moveConversation(...args) {
+        globalThis.__testMoveCalls.push(args);
+        return { ok: true, args };
+      }
+    }
+    module.exports = { MultiMonitorController };\n`,
+    "utf8"
+  );
+
+  const service = createHotMultiMonitorService(
+    { utilsMod: { getHubWindows: () => [] } },
+    { patchDir: tmpDir, writeStateFile: false }
+  );
+  assert.ok(service);
+  const { port } = await service.readyPromise;
+  const token = service.getToken();
+
+  const postJson = (pathname, body, extraHeaders = {}) =>
+    new Promise((resolve, reject) => {
+      const payload = Buffer.from(JSON.stringify(body), "utf8");
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port,
+          path: pathname,
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            "Content-Length": String(payload.length),
+            ...extraHeaders,
+          },
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => {
+            resolve({
+              status: res.statusCode,
+              body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+            });
+          });
+        }
+      );
+      req.on("error", reject);
+      req.write(payload);
+      req.end();
+    });
+
+  const parseSseEvents = (raw) => {
+    const out = [];
+    for (const block of raw.split("\n\n")) {
+      let event = "";
+      let data = "";
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event: ")) event = line.slice(7).trim();
+        else if (line.startsWith("data: ")) data = line.slice(6);
+      }
+      if (event && data) {
+        out.push({ event, data: JSON.parse(data) });
+      }
+    }
+    return out;
+  };
+
+  try {
+    const originA = "http://127.0.0.1:10001";
+    const originB = "http://127.0.0.1:10002";
+
+    let sseBuf = "";
+    const sseReq = await new Promise((resolve, reject) => {
+      const req = http.get(
+        `http://127.0.0.1:${port}/events?token=${encodeURIComponent(token)}`,
+        (res) => {
+          res.setEncoding("utf8");
+          res.on("data", (chunk) => {
+            sseBuf += chunk;
+          });
+          resolve({ req, res });
+        }
+      );
+      req.on("error", reject);
+    });
+
+    const snapA = await postJson(
+      "/conversation-delta",
+      {
+        type: "snapshot",
+        rev: 1,
+        conversations: [{ id: "a1", title: "Local Chat" }],
+      },
+      { Origin: originA }
+    );
+    assert.equal(snapA.status, 200);
+    assert.equal(snapA.body.event, "conversations");
+    assert.equal(snapA.body.origin, originA);
+
+    const snapB = await postJson("/conversation-delta", {
+      type: "snapshot",
+      rev: 1,
+      origin: originB,
+      conversations: [{ id: "b1", title: "SSH Chat" }],
+    });
+    assert.equal(snapB.status, 200);
+    assert.equal(snapB.body.event, "conversations");
+    assert.equal(snapB.body.origin, originB);
+
+    const deltaB = await postJson(
+      "/conversation-delta",
+      {
+        type: "delta",
+        rev: 2,
+        delta: { id: "b1", title: "SSH Chat Updated" },
+      },
+      { Origin: originB }
+    );
+    assert.equal(deltaB.status, 200);
+    assert.equal(deltaB.body.event, "conversation-delta");
+    assert.equal(deltaB.body.origin, originB);
+
+    await new Promise((r) => setTimeout(r, 40));
+    sseReq.req.destroy();
+
+    const liveEvents = parseSseEvents(sseBuf).filter(
+      (e) => e.event === "conversations" || e.event === "conversation-delta"
+    );
+    assert.equal(liveEvents.length, 3);
+    assert.equal(liveEvents[0].data.origin, originA);
+    assert.equal(liveEvents[0].data.conversations[0].id, "a1");
+    assert.equal(liveEvents[1].data.origin, originB);
+    assert.equal(liveEvents[1].data.conversations[0].id, "b1");
+    assert.equal(liveEvents[2].event, "conversation-delta");
+    assert.equal(liveEvents[2].data.origin, originB);
+    assert.equal(liveEvents[2].data.delta.title, "SSH Chat Updated");
+
+    // Replaying /events for originA returns only originA's snapshot.
+    const replayForOrigin = (headers, queryOrigin = "") =>
+      new Promise((resolve, reject) => {
+        let buf = "";
+        const suffix = queryOrigin ? `&origin=${encodeURIComponent(queryOrigin)}` : "";
+        const req = http.request(
+          {
+            hostname: "127.0.0.1",
+            port,
+            path: `/events?token=${encodeURIComponent(token)}${suffix}`,
+            method: "GET",
+            headers,
+          },
+          (res) => {
+            res.setEncoding("utf8");
+            res.on("data", (chunk) => {
+              buf += chunk;
+            });
+          }
+        );
+        req.on("error", reject);
+        req.end();
+        setTimeout(() => {
+          req.destroy();
+          resolve(parseSseEvents(buf).filter((e) => e.event === "conversations"));
+        }, 40);
+      });
+
+    const replayA = await replayForOrigin({ Origin: originA });
+    assert.equal(replayA.length, 1);
+    assert.equal(replayA[0].data.origin, originA);
+    assert.equal(replayA[0].data.conversations[0].id, "a1");
+
+    const replayB = await replayForOrigin({}, originB);
+    assert.equal(replayB.length, 1);
+    assert.equal(replayB[0].data.origin, originB);
+    assert.equal(replayB[0].data.conversations[0].id, "b1");
+
+    // /move must never forward autoEnable.
+    const moveRes = await postJson("/move", {
+      conversationId: "a1",
+      targetSide: "right",
+      autoEnable: true,
+    });
+    assert.equal(moveRes.status, 200);
+    assert.equal(moveCalls.length, 1);
+    assert.deepEqual(moveCalls[0], ["a1", "right"]);
+  } finally {
+    delete globalThis.__testMoveCalls;
+    service.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("mainLive client bridge filters conversations and conversation-delta SSE events by window.location.origin", () => {
+  const esListeners = new Map();
+  class MockEventSource {
+    constructor(url) {
+      this.url = url;
+      this.closed = false;
+    }
+    addEventListener(type, fn) {
+      if (!esListeners.has(type)) esListeners.set(type, []);
+      esListeners.get(type).push(fn);
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+
+  const localOrigin = "http://127.0.0.1:10001";
+  const remoteOrigin = "http://127.0.0.1:10002";
+  const store = createConversationStore({ autoPersist: false });
+  const win = {
+    location: { origin: localOrigin },
+    __agyConversationStore: store,
+    dispatchEvent() {},
+  };
+  const script = buildHotBridgeInjectScript({
+    baseUrl: "http://127.0.0.1:4321",
+    token: "tok",
+    windowId: 1,
+  });
+  vm.runInNewContext(script, {
+    window: win,
+    EventSource: MockEventSource,
+    CustomEvent: class CustomEvent {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail ?? null;
+      }
+    },
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+  });
+
+  const bridgeEvents = [];
+  win.__agyMmHotBridge.onConversationChange((ev) => bridgeEvents.push(ev));
+
+  // Matching origin snapshot applies.
+  for (const fn of esListeners.get("conversations")) {
+    fn({
+      data: JSON.stringify({
+        origin: localOrigin,
+        rev: 1,
+        conversations: [{ id: "local-1", title: "Local" }],
+      }),
+    });
+  }
+  assert.equal(store.getRev(), 1);
+  assert.equal(store.get("local-1")?.title, "Local");
+
+  // Mismatched origin snapshot is ignored.
+  for (const fn of esListeners.get("conversations")) {
+    fn({
+      data: JSON.stringify({
+        origin: remoteOrigin,
+        rev: 10,
+        conversations: [{ id: "remote-1", title: "Remote" }],
+      }),
+    });
+  }
+  assert.equal(store.getRev(), 1);
+  assert.equal(store.get("remote-1"), undefined);
+
+  // Unstamped snapshot is ignored when window.location.origin is set.
+  for (const fn of esListeners.get("conversations")) {
+    fn({
+      data: JSON.stringify({
+        rev: 11,
+        conversations: [{ id: "unstamped-1", title: "Unstamped" }],
+      }),
+    });
+  }
+  assert.equal(store.getRev(), 1);
+  assert.equal(store.get("unstamped-1"), undefined);
+
+  // Mismatched origin delta is ignored.
+  for (const fn of esListeners.get("conversation-delta")) {
+    fn({
+      data: JSON.stringify({
+        origin: remoteOrigin,
+        rev: 12,
+        delta: { id: "local-1", title: "Overwritten" },
+      }),
+    });
+  }
+  assert.equal(store.getRev(), 1);
+  assert.equal(store.get("local-1")?.title, "Local");
+
+  // Matching origin delta applies.
+  for (const fn of esListeners.get("conversation-delta")) {
+    fn({
+      data: JSON.stringify({
+        origin: localOrigin,
+        rev: 2,
+        delta: { id: "local-1", title: "Local Updated" },
+      }),
+    });
+  }
+  assert.equal(store.getRev(), 2);
+  assert.equal(store.get("local-1")?.title, "Local Updated");
+  assert.equal(bridgeEvents.length, 2);
+  assert.deepEqual(
+    bridgeEvents.map((e) => e.type),
+    ["snapshot", "delta"]
+  );
+
+  win.__agyMmHotBridge._dispose();
 });

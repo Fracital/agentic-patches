@@ -32,12 +32,31 @@
     return null;
   }
 
+  function getWindowOrigin(win) {
+    try {
+      const target = win !== undefined ? win : typeof window !== "undefined" ? window : null;
+      const raw =
+        target && target.location && typeof target.location.origin === "string"
+          ? target.location.origin.trim()
+          : "";
+      return raw && raw !== "null" ? raw : "";
+    } catch {
+      return "";
+    }
+  }
+
   function createConversationStore(opts = {}) {
     const now = typeof opts.now === "function" ? opts.now : () => Date.now();
+    const explicitOrigin =
+      typeof opts.origin === "string" && opts.origin.trim() ? opts.origin.trim() : "";
+    const initialOrigin = explicitOrigin || getWindowOrigin(opts.window);
+    const defaultStorageKey = initialOrigin
+      ? `${DEFAULT_STORAGE_KEY}:${initialOrigin}`
+      : DEFAULT_STORAGE_KEY;
     const storageKey =
       typeof opts.storageKey === "string" && opts.storageKey.trim()
         ? opts.storageKey.trim()
-        : DEFAULT_STORAGE_KEY;
+        : defaultStorageKey;
     const maxPrefetch =
       typeof opts.maxPrefetch === "number" && Number.isInteger(opts.maxPrefetch) && opts.maxPrefetch > 0
         ? opts.maxPrefetch
@@ -162,8 +181,31 @@
       }
     }
 
-    function applySnapshot(list, rev) {
+    function resolveOrigin() {
+      if (explicitOrigin) return explicitOrigin;
+      return getWindowOrigin(opts.window);
+    }
+
+    function isOriginMismatch(incomingOrigin) {
+      if (typeof incomingOrigin !== "string") return false;
+      const trimmed = incomingOrigin.trim();
+      if (!trimmed) return false;
+      const expected = resolveOrigin();
+      if (!expected) return false;
+      return trimmed !== expected;
+    }
+
+    function applySnapshot(list, rev, applyOpts) {
       if (!Array.isArray(list)) return false;
+      const incomingOrigin =
+        applyOpts && typeof applyOpts.origin === "string" ? applyOpts.origin : "";
+      if (isOriginMismatch(incomingOrigin)) {
+        return false;
+      }
+      const allowEmpty = Boolean(applyOpts && applyOpts.allowEmpty === true);
+      if (list.length === 0 && map.size > 0 && !allowEmpty) {
+        return false;
+      }
       const numericRev = typeof rev === "number" && Number.isFinite(rev) ? rev : null;
       if (numericRev !== null && hasRev && numericRev < currentRev) {
         return false;
@@ -202,8 +244,13 @@
       return map.delete(id);
     }
 
-    function applyDelta(delta, rev) {
+    function applyDelta(delta, rev, applyOpts) {
       if (!delta || typeof delta !== "object") return false;
+      const incomingOrigin =
+        applyOpts && typeof applyOpts.origin === "string" ? applyOpts.origin : delta.origin;
+      if (isOriginMismatch(incomingOrigin)) {
+        return false;
+      }
       const numericRev = typeof rev === "number" && Number.isFinite(rev) ? rev : null;
       if (numericRev !== null && hasRev && numericRev <= currentRev) {
         return false;

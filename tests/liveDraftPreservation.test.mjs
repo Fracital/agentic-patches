@@ -14,7 +14,7 @@ test("live.js guards against empty remote drafts wiping local text and persists 
   assert.ok(src.includes("ev.isTrusted !== false"));
   assert.ok(src.includes("agy-menu-compact-list"));
   assert.ok(src.includes("agy.modsCache.v1"));
-  assert.ok(src.includes("function syncModsRuntime()"));
+  assert.ok(src.includes("function syncModsRuntime("));
   assert.ok(src.includes("Multi-Monitor"));
   assert.ok(src.includes("Tab Bar"));
   assert.ok(src.includes("hasSavedDrafts"));
