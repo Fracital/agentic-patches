@@ -69,6 +69,11 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.ok(neon.system.includes("Discovery-first takeover"));
     assert.ok(neon.system.includes('TypeName "self"'));
     assert.ok(neon.system.includes("conversationIds"));
+    assert.ok(neon.system.includes("Per-task model routing and chaining"));
+    assert.ok(neon.system.includes("STATUS: ACCEPTED"));
+    assert.ok(neon.system.includes("STATUS: REFUSED"));
+    assert.ok(neon.system.includes("STATUS: BLOCKED"));
+    assert.ok(neon.system.includes("Automatic refusal detection and Kali fallback"));
 
     assert.equal(helium.name, "Kali Helium");
     assert.equal(helium.defaultBaseModel, "minimax:MiniMax-M3.1-Flash");
@@ -77,6 +82,7 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.equal(helium.pickerHidden, false);
     assert.ok(helium.system.includes("BASE_EPSILON_PROMPT"));
     assert.ok(helium.system.includes("Kali Helium worker rules"));
+    assert.ok(helium.system.includes("STATUS: ACCEPTED"));
     assert.ok(helium.system.includes("claude.md voice"));
 
     for (const legacyId of ["kali-epsilon", "kali-gamma", "kali-beta"]) {
