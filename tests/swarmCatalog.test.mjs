@@ -1140,3 +1140,37 @@ test("enhanceOpenUsagePopup renders all MiniMax accounts including paused (inPoo
   assert.ok(fnSrc.includes('acct.inPool === false ? { badgeText: "Paused" } : null'));
   assert.ok(fnSrc.includes("personaStateCacheByConv") || LIVE_SRC.includes("for (const entry of personaStateCacheByConv.values())"));
 });
+
+test("refreshStickerProxyUrls rewrites stale 29413 sticker imgs onto discovered localCloudCodePort", () => {
+  const resolveFn = extractFunctionSource(LIVE_SRC, "resolveStickerProxyUrl");
+  const fallbackFn = extractFunctionSource(LIVE_SRC, "resolveStickerFallbackTarget");
+  const refreshFn = extractFunctionSource(LIVE_SRC, "refreshStickerProxyUrls");
+  const img = {
+    attrs: { src: "http://127.0.0.1:29413/_agy/stickers/2", alt: "Sticker 2", "data-agy-sticker": "1" },
+    getAttribute(k) {
+      return this.attrs[k] || "";
+    },
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+    },
+  };
+  const ctx = vm.createContext({
+    window: {},
+    latestStatus: { localCloudCodePort: 33335 },
+    lastWorkingPersonaProxyBase: "",
+    document: {
+      querySelectorAll: () => [img],
+    },
+  });
+  const { refreshStickerProxyUrls, resolveStickerFallbackTarget } = vm.runInContext(
+    `${resolveFn}\n${fallbackFn}\n${refreshFn}\n({ refreshStickerProxyUrls, resolveStickerFallbackTarget });`,
+    ctx
+  );
+  assert.equal(resolveStickerFallbackTarget(img.attrs.src, img.attrs.alt), "2");
+  const updated = refreshStickerProxyUrls();
+  assert.equal(updated, 1);
+  assert.equal(img.attrs.src, "http://127.0.0.1:33335/_agy/stickers/2");
+  // Once rewritten to the active port, fallback returns "" to avoid looping.
+  assert.equal(resolveStickerFallbackTarget(img.attrs.src, img.attrs.alt), "");
+  assert.equal(refreshStickerProxyUrls(), 0);
+});

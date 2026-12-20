@@ -455,6 +455,25 @@
     return `${base}/_agy/stickers/${encodeURIComponent(cleanFile)}`;
   }
 
+  function refreshStickerProxyUrls(root = document) {
+    if (!root || typeof root.querySelectorAll !== "function") return 0;
+    let updated = 0;
+    const imgs = root.querySelectorAll('img[data-agy-sticker="1"], img[src*="/_agy/stickers/"]');
+    for (let i = 0; i < imgs.length; i += 1) {
+      const img = imgs[i];
+      const curSrc = img.getAttribute?.("src") || "";
+      const proxyMatch = curSrc.match(/\/_agy\/stickers\/([^/?#]+)/i);
+      const target = proxyMatch ? proxyMatch[1] : resolveStickerFallbackTarget(curSrc, img.getAttribute?.("alt") || "");
+      if (!target) continue;
+      const nextUrl = resolveStickerProxyUrl(target);
+      if (nextUrl && curSrc !== nextUrl) {
+        img.setAttribute("src", nextUrl);
+        updated += 1;
+      }
+    }
+    return updated;
+  }
+
   function isStickerImg(img) {
     if (!img) return false;
     if (typeof HTMLImageElement !== "undefined") {
@@ -529,7 +548,11 @@
 
   function resolveStickerFallbackTarget(src, alt) {
     const curSrc = String(src || "");
-    if (curSrc.includes("/_agy/stickers/")) return "";
+    if (curSrc.includes("/_agy/stickers/")) {
+      const m = curSrc.match(/\/_agy\/stickers\/([^/?#]+)/i);
+      if (m && resolveStickerProxyUrl(m[1]) !== curSrc) return m[1];
+      return "";
+    }
     const uriMatch = curSrc.match(/^sticker:\/\/(\d+)(?:[/?#].*)?$/i);
     if (uriMatch) return uriMatch[1];
     const fileMatch = curSrc.match(/(file_44861\d+\.gif|file_\d+\.gif)/i);
@@ -1026,6 +1049,7 @@
       if (nextSeq !== null && nextSeq > lastStatusSeq) lastStatusSeq = nextSeq;
       if (nextAt !== null && nextAt > lastStatusAt) lastStatusAt = nextAt;
       latestStatus = nextState;
+      if (nextState?.localCloudCodePort || nextState?.cloudCodePort) refreshStickerProxyUrls();
       return latestStatus;
     }
 
@@ -1036,6 +1060,7 @@
       if (nextSeq !== null) lastStatusSeq = Math.max(lastStatusSeq, nextSeq);
       if (nextAt !== null) lastStatusAt = Math.max(lastStatusAt, nextAt);
       latestStatus = nextState;
+      if (nextState?.localCloudCodePort || nextState?.cloudCodePort) refreshStickerProxyUrls();
       return latestStatus;
     }
 
@@ -1051,6 +1076,7 @@
     if (nextSeq !== null && nextSeq > lastStatusSeq) lastStatusSeq = nextSeq;
     if (nextAt !== null && nextAt > lastStatusAt) lastStatusAt = nextAt;
     latestStatus = nextState;
+    if (nextState?.localCloudCodePort || nextState?.cloudCodePort) refreshStickerProxyUrls();
     return latestStatus;
   }
 

@@ -6275,7 +6275,7 @@ class AccountProxyManager {
     sendJson(405, { ok: false, error: "Method not allowed" });
   }
 
-  async handleStickersApiRequest(rawEarlyPath, req, res) {
+  async handleStickersApiRequest(rawEarlyPath, req, res, reqBody = null) {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
@@ -6304,6 +6304,7 @@ class AccountProxyManager {
     if (rawEarlyPath === "/_agy/stickers") {
       const loaded = loadCachedStickerManifest(this.stickerManifestPath);
       if (!loaded) {
+        if (await this.tryForwardToRemoteHub(rawEarlyPath, req, res, reqBody)) return;
         sendJson(404, { ok: false, error: "Sticker manifest not found" });
         return;
       }
@@ -6359,6 +6360,7 @@ class AccountProxyManager {
       const loaded = loadCachedStickerManifest(this.stickerManifestPath);
       const entry = loaded && Object.prototype.hasOwnProperty.call(loaded.manifest, id) ? loaded.manifest[id] : null;
       if (!entry || typeof entry !== "object" || typeof entry.gif !== "string" || !entry.gif.trim()) {
+        if (await this.tryForwardToRemoteHub(rawEarlyPath, req, res, reqBody)) return;
         sendJson(404, { ok: false, error: "Sticker not found" });
         return;
       }
@@ -6372,6 +6374,7 @@ class AccountProxyManager {
 
     const resolvedPath = resolveStickerGifPath(gifFile, this.stickerDirs);
     if (!resolvedPath) {
+      if (await this.tryForwardToRemoteHub(rawEarlyPath, req, res, reqBody)) return;
       sendJson(404, { ok: false, error: "Sticker file not found" });
       return;
     }
@@ -6449,7 +6452,7 @@ class AccountProxyManager {
       earlyPath === "/_agy/stickers" ||
       earlyPath.startsWith("/_agy/stickers/")
     ) {
-      await this.handleStickersApiRequest(rawEarlyPath, req, res);
+      await this.handleStickersApiRequest(rawEarlyPath, req, res, reqBody);
       return;
     }
 
