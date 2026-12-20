@@ -563,6 +563,8 @@
     let listenersBound = false;
     let observer = null;
     let refreshTimer = null;
+    let immediateRenderHandle = null;
+    let immediateRenderIsRaf = false;
     let lastPathname = "";
     let savedScrollLeft = 0;
     let savedScrollTop = 0;
@@ -2100,11 +2102,14 @@
         (isPlainObject(multiMonitorInfo) ? multiMonitorInfo : null) ||
         {};
       const active = Boolean(src.active);
+      const enabled = Boolean(src.enabled);
       const tabMonitors = isPlainObject(src.tabMonitors) ? src.tabMonitors : {};
       const windowRole =
         src.windowRole === "primary" || src.windowRole === "secondary" ? src.windowRole : "";
       const swapMonitors = Boolean(src.swapMonitors);
-      return { active, tabMonitors, windowRole, swapMonitors };
+      const bounds = isPlainObject(src.bounds) ? src.bounds : null;
+      const displays = Array.isArray(src.displays) ? src.displays : [];
+      return { active, enabled, tabMonitors, windowRole, swapMonitors, bounds, displays };
     }
 
     function getEffectiveProfile() {
@@ -2751,22 +2756,41 @@
         if (st.onPointerUp) window.removeEventListener("pointerup", st.onPointerUp, true);
         if (st.onPointerCancel) window.removeEventListener("pointercancel", st.onPointerCancel, true);
         if (st.onKeyDown) document.removeEventListener("keydown", st.onKeyDown, true);
+        if (st.pointerCaptured && typeof st.el?.releasePointerCapture === "function") {
+          try { st.el.releasePointerCapture(st.pointerId); } catch {}
+          st.pointerCaptured = false;
+        }
         removeSplitDropOverlay();
+        clearCrossWindowDragState();
         const wasActive = st.active;
         if (wasActive) tabDragActive = false;
         const fromIdx = st.curIndex;
         const toIdx = st.targetIndex;
         const splitZone = st.splitZone || "";
+        const crossMonitorTarget = st.crossMonitorTarget || null;
         const ids = st.siblings.map((s) => s.id);
         clearPtrTransforms(st);
         if (!wasActive) return;
         suppressNextClickUntil = Date.now() + 140;
+        if (commit && crossMonitorTarget) {
+          if (typeof callbacks.onMoveToMonitor === "function") {
+            callbacks.onMoveToMonitor(st.id, crossMonitorTarget.monitorNum, {
+              autoEnable: Boolean(crossMonitorTarget.autoEnable),
+            });
+          } else if (typeof callbacks.moveToMonitor === "function") {
+            callbacks.moveToMonitor(st.id, crossMonitorTarget.targetSide, {
+              autoEnable: Boolean(crossMonitorTarget.autoEnable),
+            });
+          }
+          scheduleImmediateRender();
+          return;
+        }
         if (commit && splitZone && typeof callbacks.onDropSplitPane === "function") {
           callbacks.onDropSplitPane(st.id, splitZone);
           return;
         }
         if (!commit || toIdx === fromIdx || toIdx < 0 || toIdx >= ids.length) {
-          scheduleRefresh();
+          scheduleImmediateRender();
           return;
         }
 
@@ -2830,19 +2854,58 @@
           ptrState.maxDelta = lastEnd - getEnd(draggedRect);
           ptrState.stripRect = rootEl ? rootEl.getBoundingClientRect() : ptrState.parent.getBoundingClientRect();
           ptrState.splitZone = "";
+          ptrState.crossMonitorTarget = null;
           ptrState.active = true;
           tabDragActive = true;
+          if (typeof tabEl.setPointerCapture === "function") {
+            try {
+              tabEl.setPointerCapture(ev.pointerId);
+              ptrState.pointerCaptured = true;
+            } catch {}
+          }
           tabEl.classList.add("agy-tab--dragging");
         }
 
         const st = ptrState;
+        const crossTarget = detectCrossMonitorTarget(ev);
+        if (crossTarget) {
+          const wasCross = Boolean(st.crossMonitorTarget);
+          st.crossMonitorTarget = crossTarget;
+          st.splitZone = "";
+          updateSplitDropOverlay(crossTarget.monitorNum === 2 ? "monitor-2" : "monitor-1");
+          if (typeof publishCrossWindowDragState === "function") {
+            publishCrossWindowDragState(st.id, { targetSide: crossTarget.targetSide });
+          }
+          const ox = ev.clientX - st.startX;
+          const oy = ev.clientY - st.startY;
+          tabEl.style.transform = `translate3d(${ox}px, ${oy}px, 0) scale(0.96)`;
+          if (!wasCross) {
+            st.lastRenderedTargetIndex = -1;
+            for (let i = 0; i < st.siblings.length; i += 1) {
+              if (i === st.curIndex) continue;
+              st.siblings[i].el.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
+              st.siblings[i].el.style.transform = "";
+            }
+          }
+          return;
+        }
+        if (st.crossMonitorTarget) {
+          st.crossMonitorTarget = null;
+          clearCrossWindowDragState();
+          removeSplitDropOverlay();
+        }
+
         const stripRect = st.stripRect;
+        const orthoDelta = st.vertical
+          ? Math.abs(ev.clientX - st.startX)
+          : Math.abs(ev.clientY - st.startY);
         const pulledOut =
           typeof callbacks.onDropSplitPane === "function" &&
           stripRect &&
+          orthoDelta >= 56 &&
           (st.vertical
-            ? ev.clientX < stripRect.left - 32 || ev.clientX > stripRect.right + 32
-            : ev.clientY < stripRect.top - 32 || ev.clientY > stripRect.bottom + 32);
+            ? ev.clientX < stripRect.left - 64 || ev.clientX > stripRect.right + 64
+            : ev.clientY < stripRect.top - 64 || ev.clientY > stripRect.bottom + 64);
 
         if (pulledOut) {
           const zone = computeSplitDropZone({ clientX: ev.clientX, clientY: ev.clientY });
@@ -3161,6 +3224,20 @@
       }
 
       tabEl.addEventListener("click", (ev) => handleSelectTab(tabRef.current, ev));
+      tabEl.addEventListener("dblclick", (ev) => {
+        const curTab = tabRef.current;
+        if (!curTab || !curTab.id) return;
+        const openIds = getOpenSplitIds();
+        if (openIds.length > 1 && openIds.includes(curTab.id)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (typeof callbacks.onFocusOnlyTab === "function") {
+            callbacks.onFocusOnlyTab(curTab.id, curTab);
+          } else {
+            navigateFallback(`/c/${encodeURIComponent(curTab.id)}`);
+          }
+        }
+      });
       tabEl.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
           ev.preventDefault();
@@ -4227,6 +4304,32 @@
         const ctxSplitIds = getOpenSplitIds();
         const ctxInSplitView = ctxSplitIds.length > 1 && ctxSplitIds.includes(convId);
 
+        if (ctxInSplitView) {
+          el.appendChild(
+            createMenuItem("Unsplit to Only This Tab", {
+              iconSvg: CTX_ICONS.unsplit,
+              onClick: () => {
+                if (typeof callbacks.onFocusOnlyTab === "function") {
+                  callbacks.onFocusOnlyTab(convId, tab);
+                } else {
+                  navigateFallback(`/c/${encodeURIComponent(convId)}`);
+                }
+                closeContextMenu();
+              },
+            })
+          );
+          el.appendChild(
+            createMenuItem("Unsplit", {
+              iconSvg: CTX_ICONS.unsplit,
+              onClick: () => {
+                handleRemoveFromSplitView(tab);
+                closeContextMenu();
+              },
+            })
+          );
+          el.appendChild(createMenuDivider());
+        }
+
         el.appendChild(
           createMenuItem("Rename", {
             iconSvg: CTX_ICONS.rename,
@@ -4255,30 +4358,7 @@
           })
         );
 
-        if (ctxInSplitView) {
-          el.appendChild(
-            createMenuItem("Unsplit", {
-              iconSvg: CTX_ICONS.unsplit,
-              onClick: () => {
-                handleRemoveFromSplitView(tab);
-                closeContextMenu();
-              },
-            })
-          );
-          el.appendChild(
-            createMenuItem("Unsplit to Only This Tab", {
-              iconSvg: CTX_ICONS.unsplit,
-              onClick: () => {
-                if (typeof callbacks.onFocusOnlyTab === "function") {
-                  callbacks.onFocusOnlyTab(convId, tab);
-                } else {
-                  navigateFallback(`/c/${encodeURIComponent(convId)}`);
-                }
-                closeContextMenu();
-              },
-            })
-          );
-        } else {
+        if (!ctxInSplitView) {
           el.appendChild(
             createMenuItem("Open in Split Pane", {
               iconSvg: CTX_ICONS.split,
@@ -4602,7 +4682,7 @@
       }
       if (tabDragActive) {
         tabDragActive = false;
-        scheduleRefresh();
+        scheduleImmediateRender();
       }
     }
 
@@ -4612,6 +4692,111 @@
         refreshTimer = null;
         if (mounted) render();
       }, 320);
+    }
+
+    function scheduleImmediateRender() {
+      if (refreshTimer) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
+      if (immediateRenderHandle !== null) return;
+      const run = () => {
+        immediateRenderHandle = null;
+        immediateRenderIsRaf = false;
+        if (mounted) render();
+      };
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        immediateRenderIsRaf = true;
+        immediateRenderHandle = window.requestAnimationFrame(run);
+      } else {
+        immediateRenderIsRaf = false;
+        immediateRenderHandle = setTimeout(run, 0);
+      }
+    }
+
+    function pointInRect(px, py, rect) {
+      if (!rect || !Number.isFinite(px) || !Number.isFinite(py)) return false;
+      const x = Number(rect.x);
+      const y = Number(rect.y);
+      const w = Number(rect.width);
+      const h = Number(rect.height);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || w <= 0 || h <= 0) return false;
+      return px >= x && px < x + w && py >= y && py < y + h;
+    }
+
+    function detectCrossMonitorTarget(ev) {
+      if (!ev) return null;
+      const mmInfo = getEffectiveMultiMonitor();
+      const myRole = mmInfo.windowRole === "secondary" ? "secondary" : "primary";
+      const otherRole = myRole === "secondary" ? "primary" : "secondary";
+      const sx = Number(ev.screenX);
+      const sy = Number(ev.screenY);
+      const bounds = mmInfo.bounds;
+      const myBounds = bounds && isPlainObject(bounds[myRole]) ? bounds[myRole] : null;
+      const otherBounds = bounds && isPlainObject(bounds[otherRole]) ? bounds[otherRole] : null;
+
+      if (otherBounds && pointInRect(sx, sy, otherBounds)) {
+        return {
+          targetSide: otherRole,
+          monitorNum: otherRole === "secondary" ? 2 : 1,
+          autoEnable: !mmInfo.enabled,
+        };
+      }
+
+      if (!mmInfo.enabled && Array.isArray(mmInfo.displays) && mmInfo.displays.length >= 2) {
+        const curDisplay =
+          mmInfo.displays.find((d) => {
+            const b = d?.workArea || d?.bounds;
+            return b && myBounds && Math.abs(Number(b.x) - Number(myBounds.x)) < 20 && Math.abs(Number(b.y) - Number(myBounds.y)) < 20;
+          }) || mmInfo.displays.find((d) => d?.isPrimary) || mmInfo.displays[0];
+        for (const d of mmInfo.displays) {
+          if (d === curDisplay) continue;
+          const b = d?.workArea || d?.bounds;
+          if (b && pointInRect(sx, sy, b)) {
+            return {
+              targetSide: "secondary",
+              monitorNum: 2,
+              autoEnable: true,
+            };
+          }
+        }
+      }
+
+      if (mmInfo.active && typeof window !== "undefined") {
+        const vw = Number(window.innerWidth) || 1280;
+        const vh = Number(window.innerHeight) || 720;
+        const cx = Number(ev.clientX);
+        const cy = Number(ev.clientY);
+        const otherIsLeft =
+          myBounds && otherBounds
+            ? Number(otherBounds.x) + Number(otherBounds.width) <= Number(myBounds.x) + 16
+            : myRole === "secondary" && !mmInfo.swapMonitors;
+        const otherIsRight =
+          myBounds && otherBounds
+            ? Number(otherBounds.x) >= Number(myBounds.x) + Number(myBounds.width) - 16
+            : myRole === "primary" && !mmInfo.swapMonitors;
+        const otherIsAbove =
+          myBounds && otherBounds
+            ? Number(otherBounds.y) + Number(otherBounds.height) <= Number(myBounds.y) + 16
+            : false;
+        const otherIsBelow =
+          myBounds && otherBounds
+            ? Number(otherBounds.y) >= Number(myBounds.y) + Number(myBounds.height) - 16
+            : false;
+        if (
+          (otherIsLeft && cx < -24) ||
+          (otherIsRight && cx > vw + 24) ||
+          (otherIsAbove && cy < -24) ||
+          (otherIsBelow && cy > vh + 24)
+        ) {
+          return {
+            targetSide: otherRole,
+            monitorNum: otherRole === "secondary" ? 2 : 1,
+            autoEnable: !mmInfo.enabled,
+          };
+        }
+      }
+      return null;
     }
 
     function onStorageChange(ev) {
@@ -4679,7 +4864,7 @@
           );
           if (m) applyActiveTabOptimistic(m[0].toLowerCase());
         }
-        scheduleRefresh();
+        scheduleImmediateRender();
       }
     }
 
@@ -4710,7 +4895,15 @@
         const pill = splitDropOverlayEl.firstChild;
         if (pill) {
           pill.textContent =
-            zone === "left" ? "Split Left" : zone === "right" ? "Split Right" : "Open in Split";
+            zone === "monitor-2"
+              ? "Move to Monitor 2"
+              : zone === "monitor-1"
+                ? "Move to Monitor 1"
+                : zone === "left"
+                  ? "Split Left"
+                  : zone === "right"
+                    ? "Split Right"
+                    : "Open in Split";
         }
       }
     }
@@ -5130,6 +5323,15 @@
       if (layoutRafId !== null && typeof window.cancelAnimationFrame === "function") {
         window.cancelAnimationFrame(layoutRafId);
         layoutRafId = null;
+      }
+      if (immediateRenderHandle !== null) {
+        if (immediateRenderIsRaf && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(immediateRenderHandle);
+        } else {
+          clearTimeout(immediateRenderHandle);
+        }
+        immediateRenderHandle = null;
+        immediateRenderIsRaf = false;
       }
       unbindListeners();
       if (rootEl && rootEl.parentNode) rootEl.parentNode.removeChild(rootEl);

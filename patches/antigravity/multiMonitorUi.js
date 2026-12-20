@@ -7,9 +7,9 @@
   const SAFE_ID_RE = /^[a-zA-Z0-9._:-]+$/;
   const PATH_CONV_RE = /\/c\/([^/?#]+)/;
   const SEND_LABEL_RE = /send/i;
-  const RECONCILE_GUARD_MS = 450;
+  const RECONCILE_GUARD_MS = 220;
   const FOCUS_DEBOUNCE_MS = 250;
-  const PANES_REPORT_DEBOUNCE_MS = 120;
+  const PANES_REPORT_DEBOUNCE_MS = 40;
   const LIST_POLL_INTERVAL_MS = 5000;
   const LIST_POLL_MAX_BACKOFF_MS = 60000;
   const HISTORY_HOOK_KEY = "__agyMultiMonitorHistoryHooked";
@@ -1535,6 +1535,19 @@
       ) {
         return false;
       }
+      const sendHydrateAck = () => {
+        const bridge = getBridge();
+        if (!bridge || typeof bridge.ackPaneHydrate !== "function") return;
+        if (!Number.isFinite(Number(epoch)) || Number(epoch) <= 0) return;
+        void Promise.resolve(
+          bridge.ackPaneHydrate({
+            role: payload.role,
+            epoch: Number(epoch),
+            ids: Array.isArray(ids) ? ids : targetParsed.ids,
+          })
+        ).catch(() => {});
+      };
+
       const targetParsed = parseConversationsFromPath(targetPath, "");
       const sameIds =
         currentParsed.ids.length === targetParsed.ids.length &&
@@ -1542,6 +1555,7 @@
       const currentEffectiveFocused = currentParsed.focusedId || currentParsed.ids[0] || "";
       const targetEffectiveFocused = targetParsed.focusedId || targetParsed.ids[0] || "";
       if (sameIds && currentEffectiveFocused === targetEffectiveFocused) {
+        sendHydrateAck();
         return false;
       }
 
@@ -1552,6 +1566,11 @@
         reconcileTimer = null;
       }, RECONCILE_GUARD_MS);
 
+      window.__agyBackgrounds?.pauseFor?.(250);
+      if (targetParsed.ids.length > 0) {
+        window.__agyTabStrip?.applyActiveTabOptimistic?.(targetParsed.ids);
+      }
+
       const replaceFn = rawReplaceState || (window.history && window.history.replaceState);
       if (typeof replaceFn === "function") {
         replaceFn.call(window.history, null, "", targetPath);
@@ -1559,11 +1578,13 @@
       if (typeof PopStateEvent === "function" && typeof window.dispatchEvent === "function") {
         window.dispatchEvent(new PopStateEvent("popstate"));
       }
+      window.__agyDomBus?.emitRouteChange?.({ pathname: targetPath, source: "multiMonitorUi:applyPanes" });
 
       const expectedPathname = targetPath.split("?")[0];
       if (window.location.pathname !== expectedPathname && typeof window.location.assign === "function") {
         window.location.assign(targetPath);
       }
+      sendHydrateAck();
       return true;
     }
 

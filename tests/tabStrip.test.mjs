@@ -2411,3 +2411,14 @@ test("tabStrip context menu includes Open All Pinned in Split View and Across 2 
   assert.ok(src.includes("callbacks.onOpenAllPinnedAcrossMonitors(pinnedIds)"));
   assert.ok(src.includes("replaceKnown: true"));
 });
+
+test("tabStrip cross-monitor pointer drag and anti-accidental split-pull guards are wired", () => {
+  const src = fs.readFileSync(path.resolve(import.meta.dirname, "..", "patches", "antigravity", "tabStrip.js"), "utf8");
+  assert.ok(src.includes("function scheduleImmediateRender()"));
+  assert.ok(src.includes("function detectCrossMonitorTarget(ev)"));
+  assert.ok(src.includes("tabEl.setPointerCapture(ev.pointerId)"));
+  assert.ok(src.includes("callbacks.onMoveToMonitor(st.id, crossMonitorTarget.monitorNum"));
+  assert.ok(src.includes("orthoDelta >= 56"));
+  assert.ok(src.includes("stripRect.bottom + 64"));
+  assert.ok(src.includes("Unsplit to Only This Tab"));
+});

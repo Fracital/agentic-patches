@@ -1268,3 +1268,84 @@ test("mainLive hot bridge handles POST /pane-hydrate-ack and broadcasts SSE pane
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("reportWindowPanes clears pinnedOrder and cancels pending hydrate retry when user manually unsplits", async () => {
+  const primaryWin = makeFakeWindow({ x: 0, y: 0, width: 1200, height: 800 }, "http://127.0.0.1:4000/c/p1+p2?focused=p1");
+  const secondaryWin = makeFakeWindow({ x: 1920, y: 0, width: 1200, height: 800 }, "http://127.0.0.1:4000/c/p3?focused=p3");
+  const applied = [];
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron([
+      { id: 1, isPrimary: true, workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { id: 2, isPrimary: false, workArea: { x: 1920, y: 0, width: 1920, height: 1080 } },
+    ]),
+    utilsMod: {
+      createWindow: () => secondaryWin,
+      getHubWebContents: (w) => w.webContents,
+    },
+    hydrateAckTimeoutMs: 40,
+    hydrateAckMaxRetries: 3,
+    sendApplyPanesFn: (_entry, payload) => applied.push(payload),
+  });
+
+  mm.attachWindow(primaryWin, primaryWin.webContents);
+  mm.setEnabled(true, { pinnedIds: ["p1", "p2", "p3"], replaceKnown: true, workflowMode: "even-split" });
+  assert.deepEqual(mm.pinnedOrder, ["p1", "p2", "p3"]);
+
+  // Simulate an active retry timer on primaryEntry and verify manual unsplit clears it + pinnedOrder.
+  mm._trackPendingHydrate(mm.primaryEntry, {
+    role: "primary",
+    epoch: 42,
+    ids: ["p1", "p2"],
+    reason: "enable",
+  });
+  mm._scheduleHydrateRetry(mm.primaryEntry);
+  assert.ok(mm.primaryEntry._pendingHydrate);
+  assert.ok(mm.primaryEntry._secondaryRetryTimer);
+
+  primaryWin.webContents.setURL("http://127.0.0.1:4000/c/p1?focused=p1");
+  mm.reportWindowPanes({ role: "primary", ids: ["p1"], focusedId: "p1", pinnedIds: ["p1", "p2", "p3"] });
+  assert.deepEqual(mm.pinnedOrder, []);
+  assert.equal(mm.primaryEntry._pendingHydrate, null);
+  assert.equal(mm.primaryEntry._secondaryRetryTimer, null);
+  assert.deepEqual(mm.knownIds, ["p1", "p3"]);
+
+  const countBefore = applied.filter((e) => e.role === "primary").length;
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(applied.filter((e) => e.role === "primary").length, countBefore);
+
+  mm.dispose();
+});
+
+test("moveConversation respects pinnedSide in even-split mode and moves unpinned tabs when pinnedOrder is set", () => {
+  const primaryWin = makeFakeWindow({ x: 0, y: 0, width: 1200, height: 800 }, "http://127.0.0.1:4000/c/p1+p2?focused=p1");
+  const secondaryWin = makeFakeWindow({ x: 1920, y: 0, width: 1200, height: 800 }, "http://127.0.0.1:4000/c/p3?focused=p3");
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron([
+      { id: 1, isPrimary: true, workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { id: 2, isPrimary: false, workArea: { x: 1920, y: 0, width: 1920, height: 1080 } },
+    ]),
+    utilsMod: {
+      createWindow: () => secondaryWin,
+      getHubWebContents: (w) => w.webContents,
+    },
+  });
+
+  mm.attachWindow(primaryWin, primaryWin.webContents);
+  mm.setEnabled(true, { pinnedIds: ["p1", "p2", "p3"], replaceKnown: true, workflowMode: "even-split" });
+  const before = mm.getState().partition;
+  assert.deepEqual(before.primaryIds, ["p1", "p2"]);
+  assert.deepEqual(before.secondaryIds, ["p3"]);
+
+  // Move p1 to secondary in even-split mode.
+  mm.moveConversation("p1", "secondary");
+  const after1 = mm.getState().partition;
+  assert.ok(after1.secondaryIds.includes("p1"));
+  assert.ok(!after1.primaryIds.includes("p1"));
+
+  // Move an unpinned tab onto secondary while pinnedOrder is active.
+  mm.moveConversation("unpinned-x", "secondary");
+  assert.ok(mm.pinnedOrder.includes("unpinned-x"));
+  assert.ok(mm.getState().partition.secondaryIds.includes("unpinned-x"));
+
+  mm.dispose();
+});

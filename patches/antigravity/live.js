@@ -13034,10 +13034,13 @@ html.agy-custom-theme-active .agy-btn-primary {
         return url;
       }
       lastWorkspaceRoute = `${parsed.pathname}${parsed.search || ""}${parsed.hash || ""}`;
-      const convMatch = String(parsed.pathname || "").match(CONV_UUID_RE);
-      if (convMatch && typeof window.__agyTabStrip?.applyActiveTabOptimistic === "function") {
+      const convMatches = String(parsed.pathname || "").match(
+        /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
+      );
+      if (convMatches && convMatches.length > 0 && typeof window.__agyTabStrip?.applyActiveTabOptimistic === "function") {
+        const uniqIds = Array.from(new Set(convMatches.map((m) => m.toLowerCase())));
         try {
-          window.__agyTabStrip.applyActiveTabOptimistic(convMatch[0].toLowerCase());
+          window.__agyTabStrip.applyActiveTabOptimistic(uniqIds.length === 1 ? uniqIds[0] : uniqIds);
         } catch {}
       }
       return url;
@@ -14203,8 +14206,19 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   function navigateSpaPath(targetPath) {
     if (!targetPath) return;
+    const current = `${window.location.pathname || ""}${window.location.search || ""}`;
+    if (current === targetPath) return;
+    const qIdx = targetPath.indexOf("?");
+    const pathname = qIdx >= 0 ? targetPath.slice(0, qIdx) : targetPath;
+    const search = qIdx >= 0 ? targetPath.slice(qIdx) : "";
+    const parsed = parseOpenSplitIds(pathname, search);
+    window.__agyBackgrounds?.pauseFor?.(250);
+    if (parsed.ids.length > 0) {
+      window.__agyTabStrip?.applyActiveTabOptimistic?.(parsed.ids);
+    }
     window.history.pushState(null, "", targetPath);
     window.dispatchEvent(new PopStateEvent("popstate"));
+    window.__agyDomBus?.emitRouteChange?.({ pathname: targetPath, source: "live:navigateSpaPath" });
   }
 
   function clickNativeConversationRow(convId) {
@@ -14275,6 +14289,8 @@ html.agy-custom-theme-active .agy-btn-primary {
         enabled,
         tabMonitors,
         paneAssignments: tabMonitors,
+        bounds: mmState.bounds || null,
+        displays: Array.isArray(mmState.displays) ? mmState.displays : [],
       });
     }
   }
@@ -14346,6 +14362,21 @@ html.agy-custom-theme-active .agy-btn-primary {
       const handleFocusOnlyTab = (convId) => {
         if (!convId) return;
         navigateSpaPath(`/c/${encodeURIComponent(convId)}`);
+        const mmBridge = getActiveMultiMonitorBridge();
+        if (mmBridge && typeof mmBridge.reportWindowPanes === "function") {
+          const role =
+            window.__agyMultiMonitorUi?.getState?.()?.windowRole === "secondary"
+              ? "secondary"
+              : "primary";
+          void Promise.resolve(
+            mmBridge.reportWindowPanes({
+              role,
+              ids: [convId],
+              focusedId: convId,
+              url: `/c/${encodeURIComponent(convId)}`,
+            })
+          ).catch(() => {});
+        }
       };
 
       const handleCloseTab = (convId) => {
@@ -14367,11 +14398,21 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
       };
 
-      const handleMoveToMonitor = (convId, side) => {
+      const handleMoveToMonitor = (convId, side, opts) => {
         const normalized = side === 2 || side === "secondary" ? "secondary" : "primary";
         const bridge = getActiveMultiMonitorBridge();
+        const autoEnable = Boolean(opts && opts.autoEnable);
         if (bridge && typeof bridge.moveConversation === "function") {
-          void Promise.resolve(bridge.moveConversation(convId, normalized)).catch(() => {});
+          const mmEnabled = Boolean(window.__agyMultiMonitorUi?.getState?.()?.config?.enabled);
+          if (autoEnable && !mmEnabled && bridge.moveConversation.length < 3 && typeof bridge.setEnabled === "function") {
+            void Promise.resolve(bridge.setEnabled(true))
+              .then(() => bridge.moveConversation(convId, normalized))
+              .catch(() => {});
+            return;
+          }
+          void Promise.resolve(
+            bridge.moveConversation(convId, normalized, autoEnable ? { autoEnable: true } : undefined)
+          ).catch(() => {});
         }
       };
 
@@ -14426,7 +14467,7 @@ html.agy-custom-theme-active .agy-btn-primary {
             navigateSpaPath(`/c/${encodeURIComponent(ids[0])}`);
             return;
           }
-          const curFocused = parseOpenSplitIds(window.location.pathname, window.location.search).focusedId;
+          const curFocused = parseOpenSplitIds(window.location.pathname, window.location.search).focused;
           const focusedId = curFocused && ids.includes(curFocused) ? curFocused : ids[0];
           navigateSpaPath(`/c/${ids.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(focusedId)}`);
         },
@@ -14437,6 +14478,13 @@ html.agy-custom-theme-active .agy-btn-primary {
           if (ids.length === 0) return;
           const bridge = window.agyMultiMonitorBridge || window.__agyMmHotBridge || null;
           if (bridge && typeof bridge.setEnabled === "function") {
+            if (ids.length >= 2) {
+              const splitIdx = Math.ceil(ids.length / 2);
+              const primaryIds = ids.slice(0, splitIdx);
+              navigateSpaPath(
+                `/c/${primaryIds.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(primaryIds[0])}`
+              );
+            }
             void Promise.resolve(
               bridge.setEnabled(true, { pinnedIds: ids, replaceKnown: true, workflowMode: "even-split" })
             ).catch(() => {});

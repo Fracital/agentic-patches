@@ -422,26 +422,38 @@ function partitionConversations({ allIds, activityMap, config, now } = {}) {
     }
   }
 
+  const explicitPrimary = [];
+  const explicitSecondary = [];
+  const unpinned = [];
+  for (const id of ids) {
+    const pinnedSide = map[id]?.pinnedSide;
+    if (pinnedSide === "primary") explicitPrimary.push(id);
+    else if (pinnedSide === "secondary") explicitSecondary.push(id);
+    else unpinned.push(id);
+  }
+
   let primaryIds = [];
   let secondaryIds = [];
 
   if (cfg.workflowMode === "even-split") {
-    const splitIdx = Math.ceil(ids.length / 2);
-    primaryIds = ids.slice(0, splitIdx);
-    secondaryIds = ids.slice(splitIdx);
+    const splitIdx = Math.ceil(unpinned.length / 2);
+    primaryIds = unpinned.slice(0, splitIdx);
+    secondaryIds = unpinned.slice(splitIdx);
   } else if (cfg.workflowMode === "custom-ratio") {
-    if (ids.length === 1) {
-      primaryIds = [ids[0]];
-    } else if (ids.length > 1) {
-      let count = Math.max(1, Math.round(ids.length * cfg.splitRatio));
-      if (count >= ids.length) count = ids.length - 1;
-      primaryIds = ids.slice(0, count);
-      secondaryIds = ids.slice(count);
+    if (unpinned.length === 1) {
+      primaryIds = [unpinned[0]];
+    } else if (unpinned.length > 1) {
+      let count = Math.max(1, Math.round(unpinned.length * cfg.splitRatio));
+      if (count >= unpinned.length) count = unpinned.length - 1;
+      primaryIds = unpinned.slice(0, count);
+      secondaryIds = unpinned.slice(count);
     }
   } else if (cfg.workflowMode === "focused-primary") {
-    const focusId = mostRecentActivityId || ids[0] || null;
+    const focusId = (mostRecentActivityId && unpinned.includes(mostRecentActivityId))
+      ? mostRecentActivityId
+      : unpinned[0] || null;
     const target = cfg.activeMonitor;
-    for (const id of ids) {
+    for (const id of unpinned) {
       const side = id === focusId ? target : oppositeMonitor(target);
       if (side === "primary") primaryIds.push(id);
       else secondaryIds.push(id);
@@ -450,17 +462,18 @@ function partitionConversations({ allIds, activityMap, config, now } = {}) {
     // active-vs-inactive
     const activeSide = cfg.activeMonitor;
     const inactiveSide = oppositeMonitor(activeSide);
-    for (const id of ids) {
-      const entry = map[id];
-      let side;
-      if (entry && VALID_MONITORS.has(entry.pinnedSide)) {
-        side = entry.pinnedSide;
-      } else {
-        side = isActiveById.get(id) ? activeSide : inactiveSide;
-      }
+    for (const id of unpinned) {
+      const side = isActiveById.get(id) ? activeSide : inactiveSide;
       if (side === "primary") primaryIds.push(id);
       else secondaryIds.push(id);
     }
+  }
+
+  if (explicitPrimary.length > 0 || explicitSecondary.length > 0) {
+    const primarySet = new Set([...explicitPrimary, ...primaryIds]);
+    const secondarySet = new Set([...explicitSecondary, ...secondaryIds]);
+    primaryIds = ids.filter((id) => primarySet.has(id));
+    secondaryIds = ids.filter((id) => secondarySet.has(id));
   }
 
   // Never empty Monitor 1 when there is only 1 open pane, and ensure >= 2 panes actually split across both monitors.
@@ -549,7 +562,7 @@ class MultiMonitorController {
       : 3;
     this.hydrateAckTimeoutMs = Number.isFinite(Number(opts.hydrateAckTimeoutMs))
       ? Math.max(10, Number(opts.hydrateAckTimeoutMs))
-      : 750;
+      : 350;
     this.hydrateAckMaxRetries = Number.isFinite(Number(opts.hydrateAckMaxRetries))
       ? Math.max(0, Math.floor(Number(opts.hydrateAckMaxRetries)))
       : 3;
@@ -1804,12 +1817,12 @@ class MultiMonitorController {
       this._syncIdleTimer();
       this._syncWindowTitles();
       this._syncAllWindowRoles({ force: true });
-      this.resnapWindows();
-      this._broadcastState(true);
-      // Only reconcile Monitor 1 when Monitor 2 is actually alive so we never strip panes into the void.
+      // Reconcile Monitor 1 before resnapWindows so apply-panes dispatches without waiting on geometry resnap.
       if (this._isLiveEntry(this.secondaryEntry)) {
         this._reconcile({ force: true, reason: "enable" });
       }
+      this.resnapWindows();
+      this._broadcastState(true);
       return this.getState();
     }
 
@@ -2002,12 +2015,11 @@ class MultiMonitorController {
     if (ids.length > 0) {
       this._registerKnownIds(ids);
     }
-    if (Array.isArray(payload.pinnedIds)) {
-      this.pinnedOrder = dedupeConversationIds(payload.pinnedIds);
-    }
     const role = VALID_MONITORS.has(payload.role) ? payload.role : "primary";
     const entry = role === "secondary" ? this.secondaryEntry : this.primaryEntry;
     if (entry) {
+      const prevIds = Array.isArray(entry.paneIds) ? entry.paneIds : [];
+      const diverged = !sameIdList(prevIds, ids);
       entry.paneIds = ids;
       if (ids.length === 0) {
         entry.onHome = true;
@@ -2019,6 +2031,18 @@ class MultiMonitorController {
         entry.focusedId = payload.focusedId.trim();
         const act = this._ensureActivityEntry(entry.focusedId);
         act.lastFocusAt = Date.now();
+      }
+      if (diverged) {
+        // User manually navigated, unsplit, or closed a pane: cancel stale hydrate retries and drop bulk pinnedOrder.
+        this._clearPendingHydrateForEntry(entry);
+        if (entry._secondaryRetryTimer) {
+          clearTimeout(entry._secondaryRetryTimer);
+          entry._secondaryRetryTimer = null;
+        }
+        this.pinnedOrder = [];
+        const otherEntry = role === "secondary" ? this.primaryEntry : this.secondaryEntry;
+        const otherIds = Array.isArray(otherEntry?.paneIds) ? otherEntry.paneIds : [];
+        this.knownIds = dedupeConversationIds([...ids, ...otherIds]);
       }
     }
     return this.getState();
@@ -2038,13 +2062,19 @@ class MultiMonitorController {
     return this.getState();
   }
 
-  moveConversation(conversationId, targetSide) {
+  moveConversation(conversationId, targetSide, opts = {}) {
     const id = typeof conversationId === "string" ? conversationId.trim() : "";
     if (!id || !VALID_MONITORS.has(targetSide)) return this.getState();
     this._registerKnownIds([id]);
+    if (this.pinnedOrder.length > 0 && !this.pinnedOrder.includes(id)) {
+      this.pinnedOrder.push(id);
+    }
     const entry = this._ensureActivityEntry(id);
     entry.pinnedSide = targetSide;
     entry.lastFocusAt = Date.now();
+    if (!this.config.enabled && opts && opts.autoEnable) {
+      this.setEnabled(true);
+    }
     if (this.config.enabled) {
       this._reconcile({ force: true, reason: "move" });
     } else {

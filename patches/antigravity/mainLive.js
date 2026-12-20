@@ -366,7 +366,12 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
       reportWindowPanes: (payload) => callApi("POST", "/report-panes", payload && typeof payload === "object" ? payload : {}),
       ackPaneHydrate: (payload) => callApi("POST", "/pane-hydrate-ack", payload && typeof payload === "object" ? payload : {}),
       pinConversation: (conversationId, side) => callApi("POST", "/pin", { conversationId, side }),
-      moveConversation: (conversationId, targetSide) => callApi("POST", "/move", { conversationId, targetSide }),
+      moveConversation: (conversationId, targetSide, opts) =>
+        callApi("POST", "/move", {
+          conversationId,
+          targetSide,
+          ...(opts && typeof opts === "object" ? opts : {}),
+        }),
       rebalanceNow: () => callApi("POST", "/rebalance", {}),
       tabComplete: (payload, signal) =>
         callApi("POST", "/tab-complete", payload && typeof payload === "object" ? payload : {}, signal),
@@ -725,7 +730,14 @@ function createHotMultiMonitorService(ctx, opts = {}) {
             sendJson(200, controller.pinConversation(body.conversationId, body.side));
             return;
           case "/move":
-            sendJson(200, controller.moveConversation(body.conversationId, body.targetSide));
+            sendJson(
+              200,
+              controller.moveConversation(
+                body.conversationId,
+                body.targetSide,
+                body.autoEnable ? { autoEnable: true } : undefined
+              )
+            );
             return;
           case "/rebalance":
             sendJson(200, controller.rebalanceNow());
