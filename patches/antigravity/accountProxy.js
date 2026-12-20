@@ -1987,23 +1987,13 @@ function buildDecoupledSessionToken() {
   };
 }
 
-function ensureDecoupledSessionToken(opts = {}) {
-  const force = Boolean(opts && opts.force);
-  const home = getHome();
-  const geminiDir = path.join(home, ".gemini");
-  const tokenPath = path.join(geminiDir, "jetski-standalone-oauth-token");
+const DECOUPLED_TOKEN_FILENAMES = [
+  "jetski-standalone-oauth-token",
+  "jetski-standalone-oauth-token-unified",
+];
 
-  try {
-    const lst = fs.lstatSync(geminiDir);
-    if (lst.isSymbolicLink()) {
-      return { ok: true, action: "skip-symlink", path: tokenPath };
-    }
-  } catch (err) {
-    if (err && err.code !== "ENOENT") {
-      return { ok: false, action: "error", error: String(err.message || err), path: tokenPath };
-    }
-  }
-
+function ensureSingleDecoupledTokenFile(geminiDir, filename, force) {
+  const tokenPath = path.join(geminiDir, filename);
   let existingParsed = null;
   let hasExistingFile = false;
   let existingRaw = "";
@@ -2032,7 +2022,7 @@ function ensureDecoupledSessionToken(opts = {}) {
         ? realEmail.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
         : "default";
       const snapDir = path.join(getProfilesSnapshotDir(), slug || "default");
-      const snapFile = path.join(snapDir, "jetski-standalone-oauth-token");
+      const snapFile = path.join(snapDir, filename);
       if (!fs.existsSync(snapFile)) {
         fs.mkdirSync(snapDir, { recursive: true, mode: 0o700 });
         writeFileAtomic(snapFile, Buffer.from(existingRaw, "utf8"), 0o600);
@@ -2049,6 +2039,30 @@ function ensureDecoupledSessionToken(opts = {}) {
   }
 }
 
+function ensureDecoupledSessionToken(opts = {}) {
+  const force = Boolean(opts && opts.force);
+  const home = getHome();
+  const geminiDir = path.join(home, ".gemini");
+  const primaryPath = path.join(geminiDir, DECOUPLED_TOKEN_FILENAMES[0]);
+
+  try {
+    const lst = fs.lstatSync(geminiDir);
+    if (lst.isSymbolicLink()) {
+      return { ok: true, action: "skip-symlink", path: primaryPath, files: [] };
+    }
+  } catch (err) {
+    if (err && err.code !== "ENOENT") {
+      return { ok: false, action: "error", error: String(err.message || err), path: primaryPath, files: [] };
+    }
+  }
+
+  const files = DECOUPLED_TOKEN_FILENAMES.map((fname) =>
+    ensureSingleDecoupledTokenFile(geminiDir, fname, force)
+  );
+  const ok = files.every((r) => r.ok);
+  return { ok, action: files[0]?.action || "unknown", path: primaryPath, files };
+}
+
 function inspectTokenMeta(dirPath) {
   if (!dirPath) return null;
   const jetskiCandidates = [
@@ -2056,7 +2070,6 @@ function inspectTokenMeta(dirPath) {
     path.join(dirPath, "jetski-standalone-oauth-token-unified"),
     path.join(dirPath, "antigravity-cli", "antigravity-oauth-token-unified"),
   ];
-  const jetskiPath = jetskiCandidates.find((p) => fs.existsSync(p)) || jetskiCandidates[0];
   const oauthPath = path.join(dirPath, "oauth_creds.json");
   let email = null;
   let authMethod = null;
@@ -2064,29 +2077,30 @@ function inspectTokenMeta(dirPath) {
   let mtimeMs = 0;
   let hasCreds = false;
 
-  if (fs.existsSync(jetskiPath)) {
+  for (const jetskiPath of jetskiCandidates) {
+    if (!fs.existsSync(jetskiPath)) continue;
     try {
       const st = fs.statSync(jetskiPath);
-      if (st.isFile()) {
-        const obj = readJsonSafe(jetskiPath);
-        if (obj && typeof obj === "object" && isDecoupledSessionToken(obj)) {
-          // Synthetic decoupled session token for language_server; never expose as a pooled Google account.
-        } else {
-          hasCreds = true;
-          mtimeMs = Math.max(mtimeMs, st.mtimeMs);
-          if (obj && typeof obj === "object") {
-            if (typeof obj.id_token_email === "string" && obj.id_token_email) {
-              email = obj.id_token_email;
-            }
-            if (typeof obj.auth_method === "string" && obj.auth_method) {
-              authMethod = obj.auth_method;
-            }
-            if (obj.token && typeof obj.token.expiry === "string") {
-              expiry = obj.token.expiry;
-            }
-          }
+      if (!st.isFile()) continue;
+      const obj = readJsonSafe(jetskiPath);
+      if (obj && typeof obj === "object" && isDecoupledSessionToken(obj)) {
+        // Synthetic decoupled session token for language_server; never expose as a pooled Google account.
+        continue;
+      }
+      hasCreds = true;
+      mtimeMs = Math.max(mtimeMs, st.mtimeMs);
+      if (obj && typeof obj === "object") {
+        if (typeof obj.id_token_email === "string" && obj.id_token_email) {
+          email = obj.id_token_email;
+        }
+        if (typeof obj.auth_method === "string" && obj.auth_method) {
+          authMethod = obj.auth_method;
+        }
+        if (obj.token && typeof obj.token.expiry === "string") {
+          expiry = obj.token.expiry;
         }
       }
+      break;
     } catch {}
   }
 

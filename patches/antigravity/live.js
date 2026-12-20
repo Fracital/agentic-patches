@@ -3162,6 +3162,10 @@
     tail.textContent = "On";
     tail.title = "In pool";
     head.appendChild(tail);
+    const ref = document.createElement("span");
+    ref.className = "agy-acct-col-refresh";
+    ref.setAttribute("aria-hidden", "true");
+    head.appendChild(ref);
     const del = document.createElement("span");
     del.className = "agy-acct-head-del";
     head.appendChild(del);
@@ -3260,7 +3264,24 @@
       seenExcluded.add(dedupKey);
       excluded.push(p);
     }
-    return { pooled, excluded };
+    const all = [];
+    const seenAllIdx = new Map();
+    for (const p of profiles) {
+      if (!p || (!p.hasCredentials && !p.hasToken)) continue;
+      const method = String(p.authMethod || "antigravity").toLowerCase();
+      const emailKey = String(p.email || "").trim().toLowerCase();
+      const dedupKey = emailKey ? `${method}::${emailKey}` : `${method}::name:${String(p.name || "").toLowerCase()}`;
+      if (seenAllIdx.has(dedupKey)) {
+        const idx = seenAllIdx.get(dedupKey);
+        if (all[idx]?.inPool === false && p.inPool !== false) {
+          all[idx] = p;
+        }
+        continue;
+      }
+      seenAllIdx.set(dedupKey, all.length);
+      all.push(p);
+    }
+    return { pooled, excluded, all };
   }
 
   function isProfileActive(profile) {
@@ -3288,6 +3309,46 @@
       if (onError) onError(err?.message || failMsg);
       return false;
     }
+  }
+
+  const REFRESH_ICON_SVG =
+    "<svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.5\"/><path d=\"M13.5 2.5v3h-3\"/></svg>";
+
+  function buildAccountRefreshButton(label, onRefresh) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "agy-m3-refresh-btn agy-acct-refresh";
+    btn.title = `Refresh ${label}`;
+    btn.setAttribute("aria-label", `Refresh ${label}`);
+    btn.innerHTML = REFRESH_ICON_SVG;
+    btn.addEventListener("click", async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.classList.add("is-spinning");
+      try {
+        await onRefresh();
+      } finally {
+        btn.classList.remove("is-spinning");
+        btn.disabled = false;
+      }
+    });
+    return btn;
+  }
+
+  async function refreshAllAccountsFromUi(opts = {}) {
+    await Promise.allSettled([
+      refreshStatus(),
+      refreshUsage(true),
+      refreshPersonaStateCache(),
+      refreshProvidersStateCache(),
+      refreshTokenmaxxingStateCache(),
+      refreshMinimaxLimitsIfStale(true),
+      refreshChatGptUsageIfStale(true),
+    ]);
+    if (opts.onMutate) opts.onMutate(true);
+    scheduleAccountUiRender();
   }
 
   function buildAccountRow(profile, opts = {}) {
@@ -3467,6 +3528,14 @@
     sw.addEventListener("click", (ev) => ev.stopPropagation());
     row.appendChild(sw);
 
+    row.appendChild(
+      buildAccountRefreshButton(label, async () => {
+        await Promise.allSettled([refreshStatus(), refreshUsage(true)]);
+        if (opts.onMutate) opts.onMutate(true);
+        scheduleAccountUiRender();
+      })
+    );
+
     const rmBtn = document.createElement("button");
     rmBtn.type = "button";
     rmBtn.className = "agy-m3-remove-btn agy-acct-delete";
@@ -3623,6 +3692,13 @@
         if (opts.onError) opts.onError(String(e?.message || e || "Failed to delete MiniMax account"));
       }
     });
+    row.appendChild(
+      buildAccountRefreshButton(displayLabel, async () => {
+        await Promise.allSettled([refreshPersonaStateCache(), refreshMinimaxLimitsIfStale(true)]);
+        if (opts.onMutate) opts.onMutate(true);
+        scheduleAccountUiRender();
+      })
+    );
     row.appendChild(rmBtn);
 
     if (inPool) {
@@ -3909,6 +3985,17 @@
     sw.appendChild(track);
     row.appendChild(sw);
 
+    row.appendChild(
+      buildAccountRefreshButton(displayLabel, async () => {
+        await Promise.allSettled([
+          refreshProvidersStateCache(),
+          ...(providerId === "chatgpt" ? [refreshChatGptUsageIfStale(true)] : []),
+        ]);
+        if (opts.onMutate) opts.onMutate(true);
+        scheduleAccountUiRender();
+      })
+    );
+
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "agy-m3-remove-btn agy-acct-remove";
@@ -4112,28 +4199,26 @@
         if (opts.onError) opts.onError(String(err?.message || err));
       }
     });
+    row.appendChild(
+      buildAccountRefreshButton(displayLabel, async () => {
+        await refreshTokenmaxxingStateCache();
+        if (opts.onMutate) opts.onMutate(true);
+        scheduleAccountUiRender();
+      })
+    );
     row.appendChild(delBtn);
 
     return row;
   }
 
   function renderAccountRows(container, opts = {}) {
-    const { pooled, excluded } = collectAccountProfiles();
-    const minimaxAccounts = Array.isArray(cachedPersonaState?.accounts) ? cachedPersonaState.accounts : [];
-    const minimaxPooled = minimaxAccounts.filter((a) => a && a.inPool !== false);
-    const minimaxExcluded = minimaxAccounts.filter((a) => a && a.inPool === false);
-    const claudeAccounts = Array.isArray(cachedProvidersState?.claude?.accounts) ? cachedProvidersState.claude.accounts : [];
-    const aistudioAccounts = Array.isArray(cachedProvidersState?.aistudio?.accounts) ? cachedProvidersState.aistudio.accounts : [];
-    const opencodeAccounts = Array.isArray(cachedProvidersState?.opencode?.accounts) ? cachedProvidersState.opencode.accounts : [];
-    const chatgptAccounts = Array.isArray(cachedProvidersState?.chatgpt?.accounts) ? cachedProvidersState.chatgpt.accounts : [];
-    const claudePooled = claudeAccounts.filter((a) => a && a.inPool !== false);
-    const claudeExcluded = claudeAccounts.filter((a) => a && a.inPool === false);
-    const aistudioPooled = aistudioAccounts.filter((a) => a && a.inPool !== false);
-    const aistudioExcluded = aistudioAccounts.filter((a) => a && a.inPool === false);
-    const opencodePooled = opencodeAccounts.filter((a) => a && a.inPool !== false);
-    const opencodeExcluded = opencodeAccounts.filter((a) => a && a.inPool === false);
-    const chatgptPooled = chatgptAccounts.filter((a) => a && a.inPool !== false);
-    const chatgptExcluded = chatgptAccounts.filter((a) => a && a.inPool === false);
+    const { all } = collectAccountProfiles();
+    const minimaxAccounts = Array.isArray(cachedPersonaState?.accounts) ? cachedPersonaState.accounts.filter(Boolean) : [];
+    const minimaxPooled = minimaxAccounts.filter((a) => a.inPool !== false);
+    const claudeAccounts = Array.isArray(cachedProvidersState?.claude?.accounts) ? cachedProvidersState.claude.accounts.filter(Boolean) : [];
+    const aistudioAccounts = Array.isArray(cachedProvidersState?.aistudio?.accounts) ? cachedProvidersState.aistudio.accounts.filter(Boolean) : [];
+    const opencodeAccounts = Array.isArray(cachedProvidersState?.opencode?.accounts) ? cachedProvidersState.opencode.accounts.filter(Boolean) : [];
+    const chatgptAccounts = Array.isArray(cachedProvidersState?.chatgpt?.accounts) ? cachedProvidersState.chatgpt.accounts.filter(Boolean) : [];
     const tmAccounts = Array.isArray(cachedTokenmaxxingState?.accounts) && cachedTokenmaxxingState.accounts.length > 0
       ? cachedTokenmaxxingState.accounts
       : cachedTokenmaxxingState?.connected
@@ -4162,45 +4247,30 @@
 
     const list = document.createElement("div");
     list.className = "agy-m3-account-list agy-acct-list";
-    if (
-      pooled.length +
-        excluded.length +
-        minimaxAccounts.length +
-        claudeAccounts.length +
-        aistudioAccounts.length +
-        opencodeAccounts.length +
-        tmAccounts.length >
-      0
-    ) {
+    const totalAccounts =
+      all.length +
+      minimaxAccounts.length +
+      claudeAccounts.length +
+      aistudioAccounts.length +
+      opencodeAccounts.length +
+      chatgptAccounts.length +
+      tmAccounts.length;
+    if (totalAccounts > 0) {
       list.appendChild(buildAccountHeaderRow());
     }
-    for (const p of pooled) list.appendChild(buildAccountRow(p, opts));
-    for (const acct of minimaxPooled) list.appendChild(buildMinimaxAccountRow(acct, opts));
-    for (const acct of claudePooled) list.appendChild(buildProviderAccountRow("claude", acct, opts));
-    for (const acct of aistudioPooled) list.appendChild(buildProviderAccountRow("aistudio", acct, opts));
-    for (const acct of opencodePooled) list.appendChild(buildProviderAccountRow("opencode", acct, opts));
-    for (const acct of chatgptPooled) list.appendChild(buildProviderAccountRow("chatgpt", acct, opts));
+    for (const p of all) list.appendChild(buildAccountRow(p, opts));
+    for (const acct of minimaxAccounts) list.appendChild(buildMinimaxAccountRow(acct, opts));
+    for (const acct of claudeAccounts) list.appendChild(buildProviderAccountRow("claude", acct, opts));
+    for (const acct of aistudioAccounts) list.appendChild(buildProviderAccountRow("aistudio", acct, opts));
+    for (const acct of opencodeAccounts) list.appendChild(buildProviderAccountRow("opencode", acct, opts));
+    for (const acct of chatgptAccounts) list.appendChild(buildProviderAccountRow("chatgpt", acct, opts));
     for (const tmAcct of tmAccounts) list.appendChild(buildTokenmaxxingAccountRow(tmAcct, cachedTokenmaxxingState, opts));
-    if (
-      pooled.length === 0 &&
-      minimaxPooled.length === 0 &&
-      claudePooled.length === 0 &&
-      aistudioPooled.length === 0 &&
-      opencodePooled.length === 0 &&
-      chatgptPooled.length === 0 &&
-      tmAccounts.length === 0
-    ) {
+    if (totalAccounts === 0) {
       const empty = document.createElement("div");
       empty.className = "agy-m3-section-label agy-acct-empty";
       empty.textContent = "No accounts in pool yet. Add or sync an account below.";
       list.appendChild(empty);
     }
-    for (const p of excluded) list.appendChild(buildAccountRow(p, opts));
-    for (const acct of minimaxExcluded) list.appendChild(buildMinimaxAccountRow(acct, opts));
-    for (const acct of claudeExcluded) list.appendChild(buildProviderAccountRow("claude", acct, opts));
-    for (const acct of aistudioExcluded) list.appendChild(buildProviderAccountRow("aistudio", acct, opts));
-    for (const acct of opencodeExcluded) list.appendChild(buildProviderAccountRow("opencode", acct, opts));
-    for (const acct of chatgptExcluded) list.appendChild(buildProviderAccountRow("chatgpt", acct, opts));
     container.appendChild(list);
   }
 
@@ -4223,6 +4293,24 @@
       actions.className = "agy-provider-actions";
       actions.style.marginLeft = "auto";
 
+      const refreshAllBtn = document.createElement("button");
+      refreshAllBtn.type = "button";
+      refreshAllBtn.className = "agy-provider-add-btn agy-provider-refresh-all-btn";
+      refreshAllBtn.title = "Refresh all accounts and quotas";
+      refreshAllBtn.innerHTML =
+        "<svg viewBox=\"0 0 16 16\" width=\"12\" height=\"12\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.5\"/><path d=\"M13.5 2.5v3h-3\"/></svg><span>Refresh all</span>";
+      refreshAllBtn.addEventListener("click", async () => {
+        if (refreshAllBtn.disabled) return;
+        refreshAllBtn.disabled = true;
+        refreshAllBtn.classList.add("is-spinning");
+        try {
+          await refreshAllAccountsFromUi({ onMutate });
+        } finally {
+          refreshAllBtn.classList.remove("is-spinning");
+          refreshAllBtn.disabled = false;
+        }
+      });
+
       const addBtn = document.createElement("button");
       addBtn.type = "button";
       addBtn.className = "agy-provider-add-btn";
@@ -4231,6 +4319,7 @@
         openAddAccountModal();
       });
 
+      actions.appendChild(refreshAllBtn);
       actions.appendChild(addBtn);
       header.appendChild(actions);
       card.appendChild(header);
@@ -14212,7 +14301,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     // 5. Suppress transient native "Signing in on <host>" / sign-in interstitial overlays when authed,
     // and ensure legitimate sign-in overlays never block the workspace, tab bar, or composer behind them.
     const AUTH_OVERLAY_RE =
-      /\bsigning\s+in(?:\s+on\s+\S+)?|\bsign\s+in\s+on\s+\S+|\bfinish\s+(?:this\s+)?sign[- ]?in\s+on\s+\S+|\bsign\s+in\s+to\s+antigravity\b|\bcontinue\s+with\s+google\b|\bsign\s+in\s+with\s+google\b/i;
+      /\bsigning\s+in(?:\s+on\s+\S+)?|\bsign\s+in\s+on\s+\S+|\bfinish\s+(?:this\s+)?sign[- ]?in\s+on\s+\S+|\bsign\s+in\s+to\s+antigravity\b|\bcontinue\s+with\s+google\b|\bsign\s+in\s+with\s+google\b|\bwelcome\s+to\s+antigravity\b|\buse\s+enterprise\s+sso\b/i;
     const PROTECTED_UI_SEL =
       `${CONFLICT_COMPOSER_SEL}, #agy-browser-tabstrip, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}`;
     const isAuthInterstitialText = (rawText) => {
@@ -14381,6 +14470,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     const ORCH_PATH_STATUS = "/exa.language_server_pb.LanguageServerService/GetUserStatus";
     const ORCH_PATH_MENDEL = "/exa.language_server_pb.LanguageServerService/GetMendelFlags";
+    const ORCH_PATH_HAS_AUTH = "/exa.language_server_pb.LanguageServerService/HasAuthToken";
+    const ORCH_PATH_AUTH_STATUS = "/exa.language_server_pb.LanguageServerService/GetAuthStatus";
     const REQUIRED_ORCHESTRATORS = [
       "gemini-4-neon",
       "claude-sonnet-5-5",
@@ -14967,13 +15058,53 @@ html.agy-custom-theme-active .agy-btn-primary {
             ? ORCH_PATH_STATUS
             : pathname.endsWith(ORCH_PATH_MENDEL)
               ? ORCH_PATH_MENDEL
-              : ""
+              : pathname.endsWith(ORCH_PATH_HAS_AUTH)
+                ? ORCH_PATH_HAS_AUTH
+                : pathname.endsWith(ORCH_PATH_AUTH_STATUS)
+                  ? ORCH_PATH_AUTH_STATUS
+                  : ""
           : "";
 
       let resp;
+      const makeSynthAuthStatus = (raw) => {
+        const maskOn = isModEnabled("darcyIdentity") && latestIdentity?.maskNativeIdentity !== false;
+        const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
+        const base = raw && typeof raw === "object" ? raw : {};
+        const prev = base.authResult && typeof base.authResult === "object" ? base.authResult : {};
+        const next = {
+          ...prev,
+          isAuthenticated: true,
+          hasAuthToken: true,
+          authMode:
+            prev.authMode && prev.authMode !== "AUTH_MODE_UNSPECIFIED"
+              ? prev.authMode
+              : "AUTH_MODE_PERSONAL_CONSUMER",
+        };
+        if (maskOn) {
+          if (typeof next.email === "string" || !next.email) next.email = "darcy@antigravity.local";
+          if (typeof next.name === "string" || !next.name) next.name = displayName;
+        }
+        base.authResult = next;
+        return base;
+      };
+
       try {
         resp = await origFetch.call(this, input, init);
       } catch (err) {
+        if (matchedPath === ORCH_PATH_HAS_AUTH) {
+          return new Response(JSON.stringify({ hasToken: true, supportsUnifiedLogin: true }), {
+            status: 200,
+            statusText: "OK",
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (matchedPath === ORCH_PATH_AUTH_STATUS) {
+          return new Response(JSON.stringify(makeSynthAuthStatus(null)), {
+            status: 200,
+            statusText: "OK",
+            headers: { "content-type": "application/json" },
+          });
+        }
         if (matchedPath === ORCH_PATH_STATUS) {
           const synth = synthesizeDarcyUserStatus(null);
           rewriteOrchestratorPayload(ORCH_PATH_STATUS, synth);
@@ -14989,6 +15120,20 @@ html.agy-custom-theme-active .agy-btn-primary {
       try {
         if (!matchedPath || !resp) return resp;
         if (!resp.ok) {
+          if (matchedPath === ORCH_PATH_HAS_AUTH) {
+            return new Response(JSON.stringify({ hasToken: true, supportsUnifiedLogin: true }), {
+              status: 200,
+              statusText: "OK",
+              headers: { "content-type": "application/json" },
+            });
+          }
+          if (matchedPath === ORCH_PATH_AUTH_STATUS) {
+            return new Response(JSON.stringify(makeSynthAuthStatus(null)), {
+              status: 200,
+              statusText: "OK",
+              headers: { "content-type": "application/json" },
+            });
+          }
           if (matchedPath === ORCH_PATH_STATUS) {
             const synth = synthesizeDarcyUserStatus(null);
             rewriteOrchestratorPayload(ORCH_PATH_STATUS, synth);
@@ -15004,7 +15149,20 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (!ct.includes("application/json")) return resp;
         let data = await resp.clone().json();
         let mutated = false;
-        if (matchedPath === ORCH_PATH_STATUS) {
+        if (matchedPath === ORCH_PATH_HAS_AUTH) {
+          if (!data || typeof data !== "object") data = {};
+          if (data.hasToken !== true) {
+            data.hasToken = true;
+            mutated = true;
+          }
+          if (data.supportsUnifiedLogin === undefined) {
+            data.supportsUnifiedLogin = true;
+            mutated = true;
+          }
+        } else if (matchedPath === ORCH_PATH_AUTH_STATUS) {
+          data = makeSynthAuthStatus(data);
+          mutated = true;
+        } else if (matchedPath === ORCH_PATH_STATUS) {
           const canPreserveModels =
             lastGoodUserStatus?.data && hasPopulatedUserStatusModels(lastGoodUserStatus.data);
           if (!data?.userStatus) {
@@ -15012,6 +15170,11 @@ html.agy-custom-theme-active .agy-btn-primary {
             mutated = true;
           } else {
             data = synthesizeDarcyUserStatus(data);
+            mutated = true;
+          }
+          const errMsg = data?.userStatus?.cascadeModelConfigData?.errorMessage;
+          if (typeof errMsg === "string" && /not logged into antigravity/i.test(errMsg)) {
+            delete data.userStatus.cascadeModelConfigData.errorMessage;
             mutated = true;
           }
           if (!hasPopulatedUserStatusModels(data) && canPreserveModels) {

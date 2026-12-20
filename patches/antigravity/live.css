@@ -473,6 +473,52 @@ body[data-theme="dark"] {
   opacity: 1;
 }
 
+.agy-m3-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
+  cursor: pointer;
+  line-height: 1;
+  flex-shrink: 0;
+  opacity: 0.82;
+  transition: background-color 100ms ease, color 100ms ease, opacity 100ms ease;
+}
+
+.agy-m3-refresh-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.agy-m3-refresh-btn:hover:not(:disabled) {
+  background: var(--agy-theme-hover-bg, var(--agy-theme-sidebar-active, var(--agy-m3-surface-hover)));
+  color: var(--agy-theme-accent, var(--agy-m3-accent, var(--agy-m3-text)));
+  opacity: 1;
+}
+
+.agy-provider-refresh-all-btn {
+  gap: 5px;
+}
+
+@keyframes agy-acct-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.agy-m3-refresh-btn.is-spinning svg,
+.agy-provider-refresh-all-btn.is-spinning svg {
+  animation: agy-acct-spin 700ms linear infinite;
+}
+
 .agy-m3-add-btn {
   border: 1px solid var(--agy-m3-border);
   border-radius: 6px;
@@ -3607,7 +3653,7 @@ html.light #agy-settings-accounts-view {
 .agy-acct-head,
 .agy-acct-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 70px auto 34px 28px;
+  grid-template-columns: minmax(0, 1fr) 70px auto 34px 28px 28px;
   align-items: center;
   column-gap: 10px;
   box-sizing: border-box;
