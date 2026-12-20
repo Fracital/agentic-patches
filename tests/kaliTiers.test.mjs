@@ -52,7 +52,7 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
 
     assert.equal(neon.name, "Kali Neon");
     assert.equal(neon.defaultBaseModel, "minimax:MiniMax-M4");
-    assert.equal(neon.defaultThinkingLevel, "high");
+    assert.equal(neon.defaultThinkingLevel, "medium");
     assert.equal(neon.coordinatorOnly, true);
     assert.equal(neon.pickerHidden, false);
     assert.ok(neon.system.includes("BASE_EPSILON_PROMPT"));
@@ -84,7 +84,7 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
 
     const neonSummary = personaMod.sanitizePersonaSummary(neon);
     assert.equal(neonSummary.defaultBaseModel, "minimax:MiniMax-M4");
-    assert.equal(neonSummary.defaultThinkingLevel, "high");
+    assert.equal(neonSummary.defaultThinkingLevel, "medium");
     assert.equal(neonSummary.coordinatorOnly, true);
     assert.equal(neonSummary.pickerHidden, false);
   } finally {
@@ -95,7 +95,7 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
 test("getDefaultThinkingLevel honors defaultThinkingLevel for kali-neon and kali-helium", () => {
   const neon = {
     id: "kali-neon",
-    defaultThinkingLevel: "high",
+    defaultThinkingLevel: "medium",
     levels: ["low", "medium", "high", "max"],
     thinking_off: false,
   };
@@ -105,7 +105,7 @@ test("getDefaultThinkingLevel honors defaultThinkingLevel for kali-neon and kali
     levels: ["low", "medium", "high", "max"],
     thinking_off: false,
   };
-  assert.equal(personaMod.getDefaultThinkingLevel(neon, "MiniMax-M4"), "high");
+  assert.equal(personaMod.getDefaultThinkingLevel(neon, "MiniMax-M4"), "medium");
   assert.equal(personaMod.getDefaultThinkingLevel(helium, "MiniMax-M3.1-Flash"), "medium");
 });
 
