@@ -4132,6 +4132,70 @@
       return { wrap, input };
     }
 
+    function getOrderedPinnedIds() {
+      const fromFn = typeof getPinnedIds === "function" ? getPinnedIds() : [];
+      const raw = Array.isArray(fromFn) && fromFn.length > 0
+        ? fromFn
+        : lastRenderedTabs.filter((t) => t && t.pinned).map((t) => t.id);
+      const out = [];
+      const seen = new Set();
+      for (const item of raw) {
+        const id = normalizeId(item);
+        if (id && !seen.has(id)) {
+          seen.add(id);
+          out.push(id);
+        }
+      }
+      return out;
+    }
+
+    function appendPinnedBulkActions(menuContainer, pinnedIds) {
+      const count = pinnedIds.length;
+      menuContainer.appendChild(
+        createMenuItem(`Open All Pinned in Split View (${count})`, {
+          iconSvg: CTX_ICONS.split,
+          disabled: count === 0,
+          onClick: () => {
+            if (count === 0) return;
+            if (typeof callbacks.onOpenAllPinnedSplit === "function") {
+              callbacks.onOpenAllPinnedSplit(pinnedIds);
+            } else if (count === 1) {
+              navigateFallback(`/c/${encodeURIComponent(pinnedIds[0])}`);
+            } else {
+              navigateFallback(
+                `/c/${pinnedIds.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(pinnedIds[0])}`
+              );
+            }
+            closeContextMenu();
+          },
+        })
+      );
+      menuContainer.appendChild(
+        createMenuItem(`Open All Pinned Across 2 Monitors (${count})`, {
+          iconSvg: CTX_ICONS.monitor,
+          disabled: count === 0,
+          onClick: () => {
+            if (count === 0) return;
+            if (typeof callbacks.onOpenAllPinnedAcrossMonitors === "function") {
+              callbacks.onOpenAllPinnedAcrossMonitors(pinnedIds);
+            } else {
+              const bridge = window.agyMultiMonitorBridge || window.__agyMmHotBridge || null;
+              if (bridge && typeof bridge.setEnabled === "function") {
+                void Promise.resolve(bridge.setEnabled(true, { pinnedIds, replaceKnown: true })).catch(() => {});
+              } else if (typeof callbacks.onOpenAllPinnedSplit === "function") {
+                callbacks.onOpenAllPinnedSplit(pinnedIds);
+              } else {
+                navigateFallback(
+                  `/c/${pinnedIds.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(pinnedIds[0])}`
+                );
+              }
+            }
+            closeContextMenu();
+          },
+        })
+      );
+    }
+
     function openContextMenu(eventOrPoint, targetInfo) {
       closeContextMenu();
       const target = isPlainObject(targetInfo) ? targetInfo : { kind: "bar" };
@@ -4139,6 +4203,7 @@
       const x = Number(eventOrPoint?.clientX ?? eventOrPoint?.x ?? 24);
       const y = Number(eventOrPoint?.clientY ?? eventOrPoint?.y ?? 24);
       const mmInfo = getEffectiveMultiMonitor();
+      const orderedPinnedIds = getOrderedPinnedIds();
 
       const el = document.createElement("div");
       el.id = CONTEXT_MENU_ID;
@@ -4247,6 +4312,9 @@
             })
           );
         }
+
+        el.appendChild(createMenuDivider());
+        appendPinnedBulkActions(el, orderedPinnedIds);
 
         el.appendChild(createMenuDivider());
         for (const group of Object.values(state.groups)) {
@@ -4443,6 +4511,7 @@
 
       el.appendChild(createMenuDivider());
       el.appendChild(createMenuSectionLabel("Quick Actions"));
+      appendPinnedBulkActions(el, orderedPinnedIds);
       el.appendChild(
         createMenuItem("Multi-Monitor Bridge", {
           checked: mmInfo.active,

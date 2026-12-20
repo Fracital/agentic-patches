@@ -1020,3 +1020,31 @@ test("MultiMonitorController stamps windowRole via executeJavaScript and compute
   assert.ok(sExec.at(-1).includes('"swapMonitors":true'));
   mm.dispose();
 });
+
+test("MultiMonitorController.setEnabled with replaceKnown distributes only pinnedIds across both monitors", () => {
+  const displays = [
+    { id: 1, isPrimary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+    { id: 2, isPrimary: false, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, workArea: { x: 1920, y: 0, width: 1920, height: 1040 } },
+  ];
+  const primaryWin = makeFakeWindow({ x: 0, y: 0, width: 1200, height: 800 }, "http://127.0.0.1:4000/c/stale-1");
+  const secondaryWin = makeFakeWindow({ x: 1920, y: 0, width: 1200, height: 800 }, "http://127.0.0.1:4000/c/stale-2");
+  const mm = new MultiMonitorController({
+    electron: makeFakeElectron(displays),
+    loadConfig: () => ({ multiMonitor: { enabled: false, workflowMode: "even-split" } }),
+    saveConfig: () => {},
+  });
+  mm.attachWindow(primaryWin, primaryWin.webContents);
+  mm.attachWindow(secondaryWin, secondaryWin.webContents);
+  mm.pinConversation("stale-1", "secondary");
+
+  const st = mm.setEnabled(true, { pinnedIds: ["p1", "p2", "p3", "p4"], replaceKnown: true });
+  assert.equal(st.enabled, true);
+  assert.deepEqual(mm.pinnedOrder, ["p1", "p2", "p3", "p4"]);
+  const pIds = st.partition.primaryIds || [];
+  const sIds = st.partition.secondaryIds || [];
+  const combined = [...pIds, ...sIds].sort();
+  assert.deepEqual(combined, ["p1", "p2", "p3", "p4"]);
+  assert.equal(pIds.length, 2);
+  assert.equal(sIds.length, 2);
+  mm.dispose();
+});

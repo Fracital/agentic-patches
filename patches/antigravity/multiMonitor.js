@@ -1373,11 +1373,29 @@ class MultiMonitorController {
 
       if (opts && Array.isArray(opts.pinnedIds) && opts.pinnedIds.length > 0) {
         this.pinnedOrder = dedupeConversationIds(opts.pinnedIds);
-        this.knownIds = dedupeConversationIds([
-          ...this.pinnedOrder,
-          ...(this.primaryEntry?.paneIds || []),
-          ...(this.secondaryEntry?.paneIds || []),
-        ]);
+        if (opts.replaceKnown) {
+          const pinnedSet = new Set(this.pinnedOrder);
+          this.knownIds = [...this.pinnedOrder];
+          if (this.primaryEntry) {
+            this.primaryEntry.paneIds = this.primaryEntry.paneIds.filter((id) => pinnedSet.has(id));
+          }
+          if (this.secondaryEntry) {
+            this.secondaryEntry.paneIds = this.secondaryEntry.paneIds.filter((id) => pinnedSet.has(id));
+          }
+          if (this.activityMap instanceof Map) {
+            for (const [id, act] of this.activityMap.entries()) {
+              if (!pinnedSet.has(id) && act && act.pinnedSide) {
+                act.pinnedSide = null;
+              }
+            }
+          }
+        } else {
+          this.knownIds = dedupeConversationIds([
+            ...this.pinnedOrder,
+            ...(this.primaryEntry?.paneIds || []),
+            ...(this.secondaryEntry?.paneIds || []),
+          ]);
+        }
       } else {
         const liveOpen = dedupeConversationIds([
           ...(this.primaryEntry?.paneIds || []),

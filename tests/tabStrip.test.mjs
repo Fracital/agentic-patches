@@ -2400,3 +2400,14 @@ test("mainLive.js before-input-event forwards Alt+1..0 to __agyActivatePinnedTab
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("tabStrip context menu includes Open All Pinned in Split View and Across 2 Monitors", () => {
+  const src = fs.readFileSync(path.resolve(import.meta.dirname, "..", "patches", "antigravity", "tabStrip.js"), "utf8");
+  assert.ok(src.includes("function getOrderedPinnedIds()"));
+  assert.ok(src.includes("function appendPinnedBulkActions(menuContainer, pinnedIds)"));
+  assert.ok(src.includes("Open All Pinned in Split View (${count})"));
+  assert.ok(src.includes("Open All Pinned Across 2 Monitors (${count})"));
+  assert.ok(src.includes("callbacks.onOpenAllPinnedSplit(pinnedIds)"));
+  assert.ok(src.includes("callbacks.onOpenAllPinnedAcrossMonitors(pinnedIds)"));
+  assert.ok(src.includes("replaceKnown: true"));
+});

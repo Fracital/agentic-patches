@@ -14281,6 +14281,35 @@ html.agy-custom-theme-active .agy-btn-primary {
         onOpenSplitPane: handleOpenSplitPane,
         onCloseSplitPane: handleCloseSplitPane,
         onFocusOnlyTab: handleFocusOnlyTab,
+        onOpenAllPinnedSplit: (pinnedIds) => {
+          const ids = Array.from(
+            new Set((Array.isArray(pinnedIds) ? pinnedIds : []).map((id) => String(id || "").trim()).filter(Boolean))
+          );
+          if (ids.length === 0) return;
+          if (ids.length === 1) {
+            navigateSpaPath(`/c/${encodeURIComponent(ids[0])}`);
+            return;
+          }
+          const curFocused = parseOpenSplitIds(window.location.pathname, window.location.search).focusedId;
+          const focusedId = curFocused && ids.includes(curFocused) ? curFocused : ids[0];
+          navigateSpaPath(`/c/${ids.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(focusedId)}`);
+        },
+        onOpenAllPinnedAcrossMonitors: (pinnedIds) => {
+          const ids = Array.from(
+            new Set((Array.isArray(pinnedIds) ? pinnedIds : []).map((id) => String(id || "").trim()).filter(Boolean))
+          );
+          if (ids.length === 0) return;
+          const bridge = window.agyMultiMonitorBridge || window.__agyMmHotBridge || null;
+          if (bridge && typeof bridge.setEnabled === "function") {
+            void Promise.resolve(bridge.setEnabled(true, { pinnedIds: ids, replaceKnown: true })).catch(() => {});
+            return;
+          }
+          if (ids.length === 1) {
+            navigateSpaPath(`/c/${encodeURIComponent(ids[0])}`);
+            return;
+          }
+          navigateSpaPath(`/c/${ids.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(ids[0])}`);
+        },
         onDropSplitPane: (convId, zone) => {
           if (!convId) return;
           const { ids } = parseOpenSplitIds(window.location.pathname, window.location.search);
