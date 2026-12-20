@@ -3072,6 +3072,21 @@ function isAliyunWaf405(status, bodyText) {
   );
 }
 
+function isTransientEdgeHtml400(status, bodyText) {
+  if (Number(status) !== 400) return false;
+  const text = String(bodyText || "").toLowerCase();
+  if (!text) return false;
+  const isHtml = text.includes("<html") || text.includes("<!doctype");
+  if (!isHtml) return false;
+  return (
+    text.includes("400 bad request") ||
+    text.includes("<center>alb</center>") ||
+    text.includes("nginx") ||
+    text.includes("openresty") ||
+    text.includes("aliyun")
+  );
+}
+
 function stringifyWafSafeJson(obj) {
   const raw = JSON.stringify(obj);
   if (typeof raw !== "string") return raw;
@@ -3727,6 +3742,47 @@ async function handleMinimaxProxyRequest({
     return out;
   };
 
+  if (!upstreamResp.ok && isTransientEdgeHtml400(upstreamResp.status, lastErrText) && !clientAborted) {
+    console.warn(
+      `[MiniMax ALB 400] stage=initial model=${resolvedModelId} account=${accountId || "?"} useGzipInitial=${useGzipInitial} rawLen=${rawBodyStr.length}`
+    );
+    let rotatedSessionId = crypto.randomBytes(8).toString("hex");
+    if (rotatedSessionId === headers?.["X-Mavis-Session-Id"]) {
+      rotatedSessionId = crypto.randomBytes(8).toString("hex");
+    }
+    const albRetryHeaders = {
+      ...headers,
+      "X-Mavis-Session-Id": rotatedSessionId,
+      Connection: "close",
+    };
+    const albRetryEncoded = encodeMinimaxRequestBody(rawBodyStr, albRetryHeaders, { useGzip: false });
+    try {
+      const albRetryOpts = {
+        method: "POST",
+        headers: albRetryEncoded.headers,
+        body: albRetryEncoded.body,
+      };
+      if (abortController) albRetryOpts.signal = abortController.signal;
+      upstreamResp = await fetchImpl(upstreamUrl, albRetryOpts);
+      if (!upstreamResp.ok) {
+        try {
+          lastErrText = await upstreamResp.text();
+        } catch {
+          lastErrText = "";
+        }
+      } else {
+        lastErrText = "";
+        console.warn(`[MiniMax ALB 400] recovered model=${resolvedModelId} account=${accountId || "?"}`);
+      }
+    } catch (err) {
+      cleanupListeners();
+      if (clientAborted) return { statusCode: 499, aborted: true };
+      res.writeHead(502, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: `MiniMax upstream network error: ${String(err?.message || err)}` }));
+      return { statusCode: 502 };
+    }
+  }
+
   if (!upstreamResp.ok && isAliyunWaf405(upstreamResp.status, lastErrText) && !clientAborted) {
     const initialRespHeaders = extractSafeRespHeaders(upstreamResp);
     const msgCount = Array.isArray(upstreamBody?.messages) ? upstreamBody.messages.length : 0;
@@ -3842,6 +3898,7 @@ async function handleMinimaxProxyRequest({
   if (!upstreamResp.ok) {
     const errText = lastErrText;
     const wafBlocked = isAliyunWaf405(upstreamResp.status, errText);
+    const transientAlb400 = isTransientEdgeHtml400(upstreamResp.status, errText);
     cleanupListeners();
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
       const retryAfterHeader =
@@ -3869,6 +3926,19 @@ async function handleMinimaxProxyRequest({
         );
       }
       return { statusCode: 503, wafBlocked: true, upstreamStatus: 405 };
+    }
+    if (transientAlb400) {
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: "MiniMax upstream ALB returned transient HTTP 400 HTML. Retry.",
+            upstreamStatus: 400,
+            transientAlb400: true,
+          })
+        );
+      }
+      return { statusCode: 503, transientAlb400: true, upstreamStatus: 400 };
     }
     if (!res.writableEnded && !res.destroyed) {
       res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
@@ -6210,6 +6280,7 @@ module.exports = {
   openAIChunkToGeminiSse,
   openAIResponseToGemini,
   isAliyunWaf405,
+  isTransientEdgeHtml400,
   stringifyWafSafeJson,
   stringifyWafSafeJsonDeep,
   windBackWafBlockedPayload,

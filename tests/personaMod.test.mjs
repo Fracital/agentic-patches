@@ -3527,3 +3527,102 @@ test("windBackWafBlockedPayload line-redacts exit_plan_mode.plan instead of wipi
   assert.equal(plan.includes("ssh edge"), false);
   assert.equal(s2.messages[1].content.some((b) => String(b.text || "").includes("[Proxy WAF Interjection:")), false);
 });
+
+test("handleMinimaxProxyRequest retries transient Aliyun ALB HTML 400 uncompressed and maps persistent failure to 503", async () => {
+  const albHtml =
+    "<html>\r\n<head><title>400 Bad Request</title></head>\r\n<body bgcolor=\"white\">\r\n<center><h1>400 Bad Request</h1></center>\r\n<hr><center>alb</center>\r\n</body>\r\n</html>\r\n";
+  assert.equal(personaMod.isTransientEdgeHtml400(400, albHtml), true);
+  assert.equal(personaMod.isTransientEdgeHtml400(400, JSON.stringify({ error: { message: "bad json" } })), false);
+  assert.equal(personaMod.isTransientEdgeHtml400(405, albHtml), false);
+
+  const makeMockRes = () => {
+    const chunks = [];
+    return {
+      statusCode: 0,
+      writableEnded: false,
+      destroyed: false,
+      headersSent: false,
+      writeHead(code) {
+        this.statusCode = code;
+        this.headersSent = true;
+      },
+      write(c) {
+        chunks.push(Buffer.from(c));
+      },
+      end(c) {
+        if (c) chunks.push(Buffer.from(c));
+        this.writableEnded = true;
+      },
+      on() {},
+      off() {},
+      removeListener() {},
+      body() {
+        return Buffer.concat(chunks).toString("utf8");
+      },
+    };
+  };
+
+  const reqObj = {
+    request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] },
+  };
+
+  // Case 1: first attempt returns ALB HTML 400, retry succeeds with 200 and Connection: close uncompressed.
+  let calls1 = 0;
+  let retryHeaders = null;
+  const res1 = makeMockRes();
+  const r1 = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqObj,
+    persona: null,
+    modelId: "MiniMax-M3.1-Flash",
+    authMode: "oauth",
+    accessToken: "tok_alb_1",
+    res: res1,
+    forceGzip: true,
+    enableWafStageCache: false,
+    fetchImpl: async (_url, opts) => {
+      calls1 += 1;
+      if (calls1 === 1) {
+        return { ok: false, status: 400, text: async () => albHtml };
+      }
+      retryHeaders = opts?.headers || {};
+      const data = {
+        id: "msg_alb_ok",
+        type: "message",
+        role: "assistant",
+        model: "MiniMax-M3.1-Flash",
+        content: [{ type: "text", text: "ok" }],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 5, output_tokens: 2 },
+      };
+      return { ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) };
+    },
+  });
+  assert.equal(calls1, 2);
+  assert.equal(r1.statusCode, 200);
+  assert.equal(retryHeaders.Connection, "close");
+  assert.equal(retryHeaders["Content-Encoding"], undefined);
+
+  // Case 2: both attempts return ALB HTML 400 -> proxy returns retryable HTTP 503 JSON.
+  let calls2 = 0;
+  const res2 = makeMockRes();
+  const r2 = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqObj,
+    persona: null,
+    modelId: "MiniMax-M3.1-Flash",
+    authMode: "oauth",
+    accessToken: "tok_alb_2",
+    res: res2,
+    enableWafStageCache: false,
+    fetchImpl: async () => {
+      calls2 += 1;
+      return { ok: false, status: 400, text: async () => albHtml };
+    },
+  });
+  assert.equal(calls2, 2);
+  assert.equal(r2.statusCode, 503);
+  assert.equal(r2.transientAlb400, true);
+  assert.equal(res2.statusCode, 503);
+  assert.equal(JSON.parse(res2.body()).transientAlb400, true);
+});
