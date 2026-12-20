@@ -143,6 +143,14 @@ body[data-theme="dark"] {
   box-sizing: border-box !important;
 }
 
+[data-agy-single-line="1"]:not([data-agy-account-anchor="1"]) {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 8px !important;
+}
+
 [data-agy-account-anchor="1"] > :not(.agy-native-chevron):not(svg):not(img),
 [data-agy-account-anchor="1"] > div {
   display: flex !important;

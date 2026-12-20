@@ -232,3 +232,11 @@ test("applyIdentityMask and updateSidebarProfileBarContent deduplicate Darcy Ree
   assert.match(src, /const avatarImgs = Array\.from\(bar\.querySelectorAll\?\.\("\.agy-sidebar-profile-avatar"\)/);
   assert.match(src, /parentRow\.querySelector\?\.\("img:not\(\.agy-darcy-inline-avatar\)"\)/);
 });
+
+test("Settings Account single-line masked card enforces horizontal row layout", () => {
+  const css = fs.readFileSync(LIVE_CSS_PATH, "utf8");
+  const m = css.match(/\[data-agy-single-line="1"\]:not\(\[data-agy-account-anchor="1"\]\)\s*\{([^}]*)\}/);
+  assert.ok(m, "[data-agy-single-line='1']:not([data-agy-account-anchor='1']) rule must exist");
+  assert.match(m[1], /flex-direction:\s*row\s*!important\s*;/);
+  assert.match(m[1], /align-items:\s*center\s*!important\s*;/);
+});
