@@ -17,6 +17,8 @@ exports.configureElectronGpuFlags = configureElectronGpuFlags;
 exports.mergeCredentialBundles = mergeCredentialBundles;
 exports.syncRemoteAccountBundleFromClient = syncRemoteAccountBundleFromClient;
 exports.mergeAccountStatuses = mergeAccountStatuses;
+exports.__testApplyLivePatch = applyLivePatch;
+exports.__testIsPatchableHubUrl = isPatchableHubUrl;
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -2503,17 +2505,50 @@ async function loadLivePatchBundle(forceRefresh = false) {
   return livePatchCache;
 }
 
-function applyLivePatch(entry, preloadedBundle = null) {
-  if (!entry) return Promise.resolve();
-  const next = () => applyLivePatchInner(entry, preloadedBundle);
-  entry.applyChain = (entry.applyChain || Promise.resolve()).then(next, next);
-  return entry.applyChain;
+const LIVE_IPC_TIMEOUT_MS = 8000;
+
+function withTimeout(promise, ms, label) {
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
+    if (typeof timer.unref === "function") timer.unref();
+  });
+  return Promise.race([Promise.resolve(promise), timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
-async function applyLivePatchInner(entry, preloadedBundle = null) {
+function isPatchableHubUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed === "about:blank") return false;
+  return trimmed.startsWith("http://") || trimmed.startsWith("https://");
+}
+
+function applyLivePatch(entry, preloadedBundle = null) {
+  if (!entry) return Promise.resolve();
+  const epoch = entry.navEpoch || 0;
+  const next = () => applyLivePatchInner(entry, preloadedBundle, epoch);
+  const prev = entry.applyChain || Promise.resolve();
+  const chained = prev.then(next, next);
+  entry.applyChain = chained;
+  return chained;
+}
+
+async function applyLivePatchInner(entry, preloadedBundle = null, expectedEpoch = 0) {
   const { win, hubContents } = entry;
   if (win?.isDestroyed?.() || hubContents?.isDestroyed?.()) {
     activeHubs.delete(entry);
+    return;
+  }
+  if (expectedEpoch && entry.navEpoch && entry.navEpoch !== expectedEpoch) {
+    return;
+  }
+
+  const initialUrl = typeof hubContents.getURL === "function" ? hubContents.getURL() : "";
+  if (!isPatchableHubUrl(initialUrl)) {
     return;
   }
 
@@ -2522,9 +2557,15 @@ async function applyLivePatchInner(entry, preloadedBundle = null) {
     activeHubs.delete(entry);
     return;
   }
+  if (expectedEpoch && entry.navEpoch && entry.navEpoch !== expectedEpoch) {
+    return;
+  }
 
   const { css, bgJs, js, rev } = bundle;
   const currentUrl = typeof hubContents.getURL === "function" ? hubContents.getURL() : "";
+  if (!isPatchableHubUrl(currentUrl)) {
+    return;
+  }
   if (entry.lastAppliedRev === rev && entry.lastAppliedUrl === currentUrl && !preloadedBundle) {
     return;
   }
@@ -2532,23 +2573,37 @@ async function applyLivePatchInner(entry, preloadedBundle = null) {
   const prevKey = cssKeyByContents.get(hubContents);
   if (css) {
     try {
-      const nextKey = await hubContents.insertCSS(css);
+      const nextKey = await withTimeout(hubContents.insertCSS(css), LIVE_IPC_TIMEOUT_MS, "insertCSS");
       if (typeof nextKey === "string" && nextKey) {
         cssKeyByContents.set(hubContents, nextKey);
       }
       if (prevKey && prevKey !== nextKey) {
-        await hubContents.removeInsertedCSS(prevKey).catch(() => undefined);
+        await withTimeout(
+          hubContents.removeInsertedCSS(prevKey).catch(() => undefined),
+          LIVE_IPC_TIMEOUT_MS,
+          "removeInsertedCSS"
+        ).catch(() => undefined);
       }
-    } catch {}
+    } catch (err) {
+      console.warn("[CustomPatches] Failed to inject live.css:", err?.message || err);
+    }
   } else if (prevKey) {
     cssKeyByContents.delete(hubContents);
-    await hubContents.removeInsertedCSS(prevKey).catch(() => undefined);
+    await withTimeout(
+      hubContents.removeInsertedCSS(prevKey).catch(() => undefined),
+      LIVE_IPC_TIMEOUT_MS,
+      "removeInsertedCSS"
+    ).catch(() => undefined);
+  }
+
+  if (expectedEpoch && entry.navEpoch && entry.navEpoch !== expectedEpoch) {
+    return;
   }
 
   // Avoid double-executing backgrounds.js when index.mjs already prepended it into live.js.
   if (bgJs && !js.includes("window.__agyBackgrounds =")) {
     try {
-      await hubContents.executeJavaScript(bgJs, true);
+      await withTimeout(hubContents.executeJavaScript(bgJs, true), LIVE_IPC_TIMEOUT_MS, "backgrounds.js");
     } catch (err) {
       console.warn("[CustomPatches] Failed to inject backgrounds.js:", err?.message || err);
     }
@@ -2559,16 +2614,20 @@ async function applyLivePatchInner(entry, preloadedBundle = null) {
     try {
       const mgr = getProxyManager();
       if (mgr && !mgr.started && typeof mgr.ensureStarted === "function") {
-        await mgr.ensureStarted().catch(() => {});
+        await withTimeout(mgr.ensureStarted(), LIVE_IPC_TIMEOUT_MS, "proxy ensureStarted").catch(() => {});
       }
       const localPort = Number(mgr?.cloudCodePort || 0);
       if (Number.isFinite(localPort) && localPort > 0 && localPort <= 65535) {
-        await hubContents.executeJavaScript(
-          `window.__agyPersonaProxyBase = "http://127.0.0.1:${localPort}";`,
-          true
+        await withTimeout(
+          hubContents.executeJavaScript(
+            `window.__agyPersonaProxyBase = "http://127.0.0.1:${localPort}";`,
+            true
+          ),
+          LIVE_IPC_TIMEOUT_MS,
+          "set __agyPersonaProxyBase"
         );
       }
-      await hubContents.executeJavaScript(js, true);
+      await withTimeout(hubContents.executeJavaScript(js, true), LIVE_IPC_TIMEOUT_MS, "live.js");
     } catch (err) {
       jsApplied = false;
       console.warn("[CustomPatches] Failed to inject live.js:", err?.message || err);
@@ -2624,6 +2683,7 @@ function ensureWatcher() {
         });
       }, 120);
     });
+    if (typeof watcher.unref === "function") watcher.unref();
     watcher.on("error", (err) => {
       console.warn("[CustomPatches] patch dir watcher error:", err?.message || err);
     });
@@ -2642,7 +2702,7 @@ function attachHubPatches(win, hubContents) {
       return;
     }
   }
-  const entry = { win, hubContents, lastAppliedRev: 0, lastAppliedUrl: "" };
+  const entry = { win, hubContents, lastAppliedRev: 0, lastAppliedUrl: "", navEpoch: 1, applyChain: Promise.resolve() };
   activeHubs.add(entry);
   ensureBlobWorkerCspForSession(hubContents.session);
   ensureWatcher();
@@ -2666,6 +2726,8 @@ function attachHubPatches(win, hubContents) {
   const onVisEvent = () => emitWindowVisibility(false);
   const onStartNav = (_ev, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) {
+      entry.navEpoch = (entry.navEpoch || 0) + 1;
+      entry.applyChain = Promise.resolve();
       entry.lastAppliedRev = 0;
       entry.lastAppliedUrl = "";
       lastVisState = null;
@@ -2726,7 +2788,12 @@ function attachHubPatches(win, hubContents) {
   win?.once?.("closed", cleanup);
   hubContents.once?.("destroyed", cleanup);
 
-  if (typeof hubContents.isLoadingMainFrame === "function" && !hubContents.isLoadingMainFrame()) {
+  const initialUrl = typeof hubContents.getURL === "function" ? hubContents.getURL() : "";
+  if (
+    isPatchableHubUrl(initialUrl) &&
+    typeof hubContents.isLoadingMainFrame === "function" &&
+    !hubContents.isLoadingMainFrame()
+  ) {
     onLoad();
   }
 }
