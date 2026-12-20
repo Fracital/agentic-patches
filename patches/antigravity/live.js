@@ -9648,12 +9648,16 @@
   }
 
   function stampSettingsHost(el, kind) {
-    const parent = el && el.parentElement;
-    if (parent && typeof parent.setAttribute === "function") {
-      parent.setAttribute("data-agy-settings-host", kind);
+    if (!el) return;
+    const host =
+      kind === "panel"
+        ? el
+        : el.parentElement;
+    if (host && typeof host.setAttribute === "function") {
+      host.setAttribute("data-agy-settings-host", kind);
       if (kind === "panel") {
-        let cur = parent.parentElement;
-        for (let depth = 0; depth < 4 && cur; depth += 1) {
+        let cur = host.parentElement;
+        for (let depth = 0; depth < 5 && cur; depth += 1) {
           if (cur === document.body || cur === document.documentElement) break;
           if (cur.getAttribute?.("role") === "dialog") break;
           if (typeof cur.setAttribute === "function") {
@@ -11553,7 +11557,6 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (headerBlock && headerBlock.parentElement && contentPane.contains(headerBlock)) {
       panel.removeAttribute("data-agy-prepended");
       headerBlock.insertAdjacentElement("afterend", panel);
-      stampSettingsHost(panel, "panel");
       return true;
     }
 
@@ -11570,7 +11573,6 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     panel.setAttribute("data-agy-prepended", "1");
     container.prepend(panel);
-    stampSettingsHost(panel, "panel");
     return false;
   }
 
@@ -11608,7 +11610,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       return;
     }
     if (existing && info.contentPane.contains(existing)) {
-      stampSettingsHost(existing, "panel");
+      stampSettingsHost(info.contentPane, "panel");
       return;
     }
     if (existing) existing.remove();
@@ -11617,7 +11619,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     panel.appendChild(buildPersonaModCard());
     panel.appendChild(buildSystemPromptsCard());
     insertPanelIntoNativeSettingsColumn(info.contentPane, panel, ["models"]);
-    stampSettingsHost(panel, "panel");
+    stampSettingsHost(info.contentPane, "panel");
   }
 
   function syncAppearancePanel(info) {
@@ -11634,14 +11636,14 @@ html.agy-custom-theme-active .agy-btn-primary {
           headerBlock.insertAdjacentElement("afterend", existing);
         }
       }
-      stampSettingsHost(existing, "panel");
+      stampSettingsHost(info.contentPane, "panel");
       return;
     }
     if (existing) existing.remove();
     const panel = document.createElement("div");
     panel.id = APPEARANCE_PANEL_ID;
     insertPanelIntoNativeSettingsColumn(info.contentPane, panel, ["appearance"]);
-    stampSettingsHost(panel, "panel");
+    stampSettingsHost(info.contentPane, "panel");
     renderAppearancePanel(panel);
   }
 
@@ -11906,6 +11908,9 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
     }
 
+    if (!accountsTabActive && !modsTabActive && !mmTabActive && info.contentPane) {
+      stampSettingsHost(info.contentPane, "panel");
+    }
     syncAppearancePanel(info);
     syncModelsPersonaPanel(info);
   }
@@ -14423,6 +14428,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     }, 180);
   }
 
+  const RESERVED_ROUTE_SEGMENTS = new Set(["new", "untitled", "settings", "home", "login", "onboarding"]);
+
   function parseOpenSplitIds(pathname, search) {
     let m = /\/c\/([^/?#]+)/.exec(String(pathname || ""));
     if (!m && typeof window !== "undefined") {
@@ -14436,15 +14443,38 @@ html.agy-custom-theme-active .agy-btn-primary {
           dec = decodeURIComponent(part);
         } catch {}
         const clean = String(dec || "").trim();
-        if (clean && !ids.includes(clean)) ids.push(clean);
+        if (!clean || RESERVED_ROUTE_SEGMENTS.has(clean.toLowerCase())) continue;
+        if (!ids.includes(clean)) ids.push(clean);
       }
     }
     let focused = "";
     try {
       const sp = new URLSearchParams(String(search || ""));
       focused = String(sp.get("focused") || "").trim();
+      if (focused && RESERVED_ROUTE_SEGMENTS.has(focused.toLowerCase())) focused = "";
     } catch {}
     return { ids, focused };
+  }
+
+  function filterValidSplitIds(rawIds, keepId = "") {
+    const out = [];
+    const seen = new Set();
+    let knownIds = null;
+    try {
+      const list = window.__agyConversationStore?.getList?.();
+      if (Array.isArray(list) && list.length > 0) {
+        knownIds = new Set(list.map((c) => String(c?.id || c?.cascadeId || c?.conversationId || "").trim()).filter(Boolean));
+      }
+    } catch {}
+    const keep = String(keepId || "").trim();
+    for (const raw of Array.isArray(rawIds) ? rawIds : []) {
+      const id = String(raw || "").trim();
+      if (!id || seen.has(id) || RESERVED_ROUTE_SEGMENTS.has(id.toLowerCase())) continue;
+      if (knownIds && !knownIds.has(id) && id !== keep) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
   }
 
   function navigateSpaPath(targetPath) {
@@ -14568,13 +14598,14 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (!convId) return;
         const { ids } = parseOpenSplitIds(window.location.pathname, window.location.search);
         if (ev && (ev.ctrlKey || ev.metaKey || ev.shiftKey)) {
-          const merged = ids.includes(convId) ? ids : [...ids, convId];
+          const merged = filterValidSplitIds(ids.includes(convId) ? ids : [...ids, convId], convId);
           navigateSpaPath(`/c/${merged.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(convId)}`);
           return;
         }
         if (ids.length > 1 && ids.includes(convId)) {
+          const validIds = filterValidSplitIds(ids, convId);
           // Focus inside existing split view without tearing siblings apart.
-          navigateSpaPath(`/c/${ids.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(convId)}`);
+          navigateSpaPath(`/c/${validIds.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(convId)}`);
           return;
         }
         if (!clickNativeConversationRow(convId)) {
@@ -14585,7 +14616,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       const handleOpenSplitPane = (convId) => {
         if (!convId) return;
         const { ids } = parseOpenSplitIds(window.location.pathname, window.location.search);
-        const merged = ids.includes(convId) ? ids : [...ids, convId];
+        const merged = filterValidSplitIds(ids.includes(convId) ? ids : [...ids, convId], convId);
         navigateSpaPath(`/c/${merged.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(convId)}`);
       };
 
@@ -14702,9 +14733,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         onCloseSplitPane: handleCloseSplitPane,
         onFocusOnlyTab: handleFocusOnlyTab,
         onOpenAllPinnedSplit: (pinnedIds) => {
-          const ids = Array.from(
-            new Set((Array.isArray(pinnedIds) ? pinnedIds : []).map((id) => String(id || "").trim()).filter(Boolean))
-          );
+          const ids = filterValidSplitIds(pinnedIds);
           if (ids.length === 0) return;
           if (ids.length === 1) {
             navigateSpaPath(`/c/${encodeURIComponent(ids[0])}`);
@@ -14715,9 +14744,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           navigateSpaPath(`/c/${ids.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(focusedId)}`);
         },
         onOpenAllPinnedAcrossMonitors: (pinnedIds) => {
-          const ids = Array.from(
-            new Set((Array.isArray(pinnedIds) ? pinnedIds : []).map((id) => String(id || "").trim()).filter(Boolean))
-          );
+          const ids = filterValidSplitIds(pinnedIds);
           if (ids.length === 0) return;
           const bridge = window.agyMultiMonitorBridge || window.__agyMmHotBridge || null;
           if (bridge && typeof bridge.setEnabled === "function") {
@@ -14743,7 +14770,7 @@ html.agy-custom-theme-active .agy-btn-primary {
           if (!convId) return;
           const { ids } = parseOpenSplitIds(window.location.pathname, window.location.search);
           const rest = ids.filter((id) => id !== convId);
-          const nextIds = zone === "left" ? [convId, ...rest] : [...rest, convId];
+          const nextIds = filterValidSplitIds(zone === "left" ? [convId, ...rest] : [...rest, convId], convId);
           navigateSpaPath(`/c/${nextIds.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(convId)}`);
         },
         onCloseTab: handleCloseTab,

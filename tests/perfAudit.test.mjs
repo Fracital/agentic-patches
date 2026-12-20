@@ -684,3 +684,11 @@ test("static perf gate: settings host clears view overflow lock on hide and unlo
   assert.match(liveCss, /\[role="dialog"\]\s+\[data-agy-settings-ancestor="1"\]\s*\{[\s\S]*?min-height:\s*0\s*!important;/);
   assert.doesNotMatch(liveCss, /\*:has\(/);
 });
+
+test("static perf gate: live.js stamps info.contentPane and filters split IDs against conversation store", () => {
+  const liveJs = readPatchFile("live.js");
+  assert.match(liveJs, /stampSettingsHost\(info\.contentPane,\s*"panel"\)/);
+  assert.match(liveJs, /const RESERVED_ROUTE_SEGMENTS = new Set\(/);
+  assert.match(liveJs, /function filterValidSplitIds\(/);
+  assert.match(liveJs, /window\.__agyConversationStore\?\.getList\?\.\(\)/);
+});

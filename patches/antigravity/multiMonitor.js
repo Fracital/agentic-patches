@@ -157,6 +157,8 @@ function dedupeConversationIds(rawIds) {
   return out;
 }
 
+const RESERVED_HUB_ROUTE_SEGMENTS = new Set(["new", "untitled", "settings", "home", "login", "onboarding"]);
+
 function parseHubUrlConversations(urlOrPath) {
   if (typeof urlOrPath !== "string" || !urlOrPath.trim()) {
     return { ids: [], focusedId: null };
@@ -175,7 +177,7 @@ function parseHubUrlConversations(urlOrPath) {
     const decodedSegment = safeDecodeURIComponent(match[1]);
     for (const part of decodedSegment.split("+")) {
       const id = safeDecodeURIComponent(part).trim();
-      if (id) rawIds.push(id);
+      if (id && !RESERVED_HUB_ROUTE_SEGMENTS.has(id.toLowerCase())) rawIds.push(id);
     }
   }
 

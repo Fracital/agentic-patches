@@ -2405,10 +2405,15 @@
     function publishDragState(convId) {
       const id = normalizeId(convId);
       if (!id) return;
+      const localOrigin =
+        typeof window !== "undefined" && window.location && window.location.origin
+          ? String(window.location.origin)
+          : "";
       const payload = {
         convId: id,
         sourceRole: getEffectiveMultiMonitor().windowRole,
         startedAt: Date.now(),
+        ...(localOrigin ? { origin: localOrigin } : {}),
       };
       remoteDragState = payload;
       try {
@@ -2431,10 +2436,20 @@
 
     function loadCrossWindowDragConvId() {
       const now = Date.now();
+      const localOrigin =
+        typeof window !== "undefined" && window.location && window.location.origin && window.location.origin !== "null"
+          ? String(window.location.origin)
+          : "";
+      const matchesOrigin = (obj) => {
+        const remoteOrigin = obj && typeof obj.origin === "string" ? obj.origin.trim() : "";
+        if (!remoteOrigin || !localOrigin) return true;
+        return remoteOrigin === localOrigin;
+      };
       if (
         remoteDragState &&
         remoteDragState.convId &&
-        now - Number(remoteDragState.startedAt || 0) <= DRAG_STATE_TTL_MS
+        now - Number(remoteDragState.startedAt || 0) <= DRAG_STATE_TTL_MS &&
+        matchesOrigin(remoteDragState)
       ) {
         return normalizeId(remoteDragState.convId);
       }
@@ -2445,7 +2460,8 @@
         if (
           parsed &&
           parsed.convId &&
-          now - Number(parsed.startedAt || 0) <= DRAG_STATE_TTL_MS
+          now - Number(parsed.startedAt || 0) <= DRAG_STATE_TTL_MS &&
+          matchesOrigin(parsed)
         ) {
           remoteDragState = parsed;
           return normalizeId(parsed.convId);

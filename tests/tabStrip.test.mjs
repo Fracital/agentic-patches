@@ -2987,3 +2987,32 @@ test("mainLive GET/POST /local-appearance persists, broadcasts SSE, and replays 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("cross-window agy.tabDrag.v1 from a different origin does not trigger onDropSplitPane", () => {
+  const env = createMockDomEnv({
+    initialStorage: {
+      "agy.tabDrag.v1": JSON.stringify({
+        convId: "other-origin-conv",
+        sourceRole: "primary",
+        origin: "http://127.0.0.1:9999",
+        startedAt: Date.now(),
+      }),
+    },
+  });
+  const drops = [];
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+    onDropSplitPane: (id, zone) => drops.push({ id, zone }),
+  });
+  const dropZone = env.document.createElement("div");
+  env.document.body.appendChild(dropZone);
+  env.document.dispatchDocument("drop", {
+    target: dropZone,
+    clientX: 400,
+    clientY: 300,
+    dataTransfer: { getData: () => "" },
+    preventDefault() {},
+  });
+  assert.equal(drops.length, 0);
+  env.api.destroy();
+});

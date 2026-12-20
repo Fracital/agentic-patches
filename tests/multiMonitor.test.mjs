@@ -1483,3 +1483,14 @@ test("setEnabled(false) closes spawnedByMultiMonitor windows but detaches user-o
   assert.equal(mmB.secondaryEntry, null);
   mmB.dispose();
 });
+
+test("parseHubUrlConversations ignores reserved non-conversation route segments", () => {
+  assert.deepEqual(parseHubUrlConversations("/c/new+real-id?focused=new"), {
+    ids: ["real-id"],
+    focusedId: null,
+  });
+  assert.deepEqual(parseHubUrlConversations("/c/untitled+settings+abc-123?focused=abc-123"), {
+    ids: ["abc-123"],
+    focusedId: "abc-123",
+  });
+});
