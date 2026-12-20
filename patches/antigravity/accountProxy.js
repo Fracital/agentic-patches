@@ -5484,6 +5484,50 @@ class AccountProxyManager {
       res.end();
       return;
     }
+    if (earlyPath === "/_agy/oauth/t" && req.method === "POST") {
+      const rawBodyStr = reqBody && reqBody.length > 0 ? reqBody.toString("utf8") : "";
+      let refreshToken = "";
+      try {
+        const ct = String(req.headers["content-type"] || "").toLowerCase();
+        if (ct.includes("application/json")) {
+          const parsed = JSON.parse(rawBodyStr || "{}");
+          refreshToken = typeof parsed?.refresh_token === "string" ? parsed.refresh_token.trim() : "";
+        } else {
+          const params = new URLSearchParams(rawBodyStr);
+          refreshToken = String(params.get("refresh_token") || "").trim();
+        }
+      } catch {}
+      if (refreshToken === DECOUPLED_REFRESH_TOKEN) {
+        sendJson(200, {
+          access_token: DECOUPLED_ACCESS_TOKEN,
+          token_type: "Bearer",
+          expires_in: 86400,
+          scope:
+            "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs https://www.googleapis.com/auth/aicode https://www.googleapis.com/auth/flexible-api",
+        });
+        return;
+      }
+      try {
+        const upstream = await httpRequest("https://oauth2.googleapis.com/token", {
+          method: "POST",
+          headers: {
+            "Content-Type": req.headers["content-type"] || "application/x-www-form-urlencoded",
+            "Content-Length": String(Buffer.byteLength(rawBodyStr, "utf8")),
+          },
+          body: rawBodyStr,
+        });
+        const outBuf = upstream.body || Buffer.alloc(0);
+        res.writeHead(upstream.statusCode || 502, {
+          "Content-Type": upstream.headers?.["content-type"] || "application/json",
+          "Content-Length": String(outBuf.length),
+          ...corsHeaders,
+        });
+        res.end(outBuf);
+      } catch (err) {
+        sendJson(502, { error: "upstream_error", error_description: String(err?.message || err) });
+      }
+      return;
+    }
     let body = {};
     if (reqBody && reqBody.length > 0) {
       try { body = JSON.parse(reqBody.toString("utf8")); } catch { sendJson(400, { error: "Invalid JSON body" }); return; }
@@ -7690,6 +7734,11 @@ class AccountProxyManager {
     if (earlyPath.startsWith("/_agy/tokenmaxxing/")) {
       if (await this.tryForwardToRemoteHub(earlyPath, req, res, reqBody)) return;
       await this.handleTokenmaxxingApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
+    if (earlyPath === "/_agy/oauth/t") {
+      await this.handleProvidersApiRequest(earlyPath, req, res, reqBody);
       return;
     }
 

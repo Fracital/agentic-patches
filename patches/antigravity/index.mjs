@@ -11,6 +11,7 @@ import {
   CUSTOM_MODELS_SKIP_REASON,
   patchLanguageServerCustomModels,
 } from "./patch_ls_custom_models.mjs";
+import { patchLanguageServerOAuthEndpoint } from "./patch_ls_oauth_endpoint.mjs";
 import { registerMcpBridge } from "../bridge/index.mjs";
 
 const require = createRequire(import.meta.url);
@@ -243,6 +244,14 @@ function patchChromeDevtoolsBrowserManager(resourcesDir) {
   return { status: "already_patched", bmPath };
 }
 
+function runOAuthEndpointPatch(lsPath, opts = {}) {
+  try {
+    return patchLanguageServerOAuthEndpoint(lsPath, opts);
+  } catch (err) {
+    return { status: "error", lsPath: path.resolve(lsPath), error: err?.message || String(err) };
+  }
+}
+
 function runCustomModelsPatch(lsPath, opts = {}) {
   try {
     return patchLanguageServerCustomModels(lsPath, opts);
@@ -363,6 +372,7 @@ export function applyAntigravityPatches(opts = {}) {
           lsResults.push({ status: "error", lsPath: inst.languageServerPath, error: err.message });
         }
         lsCustomModelsResults.push(runCustomModelsPatch(inst.languageServerPath));
+        try { runOAuthEndpointPatch(inst.languageServerPath); } catch {}
       }
     }
   }
@@ -379,6 +389,7 @@ export function applyAntigravityPatches(opts = {}) {
         lsResults.push({ status: "error", lsPath: hubLsPath, error: err.message });
       }
       lsCustomModelsResults.push(runCustomModelsPatch(hubLsPath));
+      try { runOAuthEndpointPatch(hubLsPath); } catch {}
     }
   }
 
