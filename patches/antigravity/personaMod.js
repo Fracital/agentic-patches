@@ -88,6 +88,180 @@ function stripThinkingForContextRetry(upstreamBody, protocol, stripAll) {
   }
 }
 
+function sanitizeUpstreamBodyFor2013(upstreamBody, protocol) {
+  if (!upstreamBody || typeof upstreamBody !== "object") return upstreamBody;
+  for (const key of ["thinking", "output_config", "reasoning_effort", "tool_choice", "top_k", "top_p", "temperature"]) {
+    delete upstreamBody[key];
+  }
+  if (Array.isArray(upstreamBody.system)) {
+    upstreamBody.system = upstreamBody.system
+      .filter((b) => b && typeof b === "object")
+      .map((b) => {
+        const copy = { ...b };
+        delete copy.cache_control;
+        return copy;
+      });
+  }
+  if (Array.isArray(upstreamBody.tools)) {
+    const cleanedTools = [];
+    for (const tool of upstreamBody.tools) {
+      if (!tool || typeof tool !== "object") continue;
+      if (protocol === "openai") {
+        const fn = tool.function && typeof tool.function === "object" ? tool.function : null;
+        if (!fn || typeof fn.name !== "string" || !fn.name.trim()) continue;
+        const copyFn = { ...fn };
+        if (!copyFn.parameters || typeof copyFn.parameters !== "object" || Array.isArray(copyFn.parameters)) {
+          copyFn.parameters = { type: "object", properties: {} };
+        }
+        const copyTool = { ...tool, type: "function", function: copyFn };
+        delete copyTool.cache_control;
+        cleanedTools.push(copyTool);
+      } else {
+        if (typeof tool.name !== "string" || !tool.name.trim()) continue;
+        const copyTool = { ...tool };
+        delete copyTool.cache_control;
+        if (!copyTool.input_schema || typeof copyTool.input_schema !== "object" || Array.isArray(copyTool.input_schema)) {
+          copyTool.input_schema = { type: "object", properties: {} };
+        } else if (!copyTool.input_schema.type) {
+          copyTool.input_schema = { ...copyTool.input_schema, type: "object" };
+        }
+        cleanedTools.push(copyTool);
+      }
+    }
+    if (cleanedTools.length > 0) upstreamBody.tools = cleanedTools;
+    else delete upstreamBody.tools;
+  }
+
+  const flattenBlockToText = (blk) => {
+    if (typeof blk === "string") return blk;
+    if (!blk || typeof blk !== "object") return "";
+    const t = String(blk.type || "");
+    if (t === "thinking" || t === "redacted_thinking") return "";
+    if (t === "text") return typeof blk.text === "string" ? blk.text : "";
+    if (t === "tool_use") {
+      const name = typeof blk.name === "string" ? blk.name : "tool";
+      let args = "";
+      try {
+        args = blk.input !== undefined ? JSON.stringify(blk.input) : "";
+      } catch {}
+      if (args.length > 2000) args = args.slice(0, 2000) + "...";
+      return `[Tool call: ${name}(${args})]`;
+    }
+    if (t === "tool_result") {
+      let body = "";
+      if (typeof blk.content === "string") body = blk.content;
+      else if (Array.isArray(blk.content)) {
+        body = blk.content.map(flattenBlockToText).filter(Boolean).join("\n");
+      }
+      return body ? `[Tool result: ${body}]` : "[Tool result]";
+    }
+    if (t === "image" || t === "document" || t === "image_url") {
+      return "[Attachment omitted]";
+    }
+    if (typeof blk.text === "string") return blk.text;
+    return "";
+  };
+
+  if (Array.isArray(upstreamBody.messages)) {
+    const normalized = [];
+    for (const msg of upstreamBody.messages) {
+      if (!msg || typeof msg !== "object") continue;
+      let role = String(msg.role || "user").toLowerCase();
+      if (role === "tool") role = "user";
+      if (role !== "user" && role !== "assistant") role = "user";
+      let text = "";
+      if (typeof msg.content === "string") {
+        text = msg.content;
+      } else if (Array.isArray(msg.content)) {
+        text = msg.content.map(flattenBlockToText).filter(Boolean).join("\n");
+      }
+      if (protocol === "openai" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+        const callSummaries = msg.tool_calls
+          .map((tc) => {
+            const name = tc?.function?.name || tc?.name || "tool";
+            const args = typeof tc?.function?.arguments === "string" ? tc.function.arguments : "";
+            return `[Tool call: ${name}(${args.slice(0, 2000)})]`;
+          })
+          .join("\n");
+        text = [text, callSummaries].filter(Boolean).join("\n");
+      }
+      if (String(msg.role || "").toLowerCase() === "tool") {
+        text = text ? `[Tool result: ${text}]` : "[Tool result]";
+      }
+      if (!text.trim()) text = " ";
+      const prev = normalized[normalized.length - 1];
+      if (prev && prev.role === role) {
+        if (protocol === "anthropic") {
+          const prevText = prev.content[0]?.text || "";
+          prev.content = [{ type: "text", text: [prevText, text].filter((s) => s.trim()).join("\n\n") || " " }];
+        } else {
+          prev.content = [prev.content, text].filter((s) => s.trim()).join("\n\n") || " ";
+        }
+      } else {
+        normalized.push(
+          protocol === "anthropic"
+            ? { role, content: [{ type: "text", text }] }
+            : { role, content: text }
+        );
+      }
+    }
+    if (normalized.length === 0) {
+      normalized.push(
+        protocol === "anthropic"
+          ? { role: "user", content: [{ type: "text", text: " " }] }
+          : { role: "user", content: " " }
+      );
+    } else if (normalized[0].role !== "user") {
+      normalized.unshift(
+        protocol === "anthropic"
+          ? { role: "user", content: [{ type: "text", text: " " }] }
+          : { role: "user", content: " " }
+      );
+    }
+    upstreamBody.messages = normalized;
+  }
+  return upstreamBody;
+}
+
+function writeMinimax2013Diagnostic(upstreamBody, protocol, errText) {
+  try {
+    const msgs = Array.isArray(upstreamBody?.messages) ? upstreamBody.messages : [];
+    const blockTypeSet = new Set();
+    const roles = [];
+    for (const m of msgs) {
+      roles.push(String(m?.role || "?"));
+      if (Array.isArray(m?.content)) {
+        for (const b of m.content) {
+          if (b && typeof b === "object" && b.type) blockTypeSet.add(String(b.type));
+        }
+      } else if (typeof m?.content === "string") {
+        blockTypeSet.add("string");
+      }
+    }
+    const sysLen = typeof upstreamBody?.system === "string"
+      ? upstreamBody.system.length
+      : Array.isArray(upstreamBody?.system)
+        ? upstreamBody.system.reduce((acc, b) => acc + (typeof b?.text === "string" ? b.text.length : 0), 0)
+        : 0;
+    const summary = {
+      at: new Date().toISOString(),
+      model: upstreamBody?.model || "",
+      protocol,
+      msgCount: msgs.length,
+      roles: roles.slice(0, 40),
+      blockTypes: Array.from(blockTypeSet),
+      toolsCount: Array.isArray(upstreamBody?.tools) ? upstreamBody.tools.length : 0,
+      sysLen,
+      topKeys: upstreamBody && typeof upstreamBody === "object" ? Object.keys(upstreamBody) : [],
+      errSnippet: String(errText || "").slice(0, 400),
+    };
+    console.warn(
+      `[MiniMax 400 (2013)] model=${summary.model} protocol=${summary.protocol} msgCount=${summary.msgCount} toolsCount=${summary.toolsCount} sysLen=${summary.sysLen} blockTypes=${summary.blockTypes.join(",")}`
+    );
+    fs.writeFileSync("/tmp/minimax-2013-last.json", JSON.stringify(summary, null, 2), { mode: 0o600 });
+  } catch {}
+}
+
 async function readAndRetryContextWindow({
   fetchImpl,
   upstreamUrl,
@@ -114,11 +288,26 @@ async function readAndRetryContextWindow({
       stripAllThinking: true,
       maxSystemChars: 32000,
     },
+    {
+      headroom: 0.22,
+      charsPerToken: 1.4,
+      allowTruncateTail: true,
+      minKeep: 1,
+      maxOutCap: 4096,
+      stripAllThinking: true,
+      maxSystemChars: 24000,
+      structuralSanitize: true,
+    },
   ];
   for (let i = 0; i <= stages.length; i += 1) {
     if (resp.ok) return { upstreamResp: resp, lastErrText: "" };
     lastErrText = await resp.text().catch(() => "");
-    if (i === stages.length) break;
+    if (i === stages.length) {
+      if (resp.status === 400 && /\(2013\)/.test(lastErrText)) {
+        writeMinimax2013Diagnostic(upstreamBody, protocol, lastErrText);
+      }
+      break;
+    }
     if (resp.status !== 400 || !CONTEXT_WINDOW_ERROR_RE.test(lastErrText) || isClientAborted()) {
       break;
     }
@@ -143,7 +332,9 @@ async function readAndRetryContextWindow({
         protocol,
         ...stage,
       });
-      if (protocol === "anthropic") {
+      if (stage.structuralSanitize) {
+        sanitizeUpstreamBodyFor2013(upstreamBody, protocol);
+      } else if (protocol === "anthropic") {
         toolCompat.applyAnthropicPromptCaching(upstreamBody, cacheOpts || undefined);
       }
     } else {
@@ -6281,6 +6472,7 @@ module.exports = {
   openAIResponseToGemini,
   isAliyunWaf405,
   isTransientEdgeHtml400,
+  sanitizeUpstreamBodyFor2013,
   stringifyWafSafeJson,
   stringifyWafSafeJsonDeep,
   windBackWafBlockedPayload,

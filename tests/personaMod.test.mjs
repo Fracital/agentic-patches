@@ -3626,3 +3626,97 @@ test("handleMinimaxProxyRequest retries transient Aliyun ALB HTML 400 uncompress
   assert.equal(res2.statusCode, 503);
   assert.equal(JSON.parse(res2.body()).transientAlb400, true);
 });
+
+test("handleMinimaxProxyRequest triggers Stage 3 structural sanitization on persistent HTTP 400 (2013)", async () => {
+  const sentBodies = [];
+  let attempts = 0;
+  const res = {
+    statusCode: 0,
+    writeHead(code) { this.statusCode = code; },
+    write() {},
+    end() {},
+  };
+  const out = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent",
+    reqObj: {
+      request: {
+        systemInstruction: { parts: [{ text: "You are helpful." }] },
+        generationConfig: { maxOutputTokens: 8192 },
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: "Check this" },
+              { inlineData: { mimeType: "image/png", data: "aGVsbG8=" } },
+            ],
+          },
+          {
+            role: "model",
+            parts: [
+              { text: "thinking...", thought: true },
+              { functionCall: { name: "read_file", args: { path: "/tmp/a" } } },
+            ],
+          },
+          {
+            role: "user",
+            parts: [
+              { functionResponse: { name: "read_file", response: { content: "file body" } } },
+            ],
+          },
+        ],
+        tools: [
+          {
+            functionDeclarations: [
+              { name: "read_file", description: "read", parameters: { type: "object", properties: { path: { type: "string" } } } },
+            ],
+          },
+        ],
+      },
+    },
+    persona: null,
+    modelId: "DeepSeek-Flash",
+    authMode: "oauth",
+    accessToken: "tok_2013_stage3",
+    res,
+    usageLogPath: null,
+    fetchImpl: async (_url, opts) => {
+      attempts += 1;
+      sentBodies.push(JSON.parse(opts.body));
+      if (attempts <= 4) {
+        return {
+          ok: false,
+          status: 400,
+          text: async () => '{"type":"error","error":{"type":"invalid_request_error","message":"invalid params, 400 (2013)"}}',
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"recovered"}}\n\n',
+      };
+    },
+  });
+  assert.equal(attempts, 5);
+  assert.equal(out.statusCode, 200);
+  const finalBody = sentBodies[sentBodies.length - 1];
+  assert.equal(finalBody.thinking, undefined);
+  assert.equal(finalBody.output_config, undefined);
+  for (const sysBlk of Array.isArray(finalBody.system) ? finalBody.system : []) {
+    assert.equal(sysBlk.cache_control, undefined);
+  }
+  for (const tool of Array.isArray(finalBody.tools) ? finalBody.tools : []) {
+    assert.equal(tool.cache_control, undefined);
+  }
+  for (const msg of finalBody.messages) {
+    assert.ok(Array.isArray(msg.content));
+    for (const blk of msg.content) {
+      assert.equal(blk.type, "text");
+      assert.equal(blk.cache_control, undefined);
+    }
+  }
+  const flatText = finalBody.messages.map((m) => m.content.map((b) => b.text).join("\n")).join("\n");
+  assert.ok(flatText.includes("[Attachment omitted]"));
+  assert.ok(flatText.includes("[Tool call: read_file"));
+  assert.ok(flatText.includes("[Tool result:"));
+});
