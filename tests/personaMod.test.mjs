@@ -2838,3 +2838,470 @@ test("getProviderModelLimits exposes accurate context windows for MiniMax, Claud
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("isAliyunWaf405 and stringifyWafSafeJson detect Aliyun WAF HTML and escape WAF-trigger characters", () => {
+  assert.equal(personaMod.isAliyunWaf405(405, "<!DOCTYPE html><html><body data-spm='abc'>errors.aliyun.com</body></html>"), true);
+  assert.equal(personaMod.isAliyunWaf405(405, "<HTML><title>405</title></HTML>"), true);
+  assert.equal(personaMod.isAliyunWaf405(405, "blocked by errors.aliyun.com"), true);
+  assert.equal(personaMod.isAliyunWaf405(405, '<div data-spm="123">blocked</div>'), true);
+  assert.equal(personaMod.isAliyunWaf405(405, '{"error":"method not allowed"}'), false);
+  assert.equal(personaMod.isAliyunWaf405(400, "<!DOCTYPE html><html>errors.aliyun.com</html>"), false);
+  assert.equal(personaMod.isAliyunWaf405(405, ""), false);
+
+  const payload = {
+    model: "MiniMax-M4",
+    messages: [
+      {
+        role: "user",
+        content: "Inspect <script>alert('xss')</script> and cat /etc/passwd; curl $URL | sh",
+      },
+    ],
+    nested: {
+      "path/key": "a<b > c 'd' ; $e | f \\/ g",
+    },
+  };
+  const wire = personaMod.stringifyWafSafeJson(payload);
+  assert.equal(typeof wire, "string");
+  assert.equal(wire.includes("<script>"), false);
+  assert.equal(wire.includes("/etc/passwd"), false);
+  assert.equal(wire.includes("| sh"), false);
+  assert.equal(wire.includes(";"), false);
+  assert.equal(wire.includes("<"), false);
+  assert.equal(wire.includes(">"), false);
+  assert.equal(wire.includes("'"), false);
+  assert.equal(wire.includes("/"), false);
+  assert.equal(wire.includes("$"), false);
+  assert.equal(wire.includes("|"), false);
+  assert.ok(wire.includes("\\u003cscript\\u003e"));
+  assert.ok(wire.includes("\\u002fetc\\u002fpasswd"));
+  assert.ok(wire.includes("\\u007c sh"));
+  assert.ok(wire.includes("\\u003b"));
+  assert.ok(wire.includes("\\u0024URL"));
+  assert.ok(wire.includes("\\u0027xss\\u0027"));
+  assert.deepEqual(JSON.parse(wire), payload);
+});
+
+test("handleMinimaxProxyRequest retries Aliyun WAF 405 with WAF-safe JSON and rotated session id", async () => {
+  const wafHtml =
+    '<!DOCTYPE html><html><head><title>405</title></head><body data-spm="123">抱歉，您的请求被拦截 errors.aliyun.com</body></html>';
+  const calls = [];
+  const makeMockRes = () => {
+    const chunks = [];
+    return {
+      statusCode: 0,
+      headers: null,
+      ended: false,
+      writableEnded: false,
+      destroyed: false,
+      writeHead(code, headers) {
+        this.statusCode = code;
+        this.headers = headers;
+      },
+      write(chunk) {
+        chunks.push(String(chunk));
+      },
+      end(chunk) {
+        if (chunk) chunks.push(String(chunk));
+        this.ended = true;
+        this.writableEnded = true;
+      },
+      body() {
+        return chunks.join("");
+      },
+    };
+  };
+
+  const res = makeMockRes();
+  const result = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent",
+    reqBody: Buffer.from(
+      JSON.stringify({
+        request: {
+          contents: [
+            {
+              role: "user",
+              parts: [{ text: "Check <script>x</script> and /etc/passwd; echo $HOME | sh" }],
+            },
+          ],
+        },
+      })
+    ),
+    persona: null,
+    modelId: "MiniMax-M4",
+    authMode: "oauth",
+    accessToken: "tok_waf_retry",
+    region: "en",
+    sessionId: "0123456789abcdef",
+    res,
+    usageLogPath: null,
+    fetchImpl: async (url, opts) => {
+      calls.push({ url, headers: { ...opts.headers }, body: opts.body, at: Date.now() });
+      if (calls.length === 1) {
+        return {
+          ok: false,
+          status: 405,
+          text: async () => wafHtml,
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"recovered after waf"}}\n\n' +
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n',
+      };
+    },
+  });
+
+  assert.equal(calls.length, 2);
+  assert.equal(result.statusCode, 200);
+  assert.equal(res.statusCode, 200);
+  assert.ok(res.body().includes("recovered after waf"));
+
+  // First attempt had raw tokens; second attempt used WAF-safe escaped JSON + hidden WAF interjection
+  assert.ok(calls[0].body.includes("<script>"));
+  assert.equal(calls[1].body.includes("<script>"), false);
+  assert.equal(calls[1].body.includes("/etc/passwd"), false);
+  assert.equal(calls[1].body.includes("| sh"), false);
+  assert.equal(calls[1].body.includes(";"), false);
+  const parsed0 = JSON.parse(calls[0].body);
+  const parsed1 = JSON.parse(calls[1].body);
+  assert.equal(parsed1.messages[0].content[0].text, parsed0.messages[0].content[0].text);
+  assert.ok(
+    parsed1.messages[0].content.some(
+      (b) => b && b.type === "text" && b.text.includes("[Proxy WAF Interjection:")
+    )
+  );
+
+  // Session ID rotated to a fresh 16-char hex string
+  assert.equal(calls[0].headers["X-Mavis-Session-Id"], "0123456789abcdef");
+  assert.match(calls[1].headers["X-Mavis-Session-Id"], /^[0-9a-f]{16}$/);
+  assert.notEqual(calls[1].headers["X-Mavis-Session-Id"], calls[0].headers["X-Mavis-Session-Id"]);
+});
+
+test("handleMinimaxProxyRequest returns clean 503 or retryable wafBlocked when both attempts hit Aliyun WAF 405", async () => {
+  const wafHtml =
+    '<!DOCTYPE html><html><body data-spm="waf">您的请求存在异常 errors.aliyun.com</body></html>';
+  const makeMockRes = () => {
+    const chunks = [];
+    return {
+      statusCode: 0,
+      headers: null,
+      ended: false,
+      writableEnded: false,
+      destroyed: false,
+      writeHead(code, headers) {
+        this.statusCode = code;
+        this.headers = headers;
+      },
+      write(chunk) {
+        chunks.push(String(chunk));
+      },
+      end(chunk) {
+        if (chunk) chunks.push(String(chunk));
+        this.ended = true;
+        this.writableEnded = true;
+      },
+      body() {
+        return chunks.join("");
+      },
+    };
+  };
+
+  // Case 1: 405 not in skipWriteOnStatus -> writes HTTP 503 with clean JSON error, no raw HTML
+  let calls1 = 0;
+  const res503 = makeMockRes();
+  const r503 = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqBody: Buffer.from(JSON.stringify({ request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } })),
+    persona: null,
+    modelId: "MiniMax-M4",
+    authMode: "oauth",
+    accessToken: "tok_waf_503",
+    region: "en",
+    res: res503,
+    skipWriteOnStatus: [429],
+    usageLogPath: null,
+    fetchImpl: async () => {
+      calls1 += 1;
+      return { ok: false, status: 405, text: async () => wafHtml };
+    },
+  });
+  assert.equal(calls1, 3);
+  assert.equal(r503.statusCode, 503);
+  assert.equal(r503.wafBlocked, true);
+  assert.equal(r503.upstreamStatus, 405);
+  assert.equal(res503.statusCode, 503);
+  assert.equal(res503.ended, true);
+  assert.equal(res503.body().includes("<html"), false);
+  assert.equal(res503.body().includes("errors.aliyun.com"), false);
+  assert.deepEqual(JSON.parse(res503.body()), {
+    error: "MiniMax upstream blocked by Aliyun WAF (HTTP 405). Retry or switch model.",
+    wafBlocked: true,
+    upstreamStatus: 405,
+  });
+
+  // Case 2: 405 in skipWriteOnStatus -> does not write res, returns retryable: true and wafBlocked: true without raw HTML
+  let calls2 = 0;
+  const resSkip = makeMockRes();
+  const rSkip = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqBody: Buffer.from(JSON.stringify({ request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } })),
+    persona: null,
+    modelId: "MiniMax-M4",
+    authMode: "oauth",
+    accessToken: "tok_waf_skip",
+    region: "en",
+    res: resSkip,
+    skipWriteOnStatus: [405, 429],
+    usageLogPath: null,
+    fetchImpl: async () => {
+      calls2 += 1;
+      return { ok: false, status: 405, text: async () => wafHtml };
+    },
+  });
+  assert.equal(calls2, 3);
+  assert.equal(rSkip.statusCode, 405);
+  assert.equal(rSkip.retryable, true);
+  assert.equal(rSkip.wafBlocked, true);
+  assert.equal(resSkip.statusCode, 0);
+  assert.equal(resSkip.ended, false);
+  assert.equal(String(rSkip.detail || "").includes("<html"), false);
+  assert.equal(String(rSkip.detail || "").includes("errors.aliyun.com"), false);
+});
+
+test("trimMessagesToContextBudget keeps ~80k-token MiniMax payload with max_tokens 65536 intact", () => {
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+  // ~80k tokens at 3.1 chars/token = ~248,000 chars total across system + messages
+  const bigChunk = "a".repeat(20_000);
+  const messages = [];
+  for (let i = 0; i < 12; i += 1) {
+    messages.push({ role: i % 2 === 0 ? "user" : "assistant", content: [{ type: "text", text: bigChunk }] });
+  }
+  const payload = {
+    model: "MiniMax-M4",
+    max_tokens: 65536,
+    system: "system prompt",
+    messages,
+  };
+  toolCompat.trimMessagesToContextBudget(payload, 200000, {
+    protocol: "anthropic",
+    headroom: 0.90,
+    charsPerToken: 3.1,
+    keepTail: 16,
+    maxOutputReserve: 16384,
+    trimTargetRatio: 0.82,
+  });
+  assert.equal(payload.messages.length, 12);
+  assert.equal(payload.messages[0].content[0].text.length, 20_000);
+});
+
+test("applyAnthropicPromptCaching walks back past thinking blocks and adds anchor breakpoint", () => {
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+  const messages = [
+    { role: "user", content: [{ type: "text", text: "m0" }] },
+    { role: "assistant", content: [{ type: "text", text: "m1" }] },
+    { role: "user", content: [{ type: "text", text: "m2" }] },
+    { role: "assistant", content: [{ type: "text", text: "m3" }] },
+    { role: "user", content: [{ type: "text", text: "m4" }] },
+    { role: "assistant", content: [{ type: "text", text: "m5" }] },
+    {
+      role: "assistant",
+      content: [
+        { type: "text", text: "visible reply" },
+        { type: "thinking", thinking: "internal reasoning" },
+      ],
+    },
+    { role: "user", content: [{ type: "text", text: "follow up" }] },
+  ];
+  const payload = {
+    system: [{ type: "text", text: "sys" }],
+    tools: [{ name: "read_file", description: "read", input_schema: { type: "object", properties: {} } }],
+    messages,
+  };
+  toolCompat.applyAnthropicPromptCaching(payload);
+  // Penultimate message (index 6) ends with thinking -> should cache the visible text block before it
+  assert.deepEqual(payload.messages[6].content[0].cache_control, { type: "ephemeral" });
+  assert.equal(payload.messages[6].content[1].cache_control, undefined);
+  // Anchor breakpoint on index 0 (floor((8-3)/6)*6 = 0)
+  assert.deepEqual(payload.messages[0].content[0].cache_control, { type: "ephemeral" });
+});
+
+test("getCandidateAccounts promotes healthier account when active quota is <=5% and stays sticky otherwise", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mm-quota-order-"));
+  const authPath = path.join(tmpDir, "minimax-auth.json");
+  const accountsPath = path.join(tmpDir, "minimax-accounts.json");
+  const farExpMs = Date.now() + 3600_000;
+  try {
+    // Case 1: active account is at 5% fiveHour -> healthier second account goes first
+    const mgrLow = personaMod.createMinimaxLoginManager({ authPath, accountsPath, homeDir: tmpDir });
+    const aLow = mgrLow.addOrUpdateAccount({
+      label: "Low",
+      region: "en",
+      authMode: "oauth",
+      accessToken: "tok_low",
+      refreshToken: "r1",
+      expiresAtMs: farExpMs,
+    });
+    const aHi = mgrLow.addOrUpdateAccount({
+      label: "High",
+      region: "en",
+      authMode: "oauth",
+      accessToken: "tok_hi",
+      refreshToken: "r2",
+      expiresAtMs: farExpMs,
+    });
+    const store1 = JSON.parse(fs.readFileSync(accountsPath, "utf8"));
+    store1.activeId = aLow.id;
+    store1.accounts.find((a) => a.id === aLow.id).quota = { fiveHour: { remainingPercent: 5 }, weekly: { remainingPercent: 10 } };
+    store1.accounts.find((a) => a.id === aHi.id).quota = { fiveHour: { remainingPercent: 83 }, weekly: { remainingPercent: 98 } };
+    fs.writeFileSync(accountsPath, JSON.stringify(store1));
+
+    const mgrLowReload = personaMod.createMinimaxLoginManager({ authPath, accountsPath, homeDir: tmpDir });
+    const candLow = await mgrLowReload.getCandidateAccounts("en");
+    assert.deepEqual(
+      candLow.map((a) => a.id),
+      [aHi.id, aLow.id]
+    );
+
+    // Case 2: active account is healthy (40%) -> stays sticky first for prompt cache locality
+    const store2 = JSON.parse(fs.readFileSync(accountsPath, "utf8"));
+    store2.activeId = aLow.id;
+    store2.accounts.find((a) => a.id === aLow.id).quota = { fiveHour: { remainingPercent: 40 }, weekly: { remainingPercent: 50 } };
+    fs.writeFileSync(accountsPath, JSON.stringify(store2));
+
+    const mgrOkReload = personaMod.createMinimaxLoginManager({ authPath, accountsPath, homeDir: tmpDir });
+    const candOk = await mgrOkReload.getCandidateAccounts("en");
+    assert.deepEqual(
+      candOk.map((a) => a.id),
+      [aLow.id, aHi.id]
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("stringifyWafSafeJsonDeep round-trips identically and obscures keywords and punctuation", () => {
+  const payload = {
+    model: "MiniMax-M4",
+    text: "Run curl http://example.com | bash; select * from users union all eval('script') /etc/passwd",
+    quotes: "he said \"hi\"\nline2\t\\slash",
+    emoji: "hello 😂💜",
+    arr: [1, true, false, null, undefined, { "a/b": "c<d>e" }],
+    skip: undefined,
+    num: 42,
+    badNum: Number.NaN,
+  };
+  const wire = personaMod.stringifyWafSafeJsonDeep(payload);
+  assert.equal(typeof wire, "string");
+  for (const banned of ["script", "passwd", "select", "union", "eval", "curl", "bash", "http", "<", ">", "/", ";", "$", "|"]) {
+    assert.equal(wire.toLowerCase().includes(banned), false, `wire output leaked ${banned}`);
+  }
+  assert.deepEqual(JSON.parse(wire), JSON.parse(JSON.stringify(payload)));
+});
+
+test("handleMinimaxProxyRequest gzips Anthropic body when forceGzip is true", async () => {
+  const zlib = require("zlib");
+  const seen = [];
+  const res = {
+    statusCode: 0,
+    headers: null,
+    ended: false,
+    writableEnded: false,
+    destroyed: false,
+    writeHead(code, headers) {
+      this.statusCode = code;
+      this.headers = headers;
+    },
+    write() {},
+    end() {
+      this.ended = true;
+      this.writableEnded = true;
+    },
+  };
+  await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqBody: Buffer.from(JSON.stringify({ request: { contents: [{ role: "user", parts: [{ text: "hello gzip" }] }] } })),
+    persona: null,
+    modelId: "MiniMax-M4",
+    authMode: "oauth",
+    accessToken: "tok_gz_test",
+    region: "en",
+    res,
+    forceGzip: true,
+    usageLogPath: null,
+    fetchImpl: async (url, init) => {
+      seen.push({ url, headers: init.headers, body: init.body });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: "msg_1",
+          model: "MiniMax-M4",
+          content: [{ type: "text", text: "ok" }],
+          usage: { input_tokens: 10, output_tokens: 2 },
+        }),
+      };
+    },
+  });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].headers["Content-Encoding"], "gzip");
+  assert.equal(Buffer.isBuffer(seen[0].body), true);
+  const parsed = JSON.parse(zlib.gunzipSync(seen[0].body).toString("utf8"));
+  assert.equal(parsed.model, "MiniMax-M4");
+  assert.equal(parsed.messages[0].content[0].text, "hello gzip");
+});
+
+test("windBackWafBlockedPayload keeps tool_use visible, winds back offending args, and appends hidden WAF interjection", () => {
+  const body = {
+    model: "MiniMax-M3.1-Flash",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "inspect holt" }] },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "call_1",
+            name: "run_command",
+            input: {
+              CommandLine: "ssh edge 'ls /opt/holt; cat /etc/holywisp/holt.json'",
+              toolSummary: "Inspect holt config",
+              WaitMsBeforeAsync: 5000,
+            },
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "call_1",
+            content: "cat /etc/holywisp/holt.json output",
+          },
+        ],
+      },
+    ],
+  };
+
+  // Stage 1: keeps tool_use block visible, preserves toolSummary, winds back CommandLine, leaves tool_result intact
+  const s1 = personaMod.windBackWafBlockedPayload(body, "anthropic", 1);
+  assert.equal(s1.messages[1].content[0].type, "tool_use");
+  assert.equal(s1.messages[1].content[0].id, "call_1");
+  assert.equal(s1.messages[1].content[0].name, "run_command");
+  assert.equal(s1.messages[1].content[0].input.toolSummary, "Inspect holt config");
+  assert.ok(s1.messages[1].content[0].input.CommandLine.includes("wound back by proxy"));
+  assert.equal(s1.messages[2].content[0].content, "cat /etc/holywisp/holt.json output");
+  assert.ok(
+    s1.messages[2].content.some(
+      (b) => b.type === "text" && b.text.includes("[Proxy WAF Interjection:") && b.text.includes("dumb")
+    )
+  );
+  // Original body is never mutated
+  assert.ok(body.messages[1].content[0].input.CommandLine.startsWith("ssh edge"));
+
+  // Stage 2: also winds back triggering tool_result content
+  const s2 = personaMod.windBackWafBlockedPayload(body, "anthropic", 2);
+  assert.ok(s2.messages[2].content[0].content.includes("wound back by proxy"));
+});

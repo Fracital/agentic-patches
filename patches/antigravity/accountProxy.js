@@ -204,6 +204,79 @@ function getAgenticConfigFile() {
   return path.join(getAgenticConfigDir(), "config.json");
 }
 
+const STICKER_NUMERIC_RE = /^(\d+)(?:\.gif)?$/i;
+const STICKER_SAFE_FILE_RE = /^file_\d+\.gif$/i;
+const STICKER_MANIFEST_SAFE_GIF_RE = /^[A-Za-z0-9._-]+\.gif$/i;
+let cachedStickerManifest = null;
+let cachedStickerManifestKey = "";
+let cachedStickerManifestRaw = "";
+
+function getDefaultStickerDirs() {
+  return [
+    path.join(getPatchDir(), "stickers"),
+    path.join(getHome(), "NekoWaifu-gif"),
+  ];
+}
+
+function getDefaultStickerManifestPaths() {
+  return [
+    path.join(getHome(), "NekoWaifu-gif", "stickers.json"),
+    path.join(getPatchDir(), "stickers", "stickers.json"),
+  ];
+}
+
+function loadCachedStickerManifest(overridePath = null) {
+  const candidates =
+    typeof overridePath === "string" && overridePath.trim()
+      ? [path.resolve(overridePath.trim())]
+      : getDefaultStickerManifestPaths();
+  for (const manifestPath of candidates) {
+    let st;
+    try {
+      st = fs.statSync(manifestPath);
+      if (!st.isFile()) continue;
+    } catch {
+      continue;
+    }
+    const cacheKey = `${manifestPath}:${st.mtimeMs}:${st.size}`;
+    if (cachedStickerManifest && cachedStickerManifestKey === cacheKey) {
+      return { manifest: cachedStickerManifest, raw: cachedStickerManifestRaw, path: manifestPath };
+    }
+    try {
+      const rawText = fs.readFileSync(manifestPath, "utf8");
+      const parsed = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      const serialized = JSON.stringify(parsed);
+      cachedStickerManifest = parsed;
+      cachedStickerManifestKey = cacheKey;
+      cachedStickerManifestRaw = serialized;
+      return { manifest: parsed, raw: serialized, path: manifestPath };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function resolveStickerGifPath(gifFile, overrideDirs = null) {
+  if (typeof gifFile !== "string" || !STICKER_MANIFEST_SAFE_GIF_RE.test(gifFile)) return null;
+  if (gifFile.includes("..") || gifFile.includes("/") || gifFile.includes("\\") || gifFile.includes("\0")) {
+    return null;
+  }
+  const dirs = Array.isArray(overrideDirs) && overrideDirs.length > 0 ? overrideDirs : getDefaultStickerDirs();
+  for (const dir of dirs) {
+    if (typeof dir !== "string" || !dir.trim()) continue;
+    const base = path.resolve(dir);
+    const candidate = path.resolve(base, gifFile);
+    if (!candidate.startsWith(base + path.sep)) continue;
+    try {
+      const st = fs.statSync(candidate);
+      if (st.isFile()) return candidate;
+    } catch {}
+  }
+  return null;
+}
+
 const JOHN_BOOK_CONV_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
 const JOHN_BOOK_ENTRY_KINDS = new Set(["john", "john-of-all-johns", "idea", "note", "dispatch"]);
 const JOHN_BOOK_STATUS_VALUES = new Set(["shame", "grinding", "proud"]);
@@ -307,6 +380,641 @@ function normalizeJohnBookData(raw) {
     entries: Array.isArray(raw.entries) ? raw.entries : [],
     dispatchedBuilders: Array.isArray(raw.dispatchedBuilders) ? raw.dispatchedBuilders : [],
   };
+}
+
+const SYSTEM_PROMPT_PROVIDERS = Object.freeze(["gemini", "claude", "minimax", "kali"]);
+const SYSTEM_PROMPT_PROVIDER_SET = new Set(SYSTEM_PROMPT_PROVIDERS);
+
+function normalizeSystemPromptProvider(raw) {
+  const key = String(raw || "").trim().toLowerCase();
+  return SYSTEM_PROMPT_PROVIDER_SET.has(key) ? key : null;
+}
+
+function getSystemPromptsStorePath(overridePath = null) {
+  if (typeof overridePath === "string" && overridePath.trim()) {
+    return path.resolve(overridePath.trim());
+  }
+  return path.join(getAgenticConfigDir(), "system-prompts.json");
+}
+
+function normalizeSystemPromptNewlines(text) {
+  return String(text ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
+
+function splitSystemPromptLines(text) {
+  const norm = normalizeSystemPromptNewlines(text);
+  return norm === "" ? [] : norm.split("\n");
+}
+
+function normalizeSystemPromptLine(line) {
+  return String(line ?? "").replace(/\r/g, "").trim().replace(/\s+/g, " ");
+}
+
+function hashSystemPromptLine(line) {
+  return crypto.createHash("sha256").update(normalizeSystemPromptLine(line), "utf8").digest("hex");
+}
+
+function hashSystemPromptLines(lines) {
+  if (!Array.isArray(lines) || lines.length === 0) return "";
+  return crypto.createHash("sha256").update(lines.join("\n"), "utf8").digest("hex");
+}
+
+function makeSystemPromptId(prefix) {
+  return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
+}
+
+function createEmptyProviderPromptState() {
+  return {
+    builtinLines: [],
+    builtinHash: "",
+    updatedAt: "",
+    overrides: [],
+    appended: [],
+  };
+}
+
+function normalizeProviderPromptState(raw) {
+  const base = createEmptyProviderPromptState();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return base;
+  const builtinLines = Array.isArray(raw.builtinLines)
+    ? raw.builtinLines.map((line) => String(line ?? ""))
+    : [];
+  const builtinHash =
+    typeof raw.builtinHash === "string" && raw.builtinHash
+      ? raw.builtinHash
+      : hashSystemPromptLines(builtinLines);
+  const updatedAt = typeof raw.updatedAt === "string" ? raw.updatedAt : "";
+  const overrides = Array.isArray(raw.overrides)
+    ? raw.overrides
+        .filter((o) => o && typeof o === "object" && !Array.isArray(o))
+        .map((o) => {
+          const matchText = typeof o.matchText === "string" ? o.matchText : "";
+          const matchHash =
+            typeof o.matchHash === "string" && o.matchHash
+              ? o.matchHash
+              : matchText
+                ? hashSystemPromptLine(matchText)
+                : "";
+          const lineIndex =
+            typeof o.lineIndex === "number" && Number.isInteger(o.lineIndex) && o.lineIndex >= -1
+              ? o.lineIndex
+              : -1;
+          return {
+            id: typeof o.id === "string" && o.id.trim() ? o.id.trim() : makeSystemPromptId("ovr"),
+            matchHash,
+            matchText,
+            lineIndex,
+            replacement: typeof o.replacement === "string" ? o.replacement : matchText,
+            disabled: Boolean(o.disabled),
+          };
+        })
+    : [];
+  const appended = Array.isArray(raw.appended)
+    ? raw.appended
+        .filter((a) => a && typeof a === "object" && !Array.isArray(a) && typeof a.text === "string")
+        .map((a) => ({
+          id: typeof a.id === "string" && a.id.trim() ? a.id.trim() : makeSystemPromptId("app"),
+          text: a.text,
+          disabled: Boolean(a.disabled),
+        }))
+    : [];
+  return {
+    builtinLines,
+    builtinHash,
+    updatedAt,
+    overrides,
+    appended,
+  };
+}
+
+function loadSystemPromptsStore(storePath = null) {
+  const resolvedPath = getSystemPromptsStorePath(storePath);
+  const raw = readJsonSafe(resolvedPath, null);
+  const rawProviders =
+    raw && typeof raw === "object" && raw.providers && typeof raw.providers === "object"
+      ? raw.providers
+      : raw && typeof raw === "object"
+        ? raw
+        : {};
+  const providers = {};
+  for (const p of SYSTEM_PROMPT_PROVIDERS) {
+    providers[p] = normalizeProviderPromptState(rawProviders[p]);
+  }
+  return { version: 1, providers };
+}
+
+function saveSystemPromptsStore(store, storePath = null) {
+  const resolvedPath = getSystemPromptsStorePath(storePath);
+  const out = { version: 1, providers: {} };
+  for (const p of SYSTEM_PROMPT_PROVIDERS) {
+    out.providers[p] = normalizeProviderPromptState(store?.providers?.[p]);
+  }
+  writeJsonAtomic(resolvedPath, out, 0o600);
+  return resolvedPath;
+}
+
+function reanchorSystemPromptOverrides(oldLines, newLines, overrides) {
+  if (!Array.isArray(overrides) || overrides.length === 0) return [];
+  const prevLines = Array.isArray(oldLines) ? oldLines : [];
+  const nextLines = Array.isArray(newLines) ? newLines : [];
+
+  const byHash = new Map();
+  const byNorm = new Map();
+  for (let i = 0; i < nextLines.length; i += 1) {
+    const line = nextLines[i];
+    const h = hashSystemPromptLine(line);
+    const norm = normalizeSystemPromptLine(line);
+    if (!byHash.has(h)) byHash.set(h, []);
+    byHash.get(h).push(i);
+    if (!byNorm.has(norm)) byNorm.set(norm, []);
+    byNorm.get(norm).push(i);
+  }
+
+  const oldHashPositions = new Map();
+  for (let i = 0; i < prevLines.length; i += 1) {
+    const h = hashSystemPromptLine(prevLines[i]);
+    if (!oldHashPositions.has(h)) oldHashPositions.set(h, new Set());
+    oldHashPositions.get(h).add(i);
+  }
+
+  const claimed = new Set();
+  const results = new Array(overrides.length);
+  const unmatched = [];
+
+  // Pass 1: anchor by matchHash or normalized matchText first so shifted lines claim their new indices.
+  for (let i = 0; i < overrides.length; i += 1) {
+    const ov = overrides[i];
+    const targetHash = ov.matchHash || (ov.matchText ? hashSystemPromptLine(ov.matchText) : "");
+    const targetNorm = ov.matchText ? normalizeSystemPromptLine(ov.matchText) : "";
+    let candidates = targetHash && byHash.has(targetHash)
+      ? byHash.get(targetHash).filter((idx) => !claimed.has(idx))
+      : [];
+    if (candidates.length === 0 && targetNorm && byNorm.has(targetNorm)) {
+      candidates = byNorm.get(targetNorm).filter((idx) => !claimed.has(idx));
+    }
+    if (candidates.length > 0) {
+      let picked = candidates[0];
+      if (candidates.length > 1) {
+        const exact = candidates.filter((idx) => nextLines[idx] === ov.matchText);
+        const pool = exact.length > 0 ? exact : candidates;
+        if (Number.isInteger(ov.lineIndex) && ov.lineIndex >= 0) {
+          picked = pool.reduce((best, idx) =>
+            Math.abs(idx - ov.lineIndex) < Math.abs(best - ov.lineIndex) ? idx : best
+          );
+        } else {
+          picked = pool[0];
+        }
+      }
+      claimed.add(picked);
+      results[i] = {
+        ...ov,
+        lineIndex: picked,
+        matchText: nextLines[picked],
+        matchHash: hashSystemPromptLine(nextLines[picked]),
+      };
+    } else {
+      unmatched.push(i);
+    }
+  }
+
+  // Pass 2: fall back to lineIndex only when the position is unambiguous (in-place edit, not a shifted line).
+  for (const i of unmatched) {
+    const ov = overrides[i];
+    const oldIdx = Number.isInteger(ov.lineIndex) ? ov.lineIndex : -1;
+    let canUseIndex = oldIdx >= 0 && oldIdx < nextLines.length && !claimed.has(oldIdx);
+    if (canUseIndex && prevLines.length > 0) {
+      const candHash = hashSystemPromptLine(nextLines[oldIdx]);
+      const oldPosSet = oldHashPositions.get(candHash);
+      const cameFromElsewhere = Boolean(oldPosSet && oldPosSet.size > 0 && !oldPosSet.has(oldIdx));
+      if (cameFromElsewhere) {
+        canUseIndex = false;
+      } else if (prevLines.length !== nextLines.length) {
+        const prevNeighborMatches =
+          oldIdx === 0 ||
+          (oldIdx - 1 < prevLines.length &&
+            oldIdx - 1 < nextLines.length &&
+            hashSystemPromptLine(prevLines[oldIdx - 1]) === hashSystemPromptLine(nextLines[oldIdx - 1]));
+        if (!prevNeighborMatches) {
+          canUseIndex = false;
+        }
+      }
+    }
+    if (canUseIndex) {
+      claimed.add(oldIdx);
+      results[i] = {
+        ...ov,
+        lineIndex: oldIdx,
+        matchText: nextLines[oldIdx],
+        matchHash: hashSystemPromptLine(nextLines[oldIdx]),
+      };
+    } else {
+      results[i] = {
+        ...ov,
+        lineIndex: -1,
+      };
+    }
+  }
+
+  return results;
+}
+
+function syncProviderBuiltinLines(store, provider, textOrLines) {
+  const normProvider = normalizeSystemPromptProvider(provider);
+  if (!normProvider || !store?.providers?.[normProvider]) return false;
+  const newLines = Array.isArray(textOrLines)
+    ? textOrLines.map((l) => String(l ?? ""))
+    : splitSystemPromptLines(textOrLines);
+  if (newLines.length === 0) return false;
+  const entry = store.providers[normProvider];
+  const newHash = hashSystemPromptLines(newLines);
+  if (newHash === entry.builtinHash && entry.builtinLines.length === newLines.length) {
+    return false;
+  }
+  const oldLines = entry.builtinLines;
+  entry.builtinLines = newLines;
+  entry.builtinHash = newHash;
+  entry.updatedAt = new Date().toISOString();
+  entry.overrides = reanchorSystemPromptOverrides(oldLines, newLines, entry.overrides);
+  return true;
+}
+
+function isKaliPersona(persona) {
+  return Boolean(persona && typeof persona === "object" && /^kali(?:\b|[-_])/i.test(String(persona.id || "").trim()));
+}
+
+function loadBuiltinSystemPromptForProvider(provider) {
+  const normProvider = normalizeSystemPromptProvider(provider);
+  if (!normProvider) return "";
+  if (normProvider === "minimax") {
+    return typeof personaMod.MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT === "string"
+      ? personaMod.MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT
+      : "";
+  }
+  if (normProvider === "kali") {
+    try {
+      const personas = personaMod.loadPersonas(personaMod.getDefaultPersonaDirs());
+      if (Array.isArray(personas) && personas.length > 0) {
+        const preferredOrder = ["kali-epsilon", "kali-gamma", "kali-beta"];
+        for (const id of preferredOrder) {
+          const found = personas.find((p) => String(p?.id || "").toLowerCase() === id && typeof p?.system === "string" && p.system.trim());
+          if (found) return found.system;
+        }
+        const anyKali = personas.find((p) => isKaliPersona(p) && typeof p?.system === "string" && p.system.trim());
+        if (anyKali) return anyKali.system;
+      }
+    } catch {}
+    return "";
+  }
+  if (normProvider === "claude") {
+    return typeof toolCompat?.CLAUDE_CODE_DEFAULT_SYSTEM_PROMPT === "string"
+      ? toolCompat.CLAUDE_CODE_DEFAULT_SYSTEM_PROMPT
+      : "";
+  }
+  return "";
+}
+
+function syncBuiltinDefaultsIntoStore(store) {
+  let changed = false;
+  for (const p of ["minimax", "kali"]) {
+    const text = loadBuiltinSystemPromptForProvider(p);
+    if (text && syncProviderBuiltinLines(store, p, text)) {
+      changed = true;
+    }
+  }
+  // Seed Claude built-in lines if not yet captured from a live request.
+  if (store?.providers?.claude && store.providers.claude.builtinLines.length === 0) {
+    const claudeDefault = loadBuiltinSystemPromptForProvider("claude");
+    if (claudeDefault && syncProviderBuiltinLines(store, "claude", claudeDefault)) {
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function resolveProviderSystemPromptView(provider, entry) {
+  const state = normalizeProviderPromptState(entry);
+  const byIndex = new Map();
+  for (const ov of state.overrides) {
+    if (ov.lineIndex >= 0 && ov.lineIndex < state.builtinLines.length && !byIndex.has(ov.lineIndex)) {
+      byIndex.set(ov.lineIndex, ov);
+    }
+  }
+  const effectiveLines = [];
+  const resolvedLines = [];
+  for (let i = 0; i < state.builtinLines.length; i += 1) {
+    const builtin = state.builtinLines[i];
+    const ov = byIndex.get(i) || null;
+    const disabled = Boolean(ov?.disabled);
+    const effective = disabled
+      ? ""
+      : ov && typeof ov.replacement === "string"
+        ? ov.replacement
+        : builtin;
+    const modified = Boolean(ov && (disabled || effective !== builtin));
+    effectiveLines.push({
+      index: i,
+      builtin,
+      effective,
+      modified,
+      disabled,
+      overrideId: ov ? ov.id : null,
+      matchHash: hashSystemPromptLine(builtin),
+    });
+    if (!disabled) {
+      resolvedLines.push(effective);
+    }
+  }
+  for (const app of state.appended) {
+    if (!app.disabled && typeof app.text === "string") {
+      resolvedLines.push(app.text);
+    }
+  }
+  return {
+    provider,
+    builtinLines: state.builtinLines,
+    builtinHash: state.builtinHash,
+    updatedAt: state.updatedAt,
+    overrides: state.overrides,
+    appended: state.appended,
+    effectiveLines,
+    resolvedLines,
+    overrideCount: state.overrides.length + state.appended.length,
+  };
+}
+
+function buildSystemPromptsSnapshot(store) {
+  const providers = {};
+  for (const p of SYSTEM_PROMPT_PROVIDERS) {
+    providers[p] = resolveProviderSystemPromptView(p, store?.providers?.[p]);
+  }
+  return providers;
+}
+
+function applySystemPromptOverrides(provider, text, opts = null) {
+  const normProvider = normalizeSystemPromptProvider(provider);
+  if (!normProvider || typeof text !== "string") return text;
+  const storePath = getSystemPromptsStorePath(opts?.storePath);
+  const store = opts?.store && opts.store.providers ? opts.store : loadSystemPromptsStore(storePath);
+  const entry = store.providers[normProvider];
+  const inputLines = splitSystemPromptLines(text);
+
+  if (inputLines.length > 0 && opts?.syncBuiltin !== false) {
+    const changed = syncProviderBuiltinLines(store, normProvider, inputLines);
+    if (changed && !opts?.store && opts?.persist !== false) {
+      try {
+        saveSystemPromptsStore(store, storePath);
+      } catch {}
+    }
+  }
+
+  if (entry.overrides.length === 0 && entry.appended.length === 0) {
+    return text;
+  }
+
+  const inputHash = hashSystemPromptLines(inputLines);
+  const activeOverrides =
+    inputHash === entry.builtinHash
+      ? entry.overrides
+      : reanchorSystemPromptOverrides(entry.builtinLines, inputLines, entry.overrides);
+
+  const byIndex = new Map();
+  for (const ov of activeOverrides) {
+    if (ov.lineIndex >= 0 && ov.lineIndex < inputLines.length && !byIndex.has(ov.lineIndex)) {
+      byIndex.set(ov.lineIndex, ov);
+    }
+  }
+
+  const outLines = [];
+  for (let i = 0; i < inputLines.length; i += 1) {
+    const ov = byIndex.get(i);
+    if (ov?.disabled) continue;
+    if (ov && typeof ov.replacement === "string") {
+      outLines.push(ov.replacement);
+    } else {
+      outLines.push(inputLines[i]);
+    }
+  }
+  for (const app of entry.appended) {
+    if (!app.disabled && typeof app.text === "string") {
+      outLines.push(app.text);
+    }
+  }
+  return outLines.join("\n");
+}
+
+function extractGeminiSystemInstructionText(target) {
+  const si = target?.systemInstruction || target?.system_instruction;
+  if (!si) return "";
+  if (typeof si === "string") return si;
+  if (Array.isArray(si.parts)) {
+    return si.parts
+      .map((p) => (typeof p?.text === "string" ? p.text : ""))
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  return "";
+}
+
+function applySystemPromptOverridesToGeminiBody(provider, reqBody, opts = null) {
+  const normProvider = normalizeSystemPromptProvider(provider);
+  if (!normProvider || !reqBody) return { body: reqBody, parsed: opts?.parsed || null, changed: false };
+  let parsed = opts?.parsed && typeof opts.parsed === "object" ? opts.parsed : null;
+  if (!parsed) {
+    try {
+      parsed = JSON.parse(Buffer.isBuffer(reqBody) ? reqBody.toString("utf8") : String(reqBody));
+    } catch {
+      return { body: reqBody, parsed: null, changed: false };
+    }
+  }
+  if (!parsed || typeof parsed !== "object") return { body: reqBody, parsed: null, changed: false };
+  const target = parsed.request && typeof parsed.request === "object" ? parsed.request : parsed;
+  const origText = extractGeminiSystemInstructionText(target);
+  const nextText = applySystemPromptOverrides(normProvider, origText, opts);
+  if (nextText === origText) {
+    return { body: reqBody, parsed, changed: false };
+  }
+  target.systemInstruction = { parts: [{ text: nextText }] };
+  if ("system_instruction" in target) delete target.system_instruction;
+  return {
+    body: Buffer.from(JSON.stringify(parsed), "utf8"),
+    parsed,
+    changed: true,
+  };
+}
+
+function mutateSystemPromptsStore(store, body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { ok: false, status: 400, error: "Expected JSON object body" };
+  }
+  const action = typeof body.action === "string" ? body.action.trim() : "";
+  if (!action) {
+    return { ok: false, status: 400, error: "action is required" };
+  }
+  const nowIso = new Date().toISOString();
+
+  if (action === "resetAll") {
+    for (const p of SYSTEM_PROMPT_PROVIDERS) {
+      store.providers[p].overrides = [];
+      store.providers[p].appended = [];
+      store.providers[p].updatedAt = nowIso;
+    }
+    return { ok: true, changed: true };
+  }
+
+  const provider = normalizeSystemPromptProvider(body.provider);
+  if (!provider) {
+    return { ok: false, status: 400, error: `Invalid provider. Expected one of: ${SYSTEM_PROMPT_PROVIDERS.join(", ")}` };
+  }
+  const entry = store.providers[provider];
+
+  if (action === "resetProvider") {
+    entry.overrides = [];
+    entry.appended = [];
+    entry.updatedAt = nowIso;
+    return { ok: true, changed: true };
+  }
+
+  if (action === "setLine") {
+    const lineIndex = Number(body.lineIndex);
+    if (!Number.isInteger(lineIndex) || lineIndex < 0 || lineIndex >= entry.builtinLines.length) {
+      return { ok: false, status: 400, error: "lineIndex out of range" };
+    }
+    const rawText =
+      typeof body.text === "string"
+        ? body.text
+        : typeof body.replacement === "string"
+          ? body.replacement
+          : null;
+    if (rawText === null) {
+      return { ok: false, status: 400, error: "text is required" };
+    }
+    const builtinLine = entry.builtinLines[lineIndex];
+    const matchHash = hashSystemPromptLine(builtinLine);
+    const existingIdx = entry.overrides.findIndex((o) => o.lineIndex === lineIndex);
+    if (rawText === builtinLine) {
+      if (existingIdx >= 0) entry.overrides.splice(existingIdx, 1);
+    } else if (existingIdx >= 0) {
+      entry.overrides[existingIdx] = {
+        ...entry.overrides[existingIdx],
+        matchHash,
+        matchText: builtinLine,
+        lineIndex,
+        replacement: rawText,
+        disabled: false,
+      };
+    } else {
+      entry.overrides.push({
+        id: makeSystemPromptId("ovr"),
+        matchHash,
+        matchText: builtinLine,
+        lineIndex,
+        replacement: rawText,
+        disabled: false,
+      });
+    }
+    entry.updatedAt = nowIso;
+    return { ok: true, changed: true };
+  }
+
+  if (action === "disableLine") {
+    const lineIndex = Number(body.lineIndex);
+    if (!Number.isInteger(lineIndex) || lineIndex < 0 || lineIndex >= entry.builtinLines.length) {
+      return { ok: false, status: 400, error: "lineIndex out of range" };
+    }
+    const disabled = body.disabled === undefined ? true : Boolean(body.disabled);
+    const builtinLine = entry.builtinLines[lineIndex];
+    const matchHash = hashSystemPromptLine(builtinLine);
+    const existingIdx = entry.overrides.findIndex((o) => o.lineIndex === lineIndex);
+    if (disabled) {
+      if (existingIdx >= 0) {
+        entry.overrides[existingIdx] = {
+          ...entry.overrides[existingIdx],
+          matchHash,
+          matchText: builtinLine,
+          lineIndex,
+          disabled: true,
+        };
+      } else {
+        entry.overrides.push({
+          id: makeSystemPromptId("ovr"),
+          matchHash,
+          matchText: builtinLine,
+          lineIndex,
+          replacement: builtinLine,
+          disabled: true,
+        });
+      }
+    } else if (existingIdx >= 0) {
+      const existing = entry.overrides[existingIdx];
+      if (existing.replacement !== builtinLine) {
+        entry.overrides[existingIdx] = { ...existing, disabled: false };
+      } else {
+        entry.overrides.splice(existingIdx, 1);
+      }
+    }
+    entry.updatedAt = nowIso;
+    return { ok: true, changed: true };
+  }
+
+  if (action === "resetLine") {
+    const rawId = typeof body.id === "string" ? body.id.trim() : typeof body.overrideId === "string" ? body.overrideId.trim() : "";
+    const hasLineIdx = body.lineIndex !== undefined && body.lineIndex !== null && Number.isInteger(Number(body.lineIndex));
+    if (!rawId && !hasLineIdx) {
+      return { ok: false, status: 400, error: "lineIndex or id is required" };
+    }
+    const lineIndex = hasLineIdx ? Number(body.lineIndex) : -1;
+    entry.overrides = entry.overrides.filter((o) => {
+      if (rawId && o.id === rawId) return false;
+      if (hasLineIdx && o.lineIndex === lineIndex) return false;
+      return true;
+    });
+    entry.updatedAt = nowIso;
+    return { ok: true, changed: true };
+  }
+
+  if (action === "appendLine") {
+    if (typeof body.text !== "string") {
+      return { ok: false, status: 400, error: "text is required" };
+    }
+    const rawId = typeof body.id === "string" ? body.id.trim() : "";
+    if (rawId) {
+      const existing = entry.appended.find((a) => a.id === rawId);
+      if (existing) {
+        existing.text = body.text;
+        if (body.disabled !== undefined) existing.disabled = Boolean(body.disabled);
+        entry.updatedAt = nowIso;
+        return { ok: true, changed: true };
+      }
+    }
+    entry.appended.push({
+      id: rawId || makeSystemPromptId("app"),
+      text: body.text,
+      disabled: Boolean(body.disabled),
+    });
+    entry.updatedAt = nowIso;
+    return { ok: true, changed: true };
+  }
+
+  if (action === "removeAppended") {
+    const rawId = typeof body.id === "string" ? body.id.trim() : "";
+    const hasIndex = body.index !== undefined && body.index !== null && Number.isInteger(Number(body.index));
+    if (!rawId && !hasIndex) {
+      return { ok: false, status: 400, error: "id or index is required" };
+    }
+    if (rawId) {
+      entry.appended = entry.appended.filter((a) => a.id !== rawId);
+    } else {
+      const idx = Number(body.index);
+      if (idx < 0 || idx >= entry.appended.length) {
+        return { ok: false, status: 400, error: "index out of range" };
+      }
+      entry.appended.splice(idx, 1);
+    }
+    entry.updatedAt = nowIso;
+    return { ok: true, changed: true };
+  }
+
+  return { ok: false, status: 400, error: `Unknown action: ${action}` };
 }
 
 function resolveAntigravityUserAgent(incomingUa) {
@@ -5509,6 +6217,186 @@ class AccountProxyManager {
     sendJson(405, { ok: false, error: "Method not allowed" });
   }
 
+  async handleSystemPromptsApiRequest(_earlyPath, req, res, reqBody) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
+    const sendJson = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+
+    const storePath = getSystemPromptsStorePath(this.systemPromptsPath);
+
+    if (req.method === "GET") {
+      const store = loadSystemPromptsStore(storePath);
+      const synced = syncBuiltinDefaultsIntoStore(store);
+      if (synced) {
+        try {
+          saveSystemPromptsStore(store, storePath);
+        } catch {}
+      }
+      sendJson(200, { ok: true, providers: buildSystemPromptsSnapshot(store) });
+      return;
+    }
+
+    if (req.method === "POST") {
+      let body = null;
+      try {
+        body = reqBody && reqBody.length > 0 ? JSON.parse(reqBody.toString("utf8")) : {};
+      } catch {
+        sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      const store = loadSystemPromptsStore(storePath);
+      syncBuiltinDefaultsIntoStore(store);
+      const result = mutateSystemPromptsStore(store, body);
+      if (!result.ok) {
+        sendJson(result.status || 400, { ok: false, error: result.error || "Invalid request" });
+        return;
+      }
+      try {
+        saveSystemPromptsStore(store, storePath);
+      } catch (err) {
+        sendJson(500, { ok: false, error: err?.message || "Failed to write system-prompts.json" });
+        return;
+      }
+      sendJson(200, { ok: true, providers: buildSystemPromptsSnapshot(store) });
+      return;
+    }
+
+    sendJson(405, { ok: false, error: "Method not allowed" });
+  }
+
+  async handleStickersApiRequest(rawEarlyPath, req, res) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
+    const sendJson = (status, payload, extraHeaders = {}) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders, ...extraHeaders });
+      if (req.method === "HEAD") {
+        res.end();
+      } else {
+        res.end(JSON.stringify(payload));
+      }
+    };
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      sendJson(405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+
+    if (rawEarlyPath === "/_agy/stickers") {
+      const loaded = loadCachedStickerManifest(this.stickerManifestPath);
+      if (!loaded) {
+        sendJson(404, { ok: false, error: "Sticker manifest not found" });
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "public, max-age=300",
+      });
+      if (req.method === "HEAD") {
+        res.end();
+      } else {
+        res.end(loaded.raw);
+      }
+      return;
+    }
+
+    if (!rawEarlyPath.startsWith("/_agy/stickers/")) {
+      sendJson(404, { ok: false, error: "Not found" });
+      return;
+    }
+
+    const rawSegment = rawEarlyPath.slice("/_agy/stickers/".length);
+    if (!rawSegment) {
+      sendJson(400, { ok: false, error: "Sticker identifier is required" });
+      return;
+    }
+
+    let decodedSegment = rawSegment;
+    try {
+      decodedSegment = decodeURIComponent(rawSegment);
+    } catch {
+      sendJson(400, { ok: false, error: "Invalid sticker identifier" });
+      return;
+    }
+
+    if (
+      rawSegment.includes("/") ||
+      rawSegment.includes("\\") ||
+      rawSegment.includes("..") ||
+      decodedSegment.includes("/") ||
+      decodedSegment.includes("\\") ||
+      decodedSegment.includes("..") ||
+      decodedSegment.includes("\0")
+    ) {
+      sendJson(400, { ok: false, error: "Invalid sticker identifier" });
+      return;
+    }
+
+    let gifFile = null;
+    const numericMatch = decodedSegment.match(STICKER_NUMERIC_RE);
+    if (numericMatch) {
+      const id = numericMatch[1];
+      const loaded = loadCachedStickerManifest(this.stickerManifestPath);
+      const entry = loaded && Object.prototype.hasOwnProperty.call(loaded.manifest, id) ? loaded.manifest[id] : null;
+      if (!entry || typeof entry !== "object" || typeof entry.gif !== "string" || !entry.gif.trim()) {
+        sendJson(404, { ok: false, error: "Sticker not found" });
+        return;
+      }
+      gifFile = entry.gif.trim();
+    } else if (STICKER_SAFE_FILE_RE.test(decodedSegment)) {
+      gifFile = decodedSegment;
+    } else {
+      sendJson(400, { ok: false, error: "Invalid sticker identifier" });
+      return;
+    }
+
+    const resolvedPath = resolveStickerGifPath(gifFile, this.stickerDirs);
+    if (!resolvedPath) {
+      sendJson(404, { ok: false, error: "Sticker file not found" });
+      return;
+    }
+
+    let buf;
+    try {
+      buf = await fs.promises.readFile(resolvedPath);
+    } catch {
+      sendJson(404, { ok: false, error: "Sticker file not found" });
+      return;
+    }
+
+    res.writeHead(200, {
+      "Content-Type": "image/gif",
+      "Content-Length": String(buf.length),
+      "Access-Control-Allow-Origin": "*",
+      "Cache-Control": "public, max-age=31536000, immutable",
+    });
+    if (req.method === "HEAD") {
+      res.end();
+    } else {
+      res.end(buf);
+    }
+  }
+
   async handleProxyRequest(upstreamBase, req, res) {
     let reqBody;
     try {
@@ -5546,6 +6434,22 @@ class AccountProxyManager {
 
     if (earlyPath === "/_agy/john-book") {
       await this.handleJohnBookApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
+    if (earlyPath === "/_agy/system-prompts") {
+      await this.handleSystemPromptsApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
+    const rawEarlyPath = String(req.url || "/").split("?")[0].split("#")[0];
+    if (
+      rawEarlyPath === "/_agy/stickers" ||
+      rawEarlyPath.startsWith("/_agy/stickers/") ||
+      earlyPath === "/_agy/stickers" ||
+      earlyPath.startsWith("/_agy/stickers/")
+    ) {
+      await this.handleStickersApiRequest(rawEarlyPath, req, res);
       return;
     }
 
@@ -5718,11 +6622,39 @@ class AccountProxyManager {
             : personaMod.getDefaultPersonaDirs();
           const personas = personaMod.loadPersonas(pDirs);
           const isRawMinimax = parsedVariant.personaId === "raw" && parsedVariant.backend === "minimax";
-          const persona = isRawMinimax ? null : personaMod.resolvePersona(personas, parsedVariant.personaId);
+          let persona = isRawMinimax ? null : personaMod.resolvePersona(personas, parsedVariant.personaId);
+          if (persona && typeof persona.system === "string" && isKaliPersona(persona)) {
+            const kaliSystem = applySystemPromptOverrides("kali", persona.system, {
+              storePath: this.systemPromptsPath,
+            });
+            if (kaliSystem !== persona.system) {
+              persona = { ...persona, system: kaliSystem };
+            }
+          }
           if (explicitPersonaVariant && !pSettings.thinkingLevel) {
             pSettings.thinkingLevel = personaMod.getDefaultThinkingLevel(persona, parsedVariant.modelId) || "";
           }
           if ((isRawMinimax || persona) && parsedVariant.backend === "minimax") {
+            let minimaxPersona = persona;
+            let effectiveUseMinimaxPrompt = pSettings.useMinimaxCodePrompt;
+            if (!minimaxPersona && pSettings.useMinimaxCodePrompt !== false) {
+              const defaultMinimaxPrompt =
+                typeof personaMod.MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT === "string"
+                  ? personaMod.MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT
+                  : "";
+              if (defaultMinimaxPrompt) {
+                const overriddenMinimaxPrompt = applySystemPromptOverrides("minimax", defaultMinimaxPrompt, {
+                  storePath: this.systemPromptsPath,
+                });
+                if (overriddenMinimaxPrompt !== defaultMinimaxPrompt) {
+                  if (overriddenMinimaxPrompt) {
+                    minimaxPersona = { id: "minimax-code", system: overriddenMinimaxPrompt };
+                  } else {
+                    effectiveUseMinimaxPrompt = false;
+                  }
+                }
+              }
+            }
             const loginMgr = this.getMinimaxLoginManager();
             const candidates = await loginMgr.getCandidateAccounts(pSettings.region);
             if (candidates.length === 0 && pSettings.apiKey) {
@@ -5752,7 +6684,7 @@ class AccountProxyManager {
                 reqUrl: req.url || "/",
                 reqBody,
                 reqObj: parsedReqObj,
-                persona,
+                persona: minimaxPersona,
                 modelId: parsedVariant.modelId,
                 authMode: acct.authMode,
                 accessToken,
@@ -5762,12 +6694,12 @@ class AccountProxyManager {
                 req,
                 res,
                 thinkingLevel: pSettings.thinkingLevel,
-                useMinimaxCodePrompt: pSettings.useMinimaxCodePrompt,
+                useMinimaxCodePrompt: effectiveUseMinimaxPrompt,
                 useMinimaxCodeToolDefs: pSettings.useMinimaxCodeToolDefs,
                 conversationId,
                 accountId: acct.id || "",
                 role: requestRole,
-                skipWriteOnStatus: acct.authMode === "oauth" || !isLast ? [429, 401] : [],
+                skipWriteOnStatus: !isLast ? [429, 401, 405] : acct.authMode === "oauth" ? [429, 401] : [],
               });
               if (
                 !res.destroyed &&
@@ -5786,7 +6718,7 @@ class AccountProxyManager {
                       reqUrl: req.url || "/",
                       reqBody,
                       reqObj: parsedReqObj,
-                      persona,
+                      persona: minimaxPersona,
                       modelId: parsedVariant.modelId,
                       authMode: acct.authMode,
                       accessToken,
@@ -5796,12 +6728,12 @@ class AccountProxyManager {
                       req,
                       res,
                       thinkingLevel: pSettings.thinkingLevel,
-                      useMinimaxCodePrompt: pSettings.useMinimaxCodePrompt,
+                      useMinimaxCodePrompt: effectiveUseMinimaxPrompt,
                       useMinimaxCodeToolDefs: pSettings.useMinimaxCodeToolDefs,
                       conversationId,
                       accountId: acct.id || "",
                       role: requestRole,
-                      skipWriteOnStatus: isLast ? [] : [429, 401],
+                      skipWriteOnStatus: isLast ? [] : [429, 401, 405],
                     });
                   }
                 } catch {}
@@ -5813,13 +6745,24 @@ class AccountProxyManager {
                 continue;
               }
               if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
-                res.writeHead(result.statusCode || 502, { "Content-Type": "application/json" });
-                res.end(
-                  JSON.stringify({
-                    error: `MiniMax upstream returned HTTP ${result.statusCode}`,
-                    detail: result.detail || "",
-                  })
-                );
+                if (result.wafBlocked) {
+                  res.writeHead(503, { "Content-Type": "application/json" });
+                  res.end(
+                    JSON.stringify({
+                      error: "MiniMax upstream blocked by Aliyun WAF (HTTP 405). Retry or switch model.",
+                      wafBlocked: true,
+                      upstreamStatus: result.statusCode || 405,
+                    })
+                  );
+                } else {
+                  res.writeHead(result.statusCode || 502, { "Content-Type": "application/json" });
+                  res.end(
+                    JSON.stringify({
+                      error: `MiniMax upstream returned HTTP ${result.statusCode}`,
+                      detail: result.detail || "",
+                    })
+                  );
+                }
               }
               this.recordLastRoute(conversationId, {
                 model: result?.modelVersion || personaMod.normalizeMinimaxModelId(parsedVariant.modelId),
@@ -5836,6 +6779,21 @@ class AccountProxyManager {
           }
           const isRawClaude = parsedVariant.personaId === "raw" && parsedVariant.backend === "claude";
           if ((isRawClaude || persona) && parsedVariant.backend === "claude") {
+            let claudePersona = persona;
+            if (!claudePersona) {
+              const defaultClaudePrompt =
+                typeof toolCompat?.CLAUDE_CODE_DEFAULT_SYSTEM_PROMPT === "string"
+                  ? toolCompat.CLAUDE_CODE_DEFAULT_SYSTEM_PROMPT
+                  : "";
+              if (defaultClaudePrompt) {
+                const overriddenClaudePrompt = applySystemPromptOverrides("claude", defaultClaudePrompt, {
+                  storePath: this.systemPromptsPath,
+                });
+                if (overriddenClaudePrompt !== defaultClaudePrompt) {
+                  claudePersona = { id: "claude-code", system: overriddenClaudePrompt };
+                }
+              }
+            }
             const claudeMgr = this.getClaudeProviderManager();
             const claudeCandidates = claudeMgr.getCandidates();
             if (claudeCandidates.length === 0) {
@@ -5851,7 +6809,7 @@ class AccountProxyManager {
                 reqUrl: req.url || "/",
                 reqBody,
                 reqObj: parsedReqObj,
-                persona,
+                persona: claudePersona,
                 modelId: parsedVariant.modelId,
                 authMode: acct.authMode,
                 accessToken: acct.accessToken || "",
@@ -6069,6 +7027,16 @@ class AccountProxyManager {
                 bodyWasRewritten = true;
               } catch {}
             }
+            const nativeSysRes = applySystemPromptOverridesToGeminiBody(
+              /claude/i.test(cleanRequestModel) ? "claude" : "gemini",
+              reqBody,
+              { parsed: parsedGenerateObj, storePath: this.systemPromptsPath }
+            );
+            if (nativeSysRes.changed) {
+              reqBody = nativeSysRes.body;
+              parsedGenerateObj = nativeSysRes.parsed;
+              bodyWasRewritten = true;
+            }
             const injected = personaMod.applyPersonaToGeminiBody(reqBody, persona);
             if (injected !== reqBody) {
               reqBody = injected;
@@ -6083,6 +7051,18 @@ class AccountProxyManager {
               role: requestRole,
             });
           }
+        }
+      }
+      if (!activeVariantStr && !isUtilityOrWorker) {
+        const nativeSysRes = applySystemPromptOverridesToGeminiBody(
+          /claude/i.test(cleanRequestModel) ? "claude" : "gemini",
+          reqBody,
+          { parsed: parsedGenerateObj, storePath: this.systemPromptsPath }
+        );
+        if (nativeSysRes.changed) {
+          reqBody = nativeSysRes.body;
+          parsedGenerateObj = nativeSysRes.parsed;
+          bodyWasRewritten = true;
         }
       }
     }
@@ -9536,5 +10516,22 @@ module.exports = {
   resolveJohnBookPath,
   findLatestJohnBookConvId,
   normalizeJohnBookData,
+  SYSTEM_PROMPT_PROVIDERS,
+  normalizeSystemPromptProvider,
+  getSystemPromptsStorePath,
+  splitSystemPromptLines,
+  normalizeSystemPromptLine,
+  hashSystemPromptLine,
+  hashSystemPromptLines,
+  loadSystemPromptsStore,
+  saveSystemPromptsStore,
+  reanchorSystemPromptOverrides,
+  syncProviderBuiltinLines,
+  syncBuiltinDefaultsIntoStore,
+  resolveProviderSystemPromptView,
+  buildSystemPromptsSnapshot,
+  applySystemPromptOverrides,
+  applySystemPromptOverridesToGeminiBody,
+  mutateSystemPromptsStore,
   REMOTE_SYNC_PY: REMOTE_SYNC_PY_SCRIPT,
 };

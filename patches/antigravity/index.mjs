@@ -18,6 +18,8 @@ const { applyAntigravityPreferencesToDir } = require("./accountProxy.js");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const SRC_DIR = __dirname;
+export const KALI_MCP_SERVER_NAME = "kali-mcp";
+export const KALI_MCP_SCRIPT_PATH = path.resolve(SRC_DIR, "..", "kali-mcp", "server.mjs");
 
 const RUNTIME_ASSETS = [
   "live.js",
@@ -253,6 +255,63 @@ function runCustomModelsPatch(lsPath, opts = {}) {
   }
 }
 
+/**
+ * Idempotently register kali-mcp in Antigravity's mcp_config.json without clobbering
+ * an existing user-configured kali-mcp entry or any unrelated keys.
+ */
+export function registerKaliMcp(opts = {}) {
+  const homeDir = opts.homeDir || process.env.HOME || os.homedir();
+  const filePath =
+    opts.mcpConfigPath ||
+    (opts.geminiDir
+      ? path.join(opts.geminiDir, "config", "mcp_config.json")
+      : path.join(homeDir, ".gemini", "config", "mcp_config.json"));
+  const serverName = opts.serverName || KALI_MCP_SERVER_NAME;
+  const scriptPath = opts.scriptPath || KALI_MCP_SCRIPT_PATH;
+  const entry = {
+    command: opts.nodeBin || process.execPath || "node",
+    args: [scriptPath],
+  };
+
+  let obj = {};
+  if (fs.existsSync(filePath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        obj = parsed;
+      } else {
+        return { filePath, serverName, updated: false, preserved: false, reason: "invalid_json" };
+      }
+    } catch {
+      // Avoid overwriting a corrupt user config file.
+      return { filePath, serverName, updated: false, preserved: false, reason: "invalid_json" };
+    }
+  }
+
+  if (!obj.mcpServers || typeof obj.mcpServers !== "object" || Array.isArray(obj.mcpServers)) {
+    obj.mcpServers = {};
+  }
+
+  // Preserve any existing user entry for kali-mcp rather than replacing custom env or args.
+  if (Object.prototype.hasOwnProperty.call(obj.mcpServers, serverName)) {
+    return { filePath, serverName, updated: false, preserved: true };
+  }
+
+  obj.mcpServers[serverName] = entry;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, filePath);
+  } finally {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {}
+  }
+
+  return { filePath, serverName, updated: true, preserved: false };
+}
+
 /** Apply Antigravity runtime files + app.asar hooks + language_server ELF patches. */
 export function applyAntigravityPatches(opts = {}) {
   const patchDir = opts.patchDir || getAntigravityPatchDir();
@@ -260,6 +319,7 @@ export function applyAntigravityPatches(opts = {}) {
   const cliSymlinks = opts.skipPrefs ? [] : ensureCliSymlinks(patchDir);
   const preferences = opts.skipPrefs ? null : applyAntigravityUserPreferences(opts);
   const mcpBridge = opts.skipPrefs ? null : registerMcpBridge();
+  const kaliMcp = opts.skipPrefs ? null : registerKaliMcp(opts);
 
   const installs = opts.asarPath
     ? [
@@ -324,6 +384,7 @@ export function applyAntigravityPatches(opts = {}) {
     cliSymlinks,
     preferences,
     mcpBridge,
+    kaliMcp,
     installs: installs.length,
     asarResults,
     lsResults,

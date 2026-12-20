@@ -719,6 +719,31 @@ function stripAnthropicCacheControl(payload) {
   return payload;
 }
 
+function attachCacheControlToMessage(msg) {
+  if (!msg || typeof msg !== "object") return { msg, applied: false };
+  if (Array.isArray(msg.content) && msg.content.length > 0) {
+    for (let idx = msg.content.length - 1; idx >= 0; idx -= 1) {
+      const blk = msg.content[idx];
+      if (blk && typeof blk === "object" && blk.type !== "thinking" && blk.type !== "redacted_thinking") {
+        const nextContent = msg.content.slice();
+        nextContent[idx] = { ...blk, cache_control: { type: "ephemeral" } };
+        return { msg: { ...msg, content: nextContent }, applied: true };
+      }
+    }
+    return { msg, applied: false };
+  }
+  if (typeof msg.content === "string" && msg.content) {
+    return {
+      msg: {
+        ...msg,
+        content: [{ type: "text", text: msg.content, cache_control: { type: "ephemeral" } }],
+      },
+      applied: true,
+    };
+  }
+  return { msg, applied: false };
+}
+
 function applyAnthropicPromptCaching(payload, opts = {}) {
   if (!payload || typeof payload !== "object") return payload;
   stripAnthropicCacheControl(payload);
@@ -798,24 +823,23 @@ function applyAnthropicPromptCaching(payload, opts = {}) {
     usedBreakpoints += 1;
   }
 
-  // 3. Last content block of penultimate message
+  // 3. Last non-thinking content block of penultimate message, plus a stable anchor on longer histories
   if (Array.isArray(payload.messages) && payload.messages.length >= 2 && usedBreakpoints < MAX_BREAKPOINTS) {
-    const targetMsg = payload.messages[payload.messages.length - 2];
-    if (targetMsg && Array.isArray(targetMsg.content) && targetMsg.content.length > 0) {
-      const lastBlkIdx = targetMsg.content.length - 1;
-      const lastBlk = targetMsg.content[lastBlkIdx];
-      if (lastBlk && typeof lastBlk === "object" && lastBlk.type !== "thinking") {
-        const nextContent = targetMsg.content.slice();
-        nextContent[lastBlkIdx] = { ...lastBlk, cache_control: { type: "ephemeral" } };
-        payload.messages[payload.messages.length - 2] = { ...targetMsg, content: nextContent };
-        usedBreakpoints += 1;
-      }
-    } else if (targetMsg && typeof targetMsg.content === "string" && targetMsg.content) {
-      payload.messages[payload.messages.length - 2] = {
-        ...targetMsg,
-        content: [{ type: "text", text: targetMsg.content, cache_control: { type: "ephemeral" } }],
-      };
+    const penIdx = payload.messages.length - 2;
+    const penRes = attachCacheControlToMessage(payload.messages[penIdx]);
+    if (penRes.applied) {
+      payload.messages[penIdx] = penRes.msg;
       usedBreakpoints += 1;
+    }
+    if (usedBreakpoints < MAX_BREAKPOINTS && payload.messages.length >= 6) {
+      const anchorIdx = Math.floor((payload.messages.length - 3) / 6) * 6;
+      if (anchorIdx >= 0 && anchorIdx !== penIdx) {
+        const anchorRes = attachCacheControlToMessage(payload.messages[anchorIdx]);
+        if (anchorRes.applied) {
+          payload.messages[anchorIdx] = anchorRes.msg;
+          usedBreakpoints += 1;
+        }
+      }
     }
   }
 
@@ -1029,8 +1053,19 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
     }
   }
 
-  const targetPromptTokens = Math.max(4000, budgetTokens - (Number(payload.max_tokens) || 0));
+  const effectiveOutReserve =
+    typeof opts.maxOutputReserve === "number" && Number.isFinite(opts.maxOutputReserve) && opts.maxOutputReserve >= 0
+      ? Math.min(Number(payload.max_tokens) || 0, Math.floor(opts.maxOutputReserve))
+      : contextWindowTokens >= 128000
+        ? Math.min(Number(payload.max_tokens) || 0, 16384)
+        : Number(payload.max_tokens) || 0;
+  const targetPromptTokens = Math.max(4000, budgetTokens - effectiveOutReserve);
   if (est() <= targetPromptTokens) return payload;
+  const trimTargetRatio =
+    typeof opts.trimTargetRatio === "number" && opts.trimTargetRatio > 0 && opts.trimTargetRatio <= 1
+      ? opts.trimTargetRatio
+      : 0.82;
+  const trimTargetTokens = Math.max(4000, Math.floor(targetPromptTokens * trimTargetRatio));
 
   // 2. Truncate oversized old tool outputs and text blocks (keep the last keepTail messages intact).
   const keepTail = typeof opts.keepTail === "number" && opts.keepTail >= 0 ? opts.keepTail : 6;
@@ -1044,7 +1079,7 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
       const nextChars = estimateValueChars(next);
       totalMsgChars += nextChars - msgChars[i];
       msgChars[i] = nextChars;
-      if (est() <= targetPromptTokens) return payload;
+      if (est() <= trimTargetTokens) return payload;
     }
   }
 
@@ -1059,7 +1094,7 @@ function trimMessagesToContextBudget(payload, contextWindowTokens = 196000, opts
   while (totalLen - dropCount > minKeep) {
     const remaining = totalLen - dropCount;
     const estTokens = Math.ceil((fixedChars + totalMsgChars + (remaining > 0 ? remaining + 1 : 2)) / charsPerToken);
-    if (estTokens <= targetPromptTokens) break;
+    if (estTokens <= trimTargetTokens) break;
     totalMsgChars -= msgChars[dropCount];
     dropCount += 1;
     droppedFromFront = true;

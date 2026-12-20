@@ -375,7 +375,7 @@ test("live.js and live.css hot-path, flyout, auth-overlay, and sticker stability
   // Sub-model flyouts use generous max-content width with viewport-safe clamping so labels never clip.
   assert.ok(liveCss.includes(".agy-effort-flyout[data-agy-kali-base-flyout]"));
   assert.ok(liveCss.includes("width: max-content !important;"));
-  assert.ok(liveCss.includes("min-width: 252px !important;"));
+  assert.ok(liveCss.includes("min-width: min(252px, calc(100vw - 24px)) !important;"));
   assert.ok(liveCss.includes("max-width: min(380px, calc(100vw - 24px)) !important;"));
 
   // positionEffortFlyout flips left cleanly using unscaled offsetWidth for wide sub-model flyouts.
@@ -398,7 +398,8 @@ test("live.js and live.css hot-path, flyout, auth-overlay, and sticker stability
 
   // View Usage popout CSS sets generous max-height and vertical scroll.
   assert.ok(liveCss.includes('[data-testid="model-quota-panel"]'));
-  assert.ok(liveCss.includes("max-height: min(76vh, 680px) !important;"));
+  assert.ok(liveCss.includes("max-height: min(88vh, 840px) !important;"));
+  assert.ok(liveCss.includes("--radix-popover-content-available-height: min(88vh, 840px) !important;"));
   assert.ok(liveCss.includes("overflow-y: auto !important;"));
 
   // Plan column uses neutral muted styling without per-plan rainbow color overrides.
@@ -537,7 +538,7 @@ test("repositionUsagePopup flies upward when bottom space is insufficient and cl
   assert.ok(res.top + 420 <= 610, `expected panel above trigger top 610, got ${res.top}`);
   assert.equal(res.left, 1000 - 320 - 12);
   assert.equal(panel.style.overflowY, "auto");
-  assert.ok(res.maxHeight <= Math.round(700 * 0.76));
+  assert.ok(res.maxHeight <= Math.round(700 * 0.88));
 });
 
 test("resolvePersonaDisplayInfo humanizes raw/persona IDs before providers load and getAvailableThinkingLevels drives ChatGPT efforts", () => {
@@ -626,4 +627,516 @@ test("resolvePersonaDisplayInfo humanizes raw/persona IDs before providers load 
   assert.equal(api.formatClaudeTierLabel({ plan: "max", email: "user@example.com" }), "Claude Max");
   assert.equal(api.formatClaudeTierLabel({ tier: "Claude Pro", email: "user@example.com" }), "Claude Pro");
   assert.equal(api.formatClaudeTierLabel({ authMode: "api-key" }), "Claude API");
+});
+
+test("repositionUsagePopup offsets fixed containing block, anchors to trigger over off-screen container, and settles in 2 rAF frames", () => {
+  const findFn = extractFunctionSource(LIVE_SRC, "findUsagePopupContainer");
+  const posFn = extractFunctionSource(LIVE_SRC, "repositionUsagePopup");
+  const rafQueue = [];
+  const transformedAncestor = {
+    parentElement: null,
+    getBoundingClientRect: () => ({ left: 100, top: 50, width: 800, height: 600 }),
+  };
+  const bodyEl = {};
+  const docEl = {};
+  transformedAncestor.parentElement = bodyEl;
+
+  const ctx = vm.createContext({
+    window: {
+      innerWidth: 1000,
+      innerHeight: 700,
+      getComputedStyle: (el) => {
+        if (el === transformedAncestor) {
+          return { transform: "translate3d(0px, 0px, 0px)", filter: "none", perspective: "none", contain: "none" };
+        }
+        return { transform: "none", filter: "none", perspective: "none", contain: "none" };
+      },
+    },
+    document: { body: bodyEl, documentElement: docEl, querySelector: () => null },
+    requestAnimationFrame: (cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+  });
+  const repositionUsagePopup = vm.runInContext(`(() => { ${findFn}\n ${posFn}\n return repositionUsagePopup; })()`, ctx);
+
+  const recordedProps = new Map();
+  const makeStyle = () => ({
+    setProperty(prop, value, priority) {
+      recordedProps.set(prop, { value, priority });
+      const camel = prop.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      this[camel] = value;
+    },
+  });
+
+  const container = {
+    style: makeStyle(),
+    dataset: {},
+    parentElement: transformedAncestor,
+    // Floating-UI placed container way off-screen horizontally.
+    getBoundingClientRect: () => ({ left: -2400, top: 620, width: 320, height: 300 }),
+  };
+  const panel = {
+    style: makeStyle(),
+    dataset: {},
+    isConnected: true,
+    parentElement: container,
+    scrollHeight: 300,
+    offsetHeight: 300,
+    offsetWidth: 320,
+    closest: () => container,
+    getBoundingClientRect: () => ({ left: -2400, top: 620, width: 320, height: 300 }),
+  };
+  const trigger = {
+    getBoundingClientRect: () => ({ left: 260, right: 400, top: 120, bottom: 152, width: 140, height: 32 }),
+  };
+
+  const res = repositionUsagePopup(panel, trigger);
+  assert.equal(res.side, "bottom");
+  // Anchored to trigger.left (260), NOT off-screen containerRect.left (-2400).
+  assert.equal(res.left, 260);
+  assert.equal(res.top, 158);
+  // Offset by transformedAncestor's rect (left: 100, top: 50).
+  assert.equal(res.styleLeft, 160);
+  assert.equal(res.styleTop, 108);
+  assert.deepEqual(recordedProps.get("position"), { value: "fixed", priority: "important" });
+  assert.deepEqual(recordedProps.get("transform"), { value: "none", priority: "important" });
+  assert.deepEqual(recordedProps.get("bottom"), { value: "auto", priority: "important" });
+  assert.deepEqual(recordedProps.get("right"), { value: "auto", priority: "important" });
+  assert.deepEqual(recordedProps.get("top"), { value: "108px", priority: "important" });
+  assert.deepEqual(recordedProps.get("left"), { value: "160px", priority: "important" });
+
+  // 2-frame rAF settle re-clamp runs twice and stops.
+  assert.equal(rafQueue.length, 1);
+  rafQueue.shift()();
+  assert.equal(rafQueue.length, 1);
+  rafQueue.shift()();
+  assert.equal(rafQueue.length, 0);
+});
+
+test("live.js and live.css wire System Prompts line-by-line override UI and high-contrast styles", () => {
+  const liveCss = fs.readFileSync(path.resolve("patches/antigravity/live.css"), "utf8");
+
+  assert.ok(LIVE_SRC.includes('personaApiFetch("/_agy/system-prompts")'));
+  assert.ok(LIVE_SRC.includes('personaApiFetch("/_agy/system-prompts", {'));
+  for (const provider of ["gemini", "claude", "minimax", "kali"]) {
+    assert.ok(LIVE_SRC.includes(`id: "${provider}"`), `missing provider tab ${provider}`);
+  }
+  for (const action of ["setLine", "disableLine", "resetLine", "appendLine", "removeAppended", "resetProvider", "resetAll"]) {
+    assert.ok(LIVE_SRC.includes(`action: "${action}"`), `missing POST action ${action}`);
+  }
+  assert.ok(LIVE_SRC.includes("Auto-sync built-in defaults"));
+  assert.ok(LIVE_SRC.includes("Reset Provider to Default"));
+  assert.ok(LIVE_SRC.includes("wrap.appendChild(buildSystemPromptsCard())"));
+  assert.ok(LIVE_SRC.includes("panel.appendChild(buildSystemPromptsCard())"));
+
+  assert.ok(liveCss.includes(".agy-card.agy-sysprompt-card"));
+  assert.ok(liveCss.includes(".agy-sysprompt-input::placeholder"));
+  assert.ok(liveCss.includes("opacity: 1;"));
+  assert.ok(liveCss.includes('.agy-sysprompt-pill[data-status="modified"]'));
+  assert.ok(liveCss.includes('.agy-sysprompt-pill[data-status="disabled"]'));
+  assert.ok(liveCss.includes('.agy-sysprompt-pill[data-status="appended"]'));
+});
+
+test("resolvePersonaDisplayInfo reports default thinking effort next to MiniMax and Kali model names", () => {
+  const adaptiveFn = extractFunctionSource(LIVE_SRC, "isMinimaxAdaptiveOnlyModel");
+  const getCatFn = extractFunctionSource(LIVE_SRC, "getProviderCatalog");
+  const getProvLabelFn = extractFunctionSource(LIVE_SRC, "getProviderModelLabel");
+  const humanizeFn = extractFunctionSource(LIVE_SRC, "humanizeModelId");
+  const chosenBaseFn = extractFunctionSource(LIVE_SRC, "getPersonaChosenBase");
+  const baseLabelFn = extractFunctionSource(LIVE_SRC, "getPersonaBaseLabel");
+  const provLevelsFn = extractFunctionSource(LIVE_SRC, "getProviderModelThinkingLevels");
+  const availLevelsFn = extractFunctionSource(LIVE_SRC, "getAvailableThinkingLevels");
+  const activeLevelFn = extractFunctionSource(LIVE_SRC, "getActiveThinkingLevel");
+  const resolveFn = extractFunctionSource(LIVE_SRC, "resolvePersonaDisplayInfo");
+
+  const ctx = vm.createContext({
+    cachedProvidersState: null,
+    MINIMAX_LOGO_SVG: "",
+    MINIMAX_LOGO_DATA_URI: "",
+    CLAUDE_LOGO_SVG: "",
+    CLAUDE_LOGO_DATA_URI: "",
+    AISTUDIO_LOGO_SVG: "",
+    AISTUDIO_LOGO_DATA_URI: "",
+    OPENAI_LOGO_SVG: "",
+    OPENAI_LOGO_DATA_URI: "",
+    OPENCODE_LOGO_SVG: "",
+    OPENCODE_LOGO_DATA_URI: "",
+    KALI_LOGO_SVG: "",
+    KALI_LOGO_DATA_URI: "",
+  });
+  const resolvePersonaDisplayInfo = vm.runInContext(
+    `
+    const THINKING_LEVEL_LABELS = {
+      off: "Off",
+      light: "Light",
+      low: "Low",
+      standard: "Standard",
+      medium: "Medium",
+      extended: "Extended",
+      high: "High",
+      heavy: "Heavy",
+      max: "Max",
+    };
+    const THINKING_LEVEL_ORDER = ["off", "light", "low", "standard", "medium", "extended", "high", "heavy", "max"];
+    ${adaptiveFn}
+    ${getCatFn}
+    ${getProvLabelFn}
+    ${humanizeFn}
+    ${chosenBaseFn}
+    ${baseLabelFn}
+    ${provLevelsFn}
+    ${availLevelsFn}
+    ${activeLevelFn}
+    ${resolveFn}
+    resolvePersonaDisplayInfo;
+    `,
+    ctx,
+  );
+
+  const state = {
+    thinkingLevel: "",
+    personas: [{ id: "kali-beta", name: "Kali Beta", levels: ["low", "medium", "high", "max"] }],
+    catalog: personaMod.MINIMAX_BUILTIN_CATALOG,
+  };
+
+  const mm = resolvePersonaDisplayInfo(state, "raw@minimax:MiniMax-M3.1-Flash");
+  assert.equal(mm.effortLabel, "Medium");
+  assert.equal(mm.label, "MiniMax M3.1 Flash Medium");
+
+  const kali = resolvePersonaDisplayInfo(state, "kali-beta@minimax:MiniMax-M3.1-Flash");
+  assert.ok(kali.label.includes("Medium"), `expected Medium in "${kali.label}"`);
+  assert.ok(kali.effortLabel.includes("Medium"), `expected Medium in "${kali.effortLabel}"`);
+});
+
+test("resolveStickerProxyUrl maps numeric IDs, sticker:// URIs, and file_44861*.gif filenames", () => {
+  const resolveFn = extractFunctionSource(LIVE_SRC, "resolveStickerProxyUrl");
+  const defaultCtx = vm.createContext({ window: {} });
+  const resolveDefault = vm.runInContext(`(${resolveFn})`, defaultCtx);
+
+  assert.equal(resolveDefault(2), "http://127.0.0.1:29413/_agy/stickers/2");
+  assert.equal(resolveDefault("0"), "http://127.0.0.1:29413/_agy/stickers/0");
+  assert.equal(resolveDefault("26"), "http://127.0.0.1:29413/_agy/stickers/26");
+  assert.equal(resolveDefault("sticker://2"), "http://127.0.0.1:29413/_agy/stickers/2");
+  assert.equal(resolveDefault("file_4486136.gif"), "http://127.0.0.1:29413/_agy/stickers/file_4486136.gif");
+  assert.equal(
+    resolveDefault("/home/dev/.gemini/antigravity/brain/conv/file_4486136.gif"),
+    "http://127.0.0.1:29413/_agy/stickers/file_4486136.gif"
+  );
+
+  const customCtx = vm.createContext({
+    window: { __agyPersonaProxyBase: "http://127.0.0.1:31999/" },
+  });
+  const resolveCustom = vm.runInContext(`(${resolveFn})`, customCtx);
+  assert.equal(resolveCustom("sticker://2"), "http://127.0.0.1:31999/_agy/stickers/2");
+  assert.equal(resolveCustom("file_4486136.gif"), "http://127.0.0.1:31999/_agy/stickers/file_4486136.gif");
+});
+
+test("inline [sticker:2] replacement helper, sticker://2 recognition, and error fallback work cleanly", () => {
+  const resolveFn = extractFunctionSource(LIVE_SRC, "resolveStickerProxyUrl");
+  const isStickerFn = extractFunctionSource(LIVE_SRC, "isStickerImg");
+  const fallbackTargetFn = extractFunctionSource(LIVE_SRC, "resolveStickerFallbackTarget");
+  const styleFn = extractFunctionSource(LIVE_SRC, "styleSticker");
+  const skipFn = extractFunctionSource(LIVE_SRC, "shouldSkipStickerTextParent");
+  const replaceFn = extractFunctionSource(LIVE_SRC, "replaceStickerTokensInTextNode");
+
+  function makeFakeImg(attrs = {}) {
+    const map = new Map(Object.entries(attrs));
+    const listeners = new Map();
+    return {
+      nodeType: 1,
+      tagName: "IMG",
+      dataset: {},
+      style: {},
+      draggable: true,
+      parentElement: null,
+      nextElementSibling: null,
+      getAttribute(k) {
+        return map.has(k) ? map.get(k) : null;
+      },
+      setAttribute(k, v) {
+        map.set(k, String(v));
+      },
+      hasAttribute(k) {
+        return map.has(k);
+      },
+      removeAttribute(k) {
+        map.delete(k);
+      },
+      addEventListener(type, fn) {
+        listeners.set(type, fn);
+      },
+      dispatchError() {
+        const fn = listeners.get("error");
+        if (fn) fn();
+      },
+    };
+  }
+
+  const fakeDoc = {
+    createDocumentFragment() {
+      const nodes = [];
+      return {
+        nodeType: 11,
+        childNodes: nodes,
+        appendChild(n) {
+          nodes.push(n);
+          return n;
+        },
+      };
+    },
+    createTextNode(val) {
+      return { nodeType: 3, nodeValue: String(val) };
+    },
+    createElement(tag) {
+      if (String(tag).toLowerCase() === "img") return makeFakeImg();
+      return { nodeType: 1, tagName: String(tag).toUpperCase() };
+    },
+  };
+
+  const ctx = vm.createContext({
+    window: {},
+    document: fakeDoc,
+    HTMLElement: class HTMLElement {},
+    MENU_ID: "agy-account-menu",
+    ACCOUNTS_VIEW_ID: "agy-settings-accounts-view",
+    MODS_VIEW_ID: "agy-settings-mods-view",
+  });
+  const api = vm.runInContext(
+    `(() => {
+      const stickerStyledParent = new WeakMap();
+      function hideStickerCaptionsIn() {}
+      function markStickerWrap() {}
+      function isStickerCaptionText() { return false; }
+      ${resolveFn}
+      ${isStickerFn}
+      ${fallbackTargetFn}
+      ${styleFn}
+      ${skipFn}
+      ${replaceFn}
+      return { isStickerImg, styleSticker, replaceStickerTokensInTextNode };
+    })()`,
+    ctx
+  );
+
+  // sticker://2 is recognized and rewritten immediately by styleSticker.
+  const uriImg = makeFakeImg({ src: "sticker://2" });
+  assert.equal(api.isStickerImg(uriImg), true);
+  api.styleSticker(uriImg);
+  assert.equal(uriImg.getAttribute("src"), "http://127.0.0.1:29413/_agy/stickers/2");
+  assert.equal(uriImg.getAttribute("alt"), "Sticker 2");
+  assert.equal(uriImg.getAttribute("data-agy-sticker"), "1");
+  assert.equal(uriImg.dataset.agyStickerFallback, "1");
+
+  // Uncopied artifact file_4486136.gif rewrites to proxy URL on error.
+  const brokenImg = makeFakeImg({
+    src: "file:///home/dev/.gemini/antigravity/brain/conv/file_4486136.gif",
+    alt: "Sticker 5",
+  });
+  assert.equal(api.isStickerImg(brokenImg), true);
+  api.styleSticker(brokenImg);
+  brokenImg.dispatchError();
+  assert.equal(brokenImg.getAttribute("src"), "http://127.0.0.1:29413/_agy/stickers/file_4486136.gif");
+
+  // Inline [sticker:2] text node replacement produces an instant sticker img.
+  let replacedNodes = null;
+  const paragraph = {
+    nodeType: 1,
+    tagName: "P",
+    className: "",
+    textContent: "hello  world",
+    style: {},
+    parentElement: null,
+    getAttribute: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+    replaceChild(frag) {
+      replacedNodes = frag.childNodes;
+      for (const child of frag.childNodes) {
+        child.parentElement = paragraph;
+      }
+    },
+  };
+  const textNode = {
+    nodeType: 3,
+    nodeValue: "hello [sticker:2] world",
+    parentElement: paragraph,
+    ownerDocument: fakeDoc,
+  };
+  assert.equal(api.replaceStickerTokensInTextNode(textNode), 1);
+  assert.equal(replacedNodes.length, 3);
+  assert.equal(replacedNodes[0].nodeValue, "hello ");
+  assert.equal(replacedNodes[1].tagName, "IMG");
+  assert.equal(replacedNodes[1].getAttribute("data-agy-sticker"), "1");
+  assert.equal(replacedNodes[1].getAttribute("src"), "http://127.0.0.1:29413/_agy/stickers/2");
+  assert.equal(replacedNodes[1].getAttribute("alt"), "Sticker 2");
+  assert.equal(replacedNodes[1].getAttribute("draggable"), "false");
+  assert.equal(replacedNodes[2].nodeValue, " world");
+
+  // Code blocks are skipped.
+  const codeEl = {
+    nodeType: 1,
+    tagName: "CODE",
+    closest: () => codeEl,
+    replaceChild() {
+      throw new Error("should not replace inside <code>");
+    },
+  };
+  assert.equal(
+    api.replaceStickerTokensInTextNode({
+      nodeType: 3,
+      nodeValue: "[sticker:2]",
+      parentElement: codeEl,
+      ownerDocument: fakeDoc,
+    }),
+    0
+  );
+});
+
+test("live.css stacks sidecar links vertically and enforces crisp input/placeholder contrast", () => {
+  const liveCss = fs.readFileSync(path.resolve("patches/antigravity/live.css"), "utf8");
+
+  const johnBookBlock = liveCss.match(/a\[href\^="sidecar:\/\/john-book"\]\s*\{[^}]+\}/);
+  assert.ok(johnBookBlock, "expected a[href^=\"sidecar://john-book\"] rule");
+  assert.ok(johnBookBlock[0].includes("display: flex;"), "john-book link must use display: flex");
+  assert.ok(johnBookBlock[0].includes("width: fit-content;"), "john-book link must use width: fit-content");
+  assert.ok(johnBookBlock[0].includes("margin: 4px 0;"), "john-book link must use margin: 4px 0");
+
+  const swarmBlock = liveCss.match(/a\[href\^="sidecar:\/\/swarm"\]\s*\{[^}]+\}/);
+  assert.ok(swarmBlock, "expected a[href^=\"sidecar://swarm\"] rule");
+  assert.ok(swarmBlock[0].includes("display: flex;"), "swarm link must use display: flex");
+  assert.ok(swarmBlock[0].includes("width: fit-content;"), "swarm link must use width: fit-content");
+  assert.ok(swarmBlock[0].includes("margin: 4px 0;"), "swarm link must use margin: 4px 0");
+
+  assert.ok(liveCss.includes(".agy-input::placeholder"));
+  assert.ok(liveCss.includes(".agy-select::placeholder"));
+  assert.ok(liveCss.includes(".surface-composer-card textarea::placeholder"));
+  assert.ok(liveCss.includes("color: color-mix(in srgb, var(--agy-theme-fg, #f8fafc) 78%, transparent);"));
+  assert.ok(liveCss.includes("html.agy-theme-light .agy-input::placeholder"));
+  assert.ok(liveCss.includes("min-width: min(440px, calc(100vw - 24px)) !important;"));
+  assert.ok(liveCss.includes("scrollbar-gutter: stable;"));
+  assert.ok(liveCss.includes("overflow-x: visible !important;"));
+  assert.ok(liveCss.includes('[data-testid="model-quota-panel"] svg'));
+  assert.ok(liveCss.includes('[data-testid="model-quota-panel"] [class*="max-h-"]'));
+});
+
+test("repositionUsagePopup flies out beside the View Usage row inside the model picker menu", () => {
+  const findFn = extractFunctionSource(LIVE_SRC, "findUsagePopupContainer");
+  const posFn = extractFunctionSource(LIVE_SRC, "repositionUsagePopup");
+  const ctx = vm.createContext({
+    window: { innerWidth: 1280, innerHeight: 800, getComputedStyle: () => null },
+    document: { body: {}, documentElement: {}, querySelector: () => null },
+    requestAnimationFrame: null,
+  });
+  const repositionUsagePopup = vm.runInContext(
+    `
+    ${findFn}
+    ${posFn}
+    repositionUsagePopup;
+    `,
+    ctx
+  );
+
+  const menuEl = {
+    getBoundingClientRect: () => ({ left: 80, right: 360, top: 200, bottom: 720, width: 280, height: 520 }),
+  };
+  const container = {
+    style: {},
+    dataset: {},
+    parentElement: null,
+    getBoundingClientRect: () => ({ left: 80, top: 100, width: 320, height: 420 }),
+  };
+  const panel = {
+    style: {},
+    dataset: {},
+    isConnected: true,
+    parentElement: container,
+    scrollHeight: 420,
+    offsetHeight: 420,
+    offsetWidth: 320,
+    closest: () => container,
+    getBoundingClientRect: () => ({ left: 80, top: 100, width: 320, height: 420 }),
+  };
+  const trigger = {
+    getAttribute: (k) => (k === "data-testid" ? "model-selector-view-usage" : null),
+    closest: (sel) => (sel.includes('[role="menu"]') ? menuEl : null),
+    getBoundingClientRect: () => ({ left: 88, right: 352, top: 680, bottom: 710, width: 264, height: 30 }),
+  };
+
+  const res = repositionUsagePopup(panel, trigger);
+  assert.equal(res.side, "right");
+  assert.equal(res.left, 366);
+  assert.equal(res.top, 290);
+  assert.equal(res.top + 420, 710);
+});
+
+test("repositionUsagePopup uses rendered height over scrollHeight and finds text-matched View Usage button", () => {
+  const findFn = extractFunctionSource(LIVE_SRC, "findUsagePopupContainer");
+  const posFn = extractFunctionSource(LIVE_SRC, "repositionUsagePopup");
+  const menuEl = {
+    getBoundingClientRect: () => ({ left: 80, right: 360, top: 200, bottom: 720, width: 280, height: 520 }),
+  };
+  const viewUsageTextBtn = {
+    textContent: "View Usage",
+    getAttribute: () => null,
+    closest: (sel) => (sel.includes('[role="menu"]') ? menuEl : null),
+    getBoundingClientRect: () => ({ left: 88, right: 352, top: 680, bottom: 710, width: 264, height: 30 }),
+  };
+  menuEl.querySelectorAll = () => [viewUsageTextBtn];
+  menuEl.contains = () => false;
+
+  const ctx = vm.createContext({
+    window: { innerWidth: 1280, innerHeight: 800, getComputedStyle: () => null },
+    document: {
+      body: {},
+      documentElement: {},
+      querySelector: () => null,
+      querySelectorAll: () => [menuEl],
+    },
+    requestAnimationFrame: null,
+  });
+  const repositionUsagePopup = vm.runInContext(
+    `
+    ${findFn}
+    ${posFn}
+    repositionUsagePopup;
+    `,
+    ctx
+  );
+
+  const container = {
+    style: {},
+    dataset: {},
+    parentElement: null,
+    getBoundingClientRect: () => ({ left: 80, top: 100, width: 320, height: 320 }),
+  };
+  const panel = {
+    style: {},
+    dataset: {},
+    isConnected: true,
+    parentElement: container,
+    // scrollHeight (620) is much larger than rendered height (320).
+    scrollHeight: 620,
+    offsetHeight: 320,
+    offsetWidth: 320,
+    contains: () => false,
+    closest: () => container,
+    getBoundingClientRect: () => ({ left: 80, top: 100, width: 320, height: 320 }),
+  };
+
+  const res = repositionUsagePopup(panel, null);
+  assert.equal(res.side, "right");
+  assert.equal(res.left, 366);
+  // Bottom-aligned using rendered 320px (710 - 320 = 390), NOT scrollHeight 620px (90).
+  assert.equal(res.top, 390);
+});
+
+test("enhanceOpenUsagePopup renders all MiniMax accounts including paused (inPool: false)", () => {
+  const fnSrc = extractFunctionSource(LIVE_SRC, "enhanceOpenUsagePopup");
+  assert.ok(
+    !fnSrc.includes("cachedPersonaState.accounts.filter((a) => a && a.inPool !== false)"),
+    "enhanceOpenUsagePopup must not drop paused MiniMax accounts"
+  );
+  assert.ok(fnSrc.includes('acct.inPool === false ? { badgeText: "Paused" } : null'));
+  assert.ok(fnSrc.includes("personaStateCacheByConv") || LIVE_SRC.includes("for (const entry of personaStateCacheByConv.values())"));
 });

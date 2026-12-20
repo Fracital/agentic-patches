@@ -393,11 +393,80 @@
   }
 
   // ---- Transparent Compact Non-Interactive Sticker Styling ----
+  function resolveStickerProxyUrl(idOrSrc) {
+    let base = "";
+    const tryBase = (raw) => {
+      if (base || typeof raw !== "string") return;
+      const clean = raw.trim().replace(/\/+$/, "");
+      if (/^https?:\/\/[^/\s]+/i.test(clean)) base = clean;
+    };
+    const tryPort = (val) => {
+      if (base) return;
+      const p = Number(val || 0);
+      if (Number.isFinite(p) && p > 0 && p <= 65535) base = `http://127.0.0.1:${p}`;
+    };
+    if (typeof window !== "undefined") {
+      tryBase(window.__agyPersonaProxyBase);
+      tryPort(window.__agyDiscoveredProxyPort);
+    }
+    if (typeof lastWorkingPersonaProxyBase === "string") tryBase(lastWorkingPersonaProxyBase);
+    if (typeof latestStatus === "object" && latestStatus) {
+      tryPort(latestStatus.localCloudCodePort);
+      tryPort(latestStatus.cloudCodePort);
+    }
+    try {
+      if (!base && typeof window !== "undefined" && window.localStorage) {
+        const key =
+          typeof LOCAL_PROXY_BASE_STORAGE_KEY === "string"
+            ? LOCAL_PROXY_BASE_STORAGE_KEY
+            : "agy.localPersonaProxyBase.v1";
+        tryBase(window.localStorage.getItem(key) || "");
+      }
+    } catch {}
+    if (!base) {
+      base =
+        typeof DEFAULT_PERSONA_PROXY_BASE === "string"
+          ? DEFAULT_PERSONA_PROXY_BASE
+          : "http://127.0.0.1:29413";
+    }
+
+    const raw = String(idOrSrc ?? "").trim();
+    if (!raw) return "";
+    if (/^\d+$/.test(raw)) {
+      return `${base}/_agy/stickers/${Number(raw)}`;
+    }
+    const uriMatch = raw.match(/^sticker:\/\/(\d+)(?:[/?#].*)?$/i);
+    if (uriMatch) {
+      return `${base}/_agy/stickers/${Number(uriMatch[1])}`;
+    }
+    const altMatch = raw.match(/^sticker\s*(\d+)$/i);
+    if (altMatch) {
+      return `${base}/_agy/stickers/${Number(altMatch[1])}`;
+    }
+    const proxyMatch = raw.match(/\/_agy\/stickers\/([^/?#]+)/i);
+    if (proxyMatch) {
+      return `${base}/_agy/stickers/${proxyMatch[1]}`;
+    }
+    const fileMatch = raw.match(/(file_44861\d+\.gif|file_\d+\.gif)/i);
+    if (fileMatch) {
+      return `${base}/_agy/stickers/${fileMatch[1]}`;
+    }
+    const cleanFile = raw.split(/[?#]/)[0].split(/[\\/]/).pop() || raw;
+    return `${base}/_agy/stickers/${encodeURIComponent(cleanFile)}`;
+  }
+
   function isStickerImg(img) {
-    if (!(img instanceof HTMLImageElement)) return false;
-    const src = img.getAttribute("src") || "";
-    const alt = (img.getAttribute("alt") || "").trim().toLowerCase();
+    if (!img) return false;
+    if (typeof HTMLImageElement !== "undefined") {
+      if (!(img instanceof HTMLImageElement)) return false;
+    } else if (String(img.tagName || "").toUpperCase() !== "IMG") {
+      return false;
+    }
+    const src = img.getAttribute?.("src") || "";
+    const alt = (img.getAttribute?.("alt") || "").trim().toLowerCase();
     return (
+      /^sticker:\/\/\d+/i.test(src) ||
+      src.includes("/_agy/stickers/") ||
       /file_44861\d+\.gif/i.test(src) ||
       /\.gemini\/antigravity\/brain\/.*file_\d+\.gif/i.test(src) ||
       src.includes("NekoWaifu") ||
@@ -458,8 +527,62 @@
     }
   }
 
+  function resolveStickerFallbackTarget(src, alt) {
+    const curSrc = String(src || "");
+    if (curSrc.includes("/_agy/stickers/")) return "";
+    const uriMatch = curSrc.match(/^sticker:\/\/(\d+)(?:[/?#].*)?$/i);
+    if (uriMatch) return uriMatch[1];
+    const fileMatch = curSrc.match(/(file_44861\d+\.gif|file_\d+\.gif)/i);
+    if (fileMatch) return fileMatch[1];
+    const altMatch = String(alt || "").trim().match(/^sticker\s*(\d+)$/i);
+    if (altMatch) return altMatch[1];
+    return "";
+  }
+
   function styleSticker(img) {
     if (!isStickerImg(img)) return;
+    const rawSrc = img.getAttribute?.("src") || "";
+    const rawAlt = (img.getAttribute?.("alt") || "").trim();
+    const stickerUriMatch = rawSrc.match(/^sticker:\/\/(\d+)(?:[/?#].*)?$/i);
+    if (stickerUriMatch) {
+      const proxyUrl = resolveStickerProxyUrl(stickerUriMatch[1]);
+      if (proxyUrl && rawSrc !== proxyUrl) {
+        img.setAttribute("src", proxyUrl);
+      }
+      if (!rawAlt) {
+        img.setAttribute("alt", `Sticker ${Number(stickerUriMatch[1])}`);
+      }
+    }
+
+    if (img.dataset && img.dataset.agyStickerFallback !== "1" && typeof img.addEventListener === "function") {
+      img.dataset.agyStickerFallback = "1";
+      img.addEventListener(
+        "error",
+        () => {
+          const curSrc = img.getAttribute?.("src") || "";
+          const curAlt = img.getAttribute?.("alt") || "";
+          const target = resolveStickerFallbackTarget(curSrc, curAlt);
+          if (!target) return;
+          const fallbackUrl = resolveStickerProxyUrl(target);
+          if (fallbackUrl && curSrc !== fallbackUrl) {
+            img.setAttribute("src", fallbackUrl);
+          }
+        },
+        { once: true }
+      );
+    }
+
+    if (img.complete === true && img.naturalWidth === 0) {
+      const curSrc = img.getAttribute?.("src") || "";
+      const target = resolveStickerFallbackTarget(curSrc, img.getAttribute?.("alt") || "");
+      if (target) {
+        const fallbackUrl = resolveStickerProxyUrl(target);
+        if (fallbackUrl && curSrc !== fallbackUrl) {
+          img.setAttribute("src", fallbackUrl);
+        }
+      }
+    }
+
     const parent = img.parentElement;
     if (img.getAttribute("data-agy-sticker") === "1" && stickerStyledParent.get(img) === parent) {
       return;
@@ -537,12 +660,146 @@
     }
   }
 
+  function shouldSkipStickerTextParent(el) {
+    if (!el || el.nodeType !== 1) return true;
+    const tag = String(el.tagName || "").toUpperCase();
+    if (
+      tag === "CODE" ||
+      tag === "PRE" ||
+      tag === "TEXTAREA" ||
+      tag === "INPUT" ||
+      tag === "SCRIPT" ||
+      tag === "STYLE"
+    ) {
+      return true;
+    }
+    if (el.isContentEditable || el.getAttribute?.("contenteditable") === "true") {
+      return true;
+    }
+    const menuId = typeof MENU_ID === "string" ? MENU_ID : "agy-account-menu";
+    const accountsId = typeof ACCOUNTS_VIEW_ID === "string" ? ACCOUNTS_VIEW_ID : "agy-settings-accounts-view";
+    const modsId = typeof MODS_VIEW_ID === "string" ? MODS_VIEW_ID : "agy-settings-mods-view";
+    if (
+      typeof el.closest === "function" &&
+      el.closest(
+        `code, pre, textarea, input, script, style, [contenteditable="true"], #${menuId}, #${accountsId}, #${modsId}`
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function replaceStickerTokensInTextNode(textNode) {
+    if (!textNode || textNode.nodeType !== 3) return 0;
+    const text = String(textNode.nodeValue || "");
+    if (!text.includes("[sticker:")) return 0;
+    const parent = textNode.parentElement || textNode.parentNode;
+    if (!parent || shouldSkipStickerTextParent(parent)) return 0;
+    const doc = textNode.ownerDocument || (typeof document !== "undefined" ? document : null);
+    if (!doc || typeof doc.createDocumentFragment !== "function") return 0;
+
+    const re = /\[sticker:(\d+)\]/g;
+    let match = null;
+    let lastIdx = 0;
+    let replaced = 0;
+    const frag = doc.createDocumentFragment();
+    const createdImgs = [];
+    while ((match = re.exec(text)) !== null) {
+      const idNum = Number(match[1]);
+      if (!Number.isInteger(idNum) || idNum < 0 || idNum > 26) continue;
+      if (match.index > lastIdx) {
+        frag.appendChild(doc.createTextNode(text.slice(lastIdx, match.index)));
+      }
+      const img = doc.createElement("img");
+      img.setAttribute("data-agy-sticker", "1");
+      img.setAttribute("src", resolveStickerProxyUrl(idNum));
+      img.setAttribute("alt", `Sticker ${idNum}`);
+      img.setAttribute("draggable", "false");
+      img.draggable = false;
+      frag.appendChild(img);
+      createdImgs.push(img);
+      lastIdx = match.index + match[0].length;
+      replaced += 1;
+    }
+    if (replaced === 0) return 0;
+    if (lastIdx < text.length) {
+      frag.appendChild(doc.createTextNode(text.slice(lastIdx)));
+    }
+    parent.replaceChild(frag, textNode);
+    for (let i = 0; i < createdImgs.length; i += 1) {
+      styleSticker(createdImgs[i]);
+    }
+    return replaced;
+  }
+
+  function scanStickerTokensInRoot(root) {
+    const doc =
+      root && root.nodeType === 9
+        ? root
+        : root?.ownerDocument || (typeof document !== "undefined" ? document : null);
+    const walkRoot = root && root.nodeType === 9 ? root.body || root.documentElement : root;
+    if (!walkRoot) return 0;
+    if (walkRoot.nodeType === 3) {
+      return replaceStickerTokensInTextNode(walkRoot);
+    }
+    if (walkRoot.nodeType !== 1 || shouldSkipStickerTextParent(walkRoot)) return 0;
+    if (!doc || typeof doc.createTreeWalker !== "function") return 0;
+    const showText = typeof NodeFilter !== "undefined" ? NodeFilter.SHOW_TEXT : 4;
+    const walker = doc.createTreeWalker(walkRoot, showText);
+    const targets = [];
+    let cur = walker.nextNode();
+    while (cur) {
+      if (cur.nodeValue && cur.nodeValue.includes("[sticker:")) {
+        targets.push(cur);
+      }
+      cur = walker.nextNode();
+    }
+    let count = 0;
+    for (let i = 0; i < targets.length; i += 1) {
+      count += replaceStickerTokensInTextNode(targets[i]);
+    }
+    return count;
+  }
+
+  function hideJohnBookArtifactPills(root = document) {
+    if (!root || typeof root.querySelectorAll !== "function") return 0;
+    let hidden = 0;
+    const candidates = root.querySelectorAll('button, [role="button"], a:not([href^="sidecar://"])');
+    for (let i = 0; i < candidates.length; i += 1) {
+      const el = candidates[i];
+      if (!el || el.getAttribute?.("data-agy-hidden-jb-artifact") === "1") continue;
+      if (el.closest?.('[data-agy-persona-list="1"], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-account-menu')) {
+        continue;
+      }
+      const txt = String(el.textContent || "").trim().replace(/\s+/g, " ");
+      if (!/^(?:john\s*book(?:\.html)?|john-book(?:\.html)?)$/i.test(txt)) continue;
+      const hasCodeIcon = Boolean(
+        el.querySelector?.("svg") || /\bcode\b/i.test(String(el.innerHTML || ""))
+      );
+      if (!hasCodeIcon) continue;
+      if (el.style?.setProperty) {
+        el.style.setProperty("display", "none", "important");
+      }
+      el.setAttribute?.("data-agy-hidden-jb-artifact", "1");
+      hidden += 1;
+    }
+    return hidden;
+  }
+
   function scanStickersInNode(node) {
-    if (!node || node.nodeType !== 1) return;
+    if (!node) return;
+    if (node.nodeType === 3) {
+      replaceStickerTokensInTextNode(node);
+      return;
+    }
+    if (node.nodeType !== 1) return;
     if (node.tagName === "IMG") {
       styleSticker(node);
       return;
     }
+    hideJohnBookArtifactPills(node);
+    scanStickerTokensInRoot(node);
     if (typeof node.querySelectorAll !== "function") return;
     const imgs = node.querySelectorAll("img");
     for (let i = 0; i < imgs.length; i += 1) {
@@ -553,6 +810,8 @@
 
   function scanStickers(root = document) {
     if (!root || !root.querySelectorAll) return;
+    hideJohnBookArtifactPills(root);
+    scanStickerTokensInRoot(root);
     for (const img of root.querySelectorAll("img:not([data-agy-sticker='1'])")) {
       if (!(img instanceof HTMLImageElement)) continue;
       styleSticker(img);
@@ -5618,6 +5877,7 @@
       listCard.appendChild(row);
     });
     wrap.appendChild(listCard);
+    wrap.appendChild(buildSystemPromptsCard());
     return wrap;
   }
 
@@ -6481,8 +6741,7 @@
   function resolvePersonaDisplayInfo(state, activeId) {
     const normalizedId = String(activeId || "").trim().replace(/^persona:/i, "");
     if (!normalizedId) return null;
-    const rawLevel = String(state?.thinkingLevel || "").trim().toLowerCase();
-    const activeLevel = rawLevel ? getActiveThinkingLevel(state, normalizedId) : "";
+    const activeLevel = getActiveThinkingLevel(state, normalizedId);
     const levelLabel = activeLevel && THINKING_LEVEL_LABELS[activeLevel] ? THINKING_LEVEL_LABELS[activeLevel] : "";
     const providerAssets = {
       minimax: { logoSvg: MINIMAX_LOGO_SVG, logoDataUri: MINIMAX_LOGO_DATA_URI },
@@ -6916,23 +7175,25 @@
       flyEl.className =
         "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px min-w-40 max-w-60 agy-effort-flyout";
 
-      const header = document.createElement("div");
-      header.setAttribute("data-testid", "agy-model-selector-effort-header");
-      header.className = "flex select-none items-center justify-between gap-1.5 px-2 py-1 text-sm font-medium text-muted-foreground";
-      const headerLabel = document.createElement("span");
-      headerLabel.className = "whitespace-nowrap";
-      headerLabel.textContent = "Reasoning Effort";
-      const infoIcon = document.createElement("span");
-      infoIcon.setAttribute("data-testid", "agy-model-selector-effort-info");
-      infoIcon.setAttribute("role", "img");
-      const infoText = "Controls how much thinking the model uses before answering.";
-      infoIcon.setAttribute("aria-label", infoText);
-      infoIcon.setAttribute("title", infoText);
-      infoIcon.className = "inline-flex shrink-0 cursor-default items-center text-muted-foreground hover:text-foreground";
-      infoIcon.innerHTML = INFO_ICON_SVG;
-      header.appendChild(headerLabel);
-      header.appendChild(infoIcon);
-      flyEl.appendChild(header);
+      if (!isOrchestratorSubmenu) {
+        const header = document.createElement("div");
+        header.setAttribute("data-testid", "agy-model-selector-effort-header");
+        header.className = "flex select-none items-center justify-between gap-1.5 px-2 py-1 text-sm font-medium text-muted-foreground";
+        const headerLabel = document.createElement("span");
+        headerLabel.className = "whitespace-nowrap";
+        headerLabel.textContent = "Reasoning Effort";
+        const infoIcon = document.createElement("span");
+        infoIcon.setAttribute("data-testid", "agy-model-selector-effort-info");
+        infoIcon.setAttribute("role", "img");
+        const infoText = "Controls how much thinking the model uses before answering.";
+        infoIcon.setAttribute("aria-label", infoText);
+        infoIcon.setAttribute("title", infoText);
+        infoIcon.className = "inline-flex shrink-0 cursor-default items-center text-muted-foreground hover:text-foreground";
+        infoIcon.innerHTML = INFO_ICON_SVG;
+        header.appendChild(headerLabel);
+        header.appendChild(infoIcon);
+        flyEl.appendChild(header);
+      }
 
       const items = [];
       for (const lvl of levels) {
@@ -7072,7 +7333,7 @@
         row.setAttribute("aria-expanded", "false");
       }
       row.className =
-        "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
+        `agy-overlay-item group w-full ${isOrchestratorSubmenu ? "pr-2 pl-2" : "pr-2 pl-1.5"} text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground` +
         (isActive ? " bg-secondary text-foreground" : "");
 
       const iconWrap = document.createElement("span");
@@ -7084,7 +7345,9 @@
       row.appendChild(iconWrap);
 
       const labelSpan = document.createElement("span");
-      labelSpan.className = "min-w-0 truncate text-sm text-left";
+      labelSpan.className = isOrchestratorSubmenu
+        ? "min-w-0 truncate text-left"
+        : "min-w-0 truncate text-sm text-left";
       labelSpan.textContent = displayLabel;
       row.appendChild(labelSpan);
 
@@ -7095,7 +7358,9 @@
         if (combined) {
           const effortLbl = document.createElement("span");
           effortLbl.setAttribute("data-agy-effort-inline-label", "1");
-          effortLbl.className = "shrink-0 opacity-70 text-sm";
+          effortLbl.className = isOrchestratorSubmenu
+            ? "shrink-0 opacity-70"
+            : "shrink-0 opacity-70 text-sm";
           effortLbl.textContent = combined;
           row.appendChild(effortLbl);
         }
@@ -7630,20 +7895,79 @@
     return panelEl;
   }
 
-  function repositionUsagePopup(panelEl, triggerEl = null) {
+  function repositionUsagePopup(panelEl, triggerEl = null, _skipSettle = false) {
     if (!panelEl) return null;
     const margin = 12;
     const gap = 6;
     const vw = typeof window !== "undefined" ? window.innerWidth || 1280 : 1280;
     const vh = typeof window !== "undefined" ? window.innerHeight || 800 : 800;
-    const maxAllowedH = Math.min(Math.round(vh * 0.76), 680, Math.max(180, vh - margin * 2));
+    const maxAllowedH = Math.min(Math.round(vh * 0.88), 840, Math.max(220, vh - margin * 2));
 
-    if (panelEl.style) {
-      panelEl.style.maxHeight = `${maxAllowedH}px`;
-      panelEl.style.overflowY = "auto";
-    }
+    const setStyleProp = (styleObj, prop, value, important = false) => {
+      if (!styleObj) return;
+      if (typeof styleObj.setProperty === "function") {
+        styleObj.setProperty(prop, value, important ? "important" : "");
+      } else {
+        const camel = prop.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        styleObj[camel] = value;
+      }
+    };
+
+    const findFixedContainingBlock = (el) => {
+      if (!el || typeof window === "undefined" || typeof window.getComputedStyle !== "function") {
+        return null;
+      }
+      let cur = el.parentElement;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        let cs = null;
+        try {
+          cs = window.getComputedStyle(cur);
+        } catch {}
+        if (cs) {
+          const transform = String(cs.transform || "none").trim();
+          const filter = String(cs.filter || "none").trim();
+          const perspective = String(cs.perspective || "none").trim();
+          const contain = String(cs.contain || "none").trim();
+          const hasTransform = Boolean(transform && transform !== "none");
+          const hasFilter = Boolean(filter && filter !== "none");
+          const hasPerspective = Boolean(perspective && perspective !== "none");
+          const hasContain = /\b(paint|layout|strict|content)\b/i.test(contain);
+          if (hasTransform || hasFilter || hasPerspective || hasContain) {
+            return cur;
+          }
+        }
+        cur = cur.parentElement;
+      }
+      return null;
+    };
 
     const container = findUsagePopupContainer(panelEl) || panelEl;
+    if (panelEl.style) {
+      setStyleProp(panelEl.style, "min-width", "min(440px, calc(100vw - 24px))", true);
+      setStyleProp(panelEl.style, "width", "max-content", true);
+      setStyleProp(panelEl.style, "max-width", "min(560px, calc(100vw - 24px))", true);
+      setStyleProp(panelEl.style, "max-height", `${maxAllowedH}px`);
+      setStyleProp(panelEl.style, "overflow-y", "auto");
+      setStyleProp(panelEl.style, "overflow-x", "visible", true);
+    }
+    if (container && container !== panelEl) {
+      let cur = panelEl.parentElement;
+      let steps = 0;
+      while (cur && cur !== document.body && cur !== document.documentElement && steps < 6) {
+        if (cur.style) {
+          setStyleProp(cur.style, "width", "max-content", true);
+          setStyleProp(cur.style, "min-width", "min(440px, calc(100vw - 24px))", true);
+          setStyleProp(cur.style, "max-width", "min(560px, calc(100vw - 24px))", true);
+          setStyleProp(cur.style, "height", "auto", true);
+          setStyleProp(cur.style, "max-height", `${maxAllowedH}px`, true);
+          setStyleProp(cur.style, "--radix-popover-content-available-height", `${maxAllowedH}px`, true);
+          setStyleProp(cur.style, "--radix-popper-available-height", `${maxAllowedH}px`, true);
+        }
+        if (cur === container) break;
+        cur = cur.parentElement;
+        steps += 1;
+      }
+    }
     const containerRect = container.getBoundingClientRect?.() || { left: margin, top: margin, width: 0, height: 0 };
     const panelRect = panelEl.getBoundingClientRect?.() || containerRect;
 
@@ -7653,32 +7977,80 @@
       const vuRect = viewUsageBtn?.getBoundingClientRect?.();
       if (vuRect && (vuRect.width > 0 || vuRect.height > 0)) {
         anchorEl = viewUsageBtn;
-      } else {
+      } else if (typeof document.querySelectorAll === "function") {
+        // Fall back to visible "View Usage" menu row when data-testid is absent.
+        const popovers = document.querySelectorAll(
+          '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-testid="model-selector-scroll-container"]'
+        );
+        for (const pop of popovers) {
+          if (pop === panelEl || pop === container || panelEl.contains?.(pop)) continue;
+          const candidates = pop.querySelectorAll?.('button, [role="menuitem"], [role="option"], a') || [];
+          for (const cand of candidates) {
+            if (cand === panelEl || panelEl.contains?.(cand)) continue;
+            const txt = String(cand.textContent || "").trim();
+            if (!/^view\s+usage$/i.test(txt)) continue;
+            const r = cand.getBoundingClientRect?.();
+            if (r && (r.width > 0 || r.height > 0)) {
+              anchorEl = cand;
+              break;
+            }
+          }
+          if (anchorEl) break;
+        }
+      }
+      if (!anchorEl) {
         anchorEl = document.querySelector('button[data-testid="model-selector-trigger"]');
       }
     }
     const anchorRect = anchorEl?.getBoundingClientRect?.() || null;
     const hasAnchor = Boolean(anchorRect && (anchorRect.width > 0 || anchorRect.height > 0));
 
-    const measuredH = Math.max(
-      Number(panelEl.scrollHeight) || 0,
-      Number(panelEl.offsetHeight) || 0,
-      Number(panelRect.height) || 0,
-      Number(containerRect.height) || 0
-    );
-    const popH = Math.min(maxAllowedH, measuredH || 280);
+    // Prefer rendered height so a scrollable panel scrollHeight does not push top up.
+    const renderedH =
+      Number(panelRect.height) || Number(panelEl.offsetHeight) || Number(containerRect.height) || 0;
+    const popH = Math.min(maxAllowedH, renderedH > 0 ? renderedH : Number(panelEl.scrollHeight) || 280);
     const measuredW = Math.max(
       Number(panelEl.offsetWidth) || 0,
       Number(panelRect.width) || 0,
       Number(containerRect.width) || 0
     );
-    const popW = Math.min(vw - margin * 2, measuredW || 300);
+    const popW = Math.min(vw - margin * 2, measuredW || 380);
 
     let side = "bottom";
     let top = containerRect.top;
     let finalMaxH = maxAllowedH;
+    let sideBaseLeft = null;
 
-    if (hasAnchor) {
+    // When anchored to the View Usage row inside the model picker, fly out beside
+    // the menu aligned to that row instead of shooting high over the model list.
+    const anchorText = String(anchorEl?.textContent || "").trim();
+    const isViewUsageMenuTrigger = Boolean(
+      hasAnchor &&
+        (anchorEl?.getAttribute?.("data-testid") === "model-selector-view-usage" ||
+          /^view\s+usage$/i.test(anchorText) ||
+          anchorEl?.closest?.('[role="menu"], [role="listbox"]'))
+    );
+    if (isViewUsageMenuTrigger) {
+      const menuEl = anchorEl?.closest?.('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]') || null;
+      const menuRect = menuEl?.getBoundingClientRect?.() || anchorRect;
+      const spaceRight = vw - menuRect.right - margin - gap;
+      const spaceLeft = menuRect.left - margin - gap;
+      if (spaceRight >= popW || spaceLeft >= popW) {
+        side = spaceRight >= popW || spaceRight >= spaceLeft ? "right" : "left";
+        sideBaseLeft = side === "right" ? menuRect.right + gap : Math.max(margin, menuRect.left - popW - gap);
+        finalMaxH = Math.max(160, Math.min(maxAllowedH, vh - margin * 2));
+        const effH = Math.min(popH, finalMaxH);
+        if (anchorRect.top + effH <= vh - margin) {
+          top = Math.max(margin, anchorRect.top);
+        } else {
+          top = Math.max(margin, Math.min(anchorRect.bottom - effH, vh - effH - margin));
+        }
+      }
+    }
+
+    if (sideBaseLeft !== null) {
+      // Already positioned beside the View Usage menu row.
+    } else if (hasAnchor) {
       const spaceBelow = vh - anchorRect.bottom - margin - gap;
       const spaceAbove = anchorRect.top - margin - gap;
       if (spaceBelow < popH && spaceAbove > spaceBelow) {
@@ -7702,24 +8074,43 @@
       finalMaxH = Math.max(160, Math.min(maxAllowedH, Math.floor(vh - top - margin)));
     }
 
-    const baseLeft = Number.isFinite(containerRect.left) && containerRect.width > 0
-      ? containerRect.left
-      : hasAnchor
+    const baseLeft = sideBaseLeft !== null
+      ? sideBaseLeft
+      : hasAnchor && Number.isFinite(anchorRect.left)
         ? anchorRect.left
-        : margin;
-    const left = Math.max(margin, Math.min(baseLeft, vw - popW - margin));
+        : Number.isFinite(containerRect.left) && containerRect.width > 0
+          ? containerRect.left
+          : margin;
+    const maxLeft = Math.max(margin, vw - popW - margin);
+    const left = Math.max(margin, Math.min(baseLeft, maxLeft));
+
+    const effectiveH = Math.min(popH, finalMaxH);
+    const maxTop = Math.max(margin, vh - effectiveH - margin);
+    top = Math.max(margin, Math.min(top, maxTop));
+
+    const cbEl = findFixedContainingBlock(container);
+    const cbRect = cbEl?.getBoundingClientRect?.() || null;
+    const offsetTop = cbRect && Number.isFinite(cbRect.top) ? cbRect.top : 0;
+    const offsetLeft = cbRect && Number.isFinite(cbRect.left) ? cbRect.left : 0;
+    const styleTop = Math.round(top - offsetTop);
+    const styleLeft = Math.round(left - offsetLeft);
 
     if (panelEl.style) {
-      panelEl.style.maxHeight = `${finalMaxH}px`;
-      panelEl.style.overflowY = "auto";
+      setStyleProp(panelEl.style, "height", "auto", true);
+      setStyleProp(panelEl.style, "max-height", `${finalMaxH}px`, true);
+      setStyleProp(panelEl.style, "overflow-y", "auto");
     }
     if (container.style) {
-      container.style.position = "fixed";
-      container.style.transform = "none";
-      container.style.bottom = "auto";
-      container.style.right = "auto";
-      container.style.top = `${Math.round(top)}px`;
-      container.style.left = `${Math.round(left)}px`;
+      setStyleProp(container.style, "height", "auto", true);
+      setStyleProp(container.style, "max-height", `${finalMaxH}px`, true);
+      setStyleProp(container.style, "position", "fixed", true);
+      setStyleProp(container.style, "transform", "none", true);
+      setStyleProp(container.style, "margin-top", "0px", true);
+      setStyleProp(container.style, "margin-bottom", "0px", true);
+      setStyleProp(container.style, "bottom", "auto", true);
+      setStyleProp(container.style, "right", "auto", true);
+      setStyleProp(container.style, "top", `${styleTop}px`, true);
+      setStyleProp(container.style, "left", `${styleLeft}px`, true);
     }
     if (container.dataset) {
       container.dataset.side = side;
@@ -7729,7 +8120,41 @@
       panelEl.dataset.side = side;
       panelEl.dataset.agyUsageSide = side;
     }
-    return { side, top: Math.round(top), left: Math.round(left), maxHeight: finalMaxH };
+
+    if (!_skipSettle && typeof requestAnimationFrame === "function") {
+      if (container.dataset) {
+        const token = String((Number(container.dataset.agyUsageSettleToken) || 0) + 1);
+        container.dataset.agyUsageSettleToken = token;
+        requestAnimationFrame(() => {
+          if (container.dataset?.agyUsageSettleToken !== token) return;
+          if (panelEl.isConnected === false) return;
+          repositionUsagePopup(panelEl, triggerEl, true);
+          requestAnimationFrame(() => {
+            if (container.dataset?.agyUsageSettleToken !== token) return;
+            if (panelEl.isConnected === false) return;
+            repositionUsagePopup(panelEl, triggerEl, true);
+          });
+        });
+      } else {
+        requestAnimationFrame(() => {
+          if (panelEl.isConnected === false) return;
+          repositionUsagePopup(panelEl, triggerEl, true);
+          requestAnimationFrame(() => {
+            if (panelEl.isConnected === false) return;
+            repositionUsagePopup(panelEl, triggerEl, true);
+          });
+        });
+      }
+    }
+
+    return {
+      side,
+      top: Math.round(top),
+      left: Math.round(left),
+      styleTop,
+      styleLeft,
+      maxHeight: finalMaxH,
+    };
   }
 
   async function refreshMinimaxLimitsIfStale(force = false) {
@@ -7743,13 +8168,29 @@
       if (next && typeof next === "object") {
         // Merge only account/quota fields so active thread persona state is never clobbered.
         if (cachedPersonaState && typeof cachedPersonaState === "object") {
+          const nextAccounts = Array.isArray(next.accounts) ? next.accounts : cachedPersonaState.accounts;
+          const nextActiveId = next.activeAccountId ?? cachedPersonaState.activeAccountId;
+          const nextConnected = next.oauthConnected ?? cachedPersonaState.oauthConnected;
+          const nextExpires = next.oauthExpiresAtMs ?? cachedPersonaState.oauthExpiresAtMs;
           cachedPersonaState = {
             ...cachedPersonaState,
-            accounts: Array.isArray(next.accounts) ? next.accounts : cachedPersonaState.accounts,
-            activeAccountId: next.activeAccountId ?? cachedPersonaState.activeAccountId,
-            oauthConnected: next.oauthConnected ?? cachedPersonaState.oauthConnected,
-            oauthExpiresAtMs: next.oauthExpiresAtMs ?? cachedPersonaState.oauthExpiresAtMs,
+            accounts: nextAccounts,
+            activeAccountId: nextActiveId,
+            oauthConnected: nextConnected,
+            oauthExpiresAtMs: nextExpires,
           };
+          // Keep cached per-thread snapshots in sync so thread switches never drop accounts.
+          for (const entry of personaStateCacheByConv.values()) {
+            if (entry && entry.state && typeof entry.state === "object") {
+              entry.state = {
+                ...entry.state,
+                accounts: nextAccounts,
+                activeAccountId: nextActiveId,
+                oauthConnected: nextConnected,
+                oauthExpiresAtMs: nextExpires,
+              };
+            }
+          }
         } else {
           cachedPersonaState = next;
         }
@@ -7774,9 +8215,13 @@
     }
     if (!cachedPersonaState && !cachedProvidersState) return;
     const accounts = Array.isArray(cachedPersonaState?.accounts)
-      ? cachedPersonaState.accounts.filter((a) => a && a.inPool !== false)
+      ? cachedPersonaState.accounts.filter((a) => a && typeof a === "object")
       : [];
-    if (accounts.some((a) => !a?.quota) || (accounts.length > 0 && Date.now() - lastMinimaxLimitsFetchAt >= 60_000)) {
+    if (
+      accounts.length === 0 ||
+      accounts.some((a) => !a?.quota) ||
+      Date.now() - lastMinimaxLimitsFetchAt >= 15_000
+    ) {
       void refreshMinimaxLimitsIfStale(false);
     }
 
@@ -7790,7 +8235,11 @@
       }
     }
 
-    const sorted = [...accounts].sort((a, b) => Number(Boolean(b?.active)) - Number(Boolean(a?.active)));
+    const sorted = [...accounts].sort((a, b) => {
+      const actDiff = Number(Boolean(b?.active)) - Number(Boolean(a?.active));
+      if (actDiff !== 0) return actDiff;
+      return Number(b?.inPool !== false) - Number(a?.inPool !== false);
+    });
     const buildCircularRingSvg = (pct) => {
       const clamped = pct === null ? 0 : Math.max(0, Math.min(100, pct));
       const r = 13;
@@ -7828,7 +8277,7 @@
       lblEl.textContent = label;
 
       const rightEl = document.createElement("span");
-      rightEl.className = "flex items-center justify-end gap-1.5";
+      rightEl.className = "flex items-center justify-end gap-1.5 shrink-0 whitespace-nowrap";
       if (opts?.cooldownSec > 0) {
         const cdBadge = document.createElement("span");
         cdBadge.className = "agy-usage-cooldown-badge";
@@ -7889,14 +8338,15 @@
         for (const acct of sorted) {
           const acctName = acct.label || acct.userName || acct.email || "MiniMax";
           const headingPrefix = multiple ? `MiniMax (${acctName})` : "MiniMax";
+          const acctOpts = acct.inPool === false ? { badgeText: "Paused" } : null;
           if (acct.quota?.fiveHour) {
-            listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 5h`, acct.quota.fiveHour, false, "data-agy-minimax-usage"));
+            listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 5h`, acct.quota.fiveHour, false, "data-agy-minimax-usage", acctOpts));
           }
           if (acct.quota?.weekly) {
-            listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 Weekly`, acct.quota.weekly, Boolean(acct.quota?.fiveHour), "data-agy-minimax-usage"));
+            listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 Weekly`, acct.quota.weekly, Boolean(acct.quota?.fiveHour), "data-agy-minimax-usage", acctOpts));
           }
           if (!acct.quota?.fiveHour && !acct.quota?.weekly) {
-            listContainer.appendChild(renderNativeQuotaRow(headingPrefix, null, false, "data-agy-minimax-usage"));
+            listContainer.appendChild(renderNativeQuotaRow(headingPrefix, null, false, "data-agy-minimax-usage", acctOpts));
           }
         }
       }
@@ -8239,6 +8689,611 @@
           if (cachedPersonaState || st) renderRows(cachedPersonaState || st);
         });
       }
+    });
+    return card;
+  }
+
+  const SYSTEM_PROMPT_PROVIDERS = [
+    { id: "gemini", label: "Gemini" },
+    { id: "claude", label: "Claude" },
+    { id: "minimax", label: "MiniMax" },
+    { id: "kali", label: "Kali" },
+  ];
+  let cachedSystemPromptsState = null;
+  let activeSystemPromptProvider = "gemini";
+  let systemPromptsInFlight = null;
+  let systemPromptsError = "";
+
+  function normalizeSystemPromptsResponse(res) {
+    if (!res || typeof res !== "object") return null;
+    const providers = res.providers && typeof res.providers === "object" ? res.providers : res;
+    if (!providers || typeof providers !== "object") return null;
+    return { providers };
+  }
+
+  async function fetchSystemPromptsState(force = false) {
+    if (!force && cachedSystemPromptsState) return cachedSystemPromptsState;
+    if (systemPromptsInFlight) return systemPromptsInFlight;
+    systemPromptsInFlight = (async () => {
+      try {
+        const res = await personaApiFetch("/_agy/system-prompts");
+        const norm = normalizeSystemPromptsResponse(res);
+        if (norm) {
+          cachedSystemPromptsState = norm;
+          systemPromptsError = "";
+        }
+        return cachedSystemPromptsState;
+      } catch (err) {
+        systemPromptsError = err?.message || "Failed to load system prompts";
+        return cachedSystemPromptsState;
+      } finally {
+        systemPromptsInFlight = null;
+      }
+    })();
+    return systemPromptsInFlight;
+  }
+
+  async function postSystemPromptAction(payload) {
+    const res = await personaApiFetch("/_agy/system-prompts", {
+      method: "POST",
+      body: payload,
+    });
+    if (res && res.ok === false) {
+      throw new Error(res.error || "System prompt update failed");
+    }
+    const norm = normalizeSystemPromptsResponse(res);
+    if (norm) {
+      cachedSystemPromptsState = norm;
+      systemPromptsError = "";
+    } else {
+      await fetchSystemPromptsState(true);
+    }
+    return cachedSystemPromptsState;
+  }
+
+  function buildSystemPromptsCard() {
+    const card = document.createElement("div");
+    card.className = "agy-card agy-sysprompt-card";
+    card.setAttribute("data-agy-sysprompt-card", "1");
+
+    const head = document.createElement("div");
+    head.className = "agy-sysprompt-head";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "agy-sysprompt-title-wrap";
+    const title = document.createElement("div");
+    title.className = "agy-sysprompt-title";
+    title.textContent = "System Prompts";
+    const sub = document.createElement("span");
+    sub.className = "agy-sysprompt-sub";
+    sub.textContent = "Inspect and override built-in system prompt lines per provider";
+    titleWrap.appendChild(title);
+    titleWrap.appendChild(sub);
+
+    const syncBadge = document.createElement("div");
+    syncBadge.className = "agy-sysprompt-sync-badge";
+    syncBadge.setAttribute("data-agy-sysprompt-sync", "1");
+
+    head.appendChild(titleWrap);
+    head.appendChild(syncBadge);
+    card.appendChild(head);
+
+    const tabsEl = document.createElement("div");
+    tabsEl.className = "agy-sysprompt-tabs";
+    tabsEl.setAttribute("role", "tablist");
+    card.appendChild(tabsEl);
+
+    const toolbar = document.createElement("div");
+    toolbar.className = "agy-sysprompt-toolbar";
+    card.appendChild(toolbar);
+
+    const addComposer = document.createElement("div");
+    addComposer.className = "agy-sysprompt-add-composer";
+    addComposer.hidden = true;
+    card.appendChild(addComposer);
+
+    const statusBar = document.createElement("div");
+    statusBar.className = "agy-sysprompt-status-bar";
+    statusBar.hidden = true;
+    card.appendChild(statusBar);
+
+    const listEl = document.createElement("div");
+    listEl.className = "agy-sysprompt-list";
+    card.appendChild(listEl);
+
+    let addOpen = false;
+    let busy = false;
+    let feedbackText = "";
+    let feedbackIsError = false;
+
+    const setFeedback = (text, isErr = false) => {
+      feedbackText = String(text || "");
+      feedbackIsError = Boolean(isErr);
+      statusBar.hidden = !feedbackText;
+      statusBar.textContent = feedbackText;
+      statusBar.setAttribute("data-error", feedbackIsError ? "1" : "0");
+    };
+
+    const getProviderEntry = (providerId) => {
+      const entry = cachedSystemPromptsState?.providers?.[providerId];
+      if (!entry || typeof entry !== "object") {
+        return {
+          provider: providerId,
+          builtinLines: [],
+          builtinHash: "",
+          updatedAt: "",
+          overrides: [],
+          appended: [],
+          effectiveLines: [],
+          resolvedLines: [],
+          overrideCount: 0,
+        };
+      }
+      const builtinLines = Array.isArray(entry.builtinLines) ? entry.builtinLines : [];
+      const overrides = Array.isArray(entry.overrides) ? entry.overrides : [];
+      const appended = Array.isArray(entry.appended) ? entry.appended : [];
+      const effectiveLines = Array.isArray(entry.effectiveLines)
+        ? entry.effectiveLines
+        : builtinLines.map((line, index) => {
+            const ov = overrides.find((o) => Number(o?.lineIndex) === index) || null;
+            const disabled = Boolean(ov?.disabled);
+            const modified = Boolean(ov && !disabled && ov.replacement !== undefined && ov.replacement !== null);
+            return {
+              index,
+              builtin: line,
+              effective: modified ? String(ov.replacement) : line,
+              modified,
+              disabled,
+              overrideId: ov?.id || "",
+            };
+          });
+      const overrideCount =
+        typeof entry.overrideCount === "number"
+          ? entry.overrideCount
+          : overrides.length + appended.length;
+      return {
+        provider: providerId,
+        builtinLines,
+        builtinHash: String(entry.builtinHash || ""),
+        updatedAt: String(entry.updatedAt || ""),
+        overrides,
+        appended,
+        effectiveLines,
+        resolvedLines: Array.isArray(entry.resolvedLines) ? entry.resolvedLines : [],
+        overrideCount,
+      };
+    };
+
+    const runAction = async (payload, okMsg) => {
+      if (busy) return;
+      busy = true;
+      setFeedback("Saving...", false);
+      try {
+        await postSystemPromptAction(payload);
+        setFeedback(okMsg || "Saved", false);
+      } catch (err) {
+        setFeedback(err?.message || "Failed to update system prompt", true);
+      } finally {
+        busy = false;
+        renderCard();
+      }
+    };
+
+    const renderAddComposer = () => {
+      addComposer.innerHTML = "";
+      addComposer.hidden = !addOpen;
+      if (!addOpen) return;
+
+      const input = document.createElement("textarea");
+      input.className = "agy-sysprompt-input";
+      input.rows = 2;
+      input.placeholder = `Append a new custom line to ${activeSystemPromptProvider} system prompt...`;
+      input.setAttribute("data-agy-sysprompt-append-input", "1");
+
+      const btnRow = document.createElement("div");
+      btnRow.className = "agy-sysprompt-add-actions";
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-primary";
+      saveBtn.textContent = "Append Line";
+      saveBtn.disabled = busy;
+      saveBtn.addEventListener("click", () => {
+        const text = input.value;
+        if (!text.trim()) {
+          setFeedback("Enter a non-empty line to append.", true);
+          return;
+        }
+        addOpen = false;
+        void runAction(
+          { action: "appendLine", provider: activeSystemPromptProvider, text },
+          "Appended custom line"
+        );
+      });
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "agy-sysprompt-btn";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", () => {
+        addOpen = false;
+        renderAddComposer();
+      });
+
+      input.addEventListener("keydown", (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          saveBtn.click();
+        }
+      });
+
+      btnRow.appendChild(saveBtn);
+      btnRow.appendChild(cancelBtn);
+      addComposer.appendChild(input);
+      addComposer.appendChild(btnRow);
+    };
+
+    const renderCard = () => {
+      const entry = getProviderEntry(activeSystemPromptProvider);
+      const shortHash = entry.builtinHash ? entry.builtinHash.slice(0, 8) : "unseen";
+      const customCount = entry.overrideCount;
+
+      syncBadge.innerHTML = "";
+      const dot = document.createElement("span");
+      dot.className = "agy-sysprompt-sync-dot";
+      dot.setAttribute("data-synced", entry.builtinHash ? "1" : "0");
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = `Auto-sync built-in defaults | ${shortHash} | ${customCount} custom`;
+      syncBadge.appendChild(dot);
+      syncBadge.appendChild(labelSpan);
+
+      tabsEl.innerHTML = "";
+      for (const prov of SYSTEM_PROMPT_PROVIDERS) {
+        const pEntry = getProviderEntry(prov.id);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "agy-sysprompt-tab";
+        btn.setAttribute("role", "tab");
+        btn.setAttribute("data-provider", prov.id);
+        const isActive = activeSystemPromptProvider === prov.id;
+        btn.setAttribute("data-active", isActive ? "true" : "false");
+        btn.setAttribute("aria-selected", isActive ? "true" : "false");
+
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = prov.label;
+        btn.appendChild(nameSpan);
+
+        if (pEntry.overrideCount > 0) {
+          const badge = document.createElement("span");
+          badge.className = "agy-sysprompt-tab-count";
+          badge.textContent = String(pEntry.overrideCount);
+          btn.appendChild(badge);
+        }
+
+        btn.addEventListener("click", () => {
+          activeSystemPromptProvider = prov.id;
+          addOpen = false;
+          setFeedback("", false);
+          renderCard();
+        });
+        tabsEl.appendChild(btn);
+      }
+
+      toolbar.innerHTML = "";
+      const leftTools = document.createElement("div");
+      leftTools.className = "agy-sysprompt-toolbar-group";
+
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-primary";
+      addBtn.setAttribute("data-agy-sysprompt-action", "add-line");
+      addBtn.textContent = addOpen ? "Close Composer" : "+ Add Line";
+      addBtn.disabled = busy;
+      addBtn.addEventListener("click", () => {
+        addOpen = !addOpen;
+        renderAddComposer();
+        addBtn.textContent = addOpen ? "Close Composer" : "+ Add Line";
+      });
+
+      const refreshBtn = document.createElement("button");
+      refreshBtn.type = "button";
+      refreshBtn.className = "agy-sysprompt-btn";
+      refreshBtn.textContent = "Refresh";
+      refreshBtn.disabled = busy;
+      refreshBtn.addEventListener("click", async () => {
+        busy = true;
+        setFeedback("Refreshing...", false);
+        await fetchSystemPromptsState(true);
+        busy = false;
+        setFeedback(systemPromptsError || "", Boolean(systemPromptsError));
+        renderCard();
+      });
+
+      leftTools.appendChild(addBtn);
+      leftTools.appendChild(refreshBtn);
+
+      const rightTools = document.createElement("div");
+      rightTools.className = "agy-sysprompt-toolbar-group";
+
+      const resetProviderBtn = document.createElement("button");
+      resetProviderBtn.type = "button";
+      resetProviderBtn.className = "agy-sysprompt-btn";
+      resetProviderBtn.setAttribute("data-agy-sysprompt-action", "reset-provider");
+      resetProviderBtn.textContent = "Reset Provider to Default";
+      resetProviderBtn.disabled = busy || customCount === 0;
+      resetProviderBtn.addEventListener("click", () => {
+        void runAction(
+          { action: "resetProvider", provider: activeSystemPromptProvider },
+          `Reset ${activeSystemPromptProvider} to built-in defaults`
+        );
+      });
+
+      const resetAllBtn = document.createElement("button");
+      resetAllBtn.type = "button";
+      resetAllBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-danger";
+      resetAllBtn.setAttribute("data-agy-sysprompt-action", "reset-all");
+      resetAllBtn.textContent = "Reset All";
+      const totalCustom = SYSTEM_PROMPT_PROVIDERS.reduce(
+        (sum, p) => sum + getProviderEntry(p.id).overrideCount,
+        0
+      );
+      resetAllBtn.disabled = busy || totalCustom === 0;
+      resetAllBtn.addEventListener("click", () => {
+        void runAction({ action: "resetAll" }, "Reset all providers to built-in defaults");
+      });
+
+      rightTools.appendChild(resetProviderBtn);
+      rightTools.appendChild(resetAllBtn);
+      toolbar.appendChild(leftTools);
+      toolbar.appendChild(rightTools);
+
+      renderAddComposer();
+
+      listEl.innerHTML = "";
+      if (!cachedSystemPromptsState && systemPromptsInFlight) {
+        const loading = document.createElement("div");
+        loading.className = "agy-sysprompt-empty";
+        loading.textContent = "Loading system prompts...";
+        listEl.appendChild(loading);
+        return;
+      }
+      if (!cachedSystemPromptsState && systemPromptsError) {
+        const errBox = document.createElement("div");
+        errBox.className = "agy-sysprompt-empty";
+        errBox.textContent = `Could not load system prompts: ${systemPromptsError}`;
+        listEl.appendChild(errBox);
+        return;
+      }
+
+      if (entry.effectiveLines.length === 0 && entry.appended.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-sysprompt-empty";
+        empty.textContent =
+          "No built-in lines captured for this provider yet. Built-in defaults auto-sync on the first live request, or click Add Line to append custom instructions now.";
+        listEl.appendChild(empty);
+        return;
+      }
+
+      for (const line of entry.effectiveLines) {
+        const idx = Number(line.index);
+        const isDisabled = Boolean(line.disabled);
+        const isModified = Boolean(line.modified) && !isDisabled;
+        const statusKey = isDisabled ? "disabled" : isModified ? "modified" : "default";
+        const statusLabel = isDisabled ? "Disabled" : isModified ? "Modified" : "Default";
+
+        const row = document.createElement("div");
+        row.className = "agy-sysprompt-row";
+        row.setAttribute("data-status", statusKey);
+        row.setAttribute("data-line-index", String(idx));
+
+        const meta = document.createElement("div");
+        meta.className = "agy-sysprompt-row-meta";
+
+        const metaLeft = document.createElement("div");
+        metaLeft.className = "agy-sysprompt-row-meta-left";
+        const num = document.createElement("span");
+        num.className = "agy-sysprompt-line-num";
+        num.textContent = `#${idx + 1}`;
+        const pill = document.createElement("span");
+        pill.className = "agy-sysprompt-pill";
+        pill.setAttribute("data-status", statusKey);
+        pill.textContent = statusLabel;
+        metaLeft.appendChild(num);
+        metaLeft.appendChild(pill);
+
+        const actions = document.createElement("div");
+        actions.className = "agy-sysprompt-row-actions";
+
+        const initialText = isDisabled
+          ? String(line.effective ?? line.builtin ?? "")
+          : String(line.effective ?? line.builtin ?? "");
+
+        const textarea = document.createElement("textarea");
+        textarea.className = "agy-sysprompt-input";
+        textarea.rows = Math.min(5, Math.max(1, Math.ceil((initialText.length || 1) / 88)));
+        textarea.value = initialText;
+        textarea.placeholder = "Edit system prompt line...";
+        textarea.disabled = busy;
+
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-primary";
+        saveBtn.textContent = "Save";
+        saveBtn.disabled = busy;
+        saveBtn.addEventListener("click", () => {
+          void runAction(
+            {
+              action: "setLine",
+              provider: activeSystemPromptProvider,
+              lineIndex: idx,
+              text: textarea.value,
+            },
+            `Saved line #${idx + 1}`
+          );
+        });
+
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "agy-sysprompt-btn";
+        toggleBtn.textContent = isDisabled ? "Enable" : "Disable";
+        toggleBtn.disabled = busy;
+        toggleBtn.addEventListener("click", () => {
+          void runAction(
+            {
+              action: "disableLine",
+              provider: activeSystemPromptProvider,
+              lineIndex: idx,
+              disabled: !isDisabled,
+            },
+            isDisabled ? `Enabled line #${idx + 1}` : `Disabled line #${idx + 1}`
+          );
+        });
+
+        const resetBtn = document.createElement("button");
+        resetBtn.type = "button";
+        resetBtn.className = "agy-sysprompt-btn";
+        resetBtn.textContent = "Reset";
+        resetBtn.disabled = busy || statusKey === "default";
+        resetBtn.addEventListener("click", () => {
+          void runAction(
+            {
+              action: "resetLine",
+              provider: activeSystemPromptProvider,
+              lineIndex: idx,
+            },
+            `Reset line #${idx + 1} to default`
+          );
+        });
+
+        textarea.addEventListener("keydown", (ev) => {
+          if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+            ev.preventDefault();
+            saveBtn.click();
+          }
+        });
+
+        actions.appendChild(saveBtn);
+        actions.appendChild(toggleBtn);
+        actions.appendChild(resetBtn);
+        meta.appendChild(metaLeft);
+        meta.appendChild(actions);
+
+        row.appendChild(meta);
+        row.appendChild(textarea);
+        listEl.appendChild(row);
+      }
+
+      entry.appended.forEach((app, appIdx) => {
+        const isDisabled = Boolean(app?.disabled);
+        const statusKey = isDisabled ? "disabled" : "appended";
+        const statusLabel = isDisabled ? "Disabled" : "Appended";
+
+        const row = document.createElement("div");
+        row.className = "agy-sysprompt-row";
+        row.setAttribute("data-status", statusKey);
+        row.setAttribute("data-appended-id", String(app?.id || ""));
+
+        const meta = document.createElement("div");
+        meta.className = "agy-sysprompt-row-meta";
+
+        const metaLeft = document.createElement("div");
+        metaLeft.className = "agy-sysprompt-row-meta-left";
+        const num = document.createElement("span");
+        num.className = "agy-sysprompt-line-num";
+        num.textContent = `+${appIdx + 1}`;
+        const pill = document.createElement("span");
+        pill.className = "agy-sysprompt-pill";
+        pill.setAttribute("data-status", statusKey);
+        pill.textContent = statusLabel;
+        metaLeft.appendChild(num);
+        metaLeft.appendChild(pill);
+
+        const actions = document.createElement("div");
+        actions.className = "agy-sysprompt-row-actions";
+
+        const appText = String(app?.text ?? "");
+        const textarea = document.createElement("textarea");
+        textarea.className = "agy-sysprompt-input";
+        textarea.rows = Math.min(5, Math.max(1, Math.ceil((appText.length || 1) / 88)));
+        textarea.value = appText;
+        textarea.placeholder = "Edit appended prompt line...";
+        textarea.disabled = busy;
+
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-primary";
+        saveBtn.textContent = "Save";
+        saveBtn.disabled = busy;
+        saveBtn.addEventListener("click", () => {
+          void runAction(
+            {
+              action: "appendLine",
+              provider: activeSystemPromptProvider,
+              id: app?.id,
+              text: textarea.value,
+              disabled: isDisabled,
+            },
+            `Saved appended line +${appIdx + 1}`
+          );
+        });
+
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "agy-sysprompt-btn";
+        toggleBtn.textContent = isDisabled ? "Enable" : "Disable";
+        toggleBtn.disabled = busy;
+        toggleBtn.addEventListener("click", () => {
+          void runAction(
+            {
+              action: "appendLine",
+              provider: activeSystemPromptProvider,
+              id: app?.id,
+              text: textarea.value,
+              disabled: !isDisabled,
+            },
+            isDisabled ? `Enabled appended line +${appIdx + 1}` : `Disabled appended line +${appIdx + 1}`
+          );
+        });
+
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "agy-sysprompt-btn agy-sysprompt-btn-danger";
+        removeBtn.textContent = "Reset";
+        removeBtn.title = "Remove appended line";
+        removeBtn.disabled = busy;
+        removeBtn.addEventListener("click", () => {
+          void runAction(
+            {
+              action: "removeAppended",
+              provider: activeSystemPromptProvider,
+              id: app?.id,
+            },
+            `Removed appended line +${appIdx + 1}`
+          );
+        });
+
+        textarea.addEventListener("keydown", (ev) => {
+          if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+            ev.preventDefault();
+            saveBtn.click();
+          }
+        });
+
+        actions.appendChild(saveBtn);
+        actions.appendChild(toggleBtn);
+        actions.appendChild(removeBtn);
+        meta.appendChild(metaLeft);
+        meta.appendChild(actions);
+
+        row.appendChild(meta);
+        row.appendChild(textarea);
+        listEl.appendChild(row);
+      });
+    };
+
+    renderCard();
+    void fetchSystemPromptsState(!cachedSystemPromptsState).then(() => {
+      renderCard();
     });
     return card;
   }
@@ -10115,6 +11170,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const panel = document.createElement("div");
     panel.id = MODELS_PERSONA_PANEL_ID;
     panel.appendChild(buildPersonaModCard());
+    panel.appendChild(buildSystemPromptsCard());
     insertPanelIntoNativeSettingsColumn(info.contentPane, panel, ["models"]);
   }
 
@@ -12643,15 +13699,21 @@ html.agy-custom-theme-active .agy-btn-primary {
     };
     for (let i = 0; i < mutations.length; i += 1) {
       const m = mutations[i];
+      if (m.type === "characterData" && m.target && m.target.nodeType === 3 && m.target.nodeValue && m.target.nodeValue.includes("[sticker:")) {
+        replaceStickerTokensInTextNode(m.target);
+        continue;
+      }
       if (m.type === "childList" && m.addedNodes && m.addedNodes.length > 0) {
         for (let j = 0; j < m.addedNodes.length; j += 1) {
           const n = m.addedNodes[j];
           if (n && n.nodeType === 1) {
             if (n.tagName === "IMG") {
               styleSticker(n);
-            } else if (n.firstElementChild) {
+            } else if (n.firstElementChild || (n.textContent && n.textContent.includes("[sticker:"))) {
               scanStickersInNode(n);
             }
+          } else if (n && n.nodeType === 3 && n.nodeValue && n.nodeValue.includes("[sticker:")) {
+            replaceStickerTokensInTextNode(n);
           }
         }
       }
@@ -12721,6 +13783,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   observer.observe(document.documentElement, {
     childList: true,
     subtree: true,
+    characterData: true,
   });
 
   function onFlyoutPointerGuard(ev) {

@@ -3,6 +3,8 @@
 /* Compact, non-interactive animated chat stickers (zero-delay pure CSS, zero border flash, zero flicker) */
 img[data-agy-sticker="1"],
 img[alt^="sticker" i],
+img[src^="sticker://" i],
+img[src*="/_agy/stickers/" i],
 img[src*="file_4486" i],
 img[src*="NekoWaifu" i],
 img[src*="agentic-patches/stickers" i],
@@ -240,9 +242,9 @@ body[data-theme="dark"] {
   overflow: visible;
   padding: 6px;
   border-radius: 12px;
-  background: var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface)));
+  background: var(--card, var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface))));
   color: var(--agy-theme-fg, var(--agy-m3-text));
-  border: 1px solid var(--agy-theme-border, var(--agy-m3-border));
+  border: 1px solid var(--border, var(--agy-theme-border, var(--agy-m3-border)));
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.34), 0 2px 8px rgba(0, 0, 0, 0.2);
   font-family: "Google Sans", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 13px;
@@ -4943,9 +4945,9 @@ html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstri
   overflow-y: auto;
   padding: 6px;
   border-radius: 12px;
-  background: var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface)));
+  background: var(--card, var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface))));
   color: var(--agy-theme-fg, var(--agy-m3-text));
-  border: 1px solid var(--agy-theme-border, var(--agy-m3-border));
+  border: 1px solid var(--border, var(--agy-theme-border, var(--agy-m3-border)));
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
   display: none;
   flex-direction: column;
@@ -5941,9 +5943,9 @@ html.agy-theme-light .agy-mm-mode-svg {
   max-width: min(260px, calc(100vw - 24px));
   padding: 4px;
   border-radius: 10px;
-  background: var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface)));
+  background: var(--card, var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface))));
   color: var(--agy-theme-fg, var(--agy-m3-text));
-  border: 1px solid var(--agy-theme-border, var(--agy-m3-border));
+  border: 1px solid var(--border, var(--agy-theme-border, var(--agy-m3-border)));
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28), 0 1px 4px rgba(0, 0, 0, 0.16);
   display: flex;
   flex-direction: column;
@@ -5957,7 +5959,7 @@ html.agy-theme-light .agy-mm-mode-svg {
 .agy-effort-flyout[data-agy-kali-flyout],
 .agy-effort-flyout[data-agy-kali-base-flyout] {
   width: max-content !important;
-  min-width: 252px !important;
+  min-width: min(252px, calc(100vw - 24px)) !important;
   max-width: min(380px, calc(100vw - 24px)) !important;
 }
 
@@ -6218,13 +6220,39 @@ html.agy-theme-light .agy-mm-mode-svg {
 /* ---- View Usage / model quota popout viewport height and scroll ---- */
 
 [data-testid="model-quota-panel"] {
-  max-height: min(76vh, 680px) !important;
+  min-width: min(440px, calc(100vw - 24px)) !important;
+  width: max-content !important;
+  max-width: min(560px, calc(100vw - 24px)) !important;
+  height: auto !important;
+  max-height: min(88vh, 840px) !important;
   overflow-y: auto !important;
+  overflow-x: visible !important;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   box-sizing: border-box;
 }
 
-[data-testid="model-quota-panel"] .overflow-y-auto.custom-scrollbar {
+[data-radix-popper-content-wrapper]:has([data-testid="model-quota-panel"]),
+[role="dialog"]:has([data-testid="model-quota-panel"]),
+[data-slot="popover-content"]:has([data-testid="model-quota-panel"]) {
+  width: max-content !important;
+  min-width: min(440px, calc(100vw - 24px)) !important;
+  max-width: min(560px, calc(100vw - 24px)) !important;
+  height: auto !important;
+  max-height: min(88vh, 840px) !important;
+  --radix-popover-content-available-height: min(88vh, 840px) !important;
+  --radix-popper-available-height: min(88vh, 840px) !important;
+  overflow: visible !important;
+}
+
+[data-testid="model-quota-panel"] svg {
+  flex-shrink: 0 !important;
+  overflow: visible !important;
+}
+
+[data-testid="model-quota-panel"] .overflow-y-auto,
+[data-testid="model-quota-panel"] .custom-scrollbar,
+[data-testid="model-quota-panel"] [class*="max-h-"] {
   max-height: none !important;
   overflow-y: visible !important;
 }
@@ -6243,14 +6271,15 @@ html.agy-theme-light .agy-mm-mode-svg {
   flex-shrink: 0;
 }
 
-/* ---- John Book native sidecar link styling ---- */
+/* ---- John Book & Swarm native sidecar link styling ---- */
 
 a[href^="sidecar://john-book"] {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
+  width: fit-content;
   padding: 0;
-  margin: 2px 0;
+  margin: 4px 0;
   border: none;
   border-radius: 0;
   background: transparent !important;
@@ -6265,6 +6294,14 @@ a[href^="sidecar://john-book"] {
   user-select: none;
   box-sizing: border-box;
   transition: opacity 140ms ease;
+}
+
+a[href^="sidecar://swarm"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  margin: 4px 0;
 }
 
 a[href^="sidecar://john-book"]::before {
@@ -6337,4 +6374,483 @@ html.agy-theme-light [data-agy-blunt-slash="1"][data-active="true"] {
   background-color: rgba(217, 119, 6, 0.12) !important;
   color: #b45309;
   box-shadow: inset 2px 0 0 rgba(234, 88, 12, 0.85);
+}
+
+/* ---- System Prompts line-by-line override UI ---- */
+
+#agy-models-persona-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.agy-card.agy-sysprompt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--card, var(--agy-theme-card, var(--agy-theme-surface, var(--agy-m3-surface))));
+  color: var(--agy-theme-fg, var(--agy-m3-text));
+  border: 1px solid var(--border, var(--agy-theme-border, var(--agy-m3-border)));
+  box-sizing: border-box;
+}
+
+.agy-sysprompt-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.agy-sysprompt-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agy-sysprompt-title {
+  font-size: var(--text-compact, 13px);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--agy-theme-fg, var(--agy-m3-text));
+}
+
+.agy-sysprompt-sub {
+  font-size: var(--text-sm, 12px);
+  line-height: 1.35;
+  color: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 78%, transparent);
+}
+
+.agy-sysprompt-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: var(--text-xs, 11px);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--agy-theme-fg, var(--agy-m3-text));
+  background: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 24%, transparent);
+  white-space: nowrap;
+}
+
+.agy-sysprompt-sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #f59e0b;
+}
+
+.agy-sysprompt-sync-dot[data-synced="1"] {
+  background: #22c55e;
+}
+
+.agy-sysprompt-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 16%, transparent);
+}
+
+.agy-sysprompt-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 7px;
+  font-size: var(--text-sm, 12px);
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  color: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 84%, transparent);
+  background: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 18%, transparent);
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.agy-sysprompt-tab:hover {
+  background: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 14%, transparent);
+  color: var(--agy-theme-fg, var(--agy-m3-text));
+}
+
+.agy-sysprompt-tab[data-active="true"] {
+  background: var(--agy-theme-accent, var(--agy-m3-accent));
+  color: var(--agy-theme-accent-fg, var(--agy-m3-accent-fg));
+  border-color: var(--agy-theme-accent, var(--agy-m3-accent));
+}
+
+.agy-sysprompt-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: color-mix(in srgb, currentColor 18%, transparent);
+  color: inherit;
+}
+
+.agy-sysprompt-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agy-sysprompt-toolbar-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.agy-sysprompt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: var(--text-xs, 11px);
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
+  color: var(--agy-theme-fg, var(--agy-m3-text));
+  background: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 24%, transparent);
+  transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+
+.agy-sysprompt-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 18%, transparent);
+  border-color: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 36%, transparent);
+}
+
+.agy-sysprompt-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.agy-sysprompt-btn-primary {
+  background: var(--agy-theme-accent, var(--agy-m3-accent));
+  color: var(--agy-theme-accent-fg, var(--agy-m3-accent-fg));
+  border-color: var(--agy-theme-accent, var(--agy-m3-accent));
+}
+
+.agy-sysprompt-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  background: var(--agy-theme-accent, var(--agy-m3-accent));
+  border-color: var(--agy-theme-accent, var(--agy-m3-accent));
+}
+
+.agy-sysprompt-btn-danger {
+  color: #fecaca;
+  background: rgba(220, 38, 38, 0.22);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.agy-sysprompt-btn-danger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.34);
+  border-color: rgba(248, 113, 113, 0.7);
+}
+
+html.agy-theme-light .agy-sysprompt-btn-danger {
+  color: #991b1b;
+  background: rgba(220, 38, 38, 0.1);
+  border-color: rgba(185, 28, 28, 0.35);
+}
+
+.agy-sysprompt-add-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--agy-theme-bg, var(--agy-m3-surface-subtle)) 76%, var(--agy-theme-fg, var(--agy-m3-text)) 6%);
+  border: 1px solid color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 22%, transparent);
+}
+
+.agy-sysprompt-add-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agy-sysprompt-status-bar {
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: var(--text-xs, 11px);
+  font-weight: 600;
+  color: var(--agy-theme-fg, var(--agy-m3-text));
+  background: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 22%, transparent);
+}
+
+.agy-sysprompt-status-bar[data-error="1"] {
+  color: #fecaca;
+  background: rgba(220, 38, 38, 0.24);
+  border-color: rgba(248, 113, 113, 0.5);
+}
+
+html.agy-theme-light .agy-sysprompt-status-bar[data-error="1"] {
+  color: #991b1b;
+  background: rgba(220, 38, 38, 0.12);
+  border-color: rgba(185, 28, 28, 0.35);
+}
+
+.agy-sysprompt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 440px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.agy-sysprompt-empty {
+  padding: 12px;
+  border-radius: 8px;
+  font-size: var(--text-sm, 12px);
+  line-height: 1.4;
+  color: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 82%, transparent);
+  background: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 7%, transparent);
+  border: 1px dashed color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 24%, transparent);
+}
+
+.agy-sysprompt-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--agy-theme-bg, var(--agy-m3-surface-subtle)) 80%, var(--agy-theme-fg, var(--agy-m3-text)) 5%);
+  border: 1px solid color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 20%, transparent);
+}
+
+.agy-sysprompt-row[data-status="disabled"] {
+  opacity: 0.72;
+}
+
+.agy-sysprompt-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.agy-sysprompt-row-meta-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agy-sysprompt-line-num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--text-xs, 11px);
+  font-weight: 700;
+  color: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 80%, transparent);
+}
+
+.agy-sysprompt-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  border: 1px solid transparent;
+}
+
+.agy-sysprompt-pill[data-status="default"] {
+  color: var(--agy-theme-fg, var(--agy-m3-text));
+  background: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 12%, transparent);
+  border-color: color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 24%, transparent);
+}
+
+.agy-sysprompt-pill[data-status="modified"] {
+  color: #fef08a;
+  background: rgba(202, 138, 4, 0.28);
+  border-color: rgba(250, 204, 21, 0.55);
+}
+
+.agy-sysprompt-pill[data-status="disabled"] {
+  color: #fecaca;
+  background: rgba(185, 28, 28, 0.28);
+  border-color: rgba(248, 113, 113, 0.55);
+}
+
+.agy-sysprompt-pill[data-status="appended"] {
+  color: #bbf7d0;
+  background: rgba(21, 128, 61, 0.28);
+  border-color: rgba(74, 222, 128, 0.55);
+}
+
+html.agy-theme-light .agy-sysprompt-pill[data-status="modified"] {
+  color: #854d0e;
+  background: rgba(234, 179, 8, 0.18);
+  border-color: rgba(161, 98, 7, 0.4);
+}
+
+html.agy-theme-light .agy-sysprompt-pill[data-status="disabled"] {
+  color: #991b1b;
+  background: rgba(220, 38, 38, 0.14);
+  border-color: rgba(185, 28, 28, 0.4);
+}
+
+html.agy-theme-light .agy-sysprompt-pill[data-status="appended"] {
+  color: #166534;
+  background: rgba(22, 163, 74, 0.14);
+  border-color: rgba(21, 128, 61, 0.4);
+}
+
+.agy-sysprompt-row-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.agy-sysprompt-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 34px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--text-xs, 12px);
+  line-height: 1.4;
+  color: var(--agy-theme-fg, var(--agy-m3-text));
+  background: color-mix(in srgb, var(--agy-theme-bg, var(--agy-m3-input-bg)) 86%, var(--agy-theme-fg, var(--agy-m3-text)) 6%);
+  border: 1px solid color-mix(in srgb, var(--agy-theme-fg, var(--agy-m3-text)) 30%, transparent);
+}
+
+.agy-sysprompt-input::placeholder {
+  color: color-mix(in srgb, var(--agy-theme-fg, #f8fafc) 78%, transparent);
+  opacity: 1;
+}
+
+.agy-sysprompt-input:focus {
+  outline: 2px solid color-mix(in srgb, var(--agy-theme-accent, var(--agy-m3-accent)) 45%, transparent);
+  border-color: var(--agy-theme-accent, var(--agy-m3-accent));
+}
+
+/* ---- Crisp text input and placeholder contrast (dark, Hot Pink, and light themes) ---- */
+
+.agy-sysprompt-input,
+.agy-input,
+.agy-select,
+.surface-composer-card textarea,
+.surface-composer-card input,
+[data-agy-role="composer"] textarea,
+[data-agy-role="composer"] input,
+[role="dialog"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+[role="dialog"] textarea,
+[role="dialog"] select,
+#agy-setup-modal input,
+#agy-setup-modal textarea,
+#agy-setup-modal select,
+#agy-add-account-modal input,
+#agy-add-account-modal textarea,
+#agy-add-account-modal select {
+  color: var(--agy-theme-fg, var(--agy-m3-text, #f8fafc));
+  caret-color: var(--agy-theme-fg, var(--agy-m3-text, #f8fafc));
+}
+
+.agy-sysprompt-input::placeholder,
+.agy-input::placeholder,
+.agy-select::placeholder,
+.surface-composer-card textarea::placeholder,
+.surface-composer-card input::placeholder,
+[data-agy-role="composer"] textarea::placeholder,
+[data-agy-role="composer"] input::placeholder,
+[role="dialog"] input::placeholder,
+[role="dialog"] textarea::placeholder,
+#agy-setup-modal input::placeholder,
+#agy-setup-modal textarea::placeholder,
+#agy-add-account-modal input::placeholder,
+#agy-add-account-modal textarea::placeholder,
+.surface-composer-card [data-placeholder]::before,
+[data-agy-role="composer"] [data-placeholder]::before {
+  opacity: 1;
+  color: color-mix(in srgb, var(--agy-theme-fg, #f8fafc) 78%, transparent);
+}
+
+html.agy-theme-light .agy-sysprompt-input,
+html.light .agy-sysprompt-input,
+html.agy-theme-light .agy-input,
+html.light .agy-input,
+html.agy-theme-light .agy-select,
+html.light .agy-select,
+html.agy-theme-light .surface-composer-card textarea,
+html.light .surface-composer-card textarea,
+html.agy-theme-light .surface-composer-card input,
+html.light .surface-composer-card input,
+html.agy-theme-light [data-agy-role="composer"] textarea,
+html.light [data-agy-role="composer"] textarea,
+html.agy-theme-light [data-agy-role="composer"] input,
+html.light [data-agy-role="composer"] input,
+html.agy-theme-light [role="dialog"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html.light [role="dialog"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html.agy-theme-light [role="dialog"] textarea,
+html.light [role="dialog"] textarea,
+html.agy-theme-light [role="dialog"] select,
+html.light [role="dialog"] select,
+html.agy-theme-light #agy-setup-modal input,
+html.light #agy-setup-modal input,
+html.agy-theme-light #agy-setup-modal textarea,
+html.light #agy-setup-modal textarea,
+html.agy-theme-light #agy-add-account-modal input,
+html.light #agy-add-account-modal input,
+html.agy-theme-light #agy-add-account-modal textarea,
+html.light #agy-add-account-modal textarea {
+  color: var(--agy-theme-fg, #111827);
+  caret-color: var(--agy-theme-fg, #111827);
+}
+
+html.agy-theme-light .agy-sysprompt-input::placeholder,
+html.light .agy-sysprompt-input::placeholder,
+html.agy-theme-light .agy-input::placeholder,
+html.light .agy-input::placeholder,
+html.agy-theme-light .agy-select::placeholder,
+html.light .agy-select::placeholder,
+html.agy-theme-light .surface-composer-card textarea::placeholder,
+html.light .surface-composer-card textarea::placeholder,
+html.agy-theme-light .surface-composer-card input::placeholder,
+html.light .surface-composer-card input::placeholder,
+html.agy-theme-light [data-agy-role="composer"] textarea::placeholder,
+html.light [data-agy-role="composer"] textarea::placeholder,
+html.agy-theme-light [data-agy-role="composer"] input::placeholder,
+html.light [data-agy-role="composer"] input::placeholder,
+html.agy-theme-light [role="dialog"] input::placeholder,
+html.light [role="dialog"] input::placeholder,
+html.agy-theme-light [role="dialog"] textarea::placeholder,
+html.light [role="dialog"] textarea::placeholder,
+html.agy-theme-light #agy-setup-modal input::placeholder,
+html.light #agy-setup-modal input::placeholder,
+html.agy-theme-light #agy-setup-modal textarea::placeholder,
+html.light #agy-setup-modal textarea::placeholder,
+html.agy-theme-light #agy-add-account-modal input::placeholder,
+html.light #agy-add-account-modal input::placeholder,
+html.agy-theme-light #agy-add-account-modal textarea::placeholder,
+html.light #agy-add-account-modal textarea::placeholder,
+html.agy-theme-light .surface-composer-card [data-placeholder]::before,
+html.light .surface-composer-card [data-placeholder]::before,
+html.agy-theme-light [data-agy-role="composer"] [data-placeholder]::before,
+html.light [data-agy-role="composer"] [data-placeholder]::before {
+  opacity: 1;
+  color: color-mix(in srgb, var(--agy-theme-fg, #1f2937) 72%, transparent);
 }

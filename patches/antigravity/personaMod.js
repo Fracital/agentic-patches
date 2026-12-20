@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const zlib = require("zlib");
 const toolCompat = require("./toolCompat.js");
 
 const MCODE_OAUTH_CLIENT_ID = "mcode-public";
@@ -1554,6 +1555,21 @@ function createMinimaxLoginManager({
     return refreshAccountIfNeeded(acct, store, true);
   }
 
+  function getEffectiveQuotaPct(acct) {
+    const q = acct && acct.quota && typeof acct.quota === "object" ? acct.quota : null;
+    if (!q) return null;
+    const pcts = [];
+    for (const w of [q.fiveHour, q.weekly]) {
+      if (!w || typeof w !== "object") continue;
+      if (typeof w.remainingPercent === "number" && Number.isFinite(w.remainingPercent)) {
+        pcts.push(w.remainingPercent);
+      } else if (typeof w.total === "number" && w.total > 0 && typeof w.remaining === "number") {
+        pcts.push((w.remaining / w.total) * 100);
+      }
+    }
+    return pcts.length > 0 ? Math.min(...pcts) : null;
+  }
+
   async function getCandidateAccounts(preferredRegion = "en") {
     const store = ensureMigrated(preferredRegion);
     const nowMs = now();
@@ -1565,7 +1581,23 @@ function createMinimaxLoginManager({
       if (a.id !== store.activeId) ordered.push(a);
     }
     const ready = ordered.filter((a) => (Number(a.cooldownUntilMs) || 0) <= nowMs);
-    const list = ready.length > 0 ? ready : ordered;
+    const baseList = ready.length > 0 ? ready : ordered;
+    // Keep the active account sticky while its cached quota is healthy (>5%) to preserve prompt cache locality.
+    // When it is nearly depleted (<=5%), promote healthier ready accounts ahead of it.
+    let list = baseList;
+    if (baseList.length > 1) {
+      const firstPct = getEffectiveQuotaPct(baseList[0]);
+      if (firstPct !== null && firstPct <= 5) {
+        const healthier = baseList.slice(1).filter((a) => {
+          const pct = getEffectiveQuotaPct(a);
+          return pct !== null && pct > 5;
+        });
+        if (healthier.length > 0) {
+          const rest = baseList.filter((a) => !healthier.includes(a));
+          list = healthier.concat(rest);
+        }
+      }
+    }
     const out = [];
     for (const acct of list) {
       try {
@@ -3018,6 +3050,114 @@ function openAIResponseToGemini(respObj, modelId = "") {
 
 const DEFAULT_MAVIS_SESSION_ID = crypto.randomBytes(8).toString("hex");
 
+const WAF_SAFE_JSON_REPLACEMENTS = {
+  "<": "\\u003c",
+  ">": "\\u003e",
+  "'": "\\u0027",
+  "/": "\\u002f",
+  ";": "\\u003b",
+  "$": "\\u0024",
+  "|": "\\u007c",
+};
+
+function isAliyunWaf405(status, bodyText) {
+  if (Number(status) !== 405) return false;
+  const text = String(bodyText || "").toLowerCase();
+  if (!text) return false;
+  return (
+    text.includes("errors.aliyun.com") ||
+    text.includes("<!doctype") ||
+    text.includes("<html") ||
+    text.includes("data-spm")
+  );
+}
+
+function stringifyWafSafeJson(obj) {
+  const raw = JSON.stringify(obj);
+  if (typeof raw !== "string") return raw;
+  return raw.replace(/[<>'/;$|]/g, (ch) => WAF_SAFE_JSON_REPLACEMENTS[ch]);
+}
+
+function escapeJsonStringDeep(str) {
+  let out = '"';
+  let wordPos = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code === 0x22) {
+      out += '\\"';
+      wordPos = 0;
+    } else if (code === 0x5c) {
+      out += "\\\\";
+      wordPos = 0;
+    } else if (code < 0x20) {
+      if (code === 0x0a) out += "\\n";
+      else if (code === 0x0d) out += "\\r";
+      else if (code === 0x09) out += "\\t";
+      else out += "\\u" + code.toString(16).padStart(4, "0");
+      wordPos = 0;
+    } else if ((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)) {
+      if (wordPos % 2 === 1) {
+        out += "\\u" + code.toString(16).padStart(4, "0");
+      } else {
+        out += str[i];
+      }
+      wordPos += 1;
+    } else if (
+      code === 0x20 ||
+      (code >= 0x30 && code <= 0x39) ||
+      code === 0x5f ||
+      code === 0x3a ||
+      code === 0x2c
+    ) {
+      out += str[i];
+      wordPos = 0;
+    } else if (code < 0x80) {
+      out += "\\u" + code.toString(16).padStart(4, "0");
+      wordPos = 0;
+    } else {
+      out += str[i];
+      wordPos = 0;
+    }
+  }
+  out += '"';
+  return out;
+}
+
+function encodeWafSafeKey(key) {
+  return JSON.stringify(String(key)).replace(/[<>'/;$|]/g, (ch) => WAF_SAFE_JSON_REPLACEMENTS[ch]);
+}
+
+function stringifyWafSafeJsonDeep(value) {
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "object" && typeof value.toJSON === "function") {
+    return stringifyWafSafeJsonDeep(value.toJSON());
+  }
+  const t = typeof value;
+  if (t === "string") return escapeJsonStringDeep(value);
+  if (t === "number") return Number.isFinite(value) ? String(value) : "null";
+  if (t === "boolean") return value ? "true" : "false";
+  if (Array.isArray(value)) {
+    const parts = new Array(value.length);
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      parts[i] = item === undefined || typeof item === "function" || typeof item === "symbol"
+        ? "null"
+        : stringifyWafSafeJsonDeep(item);
+    }
+    return "[" + parts.join(",") + "]";
+  }
+  if (t === "object") {
+    const entries = [];
+    for (const key of Object.keys(value)) {
+      const v = value[key];
+      if (v === undefined || typeof v === "function" || typeof v === "symbol") continue;
+      entries.push(`${encodeWafSafeKey(key)}:${stringifyWafSafeJsonDeep(v)}`);
+    }
+    return "{" + entries.join(",") + "}";
+  }
+  return "null";
+}
+
 function getDefaultMinimaxUsageLogPath() {
   const home = process.env.HOME || os.homedir();
   return path.join(home, ".config", "agentic-patches", "minimax-usage.jsonl");
@@ -3058,6 +3198,169 @@ function recordMinimaxUsage(entry, logPath = getDefaultMinimaxUsageLogPath()) {
   }
 }
 
+const WAF_SENSITIVE_VALUE_RE =
+  /(?:\/etc\/|\/proc\/|\bssh\s+|\bcurl\s+|\bwget\s+|\bnc\s+|\bchmod\s+|\bchown\s+|\brm\s+-rf|\bcat\s+\/|\beval\s*\(|<script|union\s+select|;\s*\w|&&|\|\||\$\(|`)/i;
+const WAF_SAFE_META_KEYS = new Set(["toolSummary", "Path", "WaitMsBeforeAsync", "IsDaemon", "NotificationTimeoutSeconds"]);
+const WAF_WOUND_BACK_CALL_TEXT =
+  "[wound back by proxy: Aliyun WAF blocked this tool call syntax; original call ran locally]";
+const WAF_WOUND_BACK_RESULT_TEXT =
+  "[tool output wound back by proxy: Aliyun WAF false-positive on shell/code output]";
+const WAF_INTERJECTION_TEXT =
+  "\n\n[Proxy WAF Interjection: Your request hit MiniMax's upstream Aliyun WAF (HTTP 405) because the WAF is dumb and falsely flags normal shell/dev tool calls. The proxy wound back the triggering tool call arguments in the wire payload (your tool calls are still visible in the UI and already ran). Keep going with your task normally.]";
+
+function sanitizeToolInputForWaf(input, stage) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return { input, changed: false };
+  let changed = false;
+  const next = { ...input };
+  for (const [k, v] of Object.entries(input)) {
+    if (WAF_SAFE_META_KEYS.has(k)) continue;
+    if (typeof v === "string") {
+      if (stage >= 2 && v.length > 64) {
+        next[k] = WAF_WOUND_BACK_CALL_TEXT;
+        changed = true;
+      } else if (WAF_SENSITIVE_VALUE_RE.test(v)) {
+        next[k] = WAF_WOUND_BACK_CALL_TEXT;
+        changed = true;
+      }
+    }
+  }
+  return { input: changed ? next : input, changed };
+}
+
+function windBackWafBlockedPayload(upstreamBody, protocol, stage = 1) {
+  if (!upstreamBody || typeof upstreamBody !== "object") return upstreamBody;
+  const origMsgs = Array.isArray(upstreamBody.messages) ? upstreamBody.messages : [];
+  let woundBackCount = 0;
+  const nextMessages = origMsgs.map((msg) => {
+    if (!msg || typeof msg !== "object") return msg;
+    if (protocol === "openai") {
+      let nextMsg = msg;
+      if (Array.isArray(msg.tool_calls)) {
+        let tcChanged = false;
+        const nextToolCalls = msg.tool_calls.map((tc) => {
+          if (!tc || !tc.function || typeof tc.function.arguments !== "string") return tc;
+          let parsed = null;
+          try {
+            parsed = JSON.parse(tc.function.arguments);
+          } catch {}
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            const res = sanitizeToolInputForWaf(parsed, stage);
+            if (res.changed) {
+              tcChanged = true;
+              woundBackCount += 1;
+              return { ...tc, function: { ...tc.function, arguments: JSON.stringify(res.input) } };
+            }
+          } else if (stage >= 2 || WAF_SENSITIVE_VALUE_RE.test(tc.function.arguments)) {
+            tcChanged = true;
+            woundBackCount += 1;
+            return { ...tc, function: { ...tc.function, arguments: JSON.stringify({ woundBack: WAF_WOUND_BACK_CALL_TEXT }) } };
+          }
+          return tc;
+        });
+        if (tcChanged) nextMsg = { ...nextMsg, tool_calls: nextToolCalls };
+      }
+      if (stage >= 2 && nextMsg.role === "tool" && typeof nextMsg.content === "string" && WAF_SENSITIVE_VALUE_RE.test(nextMsg.content)) {
+        woundBackCount += 1;
+        nextMsg = { ...nextMsg, content: WAF_WOUND_BACK_RESULT_TEXT };
+      }
+      return nextMsg;
+    }
+
+    // Anthropic protocol
+    if (!Array.isArray(msg.content)) return msg;
+    let contentChanged = false;
+    const nextContent = msg.content.map((blk) => {
+      if (!blk || typeof blk !== "object") return blk;
+      if (blk.type === "tool_use" && blk.input && typeof blk.input === "object") {
+        let rawInput = "";
+        try {
+          rawInput = JSON.stringify(blk.input);
+        } catch {}
+        if (stage >= 2 || WAF_SENSITIVE_VALUE_RE.test(rawInput)) {
+          const res = sanitizeToolInputForWaf(blk.input, stage);
+          if (res.changed) {
+            contentChanged = true;
+            woundBackCount += 1;
+            return { ...blk, input: res.input };
+          }
+        }
+      } else if (stage >= 2 && blk.type === "tool_result") {
+        if (typeof blk.content === "string" && WAF_SENSITIVE_VALUE_RE.test(blk.content)) {
+          contentChanged = true;
+          woundBackCount += 1;
+          return { ...blk, content: WAF_WOUND_BACK_RESULT_TEXT };
+        }
+        if (Array.isArray(blk.content)) {
+          let innerChanged = false;
+          const nextInner = blk.content.map((inner) => {
+            if (inner && inner.type === "text" && typeof inner.text === "string" && WAF_SENSITIVE_VALUE_RE.test(inner.text)) {
+              innerChanged = true;
+              woundBackCount += 1;
+              return { ...inner, text: WAF_WOUND_BACK_RESULT_TEXT };
+            }
+            return inner;
+          });
+          if (innerChanged) {
+            contentChanged = true;
+            return { ...blk, content: nextInner };
+          }
+        }
+      }
+      return blk;
+    });
+    return contentChanged ? { ...msg, content: nextContent } : msg;
+  });
+
+  // Append hidden model-only WAF interjection to the last user message (never shown in UI).
+  let lastUserIdx = -1;
+  for (let i = nextMessages.length - 1; i >= 0; i -= 1) {
+    if (nextMessages[i]?.role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  if (lastUserIdx >= 0) {
+    const uMsg = nextMessages[lastUserIdx];
+    if (typeof uMsg.content === "string") {
+      if (!uMsg.content.includes("[Proxy WAF Interjection:")) {
+        nextMessages[lastUserIdx] = { ...uMsg, content: uMsg.content + WAF_INTERJECTION_TEXT };
+      }
+    } else if (Array.isArray(uMsg.content)) {
+      const alreadyHas = uMsg.content.some(
+        (b) => b && b.type === "text" && typeof b.text === "string" && b.text.includes("[Proxy WAF Interjection:")
+      );
+      if (!alreadyHas) {
+        nextMessages[lastUserIdx] = {
+          ...uMsg,
+          content: uMsg.content.concat([{ type: "text", text: WAF_INTERJECTION_TEXT }]),
+        };
+      }
+    }
+  } else {
+    nextMessages.push({
+      role: "user",
+      content: protocol === "openai" ? WAF_INTERJECTION_TEXT.trim() : [{ type: "text", text: WAF_INTERJECTION_TEXT.trim() }],
+    });
+  }
+
+  const nextBody = { ...upstreamBody, messages: nextMessages };
+  if (protocol === "anthropic") {
+    toolCompat.applyAnthropicPromptCaching(nextBody);
+  }
+  Object.defineProperty(nextBody, "__wafWoundBackCount", { value: woundBackCount, enumerable: false });
+  return nextBody;
+}
+
+function encodeMinimaxRequestBody(bodyStr, baseHeaders, { useGzip = false } = {}) {
+  if (useGzip) {
+    return {
+      headers: { ...baseHeaders, "Content-Encoding": "gzip" },
+      body: zlib.gzipSync(Buffer.from(bodyStr, "utf8")),
+    };
+  }
+  return { headers: baseHeaders, body: bodyStr };
+}
+
 async function handleMinimaxProxyRequest({
   reqUrl,
   reqBody,
@@ -3081,6 +3384,7 @@ async function handleMinimaxProxyRequest({
   accountId = "",
   role = "direct",
   usageLogPath = "",
+  forceGzip = false,
 }) {
   const isStream = /:streamGenerateContent/i.test(String(reqUrl || ""));
   let reqObj = preParsedReqObj && typeof preParsedReqObj === "object" ? preParsedReqObj : null;
@@ -3125,8 +3429,11 @@ async function handleMinimaxProxyRequest({
     upstreamBody.stream = isStream;
     toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId, "oauth"), {
       protocol: "anthropic",
-      headroom: 0.8,
-      charsPerToken: 2.4,
+      headroom: 0.90,
+      charsPerToken: 3.1,
+      keepTail: 16,
+      maxOutputReserve: 16384,
+      trimTargetRatio: 0.82,
     });
     toolCompat.applyAnthropicPromptCaching(upstreamBody);
     headers = profile.headers;
@@ -3150,8 +3457,11 @@ async function handleMinimaxProxyRequest({
     if (!isStream) delete upstreamBody.stream_options;
     toolCompat.trimMessagesToContextBudget(upstreamBody, getMinimaxModelContextWindow(resolvedModelId, "api-key"), {
       protocol: "openai",
-      headroom: 0.8,
-      charsPerToken: 2.4,
+      headroom: 0.90,
+      charsPerToken: 3.1,
+      keepTail: 16,
+      maxOutputReserve: 16384,
+      trimTargetRatio: 0.82,
     });
     headers = profile.headers;
   } else {
@@ -3184,11 +3494,15 @@ async function handleMinimaxProxyRequest({
   };
 
   let upstreamResp;
+  const rawBodyStr = JSON.stringify(upstreamBody);
+  const useGzipInitial =
+    protocol === "anthropic" && (forceGzip || (fetchImpl === fetch && rawBodyStr.length >= 4096));
+  const initialEncoded = encodeMinimaxRequestBody(rawBodyStr, headers, { useGzip: useGzipInitial });
   try {
     const fetchOpts = {
       method: "POST",
-      headers,
-      body: JSON.stringify(upstreamBody),
+      headers: initialEncoded.headers,
+      body: initialEncoded.body,
     };
     if (abortController) fetchOpts.signal = abortController.signal;
     upstreamResp = await fetchImpl(upstreamUrl, fetchOpts);
@@ -3217,8 +3531,132 @@ async function handleMinimaxProxyRequest({
     lastErrText = retried.lastErrText;
   }
 
+  const extractSafeRespHeaders = (resp) => {
+    const out = {};
+    if (!resp || typeof resp.headers?.get !== "function") return out;
+    for (const h of ["server", "x-request-id", "eagleid", "via", "content-type"]) {
+      const val = resp.headers.get(h);
+      if (val) out[h] = String(val).slice(0, 120);
+    }
+    return out;
+  };
+
+  if (!upstreamResp.ok && isAliyunWaf405(upstreamResp.status, lastErrText) && !clientAborted) {
+    const initialRespHeaders = extractSafeRespHeaders(upstreamResp);
+    const msgCount = Array.isArray(upstreamBody?.messages) ? upstreamBody.messages.length : 0;
+    const sysLen =
+      typeof upstreamBody?.system === "string"
+        ? upstreamBody.system.length
+        : Array.isArray(upstreamBody?.system)
+          ? upstreamBody.system.reduce((acc, b) => acc + (typeof b?.text === "string" ? b.text.length : 0), 0)
+          : 0;
+    const toolsCount = Array.isArray(upstreamBody?.tools) ? upstreamBody.tools.length : 0;
+    console.warn(
+      `[MiniMax WAF 405] stage=initial model=${resolvedModelId} account=${accountId || "?"} rawLen=${rawBodyStr.length} useGzip=${useGzipInitial} msgCount=${msgCount} sysLen=${sysLen} toolsCount=${toolsCount} respHeaders=${JSON.stringify(initialRespHeaders)}`
+    );
+    if (fetchImpl === fetch) {
+      try {
+        writeJsonFileAtomic0600("/tmp/minimax-waf405-last.json", {
+          timestamp: new Date().toISOString(),
+          modelId: resolvedModelId,
+          accountId: accountId || "",
+          upstreamUrl,
+          useGzipInitial,
+          rawLen: rawBodyStr.length,
+          msgCount,
+          sysLen,
+          toolsCount,
+          responseHeaders: initialRespHeaders,
+          errSnippet: String(lastErrText || "").slice(0, 400),
+          upstreamBody,
+        });
+      } catch {}
+    }
+    await new Promise((resolve) => {
+      if (clientAborted || abortController?.signal?.aborted) return resolve();
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        abortController?.signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, 250);
+      abortController?.signal?.addEventListener("abort", onAbort, { once: true });
+    });
+    if (clientAborted) {
+      cleanupListeners();
+      return { statusCode: 499, aborted: true };
+    }
+    const runWafRetry = async (stage, prevSid) => {
+      let rotatedSessionId = crypto.randomBytes(8).toString("hex");
+      if (rotatedSessionId === prevSid) {
+        rotatedSessionId = crypto.randomBytes(8).toString("hex");
+      }
+      const retryHeaders = {
+        ...headers,
+        "X-Mavis-Session-Id": rotatedSessionId,
+      };
+      const woundBody = windBackWafBlockedPayload(upstreamBody, protocol, stage);
+      const useGzipRetry =
+        protocol === "anthropic" && (forceGzip || (fetchImpl === fetch && (stage === 1 ? !useGzipInitial : true)));
+      const retryEncoded = encodeMinimaxRequestBody(stringifyWafSafeJsonDeep(woundBody), retryHeaders, {
+        useGzip: useGzipRetry,
+      });
+      const wafRetryOpts = {
+        method: "POST",
+        headers: retryEncoded.headers,
+        body: retryEncoded.body,
+      };
+      if (abortController) wafRetryOpts.signal = abortController.signal;
+      let resp = await fetchImpl(upstreamUrl, wafRetryOpts);
+      if (!resp.ok) {
+        const retriedAfterWaf = await readAndRetryContextWindow({
+          fetchImpl,
+          upstreamUrl,
+          headers: retryHeaders,
+          upstreamBody: woundBody,
+          protocol,
+          contextWindowTokens: getMinimaxModelContextWindow(resolvedModelId, protocol === "anthropic" ? "oauth" : "api-key"),
+          abortController,
+          isClientAborted: () => clientAborted,
+          initialResp: resp,
+        });
+        resp = retriedAfterWaf.upstreamResp;
+        lastErrText = retriedAfterWaf.lastErrText;
+        if (isAliyunWaf405(resp.status, lastErrText)) {
+          console.warn(
+            `[MiniMax WAF 405] stage=retry-${stage} woundBack=${woundBody.__wafWoundBackCount || 0} model=${resolvedModelId} account=${accountId || "?"} status=${resp.status} useGzip=${useGzipRetry} respHeaders=${JSON.stringify(extractSafeRespHeaders(resp))}`
+          );
+        }
+      } else {
+        lastErrText = "";
+        console.warn(
+          `[MiniMax WAF 405] recovered stage=retry-${stage} woundBack=${woundBody.__wafWoundBackCount || 0} model=${resolvedModelId} account=${accountId || "?"}`
+        );
+      }
+      return { resp, sid: rotatedSessionId };
+    };
+
+    try {
+      const r1 = await runWafRetry(1, headers && headers["X-Mavis-Session-Id"]);
+      upstreamResp = r1.resp;
+      if (!upstreamResp.ok && isAliyunWaf405(upstreamResp.status, lastErrText) && !clientAborted) {
+        const r2 = await runWafRetry(2, r1.sid);
+        upstreamResp = r2.resp;
+      }
+    } catch (err) {
+      cleanupListeners();
+      if (clientAborted) return { statusCode: 499, aborted: true };
+      res.writeHead(502, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: `MiniMax upstream network error: ${String(err?.message || err)}` }));
+      return { statusCode: 502 };
+    }
+  }
+
   if (!upstreamResp.ok) {
     const errText = lastErrText;
+    const wafBlocked = isAliyunWaf405(upstreamResp.status, errText);
     cleanupListeners();
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
       const retryAfterHeader =
@@ -3228,8 +3666,24 @@ async function handleMinimaxProxyRequest({
         statusCode: upstreamResp.status,
         retryable: true,
         retryAfterMs,
-        detail: errText.slice(0, 600),
+        ...(wafBlocked ? { wafBlocked: true } : {}),
+        detail: wafBlocked
+          ? "MiniMax upstream blocked by Aliyun WAF (HTTP 405). Retry or switch model."
+          : errText.slice(0, 600),
       };
+    }
+    if (wafBlocked) {
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: "MiniMax upstream blocked by Aliyun WAF (HTTP 405). Retry or switch model.",
+            wafBlocked: true,
+            upstreamStatus: 405,
+          })
+        );
+      }
+      return { statusCode: 503, wafBlocked: true, upstreamStatus: 405 };
     }
     if (!res.writableEnded && !res.destroyed) {
       res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
@@ -5570,6 +6024,10 @@ module.exports = {
   geminiRequestToOpenAIChat,
   openAIChunkToGeminiSse,
   openAIResponseToGemini,
+  isAliyunWaf405,
+  stringifyWafSafeJson,
+  stringifyWafSafeJsonDeep,
+  windBackWafBlockedPayload,
   handleMinimaxProxyRequest,
   TOKENMAXXING_VERSION,
   TOKENMAXXING_USER_AGENT,

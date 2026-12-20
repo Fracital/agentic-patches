@@ -23,6 +23,57 @@ All remote tools call `enforceScope(host)` first and route HTTP traffic through 
 - `recon_port_banner`: bounded TCP connect and optional initial banner grab over an explicit host and port list (`node:net`, configurable timeout, max 64 ports per call).
 - `securitytrails_query`: SecurityTrails v1 API client (`domain_info`, `subdomains`, `dns_history`, `associated_domains`) using `SECURITYTRAILS_API_KEY`.
 - `report_export`: exports recorded session findings from the JSONL audit log into Markdown and SARIF 2.1.0 JSON (optionally writing `report.md` and `report.sarif.json` to `output_dir`).
+- `audit_site_holt`: audits an authorized site for proxy and transport fingerprints using the Lightspeed-style T1/T2 rubric (Holt API mode or direct local fetch mode).
+- `audit_script_inspect`: statically inspects a script or WASM binary for obfuscation and proxy transport markers (zero network when given `source` or `path`; enforces scope gate first when given `url`).
+
+### Site Auditor (`audit_site_holt` and `audit_script_inspect`)
+
+#### `audit_site_holt` arguments
+
+| Argument | Required | Default | Description |
+| --- | --- | --- | --- |
+| `url` | yes | - | Authorized `http://` or `https://` target URL to audit. |
+| `threshold` | no | `"strict"` | Blocking threshold preset: `"strict"` (`47`), `"balanced"` (`60`), or `"lenient"` (`75`). |
+| `nocache` | no | `false` | When `true`, bypasses the Holt filter API cache. |
+| `mode` | no | `"holt"` | `"holt"` posts to `https://fracit.al/_holt/api/filter/check` and feeds the response into `scoreSite` and `buildVerdict`. `"local"` fetches the page, inline/external scripts, and WASM directly through `proxyFetch`, runs `parsePage`, `inspectScriptContent`, and `inspectWasm`, then builds the verdict. |
+| `resume` | no | `false` | When `true`, continues a previously challenge-gated audit using the captured session cookies and resume headers. |
+
+#### `audit_script_inspect` arguments
+
+| Argument | Required | Default | Description |
+| --- | --- | --- | --- |
+| `source` | one of `source`, `path`, `url` | - | Raw JavaScript source text. Inspected statically with zero network access. |
+| `path` | one of `source`, `path`, `url` | - | Local script or `.wasm` file path. Read from disk and inspected with zero network access. |
+| `url` | one of `source`, `path`, `url` | - | Authorized remote script or `.wasm` URL. Calls `enforceScope(host)` before fetching. |
+
+#### T1 and T2 scoring rubric
+
+The auditor classifies targets using a two-tier rubric modeled on Lightspeed-style proxy filtering:
+
+- **Tier 1 (T1) hard signatures**: definitive proxy, transport, or web-unblocker markers such as `uv$config`, service-worker proxy bootstrap hooks, bare-mux/wisp transport identifiers, or known proxy WASM imports. A Tier 1 hit short-circuits scoring immediately and returns `verdict: "BLOCK"` with `score: 100` regardless of the configured threshold.
+- **Tier 2 (T2) weighted heuristics**: additive signals from HTML structure, obfuscation score, packer signatures, high-entropy string literals, iframe/script patterns, WASM sections/strings, and game/proxy indicators. Each detector contributes points to the cumulative score; when no T1 hit occurs, the verdict is `"BLOCK"` if the score meets or exceeds the active threshold and `"ALLOW"` otherwise.
+
+#### Threshold presets
+
+| Preset | Threshold score | Intended use |
+| --- | --- | --- |
+| `strict` | `47` | Default; flags sites with moderate proxy or obfuscation signals. |
+| `balanced` | `60` | Reduces false positives on obfuscated but non-proxy sites. |
+| `lenient` | `75` | Blocks only high-confidence proxy and transport fingerprints. |
+
+#### Verdict shape
+
+`audit_site_holt` returns a structured JSON object with:
+
+- `verdict`: `"ALLOW"`, `"BLOCK"`, `"CHALLENGE_GATED"`, or `"ERROR"` (non-2xx upstream responses return a structured verdict carrying `page.httpStatus` instead of throwing raw).
+- `summary`, `threshold`, `liveConfidence`, `tier1`, `proxy`, `game`, `trace`, `detectors`: scoring breakdown from `scoreSite` and `buildVerdict`.
+- `page`: `{ title, hostAfterRedirects, sizeBytes, latencyMs, httpStatus, parsed: { scripts, frames, wasm, links } }`.
+- `deobfuscationFindings`, `wasmFindings`, `reasons`, `remediation`: actionable findings and remediation notes.
+- `scope`: `{ domain, mode, grant_id, approver_email }` from `enforceScope`.
+
+#### Challenge-gated targets
+
+The auditor detects CAPTCHA, Turnstile, Anubis, and proof-of-work gates via `detectChallengeGate` and never attempts to solve or bypass them automatically. When a target is gated, `audit_site_holt` stores the session cookies and returns `verdict: "CHALLENGE_GATED"` with the gate kind, `challengeUrl`, and `resumeHeaders` in `challenge` and `reasons`. Complete the challenge in the visible browser, then re-run `audit_site_holt` with `resume: true` to continue on the post-challenge session state.
 
 ## Environment variables
 
@@ -87,4 +138,5 @@ Or register in an MCP client configuration:
 ```sh
 node --check patches/kali-mcp/server.mjs
 node --test patches/kali-mcp/test/kaliMcp.test.mjs
+node --test patches/kali-mcp/test/siteAuditor.test.mjs
 ```
