@@ -2819,8 +2819,8 @@ test("mainLive POST /native-context-menu builds Electron Menu, invokes popup, an
     },
   };
   const service = createHotMultiMonitorService(
-    { electronMod, utilsMod: { getHubWindows: () => [fakeWin] } },
-    { patchDir: tmpDir, writeStateFile: false }
+    { utilsMod: { getHubWindows: () => [fakeWin] } },
+    { patchDir: tmpDir, writeStateFile: false, electron: electronMod }
   );
   const { port } = await service.readyPromise;
   const token = service.getToken();
