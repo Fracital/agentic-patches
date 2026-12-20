@@ -5830,11 +5830,13 @@
       return;
     }
     lastAccountsRenderSig = nextSig;
+    const prevScrollTop = view.scrollTop || 0;
     const nextNode = buildAccountManagerContent({
       isSetupModal: false,
       onDone: () => renderAccountsViewContent(true),
     });
     view.replaceChildren(nextNode);
+    if (prevScrollTop > 0) view.scrollTop = prevScrollTop;
   }
 
   function buildModsManagerContent() {
@@ -9507,6 +9509,9 @@
     if (!view) {
       view = document.createElement("div");
       view.id = ACCOUNTS_VIEW_ID;
+    }
+    if (navInfo.modalRow?.style) {
+      navInfo.modalRow.style.minHeight = "0";
     }
     navInfo.contentPane.style.display = "none";
     navInfo.contentPane.dataset.agyHiddenByAccounts = "1";
