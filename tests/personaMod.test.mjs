@@ -3027,7 +3027,7 @@ test("handleMinimaxProxyRequest returns clean 503 or retryable wafBlocked when b
       return { ok: false, status: 405, text: async () => wafHtml };
     },
   });
-  assert.equal(calls1, 3);
+  assert.equal(calls1, 4);
   assert.equal(r503.statusCode, 503);
   assert.equal(r503.wafBlocked, true);
   assert.equal(r503.upstreamStatus, 405);
@@ -3060,7 +3060,7 @@ test("handleMinimaxProxyRequest returns clean 503 or retryable wafBlocked when b
       return { ok: false, status: 405, text: async () => wafHtml };
     },
   });
-  assert.equal(calls2, 3);
+  assert.equal(calls2, 4);
   assert.equal(rSkip.statusCode, 405);
   assert.equal(rSkip.retryable, true);
   assert.equal(rSkip.wafBlocked, true);
@@ -3304,4 +3304,193 @@ test("windBackWafBlockedPayload keeps tool_use visible, winds back offending arg
   // Stage 2: also winds back triggering tool_result content
   const s2 = personaMod.windBackWafBlockedPayload(body, "anthropic", 2);
   assert.ok(s2.messages[2].content[0].content.includes("wound back by proxy"));
+});
+
+test("windBackWafBlockedPayload recursively sanitizes nested tool args (edit_file.Edits)", () => {
+  const body = {
+    model: "MiniMax-M3.1-Flash",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "patch config" }] },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "call_edit_1",
+            name: "edit_file",
+            input: {
+              Path: "/home/dev/src/foo.js",
+              toolSummary: "Patch config loader",
+              Edits: [
+                {
+                  Target: "const x = 1;",
+                  Replacement: "ssh edge 'cat /etc/holywisp/holt.json'",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const s1 = personaMod.windBackWafBlockedPayload(body, "anthropic", 1);
+  assert.equal(s1.messages[1].content[0].input.Path, "/home/dev/src/foo.js");
+  assert.equal(s1.messages[1].content[0].input.toolSummary, "Patch config loader");
+  assert.equal(s1.messages[1].content[0].input.Edits[0].Target, "const x = 1;");
+  assert.ok(s1.messages[1].content[0].input.Edits[0].Replacement.includes("wound back by proxy"));
+  // Original untouched
+  assert.ok(body.messages[1].content[0].input.Edits[0].Replacement.startsWith("ssh edge"));
+});
+
+test("windBackWafBlockedPayload scrubs flattened tool_result text blocks in stage 1 and line-redacts prose in stage 2", () => {
+  const body = {
+    model: "MiniMax-M3.1-Flash",
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Intro line\nssh edge 'cat /etc/holywisp/holt.json'\nOutro line" },
+          { type: "text", text: "[Tool result (tool)]: ssh edge 'cat /etc/holywisp/holt.json'" },
+        ],
+      },
+      { role: "assistant", content: [{ type: "text", text: "ok" }] },
+      { role: "user", content: [{ type: "text", text: "keep going with /etc/hosts please" }] },
+    ],
+  };
+
+  const s1 = personaMod.windBackWafBlockedPayload(body, "anthropic", 1);
+  assert.ok(s1.messages[0].content[1].text.includes("wound back by proxy"));
+  assert.ok(s1.messages[0].content[0].text.includes("ssh edge"));
+
+  const s2 = personaMod.windBackWafBlockedPayload(body, "anthropic", 2);
+  assert.ok(s2.messages[0].content[0].text.includes("Intro line"));
+  assert.ok(s2.messages[0].content[0].text.includes("Outro line"));
+  assert.ok(s2.messages[0].content[0].text.includes("line wound back by proxy"));
+  // Final user message keeps its prose on stage 2 except matching line
+  assert.ok(s2.messages[2].content[0].text.includes("line wound back by proxy"));
+  // Stage 3 wipes non-final matching text block, keeps final user line-level
+  const s3 = personaMod.windBackWafBlockedPayload(body, "anthropic", 3);
+  assert.ok(s3.messages[0].content[0].text.includes("wound back by proxy"));
+  assert.ok(!s3.messages[0].content[0].text.includes("Intro line"));
+});
+
+test("handleMinimaxProxyRequest escalates to stage 3 and caches winning stage per conversation", async () => {
+  personaMod.clearWafSessionStageCache();
+  const makeMockRes = () => {
+    const chunks = [];
+    const headers = {};
+    return {
+      statusCode: 0,
+      writableEnded: false,
+      destroyed: false,
+      headersSent: false,
+      writeHead(code, h) {
+        this.statusCode = code;
+        this.headersSent = true;
+        Object.assign(headers, h || {});
+      },
+      write(c) {
+        chunks.push(Buffer.from(c));
+      },
+      end(c) {
+        if (c) chunks.push(Buffer.from(c));
+        this.writableEnded = true;
+      },
+      on() {},
+      off() {},
+      removeListener() {},
+      get body() {
+        return Buffer.concat(chunks).toString("utf8");
+      },
+    };
+  };
+
+  const okResponse = () => {
+    const data = {
+      id: "msg_ok",
+      type: "message",
+      role: "assistant",
+      model: "MiniMax-M3.1-Flash",
+      content: [{ type: "text", text: "done" }],
+      stop_reason: "end_turn",
+      usage: { input_tokens: 10, output_tokens: 5 },
+    };
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
+      async json() {
+        return data;
+      },
+      async text() {
+        return JSON.stringify(data);
+      },
+    };
+  };
+  const waf405Response = () => ({
+    ok: false,
+    status: 405,
+    headers: new Headers({ "content-type": "text/html" }),
+    async text() {
+      return "<!doctypehtml><html><title>405</title>https://errors.aliyun.com/images/TB1TpamHpXXXXaJXXXXeB7nYVXX-104-162.png</html>";
+    },
+  });
+
+  // Turn 1: initial + stage 1 + stage 2 return 405; stage 3 returns 200.
+  let callsTurn1 = 0;
+  const fetchTurn1 = async () => {
+    callsTurn1 += 1;
+    if (callsTurn1 <= 3) return waf405Response();
+    return okResponse();
+  };
+
+  const reqObj = {
+    request: {
+      contents: [
+        { role: "user", parts: [{ text: "run ssh edge 'cat /etc/holywisp/holt.json'" }] },
+        { role: "model", parts: [{ text: "working" }] },
+        { role: "user", parts: [{ text: "continue" }] },
+      ],
+    },
+  };
+
+  const res1 = makeMockRes();
+  const r1 = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqObj,
+    persona: null,
+    modelId: "MiniMax-M3.1-Flash",
+    authMode: "oauth",
+    accessToken: "tok_test",
+    res: res1,
+    fetchImpl: fetchTurn1,
+    conversationId: "conv-waf-cache-test",
+    enableWafStageCache: true,
+  });
+  assert.equal(r1.statusCode, 200);
+  assert.equal(callsTurn1, 4);
+
+  // Turn 2: cached stage 3 is applied up front, succeeds in 1 fetch call with 0 WAF 405s.
+  let callsTurn2 = 0;
+  const fetchTurn2 = async () => {
+    callsTurn2 += 1;
+    return okResponse();
+  };
+  const res2 = makeMockRes();
+  const r2 = await personaMod.handleMinimaxProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqObj,
+    persona: null,
+    modelId: "MiniMax-M3.1-Flash",
+    authMode: "oauth",
+    accessToken: "tok_test",
+    res: res2,
+    fetchImpl: fetchTurn2,
+    conversationId: "conv-waf-cache-test",
+    enableWafStageCache: true,
+  });
+  assert.equal(r2.statusCode, 200);
+  assert.equal(callsTurn2, 1);
+  personaMod.clearWafSessionStageCache();
 });

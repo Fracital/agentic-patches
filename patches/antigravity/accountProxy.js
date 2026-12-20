@@ -6699,7 +6699,7 @@ class AccountProxyManager {
                 conversationId,
                 accountId: acct.id || "",
                 role: requestRole,
-                skipWriteOnStatus: !isLast ? [429, 401, 405] : acct.authMode === "oauth" ? [429, 401] : [],
+                skipWriteOnStatus: !isLast ? [429, 401] : acct.authMode === "oauth" ? [429, 401] : [],
               });
               if (
                 !res.destroyed &&
@@ -6733,7 +6733,7 @@ class AccountProxyManager {
                       conversationId,
                       accountId: acct.id || "",
                       role: requestRole,
-                      skipWriteOnStatus: isLast ? [] : [429, 401, 405],
+                      skipWriteOnStatus: isLast ? [] : [429, 401],
                     });
                   }
                 } catch {}

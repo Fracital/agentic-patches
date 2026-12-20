@@ -17,6 +17,8 @@ import { applyOpenCodePatches, getOpenCodeStatus, restoreOpenCodePatches } from 
 import { runClaudeAccount } from "../patches/claude/claude-account.mjs";
 import { runBridgeCli } from "../patches/host-desktop-mcp/bridge.mjs";
 import { registerHostDesktopMcp } from "../patches/host-desktop-mcp/index.mjs";
+import { runDiagBridgeCli } from "../patches/host-diag-mcp/bridge.mjs";
+import { registerHostDiagMcp } from "../patches/host-diag-mcp/index.mjs";
 import { registerElectronChatMcp } from "../patches/electron-chat-mcp/index.mjs";
 
 function printHelp() {
@@ -49,6 +51,7 @@ Usage:
   agentic-patches agy-agents <list|get|whoami|send> ...
   agentic-patches claude-account <status|list|add|remove|switch|usage|sync> ...
   agentic-patches host-desktop <bridge|register> [--port 17420] [--tunnel <host>]
+  agentic-patches host-diag <bridge|register> [--port 17421] [--tunnel <host>] [--notify-conv <convId>]
 `);
 }
 
@@ -162,6 +165,7 @@ async function cmdApply(argv) {
   }
   if (!opencodeOnly) {
     results.hostDesktopMcp = registerHostDesktopMcp({ includeClaude: !agyOnly });
+    results.hostDiagMcp = registerHostDiagMcp({ includeClaude: !agyOnly });
     results.electronChatMcp = registerElectronChatMcp({ includeClaude: !agyOnly });
   }
   const cfg = loadConfig();
@@ -397,6 +401,15 @@ async function main() {
       return 0;
     }
     throw new Error(`Unknown host-desktop subcommand: ${sub}`);
+  }
+  if (cmd === "host-diag") {
+    const sub = rest[0] || "register";
+    if (sub === "bridge") return runDiagBridgeCli(rest.slice(1));
+    if (sub === "register") {
+      console.log(JSON.stringify(registerHostDiagMcp(), null, 2));
+      return 0;
+    }
+    throw new Error(`Unknown host-diag subcommand: ${sub}`);
   }
   throw new Error(`Unknown command: ${cmd}`);
 }
