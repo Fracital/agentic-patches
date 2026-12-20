@@ -106,17 +106,30 @@ export const HOST_DIAG_TOOLS = [
   {
     name: "host_diag_request_control",
     description:
-      "Request explicit user approval before switching from diagnostic-only mode to interactive host control (host-desktop-mcp). Never enables control automatically; returns a structured prompt with the exact command for the user to run and optionally sends a read-only desktop notification if the diag bridge is connected.",
+      "Request explicit user approval via a native desktop consent dialog (zenity/kdialog/yad) to launch a time-bounded host-desktop-mcp control bridge (127.0.0.1:17420). Never enables control without explicit user approval; falls back to returning the manual command if no dialog backend is available or the request is denied.",
     inputSchema: {
       type: "object",
       properties: {
         reason: { type: "string", description: "Clear explanation of why interactive control is needed." },
+        durationMin: {
+          type: "integer",
+          description: "Requested duration in minutes (1-60, default 15). Control auto-revokes when expired.",
+        },
         notifyDesktop: {
           type: "boolean",
-          description: "If true and the diag bridge is connected, show an informational desktop notification (default true).",
+          description: "If true and the dialog is unavailable, also show an informational desktop notification (default true).",
         },
       },
       required: ["reason"],
+    },
+  },
+  {
+    name: "host_diag_revoke_control",
+    description:
+      "Immediately revoke and stop any active consent-launched host-desktop-mcp control bridge session on the host.",
+    inputSchema: {
+      type: "object",
+      properties: {},
     },
   },
 ];
@@ -202,26 +215,70 @@ export function createHostDiagHandler({
       case "host_diag_request_control": {
         const reason = redactSecrets(String(args?.reason || "")).trim();
         if (!reason) throw new Error("reason is required for host_diag_request_control");
+        const durationMin = Math.max(1, Math.min(60, Math.round(Number(args?.durationMin) || 15)));
         let alreadyConnected = false;
         let desktopNotified = false;
+        let bridgeReachable = false;
+        let dialogRes = null;
         try {
           const ctrl = await client.call("diag_control_status", { controlPort });
+          bridgeReachable = true;
           alreadyConnected = Boolean(ctrl?.controlBridgeConnected);
-          if (args?.notifyDesktop !== false) {
+          if (alreadyConnected) {
+            return formatTextResult({
+              ok: true,
+              approved: true,
+              controlEnabled: true,
+              alreadyConnected: true,
+              controlPort,
+              message: "host-desktop-mcp control bridge is already running on the host.",
+            });
+          }
+          dialogRes = await client.call(
+            "diag_request_control_dialog",
+            { reason, durationMin, controlPort },
+            { timeoutMs: 70_000 }
+          );
+          if (dialogRes?.approved) {
+            return formatTextResult({
+              ok: true,
+              approved: true,
+              controlEnabled: true,
+              backend: dialogRes.backend || null,
+              controlPort: dialogRes.controlPort || controlPort,
+              durationMin: dialogRes.durationMin || durationMin,
+              expiresAt: dialogRes.expiresAt || null,
+              pid: dialogRes.pid || null,
+              starting: Boolean(dialogRes.starting),
+              message:
+                "User approved interactive desktop control via host dialog. You may now use host-desktop-mcp tools.",
+            });
+          }
+          if (dialogRes?.deniedReason === "no_dialog_backend" && args?.notifyDesktop !== false) {
             const n = await client.call("diag_notify_control_request", { reason }).catch(() => null);
             desktopNotified = Boolean(n?.notified);
           }
-        } catch {}
+        } catch {
+          if (bridgeReachable && args?.notifyDesktop !== false) {
+            const n = await client.call("diag_notify_control_request", { reason }).catch(() => null);
+            desktopNotified = Boolean(n?.notified);
+          }
+        }
         return formatTextResult({
           ok: true,
+          approved: false,
           controlEnabled: false,
           requiresUserApproval: true,
           alreadyConnected,
           desktopNotified,
+          deniedReason: dialogRes?.deniedReason || (bridgeReachable ? "dialog_failed" : "bridge_disconnected"),
           reason,
           promptToUser: `Permission request: I would like interactive control access on your host desktop to: ${reason}. If you approve, run: ${CONTROL_CONNECT_CMD}`,
           hostCommand: CONTROL_CONNECT_CMD,
         });
+      }
+      case "host_diag_revoke_control": {
+        return formatTextResult(await client.call("diag_revoke_control", {}));
       }
       default:
         throw new Error(`Unknown tool: ${name}`);

@@ -765,23 +765,49 @@
   function hideJohnBookArtifactPills(root = document) {
     if (!root || typeof root.querySelectorAll !== "function") return 0;
     let hidden = 0;
-    const candidates = root.querySelectorAll('button, [role="button"], a:not([href^="sidecar://"])');
+    const jbTextRe = /^(?:john\s*book(?:\.html)?|john-book(?:\.html)?)$/i;
+    const candidates = root.querySelectorAll(
+      'button, [role="button"], a:not([href^="sidecar://"]), [class*="rounded"][class*="border"]'
+    );
     for (let i = 0; i < candidates.length; i += 1) {
       const el = candidates[i];
       if (!el || el.getAttribute?.("data-agy-hidden-jb-artifact") === "1") continue;
+      if (el.closest?.('[data-agy-hidden-jb-artifact="1"]')) continue;
       if (el.closest?.('[data-agy-persona-list="1"], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-account-menu')) {
         continue;
       }
+      if (el.querySelector?.('a[href^="sidecar://"]')) continue;
       const txt = String(el.textContent || "").trim().replace(/\s+/g, " ");
-      if (!/^(?:john\s*book(?:\.html)?|john-book(?:\.html)?)$/i.test(txt)) continue;
+      if (!jbTextRe.test(txt)) continue;
       const hasCodeIcon = Boolean(
         el.querySelector?.("svg") || /\bcode\b/i.test(String(el.innerHTML || ""))
       );
       if (!hasCodeIcon) continue;
-      if (el.style?.setProperty) {
-        el.style.setProperty("display", "none", "important");
+
+      let target = el;
+      let cur = el.parentElement;
+      for (let depth = 0; depth < 4 && cur; depth += 1) {
+        const tag = String(cur.tagName || "").toUpperCase();
+        if (
+          cur === document.body ||
+          cur === document.documentElement ||
+          tag === "MAIN" ||
+          tag === "SECTION" ||
+          tag === "ARTICLE"
+        ) {
+          break;
+        }
+        if (cur.querySelector?.('a[href^="sidecar://"]')) break;
+        const pTxt = String(cur.textContent || "").trim().replace(/\s+/g, " ");
+        if (!jbTextRe.test(pTxt)) break;
+        target = cur;
+        cur = cur.parentElement;
       }
-      el.setAttribute?.("data-agy-hidden-jb-artifact", "1");
+
+      if (target.style?.setProperty) {
+        target.style.setProperty("display", "none", "important");
+      }
+      target.setAttribute?.("data-agy-hidden-jb-artifact", "1");
       hidden += 1;
     }
     return hidden;
@@ -6453,11 +6479,12 @@
     '<defs><linearGradient id="agy-mm-g" x1="0" y1="0" x2="1" y2="1">' +
     '<stop offset="0%" stop-color="#ff6b6b"/><stop offset="50%" stop-color="#e23b7c"/><stop offset="100%" stop-color="#7c3aed"/>' +
     "</linearGradient></defs>" +
-    '<rect x="2.5" y="9" width="2.6" height="6" rx="1.3" fill="url(#agy-mm-g)"/>' +
-    '<rect x="6.7" y="5.5" width="2.6" height="13" rx="1.3" fill="url(#agy-mm-g)"/>' +
-    '<rect x="10.9" y="8" width="2.6" height="8" rx="1.3" fill="url(#agy-mm-g)"/>' +
-    '<rect x="15.1" y="4" width="2.6" height="16" rx="1.3" fill="url(#agy-mm-g)"/>' +
-    '<rect x="19.3" y="8.5" width="2.6" height="7" rx="1.3" fill="url(#agy-mm-g)"/>' +
+    '<rect x="0.5" y="0.5" width="23" height="23" rx="5" fill="#000000"/>' +
+    '<rect x="3.5" y="9" width="2.4" height="6" rx="1.2" fill="url(#agy-mm-g)"/>' +
+    '<rect x="7.1" y="6" width="2.4" height="12" rx="1.2" fill="url(#agy-mm-g)"/>' +
+    '<rect x="10.7" y="8" width="2.4" height="8" rx="1.2" fill="url(#agy-mm-g)"/>' +
+    '<rect x="14.3" y="4.5" width="2.4" height="15" rx="1.2" fill="url(#agy-mm-g)"/>' +
+    '<rect x="17.9" y="8.5" width="2.4" height="7" rx="1.2" fill="url(#agy-mm-g)"/>' +
     "</svg>";
 
   const KALI_LOGO_SVG =

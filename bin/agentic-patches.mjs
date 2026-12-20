@@ -18,7 +18,12 @@ import { runClaudeAccount } from "../patches/claude/claude-account.mjs";
 import { runBridgeCli } from "../patches/host-desktop-mcp/bridge.mjs";
 import { registerHostDesktopMcp } from "../patches/host-desktop-mcp/index.mjs";
 import { runDiagBridgeCli } from "../patches/host-diag-mcp/bridge.mjs";
-import { registerHostDiagMcp } from "../patches/host-diag-mcp/index.mjs";
+import {
+  getHostDiagBridgeServiceStatus,
+  installHostDiagBridgeService,
+  registerHostDiagMcp,
+  uninstallHostDiagBridgeService,
+} from "../patches/host-diag-mcp/index.mjs";
 import { registerElectronChatMcp } from "../patches/electron-chat-mcp/index.mjs";
 
 function printHelp() {
@@ -51,7 +56,7 @@ Usage:
   agentic-patches agy-agents <list|get|whoami|send> ...
   agentic-patches claude-account <status|list|add|remove|switch|usage|sync> ...
   agentic-patches host-desktop <bridge|register> [--port 17420] [--tunnel <host>]
-  agentic-patches host-diag <bridge|register> [--port 17421] [--tunnel <host>] [--notify-conv <convId>]
+  agentic-patches host-diag <bridge|register|install-service|uninstall-service|status> [--port 17421] [--tunnel <host>] [--notify-conv <convId>]
 `);
 }
 
@@ -166,6 +171,14 @@ async function cmdApply(argv) {
   if (!opencodeOnly) {
     results.hostDesktopMcp = registerHostDesktopMcp({ includeClaude: !agyOnly });
     results.hostDiagMcp = registerHostDiagMcp({ includeClaude: !agyOnly });
+    try {
+      results.hostDiagMcp.service = installHostDiagBridgeService();
+    } catch (err) {
+      results.hostDiagMcp.service = {
+        installed: false,
+        error: String(err?.message || err),
+      };
+    }
     results.electronChatMcp = registerElectronChatMcp({ includeClaude: !agyOnly });
   }
   const cfg = loadConfig();
@@ -407,6 +420,23 @@ async function main() {
     if (sub === "bridge") return runDiagBridgeCli(rest.slice(1));
     if (sub === "register") {
       console.log(JSON.stringify(registerHostDiagMcp(), null, 2));
+      return 0;
+    }
+    if (sub === "install-service") {
+      const subArgs = rest.slice(1);
+      const tIdx = subArgs.indexOf("--tunnel");
+      const pIdx = subArgs.indexOf("--port");
+      const tunnelHost = tIdx !== -1 && subArgs[tIdx + 1] ? subArgs[tIdx + 1] : undefined;
+      const port = pIdx !== -1 && subArgs[pIdx + 1] ? Number(subArgs[pIdx + 1]) : undefined;
+      console.log(JSON.stringify(installHostDiagBridgeService({ tunnelHost, port, force: true }), null, 2));
+      return 0;
+    }
+    if (sub === "uninstall-service") {
+      console.log(JSON.stringify(uninstallHostDiagBridgeService(), null, 2));
+      return 0;
+    }
+    if (sub === "status") {
+      console.log(JSON.stringify(getHostDiagBridgeServiceStatus(), null, 2));
       return 0;
     }
     throw new Error(`Unknown host-diag subcommand: ${sub}`);

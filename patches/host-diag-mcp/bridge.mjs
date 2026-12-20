@@ -75,13 +75,31 @@ function notifyRemoteConversation(sshHost, convId, port) {
   });
 }
 
-function startReverseTunnelLoop({ sshHost, port, notifyConv, shouldStop }) {
+function startReverseTunnelLoop({ sshHost, port, tokenPath, notifyConv, shouldStop }) {
   let activeChild = null;
   let retryTimer = null;
   let backoffMs = 2000;
   let notifiedOnce = false;
 
-  const launch = () => {
+  const scheduleRetry = (reason) => {
+    if (shouldStop()) return;
+    console.error(`[host-diag-bridge] ${reason}; reconnecting in ${backoffMs}ms`);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      launch();
+    }, backoffMs);
+    backoffMs = Math.min(15000, backoffMs * 2);
+  };
+
+  const launch = async () => {
+    if (shouldStop()) return;
+    try {
+      await syncDiagTokenToRemoteHost(sshHost, tokenPath);
+      console.log(`[host-diag-bridge] token synced to ${sshHost}`);
+    } catch (err) {
+      scheduleRetry(`token sync to ${sshHost} failed: ${err?.message || err}`);
+      return;
+    }
     if (shouldStop()) return;
     const args = [
       "-N",
@@ -113,14 +131,7 @@ function startReverseTunnelLoop({ sshHost, port, notifyConv, shouldStop }) {
       activeChild = null;
       if (shouldStop()) return;
       if (Date.now() - startedAt > 30000) backoffMs = 2000;
-      console.error(
-        `[host-diag-bridge] reverse tunnel to ${sshHost} exited (code=${code}, signal=${signal}); reconnecting in ${backoffMs}ms`
-      );
-      retryTimer = setTimeout(() => {
-        retryTimer = null;
-        launch();
-      }, backoffMs);
-      backoffMs = Math.min(15000, backoffMs * 2);
+      scheduleRetry(`reverse tunnel to ${sshHost} exited (code=${code}, signal=${signal})`);
     });
   };
 
@@ -156,7 +167,7 @@ export async function runDiagBridgeCli(argv = process.argv.slice(2)) {
   const tunnelHost = getFlagValue(argv, "--tunnel");
   const notifyConv = getFlagValue(argv, "--notify-conv");
 
-  const bridge = await startHostDiagBridge({ port, tokenPath });
+  const bridge = await startHostDiagBridge({ port, tokenPath, tunnelHost: tunnelHost || "" });
   console.log(`[host-diag-bridge] listening on ${bridge.url} (loopback only, diagnostic-only)`);
   console.log(
     `[host-diag-bridge] auth token file: ${bridge.tokenPath} (${bridge.tokenCreated ? "created 0600" : "existing 0600"})`
@@ -166,12 +177,10 @@ export async function runDiagBridgeCli(argv = process.argv.slice(2)) {
   let tunnelHandle = null;
 
   if (tunnelHost) {
-    console.log(`[host-diag-bridge] syncing 0600 token to ${tunnelHost}:~/.local/state/agentic-patches/host-diag-token`);
-    await syncDiagTokenToRemoteHost(tunnelHost, bridge.tokenPath);
-    console.log(`[host-diag-bridge] token synced to ${tunnelHost}`);
     tunnelHandle = startReverseTunnelLoop({
       sshHost: tunnelHost,
       port: bridge.port,
+      tokenPath: bridge.tokenPath,
       notifyConv,
       shouldStop: () => stopping,
     });

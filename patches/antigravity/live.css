@@ -6854,3 +6854,8 @@ html.light [data-agy-role="composer"] [data-placeholder]::before {
   opacity: 1;
   color: color-mix(in srgb, var(--agy-theme-fg, #1f2937) 72%, transparent);
 }
+
+/* Keep hidden John Book artifact pill containers suppressed across React reconciles. */
+[data-agy-hidden-jb-artifact="1"] {
+  display: none !important;
+}

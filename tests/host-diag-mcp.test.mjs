@@ -11,7 +11,11 @@ import {
   redactSecrets,
   startHostDiagBridge,
 } from "../patches/host-diag-mcp/backend.mjs";
-import { registerHostDiagMcp } from "../patches/host-diag-mcp/index.mjs";
+import {
+  HOST_DIAG_SERVICE_NAME,
+  installHostDiagBridgeService,
+  registerHostDiagMcp,
+} from "../patches/host-diag-mcp/index.mjs";
 import { createHostDiagHandler } from "../patches/host-diag-mcp/server.mjs";
 
 function makeTempDir(prefix = "host-diag-test-") {
@@ -193,6 +197,127 @@ test("registerHostDiagMcp writes idempotently without clobbering existing MCP se
 
     const r2 = registerHostDiagMcp({ homeDir: tmp, includeClaude: false, nodeBin: "node" });
     assert.equal(r2.results[0].updated, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("diag_request_control_dialog denied never spawns control bridge", async () => {
+  const tmp = makeTempDir();
+  const tokenPath = path.join(tmp, "diag.token");
+  let spawned = 0;
+  const bridge = await startHostDiagBridge({
+    port: 0,
+    tokenPath,
+    tunnelHost: "wisp.baby",
+    promptConsentImpl: async () => ({ approved: false, deniedReason: "user_denied", backend: "zenity" }),
+    spawnControlImpl: () => {
+      spawned += 1;
+      return { pid: 12345, kill() {}, on() {} };
+    },
+  });
+  try {
+    const handler = createHostDiagHandler({ port: bridge.port, controlPort: 19997, tokenPath, allowSshFallback: false });
+    const res = await handler("host_diag_request_control", {
+      reason: "Test denial",
+      durationMin: 10,
+      notifyDesktop: false,
+    });
+    const parsed = JSON.parse(res.content[0].text);
+    assert.equal(parsed.approved, false);
+    assert.equal(parsed.controlEnabled, false);
+    assert.equal(parsed.deniedReason, "user_denied");
+    assert.equal(spawned, 0);
+  } finally {
+    await bridge.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("diag_request_control_dialog approved spawns managed bridge and revoke stops it", async () => {
+  const tmp = makeTempDir();
+  const tokenPath = path.join(tmp, "diag.token");
+  let spawnedArgs = null;
+  let killed = false;
+  const bridge = await startHostDiagBridge({
+    port: 0,
+    tokenPath,
+    tunnelHost: "wisp.baby",
+    promptConsentImpl: async () => ({ approved: true, backend: "zenity" }),
+    spawnControlImpl: (opts) => {
+      spawnedArgs = opts;
+      return {
+        pid: 42424,
+        kill() {
+          killed = true;
+        },
+        on() {},
+      };
+    },
+  });
+  try {
+    const handler = createHostDiagHandler({ port: bridge.port, controlPort: 19996, tokenPath, allowSshFallback: false });
+    const res = await handler("host_diag_request_control", {
+      reason: "Click retry button after consent",
+      durationMin: 5,
+      notifyDesktop: false,
+    });
+    const parsed = JSON.parse(res.content[0].text);
+    assert.equal(parsed.approved, true);
+    assert.equal(parsed.controlEnabled, true);
+    assert.equal(parsed.durationMin, 5);
+    assert.equal(parsed.pid, 42424);
+    assert.ok(parsed.expiresAt);
+    assert.deepEqual(spawnedArgs, { controlPort: 19996, tunnelHost: "wisp.baby" });
+
+    const rev = await handler("host_diag_revoke_control", {});
+    const revParsed = JSON.parse(rev.content[0].text);
+    assert.equal(revParsed.revoked, true);
+    assert.equal(revParsed.controlEnabled, false);
+    assert.equal(killed, true);
+  } finally {
+    await bridge.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("installHostDiagBridgeService writes valid systemd user unit and skips devbox", () => {
+  const tmp = makeTempDir();
+  try {
+    const skipped = installHostDiagBridgeService({ homeDir: tmp, platform: "linux", hostname: "devbox" });
+    assert.equal(skipped.skipped, true);
+    assert.equal(skipped.reason, "devbox_host");
+
+    const r1 = installHostDiagBridgeService({
+      homeDir: tmp,
+      platform: "linux",
+      hostname: "host",
+      enable: false,
+      nodeBin: "/usr/bin/node",
+      bridgeScriptPath: "/opt/agentic-patches/patches/host-diag-mcp/bridge.mjs",
+      port: 17421,
+      tunnelHost: "wisp.baby",
+    });
+    assert.equal(r1.installed, true);
+    assert.equal(r1.enabled, false);
+    assert.equal(r1.changed, true);
+    assert.equal(r1.serviceName, HOST_DIAG_SERVICE_NAME);
+    const unit = fs.readFileSync(r1.unitPath, "utf8");
+    assert.ok(unit.includes("ExecStart=/usr/bin/node /opt/agentic-patches/patches/host-diag-mcp/bridge.mjs --port 17421 --tunnel wisp.baby"));
+    assert.ok(unit.includes("Restart=always"));
+    assert.ok(unit.includes("WantedBy=default.target"));
+
+    const r2 = installHostDiagBridgeService({
+      homeDir: tmp,
+      platform: "linux",
+      hostname: "host",
+      enable: false,
+      nodeBin: "/usr/bin/node",
+      bridgeScriptPath: "/opt/agentic-patches/patches/host-diag-mcp/bridge.mjs",
+      port: 17421,
+      tunnelHost: "wisp.baby",
+    });
+    assert.equal(r2.changed, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

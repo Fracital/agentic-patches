@@ -2,15 +2,18 @@
  * host-diag-mcp backend: strictly read-only, loopback-only authenticated
  * diagnostic RPC collectors + HTTP bridge + client for host troubleshooting.
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
+const __diagDir = path.dirname(fileURLToPath(import.meta.url));
+const CONTROL_BRIDGE_SCRIPT_PATH = path.resolve(__diagDir, "..", "host-desktop-mcp", "bridge.mjs");
 
 export const DEFAULT_DIAG_BRIDGE_PORT = 17421;
 export const DEFAULT_CONTROL_BRIDGE_PORT = 17420;
@@ -35,6 +38,8 @@ export const ALLOWED_DIAG_METHODS = new Set([
   "diag_services",
   "diag_control_status",
   "diag_notify_control_request",
+  "diag_request_control_dialog",
+  "diag_revoke_control",
 ]);
 
 export const ALLOWED_LOG_SOURCES = new Set([
@@ -372,7 +377,233 @@ export async function notifyControlRequest(params = {}) {
   };
 }
 
-export async function dispatchDiagMethod(method, params = {}) {
+export async function promptControlConsent({
+  reason = "Agent requested interactive desktop control access.",
+  durationMin = 15,
+  timeoutMs = 60_000,
+} = {}) {
+  const safeReason = redactSecrets(String(reason || "")).trim().slice(0, 320);
+  const clampedMin = Math.max(1, Math.min(60, Math.round(Number(durationMin) || 15)));
+  const title = "Antigravity Desktop Control Request";
+  const body =
+    `An Antigravity agent is requesting interactive desktop control for up to ${clampedMin} minutes.\n\n` +
+    `Reason: ${safeReason}\n\n` +
+    `Allow launching host-desktop-mcp bridge (127.0.0.1:${DEFAULT_CONTROL_BRIDGE_PORT})?`;
+
+  const candidates = [
+    {
+      bin: "zenity",
+      args: [
+        "--question",
+        `--title=${title}`,
+        `--text=${body}`,
+        "--ok-label=Approve Control",
+        "--cancel-label=Deny",
+        "--width=440",
+      ],
+    },
+    {
+      bin: "kdialog",
+      args: [
+        "--title",
+        title,
+        "--yesno",
+        body,
+        "--yes-label",
+        "Approve Control",
+        "--no-label",
+        "Deny",
+      ],
+    },
+    {
+      bin: "yad",
+      args: [
+        "--question",
+        `--title=${title}`,
+        `--text=${body}`,
+        "--button=Deny:1",
+        "--button=Approve Control:0",
+        "--width=440",
+      ],
+    },
+  ];
+
+  for (const cand of candidates) {
+    const res = await new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      let child;
+      try {
+        child = spawn(cand.bin, cand.args, {
+          stdio: "ignore",
+          env: process.env,
+        });
+      } catch (err) {
+        done({ missing: err?.code === "ENOENT", error: err?.message || String(err) });
+        return;
+      }
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGTERM");
+        } catch {}
+        done({ timeout: true });
+      }, timeoutMs);
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        done({ missing: err?.code === "ENOENT", error: err?.message || String(err) });
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        done({ code });
+      });
+    });
+    if (res.missing) continue;
+    if (res.timeout) {
+      return { approved: false, deniedReason: "timeout", backend: cand.bin };
+    }
+    if (res.code === 0) {
+      return { approved: true, backend: cand.bin };
+    }
+    return { approved: false, deniedReason: "user_denied", backend: cand.bin };
+  }
+
+  return { approved: false, deniedReason: "no_dialog_backend", backend: null };
+}
+
+function defaultSpawnControlBridge({ controlPort = DEFAULT_CONTROL_BRIDGE_PORT, tunnelHost = "" } = {}) {
+  const args = [CONTROL_BRIDGE_SCRIPT_PATH, "--port", String(controlPort)];
+  if (tunnelHost) {
+    args.push("--tunnel", tunnelHost);
+  }
+  return spawn(process.execPath, args, {
+    stdio: "ignore",
+    env: process.env,
+  });
+}
+
+function createControlSessionManager({
+  tunnelHost = "",
+  promptConsentImpl = promptControlConsent,
+  spawnControlImpl = defaultSpawnControlBridge,
+} = {}) {
+  let active = null;
+
+  const clearTimer = (sess) => {
+    if (sess && sess.timer) {
+      clearTimeout(sess.timer);
+      sess.timer = null;
+    }
+  };
+
+  const stopSession = (sess) => {
+    if (!sess) return false;
+    clearTimer(sess);
+    if (active === sess) active = null;
+    try {
+      if (sess.child && typeof sess.child.kill === "function") {
+        sess.child.kill("SIGTERM");
+      }
+    } catch {}
+    return true;
+  };
+
+  return {
+    getState() {
+      if (!active) return { active: false };
+      return {
+        active: true,
+        controlPort: active.controlPort,
+        expiresAt: new Date(active.expiresAtMs).toISOString(),
+        durationMin: active.durationMin,
+        pid: active.child?.pid || null,
+        tunnelHost: active.tunnelHost || "",
+      };
+    },
+    async requestControlDialog({ reason = "", durationMin = 15, controlPort = DEFAULT_CONTROL_BRIDGE_PORT } = {}) {
+      const safeReason = redactSecrets(String(reason || "")).trim();
+      if (!safeReason) throw new Error("reason is required for diag_request_control_dialog");
+      const clampedMin = Math.max(1, Math.min(60, Math.round(Number(durationMin) || 15)));
+      const clampedPort =
+        Number.isInteger(Number(controlPort)) && Number(controlPort) >= 1 && Number(controlPort) <= 65535
+          ? Number(controlPort)
+          : DEFAULT_CONTROL_BRIDGE_PORT;
+
+      const consent = await promptConsentImpl({ reason: safeReason, durationMin: clampedMin });
+      if (!consent?.approved) {
+        return {
+          ok: true,
+          approved: false,
+          controlEnabled: false,
+          deniedReason: consent?.deniedReason || "user_denied",
+          backend: consent?.backend || null,
+          reason: safeReason,
+        };
+      }
+
+      if (active) {
+        stopSession(active);
+      }
+      const child = spawnControlImpl({ controlPort: clampedPort, tunnelHost });
+      const expiresAtMs = Date.now() + clampedMin * 60_000;
+      const sess = {
+        child,
+        controlPort: clampedPort,
+        durationMin: clampedMin,
+        expiresAtMs,
+        tunnelHost,
+        timer: null,
+      };
+      sess.timer = setTimeout(() => {
+        stopSession(sess);
+      }, clampedMin * 60_000);
+      if (typeof sess.timer.unref === "function") sess.timer.unref();
+      active = sess;
+
+      if (child && typeof child.on === "function") {
+        child.on("exit", () => {
+          clearTimer(sess);
+          if (active === sess) active = null;
+        });
+      }
+
+      let starting = false;
+      const waitUntil = Date.now() + 4000;
+      let ready = false;
+      while (Date.now() < waitUntil) {
+        const probe = await checkLoopbackPort(clampedPort, 250);
+        if (probe.reachable) {
+          ready = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      if (!ready) starting = true;
+
+      return {
+        ok: true,
+        approved: true,
+        controlEnabled: true,
+        backend: consent.backend || null,
+        controlPort: clampedPort,
+        durationMin: clampedMin,
+        expiresAt: new Date(expiresAtMs).toISOString(),
+        pid: child?.pid || null,
+        starting,
+      };
+    },
+    revoke() {
+      const wasActive = Boolean(active);
+      if (active) stopSession(active);
+      return { ok: true, revoked: wasActive, controlEnabled: false };
+    },
+  };
+}
+
+export async function dispatchDiagMethod(method, params = {}, context = {}) {
   if (!ALLOWED_DIAG_METHODS.has(method)) {
     const err = new Error(`Method not allowed on diagnostic-only bridge: ${method}`);
     err.statusCode = 403;
@@ -395,6 +626,14 @@ export async function dispatchDiagMethod(method, params = {}) {
       return collectControlStatus(Number(params?.controlPort) || DEFAULT_CONTROL_BRIDGE_PORT);
     case "diag_notify_control_request":
       return notifyControlRequest(params);
+    case "diag_request_control_dialog": {
+      const mgr = context?.controlSession || createControlSessionManager(context);
+      return mgr.requestControlDialog(params);
+    }
+    case "diag_revoke_control": {
+      const mgr = context?.controlSession || null;
+      return mgr ? mgr.revoke() : { ok: true, revoked: false, controlEnabled: false };
+    }
     default:
       throw new Error(`Unsupported diagnostic method: ${method}`);
   }
@@ -403,8 +642,16 @@ export async function dispatchDiagMethod(method, params = {}) {
 export function startHostDiagBridge({
   port = DEFAULT_DIAG_BRIDGE_PORT,
   tokenPath = DEFAULT_DIAG_TOKEN_PATH,
+  tunnelHost = "",
+  promptConsentImpl = promptControlConsent,
+  spawnControlImpl = defaultSpawnControlBridge,
 } = {}) {
   const { token, tokenPath: resolvedTokenPath, created } = ensureBridgeToken(tokenPath);
+  const controlSession = createControlSessionManager({
+    tunnelHost,
+    promptConsentImpl,
+    spawnControlImpl,
+  });
   const server = http.createServer((req, res) => {
     const sendJson = (status, body) => {
       res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -447,7 +694,7 @@ export function startHostDiagBridge({
           return;
         }
         try {
-          const result = await dispatchDiagMethod(method, parsed?.params || {});
+          const result = await dispatchDiagMethod(method, parsed?.params || {}, { controlSession, tunnelHost });
           sendJson(200, { ok: true, result });
         } catch (err) {
           const code = err?.statusCode || 400;
@@ -471,7 +718,10 @@ export function startHostDiagBridge({
         url: `http://127.0.0.1:${actualPort}`,
         tokenPath: resolvedTokenPath,
         tokenCreated: created,
-        close: () => new Promise((r) => server.close(() => r())),
+        close: () => {
+          controlSession.revoke();
+          return new Promise((r) => server.close(() => r()));
+        },
       });
     });
   });
@@ -541,8 +791,8 @@ export class HostDiagClient {
     return res.result;
   }
 
-  async call(method, params = {}) {
-    const res = await this._request("POST", "/rpc", { method, params }, 10000);
+  async call(method, params = {}, { timeoutMs = 10000 } = {}) {
+    const res = await this._request("POST", "/rpc", { method, params }, timeoutMs);
     return res.result;
   }
 
