@@ -7305,26 +7305,48 @@
     const orchSubNodes = document.querySelectorAll('[data-testid="model-selector-orchestrator-model"]');
     for (const sub of orchSubNodes) {
       const tNode = findFirstTextNode(sub);
-      if (!tNode) continue;
-      if (!activeInfo) {
-        if (sub.dataset?.agyOrigOrchSubText !== undefined) {
-          const lastOrchSub = sub.dataset.agyLastInjectedOrchSubText;
-          if (lastOrchSub !== undefined && tNode.nodeValue === lastOrchSub) {
-            tNode.nodeValue = sub.dataset.agyOrigOrchSubText;
+      if (tNode) {
+        if (!activeInfo) {
+          if (sub.dataset?.agyOrigOrchSubText !== undefined) {
+            const lastOrchSub = sub.dataset.agyLastInjectedOrchSubText;
+            if (lastOrchSub !== undefined && tNode.nodeValue === lastOrchSub) {
+              tNode.nodeValue = sub.dataset.agyOrigOrchSubText;
+            }
+            delete sub.dataset.agyOrigOrchSubText;
           }
-          delete sub.dataset.agyOrigOrchSubText;
+          if (sub.dataset?.agyLastInjectedOrchSubText !== undefined) {
+            delete sub.dataset.agyLastInjectedOrchSubText;
+          }
+        } else {
+          if (sub.dataset.agyOrigOrchSubText === undefined && tNode.nodeValue) {
+            sub.dataset.agyOrigOrchSubText = tNode.nodeValue;
+          }
+          if (tNode.nodeValue !== activeInfo.label) {
+            tNode.nodeValue = activeInfo.label;
+          }
+          sub.dataset.agyLastInjectedOrchSubText = activeInfo.label;
         }
-        if (sub.dataset?.agyLastInjectedOrchSubText !== undefined) {
-          delete sub.dataset.agyLastInjectedOrchSubText;
+      }
+      const orchRow = sub.closest?.(
+        '[data-testid="model-selector-orchestrator"], [data-testid="orchestrator-picker-row"], [role="menuitem"], button'
+      );
+      const orchImgs = orchRow?.querySelectorAll?.('img[data-testid="model-selector-icon"], img') || [];
+      for (const ic of orchImgs) {
+        if (!activeInfo) {
+          if (ic.dataset?.agyOrigSrc !== undefined) {
+            if (ic.getAttribute("src") !== ic.dataset.agyOrigSrc) {
+              ic.setAttribute("src", ic.dataset.agyOrigSrc);
+            }
+            delete ic.dataset.agyOrigSrc;
+          }
+        } else if (activeInfo.logoDataUri) {
+          if (ic.dataset.agyOrigSrc === undefined) {
+            ic.dataset.agyOrigSrc = ic.getAttribute("src") || "";
+          }
+          if (ic.getAttribute("src") !== activeInfo.logoDataUri) {
+            ic.setAttribute("src", activeInfo.logoDataUri);
+          }
         }
-      } else {
-        if (sub.dataset.agyOrigOrchSubText === undefined && tNode.nodeValue) {
-          sub.dataset.agyOrigOrchSubText = tNode.nodeValue;
-        }
-        if (tNode.nodeValue !== activeInfo.label) {
-          tNode.nodeValue = activeInfo.label;
-        }
-        sub.dataset.agyLastInjectedOrchSubText = activeInfo.label;
       }
     }
 
@@ -7513,20 +7535,10 @@
     }
 
     for (const ic of nativeImgs) {
-      if (isOrchestrator) {
-        // Keep the native Orchestrator icon when Orchestrator is active.
-        if (ic.dataset?.agyOrigSrc !== undefined) {
-          if (ic.getAttribute("src") !== ic.dataset.agyOrigSrc) {
-            ic.setAttribute("src", ic.dataset.agyOrigSrc);
-          }
-          delete ic.dataset.agyOrigSrc;
-        }
-        continue;
-      }
       if (ic.dataset.agyOrigSrc === undefined) {
         ic.dataset.agyOrigSrc = ic.getAttribute("src") || "";
       }
-      if (ic.getAttribute("src") !== activeInfo.logoDataUri) {
+      if (activeInfo.logoDataUri && ic.getAttribute("src") !== activeInfo.logoDataUri) {
         ic.setAttribute("src", activeInfo.logoDataUri);
       }
     }

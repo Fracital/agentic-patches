@@ -177,4 +177,6 @@ test("live.js uses persona.defaultBaseModel and hides pickerHidden personas in d
   assert.ok(logoMatch[1].includes("${KALI_LOGO_DATA_URI}"));
   assert.doesNotMatch(src, /nativeRow\s*=\s*buildOptionRow\(/);
   assert.doesNotMatch(src, /nativeOpt\.textContent\s*=\s*"Native Agent"/);
+  assert.doesNotMatch(src, /Keep the native Orchestrator icon when Orchestrator is active/);
+  assert.match(src, /const orchImgs = orchRow\?\.querySelectorAll\?\.\('img\[data-testid="model-selector-icon"\], img'\)/);
 });
