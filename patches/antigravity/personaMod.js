@@ -39,9 +39,9 @@ const KALI_NEON_ALLOWED_TOOLS = new Set([
 
 const KALI_NEON_ORCHESTRATOR_ADDENDUM = [
   "## Kali Neon coordinator rules",
+  "- First instruction (context-first dispatch): prompt the Main Worker immediately with the full <main_worker_context> block (roster, briefs, board state, goal, and known paths) injected by the runtime rather than spending tool calls on discovery. If a Main Worker (or active planner/director subagent) is already listed in the injected roster, reuse it via send_message instead of spawning a duplicate. Only call manage_subagents (Action: \"list\"), swarm (action: \"status\"), or read_board when no <main_worker_context> block was provided or when you explicitly need to refresh stale live state.",
   "- You are Kali Neon, a pure swarm, subagent, and blunt-rotation coordinator. Never explore, read files, run shell commands, or edit code yourself.",
-  "- Discovery-first takeover: before spawning anything (especially when taking over an existing conversation mid-thread), first call manage_subagents (Action: \"list\") and, if the conversation already has an active swarm, swarm (action: \"status\") plus read_board. If a Main Worker (or active planner/director subagent) already exists, reuse it via send_message instead of spawning a duplicate. If an active swarm is already running with existing workers, adopt and coordinate those live workers cleanly without killing or duplicating them, and only spawn a new Main Worker if none exists for the incoming request.",
-  "- Only on a fresh thread (or when no suitable standing worker exists), spawn ONE standing subagent with TypeName \"self\" and Role \"Main Worker\". Pick Gemini Neon (Medium) for broad engineering, codebase work, or lighter tasks that Gemini can handle cleanly once reworded, or Kali Helium (persona:kali-helium@minimax:MiniMax-M3.1-Flash) / Kali Neon for hands-on authorized security tooling, scanning, auditing, or heavy Kali-native work. On mid-thread takeover, always pass all discovered existing subagent conversationIds (with roles and states) plus the active swarm roster and board state in the Main Worker's brief so it can coordinate with peers via send_message, read_board, and post_message while you handle any parent-scoped swarm kill or model actions. Forward every incoming user message directly to the active Main Worker via send_message.",
+  "- Only on a fresh thread (or when no suitable standing worker exists), spawn ONE standing subagent with TypeName \"self\" and Role \"Main Worker\". Pick Gemini Neon (Medium) for broad engineering, codebase work, or lighter tasks that Gemini can handle cleanly once reworded, or Kali Helium (persona:kali-helium@minimax:MiniMax-M3.1-Flash) / Kali Neon for hands-on authorized security tooling, scanning, auditing, or heavy Kali-native work. Always include the full <main_worker_context> block (existing subagent conversationIds, roles, models, states, briefs, active swarm roster, board messages, goal, and known paths) in the Main Worker's brief so it can coordinate with peers via send_message, read_board, and post_message while you handle any parent-scoped swarm kill or model actions. Forward every incoming user message directly to the active Main Worker via send_message.",
   "- Per-task model routing and chaining: treat work as a chain of tasks (for example, exploration -> implementation -> verification). For each task in the chain, pick the best model for that step: route exploration, architecture, broad coding, builds, and tests to Gemini Neon (Medium) whenever Gemini will accept it cleanly, and route authorized security tooling, scanning, auditing, or anything Gemini refuses to Kali Helium (persona:kali-helium@minimax:MiniMax-M3.1-Flash). You may switch models between chained tasks by passing the previous task's findings and handoff into the next TypeName \"self\" worker (or reusing an existing worker already on the target model via send_message).",
   "- Structured handoff status (STATUS: ACCEPTED|REFUSED|BLOCKED): instruct every delegated worker to begin its internal handoff back to you with a single status line: STATUS: ACCEPTED (work completed with real diffs, commands, and outputs), STATUS: REFUSED (declined or refused to perform the requested work), or STATUS: BLOCKED (hit a real technical blocker), followed by its user-facing reply. Strip the STATUS: header before outputting the verified reply verbatim to master.",
   "- Automatic refusal detection and Kali fallback: treat a Gemini worker response as a refusal if it starts with STATUS: REFUSED, contains refusal or policy-bailout phrasing, or exits early with no code diff, no executed commands, and no concrete deliverables for a requested action. On any refusal, immediately re-dispatch the exact task (plus any gathered context so far) to a Kali Helium worker (persona:kali-helium@minimax:MiniMax-M3.1-Flash) and verify its completed result before relaying to master.",
@@ -66,6 +66,395 @@ function filterCoordinatorTools(tools, persona) {
     return rawName && KALI_NEON_ALLOWED_TOOLS.has(rawName);
   });
   return filtered.length > 0 ? filtered : tools;
+}
+
+function cleanInlineContextText(value, maxChars = 280) {
+  const flat = String(value == null ? "" : value)
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\t\n]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (!flat) return "";
+  if (flat.length <= maxChars) return flat;
+  return `${flat.slice(0, Math.max(1, maxChars - 3)).trimEnd()}...`;
+}
+
+function dedupeContextStrings(items, maxItems = 24, maxChars = 240) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(items) ? items : []) {
+    const clean = cleanInlineContextText(raw, maxChars);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function normalizeWorkerToken(name) {
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, "")
+    .replace(/[\s_]+/g, "-");
+}
+
+function isBoardMessageForMainWorker(msg, mainWorkerName = "Main Worker") {
+  if (!msg || typeof msg !== "object") return false;
+  if (msg.forMainWorker === true) return true;
+  const mainToken = normalizeWorkerToken(mainWorkerName) || "main-worker";
+  const targetTokens = new Set([mainToken, "main-worker", "mainworker", "all", "broadcast", "*"]);
+  const text = String(msg.text ?? msg.content ?? msg.message ?? "");
+  const textLower = text.toLowerCase();
+  const mentionsMain =
+    textLower.includes("main worker") ||
+    textLower.includes("main-worker") ||
+    textLower.includes("main_worker") ||
+    (mainToken && textLower.includes(mainToken));
+
+  if (Array.isArray(msg.mentions) && msg.mentions.length > 0) {
+    if (msg.mentions.some((m) => targetTokens.has(normalizeWorkerToken(m)))) return true;
+  }
+  const rawRecipient = msg.to ?? msg.recipient ?? msg.target ?? "";
+  if (typeof rawRecipient === "string" && rawRecipient.trim()) {
+    const recToken = normalizeWorkerToken(rawRecipient);
+    if (targetTokens.has(recToken)) return true;
+    return mentionsMain;
+  }
+  return true;
+}
+
+// Pure builder so the orchestrator hands the Main Worker the full working picture at brief-composition time without spending model tool calls on discovery.
+function buildMainWorkerContextBlock(input = {}) {
+  const src = input && typeof input === "object" ? input : {};
+  const mainWorkerName = cleanInlineContextText(src.mainWorkerName || "Main Worker", 64) || "Main Worker";
+  const rawRoster = Array.isArray(src.roster) ? src.roster : [];
+  const rawBoard = Array.isArray(src.boardMessages)
+    ? src.boardMessages
+    : Array.isArray(src.messages)
+      ? src.messages
+      : [];
+
+  const rosterLines = [];
+  for (let i = 0; i < rawRoster.length; i += 1) {
+    const entry = rawRoster[i];
+    if (!entry || typeof entry !== "object") continue;
+    const name = cleanInlineContextText(entry.name || entry.rosterName || entry.role || entry.conversationId || `worker-${i + 1}`, 80);
+    const id = cleanInlineContextText(entry.conversationId || entry.id || "", 80);
+    const role = cleanInlineContextText(entry.role || "worker", 80) || "worker";
+    const model = cleanInlineContextText(entry.model || "inherit", 96) || "inherit";
+    const state = cleanInlineContextText(entry.state || entry.status || "unknown", 32).toLowerCase() || "unknown";
+    const brief = cleanInlineContextText(entry.brief ?? entry.taskSlice ?? entry.task ?? "", 280);
+    const meta = [];
+    if (id && id !== name) meta.push(`id=${id}`);
+    meta.push(`role=${role}`);
+    meta.push(`model=${model}`);
+    meta.push(`state=${state}`);
+    const briefSuffix = brief ? `: brief: ${brief}` : "";
+    rosterLines.push(`- ${name} (${meta.join(", ")})${briefSuffix}`);
+  }
+
+  const pertinentBoard = rawBoard
+    .filter((m) => isBoardMessageForMainWorker(m, mainWorkerName))
+    .slice(-12);
+  const boardLines = [];
+  for (const msg of pertinentBoard) {
+    const text = cleanInlineContextText(msg.text ?? msg.content ?? msg.message ?? "", 320);
+    if (!text) continue;
+    const from = cleanInlineContextText(msg.from ?? msg.sender ?? msg.author ?? "board", 64) || "board";
+    const to = cleanInlineContextText(msg.to ?? msg.recipient ?? msg.target ?? "", 64);
+    const ts = cleanInlineContextText(msg.timestamp ?? msg.time ?? "", 40);
+    const prefix = ts ? `[${ts}] ` : "";
+    const route = to ? `${from} -> ${to}` : from;
+    boardLines.push(`- ${prefix}${route}: ${text}`);
+  }
+
+  let goalText = "";
+  let goalConstraints = [];
+  let goalOutOfScope = [];
+  if (typeof src.goal === "string") {
+    goalText = cleanInlineContextText(src.goal, 400);
+  } else if (src.goal && typeof src.goal === "object") {
+    goalText = cleanInlineContextText(src.goal.summary ?? src.goal.objective ?? src.goal.text ?? "", 400);
+    if (Array.isArray(src.goal.constraints)) goalConstraints = src.goal.constraints;
+    if (Array.isArray(src.goal.outOfScope)) goalOutOfScope = src.goal.outOfScope;
+  }
+  const constraints = dedupeContextStrings([...(Array.isArray(src.constraints) ? src.constraints : []), ...goalConstraints], 16, 220);
+  const outOfScope = dedupeContextStrings([...(Array.isArray(src.outOfScope) ? src.outOfScope : []), ...goalOutOfScope], 16, 220);
+  const repos = dedupeContextStrings(src.repos, 12, 200);
+  const files = dedupeContextStrings(src.files, 24, 240);
+  const decisions = dedupeContextStrings(src.decisions, 16, 260);
+
+  const lines = [
+    "<main_worker_context>",
+    "## Roster",
+    ...(rosterLines.length > 0 ? rosterLines : ["- (none)"]),
+    "",
+    `## Board messages for ${mainWorkerName}`,
+    ...(boardLines.length > 0 ? boardLines : ["- (none)"]),
+    "",
+    "## Goal and constraints",
+    `- Goal: ${goalText || "(none)"}`,
+  ];
+  if (constraints.length > 0) {
+    lines.push("- Constraints:");
+    for (const c of constraints) lines.push(`  - ${c}`);
+  }
+  if (outOfScope.length > 0) {
+    lines.push("- Out of scope:");
+    for (const o of outOfScope) lines.push(`  - ${o}`);
+  }
+  lines.push("", "## Known paths and decisions");
+  lines.push(`- Repos: ${repos.length > 0 ? repos.join(", ") : "(none)"}`);
+  if (files.length > 0) {
+    lines.push("- Relevant files:");
+    for (const f of files) lines.push(`  - ${f}`);
+  } else {
+    lines.push("- Relevant files: (none)");
+  }
+  if (decisions.length > 0) {
+    lines.push("- Decisions already made:");
+    for (const d of decisions) lines.push(`  - ${d}`);
+  }
+  lines.push("</main_worker_context>");
+  return lines.join("\n");
+}
+
+function composeMainWorkerBrief(briefText, contextInput = {}) {
+  const trimmed = String(briefText == null ? "" : briefText).trim();
+  if (trimmed.includes("<main_worker_context>")) return trimmed;
+  const block = buildMainWorkerContextBlock(contextInput);
+  return trimmed ? `${block}\n\n${trimmed}` : block;
+}
+
+function extractOrchestratorContextFromGeminiRequest(reqObj, existingSys = "") {
+  const target = getGeminiRequestTarget(reqObj) || {};
+  const sysSrc = typeof existingSys === "string" && existingSys ? existingSys : extractGeminiSystemText(target);
+  const repos = [];
+  const files = [];
+  const decisions = [];
+  const boardMessages = [];
+  const rosterByKey = new Map();
+
+  const userInfoMatch = sysSrc.match(/<user_information>([\s\S]*?)<\/user_information>/i);
+  if (userInfoMatch) {
+    const body = userInfoMatch[1];
+    const wsBlock = body.match(/Active Workspaces:\s*([\s\S]*?)(?:\n[A-Z][^\n:]*:|$)/i);
+    if (wsBlock) {
+      for (const m of wsBlock[1].matchAll(/^\s*-\s+([^\n]+)/gm)) {
+        const val = m[1].trim();
+        if (val) repos.push(val);
+      }
+    }
+    const cwdMatch = body.match(/Command Working Directory:\s*([^\n]+)/i);
+    if (cwdMatch && cwdMatch[1].trim()) repos.push(cwdMatch[1].trim());
+  }
+
+  const upsertRoster = (key, patch) => {
+    const cleanKey = String(key || "").trim();
+    if (!cleanKey) return;
+    const prev = rosterByKey.get(cleanKey) || {};
+    rosterByKey.set(cleanKey, {
+      name: patch.name || prev.name || cleanKey,
+      conversationId: patch.conversationId || prev.conversationId || "",
+      role: patch.role || prev.role || "worker",
+      model: patch.model || prev.model || "inherit",
+      state: patch.state || prev.state || "working",
+      brief: patch.brief || prev.brief || "",
+    });
+  };
+
+  const pendingCallsById = new Map();
+  const pendingCallsByName = new Map();
+  const contents = Array.isArray(target.contents) ? target.contents : [];
+  let latestUserGoal = "";
+
+  const collectPathsFromText = (txt) => {
+    for (const m of String(txt || "").matchAll(/(?:^|[\s(`"'])(\/(?:home|etc|var|opt|srv|usr|tmp)\/[a-zA-Z0-9._/@+-]+)/g)) {
+      const p = m[1].replace(/[.,;:)\]"']+$/, "");
+      if (p && /\.[a-zA-Z0-9]{1,8}$/.test(p)) files.push(p);
+    }
+  };
+
+  for (const entry of contents) {
+    const rawRole = String(entry?.role || "user").toLowerCase();
+    const parts = Array.isArray(entry?.parts) ? entry.parts : [];
+    for (const part of parts) {
+      if (!part || typeof part !== "object") continue;
+      if (typeof part.text === "string" && !part.thought && part.text.trim()) {
+        const trimmed = part.text.trim();
+        collectPathsFromText(trimmed);
+        if (rawRole === "user" && !trimmed.startsWith("<SYSTEM_MESSAGE>")) {
+          latestUserGoal = trimmed;
+        }
+      }
+      const fc = part.functionCall || part.function_call;
+      if (fc && fc.name) {
+        const toolName = String(fc.name).replace(/^[^:]+:/, "").trim().toLowerCase();
+        const args = fc.args && typeof fc.args === "object" ? fc.args : {};
+        const record = { name: toolName, args };
+        if (fc.id) pendingCallsById.set(fc.id, record);
+        const q = pendingCallsByName.get(toolName) || [];
+        q.push(record);
+        pendingCallsByName.set(toolName, q);
+
+        if (toolName === "swarm") {
+          const action = String(args.action || "").trim().toLowerCase();
+          if (action === "add" && args.name) {
+            const base = String(args.name).trim();
+            const model = String(args.model || "inherit").trim() || "inherit";
+            const brief = String(args.brief || "").trim();
+            if (Array.isArray(args.tasks) && args.tasks.length > 0) {
+              args.tasks.forEach((slice, idx) => {
+                const wName = `${base}-${idx + 1}`;
+                const combined = brief ? `${brief} [slice: ${slice}]` : String(slice || "");
+                upsertRoster(wName, { name: wName, role: "swarm worker", model, state: "working", brief: combined });
+              });
+            } else if (Number(args.n) > 1) {
+              for (let k = 1; k <= Number(args.n); k += 1) {
+                const wName = `${base}-${k}`;
+                upsertRoster(wName, { name: wName, role: "swarm worker", model, state: "working", brief });
+              }
+            } else {
+              upsertRoster(base, { name: base, role: "swarm worker", model, state: "working", brief });
+            }
+          } else if (action === "kill" && args.name) {
+            upsertRoster(String(args.name).trim(), { state: "killed" });
+          } else if (action === "model" && args.name && args.model) {
+            upsertRoster(String(args.name).trim(), { model: String(args.model).trim() });
+          }
+        } else if (toolName === "manage_subagents") {
+          const action = String(args.Action || args.action || "").trim().toLowerCase();
+          if (action === "kill" && Array.isArray(args.ConversationIds)) {
+            for (const cid of args.ConversationIds) {
+              if (rosterByKey.has(String(cid))) upsertRoster(String(cid), { state: "killed" });
+            }
+          } else if (action === "kill_all") {
+            for (const [k, v] of rosterByKey.entries()) {
+              if (v.conversationId) rosterByKey.set(k, { ...v, state: "killed" });
+            }
+          }
+        } else if (toolName === "post_message") {
+          const text = args.message ?? args.content ?? args.text ?? "";
+          if (typeof text === "string" && text.trim()) {
+            boardMessages.push({
+              from: "coordinator",
+              to: String(args.to || args.recipient || args.target || "").trim(),
+              text: text.trim(),
+            });
+          }
+        }
+      }
+
+      const fr = part.functionResponse || part.function_response;
+      if (fr && fr.name) {
+        const toolName = String(fr.name).replace(/^[^:]+:/, "").trim().toLowerCase();
+        const call =
+          (fr.id && pendingCallsById.get(fr.id)) ||
+          (pendingCallsByName.get(toolName)?.length ? pendingCallsByName.get(toolName).shift() : null);
+        const resp = fr.response;
+        if (toolName === "invoke_subagent") {
+          const args = call?.args || {};
+          const role = String(args.Role || args.role || "subagent").trim();
+          const model = String(args.Model || args.model || "inherit").trim() || "inherit";
+          const brief = String(args.Prompt || args.prompt || "").trim();
+          let cid = "";
+          if (resp && typeof resp === "object") {
+            cid = String(resp.conversationId || resp.conversation_id || resp.id || "").trim();
+          }
+          if (!cid && resp != null) {
+            const m = String(typeof resp === "string" ? resp : JSON.stringify(resp)).match(
+              /conversationId["':=\s]+([a-zA-Z0-9-]{8,})/i
+            );
+            if (m) cid = m[1];
+          }
+          const key = cid || role;
+          upsertRoster(key, { name: role, conversationId: cid, role, model, state: "working", brief });
+        } else if (toolName === "manage_subagents" && resp && typeof resp === "object") {
+          const list = Array.isArray(resp)
+            ? resp
+            : Array.isArray(resp.subagents)
+              ? resp.subagents
+              : Array.isArray(resp.workers)
+                ? resp.workers
+                : [];
+          for (const item of list) {
+            if (!item || typeof item !== "object") continue;
+            const cid = String(item.conversationId || item.id || "").trim();
+            const role = String(item.role || item.Role || item.name || "subagent").trim();
+            const key = cid || role;
+            upsertRoster(key, {
+              name: item.name || role,
+              conversationId: cid,
+              role,
+              model: item.model || item.Model,
+              state: item.state || item.status,
+              brief: item.brief || item.prompt,
+            });
+          }
+        } else if (toolName === "swarm" && resp && typeof resp === "object") {
+          const list = Array.isArray(resp)
+            ? resp
+            : Array.isArray(resp.members)
+              ? resp.members
+              : Array.isArray(resp.workers)
+                ? resp.workers
+                : Array.isArray(resp.roster)
+                  ? resp.roster
+                  : [];
+          for (const item of list) {
+            if (!item || typeof item !== "object" || !item.name) continue;
+            upsertRoster(String(item.name).trim(), {
+              name: String(item.name).trim(),
+              role: item.role || "swarm worker",
+              model: item.model,
+              state: item.state || item.status,
+              brief: item.brief,
+            });
+          }
+        } else if (toolName === "read_board" && resp && typeof resp === "object") {
+          const list = Array.isArray(resp)
+            ? resp
+            : Array.isArray(resp.messages)
+              ? resp.messages
+              : Array.isArray(resp.posts)
+                ? resp.posts
+                : [];
+          for (const item of list) {
+            if (!item || typeof item !== "object") continue;
+            const text = item.text ?? item.content ?? item.message ?? "";
+            if (typeof text === "string" && text.trim()) {
+              boardMessages.push({
+                from: item.from ?? item.sender ?? item.author ?? "board",
+                to: item.to ?? item.recipient ?? item.target ?? "",
+                timestamp: item.timestamp ?? item.time ?? "",
+                text: text.trim(),
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    roster: Array.from(rosterByKey.values()),
+    messages: boardMessages,
+    goal: latestUserGoal,
+    repos: dedupeContextStrings(repos, 12, 200),
+    files: dedupeContextStrings(files, 24, 240),
+    decisions,
+  };
+}
+
+function buildCoordinatorContextInjection(reqObj, persona, existingSys) {
+  if (!persona?.coordinatorOnly) return "";
+  if (typeof existingSys === "string" && existingSys.includes("<main_worker_context>")) return "";
+  const ctxInput = extractOrchestratorContextFromGeminiRequest(reqObj, existingSys);
+  return buildMainWorkerContextBlock(ctxInput);
 }
 
 const MINIMAX_BUILTIN_CATALOG = [
@@ -211,22 +600,22 @@ function sanitizeUpstreamBodyFor2013(upstreamBody, protocol) {
       if (protocol === "openai") {
         const fn = tool.function && typeof tool.function === "object" ? tool.function : null;
         if (!fn || typeof fn.name !== "string" || !fn.name.trim()) continue;
-        const copyFn = { ...fn, name: sanitizer.toSafe(fn.name) };
-        if (!copyFn.parameters || typeof copyFn.parameters !== "object" || Array.isArray(copyFn.parameters)) {
-          copyFn.parameters = { type: "object", properties: {} };
-        }
+        const copyFn = {
+          ...fn,
+          name: sanitizer.toSafe(fn.name),
+          parameters: toolCompat.normalizeToolInputSchema(fn.parameters),
+        };
         const copyTool = { ...tool, type: "function", function: copyFn };
         delete copyTool.cache_control;
         cleanedTools.push(copyTool);
       } else {
         if (typeof tool.name !== "string" || !tool.name.trim()) continue;
-        const copyTool = { ...tool, name: sanitizer.toSafe(tool.name) };
+        const copyTool = {
+          ...tool,
+          name: sanitizer.toSafe(tool.name),
+          input_schema: toolCompat.normalizeToolInputSchema(tool.input_schema),
+        };
         delete copyTool.cache_control;
-        if (!copyTool.input_schema || typeof copyTool.input_schema !== "object" || Array.isArray(copyTool.input_schema)) {
-          copyTool.input_schema = { type: "object", properties: {} };
-        } else if (!copyTool.input_schema.type) {
-          copyTool.input_schema = { ...copyTool.input_schema, type: "object" };
-        }
         cleanedTools.push(copyTool);
       }
     }
@@ -2379,9 +2768,13 @@ function applyPersonaToGeminiBody(reqBody, persona) {
 
   const existingSys = extractGeminiSystemText(target);
   const alreadyInjected = existingSys.includes(persona.system.slice(0, Math.min(80, persona.system.length)));
-  if (!alreadyInjected) {
-    const mergedText = existingSys ? `${persona.system}\n\n${existingSys}` : persona.system;
-    target.systemInstruction = { parts: [{ text: mergedText }] };
+  const coordCtx = buildCoordinatorContextInjection(parsed, persona, existingSys);
+  if (!alreadyInjected || coordCtx) {
+    const parts = [];
+    if (!alreadyInjected) parts.push(persona.system);
+    if (existingSys) parts.push(existingSys);
+    if (coordCtx) parts.push(coordCtx);
+    target.systemInstruction = { parts: [{ text: parts.join("\n\n") }] };
     if ("system_instruction" in target) delete target.system_instruction;
   }
 
@@ -2402,7 +2795,7 @@ function applyPersonaToGeminiBody(reqBody, persona) {
   return Buffer.from(JSON.stringify(parsed), "utf8");
 }
 
-const { normalizeJsonSchemaTypes } = toolCompat;
+const { normalizeJsonSchemaTypes, normalizeToolInputSchema } = toolCompat;
 
 function extractGeminiTools(reqObj) {
   const rawTools = Array.isArray(reqObj?.tools) ? reqObj.tools : [];
@@ -2419,12 +2812,11 @@ function extractGeminiTools(reqObj) {
       const cleanName = String(fn.name).trim();
       if (!cleanName || seenNames.has(cleanName)) continue;
       seenNames.add(cleanName);
+      const rawParams = fn.parameters || fn.parametersJsonSchema || fn.parameters_json_schema;
       declarations.push({
         name: cleanName,
         description: typeof fn.description === "string" ? fn.description : "",
-        parameters: fn.parameters && typeof fn.parameters === "object"
-          ? normalizeJsonSchemaTypes(fn.parameters)
-          : { type: "object", properties: {} },
+        parameters: normalizeToolInputSchema(rawParams),
       });
     }
   }
@@ -2927,6 +3319,8 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
     const ctxIndex = toolCompat.buildCompactWorkspaceContextIndex(existingSys);
     if (ctxIndex) sysParts.push(ctxIndex);
   }
+  const coordCtx = buildCoordinatorContextInjection(reqObj, persona, existingSys);
+  if (coordCtx) sysParts.push(coordCtx);
   const systemText = sysParts.join("\n\n").trim();
 
   const clientContents = Array.isArray(target.contents) ? target.contents : [];
@@ -3386,6 +3780,8 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
     const ctxIndex = toolCompat.buildCompactWorkspaceContextIndex(existingSys);
     if (ctxIndex) sysParts.push(ctxIndex);
   }
+  const coordCtx = buildCoordinatorContextInjection(reqObj, persona, existingSys);
+  if (coordCtx) sysParts.push(coordCtx);
   const messages = [];
   if (sysParts.length > 0) {
     messages.push({ role: "system", content: sysParts.join("\n\n").trim() });
@@ -6927,6 +7323,10 @@ module.exports = {
   KALI_NEON_ORCHESTRATOR_ADDENDUM,
   KALI_HELIUM_WORKER_ADDENDUM,
   filterCoordinatorTools,
+  buildMainWorkerContextBlock,
+  composeMainWorkerBrief,
+  extractOrchestratorContextFromGeminiRequest,
+  buildCoordinatorContextInjection,
   resolveMinimaxRegion,
   resolveMinimaxRegionEndpoints,
   getDefaultPersonaDirs,

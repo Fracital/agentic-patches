@@ -66,7 +66,8 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.ok(neon.system.includes("Rework and reword tasks for Gemini"));
     assert.ok(neon.system.includes("Verify before relaying"));
     assert.ok(neon.system.includes("manage_subagents"));
-    assert.ok(neon.system.includes("Discovery-first takeover"));
+    assert.ok(neon.system.includes("First instruction (context-first dispatch)"));
+    assert.ok(neon.system.includes("<main_worker_context>"));
     assert.ok(neon.system.includes('TypeName "self"'));
     assert.ok(neon.system.includes("conversationIds"));
     assert.ok(neon.system.includes("Per-task model routing and chaining"));

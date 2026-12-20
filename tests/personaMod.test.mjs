@@ -3936,3 +3936,100 @@ test("extractDsmlToolCallsFromText and streaming SSE parse DeepSeek DSML calls w
   assert.ok(joined.includes('"Path":"/tmp/x"'));
   assert.equal(joined.includes("DSML"), false);
 });
+
+test("DeepSeek-Flash tool schemas strip TYPE_UNSPECIFIED, empty combinators, and enforce object root to avoid HTTP 400 (2013)", () => {
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+
+  const norm = toolCompat.normalizeJsonSchemaTypes({
+    type: "TYPE_UNSPECIFIED",
+    properties: {
+      argObj: { type: "TYPE_UNSPECIFIED", description: "arbitrary json" },
+      arrItems: { type: "ARRAY", items: { type: "TYPE_UNSPECIFIED" } },
+      badCombo: { type: "STRING", anyOf: [], oneOf: [], allOf: [] },
+      emptyType: { type: "" },
+      typedAlias: { type: "INT32" },
+      mixedArr: { type: ["TYPE_UNSPECIFIED", "BOOLEAN"] },
+      onlyBadArr: { type: ["TYPE_UNSPECIFIED"] },
+    },
+    $defs: {
+      AnyVal: { type: "TYPE_UNSPECIFIED", description: "any" },
+    },
+  });
+  assert.equal(norm.type, "object");
+  assert.equal("type" in norm.properties.argObj, false);
+  assert.equal(norm.properties.arrItems.type, "array");
+  assert.equal("type" in norm.properties.arrItems.items, false);
+  assert.equal("anyOf" in norm.properties.badCombo, false);
+  assert.equal("oneOf" in norm.properties.badCombo, false);
+  assert.equal("allOf" in norm.properties.badCombo, false);
+  assert.equal("type" in norm.properties.emptyType, false);
+  assert.equal(norm.properties.typedAlias.type, "integer");
+  assert.equal(norm.properties.mixedArr.type, "boolean");
+  assert.equal("type" in norm.properties.onlyBadArr, false);
+  assert.equal("type" in norm.$defs.AnyVal, false);
+
+  const payload = personaMod.geminiRequestToAnthropicMessages(
+    {
+      request: {
+        contents: [{ role: "user", parts: [{ text: "hi" }] }],
+        tools: [
+          {
+            functionDeclarations: [
+              {
+                name: "call_mcp_tool",
+                description: "Invoke MCP tool",
+                parameters: {
+                  type: "OBJECT",
+                  properties: {
+                    Arguments: { type: "TYPE_UNSPECIFIED", description: "JSON args" },
+                    Items: { type: "ARRAY", items: { type: "TYPE_UNSPECIFIED" } },
+                    EmptyUnion: { anyOf: [] },
+                  },
+                  required: ["Arguments"],
+                },
+              },
+              {
+                name: "zero_arg_tool",
+                description: "No args",
+                parameters: { type: "TYPE_UNSPECIFIED" },
+              },
+            ],
+          },
+        ],
+      },
+    },
+    null,
+    "DeepSeek-Flash"
+  );
+  assert.equal(payload.model, "DeepSeek-Flash");
+  assert.equal(payload.tools.length, 2);
+  assert.equal(payload.tools[0].input_schema.type, "object");
+  assert.equal("type" in payload.tools[0].input_schema.properties.Arguments, false);
+  assert.equal("type" in payload.tools[0].input_schema.properties.Items.items, false);
+  assert.equal("anyOf" in payload.tools[0].input_schema.properties.EmptyUnion, false);
+  assert.deepEqual(payload.tools[1].input_schema, { type: "object", properties: {} });
+  assert.equal(JSON.stringify(payload.tools).includes("type_unspecified"), false);
+
+  const sanitizedAnthropic = personaMod.sanitizeUpstreamBodyFor2013(
+    {
+      model: "DeepSeek-Flash",
+      max_tokens: 4096,
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      tools: [
+        {
+          name: "bad_tool",
+          description: "desc",
+          input_schema: {
+            type: "string",
+            properties: { x: { type: "type_unspecified" } },
+            anyOf: [],
+          },
+        },
+      ],
+    },
+    "anthropic"
+  );
+  assert.equal(sanitizedAnthropic.tools[0].input_schema.type, "object");
+  assert.equal("type" in sanitizedAnthropic.tools[0].input_schema.properties.x, false);
+  assert.equal("anyOf" in sanitizedAnthropic.tools[0].input_schema, false);
+});

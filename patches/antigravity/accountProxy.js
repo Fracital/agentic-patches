@@ -12,6 +12,7 @@ const zlib = require("zlib");
 const personaModPath = require.resolve("./personaMod.js");
 const toolCompatPath = path.join(path.dirname(personaModPath), "toolCompat.js");
 const chatgptCosPath = path.join(path.dirname(personaModPath), "chatgptCos.js");
+const modelFallback = require("./modelFallback.js");
 let loadedPersonaMod = null;
 let loadedChatgptCos = null;
 let loadedToolCompat = null;
@@ -1722,6 +1723,7 @@ const DEFAULT_AGENTIC_CONFIG = {
   },
   accountNicknames: {},
   accountPlans: {},
+  fallback: { ...modelFallback.DEFAULT_FALLBACK_CONFIG },
 };
 
 const ALLOWED_CRED_RELPATHS = [
@@ -2566,6 +2568,7 @@ class AccountProxyManager {
     this.statusSeq = 0;
     this.remoteSyncTimer = null;
     this.listeners = new Set();
+    this.fallbackHistory = [];
 
     this.loadProxyState();
   }
@@ -3023,6 +3026,7 @@ class AccountProxyManager {
         saved?.accountPlans && typeof saved.accountPlans === "object" && !Array.isArray(saved.accountPlans)
           ? { ...saved.accountPlans }
           : {},
+      fallback: modelFallback.normalizeFallbackConfig(saved?.fallback),
     };
   }
 
@@ -3148,6 +3152,10 @@ class AccountProxyManager {
       personaMod: nextPm,
       accountNicknames: mergeStringMap(cur.accountNicknames, partial?.accountNicknames),
       accountPlans: mergeStringMap(cur.accountPlans, partial?.accountPlans),
+      fallback: modelFallback.normalizeFallbackConfig({
+        ...(cur.fallback && typeof cur.fallback === "object" ? cur.fallback : {}),
+        ...(partial?.fallback && typeof partial.fallback === "object" ? partial.fallback : {}),
+      }),
     };
     if (next.mods && typeof next.mods === "object") {
       delete next.mods.modelPicker;
@@ -6336,6 +6344,697 @@ class AccountProxyManager {
     sendJson(405, { ok: false, error: "Method not allowed" });
   }
 
+  getFallbackConfig() {
+    const cfg = this.getAgenticConfig();
+    return modelFallback.normalizeFallbackConfig(cfg?.fallback);
+  }
+
+  getFallbackArtifactsDir() {
+    return path.join(getAgenticConfigDir(), "fallback-attempts");
+  }
+
+  recordFallbackHistory(entry) {
+    if (!Array.isArray(this.fallbackHistory)) this.fallbackHistory = [];
+    this.fallbackHistory.unshift(entry);
+    if (this.fallbackHistory.length > 50) {
+      this.fallbackHistory.length = 50;
+    }
+  }
+
+  async collectAvailableFallbackCandidates(pSettings = null) {
+    const settings = pSettings || this.getPersonaSettings("");
+    const providerCandidates = {
+      minimax: [],
+      claude: [],
+      aistudio: [],
+      opencode: [],
+      chatgpt: [],
+      native: [],
+    };
+    const availableBackends = new Set();
+
+    // Inspect live MiniMax accounts / legacy key
+    try {
+      const loginMgr = this.getMinimaxLoginManager();
+      const mmAccounts = await loginMgr.getCandidateAccounts(settings.region);
+      if (mmAccounts.length > 0 || settings.apiKey) {
+        availableBackends.add("minimax");
+        providerCandidates.minimax.push({
+          provider: "minimax",
+          backend: "minimax",
+          modelId: "MiniMax-M3.1-Flash",
+          personaId: "raw",
+          variantId: "raw@minimax:MiniMax-M3.1-Flash",
+          label: "MiniMax-M3.1-Flash",
+        });
+      }
+    } catch {}
+
+    // Inspect live Claude provider accounts
+    try {
+      const claudeMgr = this.getClaudeProviderManager();
+      const claudeAccounts = claudeMgr.getCandidates();
+      if (claudeAccounts.length > 0) {
+        availableBackends.add("claude");
+        const modelId = FALLBACK_CLAUDE_MODELS[0]?.id || "claude-sonnet-5-5";
+        providerCandidates.claude.push({
+          provider: "claude",
+          backend: "claude",
+          modelId,
+          personaId: "raw",
+          variantId: `raw@claude:${modelId}`,
+          label: modelId,
+        });
+      }
+    } catch {}
+
+    // Inspect live AI Studio accounts
+    try {
+      const aisMgr = this.getAiStudioProviderManager();
+      if (aisMgr.getCandidates().length > 0) {
+        availableBackends.add("aistudio");
+        providerCandidates.aistudio.push({
+          provider: "aistudio",
+          backend: "aistudio",
+          modelId: "gemini-2.5-pro",
+          personaId: "raw",
+          variantId: "raw@aistudio:gemini-2.5-pro",
+          label: "AI Studio (gemini-2.5-pro)",
+        });
+      }
+    } catch {}
+
+    // Inspect live ChatGPT accounts
+    try {
+      const cgMgr = this.getChatGptProviderManager();
+      if (cgMgr.getCandidates().length > 0) {
+        availableBackends.add("chatgpt");
+        providerCandidates.chatgpt.push({
+          provider: "chatgpt",
+          backend: "chatgpt",
+          modelId: "gpt-5.4",
+          personaId: "raw",
+          variantId: "raw@chatgpt:gpt-5.4",
+          label: "ChatGPT (gpt-5.4)",
+        });
+      }
+    } catch {}
+
+    // Inspect live OpenCode accounts
+    try {
+      const ocMgr = this.getOpencodeProviderManager();
+      if (ocMgr.getCandidates().length > 0) {
+        availableBackends.add("opencode");
+        const modelId = FALLBACK_OPENCODE_MODELS[0]?.id || "claude-sonnet-5-5";
+        providerCandidates.opencode.push({
+          provider: "opencode",
+          backend: "opencode",
+          modelId,
+          personaId: "raw",
+          variantId: `raw@opencode:${modelId}`,
+          label: modelId,
+        });
+      }
+    } catch {}
+
+    // Inspect native Antigravity profiles
+    try {
+      const disc = discoverProfiles({
+        disabledProfiles: this.disabledProfiles,
+        disabledEmails: this.disabledEmails,
+        activeProfile: this.activeProfileOverride,
+      });
+      const usableNative = (disc?.profiles || []).filter(
+        (p) => !this.isProfileDisabled(p) && !this.isSuspended(p.name)
+      );
+      if (usableNative.length > 0) {
+        availableBackends.add("native");
+        providerCandidates.native.push({
+          provider: "native",
+          backend: "native",
+          modelId: NEON_LOCK_DEFAULT_MODEL,
+          personaId: "",
+          variantId: "",
+          label: NEON_LOCK_DEFAULT_MODEL,
+        });
+      }
+    } catch {}
+
+    // Build Kali candidates dynamically from loaded personas whose backing provider is available.
+    const kaliCandidates = [];
+    try {
+      const pDirs = settings.personaDir
+        ? [settings.personaDir, ...personaMod.getDefaultPersonaDirs()]
+        : personaMod.getDefaultPersonaDirs();
+      const personas = personaMod.loadPersonas(pDirs);
+      const kaliPersonas = personas.filter((p) => p && isKaliPersona(p) && !p.coordinatorOnly);
+      for (const kp of kaliPersonas) {
+        const chosenBase =
+          (settings.personaBaseModels && settings.personaBaseModels[kp.id]) ||
+          kp.defaultBaseModel ||
+          "";
+        if (chosenBase && chosenBase.includes(":")) {
+          const colonIdx = chosenBase.indexOf(":");
+          const backend = chosenBase.slice(0, colonIdx).trim().toLowerCase();
+          const modelId = chosenBase.slice(colonIdx + 1).trim();
+          if (backend && modelId && availableBackends.has(backend)) {
+            kaliCandidates.push({
+              provider: "kali",
+              backend,
+              modelId,
+              personaId: kp.id,
+              variantId: `${kp.id}@${backend}:${modelId}`,
+              label: `${kp.name || kp.id} (${modelId})`,
+            });
+          }
+        } else if (availableBackends.has("native")) {
+          kaliCandidates.push({
+            provider: "kali",
+            backend: "native",
+            modelId: NEON_LOCK_DEFAULT_MODEL,
+            personaId: kp.id,
+            variantId: `${kp.id}@native`,
+            label: `${kp.name || kp.id} (native)`,
+          });
+        }
+      }
+    } catch {}
+
+    return {
+      kaliCandidates,
+      providerCandidates,
+      availableBackends: [...availableBackends],
+    };
+  }
+
+  createCaptureResponse() {
+    const chunks = [];
+    const emitterListeners = new Map();
+    return {
+      statusCode: 200,
+      headers: {},
+      headersSent: false,
+      writableEnded: false,
+      destroyed: false,
+      writeHead(code, hdrs = {}) {
+        this.statusCode = Number(code) || 200;
+        this.headers = { ...this.headers, ...(hdrs && typeof hdrs === "object" ? hdrs : {}) };
+        this.headersSent = true;
+      },
+      setHeader(name, value) {
+        this.headers[name] = value;
+      },
+      write(chunk) {
+        if (chunk != null) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8"));
+        }
+        return true;
+      },
+      end(chunk) {
+        if (chunk != null) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8"));
+        }
+        this.writableEnded = true;
+      },
+      on(ev, fn) {
+        if (!emitterListeners.has(ev)) emitterListeners.set(ev, new Set());
+        emitterListeners.get(ev).add(fn);
+      },
+      off(ev, fn) {
+        emitterListeners.get(ev)?.delete(fn);
+      },
+      removeListener(ev, fn) {
+        emitterListeners.get(ev)?.delete(fn);
+      },
+      getBuffer() {
+        return chunks.length === 0 ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+      },
+      getText() {
+        return this.getBuffer().toString("utf8");
+      },
+    };
+  }
+
+  async drainAttemptRemainder(attempt, captureMaxBytes) {
+    const initBuf = Buffer.isBuffer(attempt?.initialRawBuffer) ? attempt.initialRawBuffer : Buffer.alloc(0);
+    const encoding = String(attempt?.headers?.["content-encoding"] || "").toLowerCase();
+    if (!attempt?.stream) {
+      return {
+        rawBuf: initBuf,
+        decodedText: attempt?.initialDecodedText || decodeMaybeGzip(initBuf, encoding),
+      };
+    }
+    const maxBytes = Math.max(captureMaxBytes || modelFallback.DEFAULT_CAPTURE_MAX_BYTES, initBuf.length);
+    const chunks = initBuf.length > 0 ? [initBuf] : [];
+    let totalBytes = initBuf.length;
+    await new Promise((resolve) => {
+      let done = false;
+      const stream = attempt.stream;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        stream.removeListener("data", onData);
+        stream.removeListener("end", finish);
+        stream.removeListener("error", finish);
+        stream.removeListener("close", finish);
+        try {
+          attempt.abort?.();
+        } catch {}
+        resolve();
+      };
+      // Bound drain time so a stalled refused stream cannot delay replacement fan-out.
+      const timer = setTimeout(finish, 1500);
+      const onData = (chunk) => {
+        chunks.push(chunk);
+        totalBytes += chunk.length;
+        if (totalBytes >= maxBytes) {
+          finish();
+        }
+      };
+      stream.on("data", onData);
+      stream.on("end", finish);
+      stream.on("error", finish);
+      stream.on("close", finish);
+      try {
+        stream.resume();
+      } catch {}
+    });
+    const combined = chunks.length === 0 ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+    return {
+      rawBuf: combined,
+      decodedText: decodeMaybeGzip(combined, encoding),
+    };
+  }
+
+  async dispatchFallbackCandidate(candidate, payloadObj, ctx = {}) {
+    const { req, upstreamBase, conversationId, pSettings, requestRole } = ctx;
+    const captureRes = this.createCaptureResponse();
+    const reqBuf = Buffer.from(JSON.stringify(payloadObj || {}), "utf8");
+    const backend = String(candidate.backend || candidate.provider || "native").toLowerCase();
+
+    let persona = null;
+    if (candidate.personaId && candidate.personaId !== "raw") {
+      try {
+        const pDirs = pSettings?.personaDir
+          ? [pSettings.personaDir, ...personaMod.getDefaultPersonaDirs()]
+          : personaMod.getDefaultPersonaDirs();
+        const personas = personaMod.loadPersonas(pDirs);
+        persona = personaMod.resolvePersona(personas, candidate.personaId);
+        if (persona && typeof persona.system === "string" && isKaliPersona(persona)) {
+          const kaliSystem = applySystemPromptOverrides("kali", persona.system, {
+            storePath: this.systemPromptsPath,
+          });
+          if (kaliSystem !== persona.system) {
+            persona = { ...persona, system: kaliSystem };
+          }
+        }
+      } catch {}
+    }
+
+    if (backend === "minimax") {
+      const loginMgr = this.getMinimaxLoginManager();
+      const mmAccounts = await loginMgr.getCandidateAccounts(pSettings?.region || "en");
+      if (mmAccounts.length === 0 && pSettings?.apiKey) {
+        mmAccounts.push({
+          id: "__legacy_key__",
+          authMode: "api-key",
+          apiKey: pSettings.apiKey,
+          region: pSettings.region,
+          apiBaseUrl: pSettings.apiBaseUrl,
+        });
+      }
+      if (mmAccounts.length === 0) {
+        return { statusCode: 503, headers: { "content-type": "application/json" }, rawBody: JSON.stringify({ error: "No MiniMax account configured" }) };
+      }
+      const acct = mmAccounts[0];
+      await personaMod.handleMinimaxProxyRequest({
+        reqUrl: req?.url || "/v1internal:generateContent",
+        reqBody: reqBuf,
+        reqObj: payloadObj,
+        persona,
+        modelId: candidate.modelId,
+        authMode: acct.authMode,
+        accessToken: acct.accessToken || "",
+        apiKey: acct.apiKey || "",
+        region: acct.region || pSettings?.region || "en",
+        apiBaseUrl: acct.apiBaseUrl || pSettings?.apiBaseUrl || "",
+        req,
+        res: captureRes,
+        thinkingLevel: pSettings?.thinkingLevel || "",
+        useMinimaxCodePrompt: pSettings?.useMinimaxCodePrompt !== false,
+        useMinimaxCodeToolDefs: pSettings?.useMinimaxCodeToolDefs !== false,
+        conversationId: conversationId || "",
+        accountId: acct.id || "",
+        role: requestRole || "direct",
+        skipWriteOnStatus: [],
+      });
+      return {
+        statusCode: captureRes.statusCode,
+        headers: captureRes.headers,
+        rawBody: captureRes.getText(),
+        rawBuffer: captureRes.getBuffer(),
+      };
+    }
+
+    if (backend === "claude") {
+      const claudeMgr = this.getClaudeProviderManager();
+      const claudeAccounts = claudeMgr.getCandidates();
+      if (claudeAccounts.length === 0) {
+        return { statusCode: 503, headers: { "content-type": "application/json" }, rawBody: JSON.stringify({ error: "No Claude account configured" }) };
+      }
+      const acct = claudeAccounts[0];
+      await personaMod.handleClaudeProxyRequest({
+        reqUrl: req?.url || "/v1internal:generateContent",
+        reqBody: reqBuf,
+        reqObj: payloadObj,
+        persona,
+        modelId: candidate.modelId,
+        authMode: acct.authMode,
+        accessToken: acct.accessToken || "",
+        apiKey: acct.apiKey || "",
+        thinkingLevel: pSettings?.thinkingLevel || "",
+        conversationId: conversationId || "",
+        req,
+        res: captureRes,
+        skipWriteOnStatus: [],
+      });
+      return {
+        statusCode: captureRes.statusCode,
+        headers: captureRes.headers,
+        rawBody: captureRes.getText(),
+        rawBuffer: captureRes.getBuffer(),
+      };
+    }
+
+    if (backend === "aistudio") {
+      const aisMgr = this.getAiStudioProviderManager();
+      const aisAccounts = aisMgr.getCandidates();
+      if (aisAccounts.length === 0) {
+        return { statusCode: 503, headers: { "content-type": "application/json" }, rawBody: JSON.stringify({ error: "No AI Studio account configured" }) };
+      }
+      const acct = aisAccounts[0];
+      await personaMod.handleAiStudioProxyRequest({
+        reqUrl: req?.url || "/v1internal:generateContent",
+        reqBody: reqBuf,
+        reqObj: payloadObj,
+        persona,
+        modelId: candidate.modelId,
+        apiKey: acct.apiKey || "",
+        thinkingLevel: pSettings?.thinkingLevel || "",
+        req,
+        res: captureRes,
+        skipWriteOnStatus: [],
+      });
+      return {
+        statusCode: captureRes.statusCode,
+        headers: captureRes.headers,
+        rawBody: captureRes.getText(),
+        rawBuffer: captureRes.getBuffer(),
+      };
+    }
+
+    if (backend === "chatgpt") {
+      const cgMgr = this.getChatGptProviderManager();
+      const cgAccounts = cgMgr.getCandidates();
+      if (cgAccounts.length === 0) {
+        return { statusCode: 503, headers: { "content-type": "application/json" }, rawBody: JSON.stringify({ error: "No ChatGPT account configured" }) };
+      }
+      const acct = cgAccounts[0];
+      await chatgptCos.handleChatGptProxyRequest({
+        reqUrl: req?.url || "/v1internal:generateContent",
+        reqObj: payloadObj,
+        modelId: candidate.modelId,
+        account: acct,
+        conversationId: conversationId || "",
+        thinkingLevel: pSettings?.thinkingLevel || "",
+        personaId: persona?.id || "raw",
+        role: requestRole || "direct",
+        clientReq: req,
+        res: captureRes,
+        usageLogPath: path.join(getAgenticConfigDir(), "minimax-usage.jsonl"),
+        skipWriteOnStatus: [],
+      });
+      return {
+        statusCode: captureRes.statusCode,
+        headers: captureRes.headers,
+        rawBody: captureRes.getText(),
+        rawBuffer: captureRes.getBuffer(),
+      };
+    }
+
+    if (backend === "opencode") {
+      const ocMgr = this.getOpencodeProviderManager();
+      const entry = ocMgr.getCatalogEntry(candidate.modelId);
+      const ocAccounts = ocMgr.getCandidates();
+      if (ocAccounts.length === 0) {
+        return { statusCode: 503, headers: { "content-type": "application/json" }, rawBody: JSON.stringify({ error: "No OpenCode account configured" }) };
+      }
+      const acct = ocAccounts[0];
+      await personaMod.handleOpencodeProxyRequest({
+        reqUrl: req?.url || "/v1internal:generateContent",
+        reqBody: reqBuf,
+        reqObj: payloadObj,
+        persona,
+        modelId: candidate.modelId,
+        catalogEntry: entry,
+        apiKey: acct.apiKey || "public",
+        thinkingLevel: pSettings?.thinkingLevel || "",
+        conversationId: conversationId || "",
+        req,
+        res: captureRes,
+        skipWriteOnStatus: [],
+      });
+      return {
+        statusCode: captureRes.statusCode,
+        headers: captureRes.headers,
+        rawBody: captureRes.getText(),
+        rawBuffer: captureRes.getBuffer(),
+      };
+    }
+
+    // Native Gemini / Cloud Code candidate
+    const clonedNative = JSON.parse(JSON.stringify(payloadObj || {}));
+    if (typeof clonedNative.model === "string") clonedNative.model = candidate.modelId;
+    if (clonedNative.request && typeof clonedNative.request === "object" && typeof clonedNative.request.model === "string") {
+      clonedNative.request.model = candidate.modelId;
+    }
+    let nativeBuf = Buffer.from(JSON.stringify(clonedNative), "utf8");
+    if (persona) {
+      nativeBuf = personaMod.applyPersonaToGeminiBody(nativeBuf, persona);
+    }
+    const disc = discoverProfiles({
+      disabledProfiles: this.disabledProfiles,
+      disabledEmails: this.disabledEmails,
+      activeProfile: this.activeProfileOverride,
+    });
+    const usable = (disc?.profiles || []).filter((p) => !this.isProfileDisabled(p) && !this.isSuspended(p.name));
+    if (usable.length === 0) {
+      return { statusCode: 503, headers: { "content-type": "application/json" }, rawBody: JSON.stringify({ error: "No native Antigravity profile available" }) };
+    }
+    const chosen = usable[0];
+    const { accessToken } = await this.getFreshAccessToken(chosen.name, false);
+    const attempt = await this.forwardOnce(upstreamBase, req, nativeBuf, accessToken, {
+      authMethod: chosen.authMethod,
+      inspectRefusal: true,
+    });
+    if (attempt.networkError) {
+      return { networkError: attempt.networkError };
+    }
+    const drained = await this.drainAttemptRemainder(attempt, this.getFallbackConfig().captureMaxBytes);
+    return {
+      statusCode: attempt.statusCode,
+      headers: attempt.headers,
+      rawBody: drained.decodedText,
+      rawBuffer: drained.rawBuf,
+    };
+  }
+
+  commitFallbackOutcome(res, outcome, conversationId = "", requestRole = "direct") {
+    if (!res || res.destroyed || res.writableEnded) return;
+    const resp = outcome?.response || {};
+    const statusCode = Number(resp.statusCode || (outcome?.ok ? 200 : 502));
+    const baseHeaders = sanitizeResponseHeaders(resp.headers || { "content-type": "application/json" });
+    const fbHeaders = modelFallback.buildFallbackResponseHeaders(outcome);
+    const mergedHeaders = { ...baseHeaders, ...fbHeaders };
+    const contentType = String(mergedHeaders["content-type"] || mergedHeaders["Content-Type"] || "").toLowerCase();
+
+    let bodyOut;
+    if (contentType.includes("application/json") && typeof resp.rawBody === "string") {
+      const withMeta = modelFallback.attachFallbackMetadataToEnvelope(resp.rawBody, outcome);
+      bodyOut = Buffer.from(withMeta, "utf8");
+      delete mergedHeaders["content-length"];
+      delete mergedHeaders["Content-Length"];
+      mergedHeaders["Content-Length"] = String(bodyOut.length);
+    } else if (Buffer.isBuffer(resp.rawBuffer)) {
+      bodyOut = resp.rawBuffer;
+    } else {
+      bodyOut = Buffer.from(String(resp.rawBody || ""), "utf8");
+    }
+
+    this.recordLastRoute(conversationId, {
+      model: outcome.modelUsed || "",
+      provider: outcome.providerUsed || "native",
+      personaId: outcome.candidateUsed?.personaId || "",
+      thinkingLevel: "",
+      role: requestRole,
+      fallbackUsed: Boolean(outcome.fallbackUsed),
+      fallbackAttempts: Array.isArray(outcome.attempts) ? outcome.attempts.length : 0,
+    });
+    this.recordFallbackHistory({
+      at: new Date().toISOString(),
+      conversationId: String(conversationId || ""),
+      ok: Boolean(outcome.ok),
+      refused: Boolean(outcome.refused),
+      pinned: Boolean(outcome.pinned),
+      fallbackUsed: Boolean(outcome.fallbackUsed),
+      modelUsed: outcome.modelUsed || "",
+      providerUsed: outcome.providerUsed || "",
+      attempts: Array.isArray(outcome.attempts) ? outcome.attempts : [],
+    });
+
+    res.writeHead(statusCode, mergedHeaders);
+    res.end(bodyOut);
+  }
+
+  async tryRefusalFallbackForNativeAttempt({
+    attempt,
+    upstreamBase,
+    req,
+    res,
+    rawReqBody,
+    parsedReqObj,
+    requestedModel,
+    conversationId,
+    requestRole,
+    fallbackCfg,
+  }) {
+    const pSettings = this.getPersonaSettings(conversationId);
+    const drained = await this.drainAttemptRemainder(attempt, fallbackCfg.captureMaxBytes);
+    const firstResult = {
+      statusCode: attempt.statusCode,
+      headers: attempt.headers,
+      rawBody: drained.decodedText,
+      rawBuffer: drained.rawBuf,
+    };
+    const requestedCandidate = {
+      provider: "native",
+      backend: "native",
+      modelId: requestedModel || NEON_LOCK_DEFAULT_MODEL,
+      personaId: "",
+      variantId: "",
+      label: requestedModel || NEON_LOCK_DEFAULT_MODEL,
+    };
+    const available = await this.collectAvailableFallbackCandidates(pSettings);
+    const threadVariant =
+      conversationId && pSettings.threadVariants && typeof pSettings.threadVariants[conversationId] === "object"
+        ? pSettings.threadVariants[conversationId]
+        : null;
+
+    let originalObj = parsedReqObj;
+    if (!originalObj && rawReqBody && rawReqBody.length > 0) {
+      try {
+        originalObj = JSON.parse(rawReqBody.toString("utf8"));
+      } catch {
+        originalObj = {};
+      }
+    }
+
+    let firstUsed = false;
+    const outcome = await modelFallback.executeWithModelFallback({
+      requested: requestedCandidate,
+      available,
+      originalBody: originalObj || {},
+      reqHeaders: req.headers || {},
+      conversationId,
+      config: fallbackCfg,
+      threadVariant,
+      artifactDir: this.getFallbackArtifactsDir(),
+      invokeCandidate: async (candidate, payloadObj, ctx) => {
+        if (!firstUsed && ctx.attemptIndex === 0) {
+          firstUsed = true;
+          return firstResult;
+        }
+        return this.dispatchFallbackCandidate(candidate, payloadObj, {
+          req,
+          upstreamBase,
+          conversationId,
+          pSettings,
+          requestRole,
+        });
+      },
+    });
+
+    this.commitFallbackOutcome(res, outcome, conversationId, requestRole);
+    return true;
+  }
+
+  async handleFallbackApiRequest(_earlyPath, req, res, reqBody) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
+    const sendJson = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+
+    if (req.method === "GET") {
+      const config = this.getFallbackConfig();
+      const pSettings = this.getPersonaSettings("");
+      const available = await this.collectAvailableFallbackCandidates(pSettings);
+      const defaultChain = modelFallback.buildFallbackChain({
+        requested: {
+          provider: "native",
+          backend: "native",
+          modelId: NEON_LOCK_DEFAULT_MODEL,
+          personaId: "",
+          variantId: "",
+          label: NEON_LOCK_DEFAULT_MODEL,
+        },
+        available,
+        config,
+      });
+      sendJson(200, {
+        ok: true,
+        config,
+        availableBackends: available.availableBackends,
+        defaultChain,
+        recentHistory: Array.isArray(this.fallbackHistory) ? this.fallbackHistory.slice(0, 20) : [],
+      });
+      return;
+    }
+
+    if (req.method === "POST") {
+      let body = null;
+      try {
+        body = reqBody && reqBody.length > 0 ? JSON.parse(reqBody.toString("utf8")) : {};
+      } catch {
+        sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      if (body && body.action === "reset") {
+        this.saveAgenticConfig({ fallback: { ...modelFallback.DEFAULT_FALLBACK_CONFIG } });
+        sendJson(200, { ok: true, config: this.getFallbackConfig() });
+        return;
+      }
+      const patch = body && typeof body.fallback === "object" && !Array.isArray(body.fallback) ? body.fallback : body;
+      const cur = this.getFallbackConfig();
+      const merged = modelFallback.normalizeFallbackConfig({ ...cur, ...(patch && typeof patch === "object" ? patch : {}) });
+      this.saveAgenticConfig({ fallback: merged });
+      sendJson(200, { ok: true, config: this.getFallbackConfig() });
+      return;
+    }
+
+    sendJson(405, { ok: false, error: "Method not allowed" });
+  }
+
   async handleStickersApiRequest(rawEarlyPath, req, res, reqBody = null) {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
@@ -6508,6 +7207,11 @@ class AccountProxyManager {
 
     if (earlyPath === "/_agy/system-prompts") {
       await this.handleSystemPromptsApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
+    if (earlyPath === "/_agy/fallback") {
+      await this.handleFallbackApiRequest(earlyPath, req, res, reqBody);
       return;
     }
 
@@ -7139,7 +7843,56 @@ class AccountProxyManager {
     }
 
     const agenticCfg = req.method === "POST" ? this.getAgenticConfig() : null;
+    const fallbackCfg = isGenerateEndpoint
+      ? modelFallback.normalizeFallbackConfig(agenticCfg?.fallback)
+      : null;
     const neonModelLockEnabled = agenticCfg?.mods?.neonModelLock !== false;
+    if (isGenerateEndpoint && fallbackCfg?.enabled && fallbackCfg.precheckPatterns.length > 0 && parsedGenerateObj) {
+      const requestedModelForPrecheck = String(
+        parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""
+      )
+        .trim()
+        .replace(/^models\//, "");
+      const reqCand = {
+        provider: "native",
+        backend: "native",
+        modelId: requestedModelForPrecheck || NEON_LOCK_DEFAULT_MODEL,
+        personaId: "",
+        variantId: "",
+        label: requestedModelForPrecheck || NEON_LOCK_DEFAULT_MODEL,
+      };
+      const precheckPin = modelFallback.resolveModelPin({
+        requestedModel: reqCand.modelId,
+        activeVariantId: "",
+        conversationId: requestConversationId,
+        reqHeaders: req.headers || {},
+        parsedBody: parsedGenerateObj,
+        fallbackConfig: fallbackCfg,
+      });
+      if (!precheckPin.pinned && modelFallback.checkPrecheckRefusal(parsedGenerateObj, reqCand, fallbackCfg).matched) {
+        const pSettingsForPrecheck = this.getPersonaSettings(requestConversationId);
+        const available = await this.collectAvailableFallbackCandidates(pSettingsForPrecheck);
+        const outcome = await modelFallback.executeWithModelFallback({
+          requested: reqCand,
+          available,
+          originalBody: parsedGenerateObj,
+          reqHeaders: req.headers || {},
+          conversationId: requestConversationId,
+          config: fallbackCfg,
+          artifactDir: this.getFallbackArtifactsDir(),
+          invokeCandidate: async (candidate, payloadObj) =>
+            this.dispatchFallbackCandidate(candidate, payloadObj, {
+              req,
+              upstreamBase,
+              conversationId: requestConversationId,
+              pSettings: pSettingsForPrecheck,
+              requestRole: "direct",
+            }),
+        });
+        this.commitFallbackOutcome(res, outcome, requestConversationId, "direct");
+        return;
+      }
+    }
     if (isGenerateEndpoint && neonModelLockEnabled) {
       const nextBody = rewriteLockedGenerateBody(req.url || "/", reqBody, {
         pathname: earlyPath,
@@ -7563,6 +8316,7 @@ class AccountProxyManager {
       let attempt = await this.forwardOnce(upstreamBase, req, reqBody, accessToken, {
         authMethod: discEntry?.authMethod,
         clientRes: res,
+        inspectRefusal: Boolean(isGenerateEndpoint && fallbackCfg?.enabled),
       });
       if (attempt.statusCode === 401) {
         try {
@@ -7745,6 +8499,43 @@ class AccountProxyManager {
 
       if (
         isGenerateEndpoint &&
+        fallbackCfg?.enabled &&
+        !rateLimited &&
+        !suspended &&
+        !modelUnavailable
+      ) {
+        const refusalCheck = modelFallback.classifyUpstreamOutcome(
+          {
+            statusCode: attempt.statusCode,
+            headers: attempt.headers,
+            rawBody: attempt.initialDecodedText || "",
+          },
+          fallbackCfg
+        );
+        if (refusalCheck.kind === "refusal") {
+          const requestedModelForFallback = String(
+            parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""
+          )
+            .trim()
+            .replace(/^models\//, "");
+          await this.tryRefusalFallbackForNativeAttempt({
+            attempt,
+            upstreamBase,
+            req,
+            res,
+            rawReqBody,
+            parsedReqObj: parsedGenerateObj,
+            requestedModel: requestedModelForFallback || NEON_LOCK_DEFAULT_MODEL,
+            conversationId: requestConversationId,
+            requestRole: "direct",
+            fallbackCfg,
+          });
+          return;
+        }
+      }
+
+      if (
+        isGenerateEndpoint &&
         !rateLimited &&
         !suspended &&
         !modelUnavailable &&
@@ -7899,7 +8690,13 @@ class AccountProxyManager {
           const isCompressed = encoding.includes("gzip") || encoding.includes("deflate");
           const contentType = String(resHeaders["content-type"] || "").toLowerCase();
           const isSse = contentType.includes("text/event-stream");
-          const mustInspectBody = statusCode === 429 || statusCode === 403 || statusCode === 503 || isSse || statusCode >= 400;
+          const mustInspectBody =
+            statusCode === 429 ||
+            statusCode === 403 ||
+            statusCode === 503 ||
+            isSse ||
+            statusCode >= 400 ||
+            Boolean(opts?.inspectRefusal);
 
           if (!mustInspectBody) {
             settle({
@@ -10930,4 +11727,6 @@ module.exports = {
   AVAILABLE_MODELS_HEDGE_STAGGER_MS,
   AVAILABLE_MODELS_HEDGE_MAX_PARALLEL,
   REMOTE_SYNC_PY: REMOTE_SYNC_PY_SCRIPT,
+  modelFallback,
+  ...modelFallback,
 };

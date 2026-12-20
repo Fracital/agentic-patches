@@ -123,6 +123,36 @@ function md5Hex(value) {
   return crypto.createHash("md5").update(String(value || ""), "utf8").digest("hex");
 }
 
+const VALID_JSON_SCHEMA_TYPES = new Set([
+  "object",
+  "array",
+  "string",
+  "number",
+  "integer",
+  "boolean",
+  "null",
+]);
+
+const JSON_SCHEMA_TYPE_ALIASES = {
+  int: "integer",
+  int32: "integer",
+  int64: "integer",
+  float: "number",
+  double: "number",
+  bool: "boolean",
+};
+
+function normalizeSchemaTypeValue(raw) {
+  if (typeof raw !== "string") return "";
+  const lower = raw.trim().toLowerCase();
+  if (!lower || lower === "type_unspecified" || lower === "unspecified" || lower === "any") return "";
+  if (VALID_JSON_SCHEMA_TYPES.has(lower)) return lower;
+  if (Object.prototype.hasOwnProperty.call(JSON_SCHEMA_TYPE_ALIASES, lower)) {
+    return JSON_SCHEMA_TYPE_ALIASES[lower];
+  }
+  return "";
+}
+
 function normalizeJsonSchemaTypes(schema) {
   if (Array.isArray(schema)) {
     return schema.map((item) => normalizeJsonSchemaTypes(item));
@@ -131,25 +161,42 @@ function normalizeJsonSchemaTypes(schema) {
   const out = {};
   for (const [k, v] of Object.entries(schema)) {
     if (k === "type" && typeof v === "string") {
-      out[k] = v.toLowerCase();
+      // Strict validators (such as MiniMax DeepSeek-Flash) reject non-standard types like
+      // Gemini's "TYPE_UNSPECIFIED" or empty strings with HTTP 400 (2013).
+      const normType = normalizeSchemaTypeValue(v);
+      if (normType) out[k] = normType;
     } else if (k === "type" && Array.isArray(v)) {
-      const lowered = v
-        .filter((item) => typeof item === "string" && item.trim())
-        .map((item) => item.trim().toLowerCase());
-      const nonNull = lowered.find((item) => item !== "null");
-      out[k] = nonNull || lowered[0] || "string";
-    } else if (k === "properties" && v && typeof v === "object" && !Array.isArray(v)) {
+      const normalized = v.map((item) => normalizeSchemaTypeValue(item)).filter(Boolean);
+      const nonNull = normalized.find((item) => item !== "null");
+      const chosen = nonNull || normalized[0] || "";
+      if (chosen) out[k] = chosen;
+    } else if (
+      (k === "properties" || k === "$defs" || k === "definitions") &&
+      v &&
+      typeof v === "object" &&
+      !Array.isArray(v)
+    ) {
       const props = {};
       for (const [pk, pv] of Object.entries(v)) {
-        props[pk] = normalizeJsonSchemaTypes(pv);
+        props[pk] = pv && typeof pv === "object" ? normalizeJsonSchemaTypes(pv) : {};
       }
       out[k] = props;
     } else if ((k === "items" || k === "additionalProperties") && v && typeof v === "object") {
       out[k] = normalizeJsonSchemaTypes(v);
-    } else if ((k === "anyOf" || k === "oneOf" || k === "allOf") && Array.isArray(v)) {
-      out[k] = v.map((item) => normalizeJsonSchemaTypes(item));
+    } else if ((k === "anyOf" || k === "oneOf" || k === "allOf" || k === "prefixItems") && Array.isArray(v)) {
+      const cleaned = v
+        .filter((item) => item && typeof item === "object")
+        .map((item) => normalizeJsonSchemaTypes(item));
+      if (cleaned.length > 0) out[k] = cleaned;
     } else {
       out[k] = v;
+    }
+  }
+  if (!out.type) {
+    if (out.properties && typeof out.properties === "object" && !Array.isArray(out.properties)) {
+      out.type = "object";
+    } else if (out.items && typeof out.items === "object") {
+      out.type = "array";
     }
   }
   if (out.type === "object" && (!out.properties || typeof out.properties !== "object" || Array.isArray(out.properties))) {
@@ -167,6 +214,27 @@ function normalizeJsonSchemaTypes(schema) {
     }
   }
   return out;
+}
+
+function normalizeToolInputSchema(schema) {
+  const normalized =
+    schema && typeof schema === "object" && !Array.isArray(schema)
+      ? normalizeJsonSchemaTypes(schema)
+      : { type: "object", properties: {} };
+  if (normalized.type !== "object") {
+    normalized.type = "object";
+  }
+  if (!normalized.properties || typeof normalized.properties !== "object" || Array.isArray(normalized.properties)) {
+    normalized.properties = {};
+  }
+  if (Array.isArray(normalized.required)) {
+    const validReq = normalized.required.filter(
+      (key) => typeof key === "string" && Object.prototype.hasOwnProperty.call(normalized.properties, key)
+    );
+    if (validReq.length > 0) normalized.required = validReq;
+    else delete normalized.required;
+  }
+  return normalized;
 }
 
 function extractGeminiToolParts(part) {
@@ -1357,6 +1425,7 @@ module.exports = {
   MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT,
   OPENCODE_CODE_DEFAULT_SYSTEM_PROMPT,
   normalizeJsonSchemaTypes,
+  normalizeToolInputSchema,
   extractGeminiToolParts,
   GEMINI_THOUGHT_SIG_BYPASS,
   isValidGeminiThoughtSignature,

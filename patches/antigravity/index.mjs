@@ -34,6 +34,7 @@ const RUNTIME_ASSETS = [
   "multiMonitorUi.js",
   "mainLive.js",
   "accountProxy.js",
+  "modelFallback.js",
   "toolCompat.js",
   "chatgptCos.js",
   "personaMod.js",
