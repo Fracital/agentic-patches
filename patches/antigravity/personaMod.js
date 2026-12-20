@@ -15,6 +15,78 @@ const MANAGED_API_KEY_PLACEHOLDER = "sk-xxx";
 const MANAGED_USER_AGENT = "MiniMaxAgent";
 const DEFAULT_REFRESH_MARGIN_MS = 120_000;
 const DEFAULT_COOLDOWN_MS = 60_000;
+const MINIMAX_TPM_COOLDOWN_MS = 10_000;
+const MINIMAX_MAX_TPM_COOLDOWN_MS = 15_000;
+const MINIMAX_QUOTA_COOLDOWN_MS = 30 * 60_000;
+const MINIMAX_MAX_QUOTA_COOLDOWN_MS = 24 * 60 * 60_000;
+
+function classifyMinimaxError(statusCode, errText = "") {
+  const text = String(errText || "");
+  if (statusCode === 429) {
+    if (/\(1039\)|\brate limit exceeded\s*\(\s*TPM\s*\)/i.test(text)) {
+      return { kind: "tpm_limit", code: "1039", defaultCooldownMs: MINIMAX_TPM_COOLDOWN_MS };
+    }
+    if (/\(2056\)|Token Plan usage limit reached/i.test(text)) {
+      return { kind: "quota_exhausted", code: "2056", defaultCooldownMs: MINIMAX_QUOTA_COOLDOWN_MS };
+    }
+    return { kind: "rate_limit", code: "", defaultCooldownMs: DEFAULT_COOLDOWN_MS };
+  }
+  if (statusCode === 401) {
+    return { kind: "auth_error", code: "", defaultCooldownMs: DEFAULT_COOLDOWN_MS };
+  }
+  if (statusCode === 400 && /\(2013\)/.test(text)) {
+    return { kind: "invalid_params", code: "2013", defaultCooldownMs: 0 };
+  }
+  return { kind: "other", code: "", defaultCooldownMs: 0 };
+}
+
+function getQuotaWindowResetMs(win) {
+  if (!win || typeof win !== "object" || !win.resetTime) return 0;
+  const parsed = Date.parse(win.resetTime);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function getQuotaWindowRemainingPct(win, nowMs = Date.now()) {
+  if (!win || typeof win !== "object") return null;
+  const resetMs = getQuotaWindowResetMs(win);
+  if (resetMs > 0 && resetMs <= nowMs) return null;
+  if (typeof win.remainingPercent === "number" && Number.isFinite(win.remainingPercent)) {
+    return Math.max(0, Math.min(100, win.remainingPercent));
+  }
+  if (typeof win.remainingFraction === "number" && Number.isFinite(win.remainingFraction)) {
+    return Math.max(0, Math.min(100, win.remainingFraction * 100));
+  }
+  if (typeof win.total === "number" && win.total > 0 && typeof win.remaining === "number") {
+    return Math.max(0, Math.min(100, (win.remaining / win.total) * 100));
+  }
+  return null;
+}
+
+function isQuotaExhausted(acct, nowMs = Date.now()) {
+  const q = acct && acct.quota && typeof acct.quota === "object" ? acct.quota : null;
+  if (!q) return false;
+  for (const w of [q.fiveHour, q.weekly]) {
+    const pct = getQuotaWindowRemainingPct(w, nowMs);
+    if (pct !== null && pct <= 0) return true;
+  }
+  return false;
+}
+
+function getQuotaExhaustionResetMs(acct, nowMs = Date.now()) {
+  const q = acct && acct.quota && typeof acct.quota === "object" ? acct.quota : null;
+  if (!q) return 0;
+  let latestReset = 0;
+  for (const w of [q.fiveHour, q.weekly]) {
+    const pct = getQuotaWindowRemainingPct(w, nowMs);
+    if (pct !== null && pct <= 0) {
+      const resetMs = getQuotaWindowResetMs(w);
+      if (resetMs > nowMs && resetMs > latestReset) {
+        latestReset = resetMs;
+      }
+    }
+  }
+  return latestReset;
+}
 
 const DEFAULT_PERSONA_ORDER = ["kali-neon", "kali-helium", "kali-epsilon", "kali-gamma", "kali-beta"];
 
@@ -1927,7 +1999,7 @@ function deduplicateAccounts(accounts) {
   return out;
 }
 
-function sanitizeAccountSummary(acct, activeId) {
+function sanitizeAccountSummary(acct, activeId, nowMs = Date.now()) {
   const label =
     acct.label ||
     acct.email ||
@@ -1935,6 +2007,8 @@ function sanitizeAccountSummary(acct, activeId) {
     acct.accountId ||
     acct.subject ||
     (acct.authMode === "api-key" ? "API Key Account" : "MiniMax Account");
+  const rawCooldown = Number(acct.cooldownUntilMs) || 0;
+  const inCooldown = rawCooldown > nowMs;
   return {
     id: acct.id,
     label,
@@ -1948,7 +2022,10 @@ function sanitizeAccountSummary(acct, activeId) {
     expiresAtMs: Number(acct.expiresAtMs) || 0,
     inPool: acct.inPool !== false,
     active: acct.id === activeId,
-    cooldownUntilMs: Number(acct.cooldownUntilMs) || 0,
+    cooldownUntilMs: inCooldown ? rawCooldown : 0,
+    inCooldown,
+    cooldownReason: inCooldown && typeof acct.cooldownReason === "string" ? acct.cooldownReason : "",
+    quotaExhausted: isQuotaExhausted(acct, nowMs),
     quota: acct.quota || null,
     hasToken: Boolean(acct.accessToken || acct.refreshToken || acct.apiKey),
     updatedAtMs: Number(acct.updatedAtMs) || 0,
@@ -2133,9 +2210,10 @@ function createMinimaxLoginManager({
 
   function listAccounts(preferredRegion = "en") {
     const store = ensureMigrated(preferredRegion);
+    const nowMs = now();
     return {
       activeAccountId: store.activeId || "",
-      accounts: store.accounts.map((a) => sanitizeAccountSummary(a, store.activeId)),
+      accounts: store.accounts.map((a) => sanitizeAccountSummary(a, store.activeId, nowMs)),
     };
   }
 
@@ -2190,11 +2268,30 @@ function createMinimaxLoginManager({
     return listAccounts();
   }
 
-  function markAccountCooldown(id, durationMs = DEFAULT_COOLDOWN_MS) {
+  function markAccountCooldown(id, durationMs = DEFAULT_COOLDOWN_MS, opts = {}) {
     const store = ensureMigrated();
     const target = store.accounts.find((a) => a.id === id);
     if (!target) return;
-    target.cooldownUntilMs = now() + Math.max(5_000, durationMs);
+    const nowMs = now();
+    const reason = typeof opts?.reason === "string" ? opts.reason : "";
+    let cooldownUntilMs;
+    if (reason === "tpm_limit") {
+      const requested = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : MINIMAX_TPM_COOLDOWN_MS;
+      cooldownUntilMs = nowMs + Math.min(MINIMAX_MAX_TPM_COOLDOWN_MS, Math.max(5_000, requested));
+    } else if (reason === "quota_exhausted") {
+      const resetMs = getQuotaExhaustionResetMs(target, nowMs);
+      if (resetMs > nowMs) {
+        cooldownUntilMs = Math.min(nowMs + MINIMAX_MAX_QUOTA_COOLDOWN_MS, resetMs);
+      } else {
+        const fallback = Math.max(MINIMAX_QUOTA_COOLDOWN_MS, Number.isFinite(durationMs) ? durationMs : 0);
+        cooldownUntilMs = nowMs + fallback;
+      }
+    } else {
+      const requested = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : DEFAULT_COOLDOWN_MS;
+      cooldownUntilMs = nowMs + Math.max(5_000, requested);
+    }
+    target.cooldownUntilMs = cooldownUntilMs;
+    target.cooldownReason = reason || "rate_limit";
     writeAccountsStore(store);
   }
 
@@ -2323,43 +2420,111 @@ function createMinimaxLoginManager({
     return refreshAccountIfNeeded(acct, store, true);
   }
 
-  function getEffectiveQuotaPct(acct) {
+  function getEffectiveQuotaPct(acct, nowMs = now()) {
     const q = acct && acct.quota && typeof acct.quota === "object" ? acct.quota : null;
     if (!q) return null;
     const pcts = [];
     for (const w of [q.fiveHour, q.weekly]) {
-      if (!w || typeof w !== "object") continue;
-      if (typeof w.remainingPercent === "number" && Number.isFinite(w.remainingPercent)) {
-        pcts.push(w.remainingPercent);
-      } else if (typeof w.total === "number" && w.total > 0 && typeof w.remaining === "number") {
-        pcts.push((w.remaining / w.total) * 100);
-      }
+      const pct = getQuotaWindowRemainingPct(w, nowMs);
+      if (pct !== null) pcts.push(pct);
     }
     return pcts.length > 0 ? Math.min(...pcts) : null;
   }
 
-  async function getCandidateAccounts(preferredRegion = "en") {
+  function getPoolStatus(preferredRegion = "en") {
     const store = ensureMigrated(preferredRegion);
     const nowMs = now();
     const pooled = store.accounts.filter((a) => a.inPool !== false);
-  const ordered = [];
+    let readyCount = 0;
+    let coolingCount = 0;
+    let exhaustedCount = 0;
+    let earliestRetryAtMs = 0;
+    let sawQuotaExhausted = false;
+    let sawTpmLimit = false;
+    for (const acct of pooled) {
+      const cdUntil = Number(acct.cooldownUntilMs) || 0;
+      const cooling = cdUntil > nowMs;
+      const exhausted = isQuotaExhausted(acct, nowMs);
+      if (cooling) {
+        coolingCount += 1;
+        if (acct.cooldownReason === "quota_exhausted") sawQuotaExhausted = true;
+        if (acct.cooldownReason === "tpm_limit") sawTpmLimit = true;
+        if (!earliestRetryAtMs || cdUntil < earliestRetryAtMs) earliestRetryAtMs = cdUntil;
+      }
+      if (exhausted) {
+        exhaustedCount += 1;
+        sawQuotaExhausted = true;
+        const resetMs = getQuotaExhaustionResetMs(acct, nowMs);
+        if (!cooling && resetMs > nowMs && (!earliestRetryAtMs || resetMs < earliestRetryAtMs)) {
+          earliestRetryAtMs = resetMs;
+        }
+      }
+      if (!cooling && !exhausted) readyCount += 1;
+    }
+    const retryAfterMs =
+      earliestRetryAtMs > nowMs
+        ? Math.max(5_000, earliestRetryAtMs - nowMs)
+        : exhaustedCount > 0
+          ? MINIMAX_QUOTA_COOLDOWN_MS
+          : DEFAULT_COOLDOWN_MS;
+    const reason =
+      readyCount > 0
+        ? ""
+        : sawQuotaExhausted && !sawTpmLimit
+          ? "quota_exhausted"
+          : sawTpmLimit && !sawQuotaExhausted
+            ? "tpm_limit"
+            : coolingCount > 0
+              ? "rate_limit"
+              : exhaustedCount > 0
+                ? "quota_exhausted"
+                : "";
+    return {
+      totalPooled: pooled.length,
+      readyCount,
+      coolingCount,
+      exhaustedCount,
+      earliestRetryAtMs,
+      retryAfterMs,
+      reason,
+    };
+  }
+
+  async function getCandidateAccounts(preferredRegion = "en", opts = {}) {
+    const store = ensureMigrated(preferredRegion);
+    const nowMs = now();
+    const pooled = store.accounts.filter((a) => a.inPool !== false);
+    const ordered = [];
     const active = pooled.find((a) => a.id === store.activeId);
     if (active) ordered.push(active);
     for (const a of pooled) {
       if (a.id !== store.activeId) ordered.push(a);
     }
-    const ready = ordered.filter((a) => (Number(a.cooldownUntilMs) || 0) <= nowMs);
-    const baseList = ready.length > 0 ? ready : ordered;
+    const notCooling = ordered.filter((a) => (Number(a.cooldownUntilMs) || 0) <= nowMs);
+    const healthy = notCooling.filter((a) => !isQuotaExhausted(a, nowMs));
+    let baseList;
+    if (healthy.length > 0) {
+      baseList = healthy;
+    } else if (opts.includeExhausted === true && notCooling.length > 0) {
+      baseList = notCooling;
+    } else if (opts.includeCooling === true) {
+      baseList = ordered;
+    } else {
+      return [];
+    }
     // Keep the active account sticky while its cached quota is healthy (>5%) to preserve prompt cache locality.
     // When it is nearly depleted (<=5%), promote healthier ready accounts ahead of it.
     let list = baseList;
     if (baseList.length > 1) {
-      const firstPct = getEffectiveQuotaPct(baseList[0]);
+      const firstPct = getEffectiveQuotaPct(baseList[0], nowMs);
       if (firstPct !== null && firstPct <= 5) {
-        const healthier = baseList.slice(1).filter((a) => {
-          const pct = getEffectiveQuotaPct(a);
-          return pct !== null && pct > 5;
-        });
+        const healthier = baseList
+          .slice(1)
+          .filter((a) => {
+            const pct = getEffectiveQuotaPct(a, nowMs);
+            return pct !== null && pct > 5;
+          })
+          .sort((a, b) => (getEffectiveQuotaPct(b, nowMs) || 0) - (getEffectiveQuotaPct(a, nowMs) || 0));
         if (healthier.length > 0) {
           const rest = baseList.filter((a) => !healthier.includes(a));
           list = healthier.concat(rest);
@@ -2666,6 +2831,7 @@ function createMinimaxLoginManager({
     setAccountInPool,
     removeAccount,
     markAccountCooldown,
+    getPoolStatus,
     exportAccountsBundle,
     importAccountsBundle,
     getCandidateAccounts,
@@ -5092,11 +5258,20 @@ async function handleMinimaxProxyRequest({
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
       const retryAfterHeader =
         typeof upstreamResp.headers?.get === "function" ? upstreamResp.headers.get("retry-after") : "";
-      const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
+      const classified = classifyMinimaxError(upstreamResp.status, errText);
+      const parsedHeaderMs = parseRetryAfterMs(retryAfterHeader);
+      const retryAfterMs =
+        parsedHeaderMs !== undefined
+          ? parsedHeaderMs
+          : classified.defaultCooldownMs > 0
+            ? classified.defaultCooldownMs
+            : undefined;
       return {
         statusCode: upstreamResp.status,
         retryable: true,
         retryAfterMs,
+        errorKind: classified.kind,
+        errorCode: classified.code,
         ...(wafBlocked ? { wafBlocked: true } : {}),
         error: `MiniMax upstream returned HTTP ${upstreamResp.status}`,
         detail: wafBlocked
@@ -7779,6 +7954,10 @@ module.exports = {
   getMinimaxModelMaxOutput,
   getProviderModelLimits,
   parseRetryAfterMs,
+  MINIMAX_TPM_COOLDOWN_MS,
+  MINIMAX_QUOTA_COOLDOWN_MS,
+  classifyMinimaxError,
+  isQuotaExhausted,
   THINKING_LEVELS,
   normalizeThinkingLevel,
   modelRequiresAdaptiveThinking,

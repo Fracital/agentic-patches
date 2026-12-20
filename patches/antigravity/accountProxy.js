@@ -8035,6 +8035,43 @@ class AccountProxyManager {
               });
             }
             if (candidates.length === 0) {
+              const poolStatus =
+                typeof loginMgr.getPoolStatus === "function" ? loginMgr.getPoolStatus(pSettings.region) : null;
+              if (poolStatus && poolStatus.totalPooled > 0) {
+                const retryAfterSec = Math.max(1, Math.ceil((poolStatus.retryAfterMs || 10_000) / 1000));
+                const isExhausted = poolStatus.reason === "quota_exhausted";
+                const errMsg = isExhausted
+                  ? `All MiniMax accounts are quota-exhausted (${poolStatus.exhaustedCount}/${poolStatus.totalPooled}). Wait for quota reset or add/upgrade an account.`
+                  : `All MiniMax accounts are temporarily in cooldown (${poolStatus.coolingCount}/${poolStatus.totalPooled}). Retry in ${retryAfterSec}s.`;
+                const ev = this.recordDebugError({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
+                  backend: "minimax",
+                  model: parsedVariant.modelId,
+                  account: "",
+                  statusCode: 429,
+                  code: isExhausted ? "MINIMAX_POOL_QUOTA_EXHAUSTED" : "MINIMAX_POOL_COOLDOWN",
+                  error: errMsg,
+                  detail: JSON.stringify(poolStatus),
+                  phase: "fatal",
+                  attempt: 0,
+                  retryable: !isExhausted,
+                });
+                res.writeHead(429, {
+                  "Content-Type": "application/json",
+                  "Retry-After": String(retryAfterSec),
+                  ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+                });
+                res.end(
+                  JSON.stringify({
+                    error: errMsg,
+                    errorKind: poolStatus.reason || "rate_limit",
+                    retryAfterSec,
+                    poolStatus,
+                  })
+                );
+                return;
+              }
               res.writeHead(401, { "Content-Type": "application/json" });
               res.end(
                 JSON.stringify({
@@ -8138,7 +8175,10 @@ class AccountProxyManager {
               }
               if (result?.retryable && !isLast) {
                 if ((result.statusCode === 429 || result.statusCode === 401) && acct.id && acct.id !== "__legacy_key__") {
-                  loginMgr.markAccountCooldown(acct.id, result.retryAfterMs);
+                  loginMgr.markAccountCooldown(acct.id, result.retryAfterMs, {
+                    reason: result.errorKind || "",
+                    errorCode: result.errorCode || "",
+                  });
                 }
                 this.recordDebugError({
                   conversationId,
@@ -8147,7 +8187,7 @@ class AccountProxyManager {
                   model: parsedVariant.modelId,
                   account: acct.id || "",
                   statusCode: result.statusCode || 502,
-                  code: `HTTP_${result.statusCode || 502}`,
+                  code: result.errorCode ? `HTTP_${result.statusCode || 502}_${result.errorCode}` : `HTTP_${result.statusCode || 502}`,
                   error: `MiniMax HTTP ${result.statusCode || 502}; rotating to next account`,
                   detail: result.detail || "",
                   phase: "retry",
@@ -8158,7 +8198,10 @@ class AccountProxyManager {
               }
               if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
                 if ((result.statusCode === 429 || result.statusCode === 401) && acct.id && acct.id !== "__legacy_key__") {
-                  loginMgr.markAccountCooldown(acct.id, result.retryAfterMs);
+                  loginMgr.markAccountCooldown(acct.id, result.retryAfterMs, {
+                    reason: result.errorKind || "",
+                    errorCode: result.errorCode || "",
+                  });
                 }
                 if (result.wafBlocked) {
                   const errMsg = "MiniMax upstream blocked by Aliyun WAF (HTTP 405). Retry or switch model.";
@@ -8203,14 +8246,22 @@ class AccountProxyManager {
                     attempt: i + 1,
                     retryable: true,
                   });
+                  const retryAfterSec =
+                    result.statusCode === 429 && Number.isFinite(result.retryAfterMs) && result.retryAfterMs > 0
+                      ? Math.max(1, Math.ceil(result.retryAfterMs / 1000))
+                      : 0;
                   res.writeHead(result.statusCode || 502, {
                     "Content-Type": "application/json",
+                    ...(retryAfterSec > 0 ? { "Retry-After": String(retryAfterSec) } : {}),
                     ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
                   });
                   res.end(
                     JSON.stringify({
                       error: errMsg,
                       detail: result.detail || "",
+                      ...(result.errorKind ? { errorKind: result.errorKind } : {}),
+                      ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+                      ...(retryAfterSec > 0 ? { retryAfterSec } : {}),
                     })
                   );
                 }

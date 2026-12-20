@@ -1055,6 +1055,11 @@ body[data-theme="dark"] {
   min-width: 0;
 }
 
+[data-agy-orch-label-host="1"] > span:not([data-agy-hidden-for-persona="1"]),
+[data-testid="model-selector-trigger-label"]:has(> img[data-agy-orch-family-icon="1"]) > span:not([data-agy-hidden-for-persona="1"]) {
+  margin-left: 5px;
+}
+
 img[data-testid="model-selector-icon"][data-agy-model-logo],
 img[data-agy-orch-family-icon="1"] {
   display: inline-block;
@@ -1068,7 +1073,7 @@ img[data-agy-orch-family-icon="1"] {
 img[data-agy-orch-family-icon="1"],
 [data-testid="model-selector-trigger"] img[data-testid="model-selector-icon"][data-agy-model-logo],
 [data-testid="model-selector-orchestrator"] img[data-testid="model-selector-icon"][data-agy-model-logo] {
-  margin-right: 6px;
+  margin-right: 8px;
   order: -1;
 }
 
@@ -2125,14 +2130,24 @@ html.agy-bg-active.agy-bg-glass [role="dialog"] .agy-bg-card {
   background-color: color-mix(in srgb, var(--agy-theme-surface, var(--agy-theme-bg, #121216)) 56%, transparent) !important;
 }
 
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass[data-agy-theme] [role="menu"],
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass[data-agy-theme] [role="listbox"],
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass[data-agy-theme] #agy-account-menu,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass[data-agy-theme] .agy-effort-flyout,
 html.agy-bg-active.agy-bg-glass [role="menu"],
 html.agy-bg-active.agy-bg-glass [role="listbox"],
-html.agy-bg-active.agy-bg-glass #agy-account-menu {
-  background-color: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #0e0e11)) 94%, transparent) !important;
+html.agy-bg-active.agy-bg-glass #agy-account-menu,
+html.agy-bg-active.agy-bg-glass .agy-effort-flyout {
+  --popover: var(--agy-theme-card, var(--agy-theme-surface, #0e0e11)) !important;
+  --color-popover: var(--agy-theme-card, var(--agy-theme-surface, #0e0e11)) !important;
+  --card: var(--agy-theme-card, var(--agy-theme-surface, #0e0e11)) !important;
+  --color-card: var(--agy-theme-card, var(--agy-theme-surface, #0e0e11)) !important;
+  background-color: var(--agy-theme-card, var(--agy-theme-surface, #0e0e11)) !important;
+  opacity: 1 !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   border: 1px solid var(--agy-theme-border, rgba(255, 255, 255, 0.14)) !important;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36) !important;
   isolation: isolate;
 }
 
@@ -2144,13 +2159,28 @@ html.agy-bg-active.agy-bg-glass.light [role="alertdialog"] {
   border: 1px solid var(--agy-theme-border, rgba(0, 0, 0, 0.14)) !important;
 }
 
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.agy-theme-light[data-agy-theme] [role="menu"],
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.agy-theme-light[data-agy-theme] [role="listbox"],
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.agy-theme-light[data-agy-theme] #agy-account-menu,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.agy-theme-light[data-agy-theme] .agy-effort-flyout,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.light[data-agy-theme] [role="menu"],
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.light[data-agy-theme] [role="listbox"],
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.light[data-agy-theme] #agy-account-menu,
+html.agy-custom-theme-active.agy-bg-active.agy-bg-glass.light[data-agy-theme] .agy-effort-flyout,
 html.agy-bg-active.agy-bg-glass.agy-theme-light [role="menu"],
 html.agy-bg-active.agy-bg-glass.agy-theme-light [role="listbox"],
 html.agy-bg-active.agy-bg-glass.agy-theme-light #agy-account-menu,
+html.agy-bg-active.agy-bg-glass.agy-theme-light .agy-effort-flyout,
 html.agy-bg-active.agy-bg-glass.light [role="menu"],
 html.agy-bg-active.agy-bg-glass.light [role="listbox"],
-html.agy-bg-active.agy-bg-glass.light #agy-account-menu {
-  background-color: color-mix(in srgb, var(--agy-theme-card, var(--agy-theme-surface, #ffffff)) 94%, transparent) !important;
+html.agy-bg-active.agy-bg-glass.light #agy-account-menu,
+html.agy-bg-active.agy-bg-glass.light .agy-effort-flyout {
+  --popover: var(--agy-theme-card, var(--agy-theme-surface, #ffffff)) !important;
+  --color-popover: var(--agy-theme-card, var(--agy-theme-surface, #ffffff)) !important;
+  --card: var(--agy-theme-card, var(--agy-theme-surface, #ffffff)) !important;
+  --color-card: var(--agy-theme-card, var(--agy-theme-surface, #ffffff)) !important;
+  background-color: var(--agy-theme-card, var(--agy-theme-surface, #ffffff)) !important;
+  opacity: 1 !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   border: 1px solid var(--agy-theme-border, rgba(0, 0, 0, 0.14)) !important;
@@ -6069,15 +6099,37 @@ html.agy-theme-light .agy-mm-mode-svg {
   color: var(--agy-theme-hover-fg, var(--agy-theme-fg, var(--agy-m3-text))) !important;
 }
 
+[role="menu"]:has([data-testid="model-selector-scroll-container"]),
+[role="listbox"]:has([data-testid="model-selector-scroll-container"]) {
+  min-width: min(320px, calc(100vw - 24px));
+  background-color: var(--agy-theme-card, var(--agy-theme-surface, #0e0e11)) !important;
+  opacity: 1 !important;
+}
+
+html.agy-theme-light [role="menu"]:has([data-testid="model-selector-scroll-container"]),
+html.agy-theme-light [role="listbox"]:has([data-testid="model-selector-scroll-container"]),
+html.light [role="menu"]:has([data-testid="model-selector-scroll-container"]),
+html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"]) {
+  background-color: var(--agy-theme-card, var(--agy-theme-surface, #ffffff)) !important;
+}
+
+[data-agy-effort-inline-label="1"] {
+  font-size: 11px;
+  line-height: 15px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 [data-agy-new-badge="1"] {
   display: inline-flex;
   align-items: center;
+  gap: 2px;
   flex-shrink: 0;
-  padding: 0 6px;
+  padding: 0 5px;
   border-radius: 9999px;
-  font-size: var(--text-sm, 12px);
-  line-height: var(--text-sm--line-height, 16px);
-  opacity: 0.7;
+  font-size: 10px;
+  line-height: 15px;
+  opacity: 0.75;
   white-space: nowrap;
 }
 

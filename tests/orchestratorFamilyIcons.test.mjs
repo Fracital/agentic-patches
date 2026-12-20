@@ -307,11 +307,34 @@ test("savePersonaConfigPatch optimistically merges personaBaseModels, updates op
 test("live.css defines crisp object-fit sizing, left ordering, and margin for Orchestrator family icons", () => {
   assert.match(LIVE_CSS, /img\[data-testid="model-selector-icon"\]\[data-agy-model-logo\]/);
   assert.match(LIVE_CSS, /img\[data-agy-orch-family-icon="1"\]/);
-  assert.match(LIVE_CSS, /margin-right:\s*6px/);
+  assert.match(LIVE_CSS, /margin-right:\s*8px/);
   assert.match(LIVE_CSS, /order:\s*-1/);
+  assert.match(LIVE_CSS, /\[data-agy-orch-label-host="1"\] > span:not\(\[data-agy-hidden-for-persona="1"\]\)/);
   assert.match(LIVE_CSS, /\.agy-glm-logo\s*\{/);
   assert.match(LIVE_CSS, /\.agy-opencode-logo\s*\{/);
   assert.match(LIVE_CSS, /object-fit:\s*contain/);
+});
+
+test("live.css keeps Hot Pink and glass-mode dropdown menus solid opaque and prevents model row truncation", () => {
+  assert.match(
+    LIVE_CSS,
+    /html\.agy-custom-theme-active\.agy-bg-active\.agy-bg-glass\[data-agy-theme\] \[role="menu"\]/
+  );
+  assert.match(
+    LIVE_CSS,
+    /html\.agy-custom-theme-active\.agy-bg-active\.agy-bg-glass\[data-agy-theme\] \[role="listbox"\]/
+  );
+  assert.doesNotMatch(
+    LIVE_CSS,
+    /html\.agy-bg-active\.agy-bg-glass \[role="menu"\][\s\S]{0,400}94%,\s*transparent/
+  );
+  assert.match(
+    LIVE_CSS,
+    /\[role="menu"\]:has\(\[data-testid="model-selector-scroll-container"\]\)/
+  );
+  assert.match(LIVE_CSS, /min-width:\s*min\(320px,\s*calc\(100vw - 24px\)\)/);
+  assert.match(LIVE_CSS, /\[data-agy-effort-inline-label="1"\]/);
+  assert.match(LIVE_CSS, /\[data-agy-new-badge="1"\][\s\S]*?font-size:\s*10px;/);
 });
 
 test("buildSystemPromptsCard mounts only in Models and Usage panel, not in Mods panel", () => {
@@ -349,13 +372,23 @@ test("syncFallbackSvgIcon places Orchestrator family icon to the left of label t
   );
   assert.match(
     syncFnSrc,
-    /margin-right:6px;/,
-    "syncFallbackSvgIcon must set inline margin-right:6px on newly injected icon"
+    /\[data-agy-orch-label-host="1"\]/,
+    "findOrchLabelAnchor must reuse an existing [data-agy-orch-label-host='1'] across DOM passes"
   );
   assert.match(
     syncFnSrc,
-    /marginRight\s*=\s*"6px"/,
-    "syncFallbackSvgIcon must preserve marginRight: 6px when updating an existing icon"
+    /data-agy-orch-family-icon/,
+    "findOrchLabelAnchor must ignore injected icon children when matching label elements"
+  );
+  assert.match(
+    syncFnSrc,
+    /margin-right:8px;/,
+    "syncFallbackSvgIcon must set inline margin-right:8px on newly injected icon"
+  );
+  assert.match(
+    syncFnSrc,
+    /marginRight\s*=\s*"8px"/,
+    "syncFallbackSvgIcon must preserve marginRight: 8px when updating an existing icon"
   );
   assert.match(
     syncFnSrc,

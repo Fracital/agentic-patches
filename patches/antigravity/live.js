@@ -7631,13 +7631,18 @@
     const findOrchLabelAnchor = (containerEl) => {
       const triggerLabel = containerEl.querySelector?.('[data-testid="model-selector-trigger-label"]');
       if (triggerLabel) return triggerLabel;
+      const markedHost = containerEl.querySelector?.('[data-agy-orch-label-host="1"]');
+      if (markedHost) return markedHost;
       const orchSub = containerEl.querySelector?.('[data-testid="model-selector-orchestrator-model"]');
       const candidates = Array.from(containerEl.querySelectorAll?.("span, div") || []);
       for (const el of candidates) {
         if (el === orchSub || el.contains?.(orchSub)) continue;
         if (el.getAttribute?.("data-agy-hidden-orig-icon") === "1") continue;
         const txt = (el.textContent || "").trim();
-        if (/^orchestrator\b/i.test(txt) && (!el.children || el.children.length === 0)) {
+        const nonIconChildren = Array.from(el.children || []).filter(
+          (ch) => ch.getAttribute?.("data-agy-orch-family-icon") !== "1"
+        );
+        if (/^orchestrator\b/i.test(txt) && nonIconChildren.length === 0) {
           return el;
         }
       }
@@ -7687,7 +7692,7 @@
         if (info.kind) existingInjected.setAttribute("data-agy-model-logo", info.kind);
         if (existingInjected.style) {
           existingInjected.style.display = "inline-block";
-          existingInjected.style.marginRight = "6px";
+          existingInjected.style.marginRight = "8px";
           existingInjected.style.flexShrink = "0";
           existingInjected.style.objectFit = "contain";
           existingInjected.style.verticalAlign = "middle";
@@ -7718,7 +7723,7 @@
       img.setAttribute("draggable", "false");
       img.className = "shrink-0 select-none agy-orch-family-icon";
       img.style.cssText =
-        "display:inline-block;width:14px;height:14px;object-fit:contain;flex-shrink:0;margin-right:6px;vertical-align:middle;";
+        "display:inline-block;width:14px;height:14px;object-fit:contain;flex-shrink:0;margin-right:8px;vertical-align:middle;";
       if (candidateSvg) {
         candidateSvg.setAttribute?.("data-agy-hidden-orig-icon", "1");
         if (candidateSvg.style) candidateSvg.style.display = "none";
