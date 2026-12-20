@@ -1614,11 +1614,20 @@
       }
       if (!matched) continue;
 
-      const card =
+      let card =
         node.closest("[role='button'], button, .settings-row, .account-row, [class*='account'], [class*='Account']") ||
         node;
 
       if (card.closest(`#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, pre, code`)) continue;
+      if (!card.querySelector("img:not(.agy-darcy-inline-avatar)")) {
+        const parentRow = card.parentElement;
+        if (parentRow && parentRow !== document.body && parentRow.querySelector?.("img:not(.agy-darcy-inline-avatar)")) {
+          const pRect = typeof parentRow.getBoundingClientRect === "function" ? parentRow.getBoundingClientRect() : null;
+          if (pRect && pRect.width >= 80 && pRect.height >= 20 && pRect.height <= 96) {
+            card = parentRow;
+          }
+        }
+      }
       const cardRect = card.getBoundingClientRect();
       if (cardRect.width < 80 || cardRect.height < 20 || cardRect.height > 120) continue;
 
@@ -1738,9 +1747,21 @@
       }
     }
 
-    // Apply vibeOS cat avatar in the native account row.
-    const existingImg = anchor.querySelector("img:not(.agy-darcy-inline-avatar)");
-    const inlineImg = anchor.querySelector(".agy-darcy-inline-avatar");
+    // Apply vibeOS cat avatar in the native account row (deduplicating across compact parent rows).
+    let rowScope = anchor;
+    const parentRow = anchor.parentElement;
+    if (parentRow && parentRow !== document.body && typeof parentRow.getBoundingClientRect === "function") {
+      const pRect = parentRow.getBoundingClientRect();
+      if (pRect && pRect.height > 0 && pRect.height <= 96) {
+        rowScope = parentRow;
+      }
+    }
+    const existingImg =
+      anchor.querySelector("img:not(.agy-darcy-inline-avatar)") ||
+      (rowScope !== anchor ? rowScope.querySelector?.("img:not(.agy-darcy-inline-avatar)") : null);
+    const inlineImgs = Array.from(
+      rowScope.querySelectorAll?.(".agy-darcy-inline-avatar") || anchor.querySelectorAll?.(".agy-darcy-inline-avatar") || []
+    );
     if (shouldMask && avatarUrl) {
       if (existingImg) {
         if (!existingImg.dataset.agyOrigSrc) {
@@ -1751,8 +1772,16 @@
           existingImg.style.borderRadius = "50%";
           existingImg.style.objectFit = "cover";
         }
-        if (inlineImg) inlineImg.remove();
-      } else if (!inlineImg) {
+        for (const dup of inlineImgs) dup.remove();
+      } else if (inlineImgs.length > 0) {
+        const primary = inlineImgs[0];
+        if (primary.getAttribute("src") !== avatarUrl) {
+          primary.setAttribute("src", avatarUrl);
+        }
+        for (let i = 1; i < inlineImgs.length; i += 1) {
+          inlineImgs[i].remove();
+        }
+      } else {
         const av = document.createElement("img");
         av.className = "agy-darcy-inline-avatar";
         av.src = avatarUrl;
@@ -1764,7 +1793,7 @@
         existingImg.setAttribute("src", existingImg.dataset.agyOrigSrc);
         delete existingImg.dataset.agyOrigSrc;
       }
-      if (inlineImg) inlineImg.remove();
+      for (const dup of inlineImgs) dup.remove();
     }
   }
 
@@ -2513,7 +2542,11 @@
     const displayName = latestIdentity?.displayName || DEFAULT_DISPLAY_NAME;
     const planLabel = getActiveAccountPlanLabel();
     const avatarUrl = getAvatarUrl();
-    let img = bar.querySelector(".agy-sidebar-profile-avatar");
+    const avatarImgs = Array.from(bar.querySelectorAll?.(".agy-sidebar-profile-avatar") || []);
+    let img = avatarImgs[0] || null;
+    for (let i = 1; i < avatarImgs.length; i += 1) {
+      avatarImgs[i].remove();
+    }
     if (avatarUrl && !img) {
       const leftEl = bar.querySelector(".agy-sidebar-profile-left");
       if (leftEl && typeof leftEl.prepend === "function") {

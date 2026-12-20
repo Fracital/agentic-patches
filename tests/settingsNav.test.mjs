@@ -224,3 +224,11 @@ test("Darcy Reed sidebar profile bar enforces horizontal row layout", () => {
     assert.match(m[1], /flex-wrap:\s*nowrap\s*!important\s*;/);
   }
 });
+
+test("applyIdentityMask and updateSidebarProfileBarContent deduplicate Darcy Reed avatars", () => {
+  const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  assert.match(src, /const inlineImgs = Array\.from\(\s*rowScope\.querySelectorAll\?\.\("\.agy-darcy-inline-avatar"\)/);
+  assert.match(src, /for \(const dup of inlineImgs\) dup\.remove\(\);/);
+  assert.match(src, /const avatarImgs = Array\.from\(bar\.querySelectorAll\?\.\("\.agy-sidebar-profile-avatar"\)/);
+  assert.match(src, /parentRow\.querySelector\?\.\("img:not\(\.agy-darcy-inline-avatar\)"\)/);
+});
