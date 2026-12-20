@@ -1,6 +1,7 @@
 (() => {
   "use strict";
 
+  const STORE_VERSION = 2;
   const DEFAULT_STORAGE_KEY = "agy:conversation-store:v1";
   const DEFAULT_MAX_PREFETCH = 32;
   const DEFAULT_MAX_AGE_MS = 30000;
@@ -401,6 +402,7 @@
     }
 
     return {
+      version: STORE_VERSION,
       DEFAULT_STORAGE_KEY,
       applySnapshot,
       applyDelta,
@@ -426,17 +428,40 @@
   }
 
   const api = {
+    STORE_VERSION,
     DEFAULT_STORAGE_KEY,
     DEFAULT_MAX_PREFETCH,
     DEFAULT_MAX_AGE_MS,
     createConversationStore,
   };
 
-  if (typeof window !== "undefined" && !window.__agyConversationStore) {
-    window.__agyConversationStore = createConversationStore({
-      window,
-      hydrateOnCreate: true,
-    });
+  if (typeof window !== "undefined") {
+    const prev = window.__agyConversationStore;
+    if (!prev) {
+      window.__agyConversationStore = createConversationStore({
+        window,
+        hydrateOnCreate: true,
+      });
+    } else if (prev.version !== STORE_VERSION || typeof prev.prefetch !== "function") {
+      const next = createConversationStore({
+        window,
+        hydrateOnCreate: false,
+      });
+      try {
+        const prevList = typeof prev.getList === "function" ? prev.getList() : [];
+        const prevRev = typeof prev.getRev === "function" ? prev.getRev() : 0;
+        if (Array.isArray(prevList) && prevList.length > 0) {
+          next.applySnapshot(prevList, prevRev);
+        }
+      } catch {}
+      try {
+        const prevQueue = typeof prev.getPrefetchQueue === "function" ? prev.getPrefetchQueue() : [];
+        if (Array.isArray(prevQueue) && prevQueue.length > 0) {
+          next.syncPrefetchPins(prevQueue);
+        }
+      } catch {}
+      window.__agyConversationStore = next;
+    }
   }
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api;

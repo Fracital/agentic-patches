@@ -13,6 +13,7 @@ exports.registerTrayRuntime = registerTrayRuntime;
 exports.toggleTray = toggleTray;
 exports.buildTrayActions = buildTrayActions;
 exports.reloadMainLive = reloadMainLive;
+exports.reloadRemoteSyncHub = reloadRemoteSyncHub;
 exports.configureElectronGpuFlags = configureElectronGpuFlags;
 exports.mergeCredentialBundles = mergeCredentialBundles;
 exports.syncRemoteAccountBundleFromClient = syncRemoteAccountBundleFromClient;
@@ -230,6 +231,8 @@ let mainPatchesPromise = null;
 let proxyModule = null;
 let realBrowserAuthModule = null;
 let syncHubModule = null;
+let remoteSyncReloadTimer;
+let hubServerOpts = null;
 let multiMonitorModule = null;
 let multiMonitorController = null;
 let multiMonitorReloadTimer;
@@ -1466,7 +1469,7 @@ function attachMainPatches() {
         externalHubSseTimer.unref?.();
       }
     } else {
-      hubServer = new syncMod.RemoteSyncHubServer({
+      hubServerOpts = {
         accountManager: mgr,
         onLocalStorageUpdate: (changes) => {
           if (registeredMainStorage && typeof registeredMainStorage.updateItems === "function") {
@@ -1478,7 +1481,8 @@ function attachMainPatches() {
           }
           broadcastLocalSyncEvent({ type: "storage", changes }, null, null);
         },
-      });
+      };
+      hubServer = new syncMod.RemoteSyncHubServer(hubServerOpts);
       tasks.push(
         hubServer.start().catch((err) => {
           console.warn("[CustomPatches] Sync hub failed to start:", err?.message || err);
@@ -1593,6 +1597,66 @@ function buildTrayActions() {
     { label: `Toggle ${appName}`, click: () => toggleTray() },
     { label: "Quit", click: () => app?.quit?.() },
   ];
+}
+
+function reloadRemoteSyncHub() {
+  const target = fs.existsSync(REMOTE_SYNC_HUB_PATH)
+    ? REMOTE_SYNC_HUB_PATH
+    : path.join(__dirname, "remoteSyncHub.js");
+  if (!fs.existsSync(target)) return false;
+  try {
+    delete require.cache[require.resolve(target)];
+    const reloaded = require(target);
+    if (!reloaded || typeof reloaded.RemoteSyncHubServer !== "function") {
+      return false;
+    }
+    syncHubModule = reloaded;
+    if (hubServer && hubServerOpts) {
+      const prevServer = hubServer;
+      const mgr = hubServerOpts.accountManager || getProxyManager();
+      try {
+        prevServer.stop?.();
+      } catch {}
+      hubServer = new syncHubModule.RemoteSyncHubServer(hubServerOpts);
+      Promise.resolve(hubServer.start())
+        .then(() => {
+          if (hubServer && mgr?.port) {
+            hubServer.updateProxyPort?.(mgr.port);
+          }
+        })
+        .catch((err) => {
+          console.warn("[CustomPatches] Hot-reloaded sync hub failed to start:", err?.message || err);
+        });
+    }
+    if (typeof syncHubModule.RemoteSyncClient === "function" && remoteClientsByHostId.size > 0) {
+      for (const [hostId, prevClient] of [...remoteClientsByHostId.entries()]) {
+        const dest = prevClient?.destination;
+        if (!dest || typeof prevClient?.stop !== "function") continue;
+        try {
+          const prevOnEvent = prevClient.onEvent;
+          const prevSocksPort = prevClient.socksPort;
+          prevClient.stop();
+          const nextClient = new syncHubModule.RemoteSyncClient({
+            destination: dest,
+            socksPort: prevSocksPort,
+            onEvent: prevOnEvent,
+          });
+          remoteClientsByHostId.set(hostId, nextClient);
+          if (typeof nextClient.start === "function") {
+            void Promise.resolve(nextClient.start()).catch((err) => {
+              console.warn("[CustomPatches] Hot-reloaded remoteSyncClient start failed:", err?.message || err);
+            });
+          }
+        } catch (err) {
+          console.warn("[CustomPatches] Failed to hot-reload remoteSyncClient:", err?.message || err);
+        }
+      }
+    }
+    return true;
+  } catch (err) {
+    console.warn("[CustomPatches] Failed to hot-reload remoteSyncHub.js:", err?.message || err);
+    return false;
+  }
 }
 
 function reloadMainLive() {
@@ -2661,12 +2725,21 @@ function ensureWatcher() {
         }, 120);
         return;
       }
+      if (filename === "remoteSyncHub.js") {
+        if (remoteSyncReloadTimer) clearTimeout(remoteSyncReloadTimer);
+        remoteSyncReloadTimer = setTimeout(() => {
+          remoteSyncReloadTimer = undefined;
+          reloadRemoteSyncHub();
+        }, 120);
+        return;
+      }
       if (
         filename &&
         filename !== "live.css" &&
         filename !== "live.js" &&
         filename !== "domBus.js" &&
         filename !== "conversationStore.js" &&
+        filename !== "themePresets.js" &&
         filename !== "backgrounds.js" &&
         filename !== "tabStrip.js" &&
         filename !== "tabAutocomplete.js" &&

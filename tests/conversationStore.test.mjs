@@ -512,3 +512,28 @@ test("tabStrip.js binds one delegated pointerenter hover-intent prefetch listene
   assert.match(src, /store\.prefetch\(id,/);
   assert.match(src, /callConversationRpc\("GetConversation",\s*\{\s*conversationId:\s*targetId\s*\}\)/);
 });
+
+test("hot-reloading conversationStore.js upgrades legacy window.__agyConversationStore and migrates state", () => {
+  const vm = require("vm");
+  const code = fs.readFileSync(STORE_PATH, "utf8");
+  const legacyStore = {
+    getList: () => [{ id: "legacy-1", title: "Legacy Chat" }],
+    getRev: () => 42,
+    getPrefetchQueue: () => ["legacy-1"],
+  };
+  const win = { __agyConversationStore: legacyStore };
+  vm.runInNewContext(code, { window: win, module: { exports: {} }, exports: {} });
+  const upgraded = win.__agyConversationStore;
+  assert.notEqual(upgraded, legacyStore);
+  assert.equal(upgraded.version, 2);
+  assert.equal(typeof upgraded.prefetch, "function");
+  assert.equal(upgraded.getRev(), 42);
+  assert.equal(upgraded.get("legacy-1")?.title, "Legacy Chat");
+  assert.deepEqual(Array.from(upgraded.getPrefetchQueue()), ["legacy-1"]);
+
+  // Re-running with current version preserves existing instance so live subscribers stay intact.
+  const sentinel = () => {};
+  upgraded.subscribe(sentinel);
+  vm.runInNewContext(code, { window: win, module: { exports: {} }, exports: {} });
+  assert.equal(win.__agyConversationStore, upgraded);
+});

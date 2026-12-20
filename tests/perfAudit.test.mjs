@@ -495,3 +495,21 @@ test("static perf gate: multiMonitorUi.js pauses polling on hidden visibility an
     "multiMonitorUi.js must subscribe to agy:route-change"
   );
 });
+
+test("static perf gate: customPatches.js ensureWatcher hot-reloads themePresets.js and remoteSyncHub.js", () => {
+  const src = readPatchFile("customPatches.js");
+  const watcherMatch = src.match(/function\s+ensureWatcher\s*\([\s\S]*?\n\}/);
+  assert.ok(watcherMatch, "customPatches.js must define ensureWatcher()");
+  assert.ok(
+    watcherMatch[0].includes('filename !== "themePresets.js"'),
+    "customPatches.js ensureWatcher must watch themePresets.js"
+  );
+  assert.ok(
+    watcherMatch[0].includes('filename === "remoteSyncHub.js"') && watcherMatch[0].includes("reloadRemoteSyncHub()"),
+    "customPatches.js ensureWatcher must hot-reload remoteSyncHub.js"
+  );
+  assert.ok(
+    /exports\.reloadRemoteSyncHub\s*=\s*reloadRemoteSyncHub/.test(src) && /function\s+reloadRemoteSyncHub\s*\(/.test(src),
+    "customPatches.js must export reloadRemoteSyncHub()"
+  );
+});
