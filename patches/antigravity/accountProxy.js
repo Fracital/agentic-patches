@@ -2536,6 +2536,56 @@ function discoverProfiles(opts = {}) {
   };
 }
 
+const DEBUG_ERROR_MAX_ENTRIES = 200;
+const DEBUG_ERROR_VALID_PHASES = new Set(["retry", "fatal", "stream", "network"]);
+const DEBUG_ERROR_SECRET_KEY_RE =
+  /(?:authorization|cookie|set-cookie|token|api[-_]?key|secret|password|credential|session[-_]?id|bearer|prompt|contents|messages|reqbody|requestbody|rawbody|systeminstruction)/i;
+const DEBUG_ERROR_PROMPT_KEY_RE =
+  /(?:prompt|contents|messages|reqbody|requestbody|rawbody|systeminstruction)/i;
+
+function redactDebugErrorText(input, maxLen = 600) {
+  if (input === null || input === undefined) return "";
+  let s = String(input);
+  s = s.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [REDACTED]");
+  s = s.replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g, "[REDACTED_JWT]");
+  s = s.replace(/\bsk-[A-Za-z0-9._-]{10,}/g, "[REDACTED_KEY]");
+  s = s.replace(/\bAIza[0-9A-Za-z_-]{16,}/g, "[REDACTED_KEY]");
+  s = s.replace(/\bya29\.[0-9A-Za-z_-]{10,}/g, "[REDACTED_TOKEN]");
+  s = s.replace(/\bgh[pousr]_[A-Za-z0-9]{16,}/g, "[REDACTED_KEY]");
+  s = s.replace(
+    /\b(__Secure-next-auth\.session-token|next-auth\.session-token|cf_clearance|sessionid|access_token|refresh_token|api_key|apiKey|cookie|set-cookie)\s*[:=]\s*("[^"]*"|'[^']*'|[^\s;,}&]+)/gi,
+    "$1=[REDACTED]"
+  );
+  s = s.replace(
+    /([?&](?:key|api_key|apikey|token|access_token|refresh_token|auth|secret|sig|signature)=)[^&\s"'<>]+/gi,
+    "$1[REDACTED]"
+  );
+  if (s.length > maxLen) s = s.slice(0, maxLen) + "...";
+  return s;
+}
+
+function sanitizeDebugErrorDiag(diag, depth = 0) {
+  if (diag === null || diag === undefined) return null;
+  if (depth > 3) return "[TRUNCATED]";
+  if (typeof diag === "string") return redactDebugErrorText(diag, 300);
+  if (typeof diag === "number" || typeof diag === "boolean") return diag;
+  if (Array.isArray(diag)) {
+    return diag.slice(0, 20).map((item) => sanitizeDebugErrorDiag(item, depth + 1));
+  }
+  if (typeof diag === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(diag).slice(0, 30)) {
+      if (DEBUG_ERROR_SECRET_KEY_RE.test(k)) {
+        out[k] = DEBUG_ERROR_PROMPT_KEY_RE.test(k) ? "[OMITTED]" : "[REDACTED]";
+      } else {
+        out[k] = sanitizeDebugErrorDiag(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return redactDebugErrorText(String(diag), 200);
+}
+
 class AccountProxyManager {
   constructor() {
     this.started = false;
@@ -2569,6 +2619,8 @@ class AccountProxyManager {
     this.remoteSyncTimer = null;
     this.listeners = new Set();
     this.fallbackHistory = [];
+    this.debugErrors = [];
+    this.debugErrorSeq = 0;
 
     this.loadProxyState();
   }
@@ -4656,13 +4708,35 @@ class AccountProxyManager {
       res.end(buf);
       return;
     }
-    return send(429, {
-      error: {
-        code: 429,
-        status: "RESOURCE_EXHAUSTED",
-        message: "No pooled account is currently usable (suspended or out of quota). Retrying when one recovers.",
-      },
+    const errMsg = "No pooled account is currently usable (suspended or out of quota). Retrying when one recovers.";
+    const ev = this.recordDebugError({
+      provider: "native",
+      backend: "native",
+      statusCode: 429,
+      code: "ACCOUNT_UNAVAILABLE",
+      error: errMsg,
+      detail: `path=${pathname}`,
+      phase: "fatal",
+      attempt: 1,
+      retryable: true,
     });
+    const buf = Buffer.from(
+      JSON.stringify({
+        error: {
+          code: 429,
+          status: "RESOURCE_EXHAUSTED",
+          message: errMsg,
+        },
+      }),
+      "utf8"
+    );
+    res.writeHead(429, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": String(buf.length),
+      ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+    });
+    res.end(buf);
+    return;
   }
 
   async handleTabComplete(upstreamBase, req, res, reqBody) {
@@ -5873,12 +5947,31 @@ class AccountProxyManager {
     }
   }
 
-  commitUpstreamResponse(res, attempt) {
+  commitUpstreamResponse(res, attempt, debugMeta = null) {
     if (!res || res.destroyed || res.writableEnded) {
       attempt?.abort?.();
       return;
     }
-    res.writeHead(attempt.statusCode, sanitizeResponseHeaders(attempt.headers));
+    const headers = sanitizeResponseHeaders(attempt.headers);
+    if (Number(attempt.statusCode) >= 400 && !headers["X-Agy-Debug-Error-Id"] && !headers["x-agy-debug-error-id"]) {
+      const ev = this.recordDebugError({
+        conversationId: debugMeta?.conversationId || "",
+        trajectoryId: debugMeta?.trajectoryId || debugMeta?.conversationId || "",
+        provider: debugMeta?.provider || "native",
+        backend: debugMeta?.backend || debugMeta?.provider || "native",
+        model: debugMeta?.model || "",
+        account: debugMeta?.account || "",
+        statusCode: Number(attempt.statusCode) || 502,
+        code: debugMeta?.code || `HTTP_${Number(attempt.statusCode) || 502}`,
+        error: debugMeta?.error || `Upstream returned HTTP ${Number(attempt.statusCode) || 502}`,
+        detail: attempt.initialDecodedText || "",
+        phase: "fatal",
+        attempt: Number(debugMeta?.attempt) || 1,
+        retryable: Number(attempt.statusCode) === 429 || Number(attempt.statusCode) >= 500,
+      });
+      if (ev?.id) headers["X-Agy-Debug-Error-Id"] = ev.id;
+    }
+    res.writeHead(attempt.statusCode, headers);
     if (attempt.initialRawBuffer && attempt.initialRawBuffer.length > 0) {
       res.write(attempt.initialRawBuffer);
     }
@@ -6688,6 +6781,13 @@ class AccountProxyManager {
         accountId: acct.id || "",
         role: requestRole || "direct",
         skipWriteOnStatus: [],
+        onDebugError: this.makeDebugErrorEmitter({
+          conversationId: conversationId || "",
+          provider: candidate.provider || "minimax",
+          backend: "minimax",
+          model: candidate.modelId || "",
+          account: acct.id || "",
+        }),
       });
       return {
         statusCode: captureRes.statusCode,
@@ -6718,6 +6818,13 @@ class AccountProxyManager {
         req,
         res: captureRes,
         skipWriteOnStatus: [],
+        onDebugError: this.makeDebugErrorEmitter({
+          conversationId: conversationId || "",
+          provider: candidate.provider || "claude",
+          backend: "claude",
+          model: candidate.modelId || "",
+          account: acct.id || "",
+        }),
       });
       return {
         statusCode: captureRes.statusCode,
@@ -6745,6 +6852,13 @@ class AccountProxyManager {
         req,
         res: captureRes,
         skipWriteOnStatus: [],
+        onDebugError: this.makeDebugErrorEmitter({
+          conversationId: conversationId || "",
+          provider: candidate.provider || "aistudio",
+          backend: "aistudio",
+          model: candidate.modelId || "",
+          account: acct.id || "",
+        }),
       });
       return {
         statusCode: captureRes.statusCode,
@@ -6774,6 +6888,13 @@ class AccountProxyManager {
         res: captureRes,
         usageLogPath: path.join(getAgenticConfigDir(), "minimax-usage.jsonl"),
         skipWriteOnStatus: [],
+        onDebugError: this.makeDebugErrorEmitter({
+          conversationId: conversationId || "",
+          provider: candidate.provider || "chatgpt",
+          backend: "chatgpt",
+          model: candidate.modelId || "",
+          account: acct.id || "",
+        }),
       });
       return {
         statusCode: captureRes.statusCode,
@@ -6804,6 +6925,13 @@ class AccountProxyManager {
         req,
         res: captureRes,
         skipWriteOnStatus: [],
+        onDebugError: this.makeDebugErrorEmitter({
+          conversationId: conversationId || "",
+          provider: candidate.provider || "opencode",
+          backend: "opencode",
+          model: candidate.modelId || "",
+          account: acct.id || "",
+        }),
       });
       return {
         statusCode: captureRes.statusCode,
@@ -6902,6 +7030,28 @@ class AccountProxyManager {
       attempts: Array.isArray(outcome.attempts) ? outcome.attempts : [],
     });
 
+    if (!outcome?.ok || statusCode >= 400) {
+      const lastAttempt =
+        Array.isArray(outcome?.attempts) && outcome.attempts.length > 0
+          ? outcome.attempts[outcome.attempts.length - 1]
+          : null;
+      const ev = this.recordDebugError({
+        conversationId: String(conversationId || ""),
+        trajectoryId: String(conversationId || ""),
+        provider: outcome?.providerUsed || lastAttempt?.provider || "native",
+        backend: outcome?.candidateUsed?.backend || lastAttempt?.backend || outcome?.providerUsed || "native",
+        model: outcome?.modelUsed || lastAttempt?.modelId || "",
+        account: lastAttempt?.account || "",
+        statusCode,
+        code: outcome?.refused ? "REFUSAL" : `HTTP_${statusCode}`,
+        error: `Fallback request failed (HTTP ${statusCode})`,
+        detail: typeof resp.rawBody === "string" ? resp.rawBody.slice(0, 600) : "",
+        phase: "fatal",
+        attempt: Array.isArray(outcome?.attempts) ? Math.max(1, outcome.attempts.length) : 1,
+        retryable: statusCode === 429 || statusCode >= 500,
+      });
+      if (ev?.id) mergedHeaders["X-Agy-Debug-Error-Id"] = ev.id;
+    }
     res.writeHead(statusCode, mergedHeaders);
     res.end(bodyOut);
   }
@@ -7085,6 +7235,113 @@ class AccountProxyManager {
     }
     this.commitFallbackOutcome(res, outcome, conversationId, requestRole);
     return true;
+  }
+
+  recordDebugError(entry = {}) {
+    if (!Array.isArray(this.debugErrors)) this.debugErrors = [];
+    this.debugErrorSeq = (Number(this.debugErrorSeq) || 0) + 1;
+    const rawPhase = String(entry.phase || "fatal").trim().toLowerCase();
+    const phase = DEBUG_ERROR_VALID_PHASES.has(rawPhase) ? rawPhase : "fatal";
+    const statusCode = Number(entry.statusCode) || 0;
+    const provider = String(entry.provider || entry.backend || "native");
+    const backend = String(entry.backend || entry.provider || "native");
+    const conversationId = String(entry.conversationId || "");
+    const event = {
+      id: `err_${Date.now().toString(36)}_${this.debugErrorSeq.toString(36)}`,
+      at: new Date().toISOString(),
+      conversationId,
+      trajectoryId: String(entry.trajectoryId || conversationId),
+      provider,
+      backend,
+      model: String(entry.model || ""),
+      account: String(entry.account || ""),
+      statusCode,
+      code: String(entry.code || (statusCode > 0 ? `HTTP_${statusCode}` : "ERROR")),
+      error: redactDebugErrorText(entry.error || "", 400),
+      detail: redactDebugErrorText(entry.detail || "", 800),
+      phase,
+      attempt: Math.max(1, Number(entry.attempt) || 1),
+      retryable: Boolean(entry.retryable),
+      diag: entry.diag !== undefined ? sanitizeDebugErrorDiag(entry.diag) : null,
+    };
+    this.debugErrors.push(event);
+    while (this.debugErrors.length > DEBUG_ERROR_MAX_ENTRIES) {
+      this.debugErrors.shift();
+    }
+    return event;
+  }
+
+  makeDebugErrorEmitter(base = {}) {
+    return (info = {}) =>
+      this.recordDebugError({
+        ...base,
+        ...info,
+        diag: info.diag !== undefined ? info.diag : base.diag,
+      });
+  }
+
+  getDebugErrors({ limit = 50, conversationId = "" } = {}) {
+    const arr = Array.isArray(this.debugErrors) ? this.debugErrors : [];
+    const filterConv = String(conversationId || "").trim();
+    const maxLimit = Math.max(1, Math.min(DEBUG_ERROR_MAX_ENTRIES, Number(limit) || 50));
+    const filtered = filterConv
+      ? arr.filter((ev) => ev.conversationId === filterConv || ev.trajectoryId === filterConv)
+      : arr;
+    return filtered.slice(-maxLimit).reverse();
+  }
+
+  clearDebugErrors() {
+    this.debugErrors = [];
+  }
+
+  async handleDebugErrorsApiRequest(_earlyPath, req, res, reqBody) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
+    const sendJson = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+    if (req.method === "GET") {
+      let limit = 50;
+      let conversationId = "";
+      try {
+        const urlObj = new URL(req.url || "/_agy/debug-errors", "http://127.0.0.1");
+        const rawLimit = urlObj.searchParams.get("limit");
+        if (rawLimit !== null && rawLimit !== "") {
+          const parsedLimit = Number.parseInt(rawLimit, 10);
+          if (Number.isFinite(parsedLimit)) limit = parsedLimit;
+        }
+        conversationId = urlObj.searchParams.get("conversationId") || "";
+      } catch {}
+      const events = this.getDebugErrors({ limit, conversationId });
+      sendJson(200, { ok: true, count: events.length, events });
+      return;
+    }
+    if (req.method === "POST") {
+      let body = null;
+      try {
+        body = reqBody && reqBody.length > 0 ? JSON.parse(reqBody.toString("utf8")) : {};
+      } catch {
+        sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      if (body && body.action === "clear") {
+        this.clearDebugErrors();
+        sendJson(200, { ok: true, cleared: true });
+        return;
+      }
+      sendJson(400, { ok: false, error: "Unsupported action" });
+      return;
+    }
+    sendJson(405, { ok: false, error: "Method not allowed" });
   }
 
   async handleFallbackApiRequest(_earlyPath, req, res, reqBody) {
@@ -7330,6 +7587,11 @@ class AccountProxyManager {
 
     if (earlyPath === "/_agy/fallback") {
       await this.handleFallbackApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
+    if (earlyPath === "/_agy/debug-errors") {
+      await this.handleDebugErrorsApiRequest(earlyPath, req, res, reqBody);
       return;
     }
 
@@ -7593,6 +7855,14 @@ class AccountProxyManager {
                 accountId: acct.id || "",
                 role: requestRole,
                 skipWriteOnStatus: !isLast ? [429, 401] : acct.authMode === "oauth" ? [429, 401] : [],
+                attempt: i + 1,
+                onDebugError: this.makeDebugErrorEmitter({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
+                  backend: "minimax",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                }),
               });
               if (
                 !res.destroyed &&
@@ -7606,6 +7876,20 @@ class AccountProxyManager {
                 try {
                   const refreshed = await loginMgr.forceRefreshAccount(acct.id);
                   if (refreshed?.accessToken && !res.destroyed && !res.writableEnded) {
+                    this.recordDebugError({
+                      conversationId,
+                      provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
+                      backend: "minimax",
+                      model: parsedVariant.modelId,
+                      account: acct.id || "",
+                      statusCode: 401,
+                      code: "MINIMAX_OAUTH_REFRESH_RETRY",
+                      error: "MiniMax OAuth 401; refreshed token and retrying",
+                      detail: result.detail || "",
+                      phase: "retry",
+                      attempt: i + 1,
+                      retryable: true,
+                    });
                     accessToken = refreshed.accessToken;
                     result = await personaMod.handleMinimaxProxyRequest({
                       reqUrl: req.url || "/",
@@ -7627,6 +7911,14 @@ class AccountProxyManager {
                       accountId: acct.id || "",
                       role: requestRole,
                       skipWriteOnStatus: isLast ? [] : [429, 401],
+                      attempt: i + 1,
+                      onDebugError: this.makeDebugErrorEmitter({
+                        conversationId,
+                        provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
+                        backend: "minimax",
+                        model: parsedVariant.modelId,
+                        account: acct.id || "",
+                      }),
                     });
                   }
                 } catch {}
@@ -7635,6 +7927,20 @@ class AccountProxyManager {
                 if ((result.statusCode === 429 || result.statusCode === 401) && acct.id && acct.id !== "__legacy_key__") {
                   loginMgr.markAccountCooldown(acct.id, result.retryAfterMs);
                 }
+                this.recordDebugError({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
+                  backend: "minimax",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                  statusCode: result.statusCode || 502,
+                  code: `HTTP_${result.statusCode || 502}`,
+                  error: `MiniMax HTTP ${result.statusCode || 502}; rotating to next account`,
+                  detail: result.detail || "",
+                  phase: "retry",
+                  attempt: i + 1,
+                  retryable: true,
+                });
                 continue;
               }
               if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
@@ -7642,19 +7948,55 @@ class AccountProxyManager {
                   loginMgr.markAccountCooldown(acct.id, result.retryAfterMs);
                 }
                 if (result.wafBlocked) {
-                  res.writeHead(503, { "Content-Type": "application/json" });
+                  const errMsg = "MiniMax upstream blocked by Aliyun WAF (HTTP 405). Retry or switch model.";
+                  const ev = this.recordDebugError({
+                    conversationId,
+                    provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
+                    backend: "minimax",
+                    model: parsedVariant.modelId,
+                    account: acct.id || "",
+                    statusCode: 503,
+                    code: "MINIMAX_WAF_BLOCKED",
+                    error: errMsg,
+                    detail: result.detail || "",
+                    phase: "fatal",
+                    attempt: i + 1,
+                    retryable: true,
+                  });
+                  res.writeHead(503, {
+                    "Content-Type": "application/json",
+                    ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+                  });
                   res.end(
                     JSON.stringify({
-                      error: "MiniMax upstream blocked by Aliyun WAF (HTTP 405). Retry or switch model.",
+                      error: errMsg,
                       wafBlocked: true,
                       upstreamStatus: result.statusCode || 405,
                     })
                   );
                 } else {
-                  res.writeHead(result.statusCode || 502, { "Content-Type": "application/json" });
+                  const errMsg = `MiniMax upstream returned HTTP ${result.statusCode}`;
+                  const ev = this.recordDebugError({
+                    conversationId,
+                    provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
+                    backend: "minimax",
+                    model: parsedVariant.modelId,
+                    account: acct.id || "",
+                    statusCode: result.statusCode || 502,
+                    code: `HTTP_${result.statusCode || 502}`,
+                    error: errMsg,
+                    detail: result.detail || "",
+                    phase: "fatal",
+                    attempt: i + 1,
+                    retryable: true,
+                  });
+                  res.writeHead(result.statusCode || 502, {
+                    "Content-Type": "application/json",
+                    ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+                  });
                   res.end(
                     JSON.stringify({
-                      error: `MiniMax upstream returned HTTP ${result.statusCode}`,
+                      error: errMsg,
                       detail: result.detail || "",
                     })
                   );
@@ -7715,18 +8057,58 @@ class AccountProxyManager {
                 req,
                 res,
                 skipWriteOnStatus: isLast ? [] : [429, 401],
+                attempt: i + 1,
+                onDebugError: this.makeDebugErrorEmitter({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "claude",
+                  backend: "claude",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                }),
               });
               if (result?.retryable && !isLast) {
                 if (result.statusCode === 429 || result.statusCode === 401) {
                   claudeMgr.markCooldown(acct.id, result.retryAfterMs);
                 }
+                this.recordDebugError({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "claude",
+                  backend: "claude",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                  statusCode: result.statusCode || 502,
+                  code: `HTTP_${result.statusCode || 502}`,
+                  error: `Claude HTTP ${result.statusCode || 502}; rotating to next account`,
+                  detail: result.detail || "",
+                  phase: "retry",
+                  attempt: i + 1,
+                  retryable: true,
+                });
                 continue;
               }
               if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
-                res.writeHead(result.statusCode || 502, { "Content-Type": "application/json" });
+                const errMsg = `Claude upstream returned HTTP ${result.statusCode}`;
+                const ev = this.recordDebugError({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "claude",
+                  backend: "claude",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                  statusCode: result.statusCode || 502,
+                  code: `HTTP_${result.statusCode || 502}`,
+                  error: errMsg,
+                  detail: result.detail || "",
+                  phase: "fatal",
+                  attempt: i + 1,
+                  retryable: true,
+                });
+                res.writeHead(result.statusCode || 502, {
+                  "Content-Type": "application/json",
+                  ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+                });
                 res.end(
                   JSON.stringify({
-                    error: `Claude upstream returned HTTP ${result.statusCode}`,
+                    error: errMsg,
                     detail: result.detail || "",
                   })
                 );
@@ -7766,18 +8148,58 @@ class AccountProxyManager {
                 req,
                 res,
                 skipWriteOnStatus: isLast ? [] : [429, 401],
+                attempt: i + 1,
+                onDebugError: this.makeDebugErrorEmitter({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "aistudio",
+                  backend: "aistudio",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                }),
               });
               if (result?.retryable && !isLast) {
                 if (result.statusCode === 429 || result.statusCode === 401) {
                   aisMgr.markCooldown(acct.id, result.retryAfterMs);
                 }
+                this.recordDebugError({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "aistudio",
+                  backend: "aistudio",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                  statusCode: result.statusCode || 502,
+                  code: `HTTP_${result.statusCode || 502}`,
+                  error: `AI Studio HTTP ${result.statusCode || 502}; rotating to next account`,
+                  detail: result.detail || "",
+                  phase: "retry",
+                  attempt: i + 1,
+                  retryable: true,
+                });
                 continue;
               }
               if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
-                res.writeHead(result.statusCode || 502, { "Content-Type": "application/json" });
+                const errMsg = `AI Studio upstream returned HTTP ${result.statusCode}`;
+                const ev = this.recordDebugError({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "aistudio",
+                  backend: "aistudio",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                  statusCode: result.statusCode || 502,
+                  code: `HTTP_${result.statusCode || 502}`,
+                  error: errMsg,
+                  detail: result.detail || "",
+                  phase: "fatal",
+                  attempt: i + 1,
+                  retryable: true,
+                });
+                res.writeHead(result.statusCode || 502, {
+                  "Content-Type": "application/json",
+                  ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+                });
                 res.end(
                   JSON.stringify({
-                    error: `AI Studio upstream returned HTTP ${result.statusCode}`,
+                    error: errMsg,
                     detail: result.detail || "",
                   })
                 );
@@ -7818,19 +8240,65 @@ class AccountProxyManager {
                 clientReq: req,
                 res,
                 usageLogPath: path.join(getAgenticConfigDir(), "minimax-usage.jsonl"),
-                skipWriteOnStatus: isLast ? [] : [429, 401],
+                skipWriteOnStatus: isLast ? [] : [429, 401, 403],
+                attempt: i + 1,
+                onDebugError: this.makeDebugErrorEmitter({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "chatgpt",
+                  backend: "chatgpt",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                }),
               });
               if (result?.retryable && !isLast) {
-                if (result.statusCode === 429 || result.statusCode === 401) {
-                  cgMgr.markCooldown(acct.id, result.retryAfterMs || 60_000);
+                if (result.statusCode === 429 || result.statusCode === 401 || result.statusCode === 403) {
+                  cgMgr.markCooldown(
+                    acct.id,
+                    result.retryAfterMs || (result.statusCode === 403 ? 5 * 60_000 : 60_000)
+                  );
                 }
+                this.recordDebugError({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "chatgpt",
+                  backend: "chatgpt",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                  statusCode: result.statusCode || 502,
+                  code: result.statusCode === 403 ? "CHATGPT_FORBIDDEN" : `HTTP_${result.statusCode || 502}`,
+                  error: `ChatGPT HTTP ${result.statusCode || 502}; rotating to next account`,
+                  detail: result.detail || "",
+                  phase: "retry",
+                  attempt: i + 1,
+                  retryable: true,
+                });
                 continue;
               }
+              if (result?.statusCode === 403 && isLast && acct.id) {
+                cgMgr.markCooldown(acct.id, result.retryAfterMs || 5 * 60_000);
+              }
               if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
-                res.writeHead(result.statusCode || 502, { "Content-Type": "application/json" });
+                const errMsg = `ChatGPT upstream returned HTTP ${result.statusCode}`;
+                const ev = this.recordDebugError({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "chatgpt",
+                  backend: "chatgpt",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                  statusCode: result.statusCode || 502,
+                  code: result.statusCode === 403 ? "CHATGPT_FORBIDDEN" : `HTTP_${result.statusCode || 502}`,
+                  error: errMsg,
+                  detail: result.detail || "",
+                  phase: "fatal",
+                  attempt: i + 1,
+                  retryable: true,
+                });
+                res.writeHead(result.statusCode || 502, {
+                  "Content-Type": "application/json",
+                  ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+                });
                 res.end(
                   JSON.stringify({
-                    error: `ChatGPT upstream returned HTTP ${result.statusCode}`,
+                    error: errMsg,
                     detail: result.detail || "",
                   })
                 );
@@ -7883,18 +8351,58 @@ class AccountProxyManager {
                 req,
                 res,
                 skipWriteOnStatus: isLast ? [] : [429, 401],
+                attempt: i + 1,
+                onDebugError: this.makeDebugErrorEmitter({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "opencode",
+                  backend: "opencode",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                }),
               });
               if (result?.retryable && !isLast) {
                 if ((result.statusCode === 429 || result.statusCode === 401) && acct.id && acct.id !== "__opencode_public__" && acct.id !== "__opencode_env__") {
                   ocMgr.markCooldown(acct.id, result.retryAfterMs);
                 }
+                this.recordDebugError({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "opencode",
+                  backend: "opencode",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                  statusCode: result.statusCode || 502,
+                  code: `HTTP_${result.statusCode || 502}`,
+                  error: `OpenCode HTTP ${result.statusCode || 502}; rotating to next account`,
+                  detail: result.detail || "",
+                  phase: "retry",
+                  attempt: i + 1,
+                  retryable: true,
+                });
                 continue;
               }
               if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
-                res.writeHead(result.statusCode || 502, { "Content-Type": "application/json" });
+                const errMsg = `OpenCode upstream returned HTTP ${result.statusCode}`;
+                const ev = this.recordDebugError({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "opencode",
+                  backend: "opencode",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                  statusCode: result.statusCode || 502,
+                  code: `HTTP_${result.statusCode || 502}`,
+                  error: errMsg,
+                  detail: result.detail || "",
+                  phase: "fatal",
+                  attempt: i + 1,
+                  retryable: true,
+                });
+                res.writeHead(result.statusCode || 502, {
+                  "Content-Type": "application/json",
+                  ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+                });
                 res.end(
                   JSON.stringify({
-                    error: `OpenCode upstream returned HTTP ${result.statusCode}`,
+                    error: errMsg,
                     detail: result.detail || "",
                   })
                 );
@@ -8472,6 +8980,20 @@ class AccountProxyManager {
       if (suspended) {
         this.markSuspended(profileName);
         this.setCooldown(profileName, Date.now() + 30 * 60_000);
+        this.recordDebugError({
+          conversationId: requestConversationId,
+          provider: "native",
+          backend: "native",
+          model: String(parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""),
+          account: profileName,
+          statusCode: attempt.statusCode,
+          code: "ACCOUNT_SUSPENDED",
+          error: `Native account ${profileName} suspended (HTTP ${attempt.statusCode})`,
+          detail: attempt.initialDecodedText || "",
+          phase: hasMoreCandidates ? "retry" : "fatal",
+          attempt: idx + 1,
+          retryable: hasMoreCandidates,
+        });
         if (hasMoreCandidates) {
           attempt.abort?.();
           const nextProfile = candidates[idx + 1];
@@ -8484,6 +9006,20 @@ class AccountProxyManager {
       if (attempt.statusCode === 401 || attempt.statusCode === 403) {
         // Never relay per-account auth/eligibility failures: the language server reacts to them by
         // signing the user out or showing a suspended gate.
+        this.recordDebugError({
+          conversationId: requestConversationId,
+          provider: "native",
+          backend: "native",
+          model: String(parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""),
+          account: profileName,
+          statusCode: attempt.statusCode,
+          code: `NATIVE_HTTP_${attempt.statusCode}`,
+          error: `Native account ${profileName} returned HTTP ${attempt.statusCode}`,
+          detail: attempt.initialDecodedText || "",
+          phase: hasMoreCandidates ? "retry" : "fatal",
+          attempt: idx + 1,
+          retryable: hasMoreCandidates,
+        });
         if (hasMoreCandidates) {
           attempt.abort?.();
           continue;
@@ -8501,6 +9037,20 @@ class AccountProxyManager {
           : null;
       if (rateLimited && hasMoreCandidates) {
         // Drain/abort old upstream stream if still open and fail over silently.
+        this.recordDebugError({
+          conversationId: requestConversationId,
+          provider: "native",
+          backend: "native",
+          model: String(parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""),
+          account: profileName,
+          statusCode: attempt.statusCode,
+          code: "NATIVE_RATE_LIMIT",
+          error: `Native account ${profileName} rate-limited (HTTP ${attempt.statusCode}); rotating`,
+          detail: attempt.initialDecodedText || "",
+          phase: "retry",
+          attempt: idx + 1,
+          retryable: true,
+        });
         attempt.abort?.();
         const cdMs = parseCooldownMs(attempt.headers, attempt.initialDecodedText);
         // Never poison the account's global/Gemini cooldown for a third-party-only limit.
@@ -8706,17 +9256,58 @@ class AccountProxyManager {
       }
 
       // Commit response cleanly back to language_server.
-      this.commitUpstreamResponse(res, attempt);
+      this.commitUpstreamResponse(res, attempt, {
+        conversationId: requestConversationId,
+        provider: "native",
+        backend: "native",
+        model: String(parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""),
+        account: profileName,
+        attempt: idx + 1,
+      });
       return;
     }
 
     if (res.destroyed || res.writableEnded) return;
     if (lastUpstream) {
-      res.writeHead(lastUpstream.statusCode, sanitizeResponseHeaders(lastUpstream.headers));
+      const headers = sanitizeResponseHeaders(lastUpstream.headers);
+      if (Number(lastUpstream.statusCode) >= 400) {
+        const ev = this.recordDebugError({
+          conversationId: requestConversationId,
+          provider: "native",
+          backend: "native",
+          model: String(parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""),
+          statusCode: Number(lastUpstream.statusCode) || 502,
+          code: `HTTP_${Number(lastUpstream.statusCode) || 502}`,
+          error: `Native upstream returned HTTP ${lastUpstream.statusCode}`,
+          detail: Buffer.isBuffer(lastUpstream.body) ? lastUpstream.body.toString("utf8").slice(0, 600) : String(lastUpstream.body || "").slice(0, 600),
+          phase: "fatal",
+          attempt: candidates.length,
+          retryable: Number(lastUpstream.statusCode) === 429 || Number(lastUpstream.statusCode) >= 500,
+        });
+        if (ev?.id) headers["X-Agy-Debug-Error-Id"] = ev.id;
+      }
+      res.writeHead(lastUpstream.statusCode, headers);
       res.end(lastUpstream.body);
     } else {
-      res.writeHead(429, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "All Antigravity accounts exhausted" }));
+      const errMsg = "All Antigravity accounts exhausted";
+      const ev = this.recordDebugError({
+        conversationId: requestConversationId,
+        provider: "native",
+        backend: "native",
+        model: String(parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""),
+        statusCode: 429,
+        code: "ACCOUNTS_EXHAUSTED",
+        error: errMsg,
+        detail: "",
+        phase: "fatal",
+        attempt: candidates.length,
+        retryable: true,
+      });
+      res.writeHead(429, {
+        "Content-Type": "application/json",
+        ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+      });
+      res.end(JSON.stringify({ error: errMsg }));
     }
   }
 
@@ -11850,6 +12441,9 @@ module.exports = {
   AVAILABLE_MODELS_HEDGE_STAGGER_MS,
   AVAILABLE_MODELS_HEDGE_MAX_PARALLEL,
   REMOTE_SYNC_PY: REMOTE_SYNC_PY_SCRIPT,
+  DEBUG_ERROR_MAX_ENTRIES,
+  redactDebugErrorText,
+  sanitizeDebugErrorDiag,
   modelFallback,
   ...modelFallback,
 };

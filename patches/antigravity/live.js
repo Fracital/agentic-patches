@@ -5992,7 +5992,14 @@
         const parentEl = sidebarCol.parentElement;
         const sideRect = sidebarCol.getBoundingClientRect();
         for (const sibling of parentEl.children) {
-          if (sibling === sidebarCol || sibling.id === ACCOUNTS_VIEW_ID) continue;
+          if (
+            sibling === sidebarCol ||
+            sibling.id === ACCOUNTS_VIEW_ID ||
+            sibling.id === MODS_VIEW_ID ||
+            sibling.id === MM_VIEW_ID
+          ) {
+            continue;
+          }
           const sibRect = sibling.getBoundingClientRect();
           if (sibRect.width > 280 && sibRect.left >= sideRect.right - 24) {
             modalRow = parentEl;
@@ -6260,7 +6267,6 @@
       listCard.appendChild(row);
     });
     wrap.appendChild(listCard);
-    wrap.appendChild(buildSystemPromptsCard());
     return wrap;
   }
 
@@ -7447,6 +7453,44 @@
       }
     };
 
+    const findOrchLabelAnchor = (containerEl) => {
+      const triggerLabel = containerEl.querySelector?.('[data-testid="model-selector-trigger-label"]');
+      if (triggerLabel) return triggerLabel;
+      const orchSub = containerEl.querySelector?.('[data-testid="model-selector-orchestrator-model"]');
+      const candidates = Array.from(containerEl.querySelectorAll?.("span, div") || []);
+      for (const el of candidates) {
+        if (el === orchSub || el.contains?.(orchSub)) continue;
+        if (el.getAttribute?.("data-agy-hidden-orig-icon") === "1") continue;
+        const txt = (el.textContent || "").trim();
+        if (/^orchestrator\b/i.test(txt) && (!el.children || el.children.length === 0)) {
+          return el;
+        }
+      }
+      return null;
+    };
+
+    const placeOrchIconBeforeLabel = (containerEl, imgEl, fallbackAnchor) => {
+      const labelEl = findOrchLabelAnchor(containerEl);
+      const fallbackFollowsLabel = Boolean(
+        labelEl &&
+        fallbackAnchor &&
+        typeof fallbackAnchor.compareDocumentPosition === "function" &&
+        (fallbackAnchor.compareDocumentPosition(labelEl) & 2)
+      );
+      if (labelEl && (fallbackFollowsLabel || !fallbackAnchor || labelEl.getAttribute?.("data-testid") === "model-selector-trigger-label" || labelEl.parentNode)) {
+        labelEl.setAttribute?.("data-agy-orch-label-host", "1");
+        if (imgEl.parentNode !== labelEl || labelEl.firstChild !== imgEl) {
+          labelEl.insertBefore(imgEl, labelEl.firstChild || null);
+        }
+        return true;
+      }
+      if (!fallbackAnchor || !fallbackAnchor.parentNode) return false;
+      if (imgEl.nextSibling !== fallbackAnchor || imgEl.parentNode !== fallbackAnchor.parentNode) {
+        fallbackAnchor.parentNode.insertBefore(imgEl, fallbackAnchor);
+      }
+      return true;
+    };
+
     const syncFallbackSvgIcon = (containerEl, hasNativeImg, info) => {
       if (!containerEl) return;
       const existingInjected = containerEl.querySelector?.('img[data-agy-orch-family-icon="1"]') || null;
@@ -7466,7 +7510,14 @@
           existingInjected.setAttribute("src", info.logoDataUri);
         }
         if (info.kind) existingInjected.setAttribute("data-agy-model-logo", info.kind);
-        if (existingInjected.style) existingInjected.style.display = "block";
+        if (existingInjected.style) {
+          existingInjected.style.display = "inline-block";
+          existingInjected.style.marginRight = "6px";
+          existingInjected.style.flexShrink = "0";
+          existingInjected.style.objectFit = "contain";
+          existingInjected.style.verticalAlign = "middle";
+        }
+        placeOrchIconBeforeLabel(containerEl, existingInjected, hiddenSvg || null);
         return;
       }
       const svgs = Array.from(containerEl.querySelectorAll?.("svg") || []);
@@ -7478,7 +7529,9 @@
           sv.getAttribute?.("aria-label") !== "chevron" &&
           !/chevron/i.test(sv.getAttribute?.("class") || "")
       );
-      if (!candidateSvg || !candidateSvg.parentNode || typeof document.createElement !== "function") return;
+      const labelEl = findOrchLabelAnchor(containerEl);
+      if ((!candidateSvg || !candidateSvg.parentNode) && !labelEl) return;
+      if (typeof document.createElement !== "function") return;
       const img = document.createElement("img");
       img.setAttribute("src", info.logoDataUri);
       img.setAttribute("data-agy-orch-family-icon", "1");
@@ -7489,10 +7542,13 @@
       img.setAttribute("height", "14");
       img.setAttribute("draggable", "false");
       img.className = "shrink-0 select-none agy-orch-family-icon";
-      img.style.cssText = "display:block;width:14px;height:14px;object-fit:contain;flex-shrink:0;";
-      candidateSvg.setAttribute?.("data-agy-hidden-orig-icon", "1");
-      if (candidateSvg.style) candidateSvg.style.display = "none";
-      candidateSvg.parentNode.insertBefore(img, candidateSvg);
+      img.style.cssText =
+        "display:inline-block;width:14px;height:14px;object-fit:contain;flex-shrink:0;margin-right:6px;vertical-align:middle;";
+      if (candidateSvg) {
+        candidateSvg.setAttribute?.("data-agy-hidden-orig-icon", "1");
+        if (candidateSvg.style) candidateSvg.style.display = "none";
+      }
+      placeOrchIconBeforeLabel(containerEl, img, candidateSvg || null);
     };
 
     // Mutate only Text.nodeValue in place so React never throws removeChild on unmount/rerender.
@@ -10588,6 +10644,7 @@
   function showMultiMonitorView(navInfo) {
     hideAccountsView();
     hideModsView();
+    removeModelsPersonaPanel();
     mmTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_MM_TAB_ID);
     if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
@@ -10634,6 +10691,7 @@
   function showModsView(navInfo) {
     hideAccountsView();
     hideMultiMonitorView();
+    removeModelsPersonaPanel();
     modsTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_MODS_TAB_ID);
     if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
@@ -10664,6 +10722,7 @@
   function showAccountsView(navInfo) {
     hideModsView();
     hideMultiMonitorView();
+    removeModelsPersonaPanel();
     accountsTabActive = true;
     const tabBtn = document.getElementById(SETTINGS_TAB_ID);
     if (tabBtn) tabBtn.setAttribute("data-agy-tab-active", "true");
@@ -12500,8 +12559,36 @@ html.agy-custom-theme-active .agy-btn-primary {
     );
   }
 
+  function removeModelsPersonaPanel() {
+    if (typeof document === "undefined") return;
+    const panels = document.querySelectorAll?.(`#${MODELS_PERSONA_PANEL_ID}`) || [];
+    for (const p of panels) p.remove();
+    const strayCards = document.querySelectorAll?.('[data-agy-sysprompt-card="1"]') || [];
+    for (const c of strayCards) c.remove();
+  }
+
   function isModelsPaneActive(info) {
     if (!info || !info.contentPane || accountsTabActive || modsTabActive || mmTabActive) return false;
+    if (
+      lastClickedSettingsTab === "mods" ||
+      lastClickedSettingsTab === "accounts" ||
+      lastClickedSettingsTab === "multi-monitor"
+    ) {
+      return false;
+    }
+    const pane = info.contentPane;
+    if (
+      pane.id === MODS_VIEW_ID ||
+      pane.id === ACCOUNTS_VIEW_ID ||
+      pane.id === MM_VIEW_ID ||
+      pane.closest?.(`#${MODS_VIEW_ID}, #${ACCOUNTS_VIEW_ID}, #${MM_VIEW_ID}`)
+    ) {
+      return false;
+    }
+    const modsView = typeof document !== "undefined" ? document.getElementById(MODS_VIEW_ID) : null;
+    if (modsView && !modsView.hidden && modsView.style?.display !== "none") {
+      return false;
+    }
     const modBtn = info.siblingBtns?.find((b) => isModelsNavLabel(getCleanNavButtonLabel(b)));
     if (!modBtn) return false;
     const hasExplicitActiveAttr = (b) => {
@@ -12527,16 +12614,31 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function syncModelsPersonaPanel(info) {
+    // Always purge any system prompt editor card that landed inside Mods or outside Models & Usage.
+    const modsView = typeof document !== "undefined" ? document.getElementById(MODS_VIEW_ID) : null;
+    if (modsView) {
+      for (const stray of modsView.querySelectorAll?.(`#${MODELS_PERSONA_PANEL_ID}, [data-agy-sysprompt-card="1"]`) || []) {
+        stray.remove();
+      }
+    }
     const existing = document.getElementById(MODELS_PERSONA_PANEL_ID);
     if (!info || !info.contentPane || !isModelsPaneActive(info)) {
-      if (existing) existing.remove();
+      removeModelsPersonaPanel();
       return;
     }
     if (existing && info.contentPane.contains(existing)) {
+      const allCards = Array.from(document.querySelectorAll?.('[data-agy-sysprompt-card="1"]') || []);
+      for (const c of allCards) {
+        if (!existing.contains(c)) c.remove();
+      }
+      const insideCards = Array.from(existing.querySelectorAll?.('[data-agy-sysprompt-card="1"]') || []);
+      for (let i = 1; i < insideCards.length; i += 1) {
+        insideCards[i].remove();
+      }
       stampSettingsHost(info.contentPane, "panel");
       return;
     }
-    if (existing) existing.remove();
+    removeModelsPersonaPanel();
     const panel = document.createElement("div");
     panel.id = MODELS_PERSONA_PANEL_ID;
     if (isModEnabled("personaMod")) {
@@ -12641,6 +12743,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       removeInjectedAccountsTab();
       const ap = document.getElementById(APPEARANCE_PANEL_ID);
       if (ap) ap.remove();
+      removeModelsPersonaPanel();
       if (accountsTabActive) hideAccountsView();
       if (modsTabActive) hideModsView();
       if (mmTabActive) hideMultiMonitorView();
@@ -12666,6 +12769,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         const latest = findSettingsNavInfo() || info;
         showAccountsView(latest);
         syncAppearancePanel(latest);
+        syncModelsPersonaPanel(latest);
       });
       if (info.insertAfterBtn && info.insertAfterBtn.parentElement === info.listContainer) {
         info.insertAfterBtn.insertAdjacentElement("afterend", itemNode);
@@ -12714,6 +12818,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         const latest = findSettingsNavInfo() || info;
         showModsView(latest);
         syncAppearancePanel(latest);
+        syncModelsPersonaPanel(latest);
       });
       const acctEl = document.getElementById(SETTINGS_TAB_ID);
       const acctItem = acctEl?.closest("li, div") && acctEl.parentElement === info.listContainer ? acctEl : acctEl?.parentElement;
@@ -12762,6 +12867,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         const latest = findSettingsNavInfo() || info;
         showMultiMonitorView(latest);
         syncAppearancePanel(latest);
+        syncModelsPersonaPanel(latest);
       });
       const modsEl = document.getElementById(SETTINGS_MODS_TAB_ID);
       const modsItem = modsEl?.closest("li, div") && modsEl.parentElement === info.listContainer ? modsEl : modsEl?.parentElement;
@@ -12794,6 +12900,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       requestAnimationFrame(() => {
         const latest = findSettingsNavInfo() || info;
         syncAppearancePanel(latest);
+        syncModelsPersonaPanel(latest);
         scheduleDomScan();
       });
     };
@@ -14944,6 +15051,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     enhanceOpenModelDropdown();
     enhanceOpenUsagePopup();
     autoRecoverGenerationErrors();
+    debugErrorInspector?.scan?.();
     if (document.querySelector(`${SLASH_MENU_CONTAINER_SELECTOR}, ${SLASH_MENU_EXPLICIT_ITEM_SELECTOR}`)) {
       enhanceBluntRotationSlashItems(document);
     }
@@ -15008,6 +15116,666 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
   }
 
+  // ---- Live Error & Intermittent Retry Debug Inspector ----
+  const DEBUG_ERROR_BAR_ATTR = "data-agy-debug-bar";
+  const DEBUG_ERROR_POLL_MS = 3000;
+  const DEBUG_ERROR_FETCH_THROTTLE_MS = 1500;
+  const DEBUG_ERROR_COPY_RESET_MS = 1800;
+  const DEBUG_ERROR_SKIP_ANCESTOR_SELECTOR =
+    '.prose, .markdown, article, pre, code, textarea, input, select, [contenteditable="true"], [data-agy-debug-bar="1"], #agy-account-menu, #agy-browser-tabstrip, #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-setup-modal, #agy-add-account-modal';
+  const DEBUG_ERROR_NESTED_CONTENT_SELECTOR = ".prose, .markdown, article";
+  const DEBUG_ERROR_RETRY_PATTERNS = [
+    /\bmodel\s+unavailable\b[^\n]{0,120}\bretrying\b/i,
+    /\bretrying\s+in\s+\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds|m|min)?\b/i,
+    /\battempt\s+\d+\s*\/\s*\d+\b/i,
+    /\bintermittent\b[^\n]{0,80}\bretry/i,
+  ];
+  const DEBUG_ERROR_BANNER_PATTERNS = [
+    /\bagent\s+terminated\b/i,
+    /\bagent\s+crashed\b/i,
+    /\bsomething\s+went\s+wrong\b/i,
+    /(?:^|[\s([{-])error\s*:\s*\S+/i,
+    /\bHTTP\s+[45]\d{2}\b/i,
+    /\bA response attempt was discarded due to a generation error\b/i,
+    /\bOutput retries exhausted\b/i,
+    /\bagent\s+executor\s+error\b/i,
+  ];
+  const DEBUG_SECRET_KEY_RE =
+    /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-goog-api-key|x-auth-token|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|session[_-]?key|client[_-]?secret|private[_-]?key|secret|password|passwd|bearer|credential|credentials|oauth[_-]?token|csrf[_-]?token)$/i;
+
+  function classifyDebugErrorSurfaceText(rawText) {
+    const text = String(rawText || "").replace(/\s+/g, " ").trim();
+    if (text.length < 4 || text.length > 500) {
+      return { matched: false, kind: null, text: "", attempt: null };
+    }
+    for (let i = 0; i < DEBUG_ERROR_RETRY_PATTERNS.length; i += 1) {
+      if (DEBUG_ERROR_RETRY_PATTERNS[i].test(text)) {
+        const attemptMatch = text.match(/\battempt\s+(\d+\s*\/\s*\d+)\b/i);
+        return {
+          matched: true,
+          kind: "retry",
+          text,
+          attempt: attemptMatch ? attemptMatch[1].replace(/\s+/g, "") : null,
+        };
+      }
+    }
+    for (let i = 0; i < DEBUG_ERROR_BANNER_PATTERNS.length; i += 1) {
+      if (DEBUG_ERROR_BANNER_PATTERNS[i].test(text)) {
+        return { matched: true, kind: "error", text, attempt: null };
+      }
+    }
+    return { matched: false, kind: null, text: "", attempt: null };
+  }
+
+  function redactDebugSecretsInString(raw) {
+    let s = String(raw ?? "");
+    if (!s) return "";
+    s = s.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [REDACTED]");
+    s = s.replace(/((?:^|[\r\n])\s*(?:Authorization|Proxy-Authorization|Cookie|Set-Cookie|X-Api-Key|X-Goog-Api-Key)\s*:\s*)([^\r\n]+)/gi, "$1[REDACTED]");
+    s = s.replace(/\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|ya29\.[A-Za-z0-9._-]{20,})\b/g, "[REDACTED]");
+    s = s.replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED]");
+    s = s.replace(
+      /([?&;,\s]|^)(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|client[_-]?secret|password|passwd|secret|token)=([^&\s;,'"]+)/gi,
+      "$1$2=[REDACTED]"
+    );
+    return s;
+  }
+
+  function redactDebugSecrets(value, seen = new WeakSet()) {
+    if (value === null || value === undefined) return value;
+    if (typeof value === "string") return redactDebugSecretsInString(value);
+    if (typeof value !== "object") return value;
+    if (seen.has(value)) return "[Circular]";
+    seen.add(value);
+    if (Array.isArray(value)) {
+      return value.map((item) => redactDebugSecrets(item, seen));
+    }
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (DEBUG_SECRET_KEY_RE.test(k)) {
+        out[k] = "[REDACTED]";
+      } else {
+        out[k] = redactDebugSecrets(v, seen);
+      }
+    }
+    return out;
+  }
+
+  function formatDebugErrorSummary(event) {
+    if (!event || typeof event !== "object") return "";
+    const parts = [];
+    const statusNum = Number(event.statusCode || 0);
+    const codeStr = typeof event.code === "string" ? event.code.trim() : "";
+    if (Number.isFinite(statusNum) && statusNum > 0) {
+      parts.push(
+        codeStr && codeStr !== String(statusNum)
+          ? `HTTP ${statusNum} (${redactDebugSecretsInString(codeStr)})`
+          : `HTTP ${statusNum}`
+      );
+    } else if (codeStr) {
+      parts.push(redactDebugSecretsInString(codeStr));
+    }
+
+    const providerStr = String(event.provider || event.backend || "").trim();
+    const modelStr = String(event.model || "").trim();
+    if (providerStr && modelStr) {
+      const lowerModel = modelStr.toLowerCase();
+      const lowerProv = providerStr.toLowerCase();
+      if (lowerModel.startsWith(`${lowerProv}/`) || lowerModel.startsWith(`${lowerProv}:`)) {
+        parts.push(modelStr);
+      } else {
+        parts.push(`${providerStr}/${modelStr}`);
+      }
+    } else if (modelStr) {
+      parts.push(modelStr);
+    } else if (providerStr) {
+      parts.push(providerStr);
+    }
+
+    const accountStr = String(event.account || "").trim();
+    if (accountStr) {
+      parts.push(redactDebugSecretsInString(accountStr));
+    }
+
+    const rawDetail = String(event.detail || event.error || "").replace(/\s+/g, " ").trim();
+    if (rawDetail) {
+      const cleanDetail = redactDebugSecretsInString(rawDetail);
+      parts.push(cleanDetail.length > 160 ? `${cleanDetail.slice(0, 157)}...` : cleanDetail);
+    }
+    return parts.join(" \u00b7 ");
+  }
+
+  function formatDebugEventTime(at) {
+    if (!at) return "";
+    try {
+      const d = typeof at === "number" ? new Date(at) : new Date(String(at));
+      if (Number.isNaN(d.getTime())) return String(at);
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      const ss = String(d.getSeconds()).padStart(2, "0");
+      return `${hh}:${mm}:${ss}`;
+    } catch {
+      return String(at);
+    }
+  }
+
+  function buildDebugCopyPayload({ surface = null, events = [], conversationId = "", now = Date.now() } = {}) {
+    const list = Array.isArray(events) ? events.filter((ev) => ev && typeof ev === "object") : [];
+    const latest = list.length > 0 ? list[0] : null;
+    const convId = String(conversationId || latest?.conversationId || "").trim();
+    const trajId = String(latest?.trajectoryId || "").trim();
+    const payload = {
+      capturedAt: new Date(now).toISOString(),
+      conversationId: convId,
+      trajectoryId: trajId,
+      surface: surface
+        ? {
+            kind: surface.kind || "error",
+            text: surface.text || "",
+            attempt: surface.attempt || null,
+          }
+        : null,
+      summary: latest ? formatDebugErrorSummary(latest) : "",
+      latest: latest
+        ? {
+            id: latest.id ?? null,
+            at: latest.at ?? null,
+            conversationId: latest.conversationId ?? "",
+            trajectoryId: latest.trajectoryId ?? "",
+            provider: latest.provider ?? "",
+            backend: latest.backend ?? "",
+            model: latest.model ?? "",
+            account: latest.account ?? "",
+            statusCode: latest.statusCode ?? null,
+            code: latest.code ?? "",
+            error: latest.error ?? "",
+            detail: latest.detail ?? "",
+            phase: latest.phase ?? "",
+            attempt: latest.attempt ?? null,
+            retryable: Boolean(latest.retryable),
+            diag: latest.diag ?? null,
+          }
+        : null,
+      recentAttempts: list.slice(0, 15).map((ev) => ({
+        id: ev.id ?? null,
+        at: ev.at ?? null,
+        phase: ev.phase ?? "",
+        attempt: ev.attempt ?? null,
+        statusCode: ev.statusCode ?? null,
+        code: ev.code ?? "",
+        provider: ev.provider ?? "",
+        backend: ev.backend ?? "",
+        model: ev.model ?? "",
+        account: ev.account ?? "",
+        retryable: Boolean(ev.retryable),
+        error: ev.error ?? "",
+        detail: ev.detail ?? "",
+        diag: ev.diag ?? null,
+      })),
+    };
+    return redactDebugSecrets(payload);
+  }
+
+  function formatDebugCopyText(options) {
+    return JSON.stringify(buildDebugCopyPayload(options), null, 2);
+  }
+
+  async function copyDebugTextToClipboard(text) {
+    const clean = String(text || "");
+    if (!clean) return false;
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(clean);
+        return true;
+      }
+    } catch {}
+    try {
+      if (typeof document !== "undefined" && document.body) {
+        const ta = document.createElement("textarea");
+        ta.value = clean;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        ta.style.pointerEvents = "none";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
+        ta.remove();
+        return Boolean(ok);
+      }
+    } catch {}
+    return false;
+  }
+
+  function initDebugErrorInspector() {
+    let cachedEvents = [];
+    let lastFetchAt = 0;
+    let lastFetchConvId = "";
+    let fetchInFlight = null;
+    let fetchError = "";
+    let pollTimer = null;
+    let targetSeq = 0;
+    const expandedTargetIds = new Set();
+    const activeEntries = new Map();
+
+    const stopPolling = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const ensurePolling = (hasRetrySurface) => {
+      if (activeEntries.size === 0 || !hasRetrySurface) {
+        stopPolling();
+        return;
+      }
+      if (pollTimer) return;
+      pollTimer = setInterval(() => {
+        if (typeof document !== "undefined" && document.hidden) return;
+        if (activeEntries.size === 0) {
+          stopPolling();
+          return;
+        }
+        void fetchDebugErrors({ force: true });
+      }, DEBUG_ERROR_POLL_MS);
+    };
+
+    const renderBar = (entry) => {
+      if (!entry || !entry.bar || !entry.bar.isConnected) return;
+      const { bar, targetId, surface } = entry;
+      bar.setAttribute("data-agy-debug-kind", surface.kind || "error");
+
+      const latest = cachedEvents.length > 0 ? cachedEvents[0] : null;
+      const summaryText = latest
+        ? formatDebugErrorSummary(latest)
+        : fetchError
+          ? `Debug proxy unavailable (${fetchError})`
+          : "No upstream error captured yet";
+
+      const badgeText = surface.kind === "retry" ? "RETRY" : "UPSTREAM";
+      const isExpanded = expandedTargetIds.has(targetId);
+
+      let row = bar.querySelector(".agy-debug-bar-row");
+      let badgeEl = bar.querySelector(".agy-debug-badge");
+      let summaryEl = bar.querySelector(".agy-debug-summary");
+      let copyBtn = bar.querySelector('[data-agy-debug-action="copy"]');
+      let detailsBtn = bar.querySelector('[data-agy-debug-action="details"]');
+      let clearBtn = bar.querySelector('[data-agy-debug-action="clear"]');
+      let detailsEl = bar.querySelector(".agy-debug-details");
+
+      if (!row || !badgeEl || !summaryEl || !copyBtn || !detailsBtn || !clearBtn || !detailsEl) {
+        bar.textContent = "";
+        row = document.createElement("div");
+        row.className = "agy-debug-bar-row";
+
+        badgeEl = document.createElement("span");
+        badgeEl.className = "agy-debug-badge";
+        row.appendChild(badgeEl);
+
+        summaryEl = document.createElement("span");
+        summaryEl.className = "agy-debug-summary";
+        row.appendChild(summaryEl);
+
+        const actions = document.createElement("div");
+        actions.className = "agy-debug-actions";
+
+        copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "agy-debug-btn";
+        copyBtn.setAttribute("data-agy-debug-action", "copy");
+        copyBtn.textContent = "Copy Debug Info";
+        copyBtn.addEventListener("click", async (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const convId = typeof getActiveConversationId === "function" ? getActiveConversationId(entry.target) : "";
+          const text = formatDebugCopyText({
+            surface: entry.surface,
+            events: cachedEvents,
+            conversationId: convId,
+          });
+          const copied = await copyDebugTextToClipboard(text);
+          if (entry.copyResetTimer) clearTimeout(entry.copyResetTimer);
+          copyBtn.textContent = copied ? "Copied!" : "Copy failed";
+          copyBtn.classList.toggle("is-copied", copied);
+          entry.copyResetTimer = setTimeout(() => {
+            entry.copyResetTimer = null;
+            if (copyBtn.isConnected) {
+              copyBtn.textContent = "Copy Debug Info";
+              copyBtn.classList.remove("is-copied");
+            }
+          }, DEBUG_ERROR_COPY_RESET_MS);
+        });
+        actions.appendChild(copyBtn);
+
+        detailsBtn = document.createElement("button");
+        detailsBtn.type = "button";
+        detailsBtn.className = "agy-debug-btn";
+        detailsBtn.setAttribute("data-agy-debug-action", "details");
+        detailsBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (expandedTargetIds.has(targetId)) {
+            expandedTargetIds.delete(targetId);
+          } else {
+            expandedTargetIds.add(targetId);
+            void fetchDebugErrors({ force: true });
+          }
+          renderBar(entry);
+        });
+        actions.appendChild(detailsBtn);
+
+        clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "agy-debug-btn agy-debug-btn-clear";
+        clearBtn.setAttribute("data-agy-debug-action", "clear");
+        clearBtn.textContent = "Clear";
+        clearBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void clearDebugErrors();
+        });
+        actions.appendChild(clearBtn);
+
+        row.appendChild(actions);
+        bar.appendChild(row);
+
+        detailsEl = document.createElement("div");
+        detailsEl.className = "agy-debug-details";
+        bar.appendChild(detailsEl);
+      }
+
+      badgeEl.textContent = badgeText;
+      summaryEl.textContent = summaryText;
+      summaryEl.title = summaryText;
+      const countLabel = cachedEvents.length > 0 ? ` (${cachedEvents.length})` : "";
+      detailsBtn.textContent = isExpanded ? `Hide Details${countLabel}` : `Details${countLabel}`;
+      detailsBtn.setAttribute("aria-expanded", isExpanded ? "true" : "false");
+      clearBtn.disabled = cachedEvents.length === 0;
+
+      detailsEl.hidden = !isExpanded;
+      if (isExpanded) {
+        detailsEl.textContent = "";
+        if (cachedEvents.length === 0) {
+          const emptyEl = document.createElement("div");
+          emptyEl.className = "agy-debug-empty";
+          emptyEl.textContent = fetchError
+            ? `Unable to reach debug error log: ${fetchError}`
+            : "No recent upstream errors or retry attempts recorded.";
+          detailsEl.appendChild(emptyEl);
+        } else {
+          for (let i = 0; i < cachedEvents.length; i += 1) {
+            const evItem = cachedEvents[i];
+            const rowEl = document.createElement("div");
+            rowEl.className = "agy-debug-event";
+
+            const metaEl = document.createElement("div");
+            metaEl.className = "agy-debug-event-meta";
+
+            const timeEl = document.createElement("span");
+            timeEl.className = "agy-debug-event-time";
+            timeEl.textContent = formatDebugEventTime(evItem.at);
+            metaEl.appendChild(timeEl);
+
+            if (evItem.phase || evItem.attempt !== null && evItem.attempt !== undefined) {
+              const phasePill = document.createElement("span");
+              phasePill.className = "agy-debug-event-pill";
+              const phaseParts = [];
+              if (evItem.phase) phaseParts.push(String(evItem.phase));
+              if (evItem.attempt !== null && evItem.attempt !== undefined && evItem.attempt !== "") {
+                phaseParts.push(`#${evItem.attempt}`);
+              }
+              phasePill.textContent = phaseParts.join(" ");
+              metaEl.appendChild(phasePill);
+            }
+
+            if (evItem.statusCode || evItem.code) {
+              const statusEl = document.createElement("span");
+              statusEl.className = "agy-debug-event-status";
+              statusEl.textContent = evItem.statusCode ? `HTTP ${evItem.statusCode}` : String(evItem.code);
+              metaEl.appendChild(statusEl);
+            }
+
+            const targetModel = [evItem.provider || evItem.backend, evItem.model].filter(Boolean).join("/");
+            if (targetModel) {
+              const modelEl = document.createElement("span");
+              modelEl.className = "agy-debug-event-model";
+              modelEl.textContent = targetModel;
+              metaEl.appendChild(modelEl);
+            }
+
+            if (evItem.account) {
+              const acctEl = document.createElement("span");
+              acctEl.className = "agy-debug-event-account";
+              acctEl.textContent = redactDebugSecretsInString(evItem.account);
+              metaEl.appendChild(acctEl);
+            }
+
+            rowEl.appendChild(metaEl);
+
+            const msgText = redactDebugSecretsInString(evItem.detail || evItem.error || "");
+            if (msgText) {
+              const msgEl = document.createElement("div");
+              msgEl.className = "agy-debug-event-msg";
+              msgEl.textContent = msgText;
+              rowEl.appendChild(msgEl);
+            }
+
+            if (evItem.diag && typeof evItem.diag === "object" && Object.keys(evItem.diag).length > 0) {
+              const diagEl = document.createElement("div");
+              diagEl.className = "agy-debug-diag";
+              try {
+                diagEl.textContent = JSON.stringify(redactDebugSecrets(evItem.diag));
+              } catch {}
+              if (diagEl.textContent) rowEl.appendChild(diagEl);
+            }
+
+            detailsEl.appendChild(rowEl);
+          }
+        }
+      }
+    };
+
+    const renderAllBars = () => {
+      for (const entry of activeEntries.values()) {
+        renderBar(entry);
+      }
+    };
+
+    const fetchDebugErrors = async ({ force = false } = {}) => {
+      const convId = typeof getActiveConversationId === "function" ? getActiveConversationId() : "";
+      const now = Date.now();
+      if (!force && fetchInFlight) return fetchInFlight;
+      if (!force && convId === lastFetchConvId && now - lastFetchAt < DEBUG_ERROR_FETCH_THROTTLE_MS) {
+        return cachedEvents;
+      }
+      lastFetchAt = now;
+      lastFetchConvId = convId;
+
+      const run = (async () => {
+        try {
+          const qs = convId ? `?limit=25&conversationId=${encodeURIComponent(convId)}` : "?limit=25";
+          let data = await personaApiFetch(`/_agy/debug-errors${qs}`);
+          let events = Array.isArray(data?.events) ? data.events : [];
+          if (events.length === 0 && convId) {
+            const globalData = await personaApiFetch("/_agy/debug-errors?limit=25");
+            if (Array.isArray(globalData?.events) && globalData.events.length > 0) {
+              events = globalData.events;
+            }
+          }
+          cachedEvents = events;
+          fetchError = "";
+        } catch (err) {
+          fetchError = err && typeof err.message === "string" ? err.message : "unreachable";
+        } finally {
+          fetchInFlight = null;
+          renderAllBars();
+        }
+        return cachedEvents;
+      })();
+      fetchInFlight = run;
+      return run;
+    };
+
+    const clearDebugErrors = async () => {
+      try {
+        await personaApiFetch("/_agy/debug-errors", { method: "POST", body: { action: "clear" } });
+        cachedEvents = [];
+        fetchError = "";
+      } catch (err) {
+        fetchError = err && typeof err.message === "string" ? err.message : "clear failed";
+      }
+      renderAllBars();
+    };
+
+    const resolveBannerAnchor = (leafEl) => {
+      let anchor = leafEl;
+      let cur = leafEl.parentElement;
+      for (let depth = 0; depth < 2 && cur; depth += 1) {
+        const tag = cur.tagName;
+        if (!tag || tag === "BODY" || tag === "HTML" || tag === "MAIN" || cur.id === "root") break;
+        if (cur.matches?.(DEBUG_ERROR_SKIP_ANCESTOR_SELECTOR)) break;
+        if (cur.querySelector?.(DEBUG_ERROR_NESTED_CONTENT_SELECTOR)) break;
+        const txt = String(cur.textContent || "").replace(/\s+/g, " ").trim();
+        if (txt.length > 480) break;
+        const role = cur.getAttribute?.("role");
+        const hasActionBtn = Boolean(cur.querySelector?.("button"));
+        if (role === "alert" || role === "status" || hasActionBtn || anchor.tagName === "SPAN") {
+          anchor = cur;
+        }
+        cur = cur.parentElement;
+      }
+      return anchor;
+    };
+
+    const findErrorSurfaces = () => {
+      if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return [];
+      const candidates = document.querySelectorAll('div, p, span, section, aside, [role="alert"], [role="status"]');
+      if (!candidates || candidates.length === 0) return [];
+      const rawMatches = [];
+      const matchSet = new Set();
+      for (let i = 0; i < candidates.length; i += 1) {
+        const el = candidates[i];
+        if (!el || el.hidden || el.getAttribute?.("aria-hidden") === "true") continue;
+        if (el.closest?.(DEBUG_ERROR_SKIP_ANCESTOR_SELECTOR)) continue;
+        if (el.querySelector?.(DEBUG_ERROR_NESTED_CONTENT_SELECTOR)) continue;
+        const txt = el.textContent;
+        if (!txt || txt.length < 4 || txt.length > 500) continue;
+        const classified = classifyDebugErrorSurfaceText(txt);
+        if (!classified.matched) continue;
+        rawMatches.push({ el, classified });
+        matchSet.add(el);
+      }
+      if (rawMatches.length === 0) return [];
+
+      // Keep only leaf matches so we do not attach duplicate bars to ancestors.
+      const leafMatches = rawMatches.filter(({ el }) => {
+        for (const other of matchSet) {
+          if (other !== el && el.contains(other)) return false;
+        }
+        return true;
+      });
+
+      const anchors = [];
+      const seenAnchors = new Set();
+      for (const { el, classified } of leafMatches) {
+        const anchor = resolveBannerAnchor(el);
+        if (!anchor || !anchor.parentNode) continue;
+        if (seenAnchors.has(anchor)) continue;
+        let overlaps = false;
+        for (const existing of seenAnchors) {
+          if (existing.contains(anchor) || anchor.contains(existing)) {
+            overlaps = true;
+            break;
+          }
+        }
+        if (overlaps) continue;
+        seenAnchors.add(anchor);
+        anchors.push({ target: anchor, surface: classified });
+      }
+      return anchors;
+    };
+
+    const scan = () => {
+      if (typeof document === "undefined" || document.hidden) return;
+      const found = findErrorSurfaces();
+      const foundTargets = new Set(found.map((item) => item.target));
+
+      // Remove bars whose target disconnected or no longer matches an error/retry banner.
+      for (const [target, entry] of Array.from(activeEntries.entries())) {
+        if (!target.isConnected || !foundTargets.has(target)) {
+          if (entry.copyResetTimer) clearTimeout(entry.copyResetTimer);
+          if (entry.bar && entry.bar.isConnected) entry.bar.remove();
+          expandedTargetIds.delete(entry.targetId);
+          activeEntries.delete(target);
+        }
+      }
+
+      if (found.length === 0) {
+        stopPolling();
+        return;
+      }
+
+      let hasRetrySurface = false;
+      let addedNew = false;
+      for (const { target, surface } of found) {
+        if (surface.kind === "retry") hasRetrySurface = true;
+        let entry = activeEntries.get(target);
+        if (!entry || !entry.bar || !entry.bar.isConnected) {
+          const targetId = entry?.targetId || `agy-dbg-${++targetSeq}`;
+          const bar = document.createElement("div");
+          bar.className = "agy-debug-bar";
+          bar.setAttribute(DEBUG_ERROR_BAR_ATTR, "1");
+          bar.setAttribute("data-agy-debug-target-id", targetId);
+          bar.setAttribute("role", "region");
+          bar.setAttribute("aria-label", "Upstream error debug info");
+          if (target.parentNode) {
+            target.parentNode.insertBefore(bar, target.nextSibling);
+          }
+          entry = { target, targetId, bar, surface, copyResetTimer: null };
+          activeEntries.set(target, entry);
+          addedNew = true;
+        } else {
+          entry.surface = surface;
+        }
+        renderBar(entry);
+      }
+
+      if (addedNew || cachedEvents.length === 0) {
+        void fetchDebugErrors({ force: addedNew });
+      }
+      ensurePolling(hasRetrySurface);
+    };
+
+    const cleanup = () => {
+      stopPolling();
+      for (const entry of activeEntries.values()) {
+        if (entry.copyResetTimer) clearTimeout(entry.copyResetTimer);
+        if (entry.bar && entry.bar.isConnected) entry.bar.remove();
+      }
+      activeEntries.clear();
+      expandedTargetIds.clear();
+      if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+        const leftovers = document.querySelectorAll(`[${DEBUG_ERROR_BAR_ATTR}="1"]`);
+        for (const el of leftovers) el.remove();
+      }
+    };
+
+    const api = {
+      scan,
+      fetchDebugErrors,
+      clearDebugErrors,
+      cleanup,
+      getCachedEvents: () => cachedEvents.slice(),
+    };
+    if (typeof window !== "undefined") {
+      window.__agyDebugErrorInspector = api;
+    }
+    return api;
+  }
+
+  const debugErrorInspector = initDebugErrorInspector();
+
   function scheduleDomScan(urgent = false) {
     if (document.hidden) return;
     if (urgent) urgentPopupScan = true;
@@ -15071,6 +15839,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (
       node.getAttribute?.("data-agy-effort-flyout") === "1" ||
       node.getAttribute?.("data-agy-minimax-usage") === "1" ||
+      node.getAttribute?.("data-agy-debug-bar") === "1" ||
       node.hasAttribute?.("data-agy-provider-flyout") ||
       node.hasAttribute?.("data-agy-kali-base-flyout")
     ) {
@@ -15082,7 +15851,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     if (
       node.closest?.(
-        `#agy-fx-bg-host, [data-testid='holiday-snow-overlay'], [data-testid='holiday-frost-overlay'], #${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, [data-agy-effort-flyout='1'], [data-agy-provider-flyout], [data-agy-kali-base-flyout], [data-agy-minimax-usage='1'], .agy-collab-typing-pill`
+        `#agy-fx-bg-host, [data-testid='holiday-snow-overlay'], [data-testid='holiday-frost-overlay'], #${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, [data-agy-effort-flyout='1'], [data-agy-provider-flyout], [data-agy-kali-base-flyout], [data-agy-minimax-usage='1'], [data-agy-debug-bar='1'], .agy-collab-typing-pill`
       )
     ) {
       return true;
@@ -16026,6 +16795,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     onboardingGuard.cleanup();
     orchestratorModelRolesPatch.cleanup();
     collabSync.cleanup();
+    debugErrorInspector?.cleanup?.();
     localDraftPersistence?.cleanup?.();
     unsubStickerCharData();
     unsubMainChildList();

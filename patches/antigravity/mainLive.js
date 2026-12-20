@@ -1694,8 +1694,183 @@ async function hotSwitchToSharedLanguageServer(opts = {}) {
   return p;
 }
 
+const TRANSIENT_RECONNECT_MAX_ATTEMPTS = 10;
+const TRANSIENT_RECONNECT_DELAY_MS = 1500;
+const TRANSIENT_RECONNECT_STABLE_MS = 30000;
+
+function isTransientRemoteDisconnectError(err) {
+  if (!err || typeof err !== "object") return false;
+  const code = typeof err.code === "string" ? err.code.toUpperCase() : "";
+  if (code === "CANCELLED" || code === "AUTH_FAILED" || err.userCancelled) {
+    return false;
+  }
+  if (code === "LS_STOPPED") {
+    return true;
+  }
+  const msg = typeof err.message === "string" ? err.message : "";
+  return /no server is running|econnrefused|connection refused|econnreset|socket hang up|port changed/i.test(
+    msg
+  );
+}
+
+function formatTransientDisconnectDetail(err, label) {
+  const raw = typeof err?.message === "string" ? err.message : String(err || "Connection lost");
+  if (err?.reportedByRemote && label && !raw.startsWith(`${label} reported:`)) {
+    return `${label} reported: ${raw}`;
+  }
+  return raw;
+}
+
+/**
+ * Wraps RemoteManager.prototype so transient LS_STOPPED ("no server is running")
+ * or port-change restarts retry automatically on a fixed bounded interval
+ * before falling through to the manual "Disconnected from <host>" screen.
+ */
+function installRemoteTransientReconnectGuard(remoteManagerMod, opts = {}) {
+  const proto = remoteManagerMod?.RemoteManager?.prototype;
+  if (!proto) return false;
+  const maxAttempts =
+    Number.isInteger(opts.maxAttempts) && opts.maxAttempts > 0
+      ? opts.maxAttempts
+      : TRANSIENT_RECONNECT_MAX_ATTEMPTS;
+  const delayMs =
+    Number.isFinite(opts.delayMs) && opts.delayMs >= 0
+      ? opts.delayMs
+      : TRANSIENT_RECONNECT_DELAY_MS;
+  const stableMs =
+    Number.isFinite(opts.stableMs) && opts.stableMs >= 0
+      ? opts.stableMs
+      : TRANSIENT_RECONNECT_STABLE_MS;
+  const setTimeoutFn = typeof opts.setTimeout === "function" ? opts.setTimeout : setTimeout;
+  const clearTimeoutFn = typeof opts.clearTimeout === "function" ? opts.clearTimeout : clearTimeout;
+  const nowFn = typeof opts.now === "function" ? opts.now : Date.now;
+  const logFn = typeof opts.log === "function" ? opts.log : (msg) => console.log(msg);
+
+  const scheduleTransientRetry = (mgr, entry, err, reason) => {
+    clearTimeoutFn(entry.reconnectTimer);
+    const attempt = (Number(entry.__agyTransientRetries) || 0) + 1;
+    entry.__agyTransientRetries = attempt;
+    logFn(
+      `[Auto-Reconnect] Transient disconnect for ${entry.label || entry.hostId || "remote"} ` +
+        `(${reason}); retry ${attempt}/${maxAttempts} in ${delayMs}ms`
+    );
+    const timer = setTimeoutFn(() => mgr.reconnectNow(entry), delayMs);
+    if (timer && typeof timer.unref === "function") timer.unref();
+    entry.reconnectTimer = timer;
+  };
+
+  if (typeof proto.onDisconnected === "function" && !proto.onDisconnected.__agyTransientReconnectWrapped) {
+    const origOnDisconnected = proto.onDisconnected;
+    const wrappedOnDisconnected = function agyOnDisconnectedGuard(entry, conn, err) {
+      if (
+        !entry ||
+        entry.disposed ||
+        entry.stopPhase === "stopping" ||
+        !isTransientRemoteDisconnectError(err)
+      ) {
+        return origOnDisconnected.call(this, entry, conn, err);
+      }
+      if (nowFn() - (Number(entry.connectedAt) || 0) >= stableMs) {
+        entry.__agyTransientRetries = 0;
+      }
+      if ((Number(entry.__agyTransientRetries) || 0) >= maxAttempts) {
+        return origOnDisconnected.call(this, entry, conn, err);
+      }
+      const retryErr = Object.assign(Object.create(Object.getPrototypeOf(err) || Object.prototype), err, {
+        message: err.message,
+        retryable: true,
+      });
+      const prevReconnectLater = this.reconnectLater;
+      this.reconnectLater = (targetEntry) => {
+        scheduleTransientRetry(
+          this,
+          targetEntry,
+          err,
+          `${err.code || "TRANSIENT"}: ${err.message || ""}`.trim()
+        );
+      };
+      try {
+        return origOnDisconnected.call(this, entry, conn, retryErr);
+      } finally {
+        this.reconnectLater = prevReconnectLater;
+      }
+    };
+    wrappedOnDisconnected.__agyTransientReconnectWrapped = true;
+    proto.onDisconnected = wrappedOnDisconnected;
+  }
+
+  if (
+    typeof proto.reconnectNow === "function" &&
+    typeof proto.connectEntry === "function" &&
+    !proto.reconnectNow.__agyTransientReconnectWrapped
+  ) {
+    const origReconnectNow = proto.reconnectNow;
+    const wrappedReconnectNow = function agyReconnectNowGuard(entry) {
+      if (!entry || entry.disposed) {
+        return undefined;
+      }
+      clearTimeoutFn(entry.reconnectTimer);
+      entry.reconnectTimer = undefined;
+      let connectPromise;
+      try {
+        connectPromise = this.connectEntry(entry, { attachOnly: true });
+      } catch (err) {
+        connectPromise = Promise.reject(err);
+      }
+      return Promise.resolve(connectPromise).then(
+        (result) => {
+          entry.__agyTransientRetries = 0;
+          return result;
+        },
+        (err) => {
+          const code = typeof err?.code === "string" ? err.code.toUpperCase() : "";
+          if (entry.disposed || entry.stopPhase === "stopping" || (code === "CANCELLED" && !err?.userCancelled)) {
+            return undefined;
+          }
+          if (isTransientRemoteDisconnectError(err)) {
+            if ((Number(entry.__agyTransientRetries) || 0) < maxAttempts) {
+              this.showPage?.(entry, { state: "connecting" });
+              scheduleTransientRetry(
+                this,
+                entry,
+                err,
+                `${err.code || "TRANSIENT"}: ${err.message || ""}`.trim()
+              );
+              return undefined;
+            }
+            this.showPage?.(entry, {
+              state: "disconnected",
+              detail: formatTransientDisconnectDetail(err, entry.label),
+              serverStopped: code === "LS_STOPPED",
+            });
+            return undefined;
+          }
+          if (err?.retryable && typeof this.reconnectLater === "function") {
+            this.reconnectLater(entry);
+            return undefined;
+          }
+          this.showPage?.(entry, {
+            state: "disconnected",
+            detail: formatTransientDisconnectDetail(err, entry.label),
+            serverStopped: code === "LS_STOPPED",
+          });
+          return undefined;
+        }
+      );
+    };
+    wrappedReconnectNow.__agyTransientReconnectWrapped = true;
+    wrappedReconnectNow.__agyOrigReconnectNow = origReconnectNow;
+    proto.reconnectNow = wrappedReconnectNow;
+  }
+
+  return true;
+}
+
 if (typeof process !== "undefined" && process.versions?.electron) {
   void hotSwitchToSharedLanguageServer().catch(() => {});
+  try {
+    installRemoteTransientReconnectGuard(findCachedModuleBySuffix("/remote/remoteManager.js"));
+  } catch {}
 }
 
 module.exports = {
@@ -1704,12 +1879,16 @@ module.exports = {
   BRIDGE_GLOBAL_NAME,
   BRIDGE_READY_EVENT,
   SHARED_LS_DISCOVERY_FILENAME,
+  TRANSIENT_RECONNECT_MAX_ATTEMPTS,
+  TRANSIENT_RECONNECT_DELAY_MS,
   extractSafeHubPath,
   forwardProxyApiHttp,
   installProxyApiIpcBridge,
   discoverLiveSharedLanguageServer,
   installSharedLsStartupAttach,
   hotSwitchToSharedLanguageServer,
+  isTransientRemoteDisconnectError,
+  installRemoteTransientReconnectGuard,
   toggleTray,
   buildTrayActions,
   rebuildTray,

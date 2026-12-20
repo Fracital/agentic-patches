@@ -1112,56 +1112,96 @@ function safeJsonStringify(value, fallback = "{}") {
   }
 }
 
-function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx = null, thinkingLevel = "") {
+function normalizeChatGptModelSlug(rawModel) {
+  let clean = String(rawModel || "").trim();
+  clean = clean.replace(/^models\//i, "");
+  clean = clean.replace(/^(?:persona:)?[^@]+@chatgpt:/i, "");
+  clean = clean.replace(/^chatgpt:/i, "");
+  clean = clean.replace(/@(?:off|none|low|light|medium|standard|high|extended|heavy|max|xhigh|deep)$/i, "");
+  clean = clean.trim();
+  return clean || "gpt-6.3-astra";
+}
+
+function extractChatGptSystemText(target) {
+  const sys = target?.systemInstruction ?? target?.system_instruction;
+  if (!sys) return "";
+  if (typeof sys === "string") return sys.trim();
+  if (typeof sys.text === "string") return sys.text.trim();
+  if (Array.isArray(sys.parts)) {
+    return sys.parts
+      .filter((p) => p && typeof p.text === "string" && p.text.trim())
+      .map((p) => p.text)
+      .join("\n\n");
+  }
+  return "";
+}
+
+function extractChatGptPartsText(parts) {
+  if (!Array.isArray(parts)) return [];
+  const chunks = [];
+  for (const p of parts) {
+    if (!p || typeof p !== "object") continue;
+    if (typeof p.text === "string" && !p.thought && p.text.trim()) {
+      chunks.push(p.text);
+    }
+    const fc = p.functionCall || p.function_call;
+    if (fc && fc.name) {
+      chunks.push(`[Tool call (${fc.name})]: ${safeJsonStringify(fc.args)}`);
+    }
+    const fr = p.functionResponse || p.function_response;
+    if (fr && fr.name) {
+      chunks.push(`[Tool result (${fr.name})]: ${safeJsonStringify(fr.response)}`);
+    }
+    const inline = p.inlineData || p.inline_data;
+    if (inline && (inline.mimeType || inline.mime_type)) {
+      chunks.push(`[Attachment: ${String(inline.mimeType || inline.mime_type)}]`);
+    }
+    const fileData = p.fileData || p.file_data;
+    if (fileData && (fileData.mimeType || fileData.mime_type || fileData.fileUri || fileData.file_uri)) {
+      chunks.push(`[File: ${String(fileData.mimeType || fileData.mime_type || fileData.fileUri || fileData.file_uri)}]`);
+    }
+  }
+  return chunks;
+}
+
+function sanitizeChatGptPromptText(text) {
+  const clean = String(text || "").replace(/\u0000/g, "");
+  return clean.trim().length > 0 ? clean : " ";
+}
+
+function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx = null, thinkingLevel = "", opts = {}) {
   const target = parsed?.request || parsed || {};
   const contents = Array.isArray(target.contents)
     ? toolCompat.stripCrossProviderSignatures(target.contents)
     : [];
-  const sysParts = target.systemInstruction?.parts || target.system_instruction?.parts || [];
-  const sysText = Array.isArray(sysParts)
-    ? sysParts
-        .filter((p) => p && typeof p.text === "string" && p.text.trim())
-        .map((p) => p.text)
-        .join("\n\n")
-    : "";
+  const sysText = extractChatGptSystemText(target);
+  const stickyConvId = typeof stickyCtx?.conversationId === "string" ? stickyCtx.conversationId.trim() : "";
+  const stickyParentId = typeof stickyCtx?.parentMessageId === "string" ? stickyCtx.parentMessageId.trim() : "";
+  const hasValidSticky = Boolean(stickyConvId && stickyParentId);
 
   let userPrompt = "";
-  if (stickyCtx?.conversationId && contents.length > 0) {
-    const last = contents[contents.length - 1];
-    const parts = Array.isArray(last?.parts) ? last.parts : [];
-    userPrompt = parts
-      .map((p) => {
-        if (typeof p?.text === "string") return p.text;
-        const fr = p?.functionResponse || p?.function_response;
-        if (fr && fr.name) return `[Tool result (${fr.name})]: ${safeJsonStringify(fr.response)}`;
-        return "";
-      })
-      .filter(Boolean)
-      .join("\n");
+  if (hasValidSticky && contents.length > 0) {
+    for (let i = contents.length - 1; i >= 0; i -= 1) {
+      const chunks = extractChatGptPartsText(contents[i]?.parts);
+      if (chunks.length > 0) {
+        userPrompt = chunks.join("\n");
+        break;
+      }
+    }
+    userPrompt = sanitizeChatGptPromptText(userPrompt);
   } else {
     const transcript = [];
     if (sysText) transcript.push(`System:\n${sysText}`);
     for (const entry of contents) {
       const role = String(entry?.role || "user").toLowerCase() === "model" ? "Assistant" : "User";
-      const parts = Array.isArray(entry?.parts) ? entry.parts : [];
-      const chunks = [];
-      for (const p of parts) {
-        if (!p || typeof p !== "object") continue;
-        if (typeof p.text === "string" && !p.thought && p.text.trim()) chunks.push(p.text);
-        const fc = p.functionCall || p.function_call;
-        if (fc && fc.name) chunks.push(`[Tool call (${fc.name})]: ${safeJsonStringify(fc.args)}`);
-        const fr = p.functionResponse || p.function_response;
-        if (fr && fr.name) chunks.push(`[Tool result (${fr.name})]: ${safeJsonStringify(fr.response)}`);
-      }
+      const chunks = extractChatGptPartsText(entry?.parts);
       if (chunks.length > 0) transcript.push(`${role}:\n${chunks.join("\n")}`);
     }
-    userPrompt = transcript.join("\n\n") || " ";
+    userPrompt = sanitizeChatGptPromptText(transcript.join("\n\n"));
   }
 
-  const model =
-    String(modelOverride || parsed?.model || "gpt-6.3-astra")
-      .replace(/^persona:[^@]+@chatgpt:/i, "")
-      .replace(/^chatgpt:/i, "") || "gpt-6.3-astra";
+  const model = normalizeChatGptModelSlug(modelOverride || parsed?.model || "gpt-6.3-astra");
+  const tzOffset = new Date().getTimezoneOffset();
   const payload = {
     action: "next",
     messages: [
@@ -1169,24 +1209,26 @@ function translateGeminiToChatGptRequest(parsed, modelOverride = null, stickyCtx
         id: crypto.randomUUID(),
         author: { role: "user" },
         content: { content_type: "text", parts: [userPrompt] },
+        metadata: {},
       },
     ],
-    parent_message_id: stickyCtx?.parentMessageId || crypto.randomUUID(),
+    parent_message_id: hasValidSticky ? stickyParentId : crypto.randomUUID(),
     model,
-    timezone_offset_min: new Date().getTimezoneOffset(),
+    timezone_offset_min: Number.isFinite(tzOffset) ? Math.trunc(tzOffset) : 0,
     history_and_training_disabled: false,
   };
-  if (stickyCtx?.conversationId) payload.conversation_id = stickyCtx.conversationId;
+  if (hasValidSticky) payload.conversation_id = stickyConvId;
   const catalogEntry = FALLBACK_CHATGPT_MODELS.find(
     (m) => m.id.toLowerCase() === model.toLowerCase()
   );
   if (
-    catalogEntry &&
-    (!catalogEntry.configurableThinkingEffort ||
-      !Array.isArray(catalogEntry.thinkingEfforts) ||
-      catalogEntry.thinkingEfforts.length === 0)
+    opts?.omitThinkingEffort ||
+    (catalogEntry &&
+      (!catalogEntry.configurableThinkingEffort ||
+        !Array.isArray(catalogEntry.thinkingEfforts) ||
+        catalogEntry.thinkingEfforts.length === 0))
   ) {
-    // Model does not accept configurable thinking_effort (e.g. gpt-6-luna).
+    // Model does not accept configurable thinking_effort (e.g. gpt-6-luna) or retry stripped it.
   } else {
     let candidate = String(thinkingLevel || "").trim().toLowerCase();
     if (catalogEntry && Array.isArray(catalogEntry.thinkingEfforts) && catalogEntry.thinkingEfforts.length > 0) {
@@ -1563,212 +1605,373 @@ async function handleChatGptProxyRequest({
   res,
   usageLogPath = getDefaultUsageLogPath(),
   skipWriteOnStatus = [],
+  onDebugError = null,
+  httpsRequestImpl = https.request,
+  sentinelHeadersImpl = fetchChatGptSentinelHeaders,
+  attempt = 1,
 } = {}) {
   const isStream = String(reqUrl || "").includes("streamGenerateContent");
   const token = String(account?.accessToken || "").trim();
   const cookieHeader = String(account?.cookieHeader || "").trim();
   const oaiDid = account?.oaiDeviceId || crypto.randomUUID();
-  const resolvedModel = String(modelId || "gpt-6.3-astra").trim() || "gpt-6.3-astra";
+  const resolvedModel = normalizeChatGptModelSlug(modelId || "gpt-6.3-astra");
+
+  const emitDebugError = (info) => {
+    if (typeof onDebugError !== "function") return null;
+    try {
+      return onDebugError(info) || null;
+    } catch {
+      return null;
+    }
+  };
 
   if (!token && !cookieHeader) {
+    const errMsg = "ChatGPT account is not signed in.";
     if (!skipWriteOnStatus.includes(401)) {
-      res.writeHead(401, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "ChatGPT account is not signed in." }));
+      const ev = emitDebugError({
+        statusCode: 401,
+        code: "CHATGPT_UNAUTHORIZED",
+        error: errMsg,
+        detail: "",
+        phase: "fatal",
+        attempt,
+        retryable: false,
+      });
+      res.writeHead(401, {
+        "Content-Type": "application/json",
+        ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+      });
+      res.end(JSON.stringify({ error: errMsg }));
     }
-    return { statusCode: 401, retryable: false };
+    return { statusCode: 401, retryable: false, error: errMsg, detail: "" };
   }
 
   const stickyKey = conversationId ? `${account?.id || "default"}:${conversationId}` : "";
-  const stickyCtx = stickyKey ? stickyThreads.get(stickyKey) || null : null;
-  const payload = translateGeminiToChatGptRequest(reqObj, resolvedModel, stickyCtx, thinkingLevel);
-  const bodyBuf = Buffer.from(JSON.stringify(payload), "utf8");
-  const sentinelHeaders = token ? await fetchChatGptSentinelHeaders(token, cookieHeader, oaiDid) : {};
+  const initialStickyCtx = stickyKey ? stickyThreads.get(stickyKey) || null : null;
 
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      cleanupClose();
-      resolve(result);
-    };
-    const req = https.request(
-      CHATGPT_CONVERSATION_URL,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Content-Length": String(bodyBuf.length),
-          Accept: "text/event-stream",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
-          "User-Agent": CHROME_USER_AGENT,
-          Origin: "https://chatgpt.com",
-          Referer: "https://chatgpt.com/",
-          ...sentinelHeaders,
+  const runSingleRequest = async (payload, effectiveStickyCtx, is422Retry) => {
+    const bodyBuf = Buffer.from(JSON.stringify(payload), "utf8");
+    const sentinelHeaders = token && typeof sentinelHeadersImpl === "function"
+      ? await sentinelHeadersImpl(token, cookieHeader, oaiDid)
+      : {};
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        cleanupClose();
+        resolve(result);
+      };
+      const req = httpsRequestImpl(
+        CHATGPT_CONVERSATION_URL,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": String(bodyBuf.length),
+            Accept: "text/event-stream",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+            "User-Agent": CHROME_USER_AGENT,
+            Origin: "https://chatgpt.com",
+            Referer: "https://chatgpt.com/",
+            ...sentinelHeaders,
+          },
+          timeout: 120_000,
         },
-        timeout: 120_000,
-      },
-      (upRes) => {
-        const status = Number(upRes.statusCode) || 502;
-        upRes.on("error", (err) => {
-          if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        (upRes) => {
+          const status = Number(upRes.statusCode) || 502;
+          upRes.on("error", (err) => {
             const errStatus = status >= 400 ? status : 502;
-            if (!skipWriteOnStatus.includes(errStatus)) {
-              res.writeHead(errStatus, { "Content-Type": "application/json" });
-              res.end(JSON.stringify({ error: `ChatGPT upstream stream error: ${String(err?.message || err)}` }));
+            const errMsg = `ChatGPT upstream stream error: ${String(err?.message || err)}`;
+            if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+              if (!skipWriteOnStatus.includes(errStatus)) {
+                const ev = emitDebugError({
+                  statusCode: errStatus,
+                  code: "CHATGPT_STREAM_ERROR",
+                  error: errMsg,
+                  detail: String(err?.message || err),
+                  phase: "stream",
+                  attempt,
+                  retryable: true,
+                });
+                res.writeHead(errStatus, {
+                  "Content-Type": "application/json",
+                  ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+                });
+                res.end(JSON.stringify({ error: errMsg }));
+              }
+            } else {
+              emitDebugError({
+                statusCode: errStatus,
+                code: "CHATGPT_STREAM_ERROR",
+                error: errMsg,
+                detail: String(err?.message || err),
+                phase: "stream",
+                attempt,
+                retryable: false,
+              });
+              if (!res.writableEnded && !res.destroyed) {
+                res.end();
+              }
             }
-          } else if (!res.writableEnded && !res.destroyed) {
+            finish({
+              statusCode: errStatus,
+              retryable: !res.headersSent,
+              streamError: true,
+              error: errMsg,
+              detail: String(err?.message || err),
+            });
+          });
+          if (status < 200 || status >= 300) {
+            const errChunks = [];
+            upRes.on("data", (c) => errChunks.push(c));
+            upRes.on("end", () => {
+              const detail = Buffer.concat(errChunks).toString("utf8");
+              const retryAfterMs = parseResetDurationMs(readHeaderValue(upRes.headers, "retry-after"));
+              const canRetry422 =
+                status === 422 &&
+                !is422Retry &&
+                Boolean(effectiveStickyCtx?.conversationId || payload.thinking_effort);
+              if (canRetry422) {
+                finish({
+                  statusCode: 422,
+                  retry422: true,
+                  retryable: false,
+                  detail: detail.slice(0, 1000),
+                  error: `ChatGPT upstream returned HTTP 422`,
+                });
+                return;
+              }
+              const is403 = status === 403;
+              const effectiveRetryAfterMs =
+                retryAfterMs > 0 ? retryAfterMs : is403 ? 5 * 60_000 : DEFAULT_COOLDOWN_MS;
+              const retryable = status === 429 || status === 401 || is403 || status >= 500;
+              const errMsg = `ChatGPT upstream returned HTTP ${status}`;
+              if (!skipWriteOnStatus.includes(status) && !res.headersSent && !res.writableEnded && !res.destroyed) {
+                const ev = emitDebugError({
+                  statusCode: status,
+                  code: is403 ? "CHATGPT_FORBIDDEN" : status === 422 ? "CHATGPT_INVALID_BODY" : `HTTP_${status}`,
+                  error: errMsg,
+                  detail: detail.slice(0, 600),
+                  phase: "fatal",
+                  attempt,
+                  retryable,
+                  diag: {
+                    model: payload.model,
+                    hasSticky: Boolean(effectiveStickyCtx?.conversationId),
+                    hasThinkingEffort: Boolean(payload.thinking_effort),
+                    retried422: is422Retry,
+                  },
+                });
+                res.writeHead(status, {
+                  "Content-Type": "application/json",
+                  ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+                });
+                res.end(JSON.stringify({ error: errMsg, detail }));
+              }
+              finish({
+                statusCode: status,
+                retryable,
+                retryAfterMs: effectiveRetryAfterMs,
+                error: errMsg,
+                detail: detail.slice(0, 1000),
+              });
+            });
+            return;
+          }
+
+          if (isStream && !res.headersSent && !res.writableEnded && !res.destroyed) {
+            res.writeHead(200, {
+              "Content-Type": "text/event-stream",
+              "Cache-Control": "no-cache",
+              Connection: "keep-alive",
+            });
+          }
+
+          let buf = "";
+          let lastText = "";
+          let nextConvId = effectiveStickyCtx?.conversationId || null;
+          let nextAssistantId = effectiveStickyCtx?.parentMessageId || null;
+
+          upRes.on("data", (chunk) => {
+            buf += chunk.toString("utf8");
+            const lines = buf.split("\n");
+            buf = lines.pop() || "";
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith("data:")) continue;
+              const data = line.slice(5).trim();
+              if (!data || data === "[DONE]") continue;
+              let ev;
+              try {
+                ev = JSON.parse(data);
+              } catch {
+                continue;
+              }
+              const meta = extractChatGptThreadMeta(ev, nextConvId, nextAssistantId);
+              nextConvId = meta.conversationId;
+              nextAssistantId = meta.assistantMsgId;
+              const { delta, nextText } = extractChatGptSseDelta(ev, lastText);
+              lastText = nextText;
+              if (isStream && delta && !res.writableEnded && !res.destroyed) {
+                const frame = {
+                  response: {
+                    candidates: [{ content: { role: "model", parts: [{ text: delta }] } }],
+                    modelVersion: resolvedModel,
+                  },
+                };
+                res.write(`data: ${JSON.stringify(frame)}\n\n`);
+              }
+            }
+          });
+
+          upRes.on("end", () => {
+            if (stickyKey && nextConvId && nextAssistantId) {
+              stickyThreads.delete(stickyKey);
+              stickyThreads.set(stickyKey, { conversationId: nextConvId, parentMessageId: nextAssistantId });
+              while (stickyThreads.size > MAX_STICKY_THREADS) {
+                const oldestKey = stickyThreads.keys().next().value;
+                if (oldestKey === undefined) break;
+                stickyThreads.delete(oldestKey);
+              }
+            }
+            const promptEst = Math.max(1, Math.ceil(bodyBuf.length / 4));
+            const outEst = Math.max(1, Math.ceil(lastText.length / 4));
+            appendUsageRow(usageLogPath, {
+              provider: "chatgpt",
+              model: resolvedModel,
+              personaId,
+              accountId: account?.id || "",
+              role,
+              inputTokens: promptEst,
+              outputTokens: outEst,
+              cacheReadTokens: 0,
+              cacheCreationTokens: 0,
+              totalTokens: promptEst + outEst,
+            });
+            const usageMetadata = {
+              promptTokenCount: promptEst,
+              candidatesTokenCount: outEst,
+              totalTokenCount: promptEst + outEst,
+            };
+            if (!res.writableEnded && !res.destroyed) {
+              if (isStream) {
+                res.write(
+                  `data: ${JSON.stringify({
+                    response: {
+                      candidates: [{ content: { role: "model", parts: [] }, finishReason: "STOP" }],
+                      usageMetadata,
+                      modelVersion: resolvedModel,
+                    },
+                  })}\n\n`
+                );
+                res.end();
+              } else if (!res.headersSent) {
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(
+                  JSON.stringify({
+                    response: {
+                      candidates: [{ content: { role: "model", parts: [{ text: lastText }] }, finishReason: "STOP" }],
+                      usageMetadata,
+                      modelVersion: resolvedModel,
+                    },
+                  })
+                );
+              }
+            }
+            finish({ statusCode: 200, retryable: false, usage: { inputTokens: promptEst, outputTokens: outEst } });
+          });
+        }
+      );
+      const onClientClose = () => {
+        if (res && !res.writableEnded) {
+          try { req.destroy(); } catch {}
+        }
+      };
+      if (clientReq && typeof clientReq.on === "function") clientReq.on("close", onClientClose);
+      if (res && typeof res.on === "function") res.on("close", onClientClose);
+      const cleanupClose = () => {
+        if (clientReq && typeof clientReq.off === "function") clientReq.off("close", onClientClose);
+        else if (clientReq && typeof clientReq.removeListener === "function") clientReq.removeListener("close", onClientClose);
+        if (res && typeof res.off === "function") res.off("close", onClientClose);
+        else if (res && typeof res.removeListener === "function") res.removeListener("close", onClientClose);
+      };
+      req.on("timeout", () => {
+        req.destroy(new Error("ChatGPT upstream timeout"));
+      });
+      req.on("close", cleanupClose);
+      req.on("error", (err) => {
+        const errMsg = `ChatGPT request failed: ${String(err?.message || err)}`;
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+          if (!skipWriteOnStatus.includes(502)) {
+            const ev = emitDebugError({
+              statusCode: 502,
+              code: err?.code || "CHATGPT_NETWORK_ERROR",
+              error: errMsg,
+              detail: String(err?.message || err),
+              phase: "network",
+              attempt,
+              retryable: true,
+            });
+            res.writeHead(502, {
+              "Content-Type": "application/json",
+              ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+            });
+            res.end(JSON.stringify({ error: errMsg }));
+          }
+        } else {
+          emitDebugError({
+            statusCode: 502,
+            code: err?.code || "CHATGPT_NETWORK_ERROR",
+            error: errMsg,
+            detail: String(err?.message || err),
+            phase: "stream",
+            attempt,
+            retryable: false,
+          });
+          if (!res.writableEnded && !res.destroyed) {
             res.end();
           }
-          finish({ statusCode: status >= 400 ? status : 502, retryable: true });
-        });
-        if (status < 200 || status >= 300) {
-          const errChunks = [];
-          upRes.on("data", (c) => errChunks.push(c));
-          upRes.on("end", () => {
-            const detail = Buffer.concat(errChunks).toString("utf8");
-            if (!skipWriteOnStatus.includes(status) && !res.headersSent && !res.writableEnded && !res.destroyed) {
-              res.writeHead(status, { "Content-Type": "application/json" });
-              res.end(JSON.stringify({ error: `ChatGPT upstream returned HTTP ${status}`, detail }));
-            }
-            finish({ statusCode: status, retryable: status === 429 || status === 401 || status >= 500 });
-          });
-          return;
         }
-
-        if (isStream && !res.headersSent && !res.writableEnded && !res.destroyed) {
-          res.writeHead(200, {
-            "Content-Type": "text/event-stream",
-            "Cache-Control": "no-cache",
-            Connection: "keep-alive",
-          });
-        }
-
-        let buf = "";
-        let lastText = "";
-        let nextConvId = stickyCtx?.conversationId || null;
-        let nextAssistantId = stickyCtx?.parentMessageId || null;
-
-        upRes.on("data", (chunk) => {
-          buf += chunk.toString("utf8");
-          const lines = buf.split("\n");
-          buf = lines.pop() || "";
-          for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line.startsWith("data:")) continue;
-            const data = line.slice(5).trim();
-            if (!data || data === "[DONE]") continue;
-            let ev;
-            try {
-              ev = JSON.parse(data);
-            } catch {
-              continue;
-            }
-            const meta = extractChatGptThreadMeta(ev, nextConvId, nextAssistantId);
-            nextConvId = meta.conversationId;
-            nextAssistantId = meta.assistantMsgId;
-            const { delta, nextText } = extractChatGptSseDelta(ev, lastText);
-            lastText = nextText;
-            if (isStream && delta && !res.writableEnded && !res.destroyed) {
-              const frame = {
-                response: {
-                  candidates: [{ content: { role: "model", parts: [{ text: delta }] } }],
-                  modelVersion: resolvedModel,
-                },
-              };
-              res.write(`data: ${JSON.stringify(frame)}\n\n`);
-            }
-          }
+        finish({
+          statusCode: 502,
+          retryable: true,
+          networkError: true,
+          error: errMsg,
+          detail: String(err?.message || err),
         });
+      });
+      req.write(bodyBuf);
+      req.end();
+    });
+  };
 
-        upRes.on("end", () => {
-          if (stickyKey && nextConvId && nextAssistantId) {
-            stickyThreads.delete(stickyKey);
-            stickyThreads.set(stickyKey, { conversationId: nextConvId, parentMessageId: nextAssistantId });
-            while (stickyThreads.size > MAX_STICKY_THREADS) {
-              const oldestKey = stickyThreads.keys().next().value;
-              if (oldestKey === undefined) break;
-              stickyThreads.delete(oldestKey);
-            }
-          }
-          const promptEst = Math.max(1, Math.ceil(bodyBuf.length / 4));
-          const outEst = Math.max(1, Math.ceil(lastText.length / 4));
-          appendUsageRow(usageLogPath, {
-            provider: "chatgpt",
-            model: resolvedModel,
-            personaId,
-            accountId: account?.id || "",
-            role,
-            inputTokens: promptEst,
-            outputTokens: outEst,
-            cacheReadTokens: 0,
-            cacheCreationTokens: 0,
-            totalTokens: promptEst + outEst,
-          });
-          const usageMetadata = {
-            promptTokenCount: promptEst,
-            candidatesTokenCount: outEst,
-            totalTokenCount: promptEst + outEst,
-          };
-          if (!res.writableEnded && !res.destroyed) {
-            if (isStream) {
-              res.write(
-                `data: ${JSON.stringify({
-                  response: {
-                    candidates: [{ content: { role: "model", parts: [] }, finishReason: "STOP" }],
-                    usageMetadata,
-                    modelVersion: resolvedModel,
-                  },
-                })}\n\n`
-              );
-              res.end();
-            } else if (!res.headersSent) {
-              res.writeHead(200, { "Content-Type": "application/json" });
-              res.end(
-                JSON.stringify({
-                  response: {
-                    candidates: [{ content: { role: "model", parts: [{ text: lastText }] }, finishReason: "STOP" }],
-                    usageMetadata,
-                    modelVersion: resolvedModel,
-                  },
-                })
-              );
-            }
-          }
-          finish({ statusCode: 200, retryable: false, usage: { inputTokens: promptEst, outputTokens: outEst } });
-        });
-      }
-    );
-    const onClientClose = () => {
-      if (res && !res.writableEnded) {
-        try { req.destroy(); } catch {}
-      }
-    };
-    if (clientReq && typeof clientReq.on === "function") clientReq.on("close", onClientClose);
-    if (res && typeof res.on === "function") res.on("close", onClientClose);
-    const cleanupClose = () => {
-      if (clientReq && typeof clientReq.off === "function") clientReq.off("close", onClientClose);
-      else if (clientReq && typeof clientReq.removeListener === "function") clientReq.removeListener("close", onClientClose);
-      if (res && typeof res.off === "function") res.off("close", onClientClose);
-      else if (res && typeof res.removeListener === "function") res.removeListener("close", onClientClose);
-    };
-    req.on("timeout", () => {
-      req.destroy(new Error("ChatGPT upstream timeout"));
+  const firstPayload = translateGeminiToChatGptRequest(reqObj, resolvedModel, initialStickyCtx, thinkingLevel);
+  const firstResult = await runSingleRequest(firstPayload, initialStickyCtx, false);
+  if (firstResult?.retry422 && !res.headersSent && !res.writableEnded && !res.destroyed) {
+    if (stickyKey) stickyThreads.delete(stickyKey);
+    emitDebugError({
+      statusCode: 422,
+      code: "CHATGPT_422_RETRY",
+      error: "ChatGPT upstream returned HTTP 422; retrying once with fresh conversation and without thinking_effort",
+      detail: firstResult.detail || "",
+      phase: "retry",
+      attempt,
+      retryable: true,
+      diag: {
+        model: firstPayload.model,
+        hadSticky: Boolean(initialStickyCtx?.conversationId),
+        hadThinkingEffort: Boolean(firstPayload.thinking_effort),
+      },
     });
-    req.on("close", cleanupClose);
-    req.on("error", (err) => {
-      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-        res.writeHead(502, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: `ChatGPT request failed: ${String(err?.message || err)}` }));
-      } else if (!res.writableEnded && !res.destroyed) {
-        res.end();
-      }
-      finish({ statusCode: 502, retryable: true });
+    const retryPayload = translateGeminiToChatGptRequest(reqObj, resolvedModel, null, "", {
+      omitThinkingEffort: true,
     });
-    req.write(bodyBuf);
-    req.end();
-  });
+    return runSingleRequest(retryPayload, null, true);
+  }
+  return firstResult;
 }
 
 module.exports = {
@@ -1792,6 +1995,7 @@ module.exports = {
   extractChatGptThreadMeta,
   extractChatGptSseDelta,
   translateGeminiToChatGptRequest,
+  normalizeChatGptModelSlug,
   normalizeChatGptThinkingEffort,
   appendUsageRow,
   createChatGptProviderManager,

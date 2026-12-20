@@ -304,10 +304,62 @@ test("savePersonaConfigPatch optimistically merges personaBaseModels, updates op
   assert.ok(events.some((e) => e.type === "dropdown" && e.forceRefresh === true && e.base === "minimax:DeepSeek-Flash"));
 });
 
-test("live.css defines crisp object-fit sizing for Orchestrator family icons and SVG logo classes", () => {
+test("live.css defines crisp object-fit sizing, left ordering, and margin for Orchestrator family icons", () => {
   assert.match(LIVE_CSS, /img\[data-testid="model-selector-icon"\]\[data-agy-model-logo\]/);
   assert.match(LIVE_CSS, /img\[data-agy-orch-family-icon="1"\]/);
+  assert.match(LIVE_CSS, /margin-right:\s*6px/);
+  assert.match(LIVE_CSS, /order:\s*-1/);
   assert.match(LIVE_CSS, /\.agy-glm-logo\s*\{/);
   assert.match(LIVE_CSS, /\.agy-opencode-logo\s*\{/);
   assert.match(LIVE_CSS, /object-fit:\s*contain/);
+});
+
+test("buildSystemPromptsCard mounts only in Models and Usage panel, not in Mods panel", () => {
+  const calls = LIVE_SRC.match(/(?<!function\s)buildSystemPromptsCard\(\)/g) || [];
+  assert.equal(calls.length, 1, "buildSystemPromptsCard() should have exactly one call site");
+
+  const modelsPanelSrc = extractFunctionSource(LIVE_SRC, "syncModelsPersonaPanel");
+  assert.match(
+    modelsPanelSrc,
+    /panel\.appendChild\(buildSystemPromptsCard\(\)\);/,
+    "syncModelsPersonaPanel must mount buildSystemPromptsCard()"
+  );
+
+  const modsPanelStart = LIVE_SRC.indexOf("    wrap.appendChild(listCard);");
+  assert.ok(modsPanelStart >= 0, "Could not locate Mods panel listCard append");
+  const modsPanelTail = LIVE_SRC.slice(modsPanelStart, modsPanelStart + 120);
+  assert.doesNotMatch(
+    modsPanelTail,
+    /buildSystemPromptsCard/,
+    "Mods panel must not mount buildSystemPromptsCard()"
+  );
+  assert.doesNotMatch(
+    modsPanelTail,
+    /data-agy-sysprompt-card/,
+    "Mods panel must not render [data-agy-sysprompt-card='1']"
+  );
+});
+
+test("syncFallbackSvgIcon places Orchestrator family icon to the left of label text with margin-right", () => {
+  const syncFnSrc = extractFunctionSource(LIVE_SRC, "syncComposerModelTriggerLabel");
+  assert.match(
+    syncFnSrc,
+    /placeOrchIconBeforeLabel\(/,
+    "syncFallbackSvgIcon must place the injected icon before the label anchor"
+  );
+  assert.match(
+    syncFnSrc,
+    /margin-right:6px;/,
+    "syncFallbackSvgIcon must set inline margin-right:6px on newly injected icon"
+  );
+  assert.match(
+    syncFnSrc,
+    /marginRight\s*=\s*"6px"/,
+    "syncFallbackSvgIcon must preserve marginRight: 6px when updating an existing icon"
+  );
+  assert.match(
+    syncFnSrc,
+    /compareDocumentPosition\(labelEl\)\s*&\s*2/,
+    "placeOrchIconBeforeLabel must re-anchor before labelEl when candidateSvg precedes or follows labelEl"
+  );
 });

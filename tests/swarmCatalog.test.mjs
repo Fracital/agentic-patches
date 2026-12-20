@@ -727,7 +727,7 @@ test("live.js and live.css wire System Prompts line-by-line override UI and high
   }
   assert.ok(LIVE_SRC.includes("Auto-sync built-in defaults"));
   assert.ok(LIVE_SRC.includes("Reset Provider to Default"));
-  assert.ok(LIVE_SRC.includes("wrap.appendChild(buildSystemPromptsCard())"));
+  assert.ok(!LIVE_SRC.includes("wrap.appendChild(buildSystemPromptsCard())"), "system prompt editor must not mount under Mods");
   assert.ok(LIVE_SRC.includes("panel.appendChild(buildSystemPromptsCard())"));
 
   assert.ok(liveCss.includes(".agy-card.agy-sysprompt-card"));

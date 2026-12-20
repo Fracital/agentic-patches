@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.attachHubPatches = attachHubPatches;
 exports.attachMainPatches = attachMainPatches;
 exports.prepareLanguageServerSpawn = prepareLanguageServerSpawn;
+exports.applyLanguageServerGoEnv = applyLanguageServerGoEnv;
 exports.registerHostStores = registerHostStores;
 exports.onHostStoreWrite = onHostStoreWrite;
 exports.onRemoteConnected = onRemoteConnected;
@@ -2542,7 +2543,38 @@ function onRemoteDisconnected(hostId) {
   suppressEchoByHostId.delete(hostId);
 }
 
-function prepareLanguageServerSpawn(spawnArgs, _env) {
+const DEFAULT_LS_GOMEMLIMIT = "12GiB";
+const DEFAULT_LS_GOGC = "50";
+exports.DEFAULT_LS_GOMEMLIMIT = DEFAULT_LS_GOMEMLIMIT;
+exports.DEFAULT_LS_GOGC = DEFAULT_LS_GOGC;
+
+/**
+ * Inject Go GC bounds into the language_server spawn environment so its heap is
+ * reclaimed aggressively before hitting container memory limits / SIGKILL.
+ * Existing non-empty values in env or fallbackEnv always take precedence.
+ */
+function applyLanguageServerGoEnv(env, fallbackEnv = process.env) {
+  if (!env || typeof env !== "object") return env;
+  const memLimit =
+    typeof env.GOMEMLIMIT === "string" && env.GOMEMLIMIT.trim()
+      ? env.GOMEMLIMIT.trim()
+      : typeof fallbackEnv?.GOMEMLIMIT === "string" && fallbackEnv.GOMEMLIMIT.trim()
+        ? fallbackEnv.GOMEMLIMIT.trim()
+        : "";
+  env.GOMEMLIMIT = memLimit || DEFAULT_LS_GOMEMLIMIT;
+
+  const gogc =
+    typeof env.GOGC === "string" && env.GOGC.trim()
+      ? env.GOGC.trim()
+      : typeof fallbackEnv?.GOGC === "string" && fallbackEnv.GOGC.trim()
+        ? fallbackEnv.GOGC.trim()
+        : "";
+  env.GOGC = gogc || DEFAULT_LS_GOGC;
+  return env;
+}
+
+function prepareLanguageServerSpawn(spawnArgs, env) {
+  applyLanguageServerGoEnv(env);
   if (!process.env.AGY_LS_BINARY && process.resourcesPath) {
     const binName = process.platform === "win32" ? "language_server.exe" : "language_server";
     const candidate = path.join(process.resourcesPath, "bin", binName);

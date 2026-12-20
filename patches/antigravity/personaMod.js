@@ -775,6 +775,7 @@ async function readAndRetryContextWindow({
   isClientAborted,
   initialResp,
   cacheOpts = null,
+  onRetry = null,
 }) {
   let resp = initialResp;
   let lastErrText = "";
@@ -816,6 +817,16 @@ async function readAndRetryContextWindow({
     }
     if (protocol === "anthropic" || protocol === "openai") {
       const stage = stages[i];
+      if (typeof onRetry === "function") {
+        try {
+          onRetry({
+            statusCode: resp.status,
+            stage: i + 1,
+            detail: lastErrText.slice(0, 600),
+            structuralSanitize: Boolean(stage.structuralSanitize),
+          });
+        } catch {}
+      }
       stripThinkingForContextRetry(upstreamBody, protocol, stage.stripAllThinking);
       if (stage.maxSystemChars && upstreamBody.system) {
         upstreamBody.system = truncateSystemForContextLimit(upstreamBody.system, stage.maxSystemChars);
@@ -4659,7 +4670,17 @@ async function handleMinimaxProxyRequest({
   usageLogPath = "",
   forceGzip = false,
   enableWafStageCache = fetchImpl === fetch,
+  onDebugError = null,
+  attempt = 1,
 }) {
+  const emitDebugError = (info) => {
+    if (typeof onDebugError !== "function") return null;
+    try {
+      return onDebugError(info) || null;
+    } catch {
+      return null;
+    }
+  };
   const isStream = /:streamGenerateContent/i.test(String(reqUrl || ""));
   let reqObj = preParsedReqObj && typeof preParsedReqObj === "object" ? preParsedReqObj : null;
   if (!reqObj) {
@@ -4794,9 +4815,26 @@ async function handleMinimaxProxyRequest({
   } catch (err) {
     cleanupListeners();
     if (clientAborted) return { statusCode: 499, aborted: true };
-    res.writeHead(502, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: `MiniMax upstream network error: ${String(err?.message || err)}` }));
-    return { statusCode: 502 };
+    const errMsg = `MiniMax upstream network error: ${String(err?.message || err)}`;
+    if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(502)) {
+      const ev = emitDebugError({
+        statusCode: 502,
+        code: err?.code || "MINIMAX_NETWORK_ERROR",
+        error: errMsg,
+        detail: String(err?.message || err),
+        phase: "network",
+        attempt,
+        retryable: true,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
+    }
+    return { statusCode: 502, retryable: true, networkError: true, error: errMsg, detail: String(err?.message || err) };
   }
 
   let lastErrText = "";
@@ -4812,6 +4850,17 @@ async function handleMinimaxProxyRequest({
       abortController,
       isClientAborted: () => clientAborted,
       initialResp: upstreamResp,
+      onRetry: (r) =>
+        emitDebugError({
+          statusCode: r.statusCode,
+          code: r.structuralSanitize ? "MINIMAX_2013_SANITIZE_RETRY" : "CONTEXT_WINDOW_RETRY",
+          error: `MiniMax context-window retry stage ${r.stage}`,
+          detail: r.detail,
+          phase: "retry",
+          attempt,
+          retryable: true,
+          diag: { stage: r.stage, structuralSanitize: r.structuralSanitize },
+        }),
     });
     upstreamResp = retried.upstreamResp;
     lastErrText = retried.lastErrText;
@@ -4832,6 +4881,16 @@ async function handleMinimaxProxyRequest({
     console.warn(
       `[MiniMax ALB 400] stage=initial model=${resolvedModelId} account=${accountId || "?"} useGzipInitial=${useGzipInitial} rawLen=${rawBodyStr.length}`
     );
+    emitDebugError({
+      statusCode: 400,
+      code: "MINIMAX_ALB_400_RETRY",
+      error: "MiniMax upstream ALB returned transient HTTP 400 HTML; retrying uncompressed",
+      detail: lastErrText.slice(0, 400),
+      phase: "retry",
+      attempt,
+      retryable: true,
+      diag: { useGzipInitial, rawLen: rawBodyStr.length },
+    });
     let rotatedSessionId = crypto.randomBytes(8).toString("hex");
     if (rotatedSessionId === headers?.["X-Mavis-Session-Id"]) {
       rotatedSessionId = crypto.randomBytes(8).toString("hex");
@@ -4863,9 +4922,26 @@ async function handleMinimaxProxyRequest({
     } catch (err) {
       cleanupListeners();
       if (clientAborted) return { statusCode: 499, aborted: true };
-      res.writeHead(502, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: `MiniMax upstream network error: ${String(err?.message || err)}` }));
-      return { statusCode: 502 };
+      const errMsg = `MiniMax upstream network error: ${String(err?.message || err)}`;
+      if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(502)) {
+        const ev = emitDebugError({
+          statusCode: 502,
+          code: err?.code || "MINIMAX_NETWORK_ERROR",
+          error: errMsg,
+          detail: String(err?.message || err),
+          phase: "network",
+          attempt,
+          retryable: true,
+        });
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+          res.writeHead(502, {
+            "Content-Type": "application/json",
+            ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+          });
+          res.end(JSON.stringify({ error: errMsg }));
+        }
+      }
+      return { statusCode: 502, retryable: true, networkError: true, error: errMsg, detail: String(err?.message || err) };
     }
   }
 
@@ -4965,6 +5041,16 @@ async function handleMinimaxProxyRequest({
           cleanupListeners();
           return { statusCode: 499, aborted: true };
         }
+        emitDebugError({
+          statusCode: 405,
+          code: "MINIMAX_WAF_405_RETRY",
+          error: `MiniMax Aliyun WAF 405 retry stage ${stage}`,
+          detail: lastErrText.slice(0, 400),
+          phase: "retry",
+          attempt,
+          retryable: true,
+          diag: { stage, rawLen: rawBodyStr.length },
+        });
         const r = await runWafRetry(stage, prevSid);
         upstreamResp = r.resp;
         prevSid = r.sid;
@@ -4975,9 +5061,26 @@ async function handleMinimaxProxyRequest({
     } catch (err) {
       cleanupListeners();
       if (clientAborted) return { statusCode: 499, aborted: true };
-      res.writeHead(502, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: `MiniMax upstream network error: ${String(err?.message || err)}` }));
-      return { statusCode: 502 };
+      const errMsg = `MiniMax upstream network error: ${String(err?.message || err)}`;
+      if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(502)) {
+        const ev = emitDebugError({
+          statusCode: 502,
+          code: err?.code || "MINIMAX_NETWORK_ERROR",
+          error: errMsg,
+          detail: String(err?.message || err),
+          phase: "network",
+          attempt,
+          retryable: true,
+        });
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+          res.writeHead(502, {
+            "Content-Type": "application/json",
+            ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+          });
+          res.end(JSON.stringify({ error: errMsg }));
+        }
+      }
+      return { statusCode: 502, retryable: true, networkError: true, error: errMsg, detail: String(err?.message || err) };
     }
   }
 
@@ -4995,48 +5098,92 @@ async function handleMinimaxProxyRequest({
         retryable: true,
         retryAfterMs,
         ...(wafBlocked ? { wafBlocked: true } : {}),
+        error: `MiniMax upstream returned HTTP ${upstreamResp.status}`,
         detail: wafBlocked
           ? "MiniMax upstream blocked by Aliyun WAF (HTTP 405). Retry or switch model."
           : errText.slice(0, 600),
       };
     }
     if (wafBlocked) {
+      const errMsg = "MiniMax upstream blocked by Aliyun WAF (HTTP 405). Retry or switch model.";
+      const ev = emitDebugError({
+        statusCode: 503,
+        code: "MINIMAX_WAF_405",
+        error: errMsg,
+        detail: errText.slice(0, 600),
+        phase: "fatal",
+        attempt,
+        retryable: false,
+        diag: { upstreamStatus: 405, wafBlocked: true },
+      });
       if (!res.writableEnded && !res.destroyed) {
-        res.writeHead(503, { "Content-Type": "application/json" });
+        res.writeHead(503, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
         res.end(
           JSON.stringify({
-            error: "MiniMax upstream blocked by Aliyun WAF (HTTP 405). Retry or switch model.",
+            error: errMsg,
             wafBlocked: true,
             upstreamStatus: 405,
           })
         );
       }
-      return { statusCode: 503, wafBlocked: true, upstreamStatus: 405 };
+      return { statusCode: 503, wafBlocked: true, upstreamStatus: 405, error: errMsg, detail: errText.slice(0, 600) };
     }
     if (transientAlb400) {
+      const errMsg = "MiniMax upstream ALB returned transient HTTP 400 HTML. Retry.";
+      const ev = emitDebugError({
+        statusCode: 503,
+        code: "MINIMAX_ALB_400",
+        error: errMsg,
+        detail: errText.slice(0, 600),
+        phase: "fatal",
+        attempt,
+        retryable: false,
+        diag: { upstreamStatus: 400, transientAlb400: true },
+      });
       if (!res.writableEnded && !res.destroyed) {
-        res.writeHead(503, { "Content-Type": "application/json" });
+        res.writeHead(503, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
         res.end(
           JSON.stringify({
-            error: "MiniMax upstream ALB returned transient HTTP 400 HTML. Retry.",
+            error: errMsg,
             upstreamStatus: 400,
             transientAlb400: true,
           })
         );
       }
-      return { statusCode: 503, transientAlb400: true, upstreamStatus: 400 };
+      return { statusCode: 503, transientAlb400: true, upstreamStatus: 400, error: errMsg, detail: errText.slice(0, 600) };
     }
+    const status = upstreamResp.status || 502;
+    const errMsg = `MiniMax upstream returned HTTP ${upstreamResp.status}`;
+    const ev = emitDebugError({
+      statusCode: status,
+      code: `HTTP_${status}`,
+      error: errMsg,
+      detail: errText.slice(0, 600),
+      phase: "fatal",
+      attempt,
+      retryable: false,
+      diag: lastDiagSummary || null,
+    });
     if (!res.writableEnded && !res.destroyed) {
-      res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
+      res.writeHead(status, {
+        "Content-Type": "application/json",
+        ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+      });
       res.end(
         JSON.stringify({
-          error: `MiniMax upstream returned HTTP ${upstreamResp.status}`,
+          error: errMsg,
           detail: errText.slice(0, 600),
           ...(lastDiagSummary ? { diag: lastDiagSummary } : {}),
         })
       );
     }
-    return { statusCode: upstreamResp.status || 502 };
+    return { statusCode: status, error: errMsg, detail: errText.slice(0, 600), diag: lastDiagSummary };
   }
 
   const toolNameSanitizer = upstreamBody?.__toolNameMap || null;
@@ -5077,6 +5224,25 @@ async function handleMinimaxProxyRequest({
         res.end(JSON.stringify(converted));
       }
       return { statusCode: 200, usage, modelVersion: converted?.response?.modelVersion || resolvedModelId };
+    } catch (err) {
+      const errMsg = `MiniMax upstream invalid JSON response: ${String(err?.message || err)}`;
+      const ev = emitDebugError({
+        statusCode: 502,
+        code: "MINIMAX_INVALID_JSON",
+        error: errMsg,
+        detail: String(err?.message || err),
+        phase: "fatal",
+        attempt,
+        retryable: false,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
+      return { statusCode: 502, error: errMsg, detail: String(err?.message || err) };
     } finally {
       cleanupListeners();
     }
@@ -5142,7 +5308,9 @@ async function handleMinimaxProxyRequest({
           await reader.cancel().catch(() => {});
         }
       } catch (err) {
-        if (!clientAborted) throw err;
+        if (!clientAborted) {
+          state.streamError = String(err?.message || err);
+        }
       } finally {
         reader.releaseLock();
       }
@@ -5152,6 +5320,17 @@ async function handleMinimaxProxyRequest({
         if (clientAborted) break;
         handleSseLine(line);
       }
+    }
+    if (state.streamError && !clientAborted) {
+      emitDebugError({
+        statusCode: 500,
+        code: "MINIMAX_STREAM_ERROR",
+        error: `MiniMax stream error: ${String(state.streamError)}`,
+        detail: String(state.streamError),
+        phase: "stream",
+        attempt,
+        retryable: false,
+      });
     }
     if (state.usage && usageLogPath !== null) {
       recordMinimaxUsage(
@@ -6395,7 +6574,17 @@ async function handleClaudeProxyRequest({
   res,
   fetchImpl = fetch,
   skipWriteOnStatus = [],
+  onDebugError = null,
+  attempt = 1,
 }) {
+  const emitDebugError = (info) => {
+    if (typeof onDebugError !== "function") return null;
+    try {
+      return onDebugError(info) || null;
+    } catch {
+      return null;
+    }
+  };
   const isStream = /:streamGenerateContent/i.test(String(reqUrl || ""));
   let reqObj = preParsedReqObj && typeof preParsedReqObj === "object" ? preParsedReqObj : null;
   if (!reqObj) {
@@ -6470,11 +6659,26 @@ async function handleClaudeProxyRequest({
   } catch (err) {
     cleanupListeners();
     if (clientAborted) return { statusCode: 499, aborted: true };
-    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-      res.writeHead(502, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: `Claude upstream network error: ${String(err?.message || err)}` }));
+    const errMsg = `Claude upstream network error: ${String(err?.message || err)}`;
+    if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(502)) {
+      const ev = emitDebugError({
+        statusCode: 502,
+        code: err?.code || "CLAUDE_NETWORK_ERROR",
+        error: errMsg,
+        detail: String(err?.message || err),
+        phase: "network",
+        attempt,
+        retryable: true,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
     }
-    return { statusCode: 502 };
+    return { statusCode: 502, retryable: true, networkError: true, error: errMsg, detail: String(err?.message || err) };
   }
 
   let lastErrText = "";
@@ -6490,6 +6694,17 @@ async function handleClaudeProxyRequest({
       isClientAborted: () => clientAborted,
       initialResp: upstreamResp,
       cacheOpts: claudeCacheOpts,
+      onRetry: (r) =>
+        emitDebugError({
+          statusCode: r.statusCode,
+          code: "CONTEXT_WINDOW_RETRY",
+          error: `Claude context-window retry stage ${r.stage}`,
+          detail: r.detail,
+          phase: "retry",
+          attempt,
+          retryable: true,
+          diag: { stage: r.stage },
+        }),
     });
     upstreamResp = retried.upstreamResp;
     lastErrText = retried.lastErrText;
@@ -6500,23 +6715,65 @@ async function handleClaudeProxyRequest({
     cleanupListeners();
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
       const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");
-      return { statusCode: upstreamResp.status, retryable: true, retryAfterMs, detail: errText.slice(0, 600) };
+      return {
+        statusCode: upstreamResp.status,
+        retryable: true,
+        retryAfterMs,
+        error: `Claude upstream returned HTTP ${upstreamResp.status}`,
+        detail: errText.slice(0, 600),
+      };
     }
+    const status = upstreamResp.status || 502;
+    const errMsg = `Claude upstream returned HTTP ${upstreamResp.status}`;
+    const ev = emitDebugError({
+      statusCode: status,
+      code: `HTTP_${status}`,
+      error: errMsg,
+      detail: errText.slice(0, 600),
+      phase: "fatal",
+      attempt,
+      retryable: false,
+    });
     if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-      res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: `Claude upstream returned HTTP ${upstreamResp.status}`, detail: errText.slice(0, 600) }));
+      res.writeHead(status, {
+        "Content-Type": "application/json",
+        ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+      });
+      res.end(JSON.stringify({ error: errMsg, detail: errText.slice(0, 600) }));
     }
-    return { statusCode: upstreamResp.status || 502 };
+    return { statusCode: status, error: errMsg, detail: errText.slice(0, 600) };
   }
+
+  const toolNameSanitizer = upstreamBody?.__toolNameMap || null;
+  const toolSchemas = upstreamBody?.__toolSchemas || null;
 
   if (!isStream) {
     try {
       const json = await upstreamResp.json();
-      const converted = anthropicResponseToGemini(json, resolvedModelId);
+      const converted = anthropicResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas);
       if (converted?.response) converted.response.modelVersion = json?.model || resolvedModelId;
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(converted));
       return { statusCode: 200, modelVersion: json?.model || resolvedModelId };
+    } catch (err) {
+      const errMsg = `Claude upstream invalid JSON response: ${String(err?.message || err)}`;
+      const ev = emitDebugError({
+        statusCode: 502,
+        code: "CLAUDE_INVALID_JSON",
+        error: errMsg,
+        detail: String(err?.message || err),
+        phase: "fatal",
+        attempt,
+        retryable: false,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
+      return { statusCode: 502, error: errMsg, detail: String(err?.message || err) };
     } finally {
       cleanupListeners();
     }
@@ -6562,7 +6819,9 @@ async function handleClaudeProxyRequest({
         if (!clientAborted && buffer.trim()) handleSseLine(buffer);
         if (clientAborted) await reader.cancel().catch(() => {});
       } catch (err) {
-        if (!clientAborted) throw err;
+        if (!clientAborted) {
+          state.streamError = String(err?.message || err);
+        }
       } finally {
         reader.releaseLock();
       }
@@ -6570,11 +6829,26 @@ async function handleClaudeProxyRequest({
       const text = await upstreamResp.text();
       for (const line of text.split("\n")) handleSseLine(line);
     }
+    if (state.streamError && !clientAborted) {
+      emitDebugError({
+        statusCode: 500,
+        code: "CLAUDE_STREAM_ERROR",
+        error: `Claude stream error: ${String(state.streamError)}`,
+        detail: String(state.streamError),
+        phase: "stream",
+        attempt,
+        retryable: false,
+      });
+    }
   } finally {
     cleanupListeners();
     if (!res.writableEnded && !res.destroyed) res.end();
   }
-  return { statusCode: state.streamError ? 500 : clientAborted ? 499 : 200, modelVersion: state.modelVersion || resolvedModelId };
+  return {
+    statusCode: state.streamError ? 500 : clientAborted ? 499 : 200,
+    streamError: state.streamError || null,
+    modelVersion: state.modelVersion || resolvedModelId,
+  };
 }
 
 async function handleAiStudioProxyRequest({
@@ -6588,7 +6862,17 @@ async function handleAiStudioProxyRequest({
   res,
   fetchImpl = fetch,
   skipWriteOnStatus = [],
+  onDebugError = null,
+  attempt = 1,
 }) {
+  const emitDebugError = (info) => {
+    if (typeof onDebugError !== "function") return null;
+    try {
+      return onDebugError(info) || null;
+    } catch {
+      return null;
+    }
+  };
   const isStream = /:streamGenerateContent/i.test(String(reqUrl || ""));
   let reqObj = preParsedReqObj && typeof preParsedReqObj === "object" ? preParsedReqObj : null;
   if (!reqObj) {
@@ -6643,11 +6927,26 @@ async function handleAiStudioProxyRequest({
   } catch (err) {
     cleanupListeners();
     if (clientAborted) return { statusCode: 499, aborted: true };
-    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-      res.writeHead(502, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: `AI Studio upstream network error: ${String(err?.message || err)}` }));
+    const errMsg = `AI Studio upstream network error: ${String(err?.message || err)}`;
+    if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(502)) {
+      const ev = emitDebugError({
+        statusCode: 502,
+        code: err?.code || "AISTUDIO_NETWORK_ERROR",
+        error: errMsg,
+        detail: String(err?.message || err),
+        phase: "network",
+        attempt,
+        retryable: true,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
     }
-    return { statusCode: 502 };
+    return { statusCode: 502, retryable: true, networkError: true, error: errMsg, detail: String(err?.message || err) };
   }
 
   let lastErrText = "";
@@ -6672,13 +6971,33 @@ async function handleAiStudioProxyRequest({
     cleanupListeners();
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
       const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");
-      return { statusCode: upstreamResp.status, retryable: true, retryAfterMs, detail: errText.slice(0, 600) };
+      return {
+        statusCode: upstreamResp.status,
+        retryable: true,
+        retryAfterMs,
+        error: `AI Studio upstream returned HTTP ${upstreamResp.status}`,
+        detail: errText.slice(0, 600),
+      };
     }
+    const status = upstreamResp.status || 502;
+    const errMsg = `AI Studio upstream returned HTTP ${upstreamResp.status}`;
+    const ev = emitDebugError({
+      statusCode: status,
+      code: `HTTP_${status}`,
+      error: errMsg,
+      detail: errText.slice(0, 600),
+      phase: "fatal",
+      attempt,
+      retryable: false,
+    });
     if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-      res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: `AI Studio upstream returned HTTP ${upstreamResp.status}`, detail: errText.slice(0, 600) }));
+      res.writeHead(status, {
+        "Content-Type": "application/json",
+        ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+      });
+      res.end(JSON.stringify({ error: errMsg, detail: errText.slice(0, 600) }));
     }
-    return { statusCode: upstreamResp.status || 502 };
+    return { statusCode: status, error: errMsg, detail: errText.slice(0, 600) };
   }
 
   if (!isStream) {
@@ -6691,6 +7010,25 @@ async function handleAiStudioProxyRequest({
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(wrapped));
       return { statusCode: 200, modelVersion: wrapped.response?.modelVersion || resolvedModelId };
+    } catch (err) {
+      const errMsg = `AI Studio upstream invalid JSON response: ${String(err?.message || err)}`;
+      const ev = emitDebugError({
+        statusCode: 502,
+        code: "AISTUDIO_INVALID_JSON",
+        error: errMsg,
+        detail: String(err?.message || err),
+        phase: "fatal",
+        attempt,
+        retryable: false,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
+      return { statusCode: 502, error: errMsg, detail: String(err?.message || err) };
     } finally {
       cleanupListeners();
     }
@@ -6703,6 +7041,7 @@ async function handleAiStudioProxyRequest({
   });
   const decoder = new TextDecoder();
   let buffer = "";
+  let streamError = null;
   const handleSseLine = (line) => {
     if (clientAborted || res.destroyed || res.writableEnded) return;
     const trimmed = line.replace(/\r$/, "");
@@ -6711,6 +7050,9 @@ async function handleAiStudioProxyRequest({
     if (!rawData || rawData === "[DONE]") return;
     let chunk;
     try { chunk = JSON.parse(rawData); } catch { return; }
+    if (chunk && chunk.error) {
+      streamError = typeof chunk.error === "string" ? chunk.error : chunk.error.message || JSON.stringify(chunk.error);
+    }
     const wrapped = chunk && chunk.response ? chunk : { response: chunk };
     if (wrapped.response && !wrapped.response.modelVersion) {
       wrapped.response.modelVersion = resolvedModelId;
@@ -6734,7 +7076,9 @@ async function handleAiStudioProxyRequest({
         if (!clientAborted && buffer.trim()) handleSseLine(buffer);
         if (clientAborted) await reader.cancel().catch(() => {});
       } catch (err) {
-        if (!clientAborted) throw err;
+        if (!clientAborted) {
+          streamError = String(err?.message || err);
+        }
       } finally {
         reader.releaseLock();
       }
@@ -6742,11 +7086,22 @@ async function handleAiStudioProxyRequest({
       const text = await upstreamResp.text();
       for (const line of text.split("\n")) handleSseLine(line);
     }
+    if (streamError && !clientAborted) {
+      emitDebugError({
+        statusCode: 500,
+        code: "AISTUDIO_STREAM_ERROR",
+        error: `AI Studio stream error: ${String(streamError)}`,
+        detail: String(streamError),
+        phase: "stream",
+        attempt,
+        retryable: false,
+      });
+    }
   } finally {
     cleanupListeners();
     if (!res.writableEnded && !res.destroyed) res.end();
   }
-  return { statusCode: clientAborted ? 499 : 200, modelVersion: resolvedModelId };
+  return { statusCode: streamError ? 500 : clientAborted ? 499 : 200, streamError, modelVersion: resolvedModelId };
 }
 
 const OPENCODE_FALLBACK_CATALOG = [
@@ -7086,7 +7441,17 @@ async function handleOpencodeProxyRequest({
   res,
   fetchImpl = fetch,
   skipWriteOnStatus = [],
+  onDebugError = null,
+  attempt = 1,
 }) {
+  const emitDebugError = (info) => {
+    if (typeof onDebugError !== "function") return null;
+    try {
+      return onDebugError(info) || null;
+    } catch {
+      return null;
+    }
+  };
   const isStream = /:streamGenerateContent/i.test(String(reqUrl || ""));
   let reqObj = preParsedReqObj && typeof preParsedReqObj === "object" ? preParsedReqObj : null;
   if (!reqObj) {
@@ -7137,6 +7502,13 @@ async function handleOpencodeProxyRequest({
     upstreamUrl = `${apiBase}/models/${encodeURIComponent(resolvedModelId)}:${method}`;
     const rawTarget = { ...(target || {}) };
     delete rawTarget.model;
+    if (persona?.system) {
+      const existingSys = extractGeminiSystemText(rawTarget);
+      rawTarget.systemInstruction = {
+        parts: [{ text: existingSys ? `${persona.system}\n\n${existingSys}` : persona.system }],
+      };
+      delete rawTarget.system_instruction;
+    }
     if (Array.isArray(rawTarget.contents)) {
       rawTarget.contents = toolCompat.reconcileGeminiToolTurns(rawTarget.contents);
       rawTarget.contents = toolCompat.sanitizeGeminiThoughtSignatures(rawTarget.contents).contents;
@@ -7189,11 +7561,26 @@ async function handleOpencodeProxyRequest({
   } catch (err) {
     cleanupListeners();
     if (clientAborted) return { statusCode: 499, aborted: true };
-    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-      res.writeHead(502, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: `OpenCode upstream network error: ${String(err?.message || err)}` }));
+    const errMsg = `OpenCode upstream network error: ${String(err?.message || err)}`;
+    if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(502)) {
+      const ev = emitDebugError({
+        statusCode: 502,
+        code: err?.code || "OPENCODE_NETWORK_ERROR",
+        error: errMsg,
+        detail: String(err?.message || err),
+        phase: "network",
+        attempt,
+        retryable: true,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
     }
-    return { statusCode: 502 };
+    return { statusCode: 502, retryable: true, networkError: true, error: errMsg, detail: String(err?.message || err) };
   }
 
   let lastErrText = "";
@@ -7208,6 +7595,17 @@ async function handleOpencodeProxyRequest({
       abortController,
       isClientAborted: () => clientAborted,
       initialResp: upstreamResp,
+      onRetry: (r) =>
+        emitDebugError({
+          statusCode: r.statusCode,
+          code: "CONTEXT_WINDOW_RETRY",
+          error: `OpenCode context-window retry stage ${r.stage}`,
+          detail: r.detail,
+          phase: "retry",
+          attempt,
+          retryable: true,
+          diag: { stage: r.stage },
+        }),
     });
     upstreamResp = retried.upstreamResp;
     lastErrText = retried.lastErrText;
@@ -7218,28 +7616,70 @@ async function handleOpencodeProxyRequest({
     cleanupListeners();
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
       const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");
-      return { statusCode: upstreamResp.status, retryable: true, retryAfterMs, detail: errText.slice(0, 600) };
+      return {
+        statusCode: upstreamResp.status,
+        retryable: true,
+        retryAfterMs,
+        error: `OpenCode upstream returned HTTP ${upstreamResp.status}`,
+        detail: errText.slice(0, 600),
+      };
     }
+    const status = upstreamResp.status || 502;
+    const errMsg = `OpenCode upstream returned HTTP ${upstreamResp.status}`;
+    const ev = emitDebugError({
+      statusCode: status,
+      code: `HTTP_${status}`,
+      error: errMsg,
+      detail: errText.slice(0, 600),
+      phase: "fatal",
+      attempt,
+      retryable: false,
+    });
     if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-      res.writeHead(upstreamResp.status || 502, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: `OpenCode upstream returned HTTP ${upstreamResp.status}`, detail: errText.slice(0, 600) }));
+      res.writeHead(status, {
+        "Content-Type": "application/json",
+        ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+      });
+      res.end(JSON.stringify({ error: errMsg, detail: errText.slice(0, 600) }));
     }
-    return { statusCode: upstreamResp.status || 502 };
+    return { statusCode: status, error: errMsg, detail: errText.slice(0, 600) };
   }
+
+  const toolNameSanitizer = upstreamBody?.__toolNameMap || null;
+  const toolSchemas = upstreamBody?.__toolSchemas || null;
 
   if (!isStream) {
     try {
       const json = await upstreamResp.json();
       let converted;
-      if (protocol === "anthropic") converted = anthropicResponseToGemini(json, resolvedModelId);
+      if (protocol === "anthropic") converted = anthropicResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas);
       else if (protocol === "google") converted = json && json.response ? json : { response: json };
-      else converted = openAIResponseToGemini(json, resolvedModelId);
+      else converted = openAIResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas);
       if (converted?.response && !converted.response.modelVersion) {
         converted.response.modelVersion = resolvedModelId;
       }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(converted));
       return { statusCode: 200, modelVersion: converted?.response?.modelVersion || resolvedModelId };
+    } catch (err) {
+      const errMsg = `OpenCode upstream invalid JSON response: ${String(err?.message || err)}`;
+      const ev = emitDebugError({
+        statusCode: 502,
+        code: "OPENCODE_INVALID_JSON",
+        error: errMsg,
+        detail: String(err?.message || err),
+        phase: "fatal",
+        attempt,
+        retryable: false,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
+      return { statusCode: 502, error: errMsg, detail: String(err?.message || err) };
     } finally {
       cleanupListeners();
     }
@@ -7265,6 +7705,9 @@ async function handleOpencodeProxyRequest({
     let payload;
     try { payload = JSON.parse(rawData); } catch { return; }
     if (protocol === "google") {
+      if (payload && payload.error) {
+        state.streamError = typeof payload.error === "string" ? payload.error : payload.error.message || JSON.stringify(payload.error);
+      }
       const wrapped = payload && payload.response ? payload : { response: payload };
       if (wrapped.response && !wrapped.response.modelVersion) wrapped.response.modelVersion = resolvedModelId;
       res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
@@ -7293,7 +7736,9 @@ async function handleOpencodeProxyRequest({
         if (!clientAborted && buffer.trim()) handleSseLine(buffer);
         if (clientAborted) await reader.cancel().catch(() => {});
       } catch (err) {
-        if (!clientAborted) throw err;
+        if (!clientAborted) {
+          state.streamError = String(err?.message || err);
+        }
       } finally {
         reader.releaseLock();
       }
@@ -7301,11 +7746,26 @@ async function handleOpencodeProxyRequest({
       const text = await upstreamResp.text();
       for (const line of text.split("\n")) handleSseLine(line);
     }
+    if (state.streamError && !clientAborted) {
+      emitDebugError({
+        statusCode: 500,
+        code: "OPENCODE_STREAM_ERROR",
+        error: `OpenCode stream error: ${String(state.streamError)}`,
+        detail: String(state.streamError),
+        phase: "stream",
+        attempt,
+        retryable: false,
+      });
+    }
   } finally {
     cleanupListeners();
     if (!res.writableEnded && !res.destroyed) res.end();
   }
-  return { statusCode: state.streamError ? 500 : clientAborted ? 499 : 200, modelVersion: state.modelVersion || resolvedModelId };
+  return {
+    statusCode: state.streamError ? 500 : clientAborted ? 499 : 200,
+    streamError: state.streamError || null,
+    modelVersion: state.modelVersion || resolvedModelId,
+  };
 }
 
 module.exports = {
