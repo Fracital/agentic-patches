@@ -2780,3 +2780,122 @@ test("#agy-sidebar-context-menu auto-closes on pointerdown, click, wheel, scroll
   assert.equal(barMenu.querySelectorAll(".agy-ctx-label").length, 0);
   env.api.destroy();
 });
+
+test("mainLive POST /native-context-menu builds Electron Menu, invokes popup, and returns clickedId or null", async () => {
+  const http = await import("node:http");
+  const os = await import("node:os");
+  const { createHotMultiMonitorService } = require("../patches/antigravity/mainLive.js");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-native-ctx-"));
+  fs.copyFileSync(
+    path.resolve(import.meta.dirname, "..", "patches", "antigravity", "multiMonitor.js"),
+    path.join(tmpDir, "multiMonitor.js")
+  );
+  let popupMode = "click";
+  let lastTemplate = null;
+  const fakeWin = {
+    id: 7,
+    isDestroyed: () => false,
+    webContents: { id: 7, isDestroyed: () => false, executeJavaScript: async () => undefined },
+  };
+  const electronMod = {
+    BrowserWindow: {
+      getAllWindows: () => [fakeWin],
+      getFocusedWindow: () => fakeWin,
+    },
+    Menu: {
+      buildFromTemplate: (tpl) => {
+        lastTemplate = tpl;
+        return {
+          popup: (opts) => {
+            if (popupMode === "click") {
+              const first = tpl.find((item) => typeof item.click === "function");
+              if (first) first.click();
+            } else if (typeof opts?.callback === "function") {
+              opts.callback();
+            }
+          },
+        };
+      },
+    },
+  };
+  const service = createHotMultiMonitorService(
+    { electronMod, utilsMod: { getHubWindows: () => [fakeWin] } },
+    { patchDir: tmpDir, writeStateFile: false }
+  );
+  const { port } = await service.readyPromise;
+  const token = service.getToken();
+  const postMenu = (items) =>
+    new Promise((resolve, reject) => {
+      const payload = Buffer.from(JSON.stringify({ windowId: 7, items }), "utf8");
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port,
+          path: "/native-context-menu",
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            "Content-Length": String(payload.length),
+          },
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
+        }
+      );
+      req.on("error", reject);
+      req.write(payload);
+      req.end();
+    });
+  try {
+    const clickRes = await postMenu([
+      { id: "rename-1", label: "Rename" },
+      { type: "separator" },
+      { label: "Folder Groups", submenu: [{ id: "g1", label: "Work", type: "checkbox", checked: true }] },
+    ]);
+    assert.equal(clickRes.status, 200);
+    assert.equal(clickRes.body.clickedId, "rename-1");
+    assert.equal(lastTemplate[0].label, "Rename");
+    assert.equal(lastTemplate[1].type, "separator");
+    assert.equal(lastTemplate[2].submenu[0].type, "checkbox");
+    assert.equal(lastTemplate[2].submenu[0].checked, true);
+
+    popupMode = "dismiss";
+    const dismissRes = await postMenu([{ id: "rename-1", label: "Rename" }]);
+    assert.equal(dismissRes.status, 200);
+    assert.equal(dismissRes.body.clickedId, null);
+  } finally {
+    service.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("tabStrip uses window.agyMultiMonitorBridge.showNativeContextMenu with zero HTML menu DOM", async () => {
+  const env = createMockDomEnv();
+  let capturedItems = null;
+  env.window.agyMultiMonitorBridge = {
+    showNativeContextMenu: async (items) => {
+      capturedItems = items;
+      const showBottom = items.find((i) => i.label === "Tabs on Bottom");
+      return { ok: true, clickedId: showBottom ? showBottom.id : null };
+    },
+  };
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+  });
+  const bar = env.document.querySelector("#agy-browser-tabstrip");
+  env.document.dispatchDocument("contextmenu", {
+    target: bar,
+    clientX: 40,
+    clientY: 20,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(Array.isArray(capturedItems) && capturedItems.length > 0);
+  assert.equal(env.document.querySelector("#agy-sidebar-context-menu"), null);
+  assert.equal(env.api.getState().tabBarPosition, "bottom");
+  env.api.destroy();
+});

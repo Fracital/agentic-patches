@@ -4586,6 +4586,198 @@
       );
     }
 
+    function openNativeContextMenu(target, { kind, mmInfo, orderedPinnedIds }) {
+      const bridge = typeof window !== "undefined" ? window.agyMultiMonitorBridge : null;
+      if (!bridge || typeof bridge.showNativeContextMenu !== "function") return false;
+      const items = [];
+      const actions = new Map();
+      let seq = 0;
+      const addItem = (desc, fn) => {
+        const id = `ctx-${++seq}`;
+        items.push({ id, ...desc });
+        if (typeof fn === "function") actions.set(id, fn);
+      };
+      const addSep = () => {
+        if (items.length === 0 || items[items.length - 1].type === "separator") return;
+        items.push({ type: "separator" });
+      };
+      const addBulkPinnedItems = () => {
+        const count = orderedPinnedIds.length;
+        if (count < 2) return;
+        addItem({ label: `Open All Pinned in Split View (${count})` }, () => {
+          if (typeof callbacks.onOpenAllPinnedSplit === "function") {
+            callbacks.onOpenAllPinnedSplit(orderedPinnedIds);
+          } else {
+            navigateFallback(
+              `/c/${orderedPinnedIds.map(encodeURIComponent).join("+")}?focused=${encodeURIComponent(orderedPinnedIds[0])}`
+            );
+          }
+        });
+        addItem({ label: `Open All Pinned Across 2 Monitors (${count})` }, () => {
+          if (typeof callbacks.onOpenAllPinnedAcrossMonitors === "function") {
+            callbacks.onOpenAllPinnedAcrossMonitors(orderedPinnedIds);
+          } else if (typeof window.agyMultiMonitorBridge?.setEnabled === "function") {
+            void Promise.resolve(
+              window.agyMultiMonitorBridge.setEnabled(true, { pinnedIds: orderedPinnedIds, replaceKnown: true })
+            ).catch(() => {});
+          }
+        });
+      };
+
+      if (kind === "tab" && target.convId) {
+        const convId = normalizeId(target.convId);
+        const tab = target.tab || { id: convId };
+        const currentGroupId = state.tabGroupMap[convId] || "";
+        const ctxSplitIds = getOpenSplitIds();
+        const ctxInSplitView = ctxSplitIds.length > 1 && ctxSplitIds.includes(convId);
+
+        if (ctxInSplitView) {
+          addItem({ label: "Unsplit to Only This Tab" }, () => {
+            if (typeof callbacks.onFocusOnlyTab === "function") {
+              callbacks.onFocusOnlyTab(convId, tab);
+            } else {
+              navigateFallback(`/c/${encodeURIComponent(convId)}`);
+            }
+          });
+          addItem({ label: "Unsplit" }, () => handleRemoveFromSplitView(tab));
+          addSep();
+        }
+        addItem({ label: "Rename" }, () => startInlineTabRename(convId, tab.title || ""));
+        addItem({ label: "Unpin" }, () => unpinConversation(convId));
+        addItem({ label: "Archive" }, () => archiveConversation(convId));
+        if (!ctxInSplitView) {
+          addItem({ label: "Open in Split Pane" }, () => {
+            if (typeof callbacks.onOpenSplitPane === "function") {
+              callbacks.onOpenSplitPane(convId, tab);
+            }
+          });
+        }
+        if (mmInfo.active) {
+          addSep();
+          addItem({ label: "Move to Monitor 1" }, () => {
+            if (typeof callbacks.onMoveToMonitor === "function") callbacks.onMoveToMonitor(convId, 1);
+            else if (typeof callbacks.moveToMonitor === "function") callbacks.moveToMonitor(convId, "primary");
+          });
+          addItem({ label: "Move to Monitor 2" }, () => {
+            if (typeof callbacks.onMoveToMonitor === "function") callbacks.onMoveToMonitor(convId, 2);
+            else if (typeof callbacks.moveToMonitor === "function") callbacks.moveToMonitor(convId, "secondary");
+          });
+        }
+        if (orderedPinnedIds.length >= 2) {
+          addSep();
+          addBulkPinnedItems();
+        }
+        const groupEntries = Object.values(state.groups);
+        const groupSub = [];
+        for (const group of groupEntries) {
+          const gid = `ctx-${++seq}`;
+          groupSub.push({ id: gid, label: group.name, type: "checkbox", checked: currentGroupId === group.id });
+          actions.set(gid, () => commitState(assignTabToGroup(state, convId, group.id)));
+        }
+        if (currentGroupId) {
+          const ugId = `ctx-${++seq}`;
+          groupSub.push({ id: ugId, label: "Ungroup" });
+          actions.set(ugId, () => commitState(assignTabToGroup(state, convId, null)));
+        }
+        if (groupSub.length > 0) groupSub.push({ type: "separator" });
+        const ngId = `ctx-${++seq}`;
+        groupSub.push({ id: ngId, label: "New Folder Group..." });
+        actions.set(ngId, () => {
+          const name = typeof window.prompt === "function" ? window.prompt("Folder group name") : "";
+          const trimmed = String(name || "").trim();
+          if (!trimmed) return;
+          const res = createOrUpdateFolderGroup(state, { name: trimmed, color: "blue" });
+          if (res?.groupId) {
+            commitState(assignTabToGroup(res.state, convId, res.groupId));
+          }
+        });
+        addSep();
+        items.push({ label: "Folder Groups", submenu: groupSub });
+        addSep();
+        addItem({ label: "Delete" }, () => {
+          const ok = typeof window.confirm === "function" ? window.confirm("Delete this conversation?") : true;
+          if (ok) deleteConversation(convId);
+        });
+      } else if (kind === "group" && target.groupId && state.groups[target.groupId]) {
+        const group = state.groups[target.groupId];
+        addItem({ label: group.collapsed ? "Expand" : "Collapse" }, () =>
+          commitState(toggleGroupCollapsed(state, group.id))
+        );
+        const colorSub = [];
+        for (const c of GROUP_COLORS) {
+          const cid = `ctx-${++seq}`;
+          colorSub.push({ id: cid, label: c.id, type: "radio", checked: c.id === group.color });
+          actions.set(cid, () => {
+            const res = createOrUpdateFolderGroup(state, { id: group.id, color: c.id });
+            commitState(res.state);
+          });
+        }
+        items.push({ label: "Color", submenu: colorSub });
+        addItem({ label: "Rename Group" }, () => {
+          const name = typeof window.prompt === "function" ? window.prompt("Group name", group.name) : "";
+          const trimmed = String(name || "").trim();
+          if (!trimmed) return;
+          const res = createOrUpdateFolderGroup(state, { id: group.id, name: trimmed });
+          commitState(res.state);
+        });
+        addItem({ label: "Ungroup All" }, () => commitState(deleteFolderGroup(state, group.id)));
+      } else {
+        addItem({ label: "Show Browser Tabs", type: "checkbox", checked: Boolean(state.tabBarEnabled) }, () => {
+          const nextEnabled = !state.tabBarEnabled;
+          commitState({ ...state, tabBarEnabled: nextEnabled });
+          if (nextEnabled) maybeFetchConversations(lastRenderedTabs, true);
+        });
+        addItem(
+          { label: "Tabs on Top", type: "checkbox", checked: Boolean(state.tabBarEnabled) && state.tabBarPosition === "top" },
+          () => {
+            commitState({ ...state, tabBarEnabled: true, tabBarPosition: "top", position: "top" });
+            maybeFetchConversations(lastRenderedTabs, true);
+          }
+        );
+        addItem(
+          { label: "Tabs on Bottom", type: "checkbox", checked: Boolean(state.tabBarEnabled) && state.tabBarPosition === "bottom" },
+          () => {
+            commitState({ ...state, tabBarEnabled: true, tabBarPosition: "bottom", position: "bottom" });
+            maybeFetchConversations(lastRenderedTabs, true);
+          }
+        );
+        addSep();
+        addItem({ label: "Show Sidebar", type: "checkbox", checked: Boolean(state.sidebarVisible) }, () =>
+          commitState({ ...state, sidebarVisible: !state.sidebarVisible })
+        );
+        addItem(
+          { label: "Sidebar Left", type: "checkbox", checked: Boolean(state.sidebarVisible) && state.sidebarPosition === "left" },
+          () => commitState({ ...state, sidebarVisible: true, sidebarPosition: "left" })
+        );
+        addItem(
+          { label: "Sidebar Right", type: "checkbox", checked: Boolean(state.sidebarVisible) && state.sidebarPosition === "right" },
+          () => commitState({ ...state, sidebarVisible: true, sidebarPosition: "right" })
+        );
+        addSep();
+        addBulkPinnedItems();
+        addItem({ label: "Multi-Monitor Bridge", type: "checkbox", checked: mmInfo.active }, () => {
+          if (typeof callbacks.toggleMultiMonitor === "function") callbacks.toggleMultiMonitor();
+        });
+        addItem({ label: "Multi-Monitor Settings" }, () => {
+          if (typeof callbacks.openMultiMonitorSettings === "function") callbacks.openMultiMonitorSettings();
+        });
+      }
+
+      try {
+        void Promise.resolve(bridge.showNativeContextMenu(items))
+          .then((res) => {
+            const clickedId = res && typeof res.clickedId === "string" ? res.clickedId : "";
+            if (clickedId && actions.has(clickedId)) {
+              actions.get(clickedId)();
+            }
+          })
+          .catch(() => {});
+        return true;
+      } catch (_err) {
+        return false;
+      }
+    }
+
     function openContextMenu(eventOrPoint, targetInfo) {
       closeContextMenu();
       const target = isPlainObject(targetInfo) ? targetInfo : { kind: "bar" };
@@ -4594,6 +4786,10 @@
       const y = Number(eventOrPoint?.clientY ?? eventOrPoint?.y ?? 24);
       const mmInfo = getEffectiveMultiMonitor();
       const orderedPinnedIds = getOrderedPinnedIds();
+
+      if (openNativeContextMenu(target, { kind, mmInfo, orderedPinnedIds })) {
+        return null;
+      }
 
       const el = document.createElement("div");
       el.id = CONTEXT_MENU_ID;

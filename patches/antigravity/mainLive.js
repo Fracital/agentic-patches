@@ -235,6 +235,36 @@ function tokensEqual(a, b) {
   }
 }
 
+function buildNativeMenuTemplate(items, onSelect) {
+  if (!Array.isArray(items)) return [];
+  const out = [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    if (raw.type === "separator") {
+      out.push({ type: "separator" });
+      continue;
+    }
+    const entry = {
+      label: String(raw.label ?? ""),
+    };
+    if (raw.type === "checkbox" || raw.type === "radio" || raw.type === "normal" || raw.type === "submenu") {
+      entry.type = raw.type;
+    }
+    if (typeof raw.checked === "boolean") entry.checked = raw.checked;
+    if (typeof raw.enabled === "boolean") entry.enabled = raw.enabled;
+    if (Array.isArray(raw.submenu)) {
+      entry.submenu = buildNativeMenuTemplate(raw.submenu, onSelect);
+    } else if (typeof raw.id === "string" && raw.id) {
+      const id = raw.id;
+      entry.click = () => {
+        if (typeof onSelect === "function") onSelect(id);
+      };
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
 function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
   return `(() => {
     const BASE = ${JSON.stringify(baseUrl)};
@@ -441,6 +471,12 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
           ...(opts && typeof opts === "object" ? opts : {}),
         }),
       rebalanceNow: () => callApi("POST", "/rebalance", {}),
+      showNativeContextMenu: (items, opts) =>
+        callApi("POST", "/native-context-menu", {
+          windowId: WIN_ID,
+          items: Array.isArray(items) ? items : [],
+          ...(opts && typeof opts === "object" ? opts : {}),
+        }),
       tabComplete: (payload, signal) =>
         callApi("POST", "/tab-complete", payload && typeof payload === "object" ? payload : {}, signal),
       publishConversationDelta: (payload) =>
@@ -853,6 +889,75 @@ function createHotMultiMonitorService(ctx, opts = {}) {
           case "/rebalance":
             sendJson(200, controller.rebalanceNow());
             return;
+          case "/native-context-menu": {
+            const menuApi = electronMod?.Menu;
+            if (!menuApi || typeof menuApi.buildFromTemplate !== "function") {
+              sendJson(501, { ok: false, error: "Native Menu unavailable" });
+              return;
+            }
+            const items = Array.isArray(body.items) ? body.items : [];
+            let targetWin = null;
+            const winId = body.windowId !== undefined && body.windowId !== null ? String(body.windowId) : "";
+            const candidateWins = [];
+            try {
+              const hubWins = utilsMod?.getHubWindows?.();
+              if (Array.isArray(hubWins)) candidateWins.push(...hubWins);
+            } catch {}
+            try {
+              const allWins = electronMod?.BrowserWindow?.getAllWindows?.();
+              if (Array.isArray(allWins)) candidateWins.push(...allWins);
+            } catch {}
+            if (winId) {
+              for (const w of candidateWins) {
+                if (!w || w.isDestroyed?.()) continue;
+                const wc = getHubContentsForWindow(utilsMod, w);
+                if (String(getWindowId(w, wc)) === winId) {
+                  targetWin = w;
+                  break;
+                }
+              }
+            }
+            if (!targetWin) {
+              try {
+                const focused = electronMod?.BrowserWindow?.getFocusedWindow?.();
+                if (focused && !focused.isDestroyed?.()) targetWin = focused;
+              } catch {}
+            }
+            if (!targetWin) {
+              targetWin = candidateWins.find((w) => w && !w.isDestroyed?.()) || null;
+            }
+            const clickedId = await new Promise((resolve) => {
+              let settled = false;
+              let timer = null;
+              const finish = (id) => {
+                if (settled) return;
+                settled = true;
+                if (timer) {
+                  clearTimeout(timer);
+                  timer = null;
+                }
+                resolve(id || null);
+              };
+              req.once("close", () => finish(null));
+              timer = setTimeout(() => finish(null), 60_000);
+              timer.unref?.();
+              try {
+                const template = buildNativeMenuTemplate(items, (id) => finish(id));
+                const menu = menuApi.buildFromTemplate(template);
+                const popupOpts = { callback: () => finish(null) };
+                if (targetWin && !targetWin.isDestroyed?.()) {
+                  popupOpts.window = targetWin;
+                }
+                menu.popup(popupOpts);
+              } catch {
+                finish(null);
+              }
+            });
+            if (!res.writableEnded) {
+              sendJson(200, { ok: true, clickedId });
+            }
+            return;
+          }
           case "/tab-complete": {
             const proxied = await forwardTabCompleteToProxy(body);
             sendJson(proxied.status, proxied.data);
@@ -1517,6 +1622,7 @@ module.exports = {
   parsePinnedTabShortcutInput,
   attachPinnedTabShortcutListener,
   buildHotBridgeInjectScript,
+  buildNativeMenuTemplate,
   ensureHotMultiMonitor,
   disposeHotMultiMonitor,
   createHotMultiMonitorService,
