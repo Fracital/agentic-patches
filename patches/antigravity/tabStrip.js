@@ -3046,6 +3046,7 @@
 
       const clearPtrTransforms = (st) => {
         if (!st) return;
+        rootEl?.classList?.remove("agy-tabstrip--dragging");
         st.el.classList.remove("agy-tab--dragging");
         st.el.style.transform = "";
         st.el.style.transition = "";
@@ -3064,6 +3065,8 @@
         if (st.onPointerUp) window.removeEventListener("pointerup", st.onPointerUp, true);
         if (st.onPointerCancel) window.removeEventListener("pointercancel", st.onPointerCancel, true);
         if (st.onKeyDown) document.removeEventListener("keydown", st.onKeyDown, true);
+        if (st.onLostPointerCapture) st.el?.removeEventListener?.("lostpointercapture", st.onLostPointerCapture);
+        rootEl?.classList?.remove("agy-tabstrip--dragging");
         if (st.pointerCaptured && typeof st.el?.releasePointerCapture === "function") {
           try { st.el.releasePointerCapture(st.pointerId); } catch {}
           st.pointerCaptured = false;
@@ -3106,6 +3109,9 @@
         const next = sanitizeTabStripState(state);
         if (st.pinned) {
           next.pinnedIds = reordered;
+          const pinnedSet = new Set(reordered);
+          const rest = (Array.isArray(next.tabOrder) ? next.tabOrder : []).filter((id) => !pinnedSet.has(id));
+          next.tabOrder = [...reordered, ...rest];
         } else {
           const allNonPinned = getCurrentNonPinnedTabIds();
           const subsetSet = new Set(reordered);
@@ -3119,7 +3125,7 @@
       const onPointerMove = (ev) => {
         if (!ptrState || ev.pointerId !== ptrState.pointerId) return;
         if (!ptrState.active) {
-          if (Math.hypot(ev.clientX - ptrState.startX, ev.clientY - ptrState.startY) < 4) return;
+          if (Math.hypot(ev.clientX - ptrState.startX, ev.clientY - ptrState.startY) < 3) return;
           const sibEls = Array.from(ptrState.parent.children).filter(
             (el) => el.classList?.contains?.("agy-tab") && (el.dataset?.pinned === "1") === ptrState.pinned
           );
@@ -3168,6 +3174,7 @@
             } catch {}
           }
           tabEl.classList.add("agy-tab--dragging");
+          rootEl?.classList?.add("agy-tabstrip--dragging");
         }
 
         const st = ptrState;
@@ -3241,18 +3248,20 @@
           ? `translate3d(0, ${delta}px, 0)`
           : `translate3d(${delta}px, 0, 0)`;
 
-        const dragCenterRaw = st.siblings[st.curIndex].center + deltaRaw;
+        const pointerPos = st.vertical ? ev.clientY : ev.clientX;
         let targetIndex = st.curIndex;
         if (deltaRaw > 0) {
           for (let i = st.curIndex + 1; i < st.siblings.length; i += 1) {
-            if (dragCenterRaw > st.siblings[i].center) targetIndex = i;
+            const sib = st.siblings[i];
+            if (pointerPos > sib.start + sib.size * 0.35) targetIndex = i;
           }
           if (delta >= st.maxDelta - 1 && deltaRaw > st.maxDelta) {
             targetIndex = st.siblings.length - 1;
           }
         } else if (deltaRaw < 0) {
           for (let i = st.curIndex - 1; i >= 0; i -= 1) {
-            if (dragCenterRaw < st.siblings[i].center) targetIndex = i;
+            const sib = st.siblings[i];
+            if (pointerPos < sib.start + sib.size * 0.65) targetIndex = i;
           }
           if (delta <= st.minDelta + 1 && deltaRaw < st.minDelta) {
             targetIndex = 0;
@@ -3330,6 +3339,12 @@
             finishPtrDrag(false);
           }
         };
+        ptrState.onLostPointerCapture = () => {
+          if (ptrState && ptrState.active) {
+            finishPtrDrag(false);
+          }
+        };
+        tabEl.addEventListener("lostpointercapture", ptrState.onLostPointerCapture);
         window.addEventListener("pointermove", onPointerMove, true);
         window.addEventListener("pointerup", onPointerUp, true);
         window.addEventListener("pointercancel", onPointerCancel, true);

@@ -3921,6 +3921,17 @@ html.agy-theme-light {
   -webkit-app-region: no-drag;
 }
 
+#agy-browser-tabstrip.agy-tabstrip--dragging,
+#agy-browser-tabstrip.agy-tabstrip--dragging * {
+  -webkit-app-region: no-drag !important;
+  user-select: none !important;
+}
+
+#agy-browser-tabstrip .agy-tab {
+  touch-action: none;
+  user-select: none;
+}
+
 /* Stretched browser tab bar halves across Monitor 1 (left) and Monitor 2 (right) */
 #agy-browser-tabstrip[data-mm-span="left"] {
   border-right: 0 !important;

@@ -512,6 +512,7 @@
       const modsJson = JSON.stringify(cleanMods);
       window.localStorage?.setItem?.("agy.mods.v1", modsJson);
     } catch {}
+    publishLocalAppearance({ mods: cleanMods });
 
     if (typeof window.agyAccountBridge?.saveConfig === "function") {
       try {
@@ -10328,6 +10329,80 @@ html.agy-custom-theme-active .agy-btn-primary {
     } catch {}
   }
 
+  let applyingLocalAppearance = false;
+  let unsubLocalAppearance = null;
+
+  function publishLocalAppearance(partial) {
+    if (applyingLocalAppearance || !partial || typeof partial !== "object") return;
+    const bridge = window.agyMultiMonitorBridge;
+    if (bridge && typeof bridge.saveLocalAppearance === "function") {
+      try {
+        void Promise.resolve(bridge.saveLocalAppearance(partial)).catch(() => {});
+      } catch {}
+    }
+  }
+
+  function applyIncomingLocalAppearance(ap) {
+    if (!ap || typeof ap !== "object" || applyingLocalAppearance) return;
+    applyingLocalAppearance = true;
+    try {
+      if (ap.mods && typeof ap.mods === "object") {
+        const cleanMods = sanitizeModsObject(ap.mods);
+        localModsSnapshot = { ...cleanMods };
+        writeModsCache(cleanMods);
+        latestConfig =
+          latestConfig && typeof latestConfig === "object"
+            ? { ...latestConfig, mods: cleanMods }
+            : { mods: cleanMods };
+        try {
+          window.localStorage?.setItem?.("agy.mods.v1", JSON.stringify(cleanMods));
+        } catch {}
+        syncModsRuntime();
+        if (modsTabActive) renderModsViewContent();
+      }
+      if (ap.theme && typeof ap.theme === "object") {
+        try {
+          window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(ap.theme));
+        } catch {}
+        applyCustomTheme(ap.theme, { syncNative: true, syncBg: false });
+      }
+      if (ap.background && typeof ap.background === "object") {
+        try {
+          window.localStorage?.setItem("agy.customBackground.v1", JSON.stringify(ap.background));
+        } catch {}
+        if (typeof window.__agyBackgrounds?.apply === "function") {
+          window.__agyBackgrounds.apply(ap.background);
+        } else {
+          syncCustomThemeModState({ syncNative: false, persistBg: false });
+        }
+      }
+    } finally {
+      applyingLocalAppearance = false;
+    }
+  }
+
+  function bindLocalAppearanceSync() {
+    const bridge = window.agyMultiMonitorBridge;
+    if (!bridge || typeof bridge.onLocalAppearanceChange !== "function") return;
+    if (unsubLocalAppearance) {
+      try { unsubLocalAppearance(); } catch {}
+      unsubLocalAppearance = null;
+    }
+    unsubLocalAppearance = bridge.onLocalAppearanceChange(applyIncomingLocalAppearance);
+    if (typeof bridge.getLocalAppearance === "function") {
+      void Promise.resolve(bridge.getLocalAppearance())
+        .then((ap) => {
+          if (ap && typeof ap === "object" && (ap.theme || ap.background || ap.mods)) {
+            applyIncomingLocalAppearance(ap);
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  bindLocalAppearanceSync();
+  window.addEventListener("agy-mm-bridge-ready", bindLocalAppearanceSync);
+
   function saveAndApplyCustomTheme(next) {
     try {
       window.localStorage?.setItem(THEME_STORAGE_KEY, JSON.stringify(next));
@@ -10343,6 +10418,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       payload = { theme: next, mods: nextMods };
       if (modsTabActive) renderModsViewContent();
     }
+    publishLocalAppearance(payload);
     if (typeof window.agyAccountBridge?.saveConfig === "function") {
       void Promise.resolve(window.agyAccountBridge.saveConfig(payload)).catch(() => {});
     }
@@ -14976,6 +15052,13 @@ html.agy-custom-theme-active .agy-btn-primary {
         unsubscribeBridge();
       } catch {}
     }
+    if (unsubLocalAppearance) {
+      try {
+        unsubLocalAppearance();
+      } catch {}
+      unsubLocalAppearance = null;
+    }
+    window.removeEventListener("agy-mm-bridge-ready", bindLocalAppearanceSync);
     if (currentAnchor) cleanupAnchor(currentAnchor);
     hideAccountsView();
     hideModsView();

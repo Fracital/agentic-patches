@@ -2899,3 +2899,91 @@ test("tabStrip uses window.agyMultiMonitorBridge.showNativeContextMenu with zero
   assert.equal(env.api.getState().tabBarPosition, "bottom");
   env.api.destroy();
 });
+
+test("tab drag CSS disables -webkit-app-region: drag while dragging and tabStrip updates tabOrder for pinned drags", () => {
+  const css = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.css"), "utf8");
+  const src = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/tabStrip.js"), "utf8");
+  assert.match(css, /#agy-browser-tabstrip\.agy-tabstrip--dragging[\s\S]*?-webkit-app-region:\s*no-drag\s*!important;/);
+  assert.match(css, /#agy-browser-tabstrip\s+\.agy-tab\s*\{[\s\S]*?touch-action:\s*none;/);
+  assert.match(src, /rootEl\?\.classList\?\.add\("agy-tabstrip--dragging"\)/);
+  assert.match(src, /rootEl\?\.classList\?\.remove\("agy-tabstrip--dragging"\)/);
+  assert.match(src, /tabEl\.addEventListener\("lostpointercapture"/);
+  assert.match(src, /sib\.start \+ sib\.size \* 0\.35/);
+  assert.match(src, /sib\.start \+ sib\.size \* 0\.65/);
+  assert.match(src, /next\.tabOrder = \[\.\.\.reordered, \.\.\.rest\]/);
+});
+
+test("mainLive GET/POST /local-appearance persists, broadcasts SSE, and replays on connect", async () => {
+  const http = await import("node:http");
+  const os = await import("node:os");
+  const { createHotMultiMonitorService, LOCAL_APPEARANCE_FILENAME } = require("../patches/antigravity/mainLive.js");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-local-ap-"));
+  fs.copyFileSync(
+    path.resolve(import.meta.dirname, "..", "patches", "antigravity", "multiMonitor.js"),
+    path.join(tmpDir, "multiMonitor.js")
+  );
+  const service = createHotMultiMonitorService(
+    { utilsMod: { getHubWindows: () => [] } },
+    { patchDir: tmpDir, writeStateFile: true }
+  );
+  const { port } = await service.readyPromise;
+  const token = service.getToken();
+  const reqJson = (method, pathname, body) =>
+    new Promise((resolve, reject) => {
+      const payload = body ? Buffer.from(JSON.stringify(body), "utf8") : null;
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port,
+          path: pathname,
+          method,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...(payload ? { "Content-Type": "application/json", "Content-Length": String(payload.length) } : {}),
+          },
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
+        }
+      );
+      req.on("error", reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+  try {
+    let sseBuf = "";
+    const sseReq = await new Promise((resolve, reject) => {
+      const req = http.get(
+        `http://127.0.0.1:${port}/events?token=${encodeURIComponent(token)}`,
+        (res) => {
+          res.setEncoding("utf8");
+          res.on("data", (c) => {
+            sseBuf += c;
+          });
+          resolve(req);
+        }
+      );
+      req.on("error", reject);
+    });
+    const saved = await reqJson("POST", "/local-appearance", {
+      theme: { name: "hot-pink" },
+      senderWindowId: "win-1",
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.theme.name, "hot-pink");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.match(sseBuf, /event: local-appearance\n/);
+    assert.match(sseBuf, /"hot-pink"/);
+    sseReq.destroy();
+
+    const fetched = await reqJson("GET", "/local-appearance");
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.body.theme.name, "hot-pink");
+    assert.ok(fs.existsSync(path.join(tmpDir, LOCAL_APPEARANCE_FILENAME)));
+  } finally {
+    service.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

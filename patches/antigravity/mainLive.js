@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const HOT_STATE_FILENAME = "multimonitor-hot.json";
+const LOCAL_APPEARANCE_FILENAME = "local-appearance.json";
 const HOT_GLOBAL_KEY = "__agyHotMultiMonitor";
 const BRIDGE_GLOBAL_NAME = "__agyMmHotBridge";
 const BRIDGE_READY_EVENT = "agy-mm-bridge-ready";
@@ -279,6 +280,7 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
     const applyListeners = new Set();
     const hydrateAckListeners = new Set();
     const conversationListeners = new Set();
+    const localAppearanceListeners = new Set();
     let es = null;
     let disposed = false;
 
@@ -368,6 +370,21 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
       }
     }
 
+    function emitLocalAppearance(payload) {
+      if (!payload || typeof payload !== "object") return;
+      if (
+        payload.senderWindowId !== undefined &&
+        payload.senderWindowId !== null &&
+        WIN_ID !== null &&
+        String(payload.senderWindowId) === String(WIN_ID)
+      ) {
+        return;
+      }
+      for (const fn of [...localAppearanceListeners]) {
+        try { fn(payload); } catch {}
+      }
+    }
+
     function connectSse() {
       if (disposed || typeof EventSource !== "function") return;
       try {
@@ -419,6 +436,11 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
             const msg = JSON.parse(ev.data);
             if (!matchesWindowOrigin(msg)) return;
             emitConversationDelta(msg);
+          } catch {}
+        });
+        es.addEventListener("local-appearance", (ev) => {
+          try {
+            emitLocalAppearance(JSON.parse(ev.data));
           } catch {}
         });
       } catch {}
@@ -481,6 +503,17 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
         callApi("POST", "/tab-complete", payload && typeof payload === "object" ? payload : {}, signal),
       publishConversationDelta: (payload) =>
         callApi("POST", "/conversation-delta", payload && typeof payload === "object" ? payload : {}),
+      getLocalAppearance: () => callApi("GET", "/local-appearance"),
+      saveLocalAppearance: (partial) =>
+        callApi("POST", "/local-appearance", {
+          ...(partial && typeof partial === "object" ? partial : {}),
+          senderWindowId: WIN_ID,
+        }),
+      onLocalAppearanceChange: (cb) => {
+        if (typeof cb !== "function") return () => {};
+        localAppearanceListeners.add(cb);
+        return () => localAppearanceListeners.delete(cb);
+      },
       onStateChange: (cb) => {
         if (typeof cb !== "function") return () => {};
         stateListeners.add(cb);
@@ -512,6 +545,7 @@ function buildHotBridgeInjectScript({ baseUrl, token, windowId }) {
         applyListeners.clear();
         hydrateAckListeners.clear();
         conversationListeners.clear();
+        localAppearanceListeners.clear();
         if (es) {
           try { es.close(); } catch {}
           es = null;
@@ -680,6 +714,16 @@ function createHotMultiMonitorService(ctx, opts = {}) {
   let port = 0;
   let disposed = false;
   const lastConversationsSnapshot = new Map();
+  const appearancePath = path.join(patchDir, LOCAL_APPEARANCE_FILENAME);
+  let localAppearance = {};
+  try {
+    if (fs.existsSync(appearancePath)) {
+      const parsed = JSON.parse(fs.readFileSync(appearancePath, "utf8"));
+      if (parsed && typeof parsed === "object") {
+        localAppearance = parsed;
+      }
+    }
+  } catch {}
 
   const writeSseFrame = (res, frame) => {
     if (!res || res.destroyed || res.writableEnded || (res.writableLength || 0) > MAX_SSE_BACKPRESSURE_BYTES) {
@@ -829,6 +873,9 @@ function createHotMultiMonitorService(ctx, opts = {}) {
           writeSseEvent(res, "conversations", snap);
         }
       }
+      if (Object.keys(localAppearance).length > 0) {
+        writeSseEvent(res, "local-appearance", localAppearance);
+      }
       const cleanupSse = () => {
         sseClients.delete(res);
       };
@@ -847,6 +894,10 @@ function createHotMultiMonitorService(ctx, opts = {}) {
     try {
       if (req.method === "GET" && urlObj.pathname === "/state") {
         sendJson(200, controller.getState());
+        return;
+      }
+      if (req.method === "GET" && urlObj.pathname === "/local-appearance") {
+        sendJson(200, localAppearance);
         return;
       }
 
@@ -978,6 +1029,23 @@ function createHotMultiMonitorService(ctx, opts = {}) {
                   : "";
             publishConversationEvent(eventName, body, eventOrigin);
             sendJson(200, { ok: true, event: eventName, origin: eventOrigin });
+            return;
+          }
+          case "/local-appearance": {
+            const next = { ...localAppearance };
+            if (body.theme && typeof body.theme === "object") next.theme = body.theme;
+            if (body.background && typeof body.background === "object") next.background = body.background;
+            if (body.mods && typeof body.mods === "object") next.mods = body.mods;
+            next.updatedAt = Date.now();
+            if (body.senderWindowId !== undefined) next.senderWindowId = body.senderWindowId;
+            localAppearance = next;
+            if (opts.writeStateFile !== false) {
+              try {
+                fs.writeFileSync(appearancePath, JSON.stringify(localAppearance, null, 2), { mode: 0o600 });
+              } catch {}
+            }
+            broadcastSse("local-appearance", localAppearance);
+            sendJson(200, localAppearance);
             return;
           }
           default:
@@ -1607,6 +1675,7 @@ if (typeof process !== "undefined" && process.versions?.electron) {
 
 module.exports = {
   HOT_STATE_FILENAME,
+  LOCAL_APPEARANCE_FILENAME,
   BRIDGE_GLOBAL_NAME,
   BRIDGE_READY_EVENT,
   SHARED_LS_DISCOVERY_FILENAME,
