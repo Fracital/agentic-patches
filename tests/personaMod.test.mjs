@@ -3708,17 +3708,21 @@ test("handleMinimaxProxyRequest triggers Stage 3 structural sanitization on pers
   for (const tool of Array.isArray(finalBody.tools) ? finalBody.tools : []) {
     assert.equal(tool.cache_control, undefined);
   }
-  for (const msg of finalBody.messages) {
-    assert.ok(Array.isArray(msg.content));
-    for (const blk of msg.content) {
-      assert.equal(blk.type, "text");
-      assert.equal(blk.cache_control, undefined);
-    }
+  const allBlocks = finalBody.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : []));
+  for (const blk of allBlocks) {
+    assert.equal(blk.cache_control, undefined);
+    assert.notEqual(blk.type, "thinking");
+    assert.notEqual(blk.type, "image");
   }
-  const flatText = finalBody.messages.map((m) => m.content.map((b) => b.text).join("\n")).join("\n");
-  assert.ok(flatText.includes("[Attachment omitted]"));
-  assert.ok(flatText.includes("[Tool call: read_file"));
-  assert.ok(flatText.includes("[Tool result:"));
+  assert.ok(allBlocks.some((b) => b.type === "text" && String(b.text).includes("[Attachment omitted]")));
+  assert.ok(allBlocks.some((b) => b.type === "tool_use" && b.name === "read_file"));
+  assert.ok(allBlocks.some((b) => b.type === "tool_result"));
+  const flatText = allBlocks
+    .filter((b) => b.type === "text")
+    .map((b) => b.text)
+    .join("\n");
+  assert.equal(flatText.includes("[Tool call:"), false);
+  assert.equal(flatText.includes("[Tool result:"), false);
 });
 
 test("createToolNameSanitizer remaps invalid tool names bidirectionally for MiniMax requests and responses", () => {
@@ -3777,7 +3781,7 @@ test("createToolNameSanitizer remaps invalid tool names bidirectionally for Mini
   assert.ok(sseEnd && sseEnd.includes('"name":"mcp.read_file"'));
 });
 
-test("handleMinimaxProxyRequest drops tools in Stage 4 rescue when HTTP 400 (2013) persists past Stage 3", async () => {
+test("handleMinimaxProxyRequest preserves tools across Stage 3 2013 recovery", async () => {
   const sentBodies = [];
   let attempts = 0;
   const res = {
@@ -3803,13 +3807,13 @@ test("handleMinimaxProxyRequest drops tools in Stage 4 rescue when HTTP 400 (201
     persona: null,
     modelId: "DeepSeek-Flash",
     authMode: "oauth",
-    accessToken: "tok_2013_stage4",
+    accessToken: "tok_2013_preserve_tools",
     res,
     usageLogPath: null,
     fetchImpl: async (_url, opts) => {
       attempts += 1;
       sentBodies.push(JSON.parse(opts.body));
-      if (attempts <= 5) {
+      if (attempts <= 4) {
         return {
           ok: false,
           status: 400,
@@ -3824,11 +3828,11 @@ test("handleMinimaxProxyRequest drops tools in Stage 4 rescue when HTTP 400 (201
       };
     },
   });
-  assert.equal(attempts, 6);
+  assert.equal(attempts, 5);
   assert.equal(out.statusCode, 200);
   const finalBody = sentBodies[sentBodies.length - 1];
-  assert.equal(finalBody.tools, undefined);
-  assert.equal(finalBody.tool_choice, undefined);
+  assert.ok(Array.isArray(finalBody.tools) && finalBody.tools.length === 1);
+  assert.equal(finalBody.tools[0].name, "mcp_weird_tool");
 });
 
 test("extractGeminiTools deduplicates duplicate tool declarations to prevent MiniMax 400 (2013)", () => {
@@ -3859,7 +3863,7 @@ test("extractGeminiTools deduplicates duplicate tool declarations to prevent Min
   assert.equal(payload.tools[0].description.includes("first"), true);
 });
 
-test("extractGeminiThinkingLevel maps native thinkingConfig and SSE emits thoughtSignature", () => {
+test("extractGeminiThinkingLevel maps native thinkingConfig and SSE ignores MiniMax signature_delta", () => {
   assert.equal(
     personaMod.extractGeminiThinkingLevel({ request: { generationConfig: { thinkingConfig: { thinkingLevel: "HIGH" } } } }),
     "high"
@@ -3886,7 +3890,7 @@ test("extractGeminiThinkingLevel maps native thinkingConfig and SSE emits though
     { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig_abc123" } },
     { modelVersion: "DeepSeek-Flash" }
   );
-  assert.ok(sigFrame && sigFrame.includes('"thoughtSignature":"sig_abc123"'));
+  assert.equal(sigFrame, null);
 });
 
 test("extractDsmlToolCallsFromText and streaming SSE parse DeepSeek DSML calls with schema key reconciliation", () => {

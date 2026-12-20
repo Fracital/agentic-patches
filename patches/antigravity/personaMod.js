@@ -184,93 +184,94 @@ function sanitizeUpstreamBodyFor2013(upstreamBody, protocol) {
     else delete upstreamBody.tools;
   }
 
-  const flattenBlockToText = (blk) => {
-    if (typeof blk === "string") return blk;
-    if (!blk || typeof blk !== "object") return "";
-    const t = String(blk.type || "");
-    if (t === "thinking" || t === "redacted_thinking") return "";
-    if (t === "text") return typeof blk.text === "string" ? blk.text : "";
-    if (t === "tool_use") {
-      const name = typeof blk.name === "string" ? blk.name : "tool";
-      let args = "";
-      try {
-        args = blk.input !== undefined ? JSON.stringify(blk.input) : "";
-      } catch {}
-      if (args.length > 2000) args = args.slice(0, 2000) + "...";
-      return `[Tool call: ${name}(${args})]`;
-    }
-    if (t === "tool_result") {
-      let body = "";
-      if (typeof blk.content === "string") body = blk.content;
-      else if (Array.isArray(blk.content)) {
-        body = blk.content.map(flattenBlockToText).filter(Boolean).join("\n");
-      }
-      return body ? `[Tool result: ${body}]` : "[Tool result]";
-    }
-    if (t === "image" || t === "document" || t === "image_url") {
-      return "[Attachment omitted]";
-    }
-    if (typeof blk.text === "string") return blk.text;
-    return "";
-  };
-
   if (Array.isArray(upstreamBody.messages)) {
-    const normalized = [];
-    for (const msg of upstreamBody.messages) {
-      if (!msg || typeof msg !== "object") continue;
-      let role = String(msg.role || "user").toLowerCase();
-      if (role === "tool") role = "user";
-      if (role !== "user" && role !== "assistant") role = "user";
-      let text = "";
-      if (typeof msg.content === "string") {
-        text = msg.content;
-      } else if (Array.isArray(msg.content)) {
-        text = msg.content.map(flattenBlockToText).filter(Boolean).join("\n");
-      }
-      if (protocol === "openai" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
-        const callSummaries = msg.tool_calls
-          .map((tc) => {
-            const name = tc?.function?.name || tc?.name || "tool";
-            const args = typeof tc?.function?.arguments === "string" ? tc.function.arguments : "";
-            return `[Tool call: ${name}(${args.slice(0, 2000)})]`;
-          })
-          .join("\n");
-        text = [text, callSummaries].filter(Boolean).join("\n");
-      }
-      if (String(msg.role || "").toLowerCase() === "tool") {
-        text = text ? `[Tool result: ${text}]` : "[Tool result]";
-      }
-      if (!text.trim()) text = " ";
-      const prev = normalized[normalized.length - 1];
-      if (prev && prev.role === role) {
-        if (protocol === "anthropic") {
-          const prevText = prev.content[0]?.text || "";
-          prev.content = [{ type: "text", text: [prevText, text].filter((s) => s.trim()).join("\n\n") || " " }];
-        } else {
-          prev.content = [prev.content, text].filter((s) => s.trim()).join("\n\n") || " ";
+    const toolSanitizer = Array.isArray(upstreamBody.tools) ? createToolNameSanitizer(upstreamBody.tools) : null;
+    if (protocol === "anthropic") {
+      const cleaned = [];
+      for (const msg of upstreamBody.messages) {
+        if (!msg || typeof msg !== "object") continue;
+        let role = String(msg.role || "user").toLowerCase();
+        if (role !== "user" && role !== "assistant") role = "user";
+        if (typeof msg.content === "string") {
+          cleaned.push({ role, content: [{ type: "text", text: msg.content || " " }] });
+          continue;
         }
-      } else {
-        normalized.push(
-          protocol === "anthropic"
-            ? { role, content: [{ type: "text", text }] }
-            : { role, content: text }
-        );
+        const blocks = [];
+        for (const blk of Array.isArray(msg.content) ? msg.content : []) {
+          if (typeof blk === "string") {
+            blocks.push({ type: "text", text: blk || " " });
+            continue;
+          }
+          if (!blk || typeof blk !== "object") continue;
+          const t = String(blk.type || "");
+          if (t === "thinking" || t === "redacted_thinking") continue;
+          if (t === "image" || t === "document" || t === "image_url") {
+            blocks.push({ type: "text", text: "[Attachment omitted]" });
+            continue;
+          }
+          const copy = { ...blk };
+          delete copy.cache_control;
+          if (t === "tool_use") {
+            const safeName = toolSanitizer ? toolSanitizer.toSafe(copy.name || "tool") : String(copy.name || "tool").trim() || "tool";
+            copy.name = safeName;
+            if (!copy.input || typeof copy.input !== "object" || Array.isArray(copy.input)) {
+              copy.input = {};
+            }
+          } else if (t === "tool_result") {
+            if (Array.isArray(copy.content)) {
+              copy.content = copy.content
+                .map((sub) => {
+                  if (typeof sub === "string") return { type: "text", text: sub };
+                  if (!sub || typeof sub !== "object") return null;
+                  if (sub.type === "image" || sub.type === "document" || sub.type === "image_url") {
+                    return { type: "text", text: "[Attachment omitted]" };
+                  }
+                  const subCopy = { ...sub };
+                  delete subCopy.cache_control;
+                  return subCopy;
+                })
+                .filter(Boolean);
+            } else if (typeof copy.content !== "string") {
+              copy.content = "";
+            }
+          }
+          blocks.push(copy);
+        }
+        cleaned.push({ role, content: blocks.length > 0 ? blocks : [{ type: "text", text: " " }] });
       }
+      upstreamBody.messages = reconcileAnthropicToolBlocks(cleaned);
+    } else {
+      const cleaned = [];
+      for (const msg of upstreamBody.messages) {
+        if (!msg || typeof msg !== "object") continue;
+        const copy = { ...msg };
+        delete copy.reasoning_content;
+        if (Array.isArray(copy.content)) {
+          const textParts = copy.content
+            .map((p) => {
+              if (typeof p === "string") return p;
+              if (!p || typeof p !== "object") return "";
+              if (p.type === "image_url" || p.type === "image" || p.type === "document") {
+                return "[Attachment omitted]";
+              }
+              return typeof p.text === "string" ? p.text : "";
+            })
+            .filter(Boolean);
+          copy.content = textParts.join("\n") || "";
+        }
+        if (Array.isArray(copy.tool_calls)) {
+          copy.tool_calls = copy.tool_calls.map((tc) => {
+            if (!tc || typeof tc !== "object" || !tc.function) return tc;
+            const safeName = toolSanitizer
+              ? toolSanitizer.toSafe(tc.function.name || "tool")
+              : String(tc.function.name || "tool").trim() || "tool";
+            return { ...tc, function: { ...tc.function, name: safeName } };
+          });
+        }
+        cleaned.push(copy);
+      }
+      upstreamBody.messages = reconcileOpenAIToolMessages(cleaned);
     }
-    if (normalized.length === 0) {
-      normalized.push(
-        protocol === "anthropic"
-          ? { role: "user", content: [{ type: "text", text: " " }] }
-          : { role: "user", content: " " }
-      );
-    } else if (normalized[0].role !== "user") {
-      normalized.unshift(
-        protocol === "anthropic"
-          ? { role: "user", content: [{ type: "text", text: " " }] }
-          : { role: "user", content: " " }
-      );
-    }
-    upstreamBody.messages = normalized;
   }
   return upstreamBody;
 }
@@ -354,17 +355,6 @@ async function readAndRetryContextWindow({
       maxSystemChars: 24000,
       structuralSanitize: true,
     },
-    {
-      headroom: 0.22,
-      charsPerToken: 1.4,
-      allowTruncateTail: true,
-      minKeep: 1,
-      maxOutCap: 4096,
-      stripAllThinking: true,
-      maxSystemChars: 24000,
-      structuralSanitize: true,
-      dropTools: true,
-    },
   ];
   for (let i = 0; i <= stages.length; i += 1) {
     if (resp.ok) return { upstreamResp: resp, lastErrText: "", diagSummary: null };
@@ -403,10 +393,6 @@ async function readAndRetryContextWindow({
         sanitizeUpstreamBodyFor2013(upstreamBody, protocol);
       } else if (protocol === "anthropic") {
         toolCompat.applyAnthropicPromptCaching(upstreamBody, cacheOpts || undefined);
-      }
-      if (stage.dropTools) {
-        delete upstreamBody.tools;
-        delete upstreamBody.tool_choice;
       }
     } else {
       break;
@@ -3128,8 +3114,9 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
     if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
       return makeGeminiSseFrame([{ text: delta.thinking, thought: true }], extraBase);
     }
-    if (delta.type === "signature_delta" && typeof delta.signature === "string" && delta.signature) {
-      return makeGeminiSseFrame([{ text: "", thought: true, thoughtSignature: delta.signature }], extraBase);
+    if (delta.type === "signature_delta") {
+      // MiniMax emits hex signatures that are invalid as Gemini protobuf thoughtSignature bytes; drop them.
+      return null;
     }
     if (delta.type === "text_delta" && typeof delta.text === "string") {
       const res = consumeStreamingDsmlText(delta.text, state, false);
@@ -3225,11 +3212,7 @@ function anthropicResponseToGemini(respObj, modelId = "", toolNameSanitizer = nu
   for (const block of blocks) {
     if (!block || typeof block !== "object") continue;
     if (block.type === "thinking" && typeof block.thinking === "string") {
-      const part = { text: block.thinking, thought: true };
-      if (typeof block.signature === "string" && block.signature) {
-        part.thoughtSignature = block.signature;
-      }
-      parts.push(part);
+      parts.push({ text: block.thinking, thought: true });
     } else if (block.type === "text" && typeof block.text === "string") {
       if (DSML_TAG_MARKER_RE.test(block.text)) {
         const parsed = extractDsmlToolCallsFromText(block.text, toolNameSanitizer, toolSchemas);
