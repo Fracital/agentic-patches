@@ -2277,7 +2277,7 @@
     }
 
     function getPinnedIds() {
-      const tabs = getEffectiveTabs();
+      const tabs = getEffectiveTabs().filter((t) => t && t.pinned);
       const ids = [];
       const seen = new Set();
       for (const id of state.tabOrder || []) {
@@ -4133,12 +4133,23 @@
     }
 
     function getOrderedPinnedIds() {
+      const out = [];
+      const seen = new Set();
+      if (rootEl && typeof rootEl.querySelectorAll === "function") {
+        const domTabs = rootEl.querySelectorAll(".agy-tab[data-conv-id]");
+        for (let i = 0; i < domTabs.length; i += 1) {
+          const id = normalizeId(domTabs[i]?.dataset?.convId);
+          if (id && !seen.has(id)) {
+            seen.add(id);
+            out.push(id);
+          }
+        }
+      }
+      if (out.length > 0) return out;
       const fromFn = typeof getPinnedIds === "function" ? getPinnedIds() : [];
       const raw = Array.isArray(fromFn) && fromFn.length > 0
         ? fromFn
         : lastRenderedTabs.filter((t) => t && t.pinned).map((t) => t.id);
-      const out = [];
-      const seen = new Set();
       for (const item of raw) {
         const id = normalizeId(item);
         if (id && !seen.has(id)) {

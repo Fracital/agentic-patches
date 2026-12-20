@@ -14306,7 +14306,9 @@ html.agy-custom-theme-active .agy-btn-primary {
           if (ids.length === 0) return;
           const bridge = window.agyMultiMonitorBridge || window.__agyMmHotBridge || null;
           if (bridge && typeof bridge.setEnabled === "function") {
-            void Promise.resolve(bridge.setEnabled(true, { pinnedIds: ids, replaceKnown: true })).catch(() => {});
+            void Promise.resolve(
+              bridge.setEnabled(true, { pinnedIds: ids, replaceKnown: true, workflowMode: "even-split" })
+            ).catch(() => {});
             return;
           }
           if (ids.length === 1) {

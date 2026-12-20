@@ -1096,7 +1096,19 @@ class MultiMonitorController {
         applied = true;
       }
       if (shouldMaximize && typeof win.maximize === "function") {
-        win.maximize();
+        if (!this.electron && process.platform === "linux" && !alreadyMatched) {
+          // On Linux X11/XWayland/KWin, let the WM finish moving the window to Display 2 before maximizing.
+          const deferredTimer = setTimeout(() => {
+            try {
+              if (!win || win.isDestroyed?.()) return;
+              win.setBounds?.(target);
+              win.maximize?.();
+            } catch {}
+          }, 150);
+          deferredTimer.unref?.();
+        } else {
+          win.maximize();
+        }
         applied = true;
       }
       return applied;
@@ -1198,10 +1210,22 @@ class MultiMonitorController {
           ? this.windowBackendsMod.remoteBackendOfWindow(primaryWin)
           : null;
       const isSshRemote = Boolean(remoteBackend && remoteBackend.kind === "ssh" && remoteBackend.hostId);
+      const boundsInfo = computeMonitorWindowBounds(this._getDisplays(), this.config);
+      const secBounds = boundsInfo.secondaryBounds;
+      const posOpts = secBounds && isValidRect(secBounds)
+        ? {
+            x: Math.round(Number(secBounds.x)),
+            y: Math.round(Number(secBounds.y)),
+            width: Math.round(Number(secBounds.width)),
+            height: Math.round(Number(secBounds.height)),
+            bounds: secBounds,
+          }
+        : {};
       const createOpts = isSshRemote
         ? {
             cascade: false,
             persistBounds: false,
+            ...posOpts,
             partition: `persist:ssh-${remoteBackend.hostId}`,
             additionalArguments: ["--agy-backend=ssh"],
             builtInBrowser: false,
@@ -1209,10 +1233,18 @@ class MultiMonitorController {
           }
         : {
             cascade: false,
+            ...posOpts,
             titleSuffix: " (Monitor 2)",
           };
       const created = this.utilsMod.createWindow(initialUrl, undefined, createOpts);
       if (created && !created.isDestroyed?.()) {
+        if (secBounds && isValidRect(secBounds) && typeof created.once === "function") {
+          const shouldMax = !boundsInfo.singleMonitorSplit && this.config.windowMarginPx === 0;
+          created.once("ready-to-show", () => {
+            if (this.disposed || !this.config.enabled || created.isDestroyed?.()) return;
+            this._applyBounds(created, secBounds, { maximize: shouldMax });
+          });
+        }
         if (isSshRemote) {
           try {
             this.windowBackendsMod?.registerRemoteWindow?.(created, remoteBackend);
@@ -1419,12 +1451,18 @@ class MultiMonitorController {
           if (this.secondaryEntry) {
             this.secondaryEntry.paneIds = this.secondaryEntry.paneIds.filter((id) => pinnedSet.has(id));
           }
-          if (this.activityMap instanceof Map) {
-            for (const [id, act] of this.activityMap.entries()) {
+          if (this.activityMap && typeof this.activityMap === "object") {
+            for (const [id, act] of Object.entries(this.activityMap)) {
               if (!pinnedSet.has(id) && act && act.pinnedSide) {
                 act.pinnedSide = null;
               }
             }
+          }
+          if (typeof opts.workflowMode === "string" && opts.workflowMode.trim()) {
+            this.config.workflowMode = sanitizeMultiMonitorConfig({
+              ...this.config,
+              workflowMode: opts.workflowMode.trim(),
+            }).workflowMode;
           }
         } else {
           this.knownIds = dedupeConversationIds([
