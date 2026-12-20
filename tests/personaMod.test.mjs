@@ -3830,3 +3830,101 @@ test("handleMinimaxProxyRequest drops tools in Stage 4 rescue when HTTP 400 (201
   assert.equal(finalBody.tools, undefined);
   assert.equal(finalBody.tool_choice, undefined);
 });
+
+test("extractGeminiTools deduplicates duplicate tool declarations to prevent MiniMax 400 (2013)", () => {
+  const payload = personaMod.geminiRequestToAnthropicMessages(
+    {
+      request: {
+        contents: [{ role: "user", parts: [{ text: "hi" }] }],
+        tools: [
+          {
+            functionDeclarations: [
+              { name: "read_file", description: "first", parameters: { type: "object", properties: { Path: { type: "string" } } } },
+              { name: "read_file", description: "duplicate", parameters: { type: "object", properties: {} } },
+            ],
+          },
+          {
+            functionDeclarations: [
+              { name: "read_file", description: "cross-group dup", parameters: { type: "object", properties: {} } },
+              { name: "run_command", description: "cmd", parameters: { type: "object", properties: { CommandLine: { type: "string" } } } },
+            ],
+          },
+        ],
+      },
+    },
+    "DeepSeek-Flash"
+  );
+  assert.equal(payload.tools.length, 2);
+  assert.deepEqual(payload.tools.map((t) => t.name), ["read_file", "run_command"]);
+  assert.equal(payload.tools[0].description.includes("first"), true);
+});
+
+test("extractGeminiThinkingLevel maps native thinkingConfig and SSE emits thoughtSignature", () => {
+  assert.equal(
+    personaMod.extractGeminiThinkingLevel({ request: { generationConfig: { thinkingConfig: { thinkingLevel: "HIGH" } } } }),
+    "high"
+  );
+  assert.equal(
+    personaMod.extractGeminiThinkingLevel({ request: { generationConfig: { thinkingConfig: { thinkingLevel: "MINIMAL" } } } }),
+    "low"
+  );
+  assert.equal(
+    personaMod.extractGeminiThinkingLevel({ request: { generationConfig: { thinkingConfig: { thinkingBudget: 0 } } } }),
+    "off"
+  );
+  assert.equal(
+    personaMod.extractGeminiThinkingLevel({ request: { generationConfig: { thinkingConfig: { thinkingBudget: 4096 } } } }),
+    "medium"
+  );
+  assert.equal(
+    personaMod.extractGeminiThinkingLevel({ request: { generationConfig: { thinkingConfig: { thinkingBudget: 32000 } } } }),
+    "max"
+  );
+
+  const sigFrame = personaMod.anthropicSseEventToGeminiChunk(
+    "content_block_delta",
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig_abc123" } },
+    { modelVersion: "DeepSeek-Flash" }
+  );
+  assert.ok(sigFrame && sigFrame.includes('"thoughtSignature":"sig_abc123"'));
+});
+
+test("extractDsmlToolCallsFromText and streaming SSE parse DeepSeek DSML calls with schema key reconciliation", () => {
+  const dsml =
+    'Let me check.\n<｜DSML｜ calls> <｜DSML｜ invoke name="read_file"> <｜DSML｜ parameter name="path" string="true">/home/user/.gemini/antigravity/builtin/skills/native_swarm/SKILL.md</｜DSML｜ parameter> </｜DSML｜ invoke> <｜DSML｜ invoke name="run_command"> <｜DSML｜ parameter name="command" string="true">df -h /</｜DSML｜ parameter> </｜DSML｜ invoke> </｜DSML｜ calls>';
+  const schemas = new Map([
+    ["read_file", { type: "object", properties: { Path: { type: "string" } } }],
+    ["run_command", { type: "object", properties: { CommandLine: { type: "string" } } }],
+  ]);
+  const parsed = personaMod.extractDsmlToolCallsFromText(dsml, null, schemas);
+  assert.equal(parsed.cleanText, "Let me check.");
+  assert.equal(parsed.toolCalls.length, 2);
+  assert.equal(parsed.toolCalls[0].name, "read_file");
+  assert.equal(parsed.toolCalls[0].args.Path, "/home/user/.gemini/antigravity/builtin/skills/native_swarm/SKILL.md");
+  assert.equal(parsed.toolCalls[1].name, "run_command");
+  assert.equal(parsed.toolCalls[1].args.CommandLine, "df -h /");
+
+  // Streaming across arbitrary split boundaries.
+  const state = { modelVersion: "DeepSeek-Flash", toolSchemas: schemas };
+  const chunks = [
+    "Checking now ",
+    "<｜DS",
+    'ML｜ calls><｜DSML｜ invoke name="read_file"><｜DSML｜ parameter name="path" string="true">/tmp/x</｜DSML｜ parameter></｜DSML｜ invoke>',
+    "</｜DSML｜ calls>",
+  ];
+  const frames = [];
+  for (const ch of chunks) {
+    const f = personaMod.anthropicSseEventToGeminiChunk(
+      "content_block_delta",
+      { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: ch } },
+      state
+    );
+    if (f) frames.push(f);
+  }
+  const joined = frames.join("");
+  assert.ok(joined.includes("Checking now "));
+  assert.ok(joined.includes('"functionCall"'));
+  assert.ok(joined.includes('"name":"read_file"'));
+  assert.ok(joined.includes('"Path":"/tmp/x"'));
+  assert.equal(joined.includes("DSML"), false);
+});

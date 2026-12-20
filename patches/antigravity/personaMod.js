@@ -2308,6 +2308,7 @@ const { normalizeJsonSchemaTypes } = toolCompat;
 function extractGeminiTools(reqObj) {
   const rawTools = Array.isArray(reqObj?.tools) ? reqObj.tools : [];
   const declarations = [];
+  const seenNames = new Set();
   for (const toolGroup of rawTools) {
     const fns = Array.isArray(toolGroup?.functionDeclarations)
       ? toolGroup.functionDeclarations
@@ -2316,8 +2317,11 @@ function extractGeminiTools(reqObj) {
         : [];
     for (const fn of fns) {
       if (!fn || !fn.name) continue;
+      const cleanName = String(fn.name).trim();
+      if (!cleanName || seenNames.has(cleanName)) continue;
+      seenNames.add(cleanName);
       declarations.push({
-        name: fn.name,
+        name: cleanName,
         description: typeof fn.description === "string" ? fn.description : "",
         parameters: fn.parameters && typeof fn.parameters === "object"
           ? normalizeJsonSchemaTypes(fn.parameters)
@@ -2326,6 +2330,210 @@ function extractGeminiTools(reqObj) {
     }
   }
   return declarations;
+}
+
+function extractGeminiThinkingLevel(reqObj) {
+  const target = getGeminiRequestTarget(reqObj) || {};
+  const genCfg = target.generationConfig || target.generation_config || reqObj?.generationConfig || reqObj?.generation_config || null;
+  const thinkCfg = genCfg?.thinkingConfig || genCfg?.thinking_config || null;
+  if (!thinkCfg || typeof thinkCfg !== "object") return "";
+  const rawLevel = thinkCfg.thinkingLevel ?? thinkCfg.thinking_level ?? thinkCfg.effort ?? "";
+  if (typeof rawLevel === "string" && rawLevel.trim()) {
+    const norm = rawLevel.trim().toLowerCase();
+    if (norm === "minimal") return "low";
+    if (norm === "none" || norm === "off") return "off";
+    const mapped = normalizeThinkingLevel(norm);
+    if (mapped) return mapped;
+  }
+  const rawBudget = thinkCfg.thinkingBudget ?? thinkCfg.thinking_budget;
+  if (typeof rawBudget === "number" && Number.isFinite(rawBudget)) {
+    if (rawBudget <= 0) return "off";
+    if (rawBudget <= 2048) return "low";
+    if (rawBudget <= 8192) return "medium";
+    if (rawBudget <= 24576) return "high";
+    return "max";
+  }
+  return "";
+}
+
+const DSML_TAG_MARKER_RE = /<[\uFF5C|]DSML[\uFF5C|]/i;
+const DSML_OPEN_CALLS_RE = /<[\uFF5C|]DSML[\uFF5C|]\s*(?:function_)?calls>/i;
+const DSML_CLOSE_CALLS_RE = /<\/[\uFF5C|]DSML[\uFF5C|]\s*(?:function_)?calls>/i;
+const DSML_CALLS_BLOCK_RE =
+  /<[\uFF5C|]DSML[\uFF5C|]\s*(?:function_)?calls>([\s\S]*?)<\/[\uFF5C|]DSML[\uFF5C|]\s*(?:function_)?calls>/gi;
+const DSML_TRAILING_OPEN_RE = /<[\uFF5C|]DSML[\uFF5C|]\s*(?:function_)?calls>([\s\S]*)$/i;
+const DSML_INVOKE_RE =
+  /<[\uFF5C|]DSML[\uFF5C|]\s*invoke\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/[\uFF5C|]DSML[\uFF5C|]\s*invoke>/gi;
+const DSML_PARAM_RE =
+  /<[\uFF5C|]DSML[\uFF5C|]\s*parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?[^>]*>([\s\S]*?)<\/[\uFF5C|]DSML[\uFF5C|]\s*parameter>/gi;
+
+const DSML_PARAM_ALIASES = {
+  command: ["CommandLine", "command_line", "cmd"],
+  path: ["Path", "AbsolutePath", "filePath", "file_path"],
+  target: ["Target", "TargetFile"],
+  replacement: ["Replacement", "ReplacementContent"],
+  content: ["Content", "CodeContent"],
+  query: ["Query", "SearchPath"],
+};
+
+function reconcileDsmlParamKey(rawKey, props) {
+  if (!props || typeof props !== "object") return rawKey;
+  if (Object.prototype.hasOwnProperty.call(props, rawKey)) return rawKey;
+  const lower = String(rawKey || "").toLowerCase();
+  const keys = Object.keys(props);
+  const ci = keys.find((k) => k.toLowerCase() === lower);
+  if (ci) return ci;
+  const aliases = DSML_PARAM_ALIASES[lower];
+  if (Array.isArray(aliases)) {
+    for (const cand of aliases) {
+      if (Object.prototype.hasOwnProperty.call(props, cand)) return cand;
+    }
+  }
+  return rawKey;
+}
+
+function parseDsmlInvokesFromBody(body, toolNameSanitizer, toolSchemas) {
+  const calls = [];
+  DSML_INVOKE_RE.lastIndex = 0;
+  let inv;
+  while ((inv = DSML_INVOKE_RE.exec(body)) !== null) {
+    const rawName = String(inv[1] || "").trim();
+    if (!rawName) continue;
+    const origName = toolNameSanitizer ? toolNameSanitizer.toOrig(rawName) : rawName;
+    const schemaProps =
+      toolSchemas && typeof toolSchemas.get === "function"
+        ? toolSchemas.get(origName)?.properties || toolSchemas.get(rawName)?.properties || null
+        : null;
+    const invBody = inv[2] || "";
+    const args = {};
+    DSML_PARAM_RE.lastIndex = 0;
+    let p;
+    while ((p = DSML_PARAM_RE.exec(invBody)) !== null) {
+      const pName = reconcileDsmlParamKey(String(p[1] || "").trim(), schemaProps);
+      const isStr = p[2] === "true";
+      const rawVal = p[3] ?? "";
+      if (!pName) continue;
+      if (isStr) {
+        args[pName] = rawVal;
+      } else {
+        const trimmed = rawVal.trim();
+        if (!trimmed) {
+          args[pName] = "";
+        } else {
+          try {
+            args[pName] = JSON.parse(trimmed);
+          } catch {
+            args[pName] = rawVal;
+          }
+        }
+      }
+    }
+    calls.push({
+      id: `dsml_${crypto.randomBytes(6).toString("hex")}`,
+      name: origName,
+      args,
+    });
+  }
+  return calls;
+}
+
+function extractDsmlToolCallsFromText(text, toolNameSanitizer = null, toolSchemas = null) {
+  const src = String(text || "");
+  if (!src || !DSML_TAG_MARKER_RE.test(src)) {
+    return { cleanText: src, toolCalls: [] };
+  }
+  const toolCalls = [];
+  DSML_CALLS_BLOCK_RE.lastIndex = 0;
+  let clean = src.replace(DSML_CALLS_BLOCK_RE, (_full, body) => {
+    toolCalls.push(...parseDsmlInvokesFromBody(body, toolNameSanitizer, toolSchemas));
+    return "";
+  });
+  if (DSML_TRAILING_OPEN_RE.test(clean)) {
+    clean = clean.replace(DSML_TRAILING_OPEN_RE, (_full, body) => {
+      toolCalls.push(...parseDsmlInvokesFromBody(body, toolNameSanitizer, toolSchemas));
+      return "";
+    });
+  }
+  return { cleanText: clean.trim(), toolCalls };
+}
+
+function findTrailingDsmlPrefixLen(str) {
+  const maxCheck = Math.min(str.length, 16);
+  for (let len = maxCheck; len >= 1; len -= 1) {
+    const tail = str.slice(-len);
+    if (tail[0] !== "<") continue;
+    const upper = tail.toUpperCase();
+    if (
+      "<|DSML|".startsWith(upper) ||
+      "<\uFF5CDSML\uFF5C".startsWith(upper) ||
+      (tail.length >= 7 && DSML_TAG_MARKER_RE.test(tail))
+    ) {
+      return len;
+    }
+  }
+  return 0;
+}
+
+function consumeStreamingDsmlText(deltaText, state, flush = false) {
+  const text = typeof deltaText === "string" ? deltaText : "";
+  if (!state.inDsml && !state.dsmlBuf && !flush && !text.includes("<")) {
+    return { emitText: text, toolCalls: [] };
+  }
+  state.dsmlBuf = (state.dsmlBuf || "") + text;
+  let emitText = "";
+  const toolCalls = [];
+
+  while (state.dsmlBuf) {
+    if (!state.inDsml) {
+      const openMatch = DSML_OPEN_CALLS_RE.exec(state.dsmlBuf);
+      if (openMatch) {
+        emitText += state.dsmlBuf.slice(0, openMatch.index);
+        state.dsmlBuf = state.dsmlBuf.slice(openMatch.index);
+        state.inDsml = true;
+        continue;
+      }
+      if (flush) {
+        emitText += state.dsmlBuf;
+        state.dsmlBuf = "";
+        break;
+      }
+      const holdLen = findTrailingDsmlPrefixLen(state.dsmlBuf);
+      if (holdLen > 0) {
+        emitText += state.dsmlBuf.slice(0, state.dsmlBuf.length - holdLen);
+        state.dsmlBuf = state.dsmlBuf.slice(state.dsmlBuf.length - holdLen);
+      } else {
+        emitText += state.dsmlBuf;
+        state.dsmlBuf = "";
+      }
+      break;
+    }
+
+    const closeMatch = DSML_CLOSE_CALLS_RE.exec(state.dsmlBuf);
+    if (closeMatch) {
+      const endIdx = closeMatch.index + closeMatch[0].length;
+      const block = state.dsmlBuf.slice(0, endIdx);
+      const parsed = extractDsmlToolCallsFromText(block, state.toolNameSanitizer || null, state.toolSchemas || null);
+      if (parsed.cleanText) emitText += parsed.cleanText;
+      if (parsed.toolCalls.length > 0) toolCalls.push(...parsed.toolCalls);
+      state.dsmlBuf = state.dsmlBuf.slice(endIdx);
+      state.inDsml = false;
+      continue;
+    }
+    if (flush) {
+      const parsed = extractDsmlToolCallsFromText(
+        state.dsmlBuf,
+        state.toolNameSanitizer || null,
+        state.toolSchemas || null
+      );
+      if (parsed.cleanText) emitText += parsed.cleanText;
+      if (parsed.toolCalls.length > 0) toolCalls.push(...parsed.toolCalls);
+      state.dsmlBuf = "";
+      state.inDsml = false;
+    }
+    break;
+  }
+
+  return { emitText, toolCalls };
 }
 
 const THINKING_LEVELS = ["off", "low", "medium", "high", "max"];
@@ -2799,6 +3007,17 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
       payload.tool_choice = { type: "auto" };
     }
   }
+  if (tools.length > 0) {
+    const schemaMap = new Map();
+    for (const t of tools) {
+      if (t?.name && t?.parameters) schemaMap.set(t.name, t.parameters);
+    }
+    Object.defineProperty(payload, "__toolSchemas", {
+      value: schemaMap,
+      enumerable: false,
+      configurable: true,
+    });
+  }
   if (toolNameSanitizer.hasRemaps) {
     Object.defineProperty(payload, "__toolNameMap", {
       value: toolNameSanitizer,
@@ -2884,6 +3103,19 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
         jsonBuf: "",
         initialInput,
       });
+      return null;
+    }
+    if (block && block.type === "thinking" && typeof block.thinking === "string" && block.thinking) {
+      const extraStart = state.modelVersion ? { modelVersion: state.modelVersion } : {};
+      return makeGeminiSseFrame([{ text: block.thinking, thought: true }], extraStart);
+    }
+    if (block && block.type === "text" && typeof block.text === "string" && block.text) {
+      const extraStart = state.modelVersion ? { modelVersion: state.modelVersion } : {};
+      const res = consumeStreamingDsmlText(block.text, state, false);
+      const parts = [];
+      if (res.emitText) parts.push({ text: res.emitText });
+      for (const fc of res.toolCalls) parts.push({ functionCall: fc });
+      return parts.length > 0 ? makeGeminiSseFrame(parts, extraStart) : null;
     }
     return null;
   }
@@ -2896,8 +3128,15 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
     if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
       return makeGeminiSseFrame([{ text: delta.thinking, thought: true }], extraBase);
     }
+    if (delta.type === "signature_delta" && typeof delta.signature === "string" && delta.signature) {
+      return makeGeminiSseFrame([{ text: "", thought: true, thoughtSignature: delta.signature }], extraBase);
+    }
     if (delta.type === "text_delta" && typeof delta.text === "string") {
-      return makeGeminiSseFrame([{ text: delta.text }], extraBase);
+      const res = consumeStreamingDsmlText(delta.text, state, false);
+      const parts = [];
+      if (res.emitText) parts.push({ text: res.emitText });
+      for (const fc of res.toolCalls) parts.push({ functionCall: fc });
+      return parts.length > 0 ? makeGeminiSseFrame(parts, extraBase) : null;
     }
     if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
       const tb = state.toolBlocks.get(payload.index);
@@ -2933,10 +3172,15 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
         extraBase
       );
     }
-    return null;
+    const flushed = consumeStreamingDsmlText("", state, true);
+    const parts = [];
+    if (flushed.emitText) parts.push({ text: flushed.emitText });
+    for (const fc of flushed.toolCalls) parts.push({ functionCall: fc });
+    return parts.length > 0 ? makeGeminiSseFrame(parts, extraBase) : null;
   }
 
   if (evType === "message_delta") {
+    const flushed = consumeStreamingDsmlText("", state, true);
     const stop = payload.delta?.stop_reason;
     const finishReason = stop === "tool_use" ? "STOP" : stop === "max_tokens" ? "MAX_TOKENS" : "STOP";
     const u = payload.usage || null;
@@ -2965,21 +3209,35 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
         totalTokens: usage.totalTokenCount,
       };
     }
-    return makeGeminiSseFrame([{ text: "" }], { finishReason, usageMetadata: usage, ...extraBase });
+    const parts = [];
+    if (flushed.emitText) parts.push({ text: flushed.emitText });
+    for (const fc of flushed.toolCalls) parts.push({ functionCall: fc });
+    if (parts.length === 0) parts.push({ text: "" });
+    return makeGeminiSseFrame(parts, { finishReason, usageMetadata: usage, ...extraBase });
   }
 
   return null;
 }
 
-function anthropicResponseToGemini(respObj, modelId = "", toolNameSanitizer = null) {
+function anthropicResponseToGemini(respObj, modelId = "", toolNameSanitizer = null, toolSchemas = null) {
   const parts = [];
   const blocks = Array.isArray(respObj?.content) ? respObj.content : [];
   for (const block of blocks) {
     if (!block || typeof block !== "object") continue;
     if (block.type === "thinking" && typeof block.thinking === "string") {
-      parts.push({ text: block.thinking, thought: true });
+      const part = { text: block.thinking, thought: true };
+      if (typeof block.signature === "string" && block.signature) {
+        part.thoughtSignature = block.signature;
+      }
+      parts.push(part);
     } else if (block.type === "text" && typeof block.text === "string") {
-      parts.push({ text: block.text });
+      if (DSML_TAG_MARKER_RE.test(block.text)) {
+        const parsed = extractDsmlToolCallsFromText(block.text, toolNameSanitizer, toolSchemas);
+        if (parsed.cleanText) parts.push({ text: parsed.cleanText });
+        for (const fc of parsed.toolCalls) parts.push({ functionCall: fc });
+      } else {
+        parts.push({ text: block.text });
+      }
     } else if (block.type === "tool_use" && block.name) {
       parts.push({
         functionCall: {
@@ -3186,6 +3444,17 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
   } else if (fcMode === "NONE") {
     payload.tool_choice = "none";
   }
+  if (tools.length > 0) {
+    const schemaMap = new Map();
+    for (const t of tools) {
+      if (t?.name && t?.parameters) schemaMap.set(t.name, t.parameters);
+    }
+    Object.defineProperty(payload, "__toolSchemas", {
+      value: schemaMap,
+      enumerable: false,
+      configurable: true,
+    });
+  }
   if (toolNameSanitizer.hasRemaps) {
     Object.defineProperty(payload, "__toolNameMap", {
       value: toolNameSanitizer,
@@ -3234,7 +3503,9 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
     parts.push({ text: delta.reasoning_content, thought: true });
   }
   if (typeof delta.content === "string" && delta.content) {
-    parts.push({ text: delta.content });
+    const res = consumeStreamingDsmlText(delta.content, state, false);
+    if (res.emitText) parts.push({ text: res.emitText });
+    for (const fc of res.toolCalls) parts.push({ functionCall: fc });
   }
   if (Array.isArray(delta.tool_calls)) {
     for (const tc of delta.tool_calls) {
@@ -3248,6 +3519,9 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
   }
 
   if (choice.finish_reason) {
+    const flushed = consumeStreamingDsmlText("", state, true);
+    if (flushed.emitText) parts.push({ text: flushed.emitText });
+    for (const fc of flushed.toolCalls) parts.push({ functionCall: fc });
     for (const [, tc] of state.toolCalls.entries()) {
       let args = {};
       if (tc.argsBuf.trim()) {
@@ -3297,7 +3571,7 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
   return makeGeminiSseFrame(parts, extraBase);
 }
 
-function openAIResponseToGemini(respObj, modelId = "", toolNameSanitizer = null) {
+function openAIResponseToGemini(respObj, modelId = "", toolNameSanitizer = null, toolSchemas = null) {
   const choice = Array.isArray(respObj?.choices) ? respObj.choices[0] : null;
   const msg = choice?.message || {};
   const parts = [];
@@ -3305,7 +3579,13 @@ function openAIResponseToGemini(respObj, modelId = "", toolNameSanitizer = null)
     parts.push({ text: msg.reasoning_content, thought: true });
   }
   if (typeof msg.content === "string" && msg.content) {
-    parts.push({ text: msg.content });
+    if (DSML_TAG_MARKER_RE.test(msg.content)) {
+      const parsed = extractDsmlToolCallsFromText(msg.content, toolNameSanitizer, toolSchemas);
+      if (parsed.cleanText) parts.push({ text: parsed.cleanText });
+      for (const fc of parsed.toolCalls) parts.push({ functionCall: fc });
+    } else {
+      parts.push({ text: msg.content });
+    }
   }
   if (Array.isArray(msg.tool_calls)) {
     for (const tc of msg.tool_calls) {
@@ -3899,7 +4179,9 @@ async function handleMinimaxProxyRequest({
 
   const resolvedModelId = normalizeMinimaxModelId(modelId);
   const effectiveThinkingLevel =
-    normalizeThinkingLevel(thinkingLevel) || getDefaultThinkingLevel(persona, resolvedModelId);
+    normalizeThinkingLevel(thinkingLevel) ||
+    extractGeminiThinkingLevel(reqObj) ||
+    getDefaultThinkingLevel(persona, resolvedModelId);
   if (authMode === "oauth" && accessToken) {
     protocol = "anthropic";
     const profile = toolCompat.getWireProfile("minimax-code", {
@@ -4257,14 +4539,15 @@ async function handleMinimaxProxyRequest({
   }
 
   const toolNameSanitizer = upstreamBody?.__toolNameMap || null;
+  const toolSchemas = upstreamBody?.__toolSchemas || null;
 
   if (!isStream) {
     try {
       const json = await upstreamResp.json();
       const converted =
         protocol === "anthropic"
-          ? anthropicResponseToGemini(json, resolvedModelId, toolNameSanitizer)
-          : openAIResponseToGemini(json, resolvedModelId, toolNameSanitizer);
+          ? anthropicResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas)
+          : openAIResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas);
       const um = converted?.response?.usageMetadata;
       const usage = um
         ? {
@@ -4306,7 +4589,7 @@ async function handleMinimaxProxyRequest({
     });
   }
 
-  const state = { modelVersion: resolvedModelId, toolNameSanitizer };
+  const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas };
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -5743,7 +6026,7 @@ async function handleClaudeProxyRequest({
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
   });
-  const state = { modelVersion: resolvedModelId, toolNameSanitizer };
+  const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas };
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -6464,7 +6747,7 @@ async function handleOpencodeProxyRequest({
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
   });
-  const state = { modelVersion: resolvedModelId, toolNameSanitizer };
+  const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas };
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -6589,6 +6872,8 @@ module.exports = {
   isTransientEdgeHtml400,
   sanitizeUpstreamBodyFor2013,
   createToolNameSanitizer,
+  extractDsmlToolCallsFromText,
+  extractGeminiThinkingLevel,
   stringifyWafSafeJson,
   stringifyWafSafeJsonDeep,
   windBackWafBlockedPayload,
