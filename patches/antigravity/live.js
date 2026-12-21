@@ -3403,10 +3403,9 @@
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.className = "agy-acct-edit-btn";
-    editBtn.title = "Edit nickname";
-    editBtn.setAttribute("aria-label", "Edit nickname");
-    editBtn.innerHTML =
-      '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11.4 2.6a1.4 1.4 0 0 1 2 2L5.6 12.4 2.5 13.5l1.1-3.1z"/></svg>';
+    editBtn.title = "Rename";
+    editBtn.setAttribute("aria-label", "Rename");
+    editBtn.textContent = "Rename";
 
     const startNicknameEdit = () => {
       if (nameLine.dataset.editing === "true") return;
@@ -3415,10 +3414,10 @@
       const input = document.createElement("input");
       input.type = "text";
       input.className = "agy-acct-nick-input";
-      input.placeholder = "Nickname (empty to reset)";
+      input.placeholder = "Enter name (empty to reset)";
       input.maxLength = 64;
-      input.value = getProfileNickname(profile);
-      input.setAttribute("aria-label", `Nickname for ${rawEmail || displayLabel}`);
+      input.value = getProfileNickname(profile) || rawEmail || displayLabel;
+      input.setAttribute("aria-label", `Rename ${rawEmail || displayLabel}`);
       let finished = false;
       const restore = () => {
         delete nameLine.dataset.editing;
@@ -3432,7 +3431,10 @@
         const current = getProfileNickname(profile);
         restore();
         if (next === current) return;
-        void saveProfileNicknameFromUi(profile, next, opts);
+        if (!current && (next === rawEmail || next === displayLabel)) return;
+        const toSave = next === rawEmail ? "" : next;
+        if (toSave === current) return;
+        void saveProfileNicknameFromUi(profile, toSave, opts);
       };
       const cancel = () => {
         if (finished) return;

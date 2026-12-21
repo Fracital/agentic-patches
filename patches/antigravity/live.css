@@ -4245,9 +4245,12 @@ html.light #agy-settings-accounts-view {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
+  height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   border: 0;
   border-radius: 4px;
   background: transparent;
