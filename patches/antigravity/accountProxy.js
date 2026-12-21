@@ -2004,6 +2004,7 @@ function buildDecoupledSessionToken() {
     id_token_email: DECOUPLED_SESSION_EMAIL,
     writer_id: "agy-decoupled-darcy-reed",
     agy_decoupled_session: true,
+    aicode_scope_sign_out_attempted_at: Math.floor(Date.now() / 1000),
   };
 }
 
@@ -2088,18 +2089,55 @@ function restoreStockSessionToken() {
     return { ok: false, action: "error", error: String(err?.message || err), files: [] };
   }
 
-  const needsReplacing = (file) => {
+  const hasAicodeStamp = (obj) => {
+    const val = Number(obj?.aicode_scope_sign_out_attempted_at);
+    return Number.isFinite(val) && val > 0;
+  };
+  const nowSec = Math.floor(Date.now() / 1000);
+  const targetsToReplace = [];
+  const stampedFiles = [];
+  const existingStamps = new Map();
+
+  for (const name of DECOUPLED_TOKEN_FILENAMES) {
+    const file = path.join(geminiDir, name);
+    let parsed = null;
+    let shouldReplace = false;
     try {
       const raw = fs.readFileSync(file, "utf8");
-      if (!raw.trim()) return true;
-      const parsed = JSON.parse(raw);
-      return isDecoupledSessionToken(parsed) || isSignedOutTokenStub(parsed);
+      if (!raw.trim()) {
+        shouldReplace = true;
+      } else {
+        parsed = JSON.parse(raw);
+        if (hasAicodeStamp(parsed)) {
+          existingStamps.set(file, Math.floor(Number(parsed.aicode_scope_sign_out_attempted_at)));
+        }
+        if (isDecoupledSessionToken(parsed) || isSignedOutTokenStub(parsed)) {
+          shouldReplace = true;
+        }
+      }
     } catch (err) {
-      return !err || err.code === "ENOENT" || err instanceof SyntaxError;
+      if (!err || err.code === "ENOENT" || err instanceof SyntaxError) {
+        shouldReplace = true;
+      }
     }
-  };
-  const targets = DECOUPLED_TOKEN_FILENAMES.map((n) => path.join(geminiDir, n)).filter(needsReplacing);
-  if (targets.length === 0) return { ok: true, action: "already-real", files: [] };
+    if (shouldReplace) {
+      targetsToReplace.push(file);
+    } else if (parsed && typeof parsed === "object" && !hasAicodeStamp(parsed)) {
+      // Pooled Google OAuth tokens lack the aicode scope; without this timestamp,
+      // language_server forces a sign-out on startup and traps the app on the sign-in screen.
+      try {
+        writeJsonAtomic(file, { ...parsed, aicode_scope_sign_out_attempted_at: nowSec }, 0o600);
+        stampedFiles.push(file);
+      } catch (err) {
+        return { ok: false, action: "error", error: String(err?.message || err), files: stampedFiles };
+      }
+    }
+  }
+  if (targetsToReplace.length === 0) {
+    return stampedFiles.length > 0
+      ? { ok: true, action: "stamped", files: stampedFiles }
+      : { ok: true, action: "already-real", files: [] };
+  }
 
   const profilesDir = getProfilesSnapshotDir();
   const state = readJsonSafe(getAccountStateFile(), {}) || {};
@@ -2153,10 +2191,11 @@ function restoreStockSessionToken() {
   }
   if (!real) return { ok: false, action: "no-real-credentials", files: [] };
 
-  const files = [];
-  for (const target of targets) {
+  const files = [...stampedFiles];
+  for (const target of targetsToReplace) {
     try {
-      writeJsonAtomic(target, real, 0o600);
+      const stamp = existingStamps.get(target) || (hasAicodeStamp(real) ? Math.floor(Number(real.aicode_scope_sign_out_attempted_at)) : nowSec);
+      writeJsonAtomic(target, { ...real, aicode_scope_sign_out_attempted_at: stamp }, 0o600);
       files.push(target);
     } catch (err) {
       return { ok: false, action: "error", error: String(err?.message || err), from, files };

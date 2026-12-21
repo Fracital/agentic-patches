@@ -198,8 +198,23 @@ test("restoreStockSessionToken swaps the placeholder for the active profile's re
         const obj = JSON.parse(fs.readFileSync(path.join(gem, name), "utf8"));
         assert.equal(obj.token.access_token, "real-access", name);
         assert.equal(proxy.isDecoupledSessionToken(obj), false, name);
+        assert.ok(Number.isInteger(obj.aicode_scope_sign_out_attempted_at) && obj.aicode_scope_sign_out_attempted_at > 0, name);
       }
       assert.equal(proxy.restoreStockSessionToken().action, "already-real", "second run is a no-op");
+
+      // Existing real token without aicode_scope_sign_out_attempted_at gets stamped in place without changing its token.
+      const existingPath = path.join(gem, "jetski-standalone-oauth-token");
+      fs.writeFileSync(
+        existingPath,
+        JSON.stringify({ token: { access_token: "keep-this-token", refresh_token: "r" }, auth_method: "consumer" })
+      );
+      const stampRes = proxy.restoreStockSessionToken();
+      assert.equal(stampRes.ok, true);
+      assert.equal(stampRes.action, "stamped");
+      const stampedObj = JSON.parse(fs.readFileSync(existingPath, "utf8"));
+      assert.equal(stampedObj.token.access_token, "keep-this-token");
+      assert.ok(Number.isInteger(stampedObj.aicode_scope_sign_out_attempted_at) && stampedObj.aicode_scope_sign_out_attempted_at > 0);
+      assert.equal(proxy.restoreStockSessionToken().action, "already-real", "after stamping, next run is a no-op");
     });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
