@@ -3114,12 +3114,14 @@ class AccountProxyManager {
     if (target) {
       this.disabledProfiles.delete(target);
       this.cooldowns.delete(target);
+      this.suspended.delete(target);
     }
     for (const entry of allRaw) {
       const ek = getProfileEmailDisableKey(entry);
       if (ek && emailKeysToEnable.has(ek)) {
         this.disabledProfiles.delete(entry.name);
         this.cooldowns.delete(entry.name);
+        this.suspended.delete(entry.name);
       }
     }
 
@@ -4699,6 +4701,7 @@ class AccountProxyManager {
 
     if (opts.clearCooldown !== false) {
       this.cooldowns.delete(target);
+      this.suspended.delete(target);
     }
     this.activeProfileOverride = target;
     this.saveProxyState();

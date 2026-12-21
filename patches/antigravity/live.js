@@ -3498,20 +3498,24 @@
     toggle.checked = inPool;
     toggle.setAttribute("aria-checked", inPool ? "true" : "false");
     toggle.setAttribute("aria-label", `${inPool ? "Disable" : "Enable"} ${label}`);
-    toggle.title = suspended
-      ? "Suspended by the provider, cannot be toggled"
-      : inPool
-        ? "In pool. Turn off to stop using this account."
-        : "Off. Turn on to use this account.";
+    toggle.title =
+      suspended && !inPool
+        ? "Marked suspended; turn on to clear suspension and retry this account."
+        : inPool
+          ? "In pool. Turn off to stop using this account."
+          : "Off. Turn on to use this account.";
     const canEnable = typeof bridge?.enableProfile === "function" || typeof bridge?.switchProfile === "function";
     const canDisable = typeof bridge?.disableProfile === "function" || typeof bridge?.switchProfile === "function";
-    toggle.disabled = inPool ? !canDisable : suspended || !canEnable;
+    toggle.disabled = inPool ? !canDisable : !canEnable;
     sw.addEventListener("click", (ev) => ev.stopPropagation());
     toggle.addEventListener("click", (ev) => ev.stopPropagation());
     toggle.addEventListener("change", async () => {
       const next = Boolean(toggle.checked);
       toggle.setAttribute("aria-checked", next ? "true" : "false");
-      applyOptimisticProfileMutation(profile, next ? { inPool: true } : { inPool: false, active: false });
+      applyOptimisticProfileMutation(
+        profile,
+        next ? { inPool: true, suspended: false } : { inPool: false, active: false }
+      );
       if (opts.onMutate) opts.onMutate(true);
       if (next) {
         const on =
@@ -3562,12 +3566,12 @@
     });
     row.appendChild(rmBtn);
 
-    if (inPool && !suspended && typeof bridge?.switchProfile === "function") {
+    if (inPool && typeof bridge?.switchProfile === "function") {
       row.dataset.clickable = "true";
       row.title = isAutoSwitchOn() ? "Make this the active account" : "Use only this account";
       row.addEventListener("click", async () => {
         if (row.dataset.editing === "true") return;
-        applyOptimisticProfileMutation(profile, { active: true });
+        applyOptimisticProfileMutation(profile, { active: true, suspended: false });
         if (opts.onMutate) opts.onMutate(true);
         await runProfileBridgeCall(profile, () => bridge.switchProfile(profile.name), opts, "Failed to switch account");
       });
