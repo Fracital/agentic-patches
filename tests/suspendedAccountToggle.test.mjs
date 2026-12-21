@@ -13,7 +13,11 @@ const {
   buildCombinedQuotaResponse,
   mergeAvailableModelsQuota,
 } = require("../patches/antigravity/accountProxy.js");
-const { consumeStreamingDsmlText, extractDsmlToolCallsFromText } = require("../patches/antigravity/personaMod.js");
+const {
+  consumeStreamingDsmlText,
+  extractDsmlToolCallsFromText,
+  createTokenmaxxingManager,
+} = require("../patches/antigravity/personaMod.js");
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const LIVE_JS = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
@@ -365,4 +369,65 @@ test("renderMenu includes View Usage submenu populated by enhanceOpenUsagePopup"
   assert.match(LIVE_JS, /querySelectorAll\('\[data-agy-usage-host="sidebar-menu"\]'\)/);
   assert.match(LIVE_JS, /if \(menuOpen\) enhanceOpenUsagePopup\(\);/);
   assert.doesNotMatch(LIVE_JS, /agy-menu-weekly-rings/);
+});
+
+test("createTokenmaxxingManager deduplicates nameless config.json duplicate sharing the same deviceId", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tm-dedupe-"));
+  try {
+    const configPath = path.join(dir, "config.json");
+    const accountsPath = path.join(dir, "tokenmaxxing-accounts.json");
+    const usageLogPath = path.join(dir, "usage.jsonl");
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        apiUrl: "https://api.tokenmaxxing.sh",
+        wwwUrl: "https://tokenmaxxing.sh",
+        deviceId: "dev-1",
+        token: "tok-old",
+      })
+    );
+    fs.writeFileSync(
+      accountsPath,
+      JSON.stringify({
+        version: 1,
+        activeId: "tm_old",
+        accounts: [
+          {
+            id: "tm_named",
+            login: "e9x",
+            name: "Susshi",
+            email: "",
+            apiUrl: "https://api.tokenmaxxing.sh",
+            wwwUrl: "https://tokenmaxxing.sh",
+            deviceId: "dev-1",
+            token: "tok-new",
+            updatedAtMs: 1000,
+          },
+          {
+            id: "tm_old",
+            login: "",
+            name: "",
+            email: "",
+            apiUrl: "https://api.tokenmaxxing.sh",
+            wwwUrl: "https://tokenmaxxing.sh",
+            deviceId: "dev-1",
+            token: "tok-old",
+            updatedAtMs: 2000,
+          },
+        ],
+      })
+    );
+    const mgr = createTokenmaxxingManager({ configPath, accountsPath, usageLogPath });
+    const first = mgr.listAccounts();
+    assert.equal(first.accounts.length, 1);
+    assert.equal(first.accounts[0].id, "tm_named");
+    assert.equal(first.accounts[0].login, "e9x");
+    assert.equal(first.accounts[0].active, true);
+
+    const second = mgr.listAccounts();
+    assert.equal(second.accounts.length, 1);
+    assert.equal(second.accounts[0].id, "tm_named");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

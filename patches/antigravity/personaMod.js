@@ -6233,6 +6233,9 @@ function createTokenmaxxingManager({
     const bl = String(b.login || "").trim().toLowerCase();
     if (al && bl && al === bl) return true;
     if (a.token && b.token && a.token === b.token) return true;
+    const ad = String(a.deviceId || "").trim().toLowerCase();
+    const bd = String(b.deviceId || "").trim().toLowerCase();
+    if (ad && bd && ad === bd && !(al && bl && al !== bl)) return true;
     return false;
   }
 
@@ -6282,16 +6285,30 @@ function createTokenmaxxingManager({
         deduped.push(raw);
       } else {
         const prev = deduped[idx];
-        const newer = (Number(raw.updatedAtMs) || 0) >= (Number(prev.updatedAtMs) || 0) ? raw : prev;
-        const older = newer === raw ? prev : raw;
+        const prevHasLogin = Boolean(String(prev.login || "").trim());
+        const rawHasLogin = Boolean(String(raw.login || "").trim());
+        let primary = prev;
+        let secondary = raw;
+        if (rawHasLogin !== prevHasLogin) {
+          primary = rawHasLogin ? raw : prev;
+          secondary = rawHasLogin ? prev : raw;
+        } else if ((Number(raw.updatedAtMs) || 0) > (Number(prev.updatedAtMs) || 0)) {
+          primary = raw;
+          secondary = prev;
+        }
+        const mergedId = primary.id || prev.id;
         deduped[idx] = {
-          ...older,
-          ...newer,
-          id: prev.id,
-          login: newer.login || older.login || "",
-          name: newer.name || older.name || "",
-          email: newer.email || older.email || "",
+          ...secondary,
+          ...primary,
+          id: mergedId,
+          token: primary.token || secondary.token,
+          login: primary.login || secondary.login || "",
+          name: primary.name || secondary.name || "",
+          email: primary.email || secondary.email || "",
         };
+        if (store.activeId === secondary.id && secondary.id !== mergedId) {
+          store.activeId = mergedId;
+        }
         changed = true;
       }
     }
@@ -6299,7 +6316,9 @@ function createTokenmaxxingManager({
 
     const cfg = readTokenmaxxingConfig(configPath);
     if (cfg?.token) {
-      const existing = store.accounts.find((a) => a.token === cfg.token);
+      const existing = store.accounts.find((a) =>
+        tmAccountsMatch(a, { token: cfg.token, deviceId: cfg.deviceId || "" })
+      );
       if (!existing) {
         const candidate = {
           id: makeTmAccountId({ token: cfg.token }),
