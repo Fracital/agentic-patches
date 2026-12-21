@@ -7889,12 +7889,11 @@ html.light [data-agy-role="composer"] [data-placeholder]::before {
 }
 
 [data-agy-debug-bar="1"][data-agy-debug-docked="composer"] {
-  margin: 0;
-  padding: 6px 12px;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  border-radius: calc(var(--nux-radius-lg, 16px) - 1px) calc(var(--nux-radius-lg, 16px) - 1px) 0 0;
-  background: transparent;
+  margin: 0 0 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl, 12px);
+  background: var(--card);
   color: var(--foreground);
   box-shadow: none;
 }
@@ -8187,10 +8186,9 @@ body[data-theme="dark"] .agy-debug-event-status {
 html.agy-theme-dark [data-agy-debug-bar="1"][data-agy-debug-docked="composer"],
 body.vscode-dark [data-agy-debug-bar="1"][data-agy-debug-docked="composer"],
 body[data-theme="dark"] [data-agy-debug-bar="1"][data-agy-debug-docked="composer"] {
-  margin: 0;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: transparent;
+  margin: 0 0 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
 }
 
 html.agy-theme-light [data-agy-debug-bar="1"],
@@ -8202,10 +8200,9 @@ html.light [data-agy-debug-bar="1"] {
 
 html.agy-theme-light [data-agy-debug-bar="1"][data-agy-debug-docked="composer"],
 html.light [data-agy-debug-bar="1"][data-agy-debug-docked="composer"] {
-  margin: 0;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: transparent;
+  margin: 0 0 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
 }
 
 html.agy-theme-light [data-agy-debug-bar="1"][data-agy-debug-kind="retry"],

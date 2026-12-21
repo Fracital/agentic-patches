@@ -16270,7 +16270,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     return "";
   }
   const DEBUG_ERROR_SKIP_ANCESTOR_SELECTOR =
-    '.prose, .markdown, article, pre, code, textarea, input, select, [contenteditable="true"], [data-agy-debug-bar="1"], #agy-account-menu, #agy-browser-tabstrip, #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-setup-modal, #agy-add-account-modal';
+    '.prose, .markdown, article, pre, code, textarea, input, select, [contenteditable="true"], [data-agy-debug-bar="1"], [data-testid*="message" i], [data-testid*="user-message" i], [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"], [role="dialog"], [role="navigation"], #agy-account-menu, #agy-browser-tabstrip, #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-setup-modal, #agy-add-account-modal';
   const DEBUG_ERROR_NESTED_CONTENT_SELECTOR = ".prose, .markdown, article";
   const DEBUG_ERROR_RETRY_PATTERNS = [
     /\bmodel\s+unavailable\b[^\n]{0,120}\bretrying\b/i,
@@ -16544,6 +16544,11 @@ html.agy-custom-theme-active .agy-btn-primary {
       bar.setAttribute("data-agy-debug-kind", surface.kind || "error");
 
       const latest = cachedEvents.length > 0 ? cachedEvents[0] : null;
+      if (entry.surface?.kind !== "retry" && !latest && !fetchInFlight && !fetchError) {
+        bar.hidden = true;
+        return;
+      }
+      bar.hidden = false;
       const summaryText = latest
         ? formatDebugErrorSummary(latest)
         : fetchError
@@ -16843,6 +16848,8 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (!candidates || candidates.length === 0) return [];
       const rawMatches = [];
       const matchSet = new Set();
+      const NATIVE_ERROR_CARD_RE =
+        /\bagent\s+terminated\b|\bagent\s+crashed\b|\bsomething\s+went\s+wrong\b|\bA response attempt was discarded due to a generation error\b|\bOutput retries exhausted\b/i;
       for (let i = 0; i < candidates.length; i += 1) {
         const el = candidates[i];
         if (!el || el.hidden || el.getAttribute?.("aria-hidden") === "true") continue;
@@ -16852,6 +16859,12 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (!txt || txt.length < 4 || txt.length > 500) continue;
         const classified = classifyDebugErrorSurfaceText(txt);
         if (!classified.matched) continue;
+        const role = String(el.getAttribute?.("role") || "").toLowerCase();
+        const testId = String(el.getAttribute?.("data-testid") || "");
+        const hasAlertRole = role === "alert" || role === "status" || /(?:error|retry|banner|alert)/i.test(testId);
+        if (!hasAlertRole && classified.kind !== "retry" && !NATIVE_ERROR_CARD_RE.test(classified.text)) {
+          continue;
+        }
         rawMatches.push({ el, classified });
         matchSet.add(el);
       }
