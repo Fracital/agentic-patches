@@ -5162,17 +5162,18 @@ class AccountProxyManager {
 
     const rankCandidates = (list) =>
       [...list].sort((a, b) => {
-        const qa = this.getCachedQuotaScoreForFamily(a.name, family);
-        const qb = this.getCachedQuotaScoreForFamily(b.name, family);
-        const ta = quotaTier(qa);
-        const tb = quotaTier(qb);
-        if (ta !== tb) return ta - tb;
-
+        // Cooling accounts must never outrank non-cooling accounts due to stale cached quota.
         const ca = this.getCooldownUntil(a.name);
         const cb = this.getCooldownUntil(b.name);
         const aInCd = ca > 0 ? 1 : 0;
         const bInCd = cb > 0 ? 1 : 0;
         if (aInCd !== bInCd) return aInCd - bInCd;
+
+        const qa = this.getCachedQuotaScoreForFamily(a.name, family);
+        const qb = this.getCachedQuotaScoreForFamily(b.name, family);
+        const ta = quotaTier(qa);
+        const tb = quotaTier(qb);
+        if (ta !== tb) return ta - tb;
 
         if (a.name === activeName) return -1;
         if (b.name === activeName) return 1;
@@ -10158,6 +10159,8 @@ class AccountProxyManager {
         // Never poison the account's global/Gemini cooldown for a third-party-only limit.
         if (!isThirdPartyLimit && (!transientBurstMs || cdMs >= 5_000)) {
           this.setCooldown(profileName, Date.now() + cdMs);
+          this.quotaCache = null;
+          this.invalidateAvailableModelsCache();
         }
         const nextProfile = candidates[idx + 1];
         await this.switchProfile(nextProfile, { clearCooldown: false }).catch(() => {});
@@ -11001,23 +11004,28 @@ class AccountProxyManager {
 
       const nowMs = Date.now();
       const mergedModels = [...mergedModelsMap.values()]
-        .map((m) => ({
-          modelId: m.modelId,
-          bestRemainingFraction: m.bestRemainingFraction,
-          combinedRemainingFraction:
-            m.fractions.reduce((a, b) => a + b, 0) / Math.max(1, m.fractions.length),
-          bestAccount: m.bestAccount,
-          resetTime: pickEarliestResetTime(m.resetTimes, nowMs),
-          perAccount: m.perAccount,
-        }))
+        .map((m) => {
+          const sumFrac = m.fractions.reduce((a, b) => a + b, 0);
+          const cumulativeRemainingFraction = Math.max(0, Math.min(1, sumFrac));
+          return {
+            modelId: m.modelId,
+            bestRemainingFraction: m.bestRemainingFraction,
+            combinedRemainingFraction: sumFrac / Math.max(1, m.fractions.length),
+            cumulativeRemainingFraction,
+            bestAccount: m.bestAccount,
+            resetTime: pickEarliestResetTime(m.resetTimes, nowMs),
+            perAccount: m.perAccount,
+          };
+        })
         .sort((a, b) => a.modelId.localeCompare(b.modelId));
 
       const mergedGroups = [...mergedGroupsMap.values()].map((g) => ({
         displayName: g.displayName,
         description: g.description,
         buckets: [...g.buckets.values()].map((b) => {
-          const combinedRemainingFraction =
-            b.fractions.reduce((a, c) => a + c, 0) / Math.max(1, b.fractions.length);
+          const sumFrac = b.fractions.reduce((a, c) => a + c, 0);
+          const combinedRemainingFraction = sumFrac / Math.max(1, b.fractions.length);
+          const cumulativeRemainingFraction = Math.max(0, Math.min(1, sumFrac));
           const resetTime = pickEarliestResetTime(b.resetTimes, nowMs);
           const bucketObj = {
             bucketId: b.bucketId,
@@ -11025,6 +11033,7 @@ class AccountProxyManager {
             window: b.window,
             bestRemainingFraction: b.bestRemainingFraction,
             combinedRemainingFraction,
+            cumulativeRemainingFraction,
             bestAccount: b.bestAccount,
             resetTime,
             disabled: b.allDisabled && Object.keys(b.perAccount).length > 0,
@@ -12570,7 +12579,12 @@ function buildMergedBucketDescription(bucket, nowMs = Date.now()) {
         ? "5-hour limit"
         : (bucket.displayName || "limit").toLowerCase();
 
-  const frac = typeof bucket.combinedRemainingFraction === "number" ? bucket.combinedRemainingFraction : 1;
+  const frac =
+    typeof bucket.cumulativeRemainingFraction === "number"
+      ? bucket.cumulativeRemainingFraction
+      : typeof bucket.combinedRemainingFraction === "number"
+        ? bucket.combinedRemainingFraction
+        : 1;
   const resetStr = bucket.resetTime ? formatDurationUntil(bucket.resetTime, nowMs, false) : "";
 
   let lead;
@@ -12634,7 +12648,10 @@ function buildCombinedQuotaResponse(endpointKind, summary, nowMs = Date.now()) {
             window: b.window,
             resetTime: b.resetTime || undefined,
             description: desc || undefined,
-            remainingFraction: b.combinedRemainingFraction,
+            remainingFraction:
+              typeof b.cumulativeRemainingFraction === "number"
+                ? b.cumulativeRemainingFraction
+                : b.combinedRemainingFraction,
           };
           if (b.disabled) item.disabled = true;
           return item;
@@ -12655,9 +12672,11 @@ function buildCombinedQuotaResponse(endpointKind, summary, nowMs = Date.now()) {
         modelId: m.modelId,
         tokenType: "REQUESTS",
         remainingFraction:
-          typeof m.bestRemainingFraction === "number"
-            ? m.bestRemainingFraction
-            : m.combinedRemainingFraction,
+          typeof m.cumulativeRemainingFraction === "number"
+            ? m.cumulativeRemainingFraction
+            : typeof m.bestRemainingFraction === "number"
+              ? m.bestRemainingFraction
+              : m.combinedRemainingFraction,
         resetTime: m.resetTime || undefined,
       });
     }
@@ -12689,9 +12708,11 @@ function mergeAvailableModelsQuota(payload, summary) {
     const weekly = (g.buckets || []).find((b) => b.window === "weekly") || (g.buckets || [])[0];
     if (!weekly) continue;
     const best =
-      typeof weekly.bestRemainingFraction === "number"
-        ? weekly.bestRemainingFraction
-        : weekly.combinedRemainingFraction;
+      typeof weekly.cumulativeRemainingFraction === "number"
+        ? weekly.cumulativeRemainingFraction
+        : typeof weekly.bestRemainingFraction === "number"
+          ? weekly.bestRemainingFraction
+          : weekly.combinedRemainingFraction;
     const entry = { frac: best, resetTime: weekly.resetTime || null };
     if (name.includes("gemini")) bestGemini = entry;
     else if (name.includes("claude") || name.includes("gpt")) bestThirdParty = entry;
@@ -12713,9 +12734,11 @@ function mergeAvailableModelsQuota(payload, summary) {
 
     if (mEntry) {
       const cand =
-        typeof mEntry.bestRemainingFraction === "number"
-          ? mEntry.bestRemainingFraction
-          : mEntry.combinedRemainingFraction;
+        typeof mEntry.cumulativeRemainingFraction === "number"
+          ? mEntry.cumulativeRemainingFraction
+          : typeof mEntry.bestRemainingFraction === "number"
+            ? mEntry.bestRemainingFraction
+            : mEntry.combinedRemainingFraction;
       if (typeof cand === "number" && cand > bestFrac) {
         bestFrac = cand;
         const bestAcctInfo = mEntry.bestAccount ? mEntry.perAccount?.[mEntry.bestAccount] : null;

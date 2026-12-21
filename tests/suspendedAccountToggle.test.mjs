@@ -7,7 +7,12 @@ import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const { AccountProxyManager, isSuspendedAccountResponse } = require("../patches/antigravity/accountProxy.js");
+const {
+  AccountProxyManager,
+  isSuspendedAccountResponse,
+  buildCombinedQuotaResponse,
+  mergeAvailableModelsQuota,
+} = require("../patches/antigravity/accountProxy.js");
 const { consumeStreamingDsmlText, extractDsmlToolCallsFromText } = require("../patches/antigravity/personaMod.js");
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
@@ -241,5 +246,75 @@ test("resolveGoogleOAuthClient prefers 1071006060591 clientId over index 1 when 
     const pair = mgr.resolveGoogleOAuthClient();
     assert.equal(pair.clientId, "1071006060591-real.apps.googleusercontent.com");
     assert.equal(pair.clientSecret, "sec1");
+  });
+});
+
+test("buildCombinedQuotaResponse and mergeAvailableModelsQuota use cumulative quota and chooseCandidateOrder prefers non-cooling accounts", async () => {
+  const summary = {
+    accounts: [{ name: "a" }, { name: "b" }],
+    mergedGroups: [
+      {
+        displayName: "Gemini",
+        description: "",
+        buckets: [
+          {
+            bucketId: "weekly",
+            displayName: "Weekly",
+            window: "weekly",
+            bestRemainingFraction: 0.5,
+            combinedRemainingFraction: 0.45,
+            cumulativeRemainingFraction: 0.9,
+            perAccount: {
+              a: { remainingFraction: 0.4 },
+              b: { remainingFraction: 0.5 },
+            },
+          },
+        ],
+      },
+    ],
+    mergedModels: [
+      {
+        modelId: "gemini-4-neon-medium",
+        bestRemainingFraction: 0.5,
+        combinedRemainingFraction: 0.25,
+        cumulativeRemainingFraction: 0.9,
+      },
+    ],
+  };
+
+  const summaryResp = buildCombinedQuotaResponse("summary", summary, Date.now());
+  assert.equal(summaryResp.groups[0].buckets[0].remainingFraction, 0.9);
+
+  const quotaResp = buildCombinedQuotaResponse("quota", summary, Date.now());
+  assert.equal(quotaResp.buckets[0].remainingFraction, 0.9);
+
+  const modelsPayload = {
+    models: {
+      "gemini-4-neon-medium": {
+        quotaInfo: { remainingFraction: 0.1 },
+      },
+    },
+  };
+  const merged = mergeAvailableModelsQuota(modelsPayload, summary);
+  assert.equal(merged.models["gemini-4-neon-medium"].quotaInfo.remainingFraction, 0.9);
+
+  await withIsolatedProfileEnv(async ({ stateDir }) => {
+    const freshDir = path.join(stateDir, "profiles", "fresh-acct");
+    fs.mkdirSync(freshDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(freshDir, "jetski-standalone-oauth-token"),
+      JSON.stringify({
+        email: "fresh@gmail.com",
+        access_token: "tok-fresh",
+        refresh_token: "ref-fresh",
+        expiry_date: Date.now() + 3600_000,
+      })
+    );
+    const mgr = new AccountProxyManager();
+    mgr.setCooldown("dingallen47", Date.now() + 3600_000);
+    mgr.getCachedQuotaScoreForFamily = (name) => (name === "dingallen47" ? 0.8 : null);
+    const order = mgr.chooseCandidateOrder("gemini");
+    assert.equal(order[0], "fresh-acct");
+    assert.equal(order[1], "dingallen47");
   });
 });
