@@ -4590,9 +4590,10 @@
     titleWrap.appendChild(subtitle);
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
-    closeBtn.className = "agy-bg-seg-btn";
-    closeBtn.textContent = "Close";
+    closeBtn.className = "agy-add-modal-close";
     closeBtn.setAttribute("aria-label", "Close Add Account dialog");
+    closeBtn.innerHTML =
+      '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
     closeBtn.addEventListener("click", () => {
       stopPoll();
       closeAddAccountModal();
@@ -4602,26 +4603,48 @@
     modal.appendChild(top);
 
     const statusMsg = document.createElement("div");
-    statusMsg.className = "agy-status-msg";
+    statusMsg.className = "agy-status-msg agy-add-acct-status";
     statusMsg.style.display = "none";
+    const formatFriendlyAuthStatus = (raw) =>
+      String(raw || "")
+        .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "")
+        .replace(/^Error:\s*/i, "")
+        .trim();
     const showStatus = (msg, isErr = false) => {
-      statusMsg.style.display = msg ? "block" : "none";
-      statusMsg.style.color = isErr ? "var(--agy-m3-error, #d93025)" : "inherit";
-      statusMsg.textContent = msg || "";
+      const cleaned = formatFriendlyAuthStatus(msg);
+      statusMsg.style.display = cleaned ? "block" : "none";
+      statusMsg.setAttribute("data-error", isErr ? "1" : "0");
+      statusMsg.textContent = cleaned;
+    };
+
+    const TOKENMAXXING_LOGO_SVG =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg>';
+
+    const buildOAuthProviderButton = (label, logoSvg, isPrimary = false) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `${isPrimary ? "agy-btn-primary" : "agy-btn-secondary"} agy-oauth-btn`;
+      const iconEl = document.createElement("span");
+      iconEl.className = "agy-oauth-btn-icon";
+      iconEl.setAttribute("aria-hidden", "true");
+      iconEl.innerHTML = typeof uniqueLogoSvg === "function" ? uniqueLogoSvg(logoSvg) : logoSvg;
+      const lblEl = document.createElement("span");
+      lblEl.className = "agy-oauth-btn-label";
+      lblEl.textContent = label;
+      const chevEl = document.createElement("span");
+      chevEl.className = "agy-oauth-btn-chev";
+      chevEl.setAttribute("aria-hidden", "true");
+      chevEl.innerHTML = typeof RIGHT_CHEVRON_SVG === "string" ? RIGHT_CHEVRON_SVG : "";
+      btn.appendChild(iconEl);
+      btn.appendChild(lblEl);
+      btn.appendChild(chevEl);
+      return btn;
     };
 
     const btnCol = document.createElement("div");
-    btnCol.style.display = "flex";
-    btnCol.style.flexDirection = "column";
-    btnCol.style.gap = "10px";
-    btnCol.style.marginTop = "12px";
+    btnCol.className = "agy-oauth-btn-col";
 
-    const geminiBtn = document.createElement("button");
-    geminiBtn.type = "button";
-    geminiBtn.className = "agy-btn-primary";
-    geminiBtn.style.width = "100%";
-    geminiBtn.style.padding = "10px 14px";
-    geminiBtn.textContent = "Sign in with Gemini";
+    const geminiBtn = buildOAuthProviderButton("Sign in with Gemini", GEMINI_LOGO_SVG, true);
     const googlePanel = document.createElement("div");
     googlePanel.style.display = "none";
     googlePanel.style.flexDirection = "column";
@@ -4777,47 +4800,12 @@
     regionRow.appendChild(regionLbl);
     regionRow.appendChild(regionSel);
 
-    const claudeBtn = document.createElement("button");
-    claudeBtn.type = "button";
-    claudeBtn.className = "agy-btn-secondary";
-    claudeBtn.style.width = "100%";
-    claudeBtn.style.padding = "10px 14px";
-    claudeBtn.textContent = "Sign in with Claude";
-
-    const aistudioBtn = document.createElement("button");
-    aistudioBtn.type = "button";
-    aistudioBtn.className = "agy-btn-secondary";
-    aistudioBtn.style.width = "100%";
-    aistudioBtn.style.padding = "10px 14px";
-    aistudioBtn.textContent = "Sign in with AI Studio";
-
-    const chatgptBtn = document.createElement("button");
-    chatgptBtn.type = "button";
-    chatgptBtn.className = "agy-btn-secondary";
-    chatgptBtn.style.width = "100%";
-    chatgptBtn.style.padding = "10px 14px";
-    chatgptBtn.textContent = "Sign in with ChatGPT";
-
-    const opencodeBtn = document.createElement("button");
-    opencodeBtn.type = "button";
-    opencodeBtn.className = "agy-btn-secondary";
-    opencodeBtn.style.width = "100%";
-    opencodeBtn.style.padding = "10px 14px";
-    opencodeBtn.textContent = "Sign in with OpenCode";
-
-    const minimaxBtn = document.createElement("button");
-    minimaxBtn.type = "button";
-    minimaxBtn.className = "agy-btn-secondary";
-    minimaxBtn.style.width = "100%";
-    minimaxBtn.style.padding = "10px 14px";
-    minimaxBtn.textContent = "Sign in with MiniMax";
-
-    const tokenmaxxingBtn = document.createElement("button");
-    tokenmaxxingBtn.type = "button";
-    tokenmaxxingBtn.className = "agy-btn-secondary";
-    tokenmaxxingBtn.style.width = "100%";
-    tokenmaxxingBtn.style.padding = "10px 14px";
-    tokenmaxxingBtn.textContent = "Sign in with Tokenmaxxing";
+    const claudeBtn = buildOAuthProviderButton("Sign in with Claude", CLAUDE_LOGO_SVG, false);
+    const aistudioBtn = buildOAuthProviderButton("Sign in with AI Studio", GEMINI_LOGO_SVG, false);
+    const chatgptBtn = buildOAuthProviderButton("Sign in with ChatGPT", OPENAI_LOGO_SVG, false);
+    const opencodeBtn = buildOAuthProviderButton("Sign in with OpenCode", OPENCODE_LOGO_SVG, false);
+    const minimaxBtn = buildOAuthProviderButton("Sign in with MiniMax", MINIMAX_LOGO_SVG, false);
+    const tokenmaxxingBtn = buildOAuthProviderButton("Sign in with Tokenmaxxing", TOKENMAXXING_LOGO_SVG, false);
 
     const claudePanel = document.createElement("div");
     claudePanel.style.display = "none";
