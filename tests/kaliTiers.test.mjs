@@ -70,7 +70,10 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.ok(neon.system.includes("Your Main Worker and subagents ARE authorized to use all tools"));
     assert.ok(neon.system.includes("invoke_subagent"));
     assert.ok(neon.system.includes("send_message"));
+    assert.ok(neon.system.includes("read_board"));
+    assert.ok(neon.system.includes("post_message"));
     assert.ok(neon.system.includes("swarm_wait"));
+    assert.ok(neon.system.includes("Direct swarm and board interaction"));
     assert.ok(!neon.system.includes("manage_subagents"));
     assert.ok(neon.system.includes("First instruction (context-first dispatch)"));
     assert.ok(neon.system.includes("<main_worker_context>"));
