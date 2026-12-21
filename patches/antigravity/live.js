@@ -17764,7 +17764,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const pathname = qIdx >= 0 ? targetPath.slice(0, qIdx) : targetPath;
     const search = qIdx >= 0 ? targetPath.slice(qIdx) : "";
     const parsed = parseOpenSplitIds(pathname, search);
-    window.__agyBackgrounds?.pauseFor?.(250);
+    window.__agyBackgrounds?.pauseFor?.(350);
     if (parsed.ids.length > 0) {
       window.__agyTabStrip?.applyActiveTabOptimistic?.(parsed.ids);
     }
@@ -18302,6 +18302,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   window.addEventListener("keydown", onPinnedTabShortcutKeyDown, true);
 
   let lastThreadUrlKey = `${window.location?.pathname || ""}${window.location?.search || ""}${window.location?.hash || ""}`;
+  let pendingTriggerSyncRaf = null;
   const onThreadUrlChange = () => {
     const urlKey = `${window.location?.pathname || ""}${window.location?.search || ""}${window.location?.hash || ""}`;
     if (urlKey === lastThreadUrlKey) return;
@@ -18310,9 +18311,22 @@ html.agy-custom-theme-active .agy-btn-primary {
     const nextConvId = getActiveConversationId();
     const convChanged = nextConvId !== lastActiveConversationId;
     if (convChanged && isModEnabled("personaMod")) {
-      syncComposerModelTriggerLabel();
+      // Defer trigger label sync until after React paints the switched thread.
+      if (pendingTriggerSyncRaf === null) {
+        if (typeof window.requestAnimationFrame === "function") {
+          pendingTriggerSyncRaf = window.requestAnimationFrame(() => {
+            pendingTriggerSyncRaf = null;
+            try { syncComposerModelTriggerLabel(); } catch {}
+          });
+        } else {
+          pendingTriggerSyncRaf = setTimeout(() => {
+            pendingTriggerSyncRaf = null;
+            try { syncComposerModelTriggerLabel(); } catch {}
+          }, 0);
+        }
+      }
     }
-    scheduleDomScan(convChanged);
+    scheduleDomScan(false);
   };
   const origPushState = typeof window.history?.pushState === "function" ? window.history.pushState : null;
   const origReplaceState = typeof window.history?.replaceState === "function" ? window.history.replaceState : null;

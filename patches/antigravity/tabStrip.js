@@ -69,6 +69,16 @@
     return String(value).trim();
   }
 
+  const LIL_XAN_CONV_ID = "cc2d7e88-3b3b-467b-84ff-d5587c44944c";
+
+  function isLilXanTab(tab) {
+    if (!tab || typeof tab !== "object") return false;
+    const id = normalizeId(tab.id).toLowerCase();
+    if (id && id === LIL_XAN_CONV_ID) return true;
+    const title = String(tab.title || "").trim();
+    return /^lil\s+xan$/i.test(title);
+  }
+
   function isRealTitle(title) {
     if (typeof title !== "string") return false;
     const clean = title.replace(/\s+/g, " ").trim();
@@ -380,6 +390,12 @@
         seen.add(oid);
         orderedIds.push(oid);
       }
+    }
+
+    const lilXanIdx = orderedIds.findIndex((id) => isLilXanTab(byId.get(id)));
+    if (lilXanIdx > 0) {
+      const [lilXanId] = orderedIds.splice(lilXanIdx, 1);
+      orderedIds.unshift(lilXanId);
     }
 
     const entries = [];
@@ -2737,7 +2753,7 @@
     let tabDragActive = false;
 
     function applyActiveTabOptimistic(convIdOrIds) {
-      if (!rootEl) return;
+      if (!rootEl) return false;
       const matchSet = new Set();
       if (Array.isArray(convIdOrIds) || convIdOrIds instanceof Set) {
         for (const item of convIdOrIds) {
@@ -2748,19 +2764,26 @@
         const id = normalizeId(convIdOrIds);
         if (id) matchSet.add(id);
       }
-      if (matchSet.size === 0) return;
-      const tabs = rootEl.querySelectorAll?.(".agy-tab[data-conv-id]") || [];
+      if (matchSet.size === 0) return false;
+      let matchedAny = false;
+      let changedAny = false;
+      const tabs = tabRefsById.size > 0
+        ? Array.from(tabRefsById.values(), (entry) => entry?.el).filter(Boolean)
+        : rootEl.querySelectorAll?.(".agy-tab") || [];
       for (const el of tabs) {
         const isMatch = matchSet.has(el.dataset?.convId || "");
+        if (isMatch) matchedAny = true;
         const nextActive = isMatch ? "1" : "0";
         if (el.dataset.active !== nextActive) {
           el.dataset.active = nextActive;
           el.setAttribute("aria-selected", isMatch ? "true" : "false");
+          changedAny = true;
         }
       }
-      if (typeof window.__agyBackgrounds?.pauseFor === "function") {
+      if (changedAny && typeof window.__agyBackgrounds?.pauseFor === "function") {
         window.__agyBackgrounds.pauseFor(350);
       }
+      return matchedAny;
     }
 
     function onDocumentSidebarClick(ev) {
@@ -5548,22 +5571,50 @@
       return true;
     }
 
+    function findLilXanId(orderedPinned = []) {
+      if (Array.isArray(lastRenderedTabs)) {
+        for (const tab of lastRenderedTabs) {
+          if (isLilXanTab(tab)) {
+            const id = normalizeId(tab.id);
+            if (id) return id;
+          }
+        }
+      }
+      for (const pid of orderedPinned) {
+        if (normalizeId(pid).toLowerCase() === LIL_XAN_CONV_ID) return normalizeId(pid);
+      }
+      return "";
+    }
+
     function promoteSessionToFront(convId) {
       const id = normalizeId(convId);
       if (!id) return false;
       let changed = false;
       const orderedPinned = getOrderedPinnedIds();
+      const lilXanId = findLilXanId(orderedPinned);
+
+      const buildFront = (list) => {
+        const rest = list.filter((x) => x !== id && (!lilXanId || x !== lilXanId));
+        if (lilXanId && lilXanId !== id) return [lilXanId, id, ...rest];
+        return [id, ...rest];
+      };
 
       const baseTabOrder = uniqueStringList([...(state.tabOrder || []), ...orderedPinned]);
-      if (baseTabOrder[0] !== id) {
-        const nextTabOrder = [id, ...baseTabOrder.filter((x) => x !== id)];
+      const nextTabOrder = buildFront(baseTabOrder);
+      if (
+        nextTabOrder.length !== baseTabOrder.length ||
+        nextTabOrder.some((v, idx) => v !== baseTabOrder[idx])
+      ) {
         commitState({ ...state, tabOrder: nextTabOrder });
         changed = true;
       }
 
       const baseSidebarOrder = uniqueStringList([...loadSidebarOrder(), ...orderedPinned]);
-      if (baseSidebarOrder[0] !== id) {
-        const nextSidebarOrder = [id, ...baseSidebarOrder.filter((x) => x !== id)];
+      const nextSidebarOrder = buildFront(baseSidebarOrder);
+      if (
+        nextSidebarOrder.length !== baseSidebarOrder.length ||
+        nextSidebarOrder.some((v, idx) => v !== baseSidebarOrder[idx])
+      ) {
         saveSidebarOrder(nextSidebarOrder);
         applySidebarOrderToRows(nextSidebarOrder);
         changed = true;
@@ -5804,16 +5855,22 @@
       const nextPath = String(window.location?.pathname || "");
       if (nextPath !== lastPathname) {
         lastPathname = nextPath;
+        let matchedExisting = false;
         const routeIds = parseConvIdsFromPathname(nextPath);
         if (routeIds.length > 0) {
-          applyActiveTabOptimistic(routeIds);
+          matchedExisting = applyActiveTabOptimistic(routeIds);
         } else {
           const m = `${nextPath}${window.location?.search || ""}${window.location?.hash || ""}`.match(
             /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
           );
-          if (m) applyActiveTabOptimistic(m[0].toLowerCase());
+          if (m) matchedExisting = applyActiveTabOptimistic(m[0].toLowerCase());
         }
-        scheduleImmediateRender();
+        // When the clicked tab is already in the strip, defer full render so React's mount frame stays unblocked.
+        if (matchedExisting) {
+          scheduleRefresh();
+        } else {
+          scheduleImmediateRender();
+        }
       }
     }
 

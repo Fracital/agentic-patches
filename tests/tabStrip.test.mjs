@@ -3357,3 +3357,55 @@ test("Move Active Session First on Type toggle lives in tab and bar/sidebar cont
 
   env.api.destroy();
 });
+
+test("lil xan always stays first in buildOrderedTabRenderModel and after promoteSessionToFront", () => {
+  const model = buildOrderedTabRenderModel(
+    [
+      { id: "alpha-1", title: "Alpha", pinned: true },
+      { id: "beta-2", title: "Beta", pinned: true },
+      { id: "lilxan-3", title: "lil xan", pinned: true },
+    ],
+    { tabOrder: ["alpha-1", "beta-2", "lilxan-3"] }
+  );
+  assert.equal(model.entries[0].tab.id, "lilxan-3");
+
+  const modelById = buildOrderedTabRenderModel(
+    [
+      { id: "alpha-1", title: "Alpha", pinned: true },
+      { id: "cc2d7e88-3b3b-467b-84ff-d5587c44944c", title: "Coordinator", pinned: true },
+    ],
+    { tabOrder: ["alpha-1", "cc2d7e88-3b3b-467b-84ff-d5587c44944c"] }
+  );
+  assert.equal(modelById.entries[0].tab.id, "cc2d7e88-3b3b-467b-84ff-d5587c44944c");
+
+  const env = createMockDomEnv();
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: true,
+      sidebarPosition: "left",
+      moveToFrontOnType: true,
+      tabOrder: ["lilxan-3", "second-2", "third-3"],
+    },
+    dataOverride: {
+      tabs: [
+        { id: "lilxan-3", title: "lil xan", pinned: true, active: false },
+        { id: "second-2", title: "Second", pinned: true, active: false },
+        { id: "third-3", title: "Third", pinned: true, active: true },
+      ],
+    },
+  });
+
+  const composer = env.document.createElement("textarea");
+  env.document.body.appendChild(composer);
+  env.document.dispatchDocument("input", { target: composer });
+  assert.deepEqual(Array.from(env.api.getState().tabOrder), ["lilxan-3", "third-3", "second-2"]);
+  const savedOrder = JSON.parse(env.window.localStorage.getItem("agy.sidebarOrder.v1") || "[]");
+  assert.deepEqual(savedOrder, ["lilxan-3", "third-3", "second-2"]);
+
+  assert.equal(env.api.applyActiveTabOptimistic("second-2"), true);
+  assert.equal(env.api.applyActiveTabOptimistic("missing-999"), false);
+
+  env.api.destroy();
+});
