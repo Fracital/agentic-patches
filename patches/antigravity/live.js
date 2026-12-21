@@ -4609,8 +4609,67 @@
   }
 
   let activeAddAccountStopPoll = null;
+  let activePendingOAuth = null;
+  let activePendingOAuthUi = null;
+
+  function stopPendingOAuthPoll(clearState = false) {
+    if (activePendingOAuth?.timerId) {
+      clearTimeout(activePendingOAuth.timerId);
+      activePendingOAuth.timerId = null;
+    }
+    if (clearState) activePendingOAuth = null;
+  }
+
+  function schedulePendingOAuthPoll() {
+    if (!activePendingOAuth) return;
+    if (activePendingOAuth.timerId) {
+      clearTimeout(activePendingOAuth.timerId);
+      activePendingOAuth.timerId = null;
+    }
+    const flow = activePendingOAuth;
+    flow.timerId = setTimeout(async () => {
+      if (activePendingOAuth !== flow) return;
+      flow.timerId = null;
+      try {
+        const st = await personaApiFetch(flow.statusPath);
+        if (activePendingOAuth !== flow) return;
+        if (st?.status === "pending") {
+          schedulePendingOAuthPoll();
+          return;
+        }
+        const ui = activePendingOAuthUi;
+        if (ui) ui.codeBox.style.display = "none";
+        if (st?.status === "success" || st?.status === "complete") {
+          const msg = `${flow.label} account connected.`;
+          activePendingOAuth = null;
+          if (flow.kind === "minimax") {
+            await refreshPersonaStateCache().catch(() => {});
+          } else if (flow.kind === "freebuff") {
+            await refreshProvidersStateCache().catch(() => {});
+          } else if (flow.kind === "tokenmaxxing") {
+            await refreshTokenmaxxingStateCache().catch(() => {});
+          }
+          if (accountsTabActive) renderAccountsViewContent(true);
+          if (typeof scheduleAccountUiRender === "function") scheduleAccountUiRender();
+          if (ui) {
+            ui.showStatus(msg);
+            setTimeout(() => { if (ui.isConnected()) ui.closeModal(); }, 500);
+          }
+        } else {
+          const errMsg = st?.error || `${flow.label} sign-in ended (${st?.status || "unknown"}).`;
+          activePendingOAuth = null;
+          if (ui) ui.showStatus(errMsg, true);
+        }
+      } catch (err) {
+        if (activePendingOAuth !== flow) return;
+        schedulePendingOAuthPoll();
+        if (activePendingOAuthUi) activePendingOAuthUi.showStatus(String(err?.message || err), true);
+      }
+    }, 2000);
+  }
 
   function closeAddAccountModal() {
+    activePendingOAuthUi = null;
     if (typeof activeAddAccountStopPoll === "function") {
       try { activeAddAccountStopPoll(); } catch {}
       activeAddAccountStopPoll = null;
@@ -4649,6 +4708,7 @@
     let mmPollTimer = null;
     const stopPoll = () => {
       if (mmPollTimer) { clearTimeout(mmPollTimer); mmPollTimer = null; }
+      activePendingOAuthUi = null;
     };
     activeAddAccountStopPoll = stopPoll;
 
@@ -4676,7 +4736,7 @@
     title.textContent = "Add Account";
     const subtitle = document.createElement("div");
     subtitle.className = "agy-card-sub";
-    subtitle.textContent = "Sign in to Gemini, Claude, AI Studio, OpenCode, MiniMax, or Tokenmaxxing.";
+    subtitle.textContent = "Sign in to Gemini, Claude, AI Studio, OpenCode, Freebuff, MiniMax, or Tokenmaxxing.";
     titleWrap.appendChild(title);
     titleWrap.appendChild(subtitle);
     const closeBtn = document.createElement("button");
@@ -5183,45 +5243,40 @@
     let activeDeviceFlow = "minimax";
     let deviceLoginStarting = false;
 
-    const pollDeviceLogin = (kind) => {
-      stopPoll();
-      const statusPath =
-        kind === "tokenmaxxing"
-          ? "/_agy/tokenmaxxing/login/status"
-          : kind === "freebuff"
-            ? "/_agy/providers/freebuff/accounts/login-status"
-            : "/_agy/persona/minimax/login/status";
-      mmPollTimer = setTimeout(async () => {
+    const renderPendingOAuthUi = (flow) => {
+      if (!flow) return;
+      activeDeviceFlow = flow.kind;
+      const userCode = String(flow.userCode || "").trim();
+      const verifyUrl = String(flow.verifyUrl || "").trim();
+      codeText.textContent = userCode;
+      codeText.style.display = userCode ? "" : "none";
+      copyBtn.style.display = userCode ? "" : "none";
+      openLink.href = verifyUrl;
+      codeBox.style.display = "flex";
+      copyBtn.onclick = () => {
         try {
-          const st = await personaApiFetch(statusPath);
-          if (st.status === "pending") { pollDeviceLogin(kind); return; }
-          codeBox.style.display = "none";
-          if (st.status === "success" || st.status === "complete") {
-            const msg =
-              kind === "tokenmaxxing"
-                ? "Tokenmaxxing connected."
-                : kind === "freebuff"
-                  ? "Freebuff account connected."
-                  : "MiniMax account connected.";
-            showStatus(msg);
-            if (kind === "minimax") {
-              await refreshPersonaStateCache();
-              if (accountsTabActive) renderAccountsViewContent(true);
-            } else if (kind === "freebuff") {
-              await refreshProvidersStateCache();
-              if (accountsTabActive) renderAccountsViewContent(true);
-              if (onAdded) onAdded();
-            }
-            setTimeout(() => { if (bd.isConnected) closeAddAccountModal(); }, 500);
-          } else {
-            const label = kind === "tokenmaxxing" ? "Tokenmaxxing" : kind === "freebuff" ? "Freebuff" : "MiniMax";
-            showStatus(st.error || `${label} sign-in ended (${st.status}).`, true);
-          }
-        } catch (err) {
-          showStatus(String(err?.message || err), true);
-        }
-      }, 2000);
+          navigator.clipboard.writeText(userCode);
+          copyBtn.textContent = "Copied";
+          setTimeout(() => { copyBtn.textContent = "Copy Code"; }, 1200);
+        } catch {}
+      };
+      showStatus(
+        userCode
+          ? `Approve ${flow.label} sign-in in the browser with the code above.`
+          : `Complete ${flow.label} sign-in in the browser.`
+      );
     };
+
+    activePendingOAuthUi = {
+      codeBox,
+      showStatus,
+      isConnected: () => bd.isConnected,
+      closeModal: closeAddAccountModal,
+    };
+    if (activePendingOAuth) {
+      renderPendingOAuthUi(activePendingOAuth);
+      if (!activePendingOAuth.timerId) schedulePendingOAuthPoll();
+    }
 
     const startDeviceLogin = async (kind, startPath, body, label) => {
       if (deviceLoginStarting) return;
@@ -5235,23 +5290,29 @@
         if (!userCode && !verifyUrl) {
           throw new Error(st?.error || "Did not receive a sign-in URL or code from proxy.");
         }
-        codeText.textContent = userCode;
-        codeText.style.display = userCode ? "" : "none";
-        copyBtn.style.display = userCode ? "" : "none";
-        openLink.href = verifyUrl;
-        codeBox.style.display = "flex";
-        copyBtn.onclick = () => {
-          try {
-            navigator.clipboard.writeText(userCode);
-            copyBtn.textContent = "Copied";
-            setTimeout(() => { copyBtn.textContent = "Copy Code"; }, 1200);
-          } catch {}
+        const statusPath =
+          kind === "tokenmaxxing"
+            ? "/_agy/tokenmaxxing/login/status"
+            : kind === "freebuff"
+              ? "/_agy/providers/freebuff/accounts/login-status"
+              : "/_agy/persona/minimax/login/status";
+        const cancelPath =
+          kind === "tokenmaxxing"
+            ? "/_agy/tokenmaxxing/login/cancel"
+            : kind === "freebuff"
+              ? "/_agy/providers/freebuff/accounts/login-cancel"
+              : "/_agy/persona/minimax/login/cancel";
+        stopPendingOAuthPoll(true);
+        activePendingOAuth = {
+          kind,
+          label,
+          userCode,
+          verifyUrl,
+          statusPath,
+          cancelPath,
+          timerId: null,
         };
-        showStatus(
-          userCode
-            ? `Approve ${label} sign-in in the browser with the code above.`
-            : `Complete ${label} sign-in in the browser.`
-        );
+        renderPendingOAuthUi(activePendingOAuth);
         if (verifyUrl) {
           setTimeout(() => {
             if (typeof window.agyAccountBridge?.openExternal === "function") {
@@ -5263,7 +5324,7 @@
             }
           }, 0);
         }
-        pollDeviceLogin(kind);
+        schedulePendingOAuthPoll();
       } catch (err) {
         showStatus(`${label} sign-in failed: ${err.message}`, true);
       } finally {
@@ -5349,7 +5410,8 @@
         const res = await personaApiFetch("/_agy/providers/freebuff/accounts/import-cli", { method: "POST" });
         cachedProvidersState = res;
         showStatus("Imported Freebuff CLI credentials.");
-        if (onAdded) onAdded();
+        if (accountsTabActive) renderAccountsViewContent(true);
+        if (typeof scheduleAccountUiRender === "function") scheduleAccountUiRender();
       } catch (err) {
         showStatus(String(err?.message || err), true);
       }
@@ -5370,7 +5432,8 @@
         cachedProvidersState = res;
         fbKeyInput.value = "";
         showStatus("Freebuff account saved.");
-        if (onAdded) onAdded();
+        if (accountsTabActive) renderAccountsViewContent(true);
+        if (typeof scheduleAccountUiRender === "function") scheduleAccountUiRender();
       } catch (err) {
         showStatus(String(err?.message || err), true);
       }
@@ -5498,14 +5561,15 @@
     });
 
     cancelMmBtn.addEventListener("click", async () => {
-      stopPoll();
-      codeBox.style.display = "none";
       const cancelPath =
-        activeDeviceFlow === "tokenmaxxing"
+        activePendingOAuth?.cancelPath ||
+        (activeDeviceFlow === "tokenmaxxing"
           ? "/_agy/tokenmaxxing/login/cancel"
           : activeDeviceFlow === "freebuff"
             ? "/_agy/providers/freebuff/accounts/login-cancel"
-            : "/_agy/persona/minimax/login/cancel";
+            : "/_agy/persona/minimax/login/cancel");
+      stopPendingOAuthPoll(true);
+      codeBox.style.display = "none";
       try { await personaApiFetch(cancelPath, { method: "POST" }); } catch {}
       showStatus("Cancelled.");
     });

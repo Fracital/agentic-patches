@@ -205,6 +205,11 @@ test("live.js and index.mjs wire Freebuff catalog card, sign-in modal, and runti
   assert.match(liveJs, /\/_agy\/providers\/freebuff\/accounts\/import-cli/);
   assert.match(liveJs, /\/_agy\/providers\/freebuff\/accounts\/login-status/);
   assert.match(liveJs, /\/_agy\/providers\/freebuff\/accounts\/login-cancel/);
+  assert.doesNotMatch(liveJs, /\bonAdded\b/);
+  assert.match(liveJs, /let activePendingOAuth = null;/);
+  assert.match(liveJs, /function schedulePendingOAuthPoll\(\)/);
+  assert.match(liveJs, /function stopPendingOAuthPoll\(clearState = false\)/);
+  assert.match(liveJs, /activePendingOAuthUi = null;/);
 });
 
 test("Freebuff browser OAuth flow posts cli/code, polls cli/status, saves account, and refreshes catalog", async () => {
