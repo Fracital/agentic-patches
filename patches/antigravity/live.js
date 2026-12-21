@@ -3837,6 +3837,11 @@
     if (providerId === "chatgpt" && Array.isArray(entry.models) && entry.models.length > 0) {
       return entry.models;
     }
+    if (providerId === "freebuff") {
+      if (Array.isArray(entry.allModels) && entry.allModels.length > 0) return entry.allModels;
+      if (Array.isArray(entry.catalog) && entry.catalog.length > 0) return entry.catalog;
+      if (Array.isArray(entry.models) && entry.models.length > 0) return entry.models;
+    }
     return Array.isArray(entry.catalog) ? entry.catalog : [];
   }
 
@@ -3941,7 +3946,9 @@
 
   function getProviderModelLabel(providerId, modelId, providersStateOverride = null) {
     const catalog = getProviderCatalog(providerId, providersStateOverride);
-    const found = catalog.find((m) => String(m?.id || "").toLowerCase() === String(modelId || "").toLowerCase());
+    const target = String(modelId || "").toLowerCase();
+    const found = catalog.find((m) => String(m?.id || m?.key || "").toLowerCase() === target);
+    if (found?.displayName) return found.displayName;
     if (found?.label) return found.label;
     if (found?.name) return found.name;
     return humanizeModelId(providerId, modelId);
@@ -7366,9 +7373,22 @@
   function getPersonaBaseLabel(state, baseValue) {
     const raw = String(baseValue || "").trim();
     if (raw === "native") return "Native Agent";
-    const provMatch = raw.match(/^(claude|aistudio|opencode|chatgpt):(.+)$/i);
+    const provMatch = raw.match(/^(claude|aistudio|opencode|freebuff|chatgpt):(.+)$/i);
     if (provMatch) {
-      return getProviderModelLabel(provMatch[1].toLowerCase(), provMatch[2].trim());
+      const pid = provMatch[1].toLowerCase();
+      const mId = provMatch[2].trim();
+      if (pid === "freebuff") {
+        const fromPersona = Array.isArray(state?.freebuffAllModels)
+          ? state.freebuffAllModels
+          : Array.isArray(state?.providers?.freebuff?.allModels)
+            ? state.providers.freebuff.allModels
+            : [];
+        const hit = fromPersona.find((m) => String(m?.id || m?.key || "").toLowerCase() === mId.toLowerCase());
+        if (hit?.displayName) return hit.displayName;
+        if (hit?.name) return hit.name;
+        if (hit?.label) return hit.label;
+      }
+      return getProviderModelLabel(pid, mId);
     }
     const modelId = raw.replace(/^minimax:/i, "");
     const found = (state?.catalog || []).find((m) => String(m?.id || "").toLowerCase() === modelId.toLowerCase());
@@ -8004,6 +8024,17 @@
       }
       return found.configurableThinkingEffort === true ? ["standard", "extended"] : [];
     }
+    if (pid === "freebuff") {
+      if (!found) return [];
+      const rawEfforts = Array.isArray(found.efforts) && found.efforts.length > 0
+        ? found.efforts
+        : Array.isArray(found.thinkingEfforts)
+          ? found.thinkingEfforts
+          : [];
+      return rawEfforts
+        .map((l) => String(l || "").trim().toLowerCase())
+        .filter((l) => Boolean(THINKING_LEVEL_LABELS[l]));
+    }
     if (found && Array.isArray(found.thinkingEfforts)) {
       return found.thinkingEfforts
         .map((l) => String(l || "").trim().toLowerCase())
@@ -8021,7 +8052,7 @@
         ? ["low", "medium", "high", "max"]
         : ["off", "low", "medium", "high", "max"];
     }
-    const provMatch = normalizedId.match(/^raw@(chatgpt|claude|aistudio|opencode):(.+)$/i);
+    const provMatch = normalizedId.match(/^raw@(chatgpt|claude|aistudio|opencode|freebuff):(.+)$/i);
     if (provMatch) {
       return getProviderModelThinkingLevels(provMatch[1], provMatch[2]);
     }
@@ -8029,7 +8060,7 @@
     const anyPersonaMatch = matchPersona || (!normalizedId.startsWith("raw@") && normalizedId.includes("@"));
     if (anyPersonaMatch) {
       const baseVal = normalizedId.endsWith("@native") ? "native" : normalizedId.replace(/^[^@]+@/, "");
-      const baseProvMatch = baseVal.match(/^(chatgpt|claude|aistudio|opencode):(.+)$/i);
+      const baseProvMatch = baseVal.match(/^(chatgpt|claude|aistudio|opencode|freebuff):(.+)$/i);
       if (baseProvMatch) {
         return getProviderModelThinkingLevels(baseProvMatch[1], baseProvMatch[2]);
       }
@@ -8104,12 +8135,12 @@
       return { assets, kind };
     };
 
-    const rawProvMatch = normalizedId.match(/^raw@(minimax|claude|aistudio|chatgpt|opencode):(.+)$/i);
+    const rawProvMatch = normalizedId.match(/^raw@(minimax|claude|aistudio|chatgpt|opencode|freebuff):(.+)$/i);
     if (rawProvMatch) {
       const pid = rawProvMatch[1].toLowerCase();
       const mId = rawProvMatch[2].trim();
       const base = getPersonaBaseLabel(state, `${pid}:${mId}`);
-      const { assets, kind } = pickAssets(pid, mId);
+      const { assets, kind } = pickAssets(pid, `${base} ${mId}`);
       return {
         label: levelLabel ? `${base} ${levelLabel}` : base,
         baseLabel: base,
@@ -9392,7 +9423,7 @@
                 targetId,
                 m.displayName || m.label || m.name || humanizeModelId(pid, m.id),
                 isActive,
-                pickModelLogoSvg(pid, m.id, pLogo),
+                pickModelLogoSvg(pid, `${m.displayName || m.label || m.name || ""} ${m.id}`, pLogo),
                 isOrchestratorSubmenu,
                 pop,
                 "",
@@ -9457,9 +9488,9 @@
             const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
             const bRow = buildOptionRow(
               targetId,
-              m.label || m.name || humanizeModelId(pid, m.id),
+              m.displayName || m.label || m.name || humanizeModelId(pid, m.id),
               isBaseActive,
-              pickModelLogoSvg(pid, m.id, pLogo),
+              pickModelLogoSvg(pid, `${m.displayName || m.label || m.name || ""} ${m.id}`, pLogo),
               isOrchestratorSubmenu,
               flyEl,
               "",
@@ -10741,7 +10772,7 @@
         });
         const icon = document.createElement("span");
         icon.className = "agy-opencode-model-icon";
-        icon.innerHTML = uniqueLogoSvg(pickModelLogoSvg("freebuff", id, FREEBUFF_LOGO_SVG));
+        icon.innerHTML = uniqueLogoSvg(pickModelLogoSvg("freebuff", `${m.displayName || m.name || ""} ${id}`, FREEBUFF_LOGO_SVG));
         const textWrap = document.createElement("div");
         textWrap.style.minWidth = "0";
         textWrap.style.flex = "1";

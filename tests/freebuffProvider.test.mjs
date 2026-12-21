@@ -213,6 +213,9 @@ test("live.js and index.mjs wire Freebuff catalog card, sign-in modal, and runti
   assert.match(liveJs, /if \(providerId === "freebuff"\)/);
   assert.match(liveJs, /\["freebuff", "Freebuff", FREEBUFF_LOGO_SVG\]/);
   assert.match(liveJs, /\["freebuff", FREEBUFF_LOGO_SVG\]/);
+  assert.match(liveJs, /raw@\(minimax\|claude\|aistudio\|chatgpt\|opencode\|freebuff\):/);
+  assert.match(liveJs, /pickAssets\(pid, `\$\{base\} \$\{mId\}`\)/);
+  assert.match(liveJs, /pickModelLogoSvg\("freebuff", `\$\{m\.displayName \|\| m\.name \|\| ""\} \$\{id\}`/);
 });
 
 test("Freebuff browser OAuth flow posts cli/code, polls cli/status, saves account, and refreshes catalog", async () => {
