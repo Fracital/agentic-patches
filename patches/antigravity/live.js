@@ -3865,6 +3865,22 @@
       if (!hasPooled && !entry.connected && !freeOn) return [];
       return catalog.filter((m) => (m?.isFree ? freeOn : hasPooled || entry.connected));
     }
+    if (providerId === "freebuff") {
+      const enabledIds = Array.isArray(entry.enabledModels)
+        ? new Set(entry.enabledModels.map((id) => String(id).trim().toLowerCase()))
+        : null;
+      if (Array.isArray(entry.models)) {
+        return entry.models;
+      }
+      if (enabledIds) {
+        const pool =
+          Array.isArray(entry.allModels) && entry.allModels.length > 0
+            ? entry.allModels
+            : catalog;
+        return pool.filter((m) => m && enabledIds.has(String(m.key || m.id || "").trim().toLowerCase()));
+      }
+      return [];
+    }
     if (!hasPooled && !entry.connected) return [];
     return catalog;
   }
@@ -3874,6 +3890,7 @@
     if (!raw) {
       if (providerId === "claude") return "Claude";
       if (providerId === "opencode") return "OpenCode";
+      if (providerId === "freebuff") return "Freebuff";
       if (providerId === "chatgpt") return "ChatGPT";
       if (providerId === "aistudio") return "AI Studio";
       return "MiniMax";
@@ -8918,7 +8935,7 @@
     const buildOptionRow = (targetId, displayLabel, isActive, logoSvg, isOrchestratorSubmenu, popEl, inlineBaseLabel = "", suppressEffortFlyout = false, extraPatch = null, rowMeta = null) => {
       const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
       const hasEffort = levels.length > 0 && !suppressEffortFlyout;
-      const hideNewBadge = Boolean(rowMeta?.hideNewBadge) || targetId.startsWith("raw@opencode:");
+      const hideNewBadge = Boolean(rowMeta?.hideNewBadge) || targetId.startsWith("raw@opencode:") || targetId.startsWith("raw@freebuff:");
       const row = document.createElement("div");
       row.setAttribute("role", "menuitem");
       row.setAttribute("tabindex", "-1");
@@ -9361,20 +9378,21 @@
         ["chatgpt", "ChatGPT", OPENAI_LOGO_SVG],
         ["aistudio", "AI Studio", AISTUDIO_LOGO_SVG],
         ["opencode", "OpenCode", OPENCODE_LOGO_SVG],
+        ["freebuff", "Freebuff", FREEBUFF_LOGO_SVG],
       ];
       for (const [pid, title, pLogo] of providerGroups) {
         let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
         if (pModels.length === 0) continue;
-        if (pid === "opencode") {
+        if (pid === "opencode" || pid === "freebuff") {
           for (const m of pModels) {
-            const targetId = `raw@opencode:${m.id}`;
+            const targetId = `raw@${pid}:${m.id}`;
             const isActive = highlightPersonaRows && activeVariant === targetId;
             listEl.appendChild(
               buildOptionRow(
                 targetId,
-                m.label || m.name || humanizeModelId("opencode", m.id),
+                m.displayName || m.label || m.name || humanizeModelId(pid, m.id),
                 isActive,
-                pickModelLogoSvg("opencode", m.id, pLogo),
+                pickModelLogoSvg(pid, m.id, pLogo),
                 isOrchestratorSubmenu,
                 pop,
                 "",
@@ -9426,11 +9444,12 @@
           ["chatgpt", OPENAI_LOGO_SVG],
           ["aistudio", AISTUDIO_LOGO_SVG],
           ["opencode", OPENCODE_LOGO_SVG],
+          ["freebuff", FREEBUFF_LOGO_SVG],
         ];
         for (const [pid, pLogo] of flyoutProviders) {
           let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
           if (pModels.length === 0) continue;
-          const limit = pid === "opencode" ? 24 : pModels.length;
+          const limit = pid === "opencode" || pid === "freebuff" ? 24 : pModels.length;
           for (const m of pModels.slice(0, limit)) {
             if (!m || !m.id) continue;
             const baseVal = `${pid}:${m.id}`;
@@ -10670,6 +10689,7 @@
             freebuffModels: res.freebuff.models,
           };
         }
+        if (typeof scheduleSwarmCatalogSync === "function") scheduleSwarmCatalogSync();
         renderList();
       } catch {} finally {
         saveInFlight = false;
