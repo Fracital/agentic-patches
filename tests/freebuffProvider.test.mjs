@@ -217,6 +217,9 @@ test("live.js and index.mjs wire Freebuff catalog card, sign-in modal, and runti
   assert.match(liveJs, /pickAssets\(pid, `\$\{base\} \$\{mId\}`\)/);
   assert.match(liveJs, /pickModelLogoSvg\("freebuff", `\$\{m\.displayName \|\| m\.name \|\| ""\} \$\{id\}`/);
   assert.match(liveJs, /function clickNonOrchestratorSelectFallback\(popEl\)/);
+  assert.match(liveJs, /button\[data-testid="model-selector-trigger"\]/);
+  assert.match(liveJs, /\[data-testid="model-selector-scroll-container"\]/);
+  assert.match(liveJs, /\[data-testid="model-selector-item"\]/);
   assert.match(liveJs, /if \(prevConvId === "" && !tv\)/);
   assert.match(liveJs, /clickNonOrchestratorSelectFallback\(popEl\)/);
   const proxyJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/accountProxy.js"), "utf8");

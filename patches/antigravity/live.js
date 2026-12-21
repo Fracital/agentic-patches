@@ -7994,28 +7994,42 @@
       document
         .querySelector?.('.surface-composer-card, [data-agy-role="composer"]')
         ?.querySelector?.('button[aria-haspopup="listbox"], button[aria-haspopup="menu"]');
+    const triggerBtn =
+      document.querySelector?.('button[data-testid="model-selector-trigger"]') || composerBtn;
     const isCurrentlyOrch = Boolean(
-      composerBtn?.querySelector?.('[data-testid="model-selector-orchestrator-model"]') ||
-        /^\s*orchestrator\b/i.test(String(composerBtn?.textContent || ""))
+      /^\s*orchestrator\b/i.test(String(triggerBtn?.getAttribute?.("data-model-label") || "")) ||
+        /^\s*orchestrator\b/i.test(String(triggerBtn?.textContent || "")) ||
+        triggerBtn?.querySelector?.('[data-testid="model-selector-orchestrator-model"]') ||
+        document.querySelector?.('[data-testid="model-selector-orchestrator"] [data-testid="menu-item-check"]')
     );
     if (!isCurrentlyOrch) return false;
     const roots = [];
-    if (popEl?.isConnected) roots.push(popEl);
+    const scrollContainer = document.querySelector?.('[data-testid="model-selector-scroll-container"]');
+    if (scrollContainer) roots.push(scrollContainer);
+    if (popEl?.isConnected && !roots.includes(popEl)) roots.push(popEl);
     for (const open of document.querySelectorAll?.('[role="menu"], [role="listbox"]') || []) {
       if (!roots.includes(open)) roots.push(open);
     }
+    const itemSel =
+      '[data-testid="model-selector-item"], [role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
     let fallbackBtn = null;
     for (const root of roots) {
-      const items = root.querySelectorAll?.('[role="menuitem"], [role="option"], button') || [];
+      const items = root.querySelectorAll?.(itemSel) || [];
       for (const el of items) {
         if (!el || typeof el.click !== "function") continue;
         if (el.getAttribute?.("data-agy-persona-option") === "1") continue;
-        if (el.closest?.('[data-agy-persona-list="1"], [data-agy-effort-flyout="1"], [data-agy-kali-flyout="1"], [data-agy-kali-base-flyout="1"]')) continue;
+        if (
+          el.closest?.(
+            '[data-agy-persona-list="1"], [data-agy-effort-flyout="1"], [data-agy-kali-flyout="1"], [data-agy-kali-base-flyout="1"]'
+          )
+        ) {
+          continue;
+        }
         const tid = String(el.getAttribute?.("data-testid") || "").toLowerCase();
         if (tid.includes("orchestrator") || tid.includes("view-usage") || tid.includes("refresh")) continue;
         const txt = String(el.textContent || "").trim();
-        if (!txt || /^(orchestrator|view usage|model)$/i.test(txt)) continue;
-        if (/gemini|claude/i.test(txt)) {
+        if (!txt || /^(orchestrator|view usage|model)\b/i.test(txt)) continue;
+        if (tid === "model-selector-item" || /gemini|claude/i.test(txt)) {
           try {
             el.click();
             return true;
@@ -8966,7 +8980,7 @@
           closeAllModelFlyouts();
           await savePersonaConfigPatch({ activeVariantId: targetId, thinkingLevel: lvl }).catch(() => {});
           syncComposerModelTriggerLabel();
-          suppressNativePersonaClearUntil = Date.now() + 800;
+          suppressNativePersonaClearUntil = Date.now() + 1200;
           if (isOrchestratorSubmenu) {
             clickOrchestratorSelectFallback(rootPop);
           } else {
@@ -9180,7 +9194,7 @@
         }
         await savePersonaConfigPatch(patch).catch(() => {});
         syncComposerModelTriggerLabel();
-        suppressNativePersonaClearUntil = Date.now() + 800;
+        suppressNativePersonaClearUntil = Date.now() + 1200;
         if (isOrchestratorSubmenu) {
           clickOrchestratorSelectFallback(popEl);
         } else {
@@ -9480,7 +9494,7 @@
           const lvl = getActiveThinkingLevel(cachedPersonaState, clickTargetId);
           await savePersonaConfigPatch({ activeVariantId: clickTargetId, thinkingLevel: lvl }).catch(() => {});
           syncComposerModelTriggerLabel();
-          suppressNativePersonaClearUntil = Date.now() + 800;
+          suppressNativePersonaClearUntil = Date.now() + 1200;
           if (isOrchestratorSubmenu) {
             clickOrchestratorSelectFallback(pop);
           } else {
