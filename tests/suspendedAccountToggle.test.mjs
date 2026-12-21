@@ -442,3 +442,25 @@ test("accounts list includes persisted Hide PII toggle that masks labels and too
   assert.match(LIVE_JS, /const displayLabel = hidePii \? "MiniMax" : rawDisplayLabel;/);
   assert.match(LIVE_JS, /const displayLabel = hidePii \? "Tokenmaxxing" : \(login \? `@\$\{login\}` : "Tokenmaxxing"\);/);
 });
+
+test("GEMINI_LOGO_SVG uses direct paths without clipPath and uniqueLogoSvg scopes agy-gem IDs", () => {
+  const gemStart = LIVE_JS.indexOf("  const GEMINI_LOGO_SVG =");
+  const gemEnd = LIVE_JS.indexOf("  const MINIMAX_LOGO_DATA_URI =", gemStart);
+  assert.ok(gemStart >= 0 && gemEnd > gemStart);
+  const gemBlock = LIVE_JS.slice(gemStart, gemEnd);
+  assert.doesNotMatch(gemBlock, /<clipPath/);
+  assert.doesNotMatch(gemBlock, /<rect /);
+  assert.match(gemBlock, /<path d="M12 1C12\.7/);
+
+  const fnStart = LIVE_JS.indexOf("  let logoSvgSeq = 0;");
+  const fnEnd = LIVE_JS.indexOf("  const CHECK_ICON_SVG =", fnStart);
+  assert.ok(fnStart >= 0 && fnEnd > fnStart);
+  const fn = vm.runInNewContext(`${LIVE_JS.slice(gemStart, gemEnd)}\n${LIVE_JS.slice(fnStart, fnEnd)}\n({ GEMINI_LOGO_SVG, uniqueLogoSvg })`);
+  const a = fn.uniqueLogoSvg(fn.GEMINI_LOGO_SVG);
+  const b = fn.uniqueLogoSvg(fn.GEMINI_LOGO_SVG);
+  assert.match(a, /id="agy-gem-r-1"/);
+  assert.match(a, /url\(#agy-gem-r-1\)/);
+  assert.match(b, /id="agy-gem-r-2"/);
+  assert.match(b, /url\(#agy-gem-r-2\)/);
+  assert.notEqual(a, b);
+});

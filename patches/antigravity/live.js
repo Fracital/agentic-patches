@@ -7471,19 +7471,16 @@
   const GEMINI_LOGO_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="gemini" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-gemini-logo" style="display:block;width:14px;height:14px;">' +
     "<defs>" +
-    '<clipPath id="agy-gem-c"><path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z"/></clipPath>' +
     '<radialGradient id="agy-gem-r" cx="22%" cy="18%" r="55%"><stop offset="0%" stop-color="#EA4335"/><stop offset="100%" stop-color="#EA4335" stop-opacity="0"/></radialGradient>' +
     '<radialGradient id="agy-gem-y" cx="18%" cy="82%" r="58%"><stop offset="0%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#FBBC04" stop-opacity="0"/></radialGradient>' +
     '<radialGradient id="agy-gem-g" cx="80%" cy="84%" r="58%"><stop offset="0%" stop-color="#34A853"/><stop offset="100%" stop-color="#34A853" stop-opacity="0"/></radialGradient>' +
     '<radialGradient id="agy-gem-b" cx="82%" cy="22%" r="65%"><stop offset="0%" stop-color="#4285F4"/><stop offset="100%" stop-color="#4285F4" stop-opacity="0"/></radialGradient>' +
     "</defs>" +
-    '<g clip-path="url(#agy-gem-c)">' +
-    '<rect x="0" y="0" width="24" height="24" fill="#4285F4"/>' +
-    '<rect x="0" y="0" width="24" height="24" fill="url(#agy-gem-r)"/>' +
-    '<rect x="0" y="0" width="24" height="24" fill="url(#agy-gem-y)"/>' +
-    '<rect x="0" y="0" width="24" height="24" fill="url(#agy-gem-g)"/>' +
-    '<rect x="0" y="0" width="24" height="24" fill="url(#agy-gem-b)"/>' +
-    "</g>" +
+    '<path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z" fill="#4285F4"/>' +
+    '<path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z" fill="url(#agy-gem-r)"/>' +
+    '<path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z" fill="url(#agy-gem-y)"/>' +
+    '<path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z" fill="url(#agy-gem-g)"/>' +
+    '<path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z" fill="url(#agy-gem-b)"/>' +
     "</svg>";
 
   const MINIMAX_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MINIMAX_LOGO_SVG);
@@ -7560,7 +7557,8 @@
     return String(svg || "")
       .replace(/agy-mm-g/g, `agy-mm-g-${suffix}`)
       .replace(/agy-kali-g/g, `agy-kali-g-${suffix}`)
-      .replace(/agy-ais-g/g, `agy-ais-g-${suffix}`);
+      .replace(/agy-ais-g/g, `agy-ais-g-${suffix}`)
+      .replace(/agy-gem-([crygb])/g, `agy-gem-$1-${suffix}`);
   }
 
   const CHECK_ICON_SVG =
