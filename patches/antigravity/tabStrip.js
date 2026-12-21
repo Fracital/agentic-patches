@@ -4529,12 +4529,12 @@
 
     function startInlineTabRename(convId, initialTitle) {
       const id = normalizeId(convId);
-      if (!id || !rootEl) return;
+      if (!id || !rootEl) return false;
       const escapedId = id.replace(/["\\]/g, "\\$&");
       const tabEl =
         tabRefsById.get(id)?.el || rootEl.querySelector?.(`.agy-tab[data-conv-id="${escapedId}"]`);
       const titleEl = tabEl?.querySelector?.(".agy-tab-title");
-      if (!tabEl || !titleEl) return;
+      if (!tabEl || !titleEl) return false;
 
       const originalTitle = String(initialTitle || titleEl.textContent || "").trim();
       inlineRenameConvId = id;
@@ -4593,6 +4593,7 @@
       } else {
         focusInput();
       }
+      return true;
     }
 
     function createMenuItem(
@@ -5405,27 +5406,120 @@
       closeContextMenu();
     }
 
+    function isEditableKeyTarget(node) {
+      let cur = node;
+      while (cur && typeof cur === "object") {
+        const tag = String(cur.tagName || "").toUpperCase();
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+        if (cur.isContentEditable === true) return true;
+        const ce = typeof cur.getAttribute === "function" ? cur.getAttribute("contenteditable") : null;
+        if (ce !== null && String(ce).toLowerCase() !== "false") return true;
+        const role = typeof cur.getAttribute === "function" ? cur.getAttribute("role") : null;
+        if (role && String(role).toLowerCase() === "textbox") return true;
+        cur = cur.parentNode || cur.parentElement || null;
+      }
+      return false;
+    }
+
+    function isVisibleDialogNode(el) {
+      if (!el || typeof el !== "object") return false;
+      if (el.hidden === true) return false;
+      const ariaHidden = typeof el.getAttribute === "function" ? el.getAttribute("aria-hidden") : null;
+      if (ariaHidden === "true") return false;
+      const display = el.style?.display || el.style?.getPropertyValue?.("display") || "";
+      const visibility = el.style?.visibility || el.style?.getPropertyValue?.("visibility") || "";
+      if (display === "none" || visibility === "hidden") return false;
+      return true;
+    }
+
+    function hasOpenModalDialog() {
+      if (typeof document?.querySelectorAll !== "function") return false;
+      const selectors = ['[role="dialog"]', '[role="alertdialog"]', '[aria-modal="true"]', "dialog[open]"];
+      for (let s = 0; s < selectors.length; s += 1) {
+        let nodes;
+        try {
+          nodes = document.querySelectorAll(selectors[s]);
+        } catch (_err) {
+          continue;
+        }
+        if (!nodes) continue;
+        for (let i = 0; i < nodes.length; i += 1) {
+          if (isVisibleDialogNode(nodes[i])) return true;
+        }
+      }
+      return false;
+    }
+
+    function findActiveTabForRename() {
+      if (Array.isArray(lastRenderedTabs)) {
+        for (let i = 0; i < lastRenderedTabs.length; i += 1) {
+          const tab = lastRenderedTabs[i];
+          if (!tab || !tab.active) continue;
+          const id = normalizeId(tab.id);
+          if (id) return { id, title: tab.title || "" };
+        }
+      }
+      for (const [id, entry] of tabRefsById.entries()) {
+        const el = entry?.el;
+        if (!el) continue;
+        const isActive =
+          el.dataset?.active === "1" ||
+          (typeof el.getAttribute === "function" &&
+            (el.getAttribute("data-active") === "1" || el.getAttribute("aria-selected") === "true"));
+        if (isActive) {
+          const titleEl = el.querySelector?.(".agy-tab-title");
+          return { id, title: String(titleEl?.textContent || "").trim() };
+        }
+      }
+      return null;
+    }
+
     function onDocumentKeyDown(ev) {
-      if (!menuEl) return;
-      if (document.activeElement?.tagName === "INPUT") return;
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        closeContextMenu();
+      if (menuEl) {
+        if (document.activeElement?.tagName === "INPUT") return;
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeContextMenu();
+          return;
+        }
+        if (ev.key === "ArrowDown" || ev.key === "ArrowUp" || ev.key === "Home" || ev.key === "End") {
+          const items = Array.from(menuEl.querySelectorAll('[role="menuitem"]:not([disabled])'));
+          if (items.length === 0) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          const curIdx = items.indexOf(document.activeElement);
+          let nextIdx = 0;
+          if (ev.key === "Home") nextIdx = 0;
+          else if (ev.key === "End") nextIdx = items.length - 1;
+          else if (ev.key === "ArrowDown") nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % items.length;
+          else nextIdx = curIdx < 0 ? items.length - 1 : (curIdx - 1 + items.length) % items.length;
+          items[nextIdx]?.focus?.();
+        }
         return;
       }
-      if (ev.key === "ArrowDown" || ev.key === "ArrowUp" || ev.key === "Home" || ev.key === "End") {
-        const items = Array.from(menuEl.querySelectorAll('[role="menuitem"]:not([disabled])'));
-        if (items.length === 0) return;
+
+      if (
+        !ev ||
+        ev.key !== "F2" ||
+        ev.ctrlKey ||
+        ev.metaKey ||
+        ev.altKey ||
+        ev.shiftKey ||
+        ev.repeat
+      ) {
+        return;
+      }
+      if (!mounted || !state.tabBarEnabled || !rootEl || inlineRenameConvId) return;
+      if (isEditableKeyTarget(ev.target) || isEditableKeyTarget(document.activeElement)) return;
+      if (hasOpenModalDialog()) return;
+
+      const activeTab = findActiveTabForRename();
+      if (!activeTab) return;
+      if (startInlineTabRename(activeTab.id, activeTab.title)) {
         ev.preventDefault();
         ev.stopPropagation();
-        const curIdx = items.indexOf(document.activeElement);
-        let nextIdx = 0;
-        if (ev.key === "Home") nextIdx = 0;
-        else if (ev.key === "End") nextIdx = items.length - 1;
-        else if (ev.key === "ArrowDown") nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % items.length;
-        else nextIdx = curIdx < 0 ? items.length - 1 : (curIdx - 1 + items.length) % items.length;
-        items[nextIdx]?.focus?.();
+        ev.stopImmediatePropagation?.();
       }
     }
 

@@ -3170,3 +3170,107 @@ test("syncRightClusterClearance sets --agy-right-cluster-w, stamps colliding hea
   assert.equal(env.document.documentElement.style.getPropertyValue("--agy-right-cluster-w"), "");
   assert.equal(collidingHeader.getAttribute("data-agy-right-cluster-clear"), null);
 });
+
+test("F2 shortcut renames only the active tab and skips editable targets and open dialogs", async () => {
+  const env = createMockDomEnv();
+  const rpcCalls = [];
+  env.window.fetch = async (url, init) => {
+    const body = JSON.parse(init?.body || "{}");
+    rpcCalls.push({ url: String(url), body });
+    return { ok: true, json: async () => ({}) };
+  };
+
+  env.api.init({
+    initialState: { tabBarEnabled: true, tabBarPosition: "top", sidebarVisible: true, sidebarPosition: "left" },
+    dataOverride: {
+      tabs: [
+        { id: "bg-1", title: "Background Session", pinned: true, active: false },
+        { id: "act-2", title: "Active Session", pinned: true, active: true },
+      ],
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  // 1. Typing in an input must NOT trigger F2 rename.
+  const searchInput = env.document.createElement("input");
+  searchInput.type = "text";
+  env.document.body.appendChild(searchInput);
+  env.document.activeElement = searchInput;
+  let prevented = false;
+  env.document.dispatchDocument("keydown", {
+    key: "F2",
+    target: searchInput,
+    preventDefault() { prevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(prevented, false, "F2 inside input must not call preventDefault");
+  assert.equal(env.document.querySelector(".agy-tab-rename-input"), null, "F2 inside input must not open rename");
+
+  // 2. Typing in a contenteditable composer must NOT trigger F2 rename.
+  const composer = env.document.createElement("div");
+  composer.setAttribute("contenteditable", "true");
+  const childSpan = env.document.createElement("span");
+  composer.appendChild(childSpan);
+  env.document.body.appendChild(composer);
+  env.document.activeElement = childSpan;
+  env.document.dispatchDocument("keydown", {
+    key: "F2",
+    target: childSpan,
+    preventDefault() { prevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(prevented, false, "F2 inside contenteditable must not call preventDefault");
+  assert.equal(env.document.querySelector(".agy-tab-rename-input"), null, "F2 inside contenteditable must not open rename");
+
+  // 3. Open modal dialog must block F2 rename.
+  env.document.activeElement = env.document.body;
+  const dialog = env.document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  env.document.body.appendChild(dialog);
+  env.document.dispatchDocument("keydown", {
+    key: "F2",
+    target: env.document.body,
+    preventDefault() { prevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(prevented, false, "F2 while dialog is open must not call preventDefault");
+  assert.equal(env.document.querySelector(".agy-tab-rename-input"), null, "F2 while dialog is open must not open rename");
+  env.document.body.removeChild(dialog);
+
+  // 4. Modifier + F2 must not trigger rename.
+  env.document.dispatchDocument("keydown", {
+    key: "F2",
+    ctrlKey: true,
+    target: env.document.body,
+    preventDefault() { prevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(prevented, false, "Ctrl+F2 must not trigger rename");
+  assert.equal(env.document.querySelector(".agy-tab-rename-input"), null);
+
+  // 5. Plain F2 outside editable elements and dialogs renames ONLY the active tab.
+  env.document.dispatchDocument("keydown", {
+    key: "F2",
+    target: env.document.body,
+    preventDefault() { prevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(prevented, true, "Plain F2 must call preventDefault when starting active tab rename");
+  const bgTab = env.document.querySelectorAll(".agy-tab").find((t) => t.dataset?.convId === "bg-1");
+  const activeTab = env.document.querySelectorAll(".agy-tab").find((t) => t.dataset?.convId === "act-2");
+  assert.equal(bgTab?.querySelector(".agy-tab-rename-input"), null, "Background tab must not enter rename");
+  const renameInput = activeTab?.querySelector(".agy-tab-rename-input");
+  assert.ok(renameInput, "Active tab must mount inline rename input");
+  assert.equal(renameInput.value, "Active Session");
+
+  renameInput.value = "Renamed Via F2";
+  renameInput.dispatch("keydown", { key: "Enter", stopPropagation() {}, preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 20));
+
+  const updateCall = rpcCalls.find((c) => c.url.includes("UpdateConversation"));
+  assert.ok(updateCall, "UpdateConversation RPC must be sent on Enter");
+  assert.equal(updateCall.body.conversationId, "act-2");
+  assert.equal(updateCall.body.annotations.title, "Renamed Via F2");
+
+  env.api.destroy();
+});
