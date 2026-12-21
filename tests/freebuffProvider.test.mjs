@@ -216,6 +216,11 @@ test("live.js and index.mjs wire Freebuff catalog card, sign-in modal, and runti
   assert.match(liveJs, /raw@\(minimax\|claude\|aistudio\|chatgpt\|opencode\|freebuff\):/);
   assert.match(liveJs, /pickAssets\(pid, `\$\{base\} \$\{mId\}`\)/);
   assert.match(liveJs, /pickModelLogoSvg\("freebuff", `\$\{m\.displayName \|\| m\.name \|\| ""\} \$\{id\}`/);
+  assert.match(liveJs, /function clickNonOrchestratorSelectFallback\(popEl\)/);
+  assert.match(liveJs, /if \(prevConvId === "" && !tv\)/);
+  assert.match(liveJs, /clickNonOrchestratorSelectFallback\(popEl\)/);
+  const proxyJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/accountProxy.js"), "utf8");
+  assert.match(proxyJs, /pSettings\.pendingNewThreadVariant\?\.activeVariantId/);
 });
 
 test("Freebuff browser OAuth flow posts cli/code, polls cli/status, saves account, and refreshes catalog", async () => {

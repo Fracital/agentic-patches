@@ -8819,7 +8819,39 @@ class AccountProxyManager {
 
       const conversationId = personaMod.extractConversationId(parsedReqObj, req.headers || {});
       requestConversationId = conversationId;
-      const pSettings = this.getPersonaSettings(conversationId);
+      let pSettings = this.getPersonaSettings(conversationId);
+      const reqContents = parsedReqObj?.request?.contents || parsedReqObj?.contents;
+      if (
+        conversationId &&
+        !pSettings.activeVariantId &&
+        !pSettings.threadVariants?.[conversationId] &&
+        pSettings.pendingNewThreadVariant?.activeVariantId &&
+        Array.isArray(reqContents) &&
+        reqContents.length <= 2
+      ) {
+        const pending = pSettings.pendingNewThreadVariant;
+        const nextThreads = {
+          ...(pSettings.threadVariants && typeof pSettings.threadVariants === "object" ? pSettings.threadVariants : {}),
+          [conversationId]: {
+            activeVariantId: pending.activeVariantId,
+            thinkingLevel: pending.thinkingLevel || "",
+            updatedAtMs: Date.now(),
+          },
+        };
+        this.saveAgenticConfig({
+          personaMod: {
+            threadVariants: personaMod.pruneThreadVariants(nextThreads, 200),
+            pendingNewThreadVariant: null,
+          },
+        });
+        pSettings = {
+          ...pSettings,
+          activeVariantId: pending.activeVariantId,
+          thinkingLevel: pending.thinkingLevel || "",
+          threadVariants: nextThreads,
+          pendingNewThreadVariant: null,
+        };
+      }
 
       const cleanRequestModel = requestModelStr.replace(/^models\//, "");
       const isUtilityOrWorker = !/^persona:/i.test(requestModelStr) && NEON_LOCK_UTILITY_RE.test(cleanRequestModel);

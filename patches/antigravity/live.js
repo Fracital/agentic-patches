@@ -7989,6 +7989,50 @@
     return false;
   }
 
+  function clickNonOrchestratorSelectFallback(popEl) {
+    const composerBtn =
+      document
+        .querySelector?.('.surface-composer-card, [data-agy-role="composer"]')
+        ?.querySelector?.('button[aria-haspopup="listbox"], button[aria-haspopup="menu"]');
+    const isCurrentlyOrch = Boolean(
+      composerBtn?.querySelector?.('[data-testid="model-selector-orchestrator-model"]') ||
+        /^\s*orchestrator\b/i.test(String(composerBtn?.textContent || ""))
+    );
+    if (!isCurrentlyOrch) return false;
+    const roots = [];
+    if (popEl?.isConnected) roots.push(popEl);
+    for (const open of document.querySelectorAll?.('[role="menu"], [role="listbox"]') || []) {
+      if (!roots.includes(open)) roots.push(open);
+    }
+    let fallbackBtn = null;
+    for (const root of roots) {
+      const items = root.querySelectorAll?.('[role="menuitem"], [role="option"], button') || [];
+      for (const el of items) {
+        if (!el || typeof el.click !== "function") continue;
+        if (el.getAttribute?.("data-agy-persona-option") === "1") continue;
+        if (el.closest?.('[data-agy-persona-list="1"], [data-agy-effort-flyout="1"], [data-agy-kali-flyout="1"], [data-agy-kali-base-flyout="1"]')) continue;
+        const tid = String(el.getAttribute?.("data-testid") || "").toLowerCase();
+        if (tid.includes("orchestrator") || tid.includes("view-usage") || tid.includes("refresh")) continue;
+        const txt = String(el.textContent || "").trim();
+        if (!txt || /^(orchestrator|view usage|model)$/i.test(txt)) continue;
+        if (/gemini|claude/i.test(txt)) {
+          try {
+            el.click();
+            return true;
+          } catch {}
+        }
+        if (!fallbackBtn) fallbackBtn = el;
+      }
+    }
+    if (fallbackBtn) {
+      try {
+        fallbackBtn.click();
+        return true;
+      } catch {}
+    }
+    return false;
+  }
+
   let suppressNativePersonaClearUntil = 0;
 
   const THINKING_LEVEL_LABELS = {
@@ -8227,8 +8271,10 @@
         ?.querySelector('button[aria-haspopup="listbox"], button[aria-haspopup="menu"]');
     const curConvId = getActiveConversationId(modelBtn);
     if (curConvId !== lastActiveConversationId && isModEnabled("personaMod")) {
+      const prevConvId = lastActiveConversationId;
       lastActiveConversationId = curConvId;
       const hit = getCachedPersonaStateForConv(curConvId);
+      let promotedNewThread = false;
       if (hit) {
         cachedPersonaState = hit;
       } else if (cachedPersonaState && typeof cachedPersonaState === "object") {
@@ -8240,13 +8286,57 @@
               : {};
         const tv = curConvId && tvMap[curConvId] && typeof tvMap[curConvId] === "object" ? tvMap[curConvId] : null;
         if (curConvId) {
-          cachedPersonaState = {
-            ...cachedPersonaState,
-            conversationId: curConvId,
-            activeVariantId: tv && typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "",
-            thinkingLevel: tv && typeof tv.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "",
-            lastRoute: null,
-          };
+          if (prevConvId === "" && !tv) {
+            const rawPending =
+              cachedPersonaState.pendingNewThreadVariant || latestConfig?.personaMod?.pendingNewThreadVariant || null;
+            const age = rawPending ? Date.now() - Number(rawPending.updatedAtMs || 0) : Infinity;
+            const freshPending =
+              rawPending &&
+              typeof rawPending.activeVariantId === "string" &&
+              rawPending.activeVariantId.trim() &&
+              age >= 0 &&
+              age < 10 * 60_000;
+            const promotedVariant = String(
+              cachedPersonaState.activeVariantId || (freshPending ? rawPending.activeVariantId : "") || ""
+            ).trim();
+            const promotedThinking = String(
+              cachedPersonaState.thinkingLevel || (freshPending ? rawPending.thinkingLevel : "") || ""
+            ).trim();
+            if (promotedVariant) {
+              promotedNewThread = true;
+              const nextTvMap = {
+                ...tvMap,
+                [curConvId]: {
+                  activeVariantId: promotedVariant,
+                  thinkingLevel: promotedThinking,
+                  updatedAtMs: Date.now(),
+                },
+              };
+              cachedPersonaState = {
+                ...cachedPersonaState,
+                conversationId: curConvId,
+                activeVariantId: promotedVariant,
+                thinkingLevel: promotedThinking,
+                pendingNewThreadVariant: null,
+                threadVariants: nextTvMap,
+                lastRoute: null,
+              };
+              void savePersonaConfigPatch({
+                conversationId: curConvId,
+                activeVariantId: promotedVariant,
+                thinkingLevel: promotedThinking,
+              }).catch(() => {});
+            }
+          }
+          if (!promotedNewThread) {
+            cachedPersonaState = {
+              ...cachedPersonaState,
+              conversationId: curConvId,
+              activeVariantId: tv && typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "",
+              thinkingLevel: tv && typeof tv.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "",
+              lastRoute: null,
+            };
+          }
         } else {
           const rawPending =
             cachedPersonaState.pendingNewThreadVariant || latestConfig?.personaMod?.pendingNewThreadVariant || null;
@@ -8266,7 +8356,7 @@
           };
         }
       }
-      if (!personaStatePromise || personaStateInFlightConvId !== curConvId) {
+      if (!promotedNewThread && (!personaStatePromise || personaStateInFlightConvId !== curConvId)) {
         personaStateInFlightConvId = curConvId;
         const p = refreshPersonaStateCache(curConvId).finally(() => {
           if (personaStatePromise === p) {
@@ -8876,9 +8966,11 @@
           closeAllModelFlyouts();
           await savePersonaConfigPatch({ activeVariantId: targetId, thinkingLevel: lvl }).catch(() => {});
           syncComposerModelTriggerLabel();
+          suppressNativePersonaClearUntil = Date.now() + 800;
           if (isOrchestratorSubmenu) {
-            suppressNativePersonaClearUntil = Date.now() + 500;
             clickOrchestratorSelectFallback(rootPop);
+          } else {
+            clickNonOrchestratorSelectFallback(rootPop);
           }
           if (rootPop && rootPop.isConnected) {
             try {
@@ -9088,9 +9180,11 @@
         }
         await savePersonaConfigPatch(patch).catch(() => {});
         syncComposerModelTriggerLabel();
+        suppressNativePersonaClearUntil = Date.now() + 800;
         if (isOrchestratorSubmenu) {
-          suppressNativePersonaClearUntil = Date.now() + 500;
           clickOrchestratorSelectFallback(popEl);
+        } else {
+          clickNonOrchestratorSelectFallback(popEl);
         }
         if (popEl && popEl.isConnected) {
           try {
@@ -9386,9 +9480,11 @@
           const lvl = getActiveThinkingLevel(cachedPersonaState, clickTargetId);
           await savePersonaConfigPatch({ activeVariantId: clickTargetId, thinkingLevel: lvl }).catch(() => {});
           syncComposerModelTriggerLabel();
+          suppressNativePersonaClearUntil = Date.now() + 800;
           if (isOrchestratorSubmenu) {
-            suppressNativePersonaClearUntil = Date.now() + 500;
             clickOrchestratorSelectFallback(pop);
+          } else {
+            clickNonOrchestratorSelectFallback(pop);
           }
         });
         return row;
