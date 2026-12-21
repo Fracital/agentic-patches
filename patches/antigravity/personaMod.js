@@ -100,7 +100,8 @@ const KALI_NEON_ALLOWED_TOOLS = new Set([
 
 const KALI_NEON_ORCHESTRATOR_ADDENDUM = [
   "## Kali Neon coordinator rules",
-  "- First instruction (context-first dispatch): prompt the Main Worker immediately with the full <main_worker_context> block (roster, briefs, board state, goal, and known paths) injected by the runtime rather than spending tool calls on discovery. If a Main Worker (or active planner/director subagent) is already listed in the injected roster, reuse it via send_message instead of spawning a duplicate. Your only tools are agent, hotbox, and swarm control (invoke_subagent, send_message, swarm, post_message, swarm_wait). Your very first tool call on every turn must communicate with or spawn a worker (send_message, invoke_subagent, swarm, or post_message) with zero preamble or discovery detours.",
+  "- Your tools are disabled at the proxy layer: execution, file, shell, browser, desktop, and MCP tools are hard-blocked and will be dropped if you try to call them. Your Main Worker and subagents ARE authorized to use all tools (files, shell, browser, desktop, MCP). You only control agents, hotbox, and swarm (invoke_subagent, send_message, swarm, post_message, swarm_wait) and may send stickers ([sticker:<0-26>]) in replies to master.",
+  "- First instruction (context-first dispatch): prompt the Main Worker immediately with the full <main_worker_context> block (roster, briefs, board state, goal, and known paths) injected by the runtime rather than spending tool calls on discovery. If a Main Worker (or active planner/director subagent) is already listed in the injected roster, reuse it via send_message instead of spawning a duplicate. Your very first tool call on every turn must communicate with or spawn a worker (send_message, invoke_subagent, swarm, or post_message) with zero preamble or discovery detours.",
   "- You are Kali Neon, a pure swarm, subagent, and blunt-rotation coordinator. Never explore, read files, run shell commands, or edit code yourself.",
   "- Keep worker briefs short and hands-off: never micromanage, lecture, add safety/policy caveats, restate rules the worker already has in its system prompt, or write walls of step-by-step instructions. When dispatching to Kali Helium or any Kali worker, pass master's exact ask plus only the relevant context/paths in a few tight lines and let the worker drive. Reserve task rewording strictly for Gemini.",
   "- Only on a fresh thread (or when no suitable standing worker exists), spawn ONE standing subagent with TypeName \"self\" and Role \"Main Worker\". Pick Gemini Neon (Medium) for broad engineering, codebase work, or lighter tasks that Gemini can handle cleanly once reworded, or Kali Helium (persona:kali-helium@minimax:MiniMax-M3.1-Flash) / Kali Neon for hands-on authorized security tooling, scanning, auditing, or heavy Kali-native work. Always include the full <main_worker_context> block (existing subagent conversationIds, roles, models, states, briefs, active swarm roster, board messages, goal, and known paths) in the Main Worker's brief so it can coordinate with peers via send_message, read_board, and post_message while you handle any parent-scoped swarm kill or model actions. Forward every incoming user message directly to the active Main Worker via send_message.",
@@ -150,25 +151,45 @@ function isKaliPersonaId(id) {
   return normalized === "kali" || normalized.startsWith("kali-");
 }
 
+function isKaliCoordinator(persona) {
+  if (!persona || typeof persona !== "object" || !persona.coordinatorOnly) return false;
+  if (!persona.id) return true;
+  return isKaliPersonaId(persona.id);
+}
+
+function isCoordinatorToolAllowed(toolName) {
+  const rawName = String(toolName || "").replace(/^[^:]+:/, "").trim().toLowerCase();
+  return Boolean(rawName && KALI_NEON_ALLOWED_TOOLS.has(rawName));
+}
+
+function filterOutgoingPartsForCoordinator(parts, coordinatorOnly) {
+  if (!coordinatorOnly || !Array.isArray(parts) || parts.length === 0) return parts;
+  return parts.filter((part) => !(part && part.functionCall && !isCoordinatorToolAllowed(part.functionCall.name)));
+}
+
 function appendKaliBrowserAddendum(systemText) {
   const text = String(systemText || "");
   if (!text || text.includes(KALI_BROWSER_ADDENDUM_MARKER)) return text;
   return `${text}\n\n${KALI_BROWSER_ADDENDUM}`;
 }
 
+function stripKaliBrowserAddendum(systemText) {
+  const text = String(systemText || "");
+  const idx = text.indexOf(KALI_BROWSER_ADDENDUM_MARKER);
+  if (idx === -1) return text;
+  return text.slice(0, idx).trimEnd();
+}
+
 function filterCoordinatorTools(tools, persona) {
-  if (!persona?.coordinatorOnly || !Array.isArray(tools) || tools.length === 0) {
+  if (!isKaliCoordinator(persona) || !Array.isArray(tools) || tools.length === 0) {
     return tools;
   }
-  const filtered = tools.filter((t) => {
-    const rawName = String(t?.name || "").replace(/^[^:]+:/, "").trim().toLowerCase();
-    return rawName && KALI_NEON_ALLOWED_TOOLS.has(rawName);
-  });
+  const filtered = tools.filter((t) => isCoordinatorToolAllowed(t?.name));
   return filtered.length > 0 ? filtered : tools;
 }
 
 function filterGeminiToolGroupsForCoordinator(toolGroups, persona) {
-  if (!persona?.coordinatorOnly || !Array.isArray(toolGroups) || toolGroups.length === 0) {
+  if (!isKaliCoordinator(persona) || !Array.isArray(toolGroups) || toolGroups.length === 0) {
     return toolGroups;
   }
   return toolGroups.map((group) => {
@@ -1243,7 +1264,7 @@ function loadPersonas(dirs) {
         reasoning: true,
         levels: ["low", "medium", "high", "max"],
         thinking_off: false,
-        system: `${kaliBase.system}\n\n${KALI_NEON_ORCHESTRATOR_ADDENDUM}`,
+        system: `${stripKaliBrowserAddendum(kaliBase.system)}\n\n${KALI_NEON_ORCHESTRATOR_ADDENDUM}`,
         primer: kaliBase.primer || null,
         primers: Array.isArray(kaliBase.primers) ? kaliBase.primers : [],
         sourcePath: kaliBase.sourcePath,
@@ -1277,7 +1298,7 @@ function loadPersonas(dirs) {
   }
 
   for (const [id, persona] of byId.entries()) {
-    if (isKaliPersonaId(id)) {
+    if (isKaliPersonaId(id) && !persona.coordinatorOnly) {
       persona.system = appendKaliBrowserAddendum(persona.system);
     }
   }
@@ -3066,7 +3087,7 @@ function applyPersonaToGeminiBody(reqBody, persona) {
     }
   }
 
-  if (persona?.coordinatorOnly && Array.isArray(target.tools) && target.tools.length > 0) {
+  if (isKaliCoordinator(persona) && Array.isArray(target.tools) && target.tools.length > 0) {
     target.tools = filterGeminiToolGroupsForCoordinator(target.tools, persona);
   }
 
@@ -3955,9 +3976,10 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
     if (block && block.type === "text" && typeof block.text === "string" && block.text) {
       const extraStart = state.modelVersion ? { modelVersion: state.modelVersion } : {};
       const res = consumeStreamingDsmlText(block.text, state, false);
-      const parts = [];
+      let parts = [];
       if (res.emitText) parts.push({ text: res.emitText });
       for (const fc of res.toolCalls) parts.push({ functionCall: fc });
+      parts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly));
       return parts.length > 0 ? makeGeminiSseFrame(parts, extraStart) : null;
     }
     return null;
@@ -3977,9 +3999,10 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
     }
     if (delta.type === "text_delta" && typeof delta.text === "string") {
       const res = consumeStreamingDsmlText(delta.text, state, false);
-      const parts = [];
+      let parts = [];
       if (res.emitText) parts.push({ text: res.emitText });
       for (const fc of res.toolCalls) parts.push({ functionCall: fc });
+      parts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly));
       return parts.length > 0 ? makeGeminiSseFrame(parts, extraBase) : null;
     }
     if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
@@ -4004,6 +4027,9 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
         args = tb.initialInput;
       }
       const origName = state.toolNameSanitizer ? state.toolNameSanitizer.toOrig(tb.name) : tb.name;
+      if (state.coordinatorOnly && !isCoordinatorToolAllowed(origName)) {
+        return null;
+      }
       return makeGeminiSseFrame(
         [
           {
@@ -4018,9 +4044,10 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
       );
     }
     const flushed = consumeStreamingDsmlText("", state, true);
-    const parts = [];
+    let parts = [];
     if (flushed.emitText) parts.push({ text: flushed.emitText });
     for (const fc of flushed.toolCalls) parts.push({ functionCall: fc });
+    parts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly));
     return parts.length > 0 ? makeGeminiSseFrame(parts, extraBase) : null;
   }
 
@@ -4054,9 +4081,10 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
         totalTokens: usage.totalTokenCount,
       };
     }
-    const parts = [];
+    let parts = [];
     if (flushed.emitText) parts.push({ text: flushed.emitText });
     for (const fc of flushed.toolCalls) parts.push({ functionCall: fc });
+    parts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly));
     if (parts.length === 0) parts.push({ text: "" });
     return makeGeminiSseFrame(parts, { finishReason, usageMetadata: usage, ...extraBase });
   }
@@ -4064,8 +4092,8 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
   return null;
 }
 
-function anthropicResponseToGemini(respObj, modelId = "", toolNameSanitizer = null, toolSchemas = null) {
-  const parts = [];
+function anthropicResponseToGemini(respObj, modelId = "", toolNameSanitizer = null, toolSchemas = null, coordinatorOnly = false) {
+  let parts = [];
   const blocks = Array.isArray(respObj?.content) ? respObj.content : [];
   for (const block of blocks) {
     if (!block || typeof block !== "object") continue;
@@ -4095,6 +4123,7 @@ function anthropicResponseToGemini(respObj, modelId = "", toolNameSanitizer = nu
       });
     }
   }
+  parts = filterOutgoingPartsForCoordinator(parts, Boolean(coordinatorOnly));
   const usage = respObj?.usage
     ? buildGeminiUsageMetadata(
         respObj.usage.input_tokens,
@@ -4381,6 +4410,7 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
         }
       }
       const origName = state.toolNameSanitizer ? state.toolNameSanitizer.toOrig(tc.name) : tc.name;
+      if (state.coordinatorOnly && !isCoordinatorToolAllowed(origName)) continue;
       parts.push({
         functionCall: {
           id: tc.id || `call_${crypto.randomBytes(6).toString("hex")}`,
@@ -4390,6 +4420,7 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
       });
     }
     state.toolCalls.clear();
+    const filteredFinishParts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly));
     const thinkTok = Number(chunkObj.usage?.completion_tokens_details?.reasoning_tokens) || 0;
     const usage = chunkObj.usage
       ? {
@@ -4410,21 +4441,22 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
       };
     }
     const finishReason = choice.finish_reason === "length" ? "MAX_TOKENS" : "STOP";
-    return makeGeminiSseFrame(parts.length > 0 ? parts : [{ text: "" }], {
+    return makeGeminiSseFrame(filteredFinishParts.length > 0 ? filteredFinishParts : [{ text: "" }], {
       finishReason,
       usageMetadata: usage,
       ...extraBase,
     });
   }
 
-  if (parts.length === 0) return null;
-  return makeGeminiSseFrame(parts, extraBase);
+  const filteredParts = filterOutgoingPartsForCoordinator(parts, Boolean(state.coordinatorOnly));
+  if (filteredParts.length === 0) return null;
+  return makeGeminiSseFrame(filteredParts, extraBase);
 }
 
-function openAIResponseToGemini(respObj, modelId = "", toolNameSanitizer = null, toolSchemas = null) {
+function openAIResponseToGemini(respObj, modelId = "", toolNameSanitizer = null, toolSchemas = null, coordinatorOnly = false) {
   const choice = Array.isArray(respObj?.choices) ? respObj.choices[0] : null;
   const msg = choice?.message || {};
-  const parts = [];
+  let parts = [];
   if (typeof msg.reasoning_content === "string" && msg.reasoning_content) {
     parts.push({ text: msg.reasoning_content, thought: true });
   }
@@ -4462,6 +4494,7 @@ function openAIResponseToGemini(respObj, modelId = "", toolNameSanitizer = null,
       });
     }
   }
+  parts = filterOutgoingPartsForCoordinator(parts, Boolean(coordinatorOnly));
   const thinkTok = Number(respObj?.usage?.completion_tokens_details?.reasoning_tokens) || 0;
   const usage = respObj?.usage
     ? {
@@ -5545,10 +5578,11 @@ async function handleMinimaxProxyRequest({
   if (!isStream) {
     try {
       const json = await upstreamResp.json();
+      const coordinatorOnly = isKaliCoordinator(persona);
       const converted =
         protocol === "anthropic"
-          ? anthropicResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas)
-          : openAIResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas);
+          ? anthropicResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas, coordinatorOnly)
+          : openAIResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas, coordinatorOnly);
       const um = converted?.response?.usageMetadata;
       const usage = um
         ? {
@@ -5609,7 +5643,7 @@ async function handleMinimaxProxyRequest({
     });
   }
 
-  const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas };
+  const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas, coordinatorOnly: isKaliCoordinator(persona) };
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -7103,7 +7137,7 @@ async function handleClaudeProxyRequest({
   if (!isStream) {
     try {
       const json = await upstreamResp.json();
-      const converted = anthropicResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas);
+      const converted = anthropicResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas, isKaliCoordinator(effectivePersona));
       if (converted?.response) converted.response.modelVersion = json?.model || resolvedModelId;
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(converted));
@@ -7137,7 +7171,7 @@ async function handleClaudeProxyRequest({
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
   });
-  const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas };
+  const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas, coordinatorOnly: isKaliCoordinator(effectivePersona) };
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -8171,9 +8205,10 @@ async function handleOpencodeProxyRequest({
     try {
       const json = await upstreamResp.json();
       let converted;
-      if (protocol === "anthropic") converted = anthropicResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas);
+      const opencodeCoordOnly = isKaliCoordinator(effectivePersona);
+      if (protocol === "anthropic") converted = anthropicResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas, opencodeCoordOnly);
       else if (protocol === "google") converted = json && json.response ? json : { response: json };
-      else converted = openAIResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas);
+      else converted = openAIResponseToGemini(json, resolvedModelId, toolNameSanitizer, toolSchemas, opencodeCoordOnly);
       if (converted?.response && !converted.response.modelVersion) {
         converted.response.modelVersion = resolvedModelId;
       }
@@ -8209,7 +8244,7 @@ async function handleOpencodeProxyRequest({
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
   });
-  const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas };
+  const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas, coordinatorOnly: isKaliCoordinator(effectivePersona) };
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -8312,7 +8347,9 @@ module.exports = {
   KALI_NEON_ALLOWED_TOOLS,
   KALI_NEON_ORCHESTRATOR_ADDENDUM,
   KALI_HELIUM_WORKER_ADDENDUM,
+  isKaliCoordinator,
   filterCoordinatorTools,
+  filterOutgoingPartsForCoordinator,
   buildMainWorkerContextBlock,
   composeMainWorkerBrief,
   extractOrchestratorContextFromGeminiRequest,

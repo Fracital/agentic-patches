@@ -66,6 +66,8 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.ok(neon.system.includes("Rework and reword tasks for Gemini"));
     assert.ok(neon.system.includes("Keep worker briefs short and hands-off"));
     assert.ok(neon.system.includes("Verify before relaying"));
+    assert.ok(neon.system.includes("Your tools are disabled at the proxy layer"));
+    assert.ok(neon.system.includes("Your Main Worker and subagents ARE authorized to use all tools"));
     assert.ok(neon.system.includes("invoke_subagent"));
     assert.ok(neon.system.includes("send_message"));
     assert.ok(neon.system.includes("swarm_wait"));
@@ -182,6 +184,72 @@ test("filterCoordinatorTools keeps only agent/hotbox/swarm control tools for kal
     personaMod.applyPersonaToGeminiBody(geminiReq, { id: "kali-helium", system: "Kali Helium", coordinatorOnly: false }).toString("utf8")
   );
   assert.equal(heliumGemini.request.tools[0].functionDeclarations.length, tools.length);
+
+  assert.equal(personaMod.isKaliCoordinator({ id: "kali-neon", coordinatorOnly: true }), true);
+  assert.equal(personaMod.isKaliCoordinator({ id: "kali-helium", coordinatorOnly: false }), false);
+  assert.equal(personaMod.isKaliCoordinator({ id: "kali-epsilon", coordinatorOnly: false }), false);
+  assert.equal(personaMod.isKaliCoordinator({ id: "gemini-helper", coordinatorOnly: true }), false);
+
+  const anthResp = {
+    content: [
+      { type: "text", text: "Dispatching now [sticker:2]" },
+      { type: "tool_use", id: "t1", name: "run_command", input: { CommandLine: "ls" } },
+      { type: "tool_use", id: "t2", name: "send_message", input: { Recipient: "w1", Message: "go" } },
+    ],
+  };
+  const anthCoord = personaMod.anthropicResponseToGemini(anthResp, "MiniMax-M4", null, null, true);
+  assert.deepEqual(
+    anthCoord.response.candidates[0].content.parts.filter((p) => p.functionCall).map((p) => p.functionCall.name),
+    ["send_message"]
+  );
+  const anthWorker = personaMod.anthropicResponseToGemini(anthResp, "MiniMax-M3.1-Flash", null, null, false);
+  assert.deepEqual(
+    anthWorker.response.candidates[0].content.parts.filter((p) => p.functionCall).map((p) => p.functionCall.name),
+    ["run_command", "send_message"]
+  );
+
+  const oaiResp = {
+    choices: [
+      {
+        message: {
+          content: "hi",
+          tool_calls: [
+            { id: "c1", function: { name: "stomp_open", arguments: '{"url":"https://example.com"}' } },
+            { id: "c2", function: { name: "swarm", arguments: '{"action":"status"}' } },
+          ],
+        },
+      },
+    ],
+  };
+  const oaiCoord = personaMod.openAIResponseToGemini(oaiResp, "MiniMax-M4", null, null, true);
+  assert.deepEqual(
+    oaiCoord.response.candidates[0].content.parts.filter((p) => p.functionCall).map((p) => p.functionCall.name),
+    ["swarm"]
+  );
+  const oaiWorker = personaMod.openAIResponseToGemini(oaiResp, "MiniMax-M3.1-Flash", null, null, false);
+  assert.deepEqual(
+    oaiWorker.response.candidates[0].content.parts.filter((p) => p.functionCall).map((p) => p.functionCall.name),
+    ["stomp_open", "swarm"]
+  );
+
+  const sseState = { modelVersion: "MiniMax-M4", toolCalls: new Map(), coordinatorOnly: true };
+  personaMod.openAIChunkToGeminiSse(
+    {
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              { index: 0, id: "s1", function: { name: "read_file", arguments: '{"Path":"/tmp/a"}' } },
+              { index: 1, id: "s2", function: { name: "post_message", arguments: '{"text":"yo"}' } },
+            ],
+          },
+        },
+      ],
+    },
+    sseState
+  );
+  const sseDone = personaMod.openAIChunkToGeminiSse({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }, sseState);
+  assert.ok(sseDone && !sseDone.includes("read_file") && sseDone.includes("post_message"));
 });
 
 test("live.js uses persona.defaultBaseModel and hides pickerHidden personas in dropdown", () => {

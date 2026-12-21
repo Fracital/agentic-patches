@@ -72,7 +72,7 @@ test("KALI_BROWSER_ADDENDUM is appended once to every Kali persona and absent fr
     const personas = personaMod.loadPersonas([tmpDir]);
     const byId = new Map(personas.map((p) => [p.id, p]));
 
-    for (const id of ["kali-epsilon", "kali-gamma", "kali-beta", "kali-neon", "kali-helium"]) {
+    for (const id of ["kali-epsilon", "kali-gamma", "kali-beta", "kali-helium"]) {
       const p = byId.get(id);
       assert.ok(p, `expected persona ${id} to be loaded`);
       assert.equal(
@@ -104,6 +104,14 @@ test("KALI_BROWSER_ADDENDUM is appended once to every Kali persona and absent fr
         assert.ok(p.system.includes(expectedToken), `${id} system prompt missing ${expectedToken}`);
       }
     }
+
+    const neon = byId.get("kali-neon");
+    assert.ok(neon, "expected kali-neon to be loaded");
+    assert.equal(
+      countOccurrences(neon.system, personaMod.KALI_BROWSER_ADDENDUM_MARKER),
+      0,
+      "kali-neon must not include KALI_BROWSER_ADDENDUM because its direct tools are disabled"
+    );
 
     for (const nonKaliId of ["gemini-helper", "custom-coder"]) {
       const p = byId.get(nonKaliId);
