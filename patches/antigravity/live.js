@@ -18395,6 +18395,17 @@ html.agy-custom-theme-active .agy-btn-primary {
   const onModelPickerClick = (ev) => {
     const t = ev?.target;
     if (!t || typeof t.closest !== "function") return;
+    const settingsRelevant = t.closest('[data-testid="settings-sidebar"], [role="dialog"]');
+    if (settingsRelevant) {
+      queueMicrotask(() => {
+        try { ensureSettingsAccountsTab(false); } catch {}
+      });
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          try { ensureSettingsAccountsTab(false); } catch {}
+        });
+      }
+    }
     const relevant = t.closest(
       '[data-testid="model-selector-trigger"], [data-testid="model-selector-view-usage"], [data-testid="model-selector-orchestrator"], [role="listbox"], [role="menu"], .surface-composer-card'
     );
@@ -18412,31 +18423,55 @@ html.agy-custom-theme-active .agy-btn-primary {
   document.addEventListener("click", onModelPickerClick, true);
 
   let popupInstantObserver = null;
+  let instantSyncRunning = false;
   if (typeof MutationObserver === "function" && document.body) {
     const MODEL_PICKER_SEL =
       '[data-testid="model-selector-scroll-container"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"]';
     const USAGE_PANEL_SEL = '[data-testid="model-quota-panel"]';
+    const SETTINGS_SEL = '[data-testid="settings-sidebar"], [role="dialog"]';
     popupInstantObserver = new MutationObserver((mutations) => {
+      if (instantSyncRunning) return;
       let needDropdown = false;
       let needUsage = false;
+      let needSettings = false;
       for (const m of mutations) {
         for (const node of m.addedNodes) {
           if (!node || node.nodeType !== 1) continue;
+          const isOwn =
+            (typeof node.id === "string" && node.id.startsWith("agy-")) ||
+            node.getAttribute?.("data-agy-own") === "1" ||
+            node.closest?.('[data-agy-own="1"], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-appearance-panel, #agy-models-persona-panel');
           if (!needDropdown && (node.matches?.(MODEL_PICKER_SEL) || node.querySelector?.(MODEL_PICKER_SEL))) {
             needDropdown = true;
           }
           if (!needUsage && (node.matches?.(USAGE_PANEL_SEL) || node.querySelector?.(USAGE_PANEL_SEL))) {
             needUsage = true;
           }
-          if (needDropdown && needUsage) break;
+          if (
+            !needSettings &&
+            !isOwn &&
+            (node.matches?.(SETTINGS_SEL) ||
+              node.querySelector?.(SETTINGS_SEL) ||
+              node.closest?.('[data-testid="settings-sidebar"], [role="dialog"]'))
+          ) {
+            needSettings = true;
+          }
+          if (needDropdown && needUsage && needSettings) break;
         }
-        if (needDropdown && needUsage) break;
+        if (needDropdown && needUsage && needSettings) break;
       }
-      if (needDropdown) {
-        enhanceOpenModelDropdown();
-        syncComposerModelTriggerLabel();
+      if (!needDropdown && !needUsage && !needSettings) return;
+      instantSyncRunning = true;
+      try {
+        if (needDropdown) {
+          enhanceOpenModelDropdown();
+          syncComposerModelTriggerLabel();
+        }
+        if (needUsage) enhanceOpenUsagePopup();
+        if (needSettings) ensureSettingsAccountsTab(true);
+      } catch {} finally {
+        instantSyncRunning = false;
       }
-      if (needUsage) enhanceOpenUsagePopup();
     });
     popupInstantObserver.observe(document.body, { childList: true, subtree: true });
   }
@@ -18542,29 +18577,51 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function openAccountsSettingsFromUi() {
-    const nav = findSettingsNavInfo();
-    if (nav) {
-      showAccountsView(nav);
-      return;
-    }
-    clickNativeSettingsButton();
-    setTimeout(() => {
+    const tryActivate = () => {
       const latest = findSettingsNavInfo();
-      if (latest) showAccountsView(latest);
-    }, 180);
+      if (latest) {
+        showAccountsView(latest);
+        return true;
+      }
+      return false;
+    };
+    if (tryActivate()) return;
+    clickNativeSettingsButton();
+    queueMicrotask(() => {
+      if (tryActivate()) return;
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          if (tryActivate()) return;
+          setTimeout(() => { tryActivate(); }, 180);
+        });
+      } else {
+        setTimeout(() => { tryActivate(); }, 180);
+      }
+    });
   }
 
   function openMultiMonitorSettingsFromUi() {
-    const nav = findSettingsNavInfo();
-    if (nav) {
-      showMultiMonitorView(nav);
-      return;
-    }
-    clickNativeSettingsButton();
-    setTimeout(() => {
+    const tryActivate = () => {
       const latest = findSettingsNavInfo();
-      if (latest) showMultiMonitorView(latest);
-    }, 180);
+      if (latest) {
+        showMultiMonitorView(latest);
+        return true;
+      }
+      return false;
+    };
+    if (tryActivate()) return;
+    clickNativeSettingsButton();
+    queueMicrotask(() => {
+      if (tryActivate()) return;
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          if (tryActivate()) return;
+          setTimeout(() => { tryActivate(); }, 180);
+        });
+      } else {
+        setTimeout(() => { tryActivate(); }, 180);
+      }
+    });
   }
 
   function openAppearanceSettingsFromUi() {
@@ -18583,17 +18640,26 @@ html.agy-custom-theme-active .agy-btn-primary {
       syncAppearancePanel(nav);
       return Boolean(appBtn);
     };
-    const nav = findSettingsNavInfo();
-    if (nav && activateAppearanceTab(nav)) return;
+    const tryActivate = () => activateAppearanceTab(findSettingsNavInfo());
+    if (tryActivate()) return;
     clickNativeSettingsButton();
-    setTimeout(() => {
-      const latest = findSettingsNavInfo();
-      if (latest && activateAppearanceTab(latest)) return;
-      setTimeout(() => {
-        const retry = findSettingsNavInfo();
-        if (retry) activateAppearanceTab(retry);
-      }, 240);
-    }, 180);
+    queueMicrotask(() => {
+      if (tryActivate()) return;
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          if (tryActivate()) return;
+          setTimeout(() => {
+            if (tryActivate()) return;
+            setTimeout(() => { tryActivate(); }, 240);
+          }, 180);
+        });
+      } else {
+        setTimeout(() => {
+          if (tryActivate()) return;
+          setTimeout(() => { tryActivate(); }, 240);
+        }, 180);
+      }
+    });
   }
 
   const RESERVED_ROUTE_SEGMENTS = new Set(["new", "untitled", "settings", "home", "login", "onboarding"]);

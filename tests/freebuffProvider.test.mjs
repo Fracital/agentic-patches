@@ -223,6 +223,8 @@ test("live.js and index.mjs wire Freebuff catalog card, sign-in modal, and runti
   assert.match(liveJs, /if \(prevConvId === "" && !tv\)/);
   assert.match(liveJs, /clickNonOrchestratorSelectFallback\(popEl\)/);
   assert.match(liveJs, /let popupInstantObserver = null;/);
+  assert.match(liveJs, /let instantSyncRunning = false;/);
+  assert.match(liveJs, /if \(needSettings\) ensureSettingsAccountsTab\(true\);/);
   assert.match(liveJs, /queueMicrotask\(\(\) => \{ enhanceOpenModelDropdown\(\); enhanceOpenUsagePopup\(\); \}\);/);
   const liveCss = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.css"), "utf8");
   assert.match(liveCss, /\[data-testid="model-quota-panel"\] \.overflow-y-auto\.custom-scrollbar > :not\(\.agy-usage-matrix\)/);
