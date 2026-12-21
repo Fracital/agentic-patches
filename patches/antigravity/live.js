@@ -7801,6 +7801,13 @@
       if (hiddenSvg) {
         hideOrigIconWrappers(hiddenSvg, containerEl);
       }
+      // Hide empty native n2(reserveSlot: true) spacer (span[data-icon][aria-hidden="true"])
+      // so the injected Orchestrator icon aligns flush with model-selector-item rows.
+      for (const spacer of containerEl.querySelectorAll?.('span[data-icon][aria-hidden="true"]') || []) {
+        if ((spacer.textContent || "").trim() || (spacer.children && spacer.children.length > 0)) continue;
+        spacer.setAttribute?.("data-agy-hidden-orig-icon-wrapper", "1");
+        if (spacer.style) spacer.style.display = "none";
+      }
       if (existingInjected) {
         if (existingInjected.getAttribute("src") !== info.logoDataUri) {
           existingInjected.setAttribute("src", info.logoDataUri);

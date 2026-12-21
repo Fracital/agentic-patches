@@ -6122,19 +6122,33 @@ html.agy-theme-light .agy-mm-mode-svg {
 
 [data-agy-persona-list="1"] [data-agy-persona-option="1"],
 [role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-orchestrator"],
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-effort-group-row"],
 [role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-item"] {
-  padding-left: 6px;
-  padding-right: 6px;
-  gap: 4px;
+  padding-left: 6px !important;
+  padding-right: 6px !important;
+  gap: 4px !important;
 }
 
 [role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-orchestrator"] {
-  margin-left: 0;
+  margin-left: 0 !important;
+}
+
+/* Native n2(reserveSlot: true) renders an empty 14px span[data-icon][aria-hidden="true"]
+   (Cud) before "Orchestrator" when iconDetails has no URI, causing 14px + 6px gap of extra
+   left indent compared to model-selector-item and model-selector-effort-group-row. */
+[data-testid="model-selector-orchestrator"] span[data-icon][aria-hidden="true"]:empty {
+  display: none !important;
 }
 
 [role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-orchestrator"] [data-agy-orch-label-host="1"] {
-  margin-left: 0;
-  padding-left: 0;
+  margin-left: 0 !important;
+  padding-left: 0 !important;
+}
+
+/* Native model-selector-trigger uses pr-1 (4px) vs pl-2/pl-1.5 (6-8px), leaving the
+   chevron and model/effort label cramped against the right edge of the pill. */
+[data-testid="model-selector-trigger"] {
+  padding-right: 10px !important;
 }
 
 /* ---- Hey Agent (Local Voice) UI ---- */

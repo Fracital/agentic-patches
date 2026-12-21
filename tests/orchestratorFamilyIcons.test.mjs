@@ -475,4 +475,19 @@ test("Orchestrator row hides leftover icon-only wrapper and aligns flush with no
     /\[data-agy-orch-label-host="1"\][\s\S]*?margin-left:\s*0;[\s\S]*?padding-left:\s*0;/,
     "live.css must zero left margin and padding on [data-agy-orch-label-host='1']"
   );
+  assert.match(
+    LIVE_CSS,
+    /\[data-testid="model-selector-orchestrator"\]\s+span\[data-icon\]\[aria-hidden="true"\]:empty\s*\{\s*display:\s*none\s*!important;/,
+    "live.css must hide the empty native n2(reserveSlot: true) span[data-icon] spacer on model-selector-orchestrator"
+  );
+  assert.match(
+    LIVE_CSS,
+    /\[data-testid="model-selector-effort-group-row"\][\s\S]*?\[data-testid="model-selector-item"\][\s\S]*?padding-left:\s*6px\s*!important;/,
+    "live.css must force matching 6px left padding across orchestrator, effort-group-row, and item rows"
+  );
+  assert.match(
+    LIVE_CSS,
+    /\[data-testid="model-selector-trigger"\]\s*\{\s*padding-right:\s*10px\s*!important;/,
+    "live.css must give [data-testid='model-selector-trigger'] comfortable right padding"
+  );
 });
