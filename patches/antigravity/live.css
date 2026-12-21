@@ -6415,6 +6415,12 @@ html.agy-theme-light .agy-mm-mode-svg {
   padding: 0;
 }
 
+[role="menu"]:has([data-testid="orchestrator-picker-row"]),
+[role="menu"]:has([data-testid="orchestrator-picker-default"]) {
+  max-height: min(75vh, 520px);
+  overflow-y: auto !important;
+}
+
 [data-agy-persona-list="1"] [data-agy-persona-option="1"],
 [role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-orchestrator"],
 [role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-effort-group-row"],

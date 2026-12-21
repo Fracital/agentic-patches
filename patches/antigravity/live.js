@@ -8343,7 +8343,14 @@
       closeAllModelFlyouts();
       return;
     }
-    const popovers = document.querySelectorAll('[role="listbox"], [role="menu"]');
+    const popoverSet = new Set(document.querySelectorAll('[role="listbox"], [role="menu"]'));
+    for (const orchEl of document.querySelectorAll?.('[data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"]') || []) {
+      const container =
+        orchEl.closest?.('[role="menu"], [role="listbox"], [data-base-ui-portal], [data-radix-popper-content-wrapper], .agy-overlay') ||
+        orchEl.parentElement;
+      if (container) popoverSet.add(container);
+    }
+    const popovers = Array.from(popoverSet);
     if (popovers.length === 0) {
       closeAllModelFlyouts();
       return;
@@ -9101,6 +9108,7 @@
 
       const visiblePersonas = personas.filter((p) => !p?.pickerHidden);
       const pickerPersonas = visiblePersonas.length > 0 ? visiblePersonas : personas;
+      let kaliInsertBefore = listEl.firstChild || null;
       for (const persona of pickerPersonas) {
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
         const targetId = `${persona.id}@${chosenBase}`;
@@ -9139,7 +9147,7 @@
             openKaliBaseModelFlyout(pRow, persona, pop);
           }
         });
-        listEl.appendChild(pRow);
+        listEl.insertBefore(pRow, kaliInsertBefore);
       }
 
       const viewUsageEl = targetContainer.querySelector?.('[data-testid="model-selector-view-usage"]');
