@@ -7541,6 +7541,11 @@ class AccountProxyManager {
           if (kaliSystem !== persona.system) {
             persona = { ...persona, system: kaliSystem };
           }
+          if (typeof personaMod.resolveEffectiveKaliPersona === "function") {
+            persona = personaMod.resolveEffectiveKaliPersona(persona, payloadObj, {
+              explicitPersonaVariant: false,
+            });
+          }
         }
       } catch {}
     }
@@ -8773,6 +8778,11 @@ class AccountProxyManager {
             });
             if (kaliSystem !== persona.system) {
               persona = { ...persona, system: kaliSystem };
+            }
+            if (typeof personaMod.resolveEffectiveKaliPersona === "function") {
+              persona = personaMod.resolveEffectiveKaliPersona(persona, parsedReqObj, {
+                explicitPersonaVariant: Boolean(explicitPersonaVariant),
+              });
             }
           }
           if (explicitPersonaVariant && !pSettings.thinkingLevel) {

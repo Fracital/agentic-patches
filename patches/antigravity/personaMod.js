@@ -180,6 +180,78 @@ function stripKaliBrowserAddendum(systemText) {
   return text.slice(0, idx).trimEnd();
 }
 
+function stripMarkdownSection(systemText, heading) {
+  const text = String(systemText || "");
+  const idx = text.indexOf(heading);
+  if (idx === -1) return text;
+  const after = text.slice(idx + heading.length);
+  const nextHeadingOffset = after.search(/\n##\s+/);
+  if (nextHeadingOffset === -1) return text.slice(0, idx).trimEnd();
+  return `${text.slice(0, idx).trimEnd()}\n\n${after.slice(nextHeadingOffset + 1).trimStart()}`;
+}
+
+function stripKaliCoordinatorAddendum(systemText) {
+  return stripMarkdownSection(systemText, "## Kali Neon coordinator rules");
+}
+
+function stripKaliWorkerAddendum(systemText) {
+  return stripMarkdownSection(systemText, "## Kali Helium worker rules");
+}
+
+function isSubagentOrSwarmRequest(reqObj, opts = {}) {
+  const target = getGeminiRequestTarget(reqObj) || {};
+  const contents = Array.isArray(target.contents) ? target.contents : [];
+  let sawUserRequest = false;
+  let sawSystemMessage = false;
+  for (const turn of contents) {
+    if (!turn || typeof turn !== "object") continue;
+    const role = String(turn.role || "user").toLowerCase();
+    if (role !== "user") continue;
+    const parts = Array.isArray(turn.parts) ? turn.parts : [];
+    for (const part of parts) {
+      const txt = typeof part?.text === "string" ? part.text : "";
+      if (!txt) continue;
+      if (txt.includes("<USER_REQUEST>") || txt.includes("# User Requests")) {
+        sawUserRequest = true;
+      }
+      if (txt.includes("<SYSTEM_MESSAGE>")) {
+        sawSystemMessage = true;
+      }
+    }
+  }
+  if (sawUserRequest) return false;
+  if (sawSystemMessage) return true;
+  const sysText = extractGeminiSystemText(target);
+  if (
+    /\byou are a subagent\b/i.test(sysText) ||
+    /\bswarm worker\b/i.test(sysText) ||
+    /\byou were (?:spawned|invoked) (?:by|as) (?:a )?(?:parent|coordinator|subagent|worker)\b/i.test(sysText)
+  ) {
+    return true;
+  }
+  if (opts && opts.explicitPersonaVariant) return true;
+  return false;
+}
+
+function resolveEffectiveKaliPersona(persona, reqObj, opts = {}) {
+  if (!persona || typeof persona !== "object" || !isKaliPersonaId(persona.id)) {
+    return persona;
+  }
+  const inAgent = isSubagentOrSwarmRequest(reqObj, opts);
+  const rawSystem = String(persona.system || "");
+  if (inAgent) {
+    const workerSys = appendKaliBrowserAddendum(stripKaliCoordinatorAddendum(rawSystem));
+    if (persona.coordinatorOnly === false && workerSys === rawSystem) return persona;
+    return { ...persona, coordinatorOnly: false, system: workerSys };
+  }
+  let coordSys = stripKaliWorkerAddendum(stripKaliBrowserAddendum(rawSystem));
+  if (!coordSys.includes("## Kali Neon coordinator rules")) {
+    coordSys = coordSys ? `${coordSys}\n\n${KALI_NEON_ORCHESTRATOR_ADDENDUM}` : KALI_NEON_ORCHESTRATOR_ADDENDUM;
+  }
+  if (persona.coordinatorOnly === true && coordSys === rawSystem) return persona;
+  return { ...persona, coordinatorOnly: true, system: coordSys };
+}
+
 function filterCoordinatorTools(tools, persona) {
   if (!isKaliCoordinator(persona) || !Array.isArray(tools) || tools.length === 0) {
     return tools;
@@ -8348,6 +8420,8 @@ module.exports = {
   KALI_NEON_ORCHESTRATOR_ADDENDUM,
   KALI_HELIUM_WORKER_ADDENDUM,
   isKaliCoordinator,
+  isSubagentOrSwarmRequest,
+  resolveEffectiveKaliPersona,
   filterCoordinatorTools,
   filterOutgoingPartsForCoordinator,
   buildMainWorkerContextBlock,

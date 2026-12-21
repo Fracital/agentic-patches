@@ -252,6 +252,79 @@ test("filterCoordinatorTools keeps only agent/hotbox/swarm control tools for kal
   assert.ok(sseDone && !sseDone.includes("read_file") && sseDone.includes("post_message"));
 });
 
+test("resolveEffectiveKaliPersona locks all Kali variants on main thread and unlocks them inside subagents/swarm", () => {
+  const mainReq = {
+    request: {
+      contents: [{ role: "user", parts: [{ text: "<USER_REQUEST>\nfix the thing\n</USER_REQUEST>" }] }],
+      tools: [
+        {
+          functionDeclarations: [
+            { name: "run_command" },
+            { name: "read_file" },
+            { name: "invoke_subagent" },
+            { name: "send_message" },
+            { name: "swarm" },
+            { name: "post_message" },
+            { name: "swarm_wait" },
+          ],
+        },
+      ],
+    },
+  };
+  const subagentReq = {
+    request: {
+      contents: [{ role: "user", parts: [{ text: "<SYSTEM_MESSAGE>\nDo the task.\n</SYSTEM_MESSAGE>" }] }],
+      tools: mainReq.request.tools,
+    },
+  };
+
+  for (const id of ["kali-neon", "kali-helium", "kali-epsilon"]) {
+    const base = {
+      id,
+      name: id,
+      coordinatorOnly: id === "kali-neon",
+      system: `Base prompt for ${id}\n\n${personaMod.KALI_BROWSER_ADDENDUM}`,
+    };
+    const onMain = personaMod.resolveEffectiveKaliPersona(base, mainReq, { explicitPersonaVariant: false });
+    assert.equal(onMain.coordinatorOnly, true, `${id} must be locked on main thread`);
+    assert.ok(onMain.system.includes("## Kali Neon coordinator rules"), `${id} must get coordinator rules on main thread`);
+    assert.ok(!onMain.system.includes(personaMod.KALI_BROWSER_ADDENDUM_MARKER), `${id} must strip browser addendum on main thread`);
+    assert.deepEqual(
+      personaMod.filterCoordinatorTools(mainReq.request.tools[0].functionDeclarations, onMain).map((t) => t.name),
+      ["invoke_subagent", "send_message", "swarm", "post_message", "swarm_wait"]
+    );
+    const blockedResp = personaMod.anthropicResponseToGemini(
+      {
+        content: [
+          { type: "tool_use", id: "x1", name: "run_command", input: { CommandLine: "id" } },
+          { type: "tool_use", id: "x2", name: "send_message", input: { Recipient: "w", Message: "hi" } },
+        ],
+      },
+      "MiniMax-M3.1-Flash",
+      null,
+      null,
+      personaMod.isKaliCoordinator(onMain)
+    );
+    assert.deepEqual(
+      blockedResp.response.candidates[0].content.parts.filter((p) => p.functionCall).map((p) => p.functionCall.name),
+      ["send_message"]
+    );
+
+    const inAgent = personaMod.resolveEffectiveKaliPersona(base, subagentReq, { explicitPersonaVariant: true });
+    assert.equal(inAgent.coordinatorOnly, false, `${id} must be unlocked inside subagent/swarm`);
+    assert.ok(!inAgent.system.includes("## Kali Neon coordinator rules"), `${id} must strip coordinator rules inside subagent`);
+    assert.ok(inAgent.system.includes(personaMod.KALI_BROWSER_ADDENDUM_MARKER), `${id} must include browser addendum inside subagent`);
+    assert.equal(
+      personaMod.filterCoordinatorTools(subagentReq.request.tools[0].functionDeclarations, inAgent).length,
+      subagentReq.request.tools[0].functionDeclarations.length
+    );
+  }
+
+  const nonKali = { id: "gemini-helper", name: "Gemini Helper", coordinatorOnly: false, system: "Helper" };
+  assert.equal(personaMod.resolveEffectiveKaliPersona(nonKali, mainReq), nonKali);
+  assert.equal(personaMod.resolveEffectiveKaliPersona(nonKali, subagentReq), nonKali);
+});
+
 test("live.js uses persona.defaultBaseModel and hides pickerHidden personas in dropdown", () => {
   const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
   const fnMatch = src.match(/function getPersonaChosenBase\(state, personaId\) \{[\s\S]*?\n  \}/);
