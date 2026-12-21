@@ -151,7 +151,7 @@ test("stripPersonaCustomModels removes the persona block and keeps the rest", ()
   assert.equal(customPatches.__stripPersonaCustomModels(native), null, "user-owned custom models stay");
 });
 
-test("a signed-out token stub is healed with the decoupled placeholder", () => {
+test("a signed-out token stub is healed with the decoupled placeholder when the pool has no real login", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-heal-"));
   try {
     withEnv({ HOME: dir, AGY_ACCOUNT_STATE_DIR: path.join(dir, "state") }, () => {
@@ -187,7 +187,10 @@ test("restoreStockSessionToken swaps the placeholder for the active profile's re
         path.join(prof, "oauth_creds.json"),
         JSON.stringify({ access_token: "real-access", refresh_token: "real-refresh", expiry_date: 1900000000000, email: "me@example.com" })
       );
-      proxy.ensureDecoupledSessionToken({ force: true });
+      // Seed the fake placeholder by hand: ensureDecoupledSessionToken now heals straight to the real login.
+      for (const name of ["jetski-standalone-oauth-token", "jetski-standalone-oauth-token-unified"]) {
+        fs.writeFileSync(path.join(gem, name), JSON.stringify({ token: { access_token: "agy-decoupled-session-token" }, agy_decoupled_session: true }));
+      }
       const res = proxy.restoreStockSessionToken();
       assert.equal(res.ok, true);
       assert.equal(res.action, "restored");
@@ -197,6 +200,35 @@ test("restoreStockSessionToken swaps the placeholder for the active profile's re
         assert.equal(proxy.isDecoupledSessionToken(obj), false, name);
       }
       assert.equal(proxy.restoreStockSessionToken().action, "already-real", "second run is a no-op");
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a signed-out token stub is healed with a real pooled login when one exists", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-heal-real-"));
+  try {
+    withEnv({ HOME: dir, AGY_ACCOUNT_STATE_DIR: path.join(dir, "state") }, () => {
+      const proxy = require(path.join(antigravityDir, "accountProxy.js"));
+      const gem = path.join(dir, ".gemini");
+      const live = path.join(dir, "state", "profiles", "live");
+      const off = path.join(dir, "state", "profiles", "off");
+      fs.mkdirSync(gem, { recursive: true });
+      fs.mkdirSync(live, { recursive: true });
+      fs.mkdirSync(off, { recursive: true });
+      const creds = (tag, email) => JSON.stringify({ access_token: `${tag}-access`, refresh_token: `${tag}-refresh`, expiry_date: 1900000000000, email });
+      fs.writeFileSync(path.join(off, "oauth_creds.json"), creds("off", "off@example.com"));
+      fs.writeFileSync(path.join(live, "oauth_creds.json"), creds("live", "live@example.com"));
+      fs.writeFileSync(path.join(dir, "state", "proxy-state.json"), JSON.stringify({ disabledProfiles: ["off"] }));
+      fs.writeFileSync(path.join(gem, "jetski-standalone-oauth-token-unified"), JSON.stringify({ token: null }));
+      const res = proxy.ensureDecoupledSessionToken({ force: false });
+      assert.equal(res.ok, true);
+      for (const name of ["jetski-standalone-oauth-token", "jetski-standalone-oauth-token-unified"]) {
+        const obj = JSON.parse(fs.readFileSync(path.join(gem, name), "utf8"));
+        assert.equal(obj.token.access_token, "live-access", name);
+        assert.equal(proxy.isDecoupledSessionToken(obj), false, name);
+      }
     });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

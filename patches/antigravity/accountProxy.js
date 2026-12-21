@@ -2109,13 +2109,25 @@ function restoreStockSessionToken() {
     for (const n of fs.readdirSync(profilesDir)) if (!names.includes(n)) names.push(n);
   } catch {}
 
+  const pstate = readJsonSafe(getProxyStateFile(), {}) || {};
+  const offProfiles = new Set(Array.isArray(pstate.disabledProfiles) ? pstate.disabledProfiles : []);
+  const offEmails = new Set(
+    (Array.isArray(pstate.disabledEmails) ? pstate.disabledEmails : []).map((e) => String(e).toLowerCase().replace(/^antigravity:/, ""))
+  );
+  const isOff = (name, obj) => {
+    if (offProfiles.has(name)) return true;
+    const em = String(obj?.id_token_email || obj?.email || "").toLowerCase();
+    return Boolean(em) && offEmails.has(em);
+  };
+
   let real = null;
   let from = "";
   for (const name of names) {
+    if (offProfiles.has(name) || name.startsWith("claude")) continue;
     const dir = path.join(profilesDir, name);
     for (const fname of DECOUPLED_TOKEN_FILENAMES) {
       const obj = readJsonSafe(path.join(dir, fname), null);
-      if (obj && !isDecoupledSessionToken(obj) && !isSignedOutTokenStub(obj)) {
+      if (obj && !isDecoupledSessionToken(obj) && !isSignedOutTokenStub(obj) && !isOff(name, obj)) {
         real = obj;
         from = `${name}/${fname}`;
         break;
@@ -2123,7 +2135,7 @@ function restoreStockSessionToken() {
     }
     if (real) break;
     const oauth = readJsonSafe(path.join(dir, "oauth_creds.json"), null);
-    if (oauth && typeof oauth.access_token === "string" && oauth.access_token && oauth.refresh_token) {
+    if (oauth && !isOff(name, oauth) && typeof oauth.access_token === "string" && oauth.access_token && oauth.refresh_token) {
       const expiryMs = Number(oauth.expiry_date) || Date.now();
       real = {
         token: {
@@ -2154,6 +2166,13 @@ function restoreStockSessionToken() {
 }
 
 function ensureDecoupledSessionToken(opts = {}) {
+  // A real pooled login lets stock language_server refresh against Google by itself, with no
+  // proxy port involved. The fake placeholder is rejected (invalid_grant) and signs the app out,
+  // so it is only written when the pool has no usable account at all.
+  try {
+    const real = restoreStockSessionToken();
+    if (real && real.ok) return { ...real, path: path.join(getHome(), ".gemini", DECOUPLED_TOKEN_FILENAMES[0]) };
+  } catch {}
   const force = Boolean(opts && opts.force);
   const home = getHome();
   const geminiDir = path.join(home, ".gemini");
