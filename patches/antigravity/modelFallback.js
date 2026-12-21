@@ -77,7 +77,7 @@ const MODEL_UNAVAILABLE_DETAIL_RE =
 const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504, 529]);
 
 const DEFAULT_FALLBACK_CONFIG = {
-  enabled: true,
+  enabled: false,
   maxAttempts: DEFAULT_FALLBACK_MAX_ATTEMPTS,
   providerOrder: [...DEFAULT_PROVIDER_ORDER],
   extraRefusalMarkers: [],

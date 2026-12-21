@@ -7235,7 +7235,11 @@ class AccountProxyManager {
 
   getFallbackConfig() {
     const cfg = this.getAgenticConfig();
-    return modelFallback.normalizeFallbackConfig(cfg?.fallback);
+    const fb = modelFallback.normalizeFallbackConfig(cfg?.fallback);
+    if (cfg?.mods && typeof cfg.mods === "object" && cfg.mods.modelFallback === false) {
+      return { ...fb, enabled: false };
+    }
+    return fb;
   }
 
   getFallbackArtifactsDir() {
@@ -8868,8 +8872,9 @@ class AccountProxyManager {
               const poolStatus =
                 typeof loginMgr.getPoolStatus === "function" ? loginMgr.getPoolStatus(pSettings.region) : null;
               if (poolStatus && poolStatus.totalPooled > 0) {
-                const retryAfterSec = Math.max(1, Math.ceil((poolStatus.retryAfterMs || 10_000) / 1000));
                 const isExhausted = poolStatus.reason === "quota_exhausted";
+                const rawRetrySec = Math.max(1, Math.ceil((poolStatus.retryAfterMs || 10_000) / 1000));
+                const retryAfterSec = isExhausted ? rawRetrySec : Math.min(15, rawRetrySec);
                 const errMsg = isExhausted
                   ? `All MiniMax accounts are quota-exhausted (${poolStatus.exhaustedCount}/${poolStatus.totalPooled}). Wait for quota reset or add/upgrade an account.`
                   : `All MiniMax accounts are temporarily in cooldown (${poolStatus.coolingCount}/${poolStatus.totalPooled}). Retry in ${retryAfterSec}s.`;

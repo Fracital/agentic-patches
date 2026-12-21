@@ -2665,8 +2665,8 @@ function createMinimaxLoginManager({
         cooldownUntilMs = nowMs + fallback;
       }
     } else {
-      const requested = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : DEFAULT_COOLDOWN_MS;
-      cooldownUntilMs = nowMs + Math.max(5_000, requested);
+      const requested = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : MINIMAX_TPM_COOLDOWN_MS;
+      cooldownUntilMs = nowMs + Math.min(MINIMAX_MAX_TPM_COOLDOWN_MS, Math.max(5_000, requested));
     }
     target.cooldownUntilMs = cooldownUntilMs;
     target.cooldownReason = reason || "rate_limit";

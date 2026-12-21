@@ -278,6 +278,7 @@
     browserTabBar: true,
     tabAutocomplete: true,
     personaMod: true,
+    modelFallback: false,
     tokenmaxxing: true,
     voiceAgent: true,
   };
@@ -336,6 +337,11 @@
       id: "personaMod",
       title: "Persona Mod & MiniMax Account",
       description: "Load estro.help personas and speak to agents via MiniMax Code OAuth (MiniMax M4) or native agent.",
+    },
+    {
+      id: "modelFallback",
+      title: "Cross-Provider Fallback & Auto-Routing",
+      description: "Automatically route 429/refused requests to other providers (Kali, MiniMax, OpenCode). Off by default so selected models stay selected.",
     },
     {
       id: "tokenmaxxing",
@@ -551,7 +557,10 @@
 
     if (typeof window.agyAccountBridge?.saveConfig === "function") {
       try {
-        const saved = await window.agyAccountBridge.saveConfig({ mods: cleanMods });
+        const saved = await window.agyAccountBridge.saveConfig({
+          mods: cleanMods,
+          fallback: { enabled: Boolean(cleanMods.modelFallback) },
+        });
         if (saved && typeof saved === "object") {
           const savedMods = sanitizeModsObject(saved.mods);
           const staleResponse =
@@ -565,6 +574,13 @@
         }
       } catch {}
     }
+    try {
+      void personaApiFetch?.("/_agy/fallback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: Boolean(cleanMods.modelFallback) }),
+      });
+    } catch {}
   }
 
   async function setModEnabled(modId, enabled) {
@@ -6585,6 +6601,17 @@
       void applyModsState(DEFAULT_MODS);
     });
 
+    const disableAllBtn = document.createElement("button");
+    disableAllBtn.type = "button";
+    disableAllBtn.className = "agy-btn-secondary";
+    disableAllBtn.textContent = "Disable all";
+    disableAllBtn.disabled = enabledCount === 0;
+    disableAllBtn.addEventListener("click", () => {
+      const allOff = {};
+      for (const def of MOD_DEFINITIONS) allOff[def.id] = false;
+      void applyModsState(allOff);
+    });
+
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
     resetBtn.className = "agy-btn-secondary";
@@ -6595,6 +6622,7 @@
     });
 
     controls.appendChild(enableAllBtn);
+    controls.appendChild(disableAllBtn);
     controls.appendChild(resetBtn);
     topBar.appendChild(titleGroup);
     topBar.appendChild(controls);
