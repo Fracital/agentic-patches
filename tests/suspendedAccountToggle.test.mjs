@@ -138,3 +138,19 @@ test("startGoogleOAuthSession builds Google OAuth PKCE URL and live.js uses HTTP
     assert.doesNotMatch(LIVE_JS, /Gemini sign-in bridge is unavailable on this host\./);
   });
 });
+
+test("enhanceOpenUsagePopup uses compact per-account matrix for Antigravity and providers", () => {
+  const start = LIVE_JS.indexOf("  function enhanceOpenUsagePopup() {");
+  const end = LIVE_JS.indexOf("  function buildPersonaModCard() {", start);
+  assert.ok(start >= 0 && end > start);
+  const body = LIVE_JS.slice(start, end);
+  assert.match(body, /agy-usage-matrix/);
+  assert.match(body, /"G 5h", "G Wk", "C 5h", "C Wk"/);
+  assert.match(body, /"5h", "Wk"/);
+  assert.match(body, /brand:\s*"Gemini"/);
+  assert.match(body, /brand:\s*"MiniMax"/);
+  assert.match(body, /brand:\s*"Claude"/);
+  assert.match(body, /brand:\s*"DeepSeek"/);
+  assert.match(body, /brand:\s*"ChatGPT"/);
+  assert.match(body, /brand:\s*"OpenCode"/);
+});

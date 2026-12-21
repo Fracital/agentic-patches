@@ -7028,13 +7028,147 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
   align-items: center;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 500;
   line-height: 1.3;
   color: #f59e0b;
   background: rgba(245, 158, 11, 0.14);
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.agy-usage-matrix {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 2px 2px;
+  min-width: 0;
+}
+
+.agy-usage-section-head {
+  display: grid;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+  user-select: none;
+}
+
+.agy-usage-section-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agy-usage-col-label {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.agy-usage-cols-4 {
+  grid-template-columns: minmax(120px, 1fr) repeat(4, 46px);
+}
+
+.agy-usage-cols-2 {
+  grid-template-columns: minmax(120px, 1fr) repeat(2, 50px);
+}
+
+.agy-usage-acct-row {
+  display: grid;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 3px 6px;
+  border-radius: var(--radius-md, 6px);
+  font-size: var(--text-sm, 12px);
+  line-height: 1.25;
+  color: var(--foreground);
+  transition: background-color 120ms ease;
+}
+
+.agy-usage-acct-row:hover {
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+
+.agy-usage-acct-row[data-excluded="true"] {
+  opacity: 0.58;
+}
+
+.agy-usage-acct-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.agy-usage-acct-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.agy-usage-acct-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.agy-usage-acct-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.agy-usage-acct-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm, 4px);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}
+
+.agy-usage-acct-tag--plan {
+  color: var(--foreground);
+  opacity: 0.85;
+}
+
+.agy-usage-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.agy-usage-ring {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.agy-usage-pct {
+  font-size: 11px;
+  line-height: 1;
 }
 
 /* ---- John Book & Swarm native sidecar link styling ---- */

@@ -1143,7 +1143,7 @@ test("enhanceOpenUsagePopup renders all MiniMax accounts including paused (inPoo
     !fnSrc.includes("cachedPersonaState.accounts.filter((a) => a && a.inPool !== false)"),
     "enhanceOpenUsagePopup must not drop paused MiniMax accounts"
   );
-  assert.ok(fnSrc.includes('acct.inPool === false ? { badgeText: "Paused" } : null'));
+  assert.ok(fnSrc.includes('pausedLabel: "Paused"'));
   assert.ok(fnSrc.includes("personaStateCacheByConv") || LIVE_SRC.includes("for (const entry of personaStateCacheByConv.values())"));
 });
 

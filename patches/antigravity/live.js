@@ -9614,13 +9614,20 @@
     for (const panel of panels) {
       repositionUsagePopup(panel);
     }
+    if (!latestStatus && typeof refreshStatus === "function") {
+      void Promise.resolve(refreshStatus()).then(() => enhanceOpenUsagePopup()).catch(() => {});
+    }
+    if (!latestUsage && typeof refreshUsage === "function") {
+      void Promise.resolve(refreshUsage(false)).then(() => enhanceOpenUsagePopup()).catch(() => {});
+    }
     if (!cachedPersonaState) {
       void ensurePersonaStateLoaded().then(() => enhanceOpenUsagePopup());
     }
     if (!cachedProvidersState) {
       void ensureProvidersStateLoaded().then(() => enhanceOpenUsagePopup());
     }
-    if (!cachedPersonaState && !cachedProvidersState) return;
+    if (!cachedPersonaState && !cachedProvidersState && !latestStatus) return;
+
     const accounts = Array.isArray(cachedPersonaState?.accounts)
       ? cachedPersonaState.accounts.filter((a) => a && typeof a === "object")
       : [];
@@ -9642,11 +9649,6 @@
       }
     }
 
-    const sorted = [...accounts].sort((a, b) => {
-      const actDiff = Number(Boolean(b?.active)) - Number(Boolean(a?.active));
-      if (actDiff !== 0) return actDiff;
-      return Number(b?.inPool !== false) - Number(a?.inPool !== false);
-    });
     const buildCircularRingSvg = (pct) => {
       const clamped = pct === null ? 0 : Math.max(0, Math.min(100, pct));
       const r = 13;
@@ -9661,285 +9663,433 @@
               ? "stroke-yellow-500 dark:stroke-yellow-600"
               : "stroke-green-500 dark:stroke-green-600";
       return (
-        '<svg viewBox="0 0 32 32" class="w-4 h-4 shrink-0" shape-rendering="geometricPrecision" aria-hidden="true">' +
-        `<circle cx="16" cy="16" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.4" stroke-width="3" class="text-muted-foreground"/>` +
+        '<svg viewBox="0 0 32 32" class="w-3.5 h-3.5 shrink-0" shape-rendering="geometricPrecision" aria-hidden="true">' +
+        `<circle cx="16" cy="16" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.32" stroke-width="3.2" class="text-muted-foreground"/>` +
         `<circle cx="16" cy="16" r="${r}" fill="none" class="${strokeClass}" stroke-width="4" stroke-linecap="butt" ` +
         `stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 16 16)"/>` +
         "</svg>"
       );
     };
 
-    const renderNativeQuotaRow = (label, win, nested = false, attrName = "data-agy-minimax-usage", opts = null) => {
-      const row = document.createElement("div");
-      row.setAttribute(attrName, "1");
-      row.className = "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-1 rounded-md text-sm";
-
+    const buildQuotaCell = (win, titlePrefix = "") => {
+      const cell = document.createElement("span");
+      cell.className = "agy-usage-cell tabular-nums";
       const pct =
         typeof win?.remainingFraction === "number" && Number.isFinite(win.remainingFraction)
           ? Math.max(0, Math.min(100, Math.round(win.remainingFraction * 100)))
           : null;
-
-      const lblEl = document.createElement("span");
-      lblEl.className = nested ? "truncate text-muted-foreground" : "truncate text-foreground";
-      lblEl.textContent = label;
-
-      const rightEl = document.createElement("span");
-      rightEl.className = "flex items-center justify-end gap-1.5 shrink-0 whitespace-nowrap";
-      if (opts?.cooldownSec > 0) {
-        const cdBadge = document.createElement("span");
-        cdBadge.className = "agy-usage-cooldown-badge";
-        cdBadge.setAttribute("data-agy-usage-cooldown", "1");
-        stampCooldownBadge(cdBadge, Date.now() + Math.round(opts.cooldownSec * 1000), "Cooldown ");
-        rightEl.appendChild(cdBadge);
-      } else if (opts?.badgeText) {
-        const cdBadge = document.createElement("span");
-        cdBadge.className = "agy-usage-cooldown-badge";
-        cdBadge.setAttribute("data-agy-usage-cooldown", "1");
-        cdBadge.textContent = String(opts.badgeText);
-        rightEl.appendChild(cdBadge);
-      }
-      const valEl = document.createElement("span");
-      valEl.className = pct !== null && pct <= 20 ? "font-medium text-warning" : "text-muted-foreground";
-      valEl.textContent = pct !== null ? `${pct}% left` : win?.label ? String(win.label) : "";
-      rightEl.appendChild(valEl);
+      const resetShort = win?.resetTime ? formatResetShort(win.resetTime) : "";
       if (pct !== null) {
-        const ringWrap = document.createElement("div");
-        ringWrap.className = "relative rounded-full bg-muted/20 dark:bg-muted/10 flex items-center justify-center flex-shrink-0 w-4 h-4";
+        const ringWrap = document.createElement("span");
+        ringWrap.className = "agy-usage-ring";
         ringWrap.innerHTML = buildCircularRingSvg(pct);
-        rightEl.appendChild(ringWrap);
+        cell.appendChild(ringWrap);
+        const pctEl = document.createElement("span");
+        pctEl.className = pct <= 20 ? "agy-usage-pct font-medium text-warning" : "agy-usage-pct text-muted-foreground";
+        pctEl.textContent = `${pct}%`;
+        cell.appendChild(pctEl);
+        cell.title = `${titlePrefix ? `${titlePrefix}: ` : ""}${pct}% left${resetShort ? `, resets in ${resetShort}` : ""}`;
+      } else {
+        const dashEl = document.createElement("span");
+        dashEl.className = "agy-usage-pct text-muted-foreground opacity-50";
+        dashEl.textContent = win?.label ? String(win.label) : "--";
+        cell.appendChild(dashEl);
+        cell.title = `${titlePrefix ? `${titlePrefix}: ` : ""}${win?.label ? String(win.label) : "quota unknown"}${resetShort ? `, resets in ${resetShort}` : ""}`;
       }
+      return cell;
+    };
 
-      row.appendChild(lblEl);
-      row.appendChild(rightEl);
+    const buildUsageSectionHead = (titleText, colLabels, colsClass) => {
+      const head = document.createElement("div");
+      head.className = `agy-usage-section-head ${colsClass}`;
+      const titleEl = document.createElement("span");
+      titleEl.className = "agy-usage-section-title";
+      titleEl.textContent = titleText;
+      head.appendChild(titleEl);
+      for (const lbl of colLabels) {
+        const c = document.createElement("span");
+        c.className = "agy-usage-col-label";
+        c.textContent = lbl;
+        head.appendChild(c);
+      }
+      return head;
+    };
 
-      if (win?.resetTime) {
-        const r = formatResetShort(win.resetTime);
-        if (r) {
-          const resetEl = document.createElement("span");
-          resetEl.className = "col-span-2 truncate text-muted-foreground";
-          resetEl.textContent = `Resets in ${r}`;
-          row.appendChild(resetEl);
-        }
+    const buildUsageAcctRow = ({
+      iconSvg,
+      name,
+      brand,
+      plan,
+      active,
+      paused,
+      pausedLabel = "Off",
+      suspended,
+      cooldownUntilMs,
+      cells,
+      colsClass,
+      attrName = "data-agy-minimax-usage",
+    }) => {
+      const row = document.createElement("div");
+      row.setAttribute(attrName, "1");
+      row.className = `agy-usage-acct-row ${colsClass}`;
+      if (active) row.setAttribute("data-active", "true");
+      if (paused) row.setAttribute("data-excluded", "true");
+      if (suspended) row.setAttribute("data-suspended", "true");
+
+      const left = document.createElement("div");
+      left.className = "agy-usage-acct-left";
+      if (iconSvg) {
+        const iconWrap = document.createElement("span");
+        iconWrap.className = "agy-usage-acct-icon";
+        iconWrap.setAttribute("aria-hidden", "true");
+        iconWrap.innerHTML = typeof uniqueLogoSvg === "function" ? uniqueLogoSvg(iconSvg) : iconSvg;
+        left.appendChild(iconWrap);
+      }
+      const nameEl = document.createElement("span");
+      nameEl.className = "agy-usage-acct-name";
+      nameEl.textContent = name;
+      nameEl.title = name;
+      left.appendChild(nameEl);
+
+      if (brand) {
+        const bTag = document.createElement("span");
+        bTag.className = "agy-usage-acct-tag agy-usage-acct-tag--brand";
+        bTag.textContent = brand;
+        left.appendChild(bTag);
+      }
+      if (plan) {
+        const pTag = document.createElement("span");
+        pTag.className = "agy-usage-acct-tag agy-usage-acct-tag--plan";
+        pTag.textContent = plan;
+        left.appendChild(pTag);
+      }
+      if (suspended) {
+        const sTag = document.createElement("span");
+        sTag.className = "agy-usage-cooldown-badge";
+        sTag.textContent = "Susp";
+        left.appendChild(sTag);
+      } else if (paused) {
+        const offTag = document.createElement("span");
+        offTag.className = "agy-usage-acct-tag";
+        offTag.textContent = pausedLabel;
+        left.appendChild(offTag);
+      }
+      const nowMs = Date.now();
+      if (Number(cooldownUntilMs) > nowMs) {
+        const cdBadge = document.createElement("span");
+        cdBadge.className = "agy-usage-cooldown-badge";
+        cdBadge.setAttribute("data-agy-usage-cooldown", "1");
+        stampCooldownBadge(cdBadge, Number(cooldownUntilMs), "");
+        left.appendChild(cdBadge);
+      }
+      row.appendChild(left);
+      for (const cell of cells) {
+        row.appendChild(cell);
       }
       return row;
     };
 
-    const sig = sorted
-      .map((a) => `${a.id}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${a.quota?.fiveHour?.remainingFraction ?? ""}:${a.quota?.fiveHour?.resetTime ?? ""}:${a.quota?.weekly?.remainingFraction ?? ""}:${a.quota?.weekly?.resetTime ?? ""}`)
-      .join("|");
+    const nowMs = Date.now();
+    const agyProfiles = (Array.isArray(latestStatus?.profiles) ? latestStatus.profiles : [])
+      .filter((p) => p && typeof p === "object" && String(p.authMethod || "").toLowerCase() !== "claude")
+      .sort((a, b) => {
+        const actDiff = Number(Boolean(b.active)) - Number(Boolean(a.active));
+        if (actDiff !== 0) return actDiff;
+        return Number(b.inPool !== false) - Number(a.inPool !== false);
+      });
 
-    for (const panel of panels) {
-      if (accounts.length === 0) {
-        for (const stale of panel.querySelectorAll('[data-agy-minimax-usage="1"]')) stale.remove();
-        delete panel.dataset.agyMinimaxUsageSig;
-      } else if (panel.dataset.agyMinimaxUsageSig !== sig || !panel.querySelector('[data-agy-minimax-usage="1"]')) {
-        for (const stale of panel.querySelectorAll('[data-agy-minimax-usage="1"]')) stale.remove();
-
-        const listContainer =
-          panel.querySelector('.overflow-y-auto.custom-scrollbar') ||
-          panel.querySelector('.flex.flex-col.gap-1') ||
-          panel;
-
-        const buildQuotaGroup = (headerText, attrName) => {
-          const groupEl = document.createElement("div");
-          groupEl.setAttribute(attrName, "1");
-          groupEl.className = "flex flex-col gap-px";
-          const headerEl = document.createElement("div");
-          headerEl.className = "text-sm px-2 pt-1 pb-0 text-foreground font-medium select-none";
-          headerEl.textContent = headerText;
-          groupEl.appendChild(headerEl);
-          return groupEl;
-        };
-        panel.dataset.agyMinimaxUsageSig = sig;
-        const multiple = sorted.length > 1;
-        for (const acct of sorted) {
-          const acctName = acct.label || acct.userName || acct.email || "MiniMax";
-          const headingPrefix = multiple ? `MiniMax (${acctName})` : "MiniMax";
-          const acctOpts = acct.inPool === false ? { badgeText: "Paused" } : null;
-          if (acct.quota?.fiveHour && acct.quota?.weekly) {
-            const groupEl = buildQuotaGroup(headingPrefix, "data-agy-minimax-usage");
-            groupEl.appendChild(renderNativeQuotaRow("5h", acct.quota.fiveHour, true, "data-agy-minimax-usage", acctOpts));
-            groupEl.appendChild(renderNativeQuotaRow("Weekly", acct.quota.weekly, true, "data-agy-minimax-usage", acctOpts));
-            listContainer.appendChild(groupEl);
-          } else if (acct.quota?.fiveHour) {
-            listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 5h`, acct.quota.fiveHour, false, "data-agy-minimax-usage", acctOpts));
-          } else if (acct.quota?.weekly) {
-            listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 Weekly`, acct.quota.weekly, false, "data-agy-minimax-usage", acctOpts));
-          } else {
-            listContainer.appendChild(renderNativeQuotaRow(headingPrefix, null, false, "data-agy-minimax-usage", acctOpts));
-          }
-        }
-      }
-    }
+    const sortedMm = [...accounts].sort((a, b) => {
+      const actDiff = Number(Boolean(b?.active)) - Number(Boolean(a?.active));
+      if (actDiff !== 0) return actDiff;
+      return Number(b?.inPool !== false) - Number(a?.inPool !== false);
+    });
 
     const ocState = cachedProvidersState?.opencode;
     const ocAccounts = Array.isArray(ocState?.accounts) ? ocState.accounts : [];
     const ocEnabled = ocAccounts.some((a) => a && a.inPool !== false) || ocState?.freeModelsEnabled === true;
-    for (const panel of panels) {
-      for (const stale of panel.querySelectorAll('[data-agy-opencode-usage="1"]')) stale.remove();
-      if (!ocEnabled) continue;
-      const ocUsage = ocState?.usage;
-      if (!ocUsage || (!ocUsage.fiveHour && !ocUsage.weekly)) continue;
-      const listContainer =
-        panel.querySelector('.overflow-y-auto.custom-scrollbar') ||
-        panel.querySelector('.flex.flex-col.gap-1') ||
-        panel;
-      if (ocUsage.fiveHour && ocUsage.weekly) {
-        const groupEl = document.createElement("div");
-        groupEl.setAttribute("data-agy-opencode-usage", "1");
-        groupEl.className = "flex flex-col gap-px";
-        const headerEl = document.createElement("div");
-        headerEl.className = "text-sm px-2 pt-1 pb-0 text-foreground font-medium select-none";
-        headerEl.textContent = "OpenCode";
-        groupEl.appendChild(headerEl);
-        groupEl.appendChild(renderNativeQuotaRow("5h", ocUsage.fiveHour, true, "data-agy-opencode-usage"));
-        groupEl.appendChild(renderNativeQuotaRow("Weekly", ocUsage.weekly, true, "data-agy-opencode-usage"));
-        listContainer.appendChild(groupEl);
-      } else if (ocUsage.fiveHour) {
-        listContainer.appendChild(renderNativeQuotaRow("OpenCode \u00b7 5h", ocUsage.fiveHour, false, "data-agy-opencode-usage"));
-      } else if (ocUsage.weekly) {
-        listContainer.appendChild(renderNativeQuotaRow("OpenCode \u00b7 Weekly", ocUsage.weekly, false, "data-agy-opencode-usage"));
-      }
-    }
+    const ocUsage = ocEnabled ? ocState?.usage : null;
 
-    const nowMs = Date.now();
     const cgSummary = cachedChatGptUsage && cachedChatGptUsage.connected ? cachedChatGptUsage : null;
-    const cgHasAny = Boolean(cgSummary || cgState?.connected || cgAccounts.length > 0);
     const cgSourceAccounts = Array.isArray(cgSummary?.accounts) && cgSummary.accounts.length > 0
       ? cgSummary.accounts.filter((a) => a && a.inPool !== false)
       : cgAccounts;
     const cgUsageObj = cgSummary?.usage || cgSourceAccounts[0]?.usage || null;
-    const cgPlanRaw = String(cgSummary?.planType || cgUsageObj?.planType || cgSourceAccounts[0]?.planType || "").trim();
-    const cgPlanLabel = cgPlanRaw
-      ? cgPlanRaw
-          .replace(/^chatgpt[_\s-]*/i, "")
-          .replace(/[_-]+/g, " ")
-          .replace(/\b\w/g, (c) => c.toUpperCase())
-      : "";
-    const cgCooldownUntil = cgSourceAccounts.reduce((maxTs, a) => {
-      const ts = Number(a?.cooldownUntilMs || a?.usage?.cooldownUntilMs || 0);
-      return ts > maxTs ? ts : maxTs;
-    }, Number(cgUsageObj?.cooldownUntilMs || 0));
-    const cgCooldownSec = cgCooldownUntil > nowMs ? Math.max(1, Math.ceil((cgCooldownUntil - nowMs) / 1000)) : 0;
-    const cgInCooldownFlag =
-      cgCooldownSec === 0 &&
-      (Boolean(cgUsageObj?.inCooldown || cgUsageObj?.rateLimited) || cgSourceAccounts.some((a) => a?.inCooldown));
-    const cgTotal = Number(cgSummary?.totalCount ?? cgSourceAccounts.length) || 0;
-    const cgReady = Number(
-      cgSummary?.readyCount ??
-        cgSourceAccounts.filter((a) => !a?.inCooldown && !(Number(a?.cooldownUntilMs || 0) > nowMs)).length
-    ) || 0;
-
-    for (const panel of panels) {
-      for (const stale of panel.querySelectorAll('[data-agy-chatgpt-usage="1"]')) stale.remove();
-      if (!cgHasAny) continue;
-      const listContainer =
-        panel.querySelector('.overflow-y-auto.custom-scrollbar') ||
-        panel.querySelector('.flex.flex-col.gap-1') ||
-        panel;
-      const cgHeading = cgPlanLabel ? `ChatGPT (${cgPlanLabel})` : "ChatGPT";
-      const cgOpts = cgCooldownSec > 0
-        ? { cooldownSec: cgCooldownSec }
-        : cgInCooldownFlag
-          ? { badgeText: "Cooldown" }
-          : null;
-      if (cgUsageObj?.fiveHour || cgUsageObj?.weekly) {
-        if (cgUsageObj.fiveHour && cgUsageObj.weekly) {
-          const groupEl = document.createElement("div");
-          groupEl.setAttribute("data-agy-chatgpt-usage", "1");
-          groupEl.className = "flex flex-col gap-px";
-          const headerEl = document.createElement("div");
-          headerEl.className = "text-sm px-2 pt-1 pb-0 text-foreground font-medium select-none";
-          headerEl.textContent = cgHeading;
-          groupEl.appendChild(headerEl);
-          groupEl.appendChild(renderNativeQuotaRow("5h", cgUsageObj.fiveHour, true, "data-agy-chatgpt-usage", cgOpts));
-          groupEl.appendChild(renderNativeQuotaRow("Weekly", cgUsageObj.weekly, true, "data-agy-chatgpt-usage", null));
-          listContainer.appendChild(groupEl);
-        } else if (cgUsageObj.fiveHour) {
-          listContainer.appendChild(renderNativeQuotaRow(`${cgHeading} \u00b7 5h`, cgUsageObj.fiveHour, false, "data-agy-chatgpt-usage", cgOpts));
-        } else if (cgUsageObj.weekly) {
-          listContainer.appendChild(renderNativeQuotaRow(`${cgHeading} \u00b7 Weekly`, cgUsageObj.weekly, false, "data-agy-chatgpt-usage", cgOpts));
-        }
-      } else {
-        const cgFrac =
-          typeof cgUsageObj?.remainingFraction === "number" && Number.isFinite(cgUsageObj.remainingFraction)
-            ? cgUsageObj.remainingFraction
-            : typeof cgUsageObj?.rateLimit?.remainingFraction === "number" && Number.isFinite(cgUsageObj.rateLimit.remainingFraction)
-              ? cgUsageObj.rateLimit.remainingFraction
-              : null;
-        const cgResetTime =
-          cgUsageObj?.resetTime ||
-          cgUsageObj?.resetAt ||
-          cgUsageObj?.rateLimit?.resetTime ||
-          (cgCooldownUntil > nowMs ? new Date(cgCooldownUntil).toISOString() : null);
-        const statusLabel =
-          cgFrac !== null
-            ? ""
-            : cgTotal > 1
-              ? `${cgReady}/${cgTotal} ready`
-              : cgUsageObj?.isActive === false
-                ? "Inactive"
-                : cgCooldownSec > 0 || cgInCooldownFlag
-                  ? ""
-                  : "Active";
-        listContainer.appendChild(
-          renderNativeQuotaRow(
-            cgHeading,
-            { remainingFraction: cgFrac, label: statusLabel, resetTime: cgResetTime },
-            false,
-            "data-agy-chatgpt-usage",
-            cgOpts
-          )
-        );
-      }
-    }
+    const formatCgPlan = (raw) => {
+      const s = String(raw || "").trim();
+      if (!s) return "";
+      return s
+        .replace(/^chatgpt[_\s-]*/i, "")
+        .replace(/[_-]+/g, " ")
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+    };
 
     const claudeState = cachedProvidersState?.claude;
     const claudeAccounts = Array.isArray(claudeState?.accounts)
-      ? claudeState.accounts.filter((a) => a && a.inPool !== false)
+      ? claudeState.accounts.filter((a) => a && typeof a === "object")
       : [];
     const claudeSnap = claudeState?.quotaSnapshot || null;
-    const claudeHasAny = Boolean(claudeAccounts.length > 0 || claudeSnap?.hasAccounts);
-    const claudeCooldownUntil = claudeAccounts.reduce((maxTs, a) => {
-      const ts = Number(a?.cooldownUntilMs || 0);
-      return ts > maxTs ? ts : maxTs;
-    }, 0);
-    const claudeCooldownSec = claudeCooldownUntil > nowMs ? Math.max(1, Math.ceil((claudeCooldownUntil - nowMs) / 1000)) : 0;
+
+    const deepseekState = cachedProvidersState?.deepseek;
+    const deepseekAccounts = Array.isArray(deepseekState?.accounts)
+      ? deepseekState.accounts.filter((a) => a && typeof a === "object")
+      : [];
+
+    const sigParts = [
+      agyProfiles
+        .map((p) => `${p.name}:${p.active ? 1 : 0}:${p.inPool !== false ? 1 : 0}:${p.suspended ? 1 : 0}:${p.inCooldown ? Math.floor((p.cooldownRemainingSec || 0) / 30) : 0}:${getProfileRingSig(p.name)}`)
+        .join(","),
+      sortedMm
+        .map((a) => `${a.id}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${a.quota?.fiveHour?.remainingFraction ?? ""}:${a.quota?.weekly?.remainingFraction ?? ""}`)
+        .join(","),
+      claudeAccounts
+        .map((a) => `${a.id || a.email}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}`)
+        .join(",") + `:${claudeSnap?.remainingFraction ?? claudeSnap?.frac ?? ""}`,
+      cgSourceAccounts
+        .map((a) => `${a.id || a.email}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${a.usage?.fiveHour?.remainingFraction ?? ""}:${a.usage?.weekly?.remainingFraction ?? ""}`)
+        .join(","),
+      deepseekAccounts
+        .map((a) => `${a.id || a.email}:${a.inPool !== false ? 1 : 0}`)
+        .join(","),
+      ocUsage ? `${ocUsage.fiveHour?.remainingFraction ?? ""}:${ocUsage.weekly?.remainingFraction ?? ""}` : "",
+    ];
+    const sig = sigParts.join("|");
 
     for (const panel of panels) {
-      for (const stale of panel.querySelectorAll('[data-agy-claude-usage="1"]')) stale.remove();
-      if (!claudeHasAny) continue;
+      if (panel.dataset.agyUsageMatrixSig === sig && panel.querySelector(".agy-usage-matrix")) {
+        continue;
+      }
+      for (const stale of panel.querySelectorAll('[data-agy-minimax-usage="1"], [data-agy-opencode-usage="1"], [data-agy-chatgpt-usage="1"], [data-agy-claude-usage="1"], .agy-usage-matrix')) {
+        stale.remove();
+      }
       const listContainer =
         panel.querySelector('.overflow-y-auto.custom-scrollbar') ||
         panel.querySelector('.flex.flex-col.gap-1') ||
         panel;
-      const claudeFrac =
-        typeof claudeSnap?.remainingFraction === "number" && Number.isFinite(claudeSnap.remainingFraction)
-          ? claudeSnap.remainingFraction
-          : typeof claudeSnap?.frac === "number" && Number.isFinite(claudeSnap.frac)
-            ? claudeSnap.frac
-            : null;
-      const claudeTotal = Number(claudeSnap?.totalCount ?? claudeAccounts.length) || 0;
-      const claudeReady = Number(
-        claudeSnap?.readyCount ??
-          claudeAccounts.filter((a) => !(Number(a?.cooldownUntilMs || 0) > nowMs)).length
-      ) || 0;
-      const claudeLabel = claudeTotal > 1 ? `Claude (${claudeReady}/${claudeTotal} ready)` : "Claude";
-      const claudeResetTime = claudeSnap?.resetTime || (claudeCooldownUntil > nowMs ? new Date(claudeCooldownUntil).toISOString() : null);
-      const claudeOpts = claudeCooldownSec > 0 ? { cooldownSec: claudeCooldownSec } : null;
-      listContainer.appendChild(
-        renderNativeQuotaRow(
-          claudeLabel,
-          {
-            remainingFraction: claudeFrac,
-            label: claudeFrac === null && claudeCooldownSec === 0 ? "Ready" : "",
-            resetTime: claudeResetTime,
-          },
-          false,
-          "data-agy-claude-usage",
-          claudeOpts
-        )
-      );
+
+      const matrix = document.createElement("div");
+      matrix.className = "agy-usage-matrix";
+      matrix.setAttribute("data-agy-minimax-usage", "1");
+
+      if (agyProfiles.length > 0) {
+        matrix.appendChild(buildUsageSectionHead("Antigravity", ["G 5h", "G Wk", "C 5h", "C Wk"], "agy-usage-cols-4"));
+        for (const p of agyProfiles) {
+          const buckets = getProfileRingBuckets(p.name);
+          const cells = buckets.map(({ col, bucket }) =>
+            buildQuotaCell(
+              bucket && !bucket.disabled ? bucket : null,
+              col.title
+            )
+          );
+          const cdUntilMs = p.inCooldown
+            ? p.cooldownUntil
+              ? Date.parse(p.cooldownUntil)
+              : nowMs + (Number(p.cooldownRemainingSec) || 0) * 1000
+            : 0;
+          matrix.appendChild(
+            buildUsageAcctRow({
+              iconSvg: typeof GEMINI_LOGO_SVG === "string" ? GEMINI_LOGO_SVG : "",
+              name: getProfileDisplayLabel(p),
+              brand: "Gemini",
+              plan: getProfilePlanLabel(p) || "",
+              active: Boolean(p.active && p.inPool !== false),
+              paused: p.inPool === false,
+              suspended: Boolean(p.suspended),
+              cooldownUntilMs: cdUntilMs,
+              cells,
+              colsClass: "agy-usage-cols-4",
+              attrName: "data-agy-minimax-usage",
+            })
+          );
+        }
+      }
+
+      const hasProviders =
+        sortedMm.length > 0 ||
+        claudeAccounts.length > 0 ||
+        Boolean(claudeSnap?.hasAccounts) ||
+        cgSourceAccounts.length > 0 ||
+        Boolean(cgSummary || cgState?.connected) ||
+        deepseekAccounts.length > 0 ||
+        Boolean(ocUsage && (ocUsage.fiveHour || ocUsage.weekly));
+
+      if (hasProviders) {
+        matrix.appendChild(buildUsageSectionHead("Providers", ["5h", "Wk"], "agy-usage-cols-2"));
+
+        for (const acct of sortedMm) {
+          const acctName = acct.label || acct.userName || acct.email || "MiniMax";
+          const mmPlan = String(acct.plan || (acct.authMode === "api-key" ? "API" : "OAuth")).trim();
+          matrix.appendChild(
+            buildUsageAcctRow({
+              iconSvg: typeof MINIMAX_LOGO_SVG === "string" ? MINIMAX_LOGO_SVG : "",
+              name: acctName,
+              brand: "MiniMax",
+              plan: mmPlan,
+              active: Boolean(acct.active && acct.inPool !== false),
+              paused: acct.inPool === false,
+              pausedLabel: "Paused",
+              suspended: false,
+              cooldownUntilMs: Number(acct.cooldownUntilMs || 0),
+              cells: [
+                buildQuotaCell(acct.quota?.fiveHour || null, `MiniMax ${acctName} 5h`),
+                buildQuotaCell(acct.quota?.weekly || null, `MiniMax ${acctName} Weekly`),
+              ],
+              colsClass: "agy-usage-cols-2",
+              attrName: "data-agy-minimax-usage",
+            })
+          );
+        }
+
+        if (claudeAccounts.length > 0) {
+          for (const acct of claudeAccounts) {
+            const cName = acct.label || acct.email || acct.name || "Claude";
+            const cUsage = acct.quota || acct.usage || null;
+            const cFrac =
+              typeof claudeSnap?.remainingFraction === "number" && Number.isFinite(claudeSnap.remainingFraction)
+                ? claudeSnap.remainingFraction
+                : typeof claudeSnap?.frac === "number" && Number.isFinite(claudeSnap.frac)
+                  ? claudeSnap.frac
+                  : null;
+            matrix.appendChild(
+              buildUsageAcctRow({
+                iconSvg: typeof CLAUDE_LOGO_SVG === "string" ? CLAUDE_LOGO_SVG : "",
+                name: cName,
+                brand: "Claude",
+                plan: String(acct.plan || "").trim(),
+                active: Boolean(acct.active && acct.inPool !== false),
+                paused: acct.inPool === false,
+                suspended: false,
+                cooldownUntilMs: Number(acct.cooldownUntilMs || 0),
+                cells: [
+                  buildQuotaCell(cUsage?.fiveHour || { remainingFraction: cFrac, resetTime: claudeSnap?.resetTime || null }, `Claude ${cName} 5h`),
+                  buildQuotaCell(cUsage?.weekly || null, `Claude ${cName} Weekly`),
+                ],
+                colsClass: "agy-usage-cols-2",
+                attrName: "data-agy-claude-usage",
+              })
+            );
+          }
+        } else if (claudeSnap?.hasAccounts) {
+          const cFrac =
+            typeof claudeSnap?.remainingFraction === "number" && Number.isFinite(claudeSnap.remainingFraction)
+              ? claudeSnap.remainingFraction
+              : typeof claudeSnap?.frac === "number" && Number.isFinite(claudeSnap.frac)
+                ? claudeSnap.frac
+                : null;
+          matrix.appendChild(
+            buildUsageAcctRow({
+              iconSvg: typeof CLAUDE_LOGO_SVG === "string" ? CLAUDE_LOGO_SVG : "",
+              name: "Claude",
+              brand: "Claude",
+              plan: "",
+              active: true,
+              paused: false,
+              suspended: false,
+              cooldownUntilMs: 0,
+              cells: [
+                buildQuotaCell({ remainingFraction: cFrac, resetTime: claudeSnap?.resetTime || null }, "Claude 5h"),
+                buildQuotaCell(null, "Claude Weekly"),
+              ],
+              colsClass: "agy-usage-cols-2",
+              attrName: "data-agy-claude-usage",
+            })
+          );
+        }
+
+        if (cgSourceAccounts.length > 0) {
+          for (const acct of cgSourceAccounts) {
+            const gName = acct.label || acct.email || "ChatGPT";
+            const gUsage = acct.usage || cgUsageObj || null;
+            const gPlan = formatCgPlan(acct.planType || cgSummary?.planType || gUsage?.planType);
+            matrix.appendChild(
+              buildUsageAcctRow({
+                iconSvg: typeof OPENAI_LOGO_SVG === "string" ? OPENAI_LOGO_SVG : "",
+                name: gName,
+                brand: "ChatGPT",
+                plan: gPlan,
+                active: Boolean(acct.active && acct.inPool !== false),
+                paused: acct.inPool === false,
+                suspended: false,
+                cooldownUntilMs: Number(acct.cooldownUntilMs || gUsage?.cooldownUntilMs || 0),
+                cells: [
+                  buildQuotaCell(gUsage?.fiveHour || null, `ChatGPT ${gName} 5h`),
+                  buildQuotaCell(gUsage?.weekly || null, `ChatGPT ${gName} Weekly`),
+                ],
+                colsClass: "agy-usage-cols-2",
+                attrName: "data-agy-chatgpt-usage",
+              })
+            );
+          }
+        } else if (cgSummary || cgState?.connected) {
+          matrix.appendChild(
+            buildUsageAcctRow({
+              iconSvg: typeof OPENAI_LOGO_SVG === "string" ? OPENAI_LOGO_SVG : "",
+              name: "ChatGPT",
+              brand: "ChatGPT",
+              plan: formatCgPlan(cgSummary?.planType || cgUsageObj?.planType),
+              active: true,
+              paused: false,
+              suspended: false,
+              cooldownUntilMs: Number(cgUsageObj?.cooldownUntilMs || 0),
+              cells: [
+                buildQuotaCell(cgUsageObj?.fiveHour || null, "ChatGPT 5h"),
+                buildQuotaCell(cgUsageObj?.weekly || null, "ChatGPT Weekly"),
+              ],
+              colsClass: "agy-usage-cols-2",
+              attrName: "data-agy-chatgpt-usage",
+            })
+          );
+        }
+
+        for (const acct of deepseekAccounts) {
+          const dName = acct.label || acct.email || "DeepSeek";
+          const dUsage = acct.quota || acct.usage || null;
+          matrix.appendChild(
+            buildUsageAcctRow({
+              iconSvg: typeof DEEPSEEK_LOGO_SVG === "string" ? DEEPSEEK_LOGO_SVG : "",
+              name: dName,
+              brand: "DeepSeek",
+              plan: String(acct.plan || "").trim(),
+              active: Boolean(acct.active && acct.inPool !== false),
+              paused: acct.inPool === false,
+              pausedLabel: "Paused",
+              suspended: false,
+              cooldownUntilMs: Number(acct.cooldownUntilMs || 0),
+              cells: [
+                buildQuotaCell(dUsage?.fiveHour || null, `DeepSeek ${dName} 5h`),
+                buildQuotaCell(dUsage?.weekly || null, `DeepSeek ${dName} Weekly`),
+              ],
+              colsClass: "agy-usage-cols-2",
+              attrName: "data-agy-minimax-usage",
+            })
+          );
+        }
+
+        if (ocUsage && (ocUsage.fiveHour || ocUsage.weekly)) {
+          matrix.appendChild(
+            buildUsageAcctRow({
+              iconSvg: typeof OPENCODE_LOGO_SVG === "string" ? OPENCODE_LOGO_SVG : "",
+              name: "OpenCode",
+              brand: "OpenCode",
+              plan: "Zen / Go",
+              active: true,
+              paused: false,
+              suspended: false,
+              cooldownUntilMs: 0,
+              cells: [
+                buildQuotaCell(ocUsage.fiveHour || null, "OpenCode 5h"),
+                buildQuotaCell(ocUsage.weekly || null, "OpenCode Weekly"),
+              ],
+              colsClass: "agy-usage-cols-2",
+              attrName: "data-agy-opencode-usage",
+            })
+          );
+        }
+      }
+
+      if (matrix.childElementCount > 0) {
+        listContainer.appendChild(matrix);
+      }
+      panel.dataset.agyUsageMatrixSig = sig;
     }
 
     for (const panel of panels) {
