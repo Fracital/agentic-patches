@@ -551,3 +551,22 @@ test("handleDebugErrorsProxyApi merges remote hub errors with local events dedup
   assert.deepEqual(calls[1], { method: "POST", reqPath: "/sync/debug-errors/clear" });
   assert.equal(customPatches.getCachedRemoteDebugErrors("devbox").length, 0);
 });
+
+test("handlePersonaApiRequest strips query string so /_agy/persona/state?conversationId=... returns 200", async () => {
+  const mgr = new AccountProxyManager({ skipDiskInit: true });
+  let statusCode = 0;
+  let body = "";
+  const req = { method: "GET", url: "/_agy/persona/state?conversationId=test-123", headers: {} };
+  const res = {
+    writeHead(code) {
+      statusCode = code;
+    },
+    end(chunk) {
+      body += chunk ? String(chunk) : "";
+    },
+  };
+  await mgr.handlePersonaApiRequest("/_agy/persona/state?conversationId=test-123", req, res, Buffer.alloc(0));
+  assert.equal(statusCode, 200);
+  const parsed = JSON.parse(body);
+  assert.ok(Array.isArray(parsed.personas));
+});

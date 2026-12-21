@@ -6059,6 +6059,7 @@ class AccountProxyManager {
         reqBody
       );
     }
+    earlyPath = String(earlyPath || "").split("?")[0];
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
