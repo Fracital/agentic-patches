@@ -33,6 +33,8 @@ const RUNTIME_ASSETS = [
   "tabAutocomplete.js",
   "multiMonitor.js",
   "multiMonitorUi.js",
+  "voiceAgentMain.js",
+  "voiceAgentUi.js",
   "mainLive.js",
   "accountProxy.js",
   "toolCompat.js",

@@ -279,6 +279,7 @@
     tabAutocomplete: true,
     personaMod: true,
     tokenmaxxing: true,
+    voiceAgent: true,
   };
   const MOD_DEFINITIONS = [
     {
@@ -340,6 +341,11 @@
       id: "tokenmaxxing",
       title: "Tokenmaxxing Usage Sync",
       description: "Report Antigravity, MiniMax, and Kali underlying model token usage to tokenmaxxing.sh.",
+    },
+    {
+      id: "voiceAgent",
+      title: "Hey Agent (Local Voice)",
+      description: "Local wake-word ('Hey Agent') dictation, voice commands, and Kokoro TTS via companion.",
     },
   ];
   const SAVED_BG_BEFORE_DISABLE_KEY = "agy.savedBgBeforeDisable.v1";
@@ -6442,6 +6448,10 @@
       listCard.appendChild(row);
     });
     wrap.appendChild(listCard);
+    const voiceCard = ensureVoiceAgentUi()?.buildSettingsCard?.();
+    if (voiceCard) {
+      wrap.appendChild(voiceCard);
+    }
     return wrap;
   }
 
@@ -7131,7 +7141,7 @@
     if (/(?:^|[-_/:])glm(?:[-_0-9.]|$)|chatglm|zhipu/i.test(mid)) return "glm";
     if (/mistral|codestral|mixtral|pixtral/i.test(mid)) return "mistral";
     if (/claude|sonnet|opus|haiku|anthropic/i.test(mid)) return "claude";
-    if (/gemini|(?:^|[-_/:])(?:neon|helium|carbon|hydrogen)(?:[-_0-9.]|$)|aistudio/i.test(mid)) return "gemini";
+    if (/gemini|(?:^|[\s\-_/:])(?:neon|helium|carbon|hydrogen)(?:[\s\-_0-9.]|$)|aistudio/i.test(mid)) return "gemini";
     if (/chatgpt|openai|(?:^|[-_/:])gpt[-_0-9]|(?:^|[-_/:])o[134](?:[-_]|$)|codex/i.test(mid)) return "chatgpt";
     if (/minimax/i.test(mid)) return "minimax";
     if (pid === "claude") return "claude";
@@ -7601,6 +7611,26 @@
     const activeId = isModEnabled("personaMod") ? (cachedPersonaState?.activeVariantId || "") : "";
     const activeInfo = resolvePersonaDisplayInfo(cachedPersonaState, activeId);
 
+    const resolveNativeOrchIconInfo = (containerEl, fallbackLabel = "") => {
+      const candidates = [
+        containerEl?.querySelector?.('[data-testid="model-selector-orchestrator-model"]')?.textContent || "",
+        containerEl?.getAttribute?.("data-model-label") || "",
+        containerEl?.getAttribute?.("aria-label") || "",
+        fallbackLabel || "",
+      ];
+      for (const raw of candidates) {
+        const cleaned = String(raw || "").replace(/^\s*orchestrator\b[\s:·\-]*/i, "").trim();
+        if (!cleaned) continue;
+        const family = typeof resolveModelFamily === "function" ? resolveModelFamily("", cleaned) : "";
+        if (!family) continue;
+        const assets = typeof getFamilyLogoAssets === "function" ? getFamilyLogoAssets(family) : null;
+        if (assets?.logoDataUri) {
+          return { kind: family, logoSvg: assets.logoSvg, logoDataUri: assets.logoDataUri };
+        }
+      }
+      return null;
+    };
+
     const applyModelIconToImgs = (imgs, info) => {
       for (const ic of imgs) {
         if (ic.getAttribute?.("data-agy-orch-family-icon") === "1") continue;
@@ -7692,7 +7722,7 @@
         if (info.kind) existingInjected.setAttribute("data-agy-model-logo", info.kind);
         if (existingInjected.style) {
           existingInjected.style.display = "inline-block";
-          existingInjected.style.marginRight = "8px";
+          existingInjected.style.marginRight = "4px";
           existingInjected.style.flexShrink = "0";
           existingInjected.style.objectFit = "contain";
           existingInjected.style.verticalAlign = "middle";
@@ -7723,7 +7753,7 @@
       img.setAttribute("draggable", "false");
       img.className = "shrink-0 select-none agy-orch-family-icon";
       img.style.cssText =
-        "display:inline-block;width:14px;height:14px;object-fit:contain;flex-shrink:0;margin-right:8px;vertical-align:middle;";
+        "display:inline-block;width:14px;height:14px;object-fit:contain;flex-shrink:0;margin-right:4px;vertical-align:middle;";
       if (candidateSvg) {
         candidateSvg.setAttribute?.("data-agy-hidden-orig-icon", "1");
         if (candidateSvg.style) candidateSvg.style.display = "none";
@@ -7763,20 +7793,24 @@
       );
       if (orchRow) syncedOrchRows.add(orchRow);
       const orchImgs = orchRow?.querySelectorAll?.('img[data-testid="model-selector-icon"], img') || [];
-      applyModelIconToImgs(orchImgs, activeInfo);
+      const orchIconInfo =
+        activeInfo ||
+        resolveNativeOrchIconInfo(orchRow, sub.dataset?.agyOrigOrchSubText || sub.textContent || "");
+      applyModelIconToImgs(orchImgs, orchIconInfo);
       const hasNativeOrchImg = Array.from(orchImgs).some(
         (ic) => ic.getAttribute?.("data-agy-orch-family-icon") !== "1"
       );
-      syncFallbackSvgIcon(orchRow, hasNativeOrchImg, activeInfo);
+      syncFallbackSvgIcon(orchRow, hasNativeOrchImg, orchIconInfo);
     }
     for (const orchRow of document.querySelectorAll?.('[data-testid="model-selector-orchestrator"]') || []) {
       if (syncedOrchRows.has(orchRow)) continue;
       const orchImgs = orchRow?.querySelectorAll?.('img[data-testid="model-selector-icon"], img') || [];
-      applyModelIconToImgs(orchImgs, activeInfo);
+      const orchIconInfo = activeInfo || resolveNativeOrchIconInfo(orchRow, orchRow?.textContent || "");
+      applyModelIconToImgs(orchImgs, orchIconInfo);
       const hasNativeOrchImg = Array.from(orchImgs).some(
         (ic) => ic.getAttribute?.("data-agy-orch-family-icon") !== "1"
       );
-      syncFallbackSvgIcon(orchRow, hasNativeOrchImg, activeInfo);
+      syncFallbackSvgIcon(orchRow, hasNativeOrchImg, orchIconInfo);
     }
 
     if (!modelBtn) return;
@@ -7829,8 +7863,25 @@
 
     if (!activeInfo) {
       restoreHiddenEffortSpans();
-      applyModelIconToImgs(nativeImgs, null);
-      syncFallbackSvgIcon(modelBtn, false, null);
+      const nativeAttrLabel = (modelBtn.getAttribute?.("data-model-label") || "").trim();
+      const nativeAriaLabel = (modelBtn.getAttribute?.("aria-label") || "").trim();
+      const nativeText = (modelBtn.textContent || textNode.nodeValue || "").trim();
+      const isNativeOrchestrator = /^orchestrator\b/i.test(
+        nativeAttrLabel || nativeAriaLabel || nativeText
+      );
+      const nativeOrchIconInfo = isNativeOrchestrator
+        ? resolveNativeOrchIconInfo(modelBtn, `${nativeAttrLabel} ${nativeAriaLabel} ${nativeText}`)
+        : null;
+      if (nativeOrchIconInfo) {
+        applyModelIconToImgs(nativeImgs, nativeOrchIconInfo);
+        const hasNativeTriggerImg = Array.from(nativeImgs).some(
+          (ic) => ic.getAttribute?.("data-agy-orch-family-icon") !== "1"
+        );
+        syncFallbackSvgIcon(modelBtn, hasNativeTriggerImg, nativeOrchIconInfo);
+      } else {
+        applyModelIconToImgs(nativeImgs, null);
+        syncFallbackSvgIcon(modelBtn, false, null);
+      }
       if (modelBtn.dataset?.agyOrigModelText !== undefined) {
         const lastText = modelBtn.dataset.agyLastInjectedText;
         if (lastText !== undefined && textNode.nodeValue === lastText) {
@@ -8170,7 +8221,7 @@
         row.setAttribute("aria-expanded", "false");
       }
       row.className =
-        `agy-overlay-item group w-full ${isOrchestratorSubmenu ? "pr-2 pl-2" : "pr-2 pl-1.5"} text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground` +
+        `agy-overlay-item group w-full pr-1.5 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground` +
         (isActive ? " bg-secondary text-foreground" : "");
 
       const iconWrap = document.createElement("span");
@@ -8480,11 +8531,11 @@
         row.setAttribute("aria-selected", isFamilyActive ? "true" : "false");
         row.setAttribute("aria-haspopup", "menu");
         row.className =
-          "agy-overlay-item group w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
+          "agy-overlay-item group w-full pr-1.5 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
           (isFamilyActive ? " bg-secondary text-foreground" : "");
 
         const left = document.createElement("span");
-        left.className = "flex min-w-0 items-center gap-1.5";
+        left.className = "flex min-w-0 items-center gap-1";
         const iconWrap = document.createElement("span");
         iconWrap.setAttribute("aria-hidden", "true");
         iconWrap.className = "flex h-3.5 w-3.5 shrink-0 items-center justify-center";
@@ -16553,8 +16604,25 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
   }
 
+  let voiceAgentHandle = null;
+  function ensureVoiceAgentUi() {
+    if (voiceAgentHandle) return voiceAgentHandle;
+    const mod = window.__agyVoiceAgentUi;
+    if (!mod || typeof mod.createVoiceAgentUi !== "function") return null;
+    voiceAgentHandle = mod.createVoiceAgentUi({
+      window,
+      document,
+      apiFetch: personaApiFetch,
+      isEnabled: () => isModEnabled("voiceAgent"),
+      getConversationId: () => getActiveConversationId(),
+    });
+    voiceAgentHandle.init();
+    return voiceAgentHandle;
+  }
+
   let tabStripAndMmBound = false;
   function initMultiMonitorAndTabStrip() {
+    ensureVoiceAgentUi();
     if (isModEnabled("multiMonitor") && window.__agyMultiMonitorUi?.init) {
       window.__agyMultiMonitorUi.setCallbacks?.({
         onStateChange: () => {
@@ -17075,6 +17143,8 @@ html.agy-custom-theme-active .agy-btn-primary {
     collabSync.cleanup();
     debugErrorInspector?.cleanup?.();
     localDraftPersistence?.cleanup?.();
+    voiceAgentHandle?.destroy?.();
+    voiceAgentHandle = null;
     unsubStickerCharData();
     unsubMainChildList();
     window.removeEventListener("pointerdown", onFlyoutPointerGuard, true);

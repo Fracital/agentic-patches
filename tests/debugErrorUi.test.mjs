@@ -536,7 +536,7 @@ test("live.css defines compact dark/light theme styles for [data-agy-debug-bar=\
   assert.match(LIVE_CSS, /html\.agy-theme-light \[data-agy-debug-bar="1"\]/);
   assert.match(LIVE_CSS, /\[data-agy-orch-label-host="1"\]/);
   assert.match(LIVE_CSS, /img\[data-agy-orch-family-icon="1"\][\s\S]*?vertical-align:\s*middle;/);
-  assert.match(LIVE_CSS, /img\[data-agy-orch-family-icon="1"\][\s\S]*?margin-right:\s*8px;/);
+  assert.match(LIVE_CSS, /img\[data-agy-orch-family-icon="1"\][\s\S]*?margin-right:\s*4px;/);
 });
 
 test("system prompt editor mounts exactly once under Models & Usage and never under Mods", () => {

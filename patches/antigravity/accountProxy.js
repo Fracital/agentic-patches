@@ -13,6 +13,7 @@ const personaModPath = require.resolve("./personaMod.js");
 const toolCompatPath = path.join(path.dirname(personaModPath), "toolCompat.js");
 const chatgptCosPath = path.join(path.dirname(personaModPath), "chatgptCos.js");
 const modelFallback = require("./modelFallback.js");
+const voiceAgent = require("./voiceAgentMain.js");
 let loadedPersonaMod = null;
 let loadedChatgptCos = null;
 let loadedToolCompat = null;
@@ -1724,6 +1725,7 @@ const DEFAULT_AGENTIC_CONFIG = {
   accountNicknames: {},
   accountPlans: {},
   fallback: { ...modelFallback.DEFAULT_FALLBACK_CONFIG },
+  voiceAgent: { ...voiceAgent.DEFAULT_VOICE_AGENT_CONFIG },
 };
 
 const ALLOWED_CRED_RELPATHS = [
@@ -3198,6 +3200,7 @@ class AccountProxyManager {
           ? { ...saved.accountPlans }
           : {},
       fallback: modelFallback.normalizeFallbackConfig(saved?.fallback),
+      voiceAgent: voiceAgent.normalizeVoiceAgentConfig(saved?.voiceAgent),
     };
   }
 
@@ -3326,6 +3329,10 @@ class AccountProxyManager {
       fallback: modelFallback.normalizeFallbackConfig({
         ...(cur.fallback && typeof cur.fallback === "object" ? cur.fallback : {}),
         ...(partial?.fallback && typeof partial.fallback === "object" ? partial.fallback : {}),
+      }),
+      voiceAgent: voiceAgent.normalizeVoiceAgentConfig({
+        ...(cur.voiceAgent && typeof cur.voiceAgent === "object" ? cur.voiceAgent : {}),
+        ...(partial?.voiceAgent && typeof partial.voiceAgent === "object" ? partial.voiceAgent : {}),
       }),
     };
     if (next.mods && typeof next.mods === "object") {
@@ -7552,6 +7559,140 @@ class AccountProxyManager {
     sendJson(405, { ok: false, error: "Method not allowed" });
   }
 
+  getVoiceAgentConfig() {
+    const cfg = this.getAgenticConfig();
+    return voiceAgent.normalizeVoiceAgentConfig(cfg?.voiceAgent);
+  }
+
+  getVoiceAgentBridge() {
+    if (!this.voiceAgentBridge) {
+      this.voiceAgentBridge = voiceAgent.createVoiceAgentBridge({
+        loadConfig: () => this.getVoiceAgentConfig(),
+        saveConfig: (next) => {
+          this.saveAgenticConfig({ voiceAgent: voiceAgent.normalizeVoiceAgentConfig(next) });
+        },
+        stateDir: path.join(getStateDir(), "voice-agent"),
+      });
+    }
+    return this.voiceAgentBridge;
+  }
+
+  async handleVoiceAgentApiRequest(earlyPath, req, res, reqBody = null) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
+    const sendJson = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+
+    const bridge = this.getVoiceAgentBridge();
+    const parseBody = () => {
+      if (!reqBody || reqBody.length === 0) return {};
+      return JSON.parse(reqBody.toString("utf8"));
+    };
+
+    if (earlyPath === "/_agy/voice/status" && req.method === "GET") {
+      const status = await bridge.getStatus({ force: true });
+      sendJson(200, status);
+      return;
+    }
+
+    if (earlyPath === "/_agy/voice/config") {
+      if (req.method === "GET") {
+        sendJson(200, { ok: true, config: this.getVoiceAgentConfig() });
+        return;
+      }
+      if (req.method === "POST") {
+        let body;
+        try {
+          body = parseBody();
+        } catch {
+          sendJson(400, { ok: false, error: "Invalid JSON body" });
+          return;
+        }
+        const patch =
+          body && typeof body.config === "object" && !Array.isArray(body.config) ? body.config : body;
+        const result = await bridge.updateConfig(patch);
+        sendJson(200, { ok: true, config: result.config });
+        return;
+      }
+      sendJson(405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+
+    if (earlyPath === "/_agy/voice/dictation" && req.method === "POST") {
+      let body;
+      try {
+        body = parseBody();
+      } catch {
+        sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      const result = await bridge.dictation(body);
+      sendJson(result.ok ? 200 : 400, result);
+      return;
+    }
+
+    if (earlyPath === "/_agy/voice/speak" && req.method === "POST") {
+      let body;
+      try {
+        body = parseBody();
+      } catch {
+        sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      const result = await bridge.speak(body);
+      sendJson(200, result);
+      return;
+    }
+
+    if (earlyPath === "/_agy/voice/stop-tts" && req.method === "POST") {
+      const result = await bridge.stopTts();
+      sendJson(200, result);
+      return;
+    }
+
+    if (earlyPath === "/_agy/voice/events" && req.method === "GET") {
+      let urlObj;
+      try {
+        urlObj = new URL(req.url || "/_agy/voice/events", "http://127.0.0.1");
+      } catch {
+        urlObj = new URL("http://127.0.0.1/_agy/voice/events");
+      }
+      const sinceParam = urlObj.searchParams.get("since");
+      const conversationId = urlObj.searchParams.get("conversationId") || undefined;
+      const result = await bridge.getEvents({
+        since: sinceParam !== null ? Number(sinceParam) : undefined,
+        conversationId,
+      });
+      sendJson(200, result);
+      return;
+    }
+
+    if (earlyPath === "/_agy/voice/events/ack" && req.method === "POST") {
+      let body;
+      try {
+        body = parseBody();
+      } catch {
+        sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      const result = bridge.ackEvent(body);
+      sendJson(200, result);
+      return;
+    }
+
+    sendJson(404, { ok: false, error: "Unknown voice endpoint" });
+  }
+
   async handleFallbackApiRequest(_earlyPath, req, res, reqBody) {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
@@ -7805,6 +7946,11 @@ class AccountProxyManager {
 
     if (earlyPath === "/_agy/debug-errors") {
       await this.handleDebugErrorsApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
+    if (earlyPath === "/_agy/voice" || earlyPath.startsWith("/_agy/voice/")) {
+      await this.handleVoiceAgentApiRequest(earlyPath, req, res, reqBody);
       return;
     }
 

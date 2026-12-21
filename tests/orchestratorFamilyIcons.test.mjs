@@ -307,9 +307,11 @@ test("savePersonaConfigPatch optimistically merges personaBaseModels, updates op
 test("live.css defines crisp object-fit sizing, left ordering, and margin for Orchestrator family icons", () => {
   assert.match(LIVE_CSS, /img\[data-testid="model-selector-icon"\]\[data-agy-model-logo\]/);
   assert.match(LIVE_CSS, /img\[data-agy-orch-family-icon="1"\]/);
-  assert.match(LIVE_CSS, /margin-right:\s*8px/);
+  assert.match(LIVE_CSS, /margin-right:\s*4px/);
   assert.match(LIVE_CSS, /order:\s*-1/);
   assert.match(LIVE_CSS, /\[data-agy-orch-label-host="1"\] > span:not\(\[data-agy-hidden-for-persona="1"\]\)/);
+  assert.match(LIVE_CSS, /\.agy-native-picker-model-icon\s*\{[\s\S]*?margin-right:\s*4px;/);
+  assert.match(LIVE_CSS, /margin-left:\s*3px;/);
   assert.match(LIVE_CSS, /\.agy-glm-logo\s*\{/);
   assert.match(LIVE_CSS, /\.agy-opencode-logo\s*\{/);
   assert.match(LIVE_CSS, /object-fit:\s*contain/);
@@ -382,17 +384,37 @@ test("syncFallbackSvgIcon places Orchestrator family icon to the left of label t
   );
   assert.match(
     syncFnSrc,
-    /margin-right:8px;/,
-    "syncFallbackSvgIcon must set inline margin-right:8px on newly injected icon"
+    /margin-right:4px;/,
+    "syncFallbackSvgIcon must set inline margin-right:4px on newly injected icon"
   );
   assert.match(
     syncFnSrc,
-    /marginRight\s*=\s*"8px"/,
-    "syncFallbackSvgIcon must preserve marginRight: 8px when updating an existing icon"
+    /marginRight\s*=\s*"4px"/,
+    "syncFallbackSvgIcon must preserve marginRight: 4px when updating an existing icon"
   );
   assert.match(
     syncFnSrc,
     /compareDocumentPosition\(labelEl\)\s*&\s*2/,
     "placeOrchIconBeforeLabel must re-anchor before labelEl when candidateSvg precedes or follows labelEl"
+  );
+});
+
+test("syncComposerModelTriggerLabel resolves native Gemini/Claude icon when activeVariantId is empty in Orchestrator", () => {
+  const api = createLogoHarness();
+  assert.equal(api.resolveModelFamily("", "Gemini Neon Medium"), "gemini");
+  assert.equal(api.resolveModelFamily("", "Neon Medium"), "gemini");
+  assert.equal(api.resolveModelFamily("", "Gemini Helium"), "gemini");
+  assert.equal(api.resolveModelFamily("", "Claude Sonnet"), "claude");
+
+  const syncFnSrc = extractFunctionSource(LIVE_SRC, "syncComposerModelTriggerLabel");
+  assert.match(
+    syncFnSrc,
+    /const resolveNativeOrchIconInfo =/,
+    "syncComposerModelTriggerLabel must define resolveNativeOrchIconInfo for native Orchestrator models"
+  );
+  assert.match(
+    syncFnSrc,
+    /const nativeOrchIconInfo = isNativeOrchestrator/,
+    "syncComposerModelTriggerLabel must resolve native Orchestrator icon when activeInfo is null"
   );
 });
