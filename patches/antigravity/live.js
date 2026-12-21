@@ -5560,6 +5560,28 @@
       })
     );
 
+    const viewUsageWrap = mkSubmenuWrap("View Usage", "", (sub) => {
+      sub.classList.add("agy-menu-usage-submenu");
+      const host = document.createElement("div");
+      host.setAttribute("data-agy-usage-host", "sidebar-menu");
+      const loading = document.createElement("div");
+      loading.className = "agy-menu-usage-loading";
+      loading.textContent = "Loading usage...";
+      host.appendChild(loading);
+      sub.appendChild(host);
+    });
+    const refreshViewUsageSubmenu = () => {
+      enhanceOpenUsagePopup();
+      if (typeof refreshUsage === "function") {
+        void Promise.resolve(refreshUsage(false))
+          .then(() => enhanceOpenUsagePopup())
+          .catch(() => {});
+      }
+    };
+    viewUsageWrap.addEventListener("mouseenter", refreshViewUsageSubmenu);
+    viewUsageWrap.querySelector("button")?.addEventListener("click", refreshViewUsageSubmenu);
+    list.appendChild(viewUsageWrap);
+
     // Multi-Monitor row with submenu for all dual-display controls.
     list.appendChild(
       mkSubmenuWrap("Multi-Monitor", mmEnabled ? "On" : "", (sub) => {
@@ -5741,6 +5763,7 @@
 
     menu.replaceChildren(frag);
     positionMenu(menu, currentAnchor);
+    if (menuOpen) enhanceOpenUsagePopup();
   }
 
   function openMenu() {
@@ -9655,9 +9678,11 @@
   }
 
   function enhanceOpenUsagePopup() {
-    const panels = document.querySelectorAll('[data-testid="model-quota-panel"]');
+    const nativePanels = Array.from(document.querySelectorAll('[data-testid="model-quota-panel"]'));
+    const sidebarPanels = Array.from(document.querySelectorAll('[data-agy-usage-host="sidebar-menu"]'));
+    const panels = [...nativePanels, ...sidebarPanels];
     if (panels.length === 0) return;
-    for (const panel of panels) {
+    for (const panel of nativePanels) {
       repositionUsagePopup(panel);
     }
     if (!latestStatus && typeof refreshStatus === "function") {
@@ -10142,12 +10167,24 @@
       }
 
       if (matrix.childElementCount > 0) {
+        if (panel.getAttribute("data-agy-usage-host") === "sidebar-menu") {
+          for (const placeholder of panel.querySelectorAll(".agy-menu-usage-loading")) {
+            placeholder.remove();
+          }
+        }
         listContainer.appendChild(matrix);
+        if (panel.getAttribute("data-agy-usage-host") === "sidebar-menu") {
+          const sub = panel.closest(".agy-menu-submenu");
+          const wrap = sub?.closest(".agy-menu-item-wrap");
+          if (wrap && sub && wrap.dataset.open === "1") {
+            positionSubmenu(wrap, sub);
+          }
+        }
       }
       panel.dataset.agyUsageMatrixSig = sig;
     }
 
-    for (const panel of panels) {
+    for (const panel of nativePanels) {
       repositionUsagePopup(panel);
     }
     if (typeof requestAnimationFrame === "function") {

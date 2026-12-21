@@ -358,3 +358,10 @@ test("toggle switches use theme-aware primary-foreground thumb when checked and 
     /\.agy-voice-checkbox\s*\{[^}]*border:\s*1px solid var\(--muted-foreground/
   );
 });
+
+test("renderMenu includes View Usage submenu populated by enhanceOpenUsagePopup", () => {
+  assert.match(LIVE_JS, /mkSubmenuWrap\("View Usage"/);
+  assert.match(LIVE_JS, /data-agy-usage-host",\s*"sidebar-menu"/);
+  assert.match(LIVE_JS, /querySelectorAll\('\[data-agy-usage-host="sidebar-menu"\]'\)/);
+  assert.match(LIVE_JS, /if \(menuOpen\) enhanceOpenUsagePopup\(\);/);
+});
