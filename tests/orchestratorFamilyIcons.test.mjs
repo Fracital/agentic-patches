@@ -417,4 +417,62 @@ test("syncComposerModelTriggerLabel resolves native Gemini/Claude icon when acti
     /const nativeOrchIconInfo = isNativeOrchestrator/,
     "syncComposerModelTriggerLabel must resolve native Orchestrator icon when activeInfo is null"
   );
+  assert.match(
+    syncFnSrc,
+    /findNativeFamilyIconSrc\(/,
+    "resolveNativeOrchIconInfo must prefer native Gemini img[data-testid='model-selector-icon'] src from the DOM"
+  );
+});
+
+test("GEMINI_LOGO_SVG and GEMINI_LOGO_DATA_URI use the 4-color Google Gemini palette", () => {
+  const api = createLogoHarness();
+  for (const hex of ["#EA4335", "#FBBC04", "#34A853", "#4285F4"]) {
+    assert.ok(
+      api.GEMINI_LOGO_SVG.includes(hex),
+      `GEMINI_LOGO_SVG must include ${hex}`
+    );
+    assert.ok(
+      decodeURIComponent(api.GEMINI_LOGO_DATA_URI).includes(hex),
+      `GEMINI_LOGO_DATA_URI must include ${hex}`
+    );
+  }
+  assert.notEqual(
+    api.GEMINI_LOGO_DATA_URI,
+    api.AISTUDIO_LOGO_DATA_URI,
+    "GEMINI_LOGO_DATA_URI must not fall back to the 2-stop AISTUDIO blue/purple gradient"
+  );
+});
+
+test("Orchestrator row hides leftover icon-only wrapper and aligns flush with no indent gap", () => {
+  const syncFnSrc = extractFunctionSource(LIVE_SRC, "syncComposerModelTriggerLabel");
+  assert.match(
+    syncFnSrc,
+    /hideOrigIconWrappers\(/,
+    "syncFallbackSvgIcon must hide empty wrapper elements around the hidden native SVG"
+  );
+  assert.match(
+    syncFnSrc,
+    /restoreOrigIconWrappers\(/,
+    "syncFallbackSvgIcon must restore hidden icon-only wrappers when reverting to native icons"
+  );
+  assert.match(
+    syncFnSrc,
+    /margin-left:0;/,
+    "syncFallbackSvgIcon must set inline margin-left:0 on newly injected icon"
+  );
+  assert.match(
+    syncFnSrc,
+    /marginLeft\s*=\s*"0"/,
+    "syncFallbackSvgIcon must preserve marginLeft: 0 when updating an existing icon"
+  );
+  assert.match(
+    LIVE_CSS,
+    /\[data-agy-hidden-orig-icon-wrapper="1"\]\s*\{\s*display:\s*none\s*!important;/,
+    "live.css must force-hide leftover empty icon wrappers"
+  );
+  assert.match(
+    LIVE_CSS,
+    /\[data-agy-orch-label-host="1"\][\s\S]*?margin-left:\s*0;[\s\S]*?padding-left:\s*0;/,
+    "live.css must zero left margin and padding on [data-agy-orch-label-host='1']"
+  );
 });

@@ -1048,11 +1048,17 @@ body[data-theme="dark"] {
   shape-rendering: geometricPrecision;
 }
 
+[data-agy-hidden-orig-icon-wrapper="1"] {
+  display: none !important;
+}
+
 [data-agy-orch-label-host="1"],
 [data-testid="model-selector-trigger-label"]:has(> img[data-agy-orch-family-icon="1"]) {
   display: inline-flex;
   align-items: center;
   min-width: 0;
+  margin-left: 0;
+  padding-left: 0;
 }
 
 [data-agy-orch-label-host="1"] > span:not([data-agy-hidden-for-persona="1"]),
@@ -1073,6 +1079,7 @@ img[data-agy-orch-family-icon="1"] {
 img[data-agy-orch-family-icon="1"],
 [data-testid="model-selector-trigger"] img[data-testid="model-selector-icon"][data-agy-model-logo],
 [data-testid="model-selector-orchestrator"] img[data-testid="model-selector-icon"][data-agy-model-logo] {
+  margin-left: 0;
   margin-right: 4px;
   order: -1;
 }
@@ -6119,6 +6126,15 @@ html.agy-theme-light .agy-mm-mode-svg {
   padding-left: 6px;
   padding-right: 6px;
   gap: 4px;
+}
+
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-orchestrator"] {
+  margin-left: 0;
+}
+
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-orchestrator"] [data-agy-orch-label-host="1"] {
+  margin-left: 0;
+  padding-left: 0;
 }
 
 /* ---- Hey Agent (Local Voice) UI ---- */

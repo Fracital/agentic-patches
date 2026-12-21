@@ -7119,12 +7119,28 @@
     '<path d="M3 5h4v4h3v4h4V9h3V5h4v14h-4v-6h-3v3h-4v-3H7v6H3V5z" fill="#f57c20"/>' +
     "</svg>";
 
-  const GEMINI_LOGO_SVG = AISTUDIO_LOGO_SVG;
+  const GEMINI_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="gemini" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-gemini-logo" style="display:block;width:14px;height:14px;">' +
+    "<defs>" +
+    '<clipPath id="agy-gem-c"><path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z"/></clipPath>' +
+    '<radialGradient id="agy-gem-r" cx="22%" cy="18%" r="55%"><stop offset="0%" stop-color="#EA4335"/><stop offset="100%" stop-color="#EA4335" stop-opacity="0"/></radialGradient>' +
+    '<radialGradient id="agy-gem-y" cx="18%" cy="82%" r="58%"><stop offset="0%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#FBBC04" stop-opacity="0"/></radialGradient>' +
+    '<radialGradient id="agy-gem-g" cx="80%" cy="84%" r="58%"><stop offset="0%" stop-color="#34A853"/><stop offset="100%" stop-color="#34A853" stop-opacity="0"/></radialGradient>' +
+    '<radialGradient id="agy-gem-b" cx="82%" cy="22%" r="65%"><stop offset="0%" stop-color="#4285F4"/><stop offset="100%" stop-color="#4285F4" stop-opacity="0"/></radialGradient>' +
+    "</defs>" +
+    '<g clip-path="url(#agy-gem-c)">' +
+    '<rect x="0" y="0" width="24" height="24" fill="#4285F4"/>' +
+    '<rect x="0" y="0" width="24" height="24" fill="url(#agy-gem-r)"/>' +
+    '<rect x="0" y="0" width="24" height="24" fill="url(#agy-gem-y)"/>' +
+    '<rect x="0" y="0" width="24" height="24" fill="url(#agy-gem-g)"/>' +
+    '<rect x="0" y="0" width="24" height="24" fill="url(#agy-gem-b)"/>' +
+    "</g>" +
+    "</svg>";
 
   const MINIMAX_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MINIMAX_LOGO_SVG);
   const CLAUDE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(CLAUDE_LOGO_SVG);
   const AISTUDIO_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(AISTUDIO_LOGO_SVG);
-  const GEMINI_LOGO_DATA_URI = AISTUDIO_LOGO_DATA_URI;
+  const GEMINI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(GEMINI_LOGO_SVG);
   const OPENCODE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(OPENCODE_LOGO_SVG);
   const OPENAI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(OPENAI_LOGO_SVG);
   const DEEPSEEK_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(DEEPSEEK_LOGO_SVG);
@@ -7441,7 +7457,7 @@
       minimax: { logoSvg: MINIMAX_LOGO_SVG, logoDataUri: MINIMAX_LOGO_DATA_URI },
       claude: { logoSvg: CLAUDE_LOGO_SVG, logoDataUri: CLAUDE_LOGO_DATA_URI },
       aistudio: { logoSvg: AISTUDIO_LOGO_SVG, logoDataUri: AISTUDIO_LOGO_DATA_URI },
-      gemini: { logoSvg: AISTUDIO_LOGO_SVG, logoDataUri: AISTUDIO_LOGO_DATA_URI },
+      gemini: { logoSvg: GEMINI_LOGO_SVG, logoDataUri: GEMINI_LOGO_DATA_URI },
       chatgpt: { logoSvg: typeof OPENAI_LOGO_SVG !== "undefined" ? OPENAI_LOGO_SVG : MINIMAX_LOGO_SVG, logoDataUri: typeof OPENAI_LOGO_DATA_URI !== "undefined" ? OPENAI_LOGO_DATA_URI : MINIMAX_LOGO_DATA_URI },
       opencode: { logoSvg: OPENCODE_LOGO_SVG, logoDataUri: OPENCODE_LOGO_DATA_URI },
       deepseek: { logoSvg: typeof DEEPSEEK_LOGO_SVG !== "undefined" ? DEEPSEEK_LOGO_SVG : MINIMAX_LOGO_SVG, logoDataUri: typeof DEEPSEEK_LOGO_DATA_URI !== "undefined" ? DEEPSEEK_LOGO_DATA_URI : MINIMAX_LOGO_DATA_URI },
@@ -7611,6 +7627,29 @@
     const activeId = isModEnabled("personaMod") ? (cachedPersonaState?.activeVariantId || "") : "";
     const activeInfo = resolvePersonaDisplayInfo(cachedPersonaState, activeId);
 
+    const findNativeFamilyIconSrc = (family, excludeEl = null) => {
+      if (family !== "gemini" || typeof document === "undefined" || typeof document.querySelectorAll !== "function") {
+        return "";
+      }
+      const rows = document.querySelectorAll(
+        '[data-testid="model-selector-item"], [data-testid="model-selector-effort-group-row"], [role="menuitem"]'
+      );
+      for (const row of rows) {
+        if (!row || row === excludeEl || row.contains?.(excludeEl)) continue;
+        if (row.getAttribute?.("data-agy-persona-option") === "1") continue;
+        if (row.getAttribute?.("data-testid") === "model-selector-orchestrator") continue;
+        const img = row.querySelector?.('img[data-testid="model-selector-icon"]');
+        if (!img || img.getAttribute?.("data-agy-orch-family-icon") === "1") continue;
+        if (img.getAttribute?.("data-agy-model-logo")) continue;
+        const src = (img.dataset?.agyOrigSrc !== undefined ? img.dataset.agyOrigSrc : img.getAttribute?.("src")) || "";
+        if (!src || src === GEMINI_LOGO_DATA_URI || src === AISTUDIO_LOGO_DATA_URI) continue;
+        const rowText = (row.textContent || "").trim();
+        const rowFamily = typeof resolveModelFamily === "function" ? resolveModelFamily("", rowText) : "";
+        if (rowFamily === "gemini") return src;
+      }
+      return "";
+    };
+
     const resolveNativeOrchIconInfo = (containerEl, fallbackLabel = "") => {
       const candidates = [
         containerEl?.querySelector?.('[data-testid="model-selector-orchestrator-model"]')?.textContent || "",
@@ -7623,7 +7662,11 @@
         if (!cleaned) continue;
         const family = typeof resolveModelFamily === "function" ? resolveModelFamily("", cleaned) : "";
         if (!family) continue;
+        const nativeSrc = findNativeFamilyIconSrc(family, containerEl);
         const assets = typeof getFamilyLogoAssets === "function" ? getFamilyLogoAssets(family) : null;
+        if (nativeSrc) {
+          return { kind: family, logoSvg: assets?.logoSvg || "", logoDataUri: nativeSrc };
+        }
         if (assets?.logoDataUri) {
           return { kind: family, logoSvg: assets.logoSvg, logoDataUri: assets.logoDataUri };
         }
@@ -7668,6 +7711,7 @@
       for (const el of candidates) {
         if (el === orchSub || el.contains?.(orchSub)) continue;
         if (el.getAttribute?.("data-agy-hidden-orig-icon") === "1") continue;
+        if (el.getAttribute?.("data-agy-hidden-orig-icon-wrapper") === "1") continue;
         const txt = (el.textContent || "").trim();
         const nonIconChildren = Array.from(el.children || []).filter(
           (ch) => ch.getAttribute?.("data-agy-orch-family-icon") !== "1"
@@ -7701,6 +7745,44 @@
       return true;
     };
 
+    const isIconOnlyWrapper = (el, containerEl) => {
+      if (!el || el === containerEl || el === document.body) return false;
+      if (el.getAttribute?.("data-agy-orch-label-host") === "1") return false;
+      if (el.getAttribute?.("data-testid") === "model-selector-trigger-label") return false;
+      if (el.getAttribute?.("data-testid") === "model-selector-orchestrator-model") return false;
+      if ((el.textContent || "").trim()) return false;
+      const tag = String(el.tagName || "").toLowerCase();
+      if (tag !== "span" && tag !== "div" && tag !== "i") return false;
+      const children = Array.from(el.children || []);
+      return (
+        children.length > 0 &&
+        children.every(
+          (ch) =>
+            ch.getAttribute?.("data-agy-hidden-orig-icon") === "1" ||
+            ch.getAttribute?.("data-agy-orch-family-icon") === "1" ||
+            String(ch.tagName || "").toLowerCase() === "svg"
+        )
+      );
+    };
+
+    const hideOrigIconWrappers = (svgEl, containerEl) => {
+      if (!svgEl || !containerEl) return;
+      let parent = svgEl.parentNode;
+      while (isIconOnlyWrapper(parent, containerEl)) {
+        parent.setAttribute?.("data-agy-hidden-orig-icon-wrapper", "1");
+        if (parent.style) parent.style.display = "none";
+        parent = parent.parentNode;
+      }
+    };
+
+    const restoreOrigIconWrappers = (containerEl) => {
+      if (!containerEl?.querySelectorAll) return;
+      for (const wrap of containerEl.querySelectorAll('[data-agy-hidden-orig-icon-wrapper="1"]')) {
+        if (wrap.style) wrap.style.display = "";
+        wrap.removeAttribute?.("data-agy-hidden-orig-icon-wrapper");
+      }
+    };
+
     const syncFallbackSvgIcon = (containerEl, hasNativeImg, info) => {
       if (!containerEl) return;
       const existingInjected = containerEl.querySelector?.('img[data-agy-orch-family-icon="1"]') || null;
@@ -7710,10 +7792,14 @@
           if (hiddenSvg.style) hiddenSvg.style.display = "";
           hiddenSvg.removeAttribute?.("data-agy-hidden-orig-icon");
         }
+        restoreOrigIconWrappers(containerEl);
         if (existingInjected && existingInjected.style) {
           existingInjected.style.display = "none";
         }
         return;
+      }
+      if (hiddenSvg) {
+        hideOrigIconWrappers(hiddenSvg, containerEl);
       }
       if (existingInjected) {
         if (existingInjected.getAttribute("src") !== info.logoDataUri) {
@@ -7722,6 +7808,7 @@
         if (info.kind) existingInjected.setAttribute("data-agy-model-logo", info.kind);
         if (existingInjected.style) {
           existingInjected.style.display = "inline-block";
+          existingInjected.style.marginLeft = "0";
           existingInjected.style.marginRight = "4px";
           existingInjected.style.flexShrink = "0";
           existingInjected.style.objectFit = "contain";
@@ -7753,10 +7840,11 @@
       img.setAttribute("draggable", "false");
       img.className = "shrink-0 select-none agy-orch-family-icon";
       img.style.cssText =
-        "display:inline-block;width:14px;height:14px;object-fit:contain;flex-shrink:0;margin-right:4px;vertical-align:middle;";
+        "display:inline-block;width:14px;height:14px;object-fit:contain;flex-shrink:0;margin-left:0;margin-right:4px;vertical-align:middle;";
       if (candidateSvg) {
         candidateSvg.setAttribute?.("data-agy-hidden-orig-icon", "1");
         if (candidateSvg.style) candidateSvg.style.display = "none";
+        hideOrigIconWrappers(candidateSvg, containerEl);
       }
       placeOrchIconBeforeLabel(containerEl, img, candidateSvg || null);
     };
