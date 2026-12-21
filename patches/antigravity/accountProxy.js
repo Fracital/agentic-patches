@@ -2153,28 +2153,28 @@ function restoreStockSessionToken() {
   return { ok: true, action: "restored", from, files };
 }
 
-// The synthetic token only worked while language_server refreshed it through a patched
-// OAuth URL, which was removed. Left in place it is sent to Google, rejected with
-// invalid_grant, and the language_server signs out and deletes the token. So this now
-// removes any leftover stub and never writes one.
-function ensureDecoupledSessionToken() {
-  const geminiDir = path.join(getHome(), ".gemini");
-  const removed = [];
+function ensureDecoupledSessionToken(opts = {}) {
+  const force = Boolean(opts && opts.force);
+  const home = getHome();
+  const geminiDir = path.join(home, ".gemini");
+  const primaryPath = path.join(geminiDir, DECOUPLED_TOKEN_FILENAMES[0]);
+
   try {
-    if (fs.lstatSync(geminiDir).isSymbolicLink()) return { ok: true, action: "skip-symlink", files: [] };
-  } catch {
-    return { ok: true, action: "none", files: [] };
+    const lst = fs.lstatSync(geminiDir);
+    if (lst.isSymbolicLink()) {
+      return { ok: true, action: "skip-symlink", path: primaryPath, files: [] };
+    }
+  } catch (err) {
+    if (err && err.code !== "ENOENT") {
+      return { ok: false, action: "error", error: String(err.message || err), path: primaryPath, files: [] };
+    }
   }
-  for (const fname of DECOUPLED_TOKEN_FILENAMES) {
-    const f = path.join(geminiDir, fname);
-    try {
-      if (isDecoupledSessionToken(JSON.parse(fs.readFileSync(f, "utf8")))) {
-        fs.unlinkSync(f);
-        removed.push(f);
-      }
-    } catch {}
-  }
-  return { ok: true, action: removed.length ? "removed-stub" : "none", files: removed };
+
+  const files = DECOUPLED_TOKEN_FILENAMES.map((fname) =>
+    ensureSingleDecoupledTokenFile(geminiDir, fname, force)
+  );
+  const ok = files.every((r) => r.ok);
+  return { ok, action: files[0]?.action || "unknown", path: primaryPath, files };
 }
 
 function inspectTokenMeta(dirPath) {
