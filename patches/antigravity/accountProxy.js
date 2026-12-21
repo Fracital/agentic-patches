@@ -5074,11 +5074,9 @@ class AccountProxyManager {
     // 2. OpenCode fast model
     try {
       const ocMgr = this.getOpencodeProviderManager();
-      const freeEnabled = this.getOpencodeFreeModelsEnabled();
       const ocCandidates = ocMgr.getCandidates();
-      const ocState = ocMgr.listAccounts();
-      const ocModels = Array.isArray(ocState?.models) ? ocState.models : [];
-      const eligible = ocModels.filter((m) => m && m.id && (!m.isFree || freeEnabled) && (ocCandidates.length > 0 || (m.isFree && freeEnabled)));
+      const ocSnapshot = this.getOpencodeProviderSnapshot();
+      const eligible = Array.isArray(ocSnapshot?.models) ? ocSnapshot.models : [];
       const fastEntry =
         eligible.find((m) => /flash|fast|lite|mini|haiku/i.test(String(m.id))) ||
         eligible[0] ||
@@ -5276,6 +5274,27 @@ class AccountProxyManager {
     return Boolean(cfg?.personaMod?.opencodeFreeModelsEnabled);
   }
 
+  getOpencodeProviderSnapshot() {
+    const opencodeState = this.getOpencodeProviderManager().listAccounts();
+    const freeModelsEnabled = this.getOpencodeFreeModelsEnabled();
+    const fullCatalog = Array.isArray(opencodeState.catalog) ? opencodeState.catalog : [];
+    const freeModels = freeModelsEnabled
+      ? personaMod.getOpencodeFreeModels(fullCatalog)
+      : [];
+    const visibleModels = opencodeState.connected
+      ? fullCatalog.filter((m) => m && m.id && (!m.isFree || freeModelsEnabled))
+      : freeModels;
+    return {
+      ...opencodeState,
+      freeModelsEnabled,
+      freeModels,
+      freeModelsCount: freeModels.length,
+      models: visibleModels,
+      catalog: visibleModels,
+      available: Boolean(opencodeState.connected || (freeModelsEnabled && freeModels.length > 0)),
+    };
+  }
+
   getOpencodeUsageSummary() {
     const usagePath = path.join(getAgenticConfigDir(), "minimax-usage.jsonl");
     const nowMs = Date.now();
@@ -5452,8 +5471,7 @@ class AccountProxyManager {
 
   buildProvidersStatePayload() {
     const claudeState = this.getClaudeProviderManager().listAccounts();
-    const opencodeState = this.getOpencodeProviderManager().listAccounts();
-    const freeModelsEnabled = this.getOpencodeFreeModelsEnabled();
+    const opencodeSnapshot = this.getOpencodeProviderSnapshot();
     const claudeSnap = getClaudeDesktopQuotaSnapshot();
     const quotaSnapshot = claudeSnap
       ? {
@@ -5473,8 +5491,7 @@ class AccountProxyManager {
       },
       aistudio: this.getAiStudioProviderManager().listAccounts(),
       opencode: {
-        ...opencodeState,
-        freeModelsEnabled,
+        ...opencodeSnapshot,
         usage: this.getOpencodeUsageSummary(),
       },
       chatgpt: this.getChatGptProviderManager().listAccounts(),
@@ -5629,8 +5646,21 @@ class AccountProxyManager {
         return;
       }
       if (earlyPath === "/_agy/providers/opencode/free-models" && req.method === "POST") {
-        this.saveAgenticConfig({ personaMod: { opencodeFreeModelsEnabled: Boolean(body.enabled) } });
-        sendJson(200, this.buildProvidersStatePayload());
+        const enabled = Boolean(body.enabled);
+        this.saveAgenticConfig({ personaMod: { opencodeFreeModelsEnabled: enabled } });
+        if (typeof personaMod.clearOpencodeCatalogCache === "function") {
+          personaMod.clearOpencodeCatalogCache();
+        }
+        if (this._providerModelCache && typeof this._providerModelCache.delete === "function") {
+          this._providerModelCache.delete("opencode");
+        }
+        const providersState = this.buildProvidersStatePayload();
+        sendJson(200, {
+          ...providersState,
+          freeModelsEnabled: providersState.opencode.freeModelsEnabled,
+          freeModels: providersState.opencode.freeModels,
+          opencodeModels: providersState.opencode.models,
+        });
         return;
       }
       if (earlyPath === "/_agy/providers/opencode/usage" && (req.method === "POST" || req.method === "GET")) {
@@ -5881,7 +5911,12 @@ class AccountProxyManager {
     const catalog = Array.isArray(catalogOverride) && catalogOverride.length > 0
       ? catalogOverride
       : personaMod.mergeMinimaxCatalog([]);
-    const variants = personaMod.buildPersonaVariants(personas, catalog);
+    const opencodeSnapshot = this.getOpencodeProviderSnapshot();
+    const variants = personaMod.buildPersonaVariants(personas, catalog, {
+      opencodeCatalog: opencodeSnapshot.models,
+      opencodeFreeModelsEnabled: opencodeSnapshot.freeModelsEnabled,
+      opencodeIncludePaid: Boolean(opencodeSnapshot.connected),
+    });
     const loginMgr = this.getMinimaxLoginManager();
     const authSummary = loginMgr.getAuthSummary(settings.region);
     const pool = loginMgr.listAccounts(settings.region);
@@ -5919,6 +5954,12 @@ class AccountProxyManager {
       accounts: pool.accounts,
       apiKeyConfigured: Boolean(settings.apiKey),
       apiBaseUrl: settings.apiBaseUrl,
+      opencodeFreeModelsEnabled: opencodeSnapshot.freeModelsEnabled,
+      opencodeModels: opencodeSnapshot.models,
+      opencodeFreeModels: opencodeSnapshot.freeModels,
+      providers: {
+        opencode: opencodeSnapshot,
+      },
       personas: personas.map((p) => personaMod.sanitizePersonaSummary(p)),
       catalog,
       variants,
@@ -6761,12 +6802,16 @@ class AccountProxyManager {
       }
     } catch {}
 
-    // Inspect live OpenCode accounts
+    // Inspect live OpenCode accounts (or public free models when enabled)
     try {
       const ocMgr = this.getOpencodeProviderManager();
-      if (ocMgr.getCandidates().length > 0) {
+      const hasPaidOc = ocMgr.getCandidates().length > 0;
+      const ocSnapshot = this.getOpencodeProviderSnapshot();
+      if (hasPaidOc || (ocSnapshot.freeModelsEnabled && ocSnapshot.freeModels.length > 0)) {
         availableBackends.add("opencode");
-        const modelId = FALLBACK_OPENCODE_MODELS[0]?.id || "claude-sonnet-5-5";
+        const modelId = hasPaidOc
+          ? FALLBACK_OPENCODE_MODELS[0]?.id || "claude-sonnet-5-5"
+          : ocSnapshot.freeModels[0]?.id || "minimax-m3.1-flash-free";
         providerCandidates.opencode.push({
           provider: "opencode",
           backend: "opencode",
@@ -7135,11 +7180,16 @@ class AccountProxyManager {
     if (backend === "opencode") {
       const ocMgr = this.getOpencodeProviderManager();
       const entry = ocMgr.getCatalogEntry(candidate.modelId);
+      const freeEnabled = this.getOpencodeFreeModelsEnabled();
       const ocAccounts = ocMgr.getCandidates();
-      if (ocAccounts.length === 0) {
+      const acct =
+        ocAccounts[0] ||
+        (entry?.isFree && freeEnabled
+          ? { id: "__opencode_public__", apiKey: "public", source: "public" }
+          : null);
+      if (!acct) {
         return { statusCode: 503, headers: { "content-type": "application/json" }, rawBody: JSON.stringify({ error: "No OpenCode account configured" }) };
       }
-      const acct = ocAccounts[0];
       await personaMod.handleOpencodeProxyRequest({
         reqUrl: req?.url || "/v1internal:generateContent",
         reqBody: reqBuf,

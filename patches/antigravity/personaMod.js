@@ -1294,10 +1294,33 @@ function mergeMinimaxCatalog(liveModels) {
   return out;
 }
 
-function buildPersonaVariants(personas, minimaxCatalog) {
+function buildPersonaVariants(personas, minimaxCatalog, options = {}) {
   const catalog = Array.isArray(minimaxCatalog) && minimaxCatalog.length > 0
     ? minimaxCatalog
     : MINIMAX_BUILTIN_CATALOG;
+  const opts = options && typeof options === "object" ? options : {};
+  const ocSource = Array.isArray(opts.opencodeCatalog)
+    ? opts.opencodeCatalog
+    : Array.isArray(opts.opencodeModels)
+      ? opts.opencodeModels
+      : opts.opencodeFreeModelsEnabled === true
+        ? loadOpencodeModelsCatalog()
+        : [];
+  const ocIncludeFree = opts.opencodeFreeModelsEnabled === true;
+  const ocIncludePaid = opts.opencodeIncludePaid === true;
+  const ocEligible = [];
+  if (ocSource.length > 0 && (ocIncludeFree || ocIncludePaid)) {
+    const seenOc = new Set();
+    for (const model of ocSource) {
+      if (!model || !model.id) continue;
+      if (model.isFree && !ocIncludeFree) continue;
+      if (!model.isFree && !ocIncludePaid) continue;
+      const key = String(model.id).trim().toLowerCase();
+      if (!key || seenOc.has(key)) continue;
+      seenOc.add(key);
+      ocEligible.push(model);
+    }
+  }
   const variants = [];
   for (const persona of Array.isArray(personas) ? personas : []) {
     if (!persona || !persona.id) continue;
@@ -1315,6 +1338,23 @@ function buildPersonaVariants(personas, minimaxCatalog) {
         contextWindow: model.contextWindow || 204800,
         maxOutput: model.maxOutput || 65536,
         supportsImages: Boolean(persona.vision || model.vision),
+        displayName: `${baseName} (${modelLabel})`,
+      });
+    }
+    for (const model of ocEligible) {
+      const modelLabel = model.name || model.id;
+      variants.push({
+        id: `${persona.id}@opencode:${model.id}`,
+        personaId: persona.id,
+        personaName: baseName,
+        backend: "opencode",
+        modelId: model.id,
+        modelLabel,
+        contextWindow: model.contextWindow || 200000,
+        maxOutput: model.maxOutput || 65536,
+        supportsImages: Boolean(persona.vision || model.vision),
+        isFree: Boolean(model.isFree),
+        providerKey: model.providerKey || "opencode",
         displayName: `${baseName} (${modelLabel})`,
       });
     }
@@ -7321,6 +7361,16 @@ function getDefaultOpencodeModelsPath() {
 
 const _opencodeCatalogCache = new Map();
 
+function clearOpencodeCatalogCache(modelsJsonPath = "") {
+  if (modelsJsonPath) _opencodeCatalogCache.delete(modelsJsonPath);
+  else _opencodeCatalogCache.clear();
+}
+
+function getOpencodeFreeModels(catalog = null, modelsJsonPath = getDefaultOpencodeModelsPath()) {
+  const source = Array.isArray(catalog) ? catalog : loadOpencodeModelsCatalog(modelsJsonPath);
+  return source.filter((m) => m && m.id && m.isFree === true);
+}
+
 function mapOpencodeNpmToProtocol(npmPkg) {
   const s = String(npmPkg || "").toLowerCase();
   if (s.includes("anthropic")) return "anthropic";
@@ -8052,6 +8102,8 @@ module.exports = {
   getDefaultOpencodeAuthPath,
   getDefaultOpencodeModelsPath,
   loadOpencodeModelsCatalog,
+  clearOpencodeCatalogCache,
+  getOpencodeFreeModels,
   readOpencodeCliAuth,
   createOpencodeProviderManager,
   handleOpencodeProxyRequest,

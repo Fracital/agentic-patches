@@ -6307,6 +6307,97 @@
     if (prevScrollTop > 0) view.scrollTop = prevScrollTop;
   }
 
+  let modsSearchQuery = "";
+
+  function applyModsSearchFilter(query, opts = null) {
+    if (typeof query === "string") {
+      modsSearchQuery = query;
+    }
+    const view = typeof document !== "undefined" ? document.getElementById(MODS_VIEW_ID) : null;
+    if (!view) return { matched: 0, total: 0 };
+    const rawQuery = String(modsSearchQuery || "").trim();
+    const q = rawQuery.toLowerCase();
+    const rows = Array.from(view.querySelectorAll(".agy-mod-row[data-mod-id]"));
+    let matched = 0;
+    let firstVisibleSeen = false;
+    for (const row of rows) {
+      const modId = String(row.dataset?.modId || "").toLowerCase();
+      const titleText = String(row.querySelector?.(".agy-mod-title")?.textContent || "").toLowerCase();
+      const descText = String(row.querySelector?.(".agy-mod-desc")?.textContent || "").toLowerCase();
+      const isMatch = !q || modId.includes(q) || titleText.includes(q) || descText.includes(q);
+      row.hidden = !isMatch;
+      row.style.display = isMatch ? "" : "none";
+      if (isMatch) {
+        row.style.borderTop = firstVisibleSeen
+          ? "1px solid var(--agy-m3-border, rgba(128,128,140,0.16))"
+          : "none";
+        firstVisibleSeen = true;
+        matched += 1;
+      }
+    }
+    const listCard = view.querySelector(".agy-mods-list");
+    let emptyEl = view.querySelector('[data-agy-mods-empty="1"]');
+    if (q && matched === 0 && listCard) {
+      if (!emptyEl) {
+        emptyEl = document.createElement("div");
+        emptyEl.className = "agy-mods-empty";
+        emptyEl.setAttribute("data-agy-mods-empty", "1");
+        const msg = document.createElement("span");
+        msg.setAttribute("data-agy-mods-empty-msg", "1");
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "agy-bg-seg-btn agy-mods-empty-clear";
+        clearBtn.textContent = "Clear filter";
+        clearBtn.addEventListener("click", () => {
+          applyModsSearchFilter("", { fromEmptyClear: true });
+          const sbInp = document.querySelector?.(
+            "input[data-settings-search='true'], input[data-testid='settings-search-input'], [data-agy-role='settings-search'] > input"
+          );
+          if (sbInp && modsTabActive && sbInp.value) {
+            sbInp.value = "";
+            try {
+              sbInp.dispatchEvent(new Event("input", { bubbles: true }));
+            } catch {}
+          }
+          const inlineInp = view.querySelector('[data-agy-mods-filter-input="1"]');
+          inlineInp?.focus?.();
+        });
+        emptyEl.appendChild(msg);
+        emptyEl.appendChild(clearBtn);
+        listCard.appendChild(emptyEl);
+      }
+      const msgEl = emptyEl.querySelector('[data-agy-mods-empty-msg="1"]');
+      if (msgEl) msgEl.textContent = `No mods match "${rawQuery}".`;
+      emptyEl.hidden = false;
+      emptyEl.style.display = "";
+    } else if (emptyEl) {
+      emptyEl.hidden = true;
+      emptyEl.style.display = "none";
+    }
+    const countPill = view.querySelector('[data-agy-mods-count-pill="1"]');
+    if (countPill) {
+      if (q) {
+        countPill.textContent = `${matched}/${rows.length} shown`;
+      } else {
+        const mods = getModsState();
+        const enabledCount = MOD_DEFINITIONS.filter((def) => mods[def.id] !== false).length;
+        countPill.textContent = `${enabledCount}/${MOD_DEFINITIONS.length} on`;
+      }
+    }
+    if (!opts?.fromInlineInput) {
+      const inlineInp = view.querySelector('[data-agy-mods-filter-input="1"]');
+      if (inlineInp && inlineInp.value !== modsSearchQuery) {
+        inlineInp.value = modsSearchQuery;
+      }
+    }
+    const clearBtn = view.querySelector('[data-agy-mods-filter-clear="1"]');
+    if (clearBtn) {
+      clearBtn.hidden = !rawQuery;
+      clearBtn.style.display = rawQuery ? "" : "none";
+    }
+    return { matched, total: rows.length };
+  }
+
   function buildModsManagerContent() {
     const wrap = document.createElement("div");
     wrap.className = "agy-mods-container";
@@ -6339,6 +6430,7 @@
     hdr.textContent = "Mod Manager";
 
     const countPill = document.createElement("span");
+    countPill.setAttribute("data-agy-mods-count-pill", "1");
     countPill.style.fontSize = "var(--text-xs, 11px)";
     countPill.style.fontWeight = "600";
     countPill.style.padding = "2px 7px";
@@ -6392,6 +6484,52 @@
     topBar.appendChild(titleGroup);
     topBar.appendChild(controls);
     wrap.appendChild(topBar);
+
+    const searchRow = document.createElement("div");
+    searchRow.className = "agy-mods-search-row";
+    const searchIcon = document.createElement("span");
+    searchIcon.className = "agy-mods-search-icon";
+    searchIcon.setAttribute("aria-hidden", "true");
+    searchIcon.innerHTML =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
+    const filterInput = document.createElement("input");
+    filterInput.type = "search";
+    filterInput.className = "agy-mods-search-input";
+    filterInput.setAttribute("data-agy-mods-filter-input", "1");
+    filterInput.setAttribute("aria-label", "Filter mods");
+    filterInput.placeholder = "Filter mods by name, description, or id...";
+    filterInput.value = modsSearchQuery;
+    const clearSearchBtn = document.createElement("button");
+    clearSearchBtn.type = "button";
+    clearSearchBtn.className = "agy-mods-search-clear";
+    clearSearchBtn.setAttribute("data-agy-mods-filter-clear", "1");
+    clearSearchBtn.setAttribute("aria-label", "Clear mod filter");
+    clearSearchBtn.textContent = "\u00d7";
+    clearSearchBtn.hidden = !String(modsSearchQuery || "").trim();
+    clearSearchBtn.style.display = clearSearchBtn.hidden ? "none" : "";
+    filterInput.addEventListener("input", () => {
+      applyModsSearchFilter(filterInput.value, { fromInlineInput: true });
+    });
+    filterInput.addEventListener("search", () => {
+      applyModsSearchFilter(filterInput.value, { fromInlineInput: true });
+    });
+    filterInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        filterInput.value = "";
+        applyModsSearchFilter("", { fromInlineInput: true });
+      }
+    });
+    clearSearchBtn.addEventListener("click", () => {
+      filterInput.value = "";
+      applyModsSearchFilter("", { fromInlineInput: true });
+      filterInput.focus?.();
+    });
+    searchRow.appendChild(searchIcon);
+    searchRow.appendChild(filterInput);
+    searchRow.appendChild(clearSearchBtn);
+    wrap.appendChild(searchRow);
 
     const listCard = document.createElement("div");
     listCard.className = "agy-card agy-mods-list";
@@ -8301,15 +8439,20 @@
       }
     };
 
-    const buildOptionRow = (targetId, displayLabel, isActive, logoSvg, isOrchestratorSubmenu, popEl, inlineBaseLabel = "", suppressEffortFlyout = false, extraPatch = null) => {
+    const buildOptionRow = (targetId, displayLabel, isActive, logoSvg, isOrchestratorSubmenu, popEl, inlineBaseLabel = "", suppressEffortFlyout = false, extraPatch = null, rowMeta = null) => {
       const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
       const hasEffort = levels.length > 0 && !suppressEffortFlyout;
+      const isFreeModel = Boolean(rowMeta?.isFree);
       const row = document.createElement("div");
       row.setAttribute("role", "menuitem");
       row.setAttribute("tabindex", "-1");
       row.setAttribute("data-agy-persona-option", "1");
       row.setAttribute("data-testid", "agy-model-selector-item");
       row.setAttribute("data-model-label", displayLabel);
+      row.setAttribute("data-agy-target-id", targetId);
+      if (isFreeModel) {
+        row.setAttribute("data-agy-free-model", "1");
+      }
       row.setAttribute("aria-selected", isActive ? "true" : "false");
       if (hasEffort) {
         row.setAttribute("aria-haspopup", "menu");
@@ -8349,7 +8492,14 @@
         }
       }
 
-      if (!isOrchestratorSubmenu) {
+      if (isFreeModel) {
+        const freeBadge = document.createElement("span");
+        freeBadge.setAttribute("data-agy-free-badge", "1");
+        freeBadge.className = "agy-free-model-badge bg-secondary opacity-85 flex shrink-0 items-center rounded-full px-1.5 text-xs whitespace-nowrap";
+        freeBadge.setAttribute("title", `${displayLabel} (Free OpenCode model)`);
+        freeBadge.textContent = "Free";
+        row.appendChild(freeBadge);
+      } else if (!isOrchestratorSubmenu) {
         const newBadge = document.createElement("div");
         newBadge.setAttribute("data-agy-new-badge", "1");
         newBadge.className = "bg-secondary opacity-70 flex shrink-0 items-center gap-1 rounded-full px-1.5 text-sm whitespace-nowrap";
@@ -8408,6 +8558,20 @@
         const patch = extraPatch && typeof extraPatch === "object"
           ? { ...extraPatch, activeVariantId: targetId }
           : { activeVariantId: targetId };
+        if (cachedPersonaState && typeof cachedPersonaState === "object") {
+          const nextBaseModels =
+            patch.personaBaseModels && typeof patch.personaBaseModels === "object"
+              ? { ...(cachedPersonaState.personaBaseModels || {}), ...patch.personaBaseModels }
+              : cachedPersonaState.personaBaseModels;
+          cachedPersonaState = {
+            ...cachedPersonaState,
+            ...patch,
+            ...(nextBaseModels ? { personaBaseModels: nextBaseModels } : {}),
+            activeVariantId: targetId,
+          };
+          syncComposerModelTriggerLabel();
+          enhanceOpenModelDropdown(true);
+        }
         await savePersonaConfigPatch(patch).catch(() => {});
         syncComposerModelTriggerLabel();
         if (isOrchestratorSubmenu) {
@@ -8465,14 +8629,14 @@
       if (pop.querySelector('[data-testid="model-quota-panel"], [data-testid="models-quota-section"]')) continue;
 
       const scrollContainer = pop.querySelector('[data-testid="model-selector-scroll-container"]');
+      const hasOrchPickerRows = Boolean(
+        pop.querySelector('[data-testid="orchestrator-picker-default"]') ||
+          pop.querySelector('[data-testid="orchestrator-picker-row"]')
+      );
       const isOrchestratorSubmenu =
         !scrollContainer &&
         !pop.querySelector('[data-testid="model-selector-effort-header"]') &&
-        !pop.querySelector('[data-testid="orchestrator-picker-effort"]') &&
-        Boolean(
-          pop.querySelector('[data-testid="orchestrator-picker-default"]') ||
-            pop.querySelector('[data-testid="orchestrator-picker-row"]')
-        );
+        hasOrchPickerRows;
       if (!scrollContainer && !isOrchestratorSubmenu) continue;
 
       const targetContainer = scrollContainer || pop;
@@ -8572,7 +8736,18 @@
           const targetId = `raw@${providerId}:${m.id}`;
           const isActive = highlightPersonaRows && activeVariant === targetId;
           flyEl.appendChild(
-            buildOptionRow(targetId, m.label || m.id, isActive, pickModelLogoSvg(providerId, m.id, logoSvg), isOrchestratorSubmenu, flyEl)
+            buildOptionRow(
+              targetId,
+              m.label || m.name || m.id,
+              isActive,
+              pickModelLogoSvg(providerId, m.id, logoSvg),
+              isOrchestratorSubmenu,
+              flyEl,
+              "",
+              false,
+              null,
+              { isFree: Boolean(m?.isFree) }
+            )
           );
         }
         const onDocKey = (ev) => {
@@ -8713,16 +8888,46 @@
       for (const [pid, title, pLogo] of providerGroups) {
         let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
         if (pModels.length === 0) continue;
-        if (pid === "opencode" && pModels.length > 6) {
-          listEl.appendChild(buildProviderFamilyRow(pid, title, pModels.slice(0, 24), pLogo));
-        } else {
-          for (const m of pModels) {
-            const targetId = `raw@${pid}:${m.id}`;
+        if (pid === "opencode") {
+          const freeModels = pModels.filter((m) => Boolean(m?.isFree));
+          const paidModels = pModels.filter((m) => !m?.isFree);
+          for (const m of freeModels) {
+            const targetId = `raw@opencode:${m.id}`;
             const isActive = highlightPersonaRows && activeVariant === targetId;
             listEl.appendChild(
-              buildOptionRow(targetId, m.label || m.id, isActive, pickModelLogoSvg(pid, m.id, pLogo), isOrchestratorSubmenu, pop)
+              buildOptionRow(
+                targetId,
+                m.label || m.name || humanizeModelId("opencode", m.id),
+                isActive,
+                pickModelLogoSvg("opencode", m.id, pLogo),
+                isOrchestratorSubmenu,
+                pop,
+                "",
+                false,
+                null,
+                { isFree: true }
+              )
             );
           }
+          if (paidModels.length > 6) {
+            listEl.appendChild(buildProviderFamilyRow(pid, title, paidModels.slice(0, 24), pLogo));
+          } else {
+            for (const m of paidModels) {
+              const targetId = `raw@opencode:${m.id}`;
+              const isActive = highlightPersonaRows && activeVariant === targetId;
+              listEl.appendChild(
+                buildOptionRow(targetId, m.label || m.name || humanizeModelId("opencode", m.id), isActive, pickModelLogoSvg("opencode", m.id, pLogo), isOrchestratorSubmenu, pop)
+              );
+            }
+          }
+          continue;
+        }
+        for (const m of pModels) {
+          const targetId = `raw@${pid}:${m.id}`;
+          const isActive = highlightPersonaRows && activeVariant === targetId;
+          listEl.appendChild(
+            buildOptionRow(targetId, m.label || m.name || m.id, isActive, pickModelLogoSvg(pid, m.id, pLogo), isOrchestratorSubmenu, pop)
+          );
         }
       }
 
@@ -8759,15 +8964,31 @@
           ["opencode", OPENCODE_LOGO_SVG],
         ];
         for (const [pid, pLogo] of flyoutProviders) {
-          const pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
+          let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
           if (pModels.length === 0) continue;
+          if (pid === "opencode") {
+            const freeFirst = pModels.filter((m) => Boolean(m?.isFree));
+            const rest = pModels.filter((m) => !m?.isFree);
+            pModels = [...freeFirst, ...rest];
+          }
           const limit = pid === "opencode" ? 24 : pModels.length;
           for (const m of pModels.slice(0, limit)) {
             if (!m || !m.id) continue;
             const baseVal = `${pid}:${m.id}`;
             const targetId = `${persona.id}@${baseVal}`;
             const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
-            const bRow = buildOptionRow(targetId, m.label || m.name || humanizeModelId(pid, m.id), isBaseActive, pickModelLogoSvg(pid, m.id, pLogo), isOrchestratorSubmenu, flyEl, "", false, { personaBaseModels: { [persona.id]: baseVal } });
+            const bRow = buildOptionRow(
+              targetId,
+              m.label || m.name || humanizeModelId(pid, m.id),
+              isBaseActive,
+              pickModelLogoSvg(pid, m.id, pLogo),
+              isOrchestratorSubmenu,
+              flyEl,
+              "",
+              false,
+              { personaBaseModels: { [persona.id]: baseVal } },
+              { isFree: Boolean(m?.isFree) }
+            );
             flyEl.appendChild(bRow);
           }
         }
@@ -9617,53 +9838,6 @@
         listEl.appendChild(row);
       }
 
-      const ocFreeRow = document.createElement("div");
-      ocFreeRow.className = "agy-persona-mod-row agy-persona-mod-toggle-row";
-      const ocLeft = document.createElement("div");
-      ocLeft.className = "agy-persona-mod-toggle-meta";
-      const ocTitle = document.createElement("span");
-      ocTitle.className = "agy-persona-mod-name";
-      ocTitle.textContent = "OpenCode Free Models";
-      const ocSub = document.createElement("span");
-      ocSub.className = "agy-persona-mod-sub";
-      ocSub.textContent = "Show free OpenCode models in the model dropdown and usage panel";
-      ocLeft.appendChild(ocTitle);
-      ocLeft.appendChild(ocSub);
-
-      const ocSw = document.createElement("label");
-      ocSw.className = "agy-provider-switch";
-      ocSw.style.flexShrink = "0";
-      const ocToggle = document.createElement("input");
-      ocToggle.type = "checkbox";
-      ocToggle.setAttribute("role", "switch");
-      ocToggle.className = "agy-provider-toggle";
-      ocToggle.checked = cachedProvidersState?.opencode?.freeModelsEnabled === true;
-      ocToggle.setAttribute("aria-label", "OpenCode Free Models");
-      ocToggle.setAttribute("aria-checked", ocToggle.checked ? "true" : "false");
-      ocToggle.setAttribute("data-agy-opencode-free-toggle", "1");
-      ocToggle.addEventListener("change", async () => {
-        const next = Boolean(ocToggle.checked);
-        ocToggle.setAttribute("aria-checked", next ? "true" : "false");
-        try {
-          await personaApiFetch("/_agy/providers/opencode/free-models", {
-            method: "POST",
-            body: { enabled: next },
-          });
-          await refreshProvidersStateCache();
-          enhanceOpenModelDropdown();
-          enhanceOpenUsagePopup();
-        } catch {
-          ocToggle.checked = !next;
-          ocToggle.setAttribute("aria-checked", !next ? "true" : "false");
-        }
-      });
-      const ocTrack = document.createElement("span");
-      ocTrack.className = "agy-provider-switch-track";
-      ocSw.appendChild(ocToggle);
-      ocSw.appendChild(ocTrack);
-      ocFreeRow.appendChild(ocLeft);
-      ocFreeRow.appendChild(ocSw);
-      listEl.appendChild(ocFreeRow);
     };
 
     void ensurePersonaStateLoaded().then((st) => {
@@ -9673,6 +9847,155 @@
           if (cachedPersonaState || st) renderRows(cachedPersonaState || st);
         });
       }
+    });
+    return card;
+  }
+
+  function buildOpencodeFreeModelsCard() {
+    const card = document.createElement("div");
+    card.className = "agy-card agy-opencode-free-card";
+    card.setAttribute("data-agy-opencode-free-card", "1");
+
+    const row = document.createElement("div");
+    row.className = "agy-opencode-free-row";
+
+    const meta = document.createElement("div");
+    meta.className = "agy-opencode-free-meta";
+
+    const head = document.createElement("div");
+    head.className = "agy-opencode-free-head";
+
+    const logo = document.createElement("span");
+    logo.className = "agy-persona-mod-logo";
+    logo.setAttribute("aria-hidden", "true");
+    logo.innerHTML = uniqueLogoSvg(OPENCODE_LOGO_SVG);
+
+    const title = document.createElement("span");
+    title.className = "agy-persona-mod-title";
+    title.textContent = "OpenCode Free Models (Zen / Go)";
+
+    const statusPill = document.createElement("span");
+    statusPill.className = "agy-opencode-free-status";
+    statusPill.setAttribute("data-agy-opencode-free-status", "1");
+
+    head.appendChild(logo);
+    head.appendChild(title);
+    head.appendChild(statusPill);
+
+    const summary = document.createElement("div");
+    summary.className = "agy-persona-mod-sub";
+    summary.setAttribute("data-agy-opencode-free-summary", "1");
+
+    meta.appendChild(head);
+    meta.appendChild(summary);
+
+    const sw = document.createElement("label");
+    sw.className = "agy-provider-switch";
+    sw.style.flexShrink = "0";
+    const ocToggle = document.createElement("input");
+    ocToggle.type = "checkbox";
+    ocToggle.setAttribute("role", "switch");
+    ocToggle.className = "agy-provider-toggle";
+    ocToggle.setAttribute("aria-label", "OpenCode Free Models (Zen / Go)");
+    ocToggle.setAttribute("data-agy-opencode-free-toggle", "1");
+    const ocTrack = document.createElement("span");
+    ocTrack.className = "agy-provider-switch-track";
+    sw.appendChild(ocToggle);
+    sw.appendChild(ocTrack);
+
+    row.appendChild(meta);
+    row.appendChild(sw);
+    card.appendChild(row);
+
+    const getFreeCatalogModels = () => {
+      const cat = getProviderCatalog("opencode");
+      return cat.filter((m) => m && m.id && Boolean(m.isFree));
+    };
+
+    const syncCardUi = () => {
+      const enabled =
+        cachedProvidersState?.opencode?.freeModelsEnabled === true ||
+        (cachedProvidersState?.opencode?.freeModelsEnabled === undefined &&
+          cachedPersonaState?.opencodeFreeModelsEnabled === true);
+      ocToggle.checked = enabled;
+      ocToggle.setAttribute("aria-checked", enabled ? "true" : "false");
+      statusPill.textContent = enabled ? "On" : "Off";
+      statusPill.setAttribute("data-enabled", enabled ? "true" : "false");
+      const freeModels = getFreeCatalogModels();
+      if (freeModels.length > 0) {
+        const names = freeModels
+          .map((m) => m.name || m.label || humanizeModelId("opencode", m.id))
+          .join(", ");
+        const countText = `${freeModels.length} free model${freeModels.length === 1 ? "" : "s"}`;
+        summary.textContent = enabled
+          ? `${countText} active: ${names}. Visible in the model picker, Kali sub-model picker, and usage panel.`
+          : `${countText} available: ${names}. Toggle on to show them in the model picker, Kali sub-model picker, and usage panel.`;
+      } else {
+        summary.textContent = enabled
+          ? "Enabled. Free OpenCode (Zen / Go) models appear in the model picker, Kali sub-model picker, and usage panel once loaded."
+          : "Toggle on to show free OpenCode (Zen / Go) models in the model picker, Kali sub-model picker, and usage panel without a paid account.";
+      }
+    };
+
+    ocToggle.addEventListener("change", async () => {
+      const next = Boolean(ocToggle.checked);
+      const prevProviders = cachedProvidersState;
+      const prevPersona = cachedPersonaState;
+      ocToggle.disabled = true;
+      ocToggle.setAttribute("aria-checked", next ? "true" : "false");
+      cachedProvidersState = {
+        ...(cachedProvidersState || {}),
+        opencode: {
+          ...(cachedProvidersState?.opencode || {}),
+          freeModelsEnabled: next,
+        },
+      };
+      if (cachedPersonaState && typeof cachedPersonaState === "object") {
+        cachedPersonaState = {
+          ...cachedPersonaState,
+          opencodeFreeModelsEnabled: next,
+        };
+      }
+      syncCardUi();
+      try {
+        const res = await personaApiFetch("/_agy/providers/opencode/free-models", {
+          method: "POST",
+          body: { enabled: next },
+        });
+        if (res && typeof res === "object" && res.opencode) {
+          cachedProvidersState = {
+            ...cachedProvidersState,
+            ...res,
+            opencode: {
+              ...(cachedProvidersState?.opencode || {}),
+              ...res.opencode,
+              freeModelsEnabled:
+                typeof res.opencode.freeModelsEnabled === "boolean"
+                  ? res.opencode.freeModelsEnabled
+                  : next,
+            },
+          };
+        }
+        syncCardUi();
+        enhanceOpenModelDropdown(true);
+        enhanceOpenUsagePopup();
+        void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(
+          cachedPersonaState,
+          cachedProvidersState,
+          { bypassBackoff: true }
+        );
+      } catch {
+        cachedProvidersState = prevProviders;
+        cachedPersonaState = prevPersona;
+        syncCardUi();
+      } finally {
+        ocToggle.disabled = false;
+      }
+    });
+
+    syncCardUi();
+    void ensureProvidersStateLoaded().then(() => {
+      syncCardUi();
     });
     return card;
   }
@@ -10925,6 +11248,7 @@
     if (!view) return;
     view.innerHTML = "";
     view.appendChild(buildModsManagerContent());
+    applyModsSearchFilter(modsSearchQuery, { fromInlineInput: true });
   }
 
   function renderMultiMonitorViewContent() {
@@ -11634,15 +11958,36 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
       }
 
-      // Tag Settings search wrapper so CSS applies a single clean border and centered icon.
+      // Tag Settings search wrapper so CSS applies a single clean border and centered icon,
+      // and wire the sidebar search input into the Mods pane filter when Mods is active.
       const searchInputs = document.querySelectorAll(
         "input[data-settings-search='true'], input[data-testid='settings-search-input'], [role='dialog'] input[placeholder*='Search' i], [role='dialog'] input[type='search']"
       );
       for (const inp of searchInputs) {
-        if (!(inp instanceof HTMLElement) || inp.closest(`#${APPEARANCE_PANEL_ID}`)) continue;
+        if (!(inp instanceof HTMLElement) || inp.closest(`#${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}`)) continue;
         const wrap = inp.parentElement;
         if (wrap instanceof HTMLElement && !wrap.dataset.agyRole) {
           wrap.dataset.agyRole = "settings-search";
+        }
+        if (inp.dataset && inp.dataset.agyModsSearchBound !== "1") {
+          inp.dataset.agyModsSearchBound = "1";
+          const syncSidebarModsSearch = () => {
+            const nextQ = String(inp.value || "");
+            if (modsTabActive) {
+              applyModsSearchFilter(nextQ, { fromSidebar: true });
+            } else {
+              modsSearchQuery = nextQ;
+              if (!nextQ) applyModsSearchFilter("", { fromSidebar: true });
+            }
+          };
+          inp.addEventListener("input", syncSidebarModsSearch);
+          inp.addEventListener("search", syncSidebarModsSearch);
+          inp.addEventListener("keydown", (ev) => {
+            if (ev.key === "Escape" && modsTabActive) {
+              modsSearchQuery = "";
+              applyModsSearchFilter("", { fromSidebar: true });
+            }
+          });
         }
       }
     } catch {}
@@ -12940,10 +13285,10 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function syncModelsPersonaPanel(info) {
-    // Always purge any system prompt editor card that landed inside Mods or outside Models & Usage.
+    // Always purge any system prompt / OpenCode card that landed inside Mods or outside Models & Usage.
     const modsView = typeof document !== "undefined" ? document.getElementById(MODS_VIEW_ID) : null;
     if (modsView) {
-      for (const stray of modsView.querySelectorAll?.(`#${MODELS_PERSONA_PANEL_ID}, [data-agy-sysprompt-card="1"]`) || []) {
+      for (const stray of modsView.querySelectorAll?.(`#${MODELS_PERSONA_PANEL_ID}, [data-agy-sysprompt-card="1"], [data-agy-opencode-free-card="1"]`) || []) {
         stray.remove();
       }
     }
@@ -12961,6 +13306,19 @@ html.agy-custom-theme-active .agy-btn-primary {
       for (let i = 1; i < insideCards.length; i += 1) {
         insideCards[i].remove();
       }
+      const allOcCards = Array.from(document.querySelectorAll?.('[data-agy-opencode-free-card="1"]') || []);
+      for (const c of allOcCards) {
+        if (!existing.contains(c)) c.remove();
+      }
+      if (typeof buildOpencodeFreeModelsCard === "function" && !existing.querySelector?.('[data-agy-opencode-free-card="1"]')) {
+        const ocCard = buildOpencodeFreeModelsCard();
+        const sysCard = existing.querySelector?.('[data-agy-sysprompt-card="1"]');
+        if (sysCard && sysCard.parentElement === existing) {
+          existing.insertBefore(ocCard, sysCard);
+        } else {
+          existing.appendChild(ocCard);
+        }
+      }
       stampSettingsHost(info.contentPane, "panel");
       return;
     }
@@ -12969,6 +13327,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     panel.id = MODELS_PERSONA_PANEL_ID;
     if (isModEnabled("personaMod")) {
       panel.appendChild(buildPersonaModCard());
+    }
+    if (typeof buildOpencodeFreeModelsCard === "function") {
+      panel.appendChild(buildOpencodeFreeModelsCard());
     }
     panel.appendChild(buildSystemPromptsCard());
     insertPanelIntoNativeSettingsColumn(info.contentPane, panel, MODELS_HEADER_TITLES);
@@ -13249,6 +13610,17 @@ html.agy-custom-theme-active .agy-btn-primary {
           if (!clickedBtn || !info.sidebarCol.contains(clickedBtn)) return;
           const ariaLabel = String(clickedBtn.getAttribute("aria-label") || "").trim().toLowerCase();
           if (ariaLabel === "close" || ariaLabel === "close settings" || ariaLabel === "clear search") {
+            if (ariaLabel === "clear search") {
+              requestAnimationFrame(() => {
+                const sbInp = info.sidebarCol?.querySelector?.(
+                  "input[data-settings-search='true'], input[data-testid='settings-search-input'], input[placeholder*='Search' i], input[type='search']"
+                );
+                if (!sbInp || !String(sbInp.value || "").trim()) {
+                  modsSearchQuery = "";
+                  applyModsSearchFilter("", { fromSidebar: true });
+                }
+              });
+            }
             return;
           }
           handleNativeSettingsTabClick(clickedBtn);
