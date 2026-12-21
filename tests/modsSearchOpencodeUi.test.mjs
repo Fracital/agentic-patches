@@ -438,8 +438,9 @@ test("Mods search filters rows by title/description/id, shows empty state, updat
   assert.equal(visibleAfterRerender[0].dataset.modId, "personaMod");
 
   // Verify live.js excludes MODS_VIEW_ID from sidebar settings-search stamping.
-  assert.ok(
-    LIVE_SRC.includes("inp.closest(`#${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}`)"),
+  assert.match(
+    LIVE_SRC,
+    /inp\.closest\(\s*`#\$\{APPEARANCE_PANEL_ID\},\s*#\$\{MODS_VIEW_ID\}/,
     "live.js should exclude MODS_VIEW_ID from settings-search wrapper stamping"
   );
 });
@@ -1159,4 +1160,19 @@ test("1:1 parity fixes for model picker, quota panel, cards, switches, checkboxe
   assert.doesNotMatch(modsFnSrc, /listCard\.style\.padding/);
   assert.doesNotMatch(modsFnSrc, /row\.style\.borderTop/);
   assert.doesNotMatch(modsFnSrc, /row\.style\.padding/);
+});
+
+test("settings-search tagger excludes MODELS_PERSONA_PANEL_ID and .agy-card and CSS guards :not(.agy-card)", () => {
+  const taggerStart = LIVE_SRC.indexOf("for (const staleCard of document.querySelectorAll('.agy-card[data-agy-role=\"settings-search\"]'))");
+  assert.ok(taggerStart >= 0, "Expected stale settings-search cleanup loop in live.js");
+  const taggerSlice = LIVE_SRC.slice(taggerStart, taggerStart + 1200);
+  assert.match(taggerSlice, /MODELS_PERSONA_PANEL_ID/);
+  assert.match(taggerSlice, /\.agy-card/);
+  assert.match(taggerSlice, /data-agy-opencode-free-card/);
+  assert.match(taggerSlice, /data-agy-sysprompt-card/);
+  assert.match(taggerSlice, /!wrap\.classList\?\.contains\("agy-card"\)/);
+  assert.match(
+    LIVE_CSS,
+    /\[data-agy-role="settings-search"\]:not\(\.agy-card\),\s*\[role="dialog"\] \[data-agy-role="settings-search"\]:not\(\.agy-card\)\s*\{/
+  );
 });

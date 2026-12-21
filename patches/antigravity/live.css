@@ -2545,8 +2545,8 @@ html.agy-bg-active.agy-bg-glass.light .agy-effort-flyout {
    (<div class="agy-field relative flex items-center"><svg class="absolute left-2"/><input class="!pl-7 pr-7"/></div>).
    Keep the search icon position:absolute at left:8px so Tailwind's @layer utilities .\!pl-7 (28px !important)
    produces a crisp 6px gap between icon (8..22px) and placeholder text (28px), with zero double-border or clipping. */
-[data-agy-role="settings-search"],
-[role="dialog"] [data-agy-role="settings-search"] {
+[data-agy-role="settings-search"]:not(.agy-card),
+[role="dialog"] [data-agy-role="settings-search"]:not(.agy-card) {
   position: relative !important;
   display: flex !important;
   flex-direction: row !important;

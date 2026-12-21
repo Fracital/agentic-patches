@@ -12238,13 +12238,23 @@ html.agy-custom-theme-active .agy-btn-primary {
 
       // Tag Settings search wrapper so CSS applies a single clean border and centered icon,
       // and wire the sidebar search input into the Mods pane filter when Mods is active.
+      for (const staleCard of document.querySelectorAll('.agy-card[data-agy-role="settings-search"]')) {
+        staleCard.removeAttribute("data-agy-role");
+      }
       const searchInputs = document.querySelectorAll(
         "input[data-settings-search='true'], input[data-testid='settings-search-input'], [role='dialog'] input[placeholder*='Search' i], [role='dialog'] input[type='search']"
       );
       for (const inp of searchInputs) {
-        if (!(inp instanceof HTMLElement) || inp.closest(`#${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}`)) continue;
+        if (
+          !(inp instanceof HTMLElement) ||
+          inp.closest(
+            `#${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}, #${MODELS_PERSONA_PANEL_ID}, #${ACCOUNTS_VIEW_ID}, #${MM_VIEW_ID}, .agy-card, [data-agy-opencode-free-card="1"], [data-agy-sysprompt-card="1"]`
+          )
+        ) {
+          continue;
+        }
         const wrap = inp.parentElement;
-        if (wrap instanceof HTMLElement && !wrap.dataset.agyRole) {
+        if (wrap instanceof HTMLElement && !wrap.dataset.agyRole && !wrap.classList?.contains("agy-card")) {
           wrap.dataset.agyRole = "settings-search";
         }
         if (inp.dataset && inp.dataset.agyModsSearchBound !== "1") {
