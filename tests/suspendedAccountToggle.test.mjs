@@ -326,4 +326,6 @@ test("auth gate guard skips Welcome to Antigravity masking, preserves unmounted 
   assert.match(LIVE_JS, /foundName\.toLowerCase\(\)\.startsWith\("to "\)/);
   assert.match(LIVE_JS, /const shouldSuppressAuthOverlay = workspaceMounted;/);
   assert.match(LIVE_JS, /__agyAuthGateRecoverAttempts/);
+  assert.match(LIVE_JS, /agy-auth-gate-escape-btn/);
+  assert.match(LIVE_JS, /recoverBtn\.textContent = "Recover"/);
 });

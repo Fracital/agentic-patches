@@ -15450,19 +15450,60 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
       return true;
     };
+    const AUTH_GATE_ESCAPE_BTN_ID = "agy-auth-gate-escape-btn";
     const workspaceMounted = Boolean(
       document.querySelector?.(CONFLICT_COMPOSER_SEL) ||
         document.querySelector?.('[data-testid="conversation-row-sidebar"]')
     );
+    const bodyTextForAuthGate = workspaceMounted ? "" : String(document.body?.textContent || "");
+    const looksLikeAuthGate =
+      !workspaceMounted &&
+      (/having trouble\?\s*let us know/i.test(bodyTextForAuthGate) || isAuthInterstitialText(bodyTextForAuthGate));
+    const existingEscapeBtn = document.getElementById(AUTH_GATE_ESCAPE_BTN_ID);
+    if (!looksLikeAuthGate) {
+      if (existingEscapeBtn) existingEscapeBtn.remove();
+    } else if (!existingEscapeBtn && document.body) {
+      const recoverBtn = document.createElement("button");
+      recoverBtn.id = AUTH_GATE_ESCAPE_BTN_ID;
+      recoverBtn.type = "button";
+      recoverBtn.textContent = "Recover";
+      recoverBtn.setAttribute("data-agy-own", "1");
+      recoverBtn.style.cssText =
+        "position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:2147483640;padding:8px 18px;border-radius:999px;border:1px solid rgba(255,255,255,0.28);background:rgba(15,17,23,0.9);color:#f8fafc;font:600 13px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,0.4);";
+      recoverBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (recoverBtn.disabled) return;
+        recoverBtn.disabled = true;
+        recoverBtn.textContent = "Recovering...";
+        window.__agyAuthGateRecoverAttempts = 0;
+        const targetProf =
+          latestStatus?.activeProfile ||
+          (latestStatus?.profiles || []).find((p) => p && p.hasCredentials && !p.disabled && !p.suspended)?.name ||
+          "";
+        let reloaded = false;
+        const doReload = () => {
+          if (reloaded) return;
+          reloaded = true;
+          try { window.location?.reload?.(); } catch {}
+        };
+        setTimeout(doReload, 1200);
+        const task =
+          targetProf && typeof window.agyAccountBridge?.switchProfile === "function"
+            ? Promise.resolve(window.agyAccountBridge.switchProfile(targetProf))
+            : typeof refreshStatus === "function"
+              ? Promise.resolve(refreshStatus())
+              : Promise.resolve();
+        void task.catch(() => {}).finally(doReload);
+      });
+      document.body.appendChild(recoverBtn);
+    }
     const shouldSuppressAuthOverlay = workspaceMounted;
-    if (!workspaceMounted && hasAuthedProfiles()) {
-      const bodyText = String(document.body?.textContent || "");
-      const looksLikeAuthGate =
-        /having trouble\?\s*let us know/i.test(bodyText) || isAuthInterstitialText(bodyText);
+    if (looksLikeAuthGate && hasAuthedProfiles()) {
       const nowMs = Date.now();
       const prevRecoverAt = Number(window.__agyLastAuthGateRecoverAt || 0);
       const prevAttempts = Number(window.__agyAuthGateRecoverAttempts || 0);
-      if (looksLikeAuthGate && prevAttempts < 2 && nowMs - prevRecoverAt > 15_000) {
+      if (prevAttempts < 2 && nowMs - prevRecoverAt > 15_000) {
         window.__agyLastAuthGateRecoverAt = nowMs;
         window.__agyAuthGateRecoverAttempts = prevAttempts + 1;
         const targetProf =
