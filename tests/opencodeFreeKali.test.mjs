@@ -168,12 +168,16 @@ test("OpenCode free models are hidden when disabled and require tick-to-enable w
     assert.equal(mgr.getOpencodeProviderManager().listAccounts().connected, false);
     assert.equal(mgr.getOpencodeProviderManager().listAccounts().accounts.length, 0);
 
-    // Disabled: hidden everywhere.
+    // Disabled with empty enabledModels: checklist allModels is still populated and ranked,
+    // while active picker models/catalog/freeModels/variants stay empty until ticked.
     const providersOff = mgr.buildProvidersStatePayload();
     assert.equal(providersOff.opencode.freeModelsEnabled, false);
     assert.deepEqual(providersOff.opencode.enabledModels, []);
     assert.equal(providersOff.opencode.freeModels.length, 0);
-    assert.equal(providersOff.opencode.allModels.length, 0);
+    assert.deepEqual(
+      providersOff.opencode.allModels.map((m) => m.id),
+      ["deepseek-v4.1-flash-free", "minimax-m3.1-flash-free", "beam-free"]
+    );
     assert.equal(providersOff.opencode.models.length, 0);
     assert.equal(providersOff.opencode.catalog.length, 0);
     assert.equal(providersOff.opencode.available, false);
@@ -181,7 +185,7 @@ test("OpenCode free models are hidden when disabled and require tick-to-enable w
     const personaOff = mgr.buildPersonaStatePayload();
     assert.equal(personaOff.opencodeFreeModelsEnabled, false);
     assert.deepEqual(personaOff.opencodeEnabledModels, []);
-    assert.equal(personaOff.opencodeAllModels.length, 0);
+    assert.equal(personaOff.opencodeAllModels.length, 3);
     assert.equal(personaOff.opencodeModels.length, 0);
     assert.equal(personaOff.providers.opencode.freeModels.length, 0);
     assert.equal(
@@ -420,7 +424,7 @@ test("POST /_agy/providers/opencode/free-models and enabled-models persist and f
     assert.equal(disabledBody.freeModelsEnabled, false);
     assert.equal(disabledBody.opencode.freeModelsEnabled, false);
     assert.equal(disabledBody.freeModels.length, 0);
-    assert.equal(disabledBody.allModels.length, 0);
+    assert.equal(disabledBody.allModels.length, 3);
     assert.equal(disabledBody.opencodeModels.length, 0);
 
     const persistedOff = JSON.parse(fs.readFileSync(path.join(cfgDir, "config.json"), "utf8"));
@@ -437,8 +441,23 @@ test("POST /_agy/providers/opencode/free-models and enabled-models persist and f
     assert.equal(personaResOff.statusCode, 200);
     const personaBodyOff = personaResOff.getJson();
     assert.equal(personaBodyOff.opencodeFreeModelsEnabled, false);
+    assert.equal(personaBodyOff.opencodeAllModels.length, 3);
     assert.equal(personaBodyOff.opencodeModels.length, 0);
     assert.equal(personaBodyOff.variants.some((v) => v.backend === "opencode"), false);
+
+    // Ticking a free model via enabled-models while freeModelsEnabled is false auto-enables it.
+    const resAutoEnable = createMockRes();
+    await mgr.handleProvidersApiRequest(
+      "/_agy/providers/opencode/enabled-models",
+      { method: "POST", headers: { "content-type": "application/json" } },
+      resAutoEnable,
+      Buffer.from(JSON.stringify({ modelId: "beam-free", enabled: true }), "utf8")
+    );
+    assert.equal(resAutoEnable.statusCode, 200);
+    const autoEnableBody = resAutoEnable.getJson();
+    assert.equal(autoEnableBody.freeModelsEnabled, true);
+    assert.equal(autoEnableBody.opencode.freeModelsEnabled, true);
+    assert.ok(autoEnableBody.opencode.models.some((m) => m.id === "beam-free"));
   });
 });
 

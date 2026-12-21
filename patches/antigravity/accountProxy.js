@@ -5313,23 +5313,26 @@ class AccountProxyManager {
     const enabledModels = this.getOpencodeEnabledModels();
     const enabledSet = new Set(enabledModels);
     const fullCatalog = Array.isArray(opencodeState.catalog) ? opencodeState.catalog : [];
-    const rawFreeModels = freeModelsEnabled
-      ? personaMod.getOpencodeFreeModels(fullCatalog)
-      : [];
-    const freeModels =
+    const allFreeModelsRaw = personaMod.getOpencodeFreeModels(fullCatalog);
+    const rankedFreeModels =
       typeof personaMod.rankOpencodeModels === "function"
-        ? personaMod.rankOpencodeModels(rawFreeModels)
-        : rawFreeModels;
+        ? personaMod.rankOpencodeModels(allFreeModelsRaw)
+        : allFreeModelsRaw;
     const rawAllModels = opencodeState.connected
-      ? fullCatalog.filter((m) => m && m.id && (!m.isFree || freeModelsEnabled))
-      : freeModels;
+      ? fullCatalog.filter((m) => m && m.id)
+      : rankedFreeModels;
     const allModels =
       typeof personaMod.rankOpencodeModels === "function"
         ? personaMod.rankOpencodeModels(rawAllModels)
         : rawAllModels;
     const visibleModels = allModels.filter(
-      (m) => m && m.id && enabledSet.has(String(m.id).trim().toLowerCase())
+      (m) =>
+        m &&
+        m.id &&
+        enabledSet.has(String(m.id).trim().toLowerCase()) &&
+        (opencodeState.connected || !m.isFree || freeModelsEnabled)
     );
+    const freeModels = freeModelsEnabled ? rankedFreeModels : [];
     return {
       ...opencodeState,
       freeModelsEnabled,
@@ -5339,7 +5342,7 @@ class AccountProxyManager {
       allModels,
       models: visibleModels,
       catalog: visibleModels,
-      available: Boolean(opencodeState.connected || (freeModelsEnabled && freeModels.length > 0)),
+      available: Boolean(opencodeState.connected || (freeModelsEnabled && rankedFreeModels.length > 0)),
     };
   }
 
@@ -5727,7 +5730,20 @@ class AccountProxyManager {
           sendJson(400, { error: "Provide either enabledModels array or modelId with enabled boolean." });
           return;
         }
-        this.saveAgenticConfig({ personaMod: { opencodeEnabledModels: nextEnabled } });
+        const ocCatalog = this.getOpencodeProviderManager().listAccounts()?.catalog || [];
+        const freeIdSet = new Set(
+          personaMod
+            .getOpencodeFreeModels(ocCatalog)
+            .map((m) => String(m?.id || "").trim().toLowerCase())
+            .filter(Boolean)
+        );
+        const hasTickedFree = nextEnabled.some((id) => freeIdSet.has(String(id || "").trim().toLowerCase()));
+        this.saveAgenticConfig({
+          personaMod: {
+            opencodeEnabledModels: nextEnabled,
+            ...(hasTickedFree ? { opencodeFreeModelsEnabled: true } : {}),
+          },
+        });
         if (typeof personaMod.clearOpencodeCatalogCache === "function") {
           personaMod.clearOpencodeCatalogCache();
         }
@@ -7266,10 +7282,13 @@ class AccountProxyManager {
       const ocMgr = this.getOpencodeProviderManager();
       const entry = ocMgr.getCatalogEntry(candidate.modelId);
       const freeEnabled = this.getOpencodeFreeModelsEnabled();
+      const freeAllowed =
+        freeEnabled ||
+        this.getOpencodeEnabledModels().includes(String(candidate.modelId || "").trim().toLowerCase());
       const ocAccounts = ocMgr.getCandidates();
       const acct =
         ocAccounts[0] ||
-        (entry?.isFree && freeEnabled
+        (entry?.isFree && freeAllowed
           ? { id: "__opencode_public__", apiKey: "public", source: "public" }
           : null);
       if (!acct) {
@@ -8887,14 +8906,17 @@ class AccountProxyManager {
             const ocMgr = this.getOpencodeProviderManager();
             const entry = ocMgr.getCatalogEntry(parsedVariant.modelId);
             const freeEnabled = this.getOpencodeFreeModelsEnabled();
-            if (entry?.isFree && !freeEnabled) {
+            const freeAllowed =
+              freeEnabled ||
+              this.getOpencodeEnabledModels().includes(String(parsedVariant.modelId || "").trim().toLowerCase());
+            if (entry?.isFree && !freeAllowed) {
               res.writeHead(403, { "Content-Type": "application/json" });
               res.end(JSON.stringify({ error: "OpenCode free models are disabled. Enable them in Settings -> Models." }));
               return;
             }
             const ocCandidates = ocMgr.getCandidates();
             if (ocCandidates.length === 0) {
-              if (entry?.isFree && freeEnabled) {
+              if (entry?.isFree && freeAllowed) {
                 ocCandidates.push({ id: "__opencode_public__", apiKey: "public", source: "public" });
               } else {
                 res.writeHead(401, { "Content-Type": "application/json" });
