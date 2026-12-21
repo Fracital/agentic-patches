@@ -7680,12 +7680,18 @@
   const GEMINI_LOGO_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="gemini" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-gemini-logo" style="display:block;width:14px;height:14px;">' +
     '<defs>' +
-    '<radialGradient id="agy-gem-r" cx="50%" cy="8%" r="60%"><stop offset="0%" stop-color="#EA4335"/><stop offset="35%" stop-color="#EA4335"/><stop offset="100%" stop-color="#EA4335" stop-opacity="0"/></radialGradient>' +
-    '<radialGradient id="agy-gem-y" cx="8%" cy="52%" r="60%"><stop offset="0%" stop-color="#FBBC04"/><stop offset="35%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#FBBC04" stop-opacity="0"/></radialGradient>' +
-    '<radialGradient id="agy-gem-g" cx="50%" cy="94%" r="60%"><stop offset="0%" stop-color="#34A853"/><stop offset="35%" stop-color="#34A853"/><stop offset="100%" stop-color="#34A853" stop-opacity="0"/></radialGradient>' +
-    '<radialGradient id="agy-gem-b" cx="92%" cy="48%" r="60%"><stop offset="0%" stop-color="#4285F4"/><stop offset="35%" stop-color="#4285F4"/><stop offset="100%" stop-color="#4285F4" stop-opacity="0"/></radialGradient>' +
+    '<linearGradient id="agy-gem-base" x1="0%" y1="0%" x2="100%" y2="100%">' +
+    '<stop offset="0%" stop-color="#FF3B30"/>' +
+    '<stop offset="35%" stop-color="#FFCC00"/>' +
+    '<stop offset="68%" stop-color="#22C55E"/>' +
+    '<stop offset="100%" stop-color="#2979FF"/>' +
+    '</linearGradient>' +
+    '<radialGradient id="agy-gem-r" cx="50%" cy="6%" r="46%"><stop offset="0%" stop-color="#FF3B30"/><stop offset="45%" stop-color="#FF3B30" stop-opacity="0.85"/><stop offset="100%" stop-color="#FF3B30" stop-opacity="0"/></radialGradient>' +
+    '<radialGradient id="agy-gem-y" cx="6%" cy="50%" r="46%"><stop offset="0%" stop-color="#FFD60A"/><stop offset="45%" stop-color="#FFD60A" stop-opacity="0.85"/><stop offset="100%" stop-color="#FFD60A" stop-opacity="0"/></radialGradient>' +
+    '<radialGradient id="agy-gem-g" cx="50%" cy="94%" r="46%"><stop offset="0%" stop-color="#22C55E"/><stop offset="45%" stop-color="#22C55E" stop-opacity="0.85"/><stop offset="100%" stop-color="#22C55E" stop-opacity="0"/></radialGradient>' +
+    '<radialGradient id="agy-gem-b" cx="94%" cy="50%" r="46%"><stop offset="0%" stop-color="#2979FF"/><stop offset="45%" stop-color="#2979FF" stop-opacity="0.85"/><stop offset="100%" stop-color="#2979FF" stop-opacity="0"/></radialGradient>' +
     '</defs>' +
-    '<path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z" fill="#4285F4"/>' +
+    '<path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z" fill="url(#agy-gem-base)"/>' +
     '<path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z" fill="url(#agy-gem-r)"/>' +
     '<path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z" fill="url(#agy-gem-y)"/>' +
     '<path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z" fill="url(#agy-gem-g)"/>' +
@@ -7773,7 +7779,7 @@
       .replace(/agy-mm-g/g, `agy-mm-g-${suffix}`)
       .replace(/agy-kali-g/g, `agy-kali-g-${suffix}`)
       .replace(/agy-ais-g/g, `agy-ais-g-${suffix}`)
-      .replace(/agy-gem-([crygb])/g, `agy-gem-$1-${suffix}`);
+      .replace(/agy-gem-(base|[crygb])/g, `agy-gem-$1-${suffix}`);
   }
 
   const CHECK_ICON_SVG =
@@ -8545,7 +8551,7 @@
       if (!containerEl) return;
       const existingInjected = containerEl.querySelector?.('[data-agy-orch-family-icon="1"]') || null;
       const hiddenSvg = containerEl.querySelector?.('svg[data-agy-hidden-orig-icon="1"]') || null;
-      const useInlineSvg = Boolean(info?.logoSvg && (!info.logoDataUri || /^data:image\/svg\+xml/i.test(info.logoDataUri)));
+      const useInlineSvg = Boolean(info?.logoSvg);
       if (!info || (!info.logoDataUri && !info.logoSvg) || hasNativeImg) {
         if (hiddenSvg) {
           if (hiddenSvg.style) hiddenSvg.style.display = "";
