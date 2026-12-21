@@ -329,3 +329,32 @@ test("auth gate guard skips Welcome to Antigravity masking, preserves unmounted 
   assert.match(LIVE_JS, /agy-auth-gate-escape-btn/);
   assert.match(LIVE_JS, /recoverBtn\.textContent = "Recover"/);
 });
+
+test("renderMenu includes Appearance shortcut calling openAppearanceSettingsFromUi", () => {
+  assert.match(LIVE_JS, /mkItemBtn\("Appearance",\s*\{\s*onClick:\s*\(\)\s*=>\s*\{\s*closeMenu\(\);\s*openAppearanceSettingsFromUi\(\);\s*\}/);
+  assert.match(LIVE_JS, /function openAppearanceSettingsFromUi\(\)/);
+});
+
+test("toggle switches use theme-aware primary-foreground thumb when checked and visible checkbox borders", () => {
+  const liveCss = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.css"), "utf8");
+  assert.match(
+    liveCss,
+    /\.agy-provider-toggle:checked \+ \.agy-provider-switch-track::after\s*\{[^}]*background:\s*var\(--primary-foreground/
+  );
+  assert.match(
+    liveCss,
+    /\.agy-m3-switch\[aria-checked="true"\] \.agy-m3-switch-thumb\s*\{[^}]*background:\s*var\(--primary-foreground/
+  );
+  assert.match(
+    liveCss,
+    /\.agy-mm-switch-input:checked \+ \.agy-mm-switch-track \.agy-mm-switch-thumb\s*\{[^}]*background:\s*var\(--primary-foreground/
+  );
+  assert.match(
+    liveCss,
+    /\.agy-opencode-model-check\s*\{[^}]*border:\s*1px solid var\(--muted-foreground/
+  );
+  assert.match(
+    liveCss,
+    /\.agy-voice-checkbox\s*\{[^}]*border:\s*1px solid var\(--muted-foreground/
+  );
+});

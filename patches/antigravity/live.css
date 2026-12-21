@@ -638,6 +638,7 @@ body[data-theme="dark"] {
   border: 0;
   padding: 0;
   background: var(--secondary);
+  box-shadow: inset 0 0 0 1px var(--border, rgba(128, 128, 128, 0.35));
   cursor: pointer;
   flex-shrink: 0;
   transition: background-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
@@ -645,6 +646,7 @@ body[data-theme="dark"] {
 
 .agy-m3-switch[aria-checked="true"] {
   background: var(--primary);
+  box-shadow: none;
 }
 
 .agy-m3-switch-thumb {
@@ -654,13 +656,14 @@ body[data-theme="dark"] {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  background: var(--foreground, #fff);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
   transform: translateX(2px);
-  transition: transform 200ms cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 200ms cubic-bezier(0.4, 0, 0.2, 1), background-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .agy-m3-switch[aria-checked="true"] .agy-m3-switch-thumb {
+  background: var(--primary-foreground, #09090b);
   transform: translateX(14px);
 }
 
@@ -1013,7 +1016,7 @@ body[data-theme="dark"] {
   margin: 0;
   flex-shrink: 0;
   border-radius: var(--radius-sm, 4px);
-  border: 1px solid var(--secondary);
+  border: 1px solid var(--muted-foreground, var(--border, rgba(160, 160, 160, 0.55)));
   background: transparent;
   color: var(--primary-foreground);
   cursor: pointer;
@@ -1627,6 +1630,7 @@ button[data-agy-custom-model-icon="1"] > :first-child svg:not(.agy-model-logo) {
   height: 16px;
   border-radius: 999px;
   background: var(--secondary);
+  box-shadow: inset 0 0 0 1px var(--border, rgba(128, 128, 128, 0.35));
   transition: background-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -1638,17 +1642,19 @@ button[data-agy-custom-model-icon="1"] > :first-child svg:not(.agy-model-logo) {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  background: var(--foreground, #fff);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
   transform: translateX(2px);
-  transition: transform 200ms cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 200ms cubic-bezier(0.4, 0, 0.2, 1), background-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .agy-provider-toggle:checked + .agy-provider-switch-track {
   background: var(--primary);
+  box-shadow: none;
 }
 
 .agy-provider-toggle:checked + .agy-provider-switch-track::after {
+  background: var(--primary-foreground, #09090b);
   transform: translateX(14px);
 }
 
@@ -3772,7 +3778,7 @@ html.light .agy-add-acct-status[data-error="1"] {
   margin: 0;
   width: 14px;
   height: 14px;
-  accent-color: var(--agy-theme-accent, var(--agy-m3-accent));
+  accent-color: var(--primary, var(--agy-theme-accent, var(--agy-m3-accent)));
   cursor: pointer;
 }
 
@@ -6404,6 +6410,7 @@ html.agy-theme-light .agy-mm-mode-svg {
   height: 22px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--agy-tabstrip-fg) 22%, transparent);
+  box-shadow: inset 0 0 0 1px var(--border, rgba(128, 128, 128, 0.35));
   transition: background 140ms ease;
 }
 
@@ -6414,15 +6421,18 @@ html.agy-theme-light .agy-mm-mode-svg {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #ffffff;
-  transition: transform 140ms ease;
+  background: var(--foreground, #fff);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 140ms ease, background-color 140ms ease;
 }
 
 .agy-mm-switch-input:checked + .agy-mm-switch-track {
   background: var(--agy-tabstrip-accent);
+  box-shadow: none;
 }
 
 .agy-mm-switch-input:checked + .agy-mm-switch-track .agy-mm-switch-thumb {
+  background: var(--primary-foreground, #09090b);
   transform: translateX(18px);
 }
 
@@ -6777,7 +6787,7 @@ html.agy-custom-theme-active[data-agy-theme] .agy-voice-card {
   margin: 0;
   flex-shrink: 0;
   border-radius: var(--radius-sm, 4px);
-  border: 1px solid var(--secondary);
+  border: 1px solid var(--muted-foreground, var(--border, rgba(160, 160, 160, 0.55)));
   background: transparent;
   color: var(--primary-foreground);
   cursor: pointer;

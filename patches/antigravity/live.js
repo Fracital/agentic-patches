@@ -5707,6 +5707,14 @@
     const footList = document.createElement("div");
     footList.className = "agy-menu-compact-list";
     footList.appendChild(
+      mkItemBtn("Appearance", {
+        onClick: () => {
+          closeMenu();
+          openAppearanceSettingsFromUi();
+        },
+      })
+    );
+    footList.appendChild(
       mkItemBtn("Settings", {
         onClick: () => {
           closeMenu();
@@ -17812,6 +17820,35 @@ html.agy-custom-theme-active .agy-btn-primary {
     setTimeout(() => {
       const latest = findSettingsNavInfo();
       if (latest) showMultiMonitorView(latest);
+    }, 180);
+  }
+
+  function openAppearanceSettingsFromUi() {
+    const activateAppearanceTab = (nav) => {
+      if (!nav) return false;
+      hideAccountsView();
+      hideModsView();
+      hideMultiMonitorView();
+      const appBtn = nav.siblingBtns?.find((b) => getCleanNavButtonLabel(b) === "appearance");
+      lastClickedSettingsTab = "appearance";
+      if (appBtn) {
+        try {
+          appBtn.click();
+        } catch {}
+      }
+      syncAppearancePanel(nav);
+      return Boolean(appBtn);
+    };
+    const nav = findSettingsNavInfo();
+    if (nav && activateAppearanceTab(nav)) return;
+    clickNativeSettingsButton();
+    setTimeout(() => {
+      const latest = findSettingsNavInfo();
+      if (latest && activateAppearanceTab(latest)) return;
+      setTimeout(() => {
+        const retry = findSettingsNavInfo();
+        if (retry) activateAppearanceTab(retry);
+      }, 240);
     }, 180);
   }
 
