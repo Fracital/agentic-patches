@@ -3099,6 +3099,25 @@
   }
   // agy-account-meta-helpers:end
 
+  const HIDE_ACCOUNT_PII_STORAGE_KEY = "agy-hide-account-pii";
+
+  function isHideAccountPiiEnabled() {
+    try {
+      return localStorage.getItem(HIDE_ACCOUNT_PII_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function setHideAccountPiiEnabled(next) {
+    try {
+      localStorage.setItem(HIDE_ACCOUNT_PII_STORAGE_KEY, next ? "1" : "0");
+    } catch {}
+    if (typeof renderAccountsViewContent === "function") {
+      renderAccountsViewContent(true);
+    }
+  }
+
   async function saveProfileNicknameFromUi(profile, nextNickname, opts = {}) {
     if (!profile || !profile.name) return false;
     const { onMutate = null, onError = null } = opts;
@@ -3397,7 +3416,14 @@
     const rawEmail = profile.email || profile.name || "";
     const nickname = getProfileNickname(profile);
     const displayLabel = getProfileDisplayLabel(profile);
-    const label = nickname && rawEmail && nickname !== rawEmail ? `${nickname} (${rawEmail})` : displayLabel;
+    const hidePii = isHideAccountPiiEnabled();
+    const maskedLabel = getProfileTypeLabel(profile) === "Claude Desktop" ? "Claude" : "Gemini";
+    const visibleLabel = hidePii ? maskedLabel : displayLabel;
+    const label = hidePii
+      ? maskedLabel
+      : nickname && rawEmail && nickname !== rawEmail
+        ? `${nickname} (${rawEmail})`
+        : displayLabel;
     const planLabel = getProfilePlanLabel(profile);
     const planKey = getPlanBucketKey(planLabel);
     const isActive = inPool && isProfileActive(profile);
@@ -3415,7 +3441,7 @@
     nameLine.className = "agy-acct-name-line";
     const emailEl = document.createElement("span");
     emailEl.className = "agy-m3-email";
-    emailEl.textContent = displayLabel;
+    emailEl.textContent = visibleLabel;
     emailEl.title = label;
 
     const editBtn = document.createElement("button");
@@ -3623,7 +3649,9 @@
     const inPool = acct?.inPool !== false;
     const isActive = inPool && Boolean(acct?.active);
     const inCooldown = Number(acct?.cooldownUntilMs || 0) > Date.now();
-    const displayLabel = acct?.label || acct?.userName || acct?.email || acct?.accountId || "MiniMax Account";
+    const hidePii = isHideAccountPiiEnabled();
+    const rawDisplayLabel = acct?.label || acct?.userName || acct?.email || acct?.accountId || "MiniMax Account";
+    const displayLabel = hidePii ? "MiniMax" : rawDisplayLabel;
     const authLabel = acct?.authMode === "api-key" ? "API Key" : "OAuth";
     const regionLabel = String(acct?.region || "en").toUpperCase();
 
@@ -3931,15 +3959,20 @@
     const inCooldown = Number(acct?.cooldownUntilMs || 0) > Date.now();
     const isClaudeProvider = providerId === "claude";
     const claudeTierLabel = isClaudeProvider ? formatClaudeTierLabel(acct) : "";
+    const hidePii = isHideAccountPiiEnabled();
     const rawEmailOrId = String(acct?.email || (acct?.label && String(acct.label).includes("@") ? acct.label : "") || acct?.label || acct?.id || "").trim();
-    const displayLabel = isClaudeProvider ? claudeTierLabel : (acct?.label || acct?.email || acct?.id || providerName);
+    const displayLabel = isClaudeProvider
+      ? claudeTierLabel
+      : hidePii
+        ? providerName
+        : (acct?.label || acct?.email || acct?.id || providerName);
     const authLabel = acct?.authMode === "oauth" ? "OAuth" : "API Key";
 
     const row = document.createElement("div");
     row.className = "agy-m3-pool-item agy-acct-row";
     row.dataset.profile = `${providerId}:${acct?.id || ""}`;
     row.dataset.provider = providerId;
-    if (isClaudeProvider && rawEmailOrId) {
+    if (isClaudeProvider && rawEmailOrId && !hidePii) {
       row.title = `${claudeTierLabel} (${rawEmailOrId})`;
     }
     if (inPool) row.setAttribute("data-clickable", "true");
@@ -3969,7 +4002,7 @@
     nameEl.className = "agy-m3-email";
     nameEl.textContent = displayLabel;
     nameEl.title = isClaudeProvider
-      ? (rawEmailOrId ? `${rawEmailOrId} (${authLabel})` : `${claudeTierLabel} (${authLabel})`)
+      ? (!hidePii && rawEmailOrId ? `${rawEmailOrId} (${authLabel})` : `${claudeTierLabel} (${authLabel})`)
       : `${displayLabel} (${providerName} - ${authLabel})`;
     nameLine.appendChild(nameEl);
     meta.appendChild(nameLine);
@@ -4119,8 +4152,9 @@
 
   function buildTokenmaxxingAccountRow(acct, tmState, opts = {}) {
     const enabled = isModEnabled("tokenmaxxing");
+    const hidePii = isHideAccountPiiEnabled();
     const login = acct?.user?.login || acct?.login || tmState?.user?.login || "";
-    const displayLabel = login ? `@${login}` : "Tokenmaxxing";
+    const displayLabel = hidePii ? "Tokenmaxxing" : (login ? `@${login}` : "Tokenmaxxing");
     const acctId = String(acct?.id || "");
     const activeId = String(tmState?.activeAccountId || "");
     const isActive = acctId ? acctId === activeId : true;
@@ -4157,7 +4191,11 @@
     const nameEl = document.createElement("span");
     nameEl.className = "agy-m3-email";
     nameEl.textContent = displayLabel;
-    nameEl.title = isActive ? formatTokenmaxxingStatusSummary(tmState) : displayLabel;
+    nameEl.title = hidePii
+      ? "Tokenmaxxing"
+      : isActive
+        ? formatTokenmaxxingStatusSummary(tmState)
+        : displayLabel;
     nameLine.appendChild(nameEl);
     meta.appendChild(nameLine);
 
@@ -4357,6 +4395,34 @@
 
       const header = document.createElement("div");
       header.className = "agy-provider-header";
+
+      const piiControl = document.createElement("label");
+      piiControl.className = "agy-hide-pii-control";
+      const piiSwitch = document.createElement("span");
+      piiSwitch.className = "agy-provider-switch";
+      const piiToggle = document.createElement("input");
+      piiToggle.type = "checkbox";
+      piiToggle.className = "agy-provider-toggle";
+      piiToggle.setAttribute("role", "switch");
+      const piiChecked = isHideAccountPiiEnabled();
+      piiToggle.checked = piiChecked;
+      piiToggle.setAttribute("aria-checked", piiChecked ? "true" : "false");
+      piiToggle.setAttribute("aria-label", "Hide PII in account list");
+      const piiTrack = document.createElement("span");
+      piiTrack.className = "agy-provider-switch-track";
+      piiSwitch.appendChild(piiToggle);
+      piiSwitch.appendChild(piiTrack);
+      const piiText = document.createElement("span");
+      piiText.textContent = "Hide PII";
+      piiControl.appendChild(piiSwitch);
+      piiControl.appendChild(piiText);
+      piiToggle.addEventListener("change", () => {
+        const next = Boolean(piiToggle.checked);
+        piiToggle.setAttribute("aria-checked", next ? "true" : "false");
+        setHideAccountPiiEnabled(next);
+        if (onMutate) onMutate(true);
+      });
+      header.appendChild(piiControl);
 
       const actions = document.createElement("div");
       actions.className = "agy-provider-actions";

@@ -431,3 +431,14 @@ test("createTokenmaxxingManager deduplicates nameless config.json duplicate shar
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("accounts list includes persisted Hide PII toggle that masks labels and tooltips across all providers", () => {
+  assert.match(LIVE_JS, /const HIDE_ACCOUNT_PII_STORAGE_KEY = "agy-hide-account-pii";/);
+  assert.match(LIVE_JS, /function isHideAccountPiiEnabled\(\)/);
+  assert.match(LIVE_JS, /function setHideAccountPiiEnabled\(next\)/);
+  assert.match(LIVE_JS, /piiControl\.className = "agy-hide-pii-control";/);
+  assert.match(LIVE_JS, /piiText\.textContent = "Hide PII";/);
+  assert.match(LIVE_JS, /const maskedLabel = getProfileTypeLabel\(profile\) === "Claude Desktop" \? "Claude" : "Gemini";/);
+  assert.match(LIVE_JS, /const displayLabel = hidePii \? "MiniMax" : rawDisplayLabel;/);
+  assert.match(LIVE_JS, /const displayLabel = hidePii \? "Tokenmaxxing" : \(login \? `@\$\{login\}` : "Tokenmaxxing"\);/);
+});
