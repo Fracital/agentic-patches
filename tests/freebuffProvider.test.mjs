@@ -203,4 +203,80 @@ test("live.js and index.mjs wire Freebuff catalog card, sign-in modal, and runti
   assert.match(liveJs, /title\.textContent = "Freebuff Models";/);
   assert.match(liveJs, /\/_agy\/providers\/freebuff\/enabled-models/);
   assert.match(liveJs, /\/_agy\/providers\/freebuff\/accounts\/import-cli/);
+  assert.match(liveJs, /\/_agy\/providers\/freebuff\/accounts\/login-status/);
+  assert.match(liveJs, /\/_agy\/providers\/freebuff\/accounts\/login-cancel/);
+});
+
+test("Freebuff browser OAuth flow posts cli/code, polls cli/status, saves account, and refreshes catalog", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-oauth-"));
+  try {
+    let statusCalls = 0;
+    let catalogCalls = 0;
+    const mockFetch = async (url, init = {}) => {
+      if (url.endsWith(freebuff.FREEBUFF_LOGIN_CODE_PATH)) {
+        const body = JSON.parse(init.body || "{}");
+        assert.match(body.fingerprintId, /^enhanced-[0-9a-f]{64}$/);
+        assert.equal(init.headers[freebuff.FREEBUFF_CLIENT_HEADER], "cli");
+        return new Response(
+          JSON.stringify({
+            loginUrl: "https://codebuff.com/login?auth_code=abc",
+            fingerprintHash: "fp-hash-xyz",
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes(freebuff.FREEBUFF_LOGIN_STATUS_PATH)) {
+        statusCalls += 1;
+        assert.match(url, /fingerprintHash=fp-hash-xyz/);
+        if (statusCalls === 1) {
+          return new Response(JSON.stringify({ error: "pending" }), { status: 401 });
+        }
+        return new Response(
+          JSON.stringify({
+            user: {
+              id: "usr-oauth-1",
+              name: "Vida",
+              email: "vida@codebuff.test",
+              authToken: "oauth-tok-999",
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_MODEL_CATALOG_PATH)) {
+        catalogCalls += 1;
+        return new Response(
+          JSON.stringify({
+            fetchId: "fetch-oauth-1",
+            rows: [{ key: "google/gemini-3.8-flash", handle: "fbm1.live", displayName: "Gemini 3.8 Flash" }],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const mgr = freebuff.createFreebuffProviderManager({
+      storePath: path.join(dir, "freebuff-accounts.json"),
+      deviceKeyPath: path.join(dir, "freebuff-device-key.json"),
+      fetchImpl: mockFetch,
+    });
+    const started = await mgr.startBrowserLogin();
+    assert.equal(started.status, "pending");
+    assert.equal(started.verificationUriComplete, "https://codebuff.com/login?auth_code=abc");
+
+    const pending = await mgr.pollBrowserLogin();
+    assert.equal(pending.status, "pending");
+
+    const done = await mgr.pollBrowserLogin();
+    assert.equal(done.status, "success");
+    assert.equal(done.user.email, "vida@codebuff.test");
+    assert.equal(done.state.connected, true);
+    assert.equal(done.state.accounts.length, 1);
+    assert.equal(done.state.accounts[0].authMode, "oauth");
+    assert.equal(catalogCalls, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

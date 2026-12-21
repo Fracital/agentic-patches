@@ -6288,13 +6288,23 @@ class AccountProxyManager {
         return;
       }
       if (earlyPath === "/_agy/providers/freebuff/accounts/login-start" && req.method === "POST") {
-        sendJson(200, {
-          status: "manual_key",
-          mode: "manual_key",
-          authUrl: "https://codebuff.com/profile?tab=api-keys",
-          verificationUri: "https://codebuff.com/profile?tab=api-keys",
-          instructions: "Sign in at codebuff.com and paste your Freebuff/Codebuff token below, or import ~/.config/manicode/credentials.json.",
-        });
+        const fbMgr = this.getFreebuffProviderManager();
+        const result = await fbMgr.startBrowserLogin({ baseUrl: body.baseUrl });
+        sendJson(200, result);
+        return;
+      }
+      if (
+        (earlyPath === "/_agy/providers/freebuff/accounts/login-status" && req.method === "GET") ||
+        (earlyPath === "/_agy/providers/freebuff/accounts/login-poll" && req.method === "POST")
+      ) {
+        const fbMgr = this.getFreebuffProviderManager();
+        const result = await fbMgr.pollBrowserLogin();
+        sendJson(200, result.status === "success" ? { ...result, ...this.buildProvidersStatePayload() } : result);
+        return;
+      }
+      if (earlyPath === "/_agy/providers/freebuff/accounts/login-cancel" && req.method === "POST") {
+        const fbMgr = this.getFreebuffProviderManager();
+        sendJson(200, fbMgr.cancelBrowserLogin());
         return;
       }
       if (earlyPath === "/_agy/providers/freebuff/accounts/import-cli" && req.method === "POST") {

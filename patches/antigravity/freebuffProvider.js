@@ -5,12 +5,14 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const FREEBUFF_DEFAULT_BASE_URL = "https://codebuff.com";
+const FREEBUFF_DEFAULT_BASE_URL = "https://www.codebuff.com";
 const FREEBUFF_MODEL_CATALOG_PATH = "/api/v1/freebuff/models";
 const FREEBUFF_DEVICE_KEYS_PATH = "/api/v1/freebuff/device-keys";
 const FREEBUFF_SESSION_ADMISSION_PATH = "/api/v1/freebuff/session/admission";
 const FREEBUFF_SESSION_PATH = "/api/v1/freebuff/session";
 const FREEBUFF_CHAT_COMPLETIONS_PATH = "/api/v1/chat/completions";
+const FREEBUFF_LOGIN_CODE_PATH = "/api/auth/cli/code";
+const FREEBUFF_LOGIN_STATUS_PATH = "/api/auth/cli/status";
 
 const FREEBUFF_CLIENT_HEADER = "x-freebuff-client";
 const FREEBUFF_CLIENT_VERSION_HEADER = "x-freebuff-client-version";
@@ -261,7 +263,9 @@ function getLocalTimeZone() {
 
 function normalizeBaseUrl(raw) {
   const trimmed = String(raw || "").trim().replace(/\/+$/g, "");
-  return trimmed || FREEBUFF_DEFAULT_BASE_URL;
+  if (!trimmed) return FREEBUFF_DEFAULT_BASE_URL;
+  // Bare codebuff.com 301-redirects to www.codebuff.com, turning POST into GET (405).
+  return trimmed.replace(/^https:\/\/codebuff\.com(?=\/|$)/i, "https://www.codebuff.com");
 }
 
 function normalizeFreebuffEnabledModels(raw) {
@@ -481,6 +485,7 @@ function createFreebuffProviderManager({
   const signer = new FreebuffDeviceSigner({ deviceKeyPath: resolvedDeviceKeyPath, fetchImpl, now });
   const catalogCacheByAccount = new Map();
   const activeSessions = new Map();
+  let activeLogin = null;
 
   function readStore() {
     const parsed = readJsonOrNull(resolvedStorePath);
@@ -848,6 +853,123 @@ function createFreebuffProviderManager({
     return { response: resp, account: acct, session };
   }
 
+  async function startBrowserLogin({ baseUrl = "" } = {}) {
+    const origin = normalizeBaseUrl(baseUrl);
+    const fingerprintId = `enhanced-${crypto.randomBytes(32).toString("hex")}`;
+    const url = `${origin}${FREEBUFF_LOGIN_CODE_PATH}`;
+    const resp = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [FREEBUFF_CLIENT_HEADER]: FREEBUFF_CATALOG_CLIENT_CLI,
+        [FREEBUFF_CLIENT_VERSION_HEADER]: FREEBUFF_CLI_VERSION,
+        [FREEBUFF_CLIENT_ENV_HEADER]: buildFreebuffEnvHeader(),
+      },
+      body: JSON.stringify({ fingerprintId }),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data?.loginUrl || !data?.fingerprintHash || !data?.expiresAt) {
+      const err = new Error(
+        data?.message || data?.error || `Freebuff login failed (HTTP ${resp.status}).`
+      );
+      err.statusCode = resp.status || 502;
+      throw err;
+    }
+    activeLogin = {
+      baseUrl: origin,
+      fingerprintId,
+      fingerprintHash: String(data.fingerprintHash),
+      expiresAt: String(data.expiresAt),
+      loginUrl: String(data.loginUrl),
+      status: "pending",
+      error: "",
+    };
+    return {
+      status: "pending",
+      verificationUriComplete: activeLogin.loginUrl,
+      verificationUri: activeLogin.loginUrl,
+      authUrl: activeLogin.loginUrl,
+      expiresAt: activeLogin.expiresAt,
+    };
+  }
+
+  async function pollBrowserLogin() {
+    if (!activeLogin) return { status: "idle" };
+    if (activeLogin.status === "success") {
+      return { status: "success", state: listAccounts() };
+    }
+    const rawExp = activeLogin.expiresAt;
+    const expNum = Number(rawExp);
+    const expMs = Number.isFinite(expNum) && expNum > 0 ? expNum : Date.parse(rawExp);
+    if (Number.isFinite(expMs) && expMs > 0 && now() > expMs) {
+      activeLogin.status = "expired";
+      activeLogin.error = "Freebuff sign-in timed out.";
+      return { status: "expired", error: activeLogin.error };
+    }
+    const qs = new URLSearchParams({
+      fingerprintId: activeLogin.fingerprintId,
+      fingerprintHash: activeLogin.fingerprintHash,
+      expiresAt: activeLogin.expiresAt,
+    });
+    const url = `${activeLogin.baseUrl}${FREEBUFF_LOGIN_STATUS_PATH}?${qs.toString()}`;
+    const resp = await fetchImpl(url, {
+      method: "GET",
+      headers: {
+        [FREEBUFF_CLIENT_HEADER]: FREEBUFF_CATALOG_CLIENT_CLI,
+        [FREEBUFF_CLIENT_VERSION_HEADER]: FREEBUFF_CLI_VERSION,
+        [FREEBUFF_CLIENT_ENV_HEADER]: buildFreebuffEnvHeader(),
+      },
+    });
+    // Codebuff's /api/auth/cli/status returns HTTP 401 while waiting for the user to approve.
+    if (resp.status === 401) {
+      return {
+        status: "pending",
+        verificationUriComplete: activeLogin.loginUrl,
+        expiresAt: activeLogin.expiresAt,
+      };
+    }
+    if (resp.status === 410) {
+      activeLogin.status = "expired";
+      activeLogin.error = `Freebuff sign-in expired (HTTP ${resp.status}).`;
+      return { status: "expired", error: activeLogin.error };
+    }
+    const data = await resp.json().catch(() => null);
+    const user = data?.user && typeof data.user === "object" ? data.user : null;
+    if (user?.authToken) {
+      addAccount({
+        apiKey: String(user.authToken),
+        email: String(user.email || ""),
+        name: String(user.name || ""),
+        userId: String(user.id || ""),
+        label: String(user.name || user.email || "Freebuff"),
+        baseUrl: activeLogin.baseUrl,
+        authMode: "oauth",
+        setActive: true,
+      });
+      await refreshCatalog().catch(() => {});
+      activeLogin.status = "success";
+      return {
+        status: "success",
+        user: {
+          id: String(user.id || ""),
+          email: String(user.email || ""),
+          name: String(user.name || ""),
+        },
+        state: listAccounts(),
+      };
+    }
+    return {
+      status: "pending",
+      verificationUriComplete: activeLogin.loginUrl,
+      expiresAt: activeLogin.expiresAt,
+    };
+  }
+
+  function cancelBrowserLogin() {
+    activeLogin = null;
+    return { status: "cancelled" };
+  }
+
   return {
     listAccounts,
     getRawAccount,
@@ -862,6 +984,9 @@ function createFreebuffProviderManager({
     refreshCatalog,
     ensureSession,
     fetchChatCompletion,
+    startBrowserLogin,
+    pollBrowserLogin,
+    cancelBrowserLogin,
     signer,
     storePath: resolvedStorePath,
     deviceKeyPath: resolvedDeviceKeyPath,
@@ -875,6 +1000,8 @@ module.exports = {
   FREEBUFF_SESSION_ADMISSION_PATH,
   FREEBUFF_SESSION_PATH,
   FREEBUFF_CHAT_COMPLETIONS_PATH,
+  FREEBUFF_LOGIN_CODE_PATH,
+  FREEBUFF_LOGIN_STATUS_PATH,
   FREEBUFF_FALLBACK_CATALOG,
   FREEBUFF_CLIENT_HEADER,
   FREEBUFF_CLIENT_VERSION_HEADER,

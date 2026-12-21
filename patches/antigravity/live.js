@@ -5188,21 +5188,33 @@
       const statusPath =
         kind === "tokenmaxxing"
           ? "/_agy/tokenmaxxing/login/status"
-          : "/_agy/persona/minimax/login/status";
+          : kind === "freebuff"
+            ? "/_agy/providers/freebuff/accounts/login-status"
+            : "/_agy/persona/minimax/login/status";
       mmPollTimer = setTimeout(async () => {
         try {
           const st = await personaApiFetch(statusPath);
           if (st.status === "pending") { pollDeviceLogin(kind); return; }
           codeBox.style.display = "none";
           if (st.status === "success" || st.status === "complete") {
-            showStatus(kind === "tokenmaxxing" ? "Tokenmaxxing connected." : "MiniMax account connected.");
+            const msg =
+              kind === "tokenmaxxing"
+                ? "Tokenmaxxing connected."
+                : kind === "freebuff"
+                  ? "Freebuff account connected."
+                  : "MiniMax account connected.";
+            showStatus(msg);
             if (kind === "minimax") {
               await refreshPersonaStateCache();
               if (accountsTabActive) renderAccountsViewContent(true);
+            } else if (kind === "freebuff") {
+              await refreshProvidersStateCache();
+              if (accountsTabActive) renderAccountsViewContent(true);
+              if (onAdded) onAdded();
             }
             setTimeout(() => { if (bd.isConnected) closeAddAccountModal(); }, 500);
           } else {
-            const label = kind === "tokenmaxxing" ? "Tokenmaxxing" : "MiniMax";
+            const label = kind === "tokenmaxxing" ? "Tokenmaxxing" : kind === "freebuff" ? "Freebuff" : "MiniMax";
             showStatus(st.error || `${label} sign-in ended (${st.status}).`, true);
           }
         } catch (err) {
@@ -5224,6 +5236,8 @@
           throw new Error(st?.error || "Did not receive a sign-in URL or code from proxy.");
         }
         codeText.textContent = userCode;
+        codeText.style.display = userCode ? "" : "none";
+        copyBtn.style.display = userCode ? "" : "none";
         openLink.href = verifyUrl;
         codeBox.style.display = "flex";
         copyBtn.onclick = () => {
@@ -5233,7 +5247,11 @@
             setTimeout(() => { copyBtn.textContent = "Copy Code"; }, 1200);
           } catch {}
         };
-        showStatus(`Approve ${label} sign-in in the browser with the code above.`);
+        showStatus(
+          userCode
+            ? `Approve ${label} sign-in in the browser with the code above.`
+            : `Complete ${label} sign-in in the browser.`
+        );
         if (verifyUrl) {
           setTimeout(() => {
             if (typeof window.agyAccountBridge?.openExternal === "function") {
@@ -5321,9 +5339,8 @@
     });
 
     freebuffBtn.addEventListener("click", () => {
-      const open = freebuffPanel.style.display === "flex";
       collapseProviderPanels();
-      freebuffPanel.style.display = open ? "none" : "flex";
+      void startDeviceLogin("freebuff", "/_agy/providers/freebuff/accounts/login-start", {}, "Freebuff");
     });
 
     fbImportBtn.addEventListener("click", async () => {
@@ -5486,7 +5503,9 @@
       const cancelPath =
         activeDeviceFlow === "tokenmaxxing"
           ? "/_agy/tokenmaxxing/login/cancel"
-          : "/_agy/persona/minimax/login/cancel";
+          : activeDeviceFlow === "freebuff"
+            ? "/_agy/providers/freebuff/accounts/login-cancel"
+            : "/_agy/persona/minimax/login/cancel";
       try { await personaApiFetch(cancelPath, { method: "POST" }); } catch {}
       showStatus("Cancelled.");
     });
