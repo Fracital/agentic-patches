@@ -9,6 +9,8 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const accountProxy = require("../patches/antigravity/accountProxy.js");
 const chatgptCos = require("../patches/antigravity/chatgptCos.js");
+const remoteSyncHub = require("../patches/antigravity/remoteSyncHub.js");
+const customPatches = require("../patches/antigravity/customPatches.js");
 
 const {
   AccountProxyManager,
@@ -16,6 +18,7 @@ const {
   redactDebugErrorText,
   sanitizeDebugErrorDiag,
 } = accountProxy;
+const { RemoteSyncHubServer, RemoteSyncClient } = remoteSyncHub;
 
 function makeMockRes() {
   const headers = {};
@@ -368,4 +371,183 @@ test("ChatGPT 403 sets 5m cooldown, marks retryable, emits debug error, and atta
   assert.ok(proxySrc.includes("skipWriteOnStatus: isLast ? [] : [429, 401, 403]"));
   assert.ok(proxySrc.includes("result.statusCode === 429 || result.statusCode === 401 || result.statusCode === 403"));
   assert.ok(proxySrc.includes("result?.statusCode === 403 && isLast && acct.id"));
+});
+
+test("remoteSyncHub syncs /sync/debug-errors GET, POST clear, and SSE debug-error broadcast", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-sync-dbg-"));
+  const mgr = new AccountProxyManager();
+  mgr.clearDebugErrors();
+  const hub = new RemoteSyncHubServer({
+    accountManager: mgr,
+    storagePath: path.join(tmpDir, "app_storage.json"),
+    stateDir: tmpDir,
+    hostName: "devbox-test",
+  });
+
+  const info = await hub.start();
+  const client = new RemoteSyncClient({
+    hostId: "devbox-test",
+    hubInfo: { port: info.port, token: info.token, hostName: "devbox-test" },
+    cachePath: null,
+  });
+
+  const receivedSse = [];
+  client.onEvent((evt) => {
+    if (evt?.type === "debug-error") {
+      receivedSse.push(evt.data);
+    }
+  });
+
+  try {
+    await client.start();
+    // Give SSE connection a moment to establish.
+    await new Promise((r) => setTimeout(r, 120));
+
+    const ev1 = mgr.recordDebugError({
+      conversationId: "conv-1",
+      provider: "minimax",
+      backend: "minimax",
+      model: "MiniMax-M2.5",
+      statusCode: 500,
+      code: "MM_500",
+      error: "first remote error",
+      phase: "fatal",
+    });
+    const ev2 = mgr.recordDebugError({
+      conversationId: "conv-2",
+      provider: "claude",
+      backend: "claude",
+      model: "claude-sonnet",
+      statusCode: 429,
+      code: "CL_429",
+      error: "second remote error",
+      phase: "retry",
+    });
+
+    // Wait briefly for SSE delivery.
+    for (let i = 0; i < 20 && receivedSse.length < 2; i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(receivedSse.length, 2);
+    assert.equal(receivedSse[0].id, ev1.id);
+    assert.equal(receivedSse[1].id, ev2.id);
+
+    // GET /sync/debug-errors returns newest first and supports conversationId filter.
+    const allRes = await client.getDebugErrors({ limit: 50 });
+    assert.equal(allRes.ok, true);
+    assert.equal(allRes.count, 2);
+    assert.equal(allRes.events[0].id, ev2.id);
+    assert.equal(allRes.events[1].id, ev1.id);
+
+    const filteredRes = await client.getDebugErrors({ limit: 50, conversationId: "conv-1" });
+    assert.equal(filteredRes.ok, true);
+    assert.equal(filteredRes.count, 1);
+    assert.equal(filteredRes.events[0].id, ev1.id);
+
+    // POST /sync/debug-errors/clear clears both hub and attached accountManager.
+    const clearRes = await client.clearDebugErrors();
+    assert.deepEqual(clearRes, { ok: true, cleared: true });
+    assert.equal(mgr.getDebugErrors({ limit: 50 }).length, 0);
+
+    const afterRes = await client.getDebugErrors({ limit: 50 });
+    assert.deepEqual(afterRes, { ok: true, count: 0, events: [] });
+  } finally {
+    client.stop();
+    await hub.stop();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test("handleDebugErrorsProxyApi merges remote hub errors with local events deduped by id and newest first", async () => {
+  customPatches.clearCachedRemoteDebugErrors();
+
+  const sharedId = "err_shared_1";
+  const localOlder = {
+    id: "err_local_old",
+    at: "2026-12-21T00:00:01.000Z",
+    conversationId: "conv-x",
+    trajectoryId: "conv-x",
+    error: "local old",
+  };
+  const sharedLocal = {
+    id: sharedId,
+    at: "2026-12-21T00:00:02.000Z",
+    conversationId: "conv-x",
+    trajectoryId: "conv-x",
+    error: "shared event",
+  };
+  const remoteNewest = {
+    id: "err_remote_new",
+    at: "2026-12-21T00:00:05.000Z",
+    conversationId: "conv-x",
+    trajectoryId: "conv-x",
+    error: "remote newest",
+  };
+  const remoteSseCached = {
+    id: "err_remote_sse",
+    at: "2026-12-21T00:00:04.000Z",
+    conversationId: "conv-y",
+    trajectoryId: "conv-y",
+    error: "remote sse",
+  };
+
+  customPatches.ingestRemoteDebugError("devbox", remoteSseCached);
+
+  const calls = [];
+  const fakeRemoteClient = {
+    hostId: "devbox",
+    requestJson: async (method, reqPath) => {
+      calls.push({ method, reqPath });
+      if (method === "GET" && reqPath.startsWith("/sync/debug-errors")) {
+        return { ok: true, count: 2, events: [remoteNewest, sharedLocal] };
+      }
+      if (method === "POST" && reqPath === "/sync/debug-errors/clear") {
+        return { ok: true, cleared: true };
+      }
+      throw new Error(`Unexpected call: ${method} ${reqPath}`);
+    },
+  };
+
+  let localCleared = false;
+  const forwardLocal = async (_port, _headers) => ({
+    __agyProxyApi: true,
+    ok: true,
+    status: 200,
+    data: { ok: true, count: 2, events: [sharedLocal, localOlder] },
+    error: null,
+  });
+
+  const mergedRes = await customPatches.handleDebugErrorsProxyApi({
+    apiPath: "/_agy/debug-errors?limit=10",
+    method: "GET",
+    senderCtx: { hostId: "devbox", client: fakeRemoteClient },
+    forwardLocal,
+    mgr: { cloudCodePort: 29413 },
+  });
+
+  assert.equal(mergedRes.ok, true);
+  assert.equal(mergedRes.status, 200);
+  assert.equal(mergedRes.data.count, 4);
+  assert.deepEqual(
+    mergedRes.data.events.map((e) => e.id),
+    ["err_remote_new", "err_remote_sse", sharedId, "err_local_old"]
+  );
+  assert.deepEqual(calls[0], { method: "GET", reqPath: "/sync/debug-errors?limit=10" });
+
+  // Clear forwards to both local and remote hub and clears the cached SSE ring.
+  const clearRes = await customPatches.handleDebugErrorsProxyApi({
+    apiPath: "/_agy/debug-errors",
+    method: "POST",
+    body: { action: "clear" },
+    senderCtx: { hostId: "devbox", client: fakeRemoteClient },
+    forwardLocal: async () => {
+      localCleared = true;
+      return { __agyProxyApi: true, ok: true, status: 200, data: { ok: true, cleared: true }, error: null };
+    },
+    mgr: { cloudCodePort: 29413 },
+  });
+  assert.equal(clearRes.ok, true);
+  assert.equal(localCleared, true);
+  assert.deepEqual(calls[1], { method: "POST", reqPath: "/sync/debug-errors/clear" });
+  assert.equal(customPatches.getCachedRemoteDebugErrors("devbox").length, 0);
 });

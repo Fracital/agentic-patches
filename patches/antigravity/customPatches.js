@@ -165,8 +165,199 @@ const remoteBundleSyncTimersByHostId = new Map();
 const remoteBundleSyncInFlightByHostId = new Map();
 const remoteFallbackSyncAtByHostId = new Map();
 const knownRemoteDestinationsByHostId = new Map();
+const remoteDebugErrorsByHostId = new Map();
+const REMOTE_DEBUG_ERROR_MAX_ENTRIES = 200;
 const REMOTE_BUNDLE_SYNC_INTERVAL_MS = 5 * 60 * 1000;
 const REMOTE_FALLBACK_SYNC_COOLDOWN_MS = 30 * 1000;
+
+function ingestRemoteDebugError(hostId, event) {
+  if (!event || typeof event !== "object") return;
+  const key = hostId || "__default__";
+  let list = remoteDebugErrorsByHostId.get(key);
+  if (!list) {
+    list = [];
+    remoteDebugErrorsByHostId.set(key, list);
+  }
+  const id = typeof event.id === "string" && event.id.trim() ? event.id.trim() : "";
+  if (id) {
+    const idx = list.findIndex((e) => e && e.id === id);
+    if (idx !== -1) list.splice(idx, 1);
+  }
+  list.push(event);
+  while (list.length > REMOTE_DEBUG_ERROR_MAX_ENTRIES) {
+    list.shift();
+  }
+}
+
+function getCachedRemoteDebugErrors(hostId = null) {
+  if (hostId && remoteDebugErrorsByHostId.has(hostId)) {
+    return remoteDebugErrorsByHostId.get(hostId).slice().reverse();
+  }
+  const out = [];
+  for (const list of remoteDebugErrorsByHostId.values()) {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      out.push(list[i]);
+    }
+  }
+  return out;
+}
+
+function clearCachedRemoteDebugErrors(hostId = null) {
+  if (hostId) {
+    remoteDebugErrorsByHostId.delete(hostId);
+  } else {
+    remoteDebugErrorsByHostId.clear();
+  }
+}
+
+function mergeDebugErrorEvents(sources = [], { limit = 50, conversationId = "" } = {}) {
+  const mod = getSyncHubModule();
+  if (mod && typeof mod.mergeDebugErrors === "function") {
+    return mod.mergeDebugErrors(sources, { limit, conversationId });
+  }
+  const filterConv = String(conversationId || "").trim();
+  const maxLimit = Math.max(1, Math.min(REMOTE_DEBUG_ERROR_MAX_ENTRIES, Number(limit) || 50));
+  const byId = new Map();
+  const anonymous = [];
+  let order = 0;
+  for (const list of sources) {
+    if (!Array.isArray(list)) continue;
+    for (const ev of list) {
+      if (!ev || typeof ev !== "object") continue;
+      if (filterConv && ev.conversationId !== filterConv && ev.trajectoryId !== filterConv) {
+        continue;
+      }
+      const parsedTs = Date.parse(ev.at || "");
+      const ts = Number.isFinite(parsedTs) ? parsedTs : 0;
+      const id = typeof ev.id === "string" && ev.id.trim() ? ev.id.trim() : "";
+      if (id) {
+        if (!byId.has(id)) byId.set(id, { ev, ts, order: order++ });
+      } else {
+        anonymous.push({ ev, ts, order: order++ });
+      }
+    }
+  }
+  const combined = [...byId.values(), ...anonymous];
+  combined.sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : a.order - b.order));
+  return combined.slice(0, maxLimit).map((item) => item.ev);
+}
+
+function resolveDebugErrorRemoteClient(senderCtx) {
+  if (senderCtx?.client) {
+    return { hostId: senderCtx.hostId || senderCtx.client.hostId || null, client: senderCtx.client };
+  }
+  for (const [hid, c] of remoteClientsByHostId.entries()) {
+    if (c) return { hostId: hid, client: c };
+  }
+  return { hostId: null, client: null };
+}
+
+async function handleDebugErrorsProxyApi({
+  apiPath,
+  method,
+  body,
+  senderCtx,
+  forwardLocal,
+  mgr,
+} = {}) {
+  let limit = 50;
+  let conversationId = "";
+  let qs = "";
+  try {
+    const urlObj = new URL(apiPath || "/_agy/debug-errors", "http://127.0.0.1");
+    const rawLimit = urlObj.searchParams.get("limit");
+    if (rawLimit !== null && rawLimit !== "") {
+      const parsedLimit = Number.parseInt(rawLimit, 10);
+      if (Number.isFinite(parsedLimit)) limit = parsedLimit;
+    }
+    conversationId = urlObj.searchParams.get("conversationId") || "";
+    qs = urlObj.search || "";
+  } catch {}
+
+  const { hostId: activeHostId, client: activeClient } = resolveDebugErrorRemoteClient(senderCtx);
+
+  if (method === "POST") {
+    let parsedBody = body;
+    if (typeof body === "string") {
+      try {
+        parsedBody = JSON.parse(body);
+      } catch {
+        parsedBody = {};
+      }
+    }
+    const isClear = parsedBody && parsedBody.action === "clear";
+    if (isClear) {
+      clearCachedRemoteDebugErrors(activeHostId);
+      const localTask =
+        typeof forwardLocal === "function"
+          ? forwardLocal(mgr?.cloudCodePort || 29413, { "x-agy-remote-forwarded": "1" })
+          : Promise.resolve({ __agyProxyApi: true, ok: true, status: 200, data: { ok: true, cleared: true }, error: null });
+      const remoteTask =
+        activeClient && typeof activeClient.requestJson === "function"
+          ? activeClient
+              .requestJson("POST", "/sync/debug-errors/clear", {}, { timeoutMs: 4500, retryOnAuth: false })
+              .catch(() => null)
+          : Promise.resolve(null);
+      const [localRes] = await Promise.all([localTask, remoteTask]);
+      if (localRes && localRes.ok) return localRes;
+      if (activeClient) {
+        return { __agyProxyApi: true, ok: true, status: 200, data: { ok: true, cleared: true }, error: null };
+      }
+      return localRes;
+    }
+  }
+
+  const localRes =
+    typeof forwardLocal === "function"
+      ? await forwardLocal(mgr?.cloudCodePort || 29413, {})
+      : { __agyProxyApi: true, ok: false, status: 503, data: null, error: "Local proxy unavailable" };
+
+  if (method !== "GET") {
+    return localRes;
+  }
+
+  const localEvents = Array.isArray(localRes?.data?.events) ? localRes.data.events : [];
+  const cachedRemote = activeClient ? getCachedRemoteDebugErrors(activeHostId) : getCachedRemoteDebugErrors();
+  if (!activeClient && cachedRemote.length === 0) {
+    return localRes;
+  }
+
+  let fetchedRemote = [];
+  if (activeClient && typeof activeClient.requestJson === "function") {
+    try {
+      const remoteRes = await activeClient.requestJson(
+        "GET",
+        `/sync/debug-errors${qs}`,
+        null,
+        { timeoutMs: 4500, retryOnAuth: false }
+      );
+      if (Array.isArray(remoteRes?.events)) {
+        fetchedRemote = remoteRes.events;
+        for (let i = fetchedRemote.length - 1; i >= 0; i -= 1) {
+          ingestRemoteDebugError(activeHostId, fetchedRemote[i]);
+        }
+      }
+    } catch {}
+  }
+
+  const merged = mergeDebugErrorEvents([fetchedRemote, cachedRemote, localEvents], {
+    limit,
+    conversationId,
+  });
+  return {
+    __agyProxyApi: true,
+    ok: true,
+    status: 200,
+    data: { ok: true, count: merged.length, events: merged },
+    error: null,
+  };
+}
+
+exports.mergeDebugErrorEvents = mergeDebugErrorEvents;
+exports.ingestRemoteDebugError = ingestRemoteDebugError;
+exports.getCachedRemoteDebugErrors = getCachedRemoteDebugErrors;
+exports.clearCachedRemoteDebugErrors = clearCachedRemoteDebugErrors;
+exports.handleDebugErrorsProxyApi = handleDebugErrorsProxyApi;
 
 function discoverSshConfigDevboxHost() {
   try {
@@ -1274,7 +1465,22 @@ function registerIpcHandlers(mgr) {
               req.end();
             });
 
-          const { client } = getRemoteContextForSender(event?.sender);
+          const senderCtx = getRemoteContextForSender(event?.sender);
+          const { client } = senderCtx;
+          const apiPathOnly = apiPath.split("?")[0];
+          if (apiPathOnly === "/_agy/debug-errors") {
+            if (mgr && !mgr.started && typeof mgr.ensureStarted === "function") {
+              await mgr.ensureStarted().catch(() => {});
+            }
+            return handleDebugErrorsProxyApi({
+              apiPath,
+              method,
+              body: reqOpts.body,
+              senderCtx,
+              forwardLocal,
+              mgr,
+            });
+          }
           let triedRemoteHub = false;
           if (client) {
             let remotePath = null;
@@ -2438,6 +2644,14 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
           type: "draft",
           ...(evt.data && typeof evt.data === "object" ? evt.data : {}),
         });
+      } else if (evt.type === "debug-error") {
+        if (evt.data && typeof evt.data === "object") {
+          ingestRemoteDebugError(hostId, evt.data);
+        }
+        sendToLiveRemoteWindows(hostId, "agy-sync:event", {
+          type: "debug-error",
+          ...(evt.data && typeof evt.data === "object" ? evt.data : {}),
+        });
       } else if (evt.type === "account") {
         const localPort = getProxyManager()?.cloudCodePort || null;
         const enriched = evt.data && typeof evt.data === "object"
@@ -2541,6 +2755,7 @@ function onRemoteDisconnected(hostId) {
     getProxyManager()?.setRemoteSyncClient?.(null);
   }
   suppressEchoByHostId.delete(hostId);
+  remoteDebugErrorsByHostId.delete(hostId);
 }
 
 const DEFAULT_LS_GOMEMLIMIT = "12GiB";

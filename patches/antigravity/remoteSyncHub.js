@@ -42,6 +42,7 @@ const CLAUDE_WATCH_DEBOUNCE_MS = 250;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_SSE_BACKPRESSURE_BYTES = 512 * 1024;
 const DELTA_RING_BUFFER_SIZE = 64;
+const DEBUG_ERROR_MAX_ENTRIES = 200;
 const MAX_RECONNECT_BACKOFF_MS = 30_000;
 const DEFAULT_DAEMON_HUB_PORT = 29414;
 const SAFE_DESTINATION_RE = /^[A-Za-z0-9._@:\[\]-]+$/;
@@ -360,6 +361,47 @@ function parseSinceRev(raw) {
   return Number.isSafeInteger(n) ? n : null;
 }
 
+function debugErrorTimestamp(ev) {
+  if (!ev || typeof ev !== "object") return 0;
+  const parsed = Date.parse(ev.at || "");
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/** Merge debug-error event arrays, dedupe by id, filter by conversationId, and sort newest first. */
+function mergeDebugErrors(sources = [], { limit = 50, conversationId = "" } = {}) {
+  const filterConv = String(conversationId || "").trim();
+  const maxLimit = Math.max(1, Math.min(DEBUG_ERROR_MAX_ENTRIES, Number(limit) || 50));
+  const byId = new Map();
+  const anonymous = [];
+  let order = 0;
+
+  for (const list of sources) {
+    if (!Array.isArray(list)) continue;
+    for (const ev of list) {
+      if (!ev || typeof ev !== "object") continue;
+      if (filterConv && ev.conversationId !== filterConv && ev.trajectoryId !== filterConv) {
+        continue;
+      }
+      const ts = debugErrorTimestamp(ev);
+      const id = typeof ev.id === "string" && ev.id.trim() ? ev.id.trim() : "";
+      if (id) {
+        if (!byId.has(id)) {
+          byId.set(id, { ev, ts, order: order++ });
+        }
+      } else {
+        anonymous.push({ ev, ts, order: order++ });
+      }
+    }
+  }
+
+  const combined = [...byId.values(), ...anonymous];
+  combined.sort((a, b) => {
+    if (b.ts !== a.ts) return b.ts - a.ts;
+    return a.order - b.order;
+  });
+  return combined.slice(0, maxLimit).map((item) => item.ev);
+}
+
 function formatSseFrame(eventName, data, id = null) {
   const rev =
     id !== null && id !== undefined && Number.isInteger(id) && id >= 0
@@ -411,6 +453,8 @@ class RemoteSyncHubServer {
     this.storageWritePending = 0;
     this.drafts = new Map();
     this.draftTypingTimers = new Map();
+    this.debugErrors = [];
+    this.debugErrorsMax = DEBUG_ERROR_MAX_ENTRIES;
     this.sseClients = new Set();
     this.fsWatcher = null;
     this.claudeWatchers = [];
@@ -418,6 +462,10 @@ class RemoteSyncHubServer {
     this.watchDebounceTimer = null;
     this.pingTimer = null;
     this.started = false;
+
+    if (this.accountManager && typeof this.accountManager.setSyncHub === "function") {
+      this.accountManager.setSyncHub(this);
+    }
   }
 
   getHubDiscoveryPath() {
@@ -666,6 +714,48 @@ class RemoteSyncHubServer {
 
   broadcastAccount(status) {
     this.broadcastSse("account", status);
+  }
+
+  recordDebugError(event) {
+    if (!event || typeof event !== "object") return null;
+    const id = typeof event.id === "string" && event.id.trim() ? event.id.trim() : "";
+    if (id) {
+      const existingIdx = this.debugErrors.findIndex((e) => e && e.id === id);
+      if (existingIdx !== -1) {
+        this.debugErrors.splice(existingIdx, 1);
+      }
+    }
+    this.debugErrors.push(event);
+    while (this.debugErrors.length > this.debugErrorsMax) {
+      this.debugErrors.shift();
+    }
+    this.broadcastSse("debug-error", event);
+    return event;
+  }
+
+  getDebugErrors({ limit = 50, conversationId = "" } = {}) {
+    const localNewestFirst = this.debugErrors.slice().reverse();
+    const sources = [localNewestFirst];
+    if (this.accountManager && typeof this.accountManager.getDebugErrors === "function") {
+      try {
+        sources.push(this.accountManager.getDebugErrors({ limit: this.debugErrorsMax }));
+      } catch {}
+    }
+    return mergeDebugErrors(sources, { limit, conversationId });
+  }
+
+  clearDebugErrors({ clearAccountManager = true } = {}) {
+    this.debugErrors = [];
+    if (
+      clearAccountManager &&
+      this.accountManager &&
+      typeof this.accountManager.clearDebugErrors === "function"
+    ) {
+      try {
+        this.accountManager.clearDebugErrors({ notifyHub: false });
+      } catch {}
+    }
+    return { ok: true, cleared: true };
   }
 
   publishConversationDelta(payload) {
@@ -1053,6 +1143,25 @@ class RemoteSyncHubServer {
         return;
       }
 
+      if (method === "GET" && pathname === "/sync/debug-errors") {
+        let limit = 50;
+        const rawLimit = url.searchParams.get("limit");
+        if (rawLimit !== null && rawLimit !== "") {
+          const parsedLimit = Number.parseInt(rawLimit, 10);
+          if (Number.isFinite(parsedLimit)) limit = parsedLimit;
+        }
+        const conversationId = url.searchParams.get("conversationId") || "";
+        const events = this.getDebugErrors({ limit, conversationId });
+        sendJson(res, 200, { ok: true, count: events.length, events });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/sync/debug-errors/clear") {
+        const result = this.clearDebugErrors();
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (method === "GET" && pathname === "/sync/events") {
         const rawSinceRev = url.searchParams.has("sinceRev")
           ? url.searchParams.get("sinceRev")
@@ -1351,6 +1460,14 @@ class RemoteSyncHubServer {
         fs.unlinkSync(hubPath);
       }
     } catch {}
+
+    if (
+      this.accountManager &&
+      this.accountManager.syncHub === this &&
+      typeof this.accountManager.setSyncHub === "function"
+    ) {
+      this.accountManager.setSyncHub(null);
+    }
 
     this.port = 0;
   }
@@ -2159,6 +2276,28 @@ class RemoteSyncClient {
     return this.requestJson("POST", "/sync/conversation-delta", payload);
   }
 
+  getDebugErrors({ limit = 50, conversationId = "" } = {}) {
+    const params = new URLSearchParams();
+    if (Number.isFinite(Number(limit)) && Number(limit) > 0) {
+      params.set("limit", String(Math.floor(Number(limit))));
+    }
+    if (conversationId) {
+      params.set("conversationId", String(conversationId));
+    }
+    const qs = params.toString();
+    return this.requestJson("GET", qs ? `/sync/debug-errors?${qs}` : "/sync/debug-errors", null, {
+      timeoutMs: 4500,
+      retryOnAuth: false,
+    });
+  }
+
+  clearDebugErrors() {
+    return this.requestJson("POST", "/sync/debug-errors/clear", {}, {
+      timeoutMs: 4500,
+      retryOnAuth: false,
+    });
+  }
+
   getAccountBundle() {
     return this.requestJson("GET", "/account/bundle");
   }
@@ -2183,7 +2322,9 @@ class RemoteSyncClient {
 module.exports = {
   SYNC_STORAGE_PREFIXES,
   SYNC_STORAGE_EXACT_KEYS,
+  DEBUG_ERROR_MAX_ENTRIES,
   isSyncedStorageKey,
+  mergeDebugErrors,
   resolveAppStoragePath,
   resolveStateDir,
   RemoteSyncHubServer,

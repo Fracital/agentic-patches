@@ -2742,6 +2742,7 @@ class AccountProxyManager {
     this.fallbackHistory = [];
     this.debugErrors = [];
     this.debugErrorSeq = 0;
+    this.syncHub = null;
 
     this.loadProxyState();
   }
@@ -5148,6 +5149,10 @@ class AccountProxyManager {
     this.remoteSyncClient = client || null;
   }
 
+  setSyncHub(hub) {
+    this.syncHub = hub || null;
+  }
+
   async tryForwardToRemoteHub(earlyPath, req, res, reqBody) {
     if (this.isDaemon) return false;
     if (!this.remoteSyncClient || typeof this.remoteSyncClient.callAccount !== "function") return false;
@@ -7483,6 +7488,11 @@ class AccountProxyManager {
     while (this.debugErrors.length > DEBUG_ERROR_MAX_ENTRIES) {
       this.debugErrors.shift();
     }
+    if (this.syncHub && typeof this.syncHub.recordDebugError === "function") {
+      try {
+        this.syncHub.recordDebugError(event);
+      } catch {}
+    }
     return event;
   }
 
@@ -7505,8 +7515,13 @@ class AccountProxyManager {
     return filtered.slice(-maxLimit).reverse();
   }
 
-  clearDebugErrors() {
+  clearDebugErrors({ notifyHub = true } = {}) {
     this.debugErrors = [];
+    if (notifyHub && this.syncHub && typeof this.syncHub.clearDebugErrors === "function") {
+      try {
+        this.syncHub.clearDebugErrors({ clearAccountManager: false });
+      } catch {}
+    }
   }
 
   async handleDebugErrorsApiRequest(_earlyPath, req, res, reqBody) {
