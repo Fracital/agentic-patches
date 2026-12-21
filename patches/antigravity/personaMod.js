@@ -7393,6 +7393,72 @@ function clearOpencodeCatalogCache(modelsJsonPath = "") {
   else _opencodeCatalogCache.clear();
 }
 
+const OPENCODE_LIVE_ZEN_MODELS_URL = "https://opencode.ai/zen/v1/models";
+const OPENCODE_LIVE_ZEN_TTL_MS = 15 * 60 * 1000;
+const _opencodeLiveZenState =
+  globalThis.__agyOpencodeLiveZenState ||
+  (globalThis.__agyOpencodeLiveZenState = { ids: null, fetchedAt: 0, inFlight: null });
+
+function getCachedLiveOpencodeZenModelIds() {
+  return _opencodeLiveZenState.ids;
+}
+
+function clearLiveOpencodeZenCache() {
+  _opencodeLiveZenState.ids = null;
+  _opencodeLiveZenState.fetchedAt = 0;
+  _opencodeLiveZenState.inFlight = null;
+}
+
+async function fetchLiveOpencodeZenModelIds({
+  force = false,
+  fetchImpl = fetch,
+  timeoutMs = 4000,
+} = {}) {
+  const nowMs = Date.now();
+  if (
+    !force &&
+    _opencodeLiveZenState.ids &&
+    nowMs - _opencodeLiveZenState.fetchedAt < OPENCODE_LIVE_ZEN_TTL_MS
+  ) {
+    return _opencodeLiveZenState.ids;
+  }
+  if (_opencodeLiveZenState.inFlight) return _opencodeLiveZenState.inFlight;
+  _opencodeLiveZenState.inFlight = (async () => {
+    try {
+      const reqOpts = {};
+      if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" && timeoutMs > 0) {
+        reqOpts.signal = AbortSignal.timeout(timeoutMs);
+      }
+      const resp = await fetchImpl(OPENCODE_LIVE_ZEN_MODELS_URL, reqOpts);
+      if (!resp || !resp.ok) return _opencodeLiveZenState.ids;
+      const json = await resp.json();
+      const list = Array.isArray(json?.data)
+        ? json.data
+        : Array.isArray(json?.models)
+          ? json.models
+          : Array.isArray(json)
+            ? json
+            : [];
+      const nextIds = new Set();
+      for (const item of list) {
+        const rawId = typeof item === "string" ? item : item?.id;
+        const clean = String(rawId || "").trim().toLowerCase();
+        if (clean) nextIds.add(clean);
+      }
+      if (nextIds.size > 0) {
+        _opencodeLiveZenState.ids = nextIds;
+        _opencodeLiveZenState.fetchedAt = Date.now();
+      }
+      return _opencodeLiveZenState.ids;
+    } catch {
+      return _opencodeLiveZenState.ids;
+    } finally {
+      _opencodeLiveZenState.inFlight = null;
+    }
+  })();
+  return _opencodeLiveZenState.inFlight;
+}
+
 const OPENCODE_MODEL_RANK_RULES = [
   // S flagship (90-100)
   { match: "qwen4-max", tierLabel: "S", rankScore: 100 },
@@ -8208,6 +8274,9 @@ module.exports = {
   getDefaultOpencodeModelsPath,
   loadOpencodeModelsCatalog,
   clearOpencodeCatalogCache,
+  fetchLiveOpencodeZenModelIds,
+  getCachedLiveOpencodeZenModelIds,
+  clearLiveOpencodeZenCache,
   rankOpencodeModels,
   getOpencodeFreeModels,
   readOpencodeCliAuth,

@@ -140,11 +140,13 @@ async function withIsolatedOpencodeEnv(fn) {
   process.env.XDG_DATA_HOME = path.join(home, ".local", "share");
   delete process.env.OPENCODE_API_KEY;
   personaMod.clearOpencodeCatalogCache();
+  personaMod.clearLiveOpencodeZenCache();
 
   try {
     await fn({ root, home, cfgDir, stateDir, personaDir, modelsPath });
   } finally {
     personaMod.clearOpencodeCatalogCache();
+    personaMod.clearLiveOpencodeZenCache();
     for (const [k, v] of Object.entries(prev)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
@@ -592,5 +594,30 @@ test("AccountProxy fallback discovery includes free OpenCode models when enabled
     assert.equal(onSnap.available, true);
     assert.equal(onSnap.connected, false);
     assert.equal(onSnap.freeModels.length, 3);
+  });
+});
+
+test("fetchLiveOpencodeZenModelIds filters retired OpenCode Zen models from snapshot", async () => {
+  await withIsolatedOpencodeEnv(async ({ personaDir }) => {
+    const ids = await personaMod.fetchLiveOpencodeZenModelIds({
+      force: true,
+      fetchImpl: async () => ({
+        ok: true,
+        json: async () => ({ data: [{ id: "deepseek-v4.1-flash-free" }, { id: "beam-free" }] }),
+      }),
+    });
+    assert.ok(ids instanceof Set);
+    assert.equal(ids.has("minimax-m3.1-flash-free"), false);
+    assert.equal(ids.has("deepseek-v4.1-flash-free"), true);
+
+    const mgr = new AccountProxyManager();
+    mgr.saveAgenticConfig({
+      personaMod: { personaDir, opencodeFreeModelsEnabled: true, opencodeEnabledModels: [] },
+    });
+    const snap = mgr.getOpencodeProviderSnapshot();
+    assert.deepEqual(
+      snap.allModels.map((m) => m.id),
+      ["deepseek-v4.1-flash-free", "beam-free"]
+    );
   });
 });

@@ -7888,6 +7888,16 @@ html.light [data-agy-role="composer"] [data-placeholder]::before {
   background: color-mix(in oklab, var(--error) 10%, transparent);
 }
 
+[data-agy-debug-bar="1"][data-agy-debug-docked="composer"] {
+  margin: 0;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: calc(var(--nux-radius-lg, 16px) - 1px) calc(var(--nux-radius-lg, 16px) - 1px) 0 0;
+  background: color-mix(in oklab, var(--error) 8%, var(--card));
+  color: var(--foreground);
+  box-shadow: none;
+}
+
 .agy-debug-bar-row {
   display: flex;
   flex-wrap: wrap;
@@ -8170,11 +8180,26 @@ body[data-theme="dark"] .agy-debug-event-status {
   color: #fca5a5;
 }
 
+html.agy-theme-dark [data-agy-debug-bar="1"][data-agy-debug-docked="composer"],
+body.vscode-dark [data-agy-debug-bar="1"][data-agy-debug-docked="composer"],
+body[data-theme="dark"] [data-agy-debug-bar="1"][data-agy-debug-docked="composer"] {
+  margin: 0;
+  border: 0;
+  background: color-mix(in oklab, var(--error) 12%, var(--card));
+}
+
 html.agy-theme-light [data-agy-debug-bar="1"],
 html.light [data-agy-debug-bar="1"] {
   border-color: rgba(220, 38, 38, 0.34);
   background: rgba(220, 38, 38, 0.08);
   color: var(--agy-theme-fg, #1f2937);
+}
+
+html.agy-theme-light [data-agy-debug-bar="1"][data-agy-debug-docked="composer"],
+html.light [data-agy-debug-bar="1"][data-agy-debug-docked="composer"] {
+  margin: 0;
+  border: 0;
+  background: rgba(220, 38, 38, 0.08);
 }
 
 html.agy-theme-light [data-agy-debug-bar="1"][data-agy-debug-kind="retry"],

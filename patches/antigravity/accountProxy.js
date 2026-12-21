@@ -4130,6 +4130,9 @@ class AccountProxyManager {
     if (this.startPromise) {
       return this.startPromise;
     }
+    if (typeof personaMod.fetchLiveOpencodeZenModelIds === "function") {
+      void personaMod.fetchLiveOpencodeZenModelIds().catch(() => {});
+    }
     this.startPromise = (async () => {
       const ccUpstream = process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM;
       const apiUpstream = process.env.AGY_UPSTREAM_API_SERVER || DEFAULT_API_SERVER_UPSTREAM;
@@ -5312,7 +5315,21 @@ class AccountProxyManager {
     const freeModelsEnabled = this.getOpencodeFreeModelsEnabled();
     const enabledModels = this.getOpencodeEnabledModels();
     const enabledSet = new Set(enabledModels);
-    const fullCatalog = Array.isArray(opencodeState.catalog) ? opencodeState.catalog : [];
+    const rawFullCatalog = Array.isArray(opencodeState.catalog) ? opencodeState.catalog : [];
+    const liveZenIds =
+      typeof personaMod.getCachedLiveOpencodeZenModelIds === "function"
+        ? personaMod.getCachedLiveOpencodeZenModelIds()
+        : null;
+    const fullCatalog =
+      liveZenIds && liveZenIds.size > 0
+        ? rawFullCatalog.filter((m) => {
+            if (!m || !m.id) return false;
+            if (m.providerKey === "opencode" || m.isFree === true) {
+              return liveZenIds.has(String(m.id).trim().toLowerCase());
+            }
+            return true;
+          })
+        : rawFullCatalog;
     const allFreeModelsRaw = personaMod.getOpencodeFreeModels(fullCatalog);
     const rankedFreeModels =
       typeof personaMod.rankOpencodeModels === "function"
@@ -5654,6 +5671,18 @@ class AccountProxyManager {
     }
     try {
       if (earlyPath === "/_agy/providers/state" && req.method === "GET") {
+        if (typeof personaMod.getCachedLiveOpencodeZenModelIds === "function") {
+          if (!personaMod.getCachedLiveOpencodeZenModelIds()) {
+            try {
+              await Promise.race([
+                personaMod.fetchLiveOpencodeZenModelIds(),
+                new Promise((resolve) => setTimeout(resolve, 2000)),
+              ]);
+            } catch {}
+          } else {
+            void personaMod.fetchLiveOpencodeZenModelIds().catch(() => {});
+          }
+        }
         sendJson(200, this.buildProvidersStatePayload());
         return;
       }

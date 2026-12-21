@@ -16885,22 +16885,56 @@ html.agy-custom-theme-active .agy-btn-primary {
       return anchors;
     };
 
+    const resolveComposerDock = (anchorEl) => {
+      const findCardInComposer = (comp) => {
+        if (!comp || typeof comp.querySelector !== "function") return null;
+        const card = comp.querySelector(".surface-composer-card");
+        return card ? { composerEl: comp, cardEl: card } : null;
+      };
+      let cur = anchorEl;
+      for (let depth = 0; depth < 12 && cur; depth += 1) {
+        if (cur === document.body || cur === document.documentElement) break;
+        if (typeof cur.querySelector === "function") {
+          const comp = cur.querySelector(".surface-composer");
+          const docked = findCardInComposer(comp);
+          if (docked) return docked;
+        }
+        cur = cur.parentElement;
+      }
+      if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+        const all = document.querySelectorAll(".surface-composer");
+        if (all && all.length === 1) {
+          return findCardInComposer(all[0]);
+        }
+      }
+      return null;
+    };
+
     const scan = () => {
       if (typeof document === "undefined" || document.hidden) return;
       const found = findErrorSurfaces();
-      const foundTargets = new Set(found.map((item) => item.target));
-
-      // Remove bars whose target disconnected or no longer matches an error/retry banner.
-      for (const [target, entry] of Array.from(activeEntries.entries())) {
-        if (!target.isConnected || !foundTargets.has(target)) {
-          if (entry.copyResetTimer) clearTimeout(entry.copyResetTimer);
-          if (entry.bar && entry.bar.isConnected) entry.bar.remove();
-          expandedTargetIds.delete(entry.targetId);
-          activeEntries.delete(target);
+      const surfacePriority = (s) => (s?.kind === "retry" ? 1 : 2);
+      const grouped = new Map();
+      for (const { target, surface } of found) {
+        const dock = resolveComposerDock(target);
+        const key = dock ? dock.composerEl : target;
+        const prev = grouped.get(key);
+        if (!prev || surfacePriority(surface) >= surfacePriority(prev.surface)) {
+          grouped.set(key, { key, anchorEl: target, dock, surface });
         }
       }
 
-      if (found.length === 0) {
+      // Remove bars whose dock/target disconnected or no longer matches an error/retry banner.
+      for (const [key, entry] of Array.from(activeEntries.entries())) {
+        if (!key.isConnected || !grouped.has(key)) {
+          if (entry.copyResetTimer) clearTimeout(entry.copyResetTimer);
+          if (entry.bar && entry.bar.isConnected) entry.bar.remove();
+          expandedTargetIds.delete(entry.targetId);
+          activeEntries.delete(key);
+        }
+      }
+
+      if (grouped.size === 0) {
         stopPolling();
         return;
       }
@@ -16908,9 +16942,11 @@ html.agy-custom-theme-active .agy-btn-primary {
       let hasRetrySurface = false;
       let addedNew = false;
       let surfaceTextChanged = false;
-      for (const { target, surface } of found) {
+      let firstAnchorEl = null;
+      for (const { key, anchorEl, dock, surface } of grouped.values()) {
+        if (!firstAnchorEl) firstAnchorEl = anchorEl;
         if (surface.kind === "retry") hasRetrySurface = true;
-        let entry = activeEntries.get(target);
+        let entry = activeEntries.get(key);
         if (!entry || !entry.bar || !entry.bar.isConnected) {
           const targetId = entry?.targetId || `agy-dbg-${++targetSeq}`;
           const bar = document.createElement("div");
@@ -16919,11 +16955,14 @@ html.agy-custom-theme-active .agy-btn-primary {
           bar.setAttribute("data-agy-debug-target-id", targetId);
           bar.setAttribute("role", "region");
           bar.setAttribute("aria-label", "Upstream error debug info");
-          if (target.parentNode) {
-            target.parentNode.insertBefore(bar, target.nextSibling);
+          if (dock) {
+            bar.setAttribute("data-agy-debug-docked", "composer");
+            dock.composerEl.insertBefore(bar, dock.cardEl);
+          } else if (anchorEl.parentNode) {
+            anchorEl.parentNode.insertBefore(bar, anchorEl.nextSibling);
           }
-          entry = { target, targetId, bar, surface, copyResetTimer: null };
-          activeEntries.set(target, entry);
+          entry = { target: anchorEl, anchorEl, dock, targetId, bar, surface, copyResetTimer: null };
+          activeEntries.set(key, entry);
           addedNew = true;
         } else {
           if (
@@ -16933,13 +16972,16 @@ html.agy-custom-theme-active .agy-btn-primary {
           ) {
             surfaceTextChanged = true;
           }
+          entry.target = anchorEl;
+          entry.anchorEl = anchorEl;
+          entry.dock = dock;
           entry.surface = surface;
         }
         renderBar(entry);
       }
 
       if (addedNew || surfaceTextChanged || cachedEvents.length === 0) {
-        void fetchDebugErrors({ force: addedNew || surfaceTextChanged, anchorEl: found[0]?.target || null });
+        void fetchDebugErrors({ force: addedNew || surfaceTextChanged, anchorEl: firstAnchorEl || null });
       }
       ensurePolling(hasRetrySurface);
     };

@@ -849,3 +849,61 @@ test("Copy Debug Info with empty cache fetches fresh events before writing to cl
     inspector.cleanup();
   }
 });
+
+test("debug bar docks once inside .surface-composer before .surface-composer-card instead of message list", async () => {
+  const { document, body } = createFakeDom();
+  const pane = document.createElement("div");
+  const msgList = document.createElement("div");
+  msgList.className = "message-list";
+
+  const retryBanner = document.createElement("div");
+  retryBanner.setAttribute("role", "status");
+  retryBanner.textContent = "Model unavailable, retrying in 4s (attempt 1/9)";
+  msgList.appendChild(retryBanner);
+
+  const fatalBanner = document.createElement("div");
+  fatalBanner.setAttribute("role", "alert");
+  fatalBanner.textContent = "Agent terminated due to error";
+  msgList.appendChild(fatalBanner);
+
+  const composer = document.createElement("div");
+  composer.className = "surface-composer";
+  const card = document.createElement("div");
+  card.className = "surface-composer-card";
+  composer.appendChild(card);
+
+  pane.appendChild(msgList);
+  pane.appendChild(composer);
+  body.appendChild(pane);
+
+  const api = createDebugHelpersHarness({
+    document,
+    window: { location: { href: "http://127.0.0.1:29413/", pathname: "/", search: "", hash: "" } },
+    getActiveConversationId: () => "",
+    personaApiFetch: async () => ({ ok: true, count: 0, events: [] }),
+  });
+
+  const inspector = api.initDebugErrorInspector();
+  try {
+    inspector.scan();
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(
+      msgList.querySelectorAll('[data-agy-debug-bar="1"]').length,
+      0,
+      "Message list must not receive injected debug bars when .surface-composer exists"
+    );
+    const bars = composer.querySelectorAll('[data-agy-debug-bar="1"]');
+    assert.equal(bars.length, 1, "Multiple error surfaces in one pane should collapse to one docked bar");
+    assert.equal(bars[0].getAttribute("data-agy-debug-docked"), "composer");
+    assert.equal(composer.children[0], bars[0], "Docked debug bar must render before .surface-composer-card");
+    assert.equal(composer.children[1], card);
+    assert.equal(
+      bars[0].getAttribute("data-agy-debug-kind"),
+      "error",
+      "Fatal/terminated surface should take precedence over retry surface in the docked bar"
+    );
+  } finally {
+    inspector.cleanup();
+  }
+});
