@@ -364,4 +364,5 @@ test("renderMenu includes View Usage submenu populated by enhanceOpenUsagePopup"
   assert.match(LIVE_JS, /data-agy-usage-host",\s*"sidebar-menu"/);
   assert.match(LIVE_JS, /querySelectorAll\('\[data-agy-usage-host="sidebar-menu"\]'\)/);
   assert.match(LIVE_JS, /if \(menuOpen\) enhanceOpenUsagePopup\(\);/);
+  assert.doesNotMatch(LIVE_JS, /agy-menu-weekly-rings/);
 });

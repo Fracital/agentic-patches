@@ -5532,27 +5532,8 @@
       return wrap;
     };
 
-    // Accounts row: show only active, non-empty Gemini weekly quota rings.
-    const geminiWeeklyCol = RING_COLUMNS.find((c) => c.id === "gemini-weekly");
-    const ringsWrap = document.createElement("span");
-    ringsWrap.className = "agy-menu-weekly-rings";
-    const profiles = Array.isArray(latestStatus?.profiles) ? latestStatus.profiles : [];
-    const accounts = Array.isArray(latestUsage?.accounts) ? latestUsage.accounts : [];
-    for (const p of profiles) {
-      if (!p || !p.hasCredentials || p.inPool === false || p.enabled === false) continue;
-      if (getProfileProviderId(p) !== "antigravity") continue;
-      const acct = accounts.find((a) => a && a.name === p.name);
-      const bucket = acct && geminiWeeklyCol ? findRingBucket(acct, geminiWeeklyCol) : null;
-      const frac =
-        bucket && !bucket.disabled && typeof bucket.remainingFraction === "number"
-          ? bucket.remainingFraction
-          : null;
-      if (frac === null || frac <= 0) continue;
-      ringsWrap.appendChild(buildRingEl(geminiWeeklyCol, bucket));
-    }
     list.appendChild(
       mkItemBtn("Accounts", {
-        rightEl: ringsWrap.childElementCount > 0 ? ringsWrap : null,
         onClick: () => {
           closeMenu();
           openAccountsSettingsFromUi();
