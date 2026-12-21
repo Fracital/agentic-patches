@@ -14,6 +14,7 @@ const toolCompatPath = path.join(path.dirname(personaModPath), "toolCompat.js");
 const chatgptCosPath = path.join(path.dirname(personaModPath), "chatgptCos.js");
 const modelFallback = require("./modelFallback.js");
 const voiceAgent = require("./voiceAgentMain.js");
+const freebuffProvider = require("./freebuffProvider.js");
 let loadedPersonaMod = null;
 let loadedChatgptCos = null;
 let loadedToolCompat = null;
@@ -1729,6 +1730,7 @@ const DEFAULT_AGENTIC_CONFIG = {
   personaMod: {
     opencodeFreeModelsEnabled: false,
     opencodeEnabledModels: [],
+    freebuffEnabledModels: [],
   },
 };
 
@@ -3578,6 +3580,7 @@ class AccountProxyManager {
           ? saved.personaMod
           : {}),
         opencodeEnabledModels: normalizeOpencodeEnabledModels(saved?.personaMod?.opencodeEnabledModels),
+        freebuffEnabledModels: freebuffProvider.normalizeFreebuffEnabledModels(saved?.personaMod?.freebuffEnabledModels),
       },
     };
   }
@@ -3684,6 +3687,9 @@ class AccountProxyManager {
       }
       if (Object.prototype.hasOwnProperty.call(patchPm, "opencodeEnabledModels")) {
         patchPm.opencodeEnabledModels = normalizeOpencodeEnabledModels(patchPm.opencodeEnabledModels);
+      }
+      if (Object.prototype.hasOwnProperty.call(patchPm, "freebuffEnabledModels")) {
+        patchPm.freebuffEnabledModels = freebuffProvider.normalizeFreebuffEnabledModels(patchPm.freebuffEnabledModels);
       }
       Object.assign(nextPm, patchPm);
       nextPm.threadVariants = personaMod.pruneThreadVariants(mergedThreads, 200);
@@ -4088,6 +4094,8 @@ class AccountProxyManager {
         "claude-providers.json",
         "aistudio-accounts.json",
         "opencode-accounts.json",
+        "freebuff-accounts.json",
+        "freebuff-device-key.json",
         "chatgpt-accounts.json",
         "tokenmaxxing-accounts.json",
       ]);
@@ -5667,6 +5675,46 @@ class AccountProxyManager {
     return this.opencodeProviderManager;
   }
 
+  getFreebuffProviderManager() {
+    this.resetPersonaManagersIfReloaded();
+    if (!this.freebuffProviderManager) {
+      this.freebuffProviderManager = freebuffProvider.createFreebuffProviderManager({
+        storePath: path.join(getAgenticConfigDir(), "freebuff-accounts.json"),
+        deviceKeyPath: path.join(getAgenticConfigDir(), "freebuff-device-key.json"),
+      });
+    }
+    return this.freebuffProviderManager;
+  }
+
+  getFreebuffEnabledModels() {
+    const cfg = this.getAgenticConfig();
+    return freebuffProvider.normalizeFreebuffEnabledModels(cfg?.personaMod?.freebuffEnabledModels);
+  }
+
+  getFreebuffProviderSnapshot() {
+    const fbState = this.getFreebuffProviderManager().listAccounts();
+    const enabledModels = this.getFreebuffEnabledModels();
+    const enabledSet = new Set(enabledModels.map((id) => id.toLowerCase()));
+    const allModels = (Array.isArray(fbState.catalog) ? fbState.catalog : []).map((m) => ({
+      ...m,
+      id: m.key || m.id,
+      name: m.displayName || m.key || m.id,
+      providerKey: "freebuff",
+      description: m.tagline || "",
+    }));
+    const visibleModels = allModels.filter(
+      (m) => m && m.id && enabledSet.has(String(m.id).trim().toLowerCase())
+    );
+    return {
+      ...fbState,
+      enabledModels,
+      allModels,
+      models: visibleModels,
+      catalog: allModels,
+      available: Boolean(fbState.connected),
+    };
+  }
+
   getOpencodeFreeModelsEnabled() {
     const cfg = this.getAgenticConfig();
     return Boolean(cfg?.personaMod?.opencodeFreeModelsEnabled);
@@ -5907,6 +5955,7 @@ class AccountProxyManager {
   buildProvidersStatePayload() {
     const claudeState = this.getClaudeProviderManager().listAccounts();
     const opencodeSnapshot = this.getOpencodeProviderSnapshot();
+    const freebuffSnapshot = this.getFreebuffProviderSnapshot();
     const claudeSnap = getClaudeDesktopQuotaSnapshot();
     const quotaSnapshot = claudeSnap
       ? {
@@ -5929,6 +5978,7 @@ class AccountProxyManager {
         ...opencodeSnapshot,
         usage: this.getOpencodeUsageSummary(),
       },
+      freebuff: this.getFreebuffProviderSnapshot(),
       chatgpt: this.getChatGptProviderManager().listAccounts(),
     };
   }
@@ -6237,7 +6287,63 @@ class AccountProxyManager {
         sendJson(200, this.buildProvidersStatePayload());
         return;
       }
-      const actionMatch = earlyPath.match(/^\/_agy\/providers\/(claude|aistudio|opencode|chatgpt)\/accounts\/(active|pool|remove)$/);
+      if (earlyPath === "/_agy/providers/freebuff/accounts/login-start" && req.method === "POST") {
+        sendJson(200, {
+          status: "manual_key",
+          mode: "manual_key",
+          authUrl: "https://codebuff.com/profile?tab=api-keys",
+          verificationUri: "https://codebuff.com/profile?tab=api-keys",
+          instructions: "Sign in at codebuff.com and paste your Freebuff/Codebuff token below, or import ~/.config/manicode/credentials.json.",
+        });
+        return;
+      }
+      if (earlyPath === "/_agy/providers/freebuff/accounts/import-cli" && req.method === "POST") {
+        const fbMgr = this.getFreebuffProviderManager();
+        fbMgr.importFromCliCredentials();
+        await fbMgr.refreshCatalog().catch(() => {});
+        sendJson(200, this.buildProvidersStatePayload());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/freebuff/accounts/add-key" && req.method === "POST") {
+        const fbMgr = this.getFreebuffProviderManager();
+        const apiKey = String(body.apiKey || body.token || "").trim();
+        fbMgr.addAccount({ label: body.label, apiKey, baseUrl: body.baseUrl, setActive: true });
+        await fbMgr.refreshCatalog().catch(() => {});
+        sendJson(200, this.buildProvidersStatePayload());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/freebuff/refresh-catalog" && (req.method === "POST" || req.method === "GET")) {
+        const fbMgr = this.getFreebuffProviderManager();
+        await fbMgr.refreshCatalog().catch(() => {});
+        const providersState = this.buildProvidersStatePayload();
+        sendJson(200, { ...providersState, freebuff: providersState.freebuff });
+        return;
+      }
+      if (earlyPath === "/_agy/providers/freebuff/enabled-models" && req.method === "POST") {
+        let nextEnabled;
+        if (Array.isArray(body.enabledModels)) {
+          nextEnabled = freebuffProvider.normalizeFreebuffEnabledModels(body.enabledModels);
+        } else if (typeof body.modelId === "string" && body.modelId.trim()) {
+          const current = new Set(this.getFreebuffEnabledModels());
+          const id = body.modelId.trim();
+          if (body.enabled) current.add(id);
+          else current.delete(id);
+          nextEnabled = Array.from(current);
+        } else {
+          sendJson(400, { error: "Provide either enabledModels array or modelId with enabled boolean." });
+          return;
+        }
+        this.saveAgenticConfig({ personaMod: { freebuffEnabledModels: nextEnabled } });
+        const providersState = this.buildProvidersStatePayload();
+        sendJson(200, {
+          ...providersState,
+          enabledModels: providersState.freebuff.enabledModels,
+          allModels: providersState.freebuff.allModels,
+          freebuffModels: providersState.freebuff.models,
+        });
+        return;
+      }
+      const actionMatch = earlyPath.match(/^\/_agy\/providers\/(claude|aistudio|opencode|chatgpt|freebuff)\/accounts\/(active|pool|remove)$/);
       if (actionMatch && req.method === "POST") {
         const [, providerId, action] = actionMatch;
         const mgr =
@@ -6247,7 +6353,9 @@ class AccountProxyManager {
               ? this.getOpencodeProviderManager()
               : providerId === "chatgpt"
                 ? this.getChatGptProviderManager()
-                : this.getAiStudioProviderManager();
+                : providerId === "freebuff"
+                  ? this.getFreebuffProviderManager()
+                  : this.getAiStudioProviderManager();
         if (action === "active") mgr.setActiveAccount(String(body.id || ""));
         else if (action === "pool") mgr.setAccountInPool(String(body.id || ""), Boolean(body.inPool));
         else if (action === "remove") mgr.removeAccount(String(body.id || ""));
@@ -6439,10 +6547,12 @@ class AccountProxyManager {
       ? catalogOverride
       : personaMod.mergeMinimaxCatalog([]);
     const opencodeSnapshot = this.getOpencodeProviderSnapshot();
+    const freebuffSnapshot = this.getFreebuffProviderSnapshot();
     const variants = personaMod.buildPersonaVariants(personas, catalog, {
       opencodeCatalog: opencodeSnapshot.models,
       opencodeFreeModelsEnabled: opencodeSnapshot.freeModelsEnabled,
       opencodeIncludePaid: Boolean(opencodeSnapshot.connected),
+      freebuffCatalog: freebuffSnapshot.models,
     });
     const loginMgr = this.getMinimaxLoginManager();
     const authSummary = loginMgr.getAuthSummary(settings.region);
@@ -6486,8 +6596,12 @@ class AccountProxyManager {
       opencodeAllModels: opencodeSnapshot.allModels,
       opencodeModels: opencodeSnapshot.models,
       opencodeFreeModels: opencodeSnapshot.freeModels,
+      freebuffEnabledModels: freebuffSnapshot.enabledModels,
+      freebuffAllModels: freebuffSnapshot.allModels,
+      freebuffModels: freebuffSnapshot.models,
       providers: {
         opencode: opencodeSnapshot,
+        freebuff: freebuffSnapshot,
       },
       personas: personas.map((p) => personaMod.sanitizePersonaSummary(p)),
       catalog,
@@ -9520,6 +9634,58 @@ class AccountProxyManager {
                 role: requestRole,
               });
               return;
+            }
+            return;
+          }
+          const isRawFreebuff = parsedVariant.personaId === "raw" && parsedVariant.backend === "freebuff";
+          if ((isRawFreebuff || persona) && parsedVariant.backend === "freebuff") {
+            const fbMgr = this.getFreebuffProviderManager();
+            const fbAcct = fbMgr.getRawAccount();
+            if (!fbAcct) {
+              res.writeHead(401, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: "Freebuff account is not connected. Add one in Settings -> Accounts." }));
+              return;
+            }
+            try {
+              const effectivePersona =
+                persona && typeof personaMod.resolveEffectiveKaliPersona === "function"
+                  ? personaMod.resolveEffectiveKaliPersona(persona, parsedReqObj)
+                  : persona;
+              const openAiReq = personaMod.geminiRequestToOpenAiBody
+                ? personaMod.geminiRequestToOpenAiBody(parsedReqObj, parsedVariant.modelId, effectivePersona)
+                : {
+                    model: parsedVariant.modelId,
+                    messages: [],
+                    stream: Boolean(parsedReqObj?.stream),
+                  };
+              const { response: fbResp, session: fbSession } = await fbMgr.fetchChatCompletion(openAiReq, {
+                accountId: fbAcct.id,
+                modelKey: parsedVariant.modelId,
+              });
+              const status = fbResp.status;
+              if (status === 429) {
+                const retryAfter = Number(fbResp.headers.get("retry-after"));
+                fbMgr.setCooldown(fbAcct.id, Date.now() + (Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 15_000));
+              }
+              const rawText = await fbResp.text().catch(() => "");
+              if (!fbResp.ok) {
+                res.writeHead(status, { "Content-Type": "application/json" });
+                res.end(rawText || JSON.stringify({ error: `Freebuff upstream returned HTTP ${status}` }));
+                return;
+              }
+              this.recordLastRoute(conversationId, {
+                model: fbSession.handle || parsedVariant.modelId,
+                provider: "freebuff",
+                personaId: persona?.id || "raw",
+                thinkingLevel: pSettings.thinkingLevel || personaMod.getDefaultThinkingLevel(persona, parsedVariant.modelId),
+                role: requestRole,
+              });
+              res.writeHead(200, { "Content-Type": fbResp.headers.get("content-type") || "application/json" });
+              res.end(rawText);
+            } catch (err) {
+              const status = Number(err?.statusCode) || 502;
+              res.writeHead(status, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: String(err?.message || err), code: err?.code || "" }));
             }
             return;
           }
@@ -13084,6 +13250,8 @@ function buildLocalCredentialBundle() {
         "claude-providers.json",
         "aistudio-accounts.json",
         "opencode-accounts.json",
+        "freebuff-accounts.json",
+        "freebuff-device-key.json",
         "chatgpt-accounts.json",
         "tokenmaxxing-accounts.json",
       ];
@@ -13208,6 +13376,8 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
       "claude-providers.json",
       "aistudio-accounts.json",
       "opencode-accounts.json",
+      "freebuff-accounts.json",
+      "freebuff-device-key.json",
       "chatgpt-accounts.json",
       "tokenmaxxing-accounts.json",
     ]);

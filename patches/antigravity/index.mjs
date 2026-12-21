@@ -41,6 +41,7 @@ const RUNTIME_ASSETS = [
   "chatgptCos.js",
   "personaMod.js",
   "modelFallback.js",
+  "freebuffProvider.js",
   "realBrowserAuth.js",
   "remoteSyncHub.js",
   "customPatches.js",

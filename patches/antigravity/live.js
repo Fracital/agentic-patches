@@ -3951,9 +3951,11 @@
         ? "Claude"
         : providerId === "opencode"
           ? "OpenCode"
-          : providerId === "chatgpt"
-            ? "ChatGPT"
-            : "AI Studio";
+          : providerId === "freebuff"
+            ? "Freebuff"
+            : providerId === "chatgpt"
+              ? "ChatGPT"
+              : "AI Studio";
     const inPool = acct?.inPool !== false;
     const isActive = inPool && Boolean(acct?.active);
     const inCooldown = Number(acct?.cooldownUntilMs || 0) > Date.now();
@@ -4325,6 +4327,7 @@
     const claudeAccounts = Array.isArray(cachedProvidersState?.claude?.accounts) ? cachedProvidersState.claude.accounts.filter(Boolean) : [];
     const aistudioAccounts = Array.isArray(cachedProvidersState?.aistudio?.accounts) ? cachedProvidersState.aistudio.accounts.filter(Boolean) : [];
     const opencodeAccounts = Array.isArray(cachedProvidersState?.opencode?.accounts) ? cachedProvidersState.opencode.accounts.filter(Boolean) : [];
+    const freebuffAccounts = Array.isArray(cachedProvidersState?.freebuff?.accounts) ? cachedProvidersState.freebuff.accounts.filter(Boolean) : [];
     const chatgptAccounts = Array.isArray(cachedProvidersState?.chatgpt?.accounts) ? cachedProvidersState.chatgpt.accounts.filter(Boolean) : [];
     const tmAccounts = Array.isArray(cachedTokenmaxxingState?.accounts) && cachedTokenmaxxingState.accounts.length > 0
       ? cachedTokenmaxxingState.accounts
@@ -4360,6 +4363,7 @@
       claudeAccounts.length +
       aistudioAccounts.length +
       opencodeAccounts.length +
+      freebuffAccounts.length +
       chatgptAccounts.length +
       tmAccounts.length;
     if (totalAccounts > 0) {
@@ -4370,6 +4374,7 @@
     for (const acct of claudeAccounts) list.appendChild(buildProviderAccountRow("claude", acct, opts));
     for (const acct of aistudioAccounts) list.appendChild(buildProviderAccountRow("aistudio", acct, opts));
     for (const acct of opencodeAccounts) list.appendChild(buildProviderAccountRow("opencode", acct, opts));
+    for (const acct of freebuffAccounts) list.appendChild(buildProviderAccountRow("freebuff", acct, opts));
     for (const acct of chatgptAccounts) list.appendChild(buildProviderAccountRow("chatgpt", acct, opts));
     for (const tmAcct of tmAccounts) list.appendChild(buildTokenmaxxingAccountRow(tmAcct, cachedTokenmaxxingState, opts));
     if (totalAccounts === 0) {
@@ -4890,6 +4895,7 @@
     const aistudioBtn = buildOAuthProviderButton("Sign in with AI Studio", GEMINI_LOGO_SVG, false);
     const chatgptBtn = buildOAuthProviderButton("Sign in with ChatGPT", OPENAI_LOGO_SVG, false);
     const opencodeBtn = buildOAuthProviderButton("Sign in with OpenCode", OPENCODE_LOGO_SVG, false);
+    const freebuffBtn = buildOAuthProviderButton("Sign in with Freebuff", FREEBUFF_LOGO_SVG, false);
     const minimaxBtn = buildOAuthProviderButton("Sign in with MiniMax", MINIMAX_LOGO_SVG, false);
     const tokenmaxxingBtn = buildOAuthProviderButton("Sign in with Tokenmaxxing", TOKENMAXXING_LOGO_SVG, false);
 
@@ -5049,6 +5055,7 @@
     btnCol.appendChild(aistudioBtn);
     btnCol.appendChild(chatgptBtn);
     btnCol.appendChild(opencodeBtn);
+    btnCol.appendChild(freebuffBtn);
     btnCol.appendChild(minimaxBtn);
     btnCol.appendChild(tokenmaxxingBtn);
     modal.appendChild(btnCol);
@@ -5057,6 +5064,48 @@
     modal.appendChild(googlePanel);
     modal.appendChild(chatgptPanel);
     modal.appendChild(opencodePanel);
+
+    const freebuffPanel = document.createElement("div");
+    freebuffPanel.style.display = "none";
+    freebuffPanel.style.flexDirection = "column";
+    freebuffPanel.style.gap = "8px";
+    freebuffPanel.style.marginTop = "10px";
+    const fbImportBtn = document.createElement("button");
+    fbImportBtn.type = "button";
+    fbImportBtn.className = "agy-btn-secondary";
+    fbImportBtn.style.width = "100%";
+    fbImportBtn.style.fontSize = "var(--text-sm, 12px)";
+    fbImportBtn.textContent = "Import ~/.config/manicode/credentials.json";
+    const fbKeyRow = document.createElement("div");
+    fbKeyRow.style.display = "flex";
+    fbKeyRow.style.gap = "6px";
+    const fbKeyLabel = document.createElement("input");
+    fbKeyLabel.type = "text";
+    fbKeyLabel.placeholder = "Label";
+    fbKeyLabel.style.width = "100px";
+    const fbKeyInput = document.createElement("input");
+    fbKeyInput.type = "password";
+    fbKeyInput.placeholder = "Codebuff / Freebuff token";
+    fbKeyInput.style.flex = "1";
+    const fbKeySaveBtn = document.createElement("button");
+    fbKeySaveBtn.type = "button";
+    fbKeySaveBtn.className = "agy-btn-secondary";
+    fbKeySaveBtn.textContent = "Save";
+    fbKeyRow.appendChild(fbKeyLabel);
+    fbKeyRow.appendChild(fbKeyInput);
+    fbKeyRow.appendChild(fbKeySaveBtn);
+    const fbOpenLink = document.createElement("a");
+    fbOpenLink.href = "https://codebuff.com/profile?tab=api-keys";
+    fbOpenLink.target = "_blank";
+    fbOpenLink.rel = "noopener noreferrer";
+    fbOpenLink.style.fontSize = "var(--text-xs, 11px)";
+    fbOpenLink.style.textDecoration = "underline";
+    fbOpenLink.textContent = "Get a Freebuff / Codebuff token";
+    freebuffPanel.appendChild(fbImportBtn);
+    freebuffPanel.appendChild(fbKeyRow);
+    freebuffPanel.appendChild(fbOpenLink);
+    modal.appendChild(freebuffPanel);
+
     modal.appendChild(regionRow);
 
     const codeBox = document.createElement("div");
@@ -5209,6 +5258,7 @@
       aistudioPanel.style.display = "none";
       chatgptPanel.style.display = "none";
       opencodePanel.style.display = "none";
+      freebuffPanel.style.display = "none";
       regionRow.style.display = "none";
       keyDetails.style.display = "none";
     };
@@ -5268,6 +5318,45 @@
       const open = opencodePanel.style.display === "flex";
       collapseProviderPanels();
       if (!open) opencodePanel.style.display = "flex";
+    });
+
+    freebuffBtn.addEventListener("click", () => {
+      const open = freebuffPanel.style.display === "flex";
+      collapseProviderPanels();
+      freebuffPanel.style.display = open ? "none" : "flex";
+    });
+
+    fbImportBtn.addEventListener("click", async () => {
+      showStatus("Importing Freebuff / Codebuff CLI credentials...");
+      try {
+        const res = await personaApiFetch("/_agy/providers/freebuff/accounts/import-cli", { method: "POST" });
+        cachedProvidersState = res;
+        showStatus("Imported Freebuff CLI credentials.");
+        if (onAdded) onAdded();
+      } catch (err) {
+        showStatus(String(err?.message || err), true);
+      }
+    });
+
+    fbKeySaveBtn.addEventListener("click", async () => {
+      const apiKey = String(fbKeyInput.value || "").trim();
+      if (!apiKey) {
+        showStatus("Paste a Freebuff / Codebuff token first.", true);
+        return;
+      }
+      showStatus("Saving Freebuff token and loading catalog...");
+      try {
+        const res = await personaApiFetch("/_agy/providers/freebuff/accounts/add-key", {
+          method: "POST",
+          body: { label: String(fbKeyLabel.value || "").trim(), apiKey },
+        });
+        cachedProvidersState = res;
+        fbKeyInput.value = "";
+        showStatus("Freebuff account saved.");
+        if (onAdded) onAdded();
+      } catch (err) {
+        showStatus(String(err?.message || err), true);
+      }
     });
 
     ocLoginBtn.addEventListener("click", async () => {
@@ -7488,6 +7577,9 @@
   const AISTUDIO_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(AISTUDIO_LOGO_SVG);
   const GEMINI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(GEMINI_LOGO_SVG);
   const OPENCODE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(OPENCODE_LOGO_SVG);
+  const FREEBUFF_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="freebuff" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none" style="display:block;width:14px;height:14px;"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg>';
+  const FREEBUFF_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(FREEBUFF_LOGO_SVG);
   const OPENAI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(OPENAI_LOGO_SVG);
   const DEEPSEEK_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(DEEPSEEK_LOGO_SVG);
   const QWEN_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(QWEN_LOGO_SVG);
@@ -7510,6 +7602,7 @@
     if (pid === "aistudio" || pid === "gemini") return "gemini";
     if (pid === "chatgpt" || pid === "openai") return "chatgpt";
     if (pid === "opencode") return "opencode";
+    if (pid === "freebuff") return "freebuff";
     if (pid === "minimax") return "minimax";
     return "";
   }
@@ -7532,6 +7625,8 @@
         return { logoSvg: OPENAI_LOGO_SVG, logoDataUri: OPENAI_LOGO_DATA_URI };
       case "opencode":
         return { logoSvg: OPENCODE_LOGO_SVG, logoDataUri: OPENCODE_LOGO_DATA_URI };
+      case "freebuff":
+        return { logoSvg: FREEBUFF_LOGO_SVG, logoDataUri: FREEBUFF_LOGO_DATA_URI };
       case "qwen":
         return { logoSvg: QWEN_LOGO_SVG, logoDataUri: QWEN_LOGO_DATA_URI };
       case "glm":
@@ -7884,6 +7979,10 @@
       gemini: { logoSvg: GEMINI_LOGO_SVG, logoDataUri: GEMINI_LOGO_DATA_URI },
       chatgpt: { logoSvg: typeof OPENAI_LOGO_SVG !== "undefined" ? OPENAI_LOGO_SVG : MINIMAX_LOGO_SVG, logoDataUri: typeof OPENAI_LOGO_DATA_URI !== "undefined" ? OPENAI_LOGO_DATA_URI : MINIMAX_LOGO_DATA_URI },
       opencode: { logoSvg: OPENCODE_LOGO_SVG, logoDataUri: OPENCODE_LOGO_DATA_URI },
+      freebuff: {
+        logoSvg: typeof FREEBUFF_LOGO_SVG !== "undefined" ? FREEBUFF_LOGO_SVG : OPENCODE_LOGO_SVG,
+        logoDataUri: typeof FREEBUFF_LOGO_DATA_URI !== "undefined" ? FREEBUFF_LOGO_DATA_URI : OPENCODE_LOGO_DATA_URI,
+      },
       deepseek: { logoSvg: typeof DEEPSEEK_LOGO_SVG !== "undefined" ? DEEPSEEK_LOGO_SVG : MINIMAX_LOGO_SVG, logoDataUri: typeof DEEPSEEK_LOGO_DATA_URI !== "undefined" ? DEEPSEEK_LOGO_DATA_URI : MINIMAX_LOGO_DATA_URI },
       qwen: { logoSvg: typeof QWEN_LOGO_SVG !== "undefined" ? QWEN_LOGO_SVG : OPENCODE_LOGO_SVG, logoDataUri: typeof QWEN_LOGO_DATA_URI !== "undefined" ? QWEN_LOGO_DATA_URI : OPENCODE_LOGO_DATA_URI },
       glm: { logoSvg: typeof GLM_LOGO_SVG !== "undefined" ? GLM_LOGO_SVG : OPENCODE_LOGO_SVG, logoDataUri: typeof GLM_LOGO_DATA_URI !== "undefined" ? GLM_LOGO_DATA_URI : OPENCODE_LOGO_DATA_URI },
@@ -10370,6 +10469,226 @@
         });
       }
     });
+    return card;
+  }
+
+  function buildFreebuffModelsCard() {
+    const card = document.createElement("div");
+    card.className = "agy-card agy-opencode-free-card";
+    card.setAttribute("data-agy-freebuff-card", "1");
+
+    const row = document.createElement("div");
+    row.className = "agy-opencode-free-row";
+
+    const meta = document.createElement("div");
+    meta.className = "agy-opencode-free-meta";
+
+    const head = document.createElement("div");
+    head.className = "agy-opencode-free-head";
+
+    const logo = document.createElement("span");
+    logo.className = "agy-persona-mod-logo";
+    logo.setAttribute("aria-hidden", "true");
+    logo.innerHTML = uniqueLogoSvg(FREEBUFF_LOGO_SVG);
+
+    const title = document.createElement("span");
+    title.className = "agy-persona-mod-title";
+    title.textContent = "Freebuff Models";
+
+    const statusPill = document.createElement("span");
+    statusPill.className = "agy-opencode-free-status";
+    statusPill.setAttribute("data-agy-freebuff-status", "1");
+
+    head.appendChild(logo);
+    head.appendChild(title);
+    head.appendChild(statusPill);
+
+    const summary = document.createElement("div");
+    summary.className = "agy-persona-mod-sub";
+    summary.setAttribute("data-agy-freebuff-summary", "1");
+
+    meta.appendChild(head);
+    meta.appendChild(summary);
+
+    const actions = document.createElement("div");
+    actions.className = "agy-opencode-actions";
+
+    const refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "agy-btn agy-btn--subtle agy-opencode-action-btn";
+    refreshBtn.textContent = "Refresh";
+
+    const top5Btn = document.createElement("button");
+    top5Btn.type = "button";
+    top5Btn.className = "agy-btn agy-btn--subtle agy-opencode-action-btn";
+    top5Btn.textContent = "Top 5";
+
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "agy-btn agy-btn--subtle agy-opencode-action-btn";
+    clearBtn.textContent = "Clear";
+
+    actions.appendChild(refreshBtn);
+    actions.appendChild(top5Btn);
+    actions.appendChild(clearBtn);
+
+    row.appendChild(meta);
+    row.appendChild(actions);
+    card.appendChild(row);
+
+    const filterInput = document.createElement("input");
+    filterInput.type = "search";
+    filterInput.className = "agy-input agy-opencode-filter-input";
+    filterInput.placeholder = "Filter Freebuff models...";
+    filterInput.setAttribute("aria-label", "Filter Freebuff models");
+    filterInput.setAttribute("data-agy-freebuff-filter", "1");
+    card.appendChild(filterInput);
+
+    const checklistEl = document.createElement("div");
+    checklistEl.className = "agy-opencode-checklist";
+    checklistEl.setAttribute("data-agy-freebuff-checklist", "1");
+    checklistEl.setAttribute("role", "group");
+    checklistEl.setAttribute("aria-label", "Freebuff models");
+    card.appendChild(checklistEl);
+
+    let filterQuery = "";
+    let saveInFlight = false;
+
+    const getModels = () => {
+      const fb = cachedProvidersState?.freebuff || cachedPersonaState?.providers?.freebuff;
+      const list = Array.isArray(fb?.allModels) ? fb.allModels : Array.isArray(fb?.catalog) ? fb.catalog : [];
+      return list.filter((m) => m && (m.id || m.key));
+    };
+
+    const getEnabledSet = () => {
+      const fb = cachedProvidersState?.freebuff || cachedPersonaState?.providers?.freebuff;
+      const enabled = Array.isArray(fb?.enabledModels)
+        ? fb.enabledModels
+        : Array.isArray(cachedPersonaState?.freebuffEnabledModels)
+          ? cachedPersonaState.freebuffEnabledModels
+          : [];
+      return new Set(enabled.map((id) => String(id)));
+    };
+
+    const saveEnabled = async (nextIds) => {
+      if (saveInFlight) return;
+      saveInFlight = true;
+      try {
+        const res = await personaApiFetch("/_agy/providers/freebuff/enabled-models", {
+          method: "POST",
+          body: { enabledModels: nextIds },
+        });
+        if (res?.freebuff) cachedProvidersState = res;
+        if (cachedPersonaState && res?.freebuff) {
+          cachedPersonaState = {
+            ...cachedPersonaState,
+            freebuffEnabledModels: res.freebuff.enabledModels,
+            freebuffAllModels: res.freebuff.allModels,
+            freebuffModels: res.freebuff.models,
+          };
+        }
+        renderList();
+      } catch {} finally {
+        saveInFlight = false;
+      }
+    };
+
+    const renderList = () => {
+      const models = getModels();
+      const enabledSet = getEnabledSet();
+      const fb = cachedProvidersState?.freebuff || cachedPersonaState?.providers?.freebuff;
+      const source = fb?.catalogSource === "server" ? "live catalog" : "fallback catalog";
+      statusPill.textContent = `${enabledSet.size} on`;
+      summary.textContent = fb?.connected
+        ? `${models.length} models (${source})`
+        : `${models.length} models (${source}; sign in to call)`;
+
+      const q = String(filterQuery || "").trim().toLowerCase();
+      const filtered = q
+        ? models.filter((m) => {
+            const hay = `${m.id || m.key || ""} ${m.displayName || m.name || ""} ${m.tagline || m.description || ""}`.toLowerCase();
+            return hay.includes(q);
+          })
+        : models;
+
+      checklistEl.replaceChildren();
+      if (filtered.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-persona-mod-sub";
+        empty.style.padding = "8px 10px";
+        empty.textContent = q ? "No Freebuff models match your filter." : "No Freebuff models loaded yet.";
+        checklistEl.appendChild(empty);
+        return;
+      }
+      for (const m of filtered) {
+        const id = String(m.key || m.id || "");
+        const checked = enabledSet.has(id);
+        const item = document.createElement("label");
+        item.className = "agy-opencode-model-row";
+        item.dataset.checked = checked ? "true" : "false";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.className = "agy-opencode-model-check";
+        cb.checked = checked;
+        cb.addEventListener("change", () => {
+          const next = getEnabledSet();
+          if (cb.checked) next.add(id);
+          else next.delete(id);
+          void saveEnabled(Array.from(next));
+        });
+        const icon = document.createElement("span");
+        icon.className = "agy-opencode-model-icon";
+        icon.innerHTML = uniqueLogoSvg(pickModelLogoSvg("freebuff", id, FREEBUFF_LOGO_SVG));
+        const textWrap = document.createElement("div");
+        textWrap.style.minWidth = "0";
+        textWrap.style.flex = "1";
+        const nameEl = document.createElement("div");
+        nameEl.style.fontSize = "12px";
+        nameEl.style.fontWeight = "500";
+        nameEl.textContent = m.displayName || m.name || id;
+        const subEl = document.createElement("div");
+        subEl.className = "agy-persona-mod-sub";
+        subEl.style.fontSize = "11px";
+        const parts = [];
+        if (m.tagline || m.description) parts.push(m.tagline || m.description);
+        if (m.premium) parts.push("premium");
+        if (Array.isArray(m.efforts) && m.efforts.length > 0) parts.push(`efforts: ${m.efforts.join("/")}`);
+        subEl.textContent = parts.join(" | ");
+        textWrap.appendChild(nameEl);
+        if (subEl.textContent) textWrap.appendChild(subEl);
+        item.appendChild(cb);
+        item.appendChild(icon);
+        item.appendChild(textWrap);
+        checklistEl.appendChild(item);
+      }
+    };
+
+    filterInput.addEventListener("input", () => {
+      filterQuery = filterInput.value || "";
+      renderList();
+    });
+    refreshBtn.addEventListener("click", async () => {
+      refreshBtn.disabled = true;
+      try {
+        const res = await personaApiFetch("/_agy/providers/freebuff/refresh-catalog", { method: "POST" });
+        if (res?.freebuff) cachedProvidersState = res;
+        renderList();
+      } catch {} finally {
+        refreshBtn.disabled = false;
+      }
+    });
+    top5Btn.addEventListener("click", () => {
+      const top5 = getModels().slice(0, 5).map((m) => String(m.key || m.id || ""));
+      void saveEnabled(top5);
+    });
+    clearBtn.addEventListener("click", () => {
+      void saveEnabled([]);
+    });
+
+    renderList();
+    if (!cachedProvidersState) {
+      void ensureProvidersStateLoaded().then(() => renderList());
+    }
     return card;
   }
 
@@ -14022,6 +14341,15 @@ html.agy-custom-theme-active .agy-btn-primary {
           existing.appendChild(ocCard);
         }
       }
+      if (typeof buildFreebuffModelsCard === "function" && !existing.querySelector?.('[data-agy-freebuff-card="1"]')) {
+        const fbCard = buildFreebuffModelsCard();
+        const sysCard = existing.querySelector?.('[data-agy-sysprompt-card="1"]');
+        if (sysCard && sysCard.parentElement === existing) {
+          existing.insertBefore(fbCard, sysCard);
+        } else {
+          existing.appendChild(fbCard);
+        }
+      }
       stampSettingsHost(info.contentPane, "panel");
       return;
     }
@@ -14033,6 +14361,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     if (typeof buildOpencodeFreeModelsCard === "function") {
       panel.appendChild(buildOpencodeFreeModelsCard());
+    }
+    if (typeof buildFreebuffModelsCard === "function") {
+      panel.appendChild(buildFreebuffModelsCard());
     }
     panel.appendChild(buildSystemPromptsCard());
     insertPanelIntoNativeSettingsColumn(info.contentPane, panel, MODELS_HEADER_TITLES);

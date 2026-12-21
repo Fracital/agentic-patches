@@ -1711,6 +1711,26 @@ function buildPersonaVariants(personas, minimaxCatalog, options = {}) {
       displayName: `${baseName} (Native Agent)`,
     });
   }
+  const freebuffCatalog = Array.isArray(options?.freebuffCatalog) ? options.freebuffCatalog : [];
+  for (const model of freebuffCatalog) {
+    const modelId = String(model?.id || model?.key || "").trim();
+    if (!modelId) continue;
+    const modelLabel = String(model?.displayName || model?.name || modelId).trim();
+    variants.push({
+      id: `raw@freebuff:${modelId}`,
+      personaId: "raw",
+      personaName: modelLabel,
+      backend: "freebuff",
+      modelId,
+      modelLabel,
+      contextWindow: Number(model?.contextWindow) || 200000,
+      maxOutput: Number(model?.maxOutput) || 65536,
+      supportsImages: Boolean(model?.multimodal),
+      isFree: !model?.premium,
+      providerKey: "freebuff",
+      displayName: modelLabel,
+    });
+  }
   return variants;
 }
 
@@ -1813,6 +1833,10 @@ function parseVariantId(variantId) {
   const cgMatch = raw.match(/^([^@]+)@chatgpt:(.+)$/i);
   if (cgMatch) {
     return { personaId: cgMatch[1].trim(), backend: "chatgpt", modelId: cgMatch[2].trim() };
+  }
+  const fbMatch = raw.match(/^([^@]+)@freebuff:(.+)$/i);
+  if (fbMatch) {
+    return { personaId: fbMatch[1].trim(), backend: "freebuff", modelId: fbMatch[2].trim() };
   }
   return null;
 }

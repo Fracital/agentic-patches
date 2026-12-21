@@ -1,0 +1,905 @@
+"use strict";
+
+const crypto = require("crypto");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const FREEBUFF_DEFAULT_BASE_URL = "https://codebuff.com";
+const FREEBUFF_MODEL_CATALOG_PATH = "/api/v1/freebuff/models";
+const FREEBUFF_DEVICE_KEYS_PATH = "/api/v1/freebuff/device-keys";
+const FREEBUFF_SESSION_ADMISSION_PATH = "/api/v1/freebuff/session/admission";
+const FREEBUFF_SESSION_PATH = "/api/v1/freebuff/session";
+const FREEBUFF_CHAT_COMPLETIONS_PATH = "/api/v1/chat/completions";
+
+const FREEBUFF_CLIENT_HEADER = "x-freebuff-client";
+const FREEBUFF_CLIENT_VERSION_HEADER = "x-freebuff-client-version";
+const FREEBUFF_CLIENT_ENV_HEADER = "x-freebuff-env";
+const FREEBUFF_TIMEZONE_HEADER = "x-fb-timezone";
+const FREEBUFF_CATALOG_PROTOCOL_HEADER = "x-freebuff-catalog-protocol";
+const FREEBUFF_CATALOG_PROTOCOL_VERSION = "1";
+const FREEBUFF_CATALOG_FETCH_HEADER = "x-freebuff-catalog-fetch";
+const FREEBUFF_DEVICE_KEY_HEADER = "x-freebuff-device-key";
+const FREEBUFF_DEVICE_TIMESTAMP_HEADER = "x-freebuff-device-ts";
+const FREEBUFF_DEVICE_SIGNATURE_HEADER = "x-freebuff-device-sig";
+const FREEBUFF_INSTANCE_HEADER = "x-freebuff-instance-id";
+const FREEBUFF_MODEL_HEADER = "x-freebuff-model";
+const FREEBUFF_MULTI_SESSION_HEADER = "x-freebuff-multi-session";
+const FREEBUFF_PURCHASE_CONTINUITY_HEADER = "x-freebuff-purchase-continuity";
+const FREEBUFF_WALLET_SPEND_LIMIT_HEADER = "x-freebuff-wallet-spend-limit";
+const FREEBUFF_DESKTOP_ATTEMPT_HEADER = "x-freebuff-desktop-attempt-id";
+const FREEBUFF_CLI_CLAIM_PREFIX = "cli:";
+const FREEBUFF_CATALOG_CLIENT_CLI = "cli";
+const FREEBUFF_CLI_VERSION = "1.0.0";
+const FREEBUFF_CATALOG_STALE_ERROR = "freebuff_catalog_stale";
+
+// Compiled fallback rows mirror common/src/constants/freebuff-models.ts so the
+// catalog view stays useful before sign-in or when the server is unreachable.
+const FREEBUFF_FALLBACK_CATALOG = [
+  {
+    key: "google/gemini-3.8-flash",
+    id: "google/gemini-3.8-flash",
+    handle: "google/gemini-3.8-flash",
+    displayName: "Gemini 3.8 Flash",
+    tagline: "Fast multimodal coding model",
+    availability: "always",
+    premium: false,
+    multimodal: true,
+    reasoningEffort: "medium",
+    efforts: ["low", "medium", "high"],
+    defaultEffort: "medium",
+  },
+  {
+    key: "google/gemini-4-argon",
+    id: "google/gemini-4-argon",
+    handle: "google/gemini-4-argon",
+    displayName: "Gemini 4 Argon",
+    tagline: "Frontier reasoning and coding",
+    availability: "always",
+    premium: true,
+    multimodal: true,
+    reasoningEffort: "medium",
+    efforts: ["low", "medium", "high"],
+    defaultEffort: "medium",
+  },
+  {
+    key: "openai/gpt-6.1-sol",
+    id: "openai/gpt-6.1-sol",
+    handle: "openai/gpt-6.1-sol",
+    displayName: "GPT-6.1 Sol",
+    tagline: "High-capability coding model",
+    availability: "always",
+    premium: true,
+    multimodal: true,
+    reasoningEffort: "medium",
+    efforts: ["low", "medium", "high"],
+    defaultEffort: "medium",
+  },
+  {
+    key: "openai/gpt-6.1-terra",
+    id: "openai/gpt-6.1-terra",
+    handle: "openai/gpt-6.1-terra",
+    displayName: "GPT-6.1 Terra",
+    tagline: "Deep planning and editing",
+    availability: "always",
+    premium: true,
+    multimodal: true,
+    reasoningEffort: "medium",
+    efforts: ["low", "medium", "high"],
+    defaultEffort: "medium",
+  },
+  {
+    key: "openai/gpt-6-luna",
+    id: "openai/gpt-6-luna",
+    handle: "openai/gpt-6-luna",
+    displayName: "GPT-6 Luna",
+    tagline: "Balanced everyday coding model",
+    availability: "always",
+    premium: false,
+    multimodal: true,
+    reasoningEffort: "medium",
+    efforts: ["low", "medium", "high"],
+    defaultEffort: "medium",
+  },
+  {
+    key: "anthropic/claude-opus-5.5",
+    id: "anthropic/claude-opus-5.5",
+    handle: "anthropic/claude-opus-5.5",
+    displayName: "Claude Opus 5.5",
+    tagline: "Flagship Anthropic reasoning model",
+    availability: "always",
+    premium: true,
+    multimodal: true,
+    reasoningEffort: "medium",
+    efforts: ["low", "medium", "high"],
+    defaultEffort: "medium",
+  },
+  {
+    key: "anthropic/claude-sonnet-5",
+    id: "anthropic/claude-sonnet-5",
+    handle: "anthropic/claude-sonnet-5",
+    displayName: "Claude Sonnet 5",
+    tagline: "Fast Anthropic coding model",
+    availability: "always",
+    premium: true,
+    multimodal: true,
+    reasoningEffort: "medium",
+    efforts: ["low", "medium", "high"],
+    defaultEffort: "medium",
+  },
+  {
+    key: "z-ai/glm-5.3-flash",
+    id: "z-ai/glm-5.3-flash",
+    handle: "z-ai/glm-5.3-flash",
+    displayName: "GLM 5.3 Flash",
+    tagline: "Low-latency coding model",
+    availability: "always",
+    premium: false,
+    multimodal: false,
+    reasoningEffort: "high",
+    efforts: ["low", "medium", "high", "max"],
+    defaultEffort: "high",
+  },
+  {
+    key: "z-ai/glm-5.3",
+    id: "z-ai/glm-5.3",
+    handle: "z-ai/glm-5.3",
+    displayName: "GLM 5.3",
+    tagline: "General coding and analysis",
+    availability: "always",
+    premium: false,
+    multimodal: false,
+  },
+  {
+    key: "qwen/qwen3.8-max-prime",
+    id: "qwen/qwen3.8-max-prime",
+    handle: "qwen/qwen3.8-max-prime",
+    displayName: "Qwen3.8 Max Prime",
+    tagline: "High-accuracy Qwen model",
+    availability: "always",
+    premium: true,
+    multimodal: false,
+  },
+  {
+    key: "qwen/qwen3.8-flash",
+    id: "qwen/qwen3.8-flash",
+    handle: "qwen/qwen3.8-flash",
+    displayName: "Qwen3.8 Flash",
+    tagline: "Fast Qwen coding model",
+    availability: "always",
+    premium: false,
+    multimodal: false,
+  },
+  {
+    key: "minimax/minimax-m3",
+    id: "minimax/minimax-m3",
+    handle: "minimax/minimax-m3",
+    displayName: "MiniMax M3",
+    tagline: "Fast agentic coding",
+    availability: "always",
+    premium: false,
+    multimodal: false,
+  },
+  {
+    key: "crof/kimi-k3-eco",
+    id: "crof/kimi-k3-eco",
+    handle: "crof/kimi-k3-eco",
+    displayName: "Kimi K3",
+    tagline: "Long-context reasoning model",
+    availability: "always",
+    premium: false,
+    multimodal: false,
+  },
+];
+
+function base64UrlEncode(buf) {
+  return Buffer.from(buf)
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+function base64UrlDecode(str) {
+  const b64 = String(str || "").replace(/-/g, "+").replace(/_/g, "/");
+  return Buffer.from(b64 + "=".repeat((4 - (b64.length % 4)) % 4), "base64");
+}
+
+function bodySha256Hex(body) {
+  if (body === null || body === undefined) {
+    return crypto.createHash("sha256").update("").digest("hex");
+  }
+  const buf = typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body);
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+function freebuffDeviceSignaturePayload({ method, pathname, timestampMs, bodySha256, fetchId }) {
+  return [
+    "freebuff-device-v1",
+    String(method || "GET").toUpperCase(),
+    String(pathname || "/"),
+    String(timestampMs),
+    String(bodySha256 || ""),
+    fetchId ? String(fetchId) : "",
+  ].join("\n");
+}
+
+function writeJsonAtomic0600(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+  try {
+    if (process.platform !== "win32") fs.chmodSync(tmp, 0o600);
+  } catch {}
+  fs.renameSync(tmp, filePath);
+}
+
+function readJsonOrNull(filePath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildFreebuffEnvHeader() {
+  const ci = process.env.CI ? "1" : "0";
+  const ssh = process.env.SSH_CONNECTION || process.env.SSH_CLIENT ? "1" : "0";
+  const tls = process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0" ? "0" : "1";
+  const px = process.env.HTTPS_PROXY || process.env.HTTP_PROXY ? "env" : "none";
+  return `v1;in=1;out=1;tp=none;term=1;ct=1;sz=120x40;ci=${ci};ssh=${ssh};l=1;p=shell;g=terminal;osc=0;tzo=0;px=${px};tls=${tls};ca=0`;
+}
+
+function getLocalTimeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+function normalizeBaseUrl(raw) {
+  const trimmed = String(raw || "").trim().replace(/\/+$/g, "");
+  return trimmed || FREEBUFF_DEFAULT_BASE_URL;
+}
+
+function normalizeFreebuffEnabledModels(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const id = String(item || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+function normalizeCatalogRow(row) {
+  if (!row || typeof row !== "object") return null;
+  const key = String(row.key || row.id || "").trim();
+  const handle = String(row.handle || row.id || key).trim();
+  if (!key || !handle) return null;
+  return {
+    key,
+    id: key,
+    handle,
+    displayName: String(row.displayName || row.label || key).trim(),
+    tagline: String(row.tagline || row.description || "").trim(),
+    availability: String(row.availability || "always"),
+    premium: Boolean(row.premium),
+    multimodal: Boolean(row.multimodal),
+    reasoningEffort: row.reasoningEffort ? String(row.reasoningEffort) : "",
+    efforts: Array.isArray(row.efforts) ? row.efforts.map((e) => String(e)) : [],
+    defaultEffort: row.defaultEffort ? String(row.defaultEffort) : "",
+    badges: Array.isArray(row.badges) ? row.badges : [],
+    placement: row.placement && typeof row.placement === "object" ? row.placement : null,
+  };
+}
+
+function readFreebuffCliCredentials(credPath = null) {
+  const home = os.homedir();
+  const candidates = credPath
+    ? [credPath]
+    : [
+        process.env.FREEBUFF_CONFIG_DIR
+          ? path.join(process.env.FREEBUFF_CONFIG_DIR, "credentials.json")
+          : null,
+        path.join(home, ".config", "manicode", "credentials.json"),
+        path.join(home, ".config", "freebuff", "credentials.json"),
+        path.join(home, ".config", "codebuff", "credentials.json"),
+      ].filter(Boolean);
+
+  for (const file of candidates) {
+    const parsed = readJsonOrNull(file);
+    if (!parsed) continue;
+    const directToken = typeof parsed.authToken === "string" ? parsed.authToken.trim() : "";
+    if (directToken) {
+      return {
+        apiKey: directToken,
+        email: String(parsed.email || ""),
+        name: String(parsed.name || ""),
+        userId: String(parsed.id || ""),
+        source: file,
+      };
+    }
+    const preferred = parsed.default || Object.values(parsed).find((v) => v && typeof v === "object" && v.authToken);
+    if (preferred && typeof preferred === "object" && String(preferred.authToken || "").trim()) {
+      return {
+        apiKey: String(preferred.authToken).trim(),
+        email: String(preferred.email || ""),
+        name: String(preferred.name || ""),
+        userId: String(preferred.id || ""),
+        source: file,
+      };
+    }
+  }
+  const envKey = String(process.env.CODEBUFF_API_KEY || "").trim();
+  if (envKey) {
+    return { apiKey: envKey, email: "", name: "", userId: "", source: "CODEBUFF_API_KEY" };
+  }
+  return null;
+}
+
+class FreebuffDeviceSigner {
+  constructor({ deviceKeyPath, fetchImpl = fetch, now = () => Date.now() }) {
+    this.deviceKeyPath = deviceKeyPath;
+    this.fetchImpl = fetchImpl;
+    this.now = now;
+    this.record = null;
+    this.registerCooldowns = new Map();
+  }
+
+  loadOrCreateRecord() {
+    if (this.record) return this.record;
+    const parsed = readJsonOrNull(this.deviceKeyPath);
+    if (parsed && parsed.version === 1 && parsed.publicKey && parsed.privateKey) {
+      this.record = {
+        version: 1,
+        publicKey: String(parsed.publicKey),
+        privateKey: String(parsed.privateKey),
+        registrations: parsed.registrations && typeof parsed.registrations === "object" ? { ...parsed.registrations } : {},
+      };
+      return this.record;
+    }
+    const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+    const spki = publicKey.export({ format: "der", type: "spki" });
+    const rawPub = spki.subarray(spki.length - 32);
+    const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" });
+    this.record = {
+      version: 1,
+      publicKey: base64UrlEncode(rawPub),
+      privateKey: base64UrlEncode(pkcs8),
+      registrations: {},
+    };
+    writeJsonAtomic0600(this.deviceKeyPath, this.record);
+    return this.record;
+  }
+
+  scopeKey(token, accountId, apiHost) {
+    const acct = accountId
+      ? `uid:${accountId}`
+      : `tok:${crypto.createHash("sha256").update(String(token || "")).digest("hex").slice(0, 16)}`;
+    return `${normalizeBaseUrl(apiHost)}|${acct}`;
+  }
+
+  forgetRegistration({ token, accountId, apiHost }) {
+    const rec = this.loadOrCreateRecord();
+    const key = this.scopeKey(token, accountId, apiHost);
+    if (rec.registrations[key]) {
+      delete rec.registrations[key];
+      writeJsonAtomic0600(this.deviceKeyPath, rec);
+    }
+  }
+
+  async ensureRegistered({ token, accountId, apiHost }) {
+    const rec = this.loadOrCreateRecord();
+    const scope = this.scopeKey(token, accountId, apiHost);
+    if (rec.registrations[scope]) return rec.registrations[scope];
+    const cooldownUntil = this.registerCooldowns.get(scope) || 0;
+    if (this.now() < cooldownUntil) return "";
+
+    const url = `${normalizeBaseUrl(apiHost)}${FREEBUFF_DEVICE_KEYS_PATH}`;
+    try {
+      const resp = await this.fetchImpl(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          [FREEBUFF_CLIENT_HEADER]: FREEBUFF_CATALOG_CLIENT_CLI,
+          [FREEBUFF_CLIENT_VERSION_HEADER]: FREEBUFF_CLI_VERSION,
+        },
+        body: JSON.stringify({ publicKey: rec.publicKey, client: FREEBUFF_CATALOG_CLIENT_CLI }),
+      });
+      if (!resp.ok) {
+        this.registerCooldowns.set(scope, this.now() + (resp.status === 404 || resp.status === 405 ? 3600_000 : 300_000));
+        return "";
+      }
+      const data = await resp.json().catch(() => null);
+      const keyId = String(data?.keyId || data?.id || "").trim();
+      if (!keyId) {
+        this.registerCooldowns.set(scope, this.now() + 300_000);
+        return "";
+      }
+      rec.registrations[scope] = keyId;
+      writeJsonAtomic0600(this.deviceKeyPath, rec);
+      return keyId;
+    } catch {
+      this.registerCooldowns.set(scope, this.now() + 300_000);
+      return "";
+    }
+  }
+
+  async headers({ token, accountId, apiHost }, { method, url, body = null, fetchId = null }, { register = true } = {}) {
+    try {
+      const rec = this.loadOrCreateRecord();
+      const scope = this.scopeKey(token, accountId, apiHost);
+      let keyId = rec.registrations[scope] || "";
+      if (!keyId && register) {
+        keyId = await this.ensureRegistered({ token, accountId, apiHost });
+      }
+      if (!keyId) return {};
+      const parsed = new URL(url);
+      const timestampMs = this.now();
+      const digest = bodySha256Hex(body);
+      const payload = freebuffDeviceSignaturePayload({
+        method,
+        pathname: parsed.pathname,
+        timestampMs,
+        bodySha256: digest,
+        fetchId,
+      });
+      const privKey = crypto.createPrivateKey({
+        key: base64UrlDecode(rec.privateKey),
+        format: "der",
+        type: "pkcs8",
+      });
+      const sig = crypto.sign(null, Buffer.from(payload, "utf8"), privKey);
+      return {
+        [FREEBUFF_DEVICE_KEY_HEADER]: keyId,
+        [FREEBUFF_DEVICE_TIMESTAMP_HEADER]: String(timestampMs),
+        [FREEBUFF_DEVICE_SIGNATURE_HEADER]: base64UrlEncode(sig),
+      };
+    } catch {
+      return {};
+    }
+  }
+}
+
+function createFreebuffProviderManager({
+  storePath,
+  deviceKeyPath,
+  cliCredentialsPath = null,
+  fetchImpl = fetch,
+  now = () => Date.now(),
+} = {}) {
+  const cfgDir = path.join(os.homedir(), ".config", "agentic-patches");
+  const resolvedStorePath = storePath || path.join(cfgDir, "freebuff-accounts.json");
+  const resolvedDeviceKeyPath = deviceKeyPath || path.join(cfgDir, "freebuff-device-key.json");
+  const signer = new FreebuffDeviceSigner({ deviceKeyPath: resolvedDeviceKeyPath, fetchImpl, now });
+  const catalogCacheByAccount = new Map();
+  const activeSessions = new Map();
+
+  function readStore() {
+    const parsed = readJsonOrNull(resolvedStorePath);
+    if (parsed && Array.isArray(parsed.accounts)) {
+      return {
+        version: 1,
+        activeId: typeof parsed.activeId === "string" ? parsed.activeId : "",
+        accounts: parsed.accounts.filter((a) => a && typeof a === "object" && a.id && a.apiKey),
+      };
+    }
+    return { version: 1, activeId: "", accounts: [] };
+  }
+
+  function writeStore(store) {
+    writeJsonAtomic0600(resolvedStorePath, {
+      version: 1,
+      activeId: store.activeId || "",
+      accounts: Array.isArray(store.accounts) ? store.accounts : [],
+    });
+  }
+
+  function makeAccountId(apiKey, email, userId) {
+    const seed = userId
+      ? `uid:${String(userId).trim().toLowerCase()}`
+      : email
+        ? `email:${String(email).trim().toLowerCase()}`
+        : `key:${crypto.createHash("sha256").update(String(apiKey || "")).digest("hex").slice(0, 16)}`;
+    return `fb_${crypto.createHash("md5").update(seed).digest("hex").slice(0, 12)}`;
+  }
+
+  function sanitizeAccount(acct, activeId) {
+    return {
+      id: acct.id,
+      label: acct.label || acct.name || acct.email || "Freebuff",
+      name: acct.name || "",
+      email: acct.email || "",
+      userId: acct.userId || "",
+      baseUrl: normalizeBaseUrl(acct.baseUrl),
+      authMode: acct.authMode || "api-key",
+      inPool: acct.inPool !== false,
+      active: acct.id === activeId,
+      cooldownUntilMs: Number(acct.cooldownUntilMs) || 0,
+      hasKey: Boolean(acct.apiKey),
+      updatedAtMs: Number(acct.updatedAtMs) || 0,
+    };
+  }
+
+  function getActiveCatalog(accountId = "") {
+    if (accountId && catalogCacheByAccount.has(accountId)) {
+      return catalogCacheByAccount.get(accountId);
+    }
+    for (const entry of catalogCacheByAccount.values()) {
+      if (entry && Array.isArray(entry.models) && entry.models.length > 0) return entry;
+    }
+    return {
+      models: FREEBUFF_FALLBACK_CATALOG.slice(),
+      fetchId: "",
+      refreshAtMs: 0,
+      source: "fallback",
+      updatedAtMs: 0,
+    };
+  }
+
+  function listAccounts() {
+    const store = readStore();
+    const activeId = store.activeId && store.accounts.some((a) => a.id === store.activeId)
+      ? store.activeId
+      : store.accounts[0]?.id || "";
+    const accounts = store.accounts.map((a) => sanitizeAccount(a, activeId));
+    const cat = getActiveCatalog(activeId);
+    return {
+      connected: accounts.some((a) => a.inPool !== false),
+      activeAccountId: activeId,
+      accounts,
+      catalog: cat.models,
+      fetchId: cat.fetchId || "",
+      catalogSource: cat.source || "fallback",
+      refreshAtMs: Number(cat.refreshAtMs) || 0,
+    };
+  }
+
+  function getRawAccount(accountId = "") {
+    const store = readStore();
+    if (accountId) {
+      return store.accounts.find((a) => a.id === accountId) || null;
+    }
+    const active = store.accounts.find((a) => a.id === store.activeId && a.inPool !== false);
+    if (active) return active;
+    return store.accounts.find((a) => a.inPool !== false) || store.accounts[0] || null;
+  }
+
+  function addAccount({ apiKey, email = "", name = "", userId = "", label = "", baseUrl = "", authMode = "api-key", setActive = true } = {}) {
+    const cleanKey = String(apiKey || "").trim();
+    if (!cleanKey) throw new Error("Freebuff / Codebuff API token is required.");
+    const store = readStore();
+    const id = makeAccountId(cleanKey, email, userId);
+    const entry = {
+      id,
+      apiKey: cleanKey,
+      email: String(email || "").trim(),
+      name: String(name || "").trim(),
+      userId: String(userId || "").trim(),
+      label: String(label || name || email || "Freebuff").trim(),
+      baseUrl: normalizeBaseUrl(baseUrl),
+      authMode: String(authMode || "api-key"),
+      inPool: true,
+      cooldownUntilMs: 0,
+      updatedAtMs: now(),
+    };
+    const idx = store.accounts.findIndex((a) => a.id === id || a.apiKey === cleanKey);
+    if (idx >= 0) {
+      store.accounts[idx] = { ...store.accounts[idx], ...entry, id: store.accounts[idx].id };
+      if (setActive || !store.activeId) store.activeId = store.accounts[idx].id;
+    } else {
+      store.accounts.push(entry);
+      if (setActive || !store.activeId) store.activeId = entry.id;
+    }
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function importFromCliCredentials() {
+    const creds = readFreebuffCliCredentials(cliCredentialsPath);
+    if (!creds || !creds.apiKey) {
+      throw new Error("No Freebuff/Codebuff credentials found in ~/.config/manicode/credentials.json or CODEBUFF_API_KEY.");
+    }
+    return addAccount({
+      apiKey: creds.apiKey,
+      email: creds.email,
+      name: creds.name,
+      userId: creds.userId,
+      label: creds.name || creds.email || "Freebuff CLI",
+      authMode: "oauth",
+      setActive: true,
+    });
+  }
+
+  function setActiveAccount(id) {
+    const store = readStore();
+    if (!store.accounts.some((a) => a.id === id)) {
+      throw new Error("Freebuff account not found.");
+    }
+    store.activeId = id;
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function setAccountInPool(id, inPool) {
+    const store = readStore();
+    const acct = store.accounts.find((a) => a.id === id);
+    if (!acct) throw new Error("Freebuff account not found.");
+    acct.inPool = Boolean(inPool);
+    if (acct.inPool) acct.cooldownUntilMs = 0;
+    acct.updatedAtMs = now();
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function removeAccount(id) {
+    const store = readStore();
+    store.accounts = store.accounts.filter((a) => a.id !== id);
+    if (store.activeId === id) {
+      store.activeId = store.accounts[0]?.id || "";
+    }
+    catalogCacheByAccount.delete(id);
+    for (const k of Array.from(activeSessions.keys())) {
+      if (k.startsWith(`${id}|`)) activeSessions.delete(k);
+    }
+    writeStore(store);
+    return listAccounts();
+  }
+
+  function setCooldown(id, untilMs) {
+    const store = readStore();
+    const acct = store.accounts.find((a) => a.id === id);
+    if (!acct) return;
+    acct.cooldownUntilMs = Math.max(0, Number(untilMs) || 0);
+    acct.updatedAtMs = now();
+    writeStore(store);
+  }
+
+  function getHandleForModel(accountId, modelKey) {
+    const cat = getActiveCatalog(accountId);
+    const clean = String(modelKey || "").replace(/^freebuff:/i, "").trim();
+    const row = cat.models.find((m) => m.key === clean || m.id === clean || m.handle === clean);
+    return {
+      row: row || null,
+      handle: row ? row.handle : clean,
+      fetchId: cat.fetchId || "",
+    };
+  }
+
+  async function refreshCatalog(accountId = "") {
+    const acct = getRawAccount(accountId);
+    if (!acct) {
+      return getActiveCatalog("");
+    }
+    const baseUrl = normalizeBaseUrl(acct.baseUrl);
+    const url = `${baseUrl}${FREEBUFF_MODEL_CATALOG_PATH}`;
+    const sigHeaders = await signer.headers(
+      { token: acct.apiKey, accountId: acct.userId, apiHost: baseUrl },
+      { method: "GET", url },
+      { register: catalogCacheByAccount.has(acct.id) }
+    );
+    const resp = await fetchImpl(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${acct.apiKey}`,
+        [FREEBUFF_CATALOG_PROTOCOL_HEADER]: FREEBUFF_CATALOG_PROTOCOL_VERSION,
+        [FREEBUFF_CLIENT_HEADER]: FREEBUFF_CATALOG_CLIENT_CLI,
+        [FREEBUFF_CLIENT_VERSION_HEADER]: FREEBUFF_CLI_VERSION,
+        [FREEBUFF_CLIENT_ENV_HEADER]: buildFreebuffEnvHeader(),
+        ...sigHeaders,
+      },
+    });
+    if (!resp.ok) {
+      const errBody = await resp.json().catch(() => null);
+      if (errBody?.error) {
+        signer.forgetRegistration({ token: acct.apiKey, accountId: acct.userId, apiHost: baseUrl });
+      }
+      return getActiveCatalog(acct.id);
+    }
+    const data = await resp.json().catch(() => null);
+    const rawRows = Array.isArray(data?.rows) ? data.rows : Array.isArray(data?.models) ? data.models : [];
+    const models = rawRows.map(normalizeCatalogRow).filter(Boolean);
+    if (models.length === 0) {
+      return getActiveCatalog(acct.id);
+    }
+    const entry = {
+      models,
+      fetchId: String(data?.fetchId || ""),
+      refreshAtMs: data?.refreshAt ? Date.parse(data.refreshAt) || 0 : 0,
+      source: "server",
+      updatedAtMs: now(),
+    };
+    catalogCacheByAccount.set(acct.id, entry);
+    return entry;
+  }
+
+  async function ensureSession(acct, modelKey, { forceRefresh = false } = {}) {
+    const sessKey = `${acct.id}|${modelKey}`;
+    const existing = activeSessions.get(sessKey);
+    if (existing && !forceRefresh && existing.expiresAtMs > now() + 60_000) {
+      return existing;
+    }
+    const baseUrl = normalizeBaseUrl(acct.baseUrl);
+    const url = `${baseUrl}${FREEBUFF_SESSION_ADMISSION_PATH}`;
+    const { handle, fetchId } = getHandleForModel(acct.id, modelKey);
+    const instanceId = `${FREEBUFF_CLI_CLAIM_PREFIX}${crypto.randomUUID()}`;
+    const attemptId = crypto.randomUUID();
+    const headers = {
+      Authorization: `Bearer ${acct.apiKey}`,
+      [FREEBUFF_TIMEZONE_HEADER]: getLocalTimeZone(),
+      [FREEBUFF_CLIENT_ENV_HEADER]: buildFreebuffEnvHeader(),
+      [FREEBUFF_CLIENT_HEADER]: FREEBUFF_CATALOG_CLIENT_CLI,
+      [FREEBUFF_CLIENT_VERSION_HEADER]: FREEBUFF_CLI_VERSION,
+      [FREEBUFF_MULTI_SESSION_HEADER]: "1",
+      [FREEBUFF_PURCHASE_CONTINUITY_HEADER]: "1",
+      [FREEBUFF_DESKTOP_ATTEMPT_HEADER]: attemptId,
+      [FREEBUFF_INSTANCE_HEADER]: instanceId,
+      [FREEBUFF_MODEL_HEADER]: handle,
+      [FREEBUFF_WALLET_SPEND_LIMIT_HEADER]: "session",
+      [FREEBUFF_CATALOG_PROTOCOL_HEADER]: FREEBUFF_CATALOG_PROTOCOL_VERSION,
+    };
+    if (fetchId) headers[FREEBUFF_CATALOG_FETCH_HEADER] = fetchId;
+    Object.assign(
+      headers,
+      await signer.headers(
+        { token: acct.apiKey, accountId: acct.userId, apiHost: baseUrl },
+        { method: "POST", url, fetchId },
+        { register: Boolean(fetchId) }
+      )
+    );
+    const resp = await fetchImpl(url, { method: "POST", headers });
+    const text = await resp.text().catch(() => "");
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {}
+
+    if (resp.status === 409 && json?.error === FREEBUFF_CATALOG_STALE_ERROR && !forceRefresh) {
+      await refreshCatalog(acct.id);
+      return ensureSession(acct, modelKey, { forceRefresh: true });
+    }
+    if (!resp.ok) {
+      const err = new Error(json?.message || json?.error || `Freebuff session admission failed (HTTP ${resp.status})`);
+      err.statusCode = resp.status;
+      err.code = json?.error || "";
+      err.detail = text;
+      throw err;
+    }
+    const expiresAtMs = json?.expiresAt
+      ? Date.parse(json.expiresAt) || now() + 50 * 60_000
+      : now() + (Number(json?.remainingMs) || 50 * 60_000);
+    const session = {
+      instanceId: String(json?.instanceId || instanceId),
+      fetchId,
+      handle,
+      expiresAtMs,
+    };
+    activeSessions.set(sessKey, session);
+    return session;
+  }
+
+  async function fetchChatCompletion(openAiBody, { accountId = "", modelKey = "", retryOnStale = true } = {}) {
+    const acct = getRawAccount(accountId);
+    if (!acct) {
+      const err = new Error("No Freebuff account configured.");
+      err.statusCode = 401;
+      throw err;
+    }
+    const baseUrl = normalizeBaseUrl(acct.baseUrl);
+    const targetKey = String(modelKey || openAiBody?.model || "").replace(/^freebuff:/i, "").trim();
+    const session = await ensureSession(acct, targetKey);
+    const payloadObj = {
+      ...openAiBody,
+      model: session.handle,
+      codebuff_metadata: {
+        ...(openAiBody?.codebuff_metadata && typeof openAiBody.codebuff_metadata === "object"
+          ? openAiBody.codebuff_metadata
+          : {}),
+        run_id: crypto.randomUUID(),
+        client_id: session.instanceId,
+        cost_mode: "free",
+      },
+    };
+    const serializedBody = JSON.stringify(payloadObj);
+    const url = `${baseUrl}${FREEBUFF_CHAT_COMPLETIONS_PATH}`;
+    const headers = {
+      Authorization: `Bearer ${acct.apiKey}`,
+      "Content-Type": "application/json",
+      [FREEBUFF_CLIENT_HEADER]: FREEBUFF_CATALOG_CLIENT_CLI,
+      [FREEBUFF_CLIENT_VERSION_HEADER]: FREEBUFF_CLI_VERSION,
+      [FREEBUFF_CLIENT_ENV_HEADER]: buildFreebuffEnvHeader(),
+      [FREEBUFF_TIMEZONE_HEADER]: getLocalTimeZone(),
+      [FREEBUFF_CATALOG_PROTOCOL_HEADER]: FREEBUFF_CATALOG_PROTOCOL_VERSION,
+      [FREEBUFF_INSTANCE_HEADER]: session.instanceId,
+    };
+    if (session.fetchId) headers[FREEBUFF_CATALOG_FETCH_HEADER] = session.fetchId;
+    Object.assign(
+      headers,
+      await signer.headers(
+        { token: acct.apiKey, accountId: acct.userId, apiHost: baseUrl },
+        { method: "POST", url, body: serializedBody, fetchId: session.fetchId },
+        { register: Boolean(session.fetchId) }
+      )
+    );
+    const resp = await fetchImpl(url, {
+      method: "POST",
+      headers,
+      body: serializedBody,
+    });
+    if (resp.status === 409 && retryOnStale) {
+      const text = await resp.clone().text().catch(() => "");
+      if (text.includes(FREEBUFF_CATALOG_STALE_ERROR)) {
+        await refreshCatalog(acct.id);
+        activeSessions.delete(`${acct.id}|${targetKey}`);
+        return fetchChatCompletion(openAiBody, {
+          accountId: acct.id,
+          modelKey: targetKey,
+          retryOnStale: false,
+        });
+      }
+    }
+    return { response: resp, account: acct, session };
+  }
+
+  return {
+    listAccounts,
+    getRawAccount,
+    addAccount,
+    importFromCliCredentials,
+    setActiveAccount,
+    setAccountInPool,
+    removeAccount,
+    setCooldown,
+    getActiveCatalog,
+    getHandleForModel,
+    refreshCatalog,
+    ensureSession,
+    fetchChatCompletion,
+    signer,
+    storePath: resolvedStorePath,
+    deviceKeyPath: resolvedDeviceKeyPath,
+  };
+}
+
+module.exports = {
+  FREEBUFF_DEFAULT_BASE_URL,
+  FREEBUFF_MODEL_CATALOG_PATH,
+  FREEBUFF_DEVICE_KEYS_PATH,
+  FREEBUFF_SESSION_ADMISSION_PATH,
+  FREEBUFF_SESSION_PATH,
+  FREEBUFF_CHAT_COMPLETIONS_PATH,
+  FREEBUFF_FALLBACK_CATALOG,
+  FREEBUFF_CLIENT_HEADER,
+  FREEBUFF_CLIENT_VERSION_HEADER,
+  FREEBUFF_CLIENT_ENV_HEADER,
+  FREEBUFF_TIMEZONE_HEADER,
+  FREEBUFF_CATALOG_PROTOCOL_HEADER,
+  FREEBUFF_CATALOG_PROTOCOL_VERSION,
+  FREEBUFF_CATALOG_FETCH_HEADER,
+  FREEBUFF_DEVICE_KEY_HEADER,
+  FREEBUFF_DEVICE_TIMESTAMP_HEADER,
+  FREEBUFF_DEVICE_SIGNATURE_HEADER,
+  FREEBUFF_INSTANCE_HEADER,
+  FREEBUFF_MODEL_HEADER,
+  FREEBUFF_MULTI_SESSION_HEADER,
+  FREEBUFF_PURCHASE_CONTINUITY_HEADER,
+  FREEBUFF_WALLET_SPEND_LIMIT_HEADER,
+  FREEBUFF_DESKTOP_ATTEMPT_HEADER,
+  FREEBUFF_CLI_CLAIM_PREFIX,
+  FREEBUFF_CATALOG_CLIENT_CLI,
+  FREEBUFF_CLI_VERSION,
+  FREEBUFF_CATALOG_STALE_ERROR,
+  freebuffDeviceSignaturePayload,
+  bodySha256Hex,
+  normalizeFreebuffEnabledModels,
+  readFreebuffCliCredentials,
+  FreebuffDeviceSigner,
+  createFreebuffProviderManager,
+};
