@@ -15544,7 +15544,71 @@ html.agy-custom-theme-active .agy-btn-primary {
   const DEBUG_ERROR_BAR_ATTR = "data-agy-debug-bar";
   const DEBUG_ERROR_POLL_MS = 3000;
   const DEBUG_ERROR_FETCH_THROTTLE_MS = 1500;
+  const DEBUG_ERROR_COPY_STALE_MS = 2000;
   const DEBUG_ERROR_COPY_RESET_MS = 1800;
+  const DEBUG_ERROR_SUBAGENT_UUID_RE =
+    /(?:^|[?&])(?:tab=subagent_convo__|subagent=)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[&#]|$)/i;
+  const DEBUG_ERROR_SUBAGENT_ATTR_RE =
+    /subagent_convo__([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+  const DEBUG_ERROR_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+  function resolveDebugConversationId(anchorEl = null) {
+    try {
+      let cur = anchorEl;
+      for (let depth = 0; cur && depth < 12; depth += 1) {
+        if (typeof cur.getAttribute === "function") {
+          for (const attr of ["data-subagent-id", "data-subagent-conversation-id"]) {
+            const val = cur.getAttribute(attr);
+            if (val) {
+              const m = String(val).match(DEBUG_ERROR_UUID_RE);
+              if (m) return m[0].toLowerCase();
+            }
+          }
+          for (const attr of [
+            "data-tab-id",
+            "data-conv-id",
+            "data-conversation-id",
+            "data-cascade-id",
+            "data-thread-id",
+            "data-testid",
+            "id",
+          ]) {
+            const val = attr === "id" ? cur.id : cur.getAttribute(attr);
+            if (val) {
+              const m = String(val).match(DEBUG_ERROR_SUBAGENT_ATTR_RE);
+              if (m) return m[1].toLowerCase();
+            }
+          }
+        }
+        cur = cur.parentElement;
+      }
+      const loc = typeof window !== "undefined" ? window.location : null;
+      if (loc) {
+        const searchRaw = String(loc.search || "");
+        if (searchRaw) {
+          let decodedSearch = searchRaw;
+          if (typeof decodeURIComponent === "function") {
+            try {
+              decodedSearch = decodeURIComponent(searchRaw);
+            } catch {}
+          }
+          const sm = decodedSearch.match(DEBUG_ERROR_SUBAGENT_UUID_RE);
+          if (sm) return sm[1].toLowerCase();
+        }
+        const hashRaw = String(loc.hash || "");
+        if (hashRaw) {
+          const hm = hashRaw.match(DEBUG_ERROR_SUBAGENT_ATTR_RE);
+          if (hm) return hm[1].toLowerCase();
+        }
+      }
+    } catch {}
+    if (typeof getActiveConversationId === "function") {
+      try {
+        return getActiveConversationId(anchorEl) || "";
+      } catch {}
+    }
+    return "";
+  }
   const DEBUG_ERROR_SKIP_ANCESTOR_SELECTOR =
     '.prose, .markdown, article, pre, code, textarea, input, select, [contenteditable="true"], [data-agy-debug-bar="1"], #agy-account-menu, #agy-browser-tabstrip, #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-setup-modal, #agy-add-account-modal';
   const DEBUG_ERROR_NESTED_CONTENT_SELECTOR = ".prose, .markdown, article";
@@ -15683,7 +15747,13 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
   }
 
-  function buildDebugCopyPayload({ surface = null, events = [], conversationId = "", now = Date.now() } = {}) {
+  function buildDebugCopyPayload({
+    surface = null,
+    events = [],
+    conversationId = "",
+    scopeFallback = false,
+    now = Date.now(),
+  } = {}) {
     const list = Array.isArray(events) ? events.filter((ev) => ev && typeof ev === "object") : [];
     const latest = list.length > 0 ? list[0] : null;
     const convId = String(conversationId || latest?.conversationId || "").trim();
@@ -15692,6 +15762,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       capturedAt: new Date(now).toISOString(),
       conversationId: convId,
       trajectoryId: trajId,
+      ...(scopeFallback ? { scopeFallback: true } : {}),
       surface: surface
         ? {
             kind: surface.kind || "error",
@@ -15775,7 +15846,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     let cachedEvents = [];
     let lastFetchAt = 0;
     let lastFetchConvId = "";
+    let lastScopeFallback = false;
     let fetchInFlight = null;
+    let fetchSeq = 0;
     let fetchError = "";
     let pollTimer = null;
     let targetSeq = 0;
@@ -15852,11 +15925,16 @@ html.agy-custom-theme-active .agy-btn-primary {
         copyBtn.addEventListener("click", async (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          const convId = typeof getActiveConversationId === "function" ? getActiveConversationId(entry.target) : "";
+          const convId = resolveDebugConversationId(entry.target);
+          const cacheAge = Date.now() - lastFetchAt;
+          if (cachedEvents.length === 0 || cacheAge > DEBUG_ERROR_COPY_STALE_MS || convId !== lastFetchConvId) {
+            await fetchDebugErrors({ force: true, anchorEl: entry.target });
+          }
           const text = formatDebugCopyText({
             surface: entry.surface,
             events: cachedEvents,
             conversationId: convId,
+            scopeFallback: lastScopeFallback,
           });
           const copied = await copyDebugTextToClipboard(text);
           if (entry.copyResetTimer) clearTimeout(entry.copyResetTimer);
@@ -16006,8 +16084,9 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
     };
 
-    const fetchDebugErrors = async ({ force = false } = {}) => {
-      const convId = typeof getActiveConversationId === "function" ? getActiveConversationId() : "";
+    const fetchDebugErrors = async ({ force = false, anchorEl = null } = {}) => {
+      const targetAnchor = anchorEl || activeEntries.keys().next().value || null;
+      const convId = resolveDebugConversationId(targetAnchor);
       const now = Date.now();
       if (!force && fetchInFlight) return fetchInFlight;
       if (!force && convId === lastFetchConvId && now - lastFetchAt < DEBUG_ERROR_FETCH_THROTTLE_MS) {
@@ -16015,24 +16094,37 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
       lastFetchAt = now;
       lastFetchConvId = convId;
+      const mySeq = ++fetchSeq;
 
       const run = (async () => {
         try {
           const qs = convId ? `?limit=25&conversationId=${encodeURIComponent(convId)}` : "?limit=25";
           let data = await personaApiFetch(`/_agy/debug-errors${qs}`);
           let events = Array.isArray(data?.events) ? data.events : [];
+          let usedScopeFallback = false;
           if (events.length === 0 && convId) {
             const globalData = await personaApiFetch("/_agy/debug-errors?limit=25");
-            if (Array.isArray(globalData?.events) && globalData.events.length > 0) {
+            if (Array.isArray(globalData?.events)) {
               events = globalData.events;
+              if (events.length > 0) {
+                usedScopeFallback = true;
+              }
             }
           }
-          cachedEvents = events;
-          fetchError = "";
+          if (mySeq === fetchSeq) {
+            cachedEvents = events;
+            lastScopeFallback = usedScopeFallback;
+            lastFetchAt = Date.now();
+            fetchError = "";
+          }
         } catch (err) {
-          fetchError = err && typeof err.message === "string" ? err.message : "unreachable";
+          if (mySeq === fetchSeq) {
+            fetchError = err && typeof err.message === "string" ? err.message : "unreachable";
+          }
         } finally {
-          fetchInFlight = null;
+          if (mySeq === fetchSeq) {
+            fetchInFlight = null;
+          }
           renderAllBars();
         }
         return cachedEvents;
@@ -16045,6 +16137,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       try {
         await personaApiFetch("/_agy/debug-errors", { method: "POST", body: { action: "clear" } });
         cachedEvents = [];
+        lastScopeFallback = false;
         fetchError = "";
       } catch (err) {
         fetchError = err && typeof err.message === "string" ? err.message : "clear failed";
@@ -16142,6 +16235,7 @@ html.agy-custom-theme-active .agy-btn-primary {
 
       let hasRetrySurface = false;
       let addedNew = false;
+      let surfaceTextChanged = false;
       for (const { target, surface } of found) {
         if (surface.kind === "retry") hasRetrySurface = true;
         let entry = activeEntries.get(target);
@@ -16160,13 +16254,20 @@ html.agy-custom-theme-active .agy-btn-primary {
           activeEntries.set(target, entry);
           addedNew = true;
         } else {
+          if (
+            entry.surface?.text !== surface.text ||
+            entry.surface?.kind !== surface.kind ||
+            entry.surface?.attempt !== surface.attempt
+          ) {
+            surfaceTextChanged = true;
+          }
           entry.surface = surface;
         }
         renderBar(entry);
       }
 
-      if (addedNew || cachedEvents.length === 0) {
-        void fetchDebugErrors({ force: addedNew });
+      if (addedNew || surfaceTextChanged || cachedEvents.length === 0) {
+        void fetchDebugErrors({ force: addedNew || surfaceTextChanged, anchorEl: found[0]?.target || null });
       }
       ensurePolling(hasRetrySurface);
     };

@@ -44,6 +44,7 @@ function createDebugHelpersHarness(overrides = {}) {
       ${block}
       return {
         DEBUG_ERROR_BAR_ATTR,
+        resolveDebugConversationId,
         classifyDebugErrorSurfaceText,
         redactDebugSecretsInString,
         redactDebugSecrets,
@@ -635,4 +636,216 @@ test("system prompt editor mounts exactly once under Models & Usage and never un
   api.setState({ modsTabActive: false, lastClickedSettingsTab: "models & usage" });
   assert.equal(api.isModelsPaneActive({ contentPane: modsView, siblingBtns: [modelsNavBtn] }), false);
   assert.equal(api.isModelsPaneActive(modelsInfo), false);
+});
+
+test("resolveDebugConversationId prefers subagent query param and pane attributes over parent conversation id", () => {
+  const parentId = "2411d36b-1111-2222-3333-444444444444";
+  const subagentId = "a5b3d88d-5555-6666-7777-888888888888";
+  const attrSubagentId = "2d744278-9999-aaaa-bbbb-cccccccccccc";
+  const { document, body } = createFakeDom();
+
+  const apiTab = createDebugHelpersHarness({
+    document,
+    decodeURIComponent,
+    window: {
+      location: {
+        pathname: `/chat/${parentId}`,
+        search: `?tab=subagent_convo__${subagentId.toUpperCase()}`,
+        hash: "",
+      },
+    },
+    getActiveConversationId: () => parentId,
+  });
+  assert.equal(apiTab.resolveDebugConversationId(null), subagentId);
+
+  const apiSubagentParam = createDebugHelpersHarness({
+    document,
+    decodeURIComponent,
+    window: {
+      location: {
+        pathname: `/chat/${parentId}`,
+        search: `?subagent=${subagentId}`,
+        hash: "",
+      },
+    },
+    getActiveConversationId: () => parentId,
+  });
+  assert.equal(apiSubagentParam.resolveDebugConversationId(null), subagentId);
+
+  const pane = document.createElement("div");
+  pane.setAttribute("data-tab-id", `subagent_convo__${attrSubagentId}`);
+  const inner = document.createElement("div");
+  pane.appendChild(inner);
+  body.appendChild(pane);
+  assert.equal(apiTab.resolveDebugConversationId(inner), attrSubagentId);
+});
+
+test("scoped debug-errors returning [] falls back to global query, populates payload, and sets scopeFallback: true", async () => {
+  const parentId = "2411d36b-1111-2222-3333-444444444444";
+  const subagentId = "a5b3d88d-5555-6666-7777-888888888888";
+  const { document, body } = createFakeDom();
+  const requests = [];
+  let copiedText = "";
+  const globalEvents = [
+    {
+      id: "evt-sub-1",
+      at: "2026-12-21T00:48:00.000Z",
+      conversationId: subagentId,
+      trajectoryId: "traj-sub-1",
+      provider: "minimax",
+      backend: "minimax",
+      model: "MiniMax-M4",
+      account: "pool-1",
+      statusCode: 429,
+      code: "MINIMAX_POOL_COOLDOWN",
+      error: "Rate limited",
+      detail: "HTTP 429 (1039) cooldown active",
+      phase: "request",
+      attempt: 2,
+      retryable: true,
+    },
+  ];
+
+  const api = createDebugHelpersHarness({
+    document,
+    decodeURIComponent,
+    window: {
+      location: {
+        pathname: `/chat/${parentId}`,
+        search: "",
+        hash: "",
+      },
+    },
+    navigator: {
+      clipboard: {
+        writeText: async (txt) => {
+          copiedText = txt;
+        },
+      },
+    },
+    getActiveConversationId: () => parentId,
+    personaApiFetch: async (apiPath) => {
+      requests.push(apiPath);
+      if (apiPath.includes(`conversationId=${parentId}`)) {
+        return { ok: true, count: 0, events: [] };
+      }
+      if (apiPath === "/_agy/debug-errors?limit=25") {
+        return { ok: true, count: globalEvents.length, events: globalEvents.slice() };
+      }
+      return { ok: true, count: 0, events: [] };
+    },
+  });
+
+  const banner = document.createElement("div");
+  banner.setAttribute("role", "alert");
+  banner.textContent = "Model unavailable, retrying in 8s (attempt 2/9)";
+  body.appendChild(banner);
+
+  const inspector = api.initDebugErrorInspector();
+  try {
+    inspector.scan();
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.deepEqual(requests, [
+      `/_agy/debug-errors?limit=25&conversationId=${parentId}`,
+      "/_agy/debug-errors?limit=25",
+    ]);
+
+    const bar = body.querySelector('[data-agy-debug-bar="1"]');
+    assert.ok(bar);
+    assert.match(bar.querySelector(".agy-debug-summary").textContent, /HTTP 429 \(MINIMAX_POOL_COOLDOWN\)/);
+
+    const copyBtn = bar.querySelector('[data-agy-debug-action="copy"]');
+    await copyBtn.click();
+    const parsed = JSON.parse(copiedText);
+    assert.equal(parsed.scopeFallback, true);
+    assert.equal(parsed.latest.code, "MINIMAX_POOL_COOLDOWN");
+    assert.equal(parsed.latest.conversationId, subagentId);
+    assert.equal(parsed.recentAttempts.length, 1);
+    assert.match(parsed.summary, /MINIMAX_POOL_COOLDOWN/);
+  } finally {
+    inspector.cleanup();
+  }
+});
+
+test("Copy Debug Info with empty cache fetches fresh events before writing to clipboard", async () => {
+  const convId = "a5b3d88d-5555-6666-7777-888888888888";
+  const { document, body } = createFakeDom();
+  const requests = [];
+  let copiedText = "";
+  let serveEvents = false;
+  const freshEvent = {
+    id: "evt-fresh-1",
+    at: "2026-12-21T00:48:30.000Z",
+    conversationId: convId,
+    trajectoryId: "traj-fresh-1",
+    provider: "minimax",
+    model: "MiniMax-M4",
+    account: "pool-2",
+    statusCode: 429,
+    code: "1039",
+    error: "Too many requests",
+    detail: "Quota exceeded on pool-2",
+    phase: "stream",
+    attempt: 4,
+    retryable: true,
+  };
+
+  const api = createDebugHelpersHarness({
+    document,
+    decodeURIComponent,
+    window: {
+      location: {
+        pathname: "/chat",
+        search: `?tab=subagent_convo__${convId}`,
+        hash: "",
+      },
+    },
+    navigator: {
+      clipboard: {
+        writeText: async (txt) => {
+          copiedText = txt;
+        },
+      },
+    },
+    getActiveConversationId: () => "2411d36b-1111-2222-3333-444444444444",
+    personaApiFetch: async (apiPath) => {
+      requests.push(apiPath);
+      if (!serveEvents) {
+        return { ok: true, count: 0, events: [] };
+      }
+      return { ok: true, count: 1, events: [freshEvent] };
+    },
+  });
+
+  const banner = document.createElement("div");
+  banner.setAttribute("role", "alert");
+  banner.textContent = "Model unavailable, retrying in 5s (attempt 4/9)";
+  body.appendChild(banner);
+
+  const inspector = api.initDebugErrorInspector();
+  try {
+    inspector.scan();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(inspector.getCachedEvents().length, 0);
+
+    // Now the proxy records a fresh event before the user clicks Copy Debug Info.
+    serveEvents = true;
+    const reqCountBeforeClick = requests.length;
+    const bar = body.querySelector('[data-agy-debug-bar="1"]');
+    const copyBtn = bar.querySelector('[data-agy-debug-action="copy"]');
+    await copyBtn.click();
+
+    assert.ok(requests.length > reqCountBeforeClick, "Expected on-demand fetch before clipboard write");
+    assert.equal(requests[reqCountBeforeClick], `/_agy/debug-errors?limit=25&conversationId=${convId}`);
+
+    const parsed = JSON.parse(copiedText);
+    assert.equal(parsed.conversationId, convId);
+    assert.equal(parsed.latest.id, "evt-fresh-1");
+    assert.equal(parsed.latest.statusCode, 429);
+    assert.equal(parsed.recentAttempts.length, 1);
+    assert.match(bar.querySelector(".agy-debug-summary").textContent, /HTTP 429 \(1039\)/);
+  } finally {
+    inspector.cleanup();
+  }
 });
