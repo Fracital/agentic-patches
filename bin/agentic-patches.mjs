@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig } from "../core/config.mjs";
+import { getConfigFilePath, loadConfig, writeJsonAtomic } from "../core/config.mjs";
 import { getAntigravityPatchDir, getConfigDir, getDataDir, getPlatform } from "../core/platform.mjs";
 import { getPromptSyncStatus, splitMarkdownSections, syncPrompts } from "../core/prompt-sync.mjs";
 import { auditStickers, ensureSticker, loadManifest, syncAllStickers } from "../core/stickers.mjs";
@@ -34,6 +34,7 @@ Usage:
   agentic-patches apply [--live-only] [--antigravity-only|--claude-only|--opencode-only] [--skip-ls]
   agentic-patches restore [--antigravity-only|--claude-only|--opencode-only]
   agentic-patches update [--check]
+  agentic-patches mods [status|off|on|enable <id>|disable <id>]
 
   agentic-patches sticker list
   agentic-patches sticker get <id|emoji|gif> [--out <path>]
@@ -231,6 +232,65 @@ async function cmdRestore(argv) {
   return 0;
 }
 
+const KNOWN_MOD_IDS = [
+  "accountSwitcher",
+  "neonModelLock",
+  "darcyIdentity",
+  "customTheme",
+  "snowEffect",
+  "onboardingBypass",
+  "instantSettings",
+  "multiMonitor",
+  "browserTabBar",
+  "tabAutocomplete",
+  "personaMod",
+  "tokenmaxxing",
+  "voiceAgent",
+];
+
+/** Read and edit the mod switches. With every mod off, Antigravity starts as stock after a restart. */
+async function cmdMods(argv) {
+  const file = getConfigFilePath();
+  let cfg = {};
+  try {
+    cfg = JSON.parse(fs.readFileSync(file, "utf8")) || {};
+  } catch {}
+  const mods = { ...(cfg.mods && typeof cfg.mods === "object" ? cfg.mods : {}) };
+  const sub = argv[0] || "status";
+  const id = argv[1];
+  const needId = () => {
+    if (!KNOWN_MOD_IDS.includes(id)) {
+      throw new Error(`Unknown mod "${id || ""}". Known: ${KNOWN_MOD_IDS.join(", ")}`);
+    }
+  };
+  if (sub === "off") {
+    for (const k of KNOWN_MOD_IDS) mods[k] = false;
+  } else if (sub === "on") {
+    for (const k of KNOWN_MOD_IDS) mods[k] = true;
+    delete cfg.patchesEnabled;
+  } else if (sub === "enable") {
+    needId();
+    mods[id] = true;
+  } else if (sub === "disable") {
+    needId();
+    mods[id] = false;
+  } else if (sub !== "status") {
+    throw new Error(`Unknown mods subcommand: ${sub}`);
+  }
+  if (sub !== "status") {
+    cfg.mods = mods;
+    writeJsonAtomic(file, cfg, 0o600);
+  }
+  const allOff = KNOWN_MOD_IDS.every((k) => mods[k] === false) || cfg.patchesEnabled === false;
+  for (const k of KNOWN_MOD_IDS) console.log(`${mods[k] === false ? "off" : "on "}  ${k}`);
+  console.log(
+    allOff
+      ? "\nPatches stand down at the next Antigravity restart (stock proxy, auth, model list)."
+      : "\nPatches stay active. Turn every mod off to run Antigravity as stock."
+  );
+  return 0;
+}
+
 async function cmdUpdate(argv) {
   if (argv.includes("--check")) {
     const check = await checkForUpdates();
@@ -421,6 +481,7 @@ async function main() {
   if (cmd === "apply") return cmdApply(rest);
   if (cmd === "restore") return cmdRestore(rest);
   if (cmd === "update") return cmdUpdate(rest);
+  if (cmd === "mods" || cmd === "mod") return cmdMods(rest);
   if (cmd === "sticker" || cmd === "stickers") return cmdSticker(rest);
   if (cmd === "prompt" || cmd === "prompts") return cmdPrompt(rest);
   if (cmd === "accounts" || cmd === "account") return cmdAccounts(rest);

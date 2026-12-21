@@ -2012,6 +2012,19 @@ const DECOUPLED_TOKEN_FILENAMES = [
   "jetski-standalone-oauth-token-unified",
 ];
 
+/**
+ * The language_server rewrites its token file to `{"token":null,"aicode_scope_sign_out_attempted_at":N}`
+ * after an auth failure. That object parses fine but holds no credential, so it must not be treated
+ * as a real login (it pinned devbox on the sign-in screen with has_token=false).
+ */
+function isSignedOutTokenStub(obj) {
+  if (!obj || typeof obj !== "object") return false;
+  const nested = obj.token;
+  const hasNested = nested && typeof nested === "object" && typeof nested.access_token === "string" && nested.access_token;
+  const hasFlat = typeof obj.access_token === "string" && obj.access_token;
+  return !hasNested && !hasFlat;
+}
+
 function ensureSingleDecoupledTokenFile(geminiDir, filename, force) {
   const tokenPath = path.join(geminiDir, filename);
   let existingParsed = null;
@@ -2032,7 +2045,7 @@ function ensureSingleDecoupledTokenFile(geminiDir, filename, force) {
     return { ok: true, action: "unchanged", path: tokenPath };
   }
 
-  if (hasExistingFile && existingParsed && typeof existingParsed === "object") {
+  if (hasExistingFile && existingParsed && typeof existingParsed === "object" && !isSignedOutTokenStub(existingParsed)) {
     if (!force) {
       return { ok: true, action: "existing-real", path: tokenPath };
     }
@@ -2057,6 +2070,87 @@ function ensureSingleDecoupledTokenFile(geminiDir, filename, force) {
   } catch (err) {
     return { ok: false, action: "error", error: String(err?.message || err), path: tokenPath };
   }
+}
+
+/**
+ * Put a real login back into ~/.gemini so a stock (unpatched) language_server can authenticate.
+ * Used when every mod is off: the proxy is not running, and the decoupled placeholder token would
+ * otherwise fail against Google and leave the app on the sign-in screen.
+ */
+function restoreStockSessionToken() {
+  const geminiDir = path.join(getHome(), ".gemini");
+  try {
+    if (fs.lstatSync(geminiDir).isSymbolicLink()) {
+      return { ok: true, action: "skip-symlink", files: [] };
+    }
+  } catch (err) {
+    if (err && err.code === "ENOENT") return { ok: true, action: "no-gemini-dir", files: [] };
+    return { ok: false, action: "error", error: String(err?.message || err), files: [] };
+  }
+
+  const needsReplacing = (file) => {
+    try {
+      const raw = fs.readFileSync(file, "utf8");
+      if (!raw.trim()) return true;
+      const parsed = JSON.parse(raw);
+      return isDecoupledSessionToken(parsed) || isSignedOutTokenStub(parsed);
+    } catch (err) {
+      return !err || err.code === "ENOENT" || err instanceof SyntaxError;
+    }
+  };
+  const targets = DECOUPLED_TOKEN_FILENAMES.map((n) => path.join(geminiDir, n)).filter(needsReplacing);
+  if (targets.length === 0) return { ok: true, action: "already-real", files: [] };
+
+  const profilesDir = getProfilesSnapshotDir();
+  const state = readJsonSafe(getAccountStateFile(), {}) || {};
+  const names = [];
+  if (typeof state.active_profile === "string" && state.active_profile) names.push(state.active_profile);
+  try {
+    for (const n of fs.readdirSync(profilesDir)) if (!names.includes(n)) names.push(n);
+  } catch {}
+
+  let real = null;
+  let from = "";
+  for (const name of names) {
+    const dir = path.join(profilesDir, name);
+    for (const fname of DECOUPLED_TOKEN_FILENAMES) {
+      const obj = readJsonSafe(path.join(dir, fname), null);
+      if (obj && !isDecoupledSessionToken(obj) && !isSignedOutTokenStub(obj)) {
+        real = obj;
+        from = `${name}/${fname}`;
+        break;
+      }
+    }
+    if (real) break;
+    const oauth = readJsonSafe(path.join(dir, "oauth_creds.json"), null);
+    if (oauth && typeof oauth.access_token === "string" && oauth.access_token && oauth.refresh_token) {
+      const expiryMs = Number(oauth.expiry_date) || Date.now();
+      real = {
+        token: {
+          access_token: oauth.access_token,
+          token_type: oauth.token_type || "Bearer",
+          refresh_token: oauth.refresh_token,
+          expiry: new Date(expiryMs).toISOString(),
+        },
+        auth_method: "consumer",
+        ...(typeof oauth.email === "string" && oauth.email ? { id_token_email: oauth.email } : {}),
+      };
+      from = `${name}/oauth_creds.json`;
+      break;
+    }
+  }
+  if (!real) return { ok: false, action: "no-real-credentials", files: [] };
+
+  const files = [];
+  for (const target of targets) {
+    try {
+      writeJsonAtomic(target, real, 0o600);
+      files.push(target);
+    } catch (err) {
+      return { ok: false, action: "error", error: String(err?.message || err), from, files };
+    }
+  }
+  return { ok: true, action: "restored", from, files };
 }
 
 function ensureDecoupledSessionToken(opts = {}) {
@@ -4405,6 +4499,15 @@ class AccountProxyManager {
       try {
         ensureDecoupledSessionToken({ force: false });
       } catch {}
+      // Re-heal after the language_server signs itself out, otherwise the UI stays on the sign-in screen.
+      if (!this.decoupledHealTimer) {
+        this.decoupledHealTimer = setInterval(() => {
+          try {
+            ensureDecoupledSessionToken({ force: false });
+          } catch {}
+        }, 15_000);
+        this.decoupledHealTimer.unref?.();
+      }
       this.scheduleRemoteSyncTimer();
       // Warm pooled quota cache immediately on startup so the first fetchAvailableModels
       // call reports pooled headroom without blocking cold sends.
@@ -4428,6 +4531,10 @@ class AccountProxyManager {
     if (this.remoteSyncTimer) {
       clearInterval(this.remoteSyncTimer);
       this.remoteSyncTimer = null;
+    }
+    if (this.decoupledHealTimer) {
+      clearInterval(this.decoupledHealTimer);
+      this.decoupledHealTimer = null;
     }
     const closeServer = (srv) =>
       new Promise((resolve) => {
@@ -13342,6 +13449,8 @@ module.exports = {
   DECOUPLED_SESSION_EMAIL,
   isDecoupledSessionToken,
   ensureDecoupledSessionToken,
+  restoreStockSessionToken,
+  isSignedOutTokenStub,
   modelFallback,
   ...modelFallback,
 };

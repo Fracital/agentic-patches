@@ -96,3 +96,21 @@ Regenerate the live Antigravity IDE screenshots in `docs/screenshots/` (requires
 ```sh
 node tests/capture-docs-screenshots.mjs
 ```
+
+## Running Antigravity as stock
+
+Turn every mod off to get unpatched behavior back:
+
+```
+agentic-patches mods off      # every mod off
+agentic-patches mods on       # every mod on
+agentic-patches mods disable personaMod
+agentic-patches mods status
+```
+
+After a restart with every mod off (or `"patchesEnabled": false` in `~/.config/agentic-patches/config.json`, or
+`AGY_PATCHES_DISABLED=1` in the environment), Antigravity runs without the live.js/live.css injection, the account
+proxy, the shared language server flags and the onboarding storage writes. At startup the patch also puts the active
+profile's real login back into `~/.gemini/jetski-standalone-oauth-token*` and removes persona models from
+`antigravity_state.pbtxt` (a backup is kept next to it), so the stock model picker and sign-in work.
+`AGY_PATCHES_DISABLED=0` forces the patches on.

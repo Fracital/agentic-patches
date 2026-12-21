@@ -20,6 +20,9 @@ exports.mergeCredentialBundles = mergeCredentialBundles;
 exports.syncRemoteAccountBundleFromClient = syncRemoteAccountBundleFromClient;
 exports.mergeAccountStatuses = mergeAccountStatuses;
 exports.__testApplyLivePatch = applyLivePatch;
+exports.isPatchesDisabled = isPatchesDisabled;
+exports.__stripPersonaCustomModels = stripPersonaCustomModels;
+exports.__resetPatchesGateForTests = resetPatchesGateForTests;
 exports.__testIsPatchableHubUrl = isPatchableHubUrl;
 
 const crypto = require("crypto");
@@ -49,6 +52,135 @@ const REMOTE_SYNC_HUB_PATH = path.join(PATCH_DIR, "remoteSyncHub.js");
 const MULTI_MONITOR_PATH = path.join(PATCH_DIR, "multiMonitor.js");
 const ECHO_SUPPRESS_TTL_MS = 2500;
 
+// Every mod id the Mods settings page can toggle. When all of them are false the patches stand down
+// completely so Antigravity runs as stock. tests/modsMapping.test.mjs keeps this in sync with live.js.
+const KNOWN_MODS = [
+  "accountSwitcher",
+  "neonModelLock",
+  "darcyIdentity",
+  "customTheme",
+  "snowEffect",
+  "onboardingBypass",
+  "instantSettings",
+  "multiMonitor",
+  "browserTabBar",
+  "tabAutocomplete",
+  "personaMod",
+  "tokenmaxxing",
+  "voiceAgent",
+];
+exports.__KNOWN_MODS = KNOWN_MODS;
+
+function resolveAgenticConfigFile() {
+  if (process.env.AGENTIC_PATCHES_CONFIG_DIR) {
+    return path.join(path.resolve(process.env.AGENTIC_PATCHES_CONFIG_DIR), "config.json");
+  }
+  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+  if (process.platform === "win32") {
+    return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "agentic-patches", "config.json");
+  }
+  if (process.platform === "darwin") {
+    return path.join(home, "Library", "Application Support", "agentic-patches", "config.json");
+  }
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "agentic-patches", "config.json");
+}
+
+/**
+ * Decide once per process whether the patches should do anything. The language_server spawn args and
+ * the account proxy cannot change after launch, so the answer is cached and a restart applies a change.
+ * Override with AGY_PATCHES_DISABLED=1 (force off) or =0 (force on).
+ */
+let patchesGateCache = null;
+function getPatchesGate() {
+  if (patchesGateCache) return patchesGateCache;
+  let gate = { disabled: false, reason: "" };
+  const envFlag = String(process.env.AGY_PATCHES_DISABLED || "").trim();
+  if (envFlag === "1") {
+    gate = { disabled: true, reason: "AGY_PATCHES_DISABLED=1" };
+  } else if (envFlag !== "0") {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(resolveAgenticConfigFile(), "utf8"));
+      if (cfg && cfg.patchesEnabled === false) {
+        gate = { disabled: true, reason: "patchesEnabled is false" };
+      } else if (cfg?.mods && typeof cfg.mods === "object" && KNOWN_MODS.every((id) => cfg.mods[id] === false)) {
+        gate = { disabled: true, reason: "all mods are off" };
+      }
+    } catch {}
+  }
+  patchesGateCache = gate;
+  return gate;
+}
+
+function isPatchesDisabled() {
+  return getPatchesGate().disabled;
+}
+
+function resetPatchesGateForTests() {
+  patchesGateCache = null;
+}
+
+let stockAuthRestored = false;
+
+/**
+ * Drop the persona/MiniMax `custom_models_config` block the patched UI saved into the LS state file.
+ * A stock model picker cannot run those entries and fails when one is selected.
+ * Returns the new text, or null when there is nothing to remove.
+ */
+function stripPersonaCustomModels(pbtxt) {
+  const text = String(pbtxt || "");
+  const start = /^custom_models_config:\s*\{/m.exec(text);
+  if (!start) return null;
+  let i = start.index + start[0].length;
+  let depth = 1;
+  let inStr = false;
+  for (; i < text.length && depth > 0; i += 1) {
+    const c = text[i];
+    if (inStr) {
+      if (c === "\\") i += 1;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') inStr = true;
+    else if (c === "{") depth += 1;
+    else if (c === "}") depth -= 1;
+  }
+  if (depth !== 0) return null;
+  if (!/persona:|minimax/i.test(text.slice(start.index, i))) return null;
+  let end = i;
+  if (text[end] === "\r") end += 1;
+  if (text[end] === "\n") end += 1;
+  return text.slice(0, start.index) + text.slice(end);
+}
+
+function scrubStockModelState() {
+  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+  const file = path.join(home, ".gemini", "antigravity", "antigravity_state.pbtxt");
+  try {
+    if (!fs.existsSync(file)) return false;
+    const next = stripPersonaCustomModels(fs.readFileSync(file, "utf8"));
+    if (next === null) return false;
+    fs.copyFileSync(file, `${file}.bak-agy-stock-${Date.now()}`);
+    fs.writeFileSync(file, next, { mode: 0o600 });
+    return true;
+  } catch (err) {
+    console.warn("[CustomPatches] Failed to scrub persona models:", err?.message || err);
+    return false;
+  }
+}
+/** Stock mode needs a real login in ~/.gemini, not the proxy's placeholder token. */
+function restoreStockAuthOnce() {
+  if (stockAuthRestored) return;
+  stockAuthRestored = true;
+  scrubStockModelState();
+  try {
+    const target = fs.existsSync(ACCOUNT_PROXY_PATH) ? ACCOUNT_PROXY_PATH : path.join(__dirname, "accountProxy.js");
+    const res = require(target).restoreStockSessionToken?.();
+    console.warn(`[CustomPatches] Patches are off (${getPatchesGate().reason}); stock auth: ${res?.action || "n/a"}${res?.from ? ` from ${res.from}` : ""}`);
+  } catch (err) {
+    console.warn("[CustomPatches] Failed to restore stock auth:", err?.message || err);
+  }
+}
+
 const localClientId = `${os.hostname()}-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
 const activeHubs = new Set();
 const cssKeyByContents = new WeakMap();
@@ -63,6 +195,7 @@ let gpuFlagsConfigured = false;
  */
 function configureElectronGpuFlags(electronApp = null) {
   if (gpuFlagsConfigured) return false;
+  if (isPatchesDisabled()) return false;
   let app = electronApp;
   if (!app) {
     try {
@@ -1661,6 +1794,11 @@ function registerIpcHandlers(mgr) {
 
 function attachMainPatches() {
   if (mainPatchesPromise) return mainPatchesPromise;
+  if (isPatchesDisabled()) {
+    restoreStockAuthOnce();
+    mainPatchesPromise = Promise.resolve();
+    return mainPatchesPromise;
+  }
 
   const mgr = getProxyManager();
   const syncMod = getSyncHubModule();
@@ -1767,6 +1905,7 @@ function loadMainLive(forceReload = false) {
 
 function registerTrayRuntime(ctx) {
   trayRuntime = ctx && typeof ctx === "object" ? ctx : null;
+  if (isPatchesDisabled()) return;
   if (trayRuntime) {
     if (multiMonitorController) {
       try {
@@ -1953,6 +2092,7 @@ function getLastLocalHubPath() {
 
 function registerMainStorage(storageManager) {
   registeredMainStorage = storageManager || null;
+  if (isPatchesDisabled()) return;
   let activeEmail = null;
   try {
     activeEmail = getProxyManager()?.getStatus?.()?.activeEmail || null;
@@ -1961,6 +2101,7 @@ function registerMainStorage(storageManager) {
 }
 
 function onHostStoreWrite(hostId, changes) {
+  if (isPatchesDisabled()) return;
   if (!hostId || !changes || typeof changes !== "object") return;
   const client = remoteClientsByHostId.get(hostId);
   if (!client) return;
@@ -2560,7 +2701,7 @@ function triggerHeadlessSshBundleFallback(hostId, destination) {
 }
 
 async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo } = {}) {
-  if (!hostId) return;
+  if (!hostId || isPatchesDisabled()) return;
   void attachMainPatches();
 
   const trimmedDest = destination ? String(destination).trim() : "";
@@ -2796,6 +2937,10 @@ function applyLanguageServerGoEnv(env, fallbackEnv = process.env) {
 }
 
 function prepareLanguageServerSpawn(spawnArgs, env) {
+  if (isPatchesDisabled()) {
+    // Leave the stock endpoints, env and workspace flags untouched.
+    return attachMainPatches();
+  }
   applyLanguageServerGoEnv(env);
   if (!process.env.AGY_LS_BINARY && process.resourcesPath) {
     const binName = process.platform === "win32" ? "language_server.exe" : "language_server";
@@ -3044,6 +3189,10 @@ function ensureWatcher() {
 }
 
 function attachHubPatches(win, hubContents) {
+  if (isPatchesDisabled()) {
+    attachMainPatches();
+    return;
+  }
   attachMainPatches();
   if (!hubContents || typeof hubContents.on !== "function") {
     return;
