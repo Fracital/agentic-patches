@@ -2790,8 +2790,11 @@ class AccountProxyManager {
     }
     if (saved?.suspended && typeof saved.suspended === "object") {
       const nowMs = Date.now();
+      const maxUntil = nowMs + 15 * 60_000;
       for (const [k, v] of Object.entries(saved.suspended)) {
-        if (typeof v === "number" && v > nowMs && PROFILE_NAME_RE.test(k)) this.suspended.set(k, v);
+        if (typeof v === "number" && v > nowMs && PROFILE_NAME_RE.test(k)) {
+          this.suspended.set(k, Math.min(v, maxUntil));
+        }
       }
     }
     if (saved?.cooldowns && typeof saved.cooldowns === "object") {
@@ -9854,7 +9857,7 @@ class AccountProxyManager {
       const suspended = isSuspendedAccountResponse(attempt.statusCode, attempt.initialDecodedText);
       if (suspended) {
         this.markSuspended(profileName);
-        this.setCooldown(profileName, Date.now() + 30 * 60_000);
+        this.setCooldown(profileName, Date.now() + 15 * 60_000);
         this.recordDebugError({
           conversationId: requestConversationId,
           provider: "native",
@@ -10123,8 +10126,16 @@ class AccountProxyManager {
       }
 
       if (attempt.statusCode >= 200 && attempt.statusCode < 300 && !rateLimited && !suspended) {
+        let stateChanged = false;
         if (this.cooldowns.has(profileName)) {
           this.cooldowns.delete(profileName);
+          stateChanged = true;
+        }
+        if (this.suspended.has(profileName)) {
+          this.suspended.delete(profileName);
+          stateChanged = true;
+        }
+        if (stateChanged) {
           this.saveProxyState();
           this.emitStateChange();
         }
@@ -10621,10 +10632,7 @@ class AccountProxyManager {
             } else if (!base.groups.length) {
               base.error = `Quota request failed (HTTP ${quotaResp.statusCode})`;
               const qText = quotaResp.body ? quotaResp.body.toString("utf8") : "";
-              if (
-                quotaResp.statusCode === 403 &&
-                /SUBSCRIPTION_REQUIRED|\bsuspended\b|\bbanned\b|not\s+eligible|valid\s+license|terms[_\s-]*of[_\s-]*service/i.test(qText)
-              ) {
+              if (isSuspendedAccountResponse(quotaResp.statusCode, qText)) {
                 base.suspended = true;
                 this.markSuspended(p.name);
               }
@@ -11078,10 +11086,10 @@ function isDiscardedGenerationResponse(statusCode, bodyText) {
 }
 
 const SUSPENDED_TEXT_RE =
-  /account[_\s-]*suspended|\bsuspended\b|\bbanned\b|\bdisabled\b|ineligible|not\s+eligible|terms[_\s-]*of[_\s-]*service|violation|SUBSCRIPTION_REQUIRED|valid\s+license/i;
+  /\b(?:account|user|access(?:\s+to\s+[\w.-]+)?)\s+(?:is\s+|has\s+been\s+)?(?:suspended|banned|terminated)\b|\b(?:account|user)[_\s-]*(?:suspended|banned|terminated|disabled)\b|\b(?:ACCOUNT_SUSPENDED|USER_SUSPENDED|TERMS_OF_SERVICE_VIOLATION|TOS_VIOLATION)\b/i;
 
 function isSuspendedAccountResponse(statusCode, bodyText) {
-  if (statusCode !== 403 && statusCode !== 400) return false;
+  if (statusCode !== 403) return false;
   if (!bodyText) return false;
   return SUSPENDED_TEXT_RE.test(bodyText);
 }

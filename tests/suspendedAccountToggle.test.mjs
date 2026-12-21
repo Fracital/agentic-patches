@@ -8,6 +8,7 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const { AccountProxyManager, isSuspendedAccountResponse } = require("../patches/antigravity/accountProxy.js");
+const { consumeStreamingDsmlText, extractDsmlToolCallsFromText } = require("../patches/antigravity/personaMod.js");
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const LIVE_JS = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
@@ -105,16 +106,81 @@ test("formatCooldown formats seconds, minutes, hours, and days cleanly and ticke
   assert.match(LIVE_JS, /clearInterval\(cooldownTickerId\)/);
 });
 
-test("isSuspendedAccountResponse ignores bare 403 and PERMISSION_DENIED without suspension text", () => {
+test("isSuspendedAccountResponse ignores bare 403, HTTP 400, and non-suspension errors", () => {
   assert.equal(isSuspendedAccountResponse(403, ""), false);
   assert.equal(
+    isSuspendedAccountResponse(400, '{"error":{"message":"Account suspended"}}'),
+    false
+  );
+  assert.equal(
+    isSuspendedAccountResponse(400, '{"error":{"details":[{"violations":[{"description":"bad"}]}]}}'),
+    false
+  );
+  assert.equal(
     isSuspendedAccountResponse(403, '{"error":{"status":"PERMISSION_DENIED","message":"Transient permission check failed"}}'),
+    false
+  );
+  assert.equal(
+    isSuspendedAccountResponse(403, '{"error":{"details":[{"fieldViolations":[{"field":"model"}]}]}}'),
+    false
+  );
+  assert.equal(
+    isSuspendedAccountResponse(403, '{"error":{"details":[{"reason":"SERVICE_DISABLED"}],"message":"Cloud Code API is disabled"}}'),
+    false
+  );
+  assert.equal(
+    isSuspendedAccountResponse(403, '{"error":{"reason":"SUBSCRIPTION_REQUIRED","message":"not eligible for valid license"}}'),
     false
   );
   assert.equal(
     isSuspendedAccountResponse(403, '{"error":{"status":"PERMISSION_DENIED","message":"Account suspended"}}'),
     true
   );
+  assert.equal(
+    isSuspendedAccountResponse(403, '{"error":{"reason":"ACCOUNT_SUSPENDED"}}'),
+    true
+  );
+  assert.equal(
+    isSuspendedAccountResponse(403, '{"error":{"message":"Your account has been suspended."}}'),
+    true
+  );
+  assert.equal(
+    isSuspendedAccountResponse(403, '{"error":{"message":"Your access to Antigravity has been suspended"}}'),
+    true
+  );
+  assert.equal(
+    isSuspendedAccountResponse(403, '{"error":{"reason":"TERMS_OF_SERVICE_VIOLATION"}}'),
+    true
+  );
+});
+
+test("personaMod strips leaked MiniMax raw tool delimiters in streaming and non-streaming modes", () => {
+  const sample =
+    'Before.\n]<]minimax[>[]<]minimax[>[cd /tmp && ls]<]minimax[>[]<]minimax[>[25000]<]minimax[>[]<]minimax[>[Read wiring5 final report]<]minimax[>[]<]minimax[>[\nAfter.';
+  assert.equal(extractDsmlToolCallsFromText(sample).cleanText, "Before.\n\nAfter.");
+
+  const streamSingle = { inDsml: false, dsmlBuf: "" };
+  const s1 = consumeStreamingDsmlText(sample, streamSingle, false);
+  const s2 = consumeStreamingDsmlText("", streamSingle, true);
+  assert.equal((s1.emitText + s2.emitText).trim(), "Before.\n\nAfter.");
+
+  const streamChunked = { inDsml: false, dsmlBuf: "" };
+  let chunkOut = "";
+  for (let i = 0; i < sample.length; i += 3) {
+    chunkOut += consumeStreamingDsmlText(sample.slice(i, i + 3), streamChunked, false).emitText;
+  }
+  chunkOut += consumeStreamingDsmlText("", streamChunked, true).emitText;
+  assert.equal(chunkOut.trim(), "Before.\n\nAfter.");
+
+  const xmlSample = 'Hi <minimax:tool_call><invoke name="run"></invoke></minimax:tool_call> bye';
+  assert.equal(extractDsmlToolCallsFromText(xmlSample).cleanText, "Hi  bye");
+  const streamXml = { inDsml: false, dsmlBuf: "" };
+  let xmlOut = "";
+  for (const ch of xmlSample) {
+    xmlOut += consumeStreamingDsmlText(ch, streamXml, false).emitText;
+  }
+  xmlOut += consumeStreamingDsmlText("", streamXml, true).emitText;
+  assert.equal(xmlOut.trim(), "Hi  bye");
 });
 
 test("startGoogleOAuthSession builds Google OAuth PKCE URL and live.js uses HTTP fallback", async () => {

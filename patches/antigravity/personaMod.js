@@ -3089,6 +3089,26 @@ const DSML_INVOKE_RE =
   /<[\uFF5C|]DSML[\uFF5C|]\s*invoke\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/[\uFF5C|]DSML[\uFF5C|]\s*invoke>/gi;
 const DSML_PARAM_RE =
   /<[\uFF5C|]DSML[\uFF5C|]\s*parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?[^>]*>([\s\S]*?)<\/[\uFF5C|]DSML[\uFF5C|]\s*parameter>/gi;
+const MINIMAX_LEAK_MARKER_RE = /\]<\]minimax[^\]]*\[>\[/i;
+const MINIMAX_LEAK_SPAN_RE = /\]<\]minimax[^\]]*\[>\[[\s\S]*\]<\]minimax[^\]]*\[>\[/gi;
+const MINIMAX_LEAK_TRAILING_RE = /\]<\]minimax[^\]]*\[>\[[\s\S]*$/i;
+const MINIMAX_XML_TOOL_OPEN_RE = /<minimax:tool_call\b[^>]*>/i;
+const MINIMAX_XML_TOOL_BLOCK_RE = /<minimax:tool_call\b[^>]*>[\s\S]*?<\/minimax:tool_call>/gi;
+const MINIMAX_XML_TOOL_TRAILING_RE = /<minimax:tool_call\b[^>]*>[\s\S]*$/i;
+
+function stripLeakedMinimaxMarkup(text) {
+  let out = String(text || "");
+  if (!out) return "";
+  if (MINIMAX_XML_TOOL_OPEN_RE.test(out)) {
+    out = out.replace(MINIMAX_XML_TOOL_BLOCK_RE, "");
+    out = out.replace(MINIMAX_XML_TOOL_TRAILING_RE, "");
+  }
+  if (MINIMAX_LEAK_MARKER_RE.test(out)) {
+    out = out.replace(MINIMAX_LEAK_SPAN_RE, "");
+    out = out.replace(MINIMAX_LEAK_TRAILING_RE, "");
+  }
+  return out;
+}
 
 const DSML_PARAM_ALIASES = {
   command: ["CommandLine", "command_line", "cmd"],
@@ -3162,8 +3182,13 @@ function parseDsmlInvokesFromBody(body, toolNameSanitizer, toolSchemas) {
 
 function extractDsmlToolCallsFromText(text, toolNameSanitizer = null, toolSchemas = null) {
   const src = String(text || "");
-  if (!src || !DSML_TAG_MARKER_RE.test(src)) {
+  const hasDsml = DSML_TAG_MARKER_RE.test(src);
+  const hasMinimaxLeak = MINIMAX_LEAK_MARKER_RE.test(src) || MINIMAX_XML_TOOL_OPEN_RE.test(src);
+  if (!src || (!hasDsml && !hasMinimaxLeak)) {
     return { cleanText: src, toolCalls: [] };
+  }
+  if (!hasDsml) {
+    return { cleanText: stripLeakedMinimaxMarkup(src).trim(), toolCalls: [] };
   }
   const toolCalls = [];
   DSML_CALLS_BLOCK_RE.lastIndex = 0;
@@ -3177,19 +3202,29 @@ function extractDsmlToolCallsFromText(text, toolNameSanitizer = null, toolSchema
       return "";
     });
   }
+  clean = stripLeakedMinimaxMarkup(clean);
   return { cleanText: clean.trim(), toolCalls };
 }
 
 function findTrailingDsmlPrefixLen(str) {
-  const maxCheck = Math.min(str.length, 16);
+  const maxCheck = Math.min(str.length, 24);
   for (let len = maxCheck; len >= 1; len -= 1) {
     const tail = str.slice(-len);
-    if (tail[0] !== "<") continue;
+    const ch = tail[0];
+    if (ch !== "<" && ch !== "]") continue;
     const upper = tail.toUpperCase();
     if (
-      "<|DSML|".startsWith(upper) ||
-      "<\uFF5CDSML\uFF5C".startsWith(upper) ||
-      (tail.length >= 7 && DSML_TAG_MARKER_RE.test(tail))
+      ch === "<" &&
+      ("<|DSML|".startsWith(upper) ||
+        "<\uFF5CDSML\uFF5C".startsWith(upper) ||
+        "<MINIMAX:TOOL_CALL".startsWith(upper) ||
+        (tail.length >= 7 && DSML_TAG_MARKER_RE.test(tail)))
+    ) {
+      return len;
+    }
+    if (
+      ch === "]" &&
+      ("]<]MINIMAX[>[".startsWith(upper) || /^\]<\]MINIMAX[^\]]*\[?>?\[?$/i.test(tail))
     ) {
       return len;
     }
@@ -3199,7 +3234,7 @@ function findTrailingDsmlPrefixLen(str) {
 
 function consumeStreamingDsmlText(deltaText, state, flush = false) {
   const text = typeof deltaText === "string" ? deltaText : "";
-  if (!state.inDsml && !state.dsmlBuf && !flush && !text.includes("<")) {
+  if (!state.inDsml && !state.inMinimaxLeak && !state.dsmlBuf && !flush && !text.includes("<") && !text.includes("]")) {
     return { emitText: text, toolCalls: [] };
   }
   state.dsmlBuf = (state.dsmlBuf || "") + text;
@@ -3207,16 +3242,43 @@ function consumeStreamingDsmlText(deltaText, state, flush = false) {
   const toolCalls = [];
 
   while (state.dsmlBuf) {
+    if (state.inMinimaxLeak) {
+      if (flush) {
+        const cleaned = stripLeakedMinimaxMarkup(state.dsmlBuf);
+        if (cleaned) emitText += cleaned;
+        state.dsmlBuf = "";
+        state.inMinimaxLeak = false;
+      }
+      break;
+    }
+
     if (!state.inDsml) {
       const openMatch = DSML_OPEN_CALLS_RE.exec(state.dsmlBuf);
-      if (openMatch) {
-        emitText += state.dsmlBuf.slice(0, openMatch.index);
-        state.dsmlBuf = state.dsmlBuf.slice(openMatch.index);
-        state.inDsml = true;
+      const mmLeakMatch = MINIMAX_LEAK_MARKER_RE.exec(state.dsmlBuf);
+      const mmXmlMatch = MINIMAX_XML_TOOL_OPEN_RE.exec(state.dsmlBuf);
+      let earliest = null;
+      let kind = "";
+      if (openMatch && (!earliest || openMatch.index < earliest.index)) {
+        earliest = openMatch;
+        kind = "dsml";
+      }
+      if (mmLeakMatch && (!earliest || mmLeakMatch.index < earliest.index)) {
+        earliest = mmLeakMatch;
+        kind = "minimax";
+      }
+      if (mmXmlMatch && (!earliest || mmXmlMatch.index < earliest.index)) {
+        earliest = mmXmlMatch;
+        kind = "minimax";
+      }
+      if (earliest) {
+        emitText += state.dsmlBuf.slice(0, earliest.index);
+        state.dsmlBuf = state.dsmlBuf.slice(earliest.index);
+        if (kind === "dsml") state.inDsml = true;
+        else state.inMinimaxLeak = true;
         continue;
       }
       if (flush) {
-        emitText += state.dsmlBuf;
+        emitText += stripLeakedMinimaxMarkup(state.dsmlBuf);
         state.dsmlBuf = "";
         break;
       }
@@ -3956,7 +4018,11 @@ function anthropicResponseToGemini(respObj, modelId = "", toolNameSanitizer = nu
     if (block.type === "thinking" && typeof block.thinking === "string") {
       parts.push({ text: block.thinking, thought: true });
     } else if (block.type === "text" && typeof block.text === "string") {
-      if (DSML_TAG_MARKER_RE.test(block.text)) {
+      if (
+        DSML_TAG_MARKER_RE.test(block.text) ||
+        MINIMAX_LEAK_MARKER_RE.test(block.text) ||
+        MINIMAX_XML_TOOL_OPEN_RE.test(block.text)
+      ) {
         const parsed = extractDsmlToolCallsFromText(block.text, toolNameSanitizer, toolSchemas);
         if (parsed.cleanText) parts.push({ text: parsed.cleanText });
         for (const fc of parsed.toolCalls) parts.push({ functionCall: fc });
@@ -4309,7 +4375,11 @@ function openAIResponseToGemini(respObj, modelId = "", toolNameSanitizer = null,
     parts.push({ text: msg.reasoning_content, thought: true });
   }
   if (typeof msg.content === "string" && msg.content) {
-    if (DSML_TAG_MARKER_RE.test(msg.content)) {
+    if (
+      DSML_TAG_MARKER_RE.test(msg.content) ||
+      MINIMAX_LEAK_MARKER_RE.test(msg.content) ||
+      MINIMAX_XML_TOOL_OPEN_RE.test(msg.content)
+    ) {
       const parsed = extractDsmlToolCallsFromText(msg.content, toolNameSanitizer, toolSchemas);
       if (parsed.cleanText) parts.push({ text: parsed.cleanText });
       for (const fc of parsed.toolCalls) parts.push({ functionCall: fc });
@@ -8243,7 +8313,9 @@ module.exports = {
   sanitizeUpstreamBodyFor2013,
   createToolNameSanitizer,
   coerceToolCallArgs,
+  consumeStreamingDsmlText,
   extractDsmlToolCallsFromText,
+  stripLeakedMinimaxMarkup,
   extractGeminiThinkingLevel,
   stringifyWafSafeJson,
   stringifyWafSafeJsonDeep,
