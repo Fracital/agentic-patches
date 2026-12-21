@@ -16096,14 +16096,22 @@ html.agy-custom-theme-active .agy-btn-primary {
       lastFetchConvId = convId;
       const mySeq = ++fetchSeq;
 
+      const fetchDebugErrorsApi = async (suffix, fetchOpts) => {
+        try {
+          return await personaApiFetch(`/_agy/persona/debug-errors${suffix}`, fetchOpts);
+        } catch {
+          return await personaApiFetch(`/_agy/debug-errors${suffix}`, fetchOpts);
+        }
+      };
+
       const run = (async () => {
         try {
           const qs = convId ? `?limit=25&conversationId=${encodeURIComponent(convId)}` : "?limit=25";
-          let data = await personaApiFetch(`/_agy/debug-errors${qs}`);
+          let data = await fetchDebugErrorsApi(qs);
           let events = Array.isArray(data?.events) ? data.events : [];
           let usedScopeFallback = false;
           if (events.length === 0 && convId) {
-            const globalData = await personaApiFetch("/_agy/debug-errors?limit=25");
+            const globalData = await fetchDebugErrorsApi("?limit=25");
             if (Array.isArray(globalData?.events)) {
               events = globalData.events;
               if (events.length > 0) {
@@ -16135,7 +16143,11 @@ html.agy-custom-theme-active .agy-btn-primary {
 
     const clearDebugErrors = async () => {
       try {
-        await personaApiFetch("/_agy/debug-errors", { method: "POST", body: { action: "clear" } });
+        try {
+          await personaApiFetch("/_agy/persona/debug-errors", { method: "POST", body: { action: "clear" } });
+        } catch {
+          await personaApiFetch("/_agy/debug-errors", { method: "POST", body: { action: "clear" } });
+        }
         cachedEvents = [];
         lastScopeFallback = false;
         fetchError = "";

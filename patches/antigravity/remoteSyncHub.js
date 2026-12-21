@@ -1325,7 +1325,7 @@ class RemoteSyncHubServer {
           let subPath = "";
           if (pathname.startsWith("/account/persona/")) {
             targetFn = this.accountManager.handlePersonaApiRequest;
-            subPath = "/_agy/persona/" + pathname.slice("/account/persona/".length);
+            subPath = "/_agy/persona/" + pathname.slice("/account/persona/".length) + (url.search || "");
           } else if (pathname.startsWith("/account/providers/")) {
             targetFn = this.accountManager.handleProvidersApiRequest;
             subPath = "/_agy/providers/" + pathname.slice("/account/providers/".length);

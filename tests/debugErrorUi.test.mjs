@@ -489,7 +489,7 @@ test("initDebugErrorInspector enriches banners non-destructively, supports Copy,
     assert.equal(bar.getAttribute("data-agy-debug-kind"), "retry");
 
     assert.equal(requests.length, 1);
-    assert.equal(requests[0].apiPath, "/_agy/debug-errors?limit=25&conversationId=conv-1");
+    assert.equal(requests[0].apiPath, "/_agy/persona/debug-errors?limit=25&conversationId=conv-1");
 
     const summary = bar.querySelector(".agy-debug-summary");
     assert.match(summary.textContent, /HTTP 529/);
@@ -517,8 +517,8 @@ test("initDebugErrorInspector enriches banners non-destructively, supports Copy,
     await clearBtn.click();
     await new Promise((r) => setTimeout(r, 10));
     const clearReq = requests.find((r) => r.method === "POST");
-    assert.ok(clearReq, "Clear button must POST /_agy/debug-errors");
-    assert.equal(clearReq.apiPath, "/_agy/debug-errors");
+    assert.ok(clearReq, "Clear button must POST /_agy/persona/debug-errors");
+    assert.equal(clearReq.apiPath, "/_agy/persona/debug-errors");
     assert.deepEqual(JSON.parse(JSON.stringify(clearReq.body)), { action: "clear" });
     assert.match(bar.querySelector(".agy-debug-summary").textContent, /No upstream error captured yet/);
   } finally {
@@ -729,7 +729,7 @@ test("scoped debug-errors returning [] falls back to global query, populates pay
       if (apiPath.includes(`conversationId=${parentId}`)) {
         return { ok: true, count: 0, events: [] };
       }
-      if (apiPath === "/_agy/debug-errors?limit=25") {
+      if (apiPath === "/_agy/persona/debug-errors?limit=25" || apiPath === "/_agy/debug-errors?limit=25") {
         return { ok: true, count: globalEvents.length, events: globalEvents.slice() };
       }
       return { ok: true, count: 0, events: [] };
@@ -747,8 +747,8 @@ test("scoped debug-errors returning [] falls back to global query, populates pay
     await new Promise((r) => setTimeout(r, 15));
 
     assert.deepEqual(requests, [
-      `/_agy/debug-errors?limit=25&conversationId=${parentId}`,
-      "/_agy/debug-errors?limit=25",
+      `/_agy/persona/debug-errors?limit=25&conversationId=${parentId}`,
+      "/_agy/persona/debug-errors?limit=25",
     ]);
 
     const bar = body.querySelector('[data-agy-debug-bar="1"]');
@@ -837,7 +837,7 @@ test("Copy Debug Info with empty cache fetches fresh events before writing to cl
     await copyBtn.click();
 
     assert.ok(requests.length > reqCountBeforeClick, "Expected on-demand fetch before clipboard write");
-    assert.equal(requests[reqCountBeforeClick], `/_agy/debug-errors?limit=25&conversationId=${convId}`);
+    assert.equal(requests[reqCountBeforeClick], `/_agy/persona/debug-errors?limit=25&conversationId=${convId}`);
 
     const parsed = JSON.parse(copiedText);
     assert.equal(parsed.conversationId, convId);

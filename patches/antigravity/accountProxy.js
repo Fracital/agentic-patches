@@ -5926,6 +5926,14 @@ class AccountProxyManager {
   }
 
   async handlePersonaApiRequest(earlyPath, req, res, reqBody) {
+    if (String(earlyPath || "").split("?")[0] === "/_agy/persona/debug-errors") {
+      return this.handleDebugErrorsApiRequest(
+        String(earlyPath || "").replace(/^\/_agy\/persona\/debug-errors/, "/_agy/debug-errors"),
+        req,
+        res,
+        reqBody
+      );
+    }
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
