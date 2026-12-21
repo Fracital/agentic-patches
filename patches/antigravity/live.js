@@ -7325,8 +7325,8 @@
     `<img src="${KALI_LOGO_DATA_URI}" data-icon="" data-agy-model-logo="kali" aria-hidden="true" alt="" width="14" height="14" draggable="false" class="shrink-0 select-none" style="display:block;width:14px;height:14px;object-fit:contain;" />`;
 
   const CLAUDE_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="claude" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-claude-logo" style="display:block;width:14px;height:14px;color:#d97757;">' +
-    '<path d="M12 2.5v19M2.5 12h19M5.28 5.28l13.44 13.44M18.72 5.28L5.28 18.72M8.36 3.22l7.28 17.56M20.78 8.36L3.22 15.64" stroke="#d97757" stroke-width="2" stroke-linecap="round"/>' +
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="claude" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="#d97757" class="shrink-0 select-none agy-claude-logo" style="display:block;width:14px;height:14px;color:#d97757;">' +
+    '<path d="M4.71 15.96l4.72-2.65.08-.23-.08-.13h-.23l-.79-.05-2.69-.07-2.34-.1-2.26-.12-.57-.12-.53-.71.05-.35.48-.32.69.06 1.52.1 2.28.16 1.65.1 2.45.25h.39l.05-.16-.13-.1-.1-.09L7.2 9.48 4.65 7.79l-1.33-.97-.72-.49-.36-.46-.16-1 .65-.72.88.06.22.06.89.68 1.9 1.47 2.48 1.83.36.3.15-.1-.02-.08-.16-.27-1.35-2.44-1.44-2.48-.64-1.03-.17-.62c-.06-.25-.1-.47-.1-.73l.75-1.01.41-.13.99.13.42.36.62 1.41 1 2.22 1.55 3.02.45.9.24.83.09.25h.16v-.15l.13-1.7.24-2.1.23-2.69.08-.76.37-.9.74-.49.58.28.48.68-.07.44-.28 1.85-.56 2.9-.36 1.94h.21l.24-.24.98-1.3 1.65-2.06.73-.82.85-.9.54-.43h1.03l.76 1.13-.34 1.16-1.06 1.35-.88 1.14-1.26 1.7-.79 1.36.07.11.19-.02 2.85-.61 1.54-.28 1.84-.31.83.39.09.4-.33.81-1.97.48-2.31.46-3.44.81-.04.03.05.06 1.55.15.66.03h1.62l3.02.22.79.52.47.64-.08.48-1.21.62-1.64-.39-3.82-.91-1.31-.33h-.18v.11l1.09 1.07 2 1.81 2.51 2.33.13.58-.32.45-.34-.05-2.2-1.66-.85-.74-1.93-1.62h-.13v.17l.44.65 2.35 3.53.12 1.08-.17.35-.61.21-.67-.12-1.37-1.93-1.42-2.17-1.14-1.95-.14.08-.68 7.26-.32.37-.73.28-.61-.46-.32-.75.32-1.48.39-1.93.32-1.53.28-1.9.17-.63-.01-.04-.14.02-1.44 1.98-2.19 2.96-1.73 1.85-.41.17-.72-.37.07-.66.4-.59 2.4-3.05 1.44-1.89.94-1.09-.01-.16h-.06L6.3 18.23l-1.14.15-.49-.46.06-.75.23-.24 1.92-1.32z"/>' +
     "</svg>";
 
   const AISTUDIO_LOGO_SVG =
@@ -9945,19 +9945,31 @@
                 : typeof claudeSnap?.frac === "number" && Number.isFinite(claudeSnap.frac)
                   ? claudeSnap.frac
                   : null;
+            const cFiveHour =
+              cUsage?.fiveHour ||
+              claudeSnap?.fiveHour ||
+              { remainingFraction: cFrac, resetTime: claudeSnap?.resetTime || null };
+            const cWeekly = cUsage?.weekly || claudeSnap?.weekly || null;
+            const cFable = cUsage?.fable || claudeSnap?.fable || null;
+            const cFablePct =
+              typeof cFable?.remainingFraction === "number" && Number.isFinite(cFable.remainingFraction)
+                ? Math.max(0, Math.min(100, Math.round(cFable.remainingFraction * 100)))
+                : null;
+            const basePlan = String(acct.plan || "").trim();
+            const planLabel = cFablePct !== null ? (basePlan ? `${basePlan} \u00b7 Fable ${cFablePct}%` : `Fable ${cFablePct}%`) : basePlan;
             matrix.appendChild(
               buildUsageAcctRow({
                 iconSvg: typeof CLAUDE_LOGO_SVG === "string" ? CLAUDE_LOGO_SVG : "",
                 brand: "Claude",
-                plan: String(acct.plan || "").trim(),
+                plan: planLabel,
                 active: Boolean(acct.active && acct.inPool !== false),
                 paused: acct.inPool === false,
                 pausedLabel: "Paused",
                 suspended: false,
                 cooldownUntilMs: Number(acct.cooldownUntilMs || 0),
                 cells: [
-                  buildQuotaCell(cUsage?.fiveHour || { remainingFraction: cFrac, resetTime: claudeSnap?.resetTime || null }, "Claude 5h"),
-                  buildQuotaCell(cUsage?.weekly || null, "Claude Weekly"),
+                  buildQuotaCell(cFiveHour, "Claude 5h"),
+                  buildQuotaCell(cWeekly, "Claude Weekly"),
                 ],
                 colsClass: "agy-usage-cols-2",
                 attrName: "data-agy-claude-usage",
@@ -9971,18 +9983,25 @@
               : typeof claudeSnap?.frac === "number" && Number.isFinite(claudeSnap.frac)
                 ? claudeSnap.frac
                 : null;
+          const cFiveHour = claudeSnap?.fiveHour || { remainingFraction: cFrac, resetTime: claudeSnap?.resetTime || null };
+          const cWeekly = claudeSnap?.weekly || null;
+          const cFable = claudeSnap?.fable || null;
+          const cFablePct =
+            typeof cFable?.remainingFraction === "number" && Number.isFinite(cFable.remainingFraction)
+              ? Math.max(0, Math.min(100, Math.round(cFable.remainingFraction * 100)))
+              : null;
           matrix.appendChild(
             buildUsageAcctRow({
               iconSvg: typeof CLAUDE_LOGO_SVG === "string" ? CLAUDE_LOGO_SVG : "",
               brand: "Claude",
-              plan: "",
+              plan: cFablePct !== null ? `Fable ${cFablePct}%` : "",
               active: true,
               paused: false,
               suspended: false,
               cooldownUntilMs: 0,
               cells: [
-                buildQuotaCell({ remainingFraction: cFrac, resetTime: claudeSnap?.resetTime || null }, "Claude 5h"),
-                buildQuotaCell(null, "Claude Weekly"),
+                buildQuotaCell(cFiveHour, "Claude 5h"),
+                buildQuotaCell(cWeekly, "Claude Weekly"),
               ],
               colsClass: "agy-usage-cols-2",
               attrName: "data-agy-claude-usage",

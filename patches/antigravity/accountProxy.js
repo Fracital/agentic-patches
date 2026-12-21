@@ -11800,6 +11800,12 @@ function readClaudePlanUsageHistoryFallback(filePath = getClaudeDesktopPlanUsage
     return {
       remainingFraction,
       utilization,
+      fiveHour:
+        fh !== null
+          ? { remainingFraction: Math.max(0, Math.min(1, 1 - fh)), resetTime: resetRaw ? String(resetRaw) : null }
+          : null,
+      weekly: sd !== null ? { remainingFraction: Math.max(0, Math.min(1, 1 - sd)), resetTime: null } : null,
+      fable: xu !== null ? { remainingFraction: Math.max(0, Math.min(1, 1 - xu)), resetTime: null } : null,
       resetAt: resetRaw ? String(resetRaw) : null,
       org: typeof latest.org === "string" ? latest.org : null,
       updatedAt: Number.isFinite(latestTs) && latestTs > 0 ? latestTs : null,
@@ -11886,6 +11892,9 @@ function getClaudeDesktopQuotaSnapshot() {
         return {
           frac: fallbackFrac,
           resetTime: fallbackReset,
+          fiveHour: historyFallback?.fiveHour || null,
+          weekly: historyFallback?.weekly || null,
+          fable: historyFallback?.fable || null,
           readyCount: 1,
           totalCount: 1,
           hasAccounts: true,
@@ -11942,6 +11951,9 @@ function getClaudeDesktopQuotaSnapshot() {
     return {
       frac,
       resetTime: soonestReset ? new Date(soonestReset).toISOString() : null,
+      fiveHour: historyFallback?.fiveHour || null,
+      weekly: historyFallback?.weekly || null,
+      fable: historyFallback?.fable || null,
       readyCount,
       totalCount: profiles.length,
       hasAccounts: true,

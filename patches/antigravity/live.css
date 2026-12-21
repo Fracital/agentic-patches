@@ -7066,16 +7066,17 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
 }
 
 .agy-usage-col-label {
+  width: 52px;
   text-align: right;
   white-space: nowrap;
 }
 
 .agy-usage-cols-4 {
-  grid-template-columns: minmax(120px, 1fr) repeat(4, 46px);
+  grid-template-columns: minmax(110px, 1fr) repeat(4, 52px);
 }
 
 .agy-usage-cols-2 {
-  grid-template-columns: minmax(120px, 1fr) repeat(2, 50px);
+  grid-template-columns: minmax(110px, 1fr) repeat(2, 52px);
 }
 
 .agy-usage-acct-row {
@@ -7167,7 +7168,8 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 3px;
+  width: 52px;
+  gap: 4px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -7182,6 +7184,10 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
 }
 
 .agy-usage-pct {
+  display: inline-block;
+  width: 28px;
+  text-align: right;
+  flex-shrink: 0;
   font-size: 11px;
   line-height: 1;
 }
