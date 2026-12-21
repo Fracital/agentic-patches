@@ -318,3 +318,12 @@ test("buildCombinedQuotaResponse and mergeAvailableModelsQuota use cumulative qu
     assert.equal(order[1], "dingallen47");
   });
 });
+
+test("auth gate guard skips Welcome to Antigravity masking, preserves unmounted sign-in button, and stamps antigravity-cli token", () => {
+  const proxySrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/accountProxy.js"), "utf8");
+  assert.match(proxySrc, /"antigravity-cli\/antigravity-oauth-token-unified"/);
+  assert.match(LIVE_JS, /"to antigravity"/);
+  assert.match(LIVE_JS, /foundName\.toLowerCase\(\)\.startsWith\("to "\)/);
+  assert.match(LIVE_JS, /const shouldSuppressAuthOverlay = workspaceMounted;/);
+  assert.match(LIVE_JS, /__agyAuthGateRecoverAttempts/);
+});

@@ -2011,6 +2011,7 @@ function buildDecoupledSessionToken() {
 const DECOUPLED_TOKEN_FILENAMES = [
   "jetski-standalone-oauth-token",
   "jetski-standalone-oauth-token-unified",
+  "antigravity-cli/antigravity-oauth-token-unified",
 ];
 
 /**
@@ -2195,6 +2196,7 @@ function restoreStockSessionToken() {
   for (const target of targetsToReplace) {
     try {
       const stamp = existingStamps.get(target) || (hasAicodeStamp(real) ? Math.floor(Number(real.aicode_scope_sign_out_attempted_at)) : nowSec);
+      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
       writeJsonAtomic(target, { ...real, aicode_scope_sign_out_attempted_at: stamp }, 0o600);
       files.push(target);
     } catch (err) {

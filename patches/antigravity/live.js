@@ -1846,6 +1846,8 @@
     "again",
     "home",
     "to",
+    "antigravity",
+    "to antigravity",
   ]);
   const GREETING_RE =
     /^(Hey|Hi|Hello|Good\s+(?:morning|afternoon|evening)|Welcome(?:\s+back)?)(,?\s+)([^\s,!?.]{1,32}(?:\s+[^\s,!?.]{1,32})?)([,!?.]?.*)$/u;
@@ -1877,7 +1879,7 @@
     if (!m) return;
     const [, prefix, sep, foundName, tail] = m;
     if (foundName.toLowerCase() === firstName.toLowerCase()) return;
-    if (GREETING_NON_NAMES.has(foundName.toLowerCase())) return;
+    if (GREETING_NON_NAMES.has(foundName.toLowerCase()) || foundName.toLowerCase().startsWith("to ")) return;
     if (!el.dataset.agyOrigGreeting) el.dataset.agyOrigGreeting = fullTxt;
 
     // Prefer in-place child text-node mutation so React never hits removeChild errors or re-flashes the raw name.
@@ -1937,7 +1939,7 @@
       if (!m) return;
       const [, prefix, sep, foundName, tail] = m;
       if (foundName.toLowerCase() === firstName.toLowerCase()) return;
-      if (GREETING_NON_NAMES.has(foundName.toLowerCase())) return;
+      if (GREETING_NON_NAMES.has(foundName.toLowerCase()) || foundName.toLowerCase().startsWith("to ")) return;
       if (!parent.dataset.agyOrigGreeting) {
         parent.dataset.agyOrigGreeting = raw;
       }
@@ -15448,7 +15450,44 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
       return true;
     };
-    const shouldSuppressAuthOverlay = true;
+    const workspaceMounted = Boolean(
+      document.querySelector?.(CONFLICT_COMPOSER_SEL) ||
+        document.querySelector?.('[data-testid="conversation-row-sidebar"]')
+    );
+    const shouldSuppressAuthOverlay = workspaceMounted;
+    if (!workspaceMounted && hasAuthedProfiles()) {
+      const bodyText = String(document.body?.textContent || "");
+      const looksLikeAuthGate =
+        /having trouble\?\s*let us know/i.test(bodyText) || isAuthInterstitialText(bodyText);
+      const nowMs = Date.now();
+      const prevRecoverAt = Number(window.__agyLastAuthGateRecoverAt || 0);
+      const prevAttempts = Number(window.__agyAuthGateRecoverAttempts || 0);
+      if (looksLikeAuthGate && prevAttempts < 2 && nowMs - prevRecoverAt > 15_000) {
+        window.__agyLastAuthGateRecoverAt = nowMs;
+        window.__agyAuthGateRecoverAttempts = prevAttempts + 1;
+        const targetProf =
+          latestStatus?.activeProfile ||
+          (latestStatus?.profiles || []).find((p) => p && p.hasCredentials && !p.disabled && !p.suspended)?.name ||
+          "";
+        if (targetProf && typeof window.agyAccountBridge?.switchProfile === "function") {
+          void Promise.resolve(window.agyAccountBridge.switchProfile(targetProf))
+            .catch(() => {})
+            .finally(() => {
+              setTimeout(() => {
+                const stillUnmounted = !(
+                  document.querySelector?.(CONFLICT_COMPOSER_SEL) ||
+                  document.querySelector?.('[data-testid="conversation-row-sidebar"]')
+                );
+                if (stillUnmounted) {
+                  try { window.location?.reload?.(); } catch {}
+                }
+              }, 1500);
+            });
+        } else if (typeof refreshStatus === "function") {
+          void Promise.resolve(refreshStatus()).catch(() => {});
+        }
+      }
+    }
     for (const hiddenEl of document.querySelectorAll('[data-agy-hidden-auth-overlay="1"]')) {
       if (!(hiddenEl instanceof HTMLElement)) continue;
       if (
