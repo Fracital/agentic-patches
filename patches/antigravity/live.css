@@ -1394,6 +1394,7 @@ body[data-agy-theme] .agy-card {
 [data-testid="model-selector-trigger-label"]:has(> img[data-agy-orch-family-icon="1"]) {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   min-width: 0;
   margin-left: 0;
   padding-left: 0;
@@ -1401,6 +1402,11 @@ body[data-agy-theme] .agy-card {
 
 [data-agy-orch-label-host="1"] > span:not([data-agy-hidden-for-persona="1"]),
 [data-testid="model-selector-trigger-label"]:has(> img[data-agy-orch-family-icon="1"]) > span:not([data-agy-hidden-for-persona="1"]) {
+  margin-left: 0;
+}
+
+[data-testid="model-selector-orchestrator"] [data-agy-orch-label-host="1"]:has(~ [data-testid="model-selector-orchestrator-model"]) {
+  margin-right: 4px;
 }
 
 img[data-testid="model-selector-icon"][data-agy-model-logo],
