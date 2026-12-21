@@ -1131,7 +1131,14 @@ function registerIpcHandlers(mgr) {
         throw new Error("Could not locate Google OAuth client credentials for Antigravity sign-in.");
       }
 
-      let ci = Number.isInteger(matchData.cidIndex) ? matchData.cidIndex : clientIds.length > 1 ? 1 : 0;
+      const preferredIdx = clientIds.findIndex((id) => String(id).startsWith("1071006060591-"));
+      let ci = Number.isInteger(matchData.cidIndex)
+        ? matchData.cidIndex
+        : preferredIdx >= 0
+          ? preferredIdx
+          : clientIds.length > 1
+            ? 1
+            : 0;
       let si = Number.isInteger(matchData.csecIndex) ? matchData.csecIndex : clientSecrets.length > 1 ? 1 : 0;
       if (ci < 0 || ci >= clientIds.length) ci = 0;
       if (si < 0 || si >= clientSecrets.length) si = 0;

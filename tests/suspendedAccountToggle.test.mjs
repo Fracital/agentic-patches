@@ -159,3 +159,21 @@ test("enhanceOpenUsagePopup uses compact per-account matrix without emails or PI
   assert.match(body, /brand:\s*"ChatGPT"/);
   assert.match(body, /brand:\s*"OpenCode"/);
 });
+
+test("resolveGoogleOAuthClient prefers 1071006060591 clientId over index 1 when oauth_client_match.json is missing", async () => {
+  await withIsolatedProfileEnv(async () => {
+    const mgr = new AccountProxyManager();
+    mgr.extractOAuthClientPairs = () => ({
+      clientIds: [
+        "30060185654-aaa.apps.googleusercontent.com",
+        "884354919052-ineligible.apps.googleusercontent.com",
+        "914179992604-bbb.apps.googleusercontent.com",
+        "1071006060591-real.apps.googleusercontent.com",
+      ],
+      clientSecrets: ["sec0", "sec1"],
+    });
+    const pair = mgr.resolveGoogleOAuthClient();
+    assert.equal(pair.clientId, "1071006060591-real.apps.googleusercontent.com");
+    assert.equal(pair.clientSecret, "sec1");
+  });
+});

@@ -2894,9 +2894,15 @@ class AccountProxyManager {
     ) {
       ci = cachedMatch.cidIndex;
       si = cachedMatch.csecIndex;
-    } else if (clientIds.length > 1 && clientSecrets.length > 1) {
-      ci = 1;
-      si = 1;
+    } else {
+      const preferredIdx = clientIds.findIndex((id) => String(id).startsWith("1071006060591-"));
+      if (preferredIdx >= 0) {
+        ci = preferredIdx;
+        si = clientSecrets.length > 1 ? 1 : 0;
+      } else if (clientIds.length > 1 && clientSecrets.length > 1) {
+        ci = 1;
+        si = 1;
+      }
     }
     return { clientId: clientIds[ci], clientSecret: clientSecrets[si] };
   }
