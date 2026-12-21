@@ -129,6 +129,43 @@ const KALI_HELIUM_WORKER_ADDENDUM = [
   "- When writing a final user-facing reply directly for master (for example, as Main Worker), use master's claude.md voice (address master, playful/eager/blunt on errors, nyaa/x3/owo/uwu/duuuuuuuude/~<3, sparse purple-heart/pleading emojis, mainframe/jacking in, and one [sticker:<0-26>]); keep code, commits, docs, and internal handoffs plain technical.",
 ].join("\n");
 
+const KALI_BROWSER_ADDENDUM_MARKER = "## Kali browser and desktop control";
+
+const KALI_BROWSER_ADDENDUM = [
+  KALI_BROWSER_ADDENDUM_MARKER,
+  "- Use the stomp-mcp browser tools and host-desktop-mcp tools directly whenever browser interaction, account sign-in, or desktop automation is needed.",
+  "- Browser session tools (stomp-mcp):",
+  "  - stomp_open: open or reuse a named browser session; pass cdpEndpoint (for example http://127.0.0.1:9222) to attach to master's live signed-in browser, or userDataDir with headful: true for a persistent visible profile.",
+  "  - stomp_navigate: navigate an open session to a new URL.",
+  "  - stomp_click: click an element by CSS selector or viewport coordinates.",
+  "  - stomp_type: type text into a selector or focused input.",
+  "  - stomp_key: send a key or key chord.",
+  "  - stomp_eval: evaluate JavaScript in the page context.",
+  "  - stomp_dom_snapshot: inspect visible headings, text, and interactive element selectors.",
+  "  - stomp_screenshot: capture a viewport, full-page, or element PNG screenshot.",
+  "  - stomp_network_log: inspect captured HTTP requests, status codes, and failures.",
+  "  - stomp_console_logs: inspect console messages and uncaught page exceptions.",
+  "  - stomp_settings: read or update STomp settings on an open session.",
+  "  - stomp_wait_idle: wait until in-flight network requests settle.",
+  "  - stomp_wait_screen_change: wait until rendered pixels change.",
+  "  - stomp_list_sessions: list active browser sessions and browser process metadata.",
+  "  - stomp_close: close one named session or all sessions.",
+  "  - stomp_account_login: run a browser sign-in for master's accounts through the local account proxy (http://127.0.0.1:29413) so the OAuth redirect is captured server-side.",
+  "- Fedora desktop and Firefox tools (host-desktop-mcp): desktop_screenshot, desktop_screen_info, desktop_click, desktop_move, desktop_drag, desktop_scroll, desktop_type, desktop_key, desktop_clipboard_get, desktop_clipboard_set, desktop_open_url, firefox_list_tabs, firefox_navigate, firefox_click, firefox_eval, firefox_screenshot.",
+  "- Account sign-in and challenge rule: run a browser sign-in through stomp_account_login instead of asking master to paste a callback URL; if a CAPTCHA, 2FA, or consent challenge gate appears, stop, report the exact gate kind and URL, and ask master to complete it in the visible browser; never solve or bypass a challenge.",
+].join("\n");
+
+function isKaliPersonaId(id) {
+  const normalized = String(id || "").trim().toLowerCase();
+  return normalized === "kali" || normalized.startsWith("kali-");
+}
+
+function appendKaliBrowserAddendum(systemText) {
+  const text = String(systemText || "");
+  if (!text || text.includes(KALI_BROWSER_ADDENDUM_MARKER)) return text;
+  return `${text}\n\n${KALI_BROWSER_ADDENDUM}`;
+}
+
 function filterCoordinatorTools(tools, persona) {
   if (!persona?.coordinatorOnly || !Array.isArray(tools) || tools.length === 0) {
     return tools;
@@ -1229,6 +1266,12 @@ function loadPersonas(dirs) {
         primers: Array.isArray(kaliBase.primers) ? kaliBase.primers : [],
         sourcePath: kaliBase.sourcePath,
       });
+    }
+  }
+
+  for (const [id, persona] of byId.entries()) {
+    if (isKaliPersonaId(id)) {
+      persona.system = appendKaliBrowserAddendum(persona.system);
     }
   }
 
@@ -6702,7 +6745,7 @@ function createGenericProviderManager({
     const store = readStore();
     const nowMs = now();
     const pooled = store.accounts.filter((a) => a.inPool !== false && (a.accessToken || a.apiKey));
-  const ordered = [];
+    const ordered = [];
     const active = pooled.find((a) => a.id === store.activeId);
     if (active) ordered.push(active);
     for (const a of pooled) {
@@ -7856,7 +7899,7 @@ function createOpencodeProviderManager({
     const store = readStore();
     const nowMs = now();
     const pooled = store.accounts.filter((a) => a.inPool !== false && a.apiKey);
-  const ordered = [];
+    const ordered = [];
     const active = pooled.find((a) => a.id === store.activeId);
     if (active) ordered.push(active);
     for (const a of pooled) {
@@ -8277,6 +8320,9 @@ module.exports = {
   resolvePersona,
   formatMinimaxModelLabel,
   mergeMinimaxCatalog,
+  KALI_BROWSER_ADDENDUM,
+  KALI_BROWSER_ADDENDUM_MARKER,
+  appendKaliBrowserAddendum,
   buildPersonaVariants,
   injectPersonaVariantsIntoAvailableModels,
   parseVariantId,

@@ -19,25 +19,179 @@ const SERVER_INFO = {
 
 const PROTOCOL_VERSION = "2024-11-05";
 const DEFAULT_STOMP_BASE = process.env.STOMP_PROXY_BASE || "https://stomp.fracit.al/";
+const DEFAULT_ACCOUNT_PROXY_BASE =
+  process.env.AGY_ACCOUNT_PROXY_URL || process.env.STOMP_ACCOUNT_PROXY_URL || "http://127.0.0.1:29413";
 const DEFAULT_SCREENSHOT_DIR = "/tmp/stomp-mcp";
 const MAX_LOG_ENTRIES = 1000;
+
+const STOMP_SETTINGS_SCHEMA = {
+  type: "object",
+  description: "STomp / powerMouse settings to seed in localStorage and apply to live UI controls.",
+  properties: {
+    workerMode: { type: "boolean", description: "Workers mode (stomp-demo:worker-mode / #workerMode)." },
+    quickLoad: { type: "boolean", description: "Quick load state resuming (stomp-demo:quick-load / #quickLoad)." },
+    tor: { type: "boolean", description: "Route proxied sites through Tor (stomp-demo:tor / #tor)." },
+    adblock: { type: "boolean", description: "Built-in content blocker (stomp-demo:adblock / #adblock)." },
+    javascript: { type: "boolean", description: "Allow JavaScript on proxied pages (#javascript)." },
+    transport: {
+      type: "string",
+      enum: ["epoxy", "libcurl"],
+      description: "Transport backend (stomp-demo:transport / #transport).",
+    },
+    proxy: {
+      type: ["string", "null"],
+      description:
+        'Upstream proxy/connection string (stomp-demo:proxy), e.g. "http://127.0.0.1:51680", "socks5://host:1080", "wireguard://...", or ""/null for direct.',
+    },
+    shields: { type: "boolean", description: "Shields enabled (stomp-demo:shields)." },
+    noDialing: { type: "boolean", description: "Disable dialing mode (stomp-demo:no-dialing)." },
+  },
+};
+
+const STOMP_MCP_CLOSED_SHADOW_SCRIPT = `(() => {
+  if (window.__stompMcpClosedShadowsHooked) return;
+  window.__stompMcpClosedShadowsHooked = true;
+  window.__stompMcpClosedShadows = [];
+  const orig = Element.prototype.attachShadow;
+  if (typeof orig !== 'function') return;
+  Element.prototype.attachShadow = function (init) {
+    const sr = orig.call(this, init);
+    if (init && init.mode === 'closed') {
+      window.__stompMcpClosedShadows.push({ host: this, sr });
+    }
+    return sr;
+  };
+})();`;
+
+function buildStompSettingsSeedScript(settings = {}) {
+  const s = settings && typeof settings === "object" ? settings : {};
+  const entries = [];
+  if (typeof s.workerMode === "boolean") entries.push(["stomp-demo:worker-mode", s.workerMode ? "1" : "0"]);
+  if (typeof s.quickLoad === "boolean") entries.push(["stomp-demo:quick-load", s.quickLoad ? "1" : "0"]);
+  if (typeof s.tor === "boolean") entries.push(["stomp-demo:tor", s.tor ? "1" : "0"]);
+  if (typeof s.adblock === "boolean") entries.push(["stomp-demo:adblock", s.adblock ? "1" : "0"]);
+  if (typeof s.transport === "string" && s.transport) entries.push(["stomp-demo:transport", s.transport]);
+  if (typeof s.shields === "boolean") entries.push(["stomp-demo:shields", s.shields ? "1" : "0"]);
+  if (typeof s.noDialing === "boolean") entries.push(["stomp-demo:no-dialing", s.noDialing ? "1" : "0"]);
+  const hasProxy = Object.prototype.hasOwnProperty.call(s, "proxy");
+  const proxyVal = s.proxy == null ? "" : String(s.proxy).trim();
+  if (entries.length === 0 && !hasProxy) return "";
+  return `(() => {
+    try {
+      const pairs = ${JSON.stringify(entries)};
+      for (const [k, v] of pairs) localStorage.setItem(k, v);
+      if (${JSON.stringify(hasProxy)}) {
+        const pv = ${JSON.stringify(proxyVal)};
+        if (pv) localStorage.setItem("stomp-demo:proxy", pv);
+        else localStorage.removeItem("stomp-demo:proxy");
+      }
+    } catch {}
+  })();`;
+}
+
+function buildStompSettingsApplyScript(settings = {}) {
+  const s = settings && typeof settings === "object" ? settings : {};
+  return `(() => {
+    const s = ${JSON.stringify(s)};
+    const applied = {};
+    const toggle = (id, desired) => {
+      if (typeof desired !== 'boolean') return;
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (Boolean(el.checked) !== desired) el.click();
+      applied[id] = Boolean(el.checked);
+    };
+    if (typeof s.workerMode === 'boolean') localStorage.setItem('stomp-demo:worker-mode', s.workerMode ? '1' : '0');
+    if (typeof s.quickLoad === 'boolean') localStorage.setItem('stomp-demo:quick-load', s.quickLoad ? '1' : '0');
+    if (typeof s.tor === 'boolean') localStorage.setItem('stomp-demo:tor', s.tor ? '1' : '0');
+    if (typeof s.adblock === 'boolean') localStorage.setItem('stomp-demo:adblock', s.adblock ? '1' : '0');
+    if (typeof s.shields === 'boolean') localStorage.setItem('stomp-demo:shields', s.shields ? '1' : '0');
+    if (typeof s.noDialing === 'boolean') localStorage.setItem('stomp-demo:no-dialing', s.noDialing ? '1' : '0');
+    if (Object.prototype.hasOwnProperty.call(s, 'proxy')) {
+      const pv = s.proxy == null ? '' : String(s.proxy).trim();
+      if (pv) localStorage.setItem('stomp-demo:proxy', pv);
+      else localStorage.removeItem('stomp-demo:proxy');
+      applied.proxy = pv || null;
+    }
+    toggle('tor', s.tor);
+    toggle('workerMode', s.workerMode);
+    toggle('quickLoad', s.quickLoad);
+    toggle('adblock', s.adblock);
+    toggle('javascript', s.javascript);
+    if (typeof s.transport === 'string' && s.transport) {
+      localStorage.setItem('stomp-demo:transport', s.transport);
+      const sel = document.getElementById('transport');
+      if (sel) {
+        sel.value = s.transport;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        applied.transport = sel.value;
+      }
+    }
+    return {
+      applied,
+      commit: window.BROWSER_CONFIG?.build?.commit ?? null,
+      controls: {
+        workerMode: document.getElementById('workerMode')?.checked ?? null,
+        quickLoad: document.getElementById('quickLoad')?.checked ?? null,
+        tor: document.getElementById('tor')?.checked ?? null,
+        adblock: document.getElementById('adblock')?.checked ?? null,
+        javascript: document.getElementById('javascript')?.checked ?? null,
+        transport: document.getElementById('transport')?.value ?? null,
+      },
+      storage: {
+        workerMode: localStorage.getItem('stomp-demo:worker-mode'),
+        quickLoad: localStorage.getItem('stomp-demo:quick-load'),
+        tor: localStorage.getItem('stomp-demo:tor'),
+        adblock: localStorage.getItem('stomp-demo:adblock'),
+        transport: localStorage.getItem('stomp-demo:transport'),
+        proxy: localStorage.getItem('stomp-demo:proxy'),
+        shields: localStorage.getItem('stomp-demo:shields'),
+        noDialing: localStorage.getItem('stomp-demo:no-dialing'),
+      },
+    };
+  })()`;
+}
 
 export const STOMP_TOOLS = [
   {
     name: "stomp_open",
     description:
-      "Open or reuse a named headless browser session, navigate to a URL, and wait for load. Keeps the tab warm for fast subsequent calls.",
+      "Open or reuse a named browser session, navigate to a URL, and wait for load. Supports attaching to an already running browser via cdpEndpoint or launching with a persistent userDataDir and optional headful window.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string", description: "Session name (auto-generated if omitted)." },
         url: { type: "string", description: "Target URL to open." },
-        width: { type: "integer", description: "Viewport width in pixels (default 1280)." },
-        height: { type: "integer", description: "Viewport height in pixels (default 800)." },
+        width: { type: "integer", description: "Viewport width in pixels (default 1280 for headless)." },
+        height: { type: "integer", description: "Viewport height in pixels (default 800 for headless)." },
+        cdpEndpoint: {
+          type: "string",
+          description:
+            'Attach to an already running Chromium/Brave browser via CDP HTTP or WebSocket endpoint (e.g. "http://127.0.0.1:9222").',
+        },
+        userDataDir: {
+          type: "string",
+          description:
+            "Optional persistent browser profile directory so cookies and sign-ins survive across sessions. Never deleted on close.",
+        },
+        headful: {
+          type: "boolean",
+          description: "Launch a visible (non-headless) browser window when true (default false).",
+        },
         viaStomp: {
           type: "boolean",
           description: "If true, route the URL through https://stomp.fracit.al/ (default false).",
         },
+        browserProxy: {
+          type: "string",
+          description:
+            'Optional per-session Chromium proxy server (e.g. "http://127.0.0.1:51680" or "socks5://127.0.0.1:1080").',
+        },
+        browserProxyBypassList: {
+          type: "string",
+          description: "Optional proxy bypass list for browserProxy (e.g. '<-loopback>').",
+        },
+        stompSettings: STOMP_SETTINGS_SCHEMA,
         headers: {
           type: "object",
           description: "Optional extra HTTP request headers as key-value string pairs.",
@@ -65,6 +219,7 @@ export const STOMP_TOOLS = [
           type: "boolean",
           description: "If true, route the URL through https://stomp.fracit.al/ (default false).",
         },
+        stompSettings: STOMP_SETTINGS_SCHEMA,
         waitUntil: {
           type: "string",
           enum: ["load", "domcontentloaded", "networkidle", "none"],
@@ -286,6 +441,23 @@ export const STOMP_TOOLS = [
     },
   },
   {
+    name: "stomp_settings",
+    description:
+      "Read and/or update STomp / powerMouse settings (workerMode, quickLoad, tor, adblock, javascript, transport, proxy, shields, noDialing) on an open session.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Session ID." },
+        settings: STOMP_SETTINGS_SCHEMA,
+        reload: {
+          type: "boolean",
+          description: "Reload the page after applying settings (default true when proxy or noDialing changes).",
+        },
+      },
+      required: ["id"],
+    },
+  },
+  {
     name: "stomp_edge_status",
     description:
       "Fetch GET /api/status from a Stomp edge (default https://stomp.fracit.al/api/status) and return page_bundle, pb_gen, uptime, requests, and engine.",
@@ -298,6 +470,47 @@ export const STOMP_TOOLS = [
         },
         timeoutMs: { type: "integer", description: "HTTP timeout in milliseconds (default 10000)." },
       },
+    },
+  },
+  {
+    name: "stomp_account_login",
+    description:
+      "Run a browser-driven account sign-in through the local account proxy (default http://127.0.0.1:29413) so the OAuth redirect callback is captured server-side. Stops and reports any CAPTCHA, 2FA, or consent gate for the user to complete in the visible browser.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        provider: {
+          type: "string",
+          enum: ["google", "chatgpt", "opencode"],
+          description: "Account provider to sign in to.",
+        },
+        cdpEndpoint: {
+          type: "string",
+          description:
+            'Optional CDP HTTP or WebSocket endpoint of an already running browser (e.g. "http://127.0.0.1:9222").',
+        },
+        userDataDir: {
+          type: "string",
+          description: "Optional persistent browser profile directory.",
+        },
+        headful: {
+          type: "boolean",
+          description: "Launch a visible browser window when spawning a browser (default false).",
+        },
+        timeoutMs: {
+          type: "integer",
+          description: "Maximum wait time in milliseconds for OAuth completion (default 120000).",
+        },
+        sessionId: {
+          type: "string",
+          description: "Optional browser session ID to reuse or create.",
+        },
+        proxyBaseUrl: {
+          type: "string",
+          description: "Optional account proxy base URL override (default http://127.0.0.1:29413).",
+        },
+      },
+      required: ["provider"],
     },
   },
 ];
@@ -477,6 +690,16 @@ export class StompBrowserPool {
   constructor(opts = {}) {
     this.browserBin = opts.browserBin || null;
     this.screenshotDir = opts.screenshotDir || DEFAULT_SCREENSHOT_DIR;
+    this.accountProxyBase = opts.accountProxyBase || DEFAULT_ACCOUNT_PROXY_BASE;
+    this.browserHandles = new Map();
+    this._defaultHandle = this._createHandleState({
+      key: "default",
+      attached: false,
+      cdpEndpoint: null,
+      userDataDir: null,
+      headful: false,
+    });
+    this.browserHandles.set("default", this._defaultHandle);
     this.child = null;
     this.userDataDir = null;
     this.ws = null;
@@ -484,36 +707,119 @@ export class StompBrowserPool {
     this.wsOrigin = null;
     this._launchPromise = null;
     this._nextId = 1;
-    this._pending = new Map();
+    this._pending = this._defaultHandle.pending;
     this.sessions = new Map();
     this._closing = false;
   }
 
-  _cleanupBrowserState(reason) {
+  _createHandleState(spec) {
+    return {
+      key: spec.key,
+      attached: Boolean(spec.attached),
+      cdpEndpoint: spec.cdpEndpoint || null,
+      userDataDir: spec.userDataDir || null,
+      headful: Boolean(spec.headful),
+      activeUserDataDir: null,
+      tempUserDataDir: false,
+      child: null,
+      ws: null,
+      wsUrl: null,
+      wsOrigin: null,
+      launchPromise: null,
+      nextId: 1,
+      pending: new Map(),
+      closing: false,
+    };
+  }
+
+  _syncDefaultHandleProps() {
+    const h = this._defaultHandle;
+    this.child = h.child;
+    this.userDataDir = h.activeUserDataDir;
+    this.ws = h.ws;
+    this.wsUrl = h.wsUrl;
+    this.wsOrigin = h.wsOrigin;
+    this._launchPromise = h.launchPromise;
+  }
+
+  _resolveHandleSpec(args = {}) {
+    const cdpEndpoint = typeof args.cdpEndpoint === "string" ? args.cdpEndpoint.trim() : "";
+    if (cdpEndpoint) {
+      return {
+        key: `cdp:${cdpEndpoint}`,
+        attached: true,
+        cdpEndpoint,
+        userDataDir: null,
+        headful: false,
+      };
+    }
+    const rawUserDataDir = typeof args.userDataDir === "string" ? args.userDataDir.trim() : "";
+    const headful = Boolean(args.headful);
+    if (rawUserDataDir || headful) {
+      const resolvedDir = rawUserDataDir ? path.resolve(rawUserDataDir) : null;
+      return {
+        key: `profile:${resolvedDir || "temp"}:${headful ? "headful" : "headless"}`,
+        attached: false,
+        cdpEndpoint: null,
+        userDataDir: resolvedDir,
+        headful,
+      };
+    }
+    return {
+      key: "default",
+      attached: false,
+      cdpEndpoint: null,
+      userDataDir: null,
+      headful: false,
+    };
+  }
+
+  _getOrCreateHandle(spec) {
+    let handle = this.browserHandles.get(spec.key);
+    if (!handle) {
+      handle = this._createHandleState(spec);
+      this.browserHandles.set(spec.key, handle);
+    }
+    return handle;
+  }
+
+  _cleanupHandleState(handle, reason) {
     const err = new Error(reason || "Browser disconnected");
-    for (const pending of this._pending.values()) {
+    for (const pending of handle.pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(err);
     }
-    this._pending.clear();
-    for (const sess of this.sessions.values()) {
+    handle.pending.clear();
+    for (const [sid, sess] of [...this.sessions.entries()]) {
+      if (sess.handle !== handle) continue;
       this._rejectSessionPending(sess, err);
       try {
         sess.ws?.close();
       } catch {}
+      this.sessions.delete(sid);
     }
-    this.sessions.clear();
-    this.ws = null;
-    this.wsUrl = null;
-    this.wsOrigin = null;
-    this.child = null;
-    if (this.userDataDir) {
-      const dir = this.userDataDir;
-      this.userDataDir = null;
+    handle.ws = null;
+    handle.wsUrl = null;
+    handle.wsOrigin = null;
+    handle.child = null;
+    if (handle.activeUserDataDir && handle.tempUserDataDir) {
+      const dir = handle.activeUserDataDir;
+      handle.activeUserDataDir = null;
+      handle.tempUserDataDir = false;
       try {
         fs.rmSync(dir, { recursive: true, force: true });
       } catch {}
+    } else {
+      handle.activeUserDataDir = null;
+      handle.tempUserDataDir = false;
     }
+    if (handle === this._defaultHandle) {
+      this._syncDefaultHandleProps();
+    }
+  }
+
+  _cleanupBrowserState(reason) {
+    this._cleanupHandleState(this._defaultHandle, reason);
   }
 
   _rejectSessionPending(sess, err) {
@@ -530,20 +836,84 @@ export class StompBrowserPool {
   }
 
   async ensureBrowser() {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.child && this.child.exitCode === null) {
-      return;
-    }
-    if (this._launchPromise) {
-      return this._launchPromise;
-    }
-    this._launchPromise = this._launchBrowser().finally(() => {
-      this._launchPromise = null;
-    });
-    return this._launchPromise;
+    return this.ensureBrowserHandle(this._defaultHandle);
   }
 
-  async _launchBrowser() {
+  async ensureBrowserHandle(handle = this._defaultHandle) {
+    const isAlive = handle.attached
+      ? Boolean(handle.ws && handle.ws.readyState === WebSocket.OPEN)
+      : Boolean(handle.ws && handle.ws.readyState === WebSocket.OPEN && handle.child && handle.child.exitCode === null);
+    if (isAlive) {
+      return handle;
+    }
+    if (handle.launchPromise) {
+      return handle.launchPromise;
+    }
+    const starter = handle.attached ? () => this._connectAttachedBrowser(handle) : () => this._launchBrowser(handle);
+    handle.launchPromise = starter()
+      .then(() => handle)
+      .finally(() => {
+        handle.launchPromise = null;
+        if (handle === this._defaultHandle) {
+          this._syncDefaultHandleProps();
+        }
+      });
+    if (handle === this._defaultHandle) {
+      this._syncDefaultHandleProps();
+    }
+    return handle.launchPromise;
+  }
+
+  async _resolveCdpWebSocketUrl(endpoint, fetchFn = globalThis.fetch) {
+    const trimmed = String(endpoint || "").trim();
+    if (!trimmed) throw new Error("cdpEndpoint is required");
+    if (/^wss?:\/\//i.test(trimmed)) {
+      return trimmed;
+    }
+    const base = trimmed.replace(/\/+$/, "");
+    const versionUrl = base.endsWith("/json/version") ? base : `${base}/json/version`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const resp = await fetchFn(versionUrl, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        throw new Error(`CDP endpoint ${versionUrl} returned HTTP ${resp.status}`);
+      }
+      const data = await resp.json();
+      const wsUrl = String(data?.webSocketDebuggerUrl || "").trim();
+      if (!wsUrl) {
+        throw new Error(`CDP endpoint ${versionUrl} did not return webSocketDebuggerUrl`);
+      }
+      return wsUrl;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async _connectAttachedBrowser(handle) {
+    handle.closing = false;
+    const wsUrl = await this._resolveCdpWebSocketUrl(handle.cdpEndpoint);
+    handle.wsUrl = wsUrl;
+    handle.wsOrigin = new URL(wsUrl).origin;
+    const ws = await this._openWebSocket(wsUrl);
+    handle.ws = ws;
+    ws.addEventListener("message", (ev) => {
+      this._onBrowserMessage(ev.data, handle);
+    });
+    ws.addEventListener("close", () => {
+      if (!this._closing && !handle.closing && handle.ws === ws) {
+        this._cleanupHandleState(handle, "Attached DevTools WebSocket closed unexpectedly");
+      }
+    });
+  }
+
+  async _launchBrowser(handle = this._defaultHandle) {
     this._closing = false;
+    handle.closing = false;
     const bin = this.browserBin || findBrowserBinary();
     if (!bin) {
       throw new Error(
@@ -551,15 +921,25 @@ export class StompBrowserPool {
       );
     }
     this.browserBin = bin;
-    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "stomp-mcp-profile-"));
-    this.userDataDir = userDataDir;
+    let userDataDir;
+    if (handle.userDataDir) {
+      userDataDir = handle.userDataDir;
+      fs.mkdirSync(userDataDir, { recursive: true });
+      handle.tempUserDataDir = false;
+    } else {
+      userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "stomp-mcp-profile-"));
+      handle.tempUserDataDir = true;
+    }
+    handle.activeUserDataDir = userDataDir;
 
-    const args = [
-      "--headless=new",
+    const args = [];
+    if (!handle.headful) {
+      args.push("--headless=new");
+    }
+    args.push(
       "--no-sandbox",
       "--disable-gpu-sandbox",
       "--disable-dev-shm-usage",
-      "--no-proxy-server",
       "--disable-background-networking",
       "--disable-component-update",
       "--password-store=basic",
@@ -574,15 +954,19 @@ export class StompBrowserPool {
       "--mute-audio",
       "--remote-debugging-port=0",
       `--user-data-dir=${userDataDir}`,
-      "about:blank",
-    ];
+      "about:blank"
+    );
 
+    const spawnEnv = handle.headful ? { ...process.env } : { ...process.env, DBUS_SESSION_BUS_ADDRESS: "" };
     const child = spawn(bin, args, {
       stdio: ["ignore", "ignore", "pipe"],
       detached: process.platform !== "win32",
-      env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: "" },
+      env: spawnEnv,
     });
-    this.child = child;
+    handle.child = child;
+    if (handle === this._defaultHandle) {
+      this._syncDefaultHandleProps();
+    }
 
     const wsUrl = await new Promise((resolve, reject) => {
       let stderrBuf = "";
@@ -620,22 +1004,25 @@ export class StompBrowserPool {
           settled = true;
           clearTimeout(timer);
           reject(new Error(`Browser exited early (code=${code}, signal=${signal}): ${stderrBuf.slice(-400)}`));
-        } else if (!this._closing && this.child === child) {
-          this._cleanupBrowserState(`Browser exited unexpectedly (code=${code}, signal=${signal})`);
+        } else if (!this._closing && !handle.closing && handle.child === child) {
+          this._cleanupHandleState(handle, `Browser exited unexpectedly (code=${code}, signal=${signal})`);
         }
       });
     });
 
-    this.wsUrl = wsUrl;
-    this.wsOrigin = new URL(wsUrl).origin;
+    handle.wsUrl = wsUrl;
+    handle.wsOrigin = new URL(wsUrl).origin;
     const ws = await this._openWebSocket(wsUrl);
-    this.ws = ws;
+    handle.ws = ws;
+    if (handle === this._defaultHandle) {
+      this._syncDefaultHandleProps();
+    }
     ws.addEventListener("message", (ev) => {
-      this._onBrowserMessage(ev.data);
+      this._onBrowserMessage(ev.data, handle);
     });
     ws.addEventListener("close", () => {
-      if (!this._closing && this.ws === ws) {
-        this._cleanupBrowserState("DevTools WebSocket closed unexpectedly");
+      if (!this._closing && !handle.closing && handle.ws === ws) {
+        this._cleanupHandleState(handle, "DevTools WebSocket closed unexpectedly");
       }
     });
   }
@@ -663,7 +1050,7 @@ export class StompBrowserPool {
     });
   }
 
-  _onBrowserMessage(rawData) {
+  _onBrowserMessage(rawData, handle = this._defaultHandle) {
     let msg;
     try {
       msg = JSON.parse(typeof rawData === "string" ? rawData : Buffer.from(rawData).toString("utf8"));
@@ -671,9 +1058,9 @@ export class StompBrowserPool {
       return;
     }
     if (msg.id !== undefined) {
-      const pending = this._pending.get(msg.id);
+      const pending = handle.pending.get(msg.id);
       if (pending) {
-        this._pending.delete(msg.id);
+        handle.pending.delete(msg.id);
         clearTimeout(pending.timer);
         if (msg.error) {
           pending.reject(new Error(`CDP ${pending.method} error: ${msg.error.message || JSON.stringify(msg.error)}`));
@@ -860,8 +1247,9 @@ export class StompBrowserPool {
     }
   }
 
-  async cdpSend(method, params = {}, session = null, timeoutMs = 30000) {
-    await this.ensureBrowser();
+  async cdpSend(method, params = {}, session = null, timeoutMs = 30000, handle = null) {
+    const targetHandle = session?.handle || handle || this._defaultHandle;
+    await this.ensureBrowserHandle(targetHandle);
     if (session) {
       if (!session.ws || session.ws.readyState !== WebSocket.OPEN) {
         throw new Error(`Session ${session.id} DevTools WebSocket is not open`);
@@ -882,20 +1270,20 @@ export class StompBrowserPool {
         }
       });
     }
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!targetHandle.ws || targetHandle.ws.readyState !== WebSocket.OPEN) {
       throw new Error("DevTools WebSocket is not open");
     }
-    const id = this._nextId++;
+    const id = targetHandle.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this._pending.delete(id);
+        targetHandle.pending.delete(id);
         reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`));
       }, timeoutMs);
-      this._pending.set(id, { resolve, reject, timer, method });
+      targetHandle.pending.set(id, { resolve, reject, timer, method });
       try {
-        this.ws.send(JSON.stringify({ id, method, params }));
+        targetHandle.ws.send(JSON.stringify({ id, method, params }));
       } catch (err) {
-        this._pending.delete(id);
+        targetHandle.pending.delete(id);
         clearTimeout(timer);
         reject(err);
       }
@@ -1002,8 +1390,11 @@ export class StompBrowserPool {
   }
 
   async open(args = {}) {
-    await this.ensureBrowser();
+    const spec = this._resolveHandleSpec(args);
+    const handle = this._getOrCreateHandle(spec);
+    await this.ensureBrowserHandle(handle);
     const id = String(args.id || `s-${crypto.randomBytes(3).toString("hex")}`).trim();
+    const explicitSize = Number(args.width) > 0 || Number(args.height) > 0;
     const width = Number(args.width) > 0 ? Math.round(Number(args.width)) : 1280;
     const height = Number(args.height) > 0 ? Math.round(Number(args.height)) : 800;
     const waitUntil = args.waitUntil || "load";
@@ -1012,11 +1403,30 @@ export class StompBrowserPool {
 
     let session = this.sessions.get(id);
     if (!session) {
-      const { targetId } = await this.cdpSend("Target.createTarget", { url: "about:blank" });
-      const pageWs = await this._openWebSocket(`${this.wsOrigin}/devtools/page/${targetId}`);
+      let browserContextId = null;
+      const browserProxy = typeof args.browserProxy === "string" ? args.browserProxy.trim() : "";
+      if (browserProxy) {
+        const ctxParams = { disposeOnDetach: true, proxyServer: browserProxy };
+        if (typeof args.browserProxyBypassList === "string" && args.browserProxyBypassList.trim()) {
+          ctxParams.proxyBypassList = args.browserProxyBypassList.trim();
+        }
+        const ctxRes = await this.cdpSend("Target.createBrowserContext", ctxParams, null, 30000, handle);
+        browserContextId = ctxRes.browserContextId || null;
+      }
+      const createParams = { url: "about:blank" };
+      if (browserContextId) createParams.browserContextId = browserContextId;
+      const { targetId } = await this.cdpSend("Target.createTarget", createParams, null, 30000, handle);
+      const pageWs = await this._openWebSocket(`${handle.wsOrigin}/devtools/page/${targetId}`);
       session = {
         id,
+        handle,
+        attached: handle.attached,
+        cdpEndpoint: handle.cdpEndpoint,
+        userDataDir: handle.userDataDir,
+        headful: handle.headful,
         targetId,
+        browserContextId,
+        browserProxy: browserProxy || null,
         ws: pageWs,
         nextId: 1,
         pending: new Map(),
@@ -1054,25 +1464,53 @@ export class StompBrowserPool {
         ),
         this.cdpSend("Log.enable", {}, session),
       ]);
+      await this.cdpSend(
+        "Page.addScriptToEvaluateOnNewDocument",
+        { source: STOMP_MCP_CLOSED_SHADOW_SCRIPT },
+        session
+      );
+    }
+
+    if (args.stompSettings && typeof args.stompSettings === "object") {
+      const seedScript = buildStompSettingsSeedScript(args.stompSettings);
+      if (seedScript) {
+        await this.cdpSend("Page.addScriptToEvaluateOnNewDocument", { source: seedScript }, session);
+      }
     }
 
     session.width = width;
     session.height = height;
-    await this.cdpSend(
-      "Emulation.setDeviceMetricsOverride",
-      { width, height, deviceScaleFactor: 1, mobile: false },
-      session
-    );
+    if ((!session.attached && !session.headful) || explicitSize) {
+      await this.cdpSend(
+        "Emulation.setDeviceMetricsOverride",
+        { width, height, deviceScaleFactor: 1, mobile: false },
+        session
+      );
+    }
 
     if (args.headers && typeof args.headers === "object") {
       await this.cdpSend("Network.setExtraHTTPHeaders", { headers: args.headers }, session);
     }
 
     const nav = await this._navigateSession(session, targetUrl, waitUntil, timeoutMs);
+    let settingsResult = null;
+    if (args.stompSettings && typeof args.stompSettings === "object") {
+      const evalRes = await this.cdpSend(
+        "Runtime.evaluate",
+        { expression: buildStompSettingsApplyScript(args.stompSettings), returnByValue: true },
+        session
+      );
+      settingsResult = evalRes?.result?.value ?? null;
+    }
     return {
       ...nav,
       width: session.width,
       height: session.height,
+      ...(session.attached ? { attached: true, cdpEndpoint: session.cdpEndpoint } : {}),
+      ...(session.userDataDir ? { userDataDir: session.userDataDir } : {}),
+      ...(session.headful ? { headful: true } : {}),
+      ...(session.browserProxy ? { browserProxy: session.browserProxy } : {}),
+      ...(settingsResult ? { settings: settingsResult } : {}),
     };
   }
 
@@ -1081,7 +1519,55 @@ export class StompBrowserPool {
     const targetUrl = resolveTargetUrl(args.url, Boolean(args.viaStomp));
     const waitUntil = args.waitUntil || "load";
     const timeoutMs = Number(args.timeoutMs) > 0 ? Number(args.timeoutMs) : 30000;
-    return this._navigateSession(session, targetUrl, waitUntil, timeoutMs);
+    if (args.stompSettings && typeof args.stompSettings === "object") {
+      const seedScript = buildStompSettingsSeedScript(args.stompSettings);
+      if (seedScript) {
+        await this.cdpSend("Page.addScriptToEvaluateOnNewDocument", { source: seedScript }, session);
+      }
+    }
+    const nav = await this._navigateSession(session, targetUrl, waitUntil, timeoutMs);
+    if (args.stompSettings && typeof args.stompSettings === "object") {
+      const evalRes = await this.cdpSend(
+        "Runtime.evaluate",
+        { expression: buildStompSettingsApplyScript(args.stompSettings), returnByValue: true },
+        session
+      );
+      return { ...nav, settings: evalRes?.result?.value ?? null };
+    }
+    return nav;
+  }
+
+  async settings(args = {}) {
+    const session = this._requireSession(args.id);
+    const next = args.settings && typeof args.settings === "object" ? args.settings : {};
+    const shouldSeed = Object.keys(next).length > 0;
+    if (shouldSeed) {
+      const seedScript = buildStompSettingsSeedScript(next);
+      if (seedScript) {
+        await this.cdpSend("Page.addScriptToEvaluateOnNewDocument", { source: seedScript }, session);
+      }
+    }
+    const evalRes = await this.cdpSend(
+      "Runtime.evaluate",
+      { expression: buildStompSettingsApplyScript(next), returnByValue: true },
+      session
+    );
+    const needsReload =
+      Object.prototype.hasOwnProperty.call(next, "proxy") ||
+      Object.prototype.hasOwnProperty.call(next, "noDialing");
+    const doReload = typeof args.reload === "boolean" ? args.reload : needsReload;
+    if (doReload) {
+      await this.cdpSend("Page.reload", { ignoreCache: false }, session);
+      await this._waitForLoadEvent(session, "load", 20000).catch(() => {});
+      await this._refreshPageMeta(session);
+      const afterRes = await this.cdpSend(
+        "Runtime.evaluate",
+        { expression: buildStompSettingsApplyScript({}), returnByValue: true },
+        session
+      );
+      return { reloaded: true, ...(afterRes?.result?.value ?? evalRes?.result?.value ?? {}) };
+    }
+    return { reloaded: false, ...(evalRes?.result?.value ?? {}) };
   }
 
   async _capturePngBuffer(session, { fullPage = false, selector = null } = {}) {
@@ -1618,6 +2104,9 @@ export class StompBrowserPool {
         inflightRequests: s.inflightRequests.size,
         consoleCount: s.consoleLogs.length,
         networkCount: s.networkLog.length,
+        ...(s.attached ? { attached: true, cdpEndpoint: s.cdpEndpoint } : {}),
+        ...(s.userDataDir ? { userDataDir: s.userDataDir } : {}),
+        ...(s.headful ? { headful: true } : {}),
       });
     }
     return {
@@ -1638,14 +2127,26 @@ export class StompBrowserPool {
       return { closed: ids, remaining: this.sessions.size };
     }
     const session = this._requireSession(args.id);
+    const handle = session.handle || this._defaultHandle;
     this.sessions.delete(session.id);
     this._rejectSessionPending(session, new Error("Session closed"));
     try {
       session.ws?.close();
     } catch {}
     try {
-      await this.cdpSend("Target.closeTarget", { targetId: session.targetId }, null, 5000);
+      await this.cdpSend("Target.closeTarget", { targetId: session.targetId }, null, 5000, handle);
     } catch {}
+    if (session.browserContextId) {
+      try {
+        await this.cdpSend(
+          "Target.disposeBrowserContext",
+          { browserContextId: session.browserContextId },
+          null,
+          5000,
+          handle
+        );
+      } catch {}
+    }
     return { closed: [session.id], remaining: this.sessions.size };
   }
 
@@ -1657,11 +2158,64 @@ export class StompBrowserPool {
         expression: `(() => {
           const shadow = window.__pmActiveShadow || window.tab?.shadow || null;
           if (!shadow) {
+            const closed = Array.isArray(window.__stompMcpClosedShadows) ? window.__stompMcpClosedShadows : [];
+            const pickClosed = () => {
+              const live = closed.filter((x) => x && x.host && x.host.isConnected && x.sr);
+              const pool = live.length > 0 ? live : closed.filter((x) => x && x.sr);
+              if (pool.length === 0) return null;
+              return pool
+                .map((x, idx) => ({
+                  x,
+                  score:
+                    (x.host?.classList?.contains('frame') ? 10000000 : 0) +
+                    (x.sr.childElementCount || 0) * 1000 +
+                    (x.sr.textContent || '').length +
+                    idx * 0.001,
+                }))
+                .sort((a, b) => b.score - a.score)[0].x;
+            };
+            const active = pickClosed();
+            if (!active) {
+              return {
+                found: false,
+                pageUrl: location.href,
+                hasPmActiveShadow: Boolean(window.__pmActiveShadow),
+                hasTabShadow: Boolean(window.tab?.shadow),
+                closedShadowCount: 0,
+              };
+            }
+            const host = active.host;
+            const sr = active.sr;
+            const hr = host?.getBoundingClientRect ? host.getBoundingClientRect() : null;
+            const sheets = sr?.adoptedStyleSheets || [];
+            const iframes = sr?.querySelectorAll
+              ? Array.from(sr.querySelectorAll('iframe')).slice(0, 30).map((f) => {
+                  const fr = f.getBoundingClientRect();
+                  return {
+                    id: f.id || null,
+                    name: f.name || null,
+                    src: f.getAttribute('src') || null,
+                    rect: { x: Math.round(fr.x), y: Math.round(fr.y), width: Math.round(fr.width), height: Math.round(fr.height) },
+                  };
+                })
+              : [];
             return {
-              found: false,
+              found: true,
               pageUrl: location.href,
-              hasPmActiveShadow: Boolean(window.__pmActiveShadow),
-              hasTabShadow: Boolean(window.tab?.shadow),
+              source: 'closedShadow',
+              closedShadowCount: closed.length,
+              host: host
+                ? {
+                    tag: host.tagName?.toLowerCase() || null,
+                    className: host.className || null,
+                    rect: hr ? { x: Math.round(hr.x), y: Math.round(hr.y), width: Math.round(hr.width), height: Math.round(hr.height) } : null,
+                  }
+                : null,
+              adoptedStyleSheetsCount: sheets.length,
+              childElementCount: sr?.childElementCount ?? null,
+              textLen: (sr?.textContent || '').length,
+              iframeCount: iframes.length,
+              iframes,
             };
           }
           const rootEl = shadow.viewport?.rootEl || null;
@@ -1736,10 +2290,35 @@ export class StompBrowserPool {
       {
         expression: `(async () => {
           const shadow = window.__pmActiveShadow || window.tab?.shadow || null;
-          if (!shadow) throw new Error('No active Stomp ShadowFrame (window.__pmActiveShadow || window.tab?.shadow)');
-          if (typeof shadow.eval !== 'function') throw new Error('Active ShadowFrame has no eval() method');
-          const value = await shadow.eval(${JSON.stringify(expression)});
-          return { url: shadow.url ?? null, value };
+          if (shadow && typeof shadow.eval === 'function') {
+            const value = await shadow.eval(${JSON.stringify(expression)});
+            return { url: shadow.url ?? null, source: 'shadow.eval', value };
+          }
+          const closed = Array.isArray(window.__stompMcpClosedShadows) ? window.__stompMcpClosedShadows : [];
+          const pickClosed = () => {
+            const live = closed.filter((x) => x && x.host && x.host.isConnected && x.sr);
+            const pool = live.length > 0 ? live : closed.filter((x) => x && x.sr);
+            if (pool.length === 0) return null;
+            return pool
+              .map((x, idx) => ({
+                x,
+                score:
+                  (x.host?.classList?.contains('frame') ? 10000000 : 0) +
+                  (x.sr.childElementCount || 0) * 1000 +
+                  (x.sr.textContent || '').length +
+                  idx * 0.001,
+              }))
+              .sort((a, b) => b.score - a.score)[0].x;
+          };
+          const active = pickClosed();
+          if (!active) {
+            throw new Error('No active Stomp ShadowFrame or captured closed ShadowRoot');
+          }
+          const shadowRoot = active.sr;
+          const host = active.host;
+          const fn = new Function('shadowRoot', 'host', 'return (async () => (' + ${JSON.stringify(expression)} + '))();');
+          const value = await fn(shadowRoot, host);
+          return { url: location.href, source: 'closedShadow', value };
         })()`,
         awaitPromise: true,
         returnByValue: true,
@@ -1789,14 +2368,309 @@ export class StompBrowserPool {
     }
   }
 
-  async shutdown() {
-    this._closing = true;
-    const child = this.child;
-    const ws = this.ws;
+  async _detectAuthChallengeGate(sessionId) {
+    const session = this.sessions.get(sessionId);
+    if (!session) return null;
+    try {
+      const res = await this.cdpSend(
+        "Runtime.evaluate",
+        {
+          expression: `(() => {
+            const href = String(location.href || '');
+            const title = String(document.title || '');
+            const readyState = String(document.readyState || '');
+            const bodyText = String(document.body?.innerText || '').slice(0, 4000);
+            const lowerText = bodyText.toLowerCase();
+            const lowerTitle = title.toLowerCase();
+            const lowerHref = href.toLowerCase();
+
+            if (
+              document.querySelector('.g-recaptcha, #recaptcha, iframe[src*="recaptcha"], iframe[title*="reCAPTCHA"]') ||
+              lowerHref.includes('/sorry/') ||
+              lowerHref.includes('challenge/recaptcha') ||
+              lowerHref.includes('recaptcha')
+            ) {
+              return { kind: 'captcha', url: href, title, readyState, detail: 'reCAPTCHA challenge detected' };
+            }
+            if (document.querySelector('.h-captcha, iframe[src*="hcaptcha"]') || lowerHref.includes('hcaptcha')) {
+              return { kind: 'captcha', url: href, title, readyState, detail: 'hCaptcha challenge detected' };
+            }
+            if (
+              document.querySelector('.cf-turnstile, iframe[src*="challenges.cloudflare.com"], #challenge-form') ||
+              lowerHref.includes('challenges.cloudflare.com') ||
+              lowerTitle.includes('just a moment')
+            ) {
+              return { kind: 'turnstile', url: href, title, readyState, detail: 'Cloudflare Turnstile challenge detected' };
+            }
+            if (
+              document.querySelector('[data-altcha], altcha-widget') ||
+              lowerTitle.includes('anubis') ||
+              lowerText.includes('making sure you are not a bot')
+            ) {
+              return { kind: 'pow_challenge', url: href, title, readyState, detail: 'Proof-of-work anti-bot challenge detected' };
+            }
+            if (
+              lowerHref.includes('/challenge/') ||
+              lowerHref.includes('/signin/v2/challenge') ||
+              lowerHref.includes('/signin/challenge') ||
+              lowerText.includes('2-step verification') ||
+              lowerText.includes("verify it's you") ||
+              lowerText.includes('check your phone') ||
+              lowerText.includes('enter the code')
+            ) {
+              return { kind: '2fa', url: href, title, readyState, detail: 'Two-factor or identity verification challenge detected' };
+            }
+            if (
+              lowerHref.includes('/signin/oauth/consent') ||
+              lowerHref.includes('/o/oauth2/auth/oauthchooseaccount') ||
+              lowerHref.includes('/consent') ||
+              (lowerHref.includes('accounts.google.com') &&
+                (lowerText.includes('wants to access your google account') ||
+                  lowerText.includes('choose an account') ||
+                  lowerText.includes('sign in to continue')))
+            ) {
+              return { kind: 'consent', url: href, title, readyState, detail: 'Account chooser or OAuth consent screen requires user action' };
+            }
+            if (
+              lowerHref.includes('/v3/signin/identifier') ||
+              lowerHref.includes('/v3/signin/pwd') ||
+              lowerHref.includes('/servicelogin') ||
+              lowerHref.includes('/accountchooser') ||
+              (document.querySelector('input[type="password"]') && !lowerHref.includes('/oauth2callback'))
+            ) {
+              return { kind: 'signin', url: href, title, readyState, detail: 'Sign-in form requires user credentials' };
+            }
+            return null;
+          })()`,
+          returnByValue: true,
+        },
+        session,
+        5000
+      );
+      const val = res?.result?.value || null;
+      if (!val || val.readyState !== "complete") return null;
+      return {
+        kind: val.kind,
+        url: val.url,
+        title: val.title,
+        detail: val.detail,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async accountLogin(args = {}, fetchFn = globalThis.fetch) {
+    const provider = String(args.provider || "")
+      .trim()
+      .toLowerCase();
+    if (!["google", "chatgpt", "opencode"].includes(provider)) {
+      throw new Error(`Unsupported provider: ${provider || "(empty)"}. Expected google, chatgpt, or opencode.`);
+    }
+    const proxyBase = String(args.proxyBaseUrl || this.accountProxyBase || DEFAULT_ACCOUNT_PROXY_BASE)
+      .trim()
+      .replace(/\/+$/, "");
+    const timeoutMs = Number(args.timeoutMs) > 0 ? Number(args.timeoutMs) : 120000;
+    const pollIntervalMs = Number(args.pollIntervalMs) > 0 ? Number(args.pollIntervalMs) : 250;
+
+    const postJson = async (endpointPath, payload = {}, reqTimeoutMs = 15000) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), reqTimeoutMs);
+      try {
+        const resp = await fetchFn(`${proxyBase}${endpointPath}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        const text = await resp.text();
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch {}
+        return { ok: resp.ok, status: resp.status, json, text };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const startResp = await postJson(`/_agy/providers/${provider}/accounts/login-start`, {});
+    if (!startResp.ok || !startResp.json) {
+      return {
+        ok: false,
+        provider,
+        status: "error",
+        email: "",
+        profileName: "",
+        error:
+          startResp.json?.error ||
+          `Account proxy login-start failed for ${provider} (HTTP ${startResp.status}): ${startResp.text.slice(0, 200)}`,
+      };
+    }
+    const startData = startResp.json;
+
+    if (provider === "opencode") {
+      return {
+        ok: false,
+        provider,
+        status: startData.status || "manual_key",
+        email: "",
+        profileName: "",
+        authUrl: startData.authUrl || "https://opencode.ai/auth",
+        error:
+          startData.instructions ||
+          "OpenCode login requires pasting an API key or importing ~/.local/share/opencode/auth.json; browser redirect capture is not supported.",
+      };
+    }
+
+    if (provider === "chatgpt" && !startData.sessionId && !startData.state) {
+      return {
+        ok: false,
+        provider,
+        status: startData.status || "manual_required",
+        email: "",
+        profileName: "",
+        authUrl: startData.authUrl || "https://chatgpt.com/",
+        error:
+          startData.message ||
+          "ChatGPT login does not expose a server-captured OAuth redirect callback; sign in in the visible browser and sync via COS or paste the session.",
+      };
+    }
+
+    const authUrl = String(startData.authUrl || "").trim();
+    if (startData.ok === false || !authUrl) {
+      return {
+        ok: false,
+        provider,
+        status: "error",
+        email: "",
+        profileName: "",
+        error: startData.error || `Account proxy login-start did not return an authUrl for ${provider}.`,
+      };
+    }
+
+    const ownSession = !args.sessionId;
+    const usedSessionId = args.sessionId
+      ? String(args.sessionId).trim()
+      : `login-${provider}-${crypto.randomBytes(3).toString("hex")}`;
+
+    await this.open({
+      id: usedSessionId,
+      url: authUrl,
+      cdpEndpoint: args.cdpEndpoint,
+      userDataDir: args.userDataDir,
+      headful: Boolean(args.headful),
+      waitUntil: "domcontentloaded",
+      timeoutMs: Math.min(timeoutMs, 30000),
+    });
+
+    const t0 = Date.now();
+    const pollPayload = {
+      sessionId: startData.sessionId || "",
+      state: startData.state || "",
+    };
+
+    while (Date.now() - t0 < timeoutMs) {
+      const pollResp = await postJson(`/_agy/providers/${provider}/accounts/login-poll`, pollPayload);
+      const pollData = pollResp.json || {};
+      if (pollResp.ok && pollData.status === "complete") {
+        if (ownSession) {
+          await this.close({ id: usedSessionId }).catch(() => {});
+        }
+        return {
+          ok: true,
+          provider,
+          status: "complete",
+          sessionId: usedSessionId,
+          email: pollData.email || pollData.account?.email || "",
+          profileName: pollData.profileName || pollData.account?.label || "",
+          error: "",
+        };
+      }
+      if (!pollResp.ok || pollData.status === "error") {
+        return {
+          ok: false,
+          provider,
+          status: "error",
+          sessionId: usedSessionId,
+          email: pollData.email || "",
+          profileName: pollData.profileName || "",
+          error: pollData.error || `Account proxy login-poll failed (HTTP ${pollResp.status}).`,
+        };
+      }
+
+      const gate = await this._detectAuthChallengeGate(usedSessionId);
+      if (gate) {
+        await sleep(Math.min(250, pollIntervalMs));
+        const recheck = await postJson(`/_agy/providers/${provider}/accounts/login-poll`, pollPayload);
+        if (recheck.ok && recheck.json?.status === "complete") {
+          if (ownSession) {
+            await this.close({ id: usedSessionId }).catch(() => {});
+          }
+          return {
+            ok: true,
+            provider,
+            status: "complete",
+            sessionId: usedSessionId,
+            email: recheck.json.email || "",
+            profileName: recheck.json.profileName || "",
+            error: "",
+          };
+        }
+        return {
+          ok: false,
+          provider,
+          status: "challenge",
+          challenge: gate,
+          sessionId: usedSessionId,
+          email: "",
+          profileName: "",
+          error: `Manual action required (${gate.kind}) at ${gate.url}. Complete it in the visible browser.`,
+        };
+      }
+
+      await sleep(pollIntervalMs);
+    }
+
+    return {
+      ok: false,
+      provider,
+      status: "timeout",
+      sessionId: usedSessionId,
+      email: "",
+      profileName: "",
+      error: `Timed out after ${timeoutMs}ms waiting for ${provider} login completion.`,
+    };
+  }
+
+  async _shutdownHandle(handle) {
+    handle.closing = true;
+    const child = handle.child;
+    const ws = handle.ws;
+    if (handle.attached) {
+      for (const sess of [...this.sessions.values()]) {
+        if (sess.handle !== handle) continue;
+        try {
+          sess.ws?.close();
+        } catch {}
+        if (ws && ws.readyState === WebSocket.OPEN && sess.targetId) {
+          try {
+            ws.send(JSON.stringify({ id: handle.nextId++, method: "Target.closeTarget", params: { targetId: sess.targetId } }));
+          } catch {}
+        }
+      }
+      if (ws) {
+        try {
+          ws.close();
+        } catch {}
+      }
+      this._cleanupHandleState(handle, "Server shutdown");
+      return;
+    }
     if (ws) {
       try {
         if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ id: this._nextId++, method: "Browser.close", params: {} }));
+          ws.send(JSON.stringify({ id: handle.nextId++, method: "Browser.close", params: {} }));
         }
         ws.close();
       } catch {}
@@ -1831,7 +2705,14 @@ export class StompBrowserPool {
         child.unref();
       } catch {}
     }
-    this._cleanupBrowserState("Server shutdown");
+    this._cleanupHandleState(handle, "Server shutdown");
+  }
+
+  async shutdown() {
+    this._closing = true;
+    for (const handle of [...this.browserHandles.values()]) {
+      await this._shutdownHandle(handle);
+    }
   }
 }
 
@@ -1877,8 +2758,12 @@ export async function executeStompTool(name, args = {}, pool) {
       return { data: await pool.shadowInspect(args) };
     case "stomp_shadow_eval":
       return { data: await pool.shadowEval(args) };
+    case "stomp_settings":
+      return { data: await pool.settings(args) };
     case "stomp_edge_status":
       return { data: await pool.edgeStatus(args) };
+    case "stomp_account_login":
+      return { data: await pool.accountLogin(args) };
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
