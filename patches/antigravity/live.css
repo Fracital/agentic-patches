@@ -4647,6 +4647,23 @@ html[data-agy-tabbar-enabled="1"] [role="main"] {
   overflow-x: clip !important;
 }
 
+/* Keep chat thread vertical scrollers strictly vertical (CSS computes overflow-x:auto on overflow-y:auto
+   elements unless overflow-x is explicitly hidden), while preserving horizontal scroll inside code blocks and tables. */
+:is(.overflow-y-auto, [class*="overflow-y-auto"]):not(pre):not(code):not(table):not([role="dialog"] *):has(.prose, .markdown, article, .surface-composer) {
+  overflow-x: hidden !important;
+}
+
+:is(.prose, .markdown, article) {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:is(.prose, .markdown, article) pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 /* Offset app shell cleanly when Browser Tabs bar is enabled on top or bottom */
 html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] body {
   padding-top: var(--agy-tabstrip-h) !important;
@@ -7043,6 +7060,10 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
   gap: 2px;
   padding: 4px 2px 2px;
   min-width: 0;
+}
+
+[data-testid="model-quota-panel"] :has(> .agy-usage-matrix) > :not(.agy-usage-matrix) {
+  display: none !important;
 }
 
 .agy-usage-section-head {
