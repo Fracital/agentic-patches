@@ -9717,7 +9717,6 @@
 
     const buildUsageAcctRow = ({
       iconSvg,
-      name,
       brand,
       plan,
       active,
@@ -9745,23 +9744,24 @@
         iconWrap.innerHTML = typeof uniqueLogoSvg === "function" ? uniqueLogoSvg(iconSvg) : iconSvg;
         left.appendChild(iconWrap);
       }
+      const labelText = String(brand || "").trim() || "Account";
       const nameEl = document.createElement("span");
       nameEl.className = "agy-usage-acct-name";
-      nameEl.textContent = name;
-      nameEl.title = name;
+      nameEl.textContent = labelText;
+      nameEl.title = plan ? `${labelText} \u00b7 ${plan}` : labelText;
       left.appendChild(nameEl);
 
-      if (brand) {
-        const bTag = document.createElement("span");
-        bTag.className = "agy-usage-acct-tag agy-usage-acct-tag--brand";
-        bTag.textContent = brand;
-        left.appendChild(bTag);
-      }
       if (plan) {
-        const pTag = document.createElement("span");
-        pTag.className = "agy-usage-acct-tag agy-usage-acct-tag--plan";
-        pTag.textContent = plan;
-        left.appendChild(pTag);
+        const dotEl = document.createElement("span");
+        dotEl.className = "agy-usage-acct-dot";
+        dotEl.setAttribute("aria-hidden", "true");
+        dotEl.textContent = "\u00b7";
+        left.appendChild(dotEl);
+
+        const planEl = document.createElement("span");
+        planEl.className = "agy-usage-acct-plan";
+        planEl.textContent = plan;
+        left.appendChild(planEl);
       }
       if (suspended) {
         const sTag = document.createElement("span");
@@ -9888,7 +9888,6 @@
           matrix.appendChild(
             buildUsageAcctRow({
               iconSvg: typeof GEMINI_LOGO_SVG === "string" ? GEMINI_LOGO_SVG : "",
-              name: getProfileDisplayLabel(p),
               brand: "Gemini",
               plan: getProfilePlanLabel(p) || "",
               active: Boolean(p.active && p.inPool !== false),
@@ -9916,12 +9915,10 @@
         matrix.appendChild(buildUsageSectionHead("Providers", ["5h", "Wk"], "agy-usage-cols-2"));
 
         for (const acct of sortedMm) {
-          const acctName = acct.label || acct.userName || acct.email || "MiniMax";
           const mmPlan = String(acct.plan || (acct.authMode === "api-key" ? "API" : "OAuth")).trim();
           matrix.appendChild(
             buildUsageAcctRow({
               iconSvg: typeof MINIMAX_LOGO_SVG === "string" ? MINIMAX_LOGO_SVG : "",
-              name: acctName,
               brand: "MiniMax",
               plan: mmPlan,
               active: Boolean(acct.active && acct.inPool !== false),
@@ -9930,8 +9927,8 @@
               suspended: false,
               cooldownUntilMs: Number(acct.cooldownUntilMs || 0),
               cells: [
-                buildQuotaCell(acct.quota?.fiveHour || null, `MiniMax ${acctName} 5h`),
-                buildQuotaCell(acct.quota?.weekly || null, `MiniMax ${acctName} Weekly`),
+                buildQuotaCell(acct.quota?.fiveHour || null, "MiniMax 5h"),
+                buildQuotaCell(acct.quota?.weekly || null, "MiniMax Weekly"),
               ],
               colsClass: "agy-usage-cols-2",
               attrName: "data-agy-minimax-usage",
@@ -9941,7 +9938,6 @@
 
         if (claudeAccounts.length > 0) {
           for (const acct of claudeAccounts) {
-            const cName = acct.label || acct.email || acct.name || "Claude";
             const cUsage = acct.quota || acct.usage || null;
             const cFrac =
               typeof claudeSnap?.remainingFraction === "number" && Number.isFinite(claudeSnap.remainingFraction)
@@ -9952,16 +9948,16 @@
             matrix.appendChild(
               buildUsageAcctRow({
                 iconSvg: typeof CLAUDE_LOGO_SVG === "string" ? CLAUDE_LOGO_SVG : "",
-                name: cName,
                 brand: "Claude",
                 plan: String(acct.plan || "").trim(),
                 active: Boolean(acct.active && acct.inPool !== false),
                 paused: acct.inPool === false,
+                pausedLabel: "Paused",
                 suspended: false,
                 cooldownUntilMs: Number(acct.cooldownUntilMs || 0),
                 cells: [
-                  buildQuotaCell(cUsage?.fiveHour || { remainingFraction: cFrac, resetTime: claudeSnap?.resetTime || null }, `Claude ${cName} 5h`),
-                  buildQuotaCell(cUsage?.weekly || null, `Claude ${cName} Weekly`),
+                  buildQuotaCell(cUsage?.fiveHour || { remainingFraction: cFrac, resetTime: claudeSnap?.resetTime || null }, "Claude 5h"),
+                  buildQuotaCell(cUsage?.weekly || null, "Claude Weekly"),
                 ],
                 colsClass: "agy-usage-cols-2",
                 attrName: "data-agy-claude-usage",
@@ -9978,7 +9974,6 @@
           matrix.appendChild(
             buildUsageAcctRow({
               iconSvg: typeof CLAUDE_LOGO_SVG === "string" ? CLAUDE_LOGO_SVG : "",
-              name: "Claude",
               brand: "Claude",
               plan: "",
               active: true,
@@ -9997,22 +9992,21 @@
 
         if (cgSourceAccounts.length > 0) {
           for (const acct of cgSourceAccounts) {
-            const gName = acct.label || acct.email || "ChatGPT";
             const gUsage = acct.usage || cgUsageObj || null;
             const gPlan = formatCgPlan(acct.planType || cgSummary?.planType || gUsage?.planType);
             matrix.appendChild(
               buildUsageAcctRow({
                 iconSvg: typeof OPENAI_LOGO_SVG === "string" ? OPENAI_LOGO_SVG : "",
-                name: gName,
                 brand: "ChatGPT",
                 plan: gPlan,
                 active: Boolean(acct.active && acct.inPool !== false),
                 paused: acct.inPool === false,
+                pausedLabel: "Paused",
                 suspended: false,
                 cooldownUntilMs: Number(acct.cooldownUntilMs || gUsage?.cooldownUntilMs || 0),
                 cells: [
-                  buildQuotaCell(gUsage?.fiveHour || null, `ChatGPT ${gName} 5h`),
-                  buildQuotaCell(gUsage?.weekly || null, `ChatGPT ${gName} Weekly`),
+                  buildQuotaCell(gUsage?.fiveHour || null, "ChatGPT 5h"),
+                  buildQuotaCell(gUsage?.weekly || null, "ChatGPT Weekly"),
                 ],
                 colsClass: "agy-usage-cols-2",
                 attrName: "data-agy-chatgpt-usage",
@@ -10023,7 +10017,6 @@
           matrix.appendChild(
             buildUsageAcctRow({
               iconSvg: typeof OPENAI_LOGO_SVG === "string" ? OPENAI_LOGO_SVG : "",
-              name: "ChatGPT",
               brand: "ChatGPT",
               plan: formatCgPlan(cgSummary?.planType || cgUsageObj?.planType),
               active: true,
@@ -10041,12 +10034,10 @@
         }
 
         for (const acct of deepseekAccounts) {
-          const dName = acct.label || acct.email || "DeepSeek";
           const dUsage = acct.quota || acct.usage || null;
           matrix.appendChild(
             buildUsageAcctRow({
               iconSvg: typeof DEEPSEEK_LOGO_SVG === "string" ? DEEPSEEK_LOGO_SVG : "",
-              name: dName,
               brand: "DeepSeek",
               plan: String(acct.plan || "").trim(),
               active: Boolean(acct.active && acct.inPool !== false),
@@ -10055,8 +10046,8 @@
               suspended: false,
               cooldownUntilMs: Number(acct.cooldownUntilMs || 0),
               cells: [
-                buildQuotaCell(dUsage?.fiveHour || null, `DeepSeek ${dName} 5h`),
-                buildQuotaCell(dUsage?.weekly || null, `DeepSeek ${dName} Weekly`),
+                buildQuotaCell(dUsage?.fiveHour || null, "DeepSeek 5h"),
+                buildQuotaCell(dUsage?.weekly || null, "DeepSeek Weekly"),
               ],
               colsClass: "agy-usage-cols-2",
               attrName: "data-agy-minimax-usage",
@@ -10068,7 +10059,6 @@
           matrix.appendChild(
             buildUsageAcctRow({
               iconSvg: typeof OPENCODE_LOGO_SVG === "string" ? OPENCODE_LOGO_SVG : "",
-              name: "OpenCode",
               brand: "OpenCode",
               plan: "Zen / Go",
               active: true,

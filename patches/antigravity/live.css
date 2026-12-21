@@ -7129,6 +7129,21 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
   font-weight: 500;
 }
 
+.agy-usage-acct-dot {
+  color: var(--muted-foreground);
+  opacity: 0.65;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.agy-usage-acct-plan {
+  font-size: var(--text-sm, 12px);
+  color: var(--muted-foreground);
+  opacity: 0.85;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .agy-usage-acct-tag {
   display: inline-flex;
   align-items: center;

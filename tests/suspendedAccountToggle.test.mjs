@@ -139,12 +139,17 @@ test("startGoogleOAuthSession builds Google OAuth PKCE URL and live.js uses HTTP
   });
 });
 
-test("enhanceOpenUsagePopup uses compact per-account matrix for Antigravity and providers", () => {
+test("enhanceOpenUsagePopup uses compact per-account matrix without emails or PII", () => {
   const start = LIVE_JS.indexOf("  function enhanceOpenUsagePopup() {");
   const end = LIVE_JS.indexOf("  function buildPersonaModCard() {", start);
   assert.ok(start >= 0 && end > start);
   const body = LIVE_JS.slice(start, end);
   assert.match(body, /agy-usage-matrix/);
+  assert.match(body, /agy-usage-acct-dot/);
+  assert.match(body, /agy-usage-acct-plan/);
+  assert.doesNotMatch(body, /getProfileDisplayLabel\(/);
+  assert.doesNotMatch(body, /acct\.label \|\| acct\.userName \|\| acct\.email/);
+  assert.doesNotMatch(body, /acct\.label \|\| acct\.email \|\| acct\.name/);
   assert.match(body, /"G 5h", "G Wk", "C 5h", "C Wk"/);
   assert.match(body, /"5h", "Wk"/);
   assert.match(body, /brand:\s*"Gemini"/);
