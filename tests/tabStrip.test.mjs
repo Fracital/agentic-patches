@@ -463,6 +463,7 @@ test("exports expected constants and defaults", () => {
     sidebarVisible: true,
     sidebarPosition: "left",
     visible: true,
+    moveToFrontOnType: false,
     pinnedIds: [],
     tabOrder: [],
     groups: {},
@@ -3271,6 +3272,88 @@ test("F2 shortcut renames only the active tab and skips editable targets and ope
   assert.ok(updateCall, "UpdateConversation RPC must be sent on Enter");
   assert.equal(updateCall.body.conversationId, "act-2");
   assert.equal(updateCall.body.annotations.title, "Renamed Via F2");
+
+  env.api.destroy();
+});
+
+test("Move Active Session First on Type toggle lives in tab and bar/sidebar context menus and promotes on composer input", () => {
+  const env = createMockDomEnv();
+  const baseState = {
+    tabBarEnabled: true,
+    tabBarPosition: "top",
+    sidebarVisible: true,
+    sidebarPosition: "left",
+    tabOrder: ["first-1", "second-2", "third-3"],
+  };
+  assert.equal(sanitizeTabStripState({}).moveToFrontOnType, false);
+  assert.equal(sanitizeTabStripState({ moveToFrontOnType: true }).moveToFrontOnType, true);
+
+  env.api.init({
+    initialState: baseState,
+    dataOverride: {
+      tabs: [
+        { id: "first-1", title: "First", pinned: true, active: false },
+        { id: "second-2", title: "Second", pinned: true, active: false },
+        { id: "third-3", title: "Third", pinned: true, active: true },
+      ],
+    },
+  });
+
+  // Bar/sidebar context menu exposes the toggle and enables it.
+  const bar = env.document.querySelector("#agy-browser-tabstrip");
+  env.document.dispatchDocument("contextmenu", {
+    target: bar,
+    clientX: 40,
+    clientY: 20,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  let menuEl = env.document.querySelector("#agy-sidebar-context-menu");
+  let toggleItem = menuEl?.querySelectorAll(".agy-ctx-item")
+    .find((b) => String(b.textContent || "").includes("Move Active Session First on Type"));
+  assert.ok(toggleItem, "Bar/sidebar context menu must include Move Active Session First on Type");
+
+  // While disabled, typing in the chat composer does not reorder tabs.
+  const composer = env.document.createElement("textarea");
+  env.document.body.appendChild(composer);
+  env.document.dispatchDocument("input", { target: composer });
+  assert.deepEqual(Array.from(env.api.getState().tabOrder), ["first-1", "second-2", "third-3"]);
+
+  // Enable via the bar/sidebar menu item.
+  toggleItem.dispatch("click", { stopPropagation() {} });
+  assert.equal(env.api.getState().moveToFrontOnType, true);
+
+  // Typing inside a modal dialog does not reorder tabs.
+  const dialog = env.document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  const dialogTextarea = env.document.createElement("textarea");
+  dialog.appendChild(dialogTextarea);
+  env.document.body.appendChild(dialog);
+  env.document.dispatchDocument("input", { target: dialogTextarea });
+  assert.deepEqual(Array.from(env.api.getState().tabOrder), ["first-1", "second-2", "third-3"]);
+  env.document.body.removeChild(dialog);
+
+  // Typing in the chat composer moves active session to left of tabs and top of sidebar order.
+  env.document.dispatchDocument("input", { target: composer });
+  assert.equal(env.api.getState().tabOrder[0], "third-3");
+  const savedOrder = JSON.parse(env.window.localStorage.getItem("agy.sidebarOrder.v1") || "[]");
+  assert.equal(savedOrder[0], "third-3");
+
+  // Individual tab context menu also exposes the toggle and turns it back off.
+  const tabEl = env.document.querySelectorAll(".agy-tab").find((t) => t.dataset?.convId === "first-1");
+  env.document.dispatchDocument("contextmenu", {
+    target: tabEl,
+    clientX: 20,
+    clientY: 20,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  menuEl = env.document.querySelector("#agy-sidebar-context-menu");
+  toggleItem = menuEl?.querySelectorAll(".agy-ctx-item")
+    .find((b) => String(b.textContent || "").includes("Move Active Session First on Type"));
+  assert.ok(toggleItem, "Tab context menu must include Move Active Session First on Type");
+  toggleItem.dispatch("click", { stopPropagation() {} });
+  assert.equal(env.api.getState().moveToFrontOnType, false);
 
   env.api.destroy();
 });

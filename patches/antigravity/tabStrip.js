@@ -53,6 +53,7 @@
     sidebarVisible: true,
     sidebarPosition: "left",
     visible: true,
+    moveToFrontOnType: false,
     pinnedIds: [],
     tabOrder: [],
     groups: {},
@@ -139,6 +140,7 @@
       sidebarVisible: Boolean(state.sidebarVisible),
       sidebarPosition: state.sidebarPosition,
       visible: true,
+      moveToFrontOnType: Boolean(state.moveToFrontOnType),
       pinnedIds: [],
       tabOrder: [...(state.tabOrder || [])],
       groups,
@@ -176,6 +178,10 @@
         : DEFAULT_TAB_STRIP_STATE.sidebarVisible;
     const position = tabBarEnabled ? tabBarPosition : sidebarPosition;
     const visible = true;
+    const moveToFrontOnType =
+      typeof src.moveToFrontOnType === "boolean"
+        ? src.moveToFrontOnType
+        : DEFAULT_TAB_STRIP_STATE.moveToFrontOnType;
     const pinnedIds = [];
     const tabOrder = uniqueStringList(src.tabOrder);
 
@@ -211,6 +217,7 @@
       sidebarVisible,
       sidebarPosition,
       visible,
+      moveToFrontOnType,
       pinnedIds,
       tabOrder,
       groups,
@@ -4909,6 +4916,14 @@
           addSep();
           addBulkPinnedItems();
         }
+        addItem(
+          {
+            label: "Move Active Session First on Type",
+            type: "checkbox",
+            checked: Boolean(state.moveToFrontOnType),
+          },
+          () => commitState({ ...state, moveToFrontOnType: !state.moveToFrontOnType })
+        );
         const groupEntries = Object.values(state.groups);
         const groupSub = [];
         for (const group of groupEntries) {
@@ -4997,6 +5012,14 @@
         );
         addSep();
         addBulkPinnedItems();
+        addItem(
+          {
+            label: "Move Active Session First on Type",
+            type: "checkbox",
+            checked: Boolean(state.moveToFrontOnType),
+          },
+          () => commitState({ ...state, moveToFrontOnType: !state.moveToFrontOnType })
+        );
         addItem({ label: "Multi-Monitor Bridge", type: "checkbox", checked: mmInfo.active }, () => {
           if (typeof callbacks.toggleMultiMonitor === "function") callbacks.toggleMultiMonitor();
         });
@@ -5146,6 +5169,15 @@
 
         el.appendChild(createMenuDivider());
         appendPinnedBulkActions(el, orderedPinnedIds);
+        el.appendChild(
+          createMenuItem("Move Active Session First on Type", {
+            checked: Boolean(state.moveToFrontOnType),
+            onClick: () => {
+              commitState({ ...state, moveToFrontOnType: !state.moveToFrontOnType });
+              closeContextMenu();
+            },
+          })
+        );
 
         el.appendChild(createMenuDivider());
         for (const group of Object.values(state.groups)) {
@@ -5341,6 +5373,15 @@
       el.appendChild(createMenuDivider());
       appendPinnedBulkActions(el, orderedPinnedIds);
       el.appendChild(
+        createMenuItem("Move Active Session First on Type", {
+          checked: Boolean(state.moveToFrontOnType),
+          onClick: () => {
+            commitState({ ...state, moveToFrontOnType: !state.moveToFrontOnType });
+            closeContextMenu();
+          },
+        })
+      );
+      el.appendChild(
         createMenuItem("Multi-Monitor Bridge", {
           checked: mmInfo.active,
           onClick: () => {
@@ -5472,6 +5513,81 @@
         }
       }
       return null;
+    }
+
+    function isChatComposerTarget(node) {
+      if (!node || typeof node !== "object") return false;
+      const excludedSel =
+        `#${CONTEXT_MENU_ID}, [role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [role="navigation"], aside`;
+      if (rootEl && typeof rootEl.contains === "function" && rootEl.contains(node)) return false;
+      if (typeof node.closest === "function" && node.closest(excludedSel)) return false;
+
+      const tag = String(node.tagName || "").toUpperCase();
+      if (tag === "INPUT") {
+        const inputType = String(node.type || node.getAttribute?.("type") || "text").toLowerCase();
+        if (inputType === "search" || inputType === "checkbox" || inputType === "radio" || inputType === "hidden") {
+          return false;
+        }
+      }
+      const isEditable =
+        tag === "TEXTAREA" ||
+        node.isContentEditable === true ||
+        (typeof node.getAttribute === "function" &&
+          node.getAttribute("contenteditable") !== null &&
+          String(node.getAttribute("contenteditable")).toLowerCase() !== "false") ||
+        (typeof node.getAttribute === "function" &&
+          String(node.getAttribute("role") || "").toLowerCase() === "textbox");
+      if (!isEditable) {
+        if (typeof node.closest !== "function") return false;
+        return Boolean(
+          node.closest(
+            '.surface-composer, .surface-composer-card, [data-testid*="composer" i], [data-testid*="chat-input" i], [data-testid*="prompt" i]'
+          )
+        );
+      }
+      return true;
+    }
+
+    function promoteSessionToFront(convId) {
+      const id = normalizeId(convId);
+      if (!id) return false;
+      let changed = false;
+      const orderedPinned = getOrderedPinnedIds();
+
+      const baseTabOrder = uniqueStringList([...(state.tabOrder || []), ...orderedPinned]);
+      if (baseTabOrder[0] !== id) {
+        const nextTabOrder = [id, ...baseTabOrder.filter((x) => x !== id)];
+        commitState({ ...state, tabOrder: nextTabOrder });
+        changed = true;
+      }
+
+      const baseSidebarOrder = uniqueStringList([...loadSidebarOrder(), ...orderedPinned]);
+      if (baseSidebarOrder[0] !== id) {
+        const nextSidebarOrder = [id, ...baseSidebarOrder.filter((x) => x !== id)];
+        saveSidebarOrder(nextSidebarOrder);
+        applySidebarOrderToRows(nextSidebarOrder);
+        changed = true;
+      }
+
+      return changed;
+    }
+
+    function onDocumentComposerInput(ev) {
+      if (!mounted || !state.moveToFrontOnType) return;
+      if (!isChatComposerTarget(ev?.target)) return;
+      let convId = findActiveTabForRename()?.id || "";
+      if (!convId) {
+        const match = String(window.location?.pathname || "").match(/\/c\/([^/?#]+)/);
+        if (match && match[1]) {
+          try {
+            convId = normalizeId(decodeURIComponent(match[1]));
+          } catch (_err) {
+            convId = normalizeId(match[1]);
+          }
+        }
+      }
+      if (!convId) return;
+      promoteSessionToFront(convId);
     }
 
     function onDocumentKeyDown(ev) {
@@ -5974,6 +6090,7 @@
       document.addEventListener("wheel", onDocumentWheel, true);
       document.addEventListener("scroll", onDocumentScroll, true);
       document.addEventListener("keydown", onDocumentKeyDown, true);
+      document.addEventListener("input", onDocumentComposerInput, true);
       document.addEventListener("dragover", onDocumentDragOver, true);
       document.addEventListener("drop", onDocumentDrop, true);
       document.addEventListener("dragend", onDocumentDragEnd, true);
@@ -6032,6 +6149,7 @@
       document.removeEventListener("wheel", onDocumentWheel, true);
       document.removeEventListener("scroll", onDocumentScroll, true);
       document.removeEventListener("keydown", onDocumentKeyDown, true);
+      document.removeEventListener("input", onDocumentComposerInput, true);
       document.removeEventListener("dragover", onDocumentDragOver, true);
       document.removeEventListener("drop", onDocumentDrop, true);
       document.removeEventListener("dragend", onDocumentDragEnd, true);
