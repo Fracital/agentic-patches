@@ -16820,7 +16820,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const resolveBannerAnchor = (leafEl) => {
       let anchor = leafEl;
       let cur = leafEl.parentElement;
-      for (let depth = 0; depth < 2 && cur; depth += 1) {
+      for (let depth = 0; depth < 4 && cur; depth += 1) {
         const tag = cur.tagName;
         if (!tag || tag === "BODY" || tag === "HTML" || tag === "MAIN" || cur.id === "root") break;
         if (cur.matches?.(DEBUG_ERROR_SKIP_ANCESTOR_SELECTOR)) break;
@@ -16892,19 +16892,44 @@ html.agy-custom-theme-active .agy-btn-primary {
         return card ? { composerEl: comp, cardEl: card } : null;
       };
       let cur = anchorEl;
-      for (let depth = 0; depth < 12 && cur; depth += 1) {
+      for (let depth = 0; depth < 20 && cur; depth += 1) {
         if (cur === document.body || cur === document.documentElement) break;
-        if (typeof cur.querySelector === "function") {
-          const comp = cur.querySelector(".surface-composer");
-          const docked = findCardInComposer(comp);
+        if (typeof cur.querySelectorAll === "function") {
+          const comps = cur.querySelectorAll(".surface-composer");
+          if (comps && comps.length === 1) {
+            const docked = findCardInComposer(comps[0]);
+            if (docked) return docked;
+          }
+        } else if (typeof cur.querySelector === "function") {
+          const docked = findCardInComposer(cur.querySelector(".surface-composer"));
           if (docked) return docked;
         }
         cur = cur.parentElement;
       }
       if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
-        const all = document.querySelectorAll(".surface-composer");
-        if (all && all.length === 1) {
+        const all = Array.from(document.querySelectorAll(".surface-composer") || []);
+        if (all.length === 1) {
           return findCardInComposer(all[0]);
+        }
+        if (all.length > 1 && typeof anchorEl?.getBoundingClientRect === "function") {
+          const aRect = anchorEl.getBoundingClientRect();
+          const aCenterX = aRect.left + aRect.width / 2;
+          let best = null;
+          let bestScore = Infinity;
+          for (const comp of all) {
+            const docked = findCardInComposer(comp);
+            if (!docked || typeof comp.getBoundingClientRect !== "function") continue;
+            const cRect = comp.getBoundingClientRect();
+            const overlapX = Math.min(aRect.right, cRect.right) - Math.max(aRect.left, cRect.left);
+            const cCenterX = cRect.left + cRect.width / 2;
+            const dx = Math.abs(aCenterX - cCenterX);
+            const score = overlapX > 0 ? dx - 10000 : dx;
+            if (score < bestScore) {
+              bestScore = score;
+              best = docked;
+            }
+          }
+          if (best) return best;
         }
       }
       return null;

@@ -7890,59 +7890,63 @@ html.light [data-agy-role="composer"] [data-placeholder]::before {
 
 [data-agy-debug-bar="1"][data-agy-debug-docked="composer"] {
   margin: 0;
-  padding: 8px 12px;
+  padding: 6px 12px;
   border: 0;
+  border-bottom: 1px solid var(--border);
   border-radius: calc(var(--nux-radius-lg, 16px) - 1px) calc(var(--nux-radius-lg, 16px) - 1px) 0 0;
-  background: color-mix(in oklab, var(--error) 8%, var(--card));
+  background: transparent;
   color: var(--foreground);
   box-shadow: none;
 }
 
 .agy-debug-bar-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px 8px;
+  gap: 8px;
+  min-height: 26px;
   min-width: 0;
 }
 
 .agy-debug-badge {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
-  border-radius: 9999px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
   font-size: var(--text-xs, 11px);
-  font-weight: 500;
-  line-height: calc(1 / 0.6875);
+  font-weight: 600;
+  line-height: 1.3;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   flex-shrink: 0;
-  background: color-mix(in oklab, var(--error) 10%, transparent);
+  background: transparent;
   color: var(--error);
-  border: 1px solid color-mix(in oklab, var(--error) 30%, transparent);
 }
 
 [data-agy-debug-bar="1"][data-agy-debug-kind="retry"] .agy-debug-badge {
-  background: color-mix(in oklab, var(--error) 10%, transparent);
+  background: transparent;
   color: var(--error);
-  border-color: color-mix(in oklab, var(--error) 30%, transparent);
+  border: 0;
 }
 
 .agy-debug-summary {
-  flex: 1 1 220px;
+  flex: 1 1 auto;
   min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: var(--text-sm, 12px);
   line-height: 1.35;
   color: inherit;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  opacity: 0.9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .agy-debug-actions {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
   flex-shrink: 0;
   margin-left: auto;
@@ -7950,13 +7954,13 @@ html.light [data-agy-role="composer"] [data-placeholder]::before {
 
 .agy-debug-btn {
   appearance: none;
-  height: 24px;
+  height: 22px;
   border: 0;
-  background: var(--secondary);
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
   color: var(--foreground);
   border-radius: var(--radius-md, 6px);
-  padding: 0 10px;
-  font-size: var(--text-sm, 12px);
+  padding: 0 8px;
+  font-size: var(--text-xs, 11px);
   font-weight: 500;
   line-height: 1.4;
   cursor: pointer;
@@ -8132,17 +8136,17 @@ body[data-theme="dark"] [data-agy-debug-bar="1"][data-agy-debug-kind="retry"] {
 html.agy-theme-dark .agy-debug-badge,
 body.vscode-dark .agy-debug-badge,
 body[data-theme="dark"] .agy-debug-badge {
-  background: rgba(248, 113, 113, 0.2);
+  background: transparent;
   color: #fca5a5;
-  border-color: rgba(248, 113, 113, 0.4);
+  border: 0;
 }
 
 html.agy-theme-dark [data-agy-debug-bar="1"][data-agy-debug-kind="retry"] .agy-debug-badge,
 body.vscode-dark [data-agy-debug-bar="1"][data-agy-debug-kind="retry"] .agy-debug-badge,
 body[data-theme="dark"] [data-agy-debug-bar="1"][data-agy-debug-kind="retry"] .agy-debug-badge {
-  background: rgba(251, 191, 36, 0.2);
+  background: transparent;
   color: #fcd34d;
-  border-color: rgba(251, 191, 36, 0.42);
+  border: 0;
 }
 
 html.agy-theme-dark .agy-debug-btn,
@@ -8185,7 +8189,8 @@ body.vscode-dark [data-agy-debug-bar="1"][data-agy-debug-docked="composer"],
 body[data-theme="dark"] [data-agy-debug-bar="1"][data-agy-debug-docked="composer"] {
   margin: 0;
   border: 0;
-  background: color-mix(in oklab, var(--error) 12%, var(--card));
+  border-bottom: 1px solid var(--border);
+  background: transparent;
 }
 
 html.agy-theme-light [data-agy-debug-bar="1"],
@@ -8199,7 +8204,8 @@ html.agy-theme-light [data-agy-debug-bar="1"][data-agy-debug-docked="composer"],
 html.light [data-agy-debug-bar="1"][data-agy-debug-docked="composer"] {
   margin: 0;
   border: 0;
-  background: rgba(220, 38, 38, 0.08);
+  border-bottom: 1px solid var(--border);
+  background: transparent;
 }
 
 html.agy-theme-light [data-agy-debug-bar="1"][data-agy-debug-kind="retry"],
@@ -8210,14 +8216,16 @@ html.light [data-agy-debug-bar="1"][data-agy-debug-kind="retry"] {
 
 html.agy-theme-light .agy-debug-badge,
 html.light .agy-debug-badge {
-  background: rgba(220, 38, 38, 0.14);
+  background: transparent;
   color: #b91c1c;
+  border: 0;
 }
 
 html.agy-theme-light [data-agy-debug-bar="1"][data-agy-debug-kind="retry"] .agy-debug-badge,
 html.light [data-agy-debug-bar="1"][data-agy-debug-kind="retry"] .agy-debug-badge {
-  background: rgba(217, 119, 6, 0.16);
+  background: transparent;
   color: #b45309;
+  border: 0;
 }
 
 html.agy-theme-light .agy-debug-btn,
