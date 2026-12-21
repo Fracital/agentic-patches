@@ -2741,6 +2741,7 @@ class AccountProxyManager {
     this.disabledEmails = new Set();
     this.suspended = new Map(); // profileName -> epochMs until which it is never used
     this.cooldowns = new Map(); // profileName -> epochMs
+    this.googleLoginSessions = new Map(); // state -> { sessionId, state, codeVerifier, redirectUri, clientId, clientSecret, ... }
     this.refreshInFlight = new Map(); // profileName -> Promise<string>
     this.oauthClientsCache = null;
     this.quotaCache = null; // { fetchedAt, data }
@@ -2869,10 +2870,196 @@ class AccountProxyManager {
     return true;
   }
 
-  markSuspended(name, ms = 12 * 3600_000) {
+  markSuspended(name, ms = 15 * 60_000) {
     this.suspended.set(name, Date.now() + ms);
     this.statusSeq = (this.statusSeq || 0) + 1;
     this.saveProxyState();
+  }
+
+  resolveGoogleOAuthClient() {
+    const { clientIds, clientSecrets } = this.extractOAuthClientPairs();
+    if (!clientIds.length || !clientSecrets.length) {
+      throw new Error("Could not locate Antigravity Google OAuth client credentials on this host.");
+    }
+    const cachedMatch = readJsonSafe(getOAuthMatchFile(), {});
+    let ci = 0;
+    let si = 0;
+    if (
+      typeof cachedMatch?.cidIndex === "number" &&
+      typeof cachedMatch?.csecIndex === "number" &&
+      cachedMatch.cidIndex >= 0 &&
+      cachedMatch.cidIndex < clientIds.length &&
+      cachedMatch.csecIndex >= 0 &&
+      cachedMatch.csecIndex < clientSecrets.length
+    ) {
+      ci = cachedMatch.cidIndex;
+      si = cachedMatch.csecIndex;
+    } else if (clientIds.length > 1 && clientSecrets.length > 1) {
+      ci = 1;
+      si = 1;
+    }
+    return { clientId: clientIds[ci], clientSecret: clientSecrets[si] };
+  }
+
+  startGoogleOAuthSession() {
+    const { clientId, clientSecret } = this.resolveGoogleOAuthClient();
+    const now = Date.now();
+    for (const [k, s] of this.googleLoginSessions.entries()) {
+      if (!s || now - (s.createdAt || 0) > 15 * 60_000) this.googleLoginSessions.delete(k);
+    }
+    const state = crypto.randomBytes(16).toString("hex");
+    const sessionId = crypto.randomBytes(12).toString("hex");
+    const codeVerifier = crypto.randomBytes(32).toString("base64url");
+    const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
+    const redirectUri = `http://127.0.0.1:${this.port || 29413}/oauth2callback`;
+    const scopes = [
+      "openid",
+      "https://www.googleapis.com/auth/userinfo.email",
+      "https://www.googleapis.com/auth/userinfo.profile",
+      "https://www.googleapis.com/auth/cloud-platform",
+      "https://www.googleapis.com/auth/cclog",
+      "https://www.googleapis.com/auth/experimentsandconfigs",
+    ];
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: "code",
+      scope: scopes.join(" "),
+      access_type: "offline",
+      prompt: "select_account consent",
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: "S256",
+    });
+    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+    const session = {
+      sessionId,
+      state,
+      codeVerifier,
+      redirectUri,
+      clientId,
+      clientSecret,
+      createdAt: now,
+      status: "pending",
+      email: "",
+      profileName: "",
+      error: "",
+    };
+    this.googleLoginSessions.set(state, session);
+    return { ok: true, sessionId, state, authUrl, redirectUri };
+  }
+
+  findGoogleOAuthSession({ state = "", sessionId = "" } = {}) {
+    if (state && this.googleLoginSessions.has(state)) {
+      return this.googleLoginSessions.get(state);
+    }
+    if (sessionId) {
+      for (const s of this.googleLoginSessions.values()) {
+        if (s.sessionId === sessionId) return s;
+      }
+    }
+    return null;
+  }
+
+  async completeGoogleOAuthCode({ state = "", sessionId = "", code = "", callbackUrl = "" } = {}) {
+    let resolvedState = String(state || "").trim();
+    let resolvedCode = String(code || "").trim();
+    if (callbackUrl) {
+      const parsed = new URL(String(callbackUrl).trim());
+      if (!resolvedState) resolvedState = parsed.searchParams.get("state") || "";
+      if (!resolvedCode) resolvedCode = parsed.searchParams.get("code") || "";
+      const errParam = parsed.searchParams.get("error");
+      if (errParam) {
+        const s = this.findGoogleOAuthSession({ state: resolvedState, sessionId });
+        if (s) {
+          s.status = "error";
+          s.error = `Google OAuth error: ${errParam}`;
+        }
+        throw new Error(`Google OAuth error: ${errParam}`);
+      }
+    }
+    const session = this.findGoogleOAuthSession({ state: resolvedState, sessionId });
+    if (!session) {
+      throw new Error("Google OAuth session not found or expired.");
+    }
+    if (!resolvedCode) {
+      throw new Error("Missing authorization code.");
+    }
+    if (session.status === "complete") {
+      return {
+        ok: true,
+        email: session.email,
+        profileName: session.profileName,
+        status: this.getStatus(),
+      };
+    }
+    try {
+      const tokenBody = new URLSearchParams({
+        code: resolvedCode,
+        client_id: session.clientId,
+        client_secret: session.clientSecret,
+        redirect_uri: session.redirectUri,
+        grant_type: "authorization_code",
+        code_verifier: session.codeVerifier,
+      }).toString();
+      const tokenResp = await httpsRequest("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "Content-Length": String(Buffer.byteLength(tokenBody, "utf8")),
+        },
+        body: tokenBody,
+      });
+      if (tokenResp.statusCode < 200 || tokenResp.statusCode >= 300) {
+        throw new Error(`Google token exchange failed (HTTP ${tokenResp.statusCode})`);
+      }
+      const tokens = JSON.parse(tokenResp.body.toString("utf8"));
+      if (!tokens?.access_token) {
+        throw new Error("Google token response missing access_token.");
+      }
+      let email = "";
+      try {
+        const uiResp = await httpsRequest("https://www.googleapis.com/oauth2/v2/userinfo", {
+          method: "GET",
+          headers: { Authorization: `Bearer ${tokens.access_token}` },
+        });
+        if (uiResp.statusCode >= 200 && uiResp.statusCode < 300) {
+          const uiJson = JSON.parse(uiResp.body.toString("utf8"));
+          email = String(uiJson?.email || "").trim();
+        }
+      } catch {}
+      const rawSlug = email
+        ? email.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
+        : "";
+      const profileName = rawSlug || `google-${Date.now()}`;
+      const profileDir = path.join(getProfilesSnapshotDir(), profileName);
+      fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+      const oauthCreds = {
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token || "",
+        expiry_date: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
+        token_type: tokens.token_type || "Bearer",
+        scope: tokens.scope || "",
+        id_token: tokens.id_token || "",
+        email,
+      };
+      const googleAccounts = { active: email, old: [] };
+      const oauthCredsPath = path.join(profileDir, "oauth_creds.json");
+      const googleAccountsPath = path.join(profileDir, "google_accounts.json");
+      fs.writeFileSync(oauthCredsPath, JSON.stringify(oauthCreds, null, 2) + "\n", { mode: 0o600 });
+      fs.chmodSync(oauthCredsPath, 0o600);
+      fs.writeFileSync(googleAccountsPath, JSON.stringify(googleAccounts, null, 2) + "\n", { mode: 0o600 });
+      fs.chmodSync(googleAccountsPath, 0o600);
+      this.enableProfile(profileName);
+      session.status = "complete";
+      session.email = email;
+      session.profileName = profileName;
+      return { ok: true, email, profileName, status: this.getStatus() };
+    } catch (err) {
+      session.status = "error";
+      session.error = String(err?.message || err);
+      throw err;
+    }
   }
 
   getCooldownUntil(name) {
@@ -5673,6 +5860,39 @@ class AccountProxyManager {
       try { body = JSON.parse(reqBody.toString("utf8")); } catch { sendJson(400, { error: "Invalid JSON body" }); return; }
     }
     try {
+      if (earlyPath === "/_agy/providers/google/accounts/login-start" && req.method === "POST") {
+        sendJson(200, this.startGoogleOAuthSession());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/google/accounts/login-poll" && req.method === "POST") {
+        const s = this.findGoogleOAuthSession({
+          state: String(body?.state || ""),
+          sessionId: String(body?.sessionId || ""),
+        });
+        if (!s) {
+          sendJson(404, { ok: false, error: "Google OAuth session not found or expired." });
+          return;
+        }
+        sendJson(200, {
+          ok: true,
+          status: s.status,
+          email: s.email || "",
+          profileName: s.profileName || "",
+          error: s.error || "",
+          accountStatus: s.status === "complete" ? this.getStatus() : undefined,
+        });
+        return;
+      }
+      if (earlyPath === "/_agy/providers/google/accounts/login-complete" && req.method === "POST") {
+        const result = await this.completeGoogleOAuthCode({
+          state: body?.state,
+          sessionId: body?.sessionId,
+          code: body?.code,
+          callbackUrl: body?.callbackUrl,
+        });
+        sendJson(200, result);
+        return;
+      }
       if (earlyPath === "/_agy/providers/state" && req.method === "GET") {
         if (typeof personaMod.getCachedLiveOpencodeZenModelIds === "function") {
           if (!personaMod.getCachedLiveOpencodeZenModelIds()) {
@@ -8132,6 +8352,33 @@ class AccountProxyManager {
       return;
     }
 
+    if (earlyPath === "/oauth2callback" && req.method === "GET") {
+      try {
+        const cbUrl = new URL(req.url || "/oauth2callback", "http://127.0.0.1");
+        const state = cbUrl.searchParams.get("state") || "";
+        const code = cbUrl.searchParams.get("code") || "";
+        const errParam = cbUrl.searchParams.get("error") || "";
+        if (errParam) {
+          const s = this.findGoogleOAuthSession({ state });
+          if (s) {
+            s.status = "error";
+            s.error = `Google OAuth error: ${errParam}`;
+          }
+          res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+          res.end("<!doctype html><html><body style='font-family:sans-serif;padding:32px'><h2>Sign-in cancelled</h2><p>You can close this tab.</p></body></html>");
+          return;
+        }
+        await this.completeGoogleOAuthCode({ state, code });
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><html><body style='font-family:sans-serif;padding:32px'><h2>Google sign-in complete</h2><p>Returning to Antigravity. You can close this tab.</p></body></html>");
+      } catch (err) {
+        const msg = String(err?.message || err).replace(/[<>&]/g, "");
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(`<!doctype html><html><body style='font-family:sans-serif;padding:32px'><h2>Google sign-in failed</h2><p>${msg}</p></body></html>`);
+      }
+      return;
+    }
+
     if (earlyPath.startsWith("/_agy/providers/")) {
       if (await this.tryForwardToRemoteHub(earlyPath, req, res, reqBody)) return;
       await this.handleProvidersApiRequest(earlyPath, req, res, reqBody);
@@ -10370,7 +10617,7 @@ class AccountProxyManager {
               const qText = quotaResp.body ? quotaResp.body.toString("utf8") : "";
               if (
                 quotaResp.statusCode === 403 &&
-                /SUBSCRIPTION_REQUIRED|PERMISSION_DENIED|suspended|not\s+eligible|valid license/i.test(qText)
+                /SUBSCRIPTION_REQUIRED|\bsuspended\b|\bbanned\b|not\s+eligible|valid\s+license|terms[_\s-]*of[_\s-]*service/i.test(qText)
               ) {
                 base.suspended = true;
                 this.markSuspended(p.name);
@@ -10825,11 +11072,11 @@ function isDiscardedGenerationResponse(statusCode, bodyText) {
 }
 
 const SUSPENDED_TEXT_RE =
-  /account[_\s-]*suspended|suspended|disabled|ineligible|not\s+eligible|terms[_\s-]*of[_\s-]*service|violation|banned|PERMISSION_DENIED/i;
+  /account[_\s-]*suspended|\bsuspended\b|\bbanned\b|\bdisabled\b|ineligible|not\s+eligible|terms[_\s-]*of[_\s-]*service|violation|SUBSCRIPTION_REQUIRED|valid\s+license/i;
 
 function isSuspendedAccountResponse(statusCode, bodyText) {
   if (statusCode !== 403 && statusCode !== 400) return false;
-  if (!bodyText) return statusCode === 403;
+  if (!bodyText) return false;
   return SUSPENDED_TEXT_RE.test(bodyText);
 }
 

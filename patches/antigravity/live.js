@@ -1259,11 +1259,26 @@
   }
 
   function formatCooldown(sec) {
-    if (!sec || sec <= 0) return "";
-    if (sec < 60) return `${sec}s`;
-    const mins = Math.floor(sec / 60);
-    const rem = sec % 60;
-    return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+    const total = Math.max(0, Math.ceil(Number(sec) || 0));
+    if (!total) return "";
+    if (total < 60) return `${total}s`;
+    const d = Math.floor(total / 86400);
+    const h = Math.floor((total % 86400) / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (d > 0) return `${d}d ${h}h ${m}m`;
+    if (h > 0) return `${h}h ${m}m ${s}s`;
+    return s > 0 ? `${m}m ${s}s` : `${m}m`;
+  }
+
+  function stampCooldownBadge(el, untilMs, prefix = "Cooldown ") {
+    if (!el) return;
+    const targetMs = Number(untilMs);
+    if (!Number.isFinite(targetMs) || targetMs <= Date.now()) return;
+    const remSec = Math.max(1, Math.ceil((targetMs - Date.now()) / 1000));
+    el.setAttribute("data-agy-cooldown-until-ms", String(Math.round(targetMs)));
+    el.setAttribute("data-agy-cooldown-prefix", prefix);
+    el.textContent = `${prefix}${formatCooldown(remSec)}`;
   }
 
   function formatPct(frac) {
@@ -3465,12 +3480,17 @@
       b.className = `agy-acct-badge ${cls}`;
       b.textContent = text;
       badges.appendChild(b);
+      return b;
     };
     addBadge("agy-acct-badge--muted", getProfileTypeLabel(profile));
     if (suspended) addBadge("agy-acct-badge--suspended", "Suspended");
     if (!inPool) addBadge("agy-acct-badge--off", "Off");
     if (profile.inCooldown && !suspended) {
-      addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(profile.cooldownRemainingSec)}`);
+      const cdUntilMs = profile.cooldownUntil
+        ? Date.parse(profile.cooldownUntil)
+        : Date.now() + (Number(profile.cooldownRemainingSec) || 0) * 1000;
+      const cdEl = addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(profile.cooldownRemainingSec)}`);
+      stampCooldownBadge(cdEl, cdUntilMs, "Cooldown ");
     }
     meta.appendChild(badges);
     row.appendChild(meta);
@@ -3613,12 +3633,15 @@
       b.className = `agy-acct-badge ${cls}`;
       b.textContent = text;
       badges.appendChild(b);
+      return b;
     };
     addBadge("agy-acct-badge--muted", "MiniMax");
     if (!inPool) addBadge("agy-acct-badge--off", "Off");
     if (inCooldown) {
-      const remSec = Math.max(1, Math.ceil((Number(acct.cooldownUntilMs) - Date.now()) / 1000));
-      addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(remSec)}`);
+      const cdUntilMs = Number(acct.cooldownUntilMs);
+      const remSec = Math.max(1, Math.ceil((cdUntilMs - Date.now()) / 1000));
+      const cdEl = addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(remSec)}`);
+      stampCooldownBadge(cdEl, cdUntilMs, "Cooldown ");
     }
     meta.appendChild(badges);
     row.appendChild(meta);
@@ -3938,12 +3961,15 @@
       b.className = `agy-acct-badge ${cls}`;
       b.textContent = text;
       badges.appendChild(b);
+      return b;
     };
     addBadge("agy-acct-badge--muted", providerName);
     if (!inPool) addBadge("agy-acct-badge--off", "Off");
     if (inCooldown) {
-      const remSec = Math.max(1, Math.ceil((Number(acct.cooldownUntilMs) - Date.now()) / 1000));
-      addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(remSec)}`);
+      const cdUntilMs = Number(acct.cooldownUntilMs);
+      const remSec = Math.max(1, Math.ceil((cdUntilMs - Date.now()) / 1000));
+      const cdEl = addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(remSec)}`);
+      stampCooldownBadge(cdEl, cdUntilMs, "Cooldown ");
     }
     meta.appendChild(badges);
     row.appendChild(meta);
@@ -4596,6 +4622,76 @@
     geminiBtn.style.width = "100%";
     geminiBtn.style.padding = "10px 14px";
     geminiBtn.textContent = "Sign in with Gemini";
+    const googlePanel = document.createElement("div");
+    googlePanel.style.display = "none";
+    googlePanel.style.flexDirection = "column";
+    googlePanel.style.gap = "8px";
+    googlePanel.style.marginTop = "10px";
+
+    const googleOpenLink = document.createElement("a");
+    googleOpenLink.target = "_blank";
+    googleOpenLink.rel = "noopener noreferrer";
+    googleOpenLink.className = "agy-btn-secondary";
+    googleOpenLink.style.textAlign = "center";
+    googleOpenLink.style.textDecoration = "none";
+    googleOpenLink.style.padding = "8px 12px";
+    googleOpenLink.textContent = "Open Google Sign-In";
+
+    const googleCallbackInput = document.createElement("input");
+    googleCallbackInput.type = "text";
+    googleCallbackInput.className = "agy-input";
+    googleCallbackInput.placeholder = "Paste callback URL (if redirect fails on remote host)";
+
+    const googleCompleteBtn = document.createElement("button");
+    googleCompleteBtn.type = "button";
+    googleCompleteBtn.className = "agy-btn-primary";
+    googleCompleteBtn.textContent = "Complete Sign-In";
+
+    googlePanel.appendChild(googleOpenLink);
+    googlePanel.appendChild(googleCallbackInput);
+    googlePanel.appendChild(googleCompleteBtn);
+
+    let activeGoogleSessionId = "";
+    let googlePollTimer = null;
+    const stopGooglePoll = () => {
+      if (googlePollTimer) {
+        clearInterval(googlePollTimer);
+        googlePollTimer = null;
+      }
+    };
+
+    const finishGoogleSignIn = async () => {
+      stopGooglePoll();
+      googlePanel.style.display = "none";
+      if (typeof refreshStatus === "function") {
+        await refreshStatus().catch(() => {});
+      }
+      usageFetchedAt = 0;
+      void refreshUsage(true);
+      scheduleDomScan();
+      if (accountsTabActive) renderAccountsViewContent(true);
+      stopPoll();
+      closeAddAccountModal();
+    };
+
+    googleCompleteBtn.addEventListener("click", async () => {
+      const callbackUrl = googleCallbackInput.value.trim();
+      if (!callbackUrl) return;
+      googleCompleteBtn.disabled = true;
+      showStatus("Completing Google sign-in...");
+      try {
+        await personaApiFetch("/_agy/providers/google/accounts/login-complete", {
+          method: "POST",
+          body: { sessionId: activeGoogleSessionId, callbackUrl },
+        });
+        await finishGoogleSignIn();
+      } catch (err) {
+        showStatus(String(err?.message || err), true);
+      } finally {
+        googleCompleteBtn.disabled = false;
+      }
+    });
+
     geminiBtn.addEventListener("click", async () => {
       busy = true;
       geminiBtn.disabled = true;
@@ -4603,18 +4699,45 @@
       try {
         if (typeof window.agyAccountBridge?.signInAntigravityGoogle === "function") {
           latestStatus = await window.agyAccountBridge.signInAntigravityGoogle();
+          await finishGoogleSignIn();
         } else if (typeof window.agyAccountBridge?.saveLocalProfile === "function") {
           const label = `acct-${(latestStatus?.poolCount || 0) + 1}`;
           latestStatus = await window.agyAccountBridge.saveLocalProfile(label);
+          await finishGoogleSignIn();
         } else {
-          throw new Error("Gemini sign-in bridge is unavailable on this host.");
+          const started = await personaApiFetch("/_agy/providers/google/accounts/login-start", { method: "POST" });
+          if (!started?.authUrl) {
+            throw new Error(started?.error || "Could not start Google OAuth sign-in.");
+          }
+          activeGoogleSessionId = String(started.sessionId || "");
+          googleOpenLink.href = started.authUrl;
+          googlePanel.style.display = "flex";
+          try {
+            if (typeof window.agyAccountBridge?.openExternal === "function") {
+              void Promise.resolve(window.agyAccountBridge.openExternal(started.authUrl)).catch(() => {});
+            } else {
+              window.open(started.authUrl, "_blank");
+            }
+          } catch {}
+          showStatus("Finish signing in with Google in your browser. If the redirect cannot reach this host, paste the callback URL below.");
+          stopGooglePoll();
+          googlePollTimer = setInterval(async () => {
+            if (!activeGoogleSessionId) return;
+            try {
+              const polled = await personaApiFetch("/_agy/providers/google/accounts/login-poll", {
+                method: "POST",
+                body: { sessionId: activeGoogleSessionId },
+              });
+              if (polled?.status === "complete") {
+                if (polled.accountStatus) latestStatus = polled.accountStatus;
+                await finishGoogleSignIn();
+              } else if (polled?.status === "error") {
+                stopGooglePoll();
+                showStatus(polled.error || "Google sign-in failed.", true);
+              }
+            } catch {}
+          }, 1500);
         }
-        usageFetchedAt = 0;
-        void refreshUsage(true);
-        scheduleDomScan();
-        if (accountsTabActive) renderAccountsViewContent(true);
-        stopPoll();
-        closeAddAccountModal();
       } catch (err) {
         showStatus(String(err?.message || err), true);
       } finally {
@@ -4857,6 +4980,7 @@
     modal.appendChild(btnCol);
     modal.appendChild(claudePanel);
     modal.appendChild(aistudioPanel);
+    modal.appendChild(googlePanel);
     modal.appendChild(chatgptPanel);
     modal.appendChild(opencodePanel);
     modal.appendChild(regionRow);
@@ -9565,7 +9689,7 @@
         const cdBadge = document.createElement("span");
         cdBadge.className = "agy-usage-cooldown-badge";
         cdBadge.setAttribute("data-agy-usage-cooldown", "1");
-        cdBadge.textContent = `Cooldown ${formatCooldown(opts.cooldownSec)}`;
+        stampCooldownBadge(cdBadge, Date.now() + Math.round(opts.cooldownSec * 1000), "Cooldown ");
         rightEl.appendChild(cdBadge);
       } else if (opts?.badgeText) {
         const cdBadge = document.createElement("span");
@@ -18044,7 +18168,43 @@ html.agy-custom-theme-active .agy-btn-primary {
   window.addEventListener("popstate", onThreadUrlChange);
   window.addEventListener("hashchange", onThreadUrlChange);
 
+  let lastCooldownExpireRefreshAt = 0;
+  const cooldownTickerId = setInterval(() => {
+    if (typeof document === "undefined" || document.hidden) return;
+    const badges = document.querySelectorAll?.("[data-agy-cooldown-until-ms]");
+    if (!badges || badges.length === 0) return;
+    const now = Date.now();
+    let expiredAny = false;
+    for (let i = 0; i < badges.length; i += 1) {
+      const el = badges[i];
+      const untilMs = Number(el.getAttribute?.("data-agy-cooldown-until-ms") || 0);
+      if (!Number.isFinite(untilMs) || untilMs <= 0) {
+        el.removeAttribute?.("data-agy-cooldown-until-ms");
+        continue;
+      }
+      const remSec = Math.ceil((untilMs - now) / 1000);
+      if (remSec <= 0) {
+        el.removeAttribute?.("data-agy-cooldown-until-ms");
+        el.remove?.();
+        expiredAny = true;
+      } else {
+        const prefix = el.getAttribute?.("data-agy-cooldown-prefix") ?? "Cooldown ";
+        const nextText = `${prefix}${formatCooldown(remSec)}`;
+        if (el.textContent !== nextText) {
+          el.textContent = nextText;
+        }
+      }
+    }
+    if (expiredAny && now - lastCooldownExpireRefreshAt > 5000) {
+      lastCooldownExpireRefreshAt = now;
+      if (typeof refreshStatus === "function") {
+        void Promise.resolve(refreshStatus()).catch(() => {});
+      }
+    }
+  }, 1000);
+
   window.__agyPatchCleanup = () => {
+    try { clearInterval(cooldownTickerId); } catch {}
     try { closeAllModelFlyouts(); } catch {}
     if (wrappedPushState && window.history?.pushState === wrappedPushState) {
       window.history.pushState = origPushState;

@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const { AccountProxyManager } = require("../patches/antigravity/accountProxy.js");
+const { AccountProxyManager, isSuspendedAccountResponse } = require("../patches/antigravity/accountProxy.js");
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const LIVE_JS = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
@@ -86,4 +87,54 @@ test("live.js never disables account toggle on suspended and clears suspended op
   assert.match(LIVE_JS, /next \? \{ inPool: true, suspended: false \} : \{ inPool: false, active: false \}/);
   assert.match(LIVE_JS, /if \(inPool && typeof bridge\?\.switchProfile === "function"\)/);
   assert.match(LIVE_JS, /applyOptimisticProfileMutation\(profile, \{ active: true, suspended: false \}\)/);
+});
+
+test("formatCooldown formats seconds, minutes, hours, and days cleanly and ticker cleans up", () => {
+  const start = LIVE_JS.indexOf("  function formatCooldown(sec) {");
+  const end = LIVE_JS.indexOf("  function formatPct(frac) {", start);
+  assert.ok(start >= 0 && end > start, "Expected formatCooldown helper block in live.js");
+  const formatCooldown = vm.runInNewContext(`${LIVE_JS.slice(start, end)}; formatCooldown`);
+  assert.equal(formatCooldown(0), "");
+  assert.equal(formatCooldown(45), "45s");
+  assert.equal(formatCooldown(125), "2m 5s");
+  assert.equal(formatCooldown(120), "2m");
+  assert.equal(formatCooldown(3665), "1h 1m 5s");
+  assert.equal(formatCooldown(90061), "1d 1h 1m");
+  assert.match(LIVE_JS, /function stampCooldownBadge\(el, untilMs/);
+  assert.match(LIVE_JS, /const cooldownTickerId = setInterval\(/);
+  assert.match(LIVE_JS, /clearInterval\(cooldownTickerId\)/);
+});
+
+test("isSuspendedAccountResponse ignores bare 403 and PERMISSION_DENIED without suspension text", () => {
+  assert.equal(isSuspendedAccountResponse(403, ""), false);
+  assert.equal(
+    isSuspendedAccountResponse(403, '{"error":{"status":"PERMISSION_DENIED","message":"Transient permission check failed"}}'),
+    false
+  );
+  assert.equal(
+    isSuspendedAccountResponse(403, '{"error":{"status":"PERMISSION_DENIED","message":"Account suspended"}}'),
+    true
+  );
+});
+
+test("startGoogleOAuthSession builds Google OAuth PKCE URL and live.js uses HTTP fallback", async () => {
+  await withIsolatedProfileEnv(async () => {
+    const mgr = new AccountProxyManager();
+    mgr.port = 29413;
+    mgr.extractOAuthClientPairs = () => ({
+      clientIds: ["test-client-id.apps.googleusercontent.com"],
+      clientSecrets: ["test-client-secret"],
+    });
+    const res = mgr.startGoogleOAuthSession();
+    assert.equal(res.ok, true);
+    assert.ok(res.sessionId);
+    assert.ok(res.state);
+    assert.equal(res.redirectUri, "http://127.0.0.1:29413/oauth2callback");
+    assert.ok(res.authUrl.startsWith("https://accounts.google.com/o/oauth2/v2/auth?"));
+    assert.match(res.authUrl, /code_challenge_method=S256/);
+    assert.match(LIVE_JS, /\/_agy\/providers\/google\/accounts\/login-start/);
+    assert.match(LIVE_JS, /\/_agy\/providers\/google\/accounts\/login-poll/);
+    assert.match(LIVE_JS, /\/_agy\/providers\/google\/accounts\/login-complete/);
+    assert.doesNotMatch(LIVE_JS, /Gemini sign-in bridge is unavailable on this host\./);
+  });
 });
