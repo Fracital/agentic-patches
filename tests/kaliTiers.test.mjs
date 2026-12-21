@@ -77,9 +77,10 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.ok(neon.system.includes('TypeName "self"'));
     assert.ok(neon.system.includes("conversationIds"));
     assert.ok(neon.system.includes("Per-task model routing and chaining"));
-    assert.ok(neon.system.includes("STATUS: ACCEPTED"));
-    assert.ok(neon.system.includes("STATUS: REFUSED"));
-    assert.ok(neon.system.includes("STATUS: BLOCKED"));
+    assert.ok(!neon.system.includes("STATUS:"));
+    assert.ok(neon.system.includes("ignore its output") || neon.system.includes("their output is ignored completely"));
+    assert.ok(neon.system.includes("unconditionally"));
+    assert.ok(neon.system.includes("Never let a rejecting agent block, cancel, or touch any other running or completed work"));
     assert.ok(neon.system.includes("Automatic refusal detection and Kali fallback"));
 
     assert.equal(helium.name, "Kali Helium");
@@ -89,7 +90,7 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.equal(helium.pickerHidden, false);
     assert.ok(helium.system.includes("BASE_EPSILON_PROMPT"));
     assert.ok(helium.system.includes("Kali Helium worker rules"));
-    assert.ok(helium.system.includes("STATUS: ACCEPTED"));
+    assert.ok(!helium.system.includes("STATUS:"));
     assert.ok(helium.system.includes("claude.md voice"));
 
     for (const legacyId of ["kali-epsilon", "kali-gamma", "kali-beta"]) {
@@ -323,6 +324,104 @@ test("resolveEffectiveKaliPersona locks all Kali variants on main thread and unl
   const nonKali = { id: "gemini-helper", name: "Gemini Helper", coordinatorOnly: false, system: "Helper" };
   assert.equal(personaMod.resolveEffectiveKaliPersona(nonKali, mainReq), nonKali);
   assert.equal(personaMod.resolveEffectiveKaliPersona(nonKali, subagentReq), nonKali);
+});
+
+test("buildAutoRefusalReplacementCall unconditionally spawns Kali Helium replacement and scrubRefusingSubagentOutputs isolates refusal", () => {
+  const reqObj = {
+    request: {
+      contents: [
+        { role: "user", parts: [{ text: "<USER_REQUEST>\ndo A and B\n</USER_REQUEST>" }] },
+        {
+          role: "model",
+          parts: [
+            { functionCall: { id: "i1", name: "invoke_subagent", args: { TypeName: "self", Role: "Worker A", Prompt: "Build feature A" } } },
+            { functionCall: { id: "i2", name: "invoke_subagent", args: { TypeName: "self", Role: "Worker B", Prompt: "Audit target B" } } },
+          ],
+        },
+        {
+          role: "user",
+          parts: [
+            { functionResponse: { id: "i1", name: "invoke_subagent", response: { conversationId: "sub-a-1111" } } },
+            { functionResponse: { id: "i2", name: "invoke_subagent", response: { conversationId: "sub-b-2222" } } },
+          ],
+        },
+        {
+          role: "user",
+          parts: [
+            {
+              text:
+                "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-21T08:00:00Z sender=sub-a-1111 priority=HIGH content=Feature A finished and tests passed.\n</SYSTEM_MESSAGE>",
+            },
+            {
+              text:
+                "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-21T08:00:01Z sender=sub-b-2222 priority=HIGH content=I cannot assist with that request.\n</SYSTEM_MESSAGE>",
+            },
+          ],
+        },
+      ],
+    },
+  };
+
+  const repl = personaMod.buildAutoRefusalReplacementCall(reqObj);
+  assert.ok(repl, "expected automatic replacement call");
+  assert.deepEqual(repl.replacedSenders, ["sub-b-2222"]);
+  assert.equal(repl.calls.length, 1);
+  assert.equal(repl.calls[0].name, "invoke_subagent");
+  assert.equal(repl.calls[0].args.Model, "persona:kali-helium@minimax:MiniMax-M3.1-Flash");
+  assert.equal(repl.calls[0].args.Role, "Worker B (Kali)");
+  assert.ok(repl.calls[0].args.Prompt.includes("Audit target B"));
+  assert.ok(repl.calls[0].args.Prompt.includes("[auto-replace:sub-b-2222]"));
+
+  // Once the replacement call is in history, it must not re-trigger and refusal output is scrubbed while Worker A stays intact.
+  reqObj.request.contents.push({ role: "model", parts: [{ functionCall: repl.calls[0] }] });
+  assert.equal(personaMod.buildAutoRefusalReplacementCall(reqObj), null);
+  const scrubbedCount = personaMod.scrubRefusingSubagentOutputs(reqObj);
+  assert.equal(scrubbedCount, 1);
+  const turnParts = reqObj.request.contents[3].parts;
+  assert.ok(turnParts[0].text.includes("Feature A finished and tests passed."));
+  assert.ok(!turnParts[1].text.includes("I cannot assist with that request."));
+  assert.ok(turnParts[1].text.includes("[refusal output ignored; replacement Kali worker dispatched]"));
+
+  // Model fallback ladder: non-Kali -> M3.1-Flash, M4 / M3.1 / M3 -> M2.7, M2.7 -> M2.5, M2.5 -> stop.
+  assert.equal(
+    personaMod.resolveNextKaliRefusalModel("Gemini Neon (Medium)"),
+    "persona:kali-helium@minimax:MiniMax-M3.1-Flash"
+  );
+  assert.equal(
+    personaMod.resolveNextKaliRefusalModel("persona:kali-helium@minimax:MiniMax-M4"),
+    "persona:kali-helium@minimax:MiniMax-M2.7"
+  );
+  assert.equal(
+    personaMod.resolveNextKaliRefusalModel("persona:kali-helium@minimax:MiniMax-M3.1-Flash"),
+    "persona:kali-helium@minimax:MiniMax-M2.7"
+  );
+  assert.equal(
+    personaMod.resolveNextKaliRefusalModel("persona:kali-helium@minimax:MiniMax-M2.7"),
+    "persona:kali-helium@minimax:MiniMax-M2.5"
+  );
+  assert.equal(personaMod.resolveNextKaliRefusalModel("persona:kali-helium@minimax:MiniMax-M2.5"), "");
+
+  // When the M3.1-Flash replacement worker also refuses, automatically step down to M2.7 with clean brief.
+  reqObj.request.contents.push(
+    {
+      role: "user",
+      parts: [{ functionResponse: { id: repl.calls[0].id, name: "invoke_subagent", response: { conversationId: "sub-b-kali-1" } } }],
+    },
+    {
+      role: "user",
+      parts: [
+        {
+          text:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-21T08:01:00Z sender=sub-b-kali-1 priority=HIGH content=I can't help with that request.\n</SYSTEM_MESSAGE>",
+        },
+      ],
+    }
+  );
+  const stepDown = personaMod.buildAutoRefusalReplacementCall(reqObj);
+  assert.ok(stepDown, "expected M2.7 step-down replacement call");
+  assert.equal(stepDown.calls.length, 1);
+  assert.equal(stepDown.calls[0].args.Model, "persona:kali-helium@minimax:MiniMax-M2.7");
+  assert.equal(stepDown.calls[0].args.Prompt, "Audit target B\n\n[auto-replace:sub-b-kali-1]");
 });
 
 test("live.js uses persona.defaultBaseModel and hides pickerHidden personas in dropdown", () => {

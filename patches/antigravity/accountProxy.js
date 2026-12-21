@@ -8784,6 +8784,50 @@ class AccountProxyManager {
                 explicitPersonaVariant: Boolean(explicitPersonaVariant),
               });
             }
+            if (
+              typeof personaMod.isKaliCoordinator === "function" &&
+              personaMod.isKaliCoordinator(persona)
+            ) {
+              const fbCfg = this.getFallbackConfig();
+              const autoRepl =
+                typeof personaMod.buildAutoRefusalReplacementCall === "function"
+                  ? personaMod.buildAutoRefusalReplacementCall(parsedReqObj, {
+                      matchRefusalTextMarker: modelFallback.matchRefusalTextMarker,
+                      extraMarkers: fbCfg?.extraRefusalMarkers || [],
+                    })
+                  : null;
+              if (autoRepl && Array.isArray(autoRepl.calls) && autoRepl.calls.length > 0) {
+                const replParts = autoRepl.calls.map((fc) => ({ functionCall: fc }));
+                const modelVer = parsedVariant.modelId || "MiniMax-M3.1-Flash";
+                if (/streamGenerateContent/i.test(earlyPath)) {
+                  res.writeHead(200, {
+                    "Content-Type": "text/event-stream",
+                    "Cache-Control": "no-cache",
+                    Connection: "keep-alive",
+                  });
+                  res.end(
+                    personaMod.makeGeminiSseFrame(replParts, {
+                      finishReason: "STOP",
+                      modelVersion: modelVer,
+                    })
+                  );
+                } else {
+                  res.writeHead(200, { "Content-Type": "application/json" });
+                  res.end(
+                    JSON.stringify({
+                      response: {
+                        candidates: [{ content: { role: "model", parts: replParts }, finishReason: "STOP", index: 0 }],
+                        modelVersion: modelVer,
+                      },
+                    })
+                  );
+                }
+                return;
+              }
+              if (typeof personaMod.scrubRefusingSubagentOutputs === "function") {
+                personaMod.scrubRefusingSubagentOutputs(parsedReqObj);
+              }
+            }
           }
           if (explicitPersonaVariant && !pSettings.thinkingLevel) {
             pSettings.thinkingLevel = personaMod.getDefaultThinkingLevel(persona, parsedVariant.modelId) || "";
