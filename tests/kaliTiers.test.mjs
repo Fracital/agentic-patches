@@ -153,7 +153,7 @@ test("filterCoordinatorTools keeps only agent/hotbox/swarm control tools for kal
   const neonFiltered = personaMod.filterCoordinatorTools(tools, { coordinatorOnly: true });
   assert.deepEqual(
     neonFiltered.map((t) => t.name),
-    ["default_api:invoke_subagent", "send_message", "swarm", "post_message", "swarm_wait"]
+    ["default_api:read_board", "default_api:invoke_subagent", "send_message", "swarm", "post_message", "swarm_wait"]
   );
 
   const heliumFiltered = personaMod.filterCoordinatorTools(tools, { coordinatorOnly: false });
@@ -179,7 +179,7 @@ test("filterCoordinatorTools keeps only agent/hotbox/swarm control tools for kal
   );
   assert.deepEqual(
     neonGemini.request.tools[0].functionDeclarations.map((t) => t.name),
-    ["default_api:invoke_subagent", "send_message", "swarm", "post_message", "swarm_wait"]
+    ["default_api:read_board", "default_api:invoke_subagent", "send_message", "swarm", "post_message", "swarm_wait"]
   );
   const heliumGemini = JSON.parse(
     personaMod.applyPersonaToGeminiBody(geminiReq, { id: "kali-helium", system: "Kali Helium", coordinatorOnly: false }).toString("utf8")
@@ -265,6 +265,7 @@ test("resolveEffectiveKaliPersona locks all Kali variants on main thread and unl
             { name: "invoke_subagent" },
             { name: "send_message" },
             { name: "swarm" },
+            { name: "read_board" },
             { name: "post_message" },
             { name: "swarm_wait" },
           ],
@@ -292,7 +293,7 @@ test("resolveEffectiveKaliPersona locks all Kali variants on main thread and unl
     assert.ok(!onMain.system.includes(personaMod.KALI_BROWSER_ADDENDUM_MARKER), `${id} must strip browser addendum on main thread`);
     assert.deepEqual(
       personaMod.filterCoordinatorTools(mainReq.request.tools[0].functionDeclarations, onMain).map((t) => t.name),
-      ["invoke_subagent", "send_message", "swarm", "post_message", "swarm_wait"]
+      ["invoke_subagent", "send_message", "swarm", "read_board", "post_message", "swarm_wait"]
     );
     const blockedResp = personaMod.anthropicResponseToGemini(
       {
