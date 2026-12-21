@@ -3773,6 +3773,19 @@
     const hasPooled = accounts.some((a) => a && a.inPool !== false);
     const catalog = getProviderCatalog(providerId, provState);
     if (providerId === "opencode") {
+      const enabledIds = Array.isArray(entry.enabledModels)
+        ? new Set(entry.enabledModels.map((id) => String(id)))
+        : null;
+      if (Array.isArray(entry.models)) {
+        return entry.models;
+      }
+      if (enabledIds) {
+        const pool =
+          Array.isArray(entry.allModels) && entry.allModels.length > 0
+            ? entry.allModels
+            : catalog;
+        return pool.filter((m) => m && enabledIds.has(String(m.id)));
+      }
       const freeOn = entry.freeModelsEnabled === true;
       if (!hasPooled && !entry.connected && !freeOn) return [];
       return catalog.filter((m) => (m?.isFree ? freeOn : hasPooled || entry.connected));
@@ -7367,6 +7380,60 @@
   let activeEffortFlyout = null;
   let activeKaliFlyout = null;
 
+  const FLYOUT_GUARD_EVENTS = ["pointerout", "pointerleave", "mouseout", "mouseleave"];
+
+  function isTargetInsideAgyFlyout(node) {
+    if (!node || typeof node.closest !== "function") return false;
+    return Boolean(
+      node.closest(
+        '[data-agy-kali-flyout="1"], [data-agy-effort-flyout="1"], [data-agy-provider-flyout]'
+      )
+    );
+  }
+
+  function isElHovered(el) {
+    if (!el || !el.isConnected || typeof el.matches !== "function") return false;
+    try {
+      return el.matches(":hover");
+    } catch {
+      return false;
+    }
+  }
+
+  function attachFlyoutLeaveGuards(popEl) {
+    const handler = (ev) => {
+      if (!activeKaliFlyout && !activeEffortFlyout) return;
+      if (isTargetInsideAgyFlyout(ev?.relatedTarget)) {
+        if (typeof ev.stopImmediatePropagation === "function") {
+          ev.stopImmediatePropagation();
+        } else if (typeof ev.stopPropagation === "function") {
+          ev.stopPropagation();
+        }
+      }
+    };
+    const targets = [];
+    if (popEl && typeof popEl.addEventListener === "function") {
+      for (const evtName of FLYOUT_GUARD_EVENTS) {
+        popEl.addEventListener(evtName, handler, true);
+      }
+      targets.push(popEl);
+    }
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      for (const evtName of FLYOUT_GUARD_EVENTS) {
+        document.addEventListener(evtName, handler, true);
+      }
+      targets.push(document);
+    }
+    return () => {
+      for (const target of targets) {
+        if (typeof target.removeEventListener !== "function") continue;
+        for (const evtName of FLYOUT_GUARD_EVENTS) {
+          target.removeEventListener(evtName, handler, true);
+        }
+      }
+    };
+  }
+
   function clearKaliFlyoutCloseTimer() {
     if (activeKaliFlyout?.timer) {
       clearTimeout(activeKaliFlyout.timer);
@@ -7377,8 +7444,11 @@
   function closeActiveKaliFlyout() {
     if (!activeKaliFlyout) return;
     clearKaliFlyoutCloseTimer();
-    const { el, row, onDocKey } = activeKaliFlyout;
+    const { el, row, onDocKey, removeLeaveGuards } = activeKaliFlyout;
     activeKaliFlyout = null;
+    if (typeof removeLeaveGuards === "function") {
+      removeLeaveGuards();
+    }
     if (row && typeof row.setAttribute === "function") {
       row.setAttribute("aria-expanded", "false");
     }
@@ -7395,11 +7465,19 @@
     closeActiveKaliFlyout();
   }
 
-  function scheduleCloseKaliFlyout(delayMs = 180) {
+  function scheduleCloseKaliFlyout(delayMs = 360) {
     if (!activeKaliFlyout) return;
     clearKaliFlyoutCloseTimer();
     activeKaliFlyout.timer = setTimeout(() => {
-      if (activeEffortFlyout && activeEffortFlyout.popEl === activeKaliFlyout?.el) {
+      if (!activeKaliFlyout) return;
+      if (activeEffortFlyout && activeEffortFlyout.popEl === activeKaliFlyout.el) {
+        return;
+      }
+      if (
+        isElHovered(activeKaliFlyout.el) ||
+        isElHovered(activeKaliFlyout.row) ||
+        isElHovered(activeEffortFlyout?.el)
+      ) {
         return;
       }
       closeActiveKaliFlyout();
@@ -7416,8 +7494,11 @@
   function closeActiveEffortFlyout() {
     if (!activeEffortFlyout) return;
     clearEffortFlyoutCloseTimer();
-    const { el, row, onDocKey } = activeEffortFlyout;
+    const { el, row, onDocKey, removeLeaveGuards } = activeEffortFlyout;
     activeEffortFlyout = null;
+    if (typeof removeLeaveGuards === "function") {
+      removeLeaveGuards();
+    }
     if (row && typeof row.setAttribute === "function") {
       row.setAttribute("aria-expanded", "false");
     }
@@ -7429,10 +7510,17 @@
     }
   }
 
-  function scheduleCloseEffortFlyout(delayMs = 160) {
+  function scheduleCloseEffortFlyout(delayMs = 300) {
     if (!activeEffortFlyout) return;
     clearEffortFlyoutCloseTimer();
     activeEffortFlyout.timer = setTimeout(() => {
+      if (!activeEffortFlyout) return;
+      if (
+        isElHovered(activeEffortFlyout.el) ||
+        isElHovered(activeEffortFlyout.row)
+      ) {
+        return;
+      }
       closeActiveEffortFlyout();
     }, delayMs);
   }
@@ -7454,9 +7542,11 @@
     const flyW = Math.min(vw - 24, measuredW || (isSubmodelFlyout ? 260 : 172));
     const flyH = Math.min(vh - 24, measuredH || 180);
 
-    let left = popRect.right + 4;
+    let left = popRect.right - 2;
     let side = "right";
     if (left + flyW > vw - 12) {
+      // Keep 4px left-side flip offset expected by tests/swarmCatalog.test.mjs:397;
+      // .agy-effort-flyout[data-side="left"]::before (width:16px, right:-12px) bridges it.
       const leftCandidate = popRect.left - flyW - 4;
       if (leftCandidate >= 12) {
         left = leftCandidate;
@@ -8401,12 +8491,12 @@
         if (activeKaliFlyout && activeKaliFlyout.el === popEl) clearKaliFlyoutCloseTimer();
       });
       flyEl.addEventListener("pointerleave", () => {
-        scheduleCloseEffortFlyout(160);
-        if (activeKaliFlyout && activeKaliFlyout.el === popEl) scheduleCloseKaliFlyout(200);
+        scheduleCloseEffortFlyout();
+        if (activeKaliFlyout && activeKaliFlyout.el === popEl) scheduleCloseKaliFlyout();
       });
       flyEl.addEventListener("mouseleave", () => {
-        scheduleCloseEffortFlyout(160);
-        if (activeKaliFlyout && activeKaliFlyout.el === popEl) scheduleCloseKaliFlyout(200);
+        scheduleCloseEffortFlyout();
+        if (activeKaliFlyout && activeKaliFlyout.el === popEl) scheduleCloseKaliFlyout();
       });
 
       const onDocKey = (ev) => {
@@ -8415,6 +8505,7 @@
         }
       };
       document.addEventListener("keydown", onDocKey, true);
+      const removeLeaveGuards = attachFlyoutLeaveGuards(popEl);
 
       flyEl.setAttribute("data-starting-style", "");
       if (activeKaliFlyout && activeKaliFlyout.el === popEl) {
@@ -8432,7 +8523,7 @@
         flyEl.removeAttribute("data-starting-style");
       }
       rowEl.setAttribute("aria-expanded", "true");
-      activeEffortFlyout = { el: flyEl, row: rowEl, popEl, timer: null, onDocKey };
+      activeEffortFlyout = { el: flyEl, row: rowEl, popEl, timer: null, onDocKey, removeLeaveGuards };
 
       if (focusFirst && items[0]) {
         items[0].focus?.();
@@ -8442,7 +8533,7 @@
     const buildOptionRow = (targetId, displayLabel, isActive, logoSvg, isOrchestratorSubmenu, popEl, inlineBaseLabel = "", suppressEffortFlyout = false, extraPatch = null, rowMeta = null) => {
       const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
       const hasEffort = levels.length > 0 && !suppressEffortFlyout;
-      const isFreeModel = Boolean(rowMeta?.isFree);
+      const hideNewBadge = Boolean(rowMeta?.hideNewBadge) || targetId.startsWith("raw@opencode:");
       const row = document.createElement("div");
       row.setAttribute("role", "menuitem");
       row.setAttribute("tabindex", "-1");
@@ -8450,9 +8541,6 @@
       row.setAttribute("data-testid", "agy-model-selector-item");
       row.setAttribute("data-model-label", displayLabel);
       row.setAttribute("data-agy-target-id", targetId);
-      if (isFreeModel) {
-        row.setAttribute("data-agy-free-model", "1");
-      }
       row.setAttribute("aria-selected", isActive ? "true" : "false");
       if (hasEffort) {
         row.setAttribute("aria-haspopup", "menu");
@@ -8492,14 +8580,7 @@
         }
       }
 
-      if (isFreeModel) {
-        const freeBadge = document.createElement("span");
-        freeBadge.setAttribute("data-agy-free-badge", "1");
-        freeBadge.className = "agy-free-model-badge bg-secondary opacity-85 flex shrink-0 items-center rounded-full px-1.5 text-xs whitespace-nowrap";
-        freeBadge.setAttribute("title", `${displayLabel} (Free OpenCode model)`);
-        freeBadge.textContent = "Free";
-        row.appendChild(freeBadge);
-      } else if (!isOrchestratorSubmenu) {
+      if (!isOrchestratorSubmenu && !hideNewBadge) {
         const newBadge = document.createElement("div");
         newBadge.setAttribute("data-agy-new-badge", "1");
         newBadge.className = "bg-secondary opacity-70 flex shrink-0 items-center gap-1 rounded-full px-1.5 text-sm whitespace-nowrap";
@@ -8519,7 +8600,7 @@
         row.appendChild(newBadge);
       }
 
-      if (isActive || hasEffort) {
+      if (isActive || hasEffort || suppressEffortFlyout) {
         const trailingWrap = document.createElement("span");
         trailingWrap.className = "ml-auto flex shrink-0 items-center gap-1";
         if (isActive) {
@@ -8546,8 +8627,8 @@
       if (hasEffort) {
         row.addEventListener("pointerenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
         row.addEventListener("mouseenter", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
-        row.addEventListener("pointerleave", () => scheduleCloseEffortFlyout(160));
-        row.addEventListener("mouseleave", () => scheduleCloseEffortFlyout(160));
+        row.addEventListener("pointerleave", () => scheduleCloseEffortFlyout());
+        row.addEventListener("mouseleave", () => scheduleCloseEffortFlyout());
         row.addEventListener("focus", () => openEffortFlyout(row, targetId, isActive, isOrchestratorSubmenu, popEl, false));
       }
 
@@ -8697,6 +8778,16 @@
       const highlightPersonaRows = isOrchestratorSubmenu || !isOrchestratorSelected;
 
       const sortModelsForProvider = (providerId, models) => {
+        if (providerId === "opencode") {
+          return [...models].sort((a, b) => {
+            const ar = Number.isFinite(Number(a?.rankScore)) ? Number(a.rankScore) : -1;
+            const br = Number.isFinite(Number(b?.rankScore)) ? Number(b.rankScore) : -1;
+            if (br !== ar) return br - ar;
+            return String(a?.label || a?.name || a?.id || "").localeCompare(
+              String(b?.label || b?.name || b?.id || "")
+            );
+          });
+        }
         const orderMap = {
           minimax: ["minimax-m4", "minimax-m3.1-flash", "minimax-m3", "deepseek-flash", "minimax-m2.7", "minimax-m2.5"],
           claude: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
@@ -8746,7 +8837,7 @@
               "",
               false,
               null,
-              { isFree: Boolean(m?.isFree) }
+              { hideNewBadge: providerId === "opencode" }
             )
           );
         }
@@ -8754,6 +8845,7 @@
           if (ev.key === "Escape") closeAllModelFlyouts();
         };
         document.addEventListener("keydown", onDocKey, true);
+        const removeLeaveGuards = attachFlyoutLeaveGuards(popEl);
 
         flyEl.setAttribute("data-starting-style", "");
         document.body.appendChild(flyEl);
@@ -8768,7 +8860,7 @@
           flyEl.removeAttribute("data-starting-style");
         }
         anchorEl.setAttribute("aria-expanded", "true");
-        activeKaliFlyout = { el: flyEl, row: anchorEl, popEl, timer: null, onDocKey };
+        activeKaliFlyout = { el: flyEl, row: anchorEl, popEl, timer: null, onDocKey, removeLeaveGuards };
         flyEl.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
         flyEl.addEventListener("mousedown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
         flyEl.addEventListener("pointerenter", (ev) => {
@@ -8889,9 +8981,7 @@
         let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
         if (pModels.length === 0) continue;
         if (pid === "opencode") {
-          const freeModels = pModels.filter((m) => Boolean(m?.isFree));
-          const paidModels = pModels.filter((m) => !m?.isFree);
-          for (const m of freeModels) {
+          for (const m of pModels) {
             const targetId = `raw@opencode:${m.id}`;
             const isActive = highlightPersonaRows && activeVariant === targetId;
             listEl.appendChild(
@@ -8905,20 +8995,9 @@
                 "",
                 false,
                 null,
-                { isFree: true }
+                { hideNewBadge: true }
               )
             );
-          }
-          if (paidModels.length > 6) {
-            listEl.appendChild(buildProviderFamilyRow(pid, title, paidModels.slice(0, 24), pLogo));
-          } else {
-            for (const m of paidModels) {
-              const targetId = `raw@opencode:${m.id}`;
-              const isActive = highlightPersonaRows && activeVariant === targetId;
-              listEl.appendChild(
-                buildOptionRow(targetId, m.label || m.name || humanizeModelId("opencode", m.id), isActive, pickModelLogoSvg("opencode", m.id, pLogo), isOrchestratorSubmenu, pop)
-              );
-            }
           }
           continue;
         }
@@ -8966,11 +9045,6 @@
         for (const [pid, pLogo] of flyoutProviders) {
           let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
           if (pModels.length === 0) continue;
-          if (pid === "opencode") {
-            const freeFirst = pModels.filter((m) => Boolean(m?.isFree));
-            const rest = pModels.filter((m) => !m?.isFree);
-            pModels = [...freeFirst, ...rest];
-          }
           const limit = pid === "opencode" ? 24 : pModels.length;
           for (const m of pModels.slice(0, limit)) {
             if (!m || !m.id) continue;
@@ -8987,7 +9061,7 @@
               "",
               false,
               { personaBaseModels: { [persona.id]: baseVal } },
-              { isFree: Boolean(m?.isFree) }
+              { hideNewBadge: pid === "opencode" }
             );
             flyEl.appendChild(bRow);
           }
@@ -8996,6 +9070,7 @@
           if (ev.key === "Escape") closeAllModelFlyouts();
         };
         document.addEventListener("keydown", onDocKey, true);
+        const removeLeaveGuards = attachFlyoutLeaveGuards(popEl);
 
         flyEl.setAttribute("data-starting-style", "");
         document.body.appendChild(flyEl);
@@ -9010,7 +9085,7 @@
           flyEl.removeAttribute("data-starting-style");
         }
         anchorEl.setAttribute("aria-expanded", "true");
-        activeKaliFlyout = { el: flyEl, row: anchorEl, popEl, timer: null, onDocKey };
+        activeKaliFlyout = { el: flyEl, row: anchorEl, popEl, timer: null, onDocKey, removeLeaveGuards };
         flyEl.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
         flyEl.addEventListener("mousedown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
         flyEl.addEventListener("pointerenter", (ev) => {
@@ -9033,6 +9108,25 @@
         const baseLabel = getPersonaBaseLabel(cachedPersonaState, chosenBase);
         const pRow = buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel, true);
         pRow.setAttribute("aria-haspopup", "menu");
+        const pChev = pRow.querySelector?.('[data-agy-effort-chevron="1"]');
+        if (pChev && typeof pChev.addEventListener === "function") {
+          pChev.style.pointerEvents = "auto";
+          pChev.style.cursor = "pointer";
+          pChev.addEventListener("pointerdown", (ev) => {
+            ev.stopPropagation();
+            ev.preventDefault();
+          });
+          pChev.addEventListener("mousedown", (ev) => {
+            ev.stopPropagation();
+            ev.preventDefault();
+          });
+          pChev.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            clearKaliFlyoutCloseTimer();
+            openKaliBaseModelFlyout(pRow, persona, pop);
+          });
+        }
         pRow.addEventListener("mouseenter", () => {
           clearKaliFlyoutCloseTimer();
           openKaliBaseModelFlyout(pRow, persona, pop);
@@ -9872,7 +9966,7 @@
 
     const title = document.createElement("span");
     title.className = "agy-persona-mod-title";
-    title.textContent = "OpenCode Free Models (Zen / Go)";
+    title.textContent = "OpenCode Models (Zen / Go)";
 
     const statusPill = document.createElement("span");
     statusPill.className = "agy-opencode-free-status";
@@ -9889,78 +9983,140 @@
     meta.appendChild(head);
     meta.appendChild(summary);
 
-    const sw = document.createElement("label");
-    sw.className = "agy-provider-switch";
-    sw.style.flexShrink = "0";
-    const ocToggle = document.createElement("input");
-    ocToggle.type = "checkbox";
-    ocToggle.setAttribute("role", "switch");
-    ocToggle.className = "agy-provider-toggle";
-    ocToggle.setAttribute("aria-label", "OpenCode Free Models (Zen / Go)");
-    ocToggle.setAttribute("data-agy-opencode-free-toggle", "1");
-    const ocTrack = document.createElement("span");
-    ocTrack.className = "agy-provider-switch-track";
-    sw.appendChild(ocToggle);
-    sw.appendChild(ocTrack);
+    const actions = document.createElement("div");
+    actions.className = "agy-opencode-actions";
+
+    const top5Btn = document.createElement("button");
+    top5Btn.type = "button";
+    top5Btn.className = "agy-btn agy-btn--subtle agy-opencode-action-btn";
+    top5Btn.setAttribute("data-agy-opencode-top5", "1");
+    top5Btn.textContent = "Top 5";
+
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "agy-btn agy-btn--subtle agy-opencode-action-btn";
+    clearBtn.setAttribute("data-agy-opencode-clear", "1");
+    clearBtn.textContent = "Clear";
+
+    actions.appendChild(top5Btn);
+    actions.appendChild(clearBtn);
 
     row.appendChild(meta);
-    row.appendChild(sw);
+    row.appendChild(actions);
     card.appendChild(row);
 
-    const getFreeCatalogModels = () => {
-      const cat = getProviderCatalog("opencode");
-      return cat.filter((m) => m && m.id && Boolean(m.isFree));
-    };
+    const filterInput = document.createElement("input");
+    filterInput.type = "search";
+    filterInput.className = "agy-input agy-opencode-filter-input";
+    filterInput.placeholder = "Filter OpenCode models...";
+    filterInput.setAttribute("aria-label", "Filter OpenCode models");
+    filterInput.setAttribute("data-agy-opencode-filter", "1");
+    card.appendChild(filterInput);
 
-    const syncCardUi = () => {
-      const enabled =
-        cachedProvidersState?.opencode?.freeModelsEnabled === true ||
-        (cachedProvidersState?.opencode?.freeModelsEnabled === undefined &&
-          cachedPersonaState?.opencodeFreeModelsEnabled === true);
-      ocToggle.checked = enabled;
-      ocToggle.setAttribute("aria-checked", enabled ? "true" : "false");
-      statusPill.textContent = enabled ? "On" : "Off";
-      statusPill.setAttribute("data-enabled", enabled ? "true" : "false");
-      const freeModels = getFreeCatalogModels();
-      if (freeModels.length > 0) {
-        const names = freeModels
-          .map((m) => m.name || m.label || humanizeModelId("opencode", m.id))
-          .join(", ");
-        const countText = `${freeModels.length} free model${freeModels.length === 1 ? "" : "s"}`;
-        summary.textContent = enabled
-          ? `${countText} active: ${names}. Visible in the model picker, Kali sub-model picker, and usage panel.`
-          : `${countText} available: ${names}. Toggle on to show them in the model picker, Kali sub-model picker, and usage panel.`;
-      } else {
-        summary.textContent = enabled
-          ? "Enabled. Free OpenCode (Zen / Go) models appear in the model picker, Kali sub-model picker, and usage panel once loaded."
-          : "Toggle on to show free OpenCode (Zen / Go) models in the model picker, Kali sub-model picker, and usage panel without a paid account.";
+    const checklistEl = document.createElement("div");
+    checklistEl.className = "agy-opencode-checklist";
+    checklistEl.setAttribute("data-agy-opencode-checklist", "1");
+    checklistEl.setAttribute("role", "group");
+    checklistEl.setAttribute("aria-label", "OpenCode models");
+    card.appendChild(checklistEl);
+
+    let filterQuery = "";
+    let saveInFlight = false;
+
+    const formatContextWindow = (ctx) => {
+      const n = Number(ctx);
+      if (!Number.isFinite(n) || n <= 0) return "";
+      if (n >= 1000000) {
+        const m = n / 1000000;
+        return Number.isInteger(m) ? `${m}M` : `${m.toFixed(1).replace(/\.0$/, "")}M`;
       }
+      if (n >= 1000) {
+        return `${Math.round(n / 1000)}k`;
+      }
+      return String(Math.round(n));
     };
 
-    ocToggle.addEventListener("change", async () => {
-      const next = Boolean(ocToggle.checked);
+    const getAllOpencodeModels = () => {
+      const oc = cachedProvidersState?.opencode;
+      const fromProv = Array.isArray(oc?.allModels) && oc.allModels.length > 0
+        ? oc.allModels
+        : getProviderCatalog("opencode");
+      const fromPersona = Array.isArray(cachedPersonaState?.opencodeAllModels)
+        ? cachedPersonaState.opencodeAllModels
+        : [];
+      const list = fromProv.length > 0 ? fromProv : fromPersona;
+      return [...list]
+        .filter((m) => m && m.id)
+        .sort((a, b) => {
+          const ar = Number.isFinite(Number(a?.rankScore)) ? Number(a.rankScore) : -1;
+          const br = Number.isFinite(Number(b?.rankScore)) ? Number(b.rankScore) : -1;
+          if (br !== ar) return br - ar;
+          return String(a?.name || a?.label || a?.id || "").localeCompare(
+            String(b?.name || b?.label || b?.id || "")
+          );
+        });
+    };
+
+    const getEnabledModelSet = () => {
+      const oc = cachedProvidersState?.opencode;
+      if (Array.isArray(oc?.enabledModels)) {
+        return new Set(oc.enabledModels.map((id) => String(id)));
+      }
+      if (Array.isArray(cachedPersonaState?.opencodeEnabledModels)) {
+        return new Set(cachedPersonaState.opencodeEnabledModels.map((id) => String(id)));
+      }
+      if (Array.isArray(oc?.models)) {
+        return new Set(oc.models.map((m) => String(m?.id || "")).filter(Boolean));
+      }
+      return new Set();
+    };
+
+    const commitEnabledModels = async (nextIds, apiBody) => {
+      if (saveInFlight) return;
+      saveInFlight = true;
       const prevProviders = cachedProvidersState;
       const prevPersona = cachedPersonaState;
-      ocToggle.disabled = true;
-      ocToggle.setAttribute("aria-checked", next ? "true" : "false");
+      const allModels = getAllOpencodeModels();
+      const nextSet = new Set(nextIds.map((id) => String(id)));
+      const nextTickedModels = allModels.filter((m) => nextSet.has(String(m.id)));
+      const nextEnabledArr = nextTickedModels.map((m) => String(m.id));
+      const fallbackEnabledArr = nextEnabledArr.length > 0 || allModels.length === 0
+        ? nextEnabledArr
+        : [...nextSet];
+
+      top5Btn.disabled = true;
+      clearBtn.disabled = true;
       cachedProvidersState = {
         ...(cachedProvidersState || {}),
         opencode: {
           ...(cachedProvidersState?.opencode || {}),
-          freeModelsEnabled: next,
+          enabledModels: fallbackEnabledArr,
+          allModels,
+          models: nextTickedModels,
+          catalog: nextTickedModels,
+          freeModelsEnabled: fallbackEnabledArr.length > 0,
         },
       };
       if (cachedPersonaState && typeof cachedPersonaState === "object") {
         cachedPersonaState = {
           ...cachedPersonaState,
-          opencodeFreeModelsEnabled: next,
+          opencodeEnabledModels: fallbackEnabledArr,
+          opencodeAllModels: allModels,
+          opencodeModels: nextTickedModels,
+          opencodeFreeModelsEnabled: fallbackEnabledArr.length > 0,
         };
       }
       syncCardUi();
+      enhanceOpenModelDropdown(true);
+      void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(
+        cachedPersonaState,
+        cachedProvidersState,
+        { bypassBackoff: true }
+      );
       try {
-        const res = await personaApiFetch("/_agy/providers/opencode/free-models", {
+        const res = await personaApiFetch("/_agy/providers/opencode/enabled-models", {
           method: "POST",
-          body: { enabled: next },
+          body: apiBody,
         });
         if (res && typeof res === "object" && res.opencode) {
           cachedProvidersState = {
@@ -9969,12 +10125,17 @@
             opencode: {
               ...(cachedProvidersState?.opencode || {}),
               ...res.opencode,
-              freeModelsEnabled:
-                typeof res.opencode.freeModelsEnabled === "boolean"
-                  ? res.opencode.freeModelsEnabled
-                  : next,
             },
           };
+          if (cachedPersonaState && typeof cachedPersonaState === "object") {
+            const ocRes = cachedProvidersState.opencode;
+            cachedPersonaState = {
+              ...cachedPersonaState,
+              opencodeEnabledModels: Array.isArray(ocRes.enabledModels) ? ocRes.enabledModels : fallbackEnabledArr,
+              opencodeAllModels: Array.isArray(ocRes.allModels) ? ocRes.allModels : allModels,
+              opencodeModels: Array.isArray(ocRes.models) ? ocRes.models : nextTickedModels,
+            };
+          }
         }
         syncCardUi();
         enhanceOpenModelDropdown(true);
@@ -9988,9 +10149,113 @@
         cachedProvidersState = prevProviders;
         cachedPersonaState = prevPersona;
         syncCardUi();
+        enhanceOpenModelDropdown(true);
       } finally {
-        ocToggle.disabled = false;
+        saveInFlight = false;
+        top5Btn.disabled = false;
+        clearBtn.disabled = false;
       }
+    };
+
+    const syncCardUi = () => {
+      const allModels = getAllOpencodeModels();
+      const enabledSet = getEnabledModelSet();
+      const tickedCount = allModels.filter((m) => enabledSet.has(String(m.id))).length;
+      const hasAny = tickedCount > 0;
+      statusPill.textContent = allModels.length > 0 ? `${tickedCount}/${allModels.length} on` : `${tickedCount} on`;
+      statusPill.setAttribute("data-enabled", hasAny ? "true" : "false");
+      summary.textContent = allModels.length > 0
+        ? "Tick models to show in the model picker and Kali sub-model picker (sorted smartest to weakest)."
+        : "No OpenCode models loaded yet.";
+
+      const q = filterQuery.trim().toLowerCase();
+      checklistEl.innerHTML = "";
+      let shown = 0;
+      for (const m of allModels) {
+        const idStr = String(m.id);
+        const nameStr = String(m.name || m.label || humanizeModelId("opencode", idStr));
+        const tierStr = String(m.tierLabel || "").trim();
+        const hay = `${nameStr} ${idStr} ${tierStr}`.toLowerCase();
+        if (q && !hay.includes(q)) continue;
+        shown += 1;
+
+        const item = document.createElement("label");
+        item.className = "agy-opencode-model-row";
+        item.setAttribute("data-agy-opencode-model-row", idStr);
+        const isChecked = enabledSet.has(idStr);
+        item.setAttribute("data-checked", isChecked ? "true" : "false");
+
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.className = "agy-opencode-model-check";
+        cb.setAttribute("data-agy-opencode-model-check", idStr);
+        cb.setAttribute("aria-label", nameStr);
+        cb.checked = isChecked;
+        cb.addEventListener("change", async () => {
+          const nextChecked = Boolean(cb.checked);
+          const nextSet = getEnabledModelSet();
+          if (nextChecked) nextSet.add(idStr);
+          else nextSet.delete(idStr);
+          await commitEnabledModels([...nextSet], { modelId: idStr, enabled: nextChecked });
+        });
+
+        const iconWrap = document.createElement("span");
+        iconWrap.className = "agy-opencode-model-icon";
+        iconWrap.setAttribute("aria-hidden", "true");
+        iconWrap.innerHTML = uniqueLogoSvg(
+          typeof pickModelLogoSvg === "function"
+            ? pickModelLogoSvg("opencode", idStr, OPENCODE_LOGO_SVG)
+            : OPENCODE_LOGO_SVG
+        );
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "agy-opencode-model-name";
+        nameEl.textContent = nameStr;
+
+        item.appendChild(cb);
+        item.appendChild(iconWrap);
+        item.appendChild(nameEl);
+
+        if (tierStr) {
+          const tierEl = document.createElement("span");
+          tierEl.className = "agy-opencode-tier-badge";
+          tierEl.setAttribute("data-tier", tierStr.toUpperCase());
+          tierEl.textContent = tierStr.toUpperCase();
+          item.appendChild(tierEl);
+        }
+
+        const ctxText = formatContextWindow(m.contextWindow || m.contextLength || m.maxContext);
+        if (ctxText) {
+          const ctxEl = document.createElement("span");
+          ctxEl.className = "agy-opencode-ctx";
+          ctxEl.textContent = ctxText;
+          item.appendChild(ctxEl);
+        }
+
+        checklistEl.appendChild(item);
+      }
+      if (shown === 0 && allModels.length > 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-opencode-empty";
+        empty.textContent = "No matching OpenCode models.";
+        checklistEl.appendChild(empty);
+      }
+    };
+
+    filterInput.addEventListener("input", () => {
+      filterQuery = String(filterInput.value || "");
+      syncCardUi();
+    });
+
+    top5Btn.addEventListener("click", async () => {
+      const top5 = getAllOpencodeModels()
+        .slice(0, 5)
+        .map((m) => String(m.id));
+      await commitEnabledModels(top5, { enabledModels: top5 });
+    });
+
+    clearBtn.addEventListener("click", async () => {
+      await commitEnabledModels([], { enabledModels: [] });
     });
 
     syncCardUi();

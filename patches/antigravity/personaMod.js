@@ -7366,6 +7366,83 @@ function clearOpencodeCatalogCache(modelsJsonPath = "") {
   else _opencodeCatalogCache.clear();
 }
 
+const OPENCODE_MODEL_RANK_RULES = [
+  // S flagship (90-100)
+  { match: "qwen4-max", tierLabel: "S", rankScore: 100 },
+  { match: "deepseek-v4.1", tierLabel: "S", rankScore: 99 },
+  { match: "minimax-m3.1", tierLabel: "S", rankScore: 98 },
+  { match: "glm-5.3", tierLabel: "S", rankScore: 97 },
+  { match: "glm-5", tierLabel: "S", rankScore: 96 },
+  { match: "kimi-k2.5", tierLabel: "S", rankScore: 96 },
+  { match: "ring-2.6-1t", tierLabel: "S", rankScore: 95 },
+  { match: "nemotron-3-ultra", tierLabel: "S", rankScore: 94 },
+  { match: "minimax-m3", tierLabel: "S", rankScore: 94 },
+  { match: "deepseek-v4", tierLabel: "S", rankScore: 93 },
+  { match: "qwen3.6-plus", tierLabel: "S", rankScore: 92 },
+  { match: "step-5-preview", tierLabel: "S", rankScore: 91 },
+  { match: "mimo-v2-pro", tierLabel: "S", rankScore: 90 },
+  // A strong (75-89)
+  { match: "nemotron-3.5-super-vl", tierLabel: "A", rankScore: 89 },
+  { match: "nemotron-3-super", tierLabel: "A", rankScore: 88 },
+  { match: "mimo-v2.6-flash", tierLabel: "A", rankScore: 87 },
+  { match: "minimax-m2.5", tierLabel: "A", rankScore: 86 },
+  { match: "glm-4.7", tierLabel: "A", rankScore: 85 },
+  { match: "grok-code", tierLabel: "A", rankScore: 84 },
+  { match: "longcat-2.5", tierLabel: "A", rankScore: 83 },
+  { match: "ling-3.1-flash", tierLabel: "A", rankScore: 82 },
+  { match: "mimo-v2.5", tierLabel: "A", rankScore: 81 },
+  { match: "north-mini-code", tierLabel: "A", rankScore: 79 },
+  { match: "subq-savant-1.4", tierLabel: "A", rankScore: 77 },
+  // B fast/mid (55-74)
+  { match: "minimax-m2.1", tierLabel: "B", rankScore: 74 },
+  { match: "mimo-v2-flash", tierLabel: "B", rankScore: 72 },
+  { match: "mimo-v2-omni", tierLabel: "B", rankScore: 70 },
+  { match: "nemotron-3.5-lightning", tierLabel: "B", rankScore: 68 },
+  { match: "longcat-2.0", tierLabel: "B", rankScore: 66 },
+  { match: "ling-3.0-flash", tierLabel: "B", rankScore: 64 },
+  { match: "ling-2.6-flash", tierLabel: "B", rankScore: 62 },
+  { match: "trinity-large", tierLabel: "B", rankScore: 60 },
+  { match: "big-pickle", tierLabel: "B", rankScore: 58 },
+];
+
+function classifyOpencodeModelRank(model) {
+  const rawId = String(model?.id || "").trim().toLowerCase();
+  const rawName = String(model?.name || "").trim().toLowerCase();
+  const normId = rawId.replace(/[\s_]+/g, "-");
+  const normName = rawName.replace(/[\s_]+/g, "-");
+  for (const rule of OPENCODE_MODEL_RANK_RULES) {
+    if (normId.includes(rule.match) || normName.includes(rule.match)) {
+      return { rankScore: rule.rankScore, tierLabel: rule.tierLabel };
+    }
+  }
+  const combined = `${normId} ${normName}`;
+  if (/(?:^|[-./])(?:tiny|nano|mini|micro|0\.5b|1b|2b|3b)(?:$|[-./])/.test(combined)) {
+    return { rankScore: 25, tierLabel: "C" };
+  }
+  if (/(?:^|[-./])(?:alpha|experimental|exp|preview|test|beta|rc)(?:$|[-./])/.test(combined)) {
+    return { rankScore: 35, tierLabel: "C" };
+  }
+  return { rankScore: 45, tierLabel: "C" };
+}
+
+function rankOpencodeModels(models) {
+  if (!Array.isArray(models) || models.length === 0) return [];
+  return models
+    .filter((m) => m && typeof m === "object")
+    .map((m) => {
+      const { rankScore, tierLabel } = classifyOpencodeModelRank(m);
+      return { ...m, rankScore, tierLabel };
+    })
+    .sort((a, b) => {
+      if (b.rankScore !== a.rankScore) return b.rankScore - a.rankScore;
+      const ctxDiff = (Number(b.contextWindow) || 0) - (Number(a.contextWindow) || 0);
+      if (ctxDiff !== 0) return ctxDiff;
+      return String(a.name || a.id || "").localeCompare(String(b.name || b.id || ""), undefined, {
+        sensitivity: "base",
+      });
+    });
+}
+
 function getOpencodeFreeModels(catalog = null, modelsJsonPath = getDefaultOpencodeModelsPath()) {
   const source = Array.isArray(catalog) ? catalog : loadOpencodeModelsCatalog(modelsJsonPath);
   return source.filter((m) => m && m.id && m.isFree === true);
@@ -8103,6 +8180,7 @@ module.exports = {
   getDefaultOpencodeModelsPath,
   loadOpencodeModelsCatalog,
   clearOpencodeCatalogCache,
+  rankOpencodeModels,
   getOpencodeFreeModels,
   readOpencodeCliAuth,
   createOpencodeProviderManager,

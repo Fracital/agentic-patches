@@ -444,7 +444,7 @@ test("Mods search filters rows by title/description/id, shows empty state, updat
   );
 });
 
-test("OpenCode Free Models card mounts in Models & Usage without paid accounts or personaMod and updates state on toggle", async () => {
+test("OpenCode checklist card mounts in Models & Usage, sorts smartest-to-weakest, filters, and updates enabledModels", async () => {
   const document = createFakeDocument();
   const contentPane = document.createElement("div");
   document.body.appendChild(contentPane);
@@ -469,6 +469,15 @@ test("OpenCode Free Models card mounts in Models & Usage without paid accounts o
     shouldFailPost: () => shouldFailPost,
   });
 
+  const allModels = [
+    { id: "small-model", name: "Small Model", rankScore: 50, tierLabel: "C", contextWindow: 64000 },
+    { id: "apex-model", name: "Apex Model", rankScore: 98, tierLabel: "S", contextWindow: 1000000 },
+    { id: "mid-model", name: "Mid Model", rankScore: 76, tierLabel: "B", contextWindow: 256000 },
+    { id: "pro-model", name: "Pro Model", rankScore: 90, tierLabel: "A", contextWindow: 200000 },
+    { id: "fast-model", name: "Fast Model", rankScore: 68, tierLabel: "B", contextWindow: 128000 },
+    { id: "nano-model", name: "Nano Model", rankScore: 40, tierLabel: "C", contextWindow: 32000 },
+  ];
+
   const harness = vm.runInContext(
     `(() => {
       const MODS_VIEW_ID = "agy-settings-mods-view";
@@ -476,16 +485,21 @@ test("OpenCode Free Models card mounts in Models & Usage without paid accounts o
       const MODELS_HEADER_TITLES = ["models & usage"];
       const OPENCODE_LOGO_SVG = '<svg data-agy-model-logo="opencode"></svg>';
       const uniqueLogoSvg = (s) => s;
-      let cachedPersonaState = { opencodeFreeModelsEnabled: false, activeVariantId: "" };
+      let cachedPersonaState = {
+        opencodeEnabledModels: [],
+        opencodeAllModels: [],
+        opencodeModels: [],
+        activeVariantId: "",
+      };
       let cachedProvidersState = {
         opencode: {
           connected: false,
           accounts: [],
           freeModelsEnabled: false,
-          catalog: [
-            { id: "minimax-m3.1-flash-free", name: "MiniMax M3.1 Flash Free", isFree: true },
-            { id: "deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Flash Free", isFree: true },
-          ],
+          enabledModels: [],
+          allModels: ${JSON.stringify(allModels)},
+          models: [],
+          catalog: [],
         },
       };
       const isModEnabled = () => false; // personaMod OFF
@@ -512,11 +526,26 @@ test("OpenCode Free Models card mounts in Models & Usage without paid accounts o
       const personaApiFetch = async (apiPath, opts) => {
         calls.api.push({ apiPath, opts });
         if (shouldFailPost()) throw new Error("HTTP 500");
-        const enabled = Boolean(opts?.body?.enabled);
+        const body = opts?.body || {};
+        const pool = cachedProvidersState.opencode.allModels || [];
+        let enabledSet = new Set(cachedProvidersState.opencode.enabledModels || []);
+        if (Array.isArray(body.enabledModels)) {
+          enabledSet = new Set(body.enabledModels.map(String));
+        } else if (typeof body.modelId === "string") {
+          if (body.enabled) enabledSet.add(body.modelId);
+          else enabledSet.delete(body.modelId);
+        }
+        const nextModels = pool
+          .filter((m) => enabledSet.has(m.id))
+          .sort((a, b) => b.rankScore - a.rankScore);
+        const nextEnabled = nextModels.map((m) => m.id);
         return {
           opencode: {
             ...cachedProvidersState.opencode,
-            freeModelsEnabled: enabled,
+            enabledModels: nextEnabled,
+            models: nextModels,
+            catalog: nextModels,
+            freeModelsEnabled: nextEnabled.length > 0,
           },
         };
       };
@@ -529,8 +558,7 @@ test("OpenCode Free Models card mounts in Models & Usage without paid accounts o
       const orchestratorModelRolesPatch = {
         syncSwarmPersonaCustomModels: async (p, prov, opts) => {
           calls.swarmSyncs.push({
-            personaFree: p?.opencodeFreeModelsEnabled,
-            provFree: prov?.opencode?.freeModelsEnabled,
+            enabledModels: [...(prov?.opencode?.enabledModels || [])],
             bypassBackoff: Boolean(opts?.bypassBackoff),
           });
         },
@@ -550,49 +578,72 @@ test("OpenCode Free Models card mounts in Models & Usage without paid accounts o
 
   harness.syncModelsPersonaPanel({ contentPane });
   const card = contentPane.querySelector('[data-agy-opencode-free-card="1"]');
-  assert.ok(card, "OpenCode Free Models card should mount even when personaMod is disabled and 0 paid accounts exist");
+  assert.ok(card, "OpenCode card should mount even when personaMod is disabled and 0 paid accounts exist");
   assert.equal(
     contentPane.querySelector('[data-agy-persona-mod-card="1"]'),
     null,
     "personaMod card stays hidden when personaMod is off"
   );
 
-  const toggle = card.querySelector('[data-agy-opencode-free-toggle="1"]');
   const statusPill = card.querySelector('[data-agy-opencode-free-status="1"]');
-  const summary = card.querySelector('[data-agy-opencode-free-summary="1"]');
-  assert.equal(toggle.checked, false);
-  assert.equal(statusPill.textContent, "Off");
-  assert.ok(summary.textContent.includes("2 free models available"));
-  assert.ok(summary.textContent.includes("MiniMax M3.1 Flash Free"));
-  assert.ok(summary.textContent.includes("DeepSeek V4.1 Flash Free"));
+  assert.equal(statusPill.textContent, "0/6 on");
 
-  // Toggle ON -> posts to API, updates caches, forces dropdown refresh, syncs swarm custom models.
-  toggle.checked = true;
-  await toggle.dispatchEvent({ type: "change" });
-  assert.equal(calls.api.length, 1);
-  assert.equal(calls.api[0].apiPath, "/_agy/providers/opencode/free-models");
-  assert.equal(calls.api[0].opts.body.enabled, true);
-  assert.equal(harness.getProvidersState().opencode.freeModelsEnabled, true);
-  assert.equal(harness.getPersonaState().opencodeFreeModelsEnabled, true);
-  assert.equal(statusPill.textContent, "On");
-  assert.ok(summary.textContent.includes("2 free models active"));
-  assert.deepEqual(calls.dropdownRefreshes, [true]);
+  // Checklist rows are sorted smartest -> weakest with tier label and formatted context window.
+  const rows = card.querySelectorAll("[data-agy-opencode-model-row]");
+  assert.deepEqual(
+    rows.map((r) => r.getAttribute("data-agy-opencode-model-row")),
+    ["apex-model", "pro-model", "mid-model", "fast-model", "small-model", "nano-model"]
+  );
+  assert.equal(rows[0].querySelector(".agy-opencode-tier-badge")?.textContent, "S");
+  assert.equal(rows[0].querySelector(".agy-opencode-ctx")?.textContent, "1M");
+  assert.equal(rows[2].querySelector(".agy-opencode-ctx")?.textContent, "256k");
+
+  // Inline filter narrows checklist rows.
+  const filterInput = card.querySelector('[data-agy-opencode-filter="1"]');
+  filterInput.value = "apex";
+  filterInput.dispatchEvent({ type: "input" });
+  assert.equal(card.querySelectorAll("[data-agy-opencode-model-row]").length, 1);
+  filterInput.value = "";
+  filterInput.dispatchEvent({ type: "input" });
+  assert.equal(card.querySelectorAll("[data-agy-opencode-model-row]").length, 6);
+
+  // Tick a model -> posts { modelId, enabled: true }, updates caches, refreshes dropdown & swarm sync.
+  const apexCb = card.querySelector('[data-agy-opencode-model-check="apex-model"]');
+  apexCb.checked = true;
+  await apexCb.dispatchEvent({ type: "change" });
+  assert.equal(calls.api[0].apiPath, "/_agy/providers/opencode/enabled-models");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(calls.api[0].opts.body)),
+    { modelId: "apex-model", enabled: true }
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(harness.getProvidersState().opencode.enabledModels)), ["apex-model"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(harness.getPersonaState().opencodeEnabledModels)), ["apex-model"]);
+  assert.equal(statusPill.textContent, "1/6 on");
+  assert.ok(calls.dropdownRefreshes.includes(true));
   assert.equal(calls.usageRefreshes, 1);
-  assert.equal(calls.swarmSyncs.length, 1);
-  assert.equal(calls.swarmSyncs[0].provFree, true);
-  assert.equal(calls.swarmSyncs[0].bypassBackoff, true);
+  assert.ok(calls.swarmSyncs.length >= 1);
 
-  // Toggle OFF fails -> rolls back UI and caches cleanly.
+  // Top 5 button ticks top 5 smartest models.
+  const top5Btn = card.querySelector('[data-agy-opencode-top5="1"]');
+  await top5Btn.dispatchEvent({ type: "click" });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.api[1].opts.body.enabledModels)), [
+    "apex-model",
+    "pro-model",
+    "mid-model",
+    "fast-model",
+    "small-model",
+  ]);
+  assert.equal(statusPill.textContent, "5/6 on");
+
+  // Clear fails -> rolls back cleanly.
   shouldFailPost = true;
-  toggle.checked = false;
-  await toggle.dispatchEvent({ type: "change" });
-  assert.equal(toggle.checked, true);
-  assert.equal(statusPill.textContent, "On");
-  assert.equal(harness.getProvidersState().opencode.freeModelsEnabled, true);
-  assert.equal(harness.getPersonaState().opencodeFreeModelsEnabled, true);
+  const clearBtn = card.querySelector('[data-agy-opencode-clear="1"]');
+  await clearBtn.dispatchEvent({ type: "click" });
+  assert.equal(statusPill.textContent, "5/6 on");
+  assert.equal(harness.getProvidersState().opencode.enabledModels.length, 5);
 });
 
-test("OpenCode free models appear in both main model picker (with family icon + Free badge) and Kali sub-model picker", async () => {
+test("only ticked OpenCode models appear in main picker and Kali sub-model picker without Free badge", async () => {
   const document = createFakeDocument();
   const pop = document.createElement("div");
   pop.setAttribute("role", "menu");
@@ -657,16 +708,19 @@ test("OpenCode free models appear in both main model picker (with family icon + 
           connected: true,
           accounts: [{ id: "oc1", inPool: true }],
           freeModelsEnabled: true,
+          enabledModels: ["minimax-m3.1-flash-free", "deepseek-v4.1-flash-free"],
+          models: [
+            { id: "deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Flash Free", rankScore: 80, isFree: true },
+            { id: "minimax-m3.1-flash-free", name: "MiniMax M3.1 Flash Free", rankScore: 92, isFree: true },
+          ],
+          allModels: [
+            { id: "minimax-m3.1-flash-free", name: "MiniMax M3.1 Flash Free", rankScore: 92, isFree: true },
+            { id: "deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Flash Free", rankScore: 80, isFree: true },
+            { id: "unticked-model", name: "Unticked OpenCode Model", rankScore: 60, isFree: false },
+          ],
           catalog: [
-            { id: "minimax-m3.1-flash-free", name: "MiniMax M3.1 Flash Free", isFree: true },
-            { id: "deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Flash Free", isFree: true },
-            { id: "paid-1", name: "OpenCode Paid 1", isFree: false },
-            { id: "paid-2", name: "OpenCode Paid 2", isFree: false },
-            { id: "paid-3", name: "OpenCode Paid 3", isFree: false },
-            { id: "paid-4", name: "OpenCode Paid 4", isFree: false },
-            { id: "paid-5", name: "OpenCode Paid 5", isFree: false },
-            { id: "paid-6", name: "OpenCode Paid 6", isFree: false },
-            { id: "paid-7", name: "OpenCode Paid 7", isFree: false },
+            { id: "minimax-m3.1-flash-free", name: "MiniMax M3.1 Flash Free", rankScore: 92, isFree: true },
+            { id: "deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Flash Free", rankScore: 80, isFree: true },
           ],
         },
       };
@@ -680,6 +734,7 @@ test("OpenCode free models appear in both main model picker (with family icon + 
       const clearEffortFlyoutCloseTimer = () => {};
       const scheduleCloseKaliFlyout = () => {};
       const scheduleCloseEffortFlyout = () => {};
+      const attachFlyoutLeaveGuards = () => () => {};
       const openEffortFlyout = () => {};
       const positionEffortFlyout = () => {};
       const ensurePersonaStateLoaded = async () => cachedPersonaState;
@@ -721,37 +776,39 @@ test("OpenCode free models appear in both main model picker (with family icon + 
 
   harness.enhanceOpenModelDropdown(true);
 
-  // Main dropdown: free OpenCode models surface directly with Free badge and family icons even with >6 paid models.
-  const mainFreeRows = pop.querySelectorAll('[data-agy-free-model="1"]');
-  assert.equal(mainFreeRows.length, 2, "Both free OpenCode models should appear directly in main dropdown");
-  const mmRow = mainFreeRows.find((r) => r.getAttribute("data-agy-target-id") === "raw@opencode:minimax-m3.1-flash-free");
-  const dsRow = mainFreeRows.find((r) => r.getAttribute("data-agy-target-id") === "raw@opencode:deepseek-v4.1-flash-free");
-  assert.ok(mmRow && mmRow.querySelector('[data-agy-free-badge="1"]')?.textContent === "Free");
-  assert.ok(dsRow && dsRow.querySelector('[data-agy-free-badge="1"]')?.textContent === "Free");
+  // Main dropdown: only ticked OpenCode models appear, sorted smartest -> weakest, with NO Free badge.
+  const mainOcRows = pop
+    .querySelectorAll("[data-agy-target-id]")
+    .filter((r) => String(r.getAttribute("data-agy-target-id") || "").startsWith("raw@opencode:"));
+  assert.deepEqual(
+    mainOcRows.map((r) => r.getAttribute("data-agy-target-id")),
+    ["raw@opencode:minimax-m3.1-flash-free", "raw@opencode:deepseek-v4.1-flash-free"],
+    "Only ticked OpenCode models should appear in main dropdown, sorted smartest to weakest"
+  );
+  assert.equal(pop.querySelector('[data-agy-free-badge="1"]'), null, "Free pill badge must not be rendered");
+  assert.equal(pop.querySelector('[data-agy-free-model="1"]'), null, "data-agy-free-model attribute must not be rendered");
+  const mmRow = mainOcRows[0];
+  const dsRow = mainOcRows[1];
   assert.equal(harness.resolveModelFamily("opencode", "minimax-m3.1-flash-free"), "minimax");
   assert.equal(harness.resolveModelFamily("opencode", "deepseek-v4.1-flash-free"), "deepseek");
   const mmIcon = mmRow.querySelector("[data-icon]");
   const dsIcon = dsRow.querySelector("[data-icon]");
-  assert.ok(mmIcon.innerHTML.includes('data-agy-model-logo="minimax"'), "MiniMax free model should get MiniMax family icon");
-  assert.ok(dsIcon.innerHTML.includes('data-agy-model-logo="deepseek"'), "DeepSeek free model should get DeepSeek family icon");
+  assert.ok(mmIcon.innerHTML.includes('data-agy-model-logo="minimax"'), "MiniMax model should get MiniMax family icon");
+  assert.ok(dsIcon.innerHTML.includes('data-agy-model-logo="deepseek"'), "DeepSeek model should get DeepSeek family icon");
+  assert.equal(pop.querySelector('[data-agy-target-id="raw@opencode:unticked-model"]'), null, "Unticked model must not appear");
 
-  // Paid models (>6) still group into the OpenCode family flyout row.
-  assert.ok(
-    pop.querySelector('[data-agy-provider-family="opencode"]'),
-    "Paid OpenCode models (>6) should remain grouped in the OpenCode family row"
-  );
-
-  // Kali sub-model picker: open kali-neon flyout and select a free OpenCode model.
+  // Kali sub-model picker: open kali-neon flyout and select a ticked OpenCode model.
   const neonRow = pop.querySelector('[data-agy-target-id="kali-neon@minimax:minimax-m3.1-flash"]');
   assert.ok(neonRow, "Kali Neon row should be present in dropdown");
   await neonRow.dispatchEvent({ type: "mouseenter" });
   const neonFlyout = document.body.querySelector('[data-agy-kali-base-flyout="kali-neon"]');
   assert.ok(neonFlyout, "Kali Neon base model flyout should open");
+  assert.equal(neonFlyout.querySelector('[data-agy-free-badge="1"]'), null, "Free badge must not appear in Kali flyout");
   const neonFreeRow = neonFlyout.querySelector(
     '[data-agy-target-id="kali-neon@opencode:minimax-m3.1-flash-free"]'
   );
-  assert.ok(neonFreeRow, "Free OpenCode model should appear in Kali Neon flyout");
-  assert.equal(neonFreeRow.querySelector('[data-agy-free-badge="1"]')?.textContent, "Free");
+  assert.ok(neonFreeRow, "Ticked OpenCode model should appear in Kali Neon flyout");
+  assert.equal(neonFlyout.querySelector('[data-agy-target-id="kali-neon@opencode:unticked-model"]'), null);
 
   // Click updates activeVariantId + trigger synchronously before async save resolves.
   const clickPromise = neonFreeRow.dispatchEvent({ type: "click" });
@@ -764,7 +821,7 @@ test("OpenCode free models appear in both main model picker (with family icon + 
   assert.equal(patches[0].activeVariantId, "kali-neon@opencode:minimax-m3.1-flash-free");
   assert.equal(patches[0].personaBaseModels["kali-neon"], "opencode:minimax-m3.1-flash-free");
 
-  // Also verify kali-helium flyout includes free OpenCode models.
+  // Also verify kali-helium flyout includes ticked OpenCode models without Free badge.
   const heliumRow = pop.querySelector('[data-agy-target-id="kali-helium@minimax:minimax-m3.1-flash"]');
   assert.ok(heliumRow, "Kali Helium row should be present in dropdown");
   await heliumRow.dispatchEvent({ type: "mouseenter" });
@@ -773,21 +830,27 @@ test("OpenCode free models appear in both main model picker (with family icon + 
   const heliumFreeRow = heliumFlyout.querySelector(
     '[data-agy-target-id="kali-helium@opencode:deepseek-v4.1-flash-free"]'
   );
-  assert.ok(heliumFreeRow, "Free OpenCode model should appear in Kali Helium flyout");
-  assert.equal(heliumFreeRow.querySelector('[data-agy-free-badge="1"]')?.textContent, "Free");
+  assert.ok(heliumFreeRow, "Ticked OpenCode model should appear in Kali Helium flyout");
+  assert.equal(heliumFlyout.querySelector('[data-agy-free-badge="1"]'), null);
 });
 
-test("live.css defines styles for Mods search bar, empty state, OpenCode free card, and Free badge", () => {
+test("live.css defines styles for Mods search bar, empty state, and OpenCode checklist without Free badge", () => {
   for (const selector of [
     ".agy-mods-search-row",
     ".agy-mods-search-input",
     ".agy-mods-empty",
     ".agy-opencode-free-card",
     ".agy-opencode-free-status",
-    ".agy-free-model-badge",
+    ".agy-opencode-checklist",
+    ".agy-opencode-model-row",
+    ".agy-opencode-tier-badge",
+    ".agy-opencode-ctx",
   ]) {
     assert.ok(LIVE_CSS.includes(selector), `Expected ${selector} in patches/antigravity/live.css`);
   }
+  assert.ok(!LIVE_CSS.includes(".agy-free-model-badge"), ".agy-free-model-badge should be removed from live.css");
+  assert.match(LIVE_CSS, /\.agy-opencode-checklist\s*\{[^}]*max-height:\s*260px/);
+  assert.match(LIVE_CSS, /\.agy-opencode-checklist\s*\{[^}]*overscroll-behavior:\s*auto/);
 });
 
 test("isOrchestratorSubmenu does not reject popovers containing orchestrator-picker-effort", () => {
@@ -798,4 +861,260 @@ test("isOrchestratorSubmenu does not reject popovers containing orchestrator-pic
     /orchestrator-picker-effort/,
     "isOrchestratorSubmenu must not exclude Orchestrator submenus that render effort options"
   );
+});
+
+test("Kali flyout leave guards stop propagation into flyouts and clean up on close", () => {
+  const isInsideFn = extractFunctionSource(LIVE_SRC, "isTargetInsideAgyFlyout");
+  const isHoveredFn = extractFunctionSource(LIVE_SRC, "isElHovered");
+  const attachFn = extractFunctionSource(LIVE_SRC, "attachFlyoutLeaveGuards");
+  const clearKaliFn = extractFunctionSource(LIVE_SRC, "clearKaliFlyoutCloseTimer");
+  const closeKaliFn = extractFunctionSource(LIVE_SRC, "closeActiveKaliFlyout");
+  const scheduleKaliFn = extractFunctionSource(LIVE_SRC, "scheduleCloseKaliFlyout");
+
+  const makeEmitter = () => {
+    const map = new Map();
+    return {
+      isConnected: true,
+      hovered: false,
+      addEventListener(type, fn, capture) {
+        const key = `${type}:${capture ? "cap" : "bub"}`;
+        if (!map.has(key)) map.set(key, []);
+        map.get(key).push(fn);
+      },
+      removeEventListener(type, fn, capture) {
+        const key = `${type}:${capture ? "cap" : "bub"}`;
+        const list = map.get(key);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      dispatch(type, ev) {
+        const list = [...(map.get(`${type}:cap`) || [])];
+        for (const fn of list) {
+          fn(ev);
+          if (ev._stoppedImmediate) break;
+        }
+      },
+      listenerCount(type, capture) {
+        return (map.get(`${type}:${capture ? "cap" : "bub"}`) || []).length;
+      },
+      matches(sel) {
+        return sel === ":hover" ? Boolean(this.hovered) : false;
+      },
+      setAttribute() {},
+      remove() {
+        this.isConnected = false;
+      },
+    };
+  };
+
+  const doc = makeEmitter();
+  const popEl = makeEmitter();
+  const flyEl = makeEmitter();
+  const rowEl = makeEmitter();
+  const timers = [];
+
+  const ctx = vm.createContext({
+    document: doc,
+    setTimeout: (fn, ms) => {
+      const id = timers.length + 1;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout: (id) => {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+  });
+
+  const api = vm.runInContext(
+    `(() => {
+      let activeKaliFlyout = null;
+      let activeEffortFlyout = null;
+      const FLYOUT_GUARD_EVENTS = ["pointerout", "pointerleave", "mouseout", "mouseleave"];
+      ${isInsideFn}
+      ${isHoveredFn}
+      ${attachFn}
+      ${clearKaliFn}
+      ${closeKaliFn}
+      ${scheduleKaliFn}
+      return {
+        open(el, row, pop) {
+          const removeLeaveGuards = attachFlyoutLeaveGuards(pop);
+          activeKaliFlyout = { el, row, popEl: pop, timer: null, onDocKey: null, removeLeaveGuards };
+        },
+        close: closeActiveKaliFlyout,
+        schedule: scheduleCloseKaliFlyout,
+        isOpen: () => Boolean(activeKaliFlyout),
+      };
+    })()`,
+    ctx
+  );
+
+  api.open(flyEl, rowEl, popEl);
+  assert.equal(popEl.listenerCount("pointerleave", true), 1);
+  assert.equal(doc.listenerCount("mouseleave", true), 1);
+
+  const flyoutChild = {
+    closest(sel) {
+      return sel.includes("data-agy-kali-flyout") ? flyEl : null;
+    },
+  };
+  let parentHandlerCalled = false;
+  const parentSpy = () => { parentHandlerCalled = true; };
+  popEl.addEventListener("pointerleave", parentSpy, true);
+  const leaveToFlyoutEv = {
+    relatedTarget: flyoutChild,
+    _stoppedImmediate: false,
+    stopImmediatePropagation() {
+      this._stoppedImmediate = true;
+    },
+    stopPropagation() {},
+  };
+  popEl.dispatch("pointerleave", leaveToFlyoutEv);
+  assert.equal(leaveToFlyoutEv._stoppedImmediate, true, "Moving pointer onto Kali flyout must stopImmediatePropagation");
+  assert.equal(parentHandlerCalled, false, "Parent submenu leave handler must not run when entering Kali flyout");
+  popEl.removeEventListener("pointerleave", parentSpy, true);
+
+  // Default delay is 360ms and timer does not close while flyout or row is hovered.
+  api.schedule();
+  assert.equal(timers[0].ms, 360, "scheduleCloseKaliFlyout default delay should be 360ms");
+  flyEl.hovered = true;
+  timers[0].fn();
+  assert.equal(api.isOpen(), true, "Kali flyout must stay open while hovered");
+
+  flyEl.hovered = false;
+  rowEl.hovered = true;
+  api.schedule();
+  timers[1].fn();
+  assert.equal(api.isOpen(), true, "Kali flyout must stay open while anchor row is hovered");
+
+  rowEl.hovered = false;
+  api.schedule();
+  timers[2].fn();
+  assert.equal(api.isOpen(), false, "Kali flyout should close once neither flyout nor row is hovered");
+  assert.equal(popEl.listenerCount("pointerleave", true), 0, "popEl leave guard must be cleaned up on close");
+  assert.equal(doc.listenerCount("mouseleave", true), 0, "document leave guard must be cleaned up on close");
+});
+
+test("clicking Kali chevron opens base-model flyout without closing menu", async () => {
+  const document = createFakeDocument();
+  const pop = document.createElement("div");
+  pop.setAttribute("role", "menu");
+  const scrollContainer = document.createElement("div");
+  scrollContainer.setAttribute("data-testid", "model-selector-scroll-container");
+  pop.appendChild(scrollContainer);
+  document.body.appendChild(pop);
+
+  const logoStart = LIVE_SRC.indexOf("  const MINIMAX_LOGO_SVG =");
+  const logoEnd = LIVE_SRC.indexOf("  let logoSvgSeq = 0;", logoStart);
+  const logoBlock = LIVE_SRC.slice(logoStart, logoEnd);
+  const enhanceFn = extractFunctionSource(LIVE_SRC, "enhanceOpenModelDropdown");
+  const getCatFn = extractFunctionSource(LIVE_SRC, "getProviderCatalog");
+  const getConnFn = extractFunctionSource(LIVE_SRC, "getConnectedProviderModels");
+  const humanizeFn = extractFunctionSource(LIVE_SRC, "humanizeModelId");
+
+  let escapeDispatched = false;
+  pop.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") escapeDispatched = true;
+  });
+
+  const ctx = vm.createContext({
+    document,
+    Element: FakeElement,
+    HTMLElement: FakeElement,
+    KeyboardEvent: class KeyboardEvent {
+      constructor(type, opts = {}) {
+        this.type = type;
+        this.key = opts.key || "";
+      }
+    },
+    requestAnimationFrame: (fn) => fn(),
+  });
+
+  const harness = vm.runInContext(
+    `(() => {
+      ${logoBlock}
+      const uniqueLogoSvg = (s) => s;
+      const CHECK_ICON_SVG = '<svg data-check="1"></svg>';
+      const RIGHT_CHEVRON_SVG = '<svg data-chev="1"></svg>';
+      const NEW_BADGE_INFO_SVG = '<svg data-info="1"></svg>';
+      const MENU_ID = "agy-account-menu";
+      const APPEARANCE_PANEL_ID = "agy-appearance-panel";
+      const ACCOUNTS_VIEW_ID = "agy-settings-accounts-view";
+      const MODS_VIEW_ID = "agy-settings-mods-view";
+      const THINKING_LEVEL_LABELS = { off: "Off", low: "Low", medium: "Medium", high: "High" };
+      let activeKaliFlyout = null;
+      let activeEffortFlyout = null;
+      let suppressNativePersonaClearUntil = 0;
+      let cachedPersonaState = {
+        activeVariantId: "",
+        personaBaseModels: {},
+        personas: [{ id: "kali-neon", name: "Kali Neon" }],
+        catalog: [{ id: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash" }],
+      };
+      let cachedProvidersState = {};
+      const isModEnabled = () => true;
+      const findVisibleModelDropdownPopovers = () => document.querySelectorAll('[role="menu"]').filter((el) => !el.hasAttribute("data-agy-kali-flyout"));
+      const closeAllModelFlyouts = () => {
+        if (activeKaliFlyout?.el) activeKaliFlyout.el.remove();
+        activeKaliFlyout = null;
+      };
+      const clearKaliFlyoutCloseTimer = () => {};
+      const clearEffortFlyoutCloseTimer = () => {};
+      const scheduleCloseKaliFlyout = () => {};
+      const scheduleCloseEffortFlyout = () => {};
+      const attachFlyoutLeaveGuards = () => () => {};
+      const openEffortFlyout = () => {};
+      const positionEffortFlyout = () => {};
+      const ensurePersonaStateLoaded = async () => cachedPersonaState;
+      const ensureProvidersStateLoaded = async () => cachedProvidersState;
+      const getAvailableThinkingLevels = () => [];
+      const getActiveThinkingLevel = () => "";
+      const getPersonaChosenBase = () => "minimax:minimax-m3.1-flash";
+      const getPersonaBaseLabel = (_st, base) => base;
+      const clickOrchestratorSelectFallback = () => {};
+      const syncComposerModelTriggerLabel = () => {};
+      const savePersonaConfigPatch = async () => cachedPersonaState;
+      ${getCatFn}
+      ${getConnFn}
+      ${humanizeFn}
+      ${enhanceFn}
+      return { enhanceOpenModelDropdown };
+    })()`,
+    ctx
+  );
+
+  harness.enhanceOpenModelDropdown(true);
+  const neonRow = pop.querySelector('[data-agy-target-id="kali-neon@minimax:minimax-m3.1-flash"]');
+  assert.ok(neonRow, "Kali Neon row should render");
+  const chev = neonRow.querySelector('[data-agy-effort-chevron="1"]');
+  assert.ok(chev, "Inactive Kali row must still render right chevron");
+
+  let stopped = false;
+  let prevented = false;
+  await chev.dispatchEvent({
+    type: "click",
+    stopPropagation() { stopped = true; },
+    preventDefault() { prevented = true; },
+  });
+  assert.equal(stopped, true, "Clicking Kali chevron must stopPropagation");
+  assert.equal(prevented, true, "Clicking Kali chevron must preventDefault");
+  assert.equal(escapeDispatched, false, "Clicking Kali chevron must not close the dropdown menu");
+  assert.ok(
+    document.body.querySelector('[data-agy-kali-base-flyout="kali-neon"]'),
+    "Clicking Kali chevron must open Kali Neon base model flyout"
+  );
+});
+
+test("live.css normalizes vertical margin/padding on model-selector-orchestrator and widens flyout hover bridge", () => {
+  const orchBlock = LIVE_CSS.match(
+    /\[role="menu"\]:has\(\[data-testid="model-selector-scroll-container"\]\)\s*\[data-testid="model-selector-orchestrator"\]\s*\{[^}]*\}/
+  );
+  assert.ok(orchBlock, "Expected model-selector-orchestrator override block in live.css");
+  assert.match(orchBlock[0], /margin-top:\s*0\s*!important/);
+  assert.match(orchBlock[0], /margin-bottom:\s*0\s*!important/);
+  assert.match(orchBlock[0], /padding-top:\s*4px\s*!important/);
+  assert.match(orchBlock[0], /padding-bottom:\s*4px\s*!important/);
+  assert.match(LIVE_CSS, /\.agy-effort-flyout::before\s*\{[^}]*pointer-events:\s*auto/);
 });

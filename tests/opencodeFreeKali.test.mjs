@@ -153,13 +153,14 @@ async function withIsolatedOpencodeEnv(fn) {
   }
 }
 
-test("OpenCode free models are hidden when disabled and exposed across providers/persona state with 0 paid accounts when enabled", async () => {
+test("OpenCode free models are hidden when disabled and require tick-to-enable when enabled with 0 paid accounts", async () => {
   await withIsolatedOpencodeEnv(async ({ personaDir }) => {
     const mgr = new AccountProxyManager();
     mgr.saveAgenticConfig({
       personaMod: {
         personaDir,
         opencodeFreeModelsEnabled: false,
+        opencodeEnabledModels: [],
       },
     });
 
@@ -170,12 +171,17 @@ test("OpenCode free models are hidden when disabled and exposed across providers
     // Disabled: hidden everywhere.
     const providersOff = mgr.buildProvidersStatePayload();
     assert.equal(providersOff.opencode.freeModelsEnabled, false);
+    assert.deepEqual(providersOff.opencode.enabledModels, []);
     assert.equal(providersOff.opencode.freeModels.length, 0);
+    assert.equal(providersOff.opencode.allModels.length, 0);
     assert.equal(providersOff.opencode.models.length, 0);
+    assert.equal(providersOff.opencode.catalog.length, 0);
     assert.equal(providersOff.opencode.available, false);
 
     const personaOff = mgr.buildPersonaStatePayload();
     assert.equal(personaOff.opencodeFreeModelsEnabled, false);
+    assert.deepEqual(personaOff.opencodeEnabledModels, []);
+    assert.equal(personaOff.opencodeAllModels.length, 0);
     assert.equal(personaOff.opencodeModels.length, 0);
     assert.equal(personaOff.providers.opencode.freeModels.length, 0);
     assert.equal(
@@ -183,60 +189,129 @@ test("OpenCode free models are hidden when disabled and exposed across providers
       false
     );
 
-    // Enabled: all Zen + Go free models exposed, paid models excluded.
+    // Enabled with empty enabledModels: allModels is populated and sorted, models/catalog stay [].
     mgr.saveAgenticConfig({
-      personaMod: { opencodeFreeModelsEnabled: true },
+      personaMod: { opencodeFreeModelsEnabled: true, opencodeEnabledModels: [] },
     });
 
-    const providersOn = mgr.buildProvidersStatePayload();
-    assert.equal(providersOn.opencode.connected, false);
-    assert.equal(providersOn.opencode.freeModelsEnabled, true);
-    assert.equal(providersOn.opencode.available, true);
-    const freeIds = providersOn.opencode.freeModels.map((m) => m.id).sort();
-    assert.deepEqual(freeIds, [
-      "beam-free",
-      "deepseek-v4.1-flash-free",
-      "minimax-m3.1-flash-free",
-    ]);
+    const providersOnEmpty = mgr.buildProvidersStatePayload();
+    assert.equal(providersOnEmpty.opencode.connected, false);
+    assert.equal(providersOnEmpty.opencode.freeModelsEnabled, true);
+    assert.deepEqual(providersOnEmpty.opencode.enabledModels, []);
+    assert.equal(providersOnEmpty.opencode.available, true);
     assert.deepEqual(
-      providersOn.opencode.models.map((m) => m.id).sort(),
-      freeIds
+      providersOnEmpty.opencode.allModels.map((m) => m.id),
+      ["deepseek-v4.1-flash-free", "minimax-m3.1-flash-free", "beam-free"]
     );
-    assert.equal(providersOn.opencode.models.some((m) => m.id === "claude-sonnet-5-5"), false);
-    assert.equal(providersOn.opencode.models.some((m) => m.id === "go-paid-model"), false);
+    assert.equal(providersOnEmpty.opencode.allModels[0].tierLabel, "S");
+    assert.equal(providersOnEmpty.opencode.allModels[1].tierLabel, "S");
+    assert.equal(providersOnEmpty.opencode.allModels[2].tierLabel, "C");
+    assert.ok(providersOnEmpty.opencode.allModels[0].rankScore >= providersOnEmpty.opencode.allModels[1].rankScore);
+    assert.ok(providersOnEmpty.opencode.allModels[1].rankScore > providersOnEmpty.opencode.allModels[2].rankScore);
+    assert.deepEqual(providersOnEmpty.opencode.models, []);
+    assert.deepEqual(providersOnEmpty.opencode.catalog, []);
+    assert.equal(providersOnEmpty.opencode.allModels.some((m) => m.id === "claude-sonnet-5-5"), false);
+    assert.equal(providersOnEmpty.opencode.allModels.some((m) => m.id === "go-paid-model"), false);
 
-    const personaOn = mgr.buildPersonaStatePayload();
-    assert.equal(personaOn.opencodeFreeModelsEnabled, true);
-    assert.deepEqual(
-      personaOn.opencodeModels.map((m) => m.id).sort(),
-      freeIds
-    );
-    assert.deepEqual(
-      personaOn.providers.opencode.freeModels.map((m) => m.id).sort(),
-      freeIds
+    const personaOnEmpty = mgr.buildPersonaStatePayload();
+    assert.equal(personaOnEmpty.opencodeFreeModelsEnabled, true);
+    assert.deepEqual(personaOnEmpty.opencodeEnabledModels, []);
+    assert.equal(personaOnEmpty.opencodeAllModels.length, 3);
+    assert.deepEqual(personaOnEmpty.opencodeModels, []);
+    assert.equal(
+      personaOnEmpty.variants.some((v) => v.backend === "opencode"),
+      false
     );
 
-    // Both kali-neon and kali-helium expose all OpenCode free models as valid variants.
-    const variantIds = new Set(personaOn.variants.map((v) => v.id));
-    for (const modelId of freeIds) {
-      assert.ok(variantIds.has(`kali-neon@opencode:${modelId}`), `missing kali-neon@opencode:${modelId}`);
-      assert.ok(variantIds.has(`kali-helium@opencode:${modelId}`), `missing kali-helium@opencode:${modelId}`);
-    }
+    // Ticking specific models exposes only those models in benchmark-sorted order.
+    mgr.saveAgenticConfig({
+      personaMod: {
+        opencodeFreeModelsEnabled: true,
+        opencodeEnabledModels: ["beam-free", "MINIMAX-M3.1-FLASH-FREE", "beam-free"],
+      },
+    });
+    const providersTicked = mgr.buildProvidersStatePayload();
+    assert.deepEqual(providersTicked.opencode.enabledModels, ["beam-free", "minimax-m3.1-flash-free"]);
+    assert.deepEqual(
+      providersTicked.opencode.models.map((m) => m.id),
+      ["minimax-m3.1-flash-free", "beam-free"]
+    );
+    assert.deepEqual(
+      providersTicked.opencode.catalog.map((m) => m.id),
+      ["minimax-m3.1-flash-free", "beam-free"]
+    );
+
+    const personaTicked = mgr.buildPersonaStatePayload();
+    assert.deepEqual(
+      personaTicked.opencodeModels.map((m) => m.id),
+      ["minimax-m3.1-flash-free", "beam-free"]
+    );
+    const variantIds = new Set(personaTicked.variants.map((v) => v.id));
+    assert.ok(variantIds.has("kali-neon@opencode:minimax-m3.1-flash-free"));
+    assert.ok(variantIds.has("kali-helium@opencode:minimax-m3.1-flash-free"));
+    assert.ok(variantIds.has("kali-neon@opencode:beam-free"));
+    assert.ok(variantIds.has("kali-helium@opencode:beam-free"));
+    assert.equal(variantIds.has("kali-neon@opencode:deepseek-v4.1-flash-free"), false);
     assert.equal(variantIds.has("kali-neon@opencode:claude-sonnet-5-5"), false);
   });
 });
 
-test("POST /_agy/providers/opencode/free-models persists setting and refreshes returned model list immediately", async () => {
+test("rankOpencodeModels sorts smartest to weakest with rankScore, tierLabel, and tie-breakers", () => {
+  const input = [
+    { id: "tiny-exp-alpha", name: "Tiny Exp Alpha", contextWindow: 32000 },
+    { id: "big-pickle", name: "Big Pickle", contextWindow: 200000 },
+    { id: "nemotron-3-super", name: "Nemotron 3 Super", contextWindow: 128000 },
+    { id: "deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Flash Free", contextWindow: 200000 },
+    { id: "qwen4-max", name: "Qwen4 Max", contextWindow: 256000 },
+    { id: "unknown-beta", name: "Beta Model", contextWindow: 128000 },
+    { id: "unknown-alpha", name: "Alpha Model", contextWindow: 128000 },
+    { id: "unknown-big-ctx", name: "Zeta Model", contextWindow: 512000 },
+    { id: "glm-5", name: "GLM-5", contextWindow: 128000 },
+    { id: "glm-5.3", name: "GLM-5.3", contextWindow: 128000 },
+  ];
+
+  const ranked = personaMod.rankOpencodeModels(input);
+  assert.equal(ranked.length, input.length);
+  assert.deepEqual(
+    ranked.map((m) => m.id),
+    [
+      "qwen4-max",
+      "deepseek-v4.1-flash-free",
+      "glm-5.3",
+      "glm-5",
+      "nemotron-3-super",
+      "big-pickle",
+      "unknown-big-ctx",
+      "unknown-alpha",
+      "unknown-beta",
+      "tiny-exp-alpha",
+    ]
+  );
+
+  assert.equal(ranked[0].tierLabel, "S");
+  assert.ok(ranked[0].rankScore >= 90 && ranked[0].rankScore <= 100);
+  assert.equal(ranked[4].tierLabel, "A");
+  assert.ok(ranked[4].rankScore >= 75 && ranked[4].rankScore <= 89);
+  assert.equal(ranked[5].tierLabel, "B");
+  assert.ok(ranked[5].rankScore >= 55 && ranked[5].rankScore <= 74);
+  assert.equal(ranked[6].tierLabel, "C");
+  assert.ok(ranked[6].rankScore >= 20 && ranked[6].rankScore <= 54);
+  assert.equal(ranked[9].tierLabel, "C");
+  assert.ok(ranked[9].rankScore >= 20 && ranked[9].rankScore <= 54);
+});
+
+test("POST /_agy/providers/opencode/free-models and enabled-models persist and filter immediately", async () => {
   await withIsolatedOpencodeEnv(async ({ cfgDir, personaDir }) => {
     const mgr = new AccountProxyManager();
     mgr.saveAgenticConfig({
       personaMod: {
         personaDir,
         opencodeFreeModelsEnabled: false,
+        opencodeEnabledModels: [],
       },
     });
 
-    // Enable via API endpoint.
+    // Enable free models via API endpoint (none ticked yet).
     const resEnable = createMockRes();
     await mgr.handleProvidersApiRequest(
       "/_agy/providers/opencode/free-models",
@@ -249,12 +324,68 @@ test("POST /_agy/providers/opencode/free-models persists setting and refreshes r
     assert.equal(enabledBody.freeModelsEnabled, true);
     assert.equal(enabledBody.opencode.freeModelsEnabled, true);
     assert.equal(enabledBody.freeModels.length, 3);
-    assert.equal(enabledBody.opencodeModels.length, 3);
-    assert.equal(enabledBody.opencode.models.length, 3);
+    assert.equal(enabledBody.allModels.length, 3);
+    assert.equal(enabledBody.opencode.allModels.length, 3);
+    assert.equal(enabledBody.opencodeModels.length, 0);
+    assert.equal(enabledBody.opencode.models.length, 0);
+    assert.equal(enabledBody.opencode.catalog.length, 0);
 
     // Persisted in config.json.
     const persistedOn = JSON.parse(fs.readFileSync(path.join(cfgDir, "config.json"), "utf8"));
     assert.equal(persistedOn.personaMod.opencodeFreeModelsEnabled, true);
+    assert.deepEqual(persistedOn.personaMod.opencodeEnabledModels, []);
+
+    // Tick models via { enabledModels: [...] }.
+    const resSetList = createMockRes();
+    await mgr.handleProvidersApiRequest(
+      "/_agy/providers/opencode/enabled-models",
+      { method: "POST", headers: { "content-type": "application/json" } },
+      resSetList,
+      Buffer.from(JSON.stringify({ enabledModels: ["beam-free", "MINIMAX-M3.1-FLASH-FREE"] }), "utf8")
+    );
+    assert.equal(resSetList.statusCode, 200);
+    const listBody = resSetList.getJson();
+    assert.deepEqual(listBody.enabledModels, ["beam-free", "minimax-m3.1-flash-free"]);
+    assert.deepEqual(
+      listBody.opencode.models.map((m) => m.id),
+      ["minimax-m3.1-flash-free", "beam-free"]
+    );
+    assert.deepEqual(
+      listBody.opencode.catalog.map((m) => m.id),
+      ["minimax-m3.1-flash-free", "beam-free"]
+    );
+
+    const persistedList = JSON.parse(fs.readFileSync(path.join(cfgDir, "config.json"), "utf8"));
+    assert.deepEqual(persistedList.personaMod.opencodeEnabledModels, ["beam-free", "minimax-m3.1-flash-free"]);
+
+    // Toggle single model via { modelId, enabled }.
+    const resToggleOn = createMockRes();
+    await mgr.handleProvidersApiRequest(
+      "/_agy/providers/opencode/enabled-models",
+      { method: "POST", headers: { "content-type": "application/json" } },
+      resToggleOn,
+      Buffer.from(JSON.stringify({ modelId: "deepseek-v4.1-flash-free", enabled: true }), "utf8")
+    );
+    assert.equal(resToggleOn.statusCode, 200);
+    const toggleOnBody = resToggleOn.getJson();
+    assert.deepEqual(
+      toggleOnBody.opencode.models.map((m) => m.id),
+      ["deepseek-v4.1-flash-free", "minimax-m3.1-flash-free", "beam-free"]
+    );
+
+    const resToggleOff = createMockRes();
+    await mgr.handleProvidersApiRequest(
+      "/_agy/providers/opencode/enabled-models",
+      { method: "POST", headers: { "content-type": "application/json" } },
+      resToggleOff,
+      Buffer.from(JSON.stringify({ modelId: "beam-free", enabled: false }), "utf8")
+    );
+    assert.equal(resToggleOff.statusCode, 200);
+    const toggleOffBody = resToggleOff.getJson();
+    assert.deepEqual(
+      toggleOffBody.opencode.models.map((m) => m.id),
+      ["deepseek-v4.1-flash-free", "minimax-m3.1-flash-free"]
+    );
 
     // Immediately reflected in GET /_agy/persona/state.
     const personaResOn = createMockRes();
@@ -267,11 +398,16 @@ test("POST /_agy/providers/opencode/free-models persists setting and refreshes r
     assert.equal(personaResOn.statusCode, 200);
     const personaBodyOn = personaResOn.getJson();
     assert.equal(personaBodyOn.opencodeFreeModelsEnabled, true);
-    assert.equal(personaBodyOn.opencodeModels.length, 3);
-    assert.ok(personaBodyOn.variants.some((v) => v.id === "kali-neon@opencode:beam-free"));
+    assert.deepEqual(
+      personaBodyOn.opencodeModels.map((m) => m.id),
+      ["deepseek-v4.1-flash-free", "minimax-m3.1-flash-free"]
+    );
+    assert.equal(personaBodyOn.opencodeAllModels.length, 3);
+    assert.ok(personaBodyOn.variants.some((v) => v.id === "kali-neon@opencode:deepseek-v4.1-flash-free"));
     assert.ok(personaBodyOn.variants.some((v) => v.id === "kali-helium@opencode:minimax-m3.1-flash-free"));
+    assert.equal(personaBodyOn.variants.some((v) => v.id === "kali-neon@opencode:beam-free"), false);
 
-    // Disable via API endpoint.
+    // Disable free models via API endpoint.
     const resDisable = createMockRes();
     await mgr.handleProvidersApiRequest(
       "/_agy/providers/opencode/free-models",
@@ -284,6 +420,7 @@ test("POST /_agy/providers/opencode/free-models persists setting and refreshes r
     assert.equal(disabledBody.freeModelsEnabled, false);
     assert.equal(disabledBody.opencode.freeModelsEnabled, false);
     assert.equal(disabledBody.freeModels.length, 0);
+    assert.equal(disabledBody.allModels.length, 0);
     assert.equal(disabledBody.opencodeModels.length, 0);
 
     const persistedOff = JSON.parse(fs.readFileSync(path.join(cfgDir, "config.json"), "utf8"));

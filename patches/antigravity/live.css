@@ -863,7 +863,11 @@ body[data-theme="dark"] {
 }
 
 .agy-opencode-free-card {
-  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
 }
 
 .agy-opencode-free-row {
@@ -876,7 +880,7 @@ body[data-theme="dark"] {
 .agy-opencode-free-meta {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -895,6 +899,7 @@ body[data-theme="dark"] {
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
+  line-height: 1.4;
   border: 1px solid var(--agy-m3-border, rgba(128, 128, 140, 0.24));
   color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
   background: var(--agy-m3-surface-subtle, rgba(128, 128, 140, 0.12));
@@ -906,14 +911,165 @@ body[data-theme="dark"] {
   background: rgba(139, 92, 246, 0.14);
 }
 
-.agy-free-model-badge {
-  font-size: 10.5px;
-  font-weight: 600;
+.agy-opencode-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.agy-opencode-action-btn {
+  padding: 3px 9px;
+  font-size: 11.5px;
   line-height: 1.4;
-  letter-spacing: 0.01em;
-  color: #a78bfa;
-  border: 1px solid rgba(139, 92, 246, 0.35);
-  background: rgba(139, 92, 246, 0.12);
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.agy-opencode-filter-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.3;
+  border: 1px solid var(--agy-m3-border, rgba(128, 128, 140, 0.24));
+  background: var(--agy-m3-surface-subtle, rgba(128, 128, 140, 0.08));
+  color: var(--agy-theme-fg, var(--agy-m3-text));
+  outline: none;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.agy-opencode-filter-input:focus {
+  border-color: var(--agy-accent, #8b5cf6);
+  background: var(--agy-m3-surface-hover, rgba(128, 128, 140, 0.12));
+}
+
+.agy-opencode-checklist {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow-y: auto;
+  overscroll-behavior: auto;
+  border: 1px solid var(--agy-m3-border, rgba(128, 128, 140, 0.2));
+  border-radius: 8px;
+  background: var(--agy-m3-surface-subtle, rgba(128, 128, 140, 0.05));
+}
+
+.agy-opencode-model-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--agy-theme-fg, var(--agy-m3-text));
+  border-bottom: 1px solid var(--agy-m3-border, rgba(128, 128, 140, 0.14));
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.agy-opencode-model-row:last-child {
+  border-bottom: 0;
+}
+
+.agy-opencode-model-row:hover {
+  background: var(--agy-m3-surface-hover, rgba(128, 128, 140, 0.12));
+}
+
+.agy-opencode-model-row[data-checked="true"] {
+  background: rgba(139, 92, 246, 0.08);
+}
+
+.agy-opencode-model-check {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--agy-accent, #8b5cf6);
+  cursor: pointer;
+}
+
+.agy-opencode-model-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.agy-opencode-model-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.agy-opencode-model-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.agy-opencode-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+  border: 1px solid var(--agy-m3-border, rgba(128, 128, 140, 0.24));
+  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
+  background: var(--agy-m3-surface-subtle, rgba(128, 128, 140, 0.12));
+}
+
+.agy-opencode-tier-badge[data-tier="S"] {
+  color: #c4b5fd;
+  border-color: rgba(139, 92, 246, 0.45);
+  background: rgba(139, 92, 246, 0.16);
+}
+
+.agy-opencode-tier-badge[data-tier="A"] {
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.agy-opencode-ctx {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
+  flex-shrink: 0;
+  min-width: 30px;
+  text-align: right;
+}
+
+.agy-opencode-empty {
+  padding: 12px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
+}
+
+.agy-mod-row {
+  padding: 9px 12px;
+  border-radius: 8px;
+  align-items: center;
+  transition: background-color 120ms ease;
+}
+
+.agy-mod-row:hover {
+  background: var(--agy-m3-surface-hover, rgba(128, 128, 140, 0.08));
 }
 
 .agy-mod-info {
@@ -6270,6 +6426,15 @@ html.agy-theme-light .agy-mm-mode-svg {
 
 [role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-orchestrator"] {
   margin-left: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding-top: 4px !important;
+  padding-bottom: 4px !important;
+}
+
+[role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-scroll-container"] > *:has(> [data-testid="model-selector-orchestrator"]) {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
 }
 
 /* Native n2(reserveSlot: true) renders an empty 14px span[data-icon][aria-hidden="true"]
@@ -6281,6 +6446,8 @@ html.agy-theme-light .agy-mm-mode-svg {
 
 [role="menu"]:has([data-testid="model-selector-scroll-container"]) [data-testid="model-selector-orchestrator"] [data-agy-orch-label-host="1"] {
   margin-left: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
   padding-left: 0 !important;
 }
 
@@ -6512,15 +6679,16 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
 .agy-effort-flyout::before {
   content: "";
   position: absolute;
-  top: -4px;
-  bottom: -4px;
-  width: 10px;
-  left: -8px;
+  top: -8px;
+  bottom: -8px;
+  width: 16px;
+  left: -12px;
+  pointer-events: auto;
 }
 
 .agy-effort-flyout[data-side="left"]::before {
   left: auto;
-  right: -8px;
+  right: -12px;
 }
 
 .agy-effort-flyout-item {

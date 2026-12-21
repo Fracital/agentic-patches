@@ -1726,7 +1726,25 @@ const DEFAULT_AGENTIC_CONFIG = {
   accountPlans: {},
   fallback: { ...modelFallback.DEFAULT_FALLBACK_CONFIG },
   voiceAgent: { ...voiceAgent.DEFAULT_VOICE_AGENT_CONFIG },
+  personaMod: {
+    opencodeFreeModelsEnabled: false,
+    opencodeEnabledModels: [],
+  },
 };
+
+function normalizeOpencodeEnabledModels(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const norm = item.trim().toLowerCase();
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+  }
+  return out;
+}
 
 const ALLOWED_CRED_RELPATHS = [
   "jetski-standalone-oauth-token",
@@ -3202,6 +3220,13 @@ class AccountProxyManager {
           : {},
       fallback: modelFallback.normalizeFallbackConfig(saved?.fallback),
       voiceAgent: voiceAgent.normalizeVoiceAgentConfig(saved?.voiceAgent),
+      personaMod: {
+        ...DEFAULT_AGENTIC_CONFIG.personaMod,
+        ...(saved?.personaMod && typeof saved.personaMod === "object" && !Array.isArray(saved.personaMod)
+          ? saved.personaMod
+          : {}),
+        opencodeEnabledModels: normalizeOpencodeEnabledModels(saved?.personaMod?.opencodeEnabledModels),
+      },
     };
   }
 
@@ -3304,6 +3329,9 @@ class AccountProxyManager {
             : {}),
           ...patchPm.personaBaseModels,
         };
+      }
+      if (Object.prototype.hasOwnProperty.call(patchPm, "opencodeEnabledModels")) {
+        patchPm.opencodeEnabledModels = normalizeOpencodeEnabledModels(patchPm.opencodeEnabledModels);
       }
       Object.assign(nextPm, patchPm);
       nextPm.threadVariants = personaMod.pruneThreadVariants(mergedThreads, 200);
@@ -5274,21 +5302,41 @@ class AccountProxyManager {
     return Boolean(cfg?.personaMod?.opencodeFreeModelsEnabled);
   }
 
+  getOpencodeEnabledModels() {
+    const cfg = this.getAgenticConfig();
+    return normalizeOpencodeEnabledModels(cfg?.personaMod?.opencodeEnabledModels);
+  }
+
   getOpencodeProviderSnapshot() {
     const opencodeState = this.getOpencodeProviderManager().listAccounts();
     const freeModelsEnabled = this.getOpencodeFreeModelsEnabled();
+    const enabledModels = this.getOpencodeEnabledModels();
+    const enabledSet = new Set(enabledModels);
     const fullCatalog = Array.isArray(opencodeState.catalog) ? opencodeState.catalog : [];
-    const freeModels = freeModelsEnabled
+    const rawFreeModels = freeModelsEnabled
       ? personaMod.getOpencodeFreeModels(fullCatalog)
       : [];
-    const visibleModels = opencodeState.connected
+    const freeModels =
+      typeof personaMod.rankOpencodeModels === "function"
+        ? personaMod.rankOpencodeModels(rawFreeModels)
+        : rawFreeModels;
+    const rawAllModels = opencodeState.connected
       ? fullCatalog.filter((m) => m && m.id && (!m.isFree || freeModelsEnabled))
       : freeModels;
+    const allModels =
+      typeof personaMod.rankOpencodeModels === "function"
+        ? personaMod.rankOpencodeModels(rawAllModels)
+        : rawAllModels;
+    const visibleModels = allModels.filter(
+      (m) => m && m.id && enabledSet.has(String(m.id).trim().toLowerCase())
+    );
     return {
       ...opencodeState,
       freeModelsEnabled,
+      enabledModels,
       freeModels,
       freeModelsCount: freeModels.length,
+      allModels,
       models: visibleModels,
       catalog: visibleModels,
       available: Boolean(opencodeState.connected || (freeModelsEnabled && freeModels.length > 0)),
@@ -5658,6 +5706,40 @@ class AccountProxyManager {
         sendJson(200, {
           ...providersState,
           freeModelsEnabled: providersState.opencode.freeModelsEnabled,
+          enabledModels: providersState.opencode.enabledModels,
+          allModels: providersState.opencode.allModels,
+          freeModels: providersState.opencode.freeModels,
+          opencodeModels: providersState.opencode.models,
+        });
+        return;
+      }
+      if (earlyPath === "/_agy/providers/opencode/enabled-models" && req.method === "POST") {
+        let nextEnabled;
+        if (Array.isArray(body.enabledModels)) {
+          nextEnabled = normalizeOpencodeEnabledModels(body.enabledModels);
+        } else if (typeof body.modelId === "string" && body.modelId.trim()) {
+          const current = new Set(this.getOpencodeEnabledModels());
+          const id = body.modelId.trim().toLowerCase();
+          if (body.enabled) current.add(id);
+          else current.delete(id);
+          nextEnabled = Array.from(current);
+        } else {
+          sendJson(400, { error: "Provide either enabledModels array or modelId with enabled boolean." });
+          return;
+        }
+        this.saveAgenticConfig({ personaMod: { opencodeEnabledModels: nextEnabled } });
+        if (typeof personaMod.clearOpencodeCatalogCache === "function") {
+          personaMod.clearOpencodeCatalogCache();
+        }
+        if (this._providerModelCache && typeof this._providerModelCache.delete === "function") {
+          this._providerModelCache.delete("opencode");
+        }
+        const providersState = this.buildProvidersStatePayload();
+        sendJson(200, {
+          ...providersState,
+          freeModelsEnabled: providersState.opencode.freeModelsEnabled,
+          enabledModels: providersState.opencode.enabledModels,
+          allModels: providersState.opencode.allModels,
           freeModels: providersState.opencode.freeModels,
           opencodeModels: providersState.opencode.models,
         });
@@ -5955,6 +6037,8 @@ class AccountProxyManager {
       apiKeyConfigured: Boolean(settings.apiKey),
       apiBaseUrl: settings.apiBaseUrl,
       opencodeFreeModelsEnabled: opencodeSnapshot.freeModelsEnabled,
+      opencodeEnabledModels: opencodeSnapshot.enabledModels,
+      opencodeAllModels: opencodeSnapshot.allModels,
       opencodeModels: opencodeSnapshot.models,
       opencodeFreeModels: opencodeSnapshot.freeModels,
       providers: {
