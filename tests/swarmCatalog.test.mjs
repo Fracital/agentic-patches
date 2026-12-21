@@ -1137,6 +1137,80 @@ test("repositionUsagePopup uses rendered height over scrollHeight and finds text
   assert.equal(res.top, 390);
 });
 
+test("repositionUsagePopup stays on the side in narrow viewports and sets data-side on intermediate wrappers", () => {
+  const findFn = extractFunctionSource(LIVE_SRC, "findUsagePopupContainer");
+  const posFn = extractFunctionSource(LIVE_SRC, "repositionUsagePopup");
+  const menuEl = {
+    getBoundingClientRect: () => ({ left: 260, right: 560, top: 200, bottom: 720, width: 300, height: 520 }),
+  };
+  const viewUsageRow = {
+    textContent: "View Usage",
+    children: [],
+    getAttribute: () => null,
+    closest: (sel) => (sel.includes('[data-slot="popover-content"]') ? menuEl : null),
+    getBoundingClientRect: () => ({ left: 268, right: 552, top: 680, bottom: 710, width: 284, height: 30 }),
+  };
+  menuEl.querySelectorAll = () => [viewUsageRow];
+  menuEl.contains = () => false;
+
+  const ctx = vm.createContext({
+    window: { innerWidth: 900, innerHeight: 800, getComputedStyle: () => null },
+    document: {
+      body: {},
+      documentElement: {},
+      querySelector: () => null,
+      querySelectorAll: () => [menuEl],
+    },
+    requestAnimationFrame: null,
+  });
+  const repositionUsagePopup = vm.runInContext(
+    `
+    ${findFn}
+    ${posFn}
+    repositionUsagePopup;
+    `,
+    ctx
+  );
+
+  const attrs = new Map();
+  const makeNode = (extra = {}) => ({
+    style: {},
+    dataset: {},
+    setAttribute: (k, v) => attrs.set(k, v),
+    ...extra,
+  });
+  const container = makeNode({
+    parentElement: null,
+    getBoundingClientRect: () => ({ left: 200, top: 100, width: 440, height: 320 }),
+  });
+  const midAttrs = new Map();
+  const midWrapper = {
+    style: {},
+    dataset: {},
+    parentElement: container,
+    setAttribute: (k, v) => midAttrs.set(k, v),
+  };
+  const panel = makeNode({
+    isConnected: true,
+    parentElement: midWrapper,
+    scrollHeight: 320,
+    offsetHeight: 320,
+    offsetWidth: 440,
+    contains: () => false,
+    closest: () => container,
+    getBoundingClientRect: () => ({ left: 200, top: 100, width: 440, height: 320 }),
+  });
+
+  const res = repositionUsagePopup(panel, null);
+  assert.notEqual(res.side, "bottom");
+  assert.ok(res.side === "right" || res.side === "left", `expected side flyout, got ${res.side}`);
+  assert.ok(res.left >= 12 && res.left <= 900 - 440 - 12, `left out of clamp bounds: ${res.left}`);
+  assert.equal(midWrapper.dataset.side, res.side);
+  assert.equal(midAttrs.get("data-side"), res.side);
+  assert.equal(container.dataset.side, res.side);
+  assert.equal(attrs.get("data-side"), res.side);
+});
+
 test("enhanceOpenUsagePopup renders all MiniMax accounts including paused (inPool: false)", () => {
   const fnSrc = extractFunctionSource(LIVE_SRC, "enhanceOpenUsagePopup");
   assert.ok(

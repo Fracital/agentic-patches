@@ -64,6 +64,7 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.ok(neon.system.includes("mainframe"));
     assert.ok(neon.system.includes("[sticker:"));
     assert.ok(neon.system.includes("Rework and reword tasks for Gemini"));
+    assert.ok(neon.system.includes("Keep worker briefs short and hands-off"));
     assert.ok(neon.system.includes("Verify before relaying"));
     assert.ok(neon.system.includes("invoke_subagent"));
     assert.ok(neon.system.includes("send_message"));

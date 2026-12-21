@@ -9370,20 +9370,23 @@
 
     let anchorEl = triggerEl;
     if (!anchorEl && typeof document !== "undefined" && typeof document.querySelector === "function") {
-      const viewUsageBtn = document.querySelector('[data-testid="model-selector-view-usage"]');
+      const viewUsageBtn =
+        document.querySelector('[data-testid="model-selector-view-usage"]') ||
+        document.querySelector('[data-testid*="view-usage" i], [aria-label*="view usage" i]');
       const vuRect = viewUsageBtn?.getBoundingClientRect?.();
       if (vuRect && (vuRect.width > 0 || vuRect.height > 0)) {
         anchorEl = viewUsageBtn;
       } else if (typeof document.querySelectorAll === "function") {
         // Fall back to visible "View Usage" menu row when data-testid is absent.
         const popovers = document.querySelectorAll(
-          '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-testid="model-selector-scroll-container"]'
+          '[role="menu"], [role="listbox"], [data-slot="popover-content"], [data-radix-popper-content-wrapper], [data-base-ui-positioner], [data-floating-ui-portal], [role="dialog"], [data-testid="model-selector-scroll-container"]'
         );
         for (const pop of popovers) {
           if (pop === panelEl || pop === container || panelEl.contains?.(pop)) continue;
-          const candidates = pop.querySelectorAll?.('button, [role="menuitem"], [role="option"], a') || [];
+          const candidates = pop.querySelectorAll?.('button, [role="menuitem"], [role="option"], a, div, span') || [];
           for (const cand of candidates) {
             if (cand === panelEl || panelEl.contains?.(cand)) continue;
+            if ((cand.children?.length || 0) > 4) continue;
             const txt = String(cand.textContent || "").trim();
             if (!/^view\s+usage$/i.test(txt)) continue;
             const r = cand.getBoundingClientRect?.();
@@ -9421,27 +9424,34 @@
     // When anchored to the View Usage row inside the model picker, fly out beside
     // the menu aligned to that row instead of shooting high over the model list.
     const anchorText = String(anchorEl?.textContent || "").trim();
+    const anchorTestId = String(anchorEl?.getAttribute?.("data-testid") || "");
+    const anchorAriaLabel = String(anchorEl?.getAttribute?.("aria-label") || "");
     const isViewUsageMenuTrigger = Boolean(
       hasAnchor &&
-        (anchorEl?.getAttribute?.("data-testid") === "model-selector-view-usage" ||
+        (anchorTestId === "model-selector-view-usage" ||
+          /view[\s_-]*usage/i.test(anchorTestId) ||
+          /view\s+usage/i.test(anchorAriaLabel) ||
           /^view\s+usage$/i.test(anchorText) ||
-          anchorEl?.closest?.('[role="menu"], [role="listbox"]'))
+          anchorEl?.closest?.(
+            '[role="menu"], [role="listbox"], [data-slot="popover-content"], [data-radix-popper-content-wrapper], [data-base-ui-positioner], [data-testid="model-selector-scroll-container"]'
+          ))
     );
     if (isViewUsageMenuTrigger) {
-      const menuEl = anchorEl?.closest?.('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]') || null;
+      const menuEl =
+        anchorEl?.closest?.(
+          '[role="menu"], [role="listbox"], [data-slot="popover-content"], [data-radix-popper-content-wrapper], [data-base-ui-positioner], [role="dialog"]'
+        ) || null;
       const menuRect = menuEl?.getBoundingClientRect?.() || anchorRect;
       const spaceRight = vw - menuRect.right - margin - gap;
       const spaceLeft = menuRect.left - margin - gap;
-      if (spaceRight >= popW || spaceLeft >= popW) {
-        side = spaceRight >= popW || spaceRight >= spaceLeft ? "right" : "left";
-        sideBaseLeft = side === "right" ? menuRect.right + gap : Math.max(margin, menuRect.left - popW - gap);
-        finalMaxH = Math.max(160, Math.min(maxAllowedH, vh - margin * 2));
-        const effH = Math.min(popH, finalMaxH);
-        if (anchorRect.top + effH <= vh - margin) {
-          top = Math.max(margin, anchorRect.top);
-        } else {
-          top = Math.max(margin, Math.min(anchorRect.bottom - effH, vh - effH - margin));
-        }
+      side = spaceRight >= popW || spaceRight >= spaceLeft ? "right" : "left";
+      sideBaseLeft = side === "right" ? menuRect.right + gap : Math.max(margin, menuRect.left - popW - gap);
+      finalMaxH = Math.max(160, Math.min(maxAllowedH, vh - margin * 2));
+      const effH = Math.min(popH, finalMaxH);
+      if (anchorRect.top + effH <= vh - margin) {
+        top = Math.max(margin, anchorRect.top);
+      } else {
+        top = Math.max(margin, Math.min(anchorRect.bottom - effH, vh - effH - margin));
       }
     }
 
@@ -9509,13 +9519,21 @@
       setStyleProp(container.style, "top", `${styleTop}px`, true);
       setStyleProp(container.style, "left", `${styleLeft}px`, true);
     }
-    if (container.dataset) {
-      container.dataset.side = side;
-      container.dataset.agyUsageSide = side;
-    }
-    if (panelEl.dataset) {
-      panelEl.dataset.side = side;
-      panelEl.dataset.agyUsageSide = side;
+    {
+      let cur = panelEl;
+      let steps = 0;
+      while (cur && cur !== document.body && cur !== document.documentElement && steps < 6) {
+        if (cur.dataset) {
+          cur.dataset.side = side;
+          cur.dataset.agyUsageSide = side;
+        }
+        if (typeof cur.setAttribute === "function") {
+          cur.setAttribute("data-side", side);
+        }
+        if (cur === container) break;
+        cur = cur.parentElement;
+        steps += 1;
+      }
     }
 
     if (!_skipSettle && typeof requestAnimationFrame === "function") {
