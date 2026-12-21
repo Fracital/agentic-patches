@@ -1017,8 +1017,10 @@ test("live.css stacks sidecar links vertically and enforces crisp input/placehol
   assert.ok(liveCss.includes(".surface-composer-card textarea::placeholder"));
   assert.ok(liveCss.includes("color: color-mix(in srgb, var(--agy-theme-fg, #f8fafc) 78%, transparent);"));
   assert.ok(liveCss.includes("html.agy-theme-light .agy-input::placeholder"));
-  assert.ok(liveCss.includes("min-width: min(440px, calc(100vw - 24px)) !important;"));
-  assert.ok(liveCss.includes("scrollbar-gutter: stable;"));
+  const quotaPanelBlock = liveCss.match(/\[data-testid="model-quota-panel"\]\s*\{[^}]+\}/);
+  assert.ok(quotaPanelBlock, 'expected [data-testid="model-quota-panel"] rule');
+  assert.ok(!liveCss.includes("min-width: min(440px, calc(100vw - 24px)) !important;"));
+  assert.ok(!quotaPanelBlock[0].includes("scrollbar-gutter: stable;"));
   assert.ok(liveCss.includes("overflow-x: visible !important;"));
   assert.ok(liveCss.includes('[data-testid="model-quota-panel"] svg'));
   assert.ok(liveCss.includes('[data-testid="model-quota-panel"] [class*="max-h-"]'));

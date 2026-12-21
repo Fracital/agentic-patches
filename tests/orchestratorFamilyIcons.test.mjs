@@ -311,7 +311,8 @@ test("live.css defines crisp object-fit sizing, left ordering, and margin for Or
   assert.match(LIVE_CSS, /order:\s*-1/);
   assert.match(LIVE_CSS, /\[data-agy-orch-label-host="1"\] > span:not\(\[data-agy-hidden-for-persona="1"\]\)/);
   assert.match(LIVE_CSS, /\.agy-native-picker-model-icon\s*\{[\s\S]*?margin-right:\s*4px;/);
-  assert.match(LIVE_CSS, /margin-left:\s*3px;/);
+  assert.doesNotMatch(LIVE_CSS, /margin-left:\s*3px;/);
+  assert.match(LIVE_CSS, /\[data-agy-orch-label-host="1"\][\s\S]*?margin-left:\s*0;/);
   assert.match(LIVE_CSS, /\.agy-glm-logo\s*\{/);
   assert.match(LIVE_CSS, /\.agy-opencode-logo\s*\{/);
   assert.match(LIVE_CSS, /object-fit:\s*contain/);
@@ -481,13 +482,18 @@ test("Orchestrator row hides leftover icon-only wrapper and aligns flush with no
     "live.css must hide the empty native n2(reserveSlot: true) span[data-icon] spacer on model-selector-orchestrator"
   );
   assert.match(
+    LIVE_SRC,
+    /const buildOptionRow\s*=[\s\S]*?row\.className\s*=\s*`[^`]*\bpr-2\b[^`]*\bpl-1\.5\b[^`]*\bgap-1\.5\b/,
+    "live.js buildOptionRow must use native Tailwind pr-2, pl-1.5, and gap-1.5 classes"
+  );
+  assert.doesNotMatch(
     LIVE_CSS,
     /\[data-testid="model-selector-effort-group-row"\][\s\S]*?\[data-testid="model-selector-item"\][\s\S]*?padding-left:\s*6px\s*!important;/,
-    "live.css must force matching 6px left padding across orchestrator, effort-group-row, and item rows"
+    "live.css must not force !important 6px left padding across orchestrator, effort-group-row, and item rows"
   );
   assert.match(
     LIVE_CSS,
-    /\[data-testid="model-selector-trigger"\]\s*\{\s*padding-right:\s*10px\s*!important;/,
-    "live.css must give [data-testid='model-selector-trigger'] comfortable right padding"
+    /\[data-testid="model-selector-trigger"\]\s*\{\s*padding-right:\s*4px\s*!important;/,
+    "live.css must match native 4px right padding on [data-testid='model-selector-trigger']"
   );
 });

@@ -209,6 +209,94 @@ function coerceJsonSchemaNumber(value, integerOnly = false) {
   return undefined;
 }
 
+const EXEC_LIKE_TOOL_NAME_RE =
+  /^(?:run_command|shell|run_terminal_cmd|bash|exec|execute_command|terminal|run_shell_command)$/i;
+
+const KNOWN_INTEGER_TOOL_PARAMS = new Set([
+  "WaitMsBeforeAsync",
+  "NotificationTimeoutSeconds",
+  "waitMsBeforeAsync",
+  "notificationTimeoutSeconds",
+  "timeout",
+  "timeoutMs",
+  "timeout_ms",
+  "timeoutSeconds",
+  "timeout_seconds",
+  "wait_ms",
+  "wait_ms_before_async",
+]);
+
+function coerceToolIntegerValue(value) {
+  const nonNeg = coerceJsonSchemaNumber(value, true);
+  if (nonNeg !== undefined) return nonNeg;
+  if (typeof value === "number" && Number.isFinite(value) && Number.isInteger(value)) {
+    return value;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (/^-\d+$/.test(trimmed)) {
+      const parsed = Number.parseInt(trimmed, 10);
+      return Number.isSafeInteger(parsed) ? parsed : undefined;
+    }
+  }
+  return undefined;
+}
+
+function isIntegerSchemaProperty(propSchema) {
+  if (!propSchema || typeof propSchema !== "object") return false;
+  if (typeof propSchema.type === "string") {
+    return normalizeSchemaTypeValue(propSchema.type) === "integer";
+  }
+  if (Array.isArray(propSchema.type)) {
+    return propSchema.type.some((t) => normalizeSchemaTypeValue(t) === "integer");
+  }
+  return false;
+}
+
+/**
+ * Coerce string-encoded integers in outgoing tool call arguments before dispatch
+ * so strict runtime schema validators do not reject calls with "got string, want integer".
+ * Invalid non-numeric values for integer-typed parameters are dropped so the tool falls
+ * back to its schema default.
+ */
+function coerceToolCallArgs(toolName, args, schemaProps = null) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return args;
+  const bareName = String(toolName || "").replace(/^[^:]+:/, "").trim();
+  const isExecLike = EXEC_LIKE_TOOL_NAME_RE.test(bareName);
+  const props = schemaProps && typeof schemaProps === "object" && !Array.isArray(schemaProps) ? schemaProps : null;
+
+  let changed = false;
+  const out = { ...args };
+
+  for (const key of Object.keys(out)) {
+    const propSchema = props && Object.prototype.hasOwnProperty.call(props, key) ? props[key] : null;
+    const schemaDeclaresInt = isIntegerSchemaProperty(propSchema);
+    const knownIntParam =
+      isExecLike
+        ? KNOWN_INTEGER_TOOL_PARAMS.has(key)
+        : key === "WaitMsBeforeAsync" || key === "NotificationTimeoutSeconds";
+
+    if (!schemaDeclaresInt && !knownIntParam) continue;
+    // Do not override a schema that explicitly declares a non-integer type.
+    if (propSchema && !schemaDeclaresInt && typeof propSchema.type === "string" && normalizeSchemaTypeValue(propSchema.type)) {
+      continue;
+    }
+
+    const rawVal = out[key];
+    if (rawVal === undefined) continue;
+    const coerced = coerceToolIntegerValue(rawVal);
+    if (coerced === undefined) {
+      delete out[key];
+      changed = true;
+    } else if (coerced !== rawVal) {
+      out[key] = coerced;
+      changed = true;
+    }
+  }
+
+  return changed ? out : args;
+}
+
 function normalizeJsonSchemaTypes(schema) {
   if (Array.isArray(schema)) {
     return schema.map((item) => normalizeJsonSchemaTypes(item));
@@ -1516,6 +1604,9 @@ module.exports = {
   OPENCODE_CODE_DEFAULT_SYSTEM_PROMPT,
   normalizeJsonSchemaTypes,
   normalizeToolInputSchema,
+  coerceToolCallArgs,
+  EXEC_LIKE_TOOL_NAME_RE,
+  KNOWN_INTEGER_TOOL_PARAMS,
   extractGeminiToolParts,
   GEMINI_THOUGHT_SIG_BYPASS,
   isValidGeminiThoughtSignature,

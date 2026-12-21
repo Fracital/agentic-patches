@@ -1118,3 +1118,45 @@ test("live.css normalizes vertical margin/padding on model-selector-orchestrator
   assert.match(orchBlock[0], /padding-bottom:\s*4px\s*!important/);
   assert.match(LIVE_CSS, /\.agy-effort-flyout::before\s*\{[^}]*pointer-events:\s*auto/);
 });
+
+test("1:1 parity fixes for model picker, quota panel, cards, switches, checkboxes, and Mods list", () => {
+  // Model picker rows use native pr-2 / gap-1.5 and 14px right chevron.
+  assert.match(LIVE_SRC, /agy-overlay-item group w-full pr-2 pl-1\.5 text-left text-compact[\s\S]{0,120}gap-1\.5/);
+  assert.match(LIVE_SRC, /const RIGHT_CHEVRON_SVG =[\s\S]{0,120}width="14" height="14"/);
+  assert.doesNotMatch(LIVE_SRC, /agy-effort-flyout-item[\s\S]{0,260}\(isChecked \? " bg-secondary text-foreground" : ""\)/);
+  assert.match(LIVE_SRC, /\(isChecked \? " text-foreground" : ""\)/);
+
+  // Effort inline label inherits font size; quota panel has no forced min-width: 440px.
+  const effortLblBlock = LIVE_CSS.match(/\[data-agy-effort-inline-label="1"\]\s*\{[^}]*\}/);
+  assert.ok(effortLblBlock, "Expected [data-agy-effort-inline-label=\"1\"] block in live.css");
+  assert.doesNotMatch(effortLblBlock[0], /font-size\s*:/);
+
+  const quotaBlock = LIVE_CSS.match(/\[data-testid="model-quota-panel"\]\s*\{[^}]*\}/);
+  assert.ok(quotaBlock, "Expected model-quota-panel block in live.css");
+  assert.doesNotMatch(quotaBlock[0], /min-width:\s*min\(440px/);
+  assert.doesNotMatch(quotaBlock[0], /scrollbar-gutter:\s*stable/);
+
+  // .agy-card collision override, no hardcoded purple, divider opacity removed.
+  assert.match(LIVE_CSS, /body\[data-agy-theme\]\s+\.agy-card\s*\{[^}]*border-radius:\s*var\(--radius-xl,\s*12px\)/);
+  assert.ok(!LIVE_CSS.includes("#8b5cf6"), "live.css must not contain hardcoded #8b5cf6");
+  const dividerBlock = LIVE_CSS.match(/\.agy-m3-divider\s*\{[^}]*\}/);
+  assert.ok(dividerBlock, "Expected .agy-m3-divider block in live.css");
+  assert.doesNotMatch(dividerBlock[0], /opacity:\s*0\.72/);
+
+  // Native small switch (28x16px, 12x12px thumb) and checkbox (16x16px) metrics.
+  const switchBlock = LIVE_CSS.match(/\.agy-m3-switch\s*\{[^}]*\}/);
+  assert.ok(switchBlock, "Expected .agy-m3-switch block in live.css");
+  assert.match(switchBlock[0], /width:\s*28px/);
+  assert.match(switchBlock[0], /height:\s*16px/);
+  assert.match(LIVE_CSS, /\.agy-provider-switch\s*\{[^}]*width:\s*28px[^}]*height:\s*16px/);
+  const ocCheckBlock = LIVE_CSS.match(/\.agy-opencode-model-check\s*\{[^}]*\}/);
+  assert.ok(ocCheckBlock, "Expected .agy-opencode-model-check block in live.css");
+  assert.match(ocCheckBlock[0], /width:\s*16px/);
+  assert.match(ocCheckBlock[0], /height:\s*16px/);
+
+  // Mods list card has no inline borderTop or padding overrides.
+  const modsFnSrc = extractFunctionSource(LIVE_SRC, "buildModsManagerContent");
+  assert.doesNotMatch(modsFnSrc, /listCard\.style\.padding/);
+  assert.doesNotMatch(modsFnSrc, /row\.style\.borderTop/);
+  assert.doesNotMatch(modsFnSrc, /row\.style\.padding/);
+});

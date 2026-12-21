@@ -691,12 +691,14 @@ test("live.css hardens background host against flash, compacts Mod Manager rows 
   assert.match(liveCss, /#agy-fx-bg-host\s*\{[^}]*transition:\s*none\s*!important/s);
   assert.match(liveCss, /\.agy-fx-bg-canvas\[data-agy-staging="1"\]/);
 
-  // Mod Manager row override comes AFTER .agy-card and forces compact horizontal layout.
-  const cardIdx = liveCss.indexOf("\n.agy-card {");
+  // Mod Manager row override comes AFTER .agy-card and uses native Antigravity row metrics.
+  const cardMatch = liveCss.match(/\n\.agy-card(?:\s*,\s*body\[data-agy-theme\]\s*\.agy-card)?\s*\{/);
+  const cardIdx = cardMatch ? cardMatch.index : -1;
   const modRowIdx = liveCss.indexOf("\n.agy-card.agy-mod-row {");
   assert.ok(cardIdx !== -1 && modRowIdx !== -1 && modRowIdx > cardIdx, ".agy-card.agy-mod-row must follow .agy-card");
   assert.match(liveCss, /\.agy-card\.agy-mod-row\s*\{[^}]*flex-direction:\s*row\s*!important/s);
-  assert.match(liveCss, /\.agy-card\.agy-mod-row\s*\{[^}]*padding:\s*9px 12px\s*!important/s);
+  assert.match(liveCss, /\.agy-card\.agy-mod-row\s*\{[^}]*padding:\s*12px 16px\s*!important/s);
+  assert.match(liveCss, /\.agy-card\.agy-mod-row\s*\{[^}]*gap:\s*16px\s*!important/s);
 
   // Hover rules in live.css wire readable hover foreground color.
   assert.match(liveCss, /\.agy-m3-pool-item:hover\s*\{[^}]*--agy-theme-hover-fg/s);

@@ -3019,7 +3019,15 @@ function applyPersonaToGeminiBody(reqBody, persona) {
   return Buffer.from(JSON.stringify(parsed), "utf8");
 }
 
-const { normalizeJsonSchemaTypes, normalizeToolInputSchema } = toolCompat;
+const { normalizeJsonSchemaTypes, normalizeToolInputSchema, coerceToolCallArgs } = toolCompat;
+
+function normalizeOutgoingToolArgs(origName, rawName, args, toolSchemas = null) {
+  const schemaProps =
+    toolSchemas && typeof toolSchemas.get === "function"
+      ? toolSchemas.get(origName)?.properties || toolSchemas.get(rawName)?.properties || null
+      : null;
+  return coerceToolCallArgs(origName || rawName, args, schemaProps);
+}
 
 function extractGeminiTools(reqObj) {
   const rawTools = Array.isArray(reqObj?.tools) ? reqObj.tools : [];
@@ -3146,7 +3154,7 @@ function parseDsmlInvokesFromBody(body, toolNameSanitizer, toolSchemas) {
     calls.push({
       id: `dsml_${crypto.randomBytes(6).toString("hex")}`,
       name: origName,
-      args,
+      args: normalizeOutgoingToolArgs(origName, rawName, args, toolSchemas),
     });
   }
   return calls;
@@ -3879,13 +3887,14 @@ function anthropicSseEventToGeminiChunk(eventType, payload, state = {}) {
       } else if (tb.initialInput) {
         args = tb.initialInput;
       }
+      const origName = state.toolNameSanitizer ? state.toolNameSanitizer.toOrig(tb.name) : tb.name;
       return makeGeminiSseFrame(
         [
           {
             functionCall: {
               id: tb.id,
-              name: state.toolNameSanitizer ? state.toolNameSanitizer.toOrig(tb.name) : tb.name,
-              args,
+              name: origName,
+              args: normalizeOutgoingToolArgs(origName, tb.name, args, state.toolSchemas || null),
             },
           },
         ],
@@ -3955,11 +3964,13 @@ function anthropicResponseToGemini(respObj, modelId = "", toolNameSanitizer = nu
         parts.push({ text: block.text });
       }
     } else if (block.type === "tool_use" && block.name) {
+      const origName = toolNameSanitizer ? toolNameSanitizer.toOrig(block.name) : block.name;
+      const rawArgs = block.input && typeof block.input === "object" ? block.input : {};
       parts.push({
         functionCall: {
           id: block.id || `toolu_${crypto.randomBytes(6).toString("hex")}`,
-          name: toolNameSanitizer ? toolNameSanitizer.toOrig(block.name) : block.name,
-          args: block.input && typeof block.input === "object" ? block.input : {},
+          name: origName,
+          args: normalizeOutgoingToolArgs(origName, block.name, rawArgs, toolSchemas),
         },
       });
     }
@@ -4249,11 +4260,12 @@ function openAIChunkToGeminiSse(chunkObj, state = {}) {
           args = { raw: tc.argsBuf };
         }
       }
+      const origName = state.toolNameSanitizer ? state.toolNameSanitizer.toOrig(tc.name) : tc.name;
       parts.push({
         functionCall: {
           id: tc.id || `call_${crypto.randomBytes(6).toString("hex")}`,
-          name: state.toolNameSanitizer ? state.toolNameSanitizer.toOrig(tc.name) : tc.name,
-          args,
+          name: origName,
+          args: normalizeOutgoingToolArgs(origName, tc.name, args, state.toolSchemas || null),
         },
       });
     }
@@ -4315,11 +4327,13 @@ function openAIResponseToGemini(respObj, modelId = "", toolNameSanitizer = null,
           args = { raw: tc.function.arguments };
         }
       }
+      const rawName = tc.function?.name || "";
+      const origName = toolNameSanitizer ? toolNameSanitizer.toOrig(rawName) : rawName;
       parts.push({
         functionCall: {
           id: tc.id || `call_${crypto.randomBytes(6).toString("hex")}`,
-          name: toolNameSanitizer ? toolNameSanitizer.toOrig(tc.function?.name || "") : tc.function?.name || "",
-          args,
+          name: origName,
+          args: normalizeOutgoingToolArgs(origName, rawName, args, toolSchemas),
         },
       });
     }
@@ -7222,6 +7236,19 @@ async function handleAiStudioProxyRequest({
       if (wrapped.response && !wrapped.response.modelVersion) {
         wrapped.response.modelVersion = resolvedModelId;
       }
+      if (Array.isArray(wrapped.response?.candidates)) {
+        const schemaMap = new Map(extractGeminiTools(rawTarget).map((t) => [t.name, t.parameters]));
+        for (const cand of wrapped.response.candidates) {
+          const candParts = cand?.content?.parts;
+          if (!Array.isArray(candParts)) continue;
+          for (const part of candParts) {
+            const fc = part?.functionCall || part?.function_call;
+            if (fc && fc.name && fc.args && typeof fc.args === "object") {
+              fc.args = normalizeOutgoingToolArgs(fc.name, fc.name, fc.args, schemaMap);
+            }
+          }
+        }
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(wrapped));
       return { statusCode: 200, modelVersion: wrapped.response?.modelVersion || resolvedModelId };
@@ -8149,6 +8176,7 @@ module.exports = {
   isTransientEdgeHtml400,
   sanitizeUpstreamBodyFor2013,
   createToolNameSanitizer,
+  coerceToolCallArgs,
   extractDsmlToolCallsFromText,
   extractGeminiThinkingLevel,
   stringifyWafSafeJson,

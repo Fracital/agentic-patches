@@ -6414,8 +6414,6 @@
   function buildModsManagerContent() {
     const wrap = document.createElement("div");
     wrap.className = "agy-mods-container";
-    wrap.style.maxWidth = "640px";
-    wrap.style.gap = "10px";
 
     const mods = getModsState();
     const enabledCount = MOD_DEFINITIONS.filter((def) => mods[def.id] !== false).length;
@@ -6424,18 +6422,15 @@
     topBar.style.display = "flex";
     topBar.style.alignItems = "center";
     topBar.style.justifyContent = "space-between";
-    topBar.style.gap = "12px";
     topBar.style.flexWrap = "wrap";
 
     const titleGroup = document.createElement("div");
     titleGroup.style.display = "flex";
     titleGroup.style.flexDirection = "column";
-    titleGroup.style.gap = "2px";
 
     const hdrRow = document.createElement("div");
     hdrRow.style.display = "inline-flex";
     hdrRow.style.alignItems = "center";
-    hdrRow.style.gap = "8px";
 
     const hdr = document.createElement("div");
     hdr.className = "agy-section-title";
@@ -6444,13 +6439,7 @@
 
     const countPill = document.createElement("span");
     countPill.setAttribute("data-agy-mods-count-pill", "1");
-    countPill.style.fontSize = "var(--text-xs, 11px)";
-    countPill.style.fontWeight = "600";
-    countPill.style.padding = "2px 7px";
-    countPill.style.borderRadius = "999px";
-    countPill.style.border = "1px solid var(--agy-m3-border, rgba(128,128,140,0.22))";
-    countPill.style.background = "var(--agy-m3-surface-subtle, rgba(128,128,140,0.12))";
-    countPill.style.color = "var(--agy-m3-text-muted)";
+    countPill.className = "agy-opencode-free-status";
     countPill.textContent = `${enabledCount}/${MOD_DEFINITIONS.length} on`;
 
     hdrRow.appendChild(hdr);
@@ -6467,14 +6456,11 @@
     const controls = document.createElement("div");
     controls.style.display = "inline-flex";
     controls.style.alignItems = "center";
-    controls.style.gap = "6px";
     controls.style.flexShrink = "0";
 
     const enableAllBtn = document.createElement("button");
     enableAllBtn.type = "button";
-    enableAllBtn.className = "agy-bg-seg-btn";
-    enableAllBtn.style.padding = "4px 10px";
-    enableAllBtn.style.fontSize = "var(--text-sm, 12px)";
+    enableAllBtn.className = "agy-btn-secondary";
     enableAllBtn.textContent = "Enable all";
     enableAllBtn.disabled = enabledCount === MOD_DEFINITIONS.length;
     enableAllBtn.addEventListener("click", () => {
@@ -6483,9 +6469,7 @@
 
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
-    resetBtn.className = "agy-bg-seg-btn";
-    resetBtn.style.padding = "4px 10px";
-    resetBtn.style.fontSize = "var(--text-sm, 12px)";
+    resetBtn.className = "agy-btn-secondary";
     resetBtn.textContent = "Reset";
     resetBtn.title = "Restore default Antigravity mod states";
     resetBtn.addEventListener("click", () => {
@@ -6504,7 +6488,7 @@
     searchIcon.className = "agy-mods-search-icon";
     searchIcon.setAttribute("aria-hidden", "true");
     searchIcon.innerHTML =
-      '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
+      '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
     const filterInput = document.createElement("input");
     filterInput.type = "search";
     filterInput.className = "agy-mods-search-input";
@@ -6546,31 +6530,19 @@
 
     const listCard = document.createElement("div");
     listCard.className = "agy-card agy-mods-list";
-    listCard.style.padding = "2px 0";
-    listCard.style.gap = "0";
 
-    MOD_DEFINITIONS.forEach((def, idx) => {
+    MOD_DEFINITIONS.forEach((def) => {
       const row = document.createElement("div");
       row.className = "agy-mod-row";
       row.dataset.modId = def.id;
-      row.style.padding = "9px 14px";
-      row.style.gap = "12px";
-      if (idx > 0) {
-        row.style.borderTop = "1px solid var(--agy-m3-border, rgba(128,128,140,0.16))";
-      }
 
       const infoCol = document.createElement("div");
       infoCol.className = "agy-mod-info";
-      infoCol.style.gap = "1px";
       const titleEl = document.createElement("div");
       titleEl.className = "agy-mod-title";
-      titleEl.style.fontSize = "var(--text-compact, 13px)";
-      titleEl.style.lineHeight = "1.3";
       titleEl.textContent = def.title;
       const descEl = document.createElement("div");
       descEl.className = "agy-mod-desc";
-      descEl.style.fontSize = "var(--text-sm, 12px)";
-      descEl.style.lineHeight = "1.35";
       descEl.textContent = def.description;
       infoCol.appendChild(titleEl);
       infoCol.appendChild(descEl);
@@ -7369,7 +7341,7 @@
     '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 select-none"><polyline points="20 6 9 17 4 12"/></svg>';
 
   const RIGHT_CHEVRON_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="18" height="18" fill="currentColor" aria-hidden="true" class="shrink-0 opacity-50"><path d="M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z"/></svg>';
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="14" height="14" fill="currentColor" aria-hidden="true" class="shrink-0 opacity-50"><path d="M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z"/></svg>';
 
   const NEW_BADGE_INFO_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="12" height="12" fill="currentColor" aria-hidden="true" class="h-3 w-3 flex-none"><path d="M440-280h80v-240h-80v240Zm40-320q17 0 28.5-11.5T520-640q0-17-11.5-28.5T480-680q-17 0-28.5 11.5T440-640q0 17 11.5 28.5T480-600Zm0 520q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Zm0-80q134 0 227-93t93-227q0-134-93-227t-227-93q-134 0-227 93t-93 227q0 134 93 227t227 93Zm0-320Z"/></svg>';
@@ -8425,7 +8397,7 @@
         item.setAttribute("aria-selected", isChecked ? "true" : "false");
         item.className =
           "agy-overlay-item agy-effort-flyout-item group w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
-          (isChecked ? " bg-secondary text-foreground" : "");
+          (isChecked ? " text-foreground" : "");
 
         const lbl = document.createElement("span");
         lbl.setAttribute("data-testid", "agy-model-selector-effort-option");
@@ -8554,7 +8526,7 @@
         row.setAttribute("aria-expanded", "false");
       }
       row.className =
-        `agy-overlay-item group w-full pr-1.5 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground` +
+        `agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground` +
         (isActive ? " bg-secondary text-foreground" : "");
 
       const iconWrap = document.createElement("span");
@@ -8609,13 +8581,13 @@
 
       if (isActive || hasEffort || suppressEffortFlyout) {
         const trailingWrap = document.createElement("span");
-        trailingWrap.className = "ml-auto flex shrink-0 items-center gap-1";
+        trailingWrap.className = "ml-auto flex shrink-0 items-center gap-1.5";
         if (isActive) {
           const checkWrap = document.createElement("span");
           checkWrap.setAttribute("data-testid", "agy-menu-item-check");
           checkWrap.setAttribute("aria-hidden", "true");
           checkWrap.className = "flex shrink-0 items-center justify-center";
-          checkWrap.style.cssText = "width:18px;height:18px;";
+          checkWrap.style.cssText = "width:14px;height:14px;";
           checkWrap.innerHTML = CHECK_ICON_SVG;
           trailingWrap.appendChild(checkWrap);
         }
@@ -8623,8 +8595,8 @@
           const chevWrap = document.createElement("span");
           chevWrap.setAttribute("aria-hidden", "true");
           chevWrap.setAttribute("data-agy-effort-chevron", "1");
-          chevWrap.className = "agy-effort-row-chevron flex shrink-0 items-center justify-center opacity-50";
-          chevWrap.style.cssText = "width:18px;height:18px;";
+          chevWrap.className = "agy-effort-row-chevron flex shrink-0 items-center justify-center pl-1 opacity-50";
+          chevWrap.style.cssText = "width:14px;height:14px;";
           chevWrap.innerHTML = RIGHT_CHEVRON_SVG;
           trailingWrap.appendChild(chevWrap);
         }
@@ -8900,43 +8872,43 @@
         row.setAttribute("aria-selected", isFamilyActive ? "true" : "false");
         row.setAttribute("aria-haspopup", "menu");
         row.className =
-          "agy-overlay-item group w-full pr-1.5 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
+          "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
           (isFamilyActive ? " bg-secondary text-foreground" : "");
 
         const left = document.createElement("span");
-        left.className = "flex min-w-0 items-center gap-1";
+        left.className = "flex min-w-0 items-center gap-1.5";
         const iconWrap = document.createElement("span");
         iconWrap.setAttribute("aria-hidden", "true");
         iconWrap.className = "flex h-3.5 w-3.5 shrink-0 items-center justify-center";
         iconWrap.innerHTML = uniqueLogoSvg(logoSvg);
         const lbl = document.createElement("span");
-        lbl.className = "truncate";
+        lbl.className = "truncate text-sm";
         lbl.textContent = title;
         left.appendChild(iconWrap);
         left.appendChild(lbl);
         if (isFamilyActive && activeModel) {
           const subLbl = document.createElement("span");
-          subLbl.className = "truncate opacity-60";
+          subLbl.className = "truncate text-sm opacity-70";
           subLbl.textContent = activeModel.label || activeModel.id;
           left.appendChild(subLbl);
         }
         row.appendChild(left);
 
         const right = document.createElement("span");
-        right.className = "ml-auto flex shrink-0 items-center gap-1";
+        right.className = "ml-auto flex shrink-0 items-center gap-1.5";
         if (isFamilyActive) {
           const checkWrap = document.createElement("span");
           checkWrap.setAttribute("data-testid", "agy-menu-item-check");
           checkWrap.setAttribute("aria-hidden", "true");
           checkWrap.className = "flex shrink-0 items-center justify-center";
-          checkWrap.style.cssText = "width:18px;height:18px;";
+          checkWrap.style.cssText = "width:14px;height:14px;";
           checkWrap.innerHTML = CHECK_ICON_SVG;
           right.appendChild(checkWrap);
         }
         const chevWrap = document.createElement("span");
         chevWrap.setAttribute("aria-hidden", "true");
-        chevWrap.className = "flex shrink-0 items-center justify-center opacity-50";
-        chevWrap.style.cssText = "width:18px;height:18px;";
+        chevWrap.className = "flex shrink-0 items-center justify-center pl-1 opacity-50";
+        chevWrap.style.cssText = "width:14px;height:14px;";
         chevWrap.innerHTML = RIGHT_CHEVRON_SVG;
         right.appendChild(chevWrap);
         row.appendChild(right);
@@ -9552,18 +9524,18 @@
       const r = 13;
       const c = 2 * Math.PI * r;
       const offset = c * (1 - clamped / 100);
-      const stroke =
+      const strokeClass =
         pct === null
-          ? "currentColor"
+          ? "stroke-current"
           : pct < 10
-            ? "#ef4444"
+            ? "stroke-red-500 dark:stroke-red-600"
             : pct < 25
-              ? "#eab308"
-              : "#22c55e";
+              ? "stroke-yellow-500 dark:stroke-yellow-600"
+              : "stroke-green-500 dark:stroke-green-600";
       return (
-        '<svg viewBox="0 0 32 32" class="w-4 h-4 shrink-0" aria-hidden="true">' +
-        `<circle cx="16" cy="16" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.4" stroke-width="3"/>` +
-        `<circle cx="16" cy="16" r="${r}" fill="none" stroke="${stroke}" stroke-width="4" stroke-linecap="butt" ` +
+        '<svg viewBox="0 0 32 32" class="w-4 h-4 shrink-0" shape-rendering="geometricPrecision" aria-hidden="true">' +
+        `<circle cx="16" cy="16" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.4" stroke-width="3" class="text-muted-foreground"/>` +
+        `<circle cx="16" cy="16" r="${r}" fill="none" class="${strokeClass}" stroke-width="4" stroke-linecap="butt" ` +
         `stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 16 16)"/>` +
         "</svg>"
       );
@@ -9599,12 +9571,12 @@
         rightEl.appendChild(cdBadge);
       }
       const valEl = document.createElement("span");
-      valEl.className = pct !== null && pct <= 20 ? "font-medium text-warning tabular-nums" : "text-muted-foreground tabular-nums";
+      valEl.className = pct !== null && pct <= 20 ? "font-medium text-warning" : "text-muted-foreground";
       valEl.textContent = pct !== null ? `${pct}% left` : win?.label ? String(win.label) : "";
       rightEl.appendChild(valEl);
       if (pct !== null) {
-        const ringWrap = document.createElement("span");
-        ringWrap.className = "inline-flex items-center justify-center w-4 h-4 shrink-0";
+        const ringWrap = document.createElement("div");
+        ringWrap.className = "relative rounded-full bg-muted/20 dark:bg-muted/10 flex items-center justify-center flex-shrink-0 w-4 h-4";
         ringWrap.innerHTML = buildCircularRingSvg(pct);
         rightEl.appendChild(ringWrap);
       }
@@ -9640,19 +9612,32 @@
           panel.querySelector('.flex.flex-col.gap-1') ||
           panel;
 
+        const buildQuotaGroup = (headerText, attrName) => {
+          const groupEl = document.createElement("div");
+          groupEl.setAttribute(attrName, "1");
+          groupEl.className = "flex flex-col gap-px";
+          const headerEl = document.createElement("div");
+          headerEl.className = "text-sm px-2 pt-1 pb-0 text-foreground font-medium select-none";
+          headerEl.textContent = headerText;
+          groupEl.appendChild(headerEl);
+          return groupEl;
+        };
         panel.dataset.agyMinimaxUsageSig = sig;
         const multiple = sorted.length > 1;
         for (const acct of sorted) {
           const acctName = acct.label || acct.userName || acct.email || "MiniMax";
           const headingPrefix = multiple ? `MiniMax (${acctName})` : "MiniMax";
           const acctOpts = acct.inPool === false ? { badgeText: "Paused" } : null;
-          if (acct.quota?.fiveHour) {
+          if (acct.quota?.fiveHour && acct.quota?.weekly) {
+            const groupEl = buildQuotaGroup(headingPrefix, "data-agy-minimax-usage");
+            groupEl.appendChild(renderNativeQuotaRow("5h", acct.quota.fiveHour, true, "data-agy-minimax-usage", acctOpts));
+            groupEl.appendChild(renderNativeQuotaRow("Weekly", acct.quota.weekly, true, "data-agy-minimax-usage", acctOpts));
+            listContainer.appendChild(groupEl);
+          } else if (acct.quota?.fiveHour) {
             listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 5h`, acct.quota.fiveHour, false, "data-agy-minimax-usage", acctOpts));
-          }
-          if (acct.quota?.weekly) {
-            listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 Weekly`, acct.quota.weekly, Boolean(acct.quota?.fiveHour), "data-agy-minimax-usage", acctOpts));
-          }
-          if (!acct.quota?.fiveHour && !acct.quota?.weekly) {
+          } else if (acct.quota?.weekly) {
+            listContainer.appendChild(renderNativeQuotaRow(`${headingPrefix} \u00b7 Weekly`, acct.quota.weekly, false, "data-agy-minimax-usage", acctOpts));
+          } else {
             listContainer.appendChild(renderNativeQuotaRow(headingPrefix, null, false, "data-agy-minimax-usage", acctOpts));
           }
         }
@@ -9671,11 +9656,21 @@
         panel.querySelector('.overflow-y-auto.custom-scrollbar') ||
         panel.querySelector('.flex.flex-col.gap-1') ||
         panel;
-      if (ocUsage.fiveHour) {
+      if (ocUsage.fiveHour && ocUsage.weekly) {
+        const groupEl = document.createElement("div");
+        groupEl.setAttribute("data-agy-opencode-usage", "1");
+        groupEl.className = "flex flex-col gap-px";
+        const headerEl = document.createElement("div");
+        headerEl.className = "text-sm px-2 pt-1 pb-0 text-foreground font-medium select-none";
+        headerEl.textContent = "OpenCode";
+        groupEl.appendChild(headerEl);
+        groupEl.appendChild(renderNativeQuotaRow("5h", ocUsage.fiveHour, true, "data-agy-opencode-usage"));
+        groupEl.appendChild(renderNativeQuotaRow("Weekly", ocUsage.weekly, true, "data-agy-opencode-usage"));
+        listContainer.appendChild(groupEl);
+      } else if (ocUsage.fiveHour) {
         listContainer.appendChild(renderNativeQuotaRow("OpenCode \u00b7 5h", ocUsage.fiveHour, false, "data-agy-opencode-usage"));
-      }
-      if (ocUsage.weekly) {
-        listContainer.appendChild(renderNativeQuotaRow("OpenCode \u00b7 Weekly", ocUsage.weekly, Boolean(ocUsage.fiveHour), "data-agy-opencode-usage"));
+      } else if (ocUsage.weekly) {
+        listContainer.appendChild(renderNativeQuotaRow("OpenCode \u00b7 Weekly", ocUsage.weekly, false, "data-agy-opencode-usage"));
       }
     }
 
@@ -9721,11 +9716,21 @@
           ? { badgeText: "Cooldown" }
           : null;
       if (cgUsageObj?.fiveHour || cgUsageObj?.weekly) {
-        if (cgUsageObj.fiveHour) {
+        if (cgUsageObj.fiveHour && cgUsageObj.weekly) {
+          const groupEl = document.createElement("div");
+          groupEl.setAttribute("data-agy-chatgpt-usage", "1");
+          groupEl.className = "flex flex-col gap-px";
+          const headerEl = document.createElement("div");
+          headerEl.className = "text-sm px-2 pt-1 pb-0 text-foreground font-medium select-none";
+          headerEl.textContent = cgHeading;
+          groupEl.appendChild(headerEl);
+          groupEl.appendChild(renderNativeQuotaRow("5h", cgUsageObj.fiveHour, true, "data-agy-chatgpt-usage", cgOpts));
+          groupEl.appendChild(renderNativeQuotaRow("Weekly", cgUsageObj.weekly, true, "data-agy-chatgpt-usage", null));
+          listContainer.appendChild(groupEl);
+        } else if (cgUsageObj.fiveHour) {
           listContainer.appendChild(renderNativeQuotaRow(`${cgHeading} \u00b7 5h`, cgUsageObj.fiveHour, false, "data-agy-chatgpt-usage", cgOpts));
-        }
-        if (cgUsageObj.weekly) {
-          listContainer.appendChild(renderNativeQuotaRow(`${cgHeading} \u00b7 Weekly`, cgUsageObj.weekly, Boolean(cgUsageObj.fiveHour), "data-agy-chatgpt-usage", cgUsageObj.fiveHour ? null : cgOpts));
+        } else if (cgUsageObj.weekly) {
+          listContainer.appendChild(renderNativeQuotaRow(`${cgHeading} \u00b7 Weekly`, cgUsageObj.weekly, false, "data-agy-chatgpt-usage", cgOpts));
         }
       } else {
         const cgFrac =

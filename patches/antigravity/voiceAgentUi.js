@@ -613,6 +613,8 @@
         const input = doc.createElement("input");
         input.type = "checkbox";
         input.className = "agy-voice-checkbox";
+        input.setAttribute("data-slot", "checkbox");
+        input.setAttribute("aria-label", label);
         input.checked = Boolean(config[key]);
         input.setAttribute("data-voice-key", key);
         input.addEventListener("change", () => {
