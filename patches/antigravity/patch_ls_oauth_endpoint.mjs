@@ -1,98 +1,44 @@
 #!/usr/bin/env node
+// Reverts the 2026-12-20 experiment that rewrote the OAuth token and userinfo URLs inside
+// language_server to http://127.0.0.1:29413. It cannot work: the proxy port is not fixed
+// (the host proxy listens on a random port), so every token refresh failed with
+// "connection refused" and took all models down, MiniMax included, and no mod toggle
+// could undo a patched binary. This file now only restores the stock URLs, so any binary
+// patched earlier is healed on the next update. Nothing patches these URLs any more.
 import fs from "node:fs";
 import path from "node:path";
 
-export const OAUTH_TOKEN_URL_ORIG = "https://oauth2.googleapis.com/token";
-export const OAUTH_TOKEN_URL_PATCHED = "http://127.0.0.1:29413/_agy/oauth/t";
+const PAIRS = [
+  ["https://oauth2.googleapis.com/token", "http://127.0.0.1:29413/_agy/oauth/t"],
+  ["https://www.googleapis.com/oauth2/v2/userinfo", "http://127.0.0.1:29413/_agy/oauth/v2/userinfo"],
+].map(([orig, patched]) => ({ orig: Buffer.from(orig), patched: Buffer.from(patched) }));
 
-export const OAUTH_USERINFO_URL_ORIG = "https://www.googleapis.com/oauth2/v2/userinfo";
-export const OAUTH_USERINFO_URL_PATCHED = "http://127.0.0.1:29413/_agy/oauth/v2/userinfo";
-
-const URL_PAIRS = [
-  {
-    name: "oauth_token",
-    orig: OAUTH_TOKEN_URL_ORIG,
-    patched: OAUTH_TOKEN_URL_PATCHED,
-    origBuf: Buffer.from(OAUTH_TOKEN_URL_ORIG, "utf8"),
-    patchedBuf: Buffer.from(OAUTH_TOKEN_URL_PATCHED, "utf8"),
-  },
-  {
-    name: "oauth_userinfo",
-    orig: OAUTH_USERINFO_URL_ORIG,
-    patched: OAUTH_USERINFO_URL_PATCHED,
-    origBuf: Buffer.from(OAUTH_USERINFO_URL_ORIG, "utf8"),
-    patchedBuf: Buffer.from(OAUTH_USERINFO_URL_PATCHED, "utf8"),
-  },
-];
-
-for (const pair of URL_PAIRS) {
-  if (pair.origBuf.length !== pair.patchedBuf.length) {
-    throw new Error(`OAuth URL patch ${pair.name} must be exact same byte length`);
-  }
+for (const p of PAIRS) {
+  if (p.orig.length !== p.patched.length) throw new Error("URL pair length mismatch");
 }
 
-function findUnquotedOffsets(data, needle) {
-  const offsets = [];
-  let pos = 0;
-  while (pos <= data.length - needle.length) {
-    const idx = data.indexOf(needle, pos);
-    if (idx === -1) break;
-    // Skip occurrences inside formatted error messages like Post "https://oauth2.googleapis.com/token": ...
-    if (idx === 0 || data[idx - 1] !== 0x22) {
-      offsets.push(idx);
-    }
-    pos = idx + needle.length;
-  }
-  return offsets;
+function offsetsOf(data, needle) {
+  const out = [];
+  for (let pos = data.indexOf(needle); pos !== -1; pos = data.indexOf(needle, pos + needle.length)) out.push(pos);
+  return out;
 }
 
-export function findOAuthEndpointPatchSites(data) {
-  const origSites = [];
-  const patchedSites = [];
-  const byPair = {};
-  for (const pair of URL_PAIRS) {
-    const orig = findUnquotedOffsets(data, pair.origBuf);
-    const patched = findUnquotedOffsets(data, pair.patchedBuf);
-    byPair[pair.name] = { orig, patched };
-    origSites.push(...orig);
-    patchedSites.push(...patched);
-  }
-  return { origSites, patchedSites, byPair };
-}
-
-export function patchLanguageServerOAuthEndpoint(lsPath, opts = {}) {
+export function restoreLanguageServerOAuthEndpoint(lsPath, opts = {}) {
   const resolved = path.resolve(lsPath);
-  const dryRun = Boolean(opts.dryRun || opts.checkOnly);
   const st = fs.statSync(resolved);
   const data = fs.readFileSync(resolved);
-  const { origSites, patchedSites, byPair } = findOAuthEndpointPatchSites(data);
-
-  if (patchedSites.length > 0 && origSites.length === 0) {
-    return { status: "already_patched", lsPath: resolved, offsets: patchedSites, byPair };
-  }
-  if (origSites.length === 0) {
-    return { status: "skipped", reason: "oauth urls not found", lsPath: resolved };
-  }
-  if (dryRun) {
-    return { status: "would_patch", lsPath: resolved, offsets: origSites, byPair };
-  }
-
-  for (const pair of URL_PAIRS) {
-    for (const off of byPair[pair.name].orig) {
-      pair.patchedBuf.copy(data, off);
-    }
-  }
-
-  const tmpPath = `${resolved}.oauth-tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+  const sites = PAIRS.map((p) => ({ p, offs: offsetsOf(data, p.patched) }));
+  const total = sites.reduce((n, s) => n + s.offs.length, 0);
+  if (total === 0) return { status: "stock", lsPath: resolved };
+  if (opts.checkOnly || opts.dryRun) return { status: "would_restore", lsPath: resolved, count: total };
+  for (const { p, offs } of sites) for (const off of offs) p.orig.copy(data, off);
+  const tmp = `${resolved}.restore-tmp.${process.pid}`;
   try {
-    fs.writeFileSync(tmpPath, data);
-    fs.chmodSync(tmpPath, st.mode || 0o755);
-    fs.renameSync(tmpPath, resolved);
+    fs.writeFileSync(tmp, data);
+    fs.chmodSync(tmp, st.mode || 0o755);
+    fs.renameSync(tmp, resolved);
   } finally {
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch {}
+    try { fs.unlinkSync(tmp); } catch {}
   }
-
-  return { status: "patched", lsPath: resolved, offsets: origSites, byPair };
+  return { status: "restored", lsPath: resolved, count: total };
 }
