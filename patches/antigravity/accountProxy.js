@@ -12997,6 +12997,34 @@ function buildLocalCredentialBundle() {
       } catch {}
       return null;
     })(),
+    personaFiles: (() => {
+      const out = {};
+      try {
+        const safeNameRe = /^[A-Za-z0-9._-]+\.json$/;
+        const dirs = [path.join(getAgenticConfigDir(), "personas"), ...personaMod.getDefaultPersonaDirs()];
+        for (const dir of dirs) {
+          let entries;
+          try {
+            entries = fs.readdirSync(dir, { withFileTypes: true });
+          } catch {
+            continue;
+          }
+          for (const ent of entries) {
+            if (!ent.isFile()) continue;
+            const fname = ent.name;
+            if (!safeNameRe.test(fname) || fname.startsWith(".")) continue;
+            if (Object.prototype.hasOwnProperty.call(out, fname)) continue;
+            try {
+              const raw = fs.readFileSync(path.join(dir, fname));
+              if (raw.length > 0) {
+                out[fname] = raw.toString("base64");
+              }
+            } catch {}
+          }
+        }
+      } catch {}
+      return out;
+    })(),
   };
 }
 
@@ -13069,6 +13097,37 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
         const incomingCount = Array.isArray(data?.accounts) ? data.accounts.length : 0;
         if (!existing || incomingCount >= existingCount) {
           writeFileAtomic(dest, Buffer.from(JSON.stringify(data, null, 2) + "\n", "utf8"), 0o600);
+          filesWritten += 1;
+        }
+      } catch {}
+    }
+  }
+  if (bundle.personaFiles && typeof bundle.personaFiles === "object" && !Array.isArray(bundle.personaFiles)) {
+    const targetPersonasDir = opts.personasDir
+      ? path.resolve(opts.personasDir)
+      : path.join(getAgenticConfigDir(), "personas");
+    const safeNameRe = /^[A-Za-z0-9._-]+\.json$/;
+    for (const [fname, rawVal] of Object.entries(bundle.personaFiles)) {
+      if (!safeNameRe.test(fname) || fname.startsWith(".")) continue;
+      let buf = null;
+      try {
+        if (typeof rawVal === "string" && rawVal.trim()) {
+          const trimmed = rawVal.trim();
+          buf = trimmed.startsWith("{") ? Buffer.from(trimmed, "utf8") : Buffer.from(trimmed, "base64");
+        } else if (rawVal && typeof rawVal === "object" && !Array.isArray(rawVal)) {
+          buf = Buffer.from(JSON.stringify(rawVal, null, 2) + "\n", "utf8");
+        }
+        if (!buf || buf.length === 0) continue;
+        const parsed = JSON.parse(buf.toString("utf8"));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        if (typeof parsed.system !== "string" || !parsed.system.trim()) continue;
+        const dest = path.join(targetPersonasDir, fname);
+        let unchanged = false;
+        try {
+          unchanged = fs.readFileSync(dest).equals(buf);
+        } catch {}
+        if (!unchanged) {
+          writeFileAtomic(dest, buf, 0o600);
           filesWritten += 1;
         }
       } catch {}
@@ -13378,7 +13437,16 @@ const REMOTE_SYNC_PY_SCRIPT = [
   "for fname in ['minimax-accounts.json', 'minimax-auth.json', 'claude-providers.json', 'aistudio-accounts.json', 'opencode-accounts.json', 'chatgpt-accounts.json', 'tokenmaxxing-accounts.json']:",
   "  val = read_json(os.path.join(acfg_dir, fname))",
   "  if isinstance(val, dict): provider_stores[fname] = val",
-  "print(json.dumps({'profiles': profiles, 'claudeMd': claude_b64, 'claudeCredentials': claude_creds_b64, 'claudeState': claude_state_b64, 'claudeProfiles': claude_profiles, 'claudePlanUsageHistory': claude_usage_b64, 'minimaxAccounts': minimax_accounts, 'providerStores': provider_stores}))",
+  "persona_files = {}",
+  "for pdir in [os.path.join(acfg_dir, 'personas'), os.path.join(home, 'src', 'estrohelp', 'internal', 'persona')]:",
+  "  if os.path.isdir(pdir):",
+  "    for fname in sorted(os.listdir(pdir)):",
+  "      if not fname.endswith('.json') or fname.startswith('.') or fname in persona_files: continue",
+  "      fpath = os.path.join(pdir, fname)",
+  "      if os.path.isfile(fpath):",
+  "        b = read_b64(fpath)",
+  "        if b: persona_files[fname] = b",
+  "print(json.dumps({'profiles': profiles, 'claudeMd': claude_b64, 'claudeCredentials': claude_creds_b64, 'claudeState': claude_state_b64, 'claudeProfiles': claude_profiles, 'claudePlanUsageHistory': claude_usage_b64, 'minimaxAccounts': minimax_accounts, 'providerStores': provider_stores, 'personaFiles': persona_files}))",
 ].join("\n");
 
 module.exports = {
