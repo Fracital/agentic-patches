@@ -7679,12 +7679,12 @@
 
   const GEMINI_LOGO_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="gemini" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-gemini-logo" style="display:block;width:14px;height:14px;">' +
-    "<defs>" +
-    '<radialGradient id="agy-gem-r" cx="22%" cy="18%" r="55%"><stop offset="0%" stop-color="#EA4335"/><stop offset="100%" stop-color="#EA4335" stop-opacity="0"/></radialGradient>' +
-    '<radialGradient id="agy-gem-y" cx="18%" cy="82%" r="58%"><stop offset="0%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#FBBC04" stop-opacity="0"/></radialGradient>' +
-    '<radialGradient id="agy-gem-g" cx="80%" cy="84%" r="58%"><stop offset="0%" stop-color="#34A853"/><stop offset="100%" stop-color="#34A853" stop-opacity="0"/></radialGradient>' +
-    '<radialGradient id="agy-gem-b" cx="82%" cy="22%" r="65%"><stop offset="0%" stop-color="#4285F4"/><stop offset="100%" stop-color="#4285F4" stop-opacity="0"/></radialGradient>' +
-    "</defs>" +
+    '<defs>' +
+    '<radialGradient id="agy-gem-r" cx="50%" cy="8%" r="60%"><stop offset="0%" stop-color="#EA4335"/><stop offset="35%" stop-color="#EA4335"/><stop offset="100%" stop-color="#EA4335" stop-opacity="0"/></radialGradient>' +
+    '<radialGradient id="agy-gem-y" cx="8%" cy="52%" r="60%"><stop offset="0%" stop-color="#FBBC04"/><stop offset="35%" stop-color="#FBBC04"/><stop offset="100%" stop-color="#FBBC04" stop-opacity="0"/></radialGradient>' +
+    '<radialGradient id="agy-gem-g" cx="50%" cy="94%" r="60%"><stop offset="0%" stop-color="#34A853"/><stop offset="35%" stop-color="#34A853"/><stop offset="100%" stop-color="#34A853" stop-opacity="0"/></radialGradient>' +
+    '<radialGradient id="agy-gem-b" cx="92%" cy="48%" r="60%"><stop offset="0%" stop-color="#4285F4"/><stop offset="35%" stop-color="#4285F4"/><stop offset="100%" stop-color="#4285F4" stop-opacity="0"/></radialGradient>' +
+    '</defs>' +
     '<path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z" fill="#4285F4"/>' +
     '<path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z" fill="url(#agy-gem-r)"/>' +
     '<path d="M12 1C12.7 7.1 16.9 11.3 23 12C16.9 12.7 12.7 16.9 12 23C11.3 16.9 7.1 12.7 1 12C7.1 11.3 11.3 7.1 12 1Z" fill="url(#agy-gem-y)"/>' +
@@ -8543,9 +8543,10 @@
 
     const syncFallbackSvgIcon = (containerEl, hasNativeImg, info) => {
       if (!containerEl) return;
-      const existingInjected = containerEl.querySelector?.('img[data-agy-orch-family-icon="1"]') || null;
+      const existingInjected = containerEl.querySelector?.('[data-agy-orch-family-icon="1"]') || null;
       const hiddenSvg = containerEl.querySelector?.('svg[data-agy-hidden-orig-icon="1"]') || null;
-      if (!info || !info.logoDataUri || hasNativeImg) {
+      const useInlineSvg = Boolean(info?.logoSvg && (!info.logoDataUri || /^data:image\/svg\+xml/i.test(info.logoDataUri)));
+      if (!info || (!info.logoDataUri && !info.logoSvg) || hasNativeImg) {
         if (hiddenSvg) {
           if (hiddenSvg.style) hiddenSvg.style.display = "";
           hiddenSvg.removeAttribute?.("data-agy-hidden-orig-icon");
@@ -8566,21 +8567,46 @@
         spacer.setAttribute?.("data-agy-hidden-orig-icon-wrapper", "1");
         if (spacer.style) spacer.style.display = "none";
       }
+      const svgKey = useInlineSvg ? `${info.kind || ""}:${info.logoSvg.length}` : "";
       if (existingInjected) {
-        if (existingInjected.getAttribute("src") !== info.logoDataUri) {
-          existingInjected.setAttribute("src", info.logoDataUri);
+        const tag = String(existingInjected.tagName || "").toLowerCase();
+        if (useInlineSvg && tag === "span") {
+          if (existingInjected.getAttribute("data-agy-orch-svg-key") !== svgKey) {
+            existingInjected.innerHTML = typeof uniqueLogoSvg === "function" ? uniqueLogoSvg(info.logoSvg) : info.logoSvg;
+            existingInjected.setAttribute("data-agy-orch-svg-key", svgKey);
+          }
+          if (info.kind) existingInjected.setAttribute("data-agy-model-logo", info.kind);
+          if (existingInjected.style) {
+            existingInjected.style.display = "inline-flex";
+            existingInjected.style.width = "14px";
+            existingInjected.style.height = "14px";
+            existingInjected.style.marginLeft = "0";
+            existingInjected.style.marginRight = "4px";
+            existingInjected.style.flexShrink = "0";
+            existingInjected.style.alignItems = "center";
+            existingInjected.style.justifyContent = "center";
+            existingInjected.style.verticalAlign = "middle";
+          }
+          placeOrchIconBeforeLabel(containerEl, existingInjected, hiddenSvg || null);
+          return;
         }
-        if (info.kind) existingInjected.setAttribute("data-agy-model-logo", info.kind);
-        if (existingInjected.style) {
-          existingInjected.style.display = "inline-block";
-          existingInjected.style.marginLeft = "0";
-          existingInjected.style.marginRight = "4px";
-          existingInjected.style.flexShrink = "0";
-          existingInjected.style.objectFit = "contain";
-          existingInjected.style.verticalAlign = "middle";
+        if (!useInlineSvg && tag === "img") {
+          if (existingInjected.getAttribute("src") !== info.logoDataUri) {
+            existingInjected.setAttribute("src", info.logoDataUri);
+          }
+          if (info.kind) existingInjected.setAttribute("data-agy-model-logo", info.kind);
+          if (existingInjected.style) {
+            existingInjected.style.display = "inline-block";
+            existingInjected.style.marginLeft = "0";
+            existingInjected.style.marginRight = "4px";
+            existingInjected.style.flexShrink = "0";
+            existingInjected.style.objectFit = "contain";
+            existingInjected.style.verticalAlign = "middle";
+          }
+          placeOrchIconBeforeLabel(containerEl, existingInjected, hiddenSvg || null);
+          return;
         }
-        placeOrchIconBeforeLabel(containerEl, existingInjected, hiddenSvg || null);
-        return;
+        existingInjected.remove();
       }
       const svgs = Array.from(containerEl.querySelectorAll?.("svg") || []);
       const candidateSvg = svgs.find(
@@ -8594,24 +8620,39 @@
       const labelEl = findOrchLabelAnchor(containerEl);
       if ((!candidateSvg || !candidateSvg.parentNode) && !labelEl) return;
       if (typeof document.createElement !== "function") return;
-      const img = document.createElement("img");
-      img.setAttribute("src", info.logoDataUri);
-      img.setAttribute("data-agy-orch-family-icon", "1");
-      if (info.kind) img.setAttribute("data-agy-model-logo", info.kind);
-      img.setAttribute("aria-hidden", "true");
-      img.setAttribute("alt", "");
-      img.setAttribute("width", "14");
-      img.setAttribute("height", "14");
-      img.setAttribute("draggable", "false");
-      img.className = "shrink-0 select-none agy-orch-family-icon";
-      img.style.cssText =
-        "display:inline-block;width:14px;height:14px;object-fit:contain;flex-shrink:0;margin-left:0;margin-right:4px;vertical-align:middle;";
+      let iconEl;
+      if (useInlineSvg) {
+        iconEl = document.createElement("span");
+        iconEl.setAttribute("data-agy-orch-family-icon", "1");
+        iconEl.setAttribute("data-agy-orch-svg-key", svgKey);
+        if (info.kind) iconEl.setAttribute("data-agy-model-logo", info.kind);
+        iconEl.setAttribute("aria-hidden", "true");
+        iconEl.className = "shrink-0 select-none agy-orch-family-icon";
+        iconEl.style.cssText =
+          "display:inline-flex;width:14px;height:14px;align-items:center;justify-content:center;flex-shrink:0;margin-left:0;margin-right:4px;vertical-align:middle;";
+        iconEl.innerHTML = typeof uniqueLogoSvg === "function" ? uniqueLogoSvg(info.logoSvg) : info.logoSvg;
+      } else {
+        iconEl = document.createElement("img");
+        iconEl.decoding = "sync";
+        iconEl.loading = "eager";
+        iconEl.setAttribute("src", info.logoDataUri);
+        iconEl.setAttribute("data-agy-orch-family-icon", "1");
+        if (info.kind) iconEl.setAttribute("data-agy-model-logo", info.kind);
+        iconEl.setAttribute("aria-hidden", "true");
+        iconEl.setAttribute("alt", "");
+        iconEl.setAttribute("width", "14");
+        iconEl.setAttribute("height", "14");
+        iconEl.setAttribute("draggable", "false");
+        iconEl.className = "shrink-0 select-none agy-orch-family-icon";
+        iconEl.style.cssText =
+          "display:inline-block;width:14px;height:14px;object-fit:contain;flex-shrink:0;margin-left:0;margin-right:4px;vertical-align:middle;";
+      }
       if (candidateSvg) {
         candidateSvg.setAttribute?.("data-agy-hidden-orig-icon", "1");
         if (candidateSvg.style) candidateSvg.style.display = "none";
         hideOrigIconWrappers(candidateSvg, containerEl);
       }
-      placeOrchIconBeforeLabel(containerEl, img, candidateSvg || null);
+      placeOrchIconBeforeLabel(containerEl, iconEl, candidateSvg || null);
     };
 
     // Mutate only Text.nodeValue in place so React never throws removeChild on unmount/rerender.
@@ -18391,7 +18432,10 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
         if (needDropdown && needUsage) break;
       }
-      if (needDropdown) enhanceOpenModelDropdown();
+      if (needDropdown) {
+        enhanceOpenModelDropdown();
+        syncComposerModelTriggerLabel();
+      }
       if (needUsage) enhanceOpenUsagePopup();
     });
     popupInstantObserver.observe(document.body, { childList: true, subtree: true });
