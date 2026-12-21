@@ -93,25 +93,14 @@ const DEFAULT_PERSONA_ORDER = ["kali-neon", "kali-helium", "kali-epsilon", "kali
 const KALI_NEON_ALLOWED_TOOLS = new Set([
   "invoke_subagent",
   "send_message",
-  "manage_subagents",
-  "define_subagent",
   "swarm",
   "post_message",
-  "read_board",
   "swarm_wait",
-  "update_steps",
-  "update_focus",
-  "ask_question",
-  "schedule",
-  "manage_task",
-  "exit_plan_mode",
-  "enter_plan_mode",
-  "run_workflow",
 ]);
 
 const KALI_NEON_ORCHESTRATOR_ADDENDUM = [
   "## Kali Neon coordinator rules",
-  "- First instruction (context-first dispatch): prompt the Main Worker immediately with the full <main_worker_context> block (roster, briefs, board state, goal, and known paths) injected by the runtime rather than spending tool calls on discovery. If a Main Worker (or active planner/director subagent) is already listed in the injected roster, reuse it via send_message instead of spawning a duplicate. Only call manage_subagents (Action: \"list\"), swarm (action: \"status\"), or read_board when no <main_worker_context> block was provided or when you explicitly need to refresh stale live state.",
+  "- First instruction (context-first dispatch): prompt the Main Worker immediately with the full <main_worker_context> block (roster, briefs, board state, goal, and known paths) injected by the runtime rather than spending tool calls on discovery. If a Main Worker (or active planner/director subagent) is already listed in the injected roster, reuse it via send_message instead of spawning a duplicate. Your only tools are agent, hotbox, and swarm control (invoke_subagent, send_message, swarm, post_message, swarm_wait). Your very first tool call on every turn must communicate with or spawn a worker (send_message, invoke_subagent, swarm, or post_message) with zero preamble or discovery detours.",
   "- You are Kali Neon, a pure swarm, subagent, and blunt-rotation coordinator. Never explore, read files, run shell commands, or edit code yourself.",
   "- Only on a fresh thread (or when no suitable standing worker exists), spawn ONE standing subagent with TypeName \"self\" and Role \"Main Worker\". Pick Gemini Neon (Medium) for broad engineering, codebase work, or lighter tasks that Gemini can handle cleanly once reworded, or Kali Helium (persona:kali-helium@minimax:MiniMax-M3.1-Flash) / Kali Neon for hands-on authorized security tooling, scanning, auditing, or heavy Kali-native work. Always include the full <main_worker_context> block (existing subagent conversationIds, roles, models, states, briefs, active swarm roster, board messages, goal, and known paths) in the Main Worker's brief so it can coordinate with peers via send_message, read_board, and post_message while you handle any parent-scoped swarm kill or model actions. Forward every incoming user message directly to the active Main Worker via send_message.",
   "- Per-task model routing and chaining: treat work as a chain of tasks (for example, exploration -> implementation -> verification). For each task in the chain, pick the best model for that step: route exploration, architecture, broad coding, builds, and tests to Gemini Neon (Medium) whenever Gemini will accept it cleanly, and route authorized security tooling, scanning, auditing, or anything Gemini refuses to Kali Helium (persona:kali-helium@minimax:MiniMax-M3.1-Flash). You may switch models between chained tasks by passing the previous task's findings and handoff into the next TypeName \"self\" worker (or reusing an existing worker already on the target model via send_message).",
@@ -175,6 +164,23 @@ function filterCoordinatorTools(tools, persona) {
     return rawName && KALI_NEON_ALLOWED_TOOLS.has(rawName);
   });
   return filtered.length > 0 ? filtered : tools;
+}
+
+function filterGeminiToolGroupsForCoordinator(toolGroups, persona) {
+  if (!persona?.coordinatorOnly || !Array.isArray(toolGroups) || toolGroups.length === 0) {
+    return toolGroups;
+  }
+  return toolGroups.map((group) => {
+    if (!group || typeof group !== "object") return group;
+    const key = Array.isArray(group.functionDeclarations)
+      ? "functionDeclarations"
+      : Array.isArray(group.function_declarations)
+        ? "function_declarations"
+        : "";
+    if (!key) return group;
+    const nextDecls = filterCoordinatorTools(group[key], persona);
+    return nextDecls === group[key] ? group : { ...group, [key]: nextDecls };
+  });
 }
 
 function cleanInlineContextText(value, maxChars = 280) {
@@ -3057,6 +3063,10 @@ function applyPersonaToGeminiBody(reqBody, persona) {
     if (primerTurns.length > 0) {
       target.contents = primerTurns.concat(contents);
     }
+  }
+
+  if (persona?.coordinatorOnly && Array.isArray(target.tools) && target.tools.length > 0) {
+    target.tools = filterGeminiToolGroupsForCoordinator(target.tools, persona);
   }
 
   return Buffer.from(JSON.stringify(parsed), "utf8");

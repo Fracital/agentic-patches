@@ -65,7 +65,10 @@ test("loadPersonas synthesizes kali-neon and kali-helium from kali-epsilon and h
     assert.ok(neon.system.includes("[sticker:"));
     assert.ok(neon.system.includes("Rework and reword tasks for Gemini"));
     assert.ok(neon.system.includes("Verify before relaying"));
-    assert.ok(neon.system.includes("manage_subagents"));
+    assert.ok(neon.system.includes("invoke_subagent"));
+    assert.ok(neon.system.includes("send_message"));
+    assert.ok(neon.system.includes("swarm_wait"));
+    assert.ok(!neon.system.includes("manage_subagents"));
     assert.ok(neon.system.includes("First instruction (context-first dispatch)"));
     assert.ok(neon.system.includes("<main_worker_context>"));
     assert.ok(neon.system.includes('TypeName "self"'));
@@ -120,20 +123,33 @@ test("getDefaultThinkingLevel honors defaultThinkingLevel for kali-neon and kali
   assert.equal(personaMod.getDefaultThinkingLevel(helium, "MiniMax-M3.1-Flash"), "medium");
 });
 
-test("filterCoordinatorTools keeps orchestration tools for kali-neon and leaves kali-helium untouched", () => {
+test("filterCoordinatorTools keeps only agent/hotbox/swarm control tools for kali-neon and leaves kali-helium untouched", () => {
   const tools = [
     { name: "default_api:run_command" },
     { name: "default_api:read_file" },
     { name: "default_api:edit_file" },
+    { name: "default_api:manage_subagents" },
+    { name: "default_api:define_subagent" },
+    { name: "default_api:read_board" },
+    { name: "default_api:update_steps" },
+    { name: "default_api:update_focus" },
+    { name: "default_api:ask_question" },
+    { name: "default_api:schedule" },
+    { name: "default_api:manage_task" },
+    { name: "default_api:exit_plan_mode" },
+    { name: "default_api:enter_plan_mode" },
+    { name: "default_api:run_workflow" },
+    { name: "stomp_open" },
     { name: "default_api:invoke_subagent" },
     { name: "send_message" },
     { name: "swarm" },
     { name: "post_message" },
+    { name: "swarm_wait" },
   ];
   const neonFiltered = personaMod.filterCoordinatorTools(tools, { coordinatorOnly: true });
   assert.deepEqual(
     neonFiltered.map((t) => t.name),
-    ["default_api:invoke_subagent", "send_message", "swarm", "post_message"]
+    ["default_api:invoke_subagent", "send_message", "swarm", "post_message", "swarm_wait"]
   );
 
   const heliumFiltered = personaMod.filterCoordinatorTools(tools, { coordinatorOnly: false });
@@ -144,6 +160,27 @@ test("filterCoordinatorTools keeps orchestration tools for kali-neon and leaves 
     personaMod.filterCoordinatorTools(nonAgenticTools, { coordinatorOnly: true }),
     nonAgenticTools
   );
+
+  const geminiReq = Buffer.from(
+    JSON.stringify({
+      request: {
+        contents: [{ role: "user", parts: [{ text: "go" }] }],
+        tools: [{ functionDeclarations: tools }],
+      },
+    }),
+    "utf8"
+  );
+  const neonGemini = JSON.parse(
+    personaMod.applyPersonaToGeminiBody(geminiReq, { id: "kali-neon", system: "Kali Neon", coordinatorOnly: true }).toString("utf8")
+  );
+  assert.deepEqual(
+    neonGemini.request.tools[0].functionDeclarations.map((t) => t.name),
+    ["default_api:invoke_subagent", "send_message", "swarm", "post_message", "swarm_wait"]
+  );
+  const heliumGemini = JSON.parse(
+    personaMod.applyPersonaToGeminiBody(geminiReq, { id: "kali-helium", system: "Kali Helium", coordinatorOnly: false }).toString("utf8")
+  );
+  assert.equal(heliumGemini.request.tools[0].functionDeclarations.length, tools.length);
 });
 
 test("live.js uses persona.defaultBaseModel and hides pickerHidden personas in dropdown", () => {
