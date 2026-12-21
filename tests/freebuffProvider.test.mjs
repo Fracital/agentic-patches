@@ -222,6 +222,10 @@ test("live.js and index.mjs wire Freebuff catalog card, sign-in modal, and runti
   assert.match(liveJs, /\[data-testid="model-selector-item"\]/);
   assert.match(liveJs, /if \(prevConvId === "" && !tv\)/);
   assert.match(liveJs, /clickNonOrchestratorSelectFallback\(popEl\)/);
+  assert.match(liveJs, /let popupInstantObserver = null;/);
+  assert.match(liveJs, /queueMicrotask\(\(\) => \{ enhanceOpenModelDropdown\(\); enhanceOpenUsagePopup\(\); \}\);/);
+  const liveCss = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.css"), "utf8");
+  assert.match(liveCss, /\[data-testid="model-quota-panel"\] \.overflow-y-auto\.custom-scrollbar > :not\(\.agy-usage-matrix\)/);
   const proxyJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/accountProxy.js"), "utf8");
   assert.match(proxyJs, /pSettings\.pendingNewThreadVariant\?\.activeVariantId/);
 });

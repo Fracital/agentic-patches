@@ -7213,7 +7213,9 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
   min-width: 0;
 }
 
-[data-testid="model-quota-panel"] :has(> .agy-usage-matrix) > :not(.agy-usage-matrix) {
+[data-testid="model-quota-panel"] :has(> .agy-usage-matrix) > :not(.agy-usage-matrix),
+[data-testid="model-quota-panel"] .overflow-y-auto.custom-scrollbar > :not(.agy-usage-matrix):not(.agy-menu-usage-loading),
+[data-testid="model-quota-panel"] .flex.flex-col.gap-1 > :not(.agy-usage-matrix):not(.agy-menu-usage-loading) {
   display: none !important;
 }
 

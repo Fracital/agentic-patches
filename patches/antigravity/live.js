@@ -10084,7 +10084,21 @@
     if (!cachedProvidersState) {
       void ensureProvidersStateLoaded().then(() => enhanceOpenUsagePopup());
     }
-    if (!cachedPersonaState && !cachedProvidersState && !latestStatus) return;
+    if (!cachedPersonaState && !cachedProvidersState && !latestStatus) {
+      for (const panel of nativePanels) {
+        const listContainer =
+          panel.querySelector('.overflow-y-auto.custom-scrollbar') ||
+          panel.querySelector('.flex.flex-col.gap-1') ||
+          panel;
+        if (!listContainer.querySelector(".agy-menu-usage-loading") && !listContainer.querySelector(".agy-usage-matrix")) {
+          const loading = document.createElement("div");
+          loading.className = "agy-menu-usage-loading";
+          loading.textContent = "Loading usage...";
+          listContainer.appendChild(loading);
+        }
+      }
+      return;
+    }
 
     const accounts = Array.isArray(cachedPersonaState?.accounts)
       ? cachedPersonaState.accounts.filter((a) => a && typeof a === "object")
@@ -10554,10 +10568,8 @@
       }
 
       if (matrix.childElementCount > 0) {
-        if (panel.getAttribute("data-agy-usage-host") === "sidebar-menu") {
-          for (const placeholder of panel.querySelectorAll(".agy-menu-usage-loading")) {
-            placeholder.remove();
-          }
+        for (const placeholder of panel.querySelectorAll(".agy-menu-usage-loading")) {
+          placeholder.remove();
         }
         listContainer.appendChild(matrix);
         if (panel.getAttribute("data-agy-usage-host") === "sidebar-menu") {
@@ -18347,12 +18359,43 @@ html.agy-custom-theme-active .agy-btn-primary {
     );
     if (!relevant) return;
     clearModelPickerTimers();
+    queueMicrotask(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); });
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); });
+    }
     modelPickerTimers.push(
       setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 60),
       setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 180)
     );
   };
   document.addEventListener("click", onModelPickerClick, true);
+
+  let popupInstantObserver = null;
+  if (typeof MutationObserver === "function" && document.body) {
+    const MODEL_PICKER_SEL =
+      '[data-testid="model-selector-scroll-container"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"]';
+    const USAGE_PANEL_SEL = '[data-testid="model-quota-panel"]';
+    popupInstantObserver = new MutationObserver((mutations) => {
+      let needDropdown = false;
+      let needUsage = false;
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (!node || node.nodeType !== 1) continue;
+          if (!needDropdown && (node.matches?.(MODEL_PICKER_SEL) || node.querySelector?.(MODEL_PICKER_SEL))) {
+            needDropdown = true;
+          }
+          if (!needUsage && (node.matches?.(USAGE_PANEL_SEL) || node.querySelector?.(USAGE_PANEL_SEL))) {
+            needUsage = true;
+          }
+          if (needDropdown && needUsage) break;
+        }
+        if (needDropdown && needUsage) break;
+      }
+      if (needDropdown) enhanceOpenModelDropdown();
+      if (needUsage) enhanceOpenUsagePopup();
+    });
+    popupInstantObserver.observe(document.body, { childList: true, subtree: true });
+  }
 
   function hydrateConfigAppearance(cfg, { forceTheme = false } = {}) {
     if (cfg?.theme && typeof cfg.theme === "object") {
