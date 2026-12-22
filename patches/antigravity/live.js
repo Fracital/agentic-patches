@@ -11131,6 +11131,12 @@
     const actions = document.createElement("div");
     actions.className = "agy-opencode-actions";
 
+    const transportBtn = document.createElement("button");
+    transportBtn.type = "button";
+    transportBtn.className = "agy-btn agy-btn--subtle agy-opencode-action-btn";
+    transportBtn.setAttribute("data-agy-freebuff-transport", "1");
+    transportBtn.textContent = "Direct API";
+
     const refreshBtn = document.createElement("button");
     refreshBtn.type = "button";
     refreshBtn.className = "agy-btn agy-btn--subtle agy-opencode-action-btn";
@@ -11146,6 +11152,7 @@
     clearBtn.className = "agy-btn agy-btn--subtle agy-opencode-action-btn";
     clearBtn.textContent = "Clear";
 
+    actions.appendChild(transportBtn);
     actions.appendChild(refreshBtn);
     actions.appendChild(top5Btn);
     actions.appendChild(clearBtn);
@@ -11218,12 +11225,19 @@
       const fb = cachedProvidersState?.freebuff || cachedPersonaState?.providers?.freebuff;
       const source = fb?.catalogSource === "server" ? "live catalog" : "fallback catalog";
       const fbUsage = fb?.usage || null;
+      const fbTransport = fb?.transport === "cli" ? "cli" : "direct";
+      const fbCli = fb?.cli || null;
+      transportBtn.textContent = fbTransport === "cli" ? "CLI Session" : "Direct API";
+      const cliVerLabel = fbCli?.installed ? `freebuff ${fbCli.version || "installed"}` : "freebuff CLI not found";
+      const cliAuthLabel = fbCli?.signedIn ? `signed in (${fbCli.email || "CLI"})` : "not signed in";
+      transportBtn.title = `Route: ${fbTransport === "cli" ? "CLI Session (live credentials)" : "Direct API (fast route)"} | ${cliVerLabel}, ${cliAuthLabel}. Click to switch.`;
+      const routeLabel = fbTransport === "cli" ? "CLI session" : "Direct API";
       statusPill.textContent = fbUsage?.authExpired ? "Re-sign in" : `${enabledSet.size} on`;
       summary.textContent = fbUsage?.authExpired
-        ? `${models.length} models (${source}; token expired, re-sign in under Accounts)`
+        ? `${models.length} models (${source}; ${routeLabel}; token expired, re-sign in under Accounts)`
         : fb?.connected
-          ? `${models.length} models (${source}${fbUsage?.daily ? ` · ${fbUsage.daily.remaining}/${fbUsage.daily.limit} FB left` : ""})`
-          : `${models.length} models (${source}; sign in to call)`;
+          ? `${models.length} models (${source}; ${routeLabel}${fbUsage?.daily ? ` · ${fbUsage.daily.remaining}/${fbUsage.daily.limit} FB left` : ""})`
+          : `${models.length} models (${source}; ${routeLabel}; sign in to call)`;
 
       const q = String(filterQuery || "").trim().toLowerCase();
       const filtered = q
@@ -11294,12 +11308,31 @@
       filterQuery = filterInput.value || "";
       renderList();
     });
+    transportBtn.addEventListener("click", async () => {
+      const fb = cachedProvidersState?.freebuff || cachedPersonaState?.providers?.freebuff;
+      const nextMode = fb?.transport === "cli" ? "direct" : "cli";
+      transportBtn.disabled = true;
+      try {
+        const res = await personaApiFetch("/_agy/providers/freebuff/transport", {
+          method: "POST",
+          body: { transport: nextMode },
+        });
+        if (res?.freebuff) cachedProvidersState = res;
+        renderList();
+        if (accountsTabActive) renderAccountsViewContent(true);
+      } catch {} finally {
+        transportBtn.disabled = false;
+      }
+    });
     refreshBtn.addEventListener("click", async () => {
       refreshBtn.disabled = true;
       try {
         const res = await personaApiFetch("/_agy/providers/freebuff/refresh-catalog", { method: "POST" });
         if (res?.freebuff) cachedProvidersState = res;
+        const usageRes = await personaApiFetch("/_agy/providers/freebuff/usage", { method: "POST" }).catch(() => null);
+        if (usageRes?.freebuff) cachedProvidersState = usageRes;
         renderList();
+        if (accountsTabActive) renderAccountsViewContent(true);
       } catch {} finally {
         refreshBtn.disabled = false;
       }

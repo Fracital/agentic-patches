@@ -1731,6 +1731,7 @@ const DEFAULT_AGENTIC_CONFIG = {
     opencodeFreeModelsEnabled: false,
     opencodeEnabledModels: [],
     freebuffEnabledModels: [],
+    freebuffTransport: "direct",
   },
 };
 
@@ -3581,6 +3582,7 @@ class AccountProxyManager {
           : {}),
         opencodeEnabledModels: normalizeOpencodeEnabledModels(saved?.personaMod?.opencodeEnabledModels),
         freebuffEnabledModels: freebuffProvider.normalizeFreebuffEnabledModels(saved?.personaMod?.freebuffEnabledModels),
+        freebuffTransport: freebuffProvider.normalizeFreebuffTransport(saved?.personaMod?.freebuffTransport),
       },
     };
   }
@@ -3690,6 +3692,9 @@ class AccountProxyManager {
       }
       if (Object.prototype.hasOwnProperty.call(patchPm, "freebuffEnabledModels")) {
         patchPm.freebuffEnabledModels = freebuffProvider.normalizeFreebuffEnabledModels(patchPm.freebuffEnabledModels);
+      }
+      if (Object.prototype.hasOwnProperty.call(patchPm, "freebuffTransport")) {
+        patchPm.freebuffTransport = freebuffProvider.normalizeFreebuffTransport(patchPm.freebuffTransport);
       }
       Object.assign(nextPm, patchPm);
       nextPm.threadVariants = personaMod.pruneThreadVariants(mergedThreads, 200);
@@ -5676,6 +5681,11 @@ class AccountProxyManager {
     return this.opencodeProviderManager;
   }
 
+  getFreebuffTransport() {
+    const cfg = this.getAgenticConfig();
+    return freebuffProvider.normalizeFreebuffTransport(cfg?.personaMod?.freebuffTransport);
+  }
+
   getFreebuffProviderManager() {
     this.resetPersonaManagersIfReloaded();
     if (!this.freebuffProviderManager) {
@@ -5683,6 +5693,7 @@ class AccountProxyManager {
         storePath: path.join(getAgenticConfigDir(), "freebuff-accounts.json"),
         deviceKeyPath: path.join(getAgenticConfigDir(), "freebuff-device-key.json"),
         statePath: path.join(getAgenticConfigDir(), "freebuff-state.json"),
+        transport: this.getFreebuffTransport(),
       });
     }
     return this.freebuffProviderManager;
@@ -6338,7 +6349,7 @@ class AccountProxyManager {
       if (earlyPath === "/_agy/providers/freebuff/accounts/import-cli" && req.method === "POST") {
         const fbMgr = this.getFreebuffProviderManager();
         fbMgr.importFromCliCredentials();
-        await fbMgr.refreshCatalog().catch(() => {});
+        await Promise.allSettled([fbMgr.refreshCatalog(), fbMgr.fetchAllUsage({ force: true })]);
         sendJson(200, this.buildProvidersStatePayload());
         return;
       }
@@ -6346,8 +6357,27 @@ class AccountProxyManager {
         const fbMgr = this.getFreebuffProviderManager();
         const apiKey = String(body.apiKey || body.token || "").trim();
         fbMgr.addAccount({ label: body.label, apiKey, baseUrl: body.baseUrl, setActive: true });
-        await fbMgr.refreshCatalog().catch(() => {});
+        await Promise.allSettled([fbMgr.refreshCatalog(), fbMgr.fetchAllUsage({ force: true })]);
         sendJson(200, this.buildProvidersStatePayload());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/freebuff/transport" && (req.method === "POST" || req.method === "GET")) {
+        const fbMgr = this.getFreebuffProviderManager();
+        if (req.method === "POST") {
+          const nextMode = freebuffProvider.normalizeFreebuffTransport(body?.transport || body?.mode);
+          fbMgr.setTransport(nextMode);
+          this.saveAgenticConfig({ personaMod: { freebuffTransport: nextMode } });
+          if (fbMgr.getRawAccount()) {
+            await Promise.allSettled([fbMgr.refreshCatalog(), fbMgr.fetchAllUsage({ force: true })]);
+          }
+        }
+        const providersState = this.buildProvidersStatePayload();
+        sendJson(200, {
+          ok: true,
+          ...providersState,
+          transport: providersState.freebuff?.transport || fbMgr.getTransport(),
+          cli: providersState.freebuff?.cli || fbMgr.getCliStatus(),
+        });
         return;
       }
       if (earlyPath === "/_agy/providers/freebuff/refresh-catalog" && (req.method === "POST" || req.method === "GET")) {

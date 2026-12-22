@@ -1,5 +1,6 @@
 "use strict";
 
+const { execFileSync } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -38,6 +39,9 @@ const FREEBUFF_CLI_CLAIM_PREFIX = "cli:";
 const FREEBUFF_CATALOG_CLIENT_CLI = "cli";
 const FREEBUFF_CLI_VERSION = "0.2.39";
 const FREEBUFF_CATALOG_STALE_ERROR = "freebuff_catalog_stale";
+const FREEBUFF_TRANSPORT_MODES = ["direct", "cli"];
+const FREEBUFF_CLI_HEADLESS_REASON =
+  "Official freebuff CLI (0.2.39) only supports interactive TUI, login, doctor, and /import; no headless prompt flag exists.";
 
 // Compiled fallback rows mirror common/src/constants/freebuff-models.ts so the
 // catalog view stays useful before sign-in or when the server is unreachable.
@@ -285,6 +289,12 @@ function normalizeFreebuffEnabledModels(raw) {
   return out;
 }
 
+function normalizeFreebuffTransport(raw) {
+  const clean = String(raw || "").trim().toLowerCase();
+  if (clean === "cli" || clean === "cli-session") return "cli";
+  return "direct";
+}
+
 function normalizeCatalogRow(row) {
   if (!row || typeof row !== "object") return null;
   const key = String(row.key || row.id || "").trim();
@@ -309,7 +319,31 @@ function normalizeCatalogRow(row) {
   };
 }
 
-function readFreebuffCliCredentials(credPath = null) {
+function getDefaultFreebuffCliCredentialsPath() {
+  if (process.env.FREEBUFF_CONFIG_DIR) {
+    return path.join(process.env.FREEBUFF_CONFIG_DIR, "credentials.json");
+  }
+  return path.join(os.homedir(), ".config", "manicode", "credentials.json");
+}
+
+function readFreebuffKeychainToken(credentialsPath, execFileSyncImpl = execFileSync) {
+  if (!credentialsPath || typeof execFileSyncImpl !== "function") return "";
+  try {
+    const out = execFileSyncImpl(
+      "secret-tool",
+      ["lookup", "service", "freebuff-cli", "name", credentialsPath],
+      { encoding: "utf8", timeout: 1500, stdio: ["ignore", "pipe", "ignore"] }
+    );
+    return String(out || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+function readFreebuffCliCredentials(
+  credPath = null,
+  { resolveKeychain = true, execFileSyncImpl = execFileSync } = {}
+) {
   const home = os.homedir();
   const candidates = credPath
     ? [credPath]
@@ -332,25 +366,119 @@ function readFreebuffCliCredentials(credPath = null) {
         email: String(parsed.email || ""),
         name: String(parsed.name || ""),
         userId: String(parsed.id || ""),
+        fingerprintId: String(parsed.fingerprintId || ""),
+        tokenStore: String(parsed.tokenStore || "file"),
+        credentialsPath: file,
         source: file,
       };
     }
-    const preferred = parsed.default || Object.values(parsed).find((v) => v && typeof v === "object" && v.authToken);
-    if (preferred && typeof preferred === "object" && String(preferred.authToken || "").trim()) {
-      return {
-        apiKey: String(preferred.authToken).trim(),
-        email: String(preferred.email || ""),
-        name: String(preferred.name || ""),
-        userId: String(preferred.id || ""),
-        source: file,
-      };
+    const preferred =
+      parsed.default ||
+      Object.values(parsed).find(
+        (v) => v && typeof v === "object" && (v.authToken || v.tokenStore === "keychain")
+      );
+    if (preferred && typeof preferred === "object") {
+      let token = String(preferred.authToken || "").trim();
+      const tokenStore = String(preferred.tokenStore || (token ? "file" : "none"));
+      if (!token && tokenStore === "keychain" && resolveKeychain) {
+        token = readFreebuffKeychainToken(file, execFileSyncImpl);
+      }
+      if (token) {
+        return {
+          apiKey: token,
+          email: String(preferred.email || ""),
+          name: String(preferred.name || ""),
+          userId: String(preferred.id || ""),
+          fingerprintId: String(preferred.fingerprintId || ""),
+          tokenStore,
+          credentialsPath: file,
+          source: tokenStore === "keychain" ? `keychain:${file}` : file,
+        };
+      }
     }
   }
   const envKey = String(process.env.CODEBUFF_API_KEY || "").trim();
   if (envKey) {
-    return { apiKey: envKey, email: "", name: "", userId: "", source: "CODEBUFF_API_KEY" };
+    return {
+      apiKey: envKey,
+      email: "",
+      name: "",
+      userId: "",
+      fingerprintId: "",
+      tokenStore: "env",
+      credentialsPath: getDefaultFreebuffCliCredentialsPath(),
+      source: "CODEBUFF_API_KEY",
+    };
   }
   return null;
+}
+
+function detectFreebuffCli({
+  execFileSyncImpl = execFileSync,
+  cliCredentialsPath = null,
+  binaryPathOverride = "",
+} = {}) {
+  const defaultCredsPath = cliCredentialsPath || getDefaultFreebuffCliCredentialsPath();
+  let binaryPath = String(binaryPathOverride || process.env.FREEBUFF_BIN || "").trim();
+  if (!binaryPath && typeof execFileSyncImpl === "function") {
+    const knownCandidates = [
+      path.join(os.homedir(), ".local", "opt", "node", "bin", "freebuff"),
+      path.join(os.homedir(), ".local", "bin", "freebuff"),
+      "/usr/local/bin/freebuff",
+    ];
+    for (const candidate of knownCandidates) {
+      try {
+        if (fs.existsSync(candidate)) {
+          binaryPath = candidate;
+          break;
+        }
+      } catch {}
+    }
+    if (!binaryPath) {
+      try {
+        binaryPath = String(
+          execFileSyncImpl("which", ["freebuff"], {
+            encoding: "utf8",
+            timeout: 1500,
+            stdio: ["ignore", "pipe", "ignore"],
+          }) || ""
+        ).trim();
+      } catch {
+        binaryPath = "";
+      }
+    }
+  }
+  let version = "";
+  if (binaryPath && typeof execFileSyncImpl === "function") {
+    try {
+      const rawVer = String(
+        execFileSyncImpl(binaryPath, ["--version"], {
+          encoding: "utf8",
+          timeout: 4000,
+          stdio: ["ignore", "pipe", "ignore"],
+        }) || ""
+      ).trim();
+      const lines = rawVer.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const semverLine = [...lines].reverse().find((l) => /^\d+\.\d+\.\d+/.test(l));
+      version = semverLine || lines[lines.length - 1] || "";
+    } catch {
+      version = "";
+    }
+  }
+  const creds = readFreebuffCliCredentials(cliCredentialsPath, { execFileSyncImpl });
+  return {
+    installed: Boolean(binaryPath),
+    binaryPath: binaryPath || "",
+    version,
+    credentialsPath: creds?.credentialsPath || defaultCredsPath,
+    signedIn: Boolean(creds?.apiKey),
+    email: creds?.email || "",
+    name: creds?.name || "",
+    userId: creds?.userId || "",
+    tokenStore: creds?.tokenStore || (creds?.apiKey ? "file" : "none"),
+    headlessSupported: false,
+    headlessReason: FREEBUFF_CLI_HEADLESS_REASON,
+  };
 }
 
 class FreebuffDeviceSigner {
@@ -483,7 +611,10 @@ function createFreebuffProviderManager({
   deviceKeyPath,
   statePath = "",
   cliCredentialsPath = null,
+  cliBinaryPath = "",
+  transport = "direct",
   fetchImpl = fetch,
+  execFileSyncImpl = execFileSync,
   now = () => Date.now(),
 } = {}) {
   const cfgDir = path.join(os.homedir(), ".config", "agentic-patches");
@@ -500,6 +631,9 @@ function createFreebuffProviderManager({
   const activeRuns = new Map();
   const inFlightRuns = new Map();
   let activeLogin = null;
+  let activeTransport = normalizeFreebuffTransport(transport);
+  let cachedCliProbe = null;
+  let cachedCliProbeAtMs = 0;
 
   function loadPersistedState() {
     const parsed = readJsonOrNull(resolvedStatePath);
@@ -542,6 +676,9 @@ function createFreebuffProviderManager({
         }
       }
     }
+    if (typeof parsed.transport === "string" && parsed.transport.trim()) {
+      activeTransport = normalizeFreebuffTransport(parsed.transport);
+    }
   }
 
   function savePersistedState() {
@@ -578,6 +715,7 @@ function createFreebuffProviderManager({
       writeJsonAtomic0600(resolvedStatePath, {
         version: 1,
         updatedAtMs: curNow,
+        transport: activeTransport,
         sessions,
         catalogs,
         lastGoodUsage,
@@ -616,6 +754,62 @@ function createFreebuffProviderManager({
     return `fb_${crypto.createHash("md5").update(seed).digest("hex").slice(0, 12)}`;
   }
 
+  function getCliStatus({ force = false } = {}) {
+    const curNow = now();
+    if (force || !cachedCliProbe || curNow - cachedCliProbeAtMs > 60_000) {
+      cachedCliProbe = detectFreebuffCli({
+        execFileSyncImpl,
+        cliCredentialsPath,
+        binaryPathOverride: cliBinaryPath,
+      });
+      cachedCliProbeAtMs = curNow;
+    } else {
+      // Re-check credentials file cheaply without spawning the CLI binary.
+      const creds = readFreebuffCliCredentials(cliCredentialsPath, { execFileSyncImpl });
+      cachedCliProbe = {
+        ...cachedCliProbe,
+        credentialsPath: creds?.credentialsPath || cachedCliProbe.credentialsPath,
+        signedIn: Boolean(creds?.apiKey),
+        email: creds?.email || "",
+        name: creds?.name || "",
+        userId: creds?.userId || "",
+        tokenStore: creds?.tokenStore || (creds?.apiKey ? "file" : "none"),
+      };
+    }
+    return cachedCliProbe;
+  }
+
+  function getTransport() {
+    return activeTransport;
+  }
+
+  function setTransport(mode) {
+    activeTransport = normalizeFreebuffTransport(mode);
+    savePersistedState();
+    return activeTransport;
+  }
+
+  function getLiveCliAccount() {
+    const creds = readFreebuffCliCredentials(cliCredentialsPath, { execFileSyncImpl });
+    if (!creds || !creds.apiKey) return null;
+    const id = makeAccountId(creds.apiKey, creds.email, creds.userId);
+    return {
+      id,
+      apiKey: creds.apiKey,
+      email: creds.email || "",
+      name: creds.name || "",
+      userId: creds.userId || "",
+      label: creds.name || creds.email || "Freebuff CLI",
+      baseUrl: FREEBUFF_DEFAULT_BASE_URL,
+      authMode: "cli-session",
+      inPool: true,
+      cooldownUntilMs: 0,
+      updatedAtMs: now(),
+      cliManaged: true,
+      credentialsSource: creds.source || "",
+    };
+  }
+
   function sanitizeAccount(acct, activeId) {
     const usage = usageCacheByAccount.get(acct.id) || null;
     return {
@@ -626,6 +820,8 @@ function createFreebuffProviderManager({
       userId: acct.userId || "",
       baseUrl: normalizeBaseUrl(acct.baseUrl),
       authMode: acct.authMode || "api-key",
+      cliManaged: Boolean(acct.cliManaged),
+      credentialsSource: acct.credentialsSource || "",
       inPool: acct.inPool !== false,
       active: acct.id === activeId,
       cooldownUntilMs: Number(acct.cooldownUntilMs) || 0,
@@ -741,11 +937,11 @@ function createFreebuffProviderManager({
     return acct ? usageCacheByAccount.get(acct.id) || null : null;
   }
 
-  async function fetchUsage(accountId = "", { force = false } = {}) {
-    const acct = getRawAccount(accountId);
+  async function fetchUsage(accountId = "", { force = false, allowCliFallback = true, accountOverride = null } = {}) {
+    const acct = accountOverride || getRawAccount(accountId);
     if (!acct) return null;
     const cached = usageCacheByAccount.get(acct.id);
-    if (!force && cached && now() - (cached.fetchedAtMs || 0) < 60_000) {
+    if (!force && !accountOverride && cached && now() - (cached.fetchedAtMs || 0) < 60_000) {
       return cached;
     }
     const baseUrl = normalizeBaseUrl(acct.baseUrl);
@@ -763,6 +959,22 @@ function createFreebuffProviderManager({
     if (!resp.ok) {
       const text = await resp.text().catch(() => "");
       const authExpired = resp.status === 401 || resp.status === 403;
+      if (authExpired && allowCliFallback) {
+        const cliAcct = getLiveCliAccount();
+        if (cliAcct && cliAcct.apiKey && cliAcct.apiKey !== acct.apiKey) {
+          const fallbackUsage = await fetchUsage(cliAcct.id, {
+            force: true,
+            allowCliFallback: false,
+            accountOverride: cliAcct,
+          }).catch(() => null);
+          if (fallbackUsage && !fallbackUsage.authExpired) {
+            usageCacheByAccount.set(acct.id, { ...fallbackUsage, viaCliFallback: true });
+            lastGoodUsageByAccount.set(acct.id, { ...fallbackUsage, viaCliFallback: true });
+            savePersistedState();
+            return usageCacheByAccount.get(acct.id);
+          }
+        }
+      }
       const errMsg = `Freebuff usage fetch failed (HTTP ${resp.status})`;
       const lastKnown = lastGoodUsageByAccount.get(acct.id) || null;
       const attemptMs = now();
@@ -853,9 +1065,18 @@ function createFreebuffProviderManager({
   async function fetchAllUsage({ force = false } = {}) {
     const store = readStore();
     const out = {};
+    const targets = store.accounts.slice();
+    const cliAcct = getLiveCliAccount();
+    if (cliAcct && !targets.some((a) => a.id === cliAcct.id)) {
+      targets.push(cliAcct);
+    }
     await Promise.allSettled(
-      store.accounts.map(async (acct) => {
-        const u = await fetchUsage(acct.id, { force });
+      targets.map(async (acct) => {
+        const useOverride = Boolean(acct.cliManaged);
+        const u = await fetchUsage(acct.id, {
+          force,
+          accountOverride: useOverride ? acct : null,
+        });
         if (u) out[acct.id] = u;
       })
     );
@@ -880,10 +1101,32 @@ function createFreebuffProviderManager({
 
   function listAccounts() {
     const store = readStore();
-    const activeId = store.activeId && store.accounts.some((a) => a.id === store.activeId)
-      ? store.activeId
-      : store.accounts[0]?.id || "";
-    const accounts = store.accounts.map((a) => sanitizeAccount(a, activeId));
+    const cliAcct = getLiveCliAccount();
+    const combinedRaw = store.accounts.slice();
+    if (cliAcct) {
+      const existingIdx = combinedRaw.findIndex((a) => a.id === cliAcct.id);
+      if (existingIdx >= 0) {
+        if (activeTransport === "cli") {
+          combinedRaw[existingIdx] = {
+            ...combinedRaw[existingIdx],
+            authMode: "cli-session",
+            cliManaged: true,
+            credentialsSource: cliAcct.credentialsSource,
+          };
+        }
+      } else {
+        combinedRaw.unshift(cliAcct);
+      }
+    }
+    let activeId = "";
+    if (activeTransport === "cli" && cliAcct) {
+      activeId = cliAcct.id;
+    } else if (store.activeId && combinedRaw.some((a) => a.id === store.activeId)) {
+      activeId = store.activeId;
+    } else {
+      activeId = combinedRaw[0]?.id || "";
+    }
+    const accounts = combinedRaw.map((a) => sanitizeAccount(a, activeId));
     const cat = getActiveCatalog(activeId);
     return {
       connected: accounts.some((a) => a.inPool !== false),
@@ -893,30 +1136,51 @@ function createFreebuffProviderManager({
       fetchId: cat.fetchId || "",
       catalogSource: cat.source || "fallback",
       refreshAtMs: Number(cat.refreshAtMs) || 0,
+      transport: activeTransport,
+      cli: getCliStatus(),
     };
   }
 
   function getRawAccount(accountId = "") {
     const store = readStore();
+    const cliAcct = getLiveCliAccount();
     if (accountId) {
-      return store.accounts.find((a) => a.id === accountId) || null;
+      if (activeTransport === "cli" && cliAcct && cliAcct.id === accountId) {
+        return cliAcct;
+      }
+      const stored = store.accounts.find((a) => a.id === accountId) || null;
+      if (stored) return stored;
+      if (cliAcct && cliAcct.id === accountId) return cliAcct;
+      return null;
+    }
+    if (activeTransport === "cli" && cliAcct) {
+      return cliAcct;
     }
     const active = store.accounts.find((a) => a.id === store.activeId && a.inPool !== false);
     if (active) return active;
-    return store.accounts.find((a) => a.inPool !== false) || store.accounts[0] || null;
+    return store.accounts.find((a) => a.inPool !== false) || store.accounts[0] || cliAcct || null;
   }
 
   function getReadyAccount(accountId = "") {
     const store = readStore();
+    const cliAcct = getLiveCliAccount();
     const curNow = now();
     const isReady = (a) => a && a.inPool !== false && (Number(a.cooldownUntilMs) || 0) <= curNow;
     if (accountId) {
+      if (activeTransport === "cli" && cliAcct && cliAcct.id === accountId) {
+        return cliAcct;
+      }
       const target = store.accounts.find((a) => a.id === accountId);
-      return isReady(target) ? target : null;
+      if (isReady(target)) return target;
+      if (cliAcct && cliAcct.id === accountId) return cliAcct;
+      return null;
+    }
+    if (activeTransport === "cli" && cliAcct) {
+      return cliAcct;
     }
     const active = store.accounts.find((a) => a.id === store.activeId && isReady(a));
     if (active) return active;
-    return store.accounts.find((a) => isReady(a)) || null;
+    return store.accounts.find((a) => isReady(a)) || cliAcct || null;
   }
 
   function getModelPrice(accountId, modelKey) {
@@ -1049,17 +1313,21 @@ function createFreebuffProviderManager({
       updatedAtMs: now(),
     };
     const idx = store.accounts.findIndex((a) => a.id === id || a.apiKey === cleanKey);
+    const targetId = idx >= 0 ? store.accounts[idx].id : entry.id;
     if (idx >= 0) {
-      const existingId = store.accounts[idx].id;
-      store.accounts[idx] = { ...store.accounts[idx], ...entry, id: existingId };
-      usageCacheByAccount.delete(existingId);
-      if (setActive || !store.activeId) store.activeId = existingId;
+      store.accounts[idx] = { ...store.accounts[idx], ...entry, id: targetId };
+      if (setActive || !store.activeId) store.activeId = targetId;
     } else {
       store.accounts.push(entry);
-      usageCacheByAccount.delete(entry.id);
-      if (setActive || !store.activeId) store.activeId = entry.id;
+      if (setActive || !store.activeId) store.activeId = targetId;
+    }
+    usageCacheByAccount.delete(targetId);
+    activeRuns.delete(targetId);
+    for (const k of Array.from(activeSessions.keys())) {
+      if (k.startsWith(`${targetId}|`)) activeSessions.delete(k);
     }
     writeStore(store);
+    savePersistedState();
     return listAccounts();
   }
 
@@ -1137,8 +1405,8 @@ function createFreebuffProviderManager({
     };
   }
 
-  async function refreshCatalog(accountId = "") {
-    const acct = getRawAccount(accountId);
+  async function refreshCatalog(accountId = "", { allowCliFallback = true, accountOverride = null } = {}) {
+    const acct = accountOverride || getRawAccount(accountId);
     if (!acct) {
       return getActiveCatalog("");
     }
@@ -1164,6 +1432,20 @@ function createFreebuffProviderManager({
       const errBody = await resp.json().catch(() => null);
       if (errBody?.error) {
         signer.forgetRegistration({ token: acct.apiKey, accountId: acct.userId, apiHost: baseUrl });
+      }
+      if ((resp.status === 401 || resp.status === 403) && allowCliFallback) {
+        const cliAcct = getLiveCliAccount();
+        if (cliAcct && cliAcct.apiKey && cliAcct.apiKey !== acct.apiKey) {
+          const fallbackCat = await refreshCatalog(cliAcct.id, {
+            allowCliFallback: false,
+            accountOverride: cliAcct,
+          });
+          if (fallbackCat?.source === "server") {
+            catalogCacheByAccount.set(acct.id, fallbackCat);
+            savePersistedState();
+            return fallbackCat;
+          }
+        }
       }
       return getActiveCatalog(acct.id);
     }
@@ -1349,8 +1631,11 @@ function createFreebuffProviderManager({
     }
   }
 
-  async function fetchChatCompletion(openAiBody, { accountId = "", modelKey = "", retryOnStale = true, signal = null } = {}) {
-    const acct = getRawAccount(accountId);
+  async function fetchChatCompletion(
+    openAiBody,
+    { accountId = "", modelKey = "", retryOnStale = true, allowCliFallback = true, accountOverride = null, signal = null } = {}
+  ) {
+    const acct = accountOverride || getRawAccount(accountId);
     if (!acct) {
       const err = new Error("No Freebuff account configured.");
       err.statusCode = 401;
@@ -1358,14 +1643,48 @@ function createFreebuffProviderManager({
     }
     const baseUrl = normalizeBaseUrl(acct.baseUrl);
     const targetKey = String(modelKey || openAiBody?.model || "").replace(/^freebuff:/i, "").trim();
-    const session = await ensureSession(acct, targetKey);
+    const tryCliFallback = async () => {
+      if (!allowCliFallback) return null;
+      const cliAcct = getLiveCliAccount();
+      if (!cliAcct || !cliAcct.apiKey || cliAcct.apiKey === acct.apiKey) return null;
+      await refreshCatalog(cliAcct.id, { allowCliFallback: false, accountOverride: cliAcct }).catch(() => {});
+      return fetchChatCompletion(openAiBody, {
+        accountId: cliAcct.id,
+        modelKey: targetKey,
+        retryOnStale,
+        allowCliFallback: false,
+        accountOverride: cliAcct,
+        signal,
+      });
+    };
+    let session;
+    try {
+      session = await ensureSession(acct, targetKey);
+    } catch (err) {
+      if (err?.statusCode === 401 || err?.statusCode === 403) {
+        const fb = await tryCliFallback();
+        if (fb) return fb;
+      }
+      throw err;
+    }
     const cleanBody = { ...(openAiBody && typeof openAiBody === "object" ? openAiBody : {}) };
     delete cleanBody.__toolNameMap;
     delete cleanBody.__toolSchemas;
     const suppliedRunId = cleanBody?.codebuff_metadata?.run_id
       ? String(cleanBody.codebuff_metadata.run_id).trim()
       : "";
-    const resolvedRunId = suppliedRunId || (await ensureAgentRun(acct)).runId;
+    let resolvedRunId = suppliedRunId;
+    if (!resolvedRunId) {
+      try {
+        resolvedRunId = (await ensureAgentRun(acct)).runId;
+      } catch (err) {
+        if (err?.statusCode === 401 || err?.statusCode === 403) {
+          const fb = await tryCliFallback();
+          if (fb) return fb;
+        }
+        throw err;
+      }
+    }
     const payloadObj = {
       ...cleanBody,
       model: session.handle,
@@ -1434,7 +1753,11 @@ function createFreebuffProviderManager({
         });
       }
     }
-    return { response: resp, account: acct, session };
+    if ((resp.status === 401 || resp.status === 403) && allowCliFallback) {
+      const fb = await tryCliFallback();
+      if (fb) return fb;
+    }
+    return { response: resp, account: acct, session, transport: acct.cliManaged ? "cli" : activeTransport };
   }
 
   async function startBrowserLogin({ baseUrl = "" } = {}) {
@@ -1530,7 +1853,7 @@ function createFreebuffProviderManager({
         authMode: "oauth",
         setActive: true,
       });
-      await refreshCatalog().catch(() => {});
+      await Promise.allSettled([refreshCatalog(), fetchAllUsage({ force: true })]);
       activeLogin.status = "success";
       return {
         status: "success",
@@ -1558,6 +1881,10 @@ function createFreebuffProviderManager({
     listAccounts,
     getRawAccount,
     getReadyAccount,
+    getLiveCliAccount,
+    getCliStatus,
+    getTransport,
+    setTransport,
     findMatchingModel,
     addAccount,
     importFromCliCredentials,
@@ -1620,10 +1947,15 @@ module.exports = {
   FREEBUFF_CATALOG_CLIENT_CLI,
   FREEBUFF_CLI_VERSION,
   FREEBUFF_CATALOG_STALE_ERROR,
+  FREEBUFF_TRANSPORT_MODES,
+  FREEBUFF_CLI_HEADLESS_REASON,
   freebuffDeviceSignaturePayload,
   bodySha256Hex,
   normalizeFreebuffEnabledModels,
+  normalizeFreebuffTransport,
+  getDefaultFreebuffCliCredentialsPath,
   readFreebuffCliCredentials,
+  detectFreebuffCli,
   FreebuffDeviceSigner,
   createFreebuffProviderManager,
 };

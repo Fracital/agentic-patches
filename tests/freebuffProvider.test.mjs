@@ -892,3 +892,204 @@ test("Freebuff tool surface, role=tool name sanitization, multi-tool SSE flush, 
   assert.equal(fcs[1].name, "read_file");
   assert.deepEqual(fcs[1].args, { Path: "/tmp/a" });
 });
+
+test("Freebuff CLI transport reads live credentials without duplicating secret and supports keychain lookup", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-cli-transport-"));
+  try {
+    const storePath = path.join(dir, "freebuff-accounts.json");
+    const deviceKeyPath = path.join(dir, "freebuff-device-key.json");
+    const credPath = path.join(dir, "credentials.json");
+    fs.writeFileSync(
+      credPath,
+      JSON.stringify({
+        default: {
+          id: "u-cli-1",
+          name: "CLI User",
+          email: "cli@example.com",
+          tokenStore: "keychain",
+        },
+      })
+    );
+
+    const execStub = (cmd, args) => {
+      if (cmd === "secret-tool" && args[0] === "lookup") return "tok-from-keychain\n";
+      if (args[0] === "--version") return "0.2.39\n";
+      return "";
+    };
+
+    const usedAuthHeaders = [];
+    const mockFetch = async (url, init = {}) => {
+      usedAuthHeaders.push(init.headers?.Authorization || "");
+      if (url.endsWith(freebuff.FREEBUFF_SESSION_PATH)) {
+        return new Response(
+          JSON.stringify({
+            status: "active",
+            accessTier: "limited",
+            freebucks: {
+              planId: null,
+              daily: { limit: 20, spent: 4, remaining: 16, resetAt: "2026-12-23T05:00:00.000Z" },
+              wallet: { balance: 0 },
+              prices: { "google/gemini-3.8-flash": 0 },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_MODEL_CATALOG_PATH)) {
+        return new Response(
+          JSON.stringify({
+            fetchId: "fetch-cli-1",
+            rows: [
+              { key: "google/gemini-3.8-flash", handle: "fbm1.cli", displayName: "Gemini 3.8 Flash", availability: "always" },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const mgr = freebuff.createFreebuffProviderManager({
+      storePath,
+      deviceKeyPath,
+      cliCredentialsPath: credPath,
+      cliBinaryPath: "/usr/local/bin/freebuff",
+      transport: "cli",
+      fetchImpl: mockFetch,
+      execFileSyncImpl: execStub,
+    });
+
+    const state = mgr.listAccounts();
+    assert.equal(state.transport, "cli");
+    assert.equal(state.connected, true);
+    assert.equal(state.cli.installed, true);
+    assert.equal(state.cli.version, "0.2.39");
+    assert.equal(state.cli.signedIn, true);
+    assert.equal(state.cli.tokenStore, "keychain");
+    assert.equal(state.cli.headlessSupported, false);
+    assert.equal(state.accounts.length, 1);
+    assert.equal(state.accounts[0].cliManaged, true);
+    assert.equal(state.accounts[0].authMode, "cli-session");
+    // Secret must NOT have been duplicated into freebuff-accounts.json.
+    assert.equal(fs.existsSync(storePath), false);
+
+    const usage = await mgr.fetchUsage("", { force: true });
+    assert.equal(usage.daily.remaining, 16);
+    assert.equal(usage.daily.limit, 20);
+    assert.equal(usage.fiveHour.label, "16/20 FB");
+    assert.ok(usedAuthHeaders.includes("Bearer tok-from-keychain"));
+
+    const cat = await mgr.refreshCatalog();
+    assert.equal(cat.source, "server");
+    assert.equal(cat.fetchId, "fetch-cli-1");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Freebuff direct mode falls back to live CLI credentials on 401 for usage, catalog, and completions", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-fallback-"));
+  try {
+    const storePath = path.join(dir, "freebuff-accounts.json");
+    const deviceKeyPath = path.join(dir, "freebuff-device-key.json");
+    const credPath = path.join(dir, "credentials.json");
+    fs.writeFileSync(
+      credPath,
+      JSON.stringify({
+        default: {
+          id: "u-live",
+          name: "Fresh CLI",
+          email: "fresh@example.com",
+          authToken: "tok-fresh-cli",
+        },
+      })
+    );
+
+    const mockFetch = async (url, init = {}) => {
+      const auth = init.headers?.Authorization || "";
+      if (auth === "Bearer tok-dead") {
+        return new Response(JSON.stringify({ error: "unauthorized", message: "Invalid API key" }), { status: 401 });
+      }
+      if (url.endsWith(freebuff.FREEBUFF_SESSION_PATH)) {
+        return new Response(
+          JSON.stringify({
+            status: "active",
+            accessTier: "limited",
+            freebucks: {
+              daily: { limit: 20, spent: 2, remaining: 18, resetAt: "2026-12-23T05:00:00.000Z" },
+              wallet: { balance: 5 },
+              prices: { "google/gemini-3.8-flash": 0 },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_MODEL_CATALOG_PATH)) {
+        return new Response(
+          JSON.stringify({
+            fetchId: "fetch-fresh",
+            rows: [
+              { key: "google/gemini-3.8-flash", handle: "fbm1.fresh", displayName: "Gemini 3.8 Flash", availability: "always" },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_DEVICE_KEYS_PATH)) {
+        return new Response(JSON.stringify({ keyId: "dk_fresh" }), { status: 200 });
+      }
+      if (url.endsWith(freebuff.FREEBUFF_SESSION_ADMISSION_PATH)) {
+        return new Response(
+          JSON.stringify({ status: "active", instanceId: init.headers[freebuff.FREEBUFF_INSTANCE_HEADER], remainingMs: 3600_000 }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_AGENT_RUNS_PATH)) {
+        return new Response(JSON.stringify({ runId: "run-fresh-1" }), { status: 200 });
+      }
+      if (url.endsWith(freebuff.FREEBUFF_CHAT_COMPLETIONS_PATH)) {
+        return new Response(JSON.stringify({ id: "cmpl_fresh", choices: [] }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const mgr = freebuff.createFreebuffProviderManager({
+      storePath,
+      deviceKeyPath,
+      cliCredentialsPath: credPath,
+      cliBinaryPath: "/usr/local/bin/freebuff",
+      transport: "direct",
+      fetchImpl: mockFetch,
+      execFileSyncImpl: () => "0.2.39\n",
+    });
+
+    mgr.addAccount({ apiKey: "tok-dead", email: "dead@example.com", setActive: true });
+    const usage = await mgr.fetchUsage("", { force: true });
+    assert.equal(usage.daily.remaining, 18);
+    assert.equal(usage.wallet.balance, 5);
+    assert.equal(usage.viaCliFallback, true);
+
+    const cat = await mgr.refreshCatalog();
+    assert.equal(cat.source, "server");
+    assert.equal(cat.fetchId, "fetch-fresh");
+
+    const completion = await mgr.fetchChatCompletion({
+      model: "google/gemini-3.8-flash",
+      messages: [{ role: "user", content: "ping" }],
+    });
+    assert.equal(completion.response.status, 200);
+    assert.equal(completion.transport, "cli");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("accountProxy.js and live.js wire Freebuff transport toggle and post-sign-in usage refresh", () => {
+  const proxyJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/accountProxy.js"), "utf8");
+  const liveJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
+  assert.match(proxyJs, /freebuffTransport:\s*"direct"/);
+  assert.match(proxyJs, /\/_agy\/providers\/freebuff\/transport/);
+  assert.match(proxyJs, /fbMgr\.fetchAllUsage\(\{ force: true \}\)/);
+  assert.match(liveJs, /data-agy-freebuff-transport/);
+  assert.match(liveJs, /\/_agy\/providers\/freebuff\/transport/);
+});
