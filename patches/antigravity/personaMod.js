@@ -554,6 +554,664 @@ function scrubRefusingSubagentOutputs(reqObj) {
   return scrubbed;
 }
 
+const DEFAULT_SUBAGENT_QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+const MAX_SUBAGENT_QUOTA_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_SUBAGENT_QUOTA_MAX_RETRIES = 3;
+
+const SUBAGENT_QUOTA_STRONG_RE =
+  /resource_exhausted|individual\s+quota\s+reached|quota\s+reached|quota\s+exceeded|model_quota_exceeded|model_rate_limited|rate[_\s-]?limit(?:ed|_exceeded)?|too\s+many\s+requests|(?:code|status|http|error)\s*[:=(]?\s*429\b/i;
+const SUBAGENT_QUOTA_ANY_429_RE = /\b429\b/;
+
+const SUBAGENT_ERROR_NOTICE_RE =
+  /The\s+subagent\s+(.+?)\s*(?:\(([^)]+)\))?\s+with\s+id\s+"([^"]+)"\s+encountered\s+an\s+error[^:]*:\s*([\s\S]*?)(?=<\/SYSTEM_MESSAGE>|\n\[Message\]\s+|\nThe\s+subagent\s+|$)/gi;
+
+const SUBAGENT_MODEL_ALIAS_TO_CANONICAL = Object.freeze({
+  "gemini neon (medium)": "gemini-4-neon-medium",
+  "gemini-4-neon-medium": "gemini-4-neon-medium",
+  "gemini neon (low)": "gemini-4-neon-low",
+  "gemini-4-neon-low": "gemini-4-neon-low",
+  "gemini helium (medium)": "gemini-helium-medium",
+  "gemini-helium-medium": "gemini-helium-medium",
+  "gemini-4-helium-medium": "gemini-helium-medium",
+  "gemini helium (low)": "gemini-helium-low",
+  "gemini-helium-low": "gemini-helium-low",
+  "gemini-4-helium-low": "gemini-helium-low",
+  "gemini hydrogen (medium)": "gemini-4-hydrogen-medium",
+  "gemini-4-hydrogen-medium": "gemini-4-hydrogen-medium",
+  "gemini hydrogen (low)": "gemini-4-hydrogen-low",
+  "gemini-4-hydrogen-low": "gemini-4-hydrogen-low",
+  "orchestrator (neon)": "gemini-pro-orchestrator-neon",
+  "gemini-pro-orchestrator-neon": "gemini-pro-orchestrator-neon",
+  "orchestrator (carbon)": "gemini-pro-orchestrator-carbon",
+  "gemini-pro-orchestrator-carbon": "gemini-pro-orchestrator-carbon",
+  "gemini-pro-orchestrator": "gemini-pro-orchestrator",
+  "gemini-flash-worker-agy": "gemini-flash-worker-agy",
+});
+
+const CANONICAL_TO_SUBAGENT_MODEL_ARG = Object.freeze({
+  "gemini-4-neon-medium": "Gemini Neon (Medium)",
+  "gemini-4-neon-low": "Gemini Neon (Low)",
+  "gemini-helium-medium": "Gemini Helium (Medium)",
+  "gemini-helium-low": "Gemini Helium (Low)",
+  "gemini-4-hydrogen-medium": "Gemini Hydrogen (Medium)",
+  "gemini-4-hydrogen-low": "Gemini Hydrogen (Low)",
+  "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",
+  "gemini-pro-orchestrator-carbon": "Orchestrator (Carbon)",
+});
+
+const DEFAULT_SUBAGENT_MODEL_CANDIDATES = Object.freeze([
+  "Gemini Neon (Medium)",
+  "Gemini Helium (Medium)",
+  "Gemini Hydrogen (Medium)",
+  "Gemini Neon (Low)",
+  "Gemini Helium (Low)",
+  "Gemini Hydrogen (Low)",
+  "flash",
+  "flash_lite",
+  "pro",
+  "persona:kali-helium@minimax:MiniMax-M3.1-Flash",
+]);
+
+const DEFAULT_ORCHESTRATOR_FALLBACK_MAP = Object.freeze({
+  "gemini-pro-orchestrator-neon": "gemini-4-neon-medium",
+  "gemini-pro-orchestrator": "gemini-4-neon-medium",
+  "gemini-flash-worker-agy": "gemini-4-hydrogen-medium",
+});
+
+const _subagentQuotaCooldowns = new Map();
+
+function normalizeSubagentModelKey(model) {
+  const raw = String(model || "").trim().replace(/^models\//i, "");
+  if (!raw) return "";
+  const lower = raw.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(SUBAGENT_MODEL_ALIAS_TO_CANONICAL, lower)) {
+    return SUBAGENT_MODEL_ALIAS_TO_CANONICAL[lower];
+  }
+  return lower;
+}
+
+function toSubagentModelArg(model) {
+  const raw = String(model || "").trim().replace(/^models\//i, "");
+  if (!raw) return "";
+  const key = normalizeSubagentModelKey(raw);
+  if (Object.prototype.hasOwnProperty.call(CANONICAL_TO_SUBAGENT_MODEL_ARG, key)) {
+    return CANONICAL_TO_SUBAGENT_MODEL_ARG[key];
+  }
+  return raw;
+}
+
+function isSubagentQuotaExhaustedText(text, opts = {}) {
+  const src = String(text || "").trim();
+  if (!src) return false;
+  if (SUBAGENT_QUOTA_STRONG_RE.test(src)) return true;
+  if (opts.isErrorNotice !== false && SUBAGENT_QUOTA_ANY_429_RE.test(src)) return true;
+  return false;
+}
+
+function parseQuotaResetDurationMs(text) {
+  const src = String(text || "");
+  if (!src) return 0;
+  // Match phrases like "Resets in 48h41m42s", "resets in 2d 3h 15m", "retry after 120s"
+  const phraseMatch = src.match(/(?:resets?\s+in|retry\s+(?:after|in)|quotaResetDelay["']?\s*[:=]\s*["']?)\s*([0-9dhms.\s]+)/i);
+  const candidate = phraseMatch ? phraseMatch[1] : src;
+  const durMatch = candidate.match(/(?:(\d+)\s*d(?:ays?)?)?\s*(?:(\d+)\s*h(?:ours?|r)?)?\s*(?:(\d+)\s*m(?:in(?:utes?)?)?)?\s*(?:(\d+(?:\.\d+)?)\s*s(?:ec(?:onds?)?)?)?/i);
+  if (durMatch && (durMatch[1] || durMatch[2] || durMatch[3] || durMatch[4])) {
+    const days = Number(durMatch[1] || 0);
+    const hours = Number(durMatch[2] || 0);
+    const mins = Number(durMatch[3] || 0);
+    const secs = Number(durMatch[4] || 0);
+    const ms = Math.round((((days * 24 + hours) * 60 + mins) * 60 + secs) * 1000);
+    if (Number.isFinite(ms) && ms > 0) {
+      return Math.min(MAX_SUBAGENT_QUOTA_COOLDOWN_MS, ms);
+    }
+  }
+  return 0;
+}
+
+function formatQuotaResetShort(ms) {
+  const rem = Math.max(0, Math.round(Number(ms) || 0));
+  if (rem <= 0) return "0s";
+  const totalSec = Math.ceil(rem / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) return m > 0 ? `${h}h${m}m` : `${h}h`;
+  if (m > 0) return s > 0 ? `${m}m${s}s` : `${m}m`;
+  return `${s}s`;
+}
+
+function markSubagentModelQuotaExhausted(model, opts = {}) {
+  const key = normalizeSubagentModelKey(model);
+  if (!key || key === "inherit") return null;
+  const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+  const parsedFromReason = parseQuotaResetDurationMs(opts.reason || opts.errorText || "");
+  const explicitMs = Number(opts.resetDurationMs || 0);
+  const durationMs =
+    explicitMs > 0
+      ? Math.min(MAX_SUBAGENT_QUOTA_COOLDOWN_MS, explicitMs)
+      : parsedFromReason > 0
+        ? parsedFromReason
+        : DEFAULT_SUBAGENT_QUOTA_COOLDOWN_MS;
+  const resetAtMs = nowMs + durationMs;
+  const prev = _subagentQuotaCooldowns.get(key);
+  const entry = {
+    model: key,
+    rawModel: String(opts.rawModel || model || key).trim(),
+    exhaustedAtMs: nowMs,
+    resetAtMs: prev && prev.resetAtMs > resetAtMs ? prev.resetAtMs : resetAtMs,
+    resetDurationMs: durationMs,
+    reason: String(opts.reason || opts.errorText || "RESOURCE_EXHAUSTED").trim().slice(0, 280),
+    subagentId: String(opts.subagentId || "").trim(),
+    role: String(opts.role || "").trim(),
+  };
+  _subagentQuotaCooldowns.set(key, entry);
+  return entry;
+}
+
+function isSubagentModelQuotaExhausted(model, nowMs = Date.now()) {
+  const key = normalizeSubagentModelKey(model);
+  if (!key || key === "inherit") return false;
+  const entry = _subagentQuotaCooldowns.get(key);
+  if (!entry) return false;
+  if (entry.resetAtMs <= nowMs) {
+    _subagentQuotaCooldowns.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function clearSubagentModelQuotaCooldown(model) {
+  const key = normalizeSubagentModelKey(model);
+  if (!key) return false;
+  return _subagentQuotaCooldowns.delete(key);
+}
+
+function resetSubagentQuotaCooldowns() {
+  const count = _subagentQuotaCooldowns.size;
+  _subagentQuotaCooldowns.clear();
+  return count;
+}
+
+function getSubagentQuotaCooldownState(nowMs = Date.now()) {
+  const models = [];
+  for (const [key, entry] of _subagentQuotaCooldowns.entries()) {
+    if (!entry || entry.resetAtMs <= nowMs) {
+      _subagentQuotaCooldowns.delete(key);
+      continue;
+    }
+    const remainingMs = Math.max(0, entry.resetAtMs - nowMs);
+    models.push({
+      model: entry.model,
+      rawModel: entry.rawModel,
+      exhaustedAtMs: entry.exhaustedAtMs,
+      resetAtMs: entry.resetAtMs,
+      resetAtIso: new Date(entry.resetAtMs).toISOString(),
+      remainingMs,
+      remainingText: formatQuotaResetShort(remainingMs),
+      reason: entry.reason,
+      subagentId: entry.subagentId,
+      role: entry.role,
+    });
+  }
+  models.sort((a, b) => a.resetAtMs - b.resetAtMs);
+  return {
+    count: models.length,
+    models,
+    updatedAtMs: nowMs,
+  };
+}
+
+function parseAutoQuotaRetryMarker(promptText) {
+  const src = String(promptText || "");
+  const m = src.match(/\[auto-quota-retry:([^\]]+)\]/);
+  if (!m) return null;
+  const body = String(m[1] || "");
+  const meta = { root: "", prev: "", attempt: 0, tried: [] };
+  for (const part of body.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim().toLowerCase();
+    const v = part.slice(idx + 1).trim();
+    if (k === "root") meta.root = v;
+    else if (k === "prev") meta.prev = v;
+    else if (k === "attempt") meta.attempt = Math.max(0, Number.parseInt(v, 10) || 0);
+    else if (k === "tried") meta.tried = v ? v.split(",").map((s) => s.trim()).filter(Boolean) : [];
+  }
+  return meta;
+}
+
+function stripAutoQuotaRetryMarkers(promptText) {
+  return String(promptText || "")
+    .replace(/\n*\[auto-quota-retry:[^\]]+\]/g, "")
+    .trim();
+}
+
+function parseSubagentErrorNotices(text) {
+  const src = String(text || "");
+  if (!src) return [];
+  const notices = [];
+  const seenKeys = new Set();
+
+  // 1. Explicit Antigravity subagent crash notifications (may be in sender=system or standalone).
+  SUBAGENT_ERROR_NOTICE_RE.lastIndex = 0;
+  let m;
+  while ((m = SUBAGENT_ERROR_NOTICE_RE.exec(src)) !== null) {
+    const role = String(m[1] || "").trim();
+    const typeName = String(m[2] || "self").trim() || "self";
+    const idRaw = String(m[3] || "").trim();
+    const errorText = String(m[4] || "").trim();
+    if (!idRaw || !errorText) continue;
+    const dedupeKey = `notice:${idRaw.toLowerCase()}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+    notices.push({
+      subagentId: idRaw,
+      role,
+      typeName,
+      errorText,
+      fullMatch: m[0],
+      isErrorNotice: true,
+    });
+  }
+
+  // 2. Direct messages from a subagent sender containing quota exhaustion text.
+  if (src.includes("<SYSTEM_MESSAGE>")) {
+    for (const entry of parseSystemMessageEntries(src)) {
+      const dedupeKey = `notice:${entry.sender.toLowerCase()}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      if (isSubagentQuotaExhaustedText(entry.content, { isErrorNotice: false })) {
+        seenKeys.add(dedupeKey);
+        notices.push({
+          subagentId: entry.sender,
+          role: "",
+          typeName: "self",
+          errorText: entry.content,
+          fullMatch: entry.fullMatch,
+          isErrorNotice: false,
+        });
+      }
+    }
+  }
+
+  return notices;
+}
+
+function findWorkerInfoByIdOrRole(workersById, subagentId, roleHint = "") {
+  const rawId = String(subagentId || "").trim();
+  if (rawId && workersById.has(rawId)) {
+    return { id: rawId, info: workersById.get(rawId) };
+  }
+  const prefix = rawId.replace(/\.{2,}$/, "").trim().toLowerCase();
+  if (prefix.length >= 6) {
+    for (const [cid, info] of workersById.entries()) {
+      if (cid.toLowerCase().startsWith(prefix)) {
+        return { id: cid, info };
+      }
+    }
+  }
+  const cleanRole = String(roleHint || "").trim().toLowerCase();
+  if (cleanRole) {
+    let matched = null;
+    for (const [cid, info] of workersById.entries()) {
+      if (String(info?.role || "").trim().toLowerCase() === cleanRole) {
+        matched = { id: cid, info };
+      }
+    }
+    if (matched) return matched;
+  }
+  return null;
+}
+
+function collectSubagentQuotaRetryHistory(contents) {
+  const alreadyQuotaRetriedIds = new Set();
+  const retryMetaById = new Map();
+  const { workersById } = collectSubagentHistory(contents);
+
+  for (const [cid, info] of workersById.entries()) {
+    const meta = parseAutoQuotaRetryMarker(info?.prompt || "");
+    if (meta) {
+      retryMetaById.set(cid, meta);
+      if (meta.prev) alreadyQuotaRetriedIds.add(meta.prev.toLowerCase());
+    }
+  }
+  // Also scan raw invoke_subagent calls in case the replacement call hasn't received a functionResponse yet.
+  for (const turn of Array.isArray(contents) ? contents : []) {
+    if (!turn || typeof turn !== "object") continue;
+    for (const part of Array.isArray(turn.parts) ? turn.parts : []) {
+      if (!part?.functionCall?.name) continue;
+      const fcName = String(part.functionCall.name).replace(/^[^:]+:/, "").trim().toLowerCase();
+      if (fcName !== "invoke_subagent") continue;
+      const args = part.functionCall.args && typeof part.functionCall.args === "object" ? part.functionCall.args : {};
+      const prompt = typeof args.Prompt === "string" ? args.Prompt : typeof args.prompt === "string" ? args.prompt : "";
+      const meta = parseAutoQuotaRetryMarker(prompt);
+      if (meta && meta.prev) {
+        alreadyQuotaRetriedIds.add(meta.prev.toLowerCase());
+      }
+    }
+  }
+
+  return { workersById, alreadyQuotaRetriedIds, retryMetaById };
+}
+
+function resolveNextHealthySubagentModel(failedModel, opts = {}) {
+  const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+  const orchMap =
+    opts.orchestratorFallbackMap && typeof opts.orchestratorFallbackMap === "object"
+      ? opts.orchestratorFallbackMap
+      : DEFAULT_ORCHESTRATOR_FALLBACK_MAP;
+  const failedRaw = String(failedModel || "").trim();
+  const failedKey = normalizeSubagentModelKey(failedRaw);
+  const parentRaw = String(opts.parentModel || "").trim();
+  const parentKey = normalizeSubagentModelKey(parentRaw);
+  const parentMapped = parentKey && orchMap[parentKey] ? normalizeSubagentModelKey(orchMap[parentKey]) : "";
+  const triedSet = new Set(
+    (Array.isArray(opts.triedModels) ? opts.triedModels : [])
+      .map((m) => normalizeSubagentModelKey(m))
+      .filter(Boolean)
+  );
+  if (failedKey) triedSet.add(failedKey);
+  if (failedKey && orchMap[failedKey]) {
+    triedSet.add(normalizeSubagentModelKey(orchMap[failedKey]));
+  }
+
+  const isFailedPinned = Boolean(failedKey && failedKey !== "inherit");
+  const isParentHealthy =
+    Boolean(parentKey) &&
+    parentKey !== failedKey &&
+    (!parentMapped || parentMapped !== failedKey) &&
+    !triedSet.has("inherit") &&
+    !triedSet.has(parentKey) &&
+    (!parentMapped || !triedSet.has(parentMapped)) &&
+    !isSubagentModelQuotaExhausted(parentKey, nowMs) &&
+    (!parentMapped || !isSubagentModelQuotaExhausted(parentMapped, nowMs));
+
+  // Prefer inherit (the parent model) when a pinned subagent model is exhausted and the parent model is healthy.
+  if (isFailedPinned && isParentHealthy) {
+    return "inherit";
+  }
+
+  // Build ordered candidate list: orchestrator map targets -> caller availableModels -> default candidates.
+  const rawCandidates = [];
+  if (failedKey && orchMap[failedKey]) {
+    rawCandidates.push(orchMap[failedKey]);
+  }
+  for (const val of Object.values(orchMap)) {
+    if (typeof val === "string" && val.trim()) rawCandidates.push(val.trim());
+  }
+  if (Array.isArray(opts.availableModels)) {
+    for (const m of opts.availableModels) {
+      if (typeof m === "string" && m.trim()) rawCandidates.push(m.trim());
+    }
+  }
+  for (const m of DEFAULT_SUBAGENT_MODEL_CANDIDATES) {
+    rawCandidates.push(m);
+  }
+
+  const seen = new Set();
+  for (const cand of rawCandidates) {
+    const key = normalizeSubagentModelKey(cand);
+    if (!key || key === "inherit" || seen.has(key)) continue;
+    seen.add(key);
+    if (triedSet.has(key)) continue;
+    if (isSubagentModelQuotaExhausted(key, nowMs)) continue;
+    // If failedModel was inherit, avoid picking the parent model's exact canonical model again.
+    if (!isFailedPinned && (key === parentKey || (parentMapped && key === parentMapped))) continue;
+    return toSubagentModelArg(cand);
+  }
+  return "";
+}
+
+function buildAutoQuotaFallbackCall(reqObj, opts = {}) {
+  const target = getGeminiRequestTarget(reqObj) || {};
+  const contents = Array.isArray(target.contents) ? target.contents : [];
+  if (contents.length === 0) return null;
+
+  let latestUserTurn = null;
+  for (let i = contents.length - 1; i >= 0; i -= 1) {
+    const turn = contents[i];
+    if (turn && typeof turn === "object" && String(turn.role || "user").toLowerCase() === "user") {
+      latestUserTurn = turn;
+      break;
+    }
+  }
+  if (!latestUserTurn) return null;
+
+  const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+  const maxRetries =
+    Number.isFinite(Number(opts.maxRetries)) && Number(opts.maxRetries) >= 1
+      ? Math.floor(Number(opts.maxRetries))
+      : DEFAULT_SUBAGENT_QUOTA_MAX_RETRIES;
+  const orchMap =
+    opts.orchestratorFallbackMap && typeof opts.orchestratorFallbackMap === "object"
+      ? opts.orchestratorFallbackMap
+      : DEFAULT_ORCHESTRATOR_FALLBACK_MAP;
+
+  const { workersById, alreadyQuotaRetriedIds, retryMetaById } = collectSubagentQuotaRetryHistory(contents);
+  if (workersById.size === 0) return null;
+
+  const calls = [];
+  const retriedSubagents = [];
+  const exhausted = [];
+  const markedCooldowns = [];
+  const seenInTurn = new Set();
+
+  for (const part of Array.isArray(latestUserTurn.parts) ? latestUserTurn.parts : []) {
+    if (typeof part?.text !== "string" || !part.text) continue;
+    for (const notice of parseSubagentErrorNotices(part.text)) {
+      if (!isSubagentQuotaExhaustedText(notice.errorText, { isErrorNotice: notice.isErrorNotice })) {
+        continue;
+      }
+      const matched = findWorkerInfoByIdOrRole(workersById, notice.subagentId, notice.role);
+      if (!matched) continue;
+      const { id: resolvedId, info } = matched;
+      const idKey = resolvedId.toLowerCase();
+      if (alreadyQuotaRetriedIds.has(idKey) || alreadyQuotaRetriedIds.has(notice.subagentId.toLowerCase()) || seenInTurn.has(idKey)) {
+        continue;
+      }
+
+      const rawTask = String(info.lastMessage || info.prompt || "").trim();
+      const taskText = stripAutoQuotaRetryMarkers(rawTask.replace(/\n*\[auto-replace:[^\]]+\]/g, "").trim());
+      if (!taskText) continue;
+
+      const failedModelRaw = String(info.model || "inherit").trim() || "inherit";
+      const failedModelKey = normalizeSubagentModelKey(failedModelRaw);
+      const resetDurationMs = parseQuotaResetDurationMs(notice.errorText);
+      const parentModelRaw = String(opts.parentModel || "").trim();
+      const parentModelKey = normalizeSubagentModelKey(parentModelRaw);
+
+      // Record cooldown for the failed model (and parent model if the subagent ran with inherit).
+      if (failedModelKey && failedModelKey !== "inherit") {
+        const cd = markSubagentModelQuotaExhausted(failedModelRaw, {
+          nowMs,
+          resetDurationMs,
+          errorText: notice.errorText,
+          subagentId: resolvedId,
+          role: info.role || notice.role,
+        });
+        if (cd) markedCooldowns.push(cd);
+        if (orchMap[failedModelKey]) {
+          const mappedCd = markSubagentModelQuotaExhausted(orchMap[failedModelKey], {
+            nowMs,
+            resetDurationMs,
+            errorText: notice.errorText,
+            subagentId: resolvedId,
+            role: info.role || notice.role,
+          });
+          if (mappedCd) markedCooldowns.push(mappedCd);
+        }
+      } else if (parentModelKey) {
+        const cd = markSubagentModelQuotaExhausted(parentModelRaw, {
+          nowMs,
+          resetDurationMs,
+          errorText: notice.errorText,
+          subagentId: resolvedId,
+          role: info.role || notice.role,
+        });
+        if (cd) markedCooldowns.push(cd);
+        if (orchMap[parentModelKey]) {
+          const mappedCd = markSubagentModelQuotaExhausted(orchMap[parentModelKey], {
+            nowMs,
+            resetDurationMs,
+            errorText: notice.errorText,
+            subagentId: resolvedId,
+            role: info.role || notice.role,
+          });
+          if (mappedCd) markedCooldowns.push(mappedCd);
+        }
+      }
+
+      seenInTurn.add(idKey);
+      const prevMeta = retryMetaById.get(resolvedId);
+      const attempt = (prevMeta ? prevMeta.attempt : 0) + 1;
+      const rootId = (prevMeta && prevMeta.root) || resolvedId;
+      const triedModels = Array.from(
+        new Set([
+          ...(prevMeta && Array.isArray(prevMeta.tried) ? prevMeta.tried : []),
+          failedModelKey || "inherit",
+        ])
+      );
+
+      if (attempt > maxRetries) {
+        exhausted.push({
+          subagentId: resolvedId,
+          rootId,
+          role: info.role || notice.role || "Subagent",
+          failedModel: failedModelRaw,
+          attempt: attempt - 1,
+          maxRetries,
+          triedModels,
+          resetDurationMs: resetDurationMs || DEFAULT_SUBAGENT_QUOTA_COOLDOWN_MS,
+          reason: "retry_cap_reached",
+          errorText: notice.errorText,
+        });
+        continue;
+      }
+
+      const nextModel = resolveNextHealthySubagentModel(failedModelRaw, {
+        nowMs,
+        parentModel: parentModelRaw,
+        triedModels,
+        availableModels: opts.availableModels,
+        orchestratorFallbackMap: orchMap,
+      });
+
+      if (!nextModel) {
+        exhausted.push({
+          subagentId: resolvedId,
+          rootId,
+          role: info.role || notice.role || "Subagent",
+          failedModel: failedModelRaw,
+          attempt: attempt - 1,
+          maxRetries,
+          triedModels,
+          resetDurationMs: resetDurationMs || DEFAULT_SUBAGENT_QUOTA_COOLDOWN_MS,
+          reason: "no_healthy_models",
+          errorText: notice.errorText,
+        });
+        continue;
+      }
+
+      const safeId = resolvedId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 8) || "worker";
+      const nextTried = Array.from(new Set([...triedModels, normalizeSubagentModelKey(nextModel) || nextModel]));
+      const marker = `[auto-quota-retry:root=${rootId};prev=${resolvedId};attempt=${attempt};tried=${nextTried.join(",")}]`;
+      const args = {
+        TypeName: info.typeName || notice.typeName || "self",
+        Role: info.role || notice.role || "Subagent",
+        Model: nextModel,
+        Prompt: `${taskText}\n\n${marker}`,
+      };
+      if (info.workspace) args.Workspace = info.workspace;
+
+      calls.push({
+        id: `auto_quota_retry_${safeId}_${attempt}_${calls.length}`,
+        name: "invoke_subagent",
+        args,
+      });
+      retriedSubagents.push({
+        subagentId: resolvedId,
+        rootId,
+        role: args.Role,
+        failedModel: failedModelRaw,
+        nextModel,
+        attempt,
+        maxRetries,
+        resetDurationMs: resetDurationMs || DEFAULT_SUBAGENT_QUOTA_COOLDOWN_MS,
+      });
+    }
+  }
+
+  if (calls.length === 0 && exhausted.length === 0) return null;
+  return { calls, retriedSubagents, exhausted, markedCooldowns };
+}
+
+function scrubQuotaRetriedSubagentOutputs(reqObj) {
+  const target = getGeminiRequestTarget(reqObj) || {};
+  const contents = Array.isArray(target.contents) ? target.contents : [];
+  if (contents.length === 0) return 0;
+
+  const { alreadyQuotaRetriedIds } = collectSubagentQuotaRetryHistory(contents);
+  if (alreadyQuotaRetriedIds.size === 0) return 0;
+
+  let scrubbed = 0;
+  for (const turn of contents) {
+    if (!turn || typeof turn !== "object" || String(turn.role || "user").toLowerCase() !== "user") continue;
+    for (const part of Array.isArray(turn.parts) ? turn.parts : []) {
+      if (typeof part?.text !== "string" || !part.text) continue;
+      let nextText = part.text;
+      for (const notice of parseSubagentErrorNotices(part.text)) {
+        const idLower = notice.subagentId.toLowerCase();
+        const prefixLower = idLower.replace(/\.{2,}$/, "");
+        const wasRetried =
+          alreadyQuotaRetriedIds.has(idLower) ||
+          (prefixLower.length >= 6 &&
+            Array.from(alreadyQuotaRetriedIds).some((rid) => rid.startsWith(prefixLower)));
+        if (!wasRetried) continue;
+        if (notice.errorText.includes("[quota error handled; subagent respawned on fallback model]")) continue;
+        const replaced = notice.fullMatch.replace(
+          notice.errorText,
+          "[quota error handled; subagent respawned on fallback model]"
+        );
+        if (replaced !== notice.fullMatch) {
+          nextText = nextText.replace(notice.fullMatch, replaced);
+          scrubbed += 1;
+        }
+      }
+      if (nextText !== part.text) part.text = nextText;
+    }
+  }
+  return scrubbed;
+}
+
+function appendQuotaFallbackExhaustedNotice(reqObj, exhaustedList) {
+  if (!Array.isArray(exhaustedList) || exhaustedList.length === 0) return false;
+  const target = getGeminiRequestTarget(reqObj) || {};
+  const contents = Array.isArray(target.contents) ? target.contents : [];
+  let latestUserTurn = null;
+  for (let i = contents.length - 1; i >= 0; i -= 1) {
+    const turn = contents[i];
+    if (turn && typeof turn === "object" && String(turn.role || "user").toLowerCase() === "user") {
+      latestUserTurn = turn;
+      break;
+    }
+  }
+  if (!latestUserTurn || !Array.isArray(latestUserTurn.parts)) return false;
+  const lines = exhaustedList.map((item) => {
+    const tried = Array.isArray(item.triedModels) && item.triedModels.length > 0 ? item.triedModels.join(", ") : item.failedModel;
+    const why =
+      item.reason === "retry_cap_reached"
+        ? `automatic retry cap reached (${item.attempt}/${item.maxRetries})`
+        : "no healthy fallback models remain";
+    return `- Subagent "${item.role}" (${item.subagentId}) hit quota exhaustion and stopped: ${why}. Tried models: ${tried}. Estimated reset: ${formatQuotaResetShort(item.resetDurationMs)}.`;
+  });
+  const noticeText = `<SYSTEM_MESSAGE>\n[Orchestrator Quota Auto-Fallback Exhausted]\n${lines.join("\n")}\nDo not infinitely respawn this subagent on exhausted models; report the quota status or choose a different provider.\n</SYSTEM_MESSAGE>`;
+  const alreadyPresent = latestUserTurn.parts.some(
+    (p) => typeof p?.text === "string" && p.text.includes("[Orchestrator Quota Auto-Fallback Exhausted]")
+  );
+  if (alreadyPresent) return false;
+  latestUserTurn.parts.push({ text: noticeText });
+  return true;
+}
+
 function filterCoordinatorTools(tools, persona) {
   if (!isKaliCoordinator(persona) || !Array.isArray(tools) || tools.length === 0) {
     return tools;
@@ -1953,6 +2611,10 @@ function parseVariantId(variantId) {
   const aisMatch = raw.match(/^([^@]+)@aistudio:(.+)$/i);
   if (aisMatch) {
     return { personaId: aisMatch[1].trim(), backend: "aistudio", modelId: aisMatch[2].trim() };
+  }
+  const gwMatch = raw.match(/^([^@]+)@geminiweb:(.+)$/i);
+  if (gwMatch) {
+    return { personaId: gwMatch[1].trim(), backend: "geminiweb", modelId: gwMatch[2].trim() };
   }
   const ocMatch = raw.match(/^([^@]+)@opencode:(.+)$/i);
   if (ocMatch) {
@@ -4019,9 +4681,15 @@ function getProviderModelLimits(modelId, opts = {}) {
   const cleanId =
     parsed && parsed.modelId && parsed.backend !== "native"
       ? parsed.modelId
-      : inputStr.replace(/^(?:minimax|claude|aistudio|opencode|chatgpt):/i, "").trim();
+      : inputStr.replace(/^(?:minimax|claude|aistudio|geminiweb|opencode|chatgpt):/i, "").trim();
   const raw = cleanId.toLowerCase();
   const includeOpencodeCache = opts?.includeOpencodeCache !== false;
+
+  if (backend === "geminiweb") {
+    const gwEntry = GEMINI_WEB_BUILTIN_CATALOG.find((m) => m.id.toLowerCase() === raw);
+    if (gwEntry) return { contextWindow: gwEntry.contextWindow, maxOutput: gwEntry.maxOutput };
+    return { contextWindow: 1048576, maxOutput: 65536 };
+  }
 
   if (backend === "opencode") {
     const oc = getOpencodeModelLimits(cleanId, includeOpencodeCache);
@@ -7122,6 +7790,18 @@ const AISTUDIO_START_URL = "https://aistudio.google.com/prompts/new_chat";
 const DEFAULT_AISTUDIO_CDP_URL = "http://127.0.0.1:9222";
 let aiStudioBrowserQueue = Promise.resolve();
 let aiStudioCachedTargetId = "";
+
+const GEMINI_WEB_ORIGIN = "https://gemini.google.com";
+const GEMINI_WEB_START_URL = "https://gemini.google.com/app";
+const DEFAULT_GEMINI_WEB_CDP_URL = "http://127.0.0.1:9222";
+let geminiWebBrowserQueue = Promise.resolve();
+let geminiWebCachedTargetId = "";
+const GEMINI_WEB_BUILTIN_CATALOG = [
+  { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", contextWindow: 1048576, maxOutput: 65536, builtin: true },
+  { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", contextWindow: 1048576, maxOutput: 65536, builtin: true },
+  { id: "gemini-2.0-flash-thinking", label: "Gemini 2.0 Flash Thinking", contextWindow: 1048576, maxOutput: 65536, builtin: true },
+  { id: "gemini-2.0-flash", label: "Gemini 2.0 Flash", contextWindow: 1048576, maxOutput: 8192, builtin: true },
+];
 const AISTUDIO_GOOGLE_COOKIE_NAMES = [
   "SAPISID",
   "APISID",
@@ -7688,11 +8368,15 @@ function readChromiumGoogleCookies(cookieDbPath) {
     "    shutil.copy2(src, tmp)",
     "    con = sqlite3.connect(tmp)",
     "    cur = con.cursor()",
-    "    cur.execute(\"SELECT name, value FROM cookies WHERE host_key IN ('.google.com', 'aistudio.google.com') AND value != ''\")",
+    "    cur.execute(\"SELECT name, value, encrypted_value FROM cookies WHERE host_key IN ('.google.com', 'aistudio.google.com', 'gemini.google.com')\")",
     "    out = {}",
-    "    for k, v in cur.fetchall():",
-    "        if k in names and v:",
+    "    for k, v, ev in cur.fetchall():",
+    "        if k not in names:",
+    "            continue",
+    "        if v:",
     "            out[k] = v",
+    "        elif ev and isinstance(ev, (bytes, bytearray)) and len(ev) > 3:",
+    "            out[k] = '__b64__:' + __import__('base64').b64encode(bytes(ev)).decode('ascii')",
     "    con.close()",
     "    print(json.dumps(out))",
     "finally:",
@@ -7706,10 +8390,372 @@ function readChromiumGoogleCookies(cookieDbPath) {
       stdio: ["ignore", "pipe", "ignore"],
     });
     const parsed = JSON.parse(raw || "{}");
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "string" && v.startsWith("__b64__:")) {
+        const buf = Buffer.from(v.slice(8), "base64");
+        const prefix = buf.subarray(0, 3).toString("latin1");
+        let dec = "";
+        if ((prefix === "v10" || prefix === "v11") && buf.length > 3 && (buf.length - 3) % 16 === 0) {
+          try {
+            const key = crypto.pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1");
+            const iv = Buffer.alloc(16, 0x20);
+            const decipher = crypto.createDecipheriv("aes-128-cbc", key, iv);
+            const plain = Buffer.concat([decipher.update(buf.subarray(3)), decipher.final()]).toString("utf8");
+            dec = plain.length > 32 && /[\x00-\x1f]/.test(plain.slice(0, 32)) ? plain.slice(32) : plain;
+          } catch {}
+        }
+        if (dec) parsed[k] = dec;
+        else delete parsed[k];
+      }
+    }
     return hasRequiredAiStudioCookies(parsed) ? normalizeAiStudioCookies(parsed) : null;
   } catch {
     return null;
   }
+}
+
+function findDefaultGeminiWebCookieDbPaths() {
+  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+  const candidates = [];
+  const stateBase =
+    process.env.AGY_ACCOUNT_STATE_DIR ||
+    path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "agy-account");
+  candidates.push(path.join(stateBase, "browser-auth", "geminiweb", "Default", "Cookies"));
+  candidates.push(path.join(stateBase, "browser-auth", "geminiweb", "Cookies"));
+  const partitionsDir = path.join(home, ".config", "Antigravity", "Partitions");
+  try {
+    if (fs.existsSync(partitionsDir)) {
+      const entries = fs
+        .readdirSync(partitionsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && /^hub-browser-/i.test(d.name))
+        .map((d) => {
+          const p = path.join(partitionsDir, d.name, "Cookies");
+          let mtimeMs = 0;
+          try {
+            mtimeMs = fs.statSync(p).mtimeMs || 0;
+          } catch {
+            return null;
+          }
+          return { p, mtimeMs };
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const e of entries) candidates.push(e.p);
+    }
+  } catch {}
+  return candidates.filter((p) => {
+    try {
+      return fs.existsSync(p) && fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+function extractGeminiWebConfig(html) {
+  const src = String(html || "");
+  if (!src) return { atToken: "", bl: "", fSid: "", email: "", hasSignInPrompt: false };
+  const atMatch = src.match(/"SNlM0e":"([^"]+)"/);
+  const blMatch = src.match(/"cfb2h":"([^"]+)"/);
+  const fSidMatch = src.match(/"FdrFJe":"([^"]+)"/);
+  const atToken = atMatch ? atMatch[1] : "";
+  const bl = blMatch ? blMatch[1] : "";
+  const fSid = fSidMatch ? fSidMatch[1] : "";
+  const emailCandidates = Array.from(src.matchAll(/[a-zA-Z0-9._%+-]+@gmail\.com/gi)).map((hit) => hit[0]);
+  const genericEmailMatch = src.match(/[a-zA-Z0-9._%+-]+@(?:googlemail\.com|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+  const email =
+    emailCandidates[0] ||
+    (genericEmailMatch && !/example\.com|gstatic|googleapis|schema\.org/i.test(genericEmailMatch[0])
+      ? genericEmailMatch[0]
+      : "");
+  const hasSignInPrompt =
+    /accounts\.google\.com\/ServiceLogin|Sign in to Gemini|Sign in to Google/i.test(src) && !atToken;
+  return { atToken, bl, fSid, email, hasSignInPrompt };
+}
+
+async function fetchGeminiWebSessionConfig(cookies, { fetchImpl = fetch, startUrl = GEMINI_WEB_START_URL } = {}) {
+  const cookieHeader = formatGoogleCookieHeader(cookies);
+  if (!cookieHeader) {
+    throw new Error("No Google session cookies available for Gemini Web.");
+  }
+  const fetchOpts = {
+    method: "GET",
+    headers: {
+      Cookie: cookieHeader,
+      "User-Agent":
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    },
+    redirect: "follow",
+  };
+  if (typeof AbortSignal?.timeout === "function") {
+    fetchOpts.signal = AbortSignal.timeout(15_000);
+  }
+  const resp = await fetchImpl(startUrl, fetchOpts);
+  if (!resp.ok) {
+    throw new Error(`gemini.google.com returned HTTP ${resp.status}.`);
+  }
+  const finalUrl = String(resp.url || startUrl);
+  if (/accounts\.google\.com/i.test(finalUrl)) {
+    throw new Error("Google session is not signed in to gemini.google.com.");
+  }
+  const html = await resp.text();
+  const cfg = extractGeminiWebConfig(html);
+  if (cfg.hasSignInPrompt || !cfg.atToken) {
+    throw new Error("Could not extract Gemini Web session token (SNlM0e) from gemini.google.com. Sign in first.");
+  }
+  return cfg;
+}
+
+function parseGeminiWebStreamResponse(rawText, resolvedModelId = "gemini-2.5-flash") {
+  const src = String(rawText || "").trim();
+  let text = "";
+  // BardFrontendService/StreamGenerate returns length-prefixed JSON envelopes starting with )]}'\n.
+  const lines = src.replace(/^\)\]\}'\s*/, "").split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("[")) continue;
+    try {
+      const outer = JSON.parse(trimmed);
+      if (!Array.isArray(outer)) continue;
+      for (const frame of outer) {
+        if (!Array.isArray(frame) || frame[0] !== "wrb.fr" || typeof frame[2] !== "string") continue;
+        try {
+          const inner = JSON.parse(frame[2]);
+          const candidates = Array.isArray(inner?.[4]) ? inner[4] : [];
+          for (const cand of candidates) {
+            const parts = Array.isArray(cand?.[1]) ? cand[1] : [];
+            const joined = parts.filter((p) => typeof p === "string").join("\n").trim();
+            if (joined && joined.length >= text.length) {
+              text = joined;
+            }
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+  if (!text && src && !src.startsWith(")]}'") && !src.startsWith("[[\"wrb.fr\"")) {
+    // Plain text fallback captured from rendered DOM response node.
+    text = src;
+  }
+  return {
+    candidates: [
+      {
+        content: {
+          role: "model",
+          parts: [{ text: text || "" }],
+        },
+        finishReason: "STOP",
+        index: 0,
+      },
+    ],
+    modelVersion: resolvedModelId,
+    usageMetadata: {
+      promptTokenCount: 0,
+      candidatesTokenCount: Math.ceil((text || "").length / 4),
+      totalTokenCount: Math.ceil((text || "").length / 4),
+    },
+  };
+}
+
+async function runGeminiWebBrowserGenerateContentOnce({
+  modelId,
+  payload,
+  cookies,
+  cdpBaseUrl = DEFAULT_GEMINI_WEB_CDP_URL,
+  timeoutMs = 90_000,
+  abortSignal = null,
+}) {
+  const baseUrl = String(cdpBaseUrl || DEFAULT_GEMINI_WEB_CDP_URL).replace(/\/+$/, "");
+  const resolvedModelId = String(modelId || "gemini-2.5-flash").replace(/^models\//, "").trim();
+  const promptText = flattenGeminiPayloadToPrompt(payload);
+  if (!promptText) {
+    throw new Error("Cannot send empty prompt to Gemini Web browser session.");
+  }
+  const listResp = await fetch(`${baseUrl}/json/list`, {
+    signal: typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(5_000) : undefined,
+  });
+  if (!listResp.ok) {
+    throw new Error(`CDP /json/list returned HTTP ${listResp.status} at ${baseUrl}`);
+  }
+  const targets = await listResp.json();
+  let target =
+    (geminiWebCachedTargetId &&
+      targets.find((t) => t.id === geminiWebCachedTargetId && t.type === "page" && t.webSocketDebuggerUrl)) ||
+    targets.find(
+      (t) =>
+        t.type === "page" &&
+        typeof t.url === "string" &&
+        t.url.startsWith(GEMINI_WEB_ORIGIN) &&
+        t.webSocketDebuggerUrl
+    ) ||
+    null;
+  let injectedCookies = false;
+  if (!target) {
+    const createResp = await fetch(`${baseUrl}/json/new?about:blank`, {
+      method: "PUT",
+      signal: typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(5_000) : undefined,
+    });
+    if (!createResp.ok) {
+      throw new Error(`CDP /json/new returned HTTP ${createResp.status} at ${baseUrl}`);
+    }
+    target = await createResp.json();
+  }
+  geminiWebCachedTargetId = target.id || "";
+  const ws = await openCdpWebSocket(target.webSocketDebuggerUrl);
+  let onMsg = null;
+  try {
+    await cdpCall(ws, "Network.enable");
+    if (cookies && hasRequiredAiStudioCookies(cookies) && (!target.url || !String(target.url).startsWith(GEMINI_WEB_ORIGIN))) {
+      await cdpCall(ws, "Network.setCookies", { cookies: buildCdpCookiesFromAiStudioCookies(cookies) });
+      injectedCookies = true;
+    }
+    let genReqId = null;
+    let genStatus = 0;
+    let genDone = false;
+    let genError = "";
+    onMsg = (ev) => {
+      let m;
+      try {
+        m = JSON.parse(typeof ev.data === "string" ? ev.data : String(ev.data));
+      } catch {
+        return;
+      }
+      if (
+        m.method === "Network.requestWillBeSent" &&
+        typeof m.params?.request?.url === "string" &&
+        m.params.request.url.includes("BardFrontendService/StreamGenerate")
+      ) {
+        genReqId = m.params.requestId;
+      } else if (m.method === "Network.responseReceived" && m.params?.requestId === genReqId) {
+        genStatus = Number(m.params?.response?.status) || 0;
+      } else if (m.method === "Network.loadingFinished" && m.params?.requestId === genReqId) {
+        genDone = true;
+      } else if (m.method === "Network.loadingFailed" && m.params?.requestId === genReqId) {
+        genError = String(m.params?.errorText || "Network request failed");
+        genDone = true;
+      }
+    };
+    ws.addEventListener("message", onMsg);
+
+    await cdpCall(ws, "Page.navigate", { url: GEMINI_WEB_START_URL });
+
+    const deadline = Date.now() + Math.max(10_000, timeoutMs);
+    let ready = false;
+    while (Date.now() < deadline) {
+      if (abortSignal?.aborted) throw new Error("Request aborted");
+      const check = await cdpCall(ws, "Runtime.evaluate", {
+        expression: `({ url: location.href, hasInput: !!(document.querySelector('rich-textarea [contenteditable="true"], div.ql-editor[contenteditable="true"], textarea')) })`,
+        returnByValue: true,
+      });
+      const v = check?.result?.value || {};
+      if (/accounts\.google\.com/i.test(String(v.url || ""))) {
+        if (!injectedCookies && cookies && hasRequiredAiStudioCookies(cookies)) {
+          await cdpCall(ws, "Network.setCookies", { cookies: buildCdpCookiesFromAiStudioCookies(cookies) });
+          injectedCookies = true;
+          await cdpCall(ws, "Page.navigate", { url: GEMINI_WEB_START_URL });
+        } else {
+          throw new Error("Gemini Web browser session is redirected to Google Sign-In. Sign in at gemini.google.com.");
+        }
+      } else if (v.hasInput) {
+        ready = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!ready) {
+      throw new Error("Timed out waiting for gemini.google.com prompt input.");
+    }
+    await new Promise((r) => setTimeout(r, 400));
+
+    await cdpCall(ws, "Runtime.evaluate", {
+      expression: `(() => {
+        const ed = document.querySelector('rich-textarea [contenteditable="true"], div.ql-editor[contenteditable="true"]');
+        if (ed) {
+          ed.focus();
+          ed.textContent = ${JSON.stringify(promptText)};
+          ed.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: ${JSON.stringify(promptText)} }));
+          return "contenteditable";
+        }
+        const ta = document.querySelector("textarea");
+        if (ta) {
+          ta.focus();
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+          setter.call(ta, ${JSON.stringify(promptText)});
+          ta.dispatchEvent(new Event("input", { bubbles: true }));
+          return "textarea";
+        }
+        return "none";
+      })()`,
+      returnByValue: true,
+    });
+    await new Promise((r) => setTimeout(r, 250));
+    await cdpCall(ws, "Runtime.evaluate", {
+      expression: `(() => {
+        const btn = document.querySelector('button[aria-label*="Send" i]:not([disabled]), button.send-button:not([disabled])');
+        if (btn) {
+          btn.click();
+          return "button";
+        }
+        const ed = document.querySelector('rich-textarea [contenteditable="true"], div.ql-editor[contenteditable="true"], textarea');
+        if (ed) {
+          ed.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+          return "enter";
+        }
+        return "none";
+      })()`,
+      returnByValue: true,
+    });
+
+    while (Date.now() < deadline && !genDone) {
+      if (abortSignal?.aborted) throw new Error("Request aborted");
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    if (!genDone) {
+      throw new Error(`Timed out waiting for Gemini Web StreamGenerate response (${resolvedModelId}).`);
+    }
+    if (genError) {
+      throw new Error(`Gemini Web StreamGenerate failed in browser session: ${genError}`);
+    }
+    let bodyText = "";
+    if (genReqId) {
+      try {
+        const bodyRes = await cdpCall(ws, "Network.getResponseBody", { requestId: genReqId });
+        bodyText = String(bodyRes?.body || "");
+      } catch {}
+    }
+    if (!bodyText.trim()) {
+      // Fallback: read the last rendered model response from the live gemini.google.com DOM.
+      const domRes = await cdpCall(ws, "Runtime.evaluate", {
+        expression: `(() => {
+          const nodes = document.querySelectorAll("model-response .markdown, message-content .markdown, .response-content");
+          const last = nodes[nodes.length - 1];
+          return last ? (last.innerText || last.textContent || "").trim() : "";
+        })()`,
+        returnByValue: true,
+      });
+      bodyText = String(domRes?.result?.value || "");
+    }
+    return {
+      status: genStatus || (bodyText ? 200 : 502),
+      text: bodyText,
+      modelVersion: resolvedModelId,
+    };
+  } finally {
+    if (onMsg) {
+      try { ws.removeEventListener("message", onMsg); } catch {}
+    }
+    try { ws.close(); } catch {}
+  }
+}
+
+function executeGeminiWebBrowserGenerateContent(opts) {
+  const next = geminiWebBrowserQueue.then(
+    () => runGeminiWebBrowserGenerateContentOnce(opts),
+    () => runGeminiWebBrowserGenerateContentOnce(opts)
+  );
+  geminiWebBrowserQueue = next.catch(() => {});
+  return next;
 }
 
 async function fetchAiStudioSessionConfig(cookies, { fetchImpl = fetch, startUrl = AISTUDIO_START_URL } = {}) {
@@ -7759,6 +8805,11 @@ function getDefaultClaudeCliCredentialsPath() {
 function getDefaultAiStudioAccountsPath() {
   const home = process.env.HOME || os.homedir();
   return path.join(home, ".config", "agentic-patches", "aistudio-accounts.json");
+}
+
+function getDefaultGeminiWebAccountsPath() {
+  const home = process.env.HOME || os.homedir();
+  return path.join(home, ".config", "agentic-patches", "geminiweb-accounts.json");
 }
 
 function readClaudeCliCredentials(credsPath = getDefaultClaudeCliCredentialsPath()) {
@@ -8665,6 +9716,139 @@ function createAiStudioProviderManager({
 
   return {
     ...base,
+    importBrowserSession,
+    startBrowserLogin,
+    pollBrowserLogin,
+    cancelBrowserLogin,
+  };
+}
+
+function createGeminiWebProviderManager({
+  storePath = getDefaultGeminiWebAccountsPath(),
+  fetchImpl = fetch,
+  now = () => Date.now(),
+  startBrowserSessionLogin = null,
+  pollBrowserSessionLogin = null,
+  cancelBrowserSessionLogin = null,
+} = {}) {
+  const base = createGenericProviderManager({
+    providerId: "geminiweb",
+    storePath,
+    defaultCatalog: GEMINI_WEB_BUILTIN_CATALOG,
+    cliCredsReader: null,
+    fetchImpl,
+    now,
+  });
+
+  async function importBrowserSession({
+    cookieDbPath = "",
+    cookies = null,
+    email = "",
+    atToken = "",
+    authUser = "0",
+    source = "geminiweb-browser",
+    setActive = true,
+  } = {}) {
+    let resolvedCookies = normalizeAiStudioCookies(cookies);
+    if (!hasRequiredAiStudioCookies(resolvedCookies)) {
+      const candidates = cookieDbPath ? [cookieDbPath] : findDefaultGeminiWebCookieDbPaths();
+      for (const dbPath of candidates) {
+        const found = readChromiumGoogleCookies(dbPath);
+        if (found) {
+          resolvedCookies = found;
+          break;
+        }
+      }
+    }
+    if (!hasRequiredAiStudioCookies(resolvedCookies)) {
+      const err = new Error(
+        "No signed-in Google session cookies found. Sign in to https://gemini.google.com/app in the browser window first."
+      );
+      err.statusCode = 404;
+      throw err;
+    }
+    let resolvedAtToken = String(atToken || "").trim();
+    let resolvedEmail = String(email || "").trim();
+    if (!resolvedAtToken || !resolvedEmail) {
+      const cfg = await fetchGeminiWebSessionConfig(resolvedCookies, { fetchImpl });
+      if (!resolvedAtToken) resolvedAtToken = cfg.atToken;
+      if (!resolvedEmail) resolvedEmail = cfg.email;
+    }
+    const account = base.addBrowserSessionAccount({
+      email: resolvedEmail,
+      cookies: resolvedCookies,
+      webApiKey: resolvedAtToken,
+      authUser,
+      source,
+      setActive,
+    });
+    const catalog = GEMINI_WEB_BUILTIN_CATALOG.map((m) => ({ ...m }));
+    return { ok: true, account, email: account.email, backend: "geminiweb", catalog };
+  }
+
+  function startBrowserLogin() {
+    if (typeof startBrowserSessionLogin === "function") {
+      const session = startBrowserSessionLogin();
+      if (session && session.ok) {
+        return {
+          ...session,
+          status: "browser_login",
+          mode: "browser_session",
+          backend: "geminiweb",
+          authUrl: session.authUrl || GEMINI_WEB_START_URL,
+          instructions:
+            session.instructions ||
+            "Sign in to Google in the opened browser window for gemini.google.com. Antigravity will capture your session automatically.",
+        };
+      }
+    }
+    return {
+      ok: false,
+      status: "browser_unavailable",
+      mode: "browser_session",
+      backend: "geminiweb",
+      authUrl: GEMINI_WEB_START_URL,
+      instructions:
+        "No browser launcher configured for Gemini Web sign-in. Open https://gemini.google.com/app and sign in with Google.",
+    };
+  }
+
+  function pollBrowserLogin(params = {}) {
+    if (typeof pollBrowserSessionLogin === "function" && (params?.state || params?.sessionId)) {
+      const polled = pollBrowserSessionLogin(params);
+      if (polled) {
+        return {
+          ...polled,
+          mode: "browser_session",
+          backend: "geminiweb",
+          ...base.listAccounts(),
+        };
+      }
+    }
+    return {
+      status: typeof startBrowserSessionLogin === "function" ? "browser_login" : "browser_unavailable",
+      mode: "browser_session",
+      backend: "geminiweb",
+      ...base.listAccounts(),
+    };
+  }
+
+  function cancelBrowserLogin(params = {}) {
+    if (typeof cancelBrowserSessionLogin === "function") {
+      try {
+        cancelBrowserSessionLogin(params);
+      } catch {}
+    }
+    return { status: "cancelled" };
+  }
+
+  async function refreshModels() {
+    return GEMINI_WEB_BUILTIN_CATALOG.map((m) => ({ ...m }));
+  }
+
+  return {
+    ...base,
+    refreshModels,
     importBrowserSession,
     startBrowserLogin,
     pollBrowserLogin,
@@ -9817,6 +11001,187 @@ async function handleAiStudioProxyRequest({
   };
 }
 
+async function handleGeminiWebProxyRequest({
+  reqUrl,
+  reqBody,
+  reqObj: preParsedReqObj = null,
+  persona,
+  modelId,
+  cookies = null,
+  cdpBaseUrl = DEFAULT_GEMINI_WEB_CDP_URL,
+  req = null,
+  res,
+  browserGenerateImpl = null,
+  skipWriteOnStatus = [],
+  onDebugError = null,
+  attempt = 1,
+}) {
+  const emitDebugError = (info) => {
+    if (typeof onDebugError !== "function") return null;
+    try {
+      return onDebugError(info) || null;
+    } catch {
+      return null;
+    }
+  };
+  let reqObj = preParsedReqObj;
+  if (!reqObj) {
+    try {
+      reqObj = JSON.parse(Buffer.isBuffer(reqBody) ? reqBody.toString("utf8") : String(reqBody || "{}"));
+    } catch {
+      reqObj = {};
+    }
+  }
+  const resolvedModelId = String(modelId || "gemini-2.5-flash").replace(/^models\//, "").trim();
+  const isStream = String(reqUrl || "").includes("streamGenerateContent");
+  const payload =
+    reqObj && typeof reqObj.request === "object" && reqObj.request
+      ? JSON.parse(JSON.stringify(reqObj.request))
+      : JSON.parse(JSON.stringify(reqObj || {}));
+  if (persona && typeof persona.prompt === "string" && persona.prompt.trim()) {
+    const existingText = (payload.systemInstruction?.parts || [])
+      .map((p) => (typeof p?.text === "string" ? p.text : ""))
+      .filter(Boolean)
+      .join("\n\n");
+    const combined = existingText ? `${persona.prompt.trim()}\n\n${existingText}` : persona.prompt.trim();
+    payload.systemInstruction = { role: "user", parts: [{ text: combined }] };
+  }
+
+  if (!hasRequiredAiStudioCookies(cookies)) {
+    const errMsg = "Gemini Web account is not signed in. Sign in with Gemini Web in Settings -> Accounts.";
+    const ev = emitDebugError({
+      statusCode: 401,
+      code: "GEMINIWEB_UNAUTHORIZED",
+      error: errMsg,
+      detail: "",
+      phase: "fatal",
+      attempt,
+      retryable: false,
+    });
+    if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(401)) {
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(401, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
+    }
+    return { statusCode: 401, retryable: false, error: errMsg, detail: "" };
+  }
+
+  const abortController = typeof AbortController === "function" ? new AbortController() : null;
+  let clientAborted = false;
+  const onClientClose = () => {
+    if (res && res.writableEnded) return;
+    clientAborted = true;
+    try { abortController?.abort(); } catch {}
+  };
+  if (req && typeof req.on === "function") req.on("close", onClientClose);
+  if (res && typeof res.on === "function") res.on("close", onClientClose);
+  const cleanupListeners = () => {
+    if (req && typeof req.off === "function") req.off("close", onClientClose);
+    else if (req && typeof req.removeListener === "function") req.removeListener("close", onClientClose);
+    if (res && typeof res.off === "function") res.off("close", onClientClose);
+    else if (res && typeof res.removeListener === "function") res.removeListener("close", onClientClose);
+  };
+
+  const runBrowser =
+    typeof browserGenerateImpl === "function" ? browserGenerateImpl : executeGeminiWebBrowserGenerateContent;
+  let browserResp;
+  try {
+    browserResp = await runBrowser({
+      modelId: resolvedModelId,
+      payload,
+      cookies,
+      cdpBaseUrl,
+      abortSignal: abortController?.signal || null,
+    });
+  } catch (err) {
+    cleanupListeners();
+    if (clientAborted) return { statusCode: 499, aborted: true };
+    const errMsg = `Gemini Web browser session (CDP) error: ${String(err?.message || err)}`;
+    if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(502)) {
+      const ev = emitDebugError({
+        statusCode: 502,
+        code: err?.code || "GEMINIWEB_BROWSER_CDP_ERROR",
+        error: errMsg,
+        detail: String(err?.message || err),
+        phase: "network",
+        attempt,
+        retryable: true,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
+    }
+    return { statusCode: 502, retryable: true, networkError: true, error: errMsg, detail: String(err?.message || err) };
+  }
+
+  const status = Number(browserResp?.status) || 502;
+  const rawText = String(browserResp?.text || "");
+  const actualModelVer = String(browserResp?.modelVersion || resolvedModelId);
+  if (status < 200 || status >= 300) {
+    cleanupListeners();
+    if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(status)) {
+      return {
+        statusCode: status,
+        retryable: true,
+        error: `Gemini Web browser session returned HTTP ${status}`,
+        detail: rawText.slice(0, 600),
+      };
+    }
+    const errMsg = `Gemini Web browser session returned HTTP ${status}`;
+    const ev = emitDebugError({
+      statusCode: status,
+      code: `HTTP_${status}`,
+      error: errMsg,
+      detail: rawText.slice(0, 600),
+      phase: "fatal",
+      attempt,
+      retryable: false,
+    });
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(status, {
+        "Content-Type": "application/json",
+        ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+      });
+      res.end(JSON.stringify({ error: errMsg, detail: rawText.slice(0, 600) }));
+    }
+    return { statusCode: status, error: errMsg, detail: rawText.slice(0, 600) };
+  }
+
+  const normalized = parseGeminiWebStreamResponse(rawText, actualModelVer);
+  const wrapped = { response: normalized };
+  const usage = normalized?.usageMetadata || null;
+  try {
+    if (!isStream) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(wrapped));
+    } else {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
+      res.end();
+    }
+    return {
+      statusCode: clientAborted ? 499 : 200,
+      streamError: null,
+      modelVersion: actualModelVer,
+      usage,
+    };
+  } finally {
+    cleanupListeners();
+  }
+}
+
 const OPENCODE_FALLBACK_CATALOG = [
   {
     id: "minimax-m3.1-flash-free",
@@ -10768,6 +12133,24 @@ module.exports = {
   resolveNextKaliRefusalModel,
   buildAutoRefusalReplacementCall,
   scrubRefusingSubagentOutputs,
+  DEFAULT_SUBAGENT_QUOTA_COOLDOWN_MS,
+  DEFAULT_SUBAGENT_QUOTA_MAX_RETRIES,
+  DEFAULT_SUBAGENT_MODEL_CANDIDATES,
+  normalizeSubagentModelKey,
+  toSubagentModelArg,
+  isSubagentQuotaExhaustedText,
+  parseQuotaResetDurationMs,
+  formatQuotaResetShort,
+  markSubagentModelQuotaExhausted,
+  isSubagentModelQuotaExhausted,
+  clearSubagentModelQuotaCooldown,
+  resetSubagentQuotaCooldowns,
+  getSubagentQuotaCooldownState,
+  parseSubagentErrorNotices,
+  resolveNextHealthySubagentModel,
+  buildAutoQuotaFallbackCall,
+  scrubQuotaRetriedSubagentOutputs,
+  appendQuotaFallbackExhaustedNotice,
   makeGeminiSseFrame,
   filterCoordinatorTools,
   DEFAULT_SWARM_MAX_FANOUT,
@@ -10880,6 +12263,18 @@ module.exports = {
   createAiStudioProviderManager,
   handleClaudeProxyRequest,
   handleAiStudioProxyRequest,
+  GEMINI_WEB_ORIGIN,
+  GEMINI_WEB_START_URL,
+  DEFAULT_GEMINI_WEB_CDP_URL,
+  GEMINI_WEB_BUILTIN_CATALOG,
+  getDefaultGeminiWebAccountsPath,
+  findDefaultGeminiWebCookieDbPaths,
+  extractGeminiWebConfig,
+  fetchGeminiWebSessionConfig,
+  parseGeminiWebStreamResponse,
+  executeGeminiWebBrowserGenerateContent,
+  createGeminiWebProviderManager,
+  handleGeminiWebProxyRequest,
   OPENCODE_FALLBACK_CATALOG,
   getDefaultOpencodeAccountsPath,
   getDefaultOpencodeAuthPath,

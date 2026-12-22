@@ -4593,6 +4593,7 @@ class AccountProxyManager {
         "minimax-auth.json",
         "claude-providers.json",
         "aistudio-accounts.json",
+        "geminiweb-accounts.json",
         "opencode-accounts.json",
         "freebuff-accounts.json",
         "freebuff-device-key.json",
@@ -4692,6 +4693,7 @@ class AccountProxyManager {
       this.tokenmaxxingManager = null;
       this.claudeProviderManager = null;
       this.aiStudioProviderManager = null;
+      this.geminiWebProviderManager = null;
       this.opencodeProviderManager = null;
       this.chatgptProviderManager = null;
       this.emitStateChange();
@@ -6223,6 +6225,7 @@ class AccountProxyManager {
       this.tokenmaxxingManager = null;
       this.claudeProviderManager = null;
       this.aiStudioProviderManager = null;
+      this.geminiWebProviderManager = null;
       this.opencodeProviderManager = null;
       this.chatgptProviderManager = null;
       this._chatgptUsageCache = null;
@@ -6406,6 +6409,143 @@ class AccountProxyManager {
       });
     }
     return this.aiStudioProviderManager;
+  }
+
+  startGeminiWebBrowserSessionLogin({ openBrowser = true } = {}) {
+    if (!this.geminiWebBrowserLoginSessions) {
+      this.geminiWebBrowserLoginSessions = new Map();
+    }
+    const now = Date.now();
+    for (const [k, s] of this.geminiWebBrowserLoginSessions.entries()) {
+      if (now - (Number(s?.createdAt) || 0) > 15 * 60_000) {
+        this.geminiWebBrowserLoginSessions.delete(k);
+      }
+    }
+    const state = crypto.randomBytes(16).toString("hex");
+    const sessionId = crypto.randomBytes(12).toString("hex");
+    const authUrl = personaMod.GEMINI_WEB_START_URL || "https://gemini.google.com/app";
+    let browserHandle = null;
+    if (openBrowser && realBrowserAuth && typeof realBrowserAuth.openUrlInRealBrowser === "function") {
+      try {
+        browserHandle = realBrowserAuth.openUrlInRealBrowser(authUrl, { provider: "geminiweb" });
+      } catch {}
+    }
+    const session = {
+      sessionId,
+      state,
+      authUrl,
+      createdAt: now,
+      status: "pending",
+      email: "",
+      profileName: "",
+      error: "",
+      browserHandle,
+      profileDir: browserHandle?.profileDir || "",
+      checking: false,
+    };
+    this.geminiWebBrowserLoginSessions.set(state, session);
+    return {
+      ok: true,
+      sessionId,
+      state,
+      authUrl,
+      instructions:
+        "Sign in to Google at gemini.google.com in the opened browser window. Antigravity will capture your session automatically.",
+    };
+  }
+
+  pollGeminiWebBrowserSessionLogin(params = {}) {
+    if (!this.geminiWebBrowserLoginSessions) {
+      return { status: "expired", error: "Gemini Web sign-in session not found." };
+    }
+    const state = String(params?.state || "").trim();
+    const sessionId = String(params?.sessionId || "").trim();
+    let session = state ? this.geminiWebBrowserLoginSessions.get(state) : null;
+    if (!session && sessionId) {
+      for (const s of this.geminiWebBrowserLoginSessions.values()) {
+        if (s.sessionId === sessionId) {
+          session = s;
+          break;
+        }
+      }
+    }
+    if (!session) return { status: "expired", error: "Gemini Web sign-in session not found or expired." };
+    if (session.status === "complete" || session.status === "error" || session.status === "cancelled") {
+      return {
+        status: session.status,
+        email: session.email || "",
+        profileName: session.profileName || "",
+        error: session.error || "",
+      };
+    }
+    if (!session.checking) {
+      session.checking = true;
+      const cookiePaths = [];
+      if (session.profileDir) {
+        cookiePaths.push(path.join(session.profileDir, "Default", "Cookies"));
+        cookiePaths.push(path.join(session.profileDir, "Cookies"));
+      }
+      for (const p of personaMod.findDefaultGeminiWebCookieDbPaths()) {
+        if (!cookiePaths.includes(p)) cookiePaths.push(p);
+      }
+      const foundCookies = cookiePaths
+        .map((p) => personaMod.readChromiumGoogleCookies(p))
+        .find(Boolean);
+      if (foundCookies) {
+        const gwMgr = this.getGeminiWebProviderManager();
+        gwMgr
+          .importBrowserSession({ cookies: foundCookies, source: "geminiweb-browser", setActive: true })
+          .then((res) => {
+            session.status = "complete";
+            session.email = res.email || "";
+            session.profileName = res.account?.id || "";
+            session.checking = false;
+            if (session.browserHandle && typeof session.browserHandle.close === "function") {
+              session.browserHandle.close().catch(() => {});
+            }
+          })
+          .catch((err) => {
+            session.error = String(err?.message || err);
+            session.checking = false;
+          });
+      } else {
+        session.checking = false;
+      }
+    }
+    return {
+      status: session.status,
+      email: session.email || "",
+      profileName: session.profileName || "",
+      error: session.error || "",
+    };
+  }
+
+  cancelGeminiWebBrowserSessionLogin(params = {}) {
+    if (!this.geminiWebBrowserLoginSessions) return;
+    const state = String(params?.state || "").trim();
+    const sessionId = String(params?.sessionId || "").trim();
+    for (const [k, s] of this.geminiWebBrowserLoginSessions.entries()) {
+      if ((state && k === state) || (sessionId && s.sessionId === sessionId)) {
+        s.status = "cancelled";
+        if (s.browserHandle && typeof s.browserHandle.close === "function") {
+          s.browserHandle.close().catch(() => {});
+        }
+        this.geminiWebBrowserLoginSessions.delete(k);
+      }
+    }
+  }
+
+  getGeminiWebProviderManager() {
+    this.resetPersonaManagersIfReloaded();
+    if (!this.geminiWebProviderManager) {
+      this.geminiWebProviderManager = personaMod.createGeminiWebProviderManager({
+        storePath: path.join(getAgenticConfigDir(), "geminiweb-accounts.json"),
+        startBrowserSessionLogin: () => this.startGeminiWebBrowserSessionLogin(),
+        pollBrowserSessionLogin: (params) => this.pollGeminiWebBrowserSessionLogin(params),
+        cancelBrowserSessionLogin: (params) => this.cancelGeminiWebBrowserSessionLogin(params),
+      });
+    }
+    return this.geminiWebProviderManager;
   }
 
   getOpencodeProviderManager() {
@@ -6974,6 +7114,7 @@ class AccountProxyManager {
         accounts: aisAccounts,
         usage: aisUsage.total,
       },
+      geminiweb: this.getGeminiWebProviderManager().listAccounts(),
       opencode: {
         ...opencodeSnapshot,
         usage: this.getOpencodeUsageSummary(),
@@ -7175,6 +7316,30 @@ class AccountProxyManager {
           email: typeof body?.email === "string" ? body.email : "",
           webApiKey: typeof body?.webApiKey === "string" ? body.webApiKey : "",
           source: "aistudio-browser",
+          setActive: true,
+        });
+        sendJson(200, { ...imported, ...this.buildProvidersStatePayload() });
+        return;
+      }
+      if (earlyPath === "/_agy/providers/geminiweb/accounts/login-start" && req.method === "POST") {
+        sendJson(200, this.getGeminiWebProviderManager().startBrowserLogin());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/geminiweb/accounts/login-poll" && req.method === "POST") {
+        sendJson(200, this.getGeminiWebProviderManager().pollBrowserLogin(body));
+        return;
+      }
+      if (earlyPath === "/_agy/providers/geminiweb/accounts/login-cancel" && req.method === "POST") {
+        sendJson(200, this.getGeminiWebProviderManager().cancelBrowserLogin(body));
+        return;
+      }
+      if (earlyPath === "/_agy/providers/geminiweb/accounts/import-session" && req.method === "POST") {
+        const imported = await this.getGeminiWebProviderManager().importBrowserSession({
+          cookieDbPath: typeof body?.cookieDbPath === "string" ? body.cookieDbPath : "",
+          cookies: body?.cookies && typeof body.cookies === "object" ? body.cookies : null,
+          email: typeof body?.email === "string" ? body.email : "",
+          atToken: typeof body?.atToken === "string" ? body.atToken : "",
+          source: "geminiweb-browser",
           setActive: true,
         });
         sendJson(200, { ...imported, ...this.buildProvidersStatePayload() });
@@ -7451,7 +7616,7 @@ class AccountProxyManager {
         });
         return;
       }
-      const actionMatch = earlyPath.match(/^\/_agy\/providers\/(claude|aistudio|opencode|chatgpt|freebuff)\/accounts\/(active|pool|remove)$/);
+      const actionMatch = earlyPath.match(/^\/_agy\/providers\/(claude|aistudio|geminiweb|opencode|chatgpt|freebuff)\/accounts\/(active|pool|remove)$/);
       if (actionMatch && req.method === "POST") {
         const [, providerId, action] = actionMatch;
         const mgr =
@@ -7463,7 +7628,9 @@ class AccountProxyManager {
                 ? this.getChatGptProviderManager()
                 : providerId === "freebuff"
                   ? this.getFreebuffProviderManager()
-                  : this.getAiStudioProviderManager();
+                  : providerId === "geminiweb"
+                    ? this.getGeminiWebProviderManager()
+                    : this.getAiStudioProviderManager();
         if (action === "active") mgr.setActiveAccount(String(body.id || ""));
         else if (action === "pool") mgr.setAccountInPool(String(body.id || ""), Boolean(body.inPool));
         else if (action === "remove") mgr.removeAccount(String(body.id || ""));
@@ -7471,9 +7638,14 @@ class AccountProxyManager {
         sendJson(200, this.buildProvidersStatePayload());
         return;
       }
-      const modelsMatch = earlyPath.match(/^\/_agy\/providers\/(claude|aistudio)\/models$/);
+      const modelsMatch = earlyPath.match(/^\/_agy\/providers\/(claude|aistudio|geminiweb)\/models$/);
       if (modelsMatch && req.method === "POST") {
-        const mgr = modelsMatch[1] === "claude" ? this.getClaudeProviderManager() : this.getAiStudioProviderManager();
+        const mgr =
+          modelsMatch[1] === "claude"
+            ? this.getClaudeProviderManager()
+            : modelsMatch[1] === "geminiweb"
+              ? this.getGeminiWebProviderManager()
+              : this.getAiStudioProviderManager();
         await mgr.refreshModels();
         sendJson(200, this.buildProvidersStatePayload());
         return;
@@ -7714,6 +7886,11 @@ class AccountProxyManager {
       personas: personas.map((p) => personaMod.sanitizePersonaSummary(p)),
       catalog,
       variants,
+      orchestratorQuotaFallback: this.isSubagentQuotaFallbackEnabled(),
+      subagentQuotaCooldowns:
+        typeof personaMod.getSubagentQuotaCooldownState === "function"
+          ? personaMod.getSubagentQuotaCooldownState()
+          : { count: 0, models: [], updatedAtMs: Date.now() },
     };
   }
 
@@ -8628,6 +8805,17 @@ class AccountProxyManager {
     return fb;
   }
 
+  isSubagentQuotaFallbackEnabled() {
+    const cfg = this.getAgenticConfig();
+    if (cfg?.mods && typeof cfg.mods === "object" && cfg.mods.orchestratorQuotaFallback === false) {
+      return false;
+    }
+    if (cfg?.fallback && typeof cfg.fallback === "object" && cfg.fallback.subagentQuotaFallback === false) {
+      return false;
+    }
+    return true;
+  }
+
   getFallbackArtifactsDir() {
     return path.join(getAgenticConfigDir(), "fallback-attempts");
   }
@@ -8646,6 +8834,7 @@ class AccountProxyManager {
       minimax: [],
       claude: [],
       aistudio: [],
+      geminiweb: [],
       freebuff: [],
       opencode: [],
       chatgpt: [],
@@ -8703,6 +8892,25 @@ class AccountProxyManager {
           personaId: "raw",
           variantId: `raw@aistudio:${firstModelId}`,
           label: `AI Studio (${firstModelId})`,
+        });
+      }
+    } catch {}
+
+    // Inspect live Gemini Web accounts
+    try {
+      const gwMgr = this.getGeminiWebProviderManager();
+      const gwState = gwMgr.listAccounts();
+      const gwModels = Array.isArray(gwState?.catalog) ? gwState.catalog : [];
+      if (gwMgr.getCandidates().length > 0 && gwModels.length > 0) {
+        availableBackends.add("geminiweb");
+        const firstModelId = gwModels[0].id;
+        providerCandidates.geminiweb.push({
+          provider: "geminiweb",
+          backend: "geminiweb",
+          modelId: firstModelId,
+          personaId: "raw",
+          variantId: `raw@geminiweb:${firstModelId}`,
+          label: `Gemini Web (${firstModelId})`,
         });
       }
     } catch {}
@@ -9118,6 +9326,48 @@ class AccountProxyManager {
           usage: aisFallbackResult.usage,
         });
       }
+      return {
+        statusCode: captureRes.statusCode,
+        headers: captureRes.headers,
+        rawBody: captureRes.getText(),
+        rawBuffer: captureRes.getBuffer(),
+      };
+    }
+
+    if (backend === "geminiweb") {
+      const gwMgr = this.getGeminiWebProviderManager();
+      const gwAccounts = gwMgr.getCandidates();
+      if (gwAccounts.length === 0) {
+        return {
+          statusCode: 503,
+          headers: { "content-type": "application/json" },
+          rawBody: JSON.stringify({ error: "No Gemini Web account configured" }),
+        };
+      }
+      const acct = gwAccounts[0];
+      await personaMod.handleGeminiWebProxyRequest({
+        reqUrl: req?.url || "/v1internal:generateContent",
+        reqBody: reqBuf,
+        reqObj: payloadObj,
+        persona,
+        modelId: candidate.modelId,
+        cookies: acct.cookies || null,
+        cdpBaseUrl:
+          process.env.AGY_GEMINIWEB_CDP_URL ||
+          process.env.AGY_AISTUDIO_CDP_URL ||
+          personaMod.DEFAULT_GEMINI_WEB_CDP_URL ||
+          "http://127.0.0.1:9222",
+        req,
+        res: captureRes,
+        skipWriteOnStatus: [],
+        onDebugError: this.makeDebugErrorEmitter({
+          conversationId: conversationId || "",
+          provider: candidate.provider || "geminiweb",
+          backend: "geminiweb",
+          model: candidate.modelId || "",
+          account: acct.id || "",
+        }),
+      });
       return {
         statusCode: captureRes.statusCode,
         headers: captureRes.headers,
@@ -10024,6 +10274,11 @@ class AccountProxyManager {
         availableBackends: available.availableBackends,
         defaultChain,
         recentHistory: Array.isArray(this.fallbackHistory) ? this.fallbackHistory.slice(0, 20) : [],
+        orchestratorQuotaFallback: this.isSubagentQuotaFallbackEnabled(),
+        subagentQuotaCooldowns:
+          typeof personaMod.getSubagentQuotaCooldownState === "function"
+            ? personaMod.getSubagentQuotaCooldownState()
+            : { count: 0, models: [], updatedAtMs: Date.now() },
       });
       return;
     }
@@ -10049,6 +10304,70 @@ class AccountProxyManager {
       return;
     }
 
+    sendJson(405, { ok: false, error: "Method not allowed" });
+  }
+
+  async handleOrchestratorQuotaCooldownsApiRequest(_earlyPath, req, res, reqBody) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
+    const sendJson = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+    if (req.method === "GET") {
+      sendJson(200, {
+        ok: true,
+        enabled: this.isSubagentQuotaFallbackEnabled(),
+        cooldowns:
+          typeof personaMod.getSubagentQuotaCooldownState === "function"
+            ? personaMod.getSubagentQuotaCooldownState()
+            : { count: 0, models: [], updatedAtMs: Date.now() },
+      });
+      return;
+    }
+    if (req.method === "POST") {
+      let body = null;
+      try {
+        body = reqBody && reqBody.length > 0 ? JSON.parse(reqBody.toString("utf8")) : {};
+      } catch {
+        sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      if (body && body.action === "clear") {
+        if (typeof body.model === "string" && body.model.trim()) {
+          personaMod.clearSubagentModelQuotaCooldown?.(body.model.trim());
+        } else {
+          personaMod.resetSubagentQuotaCooldowns?.();
+        }
+        this.emitStateChange();
+      }
+      if (body && typeof body.enabled === "boolean") {
+        const curMods = this.getAgenticConfig()?.mods;
+        this.saveAgenticConfig({
+          mods: {
+            ...(curMods && typeof curMods === "object" ? curMods : {}),
+            orchestratorQuotaFallback: body.enabled,
+          },
+        });
+      }
+      sendJson(200, {
+        ok: true,
+        enabled: this.isSubagentQuotaFallbackEnabled(),
+        cooldowns:
+          typeof personaMod.getSubagentQuotaCooldownState === "function"
+            ? personaMod.getSubagentQuotaCooldownState()
+            : { count: 0, models: [], updatedAtMs: Date.now() },
+      });
+      return;
+    }
     sendJson(405, { ok: false, error: "Method not allowed" });
   }
 
@@ -10406,6 +10725,11 @@ class AccountProxyManager {
       return;
     }
 
+    if (earlyPath === "/_agy/orchestrator/quota-cooldowns") {
+      await this.handleOrchestratorQuotaCooldownsApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
     if (earlyPath === "/_agy/swarm/config") {
       await this.handleSwarmConfigApiRequest(earlyPath, req, res, reqBody);
       return;
@@ -10555,6 +10879,82 @@ class AccountProxyManager {
           thinkingLevel: "",
           role: requestRole,
         });
+      }
+
+      if (
+        parsedReqObj &&
+        !isUtilityOrWorker &&
+        this.isSubagentQuotaFallbackEnabled() &&
+        typeof personaMod.buildAutoQuotaFallbackCall === "function"
+      ) {
+        const quotaRepl = personaMod.buildAutoQuotaFallbackCall(parsedReqObj, {
+          parentModel: cleanRequestModel || NEON_LOCK_DEFAULT_MODEL,
+          orchestratorFallbackMap: ORCHESTRATOR_FALLBACK_MODEL_MAP,
+        });
+        if (quotaRepl && Array.isArray(quotaRepl.calls) && quotaRepl.calls.length > 0) {
+          for (const item of quotaRepl.retriedSubagents || []) {
+            this.recordFallbackHistory({
+              atMs: Date.now(),
+              kind: "subagent_quota_fallback",
+              conversationId,
+              subagentId: item.subagentId,
+              role: item.role,
+              fromModel: item.failedModel,
+              toModel: item.nextModel,
+              attempt: item.attempt,
+              maxRetries: item.maxRetries,
+            });
+          }
+          this.emitStateChange();
+          const replParts = quotaRepl.calls.map((fc) => ({ functionCall: fc }));
+          const modelVer = cleanRequestModel || NEON_LOCK_DEFAULT_MODEL;
+          if (/streamGenerateContent/i.test(earlyPath)) {
+            res.writeHead(200, {
+              "Content-Type": "text/event-stream",
+              "Cache-Control": "no-cache",
+              Connection: "keep-alive",
+            });
+            res.end(
+              personaMod.makeGeminiSseFrame(replParts, {
+                finishReason: "STOP",
+                modelVersion: modelVer,
+              })
+            );
+          } else {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                response: {
+                  candidates: [{ content: { role: "model", parts: replParts }, finishReason: "STOP", index: 0 }],
+                  modelVersion: modelVer,
+                },
+              })
+            );
+          }
+          return;
+        }
+        let quotaReqMutated = false;
+        if (
+          quotaRepl &&
+          Array.isArray(quotaRepl.exhausted) &&
+          quotaRepl.exhausted.length > 0 &&
+          typeof personaMod.appendQuotaFallbackExhaustedNotice === "function"
+        ) {
+          if (personaMod.appendQuotaFallbackExhaustedNotice(parsedReqObj, quotaRepl.exhausted)) {
+            quotaReqMutated = true;
+          }
+          this.emitStateChange();
+        }
+        if (typeof personaMod.scrubQuotaRetriedSubagentOutputs === "function") {
+          if (personaMod.scrubQuotaRetriedSubagentOutputs(parsedReqObj) > 0) {
+            quotaReqMutated = true;
+          }
+        }
+        if (quotaReqMutated) {
+          reqBody = Buffer.from(JSON.stringify(parsedReqObj), "utf8");
+          parsedGenerateObj = parsedReqObj;
+          bodyWasRewritten = true;
+        }
       }
       const explicitPersonaVariant = explicitPersonaSpec?.variantId || "";
       let resolvedActiveVariantId = pSettings.activeVariantId;
@@ -11299,6 +11699,119 @@ class AccountProxyManager {
               this.recordLastRoute(conversationId, {
                 model: result?.modelVersion || parsedVariant.modelId,
                 provider: "aistudio",
+                personaId: persona?.id || "raw",
+                thinkingLevel: pSettings.thinkingLevel || "",
+                role: requestRole,
+              });
+              return;
+            }
+            return;
+          }
+          const isRawGeminiWeb = parsedVariant.personaId === "raw" && parsedVariant.backend === "geminiweb";
+          if ((isRawGeminiWeb || persona) && parsedVariant.backend === "geminiweb") {
+            const gwMgr = this.getGeminiWebProviderManager();
+            const gwCandidates = gwMgr.getCandidates();
+            if (gwCandidates.length === 0) {
+              const errMsg = "Gemini Web account is not connected. Sign in with Gemini Web in Settings -> Accounts.";
+              const ev = this.recordDebugError({
+                conversationId,
+                provider: persona && isKaliPersona(persona) ? "kali" : "geminiweb",
+                backend: "geminiweb",
+                model: parsedVariant.modelId,
+                account: "",
+                statusCode: 401,
+                code: "GEMINIWEB_NOT_CONNECTED",
+                error: errMsg,
+                detail: "",
+                phase: "fatal",
+                attempt: 1,
+                retryable: false,
+              });
+              res.writeHead(401, {
+                "Content-Type": "application/json",
+                ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+              });
+              res.end(JSON.stringify({ error: errMsg }));
+              return;
+            }
+            for (let i = 0; i < gwCandidates.length; i += 1) {
+              if (res.destroyed || res.writableEnded) return;
+              const acct = gwCandidates[i];
+              const isLast = i === gwCandidates.length - 1;
+              const result = await personaMod.handleGeminiWebProxyRequest({
+                reqUrl: req.url || "/",
+                reqBody,
+                reqObj: parsedReqObj,
+                persona,
+                modelId: parsedVariant.modelId,
+                cookies: acct.cookies || null,
+                cdpBaseUrl:
+                  process.env.AGY_GEMINIWEB_CDP_URL ||
+                  process.env.AGY_AISTUDIO_CDP_URL ||
+                  personaMod.DEFAULT_GEMINI_WEB_CDP_URL ||
+                  "http://127.0.0.1:9222",
+                req,
+                res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
+                skipWriteOnStatus: isLast ? [] : [429, 401],
+                attempt: i + 1,
+                onDebugError: this.makeDebugErrorEmitter({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "geminiweb",
+                  backend: "geminiweb",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                }),
+              });
+              if (result?.retryable && !isLast) {
+                if (result.statusCode === 429 || result.statusCode === 401) {
+                  gwMgr.markCooldown(acct.id, result.retryAfterMs);
+                }
+                this.recordDebugError({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "geminiweb",
+                  backend: "geminiweb",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                  statusCode: result.statusCode || 502,
+                  code: `HTTP_${result.statusCode || 502}`,
+                  error: `Gemini Web HTTP ${result.statusCode || 502}; rotating to next account`,
+                  detail: result.detail || "",
+                  phase: "retry",
+                  attempt: i + 1,
+                  retryable: true,
+                });
+                continue;
+              }
+              if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
+                const errMsg = `Gemini Web upstream returned HTTP ${result.statusCode}`;
+                const ev = this.recordDebugError({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "geminiweb",
+                  backend: "geminiweb",
+                  model: parsedVariant.modelId,
+                  account: acct.id || "",
+                  statusCode: result.statusCode || 502,
+                  code: `HTTP_${result.statusCode || 502}`,
+                  error: errMsg,
+                  detail: result.detail || "",
+                  phase: "fatal",
+                  attempt: i + 1,
+                  retryable: true,
+                });
+                res.writeHead(result.statusCode || 502, {
+                  "Content-Type": "application/json",
+                  ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+                });
+                res.end(
+                  JSON.stringify({
+                    error: errMsg,
+                    detail: result.detail || "",
+                  })
+                );
+              }
+              this.recordLastRoute(conversationId, {
+                model: result?.modelVersion || parsedVariant.modelId,
+                provider: "geminiweb",
                 personaId: persona?.id || "raw",
                 thinkingLevel: pSettings.thinkingLevel || "",
                 role: requestRole,
@@ -16156,6 +16669,7 @@ function buildLocalCredentialBundle() {
         "minimax-auth.json",
         "claude-providers.json",
         "aistudio-accounts.json",
+        "geminiweb-accounts.json",
         "opencode-accounts.json",
         "freebuff-accounts.json",
         "freebuff-device-key.json",
@@ -16283,6 +16797,7 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
       "minimax-auth.json",
       "claude-providers.json",
       "aistudio-accounts.json",
+      "geminiweb-accounts.json",
       "opencode-accounts.json",
       "freebuff-accounts.json",
       "freebuff-device-key.json",
@@ -16636,7 +17151,7 @@ const REMOTE_SYNC_PY_SCRIPT = [
   "  return None",
   "minimax_accounts = read_json(os.path.join(acfg_dir, 'minimax-accounts.json'))",
   "provider_stores = {}",
-  "for fname in ['minimax-accounts.json', 'minimax-auth.json', 'claude-providers.json', 'aistudio-accounts.json', 'opencode-accounts.json', 'chatgpt-accounts.json', 'tokenmaxxing-accounts.json']:",
+  "for fname in ['minimax-accounts.json', 'minimax-auth.json', 'claude-providers.json', 'aistudio-accounts.json', 'geminiweb-accounts.json', 'opencode-accounts.json', 'chatgpt-accounts.json', 'tokenmaxxing-accounts.json']:",
   "  val = read_json(os.path.join(acfg_dir, fname))",
   "  if isinstance(val, dict): provider_stores[fname] = val",
   "persona_files = {}",

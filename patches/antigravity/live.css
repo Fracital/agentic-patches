@@ -1123,6 +1123,43 @@ body[data-theme="dark"] {
   gap: 4px;
 }
 
+.agy-quota-cooldowns-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.agy-quota-cooldown-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: var(--agy-theme-fg, var(--foreground));
+}
+
+.agy-quota-cooldown-clear {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
+}
+
+.agy-quota-cooldown-clear:hover {
+  color: var(--agy-theme-fg, var(--foreground));
+  border-color: var(--agy-theme-fg-muted, var(--agy-m3-text-muted));
+}
+
 .agy-mod-title {
   font-size: var(--text-compact, 13px);
   font-weight: 500;
@@ -3047,6 +3084,24 @@ html.agy-bg-active.agy-bg-glass.light .agy-effort-flyout {
   align-items: center;
   justify-content: center;
   opacity: 0.6;
+  flex-shrink: 0;
+}
+
+.agy-geminiweb-login-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.agy-geminiweb-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  display: inline-block;
+  animation: agy-acct-spin 700ms linear infinite;
   flex-shrink: 0;
 }
 

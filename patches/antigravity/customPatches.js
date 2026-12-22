@@ -66,6 +66,8 @@ const KNOWN_MODS = [
   "browserTabBar",
   "tabAutocomplete",
   "personaMod",
+  "modelFallback",
+  "orchestratorQuotaFallback",
   "tokenmaxxing",
   "voiceAgent",
 ];

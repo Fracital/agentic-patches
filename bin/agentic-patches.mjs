@@ -244,6 +244,8 @@ const KNOWN_MOD_IDS = [
   "browserTabBar",
   "tabAutocomplete",
   "personaMod",
+  "modelFallback",
+  "orchestratorQuotaFallback",
   "tokenmaxxing",
   "voiceAgent",
 ];

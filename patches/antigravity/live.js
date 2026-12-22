@@ -279,6 +279,7 @@
     tabAutocomplete: true,
     personaMod: true,
     modelFallback: false,
+    orchestratorQuotaFallback: true,
     tokenmaxxing: true,
     voiceAgent: true,
   };
@@ -342,6 +343,11 @@
       id: "modelFallback",
       title: "Cross-Provider Fallback & Auto-Routing",
       description: "Automatically route 429/refused requests to other providers (Kali, MiniMax, OpenCode). Off by default so selected models stay selected.",
+    },
+    {
+      id: "orchestratorQuotaFallback",
+      title: "Auto-fallback on quota exhausted",
+      description: "Automatically respawn quota-exhausted (429 / RESOURCE_EXHAUSTED) subagents on the next healthy model with the same task brief.",
     },
     {
       id: "tokenmaxxing",
@@ -579,6 +585,13 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: Boolean(cleanMods.modelFallback) }),
+      });
+    } catch {}
+    try {
+      void personaApiFetch?.("/_agy/orchestrator/quota-cooldowns", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: cleanMods.orchestratorQuotaFallback !== false }),
       });
     } catch {}
   }
@@ -4020,6 +4033,7 @@
       if (providerId === "freebuff") return "Freebuff";
       if (providerId === "chatgpt") return "ChatGPT";
       if (providerId === "aistudio") return "AI Studio";
+      if (providerId === "geminiweb") return "Gemini Web";
       return "MiniMax";
     }
     const stripped = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
@@ -4160,7 +4174,7 @@
     }
     const msg = String(entry?.statusMessage || entry?.message || "").trim();
     if (msg) return msg;
-    return `Connected to ${providerId === "aistudio" ? "AI Studio" : providerId}, but no models were returned by the upstream catalog.`;
+    return `Connected to ${providerId === "aistudio" ? "AI Studio" : providerId === "geminiweb" ? "Gemini Web" : providerId}, but no models were returned by the upstream catalog.`;
   }
 
   function getProviderModelLabel(providerId, modelId, providersStateOverride = null) {
@@ -4198,7 +4212,9 @@
             ? "Freebuff"
             : providerId === "chatgpt"
               ? "ChatGPT"
-              : "AI Studio";
+              : providerId === "geminiweb"
+                ? "Gemini Web"
+                : "AI Studio";
     const inPool = acct?.inPool !== false;
     const isActive = inPool && Boolean(acct?.active);
     const inCooldown = Number(acct?.cooldownUntilMs || 0) > Date.now();
@@ -4211,7 +4227,12 @@
       : hidePii
         ? providerName
         : (acct?.label || acct?.email || acct?.id || providerName);
-    const authLabel = acct?.authMode === "oauth" ? "OAuth" : "API Key";
+    const authLabel =
+      acct?.authMode === "oauth"
+        ? "OAuth"
+        : acct?.authMode === "browser-session"
+          ? "Browser Session"
+          : "API Key";
 
     const row = document.createElement("div");
     row.className = "agy-m3-pool-item agy-acct-row";
@@ -4669,6 +4690,7 @@
     const minimaxPooled = minimaxAccounts.filter((a) => a.inPool !== false);
     const claudeAccounts = Array.isArray(cachedProvidersState?.claude?.accounts) ? cachedProvidersState.claude.accounts.filter(Boolean) : [];
     const aistudioAccounts = Array.isArray(cachedProvidersState?.aistudio?.accounts) ? cachedProvidersState.aistudio.accounts.filter(Boolean) : [];
+    const geminiwebAccounts = Array.isArray(cachedProvidersState?.geminiweb?.accounts) ? cachedProvidersState.geminiweb.accounts.filter(Boolean) : [];
     const opencodeAccounts = Array.isArray(cachedProvidersState?.opencode?.accounts) ? cachedProvidersState.opencode.accounts.filter(Boolean) : [];
     const freebuffAccounts = Array.isArray(cachedProvidersState?.freebuff?.accounts) ? cachedProvidersState.freebuff.accounts.filter(Boolean) : [];
     const chatgptAccounts = Array.isArray(cachedProvidersState?.chatgpt?.accounts) ? cachedProvidersState.chatgpt.accounts.filter(Boolean) : [];
@@ -4705,6 +4727,7 @@
       minimaxAccounts.length +
       claudeAccounts.length +
       aistudioAccounts.length +
+      geminiwebAccounts.length +
       opencodeAccounts.length +
       freebuffAccounts.length +
       chatgptAccounts.length +
@@ -4716,6 +4739,7 @@
     for (const acct of minimaxAccounts) list.appendChild(buildMinimaxAccountRow(acct, opts));
     for (const acct of claudeAccounts) list.appendChild(buildProviderAccountRow("claude", acct, opts));
     for (const acct of aistudioAccounts) list.appendChild(buildProviderAccountRow("aistudio", acct, opts));
+    for (const acct of geminiwebAccounts) list.appendChild(buildProviderAccountRow("geminiweb", acct, opts));
     for (const acct of opencodeAccounts) list.appendChild(buildProviderAccountRow("opencode", acct, opts));
     for (const acct of freebuffAccounts) list.appendChild(buildProviderAccountRow("freebuff", acct, opts));
     for (const acct of chatgptAccounts) list.appendChild(buildProviderAccountRow("chatgpt", acct, opts));
@@ -5302,6 +5326,7 @@
 
     const claudeBtn = buildOAuthProviderButton("Sign in with Claude", CLAUDE_LOGO_SVG, false);
     const aistudioBtn = buildOAuthProviderButton("Sign in with AI Studio", GEMINI_LOGO_SVG, false);
+    const geminiWebBtn = buildOAuthProviderButton("Sign in with Gemini Web", GEMINI_LOGO_SVG, false);
     const chatgptBtn = buildOAuthProviderButton("Sign in with ChatGPT", OPENAI_LOGO_SVG, false);
     const opencodeBtn = buildOAuthProviderButton("Sign in with OpenCode", OPENCODE_LOGO_SVG, false);
     const freebuffBtn = buildOAuthProviderButton("Sign in with Freebuff", FREEBUFF_LOGO_SVG, false);
@@ -5365,6 +5390,39 @@
     aistudioPanel.appendChild(aisLoginBtn);
     aistudioPanel.appendChild(aisOAuthHint);
     aistudioPanel.appendChild(aisCancelBtn);
+
+    const geminiWebPanel = document.createElement("div");
+    geminiWebPanel.style.display = "none";
+    geminiWebPanel.style.flexDirection = "column";
+    geminiWebPanel.style.gap = "8px";
+    geminiWebPanel.style.marginTop = "10px";
+    const gwLoginBtn = document.createElement("button");
+    gwLoginBtn.type = "button";
+    gwLoginBtn.className = "agy-btn-primary agy-geminiweb-login-btn";
+    gwLoginBtn.style.width = "100%";
+    gwLoginBtn.style.fontSize = "var(--text-sm, 12px)";
+    gwLoginBtn.textContent = "Sign in with Gemini Web";
+    const gwImportBtn = document.createElement("button");
+    gwImportBtn.type = "button";
+    gwImportBtn.className = "agy-btn-secondary";
+    gwImportBtn.style.width = "100%";
+    gwImportBtn.style.fontSize = "var(--text-sm, 12px)";
+    gwImportBtn.textContent = "Import from Browser Session";
+    const gwHint = document.createElement("div");
+    gwHint.style.fontSize = "var(--text-xs, 11px)";
+    gwHint.style.opacity = "0.78";
+    gwHint.textContent =
+      "Opens gemini.google.com in your browser and captures your Google session cookies automatically so Antigravity can drive the live Gemini Web session.";
+    const gwCancelBtn = document.createElement("button");
+    gwCancelBtn.type = "button";
+    gwCancelBtn.className = "agy-btn-secondary";
+    gwCancelBtn.style.width = "100%";
+    gwCancelBtn.style.fontSize = "var(--text-sm, 12px)";
+    gwCancelBtn.textContent = "Cancel";
+    geminiWebPanel.appendChild(gwLoginBtn);
+    geminiWebPanel.appendChild(gwImportBtn);
+    geminiWebPanel.appendChild(gwHint);
+    geminiWebPanel.appendChild(gwCancelBtn);
 
     const opencodePanel = document.createElement("div");
     opencodePanel.style.display = "none";
@@ -5463,6 +5521,7 @@
     btnCol.appendChild(geminiBtn);
     btnCol.appendChild(claudeBtn);
     btnCol.appendChild(aistudioBtn);
+    btnCol.appendChild(geminiWebBtn);
     btnCol.appendChild(chatgptBtn);
     btnCol.appendChild(opencodeBtn);
     btnCol.appendChild(freebuffBtn);
@@ -5471,6 +5530,7 @@
     modal.appendChild(btnCol);
     modal.appendChild(claudePanel);
     modal.appendChild(aistudioPanel);
+    modal.appendChild(geminiWebPanel);
     modal.appendChild(googlePanel);
     modal.appendChild(chatgptPanel);
     modal.appendChild(opencodePanel);
@@ -5691,6 +5751,7 @@
     const collapseProviderPanels = () => {
       claudePanel.style.display = "none";
       aistudioPanel.style.display = "none";
+      geminiWebPanel.style.display = "none";
       chatgptPanel.style.display = "none";
       opencodePanel.style.display = "none";
       freebuffPanel.style.display = "none";
@@ -6009,6 +6070,136 @@
       showStatus("Cancelled.");
     });
 
+    let gwPollTimer = null;
+    let gwLoginSession = null;
+    const setGeminiWebBusy = (active) => {
+      gwLoginBtn.disabled = Boolean(active);
+      gwLoginBtn.classList.toggle("is-busy", Boolean(active));
+      gwLoginBtn.innerHTML = active
+        ? '<span class="agy-geminiweb-spinner" aria-hidden="true"></span><span>Waiting for Gemini Web sign-in...</span>'
+        : "Sign in with Gemini Web";
+    };
+    const stopGeminiWebPoll = () => {
+      if (gwPollTimer) {
+        clearInterval(gwPollTimer);
+        gwPollTimer = null;
+      }
+      gwLoginSession = null;
+      setGeminiWebBusy(false);
+    };
+
+    const launchGeminiWebBrowserFlow = async () => {
+      if (busy) return;
+      stopGeminiWebPoll();
+      busy = true;
+      setGeminiWebBusy(true);
+      showStatus("Opening Google sign-in for Gemini Web (gemini.google.com)...");
+      let instructions =
+        "Sign in to Google at gemini.google.com in the opened browser window. Antigravity will capture your session automatically.";
+      let isBrowserSession = false;
+      let gwState = "";
+      let gwSessionId = "";
+      try {
+        const res = await personaApiFetch("/_agy/providers/geminiweb/accounts/login-start", { method: "POST" });
+        if (res?.instructions) instructions = String(res.instructions);
+        if (res?.mode === "browser_session" && res?.state) {
+          isBrowserSession = true;
+          gwState = String(res.state);
+          gwSessionId = String(res.sessionId || "");
+        }
+      } catch (err) {
+        instructions = String(
+          err?.message ||
+            "Could not start Gemini Web browser sign-in. Open https://gemini.google.com/app and sign in with Google."
+        );
+      } finally {
+        busy = false;
+      }
+      if (!isBrowserSession) {
+        setGeminiWebBusy(false);
+        showStatus(instructions, true);
+        return;
+      }
+      showStatus(instructions);
+      gwLoginSession = { state: gwState, sessionId: gwSessionId, startedAt: Date.now() };
+      gwPollTimer = setInterval(async () => {
+        if (!gwLoginSession) {
+          stopGeminiWebPoll();
+          return;
+        }
+        if (Date.now() - gwLoginSession.startedAt > 10 * 60_000) {
+          stopGeminiWebPoll();
+          showStatus("Gemini Web sign-in timed out. Click Sign in with Gemini Web to try again.", true);
+          return;
+        }
+        try {
+          const polled = await personaApiFetch("/_agy/providers/geminiweb/accounts/login-poll", {
+            method: "POST",
+            body: { state: gwLoginSession.state, sessionId: gwLoginSession.sessionId },
+          });
+          if (polled?.status === "complete") {
+            stopGeminiWebPoll();
+            geminiWebPanel.style.display = "none";
+            showStatus(`Gemini Web connected${polled?.email ? ` (${polled.email})` : ""}.`);
+            await personaApiFetch("/_agy/providers/geminiweb/models", { method: "POST" }).catch(() => {});
+            await refreshProvidersStateCache();
+            if (accountsTabActive) renderAccountsViewContent(true);
+            if (typeof scheduleAccountUiRender === "function") scheduleAccountUiRender();
+            if (typeof enhanceOpenModelDropdown === "function") enhanceOpenModelDropdown(true);
+          } else if (polled?.status === "error" || polled?.status === "expired" || polled?.status === "cancelled") {
+            stopGeminiWebPoll();
+            showStatus(polled?.error || "Gemini Web sign-in cancelled.", polled?.status === "error");
+          }
+        } catch {}
+      }, 2000);
+    };
+
+    geminiWebBtn.addEventListener("click", () => {
+      const open = geminiWebPanel.style.display === "flex";
+      collapseProviderPanels();
+      if (!open) {
+        geminiWebPanel.style.display = "flex";
+        void launchGeminiWebBrowserFlow();
+      } else {
+        stopGeminiWebPoll();
+        showStatus("");
+      }
+    });
+
+    gwLoginBtn.addEventListener("click", () => {
+      void launchGeminiWebBrowserFlow();
+    });
+
+    gwImportBtn.addEventListener("click", async () => {
+      showStatus("Importing Gemini Web browser session...");
+      try {
+        const res = await personaApiFetch("/_agy/providers/geminiweb/accounts/import-session", { method: "POST" });
+        stopGeminiWebPoll();
+        geminiWebPanel.style.display = "none";
+        showStatus(`Gemini Web connected${res?.email ? ` (${res.email})` : ""}.`);
+        await refreshProvidersStateCache();
+        if (accountsTabActive) renderAccountsViewContent(true);
+        if (typeof scheduleAccountUiRender === "function") scheduleAccountUiRender();
+        if (typeof enhanceOpenModelDropdown === "function") enhanceOpenModelDropdown(true);
+      } catch (err) {
+        showStatus(`Gemini Web import failed: ${String(err?.message || err)}`, true);
+      }
+    });
+
+    gwCancelBtn.addEventListener("click", () => {
+      const activeSession = gwLoginSession;
+      stopGeminiWebPoll();
+      if (activeSession) {
+        void personaApiFetch("/_agy/providers/geminiweb/accounts/login-cancel", {
+          method: "POST",
+          body: { state: activeSession.state, sessionId: activeSession.sessionId },
+        }).catch(() => {});
+      }
+      busy = false;
+      geminiWebPanel.style.display = "none";
+      showStatus("Cancelled.");
+    });
+
     minimaxBtn.addEventListener("click", () => {
       collapseProviderPanels();
       regionRow.style.display = "flex";
@@ -6070,6 +6261,11 @@
       } else {
         void launchAiStudioBrowserFlow();
       }
+    } else if (initialType === "geminiweb") {
+      collapseProviderPanels();
+      geminiWebBtn.focus();
+      geminiWebPanel.style.display = "flex";
+      void launchGeminiWebBrowserFlow();
     }
   }
 
@@ -7420,6 +7616,46 @@
       infoCol.appendChild(titleEl);
       infoCol.appendChild(descEl);
 
+      if (def.id === "orchestratorQuotaFallback") {
+        const cooldownState = cachedPersonaState?.subagentQuotaCooldowns;
+        const exhaustedModels = Array.isArray(cooldownState?.models) ? cooldownState.models : [];
+        if (exhaustedModels.length > 0) {
+          const cdBar = document.createElement("div");
+          cdBar.className = "agy-quota-cooldowns-bar";
+          cdBar.setAttribute("data-agy-quota-cooldowns", "1");
+          for (const item of exhaustedModels.slice(0, 6)) {
+            const chip = document.createElement("span");
+            chip.className = "agy-quota-cooldown-chip";
+            const label = String(item.rawModel || item.model || "model");
+            const rem = String(item.remainingText || "");
+            chip.textContent = rem ? `${label} (${rem})` : label;
+            chip.title = item.reason ? `${label}: ${item.reason}` : label;
+            cdBar.appendChild(chip);
+          }
+          const clearCdBtn = document.createElement("button");
+          clearCdBtn.type = "button";
+          clearCdBtn.className = "agy-quota-cooldown-clear";
+          clearCdBtn.textContent = "Clear";
+          clearCdBtn.title = "Clear subagent quota cooldowns";
+          clearCdBtn.addEventListener("click", async () => {
+            try {
+              const resp = await personaApiFetch?.("/_agy/orchestrator/quota-cooldowns", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "clear" }),
+              });
+              const data = resp && resp.ok ? await resp.json().catch(() => null) : null;
+              if (cachedPersonaState && data?.cooldowns) {
+                cachedPersonaState.subagentQuotaCooldowns = data.cooldowns;
+              }
+            } catch {}
+            if (modsTabActive) renderModsViewContent();
+          });
+          cdBar.appendChild(clearCdBtn);
+          infoCol.appendChild(cdBar);
+        }
+      }
+
       const switchLabel = document.createElement("label");
       switchLabel.className = "agy-provider-switch";
       switchLabel.style.flexShrink = "0";
@@ -8475,7 +8711,7 @@
   function getPersonaBaseLabel(state, baseValue) {
     const raw = String(baseValue || "").trim();
     if (raw === "native") return "Native Agent";
-    const provMatch = raw.match(/^(claude|aistudio|opencode|freebuff|chatgpt):(.+)$/i);
+    const provMatch = raw.match(/^(claude|aistudio|geminiweb|opencode|freebuff|chatgpt):(.+)$/i);
     if (provMatch) {
       const pid = provMatch[1].toLowerCase();
       const mId = provMatch[2].trim();
@@ -8687,6 +8923,7 @@
       ["claude", "Claude"],
       ["chatgpt", "ChatGPT"],
       ["aistudio", "AI Studio"],
+      ["geminiweb", "Gemini Web"],
       ["opencode", "OpenCode"],
     ];
     for (const [pid, groupTitle] of extraProviders) {
@@ -8867,7 +9104,7 @@ const OPENCODE_LOGO_SVG =
     if (/chatgpt|openai|(?:^|[-_/:])gpt[-_0-9]|(?:^|[-_/:])o[134](?:[-_]|$)|codex/i.test(mid)) return "chatgpt";
     if (/minimax/i.test(mid)) return "minimax";
     if (pid === "claude") return "claude";
-    if (pid === "aistudio" || pid === "gemini") return "gemini";
+    if (pid === "aistudio" || pid === "geminiweb" || pid === "gemini") return "gemini";
     if (pid === "chatgpt" || pid === "openai") return "chatgpt";
     if (pid === "opencode") return "opencode";
     if (pid === "freebuff") return "freebuff";
@@ -8887,6 +9124,7 @@ const OPENCODE_LOGO_SVG =
         return { logoSvg: CLAUDE_LOGO_SVG, logoDataUri: CLAUDE_LOGO_DATA_URI };
       case "gemini":
       case "aistudio":
+      case "geminiweb":
         return { logoSvg: GEMINI_LOGO_SVG, logoDataUri: GEMINI_LOGO_DATA_URI };
       case "chatgpt":
       case "openai":
@@ -9327,7 +9565,7 @@ const OPENCODE_LOGO_SVG =
         ? ["low", "medium", "high", "max"]
         : ["off", "low", "medium", "high", "max"];
     }
-    const provMatch = normalizedId.match(/^raw@(chatgpt|claude|aistudio|opencode|freebuff):(.+)$/i);
+    const provMatch = normalizedId.match(/^raw@(chatgpt|claude|aistudio|geminiweb|opencode|freebuff):(.+)$/i);
     if (provMatch) {
       return getProviderModelThinkingLevels(provMatch[1], provMatch[2]);
     }
@@ -9335,7 +9573,7 @@ const OPENCODE_LOGO_SVG =
     const anyPersonaMatch = matchPersona || (!normalizedId.startsWith("raw@") && normalizedId.includes("@"));
     if (anyPersonaMatch) {
       const baseVal = normalizedId.endsWith("@native") ? "native" : normalizedId.replace(/^[^@]+@/, "");
-      const baseProvMatch = baseVal.match(/^(chatgpt|claude|aistudio|opencode|freebuff):(.+)$/i);
+      const baseProvMatch = baseVal.match(/^(chatgpt|claude|aistudio|geminiweb|opencode|freebuff):(.+)$/i);
       if (baseProvMatch) {
         return getProviderModelThinkingLevels(baseProvMatch[1], baseProvMatch[2]);
       }
@@ -9382,6 +9620,7 @@ const OPENCODE_LOGO_SVG =
       minimax: { logoSvg: MINIMAX_LOGO_SVG, logoDataUri: MINIMAX_LOGO_DATA_URI },
       claude: { logoSvg: CLAUDE_LOGO_SVG, logoDataUri: CLAUDE_LOGO_DATA_URI },
       aistudio: { logoSvg: AISTUDIO_LOGO_SVG, logoDataUri: AISTUDIO_LOGO_DATA_URI },
+      geminiweb: { logoSvg: GEMINI_LOGO_SVG, logoDataUri: GEMINI_LOGO_DATA_URI },
       gemini: { logoSvg: GEMINI_LOGO_SVG, logoDataUri: GEMINI_LOGO_DATA_URI },
       chatgpt: { logoSvg: typeof OPENAI_LOGO_SVG !== "undefined" ? OPENAI_LOGO_SVG : MINIMAX_LOGO_SVG, logoDataUri: typeof OPENAI_LOGO_DATA_URI !== "undefined" ? OPENAI_LOGO_DATA_URI : MINIMAX_LOGO_DATA_URI },
       opencode: { logoSvg: OPENCODE_LOGO_SVG, logoDataUri: OPENCODE_LOGO_DATA_URI },
@@ -9409,7 +9648,7 @@ const OPENCODE_LOGO_SVG =
         familyAssets ||
         (pid && providerAssets[pid]) ||
         providerAssets.minimax;
-      const providerKinds = new Set(["claude", "aistudio", "gemini", "chatgpt", "openai", "opencode", "freebuff", "minimax"]);
+      const providerKinds = new Set(["claude", "aistudio", "geminiweb", "gemini", "chatgpt", "openai", "opencode", "freebuff", "minimax"]);
       const kind =
         family && !providerKinds.has(family)
           ? family
@@ -9417,7 +9656,7 @@ const OPENCODE_LOGO_SVG =
       return { assets, kind };
     };
 
-    const rawProvMatch = normalizedId.match(/^raw@(minimax|claude|aistudio|chatgpt|opencode|freebuff):(.+)$/i);
+    const rawProvMatch = normalizedId.match(/^raw@(minimax|claude|aistudio|geminiweb|chatgpt|opencode|freebuff):(.+)$/i);
     if (rawProvMatch) {
       const pid = rawProvMatch[1].toLowerCase();
       const mId = rawProvMatch[2].trim();
@@ -9458,7 +9697,7 @@ const OPENCODE_LOGO_SVG =
       };
     }
 
-    const bareProvMatch = normalizedId.match(/^(minimax|claude|aistudio|chatgpt|opencode):(.+)$/i);
+    const bareProvMatch = normalizedId.match(/^(minimax|claude|aistudio|geminiweb|chatgpt|opencode):(.+)$/i);
     if (bareProvMatch) {
       const pid = bareProvMatch[1].toLowerCase();
       const mId = bareProvMatch[2].trim();
@@ -10657,6 +10896,7 @@ const OPENCODE_LOGO_SVG =
           claude: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
           chatgpt: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
           aistudio: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
+          geminiweb: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash-thinking", "gemini-2.0-flash"],
         };
         const order = orderMap[providerId] || [];
         return [...models].sort((a, b) => {
@@ -10760,7 +11000,7 @@ const OPENCODE_LOGO_SVG =
             "",
             false,
             null,
-            { hideNewBadge: providerId === "opencode" || providerId === "aistudio" || providerId === "freebuff" || providerId === "chatgpt" || providerId === "claude" || providerId === "minimax" }
+            { hideNewBadge: providerId === "opencode" || providerId === "aistudio" || providerId === "geminiweb" || providerId === "freebuff" || providerId === "chatgpt" || providerId === "claude" || providerId === "minimax" }
           );
           flyEl.appendChild(optRow);
         }
@@ -10935,6 +11175,7 @@ const OPENCODE_LOGO_SVG =
         ["claude", "Claude", CLAUDE_LOGO_SVG],
         ["chatgpt", "ChatGPT", OPENAI_LOGO_SVG],
         ["aistudio", "AI Studio", GEMINI_LOGO_SVG],
+        ["geminiweb", "Gemini Web", GEMINI_LOGO_SVG],
         ["opencode", "OpenCode", OPENCODE_LOGO_SVG],
         ["freebuff", "Freebuff", FREEBUFF_LOGO_SVG],
       ];
@@ -10997,6 +11238,7 @@ const OPENCODE_LOGO_SVG =
           ["claude", CLAUDE_LOGO_SVG],
           ["chatgpt", OPENAI_LOGO_SVG],
           ["aistudio", GEMINI_LOGO_SVG],
+          ["geminiweb", GEMINI_LOGO_SVG],
           ["opencode", OPENCODE_LOGO_SVG],
           ["freebuff", FREEBUFF_LOGO_SVG],
         ];
@@ -18750,7 +18992,7 @@ html.agy-custom-theme-active .agy-btn-primary {
             supportsRawThinking: true,
           };
         }
-        if (pid === "aistudio") {
+        if (pid === "aistudio" || pid === "geminiweb") {
           const hasThinking =
             typeof meta?.supportsThinking === "boolean" ? meta.supportsThinking : /2\.5|3|thinking/i.test(mid);
           return {
@@ -18793,7 +19035,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       const defaultLimits = (providerId, modelId) => {
         const pid = String(providerId || "").toLowerCase();
         const mid = String(modelId || "");
-        if (pid === "aistudio") return { maxTokens: 1048576, maxOutputTokens: 65536 };
+        if (pid === "aistudio" || pid === "geminiweb") return { maxTokens: 1048576, maxOutputTokens: 65536 };
         if (pid === "claude") return { maxTokens: 200000, maxOutputTokens: 64000 };
         if (pid === "chatgpt") return { maxTokens: 128000, maxOutputTokens: 32768 };
         if (pid === "opencode") return { maxTokens: 200000, maxOutputTokens: 32768 };
@@ -18812,7 +19054,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         const personaName = String(p?.name || pid).trim() || pid;
         const baseLabel = getPersonaBaseLabel(personaState, baseVal);
         const displayName = baseLabel ? `${personaName} (${baseLabel})` : personaName;
-        const baseMatch = baseVal.match(/^(minimax|claude|chatgpt|aistudio|opencode|freebuff):(.+)$/i);
+        const baseMatch = baseVal.match(/^(minimax|claude|chatgpt|aistudio|geminiweb|opencode|freebuff):(.+)$/i);
         const baseProv = baseMatch ? baseMatch[1].toLowerCase() : "native";
         const baseModelId = baseMatch ? baseMatch[2].trim() : baseVal;
         const defs = defaultLimits(baseProv, baseModelId);
@@ -18845,7 +19087,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
 
       if (provState && typeof provState === "object") {
-        for (const pid of ["chatgpt", "claude", "aistudio", "opencode", "freebuff"]) {
+        for (const pid of ["chatgpt", "claude", "aistudio", "geminiweb", "opencode", "freebuff"]) {
           const entry = provState[pid];
           if (!entry) continue;
           const accounts = Array.isArray(entry.accounts) ? entry.accounts : [];
@@ -18993,6 +19235,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         !providersStateOverride.chatgpt &&
         !providersStateOverride.claude &&
         !providersStateOverride.aistudio &&
+        !providersStateOverride.geminiweb &&
         !providersStateOverride.opencode
       ) {
         opts = providersStateOverride;
