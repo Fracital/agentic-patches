@@ -119,6 +119,7 @@ test("live.js AI Studio sign-in launches Google OAuth browser flow only with no 
   assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/login-poll"/);
   assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/login-cancel"/);
   assert.match(src, /openExternalAuthUrl\(targetUrl\);/);
+  assert.match(src, /window\.electronNative\?\.openExternal/);
   assert.match(src, /aisLoginBtn\.addEventListener\("click", \(\) => \{\s*void launchAiStudioBrowserFlow\(\);/);
   assert.match(
     src,
@@ -319,6 +320,16 @@ test("accountProxy wires /_agy/providers/aistudio/accounts/login-{start,poll,can
     assert.equal(startJson.backend, "generativelanguage");
     assert.match(startJson.authUrl, /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/);
     assert.match(decodeURIComponent(startJson.authUrl), /generative-language/);
+    const authUrlObj = new URL(startJson.authUrl);
+    assert.equal(
+      authUrlObj.searchParams.get("client_id"),
+      "623956225505-p4842fn79tdd8v8s1lfbdpg3ldgamhjr.apps.googleusercontent.com"
+    );
+    assert.equal(
+      authUrlObj.searchParams.get("scope"),
+      "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/generative-language.retriever"
+    );
+    assert.doesNotMatch(authUrlObj.searchParams.get("scope") || "", /cloud-platform|cclog|experimentsandconfigs|aicode/);
     assert.ok(startJson.state);
 
     const pollReq = Readable.from([Buffer.from(JSON.stringify({ state: startJson.state, sessionId: startJson.sessionId }))]);

@@ -3256,11 +3256,11 @@ class AccountProxyManager {
     const cfg = readJsonSafe(getAgenticConfigFile(), {});
     const aisCfg = cfg && typeof cfg.aiStudio === "object" && cfg.aiStudio ? cfg.aiStudio : {};
     const defaultClientId =
-      "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com";
+      "623956225505-p4842fn79tdd8v8s1lfbdpg3ldgamhjr.apps.googleusercontent.com";
     const defaultScopes = [
       "openid",
       "https://www.googleapis.com/auth/userinfo.email",
-      "https://www.googleapis.com/auth/generative-language",
+      "https://www.googleapis.com/auth/generative-language.retriever",
     ];
     const clientId = String(
       process.env.AGY_AISTUDIO_OAUTH_CLIENT_ID || aisCfg.oauthClientId || defaultClientId

@@ -7116,17 +7116,18 @@ const AISTUDIO_BUILTIN_CATALOG = [
 ];
 
 const AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM = "https://generativelanguage.googleapis.com";
-// Default OAuth client id for the "AI Studio" Desktop app client on project
-// smiling-spider-518505-p2 (623956225505), configured with the userinfo.email
-// and generative-language scopes. No client secret is hardcoded in the repo;
-// configure aiStudio.oauthClientId / aiStudio.oauthClientSecret in config.json
-// or via env.
+// Default Desktop app OAuth client id on project smiling-spider-518505-p2
+// (623956225505) with the Generative Language API enabled. The bare
+// generative-language scope is rejected by Google Cloud Console as invalid,
+// so AI Studio requests generative-language.retriever. No client secret is
+// hardcoded in the repo; configure aiStudio.oauthClientId /
+// aiStudio.oauthClientSecret in ~/.config/agentic-patches/config.json or via env.
 const DEFAULT_AISTUDIO_OAUTH_CLIENT_ID =
-  "623956225505-d8n63pcuf1561e7g1gp8dsfc1m4g83sq.apps.googleusercontent.com";
+  "623956225505-p4842fn79tdd8v8s1lfbdpg3ldgamhjr.apps.googleusercontent.com";
 const DEFAULT_AISTUDIO_OAUTH_SCOPES = [
   "openid",
   "https://www.googleapis.com/auth/userinfo.email",
-  "https://www.googleapis.com/auth/generative-language",
+  "https://www.googleapis.com/auth/generative-language.retriever",
 ];
 
 function getDefaultClaudeProvidersPath() {
