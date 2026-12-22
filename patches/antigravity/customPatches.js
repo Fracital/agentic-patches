@@ -2872,6 +2872,7 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
     }
     const periodicTimer = setInterval(() => {
       void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: true });
+      void syncRemotePatchDirFromClient(hostId, client);
     }, REMOTE_BUNDLE_SYNC_INTERVAL_MS);
     periodicTimer.unref?.();
     remoteBundleSyncTimersByHostId.set(hostId, periodicTimer);
