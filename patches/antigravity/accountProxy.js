@@ -8,6 +8,7 @@ const os = require("os");
 const path = require("path");
 const { spawn, spawnSync } = require("child_process");
 const { URL } = require("url");
+const { StringDecoder } = require("string_decoder");
 const zlib = require("zlib");
 const personaModPath = require.resolve("./personaMod.js");
 const toolCompatPath = path.join(path.dirname(personaModPath), "toolCompat.js");
@@ -1639,7 +1640,6 @@ function rewriteLockedGenerateBody(reqUrl, reqBody, opts = null) {
 }
 
 function extractRequestModelFamily(reqUrl, reqBody, opts = null) {
-  if (!reqBody || !reqBody.length) return "gemini";
   let pathname = typeof opts?.pathname === "string" ? opts.pathname : "";
   if (!pathname) {
     try {
@@ -1652,14 +1652,12 @@ function extractRequestModelFamily(reqUrl, reqBody, opts = null) {
     return "gemini";
   }
   let parsed = opts?.parsed && typeof opts.parsed === "object" ? opts.parsed : null;
-  if (!parsed) {
+  if (!parsed && reqBody && reqBody.length) {
     try {
       parsed = JSON.parse(reqBody.toString("utf8"));
-    } catch {
-      return "gemini";
-    }
+    } catch {}
   }
-  const candidate = parsed?.request?.model || parsed?.model || "";
+  const candidate = resolveNativeRequestModel(pathname, parsed);
   return THIRD_PARTY_MODEL_RE.test(String(candidate).trim()) ? "thirdParty" : "gemini";
 }
 
@@ -1703,6 +1701,37 @@ function rewriteThirdPartyFallbackBody(reqUrl, reqBody, opts = null) {
   return changed ? Buffer.from(JSON.stringify(parsed), "utf8") : null;
 }
 
+const DEFAULT_SWARM_MAX_FANOUT = 6;
+const MIN_SWARM_MAX_FANOUT = 1;
+const MAX_SWARM_MAX_FANOUT = 16;
+const DEFAULT_SWARM_CONFIG = {
+  maxFanout: DEFAULT_SWARM_MAX_FANOUT,
+};
+
+function resolveSwarmMaxFanout(explicitLimit = null, cfgLimit = null) {
+  const candidates = [explicitLimit, process.env.AGY_SWARM_MAX_FANOUT, cfgLimit];
+  for (const raw of candidates) {
+    if (raw === null || raw === undefined || raw === "") continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 1) {
+      return Math.max(MIN_SWARM_MAX_FANOUT, Math.min(MAX_SWARM_MAX_FANOUT, Math.floor(n)));
+    }
+  }
+  return DEFAULT_SWARM_MAX_FANOUT;
+}
+
+function normalizeSwarmConfig(raw) {
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const rawLimit = src.maxFanout ?? src.maxConcurrentWorkers ?? null;
+  const n = rawLimit !== null && rawLimit !== undefined && rawLimit !== "" ? Number(rawLimit) : NaN;
+  return {
+    maxFanout:
+      Number.isFinite(n) && n >= 1
+        ? Math.max(MIN_SWARM_MAX_FANOUT, Math.min(MAX_SWARM_MAX_FANOUT, Math.floor(n)))
+        : DEFAULT_SWARM_MAX_FANOUT,
+  };
+}
+
 const DEFAULT_AGENTIC_CONFIG = {
   repo: "Fracital/agentic-patches",
   branch: "main",
@@ -1726,6 +1755,7 @@ const DEFAULT_AGENTIC_CONFIG = {
   accountNicknames: {},
   accountPlans: {},
   fallback: { ...modelFallback.DEFAULT_FALLBACK_CONFIG },
+  swarm: { ...DEFAULT_SWARM_CONFIG },
   voiceAgent: { ...voiceAgent.DEFAULT_VOICE_AGENT_CONFIG },
   personaMod: {
     opencodeFreeModelsEnabled: false,
@@ -2898,6 +2928,7 @@ class AccountProxyManager {
     this.disabledEmails = new Set();
     this.suspended = new Map(); // profileName -> epochMs until which it is never used
     this.cooldowns = new Map(); // profileName -> epochMs
+    this.modelCooldowns = new Map(); // `${profileName}::${modelKey}` -> epochMs
     this.googleLoginSessions = new Map(); // state -> { sessionId, state, codeVerifier, redirectUri, clientId, clientSecret, ... }
     this.refreshInFlight = new Map(); // profileName -> Promise<string>
     this.oauthClientsCache = null;
@@ -2962,6 +2993,15 @@ class AccountProxyManager {
         }
       }
     }
+    if (saved?.modelCooldowns && typeof saved.modelCooldowns === "object") {
+      const now = Date.now();
+      const maxUntil = now + MAX_QUOTA_COOLDOWN_MS;
+      for (const [k, v] of Object.entries(saved.modelCooldowns)) {
+        if (typeof v === "number" && v > now && k.includes("::")) {
+          this.modelCooldowns.set(k, Math.min(v, maxUntil));
+        }
+      }
+    }
   }
 
   saveProxyState() {
@@ -2969,6 +3009,10 @@ class AccountProxyManager {
     const cooldownObj = {};
     for (const [k, v] of this.cooldowns.entries()) {
       if (v > now) cooldownObj[k] = v;
+    }
+    const modelCooldownObj = {};
+    for (const [k, v] of this.modelCooldowns.entries()) {
+      if (v > now) modelCooldownObj[k] = v;
     }
     try {
       writeJsonAtomic(getProxyStateFile(), {
@@ -2978,6 +3022,7 @@ class AccountProxyManager {
         disabledEmails: [...this.disabledEmails],
         suspended: Object.fromEntries([...this.suspended].filter(([, v]) => v > now)),
         cooldowns: cooldownObj,
+        modelCooldowns: modelCooldownObj,
         updatedAt: new Date().toISOString(),
       });
     } catch {}
@@ -3244,6 +3289,142 @@ class AccountProxyManager {
       this.statusSeq = (this.statusSeq || 0) + 1;
       this.saveProxyState();
     }
+  }
+
+  getModelCooldownKey(name, modelId) {
+    const cleanModel = String(modelId || "").trim().replace(/^models\//, "").toLowerCase();
+    if (!name || !cleanModel) return "";
+    return `${name}::${cleanModel}`;
+  }
+
+  getModelCooldownUntil(name, modelId) {
+    const key = this.getModelCooldownKey(name, modelId);
+    if (!key) return 0;
+    const until = this.modelCooldowns.get(key) || 0;
+    if (until <= Date.now()) {
+      if (until > 0) this.modelCooldowns.delete(key);
+      return 0;
+    }
+    return until;
+  }
+
+  setModelCooldown(name, modelId, untilMs, opts = null) {
+    const key = this.getModelCooldownKey(name, modelId);
+    if (!key) return false;
+    const capped = Math.min(untilMs, Date.now() + MAX_QUOTA_COOLDOWN_MS);
+    const prev = this.modelCooldowns.get(key) || 0;
+    if (capped > prev) {
+      this.modelCooldowns.set(key, capped);
+      this.statusSeq = (this.statusSeq || 0) + 1;
+      if (opts?.save !== false) {
+        this.saveProxyState();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  clearModelCooldown(name, modelId) {
+    const key = this.getModelCooldownKey(name, modelId);
+    if (!key || !this.modelCooldowns.has(key)) return false;
+    this.modelCooldowns.delete(key);
+    return true;
+  }
+
+  getSwarmMaxFanout() {
+    const cfg = this.getAgenticConfig();
+    const cfgLimit = cfg?.swarm?.maxFanout ?? cfg?.swarm?.maxConcurrentWorkers ?? null;
+    return resolveSwarmMaxFanout(null, cfgLimit);
+  }
+
+  respondModelQuotaExhausted(res, { conversationId = "", model = "", exhaustedAccounts = [], attemptsCount = 0 } = {}) {
+    if (!res || res.destroyed || res.writableEnded) return;
+    const now = Date.now();
+    const cleanModel = String(model || "").trim().replace(/^models\//, "") || "selected model";
+    const entries = Array.isArray(exhaustedAccounts) ? exhaustedAccounts : [];
+    let earliestResetMs = 0;
+    const accountSummaries = [];
+    const seen = new Set();
+    for (const item of entries) {
+      if (!item || !item.account || seen.has(item.account)) continue;
+      seen.add(item.account);
+      const rawDelay = Number(item.delayMs || 0);
+      const explicitReset = Number(item.resetAtMs || 0);
+      const resetMs = explicitReset > now ? explicitReset : rawDelay > 0 ? now + rawDelay : 0;
+      if (resetMs > now && (!earliestResetMs || resetMs < earliestResetMs)) {
+        earliestResetMs = resetMs;
+      }
+      const remMs = resetMs > now ? resetMs - now : rawDelay > 0 ? rawDelay : DEFAULT_COOLDOWN_MS;
+      const iso = resetMs > now ? new Date(resetMs).toISOString() : "";
+      accountSummaries.push(
+        iso
+          ? `${item.account} (resets ${iso}, in ${formatQuotaDuration(remMs)})`
+          : `${item.account} (retry in ${formatQuotaDuration(remMs)})`
+      );
+    }
+    const earliestDelayMs = earliestResetMs > now ? earliestResetMs - now : DEFAULT_COOLDOWN_MS;
+    const retryAfterSec = Math.max(1, Math.ceil(earliestDelayMs / 1000));
+    const earliestIso = earliestResetMs > now ? new Date(earliestResetMs).toISOString() : new Date(now + earliestDelayMs).toISOString();
+    const acctListText = accountSummaries.length > 0 ? accountSummaries.join("; ") : "no ready accounts";
+    const errMsg = `Quota exhausted for model ${cleanModel} across all accounts: ${acctListText}. Earliest reset: ${earliestIso} (in ${formatQuotaDuration(earliestDelayMs)}).`;
+    const isShortWait = earliestDelayMs <= 60_000;
+    const ev = this.recordDebugError({
+      conversationId,
+      provider: "native",
+      backend: "native",
+      model: cleanModel,
+      account: entries.length > 0 ? String(entries[entries.length - 1].account || "") : "",
+      statusCode: 429,
+      code: "MODEL_QUOTA_EXHAUSTED",
+      error: errMsg,
+      detail: JSON.stringify({
+        model: cleanModel,
+        earliestResetTime: earliestIso,
+        retryAfterSec,
+        accounts: entries.map((e) => ({
+          account: e.account,
+          resetAt: e.resetAtMs > 0 ? new Date(e.resetAtMs).toISOString() : null,
+          delayMs: e.delayMs || null,
+        })),
+      }),
+      phase: "fatal",
+      attempt: Math.max(1, Number(attemptsCount) || entries.length || 1),
+      retryable: isShortWait,
+    });
+    const payload = {
+      error: {
+        code: 429,
+        status: "RESOURCE_EXHAUSTED",
+        message: errMsg,
+        details: [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            reason: "MODEL_QUOTA_EXHAUSTED",
+            metadata: {
+              model: cleanModel,
+              quotaResetTimeStamp: earliestIso,
+              quotaResetDelay: formatQuotaDuration(earliestDelayMs),
+            },
+          },
+          {
+            "@type": "type.googleapis.com/google.rpc.RetryInfo",
+            retryDelay: `${retryAfterSec}s`,
+          },
+        ],
+      },
+      model: cleanModel,
+      earliestResetTime: earliestIso,
+      retryAfterSec,
+      exhaustedAccounts: accountSummaries,
+    };
+    const buf = Buffer.from(JSON.stringify(payload), "utf8");
+    res.writeHead(429, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": String(buf.length),
+      "Retry-After": String(retryAfterSec),
+      ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+    });
+    res.end(buf);
   }
 
   isProfileDisabled(profile) {
@@ -3574,6 +3755,7 @@ class AccountProxyManager {
           ? { ...saved.accountPlans }
           : {},
       fallback: modelFallback.normalizeFallbackConfig(saved?.fallback),
+      swarm: normalizeSwarmConfig(saved?.swarm),
       voiceAgent: voiceAgent.normalizeVoiceAgentConfig(saved?.voiceAgent),
       personaMod: {
         ...DEFAULT_AGENTIC_CONFIG.personaMod,
@@ -3721,6 +3903,10 @@ class AccountProxyManager {
       fallback: modelFallback.normalizeFallbackConfig({
         ...(cur.fallback && typeof cur.fallback === "object" ? cur.fallback : {}),
         ...(partial?.fallback && typeof partial.fallback === "object" ? partial.fallback : {}),
+      }),
+      swarm: normalizeSwarmConfig({
+        ...(cur.swarm && typeof cur.swarm === "object" ? cur.swarm : {}),
+        ...(partial?.swarm && typeof partial.swarm === "object" ? partial.swarm : {}),
       }),
       voiceAgent: voiceAgent.normalizeVoiceAgentConfig({
         ...(cur.voiceAgent && typeof cur.voiceAgent === "object" ? cur.voiceAgent : {}),
@@ -5153,11 +5339,99 @@ class AccountProxyManager {
     return Math.min(...fracs);
   }
 
+  getCachedQuotaScoreForModel(profileName, modelId = "", family = "gemini") {
+    const familyScore = this.getCachedQuotaScoreForFamily(profileName, family);
+    if (!modelId) return familyScore;
+    if (familyScore === -1) return -1;
+    const accounts = this.quotaCache?.data?.accounts;
+    if (!Array.isArray(accounts)) return familyScore;
+    const acct = accounts.find((a) => a && a.name === profileName);
+    if (!acct) return familyScore;
+    if (acct.error) return -1;
+    const cleanModel = String(modelId).trim().replace(/^models\//, "").toLowerCase();
+    if (!cleanModel) return familyScore;
+    const models = Array.isArray(acct.models) ? acct.models : [];
+    const matched = models.find(
+      (m) => m && String(m.modelId || "").trim().replace(/^models\//, "").toLowerCase() === cleanModel
+    );
+    if (matched && typeof matched.remainingFraction === "number" && Number.isFinite(matched.remainingFraction)) {
+      const modelFrac = Math.max(0, Math.min(1, matched.remainingFraction));
+      if (modelFrac === 0) return 0;
+      // retrieveUserQuota reports remainingFraction=1 for 3p models even when 3p-weekly is 0%,
+      // so honor a confirmed 0% thirdParty group bucket when present.
+      if (family === "thirdParty" && familyScore === 0) return 0;
+      return modelFrac;
+    }
+    return familyScore;
+  }
+
+  getCachedModelExhaustedResetMs(profileName, modelId = "", family = "gemini") {
+    if (!profileName || !modelId) return 0;
+    const cache = this.quotaCache;
+    const accounts = cache?.data?.accounts;
+    if (!Array.isArray(accounts)) return 0;
+    const nowMs = Date.now();
+    if (typeof cache.fetchedAt === "number" && nowMs - cache.fetchedAt > QUOTA_CACHE_TTL_MS * 2) {
+      return 0;
+    }
+    const acct = accounts.find((a) => a && a.name === profileName);
+    if (!acct || acct.error) return 0;
+    const cleanModel = String(modelId).trim().replace(/^models\//, "").toLowerCase();
+    const models = Array.isArray(acct.models) ? acct.models : [];
+    const matched = models.find(
+      (m) => m && String(m.modelId || "").trim().replace(/^models\//, "").toLowerCase() === cleanModel
+    );
+    if (matched && matched.remainingFraction === 0) {
+      const ts = Date.parse(matched.resetTime || "");
+      if (Number.isFinite(ts) && ts > nowMs) return ts;
+    }
+    if (family === "thirdParty") {
+      const groups = Array.isArray(acct.groups) ? acct.groups : [];
+      const threeP = groups.find((g) => /claude|gpt|third[- ]?party|3p/i.test(String(g?.displayName || "")));
+      let earliest = 0;
+      for (const b of threeP?.buckets || []) {
+        if (!b || b.disabled || b.remainingFraction !== 0) continue;
+        const ts = Date.parse(b.resetTime || "");
+        if (Number.isFinite(ts) && ts > nowMs && (!earliest || ts < earliest)) {
+          earliest = ts;
+        }
+      }
+      if (earliest > nowMs) return earliest;
+    }
+    return 0;
+  }
+
+  markCachedModelExhausted(profileName, modelId, resetUntilMs) {
+    if (!profileName || !modelId) return;
+    const accounts = this.quotaCache?.data?.accounts;
+    if (!Array.isArray(accounts)) return;
+    const acct = accounts.find((a) => a && a.name === profileName);
+    if (!acct) return;
+    const cleanModel = String(modelId).trim().replace(/^models\//, "").toLowerCase();
+    if (!cleanModel) return;
+    const resetIso = resetUntilMs > Date.now() ? new Date(resetUntilMs).toISOString() : null;
+    if (!Array.isArray(acct.models)) acct.models = [];
+    const matched = acct.models.find(
+      (m) => m && String(m.modelId || "").trim().replace(/^models\//, "").toLowerCase() === cleanModel
+    );
+    if (matched) {
+      matched.remainingFraction = 0;
+      if (resetIso) matched.resetTime = resetIso;
+    } else {
+      acct.models.push({
+        modelId: String(modelId).trim().replace(/^models\//, ""),
+        tokenType: "WTUS",
+        remainingFraction: 0,
+        resetTime: resetIso,
+      });
+    }
+  }
+
   getCachedGeminiQuotaScore(profileName) {
     return this.getCachedQuotaScoreForFamily(profileName, "gemini");
   }
 
-  chooseCandidateOrder(family = "gemini") {
+  chooseCandidateOrder(family = "gemini", modelId = "") {
     const disc = discoverProfiles({
       disabledProfiles: this.disabledProfiles,
       disabledEmails: this.disabledEmails,
@@ -5169,35 +5443,49 @@ class AccountProxyManager {
       return normalizeProviderKey(p.authMethod) === "antigravity";
     });
 
-    const quotaTier = (score) => {
-      if (typeof score === "number" && score > 0) return 0; // confirmed positive quota
-      if (score === null) return 1; // unknown quota (not fetched yet)
-      if (score === 0) return 2; // confirmed 0% exhausted
-      return 3; // confirmed error (e.g. 403 SUBSCRIPTION_REQUIRED)
+    const effectiveCooldown = (profileName) => {
+      const globalCd = this.getCooldownUntil(profileName);
+      const modelCd = modelId ? this.getModelCooldownUntil(profileName, modelId) : 0;
+      return { globalCd, modelCd, maxCd: Math.max(globalCd, modelCd) };
+    };
+
+    const candidateTier = (score, cd) => {
+      if (typeof score === "number" && score < 0) return 5; // confirmed error (e.g. 403 SUBSCRIPTION_REQUIRED)
+      if (cd.modelCd > 0) return 4; // confirmed per-model cooldown for the requested model
+      if (score === 0) return 4; // confirmed 0% exhausted for this model/family
+      if (cd.globalCd === 0) {
+        return typeof score === "number" && score > 0 ? 0 : 1; // 0: ready + positive quota, 1: ready + unknown quota
+      }
+      // Cooling globally (not per-model): ranks behind ready unknown/positive accounts,
+      // while a stale global cooldown with confirmed positive quota still beats confirmed-0% accounts.
+      return typeof score === "number" && score > 0 ? 2 : 3;
     };
 
     const rankCandidates = (list) =>
       [...list].sort((a, b) => {
-        // Cooling accounts must never outrank non-cooling accounts due to stale cached quota.
-        const ca = this.getCooldownUntil(a.name);
-        const cb = this.getCooldownUntil(b.name);
-        const aInCd = ca > 0 ? 1 : 0;
-        const bInCd = cb > 0 ? 1 : 0;
-        if (aInCd !== bInCd) return aInCd - bInCd;
-
-        const qa = this.getCachedQuotaScoreForFamily(a.name, family);
-        const qb = this.getCachedQuotaScoreForFamily(b.name, family);
-        const ta = quotaTier(qa);
-        const tb = quotaTier(qb);
+        const cda = effectiveCooldown(a.name);
+        const cdb = effectiveCooldown(b.name);
+        const qa = this.getCachedQuotaScoreForModel(a.name, modelId, family);
+        const qb = this.getCachedQuotaScoreForModel(b.name, modelId, family);
+        const ta = candidateTier(qa, cda);
+        const tb = candidateTier(qb, cdb);
         if (ta !== tb) return ta - tb;
 
-        if (a.name === activeName) return -1;
-        if (b.name === activeName) return 1;
+        const aInCd = cda.maxCd > 0 ? 1 : 0;
+        const bInCd = cdb.maxCd > 0 ? 1 : 0;
+        if (aInCd !== bInCd) return aInCd - bInCd;
+
+        if (ta <= 1) {
+          if (a.name === activeName) return -1;
+          if (b.name === activeName) return 1;
+        }
 
         if (typeof qa === "number" && typeof qb === "number" && qa !== qb) {
           return qb - qa;
         }
-        if (ca !== cb) return ca - cb;
+        if (cda.maxCd !== cdb.maxCd) return cda.maxCd - cdb.maxCd;
+        if (a.name === activeName) return -1;
+        if (b.name === activeName) return 1;
         return 0;
       });
 
@@ -6973,6 +7261,167 @@ class AccountProxyManager {
       });
       if (ev?.id) headers["X-Agy-Debug-Error-Id"] = ev.id;
     }
+    const contentEnc = String(headers["content-encoding"] || headers["Content-Encoding"] || "").trim().toLowerCase();
+    const contentType = String(headers["content-type"] || headers["Content-Type"] || "").trim().toLowerCase();
+    const shouldClampSwarm =
+      debugMeta?.clampSwarmFanout !== false &&
+      Number(attempt.statusCode) >= 200 &&
+      Number(attempt.statusCode) < 300 &&
+      (!contentEnc || contentEnc === "identity");
+    if (shouldClampSwarm && !attempt.stream && attempt.initialRawBuffer && attempt.initialRawBuffer.length > 0) {
+      const rawText = attempt.initialRawBuffer.toString("utf8");
+      if (rawText.includes("swarm")) {
+        const clamped = clampSwarmFanoutInGeminiText(rawText, { maxFanout: this.getSwarmMaxFanout() });
+        if (clamped !== rawText) {
+          const outBuf = Buffer.from(clamped, "utf8");
+          delete headers["content-length"];
+          delete headers["Content-Length"];
+          headers["Content-Length"] = String(outBuf.length);
+          res.writeHead(attempt.statusCode, headers);
+          res.end(outBuf);
+          return;
+        }
+      }
+    }
+    if (shouldClampSwarm && attempt.stream && contentType.includes("text/event-stream")) {
+      const sseProc = createSseSwarmClampProcessor({ maxFanout: this.getSwarmMaxFanout() });
+      delete headers["content-length"];
+      delete headers["Content-Length"];
+      res.writeHead(attempt.statusCode, headers);
+      if (attempt.initialRawBuffer && attempt.initialRawBuffer.length > 0) {
+        const initOut = sseProc.pushChunk(attempt.initialRawBuffer);
+        if (initOut) res.write(initOut, "utf8");
+      }
+      const stream = attempt.stream;
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        res.off?.("close", onResClose);
+        res.off?.("drain", onResDrain);
+        stream.off?.("data", onStreamData);
+        stream.off?.("end", onStreamEnd);
+        stream.off?.("error", onStreamError);
+        stream.off?.("close", onStreamClose);
+      };
+      const onResClose = () => {
+        cleanup();
+        if (!res.writableEnded) attempt.abort?.();
+      };
+      const onResDrain = () => {
+        stream.resume?.();
+      };
+      const onStreamData = (chunk) => {
+        if (res.destroyed || res.writableEnded) return;
+        const out = sseProc.pushChunk(chunk);
+        if (out) {
+          const ok = res.write(out, "utf8");
+          if (ok === false) stream.pause?.();
+        }
+      };
+      const onStreamEnd = () => {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) {
+          const tail = sseProc.flush();
+          if (tail) res.write(tail, "utf8");
+          res.end();
+        }
+      };
+      const onStreamError = () => {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) res.end();
+      };
+      const onStreamClose = () => {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) res.end();
+      };
+      res.on?.("close", onResClose);
+      res.on?.("drain", onResDrain);
+      stream.on("data", onStreamData);
+      stream.on("end", onStreamEnd);
+      stream.on("error", onStreamError);
+      stream.on("close", onStreamClose);
+      stream.resume?.();
+      return;
+    }
+    if (shouldClampSwarm && attempt.stream && debugMeta?.clampSwarmFanout === true && contentType.includes("application/json")) {
+      const MAX_JSON_CLAMP_BYTES = 4 * 1024 * 1024;
+      const stream = attempt.stream;
+      const chunks = [];
+      let totalBytes = 0;
+      if (attempt.initialRawBuffer && attempt.initialRawBuffer.length > 0) {
+        chunks.push(attempt.initialRawBuffer);
+        totalBytes += attempt.initialRawBuffer.length;
+      }
+      let flushedDirect = false;
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        res.off?.("close", onResClose);
+        stream.off?.("data", onStreamData);
+        stream.off?.("end", onStreamEnd);
+        stream.off?.("error", onStreamError);
+        stream.off?.("close", onStreamClose);
+      };
+      const onResClose = () => {
+        cleanup();
+        if (!res.writableEnded) attempt.abort?.();
+      };
+      const onStreamData = (chunk) => {
+        if (res.destroyed || res.writableEnded) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (flushedDirect) {
+          res.write(buf);
+          return;
+        }
+        totalBytes += buf.length;
+        chunks.push(buf);
+        if (totalBytes > MAX_JSON_CLAMP_BYTES) {
+          flushedDirect = true;
+          res.writeHead(attempt.statusCode, headers);
+          for (const c of chunks) res.write(c);
+          chunks.length = 0;
+        }
+      };
+      const onStreamEnd = () => {
+        cleanup();
+        if (res.destroyed || res.writableEnded) return;
+        if (flushedDirect) {
+          res.end();
+          return;
+        }
+        const rawBuf = chunks.length === 0 ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+        const rawText = rawBuf.toString("utf8");
+        let outBuf = rawBuf;
+        if (rawText.includes("swarm")) {
+          const clamped = clampSwarmFanoutInGeminiText(rawText, { maxFanout: this.getSwarmMaxFanout() });
+          if (clamped !== rawText) {
+            outBuf = Buffer.from(clamped, "utf8");
+            delete headers["content-length"];
+            delete headers["Content-Length"];
+            headers["Content-Length"] = String(outBuf.length);
+          }
+        }
+        res.writeHead(attempt.statusCode, headers);
+        res.end(outBuf);
+      };
+      const onStreamError = () => {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) res.end();
+      };
+      const onStreamClose = () => {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) res.end();
+      };
+      res.on?.("close", onResClose);
+      stream.on("data", onStreamData);
+      stream.on("end", onStreamEnd);
+      stream.on("error", onStreamError);
+      stream.on("close", onStreamClose);
+      stream.resume?.();
+      return;
+    }
     res.writeHead(attempt.statusCode, headers);
     if (attempt.initialRawBuffer && attempt.initialRawBuffer.length > 0) {
       res.write(attempt.initialRawBuffer);
@@ -8087,14 +8536,42 @@ class AccountProxyManager {
     let bodyOut;
     if (contentType.includes("application/json") && typeof resp.rawBody === "string") {
       const withMeta = modelFallback.attachFallbackMetadataToEnvelope(resp.rawBody, outcome);
-      bodyOut = Buffer.from(withMeta, "utf8");
+      const clampedMeta =
+        statusCode >= 200 && statusCode < 300 && withMeta.includes("swarm")
+          ? clampSwarmFanoutInGeminiText(withMeta, { maxFanout: this.getSwarmMaxFanout() })
+          : withMeta;
+      bodyOut = Buffer.from(clampedMeta, "utf8");
       delete mergedHeaders["content-length"];
       delete mergedHeaders["Content-Length"];
       mergedHeaders["Content-Length"] = String(bodyOut.length);
     } else if (Buffer.isBuffer(resp.rawBuffer)) {
-      bodyOut = resp.rawBuffer;
+      const ce = String(mergedHeaders["content-encoding"] || mergedHeaders["Content-Encoding"] || "").trim().toLowerCase();
+      if (statusCode >= 200 && statusCode < 300 && (!ce || ce === "identity") && resp.rawBuffer.includes("swarm")) {
+        const rawStr = resp.rawBuffer.toString("utf8");
+        const clampedStr = clampSwarmFanoutInGeminiText(rawStr, { maxFanout: this.getSwarmMaxFanout() });
+        if (clampedStr !== rawStr) {
+          bodyOut = Buffer.from(clampedStr, "utf8");
+          delete mergedHeaders["content-length"];
+          delete mergedHeaders["Content-Length"];
+          mergedHeaders["Content-Length"] = String(bodyOut.length);
+        } else {
+          bodyOut = resp.rawBuffer;
+        }
+      } else {
+        bodyOut = resp.rawBuffer;
+      }
     } else {
-      bodyOut = Buffer.from(String(resp.rawBody || ""), "utf8");
+      const rawStr = String(resp.rawBody || "");
+      const clampedStr =
+        statusCode >= 200 && statusCode < 300 && rawStr.includes("swarm")
+          ? clampSwarmFanoutInGeminiText(rawStr, { maxFanout: this.getSwarmMaxFanout() })
+          : rawStr;
+      bodyOut = Buffer.from(clampedStr, "utf8");
+      if (clampedStr !== rawStr) {
+        delete mergedHeaders["content-length"];
+        delete mergedHeaders["Content-Length"];
+        mergedHeaders["Content-Length"] = String(bodyOut.length);
+      }
     }
 
     this.recordLastRoute(conversationId, {
@@ -8164,13 +8641,16 @@ class AccountProxyManager {
       rawBody: drained.decodedText,
       rawBuffer: drained.rawBuf,
     };
+    const resolvedFallbackModel =
+      String(requestedModel || "").trim().replace(/^models\//, "") ||
+      resolveNativeRequestModel(req?.url || "", parsedReqObj);
     const requestedCandidate = {
       provider: "native",
       backend: "native",
-      modelId: requestedModel || NEON_LOCK_DEFAULT_MODEL,
+      modelId: resolvedFallbackModel,
       personaId: "",
       variantId: "",
-      label: requestedModel || NEON_LOCK_DEFAULT_MODEL,
+      label: resolvedFallbackModel,
     };
     const available = await this.collectAvailableFallbackCandidates(pSettings);
     const threadVariant =
@@ -8642,6 +9122,65 @@ class AccountProxyManager {
     sendJson(405, { ok: false, error: "Method not allowed" });
   }
 
+  async handleSwarmConfigApiRequest(_earlyPath, req, res, reqBody) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
+    const sendJson = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+
+    const buildSnapshot = () => {
+      const cfg = this.getAgenticConfig();
+      return {
+        maxFanout: this.getSwarmMaxFanout(),
+        configuredMaxFanout: cfg?.swarm?.maxFanout ?? DEFAULT_SWARM_MAX_FANOUT,
+        defaultMaxFanout: DEFAULT_SWARM_MAX_FANOUT,
+        minMaxFanout: MIN_SWARM_MAX_FANOUT,
+        maxMaxFanout: MAX_SWARM_MAX_FANOUT,
+        envOverride: process.env.AGY_SWARM_MAX_FANOUT || null,
+      };
+    };
+
+    if (req.method === "GET") {
+      sendJson(200, { ok: true, config: buildSnapshot() });
+      return;
+    }
+
+    if (req.method === "POST") {
+      let body = null;
+      try {
+        body = reqBody && reqBody.length > 0 ? JSON.parse(reqBody.toString("utf8")) : {};
+      } catch {
+        sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      if (body && body.action === "reset") {
+        this.saveAgenticConfig({ swarm: { ...DEFAULT_SWARM_CONFIG } });
+        sendJson(200, { ok: true, config: buildSnapshot() });
+        return;
+      }
+      const patch = body && typeof body.swarm === "object" && !Array.isArray(body.swarm) ? body.swarm : body;
+      const merged = normalizeSwarmConfig({
+        ...(this.getAgenticConfig().swarm || {}),
+        ...(patch && typeof patch === "object" ? patch : {}),
+      });
+      this.saveAgenticConfig({ swarm: merged });
+      sendJson(200, { ok: true, config: buildSnapshot() });
+      return;
+    }
+
+    sendJson(405, { ok: false, error: "Method not allowed" });
+  }
+
   async handleStickersApiRequest(rawEarlyPath, req, res, reqBody = null) {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
@@ -8854,6 +9393,11 @@ class AccountProxyManager {
       return;
     }
 
+    if (earlyPath === "/_agy/swarm/config") {
+      await this.handleSwarmConfigApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
     if (earlyPath === "/_agy/debug-errors") {
       await this.handleDebugErrorsApiRequest(earlyPath, req, res, reqBody);
       return;
@@ -8948,24 +9492,21 @@ class AccountProxyManager {
     }
 
     let requestConversationId = "";
+    let resolvedRequestModel = "";
     if (isGenerateEndpoint) {
-      let requestModelStr = "";
       let parsedReqObj = null;
       try {
         parsedReqObj = JSON.parse(reqBody.toString("utf8"));
         parsedGenerateObj = parsedReqObj;
-        requestModelStr = String(parsedReqObj?.model || parsedReqObj?.request?.model || "").trim();
       } catch {}
-      if (!requestModelStr) {
-        const urlMatch = earlyPath.match(/\/models\/([^/:]+):/i);
-        if (urlMatch) requestModelStr = decodeURIComponent(urlMatch[1]);
-      }
+      const requestModelStr = resolveNativeRequestModel(earlyPath, parsedReqObj);
 
       const conversationId = personaMod.extractConversationId(parsedReqObj, req.headers || {});
       requestConversationId = conversationId;
       const pSettings = this.getPersonaSettings(conversationId);
 
-      const cleanRequestModel = requestModelStr.replace(/^models\//, "");
+      const cleanRequestModel = requestModelStr;
+      resolvedRequestModel = cleanRequestModel;
       const isUtilityOrWorker = !/^persona:/i.test(requestModelStr) && NEON_LOCK_UTILITY_RE.test(cleanRequestModel);
       const requestRole = /orchestrator/i.test(cleanRequestModel)
         ? "planner"
@@ -8973,13 +9514,15 @@ class AccountProxyManager {
           ? "executor"
           : "direct";
 
-      this.recordLastRoute(conversationId, {
-        model: cleanRequestModel || NEON_LOCK_DEFAULT_MODEL,
-        provider: "native",
-        personaId: "",
-        thinkingLevel: "",
-        role: requestRole,
-      });
+      if (cleanRequestModel) {
+        this.recordLastRoute(conversationId, {
+          model: cleanRequestModel,
+          provider: "native",
+          personaId: "",
+          thinkingLevel: "",
+          role: requestRole,
+        });
+      }
 
       const explicitPersonaSpec = /^persona:/i.test(requestModelStr)
         ? parseExplicitPersonaSpec(requestModelStr)
@@ -9289,7 +9832,7 @@ class AccountProxyManager {
                 region: acct.region || pSettings.region,
                 apiBaseUrl: acct.apiBaseUrl || pSettings.apiBaseUrl,
                 req,
-                res,
+                res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
                 thinkingLevel: pSettings.thinkingLevel,
                 useMinimaxCodePrompt: effectiveUseMinimaxPrompt,
                 useMinimaxCodeToolDefs: pSettings.useMinimaxCodeToolDefs,
@@ -9345,7 +9888,7 @@ class AccountProxyManager {
                       region: refreshed.region || acct.region || pSettings.region,
                       apiBaseUrl: acct.apiBaseUrl || pSettings.apiBaseUrl,
                       req,
-                      res,
+                      res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
                       thinkingLevel: pSettings.thinkingLevel,
                       useMinimaxCodePrompt: effectiveUseMinimaxPrompt,
                       useMinimaxCodeToolDefs: pSettings.useMinimaxCodeToolDefs,
@@ -9529,7 +10072,7 @@ class AccountProxyManager {
                 thinkingLevel: pSettings.thinkingLevel,
                 conversationId,
                 req,
-                res,
+                res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
                 skipWriteOnStatus: isLast ? [] : [429, 401],
                 attempt: i + 1,
                 onDebugError: this.makeDebugErrorEmitter({
@@ -9638,7 +10181,7 @@ class AccountProxyManager {
                 apiKey: acct.apiKey || "",
                 thinkingLevel: pSettings.thinkingLevel,
                 req,
-                res,
+                res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
                 skipWriteOnStatus: isLast ? [] : [429, 401],
                 attempt: i + 1,
                 onDebugError: this.makeDebugErrorEmitter({
@@ -9748,7 +10291,7 @@ class AccountProxyManager {
                 personaId: persona?.id || "raw",
                 role: requestRole,
                 clientReq: req,
-                res,
+                res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
                 usageLogPath: path.join(getAgenticConfigDir(), "minimax-usage.jsonl"),
                 skipWriteOnStatus: isLast ? [] : [429, 401, 403],
                 attempt: i + 1,
@@ -9880,7 +10423,7 @@ class AccountProxyManager {
                 thinkingLevel: pSettings.thinkingLevel,
                 conversationId,
                 req,
-                res,
+                res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
                 skipWriteOnStatus: isLast ? [] : [429, 401],
                 attempt: i + 1,
                 onDebugError: this.makeDebugErrorEmitter({
@@ -10025,6 +10568,7 @@ class AccountProxyManager {
                   parsedObj.request.model = NEON_LOCK_DEFAULT_MODEL;
                 }
                 parsedGenerateObj = parsedObj;
+                resolvedRequestModel = NEON_LOCK_DEFAULT_MODEL;
                 reqBody = Buffer.from(JSON.stringify(parsedObj), "utf8");
                 bodyWasRewritten = true;
               } catch {}
@@ -10070,23 +10614,53 @@ class AccountProxyManager {
     }
 
     const agenticCfg = req.method === "POST" ? this.getAgenticConfig() : null;
-    const fallbackCfg = isGenerateEndpoint
-      ? modelFallback.normalizeFallbackConfig(agenticCfg?.fallback)
-      : null;
+    const fallbackCfg = isGenerateEndpoint ? this.getFallbackConfig() : null;
     const neonModelLockEnabled = agenticCfg?.mods?.neonModelLock !== false;
+    let nativeRequestedModel = resolveNativeRequestModel(earlyPath, parsedGenerateObj, resolvedRequestModel);
+    if (isGenerateEndpoint && !nativeRequestedModel) {
+      const errMsg = "Missing model id in generate request; refusing to forward an empty model upstream";
+      const ev = this.recordDebugError({
+        conversationId: requestConversationId,
+        provider: "native",
+        backend: "native",
+        model: "",
+        account: "",
+        statusCode: 400,
+        code: "MISSING_MODEL_ID",
+        error: errMsg,
+        detail: `path=${earlyPath}`,
+        phase: "fatal",
+        attempt: 1,
+        retryable: false,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        const buf = Buffer.from(
+          JSON.stringify({
+            error: {
+              code: 400,
+              status: "INVALID_ARGUMENT",
+              message: errMsg,
+            },
+          }),
+          "utf8"
+        );
+        res.writeHead(400, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Length": String(buf.length),
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(buf);
+      }
+      return;
+    }
     if (isGenerateEndpoint && fallbackCfg?.enabled && fallbackCfg.precheckPatterns.length > 0 && parsedGenerateObj) {
-      const requestedModelForPrecheck = String(
-        parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""
-      )
-        .trim()
-        .replace(/^models\//, "");
       const reqCand = {
         provider: "native",
         backend: "native",
-        modelId: requestedModelForPrecheck || NEON_LOCK_DEFAULT_MODEL,
+        modelId: nativeRequestedModel,
         personaId: "",
         variantId: "",
-        label: requestedModelForPrecheck || NEON_LOCK_DEFAULT_MODEL,
+        label: nativeRequestedModel,
       };
       const precheckPin = modelFallback.resolveModelPin({
         requestedModel: reqCand.modelId,
@@ -10128,6 +10702,11 @@ class AccountProxyManager {
       if (nextBody !== reqBody) {
         reqBody = nextBody;
         bodyWasRewritten = true;
+        if (!parsedGenerateObj) {
+          try {
+            parsedGenerateObj = JSON.parse(reqBody.toString("utf8"));
+          } catch {}
+        }
       }
     }
 
@@ -10168,10 +10747,43 @@ class AccountProxyManager {
         }
       }
     }
-    const nativeRequestedModel = String(parsedGenerateObj?.model || parsedGenerateObj?.request?.model || "")
-      .trim()
-      .replace(/^models\//, "");
-    const candidates = this.chooseCandidateOrder(reqFamily);
+    nativeRequestedModel = resolveNativeRequestModel(earlyPath, parsedGenerateObj, resolvedRequestModel);
+    const allCandidates = this.chooseCandidateOrder(reqFamily, nativeRequestedModel);
+    const exhaustedAccounts = [];
+    let candidates = allCandidates;
+    if (isGenerateEndpoint && nativeRequestedModel && allCandidates.length > 0) {
+      const nowMs = Date.now();
+      const ready = [];
+      const cooling = [];
+      for (const name of allCandidates) {
+        let modelCdUntil = this.getModelCooldownUntil(name, nativeRequestedModel);
+        if (!modelCdUntil) {
+          const cachedResetMs = this.getCachedModelExhaustedResetMs(name, nativeRequestedModel, reqFamily);
+          if (cachedResetMs > nowMs + 5_000) {
+            modelCdUntil = cachedResetMs;
+          }
+        }
+        if (modelCdUntil > nowMs + 5_000) {
+          cooling.push({ account: name, resetAtMs: modelCdUntil, delayMs: modelCdUntil - nowMs });
+        } else {
+          ready.push(name);
+        }
+      }
+      if (ready.length === 0 && cooling.length > 0) {
+        // Every pooled account is already known-exhausted for this exact model: stop hot-looping
+        // and report the real reset times without silently swapping models.
+        return this.respondModelQuotaExhausted(res, {
+          conversationId: requestConversationId,
+          model: nativeRequestedModel,
+          exhaustedAccounts: cooling,
+          attemptsCount: cooling.length,
+        });
+      }
+      if (ready.length > 0 && cooling.length > 0) {
+        exhaustedAccounts.push(...cooling);
+        candidates = ready;
+      }
+    }
     if (!candidates.length) {
       if (this.suspended.size > 0) {
         return this.respondAccountUnavailable(req, res, {
@@ -10218,6 +10830,7 @@ class AccountProxyManager {
         backend: "native",
         model: nativeRequestedModel,
         attempt: 1,
+        clampSwarmFanout: isGenerateEndpoint,
       });
       return;
     }
@@ -10566,6 +11179,7 @@ class AccountProxyManager {
               backend: "native",
               model: nativeRequestedModel,
               attempt: idx + 1,
+              clampSwarmFanout: isGenerateEndpoint,
             });
             return;
           }
@@ -10657,7 +11271,7 @@ class AccountProxyManager {
           conversationId: requestConversationId,
           provider: "native",
           backend: "native",
-          model: String(parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""),
+          model: nativeRequestedModel,
           account: profileName,
           statusCode: attempt.statusCode,
           code: "ACCOUNT_SUSPENDED",
@@ -10686,7 +11300,7 @@ class AccountProxyManager {
           conversationId: requestConversationId,
           provider: "native",
           backend: "native",
-          model: String(parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""),
+          model: nativeRequestedModel,
           account: profileName,
           statusCode: attempt.statusCode,
           code: `NATIVE_HTTP_${attempt.statusCode}`,
@@ -10714,13 +11328,44 @@ class AccountProxyManager {
         attempt.statusCode === 429 || attempt.statusCode === 503
           ? parseBurstRetryMs(attempt.headers, attempt.initialDecodedText)
           : null;
+      const quotaResetInfo = rateLimited
+        ? parseQuotaResetInfo(attempt.headers, attempt.initialDecodedText)
+        : null;
+      const isTransientBurst =
+        transientBurstMs !== null &&
+        transientBurstMs <= 3_000 &&
+        (!quotaResetInfo || quotaResetInfo.delayMs <= 3_000);
+      if (rateLimited) {
+        const nowMs = Date.now();
+        const rawDelayMs = quotaResetInfo ? quotaResetInfo.delayMs : DEFAULT_COOLDOWN_MS;
+        const cdMs = isTransientBurst ? rawDelayMs : Math.max(rawDelayMs, 5_000);
+        const resetUntilMs = quotaResetInfo ? quotaResetInfo.resetAtMs : nowMs + cdMs;
+        // Record per-model cooldown even on the last candidate and even for third-party models so
+        // subsequent turns skip exhausted accounts for that exact model without hot-looping or
+        // poisoning unrelated models with a global account cooldown.
+        if (!isTransientBurst) {
+          const persistedUntilMs = Math.max(resetUntilMs, nowMs + 5_000);
+          if (nativeRequestedModel) {
+            this.setModelCooldown(profileName, nativeRequestedModel, persistedUntilMs);
+            this.markCachedModelExhausted(profileName, nativeRequestedModel, persistedUntilMs);
+          } else if (!isThirdPartyLimit) {
+            this.setCooldown(profileName, persistedUntilMs);
+          }
+          this.invalidateAvailableModelsCache();
+        }
+        exhaustedAccounts.push({
+          account: profileName,
+          resetAtMs: resetUntilMs,
+          delayMs: cdMs,
+        });
+      }
       if (rateLimited && hasMoreCandidates) {
-        // Drain/abort old upstream stream if still open and fail over silently.
+        // Drain/abort old upstream stream if still open and fail over silently to the next account for the SAME model.
         this.recordDebugError({
           conversationId: requestConversationId,
           provider: "native",
           backend: "native",
-          model: String(parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""),
+          model: nativeRequestedModel,
           account: profileName,
           statusCode: attempt.statusCode,
           code: "NATIVE_RATE_LIMIT",
@@ -10731,13 +11376,6 @@ class AccountProxyManager {
           retryable: true,
         });
         attempt.abort?.();
-        const cdMs = parseCooldownMs(attempt.headers, attempt.initialDecodedText);
-        // Never poison the account's global/Gemini cooldown for a third-party-only limit.
-        if (!isThirdPartyLimit && (!transientBurstMs || cdMs >= 5_000)) {
-          this.setCooldown(profileName, Date.now() + cdMs);
-          this.quotaCache = null;
-          this.invalidateAvailableModelsCache();
-        }
         const nextProfile = candidates[idx + 1];
         await this.switchProfile(nextProfile, { clearCooldown: false }).catch(() => {});
         continue;
@@ -10755,8 +11393,7 @@ class AccountProxyManager {
       if (
         (rateLimited || attempt.statusCode === 503) &&
         !hasMoreCandidates &&
-        transientBurstMs !== null &&
-        transientBurstMs <= 3_000 &&
+        isTransientBurst &&
         !transientRetried.has(profileName)
       ) {
         transientRetried.add(profileName);
@@ -10783,8 +11420,18 @@ class AccountProxyManager {
         idx -= 1;
         continue;
       }
+      if (rateLimited && !hasMoreCandidates && isGenerateEndpoint) {
+        attempt.abort?.();
+        return this.respondModelQuotaExhausted(res, {
+          conversationId: requestConversationId,
+          model: nativeRequestedModel,
+          exhaustedAccounts,
+          attemptsCount: idx + 1,
+        });
+      }
 
       const modelUnavailable =
+        isGenerateEndpoint &&
         !rateLimited &&
         !suspended &&
         isModelUnavailableResponse(attempt.statusCode, attempt.initialDecodedText);
@@ -10909,11 +11556,6 @@ class AccountProxyManager {
               fallbackCfg
             );
         if (shouldFallbackForCapacity || refusalCheck?.kind === "refusal") {
-          const requestedModelForFallback = String(
-            parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""
-          )
-            .trim()
-            .replace(/^models\//, "");
           await this.tryRefusalFallbackForNativeAttempt({
             attempt,
             upstreamBase,
@@ -10921,7 +11563,7 @@ class AccountProxyManager {
             res,
             rawReqBody,
             parsedReqObj: parsedGenerateObj,
-            requestedModel: requestedModelForFallback || NEON_LOCK_DEFAULT_MODEL,
+            requestedModel: nativeRequestedModel,
             conversationId: requestConversationId,
             requestRole: "direct",
             fallbackCfg,
@@ -10990,6 +11632,9 @@ class AccountProxyManager {
           this.cooldowns.delete(profileName);
           stateChanged = true;
         }
+        if (nativeRequestedModel && this.clearModelCooldown(profileName, nativeRequestedModel)) {
+          stateChanged = true;
+        }
         if (this.suspended.has(profileName)) {
           this.suspended.delete(profileName);
           stateChanged = true;
@@ -11005,9 +11650,10 @@ class AccountProxyManager {
         conversationId: requestConversationId,
         provider: "native",
         backend: "native",
-        model: String(parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""),
+        model: nativeRequestedModel,
         account: profileName,
         attempt: idx + 1,
+        clampSwarmFanout: isGenerateEndpoint,
       });
       return;
     }
@@ -11020,7 +11666,7 @@ class AccountProxyManager {
           conversationId: requestConversationId,
           provider: "native",
           backend: "native",
-          model: String(parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""),
+          model: nativeRequestedModel,
           statusCode: Number(lastUpstream.statusCode) || 502,
           code: `HTTP_${Number(lastUpstream.statusCode) || 502}`,
           error: `Native upstream returned HTTP ${lastUpstream.statusCode}`,
@@ -11039,7 +11685,7 @@ class AccountProxyManager {
         conversationId: requestConversationId,
         provider: "native",
         backend: "native",
-        model: String(parsedGenerateObj?.model || parsedGenerateObj?.request?.model || ""),
+        model: nativeRequestedModel,
         statusCode: 429,
         code: "ACCOUNTS_EXHAUSTED",
         error: errMsg,
@@ -11204,7 +11850,7 @@ class AccountProxyManager {
           const onData = (chunk) => {
             chunks.push(chunk);
             totalBytes += chunk.length;
-            if (isSse) {
+            if (isSse && statusCode >= 200 && statusCode < 300) {
               if (!isCompressed) {
                 // Fast path: check for newline byte directly in the incoming chunk with zero copies.
                 if (chunk.includes(0x0a) || totalBytes >= MAX_INSPECT_BYTES) {
@@ -11594,43 +12240,100 @@ class AccountProxyManager {
         }
       }
 
-      let clearedStaleCooldown = false;
+      let stateChanged = false;
+      const syncNowMs = Date.now();
       for (const acct of accountResults) {
         if (acct && !acct.error && this.suspended.has(acct.name) && !acct.suspended) {
           this.suspended.delete(acct.name);
-          clearedStaleCooldown = true;
+          stateChanged = true;
         }
         if (!acct || acct.error || this.isSuspendedProfile(acct.name)) continue;
+
         const gGroups = Array.isArray(acct.groups) ? acct.groups : [];
-        const gem = gGroups.find((g) => /gemini/i.test(String(g?.displayName || "")));
-        for (const b of gem?.buckets || []) {
-          const reset = Date.parse(b?.resetTime || "");
-          if (b && b.remainingFraction === 0 && Number.isFinite(reset) && reset > Date.now()) {
-            this.setCooldown(acct.name, reset);
+        const gem =
+          gGroups.find((g) => /gemini/i.test(String(g?.displayName || ""))) ||
+          gGroups.find((g) => /all models/i.test(String(g?.displayName || ""))) ||
+          null;
+        const threeP = gGroups.find((g) => /claude|gpt|third[- ]?party|3p/i.test(String(g?.displayName || ""))) || null;
+        const activeBucketsOf = (grp) =>
+          (Array.isArray(grp?.buckets) ? grp.buckets : []).filter(
+            (b) => b && !b.disabled && typeof b.remainingFraction === "number"
+          );
+        const earliestExhaustedReset = (buckets) => {
+          let earliest = 0;
+          for (const b of buckets) {
+            if (b.remainingFraction !== 0) continue;
+            const ts = Date.parse(b?.resetTime || "");
+            if (Number.isFinite(ts) && ts > syncNowMs && (!earliest || ts < earliest)) {
+              earliest = ts;
+            }
+          }
+          return earliest;
+        };
+
+        const activeGemBuckets = activeBucketsOf(gem);
+        const active3pBuckets = activeBucketsOf(threeP);
+        const threePExhaustedReset = earliestExhaustedReset(active3pBuckets);
+
+        // Sync per-model cooldowns from retrieveUserQuota buckets instead of poisoning the whole account.
+        const modelsList = Array.isArray(acct.models) ? acct.models : [];
+        for (const m of modelsList) {
+          if (!m || !m.modelId) continue;
+          const mReset = Date.parse(m.resetTime || "");
+          if (m.remainingFraction === 0 && Number.isFinite(mReset) && mReset > syncNowMs) {
+            if (this.setModelCooldown(acct.name, m.modelId, mReset, { save: false })) {
+              stateChanged = true;
+            }
+          } else if (THIRD_PARTY_MODEL_RE.test(m.modelId) && threePExhaustedReset > syncNowMs) {
+            // Google reports 1.0 in retrieveUserQuota for 3p models even when 3p-weekly is 0%.
+            if (this.setModelCooldown(acct.name, m.modelId, threePExhaustedReset, { save: false })) {
+              stateChanged = true;
+            }
+          } else if (typeof m.remainingFraction === "number" && m.remainingFraction > 0) {
+            if (this.clearModelCooldown(acct.name, m.modelId)) {
+              stateChanged = true;
+            }
+          }
+        }
+
+        // Only set a global account cooldown when all non-disabled Gemini buckets are 0% and
+        // no other chat group (such as Claude/3p) still has active positive quota.
+        const allGemZero =
+          activeGemBuckets.length > 0 && activeGemBuckets.every((b) => b.remainingFraction === 0);
+        const otherActiveGroups = gGroups.filter((g) => g !== gem);
+        const otherGroupHasPositive = otherActiveGroups.some((g) =>
+          activeBucketsOf(g).some((b) => b.remainingFraction > 0)
+        );
+        if (allGemZero && !otherGroupHasPositive) {
+          const allActiveBuckets = gGroups.flatMap((g) => activeBucketsOf(g));
+          const globalReset = earliestExhaustedReset(allActiveBuckets) || earliestExhaustedReset(activeGemBuckets);
+          if (globalReset > syncNowMs) {
+            const prevCd = this.cooldowns.get(acct.name) || 0;
+            if (globalReset > prevCd || prevCd - syncNowMs > 15 * 60_000) {
+              if (globalReset !== prevCd) {
+                this.cooldowns.set(acct.name, globalReset);
+                this.statusSeq = (this.statusSeq || 0) + 1;
+                stateChanged = true;
+              }
+            }
+            const effectiveCd = this.cooldowns.get(acct.name) || globalReset;
             acct.inCooldown = true;
+            acct.cooldownUntil = new Date(effectiveCd).toISOString();
+            acct.cooldownRemainingSec = Math.ceil((effectiveCd - syncNowMs) / 1000);
+          }
+        } else if (this.cooldowns.has(acct.name)) {
+          const hasAnyPositive =
+            activeGemBuckets.some((b) => b.remainingFraction > 0) || otherGroupHasPositive;
+          if (hasAnyPositive) {
+            this.cooldowns.delete(acct.name);
+            acct.inCooldown = false;
+            acct.cooldownUntil = null;
+            acct.cooldownRemainingSec = 0;
+            stateChanged = true;
           }
         }
       }
-      for (const acct of accountResults) {
-        if (!acct || acct.error || !this.cooldowns.has(acct.name)) continue;
-        const groups = Array.isArray(acct.groups) ? acct.groups : [];
-        const geminiGroup =
-          groups.find((g) => /gemini/i.test(String(g?.displayName || ""))) ||
-          groups.find((g) => /all models/i.test(String(g?.displayName || ""))) ||
-          null;
-        if (!geminiGroup || !Array.isArray(geminiGroup.buckets) || geminiGroup.buckets.length === 0) continue;
-        const fracs = geminiGroup.buckets
-          .filter((b) => b && !b.disabled && typeof b.remainingFraction === "number")
-          .map((b) => b.remainingFraction);
-        if (fracs.length > 0 && Math.min(...fracs) > 0) {
-          this.cooldowns.delete(acct.name);
-          acct.inCooldown = false;
-          acct.cooldownUntil = null;
-          acct.cooldownRemainingSec = 0;
-          clearedStaleCooldown = true;
-        }
-      }
-      if (clearedStaleCooldown) {
+      if (stateChanged) {
         this.saveProxyState();
       }
 
@@ -11920,6 +12623,7 @@ function isRateLimitResponse(statusCode, bodyText) {
   return RATE_LIMIT_TEXT_RE.test(bodyText);
 }
 
+const HTML_ERROR_PAGE_RE = /^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b|<title\b)/i;
 const MODEL_UNAVAILABLE_404_RE = /model|not[_\s-]?found|unavailable|requested entity/i;
 const MODEL_UNAVAILABLE_400_RE =
   /model.*(?:unavailable|not[_\s-]?available|not[_\s-]?found|not[_\s-]?supported)|(?:unsupported|invalid|unavailable)\s+model|does not have access to model|requested entity was not found|model[_\s-]?unavailable/i;
@@ -11927,7 +12631,9 @@ const MODEL_UNAVAILABLE_400_RE =
 function isModelUnavailableResponse(statusCode, bodyText) {
   if (statusCode === 503) return true;
   if (statusCode === 404) {
-    return !bodyText || MODEL_UNAVAILABLE_404_RE.test(bodyText);
+    // Generic Google HTML 404 pages ("Error 404 (Not Found)!!1") and empty 404s are route/URL errors, not model-unavailable errors.
+    if (!bodyText || HTML_ERROR_PAGE_RE.test(bodyText)) return false;
+    return MODEL_UNAVAILABLE_404_RE.test(bodyText);
   }
   if (statusCode === 400 && bodyText) {
     return MODEL_UNAVAILABLE_400_RE.test(bodyText);
@@ -12873,33 +13579,448 @@ function parseBurstRetryMs(headers, bodyText) {
   return null;
 }
 
-function parseCooldownMs(headers, bodyText) {
-  const ra = headers?.["retry-after"];
-  if (ra) {
-    const sec = Number(ra);
-    if (Number.isFinite(sec) && sec > 0) {
-      return Math.min(Math.max(sec * 1000, 5_000), 3_600_000);
-    }
-    const ts = Date.parse(String(ra));
-    if (Number.isFinite(ts) && ts > Date.now()) {
-      return Math.min(ts - Date.now(), 3_600_000);
-    }
+const MAX_QUOTA_COOLDOWN_MS = 14 * 24 * 3_600_000; // 14 days
+
+function resolveNativeRequestModel(earlyPath = "", parsedObj = null, fallbackModel = "") {
+  const fromBody = String(
+    parsedObj?.model || parsedObj?.request?.model || parsedObj?.generateContentRequest?.model || ""
+  ).trim();
+  if (fromBody) return fromBody.replace(/^models\//, "");
+  const fromFallback = String(fallbackModel || "").trim();
+  if (fromFallback) return fromFallback.replace(/^models\//, "");
+  const pathStr = String(earlyPath || "");
+  const urlMatch = pathStr.match(/\/models\/([^/:?]+):/i);
+  if (urlMatch) {
+    let raw = urlMatch[1] || "";
+    try {
+      raw = decodeURIComponent(raw);
+    } catch {}
+    return raw.trim().replace(/^models\//, "");
   }
-  if (bodyText) {
+  return "";
+}
+
+function parseGoDurationMs(raw) {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s) return null;
+  const mMs = s.match(/^(\d+(?:\.\d+)?)ms$/i);
+  if (mMs) {
+    const ms = Math.round(Number(mMs[1]));
+    return Number.isFinite(ms) && ms > 0 ? ms : null;
+  }
+  const m =
+    s.match(/^(\d+(?:\.\d+)?)d(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?$/i) ||
+    s.match(/^()(\d+(?:\.\d+)?)h(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?$/i) ||
+    s.match(/^()()(\d+(?:\.\d+)?)m(?:(\d+(?:\.\d+)?)s)?$/i) ||
+    s.match(/^()()()(\d+(?:\.\d+)?)s$/i);
+  if (!m) return null;
+  const d = m[1] ? Number(m[1]) : 0;
+  const h = m[2] ? Number(m[2]) : 0;
+  const min = m[3] ? Number(m[3]) : 0;
+  const sec = m[4] ? Number(m[4]) : 0;
+  const totalMs = Math.round((d * 86400 + h * 3600 + min * 60 + sec) * 1000);
+  return Number.isFinite(totalMs) && totalMs > 0 ? totalMs : null;
+}
+
+function formatQuotaDuration(ms) {
+  const totalSec = Math.max(1, Math.ceil(Number(ms || 0) / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) return `${h}h${m}m${s}s`;
+  if (m > 0) return `${m}m${s}s`;
+  return `${s}s`;
+}
+
+function parseQuotaResetInfo(headers, bodyText, nowMs = Date.now()) {
+  if (bodyText && typeof bodyText === "string") {
+    const mQuotaTs = bodyText.match(/"quotaResetTimeStamp"\s*:\s*"([^"]+)"/);
+    if (mQuotaTs) {
+      const ts = Date.parse(mQuotaTs[1]);
+      if (Number.isFinite(ts) && ts > nowMs) {
+        const delayMs = Math.min(ts - nowMs, MAX_QUOTA_COOLDOWN_MS);
+        return { resetAtMs: nowMs + delayMs, delayMs, source: "quotaResetTimeStamp" };
+      }
+    }
     const mReset = bodyText.match(/"resetTime"\s*:\s*"([^"]+)"/);
     if (mReset) {
       const ts = Date.parse(mReset[1]);
-      if (Number.isFinite(ts) && ts > Date.now()) {
-        return Math.min(ts - Date.now(), 3_600_000);
+      if (Number.isFinite(ts) && ts > nowMs) {
+        const delayMs = Math.min(ts - nowMs, MAX_QUOTA_COOLDOWN_MS);
+        return { resetAtMs: nowMs + delayMs, delayMs, source: "resetTime" };
       }
     }
-    const mDelay = bodyText.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
+    const mQuotaDelay = bodyText.match(/"quotaResetDelay"\s*:\s*"([^"]+)"/);
+    if (mQuotaDelay) {
+      const delayMs = parseGoDurationMs(mQuotaDelay[1]);
+      if (delayMs !== null) {
+        const capped = Math.min(delayMs, MAX_QUOTA_COOLDOWN_MS);
+        return { resetAtMs: nowMs + capped, delayMs: capped, source: "quotaResetDelay" };
+      }
+    }
+    const mDelay = bodyText.match(/"retryDelay"\s*:\s*"([^"]+)"/);
     if (mDelay) {
-      const sec = Number(mDelay[1]);
-      if (Number.isFinite(sec) && sec > 0) {
-        return Math.min(Math.max(sec * 1000, 5_000), 3_600_000);
+      const delayMs = parseGoDurationMs(mDelay[1]);
+      if (delayMs !== null) {
+        const capped = Math.min(delayMs, MAX_QUOTA_COOLDOWN_MS);
+        return { resetAtMs: nowMs + capped, delayMs: capped, source: "retryDelay" };
       }
     }
+    const mMsgReset = bodyText.match(/resets?\s+in\s+((?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)/i);
+    if (mMsgReset && mMsgReset[1]) {
+      const delayMs = parseGoDurationMs(mMsgReset[1]);
+      if (delayMs !== null) {
+        const capped = Math.min(delayMs, MAX_QUOTA_COOLDOWN_MS);
+        return { resetAtMs: nowMs + capped, delayMs: capped, source: "messageResetDelay" };
+      }
+    }
+  }
+  const ra = headers?.["retry-after"] ?? headers?.["Retry-After"];
+  if (ra) {
+    const sec = Number(ra);
+    if (Number.isFinite(sec) && sec > 0) {
+      const capped = Math.min(Math.round(sec * 1000), MAX_QUOTA_COOLDOWN_MS);
+      return { resetAtMs: nowMs + capped, delayMs: capped, source: "retry-after" };
+    }
+    const ts = Date.parse(String(ra));
+    if (Number.isFinite(ts) && ts > nowMs) {
+      const capped = Math.min(ts - nowMs, MAX_QUOTA_COOLDOWN_MS);
+      return { resetAtMs: nowMs + capped, delayMs: capped, source: "retry-after" };
+    }
+  }
+  return null;
+}
+
+function clampSwarmFanoutPartsLocal(parts, opts = null) {
+  if (!Array.isArray(parts) || parts.length === 0) return parts;
+  const maxFanout = resolveSwarmMaxFanout(opts?.maxFanout);
+  const budget =
+    opts && opts.budget && typeof opts.budget === "object"
+      ? opts.budget
+      : { remaining: maxFanout, maxFanout, clamped: 0, dropped: 0 };
+  if (typeof budget.remaining !== "number" || !Number.isFinite(budget.remaining)) {
+    budget.remaining = maxFanout;
+  }
+
+  let changed = false;
+  const out = [];
+  for (const part of parts) {
+    const fc = part && (part.functionCall || part.function_call);
+    const fcKey = part && part.functionCall ? "functionCall" : part && part.function_call ? "function_call" : "";
+    const toolName = fc && fc.name ? String(fc.name).replace(/^[^:]+:/, "").trim().toLowerCase() : "";
+    const args = fc && fc.args && typeof fc.args === "object" && !Array.isArray(fc.args) ? fc.args : null;
+    const action = args ? String(args.action || "").trim().toLowerCase() : "";
+    if (toolName !== "swarm" || action !== "add") {
+      out.push(part);
+      continue;
+    }
+
+    if (budget.remaining <= 0) {
+      budget.dropped = (budget.dropped || 0) + 1;
+      changed = true;
+      continue;
+    }
+
+    if (Array.isArray(args.tasks) && args.tasks.length > 0) {
+      const hasConflictingN = args.n !== undefined && args.n !== null;
+      if (args.tasks.length > budget.remaining || (hasConflictingN && Number(args.n) > budget.remaining)) {
+        const sliced = args.tasks.slice(0, budget.remaining);
+        budget.clamped = (budget.clamped || 0) + Math.max(0, args.tasks.length - sliced.length);
+        budget.remaining = Math.max(0, budget.remaining - sliced.length);
+        changed = true;
+        const nextArgs = { ...args, tasks: sliced };
+        if (hasConflictingN) delete nextArgs.n;
+        out.push({
+          ...part,
+          [fcKey]: {
+            ...fc,
+            args: nextArgs,
+          },
+        });
+      } else {
+        budget.remaining = Math.max(0, budget.remaining - args.tasks.length);
+        out.push(part);
+      }
+      continue;
+    }
+
+    const reqN = Number(args.n);
+    if (Number.isFinite(reqN) && reqN > 1) {
+      const floored = Math.floor(reqN);
+      if (floored > budget.remaining) {
+        const capped = Math.max(1, budget.remaining);
+        budget.clamped = (budget.clamped || 0) + (floored - capped);
+        budget.remaining = 0;
+        changed = true;
+        out.push({
+          ...part,
+          [fcKey]: {
+            ...fc,
+            args: {
+              ...args,
+              n: capped,
+            },
+          },
+        });
+      } else {
+        budget.remaining = Math.max(0, budget.remaining - floored);
+        out.push(part);
+      }
+      continue;
+    }
+
+    budget.remaining = Math.max(0, budget.remaining - 1);
+    out.push(part);
+  }
+  return changed ? out : parts;
+}
+
+function clampSwarmFanoutInGeminiPayload(obj, opts = null) {
+  if (!obj || typeof obj !== "object") return false;
+  const resp = obj.response && typeof obj.response === "object" ? obj.response : obj;
+  if (!Array.isArray(resp.candidates)) return false;
+  const maxFanout = resolveSwarmMaxFanout(opts?.maxFanout);
+  const budget = opts?.budget || { remaining: maxFanout, maxFanout, clamped: 0, dropped: 0 };
+  let mutated = false;
+  for (const cand of resp.candidates) {
+    if (!cand?.content || !Array.isArray(cand.content.parts)) continue;
+    const nextParts = clampSwarmFanoutPartsLocal(cand.content.parts, { maxFanout, budget });
+    if (nextParts !== cand.content.parts) {
+      cand.content.parts = nextParts;
+      mutated = true;
+    }
+  }
+  return mutated;
+}
+
+function clampSwarmFanoutInGeminiText(rawText, opts = null) {
+  if (typeof rawText !== "string" || !rawText.includes("swarm")) return rawText;
+  const maxFanout = resolveSwarmMaxFanout(opts?.maxFanout);
+  const budget = opts?.budget || { remaining: maxFanout, maxFanout, clamped: 0, dropped: 0 };
+  try {
+    const parsed = JSON.parse(rawText);
+    if (clampSwarmFanoutInGeminiPayload(parsed, { maxFanout, budget })) {
+      return JSON.stringify(parsed);
+    }
+    return rawText;
+  } catch {}
+  if (!rawText.includes("data:")) return rawText;
+  let anyChanged = false;
+  const lines = rawText.split(/\r?\n/);
+  const out = lines.map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:") || !trimmed.includes("swarm")) return line;
+    const data = trimmed.slice(5).trim();
+    if (!data || data === "[DONE]") return line;
+    try {
+      const parsed = JSON.parse(data);
+      if (clampSwarmFanoutInGeminiPayload(parsed, { maxFanout, budget })) {
+        anyChanged = true;
+        return `data: ${JSON.stringify(parsed)}`;
+      }
+    } catch {}
+    return line;
+  });
+  return anyChanged ? out.join("\n") : rawText;
+}
+
+function createSseSwarmClampProcessor(opts = null) {
+  const maxFanout = resolveSwarmMaxFanout(opts?.maxFanout);
+  const budget = opts?.budget || { remaining: maxFanout, maxFanout, clamped: 0, dropped: 0 };
+  const decoder = new StringDecoder("utf8");
+  let pending = "";
+
+  const transformLine = (line) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:") || !trimmed.includes("swarm")) {
+      return line;
+    }
+    const data = trimmed.slice(5).trim();
+    if (!data || data === "[DONE]") return line;
+    try {
+      const parsed = JSON.parse(data);
+      if (clampSwarmFanoutInGeminiPayload(parsed, { maxFanout, budget })) {
+        return `data: ${JSON.stringify(parsed)}`;
+      }
+    } catch {}
+    return line;
+  };
+
+  const pushChunk = (chunk) => {
+    if (chunk == null) return "";
+    const text = Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
+    if (!text) return "";
+    pending += text;
+    let out = "";
+    let idx = pending.indexOf("\n");
+    while (idx !== -1) {
+      const rawLine = pending.slice(0, idx);
+      pending = pending.slice(idx + 1);
+      const hasCr = rawLine.endsWith("\r");
+      const cleanLine = hasCr ? rawLine.slice(0, -1) : rawLine;
+      out += transformLine(cleanLine) + (hasCr ? "\r\n" : "\n");
+      idx = pending.indexOf("\n");
+    }
+    return out;
+  };
+
+  const flush = () => {
+    pending += decoder.end();
+    if (!pending) return "";
+    const tail = pending;
+    pending = "";
+    const hasCr = tail.endsWith("\r");
+    const cleanTail = hasCr ? tail.slice(0, -1) : tail;
+    return transformLine(cleanTail) + (hasCr ? "\r" : "");
+  };
+
+  return { pushChunk, flush, budget, maxFanout };
+}
+
+function wrapResWithSwarmFanoutClamp(realRes, maxFanout) {
+  if (!realRes || typeof realRes !== "object") return realRes;
+  const resolvedLimit = resolveSwarmMaxFanout(maxFanout);
+  let mode = "passthrough";
+  let sseProc = null;
+  let jsonStatus = 200;
+  let jsonHeaders = null;
+  const jsonChunks = [];
+  let localHeadersSent = false;
+  let localEnded = false;
+
+  const commitJsonBuffer = () => {
+    if (localEnded) return;
+    localEnded = true;
+    const rawBuf =
+      jsonChunks.length === 0 ? Buffer.alloc(0) : jsonChunks.length === 1 ? jsonChunks[0] : Buffer.concat(jsonChunks);
+    const rawText = rawBuf.toString("utf8");
+    let outBuf = rawBuf;
+    if (rawText.includes("swarm")) {
+      const clamped = clampSwarmFanoutInGeminiText(rawText, { maxFanout: resolvedLimit });
+      if (clamped !== rawText) {
+        outBuf = Buffer.from(clamped, "utf8");
+      }
+    }
+    const hdrs = { ...(jsonHeaders || {}) };
+    if (outBuf !== rawBuf) {
+      delete hdrs["content-length"];
+      delete hdrs["Content-Length"];
+      hdrs["Content-Length"] = String(outBuf.length);
+    }
+    realRes.writeHead(jsonStatus, hdrs);
+    realRes.end(outBuf);
+  };
+
+  return new Proxy(realRes, {
+    get(target, prop, receiver) {
+      if (prop === "headersSent") return localHeadersSent || Boolean(target.headersSent);
+      if (prop === "writableEnded") return localEnded || Boolean(target.writableEnded);
+      if (prop === "writeHead") {
+        return (statusCode, statusMessage, hdrsArg) => {
+          let hdrs = hdrsArg;
+          let msg = statusMessage;
+          if (statusMessage && typeof statusMessage === "object") {
+            hdrs = statusMessage;
+            msg = undefined;
+          }
+          const hObj = hdrs && typeof hdrs === "object" ? { ...hdrs } : {};
+          const getHdr = (name) => {
+            const lc = name.toLowerCase();
+            for (const [k, v] of Object.entries(hObj)) {
+              if (k.toLowerCase() === lc) return String(v || "");
+            }
+            return "";
+          };
+          const ct = getHdr("content-type").toLowerCase();
+          const ce = getHdr("content-encoding").trim().toLowerCase();
+          const uncompressed = !ce || ce === "identity";
+          const is2xx = Number(statusCode) >= 200 && Number(statusCode) < 300;
+
+          if (is2xx && uncompressed && ct.includes("text/event-stream")) {
+            mode = "sse";
+            sseProc = createSseSwarmClampProcessor({ maxFanout: resolvedLimit });
+            delete hObj["content-length"];
+            delete hObj["Content-Length"];
+            localHeadersSent = true;
+            return msg !== undefined ? target.writeHead(statusCode, msg, hObj) : target.writeHead(statusCode, hObj);
+          }
+          if (is2xx && uncompressed && ct.includes("application/json")) {
+            mode = "json";
+            jsonStatus = Number(statusCode);
+            jsonHeaders = hObj;
+            localHeadersSent = true;
+            return receiver;
+          }
+          mode = "passthrough";
+          localHeadersSent = true;
+          return msg !== undefined ? target.writeHead(statusCode, msg, hdrs) : target.writeHead(statusCode, hdrs);
+        };
+      }
+      if (prop === "write") {
+        return (chunk, encoding, cb) => {
+          if (mode === "sse" && sseProc) {
+            const out = sseProc.pushChunk(chunk);
+            if (out) {
+              return target.write(out, "utf8", typeof encoding === "function" ? encoding : cb);
+            }
+            const doneCb = typeof encoding === "function" ? encoding : cb;
+            if (typeof doneCb === "function") doneCb();
+            return true;
+          }
+          if (mode === "json") {
+            if (chunk != null) {
+              jsonChunks.push(
+                Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof encoding === "string" ? encoding : "utf8")
+              );
+            }
+            const doneCb = typeof encoding === "function" ? encoding : cb;
+            if (typeof doneCb === "function") doneCb();
+            return true;
+          }
+          return target.write(chunk, encoding, cb);
+        };
+      }
+      if (prop === "end") {
+        return (chunk, encoding, cb) => {
+          if (mode === "sse" && sseProc) {
+            let out = "";
+            if (chunk != null && typeof chunk !== "function") {
+              out += sseProc.pushChunk(chunk);
+            }
+            out += sseProc.flush();
+            localEnded = true;
+            const doneCb = typeof chunk === "function" ? chunk : typeof encoding === "function" ? encoding : cb;
+            if (out) {
+              return target.end(out, "utf8", doneCb);
+            }
+            return target.end(doneCb);
+          }
+          if (mode === "json") {
+            if (chunk != null && typeof chunk !== "function") {
+              jsonChunks.push(
+                Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof encoding === "string" ? encoding : "utf8")
+              );
+            }
+            commitJsonBuffer();
+            const doneCb = typeof chunk === "function" ? chunk : typeof encoding === "function" ? encoding : cb;
+            if (typeof doneCb === "function") doneCb();
+            return receiver;
+          }
+          localEnded = true;
+          return target.end(chunk, encoding, cb);
+        };
+      }
+      const val = Reflect.get(target, prop, target);
+      return typeof val === "function" ? val.bind(target) : val;
+    },
+  });
+}
+
+function parseCooldownMs(headers, bodyText) {
+  const info = parseQuotaResetInfo(headers, bodyText);
+  if (info) {
+    return Math.min(Math.max(info.delayMs, 5_000), MAX_QUOTA_COOLDOWN_MS);
   }
   return DEFAULT_COOLDOWN_MS;
 }
@@ -14229,6 +15350,22 @@ module.exports = {
   isModelUnavailableResponse,
   isDiscardedGenerationResponse,
   parseCooldownMs,
+  parseGoDurationMs,
+  formatQuotaDuration,
+  parseQuotaResetInfo,
+  resolveNativeRequestModel,
+  DEFAULT_SWARM_MAX_FANOUT,
+  MIN_SWARM_MAX_FANOUT,
+  MAX_SWARM_MAX_FANOUT,
+  DEFAULT_SWARM_CONFIG,
+  resolveSwarmMaxFanout,
+  normalizeSwarmConfig,
+  clampSwarmFanoutParts: clampSwarmFanoutPartsLocal,
+  clampSwarmFanoutInGeminiPayload,
+  clampSwarmFanoutInGeminiText,
+  createSseSwarmClampProcessor,
+  wrapResWithSwarmFanoutClamp,
+  MAX_QUOTA_COOLDOWN_MS,
   buildCombinedQuotaResponse,
   buildMergedBucketDescription,
   formatDurationUntil,
