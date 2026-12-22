@@ -116,7 +116,7 @@ test("accountProxy orchestrator candidate discovery honors toggled chatgpt and o
   assert.match(PROXY_SRC, /const enabledOcModels = Array\.isArray\(ocSnapshot\.models\) \? ocSnapshot\.models : \[\];/);
 });
 
-test("live.js renders every provider family as its own submenu with inline toggles", () => {
+test("live.js renders every provider family as a clean submenu without counter or checkboxes", () => {
   // MiniMax uses buildProviderFamilyRow
   assert.match(
     LIVE_SRC,
@@ -129,10 +129,11 @@ test("live.js renders every provider family as its own submenu with inline toggl
     /listEl\.appendChild\(buildProviderFamilyRow\(pid,\s*title,\s*pModels,\s*pLogo\)\);/,
     "All providerGroups must render via buildProviderFamilyRow"
   );
-  // Inline toggles wired to /_agy/providers/<providerId>/enabled-models
-  assert.match(LIVE_SRC, /data-agy-model-toggle",\s*"1"/);
-  assert.match(LIVE_SRC, /personaApiFetch\(`\/_agy\/providers\/\$\{providerId\}\/enabled-models`/);
-  // ChatGPT models card exists and is mounted
+  // Model-picker submenu triggers and rows stay clean (no enabled/total badge or inline checkboxes)
+  assert.doesNotMatch(LIVE_SRC, /data-agy-provider-count/);
+  assert.doesNotMatch(LIVE_SRC, /data-agy-model-toggle/);
+  assert.doesNotMatch(LIVE_SRC, /data-agy-model-enabled/);
+  // ChatGPT models card exists and is mounted in Settings
   assert.match(LIVE_SRC, /function buildChatGptModelsCard\(\)/);
   assert.match(LIVE_SRC, /data-agy-chatgpt-card",\s*"1"/);
   assert.match(LIVE_SRC, /panel\.appendChild\(buildChatGptModelsCard\(\)\);/);

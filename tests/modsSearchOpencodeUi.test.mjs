@@ -781,9 +781,12 @@ test("only ticked OpenCode models appear in main picker and Kali sub-model picke
   // Main dropdown: OpenCode renders as its own provider family submenu row.
   const ocFamilyRow = pop.querySelector('[data-agy-provider-family="opencode"]');
   assert.ok(ocFamilyRow, "OpenCode should appear as its own provider family submenu row in main dropdown");
+  assert.equal(ocFamilyRow.querySelector('[data-agy-provider-count="1"]'), null, "OpenCode row must not show enabled/total counter badge");
   await ocFamilyRow.dispatchEvent({ type: "mouseenter" });
   const ocFlyout = document.body.querySelector('[data-agy-provider-flyout="opencode"]');
   assert.ok(ocFlyout, "OpenCode submenu flyout should open on hover");
+  assert.equal(ocFlyout.querySelector('[data-agy-model-toggle="1"]'), null, "OpenCode submenu must not render checkboxes");
+  assert.equal(ocFlyout.querySelector('[data-agy-model-enabled]'), null, "OpenCode submenu must not set data-agy-model-enabled");
   const mainOcRows = ocFlyout
     .querySelectorAll("[data-agy-target-id]")
     .filter((r) => String(r.getAttribute("data-agy-target-id") || "").startsWith("raw@opencode:"));

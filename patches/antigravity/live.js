@@ -9875,10 +9875,6 @@
           typeof buildProviderModelLabelMap === "function"
             ? buildProviderModelLabelMap(providerId, modelList)
             : new Map();
-        const toggleInfo = typeof getProviderToggleInfo === "function"
-          ? getProviderToggleInfo(providerId)
-          : { toggleable: false, allModels: [], enabledSet: new Set() };
-        const isToggleable = Boolean(toggleInfo.toggleable);
         const flyEl = document.createElement("div");
         flyEl.setAttribute("role", "menu");
         flyEl.setAttribute("aria-label", `${title || providerId} models`);
@@ -9930,7 +9926,6 @@
           const displayLabel = labelMap.get(mid) || formatProviderModelLabel(providerId, m);
           const targetId = `raw@${providerId}:${mid}`;
           const isActive = highlightPersonaRows && activeVariant === targetId;
-          const isModelEnabled = !isToggleable || toggleInfo.enabledSet.has(mid.toLowerCase());
           const optRow = buildOptionRow(
             targetId,
             displayLabel,
@@ -9943,104 +9938,6 @@
             null,
             { hideNewBadge: providerId === "opencode" || providerId === "aistudio" || providerId === "freebuff" || providerId === "chatgpt" || providerId === "claude" || providerId === "minimax" }
           );
-          if (isToggleable) {
-            optRow.setAttribute("data-agy-model-enabled", isModelEnabled ? "true" : "false");
-            if (!isModelEnabled) optRow.style.opacity = "0.55";
-            const toggleBtn = document.createElement("span");
-            toggleBtn.setAttribute("role", "switch");
-            toggleBtn.setAttribute("tabindex", "-1");
-            toggleBtn.setAttribute("aria-checked", isModelEnabled ? "true" : "false");
-            toggleBtn.setAttribute("aria-label", `${isModelEnabled ? "Disable" : "Enable"} ${displayLabel}`);
-            toggleBtn.setAttribute("data-agy-model-toggle", "1");
-            toggleBtn.setAttribute("data-agy-model-toggle-provider", providerId);
-            toggleBtn.setAttribute("data-agy-model-toggle-id", mid);
-            toggleBtn.style.cssText =
-              "display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border-radius:3px;border:1px solid " +
-              (isModelEnabled ? "var(--accent, #10a37f)" : "currentColor") +
-              ";background:" +
-              (isModelEnabled ? "var(--accent, #10a37f)" : "transparent") +
-              ";color:#fff;font-size:10px;line-height:1;flex-shrink:0;cursor:pointer;margin-left:4px;opacity:" +
-              (isModelEnabled ? "1" : "0.55") +
-              ";";
-            toggleBtn.textContent = isModelEnabled ? "\u2713" : "";
-            const handleToggle = async (ev) => {
-              ev.preventDefault();
-              ev.stopPropagation();
-              const curInfo = getProviderToggleInfo(providerId);
-              const nextEnabled = !curInfo.enabledSet.has(mid.toLowerCase());
-              const nextSet = new Set(curInfo.enabledSet);
-              if (nextEnabled) nextSet.add(mid.toLowerCase());
-              else nextSet.delete(mid.toLowerCase());
-              toggleBtn.setAttribute("aria-checked", nextEnabled ? "true" : "false");
-              toggleBtn.setAttribute("aria-label", `${nextEnabled ? "Disable" : "Enable"} ${displayLabel}`);
-              toggleBtn.textContent = nextEnabled ? "\u2713" : "";
-              toggleBtn.style.borderColor = nextEnabled ? "var(--accent, #10a37f)" : "currentColor";
-              toggleBtn.style.background = nextEnabled ? "var(--accent, #10a37f)" : "transparent";
-              toggleBtn.style.opacity = nextEnabled ? "1" : "0.55";
-              optRow.setAttribute("data-agy-model-enabled", nextEnabled ? "true" : "false");
-              optRow.style.opacity = nextEnabled ? "" : "0.55";
-              try {
-                const res = await personaApiFetch(`/_agy/providers/${providerId}/enabled-models`, {
-                  method: "POST",
-                  body: { modelId: mid, enabled: nextEnabled },
-                });
-                if (res && typeof res === "object" && res[providerId]) {
-                  cachedProvidersState = {
-                    ...(cachedProvidersState || {}),
-                    ...res,
-                    [providerId]: {
-                      ...(cachedProvidersState?.[providerId] || {}),
-                      ...res[providerId],
-                    },
-                  };
-                  if (cachedPersonaState && typeof cachedPersonaState === "object") {
-                    const pRes = cachedProvidersState[providerId];
-                    if (providerId === "opencode") {
-                      cachedPersonaState = {
-                        ...cachedPersonaState,
-                        opencodeEnabledModels: Array.isArray(pRes.enabledModels) ? pRes.enabledModels : [...nextSet],
-                        opencodeModels: Array.isArray(pRes.models) ? pRes.models : [],
-                        opencodeFreeModelsEnabled: Boolean(pRes.freeModelsEnabled),
-                      };
-                    } else if (providerId === "freebuff") {
-                      cachedPersonaState = {
-                        ...cachedPersonaState,
-                        freebuffEnabledModels: Array.isArray(pRes.enabledModels) ? pRes.enabledModels : [...nextSet],
-                        freebuffModels: Array.isArray(pRes.models) ? pRes.models : [],
-                      };
-                    } else if (providerId === "chatgpt") {
-                      cachedPersonaState = {
-                        ...cachedPersonaState,
-                        chatgptEnabledModels: Array.isArray(pRes.enabledModels) ? pRes.enabledModels : [...nextSet],
-                        chatgptModels: Array.isArray(pRes.models) ? pRes.models : [],
-                      };
-                    }
-                  }
-                  const updatedInfo = getProviderToggleInfo(providerId);
-                  const countEl = anchorEl.querySelector?.('[data-agy-provider-count="1"]');
-                  if (countEl) {
-                    const onCount = updatedInfo.allModels.filter((x) => updatedInfo.enabledSet.has(String(x?.id || x?.key || "").trim().toLowerCase())).length;
-                    countEl.textContent = `${onCount}/${updatedInfo.allModels.length}`;
-                  }
-                  if (typeof scheduleSwarmCatalogSync === "function") scheduleSwarmCatalogSync();
-                  void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(
-                    cachedPersonaState,
-                    cachedProvidersState,
-                    { bypassBackoff: true }
-                  );
-                }
-              } catch {}
-            };
-            toggleBtn.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); });
-            toggleBtn.addEventListener("mousedown", (ev) => { ev.stopPropagation(); });
-            toggleBtn.addEventListener("click", handleToggle);
-            const rightWrap = optRow.querySelector?.(":scope > span.ml-auto");
-            if (rightWrap) {
-              rightWrap.appendChild(toggleBtn);
-            } else {
-              optRow.appendChild(toggleBtn);
-            }
-          }
           flyEl.appendChild(optRow);
         }
         const onDocKey = (ev) => {
@@ -10137,13 +10034,6 @@
 
         const right = document.createElement("span");
         right.className = "ml-auto flex shrink-0 items-center gap-1.5";
-        if (toggleInfo.toggleable && hasModels && !isFamilyActive) {
-          const countEl = document.createElement("span");
-          countEl.setAttribute("data-agy-provider-count", "1");
-          countEl.className = "text-[11px] opacity-60 tabular-nums";
-          countEl.textContent = `${enabledModels.length}/${models.length}`;
-          right.appendChild(countEl);
-        }
         if (isFamilyActive) {
           const checkWrap = document.createElement("span");
           checkWrap.setAttribute("data-testid", "agy-menu-item-check");
