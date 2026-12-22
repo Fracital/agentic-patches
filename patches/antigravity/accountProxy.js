@@ -3113,7 +3113,7 @@ class AccountProxyManager {
     return { clientId: clientIds[ci], clientSecret: clientSecrets[si] };
   }
 
-  startGoogleOAuthSession() {
+  startGoogleOAuthSession({ purpose = "antigravity" } = {}) {
     const { clientId, clientSecret } = this.resolveGoogleOAuthClient();
     const now = Date.now();
     for (const [k, s] of this.googleLoginSessions.entries()) {
@@ -3151,6 +3151,7 @@ class AccountProxyManager {
       redirectUri,
       clientId,
       clientSecret,
+      purpose: purpose === "aistudio" ? "aistudio" : "antigravity",
       createdAt: now,
       status: "pending",
       email: "",
@@ -3240,6 +3241,50 @@ class AccountProxyManager {
           email = String(uiJson?.email || "").trim();
         }
       } catch {}
+      if (session.purpose === "aistudio") {
+        // AI Studio OAuth aliases over daily-cloudcode-pa.googleapis.com because
+        // Google's Antigravity OAuth token receives 403 ACCESS_TOKEN_SCOPE_INSUFFICIENT
+        // on generativelanguage.googleapis.com. Do not modify Antigravity profiles or proxy-state.json.
+        const ccUpstream = String(
+          process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM
+        ).replace(/\/+$/, "");
+        let projectId = "aicode-consumers";
+        try {
+          const lcaResp = await httpsRequest(`${ccUpstream}/v1internal:loadCodeAssist`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "User-Agent": DEFAULT_ANTIGRAVITY_USER_AGENT,
+              "X-Aicode-Account-Track": "consumer",
+              Authorization: `Bearer ${tokens.access_token}`,
+            },
+            body: JSON.stringify({ metadata: { ideType: "ANTIGRAVITY" } }),
+          });
+          if (lcaResp.statusCode >= 200 && lcaResp.statusCode < 300) {
+            const lca = JSON.parse(lcaResp.body.toString("utf8"));
+            const discovered = String(lca?.cloudaicompanionProject || lca?.project || "").trim();
+            if (discovered) projectId = discovered;
+          }
+        } catch {}
+        const aisMgr = this.getAiStudioProviderManager();
+        const acct = aisMgr.addOAuthAccount({
+          label: email ? `AI Studio (${email})` : "AI Studio (Google OAuth)",
+          email,
+          accessToken: tokens.access_token,
+          refreshToken: tokens.refresh_token || "",
+          expiresAtMs: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
+          projectId,
+          clientId: session.clientId,
+          clientSecret: session.clientSecret,
+          source: "google-oauth",
+          setActive: true,
+        });
+        await aisMgr.refreshModels().catch(() => {});
+        session.status = "complete";
+        session.email = email;
+        session.profileName = acct.id;
+        return { ok: true, email, profileName: acct.id, account: acct, backend: "daily-cloudcode-pa" };
+      }
       const rawSlug = email
         ? email.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
         : "";
@@ -6138,6 +6183,32 @@ class AccountProxyManager {
     if (!this.aiStudioProviderManager) {
       this.aiStudioProviderManager = personaMod.createAiStudioProviderManager({
         storePath: path.join(getAgenticConfigDir(), "aistudio-accounts.json"),
+        cloudCodeUpstream: process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM,
+        userAgent: DEFAULT_ANTIGRAVITY_USER_AGENT,
+        startOAuthSession: () => this.startGoogleOAuthSession({ purpose: "aistudio" }),
+        pollOAuthSession: (params) => {
+          const s = this.findGoogleOAuthSession({
+            state: String(params?.state || ""),
+            sessionId: String(params?.sessionId || ""),
+          });
+          if (!s) return { status: "expired", error: "Google OAuth session not found or expired." };
+          return {
+            status: s.status,
+            email: s.email || "",
+            profileName: s.profileName || "",
+            error: s.error || "",
+          };
+        },
+        cancelOAuthSession: (params) => {
+          const s = this.findGoogleOAuthSession({
+            state: String(params?.state || ""),
+            sessionId: String(params?.sessionId || ""),
+          });
+          if (s) {
+            s.status = "cancelled";
+            this.googleLoginSessions.delete(s.state);
+          }
+        },
       });
     }
     return this.aiStudioProviderManager;
@@ -6868,11 +6939,11 @@ class AccountProxyManager {
         return;
       }
       if (earlyPath === "/_agy/providers/aistudio/accounts/login-poll" && req.method === "POST") {
-        sendJson(200, this.getAiStudioProviderManager().pollBrowserLogin());
+        sendJson(200, this.getAiStudioProviderManager().pollBrowserLogin(body));
         return;
       }
       if (earlyPath === "/_agy/providers/aistudio/accounts/login-cancel" && req.method === "POST") {
-        sendJson(200, this.getAiStudioProviderManager().cancelBrowserLogin());
+        sendJson(200, this.getAiStudioProviderManager().cancelBrowserLogin(body));
         return;
       }
       if (earlyPath === "/_agy/providers/opencode/accounts/login-start" && req.method === "POST") {
@@ -8355,18 +8426,21 @@ class AccountProxyManager {
       }
     } catch {}
 
-    // Inspect live AI Studio accounts
+    // Inspect live AI Studio accounts (only include models returned by the live API catalog)
     try {
       const aisMgr = this.getAiStudioProviderManager();
-      if (aisMgr.getCandidates().length > 0) {
+      const aisState = aisMgr.listAccounts();
+      const aisModels = Array.isArray(aisState?.catalog) ? aisState.catalog : [];
+      if (aisMgr.getCandidates().length > 0 && aisModels.length > 0) {
         availableBackends.add("aistudio");
+        const firstModelId = aisModels[0].id;
         providerCandidates.aistudio.push({
           provider: "aistudio",
           backend: "aistudio",
-          modelId: "gemini-2.5-pro",
+          modelId: firstModelId,
           personaId: "raw",
-          variantId: "raw@aistudio:gemini-2.5-pro",
-          label: "AI Studio (gemini-2.5-pro)",
+          variantId: `raw@aistudio:${firstModelId}`,
+          label: `AI Studio (${firstModelId})`,
         });
       }
     } catch {}
@@ -8745,7 +8819,12 @@ class AccountProxyManager {
         reqObj: payloadObj,
         persona,
         modelId: candidate.modelId,
+        authMode: acct.authMode || "api-key",
+        accessToken: acct.accessToken || "",
         apiKey: acct.apiKey || "",
+        projectId: acct.projectId || "",
+        cloudCodeUpstream: process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM,
+        userAgent: DEFAULT_ANTIGRAVITY_USER_AGENT,
         thinkingLevel: pSettings?.thinkingLevel || "",
         req,
         res: aisFallbackTap,
@@ -10607,7 +10686,12 @@ class AccountProxyManager {
                 reqObj: parsedReqObj,
                 persona,
                 modelId: parsedVariant.modelId,
+                authMode: acct.authMode || "api-key",
+                accessToken: acct.accessToken || "",
                 apiKey: acct.apiKey || "",
+                projectId: acct.projectId || "",
+                cloudCodeUpstream: process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM,
+                userAgent: DEFAULT_ANTIGRAVITY_USER_AGENT,
                 thinkingLevel: pSettings.thinkingLevel,
                 req,
                 res: aisUsageTap,

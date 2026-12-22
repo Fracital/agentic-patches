@@ -129,12 +129,15 @@ test("createAiStudioProviderManager.refreshModels sends x-goog-api-key and filte
   }
 });
 
-test("live.js AI Studio sign-in launches browser, handles empty key, cancel, refresh, and error recovery", () => {
+test("live.js AI Studio sign-in launches Google OAuth browser flow, polls, handles cancel, and keeps manual key fallback", () => {
   const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
   assert.match(src, /const AISTUDIO_API_KEYS_URL = "https:\/\/aistudio\.google\.com\/app\/apikey";/);
-  assert.match(src, /aisLoginBtn\.textContent = "Open AI Studio API Keys";/);
+  assert.match(src, /aisLoginBtn\.textContent = "Sign in with Google";/);
+  assert.match(src, /daily-cloudcode-pa\.googleapis\.com/);
   assert.match(src, /const launchAiStudioBrowserFlow = async \(\) => \{/);
   assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/login-start", \{ method: "POST" \}\)/);
+  assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/login-poll"/);
+  assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/login-cancel"/);
   assert.match(src, /openExternalAuthUrl\(targetUrl\);/);
   assert.match(src, /aisLoginBtn\.addEventListener\("click", \(\) => \{\s*void launchAiStudioBrowserFlow\(\);/);
   assert.match(
@@ -146,8 +149,118 @@ test("live.js AI Studio sign-in launches browser, handles empty key, cancel, ref
   assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/add-key"/);
   assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/models", \{ method: "POST" \}\)/);
   assert.match(src, /aisKeySaveBtn\.disabled = false;\s*\}\s*\}\);/);
-  // Ensure we did not invent a fake device-code poll timer for AI Studio.
   assert.doesNotMatch(src, /activeDeviceFlow\s*=\s*"aistudio"|kind\s*===\s*"aistudio"/);
+});
+
+test("createAiStudioProviderManager OAuth mode stores token, fetches Gemini models from daily-cloudcode-pa, and proxies with Bearer", async () => {
+  const tmpDir = makeTempDir();
+  try {
+    const storePath = path.join(tmpDir, "aistudio-accounts.json");
+    const seen = [];
+    const stubFetch = async (url, opts) => {
+      seen.push({ url, method: opts?.method, headers: opts?.headers || {}, body: opts?.body || "" });
+      if (url.includes("v1internal:fetchAvailableModels")) {
+        return {
+          ok: true,
+          async json() {
+            return {
+              models: {
+                "gemini-3.1-flash-lite": {
+                  displayName: "Gemini 3.1 Flash Lite",
+                  modelProvider: "MODEL_PROVIDER_GOOGLE",
+                  maxTokens: 1048576,
+                  maxOutputTokens: 65536,
+                },
+                "tab_flash_lite_preview": {
+                  displayName: "",
+                  modelProvider: "MODEL_PROVIDER_GOOGLE",
+                },
+                "claude-opus-5-5-low": {
+                  displayName: "Claude Opus 5.5 (Low)",
+                  modelProvider: "MODEL_PROVIDER_ANTHROPIC",
+                },
+              },
+            };
+          },
+        };
+      }
+      return {
+        ok: true,
+        async json() {
+          return {
+            response: {
+              candidates: [{ content: { role: "model", parts: [{ text: "OK" }] }, finishReason: "STOP" }],
+              usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 1, totalTokenCount: 6 },
+            },
+          };
+        },
+      };
+    };
+
+    const mgr = personaMod.createAiStudioProviderManager({
+      storePath,
+      fetchImpl: stubFetch,
+      startOAuthSession: () => ({ ok: true, sessionId: "sid-1", state: "st-1", authUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=st-1" }),
+      pollOAuthSession: ({ state }) => ({ status: state === "st-1" ? "pending" : "expired" }),
+      cancelOAuthSession: () => {},
+    });
+
+    const started = mgr.startBrowserLogin();
+    assert.equal(started.ok, true);
+    assert.equal(started.status, "oauth_browser");
+    assert.equal(started.mode, "oauth_browser");
+    assert.equal(started.backend, "daily-cloudcode-pa");
+
+    const acct = mgr.addOAuthAccount({
+      email: "user@example.com",
+      accessToken: "ya29.test-oauth-token",
+      refreshToken: "1//test-refresh",
+      projectId: "aicode-consumers",
+    });
+    assert.equal(acct.authMode, "oauth");
+    assert.equal(acct.email, "user@example.com");
+    assert.equal(fs.statSync(storePath).mode & 0o777, 0o600);
+
+    const catalog = await mgr.refreshModels();
+    assert.deepEqual(
+      catalog.map((m) => m.id),
+      ["gemini-3.1-flash-lite"]
+    );
+    assert.equal(seen[0].url, "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels");
+    assert.equal(seen[0].headers.Authorization, "Bearer ya29.test-oauth-token");
+
+    let wroteBody = "";
+    const fakeRes = {
+      statusCode: 0,
+      headersSent: false,
+      writableEnded: false,
+      writeHead(code) { this.statusCode = code; this.headersSent = true; },
+      end(chunk) { wroteBody += String(chunk || ""); this.writableEnded = true; },
+    };
+    const proxyRes = await personaMod.handleAiStudioProxyRequest({
+      reqUrl: "/v1internal:generateContent",
+      reqBody: Buffer.from(JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] })),
+      persona: null,
+      modelId: "gemini-3.1-flash-lite",
+      authMode: "oauth",
+      accessToken: "ya29.test-oauth-token",
+      projectId: "aicode-consumers",
+      res: fakeRes,
+      fetchImpl: stubFetch,
+    });
+    assert.equal(proxyRes.statusCode, 200);
+    assert.equal(seen[1].url, "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent");
+    assert.equal(seen[1].headers.Authorization, "Bearer ya29.test-oauth-token");
+    assert.equal(seen[1].headers["x-goog-api-key"], undefined);
+    const sentPayload = JSON.parse(seen[1].body);
+    assert.equal(sentPayload.model, "gemini-3.1-flash-lite");
+    assert.equal(sentPayload.project, "aicode-consumers");
+    assert.equal(sentPayload.request.contents[0].parts[0].text, "hi");
+    const parsedOut = JSON.parse(wroteBody);
+    assert.equal(parsedOut.response.candidates[0].content.parts[0].text, "OK");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("accountProxy wires /_agy/providers/aistudio/accounts/login-{start,poll,cancel}", async () => {
@@ -191,15 +304,37 @@ test("accountProxy wires /_agy/providers/aistudio/accounts/login-{start,poll,can
     assert.equal(startRes.statusCode, 200);
     const startJson = startRes.getJson();
     assert.equal(startJson.ok, true);
-    assert.equal(startJson.status, "manual_key");
-    assert.equal(startJson.mode, "manual_key");
-    assert.equal(startJson.authUrl, "https://aistudio.google.com/app/apikey");
+    assert.equal(startJson.status, "oauth_browser");
+    assert.equal(startJson.mode, "oauth_browser");
+    assert.equal(startJson.backend, "daily-cloudcode-pa");
+    assert.match(startJson.authUrl, /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/);
+    assert.ok(startJson.state);
 
-    const pollRes = await callRoute("/_agy/providers/aistudio/accounts/login-poll");
-    assert.equal(pollRes.statusCode, 200);
-    const pollJson = pollRes.getJson();
-    assert.equal(pollJson.status, "manual_key");
+    const pollReq = Readable.from([Buffer.from(JSON.stringify({ state: startJson.state, sessionId: startJson.sessionId }))]);
+    pollReq.method = "POST";
+    pollReq.url = "/_agy/providers/aistudio/accounts/login-poll";
+    pollReq.headers = { "content-type": "application/json" };
+    pollReq.socket = { remoteAddress: "127.0.0.1" };
+    const pollChunks = [];
+    const pollResObj = {
+      statusCode: 0,
+      headers: {},
+      headersSent: false,
+      writableEnded: false,
+      writeHead(code, hdrs) { this.statusCode = code; this.headers = { ...this.headers, ...(hdrs || {}) }; this.headersSent = true; },
+      end(chunk) { if (chunk != null) pollChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))); this.writableEnded = true; },
+    };
+    await mgr.handleProvidersApiRequest(
+      "/_agy/providers/aistudio/accounts/login-poll",
+      pollReq,
+      pollResObj,
+      Buffer.from(JSON.stringify({ state: startJson.state, sessionId: startJson.sessionId }))
+    );
+    assert.equal(pollResObj.statusCode, 200);
+    const pollJson = JSON.parse(Buffer.concat(pollChunks).toString("utf8"));
+    assert.equal(pollJson.status, "pending");
     assert.equal(pollJson.connected, false);
+    assert.deepEqual(pollJson.catalog, []);
 
     const cancelRes = await callRoute("/_agy/providers/aistudio/accounts/login-cancel");
     assert.equal(cancelRes.statusCode, 200);

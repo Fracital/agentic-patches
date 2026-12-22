@@ -5107,12 +5107,12 @@
     aisLoginBtn.className = "agy-btn-primary";
     aisLoginBtn.style.width = "100%";
     aisLoginBtn.style.fontSize = "var(--text-sm, 12px)";
-    aisLoginBtn.textContent = "Open AI Studio API Keys";
+    aisLoginBtn.textContent = "Sign in with Google";
     const aisKeyHint = document.createElement("div");
     aisKeyHint.style.fontSize = "var(--text-xs, 11px)";
     aisKeyHint.style.opacity = "0.78";
     aisKeyHint.textContent =
-      "Sign in at aistudio.google.com/app/apikey, create or copy a Gemini API key (AIza...), and paste it below.";
+      "Google OAuth uses your Google account Gemini access via daily-cloudcode-pa.googleapis.com (not the separate generativelanguage API). Or paste an AI Studio API key (AIza...) below.";
     const aisKeyRow = document.createElement("div");
     aisKeyRow.style.display = "flex";
     aisKeyRow.style.gap = "6px";
@@ -5661,19 +5661,38 @@
       }
     };
 
+    let aisOAuthPollTimer = null;
+    let aisOAuthSession = null;
+    const stopAiStudioOAuthPoll = () => {
+      if (aisOAuthPollTimer) {
+        clearInterval(aisOAuthPollTimer);
+        aisOAuthPollTimer = null;
+      }
+      aisOAuthSession = null;
+    };
+
     const launchAiStudioBrowserFlow = async () => {
       if (busy) return;
+      stopAiStudioOAuthPoll();
       busy = true;
       aisLoginBtn.disabled = true;
-      showStatus("Opening AI Studio sign-in...");
+      showStatus("Opening Google sign-in for AI Studio...");
       let targetUrl = AISTUDIO_API_KEYS_URL;
       let instructions =
         "Sign in at aistudio.google.com/app/apikey, create or copy a Gemini API key (AIza...), and paste it below.";
+      let isOAuth = false;
+      let oauthState = "";
+      let oauthSessionId = "";
       try {
         const res = await personaApiFetch("/_agy/providers/aistudio/accounts/login-start", { method: "POST" });
         const fromProxy = String(res?.verificationUriComplete || res?.verificationUri || res?.authUrl || "").trim();
         if (fromProxy) targetUrl = fromProxy;
         if (res?.instructions) instructions = String(res.instructions);
+        if (res?.mode === "oauth_browser" && res?.state) {
+          isOAuth = true;
+          oauthState = String(res.state);
+          oauthSessionId = String(res.sessionId || "");
+        }
       } catch {
         // Older proxy builds without login-start still open the official AI Studio API keys page.
       } finally {
@@ -5682,7 +5701,39 @@
       }
       openExternalAuthUrl(targetUrl);
       showStatus(instructions);
-      try { aisKeyInput.focus(); } catch {}
+      if (isOAuth) {
+        aisOAuthSession = { state: oauthState, sessionId: oauthSessionId, startedAt: Date.now() };
+        aisOAuthPollTimer = setInterval(async () => {
+          if (!aisOAuthSession) {
+            stopAiStudioOAuthPoll();
+            return;
+          }
+          if (Date.now() - aisOAuthSession.startedAt > 10 * 60_000) {
+            stopAiStudioOAuthPoll();
+            showStatus("Google sign-in timed out. Click Sign in with Google to try again.", true);
+            return;
+          }
+          try {
+            const polled = await personaApiFetch("/_agy/providers/aistudio/accounts/login-poll", {
+              method: "POST",
+              body: { state: aisOAuthSession.state, sessionId: aisOAuthSession.sessionId },
+            });
+            if (polled?.status === "complete") {
+              stopAiStudioOAuthPoll();
+              aistudioPanel.style.display = "none";
+              showStatus(`AI Studio connected${polled?.email ? ` (${polled.email})` : ""}.`);
+              await refreshProvidersState(true);
+              renderProvidersSection();
+              await refreshAccountStatus(true);
+            } else if (polled?.status === "error" || polled?.status === "expired" || polled?.status === "cancelled") {
+              stopAiStudioOAuthPoll();
+              showStatus(polled?.error || "Google sign-in cancelled.", polled?.status === "error");
+            }
+          } catch {}
+        }, 2000);
+      } else {
+        try { aisKeyInput.focus(); } catch {}
+      }
     };
 
     aistudioBtn.addEventListener("click", () => {
@@ -5692,6 +5743,7 @@
         aistudioPanel.style.display = "flex";
         void launchAiStudioBrowserFlow();
       } else {
+        stopAiStudioOAuthPoll();
         showStatus("");
       }
     });
@@ -5701,6 +5753,14 @@
     });
 
     aisKeyCancelBtn.addEventListener("click", () => {
+      const activeSession = aisOAuthSession;
+      stopAiStudioOAuthPoll();
+      if (activeSession) {
+        void personaApiFetch("/_agy/providers/aistudio/accounts/login-cancel", {
+          method: "POST",
+          body: { state: activeSession.state, sessionId: activeSession.sessionId },
+        }).catch(() => {});
+      }
       aisKeyInput.value = "";
       aisKeySaveBtn.disabled = false;
       aisLoginBtn.disabled = false;
