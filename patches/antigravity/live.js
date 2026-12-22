@@ -10072,9 +10072,9 @@
     const container = findUsagePopupContainer(panelEl) || panelEl;
     const needsSizingStyles = !container.dataset?.agyUsagePosSig;
     if (needsSizingStyles && panelEl.style) {
-      setStyleProp(panelEl.style, "min-width", "min(440px, calc(100vw - 24px))", true);
+      setStyleProp(panelEl.style, "min-width", "0", true);
       setStyleProp(panelEl.style, "width", "max-content", true);
-      setStyleProp(panelEl.style, "max-width", "min(560px, calc(100vw - 24px))", true);
+      setStyleProp(panelEl.style, "max-width", "calc(100vw - 24px)", true);
       setStyleProp(panelEl.style, "max-height", `${maxAllowedH}px`);
       setStyleProp(panelEl.style, "overflow-y", "auto");
       setStyleProp(panelEl.style, "overflow-x", "visible", true);
@@ -10085,8 +10085,8 @@
       while (cur && cur !== document.body && cur !== document.documentElement && steps < 6) {
         if (cur.style) {
           setStyleProp(cur.style, "width", "max-content", true);
-          setStyleProp(cur.style, "min-width", "min(440px, calc(100vw - 24px))", true);
-          setStyleProp(cur.style, "max-width", "min(560px, calc(100vw - 24px))", true);
+          setStyleProp(cur.style, "min-width", "0", true);
+          setStyleProp(cur.style, "max-width", "calc(100vw - 24px)", true);
           setStyleProp(cur.style, "height", "auto", true);
           setStyleProp(cur.style, "max-height", `${maxAllowedH}px`, true);
           setStyleProp(cur.style, "--radix-popover-content-available-height", `${maxAllowedH}px`, true);
@@ -10721,7 +10721,7 @@
         cell.title = `${titlePrefix ? `${titlePrefix}: ` : ""}${pct}% left${resetShort ? `, resets in ${resetShort}` : ""}`;
       } else {
         const dashEl = document.createElement("span");
-        dashEl.className = "agy-usage-pct text-muted-foreground opacity-50";
+        dashEl.className = "agy-usage-pct agy-usage-pct--label text-muted-foreground opacity-50";
         dashEl.textContent = win?.label ? String(win.label) : "--";
         cell.appendChild(dashEl);
         cell.title = `${titlePrefix ? `${titlePrefix}: ` : ""}${win?.label ? String(win.label) : "quota unknown"}${resetShort ? `, resets in ${resetShort}` : ""}`;

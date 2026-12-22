@@ -322,3 +322,67 @@ test("enhanceOpenUsagePopup does not call repositionUsagePopup when content sig 
     `expected 0 repositionUsagePopup calls on unchanged sig, got ${repositionCalls}`
   );
 });
+
+test("repositionUsagePopup sizes popup width from content instead of fixed 440px/560px bounds", () => {
+  const findFn = extractFunctionSource(LIVE_SRC, "findUsagePopupContainer");
+  const posFn = extractFunctionSource(LIVE_SRC, "repositionUsagePopup");
+
+  const ctx = vm.createContext({
+    window: { innerWidth: 1280, innerHeight: 800, getComputedStyle: () => null },
+    document: { body: {}, documentElement: {}, querySelector: () => null, querySelectorAll: () => [] },
+    requestAnimationFrame: () => 1,
+  });
+  const repositionUsagePopup = vm.runInContext(`(() => { ${findFn}\n ${posFn}\n return repositionUsagePopup; })()`, ctx);
+
+  const container = makeFakeElement("div", {
+    offsetWidth: 280,
+    getBoundingClientRect: () => ({ left: 366, right: 646, top: 290, bottom: 520, width: 280, height: 230 }),
+  });
+  const panel = makeFakeElement("div", {
+    offsetWidth: 280,
+    closest: () => container,
+    getBoundingClientRect: () => ({ left: 366, right: 646, top: 290, bottom: 520, width: 280, height: 230 }),
+  });
+  container.appendChild(panel);
+
+  repositionUsagePopup(panel);
+
+  const panelWidth = panel.styleWrites.find((w) => w.prop === "width");
+  const panelMinWidth = panel.styleWrites.find((w) => w.prop === "min-width");
+  const panelMaxWidth = panel.styleWrites.find((w) => w.prop === "max-width");
+  assert.equal(panelWidth?.value, "max-content");
+  assert.equal(panelMinWidth?.value, "0");
+  assert.equal(panelMaxWidth?.value, "calc(100vw - 24px)");
+
+  const contWidth = container.styleWrites.find((w) => w.prop === "width");
+  const contMinWidth = container.styleWrites.find((w) => w.prop === "min-width");
+  const contMaxWidth = container.styleWrites.find((w) => w.prop === "max-width");
+  assert.equal(contWidth?.value, "max-content");
+  assert.equal(contMinWidth?.value, "0");
+  assert.equal(contMaxWidth?.value, "calc(100vw - 24px)");
+});
+
+test("suspended 403 badge and usage quota label styles wrap inside container and popup width is auto", () => {
+  const cssPath = path.resolve(import.meta.dirname, "..", "patches", "antigravity", "live.css");
+  const css = fs.readFileSync(cssPath, "utf8");
+
+  const suspBlock = css.match(/\.agy-acct-badge--suspended\s*\{([^}]*)\}/);
+  assert.ok(suspBlock, "expected .agy-acct-badge--suspended rule in live.css");
+  assert.match(suspBlock[1], /white-space:\s*normal/);
+  assert.match(suspBlock[1], /overflow-wrap:\s*anywhere/);
+  assert.match(suspBlock[1], /max-width:\s*100%/);
+
+  const labelBlock = css.match(/\.agy-usage-pct--label\s*\{([^}]*)\}/);
+  assert.ok(labelBlock, "expected .agy-usage-pct--label rule in live.css");
+  assert.match(labelBlock[1], /width:\s*auto/);
+  assert.match(labelBlock[1], /white-space:\s*normal/);
+  assert.match(labelBlock[1], /overflow-wrap:\s*anywhere/);
+
+  const panelBlock = css.match(/\[data-testid="model-quota-panel"\]\s*\{([^}]*)\}/);
+  assert.ok(panelBlock, "expected [data-testid=\"model-quota-panel\"] rule in live.css");
+  assert.match(panelBlock[1], /width:\s*max-content/);
+  assert.match(panelBlock[1], /min-width:\s*0/);
+  assert.match(panelBlock[1], /max-width:\s*calc\(100vw - 24px\)/);
+
+  assert.match(LIVE_SRC, /dashEl\.className\s*=\s*"agy-usage-pct agy-usage-pct--label text-muted-foreground opacity-50"/);
+});

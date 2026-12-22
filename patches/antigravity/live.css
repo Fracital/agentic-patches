@@ -4409,6 +4409,7 @@ html.light .agy-acct-nick-input {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
   min-height: 16px;
 }
 
@@ -4444,6 +4445,12 @@ html.light .agy-acct-nick-input {
 .agy-acct-badge--suspended {
   color: #ffffff;
   background: var(--agy-ring-low);
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  box-sizing: border-box;
+  border-radius: 10px;
 }
 
 .agy-acct-row[data-suspended="true"] .agy-m3-email {
@@ -7325,7 +7332,8 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
 
 [data-testid="model-quota-panel"] {
   width: max-content !important;
-  max-width: min(560px, calc(100vw - 24px)) !important;
+  min-width: 0 !important;
+  max-width: calc(100vw - 24px) !important;
   height: auto !important;
   max-height: min(88vh, 840px) !important;
   overflow-y: auto !important;
@@ -7338,7 +7346,8 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
 [role="dialog"]:has([data-testid="model-quota-panel"]),
 [data-slot="popover-content"]:has([data-testid="model-quota-panel"]) {
   width: max-content !important;
-  max-width: min(560px, calc(100vw - 24px)) !important;
+  min-width: 0 !important;
+  max-width: calc(100vw - 24px) !important;
   height: auto !important;
   max-height: min(88vh, 840px) !important;
   --radix-popover-content-available-height: min(88vh, 840px) !important;
@@ -7407,17 +7416,17 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
 }
 
 .agy-usage-col-label {
-  width: 52px;
+  min-width: 52px;
   text-align: right;
   white-space: nowrap;
 }
 
 .agy-usage-cols-4 {
-  grid-template-columns: minmax(110px, 1fr) repeat(4, 52px);
+  grid-template-columns: minmax(110px, 1fr) repeat(4, minmax(52px, auto));
 }
 
 .agy-usage-cols-2 {
-  grid-template-columns: minmax(110px, 1fr) repeat(2, 52px);
+  grid-template-columns: minmax(110px, 1fr) repeat(2, minmax(52px, auto));
 }
 
 .agy-usage-acct-row {
@@ -7509,7 +7518,9 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  width: 52px;
+  min-width: 52px;
+  max-width: 100%;
+  box-sizing: border-box;
   gap: 4px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -7531,6 +7542,15 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
   flex-shrink: 0;
   font-size: 11px;
   line-height: 1;
+}
+
+.agy-usage-pct--label {
+  width: auto;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: right;
+  line-height: 1.2;
 }
 
 /* ---- John Book & Swarm native sidecar link styling ---- */
