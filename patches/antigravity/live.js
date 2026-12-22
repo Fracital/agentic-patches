@@ -3838,10 +3838,11 @@
       const next = Boolean(toggle.checked);
       toggle.setAttribute("aria-checked", next ? "true" : "false");
       try {
-        cachedPersonaState = await personaApiFetch("/_agy/persona/minimax/accounts/pool", {
+        const nextSt = await personaApiFetch("/_agy/persona/minimax/accounts/pool", {
           method: "POST",
           body: { id: acct.id, inPool: next },
         });
+        mergeMinimaxAccountState(nextSt);
         if (opts.onMutate) opts.onMutate(true);
         else renderAccountsViewContent(true);
       } catch (e) {
@@ -3870,10 +3871,11 @@
       if (!ok) return;
       rmBtn.disabled = true;
       try {
-        cachedPersonaState = await personaApiFetch("/_agy/persona/minimax/accounts/remove", {
+        const nextSt = await personaApiFetch("/_agy/persona/minimax/accounts/remove", {
           method: "POST",
           body: { id: acct.id },
         });
+        mergeMinimaxAccountState(nextSt);
         if (opts.onMutate) opts.onMutate(true);
         else renderAccountsViewContent(true);
       } catch (e) {
@@ -3895,10 +3897,11 @@
       row.title = "Make this the active MiniMax account";
       row.addEventListener("click", async () => {
         try {
-          cachedPersonaState = await personaApiFetch("/_agy/persona/minimax/accounts/active", {
+          const nextSt = await personaApiFetch("/_agy/persona/minimax/accounts/active", {
             method: "POST",
             body: { id: acct.id },
           });
+          mergeMinimaxAccountState(nextSt);
           if (opts.onMutate) opts.onMutate(true);
           else renderAccountsViewContent(true);
         } catch (e) {
@@ -3914,13 +3917,52 @@
     '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>' +
     "</svg>";
 
+  function mergeMinimaxAccountState(next) {
+    if (!next || typeof next !== "object") return;
+    if (cachedPersonaState && typeof cachedPersonaState === "object") {
+      const nextAccounts = Array.isArray(next.accounts) ? next.accounts : cachedPersonaState.accounts;
+      const nextActiveId = next.activeAccountId ?? cachedPersonaState.activeAccountId;
+      const nextConnected = next.oauthConnected ?? cachedPersonaState.oauthConnected;
+      const nextExpires = next.oauthExpiresAtMs ?? cachedPersonaState.oauthExpiresAtMs;
+      cachedPersonaState = {
+        ...cachedPersonaState,
+        accounts: nextAccounts,
+        activeAccountId: nextActiveId,
+        oauthConnected: nextConnected,
+        oauthExpiresAtMs: nextExpires,
+      };
+      if (typeof personaStateCacheByConv !== "undefined" && personaStateCacheByConv?.values) {
+        for (const entry of personaStateCacheByConv.values()) {
+          if (entry && entry.state && typeof entry.state === "object") {
+            entry.state = {
+              ...entry.state,
+              accounts: nextAccounts,
+              activeAccountId: nextActiveId,
+              oauthConnected: nextConnected,
+              oauthExpiresAtMs: nextExpires,
+            };
+          }
+        }
+      }
+    } else {
+      cachedPersonaState = next;
+    }
+  }
+
   let cachedProvidersState = null;
   let providersStatePromise = null;
+  let providersStateFetchGen = 0;
 
   async function refreshProvidersStateCache() {
+    const myGen = (providersStateFetchGen += 1);
     try {
       const st = await personaApiFetch("/_agy/providers/state");
-      cachedProvidersState = st && typeof st === "object" ? st : null;
+      if (myGen !== providersStateFetchGen) {
+        return cachedProvidersState;
+      }
+      if (st && typeof st === "object") {
+        cachedProvidersState = st;
+      }
       void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(cachedPersonaState, cachedProvidersState);
       return cachedProvidersState;
     } catch {
@@ -8541,6 +8583,8 @@
   let personaStatePromise = null;
   let personaStateInFlightConvId = null;
   let personaMutationSeq = 0;
+  let personaStateFetchGen = 0;
+  let composerTriggerWriteGen = 0;
 
   async function resolvePersonaProxyCandidates() {
     const out = [];
@@ -8815,14 +8859,20 @@
 
   async function refreshPersonaStateCache(convIdOverride = null) {
     const startSeq = personaMutationSeq;
+    const myFetchGen = typeof personaStateFetchGen === "number" ? (personaStateFetchGen += 1) : 0;
     try {
       const convId =
         typeof convIdOverride === "string" ? convIdOverride.trim().toLowerCase() : getActiveConversationId();
+      const prevConvKey = String(cachedPersonaState?.conversationId || "").trim().toLowerCase();
       lastActiveConversationId = convId;
-      const hit = getCachedPersonaStateForConv(convId);
-      if (hit) {
-        cachedPersonaState = hit;
-        syncComposerModelTriggerLabel();
+      if (!cachedPersonaState || prevConvKey !== convId) {
+        const hit = getCachedPersonaStateForConv(convId);
+        if (hit) {
+          cachedPersonaState = hit;
+          syncComposerModelTriggerLabel(
+            typeof composerTriggerWriteGen === "number" ? { generation: ++composerTriggerWriteGen } : null
+          );
+        }
       }
       const qs = convId ? `?conversationId=${encodeURIComponent(convId)}` : "";
       const [st, hostCfg] = await Promise.all([
@@ -8831,7 +8881,10 @@
           ? Promise.resolve(window.agyAccountBridge.getConfig()).catch(() => latestConfig)
           : Promise.resolve(latestConfig),
       ]);
-      if (personaMutationSeq !== startSeq) {
+      if (
+        personaMutationSeq !== startSeq ||
+        (typeof personaStateFetchGen === "number" && myFetchGen !== personaStateFetchGen)
+      ) {
         return cachedPersonaState;
       }
       if (hostCfg && typeof hostCfg === "object") {
@@ -8839,9 +8892,12 @@
       }
       const merged = overlayHostPersonaConfig(st, convId, hostCfg);
       setCachedPersonaStateForConv(convId, merged);
-      if (getActiveConversationId() === convId || convId === lastActiveConversationId) {
+      const liveConvId = getActiveConversationId();
+      if (liveConvId === convId || (!liveConvId && convId === lastActiveConversationId)) {
         cachedPersonaState = merged;
-        syncComposerModelTriggerLabel();
+        syncComposerModelTriggerLabel(
+          typeof composerTriggerWriteGen === "number" ? { generation: ++composerTriggerWriteGen } : null
+        );
       }
       void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(merged);
       return merged;
@@ -8912,6 +8968,7 @@
 
   async function savePersonaConfigPatch(patch) {
     const mySeq = (personaMutationSeq += 1);
+    if (typeof personaStateFetchGen === "number") personaStateFetchGen += 1;
     const body = patch && typeof patch === "object" ? { ...patch } : {};
     if (
       body.conversationId === undefined &&
@@ -8949,7 +9006,9 @@
       cachedPersonaState = nextOpt;
       lastActiveConversationId = optimisticConvId;
       setCachedPersonaStateForConv(optimisticConvId, nextOpt);
-      syncComposerModelTriggerLabel();
+      syncComposerModelTriggerLabel(
+        typeof composerTriggerWriteGen === "number" ? { generation: ++composerTriggerWriteGen } : null
+      );
       if (typeof enhanceOpenModelDropdown === "function") {
         enhanceOpenModelDropdown(true);
       }
@@ -8964,7 +9023,9 @@
         if (prevPersonaState) {
           setCachedPersonaStateForConv(prevActiveConversationId, prevPersonaState);
         }
-        syncComposerModelTriggerLabel();
+        syncComposerModelTriggerLabel(
+          typeof composerTriggerWriteGen === "number" ? { generation: ++composerTriggerWriteGen } : null
+        );
         if (typeof enhanceOpenModelDropdown === "function") {
           enhanceOpenModelDropdown(true);
         }
@@ -9062,7 +9123,9 @@
     if (typeof finalState?.conversationId === "string") {
       lastActiveConversationId = finalState.conversationId;
     }
-    syncComposerModelTriggerLabel();
+    syncComposerModelTriggerLabel(
+      typeof composerTriggerWriteGen === "number" ? { generation: ++composerTriggerWriteGen } : null
+    );
     if (typeof enhanceOpenModelDropdown === "function") {
       enhanceOpenModelDropdown(true);
     }
@@ -9913,14 +9976,34 @@ const OPENCODE_LOGO_SVG =
   let cachedNativeGeminiIconSrc = "";
   let preloadedNativeGeminiImg = null;
 
-  function syncComposerModelTriggerLabel() {
+  function syncComposerModelTriggerLabel(opts = null) {
+    const writerState =
+      syncComposerModelTriggerLabel._state ||
+      (syncComposerModelTriggerLabel._state = {
+        writeGen: 0,
+      });
+    const requestedGen =
+      opts && typeof opts === "object" && Number.isFinite(Number(opts.generation))
+        ? Number(opts.generation)
+        : null;
+    if (requestedGen !== null) {
+      if (requestedGen < writerState.writeGen) return;
+      writerState.writeGen = requestedGen;
+    } else {
+      writerState.writeGen += 1;
+    }
+    if (typeof composerTriggerWriteGen === "number" && writerState.writeGen > composerTriggerWriteGen) {
+      composerTriggerWriteGen = writerState.writeGen;
+    }
+
     const modelBtn =
       document.querySelector('button[data-testid="model-selector-trigger"]') ||
       document
         .querySelector('.surface-composer-card, [data-agy-role="composer"]')
         ?.querySelector('button[aria-haspopup="listbox"], button[aria-haspopup="menu"]');
     const curConvId = getActiveConversationId(modelBtn);
-    if (curConvId !== lastActiveConversationId && isModEnabled("personaMod")) {
+    const isTransientUnmountedEmpty = !modelBtn && !curConvId && Boolean(lastActiveConversationId);
+    if (!isTransientUnmountedEmpty && curConvId !== lastActiveConversationId && isModEnabled("personaMod")) {
       const prevConvId = lastActiveConversationId;
       lastActiveConversationId = curConvId;
       const hit = getCachedPersonaStateForConv(curConvId);
@@ -10138,7 +10221,9 @@ const OPENCODE_LOGO_SVG =
         (fallbackAnchor.compareDocumentPosition(labelEl) & 2)
       );
       if (labelEl && (fallbackFollowsLabel || !fallbackAnchor || labelEl.getAttribute?.("data-testid") === "model-selector-trigger-label" || labelEl.parentNode)) {
-        labelEl.setAttribute?.("data-agy-orch-label-host", "1");
+        if (labelEl.getAttribute?.("data-agy-orch-label-host") !== "1") {
+          labelEl.setAttribute?.("data-agy-orch-label-host", "1");
+        }
         if (imgEl.parentNode !== labelEl || labelEl.firstChild !== imgEl) {
           labelEl.insertBefore(imgEl, labelEl.firstChild || null);
         }
@@ -10223,17 +10308,19 @@ const OPENCODE_LOGO_SVG =
             existingInjected.innerHTML = typeof uniqueLogoSvg === "function" ? uniqueLogoSvg(info.logoSvg) : info.logoSvg;
             existingInjected.setAttribute("data-agy-orch-svg-key", svgKey);
           }
-          if (info.kind) existingInjected.setAttribute("data-agy-model-logo", info.kind);
+          if (info.kind && existingInjected.getAttribute("data-agy-model-logo") !== info.kind) {
+            existingInjected.setAttribute("data-agy-model-logo", info.kind);
+          }
           if (existingInjected.style) {
-            existingInjected.style.display = "inline-flex";
-            existingInjected.style.width = "14px";
-            existingInjected.style.height = "14px";
-            existingInjected.style.marginLeft = "0";
-            existingInjected.style.marginRight = "4px";
-            existingInjected.style.flexShrink = "0";
-            existingInjected.style.alignItems = "center";
-            existingInjected.style.justifyContent = "center";
-            existingInjected.style.verticalAlign = "middle";
+            if (existingInjected.style.display !== "inline-flex") existingInjected.style.display = "inline-flex";
+            if (existingInjected.style.width !== "14px") existingInjected.style.width = "14px";
+            if (existingInjected.style.height !== "14px") existingInjected.style.height = "14px";
+            if (existingInjected.style.marginLeft !== "0px" && existingInjected.style.marginLeft !== "0") existingInjected.style.marginLeft = "0";
+            if (existingInjected.style.marginRight !== "4px") existingInjected.style.marginRight = "4px";
+            if (existingInjected.style.flexShrink !== "0") existingInjected.style.flexShrink = "0";
+            if (existingInjected.style.alignItems !== "center") existingInjected.style.alignItems = "center";
+            if (existingInjected.style.justifyContent !== "center") existingInjected.style.justifyContent = "center";
+            if (existingInjected.style.verticalAlign !== "middle") existingInjected.style.verticalAlign = "middle";
           }
           placeOrchIconBeforeLabel(containerEl, existingInjected, hiddenSvg || null);
           return;
@@ -10242,14 +10329,16 @@ const OPENCODE_LOGO_SVG =
           if (existingInjected.getAttribute("src") !== info.logoDataUri) {
             existingInjected.setAttribute("src", info.logoDataUri);
           }
-          if (info.kind) existingInjected.setAttribute("data-agy-model-logo", info.kind);
+          if (info.kind && existingInjected.getAttribute("data-agy-model-logo") !== info.kind) {
+            existingInjected.setAttribute("data-agy-model-logo", info.kind);
+          }
           if (existingInjected.style) {
-            existingInjected.style.display = "inline-block";
-            existingInjected.style.marginLeft = "0";
-            existingInjected.style.marginRight = "4px";
-            existingInjected.style.flexShrink = "0";
-            existingInjected.style.objectFit = "contain";
-            existingInjected.style.verticalAlign = "middle";
+            if (existingInjected.style.display !== "inline-block") existingInjected.style.display = "inline-block";
+            if (existingInjected.style.marginLeft !== "0px" && existingInjected.style.marginLeft !== "0") existingInjected.style.marginLeft = "0";
+            if (existingInjected.style.marginRight !== "4px") existingInjected.style.marginRight = "4px";
+            if (existingInjected.style.flexShrink !== "0") existingInjected.style.flexShrink = "0";
+            if (existingInjected.style.objectFit !== "contain") existingInjected.style.objectFit = "contain";
+            if (existingInjected.style.verticalAlign !== "middle") existingInjected.style.verticalAlign = "middle";
           }
           placeOrchIconBeforeLabel(containerEl, existingInjected, hiddenSvg || null);
           return;
@@ -10324,10 +10413,12 @@ const OPENCODE_LOGO_SVG =
           if (sub.dataset.agyOrigOrchSubText === undefined && tNode.nodeValue) {
             sub.dataset.agyOrigOrchSubText = tNode.nodeValue;
           }
-          if (tNode.nodeValue !== activeInfo.label) {
+          if (activeInfo.label && tNode.nodeValue !== activeInfo.label) {
             tNode.nodeValue = activeInfo.label;
           }
-          sub.dataset.agyLastInjectedOrchSubText = activeInfo.label;
+          if (activeInfo.label && sub.dataset.agyLastInjectedOrchSubText !== activeInfo.label) {
+            sub.dataset.agyLastInjectedOrchSubText = activeInfo.label;
+          }
         }
       }
       const orchRow = sub.closest?.(
@@ -10428,9 +10519,15 @@ const OPENCODE_LOGO_SVG =
         syncFallbackSvgIcon(modelBtn, false, null);
       }
       if (modelBtn.dataset?.agyOrigModelText !== undefined) {
+        const origRestore = modelBtn.dataset.agyOrigModelText;
         const lastText = modelBtn.dataset.agyLastInjectedText;
-        if (lastText !== undefined && textNode.nodeValue === lastText) {
-          textNode.nodeValue = modelBtn.dataset.agyOrigModelText;
+        if (
+          lastText !== undefined &&
+          textNode.nodeValue === lastText &&
+          String(origRestore || "").trim() &&
+          textNode.nodeValue !== origRestore
+        ) {
+          textNode.nodeValue = origRestore;
         }
         delete modelBtn.dataset.agyOrigModelText;
       }
@@ -10458,8 +10555,8 @@ const OPENCODE_LOGO_SVG =
         /effort/i.test(tid) ||
         /^(off|low|medium|high|max|minimal|xhigh|none|auto|fast|thinking)$/i.test(txt);
       if (isEffortSpan) {
-        if (sp.dataset) sp.dataset.agyHiddenForPersona = "1";
-        if (sp.style) sp.style.display = "none";
+        if (sp.dataset && sp.dataset.agyHiddenForPersona !== "1") sp.dataset.agyHiddenForPersona = "1";
+        if (sp.style && sp.style.display !== "none") sp.style.display = "none";
       }
     }
 
@@ -10507,14 +10604,16 @@ const OPENCODE_LOGO_SVG =
                 sp.dataset.agyOrigSpanText = spNode.nodeValue || "";
               }
               const nextSub = ` ${activeInfo.label}`;
-              if (spNode.nodeValue !== nextSub) {
+              if (activeInfo.label && spNode.nodeValue !== nextSub) {
                 spNode.nodeValue = nextSub;
               }
-              if (sp.dataset) sp.dataset.agyLastInjectedSpanText = nextSub;
+              if (sp.dataset && sp.dataset.agyLastInjectedSpanText !== nextSub) {
+                sp.dataset.agyLastInjectedSpanText = nextSub;
+              }
             }
           } else {
-            if (sp.dataset) sp.dataset.agyHiddenForPersona = "1";
-            if (sp.style) sp.style.display = "none";
+            if (sp.dataset && sp.dataset.agyHiddenForPersona !== "1") sp.dataset.agyHiddenForPersona = "1";
+            if (sp.style && sp.style.display !== "none") sp.style.display = "none";
           }
         }
       } else {
@@ -10534,29 +10633,34 @@ const OPENCODE_LOGO_SVG =
                 sp.dataset.agyOrigSpanText = spNode.nodeValue || "";
               }
               const nextSub = ` ${activeInfo.effortLabel}`;
-              if (spNode.nodeValue !== nextSub) {
+              if (activeInfo.effortLabel && spNode.nodeValue !== nextSub) {
                 spNode.nodeValue = nextSub;
               }
-              if (sp.dataset) sp.dataset.agyLastInjectedSpanText = nextSub;
+              if (sp.dataset && sp.dataset.agyLastInjectedSpanText !== nextSub) {
+                sp.dataset.agyLastInjectedSpanText = nextSub;
+              }
             }
           } else {
-            if (sp.dataset) sp.dataset.agyHiddenForPersona = "1";
-            if (sp.style) sp.style.display = "none";
+            if (sp.dataset && sp.dataset.agyHiddenForPersona !== "1") sp.dataset.agyHiddenForPersona = "1";
+            if (sp.style && sp.style.display !== "none") sp.style.display = "none";
           }
         }
       } else {
         nextText = activeInfo.label;
         for (const sp of labelSpans) {
-          if (sp.dataset) sp.dataset.agyHiddenForPersona = "1";
-          if (sp.style) sp.style.display = "none";
+          if (sp.dataset && sp.dataset.agyHiddenForPersona !== "1") sp.dataset.agyHiddenForPersona = "1";
+          if (sp.style && sp.style.display !== "none") sp.style.display = "none";
         }
       }
     }
 
-    if (textNode.nodeValue !== nextText) {
-      textNode.nodeValue = nextText;
+    const safeNextText = String(nextText || "").trim() ? nextText : (curText || origText);
+    if (safeNextText && textNode.nodeValue !== safeNextText) {
+      textNode.nodeValue = safeNextText;
     }
-    modelBtn.dataset.agyLastInjectedText = nextText;
+    if (safeNextText && modelBtn.dataset.agyLastInjectedText !== safeNextText) {
+      modelBtn.dataset.agyLastInjectedText = safeNextText;
+    }
     if (modelBtn.dataset && modelBtn.dataset.agyOrigAriaLabel === undefined) {
       modelBtn.dataset.agyOrigAriaLabel = modelBtn.getAttribute?.("aria-label") || "";
     }
@@ -10907,17 +11011,23 @@ const OPENCODE_LOGO_SVG =
           ? { ...extraPatch, activeVariantId: targetId }
           : { activeVariantId: targetId };
         if (cachedPersonaState && typeof cachedPersonaState === "object") {
+          personaMutationSeq += 1;
+          personaStateFetchGen += 1;
           const nextBaseModels =
             patch.personaBaseModels && typeof patch.personaBaseModels === "object"
               ? { ...(cachedPersonaState.personaBaseModels || {}), ...patch.personaBaseModels }
               : cachedPersonaState.personaBaseModels;
+          const optConvId = getActiveConversationId();
           cachedPersonaState = {
             ...cachedPersonaState,
             ...patch,
+            conversationId: optConvId,
             ...(nextBaseModels ? { personaBaseModels: nextBaseModels } : {}),
             activeVariantId: targetId,
           };
-          syncComposerModelTriggerLabel();
+          lastActiveConversationId = optConvId;
+          setCachedPersonaStateForConv(optConvId, cachedPersonaState);
+          syncComposerModelTriggerLabel({ generation: ++composerTriggerWriteGen });
           enhanceOpenModelDropdown(true);
         }
         if (isOrchestratorSubmenu) {
@@ -21750,6 +21860,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     const curConvId = getActiveConversationId();
     personaMutationSeq += 1;
+    personaStateFetchGen += 1;
     const clearTs = Date.now();
     if (curConvId) {
       personaStateCacheByConv.delete(curConvId);
