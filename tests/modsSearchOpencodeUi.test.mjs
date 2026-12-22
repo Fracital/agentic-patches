@@ -778,17 +778,22 @@ test("only ticked OpenCode models appear in main picker and Kali sub-model picke
 
   harness.enhanceOpenModelDropdown(true);
 
-  // Main dropdown: only ticked OpenCode models appear, sorted smartest -> weakest, with NO Free badge.
-  const mainOcRows = pop
+  // Main dropdown: OpenCode renders as its own provider family submenu row.
+  const ocFamilyRow = pop.querySelector('[data-agy-provider-family="opencode"]');
+  assert.ok(ocFamilyRow, "OpenCode should appear as its own provider family submenu row in main dropdown");
+  await ocFamilyRow.dispatchEvent({ type: "mouseenter" });
+  const ocFlyout = document.body.querySelector('[data-agy-provider-flyout="opencode"]');
+  assert.ok(ocFlyout, "OpenCode submenu flyout should open on hover");
+  const mainOcRows = ocFlyout
     .querySelectorAll("[data-agy-target-id]")
     .filter((r) => String(r.getAttribute("data-agy-target-id") || "").startsWith("raw@opencode:"));
   assert.deepEqual(
     mainOcRows.map((r) => r.getAttribute("data-agy-target-id")),
     ["raw@opencode:minimax-m3.1-flash-free", "raw@opencode:deepseek-v4.1-flash-free"],
-    "Only ticked OpenCode models should appear in main dropdown, sorted smartest to weakest"
+    "Only ticked OpenCode models should appear in OpenCode submenu, sorted smartest to weakest"
   );
-  assert.equal(pop.querySelector('[data-agy-free-badge="1"]'), null, "Free pill badge must not be rendered");
-  assert.equal(pop.querySelector('[data-agy-free-model="1"]'), null, "data-agy-free-model attribute must not be rendered");
+  assert.equal(ocFlyout.querySelector('[data-agy-free-badge="1"]'), null, "Free pill badge must not be rendered");
+  assert.equal(ocFlyout.querySelector('[data-agy-free-model="1"]'), null, "data-agy-free-model attribute must not be rendered");
   const mmRow = mainOcRows[0];
   const dsRow = mainOcRows[1];
   assert.equal(harness.resolveModelFamily("opencode", "minimax-m3.1-flash-free"), "minimax");
@@ -797,7 +802,7 @@ test("only ticked OpenCode models appear in main picker and Kali sub-model picke
   const dsIcon = dsRow.querySelector("[data-icon]");
   assert.ok(mmIcon.innerHTML.includes('data-agy-model-logo="minimax"'), "MiniMax model should get MiniMax family icon");
   assert.ok(dsIcon.innerHTML.includes('data-agy-model-logo="deepseek"'), "DeepSeek model should get DeepSeek family icon");
-  assert.equal(pop.querySelector('[data-agy-target-id="raw@opencode:unticked-model"]'), null, "Unticked model must not appear");
+  assert.equal(ocFlyout.querySelector('[data-agy-target-id="raw@opencode:unticked-model"]'), null, "Unticked model must not appear");
 
   // Kali sub-model picker: open kali-neon flyout and select a ticked OpenCode model.
   const neonRow = pop.querySelector('[data-agy-target-id="kali-neon@minimax:minimax-m3.1-flash"]');

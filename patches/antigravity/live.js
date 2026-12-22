@@ -3834,10 +3834,7 @@
     const provState = providersStateOverride || (typeof cachedProvidersState !== "undefined" ? cachedProvidersState : null);
     const entry = provState?.[providerId];
     if (!entry) return [];
-    if (providerId === "chatgpt" && Array.isArray(entry.models) && entry.models.length > 0) {
-      return entry.models;
-    }
-    if (providerId === "freebuff") {
+    if (providerId === "chatgpt" || providerId === "freebuff") {
       if (Array.isArray(entry.allModels) && entry.allModels.length > 0) return entry.allModels;
       if (Array.isArray(entry.catalog) && entry.catalog.length > 0) return entry.catalog;
       if (Array.isArray(entry.models) && entry.models.length > 0) return entry.models;
@@ -3887,7 +3884,37 @@
       return [];
     }
     if (!hasPooled && !entry.connected) return [];
+    if (providerId === "chatgpt") {
+      if (Array.isArray(entry.models)) {
+        return entry.models;
+      }
+      if (Array.isArray(entry.enabledModels)) {
+        const enabledIds = new Set(entry.enabledModels.map((id) => String(id).trim().toLowerCase()));
+        return catalog.filter((m) => m && enabledIds.has(String(m.id || "").trim().toLowerCase()));
+      }
+    }
     return catalog;
+  }
+
+  function getProviderToggleInfo(providerId, providersStateOverride = null) {
+    const provState = providersStateOverride || (typeof cachedProvidersState !== "undefined" ? cachedProvidersState : null);
+    const entry = provState?.[providerId];
+    const toggleable = providerId === "opencode" || providerId === "freebuff" || providerId === "chatgpt";
+    if (!toggleable || !entry) {
+      return { toggleable: false, allModels: [], enabledSet: new Set() };
+    }
+    const rawAll =
+      Array.isArray(entry.allModels) && entry.allModels.length > 0
+        ? entry.allModels
+        : getProviderCatalog(providerId, provState);
+    const allModels = rawAll.filter((m) => m && (m.id || m.key));
+    const enabledList = Array.isArray(entry.enabledModels)
+      ? entry.enabledModels
+      : Array.isArray(entry.models)
+        ? entry.models.map((m) => String(m?.key || m?.id || "")).filter(Boolean)
+        : [];
+    const enabledSet = new Set(enabledList.map((id) => String(id).trim().toLowerCase()).filter(Boolean));
+    return { toggleable: true, allModels, enabledSet };
   }
 
   function humanizeModelId(providerId, modelId) {
@@ -9664,6 +9691,10 @@
         }
         closeAllModelFlyouts();
         if (!popEl || !popEl.isConnected || !Array.isArray(models) || models.length === 0) return;
+        const toggleInfo = typeof getProviderToggleInfo === "function"
+          ? getProviderToggleInfo(providerId)
+          : { toggleable: false, allModels: [], enabledSet: new Set() };
+        const isToggleable = Boolean(toggleInfo.toggleable);
         const flyEl = document.createElement("div");
         flyEl.setAttribute("role", "menu");
         flyEl.setAttribute("aria-label", `${title || providerId} models`);
@@ -9673,22 +9704,122 @@
         flyEl.style.maxHeight = "360px";
         flyEl.style.zIndex = "6000";
         for (const m of models) {
-          const targetId = `raw@${providerId}:${m.id}`;
+          const mid = String(m?.id || m?.key || "").trim();
+          if (!mid) continue;
+          const targetId = `raw@${providerId}:${mid}`;
           const isActive = highlightPersonaRows && activeVariant === targetId;
-          flyEl.appendChild(
-            buildOptionRow(
-              targetId,
-              formatProviderModelLabel(providerId, m),
-              isActive,
-              pickModelLogoSvg(providerId, m.id, logoSvg),
-              isOrchestratorSubmenu,
-              flyEl,
-              "",
-              false,
-              null,
-              { hideNewBadge: providerId === "opencode" || providerId === "aistudio" }
-            )
+          const isModelEnabled = !isToggleable || toggleInfo.enabledSet.has(mid.toLowerCase());
+          const optRow = buildOptionRow(
+            targetId,
+            formatProviderModelLabel(providerId, m),
+            isActive,
+            pickModelLogoSvg(providerId, `${m?.displayName || m?.label || m?.name || ""} ${mid}`, logoSvg),
+            isOrchestratorSubmenu,
+            flyEl,
+            "",
+            false,
+            null,
+            { hideNewBadge: providerId === "opencode" || providerId === "aistudio" || providerId === "freebuff" || providerId === "chatgpt" || providerId === "claude" || providerId === "minimax" }
           );
+          if (isToggleable) {
+            optRow.setAttribute("data-agy-model-enabled", isModelEnabled ? "true" : "false");
+            if (!isModelEnabled) optRow.style.opacity = "0.55";
+            const toggleBtn = document.createElement("span");
+            toggleBtn.setAttribute("role", "switch");
+            toggleBtn.setAttribute("tabindex", "-1");
+            toggleBtn.setAttribute("aria-checked", isModelEnabled ? "true" : "false");
+            toggleBtn.setAttribute("aria-label", `${isModelEnabled ? "Disable" : "Enable"} ${formatProviderModelLabel(providerId, m)}`);
+            toggleBtn.setAttribute("data-agy-model-toggle", "1");
+            toggleBtn.setAttribute("data-agy-model-toggle-provider", providerId);
+            toggleBtn.setAttribute("data-agy-model-toggle-id", mid);
+            toggleBtn.style.cssText =
+              "display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border-radius:3px;border:1px solid " +
+              (isModelEnabled ? "var(--accent, #10a37f)" : "currentColor") +
+              ";background:" +
+              (isModelEnabled ? "var(--accent, #10a37f)" : "transparent") +
+              ";color:#fff;font-size:10px;line-height:1;flex-shrink:0;cursor:pointer;margin-left:4px;opacity:" +
+              (isModelEnabled ? "1" : "0.55") +
+              ";";
+            toggleBtn.textContent = isModelEnabled ? "\u2713" : "";
+            const handleToggle = async (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const curInfo = getProviderToggleInfo(providerId);
+              const nextEnabled = !curInfo.enabledSet.has(mid.toLowerCase());
+              const nextSet = new Set(curInfo.enabledSet);
+              if (nextEnabled) nextSet.add(mid.toLowerCase());
+              else nextSet.delete(mid.toLowerCase());
+              toggleBtn.setAttribute("aria-checked", nextEnabled ? "true" : "false");
+              toggleBtn.setAttribute("aria-label", `${nextEnabled ? "Disable" : "Enable"} ${formatProviderModelLabel(providerId, m)}`);
+              toggleBtn.textContent = nextEnabled ? "\u2713" : "";
+              toggleBtn.style.borderColor = nextEnabled ? "var(--accent, #10a37f)" : "currentColor";
+              toggleBtn.style.background = nextEnabled ? "var(--accent, #10a37f)" : "transparent";
+              toggleBtn.style.opacity = nextEnabled ? "1" : "0.55";
+              optRow.setAttribute("data-agy-model-enabled", nextEnabled ? "true" : "false");
+              optRow.style.opacity = nextEnabled ? "" : "0.55";
+              try {
+                const res = await personaApiFetch(`/_agy/providers/${providerId}/enabled-models`, {
+                  method: "POST",
+                  body: { modelId: mid, enabled: nextEnabled },
+                });
+                if (res && typeof res === "object" && res[providerId]) {
+                  cachedProvidersState = {
+                    ...(cachedProvidersState || {}),
+                    ...res,
+                    [providerId]: {
+                      ...(cachedProvidersState?.[providerId] || {}),
+                      ...res[providerId],
+                    },
+                  };
+                  if (cachedPersonaState && typeof cachedPersonaState === "object") {
+                    const pRes = cachedProvidersState[providerId];
+                    if (providerId === "opencode") {
+                      cachedPersonaState = {
+                        ...cachedPersonaState,
+                        opencodeEnabledModels: Array.isArray(pRes.enabledModels) ? pRes.enabledModels : [...nextSet],
+                        opencodeModels: Array.isArray(pRes.models) ? pRes.models : [],
+                        opencodeFreeModelsEnabled: Boolean(pRes.freeModelsEnabled),
+                      };
+                    } else if (providerId === "freebuff") {
+                      cachedPersonaState = {
+                        ...cachedPersonaState,
+                        freebuffEnabledModels: Array.isArray(pRes.enabledModels) ? pRes.enabledModels : [...nextSet],
+                        freebuffModels: Array.isArray(pRes.models) ? pRes.models : [],
+                      };
+                    } else if (providerId === "chatgpt") {
+                      cachedPersonaState = {
+                        ...cachedPersonaState,
+                        chatgptEnabledModels: Array.isArray(pRes.enabledModels) ? pRes.enabledModels : [...nextSet],
+                        chatgptModels: Array.isArray(pRes.models) ? pRes.models : [],
+                      };
+                    }
+                  }
+                  const updatedInfo = getProviderToggleInfo(providerId);
+                  const countEl = anchorEl.querySelector?.('[data-agy-provider-count="1"]');
+                  if (countEl) {
+                    const onCount = updatedInfo.allModels.filter((x) => updatedInfo.enabledSet.has(String(x?.id || x?.key || "").trim().toLowerCase())).length;
+                    countEl.textContent = `${onCount}/${updatedInfo.allModels.length}`;
+                  }
+                  if (typeof scheduleSwarmCatalogSync === "function") scheduleSwarmCatalogSync();
+                  void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(
+                    cachedPersonaState,
+                    cachedProvidersState,
+                    { bypassBackoff: true }
+                  );
+                }
+              } catch {}
+            };
+            toggleBtn.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); });
+            toggleBtn.addEventListener("mousedown", (ev) => { ev.stopPropagation(); });
+            toggleBtn.addEventListener("click", handleToggle);
+            const rightWrap = optRow.querySelector?.(":scope > span.ml-auto");
+            if (rightWrap) {
+              rightWrap.appendChild(toggleBtn);
+            } else {
+              optRow.appendChild(toggleBtn);
+            }
+          }
+          flyEl.appendChild(optRow);
         }
         const onDocKey = (ev) => {
           if (ev.key === "Escape") closeAllModelFlyouts();
@@ -9725,17 +9856,24 @@
 
       const buildProviderFamilyRow = (providerId, title, models, logoSvg) => {
         const hasModels = Array.isArray(models) && models.length > 0;
+        const toggleInfo = typeof getProviderToggleInfo === "function"
+          ? getProviderToggleInfo(providerId)
+          : { toggleable: false, allModels: [], enabledSet: new Set() };
+        const enabledModels = toggleInfo.toggleable
+          ? models.filter((m) => toggleInfo.enabledSet.has(String(m?.id || m?.key || "").trim().toLowerCase()))
+          : models;
+        const hasEnabledModels = enabledModels.length > 0;
         const prefix = `raw@${providerId}:`;
         const isFamilyActive = hasModels && highlightPersonaRows && activeVariant.startsWith(prefix);
         const activeModelId = isFamilyActive ? activeVariant.slice(prefix.length) : "";
         const activeModel = activeModelId
-          ? models.find((m) => String(m?.id || "").toLowerCase() === activeModelId.toLowerCase())
+          ? models.find((m) => String(m?.id || m?.key || "").toLowerCase() === activeModelId.toLowerCase())
           : null;
-        const fallbackModel = hasModels ? models[0] : null;
+        const fallbackModel = hasEnabledModels ? enabledModels[0] : (hasModels ? models[0] : null);
         const clickTargetId = activeModel
-          ? `raw@${providerId}:${activeModel.id}`
+          ? `raw@${providerId}:${activeModel.id || activeModel.key}`
           : fallbackModel
-            ? `raw@${providerId}:${fallbackModel.id}`
+            ? `raw@${providerId}:${fallbackModel.id || fallbackModel.key}`
             : "";
 
         const row = document.createElement("button");
@@ -9772,6 +9910,13 @@
 
         const right = document.createElement("span");
         right.className = "ml-auto flex shrink-0 items-center gap-1.5";
+        if (toggleInfo.toggleable && hasModels && !isFamilyActive) {
+          const countEl = document.createElement("span");
+          countEl.setAttribute("data-agy-provider-count", "1");
+          countEl.className = "text-[11px] opacity-60 tabular-nums";
+          countEl.textContent = `${enabledModels.length}/${models.length}`;
+          right.appendChild(countEl);
+        }
         if (isFamilyActive) {
           const checkWrap = document.createElement("span");
           checkWrap.setAttribute("data-testid", "agy-menu-item-check");
@@ -9805,6 +9950,10 @@
           ev.preventDefault();
           ev.stopPropagation();
           if (!hasModels) return;
+          if (toggleInfo.toggleable && !hasEnabledModels) {
+            openProviderFamilyFlyout(row, providerId, title, models, logoSvg, pop);
+            return;
+          }
           closeAllModelFlyouts();
           const lvl = getActiveThinkingLevel(cachedPersonaState, clickTargetId);
           await savePersonaConfigPatch({ activeVariantId: clickTargetId, thinkingLevel: lvl }).catch(() => {});
@@ -9825,13 +9974,8 @@
       };
 
       if (catalog.length > 0) {
-        for (const m of sortModelsForProvider("minimax", catalog)) {
-          const targetId = `raw@minimax:${m.id}`;
-          const isActive = highlightPersonaRows && activeVariant === targetId;
-          listEl.appendChild(
-            buildOptionRow(targetId, m.label || m.id, isActive, pickModelLogoSvg("minimax", m.id, MINIMAX_LOGO_SVG), isOrchestratorSubmenu, pop)
-          );
-        }
+        const mmModels = sortModelsForProvider("minimax", catalog);
+        listEl.appendChild(buildProviderFamilyRow("minimax", "MiniMax", mmModels, MINIMAX_LOGO_SVG));
       }
 
       const providerGroups = [
@@ -9841,41 +9985,28 @@
         ["opencode", "OpenCode", OPENCODE_LOGO_SVG],
         ["freebuff", "Freebuff", FREEBUFF_LOGO_SVG],
       ];
+      const safeToggleInfo = (pid) =>
+        typeof getProviderToggleInfo === "function"
+          ? getProviderToggleInfo(pid)
+          : { toggleable: false, allModels: [], enabledSet: new Set() };
       for (const [pid, title, pLogo] of providerGroups) {
-        let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
-        if (pModels.length === 0) continue;
-        if (pid === "aistudio") {
-          listEl.appendChild(buildProviderFamilyRow(pid, title, pModels, pLogo));
-          continue;
-        }
-        if (pid === "opencode" || pid === "freebuff") {
-          for (const m of pModels) {
-            const targetId = `raw@${pid}:${m.id}`;
-            const isActive = highlightPersonaRows && activeVariant === targetId;
-            listEl.appendChild(
-              buildOptionRow(
-                targetId,
-                m.displayName || m.label || m.name || humanizeModelId(pid, m.id),
-                isActive,
-                pickModelLogoSvg(pid, `${m.displayName || m.label || m.name || ""} ${m.id}`, pLogo),
-                isOrchestratorSubmenu,
-                pop,
-                "",
-                false,
-                null,
-                { hideNewBadge: true }
-              )
-            );
+        const entry = typeof cachedProvidersState !== "undefined" ? cachedProvidersState?.[pid] : null;
+        const accounts = Array.isArray(entry?.accounts) ? entry.accounts : [];
+        const hasPooled = accounts.some((a) => a && a.inPool !== false);
+        let pModels = [];
+        if (pid === "opencode") {
+          const toggleInfo = safeToggleInfo("opencode");
+          pModels = sortModelsForProvider(pid, toggleInfo.allModels.length > 0 ? toggleInfo.allModels : getConnectedProviderModels(pid));
+        } else if (pid === "freebuff" || pid === "chatgpt") {
+          if (hasPooled || entry?.connected) {
+            const toggleInfo = safeToggleInfo(pid);
+            pModels = sortModelsForProvider(pid, toggleInfo.allModels.length > 0 ? toggleInfo.allModels : getConnectedProviderModels(pid));
           }
-          continue;
+        } else {
+          pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
         }
-        for (const m of pModels) {
-          const targetId = `raw@${pid}:${m.id}`;
-          const isActive = highlightPersonaRows && activeVariant === targetId;
-          listEl.appendChild(
-            buildOptionRow(targetId, m.label || m.name || m.id, isActive, pickModelLogoSvg(pid, m.id, pLogo), isOrchestratorSubmenu, pop)
-          );
-        }
+        if (pModels.length === 0) continue;
+        listEl.appendChild(buildProviderFamilyRow(pid, title, pModels, pLogo));
       }
 
       const openKaliBaseModelFlyout = (anchorEl, persona, popEl) => {
@@ -11463,6 +11594,225 @@
         });
       }
     });
+    return card;
+  }
+
+  function buildChatGptModelsCard() {
+    const card = document.createElement("div");
+    card.className = "agy-card agy-opencode-free-card";
+    card.setAttribute("data-agy-chatgpt-card", "1");
+
+    const row = document.createElement("div");
+    row.className = "agy-opencode-free-row";
+
+    const meta = document.createElement("div");
+    meta.className = "agy-opencode-free-meta";
+
+    const head = document.createElement("div");
+    head.className = "agy-opencode-free-head";
+
+    const logo = document.createElement("span");
+    logo.className = "agy-persona-mod-logo";
+    logo.setAttribute("aria-hidden", "true");
+    logo.innerHTML = uniqueLogoSvg(OPENAI_LOGO_SVG);
+
+    const title = document.createElement("span");
+    title.className = "agy-persona-mod-title";
+    title.textContent = "ChatGPT Models";
+
+    const statusPill = document.createElement("span");
+    statusPill.className = "agy-opencode-free-status";
+    statusPill.setAttribute("data-agy-chatgpt-status", "1");
+
+    head.appendChild(logo);
+    head.appendChild(title);
+    head.appendChild(statusPill);
+
+    const summary = document.createElement("div");
+    summary.className = "agy-persona-mod-sub";
+    summary.setAttribute("data-agy-chatgpt-summary", "1");
+
+    meta.appendChild(head);
+    meta.appendChild(summary);
+
+    const actions = document.createElement("div");
+    actions.className = "agy-opencode-actions";
+
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "agy-btn agy-btn--subtle agy-opencode-action-btn";
+    allBtn.setAttribute("data-agy-chatgpt-all", "1");
+    allBtn.textContent = "All";
+
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "agy-btn agy-btn--subtle agy-opencode-action-btn";
+    clearBtn.setAttribute("data-agy-chatgpt-clear", "1");
+    clearBtn.textContent = "Clear";
+
+    actions.appendChild(allBtn);
+    actions.appendChild(clearBtn);
+
+    row.appendChild(meta);
+    row.appendChild(actions);
+    card.appendChild(row);
+
+    const filterInput = document.createElement("input");
+    filterInput.type = "search";
+    filterInput.className = "agy-input agy-opencode-filter-input";
+    filterInput.placeholder = "Filter ChatGPT models...";
+    filterInput.setAttribute("aria-label", "Filter ChatGPT models");
+    filterInput.setAttribute("data-agy-chatgpt-filter", "1");
+    card.appendChild(filterInput);
+
+    const checklistEl = document.createElement("div");
+    checklistEl.className = "agy-opencode-checklist";
+    checklistEl.setAttribute("data-agy-chatgpt-checklist", "1");
+    checklistEl.setAttribute("role", "group");
+    checklistEl.setAttribute("aria-label", "ChatGPT models");
+    card.appendChild(checklistEl);
+
+    let filterQuery = "";
+    let saveInFlight = false;
+
+    const getModels = () => {
+      const cg = cachedProvidersState?.chatgpt || cachedPersonaState?.providers?.chatgpt;
+      const list = Array.isArray(cg?.allModels) && cg.allModels.length > 0
+        ? cg.allModels
+        : Array.isArray(cg?.catalog)
+          ? cg.catalog
+          : [];
+      return list.filter((m) => m && m.id);
+    };
+
+    const getEnabledSet = () => {
+      const cg = cachedProvidersState?.chatgpt || cachedPersonaState?.providers?.chatgpt;
+      const enabled = Array.isArray(cg?.enabledModels)
+        ? cg.enabledModels
+        : Array.isArray(cachedPersonaState?.chatgptEnabledModels)
+          ? cachedPersonaState.chatgptEnabledModels
+          : getModels().map((m) => String(m.id));
+      return new Set(enabled.map((id) => String(id).trim().toLowerCase()));
+    };
+
+    const saveEnabled = async (nextIds, apiBody) => {
+      if (saveInFlight) return;
+      saveInFlight = true;
+      allBtn.disabled = true;
+      clearBtn.disabled = true;
+      try {
+        const res = await personaApiFetch("/_agy/providers/chatgpt/enabled-models", {
+          method: "POST",
+          body: apiBody || { enabledModels: nextIds },
+        });
+        if (res?.chatgpt) {
+          cachedProvidersState = {
+            ...(cachedProvidersState || {}),
+            ...res,
+            chatgpt: {
+              ...(cachedProvidersState?.chatgpt || {}),
+              ...res.chatgpt,
+            },
+          };
+          if (cachedPersonaState && typeof cachedPersonaState === "object") {
+            cachedPersonaState = {
+              ...cachedPersonaState,
+              chatgptEnabledModels: Array.isArray(res.chatgpt.enabledModels) ? res.chatgpt.enabledModels : nextIds,
+              chatgptModels: Array.isArray(res.chatgpt.models) ? res.chatgpt.models : [],
+            };
+          }
+        }
+        renderList();
+        enhanceOpenModelDropdown(true);
+        void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(
+          cachedPersonaState,
+          cachedProvidersState,
+          { bypassBackoff: true }
+        );
+      } catch {} finally {
+        saveInFlight = false;
+        allBtn.disabled = false;
+        clearBtn.disabled = false;
+      }
+    };
+
+    const renderList = () => {
+      const models = getModels();
+      const enabledSet = getEnabledSet();
+      const cg = cachedProvidersState?.chatgpt || cachedPersonaState?.providers?.chatgpt;
+      const onCount = models.filter((m) => enabledSet.has(String(m.id).trim().toLowerCase())).length;
+      statusPill.textContent = models.length > 0 ? `${onCount}/${models.length} on` : `${onCount} on`;
+      statusPill.setAttribute("data-enabled", onCount > 0 ? "true" : "false");
+      summary.textContent = cg?.connected
+        ? "Tick models to show in the ChatGPT submenu and Orchestrator picker."
+        : "Sign in to ChatGPT under Accounts to call these models.";
+
+      const q = filterQuery.trim().toLowerCase();
+      checklistEl.replaceChildren();
+      let shown = 0;
+      for (const m of models) {
+        const idStr = String(m.id);
+        const nameStr = String(m.label || m.name || humanizeModelId("chatgpt", idStr));
+        const hay = `${nameStr} ${idStr}`.toLowerCase();
+        if (q && !hay.includes(q)) continue;
+        shown += 1;
+
+        const isChecked = enabledSet.has(idStr.trim().toLowerCase());
+        const item = document.createElement("label");
+        item.className = "agy-opencode-model-row";
+        item.setAttribute("data-agy-chatgpt-model-row", idStr);
+        item.setAttribute("data-checked", isChecked ? "true" : "false");
+
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.className = "agy-opencode-model-check";
+        cb.setAttribute("data-agy-chatgpt-model-check", idStr);
+        cb.setAttribute("aria-label", nameStr);
+        cb.checked = isChecked;
+        cb.addEventListener("change", () => {
+          const nextChecked = Boolean(cb.checked);
+          const nextSet = getEnabledSet();
+          if (nextChecked) nextSet.add(idStr.trim().toLowerCase());
+          else nextSet.delete(idStr.trim().toLowerCase());
+          void saveEnabled([...nextSet], { modelId: idStr, enabled: nextChecked });
+        });
+
+        const iconWrap = document.createElement("span");
+        iconWrap.className = "agy-opencode-model-icon";
+        iconWrap.setAttribute("aria-hidden", "true");
+        iconWrap.innerHTML = uniqueLogoSvg(pickModelLogoSvg("chatgpt", idStr, OPENAI_LOGO_SVG));
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "agy-opencode-model-name";
+        nameEl.textContent = nameStr;
+
+        item.appendChild(cb);
+        item.appendChild(iconWrap);
+        item.appendChild(nameEl);
+        checklistEl.appendChild(item);
+      }
+      if (shown === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-opencode-empty";
+        empty.textContent = q ? "No matching ChatGPT models." : "No ChatGPT models loaded yet.";
+        checklistEl.appendChild(empty);
+      }
+    };
+
+    allBtn.addEventListener("click", () => {
+      const allIds = getModels().map((m) => String(m.id).trim().toLowerCase());
+      void saveEnabled(allIds, { enabledModels: allIds });
+    });
+    clearBtn.addEventListener("click", () => {
+      void saveEnabled([], { enabledModels: [] });
+    });
+    filterInput.addEventListener("input", () => {
+      filterQuery = filterInput.value || "";
+      renderList();
+    });
+
+    card.__syncChatGpt = renderList;
+    renderList();
     return card;
   }
 
@@ -15392,6 +15742,15 @@ html.agy-custom-theme-active .agy-btn-primary {
           existing.appendChild(fbCard);
         }
       }
+      if (typeof buildChatGptModelsCard === "function" && !existing.querySelector?.('[data-agy-chatgpt-card="1"]')) {
+        const cgCard = buildChatGptModelsCard();
+        const sysCard = existing.querySelector?.('[data-agy-sysprompt-card="1"]');
+        if (sysCard && sysCard.parentElement === existing) {
+          existing.insertBefore(cgCard, sysCard);
+        } else {
+          existing.appendChild(cgCard);
+        }
+      }
       stampSettingsHost(info.contentPane, "panel");
       return;
     }
@@ -15406,6 +15765,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     if (typeof buildFreebuffModelsCard === "function") {
       panel.appendChild(buildFreebuffModelsCard());
+    }
+    if (typeof buildChatGptModelsCard === "function") {
+      panel.appendChild(buildChatGptModelsCard());
     }
     panel.appendChild(buildSystemPromptsCard());
     insertPanelIntoNativeSettingsColumn(info.contentPane, panel, MODELS_HEADER_TITLES);
@@ -17469,18 +17831,30 @@ html.agy-custom-theme-active .agy-btn-primary {
                 : [];
           let models = [];
           if (pid === "opencode") {
-            const freeOn = entry.freeModelsEnabled === true;
-            if (hasPooled || entry.connected || freeOn) {
-              models = rawCatalog.filter((m) => (m?.isFree ? freeOn : hasPooled || entry.connected)).slice(0, 24);
+            if (Array.isArray(entry.models)) {
+              models = entry.models.slice(0, 24);
+            } else {
+              const freeOn = entry.freeModelsEnabled === true;
+              if (hasPooled || entry.connected || freeOn) {
+                models = rawCatalog.filter((m) => (m?.isFree ? freeOn : hasPooled || entry.connected)).slice(0, 24);
+              }
             }
           } else if (pid === "freebuff") {
             if (hasPooled || entry.connected) {
-              const enabledList = Array.isArray(entry.models) && entry.models.length > 0 ? entry.models : [];
-              const fallbackList =
-                Array.isArray(entry.allModels) && entry.allModels.length > 0
-                  ? entry.allModels
-                  : rawCatalog;
-              models = (enabledList.length > 0 ? enabledList : fallbackList).slice(0, 24);
+              const enabledList = Array.isArray(entry.models) ? entry.models : null;
+              if (enabledList) {
+                models = enabledList.slice(0, 24);
+              } else {
+                const fallbackList =
+                  Array.isArray(entry.allModels) && entry.allModels.length > 0
+                    ? entry.allModels
+                    : rawCatalog;
+                models = fallbackList.slice(0, 24);
+              }
+            }
+          } else if (pid === "chatgpt") {
+            if (hasPooled || entry.connected) {
+              models = Array.isArray(entry.models) ? entry.models : rawCatalog;
             }
           } else if (hasPooled || entry.connected) {
             models = rawCatalog;
