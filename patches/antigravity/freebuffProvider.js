@@ -326,6 +326,29 @@ function getDefaultFreebuffCliCredentialsPath() {
   return path.join(os.homedir(), ".config", "manicode", "credentials.json");
 }
 
+function writeFreebuffCliCredentials(
+  { apiKey, email = "", name = "", userId = "", fingerprintId = "", fingerprintHash = "" } = {},
+  credPath = null
+) {
+  const token = String(apiKey || "").trim();
+  if (!token) return null;
+  const targetPath = credPath || getDefaultFreebuffCliCredentialsPath();
+  const existing = readJsonOrNull(targetPath) || {};
+  const nextDefault = {
+    ...(userId ? { id: String(userId).trim() } : {}),
+    name: String(name || "").trim(),
+    email: String(email || "").trim(),
+    authToken: token,
+    ...(fingerprintId ? { fingerprintId: String(fingerprintId).trim() } : {}),
+    ...(fingerprintHash ? { fingerprintHash: String(fingerprintHash).trim() } : {}),
+  };
+  writeJsonAtomic0600(targetPath, {
+    ...existing,
+    default: nextDefault,
+  });
+  return targetPath;
+}
+
 function readFreebuffKeychainToken(credentialsPath, execFileSyncImpl = execFileSync) {
   if (!credentialsPath || typeof execFileSyncImpl !== "function") return "";
   try {
@@ -618,10 +641,14 @@ function createFreebuffProviderManager({
   now = () => Date.now(),
 } = {}) {
   const cfgDir = path.join(os.homedir(), ".config", "agentic-patches");
-  const resolvedStorePath = storePath || path.join(cfgDir, "freebuff-accounts.json");
+  const defaultStorePath = path.join(cfgDir, "freebuff-accounts.json");
+  const resolvedStorePath = storePath || defaultStorePath;
   const resolvedDeviceKeyPath = deviceKeyPath || path.join(cfgDir, "freebuff-device-key.json");
   const resolvedStatePath =
     statePath || path.join(path.dirname(resolvedStorePath), "freebuff-state.json");
+  // Never mutate the user's real ~/.config/manicode/credentials.json from isolated/test stores
+  // unless cliCredentialsPath was explicitly supplied.
+  const canWriteDefaultCliStore = Boolean(cliCredentialsPath) || path.resolve(resolvedStorePath) === path.resolve(defaultStorePath);
   const signer = new FreebuffDeviceSigner({ deviceKeyPath: resolvedDeviceKeyPath, fetchImpl, now });
   const catalogCacheByAccount = new Map();
   const usageCacheByAccount = new Map();
@@ -808,6 +835,55 @@ function createFreebuffProviderManager({
       cliManaged: true,
       credentialsSource: creds.source || "",
     };
+  }
+
+  function syncAccountToCliCredentials(acct, { fingerprintId = "", fingerprintHash = "" } = {}) {
+    if (!acct || !acct.apiKey || !canWriteDefaultCliStore) return null;
+    try {
+      const targetPath = writeFreebuffCliCredentials(
+        {
+          apiKey: acct.apiKey,
+          email: acct.email || "",
+          name: acct.name || "",
+          userId: acct.userId || "",
+          fingerprintId,
+          fingerprintHash,
+        },
+        cliCredentialsPath
+      );
+      cachedCliProbeAtMs = 0;
+      return targetPath;
+    } catch {
+      return null;
+    }
+  }
+
+  async function syncOAuthCredentials() {
+    const cliCreds = readFreebuffCliCredentials(cliCredentialsPath, { execFileSyncImpl });
+    if (cliCreds && cliCreds.apiKey) {
+      await Promise.allSettled([refreshCatalog(), fetchAllUsage({ force: true })]);
+      return { ok: true, direction: "cli->harness", state: listAccounts() };
+    }
+    const acct = getRawAccount("");
+    if (!acct || !acct.apiKey) {
+      return { ok: false, direction: "none", error: "No signed-in Freebuff account or CLI credentials found.", state: listAccounts() };
+    }
+    try {
+      const usage = await fetchUsage(acct.id, { force: true, allowCliFallback: false });
+      if (usage && !usage.authExpired) {
+        syncAccountToCliCredentials(acct);
+        return { ok: true, direction: "harness->cli", state: listAccounts() };
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        direction: "none",
+        error: err?.message || "Stored Freebuff token is invalid.",
+        statusCode: err?.statusCode || 401,
+        state: listAccounts(),
+      };
+    }
+    return { ok: false, direction: "none", error: "Stored Freebuff token is invalid.", state: listAccounts() };
   }
 
   function sanitizeAccount(acct, activeId) {
@@ -1058,6 +1134,12 @@ function createFreebuffProviderManager({
     const normalized = normalizeSessionUsage(raw, now());
     usageCacheByAccount.set(acct.id, normalized);
     lastGoodUsageByAccount.set(acct.id, normalized);
+    if (!acct.cliManaged && acct.apiKey && acct.email) {
+      const existingCli = readFreebuffCliCredentials(cliCredentialsPath, { execFileSyncImpl });
+      if (!existingCli || !existingCli.apiKey) {
+        syncAccountToCliCredentials(acct);
+      }
+    }
     savePersistedState();
     return normalized;
   }
@@ -1843,7 +1925,7 @@ function createFreebuffProviderManager({
     const data = await resp.json().catch(() => null);
     const user = data?.user && typeof data.user === "object" ? data.user : null;
     if (user?.authToken) {
-      addAccount({
+      const syncedAccount = {
         apiKey: String(user.authToken),
         email: String(user.email || ""),
         name: String(user.name || ""),
@@ -1852,6 +1934,13 @@ function createFreebuffProviderManager({
         baseUrl: activeLogin.baseUrl,
         authMode: "oauth",
         setActive: true,
+      };
+      addAccount(syncedAccount);
+      // Mirror the fresh OAuth session into the official CLI credentials store so
+      // Antigravity and `freebuff` share one login instead of requiring two sign-ins.
+      syncAccountToCliCredentials(syncedAccount, {
+        fingerprintId: activeLogin.fingerprintId,
+        fingerprintHash: activeLogin.fingerprintHash,
       });
       await Promise.allSettled([refreshCatalog(), fetchAllUsage({ force: true })]);
       activeLogin.status = "success";
@@ -1888,6 +1977,8 @@ function createFreebuffProviderManager({
     findMatchingModel,
     addAccount,
     importFromCliCredentials,
+    syncAccountToCliCredentials,
+    syncOAuthCredentials,
     setActiveAccount,
     setAccountInPool,
     removeAccount,
@@ -1955,6 +2046,7 @@ module.exports = {
   normalizeFreebuffTransport,
   getDefaultFreebuffCliCredentialsPath,
   readFreebuffCliCredentials,
+  writeFreebuffCliCredentials,
   detectFreebuffCli,
   FreebuffDeviceSigner,
   createFreebuffProviderManager,

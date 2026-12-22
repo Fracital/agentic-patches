@@ -1089,7 +1089,116 @@ test("accountProxy.js and live.js wire Freebuff transport toggle and post-sign-i
   const liveJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
   assert.match(proxyJs, /freebuffTransport:\s*"direct"/);
   assert.match(proxyJs, /\/_agy\/providers\/freebuff\/transport/);
+  assert.match(proxyJs, /\/_agy\/providers\/freebuff\/accounts\/sync-oauth/);
   assert.match(proxyJs, /fbMgr\.fetchAllUsage\(\{ force: true \}\)/);
   assert.match(liveJs, /data-agy-freebuff-transport/);
   assert.match(liveJs, /\/_agy\/providers\/freebuff\/transport/);
+});
+
+test("Freebuff pollBrowserLogin syncs fresh OAuth credentials to CLI store and syncOAuthCredentials refuses dead tokens", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-oauth-sync-"));
+  try {
+    const storePath = path.join(dir, "freebuff-accounts.json");
+    const deviceKeyPath = path.join(dir, "freebuff-device-key.json");
+    const credPath = path.join(dir, "credentials.json");
+    // Pre-populate an unrelated profile key to prove sync preserves it.
+    fs.writeFileSync(credPath, JSON.stringify({ otherProfile: { keep: true } }));
+
+    const mockFetch = async (url, init = {}) => {
+      if (url.endsWith(freebuff.FREEBUFF_LOGIN_CODE_PATH)) {
+        return new Response(
+          JSON.stringify({
+            loginUrl: "https://www.codebuff.com/login?auth_code=sync-test",
+            fingerprintHash: "fp-hash-sync",
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes(freebuff.FREEBUFF_LOGIN_STATUS_PATH)) {
+        return new Response(
+          JSON.stringify({
+            user: {
+              id: "usr-sync-1",
+              name: "Synced User",
+              email: "synced@example.com",
+              authToken: "tok-oauth-synced",
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_MODEL_CATALOG_PATH)) {
+        return new Response(
+          JSON.stringify({
+            fetchId: "fetch-sync-1",
+            rows: [{ key: "google/gemini-3.8-flash", handle: "fbm1.sync", displayName: "Gemini 3.8 Flash", availability: "always" }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_SESSION_PATH)) {
+        if (init.headers?.Authorization === "Bearer tok-dead") {
+          return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
+        }
+        return new Response(
+          JSON.stringify({
+            status: "active",
+            accessTier: "limited",
+            freebucks: {
+              daily: { limit: 20, spent: 3, remaining: 17, resetAt: "2026-12-23T05:00:00.000Z" },
+              wallet: { balance: 0 },
+              prices: { "google/gemini-3.8-flash": 0 },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const mgr = freebuff.createFreebuffProviderManager({
+      storePath,
+      deviceKeyPath,
+      cliCredentialsPath: credPath,
+      cliBinaryPath: "/usr/local/bin/freebuff",
+      fetchImpl: mockFetch,
+      execFileSyncImpl: () => "0.2.39\n",
+    });
+
+    await mgr.startBrowserLogin();
+    const poll = await mgr.pollBrowserLogin();
+    assert.equal(poll.status, "success");
+    assert.equal(poll.state.cli.signedIn, true);
+    assert.equal(poll.state.cli.email, "synced@example.com");
+    assert.equal(poll.state.accounts[0].usage.daily.remaining, 17);
+
+    const written = JSON.parse(fs.readFileSync(credPath, "utf8"));
+    assert.equal(written.otherProfile.keep, true);
+    assert.equal(written.default.authToken, "tok-oauth-synced");
+    assert.equal(written.default.email, "synced@example.com");
+    assert.equal(written.default.fingerprintHash, "fp-hash-sync");
+    assert.equal(fs.statSync(credPath).mode & 0o777, 0o600);
+
+    // Separate manager with a dead token and no CLI credentials must refuse to write dead token to CLI store.
+    const deadDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-dead-sync-"));
+    try {
+      const deadCredPath = path.join(deadDir, "credentials.json");
+      const deadMgr = freebuff.createFreebuffProviderManager({
+        storePath: path.join(deadDir, "freebuff-accounts.json"),
+        deviceKeyPath: path.join(deadDir, "freebuff-device-key.json"),
+        cliCredentialsPath: deadCredPath,
+        fetchImpl: mockFetch,
+        execFileSyncImpl: () => "0.2.39\n",
+      });
+      deadMgr.addAccount({ apiKey: "tok-dead", email: "dead@example.com", setActive: true });
+      const syncRes = await deadMgr.syncOAuthCredentials();
+      assert.equal(syncRes.ok, false);
+      assert.equal(fs.existsSync(deadCredPath), false);
+    } finally {
+      fs.rmSync(deadDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

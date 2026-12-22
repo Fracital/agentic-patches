@@ -6353,6 +6353,12 @@ class AccountProxyManager {
         sendJson(200, this.buildProvidersStatePayload());
         return;
       }
+      if (earlyPath === "/_agy/providers/freebuff/accounts/sync-oauth" && req.method === "POST") {
+        const fbMgr = this.getFreebuffProviderManager();
+        const result = await fbMgr.syncOAuthCredentials();
+        sendJson(200, { ...result, ...this.buildProvidersStatePayload() });
+        return;
+      }
       if (earlyPath === "/_agy/providers/freebuff/accounts/add-key" && req.method === "POST") {
         const fbMgr = this.getFreebuffProviderManager();
         const apiKey = String(body.apiKey || body.token || "").trim();
