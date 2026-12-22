@@ -10293,6 +10293,42 @@ function createOpencodeProviderManager({
   };
 }
 
+function isOpencodeFreeUsageLimitError(status, errText) {
+  const code = Number(status) || 0;
+  if (code !== 429 && code !== 403) return false;
+  const text = String(errText || "");
+  return /FreeUsageLimitError/i.test(text) || /Free usage limit reached/i.test(text);
+}
+
+function extractOpencodeErrorMessage(errText) {
+  const raw = String(errText || "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = JSON.parse(raw);
+    const msg = parsed?.error?.message || parsed?.message;
+    if (typeof msg === "string" && msg.trim()) return msg.trim();
+  } catch {}
+  return raw;
+}
+
+function parseOpencodeRetryAfterSec(headerValue, nowMs = Date.now()) {
+  if (typeof headerValue !== "string" || !headerValue.trim()) return 0;
+  const raw = headerValue.trim();
+  const asNum = Number(raw);
+  if (Number.isFinite(asNum) && asNum > 0) return Math.ceil(asNum);
+  const asDate = Date.parse(raw);
+  if (Number.isFinite(asDate) && asDate > nowMs) return Math.ceil((asDate - nowMs) / 1000);
+  return 0;
+}
+
+function formatOpencodeRetryWait(retryAfterSec) {
+  const sec = Number(retryAfterSec) || 0;
+  if (sec <= 0) return "";
+  if (sec < 90) return ` (retry after ~${sec}s)`;
+  const min = Math.ceil(sec / 60);
+  return ` (retry after ~${min}m)`;
+}
+
 async function handleOpencodeProxyRequest({
   reqUrl,
   reqBody,
@@ -10480,21 +10516,86 @@ async function handleOpencodeProxyRequest({
   if (!upstreamResp.ok) {
     const errText = lastErrText;
     cleanupListeners();
+    const rawRetryAfter = upstreamResp.headers?.get?.("retry-after") || "";
+    const retryAfterMs = parseRetryAfterMs(rawRetryAfter);
+    const retryAfterSec = parseOpencodeRetryAfterSec(rawRetryAfter);
+    const freeLimitHit = isOpencodeFreeUsageLimitError(upstreamResp.status, errText);
+    const upstreamStatus = upstreamResp.status || 502;
     if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(upstreamResp.status)) {
-      const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "");
       return {
         statusCode: upstreamResp.status,
         retryable: true,
+        freeUsageLimit: freeLimitHit,
         retryAfterMs,
-        error: `OpenCode upstream returned HTTP ${upstreamResp.status}`,
+        error: freeLimitHit
+          ? `OpenCode free usage limit reached (HTTP ${upstreamStatus}, FreeUsageLimitError) for ${resolvedModelId}${formatOpencodeRetryWait(retryAfterSec)}.`
+          : `OpenCode upstream returned HTTP ${upstreamResp.status}`,
         detail: errText.slice(0, 600),
       };
     }
-    const status = upstreamResp.status || 502;
+    if (freeLimitHit) {
+      const waitLabel = formatOpencodeRetryWait(retryAfterSec);
+      const upstreamMsg = extractOpencodeErrorMessage(errText);
+      const errMsg = `OpenCode free usage limit reached (HTTP ${upstreamStatus}, FreeUsageLimitError) for ${resolvedModelId}${waitLabel}. Add an OpenCode API key or OpenCode Go in Settings -> Accounts, or switch to another model.${upstreamMsg ? ` Upstream: ${upstreamMsg}` : ""}`;
+      const ev = emitDebugError({
+        statusCode: upstreamStatus,
+        code: "FREE_USAGE_LIMIT_ERROR",
+        error: errMsg,
+        detail: errText.slice(0, 600),
+        phase: "fatal",
+        attempt,
+        retryable: false,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        const headers = {
+          "Content-Type": "application/json",
+          ...(retryAfterSec > 0 ? { "Retry-After": String(retryAfterSec) } : {}),
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        };
+        // Return 403 PERMISSION_DENIED instead of raw 429 so Antigravity's language_server
+        // does not spin 9/9 exponential backoff retries on an exhausted free-tier limit.
+        res.writeHead(403, headers);
+        res.end(
+          JSON.stringify({
+            error: {
+              code: 403,
+              status: "PERMISSION_DENIED",
+              message: errMsg,
+              details: [
+                {
+                  "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                  reason: "FREE_USAGE_LIMIT_EXHAUSTED",
+                  metadata: {
+                    upstreamStatus: String(upstreamStatus),
+                    errorType: "FreeUsageLimitError",
+                    model: resolvedModelId,
+                    ...(retryAfterSec > 0 ? { retryAfterSeconds: String(retryAfterSec) } : {}),
+                  },
+                },
+              ],
+            },
+            errorType: "FreeUsageLimitError",
+            upstreamStatus,
+            retryable: false,
+            ...(retryAfterSec > 0 ? { retryAfterSec } : {}),
+            detail: errText.slice(0, 600),
+          })
+        );
+      }
+      return {
+        statusCode: 403,
+        upstreamStatus,
+        freeUsageLimit: true,
+        retryable: false,
+        retryAfterMs,
+        error: errMsg,
+        detail: errText.slice(0, 600),
+      };
+    }
     const errMsg = `OpenCode upstream returned HTTP ${upstreamResp.status}`;
     const ev = emitDebugError({
-      statusCode: status,
-      code: `HTTP_${status}`,
+      statusCode: upstreamStatus,
+      code: `HTTP_${upstreamStatus}`,
       error: errMsg,
       detail: errText.slice(0, 600),
       phase: "fatal",
@@ -10502,13 +10603,14 @@ async function handleOpencodeProxyRequest({
       retryable: false,
     });
     if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-      res.writeHead(status, {
+      res.writeHead(upstreamStatus, {
         "Content-Type": "application/json",
+        ...(retryAfterSec > 0 ? { "Retry-After": String(retryAfterSec) } : {}),
         ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
       });
       res.end(JSON.stringify({ error: errMsg, detail: errText.slice(0, 600) }));
     }
-    return { statusCode: status, error: errMsg, detail: errText.slice(0, 600) };
+    return { statusCode: upstreamStatus, retryAfterMs, error: errMsg, detail: errText.slice(0, 600) };
   }
 
   const toolNameSanitizer = upstreamBody?.__toolNameMap || null;
@@ -10791,6 +10893,8 @@ module.exports = {
   getOpencodeFreeModels,
   readOpencodeCliAuth,
   createOpencodeProviderManager,
+  isOpencodeFreeUsageLimitError,
+  extractOpencodeErrorMessage,
   handleOpencodeProxyRequest,
   handleFreebuffProxyRequest,
 };

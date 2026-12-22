@@ -621,3 +621,84 @@ test("fetchLiveOpencodeZenModelIds filters retired OpenCode Zen models from snap
     );
   });
 });
+
+test("handleOpencodeProxyRequest maps HTTP 429 FreeUsageLimitError to non-retryable 403 PERMISSION_DENIED with Retry-After", async () => {
+  const freeLimitBody = JSON.stringify({
+    type: "error",
+    error: {
+      type: "FreeUsageLimitError",
+      message: "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going.",
+    },
+  });
+  const debugEvents = [];
+  const res = createMockRes();
+  const result = await personaMod.handleOpencodeProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqObj: { contents: [{ role: "user", parts: [{ text: "hi" }] }] },
+    persona: null,
+    modelId: "deepseek-v4.1-flash-free",
+    catalogEntry: {
+      id: "deepseek-v4.1-flash-free",
+      isFree: true,
+      protocol: "openai",
+      apiBase: "https://opencode.ai/inference/openai/v1",
+    },
+    apiKey: "public",
+    res,
+    fetchImpl: async () =>
+      new Response(freeLimitBody, {
+        status: 429,
+        headers: { "content-type": "application/json", "retry-after": "3922" },
+      }),
+    onDebugError: (ev) => {
+      debugEvents.push(ev);
+      return { id: "err_test_free_limit" };
+    },
+  });
+
+  assert.equal(result.statusCode, 403);
+  assert.equal(result.upstreamStatus, 429);
+  assert.equal(result.freeUsageLimit, true);
+  assert.equal(result.retryable, false);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.headers["Retry-After"], "3922");
+  assert.equal(res.headers["X-Agy-Debug-Error-Id"], "err_test_free_limit");
+  const parsed = res.getJson();
+  assert.equal(parsed.error.code, 403);
+  assert.equal(parsed.error.status, "PERMISSION_DENIED");
+  assert.equal(parsed.error.details[0].reason, "FREE_USAGE_LIMIT_EXHAUSTED");
+  assert.equal(parsed.errorType, "FreeUsageLimitError");
+  assert.equal(parsed.upstreamStatus, 429);
+  assert.equal(parsed.retryable, false);
+  assert.equal(parsed.retryAfterSec, 3922);
+  assert.match(parsed.error.message, /FreeUsageLimitError/);
+  assert.match(parsed.error.message, /retry after ~66m/);
+  assert.equal(debugEvents.length, 1);
+  assert.equal(debugEvents[0].code, "FREE_USAGE_LIMIT_ERROR");
+  assert.equal(debugEvents[0].retryable, false);
+
+  // Regular rate limit (non-FreeUsageLimitError) remains HTTP 429 with Retry-After forwarded.
+  const res429 = createMockRes();
+  const r429 = await personaMod.handleOpencodeProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqObj: { contents: [{ role: "user", parts: [{ text: "hi" }] }] },
+    persona: null,
+    modelId: "deepseek-v4.1-flash-free",
+    catalogEntry: {
+      id: "deepseek-v4.1-flash-free",
+      isFree: true,
+      protocol: "openai",
+      apiBase: "https://opencode.ai/inference/openai/v1",
+    },
+    apiKey: "sk-test",
+    res: res429,
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ error: { message: "Too many requests" } }), {
+        status: 429,
+        headers: { "content-type": "application/json", "retry-after": "5" },
+      }),
+  });
+  assert.equal(r429.statusCode, 429);
+  assert.equal(res429.statusCode, 429);
+  assert.equal(res429.headers["Retry-After"], "5");
+});
