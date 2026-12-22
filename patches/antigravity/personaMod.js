@@ -7404,20 +7404,31 @@ function createGenericProviderManager({
           // because Google's Antigravity OAuth token receives 403 ACCESS_TOKEN_SCOPE_INSUFFICIENT
           // on generativelanguage.googleapis.com/v1beta/models.
           const ccUrl = `${String(cloudCodeUpstream || "https://daily-cloudcode-pa.googleapis.com").replace(/\/+$/, "")}/v1internal:fetchAvailableModels`;
-          const fetchOpts = {
-            method: "POST",
-            headers: {
+          const makeFetchOpts = (includeTrack) => {
+            const headers = {
               "Content-Type": "application/json",
               "User-Agent": userAgent || "antigravity/1.1.0 linux/x64",
-              "X-Aicode-Account-Track": "consumer",
               Authorization: `Bearer ${acct.accessToken}`,
-            },
-            body: "{}",
+            };
+            if (includeTrack) {
+              headers["X-Aicode-Account-Track"] = "consumer";
+            }
+            const opts = {
+              method: "POST",
+              headers,
+              body: "{}",
+            };
+            if (typeof AbortSignal?.timeout === "function") {
+              opts.signal = AbortSignal.timeout(10_000);
+            }
+            return opts;
           };
-          if (typeof AbortSignal?.timeout === "function") {
-            fetchOpts.signal = AbortSignal.timeout(10_000);
+          let resp = await fetchImpl(ccUrl, makeFetchOpts(true));
+          if (resp.status === 403) {
+            // Some Google OAuth accounts reject X-Aicode-Account-Track: consumer with 403
+            // PERMISSION_DENIED on v1internal:fetchAvailableModels; retry once without it.
+            resp = await fetchImpl(ccUrl, makeFetchOpts(false));
           }
-          const resp = await fetchImpl(ccUrl, fetchOpts);
           if (resp.ok) {
             const data = await resp.json();
             const modelsObj = data && typeof data.models === "object" ? data.models : {};

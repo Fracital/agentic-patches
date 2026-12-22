@@ -214,3 +214,51 @@ test("personaMod createAiStudioProviderManager tracks catalogError on HTTP 403 a
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("personaMod createAiStudioProviderManager retries without X-Aicode-Account-Track on HTTP 403", async () => {
+  const personaMod = require(PERSONA_PATH);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ais-track-retry-"));
+  const storePath = path.join(tmpDir, "aistudio-accounts.json");
+  const seenTracks = [];
+  try {
+    const mgr = personaMod.createAiStudioProviderManager({
+      storePath,
+      fetchImpl: async (_url, opts) => {
+        const track = opts?.headers?.["X-Aicode-Account-Track"];
+        seenTracks.push(track ?? null);
+        if (track === "consumer") {
+          return {
+            ok: false,
+            status: 403,
+            text: async () => JSON.stringify({ error: { message: "The caller does not have permission" } }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            models: {
+              "gemini-2.5-flash": { displayName: "Gemini 2.5 Flash", modelProvider: "MODEL_PROVIDER_GOOGLE" },
+              "gemini-3-flash": { displayName: "Gemini 3 Flash", modelProvider: "MODEL_PROVIDER_GOOGLE" },
+            },
+          }),
+        };
+      },
+    });
+    mgr.addOAuthAccount({
+      email: "test@example.com",
+      accessToken: "ya29.test",
+      refreshToken: "1//test",
+    });
+
+    await mgr.refreshModels();
+    const state = mgr.listAccounts();
+    assert.deepEqual(seenTracks, ["consumer", null]);
+    assert.equal(state.connected, true);
+    assert.equal(state.catalog.length, 2);
+    assert.equal(state.catalogError, undefined);
+    assert.equal(state.catalogErrorStatus, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
