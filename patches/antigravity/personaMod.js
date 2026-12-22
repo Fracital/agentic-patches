@@ -162,9 +162,114 @@ function isCoordinatorToolAllowed(toolName) {
   return Boolean(rawName && KALI_NEON_ALLOWED_TOOLS.has(rawName));
 }
 
-function filterOutgoingPartsForCoordinator(parts, coordinatorOnly) {
-  if (!coordinatorOnly || !Array.isArray(parts) || parts.length === 0) return parts;
-  return parts.filter((part) => !(part && part.functionCall && !isCoordinatorToolAllowed(part.functionCall.name)));
+const DEFAULT_SWARM_MAX_FANOUT = 6;
+const MIN_SWARM_MAX_FANOUT = 1;
+const MAX_SWARM_MAX_FANOUT = 16;
+
+function resolveSwarmMaxFanout(explicitLimit = null) {
+  const candidates = [explicitLimit, process.env.AGY_SWARM_MAX_FANOUT];
+  for (const raw of candidates) {
+    if (raw === null || raw === undefined || raw === "") continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 1) {
+      return Math.max(MIN_SWARM_MAX_FANOUT, Math.min(MAX_SWARM_MAX_FANOUT, Math.floor(n)));
+    }
+  }
+  return DEFAULT_SWARM_MAX_FANOUT;
+}
+
+// Cap swarm{action:"add"} fanout (both per-call n/tasks and total spawns in one turn)
+// so a joint rotation or builder spurt cannot spawn hundreds of workers at once.
+function clampSwarmFanoutParts(parts, opts = null) {
+  if (!Array.isArray(parts) || parts.length === 0) return parts;
+  const maxFanout = resolveSwarmMaxFanout(opts?.maxFanout);
+  const budget =
+    opts && opts.budget && typeof opts.budget === "object"
+      ? opts.budget
+      : { remaining: maxFanout, maxFanout, clamped: 0, dropped: 0 };
+  if (typeof budget.remaining !== "number" || !Number.isFinite(budget.remaining)) {
+    budget.remaining = maxFanout;
+  }
+
+  let changed = false;
+  const out = [];
+  for (const part of parts) {
+    const fc = part && (part.functionCall || part.function_call);
+    const fcKey = part && part.functionCall ? "functionCall" : part && part.function_call ? "function_call" : "";
+    const toolName = fc && fc.name ? String(fc.name).replace(/^[^:]+:/, "").trim().toLowerCase() : "";
+    const args = fc && fc.args && typeof fc.args === "object" && !Array.isArray(fc.args) ? fc.args : null;
+    const action = args ? String(args.action || "").trim().toLowerCase() : "";
+    if (toolName !== "swarm" || action !== "add") {
+      out.push(part);
+      continue;
+    }
+
+    if (budget.remaining <= 0) {
+      budget.dropped = (budget.dropped || 0) + 1;
+      changed = true;
+      continue;
+    }
+
+    if (Array.isArray(args.tasks) && args.tasks.length > 0) {
+      if (args.tasks.length > budget.remaining) {
+        const sliced = args.tasks.slice(0, budget.remaining);
+        budget.clamped = (budget.clamped || 0) + (args.tasks.length - sliced.length);
+        budget.remaining = 0;
+        changed = true;
+        out.push({
+          ...part,
+          [fcKey]: {
+            ...fc,
+            args: {
+              ...args,
+              tasks: sliced,
+            },
+          },
+        });
+      } else {
+        budget.remaining = Math.max(0, budget.remaining - args.tasks.length);
+        out.push(part);
+      }
+      continue;
+    }
+
+    const reqN = Number(args.n);
+    if (Number.isFinite(reqN) && reqN > 1) {
+      const floored = Math.floor(reqN);
+      if (floored > budget.remaining) {
+        const capped = Math.max(1, budget.remaining);
+        budget.clamped = (budget.clamped || 0) + (floored - capped);
+        budget.remaining = 0;
+        changed = true;
+        out.push({
+          ...part,
+          [fcKey]: {
+            ...fc,
+            args: {
+              ...args,
+              n: capped,
+            },
+          },
+        });
+      } else {
+        budget.remaining = Math.max(0, budget.remaining - floored);
+        out.push(part);
+      }
+      continue;
+    }
+
+    budget.remaining = Math.max(0, budget.remaining - 1);
+    out.push(part);
+  }
+  return changed ? out : parts;
+}
+
+function filterOutgoingPartsForCoordinator(parts, coordinatorOnly, opts = null) {
+  if (!Array.isArray(parts) || parts.length === 0) return parts;
+  const filtered = coordinatorOnly
+    ? parts.filter((part) => !(part && part.functionCall && !isCoordinatorToolAllowed(part.functionCall.name)))
+    : parts;
+  return clampSwarmFanoutParts(filtered, opts);
 }
 
 function appendKaliBrowserAddendum(systemText) {
@@ -9002,6 +9107,11 @@ module.exports = {
   scrubRefusingSubagentOutputs,
   makeGeminiSseFrame,
   filterCoordinatorTools,
+  DEFAULT_SWARM_MAX_FANOUT,
+  MIN_SWARM_MAX_FANOUT,
+  MAX_SWARM_MAX_FANOUT,
+  resolveSwarmMaxFanout,
+  clampSwarmFanoutParts,
   filterOutgoingPartsForCoordinator,
   buildMainWorkerContextBlock,
   composeMainWorkerBrief,

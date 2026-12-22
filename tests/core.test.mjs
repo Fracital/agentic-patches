@@ -17,6 +17,7 @@ import {
   patchRemoteBootstrapJs,
   patchRemoteManagerJs,
   patchRemoteProtocolJs,
+  readAsar,
   REMOTE_BOOTSTRAP_MARKER,
   REMOTE_MANAGER_MARKER,
   restoreAsarPatch,
@@ -362,7 +363,7 @@ test("live.js and live.css include Darcy Reed, Accounts tab, and setup modal cle
   assert.doesNotMatch(liveCss, /body > \*:not\(#agy-fx-bg-host\)/);
   assert.doesNotMatch(liveCss, /#agy-appearance-modal-backdrop/);
   assert.doesNotMatch(liveJs, /\bSETTINGS_VIEW_ID\b/);
-  assert.doesNotMatch(liveJs, /AIza\.\.\./);
+  assert.doesNotMatch(liveJs, /AIza[0-9A-Za-z_-]{20,}/);
   assert.doesNotMatch(liveJs, /signInAiStudioWeb/);
   assert.doesNotMatch(liveJs, /signInChatGptWeb/);
   assert.match(liveJs, /agy-bg-preview/);
@@ -1309,12 +1310,17 @@ test("mergeAvailableModelsQuota reports best pooled quota so agent does not pani
 test("suspended account detection works cleanly", () => {
   const { isSuspendedAccountResponse } = require("../patches/antigravity/accountProxy.js");
   assert.equal(isSuspendedAccountResponse(403, '{"error":{"status":"PERMISSION_DENIED","message":"Account suspended"}}'), true);
-  assert.equal(isSuspendedAccountResponse(400, "User is not eligible for Cloud Code"), true);
+  assert.equal(isSuspendedAccountResponse(403, '{"error":{"reason":"ACCOUNT_SUSPENDED"}}'), true);
+  assert.equal(isSuspendedAccountResponse(400, "User is not eligible for Cloud Code"), false);
+  assert.equal(
+    isSuspendedAccountResponse(403, '{"error":{"reason":"SUBSCRIPTION_REQUIRED","message":"not eligible for valid license"}}'),
+    false
+  );
   assert.equal(isSuspendedAccountResponse(200, "ok"), false);
   assert.equal(isSuspendedAccountResponse(429, "RESOURCE_EXHAUSTED"), false);
   const liveJs = fs.readFileSync(path.resolve("patches/antigravity/live.js"), "utf8");
   assert.ok(liveJs.includes("__agyAllowManualSignIn"));
-  assert.doesNotMatch(liveJs, /AIza\.\.\./);
+  assert.doesNotMatch(liveJs, /AIza[0-9A-Za-z_-]{20,}/);
 });
 
 test("live proxy switchProfile skips ~/.gemini token rewrite and RemoteSyncClient refuses direct dial without socksPort", async () => {
@@ -1423,7 +1429,8 @@ test("Darcy popover cleanup, Add Account modal, Settings Models browser button, 
 
   assert.match(liveJs, /function openAddAccountModal/);
   assert.doesNotMatch(liveJs, /window\.location\.assign\("\/onboarding"\)/);
-  assert.match(liveJs, /Add account to pool/);
+  assert.match(liveJs, /Sign in with Gemini/);
+  assert.match(liveJs, /Sign in with MiniMax/);
   assert.doesNotMatch(liveJs, /\+ Add AI Studio/);
   assert.doesNotMatch(liveJs, /\+ Add ChatGPT/);
   assert.doesNotMatch(liveJs, /\+ Add Claude \(Claude Desktop\)/);
@@ -1432,7 +1439,8 @@ test("Darcy popover cleanup, Add Account modal, Settings Models browser button, 
   assert.match(customPatches, /agy-account:launchClaudeDesktop/);
   assert.match(liveCss, /--body-background:\s*transparent\s*!important/);
   assert.match(liveCss, /--shell-canvas:\s*transparent\s*!important/);
-  assert.match(liveJs, /saveClaudeDesktopProfile/);
+  assert.match(liveJs, /signInAntigravityGoogle/);
+  assert.match(liveJs, /\/_agy\/persona\/minimax\/login\/start/);
   assert.match(liveJs, /function maskNativeGreetings/);
   assert.match(liveJs, /neonModelLock/);
 
@@ -3213,17 +3221,29 @@ test("accountProxy gates synthetic ChatGPT/Claude/AI Studio models behind modelH
     assert.equal(fetchHit.track, "consumer");
     assert.equal(fetchHit.auth, "Bearer ya29.real-ding-token");
 
-    // When Google fetchAvailableModels returns 403 and mods are OFF, proxy must NOT synthesize fake ChatGPT models
+    // When Google fetchAvailableModels returns 403 and mods are OFF, proxy masks 403 (serves last-good
+    // fallback or empty catalog so the app never signs out) and must NOT synthesize fake ChatGPT models.
     failModels = true;
     mgr.availableModelsCache = null;
+    const resFallback = await fetch(`http://127.0.0.1:${info.cloudCodePort}/v1internal:fetchAvailableModels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": "curl/8.14.1" },
+      body: "{}",
+    });
+    assert.equal(resFallback.status, 200, "per-account 403 must be masked via last-good fallback so the app never signs out");
+    assert.equal(resFallback.headers.get("x-agy-models-cache"), "fallback");
+    const fallbackBody = await resFallback.json();
+    assert.equal(Object.keys(fallbackBody.models || {}).some((k) => /^gpt-/i.test(k)), false);
+
+    mgr.lastGoodAvailableModels = null;
     const resFail = await fetch(`http://127.0.0.1:${info.cloudCodePort}/v1internal:fetchAvailableModels`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "User-Agent": "curl/8.14.1" },
       body: "{}",
     });
-    assert.equal(resFail.status, 429, "per-account 403 must be masked so the app never signs the user out");
+    assert.equal(resFail.status, 200, "per-account 403 must still be masked with empty models when no fallback exists");
     const failBody = await resFail.json();
-    assert.equal(failBody.models, undefined);
+    assert.deepEqual(failBody.models, {});
   } finally {
     if (mgr) await mgr.stop().catch(() => {});
     if (fakeUpstream) await new Promise((resolve) => fakeUpstream.close(resolve));
@@ -3478,13 +3498,15 @@ test("neonModelLock locks picker to Orchestrator, Gemini Neon Medium/Low, and Cl
   assert.ok(locked.models["claude-sonnet-5-5-medium"]);
   assert.ok(locked.models["claude-sonnet-5-5-low"]);
   assert.ok(locked.models["gemini-4-orchestrator-medium"]);
+  assert.ok(locked.models["gemini-4-orchestrator-high"]);
+  assert.notEqual(locked.models["gemini-4-orchestrator-high"].isInternal, true, "non-Helium orchestrators stay visible under neonModelLock");
+  assert.equal(locked.models["gemini-4-orchestrator-high"].isRecommended, false);
   assert.ok(locked.models["gemini-4-hydrogen-tiered-high"], "tiered orchestrator helper model must be preserved");
   assert.ok(locked.models["gemini-3-flash"], "utility models must be preserved");
   assert.ok(locked.models["gemini-nano-banana-3"], "image generation models must be preserved");
   for (const blockedId of [
     "gemini-4-neon-high",
     "gemini-4-neon-xhigh",
-    "gemini-4-orchestrator-high",
     "gemini-4-carbon-medium",
     "claude-sonnet-5-5-high",
     "claude-opus-5-5-high",
@@ -3498,6 +3520,7 @@ test("neonModelLock locks picker to Orchestrator, Gemini Neon Medium/Low, and Cl
   assert.deepEqual(locked.agentModelSorts[0].groups[0].modelIds, [
     "gemini-4-neon-medium",
     "gemini-4-orchestrator-medium",
+    "gemini-4-orchestrator-high",
     "gemini-4-neon-low",
     "claude-sonnet-5-5-medium",
     "claude-sonnet-5-5-low",
@@ -3700,7 +3723,7 @@ test("account switcher UI wires rows, rings, auto-switch and the full Accounts t
     assert.ok(js.includes(needle), `live.js has ${needle}`);
   }
   assert.match(js, /window\.confirm\(/);
-  assert.match(js, /toggle\.disabled = suspended/);
+  assert.match(js, /toggle\.disabled = inPool \? !canDisable : !canEnable;/);
   // Auto-switch is in the dropdown header and in the Accounts view, both via the bridge
   assert.match(js, /menuHead\.className = "agy-menu-compact-head"/);
   assert.match(js, /autoRow\.appendChild\(buildAutoSwitchControl/);
@@ -3839,21 +3862,24 @@ test("autoSwitch=false never fails over to another account and never relays 403 
   await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
   try {
     mgr.setAutoSwitch(false);
-    const hit = () =>
+    const hit = (model = "gemini-4-neon-medium") =>
       fetch(`http://127.0.0.1:${proxy.address().port}/v1internal:streamGenerateContent?alt=sse`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: "{}",
+        body: JSON.stringify({ model }),
       });
-    const r429 = await hit();
+    const r429 = await hit("gemini-4-neon-medium");
     await r429.arrayBuffer();
+    assert.equal(r429.status, 429);
     assert.deepEqual([...new Set(seen)], ["Bearer ya29.token-a"], "only the selected account is used");
     assert.equal(mgr.activeProfileOverride, "acct-a", "active account is not switched away");
     mode = "403";
-    const r403 = await hit();
+    // Use a sibling model not in per-model cooldown from the 429 above so upstream 403 is actually exercised.
+    const r403 = await hit("gemini-4-neon-low");
     await r403.arrayBuffer();
     assert.notEqual(r403.status, 403, "403 is never relayed to the app");
     assert.notEqual(r403.status, 401);
+    assert.equal(seen.length, 2, "upstream 403 path was exercised on selected account only");
     assert.deepEqual([...new Set(seen)], ["Bearer ya29.token-a"], "still no failover after 403");
   } finally {
     await new Promise((r) => proxy.close(r));
@@ -3874,6 +3900,9 @@ test("fetchAvailableModels caches without blocking on quota fan-out and switchPr
         JSON.stringify({
           models: {
             "gemini-4-neon-medium": { displayName: "Gemini 4 Neon (Medium)" },
+            "gemini-4-helium-medium": { displayName: "Gemini 4 Helium (Medium)" },
+            "claude-sonnet-5-5-medium": { displayName: "Claude Sonnet 5.5 (Medium)" },
+            "gemini-pro-orchestrator-neon": { displayName: "Orchestrator (Neon)" },
           },
         })
       );
@@ -3948,15 +3977,16 @@ test("RemoteSyncClient rediscovers hub port after SOCKS5 reply code 5 or ESOCKS5
   const client = new RemoteSyncClient({
     destination: "devbox",
     socksPort: 1080,
+    cachePath: null,
     hubInfo: { port: 31111, token: "old-tok" },
     discoverFn: async () => {
       discoverCalls += 1;
       return { port: 29414, token: "new-tok" };
     },
   });
-  let attempts = 0;
+  const seenCalls = [];
   client.performHttpJson = async (hub, method, reqPath) => {
-    attempts += 1;
+    seenCalls.push({ port: hub.port, reqPath });
     if (hub.port === 31111) {
       const err = new Error("SOCKS5 CONNECT failed with reply code 5");
       err.code = "ESOCKS5";
@@ -3967,21 +3997,29 @@ test("RemoteSyncClient rediscovers hub port after SOCKS5 reply code 5 or ESOCKS5
   const res = await client.requestJson("GET", "/account/status");
   assert.equal(res.ok, true);
   assert.equal(res.port, 29414);
-  assert.equal(attempts, 2);
+  assert.deepEqual(seenCalls, [
+    { port: 31111, reqPath: "/account/status" },
+    { port: 31111, reqPath: "/sync/state" },
+    { port: 29414, reqPath: "/account/status" },
+  ]);
   assert.equal(discoverCalls, 1);
 });
 
-test("third-party 5h usage limit 429 retries automatically on gemini-4-neon-medium without global cooldown poisoning", async () => {
+test("third-party 5h usage limit 429 rotates to another account for same model and stays sticky when all exhausted without global cooldown poisoning", async () => {
   const { mgr, restore } = makeTwoAccountProxy("agy-3p-fallback-");
-  await mgr.disableProfile("acct-b");
-  const seenModels = [];
+  const prevCfgDir = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  const cfgDir = makeTempDir("agy-3p-cfg-");
+  process.env.AGENTIC_PATCHES_CONFIG_DIR = cfgDir;
+  let blockSecondAccount = false;
+  const seen = [];
   const upstream = http.createServer((req, res) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
       const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-      seenModels.push(parsed.model);
-      if (parsed.model === "claude-sonnet-5-5-medium") {
+      const auth = req.headers.authorization || "";
+      seen.push({ auth, model: parsed.model });
+      if (parsed.model === "claude-sonnet-5-5-medium" && (auth === "Bearer ya29.token-a" || blockSecondAccount)) {
         res.writeHead(429, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
@@ -3996,7 +4034,7 @@ test("third-party 5h usage limit 429 retries automatically on gemini-4-neon-medi
         return;
       }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, model: parsed.model }));
+      res.end(JSON.stringify({ ok: true, model: parsed.model, auth }));
     });
   });
   await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
@@ -4005,17 +4043,46 @@ test("third-party 5h usage limit 429 retries automatically on gemini-4-neon-medi
   });
   await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
   try {
-    const resp = await fetch(`http://127.0.0.1:${proxy.address().port}/v1internal:streamGenerateContent?alt=sse`, {
+    // 1. With another account available, 5h third-party 429 rotates to acct-b on the SAME model without global cooldown poisoning.
+    const respRotate = await fetch(`http://127.0.0.1:${proxy.address().port}/v1internal:streamGenerateContent?alt=sse`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: "claude-sonnet-5-5-medium" }),
     });
-    assert.equal(resp.status, 200);
-    const body = await resp.json();
-    assert.equal(body.model, "gemini-4-neon-medium");
-    assert.deepEqual(seenModels, ["claude-sonnet-5-5-medium", "gemini-4-neon-medium"]);
-    assert.equal(mgr.getCooldownUntil("acct-a"), 0, "third-party limit must not put account in Gemini cooldown");
+    assert.equal(respRotate.status, 200);
+    const bodyRotate = await respRotate.json();
+    assert.equal(bodyRotate.model, "claude-sonnet-5-5-medium");
+    assert.equal(bodyRotate.auth, "Bearer ya29.token-b");
+    assert.deepEqual(seen, [
+      { auth: "Bearer ya29.token-a", model: "claude-sonnet-5-5-medium" },
+      { auth: "Bearer ya29.token-b", model: "claude-sonnet-5-5-medium" },
+    ]);
+    assert.equal(mgr.getCooldownUntil("acct-a"), 0, "third-party limit must not put acct-a in global Gemini cooldown");
+    assert.ok(
+      mgr.getModelCooldownUntil("acct-a", "claude-sonnet-5-5-medium") > Date.now() + 25 * 60_000,
+      "third-party limit must record per-model cooldown on acct-a"
+    );
+
+    // 2. When the remaining account also hits 5h third-party 429 with default sticky config, do not silently swap to Gemini.
+    blockSecondAccount = true;
+    const respExhausted = await fetch(`http://127.0.0.1:${proxy.address().port}/v1internal:streamGenerateContent?alt=sse`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "claude-sonnet-5-5-medium" }),
+    });
+    assert.equal(respExhausted.status, 429);
+    const bodyExhausted = await respExhausted.json();
+    assert.equal(bodyExhausted.model, "claude-sonnet-5-5-medium");
+    assert.equal(seen.some((entry) => entry.model !== "claude-sonnet-5-5-medium"), false, "selected model must remain sticky");
+    assert.equal(mgr.getCooldownUntil("acct-b"), 0, "third-party limit must not put acct-b in global Gemini cooldown");
+    assert.ok(
+      mgr.getModelCooldownUntil("acct-b", "claude-sonnet-5-5-medium") > Date.now() + 25 * 60_000,
+      "third-party limit must record per-model cooldown on acct-b"
+    );
   } finally {
+    if (prevCfgDir === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfgDir;
+    fs.rmSync(cfgDir, { recursive: true, force: true });
     await new Promise((r) => proxy.close(r));
     await new Promise((r) => upstream.close(r));
     restore();
@@ -4089,4 +4156,176 @@ test("agy-chrome-cdp.sh passes bash -n, writes DevToolsActivePort atomically, an
   assert.match(src, /--remote-debugging-address=127\.0\.0\.1/);
   const check = execFileSync("bash", ["-n", scriptPath], { encoding: "utf8" });
   assert.equal(check, "");
+});
+
+test("patchRemoteBootstrapJs skips older hub_*.json servers via agy_ver_lt and emits valid POSIX sh", () => {
+  const sampleBootstrap = [
+    "function sh(strings, ...values) {",
+    "  let out = '';",
+    "  for (const [i, chunk] of strings.raw.entries()) {",
+    "    out += chunk.replace(/\\\\\\$\\{/g, () => '${');",
+    "    if (i < values.length) out += values[i];",
+    "  }",
+    "  return out;",
+    "}",
+    "function buildBootstrapScript(agy_version) {",
+    "  return sh`",
+    "agy_main() {",
+    "  agy_version=${agy_version}",
+    "  agy_daemon=$TMP_DAEMON",
+    "  agy_nl='\n'",
+    "  agy_tick=1",
+    "  agy_hb=30",
+    "  agy_rep_pid=",
+    "  agy_uiboot=",
+    "  if [ -z \"$agy_rep_pid\" ] && agy_read_disc && agy_is_ls_pid \"$agy_dpid\"; then",
+    "    agy_emit FALLBACK \"$agy_version\"",
+    "  fi",
+    "}",
+    "agy_exec_ls() {",
+    '  exec \\${agy_ss:+"$agy_ss"} \\${agy_nh:+"$agy_nh"} "$agy_bin" "$@"',
+    "}",
+    "`;",
+    "}",
+  ].join("\n");
+
+  const patched = patchRemoteBootstrapJs(sampleBootstrap);
+  assert.match(patched, /agy_ver_lt\(\)/);
+  assert.match(patched, /agy_jstr "\$agy_hj" lsVersion/);
+  assert.equal(patchRemoteBootstrapJs(patched), patched);
+
+  const buildFn = new Function(`${patched}; return buildBootstrapScript;`)();
+  const rendered242 = buildFn("2.42.0");
+  const shSyntax = spawnSync("/bin/sh", ["-n"], { input: rendered242, encoding: "utf8" });
+  assert.equal(shSyntax.status, 0, shSyntax.stderr);
+
+  const startIdx = rendered242.indexOf('if [ -z "$agy_rep_pid" ] && [ "${AGY_SSH_ISOLATED_LS:-0}" != "1" ]; then');
+  const endIdx = rendered242.indexOf('if [ -z "$agy_rep_pid" ] && agy_read_disc && agy_is_ls_pid "$agy_dpid"; then');
+  assert.ok(startIdx !== -1 && endIdx > startIdx);
+  const hubSnippetSh = rendered242.slice(startIdx, endIdx);
+
+  const verCases = [
+    ["2.41.1", "2.42.0", 0],
+    ["2.9.0", "2.10.0", 0],
+    ["2.41", "2.41.1", 0],
+    ["2.41.08", "2.41.9", 0],
+    ["2.42.0", "2.42.0", 1],
+    ["2.42.1", "2.42.0", 1],
+    ["2.41.3", "0.0.0", 1],
+    ["0.0.0", "2.42.0", 1],
+    ["dev-1", "2.42.0", 1],
+    ["2.41.3", "dev-1", 1],
+  ];
+  const verMatch = rendered242.match(/agy_ver_lt\(\)\s*\{[\s\S]*?\n    \}/);
+  assert.ok(verMatch, "agy_ver_lt function missing from rendered script");
+  for (const [a, b, expected] of verCases) {
+    const res = spawnSync("/bin/sh", ["-c", `${verMatch[0]}\nagy_ver_lt "$1" "$2"`, "sh", a, b], {
+      encoding: "utf8",
+    });
+    assert.equal(res.status, expected, `agy_ver_lt(${a}, ${b}) expected ${expected}, got ${res.status} (${res.stderr})`);
+  }
+
+  const tmpDir = makeTempDir();
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "hub_41669.json"),
+      JSON.stringify({
+        pid: process.pid,
+        httpsPort: 46825,
+        httpPort: 41669,
+        lsVersion: "2.41.1",
+        csrfToken: "tok-123",
+      })
+    );
+
+    const runHubCase = (clientVersion) => {
+      const driver = [
+        `agy_version=${clientVersion}`,
+        `agy_daemon='${tmpDir}'`,
+        "agy_appdir=antigravity",
+        "agy_rep_pid=",
+        "agy_uiboot=",
+        "agy_tick=1",
+        "agy_hb=30",
+        "agy_nl='\n'",
+        "agy_emit() { printf '%s:%s\\n' \"$1\" \"$2\"; }",
+        "agy_is_ls_pid() { [ \"$1\" = \"$$\" ] || kill -0 \"$1\" 2>/dev/null; }",
+        "agy_read_disc() { return 0; }",
+        "agy_dpid=999999",
+        "sleep() { return 1; }",
+        "agy_jnum() {",
+        "  agy_v=$(node -e \"const o=JSON.parse(process.argv[1]); process.stdout.write(String(o[process.argv[2]] ?? ''))\" \"$1\" \"$2\")",
+        "  [ -n \"$agy_v\" ]",
+        "}",
+        "agy_jstr() { agy_jnum \"$1\" \"$2\"; }",
+        "run_case() {",
+        hubSnippetSh,
+        "  echo 'REACHED_FALLBACK'",
+        "}",
+        "run_case",
+      ].join("\n");
+      const res = spawnSync("/bin/sh", ["-c", driver], { encoding: "utf8" });
+      assert.equal(res.status, 0, res.stderr);
+      return res.stdout;
+    };
+
+    const out242 = runHubCase("2.42.0");
+    assert.doesNotMatch(out242, /^READY:/m);
+    assert.match(out242, /REACHED_FALLBACK/);
+
+    const out2411 = runHubCase("2.41.1");
+    assert.match(out2411, /^READY:\{.*"lspPort":0\}/m);
+    assert.doesNotMatch(out2411, /REACHED_FALLBACK/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const realOrigAsar = "/home/dev/Applications/Antigravity-2.0/resources/app.asar.orig";
+  if (fs.existsSync(realOrigAsar)) {
+    const parsed = readAsar(realOrigAsar);
+    const readAsarText = (relPath) => {
+      let node = parsed.header;
+      for (const part of relPath.split("/")) node = node?.files?.[part];
+      assert.ok(node, `missing ${relPath} in ${realOrigAsar}`);
+      const off = parsed.dataOffset + Number(node.offset);
+      return parsed.raw.subarray(off, off + Number(node.size)).toString("utf8");
+    };
+    const asarCache = new Map();
+    const customRequire = (id) => {
+      if (!id.startsWith(".")) return require(id);
+      const rel = path.posix.normalize(path.posix.join("dist/remote", `${id}.js`));
+      if (asarCache.has(rel)) return asarCache.get(rel);
+      const mod = { exports: {} };
+      asarCache.set(rel, mod.exports);
+      new Function("module", "exports", "require", readAsarText(rel))(mod, mod.exports, customRequire);
+      asarCache.set(rel, mod.exports);
+      return mod.exports;
+    };
+    const origSrc = readAsarText("dist/remote/bootstrapScript.js");
+    const patchedReal = patchRemoteBootstrapJs(origSrc);
+    const realBootMod = { exports: {} };
+    new Function("module", "exports", "require", patchedReal)(realBootMod, realBootMod.exports, customRequire);
+    const realSh = realBootMod.exports.buildBootstrapScript({
+      marker: "0123456789abcdef0123456789abcdef",
+      version: "2.42.0",
+      appDataDir: "antigravity",
+      discoveryFileName: customRequire("./bootstrapProtocol").discoveryFileNameFor("test"),
+      artifacts: {
+        x64: { url: "https://example.com/x64.tar.gz" },
+        arm64: { url: "https://example.com/arm64.tar.gz" },
+      },
+      lsArgs: [
+        "--app_data_dir",
+        "antigravity",
+        "--override_ide_version",
+        "2.42.0",
+        "--workspace_id",
+        "test",
+        "--csrf_token",
+        "tok",
+      ],
+    });
+    const realCheck = spawnSync("/bin/sh", ["-n"], { input: realSh, encoding: "utf8" });
+    assert.equal(realCheck.status, 0, realCheck.stderr);
+  }
 });
