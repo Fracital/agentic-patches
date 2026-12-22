@@ -16390,6 +16390,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     const ATTR_KEYS = ["data-conversation-id", "data-cascade-id", "data-thread-id"];
 
     let selfClientId = null;
+    let getStateInFlight = null;
+    let lastGetStateAttemptAt = 0;
+    let pendingDraftsBeforeIdentity = [];
     let applyingRemoteDraft = false;
     let applyingRemoteDraftUntil = 0;
     const lastLocalInputAt = new WeakMap();
@@ -16694,8 +16697,72 @@ html.agy-custom-theme-active .agy-btn-primary {
       deferredApplyTimers.set(composer, timer);
     }
 
+    function setSelfClientId(clientId) {
+      if (!clientId || typeof clientId !== "string") return;
+      selfClientId = clientId;
+      for (const key of [...pillByKey.keys()]) {
+        if (key.endsWith(`:${selfClientId}`)) {
+          removePill(key);
+        }
+      }
+    }
+
+    function flushPendingDrafts() {
+      if (pendingDraftsBeforeIdentity.length === 0) return;
+      const queued = pendingDraftsBeforeIdentity;
+      pendingDraftsBeforeIdentity = [];
+      for (const ev of queued) {
+        handleIncomingDraft(ev);
+      }
+    }
+
+    function ensureSelfClientId() {
+      if (selfClientId || typeof bridge.getState !== "function") return;
+      if (getStateInFlight) return;
+      const now = Date.now();
+      if (lastGetStateAttemptAt > 0 && now - lastGetStateAttemptAt < 3000) return;
+      lastGetStateAttemptAt = now;
+      getStateInFlight = Promise.resolve(bridge.getState())
+        .then((state) => {
+          if (!state || typeof state !== "object") return;
+          if (state.clientId) setSelfClientId(state.clientId);
+          const drafts = Array.isArray(state.drafts)
+            ? state.drafts
+            : state.drafts && typeof state.drafts === "object"
+              ? Object.values(state.drafts)
+              : [];
+          for (const d of drafts) {
+            if (d && typeof d === "object") {
+              handleIncomingDraft({ type: "draft", ...d });
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          getStateInFlight = null;
+          flushPendingDrafts();
+        });
+    }
+
     function handleIncomingDraft(event) {
       if (!event || typeof event !== "object") return;
+      if (!selfClientId) {
+        // Hold incoming drafts while initial getState() is resolving so self-echoed
+        // events do not render a "<hostname> is typing..." pill before identity arrives.
+        if (getStateInFlight) {
+          if (pendingDraftsBeforeIdentity.length < 32) {
+            pendingDraftsBeforeIdentity.push(event);
+          }
+          return;
+        }
+        ensureSelfClientId();
+        if (getStateInFlight) {
+          if (pendingDraftsBeforeIdentity.length < 32) {
+            pendingDraftsBeforeIdentity.push(event);
+          }
+          return;
+        }
+      }
       if (selfClientId && event.clientId && event.clientId === selfClientId) return;
       const conversationId = String(event.conversationId || "active");
       const clientId = String(event.clientId || "remote");
@@ -16769,7 +16836,13 @@ html.agy-custom-theme-active .agy-btn-primary {
             selectionEnd: sel.selectionEnd,
             typing: text.length > 0,
           })
-        ).catch(() => {});
+        )
+          .then((res) => {
+            if (!selfClientId && res?.draft?.clientId) {
+              setSelfClientId(res.draft.clientId);
+            }
+          })
+          .catch(() => {});
       }, 15);
       pendingSendTimers.set(conversationId, timer);
     }
@@ -16793,7 +16866,13 @@ html.agy-custom-theme-active .agy-btn-primary {
           selectionEnd: 0,
           typing: false,
         })
-      ).catch(() => {});
+      )
+        .then((res) => {
+          if (!selfClientId && res?.draft?.clientId) {
+            setSelfClientId(res.draft.clientId);
+          }
+        })
+        .catch(() => {});
     }
 
     function onDocInputOrKeyup(ev) {
@@ -16842,24 +16921,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       });
     }
 
-    if (typeof bridge.getState === "function") {
-      void Promise.resolve(bridge.getState())
-        .then((state) => {
-          if (!state || typeof state !== "object") return;
-          if (state.clientId) selfClientId = state.clientId;
-          const drafts = Array.isArray(state.drafts)
-            ? state.drafts
-            : state.drafts && typeof state.drafts === "object"
-              ? Object.values(state.drafts)
-              : [];
-          for (const d of drafts) {
-            if (d && typeof d === "object") {
-              handleIncomingDraft({ type: "draft", ...d });
-            }
-          }
-        })
-        .catch(() => {});
-    }
+    ensureSelfClientId();
 
     return {
       reposition: repositionAllPills,

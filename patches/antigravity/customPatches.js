@@ -2823,6 +2823,10 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
           ...(evt.data && typeof evt.data === "object" ? evt.data : {}),
         });
       } else if (evt.type === "draft") {
+        // Ignore self-echoed drafts broadcast back from the remote hub over SSE.
+        if (evt.data && typeof evt.data === "object" && evt.data.clientId && evt.data.clientId === localClientId) {
+          return;
+        }
         sendToLiveRemoteWindows(hostId, "agy-sync:event", {
           type: "draft",
           ...(evt.data && typeof evt.data === "object" ? evt.data : {}),
