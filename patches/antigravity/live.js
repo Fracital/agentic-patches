@@ -5207,8 +5207,14 @@
           googleOpenLink.href = started.authUrl;
           googlePanel.style.display = "flex";
           try {
-            if (typeof window.agyAccountBridge?.openExternal === "function") {
-              void Promise.resolve(window.agyAccountBridge.openExternal(started.authUrl)).catch(() => {});
+            const openExt =
+              typeof window.agyAccountBridge?.openExternal === "function"
+                ? window.agyAccountBridge.openExternal
+                : typeof window.electronNative?.openExternal === "function"
+                  ? window.electronNative.openExternal
+                  : null;
+            if (openExt) {
+              void Promise.resolve(openExt(started.authUrl)).catch(() => {});
             } else {
               window.open(started.authUrl, "_blank");
             }
@@ -5636,8 +5642,14 @@
         renderPendingOAuthUi(activePendingOAuth);
         if (verifyUrl) {
           setTimeout(() => {
-            if (typeof window.agyAccountBridge?.openExternal === "function") {
-              Promise.resolve(window.agyAccountBridge.openExternal(verifyUrl)).catch(() => {
+            const openExt =
+              typeof window.agyAccountBridge?.openExternal === "function"
+                ? window.agyAccountBridge.openExternal
+                : typeof window.electronNative?.openExternal === "function"
+                  ? window.electronNative.openExternal
+                  : null;
+            if (openExt) {
+              Promise.resolve(openExt(verifyUrl)).catch(() => {
                 try { window.open(verifyUrl, "_blank", "noopener,noreferrer"); } catch {}
               });
             } else {
@@ -5849,8 +5861,14 @@
     const openExternalAuthUrl = (targetUrl) => {
       const cleanUrl = String(targetUrl || "").trim();
       if (!cleanUrl) return;
-      if (typeof window.agyAccountBridge?.openExternal === "function") {
-        Promise.resolve(window.agyAccountBridge.openExternal(cleanUrl)).catch(() => {
+      const openExt =
+        typeof window.agyAccountBridge?.openExternal === "function"
+          ? window.agyAccountBridge.openExternal
+          : typeof window.electronNative?.openExternal === "function"
+            ? window.electronNative.openExternal
+            : null;
+      if (openExt) {
+        Promise.resolve(openExt(cleanUrl)).catch(() => {
           try { window.open(cleanUrl, "_blank", "noopener,noreferrer"); } catch {}
         });
       } else {
@@ -10496,7 +10514,7 @@
       setStyleProp(panelEl.style, "max-width", "calc(100vw - 24px)", true);
       setStyleProp(panelEl.style, "max-height", `${maxAllowedH}px`);
       setStyleProp(panelEl.style, "overflow-y", "auto");
-      setStyleProp(panelEl.style, "overflow-x", "visible", true);
+      setStyleProp(panelEl.style, "overflow-x", "hidden", true);
     }
     if (needsSizingStyles && container && container !== panelEl) {
       let cur = panelEl.parentElement;
@@ -10520,6 +10538,7 @@
     const panelRect = panelEl.getBoundingClientRect?.() || containerRect;
 
     let anchorEl = triggerEl;
+    let usedFallbackTrigger = false;
     if (!anchorEl && panelEl.__agyUsageAnchor && panelEl.__agyUsageAnchor.isConnected !== false) {
       const cachedRect = panelEl.__agyUsageAnchor.getBoundingClientRect?.();
       if (cachedRect && (cachedRect.width > 0 || cachedRect.height > 0)) {
@@ -10557,11 +10576,12 @@
       }
       if (!anchorEl) {
         anchorEl = document.querySelector('button[data-testid="model-selector-trigger"]');
+        usedFallbackTrigger = Boolean(anchorEl);
       }
     }
     const anchorRect = anchorEl?.getBoundingClientRect?.() || null;
     const hasAnchor = Boolean(anchorRect && (anchorRect.width > 0 || anchorRect.height > 0));
-    if (hasAnchor && anchorEl && !triggerEl) {
+    if (hasAnchor && anchorEl && !triggerEl && !usedFallbackTrigger) {
       panelEl.__agyUsageAnchor = anchorEl;
     }
 
@@ -10666,6 +10686,7 @@
       container.dataset &&
       container.dataset.agyUsagePosSig === nextPosSig &&
       container.style?.position === "fixed" &&
+      container.style?.transform === "none" &&
       container.style?.left === `${styleLeft}px` &&
       container.style?.top === `${styleTop}px`
     ) {
@@ -11082,7 +11103,7 @@
       : [];
     if (
       accounts.length === 0 ||
-      accounts.some((a) => !a?.quota) ||
+      accounts.some((a) => !a?.quota || !a?.plan) ||
       Date.now() - lastMinimaxLimitsFetchAt >= 60_000
     ) {
       void refreshMinimaxLimitsIfStale(false);
@@ -11298,7 +11319,7 @@
         .map((p) => `${p.name}:${p.active ? 1 : 0}:${p.inPool !== false ? 1 : 0}:${p.suspended ? 1 : 0}:${p.inCooldown ? Math.floor((p.cooldownRemainingSec || 0) / 30) : 0}:${getProfileRingSig(p.name)}`)
         .join(","),
       sortedMm
-        .map((a) => `${a.id}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${a.quota?.fiveHour?.remainingFraction ?? ""}:${a.quota?.weekly?.remainingFraction ?? ""}`)
+        .map((a) => `${a.id}:${a.plan || ""}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${a.quota?.fiveHour?.remainingFraction ?? ""}:${a.quota?.weekly?.remainingFraction ?? ""}`)
         .join(","),
       claudeAccounts
         .map((a) => `${a.id || a.email}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}`)
@@ -11658,7 +11679,7 @@
         if (panel.getAttribute("data-agy-usage-host") === "sidebar-menu") {
           const sub = panel.closest(".agy-menu-submenu");
           const wrap = sub?.closest(".agy-menu-item-wrap");
-          if (wrap && sub && wrap.dataset.open === "1") {
+          if (wrap && sub && (wrap.dataset.open === "1" || (sub.offsetWidth || 0) > 0)) {
             positionSubmenu(wrap, sub);
           }
         }

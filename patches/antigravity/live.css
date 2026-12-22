@@ -5712,7 +5712,7 @@ html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstri
 .agy-menu-submenu.agy-menu-usage-submenu {
   min-width: 340px;
   width: max-content;
-  max-width: min(440px, calc(100vw - 24px));
+  max-width: min(560px, calc(100vw - 24px));
   max-height: min(72vh, 520px);
   padding: 8px;
 }
@@ -5835,6 +5835,9 @@ html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstri
 [data-agy-usage-host="right-sidebar"] .agy-usage-matrix {
   padding: 0;
   gap: 2px;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
   overflow-x: hidden;
 }
 
@@ -7337,7 +7340,7 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
   height: auto !important;
   max-height: min(88vh, 840px) !important;
   overflow-y: auto !important;
-  overflow-x: visible !important;
+  overflow-x: hidden !important;
   overscroll-behavior: contain;
   box-sizing: border-box;
 }
@@ -7386,7 +7389,8 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
   flex-direction: column;
   gap: 2px;
   padding: 4px 2px 2px;
-  min-width: 0;
+  min-width: 340px;
+  max-width: min(560px, calc(100vw - 40px));
 }
 
 [data-testid="model-quota-panel"] :has(> .agy-usage-matrix) > :not(.agy-usage-matrix),

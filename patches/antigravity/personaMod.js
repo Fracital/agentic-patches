@@ -2357,6 +2357,104 @@ function parseQuotaWindow(item, prefix, nowMs) {
   return { used, total: safeTotal, remaining, remainingFraction, remainingPercent, resetTime };
 }
 
+function normalizeMinimaxPlanLabel(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  return s.replace(/^(?:monthly|yearly|annual|quarterly)\s+/i, "").trim();
+}
+
+async function fetchMinimaxAccountPlan({
+  region = "en",
+  accessToken = "",
+  apiKey = "",
+  opGroupId = "",
+  accountId = "",
+  fetchImpl = fetch,
+  now = () => Date.now(),
+} = {}) {
+  const token = accessToken || apiKey;
+  if (!token) return "";
+  const endpoints = resolveMinimaxRegionEndpoints(region);
+  try {
+    const comboUrl = `${endpoints.openPlatformOrigin}/v1/api/openplatform/charge/combo/cycle_audio_resource_package?biz_line=2&cycle_type=1&resource_package_type=7`;
+    const headers = {
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    };
+    if (opGroupId) headers["X-Group-Id"] = opGroupId;
+    const fetchOpts = { method: "GET", headers };
+    if (typeof AbortSignal?.timeout === "function") {
+      fetchOpts.signal = AbortSignal.timeout(8_000);
+    }
+    const resp = await fetchImpl(comboUrl, fetchOpts);
+    if (resp.ok) {
+      const body = await resp.json().catch(() => null);
+      const rawTitle =
+        readString(body?.current_subscribe, "current_subscribe_title") ||
+        readString(body?.current_subscribe, "title") ||
+        readString(body?.data?.current_subscribe, "current_subscribe_title") ||
+        "";
+      const normalized = normalizeMinimaxPlanLabel(rawTitle);
+      if (normalized) return normalized;
+    }
+  } catch {}
+
+  if (!accessToken) return "";
+
+  try {
+    const requestTime = now();
+    const language = endpoints.region === "cn" ? "zh" : "en";
+    const url = new URL("/matrix/api/v1/commerce/get_membership_info", endpoints.matrixOrigin);
+    url.search = new URLSearchParams({
+      device_platform: "mcode",
+      biz_id: "3",
+      app_id: "3001",
+      version_code: "22201",
+      unix: String(requestTime),
+      timezone_offset: String(new Date().getTimezoneOffset() * -60),
+      sys_language: language,
+      lang: language,
+      device_id: "0",
+      os_name: process.platform,
+      browser_name: "mcode",
+      user_id: String(accountId || "0"),
+      client: "mcode",
+    }).toString();
+    const pathWithSearch = `${url.pathname}${url.search}`;
+    const second = Math.floor(requestTime / 1000);
+    const bodyStr = "{}";
+    const fetchOpts = {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "MiniMaxCode",
+        Authorization: `Bearer ${accessToken}`,
+        yy: md5Hex(`${encodeURIComponent(pathWithSearch)}_${bodyStr}${md5Hex(String(requestTime))}ooui`),
+        "x-timestamp": String(second),
+        "x-signature": md5Hex(`${second}I*7Cf%WZ#S&%1RlZJ&C2`),
+      },
+      body: bodyStr,
+    };
+    if (typeof AbortSignal?.timeout === "function") {
+      fetchOpts.signal = AbortSignal.timeout(8_000);
+    }
+    const resp = await fetchImpl(url.toString(), fetchOpts);
+    if (!resp.ok) return "";
+    const body = await resp.json().catch(() => null);
+    const data = body?.data && typeof body.data === "object" ? body.data : body;
+    if (!data || typeof data !== "object") return "";
+    const tier = readString(data, "token_plan_tier");
+    if (tier) {
+      const prefix = /^(plus|max|ultra)$/i.test(tier) ? "Token Plan " : "M Plan ";
+      return normalizeMinimaxPlanLabel(`${prefix}${tier}`);
+    }
+    if (data.has_token_plan === true) return "M Plan";
+    if (data.has_token_plan === false) return "Free";
+  } catch {}
+  return "";
+}
+
 async function fetchMinimaxAccountQuota({
   region = "en",
   accessToken = "",
@@ -2525,6 +2623,7 @@ function deduplicateAccounts(accounts) {
       userName: newer.userName || older.userName || "",
       accountId: newer.accountId || older.accountId || "",
       subject: newer.subject || older.subject || "",
+      plan: newer.plan || older.plan || "",
       quota: newer.quota || older.quota || null,
     };
   }
@@ -2551,6 +2650,7 @@ function sanitizeAccountSummary(acct, activeId, nowMs = Date.now()) {
     accountId: acct.accountId || "",
     email: acct.email || "",
     userName: acct.userName || "",
+    plan: typeof acct.plan === "string" ? acct.plan : "",
     expiresAtMs: Number(acct.expiresAtMs) || 0,
     inPool: acct.inPool !== false,
     active: acct.id === activeId,
@@ -2723,6 +2823,7 @@ function createMinimaxLoginManager({
       accountId: input.accountId || prev?.accountId || "",
       email: input.email || prev?.email || "",
       userName: input.userName || prev?.userName || "",
+      plan: typeof input.plan === "string" && input.plan.trim() ? input.plan.trim() : prev?.plan || "",
       inPool: typeof input.inPool === "boolean" ? input.inPool : prev ? prev.inPool !== false : true,
       cooldownUntilMs: Number(input.cooldownUntilMs ?? prev?.cooldownUntilMs) || 0,
       quota: input.quota !== undefined ? input.quota : prev?.quota || null,
@@ -3094,15 +3195,26 @@ function createMinimaxLoginManager({
                   now,
                 });
               }
-              const quota = await fetchMinimaxAccountQuota({
-                region: ready.region,
-                accessToken: ready.authMode === "oauth" ? ready.accessToken : "",
-                apiKey: ready.authMode === "api-key" ? ready.apiKey : "",
-                opGroupId: ready.opGroupId || "",
-                fetchImpl,
-                now,
-              });
-              return { id: acct.id, ident, quota };
+              const [quota, plan] = await Promise.all([
+                fetchMinimaxAccountQuota({
+                  region: ready.region,
+                  accessToken: ready.authMode === "oauth" ? ready.accessToken : "",
+                  apiKey: ready.authMode === "api-key" ? ready.apiKey : "",
+                  opGroupId: ready.opGroupId || "",
+                  fetchImpl,
+                  now,
+                }),
+                fetchMinimaxAccountPlan({
+                  region: ready.region,
+                  accessToken: ready.authMode === "oauth" ? ready.accessToken : "",
+                  apiKey: ready.authMode === "api-key" ? ready.apiKey : "",
+                  opGroupId: ready.opGroupId || "",
+                  accountId: ident?.realUserID || ready.accountId || "",
+                  fetchImpl,
+                  now,
+                }).catch(() => ""),
+              ]);
+              return { id: acct.id, ident, quota, plan };
             } catch {
               return null;
             }
@@ -3122,6 +3234,11 @@ function createMinimaxLoginManager({
               acct.label = upd.ident.email || upd.ident.userName;
               changed = true;
             }
+          }
+          if (upd.plan && upd.plan !== acct.plan) {
+            acct.plan = upd.plan;
+            acct.updatedAtMs = now();
+            changed = true;
           }
           if (upd.quota) {
             acct.quota = upd.quota;
@@ -3203,7 +3320,7 @@ function createMinimaxLoginManager({
           return;
         }
         if (res.status === "success" && res.grant) {
-          const [ident, quota] = await Promise.all([
+          const [ident, quota, plan] = await Promise.all([
             fetchMinimaxAccountIdentity({
               region: session.region,
               accessToken: res.grant.accessToken,
@@ -3217,6 +3334,14 @@ function createMinimaxLoginManager({
               fetchImpl,
               now,
             }).catch(() => null),
+            fetchMinimaxAccountPlan({
+              region: session.region,
+              accessToken: res.grant.accessToken,
+              opGroupId: "",
+              accountId: res.grant.accountId || "",
+              fetchImpl,
+              now,
+            }).catch(() => ""),
           ]);
           const record = {
             version: 1,
@@ -3232,6 +3357,7 @@ function createMinimaxLoginManager({
             accountId: ident?.realUserID || res.grant.accountId || "",
             email: ident?.email || "",
             userName: ident?.userName || "",
+            plan: plan || "",
             quota,
             updatedAtMs: now(),
           };
@@ -6990,13 +7116,13 @@ const AISTUDIO_BUILTIN_CATALOG = [
 ];
 
 const AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM = "https://generativelanguage.googleapis.com";
-// Default OAuth client id from google-auth-library bundled in @google/gemini-cli
-// (CLOUD_SDK_CLIENT_ID in chunk-TWQ4MYKR.js:130708). Unlike the Gemini CLI's own
-// client id (681255809395-...), Google accepts the generative-language scope for
-// this client id. No client secret is hardcoded in the repo; configure
-// aiStudio.oauthClientId / aiStudio.oauthClientSecret in config.json or via env.
+// Default OAuth client id for the "AI Studio" Desktop app client on project
+// smiling-spider-518505-p2 (623956225505), configured with the userinfo.email
+// and generative-language scopes. No client secret is hardcoded in the repo;
+// configure aiStudio.oauthClientId / aiStudio.oauthClientSecret in config.json
+// or via env.
 const DEFAULT_AISTUDIO_OAUTH_CLIENT_ID =
-  "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com";
+  "623956225505-d8n63pcuf1561e7g1gp8dsfc1m4g83sq.apps.googleusercontent.com";
 const DEFAULT_AISTUDIO_OAUTH_SCOPES = [
   "openid",
   "https://www.googleapis.com/auth/userinfo.email",
@@ -9588,6 +9714,8 @@ module.exports = {
   refreshMinimaxOAuthToken,
   revokeMinimaxOAuthToken,
   fetchMinimaxAccountIdentity,
+  fetchMinimaxAccountPlan,
+  normalizeMinimaxPlanLabel,
   fetchMinimaxAccountQuota,
   readMinimaxOAuthStore,
   writeMinimaxOAuthStore,

@@ -386,3 +386,159 @@ test("suspended 403 badge and usage quota label styles wrap inside container and
 
   assert.match(LIVE_SRC, /dashEl\.className\s*=\s*"agy-usage-pct agy-usage-pct--label text-muted-foreground opacity-50"/);
 });
+
+test("repositionUsagePopup resets transform when Radix mutates transform with unchanged pos sig", () => {
+  const findFn = extractFunctionSource(LIVE_SRC, "findUsagePopupContainer");
+  const posFn = extractFunctionSource(LIVE_SRC, "repositionUsagePopup");
+  const rafQueue = [];
+
+  const ctx = vm.createContext({
+    window: { innerWidth: 1280, innerHeight: 800, getComputedStyle: () => null },
+    document: { body: {}, documentElement: {}, querySelector: () => null, querySelectorAll: () => [] },
+    requestAnimationFrame: (cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+  });
+  const repositionUsagePopup = vm.runInContext(`(() => { ${findFn}\n ${posFn}\n return repositionUsagePopup; })()`, ctx);
+
+  const menuEl = makeFakeElement("div", {
+    getBoundingClientRect: () => ({ left: 80, right: 360, top: 260, bottom: 720, width: 280, height: 460 }),
+  });
+  const container = makeFakeElement("div", {
+    getBoundingClientRect: () => ({ left: 366, right: 806, top: 290, bottom: 610, width: 440, height: 320 }),
+  });
+  const panel = makeFakeElement("div", {
+    closest: () => container,
+    getBoundingClientRect: () => ({ left: 366, right: 806, top: 290, bottom: 610, width: 440, height: 320 }),
+  });
+  container.appendChild(panel);
+  const trigger = makeFakeElement("button", {
+    closest: (sel) => (sel.includes('[role="menu"]') ? menuEl : null),
+    getBoundingClientRect: () => ({ left: 88, right: 352, top: 680, bottom: 710, width: 264, height: 30 }),
+  });
+  trigger.setAttribute("data-testid", "model-selector-view-usage");
+
+  repositionUsagePopup(panel, trigger);
+  assert.equal(container.style.transform, "none");
+
+  // Simulate Radix/Floating-UI re-applying a transform after initial positioning.
+  container.style.transform = "translate3d(120px, -40px, 0px)";
+  repositionUsagePopup(panel, trigger);
+  assert.equal(container.style.transform, "none");
+});
+
+test("repositionUsagePopup does not cache fallback model-selector-trigger as anchor", () => {
+  const findFn = extractFunctionSource(LIVE_SRC, "findUsagePopupContainer");
+  const posFn = extractFunctionSource(LIVE_SRC, "repositionUsagePopup");
+  const fallbackTrigger = makeFakeElement("button", {
+    getBoundingClientRect: () => ({ left: 40, right: 180, top: 740, bottom: 772, width: 140, height: 32 }),
+  });
+
+  const ctx = vm.createContext({
+    window: { innerWidth: 1280, innerHeight: 800, getComputedStyle: () => null },
+    document: {
+      body: {},
+      documentElement: {},
+      querySelector: (sel) => (sel === 'button[data-testid="model-selector-trigger"]' ? fallbackTrigger : null),
+      querySelectorAll: () => [],
+    },
+    requestAnimationFrame: () => 1,
+  });
+  const repositionUsagePopup = vm.runInContext(`(() => { ${findFn}\n ${posFn}\n return repositionUsagePopup; })()`, ctx);
+
+  const container = makeFakeElement("div", {
+    getBoundingClientRect: () => ({ left: 200, right: 600, top: 200, bottom: 500, width: 400, height: 300 }),
+  });
+  const panel = makeFakeElement("div", {
+    closest: () => container,
+    getBoundingClientRect: () => ({ left: 200, right: 600, top: 200, bottom: 500, width: 400, height: 300 }),
+  });
+  container.appendChild(panel);
+
+  repositionUsagePopup(panel);
+  assert.equal(panel.__agyUsageAnchor, undefined);
+});
+
+test("enhanceOpenUsagePopup includes MiniMax plan in signature and re-renders when plan arrives", () => {
+  const enhanceSrc = extractFunctionSource(LIVE_SRC, "enhanceOpenUsagePopup");
+  const container = makeFakeElement("div");
+  const panel = makeFakeElement("div", { closest: () => container });
+  panel.setAttribute("data-testid", "model-quota-panel");
+  container.appendChild(panel);
+
+  let limitsRefreshCalls = 0;
+  const personaState = {
+    accounts: [
+      {
+        id: "mm-1",
+        active: true,
+        inPool: true,
+        authMode: "oauth",
+        plan: "",
+        quota: { fiveHour: { remainingFraction: 1 }, weekly: { remainingFraction: 0.5 } },
+      },
+    ],
+  };
+
+  const ctx = vm.createContext({
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Promise,
+    document: {
+      createElement: (tag) => makeFakeElement(tag),
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel === '[data-testid="model-quota-panel"]' ? [panel] : []),
+    },
+    requestAnimationFrame: () => 1,
+    latestStatus: { profiles: [] },
+    latestUsage: {},
+    cachedPersonaState: personaState,
+    cachedProvidersState: {},
+    cachedChatGptUsage: null,
+    lastMinimaxLimitsFetchAt: Date.now(),
+    lastChatGptUsageFetchAt: Date.now(),
+    refreshStatus: () => Promise.resolve(),
+    refreshUsage: () => Promise.resolve(),
+    ensurePersonaStateLoaded: () => Promise.resolve(),
+    ensureProvidersStateLoaded: () => Promise.resolve(),
+    refreshFreebuffUsageIfStale: () => Promise.resolve(),
+    refreshMinimaxLimitsIfStale: () => {
+      limitsRefreshCalls += 1;
+      return Promise.resolve();
+    },
+    refreshChatGptUsageIfStale: () => Promise.resolve(),
+    getProfileRingSig: () => "",
+    getProfileRingBuckets: () => [],
+    getProfilePlanLabel: () => "",
+    formatResetShort: () => "",
+    uniqueLogoSvg: (s) => s,
+    stampCooldownBadge: () => {},
+    positionSubmenu: () => {},
+    findUsagePopupContainer: () => container,
+    repositionUsagePopup: () => ({ side: "right", top: 290, left: 366, styleTop: 290, styleLeft: 366, maxHeight: 700 }),
+    GEMINI_LOGO_SVG: "",
+    MINIMAX_LOGO_SVG: "",
+    CLAUDE_LOGO_SVG: "",
+    OPENAI_LOGO_SVG: "",
+    DEEPSEEK_LOGO_SVG: "",
+    OPENCODE_LOGO_SVG: "",
+    FREEBUFF_LOGO_SVG: "",
+  });
+
+  const enhanceOpenUsagePopup = vm.runInContext(`(() => { ${enhanceSrc}\n return enhanceOpenUsagePopup; })()`, ctx);
+  enhanceOpenUsagePopup();
+  assert.ok(limitsRefreshCalls >= 1, "missing MiniMax plan should trigger refreshMinimaxLimitsIfStale");
+  const sigWithoutPlan = panel.dataset.agyUsageMatrixSig;
+
+  personaState.accounts[0].plan = "M Plan Build";
+  enhanceOpenUsagePopup();
+  assert.notEqual(panel.dataset.agyUsageMatrixSig, sigWithoutPlan);
+  assert.match(panel.dataset.agyUsageMatrixSig, /M Plan Build/);
+  const planNodes = panel.querySelectorAll(".agy-usage-acct-plan");
+  assert.ok(planNodes.some((n) => n.textContent === "M Plan Build"), "expected M Plan Build in rendered usage row");
+});
