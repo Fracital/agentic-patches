@@ -7065,17 +7065,29 @@ function createGenericProviderManager({
   fetchImpl = fetch,
   now = () => Date.now(),
   aiStudioUpstream = AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM,
+  oauthTokenUrl = "https://oauth2.googleapis.com/token",
+  oauthConfigResolver = null,
 }) {
   let cachedCatalog = defaultCatalog.map((m) => ({ ...m, builtin: true }));
   let refreshModelsInFlight = null;
   let catalogError = "";
+  let catalogErrorCode = "";
   let catalogErrorStatus = 0;
   let catalogErrorAtMs = 0;
+
+  function clearCatalogError() {
+    catalogError = "";
+    catalogErrorCode = "";
+    catalogErrorStatus = 0;
+    catalogErrorAtMs = 0;
+  }
 
   async function recordCatalogHttpError(resp) {
     catalogErrorStatus = Number(resp?.status) || 0;
     catalogErrorAtMs = now();
+    catalogErrorCode = "";
     let msg = "";
+    let hasScopeReason = false;
     try {
       const txt = await resp.text();
       if (txt) {
@@ -7087,12 +7099,105 @@ function createGenericProviderManager({
               parsed?.message ||
               ""
           ).trim();
+          const details = Array.isArray(parsed?.error?.details) ? parsed.error.details : [];
+          hasScopeReason = details.some((d) => String(d?.reason || "") === "ACCESS_TOKEN_SCOPE_INSUFFICIENT");
         } catch {
           msg = txt.trim().slice(0, 180);
         }
       }
     } catch {}
+    if (
+      providerId === "aistudio" &&
+      catalogErrorStatus === 403 &&
+      (hasScopeReason || /insufficient authentication scopes/i.test(msg))
+    ) {
+      catalogErrorCode = "insufficient_scopes";
+      const baseMsg = msg || "Request had insufficient authentication scopes.";
+      catalogError =
+        `${baseMsg} AI Studio token lacks the generative-language scope. ` +
+        `Add an API key at ${AISTUDIO_API_KEYS_URL} or set aiStudio.oauthClientId and aiStudio.oauthClientSecret in ~/.config/agentic-patches/config.json.`;
+      return;
+    }
     catalogError = msg || `Upstream returned HTTP ${catalogErrorStatus || "error"}.`;
+  }
+
+  async function refreshAiStudioOAuthToken(acct) {
+    const refreshToken = String(acct?.refreshToken || "").trim();
+    if (!refreshToken) {
+      return { ok: false, status: 401, error: "No refresh token stored for this AI Studio account." };
+    }
+    const resolvedCfg = typeof oauthConfigResolver === "function" ? oauthConfigResolver() || {} : {};
+    const clientId = String(
+      acct?.clientId ||
+        process.env.AGY_AISTUDIO_OAUTH_CLIENT_ID ||
+        resolvedCfg.clientId ||
+        DEFAULT_AISTUDIO_OAUTH_CLIENT_ID
+    ).trim();
+    const clientSecret = String(
+      acct?.clientSecret ||
+        process.env.AGY_AISTUDIO_OAUTH_CLIENT_SECRET ||
+        resolvedCfg.clientSecret ||
+        ""
+    ).trim();
+    const form = new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+    });
+    if (clientId) form.set("client_id", clientId);
+    if (clientSecret) form.set("client_secret", clientSecret);
+    try {
+      const fetchOpts = {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+        body: form.toString(),
+      };
+      if (typeof AbortSignal?.timeout === "function") {
+        fetchOpts.signal = AbortSignal.timeout(10_000);
+      }
+      const resp = await fetchImpl(oauthTokenUrl, fetchOpts);
+      let data = {};
+      try {
+        data = await resp.json();
+      } catch {
+        try {
+          const txt = await resp.text();
+          data = txt ? { error_description: txt.trim().slice(0, 180) } : {};
+        } catch {}
+      }
+      if (!resp.ok || !data?.access_token) {
+        const errText = String(
+          data?.error_description || data?.error || `HTTP ${resp.status || "error"}`
+        ).trim();
+        return { ok: false, status: Number(resp.status) || 401, error: errText };
+      }
+      const newAccessToken = String(data.access_token).trim();
+      const newRefreshToken = String(data.refresh_token || refreshToken).trim();
+      const expiresInSec = Number(data.expires_in) || 3600;
+      const newExpiresAtMs = now() + Math.max(60, expiresInSec) * 1000;
+      const store = readStore();
+      const idx = store.accounts.findIndex((a) => a.id === acct.id);
+      let updated = {
+        ...acct,
+        accessToken: newAccessToken,
+        refreshToken: newRefreshToken,
+        expiresAtMs: newExpiresAtMs,
+        updatedAtMs: now(),
+      };
+      if (idx >= 0) {
+        store.accounts[idx] = {
+          ...store.accounts[idx],
+          accessToken: newAccessToken,
+          refreshToken: newRefreshToken,
+          expiresAtMs: newExpiresAtMs,
+          updatedAtMs: updated.updatedAtMs,
+        };
+        updated = store.accounts[idx];
+        writeStore(store);
+      }
+      return { ok: true, account: { ...updated } };
+    } catch (err) {
+      return { ok: false, status: 0, error: String(err?.message || err || "Token refresh failed.") };
+    }
   }
 
   function readStore() {
@@ -7217,6 +7322,7 @@ function createGenericProviderManager({
     if (existingIdx >= 0) store.accounts[existingIdx] = record;
     else store.accounts.push(record);
     if (setActive || !store.activeId) store.activeId = record.id;
+    clearCatalogError();
     writeStore(store);
     return sanitizeProviderAccount(record, store.activeId);
   }
@@ -7272,6 +7378,7 @@ function createGenericProviderManager({
     if (existingIdx >= 0) store.accounts[existingIdx] = record;
     else store.accounts.push(record);
     if (setActive || !store.activeId) store.activeId = record.id;
+    clearCatalogError();
     writeStore(store);
     return sanitizeProviderAccount(record, store.activeId);
   }
@@ -7285,7 +7392,12 @@ function createGenericProviderManager({
       accounts: store.accounts.map((a) => sanitizeProviderAccount(a, store.activeId)),
       catalog: cachedCatalog,
       ...(catalogError
-        ? { catalogError, catalogErrorStatus, catalogErrorAtMs }
+        ? {
+            catalogError,
+            catalogErrorStatus,
+            catalogErrorAtMs,
+            ...(catalogErrorCode ? { catalogErrorCode } : {}),
+          }
         : {}),
     };
   }
@@ -7328,9 +7440,7 @@ function createGenericProviderManager({
     syncActiveFromStore(store);
     if (store.accounts.length === 0 && defaultCatalog.length === 0) {
       cachedCatalog = [];
-      catalogError = "";
-      catalogErrorStatus = 0;
-      catalogErrorAtMs = 0;
+      clearCatalogError();
     }
     writeStore(store);
     return listAccounts();
@@ -7419,17 +7529,58 @@ function createGenericProviderManager({
         } else if (providerId === "aistudio" && acct.authMode === "oauth" && acct.accessToken) {
           // Call the real Generative Language API directly with the OAuth Bearer token.
           const glUrl = `${String(aiStudioUpstream || AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM).replace(/\/+$/, "")}/v1beta/models`;
-          const fetchOpts = {
-            method: "GET",
-            headers: {
-              Authorization: `Bearer ${acct.accessToken}`,
-              Accept: "application/json",
-            },
-          };
-          if (typeof AbortSignal?.timeout === "function") {
-            fetchOpts.signal = AbortSignal.timeout(10_000);
+          let currentAcct = acct;
+          let refreshed = false;
+          const isExpiring =
+            currentAcct.refreshToken &&
+            Number(currentAcct.expiresAtMs) > 0 &&
+            Number(currentAcct.expiresAtMs) <= now() + 60_000;
+          if (isExpiring) {
+            const refreshRes = await refreshAiStudioOAuthToken(currentAcct);
+            if (!refreshRes.ok) {
+              cachedCatalog = [];
+              catalogErrorStatus = Number(refreshRes.status) || 401;
+              catalogErrorCode = "reauth_required";
+              catalogErrorAtMs = now();
+              catalogError =
+                `AI Studio OAuth token expired and refresh failed (${refreshRes.error}). ` +
+                `Sign in again or add an API key at ${AISTUDIO_API_KEYS_URL}.`;
+              return cachedCatalog;
+            }
+            currentAcct = refreshRes.account;
+            refreshed = true;
           }
-          const resp = await fetchImpl(glUrl, fetchOpts);
+          const doModelsFetch = (token) => {
+            const fetchOpts = {
+              method: "GET",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                Accept: "application/json",
+              },
+            };
+            if (typeof AbortSignal?.timeout === "function") {
+              fetchOpts.signal = AbortSignal.timeout(10_000);
+            }
+            return fetchImpl(glUrl, fetchOpts);
+          };
+          let resp = await doModelsFetch(currentAcct.accessToken);
+          if (resp.status === 401 && !refreshed && currentAcct.refreshToken) {
+            const refreshRes = await refreshAiStudioOAuthToken(currentAcct);
+            if (refreshRes.ok) {
+              currentAcct = refreshRes.account;
+              refreshed = true;
+              resp = await doModelsFetch(currentAcct.accessToken);
+            } else {
+              cachedCatalog = [];
+              catalogErrorStatus = Number(refreshRes.status) || 401;
+              catalogErrorCode = "reauth_required";
+              catalogErrorAtMs = now();
+              catalogError =
+                `AI Studio OAuth token expired and refresh failed (${refreshRes.error}). ` +
+                `Sign in again or add an API key at ${AISTUDIO_API_KEYS_URL}.`;
+              return cachedCatalog;
+            }
+          }
           if (resp.ok) {
             const data = await resp.json();
             const list = Array.isArray(data?.models) ? data.models : [];
@@ -7448,9 +7599,7 @@ function createGenericProviderManager({
                 builtin: false,
               };
             });
-            catalogError = "";
-            catalogErrorStatus = 0;
-            catalogErrorAtMs = 0;
+            clearCatalogError();
           } else {
             cachedCatalog = [];
             await recordCatalogHttpError(resp);
@@ -7485,9 +7634,7 @@ function createGenericProviderManager({
                 builtin: false,
               };
             });
-            catalogError = "";
-            catalogErrorStatus = 0;
-            catalogErrorAtMs = 0;
+            clearCatalogError();
           } else {
             cachedCatalog = [];
             await recordCatalogHttpError(resp);
@@ -7495,6 +7642,7 @@ function createGenericProviderManager({
         }
       } catch (err) {
         catalogError = String(err?.message || err || "Catalog fetch failed.").trim();
+        catalogErrorCode = "";
         catalogErrorStatus = 0;
         catalogErrorAtMs = now();
       } finally {
@@ -7506,6 +7654,15 @@ function createGenericProviderManager({
     })();
     refreshModelsInFlight = task;
     return task;
+  }
+
+  async function refreshOAuthAccount(id) {
+    const store = readStore();
+    const target = store.accounts.find((a) => a.id === id) || store.accounts[0];
+    if (!target || target.authMode !== "oauth") {
+      return { ok: false, status: 400, error: "OAuth account not found." };
+    }
+    return refreshAiStudioOAuthToken(target);
   }
 
   return {
@@ -7520,6 +7677,7 @@ function createGenericProviderManager({
     markCooldown,
     getCandidates,
     refreshModels,
+    refreshOAuthAccount,
   };
 }
 
@@ -7544,6 +7702,8 @@ function createAiStudioProviderManager({
   fetchImpl = fetch,
   now = () => Date.now(),
   aiStudioUpstream = AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM,
+  oauthTokenUrl = "https://oauth2.googleapis.com/token",
+  oauthConfigResolver = null,
   startOAuthSession = null,
   pollOAuthSession = null,
   cancelOAuthSession = null,
@@ -7559,6 +7719,8 @@ function createAiStudioProviderManager({
     fetchImpl,
     now,
     aiStudioUpstream,
+    oauthTokenUrl,
+    oauthConfigResolver,
   });
 
   function startBrowserLogin() {

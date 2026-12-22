@@ -270,3 +270,223 @@ test("personaMod createAiStudioProviderManager OAuth calls generativelanguage wi
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("personaMod returns actionable message on 403 ACCESS_TOKEN_SCOPE_INSUFFICIENT and clears error on addApiKey", async () => {
+  const personaMod = require(PERSONA_PATH);
+  const { describeEmptyProviderCatalog } = loadLabelHelpers();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ais-scope-403-"));
+  const storePath = path.join(tmpDir, "aistudio-accounts.json");
+  try {
+    const mgr = personaMod.createAiStudioProviderManager({
+      storePath,
+      fetchImpl: async (url, opts) => {
+        if (opts?.headers?.["x-goog-api-key"] === "AIzaValidKey") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              models: [
+                {
+                  name: "models/gemini-2.5-flash",
+                  displayName: "Gemini 2.5 Flash",
+                  supportedGenerationMethods: ["generateContent"],
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          ok: false,
+          status: 403,
+          text: async () =>
+            JSON.stringify({
+              error: {
+                code: 403,
+                message: "Request had insufficient authentication scopes.",
+                status: "PERMISSION_DENIED",
+                details: [
+                  {
+                    "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                    reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+                  },
+                ],
+              },
+            }),
+        };
+      },
+    });
+    mgr.addOAuthAccount({
+      email: "user@example.com",
+      accessToken: "ya29.badscope",
+      refreshToken: "1//badscope",
+    });
+
+    await mgr.refreshModels();
+    const errState = mgr.listAccounts();
+    assert.equal(errState.catalog.length, 0);
+    assert.equal(errState.catalogErrorStatus, 403);
+    assert.equal(errState.catalogErrorCode, "insufficient_scopes");
+    assert.match(errState.catalogError, /Request had insufficient authentication scopes\./);
+    assert.match(errState.catalogError, /generative-language scope/);
+    assert.match(errState.catalogError, /https:\/\/aistudio\.google\.com\/app\/apikey/);
+    assert.match(errState.catalogError, /aiStudio\.oauthClientId/);
+    assert.match(errState.catalogError, /aiStudio\.oauthClientSecret/);
+
+    const displayText = describeEmptyProviderCatalog("aistudio", errState);
+    assert.match(displayText, /HTTP 403/);
+    assert.match(displayText, /https:\/\/aistudio\.google\.com\/app\/apikey/);
+    assert.match(displayText, /aiStudio\.oauthClientSecret/);
+
+    // Switching to an API key clears the stale OAuth scope error and loads models.
+    mgr.addApiKey({ label: "Studio Key", apiKey: "AIzaValidKey", setActive: true });
+    assert.equal(mgr.listAccounts().catalogError, undefined);
+    await mgr.refreshModels();
+    const okState = mgr.listAccounts();
+    assert.equal(okState.catalog.length, 1);
+    assert.equal(okState.catalogError, undefined);
+    assert.equal(okState.catalogErrorCode, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("personaMod refreshes expired AI Studio OAuth token proactively and persists new token", async () => {
+  const personaMod = require(PERSONA_PATH);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ais-refresh-ok-"));
+  const storePath = path.join(tmpDir, "aistudio-accounts.json");
+  const nowMs = 1_800_000_000_000;
+  const calls = [];
+  try {
+    const mgr = personaMod.createAiStudioProviderManager({
+      storePath,
+      now: () => nowMs,
+      oauthTokenUrl: "https://oauth2.googleapis.com/token",
+      fetchImpl: async (url, opts) => {
+        calls.push({ url, method: opts?.method, body: opts?.body || "", auth: opts?.headers?.Authorization || "" });
+        if (url === "https://oauth2.googleapis.com/token") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              access_token: "ya29.refreshed",
+              expires_in: 3600,
+              refresh_token: "1//rotated",
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            models: [
+              {
+                name: "models/gemini-2.5-pro",
+                displayName: "Gemini 2.5 Pro",
+                supportedGenerationMethods: ["generateContent"],
+              },
+            ],
+          }),
+        };
+      },
+    });
+    mgr.addOAuthAccount({
+      email: "exp@example.com",
+      accessToken: "ya29.expired",
+      refreshToken: "1//old",
+      clientId: "test-client-id.apps.googleusercontent.com",
+      clientSecret: "test-secret",
+      expiresAtMs: nowMs - 10_000,
+    });
+
+    await mgr.refreshModels();
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].url, "https://oauth2.googleapis.com/token");
+    assert.match(calls[0].body, /grant_type=refresh_token/);
+    assert.match(calls[0].body, /refresh_token=1%2F%2Fold/);
+    assert.equal(calls[1].auth, "Bearer ya29.refreshed");
+
+    const saved = JSON.parse(fs.readFileSync(storePath, "utf8"));
+    assert.equal(saved.accounts[0].accessToken, "ya29.refreshed");
+    assert.equal(saved.accounts[0].refreshToken, "1//rotated");
+    assert.equal(saved.accounts[0].expiresAtMs, nowMs + 3_600_000);
+    assert.equal(mgr.listAccounts().catalog.length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("personaMod retries AI Studio models on HTTP 401 after refresh and reports reauth_required on refresh failure", async () => {
+  const personaMod = require(PERSONA_PATH);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ais-refresh-401-"));
+  const storePath = path.join(tmpDir, "aistudio-accounts.json");
+  let refreshShouldFail = false;
+  let modelsAttempts = 0;
+  try {
+    const mgr = personaMod.createAiStudioProviderManager({
+      storePath,
+      oauthTokenUrl: "https://oauth2.googleapis.com/token",
+      fetchImpl: async (url, opts) => {
+        if (url === "https://oauth2.googleapis.com/token") {
+          if (refreshShouldFail) {
+            return {
+              ok: false,
+              status: 400,
+              json: async () => ({ error: "invalid_grant", error_description: "Token has been expired or revoked." }),
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ access_token: "ya29.after401", expires_in: 3600 }),
+          };
+        }
+        modelsAttempts += 1;
+        if (opts?.headers?.Authorization === "Bearer ya29.stale") {
+          return { ok: false, status: 401, text: async () => JSON.stringify({ error: { message: "UNAUTHENTICATED" } }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            models: [{ name: "models/gemini-2.5-flash", displayName: "Gemini 2.5 Flash", supportedGenerationMethods: ["generateContent"] }],
+          }),
+        };
+      },
+    });
+    mgr.addOAuthAccount({
+      email: "r401@example.com",
+      accessToken: "ya29.stale",
+      refreshToken: "1//valid",
+      expiresAtMs: Date.now() + 600_000,
+    });
+
+    await mgr.refreshModels();
+    assert.equal(modelsAttempts, 2);
+    assert.equal(mgr.listAccounts().catalog.length, 1);
+
+    // Now simulate failed refresh on an expired token.
+    refreshShouldFail = true;
+    mgr.addOAuthAccount({
+      email: "r401@example.com",
+      accessToken: "ya29.dead",
+      refreshToken: "1//revoked",
+      expiresAtMs: Date.now() - 5_000,
+    });
+    await mgr.refreshModels();
+    const failState = mgr.listAccounts();
+    assert.equal(failState.catalog.length, 0);
+    assert.equal(failState.catalogErrorCode, "reauth_required");
+    assert.match(failState.catalogError, /refresh failed/i);
+    assert.match(failState.catalogError, /Token has been expired or revoked/);
+    assert.match(failState.catalogError, /https:\/\/aistudio\.google\.com\/app\/apikey/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("live.js provides paste API key affordance for AI Studio scope errors", () => {
+  assert.match(LIVE_SRC, /openAddAccountModal\("aistudio-key"\)/);
+  assert.match(LIVE_SRC, /data-agy-aistudio-add-key/);
+  assert.match(LIVE_SRC, /Needs API key/);
+  assert.match(LIVE_SRC, /initialType === "aistudio-key"/);
+});

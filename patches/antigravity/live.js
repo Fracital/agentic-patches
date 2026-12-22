@@ -4120,7 +4120,7 @@
     const rawErr = String(entry?.catalogError || entry?.lastError || entry?.error || "").trim();
     const status = Number(entry?.catalogErrorStatus) || 0;
     if (rawErr) {
-      const detail = rawErr.length > 160 ? `${rawErr.slice(0, 157)}...` : rawErr;
+      const detail = rawErr.length > 420 ? `${rawErr.slice(0, 417)}...` : rawErr;
       if (status > 0 && !detail.includes(String(status))) {
         return `No models available (HTTP ${status}): ${detail}`;
       }
@@ -4263,6 +4263,25 @@
         reauthBadge.addEventListener("click", (ev) => {
           ev.stopPropagation();
           if (typeof openAddAccountModal === "function") openAddAccountModal("freebuff");
+        });
+      }
+    }
+    if (providerId === "aistudio") {
+      const aisErrCode = String(cachedProvidersState?.aistudio?.catalogErrorCode || "");
+      const aisErrMsg = String(cachedProvidersState?.aistudio?.catalogError || "").trim();
+      const aisErrStatus = Number(cachedProvidersState?.aistudio?.catalogErrorStatus) || 0;
+      const needsScopeFix =
+        aisErrCode === "insufficient_scopes" ||
+        aisErrCode === "reauth_required" ||
+        (aisErrStatus === 403 && /insufficient authentication scopes|lacks the generative-language scope/i.test(aisErrMsg));
+      if (needsScopeFix) {
+        const badgeLabel = aisErrCode === "reauth_required" ? "Re-auth" : "Needs API key";
+        const aisBadge = addBadge("agy-acct-badge--cooldown", badgeLabel);
+        aisBadge.style.cursor = "pointer";
+        aisBadge.title = aisErrMsg || "AI Studio token lacks the generative-language scope. Click to paste an API key.";
+        aisBadge.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (typeof openAddAccountModal === "function") openAddAccountModal("aistudio-key");
         });
       }
     }
@@ -5979,12 +5998,18 @@
       aisKeySaveBtn.disabled = true;
       showStatus("Saving AI Studio API key and loading models...");
       try {
-        await personaApiFetch("/_agy/providers/aistudio/accounts/add-key", {
+        const addRes = await personaApiFetch("/_agy/providers/aistudio/accounts/add-key", {
           method: "POST",
           body: { label: aisKeyLabel.value.trim(), apiKey },
         });
-        await personaApiFetch("/_agy/providers/aistudio/models", { method: "POST" }).catch(() => {});
         await refreshProvidersStateCache();
+        const catalogErr = String(
+          addRes?.aistudio?.catalogError || cachedProvidersState?.aistudio?.catalogError || ""
+        ).trim();
+        if (catalogErr) {
+          showStatus(catalogErr, true);
+          return;
+        }
         aisKeyInput.value = "";
         showStatus("AI Studio account connected.");
         if (accountsTabActive) renderAccountsViewContent(true);
@@ -6050,11 +6075,31 @@
       collapseProviderPanels();
       freebuffBtn.focus();
       void startDeviceLogin("freebuff", "/_agy/providers/freebuff/accounts/login-start", {}, "Freebuff");
+    } else if (initialType === "aistudio-key") {
+      collapseProviderPanels();
+      aistudioPanel.style.display = "flex";
+      const aisErr = String(cachedProvidersState?.aistudio?.catalogError || "").trim();
+      showStatus(
+        aisErr ||
+          "Create or copy a Gemini API key (AIza...) at https://aistudio.google.com/app/apikey and paste it below.",
+        Boolean(aisErr)
+      );
+      try { aisKeyInput.focus(); } catch {}
     } else if (initialType === "aistudio") {
       collapseProviderPanels();
       aistudioBtn.focus();
       aistudioPanel.style.display = "flex";
-      void launchAiStudioBrowserFlow();
+      if (
+        cachedProvidersState?.aistudio?.catalogErrorCode === "insufficient_scopes" ||
+        /insufficient authentication scopes|lacks the generative-language scope/i.test(
+          String(cachedProvidersState?.aistudio?.catalogError || "")
+        )
+      ) {
+        showStatus(String(cachedProvidersState.aistudio.catalogError || ""), true);
+        try { aisKeyInput.focus(); } catch {}
+      } else {
+        void launchAiStudioBrowserFlow();
+      }
     }
   }
 
@@ -9903,12 +9948,33 @@
           emptyRow.setAttribute("role", "presentation");
           emptyRow.setAttribute("data-agy-provider-empty", providerId);
           emptyRow.className = "px-2 py-1.5 text-xs text-muted-foreground leading-snug select-text";
-          emptyRow.style.maxWidth = "260px";
+          emptyRow.style.maxWidth = providerId === "aistudio" ? "320px" : "260px";
           emptyRow.style.whiteSpace = "normal";
           emptyRow.style.wordBreak = "break-word";
           emptyRow.textContent = emptyText;
           emptyRow.title = emptyText;
           flyEl.appendChild(emptyRow);
+          if (
+            providerId === "aistudio" &&
+            (entry?.catalogErrorCode === "insufficient_scopes" ||
+              entry?.catalogErrorCode === "reauth_required" ||
+              /insufficient authentication scopes|lacks the generative-language scope/i.test(
+                String(entry?.catalogError || "")
+              ))
+          ) {
+            const fixBtn = document.createElement("button");
+            fixBtn.type = "button";
+            fixBtn.setAttribute("data-agy-aistudio-add-key", "1");
+            fixBtn.className = "mt-1 mx-2 mb-1 px-2 py-1 text-xs rounded border border-border bg-secondary text-foreground hover:opacity-90 text-left cursor-pointer";
+            fixBtn.textContent = "Paste AI Studio API key";
+            fixBtn.addEventListener("click", (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (typeof closeAllPopovers === "function") closeAllPopovers();
+              if (typeof openAddAccountModal === "function") openAddAccountModal("aistudio-key");
+            });
+            flyEl.appendChild(fixBtn);
+          }
         }
         for (const m of modelList) {
           const mid = String(m?.id || m?.key || "").trim();

@@ -6332,6 +6332,7 @@ class AccountProxyManager {
       this.aiStudioProviderManager = personaMod.createAiStudioProviderManager({
         storePath: path.join(getAgenticConfigDir(), "aistudio-accounts.json"),
         aiStudioUpstream: process.env.AGY_UPSTREAM_AISTUDIO || "https://generativelanguage.googleapis.com",
+        oauthConfigResolver: () => this.resolveAiStudioOAuthConfig(),
         startOAuthSession: () => this.startGoogleOAuthSession({ purpose: "aistudio" }),
         pollOAuthSession: (params) => {
           const s = this.findGoogleOAuthSession({
