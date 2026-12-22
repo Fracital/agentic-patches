@@ -3260,7 +3260,6 @@ class AccountProxyManager {
     const defaultScopes = [
       "openid",
       "https://www.googleapis.com/auth/userinfo.email",
-      "https://www.googleapis.com/auth/userinfo.profile",
       "https://www.googleapis.com/auth/generative-language",
     ];
     const clientId = String(
@@ -7111,13 +7110,6 @@ class AccountProxyManager {
         sendJson(200, { account: acct, ...this.buildProvidersStatePayload() });
         return;
       }
-      if (earlyPath === "/_agy/providers/aistudio/accounts/add-key" && req.method === "POST") {
-        const aisMgr = this.getAiStudioProviderManager();
-        const acct = aisMgr.addApiKey({ label: body.label, apiKey: body.apiKey, setActive: true });
-        await aisMgr.refreshModels().catch(() => {});
-        sendJson(200, { account: acct, ...this.buildProvidersStatePayload() });
-        return;
-      }
       if (earlyPath === "/_agy/providers/aistudio/accounts/login-start" && req.method === "POST") {
         sendJson(200, this.getAiStudioProviderManager().startBrowserLogin());
         return;
@@ -10959,7 +10951,7 @@ class AccountProxyManager {
             const aisMgr = this.getAiStudioProviderManager();
             const aisCandidates = aisMgr.getCandidates();
             if (aisCandidates.length === 0) {
-              const errMsg = "AI Studio account is not connected. Add an API key in Settings -> Accounts.";
+              const errMsg = "AI Studio account is not connected. Sign in with Google in Settings -> Accounts.";
               const ev = this.recordDebugError({
                 conversationId,
                 provider: persona && isKaliPersona(persona) ? "kali" : "aistudio",

@@ -3075,7 +3075,8 @@ function createMinimaxLoginManager({
 
   async function refreshAllQuotas(preferredRegion = "en") {
     if (refreshQuotasInFlight) return refreshQuotasInFlight;
-    const task = (async () => {
+    let task;
+    task = (async () => {
       try {
         const snapshot = ensureMigrated(preferredRegion);
         const accountsCopy = snapshot.accounts.map((a) => ({ ...a }));
@@ -6309,7 +6310,8 @@ function createTokenmaxxingManager({
     const token = activeAcct?.token || cfg?.token || "";
     if (token) headers.Authorization = `Bearer ${token}`;
 
-    const task = (async () => {
+    let task;
+    task = (async () => {
       try {
         const fetchOpts = { method: "GET", headers };
         if (typeof AbortSignal?.timeout === "function") {
@@ -6710,7 +6712,8 @@ function createTokenmaxxingManager({
   async function pollOnce() {
     if (!activeLogin || activeLogin.status !== "pending") return getLoginStatus();
     if (pollInFlight) return pollInFlight;
-    const task = (async () => {
+    let task;
+    task = (async () => {
       if (!activeLogin || activeLogin.status !== "pending") return getLoginStatus();
       if (now() >= activeLogin.expiresAtMs) {
         stopPolling();
@@ -6986,7 +6989,6 @@ const AISTUDIO_BUILTIN_CATALOG = [
   { id: "gemini-2.0-flash", label: "Gemini 2.0 Flash", contextWindow: 1048576, maxOutput: 8192 },
 ];
 
-const AISTUDIO_API_KEYS_URL = "https://aistudio.google.com/app/apikey";
 const AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM = "https://generativelanguage.googleapis.com";
 // Default OAuth client id from google-auth-library bundled in @google/gemini-cli
 // (CLOUD_SDK_CLIENT_ID in chunk-TWQ4MYKR.js:130708). Unlike the Gemini CLI's own
@@ -6998,7 +7000,6 @@ const DEFAULT_AISTUDIO_OAUTH_CLIENT_ID =
 const DEFAULT_AISTUDIO_OAUTH_SCOPES = [
   "openid",
   "https://www.googleapis.com/auth/userinfo.email",
-  "https://www.googleapis.com/auth/userinfo.profile",
   "https://www.googleapis.com/auth/generative-language",
 ];
 
@@ -7115,7 +7116,7 @@ function createGenericProviderManager({
       const baseMsg = msg || "Request had insufficient authentication scopes.";
       catalogError =
         `${baseMsg} AI Studio token lacks the generative-language scope. ` +
-        `Add an API key at ${AISTUDIO_API_KEYS_URL} or set aiStudio.oauthClientId and aiStudio.oauthClientSecret in ~/.config/agentic-patches/config.json.`;
+        `Sign in again with Google in Settings -> Accounts (configure aiStudio.oauthClientId and aiStudio.oauthClientSecret in ~/.config/agentic-patches/config.json).`;
       return;
     }
     catalogError = msg || `Upstream returned HTTP ${catalogErrorStatus || "error"}.`;
@@ -7480,7 +7481,8 @@ function createGenericProviderManager({
 
   async function refreshModels() {
     if (refreshModelsInFlight) return refreshModelsInFlight;
-    const task = (async () => {
+    let task;
+    task = (async () => {
       try {
         const candidates = getCandidates();
         const acct = candidates[0];
@@ -7544,7 +7546,7 @@ function createGenericProviderManager({
               catalogErrorAtMs = now();
               catalogError =
                 `AI Studio OAuth token expired and refresh failed (${refreshRes.error}). ` +
-                `Sign in again or add an API key at ${AISTUDIO_API_KEYS_URL}.`;
+                `Sign in again with Google in Settings -> Accounts.`;
               return cachedCatalog;
             }
             currentAcct = refreshRes.account;
@@ -7577,45 +7579,10 @@ function createGenericProviderManager({
               catalogErrorAtMs = now();
               catalogError =
                 `AI Studio OAuth token expired and refresh failed (${refreshRes.error}). ` +
-                `Sign in again or add an API key at ${AISTUDIO_API_KEYS_URL}.`;
+                `Sign in again with Google in Settings -> Accounts.`;
               return cachedCatalog;
             }
           }
-          if (resp.ok) {
-            const data = await resp.json();
-            const list = Array.isArray(data?.models) ? data.models : [];
-            const usable = list.filter(
-              (m) =>
-                Array.isArray(m?.supportedGenerationMethods) &&
-                m.supportedGenerationMethods.includes("generateContent")
-            );
-            cachedCatalog = usable.map((m) => {
-              const id = String(m.name || "").replace(/^models\//, "");
-              return {
-                id,
-                label: m.displayName || id,
-                contextWindow: Number(m.inputTokenLimit) || 1048576,
-                maxOutput: Number(m.outputTokenLimit) || 65536,
-                builtin: false,
-              };
-            });
-            clearCatalogError();
-          } else {
-            cachedCatalog = [];
-            await recordCatalogHttpError(resp);
-          }
-        } else if (providerId === "aistudio" && acct.apiKey) {
-          const glUrl = `${String(aiStudioUpstream || AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM).replace(/\/+$/, "")}/v1beta/models`;
-          const profile = toolCompat.getWireProfile("ai-studio", {
-            isStream: false,
-            apiKey: acct.apiKey,
-            url: glUrl,
-          });
-          const fetchOpts = { method: "GET", headers: profile.headers };
-          if (typeof AbortSignal?.timeout === "function") {
-            fetchOpts.signal = AbortSignal.timeout(8_000);
-          }
-          const resp = await fetchImpl(profile.url, fetchOpts);
           if (resp.ok) {
             const data = await resp.json();
             const list = Array.isArray(data?.models) ? data.models : [];
@@ -7709,8 +7676,8 @@ function createAiStudioProviderManager({
   cancelOAuthSession = null,
 } = {}) {
   // Do not seed a hardcoded catalog as if it were live; fetch real models from
-  // generativelanguage.googleapis.com/v1beta/models using either an OAuth Bearer
-  // token (generative-language scope) or a pasted AIza... API key.
+  // generativelanguage.googleapis.com/v1beta/models using an OAuth Bearer token
+  // with the generative-language scope.
   const base = createGenericProviderManager({
     providerId: "aistudio",
     storePath,
@@ -7733,19 +7700,17 @@ function createAiStudioProviderManager({
           mode: "oauth_browser",
           backend: "generativelanguage",
           instructions:
-            "Finish Google sign-in in your browser for generativelanguage.googleapis.com (generative-language scope), or paste an AI Studio API key (AIza...) below.",
+            "Finish Google sign-in in your browser for generativelanguage.googleapis.com (generative-language scope).",
         };
       }
     }
     return {
-      ok: true,
-      status: "manual_key",
-      mode: "manual_key",
+      ok: false,
+      status: "oauth_unavailable",
+      mode: "oauth_browser",
       backend: "generativelanguage",
-      authUrl: AISTUDIO_API_KEYS_URL,
-      verificationUri: AISTUDIO_API_KEYS_URL,
       instructions:
-        "Sign in at aistudio.google.com/app/apikey, create or copy a Gemini API key (AIza...), and paste it below.",
+        "Google OAuth is not configured for AI Studio. Set aiStudio.oauthClientId and aiStudio.oauthClientSecret in ~/.config/agentic-patches/config.json.",
     };
   }
 
@@ -7762,8 +7727,8 @@ function createAiStudioProviderManager({
       }
     }
     return {
-      status: typeof startOAuthSession === "function" ? "oauth_browser" : "manual_key",
-      mode: typeof startOAuthSession === "function" ? "oauth_browser" : "manual_key",
+      status: typeof startOAuthSession === "function" ? "oauth_browser" : "oauth_unavailable",
+      mode: "oauth_browser",
       backend: "generativelanguage",
       ...base.listAccounts(),
     };
@@ -9668,7 +9633,6 @@ module.exports = {
   createTokenmaxxingManager,
   CLAUDE_BUILTIN_CATALOG,
   AISTUDIO_BUILTIN_CATALOG,
-  AISTUDIO_API_KEYS_URL,
   getDefaultClaudeProvidersPath,
   getDefaultClaudeCliCredentialsPath,
   getDefaultAiStudioAccountsPath,

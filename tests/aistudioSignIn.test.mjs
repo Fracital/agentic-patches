@@ -15,22 +15,21 @@ function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "agy-aistudio-signin-"));
 }
 
-test("createAiStudioProviderManager exposes honest manual_key browser login flow", () => {
+test("createAiStudioProviderManager returns oauth_unavailable when OAuth session starter is absent", () => {
   const tmpDir = makeTempDir();
   try {
     const storePath = path.join(tmpDir, "aistudio-accounts.json");
     const mgr = personaMod.createAiStudioProviderManager({ storePath });
 
     const started = mgr.startBrowserLogin();
-    assert.equal(started.ok, true);
-    assert.equal(started.status, "manual_key");
-    assert.equal(started.mode, "manual_key");
-    assert.equal(started.authUrl, "https://aistudio.google.com/app/apikey");
-    assert.equal(started.verificationUri, "https://aistudio.google.com/app/apikey");
-    assert.match(started.instructions, /aistudio\.google\.com\/app\/apikey/);
+    assert.equal(started.ok, false);
+    assert.equal(started.status, "oauth_unavailable");
+    assert.equal(started.mode, "oauth_browser");
+    assert.match(started.instructions, /aiStudio\.oauthClientId/);
+    assert.doesNotMatch(started.instructions, /aistudio\.google\.com\/app\/apikey|AIza/i);
 
     const polledBefore = mgr.pollBrowserLogin();
-    assert.equal(polledBefore.status, "manual_key");
+    assert.equal(polledBefore.status, "oauth_unavailable");
     assert.equal(polledBefore.connected, false);
     assert.equal(polledBefore.accounts.length, 0);
     assert.deepEqual(polledBefore.catalog, []);
@@ -80,47 +79,22 @@ test("createAiStudioProviderManager stores API key with 0600 mode, deduplicates,
   }
 });
 
-test("createAiStudioProviderManager.refreshModels sends x-goog-api-key and filters generateContent models", async () => {
+test("createAiStudioProviderManager.refreshModels skips apiKey-only AI Studio accounts", async () => {
   const tmpDir = makeTempDir();
   try {
     const storePath = path.join(tmpDir, "aistudio-accounts.json");
     const seen = [];
     const stubFetch = async (url, opts) => {
       seen.push({ url, headers: opts?.headers || {} });
-      return {
-        ok: true,
-        async json() {
-          return {
-            models: [
-              {
-                name: "models/gemini-2.5-pro",
-                displayName: "Gemini 2.5 Pro",
-                inputTokenLimit: 1048576,
-                outputTokenLimit: 65536,
-                supportedGenerationMethods: ["generateContent"],
-              },
-              {
-                name: "models/text-embedding-004",
-                displayName: "Embedding",
-                supportedGenerationMethods: ["embedContent"],
-              },
-            ],
-          };
-        },
-      };
+      throw new Error("should not fetch models using an API key for AI Studio");
     };
 
     const mgr = personaMod.createAiStudioProviderManager({ storePath, fetchImpl: stubFetch });
     mgr.addApiKey({ label: "Studio 1", apiKey: "AIzaStubKeyForModels" });
 
     const catalog = await mgr.refreshModels();
-    assert.equal(seen.length, 1);
-    assert.equal(seen[0].url, "https://generativelanguage.googleapis.com/v1beta/models");
-    assert.equal(seen[0].headers["x-goog-api-key"], "AIzaStubKeyForModels");
-    assert.deepEqual(
-      catalog.map((m) => m.id),
-      ["gemini-2.5-pro"]
-    );
+    assert.equal(seen.length, 0);
+    assert.deepEqual(catalog, []);
     const activeAcct = mgr.listAccounts().accounts[0];
     mgr.removeAccount(activeAcct.id);
     assert.deepEqual(mgr.listAccounts().catalog, []);
@@ -129,9 +103,14 @@ test("createAiStudioProviderManager.refreshModels sends x-goog-api-key and filte
   }
 });
 
-test("live.js AI Studio sign-in launches Google OAuth browser flow, polls, handles cancel, and keeps manual key fallback", () => {
+test("live.js AI Studio sign-in launches Google OAuth browser flow only with no API key UI", () => {
   const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
-  assert.match(src, /const AISTUDIO_API_KEYS_URL = "https:\/\/aistudio\.google\.com\/app\/apikey";/);
+  assert.doesNotMatch(src, /AISTUDIO_API_KEYS_URL/);
+  assert.doesNotMatch(src, /aistudio\.google\.com\/app\/apikey/);
+  assert.doesNotMatch(src, /\/_agy\/providers\/aistudio\/accounts\/add-key/);
+  assert.doesNotMatch(src, /initialType === "aistudio-key"/);
+  assert.doesNotMatch(src, /Needs API key/);
+  assert.doesNotMatch(src, /Paste AI Studio API key/);
   assert.match(src, /aisLoginBtn\.textContent = "Sign in with Google";/);
   assert.match(src, /generativelanguage\.googleapis\.com/);
   assert.doesNotMatch(src, /daily-cloudcode-pa\.googleapis\.com/);
@@ -145,11 +124,8 @@ test("live.js AI Studio sign-in launches Google OAuth browser flow, polls, handl
     src,
     /aistudioBtn\.addEventListener\("click", \(\) => \{\s*const open = aistudioPanel\.style\.display === "flex";\s*collapseProviderPanels\(\);\s*if \(!open\) \{\s*aistudioPanel\.style\.display = "flex";\s*void launchAiStudioBrowserFlow\(\);/
   );
-  assert.match(src, /aisKeyCancelBtn\.addEventListener\("click"/);
-  assert.match(src, /Paste an AI Studio API key \(AIza\.\.\.\) first\./);
-  assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/add-key"/);
+  assert.match(src, /aisCancelBtn\.addEventListener\("click"/);
   assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/models", \{ method: "POST" \}\)/);
-  assert.match(src, /aisKeySaveBtn\.disabled = false;\s*\}\s*\}\);/);
   assert.doesNotMatch(src, /activeDeviceFlow\s*=\s*"aistudio"|kind\s*===\s*"aistudio"/);
 });
 

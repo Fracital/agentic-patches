@@ -271,7 +271,7 @@ test("personaMod createAiStudioProviderManager OAuth calls generativelanguage wi
   }
 });
 
-test("personaMod returns actionable message on 403 ACCESS_TOKEN_SCOPE_INSUFFICIENT and clears error on addApiKey", async () => {
+test("personaMod returns actionable message on 403 ACCESS_TOKEN_SCOPE_INSUFFICIENT and clears error on valid OAuth relink", async () => {
   const personaMod = require(PERSONA_PATH);
   const { describeEmptyProviderCatalog } = loadLabelHelpers();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ais-scope-403-"));
@@ -280,7 +280,7 @@ test("personaMod returns actionable message on 403 ACCESS_TOKEN_SCOPE_INSUFFICIE
     const mgr = personaMod.createAiStudioProviderManager({
       storePath,
       fetchImpl: async (url, opts) => {
-        if (opts?.headers?.["x-goog-api-key"] === "AIzaValidKey") {
+        if (opts?.headers?.Authorization === "Bearer ya29.goodscope") {
           return {
             ok: true,
             status: 200,
@@ -328,17 +328,18 @@ test("personaMod returns actionable message on 403 ACCESS_TOKEN_SCOPE_INSUFFICIE
     assert.equal(errState.catalogErrorCode, "insufficient_scopes");
     assert.match(errState.catalogError, /Request had insufficient authentication scopes\./);
     assert.match(errState.catalogError, /generative-language scope/);
-    assert.match(errState.catalogError, /https:\/\/aistudio\.google\.com\/app\/apikey/);
+    assert.doesNotMatch(errState.catalogError, /https:\/\/aistudio\.google\.com\/app\/apikey/);
+    assert.match(errState.catalogError, /Settings -> Accounts/);
     assert.match(errState.catalogError, /aiStudio\.oauthClientId/);
     assert.match(errState.catalogError, /aiStudio\.oauthClientSecret/);
 
     const displayText = describeEmptyProviderCatalog("aistudio", errState);
     assert.match(displayText, /HTTP 403/);
-    assert.match(displayText, /https:\/\/aistudio\.google\.com\/app\/apikey/);
+    assert.doesNotMatch(displayText, /https:\/\/aistudio\.google\.com\/app\/apikey/);
     assert.match(displayText, /aiStudio\.oauthClientSecret/);
 
-    // Switching to an API key clears the stale OAuth scope error and loads models.
-    mgr.addApiKey({ label: "Studio Key", apiKey: "AIzaValidKey", setActive: true });
+    // Re-linking with a valid OAuth token clears the stale scope error and loads models.
+    mgr.addOAuthAccount({ email: "user@example.com", accessToken: "ya29.goodscope", setActive: true });
     assert.equal(mgr.listAccounts().catalogError, undefined);
     await mgr.refreshModels();
     const okState = mgr.listAccounts();
@@ -478,15 +479,18 @@ test("personaMod retries AI Studio models on HTTP 401 after refresh and reports 
     assert.equal(failState.catalogErrorCode, "reauth_required");
     assert.match(failState.catalogError, /refresh failed/i);
     assert.match(failState.catalogError, /Token has been expired or revoked/);
-    assert.match(failState.catalogError, /https:\/\/aistudio\.google\.com\/app\/apikey/);
+    assert.doesNotMatch(failState.catalogError, /https:\/\/aistudio\.google\.com\/app\/apikey/);
+    assert.match(failState.catalogError, /Sign in again with Google in Settings -> Accounts/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test("live.js provides paste API key affordance for AI Studio scope errors", () => {
-  assert.match(LIVE_SRC, /openAddAccountModal\("aistudio-key"\)/);
-  assert.match(LIVE_SRC, /data-agy-aistudio-add-key/);
-  assert.match(LIVE_SRC, /Needs API key/);
-  assert.match(LIVE_SRC, /initialType === "aistudio-key"/);
+test("live.js provides OAuth sign-in affordance and removes API key UI for AI Studio scope errors", () => {
+  assert.doesNotMatch(LIVE_SRC, /openAddAccountModal\("aistudio-key"\)/);
+  assert.doesNotMatch(LIVE_SRC, /data-agy-aistudio-add-key/);
+  assert.doesNotMatch(LIVE_SRC, /Needs API key/);
+  assert.doesNotMatch(LIVE_SRC, /initialType === "aistudio-key"/);
+  assert.match(LIVE_SRC, /data-agy-aistudio-signin/);
+  assert.match(LIVE_SRC, /Sign in with Google/);
 });
