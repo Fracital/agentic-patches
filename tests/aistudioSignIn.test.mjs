@@ -266,7 +266,9 @@ test("createAiStudioProviderManager OAuth mode stores token, fetches Gemini mode
 test("accountProxy wires /_agy/providers/aistudio/accounts/login-{start,poll,cancel}", async () => {
   const tmpDir = makeTempDir();
   const prevCfgDir = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  const prevStateDir = process.env.AGY_STATE_DIR;
   process.env.AGENTIC_PATCHES_CONFIG_DIR = tmpDir;
+  process.env.AGY_STATE_DIR = tmpDir;
 
   const callRoute = async (routePath) => {
     const req = Readable.from([]);
@@ -342,6 +344,53 @@ test("accountProxy wires /_agy/providers/aistudio/accounts/login-{start,poll,can
   } finally {
     if (prevCfgDir === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
     else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfgDir;
+    if (prevStateDir === undefined) delete process.env.AGY_STATE_DIR;
+    else process.env.AGY_STATE_DIR = prevStateDir;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("startGoogleOAuthSession defaults to antigravity and persists pending sessions across manager restarts", () => {
+  const tmpDir = makeTempDir();
+  const prevStateDir = process.env.AGY_STATE_DIR;
+  const prevCid = process.env.AGY_OAUTH_CLIENT_ID;
+  const prevCsec = process.env.AGY_OAUTH_CLIENT_SECRET;
+  process.env.AGY_STATE_DIR = tmpDir;
+  process.env.AGY_OAUTH_CLIENT_ID = "1071006060591-testfixture.apps.googleusercontent.com";
+  process.env.AGY_OAUTH_CLIENT_SECRET = "GOCSPX-testfixturesecret0000000000";
+  try {
+    const mgr1 = new AccountProxyManager({ mode: "auto", autoSwitch: true });
+    mgr1.port = 29413;
+    const agyStarted = mgr1.startGoogleOAuthSession();
+    assert.equal(agyStarted.ok, true);
+    assert.equal(mgr1.findGoogleOAuthSession({ state: agyStarted.state }).purpose, "antigravity");
+    assert.equal(agyStarted.redirectUri, "http://127.0.0.1:29413/oauth2callback");
+
+    const aisStarted = mgr1.startGoogleOAuthSession({ purpose: "aistudio" });
+    assert.equal(aisStarted.ok, true);
+    assert.equal(mgr1.findGoogleOAuthSession({ state: aisStarted.state }).purpose, "aistudio");
+
+    const sessionsFile = path.join(tmpDir, "google-oauth-sessions.json");
+    assert.equal(fs.existsSync(sessionsFile), true);
+    assert.equal(fs.statSync(sessionsFile).mode & 0o777, 0o600);
+
+    // Simulate a proxy restart or second instance handling /oauth2callback.
+    const mgr2 = new AccountProxyManager({ mode: "auto", autoSwitch: true });
+    const recoveredAgy = mgr2.findGoogleOAuthSession({ state: agyStarted.state });
+    const recoveredAis = mgr2.findGoogleOAuthSession({ state: aisStarted.state });
+    assert.ok(recoveredAgy);
+    assert.equal(recoveredAgy.purpose, "antigravity");
+    assert.equal(recoveredAgy.sessionId, agyStarted.sessionId);
+    assert.ok(recoveredAis);
+    assert.equal(recoveredAis.purpose, "aistudio");
+    assert.equal(recoveredAis.sessionId, aisStarted.sessionId);
+  } finally {
+    if (prevStateDir === undefined) delete process.env.AGY_STATE_DIR;
+    else process.env.AGY_STATE_DIR = prevStateDir;
+    if (prevCid === undefined) delete process.env.AGY_OAUTH_CLIENT_ID;
+    else process.env.AGY_OAUTH_CLIENT_ID = prevCid;
+    if (prevCsec === undefined) delete process.env.AGY_OAUTH_CLIENT_SECRET;
+    else process.env.AGY_OAUTH_CLIENT_SECRET = prevCsec;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

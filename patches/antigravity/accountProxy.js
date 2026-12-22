@@ -1821,6 +1821,10 @@ function getOAuthMatchFile() {
   return path.join(getStateDir(), "oauth_client_match.json");
 }
 
+function getGoogleOAuthSessionsFile() {
+  return path.join(getStateDir(), "google-oauth-sessions.json");
+}
+
 function getAgyAccountCli() {
   if (process.env.AGY_ACCOUNT_CLI) return process.env.AGY_ACCOUNT_CLI;
   const home = getHome();
@@ -3113,12 +3117,71 @@ class AccountProxyManager {
     return { clientId: clientIds[ci], clientSecret: clientSecrets[si] };
   }
 
-  startGoogleOAuthSession({ purpose = "antigravity" } = {}) {
-    const { clientId, clientSecret } = this.resolveGoogleOAuthClient();
-    const now = Date.now();
+  pruneGoogleOAuthSessions(now = Date.now()) {
     for (const [k, s] of this.googleLoginSessions.entries()) {
       if (!s || now - (s.createdAt || 0) > 15 * 60_000) this.googleLoginSessions.delete(k);
     }
+  }
+
+  saveGoogleOAuthSessions(removedKeys = []) {
+    try {
+      this.pruneGoogleOAuthSessions();
+      const existing = readJsonSafe(getGoogleOAuthSessionsFile(), null);
+      const now = Date.now();
+      const payload = {};
+      if (existing && typeof existing === "object") {
+        for (const [k, s] of Object.entries(existing)) {
+          if (!s || typeof s !== "object") continue;
+          if (now - (Number(s.createdAt) || 0) > 15 * 60_000) continue;
+          payload[k] = s;
+        }
+      }
+      for (const rk of removedKeys) {
+        delete payload[rk];
+      }
+      for (const [k, s] of this.googleLoginSessions.entries()) {
+        if (!s || typeof s !== "object") continue;
+        payload[k] = {
+          sessionId: s.sessionId,
+          state: s.state,
+          codeVerifier: s.status === "complete" ? "" : s.codeVerifier || "",
+          redirectUri: s.redirectUri,
+          clientId: s.clientId,
+          clientSecret: s.status === "complete" ? "" : s.clientSecret || "",
+          purpose: s.purpose === "aistudio" ? "aistudio" : "antigravity",
+          createdAt: s.createdAt,
+          status: s.status,
+          email: s.email || "",
+          profileName: s.profileName || "",
+          error: s.error || "",
+        };
+      }
+      writeJsonAtomic(getGoogleOAuthSessionsFile(), payload, 0o600);
+    } catch {}
+  }
+
+  loadGoogleOAuthSessionsFromDisk() {
+    try {
+      const data = readJsonSafe(getGoogleOAuthSessionsFile(), null);
+      if (!data || typeof data !== "object") return;
+      const now = Date.now();
+      for (const [k, s] of Object.entries(data)) {
+        if (!s || typeof s !== "object") continue;
+        if (now - (Number(s.createdAt) || 0) > 15 * 60_000) continue;
+        if (!this.googleLoginSessions.has(k)) {
+          this.googleLoginSessions.set(k, {
+            ...s,
+            purpose: s.purpose === "aistudio" ? "aistudio" : "antigravity",
+          });
+        }
+      }
+    } catch {}
+  }
+
+  startGoogleOAuthSession({ purpose = "antigravity" } = {}) {
+    const { clientId, clientSecret } = this.resolveGoogleOAuthClient();
+    const now = Date.now();
+    this.pruneGoogleOAuthSessions(now);
     const state = crypto.randomBytes(16).toString("hex");
     const sessionId = crypto.randomBytes(12).toString("hex");
     const codeVerifier = crypto.randomBytes(32).toString("base64url");
@@ -3159,10 +3222,21 @@ class AccountProxyManager {
       error: "",
     };
     this.googleLoginSessions.set(state, session);
+    this.saveGoogleOAuthSessions();
     return { ok: true, sessionId, state, authUrl, redirectUri };
   }
 
   findGoogleOAuthSession({ state = "", sessionId = "" } = {}) {
+    this.pruneGoogleOAuthSessions();
+    if (state && this.googleLoginSessions.has(state)) {
+      return this.googleLoginSessions.get(state);
+    }
+    if (sessionId) {
+      for (const s of this.googleLoginSessions.values()) {
+        if (s.sessionId === sessionId) return s;
+      }
+    }
+    this.loadGoogleOAuthSessionsFromDisk();
     if (state && this.googleLoginSessions.has(state)) {
       return this.googleLoginSessions.get(state);
     }
@@ -3224,7 +3298,18 @@ class AccountProxyManager {
         body: tokenBody,
       });
       if (tokenResp.statusCode < 200 || tokenResp.statusCode >= 300) {
-        throw new Error(`Google token exchange failed (HTTP ${tokenResp.statusCode})`);
+        let detail = "";
+        try {
+          const parsedErr = JSON.parse(tokenResp.body.toString("utf8"));
+          const errCode = String(parsedErr?.error || "").trim();
+          const errDesc = String(parsedErr?.error_description || "").trim();
+          detail = [errCode, errDesc].filter(Boolean).join(": ").slice(0, 200);
+        } catch {}
+        throw new Error(
+          detail
+            ? `Google token exchange failed (HTTP ${tokenResp.statusCode}: ${detail})`
+            : `Google token exchange failed (HTTP ${tokenResp.statusCode})`
+        );
       }
       const tokens = JSON.parse(tokenResp.body.toString("utf8"));
       if (!tokens?.access_token) {
@@ -3283,6 +3368,7 @@ class AccountProxyManager {
         session.status = "complete";
         session.email = email;
         session.profileName = acct.id;
+        this.saveGoogleOAuthSessions();
         return { ok: true, email, profileName: acct.id, account: acct, backend: "daily-cloudcode-pa" };
       }
       const rawSlug = email
@@ -3311,10 +3397,12 @@ class AccountProxyManager {
       session.status = "complete";
       session.email = email;
       session.profileName = profileName;
+      this.saveGoogleOAuthSessions();
       return { ok: true, email, profileName, status: this.getStatus() };
     } catch (err) {
       session.status = "error";
       session.error = String(err?.message || err);
+      this.saveGoogleOAuthSessions();
       throw err;
     }
   }
@@ -6207,6 +6295,7 @@ class AccountProxyManager {
           if (s) {
             s.status = "cancelled";
             this.googleLoginSessions.delete(s.state);
+            this.saveGoogleOAuthSessions([s.state]);
           }
         },
       });
