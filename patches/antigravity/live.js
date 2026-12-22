@@ -1615,55 +1615,94 @@
   }
 
   function computeAccountListSignature() {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    const mixStr = (s) => {
+      const str = String(s ?? "");
+      for (let i = 0; i < str.length; i += 1) {
+        const ch = str.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+        h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
+      }
+      h1 = Math.imul(h1 ^ 0xff, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ 0xff, 0x85ebca6b) >>> 0;
+    };
+    const mixInt = (n) => {
+      const v = n | 0;
+      h1 = Math.imul(h1 ^ v, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (v >>> 16), 0x85ebca6b) >>> 0;
+    };
+
     const profiles = Array.isArray(latestStatus?.profiles) ? latestStatus.profiles : [];
     const active = String(latestStatus?.activeProfile || "");
     const activePlan = getActiveAccountPlanLabel();
-    const pSig = profiles
-      .map((p) => {
-        if (!p) return "";
-        const q = getProfileQuotaLine(p.name) || "";
-        return [
-          p.name || "",
-          p.email || "",
-          getProfileNickname(p),
-          getProfilePlanLabel(p) || "",
-          p.authMethod || "",
-          p.hasCredentials ? "1" : "0",
-          p.inPool === false ? "0" : "1",
-          p.active ? "1" : "0",
-          p.inCooldown ? String(Math.floor((p.cooldownRemainingSec || 0) / 30)) : "0",
-          p.suspended ? "1" : "0",
-          q,
-          getProfileRingSig(p.name),
-        ].join(":");
-      })
-      .join("|");
-    const mmSig = Array.isArray(cachedPersonaState?.accounts)
-      ? cachedPersonaState.accounts
-          .filter(Boolean)
-          .map((a) => `${a.id || ""}:${a.active ? 1 : 0}:${a.inPool === false ? 0 : 1}`)
-          .join(",")
-      : "";
-    const provSig =
-      cachedProvidersState && typeof cachedProvidersState === "object"
-        ? Object.keys(cachedProvidersState)
-            .sort()
-            .map((k) => {
-              const entry = cachedProvidersState[k];
-              const list = Array.isArray(entry?.accounts) ? entry.accounts : [];
-              return `${k}=${list
-                .filter(Boolean)
-                .map((a) => `${a.id || ""}:${a.active ? 1 : 0}:${a.inPool === false ? 0 : 1}`)
-                .join(",")}`;
-            })
-            .join(";")
-        : "";
-    const tmSig = Array.isArray(cachedTokenmaxxingState?.accounts)
-      ? `${cachedTokenmaxxingState.activeAccountId || ""}:${cachedTokenmaxxingState.accounts.length}`
-      : cachedTokenmaxxingState?.connected
-        ? "1"
-        : "0";
-    return `${active}#${activePlan}#${menuError || ""}#${latestStatus?.autoSwitch === false ? "m" : "a"}#${pSig}#mm:${mmSig}#pv:${provSig}#tm:${tmSig}`;
+    mixStr(active);
+    mixStr(activePlan);
+    mixStr(menuError || "");
+    mixInt(latestStatus?.autoSwitch === false ? 0 : 1);
+    mixInt(profiles.length);
+
+    for (let i = 0; i < profiles.length; i += 1) {
+      const p = profiles[i];
+      if (!p) {
+        mixInt(-1);
+        continue;
+      }
+      mixStr(p.name || "");
+      mixStr(p.email || "");
+      mixStr(getProfileNickname(p));
+      mixStr(getProfilePlanLabel(p) || "");
+      mixStr(p.authMethod || "");
+      mixInt(
+        (p.hasCredentials ? 1 : 0) |
+          (p.inPool === false ? 0 : 2) |
+          (p.active ? 4 : 0) |
+          (p.suspended ? 8 : 0)
+      );
+      mixInt(p.inCooldown ? Math.floor((p.cooldownRemainingSec || 0) / 30) : -1);
+      mixStr(getProfileQuotaLine(p.name) || "");
+      mixStr(getProfileRingSig(p.name));
+    }
+
+    const mmAccts = Array.isArray(cachedPersonaState?.accounts) ? cachedPersonaState.accounts : [];
+    mixInt(mmAccts.length);
+    for (let i = 0; i < mmAccts.length; i += 1) {
+      const a = mmAccts[i];
+      if (!a) continue;
+      mixStr(a.id || "");
+      mixInt((a.active ? 1 : 0) | (a.inPool === false ? 0 : 2));
+    }
+
+    let provCount = 0;
+    if (cachedProvidersState && typeof cachedProvidersState === "object") {
+      const keys = Object.keys(cachedProvidersState).sort();
+      provCount = keys.length;
+      mixInt(provCount);
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        mixStr(k);
+        const list = Array.isArray(cachedProvidersState[k]?.accounts) ? cachedProvidersState[k].accounts : [];
+        mixInt(list.length);
+        for (let j = 0; j < list.length; j += 1) {
+          const a = list[j];
+          if (!a) continue;
+          mixStr(a.id || "");
+          mixInt((a.active ? 1 : 0) | (a.inPool === false ? 0 : 2));
+        }
+      }
+    } else {
+      mixInt(0);
+    }
+
+    const tmAccts = Array.isArray(cachedTokenmaxxingState?.accounts) ? cachedTokenmaxxingState.accounts : null;
+    if (tmAccts) {
+      mixStr(cachedTokenmaxxingState.activeAccountId || "");
+      mixInt(tmAccts.length);
+    } else {
+      mixInt(cachedTokenmaxxingState?.connected ? 1 : 0);
+    }
+
+    return `${h1.toString(36)}:${h2.toString(36)}:${profiles.length}:${mmAccts.length}:${provCount}:${tmAccts ? tmAccts.length : 0}`;
   }
 
   // ---- Native Google Account Row Detection & Darcy Reed Mask ----
@@ -4900,13 +4939,17 @@
     }
   }
 
+  let accountsScrollSignalRafId = null;
+
   function bindAccountsScrollGuard(el) {
     if (!el || typeof el.addEventListener !== "function") return;
     if (el.dataset?.agyScrollBound === "1") return;
     if (el.dataset) el.dataset.agyScrollBound = "1";
-    el.addEventListener(
-      "scroll",
-      () => {
+    const onScrollActivity = () => {
+      accountsScrollActiveUntil = Date.now() + 180;
+      if (accountsScrollSignalRafId !== null) return;
+      const schedule = () => {
+        accountsScrollSignalRafId = null;
         accountsScrollActiveUntil = Date.now() + 180;
         if (accountsScrollRafId === null && deferredAccountsRenderForce !== null) {
           if (typeof window.requestAnimationFrame === "function") {
@@ -4915,9 +4958,15 @@
             accountsScrollRafId = setTimeout(flushDeferredAccountsRender, 64);
           }
         }
-      },
-      { passive: true }
-    );
+      };
+      if (typeof window.requestAnimationFrame === "function") {
+        accountsScrollSignalRafId = window.requestAnimationFrame(schedule);
+      } else {
+        schedule();
+      }
+    };
+    el.addEventListener("scroll", onScrollActivity, { passive: true });
+    el.addEventListener("wheel", onScrollActivity, { passive: true });
   }
 
   function computeProfileRowSig(p, hidePii) {
@@ -5127,9 +5176,12 @@
         } else {
           rowNode = buildRowSafely(spec);
           if (existingRow && rowNode) {
+            const wasCursor = existingRow === cursor;
             existingList.insertBefore(rowNode, existingRow);
             existingRow.remove();
+            if (wasCursor) cursor = rowNode;
           } else if (existingRow && !rowNode) {
+            if (existingRow === cursor) cursor = existingRow.nextElementSibling || null;
             existingRow.remove();
             continue;
           }
@@ -7373,7 +7425,7 @@
       container.appendChild(idCard);
     } else {
       renderUnifiedProviderAccounts(container, {
-        onMutate: () => renderAccountsViewContent(true),
+        onMutate: (nextForce = true) => renderAccountsViewContent(nextForce),
       });
     }
 
@@ -7978,6 +8030,8 @@
     return null;
   }
 
+  let cachedAccountsListEl = null;
+
   function renderAccountsViewContent(force = false) {
     const view = document.getElementById(ACCOUNTS_VIEW_ID);
     if (!view) return;
@@ -8000,14 +8054,19 @@
     }
     lastAccountsRenderSig = nextSig;
 
-    const existingList =
-      view.childElementCount > 0 && view.dataset?.agyAccountMode === curMode
-        ? view.querySelector?.(".agy-acct-list")
-        : null;
+    let existingList = null;
+    if (view.childElementCount > 0 && view.dataset?.agyAccountMode === curMode) {
+      if (cachedAccountsListEl && cachedAccountsListEl.isConnected && view.contains(cachedAccountsListEl)) {
+        existingList = cachedAccountsListEl;
+      } else {
+        existingList = view.querySelector?.(".agy-acct-list") || null;
+        cachedAccountsListEl = existingList;
+      }
+    }
     if (existingList && existingList.parentElement) {
       renderAccountRows(existingList.parentElement, {
         existingList,
-        onMutate: () => renderAccountsViewContent(true),
+        onMutate: (nextForce = true) => renderAccountsViewContent(nextForce),
       });
       return;
     }
@@ -18020,6 +18079,14 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function ensureSettingsAccountsTab(allowFullDocScan = true) {
+    if (
+      !allowFullDocScan &&
+      accountsTabActive &&
+      document.getElementById(ACCOUNTS_VIEW_ID)?.isConnected &&
+      document.getElementById(SETTINGS_TAB_ID)?.isConnected
+    ) {
+      return;
+    }
     const info = findSettingsNavInfo(allowFullDocScan);
     const existingTab = document.getElementById(SETTINGS_TAB_ID);
     const legacyBgTab = document.getElementById("agy-settings-backgrounds-tab");
@@ -20559,7 +20626,23 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   function runDomPass(forceFullWalk = false) {
     if (document.hidden) return;
-    if (!forceFullWalk && accountsTabActive && isAccountsScrolling()) return;
+    const settingsTabOpen =
+      accountsTabActive ||
+      modsTabActive ||
+      mmTabActive ||
+      Boolean(document.getElementById(SETTINGS_TAB_ID)?.isConnected);
+    if (!forceFullWalk && settingsTabOpen) {
+      if (isAccountsScrolling()) return;
+      const now = Date.now();
+      const shouldWalk = now - lastFullWalkAt >= FULL_WALK_INTERVAL_MS;
+      lastDomPassAt = now;
+      ensureSettingsAccountsTab(false);
+      if (shouldWalk) {
+        lastFullWalkAt = now;
+        maskSettingsDialogIdentity(false);
+      }
+      return;
+    }
     const now = Date.now();
     lastDomPassAt = now;
     const shouldWalk = forceFullWalk || now - lastFullWalkAt >= FULL_WALK_INTERVAL_MS;
@@ -21645,7 +21728,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     }
     if (
       node.closest?.(
-        `#agy-fx-bg-host, [data-testid='holiday-snow-overlay'], [data-testid='holiday-frost-overlay'], #${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, [data-agy-effort-flyout='1'], [data-agy-provider-flyout], [data-agy-kali-base-flyout], [data-agy-minimax-usage='1'], [data-agy-debug-bar='1'], .agy-collab-typing-pill`
+        `#agy-fx-bg-host, [data-testid='holiday-snow-overlay'], [data-testid='holiday-frost-overlay'], #${ACCOUNTS_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, [data-agy-effort-flyout='1'], [data-agy-provider-flyout], [data-agy-kali-base-flyout], [data-agy-minimax-usage='1'], [data-agy-debug-bar='1'], .agy-collab-typing-pill`
       )
     ) {
       return true;
