@@ -5327,7 +5327,7 @@
     const claudeBtn = buildOAuthProviderButton("Sign in with Claude", CLAUDE_LOGO_SVG, false);
     const aistudioBtn = buildOAuthProviderButton("Sign in with AI Studio", GEMINI_LOGO_SVG, false);
     const geminiWebBtn = buildOAuthProviderButton("Sign in with Gemini Web", GEMINI_LOGO_SVG, false);
-    const chatgptBtn = buildOAuthProviderButton("Sign in with ChatGPT", OPENAI_LOGO_SVG, false);
+    const chatgptBtn = buildOAuthProviderButton("Sign in with ChatGPT Web", OPENAI_LOGO_SVG, false);
     const opencodeBtn = buildOAuthProviderButton("Sign in with OpenCode", OPENCODE_LOGO_SVG, false);
     const freebuffBtn = buildOAuthProviderButton("Sign in with Freebuff", FREEBUFF_LOGO_SVG, false);
     const minimaxBtn = buildOAuthProviderButton("Sign in with MiniMax", MINIMAX_LOGO_SVG, false);
@@ -5402,6 +5402,12 @@
     gwLoginBtn.style.width = "100%";
     gwLoginBtn.style.fontSize = "var(--text-sm, 12px)";
     gwLoginBtn.textContent = "Sign in with Gemini Web";
+    const gwVisibleLoginBtn = document.createElement("button");
+    gwVisibleLoginBtn.type = "button";
+    gwVisibleLoginBtn.className = "agy-btn-secondary";
+    gwVisibleLoginBtn.style.width = "100%";
+    gwVisibleLoginBtn.style.fontSize = "var(--text-sm, 12px)";
+    gwVisibleLoginBtn.textContent = "Open Visible Browser Window";
     const gwImportBtn = document.createElement("button");
     gwImportBtn.type = "button";
     gwImportBtn.className = "agy-btn-secondary";
@@ -5412,7 +5418,7 @@
     gwHint.style.fontSize = "var(--text-xs, 11px)";
     gwHint.style.opacity = "0.78";
     gwHint.textContent =
-      "Opens gemini.google.com in your browser and captures your Google session cookies automatically so Antigravity can drive the live Gemini Web session.";
+      "Runs a persistent headless browser session for gemini.google.com by default. Click Open Visible Browser Window to sign in with Google interactively.";
     const gwCancelBtn = document.createElement("button");
     gwCancelBtn.type = "button";
     gwCancelBtn.className = "agy-btn-secondary";
@@ -5420,6 +5426,7 @@
     gwCancelBtn.style.fontSize = "var(--text-sm, 12px)";
     gwCancelBtn.textContent = "Cancel";
     geminiWebPanel.appendChild(gwLoginBtn);
+    geminiWebPanel.appendChild(gwVisibleLoginBtn);
     geminiWebPanel.appendChild(gwImportBtn);
     geminiWebPanel.appendChild(gwHint);
     geminiWebPanel.appendChild(gwCancelBtn);
@@ -5478,22 +5485,46 @@
     chatgptPanel.style.marginTop = "10px";
     const cgLoginBtn = document.createElement("button");
     cgLoginBtn.type = "button";
-    cgLoginBtn.className = "agy-btn-primary";
+    cgLoginBtn.className = "agy-btn-primary agy-geminiweb-login-btn";
     cgLoginBtn.style.width = "100%";
     cgLoginBtn.style.fontSize = "var(--text-sm, 12px)";
-    cgLoginBtn.textContent = "Open ChatGPT sign-in";
-    const cgSyncBtn = document.createElement("button");
-    cgSyncBtn.type = "button";
-    cgSyncBtn.className = "agy-btn-secondary";
-    cgSyncBtn.style.width = "100%";
-    cgSyncBtn.style.fontSize = "var(--text-sm, 12px)";
-    cgSyncBtn.textContent = "Sync from Chat-on-Steroids";
+    cgLoginBtn.textContent = "Sign in with ChatGPT Web";
+    const cgVisibleLoginBtn = document.createElement("button");
+    cgVisibleLoginBtn.type = "button";
+    cgVisibleLoginBtn.className = "agy-btn-secondary";
+    cgVisibleLoginBtn.style.width = "100%";
+    cgVisibleLoginBtn.style.fontSize = "var(--text-sm, 12px)";
+    cgVisibleLoginBtn.textContent = "Open Visible Browser Window";
+    const cgImportBtn = document.createElement("button");
+    cgImportBtn.type = "button";
+    cgImportBtn.className = "agy-btn-secondary";
+    cgImportBtn.style.width = "100%";
+    cgImportBtn.style.fontSize = "var(--text-sm, 12px)";
+    cgImportBtn.textContent = "Import from Browser Session";
+    const cgHint = document.createElement("div");
+    cgHint.style.fontSize = "var(--text-xs, 11px)";
+    cgHint.style.opacity = "0.78";
+    cgHint.textContent =
+      "Runs a persistent headless browser session for chatgpt.com by default. Click Open Visible Browser Window to sign in interactively.";
+    const cgCancelBtn = document.createElement("button");
+    cgCancelBtn.type = "button";
+    cgCancelBtn.className = "agy-btn-secondary";
+    cgCancelBtn.style.width = "100%";
+    cgCancelBtn.style.fontSize = "var(--text-sm, 12px)";
+    cgCancelBtn.textContent = "Cancel";
     const cgSessionDetails = document.createElement("details");
     cgSessionDetails.style.fontSize = "var(--text-sm, 12px)";
     const cgSessionSummary = document.createElement("summary");
     cgSessionSummary.style.cursor = "pointer";
-    cgSessionSummary.textContent = "Or paste access token / cookie header";
+    cgSessionSummary.textContent = "Fallback: Sync from Chat-on-Steroids or paste session";
     cgSessionDetails.appendChild(cgSessionSummary);
+    const cgSyncBtn = document.createElement("button");
+    cgSyncBtn.type = "button";
+    cgSyncBtn.className = "agy-btn-secondary";
+    cgSyncBtn.style.width = "100%";
+    cgSyncBtn.style.marginTop = "6px";
+    cgSyncBtn.style.fontSize = "var(--text-sm, 12px)";
+    cgSyncBtn.textContent = "Sync from Chat-on-Steroids";
     const cgKeyRow = document.createElement("div");
     cgKeyRow.style.display = "flex";
     cgKeyRow.style.gap = "6px";
@@ -5513,9 +5544,13 @@
     cgKeyRow.appendChild(cgLabel);
     cgKeyRow.appendChild(cgTokenInput);
     cgKeyRow.appendChild(cgSaveBtn);
+    cgSessionDetails.appendChild(cgSyncBtn);
     cgSessionDetails.appendChild(cgKeyRow);
     chatgptPanel.appendChild(cgLoginBtn);
-    chatgptPanel.appendChild(cgSyncBtn);
+    chatgptPanel.appendChild(cgVisibleLoginBtn);
+    chatgptPanel.appendChild(cgImportBtn);
+    chatgptPanel.appendChild(cgHint);
+    chatgptPanel.appendChild(cgCancelBtn);
     chatgptPanel.appendChild(cgSessionDetails);
 
     btnCol.appendChild(geminiBtn);
@@ -5759,20 +5794,144 @@
       keyDetails.style.display = "none";
     };
 
+    let cgPollTimer = null;
+    let cgLoginSession = null;
+    const setChatGptBusy = (active) => {
+      cgLoginBtn.disabled = Boolean(active);
+      cgLoginBtn.classList.toggle("is-busy", Boolean(active));
+      cgLoginBtn.innerHTML = active
+        ? '<span class="agy-geminiweb-spinner" aria-hidden="true"></span><span>Waiting for ChatGPT Web sign-in...</span>'
+        : "Sign in with ChatGPT Web";
+    };
+    const stopChatGptPoll = () => {
+      if (cgPollTimer) {
+        clearInterval(cgPollTimer);
+        cgPollTimer = null;
+      }
+      cgLoginSession = null;
+      setChatGptBusy(false);
+    };
+
+    const launchChatGptBrowserFlow = async ({ headless = true } = {}) => {
+      if (busy) return;
+      stopChatGptPoll();
+      busy = true;
+      setChatGptBusy(true);
+      showStatus(
+        headless
+          ? "Starting headless ChatGPT Web session (chatgpt.com)..."
+          : "Opening visible browser window for ChatGPT Web (chatgpt.com)..."
+      );
+      let instructions =
+        "Sign in to ChatGPT at chatgpt.com in the browser window. Antigravity will capture your session automatically.";
+      let isBrowserSession = false;
+      let cgState = "";
+      let cgSessionId = "";
+      try {
+        const res = await personaApiFetch("/_agy/providers/chatgpt/accounts/login-start", {
+          method: "POST",
+          body: { headless: Boolean(headless) },
+        });
+        if (res?.instructions || res?.message) instructions = String(res.instructions || res.message);
+        if (res?.mode === "browser_session" && res?.state) {
+          isBrowserSession = true;
+          cgState = String(res.state);
+          cgSessionId = String(res.sessionId || "");
+        }
+      } catch (err) {
+        instructions = String(
+          err?.message || "Could not start ChatGPT Web browser sign-in. Open https://chatgpt.com/ and sign in."
+        );
+      } finally {
+        busy = false;
+      }
+      if (!isBrowserSession) {
+        setChatGptBusy(false);
+        showStatus(instructions, true);
+        return;
+      }
+      showStatus(instructions);
+      cgLoginSession = { state: cgState, sessionId: cgSessionId, startedAt: Date.now() };
+      cgPollTimer = setInterval(async () => {
+        if (!cgLoginSession) {
+          stopChatGptPoll();
+          return;
+        }
+        if (Date.now() - cgLoginSession.startedAt > 10 * 60_000) {
+          stopChatGptPoll();
+          showStatus("ChatGPT Web sign-in timed out. Click Open Visible Browser Window to try again.", true);
+          return;
+        }
+        try {
+          const polled = await personaApiFetch("/_agy/providers/chatgpt/accounts/login-poll", {
+            method: "POST",
+            body: { state: cgLoginSession.state, sessionId: cgLoginSession.sessionId },
+          });
+          if (polled?.status === "complete") {
+            stopChatGptPoll();
+            chatgptPanel.style.display = "none";
+            showStatus(`ChatGPT Web connected${polled?.email ? ` (${polled.email})` : ""}.`);
+            await personaApiFetch("/_agy/providers/chatgpt/models", { method: "POST" }).catch(() => {});
+            await refreshProvidersStateCache();
+            if (accountsTabActive) renderAccountsViewContent(true);
+            if (typeof scheduleAccountUiRender === "function") scheduleAccountUiRender();
+            if (typeof enhanceOpenModelDropdown === "function") enhanceOpenModelDropdown(true);
+          } else if (polled?.status === "error" || polled?.status === "expired" || polled?.status === "cancelled") {
+            stopChatGptPoll();
+            showStatus(polled?.error || "ChatGPT Web sign-in cancelled.", polled?.status === "error");
+          }
+        } catch {}
+      }, 2000);
+    };
+
     chatgptBtn.addEventListener("click", () => {
       const open = chatgptPanel.style.display === "flex";
       collapseProviderPanels();
-      if (!open) chatgptPanel.style.display = "flex";
+      if (!open) {
+        chatgptPanel.style.display = "flex";
+        void launchChatGptBrowserFlow({ headless: true });
+      } else {
+        stopChatGptPoll();
+        showStatus("");
+      }
     });
 
-    cgLoginBtn.addEventListener("click", async () => {
-      showStatus("Opening ChatGPT sign-in browser...");
+    cgLoginBtn.addEventListener("click", () => {
+      void launchChatGptBrowserFlow({ headless: true });
+    });
+
+    cgVisibleLoginBtn.addEventListener("click", () => {
+      void launchChatGptBrowserFlow({ headless: false });
+    });
+
+    cgImportBtn.addEventListener("click", async () => {
+      showStatus("Importing ChatGPT Web browser session...");
       try {
-        const res = await personaApiFetch("/_agy/providers/chatgpt/accounts/login-start", { method: "POST" });
-        showStatus(res?.message || "Sign in to ChatGPT in the opened browser window, then click Sync from Chat-on-Steroids.");
+        const res = await personaApiFetch("/_agy/providers/chatgpt/accounts/import-session", { method: "POST" });
+        stopChatGptPoll();
+        chatgptPanel.style.display = "none";
+        showStatus(`ChatGPT Web connected${res?.email ? ` (${res.email})` : ""}.`);
+        await refreshProvidersStateCache();
+        if (accountsTabActive) renderAccountsViewContent(true);
+        if (typeof scheduleAccountUiRender === "function") scheduleAccountUiRender();
+        if (typeof enhanceOpenModelDropdown === "function") enhanceOpenModelDropdown(true);
       } catch (err) {
-        showStatus(`ChatGPT sign-in failed: ${String(err?.message || err)}`, true);
+        showStatus(`ChatGPT Web import failed: ${String(err?.message || err)}`, true);
       }
+    });
+
+    cgCancelBtn.addEventListener("click", () => {
+      const activeSession = cgLoginSession;
+      stopChatGptPoll();
+      if (activeSession) {
+        void personaApiFetch("/_agy/providers/chatgpt/accounts/login-cancel", {
+          method: "POST",
+          body: { state: activeSession.state, sessionId: activeSession.sessionId },
+        }).catch(() => {});
+      }
+      busy = false;
+      chatgptPanel.style.display = "none";
+      showStatus("Cancelled.");
     });
 
     cgSyncBtn.addEventListener("click", async () => {
@@ -6088,19 +6247,26 @@
       setGeminiWebBusy(false);
     };
 
-    const launchGeminiWebBrowserFlow = async () => {
+    const launchGeminiWebBrowserFlow = async ({ headless = true } = {}) => {
       if (busy) return;
       stopGeminiWebPoll();
       busy = true;
       setGeminiWebBusy(true);
-      showStatus("Opening Google sign-in for Gemini Web (gemini.google.com)...");
+      showStatus(
+        headless
+          ? "Starting headless Gemini Web session (gemini.google.com)..."
+          : "Opening visible browser window for Gemini Web (gemini.google.com)..."
+      );
       let instructions =
-        "Sign in to Google at gemini.google.com in the opened browser window. Antigravity will capture your session automatically.";
+        "Sign in to Google at gemini.google.com in the browser window. Antigravity will capture your session automatically.";
       let isBrowserSession = false;
       let gwState = "";
       let gwSessionId = "";
       try {
-        const res = await personaApiFetch("/_agy/providers/geminiweb/accounts/login-start", { method: "POST" });
+        const res = await personaApiFetch("/_agy/providers/geminiweb/accounts/login-start", {
+          method: "POST",
+          body: { headless: Boolean(headless) },
+        });
         if (res?.instructions) instructions = String(res.instructions);
         if (res?.mode === "browser_session" && res?.state) {
           isBrowserSession = true;
@@ -6159,7 +6325,7 @@
       collapseProviderPanels();
       if (!open) {
         geminiWebPanel.style.display = "flex";
-        void launchGeminiWebBrowserFlow();
+        void launchGeminiWebBrowserFlow({ headless: true });
       } else {
         stopGeminiWebPoll();
         showStatus("");
@@ -6167,7 +6333,11 @@
     });
 
     gwLoginBtn.addEventListener("click", () => {
-      void launchGeminiWebBrowserFlow();
+      void launchGeminiWebBrowserFlow({ headless: true });
+    });
+
+    gwVisibleLoginBtn.addEventListener("click", () => {
+      void launchGeminiWebBrowserFlow({ headless: false });
     });
 
     gwImportBtn.addEventListener("click", async () => {

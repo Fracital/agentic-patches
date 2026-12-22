@@ -1545,33 +1545,253 @@ function createChatGptProviderManager({
     return task;
   }
 
-  async function startBrowserLogin() {
-    const profileDir = path.join(getAgenticConfigDir(), "chatgpt-browser-profile");
-    fs.mkdirSync(profileDir, { recursive: true });
-    loginState = {
-      status: "pending",
-      message: "Sign in to ChatGPT in the opened browser window, then paste your session or click Sync.",
-      browserProfileDir: profileDir,
-      authUrl: "https://chatgpt.com/",
-    };
+  let activeBrowserLogin = null;
+
+  function findBrowserProfileCookiePaths(profileDir = "") {
+    const paths = [];
+    if (profileDir) {
+      paths.push(path.join(profileDir, "Default", "Cookies"));
+      paths.push(path.join(profileDir, "Cookies"));
+    }
     try {
       const rba = require("./realBrowserAuth.js");
-      if (typeof rba.openUrlInRealBrowser === "function") {
-        await rba.openUrlInRealBrowser("https://chatgpt.com/", { profileDir });
-      }
+      const defaultDir = rba.resolveBrowserAuthProfileDir("chatgpt");
+      paths.push(path.join(defaultDir, "Default", "Cookies"));
+      paths.push(path.join(defaultDir, "Cookies"));
     } catch {}
+    const legacyDir = path.join(getAgenticConfigDir(), "chatgpt-browser-profile");
+    paths.push(path.join(legacyDir, "Default", "Cookies"));
+    paths.push(path.join(legacyDir, "Cookies"));
+    for (const cosDb of findCosCookieDbPaths(cosDirs)) {
+      if (!paths.includes(cosDb)) paths.push(cosDb);
+    }
+    return [...new Set(paths)].filter((p) => {
+      try {
+        return fs.existsSync(p) && fs.statSync(p).isFile();
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  async function importBrowserSession({
+    cookieDbPath = "",
+    cookieHeader = "",
+    accessToken = "",
+    email = "",
+    label = "",
+    source = "chatgpt-browser",
+    setActive = true,
+  } = {}) {
+    let resolvedCookieHeader = String(cookieHeader || "").trim();
+    let resolvedToken = String(accessToken || "").trim();
+    let resolvedEmail = String(email || "").trim();
+    let oaiDeviceId = "";
+
+    if (!resolvedCookieHeader && !resolvedToken) {
+      const candidates = cookieDbPath
+        ? [cookieDbPath]
+        : findBrowserProfileCookiePaths(activeBrowserLogin?.profileDir || "");
+      for (const dbPath of candidates) {
+        const read = readCosCookiesSafe(dbPath);
+        if (read && (read.cookieHeader || read.oaiDeviceId)) {
+          resolvedCookieHeader = read.cookieHeader || "";
+          oaiDeviceId = read.oaiDeviceId || "";
+          if (resolvedCookieHeader) break;
+        }
+      }
+    }
+
+    if (!resolvedCookieHeader && !resolvedToken) {
+      const err = new Error(
+        "No signed-in ChatGPT session cookies found. Sign in to https://chatgpt.com/ in the browser session first."
+      );
+      err.statusCode = 404;
+      throw err;
+    }
+
+    if (resolvedCookieHeader && (!resolvedToken || !resolvedEmail)) {
+      const sessionInfo = await fetchChatGptAuthSession(resolvedCookieHeader, { fetchImpl }).catch(() => null);
+      if (sessionInfo) {
+        if (!resolvedToken && sessionInfo.accessToken) resolvedToken = sessionInfo.accessToken;
+        if (!resolvedEmail && sessionInfo.email) resolvedEmail = sessionInfo.email;
+      }
+    }
+
+    if (!resolvedToken && !resolvedCookieHeader) {
+      const err = new Error("ChatGPT browser session is not authenticated. Sign in to https://chatgpt.com/ first.");
+      err.statusCode = 401;
+      throw err;
+    }
+
+    const account = addOrUpdateSession({
+      label: label || resolvedEmail || "ChatGPT Web",
+      email: resolvedEmail,
+      accessToken: resolvedToken,
+      cookieHeader: resolvedCookieHeader,
+      oaiDeviceId,
+      source,
+      setActive,
+    });
+    const catalog = await refreshModels().catch(() => cachedCatalog);
+    return { ok: true, account, email: account.email, backend: "chatgpt", catalog };
+  }
+
+  async function startBrowserLogin({ headless = true, openBrowser = true } = {}) {
+    const rba = require("./realBrowserAuth.js");
+    const profileDir = rba.resolveBrowserAuthProfileDir("chatgpt");
+    fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    const state = crypto.randomBytes(16).toString("hex");
+    const sessionId = crypto.randomBytes(12).toString("hex");
+    let browserHandle = null;
+    let cdpBaseUrl = "";
+    let launchError = "";
+    if (openBrowser && typeof rba.ensureProviderBrowserSession === "function") {
+      try {
+        browserHandle = await rba.ensureProviderBrowserSession({
+          provider: "chatgpt",
+          startUrl: "https://chatgpt.com/",
+          headless: Boolean(headless),
+          profileDir,
+        });
+        cdpBaseUrl = browserHandle?.cdpBaseUrl || "";
+      } catch (err) {
+        launchError = String(err?.message || err);
+      }
+    }
+    const instructions = headless
+      ? "Checking persistent headless ChatGPT Web session (chatgpt.com). If not signed in yet, click Open Visible Browser Window to complete sign-in."
+      : "Sign in to ChatGPT at chatgpt.com in the opened browser window. Antigravity will capture your session automatically.";
+    activeBrowserLogin = {
+      state,
+      sessionId,
+      headless: Boolean(headless),
+      profileDir,
+      cdpBaseUrl,
+      browserHandle,
+      status: launchError ? "error" : "pending",
+      email: "",
+      account: null,
+      error: launchError,
+      checking: false,
+      createdAt: now(),
+    };
+    loginState = {
+      ok: !launchError,
+      status: launchError ? "browser_unavailable" : "browser_login",
+      mode: "browser_session",
+      backend: "chatgpt",
+      headless: Boolean(headless),
+      state,
+      sessionId,
+      cdpBaseUrl,
+      browserProfileDir: profileDir,
+      authUrl: "https://chatgpt.com/",
+      instructions: launchError || instructions,
+      message: launchError || instructions,
+    };
     return loginState;
   }
 
-  function pollBrowserLogin() {
-    try {
-      const synced = syncFromCos({ force: true });
-      if (synced) {
-        loginState = { status: "complete", account: synced, message: "Synced ChatGPT session." };
-        return loginState;
+  function pollBrowserLogin(params = {}) {
+    const state = String(params?.state || "").trim();
+    const sessionId = String(params?.sessionId || "").trim();
+    const session =
+      activeBrowserLogin &&
+      ((!state && !sessionId) ||
+        (state && activeBrowserLogin.state === state) ||
+        (sessionId && activeBrowserLogin.sessionId === sessionId))
+        ? activeBrowserLogin
+        : null;
+
+    if (!session) {
+      try {
+        const synced = syncFromCos({ force: true });
+        if (synced) {
+          loginState = { status: "complete", email: synced.email || "", account: synced, message: "Synced ChatGPT session." };
+          return loginState;
+        }
+      } catch {}
+      return { ...loginState, ...listAccounts() };
+    }
+
+    if (session.status === "complete" || session.status === "error" || session.status === "cancelled") {
+      return {
+        status: session.status,
+        mode: "browser_session",
+        backend: "chatgpt",
+        headless: session.headless,
+        email: session.email || "",
+        account: session.account || null,
+        error: session.error || "",
+        ...listAccounts(),
+      };
+    }
+
+    if (!session.checking) {
+      session.checking = true;
+      const cookiePaths = findBrowserProfileCookiePaths(session.profileDir);
+      let foundRead = null;
+      for (const dbPath of cookiePaths) {
+        const read = readCosCookiesSafe(dbPath);
+        if (read && read.cookieHeader && /__Secure-next-auth\.session-token=/i.test(read.cookieHeader)) {
+          foundRead = read;
+          break;
+        }
       }
-    } catch {}
-    return loginState;
+      if (foundRead) {
+        importBrowserSession({
+          cookieHeader: foundRead.cookieHeader,
+          source: "chatgpt-browser",
+          setActive: true,
+        })
+          .then((res) => {
+            session.status = "complete";
+            session.email = res.email || "";
+            session.account = res.account || null;
+            session.checking = false;
+            if (!session.headless && session.browserHandle && typeof session.browserHandle.close === "function") {
+              session.browserHandle.close().catch(() => {});
+            }
+          })
+          .catch((err) => {
+            session.error = String(err?.message || err);
+            session.checking = false;
+          });
+      } else {
+        session.checking = false;
+      }
+    }
+
+    return {
+      status: session.status,
+      mode: "browser_session",
+      backend: "chatgpt",
+      headless: session.headless,
+      email: session.email || "",
+      error: session.error || "",
+      ...listAccounts(),
+    };
+  }
+
+  function cancelBrowserLogin(params = {}) {
+    if (activeBrowserLogin) {
+      const state = String(params?.state || "").trim();
+      const sessionId = String(params?.sessionId || "").trim();
+      if (
+        (!state && !sessionId) ||
+        (state && activeBrowserLogin.state === state) ||
+        (sessionId && activeBrowserLogin.sessionId === sessionId)
+      ) {
+        activeBrowserLogin.status = "cancelled";
+        if (activeBrowserLogin.browserHandle && typeof activeBrowserLogin.browserHandle.close === "function") {
+          activeBrowserLogin.browserHandle.close().catch(() => {});
+        }
+        activeBrowserLogin = null;
+      }
+    }
+    loginState = { status: "cancelled", message: "Cancelled." };
+    return { status: "cancelled" };
   }
 
   return {
@@ -1579,6 +1799,7 @@ function createChatGptProviderManager({
     usageLogPath,
     syncFromCos,
     addOrUpdateSession,
+    importBrowserSession,
     listAccounts,
     setActiveAccount,
     setAccountInPool,
@@ -1589,7 +1810,221 @@ function createChatGptProviderManager({
     refreshModels,
     startBrowserLogin,
     pollBrowserLogin,
+    cancelBrowserLogin,
   };
+}
+
+let chatGptBrowserQueue = Promise.resolve();
+let chatGptCachedTargetId = "";
+
+function cdpCallSimple(ws, method, params = {}, timeoutMs = 15_000) {
+  const id = Math.floor(Math.random() * 1_000_000_000);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      ws.removeEventListener("message", onMsg);
+      reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    const onMsg = (ev) => {
+      let msg;
+      try {
+        msg = JSON.parse(typeof ev.data === "string" ? ev.data : String(ev.data));
+      } catch {
+        return;
+      }
+      if (msg.id !== id || settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.removeEventListener("message", onMsg);
+      if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+      else resolve(msg.result);
+    };
+    ws.addEventListener("message", onMsg);
+    try {
+      ws.send(JSON.stringify({ id, method, params }));
+    } catch (err) {
+      settled = true;
+      clearTimeout(timer);
+      ws.removeEventListener("message", onMsg);
+      reject(err);
+    }
+  });
+}
+
+async function runChatGptBrowserConversationOnce({
+  modelId = "gpt-6.3-astra",
+  promptText = "",
+  cdpBaseUrl = "",
+  headless = true,
+  timeoutMs = 90_000,
+  abortSignal = null,
+} = {}) {
+  if (!String(promptText || "").trim()) {
+    throw new Error("Cannot send empty prompt to ChatGPT Web browser session.");
+  }
+  const rba = require("./realBrowserAuth.js");
+  const browserSess = await rba.ensureProviderBrowserSession({
+    provider: "chatgpt",
+    startUrl: "https://chatgpt.com/",
+    headless: Boolean(headless),
+    cdpBaseUrl,
+  });
+  const baseUrl = String(browserSess.cdpBaseUrl || "").replace(/\/+$/, "");
+  const listResp = await fetch(`${baseUrl}/json/list`, {
+    signal: typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(5000) : undefined,
+  });
+  if (!listResp.ok) throw new Error(`CDP /json/list returned HTTP ${listResp.status} at ${baseUrl}`);
+  const targets = await listResp.json();
+  let target =
+    (chatGptCachedTargetId &&
+      targets.find((t) => t.id === chatGptCachedTargetId && t.type === "page" && t.webSocketDebuggerUrl)) ||
+    targets.find(
+      (t) =>
+        t.type === "page" &&
+        typeof t.url === "string" &&
+        t.url.startsWith("https://chatgpt.com") &&
+        t.webSocketDebuggerUrl
+    ) ||
+    null;
+  if (!target) {
+    const createResp = await fetch(`${baseUrl}/json/new?about:blank`, { method: "PUT" });
+    if (!createResp.ok) throw new Error(`CDP /json/new returned HTTP ${createResp.status}`);
+    target = await createResp.json();
+  }
+  chatGptCachedTargetId = target.id || "";
+  if (typeof WebSocket !== "function") {
+    throw new Error("Node WebSocket client is unavailable for ChatGPT Web CDP session.");
+  }
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("ChatGPT Web CDP WebSocket connect timed out")), 10_000);
+    ws.onopen = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    ws.onerror = (err) => {
+      clearTimeout(timer);
+      reject(new Error(`ChatGPT Web CDP WebSocket error: ${String(err?.message || "connection failed")}`));
+    };
+  });
+  let onMsg = null;
+  try {
+    await cdpCallSimple(ws, "Network.enable");
+    let genReqId = null;
+    let genStatus = 0;
+    let genDone = false;
+    let genError = "";
+    onMsg = (ev) => {
+      let m;
+      try {
+        m = JSON.parse(typeof ev.data === "string" ? ev.data : String(ev.data));
+      } catch {
+        return;
+      }
+      if (
+        m.method === "Network.requestWillBeSent" &&
+        typeof m.params?.request?.url === "string" &&
+        m.params.request.url.includes("/backend-api/conversation")
+      ) {
+        genReqId = m.params.requestId;
+      } else if (m.method === "Network.responseReceived" && m.params?.requestId === genReqId) {
+        genStatus = Number(m.params?.response?.status) || 0;
+      } else if (m.method === "Network.loadingFinished" && m.params?.requestId === genReqId) {
+        genDone = true;
+      } else if (m.method === "Network.loadingFailed" && m.params?.requestId === genReqId) {
+        genError = String(m.params?.errorText || "Network request failed");
+        genDone = true;
+      }
+    };
+    ws.addEventListener("message", onMsg);
+
+    const navUrl = modelId ? `https://chatgpt.com/?model=${encodeURIComponent(modelId)}` : "https://chatgpt.com/";
+    await cdpCallSimple(ws, "Page.navigate", { url: navUrl });
+    const deadline = Date.now() + Math.max(10_000, timeoutMs);
+    let ready = false;
+    while (Date.now() < deadline) {
+      if (abortSignal?.aborted) throw new Error("Request aborted");
+      const check = await cdpCallSimple(ws, "Runtime.evaluate", {
+        expression: `({ url: location.href, hasInput: !!document.querySelector('#prompt-textarea, textarea[data-id="root"], div[contenteditable="true"]#prompt-textarea') })`,
+        returnByValue: true,
+      });
+      const v = check?.result?.value || {};
+      if (/auth\.openai\.com|\/auth\/login/i.test(String(v.url || ""))) {
+        throw new Error("ChatGPT Web browser session is not signed in. Sign in at chatgpt.com.");
+      }
+      if (v.hasInput) {
+        ready = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!ready) throw new Error("Timed out waiting for chatgpt.com prompt input.");
+    await new Promise((r) => setTimeout(r, 300));
+
+    await cdpCallSimple(ws, "Runtime.evaluate", {
+      expression: `(() => {
+        const el = document.querySelector('#prompt-textarea, textarea[data-id="root"]');
+        if (!el) return "none";
+        el.focus();
+        if (el.tagName === "TEXTAREA") {
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+          setter.call(el, ${JSON.stringify(promptText)});
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          return "textarea";
+        }
+        el.textContent = ${JSON.stringify(promptText)};
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: ${JSON.stringify(promptText)} }));
+        return "contenteditable";
+      })()`,
+      returnByValue: true,
+    });
+    await new Promise((r) => setTimeout(r, 250));
+    await cdpCallSimple(ws, "Runtime.evaluate", {
+      expression: `(() => {
+        const btn = document.querySelector('button[data-testid="send-button"]:not([disabled]), button[aria-label*="Send" i]:not([disabled])');
+        if (btn) { btn.click(); return "button"; }
+        const el = document.querySelector('#prompt-textarea, textarea[data-id="root"]');
+        if (el) { el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true })); return "enter"; }
+        return "none";
+      })()`,
+      returnByValue: true,
+    });
+    while (Date.now() < deadline && !genDone) {
+      if (abortSignal?.aborted) throw new Error("Request aborted");
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    if (!genDone) throw new Error(`Timed out waiting for ChatGPT Web response (${modelId}).`);
+    if (genError) throw new Error(`ChatGPT Web conversation failed: ${genError}`);
+    const domRes = await cdpCallSimple(ws, "Runtime.evaluate", {
+      expression: `(() => {
+        const nodes = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"]');
+        const last = nodes[nodes.length - 1];
+        return last ? (last.innerText || last.textContent || "").trim() : "";
+      })()`,
+      returnByValue: true,
+    });
+    return {
+      status: genStatus || 200,
+      text: String(domRes?.result?.value || ""),
+      modelVersion: modelId,
+    };
+  } finally {
+    if (onMsg) {
+      try { ws.removeEventListener("message", onMsg); } catch {}
+    }
+    try { ws.close(); } catch {}
+  }
+}
+
+function executeChatGptBrowserConversation(opts) {
+  const next = chatGptBrowserQueue.then(
+    () => runChatGptBrowserConversationOnce(opts),
+    () => runChatGptBrowserConversationOnce(opts)
+  );
+  chatGptBrowserQueue = next.catch(() => {});
+  return next;
 }
 
 async function handleChatGptProxyRequest({
@@ -1598,6 +2033,7 @@ async function handleChatGptProxyRequest({
   modelId,
   account,
   conversationId = "",
+  workspaceDir = "",
   thinkingLevel = "",
   personaId = "",
   role = "direct",
@@ -1608,6 +2044,7 @@ async function handleChatGptProxyRequest({
   onDebugError = null,
   httpsRequestImpl = https.request,
   sentinelHeadersImpl = fetchChatGptSentinelHeaders,
+  browserGenerateImpl = null,
   attempt = 1,
 } = {}) {
   const isStream = String(reqUrl || "").includes("streamGenerateContent");
@@ -1948,7 +2385,61 @@ async function handleChatGptProxyRequest({
     });
   };
 
-  const firstPayload = translateGeminiToChatGptRequest(reqObj, resolvedModel, initialStickyCtx, thinkingLevel);
+  let effectiveReqObj = reqObj;
+  if (workspaceDir && reqObj && typeof reqObj === "object") {
+    try {
+      const rba = require("./realBrowserAuth.js");
+      const projInj = rba.buildOncePerProjectInstructionsInjection({ conversationId, workspaceDir });
+      if (projInj?.injected && projInj.text) {
+        effectiveReqObj = JSON.parse(JSON.stringify(reqObj));
+        const target = effectiveReqObj.request && typeof effectiveReqObj.request === "object"
+          ? effectiveReqObj.request
+          : effectiveReqObj;
+        const existingSys = (target.systemInstruction?.parts || [])
+          .map((p) => (typeof p?.text === "string" ? p.text : ""))
+          .filter(Boolean)
+          .join("\n\n");
+        target.systemInstruction = {
+          role: "user",
+          parts: [{ text: existingSys ? `${projInj.text}\n\n${existingSys}` : projInj.text }],
+        };
+      }
+    } catch {}
+  }
+
+  const firstPayload = translateGeminiToChatGptRequest(effectiveReqObj, resolvedModel, initialStickyCtx, thinkingLevel);
+  if (typeof browserGenerateImpl === "function") {
+    const promptParts = Array.isArray(firstPayload?.messages?.[0]?.content?.parts)
+      ? firstPayload.messages[0].content.parts.filter((p) => typeof p === "string").join("\n\n")
+      : "";
+    const browserResp = await browserGenerateImpl({
+      modelId: resolvedModel,
+      promptText: promptParts,
+      account,
+      conversationId,
+    });
+    const text = String(browserResp?.text || "");
+    const status = Number(browserResp?.status) || 200;
+    const wrapped = {
+      response: {
+        candidates: [{ content: { role: "model", parts: [{ text }] }, finishReason: "STOP", index: 0 }],
+        modelVersion: browserResp?.modelVersion || resolvedModel,
+      },
+    };
+    if (!isStream) {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(wrapped));
+    } else {
+      res.writeHead(status, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
+      res.end();
+    }
+    return { statusCode: status, modelVersion: browserResp?.modelVersion || resolvedModel };
+  }
   const firstResult = await runSingleRequest(firstPayload, initialStickyCtx, false);
   if (firstResult?.retry422 && !res.headersSent && !res.writableEnded && !res.destroyed) {
     if (stickyKey) stickyThreads.delete(stickyKey);
@@ -1999,5 +2490,6 @@ module.exports = {
   normalizeChatGptThinkingEffort,
   appendUsageRow,
   createChatGptProviderManager,
+  executeChatGptBrowserConversation,
   handleChatGptProxyRequest,
 };

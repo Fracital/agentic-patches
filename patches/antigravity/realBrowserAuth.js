@@ -227,8 +227,10 @@ function resolveBrowserAuthProfileDir(provider = "antigravity") {
 }
 
 /**
- * Build Chrome launch flags that omit --enable-automation and --headless so
- * Google OAuth treats the session as a normal user-launched Chrome browser.
+ * Build Chrome launch flags that omit --enable-automation so Google and OpenAI
+ * treat the session as a normal Chrome browser. Supports headless mode
+ * (--headless=new) for persistent background provider sessions and an explicit
+ * or ephemeral CDP port.
  */
 function buildChromeLaunchArgs(profileDir, targetUrl, opts = {}) {
   const args = [
@@ -239,7 +241,12 @@ function buildChromeLaunchArgs(profileDir, targetUrl, opts = {}) {
     "--disable-blink-features=AutomationControlled",
     `--window-size=${opts.windowSize || "1180,840"}`,
   ];
-  if (opts.enableCdp) {
+  if (opts.headless === true) {
+    args.push("--headless=new", "--disable-gpu");
+  }
+  if (Number.isInteger(opts.cdpPort) && opts.cdpPort > 0) {
+    args.push(`--remote-debugging-port=${opts.cdpPort}`);
+  } else if (opts.enableCdp) {
     args.push("--remote-debugging-port=0");
   }
   if (targetUrl) {
@@ -317,12 +324,15 @@ function openUrlInRealBrowser(url, opts = {}) {
   }
   const profileDir = opts.profileDir || resolveBrowserAuthProfileDir(opts.provider || "antigravity");
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  const headless = opts.headless === true;
   const args = buildChromeLaunchArgs(profileDir, url, {
+    headless,
     enableCdp: Boolean(opts.enableCdp),
+    cdpPort: opts.cdpPort,
     windowSize: opts.windowSize,
   });
-  // Force a visible DISPLAY so the window never opens on a dead X server.
-  const display = resolveActiveDisplay();
+  // Force a visible DISPLAY when launching a visible window so it never opens on a dead X server.
+  const display = headless ? null : resolveActiveDisplay();
   const child = spawn(browserPath, args, {
     stdio: ["ignore", "ignore", "pipe"],
     detached: false,
@@ -332,8 +342,255 @@ function openUrlInRealBrowser(url, opts = {}) {
     child,
     browserPath,
     profileDir,
+    headless,
     close: () => terminateChildProcess(child),
   };
+}
+
+const activeProviderBrowsers =
+  globalThis.__agyActiveProviderBrowsers instanceof Map
+    ? globalThis.__agyActiveProviderBrowsers
+    : (globalThis.__agyActiveProviderBrowsers = new Map());
+
+async function probeCdpEndpoint(baseUrl, timeoutMs = 2000) {
+  const clean = String(baseUrl || "").trim().replace(/\/+$/, "");
+  if (!clean) return null;
+  try {
+    const resp = await fetch(`${clean}/json/version`, {
+      signal: typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(timeoutMs) : undefined,
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    return {
+      cdpBaseUrl: clean,
+      wsEndpoint: String(data?.webSocketDebuggerUrl || ""),
+      browser: String(data?.Browser || ""),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function getProviderBrowserSession(provider) {
+  const key = String(provider || "antigravity").trim().toLowerCase() || "antigravity";
+  return activeProviderBrowsers.get(key) || null;
+}
+
+async function closeProviderBrowserSession(provider) {
+  const key = String(provider || "antigravity").trim().toLowerCase() || "antigravity";
+  const entry = activeProviderBrowsers.get(key);
+  if (!entry) return false;
+  activeProviderBrowsers.delete(key);
+  if (typeof entry.close === "function") {
+    await entry.close().catch(() => {});
+  }
+  return true;
+}
+
+/**
+ * Ensure a reusable real Chrome/Chromium browser session with CDP is running
+ * for a web provider (geminiweb, chatgpt, aistudio). Runs in headless mode by
+ * default (--headless=new) and supports headless: false when a visible window
+ * is needed for interactive sign-in, sharing the same persistent profile dir.
+ */
+async function ensureProviderBrowserSession({
+  provider = "antigravity",
+  startUrl = "about:blank",
+  headless = true,
+  cdpBaseUrl = "",
+  cdpPort = 0,
+  profileDir = "",
+  timeoutMs = 12_000,
+  windowSize = "1180,840",
+} = {}) {
+  const key = String(provider || "antigravity").trim().toLowerCase() || "antigravity";
+  const resolvedProfileDir = profileDir || resolveBrowserAuthProfileDir(key);
+
+  // If caller provided an explicit CDP URL and it is already alive, reuse it.
+  if (cdpBaseUrl) {
+    const probed = await probeCdpEndpoint(cdpBaseUrl, 1500);
+    if (probed) {
+      return {
+        provider: key,
+        headless,
+        profileDir: resolvedProfileDir,
+        cdpBaseUrl: probed.cdpBaseUrl,
+        wsEndpoint: probed.wsEndpoint,
+        reused: true,
+        close: async () => {},
+      };
+    }
+  }
+
+  // Reuse an already-launched browser for this provider if alive and matching visibility mode.
+  const existing = activeProviderBrowsers.get(key);
+  if (existing && existing.child && existing.child.exitCode === null && !existing.child.killed) {
+    if (Boolean(existing.headless) === Boolean(headless)) {
+      const alive = await probeCdpEndpoint(existing.cdpBaseUrl, 1500);
+      if (alive) {
+        return { ...existing, wsEndpoint: alive.wsEndpoint || existing.wsEndpoint, reused: true };
+      }
+    } else {
+      // Visibility mode changed (e.g. switching from headless to visible sign-in or back); restart cleanly.
+      await closeProviderBrowserSession(key);
+    }
+  }
+
+  const handle = openUrlInRealBrowser(startUrl, {
+    provider: key,
+    profileDir: resolvedProfileDir,
+    headless: Boolean(headless),
+    enableCdp: true,
+    cdpPort: Number.isInteger(cdpPort) && cdpPort > 0 ? cdpPort : 0,
+    windowSize,
+  });
+
+  let detectedPort = Number.isInteger(cdpPort) && cdpPort > 0 ? cdpPort : 0;
+  let wsEndpoint = "";
+  let stderrBuf = "";
+  const onStderr = (chunk) => {
+    const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk || "");
+    stderrBuf = (stderrBuf + text).slice(-8192);
+    const match = stderrBuf.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/[^\s]+)/i);
+    if (match) {
+      wsEndpoint = match[1];
+      detectedPort = Number(match[2]) || detectedPort;
+    }
+  };
+  if (handle.child && handle.child.stderr) {
+    handle.child.stderr.on("data", onStderr);
+  }
+
+  const deadline = Date.now() + Math.max(3000, timeoutMs);
+  let resolvedBaseUrl = "";
+  while (Date.now() < deadline) {
+    if (handle.child && handle.child.exitCode !== null) {
+      throw new Error(
+        `Browser for ${key} exited prematurely (code ${handle.child.exitCode}): ${stderrBuf.trim().slice(0, 300)}`
+      );
+    }
+    if (detectedPort > 0) {
+      const candidateUrl = `http://127.0.0.1:${detectedPort}`;
+      const probed = await probeCdpEndpoint(candidateUrl, 1000);
+      if (probed) {
+        resolvedBaseUrl = probed.cdpBaseUrl;
+        wsEndpoint = probed.wsEndpoint || wsEndpoint;
+        break;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  if (handle.child && handle.child.stderr) {
+    handle.child.stderr.off("data", onStderr);
+  }
+  if (!resolvedBaseUrl) {
+    await handle.close().catch(() => {});
+    throw new Error(`Timed out waiting for ${headless ? "headless" : "visible"} Chrome CDP for ${key}.`);
+  }
+
+  const session = {
+    provider: key,
+    headless: Boolean(headless),
+    profileDir: resolvedProfileDir,
+    browserPath: handle.browserPath,
+    cdpBaseUrl: resolvedBaseUrl,
+    wsEndpoint,
+    child: handle.child,
+    reused: false,
+    close: async () => {
+      if (activeProviderBrowsers.get(key)?.child === handle.child) {
+        activeProviderBrowsers.delete(key);
+      }
+      await handle.close();
+    },
+  };
+  activeProviderBrowsers.set(key, session);
+  handle.child.once("exit", () => {
+    if (activeProviderBrowsers.get(key)?.child === handle.child) {
+      activeProviderBrowsers.delete(key);
+    }
+  });
+  return session;
+}
+
+const projectInstructionsInjectedCache =
+  globalThis.__agyWebProviderProjectInstructionsCache instanceof Map
+    ? globalThis.__agyWebProviderProjectInstructionsCache
+    : (globalThis.__agyWebProviderProjectInstructionsCache = new Map());
+
+function resolveProjectRootForInstructions(startDir) {
+  const raw = String(startDir || "").trim();
+  if (!raw) return "";
+  let dir = path.resolve(raw);
+  try {
+    const st = fs.statSync(dir);
+    if (!st.isDirectory()) dir = path.dirname(dir);
+  } catch {
+    return "";
+  }
+  for (let i = 0; i < 8; i += 1) {
+    for (const marker of ["AGENTS.md", "CLAUDE.md", ".git", "package.json"]) {
+      if (fs.existsSync(path.join(dir, marker))) return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return "";
+}
+
+/**
+ * Load AGENTS.md and CLAUDE.md from the project root and return an instruction
+ * prefix once per (conversationId, projectRoot, sha256) so web providers
+ * (ChatGPT Web and Gemini Web) receive project instructions without repeating
+ * them on every turn.
+ */
+function buildOncePerProjectInstructionsInjection({
+  conversationId = "",
+  workspaceDir = "",
+  injectedCache = projectInstructionsInjectedCache,
+  maxChars = 16_000,
+} = {}) {
+  const projectRoot = resolveProjectRootForInstructions(workspaceDir);
+  if (!projectRoot) return { injected: false, projectRoot: "", hash: "", text: "", files: [] };
+
+  const candidates = [
+    { label: "AGENTS.md", filePath: path.join(projectRoot, "AGENTS.md") },
+    { label: "CLAUDE.md", filePath: path.join(projectRoot, "CLAUDE.md") },
+  ];
+  const files = [];
+  const chunks = [];
+  const hasher = crypto.createHash("sha256");
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c.filePath) && fs.statSync(c.filePath).isFile()) {
+        const content = fs.readFileSync(c.filePath, "utf8").trim();
+        if (!content) continue;
+        files.push(c.filePath);
+        chunks.push(`# [${c.label}] ${c.filePath}\n\n${content}`);
+        hasher.update(`${c.label}\0${c.filePath}\0${content}\0`);
+      }
+    } catch {}
+  }
+  if (chunks.length === 0) return { injected: false, projectRoot, hash: "", text: "", files: [] };
+
+  const hash = hasher.digest("hex");
+  const cacheKey = `${String(conversationId || "default")}:${projectRoot}`;
+  if (injectedCache && injectedCache.get(cacheKey) === hash) {
+    return { injected: false, alreadyInjected: true, projectRoot, hash, text: "", files };
+  }
+  if (injectedCache) {
+    injectedCache.set(cacheKey, hash);
+    if (injectedCache.size > 500) {
+      const firstKey = injectedCache.keys().next().value;
+      if (firstKey !== undefined) injectedCache.delete(firstKey);
+    }
+  }
+  let text = chunks.join("\n\n---\n\n");
+  if (text.length > maxChars) {
+    text = text.slice(0, maxChars) + "\n\n[Project instructions truncated]";
+  }
+  return { injected: true, alreadyInjected: false, projectRoot, hash, text, files };
 }
 
 function decodeJwtEmail(idToken) {
@@ -554,5 +811,11 @@ module.exports = {
   resolveBrowserAuthProfileDir,
   buildChromeLaunchArgs,
   openUrlInRealBrowser,
+  probeCdpEndpoint,
+  ensureProviderBrowserSession,
+  getProviderBrowserSession,
+  closeProviderBrowserSession,
+  resolveProjectRootForInstructions,
+  buildOncePerProjectInstructionsInjection,
   runGoogleOAuthLoopback,
 };

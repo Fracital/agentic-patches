@@ -6411,7 +6411,7 @@ class AccountProxyManager {
     return this.aiStudioProviderManager;
   }
 
-  startGeminiWebBrowserSessionLogin({ openBrowser = true } = {}) {
+  startGeminiWebBrowserSessionLogin({ openBrowser = true, headless = true } = {}) {
     if (!this.geminiWebBrowserLoginSessions) {
       this.geminiWebBrowserLoginSessions = new Map();
     }
@@ -6427,13 +6427,18 @@ class AccountProxyManager {
     let browserHandle = null;
     if (openBrowser && realBrowserAuth && typeof realBrowserAuth.openUrlInRealBrowser === "function") {
       try {
-        browserHandle = realBrowserAuth.openUrlInRealBrowser(authUrl, { provider: "geminiweb" });
+        browserHandle = realBrowserAuth.openUrlInRealBrowser(authUrl, {
+          provider: "geminiweb",
+          headless: Boolean(headless),
+          enableCdp: true,
+        });
       } catch {}
     }
     const session = {
       sessionId,
       state,
       authUrl,
+      headless: Boolean(headless),
       createdAt: now,
       status: "pending",
       email: "",
@@ -6448,9 +6453,11 @@ class AccountProxyManager {
       ok: true,
       sessionId,
       state,
+      headless: Boolean(headless),
       authUrl,
-      instructions:
-        "Sign in to Google at gemini.google.com in the opened browser window. Antigravity will capture your session automatically.",
+      instructions: headless
+        ? "Checking persistent headless Gemini Web session (gemini.google.com). If not signed in yet, click Open Visible Browser Window to sign in with Google."
+        : "Sign in to Google at gemini.google.com in the opened browser window. Antigravity will capture your session automatically.",
     };
   }
 
@@ -6540,7 +6547,7 @@ class AccountProxyManager {
     if (!this.geminiWebProviderManager) {
       this.geminiWebProviderManager = personaMod.createGeminiWebProviderManager({
         storePath: path.join(getAgenticConfigDir(), "geminiweb-accounts.json"),
-        startBrowserSessionLogin: () => this.startGeminiWebBrowserSessionLogin(),
+        startBrowserSessionLogin: (opts) => this.startGeminiWebBrowserSessionLogin(opts),
         pollBrowserSessionLogin: (params) => this.pollGeminiWebBrowserSessionLogin(params),
         cancelBrowserSessionLogin: (params) => this.cancelGeminiWebBrowserSessionLogin(params),
       });
@@ -7322,7 +7329,7 @@ class AccountProxyManager {
         return;
       }
       if (earlyPath === "/_agy/providers/geminiweb/accounts/login-start" && req.method === "POST") {
-        sendJson(200, this.getGeminiWebProviderManager().startBrowserLogin());
+        sendJson(200, this.getGeminiWebProviderManager().startBrowserLogin({ headless: body?.headless !== false }));
         return;
       }
       if (earlyPath === "/_agy/providers/geminiweb/accounts/login-poll" && req.method === "POST") {
@@ -7452,12 +7459,30 @@ class AccountProxyManager {
         return;
       }
       if (earlyPath === "/_agy/providers/chatgpt/accounts/login-start" && req.method === "POST") {
-        const started = await this.getChatGptProviderManager().startBrowserLogin();
+        const started = await this.getChatGptProviderManager().startBrowserLogin({ headless: body?.headless !== false });
         sendJson(200, started);
         return;
       }
       if (earlyPath === "/_agy/providers/chatgpt/accounts/login-poll" && req.method === "POST") {
-        sendJson(200, this.getChatGptProviderManager().pollBrowserLogin());
+        sendJson(200, this.getChatGptProviderManager().pollBrowserLogin(body));
+        return;
+      }
+      if (earlyPath === "/_agy/providers/chatgpt/accounts/login-cancel" && req.method === "POST") {
+        sendJson(200, this.getChatGptProviderManager().cancelBrowserLogin(body));
+        return;
+      }
+      if (earlyPath === "/_agy/providers/chatgpt/accounts/import-session" && req.method === "POST") {
+        const imported = await this.getChatGptProviderManager().importBrowserSession({
+          cookieDbPath: typeof body?.cookieDbPath === "string" ? body.cookieDbPath : "",
+          cookieHeader: typeof body?.cookieHeader === "string" ? body.cookieHeader : "",
+          accessToken: typeof body?.accessToken === "string" ? body.accessToken : "",
+          email: typeof body?.email === "string" ? body.email : "",
+          label: typeof body?.label === "string" ? body.label : "",
+          source: "chatgpt-browser",
+          setActive: true,
+        });
+        this._chatgptUsageCache = null;
+        sendJson(200, { ...imported, ...this.buildProvidersStatePayload() });
         return;
       }
       if (earlyPath === "/_agy/providers/chatgpt/accounts/add-session" && req.method === "POST") {
@@ -11745,6 +11770,8 @@ class AccountProxyManager {
                 persona,
                 modelId: parsedVariant.modelId,
                 cookies: acct.cookies || null,
+                conversationId,
+                workspaceDir: process.cwd(),
                 cdpBaseUrl:
                   process.env.AGY_GEMINIWEB_CDP_URL ||
                   process.env.AGY_AISTUDIO_CDP_URL ||
@@ -11857,6 +11884,7 @@ class AccountProxyManager {
                 modelId: parsedVariant.modelId,
                 account: acct,
                 conversationId,
+                workspaceDir: process.cwd(),
                 thinkingLevel: pSettings.thinkingLevel || "",
                 personaId: persona?.id || "raw",
                 role: requestRole,

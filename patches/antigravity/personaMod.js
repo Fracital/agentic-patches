@@ -8613,10 +8613,18 @@ async function runGeminiWebBrowserGenerateContentOnce({
   payload,
   cookies,
   cdpBaseUrl = DEFAULT_GEMINI_WEB_CDP_URL,
+  headless = true,
   timeoutMs = 90_000,
   abortSignal = null,
 }) {
-  const baseUrl = String(cdpBaseUrl || DEFAULT_GEMINI_WEB_CDP_URL).replace(/\/+$/, "");
+  const realBrowserAuth = require("./realBrowserAuth.js");
+  const browserSess = await realBrowserAuth.ensureProviderBrowserSession({
+    provider: "geminiweb",
+    startUrl: GEMINI_WEB_START_URL,
+    headless: Boolean(headless),
+    cdpBaseUrl: String(cdpBaseUrl || DEFAULT_GEMINI_WEB_CDP_URL).replace(/\/+$/, ""),
+  });
+  const baseUrl = String(browserSess.cdpBaseUrl || cdpBaseUrl || DEFAULT_GEMINI_WEB_CDP_URL).replace(/\/+$/, "");
   const resolvedModelId = String(modelId || "gemini-2.5-flash").replace(/^models\//, "").trim();
   const promptText = flattenGeminiPayloadToPrompt(payload);
   if (!promptText) {
@@ -9836,15 +9844,16 @@ function createGeminiWebProviderManager({
     return { ok: true, account, email: account.email, backend: "geminiweb", catalog };
   }
 
-  function startBrowserLogin() {
+  function startBrowserLogin(opts = {}) {
     if (typeof startBrowserSessionLogin === "function") {
-      const session = startBrowserSessionLogin();
+      const session = startBrowserSessionLogin(opts);
       if (session && session.ok) {
         return {
           ...session,
           status: "browser_login",
           mode: "browser_session",
           backend: "geminiweb",
+          headless: session.headless !== false,
           authUrl: session.authUrl || GEMINI_WEB_START_URL,
           instructions:
             session.instructions ||
@@ -11059,6 +11068,8 @@ async function handleGeminiWebProxyRequest({
   modelId,
   cookies = null,
   cdpBaseUrl = DEFAULT_GEMINI_WEB_CDP_URL,
+  conversationId = "",
+  workspaceDir = "",
   req = null,
   res,
   browserGenerateImpl = null,
@@ -11088,13 +11099,29 @@ async function handleGeminiWebProxyRequest({
     reqObj && typeof reqObj.request === "object" && reqObj.request
       ? JSON.parse(JSON.stringify(reqObj.request))
       : JSON.parse(JSON.stringify(reqObj || {}));
+  const systemParts = [];
   if (persona && typeof persona.prompt === "string" && persona.prompt.trim()) {
-    const existingText = (payload.systemInstruction?.parts || [])
-      .map((p) => (typeof p?.text === "string" ? p.text : ""))
-      .filter(Boolean)
-      .join("\n\n");
-    const combined = existingText ? `${persona.prompt.trim()}\n\n${existingText}` : persona.prompt.trim();
-    payload.systemInstruction = { role: "user", parts: [{ text: combined }] };
+    systemParts.push(persona.prompt.trim());
+  }
+  if (workspaceDir) {
+    try {
+      const realBrowserAuth = require("./realBrowserAuth.js");
+      const projInj = realBrowserAuth.buildOncePerProjectInstructionsInjection({
+        conversationId,
+        workspaceDir,
+      });
+      if (projInj?.injected && projInj.text) {
+        systemParts.push(projInj.text);
+      }
+    } catch {}
+  }
+  const existingSystemText = (payload.systemInstruction?.parts || [])
+    .map((p) => (typeof p?.text === "string" ? p.text : ""))
+    .filter(Boolean)
+    .join("\n\n");
+  if (existingSystemText) systemParts.push(existingSystemText);
+  if (systemParts.length > 0) {
+    payload.systemInstruction = { role: "user", parts: [{ text: systemParts.join("\n\n") }] };
   }
 
   if (!hasRequiredAiStudioCookies(cookies)) {
