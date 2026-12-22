@@ -1362,6 +1362,60 @@ function collectUtilityModelIds(payload) {
   return utility;
 }
 
+const ORCHESTRATOR_FALLBACK_MODEL_MAP = Object.freeze({
+  "gemini-pro-orchestrator-neon": "gemini-4-neon-medium",
+  "gemini-pro-orchestrator": "gemini-4-neon-medium",
+  "gemini-flash-worker-agy": "gemini-4-hydrogen-medium",
+});
+
+function resolveOrchestratorUpstreamModel(modelId) {
+  const clean = String(modelId || "").trim().replace(/^models\//, "");
+  if (!clean || !Object.prototype.hasOwnProperty.call(ORCHESTRATOR_FALLBACK_MODEL_MAP, clean)) {
+    return clean;
+  }
+  return ORCHESTRATOR_FALLBACK_MODEL_MAP[clean];
+}
+
+function rewriteAbsentOrchestratorRequestBody(reqUrl, reqBody, opts = null) {
+  if (!reqBody || !reqBody.length) return reqBody;
+  let pathname = typeof opts?.pathname === "string" ? opts.pathname : "";
+  if (!pathname) {
+    try {
+      pathname = new URL(reqUrl || "/", "http://127.0.0.1").pathname;
+    } catch {
+      return reqBody;
+    }
+  }
+  if (!pathname.endsWith(":streamGenerateContent") && !pathname.endsWith(":generateContent")) {
+    return reqBody;
+  }
+  let parsed = opts?.parsed && typeof opts.parsed === "object" ? opts.parsed : null;
+  if (!parsed) {
+    try {
+      parsed = JSON.parse(reqBody.toString("utf8"));
+    } catch {
+      return reqBody;
+    }
+  }
+  if (!parsed || typeof parsed !== "object") return reqBody;
+  const rewriteField = (obj) => {
+    if (!obj || typeof obj.model !== "string") return false;
+    const raw = obj.model.trim();
+    const prefix = raw.startsWith("models/") ? "models/" : "";
+    const clean = raw.replace(/^models\//, "");
+    const mapped = resolveOrchestratorUpstreamModel(clean);
+    if (!mapped || mapped === clean) return false;
+    obj.model = prefix + mapped;
+    return true;
+  };
+  let changed = false;
+  if (rewriteField(parsed)) changed = true;
+  if (parsed.request && typeof parsed.request === "object" && rewriteField(parsed.request)) {
+    changed = true;
+  }
+  return changed ? Buffer.from(JSON.stringify(parsed), "utf8") : reqBody;
+}
+
 function applyNeonModelLockToAvailableModels(payload) {
   if (!payload || typeof payload !== "object") return payload;
   const utilityIds = collectUtilityModelIds(payload);
@@ -1408,13 +1462,35 @@ function applyNeonModelLockToAvailableModels(payload) {
     null;
 
   if (out.models && out.models !== payload.models && typeof out.models === "object" && !Array.isArray(out.models)) {
-    // Only decorate orchestrator entries that upstream actually returned; do not
-    // synthesize a phantom gemini-pro-orchestrator-neon entry because Google
-    // returns HTTP 404 "Requested entity was not found." for it when absent.
+    // Decorate upstream orchestrator entries, and synthesize a local Orchestrator (Neon)
+    // row when Google omits orchestrators so language_server keeps the native picker entry.
+    // Outbound requests for absent orchestrator IDs are mapped to a real upstream model in
+    // rewriteAbsentOrchestratorRequestBody so they never 404 upstream.
     for (const [id, entry] of Object.entries(out.models)) {
       if (isOrchestratorModelEntry(id, entry)) {
         out.models[id] = applyOrchestratorIconMetadata(entry, refGeminiModel);
       }
+    }
+    const hasVisibleOrchestrator = Object.entries(out.models).some(
+      ([id, e]) =>
+        isOrchestratorModelEntry(id, e) &&
+        !NEON_LOCK_HELIUM_ORCHESTRATOR_RE.test(id) &&
+        !e?.isInternal
+    );
+    if (!hasVisibleOrchestrator && refGeminiModel) {
+      const synth = {
+        ...refGeminiModel,
+        displayName: "Orchestrator (Neon)",
+        isInternal: false,
+        isRecommended: false,
+      };
+      // Do not copy MODEL_PLACEHOLDER_M533 onto the synthesized entry, or
+      // language_server sees a duplicate model key collision.
+      delete synth.model;
+      out.models["gemini-pro-orchestrator-neon"] = applyOrchestratorIconMetadata(
+        synth,
+        refGeminiModel
+      );
     }
   }
 
@@ -11337,6 +11413,17 @@ class AccountProxyManager {
         return;
       }
     }
+    if (isGenerateEndpoint) {
+      const orchMappedBody = rewriteAbsentOrchestratorRequestBody(req.url || "/", reqBody, {
+        pathname: earlyPath,
+        parsed: parsedGenerateObj,
+        upstreamModelIds: this.upstreamModelIds,
+      });
+      if (orchMappedBody !== reqBody) {
+        reqBody = orchMappedBody;
+        bodyWasRewritten = true;
+      }
+    }
     if (isGenerateEndpoint && neonModelLockEnabled) {
       const nextBody = rewriteLockedGenerateBody(req.url || "/", reqBody, {
         pathname: earlyPath,
@@ -11678,6 +11765,12 @@ class AccountProxyManager {
                 const finalSummary = effectiveSummary || this.quotaCache?.data || null;
                 const effectiveLockEnabled = this.getAgenticConfig()?.mods?.neonModelLock !== false;
                 const finalCfgMtime = readConfigMtimeMs();
+                const upstreamIds = new Set(
+                  Object.keys(parsed?.models || {}).map((id) => String(id || "").trim()).filter(Boolean)
+                );
+                if (myGen === (this.availableModelsGen || 0) && upstreamIds.size > 0) {
+                  this.upstreamModelIds = upstreamIds;
+                }
                 let merged = mergeAvailableModelsQuota(parsed, finalSummary);
                 merged = applyDefaultNeonMediumToAvailableModels(merged);
                 if (effectiveLockEnabled) {
@@ -16235,6 +16328,9 @@ module.exports = {
   isNeonLockAllowedModel,
   applyDefaultNeonMediumToAvailableModels,
   applyNeonModelLockToAvailableModels,
+  ORCHESTRATOR_FALLBACK_MODEL_MAP,
+  resolveOrchestratorUpstreamModel,
+  rewriteAbsentOrchestratorRequestBody,
   rewriteLockedGenerateBody,
   sanitizeThoughtSignaturesFromParsedBody,
   extractRequestModelFamily,

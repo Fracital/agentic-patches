@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const proxyMod = require("../patches/antigravity/accountProxy.js");
 
-test("applyNeonModelLockToAvailableModels does not synthesize absent orchestrator models", () => {
+test("applyNeonModelLockToAvailableModels synthesizes Orchestrator (Neon) without placeholder collision", () => {
   const out = proxyMod.applyNeonModelLockToAvailableModels({
     models: {
       "gemini-4-neon-medium": {
@@ -27,13 +27,65 @@ test("applyNeonModelLockToAvailableModels does not synthesize absent orchestrato
       },
     ],
   });
-  assert.equal(out.models["gemini-pro-orchestrator-neon"], undefined);
+  const orch = out.models["gemini-pro-orchestrator-neon"];
+  assert.ok(orch);
+  assert.equal(orch.displayName, "Orchestrator (Neon)");
+  assert.equal(orch.isInternal, false);
+  assert.equal(orch.isRecommended, false);
+  assert.equal(orch.model, undefined);
   assert.equal(out.models["gemini-pro-orchestrator"], undefined);
   assert.equal(out.models["gemini-flash-worker-agy"], undefined);
   assert.deepEqual(out.agentModelSorts[0].groups[0].modelIds, [
     "gemini-4-neon-medium",
+    "gemini-pro-orchestrator-neon",
     "claude-sonnet-5-5-medium",
   ]);
+});
+
+test("rewriteAbsentOrchestratorRequestBody maps absent orchestrator and worker IDs to real upstream models", () => {
+  const rawOrch = Buffer.from(
+    JSON.stringify({
+      project: "a",
+      model: "gemini-pro-orchestrator-neon",
+      request: {
+        contents: [{ role: "user", parts: [{ text: "hi", thoughtSignature: "sig123" }] }],
+      },
+    })
+  );
+  const rewritten = proxyMod.rewriteAbsentOrchestratorRequestBody(
+    "/v1internal:streamGenerateContent?alt=sse",
+    rawOrch
+  );
+  const parsed = JSON.parse(rewritten.toString("utf8"));
+  assert.equal(parsed.model, "gemini-4-neon-medium");
+
+  const rawWorker = Buffer.from(
+    JSON.stringify({
+      project: "a",
+      model: "models/gemini-flash-worker-agy",
+      request: { model: "gemini-pro-orchestrator" },
+    })
+  );
+  const rewrittenWorker = proxyMod.rewriteAbsentOrchestratorRequestBody(
+    "/v1internal:streamGenerateContent?alt=sse",
+    rawWorker
+  );
+  const parsedWorker = JSON.parse(rewrittenWorker.toString("utf8"));
+  assert.equal(parsedWorker.model, "models/gemini-4-hydrogen-medium");
+  assert.equal(parsedWorker.request.model, "gemini-4-neon-medium");
+
+  const rawRegular = Buffer.from(
+    JSON.stringify({
+      project: "a",
+      model: "gemini-4-neon-medium",
+      request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] },
+    })
+  );
+  const kept = proxyMod.rewriteAbsentOrchestratorRequestBody(
+    "/v1internal:streamGenerateContent?alt=sse",
+    rawRegular
+  );
+  assert.equal(kept, rawRegular);
 });
 
 test("isModelUnavailableResponse recognizes Google NOT_FOUND 404 body", () => {
