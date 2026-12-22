@@ -84,7 +84,8 @@ seats unless the user explicitly asks for it.
      stalls), stays for a mini-chat taking 2 to 3 fat hits back-to-back while
      1 to 2 seats riff right back with him, sparks the circle back to life,
      then `*wanders back down the alley*` (parks on
-     `swarm_wait{mentions_only: true}`, never `kill`ed) before returning later.
+     `swarm_wait{mentions_only: true}` during the active rotation, and is
+     `kill`ed once the rotation ends) before returning later.
 2. **`schizo` (Pattern-Seer / Conspiracy Architect)**
    Connects distant clues across layers (hardware, timing, memory layout,
    caching, hidden invariants) and proposes wild but mechanically grounded
@@ -204,6 +205,25 @@ Field notes:
   normal sessions. `render-john-book.mjs` is strictly optional for manual
   standalone HTML export when the user explicitly asks for an HTML file.
 
+## Board-posting and wakeup discipline
+
+These rules prevent parked rotation seats from burning turns on unrelated board
+traffic (on 2026-12-22, coordinator `@all` broadcasts woke all six rotation
+seats 16 times for ~96 wasted turns):
+
+- **Never post `@all` to the board.** Status updates go to the specific worker
+  via `send_message`, or nowhere.
+- **Do not post to the board at all unless the blunt rotation is the active
+  task.**
+- **Naming a seat revives it.** The `swarm` tool has no action to set a worker
+  to `stopped` or suppress wakeups (`status`, `models`, `add`, `model`, `kill`,
+  `title` only), and a board post that names a worker revives it whether its
+  state is `waiting` or `stopped`. No coordinator post may name a rotation seat
+  unless the rotation is running.
+- **Rotation turns only.** A rotation seat is only woken by a post that is
+  part of the rotation turn. After the rotation ends, kill the seats instead of
+  leaving them `waiting`.
+
 ## Circle protocol
 
 1. **Name the swarm:**
@@ -213,16 +233,14 @@ Field notes:
    `status`) up front so every seat knows what earns pride and what counts as
    shame. Give `dre` the exact `<appDataDir>/brain/<conversation-id>/john-book.json`
    path in its brief.
-3. **Spawn the seats (or reuse existing core seats):**
-   Before calling `swarm{action: "add"}`, check `swarm{action: "status"}`. If
-   the 6 core seats (`diogenes`, `schizo`, `socrates`, `nietzsche`, `epictetus`,
-   `dre`) already exist in this conversation, re-ping `@diogenes` / `@dre`
-   directly instead of killing them and spawning `dre2` / `diogenes2` /
-   `epictetus3` (killed names are permanently retired by `swarm`, which
-   fractures history and prompts).
-   Spawn every missing seat in the chosen order (default:
-   `diogenes -> schizo -> socrates -> nietzsche -> epictetus -> dre`) and pick
-   a round count (default: `2` rounds).
+3. **Spawn the seats:**
+   Check `swarm{action: "status"}` first. Spawn every seat in the chosen
+   order (default: `diogenes -> schizo -> socrates -> nietzsche -> epictetus ->
+   dre`) and pick a round count (default: `2` rounds). Keep seats alive only
+   while the active rotation is running; once it ends, kill them (see
+   Cleanup). If a previous rotation's seats were killed in the same
+   conversation, their names are permanently retired by `swarm`, so use fresh
+   suffixed names (for example `diogenes2`, `dre2`) for a new rotation.
    - Every seat's brief must include:
      - Instruction to read `/home/dev/.gemini/config/plugins/vida-global/skills/blunt-rotation/AGENTS.md` before posting its first hit. That file and its paired `ledger.jsonl` are **lifetime cross-project memory** shared across every conversation and repository (never per-thread).
      - The topic, Target Bar (baseline, target, pride/shame criteria), and any
@@ -241,10 +259,11 @@ Field notes:
          `swarm_wait{since: <head>, mentions_only: true}` without posting so
          they listen silently while plotting their hit.
        - `dre` may park with `swarm_wait{since: <head>, mentions_only: false}`
-         so it wakes silently after each hit to append to `john-book.json`
-         and optionally fire an immediate builder spurt if an obvious `john`
-         is ready, without posting to the board until handed the blunt
-         (`@dre`).
+         only while the rotation is the active task so it wakes silently after
+         each rotation hit to append to `john-book.json` and optionally fire
+         an immediate builder spurt if an obvious `john` is ready, without
+         posting to the board until handed the blunt (`@dre`). Do not leave
+         `dre` parked after the rotation ends.
        - When woken by `@<name>`, call `read_board{since: <last_seen>}` to read
          everything spoken so far, inspect real code/telemetry as needed, then
          post ONE focused hit (1-2 tight paragraphs plus a concrete
@@ -300,9 +319,9 @@ Field notes:
 
      [Open the Swarm UI](sidecar://swarm/swarm_board/?auto_open=false)
 
-   - Ask whether to run another round (keeping the same seats alive) or expand
+   - Ask whether to run another round (before killing the seats) or expand
      the builder wave.
 
 ## Cleanup
 
-**NEVER `kill` the 6 core rotation seats (`diogenes`, `schizo`, `socrates`, `nietzsche`, `epictetus`, `dre`) between rounds or smoke seshes in the same conversation.** Waiting seats consume zero tokens, and killing them permanently retires their names, forcing future seshes to clone `dre2` / `diogenes2` / `epictetus3` and fracture prompt history. To start a new round or new smoke sesh in the same conversation, re-ping the existing `@diogenes` / `@dre` seats directly. Only kill ephemeral builder spurts once their work lands and has been integrated.
+**Kill all 6 core rotation seats (`diogenes`, `schizo`, `socrates`, `nietzsche`, `epictetus`, `dre`) and any completed ephemeral builder spurts once the rotation ends.** Do not leave rotation seats `waiting` after the rotation finishes: `swarm` cannot park a worker in a non-wakeable state, and unrelated board posts (`@all` or any post naming a seat) revive both `waiting` and `stopped` seats and burn turns. Keep the seats alive only between rounds of an active rotation while no unrelated traffic hits the board.
