@@ -4767,6 +4767,15 @@ html[data-agy-tabbar-enabled="1"][data-agy-tabbar-pos="top"] [data-testid="legac
   box-sizing: border-box !important;
 }
 
+/* Keep pane-titlebar-toolbar (more options, artifacts, Hotbox/blunt rotation icons)
+   pinned to the right even when the breadcrumb sibling is absent or collapsed. */
+[data-testid="pane-titlebar-toolbar"],
+[class*="container/titlebar"] > :has(> [data-testid="pane-titlebar-toolbar"]):not(:has(nav[aria-label="Breadcrumb"])) {
+  margin-left: auto !important;
+  justify-self: end !important;
+  flex-shrink: 0 !important;
+}
+
 /* Prevent random horizontal scrollbars in threads while preserving code block scrolling */
 html[data-agy-tabbar-enabled="1"] body {
   overflow-x: hidden !important;

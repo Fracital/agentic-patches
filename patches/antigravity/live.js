@@ -10279,6 +10279,13 @@
           setSidebarUsageOpen(!isSidebarUsageOpen());
         });
         targetBtn.parentElement.insertBefore(btn, targetBtn);
+        // Re-measure right-cluster clearance so pane-titlebar-toolbar icons (including Hotbox)
+        // never get overlapped after the Usage toggle widens the top-right cluster.
+        if (typeof window !== "undefined" && typeof Event === "function" && typeof window.dispatchEvent === "function") {
+          try {
+            window.dispatchEvent(new Event("resize"));
+          } catch {}
+        }
       }
     } else {
       btn.setAttribute("aria-pressed", open ? "true" : "false");

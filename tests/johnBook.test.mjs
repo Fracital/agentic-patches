@@ -461,3 +461,17 @@ test("enhanceBluntRotationSlashItems marks /blunt-rotation slash items and live.
   // Empty root without menu/listbox returns 0
   assert.equal(enhanceBluntRotationSlashItems(makeEl({ children: [] })), 0);
 });
+
+test("pane-titlebar-toolbar stays right-aligned when breadcrumb is absent and re-syncs clearance after Usage toggle insert", () => {
+  const cssSrc = fs.readFileSync(LIVE_CSS_PATH, "utf8");
+  const jsSrc = fs.readFileSync(LIVE_JS_PATH, "utf8");
+
+  assert.match(
+    cssSrc,
+    /\[data-testid="pane-titlebar-toolbar"\],\s*\[class\*="container\/titlebar"\]\s*>\s*:has\(>\s*\[data-testid="pane-titlebar-toolbar"\]\):not\(:has\(nav\[aria-label="Breadcrumb"\]\)\)\s*\{[^}]*margin-left:\s*auto\s*!important;[^}]*justify-self:\s*end\s*!important;[^}]*flex-shrink:\s*0\s*!important;/s
+  );
+  assert.match(
+    jsSrc,
+    /targetBtn\.parentElement\.insertBefore\(btn,\s*targetBtn\);[\s\S]{0,420}window\.dispatchEvent\(new Event\("resize"\)\);/
+  );
+});
