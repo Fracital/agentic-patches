@@ -8855,7 +8855,7 @@ const OPENCODE_LOGO_SVG =
     if (/mistral|codestral|mixtral|pixtral/i.test(mid)) return "mistral";
     if (/nemotron|nvidia/i.test(mid)) return "nemotron";
     if (/(?:^|[\s\-_/:])mi[-_]?mo(?:[\s\-_0-9.]|$)|xiaomi/i.test(mid)) return "mimo";
-    if (/hunyuan|(?:^|[\s\-_/:])hy[-_]?[0-9]+(?:\.[0-9]+)?(?:[\s\-_/:]|$)/i.test(mid)) return "hunyuan";
+    if (/hunyuan|(?:^|[\s\-_/:])hy[\s\-_]?[0-9]+(?:\.[0-9]+)?(?:[\s\-_/:]|$)/i.test(mid)) return "hunyuan";
     if (/(?:^|[\s\-_/:])kimi(?:[\s\-_0-9.]|$)|moonshot/i.test(mid)) return "kimi";
     if (/(?:^|[\s\-_/:])llama(?:[\s\-_0-9.]|$)|(?:^|[\s\-_/:])meta[-_/]llama/i.test(mid)) return "llama";
     if (/(?:^|[\s\-_/:])grok(?:[\s\-_0-9.]|$)|(?:^|[\s\-_/:])x[-_]?ai(?:[\s\-_/:]|$)/i.test(mid)) return "grok";
@@ -8959,15 +8959,20 @@ const OPENCODE_LOGO_SVG =
   let activeEffortFlyout = null;
   let activeKaliFlyout = null;
 
+  const MODEL_FLYOUT_SELECTOR =
+    '[data-agy-provider-flyout], [data-agy-kali-flyout], [data-agy-kali-base-flyout], [data-agy-effort-flyout]';
+  const MODEL_PICKER_ANCHOR_SELECTOR =
+    '[data-testid="model-selector-scroll-container"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"]';
   const FLYOUT_GUARD_EVENTS = ["pointerout", "pointerleave", "mouseout", "mouseleave"];
+
+  function hasOpenModelSelector() {
+    if (typeof document === "undefined" || typeof document.querySelector !== "function") return true;
+    return Boolean(document.querySelector(MODEL_PICKER_ANCHOR_SELECTOR));
+  }
 
   function isTargetInsideAgyFlyout(node) {
     if (!node || typeof node.closest !== "function") return false;
-    return Boolean(
-      node.closest(
-        '[data-agy-kali-flyout="1"], [data-agy-effort-flyout="1"], [data-agy-provider-flyout]'
-      )
-    );
+    return Boolean(node.closest(MODEL_FLYOUT_SELECTOR));
   }
 
   function isElHovered(el) {
@@ -9042,6 +9047,20 @@ const OPENCODE_LOGO_SVG =
   function closeAllModelFlyouts() {
     closeActiveEffortFlyout();
     closeActiveKaliFlyout();
+    if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+      for (const orphan of document.querySelectorAll(MODEL_FLYOUT_SELECTOR)) {
+        if (orphan && typeof orphan.remove === "function") {
+          orphan.remove();
+        }
+      }
+      for (const row of document.querySelectorAll(
+        '[data-agy-provider-family][aria-expanded="true"], [data-agy-persona-option="1"][aria-expanded="true"]'
+      )) {
+        if (row && typeof row.setAttribute === "function") {
+          row.setAttribute("aria-expanded", "false");
+        }
+      }
+    }
   }
 
   function scheduleCloseKaliFlyout(delayMs = 360) {
@@ -9049,6 +9068,14 @@ const OPENCODE_LOGO_SVG =
     clearKaliFlyoutCloseTimer();
     activeKaliFlyout.timer = setTimeout(() => {
       if (!activeKaliFlyout) return;
+      if (
+        !activeKaliFlyout.popEl?.isConnected ||
+        !activeKaliFlyout.row?.isConnected ||
+        !hasOpenModelSelector()
+      ) {
+        closeAllModelFlyouts();
+        return;
+      }
       if (activeEffortFlyout && activeEffortFlyout.popEl === activeKaliFlyout.el) {
         return;
       }
@@ -9094,6 +9121,14 @@ const OPENCODE_LOGO_SVG =
     clearEffortFlyoutCloseTimer();
     activeEffortFlyout.timer = setTimeout(() => {
       if (!activeEffortFlyout) return;
+      if (
+        !activeEffortFlyout.popEl?.isConnected ||
+        !activeEffortFlyout.row?.isConnected ||
+        !hasOpenModelSelector()
+      ) {
+        closeActiveEffortFlyout();
+        return;
+      }
       if (
         isElHovered(activeEffortFlyout.el) ||
         isElHovered(activeEffortFlyout.row)
@@ -10133,24 +10168,29 @@ const OPENCODE_LOGO_SVG =
       closeAllModelFlyouts();
       return;
     }
-    const popoverSet = new Set(document.querySelectorAll('[role="listbox"], [role="menu"]'));
+    const popoverSet = new Set();
+    for (const el of document.querySelectorAll('[role="listbox"], [role="menu"]')) {
+      if (el.matches?.(MODEL_FLYOUT_SELECTOR) || el.closest?.(MODEL_FLYOUT_SELECTOR)) continue;
+      popoverSet.add(el);
+    }
     for (const orchEl of document.querySelectorAll?.('[data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"]') || []) {
       const container =
         orchEl.closest?.('[role="menu"], [role="listbox"], [data-base-ui-portal], [data-radix-popper-content-wrapper], .agy-overlay') ||
         orchEl.parentElement;
-      if (container) popoverSet.add(container);
+      if (container && !container.matches?.(MODEL_FLYOUT_SELECTOR) && !container.closest?.(MODEL_FLYOUT_SELECTOR)) {
+        popoverSet.add(container);
+      }
     }
     const popovers = Array.from(popoverSet);
-    if (popovers.length === 0) {
+    if (popovers.length === 0 || !hasOpenModelSelector()) {
       closeAllModelFlyouts();
       return;
     }
-    if (activeEffortFlyout?.popEl && !activeEffortFlyout.popEl.isConnected) {
-      closeActiveEffortFlyout();
+    if (activeKaliFlyout && (!activeKaliFlyout.popEl?.isConnected || !activeKaliFlyout.row?.isConnected)) {
+      closeAllModelFlyouts();
     }
-    if (activeKaliFlyout?.popEl && !activeKaliFlyout.popEl.isConnected) {
+    if (activeEffortFlyout && (!activeEffortFlyout.popEl?.isConnected || !activeEffortFlyout.row?.isConnected)) {
       closeActiveEffortFlyout();
-      closeActiveKaliFlyout();
     }
     if (!cachedPersonaState) {
       void ensurePersonaStateLoaded().then(() => enhanceOpenModelDropdown());
@@ -10172,6 +10212,10 @@ const OPENCODE_LOGO_SVG =
     if (personas.length === 0 && catalog.length === 0) return;
 
     const openEffortFlyout = (rowEl, targetId, isActive, isOrchestratorSubmenu, popEl, focusFirst = false) => {
+      if (!popEl?.isConnected || !rowEl?.isConnected || (typeof hasOpenModelSelector === "function" && !hasOpenModelSelector())) {
+        closeAllModelFlyouts();
+        return;
+      }
       const levels = getAvailableThinkingLevels(cachedPersonaState, targetId);
       if (levels.length === 0) return;
       if (activeEffortFlyout?.row === rowEl && activeEffortFlyout.el?.isConnected) {
@@ -10635,6 +10679,10 @@ const OPENCODE_LOGO_SVG =
       };
 
       const openProviderFamilyFlyout = (anchorEl, providerId, title, models, logoSvg, popEl) => {
+        if (!popEl?.isConnected || !anchorEl?.isConnected || (typeof hasOpenModelSelector === "function" && !hasOpenModelSelector())) {
+          closeAllModelFlyouts();
+          return;
+        }
         if (activeKaliFlyout?.row === anchorEl && activeKaliFlyout.el?.isConnected) {
           clearKaliFlyoutCloseTimer();
           positionEffortFlyout(activeKaliFlyout.el, anchorEl, popEl);
@@ -10916,6 +10964,10 @@ const OPENCODE_LOGO_SVG =
       }
 
       const openKaliBaseModelFlyout = (anchorEl, persona, popEl) => {
+        if (!popEl?.isConnected || !anchorEl?.isConnected || (typeof hasOpenModelSelector === "function" && !hasOpenModelSelector())) {
+          closeAllModelFlyouts();
+          return;
+        }
         if (activeKaliFlyout?.row === anchorEl && activeKaliFlyout.el?.isConnected) {
           clearKaliFlyoutCloseTimer();
           positionEffortFlyout(activeKaliFlyout.el, anchorEl, popEl);
@@ -20392,8 +20444,24 @@ html.agy-custom-theme-active .agy-btn-primary {
   }
 
   function onGlobalPointerDown(ev) {
+    const target = ev?.target;
+    const hasFlyout = Boolean(
+      activeKaliFlyout ||
+        activeEffortFlyout ||
+        (typeof document.querySelector === "function" && document.querySelector(MODEL_FLYOUT_SELECTOR))
+    );
+    if (hasFlyout) {
+      const insideFlyout = Boolean(target?.closest?.(MODEL_FLYOUT_SELECTOR));
+      const insidePicker = Boolean(
+        target?.closest?.(MODEL_PICKER_ANCHOR_SELECTOR) ||
+          target?.closest?.('[role="listbox"], [role="menu"]')
+      );
+      if (!insideFlyout && !insidePicker) {
+        if (typeof clearModelPickerTimers === "function") clearModelPickerTimers();
+        closeAllModelFlyouts();
+      }
+    }
     if (!menuOpen) return;
-    const target = ev.target;
     const menu = document.getElementById(MENU_ID);
     if (menu && menu.contains(target)) return;
     if (currentAnchor && currentAnchor.contains(target)) return;
@@ -20405,6 +20473,8 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   function onGlobalKeyDown(ev) {
     if (ev.key === "Escape") {
+      if (typeof clearModelPickerTimers === "function") clearModelPickerTimers();
+      closeAllModelFlyouts();
       if (menuOpen) closeMenu();
       closeAddAccountModal();
       const backdrop = document.getElementById(SETUP_BACKDROP_ID);
@@ -20571,7 +20641,24 @@ html.agy-custom-theme-active .agy-btn-primary {
       let needDropdown = false;
       let needUsage = false;
       let needSettings = false;
+      let needCloseFlyouts = false;
+      const flyoutOpen = Boolean(
+        activeKaliFlyout ||
+          activeEffortFlyout ||
+          document.querySelector?.(MODEL_FLYOUT_SELECTOR)
+      );
       for (const m of mutations) {
+        if (flyoutOpen && !needCloseFlyouts && m.removedNodes && m.removedNodes.length > 0) {
+          for (const node of m.removedNodes) {
+            if (!node || node.nodeType !== 1) continue;
+            if (node.matches?.(MODEL_PICKER_SEL) || node.querySelector?.(MODEL_PICKER_SEL)) {
+              if (!document.querySelector?.(MODEL_PICKER_SEL)) {
+                needCloseFlyouts = true;
+                break;
+              }
+            }
+          }
+        }
         for (const node of m.addedNodes) {
           if (!node || node.nodeType !== 1) continue;
           const isOwn =
@@ -20597,9 +20684,13 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
         if (needDropdown && needUsage && needSettings) break;
       }
-      if (!needDropdown && !needUsage && !needSettings) return;
+      if (!needDropdown && !needUsage && !needSettings && !needCloseFlyouts) return;
       instantSyncRunning = true;
       try {
+        if (needCloseFlyouts) {
+          if (typeof clearModelPickerTimers === "function") clearModelPickerTimers();
+          closeAllModelFlyouts();
+        }
         if (needDropdown) {
           enhanceOpenModelDropdown();
           syncComposerModelTriggerLabel();
