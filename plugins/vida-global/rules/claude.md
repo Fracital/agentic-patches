@@ -108,12 +108,14 @@ deploy to `edge` (172.16.5.10) or `amph` (172.16.5.3) in one call, update
 configs safely, and pull service logs.
 
 - CLI commands (`holywisp` at `/home/dev/.local/bin/holywisp`):
-  - `holywisp ci <serve|status|repos|targets|runs|logs|trigger|hooks>`: pure C11
+  - `holywisp ci <serve|status|repos|targets|runs|latest|watch|logs|trigger|hooks>`: pure C11
     compartmentalized CI engine (bwrap-sandboxed, scrubbed envp, HMAC-SHA256
-    fail-closed webhooks, GitHub Commit Status reporting, Wine/MinGW
-    `windows-x64` + `linux-x64` + staged macOS DMG target probing). Live API at
-    `https://ci.eli.gift/` via loopback reverse SSH tunnel from devbox
-    `holywisp-ci.service`.
+    fail-closed webhooks, GitHub Commit Status reporting, 5/5 cross-targets via
+    MinGW/Wine + Zig 0.16.0: `linux-x64`, `windows-x64`, `linux-arm64`,
+    `macos-x64`, `macos-arm64`, plus `cross:all`). Fast loop: `hw_verify` ->
+    `git push` -> `hw_ci(latest/watch/logs)` or `holywisp ci watch <runId>` ->
+    `hw_ship`. Live API at `https://ci.eli.gift/` via loopback reverse SSH
+    tunnel from devbox `holywisp-ci.service` (replaces retiring CT 208).
   - `holywisp mcp`: pure C11 JSON-RPC 2.0 stdio MCP server (`2.0.0-c11`, zero
     Node.js startup; `/home/dev/.local/bin/holywisp-mcp` wraps it).
   - `holywisp list [--json] [--local-only] [--remote-only]`: pm2-style table of
