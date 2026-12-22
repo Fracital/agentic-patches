@@ -1408,31 +1408,13 @@ function applyNeonModelLockToAvailableModels(payload) {
     null;
 
   if (out.models && out.models !== payload.models && typeof out.models === "object" && !Array.isArray(out.models)) {
+    // Only decorate orchestrator entries that upstream actually returned; do not
+    // synthesize a phantom gemini-pro-orchestrator-neon entry because Google
+    // returns HTTP 404 "Requested entity was not found." for it when absent.
     for (const [id, entry] of Object.entries(out.models)) {
       if (isOrchestratorModelEntry(id, entry)) {
         out.models[id] = applyOrchestratorIconMetadata(entry, refGeminiModel);
       }
-    }
-    const hasVisibleOrchestrator = Object.entries(out.models).some(
-      ([id, e]) =>
-        isOrchestratorModelEntry(id, e) &&
-        !NEON_LOCK_HELIUM_ORCHESTRATOR_RE.test(id) &&
-        !e?.isInternal
-    );
-    if (!hasVisibleOrchestrator && refGeminiModel) {
-      const synth = {
-        ...refGeminiModel,
-        displayName: "Orchestrator (Neon)",
-        isInternal: false,
-        isRecommended: false,
-      };
-      // Do not copy MODEL_PLACEHOLDER_M533 onto the synthesized entry, or
-      // language_server sees a duplicate model key collision.
-      delete synth.model;
-      out.models["gemini-pro-orchestrator-neon"] = applyOrchestratorIconMetadata(
-        synth,
-        refGeminiModel
-      );
     }
   }
 
@@ -1760,12 +1742,28 @@ const DEFAULT_AGENTIC_CONFIG = {
   personaMod: {
     opencodeFreeModelsEnabled: false,
     opencodeEnabledModels: [],
+    chatgptEnabledModels: null,
     freebuffEnabledModels: [],
     freebuffTransport: "direct",
   },
 };
 
 function normalizeOpencodeEnabledModels(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const norm = item.trim().toLowerCase();
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+  }
+  return out;
+}
+
+function normalizeChatGptEnabledModels(raw) {
+  if (raw === null || raw === undefined) return null;
   if (!Array.isArray(raw)) return [];
   const out = [];
   const seen = new Set();
@@ -4035,6 +4033,7 @@ class AccountProxyManager {
           ? saved.personaMod
           : {}),
         opencodeEnabledModels: normalizeOpencodeEnabledModels(saved?.personaMod?.opencodeEnabledModels),
+        chatgptEnabledModels: normalizeChatGptEnabledModels(saved?.personaMod?.chatgptEnabledModels),
         freebuffEnabledModels: freebuffProvider.normalizeFreebuffEnabledModels(saved?.personaMod?.freebuffEnabledModels),
         freebuffTransport: freebuffProvider.normalizeFreebuffTransport(saved?.personaMod?.freebuffTransport),
       },
@@ -4143,6 +4142,9 @@ class AccountProxyManager {
       }
       if (Object.prototype.hasOwnProperty.call(patchPm, "opencodeEnabledModels")) {
         patchPm.opencodeEnabledModels = normalizeOpencodeEnabledModels(patchPm.opencodeEnabledModels);
+      }
+      if (Object.prototype.hasOwnProperty.call(patchPm, "chatgptEnabledModels")) {
+        patchPm.chatgptEnabledModels = normalizeChatGptEnabledModels(patchPm.chatgptEnabledModels);
       }
       if (Object.prototype.hasOwnProperty.call(patchPm, "freebuffEnabledModels")) {
         patchPm.freebuffEnabledModels = freebuffProvider.normalizeFreebuffEnabledModels(patchPm.freebuffEnabledModels);
@@ -6355,6 +6357,31 @@ class AccountProxyManager {
     };
   }
 
+  getChatGptEnabledModels() {
+    const cfg = this.getAgenticConfig();
+    return normalizeChatGptEnabledModels(cfg?.personaMod?.chatgptEnabledModels);
+  }
+
+  getChatGptProviderSnapshot() {
+    const cgState = this.getChatGptProviderManager().listAccounts();
+    const allModels = (Array.isArray(cgState.catalog) ? cgState.catalog : []).filter((m) => m && m.id);
+    const rawEnabled = this.getChatGptEnabledModels();
+    const enabledModels =
+      rawEnabled === null
+        ? allModels.map((m) => String(m.id).trim().toLowerCase())
+        : rawEnabled;
+    const enabledSet = new Set(enabledModels.map((id) => String(id).trim().toLowerCase()));
+    const visibleModels = allModels.filter((m) => enabledSet.has(String(m.id).trim().toLowerCase()));
+    return {
+      ...cgState,
+      enabledModels,
+      allModels,
+      models: visibleModels,
+      catalog: allModels,
+      available: Boolean(cgState.connected && visibleModels.length > 0),
+    };
+  }
+
   getOpencodeFreeModelsEnabled() {
     const cfg = this.getAgenticConfig();
     return Boolean(cfg?.personaMod?.opencodeFreeModelsEnabled);
@@ -6818,7 +6845,7 @@ class AccountProxyManager {
         usage: this.getOpencodeUsageSummary(),
       },
       freebuff: this.getFreebuffProviderSnapshot(),
-      chatgpt: this.getChatGptProviderManager().listAccounts(),
+      chatgpt: this.getChatGptProviderSnapshot(),
     };
   }
 
@@ -7143,6 +7170,34 @@ class AccountProxyManager {
       if (earlyPath === "/_agy/providers/chatgpt/models" && req.method === "POST") {
         await this.getChatGptProviderManager().refreshModels().catch(() => {});
         sendJson(200, this.buildProvidersStatePayload());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/chatgpt/enabled-models" && req.method === "POST") {
+        let nextEnabled;
+        if (Array.isArray(body.enabledModels)) {
+          nextEnabled = normalizeChatGptEnabledModels(body.enabledModels);
+        } else if (typeof body.modelId === "string" && body.modelId.trim()) {
+          const snap = this.getChatGptProviderSnapshot();
+          const current = new Set(snap.enabledModels.map((id) => String(id).trim().toLowerCase()));
+          const id = body.modelId.trim().toLowerCase();
+          if (body.enabled) current.add(id);
+          else current.delete(id);
+          nextEnabled = Array.from(current);
+        } else {
+          sendJson(400, { error: "Provide either enabledModels array or modelId with enabled boolean." });
+          return;
+        }
+        this.saveAgenticConfig({ personaMod: { chatgptEnabledModels: nextEnabled } });
+        if (this._providerModelCache && typeof this._providerModelCache.delete === "function") {
+          this._providerModelCache.delete("chatgpt");
+        }
+        const providersState = this.buildProvidersStatePayload();
+        sendJson(200, {
+          ...providersState,
+          enabledModels: providersState.chatgpt.enabledModels,
+          allModels: providersState.chatgpt.allModels,
+          chatgptModels: providersState.chatgpt.models,
+        });
         return;
       }
       if (earlyPath === "/_agy/providers/freebuff/accounts/login-start" && req.method === "POST") {
@@ -8506,16 +8561,21 @@ class AccountProxyManager {
     // Inspect live ChatGPT accounts
     try {
       const cgMgr = this.getChatGptProviderManager();
-      if (cgMgr.getCandidates().length > 0) {
+      const cgSnapshot = this.getChatGptProviderSnapshot();
+      if (cgMgr.getCandidates().length > 0 && cgSnapshot.models.length > 0) {
         availableBackends.add("chatgpt");
-        providerCandidates.chatgpt.push({
-          provider: "chatgpt",
-          backend: "chatgpt",
-          modelId: "gpt-5.4",
-          personaId: "raw",
-          variantId: "raw@chatgpt:gpt-5.4",
-          label: "ChatGPT (gpt-5.4)",
-        });
+        for (const m of cgSnapshot.models) {
+          const modelId = String(m?.id || "").trim();
+          if (!modelId) continue;
+          providerCandidates.chatgpt.push({
+            provider: "chatgpt",
+            backend: "chatgpt",
+            modelId,
+            personaId: "raw",
+            variantId: `raw@chatgpt:${modelId}`,
+            label: `ChatGPT (${m.label || modelId})`,
+          });
+        }
       }
     } catch {}
 
@@ -8550,11 +8610,14 @@ class AccountProxyManager {
       const ocMgr = this.getOpencodeProviderManager();
       const hasPaidOc = ocMgr.getCandidates().length > 0;
       const ocSnapshot = this.getOpencodeProviderSnapshot();
-      if (hasPaidOc || (ocSnapshot.freeModelsEnabled && ocSnapshot.freeModels.length > 0)) {
+      const enabledOcModels = Array.isArray(ocSnapshot.models) ? ocSnapshot.models : [];
+      if (hasPaidOc || (ocSnapshot.freeModelsEnabled && (enabledOcModels.length > 0 || ocSnapshot.freeModels.length > 0))) {
         availableBackends.add("opencode");
-        const modelId = hasPaidOc
-          ? FALLBACK_OPENCODE_MODELS[0]?.id || "claude-sonnet-5-5"
-          : ocSnapshot.freeModels[0]?.id || "minimax-m3.1-flash-free";
+        const modelId =
+          enabledOcModels[0]?.id ||
+          (hasPaidOc
+            ? FALLBACK_OPENCODE_MODELS[0]?.id || "claude-sonnet-5-5"
+            : ocSnapshot.freeModels[0]?.id || "minimax-m3.1-flash-free");
         providerCandidates.opencode.push({
           provider: "opencode",
           backend: "opencode",
@@ -11547,12 +11610,16 @@ class AccountProxyManager {
                   isOrchestratorModelEntry(id, entry) ||
                   /(?:neon|helium|hydrogen|claude)/i.test(String(id || "")) ||
                   /(?:neon|helium|hydrogen|claude)/i.test(String(entry?.displayName || ""));
-                const mergeMissingFamilies = (target, donor) => {
+                const mergeMissingFamilies = (target, donor, opts = null) => {
+                  const allowOrchestrator = opts?.allowOrchestrator !== false;
                   if (!donor || typeof donor !== "object") return false;
                   let added = false;
                   if (donor.models && typeof donor.models === "object") {
                     if (!target.models || typeof target.models !== "object") target.models = {};
                     for (const [mid, mentry] of Object.entries(donor.models)) {
+                      if (!allowOrchestrator && (isOrchestratorModelEntry(mid, mentry) || mid === "gemini-flash-worker-agy")) {
+                        continue;
+                      }
                       const shouldMerge =
                         isKeptFamily(mid, mentry) ||
                         mid === NEON_LOCK_DEFAULT_MODEL ||
@@ -11573,6 +11640,9 @@ class AccountProxyManager {
                   if (donor.groupedModels && typeof donor.groupedModels === "object") {
                     if (!target.groupedModels || typeof target.groupedModels !== "object") target.groupedModels = {};
                     for (const [gid, gentry] of Object.entries(donor.groupedModels)) {
+                      if (!allowOrchestrator && (isOrchestratorModelEntry(gid, gentry) || gid === "gemini-flash-worker-agy")) {
+                        continue;
+                      }
                       if (!Object.prototype.hasOwnProperty.call(target.groupedModels, gid) && isKeptFamily(gid, gentry)) {
                         target.groupedModels[gid] = gentry;
                         added = true;
@@ -11597,10 +11667,12 @@ class AccountProxyManager {
                     } catch {}
                   }
                 }
-                if ((!hasOrchestrator(parsed) || !hasCoreNeonModels(parsed)) && Buffer.isBuffer(this.availableModelsCache?.payloadBuf)) {
+                if (!hasCoreNeonModels(parsed) && Buffer.isBuffer(this.availableModelsCache?.payloadBuf)) {
                   try {
                     const prevParsed = JSON.parse(this.availableModelsCache.payloadBuf.toString("utf8"));
-                    mergeMissingFamilies(parsed, prevParsed);
+                    // Never resurrect orchestrator/worker models from a stale cache once live
+                    // accounts stop returning them, or clients hit HTTP 404 "Requested entity was not found."
+                    mergeMissingFamilies(parsed, prevParsed, { allowOrchestrator: false });
                   } catch {}
                 }
                 const finalSummary = effectiveSummary || this.quotaCache?.data || null;

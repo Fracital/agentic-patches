@@ -159,23 +159,31 @@ test("model unavailable failover, remoteSyncClient forwarding, conflict pill cli
   assert.match(liveSrc, /flyEl\.addEventListener\("pointerdown", \(ev\) => \{ ev\.stopPropagation\(\); ev\.preventDefault\(\); \}\)/);
 });
 
-test("applyNeonModelLockToAvailableModels keeps/synthesizes visible Orchestrator model", () => {
+test("applyNeonModelLockToAvailableModels keeps real upstream Orchestrator models without synthesizing missing ones", () => {
   const proxyMod = require(path.resolve("patches/antigravity/accountProxy.js"));
   const applyLock = proxyMod.applyNeonModelLockToAvailableModels;
   if (typeof applyLock === "function") {
-    const out = applyLock({
+    const outMissing = applyLock({
       models: {
         "gemini-4-neon-medium": { displayName: "Gemini Neon (Medium)", quotaInfo: { remainingFraction: 0.9 } },
       },
       agentModelSorts: [{ groups: [{ modelIds: ["gemini-4-neon-medium"] }] }],
     });
-    const orch = out.models["gemini-pro-orchestrator-neon"];
-    assert.ok(orch && orch.isInternal !== true);
-    assert.ok(out.agentModelSorts[0].groups[0].modelIds.includes("gemini-pro-orchestrator-neon"));
+    assert.equal(outMissing.models["gemini-pro-orchestrator-neon"], undefined);
+    assert.ok(!outMissing.agentModelSorts[0].groups[0].modelIds.includes("gemini-pro-orchestrator-neon"));
+
+    const outPresent = applyLock({
+      models: {
+        "gemini-4-neon-medium": { displayName: "Gemini Neon (Medium)", quotaInfo: { remainingFraction: 0.9 } },
+        "gemini-pro-orchestrator-neon": { displayName: "Orchestrator (Neon)", quotaInfo: { remainingFraction: 0.9 } },
+      },
+      agentModelSorts: [{ groups: [{ modelIds: ["gemini-4-neon-medium", "gemini-pro-orchestrator-neon"] }] }],
+    });
+    assert.ok(outPresent.models["gemini-pro-orchestrator-neon"]);
+    assert.ok(outPresent.agentModelSorts[0].groups[0].modelIds.includes("gemini-pro-orchestrator-neon"));
   }
   const proxySrc = fs.readFileSync(path.resolve("patches/antigravity/accountProxy.js"), "utf8");
   assert.match(proxySrc, /if \(isOrchestratorModelEntry\(id, entry\)\)\s*\{\s*return true;\s*\}/);
-  assert.match(proxySrc, /out\.models\["gemini-pro-orchestrator-neon"\] = applyOrchestratorIconMetadata/);
 });
 
 test("model unavailable failover, remote hub forwarding, conflict pill climb, and flyout pointer guard", () => {
@@ -361,7 +369,7 @@ test("getActiveConversationId checks data-conv-id, data-active tab, tabStrip sta
   assert.match(liveSrc, /\[data-testid="conversation-row-sidebar"\]\[aria-current="page"\]/);
 });
 
-test("donor merge keeps neon/claude/helium/hydrogen, synthesized Orchestrator omits duplicate model key, and live.js prioritizes location + wraps history", () => {
+test("donor merge keeps neon/claude/helium/hydrogen, omits phantom Orchestrator synthesis, and live.js prioritizes location + wraps history", () => {
   const proxyMod = require("../patches/antigravity/accountProxy.js");
   const locked = proxyMod.applyNeonModelLockToAvailableModels({
     models: {
@@ -371,11 +379,10 @@ test("donor merge keeps neon/claude/helium/hydrogen, synthesized Orchestrator om
     agentModelSorts: [{ groups: [{ modelIds: ["gemini-4-neon-medium", "gemini-helium-medium"] }] }],
   });
   assert.equal(locked.models["gemini-4-neon-medium"].model, "MODEL_PLACEHOLDER_M533");
-  assert.ok(locked.models["gemini-pro-orchestrator-neon"]);
   assert.equal(
-    locked.models["gemini-pro-orchestrator-neon"].model,
+    locked.models["gemini-pro-orchestrator-neon"],
     undefined,
-    "synthesized Orchestrator must not collide with MODEL_PLACEHOLDER_M533"
+    "missing upstream Orchestrator must not be synthesized into a 404ing model"
   );
 
   const proxySrc = fs.readFileSync(path.resolve("patches/antigravity/accountProxy.js"), "utf8");
