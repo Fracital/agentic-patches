@@ -8176,7 +8176,15 @@ class AccountProxyManager {
       return;
     }
     const headers = sanitizeResponseHeaders(attempt.headers);
-    if (Number(attempt.statusCode) >= 400 && !headers["X-Agy-Debug-Error-Id"] && !headers["x-agy-debug-error-id"]) {
+    if (debugMeta?.debugErrorId && !headers["X-Agy-Debug-Error-Id"] && !headers["x-agy-debug-error-id"]) {
+      headers["X-Agy-Debug-Error-Id"] = debugMeta.debugErrorId;
+    }
+    if (
+      Number(attempt.statusCode) >= 400 &&
+      !debugMeta?.alreadyRecorded &&
+      !headers["X-Agy-Debug-Error-Id"] &&
+      !headers["x-agy-debug-error-id"]
+    ) {
       const ev = this.recordDebugError({
         conversationId: debugMeta?.conversationId || "",
         trajectoryId: debugMeta?.trajectoryId || debugMeta?.conversationId || "",
@@ -12812,6 +12820,7 @@ class AccountProxyManager {
     const transient503Count = new Map();
     let fellBackToGemini = false;
     let discardedGenRetries = 0;
+    let networkFailureCount = 0;
     const profileByName = new Map(discoverProfiles().profiles.map((x) => [x.name, x]));
 
     for (let idx = 0; idx < candidates.length; idx++) {
@@ -12912,7 +12921,11 @@ class AccountProxyManager {
       }
 
       if (attempt.networkError) {
-        this.recordDebugError({
+        if (attempt.networkError === "Client disconnected") {
+          return;
+        }
+        this.setCooldown(profileName, Date.now() + NATIVE_UNHEALTHY_COOLDOWN_MS);
+        const ev = this.recordDebugError({
           conversationId: requestConversationId,
           provider: "native",
           backend: "native",
@@ -12928,10 +12941,22 @@ class AccountProxyManager {
         });
         lastUpstream = {
           statusCode: 502,
-          headers: { "content-type": "application/json" },
+          headers: {
+            "content-type": "application/json",
+            ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+          },
           body: Buffer.from(JSON.stringify({ error: `Upstream network error: ${attempt.networkError}` })),
+          account: profileName,
+          alreadyRecorded: true,
+          debugErrorId: ev?.id || "",
         };
-        if (hasMoreCandidates) continue;
+        if (hasMoreCandidates) {
+          const backoffMs = computeNativeNetworkBackoffMs(networkFailureCount);
+          networkFailureCount += 1;
+          const stillConnected = await this.waitWithDisconnectAbort(res, backoffMs);
+          if (!stillConnected) return;
+          continue;
+        }
         break;
       }
 
@@ -13125,6 +13150,44 @@ class AccountProxyManager {
           exhaustedAccounts,
           attemptsCount: idx + 1 + prevShortRetries,
         });
+      }
+
+      if (attempt.statusCode === 502 && !rateLimited && !suspended) {
+        this.setCooldown(profileName, Date.now() + NATIVE_UNHEALTHY_COOLDOWN_MS);
+        const ev = this.recordDebugError({
+          conversationId: requestConversationId,
+          provider: "native",
+          backend: "native",
+          model: nativeRequestedModel,
+          account: profileName,
+          statusCode: 502,
+          code: "HTTP_502",
+          error: `Native account ${profileName} returned HTTP 502`,
+          detail: attempt.initialDecodedText || "",
+          phase: hasMoreCandidates ? "retry" : "fatal",
+          attempt: idx + 1,
+          retryable: true,
+        });
+        if (hasMoreCandidates) {
+          attempt.abort?.();
+          const backoffMs = computeNativeNetworkBackoffMs(networkFailureCount);
+          networkFailureCount += 1;
+          const stillConnected = await this.waitWithDisconnectAbort(res, backoffMs);
+          if (!stillConnected) return;
+          continue;
+        }
+        this.commitUpstreamResponse(res, attempt, {
+          conversationId: requestConversationId,
+          provider: "native",
+          backend: "native",
+          model: nativeRequestedModel,
+          account: profileName,
+          attempt: idx + 1,
+          clampSwarmFanout: isGenerateEndpoint,
+          alreadyRecorded: true,
+          debugErrorId: ev?.id || "",
+        });
+        return;
       }
 
       const modelUnavailable =
@@ -13358,12 +13421,16 @@ class AccountProxyManager {
     if (res.destroyed || res.writableEnded) return;
     if (lastUpstream) {
       const headers = sanitizeResponseHeaders(lastUpstream.headers);
-      if (Number(lastUpstream.statusCode) >= 400) {
+      if (lastUpstream.debugErrorId && !headers["X-Agy-Debug-Error-Id"] && !headers["x-agy-debug-error-id"]) {
+        headers["X-Agy-Debug-Error-Id"] = lastUpstream.debugErrorId;
+      }
+      if (Number(lastUpstream.statusCode) >= 400 && !lastUpstream.alreadyRecorded) {
         const ev = this.recordDebugError({
           conversationId: requestConversationId,
           provider: "native",
           backend: "native",
           model: nativeRequestedModel,
+          account: lastUpstream.account || "",
           statusCode: Number(lastUpstream.statusCode) || 502,
           code: `HTTP_${Number(lastUpstream.statusCode) || 502}`,
           error: `Native upstream returned HTTP ${lastUpstream.statusCode}`,
@@ -13595,7 +13662,12 @@ class AccountProxyManager {
         clientRes.on("close", onClientClose);
       }
 
-      upReq.setTimeout(120_000, () => {
+      const upstreamTimeoutMs = computeNativeUpstreamTimeoutMs(
+        targetUrl.pathname,
+        reqBody?.length || 0,
+        opts?.timeoutMs
+      );
+      upReq.setTimeout(upstreamTimeoutMs, () => {
         upReq.destroy(new Error("Upstream timeout"));
       });
       upReq.on("error", (err) => {
@@ -15262,6 +15334,32 @@ function getClaudeDesktopQuotaSnapshot() {
 
 const SHORT_MODEL_RATE_LIMIT_MAX_MS = 5 * 60_000; // < 5m or missing reset window never sets a model cooldown
 const SHORT_RATE_LIMIT_MAX_RETRIES = 2; // 1 initial attempt + 2 retries = 3 total attempts on the same account/model
+const NATIVE_UNHEALTHY_COOLDOWN_MS = 60_000;
+const NATIVE_NETWORK_BACKOFF_BASE_MS = 1_500;
+const NATIVE_NETWORK_BACKOFF_MAX_MS = 15_000;
+const DEFAULT_NATIVE_UPSTREAM_TIMEOUT_MS = 120_000;
+const GENERATE_NATIVE_UPSTREAM_BASE_TIMEOUT_MS = 240_000;
+const MAX_NATIVE_UPSTREAM_TIMEOUT_MS = 600_000;
+
+function computeNativeNetworkBackoffMs(failureIndex = 0) {
+  const idx = Math.max(0, Math.floor(Number(failureIndex) || 0));
+  return Math.min(NATIVE_NETWORK_BACKOFF_MAX_MS, NATIVE_NETWORK_BACKOFF_BASE_MS * (2 ** Math.min(idx, 4)));
+}
+
+function computeNativeUpstreamTimeoutMs(reqPath = "", reqBodyBytes = 0, explicitTimeoutMs = null) {
+  if (Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
+    return Math.min(MAX_NATIVE_UPSTREAM_TIMEOUT_MS, Math.round(explicitTimeoutMs));
+  }
+  const pathname = String(reqPath || "").split("?")[0];
+  const isGenerate = /:(?:generateContent|streamGenerateContent|generateChat)\b/i.test(pathname);
+  if (!isGenerate) {
+    return DEFAULT_NATIVE_UPSTREAM_TIMEOUT_MS;
+  }
+  const bytes = Math.max(0, Number(reqBodyBytes) || 0);
+  // Scale linearly with prompt size (~60s per 256 KB) above a 240s base, capped at 10 minutes.
+  const extraMs = Math.round((bytes / (256 * 1024)) * 60_000);
+  return Math.min(MAX_NATIVE_UPSTREAM_TIMEOUT_MS, GENERATE_NATIVE_UPSTREAM_BASE_TIMEOUT_MS + extraMs);
+}
 
 function computeShortRateLimitBackoffMs(retryIndex = 0, quotaResetInfo = null, burstHintMs = null) {
   if (burstHintMs !== null && Number.isFinite(burstHintMs) && burstHintMs > 0 && burstHintMs <= 3_000) {
@@ -17221,6 +17319,14 @@ module.exports = {
   SHORT_MODEL_RATE_LIMIT_MAX_MS,
   SHORT_RATE_LIMIT_MAX_RETRIES,
   computeShortRateLimitBackoffMs,
+  NATIVE_UNHEALTHY_COOLDOWN_MS,
+  NATIVE_NETWORK_BACKOFF_BASE_MS,
+  NATIVE_NETWORK_BACKOFF_MAX_MS,
+  DEFAULT_NATIVE_UPSTREAM_TIMEOUT_MS,
+  GENERATE_NATIVE_UPSTREAM_BASE_TIMEOUT_MS,
+  MAX_NATIVE_UPSTREAM_TIMEOUT_MS,
+  computeNativeNetworkBackoffMs,
+  computeNativeUpstreamTimeoutMs,
   resolveNativeRequestModel,
   DEFAULT_SWARM_MAX_FANOUT,
   MIN_SWARM_MAX_FANOUT,
