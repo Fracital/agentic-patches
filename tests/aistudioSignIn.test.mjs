@@ -133,7 +133,8 @@ test("live.js AI Studio sign-in launches Google OAuth browser flow, polls, handl
   const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
   assert.match(src, /const AISTUDIO_API_KEYS_URL = "https:\/\/aistudio\.google\.com\/app\/apikey";/);
   assert.match(src, /aisLoginBtn\.textContent = "Sign in with Google";/);
-  assert.match(src, /daily-cloudcode-pa\.googleapis\.com/);
+  assert.match(src, /generativelanguage\.googleapis\.com/);
+  assert.doesNotMatch(src, /daily-cloudcode-pa\.googleapis\.com/);
   assert.match(src, /const launchAiStudioBrowserFlow = async \(\) => \{/);
   assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/login-start", \{ method: "POST" \}\)/);
   assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/login-poll"/);
@@ -152,34 +153,32 @@ test("live.js AI Studio sign-in launches Google OAuth browser flow, polls, handl
   assert.doesNotMatch(src, /activeDeviceFlow\s*=\s*"aistudio"|kind\s*===\s*"aistudio"/);
 });
 
-test("createAiStudioProviderManager OAuth mode stores token, fetches Gemini models from daily-cloudcode-pa, and proxies with Bearer", async () => {
+test("createAiStudioProviderManager OAuth mode stores token, fetches models from generativelanguage, and proxies with Bearer", async () => {
   const tmpDir = makeTempDir();
   try {
     const storePath = path.join(tmpDir, "aistudio-accounts.json");
     const seen = [];
     const stubFetch = async (url, opts) => {
       seen.push({ url, method: opts?.method, headers: opts?.headers || {}, body: opts?.body || "" });
-      if (url.includes("v1internal:fetchAvailableModels")) {
+      if (url.endsWith("/v1beta/models")) {
         return {
           ok: true,
           async json() {
             return {
-              models: {
-                "gemini-3.1-flash-lite": {
-                  displayName: "Gemini 3.1 Flash Lite",
-                  modelProvider: "MODEL_PROVIDER_GOOGLE",
-                  maxTokens: 1048576,
-                  maxOutputTokens: 65536,
+              models: [
+                {
+                  name: "models/gemini-2.5-flash",
+                  displayName: "Gemini 2.5 Flash",
+                  inputTokenLimit: 1048576,
+                  outputTokenLimit: 65536,
+                  supportedGenerationMethods: ["generateContent", "countTokens"],
                 },
-                "tab_flash_lite_preview": {
-                  displayName: "",
-                  modelProvider: "MODEL_PROVIDER_GOOGLE",
+                {
+                  name: "models/text-embedding-004",
+                  displayName: "Text Embedding 004",
+                  supportedGenerationMethods: ["embedContent"],
                 },
-                "claude-opus-5-5-low": {
-                  displayName: "Claude Opus 5.5 (Low)",
-                  modelProvider: "MODEL_PROVIDER_ANTHROPIC",
-                },
-              },
+              ],
             };
           },
         };
@@ -188,10 +187,8 @@ test("createAiStudioProviderManager OAuth mode stores token, fetches Gemini mode
         ok: true,
         async json() {
           return {
-            response: {
-              candidates: [{ content: { role: "model", parts: [{ text: "OK" }] }, finishReason: "STOP" }],
-              usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 1, totalTokenCount: 6 },
-            },
+            candidates: [{ content: { role: "model", parts: [{ text: "OK" }] }, finishReason: "STOP" }],
+            usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 1, totalTokenCount: 6 },
           };
         },
       };
@@ -209,24 +206,25 @@ test("createAiStudioProviderManager OAuth mode stores token, fetches Gemini mode
     assert.equal(started.ok, true);
     assert.equal(started.status, "oauth_browser");
     assert.equal(started.mode, "oauth_browser");
-    assert.equal(started.backend, "daily-cloudcode-pa");
+    assert.equal(started.backend, "generativelanguage");
 
     const acct = mgr.addOAuthAccount({
       email: "user@example.com",
       accessToken: "ya29.test-oauth-token",
       refreshToken: "1//test-refresh",
-      projectId: "aicode-consumers",
     });
     assert.equal(acct.authMode, "oauth");
+    assert.equal(acct.backend, "generativelanguage");
     assert.equal(acct.email, "user@example.com");
     assert.equal(fs.statSync(storePath).mode & 0o777, 0o600);
 
     const catalog = await mgr.refreshModels();
     assert.deepEqual(
       catalog.map((m) => m.id),
-      ["gemini-3.1-flash-lite"]
+      ["gemini-2.5-flash"]
     );
-    assert.equal(seen[0].url, "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels");
+    assert.equal(seen[0].url, "https://generativelanguage.googleapis.com/v1beta/models");
+    assert.equal(seen[0].method, "GET");
     assert.equal(seen[0].headers.Authorization, "Bearer ya29.test-oauth-token");
 
     let wroteBody = "";
@@ -241,23 +239,57 @@ test("createAiStudioProviderManager OAuth mode stores token, fetches Gemini mode
       reqUrl: "/v1internal:generateContent",
       reqBody: Buffer.from(JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] })),
       persona: null,
-      modelId: "gemini-3.1-flash-lite",
+      modelId: "gemini-2.5-flash",
       authMode: "oauth",
       accessToken: "ya29.test-oauth-token",
-      projectId: "aicode-consumers",
       res: fakeRes,
       fetchImpl: stubFetch,
     });
     assert.equal(proxyRes.statusCode, 200);
-    assert.equal(seen[1].url, "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent");
+    assert.equal(seen[1].url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent");
     assert.equal(seen[1].headers.Authorization, "Bearer ya29.test-oauth-token");
     assert.equal(seen[1].headers["x-goog-api-key"], undefined);
     const sentPayload = JSON.parse(seen[1].body);
-    assert.equal(sentPayload.model, "gemini-3.1-flash-lite");
-    assert.equal(sentPayload.project, "aicode-consumers");
-    assert.equal(sentPayload.request.contents[0].parts[0].text, "hi");
+    assert.equal(sentPayload.contents[0].parts[0].text, "hi");
+    assert.equal(sentPayload.request, undefined);
     const parsedOut = JSON.parse(wroteBody);
     assert.equal(parsedOut.response.candidates[0].content.parts[0].text, "OK");
+
+    // Stream request uses streamGenerateContent?alt=sse on generativelanguage.googleapis.com
+    const streamRes = {
+      statusCode: 0,
+      headersSent: false,
+      writableEnded: false,
+      chunks: [],
+      writeHead(code) { this.statusCode = code; this.headersSent = true; },
+      write(chunk) { this.chunks.push(String(chunk || "")); },
+      end(chunk) { if (chunk) this.chunks.push(String(chunk)); this.writableEnded = true; },
+    };
+    const stubStreamFetch = async (url, opts) => {
+      seen.push({ url, method: opts?.method, headers: opts?.headers || {}, body: opts?.body || "" });
+      return {
+        ok: true,
+        async text() {
+          return 'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}]}\n\n';
+        },
+      };
+    };
+    const sRes = await personaMod.handleAiStudioProxyRequest({
+      reqUrl: "/v1internal:streamGenerateContent?alt=sse",
+      reqBody: Buffer.from(JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] })),
+      persona: null,
+      modelId: "gemini-2.5-flash",
+      authMode: "oauth",
+      accessToken: "ya29.test-oauth-token",
+      res: streamRes,
+      fetchImpl: stubStreamFetch,
+    });
+    assert.equal(sRes.statusCode, 200);
+    assert.equal(
+      seen[2].url,
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+    );
+    assert.equal(seen[2].headers.Authorization, "Bearer ya29.test-oauth-token");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -308,8 +340,9 @@ test("accountProxy wires /_agy/providers/aistudio/accounts/login-{start,poll,can
     assert.equal(startJson.ok, true);
     assert.equal(startJson.status, "oauth_browser");
     assert.equal(startJson.mode, "oauth_browser");
-    assert.equal(startJson.backend, "daily-cloudcode-pa");
+    assert.equal(startJson.backend, "generativelanguage");
     assert.match(startJson.authUrl, /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/);
+    assert.match(decodeURIComponent(startJson.authUrl), /generative-language/);
     assert.ok(startJson.state);
 
     const pollReq = Readable.from([Buffer.from(JSON.stringify({ state: startJson.state, sessionId: startJson.sessionId }))]);
@@ -453,7 +486,7 @@ test("completeGoogleOAuthCode uses httpRequest (not undefined httpsRequest) and 
     assert.equal(done.ok, true);
     assert.equal(done.purpose, "aistudio");
     assert.equal(done.email, "fixture@example.com");
-    assert.equal(done.backend, "daily-cloudcode-pa");
+    assert.equal(done.backend, "generativelanguage");
     assert.equal(fs.existsSync(path.join(tmpDir, "proxy-state.json")), false);
     assert.equal(fs.existsSync(path.join(tmpDir, "profiles")), false);
     assert.match(accountProxySrc, /cbResult\?\.purpose === "aistudio"/);
@@ -469,7 +502,6 @@ test("completeGoogleOAuthCode uses httpRequest (not undefined httpsRequest) and 
       [
         "https://oauth2.googleapis.com/token",
         "https://www.googleapis.com/oauth2/v2/userinfo",
-        "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
       ]
     );
     const saved = JSON.parse(fs.readFileSync(path.join(tmpDir, "google-oauth-sessions.json"), "utf8"));

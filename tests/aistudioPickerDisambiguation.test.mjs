@@ -184,9 +184,13 @@ test("personaMod createAiStudioProviderManager tracks catalogError on HTTP 403 a
           ok: true,
           status: 200,
           json: async () => ({
-            models: {
-              "gemini-2.5-flash": { displayName: "Gemini 2.5 Flash", modelProvider: "MODEL_PROVIDER_GOOGLE" },
-            },
+            models: [
+              {
+                name: "models/gemini-2.5-flash",
+                displayName: "Gemini 2.5 Flash",
+                supportedGenerationMethods: ["generateContent"],
+              },
+            ],
           }),
         };
       },
@@ -215,32 +219,32 @@ test("personaMod createAiStudioProviderManager tracks catalogError on HTTP 403 a
   }
 });
 
-test("personaMod createAiStudioProviderManager retries without X-Aicode-Account-Track on HTTP 403", async () => {
+test("personaMod createAiStudioProviderManager OAuth calls generativelanguage without X-Aicode-Account-Track", async () => {
   const personaMod = require(PERSONA_PATH);
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ais-track-retry-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ais-gl-oauth-"));
   const storePath = path.join(tmpDir, "aistudio-accounts.json");
-  const seenTracks = [];
+  const seen = [];
   try {
     const mgr = personaMod.createAiStudioProviderManager({
       storePath,
-      fetchImpl: async (_url, opts) => {
-        const track = opts?.headers?.["X-Aicode-Account-Track"];
-        seenTracks.push(track ?? null);
-        if (track === "consumer") {
-          return {
-            ok: false,
-            status: 403,
-            text: async () => JSON.stringify({ error: { message: "The caller does not have permission" } }),
-          };
-        }
+      fetchImpl: async (url, opts) => {
+        seen.push({ url, method: opts?.method, headers: opts?.headers || {} });
         return {
           ok: true,
           status: 200,
           json: async () => ({
-            models: {
-              "gemini-2.5-flash": { displayName: "Gemini 2.5 Flash", modelProvider: "MODEL_PROVIDER_GOOGLE" },
-              "gemini-3-flash": { displayName: "Gemini 3 Flash", modelProvider: "MODEL_PROVIDER_GOOGLE" },
-            },
+            models: [
+              {
+                name: "models/gemini-2.5-flash",
+                displayName: "Gemini 2.5 Flash",
+                supportedGenerationMethods: ["generateContent"],
+              },
+              {
+                name: "models/gemini-2.5-pro",
+                displayName: "Gemini 2.5 Pro",
+                supportedGenerationMethods: ["generateContent"],
+              },
+            ],
           }),
         };
       },
@@ -253,7 +257,11 @@ test("personaMod createAiStudioProviderManager retries without X-Aicode-Account-
 
     await mgr.refreshModels();
     const state = mgr.listAccounts();
-    assert.deepEqual(seenTracks, ["consumer", null]);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].url, "https://generativelanguage.googleapis.com/v1beta/models");
+    assert.equal(seen[0].method, "GET");
+    assert.equal(seen[0].headers.Authorization, "Bearer ya29.test");
+    assert.equal(seen[0].headers["X-Aicode-Account-Track"], undefined);
     assert.equal(state.connected, true);
     assert.equal(state.catalog.length, 2);
     assert.equal(state.catalogError, undefined);

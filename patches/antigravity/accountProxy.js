@@ -3252,8 +3252,38 @@ class AccountProxyManager {
     } catch {}
   }
 
+  resolveAiStudioOAuthConfig() {
+    const cfg = readJsonSafe(getAgenticConfigFile(), {});
+    const aisCfg = cfg && typeof cfg.aiStudio === "object" && cfg.aiStudio ? cfg.aiStudio : {};
+    const defaultClientId =
+      "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com";
+    const defaultScopes = [
+      "openid",
+      "https://www.googleapis.com/auth/userinfo.email",
+      "https://www.googleapis.com/auth/userinfo.profile",
+      "https://www.googleapis.com/auth/generative-language",
+    ];
+    const clientId = String(
+      process.env.AGY_AISTUDIO_OAUTH_CLIENT_ID || aisCfg.oauthClientId || defaultClientId
+    ).trim();
+    const clientSecret = String(
+      process.env.AGY_AISTUDIO_OAUTH_CLIENT_SECRET || aisCfg.oauthClientSecret || ""
+    ).trim();
+    let scopes = defaultScopes;
+    const rawEnvScopes = String(process.env.AGY_AISTUDIO_OAUTH_SCOPES || "").trim();
+    if (rawEnvScopes) {
+      scopes = rawEnvScopes.split(/[\s,]+/).filter(Boolean);
+    } else if (Array.isArray(aisCfg.oauthScopes) && aisCfg.oauthScopes.length > 0) {
+      scopes = aisCfg.oauthScopes.map((s) => String(s || "").trim()).filter(Boolean);
+    }
+    return { clientId, clientSecret, scopes };
+  }
+
   startGoogleOAuthSession({ purpose = "antigravity" } = {}) {
-    const { clientId, clientSecret } = this.resolveGoogleOAuthClient();
+    const isAiStudio = purpose === "aistudio";
+    const { clientId, clientSecret, scopes: configuredScopes } = isAiStudio
+      ? this.resolveAiStudioOAuthConfig()
+      : { ...this.resolveGoogleOAuthClient(), scopes: null };
     const now = Date.now();
     this.pruneGoogleOAuthSessions(now);
     const state = crypto.randomBytes(16).toString("hex");
@@ -3261,14 +3291,16 @@ class AccountProxyManager {
     const codeVerifier = crypto.randomBytes(32).toString("base64url");
     const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
     const redirectUri = `http://127.0.0.1:${this.port || 29413}/oauth2callback`;
-    const scopes = [
-      "openid",
-      "https://www.googleapis.com/auth/userinfo.email",
-      "https://www.googleapis.com/auth/userinfo.profile",
-      "https://www.googleapis.com/auth/cloud-platform",
-      "https://www.googleapis.com/auth/cclog",
-      "https://www.googleapis.com/auth/experimentsandconfigs",
-    ];
+    const scopes = isAiStudio
+      ? configuredScopes
+      : [
+          "openid",
+          "https://www.googleapis.com/auth/userinfo.email",
+          "https://www.googleapis.com/auth/userinfo.profile",
+          "https://www.googleapis.com/auth/cloud-platform",
+          "https://www.googleapis.com/auth/cclog",
+          "https://www.googleapis.com/auth/experimentsandconfigs",
+        ];
     const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: redirectUri,
@@ -3288,7 +3320,7 @@ class AccountProxyManager {
       redirectUri,
       clientId,
       clientSecret,
-      purpose: purpose === "aistudio" ? "aistudio" : "antigravity",
+      purpose: isAiStudio ? "aistudio" : "antigravity",
       createdAt: now,
       status: "pending",
       email: "",
@@ -3355,14 +3387,17 @@ class AccountProxyManager {
       };
     }
     try {
-      const tokenBody = new URLSearchParams({
+      const tokenParams = {
         code: resolvedCode,
         client_id: session.clientId,
-        client_secret: session.clientSecret,
         redirect_uri: session.redirectUri,
         grant_type: "authorization_code",
         code_verifier: session.codeVerifier,
-      }).toString();
+      };
+      if (session.clientSecret) {
+        tokenParams.client_secret = session.clientSecret;
+      }
+      const tokenBody = new URLSearchParams(tokenParams).toString();
       const tokenResp = await httpRequestImpl("https://oauth2.googleapis.com/token", {
         method: "POST",
         headers: {
@@ -3401,30 +3436,9 @@ class AccountProxyManager {
         }
       } catch {}
       if (session.purpose === "aistudio") {
-        // AI Studio OAuth aliases over daily-cloudcode-pa.googleapis.com because
-        // Google's Antigravity OAuth token receives 403 ACCESS_TOKEN_SCOPE_INSUFFICIENT
-        // on generativelanguage.googleapis.com. Do not modify Antigravity profiles or proxy-state.json.
-        const ccUpstream = String(
-          process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM
-        ).replace(/\/+$/, "");
-        let projectId = "aicode-consumers";
-        try {
-          const lcaResp = await httpRequestImpl(`${ccUpstream}/v1internal:loadCodeAssist`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "User-Agent": DEFAULT_ANTIGRAVITY_USER_AGENT,
-              "X-Aicode-Account-Track": "consumer",
-              Authorization: `Bearer ${tokens.access_token}`,
-            },
-            body: JSON.stringify({ metadata: { ideType: "ANTIGRAVITY" } }),
-          });
-          if (lcaResp.statusCode >= 200 && lcaResp.statusCode < 300) {
-            const lca = JSON.parse(lcaResp.body.toString("utf8"));
-            const discovered = String(lca?.cloudaicompanionProject || lca?.project || "").trim();
-            if (discovered) projectId = discovered;
-          }
-        } catch {}
+        // Store the AI Studio OAuth token strictly in aistudio-accounts.json
+        // and fetch models from generativelanguage.googleapis.com.
+        // Do not modify Antigravity profiles or proxy-state.json.
         const aisMgr = this.getAiStudioProviderManager();
         const acct = aisMgr.addOAuthAccount({
           label: email ? `AI Studio (${email})` : "AI Studio (Google OAuth)",
@@ -3432,7 +3446,6 @@ class AccountProxyManager {
           accessToken: tokens.access_token,
           refreshToken: tokens.refresh_token || "",
           expiresAtMs: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
-          projectId,
           clientId: session.clientId,
           clientSecret: session.clientSecret,
           source: "google-oauth",
@@ -3443,7 +3456,7 @@ class AccountProxyManager {
         session.email = email;
         session.profileName = acct.id;
         this.saveGoogleOAuthSessions();
-        return { ok: true, purpose: "aistudio", email, profileName: acct.id, account: acct, backend: "daily-cloudcode-pa" };
+        return { ok: true, purpose: "aistudio", email, profileName: acct.id, account: acct, backend: "generativelanguage" };
       }
       const rawSlug = email
         ? email.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
@@ -6318,8 +6331,7 @@ class AccountProxyManager {
     if (!this.aiStudioProviderManager) {
       this.aiStudioProviderManager = personaMod.createAiStudioProviderManager({
         storePath: path.join(getAgenticConfigDir(), "aistudio-accounts.json"),
-        cloudCodeUpstream: process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM,
-        userAgent: DEFAULT_ANTIGRAVITY_USER_AGENT,
+        aiStudioUpstream: process.env.AGY_UPSTREAM_AISTUDIO || "https://generativelanguage.googleapis.com",
         startOAuthSession: () => this.startGoogleOAuthSession({ purpose: "aistudio" }),
         pollOAuthSession: (params) => {
           const s = this.findGoogleOAuthSession({
@@ -10900,9 +10912,7 @@ class AccountProxyManager {
                 authMode: acct.authMode || "api-key",
                 accessToken: acct.accessToken || "",
                 apiKey: acct.apiKey || "",
-                projectId: acct.projectId || "",
-                cloudCodeUpstream: process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM,
-                userAgent: DEFAULT_ANTIGRAVITY_USER_AGENT,
+                aiStudioUpstream: process.env.AGY_UPSTREAM_AISTUDIO || "https://generativelanguage.googleapis.com",
                 thinkingLevel: pSettings.thinkingLevel,
                 req,
                 res: aisUsageTap,

@@ -5308,7 +5308,7 @@
     aisKeyHint.style.fontSize = "var(--text-xs, 11px)";
     aisKeyHint.style.opacity = "0.78";
     aisKeyHint.textContent =
-      "Google OAuth uses Antigravity's Google client for Gemini access via daily-cloudcode-pa.googleapis.com (does not sign you into Antigravity). Or paste an AI Studio API key (AIza...) below.";
+      "Calls generativelanguage.googleapis.com directly using either Google OAuth (generative-language scope, configurable in ~/.config/agentic-patches/config.json) or an AI Studio API key (AIza...) from aistudio.google.com/app/apikey.";
     const aisKeyRow = document.createElement("div");
     aisKeyRow.style.display = "flex";
     aisKeyRow.style.gap = "6px";

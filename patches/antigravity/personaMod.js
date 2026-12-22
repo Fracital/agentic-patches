@@ -6987,6 +6987,20 @@ const AISTUDIO_BUILTIN_CATALOG = [
 ];
 
 const AISTUDIO_API_KEYS_URL = "https://aistudio.google.com/app/apikey";
+const AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM = "https://generativelanguage.googleapis.com";
+// Default OAuth client id from google-auth-library bundled in @google/gemini-cli
+// (CLOUD_SDK_CLIENT_ID in chunk-TWQ4MYKR.js:130708). Unlike the Gemini CLI's own
+// client id (681255809395-...), Google accepts the generative-language scope for
+// this client id. No client secret is hardcoded in the repo; configure
+// aiStudio.oauthClientId / aiStudio.oauthClientSecret in config.json or via env.
+const DEFAULT_AISTUDIO_OAUTH_CLIENT_ID =
+  "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com";
+const DEFAULT_AISTUDIO_OAUTH_SCOPES = [
+  "openid",
+  "https://www.googleapis.com/auth/userinfo.email",
+  "https://www.googleapis.com/auth/userinfo.profile",
+  "https://www.googleapis.com/auth/generative-language",
+];
 
 function getDefaultClaudeProvidersPath() {
   const home = process.env.HOME || os.homedir();
@@ -7024,10 +7038,12 @@ function readClaudeCliCredentials(credsPath = getDefaultClaudeCliCredentialsPath
 }
 
 function sanitizeProviderAccount(acct, activeId) {
+  const authMode = acct.authMode === "oauth" ? "oauth" : "api-key";
   return {
     id: acct.id,
-    label: acct.label || acct.email || acct.accountId || (acct.authMode === "oauth" ? "Claude OAuth" : "API Key"),
-    authMode: acct.authMode === "oauth" ? "oauth" : "api-key",
+    label: acct.label || acct.email || acct.accountId || (authMode === "oauth" ? "OAuth" : "API Key"),
+    authMode,
+    backend: acct.backend || "",
     source: acct.source || "agentic-patches",
     email: acct.email || "",
     accountId: acct.accountId || "",
@@ -7048,8 +7064,7 @@ function createGenericProviderManager({
   cliCredsReader = null,
   fetchImpl = fetch,
   now = () => Date.now(),
-  cloudCodeUpstream = "https://daily-cloudcode-pa.googleapis.com",
-  userAgent = "antigravity/1.1.0 linux/x64",
+  aiStudioUpstream = AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM,
 }) {
   let cachedCatalog = defaultCatalog.map((m) => ({ ...m, builtin: true }));
   let refreshModelsInFlight = null;
@@ -7186,6 +7201,7 @@ function createGenericProviderManager({
       id: existingIdx >= 0 ? store.accounts[existingIdx].id : id,
       label: String(label || "").trim() || (providerId === "claude" ? "Claude API Key" : "AI Studio API Key"),
       authMode: "api-key",
+      backend: providerId === "aistudio" ? "generativelanguage" : "",
       source: "agentic-patches",
       accessToken: "",
       refreshToken: "",
@@ -7237,6 +7253,7 @@ function createGenericProviderManager({
       id: prev ? prev.id : id,
       label: String(label || "").trim() || (cleanEmail ? `AI Studio (${cleanEmail})` : "AI Studio (Google OAuth)"),
       authMode: "oauth",
+      backend: providerId === "aistudio" ? "generativelanguage" : "",
       source: String(source || "google-oauth"),
       accessToken: cleanToken,
       refreshToken: String(refreshToken || "").trim() || (prev?.refreshToken || ""),
@@ -7400,64 +7417,50 @@ function createGenericProviderManager({
             }
           }
         } else if (providerId === "aistudio" && acct.authMode === "oauth" && acct.accessToken) {
-          // Alias over Google Cloud Code Gemini access (daily-cloudcode-pa.googleapis.com),
-          // because Google's Antigravity OAuth token receives 403 ACCESS_TOKEN_SCOPE_INSUFFICIENT
-          // on generativelanguage.googleapis.com/v1beta/models.
-          const ccUrl = `${String(cloudCodeUpstream || "https://daily-cloudcode-pa.googleapis.com").replace(/\/+$/, "")}/v1internal:fetchAvailableModels`;
-          const makeFetchOpts = (includeTrack) => {
-            const headers = {
-              "Content-Type": "application/json",
-              "User-Agent": userAgent || "antigravity/1.1.0 linux/x64",
+          // Call the real Generative Language API directly with the OAuth Bearer token.
+          const glUrl = `${String(aiStudioUpstream || AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM).replace(/\/+$/, "")}/v1beta/models`;
+          const fetchOpts = {
+            method: "GET",
+            headers: {
               Authorization: `Bearer ${acct.accessToken}`,
-            };
-            if (includeTrack) {
-              headers["X-Aicode-Account-Track"] = "consumer";
-            }
-            const opts = {
-              method: "POST",
-              headers,
-              body: "{}",
-            };
-            if (typeof AbortSignal?.timeout === "function") {
-              opts.signal = AbortSignal.timeout(10_000);
-            }
-            return opts;
+              Accept: "application/json",
+            },
           };
-          let resp = await fetchImpl(ccUrl, makeFetchOpts(true));
-          if (resp.status === 403) {
-            // Some Google OAuth accounts reject X-Aicode-Account-Track: consumer with 403
-            // PERMISSION_DENIED on v1internal:fetchAvailableModels; retry once without it.
-            resp = await fetchImpl(ccUrl, makeFetchOpts(false));
+          if (typeof AbortSignal?.timeout === "function") {
+            fetchOpts.signal = AbortSignal.timeout(10_000);
           }
+          const resp = await fetchImpl(glUrl, fetchOpts);
           if (resp.ok) {
             const data = await resp.json();
-            const modelsObj = data && typeof data.models === "object" ? data.models : {};
-            const usable = Object.entries(modelsObj).filter(([id, m]) => {
-              if (/^tab_/i.test(id)) return false;
-              const provider = String(m?.modelProvider || "");
-              const label = String(m?.displayName || "");
-              return provider === "MODEL_PROVIDER_GOOGLE" || /gemini/i.test(id) || /gemini/i.test(label);
-            });
-            if (usable.length > 0) {
-              cachedCatalog = usable.map(([id, m]) => ({
+            const list = Array.isArray(data?.models) ? data.models : [];
+            const usable = list.filter(
+              (m) =>
+                Array.isArray(m?.supportedGenerationMethods) &&
+                m.supportedGenerationMethods.includes("generateContent")
+            );
+            cachedCatalog = usable.map((m) => {
+              const id = String(m.name || "").replace(/^models\//, "");
+              return {
                 id,
-                label: String(m?.displayName || "").trim() || id,
-                contextWindow: Number(m?.maxTokens) || 1048576,
-                maxOutput: Number(m?.maxOutputTokens) || 65536,
+                label: m.displayName || id,
+                contextWindow: Number(m.inputTokenLimit) || 1048576,
+                maxOutput: Number(m.outputTokenLimit) || 65536,
                 builtin: false,
-              }));
-              catalogError = "";
-              catalogErrorStatus = 0;
-              catalogErrorAtMs = 0;
-            }
+              };
+            });
+            catalogError = "";
+            catalogErrorStatus = 0;
+            catalogErrorAtMs = 0;
           } else {
+            cachedCatalog = [];
             await recordCatalogHttpError(resp);
           }
         } else if (providerId === "aistudio" && acct.apiKey) {
+          const glUrl = `${String(aiStudioUpstream || AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM).replace(/\/+$/, "")}/v1beta/models`;
           const profile = toolCompat.getWireProfile("ai-studio", {
             isStream: false,
             apiKey: acct.apiKey,
-            url: "https://generativelanguage.googleapis.com/v1beta/models",
+            url: glUrl,
           });
           const fetchOpts = { method: "GET", headers: profile.headers };
           if (typeof AbortSignal?.timeout === "function") {
@@ -7472,22 +7475,21 @@ function createGenericProviderManager({
                 Array.isArray(m?.supportedGenerationMethods) &&
                 m.supportedGenerationMethods.includes("generateContent")
             );
-            if (usable.length > 0) {
-              cachedCatalog = usable.map((m) => {
-                const id = String(m.name || "").replace(/^models\//, "");
-                return {
-                  id,
-                  label: m.displayName || id,
-                  contextWindow: Number(m.inputTokenLimit) || 1048576,
-                  maxOutput: Number(m.outputTokenLimit) || 65536,
-                  builtin: false,
-                };
-              });
-              catalogError = "";
-              catalogErrorStatus = 0;
-              catalogErrorAtMs = 0;
-            }
+            cachedCatalog = usable.map((m) => {
+              const id = String(m.name || "").replace(/^models\//, "");
+              return {
+                id,
+                label: m.displayName || id,
+                contextWindow: Number(m.inputTokenLimit) || 1048576,
+                maxOutput: Number(m.outputTokenLimit) || 65536,
+                builtin: false,
+              };
+            });
+            catalogError = "";
+            catalogErrorStatus = 0;
+            catalogErrorAtMs = 0;
           } else {
+            cachedCatalog = [];
             await recordCatalogHttpError(resp);
           }
         }
@@ -7541,15 +7543,14 @@ function createAiStudioProviderManager({
   storePath = getDefaultAiStudioAccountsPath(),
   fetchImpl = fetch,
   now = () => Date.now(),
-  cloudCodeUpstream = "https://daily-cloudcode-pa.googleapis.com",
-  userAgent = "antigravity/1.1.0 linux/x64",
+  aiStudioUpstream = AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM,
   startOAuthSession = null,
   pollOAuthSession = null,
   cancelOAuthSession = null,
 } = {}) {
-  // Do not seed a hardcoded catalog as if it were live; fetch real models from the
-  // active credential's live API (daily-cloudcode-pa for Google OAuth, or
-  // generativelanguage.googleapis.com/v1beta/models for a pasted API key).
+  // Do not seed a hardcoded catalog as if it were live; fetch real models from
+  // generativelanguage.googleapis.com/v1beta/models using either an OAuth Bearer
+  // token (generative-language scope) or a pasted AIza... API key.
   const base = createGenericProviderManager({
     providerId: "aistudio",
     storePath,
@@ -7557,13 +7558,9 @@ function createAiStudioProviderManager({
     cliCredsReader: null,
     fetchImpl,
     now,
-    cloudCodeUpstream,
-    userAgent,
+    aiStudioUpstream,
   });
 
-  // Google's Antigravity OAuth token receives 403 ACCESS_TOKEN_SCOPE_INSUFFICIENT on
-  // generativelanguage.googleapis.com, so browser OAuth sign-in aliases AI Studio over
-  // the Google account's Gemini access on daily-cloudcode-pa.googleapis.com.
   function startBrowserLogin() {
     if (typeof startOAuthSession === "function") {
       const oauth = startOAuthSession();
@@ -7572,9 +7569,9 @@ function createAiStudioProviderManager({
           ...oauth,
           status: "oauth_browser",
           mode: "oauth_browser",
-          backend: "daily-cloudcode-pa",
+          backend: "generativelanguage",
           instructions:
-            "Finish Google sign-in in your browser. AI Studio uses your Google account Gemini access via daily-cloudcode-pa.googleapis.com (not the separate generativelanguage API).",
+            "Finish Google sign-in in your browser for generativelanguage.googleapis.com (generative-language scope), or paste an AI Studio API key (AIza...) below.",
         };
       }
     }
@@ -7582,6 +7579,7 @@ function createAiStudioProviderManager({
       ok: true,
       status: "manual_key",
       mode: "manual_key",
+      backend: "generativelanguage",
       authUrl: AISTUDIO_API_KEYS_URL,
       verificationUri: AISTUDIO_API_KEYS_URL,
       instructions:
@@ -7596,7 +7594,7 @@ function createAiStudioProviderManager({
         return {
           ...polled,
           mode: "oauth_browser",
-          backend: "daily-cloudcode-pa",
+          backend: "generativelanguage",
           ...base.listAccounts(),
         };
       }
@@ -7604,6 +7602,7 @@ function createAiStudioProviderManager({
     return {
       status: typeof startOAuthSession === "function" ? "oauth_browser" : "manual_key",
       mode: typeof startOAuthSession === "function" ? "oauth_browser" : "manual_key",
+      backend: "generativelanguage",
       ...base.listAccounts(),
     };
   }
@@ -8230,9 +8229,7 @@ async function handleAiStudioProxyRequest({
   authMode = "api-key",
   accessToken = "",
   apiKey = "",
-  projectId = "",
-  cloudCodeUpstream = "https://daily-cloudcode-pa.googleapis.com",
-  userAgent = "antigravity/1.1.0 linux/x64",
+  aiStudioUpstream = AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM,
   thinkingLevel = "",
   req = null,
   res,
@@ -8263,17 +8260,14 @@ async function handleAiStudioProxyRequest({
   const resolvedModelId = String(modelId || "gemini-2.5-flash").replace(/^models\//, "").trim();
   const isOAuth = authMode === "oauth" && Boolean(accessToken);
   const method = isStream ? "streamGenerateContent?alt=sse" : "generateContent";
-  const url = isOAuth
-    ? `${String(cloudCodeUpstream || "https://daily-cloudcode-pa.googleapis.com").replace(/\/+$/, "")}/v1internal:${method}`
-    : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(resolvedModelId)}:${method}`;
+  const upstreamBase = String(aiStudioUpstream || AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM).replace(/\/+$/, "");
+  const url = `${upstreamBase}/v1beta/models/${encodeURIComponent(resolvedModelId)}:${method}`;
   const profile = isOAuth
     ? {
         url,
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${accessToken}`,
-          "User-Agent": userAgent || "antigravity/1.1.0 linux/x64",
-          "X-Aicode-Account-Track": "consumer",
         },
       }
     : toolCompat.getWireProfile("ai-studio", { isStream, apiKey, url });
@@ -8377,15 +8371,9 @@ async function handleAiStudioProxyRequest({
     else if (res && typeof res.removeListener === "function") res.removeListener("close", onClientClose);
   };
 
-  // When using Google OAuth, AI Studio aliases over daily-cloudcode-pa.googleapis.com
-  // which expects the Cloud Code envelope { model, project?, request }.
-  const upstreamPayload = isOAuth
-    ? {
-        model: resolvedModelId,
-        ...(projectId ? { project: projectId } : {}),
-        request: payload,
-      }
-    : payload;
+  // Both API key and OAuth modes send the plain Gemini payload directly to
+  // generativelanguage.googleapis.com/v1beta/models/<id>:(stream)generateContent.
+  const upstreamPayload = payload;
 
   let upstreamResp;
   try {
