@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+  <defs>
+    <linearGradient id="jb-cone" x1="5" y1="19" x2="18" y2="6" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e5dac6"/>
+      <stop offset="100%" stop-color="#fbf7ee"/>
+    </linearGradient>
+    <linearGradient id="jb-filter" x1="3" y1="21" x2="7.5" y2="16.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#b88146"/>
+      <stop offset="100%" stop-color="#dfb178"/>
+    </linearGradient>
+    <radialGradient id="jb-ember" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#fff4b8"/>
+      <stop offset="50%" stop-color="#ff8a24"/>
+      <stop offset="100%" stop-color="#e0311d"/>
+    </radialGradient>
+  </defs>
+  <!-- Subtle smoke wisps -->
+  <path d="M18.4 5.2 C18.1 3.7, 19.6 3.1, 19.2 1.7" stroke="#9ca3af" stroke-width="1.25" stroke-linecap="round" opacity="0.7"/>
+  <path d="M20.6 6.4 C21.4 5.2, 20.5 4.2, 21.3 3.1" stroke="#9ca3af" stroke-width="1.05" stroke-linecap="round" opacity="0.5"/>
+  <!-- Rolled cone body -->
+  <path d="M6.2 15.6 L15.9 5.5 L18.7 8.3 L8.6 18.0 Z" fill="url(#jb-cone)" stroke="#a3947c" stroke-width="0.9" stroke-linejoin="round"/>
+  <!-- Diagonal paper wrap creases -->
+  <path d="M9.6 12.1 L12.2 14.5 M12.8 8.8 L15.5 11.3" stroke="#cbbda5" stroke-width="0.7" stroke-linecap="round"/>
+  <!-- Tan filter tip -->
+  <path d="M3.2 18.7 L6.2 15.6 L8.6 18.0 L5.5 21.0 C4.9 21.5, 4.0 21.4, 3.5 20.8 C2.9 20.2, 2.8 19.3, 3.2 18.7 Z" fill="url(#jb-filter)" stroke="#8c5e2d" stroke-width="0.9" stroke-linejoin="round"/>
+  <!-- Ash collar -->
+  <path d="M15.6 5.8 L18.4 8.6 L19.4 7.6 L16.6 4.8 Z" fill="#52525b"/>
+  <!-- Glowing lit ember -->
+  <path d="M16.6 4.8 L19.4 7.6 C20.3 6.8, 20.2 5.4, 19.3 4.6 C18.5 3.8, 17.3 3.9, 16.6 4.8 Z" fill="url(#jb-ember)"/>
+  <circle cx="18.3" cy="5.8" r="0.9" fill="#fff7cc" opacity="0.95"/>
+</svg>

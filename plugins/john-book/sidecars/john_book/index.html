@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hotbox - John Book</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="loading" class="loading" aria-live="polite" aria-busy="true">
+    <div class="skel-header">
+      <div class="skel-row">
+        <span class="skel skel-circle"></span>
+        <span class="skel skel-line" style="width: 38%; height: 15px"></span>
+        <span class="skel skel-pill" style="width: 68px"></span>
+      </div>
+      <span class="skel skel-line" style="width: 72%; height: 28px; border-radius: 6px"></span>
+    </div>
+    <div class="skel-tabs">
+      <span class="skel skel-tab"></span>
+      <span class="skel skel-tab"></span>
+      <span class="skel skel-tab"></span>
+    </div>
+    <div class="skel-rows" aria-hidden="true">
+      <div class="skel-card">
+        <span class="skel skel-line" style="width: 34%"></span>
+        <span class="skel skel-line" style="width: 100%; height: 148px; border-radius: 8px"></span>
+      </div>
+      <div class="skel-card">
+        <span class="skel skel-line" style="width: 40%"></span>
+        <span class="skel skel-line" style="width: 88%"></span>
+        <span class="skel skel-line" style="width: 74%"></span>
+      </div>
+    </div>
+    <p class="loading-caption">Warming up Hotbox...</p>
+  </div>
+
+  <div id="app" class="app hidden">
+    <header class="header">
+      <div class="header-top">
+        <div class="brand">
+          <div class="brand-icon-wrap">
+            <img id="header-icon" src="/joint.png" alt="" class="brand-icon" width="24" height="24">
+          </div>
+          <div class="brand-text">
+            <div class="brand-title-row">
+              <h1 id="book-title" class="book-title">Hotbox</h1>
+              <span class="book-subtitle">John Book</span>
+            </div>
+            <div class="header-pills">
+              <span id="activity-pill" class="hdr-pill hdr-pill-activity is-idle" role="status" aria-live="polite">
+                <span class="activity-dot" aria-hidden="true"></span>
+                <span id="activity-label">Idle</span>
+                <span id="activity-workers" class="activity-workers hidden"></span>
+              </span>
+              <span id="status-pill" class="hdr-pill hdr-pill-status" data-status="grinding">Grinding</span>
+              <span id="mode-pill" class="hdr-pill hdr-pill-mode">Hotbox</span>
+              <span id="round-pill" class="hdr-pill hdr-pill-round">R1</span>
+            </div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <span id="live" class="live" role="status" title="Instant live updates">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span id="live-label" class="live-label">Live</span>
+          </span>
+          <button type="button" id="btn-refresh" class="btn btn-icon" title="Refresh now" aria-label="Refresh">
+            <svg class="ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+              <path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65M13.5 2.5v2.75h-2.75"/>
+            </svg>
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="blunt-banner" class="blunt-banner" role="region" aria-label="In the Blunt">
+        <span class="blunt-tag">IN THE BLUNT</span>
+        <button type="button" id="blunt-display" class="blunt-display" title="Click to edit what is currently in the blunt">
+          <span id="blunt-text" class="blunt-text">Waiting to spark</span>
+          <span class="blunt-edit-hint">Edit</span>
+        </button>
+        <form id="blunt-form" class="blunt-form hidden" autocomplete="off">
+          <input id="blunt-input" type="text" maxlength="240" placeholder="What is currently in the blunt?" aria-label="In the Blunt">
+          <button type="submit" class="btn btn-ember sm">Save</button>
+          <button type="button" id="blunt-cancel" class="btn sm">Cancel</button>
+        </form>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="Hotbox views">
+        <button type="button" role="tab" id="tabbtn-overview" aria-controls="tab-overview" aria-selected="true" data-tab="overview" class="tab active">Overview</button>
+        <button type="button" role="tab" id="tabbtn-board" aria-controls="tab-board" aria-selected="false" tabindex="-1" data-tab="board" class="tab">Board<span id="tab-count-board" class="tab-count"></span></button>
+        <button type="button" role="tab" id="tabbtn-notes" aria-controls="tab-notes" aria-selected="false" tabindex="-1" data-tab="notes" class="tab">Notes<span id="tab-count-notes" class="tab-count"></span></button>
+      </nav>
+    </header>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <main class="main">
+      <!-- Overview Tab -->
+      <section id="tab-overview" class="tab-body active" role="tabpanel" aria-labelledby="tabbtn-overview">
+        <div class="overview-stack">
+          <section class="card graph-card" aria-label="Hotbox Rotation Graph">
+            <div class="card-head">
+              <div class="card-title-group">
+                <h2 class="card-title">Rotation Graph</h2>
+                <span id="graph-round-badge" class="callout-pill">Round 1</span>
+              </div>
+              <span class="hint">Click seat to pass</span>
+            </div>
+            <div class="graph-stage">
+              <canvas id="hb-smoke-canvas" class="hb-smoke-canvas" aria-hidden="true"></canvas>
+              <div id="graph-wrap" class="graph-wrap"><p class="empty-note">No rotation data yet.</p></div>
+            </div>
+
+            <div class="quick-grid" role="group" aria-label="Quick Actions">
+              <button type="button" id="btn-pass" class="qbtn qbtn-primary">
+                <svg class="ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                  <path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M2.5 8h10M9.5 4.5L13 8l-3.5 3.5"/>
+                </svg>
+                <span>Pass Blunt (Cycle)</span>
+              </button>
+              <button type="button" id="btn-hold" class="qbtn" aria-pressed="false">
+                <svg class="ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                  <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+                  <path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M8 5v3.2l2 1.2"/>
+                </svg>
+                <span id="btn-hold-label">Hold Context</span>
+              </button>
+              <button type="button" id="btn-puff" class="qbtn">
+                <svg class="ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                  <path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8.5 2.5C6.5 4.8 6 6.5 6 8.2a3.2 3.2 0 0 0 6.4 0c0-1.6-.9-3-1.8-4-.2 1-.8 1.5-1.4 1.6.2-1.1.1-2.2-.7-3.3z"/>
+                </svg>
+                <span>Take Puff</span>
+                <span id="puff-count-badge" class="qbtn-badge hidden"></span>
+              </button>
+              <button type="button" id="btn-ash" class="qbtn">
+                <svg class="ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                  <path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M3 12.5h10M4.5 10h7M8 3v4.5M5.8 5.5L8 7.8l2.2-2.3"/>
+                </svg>
+                <span>Ash Context</span>
+              </button>
+              <button type="button" id="btn-next-round" class="qbtn">
+                <svg class="ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                  <path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M3 4.5l4.5 3.5L3 11.5zM9 4.5l4.5 3.5L9 11.5z"/>
+                </svg>
+                <span>Next Round</span>
+              </button>
+              <button type="button" id="btn-toggle-add-seat" class="qbtn" aria-expanded="false" aria-controls="add-seat-form">
+                <svg class="ico" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                  <path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M8 3.5v9M3.5 8h9"/>
+                </svg>
+                <span>Add Seat</span>
+              </button>
+            </div>
+
+            <form id="add-seat-form" class="add-seat-form hidden" autocomplete="off">
+              <input id="seat-name" type="text" placeholder="seat-name" aria-label="Seat name" required maxlength="32">
+              <input id="seat-role" type="text" placeholder="Role / persona" aria-label="Seat role" maxlength="64">
+              <input id="seat-icon" type="text" placeholder="IC" aria-label="Seat icon" maxlength="2" class="icon-input">
+              <button type="submit" class="btn btn-ember sm">Add</button>
+              <button type="button" id="btn-cancel-add-seat" class="btn sm">Cancel</button>
+            </form>
+          </section>
+
+          <section class="card telemetry-card" aria-label="Smoke Telemetry">
+            <div class="card-head">
+              <h2 class="card-title">Smoke Telemetry</h2>
+              <span id="telemetry-swarm-tag" class="hint tabular">Live metrics</span>
+            </div>
+            <div id="telemetry-body" class="telemetry-list"><p class="empty-note">No telemetry data yet.</p></div>
+          </section>
+
+          <section class="card members-card" aria-label="Members and Rotation">
+            <div class="card-head">
+              <h2 class="card-title">Members &amp; Rotation</h2>
+              <span id="seats-count" class="badge tabular">0</span>
+            </div>
+            <div id="seats-list" class="seats-list" role="list"><p class="empty-note">No seats configured yet.</p></div>
+          </section>
+
+          <footer class="card target-footer" aria-label="Target Bar">
+            <div class="target-footer-top">
+              <div class="target-footer-info">
+                <span class="target-kicker">TARGET BAR</span>
+                <span id="target-label" class="target-label">Target Bar</span>
+              </div>
+              <div id="target-pills" class="bar-pills" role="group" aria-label="Target Bar status">
+                <button type="button" class="bar-pill" data-bar-status="shame">Shame</button>
+                <button type="button" class="bar-pill" data-bar-status="grinding">Grinding</button>
+                <button type="button" class="bar-pill" data-bar-status="proud">Proud</button>
+              </div>
+            </div>
+            <div id="target-bar-body" class="target-bar-body"><p class="empty-note">No target bar set yet.</p></div>
+            <div id="sesh-strip" class="sesh-strip tabular"></div>
+          </footer>
+        </div>
+      </section>
+
+      <!-- Board Tab -->
+      <section id="tab-board" class="tab-body" role="tabpanel" aria-labelledby="tabbtn-board">
+        <div class="board-toolbar">
+          <div id="filter-pills" class="filter-pills" role="group" aria-label="Filter entries">
+            <button type="button" class="filter-pill active" data-filter="all">All</button>
+            <button type="button" class="filter-pill" data-filter="john-of-all-johns">John of all Johns</button>
+            <button type="button" class="filter-pill" data-filter="john">Johns</button>
+            <button type="button" class="filter-pill" data-filter="idea">Ideas</button>
+            <button type="button" class="filter-pill" data-filter="dispatch">Dispatches</button>
+          </div>
+        </div>
+        <div id="feed" class="feed" aria-live="polite"><p class="empty-note">No board entries or swarm messages yet.</p></div>
+        <form id="composer" class="composer" autocomplete="off">
+          <div class="composer-row">
+            <select id="comp-seat" aria-label="Seat"></select>
+            <select id="comp-kind" aria-label="Entry kind">
+              <option value="idea">idea</option>
+              <option value="john">john</option>
+              <option value="john-of-all-johns">john-of-all-johns</option>
+              <option value="note">note</option>
+              <option value="dispatch">dispatch</option>
+            </select>
+            <input id="comp-title" type="text" placeholder="Headline (optional)" aria-label="Entry headline" maxlength="120">
+          </div>
+          <div class="composer-row">
+            <textarea id="comp-text" rows="2" placeholder="Drop a john, idea, note, or dispatch..." aria-label="Entry text" required></textarea>
+            <button type="submit" class="btn btn-ember">Post</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Notes Tab -->
+      <section id="tab-notes" class="tab-body" role="tabpanel" aria-labelledby="tabbtn-notes">
+        <div class="notes-stack">
+          <p id="notes-empty" class="empty-note notes-empty">No notes yet.</p>
+          <section class="card spotlight-card" aria-label="John of all Johns Spotlight">
+            <div class="card-head">
+              <h2 class="card-title">John of all Johns</h2>
+              <span id="spotlight-count" class="badge badge-ember tabular">0</span>
+            </div>
+            <div id="spotlight-body" class="spotlight-body"><p class="empty-note">No John of all Johns crowned yet. Crown a breakthrough on the Board tab.</p></div>
+          </section>
+
+          <section class="card" aria-label="Whipped-Out Johns">
+            <div class="card-head">
+              <h2 class="card-title">Whipped-Out Johns</h2>
+              <span id="johns-count" class="badge tabular">0</span>
+            </div>
+            <div id="johns-list" class="compact-list"><p class="empty-note">No johns whipped out yet.</p></div>
+          </section>
+
+          <section class="card" aria-label="dre Structured Notes">
+            <div class="card-head">
+              <h2 class="card-title">dre's Structured Notes</h2>
+              <span id="dre-notes-count" class="badge tabular">0</span>
+            </div>
+            <div id="dre-notes-list" class="compact-list"><p class="empty-note">No structured notes from dre yet.</p></div>
+          </section>
+
+          <section class="card" aria-label="Swarm Spurts">
+            <div class="card-head">
+              <h2 class="card-title">Swarm Spurts</h2>
+              <span id="spurts-count" class="badge tabular">0</span>
+            </div>
+            <div id="spurts-wrap" class="table-wrap"><p class="empty-note">No Swarm Spurts dispatched yet.</p></div>
+          </section>
+
+          <details id="json-details" class="card json-details">
+            <summary class="json-summary">
+              <span class="card-title">JSON Internals</span>
+              <button type="button" id="btn-copy-json" class="btn sm">Copy JSON</button>
+            </summary>
+            <pre id="json-pre" class="json-pre"><code>{}</code></pre>
+          </details>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
