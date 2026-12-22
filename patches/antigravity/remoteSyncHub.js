@@ -47,6 +47,213 @@ const MAX_RECONNECT_BACKOFF_MS = 30_000;
 const DEFAULT_DAEMON_HUB_PORT = 29414;
 const SAFE_DESTINATION_RE = /^[A-Za-z0-9._@:\[\]-]+$/;
 
+const SYNCABLE_PATCH_FILES = Object.freeze([
+  "live.js",
+  "live.css",
+  "domBus.js",
+  "conversationStore.js",
+  "themePresets.js",
+  "backgrounds.js",
+  "tabStrip.js",
+  "tabAutocomplete.js",
+  "multiMonitor.js",
+  "multiMonitorUi.js",
+  "voiceAgentMain.js",
+  "voiceAgentUi.js",
+  "mainLive.js",
+  "accountProxy.js",
+  "toolCompat.js",
+  "chatgptCos.js",
+  "personaMod.js",
+  "modelFallback.js",
+  "freebuffProvider.js",
+  "realBrowserAuth.js",
+  "remoteSyncHub.js",
+  "customPatches.js",
+  "package.json",
+  "icon-2.0.png",
+  "avatar.png",
+]);
+const SYNCABLE_PATCH_FILE_SET = new Set(SYNCABLE_PATCH_FILES);
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+function resolveDefaultPatchDir() {
+  if (process.env.AGY_PATCH_DIR) return path.resolve(process.env.AGY_PATCH_DIR);
+  const home = getHome();
+  if (process.platform === "win32") {
+    return path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "antigravity-patch");
+  }
+  return path.join(process.env.XDG_DATA_HOME || path.join(home, ".local", "share"), "antigravity-patch");
+}
+
+function isValidSyncPatchFilename(name) {
+  if (typeof name !== "string" || !name) return false;
+  if (name.includes("/") || name.includes("\\") || name.includes("..") || name.includes("\0")) return false;
+  return SYNCABLE_PATCH_FILE_SET.has(name);
+}
+
+function patchContentType(name) {
+  const lower = String(name || "").toLowerCase();
+  if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript; charset=utf-8";
+  if (lower.endsWith(".css")) return "text/css; charset=utf-8";
+  if (lower.endsWith(".json")) return "application/json; charset=utf-8";
+  if (lower.endsWith(".png")) return "image/png";
+  return "application/octet-stream";
+}
+
+function sha256Hex(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+/** Build a sha256 manifest for allowlisted regular files inside patchDir. */
+function buildPatchManifest(patchDir = resolveDefaultPatchDir()) {
+  const resolvedDir = path.resolve(patchDir);
+  const files = [];
+  const revHasher = crypto.createHash("sha256");
+  for (const name of SYNCABLE_PATCH_FILES) {
+    const full = path.join(resolvedDir, name);
+    let st;
+    try {
+      st = fs.lstatSync(full);
+    } catch {
+      continue;
+    }
+    if (!st.isFile() || st.isSymbolicLink()) continue;
+    let buf;
+    try {
+      buf = fs.readFileSync(full);
+    } catch {
+      continue;
+    }
+    const sha256 = sha256Hex(buf);
+    files.push({
+      name,
+      size: buf.length,
+      mtimeMs: Math.round(st.mtimeMs),
+      sha256,
+    });
+    revHasher.update(`${name}:${sha256}\n`);
+  }
+  return {
+    ok: true,
+    rev: revHasher.digest("hex"),
+    generatedAt: Date.now(),
+    files,
+  };
+}
+
+/** Read a single allowlisted regular file from patchDir, rejecting traversal and symlinks. */
+function readSyncPatchFile(name, patchDir = resolveDefaultPatchDir()) {
+  if (!isValidSyncPatchFilename(name)) return null;
+  const resolvedDir = path.resolve(patchDir);
+  const full = path.resolve(resolvedDir, name);
+  if (path.dirname(full) !== resolvedDir) return null;
+  let st;
+  try {
+    st = fs.lstatSync(full);
+  } catch {
+    return null;
+  }
+  if (!st.isFile() || st.isSymbolicLink()) return null;
+  let data;
+  try {
+    data = fs.readFileSync(full);
+  } catch {
+    return null;
+  }
+  return {
+    name,
+    data,
+    size: data.length,
+    sha256: sha256Hex(data),
+    contentType: patchContentType(name),
+  };
+}
+
+/** Pull changed allowlisted runtime patch files from a RemoteSyncClient into patchDir atomically. */
+async function syncPatchDirFromRemote(client, opts = {}) {
+  if (!client || typeof client.fetchPatchManifest !== "function" || typeof client.fetchPatchFile !== "function") {
+    return { ok: false, skipped: true, reason: "client_unavailable", updated: [], unchanged: [], failed: [] };
+  }
+  if (!opts.force && process.env.AGY_DISABLE_PATCH_SYNC === "1") {
+    return { ok: false, skipped: true, reason: "disabled", updated: [], unchanged: [], failed: [] };
+  }
+  const patchDir = path.resolve(opts.patchDir || resolveDefaultPatchDir());
+  let manifest;
+  try {
+    manifest = await client.fetchPatchManifest({ timeoutMs: opts.timeoutMs || 15_000 });
+  } catch (err) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: err?.statusCode === 404 ? "manifest_unavailable" : String(err?.message || err),
+      updated: [],
+      unchanged: [],
+      failed: [],
+    };
+  }
+  if (!manifest || !Array.isArray(manifest.files)) {
+    return { ok: false, skipped: true, reason: "invalid_manifest", updated: [], unchanged: [], failed: [] };
+  }
+
+  const updated = [];
+  const unchanged = [];
+  const failed = [];
+  for (const entry of manifest.files) {
+    const name = entry?.name;
+    const expectedSha = typeof entry?.sha256 === "string" ? entry.sha256.toLowerCase() : "";
+    if (!isValidSyncPatchFilename(name) || !SHA256_HEX_RE.test(expectedSha)) {
+      continue;
+    }
+    const dst = path.resolve(patchDir, name);
+    if (path.dirname(dst) !== patchDir) continue;
+    try {
+      const st = fs.lstatSync(dst);
+      if (st.isFile() && !st.isSymbolicLink()) {
+        const localSha = sha256Hex(fs.readFileSync(dst));
+        if (localSha === expectedSha) {
+          unchanged.push(name);
+          continue;
+        }
+      }
+    } catch {}
+
+    let buf;
+    try {
+      buf = await client.fetchPatchFile(name, { timeoutMs: opts.timeoutMs || 30_000 });
+    } catch (err) {
+      failed.push({ name, error: String(err?.message || err) });
+      continue;
+    }
+    if (!Buffer.isBuffer(buf) || sha256Hex(buf) !== expectedSha) {
+      failed.push({ name, error: "sha256_mismatch" });
+      continue;
+    }
+    const tmp = `${dst}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      fs.mkdirSync(patchDir, { recursive: true });
+      fs.writeFileSync(tmp, buf, { mode: 0o644 });
+      fs.renameSync(tmp, dst);
+      updated.push(name);
+    } catch (err) {
+      failed.push({ name, error: String(err?.message || err) });
+    } finally {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {}
+    }
+  }
+  return {
+    ok: failed.length === 0,
+    skipped: false,
+    patchDir,
+    rev: manifest.rev || null,
+    updated,
+    unchanged,
+    failed,
+  };
+}
+
 /** Return true if a storage key belongs to the synced UI layout/project set. */
 function isSyncedStorageKey(key) {
   if (typeof key !== "string" || !key) return false;
@@ -421,6 +628,7 @@ class RemoteSyncHubServer {
     stateDir = resolveStateDir(),
     claudeStateDir = resolveClaudeStateDir(),
     claudeDesktopConfigDir = resolveClaudeDesktopConfigDir(),
+    patchDir = resolveDefaultPatchDir(),
     hostName = os.hostname(),
     onLocalStorageUpdate = null,
     daemon = false,
@@ -432,6 +640,7 @@ class RemoteSyncHubServer {
     this.claudeDesktopConfigDir = claudeDesktopConfigDir
       ? path.resolve(claudeDesktopConfigDir)
       : resolveClaudeDesktopConfigDir();
+    this.patchDir = patchDir ? path.resolve(patchDir) : resolveDefaultPatchDir();
     this.hostName = hostName || os.hostname();
     this.onLocalStorageUpdate = typeof onLocalStorageUpdate === "function" ? onLocalStorageUpdate : null;
     this.isDaemon = Boolean(daemon) || process.env.AGY_PROXY_DAEMON === "1";
@@ -1159,6 +1368,39 @@ class RemoteSyncHubServer {
       if (method === "POST" && pathname === "/sync/debug-errors/clear") {
         const result = this.clearDebugErrors();
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/sync/patch/manifest") {
+        sendJson(res, 200, buildPatchManifest(this.patchDir));
+        return;
+      }
+
+      if (method === "GET" && pathname.startsWith("/sync/patch/file/")) {
+        const rawName = pathname.slice("/sync/patch/file/".length);
+        let decodedName = rawName;
+        try {
+          decodedName = decodeURIComponent(rawName);
+        } catch {
+          sendJson(res, 400, { error: "Invalid patch filename" });
+          return;
+        }
+        if (!isValidSyncPatchFilename(decodedName)) {
+          sendJson(res, 400, { error: "Invalid patch filename" });
+          return;
+        }
+        const loaded = readSyncPatchFile(decodedName, this.patchDir);
+        if (!loaded) {
+          sendJson(res, 404, { error: "Patch file not found" });
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": loaded.contentType,
+          "Content-Length": String(loaded.size),
+          "X-Patch-Sha256": loaded.sha256,
+          "Cache-Control": "no-store",
+        });
+        res.end(loaded.data);
         return;
       }
 
@@ -2006,6 +2248,78 @@ class RemoteSyncClient {
     });
   }
 
+  performHttpBuffer(hub, method, reqPath, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: hub.port,
+          path: reqPath,
+          method,
+          headers: {
+            Authorization: `Bearer ${hub.token}`,
+            Accept: "*/*",
+          },
+          ...this.buildConnectionOption(hub.port, Math.min(timeoutMs, 5000), { keepAlive: true }),
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => {
+            const buf = Buffer.concat(chunks);
+            if ((res.statusCode || 0) >= 400) {
+              let message = `HTTP ${res.statusCode}`;
+              try {
+                const parsed = JSON.parse(buf.toString("utf8"));
+                if (parsed?.error) message = parsed.error;
+              } catch {}
+              const err = new Error(message);
+              err.statusCode = res.statusCode;
+              reject(err);
+              return;
+            }
+            resolve(buf);
+          });
+          res.on("error", reject);
+        }
+      );
+
+      req.setTimeout(timeoutMs, () => {
+        req.destroy(new Error(`Sync buffer request timed out (${method} ${reqPath})`));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+  }
+
+  async fetchPatchManifest({ timeoutMs = 15_000 } = {}) {
+    return this.requestJson("GET", "/sync/patch/manifest", null, { retryOnAuth: true, timeoutMs });
+  }
+
+  async fetchPatchFile(name, { timeoutMs = 30_000 } = {}) {
+    if (!isValidSyncPatchFilename(name)) {
+      throw new Error(`Invalid patch filename: ${name}`);
+    }
+    const reqPath = `/sync/patch/file/${encodeURIComponent(name)}`;
+    const hub = await this.ensureHubInfo(false);
+    try {
+      return await this.performHttpBuffer(hub, "GET", reqPath, timeoutMs);
+    } catch (err) {
+      const msg = String(err?.message || err || "");
+      const shouldRetry =
+        this.destination &&
+        (err?.statusCode === 401 ||
+          err?.code === "ECONNREFUSED" ||
+          err?.code === "ECONNRESET" ||
+          err?.code === "ETIMEDOUT" ||
+          err?.code === "ESOCKS5" ||
+          /SOCKS5|ECONNREFUSED|ECONNRESET|ETIMEDOUT|socket/i.test(msg));
+      if (!shouldRetry) throw err;
+      const freshHub = await this.ensureHubInfo(true);
+      return this.performHttpBuffer(freshHub, "GET", reqPath, timeoutMs);
+    }
+  }
+
   emitEvent(eventName, data) {
     const evt = { type: eventName, event: eventName, data };
     for (const cb of [...this.listeners]) {
@@ -2322,8 +2636,14 @@ class RemoteSyncClient {
 module.exports = {
   SYNC_STORAGE_PREFIXES,
   SYNC_STORAGE_EXACT_KEYS,
+  SYNCABLE_PATCH_FILES,
   DEBUG_ERROR_MAX_ENTRIES,
   isSyncedStorageKey,
+  isValidSyncPatchFilename,
+  resolveDefaultPatchDir,
+  buildPatchManifest,
+  readSyncPatchFile,
+  syncPatchDirFromRemote,
   mergeDebugErrors,
   resolveAppStoragePath,
   resolveStateDir,

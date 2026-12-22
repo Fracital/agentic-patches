@@ -2700,6 +2700,41 @@ function triggerHeadlessSshBundleFallback(hostId, destination) {
   }
 }
 
+const remotePatchSyncInFlightByHostId = new Map();
+
+async function syncRemotePatchDirFromClient(hostId, client) {
+  if (!client || process.env.AGY_DISABLE_PATCH_SYNC === "1") return null;
+  if (remotePatchSyncInFlightByHostId.has(hostId)) {
+    return remotePatchSyncInFlightByHostId.get(hostId);
+  }
+  const mod = getSyncHubModule();
+  if (!mod || typeof mod.syncPatchDirFromRemote !== "function") return null;
+  const task = (async () => {
+    try {
+      const result = await mod.syncPatchDirFromRemote(client, { patchDir: PATCH_DIR });
+      if (result?.updated?.length > 0) {
+        console.log(
+          `[CustomPatches] Synced ${result.updated.length} patch file(s) from ${hostId}: ${result.updated.join(", ")}`
+        );
+      } else if (result?.failed?.length > 0) {
+        console.warn(
+          `[CustomPatches] Patch sync from ${hostId} had ${result.failed.length} failure(s): ${result.failed
+            .map((f) => `${f.name}:${f.error}`)
+            .join(", ")}`
+        );
+      }
+      return result;
+    } catch (err) {
+      console.warn(`[CustomPatches] Patch sync from ${hostId} failed:`, err?.message || err);
+      return null;
+    } finally {
+      remotePatchSyncInFlightByHostId.delete(hostId);
+    }
+  })();
+  remotePatchSyncInFlightByHostId.set(hostId, task);
+  return task;
+}
+
 async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo } = {}) {
   if (!hostId || isPatchesDisabled()) return;
   void attachMainPatches();
@@ -2809,6 +2844,7 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
         void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: false });
       } else if (evt.type === "hello") {
         void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: true });
+        void syncRemotePatchDirFromClient(hostId, client);
       }
     });
 

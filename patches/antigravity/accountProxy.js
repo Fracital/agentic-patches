@@ -10025,6 +10025,89 @@ class AccountProxyManager {
     }
   }
 
+  async handlePatchApiRequest(rawEarlyPath, req, res) {
+    const sendJson = (code, obj) => {
+      res.writeHead(code, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+        "Cache-Control": "no-store",
+      });
+      if (req.method === "HEAD") {
+        res.end();
+        return;
+      }
+      res.end(JSON.stringify(obj));
+    };
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+      });
+      res.end();
+      return;
+    }
+
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      sendJson(405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+
+    let remoteSyncMod;
+    try {
+      remoteSyncMod = require("./remoteSyncHub.js");
+    } catch (err) {
+      sendJson(503, { ok: false, error: `Patch sync helper unavailable: ${err?.message || err}` });
+      return;
+    }
+
+    const patchDir = this.patchDir || remoteSyncMod.resolveDefaultPatchDir();
+    if (rawEarlyPath === "/_agy/patch/manifest") {
+      sendJson(200, remoteSyncMod.buildPatchManifest(patchDir));
+      return;
+    }
+
+    if (!rawEarlyPath.startsWith("/_agy/patch/file/")) {
+      sendJson(404, { ok: false, error: "Not found" });
+      return;
+    }
+
+    const rawName = rawEarlyPath.slice("/_agy/patch/file/".length);
+    let decodedName = rawName;
+    try {
+      decodedName = decodeURIComponent(rawName);
+    } catch {
+      sendJson(400, { ok: false, error: "Invalid patch filename" });
+      return;
+    }
+    if (!remoteSyncMod.isValidSyncPatchFilename(decodedName)) {
+      sendJson(400, { ok: false, error: "Invalid patch filename" });
+      return;
+    }
+
+    const loaded = remoteSyncMod.readSyncPatchFile(decodedName, patchDir);
+    if (!loaded) {
+      sendJson(404, { ok: false, error: "Patch file not found" });
+      return;
+    }
+
+    res.writeHead(200, {
+      "Content-Type": loaded.contentType,
+      "Content-Length": String(loaded.size),
+      "X-Patch-Sha256": loaded.sha256,
+      "Access-Control-Allow-Origin": "*",
+      "Cache-Control": "no-store",
+    });
+    if (req.method === "HEAD") {
+      res.end();
+    } else {
+      res.end(loaded.data);
+    }
+  }
+
   async handleProxyRequest(upstreamBase, req, res) {
     let reqBody;
     try {
@@ -10134,6 +10217,16 @@ class AccountProxyManager {
       earlyPath.startsWith("/_agy/stickers/")
     ) {
       await this.handleStickersApiRequest(rawEarlyPath, req, res, reqBody);
+      return;
+    }
+
+    if (
+      rawEarlyPath === "/_agy/patch/manifest" ||
+      rawEarlyPath.startsWith("/_agy/patch/file/") ||
+      earlyPath === "/_agy/patch/manifest" ||
+      earlyPath.startsWith("/_agy/patch/file/")
+    ) {
+      await this.handlePatchApiRequest(rawEarlyPath, req, res);
       return;
     }
 
