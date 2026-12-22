@@ -243,6 +243,7 @@ function createHarness({ apiFetchImpl, initialConvId = "11111111-1111-4111-8111-
       let personaMutationSeq = 0;
       let personaStateFetchGen = 0;
       let providersStateFetchGen = 0;
+      let providersStateAppliedGen = 0;
       let composerTriggerWriteGen = 0;
       let personaStatePromise = null;
       let personaStateInFlightConvId = null;
