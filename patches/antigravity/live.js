@@ -3929,7 +3929,7 @@
     const provState = providersStateOverride || (typeof cachedProvidersState !== "undefined" ? cachedProvidersState : null);
     const entry = provState?.[providerId];
     if (!entry) return [];
-    if (providerId === "chatgpt" || providerId === "freebuff") {
+    if (providerId === "chatgpt" || providerId === "freebuff" || providerId === "opencode") {
       if (Array.isArray(entry.allModels) && entry.allModels.length > 0) return entry.allModels;
       if (Array.isArray(entry.catalog) && entry.catalog.length > 0) return entry.catalog;
       if (Array.isArray(entry.models) && entry.models.length > 0) return entry.models;
@@ -4023,11 +4023,39 @@
       return "MiniMax";
     }
     const stripped = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
-    if (/^minimax-/i.test(stripped)) {
-      return stripped.replace(/-/g, " ");
-    }
-    if (/^deepseek-/i.test(stripped)) {
-      return stripped.replace(/-/g, " ");
+    const brandWordMap = {
+      deepseek: "DeepSeek",
+      minimax: "MiniMax",
+      mimo: "MiMo",
+      nemotron: "Nemotron",
+      subq: "SubQ",
+      qwen: "Qwen",
+      llama: "Llama",
+      glm: "GLM",
+      gpt: "GPT",
+      vl: "VL",
+      xhigh: "XHigh",
+      free: "Free",
+      openai: "OpenAI",
+      opencode: "OpenCode",
+      chatgpt: "ChatGPT",
+      freebuff: "Freebuff",
+      claude: "Claude",
+      gemini: "Gemini",
+      api: "API",
+      ai: "AI",
+    };
+    const formatModelWord = (w) => {
+      const lower = w.toLowerCase();
+      if (brandWordMap[lower]) return brandWordMap[lower];
+      if (/^v\d+(?:\.\d+)*$/i.test(w)) return `V${w.slice(1)}`;
+      if (/^m\d+(?:\.\d+)*$/i.test(w)) return `M${w.slice(1)}`;
+      if (/^\d+(?:\.\d+)?b$/i.test(w)) return `${w.slice(0, -1)}B`;
+      if (/^[0-9.]+$/.test(w) || /^[A-Z0-9]{2,}$/.test(w)) return w;
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    };
+    if (/^minimax-/i.test(stripped) || /^deepseek-/i.test(stripped)) {
+      return stripped.split(/[-_]+/).filter(Boolean).map(formatModelWord).join(" ");
     }
     const claudeVer = stripped.match(/^claude-([a-z]+)-(\d+)-(\d+)(?:-(.+))?$/i);
     if (claudeVer) {
@@ -4062,12 +4090,7 @@
     return stripped
       .split(/[-_]+/)
       .filter(Boolean)
-      .map((w) => {
-        if (w.toLowerCase() === "xhigh") return "XHigh";
-        return /^[0-9.]+$/.test(w) || /^[A-Z0-9]{2,}$/.test(w)
-          ? w
-          : w.charAt(0).toUpperCase() + w.slice(1);
-      })
+      .map(formatModelWord)
       .join(" ");
   }
 
@@ -7805,12 +7828,18 @@
     if (provMatch) {
       const pid = provMatch[1].toLowerCase();
       const mId = provMatch[2].trim();
-      if (pid === "freebuff") {
-        const fromPersona = Array.isArray(state?.freebuffAllModels)
-          ? state.freebuffAllModels
-          : Array.isArray(state?.providers?.freebuff?.allModels)
-            ? state.providers.freebuff.allModels
-            : [];
+      if (pid === "freebuff" || pid === "opencode") {
+        const fromPersona = pid === "freebuff"
+          ? (Array.isArray(state?.freebuffAllModels)
+              ? state.freebuffAllModels
+              : Array.isArray(state?.providers?.freebuff?.allModels)
+                ? state.providers.freebuff.allModels
+                : [])
+          : (Array.isArray(state?.opencodeAllModels)
+              ? state.opencodeAllModels
+              : Array.isArray(state?.providers?.opencode?.allModels)
+                ? state.providers.opencode.allModels
+                : []);
         const hit = fromPersona.find((m) => String(m?.id || m?.key || "").toLowerCase() === mId.toLowerCase());
         if (hit?.displayName) return hit.displayName;
         if (hit?.name) return hit.name;
@@ -9887,6 +9916,9 @@
         }
         await savePersonaConfigPatch(patch).catch(() => {});
         syncComposerModelTriggerLabel();
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => syncComposerModelTriggerLabel());
+        }
         if (rootPop && rootPop.isConnected) {
           try {
             rootPop.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -20618,7 +20650,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (!target || typeof target.closest !== "function") return;
     if (
       target.closest(
-        '[data-agy-persona-list="1"], [data-agy-persona-option="1"], [data-testid="agy-model-selector-effort-flyout"], [data-testid="model-selector-view-usage"]'
+        '[data-agy-persona-list="1"], [data-agy-persona-option="1"], [data-agy-provider-flyout], [data-agy-kali-flyout], [data-agy-kali-base-flyout], [data-agy-effort-flyout], [data-testid="agy-model-selector-effort-flyout"], [data-testid="model-selector-view-usage"]'
       )
     ) {
       return;
