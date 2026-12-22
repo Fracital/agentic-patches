@@ -7119,6 +7119,9 @@ const AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM = "https://generativelanguage.google
 const AISTUDIO_MAKERSUITE_UPSTREAM = "https://alkalimakersuite-pa.clients6.google.com";
 const AISTUDIO_WEB_ORIGIN = "https://aistudio.google.com";
 const AISTUDIO_START_URL = "https://aistudio.google.com/prompts/new_chat";
+const DEFAULT_AISTUDIO_CDP_URL = "http://127.0.0.1:9222";
+let aiStudioBrowserQueue = Promise.resolve();
+let aiStudioCachedTargetId = "";
 const AISTUDIO_GOOGLE_COOKIE_NAMES = [
   "SAPISID",
   "APISID",
@@ -7283,7 +7286,14 @@ function parseMakerSuiteGenerateContentResponse(data, resolvedModelId = "gemini-
       for (const rp of partsArr) {
         if (!Array.isArray(rp)) continue;
         if (typeof rp[1] === "string") {
-          parts.push({ text: rp[1] });
+          const text = rp[1];
+          const thoughtSignature = typeof rp[14] === "string" ? rp[14] : "";
+          // Trailing chunks can carry an empty text string alongside a thoughtSignature.
+          if (!text && thoughtSignature) continue;
+          if (!text && parts.length === 0) continue;
+          const part = { text };
+          if (thoughtSignature) part.thoughtSignature = thoughtSignature;
+          parts.push(part);
         }
       }
       if (parts.length > 0) {
@@ -7307,6 +7317,325 @@ function parseMakerSuiteGenerateContentResponse(data, resolvedModelId = "gemini-
     modelVersion: resolvedModelId,
     ...(usageMetadata ? { usageMetadata } : {}),
   };
+}
+
+function flattenGeminiPayloadToPrompt(payload = {}) {
+  const sysParts = Array.isArray(payload?.systemInstruction?.parts) ? payload.systemInstruction.parts : [];
+  const sysText = sysParts
+    .map((p) => (typeof p?.text === "string" ? p.text : ""))
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+  const contents = Array.isArray(payload?.contents) ? payload.contents : [];
+  if (!sysText && contents.length === 1) {
+    const only = contents[0];
+    const parts = Array.isArray(only?.parts) ? only.parts : [];
+    const text = parts
+      .map((p) => (typeof p?.text === "string" ? p.text : ""))
+      .filter(Boolean)
+      .join("\n");
+    if (text) return text;
+  }
+  const sections = [];
+  if (sysText) sections.push(`System:\n${sysText}`);
+  for (const turn of contents) {
+    const role = String(turn?.role || "user").toLowerCase();
+    const parts = Array.isArray(turn?.parts) ? turn.parts : [];
+    const rendered = [];
+    for (const p of parts) {
+      if (typeof p?.text === "string" && p.text) rendered.push(p.text);
+      else if (p?.functionCall) rendered.push(`[functionCall ${p.functionCall.name}: ${JSON.stringify(p.functionCall.args || {})}]`);
+      else if (p?.functionResponse) rendered.push(`[functionResponse ${p.functionResponse.name}: ${JSON.stringify(p.functionResponse.response || {})}]`);
+    }
+    if (rendered.length > 0) {
+      const label = role === "model" || role === "assistant" ? "Assistant" : role === "system" ? "System" : "User";
+      sections.push(`${label}:\n${rendered.join("\n")}`);
+    }
+  }
+  return sections.join("\n\n").trim();
+}
+
+function buildCdpCookiesFromAiStudioCookies(cookies) {
+  const normalized = normalizeAiStudioCookies(cookies);
+  const out = [];
+  for (const [name, value] of Object.entries(normalized)) {
+    const isSecure =
+      name.startsWith("__Secure-") ||
+      name.includes("SAPISID") ||
+      name === "SID" ||
+      name === "HSID" ||
+      name === "SSID" ||
+      name === "APISID" ||
+      name === "SIDCC" ||
+      name === "NID" ||
+      name === "AEC";
+    out.push({
+      name,
+      value: String(value),
+      domain: ".google.com",
+      path: "/",
+      secure: isSecure,
+      httpOnly: false,
+      sameSite: name.startsWith("__Secure-3P") ? "None" : "Lax",
+    });
+  }
+  return out;
+}
+
+function cdpCall(ws, method, params = {}, timeoutMs = 15_000) {
+  const id = Math.floor(Math.random() * 1_000_000_000);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      ws.removeEventListener("message", onMsg);
+      reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    const onMsg = (ev) => {
+      let msg;
+      try {
+        msg = JSON.parse(typeof ev.data === "string" ? ev.data : String(ev.data));
+      } catch {
+        return;
+      }
+      if (msg.id !== id) return;
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.removeEventListener("message", onMsg);
+      if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+      else resolve(msg.result);
+    };
+    ws.addEventListener("message", onMsg);
+    try {
+      ws.send(JSON.stringify({ id, method, params }));
+    } catch (err) {
+      settled = true;
+      clearTimeout(timer);
+      ws.removeEventListener("message", onMsg);
+      reject(err);
+    }
+  });
+}
+
+async function openCdpWebSocket(wsUrl, timeoutMs = 10_000) {
+  if (typeof WebSocket !== "function") {
+    throw new Error("Node WebSocket client is unavailable for AI Studio CDP session.");
+  }
+  const ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { ws.close(); } catch {}
+      reject(new Error(`CDP WebSocket connect timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    ws.onopen = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    ws.onerror = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`CDP WebSocket connect error: ${String(err?.message || "connection failed")}`));
+    };
+  });
+  return ws;
+}
+
+async function runAiStudioBrowserGenerateContentOnce({
+  modelId,
+  payload,
+  cookies,
+  cdpBaseUrl = DEFAULT_AISTUDIO_CDP_URL,
+  timeoutMs = 90_000,
+  abortSignal = null,
+}) {
+  const baseUrl = String(cdpBaseUrl || DEFAULT_AISTUDIO_CDP_URL).replace(/\/+$/, "");
+  const resolvedModelId = String(modelId || "gemini-2.5-flash").replace(/^models\//, "").trim();
+  const promptText = flattenGeminiPayloadToPrompt(payload);
+  if (!promptText) {
+    throw new Error("Cannot send empty prompt to AI Studio browser session.");
+  }
+  const listResp = await fetch(`${baseUrl}/json/list`, {
+    signal: typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(5_000) : undefined,
+  });
+  if (!listResp.ok) {
+    throw new Error(`CDP /json/list returned HTTP ${listResp.status} at ${baseUrl}`);
+  }
+  const targets = await listResp.json();
+  let target =
+    (aiStudioCachedTargetId &&
+      targets.find((t) => t.id === aiStudioCachedTargetId && t.type === "page" && t.webSocketDebuggerUrl)) ||
+    targets.find(
+      (t) =>
+        t.type === "page" &&
+        typeof t.url === "string" &&
+        t.url.startsWith(AISTUDIO_WEB_ORIGIN) &&
+        t.webSocketDebuggerUrl
+    ) ||
+    null;
+  let injectedCookies = false;
+  if (!target) {
+    const createResp = await fetch(`${baseUrl}/json/new?about:blank`, {
+      method: "PUT",
+      signal: typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(5_000) : undefined,
+    });
+    if (!createResp.ok) {
+      throw new Error(`CDP /json/new returned HTTP ${createResp.status} at ${baseUrl}`);
+    }
+    target = await createResp.json();
+  }
+  aiStudioCachedTargetId = target.id || "";
+  const ws = await openCdpWebSocket(target.webSocketDebuggerUrl);
+  let onMsg = null;
+  try {
+    await cdpCall(ws, "Network.enable");
+    if (cookies && hasRequiredAiStudioCookies(cookies) && (!target.url || !String(target.url).startsWith(AISTUDIO_WEB_ORIGIN))) {
+      await cdpCall(ws, "Network.setCookies", { cookies: buildCdpCookiesFromAiStudioCookies(cookies) });
+      injectedCookies = true;
+    }
+    let genReqId = null;
+    let genStatus = 0;
+    let genDone = false;
+    let genError = "";
+    let actualModel = "";
+    onMsg = (ev) => {
+      let m;
+      try {
+        m = JSON.parse(typeof ev.data === "string" ? ev.data : String(ev.data));
+      } catch {
+        return;
+      }
+      if (
+        m.method === "Network.requestWillBeSent" &&
+        typeof m.params?.request?.url === "string" &&
+        m.params.request.url.includes("MakerSuiteService/GenerateContent")
+      ) {
+        genReqId = m.params.requestId;
+        if (typeof m.params.request.postData === "string") {
+          try {
+            const arr = JSON.parse(m.params.request.postData);
+            if (typeof arr?.[0] === "string" && arr[0].trim()) {
+              actualModel = arr[0].trim().replace(/^models\//, "");
+            }
+          } catch {}
+        }
+      } else if (m.method === "Network.responseReceived" && m.params?.requestId === genReqId) {
+        genStatus = Number(m.params?.response?.status) || 0;
+      } else if (m.method === "Network.loadingFinished" && m.params?.requestId === genReqId) {
+        genDone = true;
+      } else if (m.method === "Network.loadingFailed" && m.params?.requestId === genReqId) {
+        genError = String(m.params?.errorText || "Network request failed");
+        genDone = true;
+      }
+    };
+    ws.addEventListener("message", onMsg);
+
+    const navUrl = `${AISTUDIO_START_URL}?model=${encodeURIComponent(resolvedModelId)}`;
+    await cdpCall(ws, "Page.navigate", { url: navUrl });
+
+    const deadline = Date.now() + Math.max(10_000, timeoutMs);
+    let ready = false;
+    while (Date.now() < deadline) {
+      if (abortSignal?.aborted) throw new Error("Request aborted");
+      const check = await cdpCall(ws, "Runtime.evaluate", {
+        expression: `({ url: location.href, hasTa: !!document.querySelector("textarea") })`,
+        returnByValue: true,
+      });
+      const v = check?.result?.value || {};
+      if (/accounts\.google\.com/i.test(String(v.url || ""))) {
+        if (!injectedCookies && cookies && hasRequiredAiStudioCookies(cookies)) {
+          await cdpCall(ws, "Network.setCookies", { cookies: buildCdpCookiesFromAiStudioCookies(cookies) });
+          injectedCookies = true;
+          await cdpCall(ws, "Page.navigate", { url: navUrl });
+        } else {
+          throw new Error("AI Studio browser session is redirected to Google Sign-In. Sign in at aistudio.google.com.");
+        }
+      } else if (v.hasTa) {
+        ready = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!ready) {
+      throw new Error("Timed out waiting for aistudio.google.com prompt textarea.");
+    }
+    await new Promise((r) => setTimeout(r, 400));
+
+    await cdpCall(ws, "Runtime.evaluate", {
+      expression: `(() => {
+        const ta = document.querySelector("textarea");
+        if (!ta) return false;
+        ta.focus();
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+        setter.call(ta, ${JSON.stringify(promptText)});
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        ta.dispatchEvent(new Event("change", { bubbles: true }));
+        return true;
+      })()`,
+      returnByValue: true,
+    });
+    await new Promise((r) => setTimeout(r, 250));
+    await cdpCall(ws, "Runtime.evaluate", {
+      expression: `(() => {
+        const btn = Array.from(document.querySelectorAll("button")).find(
+          (b) => /\\bRun\\b/i.test(b.innerText || "") && !b.disabled
+        );
+        if (btn) {
+          btn.click();
+          return "button";
+        }
+        const ta = document.querySelector("textarea");
+        if (ta) {
+          ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", ctrlKey: true, bubbles: true }));
+          return "ctrl-enter";
+        }
+        return "none";
+      })()`,
+      returnByValue: true,
+    });
+
+    while (Date.now() < deadline && !genDone) {
+      if (abortSignal?.aborted) throw new Error("Request aborted");
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    if (!genDone) {
+      throw new Error(`Timed out waiting for AI Studio GenerateContent response (${resolvedModelId}).`);
+    }
+    if (genError) {
+      throw new Error(`AI Studio GenerateContent failed in browser session: ${genError}`);
+    }
+    let bodyText = "";
+    if (genReqId) {
+      const bodyRes = await cdpCall(ws, "Network.getResponseBody", { requestId: genReqId });
+      bodyText = String(bodyRes?.body || "");
+    }
+    return {
+      status: genStatus || 502,
+      text: bodyText,
+      modelVersion: actualModel || resolvedModelId,
+    };
+  } finally {
+    if (onMsg) {
+      try { ws.removeEventListener("message", onMsg); } catch {}
+    }
+    try { ws.close(); } catch {}
+  }
+}
+
+function executeAiStudioBrowserGenerateContent(opts) {
+  const next = aiStudioBrowserQueue.then(
+    () => runAiStudioBrowserGenerateContentOnce(opts),
+    () => runAiStudioBrowserGenerateContentOnce(opts)
+  );
+  aiStudioBrowserQueue = next.catch(() => {});
+  return next;
 }
 
 function findDefaultAiStudioCookieDbPaths() {
@@ -8952,6 +9281,8 @@ async function handleAiStudioProxyRequest({
   webApiKey = "",
   authUser = "0",
   aiStudioUpstream = AISTUDIO_MAKERSUITE_UPSTREAM,
+  cdpBaseUrl = process.env.AGY_AISTUDIO_CDP_URL || DEFAULT_AISTUDIO_CDP_URL,
+  browserGenerateImpl = null,
   thinkingLevel = "",
   req = null,
   res,
@@ -9114,9 +9445,132 @@ async function handleAiStudioProxyRequest({
     else if (res && typeof res.removeListener === "function") res.removeListener("close", onClientClose);
   };
 
-  // Browser-session mode sends MakerSuite JSPB arrays directly to
-  // alkalimakersuite-pa.clients6.google.com; API key and OAuth modes send plain
-  // Gemini JSON payloads to generativelanguage.googleapis.com.
+  // Browser-session mode routes GenerateContent through the real live
+  // aistudio.google.com browser page (via CDP) so Google's own client
+  // produces a valid session request with zero custom OAuth or API key.
+  const useLiveBrowserSession =
+    isBrowserSession && (typeof browserGenerateImpl === "function" || fetchImpl === fetch);
+  if (useLiveBrowserSession) {
+    const runBrowser = typeof browserGenerateImpl === "function" ? browserGenerateImpl : executeAiStudioBrowserGenerateContent;
+    let browserResp;
+    try {
+      browserResp = await runBrowser({
+        modelId: resolvedModelId,
+        payload,
+        cookies,
+        cdpBaseUrl,
+        abortSignal: abortController?.signal || null,
+      });
+    } catch (err) {
+      cleanupListeners();
+      if (clientAborted) return { statusCode: 499, aborted: true };
+      const errMsg = `AI Studio browser session (CDP) error: ${String(err?.message || err)}`;
+      if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(502)) {
+        const ev = emitDebugError({
+          statusCode: 502,
+          code: err?.code || "AISTUDIO_BROWSER_CDP_ERROR",
+          error: errMsg,
+          detail: String(err?.message || err),
+          phase: "network",
+          attempt,
+          retryable: true,
+        });
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+          res.writeHead(502, {
+            "Content-Type": "application/json",
+            ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+          });
+          res.end(JSON.stringify({ error: errMsg }));
+        }
+      }
+      return { statusCode: 502, retryable: true, networkError: true, error: errMsg, detail: String(err?.message || err) };
+    }
+    const status = Number(browserResp?.status) || 502;
+    const rawText = String(browserResp?.text || "");
+    const actualModelVer = String(browserResp?.modelVersion || resolvedModelId);
+    if (status < 200 || status >= 300) {
+      cleanupListeners();
+      if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(status)) {
+        return {
+          statusCode: status,
+          retryable: true,
+          error: `AI Studio browser session returned HTTP ${status}`,
+          detail: rawText.slice(0, 600),
+        };
+      }
+      const errMsg = `AI Studio browser session returned HTTP ${status}`;
+      const ev = emitDebugError({
+        statusCode: status,
+        code: `HTTP_${status}`,
+        error: errMsg,
+        detail: rawText.slice(0, 600),
+        phase: "fatal",
+        attempt,
+        retryable: false,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(status, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg, detail: rawText.slice(0, 600) }));
+      }
+      return { statusCode: status, error: errMsg, detail: rawText.slice(0, 600) };
+    }
+    let parsed = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (err) {
+      cleanupListeners();
+      const errMsg = `AI Studio browser session invalid JSON response: ${String(err?.message || err)}`;
+      const ev = emitDebugError({
+        statusCode: 502,
+        code: "AISTUDIO_INVALID_JSON",
+        error: errMsg,
+        detail: rawText.slice(0, 600),
+        phase: "fatal",
+        attempt,
+        retryable: false,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
+      return { statusCode: 502, error: errMsg, detail: rawText.slice(0, 600) };
+    }
+    const normalized = parseMakerSuiteGenerateContentResponse(parsed, actualModelVer);
+    const wrapped = { response: normalized };
+    const usage = extractUsageMetadata(wrapped);
+    filterCandidateParts(wrapped.response?.candidates);
+    normalizeCandidateToolCalls(wrapped.response?.candidates);
+    try {
+      if (!isStream) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(wrapped));
+      } else {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        });
+        res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
+        res.end();
+      }
+      return {
+        statusCode: clientAborted ? 499 : 200,
+        streamError: null,
+        modelVersion: actualModelVer,
+        usage,
+      };
+    } finally {
+      cleanupListeners();
+    }
+  }
+
+  // Fallback HTTP path (used for explicit mock fetchImpl in tests, API key, and OAuth modes).
   const upstreamPayload = isBrowserSession
     ? buildMakerSuiteGenerateContentPayload(resolvedModelId, payload)
     : payload;
@@ -10301,6 +10755,7 @@ module.exports = {
   AISTUDIO_MAKERSUITE_UPSTREAM,
   AISTUDIO_WEB_ORIGIN,
   AISTUDIO_START_URL,
+  DEFAULT_AISTUDIO_CDP_URL,
   AISTUDIO_GOOGLE_COOKIE_NAMES,
   normalizeAiStudioCookies,
   hasRequiredAiStudioCookies,
@@ -10310,6 +10765,8 @@ module.exports = {
   parseMakerSuiteModelsResponse,
   buildMakerSuiteGenerateContentPayload,
   parseMakerSuiteGenerateContentResponse,
+  flattenGeminiPayloadToPrompt,
+  executeAiStudioBrowserGenerateContent,
   findDefaultAiStudioCookieDbPaths,
   readChromiumGoogleCookies,
   fetchAiStudioSessionConfig,

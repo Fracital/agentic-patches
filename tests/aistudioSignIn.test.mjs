@@ -379,3 +379,141 @@ test("accountProxy wires /_agy/providers/aistudio/accounts/login-{start,poll,can
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("flattenGeminiPayloadToPrompt keeps single turn verbatim and formats multi-turn with system", () => {
+  assert.equal(
+    personaMod.flattenGeminiPayloadToPrompt({
+      contents: [{ role: "user", parts: [{ text: "Reply with OK" }] }],
+    }),
+    "Reply with OK"
+  );
+  assert.equal(
+    personaMod.flattenGeminiPayloadToPrompt({
+      systemInstruction: { parts: [{ text: "Be concise." }] },
+      contents: [
+        { role: "user", parts: [{ text: "Hi" }] },
+        { role: "model", parts: [{ text: "Hello" }] },
+        { role: "user", parts: [{ text: "2+2?" }] },
+      ],
+    }),
+    "System:\nBe concise.\n\nUser:\nHi\n\nAssistant:\nHello\n\nUser:\n2+2?"
+  );
+});
+
+test("parseMakerSuiteGenerateContentResponse skips empty thoughtSignature-only trailing chunk", () => {
+  const realShape = [
+    [
+      [
+        [[[[[null, "4"]], "model"]]],
+        null,
+        [233, 2, 291, null, [[1, 233]], null, [[1, 2]], null, null, 56],
+      ],
+      [
+        [[[[[null, "", null, null, null, null, null, null, null, null, null, null, null, null, "sig123"]], "model"], 1]],
+        null,
+        [233, 2, 291, null, [[1, 233]], null, [[1, 2]], null, null, 56],
+      ],
+    ],
+  ];
+  const parsed = personaMod.parseMakerSuiteGenerateContentResponse(realShape, "gemini-4-hydrogen");
+  assert.equal(parsed.modelVersion, "gemini-4-hydrogen");
+  assert.equal(parsed.candidates.length, 1);
+  assert.equal(parsed.candidates[0].content.parts[0].text, "4");
+  assert.deepEqual(parsed.usageMetadata, {
+    promptTokenCount: 233,
+    candidatesTokenCount: 2,
+    totalTokenCount: 291,
+  });
+});
+
+test("handleAiStudioProxyRequest routes browser-session through browserGenerateImpl for JSON and SSE", async () => {
+  const realBody = JSON.stringify([
+    [
+      [
+        [[[[[null, "OK"]], "model"]]],
+        null,
+        [10, 1, 11],
+      ],
+    ],
+  ]);
+  const calls = [];
+  const stubBrowser = async (opts) => {
+    calls.push(opts);
+    return { status: 200, text: realBody, modelVersion: "gemini-4-hydrogen" };
+  };
+
+  let wroteJson = "";
+  const jsonRes = {
+    statusCode: 0,
+    headers: {},
+    headersSent: false,
+    writableEnded: false,
+    writeHead(code, h) { this.statusCode = code; this.headers = h || {}; this.headersSent = true; },
+    end(chunk) { wroteJson += String(chunk || ""); this.writableEnded = true; },
+  };
+  const r1 = await personaMod.handleAiStudioProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqBody: Buffer.from(JSON.stringify({ contents: [{ role: "user", parts: [{ text: "ping" }] }] })),
+    persona: null,
+    modelId: "gemini-2.5-flash",
+    authMode: "browser-session",
+    cookies: { SAPISID: "s", SID: "id" },
+    cdpBaseUrl: "http://127.0.0.1:9222",
+    browserGenerateImpl: stubBrowser,
+    res: jsonRes,
+  });
+  assert.equal(r1.statusCode, 200);
+  assert.equal(jsonRes.statusCode, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cdpBaseUrl, "http://127.0.0.1:9222");
+  const out1 = JSON.parse(wroteJson);
+  assert.equal(out1.response.candidates[0].content.parts[0].text, "OK");
+  assert.equal(out1.response.modelVersion, "gemini-4-hydrogen");
+
+  let wroteSse = "";
+  const sseRes = {
+    statusCode: 0,
+    headers: {},
+    headersSent: false,
+    writableEnded: false,
+    writeHead(code, h) { this.statusCode = code; this.headers = h || {}; this.headersSent = true; },
+    write(chunk) { wroteSse += String(chunk || ""); },
+    end(chunk) { if (chunk) wroteSse += String(chunk); this.writableEnded = true; },
+  };
+  const r2 = await personaMod.handleAiStudioProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent?alt=sse",
+    reqBody: Buffer.from(JSON.stringify({ contents: [{ role: "user", parts: [{ text: "ping" }] }] })),
+    persona: null,
+    modelId: "gemini-2.5-flash",
+    authMode: "browser-session",
+    cookies: { SAPISID: "s", SID: "id" },
+    browserGenerateImpl: stubBrowser,
+    res: sseRes,
+  });
+  assert.equal(r2.statusCode, 200);
+  assert.equal(sseRes.headers["Content-Type"], "text/event-stream");
+  assert.match(wroteSse, /^data: \{/);
+  assert.equal(JSON.parse(wroteSse.replace(/^data:\s*/, "").trim()).response.candidates[0].content.parts[0].text, "OK");
+
+  let wroteErr = "";
+  const errRes = {
+    statusCode: 0,
+    headersSent: false,
+    writableEnded: false,
+    writeHead(code) { this.statusCode = code; this.headersSent = true; },
+    end(chunk) { wroteErr += String(chunk || ""); this.writableEnded = true; },
+  };
+  const r3 = await personaMod.handleAiStudioProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqBody: Buffer.from(JSON.stringify({ contents: [{ role: "user", parts: [{ text: "ping" }] }] })),
+    persona: null,
+    modelId: "gemini-2.5-flash",
+    authMode: "browser-session",
+    cookies: { SAPISID: "s", SID: "id" },
+    browserGenerateImpl: async () => { throw new Error("CDP unreachable"); },
+    res: errRes,
+  });
+  assert.equal(r3.statusCode, 502);
+  assert.equal(errRes.statusCode, 502);
+  assert.match(wroteErr, /CDP unreachable/);
+});
