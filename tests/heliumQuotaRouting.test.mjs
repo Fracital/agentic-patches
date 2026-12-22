@@ -10,6 +10,9 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const {
   AccountProxyManager,
+  SHORT_MODEL_RATE_LIMIT_MAX_MS,
+  SHORT_RATE_LIMIT_MAX_RETRIES,
+  computeShortRateLimitBackoffMs,
   parseGoDurationMs,
   parseQuotaResetInfo,
 } = require("../patches/antigravity/accountProxy.js");
@@ -568,4 +571,536 @@ test("parseGoDurationMs and parseQuotaResetInfo handle fractional durations, day
   const capHeader = parseQuotaResetInfo({ "Retry-After": "3600" }, "", now);
   assert.ok(capHeader);
   assert.equal(capHeader.delayMs, 3600 * 1000);
+});
+
+test("Rule 1: short (<5m) or missing-reset 429 retries same account and model with 1-3s backoff and never creates model cooldown", async () => {
+  const env = createIsolatedEnv(["default", "dingallen47", "peyton", "carollisa"]);
+  try {
+    const now = Date.now();
+    const resetDefault = new Date(now + 68 * 3600_000).toISOString();
+    const resetDing = new Date(now + 98 * 3600_000).toISOString();
+    const resetPeyton = new Date(now + 115 * 3600_000).toISOString();
+    const resetCarolWeek = new Date(now + 160 * 3600_000).toISOString();
+    const resetCarol5h = new Date(now + 4 * 3600_000).toISOString();
+
+    const mgr = new AccountProxyManager();
+    mgr.activeProfileOverride = "carollisa";
+    mgr.getFreshAccessToken = async (name) => ({ accessToken: `tok-${name}` });
+    mgr.switchProfile = async (name) => {
+      mgr.activeProfileOverride = name;
+    };
+    const recordedWaits = [];
+    mgr.waitWithDisconnectAbort = async (_res, ms) => {
+      recordedWaits.push(ms);
+      return true;
+    };
+
+    // Three accounts are weekly-exhausted for days; carollisa has healthy 81% weekly and 94% 5h quota.
+    mgr.setModelCooldown("default", "gemini-helium-medium", Date.parse(resetDefault), { source: "quota_sync" });
+    mgr.setModelCooldown("dingallen47", "gemini-helium-medium", Date.parse(resetDing), { source: "quota_sync" });
+    mgr.setModelCooldown("peyton", "gemini-helium-medium", Date.parse(resetPeyton), { source: "quota_sync" });
+    mgr.quotaCache = {
+      fetchedAt: now,
+      data: {
+        accounts: [
+          {
+            name: "default",
+            error: null,
+            groups: [
+              {
+                displayName: "Gemini Models",
+                buckets: [
+                  { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0, disabled: false, resetTime: resetDefault },
+                  { bucketId: "gemini-5h", window: "5h", remainingFraction: 1, disabled: true, resetTime: resetCarol5h },
+                ],
+              },
+            ],
+            models: [{ modelId: "gemini-helium-medium", remainingFraction: 0, resetTime: resetDefault }],
+          },
+          {
+            name: "dingallen47",
+            error: null,
+            groups: [
+              {
+                displayName: "Gemini Models",
+                buckets: [
+                  { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0, disabled: false, resetTime: resetDing },
+                  { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.98, disabled: true, resetTime: resetCarol5h },
+                ],
+              },
+            ],
+            models: [{ modelId: "gemini-helium-medium", remainingFraction: 0, resetTime: resetDing }],
+          },
+          {
+            name: "peyton",
+            error: null,
+            groups: [
+              {
+                displayName: "Gemini Models",
+                buckets: [
+                  { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0, disabled: false, resetTime: resetPeyton },
+                  { bucketId: "gemini-5h", window: "5h", remainingFraction: 1, disabled: true, resetTime: resetCarol5h },
+                ],
+              },
+            ],
+            models: [{ modelId: "gemini-helium-medium", remainingFraction: 0, resetTime: resetPeyton }],
+          },
+          {
+            name: "carollisa",
+            error: null,
+            groups: [
+              {
+                displayName: "Gemini Models",
+                buckets: [
+                  { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0.80759543, disabled: false, resetTime: resetCarolWeek },
+                  { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.9368604, disabled: false, resetTime: resetCarol5h },
+                ],
+              },
+            ],
+            models: [{ modelId: "gemini-helium-medium", remainingFraction: 0.87, resetTime: resetCarol5h }],
+          },
+        ],
+      },
+    };
+
+    assert.equal(SHORT_MODEL_RATE_LIMIT_MAX_MS, 5 * 60_000);
+    assert.equal(SHORT_RATE_LIMIT_MAX_RETRIES, 2);
+    assert.ok(computeShortRateLimitBackoffMs(0, null, null) >= 1_000 && computeShortRateLimitBackoffMs(0, null, null) <= 3_000);
+    assert.ok(computeShortRateLimitBackoffMs(1, null, null) >= 1_000 && computeShortRateLimitBackoffMs(1, null, null) <= 3_000);
+
+    // 1. Missing reset window with "Resource has been exhausted (e.g. check quota)." retries carollisa twice and succeeds on attempt 3.
+    const seen1 = [];
+    mgr.forwardOnce = async (_base, _req, bodyBuf, tok) => {
+      const parsed = JSON.parse(bodyBuf.toString("utf8"));
+      seen1.push({ tok, model: parsed.model });
+      if (seen1.length <= 2) {
+        const err = JSON.stringify({
+          error: {
+            code: 429,
+            status: "RESOURCE_EXHAUSTED",
+            message: "Resource has been exhausted (e.g. check quota).",
+          },
+        });
+        return {
+          statusCode: 429,
+          headers: { "content-type": "application/json" },
+          initialDecodedText: err,
+          initialRawBuffer: Buffer.from(err),
+          stream: null,
+          abort() {},
+        };
+      }
+      const ok = JSON.stringify({ candidates: [{ content: { parts: [{ text: "carol 200" }] } }] });
+      return {
+        statusCode: 200,
+        headers: { "content-type": "application/json" },
+        initialDecodedText: ok,
+        initialRawBuffer: Buffer.from(ok),
+        stream: null,
+        abort() {},
+      };
+    };
+
+    const resMissing = makeMockRes();
+    await mgr.handleProxyRequest(
+      "https://daily-cloudcode-pa.googleapis.com",
+      makeMockReq("POST", "/v1internal:generateContent", {
+        model: "gemini-helium-medium",
+        contents: [{ role: "user", parts: [{ text: "ping" }] }],
+      }),
+      resMissing
+    );
+    assert.equal(resMissing.statusCode, 200);
+    assert.deepEqual(seen1, [
+      { tok: "tok-carollisa", model: "gemini-helium-medium" },
+      { tok: "tok-carollisa", model: "gemini-helium-medium" },
+      { tok: "tok-carollisa", model: "gemini-helium-medium" },
+    ]);
+    assert.equal(recordedWaits.length, 2);
+    for (const w of recordedWaits) {
+      assert.ok(w >= 1_000 && w <= 3_000, `expected 1-3s backoff, got ${w}ms`);
+    }
+    assert.equal(mgr.getModelCooldownUntil("carollisa", "gemini-helium-medium"), 0);
+    assert.equal(mgr.getCooldownUntil("carollisa"), 0);
+
+    // 2. Short 60s upstream quotaResetTimeStamp ("in 1m0s") retries same account and never sets a model cooldown.
+    recordedWaits.length = 0;
+    const seen2 = [];
+    const short60sTs = new Date(Date.now() + 60_000).toISOString();
+    mgr.forwardOnce = async (_base, _req, bodyBuf, tok) => {
+      const parsed = JSON.parse(bodyBuf.toString("utf8"));
+      seen2.push({ tok, model: parsed.model });
+      if (seen2.length === 1) {
+        const err = JSON.stringify({
+          error: {
+            code: 429,
+            status: "RESOURCE_EXHAUSTED",
+            message: "You have exhausted your capacity on this model. Your quota will reset after 60s.",
+            details: [
+              {
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                metadata: {
+                  quotaResetTimeStamp: short60sTs,
+                  quotaResetDelay: "1m0s",
+                },
+              },
+            ],
+          },
+        });
+        return {
+          statusCode: 429,
+          headers: { "content-type": "application/json" },
+          initialDecodedText: err,
+          initialRawBuffer: Buffer.from(err),
+          stream: null,
+          abort() {},
+        };
+      }
+      const ok = JSON.stringify({ candidates: [{ content: { parts: [{ text: "recovered after 60s window" }] } }] });
+      return {
+        statusCode: 200,
+        headers: { "content-type": "application/json" },
+        initialDecodedText: ok,
+        initialRawBuffer: Buffer.from(ok),
+        stream: null,
+        abort() {},
+      };
+    };
+
+    const resShort60 = makeMockRes();
+    await mgr.handleProxyRequest(
+      "https://daily-cloudcode-pa.googleapis.com",
+      makeMockReq("POST", "/v1internal:generateContent", {
+        model: "gemini-helium-medium",
+        contents: [{ role: "user", parts: [{ text: "ping 60s" }] }],
+      }),
+      resShort60
+    );
+    assert.equal(resShort60.statusCode, 200);
+    assert.equal(seen2.length, 2);
+    assert.equal(seen2[0].tok, "tok-carollisa");
+    assert.equal(seen2[1].tok, "tok-carollisa");
+    assert.equal(recordedWaits.length, 1);
+    assert.ok(recordedWaits[0] >= 1_000 && recordedWaits[0] <= 3_000);
+    assert.equal(mgr.getModelCooldownUntil("carollisa", "gemini-helium-medium"), 0);
+    assert.equal(
+      mgr.getCachedQuotaScoreForModel("carollisa", "gemini-helium-medium", "gemini"),
+      0.87,
+      "short 60s 429 must not zero carollisa in quotaCache"
+    );
+  } finally {
+    env.restore();
+  }
+});
+
+test("Rule 2: only a real >=5m upstream quotaResetTimeStamp creates a per-model cooldown, expiring at that exact timestamp", async () => {
+  const env = createIsolatedEnv(["acct-exact"]);
+  try {
+    const mgr = new AccountProxyManager();
+    mgr.getFreshAccessToken = async (name) => ({ accessToken: `tok-${name}` });
+    mgr.switchProfile = async (name) => {
+      mgr.activeProfileOverride = name;
+    };
+    mgr.waitWithDisconnectAbort = async () => true;
+
+    const exactResetIso = new Date(Date.now() + 2 * 3600_000 + 17_345).toISOString();
+    const exactResetMs = Date.parse(exactResetIso);
+    mgr.forwardOnce = async () => {
+      const err = JSON.stringify({
+        error: {
+          code: 429,
+          status: "RESOURCE_EXHAUSTED",
+          message: "Individual quota reached.",
+          details: [
+            {
+              "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+              metadata: {
+                quotaResetTimeStamp: exactResetIso,
+                quotaResetDelay: "2h0m17s",
+              },
+            },
+          ],
+        },
+      });
+      return {
+        statusCode: 429,
+        headers: { "content-type": "application/json" },
+        initialDecodedText: err,
+        initialRawBuffer: Buffer.from(err),
+        stream: null,
+        abort() {},
+      };
+    };
+
+    const res = makeMockRes();
+    await mgr.handleProxyRequest(
+      "https://daily-cloudcode-pa.googleapis.com",
+      makeMockReq("POST", "/v1internal:generateContent", {
+        model: "gemini-helium-medium",
+        contents: [{ role: "user", parts: [{ text: "exact reset check" }] }],
+      }),
+      res
+    );
+    assert.equal(res.statusCode, 429);
+    assert.equal(
+      mgr.getModelCooldownUntil("acct-exact", "gemini-helium-medium"),
+      exactResetMs,
+      "per-model cooldown must match upstream quotaResetTimeStamp to the exact millisecond"
+    );
+  } finally {
+    env.restore();
+  }
+});
+
+test("Rule 3: chooseCandidateOrder ranks healthy group-quota accounts ahead of far-future weekly-exhausted accounts even after transient 429 or short model window", () => {
+  const env = createIsolatedEnv(["default", "dingallen47", "peyton", "carollisa"]);
+  try {
+    const now = Date.now();
+    const resetDefault = new Date(now + 68 * 3600_000).toISOString();
+    const resetDing = new Date(now + 98 * 3600_000).toISOString();
+    const resetPeyton = new Date(now + 115 * 3600_000).toISOString();
+    const resetCarolWeek = new Date(now + 160 * 3600_000).toISOString();
+    const resetCarol5h = new Date(now + 4 * 3600_000).toISOString();
+
+    const mgr = new AccountProxyManager();
+    // Even if activeProfileOverride points at a weekly-exhausted account (peyton), carollisa must rank first.
+    mgr.activeProfileOverride = "peyton";
+    mgr.setModelCooldown("default", "gemini-helium-medium", Date.parse(resetDefault), { source: "quota_sync" });
+    mgr.setModelCooldown("dingallen47", "gemini-helium-medium", Date.parse(resetDing), { source: "quota_sync" });
+    mgr.setModelCooldown("peyton", "gemini-helium-medium", Date.parse(resetPeyton), { source: "quota_sync" });
+
+    // Cold-cache check on an unlisted Gemini model (e.g. gemini-pro-orchestrator-neon):
+    // carollisa has 0 Gemini model cooldowns while default/dingallen47/peyton have active Gemini model cooldowns.
+    const coldUnlistedOrder = mgr.chooseCandidateOrder("gemini", "gemini-pro-orchestrator-neon");
+    assert.equal(coldUnlistedOrder[0], "carollisa");
+
+    // Warm quotaCache check:
+    mgr.quotaCache = {
+      fetchedAt: now,
+      data: {
+        accounts: [
+          {
+            name: "default",
+            error: null,
+            groups: [{ displayName: "Gemini Models", buckets: [{ window: "weekly", remainingFraction: 0, disabled: false, resetTime: resetDefault }] }],
+            models: [{ modelId: "gemini-helium-medium", remainingFraction: 0, resetTime: resetDefault }],
+          },
+          {
+            name: "dingallen47",
+            error: null,
+            groups: [{ displayName: "Gemini Models", buckets: [{ window: "weekly", remainingFraction: 0, disabled: false, resetTime: resetDing }] }],
+            models: [{ modelId: "gemini-helium-medium", remainingFraction: 0, resetTime: resetDing }],
+          },
+          {
+            name: "peyton",
+            error: null,
+            groups: [{ displayName: "Gemini Models", buckets: [{ window: "weekly", remainingFraction: 0, disabled: false, resetTime: resetPeyton }] }],
+            models: [{ modelId: "gemini-helium-medium", remainingFraction: 0, resetTime: resetPeyton }],
+          },
+          {
+            name: "carollisa",
+            error: null,
+            groups: [
+              {
+                displayName: "Gemini Models",
+                buckets: [
+                  { window: "weekly", remainingFraction: 0.81, disabled: false, resetTime: resetCarolWeek },
+                  { window: "5h", remainingFraction: 0.94, disabled: false, resetTime: resetCarol5h },
+                ],
+              },
+            ],
+            models: [{ modelId: "gemini-helium-medium", remainingFraction: 0.87, resetTime: resetCarol5h }],
+          },
+        ],
+      },
+    };
+
+    assert.equal(mgr.chooseCandidateOrder("gemini", "gemini-helium-medium")[0], "carollisa");
+
+    // Even if carollisa gets a 20-minute individual-model cooldown while holding 81% weekly group quota,
+    // carollisa still ranks ahead of default/dingallen47/peyton whose weekly group quota is 0%.
+    mgr.setModelCooldown("carollisa", "gemini-helium-medium", now + 20 * 60_000, { source: "upstream_429" });
+    const orderDuringShortModelWindow = mgr.chooseCandidateOrder("gemini", "gemini-helium-medium");
+    assert.deepEqual(orderDuringShortModelWindow, ["carollisa", "default", "dingallen47", "peyton"]);
+  } finally {
+    env.restore();
+  }
+});
+
+test("Rule 4 and Rule 5: fatal quota exhaustion only fires when all enabled accounts are genuinely unusable, shows full per-account windows, keeps disabled accounts disabled, and never swaps model", async () => {
+  const env = createIsolatedEnv([
+    "default",
+    "peyton",
+    "carollisa",
+    { name: "jeepnut1999", email: "jeepnut1999@gmail.com" },
+  ]);
+  try {
+    const now = Date.now();
+    const resetDefault = new Date(now + 68 * 3600_000).toISOString();
+    const resetPeyton = new Date(now + 115 * 3600_000).toISOString();
+    const resetCarolWeek = new Date(now + 160 * 3600_000).toISOString();
+    const resetCarol5h = new Date(now + 4 * 3600_000).toISOString();
+
+    const mgr = new AccountProxyManager();
+    mgr.disableProfile("jeepnut1999");
+    assert.equal(mgr.disabledProfiles.has("jeepnut1999"), true);
+
+    mgr.getFreshAccessToken = async (name) => {
+      assert.notEqual(name, "jeepnut1999", "disabled account jeepnut1999 must never be queried");
+      return { accessToken: `tok-${name}` };
+    };
+    mgr.switchProfile = async (name) => {
+      assert.notEqual(name, "jeepnut1999", "disabled account jeepnut1999 must never become active");
+      mgr.activeProfileOverride = name;
+    };
+    mgr.waitWithDisconnectAbort = async () => true;
+
+    mgr.setModelCooldown("default", "gemini-helium-medium", Date.parse(resetDefault), { source: "quota_sync" });
+    mgr.setModelCooldown("peyton", "gemini-helium-medium", Date.parse(resetPeyton), { source: "quota_sync" });
+    mgr.quotaCache = {
+      fetchedAt: now,
+      data: {
+        accounts: [
+          {
+            name: "default",
+            error: null,
+            groups: [
+              {
+                displayName: "Gemini Models",
+                buckets: [
+                  { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0, disabled: false, resetTime: resetDefault },
+                  { bucketId: "gemini-5h", window: "5h", remainingFraction: 1, disabled: true, resetTime: resetCarol5h },
+                ],
+              },
+            ],
+            models: [{ modelId: "gemini-helium-medium", remainingFraction: 0, resetTime: resetDefault }],
+          },
+          {
+            name: "peyton",
+            error: null,
+            groups: [
+              {
+                displayName: "Gemini Models",
+                buckets: [
+                  { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0, disabled: false, resetTime: resetPeyton },
+                  { bucketId: "gemini-5h", window: "5h", remainingFraction: 1, disabled: true, resetTime: resetCarol5h },
+                ],
+              },
+            ],
+            models: [{ modelId: "gemini-helium-medium", remainingFraction: 0, resetTime: resetPeyton }],
+          },
+          {
+            name: "carollisa",
+            error: null,
+            groups: [
+              {
+                displayName: "Gemini Models",
+                buckets: [
+                  { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0.81, disabled: false, resetTime: resetCarolWeek },
+                  { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.94, disabled: false, resetTime: resetCarol5h },
+                ],
+              },
+            ],
+            models: [{ modelId: "gemini-helium-medium", remainingFraction: 0.87, resetTime: resetCarol5h }],
+          },
+        ],
+      },
+    };
+
+    // Part A: If carollisa returns a 60s short rate limit on all 3 attempts, fatal "Quota exhausted across all accounts"
+    // must NOT fire; it returns MODEL_RATE_LIMITED with no cooldown on carollisa and full per-account window breakdown.
+    let shortAttempts = 0;
+    const short60Iso = new Date(Date.now() + 60_000).toISOString();
+    mgr.forwardOnce = async (_base, _req, bodyBuf) => {
+      shortAttempts += 1;
+      const reqJson = JSON.parse(bodyBuf.toString("utf8"));
+      assert.equal(reqJson.model, "gemini-helium-medium", "requested model must never be swapped");
+      const err = JSON.stringify({
+        error: {
+          code: 429,
+          status: "RESOURCE_EXHAUSTED",
+          details: [{ metadata: { quotaResetTimeStamp: short60Iso, quotaResetDelay: "1m0s" } }],
+        },
+      });
+      return {
+        statusCode: 429,
+        headers: { "content-type": "application/json" },
+        initialDecodedText: err,
+        initialRawBuffer: Buffer.from(err),
+        stream: null,
+        abort() {},
+      };
+    };
+
+    const resRateLimited = makeMockRes();
+    await mgr.handleProxyRequest(
+      "https://daily-cloudcode-pa.googleapis.com",
+      makeMockReq("POST", "/v1internal:generateContent", {
+        model: "gemini-helium-medium",
+        contents: [{ role: "user", parts: [{ text: "sustained 60s burst" }] }],
+      }),
+      resRateLimited
+    );
+    assert.equal(resRateLimited.statusCode, 429);
+    assert.equal(shortAttempts, 3, "must attempt carollisa 3 times before surfacing temporary rate limit");
+    assert.equal(mgr.getModelCooldownUntil("carollisa", "gemini-helium-medium"), 0);
+    const rlBody = resRateLimited.json();
+    assert.equal(rlBody.transient, true);
+    assert.equal(rlBody.model, "gemini-helium-medium");
+    assert.doesNotMatch(rlBody.error.message, /Quota exhausted for model .* across all accounts/);
+    assert.match(rlBody.error.message, /Temporarily rate-limited for model gemini-helium-medium/);
+    assert.match(rlBody.error.message, /carollisa \(group weekly 81%.*5h 94%.*individual model 87% \(short rate limit .* no model cooldown\), earliest usable /);
+    assert.match(rlBody.error.message, /default \(group weekly 0%.*5h 100% \(gated by weekly\), individual model 0% \(cooldown until .*\), earliest usable /);
+    assert.doesNotMatch(rlBody.error.message, /jeepnut1999/);
+    assert.equal(mgr.disabledProfiles.has("jeepnut1999"), true);
+
+    // Part B: Now carollisa ALSO hits a real 4-hour 5h quota wall -> every enabled account is genuinely unusable,
+    // so MODEL_QUOTA_EXHAUSTED fires with full per-account breakdown, while jeepnut1999 remains disabled.
+    const carol4hIso = new Date(Date.now() + 4 * 3600_000).toISOString();
+    let realExhaustCalls = 0;
+    mgr.forwardOnce = async (_base, _req, bodyBuf) => {
+      realExhaustCalls += 1;
+      const reqJson = JSON.parse(bodyBuf.toString("utf8"));
+      assert.equal(reqJson.model, "gemini-helium-medium");
+      const err = JSON.stringify({
+        error: {
+          code: 429,
+          status: "RESOURCE_EXHAUSTED",
+          details: [{ metadata: { quotaResetTimeStamp: carol4hIso, quotaResetDelay: "4h0m0s" } }],
+        },
+      });
+      return {
+        statusCode: 429,
+        headers: { "content-type": "application/json" },
+        initialDecodedText: err,
+        initialRawBuffer: Buffer.from(err),
+        stream: null,
+        abort() {},
+      };
+    };
+
+    const resExhausted = makeMockRes();
+    await mgr.handleProxyRequest(
+      "https://daily-cloudcode-pa.googleapis.com",
+      makeMockReq("POST", "/v1internal:generateContent", {
+        model: "gemini-helium-medium",
+        contents: [{ role: "user", parts: [{ text: "now truly exhausted" }] }],
+      }),
+      resExhausted
+    );
+    assert.equal(resExhausted.statusCode, 429);
+    assert.equal(realExhaustCalls, 1, "real 4h quotaResetTimeStamp must not hot-retry");
+    assert.equal(mgr.getModelCooldownUntil("carollisa", "gemini-helium-medium"), Date.parse(carol4hIso));
+    const exBody = resExhausted.json();
+    assert.equal(exBody.transient, false);
+    assert.match(exBody.error.message, /Quota exhausted for model gemini-helium-medium across all accounts:/);
+    assert.match(exBody.error.message, /group weekly/);
+    assert.match(exBody.error.message, /5h /);
+    assert.match(exBody.error.message, /individual model/);
+    assert.match(exBody.error.message, /earliest usable/);
+    assert.doesNotMatch(exBody.error.message, /jeepnut1999/);
+    assert.equal(mgr.disabledProfiles.has("jeepnut1999"), true);
+  } finally {
+    env.restore();
+  }
 });

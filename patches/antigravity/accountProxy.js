@@ -2929,6 +2929,7 @@ class AccountProxyManager {
     this.suspended = new Map(); // profileName -> epochMs until which it is never used
     this.cooldowns = new Map(); // profileName -> epochMs
     this.modelCooldowns = new Map(); // `${profileName}::${modelKey}` -> epochMs
+    this.modelCooldownSources = new Map(); // `${profileName}::${modelKey}` -> "upstream_429" | "quota_sync" | "manual"
     this.googleLoginSessions = new Map(); // state -> { sessionId, state, codeVerifier, redirectUri, clientId, clientSecret, ... }
     this.refreshInFlight = new Map(); // profileName -> Promise<string>
     this.oauthClientsCache = null;
@@ -3311,10 +3312,19 @@ class AccountProxyManager {
   setModelCooldown(name, modelId, untilMs, opts = null) {
     const key = this.getModelCooldownKey(name, modelId);
     if (!key) return false;
-    const capped = Math.min(untilMs, Date.now() + MAX_QUOTA_COOLDOWN_MS);
+    const now = Date.now();
+    if (!Number.isFinite(untilMs) || untilMs <= now) return false;
+    if (opts?.source === "upstream_429" && untilMs - now < SHORT_MODEL_RATE_LIMIT_MAX_MS) {
+      return false;
+    }
+    const capped = Math.min(untilMs, now + MAX_QUOTA_COOLDOWN_MS);
     const prev = this.modelCooldowns.get(key) || 0;
-    if (capped > prev) {
+    const shouldUpdate = opts?.exact === true ? capped !== prev : capped > prev;
+    if (shouldUpdate) {
       this.modelCooldowns.set(key, capped);
+      if (opts?.source) {
+        this.modelCooldownSources.set(key, String(opts.source));
+      }
       this.statusSeq = (this.statusSeq || 0) + 1;
       if (opts?.save !== false) {
         this.saveProxyState();
@@ -3328,7 +3338,86 @@ class AccountProxyManager {
     const key = this.getModelCooldownKey(name, modelId);
     if (!key || !this.modelCooldowns.has(key)) return false;
     this.modelCooldowns.delete(key);
+    this.modelCooldownSources.delete(key);
     return true;
+  }
+
+  getActiveFamilyModelCooldownStats(profileName, family = "gemini", nowMs = Date.now()) {
+    let count = 0;
+    let maxUntil = 0;
+    const prefix = `${profileName}::`;
+    for (const [key, until] of this.modelCooldowns.entries()) {
+      if (!key.startsWith(prefix)) continue;
+      if (typeof until !== "number" || until <= nowMs) continue;
+      const modelPart = key.slice(prefix.length);
+      const is3p = THIRD_PARTY_MODEL_RE.test(modelPart);
+      if ((family === "thirdParty") !== is3p) continue;
+      count += 1;
+      if (until > maxUntil) maxUntil = until;
+    }
+    return { count, maxUntil };
+  }
+
+  getQuotaContextForAccountModel(accountName, modelId, now = Date.now()) {
+    const cleanModel = String(modelId || "").trim().replace(/^models\//, "").toLowerCase();
+    const modelCdUntil = modelId ? this.getModelCooldownUntil(accountName, modelId) : 0;
+    const ctx = {
+      groupWeeklyPct: null,
+      groupWeeklyReset: null,
+      groupWeeklyDisabled: false,
+      group5hPct: null,
+      group5hReset: null,
+      group5hDisabled: false,
+      modelPct: null,
+      modelReset: null,
+      modelCooldownUntil: modelCdUntil > now ? new Date(modelCdUntil).toISOString() : null,
+      modelCooldownRemainingMs: modelCdUntil > now ? modelCdUntil - now : 0,
+    };
+    const accounts = this.quotaCache?.data?.accounts;
+    if (!Array.isArray(accounts)) return ctx;
+    const acct = accounts.find((a) => a && a.name === accountName);
+    if (!acct) return ctx;
+    const isThirdParty = THIRD_PARTY_MODEL_RE.test(String(modelId || ""));
+    const groupRe = isThirdParty ? /claude|gpt|third[- ]?party|3p/i : /gemini/i;
+    const groups = Array.isArray(acct.groups) ? acct.groups : [];
+    const group =
+      groups.find((g) => groupRe.test(String(g?.displayName || ""))) ||
+      groups.find((g) => /all models/i.test(String(g?.displayName || ""))) ||
+      null;
+    if (group && Array.isArray(group.buckets)) {
+      for (const b of group.buckets) {
+        if (!b) continue;
+        const frac =
+          typeof b.remainingFraction === "number" && Number.isFinite(b.remainingFraction)
+            ? Math.max(0, Math.min(1, b.remainingFraction))
+            : null;
+        const pct = frac !== null ? Math.round(frac * 100) : null;
+        const win = String(b.window || b.bucketId || b.displayName || "").toLowerCase();
+        if (/weekly|week|7d/.test(win)) {
+          ctx.groupWeeklyPct = pct;
+          ctx.groupWeeklyReset = b.resetTime || null;
+          ctx.groupWeeklyDisabled = Boolean(b.disabled);
+        } else if (/5h|five[- ]?hour|session/.test(win)) {
+          ctx.group5hPct = pct;
+          ctx.group5hReset = b.resetTime || null;
+          ctx.group5hDisabled = Boolean(b.disabled);
+        }
+      }
+    }
+    if (cleanModel && Array.isArray(acct.models)) {
+      const matched = acct.models.find(
+        (m) => m && String(m.modelId || "").trim().replace(/^models\//, "").toLowerCase() === cleanModel
+      );
+      if (matched) {
+        const mFrac =
+          typeof matched.remainingFraction === "number" && Number.isFinite(matched.remainingFraction)
+            ? Math.max(0, Math.min(1, matched.remainingFraction))
+            : null;
+        ctx.modelPct = mFrac !== null ? Math.round(mFrac * 100) : null;
+        ctx.modelReset = matched.resetTime || null;
+      }
+    }
+    return ctx;
   }
 
   getSwarmMaxFanout() {
@@ -3341,33 +3430,79 @@ class AccountProxyManager {
     if (!res || res.destroyed || res.writableEnded) return;
     const now = Date.now();
     const cleanModel = String(model || "").trim().replace(/^models\//, "") || "selected model";
-    const entries = Array.isArray(exhaustedAccounts) ? exhaustedAccounts : [];
+    const rawEntries = Array.isArray(exhaustedAccounts) ? exhaustedAccounts : [];
+    const byAccount = new Map();
+    for (const item of rawEntries) {
+      if (!item || !item.account) continue;
+      byAccount.set(item.account, item);
+    }
+    const entries = [...byAccount.values()];
     let earliestResetMs = 0;
     const accountSummaries = [];
-    const seen = new Set();
     for (const item of entries) {
-      if (!item || !item.account || seen.has(item.account)) continue;
-      seen.add(item.account);
+      const isTransientItem = Boolean(item.transient);
       const rawDelay = Number(item.delayMs || 0);
       const explicitReset = Number(item.resetAtMs || 0);
-      const resetMs = explicitReset > now ? explicitReset : rawDelay > 0 ? now + rawDelay : 0;
+      const fallbackDelay = isTransientItem ? 2_000 : DEFAULT_COOLDOWN_MS;
+      const resetMs =
+        explicitReset > now ? explicitReset : rawDelay > 0 ? now + rawDelay : now + fallbackDelay;
       if (resetMs > now && (!earliestResetMs || resetMs < earliestResetMs)) {
         earliestResetMs = resetMs;
       }
-      const remMs = resetMs > now ? resetMs - now : rawDelay > 0 ? rawDelay : DEFAULT_COOLDOWN_MS;
-      const iso = resetMs > now ? new Date(resetMs).toISOString() : "";
-      accountSummaries.push(
-        iso
-          ? `${item.account} (resets ${iso}, in ${formatQuotaDuration(remMs)})`
-          : `${item.account} (retry in ${formatQuotaDuration(remMs)})`
-      );
+      const remMs = Math.max(1, resetMs - now);
+      const earliestUsableIso = new Date(resetMs).toISOString();
+      const qCtx = this.getQuotaContextForAccountModel(item.account, cleanModel, now);
+      const qParts = [];
+      if (qCtx.groupWeeklyPct !== null) {
+        if (qCtx.groupWeeklyPct === 0 && qCtx.groupWeeklyReset) {
+          const gwMs = Date.parse(qCtx.groupWeeklyReset);
+          const gwIn = Number.isFinite(gwMs) && gwMs > now ? `, in ${formatQuotaDuration(gwMs - now)}` : "";
+          qParts.push(`group weekly 0% (resets ${qCtx.groupWeeklyReset}${gwIn})`);
+        } else {
+          qParts.push(
+            `group weekly ${qCtx.groupWeeklyPct}%${qCtx.groupWeeklyReset ? ` (resets ${qCtx.groupWeeklyReset})` : ""}`
+          );
+        }
+      } else {
+        qParts.push("group weekly unknown");
+      }
+      if (qCtx.group5hPct !== null) {
+        const suffix5h = qCtx.group5hDisabled
+          ? " (gated by weekly)"
+          : qCtx.group5hPct === 0 && qCtx.group5hReset
+            ? ` (resets ${qCtx.group5hReset})`
+            : "";
+        qParts.push(`5h ${qCtx.group5hPct}%${suffix5h}`);
+      } else {
+        qParts.push("5h unknown");
+      }
+      if (isTransientItem) {
+        const mLabel = qCtx.modelPct !== null ? `${qCtx.modelPct}%` : "rate-limited";
+        qParts.push(`individual model ${mLabel} (short rate limit ${formatQuotaDuration(remMs)}, no model cooldown)`);
+      } else if (qCtx.modelCooldownUntil) {
+        const mPrefix = qCtx.modelPct !== null ? `${qCtx.modelPct}% ` : "";
+        qParts.push(
+          `individual model ${mPrefix}(cooldown until ${qCtx.modelCooldownUntil}, in ${formatQuotaDuration(qCtx.modelCooldownRemainingMs)})`
+        );
+      } else if (qCtx.modelPct !== null) {
+        qParts.push(`individual model ${qCtx.modelPct}%${qCtx.modelReset ? ` (resets ${qCtx.modelReset})` : ""}`);
+      } else {
+        qParts.push("individual model exhausted");
+      }
+      qParts.push(`earliest usable ${earliestUsableIso} (in ${formatQuotaDuration(remMs)})`);
+      accountSummaries.push(`${item.account} (${qParts.join(", ")})`);
+      item._quotaContext = { ...qCtx, earliestUsableAt: earliestUsableIso, earliestUsableInMs: remMs };
     }
-    const earliestDelayMs = earliestResetMs > now ? earliestResetMs - now : DEFAULT_COOLDOWN_MS;
+    const anyTransient = entries.length > 0 && entries.some((e) => e && e.transient === true);
+    const earliestDelayMs = earliestResetMs > now ? earliestResetMs - now : anyTransient ? 2_000 : DEFAULT_COOLDOWN_MS;
     const retryAfterSec = Math.max(1, Math.ceil(earliestDelayMs / 1000));
     const earliestIso = earliestResetMs > now ? new Date(earliestResetMs).toISOString() : new Date(now + earliestDelayMs).toISOString();
     const acctListText = accountSummaries.length > 0 ? accountSummaries.join("; ") : "no ready accounts";
-    const errMsg = `Quota exhausted for model ${cleanModel} across all accounts: ${acctListText}. Earliest reset: ${earliestIso} (in ${formatQuotaDuration(earliestDelayMs)}).`;
-    const isShortWait = earliestDelayMs <= 60_000;
+    const errCode = anyTransient ? "MODEL_RATE_LIMITED" : "MODEL_QUOTA_EXHAUSTED";
+    const errMsg = anyTransient
+      ? `Temporarily rate-limited for model ${cleanModel} (short rate limit, not quota-exhausted across all accounts): ${acctListText}. Earliest usable: ${earliestIso} (in ${formatQuotaDuration(earliestDelayMs)}).`
+      : `Quota exhausted for model ${cleanModel} across all accounts: ${acctListText}. Earliest usable: ${earliestIso} (in ${formatQuotaDuration(earliestDelayMs)}).`;
+    const isShortWait = anyTransient || earliestDelayMs <= 60_000;
     const ev = this.recordDebugError({
       conversationId,
       provider: "native",
@@ -3375,16 +3510,19 @@ class AccountProxyManager {
       model: cleanModel,
       account: entries.length > 0 ? String(entries[entries.length - 1].account || "") : "",
       statusCode: 429,
-      code: "MODEL_QUOTA_EXHAUSTED",
+      code: errCode,
       error: errMsg,
       detail: JSON.stringify({
         model: cleanModel,
         earliestResetTime: earliestIso,
         retryAfterSec,
+        transient: anyTransient,
         accounts: entries.map((e) => ({
           account: e.account,
           resetAt: e.resetAtMs > 0 ? new Date(e.resetAtMs).toISOString() : null,
           delayMs: e.delayMs || null,
+          transient: Boolean(e.transient),
+          quotaContext: e._quotaContext || null,
         })),
       }),
       phase: "fatal",
@@ -3399,7 +3537,7 @@ class AccountProxyManager {
         details: [
           {
             "@type": "type.googleapis.com/google.rpc.ErrorInfo",
-            reason: "MODEL_QUOTA_EXHAUSTED",
+            reason: errCode,
             metadata: {
               model: cleanModel,
               quotaResetTimeStamp: earliestIso,
@@ -3415,6 +3553,7 @@ class AccountProxyManager {
       model: cleanModel,
       earliestResetTime: earliestIso,
       retryAfterSec,
+      transient: anyTransient,
       exhaustedAccounts: accountSummaries,
     };
     const buf = Buffer.from(JSON.stringify(payload), "utf8");
@@ -5332,8 +5471,16 @@ class AccountProxyManager {
     if (!targetGroup || !Array.isArray(targetGroup.buckets) || targetGroup.buckets.length === 0) {
       return null;
     }
+    const nowMs = Date.now();
     const fracs = targetGroup.buckets
-      .filter((b) => b && !b.disabled && typeof b.remainingFraction === "number")
+      .filter((b) => {
+        if (!b || b.disabled || typeof b.remainingFraction !== "number") return false;
+        if (b.remainingFraction === 0 && b.resetTime) {
+          const ts = Date.parse(b.resetTime);
+          if (Number.isFinite(ts) && ts > 0 && ts <= nowMs) return false;
+        }
+        return true;
+      })
       .map((b) => Math.max(0, Math.min(1, b.remainingFraction)));
     if (!fracs.length) return null;
     return Math.min(...fracs);
@@ -5356,7 +5503,15 @@ class AccountProxyManager {
     );
     if (matched && typeof matched.remainingFraction === "number" && Number.isFinite(matched.remainingFraction)) {
       const modelFrac = Math.max(0, Math.min(1, matched.remainingFraction));
-      if (modelFrac === 0) return 0;
+      if (modelFrac === 0) {
+        if (matched.resetTime) {
+          const ts = Date.parse(matched.resetTime);
+          if (Number.isFinite(ts) && ts > 0 && ts <= Date.now()) {
+            return familyScore;
+          }
+        }
+        return 0;
+      }
       // retrieveUserQuota reports remainingFraction=1 for 3p models even when 3p-weekly is 0%,
       // so honor a confirmed 0% thirdParty group bucket when present.
       if (family === "thirdParty" && familyScore === 0) return 0;
@@ -5385,11 +5540,15 @@ class AccountProxyManager {
       const ts = Date.parse(matched.resetTime || "");
       if (Number.isFinite(ts) && ts > nowMs) return ts;
     }
-    if (family === "thirdParty") {
+    if (family === "thirdParty" || !matched) {
       const groups = Array.isArray(acct.groups) ? acct.groups : [];
-      const threeP = groups.find((g) => /claude|gpt|third[- ]?party|3p/i.test(String(g?.displayName || "")));
+      const groupRe = family === "thirdParty" ? /claude|gpt|third[- ]?party|3p/i : /gemini/i;
+      const grp =
+        groups.find((g) => groupRe.test(String(g?.displayName || ""))) ||
+        groups.find((g) => /all models/i.test(String(g?.displayName || ""))) ||
+        null;
       let earliest = 0;
-      for (const b of threeP?.buckets || []) {
+      for (const b of grp?.buckets || []) {
         if (!b || b.disabled || b.remainingFraction !== 0) continue;
         const ts = Date.parse(b.resetTime || "");
         if (Number.isFinite(ts) && ts > nowMs && (!earliest || ts < earliest)) {
@@ -5443,22 +5602,37 @@ class AccountProxyManager {
       return normalizeProviderKey(p.authMethod) === "antigravity";
     });
 
+    const rankNowMs = Date.now();
     const effectiveCooldown = (profileName) => {
       const globalCd = this.getCooldownUntil(profileName);
       const modelCd = modelId ? this.getModelCooldownUntil(profileName, modelId) : 0;
-      return { globalCd, modelCd, maxCd: Math.max(globalCd, modelCd) };
+      const cachedExhaustedCd = modelId ? this.getCachedModelExhaustedResetMs(profileName, modelId, family) : 0;
+      const effectiveModelCd = Math.max(modelCd, cachedExhaustedCd);
+      const familyCdStats = this.getActiveFamilyModelCooldownStats(profileName, family, rankNowMs);
+      return {
+        globalCd,
+        modelCd,
+        effectiveModelCd,
+        familyCdCount: familyCdStats.count,
+        familyCdMaxUntil: familyCdStats.maxUntil,
+        maxCd: Math.max(globalCd, effectiveModelCd),
+      };
     };
 
-    const candidateTier = (score, cd) => {
-      if (typeof score === "number" && score < 0) return 5; // confirmed error (e.g. 403 SUBSCRIPTION_REQUIRED)
-      if (cd.modelCd > 0) return 4; // confirmed per-model cooldown for the requested model
-      if (score === 0) return 4; // confirmed 0% exhausted for this model/family
-      if (cd.globalCd === 0) {
-        return typeof score === "number" && score > 0 ? 0 : 1; // 0: ready + positive quota, 1: ready + unknown quota
+    const candidateTier = (modelScore, familyScore, cd) => {
+      if (typeof modelScore === "number" && modelScore < 0) return 7; // confirmed account error (e.g. 403)
+      if (cd.effectiveModelCd > 0 || modelScore === 0) {
+        // An account with healthy group quota (e.g. temporary individual-model cooldown)
+        // ranks strictly above an account whose weekly/5h group quota is exhausted.
+        if (typeof familyScore === "number" && familyScore > 0) return 5;
+        return 6;
       }
-      // Cooling globally (not per-model): ranks behind ready unknown/positive accounts,
-      // while a stale global cooldown with confirmed positive quota still beats confirmed-0% accounts.
-      return typeof score === "number" && score > 0 ? 2 : 3;
+      if (cd.globalCd === 0) {
+        if (typeof modelScore === "number" && modelScore > 0) return 0; // ready + confirmed positive quota
+        return cd.familyCdCount === 0 ? 1 : 2; // ready + unknown quota (prefer 0 sibling family cooldowns)
+      }
+      // Stale global cooldown only (not cooling on this model): confirmed positive quota beats 0% exhausted accounts.
+      return typeof modelScore === "number" && modelScore > 0 ? 3 : 4;
     };
 
     const rankCandidates = (list) =>
@@ -5467,8 +5641,10 @@ class AccountProxyManager {
         const cdb = effectiveCooldown(b.name);
         const qa = this.getCachedQuotaScoreForModel(a.name, modelId, family);
         const qb = this.getCachedQuotaScoreForModel(b.name, modelId, family);
-        const ta = candidateTier(qa, cda);
-        const tb = candidateTier(qb, cdb);
+        const fa = this.getCachedQuotaScoreForFamily(a.name, family);
+        const fb = this.getCachedQuotaScoreForFamily(b.name, family);
+        const ta = candidateTier(qa, fa, cda);
+        const tb = candidateTier(qb, fb, cdb);
         if (ta !== tb) return ta - tb;
 
         const aInCd = cda.maxCd > 0 ? 1 : 0;
@@ -5480,10 +5656,14 @@ class AccountProxyManager {
           if (b.name === activeName) return 1;
         }
 
+        if (cda.maxCd !== cdb.maxCd) return cda.maxCd - cdb.maxCd;
+        if (cda.familyCdCount !== cdb.familyCdCount) return cda.familyCdCount - cdb.familyCdCount;
+        if (typeof fa === "number" && typeof fb === "number" && fa !== fb) {
+          return fb - fa;
+        }
         if (typeof qa === "number" && typeof qb === "number" && qa !== qb) {
           return qb - qa;
         }
-        if (cda.maxCd !== cdb.maxCd) return cda.maxCd - cdb.maxCd;
         if (a.name === activeName) return -1;
         if (b.name === activeName) return 1;
         return 0;
@@ -10759,18 +10939,23 @@ class AccountProxyManager {
         let modelCdUntil = this.getModelCooldownUntil(name, nativeRequestedModel);
         if (!modelCdUntil) {
           const cachedResetMs = this.getCachedModelExhaustedResetMs(name, nativeRequestedModel, reqFamily);
-          if (cachedResetMs > nowMs + 5_000) {
+          if (cachedResetMs > nowMs) {
             modelCdUntil = cachedResetMs;
           }
         }
-        if (modelCdUntil > nowMs + 5_000) {
-          cooling.push({ account: name, resetAtMs: modelCdUntil, delayMs: modelCdUntil - nowMs });
+        if (modelCdUntil > nowMs) {
+          cooling.push({
+            account: name,
+            resetAtMs: modelCdUntil,
+            delayMs: modelCdUntil - nowMs,
+            transient: false,
+          });
         } else {
           ready.push(name);
         }
       }
       if (ready.length === 0 && cooling.length > 0) {
-        // Every pooled account is already known-exhausted for this exact model: stop hot-looping
+        // Every enabled account is genuinely unusable for this exact model: stop hot-looping
         // and report the real reset times without silently swapping models.
         return this.respondModelQuotaExhausted(res, {
           conversationId: requestConversationId,
@@ -11136,7 +11321,7 @@ class AccountProxyManager {
     }
 
     let lastUpstream = null;
-    const transientRetried = new Set();
+    const transientRetried = new Map();
     const transient503Count = new Map();
     let fellBackToGemini = false;
     let discardedGenRetries = 0;
@@ -11324,40 +11509,95 @@ class AccountProxyManager {
       const rateLimited = isRateLimitResponse(attempt.statusCode, attempt.initialDecodedText);
       const isThirdPartyLimit =
         rateLimited && THIRD_PARTY_LIMIT_RE.test(attempt.initialDecodedText || "");
+      const nowMs = Date.now();
       const transientBurstMs =
         attempt.statusCode === 429 || attempt.statusCode === 503
           ? parseBurstRetryMs(attempt.headers, attempt.initialDecodedText)
           : null;
       const quotaResetInfo = rateLimited
-        ? parseQuotaResetInfo(attempt.headers, attempt.initialDecodedText)
+        ? parseQuotaResetInfo(attempt.headers, attempt.initialDecodedText, nowMs)
         : null;
-      const isTransientBurst =
-        transientBurstMs !== null &&
-        transientBurstMs <= 3_000 &&
-        (!quotaResetInfo || quotaResetInfo.delayMs <= 3_000);
+      const hasPersistentQuotaWindow = Boolean(
+        rateLimited &&
+          quotaResetInfo &&
+          Number.isFinite(quotaResetInfo.delayMs) &&
+          quotaResetInfo.delayMs >= SHORT_MODEL_RATE_LIMIT_MAX_MS
+      );
+      const isShortRateLimit = Boolean(rateLimited && !hasPersistentQuotaWindow);
+      const isTransient503Burst = Boolean(
+        !rateLimited &&
+          attempt.statusCode === 503 &&
+          transientBurstMs !== null &&
+          transientBurstMs <= 3_000
+      );
+      const prevShortRetries = transientRetried.get(profileName) || 0;
+      const canRetrySameAccount =
+        (isShortRateLimit || isTransient503Burst) &&
+        (this.autoSwitch || quotaResetInfo !== null || isTransient503Burst) &&
+        prevShortRetries < SHORT_RATE_LIMIT_MAX_RETRIES;
+
+      if (canRetrySameAccount) {
+        const backoffMs = computeShortRateLimitBackoffMs(prevShortRetries, quotaResetInfo, transientBurstMs);
+        transientRetried.set(profileName, prevShortRetries + 1);
+        this.recordDebugError({
+          conversationId: requestConversationId,
+          provider: "native",
+          backend: "native",
+          model: nativeRequestedModel,
+          account: profileName,
+          statusCode: attempt.statusCode,
+          code: "NATIVE_TRANSIENT_BURST",
+          error: `Native account ${profileName} transient HTTP ${attempt.statusCode}; retrying same account and model (${prevShortRetries + 1}/${SHORT_RATE_LIMIT_MAX_RETRIES}) after ${backoffMs}ms`,
+          detail: attempt.initialDecodedText || "",
+          phase: "retry",
+          attempt: idx + 1 + prevShortRetries,
+          retryable: true,
+        });
+        attempt.abort?.();
+        const stillConnected = await this.waitWithDisconnectAbort(res, backoffMs);
+        if (!stillConnected) return;
+        idx -= 1;
+        continue;
+      }
+
       if (rateLimited) {
-        const nowMs = Date.now();
-        const rawDelayMs = quotaResetInfo ? quotaResetInfo.delayMs : DEFAULT_COOLDOWN_MS;
-        const cdMs = isTransientBurst ? rawDelayMs : Math.max(rawDelayMs, 5_000);
-        const resetUntilMs = quotaResetInfo ? quotaResetInfo.resetAtMs : nowMs + cdMs;
-        // Record per-model cooldown even on the last candidate and even for third-party models so
-        // subsequent turns skip exhausted accounts for that exact model without hot-looping or
-        // poisoning unrelated models with a global account cooldown.
-        if (!isTransientBurst) {
-          const persistedUntilMs = Math.max(resetUntilMs, nowMs + 5_000);
+        if (hasPersistentQuotaWindow) {
+          // Only a real multi-minute or multi-hour upstream reset window creates a per-model
+          // cooldown, and it expires at that exact timestamp.
+          const exactResetAtMs = quotaResetInfo.resetAtMs;
+          const exactDelayMs = Math.max(1, exactResetAtMs - nowMs);
           if (nativeRequestedModel) {
-            this.setModelCooldown(profileName, nativeRequestedModel, persistedUntilMs);
-            this.markCachedModelExhausted(profileName, nativeRequestedModel, persistedUntilMs);
+            this.setModelCooldown(profileName, nativeRequestedModel, exactResetAtMs, {
+              source: "upstream_429",
+              exact: quotaResetInfo.hasExplicitTimestamp === true,
+            });
+            this.markCachedModelExhausted(profileName, nativeRequestedModel, exactResetAtMs);
           } else if (!isThirdPartyLimit) {
-            this.setCooldown(profileName, persistedUntilMs);
+            this.setCooldown(profileName, exactResetAtMs);
           }
           this.invalidateAvailableModelsCache();
+          exhaustedAccounts.push({
+            account: profileName,
+            resetAtMs: exactResetAtMs,
+            delayMs: exactDelayMs,
+            transient: false,
+            resetSource: quotaResetInfo.source,
+          });
+        } else {
+          // Short (< 5m) or missing reset window: never set a model or account cooldown and
+          // never mark quotaCache exhausted.
+          const shortDelayMs = quotaResetInfo
+            ? quotaResetInfo.delayMs
+            : computeShortRateLimitBackoffMs(prevShortRetries, null, transientBurstMs);
+          const shortResetAtMs = quotaResetInfo ? quotaResetInfo.resetAtMs : nowMs + shortDelayMs;
+          exhaustedAccounts.push({
+            account: profileName,
+            resetAtMs: shortResetAtMs,
+            delayMs: shortDelayMs,
+            transient: true,
+            resetSource: quotaResetInfo?.source || "transient_429",
+          });
         }
-        exhaustedAccounts.push({
-          account: profileName,
-          resetAtMs: resetUntilMs,
-          delayMs: cdMs,
-        });
       }
       if (rateLimited && hasMoreCandidates) {
         // Drain/abort old upstream stream if still open and fail over silently to the next account for the SAME model.
@@ -11372,7 +11612,7 @@ class AccountProxyManager {
           error: `Native account ${profileName} rate-limited (HTTP ${attempt.statusCode}); rotating`,
           detail: attempt.initialDecodedText || "",
           phase: "retry",
-          attempt: idx + 1,
+          attempt: idx + 1 + prevShortRetries,
           retryable: true,
         });
         attempt.abort?.();
@@ -11390,43 +11630,13 @@ class AccountProxyManager {
           continue;
         }
       }
-      if (
-        (rateLimited || attempt.statusCode === 503) &&
-        !hasMoreCandidates &&
-        isTransientBurst &&
-        !transientRetried.has(profileName)
-      ) {
-        transientRetried.add(profileName);
-        this.recordDebugError({
-          conversationId: requestConversationId,
-          provider: "native",
-          backend: "native",
-          model: nativeRequestedModel,
-          account: profileName,
-          statusCode: attempt.statusCode,
-          code: "NATIVE_TRANSIENT_BURST",
-          error: `Native account ${profileName} transient HTTP ${attempt.statusCode}; retrying same model`,
-          detail: attempt.initialDecodedText || "",
-          phase: "retry",
-          attempt: idx + 1,
-          retryable: true,
-        });
-        attempt.abort?.();
-        const stillConnected = await this.waitWithDisconnectAbort(
-          res,
-          Math.min(Math.max(transientBurstMs, 350), 2_000)
-        );
-        if (!stillConnected) return;
-        idx -= 1;
-        continue;
-      }
       if (rateLimited && !hasMoreCandidates && isGenerateEndpoint) {
         attempt.abort?.();
         return this.respondModelQuotaExhausted(res, {
           conversationId: requestConversationId,
           model: nativeRequestedModel,
           exhaustedAccounts,
-          attemptsCount: idx + 1,
+          attemptsCount: idx + 1 + prevShortRetries,
         });
       }
 
@@ -12281,16 +12491,23 @@ class AccountProxyManager {
           if (!m || !m.modelId) continue;
           const mReset = Date.parse(m.resetTime || "");
           if (m.remainingFraction === 0 && Number.isFinite(mReset) && mReset > syncNowMs) {
-            if (this.setModelCooldown(acct.name, m.modelId, mReset, { save: false })) {
+            if (this.setModelCooldown(acct.name, m.modelId, mReset, { save: false, source: "quota_sync" })) {
               stateChanged = true;
             }
           } else if (THIRD_PARTY_MODEL_RE.test(m.modelId) && threePExhaustedReset > syncNowMs) {
             // Google reports 1.0 in retrieveUserQuota for 3p models even when 3p-weekly is 0%.
-            if (this.setModelCooldown(acct.name, m.modelId, threePExhaustedReset, { save: false })) {
+            if (this.setModelCooldown(acct.name, m.modelId, threePExhaustedReset, { save: false, source: "quota_sync" })) {
               stateChanged = true;
             }
           } else if (typeof m.remainingFraction === "number" && m.remainingFraction > 0) {
-            if (this.clearModelCooldown(acct.name, m.modelId)) {
+            // Google's retrieveUserQuota reflects the shared 5h group bucket, so do not clear
+            // an active short individual-model 429 window (<= 60m) set from an upstream 429.
+            const cdKey = this.getModelCooldownKey(acct.name, m.modelId);
+            const cdUntil = this.getModelCooldownUntil(acct.name, m.modelId);
+            const cdSource = cdKey ? this.modelCooldownSources.get(cdKey) : "";
+            const keepIndividual429 =
+              cdSource === "upstream_429" && cdUntil > syncNowMs && cdUntil - syncNowMs <= 60 * 60_000;
+            if (!keepIndividual429 && this.clearModelCooldown(acct.name, m.modelId)) {
               stateChanged = true;
             }
           }
@@ -13556,6 +13773,24 @@ function getClaudeDesktopQuotaSnapshot() {
   }
 }
 
+const SHORT_MODEL_RATE_LIMIT_MAX_MS = 5 * 60_000; // < 5m or missing reset window never sets a model cooldown
+const SHORT_RATE_LIMIT_MAX_RETRIES = 2; // 1 initial attempt + 2 retries = 3 total attempts on the same account/model
+
+function computeShortRateLimitBackoffMs(retryIndex = 0, quotaResetInfo = null, burstHintMs = null) {
+  if (burstHintMs !== null && Number.isFinite(burstHintMs) && burstHintMs > 0 && burstHintMs <= 3_000) {
+    return Math.min(3_000, Math.max(1_000, Math.round(burstHintMs)));
+  }
+  if (
+    quotaResetInfo &&
+    Number.isFinite(quotaResetInfo.delayMs) &&
+    quotaResetInfo.delayMs > 0 &&
+    quotaResetInfo.delayMs <= 3_000
+  ) {
+    return Math.min(3_000, Math.max(1_000, Math.round(quotaResetInfo.delayMs)));
+  }
+  return retryIndex <= 0 ? 1_200 : 2_400;
+}
+
 function parseBurstRetryMs(headers, bodyText) {
   const ra = headers?.["retry-after"];
   if (ra) {
@@ -13565,10 +13800,20 @@ function parseBurstRetryMs(headers, bodyText) {
     if (Number.isFinite(ts) && ts > Date.now() && ts - Date.now() <= 3_000) return ts - Date.now();
   }
   if (bodyText) {
+    const mQuotaTs = bodyText.match(/"quotaResetTimeStamp"\s*:\s*"([^"]+)"/);
+    if (mQuotaTs) {
+      const ts = Date.parse(mQuotaTs[1]);
+      if (Number.isFinite(ts) && ts > Date.now() && ts - Date.now() <= 3_000) return ts - Date.now();
+    }
     const mReset = bodyText.match(/"resetTime"\s*:\s*"([^"]+)"/);
     if (mReset) {
       const ts = Date.parse(mReset[1]);
       if (Number.isFinite(ts) && ts > Date.now() && ts - Date.now() <= 3_000) return ts - Date.now();
+    }
+    const mQuotaDelay = bodyText.match(/"quotaResetDelay"\s*:\s*"([^"]+)"/);
+    if (mQuotaDelay) {
+      const delayMs = parseGoDurationMs(mQuotaDelay[1]);
+      if (delayMs !== null && delayMs <= 3_000) return delayMs;
     }
     const mDelay = bodyText.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
     if (mDelay) {
@@ -13639,16 +13884,26 @@ function parseQuotaResetInfo(headers, bodyText, nowMs = Date.now()) {
     if (mQuotaTs) {
       const ts = Date.parse(mQuotaTs[1]);
       if (Number.isFinite(ts) && ts > nowMs) {
-        const delayMs = Math.min(ts - nowMs, MAX_QUOTA_COOLDOWN_MS);
-        return { resetAtMs: nowMs + delayMs, delayMs, source: "quotaResetTimeStamp" };
+        const resetAtMs = Math.min(ts, nowMs + MAX_QUOTA_COOLDOWN_MS);
+        return {
+          resetAtMs,
+          delayMs: resetAtMs - nowMs,
+          source: "quotaResetTimeStamp",
+          hasExplicitTimestamp: true,
+        };
       }
     }
     const mReset = bodyText.match(/"resetTime"\s*:\s*"([^"]+)"/);
     if (mReset) {
       const ts = Date.parse(mReset[1]);
       if (Number.isFinite(ts) && ts > nowMs) {
-        const delayMs = Math.min(ts - nowMs, MAX_QUOTA_COOLDOWN_MS);
-        return { resetAtMs: nowMs + delayMs, delayMs, source: "resetTime" };
+        const resetAtMs = Math.min(ts, nowMs + MAX_QUOTA_COOLDOWN_MS);
+        return {
+          resetAtMs,
+          delayMs: resetAtMs - nowMs,
+          source: "resetTime",
+          hasExplicitTimestamp: true,
+        };
       }
     }
     const mQuotaDelay = bodyText.match(/"quotaResetDelay"\s*:\s*"([^"]+)"/);
@@ -15353,6 +15608,9 @@ module.exports = {
   parseGoDurationMs,
   formatQuotaDuration,
   parseQuotaResetInfo,
+  SHORT_MODEL_RATE_LIMIT_MAX_MS,
+  SHORT_RATE_LIMIT_MAX_RETRIES,
+  computeShortRateLimitBackoffMs,
   resolveNativeRequestModel,
   DEFAULT_SWARM_MAX_FANOUT,
   MIN_SWARM_MAX_FANOUT,
