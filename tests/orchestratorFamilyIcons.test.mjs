@@ -497,3 +497,306 @@ test("Orchestrator row hides leftover icon-only wrapper and aligns flush with no
     "live.css must match native 4px right padding on [data-testid='model-selector-trigger']"
   );
 });
+
+test("AI Studio uses GEMINI_LOGO_SVG as a single submenu row without persona badge or raw IDs", () => {
+  const providerGroupMatches = LIVE_SRC.match(/\["aistudio",\s*"AI Studio",\s*[^\]]+\]/g) || [];
+  assert.equal(providerGroupMatches.length, 1, "AI Studio must appear exactly once in providerGroups");
+  assert.equal(
+    providerGroupMatches[0],
+    '["aistudio", "AI Studio", GEMINI_LOGO_SVG]',
+    "AI Studio provider row must use GEMINI_LOGO_SVG"
+  );
+  assert.match(
+    LIVE_SRC,
+    /if\s*\(pid === "aistudio"\)\s*\{\s*listEl\.appendChild\(buildProviderFamilyRow\(pid,\s*title,\s*pModels,\s*pLogo\)\);\s*continue;\s*\}/,
+    "AI Studio must render via buildProviderFamilyRow as its own submenu"
+  );
+  assert.match(
+    LIVE_SRC,
+    /\["aistudio",\s*GEMINI_LOGO_SVG\]/,
+    "openKaliBaseModelFlyout must also use GEMINI_LOGO_SVG for aistudio"
+  );
+  assert.doesNotMatch(
+    LIVE_SRC,
+    /\["aistudio",\s*"AI Studio",\s*AISTUDIO_LOGO_SVG\]|\["aistudio",\s*AISTUDIO_LOGO_SVG\]/,
+    "AI Studio picker rows must not use the old 2-stop AISTUDIO_LOGO_SVG"
+  );
+  assert.match(
+    LIVE_SRC,
+    /flyEl\.setAttribute\("aria-label",\s*`\$\{title \|\| providerId\} models`\)/,
+    "provider family flyout must use the display title in aria-label"
+  );
+  assert.match(
+    LIVE_SRC,
+    /hideNewBadge:\s*providerId === "opencode" \|\| providerId === "aistudio"/,
+    "AI Studio submenu rows must hide the persona New badge"
+  );
+  assert.match(
+    LIVE_SRC,
+    /row\.setAttribute\("aria-expanded",\s*"false"\);[\s\S]{0,800}data-agy-provider-family|data-agy-provider-family[\s\S]{0,200}row\.setAttribute\("aria-expanded",\s*"false"\);/,
+    "provider family row must initialize aria-expanded='false'"
+  );
+  assert.match(
+    LIVE_SRC,
+    /const activateRow = async \(ev\) => \{[\s\S]{0,200}const rootPop = activeKaliFlyout\?\.popEl \|\| popEl;[\s\S]{0,120}closeAllModelFlyouts\(\);[\s\S]*?clickNonOrchestratorSelectFallback\(rootPop\);/,
+    "activateRow must capture rootPop before closeAllModelFlyouts so selecting inside a submenu closes the root picker"
+  );
+  assert.match(
+    LIVE_SRC,
+    /const formatProviderModelLabel = \(providerId, m\) => \{[\s\S]{0,260}humanizeModelId\(providerId, rawId \|\| explicit\)/,
+    "provider family submenu must humanize raw IDs when label is missing or equals id"
+  );
+});
+
+test("handleAiStudioProxyRequest applies thinkingLevel and normalizes streamed tool call args", async () => {
+  const personaMod = await import("../patches/antigravity/personaMod.js");
+  const seenBodies = [];
+  const makeMockRes = () => {
+    const chunks = [];
+    return {
+      statusCode: 0,
+      headersSent: false,
+      writableEnded: false,
+      destroyed: false,
+      chunks,
+      writeHead(code) {
+        this.statusCode = code;
+        this.headersSent = true;
+      },
+      write(chunk) {
+        chunks.push(String(chunk));
+      },
+      end(chunk) {
+        if (chunk !== undefined) chunks.push(String(chunk));
+        this.writableEnded = true;
+      },
+    };
+  };
+
+  // Non-streaming: pro omits thinkingBudget: 0; high sets 16384.
+  const resProOff = makeMockRes();
+  await personaMod.handleAiStudioProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqObj: {
+      request: {
+        contents: [{ role: "user", parts: [{ text: "hi" }] }],
+        tools: [
+          {
+            functionDeclarations: [
+              {
+                name: "run_cmd",
+                parameters: { type: "OBJECT", properties: { command: { type: "STRING" } }, required: ["command"] },
+              },
+            ],
+          },
+        ],
+      },
+    },
+    modelId: "gemini-2.5-pro",
+    apiKey: "AIzaTest",
+    thinkingLevel: "off",
+    res: resProOff,
+    fetchImpl: async (_url, opts) => {
+      seenBodies.push(JSON.parse(opts.body));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [{ content: { parts: [{ functionCall: { name: "run_cmd", args: { command: "ls" } } }] } }],
+        }),
+      };
+    },
+  });
+  assert.equal(resProOff.statusCode, 200);
+  assert.equal(seenBodies[0].generationConfig?.thinkingConfig, undefined, "gemini-2.5-pro must not receive thinkingBudget: 0");
+
+  // SSE streaming: high sets thinkingBudget 16384 and tool call chunks flow cleanly.
+  const resStream = makeMockRes();
+  const sseBody =
+    'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"run_cmd","args":{"command":"pwd"}}}]}}]}\n\n';
+  await personaMod.handleAiStudioProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent?alt=sse",
+    reqObj: {
+      request: {
+        contents: [{ role: "user", parts: [{ text: "pwd" }] }],
+        tools: [
+          {
+            functionDeclarations: [
+              {
+                name: "run_cmd",
+                parameters: { type: "OBJECT", properties: { command: { type: "STRING" } }, required: ["command"] },
+              },
+            ],
+          },
+        ],
+      },
+    },
+    modelId: "gemini-2.5-pro",
+    apiKey: "AIzaTest",
+    thinkingLevel: "high",
+    res: resStream,
+    fetchImpl: async (_url, opts) => {
+      seenBodies.push(JSON.parse(opts.body));
+      return {
+        ok: true,
+        status: 200,
+        text: async () => sseBody,
+      };
+    },
+  });
+  assert.equal(resStream.statusCode, 200);
+  assert.equal(seenBodies[1].generationConfig?.thinkingConfig?.thinkingBudget, 16384);
+  const outSse = resStream.chunks.join("");
+  assert.match(outSse, /"functionCall":\{"name":"run_cmd","args":\{"command":"pwd"\}\}/);
+});
+
+test("AI Studio provider family row renders Gemini icon and opens nested submenu DOM without empty flyout", () => {
+  const logoApi = createLogoHarness();
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      className: "",
+      textContent: "",
+      innerHTML: "",
+      type: "",
+      style: { cssText: "", maxHeight: "", zIndex: "" },
+      children: [],
+      isConnected: true,
+      parentElement: null,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(child) {
+        child.parentElement = el;
+        el.children.push(child);
+        return child;
+      },
+      remove() {
+        el.isConnected = false;
+        if (el.parentElement) {
+          el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+        }
+      },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      removeEventListener(ev, fn) {
+        const arr = listeners.get(ev);
+        if (arr) listeners.set(ev, arr.filter((f) => f !== fn));
+      },
+      dispatchEvent(ev) {
+        const arr = listeners.get(ev.type) || [];
+        for (const fn of arr) fn(ev);
+      },
+    };
+    return el;
+  };
+
+  const startIdx = LIVE_SRC.indexOf("      const formatProviderModelLabel = (providerId, m) => {");
+  const endIdx = LIVE_SRC.indexOf("      if (catalog.length > 0) {", startIdx);
+  assert.ok(startIdx >= 0 && endIdx > startIdx, "Could not locate provider family submenu helpers in live.js");
+  const snippet = LIVE_SRC.slice(startIdx, endIdx);
+
+  const body = makeEl("body");
+  const doc = {
+    body,
+    createElement: makeEl,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const pop = makeEl("div");
+  body.appendChild(pop);
+
+  const savedPatches = [];
+  const optionCalls = [];
+  const ctx = vm.createContext({
+    document: doc,
+    KeyboardEvent: class { constructor(type, opts = {}) { this.type = type; Object.assign(this, opts); } },
+    Date,
+    Array,
+    String,
+    Object,
+    console,
+    activeKaliFlyout: null,
+    highlightPersonaRows: true,
+    activeVariant: "",
+    isOrchestratorSubmenu: false,
+    cachedPersonaState: {},
+    CHECK_ICON_SVG: "<svg data-check></svg>",
+    RIGHT_CHEVRON_SVG: "<svg data-chev></svg>",
+    GEMINI_LOGO_SVG: logoApi.GEMINI_LOGO_SVG,
+    pop,
+    uniqueLogoSvg: (s) => s,
+    pickModelLogoSvg: logoApi.pickModelLogoSvg,
+    humanizeModelId: (_pid, id) => id.split("-").map((p) => (p ? p[0].toUpperCase() + p.slice(1) : p)).join(" "),
+    closeAllModelFlyouts() {
+      if (ctx.activeKaliFlyout?.el?.isConnected) ctx.activeKaliFlyout.el.remove();
+      ctx.activeKaliFlyout = null;
+    },
+    clearKaliFlyoutCloseTimer() {},
+    clearEffortFlyoutCloseTimer() {},
+    scheduleCloseKaliFlyout() {},
+    positionEffortFlyout() {},
+    attachFlyoutLeaveGuards: () => () => {},
+    getActiveThinkingLevel: () => "medium",
+    savePersonaConfigPatch: async (patch) => { savedPatches.push(patch); },
+    syncComposerModelTriggerLabel() {},
+    clickOrchestratorSelectFallback() {},
+    clickNonOrchestratorSelectFallback() {},
+    buildOptionRow(targetId, label, isActive, logoSvg, _isOrch, _parentPop, _sub, _hasFly, _extra, opts) {
+      optionCalls.push({ targetId, label, isActive, logoSvg, opts });
+      const b = makeEl("button");
+      b.setAttribute("role", "menuitem");
+      b.setAttribute("data-target-id", targetId);
+      b.textContent = label;
+      b.innerHTML = logoSvg;
+      return b;
+    },
+  });
+
+  const api = vm.runInContext(
+    `(() => {\n${snippet}\nreturn { formatProviderModelLabel, openProviderFamilyFlyout, buildProviderFamilyRow };\n})()`,
+    ctx
+  );
+
+  const models = [
+    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+    { id: "gemini-2.5-flash" },
+    { id: "gemini-2.5-flash-lite", name: "gemini-2.5-flash-lite" },
+  ];
+  const row = api.buildProviderFamilyRow("aistudio", "AI Studio", models, logoApi.GEMINI_LOGO_SVG);
+  assert.equal(row.getAttribute("role"), "menuitem");
+  assert.equal(row.getAttribute("data-agy-provider-family"), "aistudio");
+  assert.equal(row.getAttribute("aria-haspopup"), "menu");
+  assert.equal(row.getAttribute("aria-expanded"), "false");
+  assert.match(row.children[0].children[0].innerHTML, /data-agy-model-logo="gemini"/);
+  assert.match(row.children[0].children[0].innerHTML, /#EA4335/);
+  assert.match(row.children[0].children[0].innerHTML, /#FBBC04/);
+  assert.match(row.children[0].children[0].innerHTML, /#34A853/);
+  assert.match(row.children[0].children[0].innerHTML, /#4285F4/);
+
+  // Empty models must not append an empty flyout.
+  api.openProviderFamilyFlyout(row, "aistudio", "AI Studio", [], logoApi.GEMINI_LOGO_SVG, pop);
+  assert.equal(body.children.length, 1);
+
+  // Hovering opens the nested submenu with humanized labels, Gemini icons, and hideNewBadge: true.
+  row.dispatchEvent({ type: "mouseenter" });
+  assert.equal(row.getAttribute("aria-expanded"), "true");
+  assert.equal(body.children.length, 2);
+  const flyEl = body.children[1];
+  assert.equal(flyEl.getAttribute("role"), "menu");
+  assert.equal(flyEl.getAttribute("data-agy-provider-flyout"), "aistudio");
+  assert.equal(flyEl.getAttribute("aria-label"), "AI Studio models");
+  assert.equal(flyEl.children.length, 3);
+  assert.deepEqual(
+    optionCalls.map((c) => c.label),
+    ["Gemini 2.5 Pro", "Gemini 2.5 Flash", "Gemini 2.5 Flash Lite"]
+  );
+  for (const call of optionCalls) {
+    assert.equal(call.opts?.hideNewBadge, true);
+    assert.match(call.logoSvg, /data-agy-model-logo="gemini"/);
+  }
+});

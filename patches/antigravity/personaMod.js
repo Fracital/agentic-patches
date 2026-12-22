@@ -7997,6 +7997,7 @@ async function handleAiStudioProxyRequest({
   persona,
   modelId,
   apiKey = "",
+  thinkingLevel = "",
   req = null,
   res,
   fetchImpl = fetch,
@@ -8041,6 +8042,43 @@ async function handleAiStudioProxyRequest({
     payload.contents = toolCompat.reconcileGeminiToolTurns(payload.contents);
     payload.contents = toolCompat.sanitizeGeminiThoughtSignatures(payload.contents).contents;
   }
+  const normalizedThinking = normalizeThinkingLevel(thinkingLevel);
+  if (
+    normalizedThinking &&
+    /2\.5|3|thinking/i.test(resolvedModelId) &&
+    !(payload.generationConfig && payload.generationConfig.thinkingConfig)
+  ) {
+    const budgetMap = {
+      off: 0,
+      low: 1024,
+      medium: 4096,
+      high: 16384,
+      max: 24576,
+    };
+    const rawBudget = Object.prototype.hasOwnProperty.call(budgetMap, normalizedThinking)
+      ? budgetMap[normalizedThinking]
+      : null;
+    if (rawBudget !== null && !(rawBudget === 0 && /gemini-2\.5-pro/i.test(resolvedModelId))) {
+      payload.generationConfig = {
+        ...(payload.generationConfig && typeof payload.generationConfig === "object" ? payload.generationConfig : {}),
+        thinkingConfig: { thinkingBudget: rawBudget },
+      };
+    }
+  }
+  const schemaMap = new Map(extractGeminiTools(rawTarget).map((t) => [t.name, t.parameters]));
+  const normalizeCandidateToolCalls = (candidates) => {
+    if (!Array.isArray(candidates) || schemaMap.size === 0) return;
+    for (const cand of candidates) {
+      const candParts = cand?.content?.parts;
+      if (!Array.isArray(candParts)) continue;
+      for (const part of candParts) {
+        const fc = part?.functionCall || part?.function_call;
+        if (fc && fc.name && fc.args && typeof fc.args === "object") {
+          fc.args = normalizeOutgoingToolArgs(fc.name, fc.name, fc.args, schemaMap);
+        }
+      }
+    }
+  };
 
   const abortController = typeof AbortController === "function" ? new AbortController() : null;
   let clientAborted = false;
@@ -8146,19 +8184,7 @@ async function handleAiStudioProxyRequest({
       if (wrapped.response && !wrapped.response.modelVersion) {
         wrapped.response.modelVersion = resolvedModelId;
       }
-      if (Array.isArray(wrapped.response?.candidates)) {
-        const schemaMap = new Map(extractGeminiTools(rawTarget).map((t) => [t.name, t.parameters]));
-        for (const cand of wrapped.response.candidates) {
-          const candParts = cand?.content?.parts;
-          if (!Array.isArray(candParts)) continue;
-          for (const part of candParts) {
-            const fc = part?.functionCall || part?.function_call;
-            if (fc && fc.name && fc.args && typeof fc.args === "object") {
-              fc.args = normalizeOutgoingToolArgs(fc.name, fc.name, fc.args, schemaMap);
-            }
-          }
-        }
-      }
+      normalizeCandidateToolCalls(wrapped.response?.candidates);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(wrapped));
       return { statusCode: 200, modelVersion: wrapped.response?.modelVersion || resolvedModelId };
@@ -8209,6 +8235,7 @@ async function handleAiStudioProxyRequest({
     if (wrapped.response && !wrapped.response.modelVersion) {
       wrapped.response.modelVersion = resolvedModelId;
     }
+    normalizeCandidateToolCalls(wrapped.response?.candidates);
     res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
   };
   try {

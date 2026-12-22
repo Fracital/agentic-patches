@@ -125,14 +125,18 @@ test("accountProxy.js guards statusSeq, unlocked fallback, cache invalidation ge
     lockEnabled: false,
   };
   let statusCode = 0;
+  let bodyBuf = Buffer.alloc(0);
   const fakeRes = {
     writeHead(code) {
       statusCode = code;
     },
-    end() {},
+    end(chunk) {
+      if (chunk) bodyBuf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+    },
   };
   mgr.respondAccountUnavailable({ url: "/v1internal:fetchAvailableModels" }, fakeRes);
-  assert.equal(statusCode, 429);
+  assert.equal(statusCode, 200);
+  assert.deepEqual(JSON.parse(bodyBuf.toString("utf8")), { models: {} });
 
   // 3. invalidateAvailableModelsCache bumps generation and clears in-flight pointers.
   const gen0 = mgr.availableModelsGen;

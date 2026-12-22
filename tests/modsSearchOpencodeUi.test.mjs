@@ -745,6 +745,7 @@ test("only ticked OpenCode models appear in main picker and Kali sub-model picke
       const getPersonaChosenBase = (st, pid) => st?.personaBaseModels?.[pid] || "minimax:minimax-m3.1-flash";
       const getPersonaBaseLabel = (_st, base) => base;
       const clickOrchestratorSelectFallback = () => {};
+      const clickNonOrchestratorSelectFallback = () => {};
       const syncComposerModelTriggerLabel = () => {
         labelSyncs.push(cachedPersonaState.activeVariantId);
       };
@@ -1075,6 +1076,7 @@ test("clicking Kali chevron opens base-model flyout without closing menu", async
       const getPersonaChosenBase = () => "minimax:minimax-m3.1-flash";
       const getPersonaBaseLabel = (_st, base) => base;
       const clickOrchestratorSelectFallback = () => {};
+      const clickNonOrchestratorSelectFallback = () => {};
       const syncComposerModelTriggerLabel = () => {};
       const savePersonaConfigPatch = async () => cachedPersonaState;
       ${getCatFn}

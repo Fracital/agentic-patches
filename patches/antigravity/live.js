@@ -7787,7 +7787,7 @@
     if (pid === "kali" || /^kali(?:\b|[-_@])/i.test(mid) || /^persona:kali/i.test(mid)) return "kali";
     if (/deepseek/i.test(mid)) return "deepseek";
     if (/qwen/i.test(mid)) return "qwen";
-    if (/(?:^|[-_/:])glm(?:[-_0-9.]|$)|chatglm|zhipu/i.test(mid)) return "glm";
+    if (/(?:^|[\s\-_/:])glm(?:[\s\-_0-9.]|$)|chatglm|zhipu/i.test(mid)) return "glm";
     if (/mistral|codestral|mixtral|pixtral/i.test(mid)) return "mistral";
     if (/claude|sonnet|opus|haiku|anthropic/i.test(mid)) return "claude";
     if (/gemini|(?:^|[\s\-_/:])(?:neon|helium|carbon|hydrogen)(?:[\s\-_0-9.]|$)|aistudio/i.test(mid)) return "gemini";
@@ -9305,6 +9305,7 @@
       const activateRow = async (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        const rootPop = activeKaliFlyout?.popEl || popEl;
         closeAllModelFlyouts();
         const patch = extraPatch && typeof extraPatch === "object"
           ? { ...extraPatch, activeVariantId: targetId }
@@ -9327,13 +9328,13 @@
         syncComposerModelTriggerLabel();
         suppressNativePersonaClearUntil = Date.now() + 1200;
         if (isOrchestratorSubmenu) {
-          clickOrchestratorSelectFallback(popEl);
+          clickOrchestratorSelectFallback(rootPop);
         } else {
-          clickNonOrchestratorSelectFallback(popEl);
+          clickNonOrchestratorSelectFallback(rootPop);
         }
-        if (popEl && popEl.isConnected) {
+        if (rootPop && rootPop.isConnected) {
           try {
-            popEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            rootPop.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
           } catch {}
         }
       };
@@ -9479,7 +9480,14 @@
         });
       };
 
-      const openProviderFamilyFlyout = (anchorEl, providerId, models, logoSvg, popEl) => {
+      const formatProviderModelLabel = (providerId, m) => {
+        const explicit = String(m?.displayName || m?.label || m?.name || "").trim();
+        const rawId = String(m?.id || m?.key || "").trim();
+        if (explicit && explicit !== rawId) return explicit;
+        return humanizeModelId(providerId, rawId || explicit);
+      };
+
+      const openProviderFamilyFlyout = (anchorEl, providerId, title, models, logoSvg, popEl) => {
         if (activeKaliFlyout?.row === anchorEl && activeKaliFlyout.el?.isConnected) {
           clearKaliFlyoutCloseTimer();
           positionEffortFlyout(activeKaliFlyout.el, anchorEl, popEl);
@@ -9489,7 +9497,7 @@
         if (!popEl || !popEl.isConnected || !Array.isArray(models) || models.length === 0) return;
         const flyEl = document.createElement("div");
         flyEl.setAttribute("role", "menu");
-        flyEl.setAttribute("aria-label", `${providerId} models`);
+        flyEl.setAttribute("aria-label", `${title || providerId} models`);
         flyEl.setAttribute("data-agy-provider-flyout", providerId);
         flyEl.className =
           "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px agy-effort-flyout";
@@ -9501,7 +9509,7 @@
           flyEl.appendChild(
             buildOptionRow(
               targetId,
-              m.label || m.name || m.id,
+              formatProviderModelLabel(providerId, m),
               isActive,
               pickModelLogoSvg(providerId, m.id, logoSvg),
               isOrchestratorSubmenu,
@@ -9509,7 +9517,7 @@
               "",
               false,
               null,
-              { hideNewBadge: providerId === "opencode" }
+              { hideNewBadge: providerId === "opencode" || providerId === "aistudio" }
             )
           );
         }
@@ -9564,6 +9572,7 @@
         row.setAttribute("data-agy-provider-family", providerId);
         row.setAttribute("aria-selected", isFamilyActive ? "true" : "false");
         row.setAttribute("aria-haspopup", "menu");
+        row.setAttribute("aria-expanded", "false");
         row.className =
           "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground" +
           (isFamilyActive ? " bg-secondary text-foreground" : "");
@@ -9582,7 +9591,7 @@
         if (isFamilyActive && activeModel) {
           const subLbl = document.createElement("span");
           subLbl.className = "truncate text-sm opacity-70";
-          subLbl.textContent = activeModel.label || activeModel.id;
+          subLbl.textContent = formatProviderModelLabel(providerId, activeModel);
           left.appendChild(subLbl);
         }
         row.appendChild(left);
@@ -9608,14 +9617,14 @@
 
         row.addEventListener("mouseenter", () => {
           clearKaliFlyoutCloseTimer();
-          openProviderFamilyFlyout(row, providerId, models, logoSvg, pop);
+          openProviderFamilyFlyout(row, providerId, title, models, logoSvg, pop);
         });
         row.addEventListener("mouseleave", () => scheduleCloseKaliFlyout());
-        row.addEventListener("focus", () => openProviderFamilyFlyout(row, providerId, models, logoSvg, pop));
+        row.addEventListener("focus", () => openProviderFamilyFlyout(row, providerId, title, models, logoSvg, pop));
         row.addEventListener("keydown", (ev) => {
           if (ev.key === "ArrowRight") {
             ev.preventDefault();
-            openProviderFamilyFlyout(row, providerId, models, logoSvg, pop);
+            openProviderFamilyFlyout(row, providerId, title, models, logoSvg, pop);
           }
         });
         row.addEventListener("click", async (ev) => {
@@ -9630,6 +9639,11 @@
             clickOrchestratorSelectFallback(pop);
           } else {
             clickNonOrchestratorSelectFallback(pop);
+          }
+          if (pop && pop.isConnected) {
+            try {
+              pop.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            } catch {}
           }
         });
         return row;
@@ -9648,13 +9662,17 @@
       const providerGroups = [
         ["claude", "Claude", CLAUDE_LOGO_SVG],
         ["chatgpt", "ChatGPT", OPENAI_LOGO_SVG],
-        ["aistudio", "AI Studio", AISTUDIO_LOGO_SVG],
+        ["aistudio", "AI Studio", GEMINI_LOGO_SVG],
         ["opencode", "OpenCode", OPENCODE_LOGO_SVG],
         ["freebuff", "Freebuff", FREEBUFF_LOGO_SVG],
       ];
       for (const [pid, title, pLogo] of providerGroups) {
         let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
         if (pModels.length === 0) continue;
+        if (pid === "aistudio") {
+          listEl.appendChild(buildProviderFamilyRow(pid, title, pModels, pLogo));
+          continue;
+        }
         if (pid === "opencode" || pid === "freebuff") {
           for (const m of pModels) {
             const targetId = `raw@${pid}:${m.id}`;
@@ -9714,7 +9732,7 @@
         const flyoutProviders = [
           ["claude", CLAUDE_LOGO_SVG],
           ["chatgpt", OPENAI_LOGO_SVG],
-          ["aistudio", AISTUDIO_LOGO_SVG],
+          ["aistudio", GEMINI_LOGO_SVG],
           ["opencode", OPENCODE_LOGO_SVG],
           ["freebuff", FREEBUFF_LOGO_SVG],
         ];
