@@ -9109,7 +9109,7 @@ class AccountProxyManager {
                 conversationId,
                 req,
                 res,
-                skipWriteOnStatus: [401, 402, 403, 409, 429, 500, 502, 503, 504],
+                skipWriteOnStatus: [401, 402, 403, 409, 410, 429, 500, 502, 503, 504],
                 attempt: 1,
                 onDebugError: this.makeDebugErrorEmitter({
                   conversationId,

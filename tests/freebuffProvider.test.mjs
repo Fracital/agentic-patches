@@ -99,11 +99,18 @@ test("Freebuff Ed25519 device signing, exact CLI headers, and 409 stale retry", 
           { status: 200 }
         );
       }
+      if (url.endsWith(freebuff.FREEBUFF_AGENT_RUNS_PATH)) {
+        const parsed = JSON.parse(body);
+        assert.equal(parsed.action, "START");
+        assert.equal(parsed.agentId, "base2-free");
+        assert.equal(headers.Authorization, "Bearer fb-test-token");
+        return new Response(JSON.stringify({ runId: "srv-run-1", success: true }), { status: 200 });
+      }
       if (url.endsWith(freebuff.FREEBUFF_CHAT_COMPLETIONS_PATH)) {
         completionCallCount += 1;
         const parsed = JSON.parse(body);
         assert.equal(parsed.codebuff_metadata?.cost_mode, "free");
-        assert.ok(parsed.codebuff_metadata?.run_id);
+        assert.equal(parsed.codebuff_metadata?.run_id, "srv-run-1");
         assert.ok(parsed.codebuff_metadata?.client_id);
         assert.equal(headers[freebuff.FREEBUFF_CLIENT_HEADER], "cli");
         assert.equal(headers[freebuff.FREEBUFF_CLIENT_VERSION_HEADER], freebuff.FREEBUFF_CLI_VERSION);
@@ -496,4 +503,64 @@ test("handleFreebuffProxyRequest translates Gemini to OpenAI SSE and supports sk
   assert.equal(outSkip.retryable, true);
   assert.equal(resSkip.headersSent, false);
   assert.equal(resSkip.writableEnded, false);
+});
+
+test("Freebuff mints server-side runId via /api/v1/agent-runs and retries once on 400 runId Not Found", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-runid-"));
+  try {
+    let runCalls = 0;
+    let completionCalls = 0;
+    const seenRunIds = [];
+    const mockFetch = async (url, init = {}) => {
+      if (url.endsWith(freebuff.FREEBUFF_MODEL_CATALOG_PATH)) {
+        return new Response(
+          JSON.stringify({
+            fetchId: "fetch-run",
+            rows: [{ key: "m-ds-fast", handle: "fbm1.ds-fast", displayName: "DeepSeek V4.1 Flash Fast", availability: "always", premium: false }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_DEVICE_KEYS_PATH)) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith(freebuff.FREEBUFF_SESSION_ADMISSION_PATH)) {
+        return new Response(
+          JSON.stringify({ instanceId: "cli:run-inst-1", expiresAt: new Date(Date.now() + 600_000).toISOString() }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_AGENT_RUNS_PATH)) {
+        runCalls += 1;
+        return new Response(JSON.stringify({ runId: `srv-run-${runCalls}`, success: true }), { status: 200 });
+      }
+      if (url.endsWith(freebuff.FREEBUFF_CHAT_COMPLETIONS_PATH)) {
+        completionCalls += 1;
+        const body = JSON.parse(init.body || "{}");
+        seenRunIds.push(body.codebuff_metadata?.run_id);
+        if (completionCalls === 1) {
+          return new Response(JSON.stringify({ message: `runId Not Found: ${body.codebuff_metadata?.run_id}` }), { status: 400 });
+        }
+        return new Response(JSON.stringify({ id: "ok-1", choices: [] }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    };
+    const mgr = freebuff.createFreebuffProviderManager({
+      storePath: path.join(dir, "freebuff-accounts.json"),
+      deviceKeyPath: path.join(dir, "freebuff-device-key.json"),
+      fetchImpl: mockFetch,
+    });
+    mgr.addAccount({ apiKey: "tok-run", userId: "u-run", label: "Run" });
+    await mgr.refreshCatalog();
+    const { response } = await mgr.fetchChatCompletion(
+      { model: "m-ds-fast", messages: [{ role: "user", content: "hi" }], stream: false },
+      { modelKey: "m-ds-fast" }
+    );
+    assert.equal(response.status, 200);
+    assert.equal(runCalls, 2);
+    assert.equal(completionCalls, 2);
+    assert.deepEqual(seenRunIds, ["srv-run-1", "srv-run-2"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

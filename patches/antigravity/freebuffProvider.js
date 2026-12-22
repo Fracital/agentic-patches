@@ -10,6 +10,7 @@ const FREEBUFF_MODEL_CATALOG_PATH = "/api/v1/freebuff/models";
 const FREEBUFF_DEVICE_KEYS_PATH = "/api/v1/freebuff/device-keys";
 const FREEBUFF_SESSION_ADMISSION_PATH = "/api/v1/freebuff/session/admission";
 const FREEBUFF_SESSION_PATH = "/api/v1/freebuff/session";
+const FREEBUFF_AGENT_RUNS_PATH = "/api/v1/agent-runs";
 const FREEBUFF_CHAT_COMPLETIONS_PATH = "/api/v1/chat/completions";
 const FREEBUFF_LOGIN_CODE_PATH = "/api/auth/cli/code";
 const FREEBUFF_LOGIN_STATUS_PATH = "/api/auth/cli/status";
@@ -32,7 +33,7 @@ const FREEBUFF_WALLET_SPEND_LIMIT_HEADER = "x-freebuff-wallet-spend-limit";
 const FREEBUFF_DESKTOP_ATTEMPT_HEADER = "x-freebuff-desktop-attempt-id";
 const FREEBUFF_CLI_CLAIM_PREFIX = "cli:";
 const FREEBUFF_CATALOG_CLIENT_CLI = "cli";
-const FREEBUFF_CLI_VERSION = "1.0.0";
+const FREEBUFF_CLI_VERSION = "0.2.39";
 const FREEBUFF_CATALOG_STALE_ERROR = "freebuff_catalog_stale";
 
 // Compiled fallback rows mirror common/src/constants/freebuff-models.ts so the
@@ -486,6 +487,8 @@ function createFreebuffProviderManager({
   const catalogCacheByAccount = new Map();
   const activeSessions = new Map();
   const inFlightSessions = new Map();
+  const activeRuns = new Map();
+  const inFlightRuns = new Map();
   let activeLogin = null;
 
   function readStore() {
@@ -871,6 +874,66 @@ function createFreebuffProviderManager({
     }
   }
 
+  async function ensureAgentRun(acct, { forceRefresh = false } = {}) {
+    const runKey = acct.id;
+    const existing = activeRuns.get(runKey);
+    if (existing && !forceRefresh && existing.expiresAtMs > now() + 60_000) {
+      return existing;
+    }
+    if (!forceRefresh && inFlightRuns.has(runKey)) {
+      return inFlightRuns.get(runKey);
+    }
+    const work = (async () => {
+      const baseUrl = normalizeBaseUrl(acct.baseUrl);
+      const url = `${baseUrl}${FREEBUFF_AGENT_RUNS_PATH}`;
+      const resp = await fetchImpl(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${acct.apiKey}`,
+          "Content-Type": "application/json",
+          [FREEBUFF_CLIENT_HEADER]: FREEBUFF_CATALOG_CLIENT_CLI,
+          [FREEBUFF_CLIENT_VERSION_HEADER]: FREEBUFF_CLI_VERSION,
+          [FREEBUFF_CLIENT_ENV_HEADER]: buildFreebuffEnvHeader(),
+        },
+        body: JSON.stringify({
+          action: "START",
+          agentId: "base2-free",
+          ancestorRunIds: [],
+        }),
+      });
+      const text = await resp.text().catch(() => "");
+      let json = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch {}
+      if (!resp.ok || !json?.runId) {
+        const err = new Error(
+          json?.message || json?.error || `Freebuff startAgentRun failed (HTTP ${resp.status})`
+        );
+        err.statusCode = resp.status || 502;
+        err.code = json?.error || "FREEBUFF_AGENT_RUN_FAILED";
+        err.detail = text;
+        throw err;
+      }
+      const run = {
+        runId: String(json.runId),
+        expiresAtMs: now() + 45 * 60_000,
+      };
+      activeRuns.set(runKey, run);
+      return run;
+    })();
+    if (!forceRefresh) {
+      inFlightRuns.set(runKey, work);
+    }
+    try {
+      return await work;
+    } finally {
+      if (inFlightRuns.get(runKey) === work) {
+        inFlightRuns.delete(runKey);
+      }
+    }
+  }
+
   async function fetchChatCompletion(openAiBody, { accountId = "", modelKey = "", retryOnStale = true, signal = null } = {}) {
     const acct = getRawAccount(accountId);
     if (!acct) {
@@ -884,6 +947,10 @@ function createFreebuffProviderManager({
     const cleanBody = { ...(openAiBody && typeof openAiBody === "object" ? openAiBody : {}) };
     delete cleanBody.__toolNameMap;
     delete cleanBody.__toolSchemas;
+    const suppliedRunId = cleanBody?.codebuff_metadata?.run_id
+      ? String(cleanBody.codebuff_metadata.run_id).trim()
+      : "";
+    const resolvedRunId = suppliedRunId || (await ensureAgentRun(acct)).runId;
     const payloadObj = {
       ...cleanBody,
       model: session.handle,
@@ -891,9 +958,10 @@ function createFreebuffProviderManager({
         ...(cleanBody?.codebuff_metadata && typeof cleanBody.codebuff_metadata === "object"
           ? cleanBody.codebuff_metadata
           : {}),
-        run_id: crypto.randomUUID(),
+        run_id: resolvedRunId,
         client_id: session.instanceId,
         cost_mode: "free",
+        freebuff_client_env: buildFreebuffEnvHeader(),
       },
     };
     const serializedBody = JSON.stringify(payloadObj);
@@ -929,6 +997,19 @@ function createFreebuffProviderManager({
       if (text.includes(FREEBUFF_CATALOG_STALE_ERROR)) {
         await refreshCatalog(acct.id);
         activeSessions.delete(`${acct.id}|${targetKey}`);
+        return fetchChatCompletion(openAiBody, {
+          accountId: acct.id,
+          modelKey: targetKey,
+          retryOnStale: false,
+          signal,
+        });
+      }
+    }
+    if (resp.status === 400 && retryOnStale && !suppliedRunId) {
+      const text = await resp.clone().text().catch(() => "");
+      if (/runId\s+Not\s+Found/i.test(text)) {
+        activeRuns.delete(acct.id);
+        await ensureAgentRun(acct, { forceRefresh: true });
         return fetchChatCompletion(openAiBody, {
           accountId: acct.id,
           modelKey: targetKey,
@@ -1072,6 +1153,7 @@ function createFreebuffProviderManager({
     getHandleForModel,
     refreshCatalog,
     ensureSession,
+    ensureAgentRun,
     fetchChatCompletion,
     startBrowserLogin,
     pollBrowserLogin,
@@ -1088,6 +1170,7 @@ module.exports = {
   FREEBUFF_DEVICE_KEYS_PATH,
   FREEBUFF_SESSION_ADMISSION_PATH,
   FREEBUFF_SESSION_PATH,
+  FREEBUFF_AGENT_RUNS_PATH,
   FREEBUFF_CHAT_COMPLETIONS_PATH,
   FREEBUFF_LOGIN_CODE_PATH,
   FREEBUFF_LOGIN_STATUS_PATH,
