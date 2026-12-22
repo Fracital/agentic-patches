@@ -363,21 +363,79 @@ function readFreebuffKeychainToken(credentialsPath, execFileSyncImpl = execFileS
   }
 }
 
+function getFreebuffCliCredentialsCandidates(credPath = null) {
+  if (credPath) return [credPath];
+  const home = os.homedir();
+  return [
+    process.env.FREEBUFF_CONFIG_DIR
+      ? path.join(process.env.FREEBUFF_CONFIG_DIR, "credentials.json")
+      : null,
+    path.join(home, ".config", "manicode", "credentials.json"),
+    path.join(home, ".config", "freebuff", "credentials.json"),
+    path.join(home, ".config", "codebuff", "credentials.json"),
+  ].filter(Boolean);
+}
+
+function clearFreebuffCliCredentials(
+  { id = "", apiKey = "", userId = "", email = "", makeId = null } = {},
+  credPath = null
+) {
+  const targetId = String(id || "").trim();
+  const targetKey = String(apiKey || "").trim();
+  const targetUserId = String(userId || "").trim().toLowerCase();
+  const targetEmail = String(email || "").trim().toLowerCase();
+  if (!targetId && !targetKey && !targetUserId && !targetEmail) {
+    return { removed: false, modifiedFiles: [] };
+  }
+  const matchesEntry = (entry) => {
+    if (!entry || typeof entry !== "object") return false;
+    const entryKey = typeof entry.authToken === "string" ? entry.authToken.trim() : "";
+    const entryId = String(entry.id || "").trim();
+    const entryEmail = String(entry.email || "").trim();
+    if (!entryKey && entry.tokenStore !== "keychain") return false;
+    if (targetKey && entryKey && entryKey === targetKey) return true;
+    if (targetId && typeof makeId === "function" && makeId(entryKey, entryEmail, entryId) === targetId) {
+      return true;
+    }
+    if (targetUserId && entryId && entryId.toLowerCase() === targetUserId) return true;
+    if (targetEmail && entryEmail && entryEmail.toLowerCase() === targetEmail) return true;
+    return false;
+  };
+  const modifiedFiles = [];
+  for (const file of getFreebuffCliCredentialsCandidates(credPath)) {
+    const parsed = readJsonOrNull(file);
+    if (!parsed) continue;
+    let changed = false;
+    const next = { ...parsed };
+    if (typeof parsed.authToken === "string" && parsed.authToken.trim() && matchesEntry(parsed)) {
+      delete next.authToken;
+      delete next.id;
+      delete next.name;
+      delete next.email;
+      delete next.fingerprintId;
+      delete next.fingerprintHash;
+      delete next.tokenStore;
+      changed = true;
+    }
+    for (const [key, val] of Object.entries(parsed)) {
+      if (val && typeof val === "object" && matchesEntry(val)) {
+        delete next[key];
+        changed = true;
+      }
+    }
+    if (changed) {
+      writeJsonAtomic0600(file, next);
+      modifiedFiles.push(file);
+    }
+  }
+  return { removed: modifiedFiles.length > 0, modifiedFiles };
+}
+
 function readFreebuffCliCredentials(
   credPath = null,
   { resolveKeychain = true, execFileSyncImpl = execFileSync } = {}
 ) {
-  const home = os.homedir();
-  const candidates = credPath
-    ? [credPath]
-    : [
-        process.env.FREEBUFF_CONFIG_DIR
-          ? path.join(process.env.FREEBUFF_CONFIG_DIR, "credentials.json")
-          : null,
-        path.join(home, ".config", "manicode", "credentials.json"),
-        path.join(home, ".config", "freebuff", "credentials.json"),
-        path.join(home, ".config", "codebuff", "credentials.json"),
-      ].filter(Boolean);
+  const candidates = getFreebuffCliCredentialsCandidates(credPath);
 
   for (const file of candidates) {
     const parsed = readJsonOrNull(file);
@@ -1495,16 +1553,34 @@ function createFreebuffProviderManager({
   }
 
   function removeAccount(id) {
+    const targetId = String(id || "");
     const store = readStore();
-    store.accounts = store.accounts.filter((a) => a.id !== id);
-    if (store.activeId === id) {
+    const removedAcct = store.accounts.find((a) => a.id === targetId) || null;
+    store.accounts = store.accounts.filter((a) => a.id !== targetId);
+    if (store.activeId === targetId) {
       store.activeId = store.accounts[0]?.id || "";
     }
-    catalogCacheByAccount.delete(id);
-    usageCacheByAccount.delete(id);
-    lastGoodUsageByAccount.delete(id);
+    catalogCacheByAccount.delete(targetId);
+    usageCacheByAccount.delete(targetId);
+    lastGoodUsageByAccount.delete(targetId);
+    activeRuns.delete(targetId);
     for (const k of Array.from(activeSessions.keys())) {
-      if (k.startsWith(`${id}|`)) activeSessions.delete(k);
+      if (k.startsWith(`${targetId}|`)) activeSessions.delete(k);
+    }
+    if (targetId && canWriteDefaultCliStore) {
+      const cliCleared = clearFreebuffCliCredentials(
+        {
+          id: targetId,
+          apiKey: removedAcct?.apiKey || "",
+          userId: removedAcct?.userId || "",
+          email: removedAcct?.email || "",
+          makeId: makeAccountId,
+        },
+        effectiveCliCredentialsPath
+      );
+      if (cliCleared.removed) {
+        cachedCliProbeAtMs = 0;
+      }
     }
     writeStore(store);
     savePersistedState();
@@ -2091,6 +2167,7 @@ module.exports = {
   getDefaultFreebuffCliCredentialsPath,
   readFreebuffCliCredentials,
   writeFreebuffCliCredentials,
+  clearFreebuffCliCredentials,
   detectFreebuffCli,
   FreebuffDeviceSigner,
   createFreebuffProviderManager,

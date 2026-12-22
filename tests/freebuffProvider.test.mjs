@@ -1283,3 +1283,111 @@ test("Freebuff 403 banned/suspended is surfaced as Suspended (not Re-sign in) an
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Freebuff removeAccount clears matching CLI credentials so removed accounts stay gone", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-remove-"));
+  try {
+    const storePath = path.join(dir, "freebuff-accounts.json");
+    const deviceKeyPath = path.join(dir, "freebuff-device-key.json");
+    const statePath = path.join(dir, "freebuff-state.json");
+    const credPath = path.join(dir, "credentials.json");
+
+    // 1. CLI-only account (empty freebuff-accounts.json, entry only in credentials.json).
+    fs.writeFileSync(
+      credPath,
+      JSON.stringify({
+        default: {
+          id: "u-cli-only",
+          name: "CLI Only",
+          email: "clionly@example.com",
+          authToken: "tok-cli-only",
+        },
+        otherProfile: { keep: true },
+      }),
+      { mode: 0o600 }
+    );
+    const mgr1 = freebuff.createFreebuffProviderManager({
+      storePath,
+      deviceKeyPath,
+      statePath,
+      cliCredentialsPath: credPath,
+    });
+    const before1 = mgr1.listAccounts();
+    assert.equal(before1.accounts.length, 1);
+    assert.equal(before1.accounts[0].cliManaged, true);
+    const cliOnlyId = before1.accounts[0].id;
+
+    const after1 = mgr1.removeAccount(cliOnlyId);
+    assert.equal(after1.connected, false);
+    assert.equal(after1.activeAccountId, "");
+    assert.deepEqual(after1.accounts, []);
+    assert.equal(after1.cli.signedIn, false);
+
+    const savedCreds1 = JSON.parse(fs.readFileSync(credPath, "utf8"));
+    assert.equal(savedCreds1.default, undefined);
+    assert.deepEqual(savedCreds1.otherProfile, { keep: true });
+    assert.equal(fs.statSync(credPath).mode & 0o777, 0o600);
+
+    // Reloading a fresh manager instance must still see an empty account list.
+    const reloaded1 = freebuff.createFreebuffProviderManager({
+      storePath,
+      deviceKeyPath,
+      statePath,
+      cliCredentialsPath: credPath,
+    });
+    assert.deepEqual(reloaded1.listAccounts().accounts, []);
+
+    // 2. Stored account synced to credentials.json alongside a second stored account.
+    const mgr2 = freebuff.createFreebuffProviderManager({
+      storePath,
+      deviceKeyPath,
+      statePath,
+      cliCredentialsPath: credPath,
+    });
+    mgr2.addAccount({ apiKey: "tok-a", userId: "u-a", email: "a@example.com", label: "Acct A", setActive: true });
+    mgr2.addAccount({ apiKey: "tok-b", userId: "u-b", email: "b@example.com", label: "Acct B", setActive: false });
+    const acctA = mgr2.listAccounts().accounts.find((a) => a.email === "a@example.com");
+    const acctB = mgr2.listAccounts().accounts.find((a) => a.email === "b@example.com");
+    mgr2.syncAccountToCliCredentials({ apiKey: "tok-a", userId: "u-a", email: "a@example.com", name: "Acct A" });
+
+    const after2 = mgr2.removeAccount(acctA.id);
+    assert.equal(after2.accounts.length, 1);
+    assert.equal(after2.accounts[0].id, acctB.id);
+    assert.equal(after2.activeAccountId, acctB.id);
+    const savedCreds2 = JSON.parse(fs.readFileSync(credPath, "utf8"));
+    assert.equal(savedCreds2.default, undefined);
+    assert.deepEqual(savedCreds2.otherProfile, { keep: true });
+    const savedStore2 = JSON.parse(fs.readFileSync(storePath, "utf8"));
+    assert.equal(savedStore2.accounts.length, 1);
+    assert.equal(savedStore2.accounts[0].id, acctB.id);
+
+    // 3. Direct top-level credentials.json shape.
+    const directCredPath = path.join(dir, "direct-credentials.json");
+    fs.writeFileSync(
+      directCredPath,
+      JSON.stringify({
+        id: "u-direct",
+        name: "Direct User",
+        email: "direct@example.com",
+        authToken: "tok-direct",
+        customFlag: "keep-me",
+      }),
+      { mode: 0o600 }
+    );
+    const mgr3 = freebuff.createFreebuffProviderManager({
+      storePath: path.join(dir, "direct-accounts.json"),
+      deviceKeyPath,
+      statePath: path.join(dir, "direct-state.json"),
+      cliCredentialsPath: directCredPath,
+    });
+    const directId = mgr3.listAccounts().accounts[0].id;
+    const after3 = mgr3.removeAccount(directId);
+    assert.deepEqual(after3.accounts, []);
+    const savedDirect = JSON.parse(fs.readFileSync(directCredPath, "utf8"));
+    assert.equal(savedDirect.authToken, undefined);
+    assert.equal(savedDirect.email, undefined);
+    assert.equal(savedDirect.customFlag, "keep-me");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
