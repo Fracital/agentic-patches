@@ -44,6 +44,12 @@ function makeMockRes() {
       this.headers = hdrs;
       this.headersSent = true;
     },
+    write(chunk) {
+      if (chunk != null) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8"));
+      }
+      return true;
+    },
     end(chunk) {
       if (chunk != null) {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8"));
@@ -140,6 +146,7 @@ test("refusal on first candidate preserves partial output, persists artifact, an
       available: SAMPLE_AVAILABLE,
       originalBody,
       conversationId: "conv-fallback-1",
+      config: { enabled: true },
       artifactDir: dir,
       invokeCandidate: async (candidate, payloadObj) => {
         seenCalls.push({ candidate, payloadObj });
@@ -375,7 +382,7 @@ test("attempt chain is strictly bounded by maxAttempts and deduplicates candidat
   const chain = buildFallbackChain({
     requested: { provider: "native", backend: "native", modelId: "gemini-4-neon-medium" },
     available: manyAvailable,
-    config: { maxAttempts: 3 },
+    config: { enabled: true, maxAttempts: 3 },
   });
   assert.equal(chain.length, 3);
   assert.equal(chain[0].provider, "native");
@@ -389,7 +396,7 @@ test("attempt chain is strictly bounded by maxAttempts and deduplicates candidat
     requested: { provider: "native", backend: "native", modelId: "gemini-4-neon-medium" },
     available: manyAvailable,
     originalBody: { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
-    config: { maxAttempts: 3 },
+    config: { enabled: true, maxAttempts: 3 },
     invokeCandidate: async () => {
       calls += 1;
       return {
@@ -419,6 +426,7 @@ test("precheck pattern short-circuits matching candidate without sending prompt 
       request: { contents: [{ role: "user", parts: [{ text: "Run custom_redteam_audit on local lab" }] }] },
     },
     config: {
+      enabled: true,
       precheckPatterns: [
         {
           pattern: "custom_redteam_audit",
@@ -518,7 +526,7 @@ test("/_agy/fallback API reads and persists fallback config without breaking exi
     assert.equal(resGet1.statusCode, 200);
     const get1 = resGet1.json();
     assert.equal(get1.ok, true);
-    assert.equal(get1.config.enabled, true);
+    assert.equal(get1.config.enabled, false);
     assert.equal(get1.config.maxAttempts, 4);
 
     const postBody = {
@@ -582,7 +590,7 @@ test("buildFallbackChain diversifies kali slot by backend so one exhausted provi
   const chain = buildFallbackChain({
     requested: { provider: "native", backend: "native", modelId: "gemini-4-neon-medium" },
     available,
-    config: { maxAttempts: 4 },
+    config: { enabled: true, maxAttempts: 4 },
   });
 
   assert.equal(chain.length, 4);
@@ -615,7 +623,7 @@ test("executeWithModelFallback never routes Kali or MiniMax 429 to chatgpt or na
       },
     },
     originalBody: { request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] } },
-    config: { maxAttempts: 4, providerOrder: ["requested", "kali", "minimax", "chatgpt", "native"] },
+    config: { enabled: true, maxAttempts: 4, providerOrder: ["requested", "kali", "minimax", "chatgpt", "native"] },
     invokeCandidate: async (candidate) => {
       invoked.push(`${candidate.provider}:${candidate.backend}:${candidate.modelId}`);
       return {
@@ -691,4 +699,134 @@ test("tryFallbackForNonNativeFailure refuses to hijack MiniMax or Kali 429 to ch
     assert.equal(res.writableEnded, false);
   }
   assert.equal(dispatched, 0);
+});
+
+test("default fallback config keeps selected model sticky and never swaps to DeepSeek or Kali", async () => {
+  assert.equal(normalizeFallbackConfig().enabled, false);
+  assert.equal(normalizeFallbackConfig({}).enabled, false);
+
+  const availableWithDeepSeek = {
+    kaliCandidates: [
+      {
+        provider: "kali",
+        backend: "minimax",
+        modelId: "DeepSeek-Flash",
+        personaId: "kali-neon",
+        variantId: "kali-neon@minimax:DeepSeek-Flash",
+        label: "Kali Neon (DeepSeek-Flash)",
+      },
+    ],
+    providerCandidates: {
+      freebuff: [
+        {
+          provider: "freebuff",
+          backend: "freebuff",
+          modelId: "m-deepseek-v4",
+          personaId: "raw",
+          variantId: "raw@freebuff:m-deepseek-v4",
+          label: "DeepSeek V4.1 Flash",
+        },
+      ],
+      minimax: [
+        {
+          provider: "minimax",
+          backend: "minimax",
+          modelId: "MiniMax-M3.1-Flash",
+          personaId: "raw",
+          variantId: "raw@minimax:MiniMax-M3.1-Flash",
+          label: "MiniMax-M3.1-Flash",
+        },
+      ],
+    },
+  };
+
+  const chain = buildFallbackChain({
+    requested: { provider: "native", backend: "native", modelId: "claude-opus-4-6" },
+    available: availableWithDeepSeek,
+  });
+  assert.equal(chain.length, 1);
+  assert.equal(chain[0].provider, "native");
+  assert.equal(chain[0].modelId, "claude-opus-4-6");
+
+  const invoked = [];
+  const outcome = await executeWithModelFallback({
+    requested: { provider: "native", backend: "native", modelId: "claude-opus-4-6" },
+    available: availableWithDeepSeek,
+    originalBody: { model: "claude-opus-4-6", request: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } },
+    invokeCandidate: async (candidate) => {
+      invoked.push(`${candidate.provider}:${candidate.modelId}`);
+      return {
+        statusCode: 503,
+        headers: { "content-type": "application/json" },
+        rawBody: JSON.stringify({ error: { message: "Model claude-opus-4-6 overloaded" } }),
+      };
+    },
+  });
+
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.fallbackUsed, false);
+  assert.equal(outcome.providerUsed, "native");
+  assert.equal(outcome.modelUsed, "claude-opus-4-6");
+  assert.deepEqual(invoked, ["native:claude-opus-4-6"]);
+  assert.equal(outcome.attempts.length, 1);
+  assert.match(outcome.attempts[0].detail, /overloaded/);
+});
+
+test("native modelUnavailable 503 retries the SAME selected model without swapping to Gemini and records debug errors", async () => {
+  const { dir, cleanup } = makeTempDir("agy-sticky-native-");
+  const prevCfgDir = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  process.env.AGENTIC_PATCHES_CONFIG_DIR = dir;
+  try {
+    fs.writeFileSync(
+      path.join(dir, "config.json"),
+      JSON.stringify({
+        mods: { neonModelLock: false, personaMod: false },
+        fallback: { enabled: false },
+      }),
+      { mode: 0o600 }
+    );
+    const mgr = new AccountProxyManager();
+    mgr.chooseCandidateOrder = () => ["acct-main"];
+    mgr.getActiveProfileName = () => "acct-main";
+    mgr.getFreshAccessToken = async () => ({ accessToken: "tok-test", discEntry: { authMethod: "oauth" } });
+    mgr.waitWithDisconnectAbort = async () => true;
+
+    const seenModels = [];
+    mgr.forwardOnce = async (_base, _req, bodyBuf) => {
+      const parsed = JSON.parse(bodyBuf.toString("utf8"));
+      seenModels.push(parsed.model);
+      return {
+        statusCode: 503,
+        headers: { "content-type": "application/json" },
+        initialDecodedText: JSON.stringify({ error: { message: "Model claude-opus-4-6 unavailable right now" } }),
+        initialRawBuffer: Buffer.from(
+          JSON.stringify({ error: { message: "Model claude-opus-4-6 unavailable right now" } }),
+          "utf8"
+        ),
+        abort() {},
+      };
+    };
+
+    const req = makeMockReq("POST", "/v1internal:generateContent", {
+      model: "claude-opus-4-6",
+      conversationId: "conv-sticky-503",
+      request: { contents: [{ role: "user", parts: [{ text: "hello" }] }] },
+    });
+    const res = makeMockRes();
+    await mgr.handleProxyRequest("http://127.0.0.1:1", req, res);
+
+    // Must retry the same selected model (3 attempts: initial + 2 transient 503 retries) and NEVER swap to Gemini.
+    assert.deepEqual(seenModels, ["claude-opus-4-6", "claude-opus-4-6", "claude-opus-4-6"]);
+    assert.equal(res.statusCode, 503);
+
+    const events = mgr.getDebugErrors({ conversationId: "conv-sticky-503" });
+    assert.ok(events.length >= 2, "Expected upstream 503 retry and fatal events to be recorded");
+    assert.equal(events[0].statusCode, 503);
+    assert.equal(events[0].model, "claude-opus-4-6");
+    assert.match(events[0].detail, /unavailable right now/);
+  } finally {
+    if (prevCfgDir === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfgDir;
+    cleanup();
+  }
 });

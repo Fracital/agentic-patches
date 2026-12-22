@@ -520,7 +520,8 @@ test("initDebugErrorInspector enriches banners non-destructively, supports Copy,
     assert.ok(clearReq, "Clear button must POST /_agy/persona/debug-errors");
     assert.equal(clearReq.apiPath, "/_agy/persona/debug-errors");
     assert.deepEqual(JSON.parse(JSON.stringify(clearReq.body)), { action: "clear" });
-    assert.match(bar.querySelector(".agy-debug-summary").textContent, /No upstream error captured yet/);
+    assert.equal(bar.hidden, true, "Debug bar must hide after Clear instead of showing placeholder text");
+    assert.equal(bar.style.display, "none");
   } finally {
     inspector.cleanup();
   }
@@ -829,14 +830,21 @@ test("Copy Debug Info with empty cache fetches fresh events before writing to cl
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(inspector.getCachedEvents().length, 0);
 
-    // Now the proxy records a fresh event before the user clicks Copy Debug Info.
+    // With no captured upstream error, the retry bar stays hidden instead of cluttering the chat bar.
+    const bar = body.querySelector('[data-agy-debug-bar="1"]');
+    assert.equal(bar.hidden, true);
+    assert.equal(bar.style.display, "none");
+
+    // Now the proxy records a fresh event; next scan/poll surfaces the real upstream error and unhides the bar.
     serveEvents = true;
     const reqCountBeforeClick = requests.length;
-    const bar = body.querySelector('[data-agy-debug-bar="1"]');
+    await inspector.fetchDebugErrors({ force: true, anchorEl: banner });
+    assert.equal(bar.hidden, false);
+    assert.equal(bar.style.display, "");
     const copyBtn = bar.querySelector('[data-agy-debug-action="copy"]');
     await copyBtn.click();
 
-    assert.ok(requests.length > reqCountBeforeClick, "Expected on-demand fetch before clipboard write");
+    assert.ok(requests.length > reqCountBeforeClick, "Expected fetch before clipboard write");
     assert.equal(requests[reqCountBeforeClick], `/_agy/persona/debug-errors?limit=25&conversationId=${convId}`);
 
     const parsed = JSON.parse(copiedText);

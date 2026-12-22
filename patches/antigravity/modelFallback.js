@@ -166,7 +166,7 @@ function normalizeFallbackConfig(raw) {
   const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const providerOrder = normalizeStringList(src.providerOrder, { lowercase: true });
   return {
-    enabled: src.enabled !== false,
+    enabled: src.enabled === true,
     maxAttempts: clampInt(
       src.maxAttempts,
       MIN_FALLBACK_MAX_ATTEMPTS,

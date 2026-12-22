@@ -18054,16 +18054,16 @@ html.agy-custom-theme-active .agy-btn-primary {
       bar.setAttribute("data-agy-debug-kind", surface.kind || "error");
 
       const latest = cachedEvents.length > 0 ? cachedEvents[0] : null;
-      if (entry.surface?.kind !== "retry" && !latest && !fetchInFlight && !fetchError) {
+      if (!latest && !fetchError) {
         bar.hidden = true;
+        if (bar.style) bar.style.display = "none";
         return;
       }
       bar.hidden = false;
+      if (bar.style) bar.style.display = "";
       const summaryText = latest
         ? formatDebugErrorSummary(latest)
-        : fetchError
-          ? `Debug proxy unavailable (${fetchError})`
-          : "No upstream error captured yet";
+        : `Debug proxy unavailable (${fetchError})`;
 
       const badgeText = surface.kind === "retry" ? "RETRY" : "UPSTREAM";
       const isExpanded = expandedTargetIds.has(targetId);
