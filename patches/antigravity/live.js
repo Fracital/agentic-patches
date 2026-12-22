@@ -2568,9 +2568,12 @@
     }
   }
 
+  const SIDEBAR_USAGE_MODAL_BACKDROP_ID = "agy-sidebar-usage-backdrop";
+  const SIDEBAR_USAGE_MODAL_ID = "agy-sidebar-usage-modal";
+
   // ---- Main Sidebar Bottom-Left Claude 1:1 Profile Bar (below Settings and SSH: devbox) ----
   function getSidebarSettingsExcludeSelector() {
-    return `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`;
+    return `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #${SIDEBAR_USAGE_MODAL_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`;
   }
   const SIDEBAR_ICON_CLASS_RE = /\b(google-symbols|material-symbols-outlined|material-symbols-rounded)\b/;
 
@@ -3480,10 +3483,11 @@
   const REFRESH_ICON_SVG =
     "<svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.5\"/><path d=\"M13.5 2.5v3h-3\"/></svg>";
 
-  function buildAccountRefreshButton(label, onRefresh) {
+  function buildAccountRefreshButton(label, onRefresh, opts = {}) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "agy-m3-refresh-btn agy-acct-refresh";
+    btn.setAttribute("data-agy-acct-refresh", "1");
     btn.title = `Refresh ${label}`;
     btn.setAttribute("aria-label", `Refresh ${label}`);
     btn.innerHTML = REFRESH_ICON_SVG;
@@ -3491,16 +3495,98 @@
       ev.preventDefault();
       ev.stopPropagation();
       if (btn.disabled) return;
+      const row = typeof btn.closest === "function" ? btn.closest(".agy-acct-row") : null;
       btn.disabled = true;
       btn.classList.add("is-spinning");
+      btn.setAttribute("aria-busy", "true");
+      if (row) row.setAttribute("data-refreshing", "true");
       try {
         await onRefresh();
+      } catch (err) {
+        const msg = String(err?.message || err || `Failed to refresh ${label}`);
+        if (opts && typeof opts.onError === "function") {
+          opts.onError(msg);
+        }
       } finally {
         btn.classList.remove("is-spinning");
         btn.disabled = false;
+        btn.removeAttribute("aria-busy");
+        if (row) row.removeAttribute("data-refreshing");
       }
     });
     return btn;
+  }
+
+  async function refreshSingleAccountFromUi({ provider, id = "", profileName = "", opts = {} }) {
+    const prov = String(provider || "").trim().toLowerCase();
+    let res = null;
+    try {
+      res = await personaApiFetch("/_agy/providers/accounts/refresh", {
+        method: "POST",
+        body: { provider: prov, id, profileName },
+      });
+    } catch (err) {
+      if (prov === "antigravity" && window.agyAccountBridge && !/^HTTP (401|403|404|429)\b/.test(String(err?.message || ""))) {
+        const [stRes, usageRes] = await Promise.allSettled([
+          window.agyAccountBridge.getStatus?.(),
+          window.agyAccountBridge.getUsage?.({ forceRefresh: true, force: true }),
+        ]);
+        const stVal = stRes.status === "fulfilled" ? stRes.value : null;
+        const usageVal = usageRes.status === "fulfilled" ? usageRes.value : null;
+        if (stVal) applyStatusSnapshot(stVal);
+        if (usageVal) {
+          latestUsage = usageVal;
+          usageFetchedAt = Date.now();
+        }
+        if (!stVal && !usageVal) {
+          throw stRes.reason || usageRes.reason || err;
+        }
+        if (opts?.onClearError) opts.onClearError();
+        if (opts?.onMutate) opts.onMutate(true);
+        scheduleAccountUiRender();
+        return { ok: true, provider: prov, profileName };
+      }
+      throw err;
+    }
+    if (res && res.ok === false) {
+      throw new Error(res.error || "Failed to refresh account");
+    }
+    if (res?.status) applyStatusSnapshot(res.status);
+    if (res?.usage) {
+      latestUsage = res.usage;
+      usageFetchedAt = Date.now();
+    }
+    if (res?.state && typeof res.state === "object") {
+      if (cachedPersonaState && typeof cachedPersonaState === "object") {
+        const nextAccounts = Array.isArray(res.state.accounts) ? res.state.accounts : cachedPersonaState.accounts;
+        const nextActiveId = res.state.activeAccountId ?? cachedPersonaState.activeAccountId;
+        const nextConnected = res.state.oauthConnected ?? cachedPersonaState.oauthConnected;
+        const nextExpires = res.state.oauthExpiresAtMs ?? cachedPersonaState.oauthExpiresAtMs;
+        cachedPersonaState = {
+          ...cachedPersonaState,
+          accounts: nextAccounts,
+          activeAccountId: nextActiveId,
+          oauthConnected: nextConnected,
+          oauthExpiresAtMs: nextExpires,
+        };
+      } else {
+        cachedPersonaState = res.state;
+      }
+    }
+    if (res?.providersState && typeof res.providersState === "object") {
+      cachedProvidersState = res.providersState;
+    }
+    if (res?.chatgptUsage && typeof res.chatgptUsage === "object") {
+      cachedChatGptUsage = res.chatgptUsage;
+      lastChatGptUsageFetchAt = Date.now();
+    }
+    if (res?.tokenmaxxingState && typeof res.tokenmaxxingState === "object") {
+      cachedTokenmaxxingState = res.tokenmaxxingState;
+    }
+    if (opts?.onClearError) opts.onClearError();
+    if (opts?.onMutate) opts.onMutate(true);
+    scheduleAccountUiRender();
+    return res;
   }
 
   async function refreshAllAccountsFromUi(opts = {}) {
@@ -3713,11 +3799,11 @@
     row.appendChild(sw);
 
     row.appendChild(
-      buildAccountRefreshButton(label, async () => {
-        await Promise.allSettled([refreshStatus(), refreshUsage(true)]);
-        if (opts.onMutate) opts.onMutate(true);
-        scheduleAccountUiRender();
-      })
+      buildAccountRefreshButton(
+        label,
+        () => refreshSingleAccountFromUi({ provider: "antigravity", profileName: profile.name, opts }),
+        opts
+      )
     );
 
     const rmBtn = document.createElement("button");
@@ -3884,11 +3970,11 @@
       }
     });
     row.appendChild(
-      buildAccountRefreshButton(displayLabel, async () => {
-        await Promise.allSettled([refreshPersonaStateCache(), refreshMinimaxLimitsIfStale(true)]);
-        if (opts.onMutate) opts.onMutate(true);
-        scheduleAccountUiRender();
-      })
+      buildAccountRefreshButton(
+        displayLabel,
+        () => refreshSingleAccountFromUi({ provider: "minimax", id: acct.id, opts }),
+        opts
+      )
     );
     row.appendChild(rmBtn);
 
@@ -4495,15 +4581,11 @@
     row.appendChild(sw);
 
     row.appendChild(
-      buildAccountRefreshButton(displayLabel, async () => {
-        await Promise.allSettled([
-          refreshProvidersStateCache(),
-          ...(providerId === "chatgpt" ? [refreshChatGptUsageIfStale(true)] : []),
-          ...(providerId === "freebuff" ? [refreshFreebuffUsageIfStale(true)] : []),
-        ]);
-        if (opts.onMutate) opts.onMutate(true);
-        scheduleAccountUiRender();
-      })
+      buildAccountRefreshButton(
+        displayLabel,
+        () => refreshSingleAccountFromUi({ provider: providerId, id: acct.id, opts }),
+        opts
+      )
     );
 
     const delBtn = document.createElement("button");
@@ -4715,11 +4797,11 @@
       }
     });
     row.appendChild(
-      buildAccountRefreshButton(displayLabel, async () => {
-        await refreshTokenmaxxingStateCache();
-        if (opts.onMutate) opts.onMutate(true);
-        scheduleAccountUiRender();
-      })
+      buildAccountRefreshButton(
+        displayLabel,
+        () => refreshSingleAccountFromUi({ provider: "tokenmaxxing", id: acctId, opts }),
+        opts
+      )
     );
     row.appendChild(delBtn);
 
@@ -4842,6 +4924,25 @@
       actions.className = "agy-provider-actions";
       actions.style.marginLeft = "auto";
 
+      const errBanner = document.createElement("div");
+      errBanner.className = "agy-status-msg agy-acct-error-banner";
+      errBanner.setAttribute("role", "status");
+      errBanner.setAttribute("aria-live", "polite");
+      errBanner.hidden = true;
+      const reportError = (msg) => {
+        const text = String(msg || "").trim();
+        if (!text) {
+          errBanner.hidden = true;
+          errBanner.textContent = "";
+          errBanner.removeAttribute("data-error");
+          return;
+        }
+        errBanner.textContent = text;
+        errBanner.setAttribute("data-error", "true");
+        errBanner.hidden = false;
+        if (onError) onError(text);
+      };
+
       const refreshAllBtn = document.createElement("button");
       refreshAllBtn.type = "button";
       refreshAllBtn.className = "agy-provider-add-btn agy-provider-refresh-all-btn";
@@ -4852,8 +4953,11 @@
         if (refreshAllBtn.disabled) return;
         refreshAllBtn.disabled = true;
         refreshAllBtn.classList.add("is-spinning");
+        reportError("");
         try {
           await refreshAllAccountsFromUi({ onMutate });
+        } catch (err) {
+          reportError(String(err?.message || err || "Failed to refresh accounts"));
         } finally {
           refreshAllBtn.classList.remove("is-spinning");
           refreshAllBtn.disabled = false;
@@ -4887,12 +4991,13 @@
       autoCopy.appendChild(autoTitle);
       autoCopy.appendChild(autoSub);
       autoRow.appendChild(autoCopy);
-      autoRow.appendChild(buildAutoSwitchControl({ onMutate, onError }));
+      autoRow.appendChild(buildAutoSwitchControl({ onMutate, onError: reportError }));
       card.appendChild(autoRow);
+      card.appendChild(errBanner);
 
       const list = document.createElement("div");
       list.className = "agy-provider-list";
-      renderAccountRows(list, { onMutate, onError });
+      renderAccountRows(list, { onMutate, onError: reportError, onClearError: () => reportError("") });
       card.appendChild(list);
       container.appendChild(card);
     }
@@ -12308,10 +12413,145 @@ const OPENCODE_LOGO_SVG =
     }
   }
 
+  function closeSidebarUsageModal() {
+    const bd = document.getElementById(SIDEBAR_USAGE_MODAL_BACKDROP_ID);
+    if (bd) bd.remove();
+  }
+
+  function isSidebarViewUsageButton(el) {
+    if (!el || typeof el.closest !== "function") return false;
+    if (
+      el.closest(
+        `#${MENU_ID}, #${SIDEBAR_USAGE_MODAL_BACKDROP_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, [data-testid="model-quota-panel"], .prose, .markdown, pre, code, textarea, input, select, [contenteditable="true"]`
+      )
+    ) {
+      return false;
+    }
+    const btn = el.closest('button, a, [role="button"], [role="menuitem"], [role="option"]');
+    if (!btn) return false;
+    if (
+      btn.closest?.(
+        '[data-testid="model-selector-scroll-container"], [role="listbox"]'
+      )
+    ) {
+      return false;
+    }
+    const testId = String(btn.getAttribute?.("data-testid") || "").trim();
+    const aria = String(btn.getAttribute?.("aria-label") || "").trim();
+    const title = String(btn.getAttribute?.("title") || "").trim();
+    const txt = String(btn.textContent || "").replace(/\s+/g, " ").trim();
+    return (
+      testId === "model-selector-view-usage" ||
+      /view[\s_-]*usage/i.test(testId) ||
+      /^view\s+usage$/i.test(aria) ||
+      /^view\s+usage$/i.test(title) ||
+      /^view\s+usage$/i.test(txt)
+    );
+  }
+
+  function openSidebarUsageModal() {
+    if (typeof document === "undefined" || !document.body) return null;
+    if (typeof syncThemeClass === "function") syncThemeClass();
+    closeSidebarUsageModal();
+
+    const bd = document.createElement("div");
+    bd.id = SIDEBAR_USAGE_MODAL_BACKDROP_ID;
+    bd.setAttribute("data-agy-own", "1");
+    bd.addEventListener("click", (ev) => {
+      if (ev.target === bd) {
+        closeSidebarUsageModal();
+      }
+    });
+
+    const modal = document.createElement("div");
+    modal.id = SIDEBAR_USAGE_MODAL_ID;
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-label", "Usage & Quotas");
+
+    const top = document.createElement("div");
+    top.className = "agy-sidebar-usage-modal-top";
+    const titleWrap = document.createElement("div");
+    const title = document.createElement("div");
+    title.className = "agy-card-title";
+    title.textContent = "Usage & Quotas";
+    const subtitle = document.createElement("div");
+    subtitle.className = "agy-card-sub";
+    subtitle.textContent = "Account limits, quota remaining, and reset timers across active providers.";
+    titleWrap.appendChild(title);
+    titleWrap.appendChild(subtitle);
+
+    const actions = document.createElement("div");
+    actions.className = "agy-sidebar-usage-modal-actions";
+
+    const refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "agy-sidebar-usage-refresh";
+    refreshBtn.title = "Refresh usage";
+    refreshBtn.setAttribute("aria-label", "Refresh usage");
+    refreshBtn.innerHTML =
+      '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.5"/><path d="M13.5 2.5v3h-3"/></svg>';
+    refreshBtn.addEventListener("click", () => {
+      const tasks = [];
+      if (typeof refreshUsage === "function") tasks.push(Promise.resolve(refreshUsage(true)).catch(() => null));
+      if (typeof ensurePersonaStateLoaded === "function") tasks.push(Promise.resolve(ensurePersonaStateLoaded()).catch(() => null));
+      if (typeof ensureProvidersStateLoaded === "function") tasks.push(Promise.resolve(ensureProvidersStateLoaded()).catch(() => null));
+      if (tasks.length > 0) {
+        void Promise.all(tasks).then(() => enhanceOpenUsagePopup());
+      } else {
+        enhanceOpenUsagePopup();
+      }
+    });
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "agy-add-modal-close";
+    closeBtn.setAttribute("aria-label", "Close Usage dialog");
+    closeBtn.title = "Close";
+    closeBtn.innerHTML =
+      '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+    closeBtn.addEventListener("click", () => {
+      closeSidebarUsageModal();
+    });
+
+    actions.appendChild(refreshBtn);
+    actions.appendChild(closeBtn);
+    top.appendChild(titleWrap);
+    top.appendChild(actions);
+
+    const body = document.createElement("div");
+    body.className = "agy-sidebar-usage-modal-body";
+    body.setAttribute("data-agy-usage-host", "sidebar-modal");
+    const loading = document.createElement("div");
+    loading.className = "agy-menu-usage-loading";
+    loading.textContent = "Loading usage...";
+    body.appendChild(loading);
+
+    modal.appendChild(top);
+    modal.appendChild(body);
+    bd.appendChild(modal);
+    document.body.appendChild(bd);
+
+    enhanceOpenUsagePopup();
+    const bgTasks = [];
+    if (typeof refreshUsage === "function") bgTasks.push(Promise.resolve(refreshUsage(false)).catch(() => null));
+    if (typeof ensurePersonaStateLoaded === "function") bgTasks.push(Promise.resolve(ensurePersonaStateLoaded()).catch(() => null));
+    if (typeof ensureProvidersStateLoaded === "function") bgTasks.push(Promise.resolve(ensureProvidersStateLoaded()).catch(() => null));
+    if (bgTasks.length > 0) {
+      void Promise.all(bgTasks).then(() => {
+        if (bd.isConnected !== false) enhanceOpenUsagePopup();
+      });
+    }
+    return bd;
+  }
+
   function enhanceOpenUsagePopup() {
     const nativePanels = Array.from(document.querySelectorAll('[data-testid="model-quota-panel"]'));
     const sidebarPanels = Array.from(
-      document.querySelectorAll('[data-agy-usage-host="sidebar-menu"], [data-agy-usage-host="right-sidebar"]')
+      document.querySelectorAll(
+        '[data-agy-usage-host="sidebar-menu"], [data-agy-usage-host="right-sidebar"], [data-agy-usage-host="sidebar-modal"]'
+      )
     );
     const panels = [...nativePanels, ...sidebarPanels];
     if (panels.length === 0) return;
@@ -21000,6 +21240,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       closeAllModelFlyouts();
       if (menuOpen) closeMenu();
       closeAddAccountModal();
+      closeSidebarUsageModal();
       const backdrop = document.getElementById(SETUP_BACKDROP_ID);
       if (backdrop && !backdrop.hidden) {
         setupDismissed = true;
@@ -21150,6 +21391,16 @@ html.agy-custom-theme-active .agy-btn-primary {
       setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 180)
     );
   };
+  const onSidebarViewUsageClick = (ev) => {
+    const target = ev?.target;
+    if (!target || typeof target.closest !== "function") return;
+    if (!isSidebarViewUsageButton(target)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (menuOpen) closeMenu();
+    openSidebarUsageModal();
+  };
+  document.addEventListener("click", onSidebarViewUsageClick, true);
   document.addEventListener("click", onModelPickerClick, true);
 
   let popupInstantObserver = null;
@@ -21841,8 +22092,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (!target || typeof target.closest !== "function") return;
     if (
       target.closest(
-        '[data-agy-persona-list="1"], [data-agy-persona-option="1"], [data-agy-provider-flyout], [data-agy-kali-flyout], [data-agy-kali-base-flyout], [data-agy-effort-flyout], [data-testid="agy-model-selector-effort-flyout"], [data-testid="model-selector-view-usage"]'
-      )
+        `[data-agy-persona-list="1"], [data-agy-persona-option="1"], [data-agy-provider-flyout], [data-agy-kali-flyout], [data-agy-kali-base-flyout], [data-agy-effort-flyout], [data-testid="agy-model-selector-effort-flyout"], [data-testid="model-selector-view-usage"], #${SIDEBAR_USAGE_MODAL_BACKDROP_ID}`
+      ) ||
+      isSidebarViewUsageButton(target)
     ) {
       return;
     }

@@ -4525,6 +4525,14 @@ html.light .agy-acct-nick-input {
   box-shadow: inset 2px 0 0 var(--agy-theme-accent, var(--agy-m3-accent));
 }
 
+.agy-acct-row[data-refreshing="true"] {
+  opacity: 0.78;
+}
+
+.agy-acct-error-banner {
+  margin: 0 16px 8px;
+}
+
 .agy-acct-switch {
   justify-self: center;
 }
@@ -5907,6 +5915,62 @@ html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstri
   font-size: 10px;
 }
 
+#agy-sidebar-usage-backdrop {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 99999 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  pointer-events: auto !important;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.62);
+  animation: agy-fade-in 150ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+#agy-sidebar-usage-modal {
+  width: min(560px, calc(100vw - 32px));
+  max-height: 80vh !important;
+  overflow-y: auto !important;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px 20px;
+  border-radius: 14px;
+  border: 1px solid var(--agy-m3-border);
+  background: var(--agy-m3-surface);
+  color: var(--agy-m3-text);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
+  animation: agy-dialog-in 200ms var(--ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.agy-sidebar-usage-modal-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.agy-sidebar-usage-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.agy-sidebar-usage-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+[data-agy-usage-host="sidebar-modal"] .agy-usage-matrix {
+  padding: 0;
+  width: 100%;
+  min-width: 0;
+}
+
 /* Drag-to-split-screen overlay */
 #agy-split-drop-overlay {
   position: fixed;
@@ -7203,6 +7267,8 @@ html.light [role="listbox"]:has([data-testid="model-selector-scroll-container"])
   .agy-effort-flyout-item,
   #agy-add-account-backdrop,
   #agy-add-account-modal,
+  #agy-sidebar-usage-backdrop,
+  #agy-sidebar-usage-modal,
   .agy-collab-typing-dot,
   .agy-tab-status--working,
   .agy-mm-mini-dot {
