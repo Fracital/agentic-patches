@@ -8762,3 +8762,289 @@ html.agy-theme-light .agy-debug-event-status,
 html.light .agy-debug-event-status {
   color: #b91c1c;
 }
+
+/* Remote MCP settings card (Chat-on-Steroids style setup for chatgpt.com / gemini.google.com) */
+.agy-rmcp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  margin-top: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl, 12px);
+  color: var(--foreground);
+}
+
+html.agy-theme-light .agy-rmcp-card,
+html.light .agy-rmcp-card {
+  background: var(--agy-theme-card, #ffffff);
+  color: var(--agy-theme-fg, #1f2328);
+  border-color: var(--agy-m3-border, rgba(31, 35, 40, 0.16));
+}
+
+html.agy-custom-theme-active[data-agy-theme] .agy-rmcp-card {
+  background: var(--agy-theme-card, var(--agy-theme-surface));
+  color: var(--agy-theme-fg);
+  border-color: var(--agy-theme-border, var(--agy-m3-border));
+}
+
+.agy-rmcp-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.agy-rmcp-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.agy-rmcp-title-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.agy-rmcp-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--foreground);
+}
+
+.agy-rmcp-sub {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted-foreground, var(--agy-m3-text-muted));
+}
+
+.agy-rmcp-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid var(--border, var(--agy-m3-border));
+  background: var(--muted, var(--agy-m3-surface-subtle));
+  color: var(--muted-foreground, var(--agy-m3-text-muted));
+}
+
+.agy-rmcp-status-badge[data-state="running"] {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.42);
+  color: #10b981;
+}
+
+.agy-rmcp-status-badge[data-state="unavailable"] {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.36);
+  color: #ef4444;
+}
+
+.agy-rmcp-stats {
+  font-size: 11px;
+  color: var(--muted-foreground, var(--agy-m3-text-muted));
+  font-variant-numeric: tabular-nums;
+}
+
+.agy-rmcp-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.agy-rmcp-btn-primary {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--agy-m3-accent, #1a73e8);
+  color: var(--agy-m3-accent-fg, #ffffff);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.agy-rmcp-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.agy-rmcp-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border, var(--agy-m3-divider));
+}
+
+.agy-rmcp-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted-foreground, var(--agy-m3-text-muted));
+}
+
+.agy-rmcp-sub-label {
+  font-size: 12px;
+  color: var(--muted-foreground, var(--agy-m3-text-muted));
+  margin-top: 2px;
+}
+
+.agy-rmcp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agy-rmcp-select,
+.agy-rmcp-input,
+.agy-rmcp-textarea {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, var(--agy-m3-border));
+  background: var(--agy-m3-input-bg, var(--muted));
+  color: var(--foreground, var(--agy-m3-text));
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.agy-rmcp-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.agy-rmcp-textarea {
+  resize: vertical;
+  min-height: 52px;
+}
+
+.agy-rmcp-roots-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agy-rmcp-steps {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground, var(--agy-m3-text-muted));
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--muted, var(--agy-m3-surface-subtle));
+  border: 1px solid var(--border, var(--agy-m3-divider));
+}
+
+.agy-rmcp-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+.agy-rmcp-toggle-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agy-rmcp-toggle-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--foreground, var(--agy-m3-text));
+}
+
+.agy-rmcp-toggle-desc {
+  font-size: 12px;
+  color: var(--muted-foreground, var(--agy-m3-text-muted));
+}
+
+.agy-rmcp-tools-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.agy-rmcp-tool-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, var(--agy-m3-divider));
+  background: var(--muted, var(--agy-m3-surface-subtle));
+}
+
+.agy-rmcp-tool-name {
+  font-size: 12px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--foreground, var(--agy-m3-text));
+}
+
+.agy-rmcp-tool-desc {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted-foreground, var(--agy-m3-text-muted));
+}
+
+.agy-rmcp-audit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 160px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, var(--agy-m3-divider));
+  background: var(--muted, var(--agy-m3-surface-subtle));
+}
+
+.agy-rmcp-audit-empty {
+  font-size: 12px;
+  color: var(--muted-foreground, var(--agy-m3-text-muted));
+}
+
+.agy-rmcp-audit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.agy-rmcp-audit-tool {
+  color: var(--foreground, var(--agy-m3-text));
+  font-weight: 500;
+}
+
+.agy-rmcp-audit-meta {
+  color: var(--muted-foreground, var(--agy-m3-text-muted));
+  white-space: nowrap;
+}
+
+.agy-rmcp-feedback {
+  font-size: 12px;
+  color: var(--muted-foreground, var(--agy-m3-text-muted));
+  padding-top: 2px;
+}
+
+.agy-rmcp-feedback.is-error {
+  color: #ef4444;
+}

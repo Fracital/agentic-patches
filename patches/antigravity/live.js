@@ -7448,7 +7448,658 @@
     if (voiceCard) {
       wrap.appendChild(voiceCard);
     }
+    const remoteMcpCard = buildRemoteMcpSettingsCard();
+    if (remoteMcpCard) {
+      wrap.appendChild(remoteMcpCard);
+    }
     return wrap;
+  }
+
+  let remoteMcpSnapshot = null;
+  let remoteMcpFullToken = "";
+  let remoteMcpTokenVisible = false;
+  let remoteMcpBusy = false;
+  let remoteMcpFeedback = "";
+  let remoteMcpFeedbackIsError = false;
+  let remoteMcpCardEl = null;
+
+  function setRemoteMcpFeedback(msg, isError = false) {
+    remoteMcpFeedback = String(msg || "");
+    remoteMcpFeedbackIsError = Boolean(isError);
+    if (!remoteMcpCardEl) return;
+    const fb = remoteMcpCardEl.querySelector?.("[data-agy-rmcp-feedback]");
+    if (fb) {
+      fb.textContent = remoteMcpFeedback;
+      fb.classList.toggle("is-error", remoteMcpFeedbackIsError);
+      fb.style.display = remoteMcpFeedback ? "" : "none";
+    }
+  }
+
+  function normalizeRemoteMcpState(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const cfg = src.config && typeof src.config === "object" ? src.config : {};
+    const tunnel = src.tunnel && typeof src.tunnel === "object" ? src.tunnel : {};
+    const stats = src.stats && typeof src.stats === "object" ? src.stats : {};
+    const running = Boolean(src.running ?? src.serverRunning ?? false);
+    const port = Number(src.port ?? cfg.port ?? 0) || 0;
+    const tunnelModeRaw = String(src.tunnelMode ?? tunnel.mode ?? cfg.tunnelMode ?? "cloudflare").toLowerCase();
+    const tunnelMode =
+      tunnelModeRaw === "custom"
+        ? "custom"
+        : tunnelModeRaw === "none" || tunnelModeRaw === "local"
+          ? "local"
+          : "cloudflare";
+    const tunnelRunning = Boolean(src.tunnelRunning ?? tunnel.running ?? false);
+    const tunnelUrl = String(src.tunnelUrl ?? tunnel.url ?? "").trim().replace(/\/+$/, "");
+    const customUrl = String(src.customUrl ?? src.publicUrl ?? tunnel.customUrl ?? cfg.customUrl ?? "").trim();
+    const localUrl = String(src.localUrl || (port ? `http://127.0.0.1:${port}` : "")).trim().replace(/\/+$/, "");
+    const mcpPath = String(src.mcpPath || "/mcp").trim() || "/mcp";
+    const baseUrl =
+      tunnelMode === "custom" && customUrl
+        ? customUrl.replace(/\/+$/, "")
+        : tunnelRunning && tunnelUrl
+          ? tunnelUrl
+          : String(src.publicUrl || tunnelUrl || localUrl).trim().replace(/\/+$/, "");
+    const connectorUrl = String(
+      src.connectorUrl || (baseUrl ? (baseUrl.endsWith(mcpPath) ? baseUrl : `${baseUrl}${mcpPath}`) : "")
+    ).trim();
+    const activeSessions = Number(src.activeSessions ?? stats.activeSessions ?? stats.sessions ?? 0) || 0;
+    const totalCalls = Number(src.totalCalls ?? stats.totalCalls ?? stats.calls ?? 0) || 0;
+    const maskedToken = String(src.tokenMasked ?? src.maskedToken ?? src.tokenPreview ?? cfg.tokenMasked ?? cfg.maskedToken ?? "").trim();
+    const readOnly = Boolean(src.readOnly ?? cfg.readOnly ?? false);
+    const allowShell = Boolean(src.allowExec ?? src.allowShell ?? cfg.allowExec ?? cfg.allowShell ?? false);
+    const rawRoots = src.allowedRoots ?? cfg.allowedRoots ?? [];
+    const allowedRoots = Array.isArray(rawRoots)
+      ? rawRoots.map((r) => String(r || "").trim()).filter(Boolean)
+      : String(rawRoots || "")
+          .split(/[\n,]+/)
+          .map((r) => r.trim())
+          .filter(Boolean);
+    const auditLogRaw = src.recentCalls ?? src.auditLog ?? stats.recentCalls ?? [];
+    const auditLog = Array.isArray(auditLogRaw) ? auditLogRaw.slice(0, 12) : [];
+    const error = String(src.error ?? src.tunnelError ?? tunnel.error ?? "").trim();
+    return {
+      available: src.available !== false,
+      running,
+      port,
+      tunnelMode,
+      tunnelRunning,
+      tunnelUrl,
+      customUrl,
+      localUrl,
+      connectorUrl,
+      activeSessions,
+      totalCalls,
+      maskedToken,
+      readOnly,
+      allowShell,
+      allowedRoots,
+      auditLog,
+      error,
+    };
+  }
+
+  async function remoteMcpRequest(apiPath, opts = {}) {
+    return personaApiFetch(apiPath, opts);
+  }
+
+  async function copyTextToClipboard(text) {
+    const clean = String(text || "");
+    if (!clean) return false;
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(clean);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = clean;
+      ta.setAttribute("readonly", "readonly");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body?.appendChild?.(ta);
+      ta.select?.();
+      const ok = Boolean(document.execCommand?.("copy"));
+      ta.remove?.();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function applyRemoteMcpSnapshotToCard(card, snap) {
+    if (!card || !snap) return;
+    const badge = card.querySelector?.("[data-agy-rmcp-status]");
+    if (badge) {
+      if (!snap.available) {
+        badge.textContent = "Unavailable";
+        badge.dataset.state = "unavailable";
+      } else if (snap.running) {
+        badge.textContent = snap.port ? `Running :${snap.port}` : "Running";
+        badge.dataset.state = "running";
+      } else {
+        badge.textContent = "Stopped";
+        badge.dataset.state = "stopped";
+      }
+    }
+    const statsEl = card.querySelector?.("[data-agy-rmcp-stats]");
+    if (statsEl) {
+      statsEl.textContent = `${snap.activeSessions} sessions \u00b7 ${snap.totalCalls} calls`;
+    }
+    const toggleBtn = card.querySelector?.("[data-agy-rmcp-toggle-btn]");
+    if (toggleBtn) {
+      toggleBtn.textContent = snap.running ? "Stop Server" : "Start Server";
+      toggleBtn.disabled = remoteMcpBusy || !snap.available;
+    }
+    const modeSelect = card.querySelector?.("[data-agy-rmcp-tunnel-mode]");
+    if (modeSelect && modeSelect.value !== snap.tunnelMode) {
+      modeSelect.value = snap.tunnelMode;
+    }
+    const customRow = card.querySelector?.("[data-agy-rmcp-custom-url-row]");
+    if (customRow) {
+      customRow.style.display = snap.tunnelMode === "custom" ? "" : "none";
+    }
+    const customInput = card.querySelector?.("[data-agy-rmcp-custom-url]");
+    if (customInput && document.activeElement !== customInput) {
+      customInput.value = snap.customUrl;
+    }
+    const tunnelBtn = card.querySelector?.("[data-agy-rmcp-tunnel-btn]");
+    if (tunnelBtn) {
+      tunnelBtn.textContent = snap.tunnelRunning ? "Stop Tunnel" : "Start Tunnel";
+      tunnelBtn.disabled = remoteMcpBusy || !snap.available || snap.tunnelMode === "local";
+    }
+    const connInput = card.querySelector?.("[data-agy-rmcp-connector-url]");
+    if (connInput) {
+      connInput.value = snap.connectorUrl || "Start server to generate connector URL";
+    }
+    const tokenInput = card.querySelector?.("[data-agy-rmcp-token-input]");
+    if (tokenInput) {
+      tokenInput.type = remoteMcpTokenVisible ? "text" : "password";
+      tokenInput.value = remoteMcpTokenVisible && remoteMcpFullToken
+        ? remoteMcpFullToken
+        : (snap.maskedToken || "Not generated yet");
+    }
+    const showBtn = card.querySelector?.("[data-agy-rmcp-token-show]");
+    if (showBtn) {
+      showBtn.textContent = remoteMcpTokenVisible ? "Hide" : "Show";
+    }
+    const roToggle = card.querySelector?.("[data-agy-rmcp-readonly]");
+    if (roToggle) {
+      roToggle.checked = snap.readOnly;
+      roToggle.setAttribute("aria-checked", snap.readOnly ? "true" : "false");
+    }
+    const shellToggle = card.querySelector?.("[data-agy-rmcp-shell]");
+    if (shellToggle) {
+      shellToggle.checked = snap.allowShell;
+      shellToggle.setAttribute("aria-checked", snap.allowShell ? "true" : "false");
+    }
+    const rootsInput = card.querySelector?.("[data-agy-rmcp-roots]");
+    if (rootsInput && document.activeElement !== rootsInput) {
+      rootsInput.value = snap.allowedRoots.join("\n");
+    }
+    const auditEl = card.querySelector?.("[data-agy-rmcp-audit]");
+    if (auditEl) {
+      auditEl.innerHTML = "";
+      if (snap.auditLog.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-rmcp-audit-empty";
+        empty.textContent = "No recent tool calls.";
+        auditEl.appendChild(empty);
+      } else {
+        snap.auditLog.forEach((entry) => {
+          const row = document.createElement("div");
+          row.className = "agy-rmcp-audit-row";
+          const tool = document.createElement("span");
+          tool.className = "agy-rmcp-audit-tool";
+          tool.textContent = String(entry?.tool || entry?.name || "call");
+          const meta = document.createElement("span");
+          meta.className = "agy-rmcp-audit-meta";
+          const statusText = entry?.ok === false || entry?.error ? "err" : "ok";
+          const ms = Number(entry?.durationMs ?? entry?.ms ?? 0);
+          const ts = entry?.at || entry?.ts || entry?.timestamp;
+          const timeStr = ts ? new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+          meta.textContent = [statusText, ms > 0 ? `${ms}ms` : "", timeStr].filter(Boolean).join(" \u00b7 ");
+          row.appendChild(tool);
+          row.appendChild(meta);
+          auditEl.appendChild(row);
+        });
+      }
+    }
+    if (snap.error && !remoteMcpFeedback) {
+      setRemoteMcpFeedback(snap.error, true);
+    }
+  }
+
+  async function refreshRemoteMcpState(card = remoteMcpCardEl) {
+    try {
+      const data = await remoteMcpRequest("/_agy/remote-mcp/state");
+      remoteMcpSnapshot = normalizeRemoteMcpState(data);
+      applyRemoteMcpSnapshotToCard(card, remoteMcpSnapshot);
+      return remoteMcpSnapshot;
+    } catch (err) {
+      const msg = err?.message || String(err);
+      remoteMcpSnapshot = normalizeRemoteMcpState({ available: false, running: false, error: msg });
+      applyRemoteMcpSnapshotToCard(card, remoteMcpSnapshot);
+      setRemoteMcpFeedback(`Remote MCP unavailable: ${msg}`, true);
+      return remoteMcpSnapshot;
+    }
+  }
+
+  function buildRemoteMcpSwitchRow(labelText, descText, attrName, onChange) {
+    const row = document.createElement("div");
+    row.className = "agy-rmcp-toggle-row";
+    const info = document.createElement("div");
+    info.className = "agy-rmcp-toggle-info";
+    const title = document.createElement("div");
+    title.className = "agy-rmcp-toggle-title";
+    title.textContent = labelText;
+    const desc = document.createElement("div");
+    desc.className = "agy-rmcp-toggle-desc";
+    desc.textContent = descText;
+    info.appendChild(title);
+    info.appendChild(desc);
+
+    const switchLabel = document.createElement("label");
+    switchLabel.className = "agy-provider-switch";
+    switchLabel.style.flexShrink = "0";
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute(attrName, "1");
+    toggle.className = "agy-provider-toggle";
+    toggle.setAttribute("aria-label", labelText);
+    toggle.addEventListener("change", () => {
+      toggle.setAttribute("aria-checked", toggle.checked ? "true" : "false");
+      void onChange(toggle.checked);
+    });
+    const track = document.createElement("span");
+    track.className = "agy-provider-switch-track";
+    switchLabel.appendChild(toggle);
+    switchLabel.appendChild(track);
+    row.appendChild(info);
+    row.appendChild(switchLabel);
+    return row;
+  }
+
+  function buildRemoteMcpSettingsCard() {
+    const card = document.createElement("div");
+    card.className = "agy-card agy-rmcp-card";
+    card.setAttribute("data-agy-rmcp-card", "1");
+    remoteMcpCardEl = card;
+
+    const runAction = async (fn, okMessage = "") => {
+      if (remoteMcpBusy) return;
+      remoteMcpBusy = true;
+      setRemoteMcpFeedback("", false);
+      if (remoteMcpSnapshot) applyRemoteMcpSnapshotToCard(card, remoteMcpSnapshot);
+      try {
+        await fn();
+        await refreshRemoteMcpState(card);
+        if (okMessage) setRemoteMcpFeedback(okMessage, false);
+      } catch (err) {
+        setRemoteMcpFeedback(err?.message || String(err), true);
+      } finally {
+        remoteMcpBusy = false;
+        if (remoteMcpSnapshot) applyRemoteMcpSnapshotToCard(card, remoteMcpSnapshot);
+      }
+    };
+
+    const header = document.createElement("div");
+    header.className = "agy-rmcp-header";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "agy-rmcp-title-wrap";
+    const titleRow = document.createElement("div");
+    titleRow.className = "agy-rmcp-title-row";
+    const title = document.createElement("div");
+    title.className = "agy-rmcp-title";
+    title.textContent = "Remote MCP";
+    const badge = document.createElement("span");
+    badge.className = "agy-rmcp-status-badge";
+    badge.setAttribute("data-agy-rmcp-status", "1");
+    badge.dataset.state = "stopped";
+    badge.textContent = "Loading...";
+    const stats = document.createElement("span");
+    stats.className = "agy-rmcp-stats";
+    stats.setAttribute("data-agy-rmcp-stats", "1");
+    stats.textContent = "0 sessions \u00b7 0 calls";
+    titleRow.appendChild(title);
+    titleRow.appendChild(badge);
+    titleRow.appendChild(stats);
+
+    const sub = document.createElement("div");
+    sub.className = "agy-rmcp-sub";
+    sub.textContent = "Expose local workspace, project instructions, agy-agents, and stickers to chatgpt.com and gemini.google.com.";
+    titleWrap.appendChild(titleRow);
+    titleWrap.appendChild(sub);
+
+    const headerActions = document.createElement("div");
+    headerActions.className = "agy-rmcp-header-actions";
+    const refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "agy-btn-secondary";
+    refreshBtn.setAttribute("data-agy-rmcp-refresh-btn", "1");
+    refreshBtn.textContent = "Refresh";
+    refreshBtn.addEventListener("click", () => {
+      void runAction(() => Promise.resolve(), "State refreshed.");
+    });
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "agy-btn-primary agy-rmcp-btn-primary";
+    toggleBtn.setAttribute("data-agy-rmcp-toggle-btn", "1");
+    toggleBtn.textContent = "Start Server";
+    toggleBtn.addEventListener("click", () => {
+      const endpoint = remoteMcpSnapshot?.running ? "/_agy/remote-mcp/stop" : "/_agy/remote-mcp/start";
+      const okMsg = remoteMcpSnapshot?.running ? "Remote MCP stopped." : "Remote MCP started.";
+      void runAction(() => remoteMcpRequest(endpoint, { method: "POST" }), okMsg);
+    });
+    headerActions.appendChild(refreshBtn);
+    headerActions.appendChild(toggleBtn);
+    header.appendChild(titleWrap);
+    header.appendChild(headerActions);
+    card.appendChild(header);
+
+    const tunnelSection = document.createElement("div");
+    tunnelSection.className = "agy-rmcp-section";
+    const tunnelLabel = document.createElement("div");
+    tunnelLabel.className = "agy-rmcp-section-label";
+    tunnelLabel.textContent = "Tunnel & Connector URL";
+    tunnelSection.appendChild(tunnelLabel);
+
+    const tunnelRow = document.createElement("div");
+    tunnelRow.className = "agy-rmcp-row";
+    const modeSelect = document.createElement("select");
+    modeSelect.className = "agy-rmcp-select";
+    modeSelect.setAttribute("data-agy-rmcp-tunnel-mode", "1");
+    modeSelect.setAttribute("aria-label", "Tunnel mode");
+    [
+      { value: "cloudflare", label: "Cloudflare Quick Tunnel" },
+      { value: "custom", label: "Custom HTTPS URL (holyWisp Edge)" },
+      { value: "local", label: "Local Only" },
+    ].forEach((opt) => {
+      const o = document.createElement("option");
+      o.value = opt.value;
+      o.textContent = opt.label;
+      modeSelect.appendChild(o);
+    });
+    modeSelect.addEventListener("change", () => {
+      const nextMode = modeSelect.value;
+      const serverMode = nextMode === "local" ? "none" : nextMode;
+      void runAction(
+        () => remoteMcpRequest("/_agy/remote-mcp/config", { method: "POST", body: { tunnelMode: serverMode } }),
+        `Tunnel mode set to ${nextMode}.`
+      );
+    });
+    const tunnelBtn = document.createElement("button");
+    tunnelBtn.type = "button";
+    tunnelBtn.className = "agy-btn-secondary";
+    tunnelBtn.setAttribute("data-agy-rmcp-tunnel-btn", "1");
+    tunnelBtn.textContent = "Start Tunnel";
+    tunnelBtn.addEventListener("click", () => {
+      if (remoteMcpSnapshot?.tunnelRunning) {
+        void runAction(() => remoteMcpRequest("/_agy/remote-mcp/tunnel/stop", { method: "POST" }), "Tunnel stopped.");
+        return;
+      }
+      const mode = modeSelect.value;
+      void runAction(async () => {
+        if (mode === "custom") {
+          const customUrl = String(customUrlInput.value || "").trim();
+          await remoteMcpRequest("/_agy/remote-mcp/config", { method: "POST", body: { tunnelMode: mode, customUrl } });
+        }
+        await remoteMcpRequest("/_agy/remote-mcp/tunnel/start", { method: "POST", body: { mode } });
+      }, "Tunnel started.");
+    });
+    tunnelRow.appendChild(modeSelect);
+    tunnelRow.appendChild(tunnelBtn);
+    tunnelSection.appendChild(tunnelRow);
+
+    const customUrlRow = document.createElement("div");
+    customUrlRow.className = "agy-rmcp-row";
+    customUrlRow.setAttribute("data-agy-rmcp-custom-url-row", "1");
+    customUrlRow.style.display = "none";
+    const customUrlInput = document.createElement("input");
+    customUrlInput.type = "url";
+    customUrlInput.className = "agy-rmcp-input";
+    customUrlInput.setAttribute("data-agy-rmcp-custom-url", "1");
+    customUrlInput.placeholder = "https://mcp.example.com";
+    const saveUrlBtn = document.createElement("button");
+    saveUrlBtn.type = "button";
+    saveUrlBtn.className = "agy-btn-secondary";
+    saveUrlBtn.textContent = "Save URL";
+    saveUrlBtn.addEventListener("click", () => {
+      void runAction(
+        () => remoteMcpRequest("/_agy/remote-mcp/config", {
+          method: "POST",
+          body: { tunnelMode: "custom", publicUrl: String(customUrlInput.value || "").trim(), customUrl: String(customUrlInput.value || "").trim() },
+        }),
+        "Custom HTTPS URL saved."
+      );
+    });
+    customUrlRow.appendChild(customUrlInput);
+    customUrlRow.appendChild(saveUrlBtn);
+    tunnelSection.appendChild(customUrlRow);
+
+    const connRow = document.createElement("div");
+    connRow.className = "agy-rmcp-row";
+    const connInput = document.createElement("input");
+    connInput.type = "text";
+    connInput.readOnly = true;
+    connInput.className = "agy-rmcp-input agy-rmcp-mono";
+    connInput.setAttribute("data-agy-rmcp-connector-url", "1");
+    connInput.setAttribute("aria-label", "Connector URL");
+    connInput.value = "Start server to generate connector URL";
+    const copyConnBtn = document.createElement("button");
+    copyConnBtn.type = "button";
+    copyConnBtn.className = "agy-btn-secondary";
+    copyConnBtn.setAttribute("data-agy-rmcp-copy-url", "1");
+    copyConnBtn.textContent = "Copy URL";
+    copyConnBtn.addEventListener("click", () => {
+      void copyTextToClipboard(remoteMcpSnapshot?.connectorUrl || "").then((ok) => {
+        setRemoteMcpFeedback(ok ? "Connector URL copied." : "No connector URL to copy.", !ok);
+      });
+    });
+    connRow.appendChild(connInput);
+    connRow.appendChild(copyConnBtn);
+    tunnelSection.appendChild(connRow);
+
+    const setupSteps = document.createElement("div");
+    setupSteps.className = "agy-rmcp-steps";
+    setupSteps.textContent =
+      "Setup: on chatgpt.com (Settings -> Connectors -> Custom MCP) or gemini.google.com (Extensions / MCP connector), paste the Connector URL (https://.../mcp) and set Authentication to Bearer Token.";
+    tunnelSection.appendChild(setupSteps);
+    card.appendChild(tunnelSection);
+
+    const tokenSection = document.createElement("div");
+    tokenSection.className = "agy-rmcp-section";
+    const tokenLabel = document.createElement("div");
+    tokenLabel.className = "agy-rmcp-section-label";
+    tokenLabel.textContent = "Bearer Token";
+    tokenSection.appendChild(tokenLabel);
+
+    const tokenRow = document.createElement("div");
+    tokenRow.className = "agy-rmcp-row";
+    const tokenInput = document.createElement("input");
+    tokenInput.type = "password";
+    tokenInput.readOnly = true;
+    tokenInput.className = "agy-rmcp-input agy-rmcp-mono";
+    tokenInput.setAttribute("data-agy-rmcp-token-input", "1");
+    tokenInput.setAttribute("aria-label", "Bearer Token");
+    const showTokenBtn = document.createElement("button");
+    showTokenBtn.type = "button";
+    showTokenBtn.className = "agy-btn-secondary";
+    showTokenBtn.setAttribute("data-agy-rmcp-token-show", "1");
+    showTokenBtn.textContent = "Show";
+    showTokenBtn.addEventListener("click", () => {
+      if (remoteMcpTokenVisible) {
+        remoteMcpTokenVisible = false;
+        if (remoteMcpSnapshot) applyRemoteMcpSnapshotToCard(card, remoteMcpSnapshot);
+        return;
+      }
+      void runAction(async () => {
+        const res = await remoteMcpRequest("/_agy/remote-mcp/token");
+        remoteMcpFullToken = String(res?.token || "");
+        remoteMcpTokenVisible = true;
+      });
+    });
+    const copyTokenBtn = document.createElement("button");
+    copyTokenBtn.type = "button";
+    copyTokenBtn.className = "agy-btn-secondary";
+    copyTokenBtn.setAttribute("data-agy-rmcp-token-copy", "1");
+    copyTokenBtn.textContent = "Copy";
+    copyTokenBtn.addEventListener("click", () => {
+      void (async () => {
+        try {
+          const tok = remoteMcpFullToken || String((await remoteMcpRequest("/_agy/remote-mcp/token"))?.token || "");
+          remoteMcpFullToken = tok;
+          const ok = await copyTextToClipboard(tok);
+          setRemoteMcpFeedback(ok ? "Bearer token copied." : "Failed to copy token.", !ok);
+        } catch (err) {
+          setRemoteMcpFeedback(err?.message || String(err), true);
+        }
+      })();
+    });
+    const rotateTokenBtn = document.createElement("button");
+    rotateTokenBtn.type = "button";
+    rotateTokenBtn.className = "agy-btn-secondary";
+    rotateTokenBtn.setAttribute("data-agy-rmcp-token-rotate", "1");
+    rotateTokenBtn.textContent = "Rotate";
+    rotateTokenBtn.addEventListener("click", () => {
+      remoteMcpFullToken = "";
+      remoteMcpTokenVisible = false;
+      void runAction(
+        () => remoteMcpRequest("/_agy/remote-mcp/rotate-token", { method: "POST" }),
+        "Bearer token rotated. Update your connector settings."
+      );
+    });
+    tokenRow.appendChild(tokenInput);
+    tokenRow.appendChild(showTokenBtn);
+    tokenRow.appendChild(copyTokenBtn);
+    tokenRow.appendChild(rotateTokenBtn);
+    tokenSection.appendChild(tokenRow);
+    card.appendChild(tokenSection);
+
+    const securitySection = document.createElement("div");
+    securitySection.className = "agy-rmcp-section";
+    const secLabel = document.createElement("div");
+    secLabel.className = "agy-rmcp-section-label";
+    secLabel.textContent = "Security Controls";
+    securitySection.appendChild(secLabel);
+
+    securitySection.appendChild(
+      buildRemoteMcpSwitchRow(
+        "Read-only mode",
+        "Block file writes and mutating workspace tools.",
+        "data-agy-rmcp-readonly",
+        (checked) =>
+          runAction(
+            () => remoteMcpRequest("/_agy/remote-mcp/config", { method: "POST", body: { readOnly: checked } }),
+            `Read-only mode ${checked ? "enabled" : "disabled"}.`
+          )
+      )
+    );
+    securitySection.appendChild(
+      buildRemoteMcpSwitchRow(
+        "Allow shell commands",
+        "Allow connected clients to execute shell commands inside allowed roots.",
+        "data-agy-rmcp-shell",
+        (checked) =>
+          runAction(
+            () => remoteMcpRequest("/_agy/remote-mcp/config", { method: "POST", body: { allowExec: checked } }),
+            `Shell commands ${checked ? "allowed" : "blocked"}.`
+          )
+      )
+    );
+
+    const rootsLabel = document.createElement("div");
+    rootsLabel.className = "agy-rmcp-sub-label";
+    rootsLabel.textContent = "Allowed workspace roots (one path per line)";
+    securitySection.appendChild(rootsLabel);
+    const rootsRow = document.createElement("div");
+    rootsRow.className = "agy-rmcp-roots-row";
+    const rootsInput = document.createElement("textarea");
+    rootsInput.className = "agy-rmcp-textarea agy-rmcp-mono";
+    rootsInput.rows = 2;
+    rootsInput.setAttribute("data-agy-rmcp-roots", "1");
+    rootsInput.placeholder = "/home/dev/src";
+    const saveRootsBtn = document.createElement("button");
+    saveRootsBtn.type = "button";
+    saveRootsBtn.className = "agy-btn-secondary";
+    saveRootsBtn.setAttribute("data-agy-rmcp-save-roots", "1");
+    saveRootsBtn.textContent = "Save Roots";
+    saveRootsBtn.addEventListener("click", () => {
+      const allowedRoots = String(rootsInput.value || "")
+        .split(/[\n,]+/)
+        .map((r) => r.trim())
+        .filter(Boolean);
+      void runAction(
+        () => remoteMcpRequest("/_agy/remote-mcp/config", { method: "POST", body: { allowedRoots } }),
+        "Allowed workspace roots saved."
+      );
+    });
+    rootsRow.appendChild(rootsInput);
+    rootsRow.appendChild(saveRootsBtn);
+    securitySection.appendChild(rootsRow);
+    card.appendChild(securitySection);
+
+    const toolsSection = document.createElement("div");
+    toolsSection.className = "agy-rmcp-section";
+    const toolsLabel = document.createElement("div");
+    toolsLabel.className = "agy-rmcp-section-label";
+    toolsLabel.textContent = "Built-in Tools";
+    toolsSection.appendChild(toolsLabel);
+    const toolsGrid = document.createElement("div");
+    toolsGrid.className = "agy-rmcp-tools-grid";
+    [
+      { name: "workspace", desc: "Read, list, search, and optionally edit files inside allowed roots." },
+      { name: "get_project_instructions", desc: "Returns AGENTS.md / rules with a once-per-project cache." },
+      { name: "agy-agents", desc: "Discover and message active Antigravity threads across projects." },
+      { name: "render_sticker", desc: "Resolve and return animated chat sticker metadata and URLs." },
+    ].forEach((tool) => {
+      const item = document.createElement("div");
+      item.className = "agy-rmcp-tool-item";
+      const n = document.createElement("span");
+      n.className = "agy-rmcp-tool-name";
+      n.textContent = tool.name;
+      const d = document.createElement("span");
+      d.className = "agy-rmcp-tool-desc";
+      d.textContent = tool.desc;
+      item.appendChild(n);
+      item.appendChild(d);
+      toolsGrid.appendChild(item);
+    });
+    toolsSection.appendChild(toolsGrid);
+    card.appendChild(toolsSection);
+
+    const auditSection = document.createElement("div");
+    auditSection.className = "agy-rmcp-section";
+    const auditLabel = document.createElement("div");
+    auditLabel.className = "agy-rmcp-section-label";
+    auditLabel.textContent = "Recent Call Audit Log";
+    auditSection.appendChild(auditLabel);
+    const auditEl = document.createElement("div");
+    auditEl.className = "agy-rmcp-audit";
+    auditEl.setAttribute("data-agy-rmcp-audit", "1");
+    const empty = document.createElement("div");
+    empty.className = "agy-rmcp-audit-empty";
+    empty.textContent = "No recent tool calls.";
+    auditEl.appendChild(empty);
+    auditSection.appendChild(auditEl);
+    card.appendChild(auditSection);
+
+    const feedback = document.createElement("div");
+    feedback.className = "agy-rmcp-feedback";
+    feedback.setAttribute("data-agy-rmcp-feedback", "1");
+    feedback.style.display = remoteMcpFeedback ? "" : "none";
+    feedback.classList.toggle("is-error", remoteMcpFeedbackIsError);
+    feedback.textContent = remoteMcpFeedback;
+    card.appendChild(feedback);
+
+    if (remoteMcpSnapshot) {
+      applyRemoteMcpSnapshotToCard(card, remoteMcpSnapshot);
+    }
+    void refreshRemoteMcpState(card);
+    return card;
   }
 
   function formatTokenmaxxingStatusSummary(st) {

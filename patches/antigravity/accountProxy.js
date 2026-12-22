@@ -9707,6 +9707,169 @@ class AccountProxyManager {
     return this.voiceAgentBridge;
   }
 
+  loadRemoteMcpModule() {
+    if (this._remoteMcpModule !== undefined) {
+      return this._remoteMcpModule;
+    }
+    try {
+      const mod = require("./remoteMcpServer.js");
+      this._remoteMcpModule = mod && typeof mod.createRemoteMcpManager === "function" ? mod : null;
+    } catch (err) {
+      if (err && err.code !== "MODULE_NOT_FOUND") {
+        try { console.error("[accountProxy] failed to load remoteMcpServer.js:", err?.message || err); } catch {}
+      }
+      this._remoteMcpModule = null;
+    }
+    return this._remoteMcpModule;
+  }
+
+  getRemoteMcpManager() {
+    if (this.remoteMcpManager) {
+      return this.remoteMcpManager;
+    }
+    const mod = this.loadRemoteMcpModule();
+    if (!mod || typeof mod.createRemoteMcpManager !== "function") {
+      return null;
+    }
+    const manifestCandidates = getDefaultStickerManifestPaths();
+    const stickersManifestPath = manifestCandidates.find((p) => {
+      try { return fs.statSync(p).isFile(); } catch { return false; }
+    }) || manifestCandidates[0];
+    const agyAgentsBinCandidates = [
+      path.join(getHome(), ".local", "bin", "agy-agents"),
+      path.join(__dirname, "agy-agents.mjs"),
+    ];
+    const agyAgentsBin = agyAgentsBinCandidates.find((p) => {
+      try { return fs.existsSync(p); } catch { return false; }
+    }) || agyAgentsBinCandidates[1];
+    this.remoteMcpManager = mod.createRemoteMcpManager({
+      configPath: path.join(getStateDir(), "remote-mcp.json"),
+      stickersManifestPath,
+      stickerDirs: getDefaultStickerDirs(),
+      agyAgentsBin,
+      defaultAllowedRoots: [path.join(getHome(), "src")],
+    });
+    return this.remoteMcpManager;
+  }
+
+  async handleRemoteMcpApiRequest(earlyPath, req, res, reqBody = null) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
+    const sendJson = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+
+    const mgr = this.getRemoteMcpManager();
+    if (!mgr) {
+      sendJson(503, { ok: false, error: "Remote MCP server module is not available" });
+      return;
+    }
+
+    const parseBody = () => {
+      if (!reqBody || reqBody.length === 0) return {};
+      return JSON.parse(reqBody.toString("utf8"));
+    };
+
+    const normalizeResult = (result) => {
+      if (result && typeof result === "object" && !Array.isArray(result)) {
+        return typeof result.ok === "boolean" ? result : { ok: true, ...result };
+      }
+      return { ok: true, result };
+    };
+
+    try {
+      if (earlyPath === "/_agy/remote-mcp/state" && req.method === "GET") {
+        const state = await mgr.getState();
+        sendJson(200, normalizeResult(state));
+        return;
+      }
+
+      if (earlyPath === "/_agy/remote-mcp/token" && req.method === "GET") {
+        const token = await mgr.getFullToken();
+        if (token && typeof token === "object") {
+          sendJson(200, normalizeResult(token));
+        } else {
+          sendJson(200, { ok: true, token: String(token || "") });
+        }
+        return;
+      }
+
+      if (earlyPath === "/_agy/remote-mcp/start" && req.method === "POST") {
+        const result = await mgr.start();
+        const payload = normalizeResult(result);
+        sendJson(payload.ok === false ? 500 : 200, payload);
+        return;
+      }
+
+      if (earlyPath === "/_agy/remote-mcp/stop" && req.method === "POST") {
+        const result = await mgr.stop();
+        const payload = normalizeResult(result);
+        sendJson(payload.ok === false ? 500 : 200, payload);
+        return;
+      }
+
+      if (earlyPath === "/_agy/remote-mcp/config" && req.method === "POST") {
+        let body;
+        try {
+          body = parseBody();
+        } catch {
+          sendJson(400, { ok: false, error: "Invalid JSON body" });
+          return;
+        }
+        const patch =
+          body && typeof body.config === "object" && !Array.isArray(body.config) ? body.config : body;
+        const result = await mgr.updateConfig(patch);
+        const payload = normalizeResult(result);
+        sendJson(payload.ok === false ? 400 : 200, payload);
+        return;
+      }
+
+      if (earlyPath === "/_agy/remote-mcp/rotate-token" && req.method === "POST") {
+        const result = await mgr.rotateToken();
+        const payload = normalizeResult(result);
+        sendJson(payload.ok === false ? 500 : 200, payload);
+        return;
+      }
+
+      if (earlyPath === "/_agy/remote-mcp/tunnel/start" && req.method === "POST") {
+        let body = {};
+        if (reqBody && reqBody.length > 0) {
+          try {
+            body = parseBody();
+          } catch {
+            sendJson(400, { ok: false, error: "Invalid JSON body" });
+            return;
+          }
+        }
+        const mode = typeof body?.mode === "string" ? body.mode : (typeof body?.tunnelMode === "string" ? body.tunnelMode : undefined);
+        const result = await mgr.startTunnel(mode);
+        const payload = normalizeResult(result);
+        sendJson(payload.ok === false ? 500 : 200, payload);
+        return;
+      }
+
+      if (earlyPath === "/_agy/remote-mcp/tunnel/stop" && req.method === "POST") {
+        const result = await mgr.stopTunnel();
+        const payload = normalizeResult(result);
+        sendJson(payload.ok === false ? 500 : 200, payload);
+        return;
+      }
+
+      sendJson(404, { ok: false, error: "Unknown remote-mcp endpoint" });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err?.message || String(err) });
+    }
+  }
+
   async handleVoiceAgentApiRequest(earlyPath, req, res, reqBody = null) {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
@@ -10255,6 +10418,11 @@ class AccountProxyManager {
 
     if (earlyPath === "/_agy/voice" || earlyPath.startsWith("/_agy/voice/")) {
       await this.handleVoiceAgentApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
+    if (earlyPath === "/_agy/remote-mcp" || earlyPath.startsWith("/_agy/remote-mcp/")) {
+      await this.handleRemoteMcpApiRequest(earlyPath, req, res, reqBody);
       return;
     }
 
