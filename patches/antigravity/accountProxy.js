@@ -3443,7 +3443,7 @@ class AccountProxyManager {
         session.email = email;
         session.profileName = acct.id;
         this.saveGoogleOAuthSessions();
-        return { ok: true, email, profileName: acct.id, account: acct, backend: "daily-cloudcode-pa" };
+        return { ok: true, purpose: "aistudio", email, profileName: acct.id, account: acct, backend: "daily-cloudcode-pa" };
       }
       const rawSlug = email
         ? email.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
@@ -7075,6 +7075,16 @@ class AccountProxyManager {
             void personaMod.fetchLiveOpencodeZenModelIds().catch(() => {});
           }
         }
+        const aisMgr = this.getAiStudioProviderManager();
+        const aisInitial = aisMgr.listAccounts();
+        if (aisInitial.connected && (!Array.isArray(aisInitial.catalog) || aisInitial.catalog.length === 0)) {
+          try {
+            await Promise.race([
+              aisMgr.refreshModels(),
+              new Promise((resolve) => setTimeout(resolve, 4000)),
+            ]);
+          } catch {}
+        }
         sendJson(200, this.buildProvidersStatePayload());
         return;
       }
@@ -10053,9 +10063,13 @@ class AccountProxyManager {
           res.end("<!doctype html><html><body style='font-family:sans-serif;padding:32px'><h2>Sign-in cancelled</h2><p>You can close this tab.</p></body></html>");
           return;
         }
-        await this.completeGoogleOAuthCode({ state, code });
+        const cbResult = await this.completeGoogleOAuthCode({ state, code });
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-        res.end("<!doctype html><html><body style='font-family:sans-serif;padding:32px'><h2>Google sign-in complete</h2><p>Returning to Antigravity. You can close this tab.</p></body></html>");
+        if (cbResult?.purpose === "aistudio") {
+          res.end("<!doctype html><html><body style='font-family:sans-serif;padding:32px'><h2>AI Studio account linked</h2><p>Saved to AI Studio only. Antigravity sign-in was not changed. You can close this tab.</p></body></html>");
+        } else {
+          res.end("<!doctype html><html><body style='font-family:sans-serif;padding:32px'><h2>Google sign-in complete</h2><p>Returning to Antigravity. You can close this tab.</p></body></html>");
+        }
       } catch (err) {
         const msg = String(err?.message || err).replace(/[<>&]/g, "");
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });

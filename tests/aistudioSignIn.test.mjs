@@ -451,8 +451,19 @@ test("completeGoogleOAuthCode uses httpRequest (not undefined httpsRequest) and 
       httpRequestImpl: fakeHttp,
     });
     assert.equal(done.ok, true);
+    assert.equal(done.purpose, "aistudio");
     assert.equal(done.email, "fixture@example.com");
     assert.equal(done.backend, "daily-cloudcode-pa");
+    assert.equal(fs.existsSync(path.join(tmpDir, "proxy-state.json")), false);
+    assert.equal(fs.existsSync(path.join(tmpDir, "profiles")), false);
+    assert.match(accountProxySrc, /cbResult\?\.purpose === "aistudio"/);
+    assert.match(accountProxySrc, /AI Studio account linked/);
+    assert.match(accountProxySrc, /aisInitial\.connected && \(!Array\.isArray\(aisInitial\.catalog\) \|\| aisInitial\.catalog\.length === 0\)/);
+    const liveSrc = fs.readFileSync(LIVE_JS_PATH, "utf8");
+    assert.doesNotMatch(liveSrc, /\brefreshProvidersState\s*\(/);
+    assert.doesNotMatch(liveSrc, /\brenderProvidersSection\s*\(/);
+    assert.match(liveSrc, /if \(!cachedProvidersState\)\s*\{\s*void ensureProvidersStateLoaded\(\)\.then\(\(\) => enhanceOpenModelDropdown\(true\)\);/);
+    assert.match(liveSrc, /cachedProvidersState\?\.aistudio\?\.connected === true/);
     assert.deepEqual(
       calls.map((c) => c.url),
       [

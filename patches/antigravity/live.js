@@ -1060,6 +1060,89 @@
     return replaced;
   }
 
+  function shouldSkipStickerContainer(el) {
+    if (!el || el.nodeType !== 1) return true;
+    const tag = String(el.tagName || "").toUpperCase();
+    if (
+      tag === "PRE" ||
+      tag === "TEXTAREA" ||
+      tag === "INPUT" ||
+      tag === "SCRIPT" ||
+      tag === "STYLE"
+    ) {
+      return true;
+    }
+    if (el.isContentEditable || el.getAttribute?.("contenteditable") === "true") {
+      return true;
+    }
+    const menuId = typeof MENU_ID === "string" ? MENU_ID : "agy-account-menu";
+    const accountsId = typeof ACCOUNTS_VIEW_ID === "string" ? ACCOUNTS_VIEW_ID : "agy-settings-accounts-view";
+    const modsId = typeof MODS_VIEW_ID === "string" ? MODS_VIEW_ID : "agy-settings-mods-view";
+    if (
+      typeof el.closest === "function" &&
+      el.closest(
+        `pre, textarea, input, script, style, [contenteditable], [role="textbox"], .ProseMirror, [data-lexical-editor="true"], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"], [cmdk-list], [cmdk-item], [data-radix-popper-content-wrapper], #${menuId}, #${accountsId}, #${modsId}`
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function unwrapInlineStickerCodeEl(codeEl) {
+    if (!codeEl || codeEl.nodeType !== 1) return 0;
+    if (String(codeEl.tagName || "").toUpperCase() !== "CODE") return 0;
+    if (shouldSkipStickerContainer(codeEl)) return 0;
+    if (codeEl.firstElementChild) return 0;
+    const rawText = String(codeEl.textContent || "");
+    if (!rawText.includes("[sticker:")) return 0;
+    // Only unwrap standalone inline sticker tokens so real code snippets stay intact.
+    if (!/^(?:\s*\[sticker:\d+\]\s*)+$/.test(rawText)) return 0;
+    const parent = codeEl.parentElement || codeEl.parentNode;
+    if (!parent || shouldSkipStickerTextParent(parent)) return 0;
+    const doc = codeEl.ownerDocument || (typeof document !== "undefined" ? document : null);
+    if (!doc || typeof doc.createDocumentFragment !== "function") return 0;
+
+    const re = /\[sticker:(\d+)\]/g;
+    const matches = [];
+    let match = null;
+    while ((match = re.exec(rawText)) !== null) {
+      const idNum = Number(match[1]);
+      if (!Number.isInteger(idNum) || idNum < 0 || idNum > 26) return 0;
+      matches.push({ index: match.index, length: match[0].length, idNum });
+    }
+    if (matches.length === 0) return 0;
+
+    const frag = doc.createDocumentFragment();
+    const createdImgs = [];
+    let lastIdx = 0;
+    for (let i = 0; i < matches.length; i += 1) {
+      const m = matches[i];
+      if (m.index > lastIdx) {
+        const between = rawText.slice(lastIdx, m.index);
+        if (between) frag.appendChild(doc.createTextNode(between));
+      }
+      const img = doc.createElement("img");
+      img.setAttribute("data-agy-sticker", "1");
+      img.setAttribute("src", resolveStickerProxyUrl(m.idNum));
+      img.setAttribute("alt", `Sticker ${m.idNum}`);
+      img.setAttribute("draggable", "false");
+      img.draggable = false;
+      frag.appendChild(img);
+      createdImgs.push(img);
+      lastIdx = m.index + m.length;
+    }
+    if (lastIdx < rawText.length) {
+      const trailing = rawText.slice(lastIdx);
+      if (trailing) frag.appendChild(doc.createTextNode(trailing));
+    }
+    parent.replaceChild(frag, codeEl);
+    for (let i = 0; i < createdImgs.length; i += 1) {
+      styleSticker(createdImgs[i]);
+    }
+    return createdImgs.length;
+  }
+
   function scanStickerTokensInRoot(root) {
     const doc =
       root && root.nodeType === 9
@@ -1068,10 +1151,23 @@
     const walkRoot = root && root.nodeType === 9 ? root.body || root.documentElement : root;
     if (!walkRoot) return 0;
     if (walkRoot.nodeType === 3) {
-      return replaceStickerTokensInTextNode(walkRoot);
+      const replaced = replaceStickerTokensInTextNode(walkRoot);
+      if (replaced > 0) return replaced;
+      return unwrapInlineStickerCodeEl(walkRoot.parentElement || walkRoot.parentNode);
     }
-    if (walkRoot.nodeType !== 1 || shouldSkipStickerTextParent(walkRoot)) return 0;
-    if (!doc || typeof doc.createTreeWalker !== "function") return 0;
+    if (walkRoot.nodeType !== 1) return 0;
+    if (String(walkRoot.tagName || "").toUpperCase() === "CODE") {
+      return unwrapInlineStickerCodeEl(walkRoot);
+    }
+    if (shouldSkipStickerTextParent(walkRoot)) return 0;
+    let count = 0;
+    if (typeof walkRoot.querySelectorAll === "function") {
+      const codeEls = walkRoot.querySelectorAll("code");
+      for (let i = 0; i < codeEls.length; i += 1) {
+        count += unwrapInlineStickerCodeEl(codeEls[i]);
+      }
+    }
+    if (!doc || typeof doc.createTreeWalker !== "function") return count;
     const showText = typeof NodeFilter !== "undefined" ? NodeFilter.SHOW_TEXT : 4;
     const walker = doc.createTreeWalker(walkRoot, showText);
     const targets = [];
@@ -1082,7 +1178,6 @@
       }
       cur = walker.nextNode();
     }
-    let count = 0;
     for (let i = 0; i < targets.length; i += 1) {
       count += replaceStickerTokensInTextNode(targets[i]);
     }
@@ -5139,7 +5234,7 @@
     aisKeyHint.style.fontSize = "var(--text-xs, 11px)";
     aisKeyHint.style.opacity = "0.78";
     aisKeyHint.textContent =
-      "Google OAuth uses your Google account Gemini access via daily-cloudcode-pa.googleapis.com (not the separate generativelanguage API). Or paste an AI Studio API key (AIza...) below.";
+      "Google OAuth uses Antigravity's Google client for Gemini access via daily-cloudcode-pa.googleapis.com (does not sign you into Antigravity). Or paste an AI Studio API key (AIza...) below.";
     const aisKeyRow = document.createElement("div");
     aisKeyRow.style.display = "flex";
     aisKeyRow.style.gap = "6px";
@@ -5749,9 +5844,11 @@
               stopAiStudioOAuthPoll();
               aistudioPanel.style.display = "none";
               showStatus(`AI Studio connected${polled?.email ? ` (${polled.email})` : ""}.`);
-              await refreshProvidersState(true);
-              renderProvidersSection();
-              await refreshAccountStatus(true);
+              await personaApiFetch("/_agy/providers/aistudio/models", { method: "POST" }).catch(() => {});
+              await refreshProvidersStateCache();
+              if (accountsTabActive) renderAccountsViewContent(true);
+              if (typeof scheduleAccountUiRender === "function") scheduleAccountUiRender();
+              if (typeof enhanceOpenModelDropdown === "function") enhanceOpenModelDropdown(true);
             } else if (polled?.status === "error" || polled?.status === "expired" || polled?.status === "cancelled") {
               stopAiStudioOAuthPoll();
               showStatus(polled?.error || "Google sign-in cancelled.", polled?.status === "error");
@@ -9222,6 +9319,17 @@
     if (!cachedPersonaState) {
       void ensurePersonaStateLoaded().then(() => enhanceOpenModelDropdown());
       return;
+    }
+    if (!cachedProvidersState) {
+      void ensureProvidersStateLoaded().then(() => enhanceOpenModelDropdown(true));
+    } else if (
+      cachedProvidersState?.aistudio?.connected === true &&
+      (!Array.isArray(cachedProvidersState.aistudio.catalog) || cachedProvidersState.aistudio.catalog.length === 0) &&
+      !providersStatePromise &&
+      Date.now() - (window.__agyLastAisCatalogRetryAt || 0) > 5000
+    ) {
+      window.__agyLastAisCatalogRetryAt = Date.now();
+      void refreshProvidersStateCache().then(() => enhanceOpenModelDropdown(true));
     }
     const personas = Array.isArray(cachedPersonaState.personas) ? cachedPersonaState.personas : [];
     const catalog = Array.isArray(cachedPersonaState.catalog) ? cachedPersonaState.catalog : [];
@@ -19435,7 +19543,9 @@ html.agy-custom-theme-active .agy-btn-primary {
       for (let i = 0; i < nodes.length; i += 1) {
         const node = nodes[i];
         if (node && node.nodeType === 3 && node.nodeValue && node.nodeValue.includes("[sticker:")) {
-          replaceStickerTokensInTextNode(node);
+          if (replaceStickerTokensInTextNode(node) === 0) {
+            unwrapInlineStickerCodeEl(node.parentElement || node.parentNode);
+          }
         }
       }
     },
@@ -19460,13 +19570,17 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (n.nodeType === 1) {
         if (n.tagName === "IMG") {
           styleSticker(n);
+        } else if (n.tagName === "CODE") {
+          unwrapInlineStickerCodeEl(n);
         } else if (n.firstElementChild || (n.textContent && n.textContent.includes("[sticker:"))) {
           scanStickersInNode(n);
         }
       } else if (n.nodeType === 3 && n.nodeValue && n.nodeValue.includes("[sticker:")) {
         agyDomBus.enqueue(() => {
           if (n.nodeValue && n.nodeValue.includes("[sticker:")) {
-            replaceStickerTokensInTextNode(n);
+            if (replaceStickerTokensInTextNode(n) === 0) {
+              unwrapInlineStickerCodeEl(n.parentElement || n.parentNode);
+            }
           }
         });
       }
