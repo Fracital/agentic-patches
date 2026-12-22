@@ -316,6 +316,15 @@ Examples of narration versus a result report:
   Good: "Prose check printed 0 new hits (only lines 202-210 and 225 in the
   banned-word list). Pushed `abc1234` to `origin/main`."
 
+## Never use npm
+
+- Never invoke `npm` (`npm install`, `npm run ...`, `npm test`, `npm ci`, `npx`) directly in
+  shell commands or subagent briefs.
+- Use `holywisp-mcp` (`hw_verify`, `hw_build`, `hw_test`, `hw_ship`, `hw_deploy`, `hw_dev_start`,
+  `hw_npm_*`), the `holywisp` CLI (`holywisp test`, `holywisp ci`), `vibebox` MCP/CLI
+  (`vibebox test`, `vibebox app ...`), or direct `node` / `cargo` commands instead.
+- When delegating to subagents, state this rule explicitly in every brief.
+
 ## Swarm board discipline
 
 - In every swarm, never post `@all` to the board and never name a parked worker in an unrelated board post (naming a worker revives both `waiting` and `stopped` seats); send status updates to the specific worker via `send_message` or nowhere, and kill idle seats once their task ends.
