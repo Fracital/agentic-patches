@@ -7053,6 +7053,32 @@ function createGenericProviderManager({
 }) {
   let cachedCatalog = defaultCatalog.map((m) => ({ ...m, builtin: true }));
   let refreshModelsInFlight = null;
+  let catalogError = "";
+  let catalogErrorStatus = 0;
+  let catalogErrorAtMs = 0;
+
+  async function recordCatalogHttpError(resp) {
+    catalogErrorStatus = Number(resp?.status) || 0;
+    catalogErrorAtMs = now();
+    let msg = "";
+    try {
+      const txt = await resp.text();
+      if (txt) {
+        try {
+          const parsed = JSON.parse(txt);
+          msg = String(
+            parsed?.error?.message ||
+              parsed?.error?.status ||
+              parsed?.message ||
+              ""
+          ).trim();
+        } catch {
+          msg = txt.trim().slice(0, 180);
+        }
+      }
+    } catch {}
+    catalogError = msg || `Upstream returned HTTP ${catalogErrorStatus || "error"}.`;
+  }
 
   function readStore() {
     try {
@@ -7241,6 +7267,9 @@ function createGenericProviderManager({
       activeAccountId: store.activeId || "",
       accounts: store.accounts.map((a) => sanitizeProviderAccount(a, store.activeId)),
       catalog: cachedCatalog,
+      ...(catalogError
+        ? { catalogError, catalogErrorStatus, catalogErrorAtMs }
+        : {}),
     };
   }
 
@@ -7282,6 +7311,9 @@ function createGenericProviderManager({
     syncActiveFromStore(store);
     if (store.accounts.length === 0 && defaultCatalog.length === 0) {
       cachedCatalog = [];
+      catalogError = "";
+      catalogErrorStatus = 0;
+      catalogErrorAtMs = 0;
     }
     writeStore(store);
     return listAccounts();
@@ -7403,7 +7435,12 @@ function createGenericProviderManager({
                 maxOutput: Number(m?.maxOutputTokens) || 65536,
                 builtin: false,
               }));
+              catalogError = "";
+              catalogErrorStatus = 0;
+              catalogErrorAtMs = 0;
             }
+          } else {
+            await recordCatalogHttpError(resp);
           }
         } else if (providerId === "aistudio" && acct.apiKey) {
           const profile = toolCompat.getWireProfile("ai-studio", {
@@ -7435,10 +7472,18 @@ function createGenericProviderManager({
                   builtin: false,
                 };
               });
+              catalogError = "";
+              catalogErrorStatus = 0;
+              catalogErrorAtMs = 0;
             }
+          } else {
+            await recordCatalogHttpError(resp);
           }
         }
-      } catch {
+      } catch (err) {
+        catalogError = String(err?.message || err || "Catalog fetch failed.").trim();
+        catalogErrorStatus = 0;
+        catalogErrorAtMs = now();
       } finally {
         if (refreshModelsInFlight === task) {
           refreshModelsInFlight = null;

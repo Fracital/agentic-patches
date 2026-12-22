@@ -1,0 +1,216 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import vm from "node:vm";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const LIVE_PATH = path.join(REPO_ROOT, "patches/antigravity/live.js");
+const PERSONA_PATH = path.join(REPO_ROOT, "patches/antigravity/personaMod.js");
+const LIVE_SRC = fs.readFileSync(LIVE_PATH, "utf8");
+
+function loadLabelHelpers() {
+  const start = LIVE_SRC.indexOf("  function humanizeModelId(");
+  const end = LIVE_SRC.indexOf("  function getProviderModelLabel(");
+  assert.ok(start > 0 && end > start, "could not locate humanizeModelId/label helper block in live.js");
+  const snippet = LIVE_SRC.slice(start, end);
+  return vm.runInNewContext(
+    `(() => {\n${snippet}\nreturn { humanizeModelId, buildProviderModelLabelMap, describeEmptyProviderCatalog };\n})()`,
+    { Date }
+  );
+}
+
+const LIVE_AISTUDIO_CATALOG_29 = [
+  { id: "gemini-helium-tiered-high", label: "Gemini Helium (High)" },
+  { id: "gemini-4-neon-xhigh", label: "Gemini Neon (XHigh)" },
+  { id: "gemini-4-hydrogen-low", label: "Gemini Hydrogen (Low)" },
+  { id: "gemini-2.5-flash-lite", label: "Gemini 3.5 Flash Lite" },
+  { id: "gemini-3.8-flash-tiered", label: "gemini-3.8-flash-tiered" },
+  { id: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)" },
+  { id: "gemini-3.1-flash-image", label: "Gemini 3.1 Flash Image" },
+  { id: "gemini-4-carbon-high", label: "Gemini Carbon (High)" },
+  { id: "gemini-2.5-flash-thinking", label: "Gemini 3.5 Flash Lite" },
+  { id: "gemini-4-neon-low", label: "Gemini Neon (Low)" },
+  { id: "gemini-4-carbon-medium", label: "Gemini Carbon (Medium)" },
+  { id: "gemini-helium-low", label: "Gemini Helium (Low)" },
+  { id: "gemini-4-hydrogen-medium", label: "Gemini Hydrogen (Medium)" },
+  { id: "gemini-4-hydrogen-high", label: "Gemini Hydrogen (High)" },
+  { id: "gemini-4-hydrogen-tiered-high", label: "Gemini Hydrogen (High)" },
+  { id: "gemini-helium-high", label: "Gemini Helium (High)" },
+  { id: "gemini-nano-banana-3", label: "Nano Banana 3" },
+  { id: "gemini-3-flash", label: "Gemini 3 Flash" },
+  { id: "gemini-4-hydrogen-tiered-xhigh", label: "Gemini Hydrogen (XHigh)" },
+  { id: "gemini-4-neon-high", label: "Gemini Neon (High)" },
+  { id: "gemini-4-hydrogen-xhigh", label: "Gemini Hydrogen (XHigh)" },
+  { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash Lite" },
+  { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite" },
+  { id: "gemini-4-carbon-low", label: "Gemini Carbon (Low)" },
+  { id: "gemini-4-hydrogen-sonar", label: "gemini-4-hydrogen-sonar" },
+  { id: "gemini-4-neon-medium", label: "Gemini Neon (Medium)" },
+  { id: "gemini-2.5-flash", label: "Gemini 3.5 Flash Lite" },
+  { id: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
+  { id: "gemini-helium-tiered-xhigh", label: "Gemini Helium (XHigh)" },
+];
+
+test("buildProviderModelLabelMap produces 29 unique labels for colliding AI Studio catalog", () => {
+  const { buildProviderModelLabelMap } = loadLabelHelpers();
+  const labelMap = buildProviderModelLabelMap("aistudio", LIVE_AISTUDIO_CATALOG_29);
+  assert.equal(labelMap.size, 29);
+
+  const labels = LIVE_AISTUDIO_CATALOG_29.map((m) => labelMap.get(m.id));
+  const uniqueLabels = new Set(labels.map((s) => s.toLowerCase()));
+  assert.equal(
+    uniqueLabels.size,
+    29,
+    `expected 29 distinct labels, got ${uniqueLabels.size}: ${JSON.stringify(labels)}`
+  );
+
+  // Flash Lite collision group resolves to distinct accurate version/variant labels
+  assert.equal(labelMap.get("gemini-2.5-flash"), "Gemini 2.5 Flash");
+  assert.equal(labelMap.get("gemini-2.5-flash-lite"), "Gemini 2.5 Flash Lite");
+  assert.equal(labelMap.get("gemini-2.5-flash-thinking"), "Gemini 2.5 Flash Thinking");
+  assert.equal(labelMap.get("gemini-3.5-flash-lite"), "Gemini 3.5 Flash Lite");
+
+  // Helium/Hydrogen High and XHigh collision groups distinguish tiered vs base with clean casing
+  assert.equal(labelMap.get("gemini-helium-high"), "Gemini Helium High");
+  assert.equal(labelMap.get("gemini-helium-tiered-high"), "Gemini Helium Tiered High");
+  assert.equal(labelMap.get("gemini-helium-xhigh"), "Gemini Helium XHigh");
+  assert.equal(labelMap.get("gemini-helium-tiered-xhigh"), "Gemini Helium Tiered XHigh");
+  assert.equal(labelMap.get("gemini-4-hydrogen-high"), "Gemini 4 Hydrogen High");
+  assert.equal(labelMap.get("gemini-4-hydrogen-tiered-high"), "Gemini 4 Hydrogen Tiered High");
+  assert.equal(labelMap.get("gemini-4-hydrogen-xhigh"), "Gemini 4 Hydrogen XHigh");
+  assert.equal(labelMap.get("gemini-4-hydrogen-tiered-xhigh"), "Gemini 4 Hydrogen Tiered XHigh");
+
+  // Raw-id fallback labels are humanized cleanly
+  assert.equal(labelMap.get("gemini-3.8-flash-tiered"), "Gemini 3.8 Flash Tiered");
+  assert.equal(labelMap.get("gemini-4-hydrogen-sonar"), "Gemini 4 Hydrogen Sonar");
+
+  // Non-colliding upstream labels stay intact
+  assert.equal(labelMap.get("gemini-nano-banana-3"), "Nano Banana 3");
+  assert.equal(labelMap.get("gemini-4-neon-xhigh"), "Gemini Neon (XHigh)");
+});
+
+test("buildProviderModelLabelMap falls back to raw id when humanized labels still collide", () => {
+  const { buildProviderModelLabelMap } = loadLabelHelpers();
+  const labelMap = buildProviderModelLabelMap("aistudio", [
+    { id: "org-a/my-model", label: "My Model" },
+    { id: "org-b/my-model", label: "My Model" },
+  ]);
+  assert.equal(labelMap.get("org-a/my-model"), "My Model (org-a/my-model)");
+  assert.equal(labelMap.get("org-b/my-model"), "My Model (org-b/my-model)");
+});
+
+test("describeEmptyProviderCatalog reports upstream errors, cooldowns, and never says Not connected", () => {
+  const { describeEmptyProviderCatalog } = loadLabelHelpers();
+
+  const errMsg = describeEmptyProviderCatalog("aistudio", {
+    connected: true,
+    catalogErrorStatus: 403,
+    catalogError: "TOS_VIOLATION: account disabled",
+    accounts: [{ inPool: true }],
+  });
+  assert.match(errMsg, /403/);
+  assert.match(errMsg, /TOS_VIOLATION/);
+  assert.doesNotMatch(errMsg, /not connected/i);
+
+  const coolMsg = describeEmptyProviderCatalog("aistudio", {
+    connected: true,
+    accounts: [{ inPool: true, cooldownUntilMs: Date.now() + 45_000 }],
+  });
+  assert.match(coolMsg, /cooling down/i);
+  assert.match(coolMsg, /\d+s/);
+  assert.doesNotMatch(coolMsg, /not connected/i);
+
+  const fallbackMsg = describeEmptyProviderCatalog("aistudio", {
+    connected: true,
+    accounts: [{ inPool: true }],
+  });
+  assert.match(fallbackMsg, /Connected to AI Studio/i);
+  assert.doesNotMatch(fallbackMsg, /not connected/i);
+});
+
+test("live.js keeps disconnected providers absent and renders/opens connected empty-catalog providers", () => {
+  assert.match(
+    LIVE_SRC,
+    /const isConnected = Boolean\(hasPooled \|\| entry\?\.connected\);/,
+    "providerGroups loop must compute isConnected"
+  );
+  assert.match(
+    LIVE_SRC,
+    /if \(pModels\.length === 0 && !isConnected\) continue;/,
+    "providerGroups loop must keep disconnected empty providers absent and show connected empty ones"
+  );
+  assert.match(
+    LIVE_SRC,
+    /emptyRow\.setAttribute\("data-agy-provider-empty", providerId\);/,
+    "openProviderFamilyFlyout must render truthful empty-state row for connected provider with no models"
+  );
+  assert.match(
+    LIVE_SRC,
+    /if \(!hasModels\) \{\s*openProviderFamilyFlyout\(row, providerId, title, models, logoSvg, pop\);\s*return;\s*\}/,
+    "clicking a connected empty provider row must open its submenu"
+  );
+  assert.match(
+    LIVE_SRC,
+    /buildProviderModelLabelMap\(providerId, modelList\)/,
+    "openProviderFamilyFlyout must disambiguate model labels"
+  );
+  // Ensure openProviderFamilyFlyout no longer bails out on empty models
+  const flyStart = LIVE_SRC.indexOf("const openProviderFamilyFlyout =");
+  const flySlice = LIVE_SRC.slice(flyStart, flyStart + 420);
+  assert.doesNotMatch(flySlice, /models\.length === 0\) return;/);
+});
+
+test("personaMod createAiStudioProviderManager tracks catalogError on HTTP 403 and clears it on success", async () => {
+  const personaMod = require(PERSONA_PATH);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ais-cat-err-"));
+  const storePath = path.join(tmpDir, "aistudio-accounts.json");
+  let mode = "error403";
+  try {
+    const mgr = personaMod.createAiStudioProviderManager({
+      storePath,
+      fetchImpl: async () => {
+        if (mode === "error403") {
+          return {
+            ok: false,
+            status: 403,
+            text: async () => JSON.stringify({ error: { message: "TOS_VIOLATION" } }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            models: {
+              "gemini-2.5-flash": { displayName: "Gemini 2.5 Flash", modelProvider: "MODEL_PROVIDER_GOOGLE" },
+            },
+          }),
+        };
+      },
+    });
+    mgr.addOAuthAccount({
+      email: "test@example.com",
+      accessToken: "ya29.test",
+      refreshToken: "1//test",
+    });
+
+    await mgr.refreshModels();
+    const errState = mgr.listAccounts();
+    assert.equal(errState.connected, true);
+    assert.equal(errState.catalog.length, 0);
+    assert.equal(errState.catalogErrorStatus, 403);
+    assert.equal(errState.catalogError, "TOS_VIOLATION");
+
+    mode = "ok";
+    await mgr.refreshModels();
+    const okState = mgr.listAccounts();
+    assert.equal(okState.catalog.length, 1);
+    assert.equal(okState.catalogError, undefined);
+    assert.equal(okState.catalogErrorStatus, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

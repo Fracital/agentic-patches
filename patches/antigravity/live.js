@@ -4054,7 +4054,7 @@
           gemMatch[2]
             .split(/[-_]+/)
             .filter(Boolean)
-            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .map((w) => (w.toLowerCase() === "xhigh" ? "XHigh" : w.charAt(0).toUpperCase() + w.slice(1)))
             .join(" ")
         : "";
       return `Gemini ${gemMatch[1]}${rest}`;
@@ -4062,8 +4062,82 @@
     return stripped
       .split(/[-_]+/)
       .filter(Boolean)
-      .map((w) => (/^[0-9.]+$/.test(w) || /^[A-Z0-9]{2,}$/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
+      .map((w) => {
+        if (w.toLowerCase() === "xhigh") return "XHigh";
+        return /^[0-9.]+$/.test(w) || /^[A-Z0-9]{2,}$/.test(w)
+          ? w
+          : w.charAt(0).toUpperCase() + w.slice(1);
+      })
       .join(" ");
+  }
+
+  function buildProviderModelLabelMap(providerId, models) {
+    const list = Array.isArray(models) ? models : [];
+    const baseEntries = list.map((m) => {
+      const explicit = String(m?.displayName || m?.label || m?.name || "").trim();
+      const rawId = String(m?.id || m?.key || "").trim();
+      const base = explicit && explicit !== rawId ? explicit : humanizeModelId(providerId, rawId || explicit);
+      return { rawId, base };
+    });
+    const groups = new Map();
+    for (const entry of baseEntries) {
+      const k = entry.base.toLowerCase();
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(entry);
+    }
+    const labelMap = new Map();
+    for (const entries of groups.values()) {
+      if (entries.length <= 1) {
+        for (const e of entries) {
+          if (e.rawId) labelMap.set(e.rawId, e.base);
+        }
+        continue;
+      }
+      const humanized = entries.map((e) => ({
+        ...e,
+        human: humanizeModelId(providerId, e.rawId || e.base),
+      }));
+      const humanCounts = new Map();
+      for (const e of humanized) {
+        const hk = e.human.toLowerCase();
+        humanCounts.set(hk, (humanCounts.get(hk) || 0) + 1);
+      }
+      for (const e of humanized) {
+        const hk = e.human.toLowerCase();
+        const resolved =
+          humanCounts.get(hk) === 1
+            ? e.human
+            : e.rawId
+              ? `${e.human} (${e.rawId})`
+              : e.base;
+        if (e.rawId) labelMap.set(e.rawId, resolved);
+      }
+    }
+    return labelMap;
+  }
+
+  function describeEmptyProviderCatalog(providerId, entry) {
+    const rawErr = String(entry?.catalogError || entry?.lastError || entry?.error || "").trim();
+    const status = Number(entry?.catalogErrorStatus) || 0;
+    if (rawErr) {
+      const detail = rawErr.length > 160 ? `${rawErr.slice(0, 157)}...` : rawErr;
+      if (status > 0 && !detail.includes(String(status))) {
+        return `No models available (HTTP ${status}): ${detail}`;
+      }
+      return `No models available: ${detail}`;
+    }
+    const accounts = Array.isArray(entry?.accounts) ? entry.accounts : [];
+    const pooled = accounts.filter((a) => a && a.inPool !== false);
+    const nowMs = Date.now();
+    const cooling = pooled.filter((a) => Number(a?.cooldownUntilMs) > nowMs);
+    if (pooled.length > 0 && cooling.length === pooled.length) {
+      const soonest = Math.min(...cooling.map((a) => Number(a.cooldownUntilMs)));
+      const secs = Math.max(1, Math.ceil((soonest - nowMs) / 1000));
+      return `No models available: account cooling down (${secs}s remaining).`;
+    }
+    const msg = String(entry?.statusMessage || entry?.message || "").trim();
+    if (msg) return msg;
+    return `Connected to ${providerId === "aistudio" ? "AI Studio" : providerId}, but no models were returned by the upstream catalog.`;
   }
 
   function getProviderModelLabel(providerId, modelId, providersStateOverride = null) {
@@ -9798,7 +9872,16 @@
           return;
         }
         closeAllModelFlyouts();
-        if (!popEl || !popEl.isConnected || !Array.isArray(models) || models.length === 0) return;
+        if (!popEl || !popEl.isConnected) return;
+        const modelList = Array.isArray(models) ? models : [];
+        const entry = typeof cachedProvidersState !== "undefined" ? cachedProvidersState?.[providerId] : null;
+        const accounts = Array.isArray(entry?.accounts) ? entry.accounts : [];
+        const isConnected = Boolean(accounts.some((a) => a && a.inPool !== false) || entry?.connected);
+        if (modelList.length === 0 && !isConnected) return;
+        const labelMap =
+          typeof buildProviderModelLabelMap === "function"
+            ? buildProviderModelLabelMap(providerId, modelList)
+            : new Map();
         const toggleInfo = typeof getProviderToggleInfo === "function"
           ? getProviderToggleInfo(providerId)
           : { toggleable: false, allModels: [], enabledSet: new Set() };
@@ -9811,15 +9894,32 @@
           "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px agy-effort-flyout";
         flyEl.style.maxHeight = "360px";
         flyEl.style.zIndex = "6000";
-        for (const m of models) {
+        if (modelList.length === 0) {
+          const emptyText =
+            typeof describeEmptyProviderCatalog === "function"
+              ? describeEmptyProviderCatalog(providerId, entry)
+              : `Connected to ${title || providerId}, but no models were returned by the upstream catalog.`;
+          const emptyRow = document.createElement("div");
+          emptyRow.setAttribute("role", "presentation");
+          emptyRow.setAttribute("data-agy-provider-empty", providerId);
+          emptyRow.className = "px-2 py-1.5 text-xs text-muted-foreground leading-snug select-text";
+          emptyRow.style.maxWidth = "260px";
+          emptyRow.style.whiteSpace = "normal";
+          emptyRow.style.wordBreak = "break-word";
+          emptyRow.textContent = emptyText;
+          emptyRow.title = emptyText;
+          flyEl.appendChild(emptyRow);
+        }
+        for (const m of modelList) {
           const mid = String(m?.id || m?.key || "").trim();
           if (!mid) continue;
+          const displayLabel = labelMap.get(mid) || formatProviderModelLabel(providerId, m);
           const targetId = `raw@${providerId}:${mid}`;
           const isActive = highlightPersonaRows && activeVariant === targetId;
           const isModelEnabled = !isToggleable || toggleInfo.enabledSet.has(mid.toLowerCase());
           const optRow = buildOptionRow(
             targetId,
-            formatProviderModelLabel(providerId, m),
+            displayLabel,
             isActive,
             pickModelLogoSvg(providerId, `${m?.displayName || m?.label || m?.name || ""} ${mid}`, logoSvg),
             isOrchestratorSubmenu,
@@ -9836,7 +9936,7 @@
             toggleBtn.setAttribute("role", "switch");
             toggleBtn.setAttribute("tabindex", "-1");
             toggleBtn.setAttribute("aria-checked", isModelEnabled ? "true" : "false");
-            toggleBtn.setAttribute("aria-label", `${isModelEnabled ? "Disable" : "Enable"} ${formatProviderModelLabel(providerId, m)}`);
+            toggleBtn.setAttribute("aria-label", `${isModelEnabled ? "Disable" : "Enable"} ${displayLabel}`);
             toggleBtn.setAttribute("data-agy-model-toggle", "1");
             toggleBtn.setAttribute("data-agy-model-toggle-provider", providerId);
             toggleBtn.setAttribute("data-agy-model-toggle-id", mid);
@@ -9858,7 +9958,7 @@
               if (nextEnabled) nextSet.add(mid.toLowerCase());
               else nextSet.delete(mid.toLowerCase());
               toggleBtn.setAttribute("aria-checked", nextEnabled ? "true" : "false");
-              toggleBtn.setAttribute("aria-label", `${nextEnabled ? "Disable" : "Enable"} ${formatProviderModelLabel(providerId, m)}`);
+              toggleBtn.setAttribute("aria-label", `${nextEnabled ? "Disable" : "Enable"} ${displayLabel}`);
               toggleBtn.textContent = nextEnabled ? "\u2713" : "";
               toggleBtn.style.borderColor = nextEnabled ? "var(--accent, #10a37f)" : "currentColor";
               toggleBtn.style.background = nextEnabled ? "var(--accent, #10a37f)" : "transparent";
@@ -10009,9 +10109,14 @@
         left.appendChild(iconWrap);
         left.appendChild(lbl);
         if (isFamilyActive && activeModel) {
+          const familyLabelMap =
+            typeof buildProviderModelLabelMap === "function"
+              ? buildProviderModelLabelMap(providerId, models)
+              : new Map();
+          const activeKey = String(activeModel.id || activeModel.key || "").trim();
           const subLbl = document.createElement("span");
           subLbl.className = "truncate text-sm opacity-70";
-          subLbl.textContent = formatProviderModelLabel(providerId, activeModel);
+          subLbl.textContent = familyLabelMap.get(activeKey) || formatProviderModelLabel(providerId, activeModel);
           left.appendChild(subLbl);
         }
         row.appendChild(left);
@@ -10057,7 +10162,10 @@
         row.addEventListener("click", async (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          if (!hasModels) return;
+          if (!hasModels) {
+            openProviderFamilyFlyout(row, providerId, title, models, logoSvg, pop);
+            return;
+          }
           if (toggleInfo.toggleable && !hasEnabledModels) {
             openProviderFamilyFlyout(row, providerId, title, models, logoSvg, pop);
             return;
@@ -10101,6 +10209,7 @@
         const entry = typeof cachedProvidersState !== "undefined" ? cachedProvidersState?.[pid] : null;
         const accounts = Array.isArray(entry?.accounts) ? entry.accounts : [];
         const hasPooled = accounts.some((a) => a && a.inPool !== false);
+        const isConnected = Boolean(hasPooled || entry?.connected);
         let pModels = [];
         if (pid === "opencode") {
           const toggleInfo = safeToggleInfo("opencode");
@@ -10113,7 +10222,7 @@
         } else {
           pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
         }
-        if (pModels.length === 0) continue;
+        if (pModels.length === 0 && !isConnected) continue;
         listEl.appendChild(buildProviderFamilyRow(pid, title, pModels, pLogo));
       }
 
@@ -10153,6 +10262,10 @@
         for (const [pid, pLogo] of flyoutProviders) {
           let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
           if (pModels.length === 0) continue;
+          const flyLabelMap =
+            typeof buildProviderModelLabelMap === "function"
+              ? buildProviderModelLabelMap(pid, pModels)
+              : new Map();
           const limit = pid === "opencode" || pid === "freebuff" ? 24 : pModels.length;
           for (const m of pModels.slice(0, limit)) {
             if (!m || !m.id) continue;
@@ -10161,7 +10274,7 @@
             const isBaseActive = highlightPersonaRows && (activeVariant === targetId || (activeVariant.startsWith(`${persona.id}@`) && chosenBase === baseVal));
             const bRow = buildOptionRow(
               targetId,
-              m.displayName || m.label || m.name || humanizeModelId(pid, m.id),
+              flyLabelMap.get(String(m.id).trim()) || m.displayName || m.label || m.name || humanizeModelId(pid, m.id),
               isBaseActive,
               pickModelLogoSvg(pid, `${m.displayName || m.label || m.name || ""} ${m.id}`, pLogo),
               isOrchestratorSubmenu,

@@ -808,10 +808,10 @@ test("AI Studio follows native empty-model skip in providerGroups and opens sign
   const loopIdx = LIVE_SRC.indexOf("for (const [pid, title, pLogo] of providerGroups)");
   assert.ok(loopIdx >= 0, "providerGroups loop must exist");
   const loopSlice = LIVE_SRC.slice(loopIdx, loopIdx + 1200);
-  const skipIdx = loopSlice.indexOf("if (pModels.length === 0) continue;");
+  const skipIdx = loopSlice.indexOf("if (pModels.length === 0 && !isConnected) continue;");
   const renderIdx = loopSlice.indexOf("listEl.appendChild(buildProviderFamilyRow(pid, title, pModels, pLogo));");
   assert.ok(skipIdx >= 0 && renderIdx >= 0, "empty-model skip and buildProviderFamilyRow render must exist");
-  assert.ok(skipIdx < renderIdx, "AI Studio must follow the native empty-model skip until connected");
+  assert.ok(skipIdx < renderIdx, "AI Studio must stay absent when disconnected and visible when connected");
   assert.doesNotMatch(LIVE_SRC, /Not connected/);
   assert.match(
     LIVE_SRC,
