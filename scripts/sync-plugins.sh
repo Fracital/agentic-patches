@@ -18,4 +18,5 @@ sync_tree() {
 }
 
 sync_tree "john-book"
+sync_tree "vida-global/rules"
 sync_tree "vida-global/skills/blunt-rotation"
