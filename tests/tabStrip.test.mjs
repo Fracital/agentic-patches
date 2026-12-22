@@ -218,6 +218,24 @@ function createMockDomEnv({ initialStorage = {}, saveConfigImpl = null, pathname
       this.children.push(child);
       return child;
     }
+    insertBefore(child, refNode) {
+      if (!refNode) return this.appendChild(child);
+      if (child === refNode) return child;
+      if (child.parentNode) child.parentNode.removeChild(child);
+      const refIdx = this.children.indexOf(refNode);
+      child.parentNode = this;
+      if (refIdx < 0) {
+        this.children.push(child);
+      } else {
+        this.children.splice(refIdx, 0, child);
+      }
+      return child;
+    }
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.children.indexOf(this);
+      return idx >= 0 && idx + 1 < this.parentNode.children.length ? this.parentNode.children[idx + 1] : null;
+    }
     removeChild(child) {
       const idx = this.children.indexOf(child);
       if (idx >= 0) {
@@ -2914,8 +2932,8 @@ test("tab drag CSS disables -webkit-app-region: drag while dragging and tabStrip
   assert.match(src, /rootEl\?\.classList\?\.add\("agy-tabstrip--dragging"\)/);
   assert.match(src, /rootEl\?\.classList\?\.remove\("agy-tabstrip--dragging"\)/);
   assert.match(src, /tabEl\.addEventListener\("lostpointercapture"/);
-  assert.match(src, /sib\.start \+ sib\.size \* 0\.35/);
-  assert.match(src, /sib\.start \+ sib\.size \* 0\.65/);
+  assert.match(src, /computeTabInsertionIndex\(/);
+  assert.match(src, /agy-tab-drop-indicator/);
   assert.match(src, /next\.tabOrder = \[\.\.\.reordered, \.\.\.rest\]/);
 });
 
@@ -3406,6 +3424,144 @@ test("lil xan always stays first in buildOrderedTabRenderModel and after promote
 
   assert.equal(env.api.applyActiveTabOptimistic("second-2"), true);
   assert.equal(env.api.applyActiveTabOptimistic("missing-999"), false);
+
+  env.api.destroy();
+});
+
+test("computeTabInsertionIndex and computeDropIndicatorOffset handle variable widths, edges, and locked leading tabs", () => {
+  const { computeTabInsertionIndex, computeDropIndicatorOffset } = tabStrip;
+  const rects = [
+    { start: 0, size: 60 },   // mid 30
+    { start: 62, size: 130 }, // mid 127
+    { start: 194, size: 80 }, // mid 234
+    { start: 276, size: 100 },// mid 326
+  ];
+
+  // Dragging index 0 across variable-width siblings
+  assert.equal(computeTabInsertionIndex(-50, rects, 0), 0);
+  assert.equal(computeTabInsertionIndex(126, rects, 0), 0);
+  assert.equal(computeTabInsertionIndex(128, rects, 0), 1);
+  assert.equal(computeTabInsertionIndex(235, rects, 0), 2);
+  assert.equal(computeTabInsertionIndex(327, rects, 0), 3);
+  assert.equal(computeTabInsertionIndex(999, rects, 0), 3);
+
+  // Dragging index 3 back to far left
+  assert.equal(computeTabInsertionIndex(233, rects, 3), 2);
+  assert.equal(computeTabInsertionIndex(126, rects, 3), 1);
+  assert.equal(computeTabInsertionIndex(29, rects, 3), 0);
+  assert.equal(computeTabInsertionIndex(-100, rects, 3), 0);
+
+  // Locked leading tab (e.g. lil xan at index 0) clamps minIndex=1
+  assert.equal(computeTabInsertionIndex(-100, rects, 3, { minIndex: 1 }), 1);
+  assert.equal(computeTabInsertionIndex(10, rects, 2, { minIndex: 1 }), 1);
+
+  // Drop indicator offset accounts for container start, scroll, and trailing end
+  assert.equal(computeDropIndicatorOffset(rects, 0, 10, 0, 0), 0);
+  assert.equal(computeDropIndicatorOffset(rects, 1, 100, 10, 20), 72);
+  assert.equal(computeDropIndicatorOffset(rects, 3, 350, 0, 0), 376);
+  assert.equal(computeDropIndicatorOffset(rects, 3, 290, 0, 0), 276);
+});
+
+test("live tab drag reorders DOM during pointermove, tracks drop indicator, survives lostpointercapture, and cancels on Escape or right-click", () => {
+  const env = createMockDomEnv();
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: false,
+      tabOrder: ["t1", "t2", "t3", "t4"],
+    },
+    dataOverride: {
+      tabs: [
+        { id: "t1", title: "Alpha", active: true, pinned: true },
+        { id: "t2", title: "Beta Long Title", active: false, pinned: true },
+        { id: "t3", title: "Gamma", active: false, pinned: true },
+        { id: "t4", title: "Delta", active: false, pinned: true },
+      ],
+    },
+  });
+
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const track = root.querySelector(".agy-tabstrip-tabs");
+  root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 36, right: 1000, bottom: 36 });
+  track.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 36, right: 1000, bottom: 36 });
+
+  const widths = { t1: 80, t2: 140, t3: 90, t4: 100 };
+  const bindDynamicRects = () => {
+    const tabEls = Array.from(track.children).filter((el) => el.classList?.contains?.("agy-tab"));
+    for (const el of tabEls) {
+      el.getBoundingClientRect = () => {
+        const curTabs = Array.from(track.children).filter((c) => c.classList?.contains?.("agy-tab"));
+        let x = 0;
+        for (const c of curTabs) {
+          const w = widths[c.dataset.convId] || 100;
+          if (c === el) {
+            return { left: x, top: 6, width: w, height: 24, right: x + w, bottom: 30 };
+          }
+          x += w + 2;
+        }
+        return { left: 0, top: 6, width: 100, height: 24, right: 100, bottom: 30 };
+      };
+    }
+  };
+  const domOrder = () =>
+    Array.from(track.children)
+      .filter((el) => el.classList?.contains?.("agy-tab"))
+      .map((el) => el.dataset.convId);
+
+  bindDynamicRects();
+  assert.deepEqual(domOrder(), ["t1", "t2", "t3", "t4"]);
+
+  // 1. Live reorder active tab t1 past t2 and t3 to the far end, surviving lostpointercapture
+  const t1 = root.querySelector('[data-conv-id="t1"]');
+  t1.dispatch("pointerdown", { button: 0, pointerId: 10, clientX: 40, clientY: 16 });
+  env.window.dispatchWindow("pointermove", { pointerId: 10, buttons: 1, clientX: 160, clientY: 16 });
+  assert.deepEqual(domOrder(), ["t2", "t1", "t3", "t4"], "t1 should reorder live past t2 during pointermove");
+
+  const indicator = root.querySelector(".agy-tab-drop-indicator");
+  assert.ok(indicator, "drop indicator must render while dragging");
+  assert.equal(indicator.dataset.visible, "1");
+  const indAfterFirstMove = indicator.style.transform;
+
+  // Spurious lostpointercapture must NOT abort the drag
+  t1.dispatch("lostpointercapture", { pointerId: 10 });
+
+  // Continue dragging far right past t4 (append at end)
+  env.window.dispatchWindow("pointermove", { pointerId: 10, buttons: 1, clientX: 520, clientY: 16 });
+  assert.deepEqual(domOrder(), ["t2", "t3", "t4", "t1"], "t1 should append at end live");
+  assert.notEqual(indicator.style.transform, indAfterFirstMove, "drop indicator must move with pointer");
+
+  // Drop commits the new order
+  env.window.dispatchWindow("pointerup", { pointerId: 10, clientX: 520, clientY: 16 });
+  assert.deepEqual(Array.from(env.api.getState().tabOrder), ["t2", "t3", "t4", "t1"]);
+  assert.equal(root.querySelector(".agy-tab-drop-indicator"), null, "drop indicator cleans up on drop");
+
+  // 2. Escape mid-drag cancels cleanly and restores original order
+  bindDynamicRects();
+  const track2 = root.querySelector(".agy-tabstrip-tabs");
+  track2.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 36, right: 1000, bottom: 36 });
+  const domOrder2 = () =>
+    Array.from(track2.children)
+      .filter((el) => el.classList?.contains?.("agy-tab"))
+      .map((el) => el.dataset.convId);
+  const t4 = root.querySelector('[data-conv-id="t4"]');
+  t4.dispatch("pointerdown", { button: 0, pointerId: 11, clientX: 280, clientY: 16 });
+  env.window.dispatchWindow("pointermove", { pointerId: 11, buttons: 1, clientX: 10, clientY: 16 });
+  assert.deepEqual(domOrder2(), ["t4", "t2", "t3", "t1"], "t4 should prepend live on far-left drag");
+
+  env.document.dispatchDocument("keydown", { key: "Escape" });
+  assert.deepEqual(domOrder2(), ["t2", "t3", "t4", "t1"], "Escape must restore pre-drag DOM order");
+  assert.deepEqual(Array.from(env.api.getState().tabOrder), ["t2", "t3", "t4", "t1"], "Escape must not commit");
+
+  // 3. Right-click mid-drag cancels cleanly and restores original order
+  const t3 = root.querySelector('[data-conv-id="t3"]');
+  t3.dispatch("pointerdown", { button: 0, pointerId: 12, clientX: 180, clientY: 16 });
+  env.window.dispatchWindow("pointermove", { pointerId: 12, buttons: 1, clientX: 5, clientY: 16 });
+  assert.deepEqual(domOrder2(), ["t3", "t2", "t4", "t1"]);
+
+  env.window.dispatchWindow("pointerdown", { button: 2, pointerId: 13, clientX: 5, clientY: 16 });
+  assert.deepEqual(domOrder2(), ["t2", "t3", "t4", "t1"], "right-click must cancel and restore DOM order");
+  assert.deepEqual(Array.from(env.api.getState().tabOrder), ["t2", "t3", "t4", "t1"]);
 
   env.api.destroy();
 });

@@ -4560,6 +4560,7 @@ html.agy-theme-light {
 #agy-browser-tabstrip.agy-tabstrip--dragging * {
   -webkit-app-region: no-drag !important;
   user-select: none !important;
+  cursor: grabbing !important;
 }
 
 #agy-browser-tabstrip .agy-tab {
@@ -4935,6 +4936,7 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
 
 /* Tab track (left side in top/bottom, expanding column in left/right) */
 .agy-tabstrip-tabs {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   min-width: 0;
@@ -5191,11 +5193,41 @@ html[data-agy-hide-secondary-sidebar="1"] [data-testid="sidebar-peek-hot-zone"] 
 
 .agy-tab--dragging {
   position: relative;
-  z-index: 20;
+  z-index: 30;
   opacity: 0.96;
   cursor: grabbing;
   will-change: transform;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32), 0 0 0 1px color-mix(in srgb, var(--agy-tabstrip-accent) 55%, transparent);
+}
+
+.agy-tab-drop-indicator {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--agy-tabstrip-accent, #8ab4f8);
+  box-shadow: 0 0 10px var(--agy-tabstrip-accent, #8ab4f8);
+  pointer-events: none;
+  z-index: 40;
+  opacity: 0;
+  transition: opacity 90ms ease;
+  will-change: transform;
+}
+
+.agy-tab-drop-indicator[data-visible="1"] {
+  opacity: 1;
+}
+
+.agy-tabstrip--left .agy-tab-drop-indicator,
+.agy-tabstrip--right .agy-tab-drop-indicator {
+  left: 4px;
+  right: 4px;
+  top: 0;
+  bottom: auto;
+  width: auto;
+  height: 2.5px;
 }
 
 .agy-tab[data-drop-pos="before"]::before,
