@@ -1391,3 +1391,173 @@ test("Freebuff removeAccount clears matching CLI credentials so removed accounts
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Freebuff 409 freebuff_catalog_stale during session admission and completion refreshes catalog with accountOverride and clears stale sibling sessions", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-stale-repro-"));
+  try {
+    const storePath = path.join(dir, "freebuff-accounts.json");
+    const deviceKeyPath = path.join(dir, "freebuff-device-key.json");
+    const statePath = path.join(dir, "freebuff-state.json");
+    const cliCredPath = path.join(dir, "cli-credentials.json");
+
+    // Scenario A: CLI fallback account (not in store.accounts) hits 409 freebuff_catalog_stale
+    // on POST /api/v1/freebuff/session/admission after refreshCatalog returned a stale catalog.
+    let catalogFetches = 0;
+    let admissionCalls = [];
+    let completionCalls = [];
+    let registeredCount = 0;
+
+    const staleBody = JSON.stringify({
+      error: freebuff.FREEBUFF_CATALOG_STALE_ERROR,
+      message: "This model list is out of date. Refresh the model list and try again.",
+    });
+
+    const mockFetch = async (url, init = {}) => {
+      const headers = init.headers || {};
+      const body = init.body || "";
+
+      if (url.endsWith(freebuff.FREEBUFF_DEVICE_KEYS_PATH)) {
+        registeredCount += 1;
+        return new Response(JSON.stringify({ keyId: "dk_repro_1" }), { status: 200 });
+      }
+      if (url.endsWith(freebuff.FREEBUFF_MODEL_CATALOG_PATH)) {
+        catalogFetches += 1;
+        const fetchId = catalogFetches === 1 ? "fetch-stale-1" : "fetch-fresh-2";
+        const handle = catalogFetches === 1 ? "fbm1.stale" : "fbm1.fresh";
+        return new Response(
+          JSON.stringify({
+            fetchId,
+            refreshAt: new Date(Date.now() + 3600_000).toISOString(),
+            rows: [
+              {
+                key: "deepseek/deepseek-v4.1-flash",
+                handle,
+                displayName: "DeepSeek V4.1 Flash",
+                availability: "always",
+                premium: false,
+              },
+              {
+                key: "google/gemini-3.8-flash",
+                handle: `${handle}-gemini`,
+                displayName: "Gemini 3.8 Flash",
+                availability: "always",
+                premium: false,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_SESSION_ADMISSION_PATH)) {
+        const fetchId = headers[freebuff.FREEBUFF_CATALOG_FETCH_HEADER] || "";
+        const handle = headers[freebuff.FREEBUFF_MODEL_HEADER] || "";
+        const instanceId = headers[freebuff.FREEBUFF_INSTANCE_HEADER] || "";
+        admissionCalls.push({ fetchId, handle, instanceId });
+        if (fetchId !== "fetch-fresh-2") {
+          return new Response(staleBody, { status: 409 });
+        }
+        return new Response(
+          JSON.stringify({ status: "active", instanceId, remainingMs: 3600_000 }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_AGENT_RUNS_PATH)) {
+        return new Response(JSON.stringify({ runId: "srv-run-repro", success: true }), { status: 200 });
+      }
+      if (url.endsWith(freebuff.FREEBUFF_CHAT_COMPLETIONS_PATH)) {
+        const parsed = JSON.parse(body);
+        const fetchId = headers[freebuff.FREEBUFF_CATALOG_FETCH_HEADER] || "";
+        completionCalls.push({ fetchId, model: parsed.model, clientId: parsed.codebuff_metadata?.client_id });
+        if (fetchId !== "fetch-fresh-2") {
+          return new Response(staleBody, { status: 409 });
+        }
+        return new Response(JSON.stringify({ id: "cmpl_repro_ok", choices: [] }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const mgr = freebuff.createFreebuffProviderManager({
+      storePath,
+      deviceKeyPath,
+      statePath,
+      cliCredentialsPath: cliCredPath,
+      fetchImpl: mockFetch,
+    });
+
+    const overrideAcct = {
+      id: "fb_override_only",
+      apiKey: "tok-override-only",
+      userId: "usr-override",
+      email: "override@example.com",
+      baseUrl: "https://www.codebuff.com",
+      inPool: true,
+    };
+
+    // Prime stale catalog for overrideAcct so the first admission sends fetch-stale-1.
+    await mgr.refreshCatalog(overrideAcct.id, { accountOverride: overrideAcct, allowCliFallback: false });
+    assert.equal(catalogFetches, 1);
+
+    const out = await mgr.fetchChatCompletion(
+      { model: "deepseek/deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] },
+      { accountId: overrideAcct.id, modelKey: "deepseek/deepseek-v4.1-flash", accountOverride: overrideAcct, allowCliFallback: false }
+    );
+    assert.equal(out.response.status, 200);
+    assert.equal(catalogFetches, 2, "refreshCatalog must re-fetch using accountOverride on 409");
+    assert.equal(admissionCalls.length, 2);
+    assert.equal(admissionCalls[0].fetchId, "fetch-stale-1");
+    assert.equal(admissionCalls[1].fetchId, "fetch-fresh-2");
+    assert.equal(admissionCalls[1].handle, "fbm1.fresh");
+    assert.equal(admissionCalls[1].instanceId, admissionCalls[0].instanceId, "stale catalog retry must preserve instanceId");
+    assert.equal(completionCalls.length, 1);
+    assert.equal(completionCalls[0].fetchId, "fetch-fresh-2");
+    assert.equal(completionCalls[0].model, "fbm1.fresh");
+    assert.ok(registeredCount >= 1);
+
+    // Scenario B: Stale sibling session persisted on disk is invalidated once refreshCatalog updates fetchId,
+    // and fetchChatCompletion 409 stale retry keeps accountOverride.
+    const saved = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    const future = Date.now() + 30 * 60_000;
+    saved.sessions[`${overrideAcct.id}|google/gemini-3.8-flash`] = {
+      instanceId: "cli:sibling-old",
+      fetchId: "fetch-stale-1",
+      handle: "fbm1.stale-gemini",
+      expiresAtMs: future,
+      modelKey: "google/gemini-3.8-flash",
+    };
+    saved.sessions[`${overrideAcct.id}|deepseek/deepseek-v4.1-flash`] = {
+      instanceId: "cli:current-old",
+      fetchId: "fetch-stale-1",
+      handle: "fbm1.stale",
+      expiresAtMs: future,
+      modelKey: "deepseek/deepseek-v4.1-flash",
+    };
+    fs.writeFileSync(statePath, JSON.stringify(saved), { mode: 0o600 });
+
+    const mgr2 = freebuff.createFreebuffProviderManager({
+      storePath,
+      deviceKeyPath,
+      statePath,
+      cliCredentialsPath: cliCredPath,
+      fetchImpl: mockFetch,
+    });
+    const beforeCalls = completionCalls.length;
+    const beforeAdmits = admissionCalls.length;
+    const beforeCatalog = catalogFetches;
+    const out2 = await mgr2.fetchChatCompletion(
+      { model: "deepseek/deepseek-v4.1-flash", messages: [{ role: "user", content: "hi again" }] },
+      { accountId: overrideAcct.id, modelKey: "deepseek/deepseek-v4.1-flash", accountOverride: overrideAcct, allowCliFallback: false }
+    );
+    assert.equal(out2.response.status, 200);
+    assert.ok(catalogFetches > beforeCatalog, "completion 409 must refresh catalog with accountOverride");
+    assert.ok(admissionCalls.length > beforeAdmits, "completion 409 must re-admit with refreshed catalog");
+    assert.equal(completionCalls.slice(beforeCalls).at(-1).fetchId, "fetch-fresh-2");
+    const afterSaved = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    assert.equal(
+      afterSaved.sessions[`${overrideAcct.id}|google/gemini-3.8-flash`],
+      undefined,
+      "sibling session with stale fetchId must be evicted after catalog refresh"
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

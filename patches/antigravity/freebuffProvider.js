@@ -1607,7 +1607,28 @@ function createFreebuffProviderManager({
     };
   }
 
-  async function refreshCatalog(accountId = "", { allowCliFallback = true, accountOverride = null } = {}) {
+  function invalidateStaleSessions(accountId, nextFetchId = "", staleFetchId = "") {
+    if (!accountId) return 0;
+    const prefix = `${accountId}|`;
+    let removed = 0;
+    for (const [k, sess] of Array.from(activeSessions.entries())) {
+      if (!k.startsWith(prefix) || !sess) continue;
+      const curFetchId = String(sess.fetchId || "");
+      const isStale =
+        (staleFetchId && curFetchId === staleFetchId) ||
+        (nextFetchId && curFetchId !== nextFetchId);
+      if (isStale) {
+        activeSessions.delete(k);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  async function refreshCatalog(
+    accountId = "",
+    { allowCliFallback = true, accountOverride = null, forceRegister = false } = {}
+  ) {
     const acct = accountOverride || getRawAccount(accountId);
     if (!acct) {
       return getActiveCatalog("");
@@ -1617,7 +1638,7 @@ function createFreebuffProviderManager({
     const sigHeaders = await signer.headers(
       { token: acct.apiKey, accountId: acct.userId, apiHost: baseUrl },
       { method: "GET", url },
-      { register: catalogCacheByAccount.has(acct.id) }
+      { register: forceRegister || catalogCacheByAccount.has(acct.id) }
     );
     const resp = await fetchImpl(url, {
       method: "GET",
@@ -1644,6 +1665,7 @@ function createFreebuffProviderManager({
           });
           if (fallbackCat?.source === "server") {
             catalogCacheByAccount.set(acct.id, fallbackCat);
+            invalidateStaleSessions(acct.id, fallbackCat.fetchId);
             savePersistedState();
             return fallbackCat;
           }
@@ -1665,11 +1687,16 @@ function createFreebuffProviderManager({
       updatedAtMs: now(),
     };
     catalogCacheByAccount.set(acct.id, entry);
+    invalidateStaleSessions(acct.id, entry.fetchId);
     savePersistedState();
     return entry;
   }
 
-  async function ensureSession(acct, modelKey, { forceRefresh = false, takeoverInstanceId = "" } = {}) {
+  async function ensureSession(
+    acct,
+    modelKey,
+    { forceRefresh = false, takeoverInstanceId = "", retryInstanceId = "" } = {}
+  ) {
     const sessKey = `${acct.id}|${modelKey}`;
     const existing = activeSessions.get(sessKey);
     if (existing && !forceRefresh && !takeoverInstanceId && existing.expiresAtMs > now() + 60_000) {
@@ -1683,8 +1710,9 @@ function createFreebuffProviderManager({
       const url = `${baseUrl}${FREEBUFF_SESSION_ADMISSION_PATH}`;
       const { handle, fetchId } = getHandleForModel(acct.id, modelKey);
       // Reuse the persisted instanceId when available so restarts do not burn a new Freebuck purchase.
-      const reusedInstanceId =
-        !takeoverInstanceId && existing?.instanceId ? existing.instanceId : "";
+      const reusedInstanceId = !takeoverInstanceId
+        ? retryInstanceId || (existing?.instanceId ? existing.instanceId : "")
+        : "";
       const instanceId = reusedInstanceId || `${FREEBUFF_CLI_CLAIM_PREFIX}${crypto.randomUUID()}`;
       const attemptId = crypto.randomUUID();
       const headers = {
@@ -1720,9 +1748,19 @@ function createFreebuffProviderManager({
         json = text ? JSON.parse(text) : null;
       } catch {}
 
-      if (resp.status === 409 && json?.error === FREEBUFF_CATALOG_STALE_ERROR && !forceRefresh) {
-        await refreshCatalog(acct.id);
-        return ensureSession(acct, modelKey, { forceRefresh: true, takeoverInstanceId });
+      const isCatalogStale =
+        resp.status === 409 &&
+        (json?.error === FREEBUFF_CATALOG_STALE_ERROR ||
+          json?.code === FREEBUFF_CATALOG_STALE_ERROR ||
+          text.includes(FREEBUFF_CATALOG_STALE_ERROR));
+      if (isCatalogStale && !forceRefresh) {
+        const refreshed = await refreshCatalog(acct.id, { accountOverride: acct, forceRegister: true });
+        invalidateStaleSessions(acct.id, refreshed?.fetchId || "", fetchId);
+        return ensureSession(acct, modelKey, {
+          forceRefresh: true,
+          takeoverInstanceId,
+          retryInstanceId: instanceId,
+        });
       }
       if (
         resp.status === 409 &&
@@ -1932,12 +1970,19 @@ function createFreebuffProviderManager({
     if (resp.status === 409 && retryOnStale) {
       const text = await resp.clone().text().catch(() => "");
       if (text.includes(FREEBUFF_CATALOG_STALE_ERROR)) {
-        await refreshCatalog(acct.id);
+        const refreshed = await refreshCatalog(acct.id, {
+          accountOverride: acct,
+          allowCliFallback,
+          forceRegister: true,
+        });
         activeSessions.delete(`${acct.id}|${targetKey}`);
+        invalidateStaleSessions(acct.id, refreshed?.fetchId || "", session.fetchId);
         return fetchChatCompletion(openAiBody, {
           accountId: acct.id,
           modelKey: targetKey,
           retryOnStale: false,
+          allowCliFallback,
+          accountOverride,
           signal,
         });
       }
