@@ -16,8 +16,14 @@ const accountProxy = require(path.join(antigravityDir, "accountProxy.js"));
 const EXACT_PROMPT_ERROR =
   'The subagent Remote MCP Server Builder (self) with id "80178a90..." encountered an error and has either stopped or failed to start execution: RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 48h41m42s.';
 
+const ALL_ACCOUNTS_QUOTA_ERROR =
+  'The subagent Remote MCP Server Builder (self) with id "90178a90..." encountered an error and has either stopped or failed to start execution: RESOURCE_EXHAUSTED (code 429): Quota exhausted for model gemini-4-neon-medium across all accounts: default (group weekly 0% ...), dingallen47 (...), peyton (...), carollisaalexander51-gmail.com (...). Earliest usable: 2026-12-24T22:24:41.000Z';
+
 test("isSubagentQuotaExhaustedText detects quota/429/rate-limit errors case-insensitively without false-positiving on normal text", () => {
   assert.equal(personaMod.isSubagentQuotaExhaustedText(EXACT_PROMPT_ERROR), true);
+  assert.equal(personaMod.isSubagentQuotaExhaustedText(ALL_ACCOUNTS_QUOTA_ERROR), true);
+  assert.equal(personaMod.isSubagentQuotaExhaustedText("Quota exhausted for model gemini-4-neon-medium across all accounts"), true);
+  assert.equal(personaMod.isSubagentQuotaExhaustedText("Earliest usable: 2026-12-24T22:24:41.000Z"), true);
   assert.equal(personaMod.isSubagentQuotaExhaustedText("resource_exhausted: try again later"), true);
   assert.equal(personaMod.isSubagentQuotaExhaustedText("Individual quota reached for this account"), true);
   assert.equal(personaMod.isSubagentQuotaExhaustedText("Daily quota reached"), true);
@@ -41,6 +47,21 @@ test("parseQuotaResetDurationMs and cooldown tracker parse reset times, expose s
   assert.equal(personaMod.parseQuotaResetDurationMs("Resets in 5m30s"), (5 * 60 + 30) * 1000);
   assert.equal(personaMod.parseQuotaResetDurationMs("Retry after 90s"), 90 * 1000);
   assert.equal(personaMod.parseQuotaResetDurationMs("No duration here"), 0);
+  assert.equal(personaMod.parseQuotaResetDurationMs("user12m@gmail.com failed"), 0);
+
+  const isoNowMs = Date.parse("2026-12-22T22:24:41.000Z");
+  const isoDurationMs = personaMod.parseQuotaResetDurationMs(ALL_ACCOUNTS_QUOTA_ERROR, isoNowMs);
+  assert.equal(isoDurationMs, 48 * 60 * 60 * 1000);
+
+  const isoEntry = personaMod.markSubagentModelQuotaExhausted("gemini-4-neon-medium", {
+    nowMs: isoNowMs,
+    errorText: ALL_ACCOUNTS_QUOTA_ERROR,
+    subagentId: "90178a90-1111-2222-3333-444455556666",
+    role: "Remote MCP Server Builder",
+  });
+  assert.ok(isoEntry);
+  assert.equal(isoEntry.resetAtMs, Date.parse("2026-12-24T22:24:41.000Z"));
+  personaMod.resetSubagentQuotaCooldowns();
 
   const t0 = 1_700_000_000_000;
   const entry = personaMod.markSubagentModelQuotaExhausted("Gemini Neon (Medium)", {
@@ -304,6 +325,69 @@ test("buildAutoQuotaFallbackCall uses ORCHESTRATOR_FALLBACK_MODEL_MAP when inher
   assert.ok(noticePart, "expected exhaustion notice appended to parent turn");
   assert.ok(noticePart.text.includes("Edge Auditor"));
   assert.ok(noticePart.text.includes("3/3"));
+  assert.ok(noticePart.text.includes("Earliest usable:"));
+});
+
+test("buildAutoQuotaFallbackCall handles all-accounts ISO earliest-usable quota exhaustion and preserves reset timestamp", () => {
+  personaMod.resetSubagentQuotaCooldowns();
+  const nowMs = Date.parse("2026-12-22T22:24:41.000Z");
+  const brief = "Wire remote MCP server OAuth discovery.";
+  const reqObj = {
+    request: {
+      contents: [
+        { role: "user", parts: [{ text: "<USER_REQUEST>\nWire remote MCP\n</USER_REQUEST>" }] },
+        {
+          role: "model",
+          parts: [
+            {
+              functionCall: {
+                id: "call_iso_1",
+                name: "invoke_subagent",
+                args: {
+                  TypeName: "self",
+                  Role: "Remote MCP Server Builder",
+                  Model: "inherit",
+                  Prompt: brief,
+                },
+              },
+            },
+          ],
+        },
+        {
+          role: "user",
+          parts: [
+            {
+              functionResponse: {
+                id: "call_iso_1",
+                name: "invoke_subagent",
+                response: { conversationId: "90178a90-aaaa-bbbb-cccc-111122223333" },
+              },
+            },
+          ],
+        },
+        {
+          role: "user",
+          parts: [
+            {
+              text: `<SYSTEM_MESSAGE>\n${ALL_ACCOUNTS_QUOTA_ERROR}\n</SYSTEM_MESSAGE>`,
+            },
+          ],
+        },
+      ],
+    },
+  };
+
+  const repl = personaMod.buildAutoQuotaFallbackCall(reqObj, {
+    nowMs,
+    parentModel: "gemini-pro-orchestrator-neon",
+    orchestratorFallbackMap: accountProxy.ORCHESTRATOR_FALLBACK_MODEL_MAP,
+  });
+  assert.ok(repl && repl.calls.length === 1);
+  assert.equal(repl.retriedSubagents[0].resetAtIso, "2026-12-24T22:24:41.000Z");
+  assert.equal(personaMod.isSubagentModelQuotaExhausted("gemini-4-neon-medium", nowMs + 1000), true);
+  assert.notEqual(repl.calls[0].args.Model, "Gemini Neon (Medium)");
+  assert.notEqual(repl.calls[0].args.Model, "inherit");
+  assert.ok(repl.calls[0].args.Prompt.startsWith(brief));
 });
 
 test("Settings/Mods UI control and proxy endpoint are wired with default on", () => {

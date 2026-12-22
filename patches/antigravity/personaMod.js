@@ -559,7 +559,7 @@ const MAX_SUBAGENT_QUOTA_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_SUBAGENT_QUOTA_MAX_RETRIES = 3;
 
 const SUBAGENT_QUOTA_STRONG_RE =
-  /resource_exhausted|individual\s+quota\s+reached|quota\s+reached|quota\s+exceeded|model_quota_exceeded|model_rate_limited|rate[_\s-]?limit(?:ed|_exceeded)?|too\s+many\s+requests|(?:code|status|http|error)\s*[:=(]?\s*429\b/i;
+  /resource_exhausted|individual\s+quota\s+reached|quota\s+exhausted(?:\s+for\s+model)?|quota\s+reached|quota\s+exceeded|earliest\s+usable|model_quota_exceeded|model_rate_limited|rate[_\s-]?limit(?:ed|_exceeded)?|too\s+many\s+requests|(?:code|status|http|error)\s*[:=(]?\s*429\b/i;
 const SUBAGENT_QUOTA_ANY_429_RE = /\b429\b/;
 
 const SUBAGENT_ERROR_NOTICE_RE =
@@ -648,13 +648,41 @@ function isSubagentQuotaExhaustedText(text, opts = {}) {
   return false;
 }
 
-function parseQuotaResetDurationMs(text) {
+function parseQuotaResetDurationMs(text, nowMs = Date.now()) {
   const src = String(text || "");
   if (!src) return 0;
-  // Match phrases like "Resets in 48h41m42s", "resets in 2d 3h 15m", "retry after 120s"
-  const phraseMatch = src.match(/(?:resets?\s+in|retry\s+(?:after|in)|quotaResetDelay["']?\s*[:=]\s*["']?)\s*([0-9dhms.\s]+)/i);
-  const candidate = phraseMatch ? phraseMatch[1] : src;
-  const durMatch = candidate.match(/(?:(\d+)\s*d(?:ays?)?)?\s*(?:(\d+)\s*h(?:ours?|r)?)?\s*(?:(\d+)\s*m(?:in(?:utes?)?)?)?\s*(?:(\d+(?:\.\d+)?)\s*s(?:ec(?:onds?)?)?)?/i);
+  const baseNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  // Match ISO timestamps like "Earliest usable: 2026-12-24T22:24:41.000Z", "resets at 2026-12-24T22:24:41Z", or resetTime.
+  const isoPhraseMatch = src.match(
+    /(?:earliest\s+usable|resets?\s+at|resetTime["']?\s*[:=]\s*["']?)\s*[:=]?\s*["']?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/i
+  );
+  const isoMatch =
+    isoPhraseMatch ||
+    src.match(/\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))\b/);
+  if (isoMatch && isoMatch[1]) {
+    const targetMs = Date.parse(isoMatch[1]);
+    if (Number.isFinite(targetMs)) {
+      const deltaMs = Math.round(targetMs - baseNowMs);
+      if (deltaMs > 0) {
+        return Math.min(MAX_SUBAGENT_QUOTA_COOLDOWN_MS, deltaMs);
+      }
+    }
+  }
+  // Match phrases like "Resets in 48h41m42s", "resets in 2d 3h 15m", "retry after 120s", "(in 48h41m)"
+  const phraseMatch = src.match(
+    /(?:resets?\s+in|retry\s+(?:after|in)|quotaResetDelay["']?\s*[:=]\s*["']?|\(in\s+)\s*([0-9dhms.\s]+)/i
+  );
+  const candidate = phraseMatch
+    ? phraseMatch[1]
+    : /^\s*(?:\d+\s*d(?:ays?)?)?\s*(?:\d+\s*h(?:ours?|r)?)?\s*(?:\d+\s*m(?:in(?:utes?)?)?)?\s*(?:\d+(?:\.\d+)?\s*s(?:ec(?:onds?)?)?)?\s*$/i.test(
+          src
+        )
+      ? src
+      : "";
+  if (!candidate) return 0;
+  const durMatch = candidate.match(
+    /(?:(\d+)\s*d(?:ays?)?)?\s*(?:(\d+)\s*h(?:ours?|r)?)?\s*(?:(\d+)\s*m(?:in(?:utes?)?)?)?\s*(?:(\d+(?:\.\d+)?)\s*s(?:ec(?:onds?)?)?)?/i
+  );
   if (durMatch && (durMatch[1] || durMatch[2] || durMatch[3] || durMatch[4])) {
     const days = Number(durMatch[1] || 0);
     const hours = Number(durMatch[2] || 0);
@@ -684,7 +712,7 @@ function markSubagentModelQuotaExhausted(model, opts = {}) {
   const key = normalizeSubagentModelKey(model);
   if (!key || key === "inherit") return null;
   const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
-  const parsedFromReason = parseQuotaResetDurationMs(opts.reason || opts.errorText || "");
+  const parsedFromReason = parseQuotaResetDurationMs(opts.reason || opts.errorText || "", nowMs);
   const explicitMs = Number(opts.resetDurationMs || 0);
   const durationMs =
     explicitMs > 0
@@ -1015,9 +1043,14 @@ function buildAutoQuotaFallbackCall(reqObj, opts = {}) {
 
       const failedModelRaw = String(info.model || "inherit").trim() || "inherit";
       const failedModelKey = normalizeSubagentModelKey(failedModelRaw);
-      const resetDurationMs = parseQuotaResetDurationMs(notice.errorText);
+      const resetDurationMs = parseQuotaResetDurationMs(notice.errorText, nowMs);
+      const effectiveResetMs = resetDurationMs || DEFAULT_SUBAGENT_QUOTA_COOLDOWN_MS;
+      const resetAtIso = new Date(nowMs + effectiveResetMs).toISOString();
       const parentModelRaw = String(opts.parentModel || "").trim();
       const parentModelKey = normalizeSubagentModelKey(parentModelRaw);
+      const explicitModelMatch = notice.errorText.match(/quota\s+exhausted\s+for\s+model\s+([a-z0-9._:/-]+)/i);
+      const explicitModelRaw = explicitModelMatch ? String(explicitModelMatch[1] || "").trim() : "";
+      const explicitModelKey = normalizeSubagentModelKey(explicitModelRaw);
 
       // Record cooldown for the failed model (and parent model if the subagent ran with inherit).
       if (failedModelKey && failedModelKey !== "inherit") {
@@ -1060,6 +1093,17 @@ function buildAutoQuotaFallbackCall(reqObj, opts = {}) {
         }
       }
 
+      if (explicitModelKey && explicitModelKey !== "inherit" && explicitModelKey !== failedModelKey && explicitModelKey !== parentModelKey) {
+        const expCd = markSubagentModelQuotaExhausted(explicitModelRaw, {
+          nowMs,
+          resetDurationMs,
+          errorText: notice.errorText,
+          subagentId: resolvedId,
+          role: info.role || notice.role,
+        });
+        if (expCd) markedCooldowns.push(expCd);
+      }
+
       seenInTurn.add(idKey);
       const prevMeta = retryMetaById.get(resolvedId);
       const attempt = (prevMeta ? prevMeta.attempt : 0) + 1;
@@ -1080,7 +1124,8 @@ function buildAutoQuotaFallbackCall(reqObj, opts = {}) {
           attempt: attempt - 1,
           maxRetries,
           triedModels,
-          resetDurationMs: resetDurationMs || DEFAULT_SUBAGENT_QUOTA_COOLDOWN_MS,
+          resetDurationMs: effectiveResetMs,
+          resetAtIso,
           reason: "retry_cap_reached",
           errorText: notice.errorText,
         });
@@ -1104,7 +1149,8 @@ function buildAutoQuotaFallbackCall(reqObj, opts = {}) {
           attempt: attempt - 1,
           maxRetries,
           triedModels,
-          resetDurationMs: resetDurationMs || DEFAULT_SUBAGENT_QUOTA_COOLDOWN_MS,
+          resetDurationMs: effectiveResetMs,
+          resetAtIso,
           reason: "no_healthy_models",
           errorText: notice.errorText,
         });
@@ -1135,7 +1181,8 @@ function buildAutoQuotaFallbackCall(reqObj, opts = {}) {
         nextModel,
         attempt,
         maxRetries,
-        resetDurationMs: resetDurationMs || DEFAULT_SUBAGENT_QUOTA_COOLDOWN_MS,
+        resetDurationMs: effectiveResetMs,
+        resetAtIso,
       });
     }
   }
@@ -1201,7 +1248,10 @@ function appendQuotaFallbackExhaustedNotice(reqObj, exhaustedList) {
       item.reason === "retry_cap_reached"
         ? `automatic retry cap reached (${item.attempt}/${item.maxRetries})`
         : "no healthy fallback models remain";
-    return `- Subagent "${item.role}" (${item.subagentId}) hit quota exhaustion and stopped: ${why}. Tried models: ${tried}. Estimated reset: ${formatQuotaResetShort(item.resetDurationMs)}.`;
+    const resetDetail = item.resetAtIso
+      ? `Earliest usable: ${item.resetAtIso} (in ${formatQuotaResetShort(item.resetDurationMs)})`
+      : `Estimated reset: ${formatQuotaResetShort(item.resetDurationMs)}`;
+    return `- Subagent "${item.role}" (${item.subagentId}) hit quota exhaustion and stopped: ${why}. Tried models: ${tried}. ${resetDetail}.`;
   });
   const noticeText = `<SYSTEM_MESSAGE>\n[Orchestrator Quota Auto-Fallback Exhausted]\n${lines.join("\n")}\nDo not infinitely respawn this subagent on exhausted models; report the quota status or choose a different provider.\n</SYSTEM_MESSAGE>`;
   const alreadyPresent = latestUserTurn.parts.some(
