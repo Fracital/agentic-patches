@@ -19226,11 +19226,19 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
       bar.hidden = false;
       if (bar.style) bar.style.display = "";
-      const summaryText = latest
+      const rawSummaryText = latest
         ? formatDebugErrorSummary(latest)
         : `Debug proxy unavailable (${fetchError})`;
+      const fallbackConvShort =
+        lastScopeFallback && latest
+          ? String(latest.conversationId || latest.trajectoryId || "").trim().slice(0, 8)
+          : "";
+      const summaryText =
+        fallbackConvShort && latest
+          ? `[other conv ${fallbackConvShort}] ${rawSummaryText}`
+          : rawSummaryText;
 
-      const badgeText = surface.kind === "retry" ? "RETRY" : "UPSTREAM";
+      const badgeText = lastScopeFallback && latest ? "OTHER CONV" : surface.kind === "retry" ? "RETRY" : "UPSTREAM";
       const isExpanded = expandedTargetIds.has(targetId);
 
       let row = bar.querySelector(".agy-debug-bar-row");
@@ -19453,7 +19461,10 @@ html.agy-custom-theme-active .agy-btn-primary {
           if (events.length === 0 && convId) {
             const globalData = await fetchDebugErrorsApi("?limit=25");
             if (Array.isArray(globalData?.events)) {
-              events = globalData.events;
+              const scopedOther = globalData.events.filter(
+                (ev) => ev && typeof ev === "object" && String(ev.conversationId || ev.trajectoryId || "").trim()
+              );
+              events = scopedOther;
               if (events.length > 0) {
                 usedScopeFallback = true;
               }

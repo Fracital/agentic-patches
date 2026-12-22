@@ -754,6 +754,8 @@ test("scoped debug-errors returning [] falls back to global query, populates pay
 
     const bar = body.querySelector('[data-agy-debug-bar="1"]');
     assert.ok(bar);
+    assert.equal(bar.querySelector(".agy-debug-badge").textContent, "OTHER CONV");
+    assert.match(bar.querySelector(".agy-debug-summary").textContent, /\[other conv a5b3d88d\]/);
     assert.match(bar.querySelector(".agy-debug-summary").textContent, /HTTP 429 \(MINIMAX_POOL_COOLDOWN\)/);
 
     const copyBtn = bar.querySelector('[data-agy-debug-action="copy"]');
@@ -764,6 +766,82 @@ test("scoped debug-errors returning [] falls back to global query, populates pay
     assert.equal(parsed.latest.conversationId, subagentId);
     assert.equal(parsed.recentAttempts.length, 1);
     assert.match(parsed.summary, /MINIMAX_POOL_COOLDOWN/);
+  } finally {
+    inspector.cleanup();
+  }
+});
+
+test("unscoped debug-errors (empty conversationId and trajectoryId) do not bleed into a scoped tab", async () => {
+  const minimaxConvId = "d02e8dfa-ffb7-4737-905a-0b3ab7206e65";
+  const { document, body } = createFakeDom();
+  const requests = [];
+  let copiedText = "";
+  const globalEvents = [
+    {
+      id: "evt-unscoped-1",
+      at: "2026-12-22T21:20:00.000Z",
+      conversationId: "",
+      trajectoryId: "",
+      provider: "opencode",
+      backend: "opencode",
+      model: "raw@opencode:deepseek-v4.1-flash-free",
+      account: "",
+      statusCode: 404,
+      code: "HTTP_404",
+      error: "Requested entity was not found",
+      detail: "",
+      phase: "fatal",
+      attempt: 1,
+      retryable: false,
+    },
+  ];
+
+  const api = createDebugHelpersHarness({
+    document,
+    decodeURIComponent,
+    window: {
+      location: {
+        pathname: `/chat/${minimaxConvId}`,
+        search: "",
+        hash: "",
+      },
+    },
+    navigator: {
+      clipboard: {
+        writeText: async (txt) => {
+          copiedText = txt;
+        },
+      },
+    },
+    getActiveConversationId: () => minimaxConvId,
+    personaApiFetch: async (apiPath) => {
+      requests.push(apiPath);
+      if (apiPath.includes(`conversationId=${minimaxConvId}`)) {
+        return { ok: true, count: 0, events: [] };
+      }
+      if (apiPath === "/_agy/persona/debug-errors?limit=25" || apiPath === "/_agy/debug-errors?limit=25") {
+        return { ok: true, count: globalEvents.length, events: globalEvents.slice() };
+      }
+      return { ok: true, count: 0, events: [] };
+    },
+  });
+
+  const banner = document.createElement("div");
+  banner.setAttribute("role", "alert");
+  banner.textContent = "Agent terminated due to error";
+  body.appendChild(banner);
+
+  const inspector = api.initDebugErrorInspector();
+  try {
+    inspector.scan();
+    await new Promise((r) => setTimeout(r, 15));
+
+    const bar = body.querySelector('[data-agy-debug-bar="1"]');
+    assert.ok(bar);
+    assert.equal(bar.hidden, true, "unscoped error must not render in a scoped conversation tab");
+    assert.equal(bar.style.display, "none");
+    assert.equal(bar.querySelector('[data-agy-debug-action="copy"]'), null);
+    assert.equal(requests.length, 2);
   } finally {
     inspector.cleanup();
   }

@@ -10318,7 +10318,7 @@ class AccountProxyManager {
         const urlMatch = earlyPath.match(/\/models\/([^/:]+):/i);
         if (urlMatch) countModelStr = decodeURIComponent(urlMatch[1]);
       }
-      let shouldCountLocally = /^persona:/i.test(countModelStr);
+      let shouldCountLocally = /^persona:/i.test(countModelStr) || Boolean(personaMod.parseVariantId(countModelStr));
       if (!shouldCountLocally) {
         const countConvId = personaMod.extractConversationId(parsedCount, req.headers || {});
         if (countConvId) {
@@ -10367,9 +10367,9 @@ class AccountProxyManager {
 
       const cleanRequestModel = requestModelStr;
       resolvedRequestModel = cleanRequestModel;
-      const isBareAiStudioVariant = /^[^@\s]+@aistudio:.+$/i.test(requestModelStr);
+      const isBareProviderVariant = Boolean(personaMod.parseVariantId(requestModelStr));
       const explicitPersonaSpec =
-        /^persona:/i.test(requestModelStr) || isBareAiStudioVariant
+        /^persona:/i.test(requestModelStr) || isBareProviderVariant
           ? parseExplicitPersonaSpec(requestModelStr)
           : null;
       const isUtilityOrWorker = !explicitPersonaSpec && NEON_LOCK_UTILITY_RE.test(cleanRequestModel);
@@ -10379,7 +10379,7 @@ class AccountProxyManager {
           ? "executor"
           : "direct";
 
-      if (cleanRequestModel) {
+      if (cleanRequestModel && !explicitPersonaSpec) {
         this.recordLastRoute(conversationId, {
           model: cleanRequestModel,
           provider: "native",
@@ -11516,6 +11516,49 @@ class AccountProxyManager {
         account: "",
         statusCode: 400,
         code: "MISSING_MODEL_ID",
+        error: errMsg,
+        detail: `path=${earlyPath}`,
+        phase: "fatal",
+        attempt: 1,
+        retryable: false,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        const buf = Buffer.from(
+          JSON.stringify({
+            error: {
+              code: 400,
+              status: "INVALID_ARGUMENT",
+              message: errMsg,
+            },
+          }),
+          "utf8"
+        );
+        res.writeHead(400, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Length": String(buf.length),
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(buf);
+      }
+      return;
+    }
+    if (
+      isGenerateEndpoint &&
+      (/^persona:/i.test(nativeRequestedModel) ||
+        Boolean(personaMod.parseVariantId(nativeRequestedModel)) ||
+        /^[^@\s]+@[a-z0-9_-]+:.+$/i.test(nativeRequestedModel))
+    ) {
+      const parsedLeak = personaMod.parseVariantId(nativeRequestedModel);
+      const errProvider = parsedLeak?.backend || "custom";
+      const errMsg = `Refusing to forward unrouted provider variant "${nativeRequestedModel}" to native Google upstream`;
+      const ev = this.recordDebugError({
+        conversationId: requestConversationId,
+        provider: errProvider,
+        backend: errProvider,
+        model: nativeRequestedModel,
+        account: "",
+        statusCode: 400,
+        code: "UNROUTED_PROVIDER_VARIANT",
         error: errMsg,
         detail: `path=${earlyPath}`,
         phase: "fatal",
