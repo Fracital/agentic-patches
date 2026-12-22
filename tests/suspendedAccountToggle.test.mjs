@@ -366,7 +366,7 @@ test("toggle switches use theme-aware primary-foreground thumb when checked and 
 test("renderMenu includes View Usage submenu populated by enhanceOpenUsagePopup", () => {
   assert.match(LIVE_JS, /mkSubmenuWrap\("View Usage"/);
   assert.match(LIVE_JS, /data-agy-usage-host",\s*"sidebar-menu"/);
-  assert.match(LIVE_JS, /querySelectorAll\('\[data-agy-usage-host="sidebar-menu"\]'\)/);
+  assert.match(LIVE_JS, /\[data-agy-usage-host="sidebar-menu"\], \[data-agy-usage-host="right-sidebar"\]/);
   assert.match(LIVE_JS, /if \(menuOpen\) enhanceOpenUsagePopup\(\);/);
   assert.doesNotMatch(LIVE_JS, /agy-menu-weekly-rings/);
 });
@@ -463,4 +463,14 @@ test("GEMINI_LOGO_SVG uses direct paths without clipPath and uniqueLogoSvg scope
   assert.match(b, /id="agy-gem-r-2"/);
   assert.match(b, /url\(#agy-gem-r-2\)/);
   assert.notEqual(a, b);
+});
+
+test("right sidebar includes animated Usage toggle button and collapsible section below Overview", () => {
+  const liveCss = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.css"), "utf8");
+  assert.match(LIVE_JS, /SIDEBAR_USAGE_BTN_ID = "agy-sidebar-usage-toggle-btn"/);
+  assert.match(LIVE_JS, /SIDEBAR_USAGE_SECTION_ID = "agy-sidebar-usage-section"/);
+  assert.match(LIVE_JS, /function ensureRightSidebarUsageUi\(\)/);
+  assert.match(LIVE_JS, /\[data-agy-usage-host="right-sidebar"\]/);
+  assert.match(liveCss, /\.agy-sidebar-usage-collapse\s*\{[^}]*grid-template-rows:\s*0fr/);
+  assert.match(liveCss, /#agy-sidebar-usage-section\[data-open="true"\] \.agy-sidebar-usage-collapse\s*\{[^}]*grid-template-rows:\s*1fr/);
 });

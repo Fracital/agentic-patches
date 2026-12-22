@@ -10126,9 +10126,170 @@
     }
   }
 
+  const SIDEBAR_USAGE_STORAGE_KEY = "agy-sidebar-usage-open";
+  const SIDEBAR_USAGE_BTN_ID = "agy-sidebar-usage-toggle-btn";
+  const SIDEBAR_USAGE_SECTION_ID = "agy-sidebar-usage-section";
+
+  function isSidebarUsageOpen() {
+    try {
+      return localStorage.getItem(SIDEBAR_USAGE_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function setSidebarUsageOpen(next) {
+    const open = Boolean(next);
+    try {
+      localStorage.setItem(SIDEBAR_USAGE_STORAGE_KEY, open ? "1" : "0");
+    } catch {}
+    const btn = document.getElementById(SIDEBAR_USAGE_BTN_ID);
+    if (btn) btn.setAttribute("aria-pressed", open ? "true" : "false");
+    const sec = document.getElementById(SIDEBAR_USAGE_SECTION_ID);
+    if (sec) sec.setAttribute("data-open", open ? "true" : "false");
+    if (open) {
+      enhanceOpenUsagePopup();
+      if (typeof refreshUsage === "function") {
+        void Promise.resolve(refreshUsage(false))
+          .then(() => enhanceOpenUsagePopup())
+          .catch(() => {});
+      }
+    }
+  }
+
+  function ensureRightSidebarUsageUi() {
+    if (typeof document === "undefined" || !document.body) return;
+    const vw = typeof window !== "undefined" ? window.innerWidth || 1280 : 1280;
+    const open = isSidebarUsageOpen();
+
+    // 1. Header toggle button beside the top-right joint rotation / panel buttons.
+    let btn = document.getElementById(SIDEBAR_USAGE_BTN_ID);
+    if (!btn || !btn.isConnected) {
+      const candidates = Array.from(document.querySelectorAll("button"));
+      let anchorBtn = null;
+      let fallbackBtn = null;
+      for (const el of candidates) {
+        if (el.id === SIDEBAR_USAGE_BTN_ID) continue;
+        if (el.closest?.('[role="dialog"], [role="menu"], [role="listbox"], #agy-account-menu')) continue;
+        const rect = el.getBoundingClientRect?.();
+        if (!rect || rect.width === 0 || rect.height === 0) continue;
+        if (rect.top > 84 || rect.right < vw - 280) continue;
+        const meta = `${el.getAttribute("aria-label") || ""} ${el.getAttribute("title") || ""} ${el.getAttribute("data-testid") || ""}`;
+        if (/blunt|joint|rotation/i.test(meta)) {
+          anchorBtn = el;
+          break;
+        }
+        if (/inspector|right.*panel|toggle.*panel|more options|overview/i.test(meta) && !fallbackBtn) {
+          fallbackBtn = el;
+        }
+      }
+      const targetBtn = anchorBtn || fallbackBtn;
+      if (targetBtn && targetBtn.parentElement) {
+        btn = document.createElement("button");
+        btn.id = SIDEBAR_USAGE_BTN_ID;
+        btn.type = "button";
+        btn.setAttribute("data-agy-own", "1");
+        btn.setAttribute("aria-label", "Toggle Usage");
+        btn.setAttribute("aria-pressed", open ? "true" : "false");
+        btn.title = "Toggle Usage";
+        btn.innerHTML =
+          '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<path d="M8 2a6 6 0 1 1-4.24 1.76"/>' +
+          '<path d="M8 5v3.5l2.2 1.3"/>' +
+          '</svg>';
+        btn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          setSidebarUsageOpen(!isSidebarUsageOpen());
+        });
+        targetBtn.parentElement.insertBefore(btn, targetBtn);
+      }
+    } else {
+      btn.setAttribute("aria-pressed", open ? "true" : "false");
+    }
+
+    // 2. Animated collapsible Usage section right below Overview in the right sidebar.
+    let section = document.getElementById(SIDEBAR_USAGE_SECTION_ID);
+    if (!section || !section.isConnected) {
+      const headings = document.querySelectorAll("h1, h2, h3, h4, div, span, p, button");
+      let overviewEl = null;
+      for (const el of headings) {
+        if (el.childElementCount > 0) continue;
+        if (el.closest?.('[role="dialog"], [role="menu"], [role="listbox"], #agy-account-menu, [data-agy-own="1"]')) continue;
+        const txt = (el.textContent || "").trim();
+        if (txt !== "Overview") continue;
+        const rect = el.getBoundingClientRect?.();
+        if (!rect || rect.width === 0 || rect.left < vw * 0.55) continue;
+        overviewEl = el;
+        break;
+      }
+      if (overviewEl) {
+        let block = overviewEl;
+        while (block.parentElement && block.parentElement !== document.body) {
+          const parent = block.parentElement;
+          const sibText = parent.textContent || "";
+          if (/Subagents|Background Tasks|Sessions|Artifacts|Goals/i.test(sibText)) {
+            break;
+          }
+          block = parent;
+        }
+        if (block && block.parentElement) {
+          section = document.createElement("div");
+          section.id = SIDEBAR_USAGE_SECTION_ID;
+          section.setAttribute("data-agy-own", "1");
+          section.setAttribute("data-open", open ? "true" : "false");
+          const collapse = document.createElement("div");
+          collapse.className = "agy-sidebar-usage-collapse";
+          const inner = document.createElement("div");
+          inner.className = "agy-sidebar-usage-inner";
+          const head = document.createElement("div");
+          head.className = "agy-sidebar-usage-head";
+          const title = document.createElement("span");
+          title.className = "agy-sidebar-usage-title";
+          title.textContent = "Usage";
+          const refreshBtn = document.createElement("button");
+          refreshBtn.type = "button";
+          refreshBtn.className = "agy-sidebar-usage-refresh";
+          refreshBtn.title = "Refresh usage";
+          refreshBtn.setAttribute("aria-label", "Refresh usage");
+          refreshBtn.innerHTML =
+            '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.5"/><path d="M13.5 2.5v3h-3"/></svg>';
+          refreshBtn.addEventListener("click", () => {
+            if (typeof refreshUsage === "function") {
+              void Promise.resolve(refreshUsage(true))
+                .then(() => enhanceOpenUsagePopup())
+                .catch(() => {});
+            } else {
+              enhanceOpenUsagePopup();
+            }
+          });
+          head.appendChild(title);
+          head.appendChild(refreshBtn);
+          const host = document.createElement("div");
+          host.setAttribute("data-agy-usage-host", "right-sidebar");
+          const loading = document.createElement("div");
+          loading.className = "agy-menu-usage-loading";
+          loading.textContent = "Loading usage...";
+          host.appendChild(loading);
+          inner.appendChild(head);
+          inner.appendChild(host);
+          collapse.appendChild(inner);
+          section.appendChild(collapse);
+          block.insertAdjacentElement("afterend", section);
+          if (open) enhanceOpenUsagePopup();
+        }
+      }
+    } else {
+      section.setAttribute("data-open", open ? "true" : "false");
+    }
+  }
+
   function enhanceOpenUsagePopup() {
     const nativePanels = Array.from(document.querySelectorAll('[data-testid="model-quota-panel"]'));
-    const sidebarPanels = Array.from(document.querySelectorAll('[data-agy-usage-host="sidebar-menu"]'));
+    const sidebarPanels = Array.from(
+      document.querySelectorAll('[data-agy-usage-host="sidebar-menu"], [data-agy-usage-host="right-sidebar"]')
+    );
     const panels = [...nativePanels, ...sidebarPanels];
     if (panels.length === 0) return;
     for (const panel of nativePanels) {
@@ -17275,6 +17436,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     maybeOpenWelcomeSetupModal();
     collabSync.reposition();
     enhanceOpenModelDropdown();
+    ensureRightSidebarUsageUi();
     enhanceOpenUsagePopup();
     autoRecoverGenerationErrors();
     debugErrorInspector?.scan?.();

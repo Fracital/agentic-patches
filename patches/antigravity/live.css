@@ -5675,6 +5675,117 @@ html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstri
   color: var(--muted-foreground);
 }
 
+/* Right-sidebar Usage toggle button and animated collapsible panel below Overview */
+#agy-sidebar-usage-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+#agy-sidebar-usage-toggle-btn:hover {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  color: var(--foreground);
+}
+
+#agy-sidebar-usage-toggle-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  color: var(--foreground);
+}
+
+#agy-sidebar-usage-section {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0 8px;
+}
+
+.agy-sidebar-usage-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition:
+    grid-template-rows 200ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 180ms ease,
+    transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+#agy-sidebar-usage-section[data-open="true"] .agy-sidebar-usage-collapse {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.agy-sidebar-usage-inner {
+  overflow: hidden;
+  min-height: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 85%, transparent);
+  margin: 4px 0 8px;
+  padding: 6px 8px;
+}
+
+.agy-sidebar-usage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 2px 4px;
+}
+
+.agy-sidebar-usage-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.agy-sidebar-usage-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.agy-sidebar-usage-refresh:hover {
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+  color: var(--foreground);
+}
+
+[data-agy-usage-host="right-sidebar"] .agy-usage-matrix {
+  padding: 0;
+  gap: 2px;
+  overflow-x: hidden;
+}
+
+[data-agy-usage-host="right-sidebar"] .agy-usage-acct-row,
+[data-agy-usage-host="right-sidebar"] .agy-usage-section-head {
+  padding-left: 2px;
+  padding-right: 2px;
+  gap: 3px;
+}
+
+[data-agy-usage-host="right-sidebar"] .agy-usage-pct {
+  font-size: 10px;
+}
+
 /* Drag-to-split-screen overlay */
 #agy-split-drop-overlay {
   position: fixed;
