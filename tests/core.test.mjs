@@ -393,6 +393,7 @@ test("patchPreloadJs upgrades existing agy-preload-bridge snippet idempotently",
   assert.match(upgraded, /agy-account:getConfig/);
   assert.match(upgraded, /agy-account:syncRemote/);
   assert.match(upgraded, /agy-account:getIdentity/);
+  assert.match(upgraded, /openExternal:\s*\(url\)\s*=>\s*electron_1\.ipcRenderer\.invoke\('shell:open-external',\s*url\)/);
   assert.match(upgraded, /\/\* \/agy-preload-bridge \*\//);
 
   const secondPass = patchPreloadJs(upgraded);

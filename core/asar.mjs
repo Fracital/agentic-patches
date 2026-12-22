@@ -54,6 +54,7 @@ try {
         getProjectThreads: (projectDir) => electron_1.ipcRenderer.invoke('agy-project:threads', projectDir),
         bindProjectFolder: (opts) => electron_1.ipcRenderer.invoke('agy-project:bind', opts),
         openBrowser: (url) => electron_1.ipcRenderer.invoke('agy-browser:open', url),
+        openExternal: (url) => electron_1.ipcRenderer.invoke('shell:open-external', url),
         onStateChange: (callback) => {
             if (typeof callback !== 'function') return () => {};
             const handler = (_event, payload) => {
