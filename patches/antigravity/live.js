@@ -3691,6 +3691,9 @@
       const cdEl = addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(remSec)}`);
       stampCooldownBadge(cdEl, cdUntilMs, "Cooldown ");
     }
+    if (providerId === "freebuff" && (acct?.usage?.authExpired || cachedProvidersState?.freebuff?.usage?.authExpired)) {
+      addBadge("agy-acct-badge--cooldown", "Re-sign in");
+    }
     meta.appendChild(badges);
     row.appendChild(meta);
 
@@ -4049,6 +4052,9 @@
       const remSec = Math.max(1, Math.ceil((cdUntilMs - Date.now()) / 1000));
       const cdEl = addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(remSec)}`);
       stampCooldownBadge(cdEl, cdUntilMs, "Cooldown ");
+    }
+    if (providerId === "freebuff" && (acct?.usage?.authExpired || cachedProvidersState?.freebuff?.usage?.authExpired)) {
+      addBadge("agy-acct-badge--cooldown", "Re-sign in");
     }
     meta.appendChild(badges);
     row.appendChild(meta);
@@ -10601,7 +10607,7 @@
       fbAccounts
         .map((a) => {
           const u = a.usage || fbState?.usage || null;
-          return `${a.id || a.email}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${u?.daily?.remaining ?? ""}:${u?.daily?.limit ?? ""}:${u?.daily?.remainingFraction ?? ""}:${u?.wallet?.balance ?? ""}`;
+          return `${a.id || a.email}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${u?.authExpired ? 1 : 0}:${u?.daily?.remaining ?? ""}:${u?.daily?.limit ?? ""}:${u?.daily?.remainingFraction ?? ""}:${u?.wallet?.balance ?? ""}`;
         })
         .join(","),
       ocUsage ? `${ocUsage.fiveHour?.remainingFraction ?? ""}:${ocUsage.weekly?.remainingFraction ?? ""}` : "",
@@ -10852,12 +10858,16 @@
         for (const acct of fbAccounts) {
           const fbUsage = acct.usage || fbState?.usage || null;
           const fbPlanBase = String(fbUsage?.plan || acct.plan || "Free").trim();
-          const fbPlanLabel = fbUsage?.daily
-            ? `${fbPlanBase} · ${fbUsage.daily.remaining}/${fbUsage.daily.limit}`
-            : fbPlanBase;
-          const fbDailyTitle = fbUsage?.daily
-            ? `Freebuff Daily (${fbUsage.daily.remaining}/${fbUsage.daily.limit} Freebucks)`
-            : "Freebuff Daily";
+          const fbPlanLabel = fbUsage?.authExpired
+            ? "Re-sign in"
+            : fbUsage?.daily
+              ? `${fbPlanBase} · ${fbUsage.daily.remaining}/${fbUsage.daily.limit}`
+              : fbPlanBase;
+          const fbDailyTitle = fbUsage?.authExpired
+            ? fbUsage.error || "Freebuff auth expired; re-sign in"
+            : fbUsage?.daily
+              ? `Freebuff Daily (${fbUsage.daily.remaining}/${fbUsage.daily.limit} Freebucks)`
+              : "Freebuff Daily";
           matrix.appendChild(
             buildUsageAcctRow({
               iconSvg: typeof FREEBUFF_LOGO_SVG === "string" ? FREEBUFF_LOGO_SVG : "",

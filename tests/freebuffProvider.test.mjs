@@ -619,6 +619,21 @@ test("Freebuff fetchUsage parses /api/v1/freebuff/session Freebucks quota and li
     assert.match(liveJs, /function refreshFreebuffUsageIfStale\(/);
     assert.match(liveJs, /\/_agy\/providers\/freebuff\/usage/);
     assert.match(liveJs, /data-agy-freebuff-usage/);
+    assert.match(liveJs, /Re-sign in/);
+
+    // HTTP 401 records authExpired error state; re-adding the account clears it.
+    const errMgr = freebuff.createFreebuffProviderManager({
+      storePath: path.join(dir, "freebuff-401.json"),
+      deviceKeyPath: path.join(dir, "freebuff-401-dk.json"),
+      fetchImpl: async () => new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 }),
+    });
+    errMgr.addAccount({ apiKey: "tok-bad", userId: "u-bad", label: "Bad" });
+    await assert.rejects(() => errMgr.fetchUsage("", { force: true }), /HTTP 401/);
+    const errAcct = errMgr.listAccounts().accounts[0];
+    assert.equal(errAcct.usage.authExpired, true);
+    assert.equal(errAcct.plan, "Re-sign in");
+    errMgr.addAccount({ apiKey: "tok-bad", userId: "u-bad", label: "Bad" });
+    assert.equal(errMgr.listAccounts().accounts[0].usage, null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

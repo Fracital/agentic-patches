@@ -628,7 +628,24 @@ function createFreebuffProviderManager({
     });
     if (!resp.ok) {
       const text = await resp.text().catch(() => "");
-      const err = new Error(`Freebuff usage fetch failed (HTTP ${resp.status})`);
+      const authExpired = resp.status === 401 || resp.status === 403;
+      const errMsg = `Freebuff usage fetch failed (HTTP ${resp.status})`;
+      usageCacheByAccount.set(acct.id, {
+        fetchedAtMs: now(),
+        status: "error",
+        accessTier: "",
+        plan: authExpired ? "Re-sign in" : "",
+        balance: null,
+        daily: null,
+        wallet: null,
+        fiveHour: null,
+        weekly: null,
+        error: errMsg,
+        statusCode: resp.status,
+        authExpired,
+        usageError: errMsg,
+      });
+      const err = new Error(errMsg);
       err.statusCode = resp.status;
       err.detail = text.slice(0, 400);
       throw err;
@@ -781,10 +798,13 @@ function createFreebuffProviderManager({
     };
     const idx = store.accounts.findIndex((a) => a.id === id || a.apiKey === cleanKey);
     if (idx >= 0) {
-      store.accounts[idx] = { ...store.accounts[idx], ...entry, id: store.accounts[idx].id };
-      if (setActive || !store.activeId) store.activeId = store.accounts[idx].id;
+      const existingId = store.accounts[idx].id;
+      store.accounts[idx] = { ...store.accounts[idx], ...entry, id: existingId };
+      usageCacheByAccount.delete(existingId);
+      if (setActive || !store.activeId) store.activeId = existingId;
     } else {
       store.accounts.push(entry);
+      usageCacheByAccount.delete(entry.id);
       if (setActive || !store.activeId) store.activeId = entry.id;
     }
     writeStore(store);
