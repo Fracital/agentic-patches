@@ -22,7 +22,6 @@ const DEFAULT_PROVIDER_ORDER = [
   "kali",
   "minimax",
   "claude",
-  "aistudio",
   "opencode",
   "native",
 ];
@@ -333,10 +332,14 @@ function buildFallbackChain({ requested, available = {}, config = null, pinInfo 
 
   const isKaliOrMinimaxRequest =
     reqCand.provider === "kali" || reqCand.provider === "minimax" || reqCand.backend === "minimax";
+  const isAiStudioRequest =
+    reqCand.provider === "aistudio" || reqCand.backend === "aistudio";
   const isDisallowedAutoTarget = (cand) => {
-    if (!isKaliOrMinimaxRequest) return false;
     const p = String(cand?.provider || "").toLowerCase();
     const b = String(cand?.backend || "").toLowerCase();
+    // AI Studio accounts must only ever serve explicit AI Studio requests.
+    if (!isAiStudioRequest && (p === "aistudio" || b === "aistudio")) return true;
+    if (!isKaliOrMinimaxRequest) return false;
     return p === "chatgpt" || b === "chatgpt" || p === "native" || b === "native";
   };
 

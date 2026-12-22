@@ -7298,6 +7298,8 @@ function createGenericProviderManager({
   function getCandidates() {
     const store = readStore();
     const nowMs = now();
+    // Never filter out local suspended flags: AI Studio accounts remain selectable
+    // as long as they are inPool and carry credentials.
     const pooled = store.accounts.filter((a) => a.inPool !== false && (a.accessToken || a.apiKey));
     const ordered = [];
     const active = pooled.find((a) => a.id === store.activeId);

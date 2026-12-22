@@ -6126,37 +6126,6 @@ class AccountProxyManager {
       lastErr = String(err?.message || err);
     }
 
-    // 3. AI Studio fast model
-    try {
-      const aisMgr = this.getAiStudioProviderManager();
-      const aisCandidates = aisMgr.getCandidates();
-      if (aisCandidates.length > 0) {
-        const acct = aisCandidates[0];
-        const modelId = "gemini-2.5-flash";
-        const memRes = createMemoryJsonResponse();
-        const payload = buildPayload(modelId);
-        await personaMod.handleAiStudioProxyRequest({
-          reqUrl: "/v1internal:generateContent",
-          reqBody: Buffer.from(JSON.stringify(payload), "utf8"),
-          reqObj: payload,
-          persona: null,
-          modelId,
-          apiKey: acct.apiKey || "",
-          thinkingLevel: "off",
-          req: null,
-          res: memRes,
-          skipWriteOnStatus: [],
-        });
-        const suggestion = parseGeminiCompletion(memRes);
-        if (suggestion !== null) {
-          return { ok: true, suggestion, model: modelId };
-        }
-        lastErr = `AI Studio HTTP ${memRes.statusCode}`;
-      }
-    } catch (err) {
-      lastErr = String(err?.message || err);
-    }
-
     return { ok: false, error: lastErr || "No Google account available" };
   }
 
