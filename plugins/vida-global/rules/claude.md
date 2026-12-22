@@ -246,6 +246,43 @@ section covers the behavior of finishing the job instead of describing it.
   gate, a failing check you cannot fix), say exactly what broke and stop. Do
   not paper over it with a narrative about what you would do next.
 
+## Verify locally before deploying
+
+Prove every change works on this box first and deploy last. Never deploy, push,
+or restart a running service or remote host first and check whether it works
+afterward.
+
+- Run local checks first: tests, linters, typechecks, and syntax checks for the
+  touched repo (for example `npm test`, `cargo test`, `node --test`, `pytest`,
+  `hw_test`, or the repo's CI commands).
+- Build locally and confirm exit code 0 before moving any artifact. For configs
+  and templates, render and validate locally (`hw_config_test`,
+  `ansible-playbook --syntax-check`, or template rendering) before applying.
+- Boot and probe the change locally when possible: run the binary or CLI
+  directly, start an isolated loopback dev server (`hw_dev_start`), curl the
+  local port, check local logs for errors, and inspect screenshots for UI or
+  viewport changes.
+- Diff the repo copy against the deployed or live target copy (`diff -u`,
+  `git diff`, or `dryRun: true`) before overwriting or restarting anything.
+- Only after local verification passes, push, deploy, or restart the target
+  service, then confirm the live target is healthy.
+- If local verification is impossible (for example, missing hardware, a
+  production-only secret, or remote-only state), say plainly what cannot be
+  verified locally and why before deploying. Do not ship and hope.
+
+## Never build fake apps
+
+- Never build, mock, stub, or invent a fake app, fake shell, fake desktop, fake
+  viewport, or placeholder UI for any program (Roblox Player, Roblox Studio,
+  Windows apps, IDEs, browsers, or anything else).
+- Always execute the real binary through the real guest OS or real
+  compatibility layer (`vibe-win` / `vibe-kernel` / `vibebox` PE execution).
+- If a real binary is not staged or hits missing DLLs/imports/APIs, stop and
+  report the exact missing binary or exact missing DLLs/imports. Fix the real
+  compatibility layer or ask for the real binary instead of fabricating a
+  substitute.
+- When delegating to subagents, state this rule explicitly in every brief.
+
 Examples of narration versus a result report:
 
 - Bad: "Next, I will inspect `scripts/sync-plugins.sh`, mirror the rules

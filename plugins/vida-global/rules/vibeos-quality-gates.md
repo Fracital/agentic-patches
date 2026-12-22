@@ -48,3 +48,9 @@ These rules apply whenever working in `/home/dev/src/vibeos` or modifying vibeDO
 - Overlay wrappers must not call `stopPropagation()` on `keydown`, `keyup`, `pointermove`, `pointerup`, `mousemove`, or `mouseup`, which breaks `window`/`document`-level app input handlers.
 - `focusWindow()` must focus the app's interactive surface (`canvas[tabindex]`, `iframe`, `input`, `textarea`) and must not steal focus onto the wrapper `root` during `pointerdown` inside `contentEl`.
 - Clicking back on the VM desktop canvas must deactivate active overlays and return keyboard focus to the guest VM.
+
+## 7. Never build fake apps
+
+- Never build, mock, stub, or invent a fake app, fake shell, fake desktop, fake viewport, or placeholder UI for any program (Roblox Player, Roblox Studio, Windows apps, IDEs, browsers, or anything else).
+- Always run the real binary through the real guest OS or real compatibility layer (`vibe-win` / `vibe-kernel` / `vibebox` PE execution).
+- If a real binary is not staged or fails on missing DLLs/imports/APIs, report the exact missing binary or exact missing DLLs/imports instead of faking a substitute.
