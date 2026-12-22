@@ -8105,6 +8105,97 @@
     '<path d="M3 5h4v4h3v4h4V9h3V5h4v14h-4v-6h-3v3h-4v-3H7v6H3V5z" fill="#f57c20"/>' +
     "</svg>";
 
+  const NEMOTRON_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="nemotron" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-nemotron-logo" style="display:block;width:14px;height:14px;color:#76b900;">' +
+    '<rect x="2" y="2" width="20" height="20" rx="4.5" fill="#76b900"/>' +
+    '<path d="M5.5 12c1.8-3 4.2-4.5 6.8-4.5 2.5 0 4.4 1.3 5.2 3.2-.8.1-1.5.5-2.1 1-.6-1.3-1.8-2.1-3.1-2.1-1.8 0-3.2 1.1-4.1 2.4.9 1.3 2.3 2.4 4.1 2.4 1.4 0 2.6-.9 3.2-2.2.7-.4 1.4-.6 2.1-.6-.8 2.8-2.8 4.9-5.3 4.9-2.6 0-5-1.5-6.8-4.5z" fill="#ffffff"/>' +
+    '<circle cx="12.2" cy="12" r="1.7" fill="#76b900"/>' +
+    "</svg>";
+
+  const MIMO_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="mimo" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-mimo-logo" style="display:block;width:14px;height:14px;color:#ff6900;">' +
+    '<rect x="2" y="2" width="20" height="20" rx="5.5" fill="#ff6900"/>' +
+    '<path d="M6.2 16.2V9.8c0-.9.7-1.6 1.6-1.6h4.2c1.7 0 3 1.3 3 3v5h-2.1v-4.9c0-.5-.4-.9-.9-.9H8.3v5.8H6.2zm3.3 0v-4h1.9v4H9.5zm6.5 0V8.2h2v8h-2z" fill="#ffffff"/>' +
+    "</svg>";
+
+  const SUBQ_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="subq" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-subq-logo" style="display:block;width:14px;height:14px;color:#06b6d4;">' +
+    '<circle cx="11.5" cy="11.5" r="7.2" stroke="#06b6d4" stroke-width="2.4"/>' +
+    '<circle cx="11.5" cy="11.5" r="2.3" fill="#22d3ee"/>' +
+    '<path d="M14.5 14.5L20 20" stroke="#06b6d4" stroke-width="2.6" stroke-linecap="round"/>' +
+    "</svg>";
+
+  const PICKLE_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="pickle" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-pickle-logo" style="display:block;width:14px;height:14px;color:#65a30d;">' +
+    '<path d="M17.8 3.6c1.9 1.6 2 4.9.1 8.4-1.9 3.5-5.3 7.2-8.8 8.4-1.8.6-3.6.2-4.6-.9-1.1-1.2-1.1-3.1-.3-4.9 1.3-3.1 4.4-6.9 7.8-9.3 2.2-1.6 4.3-2.9 5.8-1.7z" fill="#65a30d" stroke="#365314" stroke-width="1.3"/>' +
+    '<circle cx="14.2" cy="8.2" r="1.1" fill="#bef264"/>' +
+    '<circle cx="10.4" cy="12.2" r="1.1" fill="#bef264"/>' +
+    '<circle cx="7.4" cy="16.1" r="1" fill="#bef264"/>' +
+    "</svg>";
+
+  const HUNYUAN_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="hunyuan" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-hunyuan-logo" style="display:block;width:14px;height:14px;color:#00a4ff;">' +
+    '<circle cx="12" cy="12" r="9.5" fill="#0052d9"/>' +
+    '<path d="M7.5 12c0-2.5 2-4.5 4.5-4.5 2 0 3.7 1.3 4.3 3.1-1.2-.5-2.6-.3-3.6.6-1 .9-1.4 2.2-1.1 3.5-2.3-.2-4.1-2-4.1-2.7z" fill="#00d2ff"/>' +
+    '<path d="M16.5 12c0 2.5-2 4.5-4.5 4.5-2 0-3.7-1.3-4.3-3.1 1.2.5 2.6.3 3.6-.6 1-.9 1.4-2.2 1.1-3.5 2.3.2 4.1 2 4.1 2.7z" fill="#ffffff"/>' +
+    "</svg>";
+
+  const MUSE_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="muse" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-muse-logo" style="display:block;width:14px;height:14px;color:#f97316;">' +
+    '<path d="M12.3 2.5c.8 3.2-.6 5.2-2.2 6.8C8.6 10.8 7.5 12.2 7.5 14.3c0 2.9 2.1 5.2 4.9 5.2 2.9 0 5.1-2.3 5.1-5.4 0-2.6-1.4-4.7-2.8-6.4-.2 1.8-.9 3.1-2.1 3.9.4-3.1-.1-6.5-.3-9.1z" fill="#f97316"/>' +
+    '<path d="M12.2 19.5c-1.5 0-2.6-1.2-2.6-2.7 0-1.4.8-2.3 1.9-3.2.5 1.1 1.4 1.6 2 2.3.6.7.9 1.3.9 2.1 0 .9-1 1.5-2.2 1.5z" fill="#fde047"/>' +
+    "</svg>";
+
+  const FLINT_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="flint" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-flint-logo" style="display:block;width:14px;height:14px;color:#f59e0b;">' +
+    '<path d="M12.5 2.5L6.5 9.8 9.2 20.5 17.5 13.5 14.8 4.8z" fill="#64748b"/>' +
+    '<path d="M12.5 2.5L14.8 4.8 17.5 13.5 11.2 11.6z" fill="#94a3b8"/>' +
+    '<path d="M16.8 3.2l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" fill="#fbbf24"/>' +
+    "</svg>";
+
+  const ICEMAN_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="iceman" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-iceman-logo" style="display:block;width:14px;height:14px;color:#38bdf8;">' +
+    '<path d="M12 2L20.5 12 12 22 3.5 12 12 2z" fill="#0ea5e9"/>' +
+    '<path d="M12 2L17.2 12 12 22 6.8 12 12 2z" fill="#7dd3fc"/>' +
+    '<path d="M12 5.2L14.8 12 12 18.8 9.2 12 12 5.2z" fill="#e0f2fe"/>' +
+    "</svg>";
+
+  const KIMI_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="kimi" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-kimi-logo" style="display:block;width:14px;height:14px;color:#38bdf8;">' +
+    '<circle cx="12" cy="12" r="9.5" fill="#1e293b"/>' +
+    '<path d="M14.8 6.8a5.8 5.8 0 1 0 2.1 9.6 4.7 4.7 0 0 1-2.1-9.6z" fill="#ffffff"/>' +
+    '<circle cx="16.2" cy="8.2" r="1.4" fill="#38bdf8"/>' +
+    "</svg>";
+
+  const LLAMA_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="llama" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-llama-logo" style="display:block;width:14px;height:14px;color:#0668e1;">' +
+    '<path d="M7.4 16.6c-2.5 0-4.1-1.9-4.1-4.6 0-2.7 1.6-4.6 4.1-4.6 2 0 3.4 1.3 4.6 3.5l.8 1.5c.9 1.6 2.1 2.5 3.6 2.5 1.5 0 2.6-1.2 2.6-2.9 0-1.7-1.1-2.9-2.6-2.9-1.2 0-2.3.7-3.2 2.1l-1.5-1.3c1.2-1.8 2.8-2.5 4.7-2.5 2.5 0 4.3 1.9 4.3 4.6 0 2.7-1.8 4.6-4.3 4.6-2 0-3.5-1.1-4.8-3.4l-.8-1.5C9.8 9.9 8.7 9.1 7.4 9.1c-1.4 0-2.4 1.2-2.4 2.9s1 2.9 2.4 2.9c1.1 0 2.1-.6 2.9-1.8l1.5 1.3c-1.1 1.5-2.6 2.2-4.4 2.2z" fill="#0668e1"/>' +
+    "</svg>";
+
+  const GROK_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="grok" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-grok-logo" style="display:block;width:14px;height:14px;color:#e4e4e7;">' +
+    '<rect x="2" y="2" width="20" height="20" rx="5" fill="#18181b" stroke="#52525b" stroke-width="1.4"/>' +
+    '<path d="M7.2 17L16.8 7" stroke="#f8fafc" stroke-width="2.6" stroke-linecap="round"/>' +
+    "</svg>";
+
+  const STEP_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="step" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-step-logo" style="display:block;width:14px;height:14px;color:#0ea5e9;">' +
+    '<path d="M4 19v-4h5.5v-5H15V5h5v4h-3v5h-5.5v5H4z" fill="#0ea5e9"/>' +
+    "</svg>";
+
+  const YI_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="yi" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-yi-logo" style="display:block;width:14px;height:14px;color:#6366f1;">' +
+    '<rect x="2" y="2" width="20" height="20" rx="5" fill="#6366f1"/>' +
+    '<path d="M6.8 7.5L11 13v3.8h2V13l4.2-5.5h-2.4L12 11.2 9.2 7.5H6.8z" fill="#ffffff"/>' +
+    "</svg>";
+
+  const COHERE_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="cohere" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-cohere-logo" style="display:block;width:14px;height:14px;color:#ff7759;">' +
+    '<rect x="3" y="4.5" width="13.5" height="6.2" rx="3.1" fill="#ff7759"/>' +
+    '<rect x="3" y="13.3" width="8.5" height="6.2" rx="3.1" fill="#39594d"/>' +
+    '<circle cx="17.2" cy="16.4" r="3.1" fill="#d18ee2"/>' +
+    "</svg>";
+
   const GEMINI_LOGO_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="gemini" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-gemini-logo" style="display:block;width:14px;height:14px;">' +
     '<defs>' +
@@ -8139,6 +8230,20 @@
   const QWEN_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(QWEN_LOGO_SVG);
   const GLM_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(GLM_LOGO_SVG);
   const MISTRAL_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MISTRAL_LOGO_SVG);
+  const NEMOTRON_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(NEMOTRON_LOGO_SVG);
+  const MIMO_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MIMO_LOGO_SVG);
+  const SUBQ_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(SUBQ_LOGO_SVG);
+  const PICKLE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(PICKLE_LOGO_SVG);
+  const HUNYUAN_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(HUNYUAN_LOGO_SVG);
+  const MUSE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MUSE_LOGO_SVG);
+  const FLINT_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(FLINT_LOGO_SVG);
+  const ICEMAN_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(ICEMAN_LOGO_SVG);
+  const KIMI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(KIMI_LOGO_SVG);
+  const LLAMA_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(LLAMA_LOGO_SVG);
+  const GROK_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(GROK_LOGO_SVG);
+  const STEP_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(STEP_LOGO_SVG);
+  const YI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(YI_LOGO_SVG);
+  const COHERE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(COHERE_LOGO_SVG);
 
   function resolveModelFamily(providerId, modelId) {
     const pid = String(providerId || "").trim().toLowerCase();
@@ -8148,6 +8253,20 @@
     if (/qwen/i.test(mid)) return "qwen";
     if (/(?:^|[\s\-_/:])glm(?:[\s\-_0-9.]|$)|chatglm|zhipu/i.test(mid)) return "glm";
     if (/mistral|codestral|mixtral|pixtral/i.test(mid)) return "mistral";
+    if (/nemotron|nvidia/i.test(mid)) return "nemotron";
+    if (/(?:^|[\s\-_/:])mi[-_]?mo(?:[\s\-_0-9.]|$)|xiaomi/i.test(mid)) return "mimo";
+    if (/(?:^|[\s\-_/:])subq(?:[\s\-_0-9.]|$)/i.test(mid)) return "subq";
+    if (/big[-_\s]?pickle|(?:^|[\s\-_/:])pickle(?:[\s\-_0-9.]|$)/i.test(mid)) return "pickle";
+    if (/hunyuan|(?:^|[\s\-_/:])hy[-_]?[0-9]+(?:\.[0-9]+)?(?:[\s\-_/:]|$)/i.test(mid)) return "hunyuan";
+    if (/(?:^|[\s\-_/:])muse(?:[\s\-_/:]|$)|muse[-_\s]?ember/i.test(mid)) return "muse";
+    if (/(?:^|[\s\-_/:])flint(?:[\s\-_0-9.]|$)/i.test(mid)) return "flint";
+    if (/(?:^|[\s\-_/:])iceman(?:[\s\-_0-9.]|$)/i.test(mid)) return "iceman";
+    if (/(?:^|[\s\-_/:])kimi(?:[\s\-_0-9.]|$)|moonshot/i.test(mid)) return "kimi";
+    if (/(?:^|[\s\-_/:])llama(?:[\s\-_0-9.]|$)|(?:^|[\s\-_/:])meta[-_/]llama/i.test(mid)) return "llama";
+    if (/(?:^|[\s\-_/:])grok(?:[\s\-_0-9.]|$)|(?:^|[\s\-_/:])x[-_]?ai(?:[\s\-_/:]|$)/i.test(mid)) return "grok";
+    if (/(?:^|[\s\-_/:])step[-_]?[0-9]+|stepfun/i.test(mid)) return "step";
+    if (/(?:^|[\s\-_/:])yi[-_](?:[0-9]|lightning|large|medium|vision|coder|spark)|01\.ai/i.test(mid)) return "yi";
+    if (/cohere|(?:^|[\s\-_/:])command[-_](?:r|a)(?:[\s\-_0-9.]|$)/i.test(mid)) return "cohere";
     if (/claude|sonnet|opus|haiku|anthropic/i.test(mid)) return "claude";
     if (/gemini|(?:^|[\s\-_/:])(?:neon|helium|carbon|hydrogen)(?:[\s\-_0-9.]|$)|aistudio/i.test(mid)) return "gemini";
     if (/chatgpt|openai|(?:^|[-_/:])gpt[-_0-9]|(?:^|[-_/:])o[134](?:[-_]|$)|codex/i.test(mid)) return "chatgpt";
@@ -8187,6 +8306,34 @@
         return { logoSvg: GLM_LOGO_SVG, logoDataUri: GLM_LOGO_DATA_URI };
       case "mistral":
         return { logoSvg: MISTRAL_LOGO_SVG, logoDataUri: MISTRAL_LOGO_DATA_URI };
+      case "nemotron":
+        return { logoSvg: NEMOTRON_LOGO_SVG, logoDataUri: NEMOTRON_LOGO_DATA_URI };
+      case "mimo":
+        return { logoSvg: MIMO_LOGO_SVG, logoDataUri: MIMO_LOGO_DATA_URI };
+      case "subq":
+        return { logoSvg: SUBQ_LOGO_SVG, logoDataUri: SUBQ_LOGO_DATA_URI };
+      case "pickle":
+        return { logoSvg: PICKLE_LOGO_SVG, logoDataUri: PICKLE_LOGO_DATA_URI };
+      case "hunyuan":
+        return { logoSvg: HUNYUAN_LOGO_SVG, logoDataUri: HUNYUAN_LOGO_DATA_URI };
+      case "muse":
+        return { logoSvg: MUSE_LOGO_SVG, logoDataUri: MUSE_LOGO_DATA_URI };
+      case "flint":
+        return { logoSvg: FLINT_LOGO_SVG, logoDataUri: FLINT_LOGO_DATA_URI };
+      case "iceman":
+        return { logoSvg: ICEMAN_LOGO_SVG, logoDataUri: ICEMAN_LOGO_DATA_URI };
+      case "kimi":
+        return { logoSvg: KIMI_LOGO_SVG, logoDataUri: KIMI_LOGO_DATA_URI };
+      case "llama":
+        return { logoSvg: LLAMA_LOGO_SVG, logoDataUri: LLAMA_LOGO_DATA_URI };
+      case "grok":
+        return { logoSvg: GROK_LOGO_SVG, logoDataUri: GROK_LOGO_DATA_URI };
+      case "step":
+        return { logoSvg: STEP_LOGO_SVG, logoDataUri: STEP_LOGO_DATA_URI };
+      case "yi":
+        return { logoSvg: YI_LOGO_SVG, logoDataUri: YI_LOGO_DATA_URI };
+      case "cohere":
+        return { logoSvg: COHERE_LOGO_SVG, logoDataUri: COHERE_LOGO_DATA_URI };
       default:
         return null;
     }
@@ -8633,9 +8780,16 @@
           : /deepseek/i.test(String(mId || ""))
             ? "deepseek"
             : pid;
-      const assets = (family && providerAssets[family]) || (pid && providerAssets[pid]) || providerAssets.minimax;
+      const familyAssets =
+        family && typeof getFamilyLogoAssets === "function" ? getFamilyLogoAssets(family) : null;
+      const assets =
+        (family && providerAssets[family]) ||
+        familyAssets ||
+        (pid && providerAssets[pid]) ||
+        providerAssets.minimax;
+      const providerKinds = new Set(["claude", "aistudio", "gemini", "chatgpt", "openai", "opencode", "freebuff", "minimax"]);
       const kind =
-        family === "deepseek" || family === "qwen" || family === "glm" || family === "mistral" || family === "kali"
+        family && !providerKinds.has(family)
           ? family
           : pid || family || "minimax";
       return { assets, kind };

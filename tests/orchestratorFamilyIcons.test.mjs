@@ -121,6 +121,34 @@ function createLogoHarness() {
         GLM_LOGO_DATA_URI,
         MISTRAL_LOGO_SVG,
         MISTRAL_LOGO_DATA_URI,
+        NEMOTRON_LOGO_SVG,
+        NEMOTRON_LOGO_DATA_URI,
+        MIMO_LOGO_SVG,
+        MIMO_LOGO_DATA_URI,
+        SUBQ_LOGO_SVG,
+        SUBQ_LOGO_DATA_URI,
+        PICKLE_LOGO_SVG,
+        PICKLE_LOGO_DATA_URI,
+        HUNYUAN_LOGO_SVG,
+        HUNYUAN_LOGO_DATA_URI,
+        MUSE_LOGO_SVG,
+        MUSE_LOGO_DATA_URI,
+        FLINT_LOGO_SVG,
+        FLINT_LOGO_DATA_URI,
+        ICEMAN_LOGO_SVG,
+        ICEMAN_LOGO_DATA_URI,
+        KIMI_LOGO_SVG,
+        KIMI_LOGO_DATA_URI,
+        LLAMA_LOGO_SVG,
+        LLAMA_LOGO_DATA_URI,
+        GROK_LOGO_SVG,
+        GROK_LOGO_DATA_URI,
+        STEP_LOGO_SVG,
+        STEP_LOGO_DATA_URI,
+        YI_LOGO_SVG,
+        YI_LOGO_DATA_URI,
+        COHERE_LOGO_SVG,
+        COHERE_LOGO_DATA_URI,
         resolveModelFamily,
         getFamilyLogoAssets,
         pickModelLogoSvg,
@@ -145,6 +173,20 @@ test("all model families have distinct, explicit-color SVG data URIs", () => {
     ["qwen", api.QWEN_LOGO_SVG, api.QWEN_LOGO_DATA_URI],
     ["glm", api.GLM_LOGO_SVG, api.GLM_LOGO_DATA_URI],
     ["mistral", api.MISTRAL_LOGO_SVG, api.MISTRAL_LOGO_DATA_URI],
+    ["nemotron", api.NEMOTRON_LOGO_SVG, api.NEMOTRON_LOGO_DATA_URI],
+    ["mimo", api.MIMO_LOGO_SVG, api.MIMO_LOGO_DATA_URI],
+    ["subq", api.SUBQ_LOGO_SVG, api.SUBQ_LOGO_DATA_URI],
+    ["pickle", api.PICKLE_LOGO_SVG, api.PICKLE_LOGO_DATA_URI],
+    ["hunyuan", api.HUNYUAN_LOGO_SVG, api.HUNYUAN_LOGO_DATA_URI],
+    ["muse", api.MUSE_LOGO_SVG, api.MUSE_LOGO_DATA_URI],
+    ["flint", api.FLINT_LOGO_SVG, api.FLINT_LOGO_DATA_URI],
+    ["iceman", api.ICEMAN_LOGO_SVG, api.ICEMAN_LOGO_DATA_URI],
+    ["kimi", api.KIMI_LOGO_SVG, api.KIMI_LOGO_DATA_URI],
+    ["llama", api.LLAMA_LOGO_SVG, api.LLAMA_LOGO_DATA_URI],
+    ["grok", api.GROK_LOGO_SVG, api.GROK_LOGO_DATA_URI],
+    ["step", api.STEP_LOGO_SVG, api.STEP_LOGO_DATA_URI],
+    ["yi", api.YI_LOGO_SVG, api.YI_LOGO_DATA_URI],
+    ["cohere", api.COHERE_LOGO_SVG, api.COHERE_LOGO_DATA_URI],
   ];
 
   const seenUris = new Set([api.KALI_LOGO_DATA_URI]);
@@ -180,6 +222,21 @@ test("resolveModelFamily and pickModelLogoSvg map Kali, DeepSeek, MiniMax, Gemin
     ["opencode", "qwen3-coder", "qwen", api.QWEN_LOGO_SVG],
     ["opencode", "glm-4.6", "glm", api.GLM_LOGO_SVG],
     ["opencode", "mistral-large", "mistral", api.MISTRAL_LOGO_SVG],
+    ["opencode", "nemotron-3.5-super-vl-free", "nemotron", api.NEMOTRON_LOGO_SVG],
+    ["opencode", "nemotron-3.5-lightning-free", "nemotron", api.NEMOTRON_LOGO_SVG],
+    ["opencode", "mimo-v2.6-flash-free", "mimo", api.MIMO_LOGO_SVG],
+    ["opencode", "subq-savant-1.4-free", "subq", api.SUBQ_LOGO_SVG],
+    ["opencode", "big-pickle", "pickle", api.PICKLE_LOGO_SVG],
+    ["opencode", "hy4-flash-free", "hunyuan", api.HUNYUAN_LOGO_SVG],
+    ["opencode", "muse-ember-1.1-free", "muse", api.MUSE_LOGO_SVG],
+    ["opencode", "flint-v1.1-free", "flint", api.FLINT_LOGO_SVG],
+    ["opencode", "iceman-free", "iceman", api.ICEMAN_LOGO_SVG],
+    ["freebuff", "crof/kimi-k3-eco", "kimi", api.KIMI_LOGO_SVG],
+    ["opencode", "llama-3.3-70b", "llama", api.LLAMA_LOGO_SVG],
+    ["opencode", "grok-4", "grok", api.GROK_LOGO_SVG],
+    ["opencode", "step-3.5-flash", "step", api.STEP_LOGO_SVG],
+    ["opencode", "yi-lightning", "yi", api.YI_LOGO_SVG],
+    ["opencode", "command-r-plus", "cohere", api.COHERE_LOGO_SVG],
     ["opencode", "custom-unknown-model", "opencode", api.OPENCODE_LOGO_SVG],
   ];
 
@@ -215,6 +272,16 @@ test("resolvePersonaDisplayInfo returns matching family icon across raw, persona
   assert.equal(api.resolvePersonaDisplayInfo(state, "raw@chatgpt:gpt-6.3-astra").logoDataUri, api.OPENAI_LOGO_DATA_URI);
   assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:qwen3-coder").logoDataUri, api.QWEN_LOGO_DATA_URI);
   assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:glm-4.6").logoDataUri, api.GLM_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:nemotron-3.5-super-vl-free").logoDataUri, api.NEMOTRON_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:nemotron-3.5-super-vl-free").kind, "nemotron");
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:mimo-v2.6-flash-free").logoDataUri, api.MIMO_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:subq-savant-1.4-free").logoDataUri, api.SUBQ_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:big-pickle").logoDataUri, api.PICKLE_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:hy4-flash-free").logoDataUri, api.HUNYUAN_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:muse-ember-1.1-free").logoDataUri, api.MUSE_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:flint-v1.1-free").logoDataUri, api.FLINT_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:iceman-free").logoDataUri, api.ICEMAN_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@freebuff:crof/kimi-k3-eco").logoDataUri, api.KIMI_LOGO_DATA_URI);
   assert.equal(api.resolvePersonaDisplayInfo(state, "gemini-3-neon-medium").logoDataUri, api.GEMINI_LOGO_DATA_URI);
   assert.equal(api.resolvePersonaDisplayInfo(state, "DeepSeek-Flash").logoDataUri, api.DEEPSEEK_LOGO_DATA_URI);
   assert.equal(api.resolvePersonaDisplayInfo(state, "claude-sonnet-4-6").logoDataUri, api.CLAUDE_LOGO_DATA_URI);
