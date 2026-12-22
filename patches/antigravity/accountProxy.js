@@ -16,6 +16,7 @@ const chatgptCosPath = path.join(path.dirname(personaModPath), "chatgptCos.js");
 const modelFallback = require("./modelFallback.js");
 const voiceAgent = require("./voiceAgentMain.js");
 const freebuffProvider = require("./freebuffProvider.js");
+const realBrowserAuth = require("./realBrowserAuth.js");
 let loadedPersonaMod = null;
 let loadedChatgptCos = null;
 let loadedToolCompat = null;
@@ -3222,7 +3223,7 @@ class AccountProxyManager {
           redirectUri: s.redirectUri,
           clientId: s.clientId,
           clientSecret: s.status === "complete" ? "" : s.clientSecret || "",
-          purpose: s.purpose === "aistudio" ? "aistudio" : "antigravity",
+          purpose: "antigravity",
           createdAt: s.createdAt,
           status: s.status,
           email: s.email || "",
@@ -3245,44 +3246,15 @@ class AccountProxyManager {
         if (!this.googleLoginSessions.has(k)) {
           this.googleLoginSessions.set(k, {
             ...s,
-            purpose: s.purpose === "aistudio" ? "aistudio" : "antigravity",
+            purpose: "antigravity",
           });
         }
       }
     } catch {}
   }
 
-  resolveAiStudioOAuthConfig() {
-    const cfg = readJsonSafe(getAgenticConfigFile(), {});
-    const aisCfg = cfg && typeof cfg.aiStudio === "object" && cfg.aiStudio ? cfg.aiStudio : {};
-    const defaultClientId =
-      "623956225505-p4842fn79tdd8v8s1lfbdpg3ldgamhjr.apps.googleusercontent.com";
-    const defaultScopes = [
-      "openid",
-      "https://www.googleapis.com/auth/userinfo.email",
-      "https://www.googleapis.com/auth/generative-language.retriever",
-    ];
-    const clientId = String(
-      process.env.AGY_AISTUDIO_OAUTH_CLIENT_ID || aisCfg.oauthClientId || defaultClientId
-    ).trim();
-    const clientSecret = String(
-      process.env.AGY_AISTUDIO_OAUTH_CLIENT_SECRET || aisCfg.oauthClientSecret || ""
-    ).trim();
-    let scopes = defaultScopes;
-    const rawEnvScopes = String(process.env.AGY_AISTUDIO_OAUTH_SCOPES || "").trim();
-    if (rawEnvScopes) {
-      scopes = rawEnvScopes.split(/[\s,]+/).filter(Boolean);
-    } else if (Array.isArray(aisCfg.oauthScopes) && aisCfg.oauthScopes.length > 0) {
-      scopes = aisCfg.oauthScopes.map((s) => String(s || "").trim()).filter(Boolean);
-    }
-    return { clientId, clientSecret, scopes };
-  }
-
-  startGoogleOAuthSession({ purpose = "antigravity" } = {}) {
-    const isAiStudio = purpose === "aistudio";
-    const { clientId, clientSecret, scopes: configuredScopes } = isAiStudio
-      ? this.resolveAiStudioOAuthConfig()
-      : { ...this.resolveGoogleOAuthClient(), scopes: null };
+  startGoogleOAuthSession() {
+    const { clientId, clientSecret } = this.resolveGoogleOAuthClient();
     const now = Date.now();
     this.pruneGoogleOAuthSessions(now);
     const state = crypto.randomBytes(16).toString("hex");
@@ -3290,16 +3262,14 @@ class AccountProxyManager {
     const codeVerifier = crypto.randomBytes(32).toString("base64url");
     const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
     const redirectUri = `http://127.0.0.1:${this.port || 29413}/oauth2callback`;
-    const scopes = isAiStudio
-      ? configuredScopes
-      : [
-          "openid",
-          "https://www.googleapis.com/auth/userinfo.email",
-          "https://www.googleapis.com/auth/userinfo.profile",
-          "https://www.googleapis.com/auth/cloud-platform",
-          "https://www.googleapis.com/auth/cclog",
-          "https://www.googleapis.com/auth/experimentsandconfigs",
-        ];
+    const scopes = [
+      "openid",
+      "https://www.googleapis.com/auth/userinfo.email",
+      "https://www.googleapis.com/auth/userinfo.profile",
+      "https://www.googleapis.com/auth/cloud-platform",
+      "https://www.googleapis.com/auth/cclog",
+      "https://www.googleapis.com/auth/experimentsandconfigs",
+    ];
     const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: redirectUri,
@@ -3319,7 +3289,7 @@ class AccountProxyManager {
       redirectUri,
       clientId,
       clientSecret,
-      purpose: isAiStudio ? "aistudio" : "antigravity",
+      purpose: "antigravity",
       createdAt: now,
       status: "pending",
       email: "",
@@ -3434,29 +3404,6 @@ class AccountProxyManager {
           email = String(uiJson?.email || "").trim();
         }
       } catch {}
-      if (session.purpose === "aistudio") {
-        // Store the AI Studio OAuth token strictly in aistudio-accounts.json
-        // and fetch models from generativelanguage.googleapis.com.
-        // Do not modify Antigravity profiles or proxy-state.json.
-        const aisMgr = this.getAiStudioProviderManager();
-        const acct = aisMgr.addOAuthAccount({
-          label: email ? `AI Studio (${email})` : "AI Studio (Google OAuth)",
-          email,
-          accessToken: tokens.access_token,
-          refreshToken: tokens.refresh_token || "",
-          expiresAtMs: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
-          clientId: session.clientId,
-          clientSecret: session.clientSecret,
-          source: "google-oauth",
-          setActive: true,
-        });
-        await aisMgr.refreshModels().catch(() => {});
-        session.status = "complete";
-        session.email = email;
-        session.profileName = acct.id;
-        this.saveGoogleOAuthSessions();
-        return { ok: true, purpose: "aistudio", email, profileName: acct.id, account: acct, backend: "generativelanguage" };
-      }
       const rawSlug = email
         ? email.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
         : "";
@@ -6325,38 +6272,137 @@ class AccountProxyManager {
     return this.claudeProviderManager;
   }
 
+  startAiStudioBrowserSessionLogin({ openBrowser = true } = {}) {
+    if (!this.aistudioBrowserLoginSessions) {
+      this.aistudioBrowserLoginSessions = new Map();
+    }
+    const now = Date.now();
+    for (const [k, s] of this.aistudioBrowserLoginSessions.entries()) {
+      if (now - (Number(s?.createdAt) || 0) > 15 * 60_000) {
+        this.aistudioBrowserLoginSessions.delete(k);
+      }
+    }
+    const state = crypto.randomBytes(16).toString("hex");
+    const sessionId = crypto.randomBytes(12).toString("hex");
+    const authUrl = personaMod.AISTUDIO_START_URL || "https://aistudio.google.com/prompts/new_chat";
+    let browserHandle = null;
+    if (openBrowser && realBrowserAuth && typeof realBrowserAuth.openUrlInRealBrowser === "function") {
+      try {
+        browserHandle = realBrowserAuth.openUrlInRealBrowser(authUrl, { provider: "aistudio" });
+      } catch {}
+    }
+    const session = {
+      sessionId,
+      state,
+      authUrl,
+      createdAt: now,
+      status: "pending",
+      email: "",
+      profileName: "",
+      error: "",
+      browserHandle,
+      profileDir: browserHandle?.profileDir || "",
+      checking: false,
+    };
+    this.aistudioBrowserLoginSessions.set(state, session);
+    return {
+      ok: true,
+      sessionId,
+      state,
+      authUrl,
+      instructions:
+        "Sign in to Google at aistudio.google.com in the opened browser window. Antigravity will capture your session automatically.",
+    };
+  }
+
+  pollAiStudioBrowserSessionLogin(params = {}) {
+    if (!this.aistudioBrowserLoginSessions) return { status: "expired", error: "AI Studio sign-in session not found." };
+    const state = String(params?.state || "").trim();
+    const sessionId = String(params?.sessionId || "").trim();
+    let session = state ? this.aistudioBrowserLoginSessions.get(state) : null;
+    if (!session && sessionId) {
+      for (const s of this.aistudioBrowserLoginSessions.values()) {
+        if (s.sessionId === sessionId) {
+          session = s;
+          break;
+        }
+      }
+    }
+    if (!session) return { status: "expired", error: "AI Studio sign-in session not found or expired." };
+    if (session.status === "complete" || session.status === "error" || session.status === "cancelled") {
+      return {
+        status: session.status,
+        email: session.email || "",
+        profileName: session.profileName || "",
+        error: session.error || "",
+      };
+    }
+    if (!session.checking) {
+      session.checking = true;
+      const cookiePaths = [];
+      if (session.profileDir) {
+        cookiePaths.push(path.join(session.profileDir, "Default", "Cookies"));
+        cookiePaths.push(path.join(session.profileDir, "Cookies"));
+      }
+      for (const p of personaMod.findDefaultAiStudioCookieDbPaths()) {
+        if (!cookiePaths.includes(p)) cookiePaths.push(p);
+      }
+      const foundCookies = cookiePaths
+        .map((p) => personaMod.readChromiumGoogleCookies(p))
+        .find(Boolean);
+      if (foundCookies) {
+        const aisMgr = this.getAiStudioProviderManager();
+        aisMgr
+          .importBrowserSession({ cookies: foundCookies, source: "aistudio-browser", setActive: true })
+          .then((res) => {
+            session.status = "complete";
+            session.email = res.email || "";
+            session.profileName = res.account?.id || "";
+            session.checking = false;
+            if (session.browserHandle && typeof session.browserHandle.close === "function") {
+              session.browserHandle.close().catch(() => {});
+            }
+          })
+          .catch((err) => {
+            session.error = String(err?.message || err);
+            session.checking = false;
+          });
+      } else {
+        session.checking = false;
+      }
+    }
+    return {
+      status: session.status,
+      email: session.email || "",
+      profileName: session.profileName || "",
+      error: session.error || "",
+    };
+  }
+
+  cancelAiStudioBrowserSessionLogin(params = {}) {
+    if (!this.aistudioBrowserLoginSessions) return;
+    const state = String(params?.state || "").trim();
+    const sessionId = String(params?.sessionId || "").trim();
+    for (const [k, s] of this.aistudioBrowserLoginSessions.entries()) {
+      if ((state && k === state) || (sessionId && s.sessionId === sessionId)) {
+        s.status = "cancelled";
+        if (s.browserHandle && typeof s.browserHandle.close === "function") {
+          s.browserHandle.close().catch(() => {});
+        }
+        this.aistudioBrowserLoginSessions.delete(k);
+      }
+    }
+  }
+
   getAiStudioProviderManager() {
     this.resetPersonaManagersIfReloaded();
     if (!this.aiStudioProviderManager) {
       this.aiStudioProviderManager = personaMod.createAiStudioProviderManager({
         storePath: path.join(getAgenticConfigDir(), "aistudio-accounts.json"),
-        aiStudioUpstream: process.env.AGY_UPSTREAM_AISTUDIO || "https://generativelanguage.googleapis.com",
-        oauthConfigResolver: () => this.resolveAiStudioOAuthConfig(),
-        startOAuthSession: () => this.startGoogleOAuthSession({ purpose: "aistudio" }),
-        pollOAuthSession: (params) => {
-          const s = this.findGoogleOAuthSession({
-            state: String(params?.state || ""),
-            sessionId: String(params?.sessionId || ""),
-          });
-          if (!s) return { status: "expired", error: "Google OAuth session not found or expired." };
-          return {
-            status: s.status,
-            email: s.email || "",
-            profileName: s.profileName || "",
-            error: s.error || "",
-          };
-        },
-        cancelOAuthSession: (params) => {
-          const s = this.findGoogleOAuthSession({
-            state: String(params?.state || ""),
-            sessionId: String(params?.sessionId || ""),
-          });
-          if (s) {
-            s.status = "cancelled";
-            this.googleLoginSessions.delete(s.state);
-            this.saveGoogleOAuthSessions([s.state]);
-          }
-        },
+        aiStudioUpstream: process.env.AGY_UPSTREAM_AISTUDIO || personaMod.AISTUDIO_MAKERSUITE_UPSTREAM,
+        startBrowserSessionLogin: () => this.startAiStudioBrowserSessionLogin(),
+        pollBrowserSessionLogin: (params) => this.pollAiStudioBrowserSessionLogin(params),
+        cancelBrowserSessionLogin: (params) => this.cancelAiStudioBrowserSessionLogin(params),
       });
     }
     return this.aiStudioProviderManager;
@@ -7120,6 +7166,18 @@ class AccountProxyManager {
       }
       if (earlyPath === "/_agy/providers/aistudio/accounts/login-cancel" && req.method === "POST") {
         sendJson(200, this.getAiStudioProviderManager().cancelBrowserLogin(body));
+        return;
+      }
+      if (earlyPath === "/_agy/providers/aistudio/accounts/import-session" && req.method === "POST") {
+        const imported = await this.getAiStudioProviderManager().importBrowserSession({
+          cookieDbPath: typeof body?.cookieDbPath === "string" ? body.cookieDbPath : "",
+          cookies: body?.cookies && typeof body.cookies === "object" ? body.cookies : null,
+          email: typeof body?.email === "string" ? body.email : "",
+          webApiKey: typeof body?.webApiKey === "string" ? body.webApiKey : "",
+          source: "aistudio-browser",
+          setActive: true,
+        });
+        sendJson(200, { ...imported, ...this.buildProvidersStatePayload() });
         return;
       }
       if (earlyPath === "/_agy/providers/opencode/accounts/login-start" && req.method === "POST") {
@@ -9031,12 +9089,13 @@ class AccountProxyManager {
         reqObj: payloadObj,
         persona,
         modelId: candidate.modelId,
-        authMode: acct.authMode || "api-key",
+        authMode: acct.authMode || "browser-session",
         accessToken: acct.accessToken || "",
         apiKey: acct.apiKey || "",
-        projectId: acct.projectId || "",
-        cloudCodeUpstream: process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM,
-        userAgent: DEFAULT_ANTIGRAVITY_USER_AGENT,
+        cookies: acct.cookies || null,
+        webApiKey: acct.webApiKey || "",
+        authUser: acct.authUser || "0",
+        aiStudioUpstream: process.env.AGY_UPSTREAM_AISTUDIO || personaMod.AISTUDIO_MAKERSUITE_UPSTREAM,
         thinkingLevel: pSettings?.thinkingLevel || "",
         req,
         res: aisFallbackTap,
@@ -10153,11 +10212,7 @@ class AccountProxyManager {
         }
         const cbResult = await this.completeGoogleOAuthCode({ state, code });
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-        if (cbResult?.purpose === "aistudio") {
-          res.end("<!doctype html><html><body style='font-family:sans-serif;padding:32px'><h2>AI Studio account linked</h2><p>Saved to AI Studio only. Antigravity sign-in was not changed. You can close this tab.</p></body></html>");
-        } else {
-          res.end("<!doctype html><html><body style='font-family:sans-serif;padding:32px'><h2>Google sign-in complete</h2><p>Returning to Antigravity. You can close this tab.</p></body></html>");
-        }
+        res.end("<!doctype html><html><body style='font-family:sans-serif;padding:32px'><h2>Google sign-in complete</h2><p>Returning to Antigravity. You can close this tab.</p></body></html>");
       } catch (err) {
         const msg = String(err?.message || err).replace(/[<>&]/g, "");
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
@@ -10995,10 +11050,13 @@ class AccountProxyManager {
                 reqObj: parsedReqObj,
                 persona,
                 modelId: parsedVariant.modelId,
-                authMode: acct.authMode || "api-key",
+                authMode: acct.authMode || "browser-session",
                 accessToken: acct.accessToken || "",
                 apiKey: acct.apiKey || "",
-                aiStudioUpstream: process.env.AGY_UPSTREAM_AISTUDIO || "https://generativelanguage.googleapis.com",
+                cookies: acct.cookies || null,
+                webApiKey: acct.webApiKey || "",
+                authUser: acct.authUser || "0",
+                aiStudioUpstream: process.env.AGY_UPSTREAM_AISTUDIO || personaMod.AISTUDIO_MAKERSUITE_UPSTREAM,
                 thinkingLevel: pSettings.thinkingLevel,
                 req,
                 res: aisUsageTap,

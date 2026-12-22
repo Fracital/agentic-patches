@@ -6200,6 +6200,44 @@ async function handleMinimaxProxyRequest({
   }
 
   const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas, coordinatorOnly: isKaliCoordinator(persona) };
+  if (isBrowserSession) {
+    try {
+      const rawText = await upstreamResp.text();
+      let parsed = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {}
+      const normalized = parsed
+        ? parseMakerSuiteGenerateContentResponse(parsed, resolvedModelId)
+        : { candidates: [], modelVersion: resolvedModelId };
+      const wrapped = { response: normalized };
+      const usage = extractUsageMetadata(wrapped);
+      filterCandidateParts(wrapped.response?.candidates);
+      normalizeCandidateToolCalls(wrapped.response?.candidates);
+      res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
+      return {
+        statusCode: clientAborted ? 499 : 200,
+        streamError: null,
+        modelVersion: resolvedModelId,
+        usage,
+      };
+    } catch (err) {
+      const streamError = String(err?.message || err);
+      emitDebugError({
+        statusCode: 500,
+        code: "AISTUDIO_STREAM_ERROR",
+        error: `AI Studio stream error: ${streamError}`,
+        detail: streamError,
+        phase: "stream",
+        attempt,
+        retryable: false,
+      });
+      return { statusCode: 500, streamError, modelVersion: resolvedModelId, usage: null };
+    } finally {
+      cleanupListeners();
+      if (!res.writableEnded && !res.destroyed) res.end();
+    }
+  }
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -7116,19 +7154,306 @@ const AISTUDIO_BUILTIN_CATALOG = [
 ];
 
 const AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM = "https://generativelanguage.googleapis.com";
-// Default Desktop app OAuth client id on project smiling-spider-518505-p2
-// (623956225505) with the Generative Language API enabled. The bare
-// generative-language scope is rejected by Google Cloud Console as invalid,
-// so AI Studio requests generative-language.retriever. No client secret is
-// hardcoded in the repo; configure aiStudio.oauthClientId /
-// aiStudio.oauthClientSecret in ~/.config/agentic-patches/config.json or via env.
-const DEFAULT_AISTUDIO_OAUTH_CLIENT_ID =
-  "623956225505-p4842fn79tdd8v8s1lfbdpg3ldgamhjr.apps.googleusercontent.com";
-const DEFAULT_AISTUDIO_OAUTH_SCOPES = [
-  "openid",
-  "https://www.googleapis.com/auth/userinfo.email",
-  "https://www.googleapis.com/auth/generative-language.retriever",
+const AISTUDIO_MAKERSUITE_UPSTREAM = "https://alkalimakersuite-pa.clients6.google.com";
+const AISTUDIO_WEB_ORIGIN = "https://aistudio.google.com";
+const AISTUDIO_START_URL = "https://aistudio.google.com/prompts/new_chat";
+const AISTUDIO_GOOGLE_COOKIE_NAMES = [
+  "SAPISID",
+  "APISID",
+  "HSID",
+  "SID",
+  "SSID",
+  "SIDCC",
+  "__Secure-1PAPISID",
+  "__Secure-1PSID",
+  "__Secure-1PSIDCC",
+  "__Secure-1PSIDTS",
+  "__Secure-3PAPISID",
+  "__Secure-3PSID",
+  "__Secure-3PSIDCC",
+  "__Secure-3PSIDTS",
+  "NID",
+  "AEC",
 ];
+
+function normalizeAiStudioCookies(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const name of AISTUDIO_GOOGLE_COOKIE_NAMES) {
+    const val = raw[name];
+    if (typeof val === "string" && val.trim()) {
+      out[name] = val.trim();
+    }
+  }
+  return out;
+}
+
+function hasRequiredAiStudioCookies(cookies) {
+  const c = normalizeAiStudioCookies(cookies);
+  const hasSapisid = Boolean(c.SAPISID || c["__Secure-1PAPISID"] || c["__Secure-3PAPISID"]);
+  const hasSid = Boolean(c.SID || c["__Secure-1PSID"] || c["__Secure-3PSID"]);
+  return hasSapisid && hasSid;
+}
+
+function formatGoogleCookieHeader(cookies) {
+  const c = normalizeAiStudioCookies(cookies);
+  return Object.entries(c)
+    .map(([k, v]) => `${k}=${v}`)
+    .join("; ");
+}
+
+function buildGoogleSapisidAuthHeader(cookies, origin = AISTUDIO_WEB_ORIGIN, nowSec = Math.floor(Date.now() / 1000)) {
+  const c = normalizeAiStudioCookies(cookies);
+  const ts = String(Math.floor(Number(nowSec) || Date.now() / 1000));
+  const hashFor = (prefix, val) => {
+    const digest = crypto.createHash("sha1").update(`${ts} ${val} ${origin}`, "utf8").digest("hex");
+    return `${prefix} ${ts}_${digest}`;
+  };
+  const parts = [];
+  if (c.SAPISID) parts.push(hashFor("SAPISIDHASH", c.SAPISID));
+  if (c["__Secure-1PAPISID"]) parts.push(hashFor("SAPISID1PHASH", c["__Secure-1PAPISID"]));
+  if (c["__Secure-3PAPISID"]) parts.push(hashFor("SAPISID3PHASH", c["__Secure-3PAPISID"]));
+  return parts.join(" ");
+}
+
+function extractAiStudioWebConfig(html) {
+  const src = String(html || "");
+  if (!src) return { apiKey: "", email: "", makersuiteHost: AISTUDIO_MAKERSUITE_UPSTREAM, hasSignInPrompt: false };
+  const wizKeys = {};
+  const keyRe = /"([A-Za-z0-9_]{3,24})":"(AIza[0-9A-Za-z_-]{35})"/g;
+  let m;
+  while ((m = keyRe.exec(src)) !== null) {
+    wizKeys[m[1]] = m[2];
+  }
+  const apiKey = wizKeys.WIu0Nc || Object.values(wizKeys).find((k) => k !== wizKeys.PeqOqb) || "";
+  const emailMatch = src.match(/[a-zA-Z0-9._%+-]+@(?:gmail\.com|googlemail\.com|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
+  const emailCandidates = Array.from(src.matchAll(/[a-zA-Z0-9._%+-]+@gmail\.com/gi)).map((hit) => hit[0]);
+  const email = emailCandidates[0] || (emailMatch && !/example\.com|gstatic|googleapis/i.test(emailMatch[0]) ? emailMatch[0] : "");
+  const hostMatch = src.match(/https:\/\/alkalimakersuite-pa\.clients6\.google\.com/);
+  const hasSignInPrompt = /accounts\.google\.com\/ServiceLogin|Sign in to Google AI Studio/i.test(src) && !apiKey;
+  return {
+    apiKey,
+    email,
+    makersuiteHost: hostMatch ? hostMatch[0] : AISTUDIO_MAKERSUITE_UPSTREAM,
+    hasSignInPrompt,
+    wizKeys,
+  };
+}
+
+function parseMakerSuiteModelsResponse(data) {
+  const list = Array.isArray(data) && Array.isArray(data[0]) ? data[0] : [];
+  const out = [];
+  for (const row of list) {
+    if (!Array.isArray(row) || typeof row[0] !== "string") continue;
+    const rawName = row[0].trim();
+    if (!rawName) continue;
+    const methods = Array.isArray(row[7]) ? row[7].map((x) => String(x || "")) : [];
+    if (!methods.includes("generateContent")) continue;
+    const id = rawName.replace(/^models\//, "");
+    out.push({
+      id,
+      label: typeof row[3] === "string" && row[3].trim() ? row[3].trim() : id,
+      contextWindow: Number(row[5]) || 1048576,
+      maxOutput: Number(row[6]) || 65536,
+      builtin: false,
+    });
+  }
+  return out;
+}
+
+function buildMakerSuiteGenerateContentPayload(modelId, payload = {}) {
+  const normalizedModel = `models/${String(modelId || "gemini-3.8-flash").replace(/^models\//, "").trim()}`;
+  const rawContents = Array.isArray(payload.contents) ? payload.contents : [];
+  const jspbContents = rawContents.map((c) => {
+    const role = String(c?.role || "user");
+    const parts = Array.isArray(c?.parts) ? c.parts : [];
+    const jspbParts = parts.map((p) => {
+      if (p && typeof p.text === "string") return [null, p.text];
+      if (p && p.thought === true && typeof p.text === "string") return [null, p.text];
+      if (p && p.functionCall) {
+        return [null, null, null, null, [p.functionCall.name, p.functionCall.args || {}]];
+      }
+      if (p && p.functionResponse) {
+        return [null, null, null, null, null, [p.functionResponse.name, p.functionResponse.response || {}]];
+      }
+      return [null, ""];
+    });
+    return [jspbParts, role];
+  });
+  const genCfg = payload.generationConfig && typeof payload.generationConfig === "object" ? payload.generationConfig : null;
+  let jspbGenCfg = null;
+  if (genCfg) {
+    jspbGenCfg = [
+      null,
+      null,
+      null,
+      Number.isFinite(genCfg.maxOutputTokens) ? genCfg.maxOutputTokens : null,
+      Number.isFinite(genCfg.temperature) ? genCfg.temperature : null,
+      Number.isFinite(genCfg.topP) ? genCfg.topP : null,
+      Number.isFinite(genCfg.topK) ? genCfg.topK : null,
+    ];
+  }
+  const sysText =
+    typeof payload?.systemInstruction?.parts?.[0]?.text === "string"
+      ? payload.systemInstruction.parts[0].text
+      : "";
+  const req = [normalizedModel, jspbContents, null, jspbGenCfg];
+  if (sysText) {
+    req.push([[[null, sysText]], "system"]);
+  }
+  return req;
+}
+
+function parseMakerSuiteGenerateContentResponse(data, resolvedModelId = "gemini-3.8-flash") {
+  // MakerSuiteService/GenerateContent is a server-streaming JSPB response:
+  // envelope is [chunks[], statusTuple?].
+  const chunks = Array.isArray(data) && Array.isArray(data[0]) ? data[0] : Array.isArray(data) ? [data] : [];
+  const candidates = [];
+  let usageMetadata = null;
+  for (const chunk of chunks) {
+    if (!Array.isArray(chunk)) continue;
+    const rawCands = Array.isArray(chunk[0]) ? chunk[0] : [];
+    for (const rc of rawCands) {
+      if (!Array.isArray(rc)) continue;
+      const contentArr = Array.isArray(rc[0]) ? rc[0] : null;
+      const partsArr = contentArr && Array.isArray(contentArr[0]) ? contentArr[0] : [];
+      const parts = [];
+      for (const rp of partsArr) {
+        if (!Array.isArray(rp)) continue;
+        if (typeof rp[1] === "string") {
+          parts.push({ text: rp[1] });
+        }
+      }
+      if (parts.length > 0) {
+        candidates.push({
+          content: { role: (contentArr && typeof contentArr[1] === "string" && contentArr[1]) || "model", parts },
+          finishReason: typeof rc[1] === "string" ? rc[1] : "STOP",
+        });
+      }
+    }
+    if (Array.isArray(chunk[2])) {
+      const um = chunk[2];
+      usageMetadata = {
+        promptTokenCount: Number(um[0]) || 0,
+        candidatesTokenCount: Number(um[1]) || 0,
+        totalTokenCount: Number(um[2]) || (Number(um[0]) || 0) + (Number(um[1]) || 0),
+      };
+    }
+  }
+  return {
+    candidates,
+    modelVersion: resolvedModelId,
+    ...(usageMetadata ? { usageMetadata } : {}),
+  };
+}
+
+function findDefaultAiStudioCookieDbPaths() {
+  const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
+  const candidates = [];
+  const stateBase =
+    process.env.AGY_ACCOUNT_STATE_DIR ||
+    path.join(process.env.XDG_STATE_HOME || path.join(home, ".local", "state"), "agy-account");
+  candidates.push(path.join(stateBase, "browser-auth", "aistudio", "Default", "Cookies"));
+  candidates.push(path.join(stateBase, "browser-auth", "aistudio", "Cookies"));
+  const partitionsDir = path.join(home, ".config", "Antigravity", "Partitions");
+  try {
+    if (fs.existsSync(partitionsDir)) {
+      const entries = fs
+        .readdirSync(partitionsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && /^hub-browser-/i.test(d.name))
+        .map((d) => {
+          const p = path.join(partitionsDir, d.name, "Cookies");
+          let mtimeMs = 0;
+          try {
+            mtimeMs = fs.statSync(p).mtimeMs || 0;
+          } catch {
+            return null;
+          }
+          return { p, mtimeMs };
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const e of entries) candidates.push(e.p);
+    }
+  } catch {}
+  return candidates.filter((p) => {
+    try {
+      return fs.existsSync(p) && fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+function readChromiumGoogleCookies(cookieDbPath) {
+  if (!cookieDbPath || !fs.existsSync(cookieDbPath)) return null;
+  const { execFileSync } = require("child_process");
+  const py = [
+    "import sqlite3, shutil, tempfile, os, json, sys",
+    "src = sys.argv[1]",
+    "names = set(sys.argv[2].split(','))",
+    "tmp = tempfile.mktemp(suffix='.sqlite')",
+    "try:",
+    "    shutil.copy2(src, tmp)",
+    "    con = sqlite3.connect(tmp)",
+    "    cur = con.cursor()",
+    "    cur.execute(\"SELECT name, value FROM cookies WHERE host_key IN ('.google.com', 'aistudio.google.com') AND value != ''\")",
+    "    out = {}",
+    "    for k, v in cur.fetchall():",
+    "        if k in names and v:",
+    "            out[k] = v",
+    "    con.close()",
+    "    print(json.dumps(out))",
+    "finally:",
+    "    if os.path.exists(tmp):",
+    "        os.remove(tmp)",
+  ].join("\n");
+  try {
+    const raw = execFileSync("python3", ["-c", py, cookieDbPath, AISTUDIO_GOOGLE_COOKIE_NAMES.join(",")], {
+      encoding: "utf8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const parsed = JSON.parse(raw || "{}");
+    return hasRequiredAiStudioCookies(parsed) ? normalizeAiStudioCookies(parsed) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAiStudioSessionConfig(cookies, { fetchImpl = fetch, startUrl = AISTUDIO_START_URL } = {}) {
+  const cookieHeader = formatGoogleCookieHeader(cookies);
+  if (!cookieHeader) {
+    throw new Error("No Google session cookies available for AI Studio.");
+  }
+  const fetchOpts = {
+    method: "GET",
+    headers: {
+      Cookie: cookieHeader,
+      "User-Agent":
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    },
+    redirect: "follow",
+  };
+  if (typeof AbortSignal?.timeout === "function") {
+    fetchOpts.signal = AbortSignal.timeout(15_000);
+  }
+  const resp = await fetchImpl(startUrl, fetchOpts);
+  if (!resp.ok) {
+    throw new Error(`aistudio.google.com returned HTTP ${resp.status}.`);
+  }
+  const finalUrl = String(resp.url || startUrl);
+  if (/accounts\.google\.com/i.test(finalUrl)) {
+    throw new Error("Google session is not signed in to aistudio.google.com.");
+  }
+  const html = await resp.text();
+  const cfg = extractAiStudioWebConfig(html);
+  if (!cfg.apiKey) {
+    throw new Error("Could not extract AI Studio web configuration key from aistudio.google.com.");
+  }
+  return cfg;
+}
 
 function getDefaultClaudeProvidersPath() {
   const home = process.env.HOME || os.homedir();
@@ -7166,10 +7491,20 @@ function readClaudeCliCredentials(credsPath = getDefaultClaudeCliCredentialsPath
 }
 
 function sanitizeProviderAccount(acct, activeId) {
-  const authMode = acct.authMode === "oauth" ? "oauth" : "api-key";
+  const authMode =
+    acct.authMode === "browser-session"
+      ? "browser-session"
+      : acct.authMode === "oauth"
+        ? "oauth"
+        : "api-key";
+  const hasCookies = authMode === "browser-session" && hasRequiredAiStudioCookies(acct.cookies);
   return {
     id: acct.id,
-    label: acct.label || acct.email || acct.accountId || (authMode === "oauth" ? "OAuth" : "API Key"),
+    label:
+      acct.label ||
+      acct.email ||
+      acct.accountId ||
+      (authMode === "browser-session" ? "AI Studio" : authMode === "oauth" ? "OAuth" : "API Key"),
     authMode,
     backend: acct.backend || "",
     source: acct.source || "agentic-patches",
@@ -7180,7 +7515,7 @@ function sanitizeProviderAccount(acct, activeId) {
     inPool: acct.inPool !== false,
     active: acct.id === activeId,
     cooldownUntilMs: Number(acct.cooldownUntilMs) || 0,
-    hasToken: Boolean(acct.accessToken || acct.apiKey),
+    hasToken: Boolean(acct.accessToken || acct.apiKey || hasCookies),
     updatedAtMs: Number(acct.updatedAtMs) || 0,
   };
 }
@@ -7239,11 +7574,10 @@ function createGenericProviderManager({
       catalogErrorStatus === 403 &&
       (hasScopeReason || /insufficient authentication scopes/i.test(msg))
     ) {
-      catalogErrorCode = "insufficient_scopes";
-      const baseMsg = msg || "Request had insufficient authentication scopes.";
+      catalogErrorCode = "reauth_required";
+      const baseMsg = msg || "Google AI Studio session rejected.";
       catalogError =
-        `${baseMsg} AI Studio token lacks the generative-language scope. ` +
-        `Sign in again with Google in Settings -> Accounts (configure aiStudio.oauthClientId and aiStudio.oauthClientSecret in ~/.config/agentic-patches/config.json).`;
+        `${baseMsg} Sign in again at aistudio.google.com in Settings -> Accounts.`;
       return;
     }
     catalogError = msg || `Upstream returned HTTP ${catalogErrorStatus || "error"}.`;
@@ -7259,7 +7593,7 @@ function createGenericProviderManager({
       acct?.clientId ||
         process.env.AGY_AISTUDIO_OAUTH_CLIENT_ID ||
         resolvedCfg.clientId ||
-        DEFAULT_AISTUDIO_OAUTH_CLIENT_ID
+        ""
     ).trim();
     const clientSecret = String(
       acct?.clientSecret ||
@@ -7511,11 +7845,73 @@ function createGenericProviderManager({
     return sanitizeProviderAccount(record, store.activeId);
   }
 
+  function addBrowserSessionAccount({
+    label = "",
+    email = "",
+    cookies = null,
+    webApiKey = "",
+    authUser = "0",
+    source = "aistudio-browser",
+    setActive = true,
+  } = {}) {
+    const cleanCookies = normalizeAiStudioCookies(cookies);
+    if (!hasRequiredAiStudioCookies(cleanCookies)) {
+      const err = new Error("Signed-in Google session cookies (SAPISID/SID) are required for AI Studio.");
+      err.statusCode = 400;
+      throw err;
+    }
+    const cleanEmail = String(email || "").trim();
+    const store = readStore();
+    const seed = cleanEmail
+      ? `browser:${cleanEmail.toLowerCase()}`
+      : `browser:${cleanCookies.SAPISID || cleanCookies["__Secure-3PAPISID"] || cleanCookies.SID}`;
+    const id = makeId(seed);
+    const existingIdx = store.accounts.findIndex(
+      (a) =>
+        a.id === id ||
+        (cleanEmail &&
+          a.authMode === "browser-session" &&
+          String(a.email || "").toLowerCase() === cleanEmail.toLowerCase())
+    );
+    const prev = existingIdx >= 0 ? store.accounts[existingIdx] : null;
+    const record = {
+      id: prev ? prev.id : id,
+      label: String(label || "").trim() || (cleanEmail ? `AI Studio (${cleanEmail})` : "AI Studio (Google Session)"),
+      authMode: "browser-session",
+      backend: "makersuite",
+      source: String(source || "aistudio-browser"),
+      accessToken: "",
+      refreshToken: "",
+      apiKey: "",
+      cookies: cleanCookies,
+      webApiKey: String(webApiKey || "").trim() || (prev?.webApiKey || ""),
+      authUser: String(authUser || "0").trim() || "0",
+      email: cleanEmail || (prev?.email || ""),
+      accountId: cleanEmail || (prev?.accountId || ""),
+      projectId: "",
+      subscriptionType: "",
+      expiresAtMs: 0,
+      inPool: true,
+      cooldownUntilMs: 0,
+      updatedAtMs: now(),
+    };
+    if (existingIdx >= 0) store.accounts[existingIdx] = record;
+    else store.accounts.push(record);
+    if (setActive || !store.activeId) store.activeId = record.id;
+    clearCatalogError();
+    writeStore(store);
+    return sanitizeProviderAccount(record, store.activeId);
+  }
+
   function listAccounts() {
     const store = readStore();
     if (syncActiveFromStore(store)) writeStore(store);
     return {
-      connected: store.accounts.some((a) => a.inPool !== false && (a.accessToken || a.apiKey)),
+      connected: store.accounts.some(
+        (a) =>
+          a.inPool !== false &&
+          (a.accessToken || a.apiKey || (a.authMode === "browser-session" && hasRequiredAiStudioCookies(a.cookies)))
+      ),
       activeAccountId: store.activeId || "",
       accounts: store.accounts.map((a) => sanitizeProviderAccount(a, store.activeId)),
       catalog: cachedCatalog,
@@ -7587,7 +7983,11 @@ function createGenericProviderManager({
     const nowMs = now();
     // Never filter out local suspended flags: AI Studio accounts remain selectable
     // as long as they are inPool and carry credentials.
-    const pooled = store.accounts.filter((a) => a.inPool !== false && (a.accessToken || a.apiKey));
+    const pooled = store.accounts.filter(
+      (a) =>
+        a.inPool !== false &&
+        (a.accessToken || a.apiKey || (a.authMode === "browser-session" && hasRequiredAiStudioCookies(a.cookies)))
+    );
     const ordered = [];
     const active = pooled.find((a) => a.id === store.activeId);
     if (active) ordered.push(active);
@@ -7654,6 +8054,59 @@ function createGenericProviderManager({
               }
               cachedCatalog = merged;
             }
+          }
+        } else if (providerId === "aistudio" && acct.authMode === "browser-session" && hasRequiredAiStudioCookies(acct.cookies)) {
+          // Call aistudio.google.com's MakerSuiteService/ListModels directly with SAPISIDHASH.
+          let webApiKey = String(acct.webApiKey || "").trim();
+          let resolvedEmail = String(acct.email || "").trim();
+          if (!webApiKey) {
+            const cfg = await fetchAiStudioSessionConfig(acct.cookies, { fetchImpl });
+            webApiKey = cfg.apiKey;
+            if (!resolvedEmail && cfg.email) resolvedEmail = cfg.email;
+            const store = readStore();
+            const idx = store.accounts.findIndex((a) => a.id === acct.id);
+            if (idx >= 0) {
+              store.accounts[idx].webApiKey = webApiKey;
+              if (resolvedEmail && !store.accounts[idx].email) {
+                store.accounts[idx].email = resolvedEmail;
+                store.accounts[idx].accountId = resolvedEmail;
+                store.accounts[idx].label = `AI Studio (${resolvedEmail})`;
+              }
+              store.accounts[idx].updatedAtMs = now();
+              writeStore(store);
+            }
+          }
+          const msBase = String(aiStudioUpstream || AISTUDIO_MAKERSUITE_UPSTREAM).replace(/\/+$/, "");
+          const listUrl = `${msBase}/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/ListModels`;
+          const authHeader = buildGoogleSapisidAuthHeader(acct.cookies, AISTUDIO_WEB_ORIGIN);
+          const cookieHeader = formatGoogleCookieHeader(acct.cookies);
+          const fetchOpts = {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json+protobuf",
+              "X-Goog-Api-Key": webApiKey,
+              Authorization: authHeader,
+              Cookie: cookieHeader,
+              Origin: AISTUDIO_WEB_ORIGIN,
+              Referer: `${AISTUDIO_WEB_ORIGIN}/`,
+              "X-Goog-AuthUser": String(acct.authUser || "0"),
+              "X-User-Agent": "grpc-web-javascript/0.1",
+              "User-Agent":
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            },
+            body: "[]",
+          };
+          if (typeof AbortSignal?.timeout === "function") {
+            fetchOpts.signal = AbortSignal.timeout(12_000);
+          }
+          const resp = await fetchImpl(listUrl, fetchOpts);
+          if (resp.ok) {
+            const data = await resp.json();
+            cachedCatalog = parseMakerSuiteModelsResponse(data);
+            clearCatalogError();
+          } else {
+            cachedCatalog = [];
+            await recordCatalogHttpError(resp);
           }
         } else if (providerId === "aistudio" && acct.authMode === "oauth" && acct.accessToken) {
           // Call the real Generative Language API directly with the OAuth Bearer token.
@@ -7764,6 +8217,7 @@ function createGenericProviderManager({
     importCliCredentials,
     addApiKey,
     addOAuthAccount,
+    addBrowserSessionAccount,
     listAccounts,
     setActiveAccount,
     setAccountInPool,
@@ -7795,16 +8249,15 @@ function createAiStudioProviderManager({
   storePath = getDefaultAiStudioAccountsPath(),
   fetchImpl = fetch,
   now = () => Date.now(),
-  aiStudioUpstream = AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM,
+  aiStudioUpstream = AISTUDIO_MAKERSUITE_UPSTREAM,
   oauthTokenUrl = "https://oauth2.googleapis.com/token",
   oauthConfigResolver = null,
-  startOAuthSession = null,
-  pollOAuthSession = null,
-  cancelOAuthSession = null,
+  startBrowserSessionLogin = null,
+  pollBrowserSessionLogin = null,
+  cancelBrowserSessionLogin = null,
 } = {}) {
-  // Do not seed a hardcoded catalog as if it were live; fetch real models from
-  // generativelanguage.googleapis.com/v1beta/models using an OAuth Bearer token
-  // with the generative-language scope.
+  // Fetch live models directly from aistudio.google.com's MakerSuiteService/ListModels
+  // using the user's real signed-in Google browser session cookies (SAPISIDHASH).
   const base = createGenericProviderManager({
     providerId: "aistudio",
     storePath,
@@ -7817,54 +8270,103 @@ function createAiStudioProviderManager({
     oauthConfigResolver,
   });
 
+  async function importBrowserSession({
+    cookieDbPath = "",
+    cookies = null,
+    email = "",
+    webApiKey = "",
+    authUser = "0",
+    source = "aistudio-browser",
+    setActive = true,
+  } = {}) {
+    let resolvedCookies = normalizeAiStudioCookies(cookies);
+    if (!hasRequiredAiStudioCookies(resolvedCookies)) {
+      const candidates = cookieDbPath ? [cookieDbPath] : findDefaultAiStudioCookieDbPaths();
+      for (const dbPath of candidates) {
+        const found = readChromiumGoogleCookies(dbPath);
+        if (found) {
+          resolvedCookies = found;
+          break;
+        }
+      }
+    }
+    if (!hasRequiredAiStudioCookies(resolvedCookies)) {
+      const err = new Error(
+        "No signed-in Google session cookies found. Sign in to https://aistudio.google.com/ in the browser window first."
+      );
+      err.statusCode = 404;
+      throw err;
+    }
+    let resolvedKey = String(webApiKey || "").trim();
+    let resolvedEmail = String(email || "").trim();
+    if (!resolvedKey || !resolvedEmail) {
+      const cfg = await fetchAiStudioSessionConfig(resolvedCookies, { fetchImpl });
+      if (!resolvedKey) resolvedKey = cfg.apiKey;
+      if (!resolvedEmail) resolvedEmail = cfg.email;
+    }
+    const account = base.addBrowserSessionAccount({
+      email: resolvedEmail,
+      cookies: resolvedCookies,
+      webApiKey: resolvedKey,
+      authUser,
+      source,
+      setActive,
+    });
+    const catalog = await base.refreshModels().catch(() => []);
+    return { ok: true, account, email: account.email, backend: "makersuite", catalog };
+  }
+
   function startBrowserLogin() {
-    if (typeof startOAuthSession === "function") {
-      const oauth = startOAuthSession();
-      if (oauth && oauth.ok && oauth.authUrl) {
+    if (typeof startBrowserSessionLogin === "function") {
+      const session = startBrowserSessionLogin();
+      if (session && session.ok) {
         return {
-          ...oauth,
-          status: "oauth_browser",
-          mode: "oauth_browser",
-          backend: "generativelanguage",
+          ...session,
+          status: "browser_login",
+          mode: "browser_session",
+          backend: "makersuite",
+          authUrl: session.authUrl || AISTUDIO_START_URL,
           instructions:
-            "Finish Google sign-in in your browser for generativelanguage.googleapis.com (generative-language scope).",
+            session.instructions ||
+            "Sign in to Google in the opened browser window for aistudio.google.com. Antigravity will capture your session automatically.",
         };
       }
     }
     return {
       ok: false,
-      status: "oauth_unavailable",
-      mode: "oauth_browser",
-      backend: "generativelanguage",
+      status: "browser_unavailable",
+      mode: "browser_session",
+      backend: "makersuite",
+      authUrl: AISTUDIO_START_URL,
       instructions:
-        "Google OAuth is not configured for AI Studio. Set aiStudio.oauthClientId and aiStudio.oauthClientSecret in ~/.config/agentic-patches/config.json.",
+        "No browser launcher configured for AI Studio sign-in. Open https://aistudio.google.com/ and sign in with Google.",
     };
   }
 
   function pollBrowserLogin(params = {}) {
-    if (typeof pollOAuthSession === "function" && (params?.state || params?.sessionId)) {
-      const polled = pollOAuthSession(params);
+    if (typeof pollBrowserSessionLogin === "function" && (params?.state || params?.sessionId)) {
+      const polled = pollBrowserSessionLogin(params);
       if (polled) {
         return {
           ...polled,
-          mode: "oauth_browser",
-          backend: "generativelanguage",
+          mode: "browser_session",
+          backend: "makersuite",
           ...base.listAccounts(),
         };
       }
     }
     return {
-      status: typeof startOAuthSession === "function" ? "oauth_browser" : "oauth_unavailable",
-      mode: "oauth_browser",
-      backend: "generativelanguage",
+      status: typeof startBrowserSessionLogin === "function" ? "browser_login" : "browser_unavailable",
+      mode: "browser_session",
+      backend: "makersuite",
       ...base.listAccounts(),
     };
   }
 
   function cancelBrowserLogin(params = {}) {
-    if (typeof cancelOAuthSession === "function") {
+    if (typeof cancelBrowserSessionLogin === "function") {
       try {
-        cancelOAuthSession(params);
+        cancelBrowserSessionLogin(params);
       } catch {}
     }
     return { status: "cancelled" };
@@ -7872,6 +8374,7 @@ function createAiStudioProviderManager({
 
   return {
     ...base,
+    importBrowserSession,
     startBrowserLogin,
     pollBrowserLogin,
     cancelBrowserLogin,
@@ -8104,6 +8607,44 @@ async function handleClaudeProxyRequest({
     Connection: "keep-alive",
   });
   const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas, coordinatorOnly: isKaliCoordinator(effectivePersona) };
+  if (isBrowserSession) {
+    try {
+      const rawText = await upstreamResp.text();
+      let parsed = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {}
+      const normalized = parsed
+        ? parseMakerSuiteGenerateContentResponse(parsed, resolvedModelId)
+        : { candidates: [], modelVersion: resolvedModelId };
+      const wrapped = { response: normalized };
+      const usage = extractUsageMetadata(wrapped);
+      filterCandidateParts(wrapped.response?.candidates);
+      normalizeCandidateToolCalls(wrapped.response?.candidates);
+      res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
+      return {
+        statusCode: clientAborted ? 499 : 200,
+        streamError: null,
+        modelVersion: resolvedModelId,
+        usage,
+      };
+    } catch (err) {
+      const streamError = String(err?.message || err);
+      emitDebugError({
+        statusCode: 500,
+        code: "AISTUDIO_STREAM_ERROR",
+        error: `AI Studio stream error: ${streamError}`,
+        detail: streamError,
+        phase: "stream",
+        attempt,
+        retryable: false,
+      });
+      return { statusCode: 500, streamError, modelVersion: resolvedModelId, usage: null };
+    } finally {
+      cleanupListeners();
+      if (!res.writableEnded && !res.destroyed) res.end();
+    }
+  }
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -8398,6 +8939,44 @@ async function handleFreebuffProxyRequest({
     toolSchemas,
     coordinatorOnly: isKaliCoordinator(effectivePersona),
   };
+  if (isBrowserSession) {
+    try {
+      const rawText = await upstreamResp.text();
+      let parsed = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {}
+      const normalized = parsed
+        ? parseMakerSuiteGenerateContentResponse(parsed, resolvedModelId)
+        : { candidates: [], modelVersion: resolvedModelId };
+      const wrapped = { response: normalized };
+      const usage = extractUsageMetadata(wrapped);
+      filterCandidateParts(wrapped.response?.candidates);
+      normalizeCandidateToolCalls(wrapped.response?.candidates);
+      res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
+      return {
+        statusCode: clientAborted ? 499 : 200,
+        streamError: null,
+        modelVersion: resolvedModelId,
+        usage,
+      };
+    } catch (err) {
+      const streamError = String(err?.message || err);
+      emitDebugError({
+        statusCode: 500,
+        code: "AISTUDIO_STREAM_ERROR",
+        error: `AI Studio stream error: ${streamError}`,
+        detail: streamError,
+        phase: "stream",
+        attempt,
+        retryable: false,
+      });
+      return { statusCode: 500, streamError, modelVersion: resolvedModelId, usage: null };
+    } finally {
+      cleanupListeners();
+      if (!res.writableEnded && !res.destroyed) res.end();
+    }
+  }
   const decoder = new TextDecoder();
   let buffer = "";
   const flushRemainingToolCalls = () => {
@@ -8480,10 +9059,13 @@ async function handleAiStudioProxyRequest({
   reqObj: preParsedReqObj = null,
   persona,
   modelId,
-  authMode = "api-key",
+  authMode = "browser-session",
   accessToken = "",
   apiKey = "",
-  aiStudioUpstream = AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM,
+  cookies = null,
+  webApiKey = "",
+  authUser = "0",
+  aiStudioUpstream = AISTUDIO_MAKERSUITE_UPSTREAM,
   thinkingLevel = "",
   req = null,
   res,
@@ -8511,20 +9093,41 @@ async function handleAiStudioProxyRequest({
       return { statusCode: 400 };
     }
   }
-  const resolvedModelId = String(modelId || "gemini-2.5-flash").replace(/^models\//, "").trim();
-  const isOAuth = authMode === "oauth" && Boolean(accessToken);
+  const resolvedModelId = String(modelId || "gemini-3.8-flash").replace(/^models\//, "").trim();
+  const isBrowserSession = authMode === "browser-session" && hasRequiredAiStudioCookies(cookies);
+  const isOAuth = !isBrowserSession && authMode === "oauth" && Boolean(accessToken);
   const method = isStream ? "streamGenerateContent?alt=sse" : "generateContent";
-  const upstreamBase = String(aiStudioUpstream || AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM).replace(/\/+$/, "");
-  const url = `${upstreamBase}/v1beta/models/${encodeURIComponent(resolvedModelId)}:${method}`;
-  const profile = isOAuth
+  const upstreamBase = String(
+    aiStudioUpstream || (isBrowserSession ? AISTUDIO_MAKERSUITE_UPSTREAM : AISTUDIO_GENERATIVE_LANGUAGE_UPSTREAM)
+  ).replace(/\/+$/, "");
+  const url = isBrowserSession
+    ? `${upstreamBase}/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent`
+    : `${upstreamBase}/v1beta/models/${encodeURIComponent(resolvedModelId)}:${method}`;
+  const profile = isBrowserSession
     ? {
         url,
         headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json+protobuf",
+          "X-Goog-Api-Key": String(webApiKey || "").trim(),
+          Authorization: buildGoogleSapisidAuthHeader(cookies, AISTUDIO_WEB_ORIGIN),
+          Cookie: formatGoogleCookieHeader(cookies),
+          Origin: AISTUDIO_WEB_ORIGIN,
+          Referer: `${AISTUDIO_WEB_ORIGIN}/`,
+          "X-Goog-AuthUser": String(authUser || "0"),
+          "X-User-Agent": "grpc-web-javascript/0.1",
+          "User-Agent":
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         },
       }
-    : toolCompat.getWireProfile("ai-studio", { isStream, apiKey, url });
+    : isOAuth
+      ? {
+          url,
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`,
+          },
+        }
+      : toolCompat.getWireProfile("ai-studio", { isStream, apiKey, url });
   const rawTarget = getGeminiRequestTarget(reqObj) || {};
   const payload = { ...rawTarget };
   delete payload.model;
@@ -8625,9 +9228,12 @@ async function handleAiStudioProxyRequest({
     else if (res && typeof res.removeListener === "function") res.removeListener("close", onClientClose);
   };
 
-  // Both API key and OAuth modes send the plain Gemini payload directly to
-  // generativelanguage.googleapis.com/v1beta/models/<id>:(stream)generateContent.
-  const upstreamPayload = payload;
+  // Browser-session mode sends MakerSuite JSPB arrays directly to
+  // alkalimakersuite-pa.clients6.google.com; API key and OAuth modes send plain
+  // Gemini JSON payloads to generativelanguage.googleapis.com.
+  const upstreamPayload = isBrowserSession
+    ? buildMakerSuiteGenerateContentPayload(resolvedModelId, payload)
+    : payload;
 
   let upstreamResp;
   try {
@@ -8690,7 +9296,10 @@ async function handleAiStudioProxyRequest({
       };
     }
     const status = upstreamResp.status || 502;
-    const errMsg = `AI Studio upstream returned HTTP ${upstreamResp.status}`;
+    const errMsg =
+      isBrowserSession && status === 403
+        ? "AI Studio MakerSuiteService/GenerateContent returned HTTP 403 (web attestation / waa required for bare HTTP generation). ListModels and session auth are connected."
+        : `AI Studio upstream returned HTTP ${upstreamResp.status}`;
     const ev = emitDebugError({
       statusCode: status,
       code: `HTTP_${status}`,
@@ -8713,7 +9322,10 @@ async function handleAiStudioProxyRequest({
   if (!isStream) {
     try {
       const json = await upstreamResp.json();
-      const wrapped = json && json.response ? json : { response: json };
+      const normalized = isBrowserSession
+        ? parseMakerSuiteGenerateContentResponse(json, resolvedModelId)
+        : json;
+      const wrapped = normalized && normalized.response ? normalized : { response: normalized };
       if (wrapped.response && !wrapped.response.modelVersion) {
         wrapped.response.modelVersion = resolvedModelId;
       }
@@ -8752,6 +9364,44 @@ async function handleAiStudioProxyRequest({
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
   });
+  if (isBrowserSession) {
+    try {
+      const rawText = await upstreamResp.text();
+      let parsed = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {}
+      const normalized = parsed
+        ? parseMakerSuiteGenerateContentResponse(parsed, resolvedModelId)
+        : { candidates: [], modelVersion: resolvedModelId };
+      const wrapped = { response: normalized };
+      const usage = extractUsageMetadata(wrapped);
+      filterCandidateParts(wrapped.response?.candidates);
+      normalizeCandidateToolCalls(wrapped.response?.candidates);
+      res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
+      return {
+        statusCode: clientAborted ? 499 : 200,
+        streamError: null,
+        modelVersion: resolvedModelId,
+        usage,
+      };
+    } catch (err) {
+      const streamError = String(err?.message || err);
+      emitDebugError({
+        statusCode: 500,
+        code: "AISTUDIO_STREAM_ERROR",
+        error: `AI Studio stream error: ${streamError}`,
+        detail: streamError,
+        phase: "stream",
+        attempt,
+        retryable: false,
+      });
+      return { statusCode: 500, streamError, modelVersion: resolvedModelId, usage: null };
+    } finally {
+      cleanupListeners();
+      if (!res.writableEnded && !res.destroyed) res.end();
+    }
+  }
   const decoder = new TextDecoder();
   let buffer = "";
   let streamError = null;
@@ -9568,6 +10218,44 @@ async function handleOpencodeProxyRequest({
     Connection: "keep-alive",
   });
   const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas, coordinatorOnly: isKaliCoordinator(effectivePersona) };
+  if (isBrowserSession) {
+    try {
+      const rawText = await upstreamResp.text();
+      let parsed = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {}
+      const normalized = parsed
+        ? parseMakerSuiteGenerateContentResponse(parsed, resolvedModelId)
+        : { candidates: [], modelVersion: resolvedModelId };
+      const wrapped = { response: normalized };
+      const usage = extractUsageMetadata(wrapped);
+      filterCandidateParts(wrapped.response?.candidates);
+      normalizeCandidateToolCalls(wrapped.response?.candidates);
+      res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
+      return {
+        statusCode: clientAborted ? 499 : 200,
+        streamError: null,
+        modelVersion: resolvedModelId,
+        usage,
+      };
+    } catch (err) {
+      const streamError = String(err?.message || err);
+      emitDebugError({
+        statusCode: 500,
+        code: "AISTUDIO_STREAM_ERROR",
+        error: `AI Studio stream error: ${streamError}`,
+        detail: streamError,
+        phase: "stream",
+        attempt,
+        retryable: false,
+      });
+      return { statusCode: 500, streamError, modelVersion: resolvedModelId, usage: null };
+    } finally {
+      cleanupListeners();
+      if (!res.writableEnded && !res.destroyed) res.end();
+    }
+  }
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -9762,6 +10450,21 @@ module.exports = {
   createTokenmaxxingManager,
   CLAUDE_BUILTIN_CATALOG,
   AISTUDIO_BUILTIN_CATALOG,
+  AISTUDIO_MAKERSUITE_UPSTREAM,
+  AISTUDIO_WEB_ORIGIN,
+  AISTUDIO_START_URL,
+  AISTUDIO_GOOGLE_COOKIE_NAMES,
+  normalizeAiStudioCookies,
+  hasRequiredAiStudioCookies,
+  formatGoogleCookieHeader,
+  buildGoogleSapisidAuthHeader,
+  extractAiStudioWebConfig,
+  parseMakerSuiteModelsResponse,
+  buildMakerSuiteGenerateContentPayload,
+  parseMakerSuiteGenerateContentResponse,
+  findDefaultAiStudioCookieDbPaths,
+  readChromiumGoogleCookies,
+  fetchAiStudioSessionConfig,
   getDefaultClaudeProvidersPath,
   getDefaultClaudeCliCredentialsPath,
   getDefaultAiStudioAccountsPath,

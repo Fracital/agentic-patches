@@ -10,12 +10,86 @@ const require = createRequire(import.meta.url);
 const personaMod = require("../patches/antigravity/personaMod.js");
 const { AccountProxyManager } = require("../patches/antigravity/accountProxy.js");
 const LIVE_JS_PATH = path.resolve(import.meta.dirname, "../patches/antigravity/live.js");
+const ACCOUNT_PROXY_PATH = path.resolve(import.meta.dirname, "../patches/antigravity/accountProxy.js");
+const PERSONA_MOD_PATH = path.resolve(import.meta.dirname, "../patches/antigravity/personaMod.js");
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "agy-aistudio-signin-"));
 }
 
-test("createAiStudioProviderManager returns oauth_unavailable when OAuth session starter is absent", () => {
+test("no custom GCP project OAuth client remains in AI Studio source files", () => {
+  for (const filePath of [LIVE_JS_PATH, ACCOUNT_PROXY_PATH, PERSONA_MOD_PATH]) {
+    const src = fs.readFileSync(filePath, "utf8");
+    assert.doesNotMatch(src, /smiling-spider-518505-p2/);
+    assert.doesNotMatch(src, /623956225505-p4842fn79tdd8v8s1lfbdpg3ldgamhjr\.apps\.googleusercontent\.com/);
+    assert.doesNotMatch(src, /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/);
+    assert.doesNotMatch(src, /resolveAiStudioOAuthConfig/);
+  }
+});
+
+test("buildGoogleSapisidAuthHeader computes SAPISIDHASH, SAPISID1PHASH, and SAPISID3PHASH", () => {
+  const hdr = personaMod.buildGoogleSapisidAuthHeader(
+    {
+      SAPISID: "sapisid-val",
+      "__Secure-1PAPISID": "p1-val",
+      "__Secure-3PAPISID": "p3-val",
+      SID: "sid-val",
+    },
+    "https://aistudio.google.com",
+    1700000000
+  );
+  assert.match(hdr, /^SAPISIDHASH 1700000000_[0-9a-f]{40} SAPISID1PHASH 1700000000_[0-9a-f]{40} SAPISID3PHASH 1700000000_[0-9a-f]{40}$/);
+});
+
+test("extractAiStudioWebConfig extracts WIu0Nc API key and email from AI Studio HTML", () => {
+  const fakeKey1 = "AIzaSy" + "A".repeat(33);
+  const fakeKey2 = "AIzaSy" + "B".repeat(33);
+  const html = `<html><script>var W = {"PeqOqb":"${fakeKey1}","WIu0Nc":"${fakeKey2}","email":"tester@gmail.com","host":"https://alkalimakersuite-pa.clients6.google.com"};</script></html>`;
+  const cfg = personaMod.extractAiStudioWebConfig(html);
+  assert.equal(cfg.apiKey, fakeKey2);
+  assert.equal(cfg.email, "tester@gmail.com");
+  assert.equal(cfg.makersuiteHost, "https://alkalimakersuite-pa.clients6.google.com");
+  assert.equal(cfg.hasSignInPrompt, false);
+});
+
+test("parseMakerSuiteModelsResponse maps JSPB model arrays and filters generateContent models", () => {
+  const data = [
+    [
+      [
+        "models/gemini-3.8-flash",
+        null,
+        "3.0",
+        "Gemini 3.8 Flash",
+        "Fast model",
+        1048576,
+        65536,
+        ["generateContent", "countTokens"],
+      ],
+      [
+        "models/gemini-decision-2",
+        null,
+        "1.0",
+        "Gemini Decision 2",
+        "Decision only",
+        1000,
+        100,
+        ["createDecision"],
+      ],
+    ],
+  ];
+  const parsed = personaMod.parseMakerSuiteModelsResponse(data);
+  assert.deepEqual(parsed, [
+    {
+      id: "gemini-3.8-flash",
+      label: "Gemini 3.8 Flash",
+      contextWindow: 1048576,
+      maxOutput: 65536,
+      builtin: false,
+    },
+  ]);
+});
+
+test("createAiStudioProviderManager returns browser_unavailable when launcher is absent", () => {
   const tmpDir = makeTempDir();
   try {
     const storePath = path.join(tmpDir, "aistudio-accounts.json");
@@ -23,13 +97,14 @@ test("createAiStudioProviderManager returns oauth_unavailable when OAuth session
 
     const started = mgr.startBrowserLogin();
     assert.equal(started.ok, false);
-    assert.equal(started.status, "oauth_unavailable");
-    assert.equal(started.mode, "oauth_browser");
-    assert.match(started.instructions, /aiStudio\.oauthClientId/);
-    assert.doesNotMatch(started.instructions, /aistudio\.google\.com\/app\/apikey|AIza/i);
+    assert.equal(started.status, "browser_unavailable");
+    assert.equal(started.mode, "browser_session");
+    assert.equal(started.backend, "makersuite");
+    assert.equal(started.authUrl, "https://aistudio.google.com/prompts/new_chat");
+    assert.doesNotMatch(started.instructions, /oauthClientId|oauthClientSecret|AIza/i);
 
     const polledBefore = mgr.pollBrowserLogin();
-    assert.equal(polledBefore.status, "oauth_unavailable");
+    assert.equal(polledBefore.status, "browser_unavailable");
     assert.equal(polledBefore.connected, false);
     assert.equal(polledBefore.accounts.length, 0);
     assert.deepEqual(polledBefore.catalog, []);
@@ -41,168 +116,85 @@ test("createAiStudioProviderManager returns oauth_unavailable when OAuth session
   }
 });
 
-test("createAiStudioProviderManager stores API key with 0600 mode, deduplicates, and rejects empty key", () => {
-  const tmpDir = makeTempDir();
-  try {
-    const storePath = path.join(tmpDir, "aistudio-accounts.json");
-    const mgr = personaMod.createAiStudioProviderManager({ storePath });
-
-    assert.throws(
-      () => mgr.addApiKey({ label: "Empty", apiKey: "   " }),
-      (err) => err.statusCode === 400 && /API key is required/i.test(err.message)
-    );
-
-    const first = mgr.addApiKey({ label: "Studio Primary", apiKey: "AIzaTestFixtureKey001", setActive: true });
-    assert.equal(first.label, "Studio Primary");
-    assert.equal(first.authMode, "api-key");
-    assert.equal(first.hasToken, true);
-    assert.equal(first.active, true);
-
-    const mode = fs.statSync(storePath).mode & 0o777;
-    assert.equal(mode, 0o600);
-
-    const polledAfter = mgr.pollBrowserLogin();
-    assert.equal(polledAfter.connected, true);
-    assert.equal(polledAfter.activeAccountId, first.id);
-    assert.equal(polledAfter.accounts.length, 1);
-
-    // Re-adding the same key updates instead of duplicating.
-    const dup = mgr.addApiKey({ label: "Studio Renamed", apiKey: "AIzaTestFixtureKey001", setActive: true });
-    assert.equal(dup.id, first.id);
-    assert.equal(mgr.listAccounts().accounts.length, 1);
-    assert.equal(mgr.listAccounts().accounts[0].label, "Studio Renamed");
-
-    mgr.removeAccount(first.id);
-    assert.equal(mgr.listAccounts().connected, false);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test("createAiStudioProviderManager.refreshModels skips apiKey-only AI Studio accounts", async () => {
+test("createAiStudioProviderManager browser-session stores cookies with 0600, lists models, and proxies GenerateContent", async () => {
   const tmpDir = makeTempDir();
   try {
     const storePath = path.join(tmpDir, "aistudio-accounts.json");
     const seen = [];
+    const fakeKey = "AIzaSy" + "C".repeat(33);
     const stubFetch = async (url, opts) => {
-      seen.push({ url, headers: opts?.headers || {} });
-      throw new Error("should not fetch models using an API key for AI Studio");
-    };
-
-    const mgr = personaMod.createAiStudioProviderManager({ storePath, fetchImpl: stubFetch });
-    mgr.addApiKey({ label: "Studio 1", apiKey: "AIzaStubKeyForModels" });
-
-    const catalog = await mgr.refreshModels();
-    assert.equal(seen.length, 0);
-    assert.deepEqual(catalog, []);
-    const activeAcct = mgr.listAccounts().accounts[0];
-    mgr.removeAccount(activeAcct.id);
-    assert.deepEqual(mgr.listAccounts().catalog, []);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test("live.js AI Studio sign-in launches Google OAuth browser flow only with no API key UI", () => {
-  const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
-  assert.doesNotMatch(src, /AISTUDIO_API_KEYS_URL/);
-  assert.doesNotMatch(src, /aistudio\.google\.com\/app\/apikey/);
-  assert.doesNotMatch(src, /\/_agy\/providers\/aistudio\/accounts\/add-key/);
-  assert.doesNotMatch(src, /initialType === "aistudio-key"/);
-  assert.doesNotMatch(src, /Needs API key/);
-  assert.doesNotMatch(src, /Paste AI Studio API key/);
-  assert.match(src, /aisLoginBtn\.textContent = "Sign in with Google";/);
-  assert.match(src, /generativelanguage\.googleapis\.com/);
-  assert.doesNotMatch(src, /daily-cloudcode-pa\.googleapis\.com/);
-  assert.match(src, /const launchAiStudioBrowserFlow = async \(\) => \{/);
-  assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/login-start", \{ method: "POST" \}\)/);
-  assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/login-poll"/);
-  assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/login-cancel"/);
-  assert.match(src, /openExternalAuthUrl\(targetUrl\);/);
-  assert.match(src, /window\.electronNative\?\.openExternal/);
-  assert.match(src, /aisLoginBtn\.addEventListener\("click", \(\) => \{\s*void launchAiStudioBrowserFlow\(\);/);
-  assert.match(
-    src,
-    /aistudioBtn\.addEventListener\("click", \(\) => \{\s*const open = aistudioPanel\.style\.display === "flex";\s*collapseProviderPanels\(\);\s*if \(!open\) \{\s*aistudioPanel\.style\.display = "flex";\s*void launchAiStudioBrowserFlow\(\);/
-  );
-  assert.match(src, /aisCancelBtn\.addEventListener\("click"/);
-  assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/models", \{ method: "POST" \}\)/);
-  assert.doesNotMatch(src, /activeDeviceFlow\s*=\s*"aistudio"|kind\s*===\s*"aistudio"/);
-});
-
-test("createAiStudioProviderManager OAuth mode stores token, fetches models from generativelanguage, and proxies with Bearer", async () => {
-  const tmpDir = makeTempDir();
-  try {
-    const storePath = path.join(tmpDir, "aistudio-accounts.json");
-    const seen = [];
-    const stubFetch = async (url, opts) => {
-      seen.push({ url, method: opts?.method, headers: opts?.headers || {}, body: opts?.body || "" });
-      if (url.endsWith("/v1beta/models")) {
+      seen.push({ url, method: opts?.method || "GET", headers: opts?.headers || {}, body: opts?.body || "" });
+      if (url.endsWith("/prompts/new_chat")) {
         return {
           ok: true,
-          async json() {
-            return {
-              models: [
-                {
-                  name: "models/gemini-2.5-flash",
-                  displayName: "Gemini 2.5 Flash",
-                  inputTokenLimit: 1048576,
-                  outputTokenLimit: 65536,
-                  supportedGenerationMethods: ["generateContent", "countTokens"],
-                },
-                {
-                  name: "models/text-embedding-004",
-                  displayName: "Text Embedding 004",
-                  supportedGenerationMethods: ["embedContent"],
-                },
-              ],
-            };
+          url,
+          async text() {
+            return `<html>{"WIu0Nc":"${fakeKey}","email":"session@gmail.com"}</html>`;
           },
         };
       }
-      return {
-        ok: true,
-        async json() {
-          return {
-            candidates: [{ content: { role: "model", parts: [{ text: "OK" }] }, finishReason: "STOP" }],
-            usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 1, totalTokenCount: 6 },
-          };
-        },
-      };
+      if (url.endsWith("MakerSuiteService/ListModels")) {
+        return {
+          ok: true,
+          async json() {
+            return [
+              [
+                [
+                  "models/gemini-3.8-flash",
+                  null,
+                  "3.0",
+                  "Gemini 3.8 Flash",
+                  "Gemini 3.8 Flash",
+                  1048576,
+                  65536,
+                  ["generateContent", "countTokens"],
+                ],
+              ],
+            ];
+          },
+        };
+      }
+      if (url.endsWith("MakerSuiteService/GenerateContent")) {
+        return {
+          ok: true,
+          async json() {
+            const part = [null, "OK"];
+            const content = [[part], "model"];
+            const cand = [content, "STOP"];
+            const chunk = [[cand], null, [4, 1, 5]];
+            return [[chunk]];
+          },
+        };
+      }
+      throw new Error(`unexpected url: ${url}`);
     };
 
     const mgr = personaMod.createAiStudioProviderManager({
       storePath,
       fetchImpl: stubFetch,
-      startOAuthSession: () => ({ ok: true, sessionId: "sid-1", state: "st-1", authUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=st-1" }),
-      pollOAuthSession: ({ state }) => ({ status: state === "st-1" ? "pending" : "expired" }),
-      cancelOAuthSession: () => {},
     });
-
-    const started = mgr.startBrowserLogin();
-    assert.equal(started.ok, true);
-    assert.equal(started.status, "oauth_browser");
-    assert.equal(started.mode, "oauth_browser");
-    assert.equal(started.backend, "generativelanguage");
-
-    const acct = mgr.addOAuthAccount({
-      email: "user@example.com",
-      accessToken: "ya29.test-oauth-token",
-      refreshToken: "1//test-refresh",
-    });
-    assert.equal(acct.authMode, "oauth");
-    assert.equal(acct.backend, "generativelanguage");
-    assert.equal(acct.email, "user@example.com");
+    const cookies = {
+      SAPISID: "sapi-123",
+      "__Secure-3PAPISID": "p3-456",
+      SID: "sid-789",
+    };
+    const imported = await mgr.importBrowserSession({ cookies });
+    assert.equal(imported.ok, true);
+    assert.equal(imported.email, "session@gmail.com");
+    assert.equal(imported.backend, "makersuite");
+    assert.equal(imported.account.authMode, "browser-session");
+    assert.equal(imported.account.cookies, undefined);
     assert.equal(fs.statSync(storePath).mode & 0o777, 0o600);
-
-    const catalog = await mgr.refreshModels();
     assert.deepEqual(
-      catalog.map((m) => m.id),
-      ["gemini-2.5-flash"]
+      imported.catalog.map((m) => m.id),
+      ["gemini-3.8-flash"]
     );
-    assert.equal(seen[0].url, "https://generativelanguage.googleapis.com/v1beta/models");
-    assert.equal(seen[0].method, "GET");
-    assert.equal(seen[0].headers.Authorization, "Bearer ya29.test-oauth-token");
+    assert.equal(
+      seen[1].url,
+      "https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/ListModels"
+    );
+    assert.match(seen[1].headers.Authorization, /^SAPISIDHASH \d+_[0-9a-f]{40}/);
+    assert.equal(seen[1].headers["X-Goog-Api-Key"], fakeKey);
 
     let wroteBody = "";
     const fakeRes = {
@@ -216,74 +208,89 @@ test("createAiStudioProviderManager OAuth mode stores token, fetches models from
       reqUrl: "/v1internal:generateContent",
       reqBody: Buffer.from(JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] })),
       persona: null,
-      modelId: "gemini-2.5-flash",
-      authMode: "oauth",
-      accessToken: "ya29.test-oauth-token",
+      modelId: "gemini-3.8-flash",
+      authMode: "browser-session",
+      cookies,
+      webApiKey: fakeKey,
       res: fakeRes,
       fetchImpl: stubFetch,
     });
     assert.equal(proxyRes.statusCode, 200);
-    assert.equal(seen[1].url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent");
-    assert.equal(seen[1].headers.Authorization, "Bearer ya29.test-oauth-token");
-    assert.equal(seen[1].headers["x-goog-api-key"], undefined);
-    const sentPayload = JSON.parse(seen[1].body);
-    assert.equal(sentPayload.contents[0].parts[0].text, "hi");
-    assert.equal(sentPayload.request, undefined);
-    const parsedOut = JSON.parse(wroteBody);
-    assert.equal(parsedOut.response.candidates[0].content.parts[0].text, "OK");
-
-    // Stream request uses streamGenerateContent?alt=sse on generativelanguage.googleapis.com
-    const streamRes = {
-      statusCode: 0,
-      headersSent: false,
-      writableEnded: false,
-      chunks: [],
-      writeHead(code) { this.statusCode = code; this.headersSent = true; },
-      write(chunk) { this.chunks.push(String(chunk || "")); },
-      end(chunk) { if (chunk) this.chunks.push(String(chunk)); this.writableEnded = true; },
-    };
-    const stubStreamFetch = async (url, opts) => {
-      seen.push({ url, method: opts?.method, headers: opts?.headers || {}, body: opts?.body || "" });
-      return {
-        ok: true,
-        async text() {
-          return 'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}]}\n\n';
-        },
-      };
-    };
-    const sRes = await personaMod.handleAiStudioProxyRequest({
-      reqUrl: "/v1internal:streamGenerateContent?alt=sse",
-      reqBody: Buffer.from(JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] })),
-      persona: null,
-      modelId: "gemini-2.5-flash",
-      authMode: "oauth",
-      accessToken: "ya29.test-oauth-token",
-      res: streamRes,
-      fetchImpl: stubStreamFetch,
-    });
-    assert.equal(sRes.statusCode, 200);
     assert.equal(
       seen[2].url,
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+      "https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent"
     );
-    assert.equal(seen[2].headers.Authorization, "Bearer ya29.test-oauth-token");
+    assert.match(seen[2].headers.Authorization, /^SAPISIDHASH \d+_[0-9a-f]{40}/);
+    assert.equal(seen[2].headers["X-Goog-Api-Key"], fakeKey);
+    const parsedOut = JSON.parse(wroteBody);
+    assert.equal(parsedOut.response.candidates[0].content.parts[0].text, "OK");
+    assert.equal(parsedOut.response.usageMetadata.totalTokenCount, 5);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test("accountProxy wires /_agy/providers/aistudio/accounts/login-{start,poll,cancel}", async () => {
+test("handleAiStudioProxyRequest surfaces actionable 403 error on MakerSuite GenerateContent", async () => {
+  let wroteBody = "";
+  const fakeRes = {
+    statusCode: 0,
+    headersSent: false,
+    writableEnded: false,
+    writeHead(code) { this.statusCode = code; this.headersSent = true; },
+    end(chunk) { wroteBody += String(chunk || ""); this.writableEnded = true; },
+  };
+  const res = await personaMod.handleAiStudioProxyRequest({
+    reqUrl: "/v1internal:generateContent",
+    reqBody: Buffer.from(JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] })),
+    persona: null,
+    modelId: "gemini-3.8-flash",
+    authMode: "browser-session",
+    cookies: { SAPISID: "s", SID: "id" },
+    webApiKey: "AIzaSy" + "D".repeat(33),
+    res: fakeRes,
+    fetchImpl: async () => ({
+      ok: false,
+      status: 403,
+      headers: { get: () => "" },
+      async text() {
+        return '[,[7,"The caller does not have permission"]]';
+      },
+    }),
+  });
+  assert.equal(res.statusCode, 403);
+  assert.match(res.error, /waa|attestation/i);
+  assert.match(wroteBody, /waa|attestation/i);
+});
+
+test("live.js AI Studio sign-in uses aistudio.google.com browser session with no custom GCP OAuth or API key UI", () => {
+  const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  assert.doesNotMatch(src, /AISTUDIO_API_KEYS_URL/);
+  assert.doesNotMatch(src, /aistudio\.google\.com\/app\/apikey/);
+  assert.doesNotMatch(src, /\/_agy\/providers\/aistudio\/accounts\/add-key/);
+  assert.doesNotMatch(src, /aiStudio\.oauthClientId/);
+  assert.doesNotMatch(src, /aiStudio\.oauthClientSecret/);
+  assert.doesNotMatch(src, /generativelanguage\.googleapis\.com/);
+  assert.match(src, /alkalimakersuite-pa\.clients6\.google\.com/);
+  assert.match(src, /aisLoginBtn\.textContent = "Sign in with Google";/);
+  assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/login-start", \{ method: "POST" \}\)/);
+  assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/login-poll"/);
+  assert.match(src, /personaApiFetch\("\/_agy\/providers\/aistudio\/accounts\/login-cancel"/);
+  assert.match(src, /res\?\.mode === "browser_session"/);
+});
+
+test("accountProxy wires /_agy/providers/aistudio/accounts/login-{start,poll,cancel} to browser_session", async () => {
   const tmpDir = makeTempDir();
   const prevCfgDir = process.env.AGENTIC_PATCHES_CONFIG_DIR;
   const prevStateDir = process.env.AGY_STATE_DIR;
   process.env.AGENTIC_PATCHES_CONFIG_DIR = tmpDir;
   process.env.AGY_STATE_DIR = tmpDir;
 
-  const callRoute = async (routePath) => {
-    const req = Readable.from([]);
+  const callRoute = async (routePath, bodyObj = {}) => {
+    const buf = Buffer.from(JSON.stringify(bodyObj));
+    const req = Readable.from([buf]);
     req.method = "POST";
     req.url = routePath;
-    req.headers = {};
+    req.headers = { "content-type": "application/json" };
     req.socket = { remoteAddress: "127.0.0.1" };
     const chunks = [];
     const res = {
@@ -304,61 +311,64 @@ test("accountProxy wires /_agy/providers/aistudio/accounts/login-{start,poll,can
         return JSON.parse(Buffer.concat(chunks).toString("utf8"));
       },
     };
-    await mgr.handleProvidersApiRequest(routePath, req, res, Buffer.alloc(0));
+    await mgr.handleProvidersApiRequest(routePath, req, res, buf);
     return res;
   };
 
   let mgr;
   try {
     mgr = new AccountProxyManager({ mode: "auto", autoSwitch: true });
+    // Avoid spawning a visible browser window inside unit tests.
+    mgr.startAiStudioBrowserSessionLogin = () => {
+      const state = "test-state-1";
+      const sessionId = "test-sid-1";
+      mgr.aistudioBrowserLoginSessions = new Map([
+        [
+          state,
+          {
+            state,
+            sessionId,
+            authUrl: "https://aistudio.google.com/prompts/new_chat",
+            createdAt: Date.now(),
+            status: "pending",
+            email: "",
+            profileName: "",
+            error: "",
+            checking: true,
+          },
+        ],
+      ]);
+      return {
+        ok: true,
+        state,
+        sessionId,
+        authUrl: "https://aistudio.google.com/prompts/new_chat",
+      };
+    };
+
     const startRes = await callRoute("/_agy/providers/aistudio/accounts/login-start");
     assert.equal(startRes.statusCode, 200);
     const startJson = startRes.getJson();
     assert.equal(startJson.ok, true);
-    assert.equal(startJson.status, "oauth_browser");
-    assert.equal(startJson.mode, "oauth_browser");
-    assert.equal(startJson.backend, "generativelanguage");
-    assert.match(startJson.authUrl, /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/);
-    assert.match(decodeURIComponent(startJson.authUrl), /generative-language/);
-    const authUrlObj = new URL(startJson.authUrl);
-    assert.equal(
-      authUrlObj.searchParams.get("client_id"),
-      "623956225505-p4842fn79tdd8v8s1lfbdpg3ldgamhjr.apps.googleusercontent.com"
-    );
-    assert.equal(
-      authUrlObj.searchParams.get("scope"),
-      "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/generative-language.retriever"
-    );
-    assert.doesNotMatch(authUrlObj.searchParams.get("scope") || "", /cloud-platform|cclog|experimentsandconfigs|aicode/);
-    assert.ok(startJson.state);
+    assert.equal(startJson.status, "browser_login");
+    assert.equal(startJson.mode, "browser_session");
+    assert.equal(startJson.backend, "makersuite");
+    assert.equal(startJson.authUrl, "https://aistudio.google.com/prompts/new_chat");
 
-    const pollReq = Readable.from([Buffer.from(JSON.stringify({ state: startJson.state, sessionId: startJson.sessionId }))]);
-    pollReq.method = "POST";
-    pollReq.url = "/_agy/providers/aistudio/accounts/login-poll";
-    pollReq.headers = { "content-type": "application/json" };
-    pollReq.socket = { remoteAddress: "127.0.0.1" };
-    const pollChunks = [];
-    const pollResObj = {
-      statusCode: 0,
-      headers: {},
-      headersSent: false,
-      writableEnded: false,
-      writeHead(code, hdrs) { this.statusCode = code; this.headers = { ...this.headers, ...(hdrs || {}) }; this.headersSent = true; },
-      end(chunk) { if (chunk != null) pollChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))); this.writableEnded = true; },
-    };
-    await mgr.handleProvidersApiRequest(
-      "/_agy/providers/aistudio/accounts/login-poll",
-      pollReq,
-      pollResObj,
-      Buffer.from(JSON.stringify({ state: startJson.state, sessionId: startJson.sessionId }))
-    );
-    assert.equal(pollResObj.statusCode, 200);
-    const pollJson = JSON.parse(Buffer.concat(pollChunks).toString("utf8"));
+    const pollRes = await callRoute("/_agy/providers/aistudio/accounts/login-poll", {
+      state: startJson.state,
+      sessionId: startJson.sessionId,
+    });
+    assert.equal(pollRes.statusCode, 200);
+    const pollJson = pollRes.getJson();
     assert.equal(pollJson.status, "pending");
-    assert.equal(pollJson.connected, false);
-    assert.deepEqual(pollJson.catalog, []);
+    assert.equal(pollJson.mode, "browser_session");
+    assert.equal(pollJson.backend, "makersuite");
 
-    const cancelRes = await callRoute("/_agy/providers/aistudio/accounts/login-cancel");
+    const cancelRes = await callRoute("/_agy/providers/aistudio/accounts/login-cancel", {
+      state: startJson.state,
+      sessionId: startJson.sessionId,
+    });
     assert.equal(cancelRes.statusCode, 200);
     assert.equal(cancelRes.getJson().status, "cancelled");
   } finally {
@@ -366,161 +376,6 @@ test("accountProxy wires /_agy/providers/aistudio/accounts/login-{start,poll,can
     else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfgDir;
     if (prevStateDir === undefined) delete process.env.AGY_STATE_DIR;
     else process.env.AGY_STATE_DIR = prevStateDir;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test("startGoogleOAuthSession defaults to antigravity and persists pending sessions across manager restarts", () => {
-  const tmpDir = makeTempDir();
-  const prevStateDir = process.env.AGY_STATE_DIR;
-  const prevCid = process.env.AGY_OAUTH_CLIENT_ID;
-  const prevCsec = process.env.AGY_OAUTH_CLIENT_SECRET;
-  process.env.AGY_STATE_DIR = tmpDir;
-  process.env.AGY_OAUTH_CLIENT_ID = "1071006060591-testfixture.apps.googleusercontent.com";
-  process.env.AGY_OAUTH_CLIENT_SECRET = "GOCSPX-testfixturesecret0000000000";
-  try {
-    const mgr1 = new AccountProxyManager({ mode: "auto", autoSwitch: true });
-    mgr1.port = 29413;
-    const agyStarted = mgr1.startGoogleOAuthSession();
-    assert.equal(agyStarted.ok, true);
-    assert.equal(mgr1.findGoogleOAuthSession({ state: agyStarted.state }).purpose, "antigravity");
-    assert.equal(agyStarted.redirectUri, "http://127.0.0.1:29413/oauth2callback");
-
-    const aisStarted = mgr1.startGoogleOAuthSession({ purpose: "aistudio" });
-    assert.equal(aisStarted.ok, true);
-    assert.equal(mgr1.findGoogleOAuthSession({ state: aisStarted.state }).purpose, "aistudio");
-
-    const sessionsFile = path.join(tmpDir, "google-oauth-sessions.json");
-    assert.equal(fs.existsSync(sessionsFile), true);
-    assert.equal(fs.statSync(sessionsFile).mode & 0o777, 0o600);
-
-    // Simulate a proxy restart or second instance handling /oauth2callback.
-    const mgr2 = new AccountProxyManager({ mode: "auto", autoSwitch: true });
-    const recoveredAgy = mgr2.findGoogleOAuthSession({ state: agyStarted.state });
-    const recoveredAis = mgr2.findGoogleOAuthSession({ state: aisStarted.state });
-    assert.ok(recoveredAgy);
-    assert.equal(recoveredAgy.purpose, "antigravity");
-    assert.equal(recoveredAgy.sessionId, agyStarted.sessionId);
-    assert.ok(recoveredAis);
-    assert.equal(recoveredAis.purpose, "aistudio");
-    assert.equal(recoveredAis.sessionId, aisStarted.sessionId);
-  } finally {
-    if (prevStateDir === undefined) delete process.env.AGY_STATE_DIR;
-    else process.env.AGY_STATE_DIR = prevStateDir;
-    if (prevCid === undefined) delete process.env.AGY_OAUTH_CLIENT_ID;
-    else process.env.AGY_OAUTH_CLIENT_ID = prevCid;
-    if (prevCsec === undefined) delete process.env.AGY_OAUTH_CLIENT_SECRET;
-    else process.env.AGY_OAUTH_CLIENT_SECRET = prevCsec;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test("completeGoogleOAuthCode uses httpRequest (not undefined httpsRequest) and completes aistudio OAuth", async () => {
-  const accountProxySrc = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../patches/antigravity/accountProxy.js"),
-    "utf8"
-  );
-  assert.doesNotMatch(accountProxySrc, /\bhttpsRequest\s*\(/);
-
-  const tmpDir = makeTempDir();
-  const prevStateDir = process.env.AGY_STATE_DIR;
-  const prevCfgDir = process.env.AGENTIC_PATCHES_CONFIG_DIR;
-  const prevCid = process.env.AGY_OAUTH_CLIENT_ID;
-  const prevCsec = process.env.AGY_OAUTH_CLIENT_SECRET;
-  process.env.AGY_STATE_DIR = tmpDir;
-  process.env.AGENTIC_PATCHES_CONFIG_DIR = tmpDir;
-  process.env.AGY_OAUTH_CLIENT_ID = "1071006060591-testfixture.apps.googleusercontent.com";
-  process.env.AGY_OAUTH_CLIENT_SECRET = "GOCSPX-testfixturesecret0000000000";
-  try {
-    const mgr = new AccountProxyManager({ mode: "auto", autoSwitch: true });
-    mgr.port = 29413;
-    const started = mgr.startGoogleOAuthSession({ purpose: "aistudio" });
-    const calls = [];
-    const fakeHttp = async (url, opts) => {
-      calls.push({ url, method: opts?.method || "GET", body: opts?.body || "" });
-      if (url === "https://oauth2.googleapis.com/token") {
-        return {
-          statusCode: 200,
-          headers: {},
-          body: Buffer.from(JSON.stringify({
-            access_token: "ya29.fake-access",
-            refresh_token: "1//fake-refresh",
-            expires_in: 3600,
-          })),
-        };
-      }
-      if (url === "https://www.googleapis.com/oauth2/v2/userinfo") {
-        return {
-          statusCode: 200,
-          headers: {},
-          body: Buffer.from(JSON.stringify({ email: "fixture@example.com" })),
-        };
-      }
-      if (url.endsWith("/v1internal:loadCodeAssist")) {
-        return {
-          statusCode: 200,
-          headers: {},
-          body: Buffer.from(JSON.stringify({ cloudaicompanionProject: "fixture-proj-123" })),
-        };
-      }
-      throw new Error(`unexpected url: ${url}`);
-    };
-    const done = await mgr.completeGoogleOAuthCode({
-      state: started.state,
-      code: "4/0fake-auth-code",
-      httpRequestImpl: fakeHttp,
-    });
-    assert.equal(done.ok, true);
-    assert.equal(done.purpose, "aistudio");
-    assert.equal(done.email, "fixture@example.com");
-    assert.equal(done.backend, "generativelanguage");
-    assert.equal(fs.existsSync(path.join(tmpDir, "proxy-state.json")), false);
-    assert.equal(fs.existsSync(path.join(tmpDir, "profiles")), false);
-    assert.match(accountProxySrc, /cbResult\?\.purpose === "aistudio"/);
-    assert.match(accountProxySrc, /AI Studio account linked/);
-    assert.match(accountProxySrc, /aisInitial\.connected && \(!Array\.isArray\(aisInitial\.catalog\) \|\| aisInitial\.catalog\.length === 0\)/);
-    const liveSrc = fs.readFileSync(LIVE_JS_PATH, "utf8");
-    assert.doesNotMatch(liveSrc, /\brefreshProvidersState\s*\(/);
-    assert.doesNotMatch(liveSrc, /\brenderProvidersSection\s*\(/);
-    assert.match(liveSrc, /if \(!cachedProvidersState\)\s*\{\s*void ensureProvidersStateLoaded\(\)\.then\(\(\) => enhanceOpenModelDropdown\(true\)\);/);
-    assert.match(liveSrc, /cachedProvidersState\?\.aistudio\?\.connected === true/);
-    assert.deepEqual(
-      calls.map((c) => c.url),
-      [
-        "https://oauth2.googleapis.com/token",
-        "https://www.googleapis.com/oauth2/v2/userinfo",
-      ]
-    );
-    const saved = JSON.parse(fs.readFileSync(path.join(tmpDir, "google-oauth-sessions.json"), "utf8"));
-    assert.equal(saved[started.state].status, "complete");
-    assert.equal(saved[started.state].codeVerifier, "");
-    assert.equal(saved[started.state].clientSecret, "");
-    assert.equal(mgr.findGoogleOAuthSession({ state: started.state }).status, "complete");
-
-    // Non-2xx token exchange surfaces Google's error and error_description.
-    const startedErr = mgr.startGoogleOAuthSession({ purpose: "aistudio" });
-    await assert.rejects(
-      () =>
-        mgr.completeGoogleOAuthCode({
-          state: startedErr.state,
-          code: "4/0bad-code",
-          httpRequestImpl: async () => ({
-            statusCode: 400,
-            headers: {},
-            body: Buffer.from(JSON.stringify({ error: "invalid_grant", error_description: "Malformed auth code." })),
-          }),
-        }),
-      /HTTP 400: invalid_grant: Malformed auth code\./
-    );
-  } finally {
-    if (prevStateDir === undefined) delete process.env.AGY_STATE_DIR;
-    else process.env.AGY_STATE_DIR = prevStateDir;
-    if (prevCfgDir === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
-    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfgDir;
-    if (prevCid === undefined) delete process.env.AGY_OAUTH_CLIENT_ID;
-    else process.env.AGY_OAUTH_CLIENT_ID = prevCid;
-    if (prevCsec === undefined) delete process.env.AGY_OAUTH_CLIENT_SECRET;
-    else process.env.AGY_OAUTH_CLIENT_SECRET = prevCsec;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

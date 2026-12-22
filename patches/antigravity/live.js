@@ -5332,7 +5332,7 @@
     aisOAuthHint.style.fontSize = "var(--text-xs, 11px)";
     aisOAuthHint.style.opacity = "0.78";
     aisOAuthHint.textContent =
-      "Calls generativelanguage.googleapis.com directly using Google OAuth (generative-language scope, configurable via aiStudio.oauthClientId and aiStudio.oauthClientSecret in ~/.config/agentic-patches/config.json).";
+      "Signs in through aistudio.google.com in your browser and connects to alkalimakersuite-pa.clients6.google.com using your Google session cookies (no custom GCP project or API key required).";
     const aisCancelBtn = document.createElement("button");
     aisCancelBtn.type = "button";
     aisCancelBtn.className = "agy-btn-secondary";
@@ -5894,8 +5894,8 @@
       showStatus("Opening Google sign-in for AI Studio...");
       let targetUrl = "";
       let instructions =
-        "Finish Google sign-in in your browser for generativelanguage.googleapis.com (generative-language scope).";
-      let isOAuth = false;
+        "Sign in to Google at aistudio.google.com in the opened browser window. Antigravity will capture your session automatically.";
+      let isBrowserSession = false;
       let oauthState = "";
       let oauthSessionId = "";
       try {
@@ -5903,25 +5903,24 @@
         const fromProxy = String(res?.verificationUriComplete || res?.verificationUri || res?.authUrl || "").trim();
         if (fromProxy) targetUrl = fromProxy;
         if (res?.instructions) instructions = String(res.instructions);
-        if (res?.mode === "oauth_browser" && res?.state && targetUrl) {
-          isOAuth = true;
+        if ((res?.mode === "browser_session" || res?.mode === "oauth_browser") && res?.state) {
+          isBrowserSession = true;
           oauthState = String(res.state);
           oauthSessionId = String(res.sessionId || "");
         }
       } catch (err) {
         instructions = String(
           err?.message ||
-            "Could not start Google OAuth for AI Studio. Check aiStudio.oauthClientId and aiStudio.oauthClientSecret in ~/.config/agentic-patches/config.json."
+            "Could not start AI Studio browser sign-in. Open https://aistudio.google.com/ and sign in with Google."
         );
       } finally {
         busy = false;
         aisLoginBtn.disabled = false;
       }
-      if (!isOAuth || !targetUrl) {
+      if (!isBrowserSession) {
         showStatus(instructions, true);
         return;
       }
-      openExternalAuthUrl(targetUrl);
       showStatus(instructions);
       aisOAuthSession = { state: oauthState, sessionId: oauthSessionId, startedAt: Date.now() };
       aisOAuthPollTimer = setInterval(async () => {
