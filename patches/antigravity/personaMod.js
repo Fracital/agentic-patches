@@ -6200,44 +6200,6 @@ async function handleMinimaxProxyRequest({
   }
 
   const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas, coordinatorOnly: isKaliCoordinator(persona) };
-  if (isBrowserSession) {
-    try {
-      const rawText = await upstreamResp.text();
-      let parsed = null;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {}
-      const normalized = parsed
-        ? parseMakerSuiteGenerateContentResponse(parsed, resolvedModelId)
-        : { candidates: [], modelVersion: resolvedModelId };
-      const wrapped = { response: normalized };
-      const usage = extractUsageMetadata(wrapped);
-      filterCandidateParts(wrapped.response?.candidates);
-      normalizeCandidateToolCalls(wrapped.response?.candidates);
-      res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
-      return {
-        statusCode: clientAborted ? 499 : 200,
-        streamError: null,
-        modelVersion: resolvedModelId,
-        usage,
-      };
-    } catch (err) {
-      const streamError = String(err?.message || err);
-      emitDebugError({
-        statusCode: 500,
-        code: "AISTUDIO_STREAM_ERROR",
-        error: `AI Studio stream error: ${streamError}`,
-        detail: streamError,
-        phase: "stream",
-        attempt,
-        retryable: false,
-      });
-      return { statusCode: 500, streamError, modelVersion: resolvedModelId, usage: null };
-    } finally {
-      cleanupListeners();
-      if (!res.writableEnded && !res.destroyed) res.end();
-    }
-  }
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -8607,44 +8569,6 @@ async function handleClaudeProxyRequest({
     Connection: "keep-alive",
   });
   const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas, coordinatorOnly: isKaliCoordinator(effectivePersona) };
-  if (isBrowserSession) {
-    try {
-      const rawText = await upstreamResp.text();
-      let parsed = null;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {}
-      const normalized = parsed
-        ? parseMakerSuiteGenerateContentResponse(parsed, resolvedModelId)
-        : { candidates: [], modelVersion: resolvedModelId };
-      const wrapped = { response: normalized };
-      const usage = extractUsageMetadata(wrapped);
-      filterCandidateParts(wrapped.response?.candidates);
-      normalizeCandidateToolCalls(wrapped.response?.candidates);
-      res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
-      return {
-        statusCode: clientAborted ? 499 : 200,
-        streamError: null,
-        modelVersion: resolvedModelId,
-        usage,
-      };
-    } catch (err) {
-      const streamError = String(err?.message || err);
-      emitDebugError({
-        statusCode: 500,
-        code: "AISTUDIO_STREAM_ERROR",
-        error: `AI Studio stream error: ${streamError}`,
-        detail: streamError,
-        phase: "stream",
-        attempt,
-        retryable: false,
-      });
-      return { statusCode: 500, streamError, modelVersion: resolvedModelId, usage: null };
-    } finally {
-      cleanupListeners();
-      if (!res.writableEnded && !res.destroyed) res.end();
-    }
-  }
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
@@ -8939,44 +8863,6 @@ async function handleFreebuffProxyRequest({
     toolSchemas,
     coordinatorOnly: isKaliCoordinator(effectivePersona),
   };
-  if (isBrowserSession) {
-    try {
-      const rawText = await upstreamResp.text();
-      let parsed = null;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {}
-      const normalized = parsed
-        ? parseMakerSuiteGenerateContentResponse(parsed, resolvedModelId)
-        : { candidates: [], modelVersion: resolvedModelId };
-      const wrapped = { response: normalized };
-      const usage = extractUsageMetadata(wrapped);
-      filterCandidateParts(wrapped.response?.candidates);
-      normalizeCandidateToolCalls(wrapped.response?.candidates);
-      res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
-      return {
-        statusCode: clientAborted ? 499 : 200,
-        streamError: null,
-        modelVersion: resolvedModelId,
-        usage,
-      };
-    } catch (err) {
-      const streamError = String(err?.message || err);
-      emitDebugError({
-        statusCode: 500,
-        code: "AISTUDIO_STREAM_ERROR",
-        error: `AI Studio stream error: ${streamError}`,
-        detail: streamError,
-        phase: "stream",
-        attempt,
-        retryable: false,
-      });
-      return { statusCode: 500, streamError, modelVersion: resolvedModelId, usage: null };
-    } finally {
-      cleanupListeners();
-      if (!res.writableEnded && !res.destroyed) res.end();
-    }
-  }
   const decoder = new TextDecoder();
   let buffer = "";
   const flushRemainingToolCalls = () => {
@@ -10218,44 +10104,6 @@ async function handleOpencodeProxyRequest({
     Connection: "keep-alive",
   });
   const state = { modelVersion: resolvedModelId, toolNameSanitizer, toolSchemas, coordinatorOnly: isKaliCoordinator(effectivePersona) };
-  if (isBrowserSession) {
-    try {
-      const rawText = await upstreamResp.text();
-      let parsed = null;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {}
-      const normalized = parsed
-        ? parseMakerSuiteGenerateContentResponse(parsed, resolvedModelId)
-        : { candidates: [], modelVersion: resolvedModelId };
-      const wrapped = { response: normalized };
-      const usage = extractUsageMetadata(wrapped);
-      filterCandidateParts(wrapped.response?.candidates);
-      normalizeCandidateToolCalls(wrapped.response?.candidates);
-      res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
-      return {
-        statusCode: clientAborted ? 499 : 200,
-        streamError: null,
-        modelVersion: resolvedModelId,
-        usage,
-      };
-    } catch (err) {
-      const streamError = String(err?.message || err);
-      emitDebugError({
-        statusCode: 500,
-        code: "AISTUDIO_STREAM_ERROR",
-        error: `AI Studio stream error: ${streamError}`,
-        detail: streamError,
-        phase: "stream",
-        attempt,
-        retryable: false,
-      });
-      return { statusCode: 500, streamError, modelVersion: resolvedModelId, usage: null };
-    } finally {
-      cleanupListeners();
-      if (!res.writableEnded && !res.destroyed) res.end();
-    }
-  }
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "";
