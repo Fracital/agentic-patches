@@ -4079,6 +4079,21 @@
         rings.appendChild(buildRingEl({ id: col.id, title: col.title }, bucket));
       }
     }
+    if (providerId === "freebuff") {
+      const fbUsage = acct?.usage || cachedProvidersState?.freebuff?.usage || null;
+      const fbBucket = fbUsage?.daily || fbUsage?.fiveHour || null;
+      if (fbBucket && typeof fbBucket.remainingFraction === "number") {
+        const fbTitle = fbUsage?.daily
+          ? `Freebuff Daily (${fbUsage.daily.remaining}/${fbUsage.daily.limit} Freebucks)`
+          : "Freebuff Daily";
+        rings.appendChild(
+          buildRingEl(
+            { id: "fb-daily", title: fbTitle },
+            { remainingFraction: fbBucket.remainingFraction, resetTime: fbBucket.resetTime || null, disabled: false }
+          )
+        );
+      }
+    }
     row.appendChild(rings);
 
     const sw = document.createElement("label");
@@ -4118,6 +4133,7 @@
         await Promise.allSettled([
           refreshProvidersStateCache(),
           ...(providerId === "chatgpt" ? [refreshChatGptUsageIfStale(true)] : []),
+          ...(providerId === "freebuff" ? [refreshFreebuffUsageIfStale(true)] : []),
         ]);
         if (opts.onMutate) opts.onMutate(true);
         scheduleAccountUiRender();
@@ -9782,6 +9798,36 @@
     }
   }
 
+  let lastFreebuffUsageFetchAt = 0;
+  let freebuffUsageInFlight = false;
+  async function refreshFreebuffUsageIfStale(force = false) {
+    const now = Date.now();
+    if (freebuffUsageInFlight) return;
+    if (!force && now - lastFreebuffUsageFetchAt < 60_000) return;
+    freebuffUsageInFlight = true;
+    lastFreebuffUsageFetchAt = now;
+    try {
+      const next = await personaApiFetch(
+        force ? "/_agy/providers/freebuff/usage" : "/_agy/providers/freebuff/usage",
+        force ? { method: "POST", body: { force: true } } : undefined
+      );
+      if (next && typeof next === "object") {
+        if (next.freebuff || next.claude || next.opencode || next.chatgpt) {
+          cachedProvidersState = next;
+        } else if (cachedProvidersState && next.usage) {
+          cachedProvidersState = {
+            ...cachedProvidersState,
+            freebuff: { ...(cachedProvidersState.freebuff || {}), usage: next.usage },
+          };
+        }
+        enhanceOpenUsagePopup();
+        scheduleAccountUiRender();
+      }
+    } catch {} finally {
+      freebuffUsageInFlight = false;
+    }
+  }
+
   function findUsagePopupContainer(panelEl) {
     if (!panelEl) return null;
     const direct =
@@ -10306,6 +10352,8 @@
     }
     if (!cachedProvidersState) {
       void ensureProvidersStateLoaded().then(() => enhanceOpenUsagePopup());
+    } else if (cachedProvidersState?.freebuff?.connected) {
+      void refreshFreebuffUsageIfStale(false);
     }
     if (!cachedPersonaState && !cachedProvidersState && !latestStatus) {
       for (const panel of nativePanels) {
@@ -10529,6 +10577,11 @@
       ? deepseekState.accounts.filter((a) => a && typeof a === "object")
       : [];
 
+    const fbState = cachedProvidersState?.freebuff;
+    const fbAccounts = Array.isArray(fbState?.accounts)
+      ? fbState.accounts.filter((a) => a && typeof a === "object")
+      : [];
+
     const sigParts = [
       agyProfiles
         .map((p) => `${p.name}:${p.active ? 1 : 0}:${p.inPool !== false ? 1 : 0}:${p.suspended ? 1 : 0}:${p.inCooldown ? Math.floor((p.cooldownRemainingSec || 0) / 30) : 0}:${getProfileRingSig(p.name)}`)
@@ -10545,6 +10598,12 @@
       deepseekAccounts
         .map((a) => `${a.id || a.email}:${a.inPool !== false ? 1 : 0}`)
         .join(","),
+      fbAccounts
+        .map((a) => {
+          const u = a.usage || fbState?.usage || null;
+          return `${a.id || a.email}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${u?.daily?.remaining ?? ""}:${u?.daily?.limit ?? ""}:${u?.daily?.remainingFraction ?? ""}:${u?.wallet?.balance ?? ""}`;
+        })
+        .join(","),
       ocUsage ? `${ocUsage.fiveHour?.remainingFraction ?? ""}:${ocUsage.weekly?.remainingFraction ?? ""}` : "",
     ];
     const sig = sigParts.join("|");
@@ -10553,7 +10612,7 @@
       if (panel.dataset.agyUsageMatrixSig === sig && panel.querySelector(".agy-usage-matrix")) {
         continue;
       }
-      for (const stale of panel.querySelectorAll('[data-agy-minimax-usage="1"], [data-agy-opencode-usage="1"], [data-agy-chatgpt-usage="1"], [data-agy-claude-usage="1"], .agy-usage-matrix')) {
+      for (const stale of panel.querySelectorAll('[data-agy-minimax-usage="1"], [data-agy-opencode-usage="1"], [data-agy-chatgpt-usage="1"], [data-agy-claude-usage="1"], [data-agy-freebuff-usage="1"], .agy-usage-matrix')) {
         stale.remove();
       }
       const listContainer =
@@ -10604,6 +10663,7 @@
         cgSourceAccounts.length > 0 ||
         Boolean(cgSummary || cgState?.connected) ||
         deepseekAccounts.length > 0 ||
+        fbAccounts.length > 0 ||
         Boolean(ocUsage && (ocUsage.fiveHour || ocUsage.weekly));
 
       if (hasProviders) {
@@ -10785,6 +10845,35 @@
               ],
               colsClass: "agy-usage-cols-2",
               attrName: "data-agy-opencode-usage",
+            })
+          );
+        }
+
+        for (const acct of fbAccounts) {
+          const fbUsage = acct.usage || fbState?.usage || null;
+          const fbPlanBase = String(fbUsage?.plan || acct.plan || "Free").trim();
+          const fbPlanLabel = fbUsage?.daily
+            ? `${fbPlanBase} · ${fbUsage.daily.remaining}/${fbUsage.daily.limit}`
+            : fbPlanBase;
+          const fbDailyTitle = fbUsage?.daily
+            ? `Freebuff Daily (${fbUsage.daily.remaining}/${fbUsage.daily.limit} Freebucks)`
+            : "Freebuff Daily";
+          matrix.appendChild(
+            buildUsageAcctRow({
+              iconSvg: typeof FREEBUFF_LOGO_SVG === "string" ? FREEBUFF_LOGO_SVG : "",
+              brand: "Freebuff",
+              plan: fbPlanLabel,
+              active: Boolean(acct.active && acct.inPool !== false),
+              paused: acct.inPool === false,
+              pausedLabel: "Paused",
+              suspended: false,
+              cooldownUntilMs: Number(acct.cooldownUntilMs || 0),
+              cells: [
+                buildQuotaCell(fbUsage?.daily || fbUsage?.fiveHour || null, fbDailyTitle),
+                buildQuotaCell(fbUsage?.weekly || null, "Freebuff Wallet"),
+              ],
+              colsClass: "agy-usage-cols-2",
+              attrName: "data-agy-freebuff-usage",
             })
           );
         }

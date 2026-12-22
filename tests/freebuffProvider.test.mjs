@@ -564,3 +564,62 @@ test("Freebuff mints server-side runId via /api/v1/agent-runs and retries once o
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Freebuff fetchUsage parses /api/v1/freebuff/session Freebucks quota and live.js wires usage UI", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-usage-"));
+  try {
+    let calls = 0;
+    const mockFetch = async (url, init = {}) => {
+      if (url.endsWith(freebuff.FREEBUFF_SESSION_PATH)) {
+        calls += 1;
+        assert.equal(init.method, "GET");
+        assert.equal(init.headers.Authorization, "Bearer tok-usage");
+        return new Response(
+          JSON.stringify({
+            status: "none",
+            accessTier: "limited",
+            freebucks: {
+              balance: 5,
+              daily: {
+                limit: 20,
+                spent: 15,
+                remaining: 5,
+                resetAt: "2026-12-22T05:00:00.000Z",
+                openHours: [{ amount: 15 }],
+              },
+              wallet: { balance: 0, monthlyBonus: 0 },
+              planId: null,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+    const mgr = freebuff.createFreebuffProviderManager({
+      storePath: path.join(dir, "freebuff-accounts.json"),
+      deviceKeyPath: path.join(dir, "freebuff-device-key.json"),
+      fetchImpl: mockFetch,
+    });
+    mgr.addAccount({ apiKey: "tok-usage", userId: "u-usage", label: "Usage" });
+    const u = await mgr.fetchUsage("", { force: true });
+    assert.equal(calls, 1);
+    assert.equal(u.plan, "Free");
+    assert.equal(u.balance, 5);
+    assert.equal(u.daily.limit, 20);
+    assert.equal(u.daily.spent, 15);
+    assert.equal(u.daily.remaining, 5);
+    assert.equal(u.daily.remainingFraction, 0.25);
+    assert.equal(u.daily.resetTime, "2026-12-22T05:00:00.000Z");
+    assert.equal(u.fiveHour.remainingFraction, 0.25);
+    assert.equal(u.weekly, null);
+    assert.equal(mgr.listAccounts().accounts[0].usage.daily.remaining, 5);
+
+    const liveJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
+    assert.match(liveJs, /function refreshFreebuffUsageIfStale\(/);
+    assert.match(liveJs, /\/_agy\/providers\/freebuff\/usage/);
+    assert.match(liveJs, /data-agy-freebuff-usage/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -5692,7 +5692,8 @@ class AccountProxyManager {
   }
 
   getFreebuffProviderSnapshot() {
-    const fbState = this.getFreebuffProviderManager().listAccounts();
+    const fbMgr = this.getFreebuffProviderManager();
+    const fbState = fbMgr.listAccounts();
     const enabledModels = this.getFreebuffEnabledModels();
     const enabledSet = new Set(enabledModels.map((id) => id.toLowerCase()));
     const allModels = (Array.isArray(fbState.catalog) ? fbState.catalog : []).map((m) => ({
@@ -5705,8 +5706,24 @@ class AccountProxyManager {
     const visibleModels = allModels.filter(
       (m) => m && m.id && enabledSet.has(String(m.id).trim().toLowerCase())
     );
+    const activeAcct =
+      (Array.isArray(fbState.accounts) ? fbState.accounts.find((a) => a && a.active) : null) ||
+      fbState.accounts?.[0] ||
+      null;
+    const usage = activeAcct?.usage || null;
+    if (fbState.connected) {
+      const oldestMs = Math.min(
+        ...(Array.isArray(fbState.accounts) && fbState.accounts.length > 0
+          ? fbState.accounts.map((a) => Number(a?.usage?.fetchedAtMs) || 0)
+          : [0])
+      );
+      if (Date.now() - oldestMs > 5 * 60_000) {
+        fbMgr.fetchAllUsage().catch(() => {});
+      }
+    }
     return {
       ...fbState,
+      usage,
       enabledModels,
       allModels,
       models: visibleModels,
@@ -6327,6 +6344,17 @@ class AccountProxyManager {
         await fbMgr.refreshCatalog().catch(() => {});
         const providersState = this.buildProvidersStatePayload();
         sendJson(200, { ...providersState, freebuff: providersState.freebuff });
+        return;
+      }
+      if (earlyPath === "/_agy/providers/freebuff/usage" && (req.method === "POST" || req.method === "GET")) {
+        const fbMgr = this.getFreebuffProviderManager();
+        await fbMgr.fetchAllUsage({ force: req.method === "POST" || body?.force === true }).catch(() => {});
+        const providersState = this.buildProvidersStatePayload();
+        sendJson(200, {
+          ok: true,
+          ...providersState,
+          usage: providersState.freebuff?.usage || null,
+        });
         return;
       }
       if (earlyPath === "/_agy/providers/freebuff/enabled-models" && req.method === "POST") {

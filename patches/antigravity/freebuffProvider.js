@@ -485,6 +485,7 @@ function createFreebuffProviderManager({
   const resolvedDeviceKeyPath = deviceKeyPath || path.join(cfgDir, "freebuff-device-key.json");
   const signer = new FreebuffDeviceSigner({ deviceKeyPath: resolvedDeviceKeyPath, fetchImpl, now });
   const catalogCacheByAccount = new Map();
+  const usageCacheByAccount = new Map();
   const activeSessions = new Map();
   const inFlightSessions = new Map();
   const activeRuns = new Map();
@@ -521,6 +522,7 @@ function createFreebuffProviderManager({
   }
 
   function sanitizeAccount(acct, activeId) {
+    const usage = usageCacheByAccount.get(acct.id) || null;
     return {
       id: acct.id,
       label: acct.label || acct.name || acct.email || "Freebuff",
@@ -534,7 +536,120 @@ function createFreebuffProviderManager({
       cooldownUntilMs: Number(acct.cooldownUntilMs) || 0,
       hasKey: Boolean(acct.apiKey),
       updatedAtMs: Number(acct.updatedAtMs) || 0,
+      plan: usage?.plan || "",
+      usage,
     };
+  }
+
+  function normalizeSessionUsage(raw, fetchedAtMs = now()) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const fb = src.freebucks && typeof src.freebucks === "object" ? src.freebucks : {};
+    const dailySrc = fb.daily && typeof fb.daily === "object" ? fb.daily : null;
+    const walletSrc = fb.wallet && typeof fb.wallet === "object" ? fb.wallet : null;
+    const limit = dailySrc ? Math.max(0, Number(dailySrc.limit) || 0) : 0;
+    const spent = dailySrc ? Math.max(0, Number(dailySrc.spent) || 0) : 0;
+    const remaining = dailySrc
+      ? Number.isFinite(Number(dailySrc.remaining))
+        ? Math.max(0, Number(dailySrc.remaining))
+        : Math.max(0, limit - spent)
+      : 0;
+    const remainingFraction = limit > 0 ? Math.max(0, Math.min(1, remaining / limit)) : null;
+    const resetTime = dailySrc?.resetAt ? String(dailySrc.resetAt) : null;
+    const openHoursCount = Array.isArray(dailySrc?.openHours) ? dailySrc.openHours.length : 0;
+    const walletBal = walletSrc ? Math.max(0, Number(walletSrc.balance) || 0) : 0;
+    const monthlyBonus = walletSrc ? Math.max(0, Number(walletSrc.monthlyBonus) || 0) : 0;
+    const balance = Number.isFinite(Number(fb.balance)) ? Math.max(0, Number(fb.balance)) : remaining;
+    const accessTier = String(src.accessTier || "").trim();
+    const planId = fb.planId ? String(fb.planId).trim() : "";
+    const plan = planId || (accessTier === "limited" ? "Free" : accessTier || "Free");
+    const daily = limit > 0
+      ? {
+          limit,
+          spent,
+          remaining,
+          remainingFraction,
+          resetTime,
+          openHoursCount,
+        }
+      : null;
+    return {
+      fetchedAtMs,
+      status: String(src.status || "none"),
+      accessTier,
+      plan,
+      balance,
+      daily,
+      wallet: {
+        balance: walletBal,
+        monthlyBonus,
+      },
+      fiveHour: daily
+        ? {
+            remainingFraction: daily.remainingFraction,
+            resetTime: daily.resetTime,
+            label: `${daily.remaining}/${daily.limit} Freebucks`,
+          }
+        : null,
+      weekly:
+        walletBal > 0
+          ? {
+              remainingFraction: 1,
+              resetTime: null,
+              label: `${walletBal} Wallet`,
+            }
+          : null,
+    };
+  }
+
+  function getCachedUsage(accountId = "") {
+    if (accountId) return usageCacheByAccount.get(accountId) || null;
+    const acct = getRawAccount("");
+    return acct ? usageCacheByAccount.get(acct.id) || null : null;
+  }
+
+  async function fetchUsage(accountId = "", { force = false } = {}) {
+    const acct = getRawAccount(accountId);
+    if (!acct) return null;
+    const cached = usageCacheByAccount.get(acct.id);
+    if (!force && cached && now() - (cached.fetchedAtMs || 0) < 60_000) {
+      return cached;
+    }
+    const baseUrl = normalizeBaseUrl(acct.baseUrl);
+    const url = `${baseUrl}${FREEBUFF_SESSION_PATH}`;
+    const resp = await fetchImpl(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${acct.apiKey}`,
+        [FREEBUFF_CLIENT_HEADER]: FREEBUFF_CATALOG_CLIENT_CLI,
+        [FREEBUFF_CLIENT_VERSION_HEADER]: FREEBUFF_CLI_VERSION,
+        [FREEBUFF_CATALOG_PROTOCOL_HEADER]: FREEBUFF_CATALOG_PROTOCOL_VERSION,
+        [FREEBUFF_MULTI_SESSION_HEADER]: "1",
+      },
+    });
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => "");
+      const err = new Error(`Freebuff usage fetch failed (HTTP ${resp.status})`);
+      err.statusCode = resp.status;
+      err.detail = text.slice(0, 400);
+      throw err;
+    }
+    const raw = await resp.json().catch(() => null);
+    if (!raw || typeof raw !== "object") return cached || null;
+    const normalized = normalizeSessionUsage(raw, now());
+    usageCacheByAccount.set(acct.id, normalized);
+    return normalized;
+  }
+
+  async function fetchAllUsage({ force = false } = {}) {
+    const store = readStore();
+    const out = {};
+    await Promise.allSettled(
+      store.accounts.map(async (acct) => {
+        const u = await fetchUsage(acct.id, { force });
+        if (u) out[acct.id] = u;
+      })
+    );
+    return out;
   }
 
   function getActiveCatalog(accountId = "") {
@@ -1152,6 +1267,9 @@ function createFreebuffProviderManager({
     getActiveCatalog,
     getHandleForModel,
     refreshCatalog,
+    getCachedUsage,
+    fetchUsage,
+    fetchAllUsage,
     ensureSession,
     ensureAgentRun,
     fetchChatCompletion,
