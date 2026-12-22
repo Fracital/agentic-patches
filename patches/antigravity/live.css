@@ -5743,6 +5743,21 @@ html[data-agy-sidebar-visible="1"] .agy-tabstrip-actions:not(:has(> .agy-tabstri
   color: var(--foreground);
 }
 
+/* Keep the top-right cluster holding the Usage toggle and adjacent sidebar/Hotbox buttons
+   expanded and unclipped whether the right sidebar or panel is open or closed. */
+[data-agy-usage-cluster="1"] {
+  display: flex !important;
+  align-items: center !important;
+  flex-wrap: nowrap !important;
+  width: auto !important;
+  max-width: none !important;
+  overflow: visible !important;
+}
+
+[data-agy-usage-cluster="1"] > * {
+  flex-shrink: 0 !important;
+}
+
 #agy-sidebar-usage-section {
   width: 100%;
   box-sizing: border-box;

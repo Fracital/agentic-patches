@@ -10214,6 +10214,75 @@
     }
   }
 
+  let lastRightClusterSyncSig = "";
+
+  function syncUsageRightClusterClearance(force = false) {
+    if (typeof document === "undefined" || typeof window === "undefined") return false;
+    let overlay = null;
+    let oRect = null;
+    try {
+      const candidates = document.querySelectorAll(
+        'div.absolute.right-0.top-0, [class*="absolute"][class*="right-0"][class*="top-0"]'
+      );
+      for (const el of candidates) {
+        if (!el || el.closest?.('[role="dialog"], [role="menu"], [role="listbox"], #agy-account-menu')) continue;
+        if (typeof el.querySelector === "function" && !el.querySelector("button")) continue;
+        const r = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+        if (!r || r.width < 20 || r.width > 240 || r.height < 20 || r.height > 64) continue;
+        overlay = el;
+        oRect = r;
+        break;
+      }
+    } catch {}
+
+    let uncoveredCollision = false;
+    let sig = "";
+    if (overlay && oRect) {
+      try {
+        const headers = document.querySelectorAll(
+          '[class*="container/titlebar"], [data-testid="pane-titlebar-toolbar"]'
+        );
+        for (const el of headers) {
+          if (!el || el === overlay || el.contains?.(overlay) || overlay.contains?.(el)) continue;
+          const hRect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+          if (!hRect || hRect.width === 0 || hRect.height === 0 || hRect.height > 64) continue;
+          const overlaps =
+            hRect.top < oRect.bottom &&
+            hRect.bottom > oRect.top &&
+            hRect.right > oRect.left - 4;
+          if (overlaps && el.getAttribute?.("data-agy-right-cluster-clear") !== "1") {
+            const parentCleared = Boolean(el.closest?.('[data-agy-right-cluster-clear="1"]'));
+            if (!parentCleared) {
+              uncoveredCollision = true;
+              break;
+            }
+          }
+        }
+      } catch {}
+      const docW = document.documentElement?.style?.getPropertyValue?.("--agy-right-cluster-w") || "";
+      sig = `${Math.round(oRect.left)}:${Math.round(oRect.width)}:${docW}:${uncoveredCollision ? 1 : 0}`;
+    }
+
+    const prevSig = lastRightClusterSyncSig;
+    const prevBase = prevSig ? prevSig.slice(0, prevSig.lastIndexOf(":")) : "";
+    const nextBase = sig ? sig.slice(0, sig.lastIndexOf(":")) : "";
+    const resolvedOnly = !force && !uncoveredCollision && prevBase === nextBase && prevSig !== sig;
+    if (resolvedOnly) {
+      lastRightClusterSyncSig = sig;
+      return false;
+    }
+    const needsSync = Boolean(force) || (sig !== prevSig && (uncoveredCollision || nextBase !== prevBase));
+    if (!needsSync) return false;
+    lastRightClusterSyncSig = sig;
+    if (typeof Event === "function" && typeof window.dispatchEvent === "function") {
+      try {
+        window.dispatchEvent(new Event("resize"));
+        return true;
+      } catch {}
+    }
+    return false;
+  }
+
   function setSidebarUsageOpen(next) {
     const open = Boolean(next);
     try {
@@ -10231,6 +10300,7 @@
           .catch(() => {});
       }
     }
+    syncUsageRightClusterClearance(true);
   }
 
   function ensureRightSidebarUsageUi() {
@@ -10278,7 +10348,9 @@
           ev.stopPropagation();
           setSidebarUsageOpen(!isSidebarUsageOpen());
         });
+        targetBtn.parentElement.setAttribute("data-agy-usage-cluster", "1");
         targetBtn.parentElement.insertBefore(btn, targetBtn);
+        lastRightClusterSyncSig = "";
         // Re-measure right-cluster clearance so pane-titlebar-toolbar icons (including Hotbox)
         // never get overlapped after the Usage toggle widens the top-right cluster.
         if (typeof window !== "undefined" && typeof Event === "function" && typeof window.dispatchEvent === "function") {
@@ -10289,6 +10361,10 @@
       }
     } else {
       btn.setAttribute("aria-pressed", open ? "true" : "false");
+      if (btn.parentElement && btn.parentElement.getAttribute?.("data-agy-usage-cluster") !== "1") {
+        btn.parentElement.setAttribute("data-agy-usage-cluster", "1");
+      }
+      syncUsageRightClusterClearance(false);
     }
 
     // 2. Animated collapsible Usage section right below Overview in the right sidebar.

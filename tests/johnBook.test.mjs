@@ -474,4 +474,207 @@ test("pane-titlebar-toolbar stays right-aligned when breadcrumb is absent and re
     jsSrc,
     /targetBtn\.parentElement\.insertBefore\(btn,\s*targetBtn\);[\s\S]{0,420}window\.dispatchEvent\(new Event\("resize"\)\);/
   );
+  assert.match(
+    cssSrc,
+    /\[data-agy-usage-cluster="1"\]\s*\{[^}]*display:\s*flex\s*!important;[^}]*flex-wrap:\s*nowrap\s*!important;[^}]*width:\s*auto\s*!important;[^}]*overflow:\s*visible\s*!important;/s
+  );
+  assert.match(
+    cssSrc,
+    /\[data-agy-usage-cluster="1"\]\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0\s*!important;/s
+  );
+});
+
+test("ensureRightSidebarUsageUi keeps adjacent sidebar/Hotbox button unclipped and re-syncs clearance when sidebar opens", () => {
+  const jsSrc = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  const startIdx = jsSrc.indexOf('  const SIDEBAR_USAGE_STORAGE_KEY = "agy-sidebar-usage-open";');
+  const endIdx = jsSrc.indexOf("  function enhanceOpenUsagePopup()", startIdx);
+  assert.ok(startIdx >= 0 && endIdx > startIdx, "expected right-sidebar usage UI block in live.js");
+  const blockSrc = jsSrc.slice(startIdx, endIdx);
+
+  const makeNode = (tag, opts = {}) => {
+    const attrs = new Map(Object.entries(opts.attrs || {}));
+    const children = [];
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: opts.id || "",
+      className: opts.className || "",
+      textContent: opts.text || "",
+      parentElement: null,
+      children,
+      isConnected: opts.isConnected !== false,
+      get childElementCount() {
+        return children.length;
+      },
+      _rect: opts.rect || { top: 8, bottom: 36, left: 0, right: 0, width: 0, height: 0 },
+      getBoundingClientRect() {
+        return this._rect;
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      addEventListener() {},
+      contains(other) {
+        let cur = other;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (sel.includes('[data-agy-right-cluster-clear="1"]') && cur.getAttribute("data-agy-right-cluster-clear") === "1") {
+            return cur;
+          }
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelector(sel) {
+        if (sel === "button") {
+          for (const ch of children) {
+            if (ch.tagName === "BUTTON") return ch;
+          }
+        }
+        return null;
+      },
+      insertBefore(newChild, refChild) {
+        newChild.parentElement = this;
+        newChild.isConnected = true;
+        const idx = children.indexOf(refChild);
+        if (idx >= 0) children.splice(idx, 0, newChild);
+        else children.push(newChild);
+        return newChild;
+      },
+      appendChild(child) {
+        child.parentElement = this;
+        child.isConnected = true;
+        children.push(child);
+        return child;
+      },
+    };
+    return node;
+  };
+
+  const rightCluster = makeNode("div", {
+    className: "absolute right-0 top-0 flex",
+    rect: { top: 8, bottom: 36, left: 1200, right: 1280, width: 80, height: 28 },
+  });
+  const sidebarToggleBtn = makeNode("button", {
+    attrs: { "aria-label": "Toggle Right Panel" },
+    rect: { top: 8, bottom: 36, left: 1244, right: 1276, width: 32, height: 28 },
+  });
+  rightCluster.appendChild(sidebarToggleBtn);
+
+  let titlebar = makeNode("div", {
+    className: "flex items-center container/titlebar",
+    rect: { top: 8, bottom: 40, left: 260, right: 1280, width: 1020, height: 32 },
+  });
+  let toolbar = makeNode("div", {
+    attrs: { "data-testid": "pane-titlebar-toolbar" },
+    rect: { top: 8, bottom: 36, left: 1120, right: 1240, width: 120, height: 28 },
+  });
+  titlebar.appendChild(toolbar);
+
+  let resizeCount = 0;
+  let rightClusterW = "";
+  const storage = new Map();
+  const sandbox = {
+    Event: class Event {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+    enhanceOpenUsagePopup() {},
+    refreshUsage: null,
+    window: {
+      innerWidth: 1280,
+      dispatchEvent(ev) {
+        if (ev && ev.type === "resize") resizeCount += 1;
+      },
+    },
+    document: {
+      body: {},
+      documentElement: {
+        style: {
+          getPropertyValue: (k) => (k === "--agy-right-cluster-w" ? rightClusterW : ""),
+        },
+      },
+      createElement: (tag) => makeNode(tag),
+      getElementById(id) {
+        for (const ch of rightCluster.children) {
+          if (ch.id === id) return ch;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === "button") return rightCluster.children.filter((c) => c.tagName === "BUTTON");
+        if (sel.includes("right-0")) return [rightCluster];
+        if (sel.includes("container/titlebar")) return [titlebar, toolbar];
+        return [];
+      },
+    },
+  };
+
+  vm.runInNewContext(
+    `${blockSrc}\nthis.ensureRightSidebarUsageUi = ensureRightSidebarUsageUi;\nthis.setSidebarUsageOpen = setSidebarUsageOpen;\nthis.syncUsageRightClusterClearance = syncUsageRightClusterClearance;`,
+    sandbox
+  );
+
+  // 1. Initial mount inserts Usage toggle, marks cluster unclipped, and dispatches resize.
+  sandbox.ensureRightSidebarUsageUi();
+  assert.equal(rightCluster.getAttribute("data-agy-usage-cluster"), "1");
+  assert.equal(rightCluster.children.length, 2);
+  assert.equal(rightCluster.children[0].id, "agy-sidebar-usage-toggle-btn");
+  assert.equal(rightCluster.children[1], sidebarToggleBtn);
+  assert.equal(resizeCount, 1);
+
+  // Simulate tabStrip stamping clearance after the resize event.
+  rightClusterW = "88px";
+  titlebar.setAttribute("data-agy-right-cluster-clear", "1");
+
+  // 2. Subsequent sweep with cleared titlebar records clean signature and does not spam resize.
+  sandbox.ensureRightSidebarUsageUi();
+  const afterStableCount = resizeCount;
+  sandbox.ensureRightSidebarUsageUi();
+  assert.equal(resizeCount, afterStableCount);
+
+  // 3. Opening the sidebar remounts titlebar without data-agy-right-cluster-clear="1";
+  //    ensureRightSidebarUsageUi detects the collision and dispatches resize immediately.
+  titlebar = makeNode("div", {
+    className: "flex items-center container/titlebar",
+    rect: { top: 8, bottom: 40, left: 260, right: 1280, width: 1020, height: 32 },
+  });
+  toolbar = makeNode("div", {
+    attrs: { "data-testid": "pane-titlebar-toolbar" },
+    rect: { top: 8, bottom: 36, left: 1160, right: 1278, width: 118, height: 28 },
+  });
+  titlebar.appendChild(toolbar);
+
+  sandbox.ensureRightSidebarUsageUi();
+  assert.equal(resizeCount, afterStableCount + 1);
+
+  // Repeating sweep while still uncleared does not infinite-loop.
+  sandbox.ensureRightSidebarUsageUi();
+  assert.equal(resizeCount, afterStableCount + 1);
+
+  // Once tabStrip stamps clearance again, resolving the collision does not fire an extra resize.
+  titlebar.setAttribute("data-agy-right-cluster-clear", "1");
+  sandbox.ensureRightSidebarUsageUi();
+  assert.equal(resizeCount, afterStableCount + 1);
+
+  // 4. Toggling Usage open/closed forces a clearance re-sync.
+  sandbox.setSidebarUsageOpen(true);
+  assert.equal(resizeCount, afterStableCount + 2);
 });
