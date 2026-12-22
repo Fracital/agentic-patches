@@ -3248,7 +3248,7 @@ class AccountProxyManager {
     return null;
   }
 
-  async completeGoogleOAuthCode({ state = "", sessionId = "", code = "", callbackUrl = "" } = {}) {
+  async completeGoogleOAuthCode({ state = "", sessionId = "", code = "", callbackUrl = "", httpRequestImpl = httpRequest } = {}) {
     let resolvedState = String(state || "").trim();
     let resolvedCode = String(code || "").trim();
     if (callbackUrl) {
@@ -3289,7 +3289,7 @@ class AccountProxyManager {
         grant_type: "authorization_code",
         code_verifier: session.codeVerifier,
       }).toString();
-      const tokenResp = await httpsRequest("https://oauth2.googleapis.com/token", {
+      const tokenResp = await httpRequestImpl("https://oauth2.googleapis.com/token", {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -3317,7 +3317,7 @@ class AccountProxyManager {
       }
       let email = "";
       try {
-        const uiResp = await httpsRequest("https://www.googleapis.com/oauth2/v2/userinfo", {
+        const uiResp = await httpRequestImpl("https://www.googleapis.com/oauth2/v2/userinfo", {
           method: "GET",
           headers: { Authorization: `Bearer ${tokens.access_token}` },
         });
@@ -3335,7 +3335,7 @@ class AccountProxyManager {
         ).replace(/\/+$/, "");
         let projectId = "aicode-consumers";
         try {
-          const lcaResp = await httpsRequest(`${ccUpstream}/v1internal:loadCodeAssist`, {
+          const lcaResp = await httpRequestImpl(`${ccUpstream}/v1internal:loadCodeAssist`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",

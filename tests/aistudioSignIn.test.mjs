@@ -394,3 +394,103 @@ test("startGoogleOAuthSession defaults to antigravity and persists pending sessi
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("completeGoogleOAuthCode uses httpRequest (not undefined httpsRequest) and completes aistudio OAuth", async () => {
+  const accountProxySrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../patches/antigravity/accountProxy.js"),
+    "utf8"
+  );
+  assert.doesNotMatch(accountProxySrc, /\bhttpsRequest\s*\(/);
+
+  const tmpDir = makeTempDir();
+  const prevStateDir = process.env.AGY_STATE_DIR;
+  const prevCfgDir = process.env.AGENTIC_PATCHES_CONFIG_DIR;
+  const prevCid = process.env.AGY_OAUTH_CLIENT_ID;
+  const prevCsec = process.env.AGY_OAUTH_CLIENT_SECRET;
+  process.env.AGY_STATE_DIR = tmpDir;
+  process.env.AGENTIC_PATCHES_CONFIG_DIR = tmpDir;
+  process.env.AGY_OAUTH_CLIENT_ID = "1071006060591-testfixture.apps.googleusercontent.com";
+  process.env.AGY_OAUTH_CLIENT_SECRET = "GOCSPX-testfixturesecret0000000000";
+  try {
+    const mgr = new AccountProxyManager({ mode: "auto", autoSwitch: true });
+    mgr.port = 29413;
+    const started = mgr.startGoogleOAuthSession({ purpose: "aistudio" });
+    const calls = [];
+    const fakeHttp = async (url, opts) => {
+      calls.push({ url, method: opts?.method || "GET", body: opts?.body || "" });
+      if (url === "https://oauth2.googleapis.com/token") {
+        return {
+          statusCode: 200,
+          headers: {},
+          body: Buffer.from(JSON.stringify({
+            access_token: "ya29.fake-access",
+            refresh_token: "1//fake-refresh",
+            expires_in: 3600,
+          })),
+        };
+      }
+      if (url === "https://www.googleapis.com/oauth2/v2/userinfo") {
+        return {
+          statusCode: 200,
+          headers: {},
+          body: Buffer.from(JSON.stringify({ email: "fixture@example.com" })),
+        };
+      }
+      if (url.endsWith("/v1internal:loadCodeAssist")) {
+        return {
+          statusCode: 200,
+          headers: {},
+          body: Buffer.from(JSON.stringify({ cloudaicompanionProject: "fixture-proj-123" })),
+        };
+      }
+      throw new Error(`unexpected url: ${url}`);
+    };
+    const done = await mgr.completeGoogleOAuthCode({
+      state: started.state,
+      code: "4/0fake-auth-code",
+      httpRequestImpl: fakeHttp,
+    });
+    assert.equal(done.ok, true);
+    assert.equal(done.email, "fixture@example.com");
+    assert.equal(done.backend, "daily-cloudcode-pa");
+    assert.deepEqual(
+      calls.map((c) => c.url),
+      [
+        "https://oauth2.googleapis.com/token",
+        "https://www.googleapis.com/oauth2/v2/userinfo",
+        "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+      ]
+    );
+    const saved = JSON.parse(fs.readFileSync(path.join(tmpDir, "google-oauth-sessions.json"), "utf8"));
+    assert.equal(saved[started.state].status, "complete");
+    assert.equal(saved[started.state].codeVerifier, "");
+    assert.equal(saved[started.state].clientSecret, "");
+    assert.equal(mgr.findGoogleOAuthSession({ state: started.state }).status, "complete");
+
+    // Non-2xx token exchange surfaces Google's error and error_description.
+    const startedErr = mgr.startGoogleOAuthSession({ purpose: "aistudio" });
+    await assert.rejects(
+      () =>
+        mgr.completeGoogleOAuthCode({
+          state: startedErr.state,
+          code: "4/0bad-code",
+          httpRequestImpl: async () => ({
+            statusCode: 400,
+            headers: {},
+            body: Buffer.from(JSON.stringify({ error: "invalid_grant", error_description: "Malformed auth code." })),
+          }),
+        }),
+      /HTTP 400: invalid_grant: Malformed auth code\./
+    );
+  } finally {
+    if (prevStateDir === undefined) delete process.env.AGY_STATE_DIR;
+    else process.env.AGY_STATE_DIR = prevStateDir;
+    if (prevCfgDir === undefined) delete process.env.AGENTIC_PATCHES_CONFIG_DIR;
+    else process.env.AGENTIC_PATCHES_CONFIG_DIR = prevCfgDir;
+    if (prevCid === undefined) delete process.env.AGY_OAUTH_CLIENT_ID;
+    else process.env.AGY_OAUTH_CLIENT_ID = prevCid;
+    if (prevCsec === undefined) delete process.env.AGY_OAUTH_CLIENT_SECRET;
+    else process.env.AGY_OAUTH_CLIENT_SECRET = prevCsec;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
