@@ -1202,3 +1202,84 @@ test("Freebuff pollBrowserLogin syncs fresh OAuth credentials to CLI store and s
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Freebuff 403 banned/suspended is surfaced as Suspended (not Re-sign in) and openAddAccountModal('freebuff') starts device login", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-banned-"));
+  try {
+    const storePath = path.join(dir, "freebuff-accounts.json");
+    const deviceKeyPath = path.join(dir, "freebuff-device-key.json");
+    const statePath = path.join(dir, "freebuff-state.json");
+
+    // 1. Server returns HTTP 403 with {"status":"banned"} from /api/v1/freebuff/session.
+    const bannedMgr = freebuff.createFreebuffProviderManager({
+      storePath,
+      deviceKeyPath,
+      statePath,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            status: "banned",
+            pickerCountryCode: "US",
+            countryVerified: false,
+            verificationCanChangeAccess: true,
+            verificationReason: "eligible",
+          }),
+          { status: 403, headers: { "Content-Type": "application/json" } }
+        ),
+    });
+    bannedMgr.addAccount({ apiKey: "tok-banned", userId: "u-banned", email: "banned@example.com", setActive: true });
+    await assert.rejects(() => bannedMgr.fetchUsage("", { force: true }), /banned/i);
+    const bannedAcct = bannedMgr.listAccounts().accounts[0];
+    assert.equal(bannedAcct.usage.accountSuspended, true);
+    assert.equal(bannedAcct.usage.authExpired, false);
+    assert.equal(bannedAcct.usage.suspendedReason, "banned");
+    assert.equal(bannedAcct.plan, "Suspended");
+    assert.equal(bannedAcct.usage.fiveHour.label, "Suspended");
+    assert.equal(bannedAcct.usage.weekly.label, "HTTP 403");
+
+    // 2. Server returns HTTP 403 with {"error":"account_suspended","message":"..."} -> preserves server message.
+    const suspMgr = freebuff.createFreebuffProviderManager({
+      storePath: path.join(dir, "freebuff-susp.json"),
+      deviceKeyPath: path.join(dir, "freebuff-susp-dk.json"),
+      statePath: path.join(dir, "freebuff-susp-state.json"),
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            error: "account_suspended",
+            message: "Your account has been suspended for activity that violates the Freebuff terms of service.",
+          }),
+          { status: 403, headers: { "Content-Type": "application/json" } }
+        ),
+    });
+    suspMgr.addAccount({ apiKey: "tok-susp", userId: "u-susp", email: "susp@example.com", setActive: true });
+    await assert.rejects(() => suspMgr.fetchUsage("", { force: true }), /suspended/i);
+    const suspAcct = suspMgr.listAccounts().accounts[0];
+    assert.equal(suspAcct.usage.accountSuspended, true);
+    assert.equal(suspAcct.usage.authExpired, false);
+    assert.match(suspAcct.usage.error, /terms of service/i);
+
+    // 3. Generic 403 without banned/suspended body still sets authExpired.
+    const genericMgr = freebuff.createFreebuffProviderManager({
+      storePath: path.join(dir, "freebuff-403-generic.json"),
+      deviceKeyPath: path.join(dir, "freebuff-403-dk.json"),
+      statePath: path.join(dir, "freebuff-403-state.json"),
+      fetchImpl: async () => new Response(JSON.stringify({ error: "forbidden" }), { status: 403 }),
+    });
+    genericMgr.addAccount({ apiKey: "tok-403", userId: "u-403", label: "Generic403", setActive: true });
+    await assert.rejects(() => genericMgr.fetchUsage("", { force: true }), /HTTP 403/);
+    const genericAcct = genericMgr.listAccounts().accounts[0];
+    assert.equal(genericAcct.usage.authExpired, true);
+    assert.equal(genericAcct.usage.accountSuspended, false);
+    assert.equal(genericAcct.plan, "Re-sign in");
+
+    // 4. live.js handles accountSuspended as Suspended and triggers startDeviceLogin on openAddAccountModal("freebuff").
+    const liveJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
+    assert.match(liveJs, /fbAcctUsage\?\.accountSuspended/);
+    assert.match(
+      liveJs,
+      /else if \(initialType === "freebuff"\) \{\s*collapseProviderPanels\(\);\s*freebuffBtn\.focus\(\);\s*void startDeviceLogin\("freebuff", "\/_agy\/providers\/freebuff\/accounts\/login-start", \{\}, "Freebuff"\);\s*\}/
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

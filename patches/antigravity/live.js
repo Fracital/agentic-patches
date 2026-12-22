@@ -4050,14 +4050,25 @@
       const cdEl = addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(remSec)}`);
       stampCooldownBadge(cdEl, cdUntilMs, "Cooldown ");
     }
-    if (providerId === "freebuff" && (acct?.usage?.authExpired || cachedProvidersState?.freebuff?.usage?.authExpired)) {
-      const reauthBadge = addBadge("agy-acct-badge--cooldown", "Re-sign in");
-      reauthBadge.style.cursor = "pointer";
-      reauthBadge.title = acct?.usage?.error || "Freebuff token expired; click to sign in again";
-      reauthBadge.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        if (typeof openAddAccountModal === "function") openAddAccountModal("freebuff");
-      });
+    if (providerId === "freebuff") {
+      const fbAcctUsage = acct?.usage || cachedProvidersState?.freebuff?.usage || null;
+      if (fbAcctUsage?.accountSuspended) {
+        const suspBadge = addBadge("agy-acct-badge--suspended", "Suspended");
+        suspBadge.style.cursor = "pointer";
+        suspBadge.title = fbAcctUsage.error || "Freebuff account is suspended; click to sign in with another account";
+        suspBadge.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (typeof openAddAccountModal === "function") openAddAccountModal("freebuff");
+        });
+      } else if (fbAcctUsage?.authExpired) {
+        const reauthBadge = addBadge("agy-acct-badge--cooldown", "Re-sign in");
+        reauthBadge.style.cursor = "pointer";
+        reauthBadge.title = fbAcctUsage.error || "Freebuff token expired; click to sign in again";
+        reauthBadge.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (typeof openAddAccountModal === "function") openAddAccountModal("freebuff");
+        });
+      }
     }
     meta.appendChild(badges);
     row.appendChild(meta);
@@ -4068,9 +4079,17 @@
     if (providerId === "freebuff") {
       const fbUsage = acct?.usage || cachedProvidersState?.freebuff?.usage || null;
       const fbPlanBase = String(fbUsage?.plan || acct?.plan || "Free").trim();
-      if (fbUsage?.authExpired) {
+      if (fbUsage?.accountSuspended) {
+        planEl.textContent = "Suspended";
+        planEl.title = fbUsage.error || "Freebuff account is suspended";
+      } else if (fbUsage?.authExpired) {
         planEl.textContent = "Re-sign in";
-        planEl.title = fbUsage.error || "Freebuff auth expired; re-sign in";
+        planEl.title = fbUsage.error || "Freebuff auth expired; click to sign in again";
+        planEl.style.cursor = "pointer";
+        planEl.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (typeof openAddAccountModal === "function") openAddAccountModal("freebuff");
+        });
       } else if (fbUsage?.daily) {
         planEl.textContent = `${fbPlanBase} · ${fbUsage.daily.remaining}/${fbUsage.daily.limit} FB`;
         planEl.title = `Freebuff ${fbPlanBase}: ${fbUsage.daily.remaining}/${fbUsage.daily.limit} Freebucks${fbUsage.stale ? " (cached)" : ""}`;
@@ -5665,6 +5684,10 @@
     document.body.appendChild(bd);
     if (initialType === "minimax") {
       minimaxBtn.focus();
+    } else if (initialType === "freebuff") {
+      collapseProviderPanels();
+      freebuffBtn.focus();
+      void startDeviceLogin("freebuff", "/_agy/providers/freebuff/accounts/login-start", {}, "Freebuff");
     }
   }
 
@@ -10966,32 +10989,42 @@
           const fbUsage = acct.usage || fbState?.usage || null;
           const fbPlanBase = String(fbUsage?.plan || acct.plan || "Free").trim();
           const fbLastKnownDaily = fbUsage?.lastKnownUsage?.daily || null;
-          const fbPlanLabel = fbUsage?.authExpired
-            ? "Re-sign in"
-            : fbUsage?.daily
-              ? `${fbPlanBase} · ${fbUsage.daily.remaining}/${fbUsage.daily.limit} FB`
-              : fbPlanBase;
+          const fbPlanLabel = fbUsage?.accountSuspended
+            ? "Suspended"
+            : fbUsage?.authExpired
+              ? "Re-sign in"
+              : fbUsage?.daily
+                ? `${fbPlanBase} · ${fbUsage.daily.remaining}/${fbUsage.daily.limit} FB`
+                : fbPlanBase;
           const fbStaleNote = fbUsage?.stale && fbUsage?.fetchedAtMs
             ? ` (cached ${new Date(fbUsage.fetchedAtMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`
             : "";
-          const fbDailyTitle = fbUsage?.authExpired
-            ? `${fbUsage.error || "Freebuff auth expired; re-sign in"}${fbLastKnownDaily ? ` (last known: ${fbLastKnownDaily.remaining}/${fbLastKnownDaily.limit} Freebucks)` : ""}`
-            : fbUsage?.daily
-              ? `Freebuff Daily (${fbUsage.daily.remaining}/${fbUsage.daily.limit} Freebucks)${fbStaleNote}`
-              : "Freebuff Daily";
-          const fbDailyBucket = fbUsage?.authExpired
-            ? (fbUsage.fiveHour || { remainingFraction: null, resetTime: null, label: "Re-sign in" })
-            : (fbUsage?.daily || fbUsage?.fiveHour || (fbUsage?.statusCode ? { remainingFraction: null, resetTime: null, label: `HTTP ${fbUsage.statusCode}` } : null));
-          const fbWalletBucket = fbUsage?.authExpired
+          const fbDailyTitle = fbUsage?.accountSuspended
+            ? `${fbUsage.error || "Freebuff account is suspended"}${fbLastKnownDaily ? ` (last known: ${fbLastKnownDaily.remaining}/${fbLastKnownDaily.limit} Freebucks)` : ""}`
+            : fbUsage?.authExpired
+              ? `${fbUsage.error || "Freebuff auth expired; re-sign in"}${fbLastKnownDaily ? ` (last known: ${fbLastKnownDaily.remaining}/${fbLastKnownDaily.limit} Freebucks)` : ""}`
+              : fbUsage?.daily
+                ? `Freebuff Daily (${fbUsage.daily.remaining}/${fbUsage.daily.limit} Freebucks)${fbStaleNote}`
+                : "Freebuff Daily";
+          const fbDailyBucket = fbUsage?.accountSuspended
+            ? (fbUsage.fiveHour || { remainingFraction: null, resetTime: null, label: "Suspended" })
+            : fbUsage?.authExpired
+              ? (fbUsage.fiveHour || { remainingFraction: null, resetTime: null, label: "Re-sign in" })
+              : (fbUsage?.daily || fbUsage?.fiveHour || (fbUsage?.statusCode ? { remainingFraction: null, resetTime: null, label: `HTTP ${fbUsage.statusCode}` } : null));
+          const fbWalletBucket = fbUsage?.accountSuspended || fbUsage?.authExpired
             ? (fbUsage.weekly || (fbLastKnownDaily
                 ? { remainingFraction: null, resetTime: fbLastKnownDaily.resetTime || null, label: `${fbLastKnownDaily.remaining}/${fbLastKnownDaily.limit} FB` }
-                : { remainingFraction: null, resetTime: null, label: `HTTP ${fbUsage.statusCode || 401}` }))
+                : { remainingFraction: null, resetTime: null, label: `HTTP ${fbUsage.statusCode || (fbUsage.accountSuspended ? 403 : 401)}` }))
             : (fbUsage?.weekly || (fbUsage?.wallet ? { remainingFraction: null, resetTime: fbUsage.wallet.nextBonusAt || null, label: `${fbUsage.wallet.balance ?? 0} FB` } : null));
-          const fbWalletTitle = fbUsage?.authExpired
+          const fbWalletTitle = fbUsage?.accountSuspended
             ? fbLastKnownDaily
               ? `Last known Freebuff daily balance (${fbLastKnownDaily.remaining}/${fbLastKnownDaily.limit} Freebucks)`
-              : `Freebuff auth error (HTTP ${fbUsage.statusCode || 401})`
-            : `Freebuff Wallet (${fbUsage?.wallet?.balance ?? 0} Freebucks)`;
+              : fbUsage.error || "Freebuff account suspended (HTTP 403)"
+            : fbUsage?.authExpired
+              ? fbLastKnownDaily
+                ? `Last known Freebuff daily balance (${fbLastKnownDaily.remaining}/${fbLastKnownDaily.limit} Freebucks)`
+                : `Freebuff auth error (HTTP ${fbUsage.statusCode || 401})`
+              : `Freebuff Wallet (${fbUsage?.wallet?.balance ?? 0} Freebucks)`;
           matrix.appendChild(
             buildUsageAcctRow({
               iconSvg: typeof FREEBUFF_LOGO_SVG === "string" ? FREEBUFF_LOGO_SVG : "",
@@ -11000,7 +11033,7 @@
               active: Boolean(acct.active && acct.inPool !== false),
               paused: acct.inPool === false,
               pausedLabel: "Paused",
-              suspended: false,
+              suspended: Boolean(fbUsage?.accountSuspended),
               cooldownUntilMs: Number(acct.cooldownUntilMs || 0),
               cells: [
                 buildQuotaCell(fbDailyBucket, fbDailyTitle),
@@ -11315,12 +11348,18 @@
       const cliAuthLabel = fbCli?.signedIn ? `signed in (${fbCli.email || "CLI"})` : "not signed in";
       transportBtn.title = `Route: ${fbTransport === "cli" ? "CLI Session (live credentials)" : "Direct API (fast route)"} | ${cliVerLabel}, ${cliAuthLabel}. Click to switch.`;
       const routeLabel = fbTransport === "cli" ? "CLI session" : "Direct API";
-      statusPill.textContent = fbUsage?.authExpired ? "Re-sign in" : `${enabledSet.size} on`;
-      summary.textContent = fbUsage?.authExpired
-        ? `${models.length} models (${source}; ${routeLabel}; token expired, re-sign in under Accounts)`
-        : fb?.connected
-          ? `${models.length} models (${source}; ${routeLabel}${fbUsage?.daily ? ` · ${fbUsage.daily.remaining}/${fbUsage.daily.limit} FB left` : ""})`
-          : `${models.length} models (${source}; ${routeLabel}; sign in to call)`;
+      statusPill.textContent = fbUsage?.accountSuspended
+        ? "Suspended"
+        : fbUsage?.authExpired
+          ? "Re-sign in"
+          : `${enabledSet.size} on`;
+      summary.textContent = fbUsage?.accountSuspended
+        ? `${models.length} models (${source}; ${routeLabel}; account suspended)`
+        : fbUsage?.authExpired
+          ? `${models.length} models (${source}; ${routeLabel}; token expired, re-sign in under Accounts)`
+          : fb?.connected
+            ? `${models.length} models (${source}; ${routeLabel}${fbUsage?.daily ? ` · ${fbUsage.daily.remaining}/${fbUsage.daily.limit} FB left` : ""})`
+            : `${models.length} models (${source}; ${routeLabel}; sign in to call)`;
 
       const q = String(filterQuery || "").trim().toLowerCase();
       const filtered = q

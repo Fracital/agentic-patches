@@ -873,9 +873,19 @@ function createFreebuffProviderManager({
     }
     try {
       const usage = await fetchUsage(acct.id, { force: true, allowCliFallback: false });
-      if (usage && !usage.authExpired) {
+      if (usage && !usage.authExpired && !usage.accountSuspended) {
         syncAccountToCliCredentials(acct);
         return { ok: true, direction: "harness->cli", state: listAccounts() };
+      }
+      if (usage?.accountSuspended) {
+        return {
+          ok: false,
+          direction: "none",
+          error: usage.error || "Freebuff account is suspended.",
+          statusCode: usage.statusCode || 403,
+          accountSuspended: true,
+          state: listAccounts(),
+        };
       }
     } catch (err) {
       return {
@@ -1016,6 +1026,32 @@ function createFreebuffProviderManager({
     return acct ? usageCacheByAccount.get(acct.id) || null : null;
   }
 
+  function parseFreebuffSuspendedError(statusCode, rawText) {
+    if (statusCode !== 403) return null;
+    let parsed = null;
+    try {
+      parsed = rawText ? JSON.parse(rawText) : null;
+    } catch {}
+    const statusStr = String(parsed?.status || "").trim().toLowerCase();
+    const errStr = String(parsed?.error || "").trim().toLowerCase();
+    const msgStr = String(parsed?.message || "").trim();
+    const isSuspended =
+      statusStr === "banned" ||
+      statusStr === "suspended" ||
+      errStr === "account_suspended" ||
+      errStr === "banned" ||
+      /\b(account\s+has\s+been\s+suspended|account_suspended|banned)\b/i.test(msgStr);
+    if (!isSuspended) return null;
+    return {
+      status: statusStr || errStr || "suspended",
+      message:
+        msgStr ||
+        (statusStr === "banned"
+          ? "Freebuff account is banned (HTTP 403). Re-signing in with the same account will not clear it."
+          : "Freebuff account is suspended (HTTP 403)."),
+    };
+  }
+
   async function fetchUsage(accountId = "", { force = false, allowCliFallback = true, accountOverride = null } = {}) {
     const acct = accountOverride || getRawAccount(accountId);
     if (!acct) return null;
@@ -1037,8 +1073,10 @@ function createFreebuffProviderManager({
     });
     if (!resp.ok) {
       const text = await resp.text().catch(() => "");
-      const authExpired = resp.status === 401 || resp.status === 403;
-      if (authExpired && allowCliFallback) {
+      const suspendedInfo = parseFreebuffSuspendedError(resp.status, text);
+      const accountSuspended = Boolean(suspendedInfo);
+      const authExpired = !accountSuspended && (resp.status === 401 || resp.status === 403);
+      if ((authExpired || accountSuspended) && allowCliFallback) {
         const cliAcct = getLiveCliAccount();
         if (cliAcct && cliAcct.apiKey && cliAcct.apiKey !== acct.apiKey) {
           const fallbackUsage = await fetchUsage(cliAcct.id, {
@@ -1046,7 +1084,7 @@ function createFreebuffProviderManager({
             allowCliFallback: false,
             accountOverride: cliAcct,
           }).catch(() => null);
-          if (fallbackUsage && !fallbackUsage.authExpired) {
+          if (fallbackUsage && !fallbackUsage.authExpired && !fallbackUsage.accountSuspended) {
             usageCacheByAccount.set(acct.id, { ...fallbackUsage, viaCliFallback: true });
             lastGoodUsageByAccount.set(acct.id, { ...fallbackUsage, viaCliFallback: true });
             savePersistedState();
@@ -1054,15 +1092,16 @@ function createFreebuffProviderManager({
           }
         }
       }
-      const errMsg = `Freebuff usage fetch failed (HTTP ${resp.status})`;
+      const errMsg = accountSuspended ? suspendedInfo.message : `Freebuff usage fetch failed (HTTP ${resp.status})`;
       const lastKnown = lastGoodUsageByAccount.get(acct.id) || null;
       const attemptMs = now();
-      if (authExpired) {
+      if (accountSuspended || authExpired) {
+        const statusLabel = accountSuspended ? "Suspended" : "Re-sign in";
         usageCacheByAccount.set(acct.id, {
           fetchedAtMs: attemptMs,
           status: "error",
           accessTier: lastKnown?.accessTier || "",
-          plan: "Re-sign in",
+          plan: statusLabel,
           balance: lastKnown?.balance ?? null,
           daily: null,
           wallet: lastKnown?.wallet || null,
@@ -1073,7 +1112,7 @@ function createFreebuffProviderManager({
           fiveHour: {
             remainingFraction: null,
             resetTime: null,
-            label: "Re-sign in",
+            label: statusLabel,
           },
           weekly: lastKnown?.daily
             ? {
@@ -1089,7 +1128,9 @@ function createFreebuffProviderManager({
           lastKnownUsage: lastKnown,
           error: errMsg,
           statusCode: resp.status,
-          authExpired: true,
+          authExpired,
+          accountSuspended,
+          ...(accountSuspended ? { suspendedReason: suspendedInfo.status } : {}),
           usageError: errMsg,
         });
       } else if (lastKnown) {
