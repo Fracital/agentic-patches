@@ -187,13 +187,14 @@ test("delegated sidebar click handler resets custom view for dynamically added A
   assert.deepEqual(calls, ["Agents", "Customizations"]);
 });
 
-test("Settings Accounts .agy-acct-list disables overflow trapping and overscroll contain", () => {
+test("Settings Accounts .agy-acct-list uses bounded scroll container with overscroll contain", () => {
   const css = fs.readFileSync(LIVE_CSS_PATH, "utf8");
   const match = css.match(/#agy-settings-accounts-view\s+\.agy-acct-list\s*\{([^}]*)\}/);
   assert.ok(match, "#agy-settings-accounts-view .agy-acct-list rule must exist");
   const block = match[1];
-  assert.match(block, /overflow:\s*visible\s*;/);
-  assert.match(block, /overscroll-behavior:\s*auto\s*;/);
+  assert.match(block, /overflow-y:\s*auto\s*;/);
+  assert.match(block, /overscroll-behavior:\s*contain\s*;/);
+  assert.doesNotMatch(block, /max-height:\s*none\s*;/);
 });
 
 test("System Prompts mounts under Models & Usage even when personaMod is off", () => {
