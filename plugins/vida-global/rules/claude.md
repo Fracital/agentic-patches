@@ -98,7 +98,7 @@ the start, and a `github2` remote found anywhere is switched on sight
 
 ## holyWisp MCP (holywisp-mcp)
 
-**Use `holywisp-mcp` (`hw_*`) or the `holywisp` CLI first** for deploys, edge services/sites/domains/cloaks, `/etc/holywisp/` configs, logs, Cloudflare DNS/Workers/Pages/tunnel cutovers, `pm.eli.gift` packages, Holt filter checks, local dev servers, and git worktrees instead of raw SSH, manual `systemctl`, `scp`/`rsync`, or `wrangler`. To call a lazy MCP tool in Antigravity, read `/home/dev/.gemini/antigravity/mcp/holywisp-mcp/instructions.md` or `<toolName>.json`, then call `call_mcp_tool(ServerName="holywisp-mcp", ToolName="<hw_tool>", Arguments={...})`. The `holywisp-ops` skill holds the full 59-tool cheat sheet.
+**Use `holywisp-mcp` (`hw_*`) or the `holywisp` CLI first** for deploys, edge services/sites/domains/cloaks, `/etc/holywisp/` configs, logs, Cloudflare DNS/Workers/Pages/tunnel cutovers, `pm.eli.gift` packages, Holt filter checks, local dev servers, and git worktrees instead of raw SSH, manual `systemctl`, `scp`/`rsync`, or `wrangler`. To call a lazy MCP tool in Antigravity, read `/home/dev/.gemini/antigravity/mcp/holywisp-mcp/instructions.md` or `<toolName>.json`, then call `call_mcp_tool(ServerName="holywisp-mcp", ToolName="<hw_tool>", Arguments={...})`. The `holywisp-ops` skill holds the full 61-tool cheat sheet.
 
 `holywisp-mcp` (`/home/dev/src/holyWisp/mcp/server.mjs`, symlinked at
 `/home/dev/.local/bin/holywisp-mcp`, or `holywisp mcp`) is registered in
@@ -142,6 +142,13 @@ configs safely, and pull service logs.
     `attacks-errors-*.log`, edge journald) and MCP job/audit logs auto-prune after
     7 days.
 - Single-call builds, tests, deploys, and callbacks:
+  - `hw_verify`: runs local `format -> lint -> prose/changelog -> typecheck -> build -> test`
+    in order. Uses `@sysce/estrogen` (`fmt`, `lint`, `tidy`, `check`) when
+    available and falls back to repo npm or make scripts until ready.
+  - `hw_ship`: runs `hw_verify` as a hard local gate first (aborts before deploy
+    on failure), then runs `hw_deploy` (skips duplicate build if `verify` already
+    built), syncs and restarts `stomp-remote-worker.service` on `edge` for
+    `powermouse`, runs `hw_edge_reload`, and probes live health URLs.
   - `hw_deploy`: runs `preflight -> build -> test -> config-check -> backup .prev & swap/rsync -> HTTP verify`
     for `holywisp`, `powermouse` (`libstomp_edge.so`), `vibeos`, `fracital`,
     `cloaks-fracital`, `kewl`, `holt`, `fg`, `wispbaby`, and `abstractv2`. Emits
@@ -252,9 +259,12 @@ Prove every change works on this box first and deploy last. Never deploy, push,
 or restart a running service or remote host first and check whether it works
 afterward.
 
-- Run local checks first: tests, linters, typechecks, and syntax checks for the
-  touched repo (for example `npm test`, `cargo test`, `node --test`, `pytest`,
-  `hw_test`, or the repo's CI commands).
+- Run local checks first: prefer `hw_verify` (single-call format, lint,
+  prose/changelog, typecheck, build, and tests, auto-using `@sysce/estrogen`
+  when available) or the touched repo's own commands (`npm test`, `cargo test`,
+  `node --test`, `pytest`, `hw_test`, or CI commands). Use `hw_ship` to gate
+  deploy, `stomp-remote-worker.service` sync/restart (for `powermouse`),
+  `hw_edge_reload`, and live health probes behind `hw_verify`.
 - Build locally and confirm exit code 0 before moving any artifact. For configs
   and templates, render and validate locally (`hw_config_test`,
   `ansible-playbook --syntax-check`, or template rendering) before applying.
