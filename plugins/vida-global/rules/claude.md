@@ -56,8 +56,9 @@ Every session:
   rotated rounds and record the load. Heavy load tests run on devbox too.
   A second Ryzen 9 7950X takes benchmarks too: `ssh host-bench` reaches my
   desktop `host` (Fedora 44) as the account `dev` (set up 2026-12-10). It has
-  28 threads (`1-7,9-15,17-23,25-31`), MemoryHigh 12G and MemoryMax 16G with
-  no swap, so keep a run there under 12G; past 16G it is OOM-killed. Use it to
+  28 threads (`1-7,9-15,17-23,25-31`), MemoryHigh 36G and MemoryMax 44G with
+  no swap (TasksMax 8192), so keep a run there under 36G; past 44G it is
+  OOM-killed. Use it to
   put client and server on separate machines, or to run a benchmark beside
   one on devbox. It is my daily desktop and not isolated either: same paired,
   rotated rounds, and record the load. It uses none of devbox's resources, so
