@@ -125,18 +125,8 @@ function createLogoHarness() {
         NEMOTRON_LOGO_DATA_URI,
         MIMO_LOGO_SVG,
         MIMO_LOGO_DATA_URI,
-        SUBQ_LOGO_SVG,
-        SUBQ_LOGO_DATA_URI,
-        PICKLE_LOGO_SVG,
-        PICKLE_LOGO_DATA_URI,
         HUNYUAN_LOGO_SVG,
         HUNYUAN_LOGO_DATA_URI,
-        MUSE_LOGO_SVG,
-        MUSE_LOGO_DATA_URI,
-        FLINT_LOGO_SVG,
-        FLINT_LOGO_DATA_URI,
-        ICEMAN_LOGO_SVG,
-        ICEMAN_LOGO_DATA_URI,
         KIMI_LOGO_SVG,
         KIMI_LOGO_DATA_URI,
         LLAMA_LOGO_SVG,
@@ -175,12 +165,7 @@ test("all model families have distinct, explicit-color SVG data URIs", () => {
     ["mistral", api.MISTRAL_LOGO_SVG, api.MISTRAL_LOGO_DATA_URI],
     ["nemotron", api.NEMOTRON_LOGO_SVG, api.NEMOTRON_LOGO_DATA_URI],
     ["mimo", api.MIMO_LOGO_SVG, api.MIMO_LOGO_DATA_URI],
-    ["subq", api.SUBQ_LOGO_SVG, api.SUBQ_LOGO_DATA_URI],
-    ["pickle", api.PICKLE_LOGO_SVG, api.PICKLE_LOGO_DATA_URI],
     ["hunyuan", api.HUNYUAN_LOGO_SVG, api.HUNYUAN_LOGO_DATA_URI],
-    ["muse", api.MUSE_LOGO_SVG, api.MUSE_LOGO_DATA_URI],
-    ["flint", api.FLINT_LOGO_SVG, api.FLINT_LOGO_DATA_URI],
-    ["iceman", api.ICEMAN_LOGO_SVG, api.ICEMAN_LOGO_DATA_URI],
     ["kimi", api.KIMI_LOGO_SVG, api.KIMI_LOGO_DATA_URI],
     ["llama", api.LLAMA_LOGO_SVG, api.LLAMA_LOGO_DATA_URI],
     ["grok", api.GROK_LOGO_SVG, api.GROK_LOGO_DATA_URI],
@@ -225,12 +210,12 @@ test("resolveModelFamily and pickModelLogoSvg map Kali, DeepSeek, MiniMax, Gemin
     ["opencode", "nemotron-3.5-super-vl-free", "nemotron", api.NEMOTRON_LOGO_SVG],
     ["opencode", "nemotron-3.5-lightning-free", "nemotron", api.NEMOTRON_LOGO_SVG],
     ["opencode", "mimo-v2.6-flash-free", "mimo", api.MIMO_LOGO_SVG],
-    ["opencode", "subq-savant-1.4-free", "subq", api.SUBQ_LOGO_SVG],
-    ["opencode", "big-pickle", "pickle", api.PICKLE_LOGO_SVG],
+    ["opencode", "subq-savant-1.4-free", "opencode", api.OPENCODE_LOGO_SVG],
+    ["opencode", "big-pickle", "opencode", api.OPENCODE_LOGO_SVG],
     ["opencode", "hy4-flash-free", "hunyuan", api.HUNYUAN_LOGO_SVG],
-    ["opencode", "muse-ember-1.1-free", "muse", api.MUSE_LOGO_SVG],
-    ["opencode", "flint-v1.1-free", "flint", api.FLINT_LOGO_SVG],
-    ["opencode", "iceman-free", "iceman", api.ICEMAN_LOGO_SVG],
+    ["opencode", "muse-ember-1.1-free", "opencode", api.OPENCODE_LOGO_SVG],
+    ["opencode", "flint-v1.1-free", "opencode", api.OPENCODE_LOGO_SVG],
+    ["opencode", "iceman-free", "opencode", api.OPENCODE_LOGO_SVG],
     ["freebuff", "crof/kimi-k3-eco", "kimi", api.KIMI_LOGO_SVG],
     ["opencode", "llama-3.3-70b", "llama", api.LLAMA_LOGO_SVG],
     ["opencode", "grok-4", "grok", api.GROK_LOGO_SVG],
@@ -275,12 +260,12 @@ test("resolvePersonaDisplayInfo returns matching family icon across raw, persona
   assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:nemotron-3.5-super-vl-free").logoDataUri, api.NEMOTRON_LOGO_DATA_URI);
   assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:nemotron-3.5-super-vl-free").kind, "nemotron");
   assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:mimo-v2.6-flash-free").logoDataUri, api.MIMO_LOGO_DATA_URI);
-  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:subq-savant-1.4-free").logoDataUri, api.SUBQ_LOGO_DATA_URI);
-  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:big-pickle").logoDataUri, api.PICKLE_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:subq-savant-1.4-free").logoDataUri, api.OPENCODE_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:big-pickle").logoDataUri, api.OPENCODE_LOGO_DATA_URI);
   assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:hy4-flash-free").logoDataUri, api.HUNYUAN_LOGO_DATA_URI);
-  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:muse-ember-1.1-free").logoDataUri, api.MUSE_LOGO_DATA_URI);
-  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:flint-v1.1-free").logoDataUri, api.FLINT_LOGO_DATA_URI);
-  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:iceman-free").logoDataUri, api.ICEMAN_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:muse-ember-1.1-free").logoDataUri, api.OPENCODE_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:flint-v1.1-free").logoDataUri, api.OPENCODE_LOGO_DATA_URI);
+  assert.equal(api.resolvePersonaDisplayInfo(state, "raw@opencode:iceman-free").logoDataUri, api.OPENCODE_LOGO_DATA_URI);
   assert.equal(api.resolvePersonaDisplayInfo(state, "raw@freebuff:crof/kimi-k3-eco").logoDataUri, api.KIMI_LOGO_DATA_URI);
   assert.equal(api.resolvePersonaDisplayInfo(state, "gemini-3-neon-medium").logoDataUri, api.GEMINI_LOGO_DATA_URI);
   assert.equal(api.resolvePersonaDisplayInfo(state, "DeepSeek-Flash").logoDataUri, api.DEEPSEEK_LOGO_DATA_URI);
@@ -885,4 +870,123 @@ test("AI Studio follows native empty-model skip in providerGroups and opens sign
     /else if \(initialType === "aistudio"\) \{\s*collapseProviderPanels\(\);\s*aistudioBtn\.focus\(\);\s*aistudioPanel\.style\.display = "flex";\s*void launchAiStudioBrowserFlow\(\);\s*\}/,
     "openAddAccountModal('aistudio') must expand the AI Studio panel and invoke launchAiStudioBrowserFlow"
   );
+});
+
+test("OpenCode provider family row renders active model vendor logo and submenu renders per-model logos", () => {
+  const logoApi = createLogoHarness();
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      className: "",
+      textContent: "",
+      innerHTML: "",
+      type: "",
+      style: { cssText: "", maxHeight: "", zIndex: "" },
+      children: [],
+      isConnected: true,
+      parentElement: null,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(child) {
+        child.parentElement = el;
+        el.children.push(child);
+        return child;
+      },
+      remove() {
+        el.isConnected = false;
+        if (el.parentElement) {
+          el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+        }
+      },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      removeEventListener(ev, fn) {
+        const arr = listeners.get(ev);
+        if (arr) listeners.set(ev, arr.filter((f) => f !== fn));
+      },
+      dispatchEvent(ev) {
+        const arr = listeners.get(ev.type) || [];
+        for (const fn of arr) fn(ev);
+      },
+    };
+    return el;
+  };
+
+  const startIdx = LIVE_SRC.indexOf("      const formatProviderModelLabel = (providerId, m) => {");
+  const endIdx = LIVE_SRC.indexOf("      if (catalog.length > 0) {", startIdx);
+  const snippet = LIVE_SRC.slice(startIdx, endIdx);
+
+  const body = makeEl("body");
+  const pop = makeEl("div");
+  body.appendChild(pop);
+  const optionCalls = [];
+  const ctx = vm.createContext({
+    document: { body, createElement: makeEl, addEventListener() {}, removeEventListener() {} },
+    KeyboardEvent: class { constructor(type, opts = {}) { this.type = type; Object.assign(this, opts); } },
+    Date,
+    Array,
+    String,
+    Object,
+    console,
+    activeKaliFlyout: null,
+    highlightPersonaRows: true,
+    activeVariant: "raw@opencode:nemotron-3.5-super-vl-free",
+    isOrchestratorSubmenu: false,
+    cachedPersonaState: {},
+    CHECK_ICON_SVG: "<svg data-check></svg>",
+    RIGHT_CHEVRON_SVG: "<svg data-chev></svg>",
+    OPENCODE_LOGO_SVG: logoApi.OPENCODE_LOGO_SVG,
+    pop,
+    uniqueLogoSvg: (s) => s,
+    pickModelLogoSvg: logoApi.pickModelLogoSvg,
+    humanizeModelId: (_pid, id) => id,
+    closeAllModelFlyouts() {
+      if (ctx.activeKaliFlyout?.el?.isConnected) ctx.activeKaliFlyout.el.remove();
+      ctx.activeKaliFlyout = null;
+    },
+    clearKaliFlyoutCloseTimer() {},
+    clearEffortFlyoutCloseTimer() {},
+    scheduleCloseKaliFlyout() {},
+    positionEffortFlyout() {},
+    attachFlyoutLeaveGuards: () => () => {},
+    getActiveThinkingLevel: () => "medium",
+    savePersonaConfigPatch: async () => {},
+    openAddAccountModal: () => {},
+    syncComposerModelTriggerLabel() {},
+    clickOrchestratorSelectFallback() {},
+    clickNonOrchestratorSelectFallback() {},
+    buildOptionRow(targetId, label, isActive, logoSvg) {
+      optionCalls.push({ targetId, label, isActive, logoSvg });
+      const b = makeEl("button");
+      b.setAttribute("role", "menuitem");
+      b.innerHTML = logoSvg;
+      return b;
+    },
+  });
+
+  const api = vm.runInContext(
+    `(() => {\n${snippet}\nreturn { buildProviderFamilyRow };\n})()`,
+    ctx
+  );
+
+  const models = [
+    { id: "nemotron-3.5-super-vl-free", label: "Nemotron 3.5 Super VL Free" },
+    { id: "mimo-v2.6-flash-free", label: "MiMo v2.6 Flash Free" },
+    { id: "hy4-flash-free", label: "HY4 Flash Free" },
+    { id: "big-pickle", label: "Big Pickle" },
+  ];
+  const row = api.buildProviderFamilyRow("opencode", "OpenCode", models, logoApi.OPENCODE_LOGO_SVG);
+  assert.match(row.children[0].children[0].innerHTML, /data-agy-model-logo="nemotron"/);
+
+  row.dispatchEvent({ type: "mouseenter" });
+  assert.equal(optionCalls.length, 4);
+  assert.match(optionCalls[0].logoSvg, /data-agy-model-logo="nemotron"/);
+  assert.match(optionCalls[1].logoSvg, /data-agy-model-logo="mimo"/);
+  assert.match(optionCalls[2].logoSvg, /data-agy-model-logo="hunyuan"/);
+  assert.match(optionCalls[3].logoSvg, /data-agy-model-logo="opencode"/);
 });

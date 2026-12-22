@@ -8101,11 +8101,8 @@
     '<path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z" fill="url(#agy-ais-g)"/>' +
     "</svg>";
 
-  const OPENCODE_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="opencode" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-opencode-logo" style="display:block;width:14px;height:14px;color:#8b5cf6;">' +
-    '<rect x="3" y="3" width="18" height="18" rx="4" stroke="#8b5cf6" stroke-width="2"/>' +
-    '<rect x="8.5" y="8.5" width="7" height="7" rx="1" fill="#8b5cf6"/>' +
-    "</svg>";
+const OPENCODE_LOGO_SVG =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" data-icon=\"\" data-agy-model-logo=\"opencode\" aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"#8b5cf6\" fill-rule=\"evenodd\" class=\"shrink-0 select-none agy-opencode-logo\" style=\"display:block;width:14px;height:14px;color:#8b5cf6;\"><path d=\"M16 6H8v12h8V6zm4 16H4V2h16v20z\"></path></svg>";
 
   const OPENAI_LOGO_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="chatgpt" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="#10a37f" class="shrink-0 select-none agy-openai-logo" style="display:block;width:14px;height:14px;color:#10a37f;">' +
@@ -8118,112 +8115,40 @@
     "</svg>";
 
   const QWEN_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="qwen" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-qwen-logo" style="display:block;width:14px;height:14px;color:#7c5cff;">' +
-    '<path d="M12 2.5L20 7.1v9.8L12 21.5 4 16.9V7.1L12 2.5z" stroke="#7c5cff" stroke-width="2" stroke-linejoin="round"/>' +
-    '<path d="M12 7.5a4.5 4.5 0 1 0 3.2 7.7l1.8 1.8" stroke="#7c5cff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
-    "</svg>";
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" data-icon=\"\" data-agy-model-logo=\"qwen\" aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" class=\"shrink-0 select-none agy-qwen-logo\" style=\"display:block;width:14px;height:14px;color:#082dff;\"><path d=\"M19.713 2.825h-5.907c0-.251-.066-.503-.196-.728L12.819.728A1.46 1.46 0 0 0 11.559 0h-1.58c-.52 0-1 .275-1.26.728l-2.42 4.19a1.45 1.45 0 0 0 0 1.453l.791 1.37c.26.448.74.727 1.26.727h11.36c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-.79-1.37a1.46 1.46 0 0 0-1.26-.728zM.195 9.905l2.951 5.115a1.46 1.46 0 0 0-.531.531l-.791 1.37a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h4.84c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451L5.086 7.083a1.46 1.46 0 0 0-1.26-.728h-1.58c-.52 0-1 .276-1.26.728l-.79 1.37a1.45 1.45 0 0 0 0 1.452m15.888 13.367 2.951-5.115c.217.125.469.196.728.196h1.582c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-2.42-4.191a1.46 1.46 0 0 0-1.259-.728h-1.582c-.52 0-1 .276-1.259.728l-5.678 9.838a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h1.582c.52 0 1-.275 1.26-.728z\" fill=\"#082dff\"></path></svg>";
 
   const GLM_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="glm" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-glm-logo" style="display:block;width:14px;height:14px;color:#3b82f6;">' +
-    '<rect x="2.5" y="2.5" width="19" height="19" rx="5" fill="#3b82f6"/>' +
-    '<path d="M7.5 8h9L8 16h8.5" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
-    "</svg>";
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" data-icon=\"\" data-agy-model-logo=\"glm\" aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" class=\"shrink-0 select-none agy-glm-logo\" style=\"display:block;width:14px;height:14px;color:#3859ff;\"><defs><linearGradient id=\"agy-chatglm-g\" x1=\"-18.756%\" x2=\"70.894%\" y1=\"49.371%\" y2=\"90.944%\"><stop offset=\"0%\" stop-color=\"#504AF4\"></stop><stop offset=\"100%\" stop-color=\"#3485FF\"></stop></linearGradient></defs><path d=\"M9.917 2c4.906 0 10.178 3.947 8.93 10.58-.014.07-.037.14-.057.21l-.003-.277c-.083-3-1.534-8.934-8.87-8.934-3.393 0-8.137 3.054-7.93 8.158-.04 4.778 3.555 8.4 7.95 8.332l.073-.001c1.2-.033 2.763-.429 3.1-1.657.063-.031.26.534.268.598.048.256.112.369.192.34.981-.348 2.286-1.222 1.952-2.38-.176-.61-1.775-.147-1.921-.347.418-.979 2.234-.926 3.153-.716.443.102.657.38 1.012.442.29.052.981-.2.96.242-1.5 3.042-4.893 5.41-8.808 5.41C3.654 22 0 16.574 0 11.737 0 5.947 4.959 2 9.917 2zM9.9 5.3c.484 0 1.125.225 1.38.585 3.669.145 4.313 2.686 4.694 5.444.255 1.838.315 2.3.182 1.387l.083.59c.068.448.554.737.982.516.144-.075.254-.231.328-.47a.2.2 0 01.258-.13l.625.22a.2.2 0 01.124.238 2.172 2.172 0 01-.51.92c-.878.917-2.757.664-3.08-.62-.14-.554-.055-.626-.345-1.242-.292-.621-1.238-.709-1.69-.295-.345.315-.407.805-.406 1.282L12.6 15.9a.9.9 0 01-.9.9h-1.4a.9.9 0 01-.9-.9v-.65a1.15 1.15 0 10-2.3 0v.65a.9.9 0 01-.9.9H4.8a.9.9 0 01-.9-.9l.035-3.239c.012-1.884.356-3.658 2.47-4.134.2-.045.252.13.29.342.025.154.043.252.053.294.701 3.058 1.75 4.299 3.144 3.722l.66-.331.254-.13c.158-.082.25-.131.276-.15.012-.01-.165-.206-.407-.464l-1.012-1.067a8.925 8.925 0 01-.199-.216c-.047-.034-.116.068-.208.306-.074.157-.251.252-.272.326-.013.058.108.298.362.72.164.288.22.508-.31.343-1.04-.8-1.518-2.273-1.684-3.725-.004-.035-.162-1.913-.162-1.913a1.2 1.2 0 011.113-1.281L9.9 5.3zm12.994 8.68c.037.697-.403.704-1.213.591l-1.783-.276c-.265-.053-.385-.099-.313-.147.47-.315 3.268-.93 3.31-.168zm-.915-.083l-.926.042c-.85.077-1.452.24.338.336l.103.003c.815.012 1.264-.359.485-.381zm1.667-3.601h.01c.79.398.067 1.03-.65 1.393-.14.07-.491.176-1.052.315-.241.04-.457.092-.333.16l.01.005c1.952.958-3.123 1.534-2.495 1.285l.38-.148c.68-.266 1.614-.682 1.666-1.337.038-.48 1.253-.442 1.493-.968.048-.106 0-.236-.144-.389-.05-.047-.094-.094-.107-.148-.073-.305.7-.431 1.222-.168zm-2.568-.474c-.135 1.198-2.479 4.192-1.949 2.863l.017-.042c.298-.717.376-2.221 1.337-3.221.25-.26.636.035.595.4zm-7.976-.253c.02-.694 1.002-.968 1.346-.347.01-1.274-1.941-.768-1.346.347z\" fill=\"url(#agy-chatglm-g)\" fill-rule=\"evenodd\"></path></svg>";
 
   const MISTRAL_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="mistral" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-mistral-logo" style="display:block;width:14px;height:14px;color:#f57c20;">' +
-    '<path d="M3 5h4v4h3v4h4V9h3V5h4v14h-4v-6h-3v3h-4v-3H7v6H3V5z" fill="#f57c20"/>' +
-    "</svg>";
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" data-icon=\"\" data-agy-model-logo=\"mistral\" aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" class=\"shrink-0 select-none agy-mistral-logo\" style=\"display:block;width:14px;height:14px;color:#ff8205;\"><path d=\"M3.428 3.4h3.429v3.428H3.428V3.4zm13.714 0h3.43v3.428h-3.43V3.4z\" fill=\"#FFD800\"></path><path d=\"M3.428 6.828h6.857v3.429H3.429V6.828zm10.286 0h6.857v3.429h-6.857V6.828z\" fill=\"#FFAF00\"></path><path d=\"M3.428 10.258h17.144v3.428H3.428v-3.428z\" fill=\"#FF8205\"></path><path d=\"M3.428 13.686h3.429v3.428H3.428v-3.428zm6.858 0h3.429v3.428h-3.429v-3.428zm6.856 0h3.43v3.428h-3.43v-3.428z\" fill=\"#FA500F\"></path><path d=\"M0 17.114h10.286v3.429H0v-3.429zm13.714 0H24v3.429H13.714v-3.429z\" fill=\"#E10500\"></path></svg>";
 
   const NEMOTRON_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="nemotron" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-nemotron-logo" style="display:block;width:14px;height:14px;color:#76b900;">' +
-    '<rect x="2" y="2" width="20" height="20" rx="4.5" fill="#76b900"/>' +
-    '<path d="M5.5 12c1.8-3 4.2-4.5 6.8-4.5 2.5 0 4.4 1.3 5.2 3.2-.8.1-1.5.5-2.1 1-.6-1.3-1.8-2.1-3.1-2.1-1.8 0-3.2 1.1-4.1 2.4.9 1.3 2.3 2.4 4.1 2.4 1.4 0 2.6-.9 3.2-2.2.7-.4 1.4-.6 2.1-.6-.8 2.8-2.8 4.9-5.3 4.9-2.6 0-5-1.5-6.8-4.5z" fill="#ffffff"/>' +
-    '<circle cx="12.2" cy="12" r="1.7" fill="#76b900"/>' +
-    "</svg>";
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" data-icon=\"\" data-agy-model-logo=\"nemotron\" aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" class=\"shrink-0 select-none agy-nemotron-logo\" style=\"display:block;width:14px;height:14px;color:#74b71b;\"><path d=\"M10.212 8.976V7.62c.127-.01.256-.017.388-.021 3.596-.117 5.957 3.184 5.957 3.184s-2.548 3.647-5.282 3.647a3.227 3.227 0 01-1.063-.175v-4.109c1.4.174 1.681.812 2.523 2.258l1.873-1.627a4.905 4.905 0 00-3.67-1.846 6.594 6.594 0 00-.729.044m0-4.476v2.025c.13-.01.259-.019.388-.024 5.002-.174 8.261 4.226 8.261 4.226s-3.743 4.69-7.643 4.69c-.338 0-.675-.031-1.007-.092v1.25c.278.038.558.057.838.057 3.629 0 6.253-1.91 8.794-4.169.421.347 2.146 1.193 2.501 1.564-2.416 2.083-8.048 3.763-11.24 3.763-.308 0-.603-.02-.894-.048V19.5H24v-15H10.21zm0 9.756v1.068c-3.356-.616-4.287-4.21-4.287-4.21a7.173 7.173 0 014.287-2.138v1.172h-.005a3.182 3.182 0 00-2.502 1.178s.615 2.276 2.507 2.931m-5.961-3.3c1.436-1.935 3.604-3.148 5.961-3.336V6.523C5.81 6.887 2 10.723 2 10.723s2.158 6.427 8.21 7.015v-1.166C5.77 16 4.25 10.958 4.25 10.958h-.002z\" fill=\"#74B71B\" fill-rule=\"nonzero\"></path></svg>";
 
   const MIMO_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="mimo" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-mimo-logo" style="display:block;width:14px;height:14px;color:#ff6900;">' +
-    '<rect x="2" y="2" width="20" height="20" rx="5.5" fill="#ff6900"/>' +
-    '<path d="M6.2 16.2V9.8c0-.9.7-1.6 1.6-1.6h4.2c1.7 0 3 1.3 3 3v5h-2.1v-4.9c0-.5-.4-.9-.9-.9H8.3v5.8H6.2zm3.3 0v-4h1.9v4H9.5zm6.5 0V8.2h2v8h-2z" fill="#ffffff"/>' +
-    "</svg>";
-
-  const SUBQ_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="subq" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-subq-logo" style="display:block;width:14px;height:14px;color:#06b6d4;">' +
-    '<circle cx="11.5" cy="11.5" r="7.2" stroke="#06b6d4" stroke-width="2.4"/>' +
-    '<circle cx="11.5" cy="11.5" r="2.3" fill="#22d3ee"/>' +
-    '<path d="M14.5 14.5L20 20" stroke="#06b6d4" stroke-width="2.6" stroke-linecap="round"/>' +
-    "</svg>";
-
-  const PICKLE_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="pickle" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-pickle-logo" style="display:block;width:14px;height:14px;color:#65a30d;">' +
-    '<path d="M17.8 3.6c1.9 1.6 2 4.9.1 8.4-1.9 3.5-5.3 7.2-8.8 8.4-1.8.6-3.6.2-4.6-.9-1.1-1.2-1.1-3.1-.3-4.9 1.3-3.1 4.4-6.9 7.8-9.3 2.2-1.6 4.3-2.9 5.8-1.7z" fill="#65a30d" stroke="#365314" stroke-width="1.3"/>' +
-    '<circle cx="14.2" cy="8.2" r="1.1" fill="#bef264"/>' +
-    '<circle cx="10.4" cy="12.2" r="1.1" fill="#bef264"/>' +
-    '<circle cx="7.4" cy="16.1" r="1" fill="#bef264"/>' +
-    "</svg>";
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" data-icon=\"\" data-agy-model-logo=\"mimo\" aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"#FF6900\" class=\"shrink-0 select-none agy-mimo-logo\" style=\"display:block;width:14px;height:14px;color:#ff6900;\"><path d=\"M12 0C8.016 0 4.756.255 2.493 2.516.23 4.776 0 8.033 0 12.012c0 3.98.23 7.235 2.494 9.497C4.757 23.77 8.017 24 12 24c3.983 0 7.243-.23 9.506-2.491C23.77 19.247 24 15.99 24 12.012c0-3.984-.233-7.243-2.502-9.504C19.234.252 15.978 0 12 0zM4.906 7.405h5.624c1.47 0 3.007.068 3.764.827.746.746.827 2.233.83 3.676v4.54a.15.15 0 0 1-.152.147h-1.947a.15.15 0 0 1-.152-.148V11.83c-.002-.806-.048-1.634-.464-2.051-.358-.36-1.026-.441-1.72-.458H7.158a.15.15 0 0 0-.151.147v6.98a.15.15 0 0 1-.152.148H4.906a.15.15 0 0 1-.15-.148V7.554a.15.15 0 0 1 .15-.149zm12.131 0h1.949a.15.15 0 0 1 .15.15v8.892a.15.15 0 0 1-.15.148h-1.949a.15.15 0 0 1-.151-.148V7.554a.15.15 0 0 1 .151-.149zM8.92 10.948h2.046c.083 0 .15.066.15.147v5.352a.15.15 0 0 1-.15.148H8.92a.15.15 0 0 1-.152-.148v-5.352a.15.15 0 0 1 .152-.147Z\"/></svg>";
 
   const HUNYUAN_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="hunyuan" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-hunyuan-logo" style="display:block;width:14px;height:14px;color:#00a4ff;">' +
-    '<circle cx="12" cy="12" r="9.5" fill="#0052d9"/>' +
-    '<path d="M7.5 12c0-2.5 2-4.5 4.5-4.5 2 0 3.7 1.3 4.3 3.1-1.2-.5-2.6-.3-3.6.6-1 .9-1.4 2.2-1.1 3.5-2.3-.2-4.1-2-4.1-2.7z" fill="#00d2ff"/>' +
-    '<path d="M16.5 12c0 2.5-2 4.5-4.5 4.5-2 0-3.7-1.3-4.3-3.1 1.2.5 2.6.3 3.6-.6 1-.9 1.4-2.2 1.1-3.5 2.3.2 4.1 2 4.1 2.7z" fill="#ffffff"/>' +
-    "</svg>";
-
-  const MUSE_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="muse" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-muse-logo" style="display:block;width:14px;height:14px;color:#f97316;">' +
-    '<path d="M12.3 2.5c.8 3.2-.6 5.2-2.2 6.8C8.6 10.8 7.5 12.2 7.5 14.3c0 2.9 2.1 5.2 4.9 5.2 2.9 0 5.1-2.3 5.1-5.4 0-2.6-1.4-4.7-2.8-6.4-.2 1.8-.9 3.1-2.1 3.9.4-3.1-.1-6.5-.3-9.1z" fill="#f97316"/>' +
-    '<path d="M12.2 19.5c-1.5 0-2.6-1.2-2.6-2.7 0-1.4.8-2.3 1.9-3.2.5 1.1 1.4 1.6 2 2.3.6.7.9 1.3.9 2.1 0 .9-1 1.5-2.2 1.5z" fill="#fde047"/>' +
-    "</svg>";
-
-  const FLINT_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="flint" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-flint-logo" style="display:block;width:14px;height:14px;color:#f59e0b;">' +
-    '<path d="M12.5 2.5L6.5 9.8 9.2 20.5 17.5 13.5 14.8 4.8z" fill="#64748b"/>' +
-    '<path d="M12.5 2.5L14.8 4.8 17.5 13.5 11.2 11.6z" fill="#94a3b8"/>' +
-    '<path d="M16.8 3.2l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" fill="#fbbf24"/>' +
-    "</svg>";
-
-  const ICEMAN_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="iceman" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-iceman-logo" style="display:block;width:14px;height:14px;color:#38bdf8;">' +
-    '<path d="M12 2L20.5 12 12 22 3.5 12 12 2z" fill="#0ea5e9"/>' +
-    '<path d="M12 2L17.2 12 12 22 6.8 12 12 2z" fill="#7dd3fc"/>' +
-    '<path d="M12 5.2L14.8 12 12 18.8 9.2 12 12 5.2z" fill="#e0f2fe"/>' +
-    "</svg>";
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" data-icon=\"\" data-agy-model-logo=\"hunyuan\" aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" class=\"shrink-0 select-none agy-hunyuan-logo\" style=\"display:block;width:14px;height:14px;color:#0055e9;\"><circle cx=\"12\" cy=\"12\" fill=\"#0055E9\" r=\"12\"></circle><path d=\"M12 0c.518 0 1.028.033 1.528.096A6.188 6.188 0 0112.12 12.28l-.12.001c-2.99 0-5.242 2.179-5.554 5.11-.223 2.086.353 4.412 2.242 6.146C3.672 22.1 0 17.479 0 12 0 5.373 5.373 0 12 0z\" fill=\"#A8DFF5\"></path><path d=\"M5.286 5a2.438 2.438 0 01.682 3.38c-3.962 5.966-3.215 10.743 2.648 15.136C3.636 22.056 0 17.452 0 12c0-1.787.39-3.482 1.09-5.006.253-.435.525-.872.817-1.311A2.438 2.438 0 015.286 5z\" fill=\"#0055E9\"></path><path d=\"M12.98.04c.272.021.543.053.81.093.583.106 1.117.254 1.538.44 6.638 2.927 8.07 10.052 1.748 15.642a4.125 4.125 0 01-5.822-.358c-1.51-1.706-1.3-4.184.357-5.822.858-.848 3.108-1.223 4.045-2.441 1.257-1.634 2.122-6.009-2.523-7.506L12.98.039z\" fill=\"#00BCFF\"></path><path d=\"M13.528.096A6.187 6.187 0 0112 12.281a5.75 5.75 0 00-1.71.255c.147-.905.595-1.784 1.321-2.501.858-.848 3.108-1.223 4.045-2.441 1.27-1.651 2.14-6.104-2.676-7.554.184.014.367.033.548.056z\" fill=\"#ECECEE\"></path></svg>";
 
   const KIMI_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="kimi" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-kimi-logo" style="display:block;width:14px;height:14px;color:#38bdf8;">' +
-    '<circle cx="12" cy="12" r="9.5" fill="#1e293b"/>' +
-    '<path d="M14.8 6.8a5.8 5.8 0 1 0 2.1 9.6 4.7 4.7 0 0 1-2.1-9.6z" fill="#ffffff"/>' +
-    '<circle cx="16.2" cy="8.2" r="1.4" fill="#38bdf8"/>' +
-    "</svg>";
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" data-icon=\"\" data-agy-model-logo=\"kimi\" aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" class=\"shrink-0 select-none agy-kimi-logo\" style=\"display:block;width:14px;height:14px;color:#1783ff;\"><path d=\"M21.846 0a1.923 1.923 0 110 3.846H20.15a.226.226 0 01-.227-.226V1.923C19.923.861 20.784 0 21.846 0z\" fill=\"#1783FF\"></path><path d=\"M11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z\" fill=\"#94a3b8\"></path></svg>";
 
   const LLAMA_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="llama" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-llama-logo" style="display:block;width:14px;height:14px;color:#0668e1;">' +
-    '<path d="M7.4 16.6c-2.5 0-4.1-1.9-4.1-4.6 0-2.7 1.6-4.6 4.1-4.6 2 0 3.4 1.3 4.6 3.5l.8 1.5c.9 1.6 2.1 2.5 3.6 2.5 1.5 0 2.6-1.2 2.6-2.9 0-1.7-1.1-2.9-2.6-2.9-1.2 0-2.3.7-3.2 2.1l-1.5-1.3c1.2-1.8 2.8-2.5 4.7-2.5 2.5 0 4.3 1.9 4.3 4.6 0 2.7-1.8 4.6-4.3 4.6-2 0-3.5-1.1-4.8-3.4l-.8-1.5C9.8 9.9 8.7 9.1 7.4 9.1c-1.4 0-2.4 1.2-2.4 2.9s1 2.9 2.4 2.9c1.1 0 2.1-.6 2.9-1.8l1.5 1.3c-1.1 1.5-2.6 2.2-4.4 2.2z" fill="#0668e1"/>' +
-    "</svg>";
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" data-icon=\"\" data-agy-model-logo=\"llama\" aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"#0082FB\" fill-rule=\"evenodd\" class=\"shrink-0 select-none agy-llama-logo\" style=\"display:block;width:14px;height:14px;color:#0082fb;\"><path d=\"M6.897 4c1.915 0 3.516.932 5.43 3.376l.282-.373c.19-.246.383-.484.58-.71l.313-.35C14.588 4.788 15.792 4 17.225 4c1.273 0 2.469.557 3.491 1.516l.218.213c1.73 1.765 2.917 4.71 3.053 8.026l.011.392.002.25c0 1.501-.28 2.759-.818 3.7l-.14.23-.108.153c-.301.42-.664.758-1.086 1.009l-.265.142-.087.04a3.493 3.493 0 01-.302.118 4.117 4.117 0 01-1.33.208c-.524 0-.996-.067-1.438-.215-.614-.204-1.163-.56-1.726-1.116l-.227-.235c-.753-.812-1.534-1.976-2.493-3.586l-1.43-2.41-.544-.895-1.766 3.13-.343.592C7.597 19.156 6.227 20 4.356 20c-1.21 0-2.205-.42-2.936-1.182l-.168-.184c-.484-.573-.837-1.311-1.043-2.189l-.067-.32a8.69 8.69 0 01-.136-1.288L0 14.468c.002-.745.06-1.49.174-2.23l.1-.573c.298-1.53.828-2.958 1.536-4.157l.209-.34c1.177-1.83 2.789-3.053 4.615-3.16L6.897 4zm-.033 2.615l-.201.01c-.83.083-1.606.673-2.252 1.577l-.138.199-.01.018c-.67 1.017-1.185 2.378-1.456 3.845l-.004.022a12.591 12.591 0 00-.207 2.254l.002.188c.004.18.017.36.04.54l.043.291c.092.503.257.908.486 1.208l.117.137c.303.323.698.492 1.17.492 1.1 0 1.796-.676 3.696-3.641l2.175-3.4.454-.701-.139-.198C9.11 7.3 8.084 6.616 6.864 6.616zm10.196-.552l-.176.007c-.635.048-1.223.359-1.82.933l-.196.198c-.439.462-.887 1.064-1.367 1.807l.266.398c.18.274.362.56.55.858l.293.475 1.396 2.335.695 1.114c.583.926 1.03 1.6 1.408 2.082l.213.262c.282.326.529.54.777.673l.102.05c.227.1.457.138.718.138.176.002.35-.023.518-.073.338-.104.61-.32.813-.637l.095-.163.077-.162c.194-.459.29-1.06.29-1.785l-.006-.449c-.08-2.871-.938-5.372-2.2-6.798l-.176-.189c-.67-.683-1.444-1.074-2.27-1.074z\"></path></svg>";
 
   const GROK_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="grok" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-grok-logo" style="display:block;width:14px;height:14px;color:#e4e4e7;">' +
-    '<rect x="2" y="2" width="20" height="20" rx="5" fill="#18181b" stroke="#52525b" stroke-width="1.4"/>' +
-    '<path d="M7.2 17L16.8 7" stroke="#f8fafc" stroke-width="2.6" stroke-linecap="round"/>' +
-    "</svg>";
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" data-icon=\"\" data-agy-model-logo=\"grok\" aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"#a1a1aa\" fill-rule=\"evenodd\" class=\"shrink-0 select-none agy-grok-logo\" style=\"display:block;width:14px;height:14px;color:#a1a1aa;\"><path d=\"M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815\"></path></svg>";
 
   const STEP_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="step" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-step-logo" style="display:block;width:14px;height:14px;color:#0ea5e9;">' +
-    '<path d="M4 19v-4h5.5v-5H15V5h5v4h-3v5h-5.5v5H4z" fill="#0ea5e9"/>' +
-    "</svg>";
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" data-icon=\"\" data-agy-model-logo=\"step\" aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" class=\"shrink-0 select-none agy-step-logo\" style=\"display:block;width:14px;height:14px;color:#0160ff;\"><path d=\"M22.012 0h1.032v.927H24v.968h-.956V3.78h-1.032V1.896h-1.878v-.97h1.878V0zM2.6 12.371V1.87h.969v10.502h-.97zm10.423.66h10.95v.918h-6.208v9.579h-4.742V13.03zM5.629 3.333v12.356H0v4.51h10.386V8L20.859 8l-.003-4.668-15.227.001z\" fill=\"url(#agy-stepfun-g)\" fill-rule=\"evenodd\"></path><defs><linearGradient gradientUnits=\"userSpaceOnUse\" id=\"agy-stepfun-g\" x1=\"1.646\" x2=\"18.342\" y1=\"1.916\" y2=\"22.091\"><stop stop-color=\"#01A9FF\"></stop><stop offset=\"1\" stop-color=\"#0160FF\"></stop></linearGradient></defs></svg>";
 
   const YI_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="yi" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-yi-logo" style="display:block;width:14px;height:14px;color:#6366f1;">' +
-    '<rect x="2" y="2" width="20" height="20" rx="5" fill="#6366f1"/>' +
-    '<path d="M6.8 7.5L11 13v3.8h2V13l4.2-5.5h-2.4L12 11.2 9.2 7.5H6.8z" fill="#ffffff"/>' +
-    "</svg>";
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" data-icon=\"\" data-agy-model-logo=\"yi\" aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"#94a3b8\" fill-rule=\"evenodd\" class=\"shrink-0 select-none agy-yi-logo\" style=\"display:block;width:14px;height:14px;color:#00ff25;\"><path d=\"M18.62 13.927c.611 0 1.107.505 1.107 1.128v5.817c0 .623-.496 1.128-1.108 1.128a1.118 1.118 0 01-1.108-1.128v-5.817c0-.623.496-1.128 1.108-1.128zM16.59 3.052a1.094 1.094 0 011.562-.129c.466.404.522 1.116.126 1.59l-5.938 7.111v9.147c0 .624-.496 1.129-1.108 1.129a1.118 1.118 0 01-1.108-1.129v-9.477l.003-.088.01-.087c.015-.232.102-.462.261-.654l6.192-7.413zM2.906 2.256a1.094 1.094 0 011.559.157l4.387 5.45a1.142 1.142 0 01-.155 1.587 1.094 1.094 0 01-1.559-.157l-4.387-5.45a1.144 1.144 0 01.06-1.498l.095-.09z\"></path><ellipse cx=\"20.146\" cy=\"10.692\" fill=\"#00FF25\" rx=\"1.354\" ry=\"1.379\"></ellipse></svg>";
 
   const COHERE_LOGO_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="cohere" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-cohere-logo" style="display:block;width:14px;height:14px;color:#ff7759;">' +
-    '<rect x="3" y="4.5" width="13.5" height="6.2" rx="3.1" fill="#ff7759"/>' +
-    '<rect x="3" y="13.3" width="8.5" height="6.2" rx="3.1" fill="#39594d"/>' +
-    '<circle cx="17.2" cy="16.4" r="3.1" fill="#d18ee2"/>' +
-    "</svg>";
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" data-icon=\"\" data-agy-model-logo=\"cohere\" aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" class=\"shrink-0 select-none agy-cohere-logo\" style=\"display:block;width:14px;height:14px;color:#ff7759;\"><path clip-rule=\"evenodd\" d=\"M8.128 14.099c.592 0 1.77-.033 3.398-.703 1.897-.781 5.672-2.2 8.395-3.656 1.905-1.018 2.74-2.366 2.74-4.18A4.56 4.56 0 0018.1 1H7.549A6.55 6.55 0 001 7.55c0 3.617 2.745 6.549 7.128 6.549z\" fill=\"#39594D\" fill-rule=\"evenodd\"></path><path clip-rule=\"evenodd\" d=\"M9.912 18.61a4.387 4.387 0 012.705-4.052l3.323-1.38c3.361-1.394 7.06 1.076 7.06 4.715a5.104 5.104 0 01-5.105 5.104l-3.597-.001a4.386 4.386 0 01-4.386-4.387z\" fill=\"#D18EE2\" fill-rule=\"evenodd\"></path><path d=\"M4.776 14.962A3.775 3.775 0 001 18.738v.489a3.776 3.776 0 007.551 0v-.49a3.775 3.775 0 00-3.775-3.775z\" fill=\"#FF7759\"></path></svg>";
 
   const GEMINI_LOGO_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" data-icon="" data-agy-model-logo="gemini" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" class="shrink-0 select-none agy-gemini-logo" style="display:block;width:14px;height:14px;">' +
@@ -8261,12 +8186,7 @@
   const MISTRAL_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MISTRAL_LOGO_SVG);
   const NEMOTRON_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(NEMOTRON_LOGO_SVG);
   const MIMO_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MIMO_LOGO_SVG);
-  const SUBQ_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(SUBQ_LOGO_SVG);
-  const PICKLE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(PICKLE_LOGO_SVG);
   const HUNYUAN_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(HUNYUAN_LOGO_SVG);
-  const MUSE_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(MUSE_LOGO_SVG);
-  const FLINT_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(FLINT_LOGO_SVG);
-  const ICEMAN_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(ICEMAN_LOGO_SVG);
   const KIMI_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(KIMI_LOGO_SVG);
   const LLAMA_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(LLAMA_LOGO_SVG);
   const GROK_LOGO_DATA_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(GROK_LOGO_SVG);
@@ -8284,12 +8204,7 @@
     if (/mistral|codestral|mixtral|pixtral/i.test(mid)) return "mistral";
     if (/nemotron|nvidia/i.test(mid)) return "nemotron";
     if (/(?:^|[\s\-_/:])mi[-_]?mo(?:[\s\-_0-9.]|$)|xiaomi/i.test(mid)) return "mimo";
-    if (/(?:^|[\s\-_/:])subq(?:[\s\-_0-9.]|$)/i.test(mid)) return "subq";
-    if (/big[-_\s]?pickle|(?:^|[\s\-_/:])pickle(?:[\s\-_0-9.]|$)/i.test(mid)) return "pickle";
     if (/hunyuan|(?:^|[\s\-_/:])hy[-_]?[0-9]+(?:\.[0-9]+)?(?:[\s\-_/:]|$)/i.test(mid)) return "hunyuan";
-    if (/(?:^|[\s\-_/:])muse(?:[\s\-_/:]|$)|muse[-_\s]?ember/i.test(mid)) return "muse";
-    if (/(?:^|[\s\-_/:])flint(?:[\s\-_0-9.]|$)/i.test(mid)) return "flint";
-    if (/(?:^|[\s\-_/:])iceman(?:[\s\-_0-9.]|$)/i.test(mid)) return "iceman";
     if (/(?:^|[\s\-_/:])kimi(?:[\s\-_0-9.]|$)|moonshot/i.test(mid)) return "kimi";
     if (/(?:^|[\s\-_/:])llama(?:[\s\-_0-9.]|$)|(?:^|[\s\-_/:])meta[-_/]llama/i.test(mid)) return "llama";
     if (/(?:^|[\s\-_/:])grok(?:[\s\-_0-9.]|$)|(?:^|[\s\-_/:])x[-_]?ai(?:[\s\-_/:]|$)/i.test(mid)) return "grok";
@@ -8339,18 +8254,8 @@
         return { logoSvg: NEMOTRON_LOGO_SVG, logoDataUri: NEMOTRON_LOGO_DATA_URI };
       case "mimo":
         return { logoSvg: MIMO_LOGO_SVG, logoDataUri: MIMO_LOGO_DATA_URI };
-      case "subq":
-        return { logoSvg: SUBQ_LOGO_SVG, logoDataUri: SUBQ_LOGO_DATA_URI };
-      case "pickle":
-        return { logoSvg: PICKLE_LOGO_SVG, logoDataUri: PICKLE_LOGO_DATA_URI };
       case "hunyuan":
         return { logoSvg: HUNYUAN_LOGO_SVG, logoDataUri: HUNYUAN_LOGO_DATA_URI };
-      case "muse":
-        return { logoSvg: MUSE_LOGO_SVG, logoDataUri: MUSE_LOGO_DATA_URI };
-      case "flint":
-        return { logoSvg: FLINT_LOGO_SVG, logoDataUri: FLINT_LOGO_DATA_URI };
-      case "iceman":
-        return { logoSvg: ICEMAN_LOGO_SVG, logoDataUri: ICEMAN_LOGO_DATA_URI };
       case "kimi":
         return { logoSvg: KIMI_LOGO_SVG, logoDataUri: KIMI_LOGO_DATA_URI };
       case "llama":
@@ -8383,7 +8288,9 @@
       .replace(/agy-mm-g/g, `agy-mm-g-${suffix}`)
       .replace(/agy-kali-g/g, `agy-kali-g-${suffix}`)
       .replace(/agy-ais-g/g, `agy-ais-g-${suffix}`)
-      .replace(/agy-gem-(base|[crygb])/g, `agy-gem-$1-${suffix}`);
+      .replace(/agy-gem-(base|[crygb])/g, `agy-gem-$1-${suffix}`)
+      .replace(/agy-chatglm-g/g, `agy-chatglm-g-${suffix}`)
+      .replace(/agy-stepfun-g/g, `agy-stepfun-g-${suffix}`);
   }
 
   const CHECK_ICON_SVG =
@@ -10231,7 +10138,15 @@
         const iconWrap = document.createElement("span");
         iconWrap.setAttribute("aria-hidden", "true");
         iconWrap.className = "flex h-3.5 w-3.5 shrink-0 items-center justify-center";
-        iconWrap.innerHTML = uniqueLogoSvg(logoSvg);
+        const activeModelLogoSvg =
+          isFamilyActive && activeModel
+            ? pickModelLogoSvg(
+                providerId,
+                `${activeModel.displayName || activeModel.label || activeModel.name || ""} ${activeModel.id || activeModel.key || ""}`,
+                logoSvg
+              )
+            : logoSvg;
+        iconWrap.innerHTML = uniqueLogoSvg(activeModelLogoSvg);
         const lbl = document.createElement("span");
         lbl.className = "truncate text-sm";
         lbl.textContent = title;
