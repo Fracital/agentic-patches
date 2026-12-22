@@ -646,9 +646,12 @@ function createFreebuffProviderManager({
   const resolvedDeviceKeyPath = deviceKeyPath || path.join(cfgDir, "freebuff-device-key.json");
   const resolvedStatePath =
     statePath || path.join(path.dirname(resolvedStorePath), "freebuff-state.json");
-  // Never mutate the user's real ~/.config/manicode/credentials.json from isolated/test stores
+  // Isolate custom/test stores from the user's real ~/.config/manicode/credentials.json
   // unless cliCredentialsPath was explicitly supplied.
-  const canWriteDefaultCliStore = Boolean(cliCredentialsPath) || path.resolve(resolvedStorePath) === path.resolve(defaultStorePath);
+  const isDefaultStore = path.resolve(resolvedStorePath) === path.resolve(defaultStorePath);
+  const effectiveCliCredentialsPath =
+    cliCredentialsPath || (isDefaultStore ? null : path.join(path.dirname(resolvedStorePath), "cli-credentials.json"));
+  const canWriteDefaultCliStore = Boolean(cliCredentialsPath) || isDefaultStore;
   const signer = new FreebuffDeviceSigner({ deviceKeyPath: resolvedDeviceKeyPath, fetchImpl, now });
   const catalogCacheByAccount = new Map();
   const usageCacheByAccount = new Map();
@@ -786,13 +789,13 @@ function createFreebuffProviderManager({
     if (force || !cachedCliProbe || curNow - cachedCliProbeAtMs > 60_000) {
       cachedCliProbe = detectFreebuffCli({
         execFileSyncImpl,
-        cliCredentialsPath,
+        cliCredentialsPath: effectiveCliCredentialsPath,
         binaryPathOverride: cliBinaryPath,
       });
       cachedCliProbeAtMs = curNow;
     } else {
       // Re-check credentials file cheaply without spawning the CLI binary.
-      const creds = readFreebuffCliCredentials(cliCredentialsPath, { execFileSyncImpl });
+      const creds = readFreebuffCliCredentials(effectiveCliCredentialsPath, { execFileSyncImpl });
       cachedCliProbe = {
         ...cachedCliProbe,
         credentialsPath: creds?.credentialsPath || cachedCliProbe.credentialsPath,
@@ -817,7 +820,7 @@ function createFreebuffProviderManager({
   }
 
   function getLiveCliAccount() {
-    const creds = readFreebuffCliCredentials(cliCredentialsPath, { execFileSyncImpl });
+    const creds = readFreebuffCliCredentials(effectiveCliCredentialsPath, { execFileSyncImpl });
     if (!creds || !creds.apiKey) return null;
     const id = makeAccountId(creds.apiKey, creds.email, creds.userId);
     return {
@@ -859,7 +862,7 @@ function createFreebuffProviderManager({
   }
 
   async function syncOAuthCredentials() {
-    const cliCreds = readFreebuffCliCredentials(cliCredentialsPath, { execFileSyncImpl });
+    const cliCreds = readFreebuffCliCredentials(effectiveCliCredentialsPath, { execFileSyncImpl });
     if (cliCreds && cliCreds.apiKey) {
       await Promise.allSettled([refreshCatalog(), fetchAllUsage({ force: true })]);
       return { ok: true, direction: "cli->harness", state: listAccounts() };
@@ -1135,7 +1138,7 @@ function createFreebuffProviderManager({
     usageCacheByAccount.set(acct.id, normalized);
     lastGoodUsageByAccount.set(acct.id, normalized);
     if (!acct.cliManaged && acct.apiKey && acct.email) {
-      const existingCli = readFreebuffCliCredentials(cliCredentialsPath, { execFileSyncImpl });
+      const existingCli = readFreebuffCliCredentials(effectiveCliCredentialsPath, { execFileSyncImpl });
       if (!existingCli || !existingCli.apiKey) {
         syncAccountToCliCredentials(acct);
       }
