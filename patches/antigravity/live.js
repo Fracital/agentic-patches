@@ -8409,8 +8409,8 @@
   function clickOrchestratorSelectFallback(popEl) {
     const candidates = [
       popEl?.isConnected ? popEl.querySelector?.('[data-testid="orchestrator-picker-default"]') : null,
-      document.querySelector?.('[data-testid="model-selector-orchestrator"]'),
       popEl?.isConnected ? popEl.querySelector?.('[data-testid="orchestrator-picker-row"]') : null,
+      document.querySelector?.('[data-testid="model-selector-orchestrator"]'),
     ];
     for (const el of candidates) {
       if (el && typeof el.click === "function") {
@@ -8421,6 +8421,20 @@
       }
     }
     return false;
+  }
+
+  function setTriggerOrchPinned(pinned) {
+    const btn =
+      document.querySelector?.('button[data-testid="model-selector-trigger"]') ||
+      document
+        .querySelector?.('.surface-composer-card, [data-agy-role="composer"]')
+        ?.querySelector?.('button[aria-haspopup="listbox"], button[aria-haspopup="menu"]');
+    if (!btn?.dataset) return;
+    if (pinned) {
+      btn.dataset.agyOrchPinned = "1";
+    } else {
+      delete btn.dataset.agyOrchPinned;
+    }
   }
 
   function clickNonOrchestratorSelectFallback(popEl) {
@@ -9212,6 +9226,9 @@
       const isNativeOrchestrator = /^orchestrator\b/i.test(
         nativeAttrLabel || nativeAriaLabel || nativeText
       );
+      if (!isNativeOrchestrator && modelBtn.dataset?.agyOrchPinned) {
+        delete modelBtn.dataset.agyOrchPinned;
+      }
       const nativeOrchIconInfo = isNativeOrchestrator
         ? resolveNativeOrchIconInfo(modelBtn, `${nativeAttrLabel} ${nativeAriaLabel} ${nativeText}`)
         : null;
@@ -9264,7 +9281,12 @@
     const curText = (textNode.nodeValue || "").trim();
     const attrLabel = (modelBtn.getAttribute?.("data-model-label") || "").trim();
     const lastInjected = modelBtn.dataset.agyLastInjectedText || "";
-    const curIsExternalChange = Boolean(curText) && curText !== lastInjected && curText !== activeInfo.label;
+    const curIsOwnInjected =
+      curText === lastInjected ||
+      curText === activeInfo.label ||
+      curText === `Orchestrator ${activeInfo.label}` ||
+      (lastInjected === "Orchestrator" && curText === "Orchestrator");
+    const curIsExternalChange = Boolean(curText) && !curIsOwnInjected;
     // Never stash attrLabel ("Orchestrator Gemini Neon") into agyOrigModelText:
     // restoring it would duplicate React's sibling planner <span>.
     if (modelBtn.dataset.agyOrigModelText === undefined && curText) {
@@ -9273,7 +9295,14 @@
       modelBtn.dataset.agyOrigModelText = textNode.nodeValue || curText;
     }
     const origText = modelBtn.dataset.agyOrigModelText || curText;
-    const isOrchestrator = /^orchestrator\b/i.test(attrLabel || origText);
+    const hasOrchSubNode = Boolean(
+      modelBtn.querySelector?.('[data-testid="model-selector-orchestrator-model"]')
+    );
+    const isOrchestrator =
+      /^orchestrator\b/i.test(attrLabel) ||
+      /^orchestrator\b/i.test(origText) ||
+      hasOrchSubNode ||
+      modelBtn.dataset?.agyOrchPinned === "1";
 
     // Handle Antigravity 2.42.0's nested <span class="opacity-70"> children inside labelEl
     // (span #1 = effort suffix va, span #2 = plannerLabel ka) without inserting/removing DOM nodes.
@@ -9479,14 +9508,15 @@
           ev.stopPropagation();
           const rootPop = activeKaliFlyout?.popEl || popEl;
           closeAllModelFlyouts();
-          await savePersonaConfigPatch({ activeVariantId: targetId, thinkingLevel: lvl }).catch(() => {});
-          syncComposerModelTriggerLabel();
           suppressNativePersonaClearUntil = Date.now() + 1200;
+          setTriggerOrchPinned(isOrchestratorSubmenu);
           if (isOrchestratorSubmenu) {
             clickOrchestratorSelectFallback(rootPop);
           } else {
             clickNonOrchestratorSelectFallback(rootPop);
           }
+          await savePersonaConfigPatch({ activeVariantId: targetId, thinkingLevel: lvl }).catch(() => {});
+          syncComposerModelTriggerLabel();
           if (rootPop && rootPop.isConnected) {
             try {
               rootPop.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -9677,6 +9707,8 @@
         ev.stopPropagation();
         const rootPop = activeKaliFlyout?.popEl || popEl;
         closeAllModelFlyouts();
+        suppressNativePersonaClearUntil = Date.now() + 1200;
+        setTriggerOrchPinned(isOrchestratorSubmenu);
         const patch = extraPatch && typeof extraPatch === "object"
           ? { ...extraPatch, activeVariantId: targetId }
           : { activeVariantId: targetId };
@@ -9694,14 +9726,13 @@
           syncComposerModelTriggerLabel();
           enhanceOpenModelDropdown(true);
         }
-        await savePersonaConfigPatch(patch).catch(() => {});
-        syncComposerModelTriggerLabel();
-        suppressNativePersonaClearUntil = Date.now() + 1200;
         if (isOrchestratorSubmenu) {
           clickOrchestratorSelectFallback(rootPop);
         } else {
           clickNonOrchestratorSelectFallback(rootPop);
         }
+        await savePersonaConfigPatch(patch).catch(() => {});
+        syncComposerModelTriggerLabel();
         if (rootPop && rootPop.isConnected) {
           try {
             rootPop.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -9764,12 +9795,14 @@
       if (!scrollContainer && !isOrchestratorSubmenu) continue;
 
       const targetContainer = scrollContainer || pop;
-      const triggerAttrLabel = (
-        document.querySelector?.('button[data-testid="model-selector-trigger"]')?.getAttribute?.("data-model-label") || ""
-      ).trim();
+      const triggerBtnEl = document.querySelector?.('button[data-testid="model-selector-trigger"]');
+      const triggerAttrLabel = (triggerBtnEl?.getAttribute?.("data-model-label") || "").trim();
+      const triggerText = (triggerBtnEl?.textContent || "").trim();
       const orchRowEl = pop.querySelector?.('[data-testid="model-selector-orchestrator"]');
       const isOrchestratorSelected =
         /^orchestrator\b/i.test(triggerAttrLabel) ||
+        /^orchestrator\b/i.test(triggerText) ||
+        Boolean(triggerBtnEl?.dataset?.agyOrchPinned === "1") ||
         Boolean(
           orchRowEl &&
             (orchRowEl.getAttribute?.("aria-selected") === "true" ||
@@ -10074,15 +10107,16 @@
             return;
           }
           closeAllModelFlyouts();
-          const lvl = getActiveThinkingLevel(cachedPersonaState, clickTargetId);
-          await savePersonaConfigPatch({ activeVariantId: clickTargetId, thinkingLevel: lvl }).catch(() => {});
-          syncComposerModelTriggerLabel();
           suppressNativePersonaClearUntil = Date.now() + 1200;
+          setTriggerOrchPinned(isOrchestratorSubmenu);
           if (isOrchestratorSubmenu) {
             clickOrchestratorSelectFallback(pop);
           } else {
             clickNonOrchestratorSelectFallback(pop);
           }
+          const lvl = getActiveThinkingLevel(cachedPersonaState, clickTargetId);
+          await savePersonaConfigPatch({ activeVariantId: clickTargetId, thinkingLevel: lvl }).catch(() => {});
+          syncComposerModelTriggerLabel();
           if (pop && pop.isConnected) {
             try {
               pop.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -20378,6 +20412,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     );
     if (!matched) return;
     if (matched.getAttribute?.("data-testid") === "model-selector-orchestrator") return;
+    setTriggerOrchPinned(false);
     if (
       !matched.hasAttribute?.("data-testid") &&
       !matched.closest?.('[data-testid="model-selector-scroll-container"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"]')
