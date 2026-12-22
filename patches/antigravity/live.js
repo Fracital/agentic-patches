@@ -4122,6 +4122,22 @@
         rings.appendChild(buildRingEl({ id: col.id, title: col.title }, bucket));
       }
     }
+    if (providerId === "aistudio") {
+      const aisQuota = acct?.usage || acct?.quota || cachedProvidersState?.aistudio?.usage || null;
+      if (aisQuota?.fiveHour || aisQuota?.weekly) {
+        const aisCols = [
+          { id: "ais-5h", title: "AI Studio 5h", bucket: aisQuota?.fiveHour || null },
+          { id: "ais-wk", title: "AI Studio Weekly", bucket: aisQuota?.weekly || null },
+        ];
+        for (const col of aisCols) {
+          const bucket =
+            col.bucket && typeof col.bucket === "object"
+              ? { remainingFraction: col.bucket.remainingFraction, resetTime: col.bucket.resetTime, disabled: false }
+              : null;
+          rings.appendChild(buildRingEl({ id: col.id, title: col.title }, bucket));
+        }
+      }
+    }
     if (providerId === "freebuff") {
       const fbUsage = acct?.usage || cachedProvidersState?.freebuff?.usage || null;
       const fbBucket =
@@ -5080,11 +5096,23 @@
     claudePanel.appendChild(claudeImportBtn);
     claudePanel.appendChild(claudeKeyRow);
 
+    const AISTUDIO_API_KEYS_URL = "https://aistudio.google.com/app/apikey";
     const aistudioPanel = document.createElement("div");
     aistudioPanel.style.display = "none";
     aistudioPanel.style.flexDirection = "column";
     aistudioPanel.style.gap = "8px";
     aistudioPanel.style.marginTop = "10px";
+    const aisLoginBtn = document.createElement("button");
+    aisLoginBtn.type = "button";
+    aisLoginBtn.className = "agy-btn-primary";
+    aisLoginBtn.style.width = "100%";
+    aisLoginBtn.style.fontSize = "var(--text-sm, 12px)";
+    aisLoginBtn.textContent = "Open AI Studio API Keys";
+    const aisKeyHint = document.createElement("div");
+    aisKeyHint.style.fontSize = "var(--text-xs, 11px)";
+    aisKeyHint.style.opacity = "0.78";
+    aisKeyHint.textContent =
+      "Sign in at aistudio.google.com/app/apikey, create or copy a Gemini API key (AIza...), and paste it below.";
     const aisKeyRow = document.createElement("div");
     aisKeyRow.style.display = "flex";
     aisKeyRow.style.gap = "6px";
@@ -5100,9 +5128,16 @@
     aisKeySaveBtn.type = "button";
     aisKeySaveBtn.className = "agy-btn-secondary";
     aisKeySaveBtn.textContent = "Add";
+    const aisKeyCancelBtn = document.createElement("button");
+    aisKeyCancelBtn.type = "button";
+    aisKeyCancelBtn.className = "agy-btn-secondary";
+    aisKeyCancelBtn.textContent = "Cancel";
     aisKeyRow.appendChild(aisKeyLabel);
     aisKeyRow.appendChild(aisKeyInput);
     aisKeyRow.appendChild(aisKeySaveBtn);
+    aisKeyRow.appendChild(aisKeyCancelBtn);
+    aistudioPanel.appendChild(aisLoginBtn);
+    aistudioPanel.appendChild(aisKeyHint);
     aistudioPanel.appendChild(aisKeyRow);
 
     const opencodePanel = document.createElement("div");
@@ -5614,26 +5649,95 @@
       }
     });
 
+    const openExternalAuthUrl = (targetUrl) => {
+      const cleanUrl = String(targetUrl || "").trim();
+      if (!cleanUrl) return;
+      if (typeof window.agyAccountBridge?.openExternal === "function") {
+        Promise.resolve(window.agyAccountBridge.openExternal(cleanUrl)).catch(() => {
+          try { window.open(cleanUrl, "_blank", "noopener,noreferrer"); } catch {}
+        });
+      } else {
+        try { window.open(cleanUrl, "_blank", "noopener,noreferrer"); } catch {}
+      }
+    };
+
+    const launchAiStudioBrowserFlow = async () => {
+      if (busy) return;
+      busy = true;
+      aisLoginBtn.disabled = true;
+      showStatus("Opening AI Studio sign-in...");
+      let targetUrl = AISTUDIO_API_KEYS_URL;
+      let instructions =
+        "Sign in at aistudio.google.com/app/apikey, create or copy a Gemini API key (AIza...), and paste it below.";
+      try {
+        const res = await personaApiFetch("/_agy/providers/aistudio/accounts/login-start", { method: "POST" });
+        const fromProxy = String(res?.verificationUriComplete || res?.verificationUri || res?.authUrl || "").trim();
+        if (fromProxy) targetUrl = fromProxy;
+        if (res?.instructions) instructions = String(res.instructions);
+      } catch {
+        // Older proxy builds without login-start still open the official AI Studio API keys page.
+      } finally {
+        busy = false;
+        aisLoginBtn.disabled = false;
+      }
+      openExternalAuthUrl(targetUrl);
+      showStatus(instructions);
+      try { aisKeyInput.focus(); } catch {}
+    };
+
     aistudioBtn.addEventListener("click", () => {
       const open = aistudioPanel.style.display === "flex";
       collapseProviderPanels();
-      if (!open) aistudioPanel.style.display = "flex";
+      if (!open) {
+        aistudioPanel.style.display = "flex";
+        void launchAiStudioBrowserFlow();
+      } else {
+        showStatus("");
+      }
+    });
+
+    aisLoginBtn.addEventListener("click", () => {
+      void launchAiStudioBrowserFlow();
+    });
+
+    aisKeyCancelBtn.addEventListener("click", () => {
+      aisKeyInput.value = "";
+      aisKeySaveBtn.disabled = false;
+      aisLoginBtn.disabled = false;
+      busy = false;
+      aistudioPanel.style.display = "none";
+      showStatus("Cancelled.");
     });
 
     aisKeySaveBtn.addEventListener("click", async () => {
       const apiKey = aisKeyInput.value.trim();
-      if (!apiKey) return;
+      if (!apiKey) {
+        showStatus("Paste an AI Studio API key (AIza...) first.", true);
+        try { aisKeyInput.focus(); } catch {}
+        return;
+      }
+      if (busy) return;
+      busy = true;
+      aisKeySaveBtn.disabled = true;
+      showStatus("Saving AI Studio API key and loading models...");
       try {
         await personaApiFetch("/_agy/providers/aistudio/accounts/add-key", {
           method: "POST",
           body: { label: aisKeyLabel.value.trim(), apiKey },
         });
+        await personaApiFetch("/_agy/providers/aistudio/models", { method: "POST" }).catch(() => {});
         await refreshProvidersStateCache();
+        aisKeyInput.value = "";
+        showStatus("AI Studio account connected.");
         if (accountsTabActive) renderAccountsViewContent(true);
+        if (typeof scheduleAccountUiRender === "function") scheduleAccountUiRender();
         stopPoll();
         closeAddAccountModal();
       } catch (err) {
         showStatus(String(err?.message || err), true);
+      } finally {
+        busy = false;
+        aisKeySaveBtn.disabled = false;
       }
     });
 
@@ -10731,6 +10835,11 @@
       ? deepseekState.accounts.filter((a) => a && typeof a === "object")
       : [];
 
+    const aisState = cachedProvidersState?.aistudio;
+    const aisAccounts = Array.isArray(aisState?.accounts)
+      ? aisState.accounts.filter((a) => a && typeof a === "object")
+      : [];
+
     const fbState = cachedProvidersState?.freebuff;
     const fbAccounts = Array.isArray(fbState?.accounts)
       ? fbState.accounts.filter((a) => a && typeof a === "object")
@@ -10752,6 +10861,9 @@
       deepseekAccounts
         .map((a) => `${a.id || a.email}:${a.inPool !== false ? 1 : 0}`)
         .join(","),
+      aisAccounts
+        .map((a) => `${a.id || a.email}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${a.usage?.fiveHour?.remainingFraction ?? ""}:${a.usage?.weekly?.remainingFraction ?? ""}`)
+        .join(","),
       fbAccounts
         .map((a) => {
           const u = a.usage || fbState?.usage || null;
@@ -10766,7 +10878,7 @@
       if (panel.dataset.agyUsageMatrixSig === sig && panel.querySelector(".agy-usage-matrix")) {
         continue;
       }
-      for (const stale of panel.querySelectorAll('[data-agy-minimax-usage="1"], [data-agy-opencode-usage="1"], [data-agy-chatgpt-usage="1"], [data-agy-claude-usage="1"], [data-agy-freebuff-usage="1"], .agy-usage-matrix')) {
+      for (const stale of panel.querySelectorAll('[data-agy-minimax-usage="1"], [data-agy-opencode-usage="1"], [data-agy-chatgpt-usage="1"], [data-agy-claude-usage="1"], [data-agy-aistudio-usage="1"], [data-agy-freebuff-usage="1"], .agy-usage-matrix')) {
         stale.remove();
       }
       const listContainer =
@@ -10817,6 +10929,7 @@
         cgSourceAccounts.length > 0 ||
         Boolean(cgSummary || cgState?.connected) ||
         deepseekAccounts.length > 0 ||
+        aisAccounts.length > 0 ||
         fbAccounts.length > 0 ||
         Boolean(ocUsage && (ocUsage.fiveHour || ocUsage.weekly));
 
@@ -10979,6 +11092,27 @@
               ],
               colsClass: "agy-usage-cols-2",
               attrName: "data-agy-minimax-usage",
+            })
+          );
+        }
+
+        for (const acct of aisAccounts) {
+          matrix.appendChild(
+            buildUsageAcctRow({
+              iconSvg: typeof GEMINI_LOGO_SVG === "string" ? GEMINI_LOGO_SVG : "",
+              brand: "AI Studio",
+              plan: String(acct.plan || "API Key"),
+              active: Boolean(acct.active && acct.inPool !== false),
+              paused: acct.inPool === false,
+              pausedLabel: "Paused",
+              suspended: false,
+              cooldownUntilMs: Number(acct.cooldownUntilMs || 0),
+              cells: [
+                buildQuotaCell(acct.usage?.fiveHour || null, "AI Studio 5h"),
+                buildQuotaCell(acct.usage?.weekly || null, "AI Studio Weekly"),
+              ],
+              colsClass: "agy-usage-cols-2",
+              attrName: "data-agy-aistudio-usage",
             })
           );
         }

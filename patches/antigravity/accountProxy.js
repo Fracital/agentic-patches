@@ -6463,8 +6463,199 @@ class AccountProxyManager {
     }
   }
 
+  getAiStudioUsageSummary() {
+    const usagePath = path.join(getAgenticConfigDir(), "minimax-usage.jsonl");
+    const nowMs = Date.now();
+    const fiveHourMs = 5 * 60 * 60 * 1000;
+    const weeklyMs = 7 * 24 * 60 * 60 * 1000;
+    const fmtTok = (n) =>
+      n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}k` : `${n}`;
+    const makeEmptyBucket = () => ({
+      source: "local",
+      requests5h: 0,
+      tokens5h: 0,
+      inputTokens5h: 0,
+      outputTokens5h: 0,
+      cacheReadTokens5h: 0,
+      thoughtsTokens5h: 0,
+      requestsWeekly: 0,
+      tokensWeekly: 0,
+      inputTokensWeekly: 0,
+      outputTokensWeekly: 0,
+      cacheReadTokensWeekly: 0,
+      thoughtsTokensWeekly: 0,
+      requestsTotal: 0,
+      tokensTotal: 0,
+      lastUsedAt: null,
+      fiveHour: null,
+      weekly: null,
+    });
+    const finalizeBucket = (b) => {
+      b.fiveHour =
+        b.requests5h > 0
+          ? { used: b.requests5h, total: 0, remainingFraction: null, label: `${b.requests5h} req · ${fmtTok(b.tokens5h)} tok` }
+          : null;
+      b.weekly =
+        b.requestsWeekly > 0
+          ? { used: b.requestsWeekly, total: 0, remainingFraction: null, label: `${b.requestsWeekly} req · ${fmtTok(b.tokensWeekly)} tok` }
+          : null;
+      return b;
+    };
+    let st;
+    try {
+      st = fs.statSync(usagePath);
+    } catch {
+      return { source: "local", total: makeEmptyBucket(), byAccount: {} };
+    }
+    const cacheKey = `${usagePath}:${st.mtimeMs}:${st.size}`;
+    if (this._aisUsageCache && this._aisUsageCache.key === cacheKey && nowMs - this._aisUsageCache.atMs < 5_000) {
+      return this._aisUsageCache.value;
+    }
+    const total = makeEmptyBucket();
+    const byAccount = {};
+    try {
+      const maxTailBytes = 1024 * 1024;
+      let rawText;
+      if (st.size > maxTailBytes) {
+        const fd = fs.openSync(usagePath, "r");
+        try {
+          const buf = Buffer.alloc(maxTailBytes);
+          const bytesRead = fs.readSync(fd, buf, 0, maxTailBytes, st.size - maxTailBytes);
+          rawText = buf.subarray(0, bytesRead).toString("utf8");
+          const firstNl = rawText.indexOf("\n");
+          rawText = firstNl >= 0 ? rawText.slice(firstNl + 1) : "";
+        } finally {
+          fs.closeSync(fd);
+        }
+      } else {
+        rawText = fs.readFileSync(usagePath, "utf8");
+      }
+      const addToBucket = (b, row, age, tsIso, modelId) => {
+        const inTok = Number(row.inputTokens) || 0;
+        const outTok = Number(row.outputTokens) || 0;
+        const cacheTok = Number(row.cacheReadTokens) || 0;
+        const thinkTok = Number(row.thoughtsTokens) || 0;
+        const toks = Number(row.totalTokens) || inTok + outTok + cacheTok + thinkTok;
+        b.requestsTotal += 1;
+        b.tokensTotal += toks;
+        if (tsIso && (!b.lastUsedAt || tsIso > b.lastUsedAt)) b.lastUsedAt = tsIso;
+        if (age >= 0 && age <= weeklyMs) {
+          b.requestsWeekly += 1;
+          b.tokensWeekly += toks;
+          b.inputTokensWeekly += inTok;
+          b.outputTokensWeekly += outTok;
+          b.cacheReadTokensWeekly += cacheTok;
+          b.thoughtsTokensWeekly += thinkTok;
+          if (modelId && b.byModel) {
+            if (!b.byModel[modelId]) {
+              b.byModel[modelId] = { requests: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+            }
+            b.byModel[modelId].requests += 1;
+            b.byModel[modelId].inputTokens += inTok;
+            b.byModel[modelId].outputTokens += outTok;
+            b.byModel[modelId].totalTokens += toks;
+          }
+          if (age <= fiveHourMs) {
+            b.requests5h += 1;
+            b.tokens5h += toks;
+            b.inputTokens5h += inTok;
+            b.outputTokens5h += outTok;
+            b.cacheReadTokens5h += cacheTok;
+            b.thoughtsTokens5h += thinkTok;
+          }
+        }
+      };
+      for (const line of rawText.split("\n")) {
+        if (!line || !line.includes('"aistudio"')) continue;
+        try {
+          const row = JSON.parse(line);
+          if (row?.provider !== "aistudio") continue;
+          const tsIso = String(row.ts || row.timestamp || "");
+          const ts = Date.parse(tsIso) || 0;
+          if (!ts) continue;
+          const age = nowMs - ts;
+          const acctId = String(row.accountId || "").trim() || "default";
+          const modelId = String(row.model || "").trim();
+          if (!byAccount[acctId]) {
+            byAccount[acctId] = { ...makeEmptyBucket(), byModel: {} };
+          }
+          addToBucket(total, row, age, tsIso, modelId);
+          addToBucket(byAccount[acctId], row, age, tsIso, modelId);
+        } catch {}
+      }
+    } catch {}
+    finalizeBucket(total);
+    for (const acctId of Object.keys(byAccount)) {
+      finalizeBucket(byAccount[acctId]);
+    }
+    const value = { source: "local", total, byAccount };
+    this._aisUsageCache = { key: cacheKey, atMs: nowMs, value };
+    return value;
+  }
+
+  recordAiStudioUsage(entry) {
+    const usagePath = path.join(getAgenticConfigDir(), "minimax-usage.jsonl");
+    const um = entry?.usage;
+    if (!um || typeof um !== "object") return;
+    const inputTokens = Number(um.promptTokenCount ?? um.inputTokens) || 0;
+    const outputTokens = Number(um.candidatesTokenCount ?? um.outputTokens) || 0;
+    const cacheReadTokens = Number(um.cachedContentTokenCount ?? um.cacheReadTokens) || 0;
+    const thoughtsTokens = Number(um.thoughtsTokenCount ?? um.thoughtsTokens) || 0;
+    const totalTokens = Number(um.totalTokenCount ?? um.totalTokens) || inputTokens + outputTokens + cacheReadTokens + thoughtsTokens;
+    if (totalTokens <= 0 && inputTokens <= 0 && outputTokens <= 0) return;
+    const nowIso = new Date().toISOString();
+    const row = {
+      date: nowIso.slice(0, 10),
+      timestamp: nowIso,
+      provider: "aistudio",
+      accountId: String(entry.accountId || "").trim() || "default",
+      model: String(entry.model || "").trim(),
+      personaId: String(entry.personaId || "raw").trim() || "raw",
+      role: String(entry.role || "direct").trim() || "direct",
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheCreationTokens: 0,
+      thoughtsTokens,
+      totalTokens,
+    };
+    try {
+      fs.mkdirSync(path.dirname(usagePath), { recursive: true });
+      fs.appendFileSync(usagePath, JSON.stringify(row) + "\n", "utf8");
+      this._aisUsageCache = null;
+    } catch {}
+  }
+
   buildProvidersStatePayload() {
     const claudeState = this.getClaudeProviderManager().listAccounts();
+    const aisState = this.getAiStudioProviderManager().listAccounts();
+    const aisUsage = this.getAiStudioUsageSummary();
+    const aisAccounts = Array.isArray(aisState?.accounts)
+      ? aisState.accounts.map((a) => ({
+          ...a,
+          usage: aisUsage.byAccount[a?.id] || {
+            source: "local",
+            requests5h: 0,
+            tokens5h: 0,
+            inputTokens5h: 0,
+            outputTokens5h: 0,
+            cacheReadTokens5h: 0,
+            thoughtsTokens5h: 0,
+            requestsWeekly: 0,
+            tokensWeekly: 0,
+            inputTokensWeekly: 0,
+            outputTokensWeekly: 0,
+            cacheReadTokensWeekly: 0,
+            thoughtsTokensWeekly: 0,
+            requestsTotal: 0,
+            tokensTotal: 0,
+            lastUsedAt: null,
+            fiveHour: null,
+            weekly: null,
+            byModel: {},
+          },
+        }))
+      : [];
     const opencodeSnapshot = this.getOpencodeProviderSnapshot();
     const freebuffSnapshot = this.getFreebuffProviderSnapshot();
     const claudeSnap = getClaudeDesktopQuotaSnapshot();
@@ -6484,7 +6675,11 @@ class AccountProxyManager {
         ...claudeState,
         quotaSnapshot,
       },
-      aistudio: this.getAiStudioProviderManager().listAccounts(),
+      aistudio: {
+        ...aisState,
+        accounts: aisAccounts,
+        usage: aisUsage.total,
+      },
       opencode: {
         ...opencodeSnapshot,
         usage: this.getOpencodeUsageSummary(),
@@ -6662,6 +6857,18 @@ class AccountProxyManager {
         sendJson(200, { account: acct, ...this.buildProvidersStatePayload() });
         return;
       }
+      if (earlyPath === "/_agy/providers/aistudio/accounts/login-start" && req.method === "POST") {
+        sendJson(200, this.getAiStudioProviderManager().startBrowserLogin());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/aistudio/accounts/login-poll" && req.method === "POST") {
+        sendJson(200, this.getAiStudioProviderManager().pollBrowserLogin());
+        return;
+      }
+      if (earlyPath === "/_agy/providers/aistudio/accounts/login-cancel" && req.method === "POST") {
+        sendJson(200, this.getAiStudioProviderManager().cancelBrowserLogin());
+        return;
+      }
       if (earlyPath === "/_agy/providers/opencode/accounts/login-start" && req.method === "POST") {
         sendJson(200, {
           status: "manual_key",
@@ -6753,6 +6960,11 @@ class AccountProxyManager {
       }
       if (earlyPath === "/_agy/providers/opencode/usage" && (req.method === "POST" || req.method === "GET")) {
         sendJson(200, { ok: true, usage: this.getOpencodeUsageSummary() });
+        return;
+      }
+      if (earlyPath === "/_agy/providers/aistudio/usage" && (req.method === "POST" || req.method === "GET")) {
+        const aisUsage = this.getAiStudioUsageSummary();
+        sendJson(200, { ok: true, usage: aisUsage.total, byAccount: aisUsage.byAccount });
         return;
       }
       if (earlyPath === "/_agy/providers/chatgpt/accounts/sync-cos" && req.method === "POST") {
@@ -8512,7 +8724,16 @@ class AccountProxyManager {
         return { statusCode: 503, headers: { "content-type": "application/json" }, rawBody: JSON.stringify({ error: "No AI Studio account configured" }) };
       }
       const acct = aisAccounts[0];
-      await personaMod.handleAiStudioProxyRequest({
+      const aisFallbackTap = wrapResWithAiStudioUsageTap(captureRes, (usageMeta) => {
+        this.recordAiStudioUsage({
+          accountId: acct.id || "",
+          model: candidate.modelId || "",
+          personaId: persona?.id || "raw",
+          role: "fallback",
+          usage: usageMeta,
+        });
+      });
+      const aisFallbackResult = await personaMod.handleAiStudioProxyRequest({
         reqUrl: req?.url || "/v1internal:generateContent",
         reqBody: reqBuf,
         reqObj: payloadObj,
@@ -8521,7 +8742,7 @@ class AccountProxyManager {
         apiKey: acct.apiKey || "",
         thinkingLevel: pSettings?.thinkingLevel || "",
         req,
-        res: captureRes,
+        res: aisFallbackTap,
         skipWriteOnStatus: [],
         onDebugError: this.makeDebugErrorEmitter({
           conversationId: conversationId || "",
@@ -8531,6 +8752,15 @@ class AccountProxyManager {
           account: acct.id || "",
         }),
       });
+      if (aisFallbackResult?.usage && !aisFallbackTap._aisUsageRecorded) {
+        this.recordAiStudioUsage({
+          accountId: acct.id || "",
+          model: aisFallbackResult?.modelVersion || candidate.modelId || "",
+          personaId: persona?.id || "raw",
+          role: "fallback",
+          usage: aisFallbackResult.usage,
+        });
+      }
       return {
         statusCode: captureRes.statusCode,
         headers: captureRes.headers,
@@ -9687,7 +9917,12 @@ class AccountProxyManager {
 
       const cleanRequestModel = requestModelStr;
       resolvedRequestModel = cleanRequestModel;
-      const isUtilityOrWorker = !/^persona:/i.test(requestModelStr) && NEON_LOCK_UTILITY_RE.test(cleanRequestModel);
+      const isBareAiStudioVariant = /^[^@\s]+@aistudio:.+$/i.test(requestModelStr);
+      const explicitPersonaSpec =
+        /^persona:/i.test(requestModelStr) || isBareAiStudioVariant
+          ? parseExplicitPersonaSpec(requestModelStr)
+          : null;
+      const isUtilityOrWorker = !explicitPersonaSpec && NEON_LOCK_UTILITY_RE.test(cleanRequestModel);
       const requestRole = /orchestrator/i.test(cleanRequestModel)
         ? "planner"
         : cleanRequestModel === "gemini-flash-worker-agy"
@@ -9703,10 +9938,6 @@ class AccountProxyManager {
           role: requestRole,
         });
       }
-
-      const explicitPersonaSpec = /^persona:/i.test(requestModelStr)
-        ? parseExplicitPersonaSpec(requestModelStr)
-        : null;
       const explicitPersonaVariant = explicitPersonaSpec?.variantId || "";
       let resolvedActiveVariantId = pSettings.activeVariantId;
       let resolvedThinkingLevel = pSettings.thinkingLevel;
@@ -10352,6 +10583,18 @@ class AccountProxyManager {
               if (res.destroyed || res.writableEnded) return;
               const acct = aisCandidates[i];
               const isLast = i === aisCandidates.length - 1;
+              const aisUsageTap = wrapResWithAiStudioUsageTap(
+                wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
+                (usageMeta) => {
+                  this.recordAiStudioUsage({
+                    accountId: acct.id || "",
+                    model: parsedVariant.modelId,
+                    personaId: persona?.id || "raw",
+                    role: requestRole,
+                    usage: usageMeta,
+                  });
+                }
+              );
               const result = await personaMod.handleAiStudioProxyRequest({
                 reqUrl: req.url || "/",
                 reqBody,
@@ -10361,7 +10604,7 @@ class AccountProxyManager {
                 apiKey: acct.apiKey || "",
                 thinkingLevel: pSettings.thinkingLevel,
                 req,
-                res: wrapResWithSwarmFanoutClamp(res, this.getSwarmMaxFanout()),
+                res: aisUsageTap,
                 skipWriteOnStatus: isLast ? [] : [429, 401],
                 attempt: i + 1,
                 onDebugError: this.makeDebugErrorEmitter({
@@ -10372,6 +10615,15 @@ class AccountProxyManager {
                   account: acct.id || "",
                 }),
               });
+              if (result?.usage && !aisUsageTap._aisUsageRecorded) {
+                this.recordAiStudioUsage({
+                  accountId: acct.id || "",
+                  model: result?.modelVersion || parsedVariant.modelId,
+                  personaId: persona?.id || "raw",
+                  role: requestRole,
+                  usage: result.usage,
+                });
+              }
               if (result?.retryable && !isLast) {
                 if (result.statusCode === 429 || result.statusCode === 401) {
                   aisMgr.markCooldown(acct.id, result.retryAfterMs);
@@ -14131,6 +14383,127 @@ function createSseSwarmClampProcessor(opts = null) {
   };
 
   return { pushChunk, flush, budget, maxFanout };
+}
+
+function extractGeminiUsageMetadata(obj) {
+  if (!obj || typeof obj !== "object") return null;
+  const um = obj.usageMetadata || obj.response?.usageMetadata || null;
+  if (!um || typeof um !== "object") return null;
+  const promptTokenCount = Number(um.promptTokenCount) || 0;
+  const candidatesTokenCount = Number(um.candidatesTokenCount) || 0;
+  const cachedContentTokenCount = Number(um.cachedContentTokenCount) || 0;
+  const thoughtsTokenCount = Number(um.thoughtsTokenCount) || 0;
+  const totalTokenCount =
+    Number(um.totalTokenCount) || promptTokenCount + candidatesTokenCount + cachedContentTokenCount + thoughtsTokenCount;
+  if (totalTokenCount <= 0 && promptTokenCount <= 0 && candidatesTokenCount <= 0) return null;
+  return {
+    promptTokenCount,
+    candidatesTokenCount,
+    cachedContentTokenCount,
+    thoughtsTokenCount,
+    totalTokenCount,
+  };
+}
+
+function wrapResWithAiStudioUsageTap(realRes, onUsage) {
+  if (!realRes || typeof realRes !== "object" || typeof onUsage !== "function") return realRes;
+  let statusCode = 200;
+  let isSse = false;
+  let isJson = false;
+  let sseBuffer = "";
+  const jsonChunks = [];
+  let latestUsage = null;
+  let recorded = false;
+
+  const scanSseText = (text) => {
+    sseBuffer += text;
+    let nlIdx;
+    while ((nlIdx = sseBuffer.indexOf("\n")) !== -1) {
+      const line = sseBuffer.slice(0, nlIdx).replace(/\r$/, "");
+      sseBuffer = sseBuffer.slice(nlIdx + 1);
+      if (!line.startsWith("data:")) continue;
+      const rawData = line.slice(5).trim();
+      if (!rawData || rawData === "[DONE]") continue;
+      try {
+        const parsed = JSON.parse(rawData);
+        const um = extractGeminiUsageMetadata(parsed);
+        if (um) latestUsage = um;
+      } catch {}
+    }
+  };
+
+  const finalize = () => {
+    if (recorded || statusCode !== 200) return;
+    if (isSse && sseBuffer.trim()) {
+      scanSseText("\n");
+    } else if (!isSse && isJson && jsonChunks.length > 0) {
+      try {
+        const raw =
+          jsonChunks.length === 1
+            ? jsonChunks[0].toString("utf8")
+            : Buffer.concat(jsonChunks).toString("utf8");
+        const parsed = JSON.parse(raw);
+        const um = extractGeminiUsageMetadata(parsed);
+        if (um) latestUsage = um;
+      } catch {}
+    }
+    if (latestUsage) {
+      recorded = true;
+      try {
+        onUsage(latestUsage);
+      } catch {}
+    }
+  };
+
+  return new Proxy(realRes, {
+    get(target, prop, receiver) {
+      if (prop === "_aisUsageRecorded") return recorded;
+      if (prop === "writeHead") {
+        return (code, statusMessage, hdrsArg) => {
+          statusCode = Number(code) || 200;
+          const hdrs =
+            hdrsArg && typeof hdrsArg === "object"
+              ? hdrsArg
+              : statusMessage && typeof statusMessage === "object"
+                ? statusMessage
+                : {};
+          for (const [k, v] of Object.entries(hdrs)) {
+            if (String(k).toLowerCase() === "content-type") {
+              const ct = String(v || "").toLowerCase();
+              if (ct.includes("text/event-stream")) isSse = true;
+              else if (ct.includes("application/json")) isJson = true;
+            }
+          }
+          if (hdrsArg !== undefined) return target.writeHead(code, statusMessage, hdrsArg);
+          if (statusMessage !== undefined) return target.writeHead(code, statusMessage);
+          return target.writeHead(code);
+        };
+      }
+      if (prop === "write") {
+        return (chunk, enc, cb) => {
+          if (statusCode === 200 && chunk != null) {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof enc === "string" ? enc : "utf8");
+            if (isSse) scanSseText(buf.toString("utf8"));
+            else if (isJson) jsonChunks.push(buf);
+          }
+          return target.write(chunk, enc, cb);
+        };
+      }
+      if (prop === "end") {
+        return (chunk, enc, cb) => {
+          if (statusCode === 200 && chunk != null && typeof chunk !== "function") {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), typeof enc === "string" ? enc : "utf8");
+            if (isSse) scanSseText(buf.toString("utf8"));
+            else if (isJson) jsonChunks.push(buf);
+          }
+          finalize();
+          return target.end(chunk, enc, cb);
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === "function" ? val.bind(target) : val;
+    },
+  });
 }
 
 function wrapResWithSwarmFanoutClamp(realRes, maxFanout) {

@@ -6986,6 +6986,8 @@ const AISTUDIO_BUILTIN_CATALOG = [
   { id: "gemini-2.0-flash", label: "Gemini 2.0 Flash", contextWindow: 1048576, maxOutput: 8192 },
 ];
 
+const AISTUDIO_API_KEYS_URL = "https://aistudio.google.com/app/apikey";
+
 function getDefaultClaudeProvidersPath() {
   const home = process.env.HOME || os.homedir();
   return path.join(home, ".config", "agentic-patches", "claude-providers.json");
@@ -7384,7 +7386,7 @@ function createAiStudioProviderManager({
   fetchImpl = fetch,
   now = () => Date.now(),
 } = {}) {
-  return createGenericProviderManager({
+  const base = createGenericProviderManager({
     providerId: "aistudio",
     storePath,
     defaultCatalog: AISTUDIO_BUILTIN_CATALOG,
@@ -7392,6 +7394,39 @@ function createAiStudioProviderManager({
     fetchImpl,
     now,
   });
+
+  // Google AI Studio (generativelanguage.googleapis.com) authenticates with an API key
+  // created in the AI Studio console. There is no separate OAuth device-code flow here.
+  function startBrowserLogin() {
+    return {
+      ok: true,
+      status: "manual_key",
+      mode: "manual_key",
+      authUrl: AISTUDIO_API_KEYS_URL,
+      verificationUri: AISTUDIO_API_KEYS_URL,
+      instructions:
+        "Sign in at aistudio.google.com/app/apikey, create or copy a Gemini API key (AIza...), and paste it below.",
+    };
+  }
+
+  function pollBrowserLogin() {
+    return {
+      status: "manual_key",
+      mode: "manual_key",
+      ...base.listAccounts(),
+    };
+  }
+
+  function cancelBrowserLogin() {
+    return { status: "cancelled" };
+  }
+
+  return {
+    ...base,
+    startBrowserLogin,
+    pollBrowserLogin,
+    cancelBrowserLogin,
+  };
 }
 
 async function handleClaudeProxyRequest({
@@ -8065,7 +8100,39 @@ async function handleAiStudioProxyRequest({
       };
     }
   }
+  if (persona?.coordinatorOnly && Array.isArray(payload.tools)) {
+    payload.tools = filterGeminiToolGroupsForCoordinator(payload.tools, persona);
+  }
   const schemaMap = new Map(extractGeminiTools(rawTarget).map((t) => [t.name, t.parameters]));
+  const coordinatorOnly = Boolean(persona?.coordinatorOnly);
+  const filterCandidateParts = (candidates) => {
+    if (!coordinatorOnly || !Array.isArray(candidates)) return;
+    for (const cand of candidates) {
+      const candParts = cand?.content?.parts;
+      if (!Array.isArray(candParts)) continue;
+      cand.content.parts = filterOutgoingPartsForCoordinator(candParts, true);
+    }
+  };
+  const extractUsageMetadata = (obj) => {
+    if (!obj || typeof obj !== "object") return null;
+    const um = obj.usageMetadata || obj.response?.usageMetadata || null;
+    if (!um || typeof um !== "object") return null;
+    const promptTokenCount = Number(um.promptTokenCount) || 0;
+    const candidatesTokenCount = Number(um.candidatesTokenCount) || 0;
+    const cachedContentTokenCount = Number(um.cachedContentTokenCount) || 0;
+    const thoughtsTokenCount = Number(um.thoughtsTokenCount) || 0;
+    const totalTokenCount =
+      Number(um.totalTokenCount) ||
+      promptTokenCount + candidatesTokenCount + cachedContentTokenCount + thoughtsTokenCount;
+    if (totalTokenCount <= 0 && promptTokenCount <= 0 && candidatesTokenCount <= 0) return null;
+    return {
+      promptTokenCount,
+      candidatesTokenCount,
+      cachedContentTokenCount,
+      thoughtsTokenCount,
+      totalTokenCount,
+    };
+  };
   const normalizeCandidateToolCalls = (candidates) => {
     if (!Array.isArray(candidates) || schemaMap.size === 0) return;
     for (const cand of candidates) {
@@ -8184,10 +8251,12 @@ async function handleAiStudioProxyRequest({
       if (wrapped.response && !wrapped.response.modelVersion) {
         wrapped.response.modelVersion = resolvedModelId;
       }
+      const usage = extractUsageMetadata(wrapped);
+      filterCandidateParts(wrapped.response?.candidates);
       normalizeCandidateToolCalls(wrapped.response?.candidates);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(wrapped));
-      return { statusCode: 200, modelVersion: wrapped.response?.modelVersion || resolvedModelId };
+      return { statusCode: 200, modelVersion: wrapped.response?.modelVersion || resolvedModelId, usage };
     } catch (err) {
       const errMsg = `AI Studio upstream invalid JSON response: ${String(err?.message || err)}`;
       const ev = emitDebugError({
@@ -8220,6 +8289,7 @@ async function handleAiStudioProxyRequest({
   const decoder = new TextDecoder();
   let buffer = "";
   let streamError = null;
+  let latestUsage = null;
   const handleSseLine = (line) => {
     if (clientAborted || res.destroyed || res.writableEnded) return;
     const trimmed = line.replace(/\r$/, "");
@@ -8235,6 +8305,9 @@ async function handleAiStudioProxyRequest({
     if (wrapped.response && !wrapped.response.modelVersion) {
       wrapped.response.modelVersion = resolvedModelId;
     }
+    const chunkUsage = extractUsageMetadata(wrapped);
+    if (chunkUsage) latestUsage = chunkUsage;
+    filterCandidateParts(wrapped.response?.candidates);
     normalizeCandidateToolCalls(wrapped.response?.candidates);
     res.write(`data: ${JSON.stringify(wrapped)}\n\n`);
   };
@@ -8280,7 +8353,12 @@ async function handleAiStudioProxyRequest({
     cleanupListeners();
     if (!res.writableEnded && !res.destroyed) res.end();
   }
-  return { statusCode: streamError ? 500 : clientAborted ? 499 : 200, streamError, modelVersion: resolvedModelId };
+  return {
+    statusCode: streamError ? 500 : clientAborted ? 499 : 200,
+    streamError,
+    modelVersion: resolvedModelId,
+    usage: latestUsage,
+  };
 }
 
 const OPENCODE_FALLBACK_CATALOG = [
@@ -9216,6 +9294,7 @@ module.exports = {
   createTokenmaxxingManager,
   CLAUDE_BUILTIN_CATALOG,
   AISTUDIO_BUILTIN_CATALOG,
+  AISTUDIO_API_KEYS_URL,
   getDefaultClaudeProvidersPath,
   getDefaultClaudeCliCredentialsPath,
   getDefaultAiStudioAccountsPath,
