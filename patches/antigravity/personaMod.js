@@ -1712,6 +1712,29 @@ function buildPersonaVariants(personas, minimaxCatalog, options = {}) {
     });
   }
   const freebuffCatalog = Array.isArray(options?.freebuffCatalog) ? options.freebuffCatalog : [];
+  for (const persona of Array.isArray(personas) ? personas : []) {
+    if (!persona || !persona.id) continue;
+    const baseName = persona.name || persona.id;
+    for (const model of freebuffCatalog) {
+      const modelId = String(model?.id || model?.key || "").trim();
+      if (!modelId) continue;
+      const modelLabel = String(model?.displayName || model?.name || modelId).trim();
+      variants.push({
+        id: `${persona.id}@freebuff:${modelId}`,
+        personaId: persona.id,
+        personaName: baseName,
+        backend: "freebuff",
+        modelId,
+        modelLabel,
+        contextWindow: Number(model?.contextWindow) || 200000,
+        maxOutput: Number(model?.maxOutput) || 65536,
+        supportsImages: Boolean(persona.vision || model?.multimodal),
+        isFree: !model?.premium,
+        providerKey: "freebuff",
+        displayName: `${baseName} (${modelLabel})`,
+      });
+    }
+  }
   for (const model of freebuffCatalog) {
     const modelId = String(model?.id || model?.key || "").trim();
     if (!modelId) continue;
@@ -1734,9 +1757,9 @@ function buildPersonaVariants(personas, minimaxCatalog, options = {}) {
   return variants;
 }
 
-function injectPersonaVariantsIntoAvailableModels(payload, personas, minimaxCatalog) {
+function injectPersonaVariantsIntoAvailableModels(payload, personas, minimaxCatalog, options = {}) {
   if (!payload || typeof payload !== "object") return payload;
-  const variants = buildPersonaVariants(personas, minimaxCatalog);
+  const variants = buildPersonaVariants(personas, minimaxCatalog, options);
   if (variants.length === 0) return payload;
 
   const out = { ...payload };
@@ -7550,6 +7573,294 @@ async function handleClaudeProxyRequest({
   };
 }
 
+async function handleFreebuffProxyRequest({
+  reqUrl,
+  reqBody,
+  reqObj: preParsedReqObj = null,
+  persona,
+  modelId,
+  freebuffMgr,
+  accountId = "",
+  thinkingLevel = "",
+  conversationId = "",
+  req = null,
+  res,
+  skipWriteOnStatus = [],
+  onDebugError = null,
+  attempt = 1,
+}) {
+  const emitDebugError = (info) => {
+    if (typeof onDebugError !== "function") return null;
+    try {
+      return onDebugError(info) || null;
+    } catch {
+      return null;
+    }
+  };
+  if (!freebuffMgr || typeof freebuffMgr.fetchChatCompletion !== "function") {
+    const errMsg = "Freebuff provider manager is unavailable.";
+    if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(502)) {
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
+    }
+    return { statusCode: 502, retryable: true, error: errMsg };
+  }
+  const isStream = /:streamGenerateContent/i.test(String(reqUrl || ""));
+  let reqObj = preParsedReqObj && typeof preParsedReqObj === "object" ? preParsedReqObj : null;
+  if (!reqObj) {
+    try {
+      reqObj = JSON.parse(Buffer.isBuffer(reqBody) ? reqBody.toString("utf8") : String(reqBody));
+    } catch {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Invalid JSON request body for Freebuff proxy." }));
+      return { statusCode: 400 };
+    }
+  }
+  const resolvedModelId = String(modelId || "").replace(/^freebuff:/i, "").trim();
+  const target = getGeminiRequestTarget(reqObj);
+  if (target && Array.isArray(target.contents)) {
+    target.contents = toolCompat.stripCrossProviderSignatures(target.contents);
+  }
+  const effectivePersona = persona || {
+    id: "freebuff",
+    system: toolCompat.OPENCODE_CODE_DEFAULT_SYSTEM_PROMPT,
+  };
+  const effectiveThinking = normalizeThinkingLevel(thinkingLevel) || getDefaultThinkingLevel(persona, resolvedModelId);
+
+  const upstreamBody = geminiRequestToOpenAIChat(reqObj, effectivePersona, resolvedModelId, {
+    thinkingLevel: effectiveThinking,
+    useMinimaxCodePrompt: false,
+    useMinimaxCodeToolDefs: true,
+  });
+  upstreamBody.model = resolvedModelId;
+  upstreamBody.stream = isStream;
+  if (!isStream) delete upstreamBody.stream_options;
+  toolCompat.trimMessagesToContextBudget(upstreamBody, 200000, {
+    protocol: "openai",
+  });
+
+  const toolNameSanitizer = upstreamBody?.__toolNameMap || null;
+  const toolSchemas = upstreamBody?.__toolSchemas || null;
+  const cleanBody = { ...upstreamBody };
+  delete cleanBody.__toolNameMap;
+  delete cleanBody.__toolSchemas;
+
+  const abortController = typeof AbortController === "function" ? new AbortController() : null;
+  let clientAborted = false;
+  const onClientClose = () => {
+    if (res && res.writableEnded) return;
+    clientAborted = true;
+    try { abortController?.abort(); } catch {}
+  };
+  if (req && typeof req.on === "function") req.on("close", onClientClose);
+  if (res && typeof res.on === "function") res.on("close", onClientClose);
+  const cleanupListeners = () => {
+    if (req && typeof req.off === "function") req.off("close", onClientClose);
+    else if (req && typeof req.removeListener === "function") req.removeListener("close", onClientClose);
+    if (res && typeof res.off === "function") res.off("close", onClientClose);
+    else if (res && typeof res.removeListener === "function") res.removeListener("close", onClientClose);
+  };
+
+  let upstreamResp;
+  let fbAcct = null;
+  let fbSession = null;
+  try {
+    const out = await freebuffMgr.fetchChatCompletion(cleanBody, {
+      accountId,
+      modelKey: resolvedModelId,
+      signal: abortController?.signal || null,
+    });
+    upstreamResp = out.response;
+    fbAcct = out.account || null;
+    fbSession = out.session || null;
+  } catch (err) {
+    cleanupListeners();
+    if (clientAborted) return { statusCode: 499, aborted: true };
+    const status = Number(err?.statusCode) || 502;
+    const errMsg = `Freebuff upstream error: ${String(err?.message || err)}`;
+    const detail = String(err?.detail || err?.message || err).slice(0, 600);
+    if (status === 429 && accountId && typeof freebuffMgr.setCooldown === "function") {
+      freebuffMgr.setCooldown(accountId, Date.now() + 15_000);
+    }
+    if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(status)) {
+      return { statusCode: status, retryable: true, networkError: status === 502, error: errMsg, detail };
+    }
+    const ev = emitDebugError({
+      statusCode: status,
+      code: err?.code || `FREEBUFF_HTTP_${status}`,
+      error: errMsg,
+      detail,
+      phase: "fatal",
+      attempt,
+      retryable: status === 429 || status >= 500,
+    });
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(status, {
+        "Content-Type": "application/json",
+        ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+      });
+      res.end(JSON.stringify({ error: errMsg, detail, code: err?.code || "" }));
+    }
+    return { statusCode: status, retryable: status === 429 || status >= 500, error: errMsg, detail };
+  }
+
+  if (!upstreamResp.ok) {
+    const errText = await upstreamResp.text().catch(() => "");
+    cleanupListeners();
+    const status = upstreamResp.status || 502;
+    const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "") || 15_000;
+    const fbAcctId = fbAcct?.id || accountId || "";
+    if (status === 429 && fbAcctId && typeof freebuffMgr.setCooldown === "function") {
+      freebuffMgr.setCooldown(fbAcctId, Date.now() + retryAfterMs);
+    }
+    if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(status)) {
+      return {
+        statusCode: status,
+        retryable: true,
+        retryAfterMs,
+        error: `Freebuff upstream returned HTTP ${status}`,
+        detail: errText.slice(0, 600),
+      };
+    }
+    const errMsg = `Freebuff upstream returned HTTP ${status}`;
+    const ev = emitDebugError({
+      statusCode: status,
+      code: `HTTP_${status}`,
+      error: errMsg,
+      detail: errText.slice(0, 600),
+      phase: "fatal",
+      attempt,
+      retryable: status === 429 || status >= 500,
+    });
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(status, {
+        "Content-Type": "application/json",
+        ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+      });
+      res.end(JSON.stringify({ error: errMsg, detail: errText.slice(0, 600) }));
+    }
+    return { statusCode: status, error: errMsg, detail: errText.slice(0, 600) };
+  }
+
+  const responseModelVer = fbSession?.handle || resolvedModelId;
+  if (!isStream) {
+    try {
+      const json = await upstreamResp.json();
+      const converted = openAIResponseToGemini(
+        json,
+        resolvedModelId,
+        toolNameSanitizer,
+        toolSchemas,
+        isKaliCoordinator(effectivePersona)
+      );
+      if (converted?.response && !converted.response.modelVersion) {
+        converted.response.modelVersion = resolvedModelId;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(converted));
+      return {
+        statusCode: 200,
+        modelVersion: converted?.response?.modelVersion || responseModelVer,
+        accountId: fbAcct?.id || accountId || "",
+      };
+    } catch (err) {
+      const errMsg = `Freebuff upstream invalid JSON response: ${String(err?.message || err)}`;
+      const ev = emitDebugError({
+        statusCode: 502,
+        code: "FREEBUFF_INVALID_JSON",
+        error: errMsg,
+        detail: String(err?.message || err),
+        phase: "fatal",
+        attempt,
+        retryable: false,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
+      return { statusCode: 502, error: errMsg, detail: String(err?.message || err) };
+    } finally {
+      cleanupListeners();
+    }
+  }
+
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+  });
+  const state = {
+    modelVersion: resolvedModelId,
+    toolNameSanitizer,
+    toolSchemas,
+    coordinatorOnly: isKaliCoordinator(effectivePersona),
+  };
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const handleSseLine = (line) => {
+    if (clientAborted || res.destroyed || res.writableEnded) return;
+    const trimmed = line.replace(/\r$/, "");
+    if (!trimmed || !trimmed.startsWith("data:")) return;
+    const rawData = trimmed.slice(5).trim();
+    if (!rawData || rawData === "[DONE]") return;
+    let payload;
+    try { payload = JSON.parse(rawData); } catch { return; }
+    const frame = openAIChunkToGeminiSse(payload, state);
+    if (frame && !res.destroyed && !res.writableEnded) res.write(frame);
+  };
+  try {
+    if (upstreamResp.body && typeof upstreamResp.body.getReader === "function") {
+      const reader = upstreamResp.body.getReader();
+      try {
+        while (!clientAborted) {
+          const { done, value } = await reader.read();
+          if (done || clientAborted) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nlIdx;
+          while ((nlIdx = buffer.indexOf("\n")) !== -1) {
+            handleSseLine(buffer.slice(0, nlIdx));
+            buffer = buffer.slice(nlIdx + 1);
+          }
+        }
+        if (!clientAborted && buffer.trim()) handleSseLine(buffer);
+        if (clientAborted) await reader.cancel().catch(() => {});
+      } catch (err) {
+        if (!clientAborted) state.streamError = String(err?.message || err);
+      } finally {
+        reader.releaseLock();
+      }
+    } else {
+      const text = await upstreamResp.text();
+      for (const line of text.split("\n")) handleSseLine(line);
+    }
+    if (state.streamError && !clientAborted) {
+      emitDebugError({
+        statusCode: 500,
+        code: "FREEBUFF_STREAM_ERROR",
+        error: `Freebuff stream error: ${String(state.streamError)}`,
+        detail: String(state.streamError),
+        phase: "stream",
+        attempt,
+        retryable: false,
+      });
+    }
+  } finally {
+    cleanupListeners();
+    if (!res.writableEnded && !res.destroyed) res.end();
+  }
+  return {
+    statusCode: state.streamError ? 500 : clientAborted ? 499 : 200,
+    streamError: state.streamError || null,
+    modelVersion: state.modelVersion || responseModelVer,
+    accountId: fbAcct?.id || accountId || "",
+  };
+}
+
 async function handleAiStudioProxyRequest({
   reqUrl,
   reqBody,
@@ -8634,6 +8945,294 @@ async function handleOpencodeProxyRequest({
   };
 }
 
+async function handleFreebuffProxyRequest({
+  reqUrl,
+  reqBody,
+  reqObj: preParsedReqObj = null,
+  persona,
+  modelId,
+  freebuffMgr,
+  accountId = "",
+  thinkingLevel = "",
+  conversationId = "",
+  req = null,
+  res,
+  skipWriteOnStatus = [],
+  onDebugError = null,
+  attempt = 1,
+}) {
+  const emitDebugError = (info) => {
+    if (typeof onDebugError !== "function") return null;
+    try {
+      return onDebugError(info) || null;
+    } catch {
+      return null;
+    }
+  };
+  if (!freebuffMgr || typeof freebuffMgr.fetchChatCompletion !== "function") {
+    const errMsg = "Freebuff provider manager is unavailable.";
+    if (!Array.isArray(skipWriteOnStatus) || !skipWriteOnStatus.includes(502)) {
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
+    }
+    return { statusCode: 502, retryable: true, error: errMsg };
+  }
+  const isStream = /:streamGenerateContent/i.test(String(reqUrl || ""));
+  let reqObj = preParsedReqObj && typeof preParsedReqObj === "object" ? preParsedReqObj : null;
+  if (!reqObj) {
+    try {
+      reqObj = JSON.parse(Buffer.isBuffer(reqBody) ? reqBody.toString("utf8") : String(reqBody));
+    } catch {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Invalid JSON request body for Freebuff proxy." }));
+      return { statusCode: 400 };
+    }
+  }
+  const resolvedModelId = String(modelId || "").replace(/^freebuff:/i, "").trim();
+  const target = getGeminiRequestTarget(reqObj);
+  if (target && Array.isArray(target.contents)) {
+    target.contents = toolCompat.stripCrossProviderSignatures(target.contents);
+  }
+  const effectivePersona = persona || {
+    id: "freebuff",
+    system: toolCompat.OPENCODE_CODE_DEFAULT_SYSTEM_PROMPT,
+  };
+  const effectiveThinking = normalizeThinkingLevel(thinkingLevel) || getDefaultThinkingLevel(persona, resolvedModelId);
+
+  const upstreamBody = geminiRequestToOpenAIChat(reqObj, effectivePersona, resolvedModelId, {
+    thinkingLevel: effectiveThinking,
+    useMinimaxCodePrompt: false,
+    useMinimaxCodeToolDefs: true,
+  });
+  upstreamBody.model = resolvedModelId;
+  upstreamBody.stream = isStream;
+  if (!isStream) delete upstreamBody.stream_options;
+  toolCompat.trimMessagesToContextBudget(upstreamBody, 200000, {
+    protocol: "openai",
+  });
+
+  const toolNameSanitizer = upstreamBody?.__toolNameMap || null;
+  const toolSchemas = upstreamBody?.__toolSchemas || null;
+  const cleanBody = { ...upstreamBody };
+  delete cleanBody.__toolNameMap;
+  delete cleanBody.__toolSchemas;
+
+  const abortController = typeof AbortController === "function" ? new AbortController() : null;
+  let clientAborted = false;
+  const onClientClose = () => {
+    if (res && res.writableEnded) return;
+    clientAborted = true;
+    try { abortController?.abort(); } catch {}
+  };
+  if (req && typeof req.on === "function") req.on("close", onClientClose);
+  if (res && typeof res.on === "function") res.on("close", onClientClose);
+  const cleanupListeners = () => {
+    if (req && typeof req.off === "function") req.off("close", onClientClose);
+    else if (req && typeof req.removeListener === "function") req.removeListener("close", onClientClose);
+    if (res && typeof res.off === "function") res.off("close", onClientClose);
+    else if (res && typeof res.removeListener === "function") res.removeListener("close", onClientClose);
+  };
+
+  let upstreamResp;
+  let fbAcct = null;
+  let fbSession = null;
+  try {
+    const out = await freebuffMgr.fetchChatCompletion(cleanBody, {
+      accountId,
+      modelKey: resolvedModelId,
+      signal: abortController?.signal || null,
+    });
+    upstreamResp = out.response;
+    fbAcct = out.account || null;
+    fbSession = out.session || null;
+  } catch (err) {
+    cleanupListeners();
+    if (clientAborted) return { statusCode: 499, aborted: true };
+    const status = Number(err?.statusCode) || 502;
+    const errMsg = `Freebuff upstream error: ${String(err?.message || err)}`;
+    const detail = String(err?.detail || err?.message || err).slice(0, 600);
+    if (status === 429 && accountId && typeof freebuffMgr.setCooldown === "function") {
+      freebuffMgr.setCooldown(accountId, Date.now() + 15_000);
+    }
+    if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(status)) {
+      return { statusCode: status, retryable: true, networkError: status === 502, error: errMsg, detail };
+    }
+    const ev = emitDebugError({
+      statusCode: status,
+      code: err?.code || `FREEBUFF_HTTP_${status}`,
+      error: errMsg,
+      detail,
+      phase: "fatal",
+      attempt,
+      retryable: status === 429 || status >= 500,
+    });
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(status, {
+        "Content-Type": "application/json",
+        ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+      });
+      res.end(JSON.stringify({ error: errMsg, detail, code: err?.code || "" }));
+    }
+    return { statusCode: status, retryable: status === 429 || status >= 500, error: errMsg, detail };
+  }
+
+  if (!upstreamResp.ok) {
+    const errText = await upstreamResp.text().catch(() => "");
+    cleanupListeners();
+    const status = upstreamResp.status || 502;
+    const retryAfterMs = parseRetryAfterMs(upstreamResp.headers?.get?.("retry-after") || "") || 15_000;
+    const fbAcctId = fbAcct?.id || accountId || "";
+    if (status === 429 && fbAcctId && typeof freebuffMgr.setCooldown === "function") {
+      freebuffMgr.setCooldown(fbAcctId, Date.now() + retryAfterMs);
+    }
+    if (Array.isArray(skipWriteOnStatus) && skipWriteOnStatus.includes(status)) {
+      return {
+        statusCode: status,
+        retryable: true,
+        retryAfterMs,
+        error: `Freebuff upstream returned HTTP ${status}`,
+        detail: errText.slice(0, 600),
+      };
+    }
+    const errMsg = `Freebuff upstream returned HTTP ${status}`;
+    const ev = emitDebugError({
+      statusCode: status,
+      code: `HTTP_${status}`,
+      error: errMsg,
+      detail: errText.slice(0, 600),
+      phase: "fatal",
+      attempt,
+      retryable: status === 429 || status >= 500,
+    });
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(status, {
+        "Content-Type": "application/json",
+        ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+      });
+      res.end(JSON.stringify({ error: errMsg, detail: errText.slice(0, 600) }));
+    }
+    return { statusCode: status, error: errMsg, detail: errText.slice(0, 600) };
+  }
+
+  const responseModelVer = fbSession?.handle || resolvedModelId;
+  if (!isStream) {
+    try {
+      const json = await upstreamResp.json();
+      const converted = openAIResponseToGemini(
+        json,
+        resolvedModelId,
+        toolNameSanitizer,
+        toolSchemas,
+        isKaliCoordinator(effectivePersona)
+      );
+      if (converted?.response && !converted.response.modelVersion) {
+        converted.response.modelVersion = resolvedModelId;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(converted));
+      return {
+        statusCode: 200,
+        modelVersion: converted?.response?.modelVersion || responseModelVer,
+        accountId: fbAcct?.id || accountId || "",
+      };
+    } catch (err) {
+      const errMsg = `Freebuff upstream invalid JSON response: ${String(err?.message || err)}`;
+      const ev = emitDebugError({
+        statusCode: 502,
+        code: "FREEBUFF_INVALID_JSON",
+        error: errMsg,
+        detail: String(err?.message || err),
+        phase: "fatal",
+        attempt,
+        retryable: false,
+      });
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(502, {
+          "Content-Type": "application/json",
+          ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+        });
+        res.end(JSON.stringify({ error: errMsg }));
+      }
+      return { statusCode: 502, error: errMsg, detail: String(err?.message || err) };
+    } finally {
+      cleanupListeners();
+    }
+  }
+
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+  });
+  const state = {
+    modelVersion: resolvedModelId,
+    toolNameSanitizer,
+    toolSchemas,
+    coordinatorOnly: isKaliCoordinator(effectivePersona),
+  };
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const handleSseLine = (line) => {
+    if (clientAborted || res.destroyed || res.writableEnded) return;
+    const trimmed = line.replace(/\r$/, "");
+    if (!trimmed || !trimmed.startsWith("data:")) return;
+    const rawData = trimmed.slice(5).trim();
+    if (!rawData || rawData === "[DONE]") return;
+    let payload;
+    try { payload = JSON.parse(rawData); } catch { return; }
+    const frame = openAIChunkToGeminiSse(payload, state);
+    if (frame && !res.destroyed && !res.writableEnded) res.write(frame);
+  };
+  try {
+    if (upstreamResp.body && typeof upstreamResp.body.getReader === "function") {
+      const reader = upstreamResp.body.getReader();
+      try {
+        while (!clientAborted) {
+          const { done, value } = await reader.read();
+          if (done || clientAborted) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nlIdx;
+          while ((nlIdx = buffer.indexOf("\n")) !== -1) {
+            handleSseLine(buffer.slice(0, nlIdx));
+            buffer = buffer.slice(nlIdx + 1);
+          }
+        }
+        if (!clientAborted && buffer.trim()) handleSseLine(buffer);
+        if (clientAborted) await reader.cancel().catch(() => {});
+      } catch (err) {
+        if (!clientAborted) state.streamError = String(err?.message || err);
+      } finally {
+        reader.releaseLock();
+      }
+    } else {
+      const text = await upstreamResp.text();
+      for (const line of text.split("\n")) handleSseLine(line);
+    }
+    if (state.streamError && !clientAborted) {
+      emitDebugError({
+        statusCode: 500,
+        code: "FREEBUFF_STREAM_ERROR",
+        error: `Freebuff stream error: ${String(state.streamError)}`,
+        detail: String(state.streamError),
+        phase: "stream",
+        attempt,
+        retryable: false,
+      });
+    }
+  } finally {
+    cleanupListeners();
+    if (!res.writableEnded && !res.destroyed) res.end();
+  }
+  return {
+    statusCode: state.streamError ? 500 : clientAborted ? 499 : 200,
+    streamError: state.streamError || null,
+    modelVersion: state.modelVersion || responseModelVer,
+    accountId: fbAcct?.id || accountId || "",
+  };
+}
+
 module.exports = {
   MCODE_OAUTH_CLIENT_ID,
   MCODE_OAUTH_SCOPES,
@@ -8766,4 +9365,5 @@ module.exports = {
   readOpencodeCliAuth,
   createOpencodeProviderManager,
   handleOpencodeProxyRequest,
+  handleFreebuffProxyRequest,
 };

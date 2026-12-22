@@ -496,6 +496,36 @@ test("buildSwarmPersonaCustomModels registers raw provider models with accurate 
   assert.ok(map["persona:raw@opencode:big-pickle"], "free OpenCode model should register when freeModelsEnabled");
   assert.equal(map["persona:raw@opencode:paid-only"], undefined, "paid OpenCode model should not register without account");
 
+  // Freebuff enabled models and personas backed by freebuff register for swarm fan-out.
+  const fbProvidersState = {
+    ...providersState,
+    freebuff: {
+      connected: true,
+      accounts: [{ id: "fb-1", inPool: true }],
+      models: [
+        {
+          id: "m-ds-fast",
+          key: "m-ds-fast",
+          displayName: "DeepSeek V4.1 Flash Fast",
+          multimodal: false,
+          reasoningEffort: "high",
+          efforts: ["low", "medium", "high"],
+        },
+      ],
+    },
+  };
+  const fbPersonaState = {
+    personas: [{ id: "kali-neon", name: "Kali Neon", reasoning: true, tool_use: true, vision: false }],
+    personaBaseModels: { "kali-neon": "freebuff:m-ds-fast" },
+    catalog: [],
+  };
+  const fbMap = harness.buildSwarmPersonaCustomModels(fbPersonaState, fbProvidersState);
+  assert.ok(fbMap["persona:raw@freebuff:m-ds-fast"]);
+  assert.equal(fbMap["persona:raw@freebuff:m-ds-fast"].displayName, "DeepSeek V4.1 Flash Fast");
+  assert.equal(fbMap["persona:raw@freebuff:m-ds-fast"].modelFeatures.supportsToolCalls, true);
+  assert.equal(fbMap["persona:raw@freebuff:m-ds-fast"].modelFeatures.supportsAdaptiveThinking, true);
+  assert.ok(fbMap["persona:kali-neon@freebuff:m-ds-fast"]);
+
   // Sync works via same-origin fallback endpoint even when personas list is empty.
   assert.equal(await harness.syncSwarmPersonaCustomModels({ personas: [], catalog: [] }, providersState), true);
   assert.equal(calls.length, 1);

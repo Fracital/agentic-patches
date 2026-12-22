@@ -305,3 +305,195 @@ test("Freebuff browser OAuth flow posts cli/code, polls cli/status, saves accoun
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Freebuff ensureSession deduplicates concurrent fan-out admission calls", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-dedup-"));
+  try {
+    let admissionCalls = 0;
+    const mockFetch = async (url) => {
+      if (url.endsWith(freebuff.FREEBUFF_MODEL_CATALOG_PATH)) {
+        return new Response(
+          JSON.stringify({
+            fetchId: "fetch-dedup",
+            rows: [
+              {
+                key: "m-ds-fast",
+                id: "m-ds-fast",
+                handle: "fbm1.ds-fast",
+                displayName: "DeepSeek V4.1 Flash Fast",
+                availability: "always",
+                premium: false,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_DEVICE_KEYS_PATH)) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith(freebuff.FREEBUFF_SESSION_ADMISSION_PATH)) {
+        admissionCalls += 1;
+        await new Promise((r) => setTimeout(r, 25));
+        return new Response(
+          JSON.stringify({
+            instanceId: "cli:shared-instance-1",
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+    const mgr = freebuff.createFreebuffProviderManager({
+      storePath: path.join(dir, "freebuff-accounts.json"),
+      deviceKeyPath: path.join(dir, "freebuff-device-key.json"),
+      fetchImpl: mockFetch,
+    });
+    mgr.addAccount({ apiKey: "tok-dedup", userId: "u-dedup", label: "Dedup" });
+    await mgr.refreshCatalog();
+    const acct = mgr.getReadyAccount();
+    assert.ok(acct);
+    const [s1, s2, s3] = await Promise.all([
+      mgr.ensureSession(acct, "m-ds-fast"),
+      mgr.ensureSession(acct, "m-ds-fast"),
+      mgr.ensureSession(acct, "m-ds-fast"),
+    ]);
+    assert.equal(admissionCalls, 1);
+    assert.equal(s1.instanceId, "cli:shared-instance-1");
+    assert.equal(s2.instanceId, "cli:shared-instance-1");
+    assert.equal(s3.instanceId, "cli:shared-instance-1");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Freebuff findMatchingModel ranks DeepSeek-Flash and MiniMax-M4 free models", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-match-"));
+  try {
+    const mockFetch = async (url) => {
+      if (url.endsWith(freebuff.FREEBUFF_MODEL_CATALOG_PATH)) {
+        return new Response(
+          JSON.stringify({
+            fetchId: "fetch-match",
+            rows: [
+              { key: "m-ds-eff", displayName: "DeepSeek V4.1 Flash Efficient", availability: "always", premium: false },
+              { key: "m-ds-base", displayName: "DeepSeek V4.1 Flash", availability: "always", premium: false },
+              { key: "m-ds-fast", displayName: "DeepSeek V4.1 Flash Fast", availability: "always", premium: false },
+              { key: "m-ds-prem", displayName: "DeepSeek V4.1 Pro", availability: "always", premium: true },
+              { key: "m-mm4-pro", displayName: "MiniMax M4 Pro", availability: "always", premium: true },
+              { key: "m-mm4", displayName: "MiniMax M4", availability: "always", premium: false },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+    const mgr = freebuff.createFreebuffProviderManager({
+      storePath: path.join(dir, "freebuff-accounts.json"),
+      deviceKeyPath: path.join(dir, "freebuff-device-key.json"),
+      fetchImpl: mockFetch,
+    });
+    mgr.addAccount({ apiKey: "tok-match", userId: "u-match", label: "Match" });
+    await mgr.refreshCatalog();
+    const acct = mgr.getReadyAccount();
+    assert.equal(mgr.findMatchingModel(acct.id, "DeepSeek-Flash")?.key, "m-ds-fast");
+    assert.equal(mgr.findMatchingModel(acct.id, "MiniMax-M4")?.key, "m-mm4");
+    assert.equal(mgr.findMatchingModel(acct.id, "MiniMax-M3.1-Flash"), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("handleFreebuffProxyRequest translates Gemini to OpenAI SSE and supports skipWriteOnStatus", async () => {
+  const personaMod = require("../patches/antigravity/personaMod.js");
+  const makeMockRes = () => {
+    const chunks = [];
+    const listeners = {};
+    return {
+      statusCode: 0,
+      headers: {},
+      headersSent: false,
+      writableEnded: false,
+      destroyed: false,
+      writeHead(code, headers = {}) {
+        this.statusCode = code;
+        this.headers = headers;
+        this.headersSent = true;
+      },
+      write(chunk) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk));
+      },
+      end(chunk) {
+        if (chunk !== undefined) this.write(chunk);
+        this.writableEnded = true;
+      },
+      on(ev, fn) { listeners[ev] = fn; },
+      off(ev) { delete listeners[ev]; },
+      removeListener(ev) { delete listeners[ev]; },
+      getText() { return chunks.join(""); },
+    };
+  };
+
+  let capturedOpenAiBody = null;
+  const mockMgr = {
+    setCooldown() {},
+    async fetchChatCompletion(body) {
+      capturedOpenAiBody = body;
+      const sse = [
+        'data: {"id":"c1","object":"chat.completion.chunk","model":"m-ds-fast","choices":[{"index":0,"delta":{"role":"assistant","content":"hi from freebuff"},"finish_reason":null}]}',
+        'data: {"id":"c1","object":"chat.completion.chunk","model":"m-ds-fast","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+        "data: [DONE]",
+        "",
+      ].join("\n\n");
+      return {
+        account: { id: "fb_1" },
+        session: { handle: "fbm1.ds-fast" },
+        response: new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+      };
+    },
+  };
+
+  const res = makeMockRes();
+  const out = await personaMod.handleFreebuffProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent?alt=sse",
+    reqObj: { contents: [{ role: "user", parts: [{ text: "hello" }] }] },
+    persona: null,
+    modelId: "m-ds-fast",
+    freebuffMgr: mockMgr,
+    accountId: "fb_1",
+    res,
+  });
+  assert.equal(out.statusCode, 200);
+  assert.equal(res.statusCode, 200);
+  assert.equal(capturedOpenAiBody.stream, true);
+  assert.equal(capturedOpenAiBody.__toolNameMap, undefined);
+  assert.ok(Array.isArray(capturedOpenAiBody.messages) && capturedOpenAiBody.messages.length >= 1);
+  assert.match(res.getText(), /hi from freebuff/);
+
+  const resSkip = makeMockRes();
+  const outSkip = await personaMod.handleFreebuffProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent?alt=sse",
+    reqObj: { contents: [{ role: "user", parts: [{ text: "hello" }] }] },
+    persona: null,
+    modelId: "m-ds-fast",
+    freebuffMgr: {
+      setCooldown() {},
+      async fetchChatCompletion() {
+        return {
+          account: { id: "fb_1" },
+          session: { handle: "fbm1.ds-fast" },
+          response: new Response(JSON.stringify({ error: "rate limited" }), { status: 429 }),
+        };
+      },
+    },
+    accountId: "fb_1",
+    res: resSkip,
+    skipWriteOnStatus: [429],
+  });
+  assert.equal(outSkip.statusCode, 429);
+  assert.equal(outSkip.retryable, true);
+  assert.equal(resSkip.headersSent, false);
+  assert.equal(resSkip.writableEnded, false);
+});

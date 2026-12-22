@@ -23,6 +23,7 @@ const DEFAULT_PROVIDER_ORDER = [
   "minimax",
   "claude",
   "aistudio",
+  "freebuff",
   "opencode",
   "native",
 ];

@@ -7387,6 +7387,7 @@ class AccountProxyManager {
       minimax: [],
       claude: [],
       aistudio: [],
+      freebuff: [],
       opencode: [],
       chatgpt: [],
       native: [],
@@ -7457,6 +7458,32 @@ class AccountProxyManager {
           variantId: "raw@chatgpt:gpt-5.4",
           label: "ChatGPT (gpt-5.4)",
         });
+      }
+    } catch {}
+
+    // Inspect live Freebuff accounts
+    try {
+      const fbMgr = this.getFreebuffProviderManager();
+      const fbAcct = fbMgr.getReadyAccount();
+      if (fbAcct) {
+        const fbEnabled = this.getFreebuffEnabledModels();
+        const fbMatch =
+          fbMgr.findMatchingModel(fbAcct.id, "DeepSeek-Flash", fbEnabled) ||
+          (fbMgr.getActiveCatalog(fbAcct.id).models || []).find((m) => m && !m.premium && m.availability !== "unavailable") ||
+          null;
+        if (fbMatch) {
+          const modelId = String(fbMatch.key || fbMatch.id || "").trim();
+          const label = String(fbMatch.displayName || modelId).trim();
+          availableBackends.add("freebuff");
+          providerCandidates.freebuff.push({
+            provider: "freebuff",
+            backend: "freebuff",
+            modelId,
+            personaId: "raw",
+            variantId: `raw@freebuff:${modelId}`,
+            label,
+          });
+        }
       }
     } catch {}
 
@@ -7830,6 +7857,44 @@ class AccountProxyManager {
           backend: "chatgpt",
           model: candidate.modelId || "",
           account: acct.id || "",
+        }),
+      });
+      return {
+        statusCode: captureRes.statusCode,
+        headers: captureRes.headers,
+        rawBody: captureRes.getText(),
+        rawBuffer: captureRes.getBuffer(),
+      };
+    }
+
+    if (backend === "freebuff") {
+      const fbMgr = this.getFreebuffProviderManager();
+      const fbAcct = fbMgr.getReadyAccount() || fbMgr.getRawAccount();
+      if (!fbAcct) {
+        return { statusCode: 503, headers: { "content-type": "application/json" }, rawBody: JSON.stringify({ error: "No Freebuff account configured" }) };
+      }
+      if (fbMgr.getActiveCatalog(fbAcct.id)?.source === "fallback") {
+        await fbMgr.refreshCatalog(fbAcct.id).catch(() => {});
+      }
+      await personaMod.handleFreebuffProxyRequest({
+        reqUrl: req?.url || "/v1internal:generateContent",
+        reqBody: reqBuf,
+        reqObj: payloadObj,
+        persona,
+        modelId: candidate.modelId,
+        freebuffMgr: fbMgr,
+        accountId: fbAcct.id,
+        thinkingLevel: pSettings?.thinkingLevel || "",
+        conversationId: conversationId || "",
+        req,
+        res: captureRes,
+        skipWriteOnStatus: [],
+        onDebugError: this.makeDebugErrorEmitter({
+          conversationId: conversationId || "",
+          provider: candidate.provider || "freebuff",
+          backend: "freebuff",
+          model: candidate.modelId || "",
+          account: fbAcct.id || "",
         }),
       });
       return {
@@ -9016,6 +9081,74 @@ class AccountProxyManager {
                 }
               }
             }
+            let triedFreebuff = false;
+            const tryFreebuffForMinimax = async (reasonLabel) => {
+              triedFreebuff = true;
+              const fbMgr = this.getFreebuffProviderManager();
+              const fbAcct = typeof fbMgr.getReadyAccount === "function" ? fbMgr.getReadyAccount() : fbMgr.getRawAccount();
+              if (!fbAcct) return false;
+              if (fbMgr.getActiveCatalog(fbAcct.id)?.source === "fallback") {
+                await fbMgr.refreshCatalog(fbAcct.id).catch(() => {});
+              }
+              const fbModel =
+                typeof fbMgr.findMatchingModel === "function"
+                  ? fbMgr.findMatchingModel(fbAcct.id, parsedVariant.modelId, this.getFreebuffEnabledModels())
+                  : null;
+              if (!fbModel) return false;
+              const fbModelKey = String(fbModel.key || fbModel.id || "").trim();
+              if (!fbModelKey) return false;
+              const fbResult = await personaMod.handleFreebuffProxyRequest({
+                reqUrl: req.url || "/",
+                reqBody,
+                reqObj: parsedReqObj,
+                persona: minimaxPersona,
+                modelId: fbModelKey,
+                freebuffMgr: fbMgr,
+                accountId: fbAcct.id,
+                thinkingLevel: pSettings.thinkingLevel,
+                conversationId,
+                req,
+                res,
+                skipWriteOnStatus: [401, 402, 403, 409, 429, 500, 502, 503, 504],
+                attempt: 1,
+                onDebugError: this.makeDebugErrorEmitter({
+                  conversationId,
+                  provider: persona && isKaliPersona(persona) ? "kali" : "freebuff",
+                  backend: "freebuff",
+                  model: fbModelKey,
+                  account: fbAcct.id || "",
+                }),
+              });
+              if (res.writableEnded || res.destroyed || fbResult?.statusCode === 200) {
+                this.recordLastRoute(conversationId, {
+                  model: fbModel.displayName || fbModelKey,
+                  provider: "freebuff",
+                  personaId: persona?.id || "raw",
+                  thinkingLevel: pSettings.thinkingLevel || personaMod.getDefaultThinkingLevel(persona, parsedVariant.modelId),
+                  role: requestRole,
+                });
+                return true;
+              }
+              this.recordDebugError({
+                conversationId,
+                provider: persona && isKaliPersona(persona) ? "kali" : "freebuff",
+                backend: "freebuff",
+                model: fbModelKey,
+                account: fbAcct.id || "",
+                statusCode: fbResult?.statusCode || 502,
+                code: `FREEBUFF_${reasonLabel.toUpperCase()}_FALLBACK`,
+                error: fbResult?.error || `Freebuff ${reasonLabel} unavailable; falling back to MiniMax`,
+                detail: fbResult?.detail || "",
+                phase: "retry",
+                attempt: 1,
+                retryable: true,
+              });
+              return false;
+            };
+            if (/^deepseek/i.test(parsedVariant.modelId)) {
+              const handled = await tryFreebuffForMinimax("DeepSeek");
+              if (handled) return;
+            }
             const loginMgr = this.getMinimaxLoginManager();
             const candidates = await loginMgr.getCandidateAccounts(pSettings.region);
             if (candidates.length === 0 && pSettings.apiKey) {
@@ -9028,6 +9161,10 @@ class AccountProxyManager {
               });
             }
             if (candidates.length === 0) {
+              if (!triedFreebuff) {
+                const handled = await tryFreebuffForMinimax("spillover");
+                if (handled) return;
+              }
               const poolStatus =
                 typeof loginMgr.getPoolStatus === "function" ? loginMgr.getPoolStatus(pSettings.region) : null;
               if (poolStatus && poolStatus.totalPooled > 0) {
@@ -9682,52 +9819,49 @@ class AccountProxyManager {
           const isRawFreebuff = parsedVariant.personaId === "raw" && parsedVariant.backend === "freebuff";
           if ((isRawFreebuff || persona) && parsedVariant.backend === "freebuff") {
             const fbMgr = this.getFreebuffProviderManager();
-            const fbAcct = fbMgr.getRawAccount();
+            const fbAcct = typeof fbMgr.getReadyAccount === "function" ? fbMgr.getReadyAccount() || fbMgr.getRawAccount() : fbMgr.getRawAccount();
             if (!fbAcct) {
               res.writeHead(401, { "Content-Type": "application/json" });
               res.end(JSON.stringify({ error: "Freebuff account is not connected. Add one in Settings -> Accounts." }));
               return;
             }
-            try {
-              const effectivePersona =
-                persona && typeof personaMod.resolveEffectiveKaliPersona === "function"
-                  ? personaMod.resolveEffectiveKaliPersona(persona, parsedReqObj)
-                  : persona;
-              const openAiReq = personaMod.geminiRequestToOpenAiBody
-                ? personaMod.geminiRequestToOpenAiBody(parsedReqObj, parsedVariant.modelId, effectivePersona)
-                : {
-                    model: parsedVariant.modelId,
-                    messages: [],
-                    stream: Boolean(parsedReqObj?.stream),
-                  };
-              const { response: fbResp, session: fbSession } = await fbMgr.fetchChatCompletion(openAiReq, {
-                accountId: fbAcct.id,
-                modelKey: parsedVariant.modelId,
-              });
-              const status = fbResp.status;
-              if (status === 429) {
-                const retryAfter = Number(fbResp.headers.get("retry-after"));
-                fbMgr.setCooldown(fbAcct.id, Date.now() + (Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 15_000));
-              }
-              const rawText = await fbResp.text().catch(() => "");
-              if (!fbResp.ok) {
-                res.writeHead(status, { "Content-Type": "application/json" });
-                res.end(rawText || JSON.stringify({ error: `Freebuff upstream returned HTTP ${status}` }));
-                return;
-              }
+            if (fbMgr.getActiveCatalog(fbAcct.id)?.source === "fallback") {
+              await fbMgr.refreshCatalog(fbAcct.id).catch(() => {});
+            }
+            const effectivePersona =
+              persona && typeof personaMod.resolveEffectiveKaliPersona === "function"
+                ? personaMod.resolveEffectiveKaliPersona(persona, parsedReqObj)
+                : persona;
+            const fbResult = await personaMod.handleFreebuffProxyRequest({
+              reqUrl: req.url || "/",
+              reqBody,
+              reqObj: parsedReqObj,
+              persona: effectivePersona,
+              modelId: parsedVariant.modelId,
+              freebuffMgr: fbMgr,
+              accountId: fbAcct.id,
+              thinkingLevel: pSettings.thinkingLevel,
+              conversationId,
+              req,
+              res,
+              skipWriteOnStatus: [],
+              attempt: 1,
+              onDebugError: this.makeDebugErrorEmitter({
+                conversationId,
+                provider: persona && isKaliPersona(persona) ? "kali" : "freebuff",
+                backend: "freebuff",
+                model: parsedVariant.modelId,
+                account: fbAcct.id || "",
+              }),
+            });
+            if (fbResult?.statusCode === 200) {
               this.recordLastRoute(conversationId, {
-                model: fbSession.handle || parsedVariant.modelId,
+                model: fbResult?.modelVersion || parsedVariant.modelId,
                 provider: "freebuff",
                 personaId: persona?.id || "raw",
                 thinkingLevel: pSettings.thinkingLevel || personaMod.getDefaultThinkingLevel(persona, parsedVariant.modelId),
                 role: requestRole,
               });
-              res.writeHead(200, { "Content-Type": fbResp.headers.get("content-type") || "application/json" });
-              res.end(rawText);
-            } catch (err) {
-              const status = Number(err?.statusCode) || 502;
-              res.writeHead(status, { "Content-Type": "application/json" });
-              res.end(JSON.stringify({ error: String(err?.message || err), code: err?.code || "" }));
             }
             return;
           }

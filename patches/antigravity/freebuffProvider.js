@@ -485,6 +485,7 @@ function createFreebuffProviderManager({
   const signer = new FreebuffDeviceSigner({ deviceKeyPath: resolvedDeviceKeyPath, fetchImpl, now });
   const catalogCacheByAccount = new Map();
   const activeSessions = new Map();
+  const inFlightSessions = new Map();
   let activeLogin = null;
 
   function readStore() {
@@ -575,6 +576,71 @@ function createFreebuffProviderManager({
     const active = store.accounts.find((a) => a.id === store.activeId && a.inPool !== false);
     if (active) return active;
     return store.accounts.find((a) => a.inPool !== false) || store.accounts[0] || null;
+  }
+
+  function getReadyAccount(accountId = "") {
+    const store = readStore();
+    const curNow = now();
+    const isReady = (a) => a && a.inPool !== false && (Number(a.cooldownUntilMs) || 0) <= curNow;
+    if (accountId) {
+      const target = store.accounts.find((a) => a.id === accountId);
+      return isReady(target) ? target : null;
+    }
+    const active = store.accounts.find((a) => a.id === store.activeId && isReady(a));
+    if (active) return active;
+    return store.accounts.find((a) => isReady(a)) || null;
+  }
+
+  function findMatchingModel(accountId, targetModelId, enabledModels = []) {
+    const rawTarget = String(targetModelId || "").trim().replace(/^minimax:/i, "");
+    if (!rawTarget) return null;
+    const cat = getActiveCatalog(accountId);
+    const models = Array.isArray(cat?.models) ? cat.models : [];
+    const eligible = models.filter((m) => m && !m.premium && m.availability !== "unavailable");
+    if (eligible.length === 0) return null;
+    const enabledSet = new Set(
+      (Array.isArray(enabledModels) ? enabledModels : [])
+        .map((id) => String(id || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const isEnabled = (m) =>
+      enabledSet.has(String(m?.key || "").trim().toLowerCase()) ||
+      enabledSet.has(String(m?.id || "").trim().toLowerCase());
+
+    if (/^deepseek/i.test(rawTarget)) {
+      const deepseekModels = eligible.filter((m) =>
+        /deepseek/i.test(`${m?.displayName || ""} ${m?.key || ""} ${m?.id || ""}`)
+      );
+      if (deepseekModels.length === 0) return null;
+      const rankOf = (m) => {
+        const name = String(m?.displayName || m?.id || m?.key || "").toLowerCase();
+        if (/deepseek\s*v4\.1\s*flash\s*fast/.test(name)) return 0;
+        if (/deepseek\s*v4\.1\s*flash$/.test(name)) return 1;
+        if (/deepseek\s*v4\.1\s*flash\s*efficient/.test(name)) return 2;
+        if (/flash/.test(name)) return 3;
+        return 4;
+      };
+      deepseekModels.sort((a, b) => {
+        const ra = rankOf(a);
+        const rb = rankOf(b);
+        if (ra !== rb) return ra - rb;
+        const ea = isEnabled(a) ? 0 : 1;
+        const eb = isEnabled(b) ? 0 : 1;
+        return ea - eb;
+      });
+      return deepseekModels[0] || null;
+    }
+
+    if (/^minimax-m4$/i.test(rawTarget)) {
+      const matches = eligible.filter((m) =>
+        /^minimax\s*m4$/i.test(String(m?.displayName || "").trim())
+      );
+      if (matches.length === 0) return null;
+      matches.sort((a, b) => (isEnabled(a) ? 0 : 1) - (isEnabled(b) ? 0 : 1));
+      return matches[0] || null;
+    }
+
+    return null;
   }
 
   function addAccount({ apiKey, email = "", name = "", userId = "", label = "", baseUrl = "", authMode = "api-key", setActive = true } = {}) {
@@ -731,66 +797,81 @@ function createFreebuffProviderManager({
     if (existing && !forceRefresh && existing.expiresAtMs > now() + 60_000) {
       return existing;
     }
-    const baseUrl = normalizeBaseUrl(acct.baseUrl);
-    const url = `${baseUrl}${FREEBUFF_SESSION_ADMISSION_PATH}`;
-    const { handle, fetchId } = getHandleForModel(acct.id, modelKey);
-    const instanceId = `${FREEBUFF_CLI_CLAIM_PREFIX}${crypto.randomUUID()}`;
-    const attemptId = crypto.randomUUID();
-    const headers = {
-      Authorization: `Bearer ${acct.apiKey}`,
-      [FREEBUFF_TIMEZONE_HEADER]: getLocalTimeZone(),
-      [FREEBUFF_CLIENT_ENV_HEADER]: buildFreebuffEnvHeader(),
-      [FREEBUFF_CLIENT_HEADER]: FREEBUFF_CATALOG_CLIENT_CLI,
-      [FREEBUFF_CLIENT_VERSION_HEADER]: FREEBUFF_CLI_VERSION,
-      [FREEBUFF_MULTI_SESSION_HEADER]: "1",
-      [FREEBUFF_PURCHASE_CONTINUITY_HEADER]: "1",
-      [FREEBUFF_DESKTOP_ATTEMPT_HEADER]: attemptId,
-      [FREEBUFF_INSTANCE_HEADER]: instanceId,
-      [FREEBUFF_MODEL_HEADER]: handle,
-      [FREEBUFF_WALLET_SPEND_LIMIT_HEADER]: "session",
-      [FREEBUFF_CATALOG_PROTOCOL_HEADER]: FREEBUFF_CATALOG_PROTOCOL_VERSION,
-    };
-    if (fetchId) headers[FREEBUFF_CATALOG_FETCH_HEADER] = fetchId;
-    Object.assign(
-      headers,
-      await signer.headers(
-        { token: acct.apiKey, accountId: acct.userId, apiHost: baseUrl },
-        { method: "POST", url, fetchId },
-        { register: Boolean(fetchId) }
-      )
-    );
-    const resp = await fetchImpl(url, { method: "POST", headers });
-    const text = await resp.text().catch(() => "");
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {}
+    if (!forceRefresh && inFlightSessions.has(sessKey)) {
+      return inFlightSessions.get(sessKey);
+    }
+    const work = (async () => {
+      const baseUrl = normalizeBaseUrl(acct.baseUrl);
+      const url = `${baseUrl}${FREEBUFF_SESSION_ADMISSION_PATH}`;
+      const { handle, fetchId } = getHandleForModel(acct.id, modelKey);
+      const instanceId = `${FREEBUFF_CLI_CLAIM_PREFIX}${crypto.randomUUID()}`;
+      const attemptId = crypto.randomUUID();
+      const headers = {
+        Authorization: `Bearer ${acct.apiKey}`,
+        [FREEBUFF_TIMEZONE_HEADER]: getLocalTimeZone(),
+        [FREEBUFF_CLIENT_ENV_HEADER]: buildFreebuffEnvHeader(),
+        [FREEBUFF_CLIENT_HEADER]: FREEBUFF_CATALOG_CLIENT_CLI,
+        [FREEBUFF_CLIENT_VERSION_HEADER]: FREEBUFF_CLI_VERSION,
+        [FREEBUFF_MULTI_SESSION_HEADER]: "1",
+        [FREEBUFF_PURCHASE_CONTINUITY_HEADER]: "1",
+        [FREEBUFF_DESKTOP_ATTEMPT_HEADER]: attemptId,
+        [FREEBUFF_INSTANCE_HEADER]: instanceId,
+        [FREEBUFF_MODEL_HEADER]: handle,
+        [FREEBUFF_WALLET_SPEND_LIMIT_HEADER]: "session",
+        [FREEBUFF_CATALOG_PROTOCOL_HEADER]: FREEBUFF_CATALOG_PROTOCOL_VERSION,
+      };
+      if (fetchId) headers[FREEBUFF_CATALOG_FETCH_HEADER] = fetchId;
+      Object.assign(
+        headers,
+        await signer.headers(
+          { token: acct.apiKey, accountId: acct.userId, apiHost: baseUrl },
+          { method: "POST", url, fetchId },
+          { register: Boolean(fetchId) }
+        )
+      );
+      const resp = await fetchImpl(url, { method: "POST", headers });
+      const text = await resp.text().catch(() => "");
+      let json = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch {}
 
-    if (resp.status === 409 && json?.error === FREEBUFF_CATALOG_STALE_ERROR && !forceRefresh) {
-      await refreshCatalog(acct.id);
-      return ensureSession(acct, modelKey, { forceRefresh: true });
+      if (resp.status === 409 && json?.error === FREEBUFF_CATALOG_STALE_ERROR && !forceRefresh) {
+        await refreshCatalog(acct.id);
+        return ensureSession(acct, modelKey, { forceRefresh: true });
+      }
+      if (!resp.ok) {
+        const err = new Error(json?.message || json?.error || `Freebuff session admission failed (HTTP ${resp.status})`);
+        err.statusCode = resp.status;
+        err.code = json?.error || "";
+        err.detail = text;
+        throw err;
+      }
+      const expiresAtMs = json?.expiresAt
+        ? Date.parse(json.expiresAt) || now() + 50 * 60_000
+        : now() + (Number(json?.remainingMs) || 50 * 60_000);
+      const session = {
+        instanceId: String(json?.instanceId || instanceId),
+        fetchId,
+        handle,
+        expiresAtMs,
+      };
+      activeSessions.set(sessKey, session);
+      return session;
+    })();
+    if (!forceRefresh) {
+      inFlightSessions.set(sessKey, work);
     }
-    if (!resp.ok) {
-      const err = new Error(json?.message || json?.error || `Freebuff session admission failed (HTTP ${resp.status})`);
-      err.statusCode = resp.status;
-      err.code = json?.error || "";
-      err.detail = text;
-      throw err;
+    try {
+      return await work;
+    } finally {
+      if (inFlightSessions.get(sessKey) === work) {
+        inFlightSessions.delete(sessKey);
+      }
     }
-    const expiresAtMs = json?.expiresAt
-      ? Date.parse(json.expiresAt) || now() + 50 * 60_000
-      : now() + (Number(json?.remainingMs) || 50 * 60_000);
-    const session = {
-      instanceId: String(json?.instanceId || instanceId),
-      fetchId,
-      handle,
-      expiresAtMs,
-    };
-    activeSessions.set(sessKey, session);
-    return session;
   }
 
-  async function fetchChatCompletion(openAiBody, { accountId = "", modelKey = "", retryOnStale = true } = {}) {
+  async function fetchChatCompletion(openAiBody, { accountId = "", modelKey = "", retryOnStale = true, signal = null } = {}) {
     const acct = getRawAccount(accountId);
     if (!acct) {
       const err = new Error("No Freebuff account configured.");
@@ -800,12 +881,15 @@ function createFreebuffProviderManager({
     const baseUrl = normalizeBaseUrl(acct.baseUrl);
     const targetKey = String(modelKey || openAiBody?.model || "").replace(/^freebuff:/i, "").trim();
     const session = await ensureSession(acct, targetKey);
+    const cleanBody = { ...(openAiBody && typeof openAiBody === "object" ? openAiBody : {}) };
+    delete cleanBody.__toolNameMap;
+    delete cleanBody.__toolSchemas;
     const payloadObj = {
-      ...openAiBody,
+      ...cleanBody,
       model: session.handle,
       codebuff_metadata: {
-        ...(openAiBody?.codebuff_metadata && typeof openAiBody.codebuff_metadata === "object"
-          ? openAiBody.codebuff_metadata
+        ...(cleanBody?.codebuff_metadata && typeof cleanBody.codebuff_metadata === "object"
+          ? cleanBody.codebuff_metadata
           : {}),
         run_id: crypto.randomUUID(),
         client_id: session.instanceId,
@@ -833,11 +917,13 @@ function createFreebuffProviderManager({
         { register: Boolean(session.fetchId) }
       )
     );
-    const resp = await fetchImpl(url, {
+    const fetchOpts = {
       method: "POST",
       headers,
       body: serializedBody,
-    });
+    };
+    if (signal) fetchOpts.signal = signal;
+    const resp = await fetchImpl(url, fetchOpts);
     if (resp.status === 409 && retryOnStale) {
       const text = await resp.clone().text().catch(() => "");
       if (text.includes(FREEBUFF_CATALOG_STALE_ERROR)) {
@@ -847,6 +933,7 @@ function createFreebuffProviderManager({
           accountId: acct.id,
           modelKey: targetKey,
           retryOnStale: false,
+          signal,
         });
       }
     }
@@ -973,6 +1060,8 @@ function createFreebuffProviderManager({
   return {
     listAccounts,
     getRawAccount,
+    getReadyAccount,
+    findMatchingModel,
     addAccount,
     importFromCliCredentials,
     setActiveAccount,

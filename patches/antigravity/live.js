@@ -16810,6 +16810,21 @@ html.agy-custom-theme-active .agy-btn-primary {
             supportsRawThinking: false,
           };
         }
+        if (pid === "freebuff") {
+          const hasEfforts = Array.isArray(meta?.efforts) && meta.efforts.length > 0;
+          const hasThinking =
+            typeof meta?.supportsThinking === "boolean"
+              ? meta.supportsThinking
+              : Boolean(meta?.reasoningEffort || hasEfforts);
+          return {
+            supportsImages:
+              typeof meta?.supportsImages === "boolean" ? meta.supportsImages : Boolean(meta?.multimodal),
+            supportsToolCalls: true,
+            supportsThinking: hasThinking,
+            supportsAdaptiveThinking: hasEfforts,
+            supportsRawThinking: false,
+          };
+        }
         const ocThinking =
           typeof meta?.supportsThinking === "boolean"
             ? meta.supportsThinking
@@ -16830,6 +16845,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (pid === "claude") return { maxTokens: 200000, maxOutputTokens: 64000 };
         if (pid === "chatgpt") return { maxTokens: 128000, maxOutputTokens: 32768 };
         if (pid === "opencode") return { maxTokens: 200000, maxOutputTokens: 32768 };
+        if (pid === "freebuff") return { maxTokens: 200000, maxOutputTokens: 65536 };
         if (/m3\.1-flash|deepseek-flash/i.test(mid)) return { maxTokens: 1048576, maxOutputTokens: 131072 };
         if (/minimax-m4/i.test(mid)) return { maxTokens: 262144, maxOutputTokens: 131072 };
         return { maxTokens: 204800, maxOutputTokens: 65536 };
@@ -16844,7 +16860,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         const personaName = String(p?.name || pid).trim() || pid;
         const baseLabel = getPersonaBaseLabel(personaState, baseVal);
         const displayName = baseLabel ? `${personaName} (${baseLabel})` : personaName;
-        const baseMatch = baseVal.match(/^(minimax|claude|chatgpt|aistudio|opencode):(.+)$/i);
+        const baseMatch = baseVal.match(/^(minimax|claude|chatgpt|aistudio|opencode|freebuff):(.+)$/i);
         const baseProv = baseMatch ? baseMatch[1].toLowerCase() : "native";
         const baseModelId = baseMatch ? baseMatch[2].trim() : baseVal;
         const defs = defaultLimits(baseProv, baseModelId);
@@ -16877,7 +16893,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       }
 
       if (provState && typeof provState === "object") {
-        for (const pid of ["chatgpt", "claude", "aistudio", "opencode"]) {
+        for (const pid of ["chatgpt", "claude", "aistudio", "opencode", "freebuff"]) {
           const entry = provState[pid];
           if (!entry) continue;
           const accounts = Array.isArray(entry.accounts) ? entry.accounts : [];
@@ -16894,17 +16910,26 @@ html.agy-custom-theme-active .agy-btn-primary {
             if (hasPooled || entry.connected || freeOn) {
               models = rawCatalog.filter((m) => (m?.isFree ? freeOn : hasPooled || entry.connected)).slice(0, 24);
             }
+          } else if (pid === "freebuff") {
+            if (hasPooled || entry.connected) {
+              const enabledList = Array.isArray(entry.models) && entry.models.length > 0 ? entry.models : [];
+              const fallbackList =
+                Array.isArray(entry.allModels) && entry.allModels.length > 0
+                  ? entry.allModels
+                  : rawCatalog;
+              models = (enabledList.length > 0 ? enabledList : fallbackList).slice(0, 24);
+            }
           } else if (hasPooled || entry.connected) {
             models = rawCatalog;
           }
           for (const m of models) {
-            const mid = String(m?.id || "").trim();
+            const mid = String(m?.id || m?.key || "").trim();
             if (!mid) continue;
             const modelName = `persona:raw@${pid}:${mid}`;
             const defs = defaultLimits(pid, mid);
             out[modelName] = {
               modelName,
-              displayName: String(m?.label || m?.name || mid).trim() || mid,
+              displayName: String(m?.displayName || m?.label || m?.name || mid).trim() || mid,
               apiProvider: "API_PROVIDER_GOOGLE_GEMINI",
               maxTokens: pickPositive(m?.contextWindow, m?.context_window, m?.maxContextLength, m?.maxTokens, m?.max_tokens, defs.maxTokens),
               maxOutputTokens: pickPositive(m?.maxOutputTokens, m?.max_output, m?.maxOutput, defs.maxOutputTokens),
