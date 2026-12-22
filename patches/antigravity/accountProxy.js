@@ -7268,6 +7268,11 @@ class AccountProxyManager {
         sendJson(200, result);
         return;
       }
+      if (earlyPath === "/_agy/providers/accounts/refresh" && req.method === "POST") {
+        const result = await this.refreshSingleAccount(body);
+        sendJson(200, result);
+        return;
+      }
       if (earlyPath === "/_agy/providers/state" && req.method === "GET") {
         if (typeof personaMod.getCachedLiveOpencodeZenModelIds === "function") {
           if (!personaMod.getCachedLiveOpencodeZenModelIds()) {
@@ -10737,6 +10742,12 @@ class AccountProxyManager {
       return;
     }
 
+    if (earlyPath === "/_agy/accounts/refresh" && (req.method === "POST" || req.method === "OPTIONS")) {
+      if (await this.tryForwardToRemoteHub("/_agy/providers/accounts/refresh", req, res, reqBody)) return;
+      await this.handleProvidersApiRequest("/_agy/providers/accounts/refresh", req, res, reqBody);
+      return;
+    }
+
     if (earlyPath.startsWith("/_agy/providers/")) {
       if (await this.tryForwardToRemoteHub(earlyPath, req, res, reqBody)) return;
       await this.handleProvidersApiRequest(earlyPath, req, res, reqBody);
@@ -13694,6 +13705,341 @@ class AccountProxyManager {
 
   warmCachesOnBoot() {
     return this.triggerQuotaRefreshIfStale();
+  }
+
+  async refreshSingleAccount(params = {}) {
+    const prov = String(params?.provider || "").trim().toLowerCase();
+    const targetId = String(params?.id || params?.profileName || "").trim();
+
+    if (!prov || prov === "antigravity" || prov === "google" || prov === "claude-desktop") {
+      if (!targetId) {
+        const err = new Error("Account profileName or id is required.");
+        err.statusCode = 400;
+        throw err;
+      }
+      const disc = discoverProfiles({
+        disabledProfiles: this.disabledProfiles,
+        disabledEmails: this.disabledEmails,
+        activeProfile: this.activeProfileOverride,
+      });
+      const activeName = this.getActiveProfileName(disc);
+      const p = (disc.profiles || []).find(
+        (pr) => pr && (pr.name === targetId || (pr.email && pr.email.toLowerCase() === targetId.toLowerCase()))
+      );
+      if (!p) {
+        const err = new Error(`Account not found: ${targetId}`);
+        err.statusCode = 404;
+        throw err;
+      }
+      if (!p.hasCredentials) {
+        const err = new Error(`No credentials found for ${p.email || p.name}.`);
+        err.statusCode = 401;
+        throw err;
+      }
+
+      let cdUntil = this.getCooldownUntil(p.name);
+      if (p.authMethod === "claude" && typeof p.claudeCooldownUntil === "number" && p.claudeCooldownUntil > cdUntil) {
+        cdUntil = p.claudeCooldownUntil;
+      }
+      const cfgSnapshot = this.getAgenticConfig();
+      const cachedPlanEntry = this.planCache.get(p.name);
+      const base = {
+        name: p.name,
+        email: p.email,
+        plan:
+          (cachedPlanEntry && cachedPlanEntry.plan) ||
+          getAccountMapValue(cfgSnapshot.accountPlans, p) ||
+          normalizePlanLabel(p.plan) ||
+          null,
+        active: p.name === activeName,
+        hasCredentials: p.hasCredentials,
+        inCooldown: cdUntil > Date.now(),
+        cooldownUntil: cdUntil > Date.now() ? new Date(cdUntil).toISOString() : null,
+        cooldownRemainingSec: cdUntil > Date.now() ? Math.ceil((cdUntil - Date.now()) / 1000) : 0,
+        groups: [],
+        models: [],
+        error: null,
+      };
+
+      if (p.authMethod === "claude") {
+        const snap = getClaudeDesktopQuotaSnapshot();
+        const usage = p.claudeUsage && typeof p.claudeUsage === "object" ? p.claudeUsage : null;
+        const claudePlan =
+          extractClaudePlanFromObj(p) ||
+          extractClaudePlanFromObj(usage) ||
+          extractClaudePlanFromObj(snap) ||
+          base.plan ||
+          null;
+        if (claudePlan) base.plan = claudePlan;
+        const claudeReset = usage?.resetAt || base.cooldownUntil || snap?.resetTime || null;
+        let frac = base.inCooldown ? 0 : typeof snap?.frac === "number" ? snap.frac : 1;
+        if (!base.inCooldown && usage) {
+          if (typeof usage.remainingFraction === "number" && Number.isFinite(usage.remainingFraction)) {
+            frac = Math.max(0, Math.min(1, usage.remainingFraction));
+          } else if (typeof usage.utilization === "number" && Number.isFinite(usage.utilization)) {
+            const utilFrac = usage.utilization > 1 ? usage.utilization / 100 : usage.utilization;
+            frac = Math.max(0, Math.min(1, 1 - utilFrac));
+          }
+        }
+        const desc = snap?.description || (base.inCooldown ? "Cooling down" : "Claude Desktop pool");
+        base.groups = [
+          {
+            displayName: "Claude Desktop",
+            description: desc,
+            buckets: [
+              {
+                bucketId: "claude-desktop",
+                displayName: "Claude",
+                window: "session",
+                resetTime: claudeReset,
+                description: desc,
+                disabled: false,
+                remainingFraction: frac,
+              },
+            ],
+          },
+        ];
+      } else {
+        const ccUpstream = process.env.AGY_UPSTREAM_CLOUD_CODE || DEFAULT_CLOUD_CODE_UPSTREAM;
+        const loadCodeAssistPayload = {
+          metadata: { ideType: "IDE_UNSPECIFIED", platform: "PLATFORM_UNSPECIFIED", pluginType: "GEMINI" },
+        };
+        const { accessToken } = await this.getFreshAccessToken(p.name, true);
+        const headersBase = {
+          "Content-Type": "application/json",
+          "User-Agent": DEFAULT_ANTIGRAVITY_USER_AGENT,
+          "X-Aicode-Account-Track": "consumer",
+        };
+        const callCloud = async (ep, payload, tok) =>
+          httpRequest(`${ccUpstream}${ep}`, {
+            method: "POST",
+            headers: { ...headersBase, Authorization: `Bearer ${tok}` },
+            body: Buffer.from(JSON.stringify(payload), "utf8"),
+            timeoutMs: 10_000,
+          });
+        const [summaryResp, quotaResp, planResp] = await Promise.all([
+          callCloud("/v1internal:retrieveUserQuotaSummary", {}, accessToken),
+          callCloud("/v1internal:retrieveUserQuota", {}, accessToken),
+          callCloud("/v1internal:loadCodeAssist", loadCodeAssistPayload, accessToken).catch(() => null),
+        ]);
+
+        if (planResp && planResp.statusCode >= 200 && planResp.statusCode < 300) {
+          try {
+            const pJson = JSON.parse(planResp.body.toString("utf8"));
+            const rawTier =
+              pJson?.paidTier?.id ||
+              pJson?.paidTier?.name ||
+              pJson?.currentTier?.id ||
+              pJson?.currentTier?.name ||
+              null;
+            const normalizedPlan = normalizePlanLabel(rawTier);
+            if (normalizedPlan) {
+              base.plan = normalizedPlan;
+              this.planCache.set(p.name, { fetchedAt: Date.now(), plan: normalizedPlan });
+            }
+          } catch {}
+        }
+
+        if (summaryResp.statusCode >= 200 && summaryResp.statusCode < 300) {
+          const sJson = JSON.parse(summaryResp.body.toString("utf8"));
+          if (typeof sJson?.description === "string" && sJson.description) {
+            base.summaryDescription = sJson.description;
+          }
+          if (Array.isArray(sJson?.groups)) {
+            base.groups = sJson.groups.map((g) => ({
+              displayName: g.displayName || "",
+              description: g.description || "",
+              buckets: Array.isArray(g.buckets)
+                ? g.buckets.map((b) => ({
+                    bucketId: b.bucketId || "",
+                    displayName: b.displayName || "",
+                    window: b.window || "",
+                    resetTime: b.resetTime || null,
+                    description: typeof b.description === "string" ? b.description : "",
+                    disabled: b.disabled === true,
+                    remainingFraction: typeof b.remainingFraction === "number" ? b.remainingFraction : 1,
+                  }))
+                : [],
+            }));
+          }
+        }
+
+        if (quotaResp.statusCode >= 200 && quotaResp.statusCode < 300) {
+          const qJson = JSON.parse(quotaResp.body.toString("utf8"));
+          if (Array.isArray(qJson?.buckets)) {
+            base.models = qJson.buckets.map((b) => ({
+              modelId: b.modelId || "",
+              tokenType: b.tokenType || "",
+              remainingFraction: typeof b.remainingFraction === "number" ? b.remainingFraction : 1,
+              resetTime: b.resetTime || null,
+            }));
+          }
+        } else if (!base.groups.length) {
+          const qText = quotaResp.body ? quotaResp.body.toString("utf8") : "";
+          const isSusp = isSuspendedAccountResponse(quotaResp.statusCode, qText);
+          if (isSusp) {
+            base.suspended = true;
+            this.markSuspended(p.name);
+          }
+          const err = new Error(
+            isSusp
+              ? `Account ${p.email || p.name} is suspended (HTTP ${quotaResp.statusCode}).`
+              : `Quota request failed (HTTP ${quotaResp.statusCode})`
+          );
+          err.statusCode = quotaResp.statusCode >= 400 ? quotaResp.statusCode : 502;
+          throw err;
+        }
+      }
+
+      if (this.quotaCache?.data && Array.isArray(this.quotaCache.data.accounts)) {
+        const idx = this.quotaCache.data.accounts.findIndex((a) => a && a.name === p.name);
+        if (idx >= 0) this.quotaCache.data.accounts[idx] = base;
+        else this.quotaCache.data.accounts.push(base);
+        this.quotaCache.fetchedAt = Date.now();
+      } else {
+        this.quotaCache = {
+          fetchedAt: Date.now(),
+          data: {
+            fetchedAt: new Date().toISOString(),
+            activeProfile: activeName,
+            accounts: [base],
+            models: [],
+            groups: [],
+          },
+        };
+      }
+      return {
+        ok: true,
+        provider: "antigravity",
+        profileName: p.name,
+        account: base,
+        status: this.getStatus(),
+        usage: this.quotaCache.data,
+      };
+    }
+
+    if (prov === "minimax") {
+      const loginMgr = this.getMinimaxLoginManager();
+      const settings = this.getPersonaSettings();
+      const accts = loginMgr.listAccounts()?.accounts || [];
+      const acct = targetId ? accts.find((a) => a && a.id === targetId) : accts[0];
+      if (!acct) {
+        const err = new Error(`MiniMax account not found: ${targetId}`);
+        err.statusCode = 404;
+        throw err;
+      }
+      if (acct.authMode === "oauth" && acct.refreshToken && typeof loginMgr.forceRefreshAccount === "function") {
+        await loginMgr.forceRefreshAccount(acct.id);
+      }
+      await loginMgr.refreshAllQuotas(settings.region);
+      return { ok: true, provider: "minimax", id: acct.id, state: this.buildPersonaStatePayload() };
+    }
+
+    if (prov === "claude") {
+      const mgr = this.getClaudeProviderManager();
+      const accts = mgr.listAccounts()?.accounts || [];
+      if (targetId && !accts.some((a) => a && a.id === targetId)) {
+        const err = new Error(`Claude account not found: ${targetId}`);
+        err.statusCode = 404;
+        throw err;
+      }
+      await mgr.refreshModels();
+      return { ok: true, provider: "claude", id: targetId, providersState: this.buildProvidersStatePayload() };
+    }
+
+    if (prov === "aistudio") {
+      const mgr = this.getAiStudioProviderManager();
+      const accts = mgr.listAccounts()?.accounts || [];
+      if (targetId && !accts.some((a) => a && a.id === targetId)) {
+        const err = new Error(`AI Studio account not found: ${targetId}`);
+        err.statusCode = 404;
+        throw err;
+      }
+      await mgr.refreshModels();
+      return { ok: true, provider: "aistudio", id: targetId, providersState: this.buildProvidersStatePayload() };
+    }
+
+    if (prov === "geminiweb") {
+      const mgr = this.getGeminiWebProviderManager();
+      const accts = mgr.listAccounts()?.accounts || [];
+      if (targetId && !accts.some((a) => a && a.id === targetId)) {
+        const err = new Error(`Gemini Web account not found: ${targetId}`);
+        err.statusCode = 404;
+        throw err;
+      }
+      await mgr.refreshModels();
+      return { ok: true, provider: "geminiweb", id: targetId, providersState: this.buildProvidersStatePayload() };
+    }
+
+    if (prov === "opencode") {
+      const mgr = this.getOpencodeProviderManager();
+      const accts = mgr.listAccounts()?.accounts || [];
+      if (targetId && !accts.some((a) => a && a.id === targetId)) {
+        const err = new Error(`OpenCode account not found: ${targetId}`);
+        err.statusCode = 404;
+        throw err;
+      }
+      if (typeof personaMod.fetchLiveOpencodeZenModelIds === "function") {
+        await Promise.race([
+          personaMod.fetchLiveOpencodeZenModelIds(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("OpenCode model refresh timed out")), 5000)),
+        ]);
+      }
+      return { ok: true, provider: "opencode", id: targetId, providersState: this.buildProvidersStatePayload() };
+    }
+
+    if (prov === "freebuff") {
+      const mgr = this.getFreebuffProviderManager();
+      const accts = mgr.listAccounts()?.accounts || [];
+      if (targetId && !accts.some((a) => a && a.id === targetId)) {
+        const err = new Error(`Freebuff account not found: ${targetId}`);
+        err.statusCode = 404;
+        throw err;
+      }
+      await Promise.all([mgr.refreshCatalog(), mgr.fetchAllUsage({ force: true })]);
+      return { ok: true, provider: "freebuff", id: targetId, providersState: this.buildProvidersStatePayload() };
+    }
+
+    if (prov === "chatgpt") {
+      const mgr = this.getChatGptProviderManager();
+      const accts = mgr.listAccounts()?.accounts || [];
+      const acct = targetId ? accts.find((a) => a && a.id === targetId) : accts[0];
+      if (!acct) {
+        const err = new Error(`ChatGPT account not found: ${targetId}`);
+        err.statusCode = 404;
+        throw err;
+      }
+      await mgr.refreshAccountSession(acct.id);
+      await mgr.refreshModels().catch(() => {});
+      this._chatgptUsageCache = null;
+      const chatgptUsage = await this.getChatGptUsageSummary(true);
+      return {
+        ok: true,
+        provider: "chatgpt",
+        id: acct.id,
+        chatgptUsage,
+        providersState: this.buildProvidersStatePayload(),
+      };
+    }
+
+    if (prov === "tokenmaxxing") {
+      const mgr = this.getTokenmaxxingManager();
+      const cfg = this.getAgenticConfig();
+      const enabled = cfg?.mods?.tokenmaxxing !== false;
+      const me = await mgr.fetchMe();
+      if (enabled) await mgr.syncUsage().catch(() => null);
+      const summary = mgr.getLocalSummary();
+      return {
+        ok: true,
+        provider: "tokenmaxxing",
+        id: targetId,
+        tokenmaxxingState: { enabled, ...summary, user: me?.user || me || null },
+      };
+    }
+
+    const err = new Error(`Unknown provider: ${prov}`);
+    err.statusCode = 400;
+    throw err;
   }
 
   async getUsageSummary(forceRefresh = false) {
