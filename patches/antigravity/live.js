@@ -10070,7 +10070,8 @@
     };
 
     const container = findUsagePopupContainer(panelEl) || panelEl;
-    if (panelEl.style) {
+    const needsSizingStyles = !container.dataset?.agyUsagePosSig;
+    if (needsSizingStyles && panelEl.style) {
       setStyleProp(panelEl.style, "min-width", "min(440px, calc(100vw - 24px))", true);
       setStyleProp(panelEl.style, "width", "max-content", true);
       setStyleProp(panelEl.style, "max-width", "min(560px, calc(100vw - 24px))", true);
@@ -10078,7 +10079,7 @@
       setStyleProp(panelEl.style, "overflow-y", "auto");
       setStyleProp(panelEl.style, "overflow-x", "visible", true);
     }
-    if (container && container !== panelEl) {
+    if (needsSizingStyles && container && container !== panelEl) {
       let cur = panelEl.parentElement;
       let steps = 0;
       while (cur && cur !== document.body && cur !== document.documentElement && steps < 6) {
@@ -10100,6 +10101,12 @@
     const panelRect = panelEl.getBoundingClientRect?.() || containerRect;
 
     let anchorEl = triggerEl;
+    if (!anchorEl && panelEl.__agyUsageAnchor && panelEl.__agyUsageAnchor.isConnected !== false) {
+      const cachedRect = panelEl.__agyUsageAnchor.getBoundingClientRect?.();
+      if (cachedRect && (cachedRect.width > 0 || cachedRect.height > 0)) {
+        anchorEl = panelEl.__agyUsageAnchor;
+      }
+    }
     if (!anchorEl && typeof document !== "undefined" && typeof document.querySelector === "function") {
       const viewUsageBtn =
         document.querySelector('[data-testid="model-selector-view-usage"]') ||
@@ -10135,6 +10142,9 @@
     }
     const anchorRect = anchorEl?.getBoundingClientRect?.() || null;
     const hasAnchor = Boolean(anchorRect && (anchorRect.width > 0 || anchorRect.height > 0));
+    if (hasAnchor && anchorEl && !triggerEl) {
+      panelEl.__agyUsageAnchor = anchorEl;
+    }
 
     // Prefer rendered height so a scrollable panel scrollHeight does not push top up.
     const renderedH =
@@ -10232,6 +10242,23 @@
     const offsetLeft = cbRect && Number.isFinite(cbRect.left) ? cbRect.left : 0;
     const styleTop = Math.round(top - offsetTop);
     const styleLeft = Math.round(left - offsetLeft);
+    const nextPosSig = `${side}:${styleLeft}:${styleTop}:${finalMaxH}`;
+    if (
+      container.dataset &&
+      container.dataset.agyUsagePosSig === nextPosSig &&
+      container.style?.position === "fixed" &&
+      container.style?.left === `${styleLeft}px` &&
+      container.style?.top === `${styleTop}px`
+    ) {
+      return {
+        side,
+        top: Math.round(top),
+        left: Math.round(left),
+        styleTop,
+        styleLeft,
+        maxHeight: finalMaxH,
+      };
+    }
 
     if (panelEl.style) {
       setStyleProp(panelEl.style, "height", "auto", true);
@@ -10249,6 +10276,9 @@
       setStyleProp(container.style, "right", "auto", true);
       setStyleProp(container.style, "top", `${styleTop}px`, true);
       setStyleProp(container.style, "left", `${styleLeft}px`, true);
+    }
+    if (container.dataset) {
+      container.dataset.agyUsagePosSig = nextPosSig;
     }
     {
       let cur = panelEl;
@@ -10596,9 +10626,8 @@
     );
     const panels = [...nativePanels, ...sidebarPanels];
     if (panels.length === 0) return;
-    for (const panel of nativePanels) {
-      repositionUsagePopup(panel);
-    }
+    const nativePanelSet = new Set(nativePanels);
+    const changedNativePanels = new Set();
     if (!latestStatus && typeof refreshStatus === "function") {
       void Promise.resolve(refreshStatus()).then(() => enhanceOpenUsagePopup()).catch(() => {});
     }
@@ -10635,7 +10664,7 @@
     if (
       accounts.length === 0 ||
       accounts.some((a) => !a?.quota) ||
-      Date.now() - lastMinimaxLimitsFetchAt >= 15_000
+      Date.now() - lastMinimaxLimitsFetchAt >= 60_000
     ) {
       void refreshMinimaxLimitsIfStale(false);
     }
@@ -10876,6 +10905,10 @@
 
     for (const panel of panels) {
       if (panel.dataset.agyUsageMatrixSig === sig && panel.querySelector(".agy-usage-matrix")) {
+        if (nativePanelSet.has(panel)) {
+          const existingContainer = typeof findUsagePopupContainer === "function" ? findUsagePopupContainer(panel) : panel;
+          if (!existingContainer?.dataset?.agyUsagePosSig) changedNativePanels.add(panel);
+        }
         continue;
       }
       for (const stale of panel.querySelectorAll('[data-agy-minimax-usage="1"], [data-agy-opencode-usage="1"], [data-agy-chatgpt-usage="1"], [data-agy-claude-usage="1"], [data-agy-aistudio-usage="1"], [data-agy-freebuff-usage="1"], .agy-usage-matrix')) {
@@ -11212,17 +11245,21 @@
         }
       }
       panel.dataset.agyUsageMatrixSig = sig;
+      if (nativePanelSet.has(panel)) changedNativePanels.add(panel);
     }
 
-    for (const panel of nativePanels) {
-      repositionUsagePopup(panel);
-    }
-    if (typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(() => {
-        for (const panel of document.querySelectorAll('[data-testid="model-quota-panel"]')) {
-          repositionUsagePopup(panel);
-        }
-      });
+    if (changedNativePanels.size > 0) {
+      for (const panel of changedNativePanels) {
+        repositionUsagePopup(panel);
+      }
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          for (const panel of changedNativePanels) {
+            if (panel.isConnected === false) continue;
+            repositionUsagePopup(panel, null, true);
+          }
+        });
+      }
     }
   }
 
