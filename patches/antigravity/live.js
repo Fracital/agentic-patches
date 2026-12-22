@@ -1638,7 +1638,32 @@
         ].join(":");
       })
       .join("|");
-    return `${active}#${activePlan}#${menuError || ""}#${latestStatus?.autoSwitch === false ? "m" : "a"}#${pSig}`;
+    const mmSig = Array.isArray(cachedPersonaState?.accounts)
+      ? cachedPersonaState.accounts
+          .filter(Boolean)
+          .map((a) => `${a.id || ""}:${a.active ? 1 : 0}:${a.inPool === false ? 0 : 1}`)
+          .join(",")
+      : "";
+    const provSig =
+      cachedProvidersState && typeof cachedProvidersState === "object"
+        ? Object.keys(cachedProvidersState)
+            .sort()
+            .map((k) => {
+              const entry = cachedProvidersState[k];
+              const list = Array.isArray(entry?.accounts) ? entry.accounts : [];
+              return `${k}=${list
+                .filter(Boolean)
+                .map((a) => `${a.id || ""}:${a.active ? 1 : 0}:${a.inPool === false ? 0 : 1}`)
+                .join(",")}`;
+            })
+            .join(";")
+        : "";
+    const tmSig = Array.isArray(cachedTokenmaxxingState?.accounts)
+      ? `${cachedTokenmaxxingState.activeAccountId || ""}:${cachedTokenmaxxingState.accounts.length}`
+      : cachedTokenmaxxingState?.connected
+        ? "1"
+        : "0";
+    return `${active}#${activePlan}#${menuError || ""}#${latestStatus?.autoSwitch === false ? "m" : "a"}#${pSig}#mm:${mmSig}#pv:${provSig}#tm:${tmSig}`;
   }
 
   // ---- Native Google Account Row Detection & Darcy Reed Mask ----
@@ -4038,16 +4063,18 @@
   let cachedProvidersState = null;
   let providersStatePromise = null;
   let providersStateFetchGen = 0;
+  let providersStateAppliedGen = 0;
 
   async function refreshProvidersStateCache() {
     const myGen = (providersStateFetchGen += 1);
     try {
       const st = await personaApiFetch("/_agy/providers/state");
-      if (myGen !== providersStateFetchGen) {
+      if (myGen < providersStateAppliedGen && cachedProvidersState) {
         return cachedProvidersState;
       }
       if (st && typeof st === "object") {
         cachedProvidersState = st;
+        providersStateAppliedGen = Math.max(providersStateAppliedGen, myGen);
       }
       void orchestratorModelRolesPatch?.syncSwarmPersonaCustomModels?.(cachedPersonaState, cachedProvidersState);
       return cachedProvidersState;
@@ -4342,7 +4369,9 @@
               ? "ChatGPT"
               : providerId === "geminiweb"
                 ? "Gemini Web"
-                : "AI Studio";
+                : providerId === "aistudio"
+                  ? "AI Studio"
+                  : String(providerId || "Provider");
     const inPool = acct?.inPool !== false;
     const isActive = inPool && Boolean(acct?.active);
     const inCooldown = Number(acct?.cooldownUntilMs || 0) > Date.now();
@@ -4812,18 +4841,37 @@
     const { all } = collectAccountProfiles();
     const minimaxAccounts = Array.isArray(cachedPersonaState?.accounts) ? cachedPersonaState.accounts.filter(Boolean) : [];
     const minimaxPooled = minimaxAccounts.filter((a) => a.inPool !== false);
-    const claudeAccounts = Array.isArray(cachedProvidersState?.claude?.accounts) ? cachedProvidersState.claude.accounts.filter(Boolean) : [];
-    const aistudioAccounts = Array.isArray(cachedProvidersState?.aistudio?.accounts) ? cachedProvidersState.aistudio.accounts.filter(Boolean) : [];
-    const geminiwebAccounts = Array.isArray(cachedProvidersState?.geminiweb?.accounts) ? cachedProvidersState.geminiweb.accounts.filter(Boolean) : [];
-    const opencodeAccounts = Array.isArray(cachedProvidersState?.opencode?.accounts) ? cachedProvidersState.opencode.accounts.filter(Boolean) : [];
-    const freebuffAccounts = Array.isArray(cachedProvidersState?.freebuff?.accounts) ? cachedProvidersState.freebuff.accounts.filter(Boolean) : [];
-    const chatgptAccounts = Array.isArray(cachedProvidersState?.chatgpt?.accounts) ? cachedProvidersState.chatgpt.accounts.filter(Boolean) : [];
+    const knownProviderOrder = ["claude", "aistudio", "geminiweb", "opencode", "freebuff", "chatgpt"];
+    const providerBuckets = [];
+    const seenProviderIds = new Set();
+    const provErrors = [];
+    const provStateObj = cachedProvidersState && typeof cachedProvidersState === "object" ? cachedProvidersState : null;
+    if (provStateObj) {
+      for (const pid of [...knownProviderOrder, ...Object.keys(provStateObj)]) {
+        if (!pid || seenProviderIds.has(pid)) continue;
+        seenProviderIds.add(pid);
+        const entry = provStateObj[pid];
+        if (!entry || typeof entry !== "object") continue;
+        if (typeof entry.error === "string" && entry.error.trim()) {
+          provErrors.push(`${pid}: ${entry.error.trim()}`);
+        }
+        const accts = Array.isArray(entry.accounts) ? entry.accounts.filter(Boolean) : [];
+        if (accts.length > 0) {
+          providerBuckets.push({ providerId: pid, accounts: accts });
+        }
+      }
+    }
     const tmAccounts = Array.isArray(cachedTokenmaxxingState?.accounts) && cachedTokenmaxxingState.accounts.length > 0
       ? cachedTokenmaxxingState.accounts
       : cachedTokenmaxxingState?.connected
         ? [cachedTokenmaxxingState]
         : [];
 
+    if (!latestStatus) {
+      void refreshStatus().then(() => {
+        if (opts.onMutate) opts.onMutate(false);
+      });
+    }
     if (!cachedPersonaState) {
       void ensurePersonaStateLoaded().then(() => {
         if (opts.onMutate) opts.onMutate(false);
@@ -4846,33 +4894,37 @@
 
     const list = document.createElement("div");
     list.className = "agy-m3-account-list agy-acct-list";
-    const totalAccounts =
-      all.length +
-      minimaxAccounts.length +
-      claudeAccounts.length +
-      aistudioAccounts.length +
-      geminiwebAccounts.length +
-      opencodeAccounts.length +
-      freebuffAccounts.length +
-      chatgptAccounts.length +
-      tmAccounts.length;
+    const rowErrors = [...provErrors];
+    const appendRowSafely = (label, buildFn) => {
+      try {
+        const node = buildFn();
+        if (node) list.appendChild(node);
+      } catch (err) {
+        rowErrors.push(`${label}: ${String(err?.message || err || "Failed to render account")}`);
+      }
+    };
+
+    const providerAccountCount = providerBuckets.reduce((sum, b) => sum + b.accounts.length, 0);
+    const totalAccounts = all.length + minimaxAccounts.length + providerAccountCount + tmAccounts.length;
     if (totalAccounts > 0) {
       list.appendChild(buildAccountHeaderRow());
     }
-    for (const p of all) list.appendChild(buildAccountRow(p, opts));
-    for (const acct of minimaxAccounts) list.appendChild(buildMinimaxAccountRow(acct, opts));
-    for (const acct of claudeAccounts) list.appendChild(buildProviderAccountRow("claude", acct, opts));
-    for (const acct of aistudioAccounts) list.appendChild(buildProviderAccountRow("aistudio", acct, opts));
-    for (const acct of geminiwebAccounts) list.appendChild(buildProviderAccountRow("geminiweb", acct, opts));
-    for (const acct of opencodeAccounts) list.appendChild(buildProviderAccountRow("opencode", acct, opts));
-    for (const acct of freebuffAccounts) list.appendChild(buildProviderAccountRow("freebuff", acct, opts));
-    for (const acct of chatgptAccounts) list.appendChild(buildProviderAccountRow("chatgpt", acct, opts));
-    for (const tmAcct of tmAccounts) list.appendChild(buildTokenmaxxingAccountRow(tmAcct, cachedTokenmaxxingState, opts));
+    for (const p of all) appendRowSafely(p?.email || p?.name || "antigravity", () => buildAccountRow(p, opts));
+    for (const acct of minimaxAccounts) appendRowSafely(`minimax:${acct?.id || ""}`, () => buildMinimaxAccountRow(acct, opts));
+    for (const bucket of providerBuckets) {
+      for (const acct of bucket.accounts) {
+        appendRowSafely(`${bucket.providerId}:${acct?.id || ""}`, () => buildProviderAccountRow(bucket.providerId, acct, opts));
+      }
+    }
+    for (const tmAcct of tmAccounts) appendRowSafely("tokenmaxxing", () => buildTokenmaxxingAccountRow(tmAcct, cachedTokenmaxxingState, opts));
     if (totalAccounts === 0) {
       const empty = document.createElement("div");
       empty.className = "agy-m3-section-label agy-acct-empty";
       empty.textContent = "No accounts in pool yet. Add or sync an account below.";
       list.appendChild(empty);
+    }
+    if (rowErrors.length > 0 && typeof opts.onError === "function") {
+      opts.onError(rowErrors.join(" | "));
     }
     container.appendChild(list);
   }
@@ -8990,6 +9042,9 @@
         personaMutationSeq !== startSeq ||
         (typeof personaStateFetchGen === "number" && myFetchGen !== personaStateFetchGen)
       ) {
+        if (st && typeof st === "object" && Array.isArray(st.accounts)) {
+          mergeMinimaxAccountState(st);
+        }
         return cachedPersonaState;
       }
       if (hostCfg && typeof hostCfg === "object") {

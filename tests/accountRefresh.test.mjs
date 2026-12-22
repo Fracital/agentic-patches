@@ -289,3 +289,154 @@ test("buildAccountRefreshButton surfaces error and clears spinner on failure wit
   assert.equal(row.getAttribute("data-refreshing"), null);
   assert.deepEqual(errors, ["HTTP 401: Invalid OAuth refresh token"]);
 });
+
+test("computeAccountListSignature changes when provider, persona, or tokenmaxxing accounts update", () => {
+  const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  const start = src.indexOf("  function computeAccountListSignature()");
+  const end = src.indexOf("\n  // ---- Native Google Account Row Detection", start);
+  assert.ok(start > 0 && end > start, "computeAccountListSignature found");
+  const fnSrc = src.slice(start, end);
+
+  const makeSig = (state) =>
+    new Function(
+      "latestStatus",
+      "cachedPersonaState",
+      "cachedProvidersState",
+      "cachedTokenmaxxingState",
+      "menuError",
+      "getActiveAccountPlanLabel",
+      "getProfileQuotaLine",
+      "getProfileNickname",
+      "getProfilePlanLabel",
+      "getProfileRingSig",
+      `${fnSrc}\nreturn computeAccountListSignature();`
+    )(
+      state.latestStatus || null,
+      state.cachedPersonaState || null,
+      state.cachedProvidersState || null,
+      state.cachedTokenmaxxingState || null,
+      null,
+      () => "Pro",
+      () => "",
+      () => "",
+      () => "Pro",
+      () => ""
+    );
+
+  const sigEmpty = makeSig({});
+  const sigWithProviders = makeSig({
+    cachedProvidersState: { aistudio: { accounts: [{ id: "as_1", active: true, inPool: true }] } },
+  });
+  const sigWithPersona = makeSig({
+    cachedPersonaState: { accounts: [{ id: "mm_1", active: true, inPool: true }] },
+  });
+  const sigWithTm = makeSig({
+    cachedTokenmaxxingState: { connected: true, activeAccountId: "tm_1", accounts: [{ id: "tm_1" }] },
+  });
+
+  assert.notEqual(sigWithProviders, sigEmpty);
+  assert.notEqual(sigWithPersona, sigEmpty);
+  assert.notEqual(sigWithTm, sigEmpty);
+});
+
+test("renderAccountRows renders all providers, handles unknown/empty/throwing entries, and surfaces errors", () => {
+  const src = fs.readFileSync(LIVE_JS_PATH, "utf8");
+  const start = src.indexOf("  function renderAccountRows(container, opts = {})");
+  const end = src.indexOf("\n  function renderUnifiedProviderAccounts(", start);
+  assert.ok(start > 0 && end > start, "renderAccountRows found");
+  const fnSrc = src.slice(start, end);
+
+  const appended = [];
+  const errors = [];
+  const fakeContainer = {
+    children: [],
+    appendChild(el) {
+      this.children.push(el);
+    },
+  };
+  const fakeDoc = {
+    createElement(tag) {
+      const el = makeFakeElement(tag);
+      el.children = [];
+      el.appendChild = (child) => {
+        el.children.push(child);
+        return child;
+      };
+      return el;
+    },
+  };
+
+  const runRender = new Function(
+    "document",
+    "collectAccountProfiles",
+    "latestStatus",
+    "cachedPersonaState",
+    "cachedProvidersState",
+    "cachedTokenmaxxingState",
+    "refreshStatus",
+    "ensurePersonaStateLoaded",
+    "refreshMinimaxLimitsIfStale",
+    "ensureProvidersStateLoaded",
+    "ensureTokenmaxxingStateLoaded",
+    "buildAccountHeaderRow",
+    "buildAccountRow",
+    "buildMinimaxAccountRow",
+    "buildProviderAccountRow",
+    "buildTokenmaxxingAccountRow",
+    `${fnSrc}\nreturn renderAccountRows;`
+  )(
+    fakeDoc,
+    () => ({ all: [{ name: "carollisaalexander51-gmail.com", email: "carollisaalexander51@gmail.com" }] }),
+    { profiles: [{ name: "carollisaalexander51-gmail.com" }] },
+    { accounts: [{ id: "mm_1", label: "MiniMax1", inPool: true }] },
+    {
+      claude: { accounts: [{ id: "cl_1" }] },
+      aistudio: { accounts: [{ id: "as_1" }] },
+      geminiweb: { accounts: [] },
+      opencode: { accounts: [], error: "opencode offline" },
+      freebuff: { accounts: [{ id: "fb_1" }] },
+      chatgpt: { accounts: [{ id: "cg_1" }] },
+      customnew: { accounts: [{ id: "cn_1" }] },
+    },
+    { connected: true, accounts: [{ id: "tm_1" }] },
+    async () => {},
+    async () => {},
+    async () => {},
+    async () => {},
+    async () => {},
+    () => ({ type: "header" }),
+    (p) => {
+      appended.push(`antigravity:${p.name}`);
+      return { type: "row", id: p.name };
+    },
+    (a) => {
+      appended.push(`minimax:${a.id}`);
+      return { type: "row", id: a.id };
+    },
+    (pid, a) => {
+      if (pid === "chatgpt") throw new Error("malformed chatgpt entry");
+      appended.push(`${pid}:${a.id}`);
+      return { type: "row", id: a.id };
+    },
+    (a) => {
+      appended.push(`tokenmaxxing:${a.id}`);
+      return { type: "row", id: a.id };
+    }
+  );
+
+  runRender(fakeContainer, { onError: (msg) => errors.push(msg) });
+
+  assert.deepEqual(appended, [
+    "antigravity:carollisaalexander51-gmail.com",
+    "minimax:mm_1",
+    "claude:cl_1",
+    "aistudio:as_1",
+    "freebuff:fb_1",
+    "customnew:cn_1",
+    "tokenmaxxing:tm_1",
+  ]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /opencode: opencode offline/);
+  assert.match(errors[0], /chatgpt:cg_1: malformed chatgpt entry/);
+});
+
