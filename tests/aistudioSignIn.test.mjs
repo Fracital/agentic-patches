@@ -33,6 +33,7 @@ test("createAiStudioProviderManager exposes honest manual_key browser login flow
     assert.equal(polledBefore.status, "manual_key");
     assert.equal(polledBefore.connected, false);
     assert.equal(polledBefore.accounts.length, 0);
+    assert.deepEqual(polledBefore.catalog, []);
 
     const cancelled = mgr.cancelBrowserLogin();
     assert.equal(cancelled.status, "cancelled");
@@ -120,6 +121,9 @@ test("createAiStudioProviderManager.refreshModels sends x-goog-api-key and filte
       catalog.map((m) => m.id),
       ["gemini-2.5-pro"]
     );
+    const activeAcct = mgr.listAccounts().accounts[0];
+    mgr.removeAccount(activeAcct.id);
+    assert.deepEqual(mgr.listAccounts().catalog, []);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

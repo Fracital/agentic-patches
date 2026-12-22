@@ -9596,18 +9596,6 @@
         return humanizeModelId(providerId, rawId || explicit);
       };
 
-      const openProviderSignIn = (providerId, popEl) => {
-        closeAllModelFlyouts();
-        if (popEl && popEl.isConnected) {
-          try {
-            popEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-          } catch {}
-        }
-        if (typeof openAddAccountModal === "function") {
-          openAddAccountModal(providerId);
-        }
-      };
-
       const openProviderFamilyFlyout = (anchorEl, providerId, title, models, logoSvg, popEl) => {
         if (activeKaliFlyout?.row === anchorEl && activeKaliFlyout.el?.isConnected) {
           clearKaliFlyoutCloseTimer();
@@ -9615,9 +9603,7 @@
           return;
         }
         closeAllModelFlyouts();
-        const hasModels = Array.isArray(models) && models.length > 0;
-        const allowDisconnected = providerId === "aistudio";
-        if (!popEl || !popEl.isConnected || (!hasModels && !allowDisconnected)) return;
+        if (!popEl || !popEl.isConnected || !Array.isArray(models) || models.length === 0) return;
         const flyEl = document.createElement("div");
         flyEl.setAttribute("role", "menu");
         flyEl.setAttribute("aria-label", `${title || providerId} models`);
@@ -9626,56 +9612,23 @@
           "agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring scrollbar-none flex flex-col overflow-y-auto p-1 gap-px agy-effort-flyout";
         flyEl.style.maxHeight = "360px";
         flyEl.style.zIndex = "6000";
-        if (hasModels) {
-          for (const m of models) {
-            const targetId = `raw@${providerId}:${m.id}`;
-            const isActive = highlightPersonaRows && activeVariant === targetId;
-            flyEl.appendChild(
-              buildOptionRow(
-                targetId,
-                formatProviderModelLabel(providerId, m),
-                isActive,
-                pickModelLogoSvg(providerId, m.id, logoSvg),
-                isOrchestratorSubmenu,
-                flyEl,
-                "",
-                false,
-                null,
-                { hideNewBadge: providerId === "opencode" || providerId === "aistudio" }
-              )
-            );
-          }
-        } else {
-          const connectRow = document.createElement("button");
-          connectRow.type = "button";
-          connectRow.setAttribute("role", "menuitem");
-          connectRow.setAttribute("data-testid", "model-selector-item");
-          connectRow.setAttribute("data-agy-persona-option", "1");
-          connectRow.setAttribute("data-agy-provider-connect", providerId);
-          connectRow.className =
-            "agy-overlay-item group w-full pr-2 pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 text-secondary-foreground hover:bg-secondary hover:text-foreground focus:bg-secondary focus:text-foreground";
-          const left = document.createElement("span");
-          left.className = "flex min-w-0 items-center gap-1.5";
-          const iconWrap = document.createElement("span");
-          iconWrap.setAttribute("aria-hidden", "true");
-          iconWrap.className = "flex h-3.5 w-3.5 shrink-0 items-center justify-center opacity-70";
-          iconWrap.innerHTML = uniqueLogoSvg(logoSvg);
-          const lbl = document.createElement("span");
-          lbl.className = "truncate text-sm";
-          lbl.textContent = "Not connected";
-          left.appendChild(iconWrap);
-          left.appendChild(lbl);
-          connectRow.appendChild(left);
-          const hint = document.createElement("span");
-          hint.className = "ml-auto shrink-0 text-xs opacity-60";
-          hint.textContent = "Sign in";
-          connectRow.appendChild(hint);
-          connectRow.addEventListener("click", (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            openProviderSignIn(providerId, popEl);
-          });
-          flyEl.appendChild(connectRow);
+        for (const m of models) {
+          const targetId = `raw@${providerId}:${m.id}`;
+          const isActive = highlightPersonaRows && activeVariant === targetId;
+          flyEl.appendChild(
+            buildOptionRow(
+              targetId,
+              formatProviderModelLabel(providerId, m),
+              isActive,
+              pickModelLogoSvg(providerId, m.id, logoSvg),
+              isOrchestratorSubmenu,
+              flyEl,
+              "",
+              false,
+              null,
+              { hideNewBadge: providerId === "opencode" || providerId === "aistudio" }
+            )
+          );
         }
         const onDocKey = (ev) => {
           if (ev.key === "Escape") closeAllModelFlyouts();
@@ -9759,13 +9712,7 @@
 
         const right = document.createElement("span");
         right.className = "ml-auto flex shrink-0 items-center gap-1.5";
-        if (!hasModels) {
-          const statusLbl = document.createElement("span");
-          statusLbl.setAttribute("data-agy-provider-status", "disconnected");
-          statusLbl.className = "truncate text-xs opacity-60";
-          statusLbl.textContent = "Not connected";
-          right.appendChild(statusLbl);
-        } else if (isFamilyActive) {
+        if (isFamilyActive) {
           const checkWrap = document.createElement("span");
           checkWrap.setAttribute("data-testid", "agy-menu-item-check");
           checkWrap.setAttribute("aria-hidden", "true");
@@ -9797,10 +9744,7 @@
         row.addEventListener("click", async (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          if (!hasModels) {
-            openProviderSignIn(providerId, pop);
-            return;
-          }
+          if (!hasModels) return;
           closeAllModelFlyouts();
           const lvl = getActiveThinkingLevel(cachedPersonaState, clickTargetId);
           await savePersonaConfigPatch({ activeVariantId: clickTargetId, thinkingLevel: lvl }).catch(() => {});
@@ -9839,11 +9783,11 @@
       ];
       for (const [pid, title, pLogo] of providerGroups) {
         let pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
+        if (pModels.length === 0) continue;
         if (pid === "aistudio") {
           listEl.appendChild(buildProviderFamilyRow(pid, title, pModels, pLogo));
           continue;
         }
-        if (pModels.length === 0) continue;
         if (pid === "opencode" || pid === "freebuff") {
           for (const m of pModels) {
             const targetId = `raw@${pid}:${m.id}`;

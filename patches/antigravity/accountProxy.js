@@ -6628,7 +6628,11 @@ class AccountProxyManager {
 
   buildProvidersStatePayload() {
     const claudeState = this.getClaudeProviderManager().listAccounts();
-    const aisState = this.getAiStudioProviderManager().listAccounts();
+    const aisMgr = this.getAiStudioProviderManager();
+    const aisState = aisMgr.listAccounts();
+    if (aisState.connected && (!Array.isArray(aisState.catalog) || aisState.catalog.length === 0)) {
+      aisMgr.refreshModels().catch(() => {});
+    }
     const aisUsage = this.getAiStudioUsageSummary();
     const aisAccounts = Array.isArray(aisState?.accounts)
       ? aisState.accounts.map((a) => ({
@@ -6853,7 +6857,9 @@ class AccountProxyManager {
         return;
       }
       if (earlyPath === "/_agy/providers/aistudio/accounts/add-key" && req.method === "POST") {
-        const acct = this.getAiStudioProviderManager().addApiKey({ label: body.label, apiKey: body.apiKey, setActive: true });
+        const aisMgr = this.getAiStudioProviderManager();
+        const acct = aisMgr.addApiKey({ label: body.label, apiKey: body.apiKey, setActive: true });
+        await aisMgr.refreshModels().catch(() => {});
         sendJson(200, { account: acct, ...this.buildProvidersStatePayload() });
         return;
       }

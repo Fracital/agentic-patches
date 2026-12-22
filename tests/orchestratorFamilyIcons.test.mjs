@@ -780,35 +780,10 @@ test("AI Studio provider family row renders Gemini icon and opens nested submenu
   assert.match(row.children[0].children[0].innerHTML, /#34A853/);
   assert.match(row.children[0].children[0].innerHTML, /#4285F4/);
 
-  // Non-AI-Studio empty models must not append an empty flyout.
+  // Empty models must not append an empty flyout or fake "Not connected" row.
   api.openProviderFamilyFlyout(row, "claude", "Claude", [], logoApi.CLAUDE_LOGO_SVG, pop);
+  api.openProviderFamilyFlyout(row, "aistudio", "AI Studio", [], logoApi.GEMINI_LOGO_SVG, pop);
   assert.equal(body.children.length, 1);
-
-  // Disconnected AI Studio still renders its row and opens a "Not connected" sign-in entry.
-  const disconnectedRow = api.buildProviderFamilyRow("aistudio", "AI Studio", [], logoApi.GEMINI_LOGO_SVG);
-  assert.equal(disconnectedRow.getAttribute("data-agy-provider-family"), "aistudio");
-  assert.equal(disconnectedRow.getAttribute("aria-expanded"), "false");
-  assert.match(disconnectedRow.children[0].children[0].innerHTML, /data-agy-model-logo="gemini"/);
-  assert.equal(disconnectedRow.children[1].children[0].getAttribute("data-agy-provider-status"), "disconnected");
-  assert.equal(disconnectedRow.children[1].children[0].textContent, "Not connected");
-
-  disconnectedRow.dispatchEvent({ type: "mouseenter" });
-  assert.equal(disconnectedRow.getAttribute("aria-expanded"), "true");
-  assert.equal(body.children.length, 2);
-  const discFly = body.children[1];
-  assert.equal(discFly.getAttribute("data-agy-provider-flyout"), "aistudio");
-  assert.equal(discFly.children.length, 1);
-  const connectBtn = discFly.children[0];
-  assert.equal(connectBtn.getAttribute("role"), "menuitem");
-  assert.equal(connectBtn.getAttribute("data-agy-provider-connect"), "aistudio");
-  assert.equal(connectBtn.children[0].children[1].textContent, "Not connected");
-  connectBtn.dispatchEvent({ type: "click", preventDefault() {}, stopPropagation() {} });
-  assert.deepEqual(openedModals, ["aistudio"]);
-  assert.equal(body.children.length, 1);
-
-  // Clicking the disconnected AI Studio row itself also opens the sign-in modal.
-  disconnectedRow.dispatchEvent({ type: "click", preventDefault() {}, stopPropagation() {} });
-  assert.deepEqual(openedModals, ["aistudio", "aistudio"]);
 
   // Connected state: hovering opens the nested submenu with humanized labels, Gemini icons, and hideNewBadge: true.
   row.dispatchEvent({ type: "mouseenter" });
@@ -829,14 +804,15 @@ test("AI Studio provider family row renders Gemini icon and opens nested submenu
   }
 });
 
-test("AI Studio always renders in providerGroups before empty-model skip and opens sign-in flow", () => {
+test("AI Studio follows native empty-model skip in providerGroups and opens sign-in flow", () => {
   const loopIdx = LIVE_SRC.indexOf("for (const [pid, title, pLogo] of providerGroups)");
   assert.ok(loopIdx >= 0, "providerGroups loop must exist");
   const loopSlice = LIVE_SRC.slice(loopIdx, loopIdx + 360);
   const aistudioIdx = loopSlice.indexOf('if (pid === "aistudio")');
   const skipIdx = loopSlice.indexOf("if (pModels.length === 0) continue;");
   assert.ok(aistudioIdx >= 0 && skipIdx >= 0, "both aistudio branch and empty-model skip must exist");
-  assert.ok(aistudioIdx < skipIdx, "AI Studio row must render before skipping empty providers");
+  assert.ok(skipIdx < aistudioIdx, "AI Studio must follow the native empty-model skip until connected");
+  assert.doesNotMatch(LIVE_SRC, /Not connected/);
   assert.match(
     LIVE_SRC,
     /else if \(initialType === "aistudio"\) \{\s*collapseProviderPanels\(\);\s*aistudioBtn\.focus\(\);\s*aistudioPanel\.style\.display = "flex";\s*void launchAiStudioBrowserFlow\(\);\s*\}/,

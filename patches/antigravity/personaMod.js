@@ -7224,6 +7224,9 @@ function createGenericProviderManager({
     if (idx < 0) return listAccounts();
     store.accounts.splice(idx, 1);
     syncActiveFromStore(store);
+    if (store.accounts.length === 0 && defaultCatalog.length === 0) {
+      cachedCatalog = [];
+    }
     writeStore(store);
     return listAccounts();
   }
@@ -7386,10 +7389,12 @@ function createAiStudioProviderManager({
   fetchImpl = fetch,
   now = () => Date.now(),
 } = {}) {
+  // Do not seed a hardcoded catalog as if it were live; fetch real models from
+  // generativelanguage.googleapis.com/v1beta/models once an API key exists.
   const base = createGenericProviderManager({
     providerId: "aistudio",
     storePath,
-    defaultCatalog: AISTUDIO_BUILTIN_CATALOG,
+    defaultCatalog: [],
     cliCredsReader: null,
     fetchImpl,
     now,
