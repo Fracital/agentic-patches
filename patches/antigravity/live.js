@@ -3691,9 +3691,6 @@
       const cdEl = addBadge("agy-acct-badge--cooldown", `Cooldown ${formatCooldown(remSec)}`);
       stampCooldownBadge(cdEl, cdUntilMs, "Cooldown ");
     }
-    if (providerId === "freebuff" && (acct?.usage?.authExpired || cachedProvidersState?.freebuff?.usage?.authExpired)) {
-      addBadge("agy-acct-badge--cooldown", "Re-sign in");
-    }
     meta.appendChild(badges);
     row.appendChild(meta);
 
@@ -4054,7 +4051,13 @@
       stampCooldownBadge(cdEl, cdUntilMs, "Cooldown ");
     }
     if (providerId === "freebuff" && (acct?.usage?.authExpired || cachedProvidersState?.freebuff?.usage?.authExpired)) {
-      addBadge("agy-acct-badge--cooldown", "Re-sign in");
+      const reauthBadge = addBadge("agy-acct-badge--cooldown", "Re-sign in");
+      reauthBadge.style.cursor = "pointer";
+      reauthBadge.title = acct?.usage?.error || "Freebuff token expired; click to sign in again";
+      reauthBadge.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (typeof openAddAccountModal === "function") openAddAccountModal("freebuff");
+      });
     }
     meta.appendChild(badges);
     row.appendChild(meta);
@@ -4062,8 +4065,23 @@
     const planEl = document.createElement("span");
     planEl.className = "agy-acct-plan";
     planEl.dataset.plan = providerId;
-    planEl.textContent = String(acct?.plan || "").trim();
-    planEl.title = acct?.plan ? `${providerName} (${acct.plan})` : providerName;
+    if (providerId === "freebuff") {
+      const fbUsage = acct?.usage || cachedProvidersState?.freebuff?.usage || null;
+      const fbPlanBase = String(fbUsage?.plan || acct?.plan || "Free").trim();
+      if (fbUsage?.authExpired) {
+        planEl.textContent = "Re-sign in";
+        planEl.title = fbUsage.error || "Freebuff auth expired; re-sign in";
+      } else if (fbUsage?.daily) {
+        planEl.textContent = `${fbPlanBase} · ${fbUsage.daily.remaining}/${fbUsage.daily.limit} FB`;
+        planEl.title = `Freebuff ${fbPlanBase}: ${fbUsage.daily.remaining}/${fbUsage.daily.limit} Freebucks${fbUsage.stale ? " (cached)" : ""}`;
+      } else {
+        planEl.textContent = fbPlanBase;
+        planEl.title = `Freebuff (${fbPlanBase})`;
+      }
+    } else {
+      planEl.textContent = String(acct?.plan || "").trim();
+      planEl.title = acct?.plan ? `${providerName} (${acct.plan})` : providerName;
+    }
     row.appendChild(planEl);
 
     const rings = document.createElement("span");
@@ -4087,10 +4105,16 @@
     }
     if (providerId === "freebuff") {
       const fbUsage = acct?.usage || cachedProvidersState?.freebuff?.usage || null;
-      const fbBucket = fbUsage?.daily || fbUsage?.fiveHour || null;
+      const fbBucket =
+        fbUsage?.daily ||
+        fbUsage?.fiveHour ||
+        fbUsage?.lastKnownUsage?.daily ||
+        null;
       if (fbBucket && typeof fbBucket.remainingFraction === "number") {
-        const fbTitle = fbUsage?.daily
-          ? `Freebuff Daily (${fbUsage.daily.remaining}/${fbUsage.daily.limit} Freebucks)`
+        const isLastKnown = !fbUsage?.daily && Boolean(fbUsage?.lastKnownUsage?.daily);
+        const dailyInfo = fbUsage?.daily || fbUsage?.lastKnownUsage?.daily || null;
+        const fbTitle = dailyInfo
+          ? `Freebuff Daily (${dailyInfo.remaining}/${dailyInfo.limit} Freebucks${isLastKnown ? ", last known" : fbUsage?.stale ? ", cached" : ""})`
           : "Freebuff Daily";
         rings.appendChild(
           buildRingEl(
@@ -10607,7 +10631,7 @@
       fbAccounts
         .map((a) => {
           const u = a.usage || fbState?.usage || null;
-          return `${a.id || a.email}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${u?.authExpired ? 1 : 0}:${u?.daily?.remaining ?? ""}:${u?.daily?.limit ?? ""}:${u?.daily?.remainingFraction ?? ""}:${u?.wallet?.balance ?? ""}`;
+          return `${a.id || a.email}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${u?.authExpired ? 1 : 0}:${u?.stale ? 1 : 0}:${u?.statusCode ?? ""}:${u?.daily?.remaining ?? ""}:${u?.daily?.limit ?? ""}:${u?.daily?.remainingFraction ?? ""}:${u?.wallet?.balance ?? ""}`;
         })
         .join(","),
       ocUsage ? `${ocUsage.fiveHour?.remainingFraction ?? ""}:${ocUsage.weekly?.remainingFraction ?? ""}` : "",
@@ -10858,16 +10882,33 @@
         for (const acct of fbAccounts) {
           const fbUsage = acct.usage || fbState?.usage || null;
           const fbPlanBase = String(fbUsage?.plan || acct.plan || "Free").trim();
+          const fbLastKnownDaily = fbUsage?.lastKnownUsage?.daily || null;
           const fbPlanLabel = fbUsage?.authExpired
             ? "Re-sign in"
             : fbUsage?.daily
-              ? `${fbPlanBase} · ${fbUsage.daily.remaining}/${fbUsage.daily.limit}`
+              ? `${fbPlanBase} · ${fbUsage.daily.remaining}/${fbUsage.daily.limit} FB`
               : fbPlanBase;
+          const fbStaleNote = fbUsage?.stale && fbUsage?.fetchedAtMs
+            ? ` (cached ${new Date(fbUsage.fetchedAtMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`
+            : "";
           const fbDailyTitle = fbUsage?.authExpired
-            ? fbUsage.error || "Freebuff auth expired; re-sign in"
+            ? `${fbUsage.error || "Freebuff auth expired; re-sign in"}${fbLastKnownDaily ? ` (last known: ${fbLastKnownDaily.remaining}/${fbLastKnownDaily.limit} Freebucks)` : ""}`
             : fbUsage?.daily
-              ? `Freebuff Daily (${fbUsage.daily.remaining}/${fbUsage.daily.limit} Freebucks)`
+              ? `Freebuff Daily (${fbUsage.daily.remaining}/${fbUsage.daily.limit} Freebucks)${fbStaleNote}`
               : "Freebuff Daily";
+          const fbDailyBucket = fbUsage?.authExpired
+            ? (fbUsage.fiveHour || { remainingFraction: null, resetTime: null, label: "Re-sign in" })
+            : (fbUsage?.daily || fbUsage?.fiveHour || (fbUsage?.statusCode ? { remainingFraction: null, resetTime: null, label: `HTTP ${fbUsage.statusCode}` } : null));
+          const fbWalletBucket = fbUsage?.authExpired
+            ? (fbUsage.weekly || (fbLastKnownDaily
+                ? { remainingFraction: null, resetTime: fbLastKnownDaily.resetTime || null, label: `${fbLastKnownDaily.remaining}/${fbLastKnownDaily.limit} FB` }
+                : { remainingFraction: null, resetTime: null, label: `HTTP ${fbUsage.statusCode || 401}` }))
+            : (fbUsage?.weekly || (fbUsage?.wallet ? { remainingFraction: null, resetTime: fbUsage.wallet.nextBonusAt || null, label: `${fbUsage.wallet.balance ?? 0} FB` } : null));
+          const fbWalletTitle = fbUsage?.authExpired
+            ? fbLastKnownDaily
+              ? `Last known Freebuff daily balance (${fbLastKnownDaily.remaining}/${fbLastKnownDaily.limit} Freebucks)`
+              : `Freebuff auth error (HTTP ${fbUsage.statusCode || 401})`
+            : `Freebuff Wallet (${fbUsage?.wallet?.balance ?? 0} Freebucks)`;
           matrix.appendChild(
             buildUsageAcctRow({
               iconSvg: typeof FREEBUFF_LOGO_SVG === "string" ? FREEBUFF_LOGO_SVG : "",
@@ -10879,8 +10920,8 @@
               suspended: false,
               cooldownUntilMs: Number(acct.cooldownUntilMs || 0),
               cells: [
-                buildQuotaCell(fbUsage?.daily || fbUsage?.fiveHour || null, fbDailyTitle),
-                buildQuotaCell(fbUsage?.weekly || null, "Freebuff Wallet"),
+                buildQuotaCell(fbDailyBucket, fbDailyTitle),
+                buildQuotaCell(fbWalletBucket, fbWalletTitle),
               ],
               colsClass: "agy-usage-cols-2",
               attrName: "data-agy-freebuff-usage",
@@ -11176,10 +11217,13 @@
       const enabledSet = getEnabledSet();
       const fb = cachedProvidersState?.freebuff || cachedPersonaState?.providers?.freebuff;
       const source = fb?.catalogSource === "server" ? "live catalog" : "fallback catalog";
-      statusPill.textContent = `${enabledSet.size} on`;
-      summary.textContent = fb?.connected
-        ? `${models.length} models (${source})`
-        : `${models.length} models (${source}; sign in to call)`;
+      const fbUsage = fb?.usage || null;
+      statusPill.textContent = fbUsage?.authExpired ? "Re-sign in" : `${enabledSet.size} on`;
+      summary.textContent = fbUsage?.authExpired
+        ? `${models.length} models (${source}; token expired, re-sign in under Accounts)`
+        : fb?.connected
+          ? `${models.length} models (${source}${fbUsage?.daily ? ` · ${fbUsage.daily.remaining}/${fbUsage.daily.limit} FB left` : ""})`
+          : `${models.length} models (${source}; sign in to call)`;
 
       const q = String(filterQuery || "").trim().toLowerCase();
       const filtered = q
@@ -11229,6 +11273,11 @@
         subEl.style.fontSize = "11px";
         const parts = [];
         if (m.tagline || m.description) parts.push(m.tagline || m.description);
+        if (typeof m.price === "number" && Number.isFinite(m.price)) {
+          parts.push(m.price === 0 ? "free" : `${m.price} FB`);
+        }
+        if (m.access === "locked" || m.availability === "locked") parts.push("plan required");
+        else if (m.availability === "unavailable") parts.push("unavailable");
         if (m.premium) parts.push("premium");
         if (Array.isArray(m.efforts) && m.efforts.length > 0) parts.push(`efforts: ${m.efforts.join("/")}`);
         subEl.textContent = parts.join(" | ");

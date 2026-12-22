@@ -612,7 +612,8 @@ test("Freebuff fetchUsage parses /api/v1/freebuff/session Freebucks quota and li
     assert.equal(u.daily.remainingFraction, 0.25);
     assert.equal(u.daily.resetTime, "2026-12-22T05:00:00.000Z");
     assert.equal(u.fiveHour.remainingFraction, 0.25);
-    assert.equal(u.weekly, null);
+    assert.equal(u.weekly.label, "0 FB");
+    assert.equal(u.weekly.remainingFraction, null);
     assert.equal(mgr.listAccounts().accounts[0].usage.daily.remaining, 5);
 
     const liveJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
@@ -621,10 +622,11 @@ test("Freebuff fetchUsage parses /api/v1/freebuff/session Freebucks quota and li
     assert.match(liveJs, /data-agy-freebuff-usage/);
     assert.match(liveJs, /Re-sign in/);
 
-    // HTTP 401 records authExpired error state; re-adding the account clears it.
+    // HTTP 401 records authExpired error state with non-dash labels; re-adding the account clears it.
     const errMgr = freebuff.createFreebuffProviderManager({
       storePath: path.join(dir, "freebuff-401.json"),
       deviceKeyPath: path.join(dir, "freebuff-401-dk.json"),
+      statePath: path.join(dir, "freebuff-401-state.json"),
       fetchImpl: async () => new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 }),
     });
     errMgr.addAccount({ apiKey: "tok-bad", userId: "u-bad", label: "Bad" });
@@ -632,9 +634,261 @@ test("Freebuff fetchUsage parses /api/v1/freebuff/session Freebucks quota and li
     const errAcct = errMgr.listAccounts().accounts[0];
     assert.equal(errAcct.usage.authExpired, true);
     assert.equal(errAcct.plan, "Re-sign in");
+    assert.equal(errAcct.usage.fiveHour.label, "Re-sign in");
+    assert.equal(errAcct.usage.weekly.label, "HTTP 401");
     errMgr.addAccount({ apiKey: "tok-bad", userId: "u-bad", label: "Bad" });
     assert.equal(errMgr.listAccounts().accounts[0].usage, null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Freebuff persists session instanceId and last-known usage across restarts and handles 409 purchase_in_use", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-freebuff-persist-"));
+  try {
+    const storePath = path.join(dir, "freebuff-accounts.json");
+    const deviceKeyPath = path.join(dir, "freebuff-device-key.json");
+    const statePath = path.join(dir, "freebuff-state.json");
+    let admissionCalls = 0;
+    let sawTakeoverHeader = "";
+    let usageStatus = 200;
+
+    const mockFetch = async (url, init = {}) => {
+      const headers = init.headers || {};
+      if (url.endsWith(freebuff.FREEBUFF_SESSION_PATH)) {
+        if (usageStatus === 503) {
+          return new Response("upstream unavailable", { status: 503 });
+        }
+        if (usageStatus === 401) {
+          return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
+        }
+        return new Response(
+          JSON.stringify({
+            status: "active",
+            accessTier: "limited",
+            freebucks: {
+              balance: 8,
+              daily: { limit: 20, spent: 12, remaining: 8, resetAt: "2026-12-23T05:00:00.000Z" },
+              wallet: { balance: 0, monthlyBonus: 0 },
+              planId: null,
+              prices: {
+                "google/gemini-3.8-flash": 0,
+                "deepseek/deepseek-v4.1-flash": 5,
+                "deepseek/deepseek-v4.1-flash-fast": 15,
+              },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_MODEL_CATALOG_PATH)) {
+        return new Response(
+          JSON.stringify({
+            fetchId: "fetch-persisted-1",
+            refreshAt: new Date(Date.now() + 3600_000).toISOString(),
+            rows: [
+              {
+                key: "deepseek/deepseek-v4.1-flash-fast",
+                handle: "fbm1.ds-fast",
+                displayName: "DeepSeek V4.1 Flash Fast",
+                availability: "always",
+                premium: false,
+                multimodal: false,
+              },
+              {
+                key: "deepseek/deepseek-v4.1-flash",
+                handle: "fbm1.ds-std",
+                displayName: "DeepSeek V4.1 Flash",
+                availability: "always",
+                premium: false,
+                multimodal: false,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(freebuff.FREEBUFF_SESSION_ADMISSION_PATH)) {
+        admissionCalls += 1;
+        if (admissionCalls === 1) {
+          return new Response(
+            JSON.stringify({
+              status: "purchase_in_use",
+              requestedModel: "fbm1.ds-std",
+              currentInstanceId: "cli:existing-session-uuid",
+            }),
+            { status: 409 }
+          );
+        }
+        sawTakeoverHeader = headers[freebuff.FREEBUFF_TAKEOVER_INSTANCE_HEADER] || "";
+        return new Response(
+          JSON.stringify({
+            status: "active",
+            instanceId: headers[freebuff.FREEBUFF_INSTANCE_HEADER],
+            remainingMs: 3600_000,
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("ok", { status: 200 });
+    };
+
+    const mgr1 = freebuff.createFreebuffProviderManager({ storePath, deviceKeyPath, statePath, fetchImpl: mockFetch });
+    mgr1.addAccount({ apiKey: "tok-p", userId: "u-p", label: "Persist" });
+    await mgr1.refreshCatalog();
+    await mgr1.fetchUsage("", { force: true });
+
+    // Price table and affordability: 15 FB model is unaffordable with 8 FB remaining, so 5 FB model wins.
+    assert.equal(mgr1.getModelPrice("", "deepseek/deepseek-v4.1-flash"), 5);
+    assert.equal(mgr1.isModelAffordable("", "deepseek/deepseek-v4.1-flash"), true);
+    assert.equal(mgr1.isModelAffordable("", "deepseek/deepseek-v4.1-flash-fast"), false);
+    const picked = mgr1.findMatchingModel("", "deepseek-v4.1-flash");
+    assert.equal(picked?.key, "deepseek/deepseek-v4.1-flash");
+
+    // Admission recovers from 409 purchase_in_use via takeover header and persists session.
+    const acct = mgr1.getRawAccount("");
+    const sess1 = await mgr1.ensureSession(acct, "deepseek/deepseek-v4.1-flash");
+    assert.equal(admissionCalls, 2);
+    assert.equal(sawTakeoverHeader, "cli:existing-session-uuid");
+    assert.ok(sess1.instanceId.startsWith("cli:"));
+    assert.equal(fs.existsSync(statePath), true);
+
+    // A fresh manager instance (simulating daemon restart) reuses the persisted session without re-admitting.
+    const mgr2 = freebuff.createFreebuffProviderManager({ storePath, deviceKeyPath, statePath, fetchImpl: mockFetch });
+    const sess2 = await mgr2.ensureSession(mgr2.getRawAccount(""), "deepseek/deepseek-v4.1-flash");
+    assert.equal(admissionCalls, 2);
+    assert.equal(sess2.instanceId, sess1.instanceId);
+    assert.equal(mgr2.getActiveCatalog().fetchId, "fetch-persisted-1");
+
+    // Transient 503 preserves last known usage with stale flag.
+    usageStatus = 503;
+    await assert.rejects(() => mgr2.fetchUsage("", { force: true }), /HTTP 503/);
+    const staleUsage = mgr2.getCachedUsage();
+    assert.equal(staleUsage.stale, true);
+    assert.equal(staleUsage.daily.remaining, 8);
+    assert.equal(staleUsage.fiveHour.remainingFraction, 0.4);
+
+    // 401 surfaces Re-sign in while preserving lastKnownUsage summary in weekly cell.
+    usageStatus = 401;
+    await assert.rejects(() => mgr2.fetchUsage("", { force: true }), /HTTP 401/);
+    const expiredUsage = mgr2.getCachedUsage();
+    assert.equal(expiredUsage.authExpired, true);
+    assert.equal(expiredUsage.fiveHour.label, "Re-sign in");
+    assert.equal(expiredUsage.weekly.label, "8/20 FB");
+    assert.equal(expiredUsage.lastKnownUsage.daily.remaining, 8);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Freebuff tool surface, role=tool name sanitization, multi-tool SSE flush, and deduped handler", async () => {
+  const personaJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/personaMod.js"), "utf8");
+  const liveJs = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/live.js"), "utf8");
+  const toolCompat = require("../patches/antigravity/toolCompat.js");
+
+  // Deduplicated handleFreebuffProxyRequest and no stray freebuff check inside MiniMax row builder.
+  assert.equal((personaJs.match(/async function handleFreebuffProxyRequest\(/g) || []).length, 1);
+  const mmRowMatch = liveJs.match(/function buildMinimaxAccountRow[\s\S]*?return row;\n  \}/);
+  assert.ok(mmRowMatch);
+  assert.doesNotMatch(mmRowMatch[0], /providerId === "freebuff"/);
+
+  // Freebuff tool surface mapping is exported.
+  assert.equal(toolCompat.FREEBUFF_TOOL_SURFACE.run_terminal_command, "run_command");
+  assert.equal(toolCompat.FREEBUFF_TOOL_SURFACE.str_replace, "edit_file");
+  assert.equal(toolCompat.FREEBUFF_TOOL_SURFACE.code_search, "grep_search");
+
+  // Capture translated OpenAI body and stream back out-of-order multi-tool deltas ending at [DONE] without finish_reason.
+  let capturedBody = null;
+  const fakeMgr = {
+    fetchChatCompletion: async (body) => {
+      capturedBody = body;
+      const sse = [
+        'data: {"id":"c1","model":"fbm1.test","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_b","type":"function","function":{"name":"read_file","arguments":"{\\"Path\\":"}}]}}]}\n\n',
+        'data: {"id":"c2","model":"fbm1.test","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"mcp_srv_list","arguments":"{\\"dir\\":\\".\\"}"}}]}}]}\n\n',
+        'data: {"id":"c3","model":"fbm1.test","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\\"/tmp/a\\"}"}}]}}]}\n\n',
+        "data: [DONE]\n\n",
+      ].join("");
+      return {
+        response: new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } }),
+        account: { id: "fb_1" },
+        session: { handle: "fbm1.test" },
+      };
+    },
+  };
+
+  let written = "";
+  const fakeRes = {
+    headersSent: false,
+    writableEnded: false,
+    destroyed: false,
+    writeHead(code) {
+      this.statusCode = code;
+      this.headersSent = true;
+    },
+    write(chunk) {
+      written += String(chunk);
+    },
+    end(chunk) {
+      if (chunk) written += String(chunk);
+      this.writableEnded = true;
+    },
+  };
+
+  const reqObj = {
+    request: {
+      contents: [
+        { role: "user", parts: [{ text: "check files" }] },
+        {
+          role: "model",
+          parts: [{ functionCall: { id: "call_prev", name: "mcp.srv:list", args: { dir: "." } } }],
+        },
+        {
+          role: "user",
+          parts: [{ functionResponse: { id: "call_prev", name: "mcp.srv:list", response: { ok: true } } }],
+        },
+      ],
+      tools: [
+        {
+          functionDeclarations: [
+            { name: "mcp.srv:list", description: "List items", parameters: { type: "OBJECT", properties: { dir: { type: "STRING" } } } },
+            { name: "read_file", description: "Read file", parameters: { type: "OBJECT", properties: { Path: { type: "STRING" } } } },
+          ],
+        },
+      ],
+    },
+  };
+
+  const res = await personaMod.handleFreebuffProxyRequest({
+    reqUrl: "/v1internal:streamGenerateContent",
+    reqObj,
+    modelId: "google/gemini-3.8-flash",
+    freebuffMgr: fakeMgr,
+    res: fakeRes,
+  });
+  assert.equal(res.statusCode, 200);
+  assert.ok(capturedBody);
+  // Both assistant tool_call and role=tool message names must use the sanitized safe name.
+  const assistantToolMsg = capturedBody.messages.find((m) => m.role === "assistant" && Array.isArray(m.tool_calls));
+  const toolResultMsg = capturedBody.messages.find((m) => m.role === "tool");
+  assert.ok(assistantToolMsg);
+  assert.ok(toolResultMsg);
+  assert.equal(toolResultMsg.name, assistantToolMsg.tool_calls[0].function.name);
+  assert.doesNotMatch(toolResultMsg.name, /[.:]/);
+  // Freebuff guidance attached to read_file tool description.
+  const readFileTool = capturedBody.tools.find((t) => t.function.name === "read_file");
+  assert.match(readFileTool.function.description, /Read missing file context before editing/);
+
+  // Flushed SSE frames must include both tool calls in index order (0 then 1).
+  const dataLines = written
+    .split("\n")
+    .filter((l) => l.startsWith("data:"))
+    .map((l) => JSON.parse(l.slice(5).trim()));
+  const fcs = dataLines.flatMap((d) =>
+    (d.response?.candidates?.[0]?.content?.parts || []).filter((p) => p.functionCall).map((p) => p.functionCall)
+  );
+  assert.equal(fcs.length, 2);
+  assert.equal(fcs[0].id, "call_a");
+  assert.equal(fcs[1].id, "call_b");
+  assert.equal(fcs[1].name, "read_file");
+  assert.deepEqual(fcs[1].args, { Path: "/tmp/a" });
 });

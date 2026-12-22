@@ -48,6 +48,44 @@ const OPENCODE_CODE_DEFAULT_SYSTEM_PROMPT = [
   "Never expose or log secrets, tokens, or credentials.",
 ].join("\n");
 
+const FREEBUFF_DEFAULT_SYSTEM_PROMPT = [
+  "You are Freebuff, an interactive CLI coding agent.",
+  "",
+  "Use the available workspace tools to read files before editing, search with grep/glob, make targeted edits, run terminal commands to verify changes, and delegate independent research or tasks to subagents when appropriate.",
+  "Follow existing repository conventions, keep responses concise and grounded in observed tool output, and never expose or log secrets, tokens, or credentials.",
+].join("\n");
+
+// Maps Freebuff's canonical tool surface (common/src/tools/list.ts) to Antigravity IDE tool equivalents.
+const FREEBUFF_TOOL_SURFACE = Object.freeze({
+  read_files: "read_file",
+  read_subtree: "read_file",
+  read_tool_output: "read_file",
+  write_file: "write_file",
+  propose_write_file: "write_file",
+  str_replace: "edit_file",
+  propose_str_replace: "edit_file",
+  apply_patch: "edit_file",
+  run_terminal_command: "run_command",
+  run_file_change_hooks: "run_command",
+  code_search: "grep_search",
+  glob: "find_by_name",
+  find_files: "find_by_name",
+  list_directory: "list_dir",
+  web_search: "search_web",
+  read_url: "read_url_content",
+  read_docs: "search_web",
+  spawn_agents: "invoke_subagent",
+  spawn_agent_inline: "invoke_subagent",
+  lookup_agent_info: "manage_subagents",
+  generate_image: "generate_image",
+  ask_user: "notify_user",
+  create_plan: "write_file",
+  write_todos: "write_file",
+  browser_logs: "read_browser_page",
+  task_completed: "task_completed",
+  end_turn: "end_turn",
+});
+
 const IDE_TOOL_GUIDANCE = {
   "minimax-code": [
     {
@@ -115,6 +153,36 @@ const IDE_TOOL_GUIDANCE = {
     {
       match: /^(?:bash|run_command)$/i,
       note: "Quote paths with spaces and keep shell commands non-interactive.",
+    },
+  ],
+  freebuff: [
+    {
+      match: /^(?:read|read_file|read_files|read_subtree|read_tool_output)$/i,
+      note: "Read missing file context before editing; use StartLine/EndLine ranges for large files.",
+    },
+    {
+      match: /^(?:write|write_file|propose_write_file|create_plan)$/i,
+      note: "Prefer edit_file for modifying existing files; read existing files before overwriting.",
+    },
+    {
+      match: /^(?:edit|edit_file|str_replace|propose_str_replace|apply_patch)$/i,
+      note: "Copy Target text verbatim including indentation and whitespace; batch multiple non-overlapping edits into one call.",
+    },
+    {
+      match: /^(?:bash|run_command|run_terminal_command|run_file_change_hooks)$/i,
+      note: "Each invocation runs in a fresh shell; scope cd within the same command or use absolute paths, and keep commands non-interactive.",
+    },
+    {
+      match: /^(?:grep|search|glob|grep_search|find_by_name|code_search|find_files|list_dir|list_directory)$/i,
+      note: "Search narrowly first and respect .gitignore before reading full files.",
+    },
+    {
+      match: /^(?:search_web|web_search|read_url|read_url_content|read_docs)$/i,
+      note: "Use targeted queries and cite observed sources accurately.",
+    },
+    {
+      match: /^(?:invoke_subagent|spawn_agents|spawn_agent_inline)$/i,
+      note: "Provide a clear task description and expected output when delegating to a subagent.",
     },
   ],
 };
@@ -1602,6 +1670,8 @@ module.exports = {
   CLAUDE_CODE_DEFAULT_SYSTEM_PROMPT,
   MINIMAX_CODE_DEFAULT_SYSTEM_PROMPT,
   OPENCODE_CODE_DEFAULT_SYSTEM_PROMPT,
+  FREEBUFF_DEFAULT_SYSTEM_PROMPT,
+  FREEBUFF_TOOL_SURFACE,
   normalizeJsonSchemaTypes,
   normalizeToolInputSchema,
   coerceToolCallArgs,

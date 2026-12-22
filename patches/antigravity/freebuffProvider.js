@@ -26,6 +26,9 @@ const FREEBUFF_DEVICE_KEY_HEADER = "x-freebuff-device-key";
 const FREEBUFF_DEVICE_TIMESTAMP_HEADER = "x-freebuff-device-ts";
 const FREEBUFF_DEVICE_SIGNATURE_HEADER = "x-freebuff-device-sig";
 const FREEBUFF_INSTANCE_HEADER = "x-freebuff-instance-id";
+const FREEBUFF_TAKEOVER_INSTANCE_HEADER = "x-freebuff-takeover-instance-id";
+const FREEBUFF_HEARTBEAT_HEADER = "x-freebuff-heartbeat";
+const FREEBUFF_INCLUDE_UNUSED_RATE_LIMITS_HEADER = "x-freebuff-include-unused-rate-limits";
 const FREEBUFF_MODEL_HEADER = "x-freebuff-model";
 const FREEBUFF_MULTI_SESSION_HEADER = "x-freebuff-multi-session";
 const FREEBUFF_PURCHASE_CONTINUITY_HEADER = "x-freebuff-purchase-continuity";
@@ -293,9 +296,11 @@ function normalizeCatalogRow(row) {
     handle,
     displayName: String(row.displayName || row.label || key).trim(),
     tagline: String(row.tagline || row.description || "").trim(),
-    availability: String(row.availability || "always"),
+    availability: String(row.availability || (row.access === "locked" ? "locked" : "always")),
+    access: row.access ? String(row.access) : "open",
     premium: Boolean(row.premium),
     multimodal: Boolean(row.multimodal),
+    contextWindow: Number(row.contextWindow) > 0 ? Number(row.contextWindow) : 0,
     reasoningEffort: row.reasoningEffort ? String(row.reasoningEffort) : "",
     efforts: Array.isArray(row.efforts) ? row.efforts.map((e) => String(e)) : [],
     defaultEffort: row.defaultEffort ? String(row.defaultEffort) : "",
@@ -476,6 +481,7 @@ class FreebuffDeviceSigner {
 function createFreebuffProviderManager({
   storePath,
   deviceKeyPath,
+  statePath = "",
   cliCredentialsPath = null,
   fetchImpl = fetch,
   now = () => Date.now(),
@@ -483,14 +489,103 @@ function createFreebuffProviderManager({
   const cfgDir = path.join(os.homedir(), ".config", "agentic-patches");
   const resolvedStorePath = storePath || path.join(cfgDir, "freebuff-accounts.json");
   const resolvedDeviceKeyPath = deviceKeyPath || path.join(cfgDir, "freebuff-device-key.json");
+  const resolvedStatePath =
+    statePath || path.join(path.dirname(resolvedStorePath), "freebuff-state.json");
   const signer = new FreebuffDeviceSigner({ deviceKeyPath: resolvedDeviceKeyPath, fetchImpl, now });
   const catalogCacheByAccount = new Map();
   const usageCacheByAccount = new Map();
+  const lastGoodUsageByAccount = new Map();
   const activeSessions = new Map();
   const inFlightSessions = new Map();
   const activeRuns = new Map();
   const inFlightRuns = new Map();
   let activeLogin = null;
+
+  function loadPersistedState() {
+    const parsed = readJsonOrNull(resolvedStatePath);
+    if (!parsed || typeof parsed !== "object") return;
+    if (parsed.sessions && typeof parsed.sessions === "object") {
+      const curNow = now();
+      for (const [k, sess] of Object.entries(parsed.sessions)) {
+        if (!sess || typeof sess !== "object" || !sess.instanceId) continue;
+        if (Number(sess.expiresAtMs) > curNow) {
+          activeSessions.set(k, {
+            instanceId: String(sess.instanceId),
+            fetchId: String(sess.fetchId || ""),
+            handle: String(sess.handle || ""),
+            expiresAtMs: Number(sess.expiresAtMs) || 0,
+            modelKey: String(sess.modelKey || ""),
+          });
+        }
+      }
+    }
+    if (parsed.catalogs && typeof parsed.catalogs === "object") {
+      for (const [acctId, cat] of Object.entries(parsed.catalogs)) {
+        if (!cat || typeof cat !== "object" || !Array.isArray(cat.models) || cat.models.length === 0) continue;
+        const models = cat.models.map(normalizeCatalogRow).filter(Boolean);
+        if (models.length === 0) continue;
+        catalogCacheByAccount.set(acctId, {
+          models,
+          fetchId: String(cat.fetchId || ""),
+          refreshAtMs: Number(cat.refreshAtMs) || 0,
+          source: String(cat.source || "server"),
+          updatedAtMs: Number(cat.updatedAtMs) || 0,
+        });
+      }
+    }
+    if (parsed.lastGoodUsage && typeof parsed.lastGoodUsage === "object") {
+      for (const [acctId, u] of Object.entries(parsed.lastGoodUsage)) {
+        if (!u || typeof u !== "object") continue;
+        lastGoodUsageByAccount.set(acctId, u);
+        if (!usageCacheByAccount.has(acctId)) {
+          usageCacheByAccount.set(acctId, u);
+        }
+      }
+    }
+  }
+
+  function savePersistedState() {
+    try {
+      const curNow = now();
+      const sessions = {};
+      for (const [k, sess] of activeSessions.entries()) {
+        if (sess && sess.instanceId && Number(sess.expiresAtMs) > curNow) {
+          sessions[k] = {
+            instanceId: sess.instanceId,
+            fetchId: sess.fetchId || "",
+            handle: sess.handle || "",
+            expiresAtMs: Number(sess.expiresAtMs) || 0,
+            modelKey: sess.modelKey || "",
+          };
+        }
+      }
+      const catalogs = {};
+      for (const [acctId, cat] of catalogCacheByAccount.entries()) {
+        if (cat && Array.isArray(cat.models) && cat.models.length > 0 && cat.source === "server") {
+          catalogs[acctId] = {
+            models: cat.models,
+            fetchId: cat.fetchId || "",
+            refreshAtMs: Number(cat.refreshAtMs) || 0,
+            source: cat.source,
+            updatedAtMs: Number(cat.updatedAtMs) || 0,
+          };
+        }
+      }
+      const lastGoodUsage = {};
+      for (const [acctId, u] of lastGoodUsageByAccount.entries()) {
+        if (u && typeof u === "object") lastGoodUsage[acctId] = u;
+      }
+      writeJsonAtomic0600(resolvedStatePath, {
+        version: 1,
+        updatedAtMs: curNow,
+        sessions,
+        catalogs,
+        lastGoodUsage,
+      });
+    } catch {}
+  }
+
+  loadPersistedState();
 
   function readStore() {
     const parsed = readJsonOrNull(resolvedStorePath);
@@ -556,12 +651,38 @@ function createFreebuffProviderManager({
     const remainingFraction = limit > 0 ? Math.max(0, Math.min(1, remaining / limit)) : null;
     const resetTime = dailySrc?.resetAt ? String(dailySrc.resetAt) : null;
     const openHoursCount = Array.isArray(dailySrc?.openHours) ? dailySrc.openHours.length : 0;
+    const streakBonus = dailySrc ? Math.max(0, Number(dailySrc.streakBonus) || 0) : 0;
+    const dailyNote = dailySrc?.note ? String(dailySrc.note).trim() : "";
     const walletBal = walletSrc ? Math.max(0, Number(walletSrc.balance) || 0) : 0;
     const monthlyBonus = walletSrc ? Math.max(0, Number(walletSrc.monthlyBonus) || 0) : 0;
-    const balance = Number.isFinite(Number(fb.balance)) ? Math.max(0, Number(fb.balance)) : remaining;
+    const nextBonusAt = walletSrc?.nextBonusAt ? String(walletSrc.nextBonusAt) : null;
+    const balance = Number.isFinite(Number(fb.balance)) ? Math.max(0, Number(fb.balance)) : remaining + walletBal;
     const accessTier = String(src.accessTier || "").trim();
     const planId = fb.planId ? String(fb.planId).trim() : "";
     const plan = planId || (accessTier === "limited" ? "Free" : accessTier || "Free");
+    const prices = {};
+    if (fb.prices && typeof fb.prices === "object") {
+      for (const [k, v] of Object.entries(fb.prices)) {
+        const num = Number(v);
+        if (k && Number.isFinite(num) && num >= 0) prices[String(k)] = num;
+      }
+    }
+    const listPrices = {};
+    if (fb.listPrices && typeof fb.listPrices === "object") {
+      for (const [k, v] of Object.entries(fb.listPrices)) {
+        const num = Number(v);
+        if (k && Number.isFinite(num) && num >= 0) listPrices[String(k)] = num;
+      }
+    }
+    const priceNotices = {};
+    if (fb.priceNotices && typeof fb.priceNotices === "object") {
+      for (const [k, v] of Object.entries(fb.priceNotices)) {
+        if (k && typeof v === "string" && v.trim()) priceNotices[String(k)] = v.trim();
+      }
+    }
+    const planRequiredModelIds = Array.isArray(fb.planRequiredModelIds)
+      ? fb.planRequiredModelIds.map((id) => String(id || "").trim()).filter(Boolean)
+      : [];
     const daily = limit > 0
       ? {
           limit,
@@ -570,8 +691,11 @@ function createFreebuffProviderManager({
           remainingFraction,
           resetTime,
           openHoursCount,
+          streakBonus,
+          note: dailyNote,
         }
       : null;
+    const hasWalletInfo = Boolean(walletSrc || daily);
     return {
       fetchedAtMs,
       status: String(src.status || "none"),
@@ -582,22 +706,32 @@ function createFreebuffProviderManager({
       wallet: {
         balance: walletBal,
         monthlyBonus,
+        nextBonusAt,
       },
+      prices,
+      listPrices,
+      priceNotices,
+      planRequiredModelIds,
       fiveHour: daily
         ? {
             remainingFraction: daily.remainingFraction,
             resetTime: daily.resetTime,
-            label: `${daily.remaining}/${daily.limit} Freebucks`,
+            label: `${daily.remaining}/${daily.limit} FB`,
           }
         : null,
-      weekly:
-        walletBal > 0
+      weekly: hasWalletInfo
+        ? walletBal > 0
           ? {
               remainingFraction: 1,
-              resetTime: null,
-              label: `${walletBal} Wallet`,
+              resetTime: nextBonusAt,
+              label: `${walletBal} FB`,
             }
-          : null,
+          : {
+              remainingFraction: null,
+              resetTime: nextBonusAt,
+              label: "0 FB",
+            }
+        : null,
     };
   }
 
@@ -630,21 +764,78 @@ function createFreebuffProviderManager({
       const text = await resp.text().catch(() => "");
       const authExpired = resp.status === 401 || resp.status === 403;
       const errMsg = `Freebuff usage fetch failed (HTTP ${resp.status})`;
-      usageCacheByAccount.set(acct.id, {
-        fetchedAtMs: now(),
-        status: "error",
-        accessTier: "",
-        plan: authExpired ? "Re-sign in" : "",
-        balance: null,
-        daily: null,
-        wallet: null,
-        fiveHour: null,
-        weekly: null,
-        error: errMsg,
-        statusCode: resp.status,
-        authExpired,
-        usageError: errMsg,
-      });
+      const lastKnown = lastGoodUsageByAccount.get(acct.id) || null;
+      const attemptMs = now();
+      if (authExpired) {
+        usageCacheByAccount.set(acct.id, {
+          fetchedAtMs: attemptMs,
+          status: "error",
+          accessTier: lastKnown?.accessTier || "",
+          plan: "Re-sign in",
+          balance: lastKnown?.balance ?? null,
+          daily: null,
+          wallet: lastKnown?.wallet || null,
+          prices: lastKnown?.prices || {},
+          listPrices: lastKnown?.listPrices || {},
+          priceNotices: lastKnown?.priceNotices || {},
+          planRequiredModelIds: lastKnown?.planRequiredModelIds || [],
+          fiveHour: {
+            remainingFraction: null,
+            resetTime: null,
+            label: "Re-sign in",
+          },
+          weekly: lastKnown?.daily
+            ? {
+                remainingFraction: null,
+                resetTime: lastKnown.daily.resetTime || null,
+                label: `${lastKnown.daily.remaining}/${lastKnown.daily.limit} FB`,
+              }
+            : {
+                remainingFraction: null,
+                resetTime: null,
+                label: `HTTP ${resp.status}`,
+              },
+          lastKnownUsage: lastKnown,
+          error: errMsg,
+          statusCode: resp.status,
+          authExpired: true,
+          usageError: errMsg,
+        });
+      } else if (lastKnown) {
+        usageCacheByAccount.set(acct.id, {
+          ...lastKnown,
+          stale: true,
+          staleError: errMsg,
+          lastAttemptAtMs: attemptMs,
+          statusCode: resp.status,
+          authExpired: false,
+          usageError: errMsg,
+        });
+      } else {
+        usageCacheByAccount.set(acct.id, {
+          fetchedAtMs: attemptMs,
+          status: "error",
+          accessTier: "",
+          plan: "",
+          balance: null,
+          daily: null,
+          wallet: null,
+          prices: {},
+          listPrices: {},
+          priceNotices: {},
+          planRequiredModelIds: [],
+          fiveHour: {
+            remainingFraction: null,
+            resetTime: null,
+            label: `HTTP ${resp.status}`,
+          },
+          weekly: null,
+          error: errMsg,
+          statusCode: resp.status,
+          authExpired: false,
+          usageError: errMsg,
+        });
+      }
       const err = new Error(errMsg);
       err.statusCode = resp.status;
       err.detail = text.slice(0, 400);
@@ -654,6 +845,8 @@ function createFreebuffProviderManager({
     if (!raw || typeof raw !== "object") return cached || null;
     const normalized = normalizeSessionUsage(raw, now());
     usageCacheByAccount.set(acct.id, normalized);
+    lastGoodUsageByAccount.set(acct.id, normalized);
+    savePersistedState();
     return normalized;
   }
 
@@ -726,12 +919,59 @@ function createFreebuffProviderManager({
     return store.accounts.find((a) => isReady(a)) || null;
   }
 
+  function getModelPrice(accountId, modelKey) {
+    const clean = String(modelKey || "").replace(/^freebuff:/i, "").trim();
+    if (!clean) return null;
+    const usage = getCachedUsage(accountId) || lastGoodUsageByAccount.get(accountId) || null;
+    const prices = usage?.prices;
+    if (!prices || typeof prices !== "object") return null;
+    if (Object.prototype.hasOwnProperty.call(prices, clean)) {
+      return Number(prices[clean]);
+    }
+    const cat = getActiveCatalog(accountId);
+    const row = Array.isArray(cat?.models)
+      ? cat.models.find((m) => m && (m.key === clean || m.id === clean || m.handle === clean))
+      : null;
+    if (row) {
+      for (const candidate of [row.key, row.id, row.handle]) {
+        if (candidate && Object.prototype.hasOwnProperty.call(prices, candidate)) {
+          return Number(prices[candidate]);
+        }
+      }
+    }
+    return null;
+  }
+
+  function isModelAffordable(accountId, modelKey) {
+    const clean = String(modelKey || "").replace(/^freebuff:/i, "").trim();
+    const usage = getCachedUsage(accountId) || lastGoodUsageByAccount.get(accountId) || null;
+    if (!usage) return true;
+    if (Array.isArray(usage.planRequiredModelIds) && usage.planRequiredModelIds.includes(clean)) {
+      return false;
+    }
+    const price = getModelPrice(accountId, clean);
+    if (price === null || price <= 0) return true;
+    const dailyRem = Number(usage?.daily?.remaining);
+    const walletBal = Number(usage?.wallet?.balance);
+    if (!Number.isFinite(dailyRem) && !Number.isFinite(walletBal)) return true;
+    const available = (Number.isFinite(dailyRem) ? Math.max(0, dailyRem) : 0) +
+      (Number.isFinite(walletBal) ? Math.max(0, walletBal) : 0);
+    return available >= price;
+  }
+
   function findMatchingModel(accountId, targetModelId, enabledModels = []) {
     const rawTarget = String(targetModelId || "").trim().replace(/^minimax:/i, "");
     if (!rawTarget) return null;
     const cat = getActiveCatalog(accountId);
     const models = Array.isArray(cat?.models) ? cat.models : [];
-    const eligible = models.filter((m) => m && !m.premium && m.availability !== "unavailable");
+    const eligible = models.filter(
+      (m) =>
+        m &&
+        !m.premium &&
+        m.availability !== "unavailable" &&
+        m.access !== "locked" &&
+        isModelAffordable(accountId, m.key || m.id)
+    );
     if (eligible.length === 0) return null;
     const enabledSet = new Set(
       (Array.isArray(enabledModels) ? enabledModels : [])
@@ -741,6 +981,10 @@ function createFreebuffProviderManager({
     const isEnabled = (m) =>
       enabledSet.has(String(m?.key || "").trim().toLowerCase()) ||
       enabledSet.has(String(m?.id || "").trim().toLowerCase());
+    const priceOf = (m) => {
+      const p = getModelPrice(accountId, m?.key || m?.id || "");
+      return p === null ? 0 : p;
+    };
 
     if (/^deepseek/i.test(rawTarget)) {
       const deepseekModels = eligible.filter((m) =>
@@ -756,6 +1000,9 @@ function createFreebuffProviderManager({
         return 4;
       };
       deepseekModels.sort((a, b) => {
+        const pa = priceOf(a);
+        const pb = priceOf(b);
+        if (pa !== pb) return pa - pb;
         const ra = rankOf(a);
         const rb = rankOf(b);
         if (ra !== rb) return ra - rb;
@@ -771,7 +1018,12 @@ function createFreebuffProviderManager({
         /^minimax\s*m4$/i.test(String(m?.displayName || "").trim())
       );
       if (matches.length === 0) return null;
-      matches.sort((a, b) => (isEnabled(a) ? 0 : 1) - (isEnabled(b) ? 0 : 1));
+      matches.sort((a, b) => {
+        const pa = priceOf(a);
+        const pb = priceOf(b);
+        if (pa !== pb) return pa - pb;
+        return (isEnabled(a) ? 0 : 1) - (isEnabled(b) ? 0 : 1);
+      });
       return matches[0] || null;
     }
 
@@ -855,10 +1107,13 @@ function createFreebuffProviderManager({
       store.activeId = store.accounts[0]?.id || "";
     }
     catalogCacheByAccount.delete(id);
+    usageCacheByAccount.delete(id);
+    lastGoodUsageByAccount.delete(id);
     for (const k of Array.from(activeSessions.keys())) {
       if (k.startsWith(`${id}|`)) activeSessions.delete(k);
     }
     writeStore(store);
+    savePersistedState();
     return listAccounts();
   }
 
@@ -926,23 +1181,27 @@ function createFreebuffProviderManager({
       updatedAtMs: now(),
     };
     catalogCacheByAccount.set(acct.id, entry);
+    savePersistedState();
     return entry;
   }
 
-  async function ensureSession(acct, modelKey, { forceRefresh = false } = {}) {
+  async function ensureSession(acct, modelKey, { forceRefresh = false, takeoverInstanceId = "" } = {}) {
     const sessKey = `${acct.id}|${modelKey}`;
     const existing = activeSessions.get(sessKey);
-    if (existing && !forceRefresh && existing.expiresAtMs > now() + 60_000) {
+    if (existing && !forceRefresh && !takeoverInstanceId && existing.expiresAtMs > now() + 60_000) {
       return existing;
     }
-    if (!forceRefresh && inFlightSessions.has(sessKey)) {
+    if (!forceRefresh && !takeoverInstanceId && inFlightSessions.has(sessKey)) {
       return inFlightSessions.get(sessKey);
     }
     const work = (async () => {
       const baseUrl = normalizeBaseUrl(acct.baseUrl);
       const url = `${baseUrl}${FREEBUFF_SESSION_ADMISSION_PATH}`;
       const { handle, fetchId } = getHandleForModel(acct.id, modelKey);
-      const instanceId = `${FREEBUFF_CLI_CLAIM_PREFIX}${crypto.randomUUID()}`;
+      // Reuse the persisted instanceId when available so restarts do not burn a new Freebuck purchase.
+      const reusedInstanceId =
+        !takeoverInstanceId && existing?.instanceId ? existing.instanceId : "";
+      const instanceId = reusedInstanceId || `${FREEBUFF_CLI_CLAIM_PREFIX}${crypto.randomUUID()}`;
       const attemptId = crypto.randomUUID();
       const headers = {
         Authorization: `Bearer ${acct.apiKey}`,
@@ -958,6 +1217,9 @@ function createFreebuffProviderManager({
         [FREEBUFF_WALLET_SPEND_LIMIT_HEADER]: "session",
         [FREEBUFF_CATALOG_PROTOCOL_HEADER]: FREEBUFF_CATALOG_PROTOCOL_VERSION,
       };
+      if (takeoverInstanceId) {
+        headers[FREEBUFF_TAKEOVER_INSTANCE_HEADER] = takeoverInstanceId;
+      }
       if (fetchId) headers[FREEBUFF_CATALOG_FETCH_HEADER] = fetchId;
       Object.assign(
         headers,
@@ -976,12 +1238,23 @@ function createFreebuffProviderManager({
 
       if (resp.status === 409 && json?.error === FREEBUFF_CATALOG_STALE_ERROR && !forceRefresh) {
         await refreshCatalog(acct.id);
-        return ensureSession(acct, modelKey, { forceRefresh: true });
+        return ensureSession(acct, modelKey, { forceRefresh: true, takeoverInstanceId });
+      }
+      if (
+        resp.status === 409 &&
+        json?.status === "purchase_in_use" &&
+        json?.currentInstanceId &&
+        !takeoverInstanceId
+      ) {
+        return ensureSession(acct, modelKey, {
+          forceRefresh: true,
+          takeoverInstanceId: String(json.currentInstanceId),
+        });
       }
       if (!resp.ok) {
         const err = new Error(json?.message || json?.error || `Freebuff session admission failed (HTTP ${resp.status})`);
         err.statusCode = resp.status;
-        err.code = json?.error || "";
+        err.code = json?.error || json?.status || "";
         err.detail = text;
         throw err;
       }
@@ -993,11 +1266,18 @@ function createFreebuffProviderManager({
         fetchId,
         handle,
         expiresAtMs,
+        modelKey: String(modelKey || ""),
       };
       activeSessions.set(sessKey, session);
+      if (json?.freebucks && typeof json.freebucks === "object") {
+        const normalized = normalizeSessionUsage(json, now());
+        usageCacheByAccount.set(acct.id, normalized);
+        lastGoodUsageByAccount.set(acct.id, normalized);
+      }
+      savePersistedState();
       return session;
     })();
-    if (!forceRefresh) {
+    if (!forceRefresh && !takeoverInstanceId) {
       inFlightSessions.set(sessKey, work);
     }
     try {
@@ -1097,6 +1377,7 @@ function createFreebuffProviderManager({
         client_id: session.instanceId,
         cost_mode: "free",
         freebuff_client_env: buildFreebuffEnvHeader(),
+        freebuff_input_profile: "v1;tc=0;ke=0;mc=0;pc=0;pe=0;cps=0",
       },
     };
     const serializedBody = JSON.stringify(payloadObj);
@@ -1286,6 +1567,8 @@ function createFreebuffProviderManager({
     setCooldown,
     getActiveCatalog,
     getHandleForModel,
+    getModelPrice,
+    isModelAffordable,
     refreshCatalog,
     getCachedUsage,
     fetchUsage,
@@ -1299,6 +1582,7 @@ function createFreebuffProviderManager({
     signer,
     storePath: resolvedStorePath,
     deviceKeyPath: resolvedDeviceKeyPath,
+    statePath: resolvedStatePath,
   };
 }
 
@@ -1324,6 +1608,9 @@ module.exports = {
   FREEBUFF_DEVICE_TIMESTAMP_HEADER,
   FREEBUFF_DEVICE_SIGNATURE_HEADER,
   FREEBUFF_INSTANCE_HEADER,
+  FREEBUFF_TAKEOVER_INSTANCE_HEADER,
+  FREEBUFF_HEARTBEAT_HEADER,
+  FREEBUFF_INCLUDE_UNUSED_RATE_LIMITS_HEADER,
   FREEBUFF_MODEL_HEADER,
   FREEBUFF_MULTI_SESSION_HEADER,
   FREEBUFF_PURCHASE_CONTINUITY_HEADER,

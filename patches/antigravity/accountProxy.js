@@ -4096,6 +4096,7 @@ class AccountProxyManager {
         "opencode-accounts.json",
         "freebuff-accounts.json",
         "freebuff-device-key.json",
+        "freebuff-state.json",
         "chatgpt-accounts.json",
         "tokenmaxxing-accounts.json",
       ]);
@@ -5681,6 +5682,7 @@ class AccountProxyManager {
       this.freebuffProviderManager = freebuffProvider.createFreebuffProviderManager({
         storePath: path.join(getAgenticConfigDir(), "freebuff-accounts.json"),
         deviceKeyPath: path.join(getAgenticConfigDir(), "freebuff-device-key.json"),
+        statePath: path.join(getAgenticConfigDir(), "freebuff-state.json"),
       });
     }
     return this.freebuffProviderManager;
@@ -5696,21 +5698,30 @@ class AccountProxyManager {
     const fbState = fbMgr.listAccounts();
     const enabledModels = this.getFreebuffEnabledModels();
     const enabledSet = new Set(enabledModels.map((id) => id.toLowerCase()));
-    const allModels = (Array.isArray(fbState.catalog) ? fbState.catalog : []).map((m) => ({
-      ...m,
-      id: m.key || m.id,
-      name: m.displayName || m.key || m.id,
-      providerKey: "freebuff",
-      description: m.tagline || "",
-    }));
-    const visibleModels = allModels.filter(
-      (m) => m && m.id && enabledSet.has(String(m.id).trim().toLowerCase())
-    );
     const activeAcct =
       (Array.isArray(fbState.accounts) ? fbState.accounts.find((a) => a && a.active) : null) ||
       fbState.accounts?.[0] ||
       null;
     const usage = activeAcct?.usage || null;
+    const priceNotices = usage?.priceNotices && typeof usage.priceNotices === "object" ? usage.priceNotices : {};
+    const allModels = (Array.isArray(fbState.catalog) ? fbState.catalog : []).map((m) => {
+      const mId = m.key || m.id;
+      const price = typeof fbMgr.getModelPrice === "function" ? fbMgr.getModelPrice(activeAcct?.id || "", mId) : null;
+      const affordable = typeof fbMgr.isModelAffordable === "function" ? fbMgr.isModelAffordable(activeAcct?.id || "", mId) : true;
+      return {
+        ...m,
+        id: mId,
+        name: m.displayName || mId,
+        providerKey: "freebuff",
+        description: m.tagline || "",
+        price,
+        affordable,
+        priceNotice: priceNotices[mId] || "",
+      };
+    });
+    const visibleModels = allModels.filter(
+      (m) => m && m.id && enabledSet.has(String(m.id).trim().toLowerCase())
+    );
     if (fbState.connected) {
       const oldestMs = Math.min(
         ...(Array.isArray(fbState.accounts) && fbState.accounts.length > 0
@@ -13456,6 +13467,7 @@ function buildLocalCredentialBundle() {
         "opencode-accounts.json",
         "freebuff-accounts.json",
         "freebuff-device-key.json",
+        "freebuff-state.json",
         "chatgpt-accounts.json",
         "tokenmaxxing-accounts.json",
       ];
@@ -13582,6 +13594,7 @@ function extractRemoteCredentialBundle(bundle, profilesRoot = getProfilesSnapsho
       "opencode-accounts.json",
       "freebuff-accounts.json",
       "freebuff-device-key.json",
+      "freebuff-state.json",
       "chatgpt-accounts.json",
       "tokenmaxxing-accounts.json",
     ]);
