@@ -48,8 +48,9 @@ const SERVER_INFO = {
 };
 
 const PROTOCOL_VERSION = "2024-11-05";
-const DEFAULT_UPSTREAM_TIMEOUT_MS = 30000;
+const DEFAULT_UPSTREAM_TIMEOUT_MS = 8000;
 const DEFAULT_UPSTREAM_CACHE_MS = 30000;
+const DEFAULT_LIST_TOOLS_TIMEOUT_MS = 5000;
 
 const DEFAULT_FEDERATED_UPSTREAMS = [
   {
@@ -274,8 +275,17 @@ export function createUpstreamFederation(configs = []) {
       const statuses = [];
       await Promise.all(
         upstreams.map(async (u) => {
+          let timer = null;
           try {
-            const tools = await u.listTools(force);
+            const tools = await Promise.race([
+              u.listTools(force),
+              new Promise((_, reject) => {
+                timer = setTimeout(
+                  () => reject(new Error(`${u.name} tools/list timed out after ${DEFAULT_LIST_TOOLS_TIMEOUT_MS}ms`)),
+                  DEFAULT_LIST_TOOLS_TIMEOUT_MS
+                );
+              }),
+            ]);
             const entries = [];
             for (const t of tools) {
               if (!t || !t.name) continue;
@@ -296,6 +306,8 @@ export function createUpstreamFederation(configs = []) {
               tool_count: 0,
               error: String(err?.message || err),
             });
+          } finally {
+            if (timer) clearTimeout(timer);
           }
         })
       );
@@ -333,7 +345,7 @@ const DEFAULT_HTTP_HOST = "127.0.0.1";
 const DEFAULT_HTTP_PORT = 8799;
 const OAUTH_CODE_TTL_MS = 10 * 60 * 1000;
 const OAUTH_TOKEN_TTL_SEC = 3600;
-const DEFAULT_TOOL_TIMEOUT_MS = 120000;
+const DEFAULT_TOOL_TIMEOUT_MS = 15000;
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 
 // The identity the plugin acts as. The session service keys its leases and
