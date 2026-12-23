@@ -177,13 +177,40 @@ test("accountProxy.js guards statusSeq, unlocked fallback, cache invalidation ge
 
   // 5. forwardOnce aborts upstream immediately when clientRes closes before response arrives.
   let serverSawClose = false;
-  const hangingServer = http.createServer((_req, serverRes) => {
-    serverRes.on("close", () => {
+  let resolveServerReq = null;
+  let resolveServerClose = null;
+  const serverReqPromise = new Promise((resolve) => {
+    resolveServerReq = resolve;
+  });
+  const serverClosePromise = new Promise((resolve) => {
+    resolveServerClose = resolve;
+  });
+  const hangingServer = http.createServer((serverReq, serverRes) => {
+    const markClosed = () => {
+      if (serverSawClose) return;
       serverSawClose = true;
-    });
+      resolveServerClose?.(true);
+    };
+    serverRes.on("close", markClosed);
+    serverReq.on("close", markClosed);
+    resolveServerReq?.(true);
   });
   await new Promise((resolve) => hangingServer.listen(0, "127.0.0.1", resolve));
   const { port } = hangingServer.address();
+  const waitBounded = (promise, ms, label) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms waiting for ${label}`)), ms);
+      promise.then(
+        (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
   try {
     const clientRes = new EventEmitter();
     clientRes.destroyed = false;
@@ -195,10 +222,11 @@ test("accountProxy.js guards statusSeq, unlocked fallback, cache invalidation ge
       null,
       { clientRes }
     );
-    setTimeout(() => clientRes.emit("close"), 20);
+    await waitBounded(serverReqPromise, 2500, "upstream server request arrival");
+    clientRes.emit("close");
     const result = await fwdPromise;
     assert.equal(result.networkError, "Client disconnected");
-    await new Promise((r) => setTimeout(r, 30));
+    await waitBounded(serverClosePromise, 2500, "upstream server socket close");
     assert.equal(serverSawClose, true);
   } finally {
     hangingServer.closeAllConnections?.();
