@@ -28,6 +28,20 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
+// Ensure local toolchain binaries resolve even when spawned by systemd or Chat On Steroids.
+const EXTRA_PATH_DIRS = [
+  "/home/dev/.local/bin",
+  "/home/dev/.cargo/bin",
+  "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin",
+];
+{
+  const parts = String(process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  for (const dir of [...EXTRA_PATH_DIRS].reverse()) {
+    if (!parts.includes(dir)) parts.unshift(dir);
+  }
+  process.env.PATH = parts.join(path.delimiter);
+}
+
 const SERVER_INFO = {
   name: "vibeos-mcp",
   version: "1.0.0",
@@ -1588,7 +1602,10 @@ export async function handleRpcMessage(msg, ctx = {}) {
 /**
  * The stdio transport, the shape Antigravity and Claude Desktop use.
  */
-export function startStdioServer() {
+export function startStdioServer(options = {}) {
+  const federated = Boolean(options.federated);
+  const federation = federated ? createUpstreamFederation(resolveConfiguredUpstreams(options)) : null;
+  const ctx = federation ? { federation } : {};
   const rl = readline.createInterface({ input: process.stdin, terminal: false });
   const pending = new Set();
   rl.on("line", (line) => {
@@ -1603,18 +1620,22 @@ export function startStdioServer() {
     // The tools/list call reads the catalogue over HTTP, so the reply is
     // slower than the line. The pending set keeps the process alive until
     // every reply is written.
-    const work = handleRpcMessage(parsed, {}).then((resp) => {
+    const work = handleRpcMessage(parsed, ctx).then((resp) => {
       if (resp) process.stdout.write(`${JSON.stringify(resp)}\n`);
     });
     pending.add(work);
     void work.finally(() => pending.delete(work));
   });
   rl.on("close", () => {
-    if (pending.size === 0) {
+    const finish = () => {
+      if (federation) federation.stop();
       process.exit(0);
+    };
+    if (pending.size === 0) {
+      finish();
       return;
     }
-    Promise.allSettled([...pending]).then(() => process.exit(0));
+    Promise.allSettled([...pending]).then(finish);
   });
 }
 
@@ -2039,7 +2060,11 @@ export function createHttpServer(options = {}) {
     }
 
     // OAuth 2.1 discovery.
-    if (method === "GET" && pathname === "/.well-known/oauth-protected-resource") {
+    if (
+      method === "GET" &&
+      (pathname === "/.well-known/oauth-protected-resource" ||
+        pathname === "/.well-known/oauth-protected-resource/mcp")
+    ) {
       return sendJson(res, 200, {
         resource: `${base}/mcp`,
         authorization_servers: [base],
@@ -2400,7 +2425,9 @@ async function main() {
     process.stdout.write(`${JSON.stringify(res.json ?? { status: res.status, error: res.error }, null, 2)}\n`);
     return;
   }
-  startStdioServer();
+  startStdioServer({
+    federated: argv.includes("--federated") || process.env.VIBEOS_MCP_FEDERATE === "1",
+  });
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
