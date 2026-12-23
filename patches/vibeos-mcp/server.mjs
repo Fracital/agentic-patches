@@ -2032,7 +2032,7 @@ export function createHttpServer(options = {}) {
             url: `${base}/mcp`,
           },
         },
-        name: "holyWisp + vibeOS Suite",
+        name: "holyWisp",
         description: "Unified remote MCP gateway for vida: vibeOS/vibeDOS/vibeBox guests, bash/fs/git/estrogen/linting/CI firehose dev tools, holyWisp ops and dev envs, STomp browser automation, Holt tools, IDA Pro headless, Kali recon, host desktop/diag, and electron-chat.",
         version: SERVER_INFO.version,
       });

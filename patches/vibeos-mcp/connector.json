@@ -2,10 +2,10 @@
   "mcpServers": {
     "vibeos": {
       "type": "streamable-http",
-      "url": "https://<public-host>/mcp"
+      "url": "https://holywisp-mcp.int.eli.gift/mcp"
     }
   },
-  "name": "holyWisp + vibeOS Suite",
+  "name": "holyWisp",
   "description": "Unified remote MCP gateway for vida: vibeOS/vibeDOS/vibeBox guests, bash/fs/git/estrogen/linting/CI firehose dev tools, holyWisp ops and dev envs, STomp browser automation, Holt moderation/filter tools, IDA Pro headless, Kali recon, host desktop/diag, and electron-chat.",
   "version": "1.2.0"
 }
