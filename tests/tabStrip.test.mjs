@@ -3565,3 +3565,46 @@ test("live tab drag reorders DOM during pointermove, tracks drop indicator, surv
 
   env.api.destroy();
 });
+
+test("clicking a tab preserves pinned tab order without jumping clicked tab to slot 0", () => {
+  const idA = "11111111-1111-4111-8111-111111111111";
+  const idB = "22222222-2222-4222-8222-222222222222";
+  const idC = "33333333-3333-4333-8333-333333333333";
+  const env = createMockDomEnv();
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: false,
+      tabOrder: [],
+    },
+    dataOverride: {
+      tabs: [
+        { id: idA, title: "Alpha", pinned: true, active: true, running: false },
+        { id: idB, title: "Beta", pinned: true, active: false, running: false },
+        { id: idC, title: "Gamma", pinned: true, active: false, running: false },
+      ],
+    },
+  });
+  const getOrder = () => {
+    const root = env.document.querySelector("#agy-browser-tabstrip");
+    const track = root.querySelector(".agy-tabstrip-tabs");
+    return Array.from(track.children)
+      .filter((el) => el.classList?.contains?.("agy-tab"))
+      .map((el) => el.dataset.convId);
+  };
+  assert.deepEqual(getOrder(), [idA, idB, idC]);
+
+  // Simulate clicking tab C and ListConversations re-sorting C to index 0 by updateTime.
+  const tabC = env.document.querySelector("#agy-browser-tabstrip").querySelector(`[data-conv-id="${idC}"]`);
+  tabC.dispatch("click", { button: 0 });
+  env.api.setDataOverride({
+    tabs: [
+      { id: idC, title: "Gamma", pinned: true, active: true, running: false },
+      { id: idA, title: "Alpha", pinned: true, active: false, running: false },
+      { id: idB, title: "Beta", pinned: true, active: false, running: false },
+    ],
+  });
+  assert.deepEqual(getOrder(), [idA, idB, idC], "clicking tab C must not move it to slot 0");
+  env.api.destroy();
+});

@@ -167,14 +167,25 @@ test("default config matches Shared HTTP Contract and normalizes bounds", () => 
     wakeAction: "send",
     continuousJournal: false,
     emotionEnabled: true,
-    cueEnabled: true,
+    cueEnabled: false,
     ttsEnabled: true,
+    autoSpeak: false,
     ttsVoice: "af_heart",
     ttsSpeed: 1,
     retentionDays: 30,
     wakePhrase: "hey agent",
+    wakePhrases: ["hey agent"],
     stopPhrase: "green apple",
+    voiceAliases: [],
+    wakeSensitivity: 0.6,
     companionPort: 18764,
+    computeUrl: "http://127.0.0.1:18765",
+    ttsVolume: 100,
+    micGain: 100,
+    chimeVolume: 70,
+    masterMuted: false,
+    inputDeviceId: "",
+    outputDeviceId: "",
   });
 
   const normalized = voiceAgent.normalizeVoiceAgentConfig({
@@ -183,14 +194,39 @@ test("default config matches Shared HTTP Contract and normalizes bounds", () => 
     retentionDays: -5,
     companionPort: 99999,
     wakePhrase: "  yo agent  ",
+    wakePhrases: ["yo agent", "hey mainframe", "YO AGENT"],
     stopPhrase: "   ",
+    wakeSensitivity: 5,
+    ttsVolume: 150,
+    micGain: 500,
+    chimeVolume: -10,
+    masterMuted: true,
+    autoSpeak: true,
+    computeUrl: "http://127.0.0.1:19999/",
+    voiceAliases: [
+      { phrase: "run checks", action: "prompt", value: "run all tests" },
+      { phrase: "RUN CHECKS", action: "draft", value: "dup" },
+      { phrase: "halt now", action: "stop_agent", value: "" },
+    ],
   });
   assert.equal(normalized.wakeAction, "draft");
   assert.equal(normalized.ttsSpeed, 2);
   assert.equal(normalized.retentionDays, 30);
   assert.equal(normalized.companionPort, 18764);
   assert.equal(normalized.wakePhrase, "yo agent");
+  assert.deepEqual(normalized.wakePhrases, ["yo agent", "hey mainframe"]);
   assert.equal(normalized.stopPhrase, "green apple");
+  assert.equal(normalized.wakeSensitivity, 1);
+  assert.equal(normalized.ttsVolume, 100);
+  assert.equal(normalized.micGain, 200);
+  assert.equal(normalized.chimeVolume, 0);
+  assert.equal(normalized.masterMuted, true);
+  assert.equal(normalized.autoSpeak, true);
+  assert.equal(normalized.computeUrl, "http://127.0.0.1:19999");
+  assert.deepEqual(normalized.voiceAliases, [
+    { phrase: "run checks", action: "prompt", value: "run all tests" },
+    { phrase: "halt now", action: "stop_agent", value: "" },
+  ]);
 });
 
 test("parseVoiceCommand handles wake, stop, summarize, and stop phrase variants", () => {
@@ -221,6 +257,21 @@ test("parseVoiceCommand handles wake, stop, summarize, and stop phrase variants"
   const plain = voiceAgent.parseVoiceCommand("just a normal sentence");
   assert.equal(plain.matched, false);
   assert.equal(plain.intent, "none");
+
+  const customWake = voiceAgent.parseVoiceCommand("yo mainframe, check status", {
+    wakePhrases: ["hey agent", "yo mainframe"],
+    stopPhrase: "green apple",
+  });
+  assert.equal(customWake.matched, true);
+  assert.equal(customWake.intent, "prompt");
+  assert.equal(customWake.command, "check status");
+
+  const aliasCmd = voiceAgent.parseVoiceCommand("run checks", {
+    voiceAliases: [{ phrase: "run checks", action: "prompt", value: "run node --test" }],
+  });
+  assert.equal(aliasCmd.matched, true);
+  assert.equal(aliasCmd.intent, "prompt");
+  assert.equal(aliasCmd.command, "run node --test");
 });
 
 test("extractConversationId supports Antigravity UUIDs and /c/<uuid> URLs", () => {
@@ -386,4 +437,15 @@ test("offline companion degrades gracefully without throwing", () =>
     assert.equal(dictRes.statusCode, 200);
     assert.equal(dictRes.json().ok, true);
     assert.equal(dictRes.json().recording, false);
+
+    // /_agy/voice/tts returns 503 JSON when Kokoro compute server is offline
+    const ttsRes = makeMockRes();
+    await mgr.handleProxyRequest(
+      "http://127.0.0.1:1",
+      makeMockReq("POST", "/_agy/voice/tts", { text: "Hello", computeUrl: "http://127.0.0.1:1" }),
+      ttsRes
+    );
+    assert.equal(ttsRes.statusCode, 503);
+    assert.equal(ttsRes.json().ok, false);
+    assert.equal(ttsRes.json().offline, true);
   }));

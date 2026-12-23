@@ -160,14 +160,25 @@ test("DEFAULT_VOICE_CONFIG matches the shared HTTP contract keys and defaults", 
     wakeAction: "send",
     continuousJournal: false,
     emotionEnabled: true,
-    cueEnabled: true,
+    cueEnabled: false,
     ttsEnabled: true,
+    autoSpeak: false,
     ttsVoice: "af_heart",
     ttsSpeed: 1,
     retentionDays: 30,
     wakePhrase: "hey agent",
+    wakePhrases: ["hey agent"],
     stopPhrase: "green apple",
+    voiceAliases: [],
+    wakeSensitivity: 0.6,
     companionPort: 18764,
+    computeUrl: "http://127.0.0.1:18765",
+    ttsVolume: 100,
+    micGain: 100,
+    chimeVolume: 70,
+    masterMuted: false,
+    inputDeviceId: "",
+    outputDeviceId: "",
   });
 });
 
@@ -297,6 +308,15 @@ test("buildSettingsCard renders Hey Agent controls and posts partial config patc
   const grid = card.children.find((c) => c.className === "agy-voice-controls");
   assert.ok(grid && grid.children.length >= 10);
 
+  // Verify new sections render: live controls, wake phrases, aliases, and audio mixer
+  const sections = card.children
+    .filter((c) => c.className === "agy-voice-section")
+    .map((c) => c.getAttribute("data-voice-section"));
+  assert.ok(sections.includes("live-controls"));
+  assert.ok(sections.includes("wake-phrases"));
+  assert.ok(sections.includes("aliases"));
+  assert.ok(sections.includes("mixer"));
+
   const wakeActionRow = grid.children.find((row) =>
     row.children.some((ch) => ch.getAttribute?.("data-voice-key") === "wakeAction")
   );
@@ -307,6 +327,86 @@ test("buildSettingsCard renders Hey Agent controls and posts partial config patc
 
   assert.deepEqual(patches[0], { wakeAction: "draft" });
   assert.equal(ui.getState().config.wakeAction, "draft");
+
+  // Verify mixer slider posts ttsVolume patch
+  const mixerSection = card.children.find((c) => c.getAttribute?.("data-voice-section") === "mixer");
+  const mixerGrid = mixerSection.children.find((c) => c.className === "agy-voice-controls");
+  const volRow = mixerGrid.children.find((row) =>
+    row.children.some((ch) => ch.children?.some?.((sub) => sub.getAttribute?.("data-voice-key") === "ttsVolume"))
+  );
+  assert.ok(volRow, "mixer must include ttsVolume slider");
+  const sliderWrap = volRow.children.find((ch) => ch.className === "agy-voice-slider-wrap");
+  const volSlider = sliderWrap.children.find((sub) => sub.getAttribute?.("data-voice-key") === "ttsVolume");
+  volSlider.value = "65";
+  volSlider.dispatchEvent({ type: "change" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(patches[1], { ttsVolume: 65 });
+  assert.equal(ui.getState().config.ttsVolume, 65);
+  ui.destroy();
+});
+
+test("index.mjs prepends voiceAgentUi.js into live.js bundle and customPatches.js watches it", () => {
+  const indexSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/index.mjs"), "utf8");
+  const cpSrc = fs.readFileSync(path.join(REPO_ROOT, "patches/antigravity/customPatches.js"), "utf8");
+  assert.match(indexSrc, /for \(const dep of \[[^\]]*"voiceAgentUi\.js"[^\]]*\]\)/);
+  assert.match(cpSrc, /filename !== "voiceAgentUi\.js"/);
+});
+
+test("no invented voice-offline pill is created and state mirrors onto built-in composer mic button", async () => {
+  const micBtn = createFakeEl("button");
+  micBtn.setAttribute("aria-label", "Voice dictation");
+  const { win, doc, composer } = makeFakeEnv({ micBtn });
+  micBtn.closest = (sel) => {
+    if (sel === "button") return micBtn;
+    if (String(sel).includes("surface-composer-card")) return composer;
+    return null;
+  };
+  const stale = createFakeEl("button");
+  stale.id = voiceMod.VOICE_PILL_ID;
+  doc.body.appendChild(stale);
+
+  const ui = voiceMod.createVoiceAgentUi({
+    window: win,
+    document: doc,
+    statusPollMs: 60000,
+    eventsPollMs: 60000,
+    apiFetch: async (apiPath, opts) => {
+      if (apiPath === "/_agy/voice/dictation") {
+        return { ok: true, recording: opts.body.action === "start" };
+      }
+      return { ok: false, error: "connect ECONNREFUSED 127.0.0.1:18764" };
+    },
+  });
+  ui.init();
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(doc.getElementById(voiceMod.VOICE_PILL_ID), null, "must remove stale pill and never create one");
+
+  const tabBtn = createFakeEl("button");
+  tabBtn.setAttribute("role", "tab");
+  tabBtn.setAttribute("aria-label", "Voice");
+  assert.equal(voiceMod.isVoiceMicButton(tabBtn), false, "Settings Voice tab must never be hijacked");
+
+  const outerRecBtn = createFakeEl("button");
+  outerRecBtn.setAttribute("aria-label", "Record macro");
+  outerRecBtn.ownerDocument = doc;
+  assert.equal(voiceMod.isVoiceMicButton(outerRecBtn), false, "non-composer buttons must never be hijacked");
+
+  let tabPrevented = false;
+  win.fire({
+    type: "pointerdown",
+    target: tabBtn,
+    preventDefault() { tabPrevented = true; },
+    stopPropagation() {},
+    stopImmediatePropagation() {},
+  });
+  assert.equal(tabPrevented, false);
+
+  await ui.controlDictation("start");
+  assert.equal(micBtn.getAttribute("data-agy-voice-state"), "recording");
+  assert.equal(micBtn.getAttribute("aria-pressed"), "true");
+  await ui.controlDictation("stop");
+  assert.equal(micBtn.getAttribute("aria-pressed"), null);
   ui.destroy();
 });
 

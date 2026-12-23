@@ -628,6 +628,7 @@
     let currentViewportEl = null;
     let currentTabsTrackEl = null;
     let lastActiveConvId = "";
+    let stableSeenOrder = [];
     let lastRenderSignature = "";
     let lastStructureSignature = "";
     let lastProfileKey = "";
@@ -2451,32 +2452,6 @@
         }
       }
 
-      for (const activeId of activeIds) {
-        if (!seen.has(activeId)) {
-          seen.add(activeId);
-          const lsConv = lsById.get(activeId);
-          const known = knownPinnedTabs.get(activeId);
-          const title =
-            (lsConv && isRealTitle(lsConv.title) ? lsConv.title : "") ||
-            (known && isRealTitle(known.title) ? known.title : "") ||
-            titleCache.get(activeId) ||
-            `Chat ${activeId.slice(0, 6)}`;
-          const updatedAt = Number(lsConv?.updatedAt || known?.updatedAt || 0);
-          tabs.push({
-            id: activeId,
-            title,
-            active: true,
-            running: Boolean(lsConv ? lsConv.running : known?.running),
-            hasTasks: Boolean(lsConv ? lsConv.hasTasks : known?.hasTasks),
-            unread: Boolean(known?.unread && !(lsConv?.running)),
-            pinned: Boolean(lsConv ? lsConv.pinned : known),
-            updatedAt,
-            ageText: updatedAt > 0 ? formatCompactAge(updatedAt) : known?.ageText || "",
-            folderPath: lsConv?.projectId || known?.folderPath || "",
-          });
-        }
-      }
-
       // Seed from ListConversations so top/bottom tabs always show real chats, titles, and pins
       // even when the native sidebar is hidden or on Monitor 2.
       for (const conv of lsConversations) {
@@ -2517,6 +2492,34 @@
           updatedAt,
           ageText: updatedAt > 0 ? formatCompactAge(updatedAt) : known.ageText || "",
         });
+      }
+
+      // Append activeIds fallback AFTER lsConversations and knownPinnedTabs so clicking a tab
+      // never pushes it to slot 0 when sidebar DOM rows are missing.
+      for (const activeId of activeIds) {
+        if (!seen.has(activeId)) {
+          seen.add(activeId);
+          const lsConv = lsById.get(activeId);
+          const known = knownPinnedTabs.get(activeId);
+          const title =
+            (lsConv && isRealTitle(lsConv.title) ? lsConv.title : "") ||
+            (known && isRealTitle(known.title) ? known.title : "") ||
+            titleCache.get(activeId) ||
+            `Chat ${activeId.slice(0, 6)}`;
+          const updatedAt = Number(lsConv?.updatedAt || known?.updatedAt || 0);
+          tabs.push({
+            id: activeId,
+            title,
+            active: true,
+            running: Boolean(lsConv ? lsConv.running : known?.running),
+            hasTasks: Boolean(lsConv ? lsConv.hasTasks : known?.hasTasks),
+            unread: Boolean(known?.unread && !(lsConv?.running)),
+            pinned: Boolean(lsConv ? lsConv.pinned : known),
+            updatedAt,
+            ageText: updatedAt > 0 ? formatCompactAge(updatedAt) : known?.ageText || "",
+            folderPath: lsConv?.projectId || known?.folderPath || "",
+          });
+        }
       }
 
       if (cacheDirty) {
@@ -3315,6 +3318,7 @@
       const next = sanitizeTabStripState(state);
       next.pinnedIds = next.pinnedIds.filter((id) => id !== tab.id);
       next.tabOrder = next.tabOrder.filter((id) => id !== tab.id);
+      stableSeenOrder = stableSeenOrder.filter((id) => id !== tab.id);
       delete next.tabGroupMap[tab.id];
       commitState(next);
       unpinConversation(tab.id);
@@ -4247,6 +4251,20 @@
       let mmOrderedIdsKey = "";
       let mmSlice = null;
       let tabs = allTabs;
+      // Preserve stable visual order across clicks and ListConversations updateTime re-sorts.
+      const seenSet = new Set(stableSeenOrder);
+      for (const t of allTabs) {
+        const tid = normalizeId(t?.id);
+        if (tid && !seenSet.has(tid)) {
+          seenSet.add(tid);
+          stableSeenOrder.push(tid);
+        }
+      }
+      const effectiveDisplayState = {
+        ...state,
+        tabOrder: uniqueStringList([...(state.tabOrder || []), ...stableSeenOrder]),
+      };
+
       if (mmSpanActive) {
         const isLeftHalf = mmInfo.swapMonitors
           ? mmInfo.windowRole === "secondary"
@@ -4255,7 +4273,7 @@
         const effectiveSynced = isLeftHalf ? null : syncedMmSpan || loadMmSpanState();
         mmSlice = computeMultiMonitorTabSlice({
           allTabs,
-          state,
+          state: effectiveDisplayState,
           windowRole: mmInfo.windowRole,
           swapMonitors: mmInfo.swapMonitors,
           leftTrackWidth: effectiveTrackW,
@@ -4272,7 +4290,7 @@
         }
       }
       lastRenderedTabs = tabs;
-      const model = buildOrderedTabRenderModel(tabs, state);
+      const model = buildOrderedTabRenderModel(tabs, effectiveDisplayState);
       const profile = getEffectiveProfile();
       const barPos = state.tabBarPosition === "bottom" ? "bottom" : "top";
       const hasWinControls = Boolean(
@@ -6604,6 +6622,7 @@
       }
       tabDragActive = false;
       inlineRenameConvId = "";
+      stableSeenOrder = [];
       if (sidebarDragAbortController) {
         try { sidebarDragAbortController.abort(); } catch {}
         sidebarDragAbortController = null;

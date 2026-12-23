@@ -3207,7 +3207,8 @@ function ensureWatcher() {
         filename !== "backgrounds.js" &&
         filename !== "tabStrip.js" &&
         filename !== "tabAutocomplete.js" &&
-        filename !== "multiMonitorUi.js"
+        filename !== "multiMonitorUi.js" &&
+        filename !== "voiceAgentUi.js"
       ) {
         return;
       }

@@ -7166,6 +7166,116 @@ html.agy-custom-theme-active[data-agy-theme] .agy-voice-card {
   box-shadow: 0 0 0 2px var(--primary);
 }
 
+.agy-voice-input-wide {
+  max-width: none;
+  flex: 1 1 160px;
+  min-width: 120px;
+}
+
+.agy-voice-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.agy-voice-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.agy-voice-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agy-voice-btn {
+  padding: 5px 10px;
+  border-radius: var(--radius-md, 6px);
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.agy-voice-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+}
+
+.agy-voice-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.agy-voice-btn-sm {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+.agy-voice-slider-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 130px;
+}
+
+.agy-voice-slider {
+  flex: 1 1 88px;
+  min-width: 72px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.agy-voice-slider-val {
+  min-width: 38px;
+  text-align: right;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+
+.agy-voice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agy-voice-list-row,
+.agy-voice-inline-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.agy-voice-meter {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--muted);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.agy-voice-meter-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: #67b88a;
+  transition: width 80ms linear;
+}
+
+.agy-voice-feedback {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  min-height: 14px;
+}
+
 @keyframes agyVoicePulse {
   0%, 100% { opacity: 0.65; }
   50% { opacity: 1; }

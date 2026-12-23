@@ -1592,6 +1592,181 @@ function stripThoughtSignaturesFromParsedBody(parsed, opts = null) {
   return sanitizeThoughtSignaturesFromParsedBody(parsed, opts);
 }
 
+const INPUT_TOKEN_LIMIT_EXCEEDED_RE =
+  /input token count exceeds the maximum number of tokens allowed\s*\((\d+)\)\s*;\s*input token count:\s*(\d+)/i;
+
+function parseInputTokenLimitExceeded(text) {
+  if (!text) return null;
+  const m = INPUT_TOKEN_LIMIT_EXCEEDED_RE.exec(String(text));
+  if (!m) return null;
+  const limit = Number(m[1]);
+  const actual = Number(m[2]);
+  if (!Number.isFinite(limit) || !Number.isFinite(actual) || limit <= 0 || actual <= limit) {
+    return null;
+  }
+  return { limit, actual };
+}
+
+function isFunctionResponseTurn(entry) {
+  if (!entry || entry.role !== "user" || !Array.isArray(entry.parts) || entry.parts.length === 0) {
+    return false;
+  }
+  return entry.parts.every((p) => p && (p.functionResponse || p.function_response));
+}
+
+function trimOverLimitGeminiPayload(buf, limitTokens, actualTokens, passIndex = 0) {
+  if (!buf || !Number.isFinite(limitTokens) || !Number.isFinite(actualTokens) || limitTokens <= 0 || actualTokens <= limitTokens) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.isBuffer(buf) ? buf.toString("utf8") : String(buf));
+  } catch {
+    return null;
+  }
+  let targetParent = null;
+  if (parsed?.request && typeof parsed.request === "object" && Array.isArray(parsed.request.contents)) {
+    targetParent = parsed.request;
+  } else if (parsed && typeof parsed === "object" && Array.isArray(parsed.contents)) {
+    targetParent = parsed;
+  } else {
+    return null;
+  }
+  const contents = targetParent.contents;
+  if (!contents.length) return null;
+
+  // Group contents into atomic turns so model(functionCall) and following user(functionResponse) stay together.
+  const groups = [];
+  for (const entry of contents) {
+    if (groups.length === 0) {
+      groups.push([entry]);
+    } else if (entry?.role === "user" && !isFunctionResponseTurn(entry)) {
+      groups.push([entry]);
+    } else {
+      groups[groups.length - 1].push(entry);
+    }
+  }
+
+  let totalBytes = 0;
+  for (const entry of contents) {
+    totalBytes += Buffer.byteLength(JSON.stringify(entry), "utf8");
+  }
+  const baseRatio = limitTokens / actualTokens;
+  const safety = passIndex === 0 ? 0.78 : 0.6;
+  const targetRatio = Math.max(0.35, Math.min(0.78, baseRatio * safety));
+  const bytesToDrop = Math.max(1, Math.ceil(totalBytes * (1 - targetRatio)));
+
+  // Pass A: drop oldest middle atomic groups, keeping group 0 (when >=3 groups) and always the final group.
+  let droppedBytes = 0;
+  let droppedTurns = 0;
+  const dropStart = groups.length >= 3 ? 1 : 0;
+  let dropEnd = dropStart;
+  const maxDropEnd = Math.max(dropStart, groups.length - 1);
+  while (droppedBytes < bytesToDrop && dropEnd < maxDropEnd) {
+    const grp = groups[dropEnd];
+    let grpBytes = 0;
+    for (const e of grp) grpBytes += Buffer.byteLength(JSON.stringify(e), "utf8");
+    droppedBytes += grpBytes;
+    droppedTurns += grp.length;
+    dropEnd += 1;
+  }
+
+  const prefix = groups.slice(0, dropStart).flat();
+  const suffix = groups.slice(dropEnd).flat();
+  let nextContents;
+  if (droppedTurns > 0) {
+    const markerText = `[Context trimmed by agy-account-proxy: dropped ${droppedTurns} earlier turns to fit ${limitTokens}-token limit]`;
+    const prevRole = prefix.length ? prefix[prefix.length - 1]?.role : null;
+    const nextRole = suffix.length ? suffix[0]?.role : null;
+    const markers = [];
+    if (prevRole === "user") {
+      markers.push({ role: "model", parts: [{ text: markerText }] });
+      if (nextRole === "model") {
+        markers.push({ role: "user", parts: [{ text: "Continue with recent context." }] });
+      }
+    } else {
+      markers.push({ role: "user", parts: [{ text: markerText }] });
+      if (nextRole !== "model") {
+        markers.push({ role: "model", parts: [{ text: "Understood, continuing with recent context." }] });
+      }
+    }
+    nextContents = [...prefix, ...markers, ...suffix];
+  } else {
+    nextContents = contents.map((e) => e);
+  }
+
+  // Pass B: strip oversized inline media or huge text/tool outputs when dropping turns is not enough.
+  let strippedParts = 0;
+  const stripEntryParts = (entry, isFinal) => {
+    if (!entry || !Array.isArray(entry.parts)) return entry;
+    const textLimit = isFinal ? 64000 : 16000;
+    let changed = false;
+    const nextParts = entry.parts.map((part) => {
+      if (!part || typeof part !== "object") return part;
+      if (droppedBytes >= bytesToDrop) return part;
+      if (part.inlineData || part.inline_data) {
+        const before = Buffer.byteLength(JSON.stringify(part), "utf8");
+        const replacement = { text: "[omitted inline media to fit token limit]" };
+        const after = Buffer.byteLength(JSON.stringify(replacement), "utf8");
+        droppedBytes += Math.max(0, before - after);
+        strippedParts += 1;
+        changed = true;
+        return replacement;
+      }
+      if (typeof part.text === "string" && part.text.length > textLimit) {
+        const before = Buffer.byteLength(part.text, "utf8");
+        const head = part.text.slice(0, 4000);
+        const tail = part.text.slice(-4000);
+        const nextText = `${head}\n...[truncated to fit token limit]...\n${tail}`;
+        const after = Buffer.byteLength(nextText, "utf8");
+        droppedBytes += Math.max(0, before - after);
+        strippedParts += 1;
+        changed = true;
+        return { ...part, text: nextText };
+      }
+      const frKey = part.functionResponse ? "functionResponse" : part.function_response ? "function_response" : null;
+      if (frKey && part[frKey] && typeof part[frKey] === "object" && "response" in part[frKey]) {
+        const before = Buffer.byteLength(JSON.stringify(part[frKey].response), "utf8");
+        if (before > 16000) {
+          const replacement = { truncated: true, note: "omitted oversized tool output to fit token limit" };
+          const after = Buffer.byteLength(JSON.stringify(replacement), "utf8");
+          droppedBytes += Math.max(0, before - after);
+          strippedParts += 1;
+          changed = true;
+          return { ...part, [frKey]: { ...part[frKey], response: replacement } };
+        }
+      }
+      return part;
+    });
+    return changed ? { ...entry, parts: nextParts } : entry;
+  };
+
+  if (droppedBytes < bytesToDrop) {
+    for (let i = 0; i < nextContents.length - 1 && droppedBytes < bytesToDrop; i += 1) {
+      nextContents[i] = stripEntryParts(nextContents[i], false);
+    }
+    if (droppedBytes < bytesToDrop && nextContents.length > 0) {
+      const lastIdx = nextContents.length - 1;
+      nextContents[lastIdx] = stripEntryParts(nextContents[lastIdx], true);
+    }
+  }
+
+  if (droppedTurns === 0 && strippedParts === 0) {
+    return null;
+  }
+
+  targetParent.contents = nextContents;
+  const outBuf = Buffer.from(JSON.stringify(parsed), "utf8");
+  return {
+    buf: outBuf,
+    droppedTurns,
+    strippedParts,
+    droppedBytes,
+    beforeCount: contents.length,
+    afterCount: nextContents.length,
+  };
+}
+
 function bodyMentionsThoughtSignature(reqBody) {
   if (!reqBody) return false;
   if (Buffer.isBuffer(reqBody)) {
@@ -10341,6 +10516,32 @@ class AccountProxyManager {
       return;
     }
 
+    if (earlyPath === "/_agy/voice/tts" && req.method === "POST") {
+      let body;
+      try {
+        body = parseBody();
+      } catch {
+        sendJson(400, { ok: false, error: "Invalid JSON body" });
+        return;
+      }
+      const result = await bridge.synthesizeTts(body);
+      if (result.ok && Buffer.isBuffer(result.audio)) {
+        res.writeHead(200, {
+          "Content-Type": result.contentType || "audio/wav",
+          "Content-Length": result.audio.length,
+          ...corsHeaders,
+        });
+        res.end(result.audio);
+        return;
+      }
+      sendJson(result.offline ? 503 : 400, {
+        ok: false,
+        offline: Boolean(result.offline),
+        error: result.error || "Kokoro TTS compute server unavailable",
+      });
+      return;
+    }
+
     if (earlyPath === "/_agy/voice/speak" && req.method === "POST") {
       let body;
       try {
@@ -13062,6 +13263,25 @@ class AccountProxyManager {
           clientRes: res,
           rejectEmptyBody: isGenerateEndpoint,
         });
+      }
+      if (isGenerateEndpoint && attempt.statusCode === 400) {
+        for (let trimPass = 0; trimPass < 2; trimPass += 1) {
+          const limitInfo = parseInputTokenLimitExceeded(attempt.initialDecodedText);
+          if (!limitInfo) break;
+          const trimmed = trimOverLimitGeminiPayload(reqBody, limitInfo.limit, limitInfo.actual, trimPass);
+          if (!trimmed) break;
+          console.log(
+            `[accountProxy] Over-limit HTTP 400 (${limitInfo.actual} > ${limitInfo.limit} tokens) for ${nativeRequestedModel || "native"}; trimmed ${trimmed.droppedTurns} turns, ${trimmed.strippedParts} parts (-${trimmed.droppedBytes} B, pass ${trimPass + 1}/2) and retrying`
+          );
+          attempt.abort?.();
+          reqBody = trimmed.buf;
+          attempt = await this.forwardOnce(upstreamBase, req, reqBody, accessToken, {
+            authMethod: discEntry?.authMethod,
+            clientRes: res,
+            rejectEmptyBody: isGenerateEndpoint,
+          });
+          if (attempt.statusCode !== 400) break;
+        }
       }
 
       if (attempt.networkError) {
@@ -18076,6 +18296,8 @@ module.exports = {
   ensureDecoupledSessionToken,
   restoreStockSessionToken,
   isSignedOutTokenStub,
+  parseInputTokenLimitExceeded,
+  trimOverLimitGeminiPayload,
   modelFallback,
   ...modelFallback,
 };

@@ -19,15 +19,35 @@ const DEFAULT_VOICE_AGENT_CONFIG = Object.freeze({
   wakeAction: "send",
   continuousJournal: false,
   emotionEnabled: true,
-  cueEnabled: true,
+  cueEnabled: false,
   ttsEnabled: true,
+  autoSpeak: false,
   ttsVoice: "af_heart",
   ttsSpeed: 1,
   retentionDays: 30,
   wakePhrase: "hey agent",
+  wakePhrases: Object.freeze(["hey agent"]),
   stopPhrase: "green apple",
+  voiceAliases: Object.freeze([]),
+  wakeSensitivity: 0.6,
   companionPort: 18764,
+  computeUrl: "http://127.0.0.1:18765",
+  ttsVolume: 100,
+  micGain: 100,
+  chimeVolume: 70,
+  masterMuted: false,
+  inputDeviceId: "",
+  outputDeviceId: "",
 });
+
+const VALID_ALIAS_ACTIONS = new Set([
+  "prompt",
+  "send",
+  "draft",
+  "stop_agent",
+  "summarize_chat",
+  "cancel",
+]);
 
 const PROSODY_PHRASES = Object.freeze({
   AROU: ["lower arousal", "elevated arousal"],
@@ -51,6 +71,63 @@ const PROSODY_PHRASES = Object.freeze({
   S_WHIS: [null, "more whispered style"],
 });
 
+function normalizeWakePhrases(rawPhrases, rawSingle) {
+  const seen = new Set();
+  const out = [];
+  const pushOne = (v) => {
+    if (typeof v !== "string") return;
+    const t = v.trim();
+    if (!t) return;
+    const key = t.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(t);
+  };
+  if (Array.isArray(rawPhrases)) {
+    for (const p of rawPhrases) pushOne(p);
+  } else if (typeof rawPhrases === "string") {
+    for (const p of rawPhrases.split(",")) pushOne(p);
+  }
+  if (out.length === 0) pushOne(rawSingle);
+  if (out.length === 0) pushOne(DEFAULT_VOICE_AGENT_CONFIG.wakePhrase);
+  return out;
+}
+
+function normalizeVoiceAliases(rawAliases) {
+  if (!Array.isArray(rawAliases)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of rawAliases) {
+    if (!item || typeof item !== "object") continue;
+    const phrase = typeof item.phrase === "string" ? item.phrase.trim() : "";
+    if (!phrase) continue;
+    const key = phrase.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const rawAction = typeof item.action === "string" ? item.action.trim().toLowerCase() : "prompt";
+    const action = VALID_ALIAS_ACTIONS.has(rawAction) ? rawAction : "prompt";
+    const value = typeof item.value === "string" ? item.value.trim() : "";
+    out.push({ phrase, action, value });
+  }
+  return out;
+}
+
+function normalizeComputeUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return DEFAULT_VOICE_AGENT_CONFIG.computeUrl;
+  const trimmed = rawUrl.trim().replace(/\/+$/, "");
+  if (!trimmed) return DEFAULT_VOICE_AGENT_CONFIG.computeUrl;
+  if (/^https?:\/\/\S+$/i.test(trimmed)) return trimmed;
+  return DEFAULT_VOICE_AGENT_CONFIG.computeUrl;
+}
+
+function normalizeClampedNumber(raw, min, max, fallback, round = false) {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  const clamped = Math.max(min, Math.min(max, n));
+  return round ? Math.round(clamped) : clamped;
+}
+
 function normalizeVoiceAgentConfig(raw = {}) {
   const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const wakeAction = src.wakeAction === "draft" ? "draft" : "send";
@@ -66,10 +143,15 @@ function normalizeVoiceAgentConfig(raw = {}) {
     Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535
       ? rawPort
       : DEFAULT_VOICE_AGENT_CONFIG.companionPort;
+  const wakePhrases = normalizeWakePhrases(src.wakePhrases, src.wakePhrase);
   const wakePhrase =
-    typeof src.wakePhrase === "string" && src.wakePhrase.trim()
+    typeof src.wakePhrase === "string" && src.wakePhrase.trim() && !Array.isArray(src.wakePhrases)
       ? src.wakePhrase.trim()
-      : DEFAULT_VOICE_AGENT_CONFIG.wakePhrase;
+      : wakePhrases[0];
+  const mergedWakePhrases = normalizeWakePhrases(
+    Array.isArray(src.wakePhrases) ? src.wakePhrases : [wakePhrase],
+    wakePhrase
+  );
   const stopPhrase =
     typeof src.stopPhrase === "string" && src.stopPhrase.trim()
       ? src.stopPhrase.trim()
@@ -78,6 +160,20 @@ function normalizeVoiceAgentConfig(raw = {}) {
     typeof src.ttsVoice === "string" && src.ttsVoice.trim()
       ? src.ttsVoice.trim()
       : DEFAULT_VOICE_AGENT_CONFIG.ttsVoice;
+  const voiceAliases = normalizeVoiceAliases(src.voiceAliases);
+  const wakeSensitivity = normalizeClampedNumber(
+    src.wakeSensitivity,
+    0.1,
+    1.0,
+    DEFAULT_VOICE_AGENT_CONFIG.wakeSensitivity,
+    false
+  );
+  const computeUrl = normalizeComputeUrl(src.computeUrl);
+  const ttsVolume = normalizeClampedNumber(src.ttsVolume, 0, 100, DEFAULT_VOICE_AGENT_CONFIG.ttsVolume, true);
+  const micGain = normalizeClampedNumber(src.micGain, 0, 200, DEFAULT_VOICE_AGENT_CONFIG.micGain, true);
+  const chimeVolume = normalizeClampedNumber(src.chimeVolume, 0, 100, DEFAULT_VOICE_AGENT_CONFIG.chimeVolume, true);
+  const inputDeviceId = typeof src.inputDeviceId === "string" ? src.inputDeviceId.trim() : "";
+  const outputDeviceId = typeof src.outputDeviceId === "string" ? src.outputDeviceId.trim() : "";
 
   return {
     enabled: src.enabled !== false,
@@ -87,12 +183,23 @@ function normalizeVoiceAgentConfig(raw = {}) {
     emotionEnabled: src.emotionEnabled !== false,
     cueEnabled: src.cueEnabled !== false,
     ttsEnabled: src.ttsEnabled !== false,
+    autoSpeak: src.autoSpeak === true,
     ttsVoice,
     ttsSpeed,
     retentionDays,
-    wakePhrase,
+    wakePhrase: mergedWakePhrases[0],
+    wakePhrases: mergedWakePhrases,
     stopPhrase,
+    voiceAliases,
+    wakeSensitivity,
     companionPort,
+    computeUrl,
+    ttsVolume,
+    micGain,
+    chimeVolume,
+    masterMuted: src.masterMuted === true,
+    inputDeviceId,
+    outputDeviceId,
   };
 }
 
@@ -100,15 +207,24 @@ function companionSettingsFromConfig(cfg) {
   const normalized = normalizeVoiceAgentConfig(cfg);
   return {
     wakeEnabled: normalized.wakeEnabled,
-    wakePhrases: [normalized.wakePhrase],
+    wakePhrases: normalized.wakePhrases,
+    wakeSensitivity: normalized.wakeSensitivity,
     stopPhrase: normalized.stopPhrase,
+    voiceAliases: normalized.voiceAliases,
     continuousJournal: normalized.continuousJournal,
     retentionDays: normalized.retentionDays,
     emotionEnabled: normalized.emotionEnabled,
     cueEnabled: normalized.cueEnabled,
     ttsEnabled: normalized.ttsEnabled,
+    autoSpeak: normalized.autoSpeak,
     ttsVoice: normalized.ttsVoice,
     ttsSpeed: normalized.ttsSpeed,
+    ttsVolume: normalized.ttsVolume,
+    micGain: normalized.micGain,
+    chimeVolume: normalized.chimeVolume,
+    masterMuted: normalized.masterMuted,
+    inputDeviceId: normalized.inputDeviceId,
+    outputDeviceId: normalized.outputDeviceId,
   };
 }
 
@@ -205,22 +321,42 @@ function escapeRegExp(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function buildWakeVariants(wakePhrase) {
-  const base = normalizePhraseText(wakePhrase || DEFAULT_VOICE_AGENT_CONFIG.wakePhrase);
+function buildWakeVariants(wakePhrasesOrSingle) {
+  const list = Array.isArray(wakePhrasesOrSingle) ? wakePhrasesOrSingle : [wakePhrasesOrSingle];
   const variants = new Set();
-  if (base) {
+  for (const item of list) {
+    const base = normalizePhraseText(item);
+    if (!base) continue;
     variants.add(base);
     if (!base.endsWith("s")) {
       variants.add(`${base}s`);
     }
   }
-  variants.add("hey agent");
-  variants.add("hey agents");
+  if (variants.size === 0) {
+    variants.add("hey agent");
+    variants.add("hey agents");
+  } else {
+    variants.add("hey agent");
+    variants.add("hey agents");
+  }
   return [...variants].sort((a, b) => b.length - a.length);
 }
 
 const STOP_AGENT_RE = /^(?:stop|cancel|abort|halt)(?:\s+(?:the\s+)?(?:agent|run|task|response|generation|it|that))?$/i;
 const SUMMARIZE_CHAT_RE = /^(?:summarize|summarise)(?:\s+(?:this|the))?\s+(?:chat|conversation|thread|session)$/i;
+
+function matchVoiceAlias(normalized, aliases) {
+  if (!Array.isArray(aliases) || aliases.length === 0) return null;
+  for (const alias of aliases) {
+    if (!alias || typeof alias !== "object") continue;
+    const p = normalizePhraseText(alias.phrase);
+    if (!p) continue;
+    if (normalized === p || normalized.startsWith(`${p} `)) {
+      return alias;
+    }
+  }
+  return null;
+}
 
 function parseVoiceCommand(rawText, config = DEFAULT_VOICE_AGENT_CONFIG) {
   const original = String(rawText || "").trim();
@@ -240,7 +376,31 @@ function parseVoiceCommand(rawText, config = DEFAULT_VOICE_AGENT_CONFIG) {
     };
   }
 
-  const wakeVariants = buildWakeVariants(config?.wakePhrase);
+  const directAlias = matchVoiceAlias(normalized, config?.voiceAliases);
+  if (directAlias) {
+    const aliasAction = VALID_ALIAS_ACTIONS.has(directAlias.action) ? directAlias.action : "prompt";
+    const intent =
+      aliasAction === "stop_agent"
+        ? "cancel"
+        : aliasAction === "summarize_chat"
+          ? "summary"
+          : aliasAction === "cancel"
+            ? "stop_phrase"
+            : "prompt";
+    return {
+      matched: true,
+      kind: "command",
+      intent,
+      command: directAlias.value || directAlias.phrase,
+      matchedPhrase: normalizePhraseText(directAlias.phrase),
+      aliasAction,
+    };
+  }
+
+  const wakeSource = Array.isArray(config?.wakePhrases) && config.wakePhrases.length > 0
+    ? config.wakePhrases
+    : config?.wakePhrase;
+  const wakeVariants = buildWakeVariants(wakeSource);
   for (const phrase of wakeVariants) {
     const re = new RegExp(`^${escapeRegExp(phrase)}(?:\\b\\s*|$)`, "i");
     const match = re.exec(normalized);
@@ -253,6 +413,26 @@ function parseVoiceCommand(rawText, config = DEFAULT_VOICE_AGENT_CONFIG) {
         intent: "wake_only",
         command: "",
         matchedPhrase: phrase,
+      };
+    }
+    const subAlias = matchVoiceAlias(remainder, config?.voiceAliases);
+    if (subAlias) {
+      const aliasAction = VALID_ALIAS_ACTIONS.has(subAlias.action) ? subAlias.action : "prompt";
+      const intent =
+        aliasAction === "stop_agent"
+          ? "cancel"
+          : aliasAction === "summarize_chat"
+            ? "summary"
+            : aliasAction === "cancel"
+              ? "stop_phrase"
+              : "prompt";
+      return {
+        matched: true,
+        kind: "command",
+        intent,
+        command: subAlias.value || remainder,
+        matchedPhrase: phrase,
+        aliasAction,
       };
     }
     if (STOP_AGENT_RE.test(remainder)) {
@@ -647,6 +827,90 @@ class VoiceAgentBridge {
       this.serviceError = String(error?.message || error).slice(0, 500);
       return { ok: true, offline: true, error: this.serviceError };
     }
+  }
+
+  getComputeToken() {
+    const candidates = [
+      process.env.VOICE_AGENT_COMPUTE_TOKEN_FILE,
+      path.join(this.stateDir, "compute-token"),
+      path.join(path.dirname(this.stateDir), "voice-agent", "compute-token"),
+      path.join(process.cwd(), ".state", "voice-agent", "compute-token"),
+    ].filter(Boolean);
+    for (const filePath of candidates) {
+      try {
+        const value = fs.readFileSync(filePath, "utf8").trim();
+        if (value.length >= MIN_TOKEN_LENGTH) return value;
+      } catch {}
+    }
+    return "";
+  }
+
+  async synthesizeTts(params = {}) {
+    const text = String(params.text || "").trim();
+    if (!text) {
+      return { ok: false, offline: false, error: "text is required" };
+    }
+    const cfg = this.getConfig();
+    const baseUrl = normalizeComputeUrl(params.computeUrl || cfg.computeUrl);
+    let urlObj;
+    try {
+      urlObj = new URL("/v1/tts", baseUrl + "/");
+    } catch (err) {
+      return { ok: false, offline: true, error: `Invalid compute URL: ${baseUrl}` };
+    }
+    const voice = typeof params.voice === "string" && params.voice.trim() ? params.voice.trim() : cfg.ttsVoice;
+    const speed = normalizeClampedNumber(params.speed, 0.5, 2.0, cfg.ttsSpeed, false);
+    const body = Buffer.from(JSON.stringify({ text, voice, speed }), "utf8");
+    const token = this.getComputeToken();
+    const mod = urlObj.protocol === "https:" ? require("node:https") : http;
+
+    return new Promise((resolve) => {
+      const req = mod.request(
+        {
+          hostname: urlObj.hostname,
+          port: urlObj.port || (urlObj.protocol === "https:" ? 443 : 80),
+          path: urlObj.pathname + urlObj.search,
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "content-length": body.length,
+            ...(token ? { authorization: `Bearer ${token}` } : {}),
+          },
+        },
+        (response) => {
+          const parts = [];
+          let size = 0;
+          response.on("data", (chunk) => {
+            size += chunk.length;
+            if (size <= MAX_REPLY) parts.push(chunk);
+            else response.destroy(new Error("TTS response is too large"));
+          });
+          response.on("end", () => {
+            const buf = Buffer.concat(parts);
+            const ct = String(response.headers["content-type"] || "audio/wav");
+            if (response.statusCode >= 200 && response.statusCode < 300 && buf.length > 0) {
+              this.computeConnected = true;
+              resolve({ ok: true, contentType: ct, audio: buf });
+              return;
+            }
+            let msg = `Kokoro TTS HTTP ${response.statusCode}`;
+            if (ct.includes("json")) {
+              try {
+                const parsed = JSON.parse(buf.toString("utf8"));
+                if (parsed?.error) msg = String(parsed.error);
+              } catch {}
+            }
+            resolve({ ok: false, offline: response.statusCode >= 500 || response.statusCode === 0, error: msg });
+          });
+        }
+      );
+      req.setTimeout(15000, () => req.destroy(new Error("Kokoro TTS compute server timed out")));
+      req.on("error", (err) => {
+        this.computeConnected = false;
+        resolve({ ok: false, offline: true, error: String(err?.message || err).slice(0, 500) });
+      });
+      req.end(body);
+    });
   }
 
   async stopTts() {
