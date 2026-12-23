@@ -10901,11 +10901,22 @@ class AccountProxyManager {
 
   runHolywispCli(args, timeoutMs = 30_000) {
     const bin = this.holywispBin || process.env.AGY_HOLYWISP_BIN || HOLYWISP_BIN;
-    const runner = typeof this.holywispExecFile === "function" ? this.holywispExecFile : execFile;
+    const isCustomRunner = typeof this.holywispExecFile === "function";
+    const runner = isCustomRunner ? this.holywispExecFile : execFile;
+    let execCmd = bin;
+    let execArgs = args;
+    if (!isCustomRunner && !fs.existsSync(bin)) {
+      const cfg = typeof this.getAgenticConfig === "function" ? this.getAgenticConfig() : null;
+      const remoteHost = String(cfg?.remoteSync?.host || process.env.AGY_HOLYWISP_SSH_HOST || "devbox").trim();
+      if (remoteHost) {
+        execCmd = "ssh";
+        execArgs = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", remoteHost, bin, ...args];
+      }
+    }
     return new Promise((resolve, reject) => {
       runner(
-        bin,
-        args,
+        execCmd,
+        execArgs,
         {
           timeout: timeoutMs,
           maxBuffer: 4 * 1024 * 1024,

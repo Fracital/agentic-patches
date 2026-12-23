@@ -3710,21 +3710,41 @@
 
   function enhanceOpenSshDropdown() {
     const anchors = document.querySelectorAll?.(
-      '[data-testid="ssh-machine-switcher-status"], [data-testid="ssh-machine-switcher-this-computer"], [data-testid="ssh-connect-host-option"], [data-testid="ssh-connect-host-group-label"]'
+      '[data-testid="project-selector-connect-ssh-host"], [data-testid="project-selector-ssh-host-search"], [data-testid="ssh-machine-switcher-status"], [data-testid="ssh-machine-switcher-this-computer"], [data-testid="ssh-connect-host-option"], [data-testid="ssh-connect-host-group-label"]'
     );
     if (!anchors || anchors.length === 0) return;
-    const containers = new Set();
+    // Map each resolved host container to an optional insertBefore node (e.g. + Connect to SSH Host...).
+    const containers = new Map();
     for (const anchor of anchors) {
       if (!(anchor instanceof HTMLElement)) continue;
       if (anchor.closest?.(`#${DEV_ENVS_MODAL_BACKDROP_ID}, #${MENU_ID}, [data-agy-ssh-dev-envs="1"]`)) continue;
+      const testId = anchor.getAttribute?.("data-testid") || "";
+      if (testId === "project-selector-connect-ssh-host") {
+        const hostContainer = anchor.parentElement;
+        if (hostContainer && hostContainer instanceof HTMLElement) {
+          containers.set(hostContainer, anchor);
+        }
+        continue;
+      }
+      if (testId === "project-selector-ssh-host-search") {
+        const hostContainer =
+          anchor.closest?.(
+            '[role="menu"], [role="listbox"], .agy-overlay, [data-base-ui-portal] > div, [data-radix-popper-content-wrapper] > div'
+          ) || anchor.parentElement;
+        if (hostContainer && hostContainer instanceof HTMLElement && !containers.has(hostContainer)) {
+          const connectBtn = hostContainer.querySelector?.('[data-testid="project-selector-connect-ssh-host"]') || null;
+          containers.set(hostContainer, connectBtn && connectBtn.parentElement === hostContainer ? connectBtn : null);
+        }
+        continue;
+      }
       const hostContainer =
         anchor.closest?.(
           '[role="menu"], [role="listbox"], .agy-overlay, [data-base-ui-portal] > div, [data-radix-popper-content-wrapper] > div'
         ) ||
         anchor.closest?.('[role="group"]')?.parentElement ||
         anchor.parentElement;
-      if (hostContainer && hostContainer instanceof HTMLElement) {
-        containers.add(hostContainer);
+      if (hostContainer && hostContainer instanceof HTMLElement && !containers.has(hostContainer)) {
+        containers.set(hostContainer, null);
       }
     }
     if (containers.size === 0) return;
@@ -3744,7 +3764,7 @@
       }
     };
 
-    for (const targetContainer of containers) {
+    for (const [targetContainer, insertBeforeEl] of containers.entries()) {
       if (targetContainer.querySelector?.('[data-agy-ssh-dev-envs="1"]')) continue;
 
       const sec = document.createElement("div");
@@ -3889,7 +3909,11 @@
       actions.appendChild(syncBtn);
       sec.appendChild(actions);
 
-      targetContainer.appendChild(sec);
+      if (insertBeforeEl && insertBeforeEl.parentElement === targetContainer) {
+        targetContainer.insertBefore(sec, insertBeforeEl);
+      } else {
+        targetContainer.appendChild(sec);
+      }
     }
   }
 
@@ -23574,7 +23598,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const MODEL_PICKER_SEL =
       '[data-testid="model-selector-scroll-container"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"]';
     const SSH_MENU_SEL =
-      '[data-testid="ssh-machine-switcher-status"], [data-testid="ssh-machine-switcher-this-computer"], [data-testid="ssh-connect-host-option"], [data-testid="ssh-connect-host-group-label"]';
+      '[data-testid="project-selector-connect-ssh-host"], [data-testid="project-selector-ssh-host-search"], [data-testid="ssh-machine-switcher-status"], [data-testid="ssh-machine-switcher-this-computer"], [data-testid="ssh-connect-host-option"], [data-testid="ssh-connect-host-group-label"]';
     const USAGE_PANEL_SEL = '[data-testid="model-quota-panel"]';
     const SETTINGS_SEL = '[data-testid="settings-sidebar"], [role="dialog"]';
     const OWN_POPUP_ROOT_SEL =
