@@ -19,7 +19,7 @@
  * message. It lives in a file with mode 0600.
  */
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -738,6 +738,118 @@ export const SESSION_TOOL_DEFINITIONS = [
       required: ["command"],
     },
   },
+  {
+    name: "vibeos_bash",
+    description:
+      "Run a bash command inside a holyWisp dev environment (env_id) or directly on devbox (/home/dev/src default cwd). Stdout and stderr are capped at 256 KiB.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "The bash command line to execute." },
+        env_id: { type: "string", description: "Optional holyWisp dev environment id matching ^[a-zA-Z0-9._-]+$." },
+        cwd: { type: "string", description: "Optional working directory. Default /home/dev/src." },
+        timeout_ms: { type: "integer", description: "Optional timeout in milliseconds. Default 60000, max 300000." },
+      },
+      required: ["command"],
+    },
+  },
+  {
+    name: "vibeos_fs_read",
+    description:
+      "Read a text file under /home/dev/src, /tmp, or /home/dev/.gemini/config/plugins with optional 1-indexed line range. Refuses secret/token/key files.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute path to read." },
+        start_line: { type: "integer", description: "Optional 1-indexed start line." },
+        end_line: { type: "integer", description: "Optional 1-indexed end line (inclusive)." },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "vibeos_fs_write",
+    description:
+      "Write a text file under /home/dev/src or /tmp (creates parent dirs). Refuses secret/token/key files.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute path to write." },
+        content: { type: "string", description: "Full file content." },
+        overwrite: { type: "boolean", description: "Whether to overwrite an existing file. Default true." },
+      },
+      required: ["path", "content"],
+    },
+  },
+  {
+    name: "vibeos_fs_edit",
+    description:
+      "Perform exact string replacement in a text file under /home/dev/src or /tmp. Fails cleanly if target is not found. Refuses secret/token/key files.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute path to edit." },
+        target: { type: "string", description: "Exact existing text to replace." },
+        replacement: { type: "string", description: "Replacement text." },
+      },
+      required: ["path", "target", "replacement"],
+    },
+  },
+  {
+    name: "vibeos_fs_search",
+    description:
+      "Search files with ripgrep (/usr/bin/rg) under /home/dev/src, /tmp, or /home/dev/.gemini/config/plugins.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Ripgrep search pattern." },
+        path: { type: "string", description: "Root path to search. Default /home/dev/src." },
+        glob: { type: "string", description: "Optional ripgrep --glob filter." },
+        max_results: { type: "integer", description: "Optional max matches per file (--max-count). Default 50." },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "vibeos_git",
+    description:
+      "Run read-only git inspection (status, diff, log, branch, show) on a repository under /home/dev/src or /tmp.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        repo_path: { type: "string", description: "Path to the git repository." },
+        action: { type: "string", description: "One of: status, diff, log, branch, show." },
+        args: { type: "array", items: { type: "string" }, description: "Optional extra safe read-only args." },
+      },
+      required: ["repo_path", "action"],
+    },
+  },
+  {
+    name: "vibeos_estrogen",
+    description:
+      "Run @sysce/estrogen formatting, linting, tidying, checking, verification, or version directly from the repo binary (or inside a holyWisp env). Never invokes npm.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", description: "One of: fmt, lint, tidy, check, verify, version. Default check." },
+        repo_path: { type: "string", description: "Optional repository path. Default /home/dev/src/vibeos." },
+        env_id: { type: "string", description: "Optional holyWisp dev environment id." },
+        args: { type: "array", items: { type: "string" }, description: "Optional extra CLI arguments for estrogen." },
+      },
+    },
+  },
+  {
+    name: "vibeos_ci_firehose",
+    description:
+      "Inspect the local failed-CI firehose via /home/dev/.local/bin/ci-firehose (status or tail).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", description: "status or tail. Default status." },
+        lines: { type: "integer", description: "Number of lines for tail action. Default 40." },
+      },
+    },
+  },
 ];
 
 /**
@@ -1055,9 +1167,249 @@ export async function callSessionTool(name, args = {}) {
         log: logRes.text ?? "",
       };
     }
+    case "vibeos_bash": {
+      const command = requireString(a.command, "command");
+      const timeoutMs = Math.min(300000, Math.max(1000, Number(a.timeout_ms ?? 60000)));
+      const rawEnvId = a.env_id !== undefined && a.env_id !== null ? String(a.env_id).trim() : "";
+      if (rawEnvId) {
+        if (!/^[a-zA-Z0-9._-]+$/.test(rawEnvId)) {
+          throw new Error("env_id must match ^[a-zA-Z0-9._-]+$");
+        }
+        return runExecFile(
+          "/home/dev/.local/bin/holywisp",
+          ["env", "exec", rawEnvId, "--", "/bin/bash", "-lc", command],
+          { timeoutMs }
+        );
+      }
+      const cwd = a.cwd !== undefined && a.cwd !== null && String(a.cwd).trim()
+        ? resolveAllowedPath(String(a.cwd).trim(), FS_READ_ROOTS, { allowSecret: true })
+        : "/home/dev/src";
+      return runExecFile("/bin/bash", ["-lc", command], { cwd, timeoutMs });
+    }
+    case "vibeos_fs_read": {
+      const filePath = resolveAllowedPath(requireString(a.path, "path"), FS_READ_ROOTS);
+      const text = fs.readFileSync(filePath, "utf8");
+      const lines = text.split(/\r?\n/);
+      const start = a.start_line !== undefined ? Math.max(1, Number(a.start_line)) : 1;
+      const end = a.end_line !== undefined ? Math.min(lines.length, Math.max(start, Number(a.end_line))) : lines.length;
+      const slice = lines.slice(start - 1, end);
+      const numbered = slice.map((line, i) => `${start + i}: ${line}`).join("\n");
+      const truncated = numbered.length > MAX_EXEC_OUTPUT_BYTES;
+      return {
+        path: filePath,
+        total_lines: lines.length,
+        start_line: start,
+        end_line: end,
+        truncated,
+        content: truncated ? numbered.slice(0, MAX_EXEC_OUTPUT_BYTES) : numbered,
+      };
+    }
+    case "vibeos_fs_write": {
+      const filePath = resolveAllowedPath(requireString(a.path, "path"), FS_WRITE_ROOTS);
+      const content = typeof a.content === "string" ? a.content : String(a.content ?? "");
+      const overwrite = a.overwrite !== false;
+      if (!overwrite && fs.existsSync(filePath)) {
+        throw new Error(`file already exists and overwrite is false: ${filePath}`);
+      }
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, content, "utf8");
+      return { ok: true, path: filePath, bytes: Buffer.byteLength(content, "utf8") };
+    }
+    case "vibeos_fs_edit": {
+      const filePath = resolveAllowedPath(requireString(a.path, "path"), FS_WRITE_ROOTS);
+      const target = typeof a.target === "string" ? a.target : "";
+      if (!target) throw new Error("target is required");
+      const replacement = typeof a.replacement === "string" ? a.replacement : String(a.replacement ?? "");
+      const original = fs.readFileSync(filePath, "utf8");
+      const idx = original.indexOf(target);
+      if (idx === -1) {
+        throw new Error(`target string not found in ${filePath}`);
+      }
+      const count = original.split(target).length - 1;
+      const updated = original.split(target).join(replacement);
+      fs.writeFileSync(filePath, updated, "utf8");
+      return { ok: true, path: filePath, replacements: count };
+    }
+    case "vibeos_fs_search": {
+      const query = requireString(a.query, "query");
+      const root = a.path !== undefined && a.path !== null && String(a.path).trim()
+        ? resolveAllowedPath(String(a.path).trim(), FS_READ_ROOTS, { allowSecret: true })
+        : "/home/dev/src";
+      const maxResults = Math.min(500, Math.max(1, Number(a.max_results ?? 50)));
+      const rgArgs = ["-n", "--no-heading", "--max-count", String(maxResults)];
+      if (a.glob !== undefined && a.glob !== null && String(a.glob).trim()) {
+        rgArgs.push("--glob", String(a.glob).trim());
+      }
+      rgArgs.push("--", query, root);
+      return runExecFile("/usr/bin/rg", rgArgs, { timeoutMs: 30000 });
+    }
+    case "vibeos_git": {
+      const repoPath = resolveAllowedPath(requireString(a.repo_path, "repo_path"), FS_WRITE_ROOTS, { allowSecret: true });
+      const action = requireString(a.action, "action").toLowerCase();
+      if (!["status", "diff", "log", "branch", "show"].includes(action)) {
+        throw new Error(`unsupported git action: ${action} (allowed: status, diff, log, branch, show)`);
+      }
+      const extraArgs = Array.isArray(a.args) ? a.args.map(String) : [];
+      for (const arg of extraArgs) {
+        if (/^(--exec|--upload-pack|--receive-pack|--output|-c|--config-env|--ext-diff|--textconv)/i.test(arg)) {
+          throw new Error(`refused unsafe git flag: ${arg}`);
+        }
+      }
+      return runExecFile("git", ["-C", repoPath, action, ...extraArgs], { timeoutMs: 30000 });
+    }
+    case "vibeos_estrogen": {
+      const action = String(a.action || "check").trim().toLowerCase();
+      if (!["fmt", "lint", "tidy", "check", "verify", "version"].includes(action)) {
+        throw new Error(`unsupported estrogen action: ${action} (allowed: fmt, lint, tidy, check, verify, version)`);
+      }
+      const extraArgs = Array.isArray(a.args) ? a.args.map(String) : [];
+      const cliArgs = action === "version" ? ["--version", ...extraArgs] : [action, ...extraArgs];
+      const rawEnvId = a.env_id !== undefined && a.env_id !== null ? String(a.env_id).trim() : "";
+      if (rawEnvId) {
+        if (!/^[a-zA-Z0-9._-]+$/.test(rawEnvId)) {
+          throw new Error("env_id must match ^[a-zA-Z0-9._-]+$");
+        }
+        return runExecFile(
+          "/home/dev/.local/bin/holywisp",
+          ["env", "exec", rawEnvId, "--", "estrogen", ...cliArgs],
+          { timeoutMs: 120000 }
+        );
+      }
+      const repoPath = a.repo_path !== undefined && a.repo_path !== null && String(a.repo_path).trim()
+        ? resolveAllowedPath(String(a.repo_path).trim(), FS_WRITE_ROOTS, { allowSecret: true })
+        : "/home/dev/src/vibeos";
+      const bin = resolveEstrogenBinary(repoPath);
+      if (!bin) {
+        throw new Error("estrogen binary not found in repo or known fallback paths");
+      }
+      const res = await runExecFile(bin, cliArgs, { cwd: repoPath, timeoutMs: 120000 });
+      return { binary: bin, cwd: repoPath, action, ...res };
+    }
+    case "vibeos_ci_firehose": {
+      const action = String(a.action || "status").trim().toLowerCase();
+      if (action === "tail") {
+        const lines = Math.min(500, Math.max(1, Number(a.lines ?? 40)));
+        return runExecFile("/home/dev/.local/bin/ci-firehose", ["tail", "-n", String(lines)], { timeoutMs: 15000 });
+      }
+      if (action === "status") {
+        return runExecFile("/home/dev/.local/bin/ci-firehose", ["status"], { timeoutMs: 15000 });
+      }
+      throw new Error(`unsupported ci-firehose action: ${action} (allowed: status, tail)`);
+    }
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
+}
+
+const MAX_EXEC_OUTPUT_BYTES = 256 * 1024;
+const FS_READ_ROOTS = ["/home/dev/src", "/tmp", "/home/dev/.gemini/config/plugins"];
+const FS_WRITE_ROOTS = ["/home/dev/src", "/tmp"];
+const ESTROGEN_FALLBACK_BINARIES = [
+  "/home/dev/src/vibeos/node_modules/.bin/estrogen",
+  "/home/dev/src/powermouse/node_modules/.bin/estrogen",
+  "/home/dev/src/SystemYA/node_modules/.bin/estrogen",
+  "/home/dev/src/fracital/node_modules/.bin/estrogen",
+  "/home/dev/src/website2/node_modules/.bin/estrogen",
+  "/home/dev/src/abstract/node_modules/.bin/estrogen",
+  "/home/dev/src/kewl/node_modules/.bin/estrogen",
+];
+const SECRET_PATH_PATTERNS = [
+  /(^|[\\/])\.env(\.|$)/i,
+  /token/i,
+  /\.hexlic$/i,
+  /secret/i,
+  /id_rsa/i,
+  /id_ed25519/i,
+  /vault-pass/i,
+  /secrets\.ya?ml$/i,
+];
+
+function isSecretPath(filePath) {
+  const base = path.basename(filePath);
+  for (const re of SECRET_PATH_PATTERNS) {
+    if (re.test(base) || re.test(filePath)) return true;
+  }
+  return false;
+}
+
+function resolveAllowedPath(rawPath, allowedRoots, opts = {}) {
+  const resolved = path.resolve(String(rawPath || ""));
+  let effective = resolved;
+  if (fs.existsSync(resolved)) {
+    try {
+      effective = fs.realpathSync(resolved);
+    } catch {}
+  }
+  const ok = allowedRoots.some((root) => {
+    const normRoot = path.resolve(root);
+    return effective === normRoot || effective.startsWith(`${normRoot}${path.sep}`);
+  });
+  if (!ok) {
+    throw new Error(`path outside allowed roots (${allowedRoots.join(", ")}): ${resolved}`);
+  }
+  if (!opts.allowSecret && isSecretPath(effective)) {
+    throw new Error(`refused access to secret file: ${resolved}`);
+  }
+  return resolved;
+}
+
+function resolveEstrogenBinary(repoPath) {
+  const candidates = [];
+  if (repoPath) {
+    candidates.push(path.join(repoPath, "node_modules", ".bin", "estrogen"));
+  }
+  const envBin = String(process.env.ESTROGEN_BINARY || "").trim();
+  if (envBin) candidates.push(envBin);
+  candidates.push(...ESTROGEN_FALLBACK_BINARIES);
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch {}
+  }
+  return null;
+}
+
+function truncateOutput(text) {
+  const str = String(text || "");
+  if (Buffer.byteLength(str, "utf8") <= MAX_EXEC_OUTPUT_BYTES) {
+    return { text: str, truncated: false };
+  }
+  return {
+    text: Buffer.from(str, "utf8").subarray(0, MAX_EXEC_OUTPUT_BYTES).toString("utf8"),
+    truncated: true,
+  };
+}
+
+function runExecFile(file, args, opts = {}) {
+  const timeoutMs = Math.max(1000, Number(opts.timeoutMs ?? 60000));
+  const cwd = opts.cwd || undefined;
+  return new Promise((resolve) => {
+    const started = Date.now();
+    execFile(
+      file,
+      args,
+      {
+        cwd,
+        timeout: timeoutMs,
+        maxBuffer: MAX_EXEC_OUTPUT_BYTES * 2,
+        encoding: "utf8",
+      },
+      (err, stdout, stderr) => {
+        const out = truncateOutput(stdout);
+        const errOut = truncateOutput(stderr);
+        const exitCode = err ? (typeof err.code === "number" ? err.code : 1) : 0;
+        resolve({
+          ok: !err,
+          exit_code: exitCode,
+          timed_out: Boolean(err?.killed),
+          elapsed_ms: Date.now() - started,
+          stdout: out.text,
+          stderr: errOut.text,
+          truncated: out.truncated || errOut.truncated,
+        });
+      }
+    );
+  });
 }
 
 function serviceError(res, what) {
@@ -1681,7 +2033,7 @@ export function createHttpServer(options = {}) {
           },
         },
         name: "holyWisp + vibeOS Suite",
-        description: "Unified remote MCP gateway for vida: vibeOS/vibeDOS/vibeBox guests, holyWisp ops and dev envs, STomp browser automation, Holt tools, IDA Pro headless, Kali recon, host desktop/diag, and electron-chat.",
+        description: "Unified remote MCP gateway for vida: vibeOS/vibeDOS/vibeBox guests, bash/fs/git/estrogen/linting/CI firehose dev tools, holyWisp ops and dev envs, STomp browser automation, Holt tools, IDA Pro headless, Kali recon, host desktop/diag, and electron-chat.",
         version: SERVER_INFO.version,
       });
     }

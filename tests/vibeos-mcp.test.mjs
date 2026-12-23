@@ -141,7 +141,7 @@ test("vibeos-mcp answers initialize, tools/list and tools/call over MCP", async 
     assert.equal(init.result.protocolVersion, "2024-11-05");
 
     const list = await handleRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(list.result.tools.length, 2 + 16);
+    assert.equal(list.result.tools.length, 2 + 24);
 
     const call = await handleRpcMessage({
       jsonrpc: "2.0",
@@ -212,7 +212,7 @@ test("vibeos-mcp HTTP transport serves the manifest, the MCP endpoint and OAuth"
         body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
       })
     ).json();
-    assert.equal(list.result.tools.length, 2 + 16);
+    assert.equal(list.result.tools.length, 2 + 24);
 
     // The OAuth discovery routes are there.
     const resource = await (await fetch(`${base}/.well-known/oauth-protected-resource`)).json();
@@ -415,6 +415,124 @@ rl.on("line", (line) => {
     assert.match(missingStatus.error, /missing/);
 
     await server.stop();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
+    else process.env.VIBEOS_BASE_URL = previousBase;
+    if (previousToken === undefined) delete process.env.VIBEOS_TOKEN;
+    else process.env.VIBEOS_TOKEN = previousToken;
+    await stub.close();
+  }
+});
+
+test("vibeos-mcp computer-free dev tools work and refuse secret files", async () => {
+  const stub = await startStubService();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibeos-dev-tools-"));
+  const previousBase = process.env.VIBEOS_BASE_URL;
+  const previousToken = process.env.VIBEOS_TOKEN;
+  try {
+    process.env.VIBEOS_BASE_URL = stub.baseUrl;
+    process.env.VIBEOS_TOKEN = "test-token";
+
+    const testFile = path.join(tmpDir, "sample.txt");
+    const writeRes = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "vibeos_fs_write", arguments: { path: testFile, content: "alpha\nbeta\ngamma\n" } },
+    });
+    assert.equal(writeRes.result.isError, false);
+
+    const readRes = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "vibeos_fs_read", arguments: { path: testFile, start_line: 2, end_line: 2 } },
+    });
+    assert.equal(readRes.result.isError, false);
+    const readJson = JSON.parse(readRes.result.content[0].text);
+    assert.equal(readJson.content, "2: beta");
+
+    const editRes = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "vibeos_fs_edit", arguments: { path: testFile, target: "beta", replacement: "DELTA" } },
+    });
+    assert.equal(editRes.result.isError, false);
+
+    const searchRes = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "vibeos_fs_search", arguments: { query: "DELTA", path: tmpDir } },
+    });
+    assert.equal(searchRes.result.isError, false);
+    const searchJson = JSON.parse(searchRes.result.content[0].text);
+    assert.match(searchJson.stdout, /DELTA/);
+
+    const bashRes = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "vibeos_bash", arguments: { command: "echo hi-from-vibeos", cwd: tmpDir } },
+    });
+    assert.equal(bashRes.result.isError, false);
+    const bashJson = JSON.parse(bashRes.result.content[0].text);
+    assert.equal(bashJson.ok, true);
+    assert.match(bashJson.stdout, /hi-from-vibeos/);
+
+    // Secret refusal on read and write.
+    const secretFile = path.join(tmpDir, "my-secret.env");
+    const secretWrite = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "vibeos_fs_write", arguments: { path: secretFile, content: "nope" } },
+    });
+    assert.equal(secretWrite.result.isError, true);
+    assert.match(secretWrite.result.content[0].text, /refused access to secret file/);
+
+    const tokenRead = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "vibeos_fs_read", arguments: { path: path.join(tmpDir, "token.txt") } },
+    });
+    assert.equal(tokenRead.result.isError, true);
+    assert.match(tokenRead.result.content[0].text, /refused access to secret file/);
+
+    // Git read-only check.
+    const gitRes = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 8,
+      method: "tools/call",
+      params: { name: "vibeos_git", arguments: { repo_path: "/home/dev/src/agentic-patches", action: "branch", args: ["--show-current"] } },
+    });
+    assert.equal(gitRes.result.isError, false);
+    const gitJson = JSON.parse(gitRes.result.content[0].text);
+    assert.equal(gitJson.ok, true);
+
+    // Estrogen version check (never invokes npm).
+    const estRes = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 9,
+      method: "tools/call",
+      params: { name: "vibeos_estrogen", arguments: { action: "version" } },
+    });
+    assert.equal(estRes.result.isError, false);
+    const estJson = JSON.parse(estRes.result.content[0].text);
+    assert.equal(estJson.ok, true);
+    assert.match(estJson.stdout, /estrogen/i);
+
+    // CI firehose status check.
+    const fhRes = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 10,
+      method: "tools/call",
+      params: { name: "vibeos_ci_firehose", arguments: { action: "status" } },
+    });
+    assert.equal(fhRes.result.isError, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;

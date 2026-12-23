@@ -6,6 +6,6 @@
     }
   },
   "name": "holyWisp + vibeOS Suite",
-  "description": "Unified remote MCP gateway for vida: vibeOS/vibeDOS/vibeBox guests, holyWisp ops and dev envs, STomp browser automation, Holt moderation/filter tools, and devbox jobs.",
-  "version": "1.1.0"
+  "description": "Unified remote MCP gateway for vida: vibeOS/vibeDOS/vibeBox guests, bash/fs/git/estrogen/linting/CI firehose dev tools, holyWisp ops and dev envs, STomp browser automation, Holt moderation/filter tools, IDA Pro headless, Kali recon, host desktop/diag, and electron-chat.",
+  "version": "1.2.0"
 }
