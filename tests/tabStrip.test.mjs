@@ -3805,3 +3805,269 @@ test("shipped sidebar [data-sidebar-row-id] is not made HTML5 draggable and docu
   assert.deepEqual(drops, []);
   env.api.destroy();
 });
+
+test("perf: pointer drag caches tab and track rects for zero-thrash pointermove and uses translate3d", () => {
+  const env = createMockDomEnv();
+  const ids = ["p1", "p2", "p3", "p4", "p5", "p6"];
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: false,
+      tabOrder: ids,
+    },
+    dataOverride: {
+      tabs: ids.map((id, idx) => ({ id, title: `Tab ${idx + 1}`, active: idx === 0, pinned: true })),
+    },
+  });
+
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const track = root.querySelector(".agy-tabstrip-tabs");
+  const tabEls = Array.from(track.children).filter((el) => el.classList?.contains?.("agy-tab"));
+
+  let trackRectCalls = 0;
+  let tabRectCalls = 0;
+  root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 36, right: 1000, bottom: 36 });
+  track.getBoundingClientRect = () => {
+    trackRectCalls += 1;
+    return { left: 0, top: 0, width: 1000, height: 36, right: 1000, bottom: 36 };
+  };
+  for (const el of tabEls) {
+    el.getBoundingClientRect = () => {
+      tabRectCalls += 1;
+      const curTabs = Array.from(track.children).filter((c) => c.classList?.contains?.("agy-tab"));
+      const idx = curTabs.indexOf(el);
+      const x = idx * 102;
+      return { left: x, top: 6, width: 100, height: 24, right: x + 100, bottom: 30 };
+    };
+  }
+
+  const dragged = root.querySelector('[data-conv-id="p2"]');
+  dragged.dispatch("pointerdown", { button: 0, pointerId: 40, clientX: 150, clientY: 16 });
+  // Activation move past 4px threshold measures rects once.
+  env.window.dispatchWindow("pointermove", { pointerId: 40, buttons: 1, clientX: 156, clientY: 16 });
+  assert.ok(trackRectCalls > 0, "drag start should measure track rect once");
+  assert.ok(tabRectCalls >= ids.length, "drag start should measure sibling rects once");
+
+  // Reset counters and dispatch 20 moves within the same slot.
+  trackRectCalls = 0;
+  tabRectCalls = 0;
+  for (let i = 1; i <= 20; i += 1) {
+    env.window.dispatchWindow("pointermove", {
+      pointerId: 40,
+      buttons: 1,
+      clientX: 156 + i,
+      clientY: 16,
+    });
+  }
+  assert.equal(trackRectCalls, 0, "in-slot pointermove must not call track.getBoundingClientRect()");
+  assert.equal(tabRectCalls, 0, "in-slot pointermove must not call tab.getBoundingClientRect()");
+  assert.match(dragged.style.transform || "", /^translate3d\(/, "dragged tab must use translate3d");
+  const indicator = track.querySelector(".agy-tab-drop-indicator");
+  assert.ok(indicator, "drop indicator must be created during drag");
+  assert.match(indicator.style.transform || "", /^translate3d\(/, "drop indicator must use translate3d");
+
+  // Crossing a sibling midpoint reorders DOM and refreshes cache once.
+  env.window.dispatchWindow("pointermove", { pointerId: 40, buttons: 1, clientX: 280, clientY: 16 });
+  assert.ok(tabRectCalls > 0, "reorder must refresh cached rects");
+  const domOrder = Array.from(track.children)
+    .filter((el) => el.classList?.contains?.("agy-tab"))
+    .map((el) => el.dataset.convId);
+  assert.deepEqual(domOrder, ["p1", "p3", "p2", "p4", "p5", "p6"]);
+
+  // Window resize invalidates cached rects for the next move only.
+  trackRectCalls = 0;
+  tabRectCalls = 0;
+  env.window.dispatchWindow("resize");
+  env.window.dispatchWindow("pointermove", { pointerId: 40, buttons: 1, clientX: 282, clientY: 16 });
+  assert.ok(trackRectCalls > 0 && tabRectCalls > 0, "resize must invalidate drag rect cache");
+  trackRectCalls = 0;
+  tabRectCalls = 0;
+  env.window.dispatchWindow("pointermove", { pointerId: 40, buttons: 1, clientX: 284, clientY: 16 });
+  assert.equal(trackRectCalls, 0, "subsequent move after resize refresh must use cache");
+  assert.equal(tabRectCalls, 0, "subsequent move after resize refresh must use cache");
+
+  env.window.dispatchWindow("pointerup", { pointerId: 40, clientX: 284, clientY: 16 });
+  assert.deepEqual(Array.from(env.api.getState().tabOrder), ["p1", "p3", "p2", "p4", "p5", "p6"]);
+  env.api.destroy();
+});
+
+test("perf: syncNativeSidebarPinnedOrder memoizes order signature and skips unchanged style writes and scans", () => {
+  const env = createMockDomEnv();
+  const sidebar = env.document.createElement("nav");
+  sidebar.setAttribute("role", "navigation");
+  sidebar.setAttribute("aria-label", "Sidebar");
+  const listWrap = env.document.createElement("div");
+
+  let orderWrites = 0;
+  const rows = ["a", "b", "c"].map((id) => {
+    const row = env.document.createElement("div");
+    row.setAttribute("data-testid", "conversation-row-sidebar");
+    row.setAttribute("data-cascade-id", id);
+    row.setAttribute("data-pinned", "true");
+    row.textContent = `Chat ${id}`;
+    let storedOrder = "";
+    Object.defineProperty(row.style, "order", {
+      configurable: true,
+      enumerable: true,
+      get: () => storedOrder,
+      set: (val) => {
+        orderWrites += 1;
+        storedOrder = String(val);
+      },
+    });
+    listWrap.appendChild(row);
+    return row;
+  });
+  sidebar.appendChild(listWrap);
+  env.document.body.appendChild(sidebar);
+
+  let sidebarQueryCalls = 0;
+  const origQueryAll = sidebar.querySelectorAll.bind(sidebar);
+  sidebar.querySelectorAll = (sel) => {
+    sidebarQueryCalls += 1;
+    return origQueryAll(sel);
+  };
+
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: true,
+      sidebarPosition: "left",
+      tabOrder: ["c", "a", "b"],
+    },
+    dataOverride: {
+      tabs: [
+        { id: "a", title: "Chat a", pinned: true, active: true },
+        { id: "b", title: "Chat b", pinned: true, active: false },
+        { id: "c", title: "Chat c", pinned: true, active: false },
+      ],
+    },
+  });
+
+  assert.equal(rows[0].style.order, "1");
+  assert.equal(rows[1].style.order, "2");
+  assert.equal(rows[2].style.order, "0");
+
+  // Reset counters and call refresh repeatedly with identical order and DOM.
+  orderWrites = 0;
+  sidebarQueryCalls = 0;
+  env.api.refresh();
+  env.api.refresh();
+  env.api.refresh();
+  assert.equal(orderWrites, 0, "unchanged render must perform zero style.order writes");
+  assert.equal(sidebarQueryCalls, 0, "unchanged order must skip sidebar querySelectorAll scans");
+
+  // Changing tabOrder must update style.order.
+  env.api.setState({
+    ...env.api.getState(),
+    tabOrder: ["b", "c", "a"],
+  });
+  assert.ok(orderWrites > 0, "order change must update style.order");
+  assert.equal(rows[0].style.order, "2");
+  assert.equal(rows[1].style.order, "0");
+  assert.equal(rows[2].style.order, "1");
+  env.api.destroy();
+});
+
+test("perf: discoverTabsFromDom skips full-subtree scans when MutationObserver reports no sidebar mutation", () => {
+  const env = createMockDomEnv();
+  const observerCallbacks = [];
+  const rafQueue = [];
+
+  class MockMutationObserver {
+    constructor(cb) {
+      this._cb = cb;
+      observerCallbacks.push(cb);
+    }
+    observe() {}
+    disconnect() {}
+  }
+
+  const sandbox = {
+    window: env.window,
+    document: env.document,
+    localStorage: env.window.localStorage,
+    setTimeout,
+    clearTimeout,
+    AbortController: globalThis.AbortController,
+    MutationObserver: MockMutationObserver,
+    Promise,
+    console,
+    PopStateEvent: env.window.PopStateEvent,
+    prompt: () => {
+      throw new Error("window.prompt must never be called");
+    },
+  };
+  env.window.requestAnimationFrame = (fn) => {
+    rafQueue.push(fn);
+    return rafQueue.length;
+  };
+  env.window.cancelAnimationFrame = () => {};
+
+  const sidebar = env.document.createElement("nav");
+  sidebar.setAttribute("role", "navigation");
+  sidebar.setAttribute("aria-label", "Sidebar");
+  const row = env.document.createElement("div");
+  row.setAttribute("data-testid", "conversation-row-sidebar");
+  row.setAttribute("data-cascade-id", "m1");
+  row.setAttribute("data-pinned", "true");
+  row.textContent = "Pinned One";
+  sidebar.appendChild(row);
+  env.document.body.appendChild(sidebar);
+
+  let rowScanCount = 0;
+  const origDocQueryAll = env.document.querySelectorAll;
+  env.document.querySelectorAll = (sel) => {
+    if (String(sel).includes("conversation-row-sidebar")) {
+      rowScanCount += 1;
+    }
+    return origDocQueryAll(sel);
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(TAB_STRIP_PATH, "utf8"), sandbox, {
+    filename: TAB_STRIP_PATH,
+  });
+
+  const api = env.window.__agyTabStrip;
+  api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: true,
+      sidebarPosition: "left",
+    },
+  });
+
+  const scansAfterInit = rowScanCount;
+  assert.ok(scansAfterInit >= 1, "initial discovery should scan sidebar rows once");
+
+  // Repeated refreshes with no sidebar mutation must hit cache with 0 row scans.
+  api.refresh();
+  api.refresh();
+  api.refresh();
+  api.refresh();
+  assert.equal(rowScanCount, scansAfterInit, "unchanged sidebar DOM must not rescan conversation rows");
+
+  // Fire a relevant childList mutation through the MutationObserver to invalidate cache.
+  const newRow = env.document.createElement("div");
+  newRow.setAttribute("data-testid", "conversation-row-sidebar");
+  newRow.setAttribute("data-cascade-id", "m2");
+  newRow.setAttribute("data-pinned", "true");
+  newRow.textContent = "Pinned Two";
+  sidebar.appendChild(newRow);
+  for (const cb of observerCallbacks) {
+    cb([{ type: "childList", addedNodes: [newRow], target: sidebar }]);
+  }
+
+  api.refresh();
+  assert.ok(rowScanCount > scansAfterInit, "sidebar mutation must invalidate discoverTabsFromDom cache");
+  const scansAfterMutation = rowScanCount;
+  api.refresh();
+  api.refresh();
+  assert.equal(rowScanCount, scansAfterMutation, "post-mutation refreshes must reuse updated cache");
+
+  api.destroy();
+});

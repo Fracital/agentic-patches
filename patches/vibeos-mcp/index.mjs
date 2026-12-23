@@ -81,6 +81,7 @@ export function getVibeosConnectorConfig(opts = {}) {
     connectorPath: VIBEOS_CONNECTOR_PATH,
     publicUrlConfigured: Boolean(rawPublic),
     mcpUrl: `${baseUrl}/mcp`,
+    dashboardUrl: `${baseUrl}/dashboard`,
     manifestUrl: `${baseUrl}/.well-known/mcp.json`,
     oauthProtectedResourceUrl: `${baseUrl}/.well-known/oauth-protected-resource`,
     oauthAuthorizationServerUrl: `${baseUrl}/.well-known/oauth-authorization-server`,

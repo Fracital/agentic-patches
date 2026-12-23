@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -326,11 +327,18 @@ test("live.js and live.css wire Dev Envs footer trigger, modal, actions, and cle
   }
 
   for (const marker of [
-    'data-testid", "agy-dev-envs-trigger"',
     'data-testid", "agy-dev-envs-modal"',
     'data-testid", "agy-dev-envs-ssh-sync"',
     'data-testid", "agy-dev-envs-active-list"',
     'data-testid", "agy-dev-envs-profiles-list"',
+    'data-agy-ssh-dev-envs", "1"',
+    '[data-testid="ssh-machine-switcher-status"], [data-testid="ssh-machine-switcher-this-computer"], [data-testid="ssh-connect-host-option"], [data-testid="ssh-connect-host-group-label"]',
+    '[role="menu"], [role="listbox"], .agy-overlay, [data-base-ui-portal] > div, [data-radix-popper-content-wrapper] > div',
+    "agy-ssh-dev-envs-quick-row",
+    "agy-ssh-dev-envs-select",
+    "agy-ssh-dev-envs-up-btn",
+    "refreshOpenSshDropdownSections(",
+    "enhanceOpenSshDropdown(",
     "Dev Envs",
     "Copy SSH",
     "Open URL",
@@ -338,13 +346,25 @@ test("live.js and live.css wire Dev Envs footer trigger, modal, actions, and cle
     "Destroy",
     "Sync SSH Config",
     "closeDevEnvsModal();",
+    "closeComposerEnvScopeMenu();",
     "ensureDevEnvsTrigger(",
   ]) {
     assert.ok(LIVE_SRC.includes(marker), `live.js missing UI hook: ${marker}`);
   }
 
+  assert.doesNotMatch(
+    LIVE_SRC,
+    /if \(needDropdown\)[\s\S]{0,400}ensureComposerEnvScopeTrigger\(\);/,
+    "popupInstantObserver must not inject composer env-scope pill"
+  );
+  assert.doesNotMatch(
+    LIVE_SRC,
+    /function ensureDevEnvsTrigger\(\)[\s\S]{0,400}ensureComposerEnvScopeTrigger\(\);/,
+    "ensureDevEnvsTrigger must not inject composer env-scope pill"
+  );
+
   for (const cssSelector of [
-    "#agy-dev-envs-trigger",
+    ".agy-ssh-dev-envs-section",
     "#agy-dev-envs-backdrop",
     "#agy-dev-envs-modal",
     ".agy-dev-envs-profiles-grid",
@@ -352,4 +372,157 @@ test("live.js and live.css wire Dev Envs footer trigger, modal, actions, and cle
   ]) {
     assert.ok(LIVE_CSS.includes(cssSelector), `live.css missing selector: ${cssSelector}`);
   }
+  assert.ok(!LIVE_CSS.includes("#agy-env-scope-trigger"), "live.css should not style removed composer pill");
+});
+
+test("enhanceOpenSshDropdown injects Dev Environments section into ssh-machine-switcher menu", () => {
+  function extractFunction(src, name) {
+    const start = src.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `missing function ${name}`);
+    let depth = 0;
+    for (let i = src.indexOf("{", start); i < src.length; i += 1) {
+      if (src[i] === "{") depth += 1;
+      else if (src[i] === "}" && --depth === 0) return src.slice(start, i + 1);
+    }
+    throw new Error(`unbalanced braces in ${name}`);
+  }
+
+  class FakeHTMLElement {
+    constructor(tag = "DIV", attrs = {}) {
+      this.tagName = tag.toUpperCase();
+      this.attrs = new Map(Object.entries(attrs));
+      this.children = [];
+      this.parentElement = null;
+      this.className = "";
+      this.textContent = "";
+      this.title = "";
+      this.value = "";
+      this.disabled = false;
+      this.isConnected = true;
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k) {
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    }
+    appendChild(child) {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+      this.isConnected = false;
+    }
+    addEventListener() {}
+    matches(sel) {
+      for (const raw of String(sel).split(",")) {
+        const p = raw.trim();
+        if (!p) continue;
+        if (p.startsWith(".") && this.className.split(/\s+/).includes(p.slice(1))) return true;
+        const mAttr = p.match(/^\[([^=\]]+)(?:=["']?([^"'\]]+)["']?)?\]$/);
+        if (mAttr) {
+          const [, k, v] = mAttr;
+          if (v === undefined ? this.attrs.has(k) : this.attrs.get(k) === v) return true;
+        }
+      }
+      return false;
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelector(sel) {
+      for (const child of this.children) {
+        if (child.matches(sel)) return child;
+        const nested = child.querySelector(sel);
+        if (nested) return nested;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      for (const child of this.children) {
+        if (child.matches(sel)) out.push(child);
+        out.push(...child.querySelectorAll(sel));
+      }
+      return out;
+    }
+  }
+
+  const root = new FakeHTMLElement("BODY");
+  const menu = new FakeHTMLElement("DIV", { role: "menu" });
+  const statusEl = new FakeHTMLElement("DIV", { "data-testid": "ssh-machine-switcher-status" });
+  const thisCompEl = new FakeHTMLElement("DIV", { "data-testid": "ssh-machine-switcher-this-computer" });
+  menu.appendChild(statusEl);
+  menu.appendChild(thisCompEl);
+  root.appendChild(menu);
+
+  const enhanceSrc = extractFunction(LIVE_SRC, "enhanceOpenSshDropdown");
+  const refreshSrc = extractFunction(LIVE_SRC, "refreshOpenSshDropdownSections");
+  const sandbox = {
+    HTMLElement: FakeHTMLElement,
+    document: {
+      createElement: (tag) => new FakeHTMLElement(tag),
+      querySelectorAll: (sel) => root.querySelectorAll(sel),
+    },
+    window: { open: () => {} },
+    setTimeout: () => 1,
+    DEV_ENVS_MODAL_BACKDROP_ID: "agy-dev-envs-backdrop",
+    MENU_ID: "agy-account-menu",
+    devEnvsInitialFetchStarted: true,
+    devEnvsState: {
+      loaded: true,
+      loading: false,
+      envs: [
+        {
+          id: "infra-1",
+          sshHost: "hw-env-infra-1",
+          repo: "infra",
+          intUrl: "https://infra-1.env.int.eli.gift/",
+        },
+      ],
+      profiles: [{ slug: "infra" }, { slug: "vibeos" }],
+    },
+    refreshDevEnvsState: () => Promise.resolve(),
+    copyTextToClipboard: () => Promise.resolve(),
+    destroyDevEnv: () => Promise.resolve(),
+    provisionDevEnv: () => Promise.resolve(),
+    openDevEnvsModal: () => {},
+    syncDevEnvsSshConfig: () => Promise.resolve(),
+  };
+
+  const api = vm.runInNewContext(
+    `${refreshSrc}\n${enhanceSrc}\n({ enhanceOpenSshDropdown, refreshOpenSshDropdownSections })`,
+    sandbox
+  );
+
+  api.enhanceOpenSshDropdown();
+  const injected = menu.querySelectorAll('[data-agy-ssh-dev-envs="1"]');
+  assert.equal(injected.length, 1, "should inject exactly one Dev Environments section inside [role=menu]");
+  const sec = injected[0];
+  assert.ok(sec.querySelector(".agy-ssh-dev-envs-copy"), "should render Copy SSH button");
+  assert.ok(sec.querySelector(".agy-ssh-dev-envs-action-mini"), "should render Open button");
+  assert.ok(sec.querySelector(".agy-ssh-dev-envs-destroy"), "should render Destroy button");
+  assert.ok(sec.querySelector(".agy-ssh-dev-envs-select"), "should render profile select");
+  assert.ok(sec.querySelector(".agy-ssh-dev-envs-up-btn"), "should render Up button");
+  assert.equal(sec.querySelectorAll(".agy-ssh-dev-envs-action").length, 2, "should render Manage... and Sync SSH");
+
+  // Re-running enhanceOpenSshDropdown must not duplicate the section.
+  api.enhanceOpenSshDropdown();
+  assert.equal(menu.querySelectorAll('[data-agy-ssh-dev-envs="1"]').length, 1);
+
+  // refreshOpenSshDropdownSections replaces the section in place.
+  sandbox.devEnvsState.envs = [];
+  api.refreshOpenSshDropdownSections();
+  assert.equal(menu.querySelectorAll('[data-agy-ssh-dev-envs="1"]').length, 1);
+  assert.ok(menu.querySelector(".agy-ssh-dev-envs-empty"), "refreshed section should reflect updated empty state");
 });

@@ -141,7 +141,7 @@ test("vibeos-mcp answers initialize, tools/list and tools/call over MCP", async 
     assert.equal(init.result.protocolVersion, "2024-11-05");
 
     const list = await handleRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(list.result.tools.length, 2 + 13);
+    assert.equal(list.result.tools.length, 2 + 16);
 
     const call = await handleRpcMessage({
       jsonrpc: "2.0",
@@ -179,7 +179,7 @@ test("vibeos-mcp HTTP transport serves the manifest, the MCP endpoint and OAuth"
     process.env.VIBEOS_BASE_URL = stub.baseUrl;
     process.env.VIBEOS_TOKEN = "test-token";
 
-    const server = createHttpServer({ port: 0, token: "owner-token" });
+    const server = createHttpServer({ port: 0, token: "owner-token", upstreams: [] });
     await server.start();
     const { port } = server.getState();
     const base = `http://127.0.0.1:${port}`;
@@ -212,7 +212,7 @@ test("vibeos-mcp HTTP transport serves the manifest, the MCP endpoint and OAuth"
         body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
       })
     ).json();
-    assert.equal(list.result.tools.length, 15);
+    assert.equal(list.result.tools.length, 2 + 16);
 
     // The OAuth discovery routes are there.
     const resource = await (await fetch(`${base}/.well-known/oauth-protected-resource`)).json();
@@ -244,7 +244,7 @@ test("vibeos-mcp completes full ChatGPT OAuth 2.1 PKCE S256 flow and connector c
     assert.equal(connectorCfg.mcpUrl, `${publicUrl}/mcp`);
     assert.equal(connectorCfg.connector.mcpServers.vibeos.url, `${publicUrl}/mcp`);
 
-    const server = createHttpServer({ port: 0, token: "owner-token", publicUrl });
+    const server = createHttpServer({ port: 0, token: "owner-token", publicUrl, upstreams: [] });
     await server.start();
     const { port } = server.getState();
     const base = `http://127.0.0.1:${port}`;
@@ -328,6 +328,95 @@ test("vibeos-mcp completes full ChatGPT OAuth 2.1 PKCE S256 flow and connector c
 
     await server.stop();
   } finally {
+    if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
+    else process.env.VIBEOS_BASE_URL = previousBase;
+    if (previousToken === undefined) delete process.env.VIBEOS_TOKEN;
+    else process.env.VIBEOS_TOKEN = previousToken;
+    await stub.close();
+  }
+});
+
+test("vibeos-mcp HTTP gateway federates stdio MCP upstreams and reports dashboard counts", async () => {
+  const stub = await startStubService();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibeos-fed-test-"));
+  const fakeUpstream = path.join(tmpDir, "fake-mcp.mjs");
+  fs.writeFileSync(
+    fakeUpstream,
+    `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "fake-suite", version: "1.0.0" } } }) + "\\n");
+  } else if (msg.method === "tools/list") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "fake_ping", description: "Ping fake suite", inputSchema: { type: "object", properties: {} } }] } }) + "\\n");
+  } else if (msg.method === "tools/call") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: JSON.stringify({ pong: true, echoed: msg.params.name, args: msg.params.arguments }) }], isError: false } }) + "\\n");
+  }
+});
+`,
+    "utf8"
+  );
+  const previousBase = process.env.VIBEOS_BASE_URL;
+  const previousToken = process.env.VIBEOS_TOKEN;
+  try {
+    process.env.VIBEOS_BASE_URL = stub.baseUrl;
+    process.env.VIBEOS_TOKEN = "test-token";
+
+    const server = createHttpServer({
+      port: 0,
+      token: "owner-token",
+      upstreams: [
+        { name: "fakesuite", command: process.execPath, args: [fakeUpstream] },
+        { name: "missing", command: path.join(tmpDir, "does-not-exist"), args: [] },
+      ],
+    });
+    await server.start();
+    const { port } = server.getState();
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { "Content-Type": "application/json", Authorization: "Bearer owner-token" };
+
+    const list = await (
+      await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      })
+    ).json();
+    assert.ok(list.result.tools.some((t) => t.name === "vm_create"));
+    assert.ok(list.result.tools.some((t) => t.name === "vibeos_quick_open"));
+    assert.ok(list.result.tools.some((t) => t.name === "fake_ping"));
+
+    const call = await (
+      await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "fake_ping", arguments: { hello: "world" } },
+        }),
+      })
+    ).json();
+    assert.equal(call.result.isError, false);
+    const body = JSON.parse(call.result.content[0].text);
+    assert.equal(body.pong, true);
+    assert.equal(body.echoed, "fake_ping");
+    assert.deepEqual(body.args, { hello: "world" });
+
+    const dash = await (await fetch(`${base}/dashboard?format=json`)).json();
+    assert.equal(dash.tools.federated_count, 1);
+    const fakeStatus = dash.upstreams.find((u) => u.name === "fakesuite");
+    const missingStatus = dash.upstreams.find((u) => u.name === "missing");
+    assert.equal(fakeStatus.ok, true);
+    assert.equal(fakeStatus.tool_count, 1);
+    assert.equal(missingStatus.ok, false);
+    assert.match(missingStatus.error, /missing/);
+
+    await server.stop();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
     if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
     else process.env.VIBEOS_BASE_URL = previousBase;
     if (previousToken === undefined) delete process.env.VIBEOS_TOKEN;

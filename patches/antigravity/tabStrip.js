@@ -670,6 +670,15 @@
     let lastSidebarDropEl = null;
     let lastSidebarDropPos = "";
     let tabRefsById = new Map();
+    let sidebarDomVersion = 0;
+    let lsConvVersion = 0;
+    let pendingOpsVersion = 0;
+    let lastSyncedPinnedOrderSig = "";
+    let lastSyncedPinnedOrderDomVer = -1;
+    let lastSyncedPinnedContainer = null;
+    let cachedDomTabs = null;
+    let cachedDomTabsKey = "";
+    let dragLayoutVersion = 0;
 
     function isHorizontalMode() {
       return Boolean(state.tabBarEnabled);
@@ -1011,6 +1020,7 @@
       const clean = String(title || "").replace(/\s+/g, " ").trim();
       if (!id || !clean) return;
       pendingRenames.set(id, { title: clean, expiresAt: Date.now() + PENDING_RENAME_TTL_MS });
+      pendingOpsVersion += 1;
     }
 
     function getPendingRename(convId) {
@@ -1081,6 +1091,7 @@
       const id = normalizeId(convId);
       if (!id) return;
       pendingRemovedTabs.set(id, { kind, expiresAt: Date.now() + PENDING_REMOVE_TTL_MS });
+      pendingOpsVersion += 1;
     }
 
     function getPendingRemoval(convId) {
@@ -1251,6 +1262,9 @@
       const listChanged = prevKey !== nextKey;
       if (listChanged) {
         lsConversations = nextList;
+        lsConvVersion += 1;
+      } else if (dirty) {
+        lsConvVersion += 1;
       }
       if (dirty) {
         persistTitleCache();
@@ -1313,7 +1327,7 @@
           clearBootRetryTimer();
         }
         if (changed) {
-          render();
+          scheduleImmediateRender();
         }
       });
     }
@@ -1452,7 +1466,7 @@
                 }
               } catch {}
             }
-            if ((dirty || listChanged) && mounted) render();
+            if ((dirty || listChanged) && mounted) scheduleImmediateRender();
           })
           .catch(() => {
             scheduleLsRetryBackoff();
@@ -1931,6 +1945,7 @@
     }
 
     function onWindowResize() {
+      dragLayoutVersion += 1;
       if (menuEl) closeContextMenu();
       if (typeof window.requestAnimationFrame === "function") {
         if (layoutRafId !== null && typeof window.cancelAnimationFrame === "function") {
@@ -2276,7 +2291,21 @@
     }
 
     function discoverTabsFromDom() {
-      const activeIds = new Set(parseConvIdsFromPathname(window.location?.pathname || ""));
+      const mmInfo = getEffectiveMultiMonitor();
+      const observerActive = Boolean(unsubBodyChildList || unsubBodyAttributes || observer);
+      const pathnameNow = window.location?.pathname || "";
+      const sharedRef = mmInfo.active && mmInfo.windowRole === "secondary" ? (sharedTabsSnapshot || null) : null;
+      const domCacheKey = observerActive
+        ? `${sidebarDomVersion}|${lsConvVersion}|${pendingOpsVersion}|${pathnameNow}|${mmInfo.active ? 1 : 0}|${mmInfo.windowRole}|${mmInfo.swapMonitors ? 1 : 0}|${sharedRef?.updatedAt || 0}`
+        : "";
+      if (observerActive && cachedDomTabs !== null && cachedDomTabsKey === domCacheKey) {
+        if (lastTitleFetchAt === 0 || Date.now() - lastTitleFetchAt >= TITLE_FETCH_INTERVAL_MS) {
+          maybeFetchConversations(cachedDomTabs);
+        }
+        return cachedDomTabs;
+      }
+
+      const activeIds = new Set(parseConvIdsFromPathname(pathnameNow));
       const lsById = new Map();
       for (const conv of lsConversations) {
         if (conv && conv.id) lsById.set(conv.id, conv);
@@ -2571,13 +2600,12 @@
         if (pid) knownPinnedTabs.set(pid, { ...pt, id: pid, pinned: true });
       }
       persistKnownPinnedTabs();
-      const mmInfo = getEffectiveMultiMonitor();
       if (mmInfo.active && mmInfo.windowRole === "secondary") {
         const shared = sharedTabsSnapshot || loadSharedTabs();
         if (shared && Array.isArray(shared.tabs) && (shared.tabs.length > 0 || localPinned.length === 0)) {
           const localById = new Map();
           for (const t of tabs) localById.set(normalizeId(t.id), t);
-          return shared.tabs.map((st) => {
+          const mergedShared = shared.tabs.map((st) => {
             const local = localById.get(st.id);
             const title =
               local && isRealTitle(local.title)
@@ -2595,7 +2623,16 @@
               folderPath: local?.folderPath || st.folderPath || "",
             };
           });
+          if (observerActive) {
+            cachedDomTabs = mergedShared;
+            cachedDomTabsKey = domCacheKey;
+          }
+          return mergedShared;
         }
+      }
+      if (observerActive) {
+        cachedDomTabs = localPinned;
+        cachedDomTabsKey = domCacheKey;
       }
       return localPinned;
     }
@@ -2926,6 +2963,16 @@
       const list = Array.isArray(orderedIds) ? orderedIds.map((x) => normalizeId(x)).filter(Boolean) : [];
       if (list.length === 0) return;
 
+      const inputOrderSig = list.join(",");
+      if (
+        inputOrderSig === lastSyncedPinnedOrderSig &&
+        sidebarDomVersion === lastSyncedPinnedOrderDomVer &&
+        lastSyncedPinnedContainer &&
+        lastSyncedPinnedContainer.isConnected !== false
+      ) {
+        return;
+      }
+
       function querySidebarRows() {
         const rowSelector =
           '[data-testid="conversation-row-sidebar"], [data-testid="conversation-list-row"]';
@@ -3074,16 +3121,26 @@
 
       // Use CSS flex order so React's DOM child list is never mutated.
       if (container.dataset) {
-        container.dataset.agyPinnedOrder = "1";
+        if (container.dataset.agyPinnedOrder !== "1") {
+          container.dataset.agyPinnedOrder = "1";
+        }
       } else if (typeof container.setAttribute === "function") {
-        container.setAttribute("data-agy-pinned-order", "1");
+        if (container.getAttribute?.("data-agy-pinned-order") !== "1") {
+          container.setAttribute("data-agy-pinned-order", "1");
+        }
       }
       for (const { id, item } of matching) {
         const orderVal = rankMap.get(id);
         if (item.style && orderVal !== undefined) {
-          item.style.order = String(orderVal);
+          const nextOrder = String(orderVal);
+          if (item.style.order !== nextOrder) {
+            item.style.order = nextOrder;
+          }
         }
       }
+      lastSyncedPinnedOrderSig = inputOrderSig;
+      lastSyncedPinnedOrderDomVer = sidebarDomVersion;
+      lastSyncedPinnedContainer = container;
     }
 
     function clearSidebarDropIndicators() {
@@ -3421,15 +3478,39 @@
         st.indicatorEl = null;
       };
 
-      const updateDropIndicator = (st, layoutRects, targetIndex, pointerPos) => {
-        const ind = ensureDropIndicator(st);
-        if (!ind || !st.parent) return;
+      const refreshDragLayoutCache = (st) => {
+        if (!st || !st.parent) return null;
         const parentRect = st.parent.getBoundingClientRect ? st.parent.getBoundingClientRect() : null;
         const parentStart = parentRect ? (st.vertical ? parentRect.top : parentRect.left) : 0;
         const parentScroll = st.vertical ? Number(st.parent.scrollTop) || 0 : Number(st.parent.scrollLeft) || 0;
+        const maxScroll = st.vertical
+          ? Math.max(0, (Number(st.parent.scrollHeight) || 0) - (Number(st.parent.clientHeight) || 0))
+          : Math.max(0, (Number(st.parent.scrollWidth) || 0) - (Number(st.parent.clientWidth) || 0));
+        const rects = measureSiblingLayoutRects(st.currentSibEls, st.parent, st.vertical);
+        st.cachedParentRect = parentRect;
+        st.cachedParentStart = parentStart;
+        st.cachedScrollPos = parentScroll;
+        st.cachedMaxScroll = maxScroll;
+        st.cachedLayoutRects = rects;
+        st.cachedLayoutVersion = dragLayoutVersion;
+        st.stripRect = rootEl?.getBoundingClientRect ? rootEl.getBoundingClientRect() : parentRect;
+        st.lastIndicatorOffset = null;
+        return rects;
+      };
+
+      const updateDropIndicator = (st, layoutRects, targetIndex, pointerPos) => {
+        const ind = ensureDropIndicator(st);
+        if (!ind || !st.parent) return;
+        const parentStart = Number.isFinite(st.cachedParentStart) ? st.cachedParentStart : 0;
+        const parentScroll = Number.isFinite(st.cachedScrollPos) ? st.cachedScrollPos : 0;
         const offset = computeDropIndicatorOffset(layoutRects, targetIndex, pointerPos, parentStart, parentScroll);
-        ind.style.transform = st.vertical ? `translate3d(0, ${offset}px, 0)` : `translate3d(${offset}px, 0, 0)`;
-        ind.dataset.visible = "1";
+        if (offset !== st.lastIndicatorOffset) {
+          st.lastIndicatorOffset = offset;
+          ind.style.transform = st.vertical ? `translate3d(0, ${offset}px, 0)` : `translate3d(${offset}px, 0, 0)`;
+        }
+        if (ind.dataset.visible !== "1") {
+          ind.dataset.visible = "1";
+        }
       };
 
       const restoreDomOrder = (st) => {
@@ -3444,13 +3525,20 @@
         st.currentSibEls = st.originalEls.slice();
         st.curIndex = st.initialIndex;
         st.targetIndex = st.initialIndex;
+        st.cachedLayoutRects = Array.isArray(st.originalLayoutRects)
+          ? st.originalLayoutRects.map((r) => ({ ...r }))
+          : null;
+        st.lastIndicatorOffset = null;
       };
 
       const moveTabDomToIndex = (st, targetIndex) => {
         if (!st || !st.parent) return false;
         const fromIdx = st.curIndex;
         if (targetIndex === fromIdx || targetIndex < 0 || targetIndex >= st.currentSibEls.length) return false;
-        const beforeRects = measureSiblingLayoutRects(st.currentSibEls, st.parent, st.vertical);
+        const beforeRects =
+          Array.isArray(st.cachedLayoutRects) && st.cachedLayoutRects.length === st.currentSibEls.length
+            ? st.cachedLayoutRects
+            : measureSiblingLayoutRects(st.currentSibEls, st.parent, st.vertical);
         const beforeStartByEl = new Map();
         for (let i = 0; i < st.currentSibEls.length; i += 1) {
           beforeStartByEl.set(st.currentSibEls[i], beforeRects[i].start);
@@ -3476,6 +3564,8 @@
         st.targetIndex = targetIndex;
 
         const afterRects = measureSiblingLayoutRects(st.currentSibEls, st.parent, st.vertical);
+        st.cachedLayoutRects = afterRects;
+        st.lastIndicatorOffset = null;
         const animated = [];
         for (let i = 0; i < st.currentSibEls.length; i += 1) {
           const sibEl = st.currentSibEls[i];
@@ -3614,21 +3704,24 @@
 
       const updateAutoScroll = (st, clientPos) => {
         if (!st || !st.parent || st.vertical) return;
-        const maxScroll = Math.max(0, (Number(st.parent.scrollWidth) || 0) - (Number(st.parent.clientWidth) || 0));
+        const maxScroll = Number.isFinite(st.cachedMaxScroll)
+          ? st.cachedMaxScroll
+          : Math.max(0, (Number(st.parent.scrollWidth) || 0) - (Number(st.parent.clientWidth) || 0));
         if (maxScroll <= 0) {
           stopAutoScroll(st);
           return;
         }
-        const parentRect = st.parent.getBoundingClientRect ? st.parent.getBoundingClientRect() : null;
+        const parentRect = st.cachedParentRect || (st.parent.getBoundingClientRect ? st.parent.getBoundingClientRect() : null);
         if (!parentRect || parentRect.width <= 0) {
           stopAutoScroll(st);
           return;
         }
         const edgeZone = 36;
+        const curScroll = Number.isFinite(st.cachedScrollPos) ? st.cachedScrollPos : Number(st.parent.scrollLeft) || 0;
         let dir = 0;
-        if (clientPos < parentRect.left + edgeZone && (st.parent.scrollLeft || 0) > 0) {
+        if (clientPos < parentRect.left + edgeZone && curScroll > 0) {
           dir = -1;
-        } else if (clientPos > parentRect.right - edgeZone && (st.parent.scrollLeft || 0) < maxScroll) {
+        } else if (clientPos > parentRect.right - edgeZone && curScroll < maxScroll) {
           dir = 1;
         }
         st.autoScrollDir = dir;
@@ -3642,13 +3735,26 @@
               st.autoScrollRaf = null;
               return;
             }
-            const nextScroll = Math.max(0, Math.min(maxScroll, (st.parent.scrollLeft || 0) + st.autoScrollDir * 10));
-            if (nextScroll === (st.parent.scrollLeft || 0)) {
+            const prevScroll = Number(st.parent.scrollLeft) || 0;
+            const nextScroll = Math.max(0, Math.min(maxScroll, prevScroll + st.autoScrollDir * 10));
+            if (nextScroll === prevScroll) {
               stopAutoScroll(st);
               return;
             }
+            const scrollDelta = nextScroll - prevScroll;
             st.parent.scrollLeft = nextScroll;
             savedScrollLeft = nextScroll;
+            st.cachedScrollPos = nextScroll;
+            if (Array.isArray(st.cachedLayoutRects)) {
+              for (let i = 0; i < st.cachedLayoutRects.length; i += 1) {
+                const r = st.cachedLayoutRects[i];
+                if (r) {
+                  r.start -= scrollDelta;
+                  r.center -= scrollDelta;
+                }
+              }
+            }
+            st.lastIndicatorOffset = null;
             updateScrollIndicators();
             if (st.lastPointerEvent) {
               applyInStripDragPosition(st, st.lastPointerEvent);
@@ -3661,7 +3767,10 @@
 
       const applyInStripDragPosition = (st, ev) => {
         const pointerPos = st.vertical ? ev.clientY : ev.clientX;
-        let layoutRects = measureSiblingLayoutRects(st.currentSibEls, st.parent, st.vertical);
+        let layoutRects =
+          Array.isArray(st.cachedLayoutRects) && st.cachedLayoutVersion === dragLayoutVersion
+            ? st.cachedLayoutRects
+            : refreshDragLayoutCache(st);
         const targetIndex = computeTabInsertionIndex(pointerPos, layoutRects, st.curIndex, {
           minIndex: st.minIndex,
           maxIndex: st.maxIndex,
@@ -3678,10 +3787,16 @@
         const axisDelta = desiredStart - draggedStart;
         const rawOrtho = st.vertical ? ev.clientX - st.startX : ev.clientY - st.startY;
         const orthoDrift = Math.max(-4, Math.min(4, rawOrtho * 0.2));
-        tabEl.style.transition = "none";
-        tabEl.style.transform = st.vertical
+        const nextTransform = st.vertical
           ? `translate3d(${orthoDrift}px, ${axisDelta}px, 0)`
           : `translate3d(${axisDelta}px, ${orthoDrift}px, 0)`;
+        if (tabEl.style.transition !== "none") {
+          tabEl.style.transition = "none";
+        }
+        if (st.lastDraggedTransform !== nextTransform) {
+          st.lastDraggedTransform = nextTransform;
+          tabEl.style.transform = nextTransform;
+        }
         updateDropIndicator(st, layoutRects, st.curIndex, pointerPos);
       };
 
@@ -3731,7 +3846,24 @@
           ptrState.minIndex = selfIsLilXan ? 0 : firstTabIsLilXan ? 1 : 0;
           ptrState.maxIndex = selfIsLilXan ? 0 : sibEls.length - 1;
           ptrState.grabOffset = (vertical ? ptrState.startY : ptrState.startX) - draggedStart;
-          ptrState.stripRect = rootEl ? rootEl.getBoundingClientRect() : ptrState.parent.getBoundingClientRect();
+          const parentRect = ptrState.parent.getBoundingClientRect ? ptrState.parent.getBoundingClientRect() : null;
+          ptrState.cachedParentRect = parentRect;
+          ptrState.cachedParentStart = parentRect ? (vertical ? parentRect.top : parentRect.left) : 0;
+          ptrState.cachedScrollPos = vertical ? Number(ptrState.parent.scrollTop) || 0 : Number(ptrState.parent.scrollLeft) || 0;
+          ptrState.cachedMaxScroll = vertical
+            ? Math.max(0, (Number(ptrState.parent.scrollHeight) || 0) - (Number(ptrState.parent.clientHeight) || 0))
+            : Math.max(0, (Number(ptrState.parent.scrollWidth) || 0) - (Number(ptrState.parent.clientWidth) || 0));
+          const initialLayoutRects = rects.map((r) => {
+            const start = vertical ? r.top : r.left;
+            const size = vertical ? r.height : r.width;
+            return { start, size, center: start + size * 0.5 };
+          });
+          ptrState.cachedLayoutRects = initialLayoutRects;
+          ptrState.originalLayoutRects = initialLayoutRects.map((r) => ({ ...r }));
+          ptrState.cachedLayoutVersion = dragLayoutVersion;
+          ptrState.lastIndicatorOffset = null;
+          ptrState.lastDraggedTransform = "";
+          ptrState.stripRect = rootEl ? rootEl.getBoundingClientRect() : parentRect;
           ptrState.splitZone = "";
           ptrState.crossMonitorTarget = null;
           ptrState.active = true;
@@ -6046,7 +6178,7 @@
       if (refreshTimer) return;
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
-        if (mounted) render();
+        if (mounted) scheduleImmediateRender();
       }, 320);
     }
 
@@ -6437,6 +6569,7 @@
             if (dataOverride && Array.isArray(dataOverride.tabs)) return;
             for (let i = 0; i < addedNodes.length; i += 1) {
               if (isRelevantSidebarTarget(addedNodes[i])) {
+                sidebarDomVersion += 1;
                 scheduleRefresh();
                 return;
               }
@@ -6451,6 +6584,7 @@
             if (dataOverride && Array.isArray(dataOverride.tabs)) return;
             for (let i = 0; i < mutations.length; i += 1) {
               if (isRelevantSidebarTarget(mutations[i]?.target)) {
+                sidebarDomVersion += 1;
                 scheduleRefresh();
                 return;
               }
@@ -6464,6 +6598,7 @@
           for (const m of mutations) {
             if (m.type !== "attributes") continue;
             if (isRelevantSidebarTarget(m.target)) {
+              sidebarDomVersion += 1;
               scheduleRefresh();
               return;
             }
@@ -6733,6 +6868,14 @@
       lastSidebarDropPos = "";
       spanMeasureAdjustments = 0;
       lastSpanAdjustSig = "";
+      sidebarDomVersion = 0;
+      lsConvVersion = 0;
+      pendingOpsVersion = 0;
+      lastSyncedPinnedOrderSig = "";
+      lastSyncedPinnedOrderDomVer = -1;
+      lastSyncedPinnedContainer = null;
+      cachedDomTabs = null;
+      cachedDomTabsKey = "";
       const docEl = document.documentElement;
       if (preserveLayout) {
         return;

@@ -19,6 +19,7 @@
  * message. It lives in a file with mode 0600.
  */
 
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -33,6 +34,273 @@ const SERVER_INFO = {
 };
 
 const PROTOCOL_VERSION = "2024-11-05";
+const DEFAULT_UPSTREAM_TIMEOUT_MS = 30000;
+const DEFAULT_UPSTREAM_CACHE_MS = 30000;
+
+const DEFAULT_FEDERATED_UPSTREAMS = [
+  {
+    name: "holywisp",
+    command: "/home/dev/.local/bin/holywisp-mcp",
+    args: [],
+  },
+  {
+    name: "stomp",
+    command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
+    args: ["/home/dev/src/agentic-patches/patches/stomp-mcp/server.mjs"],
+  },
+  {
+    name: "holt",
+    command: "/home/dev/.local/bin/holt-mcp",
+    args: [],
+  },
+  {
+    name: "idalib",
+    command: "/home/dev/.local/bin/idalib-mcp",
+    args: ["--stdio"],
+  },
+  {
+    name: "kali",
+    command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
+    args: ["/home/dev/src/agentic-patches/patches/kali-mcp/server.mjs"],
+  },
+  {
+    name: "host-desktop",
+    command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
+    args: ["/home/dev/src/agentic-patches/patches/host-desktop-mcp/server.mjs"],
+  },
+  {
+    name: "host-diag",
+    command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
+    args: ["/home/dev/src/agentic-patches/patches/host-diag-mcp/server.mjs"],
+  },
+  {
+    name: "electron-chat",
+    command: "/home/dev/.local/opt/node-v24.22.3-linux-x64/bin/node",
+    args: ["/home/dev/src/agentic-patches/patches/electron-chat-mcp/server.mjs"],
+  },
+];
+
+function resolveConfiguredUpstreams(options = {}) {
+  if (Array.isArray(options.upstreams)) return options.upstreams;
+  const raw = String(process.env.VIBEOS_MCP_UPSTREAMS || "").trim();
+  if (raw === "none" || raw === "off" || raw === "0") return [];
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return DEFAULT_FEDERATED_UPSTREAMS;
+}
+
+class StdioMcpUpstream {
+  constructor(cfg) {
+    this.name = String(cfg?.name || "upstream");
+    this.command = String(cfg?.command || "");
+    this.args = Array.isArray(cfg?.args) ? cfg.args.map(String) : [];
+    this.env = cfg?.env && typeof cfg.env === "object" ? cfg.env : {};
+    this.timeoutMs = Math.max(1000, Number(cfg?.timeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS));
+    this.cacheMs = Math.max(0, Number(cfg?.cacheMs ?? DEFAULT_UPSTREAM_CACHE_MS));
+    this.child = null;
+    this.rl = null;
+    this.initPromise = null;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.tools = [];
+    this.toolsFetchedAt = 0;
+    this.lastError = "";
+  }
+
+  _reset(errMsg) {
+    this.initPromise = null;
+    this.lastError = errMsg || "";
+    const pending = [...this.pending.values()];
+    this.pending.clear();
+    for (const p of pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error(errMsg || `${this.name} upstream disconnected`));
+    }
+    if (this.rl) {
+      try { this.rl.close(); } catch {}
+      this.rl = null;
+    }
+    if (this.child) {
+      try { this.child.kill("SIGTERM"); } catch {}
+      this.child = null;
+    }
+  }
+
+  async ensureStarted() {
+    if (this.child && !this.child.killed && this.initPromise) {
+      return this.initPromise;
+    }
+    if (!this.command || !fs.existsSync(this.command)) {
+      const msg = `upstream binary missing: ${this.command || "(empty)"}`;
+      this.lastError = msg;
+      throw new Error(msg);
+    }
+    this.initPromise = new Promise((resolve, reject) => {
+      let child;
+      try {
+        child = spawn(this.command, this.args, {
+          env: { ...process.env, ...this.env },
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+      } catch (err) {
+        const msg = String(err?.message || err);
+        this.lastError = msg;
+        this.initPromise = null;
+        reject(new Error(msg));
+        return;
+      }
+      this.child = child;
+      const rl = readline.createInterface({ input: child.stdout, terminal: false });
+      this.rl = rl;
+      child.stderr.on("data", () => {});
+      child.on("error", (err) => {
+        const msg = `${this.name} upstream error: ${String(err?.message || err)}`;
+        this._reset(msg);
+      });
+      child.on("exit", (code) => {
+        const msg = `${this.name} upstream exited (code ${code ?? "null"})`;
+        this._reset(msg);
+      });
+      rl.on("line", (line) => {
+        const trimmed = String(line || "").trim();
+        if (!trimmed || !trimmed.startsWith("{")) return;
+        let msg;
+        try { msg = JSON.parse(trimmed); } catch { return; }
+        if (msg && msg.id !== undefined && this.pending.has(msg.id)) {
+          const entry = this.pending.get(msg.id);
+          this.pending.delete(msg.id);
+          clearTimeout(entry.timer);
+          if (msg.error) {
+            entry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+          } else {
+            entry.resolve(msg.result);
+          }
+        }
+      });
+
+      this._sendRequest("initialize", {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: `${SERVER_INFO.name}-gateway`, version: SERVER_INFO.version },
+      })
+        .then(() => {
+          try {
+            child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`);
+          } catch {}
+          this.lastError = "";
+          resolve();
+        })
+        .catch((err) => {
+          const msg = `${this.name} initialize failed: ${String(err?.message || err)}`;
+          this._reset(msg);
+          reject(new Error(msg));
+        });
+    });
+    return this.initPromise;
+  }
+
+  _sendRequest(method, params) {
+    return new Promise((resolve, reject) => {
+      if (!this.child || !this.child.stdin || this.child.stdin.destroyed) {
+        reject(new Error(`${this.name} upstream not running`));
+        return;
+      }
+      const id = this.nextId++;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`${this.name} ${method} timed out after ${this.timeoutMs}ms`));
+      }, this.timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err);
+      }
+    });
+  }
+
+  async listTools(force = false) {
+    const now = Date.now();
+    if (!force && this.tools.length > 0 && now - this.toolsFetchedAt < this.cacheMs) {
+      return this.tools;
+    }
+    await this.ensureStarted();
+    const res = await this._sendRequest("tools/list", {});
+    this.tools = Array.isArray(res?.tools) ? res.tools : [];
+    this.toolsFetchedAt = Date.now();
+    this.lastError = "";
+    return this.tools;
+  }
+
+  async callTool(name, args) {
+    await this.ensureStarted();
+    return this._sendRequest("tools/call", { name, arguments: args || {} });
+  }
+
+  stop() {
+    this._reset("stopped");
+  }
+}
+
+export function createUpstreamFederation(configs = []) {
+  const upstreams = configs.map((c) => new StdioMcpUpstream(c));
+  const routeMap = new Map();
+
+  return {
+    upstreams,
+    async listAllTools(reservedNames = new Set(), force = false) {
+      routeMap.clear();
+      const merged = [];
+      const statuses = [];
+      await Promise.all(
+        upstreams.map(async (u) => {
+          try {
+            const tools = await u.listTools(force);
+            const entries = [];
+            for (const t of tools) {
+              if (!t || !t.name) continue;
+              const origName = String(t.name);
+              const exposedName =
+                reservedNames.has(origName) || routeMap.has(origName)
+                  ? `${u.name}_${origName}`
+                  : origName;
+              routeMap.set(exposedName, { upstream: u, origName });
+              entries.push({ ...t, name: exposedName });
+            }
+            merged.push(...entries);
+            statuses.push({ name: u.name, ok: true, tool_count: entries.length, error: "" });
+          } catch (err) {
+            statuses.push({
+              name: u.name,
+              ok: false,
+              tool_count: 0,
+              error: String(err?.message || err),
+            });
+          }
+        })
+      );
+      statuses.sort((a, b) => a.name.localeCompare(b.name));
+      return { tools: merged, statuses };
+    },
+    hasTool(name) {
+      return routeMap.has(String(name || ""));
+    },
+    async callTool(name, args) {
+      const target = routeMap.get(String(name || ""));
+      if (!target) throw new Error(`Unknown federated tool: ${name}`);
+      return target.upstream.callTool(target.origName, args);
+    },
+    stop() {
+      for (const u of upstreams) u.stop();
+    },
+  };
+}
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8798/v1";
 const DEFAULT_TOKEN_FILE = path.join(
@@ -410,6 +678,66 @@ export const SESSION_TOOL_DEFINITIONS = [
     description: "Check the vibeOS session service and the vibeBox daemon behind it.",
     inputSchema: { type: "object", properties: {} },
   },
+  {
+    name: "vibeos_quick_open",
+    description:
+      "Return an existing matching vibeOS session or create a new one in a single call. Avoids manual session_id juggling when reuse is true (the default).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        label: { type: "string", description: "Optional session label to match or assign." },
+        kind: { type: "string", description: "Session kind: vm or desktop. Defaults to vm when preset is set, otherwise desktop." },
+        preset: { type: "string", description: "Built-in VM preset name (msdos, winxp, win98) or snapshot path." },
+        reuse: { type: "boolean", description: "Reuse an existing matching session when available. Default true." },
+      },
+    },
+  },
+  {
+    name: "vibeos_batch_input",
+    description:
+      "Send a sequence of desktop input steps in one call via /v1/sessions/{id}/batch, automatically falling back to sequential /v1/sessions/{id}/input calls if /batch returns 404.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string", description: "The desktop session id." },
+        steps: {
+          type: "array",
+          description: "Ordered list of input steps to execute.",
+          items: {
+            type: "object",
+            properties: {
+              action: { type: "string", description: "Action: click, move, type, key, wheel, or wait." },
+              x: { type: "integer", description: "X coordinate for click and move." },
+              y: { type: "integer", description: "Y coordinate for click and move." },
+              text: { type: "string", description: "Text to type for type action." },
+              key: { type: "string", description: "Key chord for key action (for example ctrl+t)." },
+              value: { type: "string", description: "Alternative field for key or type value." },
+              button: { type: "integer", description: "Mouse button for click. Default 1." },
+              delay_ms: { type: "integer", description: "Optional delay in milliseconds after this step." },
+            },
+            required: ["action"],
+          },
+        },
+      },
+      required: ["session_id", "steps"],
+    },
+  },
+  {
+    name: "vibeos_env_job",
+    description:
+      "Submit a shell job to /v1/jobs with an optional environment id (env_id), working directory, timeout_ms, and optional wait: true to wait for completion and return the log.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "The shell command line to run." },
+        env_id: { type: "string", description: "Optional environment id to pass to /v1/jobs." },
+        cwd: { type: "string", description: "Optional working directory." },
+        timeout_ms: { type: "integer", description: "Optional timeout in milliseconds (default 300000 when waiting)." },
+        wait: { type: "boolean", description: "When true, wait for the job to finish and return its state, exit code and log." },
+      },
+      required: ["command"],
+    },
+  },
 ];
 
 /**
@@ -589,6 +917,144 @@ export async function callSessionTool(name, args = {}) {
       if (!res.ok) throw serviceError(res, "cancelling the job");
       return res.json;
     }
+    case "vibeos_quick_open": {
+      const label = a.label !== undefined && a.label !== null ? String(a.label).trim() : "";
+      const explicitKind = a.kind !== undefined && a.kind !== null ? String(a.kind).trim() : "";
+      const preset = a.preset !== undefined && a.preset !== null ? String(a.preset).trim() : "";
+      const reuse = a.reuse !== false;
+
+      if (reuse) {
+        const listRes = await serviceFetch("/sessions", { method: "GET" });
+        if (!listRes.ok) throw serviceError(listRes, "listing sessions for quick_open");
+        const sessions = Array.isArray(listRes.json?.sessions) ? listRes.json.sessions : [];
+        const match = sessions.find((s) => {
+          if (!s || typeof s !== "object") return false;
+          if (label && String(s.label || "") !== label) return false;
+          if (explicitKind && String(s.kind || "") !== explicitKind) return false;
+          if (preset && String(s.preset || "") !== preset) return false;
+          return true;
+        });
+        if (match) {
+          return { ...match, reused: true };
+        }
+      }
+
+      const kind = explicitKind || (preset ? "vm" : "desktop");
+      const body = { owner: OWNER_ID, kind };
+      if (label) body.label = label;
+      if (preset) body.preset = preset;
+      const createRes = await serviceFetch("/sessions", { method: "POST", body });
+      if (!createRes.ok) throw serviceError(createRes, "creating session for quick_open");
+      return { ...(createRes.json || {}), reused: false };
+    }
+    case "vibeos_batch_input": {
+      const id = requireString(a.session_id, "session_id");
+      if (!Array.isArray(a.steps) || a.steps.length === 0) {
+        throw new Error("steps must be a non-empty array");
+      }
+      const steps = a.steps;
+      const batchRes = await serviceFetch(`/sessions/${encodeURIComponent(id)}/batch`, {
+        method: "POST",
+        body: { owner: OWNER_ID, steps },
+      });
+      if (batchRes.ok) {
+        return batchRes.json;
+      }
+      if (batchRes.status !== 404) {
+        throw serviceError(batchRes, "sending batch input");
+      }
+
+      // Automatic sequential fallback to /v1/sessions/{id}/input when /batch is not available.
+      const results = [];
+      for (let i = 0; i < steps.length; i += 1) {
+        const step = steps[i] && typeof steps[i] === "object" ? steps[i] : {};
+        const action = String(step.action || "").trim();
+        if (!action) {
+          throw new Error(`step ${i} is missing action`);
+        }
+        const delayMs = step.delay_ms !== undefined ? Math.max(0, Number(step.delay_ms)) : 0;
+        if (action === "wait" || action === "delay" || action === "sleep") {
+          if (delayMs > 0) await sleep(delayMs);
+          results.push({ step: i, action, ok: true, delay_ms: delayMs });
+          continue;
+        }
+        const body = { action, owner: OWNER_ID };
+        if (step.value !== undefined) body.value = String(step.value);
+        else if (step.text !== undefined) body.value = String(step.text);
+        else if (step.key !== undefined) body.value = String(step.key);
+        if (step.x !== undefined) body.x = Number(step.x);
+        if (step.y !== undefined) body.y = Number(step.y);
+        if (step.button !== undefined) body.button = Number(step.button);
+        if (step.delta !== undefined) body.delta = Number(step.delta);
+
+        const stepRes = await serviceFetch(`/sessions/${encodeURIComponent(id)}/input`, {
+          method: "POST",
+          body,
+        });
+        if (!stepRes.ok) {
+          throw serviceError(stepRes, `sending batch input step ${i}`);
+        }
+        results.push({ step: i, action, ok: true, result: stepRes.json });
+        if (delayMs > 0) {
+          await sleep(delayMs);
+        }
+      }
+      return {
+        session_id: id,
+        fallback: true,
+        completed: results.length,
+        results,
+      };
+    }
+    case "vibeos_env_job": {
+      const body = { command: requireString(a.command, "command"), owner: OWNER_ID };
+      if (a.env_id !== undefined && a.env_id !== null && String(a.env_id).trim()) {
+        body.env_id = String(a.env_id).trim();
+      }
+      if (a.cwd !== undefined && a.cwd !== null && String(a.cwd).trim()) {
+        body.cwd = String(a.cwd).trim();
+      }
+      if (a.timeout_ms !== undefined && a.timeout_ms !== null) {
+        body.timeout_ms = Math.max(1, Number(a.timeout_ms));
+      }
+      const res = await serviceFetch("/jobs", { method: "POST", body });
+      if (!res.ok) throw serviceError(res, "queueing the env job");
+      const job = res.json;
+      if (!a.wait) {
+        return job;
+      }
+      const timeoutMs = Math.max(100, Number(a.timeout_ms ?? 300000));
+      const deadline = Date.now() + timeoutMs;
+      let state = job;
+      let finished = ["done", "failed", "cancelled"].includes(String(state?.state || ""));
+      while (!finished && Date.now() < deadline) {
+        const statusRes = await serviceFetch(`/jobs/${encodeURIComponent(job.job_id)}`, {
+          method: "GET",
+        });
+        if (!statusRes.ok) break;
+        state = statusRes.json;
+        if (["done", "failed", "cancelled"].includes(String(state?.state || ""))) {
+          finished = true;
+          break;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await sleep(Math.min(500, remaining));
+      }
+      const logRes = await serviceFetch(`/jobs/${encodeURIComponent(job.job_id)}/log`, {
+        method: "GET",
+        accept: "text/plain",
+      });
+      return {
+        job_id: job.job_id,
+        env_id: body.env_id ?? state?.env_id ?? job?.env_id ?? null,
+        state: state?.state ?? null,
+        exit_code: state?.exit_code ?? null,
+        elapsed_ms: state?.elapsed_ms ?? null,
+        timed_out: !finished,
+        log: logRes.text ?? "",
+      };
+    }
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
@@ -701,8 +1167,13 @@ export async function handleRpcMessage(msg, ctx = {}) {
 
   if (method === "tools/list") {
     try {
-      const tools = await buildToolDefinitions(ctx.fetchImpl);
-      return { jsonrpc: "2.0", id, result: { tools } };
+      const baseTools = await buildToolDefinitions(ctx.fetchImpl);
+      if (ctx.federation && typeof ctx.federation.listAllTools === "function") {
+        const reserved = new Set(baseTools.map((t) => t.name));
+        const { tools: fedTools } = await ctx.federation.listAllTools(reserved);
+        return { jsonrpc: "2.0", id, result: { tools: [...baseTools, ...fedTools] } };
+      }
+      return { jsonrpc: "2.0", id, result: { tools: baseTools } };
     } catch (err) {
       return {
         jsonrpc: "2.0",
@@ -719,6 +1190,28 @@ export async function handleRpcMessage(msg, ctx = {}) {
     const toolName = params?.name;
     const toolArgs = params?.arguments || {};
     try {
+      if (ctx.federation && typeof ctx.federation.hasTool === "function") {
+        if (!ctx.federation.hasTool(toolName)) {
+          const baseTools = await buildToolDefinitions(ctx.fetchImpl).catch(() => []);
+          const reserved = new Set(baseTools.map((t) => t.name));
+          if (!reserved.has(String(toolName || ""))) {
+            await ctx.federation.listAllTools(reserved);
+          }
+        }
+        if (ctx.federation.hasTool(toolName)) {
+          const fedResult = await ctx.federation.callTool(toolName, toolArgs);
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: Array.isArray(fedResult?.content)
+                ? fedResult.content
+                : formatResult(fedResult),
+              isError: Boolean(fedResult?.isError),
+            },
+          };
+        }
+      }
       const content = await executeVibeosTool(toolName, toolArgs, ctx);
       return { jsonrpc: "2.0", id, result: { content, isError: false } };
     } catch (err) {
@@ -873,6 +1366,263 @@ function escapeHtml(value) {
     .replace(/"/g, "&quot;");
 }
 
+async function buildDashboardSnapshot(base, tokenConfigured, federation = null) {
+  const [healthRes, sessionsRes, toolsRes] = await Promise.all([
+    serviceFetch("/health", { method: "GET" }),
+    serviceFetch("/sessions", { method: "GET" }),
+    serviceFetch("/tools", { method: "GET" }),
+  ]);
+
+  const health = healthRes.ok && healthRes.json
+    ? { ok: true, status: healthRes.status, ...healthRes.json }
+    : {
+        ok: false,
+        status: healthRes.status,
+        error:
+          (healthRes.json && healthRes.json.error && healthRes.json.error.message) ||
+          healthRes.error ||
+          `vibe-sess returned ${healthRes.status}`,
+      };
+
+  const sessions =
+    sessionsRes.ok && sessionsRes.json && Array.isArray(sessionsRes.json.sessions)
+      ? sessionsRes.json.sessions
+      : [];
+  const sessionsError =
+    sessionsRes.ok
+      ? null
+      : (sessionsRes.json && sessionsRes.json.error && sessionsRes.json.error.message) ||
+        sessionsRes.error ||
+        `vibe-sess returned ${sessionsRes.status}`;
+
+  const catalogueTools =
+    toolsRes.ok && toolsRes.json && Array.isArray(toolsRes.json.tools)
+      ? toolsRes.json.tools
+      : [];
+  const toolsError =
+    toolsRes.ok
+      ? null
+      : (toolsRes.json && toolsRes.json.error && toolsRes.json.error.message) ||
+        toolsRes.error ||
+        `vibe-sess returned ${toolsRes.status}`;
+
+  const catalogueCount = toolsRes.ok ? Number(toolsRes.json?.count ?? catalogueTools.length) : 0;
+  const helperCount = SESSION_TOOL_DEFINITIONS.length;
+  let upstreamStatuses = [
+    {
+      name: "vibe-sess",
+      ok: Boolean(health.ok && toolsRes.ok),
+      tool_count: catalogueCount + helperCount,
+      error: toolsError || (health.ok ? "" : health.error || ""),
+    },
+  ];
+  let federatedToolCount = 0;
+  if (federation && typeof federation.listAllTools === "function") {
+    const reserved = new Set([
+      ...catalogueTools.map((t) => t.name),
+      ...SESSION_TOOL_DEFINITIONS.map((t) => t.name),
+    ]);
+    const fed = await federation.listAllTools(reserved);
+    upstreamStatuses = [...upstreamStatuses, ...fed.statuses];
+    federatedToolCount = fed.tools.length;
+  }
+  const totalToolCount = catalogueCount + helperCount + federatedToolCount;
+
+  const mcpUrl = `${base}/mcp`;
+  const manifestUrl = `${base}/.well-known/mcp.json`;
+  const oauthDiscoveryUrl = `${base}/.well-known/oauth-authorization-server`;
+  const oauthProtectedResourceUrl = `${base}/.well-known/oauth-protected-resource`;
+
+  return {
+    ok: Boolean(health.ok),
+    generated_at: new Date().toISOString(),
+    server: {
+      name: SERVER_INFO.name,
+      version: SERVER_INFO.version,
+      base_url: resolveBaseUrl(),
+      token_configured: Boolean(tokenConfigured),
+    },
+    vibe_sess: health,
+    upstreams: upstreamStatuses,
+    sessions: {
+      count: sessions.length,
+      items: sessions,
+      error: sessionsError,
+    },
+    tools: {
+      total: totalToolCount,
+      catalogue_count: catalogueCount,
+      helper_count: helperCount,
+      federated_count: federatedToolCount,
+      source: toolsRes.ok ? String(toolsRes.json?.source || "") : "",
+      error: toolsError,
+    },
+    oauth: {
+      discovery_url: oauthDiscoveryUrl,
+      protected_resource_url: oauthProtectedResourceUrl,
+      authorization_endpoint: `${base}/oauth/authorize`,
+      token_endpoint: `${base}/oauth/token`,
+      registration_endpoint: `${base}/oauth/register`,
+    },
+    chatgpt_connector: {
+      mcp_url: mcpUrl,
+      manifest_url: manifestUrl,
+      oauth_discovery_url: oauthDiscoveryUrl,
+      instructions: [
+        "Open ChatGPT Settings -> Apps & Connectors -> Create Connector (Developer Mode).",
+        `Set the MCP Server URL to ${mcpUrl}.`,
+        `Choose OAuth authentication (ChatGPT discovers endpoints from ${oauthDiscoveryUrl}).`,
+        "When redirected to /oauth/authorize, enter the vibe-sess owner token from ~/.config/vibe-sess/token.",
+        "Start with vibeos_quick_open to reuse or launch a session in one call.",
+      ],
+    },
+  };
+}
+
+function renderDashboardHtml(snapshot) {
+  const healthBadge = snapshot.vibe_sess.ok
+    ? `<span class="badge ok">online</span>`
+    : `<span class="badge err">degraded</span>`;
+  const daemonOk = snapshot.vibe_sess?.daemon?.ok;
+  const daemonText =
+    daemonOk === true
+      ? `ok (${escapeHtml(snapshot.vibe_sess.daemon.socket || "connected")})`
+      : daemonOk === false
+        ? `offline (${escapeHtml(snapshot.vibe_sess.daemon.error || "unreachable")})`
+        : escapeHtml(snapshot.vibe_sess.error || "unknown");
+
+  const sessionRows = snapshot.sessions.items.length
+    ? snapshot.sessions.items
+        .map((s) => {
+          const id = escapeHtml(s.session_id || s.id || "");
+          const kind = escapeHtml(s.kind || "");
+          const label = escapeHtml(s.label || "-");
+          const preset = escapeHtml(s.preset || "-");
+          const owner = escapeHtml(s.owner || "-");
+          return `<tr><td><code>${id}</code></td><td>${kind}</td><td>${label}</td><td>${preset}</td><td>${owner}</td></tr>`;
+        })
+        .join("\n")
+    : `<tr><td colspan="5" class="muted">${
+        snapshot.sessions.error
+          ? escapeHtml(`Error loading sessions: ${snapshot.sessions.error}`)
+          : "No active sessions."
+      }</td></tr>`;
+
+  const upstreamRows = (Array.isArray(snapshot.upstreams) ? snapshot.upstreams : [])
+    .map((u) => {
+      const badge = u.ok
+        ? `<span class="badge ok">online</span>`
+        : `<span class="badge err">error</span>`;
+      const detail = u.error ? escapeHtml(u.error) : "-";
+      return `<tr><td><code>${escapeHtml(u.name)}</code></td><td>${badge}</td><td>${escapeHtml(u.tool_count)}</td><td class="muted">${detail}</td></tr>`;
+    })
+    .join("\n");
+
+  const stepsHtml = snapshot.chatgpt_connector.instructions
+    .map((line) => `<li>${escapeHtml(line)}</li>`)
+    .join("\n");
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>vibeos-mcp dashboard</title>
+<style>
+body { font-family: system-ui, sans-serif; background: #0c0908; color: #f3ece7; margin: 0; line-height: 1.5; }
+main { max-width: 56rem; margin: 2.5rem auto; padding: 0 1.5rem 3rem; }
+header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #2c2320; padding-bottom: .75rem; margin-bottom: 1.5rem; }
+h1 { font-size: 1.4rem; margin: 0; }
+h2 { font-size: 1.05rem; margin: 1.75rem 0 .6rem; color: #e2d5cc; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .9rem; }
+.card { background: #161110; border: 1px solid #2f2522; border-radius: 6px; padding: .9rem 1rem; }
+.label { font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: #a79990; }
+.value { font-size: 1.25rem; font-weight: 600; margin-top: .25rem; }
+.sub { font-size: .82rem; color: #a79990; margin-top: .2rem; word-break: break-all; }
+.badge { display: inline-block; padding: .15rem .5rem; border-radius: 999px; font-size: .8rem; font-weight: 600; }
+.badge.ok { background: #163522; color: #7ee2a8; }
+.badge.err { background: #3b1915; color: #ff9b8a; }
+table { width: 100%; border-collapse: collapse; background: #161110; border: 1px solid #2f2522; border-radius: 6px; overflow: hidden; }
+th, td { text-align: left; padding: .55rem .75rem; border-bottom: 1px solid #261e1b; font-size: .9rem; }
+th { color: #b5a69d; font-weight: 600; background: #1b1513; }
+code { background: #211a17; padding: .1rem .35rem; border-radius: 4px; font-size: .86rem; }
+.muted { color: #a79990; }
+ol { padding-left: 1.25rem; }
+li { margin-bottom: .35rem; }
+a { color: #f0b38e; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div>
+    <h1>vibeos-mcp dashboard ${healthBadge}</h1>
+    <div class="sub">v${escapeHtml(snapshot.server.version)} | vibe-sess: <code>${escapeHtml(snapshot.server.base_url)}</code></div>
+  </div>
+  <div class="sub"><a href="/dashboard?format=json">JSON view</a></div>
+</header>
+
+<section class="grid">
+  <div class="card">
+    <div class="label">vibe-sess Health</div>
+    <div class="value">${escapeHtml(snapshot.vibe_sess.status || (snapshot.vibe_sess.ok ? "ok" : "error"))}</div>
+    <div class="sub">Daemon: ${daemonText}</div>
+  </div>
+  <div class="card">
+    <div class="label">Active Sessions</div>
+    <div class="value">${escapeHtml(snapshot.sessions.count)}</div>
+    <div class="sub">Live from GET /v1/sessions</div>
+  </div>
+  <div class="card">
+    <div class="label">MCP Tools</div>
+    <div class="value">${escapeHtml(snapshot.tools.total)}</div>
+    <div class="sub">${escapeHtml(snapshot.tools.catalogue_count)} catalogue + ${escapeHtml(snapshot.tools.helper_count)} helpers</div>
+  </div>
+  <div class="card">
+    <div class="label">Uptime</div>
+    <div class="value">${snapshot.vibe_sess.uptime_secs !== undefined ? `${escapeHtml(snapshot.vibe_sess.uptime_secs)}s` : "-"}</div>
+    <div class="sub">vibe-sess ${escapeHtml(snapshot.vibe_sess.version || "-")}</div>
+  </div>
+</section>
+
+<h2>Federated Upstreams</h2>
+<table>
+  <thead>
+    <tr><th>Suite</th><th>Status</th><th>Tools</th><th>Notes</th></tr>
+  </thead>
+  <tbody>
+    ${upstreamRows}
+  </tbody>
+</table>
+
+<h2>Active Sessions</h2>
+<table>
+  <thead>
+    <tr><th>Session ID</th><th>Kind</th><th>Label</th><th>Preset</th><th>Owner</th></tr>
+  </thead>
+  <tbody>
+    ${sessionRows}
+  </tbody>
+</table>
+
+<h2>OAuth 2.1 Discovery and Endpoints</h2>
+<div class="card">
+  <div><strong>MCP Endpoint:</strong> <code>${escapeHtml(snapshot.chatgpt_connector.mcp_url)}</code></div>
+  <div><strong>Connector Manifest:</strong> <code>${escapeHtml(snapshot.chatgpt_connector.manifest_url)}</code></div>
+  <div><strong>OAuth Discovery URL:</strong> <code>${escapeHtml(snapshot.oauth.discovery_url)}</code></div>
+  <div><strong>Protected Resource Metadata:</strong> <code>${escapeHtml(snapshot.oauth.protected_resource_url)}</code></div>
+</div>
+
+<h2>ChatGPT Connector Setup</h2>
+<div class="card">
+  <ol>
+    ${stepsHtml}
+  </ol>
+</div>
+</main>
+</body>
+</html>`;
+}
+
 /**
  * The HTTP transport: the chatgpt.com path.
  */
@@ -882,6 +1632,7 @@ export function createHttpServer(options = {}) {
   const token = options.token || loadToken();
   const oauth = createOAuthState(token);
   const stateDir = options.stateDir || DEFAULT_STATE_DIR;
+  const federation = createUpstreamFederation(resolveConfiguredUpstreams(options));
   let server = null;
   let boundPort = port;
 
@@ -929,8 +1680,8 @@ export function createHttpServer(options = {}) {
             url: `${base}/mcp`,
           },
         },
-        name: "vibeOS",
-        description: "The vibeOS session service: vibeBox guests, desktop guests and devbox jobs.",
+        name: "holyWisp + vibeOS Suite",
+        description: "Unified remote MCP gateway for vida: vibeOS/vibeDOS/vibeBox guests, holyWisp ops and dev envs, STomp browser automation, Holt tools, IDA Pro headless, Kali recon, host desktop/diag, and electron-chat.",
         version: SERVER_INFO.version,
       });
     }
@@ -1163,7 +1914,7 @@ export function createHttpServer(options = {}) {
         } catch {
           return sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
         }
-        const resp = await handleRpcMessage(parsed, {});
+        const resp = await handleRpcMessage(parsed, { federation });
         if (!resp) {
           res.writeHead(202, { "Content-Type": "application/json" });
           res.end();
@@ -1179,6 +1930,20 @@ export function createHttpServer(options = {}) {
       return sendJson(res, 405, { error: "method_not_allowed" });
     }
 
+    // Live dashboard (HTML by default, JSON via ?format=json, /dashboard.json, or Accept: application/json).
+    if (method === "GET" && (pathname === "/dashboard" || pathname === "/dashboard.json")) {
+      const snapshot = await buildDashboardSnapshot(base, Boolean(token), federation);
+      const accept = String(req.headers.accept || "");
+      const wantsJson =
+        pathname === "/dashboard.json" ||
+        parsedUrl.searchParams.get("format") === "json" ||
+        (accept.includes("application/json") && !accept.includes("text/html"));
+      if (wantsJson) {
+        return sendJson(res, 200, snapshot, { "Cache-Control": "no-store" });
+      }
+      return sendText(res, 200, renderDashboardHtml(snapshot), "text/html; charset=utf-8");
+    }
+
     // A small status page, handy from a shell.
     return sendJson(res, 200, {
       ok: true,
@@ -1187,6 +1952,7 @@ export function createHttpServer(options = {}) {
       base_url: resolveBaseUrl(),
       token_configured: Boolean(token),
       state_dir: stateDir,
+      dashboard_url: `${base}/dashboard`,
     });
   }
 
@@ -1215,6 +1981,7 @@ export function createHttpServer(options = {}) {
       return this.getState();
     },
     async stop() {
+      federation.stop();
       if (server) {
         const srv = server;
         server = null;

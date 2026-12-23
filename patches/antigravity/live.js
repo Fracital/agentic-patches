@@ -67,7 +67,8 @@
     if (window.__agyDomBus && typeof window.__agyDomBus.subscribeChildList === "function") {
       return window.__agyDomBus;
     }
-    const IGNORE_SELECTOR = "#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host";
+    const IGNORE_SELECTOR =
+      "#agy-browser-tabstrip, #agy-account-menu, #agy-fx-bg-host, [data-agy-own='1'], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-appearance-panel, #agy-models-persona-panel, #agy-dev-envs-modal, #agy-dev-envs-backdrop, #agy-env-scope-menu, #agy-sidebar-profile-bar, [data-agy-effort-flyout='1'], [data-agy-provider-flyout], [data-agy-kali-base-flyout], [data-agy-minimax-usage='1'], [data-agy-debug-bar='1']";
     const ROUTE_CHANGE_EVENT = "agy:route-change";
     const FRAME_BUDGET_MS = 12;
     const queue = [];
@@ -84,7 +85,12 @@
     const isIgnoredNode = (node, extraSelector) => {
       if (!node || typeof node !== "object") return true;
       const el = node.nodeType === 1 ? node : node.parentElement || node.parentNode || null;
-      if (!el || typeof el.closest !== "function") return false;
+      if (!el) return false;
+      if (el.nodeType === 1) {
+        if (el.getAttribute?.("data-agy-own") === "1") return true;
+        if (typeof el.id === "string" && el.id.startsWith("agy-")) return true;
+      }
+      if (typeof el.closest !== "function") return false;
       try {
         if (el.closest(IGNORE_SELECTOR)) return true;
         if (extraSelector && el.closest(extraSelector)) return true;
@@ -93,6 +99,7 @@
     };
     const flush = () => {
       scheduled = false;
+      if (document.hidden) return;
       const start = nowFn();
       let ran = 0;
       while (queue.length > 0) {
@@ -131,6 +138,7 @@
               sawChar = true;
             }
           } else if (m.type === "childList" && childListSubs.size > 0 && m.addedNodes?.length > 0) {
+            if (m.target && isIgnoredNode(m.target)) continue;
             for (let j = 0; j < m.addedNodes.length; j += 1) {
               const n = m.addedNodes[j];
               if (n && !isIgnoredNode(n)) added.push(n);
@@ -262,6 +270,9 @@
   const DEV_ENVS_TRIGGER_ID = "agy-dev-envs-trigger";
   const DEV_ENVS_MODAL_BACKDROP_ID = "agy-dev-envs-backdrop";
   const DEV_ENVS_MODAL_ID = "agy-dev-envs-modal";
+  const ENV_SCOPE_STORAGE_KEY = "agy.convEnvScope.v1";
+  const ENV_SCOPE_TRIGGER_ID = "agy-env-scope-trigger";
+  const ENV_SCOPE_MENU_ID = "agy-env-scope-menu";
   const CHAT_NOTE_ID = "agy-chatbar-combined-note";
   const SETTINGS_TAB_ID = "agy-settings-tab-accounts";
   const ACCOUNTS_VIEW_ID = "agy-settings-accounts-view";
@@ -2795,7 +2806,10 @@
     return { parent: target.parentElement, settingsBtn, sshBtn, candidates };
   }
 
+  let cachedHiddenNativeSettingsBtn = null;
+
   function restoreHiddenNativeSidebarSettings() {
+    cachedHiddenNativeSettingsBtn = null;
     for (const el of document.querySelectorAll("[data-agy-hidden-native-settings='1']")) {
       el.removeAttribute("data-agy-hidden-native-settings");
     }
@@ -2811,8 +2825,16 @@
       return;
     }
     if (!forceScan && !settingsBtn) {
+      if (
+        cachedHiddenNativeSettingsBtn &&
+        cachedHiddenNativeSettingsBtn.isConnected &&
+        cachedHiddenNativeSettingsBtn.dataset?.agyHiddenNativeSettings === "1"
+      ) {
+        return;
+      }
       const existingHidden = document.querySelector("[data-agy-hidden-native-settings='1']");
       if (existingHidden && existingHidden.isConnected) {
+        cachedHiddenNativeSettingsBtn = existingHidden;
         return;
       }
     }
@@ -2830,7 +2852,10 @@
       }
     }
     for (const targetBtn of matches) {
-      targetBtn.dataset.agyHiddenNativeSettings = "1";
+      if (targetBtn.dataset.agyHiddenNativeSettings !== "1") {
+        targetBtn.dataset.agyHiddenNativeSettings = "1";
+      }
+      cachedHiddenNativeSettingsBtn = targetBtn;
       const parent = targetBtn.parentElement;
       if (
         parent &&
@@ -2839,7 +2864,9 @@
         !parent.querySelector(`#${SIDEBAR_PROFILE_BAR_ID}`) &&
         !/ssh:\s*\S+/i.test(String(parent.textContent || ""))
       ) {
-        parent.dataset.agyHiddenNativeSettingsWrap = "1";
+        if (parent.dataset.agyHiddenNativeSettingsWrap !== "1") {
+          parent.dataset.agyHiddenNativeSettingsWrap = "1";
+        }
       }
     }
   }
@@ -3015,9 +3042,11 @@
         devEnvsState.feedbackError = true;
       }
     } finally {
+      devEnvsInitialFetchStarted = true;
       devEnvsState.loading = false;
       updateDevEnvsTriggerBadge();
       renderDevEnvsModalBody();
+      refreshOpenSshDropdownSections();
     }
   }
 
@@ -3485,25 +3514,393 @@
     return btn;
   }
 
-  function ensureDevEnvsTrigger(target = null) {
-    const resolvedTarget = target || findMainSidebarFooterTarget();
-    if (!resolvedTarget || !resolvedTarget.parent) return;
-
-    let trigger = document.getElementById(DEV_ENVS_TRIGGER_ID);
-    const bar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
-    if (!trigger) {
-      trigger = buildDevEnvsTrigger();
+  function readEnvScopeMap() {
+    try {
+      const raw = window.localStorage?.getItem(ENV_SCOPE_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
     }
+  }
 
-    if (bar && bar.parentElement === resolvedTarget.parent) {
-      if (trigger.parentElement !== resolvedTarget.parent || trigger.nextElementSibling !== bar) {
-        resolvedTarget.parent.insertBefore(trigger, bar);
+  function getActiveEnvScope() {
+    const convId = (typeof getActiveConversationId === "function" ? getActiveConversationId() : "") || "__new__";
+    const map = readEnvScopeMap();
+    const val = map[convId];
+    return typeof val === "string" ? val : "";
+  }
+
+  function setActiveEnvScope(envId) {
+    const convId = (typeof getActiveConversationId === "function" ? getActiveConversationId() : "") || "__new__";
+    const map = readEnvScopeMap();
+    if (envId) map[convId] = String(envId);
+    else delete map[convId];
+    try {
+      window.localStorage?.setItem(ENV_SCOPE_STORAGE_KEY, JSON.stringify(map));
+    } catch {}
+    updateComposerEnvScopeTrigger();
+  }
+
+  let envScopeMenuCloseHandler = null;
+  let envScopeMenuKeyHandler = null;
+
+  function closeComposerEnvScopeMenu() {
+    const existing = document.getElementById(ENV_SCOPE_MENU_ID);
+    if (existing) existing.remove();
+    const trig = document.getElementById(ENV_SCOPE_TRIGGER_ID);
+    if (trig) trig.setAttribute("aria-expanded", "false");
+    if (envScopeMenuCloseHandler) {
+      document.removeEventListener("pointerdown", envScopeMenuCloseHandler, true);
+      document.removeEventListener("keydown", envScopeMenuKeyHandler, true);
+      envScopeMenuCloseHandler = null;
+      envScopeMenuKeyHandler = null;
+    }
+  }
+
+  let cachedModelSelectorTrigger = null;
+  let cachedEnvScopeTrigger = null;
+
+  function getCachedModelSelectorTrigger() {
+    if (cachedModelSelectorTrigger && cachedModelSelectorTrigger.isConnected) {
+      return cachedModelSelectorTrigger;
+    }
+    const found =
+      document.querySelector?.('button[data-testid="model-selector-trigger"]') ||
+      document
+        .querySelector?.('.surface-composer-card, [data-agy-role="composer"]')
+        ?.querySelector?.('button[aria-haspopup="listbox"], button[aria-haspopup="menu"]') ||
+      null;
+    cachedModelSelectorTrigger = found && found.isConnected ? found : null;
+    return cachedModelSelectorTrigger;
+  }
+
+  function updateComposerEnvScopeTrigger(triggerEl = null) {
+    const btn =
+      triggerEl ||
+      (cachedEnvScopeTrigger && cachedEnvScopeTrigger.isConnected
+        ? cachedEnvScopeTrigger
+        : document.getElementById(ENV_SCOPE_TRIGGER_ID));
+    if (!btn) return;
+    cachedEnvScopeTrigger = btn;
+    const scopeId = getActiveEnvScope();
+    const label = btn.querySelector(".agy-env-scope-label");
+    const nextText = scopeId || "Host";
+    if (label && label.textContent !== nextText) label.textContent = nextText;
+    const nextScope = scopeId || "host";
+    if (btn.dataset.envScope !== nextScope) btn.dataset.envScope = nextScope;
+    const nextTitle = scopeId
+      ? `Environment scope: ${scopeId} (hw-env-${scopeId})`
+      : "Environment scope: Host (devbox)";
+    if (btn.title !== nextTitle) btn.title = nextTitle;
+    if (btn.getAttribute("aria-label") !== nextTitle) btn.setAttribute("aria-label", nextTitle);
+  }
+
+  function openComposerEnvScopeMenu(anchorEl) {
+    if (!anchorEl) return;
+    if (document.getElementById(ENV_SCOPE_MENU_ID)) {
+      closeComposerEnvScopeMenu();
+      return;
+    }
+    const menu = document.createElement("div");
+    menu.id = ENV_SCOPE_MENU_ID;
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "Environment scope");
+    menu.setAttribute("data-agy-own", "1");
+    menu.setAttribute("data-testid", "agy-env-scope-menu");
+    menu.className = "agy-env-scope-menu agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md p-1 flex flex-col gap-px";
+
+    const currentScope = getActiveEnvScope();
+    const addItem = (text, subtext, selected, onClick) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.setAttribute("role", "menuitem");
+      item.className = "agy-env-scope-item" + (selected ? " is-active" : "");
+      const main = document.createElement("span");
+      main.className = "agy-env-scope-item-main";
+      main.textContent = text;
+      item.appendChild(main);
+      if (subtext) {
+        const sub = document.createElement("span");
+        sub.className = "agy-env-scope-item-sub";
+        sub.textContent = subtext;
+        item.appendChild(sub);
       }
-    } else if (trigger.parentElement !== resolvedTarget.parent) {
-      resolvedTarget.parent.appendChild(trigger);
+      item.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onClick();
+      });
+      menu.appendChild(item);
+    };
+
+    addItem("Host (devbox)", "local", !currentScope, () => {
+      setActiveEnvScope("");
+      closeComposerEnvScopeMenu();
+    });
+
+    const envs = Array.isArray(devEnvsState.envs) ? devEnvsState.envs : [];
+    for (const env of envs) {
+      const id = String(env?.id || "").trim();
+      if (!id) continue;
+      const repo = String(env?.repo || env?.preset || "").trim();
+      addItem(id, repo || env?.state || "env", currentScope === id, () => {
+        setActiveEnvScope(id);
+        closeComposerEnvScopeMenu();
+      });
     }
 
-    updateDevEnvsTriggerBadge(trigger);
+    const sep = document.createElement("div");
+    sep.className = "agy-env-scope-sep";
+    menu.appendChild(sep);
+
+    addItem("Manage / Provision envs...", `${envs.length} active`, false, () => {
+      closeComposerEnvScopeMenu();
+      openDevEnvsModal();
+    });
+
+    document.body.appendChild(menu);
+    const rect = anchorEl.getBoundingClientRect?.() || { left: 16, top: 200, bottom: 224, width: 80 };
+    const menuW = Math.max(210, menu.offsetWidth || 210);
+    const menuH = menu.offsetHeight || 160;
+    const left = Math.max(8, Math.min(rect.left, (window.innerWidth || 1280) - menuW - 8));
+    const top = rect.top > menuH + 16 ? rect.top - menuH - 6 : rect.bottom + 6;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${Math.max(8, top)}px`;
+    anchorEl.setAttribute("aria-expanded", "true");
+
+    envScopeMenuCloseHandler = (ev) => {
+      const t = ev?.target;
+      if (t && (menu.contains(t) || anchorEl.contains(t))) return;
+      closeComposerEnvScopeMenu();
+    };
+    envScopeMenuKeyHandler = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeComposerEnvScopeMenu();
+      }
+    };
+    document.addEventListener("pointerdown", envScopeMenuCloseHandler, true);
+    document.addEventListener("keydown", envScopeMenuKeyHandler, true);
+    if (!devEnvsInitialFetchStarted) {
+      devEnvsInitialFetchStarted = true;
+      void refreshDevEnvsState({ silent: true });
+    }
+  }
+
+  function ensureComposerEnvScopeTrigger() {
+    // Retired from the chat composer bar; Dev Environments live inside the SSH: devbox dropdown.
+    closeComposerEnvScopeMenu();
+    const stale =
+      cachedEnvScopeTrigger && cachedEnvScopeTrigger.isConnected
+        ? cachedEnvScopeTrigger
+        : document.getElementById(ENV_SCOPE_TRIGGER_ID);
+    if (stale) stale.remove();
+    cachedEnvScopeTrigger = null;
+  }
+
+  function refreshOpenSshDropdownSections() {
+    const existing = document.querySelectorAll?.('[data-agy-ssh-dev-envs="1"]');
+    if (!existing || existing.length === 0) return;
+    for (const sec of existing) sec.remove();
+    enhanceOpenSshDropdown();
+  }
+
+  function enhanceOpenSshDropdown() {
+    const anchors = document.querySelectorAll?.(
+      '[data-testid="ssh-machine-switcher-status"], [data-testid="ssh-machine-switcher-this-computer"], [data-testid="ssh-connect-host-option"], [data-testid="ssh-connect-host-group-label"]'
+    );
+    if (!anchors || anchors.length === 0) return;
+    const containers = new Set();
+    for (const anchor of anchors) {
+      if (!(anchor instanceof HTMLElement)) continue;
+      if (anchor.closest?.(`#${DEV_ENVS_MODAL_BACKDROP_ID}, #${MENU_ID}, [data-agy-ssh-dev-envs="1"]`)) continue;
+      const hostContainer =
+        anchor.closest?.(
+          '[role="menu"], [role="listbox"], .agy-overlay, [data-base-ui-portal] > div, [data-radix-popper-content-wrapper] > div'
+        ) ||
+        anchor.closest?.('[role="group"]')?.parentElement ||
+        anchor.parentElement;
+      if (hostContainer && hostContainer instanceof HTMLElement) {
+        containers.add(hostContainer);
+      }
+    }
+    if (containers.size === 0) return;
+
+    const envs = Array.isArray(devEnvsState.envs) ? devEnvsState.envs : [];
+    const profiles = Array.isArray(devEnvsState.profiles) ? devEnvsState.profiles : [];
+    if (!devEnvsState.loaded && !devEnvsState.loading) {
+      devEnvsInitialFetchStarted = true;
+      void refreshDevEnvsState({ silent: true });
+    }
+
+    const stopPopoverDismiss = (el) => {
+      for (const evtName of ["pointerdown", "mousedown", "click", "keydown"]) {
+        el.addEventListener(evtName, (ev) => {
+          ev.stopPropagation();
+        });
+      }
+    };
+
+    for (const targetContainer of containers) {
+      if (targetContainer.querySelector?.('[data-agy-ssh-dev-envs="1"]')) continue;
+
+      const sec = document.createElement("div");
+      sec.setAttribute("role", "group");
+      sec.setAttribute("data-agy-ssh-dev-envs", "1");
+      sec.setAttribute("data-agy-own", "1");
+      sec.className = "agy-ssh-dev-envs-section";
+      stopPopoverDismiss(sec);
+
+      const hdr = document.createElement("div");
+      hdr.setAttribute("data-testid", "ssh-connect-host-group-label");
+      hdr.className = "agy-ssh-dev-envs-header px-2 pb-1 text-sm font-medium text-muted-foreground";
+      hdr.textContent = `Dev Environments (${envs.length})`;
+      sec.appendChild(hdr);
+
+      if (envs.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agy-ssh-dev-envs-empty";
+        empty.textContent = devEnvsState.loading ? "Loading envs..." : "No active envs";
+        sec.appendChild(empty);
+      } else {
+        for (const env of envs) {
+          const id = String(env?.id || "").trim();
+          if (!id) continue;
+          const sshHost = String(env?.sshHost || `hw-env-${id}`);
+          const row = document.createElement("div");
+          row.className = "agy-ssh-dev-envs-row";
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "agy-ssh-dev-envs-copy";
+          copyBtn.textContent = `${sshHost}${env?.repo ? ` (${env.repo})` : ""}`;
+          copyBtn.title = `Copy: ssh ${sshHost}`;
+          copyBtn.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            void copyTextToClipboard(`ssh ${sshHost}`);
+            copyBtn.textContent = `Copied ssh ${sshHost}`;
+            setTimeout(() => {
+              if (copyBtn.isConnected) copyBtn.textContent = `${sshHost}${env?.repo ? ` (${env.repo})` : ""}`;
+            }, 1200);
+          });
+          row.appendChild(copyBtn);
+          if (env?.intUrl) {
+            const openBtn = document.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "agy-ssh-dev-envs-action-mini";
+            openBtn.textContent = "Open";
+            openBtn.title = String(env.intUrl);
+            openBtn.addEventListener("click", (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              window.open?.(String(env.intUrl), "_blank", "noopener,noreferrer");
+            });
+            row.appendChild(openBtn);
+          }
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "agy-ssh-dev-envs-destroy";
+          delBtn.textContent = "x";
+          delBtn.title = `Destroy ${id}`;
+          delBtn.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            void destroyDevEnv(id).then(() => refreshOpenSshDropdownSections());
+          });
+          row.appendChild(delBtn);
+          sec.appendChild(row);
+        }
+      }
+
+      const quickRow = document.createElement("div");
+      quickRow.className = "agy-ssh-dev-envs-quick-row";
+      const sel = document.createElement("select");
+      sel.className = "agy-ssh-dev-envs-select";
+      sel.setAttribute("aria-label", "Select profile to provision");
+      if (profiles.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = devEnvsState.loading ? "Loading..." : "No profiles";
+        sel.appendChild(opt);
+        sel.disabled = true;
+      } else {
+        for (const p of profiles) {
+          const slug = String(p?.slug || p?.name || p?.id || "").trim();
+          if (!slug) continue;
+          const opt = document.createElement("option");
+          opt.value = slug;
+          opt.textContent = slug;
+          sel.appendChild(opt);
+        }
+      }
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.className = "agy-ssh-dev-envs-up-btn";
+      upBtn.textContent = "Up";
+      upBtn.disabled = profiles.length === 0;
+      upBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const slug = String(sel.value || "").trim();
+        if (!slug) return;
+        upBtn.disabled = true;
+        upBtn.textContent = "...";
+        void provisionDevEnv(slug).finally(() => {
+          refreshOpenSshDropdownSections();
+        });
+      });
+      quickRow.appendChild(sel);
+      quickRow.appendChild(upBtn);
+      sec.appendChild(quickRow);
+
+      const actions = document.createElement("div");
+      actions.className = "agy-ssh-dev-envs-actions-inline";
+
+      const provBtn = document.createElement("button");
+      provBtn.type = "button";
+      provBtn.className = "agy-ssh-dev-envs-action";
+      provBtn.textContent = "Manage...";
+      provBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openDevEnvsModal();
+      });
+
+      const syncBtn = document.createElement("button");
+      syncBtn.type = "button";
+      syncBtn.className = "agy-ssh-dev-envs-action";
+      syncBtn.textContent = "Sync SSH";
+      syncBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        syncBtn.textContent = "Syncing...";
+        void syncDevEnvsSshConfig().finally(() => {
+          if (syncBtn.isConnected) syncBtn.textContent = "Synced";
+          setTimeout(() => {
+            if (syncBtn.isConnected) syncBtn.textContent = "Sync SSH";
+          }, 1200);
+        });
+      });
+
+      actions.appendChild(provBtn);
+      actions.appendChild(syncBtn);
+      sec.appendChild(actions);
+
+      targetContainer.appendChild(sec);
+    }
+  }
+
+  function ensureDevEnvsTrigger() {
+    // Standalone sidebar footer button and composer env-scope pill retired; Dev Envs live in SSH: devbox dropdown.
+    const stale = document.getElementById(DEV_ENVS_TRIGGER_ID);
+    if (stale) stale.remove();
+    const staleScope = document.getElementById(ENV_SCOPE_TRIGGER_ID);
+    if (staleScope) staleScope.remove();
+    const staleScopeMenu = document.getElementById(ENV_SCOPE_MENU_ID);
+    if (staleScopeMenu) staleScopeMenu.remove();
     if (!devEnvsInitialFetchStarted) {
       devEnvsInitialFetchStarted = true;
       void refreshDevEnvsState({ silent: true });
@@ -11465,11 +11862,7 @@ const OPENCODE_LOGO_SVG =
       composerTriggerWriteGen = writerState.writeGen;
     }
 
-    const modelBtn =
-      document.querySelector('button[data-testid="model-selector-trigger"]') ||
-      document
-        .querySelector('.surface-composer-card, [data-agy-role="composer"]')
-        ?.querySelector('button[aria-haspopup="listbox"], button[aria-haspopup="menu"]');
+    const modelBtn = getCachedModelSelectorTrigger();
     const curConvId = getActiveConversationId(modelBtn);
     if (isModEnabled("personaMod") && (!cachedPersonaState || typeof cachedPersonaState !== "object")) {
       const pinOnly = typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant(curConvId) : null;
@@ -12009,8 +12402,10 @@ const OPENCODE_LOGO_SVG =
       }
     } else if (modelBtn.dataset?.agyOrigTitle !== undefined) {
       if (modelBtn.dataset.agyOrigTitle) {
-        modelBtn.setAttribute?.("title", modelBtn.dataset.agyOrigTitle);
-      } else {
+        if (modelBtn.getAttribute?.("title") !== modelBtn.dataset.agyOrigTitle) {
+          modelBtn.setAttribute?.("title", modelBtn.dataset.agyOrigTitle);
+        }
+      } else if (modelBtn.hasAttribute?.("title")) {
         modelBtn.removeAttribute?.("title");
       }
       delete modelBtn.dataset.agyOrigTitle;
@@ -12076,8 +12471,10 @@ const OPENCODE_LOGO_SVG =
       }
       if (modelBtn.dataset?.agyOrigAriaLabel !== undefined) {
         if (modelBtn.dataset.agyOrigAriaLabel) {
-          modelBtn.setAttribute("aria-label", modelBtn.dataset.agyOrigAriaLabel);
-        } else {
+          if (modelBtn.getAttribute?.("aria-label") !== modelBtn.dataset.agyOrigAriaLabel) {
+            modelBtn.setAttribute("aria-label", modelBtn.dataset.agyOrigAriaLabel);
+          }
+        } else if (modelBtn.hasAttribute?.("aria-label")) {
           modelBtn.removeAttribute?.("aria-label");
         }
         delete modelBtn.dataset.agyOrigAriaLabel;
@@ -12242,7 +12639,11 @@ const OPENCODE_LOGO_SVG =
 
   function enhanceOpenModelDropdown(forceRefresh = false) {
     if (!isModEnabled("personaMod")) {
-      closeAllModelFlyouts();
+      if (activeKaliFlyout || activeEffortFlyout) closeAllModelFlyouts();
+      return;
+    }
+    if (!hasOpenModelSelector()) {
+      if (activeKaliFlyout || activeEffortFlyout) closeAllModelFlyouts();
       return;
     }
     const popoverSet = new Set();
@@ -23172,12 +23573,24 @@ html.agy-custom-theme-active .agy-btn-primary {
   if (typeof MutationObserver === "function" && document.body) {
     const MODEL_PICKER_SEL =
       '[data-testid="model-selector-scroll-container"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"]';
+    const SSH_MENU_SEL =
+      '[data-testid="ssh-machine-switcher-status"], [data-testid="ssh-machine-switcher-this-computer"], [data-testid="ssh-connect-host-option"], [data-testid="ssh-connect-host-group-label"]';
     const USAGE_PANEL_SEL = '[data-testid="model-quota-panel"]';
     const SETTINGS_SEL = '[data-testid="settings-sidebar"], [role="dialog"]';
+    const OWN_POPUP_ROOT_SEL =
+      '[data-agy-own="1"], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-appearance-panel, #agy-models-persona-panel, #agy-account-menu, #agy-browser-tabstrip, #agy-dev-envs-modal, #agy-dev-envs-backdrop, #agy-env-scope-menu';
+    const STREAMING_CONTENT_SEL = ".prose, .markdown, article";
+    const isOwnPopupNode = (node) => {
+      if (!node || node.nodeType !== 1) return false;
+      if (typeof node.id === "string" && node.id.startsWith("agy-")) return true;
+      if (node.getAttribute?.("data-agy-own") === "1") return true;
+      return Boolean(node.closest?.(OWN_POPUP_ROOT_SEL));
+    };
     const pendingInstant = { timer: null, dropdown: false, usage: false, settings: false };
     popupInstantObserver = new MutationObserver((mutations) => {
       if (document.hidden || instantSyncRunning) return;
       let needDropdown = false;
+      let needSshMenu = false;
       let needUsage = false;
       let needSettings = false;
       let needCloseFlyouts = false;
@@ -23190,7 +23603,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (flyoutOpen && !needCloseFlyouts && m.removedNodes && m.removedNodes.length > 0) {
           for (const node of m.removedNodes) {
             if (!node || node.nodeType !== 1) continue;
-            if (node.matches?.(MODEL_PICKER_SEL) || node.querySelector?.(MODEL_PICKER_SEL)) {
+            if (node.matches?.(MODEL_PICKER_SEL) || (node.firstElementChild && node.querySelector?.(MODEL_PICKER_SEL))) {
               if (!document.querySelector?.(MODEL_PICKER_SEL)) {
                 needCloseFlyouts = true;
                 break;
@@ -23198,23 +23611,41 @@ html.agy-custom-theme-active .agy-btn-primary {
             }
           }
         }
+        if (!m.addedNodes || m.addedNodes.length === 0) continue;
+        const targetEl = m.target && m.target.nodeType === 1 ? m.target : m.target?.parentElement || null;
+        if (targetEl) {
+          if (isOwnPopupNode(targetEl)) continue;
+          if (targetEl.closest?.(STREAMING_CONTENT_SEL)) continue;
+        }
         for (const node of m.addedNodes) {
           if (!node || node.nodeType !== 1) continue;
-          const isOwn =
-            (typeof node.id === "string" && node.id.startsWith("agy-")) ||
-            node.getAttribute?.("data-agy-own") === "1" ||
-            node.closest?.('[data-agy-own="1"], #agy-settings-accounts-view, #agy-settings-mods-view, #agy-settings-multimonitor-view, #agy-appearance-panel, #agy-models-persona-panel');
-          if (!needDropdown && (node.matches?.(MODEL_PICKER_SEL) || node.querySelector?.(MODEL_PICKER_SEL))) {
+          if (isOwnPopupNode(node)) continue;
+          if (node.matches?.(STREAMING_CONTENT_SEL)) continue;
+          const hasKids = Boolean(node.firstElementChild);
+          if (!needDropdown && (node.matches?.(MODEL_PICKER_SEL) || (hasKids && node.querySelector?.(MODEL_PICKER_SEL)))) {
             needDropdown = true;
           }
-          if (!needUsage && (node.matches?.(USAGE_PANEL_SEL) || node.querySelector?.(USAGE_PANEL_SEL))) {
+          if (!needSshMenu && !needDropdown) {
+            const sshMenuCandidate = node.matches?.(SSH_MENU_SEL)
+              ? node
+              : hasKids
+                ? node.querySelector?.(SSH_MENU_SEL)
+                : null;
+            if (
+              sshMenuCandidate &&
+              !isOwnPopupNode(sshMenuCandidate) &&
+              !sshMenuCandidate.matches?.(MODEL_PICKER_SEL)
+            ) {
+              needSshMenu = true;
+            }
+          }
+          if (!needUsage && (node.matches?.(USAGE_PANEL_SEL) || (hasKids && node.querySelector?.(USAGE_PANEL_SEL)))) {
             needUsage = true;
           }
           if (
             !needSettings &&
-            !isOwn &&
             (node.matches?.(SETTINGS_SEL) ||
-              node.querySelector?.(SETTINGS_SEL) ||
+              (hasKids && node.querySelector?.(SETTINGS_SEL)) ||
               node.closest?.('[data-testid="settings-sidebar"], [role="dialog"]'))
           ) {
             needSettings = true;
@@ -23224,7 +23655,7 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (needDropdown && needUsage && needSettings) break;
       }
       if (needSettings && !document.querySelector?.(SETTINGS_SEL)) needSettings = false;
-      if (!needDropdown && !needUsage && !needSettings && !needCloseFlyouts) return;
+      if (!needDropdown && !needSshMenu && !needUsage && !needSettings && !needCloseFlyouts) return;
       if (needCloseFlyouts) {
         // Closing must not lag behind the picker being removed.
         try {
@@ -23237,7 +23668,16 @@ html.agy-custom-theme-active .agy-btn-primary {
         instantSyncRunning = true;
         try {
           enhanceOpenModelDropdown();
+          enhanceOpenSshDropdown();
           syncComposerModelTriggerLabel();
+        } catch {} finally {
+          instantSyncRunning = false;
+        }
+      }
+      if (needSshMenu && !needDropdown) {
+        instantSyncRunning = true;
+        try {
+          enhanceOpenSshDropdown();
         } catch {} finally {
           instantSyncRunning = false;
         }
@@ -23329,7 +23769,21 @@ html.agy-custom-theme-active .agy-btn-primary {
     });
   }
 
+  const cachedNativeSidebarButtons = typeof WeakMap === "function" ? new WeakMap() : null;
+
+  function isNativeSshSidebarButton(el) {
+    if (el.dataset?.agyRole === "ssh-pill") return true;
+    const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+    return /^ssh:\s*\S+/i.test(txt) && txt.length <= 48;
+  }
+
   function findNativeSidebarButton(matchFn) {
+    if (cachedNativeSidebarButtons && typeof matchFn === "function") {
+      const cached = cachedNativeSidebarButtons.get(matchFn);
+      if (cached && cached.isConnected && matchFn(cached)) {
+        return cached;
+      }
+    }
     const candidates = document.querySelectorAll("button, a, [role='button']");
     for (const el of candidates) {
       if (!(el instanceof HTMLElement)) continue;
@@ -23340,25 +23794,28 @@ html.agy-custom-theme-active .agy-btn-primary {
       ) {
         continue;
       }
-      if (matchFn(el)) return el;
+      if (matchFn(el)) {
+        if (cachedNativeSidebarButtons && typeof matchFn === "function") {
+          cachedNativeSidebarButtons.set(matchFn, el);
+        }
+        return el;
+      }
     }
     return null;
   }
 
   function clickNativeSettingsButton() {
     const btn =
-      document.querySelector("[data-agy-hidden-native-settings='1']") ||
+      (cachedHiddenNativeSettingsBtn && cachedHiddenNativeSettingsBtn.isConnected
+        ? cachedHiddenNativeSettingsBtn
+        : document.querySelector("[data-agy-hidden-native-settings='1']")) ||
       findNativeSidebarButton(isNativeSidebarSettingsButton);
     if (btn) btn.click();
     return Boolean(btn);
   }
 
   function clickNativeSshButton() {
-    const btn = findNativeSidebarButton((el) => {
-      if (el.dataset?.agyRole === "ssh-pill") return true;
-      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
-      return /^ssh:\s*\S+/i.test(txt) && txt.length <= 48;
-    });
+    const btn = findNativeSidebarButton(isNativeSshSidebarButton);
     if (btn) btn.click();
     return Boolean(btn);
   }
@@ -24403,9 +24860,12 @@ html.agy-custom-theme-active .agy-btn-primary {
     restoreHiddenNativeSidebarSettings();
     closeAppearanceModal();
     closeDevEnvsModal();
+    closeComposerEnvScopeMenu();
     for (const id of [
       MENU_ID,
       SIDEBAR_PROFILE_BAR_ID,
+      ENV_SCOPE_TRIGGER_ID,
+      ENV_SCOPE_MENU_ID,
       DEV_ENVS_TRIGGER_ID,
       DEV_ENVS_MODAL_BACKDROP_ID,
       DEV_ENVS_MODAL_ID,

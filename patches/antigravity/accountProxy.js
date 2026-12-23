@@ -152,6 +152,25 @@ const PROFILE_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const HOLYWISP_BIN = "/home/dev/.local/bin/holywisp";
 const HOLYWISP_SSH_CONFIG_PATH = "/home/dev/.ssh/config.d/20-holywisp-envs.conf";
 const HOLYWISP_SLUG_RE = /^[a-zA-Z0-9._-]+$/;
+const HOLYWISP_ENVS_CACHE_TTL_MS = 5_000;
+const PROVIDERS_STATE_CACHE_TTL_MS = 2_000;
+const PERSONA_STATE_CACHE_TTL_MS = 1_500;
+
+function computeWeakEtag(prefix, revKey, buf) {
+  const hash = crypto.createHash("sha1").update(buf).digest("hex").slice(0, 10);
+  return `W/"${prefix}-${revKey}-${buf.length}-${hash}"`;
+}
+
+function matchesIfNoneMatch(req, etag) {
+  if (!req || !req.headers || !etag) return false;
+  const raw = req.headers["if-none-match"] || req.headers["If-None-Match"];
+  if (!raw || typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (trimmed === "*") return true;
+  const norm = (s) => s.trim().replace(/^W\//i, "");
+  const target = norm(etag);
+  return trimmed.split(",").some((part) => norm(part) === target);
+}
 
 function isValidHolywispSlug(value) {
   return (
@@ -3357,6 +3376,14 @@ class AccountProxyManager {
     this.debugErrorSeq = 0;
     this.syncHub = null;
     this.pinnedOrchestratorModels = new Map();
+    this._agenticConfigCache = null;
+    this._agenticConfigRev = 0;
+    this._lastRouteRev = 0;
+    this._providersStateCache = null;
+    this._personaStateCache = new Map();
+    this._holywispEnvsCache = null;
+    this._holywispEnvsInFlight = null;
+    this._holywispEnvsGen = 0;
 
     this.loadProxyState();
   }
@@ -3447,8 +3474,23 @@ class AccountProxyManager {
     this.availableModelsInFlightMeta = null;
   }
 
+  invalidateResponseCaches() {
+    this._agenticConfigRev = (this._agenticConfigRev || 0) + 1;
+    this._providersStateCache = null;
+    if (this._personaStateCache && typeof this._personaStateCache.clear === "function") {
+      this._personaStateCache.clear();
+    }
+  }
+
+  invalidateHolywispEnvsCache() {
+    this._holywispEnvsGen = (this._holywispEnvsGen || 0) + 1;
+    this._holywispEnvsCache = null;
+    this._holywispEnvsInFlight = null;
+  }
+
   emitStateChange(returnSnapshot = false) {
     this.statusSeq = (this.statusSeq || 0) + 1;
+    this.invalidateResponseCaches();
     if (this.listeners.size === 0 && !returnSnapshot) {
       return null;
     }
@@ -4356,7 +4398,19 @@ class AccountProxyManager {
   }
 
   getAgenticConfig() {
-    const saved = readJsonSafe(getAgenticConfigFile(), {});
+    const cfgPath = getAgenticConfigFile();
+    let cfgKey = `${cfgPath}:missing`;
+    let st = null;
+    try {
+      st = fs.statSync(cfgPath);
+      if (st.isFile()) {
+        cfgKey = `${cfgPath}:${st.mtimeMs}:${st.size}`;
+      }
+    } catch {}
+    if (this._agenticConfigCache && this._agenticConfigCache.key === cfgKey) {
+      return this._agenticConfigCache.value;
+    }
+    const saved = st && st.isFile() ? readJsonSafe(cfgPath, {}) : {};
     let accountMode = saved?.accountMode;
     if (!accountMode) {
       try {
@@ -4369,7 +4423,7 @@ class AccountProxyManager {
         accountMode = "unconfigured";
       }
     }
-    return {
+    const normalized = {
       ...DEFAULT_AGENTIC_CONFIG,
       ...(saved && typeof saved === "object" ? saved : {}),
       accountMode,
@@ -4403,6 +4457,8 @@ class AccountProxyManager {
         freebuffTransport: freebuffProvider.normalizeFreebuffTransport(saved?.personaMod?.freebuffTransport),
       },
     };
+    this._agenticConfigCache = { key: cfgKey, value: normalized };
+    return normalized;
   }
 
   saveAgenticConfig(partial = {}) {
@@ -4563,7 +4619,9 @@ class AccountProxyManager {
     if ((cur?.mods?.neonModelLock !== false) !== (next?.mods?.neonModelLock !== false)) {
       this.invalidateAvailableModelsCache();
     }
+    this._agenticConfigCache = null;
     writeJsonAtomic(getAgenticConfigFile(), next, 0o600);
+    this.invalidateResponseCaches();
     this.scheduleRemoteSyncTimer();
     this.emitStateChange();
     return next;
@@ -7472,6 +7530,12 @@ class AccountProxyManager {
       "Access-Control-Allow-Headers": "Content-Type, Authorization",
     };
     const sendJson = (status, payload) => {
+      if (req.method === "POST" && status >= 200 && status < 300) {
+        this._providersStateCache = null;
+        if (this._personaStateCache && typeof this._personaStateCache.clear === "function") {
+          this._personaStateCache.clear();
+        }
+      }
       res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
       res.end(JSON.stringify(payload));
     };
@@ -7608,6 +7672,26 @@ class AccountProxyManager {
         return;
       }
       if (earlyPath === "/_agy/providers/state" && req.method === "GET") {
+        const revKey = `${this.statusSeq || 0}:${personaModGeneration}:${this._agenticConfigRev || 0}`;
+        const nowMs = Date.now();
+        const cached = this._providersStateCache;
+        const ttlMs = typeof this.providersStateCacheTtlMs === "number" ? this.providersStateCacheTtlMs : PROVIDERS_STATE_CACHE_TTL_MS;
+        if (cached && cached.revKey === revKey && nowMs - cached.atMs < ttlMs) {
+          if (matchesIfNoneMatch(req, cached.etag)) {
+            res.writeHead(304, { ETag: cached.etag, "X-Agy-Cache": "HIT", ...corsHeaders });
+            res.end();
+            return;
+          }
+          res.writeHead(200, {
+            "Content-Type": "application/json",
+            "Content-Length": String(cached.buf.length),
+            ETag: cached.etag,
+            "X-Agy-Cache": "HIT",
+            ...corsHeaders,
+          });
+          res.end(cached.buf);
+          return;
+        }
         if (typeof personaMod.getCachedLiveOpencodeZenModelIds === "function") {
           if (!personaMod.getCachedLiveOpencodeZenModelIds()) {
             let timer;
@@ -7640,7 +7724,24 @@ class AccountProxyManager {
             if (timer) clearTimeout(timer);
           }
         }
-        sendJson(200, this.buildProvidersStatePayload());
+        const payload = this.buildProvidersStatePayload();
+        const buf = Buffer.from(JSON.stringify(payload), "utf8");
+        const freshRevKey = `${this.statusSeq || 0}:${personaModGeneration}:${this._agenticConfigRev || 0}`;
+        const etag = computeWeakEtag("providers", freshRevKey, buf);
+        this._providersStateCache = { revKey: freshRevKey, etag, buf, atMs: Date.now() };
+        if (matchesIfNoneMatch(req, etag)) {
+          res.writeHead(304, { ETag: etag, "X-Agy-Cache": "MISS", ...corsHeaders });
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Content-Length": String(buf.length),
+          ETag: etag,
+          "X-Agy-Cache": "MISS",
+          ...corsHeaders,
+        });
+        res.end(buf);
         return;
       }
       if (earlyPath === "/_agy/providers/claude/accounts/import-cli" && req.method === "POST") {
@@ -8037,10 +8138,14 @@ class AccountProxyManager {
       "Access-Control-Allow-Headers": "Content-Type, Authorization",
     };
     const sendJson = (status, payload) => {
+      if (req.method === "POST" && status >= 200 && status < 300) {
+        if (this._personaStateCache && typeof this._personaStateCache.clear === "function") {
+          this._personaStateCache.clear();
+        }
+      }
       res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
       res.end(JSON.stringify(payload));
     };
-
     if (req.method === "OPTIONS") {
       res.writeHead(204, corsHeaders);
       res.end();
@@ -8121,6 +8226,10 @@ class AccountProxyManager {
     if (this.lastRoutes.size > 200) {
       const oldestKey = this.lastRoutes.keys().next().value;
       if (oldestKey !== undefined) this.lastRoutes.delete(oldestKey);
+    }
+    this._lastRouteRev = (this._lastRouteRev || 0) + 1;
+    if (this._personaStateCache && typeof this._personaStateCache.clear === "function") {
+      this._personaStateCache.clear();
     }
   }
 
@@ -8397,10 +8506,14 @@ class AccountProxyManager {
       "Access-Control-Allow-Headers": "Content-Type, Authorization",
     };
     const sendJson = (status, payload) => {
+      if (req.method === "POST" && status >= 200 && status < 300) {
+        if (this._personaStateCache && typeof this._personaStateCache.clear === "function") {
+          this._personaStateCache.clear();
+        }
+      }
       res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
       res.end(JSON.stringify(payload));
     };
-
     if (req.method === "OPTIONS") {
       res.writeHead(204, corsHeaders);
       res.end();
@@ -8426,8 +8539,29 @@ class AccountProxyManager {
         try {
           queryCid = new URL(req.url || "/", "http://127.0.0.1").searchParams.get("conversationId") || "";
         } catch {}
-        const payload = this.buildPersonaStatePayload(null, queryCid);
+        const cidKey = String(queryCid || "").trim().toLowerCase();
+        const revKey = `${this.statusSeq || 0}:${personaModGeneration}:${this._agenticConfigRev || 0}:${this._lastRouteRev || 0}`;
         const nowMs = Date.now();
+        const ttlMs = typeof this.personaStateCacheTtlMs === "number" ? this.personaStateCacheTtlMs : PERSONA_STATE_CACHE_TTL_MS;
+        if (!this._personaStateCache) this._personaStateCache = new Map();
+        const cached = this._personaStateCache.get(cidKey);
+        if (cached && cached.revKey === revKey && nowMs - cached.atMs < ttlMs) {
+          if (matchesIfNoneMatch(req, cached.etag)) {
+            res.writeHead(304, { ETag: cached.etag, "X-Agy-Cache": "HIT", ...corsHeaders });
+            res.end();
+            return;
+          }
+          res.writeHead(200, {
+            "Content-Type": "application/json",
+            "Content-Length": String(cached.buf.length),
+            ETag: cached.etag,
+            "X-Agy-Cache": "HIT",
+            ...corsHeaders,
+          });
+          res.end(cached.buf);
+          return;
+        }
+        const payload = this.buildPersonaStatePayload(null, queryCid);
         if (
           !this._minimaxLimitsWarmInFlight &&
           nowMs - (this._minimaxLimitsWarmAtMs || 0) >= 60_000 &&
@@ -8442,7 +8576,27 @@ class AccountProxyManager {
               this._minimaxLimitsWarmInFlight = false;
             });
         }
-        sendJson(200, payload);
+        const buf = Buffer.from(JSON.stringify(payload), "utf8");
+        const freshRevKey = `${this.statusSeq || 0}:${personaModGeneration}:${this._agenticConfigRev || 0}:${this._lastRouteRev || 0}`;
+        const etag = computeWeakEtag("persona", freshRevKey, buf);
+        this._personaStateCache.set(cidKey, { revKey: freshRevKey, etag, buf, atMs: Date.now() });
+        if (this._personaStateCache.size > 50) {
+          const oldest = this._personaStateCache.keys().next().value;
+          if (oldest !== undefined) this._personaStateCache.delete(oldest);
+        }
+        if (matchesIfNoneMatch(req, etag)) {
+          res.writeHead(304, { ETag: etag, "X-Agy-Cache": "MISS", ...corsHeaders });
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Content-Length": String(buf.length),
+          ETag: etag,
+          "X-Agy-Cache": "MISS",
+          ...corsHeaders,
+        });
+        res.end(buf);
         return;
       }
 
@@ -10804,15 +10958,60 @@ class AccountProxyManager {
       return { envs, profiles };
     };
 
+    const sendCachedHolywisp = (entry, cacheStatus) => {
+      if (matchesIfNoneMatch(req, entry.etag)) {
+        res.writeHead(304, { ETag: entry.etag, "X-Agy-Cache": cacheStatus, ...corsHeaders });
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        "Content-Length": String(entry.buf.length),
+        ETag: entry.etag,
+        "X-Agy-Cache": cacheStatus,
+        ...corsHeaders,
+      });
+      res.end(entry.buf);
+    };
+
     try {
       if (earlyPath === "/_agy/holywisp/envs" && req.method === "GET") {
-        const { envs, profiles } = await fetchEnvState();
-        sendJson(200, {
-          ok: true,
-          envs,
-          profiles,
+        const ttlMs = typeof this.holywispEnvsCacheTtlMs === "number" ? this.holywispEnvsCacheTtlMs : HOLYWISP_ENVS_CACHE_TTL_MS;
+        const nowMs = Date.now();
+        const cached = this._holywispEnvsCache;
+        if (cached && cached.sshConfigPath === sshConfigPath && nowMs - cached.atMs < ttlMs) {
+          sendCachedHolywisp(cached, "HIT");
+          return;
+        }
+        if (this._holywispEnvsInFlight && this._holywispEnvsInFlight.sshConfigPath === sshConfigPath) {
+          const entry = await this._holywispEnvsInFlight.promise;
+          sendCachedHolywisp(entry, "COALESCE");
+          return;
+        }
+        const gen = this._holywispEnvsGen || 0;
+        const flight = {
           sshConfigPath,
-        });
+          promise: (async () => {
+            const { envs, profiles } = await fetchEnvState();
+            const payload = { ok: true, envs, profiles, sshConfigPath };
+            const buf = Buffer.from(JSON.stringify(payload), "utf8");
+            const etag = computeWeakEtag("holywisp", String(gen), buf);
+            const entry = { envs, profiles, sshConfigPath, buf, etag, atMs: Date.now() };
+            if ((this._holywispEnvsGen || 0) === gen) {
+              this._holywispEnvsCache = entry;
+            }
+            return entry;
+          })(),
+        };
+        this._holywispEnvsInFlight = flight;
+        try {
+          const entry = await flight.promise;
+          sendCachedHolywisp(entry, "MISS");
+        } finally {
+          if (this._holywispEnvsInFlight === flight) {
+            this._holywispEnvsInFlight = null;
+          }
+        }
         return;
       }
 
@@ -10830,6 +11029,7 @@ class AccountProxyManager {
           return;
         }
         const upRes = await this.runHolywispCli(["env", "up", repoOrName], 120_000);
+        this.invalidateHolywispEnvsCache();
         const { envs, profiles } = await fetchEnvState();
         const synced = await syncHolywispSshConfig(envs, sshConfigPath);
         sendJson(200, {
@@ -10856,6 +11056,7 @@ class AccountProxyManager {
           return;
         }
         const destroyRes = await this.runHolywispCli(["env", "destroy", id], 60_000);
+        this.invalidateHolywispEnvsCache();
         const { envs, profiles } = await fetchEnvState();
         const synced = await syncHolywispSshConfig(envs, sshConfigPath);
         sendJson(200, {
@@ -10869,6 +11070,7 @@ class AccountProxyManager {
       }
 
       if (earlyPath === "/_agy/holywisp/envs/ssh-sync" && req.method === "POST") {
+        this.invalidateHolywispEnvsCache();
         const listOut = await this.runHolywispCli(["env", "list", "--json"], 20_000);
         const envs = normalizeHolywispEnvList(parseHolywispJsonOutput(listOut.stdout));
         const synced = await syncHolywispSshConfig(envs, sshConfigPath);
