@@ -4409,11 +4409,14 @@
 
   function getProviderModelLabel(providerId, modelId, providersStateOverride = null) {
     const catalog = getProviderCatalog(providerId, providersStateOverride);
-    const target = String(modelId || "").toLowerCase();
-    const found = catalog.find((m) => String(m?.id || m?.key || "").toLowerCase() === target);
-    if (found?.displayName) return found.displayName;
-    if (found?.label) return found.label;
-    if (found?.name) return found.name;
+    const target = String(modelId || "").trim().toLowerCase();
+    const targetBare = target.replace(/^models\//, "");
+    const found = catalog.find((m) => {
+      const id = String(m?.id || m?.key || "").trim().toLowerCase();
+      return id === target || (targetBare && id.replace(/^models\//, "") === targetBare);
+    });
+    const explicit = String(found?.displayName || found?.label || found?.name || "").trim();
+    if (explicit) return explicit;
     return humanizeModelId(providerId, modelId);
   }
 
@@ -9533,7 +9536,7 @@
   function getPersonaBaseLabel(state, baseValue) {
     const raw = String(baseValue || "").trim();
     if (raw === "native") return "Native Agent";
-    const provMatch = raw.match(/^(claude|aistudio|geminiweb|opencode|freebuff|chatgpt):(.+)$/i);
+    const provMatch = raw.match(/^(claude|aistudio|geminiweb|opencode|freebuff|chatgpt):(.*)$/i);
     if (provMatch) {
       const pid = provMatch[1].toLowerCase();
       const mId = provMatch[2].trim();
@@ -10527,7 +10530,7 @@ const OPENCODE_LOGO_SVG =
       return { assets, kind };
     };
 
-    const rawProvMatch = normalizedId.match(/^raw@(minimax|claude|aistudio|geminiweb|chatgpt|opencode|freebuff):(.+)$/i);
+    const rawProvMatch = normalizedId.match(/^raw@(minimax|claude|aistudio|geminiweb|chatgpt|opencode|freebuff):(.*)$/i);
     if (rawProvMatch) {
       const pid = rawProvMatch[1].toLowerCase();
       const mId = rawProvMatch[2].trim();
@@ -10568,7 +10571,7 @@ const OPENCODE_LOGO_SVG =
       };
     }
 
-    const bareProvMatch = normalizedId.match(/^(minimax|claude|aistudio|geminiweb|chatgpt|opencode):(.+)$/i);
+    const bareProvMatch = normalizedId.match(/^(minimax|claude|aistudio|geminiweb|chatgpt|opencode|freebuff):(.*)$/i);
     if (bareProvMatch) {
       const pid = bareProvMatch[1].toLowerCase();
       const mId = bareProvMatch[2].trim();
@@ -10604,7 +10607,14 @@ const OPENCODE_LOGO_SVG =
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let node;
       while ((node = walker.nextNode())) {
-        if (node.parentElement && node.parentElement.closest?.("svg, .google-symbols")) continue;
+        if (
+          node.parentElement &&
+          node.parentElement.closest?.(
+            'svg, .google-symbols, [data-agy-orch-family-icon="1"], [data-agy-hidden-orig-icon-wrapper="1"]'
+          )
+        ) {
+          continue;
+        }
         if ((node.nodeValue || "").trim()) return node;
       }
     } catch {}
@@ -11260,12 +11270,20 @@ const OPENCODE_LOGO_SVG =
 
     // Handle Antigravity 2.42.0's nested <span class="opacity-70"> children inside labelEl
     // (span #1 = effort suffix va, span #2 = plannerLabel ka) without inserting/removing DOM nodes.
-    const labelSpans = Array.from(labelEl.querySelectorAll?.("span") || []);
+    // Exclude injected icon spans (data-agy-orch-family-icon) and hidden icon wrappers so the
+    // inline SVG icon host is never mistaken for the planner/effort span or hidden.
+    const labelSpans = Array.from(labelEl.querySelectorAll?.("span") || []).filter(
+      (sp) =>
+        sp.getAttribute?.("data-agy-orch-family-icon") !== "1" &&
+        sp.getAttribute?.("data-agy-hidden-orig-icon-wrapper") !== "1" &&
+        !sp.closest?.('[data-agy-orch-family-icon="1"]') &&
+        !sp.querySelector?.('img[data-testid="model-selector-icon"], svg')
+    );
     let nextText;
     if (isOrchestrator) {
-      if (labelSpans.length > 0) {
+      const plannerSpan = labelSpans.find((sp) => Boolean(findFirstTextNode(sp))) || null;
+      if (plannerSpan) {
         nextText = "Orchestrator";
-        const plannerSpan = labelSpans[0];
         for (const sp of labelSpans) {
           if (sp === plannerSpan) {
             if (sp.style && sp.style.display === "none") sp.style.display = "";
@@ -11290,9 +11308,15 @@ const OPENCODE_LOGO_SVG =
         }
       } else {
         nextText = `Orchestrator ${activeInfo.label}`;
+        for (const sp of labelSpans) {
+          if (sp.dataset && sp.dataset.agyHiddenForPersona !== "1") sp.dataset.agyHiddenForPersona = "1";
+          if (sp.style && sp.style.display !== "none") sp.style.display = "none";
+        }
       }
     } else {
-      const effortSpan = activeInfo.effortLabel ? labelSpans[0] : null;
+      const effortSpan = activeInfo.effortLabel
+        ? labelSpans.find((sp) => Boolean(findFirstTextNode(sp))) || null
+        : null;
       if (effortSpan) {
         nextText = activeInfo.baseLabel || activeInfo.label;
         for (const sp of labelSpans) {
