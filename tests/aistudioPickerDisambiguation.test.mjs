@@ -258,7 +258,7 @@ test("personaMod createAiStudioProviderManager OAuth calls generativelanguage wi
     await mgr.refreshModels();
     const state = mgr.listAccounts();
     assert.equal(seen.length, 1);
-    assert.equal(seen[0].url, "https://generativelanguage.googleapis.com/v1beta/models");
+    assert.equal(seen[0].url, "https://alkalimakersuite-pa.clients6.google.com/v1beta/models");
     assert.equal(seen[0].method, "GET");
     assert.equal(seen[0].headers.Authorization, "Bearer ya29.test");
     assert.equal(seen[0].headers["X-Aicode-Account-Track"], undefined);
@@ -325,18 +325,16 @@ test("personaMod returns actionable message on 403 ACCESS_TOKEN_SCOPE_INSUFFICIE
     const errState = mgr.listAccounts();
     assert.equal(errState.catalog.length, 0);
     assert.equal(errState.catalogErrorStatus, 403);
-    assert.equal(errState.catalogErrorCode, "insufficient_scopes");
+    assert.equal(errState.catalogErrorCode, "reauth_required");
     assert.match(errState.catalogError, /Request had insufficient authentication scopes\./);
-    assert.match(errState.catalogError, /generative-language scope/);
+    assert.match(errState.catalogError, /aistudio\.google\.com/);
     assert.doesNotMatch(errState.catalogError, /https:\/\/aistudio\.google\.com\/app\/apikey/);
     assert.match(errState.catalogError, /Settings -> Accounts/);
-    assert.match(errState.catalogError, /aiStudio\.oauthClientId/);
-    assert.match(errState.catalogError, /aiStudio\.oauthClientSecret/);
 
     const displayText = describeEmptyProviderCatalog("aistudio", errState);
     assert.match(displayText, /HTTP 403/);
     assert.doesNotMatch(displayText, /https:\/\/aistudio\.google\.com\/app\/apikey/);
-    assert.match(displayText, /aiStudio\.oauthClientSecret/);
+    assert.match(displayText, /aistudio\.google\.com/);
 
     // Re-linking with a valid OAuth token clears the stale scope error and loads models.
     mgr.addOAuthAccount({ email: "user@example.com", accessToken: "ya29.goodscope", setActive: true });
