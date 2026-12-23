@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "vibeos": {
+      "type": "streamable-http",
+      "url": "https://<public-host>/mcp"
+    }
+  },
+  "name": "vibeOS",
+  "description": "The vibeOS session service: vibeBox guests (MS-DOS, Windows), the vibeOS desktop guest, and devbox compile and test jobs.",
+  "version": "1.0.0"
+}

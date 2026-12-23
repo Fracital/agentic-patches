@@ -8073,6 +8073,12 @@ class AccountProxyManager {
       pm.threadVariants && typeof pm.threadVariants === "object" && !Array.isArray(pm.threadVariants)
         ? pm.threadVariants
         : {};
+    const orchestratorThreadVariants =
+      pm.orchestratorThreadVariants &&
+      typeof pm.orchestratorThreadVariants === "object" &&
+      !Array.isArray(pm.orchestratorThreadVariants)
+        ? pm.orchestratorThreadVariants
+        : {};
     const PENDING_NEW_THREAD_TTL_MS = 10 * 60_000;
     const rawPending =
       pm.pendingNewThreadVariant && typeof pm.pendingNewThreadVariant === "object"
@@ -8091,6 +8097,23 @@ class AccountProxyManager {
             updatedAtMs: Number(rawPending.updatedAtMs || 0),
           }
         : null;
+    const rawOrchPending =
+      pm.pendingNewThreadOrchestratorVariant && typeof pm.pendingNewThreadOrchestratorVariant === "object"
+        ? pm.pendingNewThreadOrchestratorVariant
+        : null;
+    const orchPendingAgeMs = rawOrchPending ? Date.now() - Number(rawOrchPending.updatedAtMs || 0) : Infinity;
+    const pendingNewThreadOrchestratorVariant =
+      rawOrchPending &&
+      typeof rawOrchPending.activeVariantId === "string" &&
+      rawOrchPending.activeVariantId.trim() &&
+      orchPendingAgeMs >= 0 &&
+      orchPendingAgeMs < PENDING_NEW_THREAD_TTL_MS
+        ? {
+            activeVariantId: rawOrchPending.activeVariantId.trim(),
+            thinkingLevel: personaMod.normalizeThinkingLevel(rawOrchPending.thinkingLevel || ""),
+            updatedAtMs: Number(rawOrchPending.updatedAtMs || 0),
+          }
+        : null;
     let activeVariantId = "";
     let thinkingLevel = "";
     if (cid) {
@@ -8098,35 +8121,51 @@ class AccountProxyManager {
       if (tv && typeof tv === "object") {
         activeVariantId = typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "";
         thinkingLevel = personaMod.normalizeThinkingLevel(tv.thinkingLevel || "");
-        if (activeVariantId) {
-          this.setPinnedOrchestratorModel(cid, activeVariantId, thinkingLevel);
+      }
+    } else if (pendingNewThreadVariant) {
+      activeVariantId = pendingNewThreadVariant.activeVariantId;
+      thinkingLevel = pendingNewThreadVariant.thinkingLevel;
+    } else {
+      activeVariantId = typeof pm.activeVariantId === "string" ? pm.activeVariantId.trim() : "";
+      thinkingLevel = personaMod.normalizeThinkingLevel(pm.thinkingLevel || "");
+    }
+    let orchestratorVariantId = "";
+    let orchestratorThinkingLevel = "";
+    if (cid) {
+      const otv = orchestratorThreadVariants[cid];
+      if (otv && typeof otv === "object") {
+        orchestratorVariantId = typeof otv.activeVariantId === "string" ? otv.activeVariantId.trim() : "";
+        orchestratorThinkingLevel = personaMod.normalizeThinkingLevel(otv.thinkingLevel || "");
+        if (orchestratorVariantId) {
+          this.setPinnedOrchestratorModel(cid, orchestratorVariantId, orchestratorThinkingLevel);
         } else {
           const pin = this.getPinnedOrchestratorModel(cid);
-          const tvTs = Number(tv.updatedAtMs || 0);
-          if (pin && (!tvTs || pin.updatedAtMs > tvTs)) {
-            activeVariantId = pin.activeVariantId;
-            thinkingLevel = pin.thinkingLevel;
+          const otvTs = Number(otv.updatedAtMs || 0);
+          if (pin && (!otvTs || pin.updatedAtMs > otvTs)) {
+            orchestratorVariantId = pin.activeVariantId;
+            orchestratorThinkingLevel = pin.thinkingLevel;
           }
         }
       } else {
         const pin = this.getPinnedOrchestratorModel(cid);
         if (pin) {
-          activeVariantId = pin.activeVariantId;
-          thinkingLevel = pin.thinkingLevel;
+          orchestratorVariantId = pin.activeVariantId;
+          orchestratorThinkingLevel = pin.thinkingLevel;
         }
       }
-    } else if (pendingNewThreadVariant) {
-      activeVariantId = pendingNewThreadVariant.activeVariantId;
-      thinkingLevel = pendingNewThreadVariant.thinkingLevel;
-      this.setPinnedOrchestratorModel("", activeVariantId, thinkingLevel);
+    } else if (pendingNewThreadOrchestratorVariant) {
+      orchestratorVariantId = pendingNewThreadOrchestratorVariant.activeVariantId;
+      orchestratorThinkingLevel = pendingNewThreadOrchestratorVariant.thinkingLevel;
+      this.setPinnedOrchestratorModel("", orchestratorVariantId, orchestratorThinkingLevel);
     } else {
       const pin = this.getPinnedOrchestratorModel("");
       if (pin) {
-        activeVariantId = pin.activeVariantId;
-        thinkingLevel = pin.thinkingLevel;
+        orchestratorVariantId = pin.activeVariantId;
+        orchestratorThinkingLevel = pin.thinkingLevel;
       } else {
-        activeVariantId = typeof pm.activeVariantId === "string" ? pm.activeVariantId.trim() : "";
-        thinkingLevel = personaMod.normalizeThinkingLevel(pm.thinkingLevel || "");
+        orchestratorVariantId =
+          typeof pm.orchestratorVariantId === "string" ? pm.orchestratorVariantId.trim() : "";
+        orchestratorThinkingLevel = personaMod.normalizeThinkingLevel(pm.orchestratorThinkingLevel || "");
       }
     }
     return {
@@ -8136,6 +8175,10 @@ class AccountProxyManager {
       thinkingLevel,
       threadVariants,
       pendingNewThreadVariant,
+      orchestratorVariantId,
+      orchestratorThinkingLevel,
+      orchestratorThreadVariants,
+      pendingNewThreadOrchestratorVariant,
       useMinimaxCodePrompt: pm.useMinimaxCodePrompt !== false,
       useMinimaxCodeToolDefs: pm.useMinimaxCodeToolDefs !== false,
       personaDir: typeof pm.personaDir === "string" ? pm.personaDir.trim() : "",
@@ -8189,6 +8232,16 @@ class AccountProxyManager {
             : 0,
       threadVariants: settings.threadVariants || {},
       pendingNewThreadVariant: settings.pendingNewThreadVariant || null,
+      orchestratorVariantId: settings.orchestratorVariantId,
+      orchestratorThinkingLevel: settings.orchestratorThinkingLevel,
+      orchestratorThreadUpdatedAtMs:
+        cid && settings.orchestratorThreadVariants?.[cid]
+          ? Number(settings.orchestratorThreadVariants[cid].updatedAtMs || 0)
+          : !cid && settings.pendingNewThreadOrchestratorVariant
+            ? Number(settings.pendingNewThreadOrchestratorVariant.updatedAtMs || 0)
+            : 0,
+      orchestratorThreadVariants: settings.orchestratorThreadVariants || {},
+      pendingNewThreadOrchestratorVariant: settings.pendingNewThreadOrchestratorVariant || null,
       lastRoute,
       useMinimaxCodePrompt: settings.useMinimaxCodePrompt,
       useMinimaxCodeToolDefs: settings.useMinimaxCodeToolDefs,
@@ -8298,59 +8351,131 @@ class AccountProxyManager {
       if (earlyPath === "/_agy/persona/config" && req.method === "POST") {
         const patch = {};
         const reqCid = typeof body.conversationId === "string" ? body.conversationId.trim().toLowerCase() : "";
-        if (reqCid && (typeof body.activeVariantId === "string" || typeof body.thinkingLevel === "string")) {
-          const curSettings = this.getPersonaSettings(reqCid);
-          const nextThreads = { ...curSettings.threadVariants };
-          const prevTv = nextThreads[reqCid] && typeof nextThreads[reqCid] === "object" ? nextThreads[reqCid] : {};
-          const nextVariant =
-            typeof body.activeVariantId === "string" ? body.activeVariantId.trim() : prevTv.activeVariantId || "";
-          const nextThinking =
-            typeof body.thinkingLevel === "string"
-              ? personaMod.normalizeThinkingLevel(body.thinkingLevel)
-              : personaMod.normalizeThinkingLevel(prevTv.thinkingLevel || "");
-          if (!nextVariant) {
-            this.clearPinnedOrchestratorModel(reqCid);
-            nextThreads[reqCid] = {
-              activeVariantId: "",
-              thinkingLevel: "",
-              updatedAtMs: Date.now(),
-            };
+        const scope =
+          body.scope === "orchestrator" || body.isOrchestratorSubmenu === true ? "orchestrator" : "direct";
+        const hasOrchUpdate =
+          (scope === "orchestrator" &&
+            (typeof body.activeVariantId === "string" || typeof body.thinkingLevel === "string")) ||
+          typeof body.orchestratorVariantId === "string" ||
+          typeof body.orchestratorThinkingLevel === "string";
+        const hasDirectUpdate =
+          scope !== "orchestrator" &&
+          (typeof body.activeVariantId === "string" || typeof body.thinkingLevel === "string");
+        if (hasOrchUpdate) {
+          const rawOrchVariant =
+            typeof body.orchestratorVariantId === "string"
+              ? body.orchestratorVariantId
+              : scope === "orchestrator" && typeof body.activeVariantId === "string"
+                ? body.activeVariantId
+                : undefined;
+          const rawOrchThinking =
+            typeof body.orchestratorThinkingLevel === "string"
+              ? body.orchestratorThinkingLevel
+              : scope === "orchestrator" && typeof body.thinkingLevel === "string"
+                ? body.thinkingLevel
+                : undefined;
+          if (reqCid) {
+            const curSettings = this.getPersonaSettings(reqCid);
+            const nextOrchThreads = { ...curSettings.orchestratorThreadVariants };
+            const prevOtv =
+              nextOrchThreads[reqCid] && typeof nextOrchThreads[reqCid] === "object"
+                ? nextOrchThreads[reqCid]
+                : {};
+            const nextOrchVariant =
+              typeof rawOrchVariant === "string" ? rawOrchVariant.trim() : prevOtv.activeVariantId || "";
+            const nextOrchThinking =
+              typeof rawOrchThinking === "string"
+                ? personaMod.normalizeThinkingLevel(rawOrchThinking)
+                : personaMod.normalizeThinkingLevel(prevOtv.thinkingLevel || "");
+            if (!nextOrchVariant) {
+              this.clearPinnedOrchestratorModel(reqCid);
+              nextOrchThreads[reqCid] = {
+                activeVariantId: "",
+                thinkingLevel: "",
+                updatedAtMs: Date.now(),
+              };
+            } else {
+              this.setPinnedOrchestratorModel(reqCid, nextOrchVariant, nextOrchThinking);
+              nextOrchThreads[reqCid] = {
+                activeVariantId: nextOrchVariant,
+                thinkingLevel: nextOrchThinking,
+                updatedAtMs: Date.now(),
+              };
+            }
+            patch.orchestratorThreadVariants = personaMod.pruneThreadVariants(nextOrchThreads, 200);
           } else {
-            this.setPinnedOrchestratorModel(reqCid, nextVariant, nextThinking);
-            nextThreads[reqCid] = {
-              activeVariantId: nextVariant,
-              thinkingLevel: nextThinking,
-              updatedAtMs: Date.now(),
-            };
+            const curSettings = this.getPersonaSettings("");
+            const nextOrchVariant =
+              typeof rawOrchVariant === "string"
+                ? rawOrchVariant.trim()
+                : curSettings.orchestratorVariantId || "";
+            const nextOrchThinking =
+              typeof rawOrchThinking === "string"
+                ? personaMod.normalizeThinkingLevel(rawOrchThinking)
+                : personaMod.normalizeThinkingLevel(curSettings.orchestratorThinkingLevel || "");
+            if (!nextOrchVariant) {
+              this.clearPinnedOrchestratorModel("");
+              patch.orchestratorVariantId = "";
+              patch.orchestratorThinkingLevel = "";
+              patch.pendingNewThreadOrchestratorVariant = null;
+            } else {
+              this.setPinnedOrchestratorModel("", nextOrchVariant, nextOrchThinking);
+              patch.orchestratorVariantId = "";
+              patch.orchestratorThinkingLevel = "";
+              patch.pendingNewThreadOrchestratorVariant = {
+                activeVariantId: nextOrchVariant,
+                thinkingLevel: nextOrchThinking,
+                updatedAtMs: Date.now(),
+              };
+            }
           }
-          patch.threadVariants = personaMod.pruneThreadVariants(nextThreads, 200);
-        } else if (typeof body.activeVariantId === "string" || typeof body.thinkingLevel === "string") {
-          const curSettings = this.getPersonaSettings("");
-          const nextVariant =
-            typeof body.activeVariantId === "string" ? body.activeVariantId.trim() : curSettings.activeVariantId || "";
-          const nextThinking =
-            typeof body.thinkingLevel === "string"
-              ? personaMod.normalizeThinkingLevel(body.thinkingLevel)
-              : personaMod.normalizeThinkingLevel(curSettings.thinkingLevel || "");
-          if (!nextVariant) {
-            this.clearPinnedOrchestratorModel("");
-            patch.activeVariantId = "";
-            patch.thinkingLevel = "";
-            patch.pendingNewThreadVariant = null;
+        }
+        if (hasDirectUpdate) {
+          if (reqCid) {
+            const curSettings = this.getPersonaSettings(reqCid);
+            const nextThreads = { ...curSettings.threadVariants };
+            const prevTv = nextThreads[reqCid] && typeof nextThreads[reqCid] === "object" ? nextThreads[reqCid] : {};
+            const nextVariant =
+              typeof body.activeVariantId === "string" ? body.activeVariantId.trim() : prevTv.activeVariantId || "";
+            const nextThinking =
+              typeof body.thinkingLevel === "string"
+                ? personaMod.normalizeThinkingLevel(body.thinkingLevel)
+                : personaMod.normalizeThinkingLevel(prevTv.thinkingLevel || "");
+            if (!nextVariant) {
+              nextThreads[reqCid] = {
+                activeVariantId: "",
+                thinkingLevel: "",
+                updatedAtMs: Date.now(),
+              };
+            } else {
+              nextThreads[reqCid] = {
+                activeVariantId: nextVariant,
+                thinkingLevel: nextThinking,
+                updatedAtMs: Date.now(),
+              };
+            }
+            patch.threadVariants = personaMod.pruneThreadVariants(nextThreads, 200);
           } else {
-            this.setPinnedOrchestratorModel("", nextVariant, nextThinking);
-            patch.activeVariantId = "";
-            patch.thinkingLevel = "";
-            patch.pendingNewThreadVariant = {
-              activeVariantId: nextVariant,
-              thinkingLevel: nextThinking,
-              updatedAtMs: Date.now(),
-            };
-          }
-        } else {
-          if (typeof body.activeVariantId === "string") patch.activeVariantId = body.activeVariantId.trim();
-          if (typeof body.thinkingLevel === "string") {
-            patch.thinkingLevel = personaMod.normalizeThinkingLevel(body.thinkingLevel);
+            const curSettings = this.getPersonaSettings("");
+            const nextVariant =
+              typeof body.activeVariantId === "string" ? body.activeVariantId.trim() : curSettings.activeVariantId || "";
+            const nextThinking =
+              typeof body.thinkingLevel === "string"
+                ? personaMod.normalizeThinkingLevel(body.thinkingLevel)
+                : personaMod.normalizeThinkingLevel(curSettings.thinkingLevel || "");
+            if (!nextVariant) {
+              patch.activeVariantId = "";
+              patch.thinkingLevel = "";
+              patch.pendingNewThreadVariant = null;
+            } else {
+              patch.activeVariantId = "";
+              patch.thinkingLevel = "";
+              patch.pendingNewThreadVariant = {
+                activeVariantId: nextVariant,
+                thinkingLevel: nextThinking,
+                updatedAtMs: Date.now(),
+              };
+            }
           }
         }
         if (typeof body.useMinimaxCodePrompt === "boolean") {
@@ -10087,7 +10212,7 @@ class AccountProxyManager {
     }
 
     let firstUsed = false;
-    const outcome = await modelFallback.executeWithModelFallback({
+    const outcome = await executeFallbackChainWithDeadline({
       requested: requestedCandidate,
       available,
       originalBody: originalObj || {},
@@ -10189,7 +10314,7 @@ class AccountProxyManager {
     }
 
     let firstUsed = false;
-    const outcome = await modelFallback.executeWithModelFallback({
+    const outcome = await executeFallbackChainWithDeadline({
       requested: requestedCandidate,
       available,
       originalBody: originalObj || {},
@@ -11250,7 +11375,10 @@ class AccountProxyManager {
         if (countConvId) {
           const pSettings = this.getPersonaSettings(countConvId);
           if (pSettings.enabled) {
-            const tv = pSettings.threadVariants?.[countConvId];
+            const countIsOrch = /orchestrator/i.test(countModelStr);
+            const tv = countIsOrch
+              ? pSettings.orchestratorThreadVariants?.[countConvId]
+              : pSettings.threadVariants?.[countConvId];
             const tvVariantRaw =
               tv && typeof tv === "object" && typeof tv.activeVariantId === "string"
                 ? tv.activeVariantId.trim()
@@ -11304,16 +11432,6 @@ class AccountProxyManager {
         : cleanRequestModel === "gemini-flash-worker-agy"
           ? "executor"
           : "direct";
-
-      if (cleanRequestModel && !explicitPersonaSpec) {
-        this.recordLastRoute(conversationId, {
-          model: cleanRequestModel,
-          provider: "native",
-          personaId: "",
-          thinkingLevel: "",
-          role: requestRole,
-        });
-      }
 
       if (
         parsedReqObj &&
@@ -11391,8 +11509,9 @@ class AccountProxyManager {
         }
       }
       const explicitPersonaVariant = explicitPersonaSpec?.variantId || "";
-      let resolvedActiveVariantId = pSettings.activeVariantId;
-      let resolvedThinkingLevel = pSettings.thinkingLevel;
+      const isPlannerTurn = requestRole === "planner";
+      let resolvedActiveVariantId = isPlannerTurn ? pSettings.orchestratorVariantId : pSettings.activeVariantId;
+      let resolvedThinkingLevel = isPlannerTurn ? pSettings.orchestratorThinkingLevel : pSettings.thinkingLevel;
       if (explicitPersonaVariant) {
         // Explicit persona:* requests (e.g. swarm/subagent calls) must never be clobbered by pendingNewThreadVariant.
         const matchingTv =
@@ -11413,6 +11532,38 @@ class AccountProxyManager {
         pSettings.enabled &&
         conversationId &&
         !resolvedActiveVariantId &&
+        isPlannerTurn &&
+        !Object.prototype.hasOwnProperty.call(pSettings.orchestratorThreadVariants || {}, conversationId) &&
+        pSettings.pendingNewThreadOrchestratorVariant?.activeVariantId
+      ) {
+        const targetObj = parsedReqObj?.request && typeof parsedReqObj.request === "object" ? parsedReqObj.request : parsedReqObj;
+        const contents = Array.isArray(targetObj?.contents) ? targetObj.contents : [];
+        const hasPriorModelTurn = contents.some((c) => c && c.role === "model");
+        if (contents.length <= 2 || !hasPriorModelTurn) {
+          resolvedActiveVariantId = pSettings.pendingNewThreadOrchestratorVariant.activeVariantId;
+          resolvedThinkingLevel = pSettings.pendingNewThreadOrchestratorVariant.thinkingLevel || "";
+          this.setPinnedOrchestratorModel(conversationId, resolvedActiveVariantId, resolvedThinkingLevel);
+          const nextOrchThreads = {
+            ...(pSettings.orchestratorThreadVariants || {}),
+            [conversationId]: {
+              activeVariantId: resolvedActiveVariantId,
+              thinkingLevel: resolvedThinkingLevel,
+              updatedAtMs: Date.now(),
+            },
+          };
+          this.saveAgenticConfig({
+            personaMod: {
+              orchestratorThreadVariants: personaMod.pruneThreadVariants(nextOrchThreads, 200),
+              pendingNewThreadOrchestratorVariant: null,
+            },
+          });
+        }
+      } else if (
+        !isUtilityOrWorker &&
+        pSettings.enabled &&
+        conversationId &&
+        !resolvedActiveVariantId &&
+        !isPlannerTurn &&
         !Object.prototype.hasOwnProperty.call(pSettings.threadVariants || {}, conversationId) &&
         pSettings.pendingNewThreadVariant?.activeVariantId
       ) {
@@ -11444,9 +11595,11 @@ class AccountProxyManager {
         pSettings.thinkingLevel = resolvedThinkingLevel;
       }
 
+      let interceptedByVariant = false;
       if (activeVariantStr) {
         const parsedVariant = personaMod.parseVariantId(activeVariantStr);
         if (parsedVariant) {
+          interceptedByVariant = true;
           const pDirs = pSettings.personaDir
             ? [pSettings.personaDir, ...personaMod.getDefaultPersonaDirs()]
             : personaMod.getDefaultPersonaDirs();
@@ -12606,6 +12759,15 @@ class AccountProxyManager {
           }
         }
       }
+      if (!interceptedByVariant && cleanRequestModel && !explicitPersonaSpec) {
+        this.recordLastRoute(conversationId, {
+          model: cleanRequestModel,
+          provider: "native",
+          personaId: "",
+          thinkingLevel: "",
+          role: requestRole,
+        });
+      }
       if (!activeVariantStr && !isUtilityOrWorker) {
         const nativeSysRes = applySystemPromptOverridesToGeminiBody(
           /claude/i.test(cleanRequestModel) ? "claude" : "gemini",
@@ -12723,7 +12885,7 @@ class AccountProxyManager {
       if (!precheckPin.pinned && modelFallback.checkPrecheckRefusal(parsedGenerateObj, reqCand, fallbackCfg).matched) {
         const pSettingsForPrecheck = this.getPersonaSettings(requestConversationId);
         const available = await this.collectAvailableFallbackCandidates(pSettingsForPrecheck);
-        const outcome = await modelFallback.executeWithModelFallback({
+        const outcome = await executeFallbackChainWithDeadline({
           requested: reqCand,
           available,
           originalBody: parsedGenerateObj,
@@ -13505,6 +13667,8 @@ class AccountProxyManager {
       const canRetrySameAccount =
         (isShortRateLimit || isTransient503Burst) &&
         (this.autoSwitch || quotaResetInfo !== null || isTransient503Burst) &&
+        // Fail over to another healthy account instead of sleeping on this one.
+        !hasMoreCandidates &&
         prevShortRetries < SHORT_RATE_LIMIT_MAX_RETRIES;
 
       if (canRetrySameAccount) {
@@ -15441,6 +15605,10 @@ function normalizeModelList(rawModels) {
       const thinkingEfforts = Array.isArray(item.thinkingEfforts) ? item.thinkingEfforts : [];
       if (thinkingEfforts.length) model.thinkingEfforts = thinkingEfforts;
       if (typeof item.reasoningType === "string") model.reasoningType = item.reasoningType;
+      if (typeof item.defaultThinkingLevel === "string" && item.defaultThinkingLevel) {
+        model.defaultThinkingLevel = item.defaultThinkingLevel;
+      }
+      if (Array.isArray(item.efforts) && item.efforts.length) model.efforts = item.efforts;
       if (typeof item.configurableThinkingEffort === "boolean") {
         model.configurableThinkingEffort = item.configurableThinkingEffort;
       }
@@ -16268,6 +16436,35 @@ function getClaudeDesktopQuotaSnapshot() {
 }
 
 const SHORT_MODEL_RATE_LIMIT_MAX_MS = 5 * 60_000; // < 5m or missing reset window never sets a model cooldown
+// modelFallback.executeWithModelFallback runs candidates strictly in sequence, so one hung
+// candidate would hold every later one. Fallback results are buffered, so a later candidate
+// (attemptIndex > 0) can be abandoned safely after a deadline and the chain moves on. The first
+// candidate keeps the existing long timeouts. Override with AGY_FALLBACK_ATTEMPT_DEADLINE_MS.
+const FALLBACK_ATTEMPT_DEADLINE_MS = Math.max(
+  5000,
+  Number(process.env.AGY_FALLBACK_ATTEMPT_DEADLINE_MS) || 90_000
+);
+
+function executeFallbackChainWithDeadline(opts) {
+  const inner = opts.invokeCandidate;
+  const invokeCandidate = (candidate, payloadObj, ctx) => {
+    if (typeof inner !== "function" || !(Number(ctx?.attemptIndex) > 0)) {
+      return inner(candidate, payloadObj, ctx);
+    }
+    let timer = null;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(
+        () => resolve({ networkError: `fallback attempt timed out after ${FALLBACK_ATTEMPT_DEADLINE_MS}ms` }),
+        FALLBACK_ATTEMPT_DEADLINE_MS
+      );
+    });
+    return Promise.race([Promise.resolve(inner(candidate, payloadObj, ctx)), deadline]).finally(() =>
+      clearTimeout(timer)
+    );
+  };
+  return modelFallback.executeWithModelFallback({ ...opts, invokeCandidate });
+}
+
 const SHORT_RATE_LIMIT_MAX_RETRIES = 2; // 1 initial attempt + 2 retries = 3 total attempts on the same account/model
 const NATIVE_UNHEALTHY_COOLDOWN_MS = 60_000;
 const NATIVE_NETWORK_BACKOFF_BASE_MS = 1_500;

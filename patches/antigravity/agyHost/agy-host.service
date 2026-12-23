@@ -1,0 +1,16 @@
+[Unit]
+Description=Antigravity host server (frontend plus remote MCP on 127.0.0.1:8781)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=PATH=/home/dev/.local/bin:/home/dev/bin:/home/dev/.local/opt/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=AGY_PATCH_DIR=/home/dev/.local/share/antigravity-patch
+Environment=AGY_HOST_STATE=/home/dev/.local/state/agy-host
+ExecStart=/home/dev/.local/opt/node/bin/node /home/dev/src/agentic-patches/patches/antigravity/agyHost/main.js --host 127.0.0.1 --port 8781
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -2574,6 +2574,23 @@ function buildPersonaVariants(personas, minimaxCatalog, options = {}) {
       displayName: modelLabel,
     });
   }
+  // Copy effort metadata from the source catalog entry so persona rows can offer an effort flyout.
+  const effortSources = new Map();
+  for (const src of [...catalog, ...ocSource, ...freebuffCatalog]) {
+    const key = String(src?.id || src?.key || "").trim().toLowerCase();
+    if (key && !effortSources.has(key)) effortSources.set(key, src);
+  }
+  for (const variant of variants) {
+    const src = effortSources.get(String(variant.modelId || "").trim().toLowerCase());
+    if (!src) continue;
+    if (Array.isArray(src.thinkingEfforts) && src.thinkingEfforts.length > 0) {
+      variant.thinkingEfforts = src.thinkingEfforts;
+    }
+    if (typeof src.configurableThinkingEffort === "boolean") {
+      variant.configurableThinkingEffort = src.configurableThinkingEffort;
+    }
+    if (typeof src.defaultThinkingLevel === "string") variant.defaultThinkingLevel = src.defaultThinkingLevel;
+  }
   return variants;
 }
 
@@ -2619,6 +2636,21 @@ function injectPersonaVariantsIntoAvailableModels(payload, personas, minimaxCata
       modelProvider: refModel?.modelProvider || "MODEL_PROVIDER_GOOGLE",
       apiProvider: refModel?.apiProvider || "API_PROVIDER_GOOGLE_GEMINI",
     };
+    // Carry effort metadata through so the picker can offer an effort flyout for personas.
+    if (Array.isArray(variant.thinkingEfforts) && variant.thinkingEfforts.length > 0) {
+      entry.thinkingEfforts = variant.thinkingEfforts;
+    }
+    if (typeof variant.configurableThinkingEffort === "boolean") {
+      entry.configurableThinkingEffort = variant.configurableThinkingEffort;
+    }
+    if (typeof variant.defaultThinkingLevel === "string" && variant.defaultThinkingLevel) {
+      entry.defaultThinkingLevel = variant.defaultThinkingLevel;
+    }
+    if (typeof variant.supportsThinking === "boolean") {
+      entry.supportsThinking = variant.supportsThinking;
+    } else if (variant.reasoning || entry.thinkingEfforts) {
+      entry.supportsThinking = true;
+    }
     if (refModel && typeof refModel === "object") {
       for (const field of ["icon", "iconUrl", "logo", "logoUrl", "modelIcon", "providerIcon"]) {
         if (field in refModel && !(field in entry)) {

@@ -1,0 +1,337 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { getVibeosConnectorConfig, registerVibeosMcp } from "../patches/vibeos-mcp/index.mjs";
+import {
+  buildToolDefinitions,
+  createHttpServer,
+  fetchToolCatalogue,
+  handleRpcMessage,
+} from "../patches/vibeos-mcp/server.mjs";
+
+/**
+ * A stub of the vibeOS session service, so the tests do not need a running
+ * vibe-sess. The shapes are the ones the real service returns
+ * (rust/crates/vibe-sess/src/routes.rs).
+ */
+function startStubService() {
+  const tools = [
+    {
+      name: "vm_create",
+      description: "Create a headless ephemeral VM.",
+      inputSchema: { type: "object", properties: { preset: { type: "string" } } },
+    },
+    {
+      name: "vm_screenshot",
+      description: "Screenshot the VM framebuffer.",
+      inputSchema: { type: "object", properties: { vm_id: { type: "string" } } },
+    },
+  ];
+
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const auth = String(req.headers.authorization || "");
+      if (!auth.startsWith("Bearer ")) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { status: 401, message: "missing or invalid bearer token" } }));
+        return;
+      }
+      const pathname = String(req.url || "").split("?")[0];
+      if (pathname === "/v1/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "ok", version: "0.1.0", daemon: { ok: true } }));
+        return;
+      }
+      if (pathname === "/v1/tools") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ tools, count: tools.length, source: "stub mcp tools/list" }));
+        return;
+      }
+      if (pathname.startsWith("/v1/tools/")) {
+        const name = pathname.slice("/v1/tools/".length);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ tool: name, result: { echoed: name } }));
+        return;
+      }
+      if (pathname === "/v1/sessions" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ sessions: [], count: 0 }));
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { status: 404, message: "no such route" } }));
+    });
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolve({
+        port,
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        close: () => new Promise((done) => server.close(done)),
+      });
+    });
+  });
+}
+
+test("vibeos-mcp binds the service catalogue dynamically and registers its config", async () => {
+  const stub = await startStubService();
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "vibeos-mcp-home-"));
+  const previousBase = process.env.VIBEOS_BASE_URL;
+  const previousToken = process.env.VIBEOS_TOKEN;
+  try {
+    process.env.VIBEOS_BASE_URL = stub.baseUrl;
+    process.env.VIBEOS_TOKEN = "test-token";
+
+    const catalogue = await fetchToolCatalogue();
+    assert.equal(catalogue.count, 2);
+    assert.equal(catalogue.source, "stub mcp tools/list");
+
+    const defs = await buildToolDefinitions();
+    const names = defs.map((d) => d.name);
+    // Every catalogue tool is offered, with the service's own schema.
+    assert.ok(names.includes("vm_create"));
+    assert.ok(names.includes("vm_screenshot"));
+    const vmCreate = defs.find((d) => d.name === "vm_create");
+    assert.equal(vmCreate.inputSchema.properties.preset.type, "string");
+    // The session, job and desktop helpers come on top.
+    assert.ok(names.includes("vibeos_session_create"));
+    assert.ok(names.includes("vibeos_job_submit_and_wait"));
+    assert.ok(names.includes("vibeos_health"));
+    // Nothing is offered twice.
+    assert.equal(new Set(names).size, names.length);
+
+    const reg = registerVibeosMcp({ homeDir: tmpHome });
+    assert.equal(reg.serverName, "vibeos-mcp");
+    const agyConfig = JSON.parse(
+      fs.readFileSync(path.join(tmpHome, ".gemini", "config", "mcp_config.json"), "utf8")
+    );
+    const entry = agyConfig.mcpServers["vibeos-mcp"];
+    assert.ok(entry);
+    assert.equal(entry.env.VIBEOS_BASE_URL, "http://127.0.0.1:8798/v1");
+    assert.equal(entry.env.VIBEOS_OWNER, "vida");
+    assert.ok(entry.args[0].endsWith(path.join("vibeos-mcp", "server.mjs")));
+  } finally {
+    if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
+    else process.env.VIBEOS_BASE_URL = previousBase;
+    if (previousToken === undefined) delete process.env.VIBEOS_TOKEN;
+    else process.env.VIBEOS_TOKEN = previousToken;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    await stub.close();
+  }
+});
+
+test("vibeos-mcp answers initialize, tools/list and tools/call over MCP", async () => {
+  const stub = await startStubService();
+  const previousBase = process.env.VIBEOS_BASE_URL;
+  const previousToken = process.env.VIBEOS_TOKEN;
+  try {
+    process.env.VIBEOS_BASE_URL = stub.baseUrl;
+    process.env.VIBEOS_TOKEN = "test-token";
+
+    const init = await handleRpcMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+    assert.equal(init.result.serverInfo.name, "vibeos-mcp");
+    assert.equal(init.result.protocolVersion, "2024-11-05");
+
+    const list = await handleRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    assert.equal(list.result.tools.length, 2 + 13);
+
+    const call = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "vm_create", arguments: { preset: "msdos" } },
+    });
+    assert.equal(call.result.isError, false);
+    const payload = JSON.parse(call.result.content[0].text);
+    assert.equal(payload.tool, "vm_create");
+
+    // A tool the service does not have is an error, not a silent success.
+    const missing = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "not_a_tool", arguments: {} },
+    });
+    assert.equal(missing.result.isError, true);
+    assert.match(missing.result.content[0].text, /Unknown tool/);
+  } finally {
+    if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
+    else process.env.VIBEOS_BASE_URL = previousBase;
+    if (previousToken === undefined) delete process.env.VIBEOS_TOKEN;
+    else process.env.VIBEOS_TOKEN = previousToken;
+    await stub.close();
+  }
+});
+
+test("vibeos-mcp HTTP transport serves the manifest, the MCP endpoint and OAuth", async () => {
+  const stub = await startStubService();
+  const previousBase = process.env.VIBEOS_BASE_URL;
+  const previousToken = process.env.VIBEOS_TOKEN;
+  try {
+    process.env.VIBEOS_BASE_URL = stub.baseUrl;
+    process.env.VIBEOS_TOKEN = "test-token";
+
+    const server = createHttpServer({ port: 0, token: "owner-token" });
+    await server.start();
+    const { port } = server.getState();
+    const base = `http://127.0.0.1:${port}`;
+
+    const manifest = await (await fetch(`${base}/.well-known/mcp.json`)).json();
+    assert.equal(manifest.mcpServers.vibeos.type, "streamable-http");
+    assert.ok(manifest.mcpServers.vibeos.url.endsWith("/mcp"));
+
+    // The MCP endpoint fails closed without a token.
+    const denied = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    });
+    assert.equal(denied.status, 401);
+
+    const init = await (
+      await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer owner-token" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+      })
+    ).json();
+    assert.equal(init.result.serverInfo.name, "vibeos-mcp");
+
+    const list = await (
+      await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer owner-token" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+      })
+    ).json();
+    assert.equal(list.result.tools.length, 15);
+
+    // The OAuth discovery routes are there.
+    const resource = await (await fetch(`${base}/.well-known/oauth-protected-resource`)).json();
+    assert.ok(resource.resource.endsWith("/mcp"));
+    const as = await (await fetch(`${base}/.well-known/oauth-authorization-server`)).json();
+    assert.ok(as.authorization_endpoint.endsWith("/oauth/authorize"));
+
+    await server.stop();
+  } finally {
+    if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
+    else process.env.VIBEOS_BASE_URL = previousBase;
+    if (previousToken === undefined) delete process.env.VIBEOS_TOKEN;
+    else process.env.VIBEOS_TOKEN = previousToken;
+    await stub.close();
+  }
+});
+
+test("vibeos-mcp completes full ChatGPT OAuth 2.1 PKCE S256 flow and connector config", async () => {
+  const stub = await startStubService();
+  const previousBase = process.env.VIBEOS_BASE_URL;
+  const previousToken = process.env.VIBEOS_TOKEN;
+  try {
+    process.env.VIBEOS_BASE_URL = stub.baseUrl;
+    process.env.VIBEOS_TOKEN = "test-token";
+
+    const publicUrl = "https://vibeos.example.test";
+    const connectorCfg = getVibeosConnectorConfig({ publicUrl });
+    assert.equal(connectorCfg.publicUrlConfigured, true);
+    assert.equal(connectorCfg.mcpUrl, `${publicUrl}/mcp`);
+    assert.equal(connectorCfg.connector.mcpServers.vibeos.url, `${publicUrl}/mcp`);
+
+    const server = createHttpServer({ port: 0, token: "owner-token", publicUrl });
+    await server.start();
+    const { port } = server.getState();
+    const base = `http://127.0.0.1:${port}`;
+
+    const manifest = await (await fetch(`${base}/.well-known/mcp.json`)).json();
+    assert.equal(manifest.mcpServers.vibeos.url, `${publicUrl}/mcp`);
+
+    const redirectUri = "https://chatgpt.com/connector_platform_oauth_redirect";
+    const regRes = await fetch(`${base}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_name: "ChatGPT", redirect_uris: [redirectUri] }),
+    });
+    assert.equal(regRes.status, 201);
+    const { client_id: clientId } = await regRes.json();
+    assert.ok(clientId.startsWith("mcp_"));
+
+    const verifier = "vibeos-pkce-verifier-0123456789abcdef0123456789abcdef";
+    const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
+    const state = "state-xyz";
+
+    const authFormRes = await fetch(
+      `${base}/oauth/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(state)}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&response_type=code`
+    );
+    assert.equal(authFormRes.status, 200);
+    const html = await authFormRes.text();
+    assert.match(html, /name="code_challenge_method" value="S256"/);
+    assert.match(html, /id="owner_token" type="password"/);
+
+    const authPostRes = await fetch(`${base}/oauth/authorize`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        state,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        response_type: "code",
+        scope: "mcp",
+        owner_token: "owner-token",
+      }),
+    });
+    assert.equal(authPostRes.status, 302);
+    const location = authPostRes.headers.get("location");
+    assert.ok(location);
+    const callback = new URL(location);
+    assert.equal(`${callback.origin}${callback.pathname}`, redirectUri);
+    assert.equal(callback.searchParams.get("state"), state);
+    const code = callback.searchParams.get("code");
+    assert.ok(code);
+
+    const tokRes = await fetch(`${base}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        code_verifier: verifier,
+        redirect_uri: redirectUri,
+        client_id: clientId,
+      }),
+    });
+    assert.equal(tokRes.status, 200);
+    const tokJson = await tokRes.json();
+    assert.equal(tokJson.token_type, "Bearer");
+    assert.ok(tokJson.access_token);
+
+    const mcpRes = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${tokJson.access_token}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "initialize", params: {} }),
+    });
+    assert.equal(mcpRes.status, 200);
+    const mcpJson = await mcpRes.json();
+    assert.equal(mcpJson.result.serverInfo.name, "vibeos-mcp");
+
+    await server.stop();
+  } finally {
+    if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
+    else process.env.VIBEOS_BASE_URL = previousBase;
+    if (previousToken === undefined) delete process.env.VIBEOS_TOKEN;
+    else process.env.VIBEOS_TOKEN = previousToken;
+    await stub.close();
+  }
+});

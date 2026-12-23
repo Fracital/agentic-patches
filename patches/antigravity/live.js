@@ -1659,7 +1659,7 @@
           (p.active ? 4 : 0) |
           (p.suspended ? 8 : 0)
       );
-      mixInt(p.inCooldown ? Math.floor((p.cooldownRemainingSec || 0) / 30) : -1);
+      mixInt(p.inCooldown ? 1 : 0);
       mixStr(getProfileQuotaLine(p.name) || "");
       mixStr(getProfileRingSig(p.name));
     }
@@ -9388,6 +9388,28 @@
         mergedTvMap[k] = sv;
       }
     }
+    const hostOrchTvMap =
+      pm.orchestratorThreadVariants &&
+      typeof pm.orchestratorThreadVariants === "object" &&
+      !Array.isArray(pm.orchestratorThreadVariants)
+        ? pm.orchestratorThreadVariants
+        : {};
+    const stOrchTvMap =
+      st.orchestratorThreadVariants &&
+      typeof st.orchestratorThreadVariants === "object" &&
+      !Array.isArray(st.orchestratorThreadVariants)
+        ? st.orchestratorThreadVariants
+        : {};
+    const mergedOrchTvMap = { ...hostOrchTvMap };
+    for (const [k, sv] of Object.entries(stOrchTvMap)) {
+      if (!sv || typeof sv !== "object") continue;
+      const hv = mergedOrchTvMap[k];
+      const sTs = Number(sv.updatedAtMs || 0);
+      const hTs = Number(hv?.updatedAtMs || 0);
+      if (!hv || sTs >= hTs) {
+        mergedOrchTvMap[k] = sv;
+      }
+    }
     const cid = String(convId || "").trim().toLowerCase();
     if (cid) {
       const tv = hostTvMap[cid] && typeof hostTvMap[cid] === "object" ? hostTvMap[cid] : null;
@@ -9407,14 +9429,32 @@
         out.thinkingLevel = typeof tv?.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "";
         out.threadUpdatedAtMs = hostTs;
       }
+      const otv = hostOrchTvMap[cid] && typeof hostOrchTvMap[cid] === "object" ? hostOrchTvMap[cid] : null;
+      const hostOrchTs = Number(otv?.updatedAtMs || 0);
+      const stOrchTs = Number(st.orchestratorThreadUpdatedAtMs || stOrchTvMap[cid]?.updatedAtMs || 0);
+      const stHasAuthOrch =
+        Boolean(st.conversationId) &&
+        (Boolean(String(st.orchestratorVariantId || "").trim()) ||
+          stOrchTs > 0 ||
+          Object.prototype.hasOwnProperty.call(st, "orchestratorThreadUpdatedAtMs"));
+      out.orchestratorThreadVariants = mergedOrchTvMap;
+      if (otv && hostOrchTs > stOrchTs) {
+        out.orchestratorVariantId = typeof otv.activeVariantId === "string" ? otv.activeVariantId.trim() : "";
+        out.orchestratorThinkingLevel = typeof otv.thinkingLevel === "string" ? otv.thinkingLevel.trim() : "";
+        out.orchestratorThreadUpdatedAtMs = hostOrchTs;
+      } else if (!stHasAuthOrch) {
+        out.orchestratorVariantId = typeof otv?.activeVariantId === "string" ? otv.activeVariantId.trim() : "";
+        out.orchestratorThinkingLevel = typeof otv?.thinkingLevel === "string" ? otv.thinkingLevel.trim() : "";
+        out.orchestratorThreadUpdatedAtMs = hostOrchTs;
+      }
       const pinned = typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant(cid) : null;
-      if (String(out.activeVariantId || "").trim()) {
+      if (String(out.orchestratorVariantId || "").trim()) {
         if (typeof setPinnedOrchestratorVariant === "function") {
-          setPinnedOrchestratorVariant(cid, out.activeVariantId, out.thinkingLevel || "");
+          setPinnedOrchestratorVariant(cid, out.orchestratorVariantId, out.orchestratorThinkingLevel || "");
         }
-      } else if (pinned && (!Math.max(hostTs, stTs) || pinned.updatedAtMs >= Math.max(hostTs, stTs))) {
-        out.activeVariantId = pinned.activeVariantId;
-        out.thinkingLevel = pinned.thinkingLevel;
+      } else if (pinned && (!Math.max(hostOrchTs, stOrchTs) || pinned.updatedAtMs >= Math.max(hostOrchTs, stOrchTs))) {
+        out.orchestratorVariantId = pinned.activeVariantId;
+        out.orchestratorThinkingLevel = pinned.thinkingLevel;
       }
     } else {
       const rawPending =
@@ -9441,14 +9481,48 @@
           out.thinkingLevel = pm.thinkingLevel.trim();
         }
       }
-      const pinned = typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant("") : null;
-      if (String(out.activeVariantId || "").trim()) {
-        if (typeof setPinnedOrchestratorVariant === "function") {
-          setPinnedOrchestratorVariant("", out.activeVariantId, out.thinkingLevel || "");
+      const rawOrchPending =
+        pm.pendingNewThreadOrchestratorVariant && typeof pm.pendingNewThreadOrchestratorVariant === "object"
+          ? pm.pendingNewThreadOrchestratorVariant
+          : null;
+      const orchPendingAgeMs = rawOrchPending ? Date.now() - Number(rawOrchPending.updatedAtMs || 0) : Infinity;
+      const hasFreshOrchPending =
+        rawOrchPending &&
+        typeof rawOrchPending.activeVariantId === "string" &&
+        rawOrchPending.activeVariantId.trim() &&
+        orchPendingAgeMs >= 0 &&
+        orchPendingAgeMs < 10 * 60_000;
+      const hostOrchPendingTs = hasFreshOrchPending ? Number(rawOrchPending.updatedAtMs || 0) : 0;
+      const stOrchPendingTs = Number(
+        st.orchestratorThreadUpdatedAtMs || st.pendingNewThreadOrchestratorVariant?.updatedAtMs || 0
+      );
+      out.orchestratorThreadVariants = mergedOrchTvMap;
+      if (hasFreshOrchPending && hostOrchPendingTs > stOrchPendingTs) {
+        out.orchestratorVariantId = rawOrchPending.activeVariantId.trim();
+        out.orchestratorThinkingLevel =
+          typeof rawOrchPending.thinkingLevel === "string" ? rawOrchPending.thinkingLevel.trim() : "";
+        out.orchestratorThreadUpdatedAtMs = hostOrchPendingTs;
+      } else if (
+        !String(st.orchestratorVariantId || "").trim() &&
+        !Object.prototype.hasOwnProperty.call(st, "orchestratorThreadUpdatedAtMs") &&
+        typeof pm.orchestratorVariantId === "string"
+      ) {
+        out.orchestratorVariantId = pm.orchestratorVariantId.trim();
+        if (typeof pm.orchestratorThinkingLevel === "string") {
+          out.orchestratorThinkingLevel = pm.orchestratorThinkingLevel.trim();
         }
-      } else if (pinned && (!Math.max(hostPendingTs, stPendingTs) || pinned.updatedAtMs >= Math.max(hostPendingTs, stPendingTs))) {
-        out.activeVariantId = pinned.activeVariantId;
-        out.thinkingLevel = pinned.thinkingLevel;
+      }
+      const pinned = typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant("") : null;
+      if (String(out.orchestratorVariantId || "").trim()) {
+        if (typeof setPinnedOrchestratorVariant === "function") {
+          setPinnedOrchestratorVariant("", out.orchestratorVariantId, out.orchestratorThinkingLevel || "");
+        }
+      } else if (
+        pinned &&
+        (!Math.max(hostOrchPendingTs, stOrchPendingTs) || pinned.updatedAtMs >= Math.max(hostOrchPendingTs, stOrchPendingTs))
+      ) {
+        out.orchestratorVariantId = pinned.activeVariantId;
+        out.orchestratorThinkingLevel = pinned.thinkingLevel;
       }
     }
     if (pm.personaBaseModels && typeof pm.personaBaseModels === "object" && !Array.isArray(pm.personaBaseModels)) {
@@ -9579,23 +9653,37 @@
     const mySeq = (personaMutationSeq += 1);
     if (typeof personaStateFetchGen === "number") personaStateFetchGen += 1;
     const body = patch && typeof patch === "object" ? { ...patch } : {};
-    if (
-      body.conversationId === undefined &&
-      (Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
-        Object.prototype.hasOwnProperty.call(body, "thinkingLevel"))
-    ) {
+    const isOrchScope =
+      body.scope === "orchestrator" ||
+      body.isOrchestratorSubmenu === true ||
+      Object.prototype.hasOwnProperty.call(body, "orchestratorVariantId") ||
+      Object.prototype.hasOwnProperty.call(body, "orchestratorThinkingLevel");
+    const hasVariantOrThinking =
+      Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
+      Object.prototype.hasOwnProperty.call(body, "thinkingLevel") ||
+      Object.prototype.hasOwnProperty.call(body, "orchestratorVariantId") ||
+      Object.prototype.hasOwnProperty.call(body, "orchestratorThinkingLevel");
+    if (body.conversationId === undefined && hasVariantOrThinking) {
       const convId = getActiveConversationId();
       if (convId) body.conversationId = convId;
     }
     const optimisticConvId = String(body.conversationId || "").trim().toLowerCase();
-    if (Object.prototype.hasOwnProperty.call(body, "activeVariantId")) {
-      const nextAv = String(body.activeVariantId || "").trim();
-      if (nextAv) {
+    if (
+      isOrchScope &&
+      (Object.prototype.hasOwnProperty.call(body, "orchestratorVariantId") ||
+        Object.prototype.hasOwnProperty.call(body, "activeVariantId"))
+    ) {
+      const nextOrchAv = Object.prototype.hasOwnProperty.call(body, "orchestratorVariantId")
+        ? String(body.orchestratorVariantId || "").trim()
+        : String(body.activeVariantId || "").trim();
+      if (nextOrchAv) {
         if (typeof setPinnedOrchestratorVariant === "function") {
-          const nextTl = Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
-            ? String(body.thinkingLevel || "").trim()
-            : cachedPersonaState?.thinkingLevel || "";
-          setPinnedOrchestratorVariant(optimisticConvId, nextAv, nextTl);
+          const nextOrchTl = Object.prototype.hasOwnProperty.call(body, "orchestratorThinkingLevel")
+            ? String(body.orchestratorThinkingLevel || "").trim()
+            : Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
+              ? String(body.thinkingLevel || "").trim()
+              : cachedPersonaState?.orchestratorThinkingLevel || "";
+          setPinnedOrchestratorVariant(optimisticConvId, nextOrchAv, nextOrchTl);
         }
       } else if (typeof clearPinnedOrchestratorVariant === "function") {
         clearPinnedOrchestratorVariant(optimisticConvId);
@@ -9605,55 +9693,104 @@
     const prevActiveConversationId = lastActiveConversationId;
     const hasOptimisticUpdate = Boolean(
       cachedPersonaState &&
-      (Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
-        Object.prototype.hasOwnProperty.call(body, "thinkingLevel") ||
+      (hasVariantOrThinking ||
         (body.personaBaseModels && typeof body.personaBaseModels === "object" && !Array.isArray(body.personaBaseModels)))
     );
     if (hasOptimisticUpdate) {
       const switchAt = Date.now();
-      const nextAv = Object.prototype.hasOwnProperty.call(body, "activeVariantId")
-        ? String(body.activeVariantId || "").trim()
-        : cachedPersonaState.activeVariantId || "";
-      const nextTl = Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
-        ? String(body.thinkingLevel || "").trim()
-        : cachedPersonaState.thinkingLevel || "";
-      if (
-        Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
-        Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
-      ) {
-        recordLocalModelSwitch(optimisticConvId, nextAv, nextTl);
-      }
       const mergedBaseModels =
         body.personaBaseModels && typeof body.personaBaseModels === "object" && !Array.isArray(body.personaBaseModels)
           ? { ...(cachedPersonaState.personaBaseModels || {}), ...body.personaBaseModels }
           : cachedPersonaState.personaBaseModels;
-      const nextTvMap =
-        cachedPersonaState.threadVariants && typeof cachedPersonaState.threadVariants === "object"
-          ? { ...cachedPersonaState.threadVariants }
-          : {};
-      if (optimisticConvId && (Object.prototype.hasOwnProperty.call(body, "activeVariantId") || Object.prototype.hasOwnProperty.call(body, "thinkingLevel"))) {
-        nextTvMap[optimisticConvId] = { activeVariantId: nextAv, thinkingLevel: nextTl, updatedAtMs: switchAt };
-      }
-      if (optimisticConvId && latestConfig?.personaMod && typeof latestConfig.personaMod === "object") {
-        const cfgTv =
-          latestConfig.personaMod.threadVariants && typeof latestConfig.personaMod.threadVariants === "object"
-            ? { ...latestConfig.personaMod.threadVariants }
+      let nextOpt;
+      if (isOrchScope) {
+        const nextOrchAv = Object.prototype.hasOwnProperty.call(body, "orchestratorVariantId")
+          ? String(body.orchestratorVariantId || "").trim()
+          : Object.prototype.hasOwnProperty.call(body, "activeVariantId")
+            ? String(body.activeVariantId || "").trim()
+            : cachedPersonaState.orchestratorVariantId || "";
+        const nextOrchTl = Object.prototype.hasOwnProperty.call(body, "orchestratorThinkingLevel")
+          ? String(body.orchestratorThinkingLevel || "").trim()
+          : Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
+            ? String(body.thinkingLevel || "").trim()
+            : cachedPersonaState.orchestratorThinkingLevel || "";
+        const nextOrchTvMap =
+          cachedPersonaState.orchestratorThreadVariants && typeof cachedPersonaState.orchestratorThreadVariants === "object"
+            ? { ...cachedPersonaState.orchestratorThreadVariants }
             : {};
-        cfgTv[optimisticConvId] = { activeVariantId: nextAv, thinkingLevel: nextTl, updatedAtMs: switchAt };
-        latestConfig = {
-          ...latestConfig,
-          personaMod: { ...latestConfig.personaMod, threadVariants: cfgTv },
+        if (optimisticConvId && hasVariantOrThinking) {
+          nextOrchTvMap[optimisticConvId] = {
+            activeVariantId: nextOrchAv,
+            thinkingLevel: nextOrchTl,
+            updatedAtMs: switchAt,
+          };
+        }
+        if (optimisticConvId && latestConfig?.personaMod && typeof latestConfig.personaMod === "object") {
+          const cfgOrchTv =
+            latestConfig.personaMod.orchestratorThreadVariants &&
+            typeof latestConfig.personaMod.orchestratorThreadVariants === "object"
+              ? { ...latestConfig.personaMod.orchestratorThreadVariants }
+              : {};
+          cfgOrchTv[optimisticConvId] = {
+            activeVariantId: nextOrchAv,
+            thinkingLevel: nextOrchTl,
+            updatedAtMs: switchAt,
+          };
+          latestConfig = {
+            ...latestConfig,
+            personaMod: { ...latestConfig.personaMod, orchestratorThreadVariants: cfgOrchTv },
+          };
+        }
+        nextOpt = {
+          ...cachedPersonaState,
+          conversationId: optimisticConvId,
+          orchestratorVariantId: nextOrchAv,
+          orchestratorThinkingLevel: nextOrchTl,
+          orchestratorThreadUpdatedAtMs: switchAt,
+          orchestratorThreadVariants: nextOrchTvMap,
+          ...(mergedBaseModels !== undefined ? { personaBaseModels: mergedBaseModels } : {}),
+        };
+      } else {
+        const nextAv = Object.prototype.hasOwnProperty.call(body, "activeVariantId")
+          ? String(body.activeVariantId || "").trim()
+          : cachedPersonaState.activeVariantId || "";
+        const nextTl = Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
+          ? String(body.thinkingLevel || "").trim()
+          : cachedPersonaState.thinkingLevel || "";
+        if (
+          Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
+          Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
+        ) {
+          recordLocalModelSwitch(optimisticConvId, nextAv, nextTl);
+        }
+        const nextTvMap =
+          cachedPersonaState.threadVariants && typeof cachedPersonaState.threadVariants === "object"
+            ? { ...cachedPersonaState.threadVariants }
+            : {};
+        if (optimisticConvId && (Object.prototype.hasOwnProperty.call(body, "activeVariantId") || Object.prototype.hasOwnProperty.call(body, "thinkingLevel"))) {
+          nextTvMap[optimisticConvId] = { activeVariantId: nextAv, thinkingLevel: nextTl, updatedAtMs: switchAt };
+        }
+        if (optimisticConvId && latestConfig?.personaMod && typeof latestConfig.personaMod === "object") {
+          const cfgTv =
+            latestConfig.personaMod.threadVariants && typeof latestConfig.personaMod.threadVariants === "object"
+              ? { ...latestConfig.personaMod.threadVariants }
+              : {};
+          cfgTv[optimisticConvId] = { activeVariantId: nextAv, thinkingLevel: nextTl, updatedAtMs: switchAt };
+          latestConfig = {
+            ...latestConfig,
+            personaMod: { ...latestConfig.personaMod, threadVariants: cfgTv },
+          };
+        }
+        nextOpt = {
+          ...cachedPersonaState,
+          conversationId: optimisticConvId,
+          activeVariantId: nextAv,
+          thinkingLevel: nextTl,
+          threadUpdatedAtMs: switchAt,
+          threadVariants: nextTvMap,
+          ...(mergedBaseModels !== undefined ? { personaBaseModels: mergedBaseModels } : {}),
         };
       }
-      const nextOpt = {
-        ...cachedPersonaState,
-        conversationId: optimisticConvId,
-        activeVariantId: nextAv,
-        thinkingLevel: nextTl,
-        threadUpdatedAtMs: switchAt,
-        threadVariants: nextTvMap,
-        ...(mergedBaseModels !== undefined ? { personaBaseModels: mergedBaseModels } : {}),
-      };
       cachedPersonaState = nextOpt;
       lastActiveConversationId = optimisticConvId;
       setCachedPersonaStateForConv(optimisticConvId, nextOpt);
@@ -9687,7 +9824,69 @@
     let finalState = st;
     if (typeof window.agyAccountBridge?.saveConfig === "function") {
       const remotePatch = { ...body };
-      if (
+      delete remotePatch.scope;
+      delete remotePatch.isOrchestratorSubmenu;
+      if (isOrchScope && savedConvId && hasVariantOrThinking) {
+        const prevOrchMap =
+          latestConfig?.personaMod?.orchestratorThreadVariants &&
+          typeof latestConfig.personaMod.orchestratorThreadVariants === "object" &&
+          !Array.isArray(latestConfig.personaMod.orchestratorThreadVariants)
+            ? latestConfig.personaMod.orchestratorThreadVariants
+            : {};
+        const nextOrchThreads = { ...prevOrchMap };
+        const nextOrchVariant =
+          typeof st?.orchestratorVariantId === "string"
+            ? st.orchestratorVariantId.trim()
+            : typeof body.orchestratorVariantId === "string"
+              ? body.orchestratorVariantId.trim()
+              : typeof body.activeVariantId === "string"
+                ? body.activeVariantId.trim()
+                : "";
+        const nextOrchThinking =
+          typeof st?.orchestratorThinkingLevel === "string"
+            ? st.orchestratorThinkingLevel.trim()
+            : typeof body.orchestratorThinkingLevel === "string"
+              ? body.orchestratorThinkingLevel.trim()
+              : typeof body.thinkingLevel === "string"
+                ? body.thinkingLevel.trim()
+                : "";
+        nextOrchThreads[savedConvId] = {
+          activeVariantId: nextOrchVariant,
+          thinkingLevel: nextOrchVariant ? nextOrchThinking : "",
+          updatedAtMs: Date.now(),
+        };
+        remotePatch.orchestratorThreadVariants = nextOrchThreads;
+        delete remotePatch.conversationId;
+        delete remotePatch.activeVariantId;
+        delete remotePatch.thinkingLevel;
+        delete remotePatch.orchestratorVariantId;
+        delete remotePatch.orchestratorThinkingLevel;
+      } else if (isOrchScope && !savedConvId && hasVariantOrThinking) {
+        const nextOrchVariant =
+          typeof st?.orchestratorVariantId === "string"
+            ? st.orchestratorVariantId.trim()
+            : typeof body.orchestratorVariantId === "string"
+              ? body.orchestratorVariantId.trim()
+              : typeof body.activeVariantId === "string"
+                ? body.activeVariantId.trim()
+                : "";
+        const nextOrchThinking =
+          typeof st?.orchestratorThinkingLevel === "string"
+            ? st.orchestratorThinkingLevel.trim()
+            : typeof body.orchestratorThinkingLevel === "string"
+              ? body.orchestratorThinkingLevel.trim()
+              : typeof body.thinkingLevel === "string"
+                ? body.thinkingLevel.trim()
+                : "";
+        remotePatch.orchestratorVariantId = "";
+        remotePatch.orchestratorThinkingLevel = "";
+        remotePatch.pendingNewThreadOrchestratorVariant = nextOrchVariant
+          ? { activeVariantId: nextOrchVariant, thinkingLevel: nextOrchThinking, updatedAtMs: Date.now() }
+          : null;
+        delete remotePatch.activeVariantId;
+        delete remotePatch.thinkingLevel;
+      } else if (
+        !isOrchScope &&
         savedConvId &&
         (Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
           Object.prototype.hasOwnProperty.call(body, "thinkingLevel"))
@@ -9730,6 +9929,7 @@
         delete remotePatch.activeVariantId;
         delete remotePatch.thinkingLevel;
       } else if (
+        !isOrchScope &&
         !savedConvId &&
         (Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
           Object.prototype.hasOwnProperty.call(body, "thinkingLevel"))
@@ -10338,10 +10538,13 @@ const OPENCODE_LOGO_SVG =
     const isCurrentlyOrch = Boolean(
       /^\s*orchestrator\b/i.test(String(triggerBtn?.getAttribute?.("data-model-label") || "")) ||
         /^\s*orchestrator\b/i.test(String(triggerBtn?.textContent || "")) ||
+        /^\s*orchestrator\b/i.test(String(triggerBtn?.dataset?.agyOrigModelText || "")) ||
+        triggerBtn?.dataset?.agyOrchPinned === "1" ||
         triggerBtn?.querySelector?.('[data-testid="model-selector-orchestrator-model"]') ||
-        document.querySelector?.('[data-testid="model-selector-orchestrator"] [data-testid="menu-item-check"]')
+        document.querySelector?.('[data-testid="model-selector-orchestrator"] [data-testid="menu-item-check"]') ||
+        document.querySelector?.('[data-testid="model-selector-orchestrator"][aria-selected="true"]') ||
+        document.querySelector?.('[data-testid="model-selector-orchestrator"][data-selected="true"]')
     );
-    if (!isCurrentlyOrch) return false;
     const roots = [];
     const scrollContainer = document.querySelector?.('[data-testid="model-selector-scroll-container"]');
     if (scrollContainer) roots.push(scrollContainer);
@@ -10351,35 +10554,47 @@ const OPENCODE_LOGO_SVG =
     }
     const itemSel =
       '[data-testid="model-selector-item"], [role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
+    const isNativeNonOrchCandidate = (el) => {
+      if (!el || typeof el.click !== "function") return false;
+      if (el.getAttribute?.("data-agy-persona-option") === "1") return false;
+      if (
+        el.closest?.(
+          '[data-agy-persona-list="1"], [data-agy-effort-flyout="1"], [data-agy-kali-flyout="1"], [data-agy-kali-base-flyout="1"]'
+        )
+      ) {
+        return false;
+      }
+      const tid = String(el.getAttribute?.("data-testid") || "").toLowerCase();
+      if (tid.includes("orchestrator") || tid.includes("view-usage") || tid.includes("refresh")) return false;
+      const txt = String(el.textContent || "").trim();
+      if (!txt || /^(orchestrator|view usage|model)\b/i.test(txt)) return false;
+      return true;
+    };
+    let hasSelectedNativeNonOrch = false;
+    let preferredBtn = null;
     let fallbackBtn = null;
     for (const root of roots) {
       const items = root.querySelectorAll?.(itemSel) || [];
       for (const el of items) {
-        if (!el || typeof el.click !== "function") continue;
-        if (el.getAttribute?.("data-agy-persona-option") === "1") continue;
-        if (
-          el.closest?.(
-            '[data-agy-persona-list="1"], [data-agy-effort-flyout="1"], [data-agy-kali-flyout="1"], [data-agy-kali-base-flyout="1"]'
-          )
-        ) {
-          continue;
-        }
+        if (!isNativeNonOrchCandidate(el)) continue;
+        const isSelected =
+          el.getAttribute?.("aria-selected") === "true" ||
+          el.getAttribute?.("data-selected") === "true" ||
+          Boolean(el.querySelector?.('[data-testid="menu-item-check"]'));
+        if (isSelected) hasSelectedNativeNonOrch = true;
         const tid = String(el.getAttribute?.("data-testid") || "").toLowerCase();
-        if (tid.includes("orchestrator") || tid.includes("view-usage") || tid.includes("refresh")) continue;
         const txt = String(el.textContent || "").trim();
-        if (!txt || /^(orchestrator|view usage|model)\b/i.test(txt)) continue;
-        if (tid === "model-selector-item" || /gemini|claude/i.test(txt)) {
-          try {
-            el.click();
-            return true;
-          } catch {}
+        if (!preferredBtn && (tid === "model-selector-item" || /gemini|claude/i.test(txt))) {
+          preferredBtn = el;
         }
         if (!fallbackBtn) fallbackBtn = el;
       }
     }
-    if (fallbackBtn) {
+    if (!isCurrentlyOrch && hasSelectedNativeNonOrch) return false;
+    const target = preferredBtn || fallbackBtn;
+    if (target) {
       try {
-        fallbackBtn.click();
+        target.click();
         return true;
       } catch {}
     }
@@ -10481,10 +10696,14 @@ const OPENCODE_LOGO_SVG =
     return levels;
   }
 
-  function getActiveThinkingLevel(state, activeId) {
+  function getActiveThinkingLevel(state, activeId, scope = "direct") {
     const allowed = getAvailableThinkingLevels(state, activeId);
     if (allowed.length === 0) return "";
-    const raw = String(state?.thinkingLevel || "").trim().toLowerCase();
+    const raw = String(
+      (scope === "orchestrator" ? state?.orchestratorThinkingLevel : state?.thinkingLevel) || ""
+    )
+      .trim()
+      .toLowerCase();
     if (raw && allowed.includes(raw)) return raw;
     const normalizedId = String(activeId || "").trim().replace(/^persona:/i, "");
     const matchPersona = Array.isArray(state?.personas)
@@ -10696,18 +10915,11 @@ const OPENCODE_LOGO_SVG =
               rawPending.activeVariantId.trim() &&
               age >= 0 &&
               age < 10 * 60_000;
-            const pinForNew = typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant("") : null;
             const promotedVariant = String(
-              cachedPersonaState.activeVariantId ||
-                (freshPending ? rawPending.activeVariantId : "") ||
-                pinForNew?.activeVariantId ||
-                ""
+              cachedPersonaState.activeVariantId || (freshPending ? rawPending.activeVariantId : "") || ""
             ).trim();
             const promotedThinking = String(
-              cachedPersonaState.thinkingLevel ||
-                (freshPending ? rawPending.thinkingLevel : "") ||
-                pinForNew?.thinkingLevel ||
-                ""
+              cachedPersonaState.thinkingLevel || (freshPending ? rawPending.thinkingLevel : "") || ""
             ).trim();
             if (promotedVariant) {
               promotedNewThread = true;
@@ -10728,10 +10940,8 @@ const OPENCODE_LOGO_SVG =
                 threadVariants: nextTvMap,
                 lastRoute: null,
               };
-              if (typeof setPinnedOrchestratorVariant === "function") {
-                setPinnedOrchestratorVariant(curConvId, promotedVariant, promotedThinking);
-              }
               void savePersonaConfigPatch({
+                scope: "direct",
                 conversationId: curConvId,
                 activeVariantId: promotedVariant,
                 thinkingLevel: promotedThinking,
@@ -10739,16 +10949,34 @@ const OPENCODE_LOGO_SVG =
             }
           }
           if (!promotedNewThread) {
-            const pinForConv = typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant(curConvId) : null;
             const tvAv = tv && typeof tv.activeVariantId === "string" ? tv.activeVariantId.trim() : "";
-            const tvTs = Number(tv?.updatedAtMs || 0);
-            const usePin = Boolean(pinForConv && (!tvAv && (!tv || !tvTs || pinForConv.updatedAtMs >= tvTs)));
+            const orchTvMap =
+              cachedPersonaState.orchestratorThreadVariants &&
+              typeof cachedPersonaState.orchestratorThreadVariants === "object"
+                ? cachedPersonaState.orchestratorThreadVariants
+                : latestConfig?.personaMod?.orchestratorThreadVariants &&
+                    typeof latestConfig.personaMod.orchestratorThreadVariants === "object"
+                  ? latestConfig.personaMod.orchestratorThreadVariants
+                  : {};
+            const otv =
+              curConvId && orchTvMap[curConvId] && typeof orchTvMap[curConvId] === "object"
+                ? orchTvMap[curConvId]
+                : null;
+            const pinForConv =
+              typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant(curConvId) : null;
+            const otvAv = otv && typeof otv.activeVariantId === "string" ? otv.activeVariantId.trim() : "";
+            const otvTs = Number(otv?.updatedAtMs || 0);
+            const usePin = Boolean(pinForConv && !otvAv && (!otv || !otvTs || pinForConv.updatedAtMs >= otvTs));
             cachedPersonaState = {
               ...cachedPersonaState,
               conversationId: curConvId,
-              activeVariantId: tvAv || (usePin ? pinForConv.activeVariantId : ""),
-              thinkingLevel: tvAv
-                ? (typeof tv.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "")
+              activeVariantId: tvAv,
+              thinkingLevel: tvAv && typeof tv.thinkingLevel === "string" ? tv.thinkingLevel.trim() : "",
+              orchestratorVariantId: otvAv || (usePin ? pinForConv.activeVariantId : ""),
+              orchestratorThinkingLevel: otvAv
+                ? typeof otv.thinkingLevel === "string"
+                  ? otv.thinkingLevel.trim()
+                  : ""
                 : usePin
                   ? pinForConv.thinkingLevel
                   : "",
@@ -10765,14 +10993,30 @@ const OPENCODE_LOGO_SVG =
             rawPending.activeVariantId.trim() &&
             age >= 0 &&
             age < 10 * 60_000;
+          const rawOrchPending =
+            cachedPersonaState.pendingNewThreadOrchestratorVariant ||
+            latestConfig?.personaMod?.pendingNewThreadOrchestratorVariant ||
+            null;
+          const orchAge = rawOrchPending ? Date.now() - Number(rawOrchPending.updatedAtMs || 0) : Infinity;
+          const freshOrch =
+            rawOrchPending &&
+            typeof rawOrchPending.activeVariantId === "string" &&
+            rawOrchPending.activeVariantId.trim() &&
+            orchAge >= 0 &&
+            orchAge < 10 * 60_000;
           const pinForNew = typeof getPinnedOrchestratorVariant === "function" ? getPinnedOrchestratorVariant("") : null;
           cachedPersonaState = {
             ...cachedPersonaState,
             conversationId: "",
-            activeVariantId: fresh ? rawPending.activeVariantId.trim() : pinForNew?.activeVariantId || "",
+            activeVariantId: fresh ? rawPending.activeVariantId.trim() : "",
             thinkingLevel:
-              fresh && typeof rawPending.thinkingLevel === "string"
-                ? rawPending.thinkingLevel.trim()
+              fresh && typeof rawPending.thinkingLevel === "string" ? rawPending.thinkingLevel.trim() : "",
+            orchestratorVariantId: freshOrch
+              ? rawOrchPending.activeVariantId.trim()
+              : pinForNew?.activeVariantId || "",
+            orchestratorThinkingLevel:
+              freshOrch && typeof rawOrchPending.thinkingLevel === "string"
+                ? rawOrchPending.thinkingLevel.trim()
                 : pinForNew?.thinkingLevel || "",
             lastRoute: null,
           };
@@ -10794,10 +11038,12 @@ const OPENCODE_LOGO_SVG =
       isModEnabled("personaMod") && typeof getPinnedOrchestratorVariant === "function"
         ? getPinnedOrchestratorVariant(curConvId)
         : null;
-    const activeId = isModEnabled("personaMod")
-      ? (cachedPersonaState?.activeVariantId || pinnedFallback?.activeVariantId || "")
+    const directActiveId = isModEnabled("personaMod") ? cachedPersonaState?.activeVariantId || "" : "";
+    const directActiveInfo = resolvePersonaDisplayInfo(cachedPersonaState, directActiveId);
+    const orchActiveId = isModEnabled("personaMod")
+      ? cachedPersonaState?.orchestratorVariantId || pinnedFallback?.activeVariantId || ""
       : "";
-    const activeInfo = resolvePersonaDisplayInfo(cachedPersonaState, activeId);
+    const orchActiveInfo = resolvePersonaDisplayInfo(cachedPersonaState, orchActiveId);
 
     const findNativeFamilyIconSrc = (family, excludeEl = null) => {
       if (family !== "gemini" || typeof document === "undefined" || typeof document.querySelectorAll !== "function") {
@@ -11093,7 +11339,7 @@ const OPENCODE_LOGO_SVG =
     for (const sub of orchSubNodes) {
       const tNode = findFirstTextNode(sub);
       if (tNode) {
-        if (!activeInfo) {
+        if (!orchActiveInfo) {
           if (sub.dataset?.agyOrigOrchSubText !== undefined) {
             const lastOrchSub = sub.dataset.agyLastInjectedOrchSubText;
             if (lastOrchSub !== undefined && tNode.nodeValue === lastOrchSub) {
@@ -11108,11 +11354,11 @@ const OPENCODE_LOGO_SVG =
           if (sub.dataset.agyOrigOrchSubText === undefined && tNode.nodeValue) {
             sub.dataset.agyOrigOrchSubText = tNode.nodeValue;
           }
-          if (activeInfo.label && tNode.nodeValue !== activeInfo.label) {
-            tNode.nodeValue = activeInfo.label;
+          if (orchActiveInfo.label && tNode.nodeValue !== orchActiveInfo.label) {
+            tNode.nodeValue = orchActiveInfo.label;
           }
-          if (activeInfo.label && sub.dataset.agyLastInjectedOrchSubText !== activeInfo.label) {
-            sub.dataset.agyLastInjectedOrchSubText = activeInfo.label;
+          if (orchActiveInfo.label && sub.dataset.agyLastInjectedOrchSubText !== orchActiveInfo.label) {
+            sub.dataset.agyLastInjectedOrchSubText = orchActiveInfo.label;
           }
         }
       }
@@ -11122,7 +11368,7 @@ const OPENCODE_LOGO_SVG =
       if (orchRow) syncedOrchRows.add(orchRow);
       const orchImgs = orchRow?.querySelectorAll?.('img[data-testid="model-selector-icon"], img') || [];
       const orchIconInfo =
-        activeInfo ||
+        orchActiveInfo ||
         resolveNativeOrchIconInfo(orchRow, sub.dataset?.agyOrigOrchSubText || sub.textContent || "");
       applyModelIconToImgs(orchImgs, orchIconInfo);
       const hasNativeOrchImg = Array.from(orchImgs).some(
@@ -11133,7 +11379,7 @@ const OPENCODE_LOGO_SVG =
     for (const orchRow of document.querySelectorAll?.('[data-testid="model-selector-orchestrator"]') || []) {
       if (syncedOrchRows.has(orchRow)) continue;
       const orchImgs = orchRow?.querySelectorAll?.('img[data-testid="model-selector-icon"], img') || [];
-      const orchIconInfo = activeInfo || resolveNativeOrchIconInfo(orchRow, orchRow?.textContent || "");
+      const orchIconInfo = orchActiveInfo || resolveNativeOrchIconInfo(orchRow, orchRow?.textContent || "");
       applyModelIconToImgs(orchImgs, orchIconInfo);
       const hasNativeOrchImg = Array.from(orchImgs).some(
         (ic) => ic.getAttribute?.("data-agy-orch-family-icon") !== "1"
@@ -11146,6 +11392,19 @@ const OPENCODE_LOGO_SVG =
     const labelEl = modelBtn.querySelector?.('[data-testid="model-selector-trigger-label"]') || modelBtn;
     const textNode = findFirstTextNode(labelEl);
     if (!textNode) return;
+
+    const triggerAttrLabel = (modelBtn.getAttribute?.("data-model-label") || "").trim();
+    const triggerHasOrchSubNode = Boolean(
+      modelBtn.querySelector?.('[data-testid="model-selector-orchestrator-model"]')
+    );
+    const triggerOrigText = modelBtn.dataset?.agyOrigModelText || (textNode.nodeValue || "").trim();
+    const triggerIsOrchestrator =
+      /^orchestrator\b/i.test(triggerAttrLabel) ||
+      /^orchestrator\b/i.test(triggerOrigText) ||
+      triggerHasOrchSubNode ||
+      modelBtn.dataset?.agyOrchPinned === "1";
+    const activeId = triggerIsOrchestrator ? orchActiveId : directActiveId;
+    const activeInfo = triggerIsOrchestrator ? orchActiveInfo : directActiveInfo;
 
     const lr = cachedPersonaState?.lastRoute;
     if (lr && lr.model) {
@@ -11521,23 +11780,32 @@ const OPENCODE_LOGO_SVG =
           ev.preventDefault();
           ev.stopPropagation();
           const rootPop = activeKaliFlyout?.popEl || popEl;
+          const scope = isOrchestratorSubmenu ? "orchestrator" : "direct";
           // Update the cached level first so the trigger label and checkmark are right
           // the moment the flyout closes, before the save round trip finishes.
           try {
-            cachedPersonaState = { ...(cachedPersonaState || {}), activeVariantId: targetId, thinkingLevel: lvl };
+            const nextScopedState = isOrchestratorSubmenu
+              ? { orchestratorVariantId: targetId, orchestratorThinkingLevel: lvl }
+              : { activeVariantId: targetId, thinkingLevel: lvl };
+            cachedPersonaState = { ...(cachedPersonaState || {}), ...nextScopedState };
           } catch {}
-          closeAllModelFlyouts();
           suppressNativePersonaClearUntil = Date.now() + 1200;
-          setTriggerOrchPinned(isOrchestratorSubmenu);
-          if (typeof setPinnedOrchestratorVariant === "function") {
-            setPinnedOrchestratorVariant(getActiveConversationId(), targetId, lvl);
-          }
           if (isOrchestratorSubmenu) {
+            setTriggerOrchPinned(true);
+            if (typeof setPinnedOrchestratorVariant === "function") {
+              setPinnedOrchestratorVariant(getActiveConversationId(), targetId, lvl);
+            }
             clickOrchestratorSelectFallback(rootPop);
           } else {
+            setTriggerOrchPinned(false);
             clickNonOrchestratorSelectFallback(rootPop);
           }
-          await savePersonaConfigPatch({ activeVariantId: targetId, thinkingLevel: lvl }).catch(() => {});
+          closeAllModelFlyouts();
+          await savePersonaConfigPatch(
+            isOrchestratorSubmenu
+              ? { scope, orchestratorVariantId: targetId, orchestratorThinkingLevel: lvl }
+              : { scope, activeVariantId: targetId, thinkingLevel: lvl }
+          ).catch(() => {});
           syncComposerModelTriggerLabel();
           if (rootPop && rootPop.isConnected) {
             try {
@@ -11728,15 +11996,35 @@ const OPENCODE_LOGO_SVG =
         ev.preventDefault();
         ev.stopPropagation();
         const rootPop = activeKaliFlyout?.popEl || popEl;
-        closeAllModelFlyouts();
+        const scope = isOrchestratorSubmenu ? "orchestrator" : "direct";
         suppressNativePersonaClearUntil = Date.now() + 1200;
-        setTriggerOrchPinned(isOrchestratorSubmenu);
-        const patch = extraPatch && typeof extraPatch === "object"
-          ? { ...extraPatch, activeVariantId: targetId }
-          : { activeVariantId: targetId };
-        if (typeof setPinnedOrchestratorVariant === "function") {
-          setPinnedOrchestratorVariant(getActiveConversationId(), targetId, patch.thinkingLevel || "");
+        const basePatch = extraPatch && typeof extraPatch === "object" ? { ...extraPatch } : {};
+        const patch = isOrchestratorSubmenu
+          ? {
+              ...basePatch,
+              scope,
+              orchestratorVariantId: targetId,
+              ...(basePatch.thinkingLevel !== undefined
+                ? { orchestratorThinkingLevel: basePatch.thinkingLevel }
+                : {}),
+            }
+          : { ...basePatch, scope, activeVariantId: targetId };
+        if (isOrchestratorSubmenu) {
+          delete patch.thinkingLevel;
+          setTriggerOrchPinned(true);
+          if (typeof setPinnedOrchestratorVariant === "function") {
+            setPinnedOrchestratorVariant(
+              getActiveConversationId(),
+              targetId,
+              patch.orchestratorThinkingLevel || ""
+            );
+          }
+          clickOrchestratorSelectFallback(rootPop);
+        } else {
+          setTriggerOrchPinned(false);
+          clickNonOrchestratorSelectFallback(rootPop);
         }
+        closeAllModelFlyouts();
         if (cachedPersonaState && typeof cachedPersonaState === "object") {
           personaMutationSeq += 1;
           personaStateFetchGen += 1;
@@ -11745,26 +12033,33 @@ const OPENCODE_LOGO_SVG =
               ? { ...(cachedPersonaState.personaBaseModels || {}), ...patch.personaBaseModels }
               : cachedPersonaState.personaBaseModels;
           const optConvId = getActiveConversationId();
-          const optThinking = patch.thinkingLevel || cachedPersonaState?.thinkingLevel || "";
-          recordLocalModelSwitch(optConvId, targetId, optThinking);
-          cachedPersonaState = {
-            ...cachedPersonaState,
-            ...patch,
-            conversationId: optConvId,
-            ...(nextBaseModels ? { personaBaseModels: nextBaseModels } : {}),
-            activeVariantId: targetId,
-          };
+          if (isOrchestratorSubmenu) {
+            const optOrchThinking =
+              patch.orchestratorThinkingLevel || cachedPersonaState?.orchestratorThinkingLevel || "";
+            cachedPersonaState = {
+              ...cachedPersonaState,
+              conversationId: optConvId,
+              ...(nextBaseModels ? { personaBaseModels: nextBaseModels } : {}),
+              orchestratorVariantId: targetId,
+              orchestratorThinkingLevel: optOrchThinking,
+            };
+          } else {
+            const optThinking = patch.thinkingLevel || cachedPersonaState?.thinkingLevel || "";
+            recordLocalModelSwitch(optConvId, targetId, optThinking);
+            cachedPersonaState = {
+              ...cachedPersonaState,
+              ...patch,
+              conversationId: optConvId,
+              ...(nextBaseModels ? { personaBaseModels: nextBaseModels } : {}),
+              activeVariantId: targetId,
+            };
+          }
           lastActiveConversationId = optConvId;
           setCachedPersonaStateForConv(optConvId, cachedPersonaState);
           syncComposerModelTriggerLabel({ generation: ++composerTriggerWriteGen });
           enhanceOpenModelDropdown(true);
         }
         suppressNativePersonaClearUntil = Date.now() + 1200;
-        if (isOrchestratorSubmenu) {
-          clickOrchestratorSelectFallback(rootPop);
-        } else {
-          clickNonOrchestratorSelectFallback(rootPop);
-        }
         await savePersonaConfigPatch(patch).catch(() => {});
         syncComposerModelTriggerLabel();
         if (typeof requestAnimationFrame === "function") {
@@ -11815,6 +12110,11 @@ const OPENCODE_LOGO_SVG =
     };
 
     const activeVariantGlobal = cachedPersonaState.activeVariantId || "";
+    const orchVariantGlobal =
+      cachedPersonaState.orchestratorVariantId ||
+      (typeof getPinnedOrchestratorVariant === "function"
+        ? getPinnedOrchestratorVariant(getActiveConversationId())?.activeVariantId || ""
+        : "");
     for (const pop of popovers) {
       if (pop.closest?.(`#${MENU_ID}, #${APPEARANCE_PANEL_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}`)) continue;
       // Never inject model rows into the View usage / quota panel popup.
@@ -11848,8 +12148,9 @@ const OPENCODE_LOGO_SVG =
               orchRowEl.querySelector?.(":scope > span.ml-auto"))
         );
 
+      const scopedActiveVariant = isOrchestratorSubmenu ? orchVariantGlobal : activeVariantGlobal;
       const shouldShowPersonaActiveOnContainer = Boolean(
-        activeVariantGlobal && (isOrchestratorSubmenu || !isOrchestratorSelected)
+        scopedActiveVariant && (isOrchestratorSubmenu || !isOrchestratorSelected)
       );
       if (shouldShowPersonaActiveOnContainer) {
         targetContainer.setAttribute("data-agy-persona-active", "1");
@@ -11877,11 +12178,22 @@ const OPENCODE_LOGO_SVG =
         opt.dataset.agyPersonaBound = "1";
         opt.addEventListener("click", (ev) => {
           if (!ev.isTrusted || Date.now() <= suppressNativePersonaClearUntil) return;
-          if (typeof clearPinnedOrchestratorVariant === "function") {
-            clearPinnedOrchestratorVariant(getActiveConversationId());
-          }
-          if (cachedPersonaState?.activeVariantId) {
-            void savePersonaConfigPatch({ activeVariantId: "" });
+          if (isOrchestratorSubmenu) {
+            if (typeof clearPinnedOrchestratorVariant === "function") {
+              clearPinnedOrchestratorVariant(getActiveConversationId());
+            }
+            if (cachedPersonaState?.orchestratorVariantId) {
+              void savePersonaConfigPatch({
+                scope: "orchestrator",
+                orchestratorVariantId: "",
+                orchestratorThinkingLevel: "",
+              });
+            }
+          } else {
+            setTriggerOrchPinned(false);
+            if (cachedPersonaState?.activeVariantId) {
+              void savePersonaConfigPatch({ scope: "direct", activeVariantId: "", thinkingLevel: "" });
+            }
           }
         });
       }
@@ -11890,7 +12202,7 @@ const OPENCODE_LOGO_SVG =
       listEl.setAttribute("data-agy-persona-list", "1");
       listEl.className = "flex flex-col gap-px";
 
-      const activeVariant = cachedPersonaState.activeVariantId || "";
+      const activeVariant = scopedActiveVariant;
       const highlightPersonaRows = isOrchestratorSubmenu || !isOrchestratorSelected;
 
       const sortModelsForProvider = (providerId, models) => {
@@ -12167,16 +12479,25 @@ const OPENCODE_LOGO_SVG =
             openProviderFamilyFlyout(row, providerId, title, models, logoSvg, pop);
             return;
           }
-          closeAllModelFlyouts();
+          const scope = isOrchestratorSubmenu ? "orchestrator" : "direct";
+          const lvl = getActiveThinkingLevel(cachedPersonaState, clickTargetId, scope);
           suppressNativePersonaClearUntil = Date.now() + 1200;
-          setTriggerOrchPinned(isOrchestratorSubmenu);
           if (isOrchestratorSubmenu) {
+            setTriggerOrchPinned(true);
+            if (typeof setPinnedOrchestratorVariant === "function") {
+              setPinnedOrchestratorVariant(getActiveConversationId(), clickTargetId, lvl);
+            }
             clickOrchestratorSelectFallback(pop);
           } else {
+            setTriggerOrchPinned(false);
             clickNonOrchestratorSelectFallback(pop);
           }
-          const lvl = getActiveThinkingLevel(cachedPersonaState, clickTargetId);
-          await savePersonaConfigPatch({ activeVariantId: clickTargetId, thinkingLevel: lvl }).catch(() => {});
+          closeAllModelFlyouts();
+          await savePersonaConfigPatch(
+            isOrchestratorSubmenu
+              ? { scope, orchestratorVariantId: clickTargetId, orchestratorThinkingLevel: lvl }
+              : { scope, activeVariantId: clickTargetId, thinkingLevel: lvl }
+          ).catch(() => {});
           syncComposerModelTriggerLabel();
           if (pop && pop.isConnected) {
             try {
@@ -12355,6 +12676,23 @@ const OPENCODE_LOGO_SVG =
             clearKaliFlyoutCloseTimer();
             openKaliBaseModelFlyout(pRow, persona, pop);
           });
+        }
+        // The base-model flyout stays the row's hover target. The inline effort text is a
+        // separate affordance that opens the effort flyout for the persona's chosen base.
+        const pEffortLbl = pRow.querySelector?.('[data-agy-effort-inline-label="1"]');
+        if (pEffortLbl && typeof pEffortLbl.addEventListener === "function" && getAvailableThinkingLevels(cachedPersonaState, targetId).length > 0) {
+          pEffortLbl.style.cursor = "pointer";
+          pEffortLbl.setAttribute("data-agy-persona-effort-trigger", "1");
+          const openPersonaEffort = (ev, focusFirst) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeActiveKaliFlyout();
+            openEffortFlyout(pRow, targetId, isActive, isOrchestratorSubmenu, pop, focusFirst);
+          };
+          pEffortLbl.addEventListener("pointerdown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
+          pEffortLbl.addEventListener("mousedown", (ev) => { ev.stopPropagation(); ev.preventDefault(); });
+          pEffortLbl.addEventListener("click", (ev) => openPersonaEffort(ev, false));
+          pEffortLbl.addEventListener("mouseenter", (ev) => openPersonaEffort(ev, false));
         }
         pRow.addEventListener("mouseenter", () => {
           clearKaliFlyoutCloseTimer();
@@ -13185,6 +13523,70 @@ const OPENCODE_LOGO_SVG =
     return bd;
   }
 
+  // Stable order for usage rows: default first, then name/email/id, then incoming
+  // order. Never hoist by live active/inPool flags or rows jump on every switch.
+  function agyStableAccountSort(list) {
+    const keyOf = (x) => String(x?.name || x?.email || x?.id || "");
+    return (Array.isArray(list) ? list : [])
+      .map((item, idx) => ({ item, idx }))
+      .sort((a, b) => {
+        const defDiff = Number(Boolean(b.item?.default)) - Number(Boolean(a.item?.default));
+        if (defDiff !== 0) return defDiff;
+        const nameDiff = keyOf(a.item).localeCompare(keyOf(b.item), undefined, { sensitivity: "base" });
+        if (nameDiff !== 0) return nameDiff;
+        return a.idx - b.idx;
+      })
+      .map((e) => e.item);
+  }
+
+  function agyUsageNodeKey(node) {
+    if (!node || node.nodeType !== 1) return "";
+    const k = node.getAttribute("data-agy-usage-key");
+    if (k) return k;
+    const title = node.querySelector?.(".agy-usage-section-title");
+    return title ? `head:${title.textContent}` : "";
+  }
+
+  // Patch oldMatrix in place to look like newMatrix. Existing row nodes are kept
+  // (attributes and children synced), vanished keys are removed, new keys are
+  // inserted, and a node is only moved when its position really differs.
+  function agyReconcileUsageMatrix(oldMatrix, newMatrix) {
+    const newKids = Array.from(newMatrix.children);
+    const newKeys = newKids.map(agyUsageNodeKey);
+    if (newKeys.some((k) => !k) || new Set(newKeys).size !== newKeys.length) return false;
+    const oldByKey = new Map();
+    for (const kid of Array.from(oldMatrix.children)) {
+      const k = agyUsageNodeKey(kid);
+      if (!k || oldByKey.has(k)) return false;
+      oldByKey.set(k, kid);
+    }
+    const keep = new Set(newKeys);
+    for (const [k, node] of oldByKey) {
+      if (!keep.has(k)) node.remove();
+    }
+    let cursor = oldMatrix.firstElementChild;
+    for (let i = 0; i < newKids.length; i++) {
+      const fresh = newKids[i];
+      const existing = oldByKey.get(newKeys[i]);
+      if (!existing) {
+        oldMatrix.insertBefore(fresh, cursor);
+        continue;
+      }
+      if (existing.innerHTML !== fresh.innerHTML) {
+        existing.replaceChildren(...Array.from(fresh.childNodes));
+      }
+      for (const a of Array.from(existing.attributes)) {
+        if (!fresh.hasAttribute(a.name)) existing.removeAttribute(a.name);
+      }
+      for (const a of Array.from(fresh.attributes)) {
+        if (existing.getAttribute(a.name) !== a.value) existing.setAttribute(a.name, a.value);
+      }
+      if (existing === cursor) cursor = cursor.nextElementSibling;
+      else oldMatrix.insertBefore(existing, cursor);
+    }
+    return true;
+  }
+
   function enhanceOpenUsagePopup() {
     const nativePanels = Array.from(document.querySelectorAll('[data-testid="model-quota-panel"]'));
     const sidebarPanels = Array.from(
@@ -13325,8 +13727,10 @@ const OPENCODE_LOGO_SVG =
       cells,
       colsClass,
       attrName = "data-agy-minimax-usage",
+      rowId = "",
     }) => {
       const row = document.createElement("div");
+      row.setAttribute("data-agy-usage-key", `${attrName.replace(/^data-agy-|-usage$/g, "")}:${rowId || String(brand || "")}`);
       row.setAttribute(attrName, "1");
       row.className = `agy-usage-acct-row ${colsClass}`;
       if (active) row.setAttribute("data-active", "true");
@@ -13388,19 +13792,12 @@ const OPENCODE_LOGO_SVG =
     };
 
     const nowMs = Date.now();
-    const agyProfiles = (Array.isArray(latestStatus?.profiles) ? latestStatus.profiles : [])
+    const agyProfilesRaw = (Array.isArray(latestStatus?.profiles) ? latestStatus.profiles : [])
       .filter((p) => p && typeof p === "object" && String(p.authMethod || "").toLowerCase() !== "claude")
-      .sort((a, b) => {
-        const actDiff = Number(Boolean(b.active)) - Number(Boolean(a.active));
-        if (actDiff !== 0) return actDiff;
-        return Number(b.inPool !== false) - Number(a.inPool !== false);
-      });
+      ;
+    const agyProfiles = agyStableAccountSort(agyProfilesRaw);
 
-    const sortedMm = [...accounts].sort((a, b) => {
-      const actDiff = Number(Boolean(b?.active)) - Number(Boolean(a?.active));
-      if (actDiff !== 0) return actDiff;
-      return Number(b?.inPool !== false) - Number(a?.inPool !== false);
-    });
+    const sortedMm = agyStableAccountSort(accounts);
 
     const ocState = cachedProvidersState?.opencode;
     const ocAccounts = Array.isArray(ocState?.accounts) ? ocState.accounts : [];
@@ -13408,9 +13805,9 @@ const OPENCODE_LOGO_SVG =
     const ocUsage = ocEnabled ? ocState?.usage : null;
 
     const cgSummary = cachedChatGptUsage && cachedChatGptUsage.connected ? cachedChatGptUsage : null;
-    const cgSourceAccounts = Array.isArray(cgSummary?.accounts) && cgSummary.accounts.length > 0
+    const cgSourceAccounts = agyStableAccountSort(Array.isArray(cgSummary?.accounts) && cgSummary.accounts.length > 0
       ? cgSummary.accounts.filter((a) => a && a.inPool !== false)
-      : cgAccounts;
+      : cgAccounts);
     const cgUsageObj = cgSummary?.usage || cgSourceAccounts[0]?.usage || null;
     const formatCgPlan = (raw) => {
       const s = String(raw || "").trim();
@@ -13422,49 +13819,49 @@ const OPENCODE_LOGO_SVG =
     };
 
     const claudeState = cachedProvidersState?.claude;
-    const claudeAccounts = Array.isArray(claudeState?.accounts)
+    const claudeAccounts = agyStableAccountSort(Array.isArray(claudeState?.accounts)
       ? claudeState.accounts.filter((a) => a && typeof a === "object")
-      : [];
+      : []);
     const claudeSnap = claudeState?.quotaSnapshot || null;
 
     const deepseekState = cachedProvidersState?.deepseek;
-    const deepseekAccounts = Array.isArray(deepseekState?.accounts)
+    const deepseekAccounts = agyStableAccountSort(Array.isArray(deepseekState?.accounts)
       ? deepseekState.accounts.filter((a) => a && typeof a === "object")
-      : [];
+      : []);
 
     const aisState = cachedProvidersState?.aistudio;
-    const aisAccounts = Array.isArray(aisState?.accounts)
+    const aisAccounts = agyStableAccountSort(Array.isArray(aisState?.accounts)
       ? aisState.accounts.filter((a) => a && typeof a === "object")
-      : [];
+      : []);
 
     const fbState = cachedProvidersState?.freebuff;
-    const fbAccounts = Array.isArray(fbState?.accounts)
+    const fbAccounts = agyStableAccountSort(Array.isArray(fbState?.accounts)
       ? fbState.accounts.filter((a) => a && typeof a === "object")
-      : [];
+      : []);
 
     const sigParts = [
       agyProfiles
-        .map((p) => `${p.name}:${p.active ? 1 : 0}:${p.inPool !== false ? 1 : 0}:${p.suspended ? 1 : 0}:${p.inCooldown ? Math.floor((p.cooldownRemainingSec || 0) / 30) : 0}:${getProfileRingSig(p.name)}`)
+        .map((p) => `${p.name}:${p.active ? 1 : 0}:${p.inPool !== false ? 1 : 0}:${p.suspended ? 1 : 0}:${p.inCooldown ? 1 : 0}:${getProfileRingSig(p.name)}`)
         .join(","),
       sortedMm
-        .map((a) => `${a.id}:${a.plan || ""}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${a.quota?.fiveHour?.remainingFraction ?? ""}:${a.quota?.weekly?.remainingFraction ?? ""}`)
+        .map((a) => `${a.id}:${a.plan || ""}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Number(a.cooldownUntilMs) > 0 ? 1 : 0}:${a.quota?.fiveHour?.remainingFraction ?? ""}:${a.quota?.weekly?.remainingFraction ?? ""}`)
         .join(","),
       claudeAccounts
-        .map((a) => `${a.id || a.email}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}`)
+        .map((a) => `${a.id || a.email}:${a.inPool !== false ? 1 : 0}:${Number(a.cooldownUntilMs) > 0 ? 1 : 0}`)
         .join(",") + `:${claudeSnap?.remainingFraction ?? claudeSnap?.frac ?? ""}`,
       cgSourceAccounts
-        .map((a) => `${a.id || a.email}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${a.usage?.fiveHour?.remainingFraction ?? ""}:${a.usage?.weekly?.remainingFraction ?? ""}`)
+        .map((a) => `${a.id || a.email}:${a.inPool !== false ? 1 : 0}:${Number(a.cooldownUntilMs) > 0 ? 1 : 0}:${a.usage?.fiveHour?.remainingFraction ?? ""}:${a.usage?.weekly?.remainingFraction ?? ""}`)
         .join(","),
       deepseekAccounts
         .map((a) => `${a.id || a.email}:${a.inPool !== false ? 1 : 0}`)
         .join(","),
       aisAccounts
-        .map((a) => `${a.id || a.email}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${a.usage?.fiveHour?.remainingFraction ?? ""}:${a.usage?.weekly?.remainingFraction ?? ""}`)
+        .map((a) => `${a.id || a.email}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Number(a.cooldownUntilMs) > 0 ? 1 : 0}:${a.usage?.fiveHour?.remainingFraction ?? ""}:${a.usage?.weekly?.remainingFraction ?? ""}`)
         .join(","),
       fbAccounts
         .map((a) => {
           const u = a.usage || fbState?.usage || null;
-          return `${a.id || a.email}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Math.round((Number(a.cooldownUntilMs) || 0) / 30000)}:${u?.authExpired ? 1 : 0}:${u?.stale ? 1 : 0}:${u?.statusCode ?? ""}:${u?.daily?.remaining ?? ""}:${u?.daily?.limit ?? ""}:${u?.daily?.remainingFraction ?? ""}:${u?.wallet?.balance ?? ""}`;
+          return `${a.id || a.email}:${a.active ? 1 : 0}:${a.inPool !== false ? 1 : 0}:${Number(a.cooldownUntilMs) > 0 ? 1 : 0}:${u?.authExpired ? 1 : 0}:${u?.stale ? 1 : 0}:${u?.statusCode ?? ""}:${u?.daily?.remaining ?? ""}:${u?.daily?.limit ?? ""}:${u?.daily?.remainingFraction ?? ""}:${u?.wallet?.balance ?? ""}`;
         })
         .join(","),
       ocUsage ? `${ocUsage.fiveHour?.remainingFraction ?? ""}:${ocUsage.weekly?.remainingFraction ?? ""}` : "",
@@ -13479,7 +13876,9 @@ const OPENCODE_LOGO_SVG =
         }
         continue;
       }
+      const prevMatrix = panel.querySelector(".agy-usage-matrix");
       for (const stale of panel.querySelectorAll('[data-agy-minimax-usage="1"], [data-agy-opencode-usage="1"], [data-agy-chatgpt-usage="1"], [data-agy-claude-usage="1"], [data-agy-aistudio-usage="1"], [data-agy-freebuff-usage="1"], .agy-usage-matrix')) {
+        if (stale === prevMatrix || (prevMatrix && prevMatrix.contains(stale))) continue;
         stale.remove();
       }
       const listContainer =
@@ -13518,6 +13917,7 @@ const OPENCODE_LOGO_SVG =
               cells,
               colsClass: "agy-usage-cols-4",
               attrName: "data-agy-minimax-usage",
+              rowId: String(p.name || ""),
             })
           );
         }
@@ -13555,6 +13955,7 @@ const OPENCODE_LOGO_SVG =
               ],
               colsClass: "agy-usage-cols-2",
               attrName: "data-agy-minimax-usage",
+              rowId: String(acct.id || acct.email || acct.name || ""),
             })
           );
         }
@@ -13596,6 +13997,7 @@ const OPENCODE_LOGO_SVG =
                 ],
                 colsClass: "agy-usage-cols-2",
                 attrName: "data-agy-claude-usage",
+                rowId: String(acct.id || acct.email || acct.name || ""),
               })
             );
           }
@@ -13628,6 +14030,7 @@ const OPENCODE_LOGO_SVG =
               ],
               colsClass: "agy-usage-cols-2",
               attrName: "data-agy-claude-usage",
+              rowId: "",
             })
           );
         }
@@ -13652,6 +14055,7 @@ const OPENCODE_LOGO_SVG =
                 ],
                 colsClass: "agy-usage-cols-2",
                 attrName: "data-agy-chatgpt-usage",
+                rowId: String(acct.id || acct.email || acct.name || ""),
               })
             );
           }
@@ -13671,6 +14075,7 @@ const OPENCODE_LOGO_SVG =
               ],
               colsClass: "agy-usage-cols-2",
               attrName: "data-agy-chatgpt-usage",
+              rowId: "",
             })
           );
         }
@@ -13693,6 +14098,7 @@ const OPENCODE_LOGO_SVG =
               ],
               colsClass: "agy-usage-cols-2",
               attrName: "data-agy-minimax-usage",
+              rowId: String(acct.id || acct.email || acct.name || ""),
             })
           );
         }
@@ -13714,6 +14120,7 @@ const OPENCODE_LOGO_SVG =
               ],
               colsClass: "agy-usage-cols-2",
               attrName: "data-agy-aistudio-usage",
+              rowId: String(acct.id || acct.email || acct.name || ""),
             })
           );
         }
@@ -13734,6 +14141,7 @@ const OPENCODE_LOGO_SVG =
               ],
               colsClass: "agy-usage-cols-2",
               attrName: "data-agy-opencode-usage",
+              rowId: "",
             })
           );
         }
@@ -13794,6 +14202,7 @@ const OPENCODE_LOGO_SVG =
               ],
               colsClass: "agy-usage-cols-2",
               attrName: "data-agy-freebuff-usage",
+              rowId: String(acct.id || acct.email || acct.name || ""),
             })
           );
         }
@@ -13803,7 +14212,12 @@ const OPENCODE_LOGO_SVG =
         for (const placeholder of panel.querySelectorAll(".agy-menu-usage-loading")) {
           placeholder.remove();
         }
-        listContainer.appendChild(matrix);
+        if (prevMatrix && prevMatrix.isConnected && agyReconcileUsageMatrix(prevMatrix, matrix)) {
+          // rows patched in place; keep scroll and hover state
+        } else {
+          prevMatrix?.remove();
+          listContainer.appendChild(matrix);
+        }
         if (panel.getAttribute("data-agy-usage-host") === "sidebar-menu") {
           const sub = panel.closest(".agy-menu-submenu");
           const wrap = sub?.closest(".agy-menu-item-wrap");
@@ -22820,7 +23234,14 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   const onNativeModelOptionClick = (ev) => {
     if (!ev?.isTrusted || Date.now() <= suppressNativePersonaClearUntil) return;
-    if (!isModEnabled("personaMod") || !cachedPersonaState?.activeVariantId) return;
+    if (!isModEnabled("personaMod")) return;
+    const curConvIdForCheck = getActiveConversationId();
+    const hasAnyCustom = Boolean(
+      cachedPersonaState?.activeVariantId ||
+        cachedPersonaState?.orchestratorVariantId ||
+        (typeof getPinnedOrchestratorVariant === "function" && getPinnedOrchestratorVariant(curConvIdForCheck))
+    );
+    if (!hasAnyCustom) return;
     const target = ev.target;
     if (!target || typeof target.closest !== "function") return;
     if (
@@ -22845,14 +23266,69 @@ html.agy-custom-theme-active .agy-btn-primary {
       return;
     }
     if (matched.getAttribute?.("data-testid") === "model-selector-orchestrator") return;
-    setTriggerOrchPinned(false);
-    const curConvId = getActiveConversationId();
-    if (typeof clearPinnedOrchestratorVariant === "function") {
-      clearPinnedOrchestratorVariant(curConvId);
-    }
+    const isOrchestratorPickerClick =
+      matchedTestId.startsWith("orchestrator-picker-") ||
+      Boolean(
+        matched.closest?.(
+          '[data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"], [data-testid="orchestrator-picker-effort"]'
+        )
+      );
+    const curConvId = curConvIdForCheck;
     personaMutationSeq += 1;
     personaStateFetchGen += 1;
     const clearTs = Date.now();
+    if (isOrchestratorPickerClick) {
+      if (typeof clearPinnedOrchestratorVariant === "function") {
+        clearPinnedOrchestratorVariant(curConvId);
+      }
+      if (curConvId) {
+        personaStateCacheByConv.delete(curConvId);
+        if (
+          latestConfig?.personaMod?.orchestratorThreadVariants &&
+          typeof latestConfig.personaMod.orchestratorThreadVariants === "object"
+        ) {
+          const nextOrchTv = { ...latestConfig.personaMod.orchestratorThreadVariants };
+          nextOrchTv[curConvId] = { activeVariantId: "", thinkingLevel: "", updatedAtMs: clearTs };
+          latestConfig = {
+            ...latestConfig,
+            personaMod: { ...latestConfig.personaMod, orchestratorThreadVariants: nextOrchTv },
+          };
+        }
+      }
+      const nextOrchThreadVariants =
+        cachedPersonaState?.orchestratorThreadVariants &&
+        typeof cachedPersonaState.orchestratorThreadVariants === "object"
+          ? { ...cachedPersonaState.orchestratorThreadVariants }
+          : {};
+      if (curConvId) {
+        nextOrchThreadVariants[curConvId] = { activeVariantId: "", thinkingLevel: "", updatedAtMs: clearTs };
+      }
+      cachedPersonaState = {
+        ...cachedPersonaState,
+        orchestratorVariantId: "",
+        orchestratorThinkingLevel: "",
+        orchestratorThreadVariants: nextOrchThreadVariants,
+        pendingNewThreadOrchestratorVariant: curConvId
+          ? cachedPersonaState.pendingNewThreadOrchestratorVariant
+          : null,
+      };
+      for (const activeEl of document.querySelectorAll('[data-agy-persona-active="1"]')) {
+        if (
+          activeEl.querySelector?.('[data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"]')
+        ) {
+          activeEl.removeAttribute("data-agy-persona-active");
+        }
+      }
+      syncComposerModelTriggerLabel();
+      void savePersonaConfigPatch({
+        scope: "orchestrator",
+        orchestratorVariantId: "",
+        orchestratorThinkingLevel: "",
+        conversationId: curConvId,
+      }).catch(() => {});
+      return;
+    }
+    setTriggerOrchPinned(false);
     if (curConvId) {
       personaStateCacheByConv.delete(curConvId);
       if (latestConfig?.personaMod?.threadVariants && typeof latestConfig.personaMod.threadVariants === "object") {
@@ -22880,10 +23356,19 @@ html.agy-custom-theme-active .agy-btn-primary {
       pendingNewThreadVariant: curConvId ? cachedPersonaState.pendingNewThreadVariant : null,
     };
     for (const activeEl of document.querySelectorAll('[data-agy-persona-active="1"]')) {
-      activeEl.removeAttribute("data-agy-persona-active");
+      if (
+        !activeEl.querySelector?.('[data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"]')
+      ) {
+        activeEl.removeAttribute("data-agy-persona-active");
+      }
     }
     syncComposerModelTriggerLabel();
-    void savePersonaConfigPatch({ activeVariantId: "", thinkingLevel: "", conversationId: curConvId }).catch(() => {});
+    void savePersonaConfigPatch({
+      scope: "direct",
+      activeVariantId: "",
+      thinkingLevel: "",
+      conversationId: curConvId,
+    }).catch(() => {});
   };
   document.addEventListener("click", onNativeModelOptionClick, true);
 

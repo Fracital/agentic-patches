@@ -3608,3 +3608,200 @@ test("clicking a tab preserves pinned tab order without jumping clicked tab to s
   assert.deepEqual(getOrder(), [idA, idB, idC], "clicking tab C must not move it to slot 0");
   env.api.destroy();
 });
+
+test("detectCrossMonitorTarget ignores inactive MM and identical bounds, but routes to real secondary monitor", () => {
+  const setup = (multiMonitor) => {
+    const env = createMockDomEnv();
+    const moved = [];
+    env.api.init({
+      initialState: {
+        tabBarEnabled: true,
+        tabBarPosition: "top",
+        sidebarVisible: false,
+        tabOrder: ["t1", "t2", "t3"],
+      },
+      callbacks: {
+        onMoveToMonitor: (id, monitorNum) => moved.push({ id, monitorNum }),
+      },
+      dataOverride: {
+        multiMonitor,
+        tabs: [
+          { id: "t1", title: "Alpha", active: true, pinned: true },
+          { id: "t2", title: "Beta", active: false, pinned: true },
+          { id: "t3", title: "Gamma", active: false, pinned: true },
+        ],
+      },
+    });
+    const root = env.document.querySelector("#agy-browser-tabstrip");
+    const track = root.querySelector(".agy-tabstrip-tabs");
+    root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 36, right: 1000, bottom: 36 });
+    track.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 36, right: 1000, bottom: 36 });
+    const tabEls = Array.from(track.children).filter((el) => el.classList?.contains?.("agy-tab"));
+    for (const el of tabEls) {
+      el.getBoundingClientRect = () => {
+        const curTabs = Array.from(track.children).filter((c) => c.classList?.contains?.("agy-tab"));
+        const idx = curTabs.indexOf(el);
+        const x = idx * 102;
+        return { left: x, top: 6, width: 100, height: 24, right: x + 100, bottom: 30 };
+      };
+    }
+    return { env, root, moved };
+  };
+
+  // 1. Inactive multi-monitor with populated bounds must NOT hijack tab reorder.
+  {
+    const { env, root, moved } = setup({
+      active: false,
+      enabled: false,
+      windowRole: "primary",
+      bounds: {
+        primary: { x: 0, y: 0, width: 1920, height: 1080 },
+        secondary: { x: 0, y: 0, width: 1920, height: 1080 },
+      },
+    });
+    const t1 = root.querySelector('[data-conv-id="t1"]');
+    t1.dispatch("pointerdown", { button: 0, pointerId: 21, clientX: 40, clientY: 16, screenX: 40, screenY: 16 });
+    env.window.dispatchWindow("pointermove", { pointerId: 21, buttons: 1, clientX: 280, clientY: 16, screenX: 280, screenY: 16 });
+    assert.equal(env.document.querySelector("#agy-split-drop-overlay"), null, "inactive MM must not show monitor overlay");
+    env.window.dispatchWindow("pointerup", { pointerId: 21, clientX: 280, clientY: 16, screenX: 280, screenY: 16 });
+    assert.deepEqual(moved, [], "inactive MM must not call onMoveToMonitor");
+    assert.deepEqual(Array.from(env.api.getState().tabOrder), ["t2", "t3", "t1"]);
+    env.api.destroy();
+  }
+
+  // 2. Active multi-monitor with identical primary/secondary bounds must NOT hijack tab reorder.
+  {
+    const { env, root, moved } = setup({
+      active: true,
+      enabled: true,
+      windowRole: "primary",
+      bounds: {
+        primary: { x: 0, y: 0, width: 1920, height: 1080 },
+        secondary: { x: 0, y: 0, width: 1920, height: 1080 },
+      },
+    });
+    const t1 = root.querySelector('[data-conv-id="t1"]');
+    t1.dispatch("pointerdown", { button: 0, pointerId: 22, clientX: 40, clientY: 16, screenX: 40, screenY: 16 });
+    env.window.dispatchWindow("pointermove", { pointerId: 22, buttons: 1, clientX: 280, clientY: 16, screenX: 280, screenY: 16 });
+    assert.equal(env.document.querySelector("#agy-split-drop-overlay"), null, "identical bounds must not show monitor overlay");
+    env.window.dispatchWindow("pointerup", { pointerId: 22, clientX: 280, clientY: 16, screenX: 280, screenY: 16 });
+    assert.deepEqual(moved, [], "identical bounds must not call onMoveToMonitor");
+    // Primary span renders [t1, t2] while active; dragging t1 past t2 commits ["t2", "t1", "t3"].
+    assert.deepEqual(Array.from(env.api.getState().tabOrder), ["t2", "t1", "t3"]);
+    env.api.destroy();
+  }
+
+  // 3. Active multi-monitor with distinct secondary bounds reorders inside primary and moves when dragged to monitor 2.
+  {
+    const { env, root, moved } = setup({
+      active: true,
+      enabled: true,
+      windowRole: "primary",
+      bounds: {
+        primary: { x: 0, y: 0, width: 1920, height: 1080 },
+        secondary: { x: 1920, y: 0, width: 1920, height: 1080 },
+      },
+    });
+    const t1 = root.querySelector('[data-conv-id="t1"]');
+    t1.dispatch("pointerdown", { button: 0, pointerId: 23, clientX: 40, clientY: 16, screenX: 40, screenY: 16 });
+    env.window.dispatchWindow("pointermove", { pointerId: 23, buttons: 1, clientX: 160, clientY: 16, screenX: 160, screenY: 16 });
+    assert.equal(env.document.querySelector("#agy-split-drop-overlay"), null, "pointer inside primary bounds must not show monitor overlay");
+
+    env.window.dispatchWindow("pointermove", { pointerId: 23, buttons: 1, clientX: 1960, clientY: 16, screenX: 2100, screenY: 16 });
+    const overlay = env.document.querySelector("#agy-split-drop-overlay");
+    assert.ok(overlay, "dragging onto distinct secondary monitor must show overlay");
+    assert.equal(overlay.dataset.zone, "monitor-2");
+
+    env.window.dispatchWindow("pointerup", { pointerId: 23, clientX: 1960, clientY: 16, screenX: 2100, screenY: 16 });
+    assert.deepEqual(moved, [{ id: "t1", monitorNum: 2 }]);
+    env.api.destroy();
+  }
+});
+
+test("shipped sidebar [data-sidebar-row-id] is not made HTML5 draggable and document drop/dragend never aborts pointer tab drag", () => {
+  const env = createMockDomEnv();
+  const drops = [];
+  const section = env.document.createElement("div");
+  section.setAttribute("data-sidebar-section-id", "pinned");
+  const rowA = env.document.createElement("div");
+  rowA.setAttribute("data-sidebar-row-id", "r1");
+  rowA.setAttribute("data-testid", "conversation-row-sidebar");
+  rowA.setAttribute("data-cascade-id", "r1");
+  rowA.textContent = "Row One";
+  const rowB = env.document.createElement("div");
+  rowB.setAttribute("data-sidebar-row-id", "r2");
+  rowB.setAttribute("data-cascade-id", "r2");
+  rowB.textContent = "Row Two";
+  section.appendChild(rowA);
+  section.appendChild(rowB);
+  env.document.body.appendChild(section);
+
+  env.api.init({
+    initialState: {
+      tabBarEnabled: true,
+      tabBarPosition: "top",
+      sidebarVisible: true,
+      sidebarPosition: "left",
+      tabOrder: ["r1", "r2"],
+    },
+    callbacks: {
+      onDropSplitPane: (id, zone) => drops.push({ id, zone }),
+    },
+    dataOverride: {
+      tabs: [
+        { id: "r1", title: "Row One", active: true, pinned: true },
+        { id: "r2", title: "Row Two", active: false, pinned: true },
+      ],
+    },
+  });
+
+  // Shipped sidebar rows must NOT get draggable="true" or HTML5 drag listeners.
+  assert.equal(rowA.getAttribute("draggable"), null);
+  assert.equal(rowB.getAttribute("draggable"), null);
+  assert.equal((rowA._listeners.get("dragstart:0") || []).length, 0);
+  assert.equal((rowB._listeners.get("dragstart:0") || []).length, 0);
+
+  // Document drop inside [data-sidebar-section-id] must not trigger split-pane drop.
+  const sidebarDropRes = env.document.dispatchDocument("drop", {
+    target: rowA,
+    clientX: 120,
+    dataTransfer: { getData: () => "r2" },
+  });
+  assert.equal(sidebarDropRes.prevented, false);
+  assert.deepEqual(drops, []);
+
+  // Active pointer tab drag must survive document drop/dragend and still commit reorder.
+  const root = env.document.querySelector("#agy-browser-tabstrip");
+  const track = root.querySelector(".agy-tabstrip-tabs");
+  root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 36, right: 1000, bottom: 36 });
+  track.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 36, right: 1000, bottom: 36 });
+  const tabEls = Array.from(track.children).filter((el) => el.classList?.contains?.("agy-tab"));
+  for (const el of tabEls) {
+    el.getBoundingClientRect = () => {
+      const curTabs = Array.from(track.children).filter((c) => c.classList?.contains?.("agy-tab"));
+      const idx = curTabs.indexOf(el);
+      const x = idx * 102;
+      return { left: x, top: 6, width: 100, height: 24, right: x + 100, bottom: 30 };
+    };
+  }
+
+  const tab1 = root.querySelector('[data-conv-id="r1"]');
+  const mainEl = env.document.createElement("main");
+  env.document.body.appendChild(mainEl);
+
+  tab1.dispatch("pointerdown", { button: 0, pointerId: 30, clientX: 40, clientY: 16 });
+  env.window.dispatchWindow("pointermove", { pointerId: 30, buttons: 1, clientX: 180, clientY: 16 });
+
+  // Stray HTML5 drop and dragend while pointer drag is active must not abort it.
+  env.document.dispatchDocument("drop", {
+    target: mainEl,
+    clientX: 500,
+    dataTransfer: { getData: () => "r1" },
+  });
+  env.document.dispatchDocument("dragend", { target: mainEl });
+
+  env.window.dispatchWindow("pointerup", { pointerId: 30, clientX: 180, clientY: 16 });
+  assert.deepEqual(Array.from(env.api.getState().tabOrder), ["r2", "r1"]);
+  assert.deepEqual(drops, []);
+  env.api.destroy();
+});

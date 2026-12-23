@@ -25,6 +25,8 @@ import {
   uninstallHostDiagBridgeService,
 } from "../patches/host-diag-mcp/index.mjs";
 import { registerElectronChatMcp } from "../patches/electron-chat-mcp/index.mjs";
+import { getVibeosConnectorConfig, registerVibeosMcp } from "../patches/vibeos-mcp/index.mjs";
+import { createHttpServer as createVibeosHttpServer, fetchToolCatalogue as fetchVibeosToolCatalogue } from "../patches/vibeos-mcp/server.mjs";
 
 function printHelp() {
   console.log(`agentic-patches - Cross-platform patch manager for Antigravity, Claude and OpenCode
@@ -58,6 +60,7 @@ Usage:
   agentic-patches claude-account <status|list|add|remove|switch|usage|sync> ...
   agentic-patches host-desktop <bridge|register> [--port 17420] [--tunnel <host>]
   agentic-patches host-diag <bridge|register|install-service|uninstall-service|status> [--port 17421] [--tunnel <host>] [--notify-conv <convId>]
+  agentic-patches vibeos-mcp <register|serve|connector|status> [--host 127.0.0.1] [--port 8799] [--public-url <url>]
 `);
 }
 
@@ -202,6 +205,7 @@ async function cmdApply(argv) {
       };
     }
     results.electronChatMcp = registerElectronChatMcp({ includeClaude: !agyOnly });
+    results.vibeosMcp = registerVibeosMcp({ includeClaude: !agyOnly });
   }
   const cfg = loadConfig();
   if (cfg.promptSync?.syncOnApply && !agyOnly && !claudeOnly && !opencodeOnly) {
@@ -524,6 +528,52 @@ async function main() {
       return 0;
     }
     throw new Error(`Unknown host-diag subcommand: ${sub}`);
+  }
+  if (cmd === "vibeos-mcp") {
+    const sub = rest[0] || "register";
+    const subArgs = rest.slice(1);
+    if (sub === "register") {
+      const baseUrl = getFlagValue(subArgs, "--base-url") || undefined;
+      const tokenFile = getFlagValue(subArgs, "--token-file") || undefined;
+      const owner = getFlagValue(subArgs, "--owner") || undefined;
+      console.log(JSON.stringify(registerVibeosMcp({ baseUrl, tokenFile, owner }), null, 2));
+      return 0;
+    }
+    if (sub === "connector") {
+      const host = getFlagValue(subArgs, "--host") || undefined;
+      const portRaw = getFlagValue(subArgs, "--port");
+      const port = portRaw ? Number(portRaw) : undefined;
+      const publicUrl = getFlagValue(subArgs, "--public-url") || undefined;
+      console.log(JSON.stringify(getVibeosConnectorConfig({ host, port, publicUrl }), null, 2));
+      return 0;
+    }
+    if (sub === "status") {
+      const catalogue = await fetchVibeosToolCatalogue();
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            toolCount: catalogue.count,
+            source: catalogue.source,
+            connector: getVibeosConnectorConfig(),
+          },
+          null,
+          2
+        )
+      );
+      return 0;
+    }
+    if (sub === "serve") {
+      const host = getFlagValue(subArgs, "--host") || undefined;
+      const portRaw = getFlagValue(subArgs, "--port");
+      const port = portRaw ? Number(portRaw) : undefined;
+      const publicUrl = getFlagValue(subArgs, "--public-url") || undefined;
+      const server = createVibeosHttpServer({ host, port, publicUrl });
+      const state = await server.start();
+      console.log(JSON.stringify(state, null, 2));
+      await new Promise(() => {});
+    }
+    throw new Error(`Unknown vibeos-mcp subcommand: ${sub}`);
   }
   throw new Error(`Unknown command: ${cmd}`);
 }

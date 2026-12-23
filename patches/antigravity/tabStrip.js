@@ -2005,6 +2005,26 @@
           nav = null;
         }
       }
+      if (!nav) {
+        try {
+          const section = document.querySelector("[data-sidebar-section-id]");
+          let cur = section;
+          while (cur && cur !== document.body) {
+            const role = cur.getAttribute?.("role");
+            const tag = String(cur.tagName || "").toUpperCase();
+            if (role === "navigation" || tag === "ASIDE") {
+              nav = cur;
+              break;
+            }
+            cur = cur.parentElement;
+          }
+          if (!nav && section) {
+            nav = section.parentElement && section.parentElement !== document.body ? section.parentElement : section;
+          }
+        } catch (_err) {
+          nav = null;
+        }
+      }
       if (!nav) return null;
 
       // Walk up from [role="navigation"] to the direct child of the horizontal flex shell.
@@ -2075,7 +2095,7 @@
       const found = [];
       const seen = new Set();
       const selector =
-        '[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"], aside';
+        '[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"], [data-sidebar-section-id], aside';
       let nodes = [];
       try {
         nodes = document.querySelectorAll(selector);
@@ -2125,6 +2145,19 @@
     }
 
     function isInsidePinnedSidebarSection(row) {
+      const section = row?.closest?.("[data-sidebar-section-id]");
+      if (section) {
+        const secId = String(section.getAttribute?.("data-sidebar-section-id") || "").trim().toLowerCase();
+        if (secId.includes("pinned")) return true;
+        if (
+          secId.includes("unread") ||
+          secId.includes("recent") ||
+          secId.includes("archived") ||
+          secId.includes("project")
+        ) {
+          return false;
+        }
+      }
       let cur = row;
       for (let depth = 0; depth < 8 && cur; depth += 1) {
         let prev = cur.previousElementSibling;
@@ -2212,7 +2245,7 @@
           }
           if (depth > 0 && typeof cur.querySelectorAll === "function") {
             const innerRows = Array.from(
-              cur.querySelectorAll('[data-testid="conversation-row-sidebar"]')
+              cur.querySelectorAll('[data-testid="conversation-row-sidebar"], [data-sidebar-row-id]')
             );
             const allPinned =
               innerRows.length > 0 && innerRows.every((r) => nextHidden.has(r));
@@ -2252,10 +2285,12 @@
       const seen = new Set();
       let cacheDirty = seedTitleCacheFromMultiMonitor();
 
-      // Primary path: real Antigravity 2.41.x sidebar conversation rows.
+      // Primary path: Antigravity sidebar conversation rows.
       let nativeRows = [];
       try {
-        nativeRows = Array.from(document.querySelectorAll('[data-testid="conversation-row-sidebar"]'));
+        nativeRows = Array.from(
+          document.querySelectorAll('[data-testid="conversation-row-sidebar"], [data-sidebar-row-id]')
+        );
       } catch (_err) {
         nativeRows = [];
       }
@@ -2270,6 +2305,9 @@
         if (!id && link) {
           const parsed = parseConvIdsFromPathname(link.getAttribute?.("href") || "");
           if (parsed.length > 0) id = parsed[0];
+        }
+        if (!id) {
+          id = normalizeId(row.getAttribute?.("data-sidebar-row-id"));
         }
         if (!id || seen.has(id)) continue;
         seen.add(id);
@@ -2827,12 +2865,15 @@
       const t = ev?.target;
       if (!t || typeof t.closest !== "function") return;
       if (rootEl && rootEl.contains?.(t)) return;
-      const row = t.closest('[data-testid="conversation-row-sidebar"], [data-cascade-id]');
+      const row = t.closest(
+        '[data-testid="conversation-row-sidebar"], [data-sidebar-row-id], [data-cascade-id]'
+      );
       if (!row) return;
       const raw =
         row.getAttribute?.("data-conversation-id") ||
         row.getAttribute?.("data-cascade-id") ||
         row.getAttribute?.("data-thread-id") ||
+        row.getAttribute?.("data-sidebar-row-id") ||
         row.id ||
         "";
       const m = String(raw).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
@@ -3153,6 +3194,15 @@
       }
       for (const row of rows) {
         if (!row || (rootEl && rootEl.contains?.(row))) continue;
+        // Shipped Antigravity uses a pointer-based sortable on [data-sidebar-row-id] inside
+        // [data-sidebar-section-id]. Setting draggable="true" starts an HTML5 drag that
+        // suppresses pointermove and breaks native sorting, so never attach HTML5 drag there.
+        if (
+          row.getAttribute?.("data-sidebar-row-id") != null ||
+          row.closest?.("[data-sidebar-row-id], [data-sidebar-section-id]")
+        ) {
+          continue;
+        }
         if (row.dataset?.agySidebarDragBound === "1") continue;
         let id =
           normalizeId(row.getAttribute?.("data-cascade-id")) ||
@@ -4782,11 +4832,15 @@
       }
 
       {
-        const nav = el.closest('[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"]');
+        const nav = el.closest(
+          '[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"], [data-sidebar-section-id]'
+        );
         if (nav) {
           // Preserve native conversation row context menus and interactive inputs.
           if (
-            el.closest('[data-testid="conversation-row-sidebar"], a[href*="/c/"], button, [role="menuitem"]')
+            el.closest(
+              '[data-testid="conversation-row-sidebar"], [data-sidebar-row-id], a[href*="/c/"], button, [role="menuitem"]'
+            )
           ) {
             return null;
           }
@@ -6029,6 +6083,7 @@
     function detectCrossMonitorTarget(ev) {
       if (!ev) return null;
       const mmInfo = getEffectiveMultiMonitor();
+      if (!mmInfo.active) return null;
       const myRole = mmInfo.windowRole === "secondary" ? "secondary" : "primary";
       const otherRole = myRole === "secondary" ? "primary" : "secondary";
       const sx = Number(ev.screenX);
@@ -6036,15 +6091,25 @@
       const bounds = mmInfo.bounds;
       const myBounds = bounds && isPlainObject(bounds[myRole]) ? bounds[myRole] : null;
       const otherBounds = bounds && isPlainObject(bounds[otherRole]) ? bounds[otherRole] : null;
+      const sameBounds = Boolean(
+        myBounds &&
+          otherBounds &&
+          Number(myBounds.x) === Number(otherBounds.x) &&
+          Number(myBounds.y) === Number(otherBounds.y) &&
+          Number(myBounds.width) === Number(otherBounds.width) &&
+          Number(myBounds.height) === Number(otherBounds.height)
+      );
+      if (sameBounds) return null;
 
-      if (otherBounds && pointInRect(sx, sy, otherBounds)) {
+      const pointerInMyBounds = myBounds ? pointInRect(sx, sy, myBounds) : false;
+      if (otherBounds && !pointerInMyBounds && pointInRect(sx, sy, otherBounds)) {
         return {
           targetSide: otherRole,
           monitorNum: otherRole === "secondary" ? 2 : 1,
         };
       }
 
-      if (mmInfo.active && typeof window !== "undefined") {
+      if (typeof window !== "undefined") {
         const vw = Number(window.innerWidth) || 1280;
         const vh = Number(window.innerHeight) || 720;
         const cx = Number(ev.clientX);
@@ -6124,7 +6189,7 @@
       try {
         return Boolean(
           target.closest(
-            '[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"]'
+            '[role="navigation"][aria-label="Sidebar"], [data-agy-native-sidebar-wrap="1"], [data-sidebar-section-id], [data-sidebar-row-id]'
           )
         );
       } catch (_err) {
@@ -6205,9 +6270,10 @@
     }
 
     function onDocumentDragOver(ev) {
+      if (tabDragActive) return;
       const draggedId = readDraggedConvId(ev);
       if (!draggedId) return;
-      if (rootEl && rootEl.contains(ev.target)) {
+      if ((rootEl && rootEl.contains(ev.target)) || isInsideNativeSidebar(ev.target)) {
         removeSplitDropOverlay();
         return;
       }
@@ -6217,9 +6283,10 @@
     }
 
     function onDocumentDrop(ev) {
+      if (tabDragActive) return;
       const draggedId = readDraggedConvId(ev);
       if (!draggedId) return;
-      if (rootEl && rootEl.contains(ev.target)) {
+      if ((rootEl && rootEl.contains(ev.target)) || isInsideNativeSidebar(ev.target)) {
         removeSplitDropOverlay();
         return;
       }
@@ -6228,11 +6295,6 @@
       removeSplitDropOverlay();
       clearDropIndicators();
       clearSidebarDropIndicators();
-      if (typeof activePtrDragAbort === "function") {
-        const abort = activePtrDragAbort;
-        activePtrDragAbort = null;
-        try { abort(); } catch {}
-      }
       dragState = null;
       clearCrossWindowDragState();
       if (typeof callbacks.onDropSplitPane === "function") {
@@ -6243,14 +6305,10 @@
     }
 
     function onDocumentDragEnd() {
+      if (tabDragActive) return;
       removeSplitDropOverlay();
       clearDropIndicators();
       clearSidebarDropIndicators();
-      if (typeof activePtrDragAbort === "function") {
-        const abort = activePtrDragAbort;
-        activePtrDragAbort = null;
-        try { abort(); } catch {}
-      }
       dragState = null;
       clearCrossWindowDragState();
     }
