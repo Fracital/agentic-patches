@@ -9310,6 +9310,31 @@
     pinnedOrchestratorVariantByConv.delete(key);
   }
 
+  const LOCAL_MODEL_SWITCH_GRACE_MS = 4000;
+  const lastLocalModelSwitchByConv = new Map();
+
+  function recordLocalModelSwitch(convId, activeVariantId, thinkingLevel = "") {
+    const key = String(convId || "").trim().toLowerCase() || "__new__";
+    const entry = {
+      activeVariantId: String(activeVariantId || "").trim(),
+      thinkingLevel: String(thinkingLevel || "").trim(),
+      at: Date.now(),
+    };
+    lastLocalModelSwitchByConv.set(key, entry);
+    return entry;
+  }
+
+  function getFreshLocalModelSwitch(convId) {
+    const key = String(convId || "").trim().toLowerCase() || "__new__";
+    const entry = lastLocalModelSwitchByConv.get(key);
+    if (!entry || typeof entry !== "object") return null;
+    if (Date.now() - Number(entry.at || 0) >= LOCAL_MODEL_SWITCH_GRACE_MS) {
+      lastLocalModelSwitchByConv.delete(key);
+      return null;
+    }
+    return entry;
+  }
+
   function overlayHostPersonaConfig(st, convId, hostCfg) {
     if (!st || typeof st !== "object" || !hostCfg?.personaMod || typeof hostCfg.personaMod !== "object") {
       return st;
@@ -9399,6 +9424,12 @@
     }
     if (pm.personaBaseModels && typeof pm.personaBaseModels === "object" && !Array.isArray(pm.personaBaseModels)) {
       out.personaBaseModels = { ...(out.personaBaseModels || {}), ...pm.personaBaseModels };
+    }
+    const localSwitch = typeof getFreshLocalModelSwitch === "function" ? getFreshLocalModelSwitch(cid) : null;
+    if (localSwitch) {
+      out.activeVariantId = localSwitch.activeVariantId;
+      out.thinkingLevel = localSwitch.thinkingLevel;
+      out.threadUpdatedAtMs = Math.max(Number(out.threadUpdatedAtMs || 0), localSwitch.at);
     }
     return out;
   }
@@ -9550,19 +9581,48 @@
         (body.personaBaseModels && typeof body.personaBaseModels === "object" && !Array.isArray(body.personaBaseModels)))
     );
     if (hasOptimisticUpdate) {
+      const switchAt = Date.now();
+      const nextAv = Object.prototype.hasOwnProperty.call(body, "activeVariantId")
+        ? String(body.activeVariantId || "").trim()
+        : cachedPersonaState.activeVariantId || "";
+      const nextTl = Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
+        ? String(body.thinkingLevel || "").trim()
+        : cachedPersonaState.thinkingLevel || "";
+      if (
+        Object.prototype.hasOwnProperty.call(body, "activeVariantId") ||
+        Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
+      ) {
+        recordLocalModelSwitch(optimisticConvId, nextAv, nextTl);
+      }
       const mergedBaseModels =
         body.personaBaseModels && typeof body.personaBaseModels === "object" && !Array.isArray(body.personaBaseModels)
           ? { ...(cachedPersonaState.personaBaseModels || {}), ...body.personaBaseModels }
           : cachedPersonaState.personaBaseModels;
+      const nextTvMap =
+        cachedPersonaState.threadVariants && typeof cachedPersonaState.threadVariants === "object"
+          ? { ...cachedPersonaState.threadVariants }
+          : {};
+      if (optimisticConvId && (Object.prototype.hasOwnProperty.call(body, "activeVariantId") || Object.prototype.hasOwnProperty.call(body, "thinkingLevel"))) {
+        nextTvMap[optimisticConvId] = { activeVariantId: nextAv, thinkingLevel: nextTl, updatedAtMs: switchAt };
+      }
+      if (optimisticConvId && latestConfig?.personaMod && typeof latestConfig.personaMod === "object") {
+        const cfgTv =
+          latestConfig.personaMod.threadVariants && typeof latestConfig.personaMod.threadVariants === "object"
+            ? { ...latestConfig.personaMod.threadVariants }
+            : {};
+        cfgTv[optimisticConvId] = { activeVariantId: nextAv, thinkingLevel: nextTl, updatedAtMs: switchAt };
+        latestConfig = {
+          ...latestConfig,
+          personaMod: { ...latestConfig.personaMod, threadVariants: cfgTv },
+        };
+      }
       const nextOpt = {
         ...cachedPersonaState,
         conversationId: optimisticConvId,
-        activeVariantId: Object.prototype.hasOwnProperty.call(body, "activeVariantId")
-          ? String(body.activeVariantId || "").trim()
-          : cachedPersonaState.activeVariantId || "",
-        thinkingLevel: Object.prototype.hasOwnProperty.call(body, "thinkingLevel")
-          ? String(body.thinkingLevel || "").trim()
-          : cachedPersonaState.thinkingLevel || "",
+        activeVariantId: nextAv,
+        thinkingLevel: nextTl,
+        threadUpdatedAtMs: switchAt,
+        threadVariants: nextTvMap,
         ...(mergedBaseModels !== undefined ? { personaBaseModels: mergedBaseModels } : {}),
       };
       cachedPersonaState = nextOpt;
@@ -11620,6 +11680,8 @@ const OPENCODE_LOGO_SVG =
               ? { ...(cachedPersonaState.personaBaseModels || {}), ...patch.personaBaseModels }
               : cachedPersonaState.personaBaseModels;
           const optConvId = getActiveConversationId();
+          const optThinking = patch.thinkingLevel || cachedPersonaState?.thinkingLevel || "";
+          recordLocalModelSwitch(optConvId, targetId, optThinking);
           cachedPersonaState = {
             ...cachedPersonaState,
             ...patch,
@@ -11632,6 +11694,7 @@ const OPENCODE_LOGO_SVG =
           syncComposerModelTriggerLabel({ generation: ++composerTriggerWriteGen });
           enhanceOpenModelDropdown(true);
         }
+        suppressNativePersonaClearUntil = Date.now() + 1200;
         if (isOrchestratorSubmenu) {
           clickOrchestratorSelectFallback(rootPop);
         } else {
@@ -20060,17 +20123,28 @@ html.agy-custom-theme-active .agy-btn-primary {
         };
       };
 
+      const GEMINI_COMPACTION_SAFE_MAX_TOKENS = 900000;
+      const GEMINI_SAFE_MAX_OUTPUT_TOKENS = 65536;
+      const clampCustomModelLimits = (rawMaxTokens, rawMaxOutputTokens) => {
+        const maxTokens = Math.max(8192, Math.min(Number(rawMaxTokens) || 204800, GEMINI_COMPACTION_SAFE_MAX_TOKENS));
+        const maxOutputTokens = Math.max(
+          1024,
+          Math.min(Number(rawMaxOutputTokens) || 65536, GEMINI_SAFE_MAX_OUTPUT_TOKENS, Math.floor(maxTokens / 2))
+        );
+        return { maxTokens, maxOutputTokens };
+      };
+
       const defaultLimits = (providerId, modelId) => {
         const pid = String(providerId || "").toLowerCase();
         const mid = String(modelId || "");
-        if (pid === "aistudio" || pid === "geminiweb") return { maxTokens: 1048576, maxOutputTokens: 65536 };
+        if (pid === "aistudio" || pid === "geminiweb") return { maxTokens: GEMINI_COMPACTION_SAFE_MAX_TOKENS, maxOutputTokens: GEMINI_SAFE_MAX_OUTPUT_TOKENS };
         if (pid === "claude") return { maxTokens: 200000, maxOutputTokens: 64000 };
         if (pid === "chatgpt") return { maxTokens: 128000, maxOutputTokens: 32768 };
         if (pid === "opencode") return { maxTokens: 200000, maxOutputTokens: 32768 };
         if (pid === "freebuff") return { maxTokens: 200000, maxOutputTokens: 65536 };
-        if (/m3\.1-flash|deepseek-flash/i.test(mid)) return { maxTokens: 1048576, maxOutputTokens: 131072 };
-        if (/minimax-m4/i.test(mid)) return { maxTokens: 262144, maxOutputTokens: 131072 };
-        return { maxTokens: 204800, maxOutputTokens: 65536 };
+        if (/m3\.1-flash|deepseek-flash/i.test(mid)) return { maxTokens: GEMINI_COMPACTION_SAFE_MAX_TOKENS, maxOutputTokens: GEMINI_SAFE_MAX_OUTPUT_TOKENS };
+        if (/minimax-m4/i.test(mid)) return { maxTokens: 262144, maxOutputTokens: GEMINI_SAFE_MAX_OUTPUT_TOKENS };
+        return { maxTokens: 204800, maxOutputTokens: GEMINI_SAFE_MAX_OUTPUT_TOKENS };
       };
 
       for (const p of personas) {
@@ -20086,14 +20160,16 @@ html.agy-custom-theme-active .agy-btn-primary {
         const baseProv = baseMatch ? baseMatch[1].toLowerCase() : "native";
         const baseModelId = baseMatch ? baseMatch[2].trim() : baseVal;
         const defs = defaultLimits(baseProv, baseModelId);
-        const maxTokens = pickPositive(p?.context_window, defs.maxTokens) || 204800;
-        const maxOutputTokens = pickPositive(p?.max_output, defs.maxOutputTokens) || 65536;
+        const clamped = clampCustomModelLimits(
+          pickPositive(p?.context_window, defs.maxTokens) || 204800,
+          pickPositive(p?.max_output, defs.maxOutputTokens) || GEMINI_SAFE_MAX_OUTPUT_TOKENS
+        );
         out[modelName] = {
           modelName,
           displayName,
           apiProvider: "API_PROVIDER_GOOGLE_GEMINI",
-          maxTokens,
-          maxOutputTokens,
+          maxTokens: clamped.maxTokens,
+          maxOutputTokens: clamped.maxOutputTokens,
           modelFeatures: buildFeatures(baseProv, baseModelId, null, p),
         };
       }
@@ -20104,12 +20180,16 @@ html.agy-custom-theme-active .agy-btn-primary {
         if (!mid || mid === "MiniMax-M4-Highspeed") continue;
         const modelName = `persona:raw@minimax:${mid}`;
         const defs = defaultLimits("minimax", mid);
+        const clamped = clampCustomModelLimits(
+          pickPositive(m?.contextWindow, m?.context_window, m?.maxTokens, m?.max_tokens, defs.maxTokens),
+          pickPositive(m?.maxOutputTokens, m?.max_output, m?.maxOutput, defs.maxOutputTokens)
+        );
         out[modelName] = {
           modelName,
           displayName: String(m?.label || m?.name || mid).trim() || mid,
           apiProvider: "API_PROVIDER_GOOGLE_GEMINI",
-          maxTokens: pickPositive(m?.contextWindow, m?.context_window, m?.maxTokens, m?.max_tokens, defs.maxTokens),
-          maxOutputTokens: pickPositive(m?.maxOutputTokens, m?.max_output, m?.maxOutput, defs.maxOutputTokens),
+          maxTokens: clamped.maxTokens,
+          maxOutputTokens: clamped.maxOutputTokens,
           modelFeatures: buildFeatures("minimax", mid, m, null),
         };
       }
@@ -20161,12 +20241,16 @@ html.agy-custom-theme-active .agy-btn-primary {
             if (!mid) continue;
             const modelName = `persona:raw@${pid}:${mid}`;
             const defs = defaultLimits(pid, mid);
+            const clamped = clampCustomModelLimits(
+              pickPositive(m?.contextWindow, m?.context_window, m?.maxContextLength, m?.maxTokens, m?.max_tokens, defs.maxTokens),
+              pickPositive(m?.maxOutputTokens, m?.max_output, m?.maxOutput, defs.maxOutputTokens)
+            );
             out[modelName] = {
               modelName,
               displayName: String(m?.displayName || m?.label || m?.name || mid).trim() || mid,
               apiProvider: "API_PROVIDER_GOOGLE_GEMINI",
-              maxTokens: pickPositive(m?.contextWindow, m?.context_window, m?.maxContextLength, m?.maxTokens, m?.max_tokens, defs.maxTokens),
-              maxOutputTokens: pickPositive(m?.maxOutputTokens, m?.max_output, m?.maxOutput, defs.maxOutputTokens),
+              maxTokens: clamped.maxTokens,
+              maxOutputTokens: clamped.maxOutputTokens,
               modelFeatures: buildFeatures(pid, mid, m, null),
             };
           }
@@ -22687,6 +22771,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (curConvId) {
       nextThreadVariants[curConvId] = { activeVariantId: "", thinkingLevel: "", updatedAtMs: clearTs };
     }
+    recordLocalModelSwitch(curConvId, "", "");
     cachedPersonaState = {
       ...cachedPersonaState,
       activeVariantId: "",
@@ -22818,6 +22903,95 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   let lastThreadUrlKey = `${window.location?.pathname || ""}${window.location?.search || ""}${window.location?.hash || ""}`;
   let pendingTriggerSyncRaf = null;
+  let activeResumeScrollCleanup = null;
+
+  function findActiveChatScrollContainer() {
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return null;
+    const root = document.querySelector?.("main") || document.body;
+    if (!root || typeof root.querySelectorAll !== "function") return null;
+    const nodes = root.querySelectorAll("div, section, article, ul");
+    let best = null;
+    let bestArea = 0;
+    const candidates = [root, ...Array.from(nodes || [])];
+    for (const el of candidates) {
+      if (!el || typeof el.scrollHeight !== "number" || typeof el.clientHeight !== "number") continue;
+      if (el.scrollHeight <= el.clientHeight + 20) continue;
+      if (
+        el.closest?.(
+          '#agy-browser-tabstrip, .agy-settings-modal, .agy-settings-shell, .agy-settings-nav, .agy-settings-body, [role="dialog"], nav, aside, .surface-composer-card, [data-agy-role="composer"]'
+        )
+      ) {
+        continue;
+      }
+      let overflowY = "";
+      try {
+        overflowY = String(window.getComputedStyle?.(el)?.overflowY || "").toLowerCase();
+      } catch {}
+      if (overflowY !== "auto" && overflowY !== "scroll") continue;
+      const area = (el.clientWidth || 1) * el.clientHeight;
+      if (area > bestArea) {
+        bestArea = area;
+        best = el;
+      }
+    }
+    return best;
+  }
+
+  function scheduleResumeScrollToBottom(convId) {
+    const targetConvId = String(convId || "").trim().toLowerCase();
+    if (!targetConvId) return;
+    if (typeof activeResumeScrollCleanup === "function") {
+      activeResumeScrollCleanup();
+      activeResumeScrollCleanup = null;
+    }
+    let cancelled = false;
+    const timers = [];
+    const onUserInterrupt = () => {
+      cleanup();
+    };
+    const onUserKeyInterrupt = (ev) => {
+      const key = String(ev?.key || "");
+      if (key === "PageUp" || key === "Home" || key === "ArrowUp") {
+        cleanup();
+      }
+    };
+    const cleanup = () => {
+      if (cancelled) return;
+      cancelled = true;
+      for (const t of timers) clearTimeout(t);
+      timers.length = 0;
+      window.removeEventListener?.("wheel", onUserInterrupt, true);
+      window.removeEventListener?.("touchstart", onUserInterrupt, true);
+      window.removeEventListener?.("pointerdown", onUserInterrupt, true);
+      window.removeEventListener?.("keydown", onUserKeyInterrupt, true);
+      if (activeResumeScrollCleanup === cleanup) {
+        activeResumeScrollCleanup = null;
+      }
+    };
+    activeResumeScrollCleanup = cleanup;
+    window.addEventListener?.("wheel", onUserInterrupt, { capture: true, passive: true });
+    window.addEventListener?.("touchstart", onUserInterrupt, { capture: true, passive: true });
+    window.addEventListener?.("pointerdown", onUserInterrupt, { capture: true, passive: true });
+    window.addEventListener?.("keydown", onUserKeyInterrupt, { capture: true, passive: true });
+
+    const delays = [0, 120, 350, 700, 1200];
+    delays.forEach((ms, i) => {
+      const t = setTimeout(() => {
+        if (cancelled) return;
+        if (getActiveConversationId() !== targetConvId) {
+          cleanup();
+          return;
+        }
+        const scroller = findActiveChatScrollContainer();
+        if (scroller) {
+          scroller.scrollTop = scroller.scrollHeight;
+        }
+        if (i === delays.length - 1) cleanup();
+      }, ms);
+      timers.push(t);
+    });
+  }
+
   const onThreadUrlChange = () => {
     const urlKey = `${window.location?.pathname || ""}${window.location?.search || ""}${window.location?.hash || ""}`;
     if (urlKey === lastThreadUrlKey) return;
@@ -22825,6 +22999,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     pendingStickerScan = true;
     const nextConvId = getActiveConversationId();
     const convChanged = nextConvId !== lastActiveConversationId;
+    if (nextConvId && convChanged) {
+      scheduleResumeScrollToBottom(nextConvId);
+    }
     if (convChanged && isModEnabled("personaMod")) {
       // Defer trigger label sync until after React paints the switched thread.
       if (pendingTriggerSyncRaf === null) {
@@ -22863,6 +23040,10 @@ html.agy-custom-theme-active .agy-btn-primary {
   if (wrappedReplaceState) window.history.replaceState = wrappedReplaceState;
   window.addEventListener("popstate", onThreadUrlChange);
   window.addEventListener("hashchange", onThreadUrlChange);
+  try {
+    const initResumeConvId = getActiveConversationId();
+    if (initResumeConvId) scheduleResumeScrollToBottom(initResumeConvId);
+  } catch {}
 
   let lastCooldownExpireRefreshAt = 0;
   const cooldownTickerId = setInterval(() => {
@@ -22946,6 +23127,10 @@ html.agy-custom-theme-active .agy-btn-primary {
       idleFallbackTimer = null;
     }
     cachedSettingsNavInfo = null;
+    if (typeof activeResumeScrollCleanup === "function") {
+      activeResumeScrollCleanup();
+      activeResumeScrollCleanup = null;
+    }
     onboardingGuard.cleanup();
     orchestratorModelRolesPatch.cleanup();
     collabSync.cleanup();

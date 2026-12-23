@@ -24,8 +24,8 @@ const FALLBACK_CHATGPT_MODELS = [
   {
     id: "gpt-6.3-astra",
     label: "GPT-6.3 Astra",
-    contextWindow: 1050000,
-    maxOutput: 128000,
+    contextWindow: 900000,
+    maxOutput: 65536,
     configurableThinkingEffort: true,
     thinkingEfforts: ["standard", "extended"],
     defaultThinkingLevel: "standard",
@@ -36,8 +36,8 @@ const FALLBACK_CHATGPT_MODELS = [
   {
     id: "gpt-6.2-sol",
     label: "GPT-6.2 Sol",
-    contextWindow: 1050000,
-    maxOutput: 128000,
+    contextWindow: 900000,
+    maxOutput: 65536,
     configurableThinkingEffort: true,
     thinkingEfforts: ["standard", "extended"],
     defaultThinkingLevel: "standard",
@@ -48,8 +48,8 @@ const FALLBACK_CHATGPT_MODELS = [
   {
     id: "gpt-6.1-terra",
     label: "GPT-6.1 Terra",
-    contextWindow: 1050000,
-    maxOutput: 128000,
+    contextWindow: 900000,
+    maxOutput: 65536,
     configurableThinkingEffort: true,
     thinkingEfforts: ["standard", "extended"],
     defaultThinkingLevel: "standard",
@@ -89,16 +89,16 @@ function getChatGptModelLimits(modelId) {
     return { contextWindow: found.contextWindow, maxOutput: found.maxOutput };
   }
   if (/^gpt-6(?:\.[1-9]|-[a-z]*pro)/i.test(raw)) {
-    return { contextWindow: 1050000, maxOutput: 128000 };
+    return { contextWindow: 900000, maxOutput: 65536 };
   }
   if (/^gpt-6(?:-|$)/i.test(raw) || /^gpt-5(?:\.|(?:-|$))/i.test(raw)) {
-    return { contextWindow: 400000, maxOutput: 128000 };
+    return { contextWindow: 400000, maxOutput: 65536 };
   }
   if (/^o[134](?:-|$)/i.test(raw)) {
-    return { contextWindow: 200000, maxOutput: 100000 };
+    return { contextWindow: 200000, maxOutput: 65536 };
   }
   if (/^gpt-4\.1/i.test(raw)) {
-    return { contextWindow: 1047576, maxOutput: 32768 };
+    return { contextWindow: 900000, maxOutput: 32768 };
   }
   if (/^gpt-4o/i.test(raw)) {
     return { contextWindow: 128000, maxOutput: 16384 };

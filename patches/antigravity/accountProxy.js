@@ -1592,6 +1592,31 @@ function stripThoughtSignaturesFromParsedBody(parsed, opts = null) {
   return sanitizeThoughtSignaturesFromParsedBody(parsed, opts);
 }
 
+const GEMINI_SAFE_MAX_OUTPUT_TOKENS = 65536;
+
+function clampGeminiMaxOutputTokensInParsedBody(parsed, cap = GEMINI_SAFE_MAX_OUTPUT_TOKENS) {
+  if (!parsed || typeof parsed !== "object" || !Number.isFinite(cap) || cap <= 0) return false;
+  let changed = false;
+  const targets = [
+    parsed.generationConfig,
+    parsed.generation_config,
+    parsed.request?.generationConfig,
+    parsed.request?.generation_config,
+  ];
+  for (const cfg of targets) {
+    if (!cfg || typeof cfg !== "object") continue;
+    if (Number.isFinite(Number(cfg.maxOutputTokens)) && Number(cfg.maxOutputTokens) > cap) {
+      cfg.maxOutputTokens = cap;
+      changed = true;
+    }
+    if (Number.isFinite(Number(cfg.max_output_tokens)) && Number(cfg.max_output_tokens) > cap) {
+      cfg.max_output_tokens = cap;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 const INPUT_TOKEN_LIMIT_EXCEEDED_RE =
   /input token count exceeds the maximum number of tokens allowed\s*\((\d+)\)\s*;\s*input token count:\s*(\d+)/i;
 
@@ -12730,7 +12755,8 @@ class AccountProxyManager {
             signatureCache: this.thoughtSignatureCache,
             conversationId: requestConversationId,
           });
-          if (sigChanged) {
+          const outCapChanged = clampGeminiMaxOutputTokensInParsedBody(sigParsed);
+          if (sigChanged || outCapChanged) {
             reqBody = Buffer.from(JSON.stringify(sigParsed), "utf8");
             parsedGenerateObj = sigParsed;
             bodyWasRewritten = true;
@@ -18296,6 +18322,7 @@ module.exports = {
   ensureDecoupledSessionToken,
   restoreStockSessionToken,
   isSignedOutTokenStub,
+  clampGeminiMaxOutputTokensInParsedBody,
   parseInputTokenLimitExceeded,
   trimOverLimitGeminiPayload,
   modelFallback,

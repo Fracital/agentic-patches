@@ -2591,9 +2591,14 @@ function injectPersonaVariantsIntoAvailableModels(payload, personas, minimaxCata
     }
   }
 
+  const capMaxTokens = Math.min(900000, Number(refModel?.maxTokens) > 0 ? Number(refModel.maxTokens) : 900000);
+  const capMaxOutput = Math.min(65536, Number(refModel?.maxOutputTokens) > 0 ? Number(refModel.maxOutputTokens) : 65536);
+
   const personaModelIds = [];
   for (const variant of variants) {
     const modelKey = `persona:${variant.id}`;
+    const maxTokens = Math.min(Number(variant.contextWindow) || 204800, capMaxTokens);
+    const maxOutputTokens = Math.min(Number(variant.maxOutput) || 65536, capMaxOutput, Math.floor(maxTokens / 2));
     const entry = {
       displayName: variant.displayName,
       label: variant.displayName,
@@ -2602,8 +2607,8 @@ function injectPersonaVariantsIntoAvailableModels(payload, personas, minimaxCata
       isRecommended: false,
       recommended: false,
       supportsImages: Boolean(variant.supportsImages),
-      maxTokens: variant.contextWindow || 204800,
-      maxOutputTokens: variant.maxOutput || 65536,
+      maxTokens,
+      maxOutputTokens,
       modelProvider: refModel?.modelProvider || "MODEL_PROVIDER_GOOGLE",
       apiProvider: refModel?.apiProvider || "API_PROVIDER_GOOGLE_GEMINI",
     };
