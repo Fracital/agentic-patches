@@ -690,7 +690,7 @@ test("scoped debug-errors returning [] falls back to global query, populates pay
   const globalEvents = [
     {
       id: "evt-sub-1",
-      at: "2026-12-21T00:48:00.000Z",
+      at: new Date().toISOString(),
       conversationId: subagentId,
       trajectoryId: "traj-sub-1",
       provider: "minimax",
@@ -989,6 +989,58 @@ test("debug bar docks once inside .surface-composer before .surface-composer-car
       "error",
       "Fatal/terminated surface should take precedence over retry surface in the docked bar"
     );
+  } finally {
+    inspector.cleanup();
+  }
+});
+
+test("scopeFallback ignores global events older than 60s from other conversations", async () => {
+  const activeConvId = "036e8c31-eabc-4b8a-91b6-4315a5a1fe84";
+  const otherConvId = "e3fa065f-8b22-4293-a201-edfdda2dfe23";
+  const { document, body } = createFakeDom();
+  const staleGlobalEvents = [
+    {
+      id: "evt-stale-1",
+      at: new Date(Date.now() - 15 * 60_000).toISOString(),
+      conversationId: otherConvId,
+      trajectoryId: otherConvId,
+      provider: "native",
+      backend: "native",
+      model: "gemini-4-neon-medium",
+      statusCode: 503,
+      code: "MODEL_UNAVAILABLE_503",
+      error: "No capacity",
+      detail: "stale capacity error",
+      phase: "retry",
+      attempt: 2,
+      retryable: true,
+    },
+  ];
+  const api = createDebugHelpersHarness({
+    document,
+    decodeURIComponent,
+    window: { location: { pathname: `/chat/${activeConvId}`, search: "", hash: "" } },
+    getActiveConversationId: () => activeConvId,
+    personaApiFetch: async (apiPath) => {
+      if (apiPath.includes(`conversationId=${activeConvId}`)) {
+        return { ok: true, count: 0, events: [] };
+      }
+      return { ok: true, count: staleGlobalEvents.length, events: staleGlobalEvents };
+    },
+  });
+  const banner = document.createElement("div");
+  banner.setAttribute("role", "alert");
+  banner.textContent = "Something went wrong. Please try again later.";
+  body.appendChild(banner);
+
+  const inspector = api.initDebugErrorInspector();
+  try {
+    inspector.scan();
+    await new Promise((r) => setTimeout(r, 15));
+    const bars = body.querySelectorAll('[data-agy-debug-bar="1"]');
+    if (bars.length > 0) {
+      assert.equal(bars[0].hidden, true, "stale cross-conversation event must keep debug bar hidden");
+    }
   } finally {
     inspector.cleanup();
   }

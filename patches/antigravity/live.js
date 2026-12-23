@@ -21491,9 +21491,16 @@ html.agy-custom-theme-active .agy-btn-primary {
           if (events.length === 0 && convId) {
             const globalData = await fetchDebugErrorsApi("?limit=25");
             if (Array.isArray(globalData?.events)) {
-              const scopedOther = globalData.events.filter(
-                (ev) => ev && typeof ev === "object" && String(ev.conversationId || ev.trajectoryId || "").trim()
-              );
+              const fallbackNow = Date.now();
+              const maxFallbackAgeMs = 60_000;
+              const scopedOther = globalData.events.filter((ev) => {
+                if (!ev || typeof ev !== "object") return false;
+                if (!String(ev.conversationId || ev.trajectoryId || "").trim()) return false;
+                const ts = typeof ev.at === "number" ? ev.at : Date.parse(String(ev.at || ""));
+                if (!Number.isFinite(ts)) return false;
+                const ageMs = fallbackNow - ts;
+                return ageMs >= -5000 && ageMs <= maxFallbackAgeMs;
+              });
               events = scopedOther;
               if (events.length > 0) {
                 usedScopeFallback = true;
