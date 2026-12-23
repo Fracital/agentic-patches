@@ -6,3 +6,5 @@ Thumbs.db
 stickers/*.gif
 stickers/cache/
 *.local.json
+__pycache__/
+*.pyc

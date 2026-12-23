@@ -494,6 +494,9 @@ function readFreebuffCliCredentials(
   return null;
 }
 
+const FREEBUFF_VERSION_CACHE_TTL_MS = 60_000;
+const freebuffVersionCache = new Map();
+
 function detectFreebuffCli({
   execFileSyncImpl = execFileSync,
   cliCredentialsPath = null,
@@ -531,19 +534,28 @@ function detectFreebuffCli({
   }
   let version = "";
   if (binaryPath && typeof execFileSyncImpl === "function") {
-    try {
-      const rawVer = String(
-        execFileSyncImpl(binaryPath, ["--version"], {
-          encoding: "utf8",
-          timeout: 4000,
-          stdio: ["ignore", "pipe", "ignore"],
-        }) || ""
-      ).trim();
-      const lines = rawVer.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      const semverLine = [...lines].reverse().find((l) => /^\d+\.\d+\.\d+/.test(l));
-      version = semverLine || lines[lines.length - 1] || "";
-    } catch {
-      version = "";
+    const useCache = execFileSyncImpl === execFileSync;
+    const cached = useCache ? freebuffVersionCache.get(binaryPath) : null;
+    if (cached && Date.now() - cached.atMs < FREEBUFF_VERSION_CACHE_TTL_MS) {
+      version = cached.version;
+    } else {
+      try {
+        const rawVer = String(
+          execFileSyncImpl(binaryPath, ["--version"], {
+            encoding: "utf8",
+            timeout: 4000,
+            stdio: ["ignore", "pipe", "ignore"],
+          }) || ""
+        ).trim();
+        const lines = rawVer.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const semverLine = [...lines].reverse().find((l) => /^\d+\.\d+\.\d+/.test(l));
+        version = semverLine || lines[lines.length - 1] || "";
+      } catch {
+        version = "";
+      }
+      if (useCache) {
+        freebuffVersionCache.set(binaryPath, { version, atMs: Date.now() });
+      }
     }
   }
   const creds = readFreebuffCliCredentials(cliCredentialsPath, { execFileSyncImpl });

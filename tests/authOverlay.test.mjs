@@ -94,9 +94,14 @@ test("accountProxy.js stamps statusSeq/statusAt, intercepts passthrough 401/403,
 test("accountProxy.js guards statusSeq, unlocked fallback, cache invalidation gen, and disconnect cleanup", async () => {
   const { EventEmitter } = await import("node:events");
   const http = await import("node:http");
+  const os = await import("node:os");
+  const isolatedStateDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-auth-overlay-state-"));
+  const prevStateDir = process.env.AGY_ACCOUNT_STATE_DIR;
+  process.env.AGY_ACCOUNT_STATE_DIR = isolatedStateDir;
   const { AccountProxyManager } = require(ACCOUNT_PROXY_PATH);
   const mgr = new AccountProxyManager();
 
+  try {
   // 1. statusSeq increments on markSuspended, setCooldown, and emitStateChange without listeners.
   const seq0 = mgr.statusSeq;
   mgr.markSuspended("test-acct-1", 60_000);
@@ -198,6 +203,11 @@ test("accountProxy.js guards statusSeq, unlocked fallback, cache invalidation ge
   } finally {
     hangingServer.closeAllConnections?.();
     await new Promise((resolve) => hangingServer.close(resolve));
+  }
+  } finally {
+    if (prevStateDir === undefined) delete process.env.AGY_ACCOUNT_STATE_DIR;
+    else process.env.AGY_ACCOUNT_STATE_DIR = prevStateDir;
+    fs.rmSync(isolatedStateDir, { recursive: true, force: true });
   }
 });
 

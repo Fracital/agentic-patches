@@ -20979,6 +20979,22 @@ html.agy-custom-theme-active .agy-btn-primary {
       const cleanDetail = redactDebugSecretsInString(rawDetail);
       parts.push(cleanDetail.length > 160 ? `${cleanDetail.slice(0, 157)}...` : cleanDetail);
     }
+    if (event.diag && typeof event.diag === "object") {
+      const d = event.diag;
+      const diagBits = [];
+      if (d.stage && !rawDetail.includes(`stage=${d.stage}`)) diagBits.push(`stage=${d.stage}`);
+      if (d.host && !rawDetail.includes(String(d.host))) diagBits.push(`host=${d.host}`);
+      if (Number.isFinite(d.elapsedMs) && !rawDetail.includes(`${d.elapsedMs}ms`)) diagBits.push(`elapsed=${d.elapsedMs}ms`);
+      if (Number.isFinite(d.connectTimeoutMs) && d.stage === "connect" && !rawDetail.includes(`${d.connectTimeoutMs}ms`)) {
+        diagBits.push(`connectLimit=${d.connectTimeoutMs}ms`);
+      }
+      if (Number.isFinite(d.timeoutMs) && !rawDetail.includes(`${d.timeoutMs}ms`)) {
+        diagBits.push(`limit=${d.timeoutMs}ms`);
+      }
+      if (diagBits.length > 0) {
+        parts.push(redactDebugSecretsInString(diagBits.join(" ")));
+      }
+    }
     return parts.join(" \u00b7 ");
   }
 

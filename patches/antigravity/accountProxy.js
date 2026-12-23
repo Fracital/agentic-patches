@@ -8305,6 +8305,7 @@ class AccountProxyManager {
       }
       const stream = attempt.stream;
       let cleaned = false;
+      let streamEnded = false;
       const cleanup = () => {
         if (cleaned) return;
         cleaned = true;
@@ -8331,6 +8332,7 @@ class AccountProxyManager {
         }
       };
       const onStreamEnd = () => {
+        streamEnded = true;
         cleanup();
         if (!res.writableEnded && !res.destroyed) {
           const tail = sseProc.flush();
@@ -8338,14 +8340,30 @@ class AccountProxyManager {
           res.end();
         }
       };
-      const onStreamError = () => {
+      const onStreamError = (err) => {
         cleanup();
-        if (!res.writableEnded && !res.destroyed) res.end();
+        if (!res.writableEnded && !res.destroyed) {
+          // Abort the downstream stream on upstream error instead of sending a clean EOF,
+          // which would make the client treat a truncated turn as an empty model response.
+          if (typeof res.destroy === "function") res.destroy(err || new Error("Upstream stream error"));
+          else res.end();
+        }
       };
       const onStreamClose = () => {
         cleanup();
-        if (!res.writableEnded && !res.destroyed) res.end();
+        if (!streamEnded && !res.writableEnded && !res.destroyed) {
+          if (typeof res.destroy === "function") res.destroy(new Error("Upstream stream closed prematurely"));
+          else res.end();
+        }
       };
+      if (stream.readableEnded) {
+        onStreamEnd();
+        return;
+      }
+      if (stream.destroyed) {
+        onStreamClose();
+        return;
+      }
       res.on?.("close", onResClose);
       res.on?.("drain", onResDrain);
       stream.on("data", onStreamData);
@@ -8366,6 +8384,7 @@ class AccountProxyManager {
       }
       let flushedDirect = false;
       let cleaned = false;
+      let streamEnded = false;
       const cleanup = () => {
         if (cleaned) return;
         cleaned = true;
@@ -8396,6 +8415,7 @@ class AccountProxyManager {
         }
       };
       const onStreamEnd = () => {
+        streamEnded = true;
         cleanup();
         if (res.destroyed || res.writableEnded) return;
         if (flushedDirect) {
@@ -8417,14 +8437,29 @@ class AccountProxyManager {
         res.writeHead(attempt.statusCode, headers);
         res.end(outBuf);
       };
-      const onStreamError = () => {
+      const onStreamError = (err) => {
         cleanup();
-        if (!res.writableEnded && !res.destroyed) res.end();
+        if (!res.writableEnded && !res.destroyed) {
+          // Abort downstream on upstream error instead of sending a clean EOF empty turn.
+          if (typeof res.destroy === "function") res.destroy(err || new Error("Upstream JSON stream error"));
+          else res.end();
+        }
       };
       const onStreamClose = () => {
         cleanup();
-        if (!res.writableEnded && !res.destroyed) res.end();
+        if (!streamEnded && !res.writableEnded && !res.destroyed) {
+          if (typeof res.destroy === "function") res.destroy(new Error("Upstream JSON stream closed prematurely"));
+          else res.end();
+        }
       };
+      if (stream.readableEnded) {
+        onStreamEnd();
+        return;
+      }
+      if (stream.destroyed) {
+        onStreamClose();
+        return;
+      }
       res.on?.("close", onResClose);
       stream.on("data", onStreamData);
       stream.on("end", onStreamEnd);
@@ -8440,6 +8475,7 @@ class AccountProxyManager {
     if (attempt.stream) {
       const stream = attempt.stream;
       let cleaned = false;
+      let streamEnded = false;
       const cleanup = () => {
         if (cleaned) return;
         cleaned = true;
@@ -8452,15 +8488,33 @@ class AccountProxyManager {
         cleanup();
         if (!res.writableEnded) attempt.abort?.();
       };
-      const onStreamEnd = () => cleanup();
-      const onStreamError = () => {
+      const onStreamEnd = () => {
+        streamEnded = true;
         cleanup();
-        if (!res.writableEnded && !res.destroyed) res.end();
+      };
+      const onStreamError = (err) => {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) {
+          if (typeof res.destroy === "function") res.destroy(err || new Error("Upstream stream error"));
+          else res.end();
+        }
       };
       const onStreamClose = () => {
         cleanup();
-        if (!res.writableEnded && !res.destroyed) res.end();
+        if (!streamEnded && !res.writableEnded && !res.destroyed) {
+          if (typeof res.destroy === "function") res.destroy(new Error("Upstream stream closed prematurely"));
+          else res.end();
+        }
       };
+      if (stream.readableEnded) {
+        res.end();
+        return;
+      }
+      if (stream.destroyed) {
+        if (typeof res.destroy === "function") res.destroy(new Error("Upstream stream closed prematurely"));
+        else res.end();
+        return;
+      }
       res.on("close", onResClose);
       stream.on("end", onStreamEnd);
       stream.on("error", onStreamError);
@@ -12533,9 +12587,19 @@ class AccountProxyManager {
         });
       }
       // Pass through directly on unconfigured hosts, preserving incoming Authorization header.
-      const passthrough = await this.forwardOnce(upstreamBase, req, reqBody, null, { clientRes: res });
+      const passthrough = await this.forwardOnce(upstreamBase, req, reqBody, null, {
+        clientRes: res,
+        rejectEmptyBody: isGenerateEndpoint,
+      });
       if (passthrough.networkError) {
-        const errMsg = `Upstream network error: ${passthrough.networkError}`;
+        const netDiag = passthrough.networkDiag || null;
+        const errorPayload = buildNativeNetworkErrorEnvelope({
+          account: "",
+          model: nativeRequestedModel || "",
+          networkError: passthrough.networkError,
+          attempts: 1,
+          diag: netDiag,
+        });
         const ev = this.recordDebugError({
           conversationId: requestConversationId,
           provider: "native",
@@ -12543,18 +12607,19 @@ class AccountProxyManager {
           model: nativeRequestedModel,
           statusCode: 502,
           code: "UPSTREAM_NETWORK_ERROR",
-          error: errMsg,
+          error: errorPayload.error,
           detail: String(passthrough.networkError || ""),
           phase: "fatal",
           attempt: 1,
           retryable: true,
+          diag: netDiag,
         });
         if (!res.headersSent && !res.writableEnded && !res.destroyed) {
           res.writeHead(502, {
             "Content-Type": "application/json",
             ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
           });
-          res.end(JSON.stringify({ error: errMsg }));
+          res.end(JSON.stringify(errorPayload));
         }
         return;
       }
@@ -12976,6 +13041,7 @@ class AccountProxyManager {
         authMethod: discEntry?.authMethod,
         clientRes: res,
         inspectRefusal: Boolean(isGenerateEndpoint && fallbackCfg?.enabled),
+        rejectEmptyBody: isGenerateEndpoint,
       });
       if (attempt.statusCode === 401) {
         try {
@@ -12985,6 +13051,7 @@ class AccountProxyManager {
           attempt = await this.forwardOnce(upstreamBase, req, reqBody, accessToken, {
             authMethod: discEntry?.authMethod,
             clientRes: res,
+            rejectEmptyBody: isGenerateEndpoint,
           });
         } catch {}
       }
@@ -12993,6 +13060,7 @@ class AccountProxyManager {
         attempt = await this.forwardOnce(upstreamBase, req, rawReqBody, accessToken, {
           authMethod: discEntry?.authMethod,
           clientRes: res,
+          rejectEmptyBody: isGenerateEndpoint,
         });
       }
 
@@ -13000,7 +13068,13 @@ class AccountProxyManager {
         if (attempt.networkError === "Client disconnected") {
           return;
         }
-        this.setCooldown(profileName, Date.now() + NATIVE_UNHEALTHY_COOLDOWN_MS);
+        const prevNetRetries = transientRetried.get(profileName) || 0;
+        const canRetrySameAccountOnNetErr = !hasMoreCandidates && prevNetRetries < SHORT_RATE_LIMIT_MAX_RETRIES;
+        const attemptNumber = idx + 1 + prevNetRetries;
+        const netDiag = attempt.networkDiag || null;
+        if (hasMoreCandidates) {
+          this.setCooldown(profileName, Date.now() + NATIVE_UNHEALTHY_COOLDOWN_MS);
+        }
         const ev = this.recordDebugError({
           conversationId: requestConversationId,
           provider: "native",
@@ -13009,11 +13083,21 @@ class AccountProxyManager {
           account: profileName,
           statusCode: 502,
           code: "UPSTREAM_NETWORK_ERROR",
-          error: `Native account ${profileName} network error: ${attempt.networkError}`,
+          error: canRetrySameAccountOnNetErr
+            ? `Native account ${profileName} network error (${attempt.networkError}); retrying same account and model (${prevNetRetries + 1}/${SHORT_RATE_LIMIT_MAX_RETRIES})`
+            : `Native account ${profileName} network error: ${attempt.networkError}`,
           detail: String(attempt.networkError || ""),
-          phase: hasMoreCandidates ? "retry" : "fatal",
-          attempt: idx + 1,
+          phase: hasMoreCandidates || canRetrySameAccountOnNetErr ? "retry" : "fatal",
+          attempt: attemptNumber,
           retryable: true,
+          diag: netDiag,
+        });
+        const errorPayload = buildNativeNetworkErrorEnvelope({
+          account: profileName,
+          model: nativeRequestedModel || "",
+          networkError: attempt.networkError,
+          attempts: attemptNumber,
+          diag: netDiag,
         });
         lastUpstream = {
           statusCode: 502,
@@ -13021,7 +13105,7 @@ class AccountProxyManager {
             "content-type": "application/json",
             ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
           },
-          body: Buffer.from(JSON.stringify({ error: `Upstream network error: ${attempt.networkError}` })),
+          body: Buffer.from(JSON.stringify(errorPayload)),
           account: profileName,
           alreadyRecorded: true,
           debugErrorId: ev?.id || "",
@@ -13031,6 +13115,14 @@ class AccountProxyManager {
           networkFailureCount += 1;
           const stillConnected = await this.waitWithDisconnectAbort(res, backoffMs);
           if (!stillConnected) return;
+          continue;
+        }
+        if (canRetrySameAccountOnNetErr) {
+          transientRetried.set(profileName, prevNetRetries + 1);
+          const backoffMs = computeShortRateLimitBackoffMs(prevNetRetries, null, null);
+          const stillConnected = await this.waitWithDisconnectAbort(res, backoffMs);
+          if (!stillConnected) return;
+          idx -= 1;
           continue;
         }
         break;
@@ -13228,21 +13320,39 @@ class AccountProxyManager {
         });
       }
 
-      if (attempt.statusCode === 502 && !rateLimited && !suspended) {
-        this.setCooldown(profileName, Date.now() + NATIVE_UNHEALTHY_COOLDOWN_MS);
+      if (
+        (attempt.statusCode === 500 || attempt.statusCode === 502 || attempt.statusCode === 504) &&
+        !rateLimited &&
+        !suspended
+      ) {
+        const canRetrySameAccountOn5xx = !hasMoreCandidates && prevShortRetries < SHORT_RATE_LIMIT_MAX_RETRIES;
+        const attemptNumber = idx + 1 + prevShortRetries;
+        const http5xxDiag = {
+          stage: "upstream_http",
+          host: attempt.upstreamHost || "",
+          statusCode: attempt.statusCode,
+          elapsedMs: Number.isFinite(attempt.elapsedMs) ? attempt.elapsedMs : null,
+          bodySnippet: String(attempt.initialDecodedText || "").slice(0, 300),
+        };
+        if (hasMoreCandidates) {
+          this.setCooldown(profileName, Date.now() + NATIVE_UNHEALTHY_COOLDOWN_MS);
+        }
         const ev = this.recordDebugError({
           conversationId: requestConversationId,
           provider: "native",
           backend: "native",
           model: nativeRequestedModel,
           account: profileName,
-          statusCode: 502,
-          code: "HTTP_502",
-          error: `Native account ${profileName} returned HTTP 502`,
+          statusCode: attempt.statusCode,
+          code: `HTTP_${attempt.statusCode}`,
+          error: canRetrySameAccountOn5xx
+            ? `Native account ${profileName} returned HTTP ${attempt.statusCode}; retrying same account and model (${prevShortRetries + 1}/${SHORT_RATE_LIMIT_MAX_RETRIES})`
+            : `Native account ${profileName} returned HTTP ${attempt.statusCode}`,
           detail: attempt.initialDecodedText || "",
-          phase: hasMoreCandidates ? "retry" : "fatal",
-          attempt: idx + 1,
+          phase: hasMoreCandidates || canRetrySameAccountOn5xx ? "retry" : "fatal",
+          attempt: attemptNumber,
           retryable: true,
+          diag: http5xxDiag,
         });
         if (hasMoreCandidates) {
           attempt.abort?.();
@@ -13252,13 +13362,43 @@ class AccountProxyManager {
           if (!stillConnected) return;
           continue;
         }
+        if (canRetrySameAccountOn5xx) {
+          attempt.abort?.();
+          transientRetried.set(profileName, prevShortRetries + 1);
+          const backoffMs = computeShortRateLimitBackoffMs(prevShortRetries, null, null);
+          const stillConnected = await this.waitWithDisconnectAbort(res, backoffMs);
+          if (!stillConnected) return;
+          idx -= 1;
+          continue;
+        }
+        const hasBody = Boolean(
+          attempt.stream || (attempt.initialRawBuffer && attempt.initialRawBuffer.length > 0)
+        );
+        if (!hasBody) {
+          const synthPayload = {
+            error: `Native upstream returned HTTP ${attempt.statusCode} with empty body (${profileName})`,
+            code: `HTTP_${attempt.statusCode}`,
+            account: profileName,
+            model: nativeRequestedModel || "",
+            attempts: attemptNumber,
+            diag: http5xxDiag,
+          };
+          const synthBuf = Buffer.from(JSON.stringify(synthPayload), "utf8");
+          res.writeHead(attempt.statusCode, {
+            "content-type": "application/json",
+            "content-length": String(synthBuf.length),
+            ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+          });
+          res.end(synthBuf);
+          return;
+        }
         this.commitUpstreamResponse(res, attempt, {
           conversationId: requestConversationId,
           provider: "native",
           backend: "native",
           model: nativeRequestedModel,
           account: profileName,
-          attempt: idx + 1,
+          attempt: attemptNumber,
           clampSwarmFanout: isGenerateEndpoint,
           alreadyRecorded: true,
           debugErrorId: ev?.id || "",
@@ -13614,6 +13754,33 @@ class AccountProxyManager {
         resolve(value);
       };
 
+      const upstreamTimeoutMs = computeNativeUpstreamTimeoutMs(
+        targetUrl.pathname,
+        reqBody?.length || 0,
+        opts?.timeoutMs
+      );
+      const connectTimeoutMs = Math.min(NATIVE_UPSTREAM_CONNECT_TIMEOUT_MS, upstreamTimeoutMs);
+      const startedAtMs = Date.now();
+      let stage = "connect";
+      const buildNetworkDiag = (err = null, overrideStage = null) => ({
+        stage: overrideStage || stage,
+        host: targetUrl.host,
+        path: targetUrl.pathname,
+        method: clientReq.method || "GET",
+        connectTimeoutMs,
+        timeoutMs: upstreamTimeoutMs,
+        elapsedMs: Math.max(0, Date.now() - startedAtMs),
+        reqBodyBytes: reqBody?.length || 0,
+        errorCode: err?.code ? String(err.code) : "",
+      });
+
+      const agent =
+        opts?.agent !== undefined
+          ? opts.agent
+          : targetUrl.protocol === "https:"
+            ? NATIVE_HTTPS_AGENT
+            : NATIVE_HTTP_AGENT;
+
       const upReq = mod.request(
         {
           protocol: targetUrl.protocol,
@@ -13622,9 +13789,12 @@ class AccountProxyManager {
           path: targetUrl.pathname + targetUrl.search,
           method: clientReq.method || "GET",
           headers,
+          agent,
+          timeout: upstreamTimeoutMs,
         },
         (upRes) => {
           activeUpRes = upRes;
+          stage = "first_chunk";
           if (settled) {
             abortBoth();
             return;
@@ -13641,7 +13811,8 @@ class AccountProxyManager {
             statusCode === 503 ||
             isSse ||
             statusCode >= 400 ||
-            Boolean(opts?.inspectRefusal);
+            Boolean(opts?.inspectRefusal) ||
+            Boolean(opts?.rejectEmptyBody);
 
           if (!mustInspectBody) {
             settle({
@@ -13651,6 +13822,8 @@ class AccountProxyManager {
               initialDecodedText: "",
               stream: upRes,
               abort: abortBoth,
+              upstreamHost: targetUrl.host,
+              elapsedMs: Math.max(0, Date.now() - startedAtMs),
             });
             return;
           }
@@ -13674,6 +13847,20 @@ class AccountProxyManager {
               preConcatBuf ||
               (chunks.length === 0 ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks));
             const decodedText = preDecodedText !== null ? preDecodedText : decodeMaybeGzip(rawBuf, encoding);
+            const elapsedMs = Math.max(0, Date.now() - startedAtMs);
+            if (
+              ended &&
+              opts?.rejectEmptyBody &&
+              statusCode >= 200 &&
+              statusCode < 300 &&
+              rawBuf.length === 0
+            ) {
+              settle({
+                networkError: `Upstream returned HTTP ${statusCode} with empty body (host=${targetUrl.host}, elapsed=${elapsedMs}ms)`,
+                networkDiag: buildNetworkDiag(null, "empty_body"),
+              });
+              return;
+            }
             if (!ended) {
               upRes.pause();
             }
@@ -13684,6 +13871,8 @@ class AccountProxyManager {
               initialDecodedText: decodedText,
               stream: ended ? null : upRes,
               abort: abortBoth,
+              upstreamHost: targetUrl.host,
+              elapsedMs,
             });
           };
 
@@ -13710,7 +13899,10 @@ class AccountProxyManager {
           const onEnd = () => finishInspection(true);
           const onErr = (err) => {
             detachInspectListeners();
-            settle({ networkError: err?.message || "upstream read error" });
+            settle({
+              networkError: err?.message || "upstream read error",
+              networkDiag: buildNetworkDiag(err),
+            });
           };
           const onClose = () => {
             if (settled) return;
@@ -13718,7 +13910,10 @@ class AccountProxyManager {
             if (chunks.length > 0) {
               finishInspection(true);
             } else {
-              settle({ networkError: "upstream closed prematurely" });
+              settle({
+                networkError: "upstream closed prematurely",
+                networkDiag: buildNetworkDiag(null),
+              });
             }
           };
 
@@ -13729,6 +13924,19 @@ class AccountProxyManager {
         }
       );
 
+      upReq.on("socket", (socket) => {
+        if (!socket) return;
+        if (!socket.connecting) {
+          stage = "headers";
+        } else {
+          const onConnected = () => {
+            if (stage === "connect") stage = "headers";
+          };
+          socket.once("connect", onConnected);
+          socket.once("secureConnect", onConnected);
+        }
+      });
+
       if (clientRes) {
         if (clientRes.destroyed || clientRes.writableEnded) {
           abortBoth();
@@ -13738,16 +13946,23 @@ class AccountProxyManager {
         clientRes.on("close", onClientClose);
       }
 
-      const upstreamTimeoutMs = computeNativeUpstreamTimeoutMs(
-        targetUrl.pathname,
-        reqBody?.length || 0,
-        opts?.timeoutMs
-      );
       upReq.setTimeout(upstreamTimeoutMs, () => {
-        upReq.destroy(new Error("Upstream timeout"));
+        const elapsedMs = Math.max(0, Date.now() - startedAtMs);
+        const limitLabel =
+          stage === "connect"
+            ? `connectLimit=${connectTimeoutMs}ms, responseLimit=${upstreamTimeoutMs}ms`
+            : `limit=${upstreamTimeoutMs}ms`;
+        const timeoutErr = new Error(
+          `Upstream timeout after ${elapsedMs}ms (${limitLabel}, stage=${stage}, host=${targetUrl.host})`
+        );
+        timeoutErr.code = "ETIMEDOUT";
+        upReq.destroy(timeoutErr);
       });
       upReq.on("error", (err) => {
-        settle({ networkError: err?.message || "upstream connection failed" });
+        settle({
+          networkError: err?.message || "upstream connection failed",
+          networkDiag: buildNetworkDiag(err),
+        });
       });
 
       if (reqBody.length > 0) {
@@ -15751,6 +15966,42 @@ const NATIVE_NETWORK_BACKOFF_MAX_MS = 15_000;
 const DEFAULT_NATIVE_UPSTREAM_TIMEOUT_MS = 120_000;
 const GENERATE_NATIVE_UPSTREAM_BASE_TIMEOUT_MS = 240_000;
 const MAX_NATIVE_UPSTREAM_TIMEOUT_MS = 600_000;
+const NATIVE_UPSTREAM_CONNECT_TIMEOUT_MS = 30_000;
+// Dedicated agents so Node v24's globalAgent 5000ms socket timeout never aborts a native
+// upstream connect/TLS handshake before forwardOnce's timeout applies.
+// HTTP uses keepAlive: false (no idle sockets pinning local servers or test harnesses).
+// HTTPS uses NATIVE_UPSTREAM_CONNECT_TIMEOUT_MS (30s) for connect/idle while forwardOnce applies
+// up to MAX_NATIVE_UPSTREAM_TIMEOUT_MS (600s) for response/body once connected.
+const NATIVE_HTTP_AGENT = new http.Agent({
+  keepAlive: false,
+  maxSockets: 64,
+});
+const NATIVE_HTTPS_AGENT = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 1_000,
+  maxSockets: 64,
+  maxFreeSockets: 16,
+  timeout: NATIVE_UPSTREAM_CONNECT_TIMEOUT_MS,
+});
+
+function buildNativeNetworkErrorEnvelope({
+  account = "",
+  model = "",
+  networkError = "",
+  attempts = 1,
+  diag = null,
+} = {}) {
+  const acct = String(account || "").trim();
+  const detail = String(networkError || "upstream connection failed");
+  return {
+    error: acct ? `Upstream network error (${acct}): ${detail}` : `Upstream network error: ${detail}`,
+    code: "UPSTREAM_NETWORK_ERROR",
+    account: acct,
+    model: String(model || ""),
+    attempts: Math.max(1, Number(attempts) || 1),
+    ...(diag ? { diag } : {}),
+  };
+}
 
 function computeNativeNetworkBackoffMs(failureIndex = 0) {
   const idx = Math.max(0, Math.floor(Number(failureIndex) || 0));
@@ -17736,6 +17987,9 @@ module.exports = {
   DEFAULT_NATIVE_UPSTREAM_TIMEOUT_MS,
   GENERATE_NATIVE_UPSTREAM_BASE_TIMEOUT_MS,
   MAX_NATIVE_UPSTREAM_TIMEOUT_MS,
+  NATIVE_UPSTREAM_CONNECT_TIMEOUT_MS,
+  NATIVE_HTTP_AGENT,
+  NATIVE_HTTPS_AGENT,
   computeNativeNetworkBackoffMs,
   computeNativeUpstreamTimeoutMs,
   resolveNativeRequestModel,
