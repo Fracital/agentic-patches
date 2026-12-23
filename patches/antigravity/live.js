@@ -5573,8 +5573,16 @@
 
     let busy = false;
     let mmPollTimer = null;
+    let stopGooglePoll = null;
+    let stopChatGptPoll = null;
+    let stopAiStudioOAuthPoll = null;
+    let stopGeminiWebPoll = null;
     const stopPoll = () => {
       if (mmPollTimer) { clearTimeout(mmPollTimer); mmPollTimer = null; }
+      if (typeof stopGooglePoll === "function") stopGooglePoll();
+      if (typeof stopChatGptPoll === "function") stopChatGptPoll();
+      if (typeof stopAiStudioOAuthPoll === "function") stopAiStudioOAuthPoll();
+      if (typeof stopGeminiWebPoll === "function") stopGeminiWebPoll();
       activePendingOAuthUi = null;
     };
     activeAddAccountStopPoll = stopPoll;
@@ -5693,12 +5701,14 @@
     googlePanel.appendChild(googleCompleteBtn);
 
     let activeGoogleSessionId = "";
+    let activeGooglePollStartedAt = 0;
     let googlePollTimer = null;
-    const stopGooglePoll = () => {
+    stopGooglePoll = () => {
       if (googlePollTimer) {
         clearInterval(googlePollTimer);
         googlePollTimer = null;
       }
+      activeGooglePollStartedAt = 0;
     };
 
     const finishGoogleSignIn = async () => {
@@ -5768,8 +5778,14 @@
           } catch {}
           showStatus("Finish signing in with Google in your browser. If the redirect cannot reach this host, paste the callback URL below.");
           stopGooglePoll();
+          activeGooglePollStartedAt = Date.now();
           googlePollTimer = setInterval(async () => {
             if (!activeGoogleSessionId) return;
+            if (Date.now() - activeGooglePollStartedAt > 10 * 60_000) {
+              stopGooglePoll();
+              showStatus("Google sign-in timed out. Click Sign in with Google to try again.", true);
+              return;
+            }
             try {
               const polled = await personaApiFetch("/_agy/providers/google/accounts/login-poll", {
                 method: "POST",
@@ -6303,7 +6319,7 @@
         ? '<span class="agy-geminiweb-spinner" aria-hidden="true"></span><span>Waiting for ChatGPT Web sign-in...</span>'
         : "Sign in with ChatGPT Web";
     };
-    const stopChatGptPoll = () => {
+    stopChatGptPoll = () => {
       if (cgPollTimer) {
         clearInterval(cgPollTimer);
         cgPollTimer = null;
@@ -6621,7 +6637,7 @@
 
     let aisOAuthPollTimer = null;
     let aisOAuthSession = null;
-    const stopAiStudioOAuthPoll = () => {
+    stopAiStudioOAuthPoll = () => {
       if (aisOAuthPollTimer) {
         clearInterval(aisOAuthPollTimer);
         aisOAuthPollTimer = null;
@@ -6738,7 +6754,7 @@
         ? '<span class="agy-geminiweb-spinner" aria-hidden="true"></span><span>Waiting for Gemini Web sign-in...</span>'
         : "Sign in with Gemini Web";
     };
-    const stopGeminiWebPoll = () => {
+    stopGeminiWebPoll = () => {
       if (gwPollTimer) {
         clearInterval(gwPollTimer);
         gwPollTimer = null;
@@ -22044,7 +22060,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const USAGE_PANEL_SEL = '[data-testid="model-quota-panel"]';
     const SETTINGS_SEL = '[data-testid="settings-sidebar"], [role="dialog"]';
     popupInstantObserver = new MutationObserver((mutations) => {
-      if (instantSyncRunning) return;
+      if (document.hidden || instantSyncRunning) return;
       let needDropdown = false;
       let needUsage = false;
       let needSettings = false;
@@ -22915,6 +22931,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     const candidates = [root, ...Array.from(nodes || [])];
     for (const el of candidates) {
       if (!el || typeof el.scrollHeight !== "number" || typeof el.clientHeight !== "number") continue;
+      if (el.clientHeight < 100) continue;
       if (el.scrollHeight <= el.clientHeight + 20) continue;
       if (
         el.closest?.(
@@ -22974,6 +22991,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     window.addEventListener?.("pointerdown", onUserInterrupt, { capture: true, passive: true });
     window.addEventListener?.("keydown", onUserKeyInterrupt, { capture: true, passive: true });
 
+    let scroller = null;
     const delays = [0, 120, 350, 700, 1200];
     delays.forEach((ms, i) => {
       const t = setTimeout(() => {
@@ -22982,7 +23000,9 @@ html.agy-custom-theme-active .agy-btn-primary {
           cleanup();
           return;
         }
-        const scroller = findActiveChatScrollContainer();
+        if (!scroller?.isConnected) {
+          scroller = findActiveChatScrollContainer();
+        }
         if (scroller) {
           scroller.scrollTop = scroller.scrollHeight;
         }
@@ -23082,6 +23102,11 @@ html.agy-custom-theme-active .agy-btn-primary {
 
   window.__agyPatchCleanup = () => {
     try { clearInterval(cooldownTickerId); } catch {}
+    if (popupInstantObserver) {
+      try { popupInstantObserver.disconnect(); } catch {}
+      popupInstantObserver = null;
+    }
+    try { closeAddAccountModal(); } catch {}
     try { closeAllModelFlyouts(); } catch {}
     if (wrappedPushState && window.history?.pushState === wrappedPushState) {
       window.history.pushState = origPushState;
@@ -23092,6 +23117,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     window.removeEventListener("popstate", onThreadUrlChange);
     window.removeEventListener("hashchange", onThreadUrlChange);
     document.removeEventListener("click", onNativeModelOptionClick, true);
+    document.removeEventListener("click", onSidebarViewUsageClick, true);
     document.removeEventListener("click", onModelPickerClick, true);
     window.removeEventListener("keydown", onPinnedTabShortcutKeyDown, true);
     if (window.__agyActivatePinnedTabIndex === activatePinnedTabIndex) {

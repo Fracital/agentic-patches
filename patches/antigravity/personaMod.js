@@ -1976,7 +1976,14 @@ function writeMinimax2013Diagnostic(upstreamBody, protocol, errText) {
     console.warn(
       `[MiniMax 400 (2013)] model=${summary.model} protocol=${summary.protocol} msgCount=${summary.msgCount} toolsCount=${summary.toolsCount} sysLen=${summary.sysLen} blockTypes=${summary.blockTypes.join(",")}`
     );
-    fs.writeFileSync("/tmp/minimax-2013-last.json", JSON.stringify(summary, null, 2), { mode: 0o644 });
+    const stateBase =
+      process.env.AGY_ACCOUNT_STATE_DIR ||
+      path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "agy-account");
+    const diagPath = path.join(stateBase, "minimax-2013-last.json");
+    fs.promises
+      .mkdir(stateBase, { recursive: true, mode: 0o700 })
+      .then(() => fs.promises.writeFile(diagPath, JSON.stringify(summary, null, 2), { mode: 0o600 }))
+      .catch(() => {});
     return summary;
   } catch {
     return null;
@@ -8418,7 +8425,9 @@ function readChromiumGoogleCookies(cookieDbPath) {
     "import sqlite3, shutil, tempfile, os, json, sys",
     "src = sys.argv[1]",
     "names = set(sys.argv[2].split(','))",
-    "tmp = tempfile.mktemp(suffix='.sqlite')",
+    "tmp_file = tempfile.NamedTemporaryFile(suffix='.sqlite', delete=False)",
+    "tmp = tmp_file.name",
+    "tmp_file.close()",
     "try:",
     "    shutil.copy2(src, tmp)",
     "    con = sqlite3.connect(tmp)",

@@ -81,8 +81,27 @@ function readAgenticConfig() {
   }
 }
 
-function writeAgenticConfig(partial) {
+function writeFileAtomic(filePath, content, options = { mode: 0o600 }) {
   let tmp = "";
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    tmp = `${filePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+    fs.writeFileSync(tmp, content, options);
+    fs.renameSync(tmp, filePath);
+    tmp = "";
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (tmp) {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {}
+    }
+  }
+}
+
+function writeAgenticConfig(partial) {
   try {
     const cfgPath = getAgenticConfigFile();
     const cur = readAgenticConfig();
@@ -90,20 +109,9 @@ function writeAgenticConfig(partial) {
       ...cur,
       ...(partial && typeof partial === "object" ? partial : {}),
     };
-    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
-    tmp = `${cfgPath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
-    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, cfgPath);
-    tmp = "";
-    return next;
+    return writeFileAtomic(cfgPath, JSON.stringify(next, null, 2), { mode: 0o600 }) ? next : {};
   } catch {
     return {};
-  } finally {
-    if (tmp) {
-      try {
-        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
-      } catch {}
-    }
   }
 }
 
@@ -1050,9 +1058,7 @@ function createHotMultiMonitorService(ctx, opts = {}) {
             if (body.senderWindowId !== undefined) next.senderWindowId = body.senderWindowId;
             localAppearance = next;
             if (opts.writeStateFile !== false) {
-              try {
-                fs.writeFileSync(appearancePath, JSON.stringify(localAppearance, null, 2), { mode: 0o600 });
-              } catch {}
+              writeFileAtomic(appearancePath, JSON.stringify(localAppearance, null, 2), { mode: 0o600 });
             }
             broadcastSse("local-appearance", localAppearance);
             sendJson(200, localAppearance);
@@ -1132,6 +1138,12 @@ function createHotMultiMonitorService(ctx, opts = {}) {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       server.removeListener("error", reject);
+      if (disposed) {
+        try {
+          server.close();
+        } catch {}
+        return resolve({ port: 0, baseUrl: "" });
+      }
       const addr = server.address();
       port = addr && typeof addr === "object" ? addr.port : 0;
       baseUrl = `http://127.0.0.1:${port}`;
@@ -1147,14 +1159,12 @@ function createHotMultiMonitorService(ctx, opts = {}) {
 
       if (writeStateFile && port > 0) {
         const statePath = path.join(patchDir, HOT_STATE_FILENAME);
-        try {
-          const payload = JSON.stringify({
-            port,
-            pid: process.pid,
-            startedAt: new Date().toISOString(),
-          });
-          fs.writeFileSync(statePath, payload, { mode: 0o600 });
-        } catch {}
+        const payload = JSON.stringify({
+          port,
+          pid: process.pid,
+          startedAt: new Date().toISOString(),
+        });
+        writeFileAtomic(statePath, payload, { mode: 0o600 });
       }
 
       resolve({ port, baseUrl });

@@ -72,11 +72,18 @@
     const prefetchedEntries = new Map();
     // Active in-flight prefetch promises keyed by normalized conversation id.
     const inFlightPrefetches = new Map();
+    // Per-id generation counter so deletes invalidate in-flight prefetch writes.
+    const prefetchGen = new Map();
 
     let currentRev = 0;
     let hasRev = false;
     let lastUpdatedAt = 0;
     let hasAppliedSnapshot = false;
+    let persistTimer = null;
+    const persistDebounceMs =
+      typeof opts.persistDebounceMs === "number" && Number.isFinite(opts.persistDebounceMs) && opts.persistDebounceMs >= 0
+        ? opts.persistDebounceMs
+        : 50;
 
     function resolveStorage(override) {
       if (override !== undefined) return override;
@@ -129,7 +136,28 @@
       };
     }
 
+    function cancelScheduledPersist() {
+      if (persistTimer !== null) {
+        clearTimeout(persistTimer);
+        persistTimer = null;
+      }
+    }
+
+    function schedulePersist() {
+      if (persistDebounceMs <= 0) {
+        persistToSessionStorage();
+        return;
+      }
+      if (persistTimer !== null) return;
+      persistTimer = setTimeout(() => {
+        persistTimer = null;
+        persistToSessionStorage();
+      }, persistDebounceMs);
+      persistTimer.unref?.();
+    }
+
     function persistToSessionStorage(storageOverride) {
+      cancelScheduledPersist();
       const storage = resolveStorage(storageOverride);
       if (!storage || typeof storage.setItem !== "function") return false;
       try {
@@ -241,6 +269,9 @@
       const id = normalizeId(rawId);
       if (!id) return false;
       prefetchedEntries.delete(id);
+      prefetchLru.delete(id);
+      inFlightPrefetches.delete(id);
+      prefetchGen.set(id, (prefetchGen.get(id) || 0) + 1);
       return map.delete(id);
     }
 
@@ -309,8 +340,8 @@
       if (changed || numericRev !== null) {
         lastUpdatedAt = now();
         hasAppliedSnapshot = true;
-        if (autoPersist) {
-          persistToSessionStorage();
+        if (autoPersist && changed) {
+          schedulePersist();
         }
         notify({ type: "delta", rev: currentRev, delta, list: getList() });
         return true;
@@ -374,6 +405,7 @@
         return Promise.resolve(cached ? cached.data : null);
       }
 
+      const gen = prefetchGen.get(id) || 0;
       let task;
       try {
         task = Promise.resolve(fetcher(id));
@@ -383,7 +415,12 @@
 
       const wrapped = task.then(
         (data) => {
-          inFlightPrefetches.delete(id);
+          if (inFlightPrefetches.get(id) === wrapped) {
+            inFlightPrefetches.delete(id);
+          }
+          if ((prefetchGen.get(id) || 0) !== gen) {
+            return data;
+          }
           if (data !== undefined && data !== null) {
             prefetchedEntries.set(id, { data, fetchedAt: now() });
             enqueuePrefetch(id);
@@ -391,7 +428,9 @@
           return data;
         },
         (err) => {
-          inFlightPrefetches.delete(id);
+          if (inFlightPrefetches.get(id) === wrapped) {
+            inFlightPrefetches.delete(id);
+          }
           throw err;
         }
       );

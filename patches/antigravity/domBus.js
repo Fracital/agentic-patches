@@ -45,6 +45,7 @@
         : FRAME_BUDGET_MS;
 
     const taskQueue = [];
+    let taskHead = 0;
     let scheduled = false;
     let scheduledKind = null;
     let scheduledHandle = null;
@@ -85,8 +86,19 @@
       scheduledHandle = null;
     }
 
+    function matchesExtraSelector(node, extraSelector) {
+      if (!extraSelector || !node || typeof node !== "object") return false;
+      const el = node.nodeType === 1 ? node : node.parentElement || node.parentNode || null;
+      if (!el || typeof el.closest !== "function") return false;
+      try {
+        return Boolean(el.closest(extraSelector));
+      } catch (_err) {
+        return false;
+      }
+    }
+
     function scheduleFlush() {
-      if (scheduled || taskQueue.length === 0) return;
+      if (scheduled || taskHead >= taskQueue.length) return;
       scheduled = true;
       if (raf) {
         scheduledKind = "raf";
@@ -116,11 +128,13 @@
       try {
         const start = now();
         let ran = 0;
-        while (taskQueue.length > 0) {
+        while (taskHead < taskQueue.length) {
           if (ran > 0 && now() - start >= frameBudgetMs) {
             break;
           }
-          const task = taskQueue.shift();
+          const task = taskQueue[taskHead];
+          taskQueue[taskHead] = undefined;
+          taskHead += 1;
           ran += 1;
           if (typeof task === "function") {
             try {
@@ -130,10 +144,17 @@
             }
           }
         }
+        if (taskHead >= taskQueue.length) {
+          taskQueue.length = 0;
+          taskHead = 0;
+        } else if (taskHead > 64 && taskHead * 2 >= taskQueue.length) {
+          taskQueue.splice(0, taskHead);
+          taskHead = 0;
+        }
       } finally {
         flushing = false;
       }
-      if (taskQueue.length > 0) {
+      if (taskHead < taskQueue.length) {
         scheduleFlush();
       }
     }
@@ -157,7 +178,7 @@
           for (let i = 0; i < batch.length; i += 1) {
             const node = batch[i];
             if (!node) continue;
-            if (isIgnoredNode(node, sub.ignoreSelector)) continue;
+            if (sub.ignoreSelector && matchesExtraSelector(node, sub.ignoreSelector)) continue;
             if (typeof sub.filter === "function") {
               try {
                 if (!sub.filter(node)) continue;
@@ -211,7 +232,7 @@
       if (addedNodes.length > 0 && childListSubs.size > 0) {
         for (const sub of childListSubs) {
           const out = sub.ignoreSelector
-            ? addedNodes.filter((n) => !isIgnoredNode(n, sub.ignoreSelector))
+            ? addedNodes.filter((n) => !matchesExtraSelector(n, sub.ignoreSelector))
             : addedNodes;
           if (out.length === 0) continue;
           if (sub.sync) {
@@ -388,7 +409,7 @@
 
     function stats() {
       return {
-        pending: taskQueue.length,
+        pending: taskQueue.length - taskHead,
         pendingCharNodes: pendingCharNodes.size,
         observerCount: (mainObserver ? 1 : 0) + (attrObserver ? 1 : 0),
         childListSubs: childListSubs.size,
@@ -400,6 +421,7 @@
     function destroy() {
       cancelScheduled();
       taskQueue.length = 0;
+      taskHead = 0;
       pendingCharNodes.clear();
       charFlushQueued = false;
       childListSubs.clear();

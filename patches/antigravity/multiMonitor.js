@@ -844,7 +844,7 @@ class MultiMonitorController {
   _pruneActivityMapIfNeeded() {
     const keys = Object.keys(this.activityMap);
     if (keys.length <= 200) return;
-    const protectedIds = new Set(this.knownIds);
+    const protectedIds = new Set();
     for (const id of this.primaryEntry?.paneIds || []) protectedIds.add(id);
     for (const id of this.secondaryEntry?.paneIds || []) protectedIds.add(id);
     const evictable = [];
@@ -855,10 +855,16 @@ class MultiMonitorController {
       evictable.push({ id: k, ts: getLatestTimestamp(entry) });
     }
     evictable.sort((a, b) => a.ts - b.ts);
+    const evictedIds = new Set();
     let excess = keys.length - 200;
     for (let i = 0; i < evictable.length && excess > 0; i += 1) {
-      delete this.activityMap[evictable[i].id];
+      const id = evictable[i].id;
+      delete this.activityMap[id];
+      evictedIds.add(id);
       excess -= 1;
+    }
+    if (evictedIds.size > 0 && Array.isArray(this.knownIds)) {
+      this.knownIds = this.knownIds.filter((id) => !evictedIds.has(id));
     }
   }
 
@@ -1989,16 +1995,20 @@ class MultiMonitorController {
     if (!payload || typeof payload !== "object") return this.getState();
     if (payload.kind === "run-states" && payload.states && typeof payload.states === "object") {
       let changed = false;
+      const batchIds = [];
       for (const [rawId, rawRunState] of Object.entries(payload.states)) {
         const sid = String(rawId || "").trim();
         if (!sid) continue;
-        this._registerKnownIds([sid]);
+        batchIds.push(sid);
         const entry = this._ensureActivityEntry(sid);
         const nextState = typeof rawRunState === "string" ? rawRunState : null;
         if (entry.runState !== nextState) {
           entry.runState = nextState;
           changed = true;
         }
+      }
+      if (batchIds.length > 0) {
+        this._registerKnownIds(batchIds);
       }
       if (
         this.config.enabled &&

@@ -300,6 +300,7 @@
     let micTesting = false;
     let micLevel = 0;
     let busy = false;
+    let stateMutationSeq = 0;
     let cursor = 0;
     let flash = "";
     let flashUntil = 0;
@@ -947,6 +948,7 @@
     async function controlDictation(action) {
       if (busy) return null;
       busy = true;
+      stateMutationSeq += 1;
       paint();
       try {
         if (action === "start") {
@@ -999,10 +1001,12 @@
     }
 
     async function updateConfig(patch) {
+      stateMutationSeq += 1;
       const res = await apiFetch("/_agy/voice/config", {
         method: "POST",
         body: patch && typeof patch === "object" ? patch : {},
       });
+      stateMutationSeq += 1;
       if (res?.config && typeof res.config === "object") {
         config = sanitizeVoiceConfig(res.config, config);
       } else {
@@ -1014,14 +1018,17 @@
     }
 
     async function refreshStatus() {
-      if (!isActive()) return null;
+      if (!isActive() || doc?.hidden) return null;
+      const seqAtStart = stateMutationSeq;
       try {
         const res = await apiFetch("/_agy/voice/status");
         status = res && typeof res === "object" ? res : null;
-        if (typeof res?.recording === "boolean") recording = res.recording;
-        if (res?.config && typeof res.config === "object") {
-          config = sanitizeVoiceConfig(res.config, config);
-          syncAudioMixerGains();
+        if (seqAtStart === stateMutationSeq) {
+          if (!busy && typeof res?.recording === "boolean") recording = res.recording;
+          if (res?.config && typeof res.config === "object") {
+            config = sanitizeVoiceConfig(res.config, config);
+            syncAudioMixerGains();
+          }
         }
       } catch (err) {
         status = { ok: false, error: String(err?.message || err) };
@@ -1065,7 +1072,7 @@
     }
 
     async function pollEvents() {
-      if (!isActive() || config.enabled === false) return;
+      if (!isActive() || doc?.hidden || config.enabled === false) return;
       try {
         const convId = String(getConversationId() || "");
         const qs = new URLSearchParams();

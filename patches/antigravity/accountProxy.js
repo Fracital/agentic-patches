@@ -2953,6 +2953,13 @@ function discoverClaudeDesktopProfiles() {
   return found;
 }
 
+const DISCOVER_PROFILES_CACHE_TTL_MS = 1500;
+let _discoverProfilesCache = null;
+
+function invalidateDiscoverProfilesCache() {
+  _discoverProfilesCache = null;
+}
+
 function discoverProfiles(opts = {}) {
   const home = getHome();
   const geminiDir = path.join(home, ".gemini");
@@ -2960,6 +2967,23 @@ function discoverProfiles(opts = {}) {
   // discoverClaudeDesktopProfiles() already invokes discoverClaudeDesktopCookiesSession().
 
   const snapRoot = getProfilesSnapshotDir();
+  const bypassCache =
+    opts.force === true ||
+    opts.noCache === true ||
+    opts.disabledProfiles instanceof Set ||
+    opts.disabledEmails instanceof Set ||
+    typeof opts.activeProfile === "string" ||
+    opts.deduplicate === false;
+  const cacheKey = `${home}|${snapRoot}`;
+  const now = Date.now();
+  if (
+    !bypassCache &&
+    _discoverProfilesCache &&
+    _discoverProfilesCache.key === cacheKey &&
+    now - _discoverProfilesCache.at < DISCOVER_PROFILES_CACHE_TTL_MS
+  ) {
+    return _discoverProfilesCache.value;
+  }
 
   const names = new Set();
   const dirMap = new Map();
@@ -3130,7 +3154,7 @@ function discoverProfiles(opts = {}) {
           activeProfile: activeProfile || diskActive,
         });
 
-  return {
+  const result = {
     mode,
     geminiDir,
     geminiIsSymlink,
@@ -3139,6 +3163,10 @@ function discoverProfiles(opts = {}) {
     rawProfiles,
     profiles,
   };
+  if (!bypassCache) {
+    _discoverProfilesCache = { key: cacheKey, at: now, value: result };
+  }
+  return result;
 }
 
 const DEBUG_ERROR_MAX_ENTRIES = 200;
@@ -3670,7 +3698,10 @@ class AccountProxyManager {
     if (!key) return 0;
     const until = this.modelCooldowns.get(key) || 0;
     if (until <= Date.now()) {
-      if (until > 0) this.modelCooldowns.delete(key);
+      if (until > 0) {
+        this.modelCooldowns.delete(key);
+        this.modelCooldownSources.delete(key);
+      }
       return 0;
     }
     return until;
@@ -5472,6 +5503,10 @@ class AccountProxyManager {
           if (!this.warnedTokenMismatchKeys) this.warnedTokenMismatchKeys = new Set();
           const warnKey = `${targetFile}:${existingEmail}:${incomingEmail}`;
           if (!this.warnedTokenMismatchKeys.has(warnKey)) {
+            if (this.warnedTokenMismatchKeys.size >= 256) {
+              const oldestKey = this.warnedTokenMismatchKeys.values().next().value;
+              if (oldestKey !== undefined) this.warnedTokenMismatchKeys.delete(oldestKey);
+            }
             this.warnedTokenMismatchKeys.add(warnKey);
             console.warn(
               `[AccountProxy] Refusing to overwrite ${targetFile} (${existingEmail}) with refreshed token for ${incomingEmail}`
@@ -7477,12 +7512,17 @@ class AccountProxyManager {
       if (earlyPath === "/_agy/providers/state" && req.method === "GET") {
         if (typeof personaMod.getCachedLiveOpencodeZenModelIds === "function") {
           if (!personaMod.getCachedLiveOpencodeZenModelIds()) {
+            let timer;
             try {
               await Promise.race([
                 personaMod.fetchLiveOpencodeZenModelIds(),
-                new Promise((resolve) => setTimeout(resolve, 2000)),
+                new Promise((resolve) => {
+                  timer = setTimeout(resolve, 2000);
+                }),
               ]);
-            } catch {}
+            } catch {} finally {
+              if (timer) clearTimeout(timer);
+            }
           } else {
             void personaMod.fetchLiveOpencodeZenModelIds().catch(() => {});
           }
@@ -7490,12 +7530,17 @@ class AccountProxyManager {
         const aisMgr = this.getAiStudioProviderManager();
         const aisInitial = aisMgr.listAccounts();
         if (aisInitial.connected && (!Array.isArray(aisInitial.catalog) || aisInitial.catalog.length === 0)) {
+          let timer;
           try {
             await Promise.race([
               aisMgr.refreshModels(),
-              new Promise((resolve) => setTimeout(resolve, 4000)),
+              new Promise((resolve) => {
+                timer = setTimeout(resolve, 4000);
+              }),
             ]);
-          } catch {}
+          } catch {} finally {
+            if (timer) clearTimeout(timer);
+          }
         }
         sendJson(200, this.buildProvidersStatePayload());
         return;
@@ -14506,10 +14551,17 @@ class AccountProxyManager {
         throw err;
       }
       if (typeof personaMod.fetchLiveOpencodeZenModelIds === "function") {
-        await Promise.race([
-          personaMod.fetchLiveOpencodeZenModelIds(),
-          new Promise((_, reject) => setTimeout(() => reject(new Error("OpenCode model refresh timed out")), 5000)),
-        ]);
+        let timer;
+        try {
+          await Promise.race([
+            personaMod.fetchLiveOpencodeZenModelIds(),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error("OpenCode model refresh timed out")), 5000);
+            }),
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
       }
       return { ok: true, provider: "opencode", id: targetId, providersState: this.buildProvidersStatePayload() };
     }
@@ -15499,6 +15551,17 @@ const CLAUDE_DESKTOP_COOKIE_NAMES = new Set([
   "routingHint",
 ]);
 const CLAUDE_COOKIES_DISCOVERY_CACHE = new Map();
+const CLAUDE_COOKIES_DISCOVERY_CACHE_MAX = 16;
+
+function setClaudeCookiesDiscoveryCache(key, value) {
+  if (CLAUDE_COOKIES_DISCOVERY_CACHE.has(key)) {
+    CLAUDE_COOKIES_DISCOVERY_CACHE.delete(key);
+  } else if (CLAUDE_COOKIES_DISCOVERY_CACHE.size >= CLAUDE_COOKIES_DISCOVERY_CACHE_MAX) {
+    const oldestKey = CLAUDE_COOKIES_DISCOVERY_CACHE.keys().next().value;
+    if (oldestKey !== undefined) CLAUDE_COOKIES_DISCOVERY_CACHE.delete(oldestKey);
+  }
+  CLAUDE_COOKIES_DISCOVERY_CACHE.set(key, value);
+}
 
 function getClaudeDesktopCookieDbPaths(configDir = getClaudeDesktopConfigDir()) {
   const results = [];
@@ -15625,7 +15688,7 @@ function discoverClaudeDesktopCookiesSession(opts = {}) {
 
   const extracted = readClaudeDesktopCookies(configDir);
   if (!extracted || !extracted.sessionKey) {
-    CLAUDE_COOKIES_DISCOVERY_CACHE.set(cacheKey, null);
+    setClaudeCookiesDiscoveryCache(cacheKey, null);
     return null;
   }
 
@@ -15691,7 +15754,7 @@ function discoverClaudeDesktopCookiesSession(opts = {}) {
     sourcePath: extracted.sourcePath,
     mtimeMs: extracted.mtimeMs,
   };
-  CLAUDE_COOKIES_DISCOVERY_CACHE.set(cacheKey, result);
+  setClaudeCookiesDiscoveryCache(cacheKey, result);
   return result;
 }
 

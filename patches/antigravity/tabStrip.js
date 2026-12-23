@@ -6296,6 +6296,7 @@
         subscribeChildList: (cb, opts = {}) => {
           if (typeof cb !== "function" || typeof MutationObserver !== "function" || !document.body) return () => {};
           const mo = new MutationObserver((mutations) => {
+            if (typeof document !== "undefined" && document.hidden) return;
             const added = [];
             for (const m of mutations) {
               if (m.type !== "childList" || !m.addedNodes) continue;
@@ -6312,6 +6313,7 @@
         subscribeAttributes: (cb, opts = {}) => {
           if (typeof cb !== "function" || typeof MutationObserver !== "function" || !document.body) return () => {};
           const mo = new MutationObserver((mutations) => {
+            if (typeof document !== "undefined" && document.hidden) return;
             const matched = [];
             for (const m of mutations) {
               if (m.type !== "attributes") continue;
@@ -6467,6 +6469,7 @@
 
       if (!periodicLsTimer && typeof setInterval === "function") {
         periodicLsTimer = setInterval(() => {
+          if (typeof document !== "undefined" && document.hidden) return;
           if (!mounted || !state.tabBarEnabled) return;
           if (dataOverride && Array.isArray(dataOverride.tabs)) return;
           maybeFetchConversations(lastRenderedTabs, false);

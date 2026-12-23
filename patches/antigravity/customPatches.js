@@ -972,6 +972,7 @@ async function forwardDraftToExternalSyncHub(draftPayload) {
         (res) => {
           const chunks = [];
           res.on("data", (c) => chunks.push(c));
+          res.on("error", () => resolve(null));
           res.on("end", () => {
             try {
               resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
@@ -1031,9 +1032,18 @@ function ensureExternalSyncHubBridge() {
           resetBridge();
           return;
         }
+        const MAX_SSE_BUF_BYTES = 1024 * 1024;
         let buf = "";
         res.on("data", (chunk) => {
           buf += chunk.toString("utf8");
+          if (buf.length > MAX_SSE_BUF_BYTES) {
+            buf = "";
+            try {
+              req.destroy();
+            } catch {}
+            resetBridge();
+            return;
+          }
           const frames = buf.split("\n\n");
           buf = frames.pop() || "";
           for (const frame of frames) {
@@ -1573,6 +1583,15 @@ function registerIpcHandlers(mgr) {
                 (res) => {
                   const chunks = [];
                   res.on("data", (chunk) => chunks.push(chunk));
+                  res.on("error", (err) => {
+                    resolve({
+                      __agyProxyApi: true,
+                      ok: false,
+                      status: 502,
+                      data: null,
+                      error: String(err?.message || err),
+                    });
+                  });
                   res.on("end", () => {
                     const text = Buffer.concat(chunks).toString("utf8");
                     let data = {};
@@ -2021,6 +2040,20 @@ function reloadRemoteSyncHub() {
           }
         } catch (err) {
           console.warn("[CustomPatches] Failed to hot-reload remoteSyncClient:", err?.message || err);
+        }
+      }
+      for (const [hostId, timer] of [...remoteBundleSyncTimersByHostId.entries()]) {
+        clearInterval(timer);
+        remoteBundleSyncTimersByHostId.delete(hostId);
+        if (remoteClientsByHostId.has(hostId)) {
+          const periodicTimer = setInterval(() => {
+            const active = remoteClientsByHostId.get(hostId);
+            if (!active) return;
+            void syncRemoteAccountBundleFromClient(hostId, active, { pushLocal: true });
+            void syncRemotePatchDirFromClient(hostId, active);
+          }, REMOTE_BUNDLE_SYNC_INTERVAL_MS);
+          periodicTimer.unref?.();
+          remoteBundleSyncTimersByHostId.set(hostId, periodicTimer);
         }
       }
     }
@@ -2877,8 +2910,10 @@ async function onRemoteConnected({ hostId, destination, socksPort, win, hubInfo 
       remoteBundleSyncTimersByHostId.delete(hostId);
     }
     const periodicTimer = setInterval(() => {
-      void syncRemoteAccountBundleFromClient(hostId, client, { pushLocal: true });
-      void syncRemotePatchDirFromClient(hostId, client);
+      const active = remoteClientsByHostId.get(hostId);
+      if (!active) return;
+      void syncRemoteAccountBundleFromClient(hostId, active, { pushLocal: true });
+      void syncRemotePatchDirFromClient(hostId, active);
     }, REMOTE_BUNDLE_SYNC_INTERVAL_MS);
     periodicTimer.unref?.();
     remoteBundleSyncTimersByHostId.set(hostId, periodicTimer);
@@ -3172,6 +3207,7 @@ function ensureWatcher() {
   watcherStarted = true;
   try {
     const watcher = fs.watch(PATCH_DIR, (_eventType, filename) => {
+      if (!filename) return;
       if (filename === "mainLive.js") {
         mainLiveChecked = false;
         if (mainReloadTimer) clearTimeout(mainReloadTimer);
@@ -3225,9 +3261,14 @@ function ensureWatcher() {
     });
     if (typeof watcher.unref === "function") watcher.unref();
     watcher.on("error", (err) => {
+      watcherStarted = false;
+      try {
+        watcher.close();
+      } catch {}
       console.warn("[CustomPatches] patch dir watcher error:", err?.message || err);
     });
   } catch (err) {
+    watcherStarted = false;
     console.warn("[CustomPatches] Live watcher failed:", err?.message || err);
   }
 }
