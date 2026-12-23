@@ -259,6 +259,9 @@
 
   const MENU_ID = "agy-account-menu";
   const SIDEBAR_PROFILE_BAR_ID = "agy-sidebar-profile-bar";
+  const DEV_ENVS_TRIGGER_ID = "agy-dev-envs-trigger";
+  const DEV_ENVS_MODAL_BACKDROP_ID = "agy-dev-envs-backdrop";
+  const DEV_ENVS_MODAL_ID = "agy-dev-envs-modal";
   const CHAT_NOTE_ID = "agy-chatbar-combined-note";
   const SETTINGS_TAB_ID = "agy-settings-tab-accounts";
   const ACCOUNTS_VIEW_ID = "agy-settings-accounts-view";
@@ -1762,6 +1765,9 @@
       id &&
       (id === MENU_ID ||
         id === SIDEBAR_PROFILE_BAR_ID ||
+        id === DEV_ENVS_TRIGGER_ID ||
+        id === DEV_ENVS_MODAL_BACKDROP_ID ||
+        id === DEV_ENVS_MODAL_ID ||
         id === CHAT_NOTE_ID ||
         id === ACCOUNTS_VIEW_ID ||
         id === MODS_VIEW_ID ||
@@ -2637,7 +2643,7 @@
 
   // ---- Main Sidebar Bottom-Left Claude 1:1 Profile Bar (below Settings and SSH: devbox) ----
   function getSidebarSettingsExcludeSelector() {
-    return `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #${SIDEBAR_USAGE_MODAL_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`;
+    return `[role='dialog'], [data-modal-shell], #${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${DEV_ENVS_TRIGGER_ID}, #${DEV_ENVS_MODAL_BACKDROP_ID}, #${DEV_ENVS_MODAL_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #${APPEARANCE_PANEL_ID}, #${SETUP_BACKDROP_ID}, #${ADD_ACCOUNT_BACKDROP_ID}, #${SIDEBAR_USAGE_MODAL_BACKDROP_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu`;
   }
   const SIDEBAR_ICON_CLASS_RE = /\b(google-symbols|material-symbols-outlined|material-symbols-rounded)\b/;
 
@@ -2786,7 +2792,7 @@
     }
 
     if (!target.parentElement || target.parentElement === document.body) return null;
-    return { parent: target.parentElement, settingsBtn, candidates };
+    return { parent: target.parentElement, settingsBtn, sshBtn, candidates };
   }
 
   function restoreHiddenNativeSidebarSettings() {
@@ -2929,15 +2935,592 @@
     return bar;
   }
 
+  // ---- Dev Environments (holywisp env) Footer Trigger & Modal ----
+  const DEV_ENVS_ICON_SVG =
+    '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="1.75" y="2.5" width="12.5" height="11" rx="2"/>' +
+    '<path d="M4.5 6.25L7 8.25L4.5 10.25"/>' +
+    '<path d="M8.5 10.25H11.5"/>' +
+    "</svg>";
+
+  let devEnvsState = {
+    envs: [],
+    profiles: [],
+    sshConfigPath: "/home/dev/.ssh/config.d/20-holywisp-envs.conf",
+    loading: false,
+    loaded: false,
+    busyAction: "",
+    feedback: "",
+    feedbackError: false,
+  };
+  let devEnvsInitialFetchStarted = false;
+  let devEnvsModalKeyHandler = null;
+
+  function updateDevEnvsTriggerBadge(triggerEl = null) {
+    const btn = triggerEl || document.getElementById(DEV_ENVS_TRIGGER_ID);
+    if (!btn) return;
+    const count = Array.isArray(devEnvsState.envs) ? devEnvsState.envs.length : 0;
+    const badge = btn.querySelector(".agy-dev-envs-count");
+    if (badge) {
+      const nextText = String(count);
+      if (badge.textContent !== nextText) badge.textContent = nextText;
+      badge.dataset.hasActive = count > 0 ? "1" : "0";
+    }
+    btn.setAttribute("aria-label", `Dev Envs (${count} active)`);
+    btn.setAttribute("aria-expanded", document.getElementById(DEV_ENVS_MODAL_BACKDROP_ID) ? "true" : "false");
+  }
+
+  async function copyTextToClipboard(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+
+  async function refreshDevEnvsState(opts = {}) {
+    if (devEnvsState.loading && !opts.force) return;
+    devEnvsState.loading = true;
+    if (!opts.silent) {
+      devEnvsState.feedback = "";
+      devEnvsState.feedbackError = false;
+      renderDevEnvsModalBody();
+    }
+    try {
+      const data = await personaApiFetch("/_agy/holywisp/envs", { method: "GET", timeoutMs: 20_000 });
+      devEnvsState.envs = Array.isArray(data?.envs) ? data.envs : [];
+      devEnvsState.profiles = Array.isArray(data?.profiles) ? data.profiles : [];
+      if (typeof data?.sshConfigPath === "string" && data.sshConfigPath) {
+        devEnvsState.sshConfigPath = data.sshConfigPath;
+      }
+      devEnvsState.loaded = true;
+    } catch (err) {
+      if (!opts.silent) {
+        devEnvsState.feedback = err?.message || "Failed to load holywisp environments";
+        devEnvsState.feedbackError = true;
+      }
+    } finally {
+      devEnvsState.loading = false;
+      updateDevEnvsTriggerBadge();
+      renderDevEnvsModalBody();
+    }
+  }
+
+  async function runDevEnvsProvision(slug) {
+    if (!slug || devEnvsState.busyAction) return;
+    devEnvsState.busyAction = `up:${slug}`;
+    devEnvsState.feedback = `Provisioning ${slug}...`;
+    devEnvsState.feedbackError = false;
+    renderDevEnvsModalBody();
+    try {
+      const data = await personaApiFetch("/_agy/holywisp/envs/up", {
+        method: "POST",
+        body: { repoOrName: slug },
+        timeoutMs: 120_000,
+      });
+      devEnvsState.envs = Array.isArray(data?.envs) ? data.envs : devEnvsState.envs;
+      if (Array.isArray(data?.profiles)) devEnvsState.profiles = data.profiles;
+      if (typeof data?.sshConfigPath === "string" && data.sshConfigPath) {
+        devEnvsState.sshConfigPath = data.sshConfigPath;
+      }
+      devEnvsState.loaded = true;
+      devEnvsState.feedback = `Provisioned ${slug} and synced SSH config.`;
+      devEnvsState.feedbackError = false;
+    } catch (err) {
+      devEnvsState.feedback = err?.message || `Failed to provision ${slug}`;
+      devEnvsState.feedbackError = true;
+    } finally {
+      devEnvsState.busyAction = "";
+      updateDevEnvsTriggerBadge();
+      renderDevEnvsModalBody();
+    }
+  }
+
+  async function runDevEnvsDestroy(id) {
+    if (!id || devEnvsState.busyAction) return;
+    devEnvsState.busyAction = `destroy:${id}`;
+    devEnvsState.feedback = `Destroying ${id}...`;
+    devEnvsState.feedbackError = false;
+    renderDevEnvsModalBody();
+    try {
+      const data = await personaApiFetch("/_agy/holywisp/envs/destroy", {
+        method: "POST",
+        body: { id },
+        timeoutMs: 60_000,
+      });
+      devEnvsState.envs = Array.isArray(data?.envs) ? data.envs : [];
+      if (Array.isArray(data?.profiles)) devEnvsState.profiles = data.profiles;
+      if (typeof data?.sshConfigPath === "string" && data.sshConfigPath) {
+        devEnvsState.sshConfigPath = data.sshConfigPath;
+      }
+      devEnvsState.loaded = true;
+      devEnvsState.feedback = `Destroyed ${id} and synced SSH config.`;
+      devEnvsState.feedbackError = false;
+    } catch (err) {
+      devEnvsState.feedback = err?.message || `Failed to destroy ${id}`;
+      devEnvsState.feedbackError = true;
+    } finally {
+      devEnvsState.busyAction = "";
+      updateDevEnvsTriggerBadge();
+      renderDevEnvsModalBody();
+    }
+  }
+
+  async function runDevEnvsSshSync() {
+    if (devEnvsState.busyAction) return;
+    devEnvsState.busyAction = "ssh-sync";
+    devEnvsState.feedback = "Syncing SSH config...";
+    devEnvsState.feedbackError = false;
+    renderDevEnvsModalBody();
+    try {
+      const data = await personaApiFetch("/_agy/holywisp/envs/ssh-sync", {
+        method: "POST",
+        timeoutMs: 20_000,
+      });
+      if (Array.isArray(data?.envs)) devEnvsState.envs = data.envs;
+      if (typeof data?.sshConfigPath === "string" && data.sshConfigPath) {
+        devEnvsState.sshConfigPath = data.sshConfigPath;
+      }
+      const entryCount = typeof data?.entryCount === "number" ? data.entryCount : devEnvsState.envs.length;
+      devEnvsState.feedback = `Synced ${entryCount} host(s) to ${devEnvsState.sshConfigPath}`;
+      devEnvsState.feedbackError = false;
+    } catch (err) {
+      devEnvsState.feedback = err?.message || "Failed to sync SSH config";
+      devEnvsState.feedbackError = true;
+    } finally {
+      devEnvsState.busyAction = "";
+      updateDevEnvsTriggerBadge();
+      renderDevEnvsModalBody();
+    }
+  }
+
+  function closeDevEnvsModal() {
+    if (devEnvsModalKeyHandler) {
+      document.removeEventListener("keydown", devEnvsModalKeyHandler, true);
+      devEnvsModalKeyHandler = null;
+    }
+    const backdrop = document.getElementById(DEV_ENVS_MODAL_BACKDROP_ID);
+    if (backdrop) backdrop.remove();
+    updateDevEnvsTriggerBadge();
+  }
+
+  function renderDevEnvsModalBody() {
+    const modal = document.getElementById(DEV_ENVS_MODAL_ID);
+    if (!modal) return;
+    const countPill = modal.querySelector(".agy-dev-envs-modal-count");
+    if (countPill) {
+      countPill.textContent = `${devEnvsState.envs.length} active`;
+    }
+    const syncBtn = modal.querySelector('[data-testid="agy-dev-envs-ssh-sync"]');
+    if (syncBtn instanceof HTMLButtonElement) {
+      syncBtn.disabled = Boolean(devEnvsState.busyAction);
+      syncBtn.textContent = devEnvsState.busyAction === "ssh-sync" ? "Syncing..." : "Sync SSH Config";
+    }
+    const refreshBtn = modal.querySelector('[data-testid="agy-dev-envs-refresh"]');
+    if (refreshBtn instanceof HTMLButtonElement) {
+      refreshBtn.disabled = Boolean(devEnvsState.loading || devEnvsState.busyAction);
+    }
+
+    const feedbackEl = modal.querySelector(".agy-dev-envs-feedback");
+    if (feedbackEl) {
+      feedbackEl.textContent = devEnvsState.feedback || "";
+      feedbackEl.hidden = !devEnvsState.feedback;
+      feedbackEl.classList.toggle("is-error", Boolean(devEnvsState.feedbackError));
+    }
+
+    const activeList = modal.querySelector('[data-testid="agy-dev-envs-active-list"]');
+    if (activeList) {
+      activeList.textContent = "";
+      if (devEnvsState.loading && !devEnvsState.loaded) {
+        const loadingRow = document.createElement("div");
+        loadingRow.className = "agy-dev-envs-empty";
+        loadingRow.textContent = "Loading holywisp environments...";
+        activeList.appendChild(loadingRow);
+      } else if (devEnvsState.envs.length === 0) {
+        const emptyRow = document.createElement("div");
+        emptyRow.className = "agy-dev-envs-empty";
+        emptyRow.textContent = "No active holywisp environments. Provision a repo below.";
+        activeList.appendChild(emptyRow);
+      } else {
+        for (const env of devEnvsState.envs) {
+          const envId = String(env.id || "");
+          const sshHost = String(env.sshHost || `hw-env-${envId}`);
+          const intUrl = String(env.int_url || `https://${envId}.env.int.eli.gift/`);
+          const vibeosUrl = String(env.vibeos_url || `https://vibeos.fracit.al/env/${envId}`);
+          const status = String(env.state || "running");
+          const repo = String(env.repo || envId);
+
+          const card = document.createElement("div");
+          card.className = "agy-dev-envs-card";
+          card.dataset.envId = envId;
+
+          const top = document.createElement("div");
+          top.className = "agy-dev-envs-card-top";
+
+          const titleWrap = document.createElement("div");
+          titleWrap.className = "agy-dev-envs-card-title-wrap";
+
+          const idEl = document.createElement("span");
+          idEl.className = "agy-dev-envs-card-id";
+          idEl.textContent = envId;
+          titleWrap.appendChild(idEl);
+
+          if (repo && repo !== envId) {
+            const repoEl = document.createElement("span");
+            repoEl.className = "agy-dev-envs-card-repo";
+            repoEl.textContent = repo;
+            titleWrap.appendChild(repoEl);
+          }
+
+          const statusEl = document.createElement("span");
+          statusEl.className = "agy-dev-envs-status-pill";
+          statusEl.dataset.status = status.toLowerCase();
+          statusEl.textContent = status;
+
+          top.appendChild(titleWrap);
+          top.appendChild(statusEl);
+          card.appendChild(top);
+
+          const meta = document.createElement("div");
+          meta.className = "agy-dev-envs-card-meta";
+
+          const sshMeta = document.createElement("div");
+          sshMeta.className = "agy-dev-envs-meta-line";
+          const sshAddr =
+            env.private_ip && env.ssh_port ? ` (${env.private_ip}:${env.ssh_port})` : "";
+          sshMeta.textContent = `SSH: ${sshHost}${sshAddr}`;
+          meta.appendChild(sshMeta);
+
+          const intMeta = document.createElement("div");
+          intMeta.className = "agy-dev-envs-meta-line";
+          intMeta.textContent = `URL: ${intUrl}`;
+          meta.appendChild(intMeta);
+
+          const vibeMeta = document.createElement("div");
+          vibeMeta.className = "agy-dev-envs-meta-line";
+          vibeMeta.textContent = `vibeOS: ${vibeosUrl}`;
+          meta.appendChild(vibeMeta);
+
+          card.appendChild(meta);
+
+          const actions = document.createElement("div");
+          actions.className = "agy-dev-envs-card-actions";
+
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "agy-dev-envs-btn";
+          copyBtn.textContent = "Copy SSH";
+          copyBtn.addEventListener("click", async () => {
+            const ok = await copyTextToClipboard(`ssh ${sshHost}`);
+            copyBtn.textContent = ok ? "Copied" : "Copy Failed";
+            setTimeout(() => {
+              if (copyBtn.isConnected) copyBtn.textContent = "Copy SSH";
+            }, 1500);
+          });
+          actions.appendChild(copyBtn);
+
+          const openUrlBtn = document.createElement("button");
+          openUrlBtn.type = "button";
+          openUrlBtn.className = "agy-dev-envs-btn";
+          openUrlBtn.textContent = "Open URL";
+          openUrlBtn.addEventListener("click", () => {
+            window.open(intUrl, "_blank", "noopener,noreferrer");
+          });
+          actions.appendChild(openUrlBtn);
+
+          const openVibeBtn = document.createElement("button");
+          openVibeBtn.type = "button";
+          openVibeBtn.className = "agy-dev-envs-btn";
+          openVibeBtn.textContent = "Open vibeOS";
+          openVibeBtn.addEventListener("click", () => {
+            window.open(vibeosUrl, "_blank", "noopener,noreferrer");
+          });
+          actions.appendChild(openVibeBtn);
+
+          const destroyBtn = document.createElement("button");
+          destroyBtn.type = "button";
+          destroyBtn.className = "agy-dev-envs-btn is-danger";
+          const isDestroying = devEnvsState.busyAction === `destroy:${envId}`;
+          destroyBtn.disabled = Boolean(devEnvsState.busyAction);
+          destroyBtn.textContent = isDestroying ? "Destroying..." : "Destroy";
+          destroyBtn.addEventListener("click", () => {
+            void runDevEnvsDestroy(envId);
+          });
+          actions.appendChild(destroyBtn);
+
+          card.appendChild(actions);
+          activeList.appendChild(card);
+        }
+      }
+    }
+
+    const profilesGrid = modal.querySelector('[data-testid="agy-dev-envs-profiles-list"]');
+    if (profilesGrid) {
+      profilesGrid.textContent = "";
+      if (devEnvsState.profiles.length === 0) {
+        const emptyProfiles = document.createElement("div");
+        emptyProfiles.className = "agy-dev-envs-empty";
+        emptyProfiles.textContent = devEnvsState.loading
+          ? "Loading profiles..."
+          : "No profiles returned by holywisp env profiles --json.";
+        profilesGrid.appendChild(emptyProfiles);
+      } else {
+        for (const prof of devEnvsState.profiles) {
+          const slug = String(prof?.slug || "");
+          if (!slug) continue;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "agy-dev-envs-profile-btn";
+          btn.dataset.profileSlug = slug;
+          const isProvisioning = devEnvsState.busyAction === `up:${slug}`;
+          btn.disabled = Boolean(devEnvsState.busyAction);
+
+          const slugSpan = document.createElement("span");
+          slugSpan.className = "agy-dev-envs-profile-slug";
+          slugSpan.textContent = isProvisioning ? `${slug} (...)` : slug;
+          btn.appendChild(slugSpan);
+
+          if (prof.toolchain) {
+            const tcSpan = document.createElement("span");
+            tcSpan.className = "agy-dev-envs-profile-tc";
+            tcSpan.textContent = String(prof.toolchain);
+            btn.appendChild(tcSpan);
+          }
+
+          btn.addEventListener("click", () => {
+            void runDevEnvsProvision(slug);
+          });
+          profilesGrid.appendChild(btn);
+        }
+      }
+    }
+
+    const sshPathEl = modal.querySelector(".agy-dev-envs-footer-path");
+    if (sshPathEl) {
+      sshPathEl.textContent = `SSH config: ${devEnvsState.sshConfigPath}`;
+    }
+  }
+
+  function openDevEnvsModal() {
+    if (document.getElementById(DEV_ENVS_MODAL_BACKDROP_ID)) {
+      closeDevEnvsModal();
+      return;
+    }
+
+    const backdrop = document.createElement("div");
+    backdrop.id = DEV_ENVS_MODAL_BACKDROP_ID;
+    backdrop.className = "agy-dev-envs-backdrop";
+    backdrop.addEventListener("click", (ev) => {
+      if (ev.target === backdrop) closeDevEnvsModal();
+    });
+
+    const modal = document.createElement("div");
+    modal.id = DEV_ENVS_MODAL_ID;
+    modal.className = "agy-dev-envs-modal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-label", "Dev Environments");
+    modal.setAttribute("data-testid", "agy-dev-envs-modal");
+
+    const header = document.createElement("div");
+    header.className = "agy-dev-envs-header";
+
+    const headerLeft = document.createElement("div");
+    headerLeft.className = "agy-dev-envs-header-left";
+    const title = document.createElement("h2");
+    title.className = "agy-dev-envs-title";
+    title.textContent = "Dev Environments";
+    const countPill = document.createElement("span");
+    countPill.className = "agy-dev-envs-modal-count";
+    countPill.textContent = `${devEnvsState.envs.length} active`;
+    headerLeft.appendChild(title);
+    headerLeft.appendChild(countPill);
+
+    const headerActions = document.createElement("div");
+    headerActions.className = "agy-dev-envs-header-actions";
+
+    const syncBtn = document.createElement("button");
+    syncBtn.type = "button";
+    syncBtn.className = "agy-dev-envs-btn";
+    syncBtn.setAttribute("data-testid", "agy-dev-envs-ssh-sync");
+    syncBtn.textContent = "Sync SSH Config";
+    syncBtn.addEventListener("click", () => {
+      void runDevEnvsSshSync();
+    });
+
+    const refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "agy-dev-envs-btn";
+    refreshBtn.setAttribute("data-testid", "agy-dev-envs-refresh");
+    refreshBtn.textContent = "Refresh";
+    refreshBtn.addEventListener("click", () => {
+      void refreshDevEnvsState({ force: true });
+    });
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "agy-dev-envs-close-btn";
+    closeBtn.setAttribute("aria-label", "Close Dev Environments");
+    closeBtn.textContent = "x";
+    closeBtn.addEventListener("click", () => closeDevEnvsModal());
+
+    headerActions.appendChild(syncBtn);
+    headerActions.appendChild(refreshBtn);
+    headerActions.appendChild(closeBtn);
+    header.appendChild(headerLeft);
+    header.appendChild(headerActions);
+    modal.appendChild(header);
+
+    const feedbackEl = document.createElement("div");
+    feedbackEl.className = "agy-dev-envs-feedback";
+    feedbackEl.hidden = true;
+    modal.appendChild(feedbackEl);
+
+    const body = document.createElement("div");
+    body.className = "agy-dev-envs-body";
+
+    const activeSection = document.createElement("div");
+    activeSection.className = "agy-dev-envs-section";
+    const activeHeading = document.createElement("div");
+    activeHeading.className = "agy-dev-envs-section-title";
+    activeHeading.textContent = "Live Environments";
+    const activeList = document.createElement("div");
+    activeList.className = "agy-dev-envs-active-list";
+    activeList.setAttribute("data-testid", "agy-dev-envs-active-list");
+    activeSection.appendChild(activeHeading);
+    activeSection.appendChild(activeList);
+    body.appendChild(activeSection);
+
+    const provSection = document.createElement("div");
+    provSection.className = "agy-dev-envs-section";
+    const provHeading = document.createElement("div");
+    provHeading.className = "agy-dev-envs-section-title";
+    provHeading.textContent = "Provision Profile (holywisp env up)";
+    const profilesGrid = document.createElement("div");
+    profilesGrid.className = "agy-dev-envs-profiles-grid";
+    profilesGrid.setAttribute("data-testid", "agy-dev-envs-profiles-list");
+    provSection.appendChild(provHeading);
+    provSection.appendChild(profilesGrid);
+    body.appendChild(provSection);
+
+    modal.appendChild(body);
+
+    const footer = document.createElement("div");
+    footer.className = "agy-dev-envs-footer";
+    const sshPathEl = document.createElement("span");
+    sshPathEl.className = "agy-dev-envs-footer-path";
+    sshPathEl.textContent = `SSH config: ${devEnvsState.sshConfigPath}`;
+    footer.appendChild(sshPathEl);
+    modal.appendChild(footer);
+
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+
+    devEnvsModalKeyHandler = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeDevEnvsModal();
+      }
+    };
+    document.addEventListener("keydown", devEnvsModalKeyHandler, true);
+
+    updateDevEnvsTriggerBadge();
+    renderDevEnvsModalBody();
+    void refreshDevEnvsState({ force: true });
+  }
+
+  function buildDevEnvsTrigger() {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = DEV_ENVS_TRIGGER_ID;
+    btn.setAttribute("data-testid", "agy-dev-envs-trigger");
+    btn.setAttribute("aria-haspopup", "dialog");
+    btn.setAttribute("aria-expanded", "false");
+
+    const left = document.createElement("span");
+    left.className = "agy-dev-envs-trigger-left";
+
+    const icon = document.createElement("span");
+    icon.className = "agy-dev-envs-trigger-icon";
+    icon.innerHTML = DEV_ENVS_ICON_SVG;
+
+    const label = document.createElement("span");
+    label.className = "agy-dev-envs-trigger-label";
+    label.textContent = "Dev Envs";
+
+    left.appendChild(icon);
+    left.appendChild(label);
+
+    const count = document.createElement("span");
+    count.className = "agy-dev-envs-count";
+    count.dataset.hasActive = devEnvsState.envs.length > 0 ? "1" : "0";
+    count.textContent = String(devEnvsState.envs.length);
+
+    btn.appendChild(left);
+    btn.appendChild(count);
+
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openDevEnvsModal();
+    });
+
+    updateDevEnvsTriggerBadge(btn);
+    return btn;
+  }
+
+  function ensureDevEnvsTrigger(target = null) {
+    const resolvedTarget = target || findMainSidebarFooterTarget();
+    if (!resolvedTarget || !resolvedTarget.parent) return;
+
+    let trigger = document.getElementById(DEV_ENVS_TRIGGER_ID);
+    const bar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
+    if (!trigger) {
+      trigger = buildDevEnvsTrigger();
+    }
+
+    if (bar && bar.parentElement === resolvedTarget.parent) {
+      if (trigger.parentElement !== resolvedTarget.parent || trigger.nextElementSibling !== bar) {
+        resolvedTarget.parent.insertBefore(trigger, bar);
+      }
+    } else if (trigger.parentElement !== resolvedTarget.parent) {
+      resolvedTarget.parent.appendChild(trigger);
+    }
+
+    updateDevEnvsTriggerBadge(trigger);
+    if (!devEnvsInitialFetchStarted) {
+      devEnvsInitialFetchStarted = true;
+      void refreshDevEnvsState({ silent: true });
+    }
+  }
+
   function ensureSidebarProfileBar(forceSettingsScan = false) {
     let bar = document.getElementById(SIDEBAR_PROFILE_BAR_ID);
     if (!isModEnabled("darcyIdentity")) {
       if (bar) bar.remove();
+      ensureDevEnvsTrigger();
       syncNativeSidebarSettingsVisibility(null, forceSettingsScan);
       return;
     }
     if (bar && bar.isConnected && bar.nextElementSibling === null) {
       updateSidebarProfileBarContent(bar);
+      ensureDevEnvsTrigger({ parent: bar.parentElement });
       syncNativeSidebarSettingsVisibility(null, forceSettingsScan);
       return;
     }
@@ -2949,6 +3532,7 @@
     if (!bar) {
       bar = buildSidebarProfileBar();
       target.parent.appendChild(bar);
+      ensureDevEnvsTrigger(target);
       syncNativeSidebarSettingsVisibility(target.settingsBtn, true, target.candidates);
       return;
     }
@@ -2956,6 +3540,7 @@
       target.parent.appendChild(bar);
     }
     updateSidebarProfileBarContent(bar);
+    ensureDevEnvsTrigger(target);
     syncNativeSidebarSettingsVisibility(target.settingsBtn, forceSettingsScan, target.candidates);
   }
 
@@ -9166,8 +9751,12 @@
       headers: opts.body ? { "Content-Type": "application/json" } : undefined,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     };
+    const baseTimeoutMs =
+      typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+        ? opts.timeoutMs
+        : 8000;
     if (typeof AbortSignal?.timeout === "function") {
-      fetchInit.signal = AbortSignal.timeout(8000);
+      fetchInit.signal = AbortSignal.timeout(baseTimeoutMs);
     }
     let resp = null;
     let lastResp = null;
@@ -9176,7 +9765,7 @@
     let candidateIdx = 0;
     for (const base of candidates) {
       // The first (last known good) candidate keeps the full timeout; fallbacks get a short one.
-      const candidateTimeoutMs = candidateIdx === 0 ? 8000 : 2000;
+      const candidateTimeoutMs = candidateIdx === 0 ? baseTimeoutMs : Math.min(baseTimeoutMs, 2000);
       candidateIdx += 1;
       try {
         const candidateInit =
@@ -12160,10 +12749,93 @@ const OPENCODE_LOGO_SVG =
         pop.removeAttribute("data-agy-persona-active");
       }
 
+      const sortModelsForProvider = (providerId, models) => {
+        if (providerId === "opencode") {
+          return [...models].sort((a, b) => {
+            const ar = Number.isFinite(Number(a?.rankScore)) ? Number(a.rankScore) : -1;
+            const br = Number.isFinite(Number(b?.rankScore)) ? Number(b.rankScore) : -1;
+            if (br !== ar) return br - ar;
+            return String(a?.label || a?.name || a?.id || "").localeCompare(
+              String(b?.label || b?.name || b?.id || "")
+            );
+          });
+        }
+        const orderMap = {
+          minimax: ["minimax-m4", "minimax-m3.1-flash", "minimax-m3", "deepseek-flash", "minimax-m2.7", "minimax-m2.5"],
+          claude: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
+          chatgpt: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
+          aistudio: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
+          geminiweb: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash-thinking", "gemini-2.0-flash"],
+        };
+        const order = orderMap[providerId] || [];
+        return [...models].sort((a, b) => {
+          const aid = String(a?.id || "").toLowerCase();
+          const bid = String(b?.id || "").toLowerCase();
+          const ai = order.indexOf(aid);
+          const bi = order.indexOf(bid);
+          if (ai >= 0 && bi >= 0) return ai - bi;
+          if (ai >= 0) return -1;
+          if (bi >= 0) return 1;
+          return String(a?.label || a?.name || aid).localeCompare(String(b?.label || b?.name || bid));
+        });
+      };
+
+      const providerGroups = [
+        ["claude", "Claude", CLAUDE_LOGO_SVG],
+        ["chatgpt", "ChatGPT", OPENAI_LOGO_SVG],
+        ["aistudio", "AI Studio", GEMINI_LOGO_SVG],
+        ["geminiweb", "Gemini Web", GEMINI_LOGO_SVG],
+        ["opencode", "OpenCode", OPENCODE_LOGO_SVG],
+        ["freebuff", "Freebuff", FREEBUFF_LOGO_SVG],
+      ];
+      const safeToggleInfo = (pid) =>
+        typeof getProviderToggleInfo === "function"
+          ? getProviderToggleInfo(pid)
+          : { toggleable: false, allModels: [], enabledSet: new Set() };
+
+      const visiblePersonas = personas.filter((p) => !p?.pickerHidden);
+      const pickerPersonas = visiblePersonas.length > 0 ? visiblePersonas : personas;
+      const resolvedProviderGroups = [];
+      const sigParts = [
+        isOrchestratorSubmenu ? "orch" : "direct",
+        scopedActiveVariant || "",
+        isOrchestratorSelected ? "1" : "0",
+        "mm:" + (catalog.length > 0 ? sortModelsForProvider("minimax", catalog).map((m) => m?.id || "").join(",") : ""),
+      ];
+      for (const [pid, title, pLogo] of providerGroups) {
+        const entry = typeof cachedProvidersState !== "undefined" ? cachedProvidersState?.[pid] : null;
+        const accounts = Array.isArray(entry?.accounts) ? entry.accounts : [];
+        const hasPooled = accounts.some((a) => a && a.inPool !== false);
+        const isConnected = Boolean(hasPooled || entry?.connected);
+        let pModels = [];
+        let toggleInfo = { toggleable: false, allModels: [], enabledSet: new Set() };
+        if (pid === "opencode") {
+          toggleInfo = safeToggleInfo("opencode");
+          pModels = sortModelsForProvider(pid, toggleInfo.allModels.length > 0 ? toggleInfo.allModels : getConnectedProviderModels(pid));
+        } else if (pid === "freebuff" || pid === "chatgpt") {
+          if (hasPooled || entry?.connected) {
+            toggleInfo = safeToggleInfo(pid);
+            pModels = sortModelsForProvider(pid, toggleInfo.allModels.length > 0 ? toggleInfo.allModels : getConnectedProviderModels(pid));
+          }
+        } else {
+          pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
+        }
+        if (pModels.length === 0 && !isConnected) continue;
+        resolvedProviderGroups.push({ pid, title, pLogo, pModels });
+        const enabledKey = toggleInfo.toggleable ? Array.from(toggleInfo.enabledSet || []).sort().join(",") : "";
+        sigParts.push(`${pid}:${isConnected ? "1" : "0"}:${pModels.map((m) => m?.id || m?.key || "").join(",")}:${enabledKey}`);
+      }
+      for (const persona of pickerPersonas) {
+        const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
+        const targetId = `${persona.id}@${chosenBase}`;
+        const personaLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
+        sigParts.push(`p:${persona.id}:${persona.name || ""}:${chosenBase}:${personaLevel || ""}`);
+      }
+      const listSig = sigParts.join("|");
+
       const existingList = pop.querySelector('[data-agy-persona-list="1"]');
       if (existingList) {
-        if (!forceRefresh) continue;
-        existingList.remove();
+        if (!forceRefresh || existingList.getAttribute("data-agy-persona-list-sig") === listSig) continue;
       }
 
       // Bind native option click handler only on real native model rows (not View usage or Orchestrator submenu trigger).
@@ -12200,41 +12872,11 @@ const OPENCODE_LOGO_SVG =
 
       const listEl = document.createElement("div");
       listEl.setAttribute("data-agy-persona-list", "1");
+      listEl.setAttribute("data-agy-persona-list-sig", listSig);
       listEl.className = "flex flex-col gap-px";
 
       const activeVariant = scopedActiveVariant;
       const highlightPersonaRows = isOrchestratorSubmenu || !isOrchestratorSelected;
-
-      const sortModelsForProvider = (providerId, models) => {
-        if (providerId === "opencode") {
-          return [...models].sort((a, b) => {
-            const ar = Number.isFinite(Number(a?.rankScore)) ? Number(a.rankScore) : -1;
-            const br = Number.isFinite(Number(b?.rankScore)) ? Number(b.rankScore) : -1;
-            if (br !== ar) return br - ar;
-            return String(a?.label || a?.name || a?.id || "").localeCompare(
-              String(b?.label || b?.name || b?.id || "")
-            );
-          });
-        }
-        const orderMap = {
-          minimax: ["minimax-m4", "minimax-m3.1-flash", "minimax-m3", "deepseek-flash", "minimax-m2.7", "minimax-m2.5"],
-          claude: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
-          chatgpt: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
-          aistudio: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
-          geminiweb: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash-thinking", "gemini-2.0-flash"],
-        };
-        const order = orderMap[providerId] || [];
-        return [...models].sort((a, b) => {
-          const aid = String(a?.id || "").toLowerCase();
-          const bid = String(b?.id || "").toLowerCase();
-          const ai = order.indexOf(aid);
-          const bi = order.indexOf(bid);
-          if (ai >= 0 && bi >= 0) return ai - bi;
-          if (ai >= 0) return -1;
-          if (bi >= 0) return 1;
-          return String(a?.label || a?.name || aid).localeCompare(String(b?.label || b?.name || bid));
-        });
-      };
 
       const formatProviderModelLabel = (providerId, m) => {
         const explicit = String(m?.displayName || m?.label || m?.name || "").trim();
@@ -12513,36 +13155,7 @@ const OPENCODE_LOGO_SVG =
         listEl.appendChild(buildProviderFamilyRow("minimax", "MiniMax", mmModels, MINIMAX_LOGO_SVG));
       }
 
-      const providerGroups = [
-        ["claude", "Claude", CLAUDE_LOGO_SVG],
-        ["chatgpt", "ChatGPT", OPENAI_LOGO_SVG],
-        ["aistudio", "AI Studio", GEMINI_LOGO_SVG],
-        ["geminiweb", "Gemini Web", GEMINI_LOGO_SVG],
-        ["opencode", "OpenCode", OPENCODE_LOGO_SVG],
-        ["freebuff", "Freebuff", FREEBUFF_LOGO_SVG],
-      ];
-      const safeToggleInfo = (pid) =>
-        typeof getProviderToggleInfo === "function"
-          ? getProviderToggleInfo(pid)
-          : { toggleable: false, allModels: [], enabledSet: new Set() };
-      for (const [pid, title, pLogo] of providerGroups) {
-        const entry = typeof cachedProvidersState !== "undefined" ? cachedProvidersState?.[pid] : null;
-        const accounts = Array.isArray(entry?.accounts) ? entry.accounts : [];
-        const hasPooled = accounts.some((a) => a && a.inPool !== false);
-        const isConnected = Boolean(hasPooled || entry?.connected);
-        let pModels = [];
-        if (pid === "opencode") {
-          const toggleInfo = safeToggleInfo("opencode");
-          pModels = sortModelsForProvider(pid, toggleInfo.allModels.length > 0 ? toggleInfo.allModels : getConnectedProviderModels(pid));
-        } else if (pid === "freebuff" || pid === "chatgpt") {
-          if (hasPooled || entry?.connected) {
-            const toggleInfo = safeToggleInfo(pid);
-            pModels = sortModelsForProvider(pid, toggleInfo.allModels.length > 0 ? toggleInfo.allModels : getConnectedProviderModels(pid));
-          }
-        } else {
-          pModels = sortModelsForProvider(pid, getConnectedProviderModels(pid));
-        }
-        if (pModels.length === 0 && !isConnected) continue;
+      for (const { pid, title, pLogo, pModels } of resolvedProviderGroups) {
         listEl.appendChild(buildProviderFamilyRow(pid, title, pModels, pLogo));
       }
 
@@ -12645,8 +13258,6 @@ const OPENCODE_LOGO_SVG =
         flyEl.addEventListener("mouseleave", () => scheduleCloseKaliFlyout());
       };
 
-      const visiblePersonas = personas.filter((p) => !p?.pickerHidden);
-      const pickerPersonas = visiblePersonas.length > 0 ? visiblePersonas : personas;
       let kaliInsertBefore = listEl.firstChild || null;
       for (const persona of pickerPersonas) {
         const chosenBase = getPersonaChosenBase(cachedPersonaState, persona.id);
@@ -12709,11 +13320,15 @@ const OPENCODE_LOGO_SVG =
         listEl.insertBefore(pRow, kaliInsertBefore);
       }
 
-      const viewUsageEl = targetContainer.querySelector?.('[data-testid="model-selector-view-usage"]');
-      if (viewUsageEl && viewUsageEl.parentNode === targetContainer) {
-        targetContainer.insertBefore(listEl, viewUsageEl);
+      if (existingList && existingList.parentNode) {
+        existingList.replaceWith(listEl);
       } else {
-        targetContainer.appendChild(listEl);
+        const viewUsageEl = targetContainer.querySelector?.('[data-testid="model-selector-view-usage"]');
+        if (viewUsageEl && viewUsageEl.parentNode === targetContainer) {
+          targetContainer.insertBefore(listEl, viewUsageEl);
+        } else {
+          targetContainer.appendChild(listEl);
+        }
       }
     }
   }
@@ -22301,6 +22916,9 @@ html.agy-custom-theme-active .agy-btn-primary {
       id === "agy-theme-style" ||
       id === MENU_ID ||
       id === SIDEBAR_PROFILE_BAR_ID ||
+      id === DEV_ENVS_TRIGGER_ID ||
+      id === DEV_ENVS_MODAL_BACKDROP_ID ||
+      id === DEV_ENVS_MODAL_ID ||
       id === ACCOUNTS_VIEW_ID ||
       id === MODS_VIEW_ID ||
       id === APPEARANCE_PANEL_ID ||
@@ -22532,6 +23150,20 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (menuOpen) closeMenu();
     openSidebarUsageModal();
   };
+  const prewarmModelCaches = () => {
+    if (!isModEnabled("personaMod")) return;
+    if (!cachedPersonaState) void ensurePersonaStateLoaded();
+    if (!cachedProvidersState) void ensureProvidersStateLoaded();
+  };
+  const onModelTriggerPrewarm = (ev) => {
+    const t = ev?.target;
+    if (!t || typeof t.closest !== "function") return;
+    if (!t.closest('[data-testid="model-selector-trigger"], [data-testid="model-selector-orchestrator"]')) return;
+    prewarmModelCaches();
+  };
+  document.addEventListener("pointerenter", onModelTriggerPrewarm, true);
+  document.addEventListener("pointerdown", onModelTriggerPrewarm, true);
+  prewarmModelCaches();
   document.addEventListener("click", onSidebarViewUsageClick, true);
   document.addEventListener("click", onModelPickerClick, true);
 
@@ -22600,21 +23232,27 @@ html.agy-custom-theme-active .agy-btn-primary {
           closeAllModelFlyouts();
         } catch {}
       }
-      pendingInstant.dropdown = pendingInstant.dropdown || needDropdown;
+      if (needDropdown) {
+        // Inject model rows synchronously inside the MutationObserver microtask before browser paint.
+        instantSyncRunning = true;
+        try {
+          enhanceOpenModelDropdown();
+          syncComposerModelTriggerLabel();
+        } catch {} finally {
+          instantSyncRunning = false;
+        }
+      }
+      if (!needUsage && !needSettings) return;
       pendingInstant.usage = pendingInstant.usage || needUsage;
       pendingInstant.settings = pendingInstant.settings || needSettings;
       if (pendingInstant.timer) return;
-      // Coalesce a mutation burst into one trailing pass.
+      // Coalesce usage/settings mutation bursts into one trailing pass.
       pendingInstant.timer = setTimeout(() => {
         const p = { ...pendingInstant };
         pendingInstant.timer = null;
         pendingInstant.dropdown = pendingInstant.usage = pendingInstant.settings = false;
         instantSyncRunning = true;
         try {
-          if (p.dropdown) {
-            enhanceOpenModelDropdown();
-            syncComposerModelTriggerLabel();
-          }
           if (p.usage) enhanceOpenUsagePopup();
           if (p.settings) ensureSettingsAccountsTab(true);
         } catch {} finally {
@@ -22697,7 +23335,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (!(el instanceof HTMLElement)) continue;
       if (
         el.closest(
-          `#${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu, [role='dialog']`
+          `#${MENU_ID}, #${SIDEBAR_PROFILE_BAR_ID}, #${DEV_ENVS_TRIGGER_ID}, #${DEV_ENVS_MODAL_BACKDROP_ID}, #${DEV_ENVS_MODAL_ID}, #${ACCOUNTS_VIEW_ID}, #${MODS_VIEW_ID}, #${MM_VIEW_ID}, #agy-browser-tabstrip, #agy-sidebar-context-menu, [role='dialog']`
         )
       ) {
         continue;
@@ -23764,9 +24402,13 @@ html.agy-custom-theme-active .agy-btn-primary {
     removeInjectedAccountsTab();
     restoreHiddenNativeSidebarSettings();
     closeAppearanceModal();
+    closeDevEnvsModal();
     for (const id of [
       MENU_ID,
       SIDEBAR_PROFILE_BAR_ID,
+      DEV_ENVS_TRIGGER_ID,
+      DEV_ENVS_MODAL_BACKDROP_ID,
+      DEV_ENVS_MODAL_ID,
       CHAT_NOTE_ID,
       SETTINGS_TAB_ID,
       SETTINGS_MODS_TAB_ID,

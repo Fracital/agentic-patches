@@ -6,7 +6,7 @@ const http = require("http");
 const https = require("https");
 const os = require("os");
 const path = require("path");
-const { spawn, spawnSync } = require("child_process");
+const { execFile, spawn, spawnSync } = require("child_process");
 const { URL } = require("url");
 const { StringDecoder } = require("string_decoder");
 const zlib = require("zlib");
@@ -149,6 +149,104 @@ const DEFAULT_ANTIGRAVITY_USER_AGENT = "antigravity/hub/2.42.0 (aidev_client; os
 // processes keep a stable --cloud_code_endpoint across daemon restarts.
 const DEFAULT_DAEMON_PROXY_PORT = 29413;
 const PROFILE_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const HOLYWISP_BIN = "/home/dev/.local/bin/holywisp";
+const HOLYWISP_SSH_CONFIG_PATH = "/home/dev/.ssh/config.d/20-holywisp-envs.conf";
+const HOLYWISP_SLUG_RE = /^[a-zA-Z0-9._-]+$/;
+
+function isValidHolywispSlug(value) {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 128 &&
+    value !== "." &&
+    value !== ".." &&
+    HOLYWISP_SLUG_RE.test(value)
+  );
+}
+
+function parseHolywispJsonOutput(stdout) {
+  const trimmed = String(stdout || "").trim();
+  if (!trimmed) return [];
+  const parsed = JSON.parse(trimmed);
+  return Array.isArray(parsed) ? parsed : [];
+}
+
+function normalizeHolywispEnvList(envs) {
+  if (!Array.isArray(envs)) return [];
+  return envs
+    .filter((env) => env && typeof env === "object" && isValidHolywispSlug(env.id))
+    .map((env) => {
+      const id = env.id;
+      const sshHost = `hw-env-${id}`;
+      const intUrl =
+        typeof env.int_url === "string" && env.int_url.trim()
+          ? env.int_url.trim()
+          : typeof env.intUrl === "string" && env.intUrl.trim()
+            ? env.intUrl.trim()
+            : `https://${id}.env.int.eli.gift/`;
+      const vibeosUrl =
+        typeof env.vibeos_url === "string" && env.vibeos_url.trim()
+          ? env.vibeos_url.trim()
+          : typeof env.vibeosUrl === "string" && env.vibeosUrl.trim()
+            ? env.vibeosUrl.trim()
+            : `https://vibeos.fracit.al/env/${id}`;
+      return {
+        ...env,
+        id,
+        sshHost,
+        int_url: intUrl,
+        vibeos_url: vibeosUrl,
+      };
+    });
+}
+
+function formatHolywispSshConfig(envs) {
+  const lines = [
+    "# Managed by Antigravity Dev Environments UI (holywisp env).",
+    "# Regenerated automatically on env up, destroy, or SSH sync.",
+    "",
+  ];
+  const validEnvs = normalizeHolywispEnvList(envs);
+  if (validEnvs.length === 0) {
+    lines.push("# No active holywisp environments.");
+    lines.push("");
+    return lines.join("\n");
+  }
+  for (const env of validEnvs) {
+    const rawHost = String(env.private_ip || env.privateIp || "127.0.0.1").trim();
+    const hostName = /^[a-zA-Z0-9.:_-]+$/.test(rawHost) ? rawHost : "127.0.0.1";
+    const portNum = Number(env.ssh_port ?? env.sshPort);
+    const port = Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535 ? portNum : 22;
+    const rawUser = String(env.owner || "dev").trim();
+    const user = isValidHolywispSlug(rawUser) ? rawUser : "dev";
+    lines.push(`Host hw-env-${env.id}`);
+    lines.push(`    HostName ${hostName}`);
+    lines.push(`    Port ${port}`);
+    lines.push(`    User ${user}`);
+    lines.push("    IdentityFile ~/.ssh/id_ed25519_infra");
+    lines.push("    IdentitiesOnly yes");
+    lines.push("    StrictHostKeyChecking accept-new");
+    lines.push("    ServerAliveInterval 30");
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+async function syncHolywispSshConfig(envs, sshConfigPath = HOLYWISP_SSH_CONFIG_PATH) {
+  const targetPath = path.resolve(sshConfigPath || HOLYWISP_SSH_CONFIG_PATH);
+  const validEnvs = normalizeHolywispEnvList(envs);
+  const content = formatHolywispSshConfig(validEnvs);
+  await fs.promises.mkdir(path.dirname(targetPath), { recursive: true, mode: 0o700 });
+  const tmpPath = `${targetPath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+  await fs.promises.writeFile(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+  await fs.promises.chmod(tmpPath, 0o600);
+  await fs.promises.rename(tmpPath, targetPath);
+  await fs.promises.chmod(targetPath, 0o600);
+  return {
+    sshConfigPath: targetPath,
+    entryCount: validEnvs.length,
+  };
+}
 const QUOTA_CACHE_TTL_MS = 60_000;
 const PLAN_CACHE_TTL_MS = 15 * 60_000;
 const AVAILABLE_MODELS_CACHE_TTL_MS = 60_000;
@@ -10647,6 +10745,148 @@ class AccountProxyManager {
     }
   }
 
+  runHolywispCli(args, timeoutMs = 30_000) {
+    const bin = this.holywispBin || process.env.AGY_HOLYWISP_BIN || HOLYWISP_BIN;
+    const runner = typeof this.holywispExecFile === "function" ? this.holywispExecFile : execFile;
+    return new Promise((resolve, reject) => {
+      runner(
+        bin,
+        args,
+        {
+          timeout: timeoutMs,
+          maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
+        },
+        (err, stdout, stderr) => {
+          if (err) {
+            const detail = String(stderr || stdout || err.message || err).trim();
+            reject(new Error(detail || `holywisp ${args.join(" ")} failed`));
+            return;
+          }
+          resolve({
+            stdout: String(stdout || ""),
+            stderr: String(stderr || ""),
+          });
+        }
+      );
+    });
+  }
+
+  async handleHolywispApiRequest(earlyPath, req, res, reqBody = null) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    };
+    const sendJson = (status, payload) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...corsHeaders });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+
+    const sshConfigPath = this.holywispSshConfigPath || HOLYWISP_SSH_CONFIG_PATH;
+    const parseBody = () => {
+      if (!reqBody || reqBody.length === 0) return {};
+      return JSON.parse(reqBody.toString("utf8"));
+    };
+
+    const fetchEnvState = async () => {
+      const [listOut, profilesOut] = await Promise.all([
+        this.runHolywispCli(["env", "list", "--json"], 20_000),
+        this.runHolywispCli(["env", "profiles", "--json"], 20_000),
+      ]);
+      const envs = normalizeHolywispEnvList(parseHolywispJsonOutput(listOut.stdout));
+      const profiles = parseHolywispJsonOutput(profilesOut.stdout);
+      return { envs, profiles };
+    };
+
+    try {
+      if (earlyPath === "/_agy/holywisp/envs" && req.method === "GET") {
+        const { envs, profiles } = await fetchEnvState();
+        sendJson(200, {
+          ok: true,
+          envs,
+          profiles,
+          sshConfigPath,
+        });
+        return;
+      }
+
+      if (earlyPath === "/_agy/holywisp/envs/up" && req.method === "POST") {
+        let body;
+        try {
+          body = parseBody();
+        } catch {
+          sendJson(400, { ok: false, error: "Invalid JSON body" });
+          return;
+        }
+        const repoOrName = typeof body?.repoOrName === "string" ? body.repoOrName.trim() : "";
+        if (!isValidHolywispSlug(repoOrName)) {
+          sendJson(400, { ok: false, error: "Invalid repoOrName: must match ^[a-zA-Z0-9._-]+$" });
+          return;
+        }
+        const upRes = await this.runHolywispCli(["env", "up", repoOrName], 120_000);
+        const { envs, profiles } = await fetchEnvState();
+        const synced = await syncHolywispSshConfig(envs, sshConfigPath);
+        sendJson(200, {
+          ok: true,
+          envs,
+          profiles,
+          sshConfigPath: synced.sshConfigPath,
+          output: upRes.stdout.trim(),
+        });
+        return;
+      }
+
+      if (earlyPath === "/_agy/holywisp/envs/destroy" && req.method === "POST") {
+        let body;
+        try {
+          body = parseBody();
+        } catch {
+          sendJson(400, { ok: false, error: "Invalid JSON body" });
+          return;
+        }
+        const id = typeof body?.id === "string" ? body.id.trim() : "";
+        if (!isValidHolywispSlug(id)) {
+          sendJson(400, { ok: false, error: "Invalid id: must match ^[a-zA-Z0-9._-]+$" });
+          return;
+        }
+        const destroyRes = await this.runHolywispCli(["env", "destroy", id], 60_000);
+        const { envs, profiles } = await fetchEnvState();
+        const synced = await syncHolywispSshConfig(envs, sshConfigPath);
+        sendJson(200, {
+          ok: true,
+          envs,
+          profiles,
+          sshConfigPath: synced.sshConfigPath,
+          output: destroyRes.stdout.trim(),
+        });
+        return;
+      }
+
+      if (earlyPath === "/_agy/holywisp/envs/ssh-sync" && req.method === "POST") {
+        const listOut = await this.runHolywispCli(["env", "list", "--json"], 20_000);
+        const envs = normalizeHolywispEnvList(parseHolywispJsonOutput(listOut.stdout));
+        const synced = await syncHolywispSshConfig(envs, sshConfigPath);
+        sendJson(200, {
+          ok: true,
+          envs,
+          sshConfigPath: synced.sshConfigPath,
+          entryCount: synced.entryCount,
+        });
+        return;
+      }
+
+      sendJson(404, { ok: false, error: "Unknown holywisp endpoint" });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err?.message || String(err) });
+    }
+  }
+
   async handleVoiceAgentApiRequest(earlyPath, req, res, reqBody = null) {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
@@ -11306,6 +11546,11 @@ class AccountProxyManager {
 
     if (earlyPath === "/_agy/remote-mcp" || earlyPath.startsWith("/_agy/remote-mcp/")) {
       await this.handleRemoteMcpApiRequest(earlyPath, req, res, reqBody);
+      return;
+    }
+
+    if (earlyPath === "/_agy/holywisp" || earlyPath.startsWith("/_agy/holywisp/")) {
+      await this.handleHolywispApiRequest(earlyPath, req, res, reqBody);
       return;
     }
 
@@ -18585,6 +18830,14 @@ module.exports = {
   clampGeminiMaxOutputTokensInParsedBody,
   parseInputTokenLimitExceeded,
   trimOverLimitGeminiPayload,
+  HOLYWISP_BIN,
+  HOLYWISP_SSH_CONFIG_PATH,
+  HOLYWISP_SLUG_RE,
+  isValidHolywispSlug,
+  parseHolywispJsonOutput,
+  normalizeHolywispEnvList,
+  formatHolywispSshConfig,
+  syncHolywispSshConfig,
   modelFallback,
   ...modelFallback,
 };
