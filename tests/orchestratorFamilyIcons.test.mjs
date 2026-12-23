@@ -955,6 +955,7 @@ test("OpenCode provider family row renders active model vendor logo and submenu 
     positionEffortFlyout() {},
     attachFlyoutLeaveGuards: () => () => {},
     getActiveThinkingLevel: () => "medium",
+    THINKING_LEVEL_LABELS: { medium: "Medium" },
     savePersonaConfigPatch: async () => {},
     openAddAccountModal: () => {},
     syncComposerModelTriggerLabel() {},

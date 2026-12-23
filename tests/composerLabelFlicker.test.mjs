@@ -218,6 +218,8 @@ function createHarness({ apiFetchImpl, initialConvId = "11111111-1111-4111-8111-
     isModEnabled: () => true,
     orchestratorModelRolesPatch: { syncSwarmPersonaCustomModels: () => {} },
     enhanceOpenModelDropdown: () => {},
+    THINKING_LEVEL_LABELS: {},
+    getActiveThinkingLevel: () => "",
     resolvePersonaDisplayInfo: (_state, activeId) => {
       const id = String(activeId || "").trim();
       if (!id) return null;

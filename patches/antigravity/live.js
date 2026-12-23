@@ -5400,7 +5400,9 @@
         id,
         label,
         thinkingEfforts: Array.isArray(item.thinkingEfforts)
-          ? item.thinkingEfforts.filter((effort) => effort && typeof effort.id === "string")
+          ? item.thinkingEfforts
+              .map((effort) => (typeof effort === "string" ? effort : effort?.id))
+              .filter((id) => typeof id === "string" && id.trim())
           : [],
       });
     }
@@ -9155,6 +9157,10 @@
       }
     }
     const candidates = await resolvePersonaProxyCandidates();
+    if (typeof lastWorkingPersonaProxyBase === "string" && lastWorkingPersonaProxyBase) {
+      const idx = candidates.indexOf(lastWorkingPersonaProxyBase);
+      if (idx > 0) candidates.unshift(candidates.splice(idx, 1)[0]);
+    }
     const fetchInit = {
       method: opts.method || "GET",
       headers: opts.body ? { "Content-Type": "application/json" } : undefined,
@@ -9167,11 +9173,15 @@
     let lastResp = null;
     let lastErr = null;
     let usedBase = "";
+    let candidateIdx = 0;
     for (const base of candidates) {
+      // The first (last known good) candidate keeps the full timeout; fallbacks get a short one.
+      const candidateTimeoutMs = candidateIdx === 0 ? 8000 : 2000;
+      candidateIdx += 1;
       try {
         const candidateInit =
           typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-            ? { ...fetchInit, signal: AbortSignal.timeout(8000) }
+            ? { ...fetchInit, signal: AbortSignal.timeout(candidateTimeoutMs) }
             : fetchInit;
         const candidateResp = await fetch(`${base}${apiPath}`, candidateInit);
         if (candidateResp.ok) {
@@ -10386,10 +10396,11 @@ const OPENCODE_LOGO_SVG =
     medium: "Medium",
     extended: "Extended",
     high: "High",
+    xhigh: "XHigh",
     heavy: "Heavy",
     max: "Max",
   };
-  const THINKING_LEVEL_ORDER = ["off", "light", "low", "standard", "medium", "extended", "high", "heavy", "max"];
+  const THINKING_LEVEL_ORDER = ["off", "light", "low", "standard", "medium", "extended", "high", "xhigh", "heavy", "max"];
 
   function isMinimaxAdaptiveOnlyModel(modelId) {
     return /^(?:minimax-(?:m4(?:-highspeed)?|m3\.1-flash)|deepseek-flash)$/i.test(String(modelId || "").replace(/^minimax:/i, ""));
@@ -10400,72 +10411,74 @@ const OPENCODE_LOGO_SVG =
     const mId = String(modelId || "").trim().toLowerCase();
     const catalog = getProviderCatalog(pid);
     const found = catalog.find((m) => String(m?.id || "").toLowerCase() === mId);
-    if (pid === "chatgpt") {
-      if (!found) return [];
-      if (found.configurableThinkingEffort === false) return [];
-      if (Array.isArray(found.thinkingEfforts)) {
-        const filtered = found.thinkingEfforts
-          .map((l) => String(l || "").trim().toLowerCase())
-          .filter((l) => Boolean(THINKING_LEVEL_LABELS[l]));
-        if (filtered.length > 0) return filtered;
-      }
-      return found.configurableThinkingEffort === true ? ["standard", "extended"] : [];
-    }
-    if (pid === "freebuff") {
-      if (!found) return [];
-      const rawEfforts = Array.isArray(found.efforts) && found.efforts.length > 0
-        ? found.efforts
-        : Array.isArray(found.thinkingEfforts)
-          ? found.thinkingEfforts
-          : [];
-      return rawEfforts
-        .map((l) => String(l || "").trim().toLowerCase())
+    // Catalog entries may carry efforts as strings or as { id } objects.
+    const normalizeEfforts = (list) =>
+      (Array.isArray(list) ? list : [])
+        .map((l) => String(typeof l === "string" ? l : l?.id || "").trim().toLowerCase())
         .filter((l) => Boolean(THINKING_LEVEL_LABELS[l]));
-    }
-    if (found && Array.isArray(found.thinkingEfforts)) {
-      return found.thinkingEfforts
-        .map((l) => String(l || "").trim().toLowerCase())
-        .filter((l) => Boolean(THINKING_LEVEL_LABELS[l]));
-    }
+    if (!found) return [];
+    if (found.configurableThinkingEffort === false) return [];
+    const fromEfforts = normalizeEfforts(found.efforts);
+    if (fromEfforts.length > 0) return fromEfforts;
+    const fromThinking = normalizeEfforts(found.thinkingEfforts);
+    if (fromThinking.length > 0) return fromThinking;
+    if (pid === "chatgpt" && found.configurableThinkingEffort === true) return ["standard", "extended"];
     return [];
   }
 
   function getAvailableThinkingLevels(state, activeId) {
+    const levels = (() => {
+      const normalizedId = String(activeId || "").trim().replace(/^persona:/i, "");
+      if (!normalizedId) return [];
+      if (normalizedId.startsWith("raw@minimax:")) {
+        const mId = normalizedId.slice("raw@minimax:".length);
+        return isMinimaxAdaptiveOnlyModel(mId)
+          ? ["low", "medium", "high", "max"]
+          : ["off", "low", "medium", "high", "max"];
+      }
+      const provMatch = normalizedId.match(/^raw@(chatgpt|claude|aistudio|geminiweb|opencode|freebuff):(.+)$/i);
+      if (provMatch) {
+        return getProviderModelThinkingLevels(provMatch[1], provMatch[2]);
+      }
+      const matchPersona = (state?.personas || []).find((p) => normalizedId.startsWith(`${p.id}@`));
+      const anyPersonaMatch = matchPersona || (!normalizedId.startsWith("raw@") && normalizedId.includes("@"));
+      if (anyPersonaMatch) {
+        const baseVal = normalizedId.endsWith("@native") ? "native" : normalizedId.replace(/^[^@]+@/, "");
+        const baseProvMatch = baseVal.match(/^(chatgpt|claude|aistudio|geminiweb|opencode|freebuff):(.+)$/i);
+        if (baseProvMatch) {
+          return getProviderModelThinkingLevels(baseProvMatch[1], baseProvMatch[2]);
+        }
+        const mId = baseVal.replace(/^minimax:/i, "");
+        const adaptiveOnly = baseVal.startsWith("minimax:") && isMinimaxAdaptiveOnlyModel(mId);
+        const rawLevels = Array.isArray(matchPersona?.levels) && matchPersona.levels.length > 0
+          ? matchPersona.levels.map((l) => String(l || "").toLowerCase()).filter((l) => THINKING_LEVEL_LABELS[l])
+          : ["low", "medium", "high", "max"];
+        const set = new Set(rawLevels);
+        if (matchPersona?.thinking_off === true && !adaptiveOnly) {
+          set.add("off");
+        }
+        if (adaptiveOnly) {
+          set.delete("off");
+        }
+        return THINKING_LEVEL_ORDER.filter((l) => set.has(l));
+      }
+      return ["off", "low", "medium", "high", "max"];
+    })();
+    if (levels.length > 0) return levels;
+    // A catalog entry without thinkingEfforts must not hide an effort the user already picked.
     const normalizedId = String(activeId || "").trim().replace(/^persona:/i, "");
-    if (!normalizedId) return [];
-    if (normalizedId.startsWith("raw@minimax:")) {
-      const mId = normalizedId.slice("raw@minimax:".length);
-      return isMinimaxAdaptiveOnlyModel(mId)
-        ? ["low", "medium", "high", "max"]
-        : ["off", "low", "medium", "high", "max"];
-    }
-    const provMatch = normalizedId.match(/^raw@(chatgpt|claude|aistudio|geminiweb|opencode|freebuff):(.+)$/i);
-    if (provMatch) {
-      return getProviderModelThinkingLevels(provMatch[1], provMatch[2]);
-    }
+    const m = normalizedId.match(/(?:^|[@])((?:chatgpt|claude|aistudio|geminiweb|opencode|freebuff)):(.+)$/i);
+    if (!m) return levels;
+    const found = getProviderCatalog(m[1].toLowerCase()).find(
+      (x) => String(x?.id || "").toLowerCase() === m[2].trim().toLowerCase()
+    );
+    if (found && found.configurableThinkingEffort === false) return levels;
+    const persisted = String(state?.thinkingLevel || "").trim().toLowerCase();
+    if (persisted && THINKING_LEVEL_LABELS[persisted]) return [persisted];
     const matchPersona = (state?.personas || []).find((p) => normalizedId.startsWith(`${p.id}@`));
-    const anyPersonaMatch = matchPersona || (!normalizedId.startsWith("raw@") && normalizedId.includes("@"));
-    if (anyPersonaMatch) {
-      const baseVal = normalizedId.endsWith("@native") ? "native" : normalizedId.replace(/^[^@]+@/, "");
-      const baseProvMatch = baseVal.match(/^(chatgpt|claude|aistudio|geminiweb|opencode|freebuff):(.+)$/i);
-      if (baseProvMatch) {
-        return getProviderModelThinkingLevels(baseProvMatch[1], baseProvMatch[2]);
-      }
-      const mId = baseVal.replace(/^minimax:/i, "");
-      const adaptiveOnly = baseVal.startsWith("minimax:") && isMinimaxAdaptiveOnlyModel(mId);
-      const rawLevels = Array.isArray(matchPersona?.levels) && matchPersona.levels.length > 0
-        ? matchPersona.levels.map((l) => String(l || "").toLowerCase()).filter((l) => THINKING_LEVEL_LABELS[l])
-        : ["low", "medium", "high", "max"];
-      const set = new Set(rawLevels);
-      if (matchPersona?.thinking_off === true && !adaptiveOnly) {
-        set.add("off");
-      }
-      if (adaptiveOnly) {
-        set.delete("off");
-      }
-      return THINKING_LEVEL_ORDER.filter((l) => set.has(l));
-    }
-    return ["off", "low", "medium", "high", "max"];
+    const dflt = String(matchPersona?.defaultThinkingLevel || "").trim().toLowerCase();
+    if (dflt && THINKING_LEVEL_LABELS[dflt]) return [dflt];
+    return levels;
   }
 
   function getActiveThinkingLevel(state, activeId) {
@@ -11314,6 +11327,13 @@ const OPENCODE_LOGO_SVG =
         }
       }
     } else {
+      if (!activeInfo.effortLabel) {
+        const derivedLevel = getActiveThinkingLevel(cachedPersonaState, activeId);
+        const derivedLabel = derivedLevel && THINKING_LEVEL_LABELS[derivedLevel] ? THINKING_LEVEL_LABELS[derivedLevel] : "";
+        if (derivedLabel) {
+          activeInfo.effortLabel = `${activeInfo.baseLabel || ""} ${derivedLabel}`.trim();
+        }
+      }
       const effortSpan = activeInfo.effortLabel
         ? labelSpans.find((sp) => Boolean(findFirstTextNode(sp))) || null
         : null;
@@ -11501,6 +11521,11 @@ const OPENCODE_LOGO_SVG =
           ev.preventDefault();
           ev.stopPropagation();
           const rootPop = activeKaliFlyout?.popEl || popEl;
+          // Update the cached level first so the trigger label and checkmark are right
+          // the moment the flyout closes, before the save round trip finishes.
+          try {
+            cachedPersonaState = { ...(cachedPersonaState || {}), activeVariantId: targetId, thinkingLevel: lvl };
+          } catch {}
           closeAllModelFlyouts();
           suppressNativePersonaClearUntil = Date.now() + 1200;
           setTriggerOrchPinned(isOrchestratorSubmenu);
@@ -12088,6 +12113,14 @@ const OPENCODE_LOGO_SVG =
           const subLbl = document.createElement("span");
           subLbl.className = "truncate text-sm opacity-70";
           subLbl.textContent = familyLabelMap.get(activeKey) || formatProviderModelLabel(providerId, activeModel);
+          const famLevel = getActiveThinkingLevel(cachedPersonaState, activeVariant);
+          const famEffort = famLevel && THINKING_LEVEL_LABELS[famLevel] ? THINKING_LEVEL_LABELS[famLevel] : "";
+          if (famEffort) {
+            const famEffortEl = document.createElement("span");
+            famEffortEl.setAttribute("data-agy-effort-inline-label", "1");
+            famEffortEl.textContent = ` ${famEffort}`;
+            subLbl.appendChild(famEffortEl);
+          }
           left.appendChild(subLbl);
         }
         row.appendChild(left);
@@ -12299,7 +12332,10 @@ const OPENCODE_LOGO_SVG =
         const targetId = `${persona.id}@${chosenBase}`;
         const isActive = highlightPersonaRows && activeVariant.startsWith(`${persona.id}@`);
         const baseLabel = getPersonaBaseLabel(cachedPersonaState, chosenBase);
-        const pRow = buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, baseLabel, true);
+        const personaLevel = getActiveThinkingLevel(cachedPersonaState, targetId);
+        const personaEffortLabel = personaLevel && THINKING_LEVEL_LABELS[personaLevel] ? THINKING_LEVEL_LABELS[personaLevel] : "";
+        const inlineBase = [baseLabel, personaEffortLabel].filter(Boolean).join(" ");
+        const pRow = buildOptionRow(targetId, persona.name, isActive, KALI_LOGO_SVG, isOrchestratorSubmenu, pop, inlineBase, true);
         pRow.setAttribute("aria-haspopup", "menu");
         const pChev = pRow.querySelector?.('[data-agy-effort-chevron="1"]');
         if (pChev && typeof pChev.addEventListener === "function") {
@@ -20840,7 +20876,11 @@ html.agy-custom-theme-active .agy-btn-primary {
     ensureRightSidebarUsageUi();
     enhanceOpenUsagePopup();
     if (!accountsTabActive && !modsTabActive && !mmTabActive) {
-      autoRecoverGenerationErrors();
+      const nowMs = Date.now();
+      if (nowMs - lastAutoRecoverScanAt >= 1500) {
+        lastAutoRecoverScanAt = nowMs;
+        autoRecoverGenerationErrors();
+      }
     }
     debugErrorInspector?.scan?.();
     if (document.querySelector(`${SLASH_MENU_CONTAINER_SELECTOR}, ${SLASH_MENU_EXPLICIT_ITEM_SELECTOR}`)) {
@@ -20857,6 +20897,7 @@ html.agy-custom-theme-active .agy-btn-primary {
   const AUTO_RETRY_SKIP_ANCESTOR_SELECTOR = '.prose, .markdown, article, [data-testid*="message"]';
   const AUTO_RETRY_NESTED_CONTENT_SELECTOR = ".prose, .markdown, article";
 
+  let lastAutoRecoverScanAt = 0;
   function autoRecoverGenerationErrors() {
     if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
     const buttons = document.querySelectorAll("button");
@@ -22062,14 +22103,11 @@ html.agy-custom-theme-active .agy-btn-primary {
     );
     if (!relevant) return;
     clearModelPickerTimers();
-    queueMicrotask(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); });
-    if (typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); });
-    }
-    modelPickerTimers.push(
-      setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 60),
-      setTimeout(() => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); }, 180)
-    );
+    // One pass after the picker paints, plus one trailing pass for late-mounted rows.
+    const pickerPass = () => { enhanceOpenModelDropdown(); enhanceOpenUsagePopup(); };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(pickerPass);
+    else queueMicrotask(pickerPass);
+    modelPickerTimers.push(setTimeout(pickerPass, 120));
   };
   const onSidebarViewUsageClick = (ev) => {
     const target = ev?.target;
@@ -22090,6 +22128,7 @@ html.agy-custom-theme-active .agy-btn-primary {
       '[data-testid="model-selector-scroll-container"], [data-testid="orchestrator-picker-default"], [data-testid="orchestrator-picker-row"]';
     const USAGE_PANEL_SEL = '[data-testid="model-quota-panel"]';
     const SETTINGS_SEL = '[data-testid="settings-sidebar"], [role="dialog"]';
+    const pendingInstant = { timer: null, dropdown: false, usage: false, settings: false };
     popupInstantObserver = new MutationObserver((mutations) => {
       if (document.hidden || instantSyncRunning) return;
       let needDropdown = false;
@@ -22138,22 +22177,36 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
         if (needDropdown && needUsage && needSettings) break;
       }
+      if (needSettings && !document.querySelector?.(SETTINGS_SEL)) needSettings = false;
       if (!needDropdown && !needUsage && !needSettings && !needCloseFlyouts) return;
-      instantSyncRunning = true;
-      try {
-        if (needCloseFlyouts) {
+      if (needCloseFlyouts) {
+        // Closing must not lag behind the picker being removed.
+        try {
           if (typeof clearModelPickerTimers === "function") clearModelPickerTimers();
           closeAllModelFlyouts();
-        }
-        if (needDropdown) {
-          enhanceOpenModelDropdown();
-          syncComposerModelTriggerLabel();
-        }
-        if (needUsage) enhanceOpenUsagePopup();
-        if (needSettings) ensureSettingsAccountsTab(true);
-      } catch {} finally {
-        instantSyncRunning = false;
+        } catch {}
       }
+      pendingInstant.dropdown = pendingInstant.dropdown || needDropdown;
+      pendingInstant.usage = pendingInstant.usage || needUsage;
+      pendingInstant.settings = pendingInstant.settings || needSettings;
+      if (pendingInstant.timer) return;
+      // Coalesce a mutation burst into one trailing pass.
+      pendingInstant.timer = setTimeout(() => {
+        const p = { ...pendingInstant };
+        pendingInstant.timer = null;
+        pendingInstant.dropdown = pendingInstant.usage = pendingInstant.settings = false;
+        instantSyncRunning = true;
+        try {
+          if (p.dropdown) {
+            enhanceOpenModelDropdown();
+            syncComposerModelTriggerLabel();
+          }
+          if (p.usage) enhanceOpenUsagePopup();
+          if (p.settings) ensureSettingsAccountsTab(true);
+        } catch {} finally {
+          instantSyncRunning = false;
+        }
+      }, 16);
     });
     popupInstantObserver.observe(document.body, { childList: true, subtree: true });
   }
