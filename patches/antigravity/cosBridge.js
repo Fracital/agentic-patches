@@ -890,6 +890,12 @@ async function handleCosApiRequest(req, res, pathname, reqBody = null, opts = {}
         watchdogState.enabled = body.enabled;
         if (body.enabled) startCosWatchdog(opts);
       }
+      if (typeof body.autoLaunch === "boolean") {
+        watchdogState.autoLaunch = body.autoLaunch;
+      }
+      if (Number.isFinite(Number(body.launchCooldownMs)) && Number(body.launchCooldownMs) >= 5000) {
+        watchdogState.launchCooldownMs = Number(body.launchCooldownMs);
+      }
       if (Number.isFinite(Number(body.cooldownMs)) && Number(body.cooldownMs) >= 1000) {
         watchdogState.cooldownMs = Number(body.cooldownMs);
       }
@@ -1022,6 +1028,9 @@ const DEFAULT_WATCHDOG_RESUME_TEXT =
 
 const watchdogState = {
   enabled: true,
+  autoLaunch: true,
+  launchCooldownMs: 30000,
+  lastAutoLaunchAt: 0,
   intervalMs: 8000,
   cooldownMs: 25000,
   maxNudges: 12,
@@ -1072,6 +1081,9 @@ function detectLazyCosBailout(session, events = []) {
 function getCosWatchdogState() {
   return {
     enabled: watchdogState.enabled,
+    autoLaunch: watchdogState.autoLaunch,
+    launchCooldownMs: watchdogState.launchCooldownMs,
+    lastAutoLaunchAt: watchdogState.lastAutoLaunchAt || null,
     running: Boolean(watchdogState.timer),
     intervalMs: watchdogState.intervalMs,
     cooldownMs: watchdogState.cooldownMs,
@@ -1161,8 +1173,33 @@ async function runCosWatchdogSweep(opts = {}) {
     watchdogState.lastSweepError = null;
     return { ok: true, skipped: false, nudged, state: getCosWatchdogState() };
   } catch (err) {
+    const errMsg = String(err?.message || err);
     watchdogState.lastSweepAt = new Date(now).toISOString();
-    watchdogState.lastSweepError = String(err?.message || err);
+    watchdogState.lastSweepError = errMsg;
+    const isNotRunning = /not running|ECONNREFUSED|missing or stale/i.test(errMsg);
+    if (
+      isNotRunning &&
+      watchdogState.autoLaunch &&
+      opts.disableAutoLaunch !== true &&
+      now - watchdogState.lastAutoLaunchAt >= watchdogState.launchCooldownMs
+    ) {
+      watchdogState.lastAutoLaunchAt = now;
+      try {
+        const launchFn = typeof opts.launchFn === "function" ? opts.launchFn : launchCos;
+        await launchFn(opts);
+        watchdogState.lastSweepError = null;
+        return {
+          ok: true,
+          skipped: false,
+          autoLaunched: true,
+          nudged,
+          state: getCosWatchdogState(),
+        };
+      } catch (launchErr) {
+        watchdogState.lastSweepError = `auto-launch failed: ${String(launchErr?.message || launchErr)}`;
+        return { ok: false, skipped: false, autoLaunched: false, error: watchdogState.lastSweepError, nudged };
+      }
+    }
     return { ok: false, skipped: false, error: watchdogState.lastSweepError, nudged };
   } finally {
     watchdogState.inFlight = false;

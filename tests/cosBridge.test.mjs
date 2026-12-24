@@ -487,9 +487,45 @@ test("cosBridge watchdog detects sorry vida and stalled workers and nudges once 
     await cosBridge.handleCosApiRequest({ method: "GET", url: "/_agy/cos/watchdog" }, resGet, "/_agy/cos/watchdog", null, { configDir });
     assert.equal(resGet.statusCode, 200);
     assert.equal(resGet.json().enabled, true);
+    assert.equal(resGet.json().autoLaunch, true);
   } finally {
     cosBridge.stopCosWatchdog();
     await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(configDir, { recursive: true, force: true });
+  }
+});
+
+test("cosBridge watchdog auto-launches COS when down and respects launchCooldownMs", async () => {
+  const configDir = makeTempCosDir();
+  let launches = 0;
+  try {
+    const t0 = Date.now() + 60000;
+    const sweep1 = await cosBridge.runCosWatchdogSweep({
+      configDir,
+      now: t0,
+      force: true,
+      launchFn: async () => {
+        launches += 1;
+        return { ok: true, launched: true };
+      },
+    });
+    assert.equal(sweep1.ok, true);
+    assert.equal(sweep1.autoLaunched, true);
+    assert.equal(launches, 1);
+
+    const sweep2 = await cosBridge.runCosWatchdogSweep({
+      configDir,
+      now: t0 + 5000,
+      force: true,
+      launchFn: async () => {
+        launches += 1;
+        return { ok: true, launched: true };
+      },
+    });
+    assert.equal(sweep2.ok, false);
+    assert.equal(launches, 1);
+  } finally {
+    cosBridge.stopCosWatchdog();
     fs.rmSync(configDir, { recursive: true, force: true });
   }
 });
