@@ -7980,6 +7980,15 @@ function extractAiStudioWebConfig(html) {
   };
 }
 
+const AISTUDIO_NON_CHAT_MODEL_RE =
+  /(?:^|[-_.])(tts|embedding|embed|imagen|veo|aqa|robotics|lyria|chirp|transcribe|audio|speech|music|image|computer-use|deep-research)(?:$|[-_.])/i;
+
+function isSelectableAiStudioChatModel(modelId) {
+  const id = String(modelId || "").replace(/^models\//, "").trim().toLowerCase();
+  if (!id) return false;
+  return !AISTUDIO_NON_CHAT_MODEL_RE.test(id);
+}
+
 function parseMakerSuiteModelsResponse(data) {
   const list = Array.isArray(data) && Array.isArray(data[0]) ? data[0] : [];
   const out = [];
@@ -7990,6 +7999,7 @@ function parseMakerSuiteModelsResponse(data) {
     const methods = Array.isArray(row[7]) ? row[7].map((x) => String(x || "")) : [];
     if (!methods.includes("generateContent")) continue;
     const id = rawName.replace(/^models\//, "");
+    if (!isSelectableAiStudioChatModel(id)) continue;
     out.push({
       id,
       label: typeof row[3] === "string" && row[3].trim() ? row[3].trim() : id,
@@ -9616,7 +9626,8 @@ function createGenericProviderManager({
             const usable = list.filter(
               (m) =>
                 Array.isArray(m?.supportedGenerationMethods) &&
-                m.supportedGenerationMethods.includes("generateContent")
+                m.supportedGenerationMethods.includes("generateContent") &&
+                isSelectableAiStudioChatModel(String(m?.name || ""))
             );
             cachedCatalog = usable.map((m) => {
               const id = String(m.name || "").replace(/^models\//, "");
@@ -12371,6 +12382,7 @@ module.exports = {
   formatGoogleCookieHeader,
   buildGoogleSapisidAuthHeader,
   extractAiStudioWebConfig,
+  isSelectableAiStudioChatModel,
   parseMakerSuiteModelsResponse,
   buildMakerSuiteGenerateContentPayload,
   parseMakerSuiteGenerateContentResponse,

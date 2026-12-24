@@ -12039,7 +12039,7 @@ class AccountProxyManager {
         if (countConvId) {
           const pSettings = this.getPersonaSettings(countConvId);
           if (pSettings.enabled) {
-            const countIsOrch = /orchestrator/i.test(countModelStr);
+            const countIsOrch = /orchestrator/i.test(countModelStr) || isNativeOrchestratorPlanTurn(parsedCount);
             const tv = countIsOrch
               ? pSettings.orchestratorThreadVariants?.[countConvId]
               : pSettings.threadVariants?.[countConvId];
@@ -12115,7 +12115,8 @@ class AccountProxyManager {
           ? parseExplicitPersonaSpec(requestModelStr)
           : null;
       const isUtilityOrWorker = !explicitPersonaSpec && NEON_LOCK_UTILITY_RE.test(cleanRequestModel);
-      const requestRole = /orchestrator/i.test(cleanRequestModel)
+      const requestRole = /orchestrator/i.test(cleanRequestModel) ||
+        (!isUtilityOrWorker && cleanRequestModel !== "gemini-flash-worker-agy" && isNativeOrchestratorPlanTurn(parsedReqObj))
         ? "planner"
         : cleanRequestModel === "gemini-flash-worker-agy"
           ? "executor"
@@ -17356,6 +17357,47 @@ function parseBurstRetryMs(headers, bodyText) {
 
 const MAX_QUOTA_COOLDOWN_MS = 14 * 24 * 3_600_000; // 14 days
 
+function isNativeOrchestratorPlanTurn(reqObj = null) {
+  const target = reqObj?.request && typeof reqObj.request === "object" ? reqObj.request : reqObj;
+  if (!target || typeof target !== "object") return false;
+  let hasExitPlanMode = false;
+  let hasEnterPlanMode = false;
+  const tools = Array.isArray(target.tools) ? target.tools : [];
+  for (const group of tools) {
+    const decls = Array.isArray(group?.functionDeclarations)
+      ? group.functionDeclarations
+      : Array.isArray(group?.function_declarations)
+        ? group.function_declarations
+        : [];
+    for (const decl of decls) {
+      const name = typeof decl?.name === "string" ? decl.name.trim() : "";
+      if (name === "exit_plan_mode") hasExitPlanMode = true;
+      else if (name === "enter_plan_mode") hasEnterPlanMode = true;
+    }
+  }
+  if (hasExitPlanMode && !hasEnterPlanMode) return true;
+  if (hasEnterPlanMode) return false;
+  const sysParts = Array.isArray(target?.systemInstruction?.parts)
+    ? target.systemInstruction.parts
+    : Array.isArray(target?.system_instruction?.parts)
+      ? target.system_instruction.parts
+      : [];
+  if (sysParts.length > 0) {
+    let sysText = "";
+    for (const p of sysParts) {
+      if (typeof p?.text === "string") sysText += `${p.text}\n`;
+    }
+    const lower = sysText.toLowerCase();
+    if (
+      lower.includes("<plan_execute_protocol>") &&
+      (lower.includes("plan mode is on") || lower.includes("exit_plan_mode"))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function resolveNativeRequestModel(earlyPath = "", parsedObj = null, fallbackModel = "") {
   const fromBody = String(
     parsedObj?.model || parsedObj?.request?.model || parsedObj?.generateContentRequest?.model || ""
@@ -19275,6 +19317,7 @@ module.exports = {
   NATIVE_HTTPS_AGENT,
   computeNativeNetworkBackoffMs,
   computeNativeUpstreamTimeoutMs,
+  isNativeOrchestratorPlanTurn,
   resolveNativeRequestModel,
   DEFAULT_SWARM_MAX_FANOUT,
   MIN_SWARM_MAX_FANOUT,
