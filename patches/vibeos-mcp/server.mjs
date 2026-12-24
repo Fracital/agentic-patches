@@ -1362,18 +1362,24 @@ const PROJECT_REPOS = {
   estrohelp: "/home/dev/src/estrohelp",
   kewl: "/home/dev/src/kewl",
   abstract: "/home/dev/src/abstract",
-  abstractv2: "/home/dev/src/abstract",
+  abstractv2: "/home/dev/src/abstractv2",
+  "abstract v2": "/home/dev/src/abstractv2",
+  poppytroppy: "/home/dev/src/poppytroppy",
+  stompv1: "/home/dev/src/stompV1",
+  stomp: "/home/dev/src/stompV1",
+  specifications: "/home/dev/src/specifications",
   wispbaby: "/home/dev/src/wisp.baby",
   "wisp.baby": "/home/dev/src/wisp.baby",
   holt: "/home/dev/src/holt",
   flyinggorilla: "/home/dev/src/FlyingGorilla",
+  "flying gorilla": "/home/dev/src/FlyingGorilla",
   "tor.app": "/home/dev/src/tor.app",
   vk6: "/home/dev/src/vk6",
 };
 
 const MCP_INSTRUCTIONS = [
   "All holyWisp tools operate on devbox and edge as owner vida.",
-  "Always infer project from the active ChatGPT Project or user prompt and pass project (e.g. vibeos, holywisp, infra, powermouse, krunkrust, krunknative, fracital, systemya, website2, agentic-patches, estrogen, estrohelp, kewl, abstract, wispbaby, holt) on vibeos_bash, vibeos_fs_*, vibeos_git, and vibeos_estrogen calls so concurrent chats target their respective repos without colliding.",
+  "Always infer project from the active ChatGPT Project or user prompt and pass project (e.g. vibeos, holywisp, infra, powermouse, krunkrust, krunknative, fracital, cloaks-fracital, systemya, website2, agentic-patches, estrogen, estrohelp, kewl, abstract, abstractv2, wisp.baby, holt, poppytroppy, flyinggorilla, stompv1, specifications) on vibeos_bash, vibeos_fs_*, vibeos_git, and vibeos_estrogen calls so concurrent chats target their respective repos without colliding.",
   "Pass isolated: true or env_id on vibeos_bash when sandbox isolation via holywisp env exec is requested.",
   "Pass label: '<project>' to vibeos_quick_open so each project gets its own VM session and lease.",
   "Never invoke npm; use vibeos_estrogen, node, cargo, holywisp, or vibebox directly.",
@@ -1382,9 +1388,13 @@ const MCP_INSTRUCTIONS = [
 function resolveProjectPath(project) {
   const raw = String(project || "").trim();
   if (!raw) throw new Error("project name is required");
-  const key = raw.toLowerCase();
+  const key = raw.toLowerCase().replace(/\s+/g, " ");
   if (PROJECT_REPOS[key] && fs.existsSync(PROJECT_REPOS[key])) {
     return PROJECT_REPOS[key];
+  }
+  const compact = key.replace(/[\s_-]+/g, "");
+  if (PROJECT_REPOS[compact] && fs.existsSync(PROJECT_REPOS[compact])) {
+    return PROJECT_REPOS[compact];
   }
   if (/^[a-zA-Z0-9._-]+$/.test(raw)) {
     const candidate = path.join("/home/dev/src", raw);
