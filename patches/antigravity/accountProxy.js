@@ -12110,27 +12110,33 @@ class AccountProxyManager {
         !Object.prototype.hasOwnProperty.call(pSettings.orchestratorThreadVariants || {}, conversationId) &&
         pSettings.pendingNewThreadOrchestratorVariant?.activeVariantId
       ) {
-        const targetObj = parsedReqObj?.request && typeof parsedReqObj.request === "object" ? parsedReqObj.request : parsedReqObj;
-        const contents = Array.isArray(targetObj?.contents) ? targetObj.contents : [];
-        const hasPriorModelTurn = contents.some((c) => c && c.role === "model");
-        if (contents.length <= 2 || !hasPriorModelTurn) {
-          resolvedActiveVariantId = pSettings.pendingNewThreadOrchestratorVariant.activeVariantId;
-          resolvedThinkingLevel = pSettings.pendingNewThreadOrchestratorVariant.thinkingLevel || "";
-          this.setPinnedOrchestratorModel(conversationId, resolvedActiveVariantId, resolvedThinkingLevel);
-          const nextOrchThreads = {
-            ...(pSettings.orchestratorThreadVariants || {}),
-            [conversationId]: {
-              activeVariantId: resolvedActiveVariantId,
-              thinkingLevel: resolvedThinkingLevel,
-              updatedAtMs: Date.now(),
-            },
-          };
-          this.saveAgenticConfig({
-            personaMod: {
-              orchestratorThreadVariants: personaMod.pruneThreadVariants(nextOrchThreads, 200),
-              pendingNewThreadOrchestratorVariant: null,
-            },
-          });
+        const pendingOrch = pSettings.pendingNewThreadOrchestratorVariant;
+        const pendingOrchAgeMs = Date.now() - Number(pendingOrch.updatedAtMs || 0);
+        if (!Number.isFinite(pendingOrchAgeMs) || pendingOrchAgeMs > 120_000 || pendingOrchAgeMs < 0) {
+          this.saveAgenticConfig({ personaMod: { pendingNewThreadOrchestratorVariant: null } });
+        } else {
+          const targetObj = parsedReqObj?.request && typeof parsedReqObj.request === "object" ? parsedReqObj.request : parsedReqObj;
+          const contents = Array.isArray(targetObj?.contents) ? targetObj.contents : [];
+          const hasPriorModelTurn = contents.some((c) => c && c.role === "model");
+          if (contents.length <= 2 || !hasPriorModelTurn) {
+            resolvedActiveVariantId = pendingOrch.activeVariantId;
+            resolvedThinkingLevel = pendingOrch.thinkingLevel || "";
+            this.setPinnedOrchestratorModel(conversationId, resolvedActiveVariantId, resolvedThinkingLevel);
+            const nextOrchThreads = {
+              ...(pSettings.orchestratorThreadVariants || {}),
+              [conversationId]: {
+                activeVariantId: resolvedActiveVariantId,
+                thinkingLevel: resolvedThinkingLevel,
+                updatedAtMs: Date.now(),
+              },
+            };
+            this.saveAgenticConfig({
+              personaMod: {
+                orchestratorThreadVariants: personaMod.pruneThreadVariants(nextOrchThreads, 200),
+                pendingNewThreadOrchestratorVariant: null,
+              },
+            });
+          }
         }
       } else if (
         !isUtilityOrWorker &&
@@ -12141,26 +12147,32 @@ class AccountProxyManager {
         !Object.prototype.hasOwnProperty.call(pSettings.threadVariants || {}, conversationId) &&
         pSettings.pendingNewThreadVariant?.activeVariantId
       ) {
-        const targetObj = parsedReqObj?.request && typeof parsedReqObj.request === "object" ? parsedReqObj.request : parsedReqObj;
-        const contents = Array.isArray(targetObj?.contents) ? targetObj.contents : [];
-        const hasPriorModelTurn = contents.some((c) => c && c.role === "model");
-        if (contents.length <= 2 || !hasPriorModelTurn) {
-          resolvedActiveVariantId = pSettings.pendingNewThreadVariant.activeVariantId;
-          resolvedThinkingLevel = pSettings.pendingNewThreadVariant.thinkingLevel || "";
-          const nextThreads = {
-            ...(pSettings.threadVariants || {}),
-            [conversationId]: {
-              activeVariantId: resolvedActiveVariantId,
-              thinkingLevel: resolvedThinkingLevel,
-              updatedAtMs: Date.now(),
-            },
-          };
-          this.saveAgenticConfig({
-            personaMod: {
-              threadVariants: personaMod.pruneThreadVariants(nextThreads, 200),
-              pendingNewThreadVariant: null,
-            },
-          });
+        const pendingVar = pSettings.pendingNewThreadVariant;
+        const pendingVarAgeMs = Date.now() - Number(pendingVar.updatedAtMs || 0);
+        if (!Number.isFinite(pendingVarAgeMs) || pendingVarAgeMs > 120_000 || pendingVarAgeMs < 0) {
+          this.saveAgenticConfig({ personaMod: { pendingNewThreadVariant: null } });
+        } else {
+          const targetObj = parsedReqObj?.request && typeof parsedReqObj.request === "object" ? parsedReqObj.request : parsedReqObj;
+          const contents = Array.isArray(targetObj?.contents) ? targetObj.contents : [];
+          const hasPriorModelTurn = contents.some((c) => c && c.role === "model");
+          if (contents.length <= 2 || !hasPriorModelTurn) {
+            resolvedActiveVariantId = pendingVar.activeVariantId;
+            resolvedThinkingLevel = pendingVar.thinkingLevel || "";
+            const nextThreads = {
+              ...(pSettings.threadVariants || {}),
+              [conversationId]: {
+                activeVariantId: resolvedActiveVariantId,
+                thinkingLevel: resolvedThinkingLevel,
+                updatedAtMs: Date.now(),
+              },
+            };
+            this.saveAgenticConfig({
+              personaMod: {
+                threadVariants: personaMod.pruneThreadVariants(nextThreads, 200),
+                pendingNewThreadVariant: null,
+              },
+            });
+          }
         }
       }
       const activeVariantStr =
