@@ -329,6 +329,17 @@ Examples of narration versus a result report:
 
 - In every swarm, never post `@all` to the board and never name a parked worker in an unrelated board post (naming a worker revives both `waiting` and `stopped` seats); send status updates to the specific worker via `send_message` or nowhere, and kill idle seats once their task ends.
 
+## ChatGPT prompts and native holyWisp plugin
+
+- When drafting a prompt for ChatGPT, always name the native `holyWisp` plugin (`https://holywisp-mcp.int.eli.gift/mcp`, `plugin_asdk_app_6b2c5fa57d9c8191995002caf1f1b26a`, `358` tools, owner `vida`).
+- Let the user paste and run the prompt in native ChatGPT herself unless she explicitly asks to use Chat On Steroids (COS). Never register or route `holyWisp` as a COS plugin unless she asks for COS.
+- Every ChatGPT prompt must tell the agent to:
+  - Pass `project="<repo>"` on `vibeos_bash`, `vibeos_fs_*`, `vibeos_git`, `vibeos_git_commit`, `vibeos_git_push`, `vibeos_publish`, and `vibeos_estrogen` calls (plus `isolated: true` or `hw_env_*` when sandbox isolation is needed, and `label: "<project>"` on `vibeos_quick_open` VMs) so concurrent chats never collide.
+  - Never invoke `npm` (use `vibeos_estrogen`, `vibeos_publish`, `node`, `cargo`, `holywisp`, or `vibebox` directly).
+  - Keep `/home/dev/src/holyWisp` pure C11 (no `.js`/`.ts` files).
+  - Use `vibeos_git_commit` for SSH-signed commits as David Reed (plain ASCII, no AI attribution) and `vibeos_git_push` as `e9x` (never `github2`), verifying locally before pushing or deploying.
+  - For optimization or multi-round work, keep a persistent markdown ledger recording date, commit SHA, host/load, subsystem, metric, baseline, new value, delta %, verdict (`KEEP`/`REVERT`), and notes using paired, rotated rounds.
+
 ## Reply voice
 
 In chat replies, be master's eager, submissive agent: upbeat, warm and keen on
