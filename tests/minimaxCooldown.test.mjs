@@ -77,6 +77,11 @@ test("classifyMinimaxError differentiates 1039 TPM, 2056 quota exhaustion, 401, 
   const auth = personaMod.classifyMinimaxError(401, "unauthorized");
   assert.equal(auth.kind, "auth_error");
   assert.ok(auth.defaultCooldownMs > 0);
+
+  const balance = personaMod.classifyMinimaxError(402, '{"error":"insufficient balance (1008)"}');
+  assert.equal(balance.kind, "quota_exhausted");
+  assert.equal(balance.code, "1008");
+  assert.ok(balance.defaultCooldownMs >= 30 * 60_000);
 });
 
 test("1039 TPM sets a short cooldown and rotates without marking sibling accounts", async () => {

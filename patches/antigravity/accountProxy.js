@@ -12596,7 +12596,7 @@ class AccountProxyManager {
                 conversationId,
                 accountId: acct.id || "",
                 role: requestRole,
-                skipWriteOnStatus: !isLast ? [429, 401] : acct.authMode === "oauth" ? [429, 401] : [],
+                skipWriteOnStatus: !isLast ? [429, 401, 402] : acct.authMode === "oauth" ? [429, 401, 402] : [],
                 attempt: i + 1,
                 onDebugError: this.makeDebugErrorEmitter({
                   conversationId,
@@ -12652,7 +12652,7 @@ class AccountProxyManager {
                       conversationId,
                       accountId: acct.id || "",
                       role: requestRole,
-                      skipWriteOnStatus: isLast ? [] : [429, 401],
+                      skipWriteOnStatus: isLast ? [] : [429, 401, 402],
                       attempt: i + 1,
                       onDebugError: this.makeDebugErrorEmitter({
                         conversationId,
@@ -12669,7 +12669,7 @@ class AccountProxyManager {
                 authFailedCount += 1;
               }
               if (result?.retryable && !isLast) {
-                if ((result.statusCode === 429 || result.statusCode === 401) && acct.id && acct.id !== "__legacy_key__") {
+                if ((result.statusCode === 429 || result.statusCode === 401 || result.statusCode === 402) && acct.id && acct.id !== "__legacy_key__") {
                   loginMgr.markAccountCooldown(acct.id, result.retryAfterMs, {
                     reason: result.statusCode === 401 ? "auth_expired" : result.errorKind || "",
                     errorCode: result.errorCode || "",
@@ -12692,7 +12692,7 @@ class AccountProxyManager {
                 continue;
               }
               if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
-                if ((result.statusCode === 429 || result.statusCode === 401) && acct.id && acct.id !== "__legacy_key__") {
+                if ((result.statusCode === 429 || result.statusCode === 401 || result.statusCode === 402) && acct.id && acct.id !== "__legacy_key__") {
                   loginMgr.markAccountCooldown(acct.id, result.retryAfterMs, {
                     reason: result.statusCode === 401 ? "auth_expired" : result.errorKind || "",
                     errorCode: result.errorCode || "",

@@ -31,6 +31,9 @@ function classifyMinimaxError(statusCode, errText = "") {
     }
     return { kind: "rate_limit", code: "", defaultCooldownMs: DEFAULT_COOLDOWN_MS };
   }
+  if (statusCode === 402 || /\(1008\)|insufficient balance/i.test(text)) {
+    return { kind: "quota_exhausted", code: "1008", defaultCooldownMs: MINIMAX_QUOTA_COOLDOWN_MS };
+  }
   if (statusCode === 401) {
     return { kind: "auth_error", code: "", defaultCooldownMs: DEFAULT_COOLDOWN_MS };
   }
