@@ -873,6 +873,57 @@ export const SESSION_TOOL_DEFINITIONS = [
     },
   },
   {
+    name: "vibeos_batch",
+    description:
+      "Execute multiple holyWisp, vibeOS, or federated tool calls in a single MCP round-trip, sequentially or in parallel (up to 1000 calls per batch).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        calls: {
+          type: "array",
+          minItems: 1,
+          maxItems: 1000,
+          description: "Ordered list of tool calls to execute.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Optional caller-supplied label echoed in the result item." },
+              tool: { type: "string", description: "Tool name to invoke (any vibeos_* or federated tool)." },
+              arguments: { type: "object", description: "Arguments passed to the tool." },
+            },
+            required: ["tool"],
+          },
+        },
+        mode: {
+          type: "string",
+          enum: ["sequential", "parallel"],
+          description: "Execution mode. Default sequential.",
+        },
+        concurrency: {
+          type: "integer",
+          minimum: 1,
+          maximum: 32,
+          description: "Max concurrent calls in parallel mode. Default 8.",
+        },
+        stop_on_error: {
+          type: "boolean",
+          description: "Stop executing remaining calls on first failure. Default true for sequential, false for parallel.",
+        },
+        project: {
+          type: "string",
+          description: "Optional default project inherited by sub-calls whose arguments.project is unset.",
+        },
+        max_output_chars_per_call: {
+          type: "integer",
+          minimum: 256,
+          maximum: 200000,
+          description: "Cap text output length per sub-call result. Default 16000.",
+        },
+      },
+      required: ["calls"],
+    },
+  },
+  {
     name: "vibeos_ci_firehose",
     description:
       "Inspect the local failed-CI firehose via /home/dev/.local/bin/ci-firehose (status or tail).",
@@ -969,7 +1020,7 @@ export async function callServiceTool(name, args = {}) {
 /**
  * Runs one of the session, job and desktop helpers.
  */
-export async function callSessionTool(name, args = {}) {
+export async function callSessionTool(name, args = {}, ctx = {}) {
   const a = args && typeof args === "object" ? args : {};
   switch (name) {
     case "vibeos_health": {
@@ -1382,6 +1433,115 @@ export async function callSessionTool(name, args = {}) {
       const res = await runExecFile(bin, cliArgs, { cwd: repoPath, timeoutMs: 120000 });
       return { binary: bin, cwd: repoPath, action, ...res };
     }
+    case "vibeos_batch": {
+      const calls = Array.isArray(a.calls) ? a.calls : null;
+      if (!calls || calls.length === 0) {
+        throw new Error("calls must be a non-empty array");
+      }
+      if (calls.length > 1000) {
+        throw new Error("calls exceeds max batch size of 1000");
+      }
+      const mode = String(a.mode || "sequential").trim().toLowerCase() === "parallel" ? "parallel" : "sequential";
+      const concurrency = Math.min(32, Math.max(1, Number(a.concurrency ?? 8) || 8));
+      const stopOnError = typeof a.stop_on_error === "boolean" ? a.stop_on_error : mode === "sequential";
+      const defaultProject = a.project !== undefined && a.project !== null ? String(a.project).trim() : "";
+      const maxChars = Math.min(200000, Math.max(256, Number(a.max_output_chars_per_call ?? 16000) || 16000));
+      const batchStarted = Date.now();
+      const results = new Array(calls.length);
+      let completed = 0;
+      let succeeded = 0;
+      let failed = 0;
+      let stoppedEarly = false;
+
+      const runOne = async (index) => {
+        const spec = calls[index] && typeof calls[index] === "object" ? calls[index] : {};
+        const id = spec.id !== undefined ? String(spec.id) : undefined;
+        const subTool = String(spec.tool || "").trim();
+        const t0 = Date.now();
+        if (!subTool) {
+          return { index, ...(id !== undefined ? { id } : {}), tool: "", ok: false, isError: true, elapsed_ms: 0, text: "Error: tool is required" };
+        }
+        if (subTool === "vibeos_batch") {
+          return {
+            index,
+            ...(id !== undefined ? { id } : {}),
+            tool: subTool,
+            ok: false,
+            isError: true,
+            elapsed_ms: 0,
+            text: "Error: nested vibeos_batch is not allowed",
+          };
+        }
+        const subArgs = spec.arguments && typeof spec.arguments === "object" ? { ...spec.arguments } : {};
+        if (defaultProject && subArgs.project === undefined) {
+          subArgs.project = defaultProject;
+        }
+        const out = await invokeSingleTool(subTool, subArgs, ctx);
+        const rawText = (Array.isArray(out?.content) ? out.content : [])
+          .map((c) => (c?.type === "text" ? String(c.text ?? "") : `[${String(c?.type || "item")}]`))
+          .join("\n");
+        const truncated = rawText.length > maxChars;
+        const text = truncated ? `${rawText.slice(0, maxChars)}\n...<truncated ${rawText.length - maxChars} chars>` : rawText;
+        const isError = Boolean(out?.isError);
+        return {
+          index,
+          ...(id !== undefined ? { id } : {}),
+          tool: subTool,
+          ok: !isError,
+          isError,
+          elapsed_ms: Date.now() - t0,
+          ...(truncated ? { truncated: true } : {}),
+          text,
+        };
+      };
+
+      if (mode === "sequential") {
+        for (let i = 0; i < calls.length; i += 1) {
+          const item = await runOne(i);
+          results[i] = item;
+          completed += 1;
+          if (item.ok) succeeded += 1;
+          else {
+            failed += 1;
+            if (stopOnError && i < calls.length - 1) {
+              stoppedEarly = true;
+              break;
+            }
+          }
+        }
+      } else {
+        let nextIndex = 0;
+        const worker = async () => {
+          while (true) {
+            if (stopOnError && failed > 0) {
+              stoppedEarly = true;
+              return;
+            }
+            const idx = nextIndex++;
+            if (idx >= calls.length) return;
+            const item = await runOne(idx);
+            results[idx] = item;
+            completed += 1;
+            if (item.ok) succeeded += 1;
+            else failed += 1;
+          }
+        };
+        const poolSize = Math.min(concurrency, calls.length);
+        await Promise.all(Array.from({ length: poolSize }, () => worker()));
+      }
+
+      return {
+        ok: failed === 0,
+        mode,
+        total: calls.length,
+        completed,
+        succeeded,
+        failed,
+        stopped_early: stoppedEarly,
+        elapsed_ms: Date.now() - batchStarted,
+        results: results.filter((r) => r !== undefined),
+      };
+    }
     case "vibeos_ci_firehose": {
       const action = String(a.action || "status").trim().toLowerCase();
       if (action === "tail") {
@@ -1549,6 +1709,7 @@ const MCP_INSTRUCTIONS = [
   "Use vibeos_git_commit for SSH-signed commits as master (David Reed, ~/.ssh/id_projects_rsa; no AI attribution or em/en dashes), vibeos_git_push to push as e9x (refuses github2), and vibeos_publish for npm/gh-release/pages/pm-deploy.",
   "Use hw_env_* tools (or isolated: true / env_id on vibeos_bash) for isolated holyWisp dev environments.",
   "Pass label: '<project>' to vibeos_quick_open so each project gets its own VM session and lease.",
+  "Use vibeos_batch to execute up to 1000 sequential or parallel tool calls in a single MCP round-trip (pass top-level project so every sub-call inherits it without collisions).",
   "Never invoke npm; use vibeos_estrogen, vibeos_publish(target='npm'), node, cargo, holywisp, or vibebox directly.",
 ].join(" ");
 
@@ -1738,7 +1899,7 @@ export async function currentCatalogueNames(fetchImpl = serviceFetch) {
 export async function executeVibeosTool(name, args = {}, ctx = {}) {
   const toolName = String(name || "");
   if (toolName.startsWith("vibeos_")) {
-    return formatResult(await callSessionTool(toolName, args));
+    return formatResult(await callSessionTool(toolName, args, ctx));
   }
   // A catalogue tool is one the service really has. A name it does not have
   // is refused rather than forwarded.
@@ -1768,6 +1929,36 @@ function formatResult(result) {
 /**
  * The MCP request handler, shared by the stdio and the HTTP transports.
  */
+async function invokeSingleTool(toolName, toolArgs, ctx = {}) {
+  try {
+    if (ctx.federation && typeof ctx.federation.hasTool === "function") {
+      if (!ctx.federation.hasTool(toolName)) {
+        const baseTools = await buildToolDefinitions(ctx.fetchImpl).catch(() => []);
+        const reserved = new Set(baseTools.map((t) => t.name));
+        if (!reserved.has(String(toolName || ""))) {
+          await ctx.federation.listAllTools(reserved);
+        }
+      }
+      if (ctx.federation.hasTool(toolName)) {
+        const fedResult = await ctx.federation.callTool(toolName, toolArgs);
+        return {
+          content: Array.isArray(fedResult?.content)
+            ? fedResult.content
+            : formatResult(fedResult),
+          isError: Boolean(fedResult?.isError),
+        };
+      }
+    }
+    const content = await executeVibeosTool(toolName, toolArgs, ctx);
+    return { content, isError: false };
+  } catch (err) {
+    return {
+      content: [{ type: "text", text: `Error: ${err?.message || String(err)}` }],
+      isError: true,
+    };
+  }
+}
+
 export async function handleRpcMessage(msg, ctx = {}) {
   if (!msg || typeof msg !== "object") return null;
   const { id, method, params } = msg;
@@ -1817,41 +2008,8 @@ export async function handleRpcMessage(msg, ctx = {}) {
   if (method === "tools/call") {
     const toolName = params?.name;
     const toolArgs = params?.arguments || {};
-    try {
-      if (ctx.federation && typeof ctx.federation.hasTool === "function") {
-        if (!ctx.federation.hasTool(toolName)) {
-          const baseTools = await buildToolDefinitions(ctx.fetchImpl).catch(() => []);
-          const reserved = new Set(baseTools.map((t) => t.name));
-          if (!reserved.has(String(toolName || ""))) {
-            await ctx.federation.listAllTools(reserved);
-          }
-        }
-        if (ctx.federation.hasTool(toolName)) {
-          const fedResult = await ctx.federation.callTool(toolName, toolArgs);
-          return {
-            jsonrpc: "2.0",
-            id,
-            result: {
-              content: Array.isArray(fedResult?.content)
-                ? fedResult.content
-                : formatResult(fedResult),
-              isError: Boolean(fedResult?.isError),
-            },
-          };
-        }
-      }
-      const content = await executeVibeosTool(toolName, toolArgs, ctx);
-      return { jsonrpc: "2.0", id, result: { content, isError: false } };
-    } catch (err) {
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          content: [{ type: "text", text: `Error: ${err?.message || String(err)}` }],
-          isError: true,
-        },
-      };
-    }
+    const result = await invokeSingleTool(toolName, toolArgs, ctx);
+    return { jsonrpc: "2.0", id, result };
   }
 
   return {
@@ -2599,6 +2757,22 @@ export function createHttpServer(options = {}) {
           return sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
         }
         const startedAt = Date.now();
+        if (Array.isArray(parsed)) {
+          const responses = [];
+          for (const item of parsed) {
+            const one = await handleRpcMessage(item, { federation });
+            if (one) responses.push(one);
+          }
+          process.stderr.write(
+            `[mcp] batch=${parsed.length} responses=${responses.length} status=${responses.length ? 200 : 202} ms=${Date.now() - startedAt}\n`
+          );
+          if (responses.length === 0) {
+            res.writeHead(202, { "Content-Type": "application/json" });
+            res.end();
+            return undefined;
+          }
+          return sendJson(res, 200, responses);
+        }
         const resp = await handleRpcMessage(parsed, { federation });
         if (parsed?.method === "tools/call") {
           const isErr = Boolean(resp?.result?.isError || resp?.error);

@@ -331,10 +331,11 @@ Examples of narration versus a result report:
 
 ## ChatGPT prompts and native holyWisp plugin
 
-- When drafting a prompt for ChatGPT, always name the native `holyWisp` plugin (`https://holywisp-mcp.int.eli.gift/mcp`, `plugin_asdk_app_6b2c5fa57d9c8191995002caf1f1b26a`, `358` tools, owner `vida`).
+- When drafting a prompt for ChatGPT, always name the native `holyWisp` plugin (`https://holywisp-mcp.int.eli.gift/mcp`, `plugin_asdk_app_6b2c5fa57d9c8191995002caf1f1b26a`, `359` tools, owner `vida`).
 - Let the user paste and run the prompt in native ChatGPT herself unless she explicitly asks to use Chat On Steroids (COS). Never register or route `holyWisp` as a COS plugin unless she asks for COS.
 - Every ChatGPT prompt must tell the agent to:
   - Pass `project="<repo>"` on `vibeos_bash`, `vibeos_fs_*`, `vibeos_git`, `vibeos_git_commit`, `vibeos_git_push`, `vibeos_publish`, and `vibeos_estrogen` calls (plus `isolated: true` or `hw_env_*` when sandbox isolation is needed, and `label: "<project>"` on `vibeos_quick_open` VMs) so concurrent chats never collide.
+  - Use `vibeos_batch` to batch sequential or parallel tool calls in a single MCP round-trip (up to 1000 calls, passing top-level `project`).
   - Never invoke `npm` (use `vibeos_estrogen`, `vibeos_publish`, `node`, `cargo`, `holywisp`, or `vibebox` directly).
   - Keep `/home/dev/src/holyWisp` pure C11 (no `.js`/`.ts` files).
   - Use `vibeos_git_commit` for SSH-signed commits as David Reed (plain ASCII, no AI attribution) and `vibeos_git_push` as `e9x` (never `github2`), verifying locally before pushing or deploying.

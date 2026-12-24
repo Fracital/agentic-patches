@@ -141,7 +141,7 @@ test("vibeos-mcp answers initialize, tools/list and tools/call over MCP", async 
     assert.equal(init.result.protocolVersion, "2024-11-05");
 
     const list = await handleRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(list.result.tools.length, 2 + 27);
+    assert.equal(list.result.tools.length, 2 + 28);
 
     const call = await handleRpcMessage({
       jsonrpc: "2.0",
@@ -212,7 +212,7 @@ test("vibeos-mcp HTTP transport serves the manifest, the MCP endpoint and OAuth"
         body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
       })
     ).json();
-    assert.equal(list.result.tools.length, 2 + 27);
+    assert.equal(list.result.tools.length, 2 + 28);
 
     // The OAuth discovery routes are there.
     const resource = await (await fetch(`${base}/.well-known/oauth-protected-resource`)).json();
@@ -666,6 +666,103 @@ test("vibeos-mcp git commit signs via SSH, blocks AI attribution, and blocks git
     assert.match(badPush.result.content[0].text, /non-e9x remote/);
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
+    if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
+    else process.env.VIBEOS_BASE_URL = previousBase;
+    if (previousToken === undefined) delete process.env.VIBEOS_TOKEN;
+    else process.env.VIBEOS_TOKEN = previousToken;
+    await stub.close();
+  }
+});
+
+test("vibeos_batch runs sequential, parallel, rejects nested, and calls federated tools", async () => {
+  const stub = await startStubService();
+  const previousBase = process.env.VIBEOS_BASE_URL;
+  const previousToken = process.env.VIBEOS_TOKEN;
+  try {
+    process.env.VIBEOS_BASE_URL = stub.baseUrl;
+    process.env.VIBEOS_TOKEN = "test-token";
+
+    const fedCalls = [];
+    const federation = {
+      hasTool: (name) => name === "fed_echo",
+      listAllTools: async () => ({ tools: [{ name: "fed_echo", description: "echo", inputSchema: { type: "object" } }] }),
+      callTool: async (name, args) => {
+        fedCalls.push({ name, args });
+        return { content: [{ type: "text", text: JSON.stringify({ echoed: args }) }], isError: false };
+      },
+    };
+
+    const defs = await buildToolDefinitions();
+    assert.ok(defs.some((d) => d.name === "vibeos_batch"));
+
+    // Sequential with project inheritance and stop_on_error: true
+    const seqResp = await handleRpcMessage(
+      {
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: {
+          name: "vibeos_batch",
+          arguments: {
+            mode: "sequential",
+            project: "holywisp",
+            stop_on_error: true,
+            calls: [
+              { id: "c1", tool: "fed_echo", arguments: { step: 1 } },
+              { id: "c2", tool: "vibeos_batch", arguments: { calls: [] } },
+              { id: "c3", tool: "fed_echo", arguments: { step: 3 } },
+            ],
+          },
+        },
+      },
+      { federation }
+    );
+    assert.equal(seqResp.result.isError, false);
+    const seq = JSON.parse(seqResp.result.content[0].text);
+    assert.equal(seq.ok, false);
+    assert.equal(seq.total, 3);
+    assert.equal(seq.completed, 2);
+    assert.equal(seq.succeeded, 1);
+    assert.equal(seq.failed, 1);
+    assert.equal(seq.stopped_early, true);
+    assert.equal(fedCalls.length, 1);
+    assert.equal(fedCalls[0].args.project, "holywisp");
+    assert.match(seq.results[1].text, /nested vibeos_batch/);
+
+    // Parallel with stop_on_error: false runs all items and preserves order
+    const parResp = await handleRpcMessage(
+      {
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: {
+          name: "vibeos_batch",
+          arguments: {
+            mode: "parallel",
+            concurrency: 2,
+            stop_on_error: false,
+            calls: [
+              { id: "p0", tool: "fed_echo", arguments: { i: 0 } },
+              { id: "p1", tool: "vibeos_batch", arguments: { calls: [] } },
+              { id: "p2", tool: "fed_echo", arguments: { i: 2 } },
+            ],
+          },
+        },
+      },
+      { federation }
+    );
+    assert.equal(parResp.result.isError, false);
+    const par = JSON.parse(parResp.result.content[0].text);
+    assert.equal(par.ok, false);
+    assert.equal(par.completed, 3);
+    assert.equal(par.succeeded, 2);
+    assert.equal(par.failed, 1);
+    assert.equal(par.stopped_early, false);
+    assert.deepEqual(
+      par.results.map((r) => r.id),
+      ["p0", "p1", "p2"]
+    );
+  } finally {
     if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
     else process.env.VIBEOS_BASE_URL = previousBase;
     if (previousToken === undefined) delete process.env.VIBEOS_TOKEN;
