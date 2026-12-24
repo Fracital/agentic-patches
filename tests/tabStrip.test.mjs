@@ -4099,6 +4099,8 @@ test("tabStrip never hides sidebar scroll container when only pinned conversatio
   sidebar.setAttribute("aria-label", "Sidebar");
 
   const scrollContainer = env.document.createElement("div");
+  // Simulate a stale attribute left behind by an older tabStrip.js before hot-reload.
+  scrollContainer.setAttribute("data-agy-hidden-sidebar-pinned", "1");
 
   const pinnedSection = env.document.createElement("div");
   pinnedSection.setAttribute("data-sidebar-section-id", "pinned");

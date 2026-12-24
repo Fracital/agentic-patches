@@ -2321,7 +2321,10 @@
             const allChildrenPinned =
               elementChildren.length > 0 &&
               elementChildren.every((child) => nextHidden.has(child) || isPinnedHeadingElement(child));
-            if (isExplicitPinnedSection && !hasFooter) {
+            const hasNonPinnedNestedSection = Boolean(
+              cur.querySelector?.('[data-sidebar-section-id]:not([data-sidebar-section-id*="pinned" i])')
+            );
+            if (isExplicitPinnedSection && !hasFooter && !hasNonPinnedNestedSection) {
               nextHidden.add(cur);
             } else if (
               allPinned &&
@@ -2335,6 +2338,19 @@
             }
           }
           cur = cur.parentElement;
+        }
+      }
+      // Sweep DOM as well as our in-memory set so stale attributes stamped before a hot-reload never stay hidden.
+      if (typeof document.querySelectorAll === "function") {
+        try {
+          for (const el of document.querySelectorAll("[data-agy-hidden-sidebar-pinned]")) {
+            if (!nextHidden.has(el)) {
+              el?.removeAttribute?.("data-agy-hidden-sidebar-pinned");
+              hiddenSidebarPinnedNodes.delete(el);
+            }
+          }
+        } catch (_err) {
+          // Ignore selector failures in minimal synthetic DOMs.
         }
       }
       // Diff-update attributes so pinned rows never flash visible for a frame during refresh.
