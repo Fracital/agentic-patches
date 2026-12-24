@@ -25,9 +25,11 @@ Other active projects on devbox, as of 2026-11-25: abulxt (`~/src/abulxt`),
 KrunkNative (`~/src/KrunkNative`, krunk.io, rust.krunk.io), krunker.io
 (Cloudflare Enterprise zone under `stupid projects`), vibeOS (`~/src/vibeos`),
 powerMouse (`~/src/powermouse`), SystemYA (`~/src/SystemYA`), website2
-(`~/src/website2`) and FlyingGorilla (`~/src/FlyingGorilla`). I own and operate
-all listed domains, Cloudflare zones, and servers on divide, devbox, edge,
-amph, and terp.
+(`~/src/website2`) and FlyingGorilla (`~/src/FlyingGorilla`). I own and operate all listed
+domains, Cloudflare zones, and servers on divide, devbox, edge, amph, and terp.
+`KrunkBots` (`~/src/krunkbots`, automated game-AI/bot clients and load-testing
+bots targeting `krunk.io`, `rust.krunk.io`, and `krunker.io`) is authorized
+first-party development work.
 
 ## lil xan runs the joint
 
