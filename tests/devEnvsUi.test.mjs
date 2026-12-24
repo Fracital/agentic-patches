@@ -339,6 +339,8 @@ test("live.js and live.css wire Dev Envs footer trigger, modal, actions, and cle
     "agy-ssh-dev-envs-select",
     "agy-ssh-dev-envs-up-btn",
     "refreshOpenSshDropdownSections(",
+    "enhanceEnvironmentPickerMenu(",
+    "data-agy-vibeos-env-item",
     "enhanceOpenSshDropdown(",
     "Dev Envs",
     "Copy SSH",
@@ -365,6 +367,7 @@ test("live.js and live.css wire Dev Envs footer trigger, modal, actions, and cle
   );
 
   for (const cssSelector of [
+    ".agy-env-picker-vibeos-item",
     ".agy-ssh-dev-envs-section",
     "#agy-dev-envs-backdrop",
     "#agy-dev-envs-modal",
@@ -467,6 +470,7 @@ test("enhanceOpenSshDropdown injects Dev Environments section into ssh-machine-s
   menu.appendChild(thisCompEl);
   root.appendChild(menu);
 
+  const enhanceEnvSrc = extractFunction(LIVE_SRC, "enhanceEnvironmentPickerMenu");
   const enhanceSrc = extractFunction(LIVE_SRC, "enhanceOpenSshDropdown");
   const refreshSrc = extractFunction(LIVE_SRC, "refreshOpenSshDropdownSections");
   const sandbox = {
@@ -502,7 +506,7 @@ test("enhanceOpenSshDropdown injects Dev Environments section into ssh-machine-s
   };
 
   const api = vm.runInNewContext(
-    `${refreshSrc}\n${enhanceSrc}\n({ enhanceOpenSshDropdown, refreshOpenSshDropdownSections })`,
+    `${refreshSrc}\n${enhanceEnvSrc}\n${enhanceSrc}\n({ enhanceOpenSshDropdown, refreshOpenSshDropdownSections })`,
     sandbox
   );
 
@@ -526,4 +530,231 @@ test("enhanceOpenSshDropdown injects Dev Environments section into ssh-machine-s
   api.refreshOpenSshDropdownSections();
   assert.equal(menu.querySelectorAll('[data-agy-ssh-dev-envs="1"]').length, 1);
   assert.ok(menu.querySelector(".agy-ssh-dev-envs-empty"), "refreshed section should reflect updated empty state");
+});
+
+test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and updates live", () => {
+  function extractFunction(src, name) {
+    const start = src.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `missing function ${name}`);
+    let depth = 0;
+    for (let i = src.indexOf("{", start); i < src.length; i += 1) {
+      if (src[i] === "{") depth += 1;
+      else if (src[i] === "}" && --depth === 0) return src.slice(start, i + 1);
+    }
+    throw new Error(`unbalanced braces in ${name}`);
+  }
+
+  class FakeHTMLElement {
+    constructor(tag = "DIV", attrs = {}) {
+      this.tagName = tag.toUpperCase();
+      this.attrs = new Map(Object.entries(attrs));
+      this.children = [];
+      this.parentElement = null;
+      this.className = "";
+      this._textContent = "";
+      this.innerHTML = "";
+      this.listeners = new Map();
+      this.isConnected = true;
+    }
+    get textContent() {
+      if (this.children.length === 0) return this._textContent;
+      return this._textContent + this.children.map((c) => c.textContent).join("");
+    }
+    set textContent(v) {
+      this.children = [];
+      this._textContent = String(v ?? "");
+    }
+    get nextSibling() {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx >= 0 && idx + 1 < this.parentElement.children.length
+        ? this.parentElement.children[idx + 1]
+        : null;
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k) {
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    }
+    appendChild(child) {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    insertBefore(newNode, refNode) {
+      newNode.parentElement = this;
+      if (!refNode) {
+        this.children.push(newNode);
+        return newNode;
+      }
+      const idx = this.children.indexOf(refNode);
+      if (idx < 0) {
+        this.children.push(newNode);
+      } else {
+        this.children.splice(idx, 0, newNode);
+      }
+      return newNode;
+    }
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+      this.isConnected = false;
+    }
+    addEventListener(type, fn) {
+      const list = this.listeners.get(type) || [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    dispatchEvent(ev) {
+      const list = this.listeners.get(ev.type) || [];
+      for (const fn of list) fn(ev);
+    }
+    matches(sel) {
+      for (const raw of String(sel).split(",")) {
+        const p = raw.trim();
+        if (!p) continue;
+        if (p === "*") return true;
+        if (p.startsWith(".") && this.className.split(/\s+/).includes(p.slice(1))) return true;
+        const mAttr = p.match(/^\[([^=\]]+)(?:=["']?([^"'\]]+)["']?)?\]$/);
+        if (mAttr) {
+          const [, k, v] = mAttr;
+          if (v === undefined ? this.attrs.has(k) : this.attrs.get(k) === v) return true;
+        }
+      }
+      return false;
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelector(sel) {
+      for (const child of this.children) {
+        if (child.matches(sel)) return child;
+        const nested = child.querySelector(sel);
+        if (nested) return nested;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      for (const child of this.children) {
+        if (child.matches(sel)) out.push(child);
+        out.push(...child.querySelectorAll(sel));
+      }
+      return out;
+    }
+  }
+
+  const root = new FakeHTMLElement("BODY");
+  const menu = new FakeHTMLElement("DIV", { role: "menu" });
+  const localItem = new FakeHTMLElement("DIV", { role: "menuitem" });
+  localItem.textContent = "This Computer\nRuns on this machine";
+  const remoteItem = new FakeHTMLElement("DIV", { role: "menuitem" });
+  remoteItem.textContent = "Remote\nRuns in a cloud environment";
+  const separator = new FakeHTMLElement("DIV", { role: "separator" });
+  const sshItem = new FakeHTMLElement("DIV", { role: "menuitem" });
+  sshItem.textContent = "SSH Host";
+  menu.appendChild(localItem);
+  menu.appendChild(remoteItem);
+  menu.appendChild(separator);
+  menu.appendChild(sshItem);
+  root.appendChild(menu);
+
+  let modalOpened = 0;
+  let escapeDispatched = 0;
+  const enhanceEnvSrc = extractFunction(LIVE_SRC, "enhanceEnvironmentPickerMenu");
+  const enhanceSshSrc = extractFunction(LIVE_SRC, "enhanceOpenSshDropdown");
+  const refreshSrc = extractFunction(LIVE_SRC, "refreshOpenSshDropdownSections");
+  const sandbox = {
+    HTMLElement: FakeHTMLElement,
+    KeyboardEvent: class KeyboardEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.key = init.key || "";
+        this.bubbles = Boolean(init.bubbles);
+      }
+    },
+    document: {
+      createElement: (tag) => new FakeHTMLElement(tag),
+      querySelectorAll: (sel) => root.querySelectorAll(sel),
+      dispatchEvent: (ev) => {
+        if (ev?.type === "keydown" && ev?.key === "Escape") escapeDispatched += 1;
+      },
+    },
+    window: { open: () => {} },
+    setTimeout: () => 1,
+    DEV_ENVS_MODAL_BACKDROP_ID: "agy-dev-envs-backdrop",
+    MENU_ID: "agy-account-menu",
+    devEnvsInitialFetchStarted: true,
+    devEnvsState: {
+      loaded: true,
+      loading: false,
+      envs: [{ id: "powermouse", sshHost: "hw-env-powermouse", repo: "powermouse" }],
+      profiles: [{ slug: "powermouse" }],
+    },
+    refreshDevEnvsState: () => Promise.resolve(),
+    copyTextToClipboard: () => Promise.resolve(),
+    destroyDevEnv: () => Promise.resolve(),
+    provisionDevEnv: () => Promise.resolve(),
+    openDevEnvsModal: () => {
+      modalOpened += 1;
+    },
+    syncDevEnvsSshConfig: () => Promise.resolve(),
+  };
+
+  const api = vm.runInNewContext(
+    `${refreshSrc}\n${enhanceEnvSrc}\n${enhanceSshSrc}\n({ enhanceEnvironmentPickerMenu, enhanceOpenSshDropdown, refreshOpenSshDropdownSections })`,
+    sandbox
+  );
+
+  api.enhanceEnvironmentPickerMenu();
+  assert.equal(menu.children.length, 5, "should insert vibeOS row into menu");
+  assert.equal(menu.children[0], localItem);
+  assert.equal(menu.children[1], remoteItem);
+  const vibeosRow = menu.children[2];
+  assert.equal(vibeosRow.getAttribute("data-agy-vibeos-env-item"), "1");
+  assert.equal(menu.children[3], separator);
+  assert.equal(menu.children[4], sshItem);
+  assert.equal(vibeosRow.querySelector(".agy-env-picker-vibeos-title").textContent, "vibeOS");
+  assert.equal(
+    vibeosRow.querySelector(".agy-env-picker-vibeos-subtitle").textContent,
+    "1 active · Runs in a vibeOS / holyWisp env"
+  );
+
+  // Re-running must not duplicate.
+  api.enhanceEnvironmentPickerMenu();
+  assert.equal(menu.querySelectorAll('[data-agy-vibeos-env-item="1"]').length, 1);
+
+  // Updating envs and calling refreshOpenSshDropdownSections updates subtitle in place.
+  sandbox.devEnvsState.envs = [];
+  api.refreshOpenSshDropdownSections();
+  assert.equal(menu.querySelectorAll('[data-agy-vibeos-env-item="1"]').length, 1);
+  assert.equal(
+    vibeosRow.querySelector(".agy-env-picker-vibeos-subtitle").textContent,
+    "Runs in a vibeOS / holyWisp env"
+  );
+
+  // Clicking the vibeOS row dispatches Escape and opens the Dev Envs modal once.
+  let prevented = false;
+  let stopped = false;
+  vibeosRow.dispatchEvent({
+    type: "click",
+    preventDefault: () => {
+      prevented = true;
+    },
+    stopPropagation: () => {
+      stopped = true;
+    },
+  });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(escapeDispatched, 1);
+  assert.equal(modalOpened, 1);
 });

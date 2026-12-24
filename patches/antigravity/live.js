@@ -3704,13 +3704,171 @@
   }
 
   function refreshOpenSshDropdownSections() {
+    enhanceEnvironmentPickerMenu();
     const existing = document.querySelectorAll?.('[data-agy-ssh-dev-envs="1"]');
     if (!existing || existing.length === 0) return;
     for (const sec of existing) sec.remove();
     enhanceOpenSshDropdown();
   }
 
+  function enhanceEnvironmentPickerMenu() {
+    const containers = document.querySelectorAll?.(
+      '[role="menu"], [role="listbox"], [data-base-ui-portal] > div, [data-radix-popper-content-wrapper] > div'
+    );
+    if (!containers || containers.length === 0) return;
+
+    const envs = Array.isArray(devEnvsState.envs) ? devEnvsState.envs : [];
+    const envCount = envs.length;
+    const subtitleText =
+      envCount > 0
+        ? `${envCount} active · Runs in a vibeOS / holyWisp env`
+        : "Runs in a vibeOS / holyWisp env";
+
+    const findRemoteItem = (container) => {
+      const candidates = container.querySelectorAll?.(
+        '[role="menuitem"], [role="menuitemradio"], [role="option"], button, [tabindex]'
+      );
+      let best = null;
+      let bestDepth = -1;
+      const depthOf = (el) => {
+        let d = 0;
+        let cur = el;
+        while (cur && cur !== container) {
+          d += 1;
+          cur = cur.parentElement;
+        }
+        return d;
+      };
+      if (candidates && candidates.length > 0) {
+        for (const el of candidates) {
+          if (!(el instanceof HTMLElement)) continue;
+          if (el.getAttribute?.("data-agy-vibeos-env-item") === "1") continue;
+          const text = String(el.textContent || "");
+          if (text.includes("Runs in a cloud environment") && !text.includes("Runs on this machine")) {
+            const d = depthOf(el);
+            if (d > bestDepth) {
+              best = el;
+              bestDepth = d;
+            }
+          }
+        }
+      }
+      if (best) return best;
+
+      // Fallback: deepest element whose parent also holds a sibling with "Runs on this machine".
+      const all = container.querySelectorAll?.("*");
+      if (all && all.length > 0) {
+        for (const el of all) {
+          if (!(el instanceof HTMLElement)) continue;
+          if (el.getAttribute?.("data-agy-vibeos-env-item") === "1") continue;
+          const text = String(el.textContent || "");
+          if (!text.includes("Runs in a cloud environment") || text.includes("Runs on this machine")) continue;
+          const parent = el.parentElement;
+          if (!parent) continue;
+          const hasLocalSibling = Array.from(parent.children || []).some(
+            (sib) => sib !== el && String(sib?.textContent || "").includes("Runs on this machine")
+          );
+          if (!hasLocalSibling) continue;
+          const d = depthOf(el);
+          if (d > bestDepth) {
+            best = el;
+            bestDepth = d;
+          }
+        }
+      }
+      return best;
+    };
+
+    for (const container of containers) {
+      if (!(container instanceof HTMLElement)) continue;
+      if (container.closest?.(`#${DEV_ENVS_MODAL_BACKDROP_ID}, #${MENU_ID}, [data-agy-own="1"]`)) continue;
+      const containerText = String(container.textContent || "");
+      if (
+        !containerText.includes("Runs on this machine") ||
+        !containerText.includes("Runs in a cloud environment")
+      ) {
+        continue;
+      }
+
+      const remoteItem = findRemoteItem(container);
+      if (!remoteItem || !remoteItem.parentElement) continue;
+
+      if (!devEnvsState.loaded && !devEnvsState.loading) {
+        devEnvsInitialFetchStarted = true;
+        void refreshDevEnvsState({ silent: true });
+      }
+
+      const existing = remoteItem.parentElement.querySelector?.('[data-agy-vibeos-env-item="1"]');
+      if (existing) {
+        const subEl = existing.querySelector?.(".agy-env-picker-vibeos-subtitle");
+        if (subEl) subEl.textContent = subtitleText;
+        continue;
+      }
+
+      const vibeosItem = document.createElement("div");
+      vibeosItem.setAttribute("role", "menuitem");
+      vibeosItem.setAttribute("tabindex", "0");
+      vibeosItem.setAttribute("data-agy-vibeos-env-item", "1");
+      vibeosItem.setAttribute("data-agy-own", "1");
+      vibeosItem.setAttribute("data-testid", "agy-env-picker-vibeos");
+      vibeosItem.className = "agy-env-picker-vibeos-item";
+
+      const iconWrap = document.createElement("span");
+      iconWrap.className = "agy-env-picker-vibeos-icon";
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.innerHTML =
+        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5L14 4.75L8 8L2 4.75L8 1.5Z"/><path d="M2 8L8 11.25L14 8"/><path d="M2 11.25L8 14.5L14 11.25"/></svg>';
+
+      const body = document.createElement("div");
+      body.className = "agy-env-picker-vibeos-body";
+
+      const title = document.createElement("div");
+      title.className = "agy-env-picker-vibeos-title";
+      title.textContent = "vibeOS";
+
+      const subtitle = document.createElement("div");
+      subtitle.className = "agy-env-picker-vibeos-subtitle";
+      subtitle.textContent = subtitleText;
+
+      body.appendChild(title);
+      body.appendChild(subtitle);
+
+      const chevron = document.createElement("span");
+      chevron.className = "agy-env-picker-vibeos-chevron";
+      chevron.setAttribute("aria-hidden", "true");
+      chevron.innerHTML =
+        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>';
+
+      vibeosItem.appendChild(iconWrap);
+      vibeosItem.appendChild(body);
+      vibeosItem.appendChild(chevron);
+
+      for (const evtName of ["pointerdown", "mousedown"]) {
+        vibeosItem.addEventListener(evtName, (ev) => {
+          ev.stopPropagation();
+        });
+      }
+      const activate = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        try {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        } catch {}
+        openDevEnvsModal();
+      };
+      vibeosItem.addEventListener("click", activate);
+      vibeosItem.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          activate(ev);
+        }
+      });
+
+      remoteItem.parentElement.insertBefore(vibeosItem, remoteItem.nextSibling);
+    }
+  }
+
   function enhanceOpenSshDropdown() {
+    enhanceEnvironmentPickerMenu();
     const anchors = document.querySelectorAll?.(
       '[data-testid="project-selector-connect-ssh-host"], [data-testid="project-selector-ssh-host-search"], [data-testid="ssh-machine-switcher-status"], [data-testid="ssh-machine-switcher-this-computer"], [data-testid="ssh-connect-host-option"], [data-testid="ssh-connect-host-group-label"]'
     );
@@ -22437,6 +22595,7 @@ html.agy-custom-theme-active .agy-btn-primary {
     maybeOpenWelcomeSetupModal();
     collabSync.reposition();
     enhanceOpenModelDropdown();
+    enhanceEnvironmentPickerMenu();
     ensureRightSidebarUsageUi();
     enhanceOpenUsagePopup();
     if (!accountsTabActive && !modsTabActive && !mmTabActive && !cosTabActive) {
@@ -23771,6 +23930,21 @@ html.agy-custom-theme-active .agy-btn-primary {
               !sshMenuCandidate.matches?.(MODEL_PICKER_SEL)
             ) {
               needSshMenu = true;
+            } else {
+              const ENV_MENU_SEL =
+                '[role="menu"], [role="listbox"], [data-base-ui-portal], [data-radix-popper-content-wrapper]';
+              const envMenuCandidate = node.matches?.(ENV_MENU_SEL)
+                ? node
+                : hasKids
+                  ? node.querySelector?.(ENV_MENU_SEL)
+                  : null;
+              if (
+                envMenuCandidate &&
+                !isOwnPopupNode(envMenuCandidate) &&
+                String(envMenuCandidate.textContent || "").includes("Runs in a cloud environment")
+              ) {
+                needSshMenu = true;
+              }
             }
           }
           if (!needUsage && (node.matches?.(USAGE_PANEL_SEL) || (hasKids && node.querySelector?.(USAGE_PANEL_SEL)))) {
