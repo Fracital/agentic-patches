@@ -36,6 +36,7 @@ const SYNC_STORAGE_EXACT_KEY_SET = new Set(SYNC_STORAGE_EXACT_KEYS);
 
 const DRAFT_TYPING_IDLE_MS = 15_000;
 const DRAFT_EXPIRE_MS = 10 * 60_000;
+const PENDING_VARIANT_MAX_AGE_MS = 120_000;
 const SSE_PING_INTERVAL_MS = 20_000;
 const WATCH_DEBOUNCE_MS = 120;
 const CLAUDE_WATCH_DEBOUNCE_MS = 250;
@@ -300,6 +301,109 @@ function mergeSyncedModsIntoAgenticConfig(rawModsJson) {
   } catch {
     return false;
   }
+}
+
+function toFiniteTimestampMs(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function normalizeThreadVariantEntry(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  const activeVariantId = typeof entry.activeVariantId === "string" ? entry.activeVariantId.trim() : "";
+  return {
+    activeVariantId,
+    thinkingLevel: activeVariantId && typeof entry.thinkingLevel === "string" ? entry.thinkingLevel.trim() : "",
+    updatedAtMs: toFiniteTimestampMs(entry.updatedAtMs),
+  };
+}
+
+/** Merge threadVariants/orchestratorThreadVariants maps using LWW, preserving empty tombstones on ties or newer local timestamps. */
+function mergeThreadVariantMaps(localMap, incomingMap) {
+  const merged = {};
+  if (localMap && typeof localMap === "object" && !Array.isArray(localMap)) {
+    for (const [k, v] of Object.entries(localMap)) {
+      const key = String(k || "").trim().toLowerCase();
+      const norm = key ? normalizeThreadVariantEntry(v) : null;
+      if (norm) merged[key] = norm;
+    }
+  }
+  if (incomingMap && typeof incomingMap === "object" && !Array.isArray(incomingMap)) {
+    for (const [k, v] of Object.entries(incomingMap)) {
+      const key = String(k || "").trim().toLowerCase();
+      const next = key ? normalizeThreadVariantEntry(v) : null;
+      if (!next) continue;
+      const prev = merged[key];
+      if (!prev) {
+        merged[key] = next;
+        continue;
+      }
+      if (next.updatedAtMs > prev.updatedAtMs) {
+        merged[key] = next;
+      } else if (next.updatedAtMs === prev.updatedAtMs) {
+        // Never let a same-timestamp remote pin resurrect a cleared tombstone.
+        if (!prev.activeVariantId) continue;
+        if (!next.activeVariantId) merged[key] = next;
+      }
+    }
+  }
+  return merged;
+}
+
+/** Validate an incoming pendingNewThread* entry and drop stale (> maxAgeMs) or invalid entries to null. */
+function filterIncomingPendingVariant(
+  incomingPending,
+  localPending = null,
+  { nowMs = Date.now(), maxAgeMs = PENDING_VARIANT_MAX_AGE_MS } = {}
+) {
+  const next = normalizeThreadVariantEntry(incomingPending);
+  if (!next || next.updatedAtMs <= 0) return null;
+  if (nowMs - next.updatedAtMs > maxAgeMs) return null;
+  const prev = normalizeThreadVariantEntry(localPending);
+  if (prev && prev.updatedAtMs > next.updatedAtMs) return null;
+  if (prev && prev.updatedAtMs === next.updatedAtMs && !prev.activeVariantId) return null;
+  return next;
+}
+
+/** Sanitize a remote peer's personaMod payload before merging into local config. */
+function sanitizeIncomingPersonaMod(
+  incomingPersonaMod,
+  localPersonaMod = null,
+  { nowMs = Date.now(), maxAgeMs = PENDING_VARIANT_MAX_AGE_MS } = {}
+) {
+  if (!incomingPersonaMod || typeof incomingPersonaMod !== "object" || Array.isArray(incomingPersonaMod)) {
+    return null;
+  }
+  const localPm =
+    localPersonaMod && typeof localPersonaMod === "object" && !Array.isArray(localPersonaMod)
+      ? localPersonaMod
+      : {};
+  const out = { ...incomingPersonaMod };
+
+  if (incomingPersonaMod.threadVariants !== undefined) {
+    out.threadVariants = mergeThreadVariantMaps(localPm.threadVariants, incomingPersonaMod.threadVariants);
+  }
+  if (incomingPersonaMod.orchestratorThreadVariants !== undefined) {
+    out.orchestratorThreadVariants = mergeThreadVariantMaps(
+      localPm.orchestratorThreadVariants,
+      incomingPersonaMod.orchestratorThreadVariants
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(incomingPersonaMod, "pendingNewThreadVariant")) {
+    out.pendingNewThreadVariant = filterIncomingPendingVariant(
+      incomingPersonaMod.pendingNewThreadVariant,
+      localPm.pendingNewThreadVariant,
+      { nowMs, maxAgeMs }
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(incomingPersonaMod, "pendingNewThreadOrchestratorVariant")) {
+    out.pendingNewThreadOrchestratorVariant = filterIncomingPendingVariant(
+      incomingPersonaMod.pendingNewThreadOrchestratorVariant,
+      localPm.pendingNewThreadOrchestratorVariant,
+      { nowMs, maxAgeMs }
+    );
+  }
+  return out;
 }
 
 async function mergeSyncedModsIntoAgenticConfigAsync(rawModsJson) {
@@ -1481,7 +1585,15 @@ class RemoteSyncHubServer {
         }
         if (method === "POST" && pathname === "/account/bundle") {
           const body = await readJsonBody(req);
-          const extracted = this.accountManager.applyRemoteCredentialBundle(body || {}, { syncClaude: true });
+          const payload = body && typeof body === "object" && !Array.isArray(body) ? { ...body } : {};
+          if (payload.personaMod && typeof payload.personaMod === "object" && !Array.isArray(payload.personaMod)) {
+            const localPm =
+              typeof this.accountManager.getAgenticConfig === "function"
+                ? this.accountManager.getAgenticConfig()?.personaMod
+                : null;
+            payload.personaMod = sanitizeIncomingPersonaMod(payload.personaMod, localPm);
+          }
+          const extracted = this.accountManager.applyRemoteCredentialBundle(payload, { syncClaude: true });
           sendJson(res, 200, { ok: true, ...extracted });
           return;
         }
@@ -2639,6 +2751,11 @@ module.exports = {
   SYNC_STORAGE_EXACT_KEYS,
   SYNCABLE_PATCH_FILES,
   DEBUG_ERROR_MAX_ENTRIES,
+  PENDING_VARIANT_MAX_AGE_MS,
+  isSyncedStorageKey,
+  mergeThreadVariantMaps,
+  filterIncomingPendingVariant,
+  sanitizeIncomingPersonaMod,
   isSyncedStorageKey,
   isValidSyncPatchFilename,
   resolveDefaultPatchDir,

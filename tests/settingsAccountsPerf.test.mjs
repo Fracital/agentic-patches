@@ -621,5 +621,5 @@ test("live.css applies content-visibility, bounded scroll containment, and disab
   assert.match(css, /\.agy-acct-row\s*\{[^}]*contain-intrinsic-size:/s);
   assert.match(css, /\.agy-provider-row\s*\{[^}]*content-visibility:\s*auto;/s);
   assert.match(css, /#agy-settings-accounts-view\s+\.agy-acct-list\s*\{[^}]*overflow-y:\s*visible;[^}]*overscroll-behavior:\s*auto;/s);
-  assert.match(css, /\[role="dialog"\]:has\(#agy-settings-accounts-view:not\(\[hidden\]\)\)\s*\{[^}]*backdrop-filter:\s*none\s*!important;/s);
+  assert.match(css, /\[role="dialog"\]:has\(#agy-settings-accounts-view:not\(\[hidden\]\)\)(?:\s*,\s*[^{]+)*\s*\{[^}]*backdrop-filter:\s*none\s*!important;/s);
 });

@@ -4696,8 +4696,40 @@ class AccountProxyManager {
       if (Object.prototype.hasOwnProperty.call(patchPm, "freebuffTransport")) {
         patchPm.freebuffTransport = freebuffProvider.normalizeFreebuffTransport(patchPm.freebuffTransport);
       }
+      const mergedOrchThreads = {
+        ...(curPm.orchestratorThreadVariants && typeof curPm.orchestratorThreadVariants === "object" && !Array.isArray(curPm.orchestratorThreadVariants)
+          ? curPm.orchestratorThreadVariants
+          : {}),
+      };
+      if (
+        patchPm.orchestratorThreadVariants &&
+        typeof patchPm.orchestratorThreadVariants === "object" &&
+        !Array.isArray(patchPm.orchestratorThreadVariants)
+      ) {
+        for (const [k, v] of Object.entries(patchPm.orchestratorThreadVariants)) {
+          const key = String(k || "").trim().toLowerCase();
+          if (!key) continue;
+          if (v === null || v === undefined) {
+            delete mergedOrchThreads[key];
+          } else if (typeof v === "object") {
+            const prev = mergedOrchThreads[key];
+            const prevTs = Number(prev?.updatedAtMs || 0);
+            const rawNextTs = Number(v.updatedAtMs || 0);
+            if (prev && rawNextTs > 0 && rawNextTs < prevTs) {
+              continue;
+            }
+            const av = String(v.activeVariantId || "").trim();
+            mergedOrchThreads[key] = {
+              activeVariantId: av,
+              thinkingLevel: av ? personaMod.normalizeThinkingLevel(v.thinkingLevel || "") : "",
+              updatedAtMs: rawNextTs || Date.now(),
+            };
+          }
+        }
+      }
       Object.assign(nextPm, patchPm);
       nextPm.threadVariants = personaMod.pruneThreadVariants(mergedThreads, 200);
+      nextPm.orchestratorThreadVariants = personaMod.pruneThreadVariants(mergedOrchThreads, 200);
     }
     delete nextPm.conversationId;
     const next = {
@@ -5161,8 +5193,35 @@ class AccountProxyManager {
             }
           }
         }
+        const mergedOrchThreads = {
+          ...(curPm.orchestratorThreadVariants && typeof curPm.orchestratorThreadVariants === "object" && !Array.isArray(curPm.orchestratorThreadVariants)
+            ? curPm.orchestratorThreadVariants
+            : {}),
+        };
+        if (
+          bundle.personaMod.orchestratorThreadVariants &&
+          typeof bundle.personaMod.orchestratorThreadVariants === "object" &&
+          !Array.isArray(bundle.personaMod.orchestratorThreadVariants)
+        ) {
+          for (const [k, v] of Object.entries(bundle.personaMod.orchestratorThreadVariants)) {
+            const key = String(k || "").trim().toLowerCase();
+            if (!key || !v || typeof v !== "object") continue;
+            const prev = mergedOrchThreads[key];
+            const prevTs = Number(prev?.updatedAtMs || 0);
+            const nextTs = Number(v.updatedAtMs || 0);
+            if (!prev || nextTs >= prevTs) {
+              const av = String(v.activeVariantId || "").trim();
+              mergedOrchThreads[key] = {
+                activeVariantId: av,
+                thinkingLevel: av ? personaMod.normalizeThinkingLevel(v.thinkingLevel || "") : "",
+                updatedAtMs: nextTs,
+              };
+            }
+          }
+        }
         const pmPatch = {
           threadVariants: personaMod.pruneThreadVariants(mergedThreads, 200),
+          orchestratorThreadVariants: personaMod.pruneThreadVariants(mergedOrchThreads, 200),
         };
         if (
           bundle.personaMod.personaBaseModels &&
@@ -5177,8 +5236,17 @@ class AccountProxyManager {
         if (bundle.personaMod.pendingNewThreadVariant && typeof bundle.personaMod.pendingNewThreadVariant === "object") {
           const curPendingTs = Number(curPm.pendingNewThreadVariant?.updatedAtMs || 0);
           const nextPendingTs = Number(bundle.personaMod.pendingNewThreadVariant.updatedAtMs || 0);
-          if (nextPendingTs >= curPendingTs) {
+          const ageMs = Date.now() - nextPendingTs;
+          if (nextPendingTs > 0 && ageMs >= 0 && ageMs <= 120_000 && nextPendingTs >= curPendingTs) {
             pmPatch.pendingNewThreadVariant = bundle.personaMod.pendingNewThreadVariant;
+          }
+        }
+        if (bundle.personaMod.pendingNewThreadOrchestratorVariant && typeof bundle.personaMod.pendingNewThreadOrchestratorVariant === "object") {
+          const curPendingTs = Number(curPm.pendingNewThreadOrchestratorVariant?.updatedAtMs || 0);
+          const nextPendingTs = Number(bundle.personaMod.pendingNewThreadOrchestratorVariant.updatedAtMs || 0);
+          const ageMs = Date.now() - nextPendingTs;
+          if (nextPendingTs > 0 && ageMs >= 0 && ageMs <= 120_000 && nextPendingTs >= curPendingTs) {
+            pmPatch.pendingNewThreadOrchestratorVariant = bundle.personaMod.pendingNewThreadOrchestratorVariant;
           }
         }
         this.saveAgenticConfig({ personaMod: pmPatch });
@@ -8547,7 +8615,9 @@ class AccountProxyManager {
     const authSummary = loginMgr.getAuthSummary(settings.region);
     const pool = loginMgr.listAccounts(settings.region);
     const lastRoute = this.lastRoutes
-      ? (cid && this.lastRoutes.get(cid)) || this.lastRoutes.get("__global__") || null
+      ? cid
+        ? this.lastRoutes.get(cid) || null
+        : this.lastRoutes.get("__global__") || null
       : null;
     return {
       enabled: settings.enabled,
@@ -12404,6 +12474,45 @@ class AccountProxyManager {
               const poolStatus =
                 typeof loginMgr.getPoolStatus === "function" ? loginMgr.getPoolStatus(pSettings.region) : null;
               if (poolStatus && poolStatus.totalPooled > 0) {
+                const pooledAccounts =
+                  typeof loginMgr.listAccounts === "function"
+                    ? (loginMgr.listAccounts(pSettings.region)?.accounts || []).filter((a) => a.inPool !== false)
+                    : [];
+                const allAuthExpired =
+                  poolStatus.reason === "auth_expired" ||
+                  (pooledAccounts.length > 0 &&
+                    pooledAccounts.every((a) => a.inCooldown && a.cooldownReason === "auth_expired"));
+                if (allAuthExpired) {
+                  const errMsg =
+                    "All MiniMax accounts returned HTTP 401 (invalid access token). Re-authenticate in Settings > Accounts.";
+                  const ev = this.recordDebugError({
+                    conversationId,
+                    provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
+                    backend: "minimax",
+                    model: parsedVariant.modelId,
+                    account: "",
+                    statusCode: 401,
+                    code: "MINIMAX_AUTH_EXPIRED",
+                    error: errMsg,
+                    detail: JSON.stringify(poolStatus),
+                    phase: "fatal",
+                    attempt: 0,
+                    retryable: false,
+                  });
+                  res.writeHead(401, {
+                    "Content-Type": "application/json",
+                    ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+                  });
+                  res.end(
+                    JSON.stringify({
+                      error: errMsg,
+                      errorKind: "auth_expired",
+                      errorCode: "MINIMAX_AUTH_EXPIRED",
+                      poolStatus,
+                    })
+                  );
+                  return;
+                }
                 const isExhausted = poolStatus.reason === "quota_exhausted";
                 const rawRetrySec = Math.max(1, Math.ceil((poolStatus.retryAfterMs || 10_000) / 1000));
                 const retryAfterSec = isExhausted ? rawRetrySec : Math.min(15, rawRetrySec);
@@ -12461,6 +12570,7 @@ class AccountProxyManager {
               res.end(JSON.stringify({ error: signInErr }));
               return;
             }
+            let authFailedCount = 0;
             for (let i = 0; i < candidates.length; i += 1) {
               if (res.destroyed || res.writableEnded) return;
               const acct = candidates[i];
@@ -12554,10 +12664,13 @@ class AccountProxyManager {
                   }
                 } catch {}
               }
+              if (result?.statusCode === 401) {
+                authFailedCount += 1;
+              }
               if (result?.retryable && !isLast) {
                 if ((result.statusCode === 429 || result.statusCode === 401) && acct.id && acct.id !== "__legacy_key__") {
                   loginMgr.markAccountCooldown(acct.id, result.retryAfterMs, {
-                    reason: result.errorKind || "",
+                    reason: result.statusCode === 401 ? "auth_expired" : result.errorKind || "",
                     errorCode: result.errorCode || "",
                   });
                 }
@@ -12580,7 +12693,7 @@ class AccountProxyManager {
               if (result?.retryable && isLast && !res.writableEnded && !res.headersSent) {
                 if ((result.statusCode === 429 || result.statusCode === 401) && acct.id && acct.id !== "__legacy_key__") {
                   loginMgr.markAccountCooldown(acct.id, result.retryAfterMs, {
-                    reason: result.errorKind || "",
+                    reason: result.statusCode === 401 ? "auth_expired" : result.errorKind || "",
                     errorCode: result.errorCode || "",
                   });
                 }
@@ -12609,6 +12722,37 @@ class AccountProxyManager {
                       error: errMsg,
                       wafBlocked: true,
                       upstreamStatus: result.statusCode || 405,
+                    })
+                  );
+                } else if (authFailedCount === candidates.length) {
+                  const errMsg =
+                    "All MiniMax accounts returned HTTP 401 (invalid access token). Re-authenticate in Settings > Accounts.";
+                  const ev = this.recordDebugError({
+                    conversationId,
+                    provider: persona && isKaliPersona(persona) ? "kali" : "minimax",
+                    backend: "minimax",
+                    model: parsedVariant.modelId,
+                    account: acct.id || "",
+                    statusCode: 401,
+                    code: "MINIMAX_AUTH_EXPIRED",
+                    error: errMsg,
+                    detail: result.detail || "",
+                    phase: "fatal",
+                    attempt: i + 1,
+                    retryable: false,
+                  });
+                  res.writeHead(401, {
+                    "Content-Type": "application/json",
+                    ...(ev?.id ? { "X-Agy-Debug-Error-Id": ev.id } : {}),
+                  });
+                  res.end(
+                    JSON.stringify({
+                      error: errMsg,
+                      errorKind: "auth_expired",
+                      errorCode: "MINIMAX_AUTH_EXPIRED",
+                      detail: result.detail || "",
+                      authFailedCount,
+                      totalCandidates: candidates.length,
                     })
                   );
                 } else {

@@ -1676,6 +1676,7 @@
           (p.suspended ? 8 : 0)
       );
       mixInt(p.inCooldown ? 1 : 0);
+      mixInt(p.inCooldown ? Math.floor((Number(p.cooldownRemainingSec) || 0) / 30) : 0);
       mixStr(getProfileQuotaLine(p.name) || "");
       mixStr(getProfileRingSig(p.name));
     }
@@ -12359,13 +12360,10 @@ const OPENCODE_LOGO_SVG =
               typeof rawPending.activeVariantId === "string" &&
               rawPending.activeVariantId.trim() &&
               age >= 0 &&
-              age < 10 * 60_000;
-            const promotedVariant = String(
-              cachedPersonaState.activeVariantId || (freshPending ? rawPending.activeVariantId : "") || ""
-            ).trim();
-            const promotedThinking = String(
-              cachedPersonaState.thinkingLevel || (freshPending ? rawPending.thinkingLevel : "") || ""
-            ).trim();
+              age < 120_000;
+            const promotedVariant = freshPending ? rawPending.activeVariantId.trim() : "";
+            const promotedThinking =
+              freshPending && typeof rawPending.thinkingLevel === "string" ? rawPending.thinkingLevel.trim() : "";
             if (promotedVariant) {
               promotedNewThread = true;
               const nextTvMap = {

@@ -12,6 +12,10 @@ const {
   resolveSshControlPath,
   RemoteSyncClient,
   RemoteSyncHubServer,
+  PENDING_VARIANT_MAX_AGE_MS,
+  mergeThreadVariantMaps,
+  filterIncomingPendingVariant,
+  sanitizeIncomingPersonaMod,
 } = require("../patches/antigravity/remoteSyncHub.js");
 
 function makeTmpDir(prefix = "rsh-test-") {
@@ -512,4 +516,75 @@ test("RemoteSyncClient tracks lastRev and sends Last-Event-ID and ?sinceRev= on 
   assert.equal(client.lastRev, 5);
   assert.equal(receivedRequests[1].url, "/sync/events?sinceRev=4");
   assert.equal(receivedRequests[1].lastEventId, "4");
+});
+
+test("mergeThreadVariantMaps preserves empty tombstone with newer or equal updatedAtMs against older peer pin", () => {
+  const local = {
+    "conv-cleared": { activeVariantId: "", thinkingLevel: "", updatedAtMs: 2000 },
+    "conv-tie": { activeVariantId: "", thinkingLevel: "", updatedAtMs: 3000 },
+    "conv-old": { activeVariantId: "minimax:m1", thinkingLevel: "high", updatedAtMs: 1000 },
+  };
+  const incoming = {
+    "CONV-CLEARED": { activeVariantId: "minimax:m1", thinkingLevel: "high", updatedAtMs: 1500 },
+    "conv-tie": { activeVariantId: "claude:sonnet", thinkingLevel: "medium", updatedAtMs: 3000 },
+    "conv-old": { activeVariantId: "", thinkingLevel: "", updatedAtMs: 2500 },
+  };
+
+  const merged = mergeThreadVariantMaps(local, incoming);
+  assert.deepEqual(merged["conv-cleared"], { activeVariantId: "", thinkingLevel: "", updatedAtMs: 2000 });
+  assert.deepEqual(merged["conv-tie"], { activeVariantId: "", thinkingLevel: "", updatedAtMs: 3000 });
+  assert.deepEqual(merged["conv-old"], { activeVariantId: "", thinkingLevel: "", updatedAtMs: 2500 });
+});
+
+test("filterIncomingPendingVariant and sanitizeIncomingPersonaMod drop stale or invalid pending variants", () => {
+  const nowMs = 1_700_000_000_000;
+  const stale = {
+    activeVariantId: "minimax:m1",
+    thinkingLevel: "high",
+    updatedAtMs: nowMs - PENDING_VARIANT_MAX_AGE_MS - 1,
+  };
+  const fresh = {
+    activeVariantId: "minimax:m2",
+    thinkingLevel: "low",
+    updatedAtMs: nowMs - 5_000,
+  };
+
+  assert.equal(filterIncomingPendingVariant(stale, null, { nowMs }), null);
+  assert.equal(filterIncomingPendingVariant({ activeVariantId: "minimax:m1" }, null, { nowMs }), null);
+  assert.equal(
+    filterIncomingPendingVariant({ activeVariantId: "minimax:m1", updatedAtMs: "bad" }, null, { nowMs }),
+    null
+  );
+  assert.deepEqual(filterIncomingPendingVariant(fresh, null, { nowMs }), fresh);
+
+  const sanitized = sanitizeIncomingPersonaMod(
+    {
+      threadVariants: {
+        "conv-1": { activeVariantId: "minimax:m1", thinkingLevel: "high", updatedAtMs: 1000 },
+      },
+      orchestratorThreadVariants: {
+        "conv-2": { activeVariantId: "claude:opus", thinkingLevel: "high", updatedAtMs: 1000 },
+      },
+      pendingNewThreadVariant: stale,
+      pendingNewThreadOrchestratorVariant: stale,
+    },
+    {
+      threadVariants: {
+        "conv-1": { activeVariantId: "", thinkingLevel: "", updatedAtMs: 2000 },
+      },
+      orchestratorThreadVariants: {
+        "conv-2": { activeVariantId: "", thinkingLevel: "", updatedAtMs: 2000 },
+      },
+    },
+    { nowMs }
+  );
+
+  assert.deepEqual(sanitized.threadVariants["conv-1"], { activeVariantId: "", thinkingLevel: "", updatedAtMs: 2000 });
+  assert.deepEqual(sanitized.orchestratorThreadVariants["conv-2"], {
+    activeVariantId: "",
+    thinkingLevel: "",
+    updatedAtMs: 2000,
+  });
+  assert.equal(sanitized.pendingNewThreadVariant, null);
+  assert.equal(sanitized.pendingNewThreadOrchestratorVariant, null);
 });

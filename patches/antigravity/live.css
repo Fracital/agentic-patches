@@ -717,7 +717,7 @@ body[data-theme="dark"] {
   box-sizing: border-box;
   overflow-y: auto !important;
   overflow-x: hidden;
-  overscroll-behavior: contain;
+  overscroll-behavior: auto;
   contain: layout style;
   padding: 20px 24px 24px;
 }
