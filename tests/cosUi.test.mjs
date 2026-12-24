@@ -242,3 +242,38 @@ test("cosUi renders all 7 COS sections and handles config/plugin toggles cleanly
   const capCall = calls.filter((c) => c.method === "POST" && c.url.endsWith("/_agy/cos/config"))[1];
   assert.deepEqual(capCall.body, { capabilities: { deleteFile: true } });
 });
+
+test("cosUi falls back from dead discovered proxy port to http://127.0.0.1:29413", async () => {
+  const attempted = [];
+  const fetchImpl = async (url) => {
+    attempted.push(url);
+    if (url.startsWith("http://127.0.0.1:36493")) {
+      throw new TypeError("Failed to fetch");
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        running: true,
+        pid: 1234,
+        port: 33373,
+        config: { roots: [] },
+        plugins: [],
+        sessions: [],
+      }),
+    };
+  };
+  const { window, document } = createSyntheticEnv(fetchImpl);
+  window.__agyPersonaProxyBase = "http://127.0.0.1:36493";
+
+  const container = document.createElement("div");
+  window.__agyCosUi.renderInto(container);
+  await window.__agyCosUi.refresh();
+
+  assert.equal(attempted[0], "http://127.0.0.1:36493/_agy/cos/status");
+  assert.equal(attempted[1], "http://127.0.0.1:29413/_agy/cos/status");
+  const subtitle = container.querySelector(".agy-cos-subtitle");
+  assert.ok(subtitle);
+  assert.match(subtitle.textContent, /127\.0\.0\.1:29413/);
+});

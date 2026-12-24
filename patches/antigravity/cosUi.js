@@ -218,7 +218,7 @@
     style.textContent = [
       `#${VIEW_ID} { padding: 20px 24px 36px; overflow-y: auto; max-height: 100%; box-sizing: border-box; color: var(--agy-theme-fg, var(--agy-m3-text, #e8eaed)); font-family: inherit; }`,
       `.agy-cos-root { display: flex; flex-direction: column; gap: 16px; max-width: 900px; }`,
-      `.agy-cos-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }`,
+      `.agy-cos-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-right: 38px; }`,
       `.agy-cos-title { font-size: 20px; font-weight: 600; margin: 0; }`,
       `.agy-cos-subtitle { font-size: 12px; color: var(--agy-m3-text-muted, #9aa0a6); margin: 4px 0 0; }`,
       `.agy-cos-feedback { font-size: 12px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--agy-m3-border, rgba(232,234,237,0.16)); background: var(--agy-m3-surface-subtle, #18191c); }`,
@@ -258,6 +258,7 @@
     let feedbackText = "";
     let feedbackKind = "info";
     let loading = false;
+    let lastWorkingProxyBase = "";
     let state = {
       running: false,
       pid: null,
@@ -266,6 +267,22 @@
       plugins: [],
       sessions: [],
     };
+
+    function getProxyBaseCandidates() {
+      const seen = new Set();
+      const out = [];
+      for (const raw of [lastWorkingProxyBase, resolveProxyBase(), DEFAULT_PROXY_BASE]) {
+        const clean = String(raw || "").trim().replace(/\/+$/, "");
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+      }
+      return out;
+    }
+
+    function getDisplayProxyBase() {
+      return lastWorkingProxyBase || resolveProxyBase() || DEFAULT_PROXY_BASE;
+    }
 
     function getFetch() {
       if (typeof fetch === "function") return fetch;
@@ -280,24 +297,42 @@
       if (!fn) {
         throw new Error("fetch is unavailable");
       }
-      const url = `${resolveProxyBase()}${apiPath}`;
+      const candidates = getProxyBaseCandidates();
       const opts = { method };
       if (body !== undefined) {
         opts.headers = { "Content-Type": "application/json" };
         opts.body = JSON.stringify(body);
       }
-      const res = await fn(url, opts);
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
+      let lastErr = null;
+      for (let i = 0; i < candidates.length; i += 1) {
+        const base = candidates[i];
+        const url = `${base}${apiPath}`;
+        let res = null;
+        try {
+          res = await fn(url, opts);
+        } catch (err) {
+          lastErr = err;
+          if (i < candidates.length - 1) continue;
+          throw err;
+        }
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {
+          data = null;
+        }
+        if (res && res.status === 404 && i < candidates.length - 1) {
+          lastErr = new Error(`HTTP 404 from ${base}`);
+          continue;
+        }
+        if (!res || res.ok === false) {
+          const msg = (data && (data.error || data.message)) || `HTTP ${res?.status || "error"}`;
+          throw new Error(String(msg));
+        }
+        lastWorkingProxyBase = base;
+        return data || {};
       }
-      if (!res || res.ok === false) {
-        const msg = (data && (data.error || data.message)) || `HTTP ${res?.status || "error"}`;
-        throw new Error(String(msg));
-      }
-      return data || {};
+      throw lastErr || new Error("Failed to reach COS bridge");
     }
 
     function setFeedback(text, kind) {
@@ -1152,7 +1187,7 @@
           doc,
           "p",
           "agy-cos-subtitle",
-          `Bridge endpoint: ${resolveProxyBase()}/_agy/cos/*`
+          `Bridge endpoint: ${getDisplayProxyBase()}/_agy/cos/*`
         )
       );
       header.appendChild(titleBox);

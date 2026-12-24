@@ -1140,16 +1140,29 @@ async function runCosWatchdogSweep(opts = {}) {
       if (prev.count >= watchdogState.maxNudges) continue;
       if (prev.lastNudgedAt > 0 && now - prev.lastNudgedAt < watchdogState.cooldownMs) continue;
 
-      await cosControlRequest(
-        "POST",
-        "/v1/inputs",
-        {
-          id: crypto.randomUUID(),
-          sessionId: sid,
-          text: String(opts.resumeText || DEFAULT_WATCHDOG_RESUME_TEXT),
-        },
-        opts
-      );
+      try {
+        await cosControlRequest(
+          "POST",
+          "/v1/inputs",
+          {
+            id: crypto.randomUUID(),
+            sessionId: sid,
+            text: String(opts.resumeText || DEFAULT_WATCHDOG_RESUME_TEXT),
+          },
+          opts
+        );
+      } catch (postErr) {
+        const msg = String(postErr?.message || postErr);
+        if (postErr?.statusCode === 409 || /session_not_controllable|the chat is answering/i.test(msg)) {
+          watchdogState.sessionsById.set(sid, {
+            lastNudgedTurnMarker: marker,
+            lastNudgedAt: now,
+            count: prev.count,
+          });
+          continue;
+        }
+        throw postErr;
+      }
       const nextEntry = {
         lastNudgedTurnMarker: marker,
         lastNudgedAt: now,
