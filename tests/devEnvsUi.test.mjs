@@ -341,6 +341,7 @@ test("live.js and live.css wire Dev Envs footer trigger, modal, actions, and cle
     "refreshOpenSshDropdownSections(",
     "enhanceEnvironmentPickerMenu(",
     "data-agy-vibeos-env-item",
+    '[data-testid="location-cloud"]',
     "enhanceOpenSshDropdown(",
     "Dev Envs",
     "Copy SSH",
@@ -654,12 +655,12 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
 
   const root = new FakeHTMLElement("BODY");
   const menu = new FakeHTMLElement("DIV", { role: "menu" });
-  const localItem = new FakeHTMLElement("DIV", { role: "menuitem" });
-  localItem.textContent = "This Computer\nRuns on this machine";
-  const remoteItem = new FakeHTMLElement("DIV", { role: "menuitem" });
-  remoteItem.textContent = "Remote\nRuns in a cloud environment";
+  const localItem = new FakeHTMLElement("DIV", { role: "menuitem", "data-testid": "location-local" });
+  localItem.textContent = "devbox\nRuns on devbox";
+  const remoteItem = new FakeHTMLElement("DIV", { role: "menuitem", "data-testid": "location-cloud" });
+  remoteItem.textContent = "Remote";
   const separator = new FakeHTMLElement("DIV", { role: "separator" });
-  const sshItem = new FakeHTMLElement("DIV", { role: "menuitem" });
+  const sshItem = new FakeHTMLElement("DIV", { role: "menuitem", "data-testid": "project-selector-ssh-host-trigger" });
   sshItem.textContent = "SSH Host";
   menu.appendChild(localItem);
   menu.appendChild(remoteItem);
@@ -669,6 +670,7 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
 
   let modalOpened = 0;
   let escapeDispatched = 0;
+  const scheduled = [];
   const enhanceEnvSrc = extractFunction(LIVE_SRC, "enhanceEnvironmentPickerMenu");
   const enhanceSshSrc = extractFunction(LIVE_SRC, "enhanceOpenSshDropdown");
   const refreshSrc = extractFunction(LIVE_SRC, "refreshOpenSshDropdownSections");
@@ -689,7 +691,10 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
       },
     },
     window: { open: () => {} },
-    setTimeout: () => 1,
+    setTimeout: (fn) => {
+      scheduled.push(fn);
+      return scheduled.length;
+    },
     DEV_ENVS_MODAL_BACKDROP_ID: "agy-dev-envs-backdrop",
     MENU_ID: "agy-account-menu",
     devEnvsInitialFetchStarted: true,
@@ -720,6 +725,7 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
   assert.equal(menu.children[1], remoteItem);
   const vibeosRow = menu.children[2];
   assert.equal(vibeosRow.getAttribute("data-agy-vibeos-env-item"), "1");
+  assert.equal(vibeosRow.getAttribute("role"), "button");
   assert.equal(menu.children[3], separator);
   assert.equal(menu.children[4], sshItem);
   assert.equal(vibeosRow.querySelector(".agy-env-picker-vibeos-title").textContent, "vibeOS");
@@ -741,7 +747,7 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
     "Runs in a vibeOS / holyWisp env"
   );
 
-  // Clicking the vibeOS row dispatches Escape and opens the Dev Envs modal once.
+  // Clicking the vibeOS row dispatches Escape and defers opening the Dev Envs modal via setTimeout(..., 0).
   let prevented = false;
   let stopped = false;
   vibeosRow.dispatchEvent({
@@ -756,5 +762,8 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
   assert.equal(prevented, true);
   assert.equal(stopped, true);
   assert.equal(escapeDispatched, 1);
+  assert.equal(modalOpened, 0, "modal open should be deferred past Escape dispatch");
+  assert.equal(scheduled.length, 1);
+  scheduled[0]();
   assert.equal(modalOpened, 1);
 });
