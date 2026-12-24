@@ -1163,6 +1163,11 @@ function getWireProfile(profileId, opts = {}) {
       : md5Hex(`mavis:${sessionSeed}`).slice(0, 16);
   const accessToken = typeof opts.accessToken === "string" ? opts.accessToken.trim() : "";
   const apiKey = typeof opts.apiKey === "string" ? opts.apiKey.trim() : "";
+  const turnId =
+    typeof opts.turnId === "string" && opts.turnId.trim()
+      ? opts.turnId.trim()
+      : crypto.randomUUID();
+  const turnPhase = typeof opts.turnPhase === "string" ? opts.turnPhase.trim() : "";
   const headers = {
     "Content-Type": "application/json",
     Accept: isStream ? "text/event-stream" : "application/json",
@@ -1175,6 +1180,10 @@ function getWireProfile(profileId, opts = {}) {
     headers["X-Mavis-Session-Id"] = sessionId;
     headers["X-Mavis-Agent-Id"] = "main";
     headers["X-Mavis-Timezone-Offset"] = String(new Date().getTimezoneOffset() * -60);
+    headers["X-Mavis-Turn-Id"] = turnId;
+    if (turnPhase === "initial" || turnPhase === "iteration" || turnPhase === "compaction") {
+      headers["X-Mavis-Turn-Phase"] = turnPhase;
+    }
   } else if (apiKey) {
     headers.Authorization = `Bearer ${apiKey}`;
   }
@@ -1183,6 +1192,7 @@ function getWireProfile(profileId, opts = {}) {
     url: opts.url || "https://agent.minimax.io/mavis/api/v1/llm/v1/messages",
     headers,
     sessionId,
+    turnId,
   };
 }
 

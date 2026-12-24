@@ -2137,7 +2137,7 @@ const REGION_ENDPOINTS = {
     deviceAuthorizationEndpoint: "https://account.minimax.cn/oauth2/device/code",
     tokenEndpoint: "https://account.minimax.cn/oauth2/token",
     revocationEndpoint: "https://account.minimax.cn/oauth2/revoke",
-    managedMessagesUrl: "https://agent.minimax.cn/mavis/api/v1/llm/v1/messages",
+    managedMessagesUrl: "https://agent.minimaxi.com/mavis/api/v1/llm/v1/messages",
     apiBaseUrl: "https://api.minimaxi.com/v1",
   },
 };
@@ -6402,15 +6402,21 @@ async function handleMinimaxProxyRequest({
     getDefaultThinkingLevel(persona, resolvedModelId);
   if (authMode === "oauth" && accessToken) {
     protocol = "anthropic";
+    const target = getGeminiRequestTarget(reqObj);
+    const hasPriorAssistantTurn =
+      Boolean(target && Array.isArray(target.contents)) &&
+      target.contents.some((c) => c && (c.role === "model" || c.role === "assistant"));
+    const turnPhase = hasPriorAssistantTurn ? "iteration" : "initial";
     const profile = toolCompat.getWireProfile("minimax-code", {
       isStream,
       accessToken,
       conversationId,
       sessionId,
+      turnId: crypto.randomUUID(),
+      turnPhase,
       url: endpoints.managedMessagesUrl,
     });
     upstreamUrl = profile.url;
-    const target = getGeminiRequestTarget(reqObj);
     if (target && Array.isArray(target.contents)) {
       target.contents = toolCompat.stripCrossProviderSignatures(target.contents);
     }
