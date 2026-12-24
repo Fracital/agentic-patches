@@ -200,7 +200,9 @@ function clampSwarmFanoutParts(parts, opts = null) {
     const toolName = fc && fc.name ? String(fc.name).replace(/^[^:]+:/, "").trim().toLowerCase() : "";
     const args = fc && fc.args && typeof fc.args === "object" && !Array.isArray(fc.args) ? fc.args : null;
     const action = args ? String(args.action || "").trim().toLowerCase() : "";
-    if (toolName !== "swarm" || action !== "add") {
+    const isSwarmAdd = toolName === "swarm" && action === "add";
+    const isSubagentSpawn = toolName === "invoke_subagent";
+    if (!isSwarmAdd && !isSubagentSpawn) {
       out.push(part);
       continue;
     }
@@ -208,6 +210,12 @@ function clampSwarmFanoutParts(parts, opts = null) {
     if (budget.remaining <= 0) {
       budget.dropped = (budget.dropped || 0) + 1;
       changed = true;
+      continue;
+    }
+
+    if (isSubagentSpawn) {
+      budget.remaining = Math.max(0, budget.remaining - 1);
+      out.push(part);
       continue;
     }
 

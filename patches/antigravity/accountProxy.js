@@ -9096,7 +9096,7 @@ class AccountProxyManager {
       (!contentEnc || contentEnc === "identity");
     if (shouldClampSwarm && !attempt.stream && attempt.initialRawBuffer && attempt.initialRawBuffer.length > 0) {
       const rawText = attempt.initialRawBuffer.toString("utf8");
-      if (rawText.includes("swarm")) {
+      if (hasFanoutToolText(rawText)) {
         const clamped = clampSwarmFanoutInGeminiText(rawText, { maxFanout: this.getSwarmMaxFanout() });
         if (clamped !== rawText) {
           const outBuf = Buffer.from(clamped, "utf8");
@@ -9240,7 +9240,7 @@ class AccountProxyManager {
         const rawBuf = chunks.length === 0 ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
         const rawText = rawBuf.toString("utf8");
         let outBuf = rawBuf;
-        if (rawText.includes("swarm")) {
+        if (hasFanoutToolText(rawText)) {
           const clamped = clampSwarmFanoutInGeminiText(rawText, { maxFanout: this.getSwarmMaxFanout() });
           if (clamped !== rawText) {
             outBuf = Buffer.from(clamped, "utf8");
@@ -10526,7 +10526,7 @@ class AccountProxyManager {
     if (contentType.includes("application/json") && typeof resp.rawBody === "string") {
       const withMeta = modelFallback.attachFallbackMetadataToEnvelope(resp.rawBody, outcome);
       const clampedMeta =
-        statusCode >= 200 && statusCode < 300 && withMeta.includes("swarm")
+        statusCode >= 200 && statusCode < 300 && hasFanoutToolText(withMeta)
           ? clampSwarmFanoutInGeminiText(withMeta, { maxFanout: this.getSwarmMaxFanout() })
           : withMeta;
       bodyOut = Buffer.from(clampedMeta, "utf8");
@@ -10535,7 +10535,7 @@ class AccountProxyManager {
       mergedHeaders["Content-Length"] = String(bodyOut.length);
     } else if (Buffer.isBuffer(resp.rawBuffer)) {
       const ce = String(mergedHeaders["content-encoding"] || mergedHeaders["Content-Encoding"] || "").trim().toLowerCase();
-      if (statusCode >= 200 && statusCode < 300 && (!ce || ce === "identity") && resp.rawBuffer.includes("swarm")) {
+      if (statusCode >= 200 && statusCode < 300 && (!ce || ce === "identity") && hasFanoutToolText(resp.rawBuffer)) {
         const rawStr = resp.rawBuffer.toString("utf8");
         const clampedStr = clampSwarmFanoutInGeminiText(rawStr, { maxFanout: this.getSwarmMaxFanout() });
         if (clampedStr !== rawStr) {
@@ -10552,7 +10552,7 @@ class AccountProxyManager {
     } else {
       const rawStr = String(resp.rawBody || "");
       const clampedStr =
-        statusCode >= 200 && statusCode < 300 && rawStr.includes("swarm")
+        statusCode >= 200 && statusCode < 300 && hasFanoutToolText(rawStr)
           ? clampSwarmFanoutInGeminiText(rawStr, { maxFanout: this.getSwarmMaxFanout() })
           : rawStr;
       bodyOut = Buffer.from(clampedStr, "utf8");
@@ -17519,6 +17519,13 @@ function parseQuotaResetInfo(headers, bodyText, nowMs = Date.now()) {
   return null;
 }
 
+function hasFanoutToolText(val) {
+  if (!val) return false;
+  if (Buffer.isBuffer(val)) return val.includes("swarm") || val.includes("invoke_subagent");
+  const s = String(val);
+  return s.includes("swarm") || s.includes("invoke_subagent");
+}
+
 function clampSwarmFanoutPartsLocal(parts, opts = null) {
   if (!Array.isArray(parts) || parts.length === 0) return parts;
   const maxFanout = resolveSwarmMaxFanout(opts?.maxFanout);
@@ -17538,7 +17545,9 @@ function clampSwarmFanoutPartsLocal(parts, opts = null) {
     const toolName = fc && fc.name ? String(fc.name).replace(/^[^:]+:/, "").trim().toLowerCase() : "";
     const args = fc && fc.args && typeof fc.args === "object" && !Array.isArray(fc.args) ? fc.args : null;
     const action = args ? String(args.action || "").trim().toLowerCase() : "";
-    if (toolName !== "swarm" || action !== "add") {
+    const isSwarmAdd = toolName === "swarm" && action === "add";
+    const isSubagentSpawn = toolName === "invoke_subagent";
+    if (!isSwarmAdd && !isSubagentSpawn) {
       out.push(part);
       continue;
     }
@@ -17546,6 +17555,12 @@ function clampSwarmFanoutPartsLocal(parts, opts = null) {
     if (budget.remaining <= 0) {
       budget.dropped = (budget.dropped || 0) + 1;
       changed = true;
+      continue;
+    }
+
+    if (isSubagentSpawn) {
+      budget.remaining = Math.max(0, budget.remaining - 1);
+      out.push(part);
       continue;
     }
 
@@ -17622,7 +17637,7 @@ function clampSwarmFanoutInGeminiPayload(obj, opts = null) {
 }
 
 function clampSwarmFanoutInGeminiText(rawText, opts = null) {
-  if (typeof rawText !== "string" || !rawText.includes("swarm")) return rawText;
+  if (typeof rawText !== "string" || !hasFanoutToolText(rawText)) return rawText;
   const maxFanout = resolveSwarmMaxFanout(opts?.maxFanout);
   const budget = opts?.budget || { remaining: maxFanout, maxFanout, clamped: 0, dropped: 0 };
   try {
@@ -17637,7 +17652,7 @@ function clampSwarmFanoutInGeminiText(rawText, opts = null) {
   const lines = rawText.split(/\r?\n/);
   const out = lines.map((line) => {
     const trimmed = line.trim();
-    if (!trimmed.startsWith("data:") || !trimmed.includes("swarm")) return line;
+    if (!trimmed.startsWith("data:") || !hasFanoutToolText(trimmed)) return line;
     const data = trimmed.slice(5).trim();
     if (!data || data === "[DONE]") return line;
     try {
@@ -17660,7 +17675,7 @@ function createSseSwarmClampProcessor(opts = null) {
 
   const transformLine = (line) => {
     const trimmed = line.trim();
-    if (!trimmed.startsWith("data:") || !trimmed.includes("swarm")) {
+    if (!trimmed.startsWith("data:") || !hasFanoutToolText(trimmed)) {
       return line;
     }
     const data = trimmed.slice(5).trim();
@@ -17844,7 +17859,7 @@ function wrapResWithSwarmFanoutClamp(realRes, maxFanout) {
       jsonChunks.length === 0 ? Buffer.alloc(0) : jsonChunks.length === 1 ? jsonChunks[0] : Buffer.concat(jsonChunks);
     const rawText = rawBuf.toString("utf8");
     let outBuf = rawBuf;
-    if (rawText.includes("swarm")) {
+    if (hasFanoutToolText(rawText)) {
       const clamped = clampSwarmFanoutInGeminiText(rawText, { maxFanout: resolvedLimit });
       if (clamped !== rawText) {
         outBuf = Buffer.from(clamped, "utf8");
