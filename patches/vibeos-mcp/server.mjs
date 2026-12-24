@@ -1710,6 +1710,7 @@ const MCP_INSTRUCTIONS = [
   "Use hw_env_* tools (or isolated: true / env_id on vibeos_bash) for isolated holyWisp dev environments.",
   "Pass label: '<project>' to vibeos_quick_open so each project gets its own VM session and lease.",
   "Use vibeos_batch to execute up to 1000 sequential or parallel tool calls in a single MCP round-trip (pass top-level project so every sub-call inherits it without collisions).",
+  "To open chatgpt.com in vibeBrowser and start a new session using vida's persistent signed-in profile, call stomp_open(id='chatgpt', url='https://chatgpt.com/', userDataDir='/home/dev/.local/state/stomp-mcp/profiles/chatgpt', headful=true) and drive it with stomp_click, stomp_type, stomp_key, and stomp_screenshot.",
   "Never invoke npm; use vibeos_estrogen, vibeos_publish(target='npm'), node, cargo, holywisp, or vibebox directly.",
 ].join(" ");
 
