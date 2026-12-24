@@ -55,8 +55,8 @@ const DEFAULT_LIST_TOOLS_TIMEOUT_MS = 5000;
 const DEFAULT_FEDERATED_UPSTREAMS = [
   {
     name: "holywisp",
-    command: "/home/dev/.local/bin/holywisp-mcp",
-    args: [],
+    command: "/home/dev/.local/bin/holywisp",
+    args: ["mcp"],
   },
   {
     name: "stomp",
@@ -884,6 +884,61 @@ export const SESSION_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    name: "vibeos_git_commit",
+    description:
+      "Stage files and create an SSH-signed git commit as master (David Reed, ~/.ssh/id_projects_rsa). Refuses em/en dashes and AI attribution trailers.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "Optional project name." },
+        repo_path: { type: "string", description: "Optional explicit repo path. Overrides project." },
+        message: { type: "string", description: "Commit message (plain ASCII, no AI attribution)." },
+        files: { type: "array", items: { type: "string" }, description: "Optional explicit file paths to git add." },
+        all_tracked: { type: "boolean", description: "When true (and files omitted), run git add -u." },
+        sign: { type: "boolean", description: "SSH-sign commit with ~/.ssh/id_projects_rsa. Default true." },
+      },
+      required: ["message"],
+    },
+  },
+  {
+    name: "vibeos_git_push",
+    description:
+      "Push commits or tags as e9x using master's SSH/gh credentials. Refuses github2/jail-github2 remotes and raw --force.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "Optional project name." },
+        repo_path: { type: "string", description: "Optional explicit repo path. Overrides project." },
+        remote: { type: "string", description: "Remote name. Default origin." },
+        branch: { type: "string", description: "Optional branch or refspec to push." },
+        tags: { type: "boolean", description: "Push tags (--tags)." },
+        set_upstream: { type: "boolean", description: "Pass --set-upstream (-u)." },
+        force_with_lease: { type: "boolean", description: "Pass --force-with-lease." },
+        dry_run: { type: "boolean", description: "Pass --dry-run to verify without mutating remote." },
+      },
+    },
+  },
+  {
+    name: "vibeos_publish",
+    description:
+      "Publish packages, GitHub releases, Cloudflare Pages, or pm.eli.gift deployments using master's credentials. Never invokes npm.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: { type: "string", description: "One of: npm, gh-release, pages, pm-deploy." },
+        project: { type: "string", description: "Optional project name." },
+        repo_path: { type: "string", description: "Optional explicit repo path. Overrides project." },
+        tag: { type: "string", description: "Release tag for gh-release." },
+        title: { type: "string", description: "Release title for gh-release." },
+        notes: { type: "string", description: "Release notes for gh-release." },
+        files: { type: "array", items: { type: "string" }, description: "Release asset files for gh-release." },
+        dry_run: { type: "boolean", description: "Run dry-run / draft mode where supported." },
+        args: { type: "array", items: { type: "string" }, description: "Optional extra CLI arguments." },
+      },
+      required: ["target"],
+    },
+  },
 ];
 
 /**
@@ -1338,6 +1393,117 @@ export async function callSessionTool(name, args = {}) {
       }
       throw new Error(`unsupported ci-firehose action: ${action} (allowed: status, tail)`);
     }
+    case "vibeos_git_commit": {
+      const message = requireString(a.message, "message");
+      if (/[\u2013\u2014]/.test(message)) {
+        throw new Error("commit message must not contain em or en dashes");
+      }
+      if (/(co-authored-by:|generated with)/i.test(message)) {
+        throw new Error("commit message must not contain AI attribution trailers");
+      }
+      const rawRepo = a.repo_path !== undefined && a.repo_path !== null ? String(a.repo_path).trim() : "";
+      const rawProject = a.project !== undefined && a.project !== null ? String(a.project).trim() : "";
+      const repoPath = rawRepo
+        ? resolveAllowedPath(rawRepo, FS_WRITE_ROOTS, { allowSecret: true })
+        : resolveProjectPath(requireString(rawProject, "project or repo_path"));
+      if (Array.isArray(a.files) && a.files.length > 0) {
+        const addRes = await runExecFile("git", ["-C", repoPath, "add", "--", ...a.files.map(String)], { timeoutMs: 30000 });
+        if (!addRes.ok) {
+          throw new Error(`git add failed: ${addRes.stderr || addRes.stdout}`);
+        }
+      } else if (a.all_tracked === true) {
+        const addRes = await runExecFile("git", ["-C", repoPath, "add", "-u"], { timeoutMs: 30000 });
+        if (!addRes.ok) {
+          throw new Error(`git add -u failed: ${addRes.stderr || addRes.stdout}`);
+        }
+      }
+      const sign = a.sign !== false;
+      const commitArgs = ["-C", repoPath];
+      if (sign) {
+        commitArgs.push(
+          "-c", "commit.gpgsign=true",
+          "-c", "gpg.format=ssh",
+          "-c", `user.signingkey=${path.join(os.homedir(), ".ssh", "id_projects_rsa")}`,
+          "commit", "-S", "-m", message
+        );
+      } else {
+        commitArgs.push("-c", "commit.gpgsign=false", "commit", "-m", message);
+      }
+      const res = await runExecFile("git", commitArgs, { timeoutMs: 30000 });
+      let sha = null;
+      let signature = null;
+      if (res.ok) {
+        const shaRes = await runExecFile("git", ["-C", repoPath, "rev-parse", "--short", "HEAD"], { timeoutMs: 10000 });
+        if (shaRes.ok) sha = shaRes.stdout.trim();
+        const sigRes = await runExecFile("git", ["-C", repoPath, "log", "-1", "--pretty=format:%G?"], { timeoutMs: 10000 });
+        if (sigRes.ok) signature = sigRes.stdout.trim();
+      }
+      return { ...res, repo_path: repoPath, signed: sign, sha, signature };
+    }
+    case "vibeos_git_push": {
+      const rawRepo = a.repo_path !== undefined && a.repo_path !== null ? String(a.repo_path).trim() : "";
+      const rawProject = a.project !== undefined && a.project !== null ? String(a.project).trim() : "";
+      const repoPath = rawRepo
+        ? resolveAllowedPath(rawRepo, FS_WRITE_ROOTS, { allowSecret: true })
+        : resolveProjectPath(requireString(rawProject, "project or repo_path"));
+      const remote = String(a.remote || "origin").trim();
+      if (!/^[a-zA-Z0-9._-]+$/.test(remote)) {
+        throw new Error("invalid remote name");
+      }
+      const urlRes = await runExecFile("git", ["-C", repoPath, "remote", "get-url", remote], { timeoutMs: 10000 });
+      if (!urlRes.ok) {
+        throw new Error(`failed to resolve remote ${remote}: ${urlRes.stderr || urlRes.stdout}`);
+      }
+      const remoteUrl = urlRes.stdout.trim();
+      if (/github2|jail-github2/i.test(remoteUrl)) {
+        throw new Error(`refused push to non-e9x remote (${remoteUrl}); switch remote to github.com`);
+      }
+      const pushArgs = ["-C", repoPath, "push"];
+      if (a.set_upstream === true) pushArgs.push("--set-upstream");
+      if (a.tags === true) pushArgs.push("--tags");
+      if (a.force_with_lease === true) pushArgs.push("--force-with-lease");
+      if (a.dry_run === true) pushArgs.push("--dry-run");
+      pushArgs.push(remote);
+      if (a.branch !== undefined && a.branch !== null && String(a.branch).trim()) {
+        pushArgs.push(String(a.branch).trim());
+      }
+      const res = await runExecFile("git", pushArgs, { timeoutMs: 60000 });
+      return { ...res, remote, remote_url: remoteUrl };
+    }
+    case "vibeos_publish": {
+      const target = requireString(a.target, "target").toLowerCase();
+      const rawRepo = a.repo_path !== undefined && a.repo_path !== null ? String(a.repo_path).trim() : "";
+      const rawProject = a.project !== undefined && a.project !== null ? String(a.project).trim() : "";
+      const repoPath = rawRepo
+        ? resolveAllowedPath(rawRepo, FS_WRITE_ROOTS, { allowSecret: true })
+        : (rawProject ? resolveProjectPath(rawProject) : "/home/dev/src/holyWisp");
+      const extraArgs = Array.isArray(a.args) ? a.args.map(String) : [];
+      if (target === "npm") {
+        const cliArgs = ["npm", "publish"];
+        if (a.dry_run === true) cliArgs.push("--dry-run");
+        cliArgs.push(...extraArgs);
+        return runExecFile("/home/dev/.local/bin/holywisp", cliArgs, { cwd: repoPath, timeoutMs: 120000 });
+      }
+      if (target === "gh-release") {
+        const tag = requireString(a.tag, "tag");
+        const ghArgs = ["release", "create", tag];
+        if (a.title) ghArgs.push("--title", String(a.title));
+        if (a.notes) ghArgs.push("--notes", String(a.notes));
+        if (a.dry_run === true) ghArgs.push("--draft");
+        if (Array.isArray(a.files)) {
+          for (const f of a.files) ghArgs.push(String(f));
+        }
+        ghArgs.push(...extraArgs);
+        return runExecFile("gh", ghArgs, { cwd: repoPath, timeoutMs: 120000 });
+      }
+      if (target === "pages") {
+        return runExecFile("/home/dev/.local/bin/holywisp", ["cf", "pages", ...extraArgs], { cwd: repoPath, timeoutMs: 120000 });
+      }
+      if (target === "pm-deploy") {
+        return runExecFile("/home/dev/.local/bin/holywisp", ["pm-deploy", ...extraArgs], { cwd: repoPath, timeoutMs: 120000 });
+      }
+      throw new Error(`unsupported publish target: ${target} (allowed: npm, gh-release, pages, pm-deploy)`);
+    }
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
@@ -1378,11 +1544,12 @@ const PROJECT_REPOS = {
 };
 
 const MCP_INSTRUCTIONS = [
-  "All holyWisp tools operate on devbox and edge as owner vida.",
-  "Always infer project from the active ChatGPT Project or user prompt and pass project (e.g. vibeos, holywisp, infra, powermouse, krunkrust, krunknative, fracital, cloaks-fracital, systemya, website2, agentic-patches, estrogen, estrohelp, kewl, abstract, abstractv2, wisp.baby, holt, poppytroppy, flyinggorilla, stompv1, specifications) on vibeos_bash, vibeos_fs_*, vibeos_git, and vibeos_estrogen calls so concurrent chats target their respective repos without colliding.",
-  "Pass isolated: true or env_id on vibeos_bash when sandbox isolation via holywisp env exec is requested.",
+  "All holyWisp tools operate on devbox and edge as owner vida using her real credentials.",
+  "Always infer project from the active ChatGPT Project or user prompt and pass project (e.g. vibeos, holywisp, infra, powermouse, krunkrust, krunknative, fracital, cloaks-fracital, systemya, website2, agentic-patches, estrogen, estrohelp, kewl, abstract, abstractv2, wisp.baby, holt, poppytroppy, flyinggorilla, stompv1, specifications) on vibeos_bash, vibeos_fs_*, vibeos_git, vibeos_git_commit, vibeos_git_push, vibeos_publish, and vibeos_estrogen calls so concurrent chats target their respective repos without colliding.",
+  "Use vibeos_git_commit for SSH-signed commits as master (David Reed, ~/.ssh/id_projects_rsa; no AI attribution or em/en dashes), vibeos_git_push to push as e9x (refuses github2), and vibeos_publish for npm/gh-release/pages/pm-deploy.",
+  "Use hw_env_* tools (or isolated: true / env_id on vibeos_bash) for isolated holyWisp dev environments.",
   "Pass label: '<project>' to vibeos_quick_open so each project gets its own VM session and lease.",
-  "Never invoke npm; use vibeos_estrogen, node, cargo, holywisp, or vibebox directly.",
+  "Never invoke npm; use vibeos_estrogen, vibeos_publish(target='npm'), node, cargo, holywisp, or vibebox directly.",
 ].join(" ");
 
 function resolveProjectPath(project) {

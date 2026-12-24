@@ -141,7 +141,7 @@ test("vibeos-mcp answers initialize, tools/list and tools/call over MCP", async 
     assert.equal(init.result.protocolVersion, "2024-11-05");
 
     const list = await handleRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.equal(list.result.tools.length, 2 + 24);
+    assert.equal(list.result.tools.length, 2 + 27);
 
     const call = await handleRpcMessage({
       jsonrpc: "2.0",
@@ -212,7 +212,7 @@ test("vibeos-mcp HTTP transport serves the manifest, the MCP endpoint and OAuth"
         body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
       })
     ).json();
-    assert.equal(list.result.tools.length, 2 + 24);
+    assert.equal(list.result.tools.length, 2 + 27);
 
     // The OAuth discovery routes are there.
     const resource = await (await fetch(`${base}/.well-known/oauth-protected-resource`)).json();
@@ -595,6 +595,77 @@ test("vibeos-mcp supports concurrent per-project routing and initialize instruct
     assert.equal(projGit.result.isError, false);
     assert.equal(JSON.parse(projGit.result.content[0].text).ok, true);
   } finally {
+    if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
+    else process.env.VIBEOS_BASE_URL = previousBase;
+    if (previousToken === undefined) delete process.env.VIBEOS_TOKEN;
+    else process.env.VIBEOS_TOKEN = previousToken;
+    await stub.close();
+  }
+});
+
+test("vibeos-mcp git commit signs via SSH, blocks AI attribution, and blocks github2 push", async () => {
+  const stub = await startStubService();
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "vibeos-git-sign-"));
+  const previousBase = process.env.VIBEOS_BASE_URL;
+  const previousToken = process.env.VIBEOS_TOKEN;
+  try {
+    process.env.VIBEOS_BASE_URL = stub.baseUrl;
+    process.env.VIBEOS_TOKEN = "test-token";
+
+    await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "vibeos_bash",
+        arguments: {
+          cwd: tmpRepo,
+          command: "git init -b main && git remote add origin git@github2:e9x/test.git && echo hi > a.txt",
+        },
+      },
+    });
+
+    const badMsg = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "vibeos_git_commit",
+        arguments: { repo_path: tmpRepo, message: "test\n\nCo-Authored-By: Bot <bot@example.com>", files: ["a.txt"] },
+      },
+    });
+    assert.equal(badMsg.result.isError, true);
+    assert.match(badMsg.result.content[0].text, /AI attribution/);
+
+    const goodCommit = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "vibeos_git_commit",
+        arguments: { repo_path: tmpRepo, message: "test signed commit", files: ["a.txt"] },
+      },
+    });
+    assert.equal(goodCommit.result.isError, false);
+    const commitJson = JSON.parse(goodCommit.result.content[0].text);
+    assert.equal(commitJson.ok, true);
+    assert.equal(commitJson.signed, true);
+    assert.ok(commitJson.sha);
+    assert.match(commitJson.signature || "", /^[GU]$/);
+
+    const badPush = await handleRpcMessage({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: {
+        name: "vibeos_git_push",
+        arguments: { repo_path: tmpRepo, remote: "origin", dry_run: true },
+      },
+    });
+    assert.equal(badPush.result.isError, true);
+    assert.match(badPush.result.content[0].text, /non-e9x remote/);
+  } finally {
+    fs.rmSync(tmpRepo, { recursive: true, force: true });
     if (previousBase === undefined) delete process.env.VIBEOS_BASE_URL;
     else process.env.VIBEOS_BASE_URL = previousBase;
     if (previousToken === undefined) delete process.env.VIBEOS_TOKEN;
