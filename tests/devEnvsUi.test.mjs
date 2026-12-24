@@ -340,7 +340,11 @@ test("live.js and live.css wire Dev Envs footer trigger, modal, actions, and cle
     "agy-ssh-dev-envs-up-btn",
     "refreshOpenSshDropdownSections(",
     "enhanceEnvironmentPickerMenu(",
+    "data-agy-vibeos-env-sections",
     "data-agy-vibeos-env-item",
+    "Running Environments",
+    "Profiles",
+    "Manage Environments...",
     '[data-testid="location-cloud"]',
     "enhanceOpenSshDropdown(",
     "Dev Envs",
@@ -368,7 +372,12 @@ test("live.js and live.css wire Dev Envs footer trigger, modal, actions, and cle
   );
 
   for (const cssSelector of [
-    ".agy-env-picker-vibeos-item",
+    ".agy-env-picker-sections",
+    ".agy-env-picker-divider",
+    ".agy-env-picker-section-header",
+    ".agy-env-picker-scroll",
+    ".agy-env-picker-item",
+    ".agy-env-picker-ssh-btn",
     ".agy-ssh-dev-envs-section",
     "#agy-dev-envs-backdrop",
     "#agy-dev-envs-modal",
@@ -377,6 +386,7 @@ test("live.js and live.css wire Dev Envs footer trigger, modal, actions, and cle
   ]) {
     assert.ok(LIVE_CSS.includes(cssSelector), `live.css missing selector: ${cssSelector}`);
   }
+  assert.ok(!LIVE_CSS.includes(".agy-env-picker-vibeos-item"), "live.css should not keep removed vibeos row selector");
   assert.ok(!LIVE_CSS.includes("#agy-env-scope-trigger"), "live.css should not style removed composer pill");
 });
 
@@ -533,7 +543,7 @@ test("enhanceOpenSshDropdown injects Dev Environments section into ssh-machine-s
   assert.ok(menu.querySelector(".agy-ssh-dev-envs-empty"), "refreshed section should reflect updated empty state");
 });
 
-test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and updates live", () => {
+test("enhanceEnvironmentPickerMenu inserts vertical sections after Remote and updates in place", async () => {
   function extractFunction(src, name) {
     const start = src.indexOf(`function ${name}(`);
     assert.ok(start >= 0, `missing function ${name}`);
@@ -552,6 +562,8 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
       this.children = [];
       this.parentElement = null;
       this.className = "";
+      this.type = "";
+      this.title = "";
       this._textContent = "";
       this.innerHTML = "";
       this.listeners = new Map();
@@ -562,6 +574,10 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
       return this._textContent + this.children.map((c) => c.textContent).join("");
     }
     set textContent(v) {
+      for (const child of this.children) {
+        child.parentElement = null;
+        child.isConnected = false;
+      }
       this.children = [];
       this._textContent = String(v ?? "");
     }
@@ -579,12 +595,16 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
       return this.attrs.has(k) ? this.attrs.get(k) : null;
     }
     appendChild(child) {
+      if (child.parentElement) child.remove();
       child.parentElement = this;
+      child.isConnected = true;
       this.children.push(child);
       return child;
     }
     insertBefore(newNode, refNode) {
+      if (newNode.parentElement) newNode.remove();
       newNode.parentElement = this;
+      newNode.isConnected = true;
       if (!refNode) {
         this.children.push(newNode);
         return newNode;
@@ -610,8 +630,25 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
       this.listeners.set(type, list);
     }
     dispatchEvent(ev) {
-      const list = this.listeners.get(ev.type) || [];
-      for (const fn of list) fn(ev);
+      const event = {
+        ...ev,
+        defaultPrevented: false,
+        propagationStopped: false,
+        preventDefault() {
+          this.defaultPrevented = true;
+          ev.preventDefault?.();
+        },
+        stopPropagation() {
+          this.propagationStopped = true;
+          ev.stopPropagation?.();
+        },
+      };
+      const list = this.listeners.get(event.type) || [];
+      for (const fn of list) fn(event);
+      if (!event.propagationStopped && this.parentElement) {
+        this.parentElement.dispatchEvent(event);
+      }
+      return event;
     }
     matches(sel) {
       for (const raw of String(sel).split(",")) {
@@ -659,11 +696,14 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
   localItem.textContent = "devbox\nRuns on devbox";
   const remoteItem = new FakeHTMLElement("DIV", { role: "menuitem", "data-testid": "location-cloud" });
   remoteItem.textContent = "Remote";
+  const staleLegacy = new FakeHTMLElement("DIV", { "data-agy-vibeos-env-item": "1" });
+  staleLegacy.textContent = "vibeOS";
   const separator = new FakeHTMLElement("DIV", { role: "separator" });
   const sshItem = new FakeHTMLElement("DIV", { role: "menuitem", "data-testid": "project-selector-ssh-host-trigger" });
   sshItem.textContent = "SSH Host";
   menu.appendChild(localItem);
   menu.appendChild(remoteItem);
+  menu.appendChild(staleLegacy);
   menu.appendChild(separator);
   menu.appendChild(sshItem);
   root.appendChild(menu);
@@ -671,6 +711,11 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
   let modalOpened = 0;
   let escapeDispatched = 0;
   const scheduled = [];
+  const openedUrls = [];
+  const copied = [];
+  const provisioned = [];
+  let resolveProvision = null;
+
   const enhanceEnvSrc = extractFunction(LIVE_SRC, "enhanceEnvironmentPickerMenu");
   const enhanceSshSrc = extractFunction(LIVE_SRC, "enhanceOpenSshDropdown");
   const refreshSrc = extractFunction(LIVE_SRC, "refreshOpenSshDropdownSections");
@@ -690,7 +735,11 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
         if (ev?.type === "keydown" && ev?.key === "Escape") escapeDispatched += 1;
       },
     },
-    window: { open: () => {} },
+    window: {
+      open: (url, target, features) => {
+        openedUrls.push({ url, target, features });
+      },
+    },
     setTimeout: (fn) => {
       scheduled.push(fn);
       return scheduled.length;
@@ -701,13 +750,36 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
     devEnvsState: {
       loaded: true,
       loading: false,
-      envs: [{ id: "powermouse", sshHost: "hw-env-powermouse", repo: "powermouse" }],
-      profiles: [{ slug: "powermouse" }],
+      envs: [
+        {
+          id: "powermouse",
+          sshHost: "hw-env-powermouse",
+          repo: "powermouse",
+          vibeosUrl: "https://vibeos.fracit.al/env/powermouse",
+        },
+        {
+          id: "infra-1",
+          sshHost: "hw-env-infra-1",
+          repo: "infra",
+        },
+      ],
+      profiles: [
+        { slug: "powermouse", toolchain: "node" },
+        { slug: "vibeos", toolchain: "" },
+      ],
     },
     refreshDevEnvsState: () => Promise.resolve(),
-    copyTextToClipboard: () => Promise.resolve(),
+    copyTextToClipboard: (text) => {
+      copied.push(text);
+      return Promise.resolve(true);
+    },
     destroyDevEnv: () => Promise.resolve(),
-    provisionDevEnv: () => Promise.resolve(),
+    provisionDevEnv: (slug) => {
+      provisioned.push(slug);
+      return new Promise((resolve) => {
+        resolveProvision = resolve;
+      });
+    },
     openDevEnvsModal: () => {
       modalOpened += 1;
     },
@@ -720,50 +792,92 @@ test("enhanceEnvironmentPickerMenu inserts vibeOS immediately after Remote and u
   );
 
   api.enhanceEnvironmentPickerMenu();
-  assert.equal(menu.children.length, 5, "should insert vibeOS row into menu");
+  assert.equal(menu.querySelectorAll('[data-agy-vibeos-env-item="1"]').length, 0, "stale legacy row should be removed");
+  assert.equal(menu.children.length, 5, "should insert single sections container between Remote and separator");
   assert.equal(menu.children[0], localItem);
   assert.equal(menu.children[1], remoteItem);
-  const vibeosRow = menu.children[2];
-  assert.equal(vibeosRow.getAttribute("data-agy-vibeos-env-item"), "1");
-  assert.equal(vibeosRow.getAttribute("role"), "button");
+  const sectionsEl = menu.children[2];
+  assert.equal(sectionsEl.getAttribute("data-agy-vibeos-env-sections"), "1");
+  assert.equal(sectionsEl.getAttribute("data-agy-own"), "1");
+  assert.equal(sectionsEl.className, "agy-env-picker-sections");
   assert.equal(menu.children[3], separator);
   assert.equal(menu.children[4], sshItem);
-  assert.equal(vibeosRow.querySelector(".agy-env-picker-vibeos-title").textContent, "vibeOS");
-  assert.equal(
-    vibeosRow.querySelector(".agy-env-picker-vibeos-subtitle").textContent,
-    "1 active · Runs in a vibeOS / holyWisp env"
-  );
 
-  // Re-running must not duplicate.
+  const headers = sectionsEl.querySelectorAll(".agy-env-picker-section-header").map((el) => el.textContent);
+  assert.deepEqual(headers, ["Running Environments", "Profiles"]);
+  const manageEl = sectionsEl.querySelector('[data-testid="agy-env-picker-manage"]');
+  assert.ok(manageEl, "Manage Environments... item should exist");
+  assert.equal(manageEl.textContent, "Manage Environments...");
+  assert.ok(!sectionsEl.textContent.includes("\u00b7"), "sections must not contain bullet dots");
+  assert.ok(!sectionsEl.textContent.includes("1 active"), "sections must not contain '1 active'");
+
+  // Clicking a running env with URL opens it; clicking its SSH button copies ssh <host> without opening URL.
+  const runningItems = sectionsEl.querySelectorAll('[data-testid="agy-env-picker-running-item"]');
+  assert.equal(runningItems.length, 2);
+  assert.equal(runningItems[0].querySelector(".agy-env-picker-title").textContent, "powermouse");
+  assert.equal(runningItems[0].querySelector(".agy-env-picker-subtitle").textContent, "hw-env-powermouse");
+  const sshBtn = runningItems[0].querySelector('[data-testid="agy-env-picker-ssh-btn"]');
+  assert.ok(sshBtn, "running env with URL should render SSH copy button");
+  assert.equal(sshBtn.type, "button");
+  const sshEv = sshBtn.dispatchEvent({ type: "click" });
+  assert.equal(sshEv.defaultPrevented, true);
+  assert.equal(sshEv.propagationStopped, true);
+  assert.deepEqual(copied, ["ssh hw-env-powermouse"]);
+  assert.equal(sshBtn.textContent, "Copied");
+  assert.equal(openedUrls.length, 0, "clicking SSH button must not open env URL");
+
+  runningItems[0].dispatchEvent({ type: "click" });
+  assert.deepEqual(openedUrls, [
+    {
+      url: "https://vibeos.fracit.al/env/powermouse",
+      target: "_blank",
+      features: "noopener,noreferrer",
+    },
+  ]);
+
+  // Running env without URL copies ssh <host> and shows Copied inline.
+  assert.equal(runningItems[1].querySelector('[data-testid="agy-env-picker-ssh-btn"]'), null);
+  runningItems[1].dispatchEvent({ type: "click" });
+  assert.deepEqual(copied, ["ssh hw-env-powermouse", "ssh hw-env-infra-1"]);
+  assert.equal(runningItems[1].querySelector(".agy-env-picker-subtitle").textContent, "Copied");
+
+  // Profiles sit inside a scrollable wrapper; clicking calls provisionDevEnv(slug) and shows Starting...
+  const scrollWrap = sectionsEl.querySelector(".agy-env-picker-scroll");
+  assert.ok(scrollWrap, "profiles should be wrapped in .agy-env-picker-scroll");
+  const profileItems = scrollWrap.querySelectorAll('[data-testid="agy-env-picker-profile-item"]');
+  assert.equal(profileItems.length, 2);
+  assert.equal(profileItems[0].querySelector(".agy-env-picker-title").textContent, "powermouse");
+  assert.equal(profileItems[0].querySelector(".agy-env-picker-subtitle").textContent, "node");
+  assert.equal(profileItems[1].querySelector(".agy-env-picker-subtitle").textContent, "Start environment");
+
+  profileItems[0].dispatchEvent({ type: "click" });
+  assert.deepEqual(provisioned, ["powermouse"]);
+  assert.equal(profileItems[0].querySelector(".agy-env-picker-subtitle").textContent, "Starting...");
+  resolveProvision();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(profileItems[0].querySelector(".agy-env-picker-subtitle").textContent, "node");
+
+  // Re-running must not duplicate sections.
   api.enhanceEnvironmentPickerMenu();
-  assert.equal(menu.querySelectorAll('[data-agy-vibeos-env-item="1"]').length, 1);
+  assert.equal(menu.querySelectorAll('[data-agy-vibeos-env-sections="1"]').length, 1);
 
-  // Updating envs and calling refreshOpenSshDropdownSections updates subtitle in place.
-  sandbox.devEnvsState.envs = [];
-  api.refreshOpenSshDropdownSections();
-  assert.equal(menu.querySelectorAll('[data-agy-vibeos-env-item="1"]').length, 1);
-  assert.equal(
-    vibeosRow.querySelector(".agy-env-picker-vibeos-subtitle").textContent,
-    "Runs in a vibeOS / holyWisp env"
-  );
-
-  // Clicking the vibeOS row dispatches Escape and defers opening the Dev Envs modal via setTimeout(..., 0).
-  let prevented = false;
-  let stopped = false;
-  vibeosRow.dispatchEvent({
-    type: "click",
-    preventDefault: () => {
-      prevented = true;
-    },
-    stopPropagation: () => {
-      stopped = true;
-    },
-  });
-  assert.equal(prevented, true);
-  assert.equal(stopped, true);
+  // Clicking Manage Environments... dispatches Escape and defers opening the Dev Envs modal.
+  const manageEv = manageEl.dispatchEvent({ type: "click" });
+  assert.equal(manageEv.defaultPrevented, true);
+  assert.equal(manageEv.propagationStopped, true);
   assert.equal(escapeDispatched, 1);
   assert.equal(modalOpened, 0, "modal open should be deferred past Escape dispatch");
-  assert.equal(scheduled.length, 1);
-  scheduled[0]();
+  const modalTimer = scheduled[scheduled.length - 1];
+  modalTimer();
   assert.equal(modalOpened, 1);
+
+  // Updating devEnvsState and calling refreshOpenSshDropdownSections updates the same container in place.
+  sandbox.devEnvsState.envs = [];
+  sandbox.devEnvsState.profiles = [];
+  api.refreshOpenSshDropdownSections();
+  assert.equal(menu.querySelectorAll('[data-agy-vibeos-env-sections="1"]').length, 1);
+  assert.equal(menu.children[2], sectionsEl, "container should be updated in place");
+  const empties = sectionsEl.querySelectorAll(".agy-env-picker-empty").map((el) => el.textContent);
+  assert.deepEqual(empties, ["No running environments", "No profiles"]);
 });

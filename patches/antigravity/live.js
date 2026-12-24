@@ -3783,7 +3783,13 @@
             if (candidates && candidates.length > 0) {
               for (const el of candidates) {
                 if (!(el instanceof HTMLElement)) continue;
-                if (el.getAttribute?.("data-agy-vibeos-env-item") === "1") continue;
+                if (
+                  el.getAttribute?.("data-agy-vibeos-env-item") === "1" ||
+                  el.getAttribute?.("data-agy-vibeos-env-sections") === "1" ||
+                  el.closest?.('[data-agy-vibeos-env-sections="1"]')
+                ) {
+                  continue;
+                }
                 const text = String(el.textContent || "");
                 if (text.includes("Runs in a cloud environment") && !text.includes("Runs on this machine")) {
                   const d = depthOf(el);
@@ -3806,70 +3812,325 @@
         void refreshDevEnvsState({ silent: true });
       }
 
-      const envs = Array.isArray(devEnvsState.envs) ? devEnvsState.envs : [];
-      const envCount = envs.length;
-      const subtitleText =
-        envCount > 0
-          ? `${envCount} active · Runs in a vibeOS / holyWisp env`
-          : "Runs in a vibeOS / holyWisp env";
+      const envs = (Array.isArray(devEnvsState.envs) ? devEnvsState.envs : []).filter((e) =>
+        String(e?.id || "").trim()
+      );
+      const profiles = (Array.isArray(devEnvsState.profiles) ? devEnvsState.profiles : []).filter((p) =>
+        String(p?.slug || p?.name || p?.id || "").trim()
+      );
+      const renderSig = JSON.stringify({
+        loading: Boolean(devEnvsState.loading),
+        envs: envs.map((e) => [
+          String(e?.id || "").trim(),
+          String(e?.sshHost || "").trim(),
+          String(e?.repo || "").trim(),
+          String(e?.vibeosUrl || e?.intUrl || "").trim(),
+        ]),
+        profiles: profiles.map((p) => [
+          String(p?.slug || p?.name || p?.id || "").trim(),
+          String(p?.toolchain || "").trim(),
+        ]),
+      });
+
+      const makeDivider = () => {
+        const div = document.createElement("div");
+        div.setAttribute("role", "separator");
+        div.className = "agy-env-picker-divider h-px bg-border my-1 -mx-1";
+        return div;
+      };
+
+      const makeSectionHeader = (text) => {
+        const hdr = document.createElement("div");
+        hdr.className = "agy-env-picker-section-header text-sm px-2 pb-1 text-muted-foreground font-medium select-none";
+        hdr.textContent = text;
+        return hdr;
+      };
+
+      const makeEmptyRow = (text) => {
+        const empty = document.createElement("div");
+        empty.className = "agy-env-picker-empty";
+        empty.textContent = text;
+        return empty;
+      };
+
+      const makeIcon = (svgMarkup) => {
+        const iconWrap = document.createElement("span");
+        iconWrap.className = "agy-env-picker-icon";
+        iconWrap.setAttribute("aria-hidden", "true");
+        iconWrap.innerHTML = svgMarkup;
+        return iconWrap;
+      };
+
+      const wireInteractiveItem = (el, onActivate) => {
+        for (const evtName of ["pointerdown", "mousedown"]) {
+          el.addEventListener(evtName, (ev) => {
+            try {
+              ev.stopPropagation();
+            } catch {}
+          });
+        }
+        el.addEventListener("click", (ev) => {
+          try {
+            ev.preventDefault();
+            ev.stopPropagation();
+            onActivate(ev);
+          } catch {}
+        });
+        el.addEventListener("keydown", (ev) => {
+          try {
+            if (ev.key === "Enter" || ev.key === " ") {
+              ev.preventDefault();
+              ev.stopPropagation();
+              onActivate(ev);
+            }
+          } catch {}
+        });
+      };
+
+      const LAYERS_SVG =
+        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5L14 4.75L8 8L2 4.75L8 1.5Z"/><path d="M2 8L8 11.25L14 8"/><path d="M2 11.25L8 14.5L14 11.25"/></svg>';
+      const PLUS_SVG =
+        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.25v9.5"/><path d="M3.25 8h9.5"/></svg>';
+      const SLIDERS_SVG =
+        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h7"/><path d="M12.5 4h1"/><circle cx="11" cy="4" r="1.5"/><path d="M2.5 8h1.5"/><path d="M7 8h6.5"/><circle cx="5.5" cy="8" r="1.5"/><path d="M2.5 12h6"/><path d="M11.5 12h2"/><circle cx="10" cy="12" r="1.5"/></svg>';
+      const CHEVRON_SVG =
+        '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>';
 
       for (const anchorEl of anchorEls) {
         const parent = anchorEl.parentElement;
         if (!parent) continue;
 
-        const existing = parent.querySelector?.('[data-agy-vibeos-env-item="1"]');
-        if (existing) {
-          const subEl = existing.querySelector?.(".agy-env-picker-vibeos-subtitle");
-          if (subEl) subEl.textContent = subtitleText;
-          continue;
+        const staleLegacy = parent.querySelectorAll?.('[data-agy-vibeos-env-item="1"]');
+        if (staleLegacy && staleLegacy.length > 0) {
+          for (const legacy of staleLegacy) legacy.remove();
         }
 
-        const vibeosItem = document.createElement("div");
-        vibeosItem.setAttribute("role", "button");
-        vibeosItem.setAttribute("tabindex", "0");
-        vibeosItem.setAttribute("data-agy-vibeos-env-item", "1");
-        vibeosItem.setAttribute("data-agy-own", "1");
-        vibeosItem.setAttribute("data-testid", "agy-env-picker-vibeos");
-        vibeosItem.className = "agy-env-picker-vibeos-item";
+        const existingSections = parent.querySelectorAll?.('[data-agy-vibeos-env-sections="1"]') || [];
+        let container = null;
+        if (existingSections.length > 0) {
+          container = existingSections[0];
+          for (let i = 1; i < existingSections.length; i += 1) {
+            existingSections[i].remove();
+          }
+          if (anchorEl.nextSibling !== container) {
+            parent.insertBefore(container, anchorEl.nextSibling);
+          }
+          // Skip DOM rebuild when state is unchanged to preserve scroll position and inline feedback.
+          if (container.getAttribute?.("data-agy-env-sig") === renderSig) {
+            continue;
+          }
+          container.textContent = "";
+        } else {
+          container = document.createElement("div");
+          container.setAttribute("data-agy-vibeos-env-sections", "1");
+          container.setAttribute("data-agy-own", "1");
+          container.className = "agy-env-picker-sections";
+          parent.insertBefore(container, anchorEl.nextSibling);
+        }
 
-        const iconWrap = document.createElement("span");
-        iconWrap.className = "agy-env-picker-vibeos-icon";
-        iconWrap.setAttribute("aria-hidden", "true");
-        iconWrap.innerHTML =
-          '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5L14 4.75L8 8L2 4.75L8 1.5Z"/><path d="M2 8L8 11.25L14 8"/><path d="M2 11.25L8 14.5L14 11.25"/></svg>';
+        container.setAttribute("data-agy-env-sig", renderSig);
 
-        const body = document.createElement("div");
-        body.className = "agy-env-picker-vibeos-body";
+        // Section 1: Running Environments
+        container.appendChild(makeDivider());
+        container.appendChild(makeSectionHeader("Running Environments"));
 
-        const title = document.createElement("div");
-        title.className = "agy-env-picker-vibeos-title";
-        title.textContent = "vibeOS";
+        if (envs.length === 0) {
+          container.appendChild(makeEmptyRow(devEnvsState.loading ? "Loading..." : "No running environments"));
+        } else {
+          for (const env of envs) {
+            const id = String(env?.id || "").trim();
+            if (!id) continue;
+            const sshHost = String(env?.sshHost || `hw-env-${id}`).trim();
+            const url = String(env?.vibeosUrl || env?.intUrl || "").trim();
+            const subtitleText = String(env?.sshHost || env?.repo || "").trim();
 
-        const subtitle = document.createElement("div");
-        subtitle.className = "agy-env-picker-vibeos-subtitle";
-        subtitle.textContent = subtitleText;
+            const item = document.createElement("div");
+            item.setAttribute("role", "button");
+            item.setAttribute("tabindex", "0");
+            item.setAttribute("data-testid", "agy-env-picker-running-item");
+            item.setAttribute("data-env-id", id);
+            item.className = "agy-overlay-item agy-env-picker-item";
 
-        body.appendChild(title);
-        body.appendChild(subtitle);
+            const body = document.createElement("div");
+            body.className = "agy-env-picker-body";
+
+            const title = document.createElement("div");
+            title.className = "agy-env-picker-title";
+            title.textContent = id;
+            body.appendChild(title);
+
+            const subtitle = document.createElement("div");
+            subtitle.className = "agy-env-picker-subtitle";
+            subtitle.textContent = subtitleText;
+            if (subtitleText) body.appendChild(subtitle);
+
+            item.appendChild(makeIcon(LAYERS_SVG));
+            item.appendChild(body);
+
+            wireInteractiveItem(item, () => {
+              if (url) {
+                window.open?.(url, "_blank", "noopener,noreferrer");
+                return;
+              }
+              void copyTextToClipboard(`ssh ${sshHost}`);
+              if (!subtitle.parentElement) body.appendChild(subtitle);
+              subtitle.textContent = "Copied";
+              setTimeout(() => {
+                try {
+                  if (subtitle.isConnected) {
+                    subtitle.textContent = subtitleText;
+                  }
+                } catch {}
+              }, 1200);
+            });
+
+            if (url) {
+              const sshBtn = document.createElement("button");
+              sshBtn.type = "button";
+              sshBtn.className = "agy-env-picker-ssh-btn";
+              sshBtn.setAttribute("data-testid", "agy-env-picker-ssh-btn");
+              sshBtn.textContent = "SSH";
+              sshBtn.title = `Copy: ssh ${sshHost}`;
+
+              const copySsh = () => {
+                void copyTextToClipboard(`ssh ${sshHost}`);
+                sshBtn.textContent = "Copied";
+                setTimeout(() => {
+                  try {
+                    if (sshBtn.isConnected) sshBtn.textContent = "SSH";
+                  } catch {}
+                }, 1200);
+              };
+
+              for (const evtName of ["pointerdown", "mousedown"]) {
+                sshBtn.addEventListener(evtName, (ev) => {
+                  try {
+                    ev.stopPropagation();
+                  } catch {}
+                });
+              }
+              sshBtn.addEventListener("click", (ev) => {
+                try {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  copySsh();
+                } catch {}
+              });
+              sshBtn.addEventListener("keydown", (ev) => {
+                try {
+                  if (ev.key === "Enter" || ev.key === " ") {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    copySsh();
+                  }
+                } catch {}
+              });
+              item.appendChild(sshBtn);
+            }
+
+            container.appendChild(item);
+          }
+        }
+
+        // Section 2: Profiles
+        container.appendChild(makeDivider());
+        container.appendChild(makeSectionHeader("Profiles"));
+
+        const scrollWrap = document.createElement("div");
+        scrollWrap.className = "agy-env-picker-scroll";
+
+        if (profiles.length === 0) {
+          scrollWrap.appendChild(makeEmptyRow(devEnvsState.loading ? "Loading..." : "No profiles"));
+        } else {
+          for (const p of profiles) {
+            const slug = String(p?.slug || p?.name || p?.id || "").trim();
+            if (!slug) continue;
+            const profileSub = String(p?.toolchain || "").trim() || "Start environment";
+
+            const item = document.createElement("div");
+            item.setAttribute("role", "button");
+            item.setAttribute("tabindex", "0");
+            item.setAttribute("data-testid", "agy-env-picker-profile-item");
+            item.setAttribute("data-profile-slug", slug);
+            item.className = "agy-overlay-item agy-env-picker-item";
+
+            const body = document.createElement("div");
+            body.className = "agy-env-picker-body";
+
+            const title = document.createElement("div");
+            title.className = "agy-env-picker-title";
+            title.textContent = slug;
+
+            const subtitle = document.createElement("div");
+            subtitle.className = "agy-env-picker-subtitle";
+            subtitle.textContent = profileSub;
+
+            body.appendChild(title);
+            body.appendChild(subtitle);
+
+            item.appendChild(makeIcon(PLUS_SVG));
+            item.appendChild(body);
+
+            let starting = false;
+            wireInteractiveItem(item, () => {
+              if (starting) return;
+              starting = true;
+              subtitle.textContent = "Starting...";
+              const finish = () => {
+                starting = false;
+                try {
+                  if (subtitle.isConnected) subtitle.textContent = profileSub;
+                } catch {}
+                try {
+                  refreshOpenSshDropdownSections();
+                } catch {}
+              };
+              let res;
+              try {
+                res = provisionDevEnv(slug);
+              } catch {
+                finish();
+                return;
+              }
+              if (res && typeof res.finally === "function") {
+                res.finally(finish);
+              } else {
+                finish();
+              }
+            });
+
+            scrollWrap.appendChild(item);
+          }
+        }
+        container.appendChild(scrollWrap);
+
+        // Footer action: Manage Environments...
+        container.appendChild(makeDivider());
+
+        const manageItem = document.createElement("div");
+        manageItem.setAttribute("role", "button");
+        manageItem.setAttribute("tabindex", "0");
+        manageItem.setAttribute("data-testid", "agy-env-picker-manage");
+        manageItem.className = "agy-overlay-item agy-env-picker-item agy-env-picker-manage";
+
+        const manageBody = document.createElement("div");
+        manageBody.className = "agy-env-picker-body";
+
+        const manageTitle = document.createElement("div");
+        manageTitle.className = "agy-env-picker-title";
+        manageTitle.textContent = "Manage Environments...";
+        manageBody.appendChild(manageTitle);
 
         const chevron = document.createElement("span");
-        chevron.className = "agy-env-picker-vibeos-chevron";
+        chevron.className = "agy-env-picker-chevron";
         chevron.setAttribute("aria-hidden", "true");
-        chevron.innerHTML =
-          '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>';
+        chevron.innerHTML = CHEVRON_SVG;
 
-        vibeosItem.appendChild(iconWrap);
-        vibeosItem.appendChild(body);
-        vibeosItem.appendChild(chevron);
+        manageItem.appendChild(makeIcon(SLIDERS_SVG));
+        manageItem.appendChild(manageBody);
+        manageItem.appendChild(chevron);
 
-        for (const evtName of ["pointerdown", "mousedown"]) {
-          vibeosItem.addEventListener(evtName, (ev) => {
-            ev.stopPropagation();
-          });
-        }
-        const activate = (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
+        wireInteractiveItem(manageItem, () => {
           try {
             document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
           } catch {}
@@ -3878,15 +4139,9 @@
               openDevEnvsModal();
             } catch {}
           }, 0);
-        };
-        vibeosItem.addEventListener("click", activate);
-        vibeosItem.addEventListener("keydown", (ev) => {
-          if (ev.key === "Enter" || ev.key === " ") {
-            activate(ev);
-          }
         });
 
-        parent.insertBefore(vibeosItem, anchorEl.nextSibling);
+        container.appendChild(manageItem);
       }
     } catch {}
   }

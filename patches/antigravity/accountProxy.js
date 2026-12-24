@@ -1771,6 +1771,47 @@ function clampGeminiMaxOutputTokensInParsedBody(parsed, cap = GEMINI_SAFE_MAX_OU
   return changed;
 }
 
+const BARE_GOAL_CLEAR_RE = /^\/goal(?:\s+(?:clear|stop|cancel|off))?$/i;
+
+function isBareGoalClearRequest(buf) {
+  if (!buf || (Buffer.isBuffer(buf) ? buf.length === 0 : String(buf).length === 0)) return false;
+  let raw = buf;
+  if (Buffer.isBuffer(buf) && buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+    try {
+      raw = zlib.gunzipSync(buf);
+    } catch {
+      return false;
+    }
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw));
+  } catch {
+    return false;
+  }
+  const contents = Array.isArray(parsed?.request?.contents)
+    ? parsed.request.contents
+    : Array.isArray(parsed?.contents)
+      ? parsed.contents
+      : null;
+  if (!contents || contents.length === 0) return false;
+  for (let i = contents.length - 1; i >= 0; i -= 1) {
+    const entry = contents[i];
+    if (!entry || entry.role !== "user" || isFunctionResponseTurn(entry)) continue;
+    if (!Array.isArray(entry.parts)) return false;
+    const combined = entry.parts
+      .filter((p) => p && typeof p.text === "string")
+      .map((p) => p.text)
+      .join("\n")
+      .trim();
+    if (!combined) return false;
+    const reqMatch = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i.exec(combined);
+    const userText = (reqMatch ? reqMatch[1] : combined).trim();
+    return BARE_GOAL_CLEAR_RE.test(userText);
+  }
+  return false;
+}
+
 const INPUT_TOKEN_LIMIT_EXCEEDED_RE =
   /input token count exceeds the maximum number of tokens allowed\s*\((\d+)\)(?:\s*;\s*input token count:\s*(\d+))?/i;
 
@@ -1791,6 +1832,13 @@ function parseInputTokenLimitExceeded(text, fallbackBodyBytes = 0) {
   return { limit, actual };
 }
 
+function hasFunctionCall(entry) {
+  if (!entry || entry.role !== "model" || !Array.isArray(entry.parts) || entry.parts.length === 0) {
+    return false;
+  }
+  return entry.parts.some((p) => p && (p.functionCall || p.function_call));
+}
+
 function isFunctionResponseTurn(entry) {
   if (!entry || entry.role !== "user" || !Array.isArray(entry.parts) || entry.parts.length === 0) {
     return false;
@@ -1802,9 +1850,11 @@ function trimOverLimitGeminiPayload(buf, limitTokens, actualTokens, passIndex = 
   if (!buf || !Number.isFinite(limitTokens) || !Number.isFinite(actualTokens) || limitTokens <= 0 || actualTokens <= limitTokens) {
     return null;
   }
+  const isGzip = Buffer.isBuffer(buf) && buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
   let parsed;
   try {
-    parsed = JSON.parse(Buffer.isBuffer(buf) ? buf.toString("utf8") : String(buf));
+    const jsonBuf = isGzip ? zlib.gunzipSync(buf) : buf;
+    parsed = JSON.parse(Buffer.isBuffer(jsonBuf) ? jsonBuf.toString("utf8") : String(jsonBuf));
   } catch {
     return null;
   }
@@ -1819,15 +1869,19 @@ function trimOverLimitGeminiPayload(buf, limitTokens, actualTokens, passIndex = 
   const contents = targetParent.contents;
   if (!contents.length) return null;
 
-  // Group contents into atomic turns so model(functionCall) and following user(functionResponse) stay together.
-  const groups = [];
-  for (const entry of contents) {
-    if (groups.length === 0) {
-      groups.push([entry]);
-    } else if (entry?.role === "user" && !isFunctionResponseTurn(entry)) {
-      groups.push([entry]);
+  // Group each model(functionCall) with its following user(functionResponse) turn(s); standalone turns stay separate.
+  const units = [];
+  for (let i = 0; i < contents.length; i += 1) {
+    const entry = contents[i];
+    if (hasFunctionCall(entry)) {
+      const unit = [entry];
+      while (i + 1 < contents.length && isFunctionResponseTurn(contents[i + 1])) {
+        i += 1;
+        unit.push(contents[i]);
+      }
+      units.push(unit);
     } else {
-      groups[groups.length - 1].push(entry);
+      units.push([entry]);
     }
   }
 
@@ -1836,45 +1890,51 @@ function trimOverLimitGeminiPayload(buf, limitTokens, actualTokens, passIndex = 
     totalBytes += Buffer.byteLength(JSON.stringify(entry), "utf8");
   }
   const baseRatio = limitTokens / actualTokens;
-  const safety = passIndex === 0 ? 0.78 : 0.6;
-  const targetRatio = Math.max(0.35, Math.min(0.78, baseRatio * safety));
+  const targetRatio =
+    passIndex === 0
+      ? Math.max(0.25, Math.min(0.75, baseRatio * 0.78))
+      : passIndex === 1
+        ? Math.max(0.15, Math.min(0.55, baseRatio * 0.55))
+        : Math.max(0.08, Math.min(0.35, baseRatio * 0.35));
   const bytesToDrop = Math.max(1, Math.ceil(totalBytes * (1 - targetRatio)));
 
-  // Pass A: drop oldest middle atomic groups, keeping group 0 (when >=3 groups) and always the final group.
+  // Pass A: drop fine-grained atomic units strictly from index 0, always keeping the final unit.
   let droppedBytes = 0;
   let droppedTurns = 0;
-  const dropStart = groups.length >= 3 ? 1 : 0;
-  let dropEnd = dropStart;
-  const maxDropEnd = Math.max(dropStart, groups.length - 1);
+  let dropEnd = 0;
+  const maxDropEnd = Math.max(0, units.length - 1);
   while (droppedBytes < bytesToDrop && dropEnd < maxDropEnd) {
-    const grp = groups[dropEnd];
-    let grpBytes = 0;
-    for (const e of grp) grpBytes += Buffer.byteLength(JSON.stringify(e), "utf8");
-    droppedBytes += grpBytes;
-    droppedTurns += grp.length;
+    const unit = units[dropEnd];
+    let unitBytes = 0;
+    for (const e of unit) unitBytes += Buffer.byteLength(JSON.stringify(e), "utf8");
+    droppedBytes += unitBytes;
+    droppedTurns += unit.length;
+    dropEnd += 1;
+  }
+  // Never start remaining context with an orphan functionResponse turn.
+  while (dropEnd < maxDropEnd && isFunctionResponseTurn(units[dropEnd]?.[0])) {
+    const unit = units[dropEnd];
+    let unitBytes = 0;
+    for (const e of unit) unitBytes += Buffer.byteLength(JSON.stringify(e), "utf8");
+    droppedBytes += unitBytes;
+    droppedTurns += unit.length;
     dropEnd += 1;
   }
 
-  const prefix = groups.slice(0, dropStart).flat();
-  const suffix = groups.slice(dropEnd).flat();
+  const suffix = units.slice(dropEnd).flat();
   let nextContents;
   if (droppedTurns > 0) {
-    const markerText = `[Context trimmed by agy-account-proxy: dropped ${droppedTurns} earlier turns to fit ${limitTokens}-token limit]`;
-    const prevRole = prefix.length ? prefix[prefix.length - 1]?.role : null;
+    const markerText = `[Context trimmed from start by agy-account-proxy: dropped ${droppedTurns} earlier turns to fit ${limitTokens}-token limit]`;
     const nextRole = suffix.length ? suffix[0]?.role : null;
-    const markers = [];
-    if (prevRole === "user") {
-      markers.push({ role: "model", parts: [{ text: markerText }] });
-      if (nextRole === "model") {
-        markers.push({ role: "user", parts: [{ text: "Continue with recent context." }] });
-      }
+    if (nextRole === "model") {
+      nextContents = [{ role: "user", parts: [{ text: markerText }] }, ...suffix];
     } else {
-      markers.push({ role: "user", parts: [{ text: markerText }] });
-      if (nextRole !== "model") {
-        markers.push({ role: "model", parts: [{ text: "Understood, continuing with recent context." }] });
-      }
+      nextContents = [
+        { role: "user", parts: [{ text: markerText }] },
+        { role: "model", parts: [{ text: "Understood, continuing from recent context." }] },
+        ...suffix,
+      ];
     }
-    nextContents = [...prefix, ...markers, ...suffix];
   } else {
     nextContents = contents.map((e) => e);
   }
@@ -1940,7 +2000,8 @@ function trimOverLimitGeminiPayload(buf, limitTokens, actualTokens, passIndex = 
   }
 
   targetParent.contents = nextContents;
-  const outBuf = Buffer.from(JSON.stringify(parsed), "utf8");
+  const rawOutBuf = Buffer.from(JSON.stringify(parsed), "utf8");
+  const outBuf = isGzip ? zlib.gzipSync(rawOutBuf) : rawOutBuf;
   return {
     buf: outBuf,
     droppedTurns,
@@ -13903,6 +13964,31 @@ class AccountProxyManager {
       }
     }
 
+    if (isGenerateEndpoint && isBareGoalClearRequest(reqBody)) {
+      const clearMsg = "Goal cleared.\n\n<!-- GOAL_CANCELLED -->";
+      const clearPayload = JSON.stringify({
+        response: {
+          candidates: [
+            {
+              content: { role: "model", parts: [{ text: clearMsg }] },
+              finishReason: "STOP",
+              index: 0,
+            },
+          ],
+        },
+      });
+      const isStream = String(req.url || "").includes("streamGenerateContent");
+      const outBuf = Buffer.from(isStream ? `data: ${clearPayload}\n\n` : clearPayload, "utf8");
+      res.writeHead(200, {
+        "Content-Type": isStream ? "text/event-stream" : "application/json; charset=utf-8",
+        ...(isStream ? { "Cache-Control": "no-cache" } : {}),
+        "Content-Length": String(outBuf.length),
+        "X-Agy-Goal-Cleared": "1",
+      });
+      res.end(outBuf);
+      return;
+    }
+
     let lastUpstream = null;
     const transientRetried = new Map();
     const transient503Count = new Map();
@@ -14011,13 +14097,13 @@ class AccountProxyManager {
         });
       }
       if (isGenerateEndpoint && attempt.statusCode === 400) {
-        for (let trimPass = 0; trimPass < 2; trimPass += 1) {
+        for (let trimPass = 0; trimPass < 3; trimPass += 1) {
           const limitInfo = parseInputTokenLimitExceeded(attempt.initialDecodedText, reqBody?.length || 0);
           if (!limitInfo) break;
           const trimmed = trimOverLimitGeminiPayload(reqBody, limitInfo.limit, limitInfo.actual, trimPass);
           if (!trimmed) break;
           console.log(
-            `[accountProxy] Over-limit HTTP 400 (${limitInfo.actual} > ${limitInfo.limit} tokens) for ${nativeRequestedModel || "native"}; trimmed ${trimmed.droppedTurns} turns, ${trimmed.strippedParts} parts (-${trimmed.droppedBytes} B, pass ${trimPass + 1}/2) and retrying`
+            `[accountProxy] Over-limit HTTP 400 (${limitInfo.actual} > ${limitInfo.limit} tokens) for ${nativeRequestedModel || "native"}; trimmed ${trimmed.droppedTurns} turns, ${trimmed.strippedParts} parts (-${trimmed.droppedBytes} B, pass ${trimPass + 1}/3) and retrying`
           );
           attempt.abort?.();
           reqBody = trimmed.buf;
@@ -19101,6 +19187,7 @@ module.exports = {
   clampGeminiMaxOutputTokensInParsedBody,
   parseInputTokenLimitExceeded,
   trimOverLimitGeminiPayload,
+  isBareGoalClearRequest,
   HOLYWISP_BIN,
   HOLYWISP_SSH_CONFIG_PATH,
   HOLYWISP_SLUG_RE,
