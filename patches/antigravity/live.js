@@ -22124,8 +22124,18 @@ html.agy-custom-theme-active .agy-btn-primary {
         }
         if (personaMeta) {
           const supportsThinking = personaMeta.reasoning !== false;
+          const modelSupportsImages =
+            typeof meta?.supportsImages === "boolean"
+              ? meta.supportsImages
+              : typeof meta?.vision === "boolean"
+                ? meta.vision
+                : pid === "minimax"
+                  ? !/deepseek-flash/i.test(mid)
+                  : pid === "claude" || pid === "aistudio" || pid === "geminiweb"
+                    ? true
+                    : Boolean(meta?.multimodal);
           return {
-            supportsImages: Boolean(personaMeta.vision),
+            supportsImages: Boolean(personaMeta.vision || modelSupportsImages),
             supportsToolCalls: personaMeta.tool_use !== false,
             supportsThinking,
             supportsAdaptiveThinking: pid === "minimax" ? isAdaptiveMinimax(mid) : supportsThinking,

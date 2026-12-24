@@ -1689,12 +1689,12 @@ function buildCoordinatorContextInjection(reqObj, persona, existingSys) {
 }
 
 const MINIMAX_BUILTIN_CATALOG = [
-  { id: "MiniMax-M4", label: "MiniMax M4", contextWindow: 400000, maxOutput: 128000 },
-  { id: "MiniMax-M3.1-Flash", label: "MiniMax M3.1 Flash", contextWindow: 512000, maxOutput: 128000 },
-  { id: "MiniMax-M3", label: "MiniMax M3", contextWindow: 512000, maxOutput: 128000 },
-  { id: "DeepSeek-Flash", label: "DeepSeek Flash", contextWindow: 400000, maxOutput: 128000 },
-  { id: "MiniMax-M2.7", label: "MiniMax M2.7", contextWindow: 204800, maxOutput: 65536 },
-  { id: "MiniMax-M2.5", label: "MiniMax M2.5", contextWindow: 204800, maxOutput: 65536 },
+  { id: "MiniMax-M4", label: "MiniMax M4", contextWindow: 400000, maxOutput: 128000, vision: true },
+  { id: "MiniMax-M3.1-Flash", label: "MiniMax M3.1 Flash", contextWindow: 512000, maxOutput: 128000, vision: true },
+  { id: "MiniMax-M3", label: "MiniMax M3", contextWindow: 512000, maxOutput: 128000, vision: true },
+  { id: "DeepSeek-Flash", label: "DeepSeek Flash", contextWindow: 400000, maxOutput: 128000, vision: false },
+  { id: "MiniMax-M2.7", label: "MiniMax M2.7", contextWindow: 204800, maxOutput: 65536, vision: true },
+  { id: "MiniMax-M2.5", label: "MiniMax M2.5", contextWindow: 204800, maxOutput: 65536, vision: true },
 ];
 
 function getMinimaxModelContextWindow(modelId, authMode = "") {
@@ -2361,7 +2361,7 @@ function loadPersonas(dirs) {
         context_window: 400000,
         max_output: 128000,
         tool_use: true,
-        vision: Boolean(kaliBase.vision),
+        vision: true,
         reasoning: true,
         levels: ["low", "medium", "high", "max"],
         thinking_off: false,
@@ -2386,7 +2386,7 @@ function loadPersonas(dirs) {
         context_window: 512000,
         max_output: 128000,
         tool_use: true,
-        vision: Boolean(kaliBase.vision),
+        vision: true,
         reasoning: true,
         levels: ["low", "medium", "high", "max"],
         thinking_off: false,
@@ -4993,6 +4993,119 @@ function applyMinimaxCodeToolConventions(tools) {
 
 const { reconcileAnthropicToolBlocks, reconcileOpenAIToolMessages } = toolCompat;
 
+const LOCAL_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+const LOCAL_IMAGE_EXT_MIME = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+
+function readLocalImageAsBase64(uri, mimeHint = "") {
+  const raw = String(uri || "").trim();
+  if (!raw) return null;
+  let filePath = "";
+  if (/^file:\/\//i.test(raw)) {
+    try {
+      const parsed = new URL(raw);
+      filePath = decodeURIComponent(parsed.pathname || "");
+    } catch {
+      return null;
+    }
+  } else if (path.isAbsolute(raw)) {
+    filePath = raw;
+  } else {
+    return null;
+  }
+  if (!filePath) return null;
+  const hint = String(mimeHint || "").trim().toLowerCase();
+  const ext = path.extname(filePath).toLowerCase();
+  const inferred = LOCAL_IMAGE_EXT_MIME[ext] || "";
+  const mediaType = hint.startsWith("image/") ? hint : inferred;
+  if (!mediaType || !mediaType.startsWith("image/")) return null;
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size <= 0 || st.size > LOCAL_IMAGE_MAX_BYTES) return null;
+    const data = fs.readFileSync(filePath).toString("base64");
+    return data ? { mediaType, data } : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractAnthropicImagesFromGeminiParts(rawParts) {
+  const out = [];
+  for (const p of Array.isArray(rawParts) ? rawParts : []) {
+    if (!p || typeof p !== "object") continue;
+    if (p.inlineData || p.inline_data) {
+      const inline = p.inlineData || p.inline_data;
+      const data = typeof inline?.data === "string" ? inline.data.trim() : "";
+      const mediaType = String(inline?.mimeType || inline?.mime_type || "image/png").trim() || "image/png";
+      if (data) {
+        out.push({ type: "image", source: { type: "base64", media_type: mediaType, data } });
+      }
+      continue;
+    }
+    if (p.fileData || p.file_data) {
+      const fd = p.fileData || p.file_data;
+      const uri = String(fd?.fileUri || fd?.file_uri || "").trim();
+      const mimeHint = String(fd?.mimeType || fd?.mime_type || "").trim();
+      if (/^https?:\/\//i.test(uri)) {
+        out.push({ type: "image", source: { type: "url", url: uri } });
+      } else if (/^data:([^;]+);base64,(.+)$/i.test(uri)) {
+        const m = uri.match(/^data:([^;]+);base64,(.+)$/i);
+        out.push({ type: "image", source: { type: "base64", media_type: m[1].trim(), data: m[2].trim() } });
+      } else if (uri) {
+        const localImg = readLocalImageAsBase64(uri, mimeHint);
+        if (localImg) {
+          out.push({
+            type: "image",
+            source: { type: "base64", media_type: localImg.mediaType, data: localImg.data },
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function extractOpenAIImagesFromGeminiParts(rawParts) {
+  const out = [];
+  for (const p of Array.isArray(rawParts) ? rawParts : []) {
+    if (!p || typeof p !== "object") continue;
+    if (p.inlineData || p.inline_data) {
+      const inline = p.inlineData || p.inline_data;
+      const data = typeof inline?.data === "string" ? inline.data.trim() : "";
+      const mediaType = String(inline?.mimeType || inline?.mime_type || "image/png").trim() || "image/png";
+      if (data) {
+        out.push({
+          type: "image_url",
+          image_url: { url: `data:${mediaType};base64,${data}` },
+        });
+      }
+      continue;
+    }
+    if (p.fileData || p.file_data) {
+      const fd = p.fileData || p.file_data;
+      const uri = String(fd?.fileUri || fd?.file_uri || "").trim();
+      const mimeHint = String(fd?.mimeType || fd?.mime_type || "").trim();
+      if (/^https?:\/\//i.test(uri) || /^data:[^;]+;base64,/i.test(uri)) {
+        out.push({ type: "image_url", image_url: { url: uri } });
+      } else if (uri) {
+        const localImg = readLocalImageAsBase64(uri, mimeHint);
+        if (localImg) {
+          out.push({
+            type: "image_url",
+            image_url: { url: `data:${localImg.mediaType};base64,${localImg.data}` },
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
 function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}) {
   const target = getGeminiRequestTarget(reqObj) || {};
   const existingSys = extractGeminiSystemText(target);
@@ -5073,6 +5186,7 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
       if (part.fileData || part.file_data) {
         const fd = part.fileData || part.file_data;
         const uri = String(fd?.fileUri || fd?.file_uri || "").trim();
+        const mimeHint = String(fd?.mimeType || fd?.mime_type || "").trim();
         if (/^https?:\/\//i.test(uri)) {
           blocks.push({ type: "image", source: { type: "url", url: uri } });
         } else if (/^data:([^;]+);base64,(.+)$/i.test(uri)) {
@@ -5082,8 +5196,16 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
             source: { type: "base64", media_type: m[1].trim(), data: m[2].trim() },
           });
         } else if (uri) {
-          const mime = String(fd?.mimeType || fd?.mime_type || "file").trim() || "file";
-          blocks.push({ type: "text", text: `[Attached file (${mime}): ${uri}]` });
+          const localImg = readLocalImageAsBase64(uri, mimeHint);
+          if (localImg) {
+            blocks.push({
+              type: "image",
+              source: { type: "base64", media_type: localImg.mediaType, data: localImg.data },
+            });
+          } else {
+            const mime = mimeHint || "file";
+            blocks.push({ type: "text", text: `[Attached file (${mime}): ${uri}]` });
+          }
         }
       }
       if ((part.functionCall || part.function_call) && (part.functionCall || part.function_call).name) {
@@ -5108,10 +5230,15 @@ function geminiRequestToAnthropicMessages(reqObj, persona, modelId, options = {}
         const fnName = fr.name;
         const queue = pendingToolIdsByName.get(fnName);
         const toolUseId = fr.id || (queue && queue.length > 0 ? queue.shift() : fnName);
+        const frImageBlocks = extractAnthropicImagesFromGeminiParts(fr.parts);
+        const trContent =
+          frImageBlocks.length > 0
+            ? [{ type: "text", text: JSON.stringify(fr.response ?? {}) }, ...frImageBlocks]
+            : JSON.stringify(fr.response ?? {});
         const trBlock = {
           type: "tool_result",
           tool_use_id: toolUseId,
-          content: JSON.stringify(fr.response ?? {}),
+          content: trContent,
         };
         toolResultNames.set(trBlock, fnName);
         frBlocks.push(trBlock);
@@ -5533,8 +5660,17 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
       if (part.fileData || part.file_data) {
         const fd = part.fileData || part.file_data;
         const uri = String(fd?.fileUri || fd?.file_uri || "").trim();
+        const mimeHint = String(fd?.mimeType || fd?.mime_type || "").trim();
         if (uri) {
-          imageParts.push({ type: "image_url", image_url: { url: uri } });
+          const localImg = readLocalImageAsBase64(uri, mimeHint);
+          if (localImg) {
+            imageParts.push({
+              type: "image_url",
+              image_url: { url: `data:${localImg.mediaType};base64,${localImg.data}` },
+            });
+          } else {
+            imageParts.push({ type: "image_url", image_url: { url: uri } });
+          }
         }
       }
       if ((part.functionCall || part.function_call) && (part.functionCall || part.function_call).name) {
@@ -5567,6 +5703,9 @@ function geminiRequestToOpenAIChat(reqObj, persona, modelId, options = {}) {
           name: fnName,
           content: JSON.stringify(fr.response ?? {}),
         });
+        for (const img of extractOpenAIImagesFromGeminiParts(fr.parts)) {
+          imageParts.push(img);
+        }
       }
     }
     if (toolResponses.length > 0) {
