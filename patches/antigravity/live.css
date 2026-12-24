@@ -4271,9 +4271,9 @@ html.light #agy-settings-accounts-view {
 #agy-settings-accounts-view .agy-acct-list {
   max-height: none;
   padding: 0 0 12px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  overscroll-behavior: contain;
+  overflow-y: visible;
+  overflow-x: visible;
+  overscroll-behavior: auto;
   scroll-padding-top: 44px;
   contain: layout style;
 }
