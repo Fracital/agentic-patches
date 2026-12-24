@@ -1773,6 +1773,20 @@ function clampGeminiMaxOutputTokensInParsedBody(parsed, cap = GEMINI_SAFE_MAX_OU
 
 const BARE_GOAL_CLEAR_RE = /^\/goal(?:\s+(?:clear|stop|cancel|off))?$/i;
 
+function extractSystemInstructionText(parsed) {
+  const sys =
+    parsed?.request?.systemInstruction ||
+    parsed?.request?.system_instruction ||
+    parsed?.systemInstruction ||
+    parsed?.system_instruction ||
+    null;
+  if (!sys || !Array.isArray(sys.parts)) return "";
+  return sys.parts
+    .filter((p) => p && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("\n");
+}
+
 function isBareGoalClearRequest(buf) {
   if (!buf || (Buffer.isBuffer(buf) ? buf.length === 0 : String(buf).length === 0)) return false;
   let raw = buf;
@@ -1795,6 +1809,7 @@ function isBareGoalClearRequest(buf) {
       ? parsed.contents
       : null;
   if (!contents || contents.length === 0) return false;
+  const systemText = extractSystemInstructionText(parsed);
   for (let i = contents.length - 1; i >= 0; i -= 1) {
     const entry = contents[i];
     if (!entry || entry.role !== "user" || isFunctionResponseTurn(entry)) continue;
@@ -1804,10 +1819,15 @@ function isBareGoalClearRequest(buf) {
       .map((p) => p.text)
       .join("\n")
       .trim();
-    if (!combined) return false;
     const reqMatch = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i.exec(combined);
     const userText = (reqMatch ? reqMatch[1] : combined).trim();
-    return BARE_GOAL_CLEAR_RE.test(userText);
+    if (BARE_GOAL_CLEAR_RE.test(userText)) return true;
+    const hasGoalMarker =
+      /marked this task with \/goal|<!--\s*GOAL_CANCELLED\s*-->/i.test(systemText) ||
+      /marked this task with \/goal|<!--\s*GOAL_CANCELLED\s*-->/i.test(combined);
+    if (reqMatch && userText === "" && hasGoalMarker) return true;
+    if (userText === "" && /marked this task with \/goal/i.test(combined)) return true;
+    return false;
   }
   return false;
 }
@@ -11982,6 +12002,30 @@ class AccountProxyManager {
     let requestConversationId = "";
     let resolvedRequestModel = "";
     if (isGenerateEndpoint) {
+      if (isBareGoalClearRequest(reqBody)) {
+        const clearMsg = "Goal cleared.\n\n<!-- GOAL_CANCELLED -->";
+        const clearPayload = JSON.stringify({
+          response: {
+            candidates: [
+              {
+                content: { role: "model", parts: [{ text: clearMsg }] },
+                finishReason: "STOP",
+                index: 0,
+              },
+            ],
+          },
+        });
+        const isStream = String(req.url || "").includes("streamGenerateContent");
+        const outBuf = Buffer.from(isStream ? `data: ${clearPayload}\n\n` : clearPayload, "utf8");
+        res.writeHead(200, {
+          "Content-Type": isStream ? "text/event-stream" : "application/json; charset=utf-8",
+          ...(isStream ? { "Cache-Control": "no-cache" } : {}),
+          "Content-Length": String(outBuf.length),
+          "X-Agy-Goal-Cleared": "1",
+        });
+        res.end(outBuf);
+        return;
+      }
       let parsedReqObj = null;
       try {
         parsedReqObj = JSON.parse(reqBody.toString("utf8"));
@@ -13974,31 +14018,6 @@ class AccountProxyManager {
           }
         } catch {}
       }
-    }
-
-    if (isGenerateEndpoint && isBareGoalClearRequest(reqBody)) {
-      const clearMsg = "Goal cleared.\n\n<!-- GOAL_CANCELLED -->";
-      const clearPayload = JSON.stringify({
-        response: {
-          candidates: [
-            {
-              content: { role: "model", parts: [{ text: clearMsg }] },
-              finishReason: "STOP",
-              index: 0,
-            },
-          ],
-        },
-      });
-      const isStream = String(req.url || "").includes("streamGenerateContent");
-      const outBuf = Buffer.from(isStream ? `data: ${clearPayload}\n\n` : clearPayload, "utf8");
-      res.writeHead(200, {
-        "Content-Type": isStream ? "text/event-stream" : "application/json; charset=utf-8",
-        ...(isStream ? { "Cache-Control": "no-cache" } : {}),
-        "Content-Length": String(outBuf.length),
-        "X-Agy-Goal-Cleared": "1",
-      });
-      res.end(outBuf);
-      return;
     }
 
     let lastUpstream = null;

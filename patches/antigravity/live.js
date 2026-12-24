@@ -23741,79 +23741,9 @@ html.agy-custom-theme-active .agy-btn-primary {
     };
 
     const scan = () => {
-      if (typeof document === "undefined" || document.hidden) return;
-      const found = findErrorSurfaces();
-      const surfacePriority = (s) => (s?.kind === "retry" ? 1 : 2);
-      const grouped = new Map();
-      for (const { target, surface } of found) {
-        const dock = resolveComposerDock(target);
-        const key = dock ? dock.composerEl : target;
-        const prev = grouped.get(key);
-        if (!prev || surfacePriority(surface) >= surfacePriority(prev.surface)) {
-          grouped.set(key, { key, anchorEl: target, dock, surface });
-        }
-      }
-
-      // Remove bars whose dock/target disconnected or no longer matches an error/retry banner.
-      for (const [key, entry] of Array.from(activeEntries.entries())) {
-        if (!key.isConnected || !grouped.has(key)) {
-          if (entry.copyResetTimer) clearTimeout(entry.copyResetTimer);
-          if (entry.bar && entry.bar.isConnected) entry.bar.remove();
-          expandedTargetIds.delete(entry.targetId);
-          activeEntries.delete(key);
-        }
-      }
-
-      if (grouped.size === 0) {
-        stopPolling();
-        return;
-      }
-
-      let hasRetrySurface = false;
-      let addedNew = false;
-      let surfaceTextChanged = false;
-      let firstAnchorEl = null;
-      for (const { key, anchorEl, dock, surface } of grouped.values()) {
-        if (!firstAnchorEl) firstAnchorEl = anchorEl;
-        if (surface.kind === "retry") hasRetrySurface = true;
-        let entry = activeEntries.get(key);
-        if (!entry || !entry.bar || !entry.bar.isConnected) {
-          const targetId = entry?.targetId || `agy-dbg-${++targetSeq}`;
-          const bar = document.createElement("div");
-          bar.className = "agy-debug-bar";
-          bar.setAttribute(DEBUG_ERROR_BAR_ATTR, "1");
-          bar.setAttribute("data-agy-debug-target-id", targetId);
-          bar.setAttribute("role", "region");
-          bar.setAttribute("aria-label", "Upstream error debug info");
-          if (dock) {
-            bar.setAttribute("data-agy-debug-docked", "composer");
-            dock.composerEl.insertBefore(bar, dock.cardEl);
-          } else if (anchorEl.parentNode) {
-            anchorEl.parentNode.insertBefore(bar, anchorEl.nextSibling);
-          }
-          entry = { target: anchorEl, anchorEl, dock, targetId, bar, surface, copyResetTimer: null };
-          activeEntries.set(key, entry);
-          addedNew = true;
-        } else {
-          if (
-            entry.surface?.text !== surface.text ||
-            entry.surface?.kind !== surface.kind ||
-            entry.surface?.attempt !== surface.attempt
-          ) {
-            surfaceTextChanged = true;
-          }
-          entry.target = anchorEl;
-          entry.anchorEl = anchorEl;
-          entry.dock = dock;
-          entry.surface = surface;
-        }
-        renderBar(entry);
-      }
-
-      if (addedNew || surfaceTextChanged || cachedEvents.length === 0) {
-        void fetchDebugErrors({ force: addedNew || surfaceTextChanged, anchorEl: firstAnchorEl || null });
-      }
-      ensurePolling(hasRetrySurface);
+      // Custom [data-agy-debug-bar="1"] overlay is disabled by default so native
+      // chat-bar errors handle display without cross-conversation leakage.
+      cleanup();
     };
 
     const cleanup = () => {
@@ -24920,6 +24850,11 @@ html.agy-custom-theme-active .agy-btn-primary {
     const hasAnyCustom = Boolean(
       cachedPersonaState?.activeVariantId ||
         cachedPersonaState?.orchestratorVariantId ||
+        (curConvIdForCheck &&
+          (cachedPersonaState?.threadVariants?.[curConvIdForCheck]?.activeVariantId ||
+            latestConfig?.personaMod?.threadVariants?.[curConvIdForCheck]?.activeVariantId ||
+            cachedPersonaState?.orchestratorThreadVariants?.[curConvIdForCheck]?.activeVariantId ||
+            latestConfig?.personaMod?.orchestratorThreadVariants?.[curConvIdForCheck]?.activeVariantId)) ||
         (typeof getPinnedOrchestratorVariant === "function" && getPinnedOrchestratorVariant(curConvIdForCheck))
     );
     if (!hasAnyCustom) return;

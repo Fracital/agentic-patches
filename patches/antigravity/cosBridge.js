@@ -1028,7 +1028,7 @@ const DEFAULT_WATCHDOG_RESUME_TEXT =
 
 const watchdogState = {
   enabled: true,
-  autoLaunch: true,
+  autoLaunch: false,
   launchCooldownMs: 30000,
   lastAutoLaunchAt: 0,
   intervalMs: 8000,
@@ -1192,7 +1192,7 @@ async function runCosWatchdogSweep(opts = {}) {
     const isNotRunning = /not running|ECONNREFUSED|missing or stale/i.test(errMsg);
     if (
       isNotRunning &&
-      watchdogState.autoLaunch &&
+      (typeof opts.autoLaunch === "boolean" ? opts.autoLaunch : watchdogState.autoLaunch) &&
       opts.disableAutoLaunch !== true &&
       now - watchdogState.lastAutoLaunchAt >= watchdogState.launchCooldownMs
     ) {

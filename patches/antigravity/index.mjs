@@ -34,6 +34,7 @@ const RUNTIME_ASSETS = [
   "multiMonitor.js",
   "multiMonitorUi.js",
   "cosBridge.js",
+  "cosEmbedded.js",
   "cosUi.js",
   "voiceAgentMain.js",
   "voiceAgentUi.js",

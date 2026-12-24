@@ -944,6 +944,15 @@ function createHotMultiMonitorService(ctx, opts = {}) {
         sendJson(200, localAppearance);
         return;
       }
+      if (req.method === "GET" && urlObj.pathname === "/cos-embedded/status") {
+        try {
+          const cosEmb = require(path.join(patchDir, "cosEmbedded.js"));
+          sendJson(200, { ok: true, status: cosEmb.getEmbeddedCosStatus() });
+        } catch (err) {
+          sendJson(500, { ok: false, error: String(err?.message || err) });
+        }
+        return;
+      }
 
       if (req.method === "POST") {
         const body = await readJsonBody(req);
@@ -1062,6 +1071,36 @@ function createHotMultiMonitorService(ctx, opts = {}) {
             }
             broadcastSse("local-appearance", localAppearance);
             sendJson(200, localAppearance);
+            return;
+          }
+          case "/cos-embedded/start": {
+            try {
+              const cosEmb = require(path.join(patchDir, "cosEmbedded.js"));
+              const resOut = cosEmb.startEmbeddedCos({
+                appImagePath: body.appImagePath,
+                targetDir: body.targetDir,
+                userDataDir: body.userDataDir,
+                force: body.force === true,
+                electron: electronMod || undefined,
+              });
+              sendJson(resOut.ok ? 200 : 500, {
+                ok: resOut.ok,
+                alreadyStarted: Boolean(resOut.alreadyStarted),
+                error: resOut.error || null,
+                status: resOut.status,
+              });
+            } catch (err) {
+              sendJson(500, { ok: false, error: String(err?.message || err) });
+            }
+            return;
+          }
+          case "/cos-embedded/stop": {
+            try {
+              const cosEmb = require(path.join(patchDir, "cosEmbedded.js"));
+              sendJson(200, cosEmb.stopEmbeddedCos());
+            } catch (err) {
+              sendJson(500, { ok: false, error: String(err?.message || err) });
+            }
             return;
           }
           default:

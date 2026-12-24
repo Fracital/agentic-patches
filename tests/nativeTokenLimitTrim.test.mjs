@@ -198,4 +198,19 @@ test("isBareGoalClearRequest matches bare /goal and clear variants (plain and wr
   assert.equal(isBareGoalClearRequest(zlib.gzipSync(mk("/goal"))), true);
   assert.equal(isBareGoalClearRequest(mk("/goal run overnight tests")), false);
   assert.equal(isBareGoalClearRequest(mk("please explain /goal")), false);
+
+  const compiled = (userReq, sysText) =>
+    Buffer.from(
+      JSON.stringify({
+        request: {
+          systemInstruction: { parts: [{ text: sysText }] },
+          contents: [{ role: "user", parts: [{ text: `<USER_REQUEST>\n${userReq}\n</USER_REQUEST>` }] }],
+        },
+      }),
+      "utf8"
+    );
+  const goalSys = "The user has marked this task with /goal. Include <!-- GOAL_CANCELLED --> to stop.";
+  assert.equal(isBareGoalClearRequest(compiled("", goalSys)), true);
+  assert.equal(isBareGoalClearRequest(compiled("   ", goalSys)), true);
+  assert.equal(isBareGoalClearRequest(compiled("fix the build", goalSys)), false);
 });

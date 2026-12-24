@@ -413,115 +413,58 @@ test("buildDebugCopyPayload and formatDebugCopyText redact all secrets while pre
   assert.equal(parsed.recentAttempts[1].diag.cookie, "[REDACTED]");
 });
 
-test("initDebugErrorInspector enriches banners non-destructively, supports Copy, Details toggle, Clear, and cleanup", async () => {
+test("initDebugErrorInspector.scan() removes existing [data-agy-debug-bar=\"1\"] nodes and does not inject cards or fetch errors", async () => {
   const { document, body } = createFakeDom();
   const requests = [];
-  let copiedText = "";
-  const apiEvents = [
-    {
-      id: "e-10",
-      at: "2026-12-20T22:50:00.000Z",
-      conversationId: "conv-1",
-      trajectoryId: "traj-1",
-      provider: "claude",
-      backend: "anthropic",
-      model: "claude-opus-4-6",
-      account: "acct-main",
-      statusCode: 529,
-      code: "OVERLOADED",
-      error: "Overloaded",
-      detail: "Anthropic API overloaded (attempt 3/9)",
-      phase: "stream",
-      attempt: 3,
-      retryable: true,
-      diag: { region: "us-east" },
-    },
-  ];
-
   const api = createDebugHelpersHarness({
     document,
     window: {},
-    navigator: {
-      clipboard: {
-        writeText: async (txt) => {
-          copiedText = txt;
-        },
-      },
-    },
     getActiveConversationId: () => "conv-1",
-    personaApiFetch: async (apiPath, opts = {}) => {
-      requests.push({ apiPath, method: opts.method || "GET", body: opts.body || null });
-      if (opts.method === "POST") {
-        apiEvents.length = 0;
-        return { ok: true, cleared: true };
-      }
-      return { ok: true, count: apiEvents.length, events: apiEvents.slice() };
+    personaApiFetch: async (apiPath) => {
+      requests.push(apiPath);
+      return {
+        ok: true,
+        count: 1,
+        events: [
+          {
+            id: "e-10",
+            at: new Date().toISOString(),
+            conversationId: "conv-other",
+            trajectoryId: "traj-other",
+            provider: "claude",
+            model: "claude-opus-4-6",
+            statusCode: 529,
+            error: "Overloaded",
+          },
+        ],
+      };
     },
   });
+
+  const staleBar = document.createElement("div");
+  staleBar.setAttribute("data-agy-debug-bar", "1");
+  body.appendChild(staleBar);
 
   const banner = document.createElement("div");
   banner.setAttribute("role", "alert");
   banner.textContent = "Model unavailable, retrying in 11s (attempt 3/9)";
   body.appendChild(banner);
 
-  // Prose message containing error text must be ignored
-  const prose = document.createElement("div");
-  prose.className = "prose";
-  const proseP = document.createElement("p");
-  proseP.textContent = "Agent terminated is mentioned inside normal markdown.";
-  prose.appendChild(proseP);
-  body.appendChild(prose);
-
   const inspector = api.initDebugErrorInspector();
   try {
+    assert.equal(typeof inspector.scan, "function");
+    assert.equal(typeof inspector.cleanup, "function");
+    assert.equal(typeof inspector.fetchDebugErrors, "function");
+    assert.equal(typeof inspector.clearDebugErrors, "function");
+    assert.equal(typeof inspector.getCachedEvents, "function");
+
     inspector.scan();
     await new Promise((r) => setTimeout(r, 10));
 
-    // Target banner text must remain untouched (React-safe)
     assert.equal(banner.textContent, "Model unavailable, retrying in 11s (attempt 3/9)");
     assert.equal(banner.children.length, 0);
-
-    // Exactly one debug bar injected as sibling after banner, none for .prose
-    const bars = body.querySelectorAll('[data-agy-debug-bar="1"]');
-    assert.equal(bars.length, 1);
-    const bar = bars[0];
-    assert.equal(banner.nextSibling, bar);
-    assert.equal(bar.getAttribute("data-agy-debug-kind"), "retry");
-
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].apiPath, "/_agy/persona/debug-errors?limit=25&conversationId=conv-1");
-
-    const summary = bar.querySelector(".agy-debug-summary");
-    assert.match(summary.textContent, /HTTP 529/);
-    assert.match(summary.textContent, /claude\/claude-opus-4-6/);
-    assert.match(summary.textContent, /acct-main/);
-
-    // Copy Debug Info button
-    const copyBtn = bar.querySelector('[data-agy-debug-action="copy"]');
-    await copyBtn.click();
-    assert.equal(copyBtn.textContent, "Copied!");
-    assert.equal(copyBtn.classList.contains("is-copied"), true);
-    assert.ok(copiedText.includes('"trajectoryId": "traj-1"'));
-
-    // Details toggle
-    const detailsBtn = bar.querySelector('[data-agy-debug-action="details"]');
-    const detailsEl = bar.querySelector(".agy-debug-details");
-    assert.equal(detailsEl.hidden, true);
-    await detailsBtn.click();
-    assert.equal(detailsEl.hidden, false);
-    assert.equal(detailsBtn.getAttribute("aria-expanded"), "true");
-    assert.equal(detailsEl.querySelectorAll(".agy-debug-event").length, 1);
-
-    // Clear button
-    const clearBtn = bar.querySelector('[data-agy-debug-action="clear"]');
-    await clearBtn.click();
-    await new Promise((r) => setTimeout(r, 10));
-    const clearReq = requests.find((r) => r.method === "POST");
-    assert.ok(clearReq, "Clear button must POST /_agy/persona/debug-errors");
-    assert.equal(clearReq.apiPath, "/_agy/persona/debug-errors");
-    assert.deepEqual(JSON.parse(JSON.stringify(clearReq.body)), { action: "clear" });
-    assert.equal(bar.hidden, true, "Debug bar must hide after Clear instead of showing placeholder text");
-    assert.equal(bar.style.display, "none");
+    assert.equal(body.querySelectorAll('[data-agy-debug-bar="1"]').length, 0);
+    assert.equal(requests.length, 0);
   } finally {
     inspector.cleanup();
   }
@@ -604,6 +547,7 @@ test("system prompt editor mounts exactly once under Models & Usage and never un
       let accountsTabActive = false;
       let modsTabActive = false;
       let mmTabActive = false;
+      let cosTabActive = false;
       let lastClickedSettingsTab = "models & usage";
       const setState = (patch) => {
         if ("accountsTabActive" in patch) accountsTabActive = patch.accountsTabActive;
@@ -681,263 +625,12 @@ test("resolveDebugConversationId prefers subagent query param and pane attribute
   assert.equal(apiTab.resolveDebugConversationId(inner), attrSubagentId);
 });
 
-test("scoped debug-errors returning [] falls back to global query, populates payload, and sets scopeFallback: true", async () => {
-  const parentId = "2411d36b-1111-2222-3333-444444444444";
-  const subagentId = "a5b3d88d-5555-6666-7777-888888888888";
+test("debugErrorInspector.scan() never injects debug bars for scoped, unscoped, retry, or composer banners", async () => {
+  const activeConvId = "2411d36b-1111-2222-3333-444444444444";
+  const otherConvId = "a5b3d88d-5555-6666-7777-888888888888";
   const { document, body } = createFakeDom();
   const requests = [];
-  let copiedText = "";
-  const globalEvents = [
-    {
-      id: "evt-sub-1",
-      at: new Date().toISOString(),
-      conversationId: subagentId,
-      trajectoryId: "traj-sub-1",
-      provider: "minimax",
-      backend: "minimax",
-      model: "MiniMax-M4",
-      account: "pool-1",
-      statusCode: 429,
-      code: "MINIMAX_POOL_COOLDOWN",
-      error: "Rate limited",
-      detail: "HTTP 429 (1039) cooldown active",
-      phase: "request",
-      attempt: 2,
-      retryable: true,
-    },
-  ];
 
-  const api = createDebugHelpersHarness({
-    document,
-    decodeURIComponent,
-    window: {
-      location: {
-        pathname: `/chat/${parentId}`,
-        search: "",
-        hash: "",
-      },
-    },
-    navigator: {
-      clipboard: {
-        writeText: async (txt) => {
-          copiedText = txt;
-        },
-      },
-    },
-    getActiveConversationId: () => parentId,
-    personaApiFetch: async (apiPath) => {
-      requests.push(apiPath);
-      if (apiPath.includes(`conversationId=${parentId}`)) {
-        return { ok: true, count: 0, events: [] };
-      }
-      if (apiPath === "/_agy/persona/debug-errors?limit=25" || apiPath === "/_agy/debug-errors?limit=25") {
-        return { ok: true, count: globalEvents.length, events: globalEvents.slice() };
-      }
-      return { ok: true, count: 0, events: [] };
-    },
-  });
-
-  const banner = document.createElement("div");
-  banner.setAttribute("role", "alert");
-  banner.textContent = "Model unavailable, retrying in 8s (attempt 2/9)";
-  body.appendChild(banner);
-
-  const inspector = api.initDebugErrorInspector();
-  try {
-    inspector.scan();
-    await new Promise((r) => setTimeout(r, 15));
-
-    assert.deepEqual(requests, [
-      `/_agy/persona/debug-errors?limit=25&conversationId=${parentId}`,
-      "/_agy/persona/debug-errors?limit=25",
-    ]);
-
-    const bar = body.querySelector('[data-agy-debug-bar="1"]');
-    assert.ok(bar);
-    assert.equal(bar.querySelector(".agy-debug-badge").textContent, "OTHER CONV");
-    assert.match(bar.querySelector(".agy-debug-summary").textContent, /\[other conv a5b3d88d\]/);
-    assert.match(bar.querySelector(".agy-debug-summary").textContent, /HTTP 429 \(MINIMAX_POOL_COOLDOWN\)/);
-
-    const copyBtn = bar.querySelector('[data-agy-debug-action="copy"]');
-    await copyBtn.click();
-    const parsed = JSON.parse(copiedText);
-    assert.equal(parsed.scopeFallback, true);
-    assert.equal(parsed.latest.code, "MINIMAX_POOL_COOLDOWN");
-    assert.equal(parsed.latest.conversationId, subagentId);
-    assert.equal(parsed.recentAttempts.length, 1);
-    assert.match(parsed.summary, /MINIMAX_POOL_COOLDOWN/);
-  } finally {
-    inspector.cleanup();
-  }
-});
-
-test("unscoped debug-errors (empty conversationId and trajectoryId) do not bleed into a scoped tab", async () => {
-  const minimaxConvId = "d02e8dfa-ffb7-4737-905a-0b3ab7206e65";
-  const { document, body } = createFakeDom();
-  const requests = [];
-  let copiedText = "";
-  const globalEvents = [
-    {
-      id: "evt-unscoped-1",
-      at: "2026-12-22T21:20:00.000Z",
-      conversationId: "",
-      trajectoryId: "",
-      provider: "opencode",
-      backend: "opencode",
-      model: "raw@opencode:deepseek-v4.1-flash-free",
-      account: "",
-      statusCode: 404,
-      code: "HTTP_404",
-      error: "Requested entity was not found",
-      detail: "",
-      phase: "fatal",
-      attempt: 1,
-      retryable: false,
-    },
-  ];
-
-  const api = createDebugHelpersHarness({
-    document,
-    decodeURIComponent,
-    window: {
-      location: {
-        pathname: `/chat/${minimaxConvId}`,
-        search: "",
-        hash: "",
-      },
-    },
-    navigator: {
-      clipboard: {
-        writeText: async (txt) => {
-          copiedText = txt;
-        },
-      },
-    },
-    getActiveConversationId: () => minimaxConvId,
-    personaApiFetch: async (apiPath) => {
-      requests.push(apiPath);
-      if (apiPath.includes(`conversationId=${minimaxConvId}`)) {
-        return { ok: true, count: 0, events: [] };
-      }
-      if (apiPath === "/_agy/persona/debug-errors?limit=25" || apiPath === "/_agy/debug-errors?limit=25") {
-        return { ok: true, count: globalEvents.length, events: globalEvents.slice() };
-      }
-      return { ok: true, count: 0, events: [] };
-    },
-  });
-
-  const banner = document.createElement("div");
-  banner.setAttribute("role", "alert");
-  banner.textContent = "Agent terminated due to error";
-  body.appendChild(banner);
-
-  const inspector = api.initDebugErrorInspector();
-  try {
-    inspector.scan();
-    await new Promise((r) => setTimeout(r, 15));
-
-    const bar = body.querySelector('[data-agy-debug-bar="1"]');
-    assert.ok(bar);
-    assert.equal(bar.hidden, true, "unscoped error must not render in a scoped conversation tab");
-    assert.equal(bar.style.display, "none");
-    assert.equal(bar.querySelector('[data-agy-debug-action="copy"]'), null);
-    assert.equal(requests.length, 2);
-  } finally {
-    inspector.cleanup();
-  }
-});
-
-test("Copy Debug Info with empty cache fetches fresh events before writing to clipboard", async () => {
-  const convId = "a5b3d88d-5555-6666-7777-888888888888";
-  const { document, body } = createFakeDom();
-  const requests = [];
-  let copiedText = "";
-  let serveEvents = false;
-  const freshEvent = {
-    id: "evt-fresh-1",
-    at: "2026-12-21T00:48:30.000Z",
-    conversationId: convId,
-    trajectoryId: "traj-fresh-1",
-    provider: "minimax",
-    model: "MiniMax-M4",
-    account: "pool-2",
-    statusCode: 429,
-    code: "1039",
-    error: "Too many requests",
-    detail: "Quota exceeded on pool-2",
-    phase: "stream",
-    attempt: 4,
-    retryable: true,
-  };
-
-  const api = createDebugHelpersHarness({
-    document,
-    decodeURIComponent,
-    window: {
-      location: {
-        pathname: "/chat",
-        search: `?tab=subagent_convo__${convId}`,
-        hash: "",
-      },
-    },
-    navigator: {
-      clipboard: {
-        writeText: async (txt) => {
-          copiedText = txt;
-        },
-      },
-    },
-    getActiveConversationId: () => "2411d36b-1111-2222-3333-444444444444",
-    personaApiFetch: async (apiPath) => {
-      requests.push(apiPath);
-      if (!serveEvents) {
-        return { ok: true, count: 0, events: [] };
-      }
-      return { ok: true, count: 1, events: [freshEvent] };
-    },
-  });
-
-  const banner = document.createElement("div");
-  banner.setAttribute("role", "alert");
-  banner.textContent = "Model unavailable, retrying in 5s (attempt 4/9)";
-  body.appendChild(banner);
-
-  const inspector = api.initDebugErrorInspector();
-  try {
-    inspector.scan();
-    await new Promise((r) => setTimeout(r, 15));
-    assert.equal(inspector.getCachedEvents().length, 0);
-
-    // With no captured upstream error, the retry bar stays hidden instead of cluttering the chat bar.
-    const bar = body.querySelector('[data-agy-debug-bar="1"]');
-    assert.equal(bar.hidden, true);
-    assert.equal(bar.style.display, "none");
-
-    // Now the proxy records a fresh event; next scan/poll surfaces the real upstream error and unhides the bar.
-    serveEvents = true;
-    const reqCountBeforeClick = requests.length;
-    await inspector.fetchDebugErrors({ force: true, anchorEl: banner });
-    assert.equal(bar.hidden, false);
-    assert.equal(bar.style.display, "");
-    const copyBtn = bar.querySelector('[data-agy-debug-action="copy"]');
-    await copyBtn.click();
-
-    assert.ok(requests.length > reqCountBeforeClick, "Expected fetch before clipboard write");
-    assert.equal(requests[reqCountBeforeClick], `/_agy/persona/debug-errors?limit=25&conversationId=${convId}`);
-
-    const parsed = JSON.parse(copiedText);
-    assert.equal(parsed.conversationId, convId);
-    assert.equal(parsed.latest.id, "evt-fresh-1");
-    assert.equal(parsed.latest.statusCode, 429);
-    assert.equal(parsed.recentAttempts.length, 1);
-    assert.match(bar.querySelector(".agy-debug-summary").textContent, /HTTP 429 \(1039\)/);
-  } finally {
-    inspector.cleanup();
-  }
-});
-
-test("debug bar docks once inside .surface-composer before .surface-composer-card instead of message list", async () => {
-  const { document, body } = createFakeDom();
   const pane = document.createElement("div");
   const msgList = document.createElement("div");
   msgList.className = "message-list";
@@ -958,89 +651,49 @@ test("debug bar docks once inside .surface-composer before .surface-composer-car
   card.className = "surface-composer-card";
   composer.appendChild(card);
 
+  const leftover = document.createElement("div");
+  leftover.setAttribute("data-agy-debug-bar", "1");
+  composer.insertBefore(leftover, card);
+
   pane.appendChild(msgList);
   pane.appendChild(composer);
   body.appendChild(pane);
 
   const api = createDebugHelpersHarness({
     document,
-    window: { location: { href: "http://127.0.0.1:29413/", pathname: "/", search: "", hash: "" } },
-    getActiveConversationId: () => "",
-    personaApiFetch: async () => ({ ok: true, count: 0, events: [] }),
-  });
-
-  const inspector = api.initDebugErrorInspector();
-  try {
-    inspector.scan();
-    await new Promise((r) => setTimeout(r, 10));
-
-    assert.equal(
-      msgList.querySelectorAll('[data-agy-debug-bar="1"]').length,
-      0,
-      "Message list must not receive injected debug bars when .surface-composer exists"
-    );
-    const bars = composer.querySelectorAll('[data-agy-debug-bar="1"]');
-    assert.equal(bars.length, 1, "Multiple error surfaces in one pane should collapse to one docked bar");
-    assert.equal(bars[0].getAttribute("data-agy-debug-docked"), "composer");
-    assert.equal(composer.children[0], bars[0], "Docked debug bar must render before .surface-composer-card");
-    assert.equal(composer.children[1], card);
-    assert.equal(
-      bars[0].getAttribute("data-agy-debug-kind"),
-      "error",
-      "Fatal/terminated surface should take precedence over retry surface in the docked bar"
-    );
-  } finally {
-    inspector.cleanup();
-  }
-});
-
-test("scopeFallback ignores global events older than 60s from other conversations", async () => {
-  const activeConvId = "036e8c31-eabc-4b8a-91b6-4315a5a1fe84";
-  const otherConvId = "e3fa065f-8b22-4293-a201-edfdda2dfe23";
-  const { document, body } = createFakeDom();
-  const staleGlobalEvents = [
-    {
-      id: "evt-stale-1",
-      at: new Date(Date.now() - 15 * 60_000).toISOString(),
-      conversationId: otherConvId,
-      trajectoryId: otherConvId,
-      provider: "native",
-      backend: "native",
-      model: "gemini-4-neon-medium",
-      statusCode: 503,
-      code: "MODEL_UNAVAILABLE_503",
-      error: "No capacity",
-      detail: "stale capacity error",
-      phase: "retry",
-      attempt: 2,
-      retryable: true,
-    },
-  ];
-  const api = createDebugHelpersHarness({
-    document,
     decodeURIComponent,
     window: { location: { pathname: `/chat/${activeConvId}`, search: "", hash: "" } },
     getActiveConversationId: () => activeConvId,
     personaApiFetch: async (apiPath) => {
-      if (apiPath.includes(`conversationId=${activeConvId}`)) {
-        return { ok: true, count: 0, events: [] };
-      }
-      return { ok: true, count: staleGlobalEvents.length, events: staleGlobalEvents };
+      requests.push(apiPath);
+      return {
+        ok: true,
+        count: 1,
+        events: [
+          {
+            id: "evt-sub-1",
+            at: new Date().toISOString(),
+            conversationId: otherConvId,
+            trajectoryId: "traj-sub-1",
+            provider: "minimax",
+            model: "MiniMax-M4",
+            statusCode: 429,
+            code: "MINIMAX_POOL_COOLDOWN",
+            error: "Rate limited",
+          },
+        ],
+      };
     },
   });
-  const banner = document.createElement("div");
-  banner.setAttribute("role", "alert");
-  banner.textContent = "Something went wrong. Please try again later.";
-  body.appendChild(banner);
 
   const inspector = api.initDebugErrorInspector();
   try {
     inspector.scan();
     await new Promise((r) => setTimeout(r, 15));
-    const bars = body.querySelectorAll('[data-agy-debug-bar="1"]');
-    if (bars.length > 0) {
-      assert.equal(bars[0].hidden, true, "stale cross-conversation event must keep debug bar hidden");
-    }
+    assert.equal(body.querySelectorAll('[data-agy-debug-bar="1"]').length, 0);
+    assert.equal(composer.querySelectorAll('[data-agy-debug-bar="1"]').length, 0);
+    assert.equal(msgList.querySelectorAll('[data-agy-debug-bar="1"]').length, 0);
+    assert.equal(requests.length, 0);
   } finally {
     inspector.cleanup();
   }

@@ -487,7 +487,7 @@ test("cosBridge watchdog detects sorry vida and stalled workers and nudges once 
     await cosBridge.handleCosApiRequest({ method: "GET", url: "/_agy/cos/watchdog" }, resGet, "/_agy/cos/watchdog", null, { configDir });
     assert.equal(resGet.statusCode, 200);
     assert.equal(resGet.json().enabled, true);
-    assert.equal(resGet.json().autoLaunch, true);
+    assert.equal(resGet.json().autoLaunch, false);
   } finally {
     cosBridge.stopCosWatchdog();
     await new Promise((resolve) => server.close(resolve));
@@ -502,6 +502,7 @@ test("cosBridge watchdog auto-launches COS when down and respects launchCooldown
     const t0 = Date.now() + 60000;
     const sweep1 = await cosBridge.runCosWatchdogSweep({
       configDir,
+      autoLaunch: true,
       now: t0,
       force: true,
       launchFn: async () => {
@@ -515,6 +516,7 @@ test("cosBridge watchdog auto-launches COS when down and respects launchCooldown
 
     const sweep2 = await cosBridge.runCosWatchdogSweep({
       configDir,
+      autoLaunch: true,
       now: t0 + 5000,
       force: true,
       launchFn: async () => {
