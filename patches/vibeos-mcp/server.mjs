@@ -1731,11 +1731,50 @@ export function startStdioServer(options = {}) {
  * authorize page asks for it, so a connector can be pointed at this server
  * without pasting a long lived secret into chatgpt.com.
  */
-function createOAuthState(token) {
+function createOAuthState(token, stateDir = null) {
   const codes = new Map();
   const accessTokens = new Map();
   const refreshTokens = new Map();
   const clients = new Map();
+  const stateFile = stateDir ? path.join(stateDir, "oauth-state.json") : null;
+
+  if (stateFile) {
+    try {
+      if (fs.existsSync(stateFile)) {
+        const parsed = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+        const now = Date.now();
+        if (Array.isArray(parsed?.clients)) {
+          for (const [k, v] of parsed.clients) clients.set(String(k), v);
+        }
+        if (Array.isArray(parsed?.accessTokens)) {
+          for (const [k, v] of parsed.accessTokens) {
+            if (v && typeof v.expiresAt === "number" && v.expiresAt > now) {
+              accessTokens.set(String(k), v);
+            }
+          }
+        }
+        if (Array.isArray(parsed?.refreshTokens)) {
+          for (const [k, v] of parsed.refreshTokens) refreshTokens.set(String(k), v);
+        }
+      }
+    } catch {}
+  }
+
+  function save() {
+    if (!stateFile) return;
+    try {
+      fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+      const tmp = `${stateFile}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+      const payload = JSON.stringify({
+        clients: [...clients.entries()],
+        accessTokens: [...accessTokens.entries()],
+        refreshTokens: [...refreshTokens.entries()],
+      });
+      fs.writeFileSync(tmp, `${payload}\n`, { mode: 0o600 });
+      fs.renameSync(tmp, stateFile);
+      try { fs.chmodSync(stateFile, 0o600); } catch {}
+    } catch {}
+  }
 
   function randomToken() {
     return crypto.randomBytes(32).toString("hex");
@@ -1747,6 +1786,7 @@ function createOAuthState(token) {
 
   return {
     clients,
+    save,
     randomToken,
     base64UrlSha256,
     codes,
@@ -1762,6 +1802,7 @@ function createOAuthState(token) {
       if (!entry) return false;
       if (Date.now() > entry.expiresAt) {
         accessTokens.delete(candidate);
+        save();
         return false;
       }
       return true;
@@ -2088,8 +2129,9 @@ export function createHttpServer(options = {}) {
   const host = options.host || process.env.VIBEOS_HTTP_HOST || DEFAULT_HTTP_HOST;
   const port = Number(options.port ?? process.env.VIBEOS_HTTP_PORT ?? DEFAULT_HTTP_PORT);
   const token = options.token || loadToken();
-  const oauth = createOAuthState(token);
   const stateDir = options.stateDir || DEFAULT_STATE_DIR;
+  const persistOAuth = options.persistOAuth === false ? null : (port !== 0 || options.stateDir ? stateDir : null);
+  const oauth = createOAuthState(token, persistOAuth);
   const federation = createUpstreamFederation(resolveConfiguredUpstreams(options));
   let server = null;
   let boundPort = port;
@@ -2191,6 +2233,7 @@ export function createHttpServer(options = {}) {
         redirect_uris: Array.isArray(body.redirect_uris) ? body.redirect_uris : [],
         created_at: Math.floor(Date.now() / 1000),
       });
+      oauth.save();
       return sendJson(res, 201, {
         client_id: clientId,
         client_name: String(body.client_name || "Remote MCP Client"),
@@ -2308,6 +2351,7 @@ export function createHttpServer(options = {}) {
           expiresAt: Date.now() + OAUTH_TOKEN_TTL_SEC * 1000,
         });
         oauth.refreshTokens.set(refreshToken, { clientId: entry.clientId, scope: entry.scope });
+        oauth.save();
         return sendJson(res, 200, {
           access_token: accessToken,
           token_type: "Bearer",
@@ -2328,6 +2372,7 @@ export function createHttpServer(options = {}) {
           scope: entry.scope,
           expiresAt: Date.now() + OAUTH_TOKEN_TTL_SEC * 1000,
         });
+        oauth.save();
         return sendJson(res, 200, {
           access_token: accessToken,
           token_type: "Bearer",
