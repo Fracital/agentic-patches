@@ -13272,6 +13272,7 @@ const OPENCODE_LOGO_SVG =
 
       row.addEventListener("pointerdown", (ev) => {
         if (
+          isOrchestratorSubmenu ||
           popEl?.hasAttribute?.("data-agy-effort-flyout") ||
           popEl?.hasAttribute?.("data-agy-provider-flyout") ||
           popEl?.hasAttribute?.("data-agy-kali-flyout") ||
@@ -13283,6 +13284,7 @@ const OPENCODE_LOGO_SVG =
       });
       row.addEventListener("mousedown", (ev) => {
         if (
+          isOrchestratorSubmenu ||
           popEl?.hasAttribute?.("data-agy-effort-flyout") ||
           popEl?.hasAttribute?.("data-agy-provider-flyout") ||
           popEl?.hasAttribute?.("data-agy-kali-flyout") ||
