@@ -344,7 +344,7 @@ const DEFAULT_STATE_DIR = path.join(
 const DEFAULT_HTTP_HOST = "127.0.0.1";
 const DEFAULT_HTTP_PORT = 8799;
 const OAUTH_CODE_TTL_MS = 10 * 60 * 1000;
-const OAUTH_TOKEN_TTL_SEC = 3600;
+const OAUTH_TOKEN_TTL_SEC = 30 * 86400;
 const DEFAULT_TOOL_TIMEOUT_MS = 15000;
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 
@@ -2598,7 +2598,14 @@ export function createHttpServer(options = {}) {
         } catch {
           return sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
         }
+        const startedAt = Date.now();
         const resp = await handleRpcMessage(parsed, { federation });
+        if (parsed?.method === "tools/call") {
+          const isErr = Boolean(resp?.result?.isError || resp?.error);
+          process.stderr.write(
+            `[mcp] tool=${String(parsed?.params?.name || "")} status=${resp ? 200 : 202} isError=${isErr} ms=${Date.now() - startedAt}\n`
+          );
+        }
         if (!resp) {
           res.writeHead(202, { "Content-Type": "application/json" });
           res.end();
