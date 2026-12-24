@@ -24474,24 +24474,88 @@ html.agy-custom-theme-active .agy-btn-primary {
       window.__agyDomBus?.emitRouteChange?.({ pathname: targetPath, source: "live:navigateSpaPath:nativeLink" });
       return;
     }
+    const curSearch = String(window.location?.search || "");
+    const clearingSubagent =
+      parsed.ids.length === 1 && !search && /(?:^|[?&])(?:tab=subagent_convo__|subagent=)/i.test(curSearch);
     const nextState =
-      window.history.state && typeof window.history.state === "object" ? { ...window.history.state } : {};
+      !clearingSubagent && window.history.state && typeof window.history.state === "object"
+        ? { ...window.history.state }
+        : {};
     window.history.pushState(nextState, "", targetPath);
     window.dispatchEvent(new PopStateEvent("popstate", { state: nextState }));
     window.__agyDomBus?.emitRouteChange?.({ pathname: targetPath, source: "live:navigateSpaPath" });
+  }
+
+  function isExactConversationLink(el, convId) {
+    if (!el || typeof el.click !== "function") return false;
+    if (String(el.tagName || "").toUpperCase() !== "A") return false;
+    if (
+      typeof el.closest === "function" &&
+      el.closest('#agy-browser-tabstrip, .prose, .markdown, article, [data-testid*="message" i]')
+    ) {
+      return false;
+    }
+    const rawHref = String(el.getAttribute?.("href") || "").trim();
+    if (!rawHref) return false;
+    const expectedId = String(convId || "").trim().toLowerCase();
+    if (!expectedId) return false;
+    let pathname = "";
+    let search = "";
+    try {
+      const origin = (typeof window !== "undefined" && window.location?.origin) || "http://localhost";
+      const parsed = new URL(rawHref, origin);
+      pathname = String(parsed.pathname || "");
+      search = String(parsed.search || "");
+    } catch {
+      const qIdx = rawHref.indexOf("?");
+      pathname = qIdx >= 0 ? rawHref.slice(0, qIdx) : rawHref;
+      search = qIdx >= 0 ? rawHref.slice(qIdx) : "";
+    }
+    if (search && /(?:^|[?&])(?:tab=|subagent=|subagent_convo__)/i.test(search)) {
+      return false;
+    }
+    const m = /^\/c\/([^/?#]+)$/i.exec(pathname);
+    if (!m || !m[1] || /\+|%2b/i.test(m[1])) return false;
+    let decodedId = m[1];
+    try {
+      decodedId = decodeURIComponent(m[1]);
+    } catch {}
+    return String(decodedId || "").trim().toLowerCase() === expectedId;
   }
 
   function clickNativeConversationRow(convId) {
     if (!convId) return false;
     const escaped = String(convId).replace(/["\\]/g, "\\$&");
     const row = document.querySelector(`[data-testid="conversation-row-sidebar"][data-cascade-id="${escaped}"]`);
-    const link =
-      row?.querySelector?.('a[href*="/c/"]') ||
-      document.querySelector(`a[href="/c/${escaped}"]`) ||
-      document.querySelector(`a[href*="/c/${escaped}"]`);
-    if (link && typeof link.click === "function") {
-      link.click();
-      return true;
+    if (row && typeof row.querySelectorAll === "function") {
+      for (const candidate of row.querySelectorAll('a[href*="/c/"]')) {
+        if (isExactConversationLink(candidate, convId)) {
+          candidate.click();
+          return true;
+        }
+      }
+    } else if (row && typeof row.querySelector === "function") {
+      const single = row.querySelector('a[href*="/c/"]');
+      if (isExactConversationLink(single, convId)) {
+        single.click();
+        return true;
+      }
+    }
+    const exactLinks =
+      typeof document.querySelectorAll === "function"
+        ? document.querySelectorAll(`a[href="/c/${escaped}"]`)
+        : [];
+    for (const candidate of exactLinks) {
+      if (!isExactConversationLink(candidate, convId)) continue;
+      if (
+        typeof candidate.closest === "function" &&
+        candidate.closest(
+          '[role="navigation"], aside, [data-testid="conversation-row-sidebar"], [data-sidebar-row-id]'
+        )
+      ) {
+        candidate.click();
+        return true;
+      }
     }
     return false;
   }

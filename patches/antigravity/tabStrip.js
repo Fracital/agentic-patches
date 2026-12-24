@@ -2406,6 +2406,8 @@
       for (const row of nativeRows) {
         if (!row) continue;
         const link = row.querySelector?.('a[href*="/c/"]');
+        const rowHref = String(link?.getAttribute?.("href") || "");
+        if (rowHref && /(?:subagent_convo__|subagent=)/i.test(rowHref)) continue;
         let id =
           normalizeId(row.getAttribute?.("data-cascade-id")) ||
           normalizeId(row.getAttribute?.("data-conv-id")) ||
