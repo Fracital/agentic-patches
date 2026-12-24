@@ -2182,6 +2182,13 @@
           if (text === "unread" || text === "recent" || text === "archived" || text === "projects") {
             return false;
           }
+          // Skip full section containers holding conversation rows so a prior Pinned section never marks later unpinned sections as pinned.
+          if (
+            prev.querySelector?.('[data-testid="conversation-row-sidebar"], [data-sidebar-row-id]')
+          ) {
+            prev = prev.previousElementSibling;
+            continue;
+          }
           const heading = prev.querySelector?.("h2, h3, h4, [role='heading']");
           if (heading) {
             const ht = String(heading.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -2225,10 +2232,34 @@
       if (!el || typeof el.getAttribute !== "function") return false;
       const text = String(el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
       if (text === "pinned") return true;
+      if (!text || text.length > 48) return false;
+      if (
+        el.querySelector?.(
+          '[data-testid="conversation-row-sidebar"], [data-sidebar-row-id], a[href*="/c/"], #agy-sidebar-profile-bar'
+        )
+      ) {
+        return false;
+      }
       const heading = el.querySelector?.("h2, h3, h4, [role='heading']");
       if (heading) {
         const ht = String(heading.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
         if (ht === "pinned") return true;
+      }
+      return false;
+    }
+
+    function hasNonPinnedSectionHeading(el) {
+      if (!el || typeof el.querySelectorAll !== "function") return false;
+      try {
+        const headings = el.querySelectorAll("h2, h3, h4, [role='heading']");
+        for (const h of headings) {
+          const ht = String(h?.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+          if (ht === "unread" || ht === "recent" || ht === "archived" || ht === "projects") {
+            return true;
+          }
+        }
+      } catch (_err) {
+        return false;
       }
       return false;
     }
@@ -2267,7 +2298,15 @@
             const hasFooter =
               Boolean(cur.querySelector?.("#agy-sidebar-profile-bar")) ||
               /ssh:\s*\S+/i.test(String(cur.textContent || ""));
-            if (allPinned && !hasFooter) {
+            const curSecId = String(cur.getAttribute?.("data-sidebar-section-id") || "")
+              .trim()
+              .toLowerCase();
+            const isExplicitPinnedSection = curSecId.includes("pinned");
+            if (
+              allPinned &&
+              !hasFooter &&
+              (isExplicitPinnedSection || !hasNonPinnedSectionHeading(cur))
+            ) {
               nextHidden.add(cur);
             }
           }

@@ -7,7 +7,11 @@ import test from "node:test";
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const { injectPersonaVariantsIntoAvailableModels } = require("../patches/antigravity/personaMod.js");
-const { clampGeminiMaxOutputTokensInParsedBody } = require("../patches/antigravity/accountProxy.js");
+const {
+  clampGeminiMaxOutputTokensInParsedBody,
+  parseInputTokenLimitExceeded,
+  trimOverLimitGeminiPayload,
+} = require("../patches/antigravity/accountProxy.js");
 
 test("injectPersonaVariantsIntoAvailableModels clamps custom models to compaction-safe Gemini ceilings", () => {
   const payload = {
@@ -60,4 +64,43 @@ test("live.js and chatgptCos.js keep custom model limits within compaction-safe 
   for (const m of cgSrc.matchAll(/maxOutput:\s*(\d+)/g)) {
     assert.ok(Number(m[1]) <= 65536, `chatgptCos maxOutput ${m[1]} exceeds Gemini max output`);
   }
+});
+
+test("parseInputTokenLimitExceeded parses suffix and no-suffix 400 messages", () => {
+  const withSuffix = parseInputTokenLimitExceeded(
+    "The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 2369938."
+  );
+  assert.deepEqual(withSuffix, { limit: 1048576, actual: 2369938 });
+
+  const noSuffixDefault = parseInputTokenLimitExceeded(
+    "The input token count exceeds the maximum number of tokens allowed (1048576)."
+  );
+  assert.deepEqual(noSuffixDefault, { limit: 1048576, actual: Math.ceil(1048576 * 1.35) });
+
+  const noSuffixFallbackBytes = parseInputTokenLimitExceeded(
+    "The input token count exceeds the maximum number of tokens allowed (1048576).",
+    6_000_000
+  );
+  assert.deepEqual(noSuffixFallbackBytes, { limit: 1048576, actual: 2_000_000 });
+});
+
+test("trimOverLimitGeminiPayload trims oversized body using no-suffix estimate", () => {
+  const limitInfo = parseInputTokenLimitExceeded(
+    "The input token count exceeds the maximum number of tokens allowed (1048576).",
+    6_000_000
+  );
+  assert.ok(limitInfo);
+  const contents = [
+    { role: "user", parts: [{ text: "initial prompt" }] },
+    { role: "model", parts: [{ text: "a".repeat(50_000) }] },
+    { role: "user", parts: [{ text: "b".repeat(50_000) }] },
+    { role: "model", parts: [{ text: "c".repeat(50_000) }] },
+    { role: "user", parts: [{ text: "latest request" }] },
+  ];
+  const raw = Buffer.from(JSON.stringify({ request: { contents } }), "utf8");
+  const trimmed = trimOverLimitGeminiPayload(raw, limitInfo.limit, limitInfo.actual, 0);
+  assert.ok(trimmed, "expected trimOverLimitGeminiPayload to return a trimmed payload");
+  assert.ok(trimmed.droppedTurns > 0, `expected droppedTurns > 0, got ${trimmed.droppedTurns}`);
+  assert.ok(trimmed.droppedBytes > 0, `expected droppedBytes > 0, got ${trimmed.droppedBytes}`);
+  assert.ok(trimmed.buf.length < raw.length, "expected trimmed buffer to be smaller than original");
 });

@@ -3069,6 +3069,17 @@ async function loadLivePatchBundle(forceRefresh = false) {
 }
 
 const LIVE_IPC_TIMEOUT_MS = 8000;
+const LIVE_JS_TIMEOUT_MS = 25000;
+const LIVE_JS_MAX_RETRIES = 2;
+const LIVE_JS_RETRY_DELAYS_MS = [1500, 4000];
+
+function clearLiveRetryTimer(entry) {
+  if (!entry) return;
+  if (entry.liveRetryTimer) {
+    clearTimeout(entry.liveRetryTimer);
+    entry.liveRetryTimer = null;
+  }
+}
 
 function withTimeout(promise, ms, label) {
   let timer = null;
@@ -3190,15 +3201,42 @@ async function applyLivePatchInner(entry, preloadedBundle = null, expectedEpoch 
           "set __agyPersonaProxyBase"
         );
       }
-      await withTimeout(hubContents.executeJavaScript(js, true), LIVE_IPC_TIMEOUT_MS, "live.js");
+      await withTimeout(hubContents.executeJavaScript(js, true), LIVE_JS_TIMEOUT_MS, "live.js");
     } catch (err) {
       jsApplied = false;
       console.warn("[CustomPatches] Failed to inject live.js:", err?.message || err);
     }
   }
   if (jsApplied) {
+    clearLiveRetryTimer(entry);
+    entry.liveRetryCount = 0;
     entry.lastAppliedRev = rev;
     entry.lastAppliedUrl = currentUrl;
+  } else if (
+    !win?.isDestroyed?.() &&
+    !hubContents?.isDestroyed?.() &&
+    (!expectedEpoch || !entry.navEpoch || entry.navEpoch === expectedEpoch) &&
+    isPatchableHubUrl(typeof hubContents.getURL === "function" ? hubContents.getURL() : "")
+  ) {
+    const attempt = Number(entry.liveRetryCount || 0);
+    if (attempt < LIVE_JS_MAX_RETRIES && !entry.liveRetryTimer) {
+      const delayMs = LIVE_JS_RETRY_DELAYS_MS[Math.min(attempt, LIVE_JS_RETRY_DELAYS_MS.length - 1)];
+      entry.liveRetryCount = attempt + 1;
+      entry.liveRetryTimer = setTimeout(() => {
+        entry.liveRetryTimer = null;
+        if (win?.isDestroyed?.() || hubContents?.isDestroyed?.()) {
+          activeHubs.delete(entry);
+          return;
+        }
+        if (expectedEpoch && entry.navEpoch && entry.navEpoch !== expectedEpoch) {
+          return;
+        }
+        void applyLivePatch(entry);
+      }, delayMs);
+      if (typeof entry.liveRetryTimer.unref === "function") {
+        entry.liveRetryTimer.unref();
+      }
+    }
   }
 }
 
@@ -3287,7 +3325,16 @@ function attachHubPatches(win, hubContents) {
       return;
     }
   }
-  const entry = { win, hubContents, lastAppliedRev: 0, lastAppliedUrl: "", navEpoch: 1, applyChain: Promise.resolve() };
+  const entry = {
+    win,
+    hubContents,
+    lastAppliedRev: 0,
+    lastAppliedUrl: "",
+    navEpoch: 1,
+    applyChain: Promise.resolve(),
+    liveRetryCount: 0,
+    liveRetryTimer: null,
+  };
   activeHubs.add(entry);
   ensureBlobWorkerCspForSession(hubContents.session);
   ensureWatcher();
@@ -3311,6 +3358,8 @@ function attachHubPatches(win, hubContents) {
   const onVisEvent = () => emitWindowVisibility(false);
   const onStartNav = (_ev, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) {
+      clearLiveRetryTimer(entry);
+      entry.liveRetryCount = 0;
       entry.navEpoch = (entry.navEpoch || 0) + 1;
       entry.applyChain = Promise.resolve();
       entry.lastAppliedRev = 0;
@@ -3332,6 +3381,7 @@ function attachHubPatches(win, hubContents) {
   const cleanup = () => {
     if (cleanedUp) return;
     cleanedUp = true;
+    clearLiveRetryTimer(entry);
     activeHubs.delete(entry);
     try {
       multiMonitorController?.detachWindow?.(win);

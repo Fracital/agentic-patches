@@ -20567,6 +20567,10 @@ html.agy-custom-theme-active .agy-btn-primary {
       if (btn.closest(`#${MENU_ID}`) || btn.closest(`#${ACCOUNTS_VIEW_ID}`) || btn.closest(`#${SETUP_BACKDROP_ID}`)) {
         return;
       }
+      const labelText = `${btn.getAttribute?.("aria-label") || ""} ${btn.textContent || ""}`;
+      if (/\b(send\s+all|clear\s+queue|delete\s+queue)\b/i.test(labelText)) {
+        return;
+      }
       const pane = btn.closest("form, [data-conversation-id], [data-cascade-id], [data-thread-id]") || btn.parentElement?.parentElement;
       if (!pane) return;
       const composer = pane.querySelector(COMPOSER_SELECTOR);
@@ -20855,6 +20859,8 @@ html.agy-custom-theme-active .agy-btn-primary {
           ? ev.target.closest("button[type='submit'], button[aria-label*='send' i], button[aria-label*='queue' i], [data-testid*='send' i], [data-testid*='submit' i]")
           : null;
       if (!btn || btn.closest(`#${MENU_ID}, #${ACCOUNTS_VIEW_ID}, #${SETUP_BACKDROP_ID}`)) return;
+      const labelText = `${btn.getAttribute?.("aria-label") || ""} ${btn.textContent || ""}`;
+      if (/\b(send\s+all|clear\s+queue|delete\s+queue)\b/i.test(labelText)) return;
       const pane = btn.closest("form, [data-conversation-id], [data-cascade-id], [data-thread-id]") || btn.parentElement?.parentElement;
       const composer = pane?.querySelector?.(COMPOSER_SELECTOR);
       if (composer && isEligibleComposer(composer)) {
@@ -23991,8 +23997,14 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (parsed.ids.length > 0) {
       window.__agyTabStrip?.applyActiveTabOptimistic?.(parsed.ids);
     }
-    window.history.pushState(null, "", targetPath);
-    window.dispatchEvent(new PopStateEvent("popstate"));
+    if (parsed.ids.length === 1 && !search && clickNativeConversationRow(parsed.ids[0])) {
+      window.__agyDomBus?.emitRouteChange?.({ pathname: targetPath, source: "live:navigateSpaPath:nativeLink" });
+      return;
+    }
+    const nextState =
+      window.history.state && typeof window.history.state === "object" ? { ...window.history.state } : {};
+    window.history.pushState(nextState, "", targetPath);
+    window.dispatchEvent(new PopStateEvent("popstate", { state: nextState }));
     window.__agyDomBus?.emitRouteChange?.({ pathname: targetPath, source: "live:navigateSpaPath" });
   }
 
@@ -24000,7 +24012,10 @@ html.agy-custom-theme-active .agy-btn-primary {
     if (!convId) return false;
     const escaped = String(convId).replace(/["\\]/g, "\\$&");
     const row = document.querySelector(`[data-testid="conversation-row-sidebar"][data-cascade-id="${escaped}"]`);
-    const link = row?.querySelector?.('a[href*="/c/"]') || document.querySelector(`a[href="/c/${escaped}"]`);
+    const link =
+      row?.querySelector?.('a[href*="/c/"]') ||
+      document.querySelector(`a[href="/c/${escaped}"]`) ||
+      document.querySelector(`a[href*="/c/${escaped}"]`);
     if (link && typeof link.click === "function") {
       link.click();
       return true;
@@ -24154,7 +24169,9 @@ html.agy-custom-theme-active .agy-btn-primary {
 
       const handleFocusOnlyTab = (convId) => {
         if (!convId) return;
-        navigateSpaPath(`/c/${encodeURIComponent(convId)}`);
+        if (!clickNativeConversationRow(convId)) {
+          navigateSpaPath(`/c/${encodeURIComponent(convId)}`);
+        }
         const mmBridge = getActiveMultiMonitorBridge();
         if (mmBridge && typeof mmBridge.reportWindowPanes === "function") {
           const role =

@@ -1735,15 +1735,20 @@ function clampGeminiMaxOutputTokensInParsedBody(parsed, cap = GEMINI_SAFE_MAX_OU
 }
 
 const INPUT_TOKEN_LIMIT_EXCEEDED_RE =
-  /input token count exceeds the maximum number of tokens allowed\s*\((\d+)\)\s*;\s*input token count:\s*(\d+)/i;
+  /input token count exceeds the maximum number of tokens allowed\s*\((\d+)\)(?:\s*;\s*input token count:\s*(\d+))?/i;
 
-function parseInputTokenLimitExceeded(text) {
+function parseInputTokenLimitExceeded(text, fallbackBodyBytes = 0) {
   if (!text) return null;
   const m = INPUT_TOKEN_LIMIT_EXCEEDED_RE.exec(String(text));
   if (!m) return null;
   const limit = Number(m[1]);
-  const actual = Number(m[2]);
-  if (!Number.isFinite(limit) || !Number.isFinite(actual) || limit <= 0 || actual <= limit) {
+  if (!Number.isFinite(limit) || limit <= 0) {
+    return null;
+  }
+  const actual = m[2]
+    ? Number(m[2])
+    : Math.max(Math.ceil(limit * 1.35), Math.ceil(Number(fallbackBodyBytes || 0) / 3));
+  if (!Number.isFinite(actual) || actual <= limit) {
     return null;
   }
   return { limit, actual };
@@ -13957,7 +13962,7 @@ class AccountProxyManager {
       }
       if (isGenerateEndpoint && attempt.statusCode === 400) {
         for (let trimPass = 0; trimPass < 2; trimPass += 1) {
-          const limitInfo = parseInputTokenLimitExceeded(attempt.initialDecodedText);
+          const limitInfo = parseInputTokenLimitExceeded(attempt.initialDecodedText, reqBody?.length || 0);
           if (!limitInfo) break;
           const trimmed = trimOverLimitGeminiPayload(reqBody, limitInfo.limit, limitInfo.actual, trimPass);
           if (!trimmed) break;
@@ -14837,6 +14842,15 @@ class AccountProxyManager {
         }
       );
 
+      // Attach error handler immediately so early abortBoth()/upReq.destroy() calls
+      // (for example when clientRes is already closed) cannot emit an unhandled ECONNRESET.
+      upReq.on("error", (err) => {
+        settle({
+          networkError: err?.message || "upstream connection failed",
+          networkDiag: buildNetworkDiag(err),
+        });
+      });
+
       upReq.on("socket", (socket) => {
         if (!socket) return;
         if (!socket.connecting) {
@@ -14870,12 +14884,6 @@ class AccountProxyManager {
         );
         timeoutErr.code = "ETIMEDOUT";
         upReq.destroy(timeoutErr);
-      });
-      upReq.on("error", (err) => {
-        settle({
-          networkError: err?.message || "upstream connection failed",
-          networkDiag: buildNetworkDiag(err),
-        });
       });
 
       if (reqBody.length > 0) {
@@ -17831,6 +17839,7 @@ function httpRequest(urlStr, opts = {}) {
         });
       }
     );
+    req.on("error", settleReject);
     if (signal) {
       onAbort = () => {
         const err = new Error("Request aborted");
@@ -17845,7 +17854,6 @@ function httpRequest(urlStr, opts = {}) {
     req.setTimeout(opts.timeoutMs || 10_000, () => {
       req.destroy(new Error("Request timeout"));
     });
-    req.on("error", settleReject);
     if (opts.body) req.write(opts.body);
     req.end();
   });
